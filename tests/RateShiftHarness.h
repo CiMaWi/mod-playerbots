@@ -25,8 +25,8 @@
 
 // Economy EC3 (EC.2, EC.7): the earning rate e has one reader, CurrentRates. The checks prove its bounds, that an
 // empty income record reads the band's value bit for bit, that the record weighs recent hours more and that no
-// ceiling falls as e rises, each with a negative control that must fail; Print writes which decisions shift at today's
-// band values, the worlds' measured ones and twice those. Shared by tests/rate-shift-selftest.cpp. Player-free
+// ceiling falls as e rises, each with a negative control that must fail; Print writes which decisions shift between the
+// rates bots read before and after ED1. Shared by tests/rate-shift-selftest.cpp. Player-free
 namespace WorldTravel
 {
 namespace RateShift
@@ -68,10 +68,13 @@ struct Setting
 };
 
 constexpr std::array<Setting, SETTING_COUNT> SETTINGS = {{
-    {"S0", "the band values before EC4 (compiled until economy EC4)", {30, 100, 250, 500, 1000}},
-    {"S1", "worlds w7/w8 (1-19, 20-39 measured: midpoints); 40-80 not measured, today's", {80, 260, 250, 500, 1000}},
-    {"S2", "twice S1 (40-80: twice today's, a bound, not a measurement)", {160, 520, 500, 1000, 2000}},
+    {"S0", "w7's median rate before ED1 (60-80: no bot there, the band's value)", {88, 264, 500, 500, 1000}},
+    {"S1", "the median after ED1: 40-59 follows its income", {88, 264, 2200, 500, 1000}},
+    {"S2", "the 90th percentile after ED1, w7's income at the rate's share of it", {170, 740, 5600, 500, 1000}},
 }};
+// The bounds before ED1, for the print and the control
+constexpr uint32_t OLD_CEILING_PERCENT = 200;
+constexpr std::array<uint32_t, LEVEL_BAND_COUNT> OLD_BAND_EARN = {80, 260, 250, 500, 1000};
 
 enum class Purse : uint8_t
 {
@@ -413,6 +416,34 @@ inline void SettingsUnclipped(std::vector<Check>& checks)
             " clipped");
 }
 
+inline SlotBand OldBand(uint32_t band)
+{
+    SlotBand old = DEFAULT_SLOT_BANDS[band];
+    old.EarnCopperPerMinute = OLD_BAND_EARN[band];
+    old.EarnCeilingPercent = OLD_CEILING_PERCENT;
+    return old;
+}
+
+// ED1: a bot of the live table reads its own income at the median and at the 90th percentile; the control, the bounds
+// before ED1, holds some of them back
+inline void MeasuredRatesFree(std::vector<Check>& checks)
+{
+    uint32_t held = 0;
+    uint32_t controlHeld = 0;
+    for (std::size_t setting = 1; setting < SETTING_COUNT; ++setting)
+        for (uint32_t band = 0; band < LEVEL_BAND_COUNT; ++band)
+        {
+            float const earn = static_cast<float>(SETTINGS[setting].earn[band]);
+            auto const reads = [earn](SlotBand const& slots)
+            { return CurrentRates(RecordOf(slots, earn), slots).EarnCopperPerMinute == earn; };
+            held += reads(DEFAULT_SLOT_BANDS[band]) ? 0 : 1;
+            controlHeld += reads(OldBand(band)) ? 0 : 1;
+        }
+    Add(checks, "rate: the live bounds hold no measured income back (w7's median and 90th percentile)",
+        !held && controlHeld,
+        std::to_string(held) + " held; control (the bounds before ED1) " + std::to_string(controlHeld) + " held");
+}
+
 struct GridCell
 {
     uint32_t level{0};
@@ -576,6 +607,7 @@ inline std::vector<Check> Checks(uint64_t seed = DEFAULT_SEED)
     RecentWeighsMore(checks);
     NoCeilingFalls(checks, seed);
     SettingsUnclipped(checks);
+    MeasuredRatesFree(checks);
     GridAndStops(checks);
     return checks;
 }
@@ -724,7 +756,7 @@ inline void Print(std::FILE* out, uint64_t seed, std::string const& source)
     uint32_t failed = 0;
     for (Check const& check : checks)
         failed += check.pass ? 0 : 1;
-    std::fprintf(out, "# EC3 print: what moves with the earning rate e\n\n");
+    std::fprintf(out, "# ED1 print: what moves with the earning rate e\n\n");
     std::fprintf(out,
                  "Produced by tests/rate-shift-selftest.cpp --print (RateShiftHarness.h), seed %llu, source %s. "
                  "Checks: %zu, failed %u.\n\n",
@@ -738,15 +770,18 @@ inline void Print(std::FILE* out, uint64_t seed, std::string const& source)
     std::fprintf(out,
                  "\nEach setting is a copy of the band table with the setting's e and an income record of one "
                  "closed hour at that e, read through CurrentRates (bounds %u-%u %% of the band's e, half-life "
-                 "%u h): no setting is clipped. Until EC4 sets the band values, a bot whose record reads S1 "
-                 "against today's band is held at the ceiling:",
+                 "%u h): no setting is clipped. What a bot whose record holds S2 reads, through the bounds before "
+                 "ED1 -> through today's:",
                  EARN_FLOOR_PERCENT, EARN_CEILING_PERCENT, EARN_HALF_LIFE_HOURS);
     for (uint32_t band = 0; band < LEVEL_BAND_COUNT; ++band)
     {
-        SlotBand const today = DEFAULT_SLOT_BANDS[band];
-        float const read =
-            CurrentRates(RecordOf(today, static_cast<float>(SETTINGS[1].earn[band])), today).EarnCopperPerMinute;
-        std::fprintf(out, " %s %s", BAND_WORDS[band], Number(read).c_str());
+        auto const read = [band](SlotBand const& slots)
+        {
+            float const earn = static_cast<float>(SETTINGS[2].earn[band]);
+            return Number(CurrentRates(RecordOf(slots, earn), slots).EarnCopperPerMinute);
+        };
+        std::fprintf(out, "%s %s: %s -> %s", band ? "," : "", BAND_WORDS[band], read(OldBand(band)).c_str(),
+                     read(DEFAULT_SLOT_BANDS[band]).c_str());
     }
     std::fprintf(out, ".\n\n");
 

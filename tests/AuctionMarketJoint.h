@@ -53,9 +53,9 @@ struct JointRules
 constexpr JointRules JOINT_OFF{};
 constexpr JointRules JOINT_ON{true, true, true, true, true, true};
 
-// ED1's proposal (briefs' E-live): the ceiling 1000 % of every band's value, levels 40 to 59 valued at 1,500
-constexpr std::uint32_t RAISED_CEILING_PERCENT = 1000;
-constexpr std::uint32_t RAISED_BAND_COPPER = 1500;
+// Before ED1, now the arm without it: the ceiling 200 % of every band's value, levels 40 to 59 valued at 250
+constexpr std::uint32_t OLD_CEILING_PERCENT = 200;
+constexpr std::uint32_t OLD_BAND_COPPER = 250;
 constexpr std::uint8_t RICH_BAND = 2;
 
 enum JointGroup : std::uint32_t
@@ -425,11 +425,11 @@ inline MarketSim::Market JointMarket(JointRules const& rules, JointSources const
         for (MarketSim::BotSetup& bot : market.bots)
             for (auto& [item, units] : bot.reagents)
                 units = static_cast<std::uint32_t>(units * hours / RUN_HOURS);
-    if (rules.rateCeiling)
+    if (!rules.rateCeiling)
     {
         for (MarketSim::Band& band : market.bands)
-            band.slots.EarnCeilingPercent = RAISED_CEILING_PERCENT;
-        market.bands[RICH_BAND].slots.EarnCopperPerMinute = RAISED_BAND_COPPER;
+            band.slots.EarnCeilingPercent = OLD_CEILING_PERCENT;
+        market.bands[RICH_BAND].slots.EarnCopperPerMinute = OLD_BAND_COPPER;
     }
     std::vector<MarketSim::Goods> gear = sources.pieceGoods;
     gear.insert(gear.end(), sources.chain.goods.begin(), sources.chain.goods.end());

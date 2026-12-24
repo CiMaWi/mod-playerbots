@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -87,14 +88,37 @@ void CheckBands()
                   static_cast<float>(WorldTravel::DEFAULT_SLOT_BANDS[BAND_LEVEL_30].EarnCopperPerMinute) &&
               rates.LostCopperPerHour == 0.0f,
           "a bot without its own numbers uses its band's defaults");
-    // EC4: bands 1-19 and 20-39 hold the worlds' measure, 40-80 their estimates; the measured 20-39 (260) stands above
-    // the 40-59 estimate (250), so the order holds within each kind
-    constexpr uint32_t FIRST_ESTIMATE = 2;
+    // Bands up to 40-59 hold the worlds' measure (EC4, ED1), 60-80 their estimates; the measured 40-59 (1,500) stands
+    // above the 60-69 estimate (500), so the order holds within each kind
+    constexpr uint32_t FIRST_ESTIMATE = 3;
     for (uint32_t band = 1; band < WorldTravel::LEVEL_BAND_COUNT; ++band)
         if (band != FIRST_ESTIMATE)
             Check(WorldTravel::DEFAULT_SLOT_BANDS[band].EarnCopperPerMinute >
                       WorldTravel::DEFAULT_SLOT_BANDS[band - 1].EarnCopperPerMinute,
                   "higher bands earn more per minute (band " + std::to_string(band) + ")");
+}
+
+// The rate a bot of `level` reads from one closed hour at `copperPerMinute`
+float RateRead(uint32_t level, float copperPerMinute)
+{
+    SlotMeasure record;
+    record.HasIncome = true;
+    record.IncomeMinutes = WorldTravel::MINUTES_PER_HOUR;
+    record.IncomeCopper = copperPerMinute * WorldTravel::MINUTES_PER_HOUR;
+    return WorldTravel::CurrentRates(record, WorldTravel::DEFAULT_SLOT_BANDS[WorldTravel::LevelBand(level)])
+        .EarnCopperPerMinute;
+}
+
+// ED1: the ceiling holds a broken record and no rich bot
+void CheckEarnBounds()
+{
+    constexpr uint32_t RICH_LEVEL = 45;
+    constexpr float FLOOR = 750.0f;
+    Check(RateRead(RICH_LEVEL, 3500.0f) == 3500.0f, "a record of 3,500 copper a minute at level 45 reads as that");
+    Check(RateRead(RICH_LEVEL, 1.0e7f) == 15000.0f, "a record of 10 million a minute is held at 15,000");
+    Check(RateRead(RICH_LEVEL, std::numeric_limits<float>::quiet_NaN()) == FLOOR, "a broken record reads the floor");
+    Check(RateRead(RICH_LEVEL, 0.0f) == FLOOR, "an hour without income reads the floor");
+    Check(RateRead(10, 30.0f) == 40.0f && RateRead(30, 30.0f) == 130.0f, "the floors below level 40 stay");
 }
 
 void CheckItemWorth()
@@ -783,6 +807,7 @@ void CheckKeptStock()
 int main()
 {
     CheckBands();
+    CheckEarnBounds();
     CheckItemWorth();
     CheckDestroy();
     CheckMeasure();

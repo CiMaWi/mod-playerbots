@@ -30,11 +30,11 @@ struct WorldTravelConfig
     WorldTravel::SlotBandTable SlotBands = WorldTravel::DEFAULT_SLOT_BANDS;
     std::string SlotsLootPerHour = "15,20,25,25,30";
     std::string SlotsTripMinutes = "10,10,8,8,6";
-    std::string SlotsEarnCopperPerMinute = "80,260,250,500,1000";
+    std::string SlotsEarnCopperPerMinute = "80,260,1500,500,1000";
     // A bot's own earning rate within these percents of its band's, and the half-life of its income record (economy
     // EC3; ItemWorthRules.h AddIncome, CurrentRates): one value for every band (EC4)
     std::string SlotsEarnFloorPercent = "50";
-    std::string SlotsEarnCeilingPercent = "200";
+    std::string SlotsEarnCeilingPercent = "1000";
     std::string SlotsEarnHalfLifeHours = "4";
     std::string BagsHorizonHours = "20,30,40,40,100";
     // Percent of the money reserve (repairs, training, travel, ammo, guild) kept before buying a bag
