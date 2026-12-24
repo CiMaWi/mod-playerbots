@@ -179,8 +179,9 @@ constexpr bool LeftUnreached(Places const& then, Now const& now)
 
 // The units a bot dropped (step 6), each refused from its drop until DROP_MARK_MS after it (CF.76), and those another
 // module has it leave alone for a while (CombatTarget::LeaveAlone): time ends a mark, not the fight's end, a death or a
-// reset. A unit left as out of reach (KE2e) has a mark that also sleeps while LeftUnreached says no; a drop's or
-// LeaveAlone's mark of the same unit is the stronger one. Raw GUIDs with their end, no pointers, on the game-time clock
+// reset. A unit left as out of reach (KE2e) has a mark that also sleeps while LeftUnreached says no at both its places,
+// where the two stood at its last mark and at the one before; a drop's or LeaveAlone's mark of the same unit is the
+// stronger one. Raw GUIDs with their end, no pointers, on the game-time clock
 // Next uses. A drop prunes the expired marks; the predicate asks Empty first, as it runs per candidate unit
 class DropMarks
 {
@@ -192,13 +193,14 @@ public:
     // it); the expired ones go
     void Add(std::uint64_t guid, std::uint64_t nowMs, std::uint64_t lastMs = DROP_MARK_MS)
     {
-        Put({guid, nowMs + lastMs, false, {}}, nowMs);
+        Put({guid, nowMs + lastMs, false, {}, {}}, nowMs);
     }
 
-    // guid left as out of reach at nowMs, it and the bot standing at these places
+    // guid left as out of reach at nowMs, it and the bot standing at these places. Marked anew while its mark runs, the
+    // earlier places count too: the engine leaves it where the bot stood, the core's clock ends the fight in the flight
     void AddUnreached(std::uint64_t guid, std::uint64_t nowMs, Places const& places)
     {
-        Put({guid, nowMs + DROP_MARK_MS, true, places}, nowMs);
+        Put({guid, nowMs + DROP_MARK_MS, true, places, places}, nowMs);
     }
 
     // The unit's mark ends now
@@ -220,7 +222,12 @@ public:
     bool Holds(std::uint64_t guid, std::uint64_t nowMs, Read const& read) const
     {
         Mark const* mark = Find(guid);
-        return mark && nowMs < mark->endMs && (!mark->unreached || LeftUnreached(mark->places, read()));
+        if (!mark || nowMs >= mark->endMs)
+            return false;
+        if (!mark->unreached)
+            return true;
+        Now const now = read();
+        return LeftUnreached(mark->places, now) || LeftUnreached(mark->before, now);
     }
 
     // The first marked unit that test names, 0 without one; the ended marks not yet pruned are asked too
@@ -240,6 +247,7 @@ private:
         std::uint64_t endMs = 0;
         bool unreached = false;
         Places places;
+        Places before;  // those of the mark this one replaced while it ran, else the same as places
     };
 
     Mark const* Find(std::uint64_t guid) const
@@ -258,6 +266,8 @@ private:
         {
             if (added.unreached && !old->unreached && nowMs < old->endMs)
                 return;
+            if (added.unreached && old->unreached && nowMs < old->endMs)
+                added.before = old->places;
             added.endMs = std::max(added.endMs, old->endMs);
         }
         marks.erase(std::remove_if(marks.begin(), marks.end(), [&added, nowMs](Mark const& mark)

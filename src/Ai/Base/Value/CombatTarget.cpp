@@ -273,7 +273,7 @@ void CombatTarget::NoteClockEnd(PlayerbotAI* botAI)
             return;
         }
     }
-    // The flight after the engine's own leave let the target go, and the bot has moved: marked anew from where it is
+    // The flight after the engine's own leave let the target go, and the bot has moved: where it is now counts as well
     std::uint64_t const left = botAI->EngineDropMarks().FirstOf(
         [bot, &ended](std::uint64_t guid) { return ended(ObjectAccessor::GetUnit(*bot, ObjectGuid(guid))); });
     if (left)

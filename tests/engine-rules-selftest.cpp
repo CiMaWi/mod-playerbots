@@ -494,6 +494,16 @@ void Cases()
         marks.AddUnreached(5, later, moved);
         now.at = moved;
         Check(marks.Holds(5, later, read), "unreached: marked anew where the bot stands now");
+        now.at = then;
+        Check(marks.Holds(5, later, read), "unreached: marked anew in the flight, left at the first place too");
+        now.at.bot.x = 25.0f;
+        Check(!marks.Holds(5, later, read), "unreached: not between the two places");
+        now.at = then;
+        now.at.unit.z = UNREACHED_MOVED_YARDS + 1.0f;
+        Check(!marks.Holds(5, later, read), "unreached: at neither place once the unit moved");
+        marks.AddUnreached(5, later + DROP_MARK_MS, then);
+        now.at = moved;
+        Check(!marks.Holds(5, later + DROP_MARK_MS, read), "unreached: an ended mark's place is no longer one");
     }
 
     // The drop's chain (I3, I5): a still victim that also attacks the bot is dropped at 30 s and marked; the predicate

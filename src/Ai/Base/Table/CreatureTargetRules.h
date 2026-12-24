@@ -39,45 +39,54 @@ struct Facts
     float health = 0.0f;     // what it has left
 };
 
-// Which creatures the persons of the group fight and since when, as one bot sees it (KE.5). A creature a person has
-// fought for DWELL_MS is the one it wants dead; a shorter look is none
+// The creature each person of the group fights and since when, as one bot sees it (KE.5). A creature a person has
+// fought for DWELL_MS is the one it wants dead; a shorter look is none. A person has one fight: another creature, or
+// none, ends it, so one who goes back and forth between two begins anew each time
 class PersonFights
 {
 public:
     static constexpr std::uint32_t DWELL_MS = 2500;  // [E] as TargetPick::HUMAN_DWELL_MS
-    static constexpr std::uint32_t GAP_MS = 1500;    // [E] not seen to for longer: it begins anew
+    // [E] The bot does not look while it casts, so a fight goes on from one look to the next whatever lies between.
+    // Longer than its longest usual cast or channel it did not look for another reason (another fight, a flight, a
+    // death), and the old look says nothing about now
+    static constexpr std::uint32_t LOOK_MS = 10000;
 
-    // A person fights guid at nowMs. With every place taken the one seen longest ago goes
-    void Note(std::uint64_t guid, std::uint32_t nowMs)
+    // The bot looks at person at nowMs, who fights guid (0: no creature). With every place taken the person seen
+    // longest ago goes
+    void Note(std::uint64_t person, std::uint64_t guid, std::uint32_t nowMs)
     {
         Fight* slot = &fights.front();
         for (Fight& fight : fights)
         {
-            if (fight.guid == guid)
+            if (fight.person == person)
             {
-                if (nowMs - fight.seenMs > GAP_MS)
+                if (fight.guid != guid || nowMs - fight.seenMs > LOOK_MS)
                     fight.sinceMs = nowMs;
+                fight.guid = guid;
                 fight.seenMs = nowMs;
                 return;
             }
-            if (slot->guid && (!fight.guid || nowMs - fight.seenMs > nowMs - slot->seenMs))
+            if (slot->person && (!fight.person || nowMs - fight.seenMs > nowMs - slot->seenMs))
                 slot = &fight;
         }
-        *slot = {guid, nowMs, nowMs};
+        if (guid)
+            *slot = {person, guid, nowMs, nowMs};
     }
 
-    // For how long a person that still fights guid at nowMs has done so; 0 below DWELL_MS
+    // For how long a person that still fights guid at nowMs has done so, the longest of them; 0 below DWELL_MS
     std::uint32_t For(std::uint64_t guid, std::uint32_t nowMs) const
     {
+        std::uint32_t longest = 0;
         for (Fight const& fight : fights)
-            if (fight.guid == guid && guid && fight.seenMs == nowMs)
-                return nowMs - fight.sinceMs >= DWELL_MS ? nowMs - fight.sinceMs : 0;
-        return 0;
+            if (guid && fight.guid == guid && fight.seenMs == nowMs)
+                longest = std::max(longest, nowMs - fight.sinceMs);
+        return longest >= DWELL_MS ? longest : 0;
     }
 
 private:
     struct Fight
     {
+        std::uint64_t person = 0;
         std::uint64_t guid = 0;
         std::uint32_t sinceMs = 0;
         std::uint32_t seenMs = 0;

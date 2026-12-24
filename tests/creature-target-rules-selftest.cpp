@@ -137,34 +137,75 @@ void TestPersons()
 void TestPersonFights()
 {
     constexpr std::uint32_t START = 0xFFFFFFFFu - 1000u;  // the clock turns over on the way
+    constexpr std::uint64_t P = 101;                      // persons
+    constexpr std::uint64_t Q = 102;
     PersonFights fights;
-    fights.Note(5, START);
+    fights.Note(P, 5, START);
     Check(!fights.For(5, START), "a first look is no fight");
     for (std::uint32_t ms = 500; ms <= 2000; ms += 500)
-        fights.Note(5, START + ms);
+        fights.Note(P, 5, START + ms);
     Check(!fights.For(5, START + 2000), "2 s are not enough");
-    fights.Note(5, START + 2500);
+    fights.Note(P, 5, START + 2500);
     Check(fights.For(5, START + 2500) == 2500, "2.5 s are, over the clock's turn");
-    Check(!fights.For(5, START + 2600), "turned away: no longer its enemy");
+    Check(!fights.For(5, START + 2600), "not looked at now: not its enemy");
     Check(!fights.For(6, START + 2500), "another enemy is not");
-    fights.Note(5, START + 4000);
-    Check(fights.For(5, START + 4000) == 4000, "back within the gap: it goes on");
-    fights.Note(5, START + 5501);
-    Check(!fights.For(5, START + 5501), "back after the gap: it begins anew");
+    Check(!fights.For(0, START + 2500), "no enemy is not");
 
-    PersonFights both;
+    // A bot does not look while it casts: how often it looks does not matter
+    for (std::uint32_t const step : {500u, 1500u, 2000u, 2200u, 3000u, PersonFights::LOOK_MS})
+    {
+        PersonFights seldom;
+        std::uint32_t first = 0;
+        for (std::uint32_t ms = 0; ms <= 30000 && !first; ms += step)
+        {
+            seldom.Note(P, 5, START + ms);
+            first = seldom.For(5, START + ms);
+        }
+        Check(first >= PersonFights::DWELL_MS && first < PersonFights::DWELL_MS + step,
+              "it counts at the first look after 2.5 s");
+    }
+    PersonFights away;
+    away.Note(P, 5, 100);
+    away.Note(P, 5, 101 + PersonFights::LOOK_MS);
+    Check(!away.For(5, 101 + PersonFights::LOOK_MS), "not looked at for too long: it begins anew");
+
+    // One person has one fight
+    PersonFights turning;
+    std::uint32_t both = 0;
+    for (std::uint32_t ms = 0; ms <= 20000; ms += 1000)
+    {
+        std::uint64_t const guid = 1 + (ms / 2000) % 2;
+        turning.Note(P, guid, 100 + ms);
+        both += turning.For(1, 100 + ms) + turning.For(2, 100 + ms);
+    }
+    Check(!both, "back and forth between two enemies every 2 s: neither counts");
+    PersonFights paused;
+    paused.Note(P, 5, 100);
+    paused.Note(P, 5, 2600);
+    Check(paused.For(5, 2600) == 2500, "before a pause");
+    paused.Note(P, 0, 3100);
+    Check(!paused.For(5, 3100), "it fights no creature");
+    paused.Note(P, 5, 3600);
+    Check(!paused.For(5, 3600), "after a look at which it fought none it begins anew");
+
+    PersonFights two;
     for (std::uint32_t ms = 0; ms <= 3000; ms += 500)
     {
-        both.Note(1, 100 + ms);
+        two.Note(P, 1, 100 + ms);
         if (ms >= 500)
-            both.Note(2, 100 + ms);
+            two.Note(Q, 2, 100 + ms);
     }
-    Check(both.For(1, 3100) == 3000 && both.For(2, 3100) == 2500, "two persons on two enemies, each with its time");
-    for (std::uint64_t guid = 11; guid <= 13; ++guid)
-        both.Note(guid, 3600);
-    both.Note(2, 3600);
-    Check(both.For(2, 3600) == 3000, "a fifth enemy takes the place of the one seen longest ago");
-    Check(!PersonFights().For(0, 0), "no enemy, no fight");
+    Check(two.For(1, 3100) == 3000 && two.For(2, 3100) == 2500, "two persons on two enemies, each with its time");
+    two.Note(Q, 1, 3100);
+    Check(two.For(1, 3100) == 3000 && !two.For(2, 3100), "two persons on one enemy: the longer time");
+    for (std::uint64_t person = 103; person <= 105; ++person)
+        two.Note(person, 0, 3600);
+    two.Note(P, 1, 3600);
+    Check(two.For(1, 3600) == 3500, "persons without a fight take no place");
+    for (std::uint64_t person = 103; person <= 105; ++person)
+        two.Note(person, 11, 4100);
+    two.Note(P, 1, 4100);
+    Check(two.For(1, 4100) == 4000, "a fifth person takes the place of the one seen longest ago");
 }
 
 void TestTank()
