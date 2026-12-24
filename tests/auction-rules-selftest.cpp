@@ -1382,6 +1382,11 @@ void CheckPricingHand()
 {
     AuctionConfig const config;
     Check(OutBid(0) == 1 && OutBid(19) == 1 && OutBid(100) == 5 && OutBid(1501) == 75, "the outbid step");
+    Check(UnnamedRefusalOf(ERROR_HIGHER_BID, false) == AuctionWords::Reason::Outbid &&
+              UnnamedRefusalOf(ERROR_BID_INCREMENT, true) == AuctionWords::Reason::Outbid &&
+              UnnamedRefusalOf(0, true) == AuctionWords::Reason::Purse &&
+              UnnamedRefusalOf(0, false) == AuctionWords::Reason::Unanswered,
+          "a low bid is outbid, whatever the purse; another silent refusal as before");
     Check(Deposit(FACTION_FEES, 0, 20, SECONDS_24H) == 100 && Deposit(FACTION_FEES, 0, 1, SECONDS_48H) == 100,
           "no sell price: the minimum at any duration");
     Check(ExpirySeconds(FACTION_FEES, 24) == SECONDS_24H, "rate 1: a listing runs its nominal time");

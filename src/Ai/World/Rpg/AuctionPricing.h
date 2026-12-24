@@ -29,6 +29,19 @@
 // CalculateAuctionOutBid; GPL v2) in the core's operation order and binary32 arithmetic.
 namespace AuctionRules
 {
+// ---- refusals ----
+// The core's answers to a bid under the next one (AuctionHouseMgr.h, checked in AuctionVisit.cpp)
+constexpr std::uint32_t ERROR_HIGHER_BID = 5;
+constexpr std::uint32_t ERROR_BID_INCREMENT = 7;
+
+// Why the core did not take a purchase, for the errors with no reason of their own (ED10b)
+inline AuctionWords::Reason UnnamedRefusalOf(std::uint32_t error, bool purseShort)
+{
+    if (error == ERROR_HIGHER_BID || error == ERROR_BID_INCREMENT)
+        return AuctionWords::Reason::Outbid;
+    return purseShort ? AuctionWords::Reason::Purse : AuctionWords::Reason::Unanswered;
+}
+
 // ---- fees ----
 // The houses as the core stores them (AuctionHouseId)
 constexpr std::uint8_t HOUSE_ALLIANCE = 2;

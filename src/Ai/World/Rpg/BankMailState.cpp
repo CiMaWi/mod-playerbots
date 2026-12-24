@@ -175,6 +175,9 @@ void WatchVisits(PlayerbotAI* botAI)
     in.reached = visit.kind != VisitKind::Auction || !auction.tried.empty() || auction.buying;
     if (std::optional<VisitEnd> const end = WatchVisit(in))
         EndVisit(botAI, *end);
+    // The watch runs before the engine, so it sees the fight before the engine stops the cast
+    else if (CutByFight(visit.kind, visit.phase == VisitPhase::Await, in.inCombat))
+        botAI->bankMail.craftData.cut = true;
     // The items a master asked for are put in where the bot stands; such a bot need not run the strategy that steps the
     // other visits
     else if (visit.kind == VisitKind::GuildBank && visit.inPlace)

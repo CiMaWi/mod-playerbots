@@ -507,6 +507,7 @@ VisitTurn StartCast(PlayerbotAI* botAI, Player* bot, CraftVisitData& visit)
         visit.lastResult = botAI->LastPrepareResult();
         return VisitTurn{VisitNext::End, visit.fire ? VisitEnd::NoStation : EndOfCastResult(visit.lastResult)};
     }
+    visit.cut = false;
     visit.castMs = getMSTime();
     visit.castBoundMs = StepBoundMs(spell);
     return VisitTurn{VisitNext::Await};
@@ -548,7 +549,7 @@ VisitTurn AwaitFire(Player* bot, CraftVisitData& visit)
     if (getMSTimeDiff(visit.castMs, getMSTime()) >= visit.castBoundMs)
     {
         ++visit.refused;
-        return VisitTurn{VisitNext::End, VisitEnd::NoStation};
+        return VisitTurn{VisitNext::End, CutOr(visit.cut, VisitEnd::NoStation)};
     }
     return VisitTurn{VisitNext::Pending};
 }
@@ -614,7 +615,7 @@ VisitTurn AwaitCast(PlayerbotAI* botAI, Player* bot)
     if (!made)
     {
         if (getMSTimeDiff(visit.castMs, getMSTime()) >= visit.castBoundMs)
-            return VisitTurn{VisitNext::End, VisitEnd::Timeout};
+            return VisitTurn{VisitNext::End, CutOr(visit.cut, VisitEnd::Timeout)};
         return VisitTurn{VisitNext::Pending};
     }
     visit.castBoundMs = 0;
@@ -622,7 +623,7 @@ VisitTurn AwaitCast(PlayerbotAI* botAI, Player* bot)
     {
         ++visit.refused;
         Item* target = nullptr;
-        return VisitTurn{VisitNext::End, CheckCast(bot, visit, target).value_or(VisitEnd::Done)};
+        return VisitTurn{VisitNext::End, CutOr(visit.cut, CheckCast(bot, visit, target).value_or(VisitEnd::Done))};
     }
     ++visit.made;
     return VisitTurn{VisitNext::Continue};

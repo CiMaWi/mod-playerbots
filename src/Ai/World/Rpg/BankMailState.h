@@ -125,6 +125,7 @@ struct CraftVisitData
     uint32 refused{0};        // casts the core did not start, or that made nothing
     uint32 castMs{0};         // when the awaited cast started
     uint32 castBoundMs{0};    // how long it may stay current: the step bound or its cast time, the larger
+    bool cut{false};          // a fight cut the awaited cast (ED10b)
     uint32 productBefore{0};  // the product's count in the bags before the cast
     uint32 sourceBefore{0};   // the first reagent's or the processed item's count before the cast
     uint32 guildOrder{0};     // the guild order the casts are for (guilds WGU4c); 0 = the bot's own craft

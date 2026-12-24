@@ -934,8 +934,11 @@ void WriteRefusedRow(Player* bot, AuctionWords::Reason reason, uint64 price, uin
                            {{"age", static_cast<float>(age)}, {"kind", static_cast<float>(kind)}}, entry);
 }
 
-// The core's reason for a purchase it did not take. It answers a gone auction, the bot's own and a restricted account
-// with an error; a price under the next bid, an auctioneer out of reach and a short purse it refuses silently, and of
+static_assert(ERR_AUCTION_HIGHER_BID == AuctionRules::ERROR_HIGHER_BID &&
+              ERR_AUCTION_BID_INCREMENT == AuctionRules::ERROR_BID_INCREMENT);
+
+// The core's reason for a purchase it did not take. It answers a gone auction, the bot's own, a restricted account and
+// a price under the next bid with an error; an auctioneer out of reach and a short purse it refuses silently, and of
 // those only the purse can be told apart without reading the auction
 AuctionWords::Reason RefusalOf(uint32 error, bool purseShort)
 {
@@ -948,7 +951,7 @@ AuctionWords::Reason RefusalOf(uint32 error, bool purseShort)
         case ERR_AUCTION_RESTRICTED_ACCOUNT:
             return AuctionWords::Reason::Restricted;
         default:
-            return purseShort ? AuctionWords::Reason::Purse : AuctionWords::Reason::Unanswered;
+            return AuctionRules::UnnamedRefusalOf(error, purseShort);
     }
 }
 
