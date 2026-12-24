@@ -3407,7 +3407,7 @@ inline void Routes(std::vector<Check>& checks)
     paying.xpBase = 840;
     paying.copperReward = 500;
     auto const worthAt = [&](float /*copper*/)
-    { return Take::Worth(nullptr, paying, poor.level, poor.race, poor.cls, 0, [](std::uint32_t) { return 0.0f; }); };
+    { return Take::Worth(nullptr, paying, poor.level, 0, poor.race, poor.cls, 0, [](std::uint32_t) { return 0.0f; }); };
     float const before = worthAt(poorModel.need.factor);
     float const after = worthAt(RouteWeightsFor(poorModel).copper);
     constexpr std::uint32_t SHORT_SPOT = 31;

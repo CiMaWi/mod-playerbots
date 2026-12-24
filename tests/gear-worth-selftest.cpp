@@ -1232,6 +1232,40 @@ std::array<int, ASK_RULES> AskBreaks(AskCase const& at, CraftedAsks::Ask const& 
     return broken;
 }
 
+// Profession coverage WPC48: the gem or scroll nobody lists. 1: most above its value; 2: less above it; 3: worth its
+// value only
+void CheckUpgradeAsks()
+{
+    std::vector<CraftedUses::Upgrade> const upgrades = {{1, 101, 755, 500}, {2, 102, 333, 800}, {3, 103, 755, 900}};
+    std::map<std::uint32_t, CraftedAsks::Read> const unlisted = {
+        {1, {2000, 4, 0}}, {2, {1500, 8, 0}}, {3, {900, 4, 0}}};
+    CraftedAsks::Buyer const buyer{30, 100000, {}};
+    auto const ask = [&upgrades](CraftedAsks::Buyer const& who, std::map<std::uint32_t, CraftedAsks::Read> const& reads,
+                                 bool offered)
+    {
+        return CraftedAsks::UpgradeAsk(upgrades, who, offered,
+                                       [&reads](CraftedUses::Upgrade const& one) { return reads.at(one.item); });
+    };
+    std::optional<CraftedAsks::Ask> const best = ask(buyer, unlisted, false);
+    Check(best && best->item == 1 && best->reference == 500 && best->limit == 2000,
+          "upgrade ask: the unlisted one most worth above its value, one a visit, at its line's ceiling");
+    Check(!ask(buyer, unlisted, true), "upgrade ask: none where the visit's upgrade line has an offer");
+    // the control: the best one listed is the upgrade line's, never asked for
+    auto listed = unlisted;
+    listed[1].offerCopper = 700;
+    std::optional<CraftedAsks::Ask> const other = ask(buyer, listed, false);
+    Check(other && other->item == 2, "upgrade ask: a listed one is not asked for");
+    auto worthless = unlisted;
+    worthless[1].worth = worthless[2].worth = 0;
+    Check(!ask(buyer, worthless, false), "upgrade ask: none for a bot nothing fits, nor one worth just its value");
+    std::optional<CraftedAsks::Ask> const poor = ask({30, 499, {}}, unlisted, false);
+    Check(!poor, "upgrade ask: none it could not pay");
+    std::optional<CraftedAsks::Ask> const short_ = ask({30, 700, {}}, unlisted, false);
+    Check(short_ && short_->item == 1, "upgrade ask: only what the purse covers is weighed");
+    Check(!ask({30, 100000, {1.0f, 8.0f}}, unlisted, false),
+          "upgrade ask: none whose limit, at a short bot's need factor, lies under the reference value");
+}
+
 bool SameAsk(std::optional<CraftedAsks::Ask> const& a, std::optional<CraftedAsks::Ask> const& b)
 {
     return a.has_value() == b.has_value() && (!a || (a->item == b->item && a->slot == b->slot && a->limit == b->limit));
@@ -1400,6 +1434,7 @@ int main()
     CheckNoOfferSlot();
     CheckScroll();
     CheckAsks();
+    CheckUpgradeAsks();
     PrintLadder();
     PrintScrollTable();
 

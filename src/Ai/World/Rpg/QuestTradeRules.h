@@ -101,6 +101,13 @@ inline bool Takes(std::vector<Lack> const& lacks, std::uint64_t budget, std::uin
            (waiting < WAITING_MAX && CostOf(lacks) <= static_cast<double>(std::min<std::uint64_t>(budget, purse)));
 }
 
+// Whether a quest of traded items leaves its skill path the units it uses for something else (`used`): what the bot
+// holds covers both, or the path uses none
+inline bool Spares(std::uint32_t held, std::uint32_t used, std::uint32_t wanted)
+{
+    return !used || held >= used + wanted;
+}
+
 // Whether the bot takes a quest whose items vendors sell for this much together: it keeps at least what it pays
 inline bool PaysVendors(std::uint64_t cost, std::uint64_t purse) { return cost <= purse / 2; }
 }  // namespace QuestTrade

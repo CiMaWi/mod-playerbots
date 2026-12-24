@@ -42,10 +42,8 @@
 #include "EnchantPieces.h"
 #include "FailedAttemptRules.h"
 #include "FarTaste.h"
-#include "Formulas.h"
 #include "GatherLive.h"
 #include "GatherRules.h"
-#include "GearWorthInput.h"
 #include "GoalInterface.h"
 #include "GoalsJobInputs.h"
 #include "Group.h"
@@ -69,7 +67,6 @@
 #include "PlannerIndexes.h"
 #include "PlannerInternal.h"
 #include "PlannerPool.h"
-#include "PlannerQuestTrade.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -82,9 +79,7 @@
 #include "QuestGroupConfig.h"
 #include "QuestGroupRules.h"
 #include "QuestLogWalk.h"
-#include "QuestPlaceGate.h"
 #include "RandomPlayerbotMgr.h"
-#include "ReputationMgr.h"
 #include "RouteService.h"
 #include "SkillPathLive.h"
 #include "SpellAuras.h"
@@ -400,16 +395,17 @@ void FillBankMail(Player* bot, Snapshot& snapshot)
     snapshot.bankFreeSlots = known.bank.freeSlots;
 }
 
-void AnswerTakes(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
-void AnswerUpgrades(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
-
 // FillSnapshot and the game's answer about takes with its PerfMonitor row (map-thread microseconds per snapshot; rows
 // `planner take key` and `planner take set` are the answer's share, `planner upgrades` the reward items' scoring)
 Snapshot TimedSnapshot(Player* bot, uint32 stateVersion, GoalApply::BotGoals& goals)
 {
     auto const started = std::chrono::steady_clock::now();
     Snapshot snapshot = FillSnapshot(bot, stateVersion);
+    snapshot.craftQuest = CraftQuestOf(bot);
+    if (snapshot.craftQuest)
+        snapshot.craftMinutes = static_cast<float>(goals.path->quest.minutes);
     AnswerTakes(bot, snapshot, goals);
+    FillSupplied(bot, snapshot, goals.path.get());
     AnswerUpgrades(bot, snapshot, goals);
     auto const us =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
@@ -1083,7 +1079,8 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
         // WS18g: its class trainers on its map within the errand walk and its riding trainers in reach, as services
         if (questing && !sick)
         {
-            auto const serve = [&situation](WorldTravel::ErrandKind kind, Goals::StopSeen const& seen) {
+            auto const serve = [&situation](WorldTravel::ErrandKind kind, Goals::StopSeen const& seen)
+            {
                 situation.servicePlaces.push_back(
                     {kind, {seen.place.map, seen.place.x, seen.place.y, seen.place.z}, seen.entry});
             };
@@ -1254,215 +1251,6 @@ RepairPrice PriceRepair(Player* bot)
             for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
                 AddRepair(price, bag->GetItemByPos(static_cast<uint8>(slot)));
     return price;
-}
-
-// The game's answer (questing WQ41a, decision WQ.47): the planner reads it at any distance, on every map. The filter
-// before the ask only saves work: the core refuses a quest of the other side or below its minimum level itself, and
-// a quest at or below GetGrayLevel is grey to Take::IsGrey too (one line since WQ34). A quest whose availability reads
-// the world's events or states is not asked (QuestRecord::worldState, CONTRACT C3); the index walks in id order, so the
-// answer is sorted. questing-4 QU5: the record's race mask is not the core's own where the index narrowed a class
-// quest version to its home's races, so that test (QuestRecord::AllowsRaces, as the accept's) decides; it covers the
-// side
-void FillTakeable(Player* bot, Snapshot& snapshot)
-{
-    if (PlannerPool::IsWorkerThread())
-        LOG_ERROR("playerbots", "Thread check: planner take set built on a worker");
-    RowTimer const timer("planner take set");
-    snapshot.takeable.clear();
-    std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
-    if (!quests)
-        return;
-    std::uint8_t const level = bot->GetLevel();
-    std::int32_t const grey = Acore::XP::GetGrayLevel(level);
-    std::uint32_t const races = bot->getRaceMask();
-    for (QuestRecord const& record : quests->quests)
-    {
-        if (record.minLevel > level || record.worldState || !record.AllowsRaces(races))
-            continue;
-        if (record.level > 0 && record.level <= grey)
-            continue;
-        if (Quest const* quest = sObjectMgr->GetQuestTemplate(record.id); quest && bot->CanTakeQuest(quest, false) &&
-                                                                          PlaceGate::GiverOpen(bot, *quests, record) &&
-                                                                          ItemsInReach(bot, record, *quest))
-            snapshot.takeable.push_back(record.id);
-    }
-}
-
-// questing-2 QS5 (d), strength SG9 (SG.5): the lag a reward item closes on its slot (Strength::ClosedLag, in tenths of
-// a weighted level; the slot is the gear worth reader's, the item's level its template's, an heirloom's the reference),
-// read for the reward items of the log's quests and the takeable ones (a red or grey quest is worth nothing); per
-// quest its best item, fixed or chosen, as the reward choice takes one. An item the bot may wear once it has the level
-// counts: the quest is done later. questing-4 QU12: also the best item further down each one's chain
-// (Take::ChainUpgrade). The worn gear is read once per fill, and each quest's items once
-void FillUpgrades(Player* bot, Snapshot& snapshot)
-{
-    if (PlannerPool::IsWorkerThread())
-        LOG_ERROR("playerbots", "Thread check: planner upgrades read on a worker");
-    RowTimer const timer("planner upgrades");
-    snapshot.upgrades.clear();
-    snapshot.chainUpgrades.clear();
-    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-    std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
-    if (!botAI || !quests)
-        return;
-    std::vector<std::uint32_t> asked = snapshot.takeable;
-    for (QuestSlot const& slot : snapshot.quests)
-        if (slot.quest)
-            asked.push_back(slot.quest);
-    std::sort(asked.begin(), asked.end());
-    asked.erase(std::unique(asked.begin(), asked.end()), asked.end());
-    std::optional<GearWorth::InputReader> reader;  // set up at the first item with an equipment slot
-    Strength::GearReading const worn = Strength::ReadGear(bot);
-    std::vector<std::pair<std::uint32_t, std::uint32_t>>
-        scored;  // (quest, the lag its best item closes, in tenths): chains share quests
-    auto const lagOf = [&](QuestRecord const& record) -> std::uint32_t
-    {
-        for (auto const& [id, tenths] : scored)
-            if (id == record.id)
-                return tenths;
-        Quest const* quest = sObjectMgr->GetQuestTemplate(record.id);
-        if (!quest)
-            return 0;
-        std::uint32_t best = 0;
-        auto const read = [&](uint32 item)
-        {
-            ItemTemplate const* proto = item ? sObjectMgr->GetItemTemplate(item) : nullptr;
-            if (!proto || proto->InventoryType == INVTYPE_NON_EQUIP)
-                return;
-            InventoryResult const use = bot->CanUseItem(proto);
-            if (use != EQUIP_ERR_OK && use != EQUIP_ERR_CANT_EQUIP_LEVEL_I)
-                return;
-            if (!reader)
-                reader.emplace(botAI);
-            if (std::optional<GearWorth::LiveInput> const input = reader->Read(proto, 0))
-            {
-                std::uint32_t const itemLevel =
-                    proto->ScalingStatDistribution ? Strength::ReferenceItemLevel(worn.gear.level) : proto->ItemLevel;
-                float const closed = Strength::ClosedLag(worn.gear, input->slot, itemLevel);
-                best = std::max(best, static_cast<std::uint32_t>(std::lround(closed * Take::LAG_UNITS)));
-            }
-        };
-        for (uint32 const item : quest->RewardItemId)
-            read(item);
-        for (uint32 const item : quest->RewardChoiceItemId)
-            read(item);
-        scored.emplace_back(record.id, best);
-        return best;
-    };
-    for (std::uint32_t const id : asked)
-    {
-        QuestRecord const* record = quests->Find(id);
-        if (!record || !(Take::ColourShare(Take::ColourOf(*record, snapshot.level)) > 0.0f))
-            continue;
-        if (std::uint32_t const tenths = lagOf(*record))
-            snapshot.upgrades.emplace_back(id, tenths);
-        if (std::uint32_t const tenths =
-                Take::ChainUpgrade(*quests, *record, snapshot.level, snapshot.race, snapshot.cls, lagOf))
-            snapshot.chainUpgrades.emplace_back(id, tenths);
-    }
-}
-
-namespace
-{
-// What the game's answer depends on, as the plan text names it (WQ41a): the level, the log (its quests and their
-// states), the rewarded quests, the skills (every skill a quest asks for is a snapshot skill) and the standings, and
-// the index it walks. The full pass costs more than the snapshot's other gathers together (lab13, run
-// scenario-1795758758745: 628 of 839 us per snapshot), so it runs only when this key changed. What else the game
-// reads (items, auras, the bot's zone or area, spells, achievements, the daily and weekly resets) waits for the next
-// change, at most TAKE_ANSWER_MS (WQ41b: every answer has an exit), or an order's end at a giver (AskTakesAgain); the
-// accept at the giver stays the authority
-constexpr uint32 TAKE_ANSWER_MS = 5 * MINUTE * IN_MILLISECONDS;
-
-std::uint64_t TakeKey(Player* bot, Snapshot const& snapshot, QuestIndex const* quests)
-{
-    std::uint64_t key = 14695981039346656037ull;  // FNV-1a over 64-bit words
-    auto const mix = [&key](std::uint64_t value)
-    {
-        key ^= value;
-        key *= 1099511628211ull;
-    };
-    mix(reinterpret_cast<std::uintptr_t>(quests));
-    mix(snapshot.level);
-    for (QuestSlot const& slot : snapshot.quests)
-        mix((static_cast<std::uint64_t>(slot.quest) << 32) | slot.state);
-    mix(snapshot.rewardedQuests.size());
-    for (std::uint32_t const quest : snapshot.rewardedQuests)
-        mix(quest);
-    for (Skill const& skill : snapshot.skills)
-        mix((static_cast<std::uint64_t>(skill.id) << 16) | skill.value);
-    for (auto const& [listId, faction] : bot->GetReputationMgr().GetStateList())
-        mix((static_cast<std::uint64_t>(faction.ID) << 32) | static_cast<std::uint32_t>(faction.Standing));
-    return key;
-}
-
-void AnswerTakes(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals)
-{
-    std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
-    std::uint64_t key = 0;
-    {
-        RowTimer const timer("planner take key");
-        key = TakeKey(bot, snapshot, quests.get());
-    }
-    uint32 const nowMs = getMSTime();
-    if (key == goals.takeKey && getMSTimeDiff(goals.takeMs, nowMs) < TAKE_ANSWER_MS)
-    {
-        snapshot.takeable = goals.takeable;
-        return;
-    }
-    FillTakeable(bot, snapshot);
-    goals.takeKey = key;
-    goals.takeMs = nowMs;
-    goals.takeable = snapshot.takeable;
-}
-
-// What the reward upgrades depend on: the level, the worn items, the quests asked (the log's and the takeable). The
-// earn rate and the proficiencies wait for the next change, at most TAKE_ANSWER_MS
-std::uint64_t UpgradeKey(Player* bot, Snapshot const& snapshot)
-{
-    std::uint64_t key = 14695981039346656037ull;  // FNV-1a over 64-bit words
-    auto const mix = [&key](std::uint64_t value)
-    {
-        key ^= value;
-        key *= 1099511628211ull;
-    };
-    mix(snapshot.level);
-    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-    {
-        Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        mix(item ? (static_cast<std::uint64_t>(item->GetEntry()) << 32) |
-                       static_cast<std::uint32_t>(item->GetInt32Value(ITEM_FIELD_RANDOM_PROPERTIES_ID))
-                 : 0);
-    }
-    for (QuestSlot const& slot : snapshot.quests)
-        mix(slot.quest);
-    mix(snapshot.takeable.size());
-    for (std::uint32_t const quest : snapshot.takeable)
-        mix(quest);
-    return key;
-}
-
-void AnswerUpgrades(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals)
-{
-    std::uint64_t const key = UpgradeKey(bot, snapshot);
-    uint32 const nowMs = getMSTime();
-    if (key == goals.upgradeKey && getMSTimeDiff(goals.upgradeMs, nowMs) < TAKE_ANSWER_MS)
-    {
-        snapshot.upgrades = goals.upgrades;
-        snapshot.chainUpgrades = goals.chainUpgrades;
-        return;
-    }
-    FillUpgrades(bot, snapshot);
-    goals.upgradeKey = key;
-    goals.upgradeMs = nowMs;
-    goals.upgrades = snapshot.upgrades;
-    goals.chainUpgrades = snapshot.chainUpgrades;
-}
-}  // namespace
-
-void AskTakesAgain(PlayerbotAI* botAI)
-{
-    if (botAI && botAI->planner.goals)
-        botAI->planner.goals->takeKey = 0;
 }
 
 Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)

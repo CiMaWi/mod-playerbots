@@ -13,10 +13,16 @@
 #include "AiObjectContext.h"
 #include "AuctionIndex.h"
 #include "AuctionPricing.h"
+#include "AuctionReference.h"
+#include "BankMailState.h"
+#include "DBCStores.h"
 #include "GameTime.h"
+#include "GearLines.h"
 #include "GemReader.h"
 #include "Item.h"
 #include "ObjectMgr.h"
+#include "PlannerIndexes.h"
+#include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -331,6 +337,74 @@ std::optional<AuctionRules::BuyLine> EnchantPieces::ScrollLineAt(PlayerbotAI* bo
 
     std::size_t const chosen = ScrollWorth::Choose(offers, spendable);
     return GearWorth::GearLine(offers[chosen].item, offers[chosen].worth, 0, reader->Weight());
+}
+
+namespace
+{
+// The scrolls and gems a player can make (CraftedUses::Upgrades), read once per recipe index, reference table and map
+// thread; empty until both are built
+std::vector<CraftedUses::Upgrade> const& UpgradesNow()
+{
+    thread_local std::weak_ptr<Recipes::RecipeIndex const> source;
+    thread_local std::weak_ptr<AuctionRules::Table const> priced;
+    thread_local std::vector<CraftedUses::Upgrade> upgrades;
+    std::shared_ptr<Recipes::RecipeIndex const> const recipes =
+        Planner::RecipeIndexReady() ? Planner::CurrentRecipeIndex() : nullptr;
+    std::shared_ptr<AuctionRules::Table const> const reference = AuctionReference::Current();
+    if (!recipes || !reference)
+        upgrades.clear();
+    else if (source.lock() != recipes || priced.lock() != reference)
+        upgrades = CraftedUses::Upgrades(*recipes, reference.get());
+    source = recipes;
+    priced = reference;
+    return upgrades;
+}
+}  // namespace
+
+std::optional<CraftedAsks::Ask> EnchantPieces::AskAt(PlayerbotAI* botAI, AuctionIndex::Snapshot const& snapshot,
+                                                     uint8 houseId, std::vector<uint32> const& only, uint64 spendable)
+{
+    if (!botAI->KeepsPossessions())
+        return std::nullopt;
+    Player* bot = botAI->GetBot();
+    uint64 const ownGuid = bot->GetGUID().GetRawValue();
+    std::optional<ScrollReader> reader;  // set up at the first one the bot could use
+    std::optional<bool> socketed;        // a worn piece has a socket: without one no gem is weighed
+    auto const read = [&](CraftedUses::Upgrade const& upgrade)
+    {
+        CraftedAsks::Read out;
+        if (!only.empty() && std::find(only.begin(), only.end(), upgrade.item) == only.end())
+            return out;
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(upgrade.item);
+        if (!IsUpgrade(proto))
+            return out;
+        if (proto->Class == ITEM_CLASS_GEM)
+        {
+            if (!socketed)
+            {
+                socketed = false;
+                for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+                    if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                        socketed = *socketed || item->HasSocket();
+            }
+            GemPropertiesEntry const* properties =
+                *socketed ? sGemPropertiesStore.LookupEntry(proto->GemProperties) : nullptr;
+            if (!properties ||
+                !GemReader::FitsWorn(bot, GemReader::GemOfEnchant(properties->spellitemenchantement, nullptr)))
+                return out;
+        }
+        if (bot->CanUseItem(proto) != EQUIP_ERR_OK || bot->HasItemCount(upgrade.item, 1, true) ||
+            BankMail::UnitsOf(botAI->bankMail.mail.units, upgrade.item))
+            return out;
+        if (!reader)
+            reader.emplace(botAI);
+        ScrollReader::Target const target = reader->UpgradeOf(proto);
+        if (target.worth)
+            out = {target.worth, target.slot, GearWorth::CheapestLotHere(snapshot, upgrade.item, houseId, ownGuid)};
+        return out;
+    };
+    return CraftedAsks::UpgradeAsk(UpgradesNow(), {bot->GetLevel(), spendable, Planner::CopperWeightOf(botAI)}, false,
+                                   read);
 }
 
 std::vector<EnchantPieces::ScrollUse> EnchantPieces::ScrollUsesOf(PlayerbotAI* botAI, std::vector<Item*> const& scrolls)

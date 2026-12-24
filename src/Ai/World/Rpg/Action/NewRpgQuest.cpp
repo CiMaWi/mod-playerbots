@@ -150,6 +150,7 @@ std::vector<Planner::QuestFields::Need> SlotNeeds(Player* bot, Planner::QuestInd
 {
     Planner::QuestFields::Pricing pricing{};
     pricing.level = bot->GetLevel();  // a quest that is red for the bot gives no need (questing-2 QS.6)
+    pricing.craftQuest = Planner::CraftQuestOf(bot);
     Group const* group = bot->GetGroup();
     return Planner::QuestFields::Needs(index, slots, static_cast<uint8>(bot->GetTeamId()), pricing,
                                        group ? group->GetMembersCount() : 1, givenUp);

@@ -1514,7 +1514,8 @@
             ],
             "needs": [
                 "{repo}/tests/fixtures/recipe-index-dump.txt",
-                "{repo}/tests/fixtures/item-use-dump.txt"
+                "{repo}/tests/fixtures/item-use-dump.txt",
+                "{repo}/tests/fixtures/profession-quests.tsv"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -1567,7 +1568,8 @@
                 "{repo}"
             ],
             "needs": [
-                "{repo}/tests/fixtures/recipe-index-dump.txt"
+                "{repo}/tests/fixtures/recipe-index-dump.txt",
+                "{repo}/tests/fixtures/profession-quests.tsv"
             ],
             "success": "SKILL path selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },

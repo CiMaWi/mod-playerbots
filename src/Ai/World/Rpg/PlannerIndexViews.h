@@ -10,8 +10,10 @@
 #include <cstdint>
 #include <memory>
 #include <unordered_set>
+#include <vector>
 
 class Player;
+class Quest;
 
 // Read access to the planner's published indexes and views
 namespace Planner
@@ -50,6 +52,12 @@ std::unordered_set<std::uint32_t> AbsentEventCreatureSpawns();
 std::unordered_set<std::uint32_t> AbsentEventObjectSpawns();
 // World thread: the point's zone and area on its loaded map; false when the map is not loaded or the area unknown
 bool ResolveArea(std::uint32_t mapId, float x, float y, float z, std::uint32_t& zoneId, std::uint32_t& areaId);
+
+// Startup, world thread (profession coverage WPC7a): the spells a quest's reward spell teaches, and whether the taking
+// gives the item it asks for: its start item (at least one, Player::GiveQuestSourceItem) or a reward of a quest that
+// must be rewarded first
+std::vector<std::uint32_t> TaughtByReward(Quest const& quest);
+bool GivenWithQuest(Quest const& quest, std::uint32_t item, std::uint32_t count);
 
 // Any thread: the published quest index (null before the build); a reader keeps its copy alive
 std::shared_ptr<QuestIndex const> Quests();

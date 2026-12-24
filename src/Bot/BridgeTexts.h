@@ -971,6 +971,8 @@ inline constexpr char const* QUEST_GIVEN_UP = "You tried that quest before and g
 inline constexpr char const* QUEST_IMPOSSIBLE = "That is a quest you cannot finish.";
 inline constexpr char const* QUEST_OUTRANKED = "You have other quests that come first.";
 inline constexpr char const* QUEST_ABROAD = "The quests of this land are for its own young folk, not for you.";
+inline constexpr char const* QUEST_CRAFT_CHOICE =
+    "That quest binds you to one branch of your craft for life, and you have not chosen it.";
 
 // What the model is told when the reason is only_talk (LC29a): the one who asked is another bot, and the act is more
 // than speech.
@@ -1478,6 +1480,8 @@ inline constexpr char const* PROF_PROVIDED = "You follow no craft of your own.";
 inline constexpr char const* PROF_NOTHING = "You have no profession.";
 inline constexpr char const* PROF_MAKING = ", making things to get better at it, towards ";
 inline constexpr char const* PROF_TOWARDS = ", working towards ";
+inline constexpr char const* PROF_QUEST = "the quest {quest}, for what it teaches";
+inline constexpr char const* PROF_AND = " and ";
 inline constexpr char const* PROF_NO_GOAL = ", with nothing more in view";
 inline constexpr char const* PROF_GOAL_RECIPE = "a recipe you cannot make yet";
 inline constexpr char const* PROF_GOAL_NODE = "a kind of node you cannot gather yet";

@@ -139,7 +139,10 @@ enum class Refusal : uint8_t
     QuestAbroad,       // of another race's start zone.
     // LC29a: the partner is a bot and the act is no speech (PartnerRefusal). The catalogue lists it for every
     // such act; no row names it.
-    OnlyTalk
+    OnlyTalk,
+    // AcceptQuest (WPC45a), last so that the world log's ids stay: the quest teaches a specialisation the bot's skill
+    // path did not choose.
+    QuestCraftChoice
 };
 
 // Formation only: the wire shapes, mapped to playerbots formations (close -> near, spread -> far, line -> line).

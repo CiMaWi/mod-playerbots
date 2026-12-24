@@ -1243,7 +1243,8 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
                                         led.units, buyer.now, bot->GetGUID().GetCounter()});
         WriteBuyRow(bot, AuctionWords::Choice::Skip, choice.reason, price, ceiling, cost, spendable, owner,
                     line.useSlot, line.item,
-                    asks && ((bag && line.item == visit.bagAsk) || (gear && line.item == visit.gearAsk)));
+                    asks && ((bag && line.item == visit.bagAsk) || (gear && line.item == visit.gearAsk) ||
+                             line.item == visit.upgradeAsk));
         WriteFactorRow(botAI, bot, choice.reason, FactorPercent(line), owner, worth, units, line.item);
         return false;
     }
@@ -1281,7 +1282,8 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
 // worn gear are current. Without a line, one no_offer row per slot the bot would fill (empty or lagging; EC32): demand
 // without supply, for the market's readers (item 0, the slot as the value). On the strength buy trip (SG7, PLAN 3.4)
 // only the lines of slots behind stay, the one that lags most first. Off the strength trip then the upgrade line of a
-// scroll or gem (profession coverage WPC36b, item use WI22d, EnchantPieces::ScrollLineAt), and last the piece of gear a
+// scroll or gem (profession coverage WPC36b, item use WI22d, EnchantPieces::ScrollLineAt), where none is listed an ask
+// for the one most worth to the bot (WPC48, EnchantPieces::AskAt), and last the piece of gear a
 // crafter could make that the bot asks for (economy EC55b, GearWorth::AskAt): a line that finds no offer within its
 // limit and leaves the ask, after a gear purchase of the visit none
 void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot const& index, uint8 houseId)
@@ -1318,13 +1320,27 @@ void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot cons
     if (trip.on)
         return;
     auto const scrollStarted = std::chrono::steady_clock::now();
+    bool listed = false;
     if (std::optional<AuctionRules::BuyLine> const scroll =
             EnchantPieces::ScrollLineAt(botAI, index, houseId, visit.only, spendable))
+    {
         visit.gearLines.push_back(*scroll);
+        listed = true;
+    }
     RecordStep("auction scroll line", scrollStarted);
     if (GearWorth::BuysNoGear(spendable))
         return;
     auto const askStarted = std::chrono::steady_clock::now();
+    if (!listed)
+        if (std::optional<CraftedAsks::Ask> const ask =
+                EnchantPieces::AskAt(botAI, index, houseId, visit.only, spendable))
+        {
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(ask->item);
+            AuctionRules::BuyLine line = GearWorth::GearLine(ask->item, ask->worth, 0, Planner::CopperWeightOf(botAI));
+            line.excessUnitWorth = proto ? proto->SellPrice : 0;
+            visit.upgradeAsk = ask->item;
+            visit.gearLines.push_back(line);
+        }
     if (std::optional<CraftedAsks::Ask> const ask =
             GearWorth::AskAt(botAI, index, houseId, visit.only, visit.gearOffered, spendable))
     {
@@ -1567,6 +1583,12 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
     bool mailbox = false;
     uint64 committed = 0;
     std::vector<uint32> taken;  // the inputs of the products chosen
+    std::vector<uint64> waits;  // WPC42: the waits the path's queue and the products chosen cast in
+    if (path)
+        for (SkillPath::Craft const& craft : path->queue)
+            if (Recipes::Recipe const* queued = craft.source ? nullptr : recipes->RecipeOf(craft.spell))
+                if (uint64 const wait = Recipes::WaitKey(*queued))
+                    waits.push_back(wait);
     for (Recipes::Recipe const& recipe : recipes->Recipes())
     {
         if (recipe.effect != Recipes::Effect::Make || !recipe.product || recipe.reagents.empty())
@@ -1578,6 +1600,10 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
                         [&recipe](AuctionRules::BuyLine const& line) { return line.item == recipe.product; }) ||
             std::any_of(recipe.reagents.begin(), recipe.reagents.end(), [&taken](Recipes::ItemCount const& reagent)
                         { return std::find(taken.begin(), taken.end(), reagent.item) != taken.end(); }))
+            continue;
+        // WPC42: a craft cast once per wait is bought for only where that cast is free, and for one cast
+        uint64 const wait = Recipes::WaitKey(recipe);
+        if (wait && (std::find(waits.begin(), waits.end(), wait) != waits.end() || Cooling(bot, recipe)))
             continue;
         if (!proceeds)
         {
@@ -1616,10 +1642,14 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
         own.held = bot->GetItemCount(recipe.product, true) +
                    BankMail::UnitsOf(botAI->bankMail.mail.units, recipe.product) +
                    SaleInputs::HeldCasts(reagents) * each;
+        if (wait && SaleInputs::HeldCasts(reagents))
+            continue;  // the bags hold the inputs of its one cast
 
         SaleInputs::Input in;
         in.askedUnits = entry->unmet.units;
         in.openUnits = SaleInputs::OpenUnits(*entry, own);
+        if (wait)
+            in.openUnits = std::min(in.openUnits, each);
         // An input to buy is weighed by the lots as this order would pay them: one herb wanted of a lot of 19 costs the
         // lot
         uint32 const ownCasts = SaleInputs::HeldCasts(reagents);
@@ -1649,6 +1679,8 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
         if (!here || !plan.choice.casts)
             continue;
         committed += plan.choice.spendCap;
+        if (wait)
+            waits.push_back(wait);
         plan.order.spell = recipe.spell;
         plan.order.product = recipe.product;
         for (SaleInputs::OrderInput const& input : plan.order.inputs)

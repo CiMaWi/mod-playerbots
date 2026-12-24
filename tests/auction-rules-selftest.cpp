@@ -50,6 +50,7 @@
 #include "MarketRules.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
+#include "RecipeTerms.h"
 #include "StrengthRules.h"
 #include "TraitRules.h"
 
@@ -5949,6 +5950,7 @@ void CheckRecipeMarket()
     CopperWeight const atReserve{0.5f, 0.5f};  // share 1: the ceiling is the fee
     CopperWeight const poor{0.5f, 1.0f};       // share 2: half of it
     auto const nobody = [](std::uint32_t) { return 0u; };
+    auto const anyone = [](std::uint32_t) { return true; };
     auto const payoutOf = [](std::uint32_t) { return 25u; };
     std::vector<Need> const needs = {{Kind::Learn, 3847, 400, 4345},   // a pattern only the house lists
                                      {Kind::Learn, 2389, 120, 0},      // a trainer's recipe
@@ -5960,21 +5962,75 @@ void CheckRecipeMarket()
     auto const held = [](std::uint32_t item) { return item == 2601u ? 1u : 0u; };
     auto const vendor = [](std::uint32_t item) { return item == 6272u ? 220u : 0u; };
     std::vector<BuyLine> const lines =
-        BuyList(RecipeLines(needs, Kind::Learn, atReserve, known, held, payoutOf, vendor));
+        BuyList(RecipeLines(needs, Kind::Learn, atReserve, known, held, anyone, payoutOf, vendor));
     for (BuyLine const& line : lines)
         std::cout << "  EC20 recipe line " << line.item << " x" << line.units << " ceiling " << CeilingOf(line) << '\n';
     Check(lines.size() == 1 && lines[0].item == 4345 && lines[0].units == 1 && lines[0].owner == LineOwner::Path &&
               CeilingOf(lines[0]) == 400 && lines[0].excessUnitWorth == 25,
           "EC20: the pattern only the house lists is one path line at the fee the path counted (400)");
     std::vector<BuyLine> const poorLines =
-        BuyList(RecipeLines(needs, Kind::Learn, poor, known, held, payoutOf, vendor));
+        BuyList(RecipeLines(needs, Kind::Learn, poor, known, held, anyone, payoutOf, vendor));
     Check(poorLines.size() == 1 && CeilingOf(poorLines[0]) == 200,
           "EC20: a bot short of gold pays at most the fee over its need factor (200)");
     std::vector<BuyLine> const every =
-        BuyList(RecipeLines(needs, Kind::Learn, atReserve, nobody, nobody, payoutOf, nobody));
+        BuyList(RecipeLines(needs, Kind::Learn, atReserve, nobody, nobody, anyone, payoutOf, nobody));
     Check(every.size() == 4, "control: without the known, held and vendor tests the three recipes they stop get lines");
-    Check(BuyList(RecipeLines(needs, Kind::Rank, atReserve, nobody, nobody, payoutOf, nobody)).empty(),
+    Check(BuyList(RecipeLines(needs, Kind::Rank, atReserve, nobody, nobody, anyone, payoutOf, nobody)).empty(),
           "EC20: a rank (no item) never gets a recipe line");
+
+    // WPC46: a book's line, bought at the price the path counted; none once its pool holds nothing to learn (known) or
+    // one is held
+    std::vector<Need> const book = {{Kind::Learn, 64323, 200, 45912}};
+    auto const booked = [&](auto const& knownBy, auto const& heldBy)
+    { return BuyList(RecipeLines(book, Kind::Learn, atReserve, knownBy, heldBy, anyone, payoutOf, nobody)).size(); };
+    auto const exhausted = [](std::uint32_t spell) { return spell == 64323u; };
+    auto const holding = [](std::uint32_t item) { return item == 45912u ? 1u : 0u; };
+    Check(booked(nobody, nobody) == 1, "WPC46: a book's line while its pool has something to learn");
+    Check(!booked(exhausted, nobody), "WPC46: none with the pool exhausted");
+    Check(!booked(nobody, holding), "WPC46: none while one is held");
+
+    // WPC41: the item's terms. 9500 is sold for tokens alone, 9501 asks a standing the bot lacks and no vendor stocks
+    // it, 9502 asks one it has
+    std::vector<Need> const terms = {
+        {Kind::Learn, 5001, 150, 9500}, {Kind::Learn, 5002, 150, 9501}, {Kind::Learn, 5003, 150, 9502}};
+    std::map<std::uint32_t, Recipes::RecipeSource> const sources = {{9500, {9500, 1, 400, 0, 0, 1, 0, 0}},
+                                                                    {9501, {9501, 0, 400, 0, 0, 0, 529, 5}},
+                                                                    {9502, {9502, 0, 400, 0, 0, 0, 609, 5}}};
+    std::vector<Recipes::Standing> const standings = {{529, 4}, {609, 5}};
+    auto const rankOf = [&standings](std::uint32_t faction) { return Recipes::RankIn(standings, faction); };
+    auto const usable = [&](std::uint32_t item) { return Recipes::HoldsStanding(sources.at(item), rankOf); };
+    auto const goldVendor = [&](std::uint32_t item)
+    { return Recipes::CanBuyRecipe(sources.at(item), 1, rankOf) ? sources.at(item).buyCopper : 0u; };
+    auto const anyVendor = [&](std::uint32_t item)
+    { return sources.at(item).vendors ? sources.at(item).buyCopper : 0u; };
+    auto const itemsOf = [&](auto const& usableBy, auto const& vendorOf)
+    {
+        std::vector<std::uint32_t> items;
+        for (BuyLine const& line :
+             BuyList(RecipeLines(terms, Kind::Learn, atReserve, nobody, nobody, usableBy, payoutOf, vendorOf)))
+            items.push_back(line.item);
+        return items;
+    };
+    Check(
+        itemsOf(usable, goldVendor) == std::vector<std::uint32_t>{9500, 9502},
+        "WPC41: the house's line for an item sold only for tokens and for one whose standing the bot has, none for one "
+        "whose standing it lacks");
+    Check(itemsOf(usable, anyVendor) == std::vector<std::uint32_t>{9502},
+          "control: the count of vendors stops the token item's line (caught)");
+    Check(itemsOf(anyone, goldVendor) == std::vector<std::uint32_t>{9500, 9501, 9502},
+          "control: the rank ignored buys an item the core lets the bot not use (caught)");
+
+    // WPC49: a pattern one side's vendor sells: the house's line opens for the other side only
+    Recipes::RecipeSource oneSide{9500, 1, 400, 1};
+    oneSide.goldSides = 1;
+    std::vector<Need> const sided = {{Kind::Learn, 5001, 150, 9500}};
+    auto const linesFor = [&](std::uint8_t side)
+    {
+        auto const vendorOf = [&](std::uint32_t) { return Recipes::CanBuyRecipe(oneSide, side, rankOf) ? 400u : 0u; };
+        return BuyList(RecipeLines(sided, Kind::Learn, atReserve, nobody, nobody, anyone, payoutOf, vendorOf)).size();
+    };
+    Check(linesFor(1) == 0 && linesFor(2) == 1,
+          "WPC49: no line where the bot's side has the vendor, one for the other");
 
     // the sell side: what the item teaches, and whether a craft learns it
     struct Spell
@@ -6487,6 +6543,26 @@ void CheckPieces(std::string const& root)
          {Skill::Blacksmithing, Skill::Leatherworking, Skill::Tailoring, Skill::Engineering, Skill::Jewelcrafting})
         Check(bySkill[static_cast<std::uint16_t>(skill)] > 0, "pieces: every maker of gear has some");
     Check(CraftedUses::Pieces(index, nullptr).empty(), "pieces: none before the reference table is built");
+
+    // Profession coverage WPC48: the scrolls and gems a recipe makes, for the ask of an unlisted one
+    std::vector<CraftedUses::Upgrade> const upgrades = CraftedUses::Upgrades(index, &table);
+    int wrong = 0;
+    int scrolls = 0;
+    std::set<std::uint32_t> once;
+    for (CraftedUses::Upgrade const& upgrade : upgrades)
+    {
+        ItemInput const& item = *table.Input(upgrade.item);
+        bool const scroll = Recipes::IsScrollKey(upgrade.spell);
+        Recipe const* recipe = index.RecipeOf(upgrade.spell);
+        wrong += !recipe || recipe->product != upgrade.item || item.vendorStocked || !upgrade.copper ||
+                 (!scroll && item.classId != CraftedUses::CLASS_GEM) || !once.insert(upgrade.item).second;
+        scrolls += scroll;
+    }
+    std::cout << "crafted upgrades: " << scrolls << " scrolls, " << upgrades.size() - static_cast<std::size_t>(scrolls)
+              << " gems\n";
+    Check(wrong == 0 && scrolls > 50 && upgrades.size() - static_cast<std::size_t>(scrolls) > 100,
+          "upgrades: every scroll and gem a recipe makes and a player can trade, once");
+    Check(CraftedUses::Upgrades(index, nullptr).empty(), "upgrades: none before the reference table is built");
 }
 
 // The print's model of a bot [E]: gear scored by a few stat weights, chosen by the main stat of what it wears. The
