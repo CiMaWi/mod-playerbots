@@ -14,6 +14,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
+#include "SpellAuraDefines.h"
 #include "Steering.h"
 #include "TankTargetValue.h"
 #include "TargetRules.h"
@@ -102,7 +103,8 @@ CreatureTargetRules::Facts CreatureTargetReader::Read(Unit* enemy)
     facts.ordered =
         (skull && guid == skull) || std::find(prioritized.begin(), prioritized.end(), guid) != prioritized.end();
     facts.dying = EstimatedLifeSeconds(life, enemy) <= TargetRules::FINISH_CREATURE_S;
-    facts.fleeing = ThreatFleeing(enemy);
+    // A feared one runs too, but it is held: the damage would end the fear
+    facts.fleeing = ThreatFleeing(enemy) && !enemy->HasAuraType(SPELL_AURA_MOD_FEAR);
     facts.inReach = distance < range + REACH_MARGIN_YD;
     facts.victim = VictimOf(enemy);
     facts.healsPerS = tankInReach ? CreatureHealPerSecond(enemy->GetEntry()) : 0.0f;
