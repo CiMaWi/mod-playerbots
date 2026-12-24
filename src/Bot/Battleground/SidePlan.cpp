@@ -723,7 +723,7 @@ bool SidePlan::IsLookDue(Player const* member) const
 {
     OneSide const& side = _sides[member->GetBgTeamId()];
     auto const it = side.Holders.find(IdOf(member));
-    return it != side.Holders.end() && getMSTime() - it->second.SeenMs >= SEE_MS;
+    return !side.Off && it != side.Holders.end() && getMSTime() - it->second.SeenMs >= SEE_MS;
 }
 
 void SidePlan::Fell(Player const* killer, Player const* killed)
