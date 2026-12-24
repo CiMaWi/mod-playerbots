@@ -3326,8 +3326,12 @@ bool BGTactics::moveToObjective(bool ignoreDist)
         pos.isSet() ? AI_VALUE(std::optional<BgSide::Task>, "side task") : std::nullopt;
     // The other maps' goals may lie away from the task's own spot
     bool const isWaiting = task && task->WaitsAt;
-    bool const isByTask = bgType == BATTLEGROUND_AB || bgType == BATTLEGROUND_EY || bgType == BATTLEGROUND_AV ||
-                          isWaiting ||
+    // An older goal leads a gunner out of the keep again, and an engine drives on
+    bool const isAtEngines =
+        task && bgType == BATTLEGROUND_IC &&
+        (task->Key.Place == BgSide::Isle::OUR_WALL || task->Key.Place == BgSide::Isle::THEIR_ENGINE);
+    bool const isByTask = isAtEngines || bgType == BATTLEGROUND_AB || bgType == BATTLEGROUND_EY ||
+                          bgType == BATTLEGROUND_AV || isWaiting ||
                           (task && bgType == BATTLEGROUND_WS && task->Key.OrderedBy != BgSide::NO_MEMBER);
     bool const setsOut = _waited && !isWaiting;
     _waited = isWaiting;
@@ -5011,7 +5015,7 @@ bool BGTactics::IsInsideKeep()
     // On the walls and their stairs too: the only way down leads into the keep. The stairs begin beside the front gate,
     // farther out than its yard
     constexpr float aboveGround = 52.0f;
-    constexpr float beside = 20.0f;
+    constexpr float beside = 40.0f;  // the front portal lies nearer to the gate
     bool const isHigh = bot->GetPositionZ() > aboveGround;
     float const x = bot->GetPositionX();
     float const y = bot->GetPositionY();
