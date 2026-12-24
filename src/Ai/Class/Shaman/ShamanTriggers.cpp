@@ -160,8 +160,8 @@ bool CallOfTheElementsTrigger::IsActive()
                                                           {TOTEM_BAR_SLOT_WATER, SUMMON_SLOT_TOTEM_WATER},
                                                           {TOTEM_BAR_SLOT_AIR, SUMMON_SLOT_TOTEM_AIR}};
     std::array<SpellInfo const*, std::size(BUTTONS)> absent{};
-    uint32 missing = 0;
-    uint32 cost = 0;
+    std::size_t missing = 0;
+    int32 cost = 0;
     for (auto const& [buttonId, slot] : BUTTONS)
     {
         ActionButton const* const button = bot->GetActionButton(buttonId);
@@ -170,18 +170,24 @@ bool CallOfTheElementsTrigger::IsActive()
         if (!spellInfo || !bot->HasSpell(spellId) || bot->GetSpellHistory()->HasCooldown(spellId) ||
             !spellInfo->HasAttribute(SPELL_ATTR7_CAN_BE_MULTI_CAST))
             continue;
-        cost += spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
         ObjectGuid const guid = bot->m_SummonSlot[slot];
         Creature* const totem = guid ? bot->GetMap()->GetCreature(guid) : nullptr;
         if (!totem || totem->GetDistance(bot) > 30.0f)
             absent[missing++] = spellInfo;
+        else
+            cost += spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
     }
-    // A totem whose tool the bot does not carry is never set by the cast; looked up only while two seem due
-    if (missing >= 2)
-        missing = std::count_if(absent.begin(), absent.begin() + missing,
-                                [this](SpellInfo const* totem) { return HasTotemTools(bot, *totem); });
-    return missing >= 2 && bot->GetPower(POWER_MANA) >= cost &&
-           botAI->CanCastSpell(SPELL_CALL_OF_THE_ELEMENTS, bot, true);
+    if (missing < 2 || !botAI->CanCastSpell(SPELL_CALL_OF_THE_ELEMENTS, bot, true))
+        return false;
+    // The bags last: a totem whose tool the bot does not carry is neither set nor paid
+    uint32 due = 0;
+    for (std::size_t i = 0; i < missing; ++i)
+        if (HasTotemTools(bot, *absent[i]))
+        {
+            ++due;
+            cost += absent[i]->CalcPowerCost(bot, absent[i]->GetSchoolMask());
+        }
+    return due >= 2 && static_cast<int32>(bot->GetPower(POWER_MANA)) >= cost;
 }
 
 // Totemic Recall (KC.69): the bot knows it (level 30), no boss encounter is in progress, no group member or their pet
