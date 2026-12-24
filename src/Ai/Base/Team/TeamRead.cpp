@@ -298,6 +298,9 @@ struct Reader
 void NoteFoes(PlayerbotAI* botAI, Battleground* match, Store& store, Reader& reader)
 {
     Player* const bot = reader.bot;
+    // Who left the match is no longer among its players and counts as dead
+    for (std::size_t i = 0; i < store.foeCount; ++i)
+        store.foes[i].alive = false;
     for (auto const& [guid, player] : match->GetPlayers())
     {
         if (!player || !player->IsInWorld() || !player->IsInMap(bot) || player->GetBgTeamId() == bot->GetBgTeamId())
@@ -342,11 +345,9 @@ void Read(PlayerbotAI* botAI, Battleground* match, Store& store, uint32 nowMs)
     }
     for (std::size_t i = 0; i < reader.enemyCount; ++i)
     {
-        Rules::Member member;
-        if (reader.enemy[i])
-            member = reader.Read(store, i, false);
-        member.unit = store.foes[i].guid.GetRawValue();
-        member.alive = store.foes[i].alive;
+        Store::Foe const& foe = store.foes[i];
+        Rules::Member const member = reader.enemy[i] ? reader.Read(store, i, false)
+                                                     : Rules::Unseen(foe.guid.GetRawValue(), foe.alive, foe.heals);
         facts.enemy.Add(member);
         blows = blows || (reader.enemy[i] && member.alive && Live::Unhealed(botAI, reader.enemy[i]).loss.measured);
     }
