@@ -744,6 +744,12 @@ struct Wish
     std::array<Heard, static_cast<size_t>(WishKind::Count)> heardOf{};
 };
 
+// Groups-3 GC20: said, and goes on the person's word only (Step: a group's choice)
+inline bool WaitsForWord(Wish const& wish)
+{
+    return wish.state == WishState::Said && ClassOf(wish.kind) == WishClass::GroupChoice;
+}
+
 // The person's word on a member's wish: wish_hold, wish_go, leave_group (a dismissal)
 enum class Word : uint8_t
 {

@@ -605,7 +605,8 @@ inline constexpr char const* WISH_HOLD_SENTENCE = "Wait with what you said you w
 inline constexpr char const* WISH_HOLD_STATE = "waiting with its wish";
 
 // The catalogue's sentence of the act wish_go (groups-2 GR16): the person agrees to the bot's wish.
-inline constexpr char const* WISH_GO_SENTENCE = "Go ahead with what you said you want to do.";
+inline constexpr char const* WISH_GO_SENTENCE =
+    "Go ahead with what you said you want to do or asked to begin, once the person agrees. It begins by this act only.";
 
 // How the act wish_go reads in the bot's state.
 inline constexpr char const* WISH_GO_STATE = "going ahead with its wish";
@@ -907,6 +908,8 @@ inline constexpr char const* GROUP_SUGGEST = "My suggestion for the group: ";
 inline constexpr char const* GROUP_DUNGEON = "Our dungeon: ";
 inline constexpr char const* GROUP_FIRST_ME = ", I go first";
 inline constexpr char const* GROUP_FIRST = " goes first";
+// Groups-3 GC20: after the dungeon's name while the bot is not in it, in the group topic and the state key dungeon.
+inline constexpr char const* GROUP_NOT_INSIDE = ", which you have not entered yet";
 struct WaitText
 {
     char const* Word;
@@ -1149,7 +1152,21 @@ inline constexpr char const* BATTLEGROUND = "It was said in battleground chat.";
 inline constexpr char const* GENERAL = "It was said in the General channel.";
 inline constexpr char const* TRADE = "It was said in the Trade channel.";
 inline constexpr char const* LOCAL_DEFENSE = "It was said in the LocalDefense channel.";
+
+// The place of a bot that stands in the open world where the land bears a dungeon's name (groups-3 GC20): {place}.
+inline constexpr char const* AT_DUNGEON = "the way into {place}, outside the dungeon";
 }  // namespace Places
+
+// ---------------------------------------------------------------------------------------------
+// 7c. Asked: a line that may answer what the bot asked its group (groups-3 GC20; read by the chat module)
+// ---------------------------------------------------------------------------------------------
+namespace Asked
+{
+// One observation of a person's line while the bot's wish waits for that person's word (CompanyRules::WaitsForWord).
+inline constexpr char const* OPEN =
+    "What you want still waits for the player's word, and saying that it begins does not begin it. If they agree now, "
+    "go ahead with it as an act before you say so; if they ask you to wait, wait with it as an act.";
+}  // namespace Asked
 
 // ---------------------------------------------------------------------------------------------
 // 8. Codes on the wire

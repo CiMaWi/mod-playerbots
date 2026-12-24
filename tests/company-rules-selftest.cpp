@@ -940,6 +940,9 @@ void WishTable()
         offered.say && unanswered.wish.state == WishState::Said && lapses.wish.state == WishState::Lapsed &&
             goNow.wish.state == WishState::Going && !Passes(goNow.wish),
         "step: a group's choice waits for the person's word, goes at once on wish_go, lapses unanswered after a hold");
+    Check(WaitsForWord(offered.wish) && !WaitsForWord(goNow.wish) && !WaitsForWord(lapses.wish) &&
+              !WaitsForWord(rose.wish) && !WaitsForWord(Wish{}),
+          "waits for the word: a group's choice while it is said, no need of its own and none that goes");
     WishNow const leave{WishKind::StayNo, 0, 0};
     Stepped const leaveSaid = Step(Wish{}, at(0, leave), clocks);
     Stepped const leaving = Step(leaveSaid.wish, at(10000, leave), clocks);
