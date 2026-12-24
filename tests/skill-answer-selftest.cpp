@@ -338,8 +338,8 @@ std::vector<Difference> const& Accepted()
     using namespace AnswerRowRules;
     static std::vector<Difference> const accepted = {
         {{"anti-magic zone", "death coil", "death pact", "frenzied regeneration", "howl of terror", "mana shield",
-          "mark of blood", "psychic scream", "retaliation", "rune tap", "shamanistic rage", "stoneclaw totem",
-          "vampiric blood"},
+          "mark of blood", "psychic scream", "retaliation", "rune tap", "sacrifice", "shamanistic rage",
+          "stoneclaw totem", "vampiric blood"},
          NO_ANSWER,
          DEFEND,
          "Waits now: a defensive button like those the old list held"},
