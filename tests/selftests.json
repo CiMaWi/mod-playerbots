@@ -1118,7 +1118,8 @@
             "file": "defensive-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Table",
-                "src/Bot/Engine/Table"
+                "src/Bot/Engine/Table",
+                "src/Ai/Class/Rogue/Table"
             ],
             "success": "defensive-rules: \\d+ passed, 0 failed"
         },

@@ -338,15 +338,6 @@ private:
     std::string nameCache;
 };
 
-class ProtectPartyMemberTrigger : public Trigger
-{
-public:
-    ProtectPartyMemberTrigger(PlayerbotAI* botAI) : Trigger(botAI, "protect party member") {}
-
-    std::string const GetTargetName() override { return "party member to protect"; }
-    bool IsActive() override;
-};
-
 class NoAttackersTrigger : public Trigger
 {
 public:

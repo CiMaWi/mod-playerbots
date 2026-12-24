@@ -9,11 +9,10 @@
 // aura does not, a periodic aura aimed at an area does not, one in an exclusive spell_group does not, a channeled spell
 // does. A Tank row as RenewalTrigger reads it: Beacon of Light is due on a tank that carries another paladin's beacon
 // but not the bot's; Sacred Shield, Earth Shield and Fear Ward are not due while another caster's is on the tank; no
-// tank, nothing due. The single-target clause: Vigilance is due once, then not while it is on any member. The save
-// scope reads the protect pick: a tank at 10 % is not the unit. Over the class tables: the eight rows in their new
-// form, no row keeps an absorbed Instead, no fault. Mutants: the stack answer dropped (the second paladin never
-// beacons), IsSingleTarget in its place (two paladins recast Sacred Shield in turn), the clause dropped (Vigilance
-// hops), the scope read from the heal pick (a tank gets Hand of Protection). Exit code 1 on a failed check.
+// tank, nothing due. The single-target clause: Vigilance is due once, then not while it is on any member. Over the
+// class tables: the eight rows in their new form, no row keeps an absorbed Instead, no fault. Mutants: the stack answer
+// dropped (the second paladin never beacons), IsSingleTarget in its place (two paladins recast Sacred Shield in turn),
+// the clause dropped (Vigilance hops). Exit code 1 on a failed check.
 
 #define SPEC_MEMBER_MUTANTS
 
@@ -230,46 +229,6 @@ void Clause()
     Check(PartyPick(party, "vigilance", many) != NONE, "clause: an effect on many units per caster is not held");
 }
 
-// The protect pick (PartyMemberToProtect's upstream picker): the lowest Protectable member; the heal pick of
-// the One scope at the critical tier: the lowest member under the tier line, tanks included
-struct Grouped
-{
-    std::string_view name;
-    Member member;
-};
-
-// The unit the protect pick of fights with creatures names
-std::string_view UnitOf(std::vector<Grouped> const& members)
-{
-    std::string_view found;
-    float best = PROTECT_HEALTH_PCT;
-    for (Grouped const& grouped : members)
-        if (Protectable(grouped.member) && grouped.member.healthPct < best)
-        {
-            best = grouped.member.healthPct;
-            found = grouped.name;
-        }
-    return found;
-}
-
-std::vector<Grouped> Wounded()
-{
-    return {{"tank", {10.0f, true, true, false}},
-            {"rogue", {25.0f, true, false, false}},
-            {"mage", {20.0f, false, false, false}},
-            {"carrier", {15.0f, true, false, true}}};
-}
-
-void Scope()
-{
-    Check(UnitOf(Wounded()) == "rogue",
-          "scope: a tank at 10 % is not the unit; nor a member without attackers or a flag carrier");
-    Check(UnitOf({{"tank", {10.0f, true, true, false}}, {"rogue", {40.0f, true, false, false}}}).empty(),
-          "scope: nobody under 30 % with attackers, nothing due");
-    Check(Protectable({29.0f, true, false, false}) && !Protectable({30.0f, true, false, false}),
-          "scope: the line is under 30 %");
-}
-
 std::vector<spec::TableView> RealTables()
 {
     return {deathknight::BloodTable.View(),  deathknight::FrostTable.View(),   deathknight::UnholyTable.View(),
@@ -367,7 +326,7 @@ void Mutants()
     Check(clauseCaught, "mutant ClauseDropped (vigilance hops to the next member) is caught");
     Check(TankDue(true, otherBeacon, "beacon of light", Beacon()) &&
               !TankDue(true, otherShield, "sacred shield", SacredShield()) &&
-              PartyPick(placed, "vigilance", Vigilance()) == NONE && UnitOf(Wounded()) == "rogue",
+              PartyPick(placed, "vigilance", Vigilance()) == NONE,
           "with the mutants off the rules hold again");
 }
 }  // namespace
@@ -377,7 +336,6 @@ int main()
     Stack();
     Tank();
     Clause();
-    Scope();
     Tables();
     Mutants();
     std::cout << "spec-member: " << passed << " passed, " << failed << " failed\n";

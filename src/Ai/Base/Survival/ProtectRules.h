@@ -13,8 +13,8 @@
 #include "AnswerRules.h"
 #include "LiveRules.h"
 
-// PvP survival (VR6): whom a bot protects with a tool in a fight with players: the mate who dies first among those it
-// helps, who dies even with the heals that land in time. Pure: SurvivalProtect.cpp reads the facts
+// PvP survival (VR6), fights with creatures too (KE.3): whom a bot protects with a tool: the mate who dies first among
+// those it helps, who dies even with the heals that land in time. Pure: SurvivalProtect.cpp reads the facts
 namespace ProtectRules
 {
 constexpr float DANGER_SECONDS = 4.0f;    // a mate who lives longer needs no tool
@@ -27,6 +27,7 @@ struct Mate
     float liveS = LiveRules::NO_LOSS_SECONDS;  // with the heals that are under way
     float lossShare = 0.0f;                    // the health lost per second
     float physicalShare = 0.5f;
+    bool guessed = false;     // a fight with creatures alone, and no damage measured yet: liveS is an expectation
     float covered = 0.0f;     // the share of the damage that running protections take away
     bool attacksWell = true;  // he fights with weapons: a tool that stops attacks stops his work
     bool tank = false;
@@ -64,7 +65,7 @@ constexpr float LivesHealed(Mate const& mate, Asker const& asker)
 constexpr Verdict Decide(Mate const& mate, AnswerRules::Tool const& tool, Asker const& asker)
 {
     float const liveS = LivesHealed(mate, asker);
-    if (liveS >= DANGER_SECONDS)
+    if (mate.guessed || liveS >= DANGER_SECONDS)
         return Verdict::Safe;
     // what makes a unit immune drops its flag, and its enemies turn away
     bool const immune = tool.share >= 1.0f;

@@ -83,8 +83,5 @@ bool AoeInGroupTrigger::IsActive()
     else
         threshold = std::min(threshold, 15);
 
-    if (AI_VALUE2(uint8, "aoe heal", type) < threshold)
-        return false;
-    // Below five members a dying one is healed first; larger parties keep their tables' order (KC.264)
-    return member >= 5 || !PartyMemberToHeal::PatientCritical(botAI);
+    return AI_VALUE2(uint8, "aoe heal", type) >= threshold;
 }

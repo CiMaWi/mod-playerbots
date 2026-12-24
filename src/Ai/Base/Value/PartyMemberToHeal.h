@@ -37,7 +37,7 @@ public:
     // CF.326: the bot's heal reach reads the draw; a pick never marked names none
     void MarkReach() { _reach = true; }
 
-    // The healer's patient is critical (KC.264, KC.266); false for a bot that is no healer. Each call walks the group:
+    // The healer's patient is critical (KC.266); false for a bot that is no healer. Each call walks the group:
     // ask it last
     static bool PatientCritical(PlayerbotAI* botAI);
 
@@ -92,7 +92,7 @@ private:
     PartyMemberToHeal* _heal = nullptr;
 };
 
-// Qualified by the tool (VR6): fights with players ask whom it helps
+// Qualified by the tool (VR6, KE.3): whom it helps; without a tool nobody
 class PartyMemberToProtect : public PartyMemberValue, public Qualified
 {
 public:

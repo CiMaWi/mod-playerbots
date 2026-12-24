@@ -2365,8 +2365,10 @@ void TestShedRedirectRows()
                                 action == "fade" || action == "vanish" || action == "soulshatter";
             bool const isRedirect =
                 action == "misdirection on main tank" || action == "tricks of the trade on main tank";
-            // Feign Death's Defensive rows are TestHunterFeign's; Vanish has one for a second opening on a player
-            if (isShed && !((action == "feign death" || action == "vanish") && row.kind == spec::Kind::Defensive))
+            // Feign Death's Defensive rows are TestHunterFeign's; Vanish has one for a second opening on a player, and
+            // its flight row is TestSavers'
+            if (isShed && !((action == "feign death" || action == "vanish") && row.kind == spec::Kind::Defensive) &&
+                !(action == "vanish" && row.kind == spec::Kind::MoveTool))
             {
                 ++shed[action];
                 if (row.kind != spec::Kind::Shed || !row.instead.empty() ||
@@ -4071,6 +4073,103 @@ void TestShamanEmergency()
           "resto: mutant: the Nature's Swiftness heal at the critical tier fails the rule");
 }
 
+// KE.9: no group heal with a cast time stands above a heal for a dying member; the instant ones may
+bool DyingFirstHolds(std::vector<spec::Row> const& rows)
+{
+    bool found = false;
+    bool dyingAfter = false;
+    for (auto row = rows.rbegin(); row != rows.rend(); ++row)
+    {
+        if (row->kind != spec::Kind::Heal)
+            continue;
+        if (row->action == "prayer of healing on party" || row->action == "chain heal on party" ||
+            row->action == "divine hymn")
+        {
+            found = true;
+            if (dyingAfter)
+                return false;
+        }
+        dyingAfter = dyingAfter || row->health == spec::HealthTier::Critical;
+    }
+    return found;
+}
+
+// KE5b: Evasion at low health, and below medium health only against two attackers
+bool RogueEvasionHolds(std::vector<spec::Row> const& rows)
+{
+    int low = 0;
+    int medium = 0;
+    for (spec::Row const& row : rows)
+        if (row.action == "evasion")
+        {
+            if (row.kind != spec::Kind::Defensive || spec::CheckRow(row) != spec::Fault::None)
+                return false;
+            if (row.health == spec::HealthTier::Low && !row.whenCount)
+                ++low;
+            else if (row.health == spec::HealthTier::Medium && row.whenCount == 1 &&
+                     HasNumberedTerm(row, spec::Atom::Attackers, 2))
+                ++medium;
+            else
+                return false;
+        }
+    return low == 1 && medium == 1;
+}
+
+// KE5b: on a flight a rogue alone Vanishes before it Sprints; in a group it never does
+bool RogueFlightHolds(std::vector<spec::Row> const& rows)
+{
+    int vanish = -1;
+    int sprint = -1;
+    for (std::size_t i = 0; i < rows.size(); ++i)
+    {
+        spec::Row const& row = rows[i];
+        if (row.kind != spec::Kind::MoveTool || row.instead != "fleeing in reach")
+            continue;
+        if (row.action == "vanish" && row.purpose == spec::Purpose::Escape && HasTerm(row, spec::Atom::Solo))
+            vanish = static_cast<int>(i);
+        else if (row.action == "sprint")
+            sprint = static_cast<int>(i);
+        else
+            return false;
+    }
+    return vanish >= 0 && vanish < sprint;
+}
+
+void TestSavers()
+{
+    for (spec::TableView const& table :
+         {priest::HolyHealTable.View(), priest::DiscTable.View(), shaman::RestoTable.View()})
+    {
+        std::string const name(table.name);
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(DyingFirstHolds(rows), name + ": a dying member before every group heal with a cast time");
+        std::vector<spec::Row> mutant = rows;
+        auto const group =
+            std::find_if(mutant.begin(), mutant.end(), [](spec::Row const& row)
+                         { return row.action == "prayer of healing on party" || row.action == "chain heal on party"; });
+        auto const dying =
+            std::find_if(mutant.rbegin(), mutant.rend(), [](spec::Row const& row)
+                         { return row.kind == spec::Kind::Heal && row.health == spec::HealthTier::Critical; });
+        bool const both = group != mutant.end() && dying != mutant.rend();
+        if (both)
+            std::iter_swap(group, dying);
+        Check(both && !DyingFirstHolds(mutant), name + ": mutant: the group heal above a critical heal fails the rule");
+    }
+    for (spec::TableView const& table :
+         {rogue::AssassinationTable.View(), rogue::CombatTable.View(), rogue::SubtletyTable.View()})
+    {
+        std::string const name(table.name);
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(RogueEvasionHolds(rows), name + ": Evasion at low health, at medium only against two");
+        Check(RogueFlightHolds(rows), name + ": a rogue alone Vanishes on a flight, before Sprint");
+        std::vector<spec::Row> mutant = rows;
+        for (spec::Row& row : mutant)
+            if (row.kind == spec::Kind::MoveTool && row.action == "vanish")
+                row = WithoutTerm(row, spec::Atom::Solo);
+        Check(!RogueFlightHolds(mutant), name + ": mutant: Vanish without Solo fails the rule");
+    }
+}
+
 // The hunter's pet (KC.76): each table calls it in the fight by one Summon row, the first of its Rotation
 // under the two flight rows, with no term or option
 bool HunterPetHolds(std::vector<spec::Row> const& rows)
@@ -4556,6 +4655,7 @@ int main()
     TestShamanFireTotem();
     TestShamanTotemRecall();
     TestShamanEmergency();
+    TestSavers();
     TestHunterPet();
     TestHunterFeign();
     TestHunterEscape();

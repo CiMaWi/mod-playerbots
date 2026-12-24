@@ -26,17 +26,18 @@ inline constexpr auto DiscRows = spec::Rows(
     CureRows,
     // Flight (awareness AS12b): the move tools and the racials
     race::RaceRows,
-    // Heal: a party member the old list protected first (15.16), then the group heals and the tiers
+    // Heal: a dying member the tool saves first (KE.3), then the instant group heals and the tiers
     spec::Heal("pain suppression on party", HealthTier::Critical, spec::HealScope::Protect),
-    spec::Heal("divine hymn", HealthTier::Low, spec::HealScope::GroupHard),
     spec::Heal("prayer of mending on party", HealthTier::Low, spec::HealScope::GroupHard),
     spec::Heal("power word: shield on not full", HealthTier::Low, spec::HealScope::GroupHard),
     spec::Heal("power word: shield on party", HealthTier::Critical),
-    spec::Heal("prayer of healing on party", HealthTier::Low, spec::HealScope::GroupHard),
     spec::Heal("penance on party", HealthTier::Critical),
     spec::Heal("prayer of mending on party", HealthTier::Critical),
     spec::Heal("flash heal on party", HealthTier::Critical), spec::Heal("greater heal on party", HealthTier::Critical),
     spec::Heal("heal on party", HealthTier::Critical), spec::Heal("lesser heal on party", HealthTier::Critical),
+    // the group heals with a cast time, below every heal for a dying member (KE.9)
+    spec::Heal("divine hymn", HealthTier::Low, spec::HealScope::GroupHard),
+    spec::Heal("prayer of healing on party", HealthTier::Low, spec::HealScope::GroupHard),
     spec::Heal("prayer of mending on party", HealthTier::Medium, spec::HealScope::Group),
     spec::Heal("power word: shield on not full", HealthTier::Medium, spec::HealScope::Group),
     spec::Heal("power word: shield on party", HealthTier::Low),

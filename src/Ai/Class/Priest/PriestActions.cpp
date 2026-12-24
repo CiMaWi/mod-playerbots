@@ -91,7 +91,7 @@ bool CastPowerWordShieldOnNotFullAction::isUseful() { return GetTarget(); }
 bool CastGuardianSpiritOnPartyAction::isUseful()
 {
     Unit* const target = GetTarget();
-    if (target && Live::FightsPlayers(target) && GroupIntents::ProtectedByMate(botAI, target))
+    if (target && GroupIntents::ProtectedByMate(botAI, target))
         return false;
     return HealPartyMemberAction::isUseful();
 }
