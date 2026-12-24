@@ -103,6 +103,7 @@ inline constexpr auto CasterTotemRows = spec::Rows(
     // drop: water
     Totem("healing stream totem", "no water totem", "healing stream"),
     Totem("mana spring totem", "no water totem", "mana spring"),
+    Totem("healing stream totem", "no water totem", "mana spring").Requires(NotKnows("mana spring totem")),
     Totem("cleansing totem", "no water totem", "cleansing"), Totem("mana spring totem", "no water totem", "cleansing"),
     Totem("fire resistance totem", "no water totem", "fire resistance"),
     // drop: air

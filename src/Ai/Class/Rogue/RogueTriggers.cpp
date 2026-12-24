@@ -77,5 +77,8 @@ bool FinishingStunTrigger::IsActive()
 bool SlicePointsTrigger::IsActive()
 {
     Unit* const target = AI_VALUE(Unit*, "current target");
-    return !target || !target->IsPlayer() || AI_VALUE2(uint8, "combo", "current target") < rogue::FINISH_POINTS;
+    if (!target || !target->IsPlayer())
+        return true;
+    // Stealthed, the energy is the opener's
+    return !bot->HasStealthAura() && AI_VALUE2(uint8, "combo", "current target") < rogue::FINISH_POINTS;
 }
