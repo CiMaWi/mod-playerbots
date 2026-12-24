@@ -130,8 +130,8 @@ int main()
     }
 
     // The reset list (RpgStatus::Reset): the status starts over unless a far teleport keeps a trip, which keeps its
-    // start; the planner's view and the RPG memos start fresh; travel's record of failed attempts, a test's constraints
-    // and the skill path stay (NR15b, CN24r)
+    // start, and the planner's view goes with the status (CN24f); the RPG memos start fresh; travel's record of failed
+    // attempts, a test's constraints and the skill path stay (NR15b, CN24r)
     struct StatusModel
     {
         std::uint32_t startT{0};
@@ -162,7 +162,7 @@ int main()
                          "reset list", detail);
             std::snprintf(detail, sizeof(detail), "far teleport %d, trip %d: planner %d, memos %d, constraints %llx",
                           farTeleport, isTravel, planner, memos, static_cast<unsigned long long>(constraints));
-            counts.Check(planner == 0 && memos == 0 && constraints == testSet, "reset list", detail);
+            counts.Check(planner == (kept ? 3 : 0) && memos == 0 && constraints == testSet, "reset list", detail);
             std::snprintf(detail, sizeof(detail), "far teleport %d, trip %d: skill path %d", farTeleport, isTravel,
                           path);
             counts.Check(path == 5, "reset list", detail);

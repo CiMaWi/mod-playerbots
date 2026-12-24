@@ -891,6 +891,9 @@ QuestFailRows::Sums& QuestStallsOf(PlayerbotAI* botAI, Player* bot) { return Goa
 
 void ResetPlanner(PlayerbotAI* botAI, StatusEnd::ResetList const& list)
 {
+    // CN.64: the trip goes on, and its goal with it. The new zone changes the state key, so PlannerHook asks a new plan
+    if (list.planner == StatusEnd::ResetEffect::Kept)
+        return;
     // The path is the bot's profession plan, neither its place nor its AI state: dropped with the goals, it took the
     // keep of every material with it, and a due material withdrawn from the bank was sold at the next vendor (NR15a)
     GoalApply::BotGoals const* const goals = botAI->planner.goals.get();

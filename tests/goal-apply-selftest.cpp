@@ -6935,6 +6935,40 @@ int main()
             BotGoals moved;
             moved.failures = goals.failures;
             Check(WaitsFor(moved, riding, at + 3, LEVEL), "a failed errand outlives a map change (D10)");
+            // CN24f (CN.64): the errand's trip crosses to another map. As the live code does: the reset
+            // (Planner::ResetPlanner), the new zone's version and a plan taken on the way, the visit's end
+            // (Planner::OnStatusEnd). The plan from before the visit is not applied, and an errand without its result
+            // is a miss (mutant: the planner always Fresh, the trip starts again at once)
+            struct Holder
+            {
+                std::uint32_t stateVersion{0};
+                std::shared_ptr<BotGoals> goals;
+            };
+            auto const crosses = [&training](bool heldTrip, bool done)
+            {
+                Holder holder;
+                holder.goals = std::make_shared<BotGoals>();
+                holder.goals->slot.Set(Active{training});
+                StatusEnd::ApplyReset(StatusEnd::ResetOf(true, heldTrip).planner, holder);
+                if (!holder.goals)
+                    holder.goals = std::make_shared<BotGoals>();
+                holder.goals->planVersion = ++holder.stateVersion;
+                holder.goals->ownStopDone = done;
+                GoalKind const kind = holder.goals->slot.Query().kind;
+                if (EndChangesPlans(kind))
+                    ++holder.stateVersion;
+                NoteInterludeEnd(*holder.goals, kind, Outcome::Finished, {NOW, LEVEL});
+                IdleInput in;
+                in.ready = true;
+                in.freshPlan = holder.goals->planVersion == holder.stateVersion;
+                in.jobComing = true;
+                return std::pair{DecideIdle(in).action, WaitsFor(*holder.goals, training, NOW + 1, LEVEL)};
+            };
+            Check(crosses(true, true) == std::pair{IdleAction::Wait, false},
+                  "CN24f: after a visit on another map the plan taken on the way is not applied");
+            Check(crosses(true, false).second, "CN24f: an errand on another map without its result is a miss");
+            Check(crosses(false, false) == std::pair{IdleAction::Apply, false},
+                  "CN24f: a teleport without a held trip drops the goal");
             BotGoals rested;
             NoteRefused(rested, GoalOf(GoalKind::SickWait, 0, Source::Planner), {NOW, LEVEL});
             Active stone = GoalOf(GoalKind::Errand, 0, Source::Planner);

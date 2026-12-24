@@ -152,9 +152,10 @@ enum class ResetEffect : std::uint8_t
 };
 
 // The one list of what a reset (RpgStatus::Reset) does to the bot's RPG member groups: the status starts over unless
-// KeepsStatus keeps it (a kept trip keeps its start); the planner's view and the RPG memos start fresh; travel's
-// record of failed attempts stays (only a logout drops it); a test's constraints stay; the skill path stays, the bot's
-// profession plan, which the next plan replaces (Planner::ResetPlanner). The bank and mail state has its own rule
+// KeepsStatus keeps it (a kept trip keeps its start); the planner's view goes with the status, as its goal is what the
+// trip is for (CN.64); the RPG memos start fresh; travel's record of failed attempts stays (only a logout drops it); a
+// test's constraints stay; the skill path stays, the bot's profession plan, which the next plan replaces
+// (Planner::ResetPlanner). The bank and mail state has its own rule
 // (BankMail::AfterReset: the visits end, the knowledge stays); the route request ids are BotTravel's, which a reset
 // does not touch
 struct ResetList
@@ -169,12 +170,8 @@ struct ResetList
 
 constexpr ResetList ResetOf(bool farTeleport, bool holdsTrip)
 {
-    return {KeepsStatus(farTeleport, holdsTrip) ? ResetEffect::Kept : ResetEffect::Fresh,
-            ResetEffect::Fresh,
-            ResetEffect::Fresh,
-            ResetEffect::Kept,
-            ResetEffect::Kept,
-            ResetEffect::Kept};
+    ResetEffect const status = KeepsStatus(farTeleport, holdsTrip) ? ResetEffect::Kept : ResetEffect::Fresh;
+    return {status, status, ResetEffect::Fresh, ResetEffect::Kept, ResetEffect::Kept, ResetEffect::Kept};
 }
 
 // Whether a reset that ends `status` runs the status's own clean-up, as every other end that interrupts it does

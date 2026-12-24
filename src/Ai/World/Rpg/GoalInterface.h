@@ -967,7 +967,7 @@ struct BotGoals
     SpotEnds spotEnds;                            // planner-3 PV3: a refused start's and a danger end's spots
     Run run;                                      // the current goal's run (the stall rule)
     std::vector<EmptySeen> emptied;               // nodes seen empty, oldest first (NoteEmpty)
-    FailureBook::Book failures;                   // CN24: what failed; the one part a reset keeps (ResetPlanner)
+    FailureBook::Book failures;                   // CN24: what failed; every reset keeps it (ResetPlanner)
     std::vector<DangerCleared> dangerCleared;     // rows still to write (SettleFailures)
     std::uint32_t dangerLoggedMs{0};              // the last quest_field danger rows (QS16b, once a minute)
     std::uint64_t goalRowMs{0};                   // planner-4 PW8: the log ms of the last goal row (TakeGoalRow)
