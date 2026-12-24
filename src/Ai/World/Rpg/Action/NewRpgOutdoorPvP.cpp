@@ -1212,7 +1212,11 @@ void NewRpgOutdoorPvpAction::OnDeath(Player* player)
 {
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
     Visit* const data = botAI ? VisitOf(botAI) : nullptr;
-    if (!data || !data->arrivedMs || data->deaths == std::numeric_limits<uint8>::max())
+    if (!data)
+        return;
+    // A click the death broke off: what changes there from now on is somebody else's doing
+    data->actedMs = data->triedMs = 0;
+    if (!data->arrivedMs || data->deaths == std::numeric_limits<uint8>::max())
         return;
     // A carrier's place is its whole zone: it can be met anywhere on its way
     Objectives::AreaRow const& row = Objectives::RowOf(data->area);
