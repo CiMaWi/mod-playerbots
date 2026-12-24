@@ -241,20 +241,34 @@ void PvpCatalogue::Load()
                 if (vendorItem && vendorItem->item && vendorItem->ExtendedCost)
                     costs[{vendorItem->item, vendorItem->ExtendedCost}].push_back(creature);
 
-    // The vendors that stand somewhere, those of an event too: an offer of none of them reaches no bot. A test server
-    // whose continents are empty (cloud-lab.js --empty-world) sells through the shop alone: there every offer counts
+    // The vendors that stand somewhere, those of an event too: an offer of none of them reaches no bot. On a test
+    // server whose continents are empty (cloud-lab.js --empty-world) no vendor for honor or arena points stands on a
+    // continent and the shop alone sells: there every offer counts
     std::unordered_set<uint32> standing;
-    bool peopled = false;
+    std::unordered_set<uint32> onContinent;
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
     {
-        standing.insert({data.id, data.id2, data.id3});  // a spawn can have variants
-        if (!peopled)
-            if (MapEntry const* map = sMapStore.LookupEntry(data.mapid))
-                peopled = map->IsContinent();
+        std::initializer_list<uint32> const entries = {data.id, data.id2, data.id3};  // a spawn can have variants
+        standing.insert(entries);
+        MapEntry const* map = sMapStore.LookupEntry(data.mapid);
+        if (map && map->IsContinent())
+            onContinent.insert(entries);
     }
+
+    bool const peopled =
+        std::any_of(costs.begin(), costs.end(),
+                    [&onContinent](auto const& sold)
+                    {
+                        ItemExtendedCostEntry const* cost = sItemExtendedCostStore.LookupEntry(sold.first.second);
+                        return cost && (cost->reqhonorpoints || cost->reqarenapoints) &&
+                               std::any_of(sold.second.begin(), sold.second.end(),
+                                           [&onContinent](uint32 creature) { return onContinent.contains(creature); });
+                    });
     if (peopled)
         for (auto& [key, vendors] : costs)
             std::erase_if(vendors, [&standing](uint32 creature) { return !standing.contains(creature); });
+    else
+        LOG_INFO("server.loading", "PvP gear catalogue: no PvP vendor stands on a continent: every offer counts");
 
     std::vector<Offer> offers;
     uint32 unknown = 0;
