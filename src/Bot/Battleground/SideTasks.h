@@ -667,8 +667,6 @@ private:
             // One of ours without a task is let go: there is nothing to take before the enemy has
             if (IsTasked(place.Id) || (place.Owner == Side::Us && place.Assault != Side::Them))
                 continue;
-            if (_aim.Kind != AimKind::MustScore && std::ranges::find(_state.Closed, place.Id) != _state.Closed.end())
-                continue;
             TaskKey key;
             key.Kind = TaskKind::Take;
             key.Place = place.Id;
@@ -693,6 +691,14 @@ private:
         std::sort(goals.begin(), goals.end(), [](Goal const& a, Goal const& b) { return a.Cost < b.Cost; });
 
         int groups = std::clamp<int>(free / std::max<int>(_rules.GroupLeast, 1), 1, std::max<int>(_rules.Groups, 1));
+        // Where an attack has just failed nobody goes while there is another goal, and all go to those
+        auto const isClosed = [&](Goal const& goal)
+        { return std::ranges::find(_state.Closed, goal.At->Id) != _state.Closed.end(); };
+        if (std::ranges::any_of(goals, isClosed) && !std::ranges::all_of(goals, isClosed))
+        {
+            std::erase_if(goals, isClosed);
+            groups = std::min(groups, static_cast<int>(goals.size()));
+        }
         for (Goal const& goal : goals)
         {
             if (!groups || !free)

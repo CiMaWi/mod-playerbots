@@ -728,9 +728,15 @@ void TestLostAttacks()
         Check(losses.Listen(board.State) == std::vector<PlaceId>{LM}, "six of eleven, five left against six: lost");
         board.State.Closed = {LM};
         Check(Text(board.Tasks()).find("Take LM") == std::string::npos, "no group goes there");
-        Check(Text(board.Tasks()).find("Take FA") != std::string::npos, "but to the other");
-        board.Goal.Kind = AimKind::MustScore;
-        Check(Text(board.Tasks()).find("Take LM") != std::string::npos, "unless nothing else helps any more");
+        board.Rules.Groups = 2;
+        CheckState(board, "Guard ST 2, Guard BS 2, Take FA 11", "but all to the other");
+        std::string const open = [&]
+        {
+            board.State.Closed.clear();
+            return Text(board.Tasks());
+        }();
+        board.State.Closed = {FA, LM};
+        Check(Text(board.Tasks()) == open, "with no other goal it is as if none were closed");
         board.State.NowMs += 29 * SECOND;
         Check(losses.Listen(board.State) == std::vector<PlaceId>{LM}, "for one wave");
         board.State.NowMs += SECOND;
@@ -741,6 +747,7 @@ void TestLostAttacks()
         begin(board);
         board.Foes = {{AT[LM], 2}};
         LostAttacks losses;
+        losses.Listen(board.State);
         fall(board, 4, 10);
         Check(losses.Listen(board.State).empty(), "five left against two win it");
     }
@@ -748,6 +755,7 @@ void TestLostAttacks()
         Board board;
         begin(board);
         LostAttacks losses;
+        losses.Listen(board.State);
         fall(board, 4, 8);
         losses.Listen(board.State);
         board.State.NowMs += 31 * SECOND;
@@ -758,11 +766,59 @@ void TestLostAttacks()
         Board board;
         begin(board);
         LostAttacks losses;
+        losses.Listen(board.State);
         fall(board, 4, 10);
         Check(!losses.Listen(board.State).empty(), "lost");
         board.State.NowMs += 5 * SECOND;
         board.Own({LM});
         Check(losses.Listen(board.State).empty(), "a place that is ours is not closed");
+    }
+    {
+        Board board;
+        begin(board);
+        LostAttacks losses;
+        losses.Listen(board.State);
+        fall(board, 4, 10);
+        board.Assault(LM, Side::Us, 60);
+        Check(losses.Listen(board.State).empty(), "their flag is ours for now: it has not failed");
+        board.Assault(LM, Side::Nobody, 0);
+        Check(losses.Listen(board.State).empty(), "and those who fell for it do not count later");
+    }
+    {
+        Board board;
+        begin(board);
+        for (size_t i = 4; i < 15; ++i)
+            board.State.Members[i].At = AT[ST];
+        LostAttacks losses;
+        losses.Listen(board.State);
+        fall(board, 4, 10);
+        Check(losses.Listen(board.State).empty(), "who falls far from it does not count");
+    }
+    {
+        Board board;
+        begin(board);
+        board.Foes.clear();
+        LostAttacks losses;
+        losses.Listen(board.State);
+        fall(board, 4, 10);
+        Check(losses.Listen(board.State).empty(), "nor where no defender is known");
+    }
+    {
+        // Four fall, stand up and fall again: seven are left, and only with both times it is half of them
+        Board board;
+        begin(board);
+        board.Foes = {{AT[LM], 8}};
+        LostAttacks losses;
+        losses.Listen(board.State);
+        fall(board, 4, 8);
+        Check(losses.Listen(board.State).empty(), "four of eleven are not half");
+        board.State.NowMs += 10 * SECOND;
+        for (size_t i = 4; i < 8; ++i)
+            board.State.Members[i].Alive = true;
+        losses.Listen(board.State);
+        board.State.NowMs += 10 * SECOND;
+        fall(board, 4, 8);
+        Check(losses.Listen(board.State) == std::vector<PlaceId>{LM}, "who falls twice counts twice");
     }
 }
 

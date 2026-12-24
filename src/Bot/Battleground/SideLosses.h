@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "SideTypes.h"
@@ -26,9 +25,18 @@ public:
         for (Member const& member : state.Members)
         {
             if (member.Alive)
-                _dead.erase(member.Id);
-            else if (_dead.insert(member.Id).second && AttacksPlace(member))
+            {
+                _seenAt[member.Id] = member.At;
+                continue;
+            }
+            // While dead it is at the graveyard: where it fell is where the last pass saw it
+            auto const last = _seenAt.find(member.Id);
+            if (last == _seenAt.end())
+                continue;
+
+            if (AttacksPlace(member) && IsNear(state, last->second, member.Holds->Place))
                 _goals[member.Holds->Place].FellMs.push_back(state.NowMs);
+            _seenAt.erase(last);
         }
 
         std::vector<PlaceId> closed;
@@ -39,7 +47,7 @@ public:
                 continue;
 
             Goal& goal = found->second;
-            if (place.Owner == Side::Us)
+            if (place.Owner == Side::Us || place.Assault == Side::Us)
             {
                 _goals.erase(found);
                 continue;
@@ -62,6 +70,7 @@ public:
 private:
     static constexpr uint32_t WAVE_MS = 30000;  // between two times the dead stand up
     static constexpr int FEWEST_FALLEN = 3;
+    static constexpr float NEAR = 100.0f;  // a fight for the place; a rider covers 70 yd between two passes
 
     struct Goal
     {
@@ -75,20 +84,27 @@ private:
         return member.Holds && member.Holds->Kind == TaskKind::Take && member.Holds->Place != NO_PLACE;
     }
 
+    static bool IsNear(SideState const& state, Point const& at, PlaceId id)
+    {
+        auto const place = std::ranges::find(state.Places, id, &Place::Id);
+        return place != state.Places.end() && Straight(at, place->At) <= NEAR;
+    }
+
     // Half of them have fallen and the others are not more than the defenders
     static bool IsLost(SideState const& state, Place const& place, int fallen)
     {
-        if (fallen < FEWEST_FALLEN)
+        int const enemies = state.Enemies(place.At).Number;
+        if (fallen < FEWEST_FALLEN || !enemies)
             return false;
 
         int const left = static_cast<int>(
             std::count_if(state.Members.begin(), state.Members.end(), [&](Member const& member)
                           { return member.Alive && AttacksPlace(member) && member.Holds->Place == place.Id; }));
-        return left <= fallen && left <= state.Enemies(place.At).Number;
+        return left <= fallen && left <= enemies;
     }
 
     std::unordered_map<PlaceId, Goal> _goals;
-    std::unordered_set<MemberId> _dead;
+    std::unordered_map<MemberId, Point> _seenAt;  // of who was alive at the last pass
 };
 }  // namespace BgSide
 
