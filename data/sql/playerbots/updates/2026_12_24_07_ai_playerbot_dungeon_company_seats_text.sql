@@ -4,7 +4,7 @@
 -- GC10)
 -- Localized for all WotLK locales (koKR, frFR, deDE, zhCN,
 -- zhTW, esES, esMX, ruRU)
--- Id 30043: after 2026_12_24_06's.
+-- Id 30073: after 2026_12_24_06's.
 -- #########################################################
 
 DELETE FROM ai_playerbot_texts WHERE name = 'dungeon_company_seats';
@@ -16,7 +16,7 @@ INSERT INTO `ai_playerbot_texts`
  `text_loc1`, `text_loc2`, `text_loc3`, `text_loc4`,
  `text_loc5`, `text_loc6`, `text_loc7`, `text_loc8`)
 VALUES
-(30043, 'dungeon_company_seats', 'I can''t find anyone else for it. We can go in as we are, your call.', 0, 0,
+(30073, 'dungeon_company_seats', 'I can''t find anyone else for it. We can go in as we are, your call.', 0, 0,
  '더 갈 사람을 못 찾겠어요. 이대로 들어가도 돼요. 결정해 주세요.',
  'Je ne trouve personne d''autre. On peut y aller comme ça, à toi de voir.',
  'Ich finde sonst niemanden dafür. Wir können so hineingehen, du entscheidest.',
