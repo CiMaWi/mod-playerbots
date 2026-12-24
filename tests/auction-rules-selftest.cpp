@@ -2256,6 +2256,25 @@ void CheckBuyListHand()
               "an auction-only path line's ceiling is the typical price the path counted, at every need "
               "factor (" +
                   std::to_string(wrong) + " wrong)");
+        // Economy ED5a's review: a price whose share comes out whole (5 c at a greedy bot's 0.2 is 1 c). The need
+        // factor is a float, so the division back lost a copper and the line refused the very price the path counted
+        std::size_t under = 0;
+        std::size_t above = 0;
+        for (float const exchange : {0.25f, 0.6f, 0.75f, 1.0f, 1.3f})
+            for (float const share : {0.1f, 0.2f, 0.4f, 1.0f, 2.0f})
+                for (std::uint32_t typical = 5; typical <= 5000; typical += 5)
+                {
+                    CopperWeight const weight{exchange, exchange * share};
+                    auto const counted = static_cast<std::uint32_t>(
+                        std::ceil(static_cast<double>(typical) * weight.factor / static_cast<double>(weight.exchange)));
+                    std::uint64_t const ceiling = CeilingOf(PathLine(825, 4, counted, 0, weight, 4, 0));
+                    under += ceiling < typical ? 1 : 0;
+                    above += static_cast<double>(ceiling) > typical + 1.0 / share + 1.0 ? 1 : 0;
+                }
+        Check(!under && !above,
+              "an auction-only path line pays the price the path counted, whatever the need factor's "
+              "rounding (" +
+                  std::to_string(under) + " under, " + std::to_string(above) + " above)");
         BuyLine const beforeRule = LineOf(LineOwner::Path, 825, 4, 0.0, -1.0, 1.0f, 4);
         Check(BuyList({beforeRule}).empty(),
               "control: the rule before AH8 (an auction-only material has no worth) drops the line (caught)");

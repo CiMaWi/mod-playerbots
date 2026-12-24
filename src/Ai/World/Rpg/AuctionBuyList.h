@@ -117,7 +117,10 @@ inline BuyLine PathLine(std::uint32_t item, std::uint32_t units, std::uint32_t c
                         std::uint32_t vendorCopperEach)
 {
     float const share = ShareOf(weight);
-    double const worth = otherCopperEach ? otherCopperEach : copperEach;
+    // The path multiplied the price by the need factor, a float, and the ceiling divides it out again: a hair above the
+    // count, or 5 c counted as 1 at the share 0.2 comes back as 4.9999999 and the line refuses its own price
+    constexpr double FACTOR_ROUNDING = 1e-6;
+    double const worth = otherCopperEach ? otherCopperEach : copperEach * (1.0 + FACTOR_ROUNDING);
     double getting = otherCopperEach ? otherCopperEach : -1.0;
     if (vendorCopperEach)
     {

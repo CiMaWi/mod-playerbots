@@ -575,15 +575,10 @@ void MarkEntryTried(Player* bot, uint32 entry, std::vector<uint32>& tried)
     while (Item* same = FirstBagItem(bot, untried))
         tried.push_back(same->GetGUID().GetCounter());
 }
+}  // namespace
 
-// Economy EC17: the units of an entry the trip's town run (BankMail::TownRun) claims, its casts times the units a cast
-// uses, while the run stands (the next trip's plan replaces it); 0 for an entry its recipe does not use. The auction
-// step bought them or the supply vendor sold them for the run (EC42's run: a planned 20-cast run listed its vials and
-// thread above the vendor's payout and made 2 to 7 casts). Kept after the run's first craft visit too: one that made
-// fewer casts (the mail not yet taken: ec-start run 3, 1 of 79) leaves the rest for the next; the post pass lists
-// what the crafts made. Economy ED5a: a run that made a part claims the units the path's next craft wants of it, also
-// after the run while that craft stays the next (WorldTravel::KeptPart)
-uint32 TownRunUnits(BankMail::TownRun const& run, uint32 entry)
+// The claim (AuctionVisit.h)
+uint32 TownRunUnits(TownRun const& run, uint32 entry)
 {
     uint32 const part = run.part.Item == entry ? run.part.Units : 0;
     if (!run.recipe)
@@ -598,6 +593,8 @@ uint32 TownRunUnits(BankMail::TownRun const& run, uint32 entry)
     return part;
 }
 
+namespace
+{
 // The units of a bag stack the visit lists (StockUnits): those beyond its claim of the kept skill path's use, claimed
 // over the entry's plain bag stacks as the keeps claim them (ClaimPathUnits), the stacks the visit already tried first;
 // the whole stack of an entry the path does not use (auction house WA7b). Read now, so a stack a craft used since the
