@@ -115,7 +115,8 @@ struct NearUnit
     // WI21a: a member's group facts (SampleGroup); the auras only while the fight list holds a group item
     std::uint8_t coveredAuras{0};  // GroupAura bits it carries
     bool party{false};             // in the bot's party (its subgroup in a raid)
-    // WI21f (WI.20): a member's body with a resurrection offered and not yet taken (isResurrectRequested)
+    // WI21f (WI.20): a member's body with a resurrection offered and not yet taken (isResurrectRequested), or
+    // a person's that had its one raise of this death (GroupPurposeMgr::HadItsRaise)
     bool rezPending{false};
     // A hidden enemy as the bot remembers it: the last look's health, a guessed place, a guid that no unit has. It
     // counts for the danger; no item aims at it

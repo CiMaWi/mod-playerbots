@@ -3923,6 +3923,8 @@ inline void CompanyWishes(std::vector<Check>& checks)
         want(GoalKind::Errand, BOUND_HEARTH_REASON) == Want::Errand && want(GoalKind::Hearth, "home") == Want::Hearth &&
         want(GoalKind::Errand, SICK_HEARTH_REASON) == Want::Hearth &&
         want(GoalKind::Quest, ClassQuests::REASON_WORD) == Want::ClassQuest &&
+        want(GoalKind::Quest, "class_quest_other_map") == Want::ClassQuest &&
+        want(GoalKind::Quest, "route_far_other_map", TargetType::Route) == Want::Other &&
         want(GoalKind::Join, "offer") == Want::Offer && want(GoalKind::Dungeon) == Want::Purpose &&
         want(GoalKind::EliteQuest) == Want::Purpose && want(GoalKind::Grind) == Want::Other &&
         want(GoalKind::Gather) == Want::Other && want(GoalKind::Fish) == Want::Other &&
@@ -3931,6 +3933,36 @@ inline void CompanyWishes(std::vector<Check>& checks)
         want(GoalKind::Quest, ROUTE_FAR_REASON, TargetType::Route) == Want::Other &&
         want(GoalKind::Quest, ROUTE_REASON, TargetType::Route) == Want::None && want(GoalKind::SickWait) == Want::None;
     Add(checks, "company wishes: an outside option by what it is (WantOf)", table, "");
+
+    // GC23 (GC.16): a class quest on another map is the member's wish, and passes the gate once that wish is going
+    constexpr std::uint32_t FAR_CLASS_QUEST = 630;
+    constexpr std::uint32_t FAR_CLASS_CAMP = 77;
+    ClassTrip farTrip;
+    farTrip.quest = FAR_CLASS_QUEST;
+    farTrip.camp = FAR_CLASS_CAMP;
+    farTrip.place = {sound.position.map + 1, 0.0f, 0.0f, 0.0f};
+    farTrip.travelMinutes = 15.0f;
+    farTrip.count = 1.0f;
+    farTrip.bonus = ClassQuests::CLASS_BONUS_QUESTS;
+    Situation farClass = Base();
+    farClass.classBonus = {{FAR_CLASS_QUEST, ClassQuests::CLASS_BONUS_QUESTS}};
+    farClass.classTrips = {farTrip};
+    auto const farClassIn = [](Ranked const& ranked)
+    {
+        return std::any_of(ranked.options.begin(), ranked.options.end(),
+                           [](Option const& option) { return option.reason == "class_quest_other_map"; });
+    };
+    Ranked const farAlone = Rank(sound, farClass);
+    Ranked const farMember = Rank(company(sound), farClass);
+    Situation farGoing = farClass;
+    farGoing.wishGoing.kind = GoalKind::Quest;
+    farGoing.wishGoing.reason = "class_quest_other_map";
+    Ranked const farGoes = Rank(company(sound), farGoing);
+    Add(checks, "company wishes: a class quest on another map is the wish; it passes the gate once going, not before",
+        farClassIn(farAlone) && !farClassIn(farMember) && farMember.wish &&
+            farMember.wish->reason == "class_quest_other_map" && WantOf(*farMember.wish) == Want::ClassQuest &&
+            farClassIn(farGoes),
+        Summary(farAlone) + " | " + Summary(farMember) + " | " + Summary(farGoes));
 
     // GC5 (GR.23): a sick member's stone home is its wish (hearth) before it goes; a lone sick bot keeps it
     Snapshot sick = worn;

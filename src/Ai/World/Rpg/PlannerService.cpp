@@ -930,8 +930,8 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     GoalApply::BotGoals& goals = GoalsOf(botAI, bot);
     QuestTests const tests = TestsOf(bot, workable);
 
-    // A plan the bridge paused: the bot stands idle until resumed (GoalApply::StillPaused)
-    if (GoalApply::StillPaused(goals, now))
+    // A plan the bridge paused: the bot stands idle until resumed, or while it stays (GoalApply::StillPaused)
+    if (GoalApply::StillPaused(goals, now, botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT)))
         return {false, true, "paused"};
     // Planner PN24: the own end whose ask the status end held (GoalApply::StatusEndAsks), spent at this step: the route
     // goes on, or the ask is made below (OwesAsk)
