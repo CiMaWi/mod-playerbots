@@ -192,23 +192,52 @@ void OrdersWithoutANode()
             std::uint64_t const until = ms + times * BLOCK;
             NodeMemory const held = memory(goals, until - 1);
             for (QuestOrder const& order : {vendor, origin, beside})
-                right = right && Remembered(held, order) == (PlaceSubject(order) == PlaceSubject(failing));
-            // The next plan names it again: passed over, the order after it is given
+                right = right && Remembered(held, order) ==
+                                     (!order.serviceEntry && PlaceSubject(order) == PlaceSubject(failing));
+            // The next plan names it again: a shop stop is given (CN.67), another is passed over for the one after it
             QuestOrder const after = at(77, 1);
             BotGoals again = goals;
             TakePlan(again, planOf({failing, after}), 2000);
             again.route = {};
             RouteNext const passes = AdvanceRoute(again, anyOpen, held);
-            right = right && passes.order && passes.order->serviceEntry == 77 && memory(goals, until).places.empty();
+            right = right && passes.order && passes.order->serviceEntry == (failing.serviceEntry ? 54u : 77u) &&
+                    memory(goals, until).places.empty();
             ms = until;
         }
         goals.route.running = failing;
         EndRouteOrder(goals, failing, QuestOrderEnd::Done, {1, 0, ms - 1, 3});
         Check(right && goals.failures.entries.empty(),
-              failing.serviceEntry ? "CN.40: a failed service order is kept by its creature for 10, 20, 40, 80, 80 "
-                                     "min and passed over; done forgets it (mutants: no entry, no reader)"
+              failing.serviceEntry ? "CN.40, CN.67: a failed service order is kept by its creature, and the group's "
+                                     "next stop there is joined; done forgets it (mutants: no entry, the stop left out)"
               : failing.cell       ? "CN.40: a failed order without a service is kept by its square"
                                    : "CN.40: the square with key 0 is kept too (mutant: the key untagged)");
+    }
+
+    // CN.66: the member's own errand at its group's shop stop, failed or refused (EndService: Arrived) and done
+    {
+        auto const alone = [](char const* reason)
+        {
+            Goals::Option option;
+            option.kind = Goals::GoalKind::Errand;
+            option.target = 54;
+            option.reason = reason;
+            return FromOption(option, Source::Planner, 1000);
+        };
+        QuestOrder share = vendor;
+        share.services =
+            Goals::ErrandBit(WorldTravel::ErrandKind::Sell) | Goals::ErrandBit(WorldTravel::ErrandKind::Repair);
+        BotGoals goals;
+        goals.route.running = share;
+        EndRouteOrder(goals, share, QuestOrderEnd::Arrived, {1, 0, 1000, 3});
+        bool const waits = WaitsFor(goals, alone("bags_full_vendor_near"), 999 + BLOCK, 3) &&
+                           WaitsFor(goals, alone("repair"), 999 + BLOCK, 3) &&
+                           !WaitsFor(goals, alone("repair"), 1000 + BLOCK, 3) &&
+                           !WaitsFor(goals, alone(Goals::TRAINING_REASON), 1001, 3);
+        goals.route.running = share;
+        EndRouteOrder(goals, share, QuestOrderEnd::Done, {1, 0, 2000, 3});
+        Check(waits && !WaitsFor(goals, alone("repair"), 2001, 3) && goals.failures.entries.empty(),
+              "CN.66: a member's failed errand at its group's shop stop pauses that shop for an errand of its own, "
+              "done forgets it (mutant: the group alone remembers)");
     }
 }
 }  // namespace

@@ -1101,11 +1101,13 @@ struct PlanView
 
 // An order the memory keeps the bot from: any at a shut node or a failed place, a field order at a dry node. A held
 // plan may predate the memory: its field order at a dry node is passed over whole, also one that hands in there, and
-// the next plan offers that visit alone
+// the next plan offers that visit alone. CN.67: a group's stop at a shop is never one, whatever the bot's own pause for
+// that shop says (that counts for a trip of its own, ErrandWaits)
 inline bool Remembered(NodeMemory const& memory, QuestOrder const& order)
 {
     if (!order.node)
-        return std::binary_search(memory.places.begin(), memory.places.end(), PlaceSubject(order).id);
+        return !order.serviceEntry &&
+               std::binary_search(memory.places.begin(), memory.places.end(), PlaceSubject(order).id);
     auto const holds = [&order](std::vector<std::uint32_t> const& nodes)
     { return std::binary_search(nodes.begin(), nodes.end(), order.node); };
     return holds(memory.shut) || (order.word == QuestOrderWord::Field && holds(memory.dry));
@@ -2042,6 +2044,8 @@ inline bool IsRouteOrder(BotGoals const& goals, QuestOrder const& order)
     return goals.route.running && SameOrder(*goals.route.running, order);
 }
 
+inline void NoteServiceErrand(BotGoals& goals, QuestOrder const& order, bool done, FailedAt const& at);
+
 // The executor ended an order by its own end (Planner::OnOrderEnd, questing WQ18b). Only the route's running order
 // ends by it (IsRouteOrder). True: a new memory (EndOrder)
 inline bool EndRouteOrder(BotGoals& goals, QuestOrder const& ended, QuestOrderEnd end, FailedAt const& at,
@@ -2062,6 +2066,10 @@ inline bool EndRouteOrder(BotGoals& goals, QuestOrder const& ended, QuestOrderEn
     }
     goals.ownEnd = end;  // planner PN24: the status end that follows reads it (AsksAtStatusEnd)
     goals.ownEndReached = reached;
+    // The member's share of a shop stop with errands of its own ends done or arrived alone (Planner::EndService)
+    if (ended.stop == QuestStopKind::Service && ended.services &&
+        (end == QuestOrderEnd::Done || end == QuestOrderEnd::Arrived))
+        NoteServiceErrand(goals, ended, end == QuestOrderEnd::Done, at);
     if (end == QuestOrderEnd::Done && reached && !ended.node)  // CN.25: a success of its kind
         FailureBook::Success(goals.failures, PlaceSubject(ended));
     else if (end == QuestOrderEnd::Done && reached && ended.word != QuestOrderWord::Field)
@@ -2685,6 +2693,32 @@ inline void NoteErrandFailed(BotGoals& goals, Active const& goal, ErrandAt const
 inline bool EndChangesPlans(Goals::GoalKind kind)
 {
     return kind == Goals::GoalKind::Errand || kind == Goals::GoalKind::BuyBag;
+}
+
+// CN.66: the member's own errand at its group's shop stop is an errand to that shop, besides what the group remembers
+// (QuestGroupBoard::NoteServiceFailed). Refused or failed, it is kept under the key an errand alone there has for each
+// need the stop was to serve, as whichever of them names the next trip waits (CN.40); done, it forgets them
+inline void NoteServiceErrand(BotGoals& goals, QuestOrder const& order, bool done, FailedAt const& at)
+{
+    using WorldTravel::ErrandKind;
+    constexpr std::array<std::pair<ErrandKind, char const*>, 5> NEEDS = {{{ErrandKind::Sell, "bags_full"},
+                                                                          {ErrandKind::Repair, "repair"},
+                                                                          {ErrandKind::Train, Goals::TRAINING_REASON},
+                                                                          {ErrandKind::Ride, Goals::RIDING_REASON},
+                                                                          {ErrandKind::Shop, Goals::STOCK_REASON}}};
+    for (auto const& [kind, reason] : NEEDS)
+    {
+        if (!(order.services & Goals::ErrandBit(kind)))
+            continue;
+        Active errand;
+        errand.kind = Goals::GoalKind::Errand;
+        errand.target = order.serviceEntry;
+        errand.reason = reason;
+        if (done)
+            FailureBook::Success(goals.failures, ErrandSubject(errand));
+        else
+            NoteErrandFailed(goals, errand, {at.gameMs, at.level});
+    }
 }
 
 // An interlude's status ended (3.19 (6)): one that timed out, got stuck or was abandoned goes to the book of failures,
