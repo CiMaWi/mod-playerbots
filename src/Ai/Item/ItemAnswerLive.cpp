@@ -23,6 +23,7 @@
 #include "ItemUsageValue.h"
 #include "ObjectMgr.h"
 #include "ObjectiveTokens.h"
+#include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -237,7 +238,7 @@ struct LiveReader::State
             recipe.recipeSkill = static_cast<std::uint16_t>(proto->RequiredSkill);
             recipe.recipeRank = static_cast<std::uint16_t>(std::min<uint32>(proto->RequiredSkillRank, 65535));
             // A recipe's taught spell is its second spell (the first is the learning cast)
-            recipe.recipeKnown = bot->HasSpell(proto->Spells[1].SpellId);
+            recipe.recipeKnown = Planner::RecipeItemKnown(bot, proto->ItemId, proto->Spells[1].SpellId);
             bool const pathLearns =
                 path && std::any_of(path->needs.begin(), path->needs.end(),
                                     [entry](SkillPath::Purchase const& need) { return need.item == entry; });
