@@ -3252,13 +3252,13 @@ void EliteQuests()
     GroupRoute::Plan const heldTwo = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, holders));
     Check(Listed(heldTwo, ELITE_UP) && !OfferedSlots(heldTwo, ELITE_UP),
           "elite: a pair one of whom holds the elite quest lists it (" + EliteText(heldTwo) + ")");
-    // A hurt lone bot does not hold even the normal target: the quest is offered, not listed
+    // PX13: a lone bot is read unhurt, as its executor reads its log: its health changes neither list nor offer
     std::vector<Bot> hurt = {MakeBot(world, 47, LEVEL, 1, {})};
     hurt.front().snapshot.healthPct = 30;
     GroupRoute::Plan const weak = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, hurt));
-    Check(!Listed(weak, NORMAL) && OfferedSlots(weak, NORMAL) > 0,
-          "elite: a lone bot at 30 % health lists none of the normal target's quest and gets the offer (" +
-              EliteText(weak) + ")");
+    Check(
+        Listed(weak, NORMAL) && !OfferedSlots(weak, NORMAL),
+        "elite (PX13): a lone bot at 30 % health lists the normal target's quest, as unhurt (" + EliteText(weak) + ")");
 }
 
 // Groups and guilds WS20b (WS.80) invariants 1 and 5: an elite offer only for a quest whose target a node of the bot's

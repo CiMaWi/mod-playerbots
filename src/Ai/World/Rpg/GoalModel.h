@@ -2068,8 +2068,7 @@ inline bool RouteWorks(Snapshot const& bot, QuestIndex const& quests, Situation 
     QuestFields::Pricing pricing;
     pricing.level = bot.level;
     // WS3a: the bot's own fight strength, as its route's listing reads it (GoalRoute::ListingOf)
-    std::array<EliteQuest::Fighter, 1> const self{EliteQuest::Fighter{bot.worthHundredths, bot.healthPct, bot.level}};
-    pricing.party = EliteQuest::FightStrength(self);
+    pricing.party = EliteQuest::LoneParty(bot.worthHundredths, bot.level);
     return !QuestFields::Needs(quests, {&slot, 1}, bot.team, pricing, bot.groupSize, situation.givenUpQuests).empty();
 }
 
@@ -2150,6 +2149,7 @@ inline std::uint32_t HomeRating(QuestIndex const& index, Snapshot const& bot, st
 {
     auto const hasSkill = [&bot](std::uint16_t id) { return HasSkill(bot, id); };
     std::uint32_t const calling = QuestFields::QuestsNear(index, bot.quests, bot.team, bot.level, bot.groupSize,
+                                                          EliteQuest::LoneParty(bot.worthHundredths, bot.level),
                                                           givenUp, place, WorldTravel::INN_BIND_FAR_YARDS, hasSkill);
     if (quests)
         *quests = calling;

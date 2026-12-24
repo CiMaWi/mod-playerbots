@@ -1218,6 +1218,7 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     // holds, QS24a); a take has no count in the log
     QuestFields::Pricing colour{};
     colour.level = snapshot.level;  // as the route's build: a red quest gives no need
+    colour.party = EliteQuest::LoneParty(snapshot.worthHundredths, snapshot.level);  // asked of a lone bot only
     std::vector<QuestFields::Need> const needs =
         QuestFields::Needs(*data.quests, snapshot.quests, snapshot.team, colour, snapshot.groupSize, givenUp);
     auto const needText = [](QuestOrderNeed const& need)

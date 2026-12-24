@@ -141,8 +141,8 @@ char const* TickPursuit(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest& da
 }
 
 // questing WQ19a: the open needs of the bot's log (QuestFields::Needs over its slots, at neutral prices; the slots
-// carry the items held, so an item need counts what is left). WQ38: as the bot's group sees them (a lone bot works no
-// elite, group or instance quest). WQ34: a given-up quest gives none
+// carry the items held, so an item need counts what is left). WQ38: as the bot's group sees them (a lone bot works the
+// elite quests its strength holds, PX13). WQ34: a given-up quest gives none
 std::vector<Planner::QuestFields::Need> SlotNeeds(Player* bot, Planner::QuestIndex const& index,
                                                   std::vector<Planner::QuestSlot> const& slots,
                                                   std::vector<uint32> const& givenUp)
@@ -150,6 +150,8 @@ std::vector<Planner::QuestFields::Need> SlotNeeds(Player* bot, Planner::QuestInd
     Planner::QuestFields::Pricing pricing{};
     pricing.level = bot->GetLevel();  // a quest that is red for the bot gives no need (questing-2 QS.6)
     Group const* group = bot->GetGroup();
+    if (!group)
+        pricing.party = Planner::LoneParty(bot);
     return Planner::QuestFields::Needs(index, slots, static_cast<uint8>(bot->GetTeamId()), pricing,
                                        group ? group->GetMembersCount() : 1, givenUp);
 }
@@ -433,10 +435,11 @@ void NewRpgHelpers::KeepLogKillValues(PlayerbotAI* botAI, Player* bot, std::uint
         items.insert(items.end(), slot.items.begin(), slot.items.end());
     std::shared_ptr<Planner::QuestLog::Record const> const record = NewRpgHelpers::OrderRecord(botAI, bot);
     Group const* group = bot->GetGroup();
-    // LogNeeds also reads the group's size and the given-up quests
+    // LogNeeds also reads the group's size, a lone bot's strength (its worth) and the given-up quests
     constexpr std::uint64_t MIX_PRIME = 1099511628211ULL;  // FNV-1a's, as LogSignature's
     std::uint64_t now = Planner::GoalApply::LogSignature(slots, bot->GetLevel(), items);
     now = (now ^ (group ? group->GetMembersCount() : 1)) * MIX_PRIME;
+    now = (now ^ (group ? 0 : Awareness::WorthHundredths(botAI))) * MIX_PRIME;
     for (uint32 const quest : record->givenUp)
         now = (now ^ quest) * MIX_PRIME;
     if (now == log && botAI->planner.killValues)

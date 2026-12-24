@@ -122,7 +122,10 @@ std::vector<uint32> ListedNodes(Player* bot, uint32 questId)
     uint32 const groupSize = group ? group->GetMembersCount() : 1;
     uint8 const team = bot->GetTeamId() == TEAM_HORDE ? 1 : 0;
     std::vector<uint32> listed;
-    for (QuestFields::Need const& need : QuestFields::Needs(*index, slots, team, QuestFields::Pricing{}, groupSize))
+    QuestFields::Pricing pricing{};
+    if (!group)
+        pricing.party = LoneParty(bot);
+    for (QuestFields::Need const& need : QuestFields::Needs(*index, slots, team, pricing, groupSize))
     {
         if (need.objective == QuestFields::HAND_IN || need.objective == QuestFields::TAKE)
             continue;
@@ -165,7 +168,10 @@ std::optional<QuestAside::Respawn> ListedRespawn(Player* bot, uint32 questId, st
     uint32 const groupSize = group ? group->GetMembersCount() : 1;
     uint8 const team = bot->GetTeamId() == TEAM_HORDE ? 1 : 0;
     std::vector<QuestFields::NeedSource> sources;
-    for (QuestFields::Need const& need : QuestFields::Needs(*index, slots, team, QuestFields::Pricing{}, groupSize))
+    QuestFields::Pricing pricing{};
+    if (!group)
+        pricing.party = LoneParty(bot);
+    for (QuestFields::Need const& need : QuestFields::Needs(*index, slots, team, pricing, groupSize))
         if (need.objective != QuestFields::HAND_IN && need.objective != QuestFields::TAKE)
             sources.insert(sources.end(), need.sources.begin(), need.sources.end());
     time_t const now = GameTime::GetGameTime().count();
@@ -228,7 +234,10 @@ std::vector<uint32> NodesSeenByLook(Player* bot, QuestOrder const& order)
     Group const* const group = bot->GetGroup();
     uint32 const groupSize = group ? group->GetMembersCount() : 1;
     uint8 const team = bot->GetTeamId() == TEAM_HORDE ? 1 : 0;
-    std::vector<QuestFields::Need> needs = QuestFields::Needs(*index, slots, team, QuestFields::Pricing{}, groupSize);
+    QuestFields::Pricing pricing{};
+    if (!group)
+        pricing.party = LoneParty(bot);
+    std::vector<QuestFields::Need> needs = QuestFields::Needs(*index, slots, team, pricing, groupSize);
     std::erase_if(needs,
                   [&order](QuestFields::Need const& need)
                   {

@@ -223,8 +223,7 @@ inline Listing ListingOf(Snapshot const& bot, RouteContext const& context, Goals
     Listing listing;
     listing.pricing = PricingOf(bot, context, depth);
     // WS3a: the bot's own fight strength; a group's plan sets its party's (GroupRoute::Build)
-    std::array<EliteQuest::Fighter, 1> const self{FighterOf(bot)};
-    listing.pricing.party = EliteQuest::FightStrength(self);
+    listing.pricing.party = EliteQuest::LoneParty(bot.worthHundredths, bot.level);
     // Questing-4 QU36: the quests the planner set aside give no need either, for the route alone (the takes and the
     // class quests read givenUpQuests)
     std::vector<std::uint32_t> notDone;

@@ -414,6 +414,12 @@ void FillBags(Player* bot, Snapshot& snapshot)
 }
 }  // namespace
 
+EliteQuest::Party LoneParty(Player* bot)
+{
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    return EliteQuest::LoneParty(botAI ? Awareness::WorthHundredths(botAI) : 0, bot->GetLevel());
+}
+
 void FillSlots(Player* bot, std::vector<QuestSlot>& quests)
 {
     QuestStatusMap const& statuses = bot->getQuestStatusMap();
