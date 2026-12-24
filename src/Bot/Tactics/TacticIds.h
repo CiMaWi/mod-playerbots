@@ -17,7 +17,7 @@
 // and format functions and the GM commands are in Tactics.h.
 
 // Bot tactics (Playerbots.Tactics.*): one id per tactic, shared by the config keys, the PvP harness arguments
-// (tacticsA=+dispel,-fake), the GM commands and the activation counters. Adding a tactic: one entry before Count and
+// (tacticsA=+hide,-fake), the GM commands and the activation counters. Adding a tactic: one entry before Count and
 // one definition in the same place of TACTIC_DEFINITIONS.
 enum class TacticId : uint8
 {
@@ -113,8 +113,8 @@ struct TacticDefinition
     char const* Name;
     char const* ConfigName;
     uint8 DefaultScope;
-    // The contexts in which the tactic is every bot's rule, with no key and no mask (CF.338): Cc and OwnCc in arenas and
-    // battlegrounds, the healers' cover (positioning, 2026-12-23: Stand, KeepOff, Far28, Hide) in arenas
+    // The contexts in which the tactic is every bot's rule, with no key and no mask (CF.338): Cc and OwnCc in arenas
+    // and battlegrounds, the healers' cover (positioning, 2026-12-23: Stand, KeepOff, Far28, Hide) in arenas
     uint8 BaseScope;
 };
 

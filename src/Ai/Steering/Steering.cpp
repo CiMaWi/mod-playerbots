@@ -3043,7 +3043,7 @@ bool BarOf(Player const* foe, FightStandRules::Cast& cast)
     return true;
 }
 
-// How long this bot takes from seeing a bar to answering it: the reaction the interrupt tactic counts with (skill VS8
+// How long this bot takes from seeing a bar to answering it: the reaction every interrupt counts with (skill VS8
 // retired the notice delay beside it)
 std::uint32_t NoticeMs(PlayerbotAI* botAI)
 {

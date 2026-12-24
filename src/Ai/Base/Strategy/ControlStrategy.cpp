@@ -258,7 +258,8 @@ CcRowMask CcRowsThatTake(CcRowMask rows, Player* bot, CcBotState const& state, U
 
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
         SpellInfo const* const aura = sSpellMgr->GetSpellInfo(state.Spells[index].AuraSpellId);
-        if (!info || !info->CheckTargetCreatureType(unit) || unit->IsImmunedToSpell(info) || (aura && unit->IsImmunedToSpell(aura)) ||
+        if (!info || !info->CheckTargetCreatureType(unit) || unit->IsImmunedToSpell(info) ||
+            (aura && unit->IsImmunedToSpell(aura)) ||
             (info->HasAttribute(SPELL_ATTR0_CU_REQ_TARGET_FACING_CASTER) &&
              !unit->HasInArc(static_cast<float>(M_PI), bot)))
             rows &= ~CcOptionBit(index);
@@ -421,7 +422,7 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
 }
 
 // The team's CC target of the plan: the moon in an arena (DT.1: the group's icon). False without one; a moon that is
-// set but out of reach is true with no unit
+// set but out of reach, or that a mate is controlling already, is true with no unit
 bool CcMoonTarget(PlayerbotAI* botAI, Player* bot, CcTargetPick& pick)
 {
     Group* const group = bot->GetGroup();
@@ -433,7 +434,8 @@ bool CcMoonTarget(PlayerbotAI* botAI, Player* bot, CcTargetPick& pick)
         return false;
 
     Unit* const unit = botAI->GetUnit(moon);
-    pick.onMoon = unit && unit->IsInMap(bot) && unit->IsAlive() && bot->IsValidAttackTarget(unit);
+    pick.onMoon = unit && unit->IsInMap(bot) && unit->IsAlive() && bot->IsValidAttackTarget(unit) &&
+                  !GroupClaims::SeenControl(botAI, unit).claimed && !CcTeamCastingCcAt(bot, moon);
     pick.unit = pick.onMoon ? unit : nullptr;
     return true;
 }

@@ -794,8 +794,8 @@ void TestTacticFamilies()
               fake.Rows[1].Kind == ConfigKind::Retired && fake.Rows[2].Kind == ConfigKind::Tuning,
           "tactics: Enable and Scope are retired rows, the gate values tuning values");
 
-    // The keys of the removed tactics Hold, Plan, Interrupt and FocusTarget: known, so an old config that sets one gets
-    // no warning; not read
+    // The keys of the removed tactics Hold, Plan, Interrupt, FocusTarget and Dispel: known, so an old config that sets
+    // one gets no warning; not read
     std::vector<std::string> const old = {
         "Playerbots.Tactics.Hold.KnownFromSkill",      "Playerbots.Tactics.Hold.LosLostMs",
         "Playerbots.Tactics.Plan.KnownFromSkill",      "Playerbots.Tactics.Focus.MoonMode",
