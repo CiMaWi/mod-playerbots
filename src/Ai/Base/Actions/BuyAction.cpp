@@ -29,8 +29,10 @@
 #include "PlannerService.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ProfessionConfig.h"
 #include "RandomPlayerbotMgr.h"
 #include "ScrollWorthRules.h"
+#include "SkillPathLive.h"
 #include "StatsWeightCalculator.h"
 #include "Upkeep.h"
 #include "UpkeepNeedRules.h"
@@ -301,8 +303,20 @@ bool BuyAction::Execute(Event event)
                     if (AI_VALUE2(uint32, "free money for", uint32(needMoneyFor)) < price)
                         break;
 
+                    uint32 const money = bot->GetMoney();
                     if (!BuyItem(tItems, vendorguid, proto, tItem))
                         break;
+
+                    // A material of the bot's skill path: the path is the list this buy follows (economy ED12)
+                    SkillPath::Path const* const path =
+                        usage == ITEM_USAGE_SKILL && honestBags ? Planner::KeptPath(botAI) : nullptr;
+                    if (path && SkillPath::MaterialOf(*path, proto->ItemId))
+                        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
+                                           Professions::ChoiceWord(Professions::Choice::Reagent),
+                                           Professions::ReasonWord(Professions::Reason::Access),
+                                           static_cast<float>(money > bot->GetMoney() ? money - bot->GetMoney() : 0),
+                                           {{"units", static_cast<float>(std::max<uint32>(proto->BuyCount, 1))}},
+                                           proto->ItemId);
 
                     // Store the best item score per InventoryType
                     bestPurchasedItemScore[invType] = newScore;
