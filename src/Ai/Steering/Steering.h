@@ -110,6 +110,8 @@ void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, flo
 // While the walk source holds a walk one of them noted, another place gives the bot back at once (`walk back
 // other_end`), with the walk's state and a give-up nobody took. On the bot's map thread
 void WalkGoesTo(PlayerbotAI* botAI, Position const& place);
+// Whether a give-up waits for its walk (TakeBlocked), stale or not; takes nothing. O(1)
+bool HasBlocked(PlayerbotAI const* botAI);
 // A new status: a give-up the old one did not take (TakeBlocked) is not the new one's
 void DropBlocked(PlayerbotAI* botAI);
 // AU1: whoever orders a walk may name the creature it walks to fight. The walk neither goes round, waits for nor holds

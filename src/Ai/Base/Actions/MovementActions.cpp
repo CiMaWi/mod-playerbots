@@ -2409,23 +2409,28 @@ bool DisperseSetAction::Execute(Event event)
     return true;
 }
 
+bool MoveToLootAction::TakeGiveUp()
+{
+    if (!walkLoot || !Steering::TakeBlocked(botAI, nullptr, nullptr, &walkPoint))
+        return false;
+
+    lootWatch = MoveToLootRules::Watch{};
+    AI_VALUE(LootObjectStack*, "available loot")->DeferLoot(walkLoot, "walk");
+    if (WorldLog::Active())
+        EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, "way_blocked", 0,
+                       static_cast<int64>(walkLoot.GetRawValue()));
+    if (AI_VALUE(LootObject, "loot target").guid == walkLoot)
+        context->GetValue<LootObject>("loot target")->Set(LootObject());
+    walkLoot.Clear();
+    return true;
+}
+
 bool MoveToLootAction::Execute(Event /*event*/)
 {
     LootObjectStack* availableLoot = AI_VALUE(LootObjectStack*, "available loot");
-    // AV5b (AV.39): the walk to a loot target found no way round: that target is deferred (a chest left for the stay).
-    // Asked before the quest order (relevance 7 against 3), and only for the walk this action ordered
-    if (walkLoot && Steering::TakeBlocked(botAI, nullptr, nullptr, &walkPoint))
-    {
-        lootWatch = MoveToLootRules::Watch{};
-        availableLoot->DeferLoot(walkLoot, "walk");
-        if (WorldLog::Active())
-            EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, "way_blocked", 0,
-                           static_cast<int64>(walkLoot.GetRawValue()));
-        if (AI_VALUE(LootObject, "loot target").guid == walkLoot)
-            context->GetValue<LootObject>("loot target")->Set(LootObject());
-        walkLoot.Clear();
+    // Asked before the quest order (relevance 7 against 3)
+    if (TakeGiveUp())
         return false;
-    }
 
     if (availableLoot->HasInteraction() || bot->GetLootGUID())
     {

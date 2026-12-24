@@ -5778,6 +5778,8 @@ void WalkGoesTo(PlayerbotAI* botAI, Position const& place)
     Withdraw(botAI, botAI->GetBot(), *store, "other_end", getMSTime());
 }
 
+bool HasBlocked(PlayerbotAI const* botAI) { return botAI && botAI->steering && botAI->steering->blockedMs; }
+
 void DropBlocked(PlayerbotAI* botAI)
 {
     if (botAI && botAI->steering)
