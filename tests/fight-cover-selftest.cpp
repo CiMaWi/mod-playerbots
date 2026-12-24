@@ -732,6 +732,10 @@ void Hand(Tally& tally)
             }
             return FC::Outlasts(sweep, 1000);
         };
+        FC::Sweep late;
+        late.done = true;
+        late.doneMs = 1000 + FC::SWEEP_MS - 200;
+        tally.Check(14, FC::Outlasts(late, 1000), "nor is one dropped that ends a step before the next is due");
         tally.Check(14, outlasts(HIGH_YARDS) && !outlasts(at), "a sliced sweep waits for its stands");
     }
 

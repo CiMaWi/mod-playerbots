@@ -73,6 +73,8 @@ constexpr std::array<float, 2> AIM_PAST{1.0f, 0.5f};  // yards past a corner, th
 constexpr float LEFT_YARDS = 2.0f;
 constexpr float EXIT_FAR_YARDS = 14.0f;
 constexpr std::uint32_t SWEEP_MS = 1600;
+constexpr std::uint32_t SOLVE_MS =
+    400;  // its stands are solved within so long of a sweep's end: a step with all rays free
 constexpr float SWEEP_MOVED_YARDS = 2.0f;
 constexpr std::uint32_t CHECK_MS = 500;
 constexpr std::size_t RAYS_STEP = 12;
@@ -699,10 +701,10 @@ inline void Begin(Sweep& sweep, Floor const& floor, Walks const& walks, std::uin
     sweep.halved = sweep.done = sweep.sectors.empty();
 }
 
-// A sweep that took longer than a look lasts: made anew at once it would never give its stands
+// A sweep that leaves no time to solve its stands before the next is due: made anew then it would never give them
 inline bool Outlasts(Sweep const& sweep, std::uint32_t beganMs)
 {
-    return sweep.done && sweep.doneMs - beganMs >= SWEEP_MS;
+    return sweep.done && sweep.doneMs - beganMs + SOLVE_MS >= SWEEP_MS;
 }
 
 // The place in its order a sector asks next: its farthest cell first, then the middle of what is open
