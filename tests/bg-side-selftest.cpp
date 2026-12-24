@@ -1112,6 +1112,32 @@ void TestCalls()
         board.State.NowMs += 20 * SECOND;
         Check(book.Listen(board.State, {std::nullopt}).empty(), "not twice in half a minute");
     }
+    {
+        // Two met five 55 yd before our flag: nobody is at the stand
+        TaskKey const ours = {TaskKind::Guard, NO_PLACE, Side::Us, true};
+        Point const before = {BASE.X + 55.0f, BASE.Y};
+        Board board(false);
+        board.Put(2, before).Foe(5, before);
+        board.State.Flags[0] = {Side::Us, FlagState::Home, BASE};
+        CallBook book;
+        Check(Said(book.Listen(board.State, {std::nullopt, std::nullopt})) == "help 5 by 1",
+              "who meets them before our flag calls, whatever its task");
+        board.Put(1, BASE);
+        board.State.Members[0].Alive = board.State.Members[1].Alive = false;
+        std::vector<std::optional<TaskKey>> const next = {ours, ours, ours};
+        board.State.NowMs += 20 * SECOND;
+        Check(book.Listen(board.State, next).empty(), "not clear while they stand where the dead met them");
+        board.Foes.clear();
+        board.State.NowMs += 20 * SECOND;
+        Check(Said(book.Listen(board.State, next)) == "clear 0 by 3", "clear once they are gone");
+        board.State.Members[0].Alive = board.State.Members[1].Alive = true;
+        CallBook far;
+        for (Member& member : board.State.Members)
+            member.At.X = BASE.X + 90.0f;
+        board.Foes.clear();
+        board.Foe(5, board.State.Members[0].At);
+        Check(far.Listen(board.State, next).empty(), "but not from the middle of the field");
+    }
 }
 
 // ---------------------------------------------------------------- a person's track
