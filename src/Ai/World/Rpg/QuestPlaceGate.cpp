@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <vector>
 
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "QuestIndex.h"
 #include "RaceMgr.h"
@@ -86,6 +87,49 @@ bool Holds(Player const* bot, QuestPlace const& place, uint32 phaseMask, uint32 
     return AnyRow(place.zoneId, place.areaId, phaseMask, faction, [bot, &place](SpellArea const& row)
                   { return row.IsFitToRequirements(bot, place.zoneId, place.areaId); });
 }
+// The phases the spell's own auras put a player into
+uint32 PhasesOf(uint32 spellId)
+{
+    uint32 phases = 0;
+    if (SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId))
+        for (SpellEffectInfo const& effect : info->GetEffects())
+            if (effect.ApplyAuraName == SPELL_AURA_PHASE)
+                phases |= static_cast<uint32>(effect.MiscValue);
+    return phases;
+}
+
+// The phases the place's rows put the bot into, 0 for none: it is in the default phase there
+uint32 PhasesAt(Player const* bot, QuestPlace const& place)
+{
+    uint32 phases = 0;
+    AnyRow(place.zoneId, place.areaId, PHASEMASK_ANYWHERE, 0,
+           [bot, &place, &phases](SpellArea const& row)
+           {
+               if (!row.IsFitToRequirements(bot, place.zoneId, place.areaId))
+                   return false;
+               phases |= PhasesOf(row.spellId);
+               if (std::vector<int32> const* const linked = sSpellMgr->GetSpellLinked(
+                       static_cast<int32>(row.spellId) + static_cast<int32>(SPELL_LINK_AURA)))
+                   for (int32 const spell : *linked)
+                       if (spell > 0)
+                           phases |= PhasesOf(static_cast<uint32>(spell));
+               return false;
+           });
+    return phases;
+}
+
+// Whether a place of the default phase is out of the bot's sight: a phase aura takes the default phase away
+// (AuraEffect::HandlePhase), so who stands in that phase alone is gone while the area's row holds
+bool LeftBehind(Player const* bot, QuestPlace const& place)
+{
+    uint32 const phases = PhasesAt(bot, place);
+    if (!phases || (phases & PHASEMASK_NORMAL))
+        return false;
+    SpawnData const* const spawn = place.isObject
+                                       ? static_cast<SpawnData const*>(sObjectMgr->GetGameObjectData(place.spawn))
+                                       : static_cast<SpawnData const*>(sObjectMgr->GetCreatureData(place.spawn));
+    return spawn && !(spawn->phaseMask & phases);
+}
 }  // namespace
 
 void Mark(QuestPlace& place, uint32 phaseMask, uint32 faction)
@@ -113,6 +157,8 @@ void Mark(QuestPlace& place, uint32 phaseMask, uint32 faction)
 bool OpenFor(Player const* bot, QuestPlace const& place)
 {
     if (place.gatePhase && !Holds(bot, place, place.gatePhase, 0))
+        return false;
+    if (!place.gatePhase && LeftBehind(bot, place))
         return false;
     return !(place.gateSides & (1u << bot->GetTeamId())) || Holds(bot, place, 0, place.gateFaction);
 }
