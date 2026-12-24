@@ -49,6 +49,8 @@ class AlteracSide : public BattlegroundSide
 public:
     AlteracSide() : BattlegroundSide(AlteracRules()) {}
 
+    bool HasOldPlay() const override { return false; }
+
     bool Watch(Battleground const& bg, uint32 nowMs) override
     {
         BattlegroundAV const& match = *bg.ToBattlegroundAV();

@@ -1267,10 +1267,6 @@ public:
                 data.allianceStrategy = urand(0, AB_STRATEGY_MAX - 1);
                 data.hordeStrategy = urand(0, AB_STRATEGY_MAX - 1);
                 break;
-            case BATTLEGROUND_AV:
-                data.allianceStrategy = urand(0, AV_STRATEGY_MAX - 1);
-                data.hordeStrategy = urand(0, AV_STRATEGY_MAX - 1);
-                break;
             case BATTLEGROUND_EY:
                 data.allianceStrategy = urand(0, EY_STRATEGY_MAX - 1);
                 data.hordeStrategy = urand(0, EY_STRATEGY_MAX - 1);

@@ -664,7 +664,7 @@ bool PvpTestArenaJob::StartArena(std::string& error)
     if ((_params.PlanA && !SidePlans::Order(arena, TEAM_ALLIANCE, *_params.PlanA)) ||
         (_params.PlanB && !SidePlans::Order(arena, TEAM_HORDE, *_params.PlanB)))
     {
-        error = "planA / planB names an unknown rule";
+        error = "planA / planB names an unknown rule, or 'off' on a map whose old play is gone";
         return false;
     }
 

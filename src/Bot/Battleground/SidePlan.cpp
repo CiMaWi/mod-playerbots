@@ -252,6 +252,9 @@ void SidePlan::Update(SideMatch const& match)
 
 bool SidePlan::Order(TeamId team, std::string const& order)
 {
+    if (order == NO_PLAN && !_map->HasOldPlay())
+        return false;
+
     _sides[team].Off = order == NO_PLAN;
     return _sides[team].Off || _map->SetRules(team, order);
 }
