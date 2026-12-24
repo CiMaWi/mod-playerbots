@@ -11,11 +11,14 @@
 
 #include "AiObjectContext.h"
 #include "CastSource.h"
+#include "DruidShapeshiftActions.h"
 #include "FlightToolRules.h"
 #include "LeapLanding.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "SpellAuraEffects.h"
+#include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "SurvivalPick.h"
@@ -27,8 +30,6 @@ namespace
 using FlightToolRules::Runner;
 using FlightToolRules::Tool;
 
-// Faster on its feet than passive talents make it: a sprint or the like is on
-constexpr float SPED_UP_RATE = 1.25f;
 // A leap goes where the bot looks: the pursuer must be behind it
 constexpr float BEHIND_ARC = 1.2f * static_cast<float>(M_PI);
 
@@ -40,7 +41,10 @@ Runner RunnerOf(Player* bot, Unit const* pursuer)
     runner.moves = bot->isMoving() && pursuer && !bot->HasInArc(BEHIND_ARC, pursuer);
     runner.slowed = bot->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) || bot->HasAuraType(SPELL_AURA_MOD_ROOT);
     ShapeshiftForm const form = bot->GetShapeshiftForm();
-    runner.faster = form == FORM_TRAVEL || form == FORM_GHOSTWOLF || bot->GetSpeedRate(MOVE_RUN) > SPED_UP_RATE;
+    int32 const gain = bot->GetMaxPositiveAuraModifier(
+        SPELL_AURA_MOD_INCREASE_SPEED, [](AuraEffect const* effect) { return !effect->GetBase()->IsPassive(); });
+    runner.faster = FlightToolRules::SpedUp(form == FORM_TRAVEL || form == FORM_GHOSTWOLF || bot->IsMounted(),
+                                            bot->GetSpeedRate(MOVE_RUN), gain);
     runner.cat = form == FORM_CAT;
     runner.underSky = bot->IsOutdoors();
     return runner;
@@ -92,7 +96,12 @@ Pressed Away(PlayerbotAI* botAI, Unit* pursuer)
         uint32 const spell = ReadySpell(botAI, bot, tool);
         if (tool.way == FlightToolRules::Way::Leap && spell && !LeapLanding::Holds(bot, pursuer, spell))
             continue;
-        if (spell && botAI->CanCastSpell(spell, bot) && botAI->CastSpell(spell, bot))
+        if (!spell || !botAI->CanCastSpell(spell, bot))
+            continue;
+        // CanCastSpell lets a form that forbids the spell through; LeaveFormFor also asks what else would refuse it
+        if (tool.way == FlightToolRules::Way::Shape && !druid::LeaveFormFor(botAI, tool.spell, bot).empty())
+            bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+        if (botAI->CastSpell(spell, bot))
             return {spell, "away", FlightToolRules::Word(tool.way)};
     }
     return {};
