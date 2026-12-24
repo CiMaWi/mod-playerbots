@@ -561,7 +561,7 @@ void CheckTrips()
     fish.candidates[0].walkMinutes = WALK_LIMIT_MINUTES - 1.0;
     Check(Decide(fish).chosen, "EC6a control: a fishing trip within the walk limit is chosen");
     // not_offered splits by the fill's reason, only for a kind no candidate got past it
-    for (Cause const why : {Cause::NoZone, Cause::Bags, Cause::Stalled})
+    for (Cause const why : {Cause::NoZone, Cause::Bags, Cause::Stalled, Cause::NoLap})
     {
         SessionInput none = base;
         none.unoffered = {{MINING, why}};
@@ -584,9 +584,10 @@ void CheckTrips()
     // the codes: older rows' 0 to 13 read as before, the new from 14
     Check(static_cast<int>(Cause::NoZone) == 14 && std::string(CauseWord(Cause::NoZone)) == "no_zone" &&
               std::string(CauseWord(Cause::Bags)) == "bags" && std::string(CauseWord(Cause::Stalled)) == "stalled" &&
+              static_cast<int>(Cause::NoLap) == 17 && std::string(CauseWord(Cause::NoLap)) == "no_lap" &&
               std::string(CauseWord(static_cast<Cause>(7))) == "no_recipe" &&
               std::string(CauseWord(Cause::Weighed)) == "weighed",
-          "EC6a: cause codes 0-6 and 7-13 unchanged, no_zone bags stalled from 14");
+          "EC6a: cause codes 0-6 and 7-13 unchanged, no_zone bags stalled no_lap from 14");
 }
 
 int main(int argc, char** argv)

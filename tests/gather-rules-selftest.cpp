@@ -3084,6 +3084,30 @@ void TripCases()
           "EC6b review: a skinner with gold and no path use for hides gets no trip circuit (id " +
               std::to_string(rich.id) + "); short of gold (" + std::to_string(poor.id) + ") or wanting the hide (" +
               std::to_string(leather.id) + ") it gets one (controls)");
+    // ED5b: a skinner behind its level needs no gold and no path use for hides (EC.11); a hide above its skill, no
+    // hide or a hide grey for it is no reason
+    Gatherer behind = FighterWith(25, 0, 1, false);
+    behind.skinningLags = true;
+    Planner::Goals::GatherNode const lagTrip = skinTrip(beasts, behind);
+    Circuit const lagLap = Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, beasts, behind);
+    Circuit const richLap = Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, beasts, FighterWith(25, 0, 1, false));
+    Check(lagTrip.id != 0 && lagTrip.skillPoints > 0.0f && !lagLap.stops.empty() && richLap.stops.empty(),
+          "ED5b: a lagging skinner with gold and no leatherworking gets a lap and a trip (stops " +
+              std::to_string(lagLap.stops.size()) + "); one at its level gets none (" +
+              std::to_string(richLap.stops.size()) + ")");
+    std::vector<Node> const noPoint = {CreatureAt(0x80000021u, 30.0f, 0.0f, 11, 12, 100.0f, {}, {hide}),
+                                       CreatureAt(0x80000022u, 60.0f, 0.0f, 8, 9, 100.0f, {}, {})};
+    Gatherer greyHide = FighterWith(25, 0, 300, false);
+    greyHide.skinningLags = true;
+    Check(Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, noPoint, behind).stops.empty() &&
+              Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, beasts, greyHide).stops.empty(),
+          "ED5b: hides above the skill, no hide or grey hides make no lap of a lagging skinner");
+    Gatherer const atLevel = FighterWith(25, 0, 1, false);
+    Check(Gather::ChoosesKind(false, true, false, behind) && !Gather::ChoosesKind(false, false, false, behind) &&
+              !Gather::ChoosesKind(false, true, false, atLevel) && Gather::ChoosesKind(false, true, true, atLevel) &&
+              Gather::ChoosesKind(true, false, false, atLevel) &&
+              Gather::ChoosesKind(false, false, false, FighterWith(25, 0, 1, true)),
+          "ED5b: a lagging skinner's circuit takes the skin kinds; at its level a material, gold need or a trip does");
     // EC6b run 4 (Cenelor, skill 1, short of gold): the skinning trip's stops were troggs and spiders without a hide,
     // 15 kills and no skin. A skinning line's stops keep only kinds skinnable at the skill: a beast without a hide and
     // a level-11 beast (asks 10) go, a level-9 beast stays (control); at skill 10 the level-11 beast stays (control)

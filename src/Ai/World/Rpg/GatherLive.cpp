@@ -195,7 +195,7 @@ CreatureStops CreatureStopsOf(Snapshot const& snapshot, SkillPath::Path const* p
 {
     CreatureStops out;
     bool const wants = path && !path->materials.empty();
-    if (!wants && !gatherer.shortOfGold && !skins)
+    if (!wants && !Gather::ChoosesKind(false, true, skins, gatherer))  // no skin kind either
         return out;
     bool const skinner = gatherer.Find(Gather::SKINNING) != nullptr;
     std::vector<Recipes::DropRow const*> rows;
@@ -212,7 +212,7 @@ CreatureStops CreatureStopsOf(Snapshot const& snapshot, SkillPath::Path const* p
         bool const material = path && SkillPath::MaterialOf(*path, row.item);
         if (material)
             wanted.push_back(row.entry);
-        if (material || gatherer.shortOfGold || (skins && skin))
+        if (Gather::ChoosesKind(material, skin, skins, gatherer))
             chosen.push_back(row.entry);
     }
     if (only)
@@ -664,7 +664,8 @@ std::function<double(CatchUp::Spot const&)> TravelOf(Snapshot const& snapshot, T
 
 // The lagging lines the lap where the bot stands gives no point ask CatchUp::Plans for a trip on the bot's map, its
 // travel by the job's route cost (the straight line without one): each trip is the line's circuit around the trip's
-// spot over that zone's stops, its travel the option's walk; a line with none names why (NoZone)
+// spot over that zone's stops, its travel the option's walk; a line with none names why (NoZone: no place; NoLap: the
+// place's circuit is empty or gives no point)
 void OfferTrips(Snapshot const& snapshot, SkillPath::Path const* path, PathData const& data,
                 Gather::Gatherer const& gatherer, std::vector<uint16> const& lines, TravelCost const& travel,
                 Market::View const& market, Goals::Situation& situation)
@@ -700,7 +701,9 @@ void OfferTrips(Snapshot const& snapshot, SkillPath::Path const* path, PathData 
         }
         if (!option.id || option.skillPoints <= 0.0f)
         {
-            situation.session.unoffered.push_back({plan.skill, SessionRules::Cause::NoZone});
+            SessionRules::Cause const why =
+                plan.cause == SessionRules::Cause::None ? SessionRules::Cause::NoLap : SessionRules::Cause::NoZone;
+            situation.session.unoffered.push_back({plan.skill, why});
             continue;
         }
         option.walkMinutes = static_cast<float>(plan.travelMinutes);
@@ -917,10 +920,13 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
 {
     if (!data.recipes)
         return;
-    Gather::Gatherer const gatherer = GathererOf(snapshot, rates, data, shortOfGold);
+    Gather::Gatherer gatherer = GathererOf(snapshot, rates, data, shortOfGold);
+    // A lagging skinner's laps need no gold need and no material (EC.11), at every plan, the session asked or not
+    std::vector<uint16> const behind = LaggingLines(path, gatherer);
+    gatherer.skinningLags = std::find(behind.begin(), behind.end(), Gather::SKINNING) != behind.end();
     Market::View const market = MarketView();
     // Economy EC6b: at a checkpoint (the session asked) each lagging gathering line is weighed on its own
-    std::vector<uint16> const lagging = situation.sessionAsked ? LaggingLines(path, gatherer) : std::vector<uint16>{};
+    std::vector<uint16> const lagging = situation.sessionAsked ? behind : std::vector<uint16>{};
     auto const unoffered = [&situation, &lagging](SessionRules::Cause cause)
     {
         for (uint16 const line : lagging)

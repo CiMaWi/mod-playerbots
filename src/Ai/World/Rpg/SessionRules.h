@@ -91,6 +91,7 @@ enum class Cause : std::uint8_t
     NoZone = 14,  // not offered: no zone of the bot's map within the trip's travel has a stop at the skill
     Bags,         // not offered: the bags refused the lap (the gather status's bag limit)
     Stalled,      // not offered: gathering in the bot's zone ended for danger within the block time
+    NoLap,        // not offered: a zone has a stop at the skill, its circuit is empty or gives no point
     Count
 };
 
@@ -100,7 +101,7 @@ constexpr char const* CauseWord(Cause cause)
     constexpr char const* WORDS[] = {"none",      "not_offered", "not_possible", "too_far",     "no_points",
                                      "at_cap",    "weighed",     "no_recipe",    "no_material", "material_planned",
                                      "no_target", "refused",     "no_station",   "no_worth",    "no_zone",
-                                     "bags",      "stalled"};
+                                     "bags",      "stalled",     "no_lap"};
     return static_cast<std::size_t>(cause) < sizeof(WORDS) / sizeof(WORDS[0]) ? WORDS[static_cast<std::size_t>(cause)]
                                                                               : "";
 }
@@ -227,7 +228,7 @@ constexpr double WalkLimit(Candidate const& candidate)
 
 constexpr double WorkLimit(Candidate const& candidate) { return candidate.zone ? TRIP_STAY_MINUTES : SESSION_MINUTES; }
 
-// Economy EC6a: a lagging line the fill offered no lap for, and why (NoZone, Bags, Stalled)
+// Economy EC6a: a lagging line the fill offered no lap for, and why (NoZone, Bags, Stalled, NoLap)
 struct Unoffered
 {
     std::uint16_t skill{0};

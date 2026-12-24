@@ -124,6 +124,7 @@ struct Gatherer
     std::uint32_t level{0};                    // the fight estimate's and the grey level's; 0 counts as 1
     std::uint8_t side{Materials::BOTH_SIDES};  // its side's bit (Materials::SideBit); both: not known
     bool shortOfGold{false};                   // the planner's need: money below the reserve
+    bool skinningLags{false};                  // skinning is behind its reference (SessionRules::Lags)
     std::uint32_t zone{0};                     // where the circuit is planned: the observed rate's zone (WPC13b)
     GatherRate::View gatherRates;              // the observed minutes per take; empty: the static rule
 
@@ -697,6 +698,15 @@ inline bool SkinsAtSkill(Node const& node, Gatherer const& bot)
     SkillValue const* skill = bot.Find(SKINNING);
     return !node.creature.hide.empty() && skill &&
            skill->value >= SkillPath::SkinRequirement(std::max(node.creature.minLevel, node.creature.maxLevel));
+}
+
+// A skinner behind its level: a hide it can skin now and that can give a point is reason enough for its stop (EC.11)
+inline bool GivesLagPoint(Node const& node, Gatherer const& bot)
+{
+    if (!bot.skinningLags || !MayFight(node, bot) || !SkinsAtSkill(node, bot))
+        return false;
+    std::uint32_t const required = SkillPath::SkinRequirement(HideOf(node).creatureLevel);
+    return ExpectedPoints(*bot.Find(SKINNING), required, bot.server) > 0.0;
 }
 
 // What one kill gives of the materials the path lacks: the corpse's loot and, at the skill, the hide
@@ -1387,7 +1397,7 @@ inline Circuit Loop(Planner::QuestPlan::Point const& anchor, std::vector<Node> c
         circuit.longestRespawnSecs = std::max(circuit.longestRespawnSecs, node.respawnSecs);
         circuit.worthPerLap += candidate.expected * take / candidate.take;
         stopping += candidate.stopMinutes;
-        wanted = wanted || (node.kind == StopKind::Creature && GivesWanted(node, bot));
+        wanted = wanted || (node.kind == StopKind::Creature && (GivesWanted(node, bot) || GivesLagPoint(node, bot)));
         takes += candidate.take;
         scaledTakes += take * candidate.factor;
         if (GatherRate::Way const way = WayOfStop(node); way != GatherRate::Way::None)
@@ -1432,6 +1442,13 @@ inline Observed ObservedOf(Circuit const& circuit, Gatherer const& bot, bool& ob
     return factors;
 }
 }  // namespace Detail
+
+// Whether a zone's creature kind is a candidate stop of a circuit (WR.24): it gives a material the path pays for,
+// or the bot is short of gold, or its hide is what the trip asks (`skins`) or what a lagging skinner needs (EC.11)
+inline bool ChoosesKind(bool material, bool skinRow, bool skins, Gatherer const& bot)
+{
+    return material || bot.shortOfGold || (skinRow && (skins || bot.skinningLags));
+}
 
 inline Circuit BuildCircuit(Planner::QuestPlan::Point const& anchor, std::vector<Node> const& nodes,
                             Gatherer const& bot, float radius = CIRCUIT_YARDS, float sessionMinutes = SESSION_MINUTES)
