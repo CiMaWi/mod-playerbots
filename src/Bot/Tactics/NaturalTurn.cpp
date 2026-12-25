@@ -23,33 +23,6 @@
 #include "ServerFacade.h"
 #include "Unit.h"
 
-// G2a: whether the bot turns naturally now (NaturalTurn.h)
-bool NaturalFacingHere(PlayerbotAI* botAI, uint32 nowMs)
-{
-    TurnConfig const& config = sPlayerbotAIConfig.NaturalFacing;
-    if (!config.Enable || !botAI->TacticEnabledHere(TacticId::Natural))
-        return false;
-
-    TacticContext const context = botAI->GetTacticContext();
-    if (config.Contexts & TacticContextBit(context))
-        return true;
-
-    // Out of PvP only in a real player's sight, and never in a dungeon or raid (their scripted facing stays exact)
-    Player* const bot = botAI->GetBot();
-    Map* const map = bot ? bot->GetMap() : nullptr;
-    if (!config.OutsidePvpInSight || context != TacticContext::Pve || !map || map->Instanceable())
-        return false;
-
-    TurnBotState& state = botAI->GetTactics().GetTurnState();
-    if (state.InSightCheckedMs == 0 || nowMs - state.InSightCheckedMs >= config.InSightCacheMs)
-    {
-        state.InSight = botAI->HasPlayerNearby(static_cast<float>(config.InSightYards));
-        state.InSightCheckedMs = std::max(nowMs, 1u);
-    }
-
-    return state.InSight;
-}
-
 // G2a: one step of the bot's turn at the pre-gate point. A moving, controlled or dead bot ends it (a moving bot faces
 // its path); the correction looks its target up again (same map). True while the turn has work left.
 bool StepNaturalTurn(Player* bot, TurnBotState& state, uint32 nowMs)
@@ -107,8 +80,8 @@ TurnPlan PlanTurnNow(Player const* bot, TurnBotState& state, float goalRad, uint
 }  // namespace
 
 // The one door through which a fighting bot turns (VP24), to an object, a point or a direction (TurnGoal). TurnWayOf
-// says how: not at all (stunned; a hidden enemy player), with the natural flick (G2a, where NaturalFacingHere says
-// so), or at once. A flick under way to the same goal goes on, anything else starts a new one. The answer: whether a
+// says how: not at all (stunned; a hidden enemy player), with the natural flick (G2a, with
+// Natural.Facing.Enable), or at once. A flick under way to the same goal goes on, anything else starts a new one. The answer: whether a
 // cast that needs the goal may go now. For an object that is the core's 180-degree arc (Spell.cpp CheckCast), so the
 // cast may go while the flick finishes; for a direction the end of its flick, and at once for a bot that cannot turn
 // (CF.194: its leap goes the way it faces). While a direction turn waits for its cast, a turn to an object leaves it
@@ -126,7 +99,7 @@ bool PlayerbotAI::Face(TurnGoal const& goal, TurnSnapSite site)
     facts.Hidden = unit && IsHiddenEnemyPlayer(bot, unit);
     facts.Airborne = bot->HasUnitState(UNIT_STATE_LOST_CONTROL);
     facts.Moving = bot->isMoving();
-    facts.Here = NaturalFacingHere(this, nowMs);
+    facts.Here = sPlayerbotAIConfig.NaturalFacing.Enable;
     TurnWay const way = TurnWayOf(facts);
     if (way == TurnWay::Keep)
     {
