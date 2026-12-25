@@ -134,7 +134,7 @@ uint32 BotSkill::NoticedMs(Unit const* unit, uint32 startMs, uint32 nowMs)
         (unit->GetTarget() == bot->GetGUID() && bot->IsHostileTo(unit)))
         return 0;
 
-    if (!Tune::Value(botAI, Tune::Key::Attention, false) || Full())
+    if (!Tune::Value(botAI, Tune::Key::Attention, true) || Full())
         return 0;
 
     if (Attention::HasToChoose(attention, nowMs))
