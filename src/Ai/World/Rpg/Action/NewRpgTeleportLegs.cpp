@@ -206,6 +206,7 @@ bool NewRpgTravelAction::CastTeleport(HeldTrip& data)
     if (info && info->PowerType < MAX_POWERS)
         state.mana = bot->GetPower(Powers(info->PowerType)) >=
                      static_cast<uint32>(std::max(0, info->CalcPowerCost(bot, info->GetSchoolMask())));
+    state.reagent = TravelRoute::HasReagents(bot, spell);
     char const* refusal = TravelLegs::TeleportRefusalWord(state);
     if (std::string_view(refusal) == "cast_failed" && botAI->CastSpell(spell, bot))
         return true;

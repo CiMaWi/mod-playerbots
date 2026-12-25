@@ -129,15 +129,6 @@ std::vector<NextAction> CastDireBearFormAction::getAlternatives()
     return NextAction::merge({NextAction("bear form")}, CastSpellAction::getAlternatives());
 }
 
-bool CastTravelFormAction::isUseful()
-{
-    bool firstmount = bot->GetLevel() >= 20;
-
-    // useful if no mount or with wsg flag
-    return !bot->IsMounted() && (!firstmount || (bot->HasAura(23333) || bot->HasAura(23335) || bot->HasAura(34976))) &&
-           !botAI->HasAura("dash", bot);
-}
-
 // The form's aura by type: RemoveShapeshift reads each form's name through the spellbook and misses a form whose spell
 // the bot no longer knows (Bear Form once Dire Bear Form is learned), which left a druid casting nothing in it
 bool CastCasterFormAction::Execute(Event /*event*/)

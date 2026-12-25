@@ -83,12 +83,12 @@ Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId)
     snapshot.hasHearthstone = bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     snapshot.hearth = {bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};
     snapshot.hearthCooldownMs = bot->GetSpellHistory()->GetRemainingCooldown(SPELL_HEARTHSTONE);
-    for (Teleport& teleport : ClassTeleports(bot->getClass()))
-        if (bot->HasSpell(teleport.spell))
-        {
-            teleport.cooldownMs = bot->GetSpellHistory()->GetRemainingCooldown(teleport.spell);
-            snapshot.teleports.push_back(teleport);
-        }
+    for (Teleport& teleport : WithReagents(ClassTeleports(bot->getClass()), [bot](uint32 spell)
+                                           { return bot->HasSpell(spell) && HasReagents(bot, spell); }))
+    {
+        teleport.cooldownMs = bot->GetSpellHistory()->GetRemainingCooldown(teleport.spell);
+        snapshot.teleports.push_back(teleport);
+    }
     snapshot.mounted = bot->IsMounted();
     // The bot's speed as it is (WT.23): a mounted bot's run speed has its mount in it; one on foot is planned on foot,
     // because travel walks are not proven to mount (the trip's walk_leg rows log mounted per leg)
@@ -116,6 +116,17 @@ Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId)
                                         maps ? maps->params : FlightRules::FlightParams{});
     }
     return snapshot;
+}
+
+bool HasReagents(Player const* bot, std::uint32_t spell)
+{
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
+    if (!info)
+        return false;
+    for (uint8 i = 0; i < MAX_SPELL_REAGENTS; ++i)
+        if (info->Reagent[i] > 0 && !bot->HasItemCount(static_cast<uint32>(info->Reagent[i]), info->ReagentCount[i]))
+            return false;
+    return true;
 }
 
 std::uint32_t TeleportGate(std::uint32_t spell)

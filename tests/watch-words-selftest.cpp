@@ -97,7 +97,8 @@ void EveryWordHasASentence()
     Worded(Kind::Target, "grind", "value");
     Worded(Kind::Target, "grind", "plain");
 
-    for (char const* why : {"flight", "sight", "vehicle", "already", "other", "nofight", "left_alone", "immune"})
+    for (char const* why :
+         {"flight", "sight", "vehicle", "already", "other", "nofight", "left_alone", "range", "immune"})
         Worded(Kind::Walk, "refused", why);
     // walk: its one answer, its attack and its hand-back (AV4a)
     Worded(Kind::Walk, "engaged", "wanted");

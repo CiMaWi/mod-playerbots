@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <mutex>
+#include <span>
 #include <vector>
 
 #include "Awareness.h"
@@ -192,8 +193,8 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
         answer.way = TravelWalk::StepAnswer{};
         answer.way.result = result;
         answer.way.type = type & ~uint32(PATHFIND_SHORT_OF_REGION);
-        for (G3D::Vector3 const& point : path.GetPath())
-            answer.way.points.push_back({point.x, point.y, point.z});
+        answer.way.lake = path.GetCornerSearch().shore != 0;
+        answer.way.points = TravelWalk::WayPoints(path.GetPath(), path.GetCornerSearch().shore);
         answer.way.why = TravelWalk::SearchWhy(answer.way.type, path.GetSearchStatus());
         // the end's height is where the bot will stand (the way's points are put on the ground), which may lie off the
         // mesh's floor the search chose (a surface under it, pathing PA155); a search that did not run keeps the end's
@@ -329,15 +330,19 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
                       "[Route] {} approach to {} spawn {} refused: an unreached spawn ({}), {:.1f} yd from its spawn "
                       "point, {:.0f} yd away",
                       bot->GetName(), object->GetEntry(), spawn, listed, offSpawn, bot->GetExactDist(object));
-            WorldLog::Decision(
-                bot, WorldLogFormat::DecisionKind::Trip, "unreached_spawn", listed, offSpawn,
-                {{"bot_yd", bot->GetExactDist(object)}, {"entry", static_cast<float>(object->GetEntry())}}, spawn);
+            // ref 0: the row names no trip; the spawn id is an alternative (pathing-2 PB10)
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "unreached_spawn", listed, offSpawn,
+                               {{"bot_yd", bot->GetExactDist(object)},
+                                {"entry", static_cast<float>(object->GetEntry())},
+                                {"spawn", static_cast<float>(spawn)}},
+                               0);
             EventLog::Emit(bot, EventLog::EventType::Stuck, refused.word,
                            static_cast<uint32>(botAI->rpgInfo.GetStatus()));
             NoteLocalFailure(refused.word, WorldPosition(object));
         }
         if (refused.word)
-            return FailGoTo(walk, endsStatus, refused.word, ::GoTo::OutcomeOf(refused.word));
+            return FailGoTo(walk, endsStatus, refused.listed ? refused.word : ::GoTo::RefusedWord(refused.word),
+                            ::GoTo::OutcomeOf(refused.word));
         SightFloor::Live const liveTarget = SightFloor::Of(object, bot->GetObjectSize(), distance);
         StandRules::Target target = liveTarget.target;
         // an object's floor (pathing PA161d): its base may lie under the floor it rises through (a smithy's forge)
@@ -732,9 +737,9 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         WorldTravel::SightPoint const here = SightOf(WorldPosition(bot));
         std::string_view const refused = FailedAttempts::Refusal(record, SightOf(place), here, now);
         if (!refused.empty())
-            facts.refused = refused.data();  // the cause table's literal
+            facts.refused = ::GoTo::RefusedWord(refused);
         else if (std::string_view const route = FailedAttempts::StartRefusedBy(record, here, now, true); !route.empty())
-            facts.routeRefused = route.data();
+            facts.routeRefused = ::GoTo::RefusedWord(route);
     }
 
     // The move stamp changes when the bot's motion is no longer the local order given here (another action moved
@@ -815,11 +820,12 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         bool carried = ::GoTo::Carried(answer.type, endYards, reach);
         order = {end.x, end.y, end.z, answer.type, lastStep, end.x, end.y, end.z};
         // A local piece's move ends at the holder's reach (pathing PA47, TravelWalk::ReachCut): its approach takes the
-        // last yards to its stand point
+        // last yards to its stand point. Out of a liquid that hurts the way counts from the shore: no move ends in it
         if (carried && trips)
         {
             TravelWalk::ProbePoint const cut = TravelWalk::ReachCut(
-                answer.points, {place.GetPositionX(), place.GetPositionY(), place.GetPositionZ()}, reach);
+                std::span<TravelWalk::ProbePoint const>(answer.points).subspan(answer.lake ? 1 : 0),
+                {place.GetPositionX(), place.GetPositionY(), place.GetPositionZ()}, reach);
             order.x = cut.x;
             order.y = cut.y;
             order.z = cut.z;

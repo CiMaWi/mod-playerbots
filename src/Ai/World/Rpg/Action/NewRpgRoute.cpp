@@ -132,6 +132,17 @@ bool NavTileLoaded(Player* bot, TravelRoute::Point const& at)
     mesh->calcTileLoc(point, &tx, &ty);
     return tx >= 0 && ty >= 0 && mesh->getTileAt(tx, ty, 0) != nullptr;
 }
+
+TravelLegs::LinkRowOf<std::span<TravelGraphPoint const>> WalkLinkRow(std::uint32_t from, std::uint32_t to)
+{
+    TravelGraph const& graph = TravelGraph::Instance();
+    TravelWalk::Rows<TravelGraphLink> const rows = TravelWalk::PickRows<TravelGraphLink>(
+        [&graph](std::uint32_t node) { return graph.LinksOf(node); }, from, to,
+        [](TravelGraphLink const& link) { return link.type == TravelLinkType::Walk; });
+    if (!rows.link)
+        return {};
+    return {graph.PathOf(*rows.link), rows.reversed, graph.IndexOfLink(*rows.link)};
+}
 }  // namespace NewRpgInternal
 
 namespace
@@ -164,26 +175,22 @@ TravelRoute::Point WalkLinkTarget(TravelLegs::Trip& trip, TravelRoute::Point con
     TravelGraph const& graph = TravelGraph::Instance();
     if (!walk.On(from, to))
     {
-        TravelWalk::Rows<TravelGraphLink> const rows = TravelWalk::PickRows<TravelGraphLink>(
-            [&graph](std::uint32_t node) { return graph.LinksOf(node); }, from, to, WalkableLink);
-        std::span<TravelGraphPoint const> const points =
-            rows.link ? graph.PathOf(*rows.link) : std::span<TravelGraphPoint const>{};
-        TravelWalk::Begin(walk, from, to, rows.link ? graph.IndexOfLink(*rows.link) : TravelWalk::NO_LINK, points,
-                          rows.reversed, graph.GetNode(from), graph.GetNode(to));
+        auto const [points, reversed, link] = WalkLinkRow(from, to);
+        TravelWalk::Begin(walk, from, to, link, points, reversed, graph.GetNode(from), graph.GetNode(to));
         // PA163: a waypoint standing on the link away from its node (a join at a stored point) starts the walk there:
         // the first point of the link ahead of it, never the points behind
         TravelLegs::Waypoint const& start = trip.waypoints[trip.next - 1];
         if (walk.mode == TravelWalk::Mode::Stored && start.node == from &&
             TravelWalk::Distance(start.at, graph.GetNode(from)) > TravelLegs::SAME_POINT_YARDS)
         {
-            std::uint32_t const ahead = TravelLegs::FirstAhead(points, rows.reversed, start.at);
-            walk.point = TravelWalk::NextPoint(points, rows.reversed, ahead ? ahead - 1 : TravelWalk::NO_POINT,
-                                               start.at, graph.GetNode(to));
+            std::uint32_t const ahead = TravelLegs::FirstAhead(points, reversed, start.at);
+            walk.point = TravelWalk::NextPoint(points, reversed, ahead ? ahead - 1 : TravelWalk::NO_POINT, start.at,
+                                               graph.GetNode(to));
             walk.after =
                 walk.point == TravelWalk::NO_POINT
                     ? TravelWalk::NO_POINT
-                    : TravelWalk::NextPoint(points, rows.reversed, walk.point,
-                                            TravelWalk::PointAt(points, rows.reversed, walk.point), graph.GetNode(to));
+                    : TravelWalk::NextPoint(points, reversed, walk.point,
+                                            TravelWalk::PointAt(points, reversed, walk.point), graph.GetNode(to));
         }
     }
     if (walk.mode != TravelWalk::Mode::Stored)
@@ -781,6 +788,10 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         OffFirstBegins(bot, *data);
         return true;
     }
+    // A node an order ran through is passed before anything below can fail the leg: a failure names the link the bot is
+    // on (pathing-2 PB11). The walk on the next link has begun
+    if (auto const left = TravelLegs::NotePassed(data->trip, BotPoint(bot), WalkLinkRow))
+        BookWaypoint(*data, *left, data->progress.WaypointPassed(), trip.legIdx, trip.legStartMs);
     if (overdue == Overdue::RouteDeadline)
     {
         botAI->GetTravel().TraceTravelInteraction("route_recovery", "deadline");
@@ -941,20 +952,16 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     }();
     bool const legChanged = trip.legIdx != legBefore;
     // The graph link walked until now ends with its row once the walk moved on past it (WT58)
-    if (walkBefore.Active())
+    TravelWalk::LinkWalk walked;
+    auto const [linkFrom, linkTo] = WalkLinkEnds(trip);
+    if (walkBefore.Active() && (legChanged || !walkBefore.On(linkFrom, linkTo)))
     {
-        auto const [linkFrom, linkTo] = WalkLinkEnds(trip);
-        if (legChanged || linkFrom != walkBefore.from || linkTo != walkBefore.to)
-        {
-            LogWalkLink(bot, *data, walkBefore, true);
-            data->trip.walk = {};
-        }
+        walked = walkBefore;
+        data->trip.walk = {};
     }
     bool const waypointReached =
         wasWalk && (legChanged || trip.next > waypointBefore) && data->progress.WaypointReached();
-    if (waypointReached)
-        botAI->GetTravel().TraceTravelInteraction("route_progress", "waypoint", ObjectGuid::Empty, 0, "none", 0.0f,
-                                                  std::pair{legBefore, legStartBefore});
+    BookWaypoint(*data, walked, waypointReached, legBefore, legStartBefore);
     if (legChanged)
     {
         data->progress.StartLeg(!wasWalk || waypointReached);
@@ -1064,6 +1071,13 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         case TravelLegs::Act::Arrived:
             return Arrive(*data);
         case TravelLegs::Act::Walk:
+            // A long walk on foot starts with the mount check: its own timer entry (relevance 1) gets a tick only when
+            // the follower yields one, which left a rider or a travelling druid on foot for up to 32 s (PB19b)
+            if (!bot->IsMounted() && bot->GetShapeshiftForm() != FORM_TRAVEL &&
+                !TestConstraints::WalksFree(constraints) && trip.legIdx < trip.legs.size() &&
+                TravelRoute::Distance(seen.bot, trip.legs[trip.legIdx].to) > sPlayerbotAIConfig.SightDistance &&
+                botAI->DoSpecificAction("check mount state", Event("timer"), true))
+                return true;
             // A transport leg's approach: on the world mesh to the boarding row's dock point (no graph link, no
             // probe of a walk piece)
             if (trip.legIdx < trip.legs.size() && trip.legs[trip.legIdx].type == TravelRoute::LegType::Transport)
@@ -1157,6 +1171,15 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
             return true;
     }
     return false;
+}
+
+void NewRpgTravelAction::BookWaypoint(HeldTrip const& data, TravelWalk::LinkWalk const& walked, bool reached,
+                                      uint32 leg, uint32 legStartMs)
+{
+    LogWalkLink(bot, data, walked, true);
+    if (reached)
+        botAI->GetTravel().TraceTravelInteraction("route_progress", "waypoint", ObjectGuid::Empty, 0, "none", 0.0f,
+                                                  std::pair{leg, legStartMs});
 }
 
 bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason, char const* cause)
