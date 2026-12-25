@@ -903,19 +903,32 @@ inline bool StillThere(std::array<float, 3> const& bot, std::array<float, 3> con
     return bot == thereBot && object == thereObject;
 }
 
-// What an arrival leads to (pathing PA207): Walk on; There; NoPath (Short, or a second Blind); AskAgain, a first blind
-// arrival asks the region again from where the bot stands, with the seen points round it dropped (DropBlind) and the
-// approach's search bound kept (pathing PA199c). So an approach asks its region once per re-pick and once after a
-// blind arrival, and no ask repeats from the same place with the same set
+// How far a target moves from where its stand was picked before a short arrival picks again (yards): a person who walks
+constexpr float STAND_MOVED_YARDS = 1.0f;
+
+// A stand claim older than `keepMs` no longer counts. The age has a sign: another map thread can stamp a claim a few ms
+// after `now`, and it is right across the clock's 49-day wrap
+constexpr bool ClaimExpired(std::uint32_t atMs, std::uint32_t now, std::uint32_t keepMs)
+{
+    return static_cast<std::int32_t>(now - atMs) > static_cast<std::int32_t>(keepMs);
+}
+
+// What an arrival leads to (pathing PA207): Walk on; There; AskAgain, a first blind arrival asks the region again from
+// where the bot stands, with the seen points round it dropped (DropBlind) and the approach's search bound kept (pathing
+// PA199c). So an approach asks its region once per re-pick and once after a blind arrival, and no ask repeats from the
+// same place with the same set. Repick, short on a target that moved more than STAND_MOVED_YARDS (pathing PD8b, PD.4);
+// Unsighted, blind a second time or with no point left, where FallsBack allows; else NoPath
 enum class ArrivalStep : std::uint8_t
 {
     Walk,
     There,
     AskAgain,
+    Repick,
+    Unsighted,
     NoPath
 };
 
-constexpr ArrivalStep AfterArrival(Arrival arrival, bool askedAgain)
+constexpr ArrivalStep AfterArrival(Arrival arrival, bool askedAgain, float movedYards = 0.0f, bool fallsBack = false)
 {
     switch (arrival)
     {
@@ -924,15 +937,17 @@ constexpr ArrivalStep AfterArrival(Arrival arrival, bool askedAgain)
         case Arrival::There:
             return ArrivalStep::There;
         case Arrival::Blind:
-            return askedAgain ? ArrivalStep::NoPath : ArrivalStep::AskAgain;
+            if (!askedAgain)
+                return ArrivalStep::AskAgain;
+            return fallsBack ? ArrivalStep::Unsighted : ArrivalStep::NoPath;
         default:
-            return ArrivalStep::NoPath;
+            return movedYards > STAND_MOVED_YARDS ? ArrivalStep::Repick : ArrivalStep::NoPath;
     }
 }
 
 // A blind arrival's set (pathing PA207): the seen points within SIGHT_DROP_YARDS of where the bot stands (PointYards:
 // across on its floor, in 3D to another) dropped, since a wall's blind side is a stretch; placeOf(point) ->
-// std::array<float, 3>. False when none is left: the approach ends no_path (an empty list is the whole region)
+// std::array<float, 3>. False when none is left: no ask again (an empty list is the whole region)
 template <class Point, class PlaceFn>
 bool DropBlind(std::vector<Point>& seen, std::array<float, 3> const& at, PlaceFn&& placeOf)
 {
