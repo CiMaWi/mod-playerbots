@@ -218,7 +218,9 @@ void KeepKillValues(PlayerbotAI* botAI, std::vector<Planner::QuestFields::Need> 
 TravelRoute::Point GraphNodeAt(std::uint32_t index);
 // A fly leg's landing check near its end (NewRpgFlyLanding.cpp; pathing PA56, PA73): TravelLegs::ChooseLanding on the
 // engine's ground, open sky and navmesh walk, before the descent; one fly_landing trip row; bot's map thread
-TravelLegs::LandingCheck CheckLanding(Player* bot, TravelLegs::Trip& trip, uint32 tripId);
+// `creatures`: the second look (awareness-supervised AV5c), the circles of those there the bot does not take
+TravelLegs::LandingCheck CheckLanding(Player* bot, TravelLegs::Trip& trip, uint32 tripId,
+                                      std::vector<TravelLegs::LandingCircle> const* creatures = nullptr);
 // A walk off the graph as the bot starts it (NewRpgTravelWalk.cpp; WT56, WT64i, pathing PA115b): TravelWalk::StartPiece
 // on the judge's reader, GoTo::ProbeCarried; one search (AskTravelPath), done within arriveYards (the waypoint's
 // reach), on the bot's map thread

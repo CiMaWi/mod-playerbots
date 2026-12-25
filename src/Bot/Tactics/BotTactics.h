@@ -29,7 +29,6 @@ struct CcBotState;
 struct FakeBotState;
 struct FocusTargetState;
 struct InterruptBotState;
-struct PathBotState;
 struct TrackBotState;
 struct TurnBotState;
 
@@ -100,8 +99,6 @@ public:
     FakeBotState& GetFakeState();
     TurnBotState& GetTurnState();
     TrackBotState& GetTrackState();
-    // Natural paths (NaturalPath.h, G2c): the same
-    PathBotState& GetPathState();
     // The hook (CS5 design 4.1), on the bot's own update at each AI check, after RefreshNaturalTiming (the opponent
     // memory, the tracking ring, the followers), only for a bot the live test admits (TacticFollowers.h; true when it
     // ran). probed: the check's context probe
@@ -160,7 +157,6 @@ private:
     std::unique_ptr<FakeBotState> fakeState;            // the same (GetFakeState)
     std::unique_ptr<TurnBotState> turnState;            // the same (GetTurnState)
     std::unique_ptr<TrackBotState> trackState;          // the same (GetTrackState)
-    std::unique_ptr<PathBotState> pathState;            // the same (GetPathState)
     std::atomic<uint32> fightEnemyCount{0};
     std::array<std::atomic<uint64>, TACTIC_FIGHT_ENEMIES_MAX> fightEnemies{};
 };

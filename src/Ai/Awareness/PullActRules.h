@@ -51,6 +51,7 @@ enum class Mutant : std::uint8_t
     ShooterWaits,
     ShooterGoesNearer,
     ShootsForEver,
+    ShooterClosesUp,
     NotAwaited,
     RimIsNotice,
     RefusedIsFailed,
@@ -297,7 +298,8 @@ Result Step(State& state, Facts const& f, Ask&& ask)
     }
     if (state.phase == Phase::Shoots && !Wrong(Mutant::ShooterGoesNearer))
     {
-        r.aim = state.plan.open;
+        // It stands where it is: a step to its place would break the shot
+        r.aim = Wrong(Mutant::ShooterClosesUp) ? state.plan.open : f.bot;
         r.strikes = true;
         return r;
     }

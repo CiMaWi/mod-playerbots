@@ -122,7 +122,6 @@ struct ItemUseConfig;
 struct LadderConfig;
 struct LoneKeys;
 struct MatchLogConfig;
-struct PathConfig;
 struct ProfessionConfig;
 struct PvpGearConfig;
 struct PvpTestConfig;
@@ -461,8 +460,6 @@ public:
     // NaturalMove.h); Enable 0 keeps the instant facing snap and the exact chase point
     TurnConfig& NaturalFacing;
     TrackConfig& NaturalTrack;
-    // Playerbots.Natural.Path.* (G2c): natural paths (NaturalPath.h); Enable 0 keeps the straight mmap paths
-    PathConfig& NaturalPath;
     // Playerbots.WorldTravel.*: honest travel of persistent bots (sight rule, corpse runs, stuck spots)
     WorldTravelConfig& WorldTravel;
     // Honest upkeep of persistent bots: the training reserve and the flight numbers (UpkeepConfig.h, no conf key)

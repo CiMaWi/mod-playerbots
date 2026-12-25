@@ -100,7 +100,6 @@
 #include "MatchTrace.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
-#include "NaturalPath.h"
 #include "NaturalTrace.h"
 #include "NaturalTurn.h"
 #include "NewRpgAction.h"
@@ -1385,13 +1384,6 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     Awareness::KeepTrail(this);
 
     DoNextAction(minimal);
-
-    // G2c: after the action, the strafes between casts, the hops' cast clock and the end of a walked leg (only with
-    // Natural.Path.Enable and a Strafe, Hops or Walk flag; NaturalPath.h)
-    PathConfig const& naturalPath = sPlayerbotAIConfig.NaturalPath;
-    if (!minimal && naturalPath.Enable &&
-        (naturalPath.StrafeEnable || naturalPath.HopsEnable || naturalPath.WalkEnable))
-        FollowNaturalPath(this, bot, getMSTime());
 }
 
 void PlayerbotAI::HandleCommands()
@@ -4191,7 +4183,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
 
     // G2a: a ground-targeted cast needs no facing (the core checks the arc for a unit target only); where the bot
     // turns naturally it does not snap to the point (a player drops the circle without turning), else as before
-    if (!bot->isMoving() && !NaturalFacingHere(this, getMSTime()))
+    if (!bot->isMoving() && !sPlayerbotAIConfig.NaturalFacing.Enable)
         Face(TurnGoal::ToPoint(x, y), TurnSnapSite::GroundCast);
 
     if (failWithDelay)

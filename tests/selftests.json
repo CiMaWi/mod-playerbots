@@ -594,7 +594,6 @@
                 "src/Bot/Tactics/ArenaInterruptConfig.cpp",
                 "src/Bot/Tactics/NaturalCastConfig.cpp",
                 "src/Bot/Tactics/NaturalMoveConfig.cpp",
-                "src/Bot/Tactics/NaturalPathConfig.cpp",
                 "src/Bot/Skill/NaturalReactionConfig.cpp",
                 "src/Bot/Tactics/NaturalTurnConfig.cpp",
                 "src/Bot/Skill/SkillConfig.cpp",
@@ -2311,6 +2310,25 @@
                 "src/Ai/World/Rpg"
             ],
             "success": "tune: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "turn-curve-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Bot",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Util",
+                "{core}/src/common",
+                "{core}/src/common/Utilities",
+                "{core}/deps/fmt/include"
+            ],
+            "flags": [
+                "/O2",
+                "/utf-8",
+                "/DFMT_HEADER_ONLY"
+            ],
+            "success": "turn-curve: \\d+ passed, 0 failed"
         },
         {
             "file": "without-selftest.cpp",

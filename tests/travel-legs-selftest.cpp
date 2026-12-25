@@ -1570,6 +1570,129 @@ void CheckSkyLanding()
           "two-waypoint fly leg: a cave landing not moved to the node, or checked again");
 }
 
+// AV5c: the second look's rule over one landing: which line points are left
+using ClearRule = bool (*)(Point const&, std::vector<TravelLegs::LandingCircle> const&);
+
+// What a flight along x to a landing at 0 does with these circles: ChooseClearLanding, everything open and joined
+TravelLegs::LandingCheck LookedLanding(Trip& trip, std::vector<TravelLegs::LandingCircle> const& circles,
+                                       std::vector<Point> const& nodes = {})
+{
+    return TravelLegs::ChooseClearLanding(
+        trip, TravelLegs::LandingLine(trip), circles, [&nodes]() { return nodes; }, [](Point const&) { return true; },
+        [](Point const&) { return true; });
+}
+
+std::vector<std::pair<bool, char const*>> ClearCase(ClearRule clear)
+{
+    std::vector<TravelLegs::LandingCircle> const one{{0.0f, 0.0f, 100.0f, 30.0f, 8.0f}};
+    return {{!clear({530, 10.0f, 0.0f, 100.0f}, one), "landing clear: inside a circle"},
+            {!clear({530, 34.0f, 0.0f, 100.0f}, one), "landing clear: within 5 yd of a circle"},
+            {clear({530, 35.5f, 0.0f, 100.0f}, one), "landing clear: more than 5 yd off a circle is not"},
+            {clear({530, 10.0f, 0.0f, 120.0f}, one), "landing clear: a ledge above the circle's band is not"},
+            {!clear({530, 10.0f, 0.0f, 108.5f}, one), "landing clear: at the band's edge"},
+            {clear({530, 10.0f, 0.0f, 100.0f}, {}), "landing clear: with no creature is not"}};
+}
+
+void CheckClearLanding()
+{
+    for (auto const& [ok, name] : ClearCase(TravelLegs::ClearOfCircles))
+        Check(ok, name);
+    struct ClearMutant
+    {
+        char const* name;
+        ClearRule rule;
+    };
+    using Circles = std::vector<TravelLegs::LandingCircle>;
+    ClearMutant const mutants[] = {
+        {"mutant killed: a landing at the circle's rim",
+         [](Point const& at, Circles const& circles)
+         {
+             Circles less = circles;
+             for (TravelLegs::LandingCircle& circle : less)
+                 circle.radius -= TravelLegs::LANDING_CLEAR_YARDS;
+             return TravelLegs::ClearOfCircles(at, less);
+         }},
+        {"mutant killed: a circle at every height",
+         [](Point const& at, Circles const& circles)
+         {
+             Circles all = circles;
+             for (TravelLegs::LandingCircle& circle : all)
+                 circle.bandYards = 1000.0f;
+             return TravelLegs::ClearOfCircles(at, all);
+         }},
+        {"mutant killed: only the open sky", [](Point const&, Circles const&) { return true; }},
+    };
+    for (ClearMutant const& mutant : mutants)
+    {
+        bool killed = false;
+        for (auto const& [ok, name] : ClearCase(mutant.rule))
+            killed = killed || !ok;
+        Check(killed, mutant.name);
+    }
+
+    Point const goal{530, 0.0f, 0.0f, 100.0f};
+    Leg leg = MakeLeg(LegType::Fly, {530, 500.0f, 0.0f, 100.0f}, goal, {}, 40.0f);
+    leg.flightPoints = {{530, 500.0f, 0.0f, 100.0f}, {530, 300.0f, 0.0f, 150.0f}, goal};
+    auto const checked = [&leg]()
+    {
+        Trip trip = StartedTrip({leg}, 0);
+        trip.next = static_cast<std::uint32_t>(trip.waypoints.size() - 2);
+        trip.landingChecked = true;
+        return trip;
+    };
+
+    // Once, after the first check, close enough
+    Trip due = checked();
+    Point const far{530, 70.0f, 0.0f, 150.0f};
+    Point const close{530, 55.0f, 0.0f, 150.0f};
+    bool const waits = !TravelLegs::NeedsLandingLook(due, far) && TravelLegs::NeedsLandingLook(due, close);
+    due.landingChecked = false;
+    Check(waits && !TravelLegs::NeedsLandingLook(due, close),
+          "landing look: not from 60 yd on, or before the first check");
+
+    // Over the landing, the creature 8 yd beyond it: back along the flight, clear of it, and a walk in
+    Trip over = checked();
+    std::vector<TravelLegs::LandingCircle> const elite{{-8.0f, 0.0f, 100.0f, 30.0f, 8.0f}};
+    TravelLegs::LandingCheck const moved = LookedLanding(over, elite);
+    Check(moved == TravelLegs::LandingCheck::Moved && std::fabs(over.legs[0].to.x - 28.0f) < 0.01f &&
+              TravelLegs::ClearOfCircles(over.waypoints.back().at, elite) && over.legs.size() == 2 &&
+              over.legs[1].type == LegType::Walk && over.legs[1].to.x == goal.x &&
+              !TravelLegs::NeedsLandingLook(over, close),
+          "landing look: a circle over the landing does not move it to the nearest clear point, with a walk in, once");
+
+    // Over the whole line: the nearest clear node; with none the leg is refused and stays as planned
+    std::vector<TravelLegs::LandingCircle> const wide{{30.0f, 0.0f, 100.0f, 45.0f, 8.0f}};
+    Point const shutNode{530, 0.0f, 30.0f, 100.0f};
+    Point const node{530, 0.0f, 90.0f, 100.0f};
+    Trip atNode = checked();
+    Check(LookedLanding(atNode, wide, {shutNode, node}) == TravelLegs::LandingCheck::Node &&
+              atNode.legs[0].to.y == node.y,
+          "landing look: a circle over the whole line does not land at the nearest clear node");
+    Trip refused = checked();
+    Check(LookedLanding(refused, wide, {shutNode}) == TravelLegs::LandingCheck::Refused && refused.landingLooked &&
+              refused.legs.size() == 1 && refused.legs[0].to.x == goal.x,
+          "landing look: with no clear place not refused, or the landing moved");
+
+    // A creature the bot takes makes no circle (Steering::LandingCircles): the landing stays
+    Trip taken = checked();
+    Check(LookedLanding(taken, {}, {node}) == TravelLegs::LandingCheck::Kept && taken.landingLooked &&
+              taken.legs.size() == 1 && taken.waypoints.back().at.x == goal.x,
+          "landing look: a creature the bot takes moves the landing");
+
+    // The first check had moved the landing: its walk in begins at the new one; a walk on the graph stays
+    Trip twice = checked();
+    Leg in = MakeLeg(LegType::Walk, goal, {530, -100.0f, 0.0f, 100.0f}, {}, 20.0f);
+    twice.legs.push_back(in);
+    LookedLanding(twice, elite);
+    Trip graph = checked();
+    in.nodes = {3, 4};
+    graph.legs.push_back(in);
+    LookedLanding(graph, elite);
+    Check(twice.legs.size() == 2 && twice.legs[1].to.x == -100.0f && std::fabs(twice.legs[1].from.x - 28.0f) < 0.01f &&
+              graph.legs.size() == 3 && graph.legs[2].nodes.size() == 2,
+          "landing look: the walk in leads through the shut landing, or a graph walk is lost");
+}
+
 void CheckJoinedLanding()
 {
     for (auto const& [ok, name] : JoinedLandingCase(RealLandingIndex))
@@ -5281,6 +5404,7 @@ int main()
     CheckMountTries();
     CheckLanding();
     CheckPlaces();
+    CheckClearLanding();
     CheckInTheAir();
     CheckFlyFlag();
     CheckFightStep();
