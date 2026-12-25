@@ -445,7 +445,7 @@ inline CompanyRules::Want WantOf(Option const& option)
     {
         case GoalKind::Errand:
             // GC5: a sick bot's stone home takes it away as the forced hearth does
-            return option.reason == SICK_HEARTH_REASON ? Want::Hearth : Want::Errand;
+            return option.errand == ErrandPurpose::SickHearth ? Want::Hearth : Want::Errand;
         case GoalKind::BuyBag:
             return Want::Errand;
         case GoalKind::Hearth:
@@ -676,7 +676,7 @@ private:
     bool LeftToGroup(Option const& option) const
     {
         if (!_bot.purpose || _bot.purposeKind != PURPOSE_KIND_QUESTING || Sick() ||
-            option.reason == BOUND_HEARTH_REASON || PassesGroup(option))
+            option.errand == ErrandPurpose::BoundHearth || PassesGroup(option))
             return false;
         switch (option.kind)
         {
@@ -701,7 +701,7 @@ private:
     bool LeftToCompany(Option const& option) const
     {
         if (!_bot.purpose || _bot.purposeKind != PURPOSE_KIND_COMPANY || option.kind == GoalKind::SickWait ||
-            (Sick() && option.reason != SICK_HEARTH_REASON))
+            (Sick() && option.errand != ErrandPurpose::SickHearth))
             return false;
         if (CompanyRules::CompanySet(CompanyOptionOf(option)))
             return false;
@@ -746,9 +746,9 @@ private:
             case GoalKind::BuyBag:
                 return true;
             case GoalKind::Errand:
-                return option.reason == "bags_full" || option.reason == "bags_full_vendor_near" ||
-                       option.reason == "repair" || option.reason == STOCK_REASON || OwnStopReason(option.reason) ||
-                       option.reason == BOUND_HEARTH_REASON;
+                return option.errand == ErrandPurpose::BagsFull || option.errand == ErrandPurpose::Repair ||
+                       option.errand == ErrandPurpose::Stock || OwnStopErrand(option.errand) ||
+                       option.errand == ErrandPurpose::BoundHearth;
             default:
                 return false;
         }
@@ -1417,7 +1417,8 @@ private:
         // tame fights: a sick bot or one under a test's nofight is not offered it (NR.4)
         OwnStop const* const owns[] = {&_situation.training, &_situation.riding, &_situation.pet, &_situation.rune,
                                        &_situation.guildMaster};
-        char const* const ownReasons[] = {TRAINING_REASON, RIDING_REASON, PET_REASON, RUNE_REASON, CHARTER_REASON};
+        ErrandPurpose const ownPurposes[] = {ErrandPurpose::Training, ErrandPurpose::Riding, ErrandPurpose::Pet,
+                                             ErrandPurpose::Rune, ErrandPurpose::Charter};
         std::size_t first = std::size(owns);
         std::uint32_t ownDue = 0;
         bool strengthStop = false;  // the trip takes the visit Choose named (SG6): it is the strength option
@@ -1447,9 +1448,9 @@ private:
         WorldTravel::WantedService const* const atHand = sick ? nullptr : ServiceAtHand(repairLevel);
         // Guilds WGU4e: what a guildmate waits for, by the errand rules' own worth: a trip of its own to a near mailbox
         // or vault, taken at an order's end (wanted, never pressing: an order lasts days)
-        std::pair<float, char const*> const favours[] = {{_situation.favours.orderMail, ORDER_MAIL_REASON},
-                                                         {_situation.favours.guildBank, GUILD_BANK_REASON}};
-        auto const owed = [sick, &rates](std::pair<float, char const*> const& favour)
+        std::pair<float, ErrandPurpose> const favours[] = {{_situation.favours.orderMail, ErrandPurpose::OrderMail},
+                                                           {_situation.favours.guildBank, ErrandPurpose::GuildBank}};
+        auto const owed = [sick, &rates](std::pair<float, ErrandPurpose> const& favour)
         {
             return !sick && favour.first >= 0.0f && favour.first <= WorldTravel::ERRAND_MAX_WALK_MINUTES &&
                    WorldTravel::FavourWorth(rates) > WorldTravel::RoundTripCost(rates, favour.first);
@@ -1493,7 +1494,7 @@ private:
             {
                 option.expected += BagsSaved(rates) * _model.need.exchange;
                 option.level = bagsLevel;
-                option.reason = bags.vendor.walkMinutes <= NEAR_VENDOR_MINUTES ? "bags_full_vendor_near" : "bags_full";
+                option.SetErrand(ErrandPurpose::BagsFull, bags.vendor.walkMinutes <= NEAR_VENDOR_MINUTES);
                 if (std::abs(W().orderliness) >= NOTICEABLE_UNIT)
                     option.traitNotes.emplace_back(W().orderliness > 0.0f ? "orderly" : "untidy");
             }
@@ -1503,7 +1504,7 @@ private:
             option.level = std::max(option.level, repairLevel);
             if (option.reason.empty())
             {
-                option.reason = "repair";
+                option.SetErrand(ErrandPurpose::Repair);
                 option.price = _bot.repairCheapest ? _bot.repairCheapest : _bot.repairCost;
                 option.target = repairer.id;
                 option.minutes = repairer.walkMinutes + VISIT_MINUTES;
@@ -1517,7 +1518,7 @@ private:
             option.expected += run.worthCopper * _model.need.exchange;
             if (option.reason.empty())
             {
-                option.reason = "craft";
+                option.SetErrand(ErrandPurpose::Craft);
                 option.target = 0;
                 option.minutes = run.walkMinutes + VISIT_MINUTES;
             }
@@ -1529,7 +1530,7 @@ private:
             option.expected += queue.worth;
             if (option.reason.empty())
             {
-                option.reason = "craft";
+                option.SetErrand(ErrandPurpose::Craft);
                 option.target = 0;
                 option.minutes = queue.walkMinutes + VISIT_MINUTES + queue.minutes;
             }
@@ -1541,7 +1542,7 @@ private:
             if (option.reason.empty())
             {
                 OwnStop const& stop = *owns[first];
-                option.reason = ownReasons[first];
+                option.SetErrand(ownPurposes[first]);
                 option.target = stop.target;
                 option.place = stop.place;
                 option.trainerEntry = stop.entry;
@@ -1562,20 +1563,20 @@ private:
                 WorldTravel::WalkMinutes(WorldTravel::Yards(Here(), atHand->Place), _bot.runSpeed) + VISIT_MINUTES;
             if (atHand->Kind == WorldTravel::ErrandKind::Repair)
             {
-                option.reason = "repair";
+                option.SetErrand(ErrandPurpose::Repair);
                 option.price = _bot.repairCheapest ? _bot.repairCheapest : _bot.repairCost;
             }
             else if (atHand->Kind == WorldTravel::ErrandKind::Shop)
-                option.reason = STOCK_REASON;
+                option.SetErrand(ErrandPurpose::Stock);
             else
             {
-                option.reason = TRAINING_REASON;
+                option.SetErrand(ErrandPurpose::Training);
                 option.trainerEntry = atHand->Entry;
                 option.place = {atHand->Place.MapId, atHand->Place.X, atHand->Place.Y, atHand->Place.Z};
             }
         }
         // It names no stop: the errand entry plans the mailbox or the vault as on any trip
-        for (std::pair<float, char const*> const& each : favours)
+        for (std::pair<float, ErrandPurpose> const& each : favours)
         {
             if (!owed(each))
                 continue;
@@ -1583,7 +1584,7 @@ private:
             option.expected += WorldTravel::FavourWorth(rates) * _model.need.exchange;
             if (option.reason.empty())
             {
-                option.reason = each.second;
+                option.SetErrand(each.second);
                 option.target = 0;
                 option.minutes = each.first + VISIT_MINUTES;
             }
@@ -1607,7 +1608,7 @@ private:
         option.strength = true;
         option.kind = GoalKind::Errand;
         option.target = 0;
-        option.reason = STRENGTH_GEAR_REASON;
+        option.SetErrand(ErrandPurpose::StrengthGear);
         option.minutes = _ranked.strength->choice.minutes + VISIT_MINUTES;
         option.peaceful = true;
         option.expected = BandRate() * option.minutes;
@@ -1708,7 +1709,7 @@ private:
         option.minutes = HEARTH_CAST_MINUTES + VISIT_MINUTES;
         option.expected = BagsSaved(rates) * _model.need.exchange;
         option.level = level;
-        option.reason = SICK_HEARTH_REASON;
+        option.SetErrand(ErrandPurpose::SickHearth);
         option.peaceful = true;
         option.safeStops = true;
         Add(std::move(option), {});
@@ -1728,7 +1729,7 @@ private:
         option.minutes = HEARTH_CAST_MINUTES + VISIT_MINUTES;
         option.expected = BandRate() * option.minutes;
         option.forced = true;
-        option.reason = BOUND_HEARTH_REASON;
+        option.SetErrand(ErrandPurpose::BoundHearth);
         option.peaceful = true;
         option.safeStops = true;
         Add(std::move(option), {});
@@ -1770,7 +1771,7 @@ private:
             float const saved = WorldTravel::SlotsWorthPerHour(rates, _bot.bagFree, offer.slots - offer.replacedSlots) *
                                 _situation.bags.minutesToNextStop / WorldTravel::MINUTES_PER_HOUR;
             option.expected = saved * _model.need.exchange;
-            option.reason = "bag_worth_price";
+            option.SetErrand(ErrandPurpose::Bag);
             Add(std::move(option), {});
         }
     }

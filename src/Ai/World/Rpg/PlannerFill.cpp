@@ -363,10 +363,10 @@ Goals::Favours FavoursNear(PlayerbotAI* botAI)
     return favours;
 }
 
-bool FavourStays(PlayerbotAI* botAI, std::string_view reason)
+bool FavourStays(PlayerbotAI* botAI, Goals::ErrandPurpose purpose)
 {
-    return (reason == Goals::ORDER_MAIL_REASON && Guilds::HasOrderMail(botAI)) ||
-           (reason == Goals::GUILD_BANK_REASON && BankMail::GuildBankOffers(botAI, true));
+    return (purpose == Goals::ErrandPurpose::OrderMail && Guilds::HasOrderMail(botAI)) ||
+           (purpose == Goals::ErrandPurpose::GuildBank && BankMail::GuildBankOffers(botAI, true));
 }
 
 bool Usable(Player const* bot, uint32 factionTemplate, uint32 zoneId)

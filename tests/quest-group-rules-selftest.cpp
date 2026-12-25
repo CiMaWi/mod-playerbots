@@ -1672,10 +1672,16 @@ void ApartTable()
         made.place.map = map;
         return made;
     };
+    auto const errand = [&goal](Planner::Goals::ErrandPurpose purpose, std::uint32_t map)
+    {
+        Goal made = goal(GoalKind::Errand, {}, map);
+        made.SetErrand(purpose);
+        return made;
+    };
     Goal const classFar = goal(GoalKind::Quest, "class_quest_other_map", 530);
     Goal const classNear = goal(GoalKind::Quest, "class_quest", 0);
-    Goal const stone = goal(GoalKind::Errand, Planner::Goals::BOUND_HEARTH_REASON, 1);
-    Goal const sick = goal(GoalKind::Errand, Planner::Goals::SICK_HEARTH_REASON, 1);
+    Goal const stone = errand(Planner::Goals::ErrandPurpose::BoundHearth, 1);
+    Goal const sick = errand(Planner::Goals::ErrandPurpose::SickHearth, 1);
     Check(IsClassQuest(classFar) && IsClassQuest(classNear) && !IsClassQuest(goal(GoalKind::Quest, "route", 0)) &&
               !IsClassQuest(goal(GoalKind::Quest, "route_far_other_map", 1)) &&
               !IsClassQuest(goal(GoalKind::Errand, "class_quest", 1)),
@@ -1765,9 +1771,9 @@ void ApartTable()
             else if (what == 2)
             {
                 // The stone: asked before the cast, so the goal starts only after the leave
-                Goal const home =
-                    goal(GoalKind::Errand,
-                         pick(0, 1) ? Planner::Goals::BOUND_HEARTH_REASON : Planner::Goals::SICK_HEARTH_REASON, to);
+                Goal const home = errand(
+                    pick(0, 1) ? Planner::Goals::ErrandPurpose::BoundHearth : Planner::Goals::ErrandPurpose::SickHearth,
+                    to);
                 if (bot.member && Apart(OwnTripMap(home), stop))
                 {
                     bot.member = false;

@@ -212,7 +212,7 @@ inline bool IsOwnFarRoute(Goals::Goal const& goal)
 inline std::optional<std::uint32_t> OwnTripMap(Goals::Goal const& goal)
 {
     if (IsClassQuest(goal) || goal.craftQuest || IsOwnFarRoute(goal) ||
-        (goal.kind == Goals::GoalKind::Errand && Goals::HearthErrandReason(goal.reason)))
+        (goal.kind == Goals::GoalKind::Errand && Goals::HearthErrand(goal.errand)))
         return goal.place.map;
     return std::nullopt;
 }

@@ -241,12 +241,12 @@ void OrdersWithoutANode()
 
     // CN.66: the member's own errand at its group's shop stop, failed or refused (EndService: Arrived) and done
     {
-        auto const alone = [](char const* reason)
+        auto const alone = [](Goals::ErrandPurpose purpose, bool vendorNear = false)
         {
             Goals::Option option;
             option.kind = Goals::GoalKind::Errand;
             option.target = 54;
-            option.reason = reason;
+            option.SetErrand(purpose, vendorNear);
             return FromOption(option, Source::Planner, 1000);
         };
         QuestOrder share = vendor;
@@ -255,13 +255,13 @@ void OrdersWithoutANode()
         BotGoals goals;
         SetRunning(goals, share);
         EndRouteOrder(goals, share, QuestOrderEnd::Arrived, {1, 0, 1000, 3});
-        bool const waits = WaitsFor(goals, alone("bags_full_vendor_near"), 999 + BLOCK, 3) &&
-                           WaitsFor(goals, alone("repair"), 999 + BLOCK, 3) &&
-                           !WaitsFor(goals, alone("repair"), 1000 + BLOCK, 3) &&
-                           !WaitsFor(goals, alone(Goals::TRAINING_REASON), 1001, 3);
+        bool const waits = WaitsFor(goals, alone(Goals::ErrandPurpose::BagsFull, true), 999 + BLOCK, 3) &&
+                           WaitsFor(goals, alone(Goals::ErrandPurpose::Repair), 999 + BLOCK, 3) &&
+                           !WaitsFor(goals, alone(Goals::ErrandPurpose::Repair), 1000 + BLOCK, 3) &&
+                           !WaitsFor(goals, alone(Goals::ErrandPurpose::Training), 1001, 3);
         SetRunning(goals, share);
         EndRouteOrder(goals, share, QuestOrderEnd::Done, {1, 0, 2000, 3});
-        Check(waits && !WaitsFor(goals, alone("repair"), 2001, 3) && goals.failures.entries.empty(),
+        Check(waits && !WaitsFor(goals, alone(Goals::ErrandPurpose::Repair), 2001, 3) && goals.failures.entries.empty(),
               "CN.66: a member's failed errand at its group's shop stop pauses that shop for an errand of its own, "
               "done forgets it (mutant: the group alone remembers)");
     }
@@ -1329,7 +1329,7 @@ void HeldAsk()
     wanted.kind = Goals::GoalKind::Errand;
     wanted.target = 911;
     wanted.level = Goals::NeedLevel::Wanted;
-    wanted.reason = "training";
+    wanted.SetErrand(Goals::ErrandPurpose::Training);
     wanted.minutes = 10.0f;
     wanted.valuePerMinute = 4.68f;
     Goals::Option pressing = wanted;
@@ -2415,7 +2415,7 @@ void OrderToItsEnd()
     // errand up, though the route's next order walks. A checkpoint a held ask passed is no stop
     Goals::Option wanted = option(Goals::GoalKind::Errand, 911, 4.68f);
     wanted.level = Goals::NeedLevel::Wanted;
-    wanted.reason = "training";
+    wanted.SetErrand(Goals::ErrandPurpose::Training);
     Goals::Ranked atHand;
     atHand.ok = true;
     atHand.options = {wanted, route};
@@ -4853,14 +4853,14 @@ HomeSearch SearchHome(HomeRule const& rule, std::uint32_t seed, std::size_t sequ
 void StoneRefusedRetry()
 {
     using namespace Goals;
-    auto const stone = [](std::string_view reason, bool forced)
+    auto const stone = [](ErrandPurpose purpose, bool forced)
     {
         Option option;
         option.kind = GoalKind::Errand;
         option.minutes = 2.0f;
         option.level = forced ? NeedLevel::None : NeedLevel::Pressing;
         option.forced = forced;
-        option.reason = reason;
+        option.SetErrand(purpose);
         return option;
     };
     auto const planOf = [](std::vector<Option> options)
@@ -4874,7 +4874,7 @@ void StoneRefusedRetry()
     rest.kind = GoalKind::SickWait;
     rest.fallback = true;
     rest.reason = SICK_REASON;
-    auto const sickPlan = planOf({stone(SICK_HEARTH_REASON, false), rest});
+    auto const sickPlan = planOf({stone(ErrandPurpose::SickHearth, false), rest});
     auto const verdict = [&](BotGoals const& goals)
     {
         ReplanInput in;
@@ -4886,30 +4886,30 @@ void StoneRefusedRetry()
 
     BotGoals goals;
     goals.slot.Set(GoalOf(GoalKind::SickWait, 0, Source::Planner));
-    NoteStoneStart(goals, SICK_HEARTH_REASON, StartResult::Refused, Refusal::Trip);
-    NoteStoneStart(goals, "repair_due", StartResult::Refused, Refusal::Stone);
+    NoteStoneStart(goals, ErrandPurpose::SickHearth, StartResult::Refused, Refusal::Trip);
+    NoteStoneStart(goals, ErrandPurpose::Repair, StartResult::Refused, Refusal::Stone);
     bool const silentBefore = !StoneWaits(goals) && verdict(goals) == ReplanVerdict::Stay;
-    NoteStoneStart(goals, SICK_HEARTH_REASON, StartResult::Refused, Refusal::Stone);
+    NoteStoneStart(goals, ErrandPurpose::SickHearth, StartResult::Refused, Refusal::Stone);
     SpendMoments(goals);
     Check(silentBefore && StoneWaits(goals) && !FallbackAskDue(StoneWaits(goals), FALLBACK_ASK_MS - 1) &&
               FallbackAskDue(StoneWaits(goals), FALLBACK_ASK_MS) && MomentsOf(goals).situation &&
               verdict(goals) == ReplanVerdict::Switch,
           "PY25: a refused stone is asked for again after the fallback's clock, with a moment, and the plan switches "
           "from the sick rest to it");
-    NoteStoneStart(goals, SICK_HEARTH_REASON, StartResult::NotYet, Refusal::Start);
+    NoteStoneStart(goals, ErrandPurpose::SickHearth, StartResult::NotYet, Refusal::Start);
     bool const waitsOn = StoneWaits(goals);
-    NoteStoneStart(goals, SICK_HEARTH_REASON, StartResult::Started, Refusal::Stone);
+    NoteStoneStart(goals, ErrandPurpose::SickHearth, StartResult::Started, Refusal::Stone);
     Check(waitsOn && !StoneWaits(goals) && verdict(goals) == ReplanVerdict::Stay,
           "PY25: a try that could not start yet keeps the wait; the started stone ends it");
-    NoteStoneStart(goals, SICK_HEARTH_REASON, StartResult::Refused, Refusal::Stone);
+    NoteStoneStart(goals, ErrandPurpose::SickHearth, StartResult::Refused, Refusal::Stone);
     EndSickStone(goals, true);
     bool const whileSick = StoneWaits(goals);
     EndSickStone(goals, false);
     Check(whileSick && !StoneWaits(goals) && !FallbackAskDue(StoneWaits(goals), FALLBACK_ASK_MS),
           "PY25: no asking after the sickness ends");
-    NoteStoneStart(goals, BOUND_HEARTH_REASON, StartResult::Refused, Refusal::Stone);
+    NoteStoneStart(goals, ErrandPurpose::BoundHearth, StartResult::Refused, Refusal::Stone);
     EndSickStone(goals, false);
-    TakePlan(goals, planOf({stone(BOUND_HEARTH_REASON, true)}), 1000);
+    TakePlan(goals, planOf({stone(ErrandPurpose::BoundHearth, true)}), 1000);
     bool const offered = StoneWaits(goals);
     TakePlan(goals, planOf({rest}), 2000);
     Check(offered && !StoneWaits(goals),
@@ -4952,8 +4952,8 @@ void NoOptionHome()
     };
     auto const homeOption = [](Ranked const& ranked) -> Option const*
     {
-        auto const found = std::find_if(ranked.options.begin(), ranked.options.end(),
-                                        [](Option const& option) { return option.reason == BOUND_HEARTH_REASON; });
+        auto const found = std::find_if(ranked.options.begin(), ranked.options.end(), [](Option const& option)
+                                        { return option.errand == ErrandPurpose::BoundHearth; });
         return found == ranked.options.end() ? nullptr : &*found;
     };
     auto const leadsHome = [&homeOption](Ranked const& ranked, Snapshot const& bot)
@@ -5064,7 +5064,7 @@ void NoOptionHome()
         Active hearth;
         hearth.kind = GoalKind::Errand;
         hearth.source = Source::Planner;
-        hearth.reason = BOUND_HEARTH_REASON;
+        hearth.SetErrand(ErrandPurpose::BoundHearth);
         hearth.minutes = 1.0f;
         hearth.startedMs = 1000;
         PlannedFacts cast;
@@ -5078,13 +5078,13 @@ void NoOptionHome()
         BotGoals goals;
         NoteRefused(goals, hearth, {1000, 10});
         Active repair = hearth;
-        repair.reason = "repair";
+        repair.SetErrand(ErrandPurpose::Repair);
         BotGoals missed;
         NoteRefused(missed, repair, {1000, 10});
         Check(casting.planned && !casting.ends && arrived.ends && arrived.outcome == StatusEnd::Outcome::Arrived &&
                   std::string(arrived.word) == "hearth_bind" && !WaitsFor(goals, hearth, 2000, 10) &&
-                  WaitsFor(missed, repair, 2000, 10) && HearthErrandReason(BOUND_HEARTH_REASON) &&
-                  HearthErrandReason(SICK_HEARTH_REASON) && !HearthErrandReason("repair"),
+                  WaitsFor(missed, repair, 2000, 10) && HearthErrand(ErrandPurpose::BoundHearth) &&
+                  HearthErrand(ErrandPurpose::SickHearth) && !HearthErrand(ErrandPurpose::Repair),
               "PW1: the stone home's rest ends at the bind without sickness (hearth_bind); a refused cast is no miss, "
               "the next plan offers it again");
     }
@@ -5271,8 +5271,64 @@ void SessionKeepsLaps()
           "session laps: a session where the bot stood has no zone of its own");
 }
 
+// CN25i: the words are what logs, rows, the bridge and the hub's tools match, and the failure book keys an errand by
+// them as by a plain text; full bags' two words are one errand
+void ErrandPurposeWords()
+{
+    using Goals::ErrandPurpose;
+    struct Row
+    {
+        ErrandPurpose purpose;
+        char const* word;
+        bool hearth;
+        bool ownStop;
+    };
+    constexpr std::array<Row, static_cast<std::size_t>(ErrandPurpose::Count)> ROWS = {
+        {{ErrandPurpose::None, "", false, false},
+         {ErrandPurpose::BagsFull, "bags_full", false, false},
+         {ErrandPurpose::Repair, "repair", false, false},
+         {ErrandPurpose::Stock, "stock", false, false},
+         {ErrandPurpose::Training, "training", false, true},
+         {ErrandPurpose::Riding, "riding", false, true},
+         {ErrandPurpose::Pet, "pet", false, true},
+         {ErrandPurpose::Rune, "rune", false, true},
+         {ErrandPurpose::Charter, "charter", false, true},
+         {ErrandPurpose::Craft, "craft", false, false},
+         {ErrandPurpose::OrderMail, "order_mail", false, false},
+         {ErrandPurpose::GuildBank, "guild_bank", false, false},
+         {ErrandPurpose::SickHearth, "sick_hearth", true, false},
+         {ErrandPurpose::BoundHearth, "bound_hearth", true, false},
+         {ErrandPurpose::StrengthGear, "strength_gear", false, false},
+         {ErrandPurpose::Bag, "bag_worth_price", false, false}}};
+    auto const id = [](Goals::Goal const& goal)
+    {
+        Active errand;
+        static_cast<Goals::Goal&>(errand) = goal;
+        return ErrandSubject(errand).id;
+    };
+    bool right = true;
+    for (Row const& row : ROWS)
+    {
+        Goals::Goal goal;
+        goal.kind = Goals::GoalKind::Errand;
+        goal.SetErrand(row.purpose);
+        Goals::Goal text = goal;
+        text.errand = ErrandPurpose::None;
+        text.reason = row.word;
+        right = right && goal.reason == row.word && id(goal) == id(text) &&
+                Goals::HearthErrand(row.purpose) == row.hearth && Goals::OwnStopErrand(row.purpose) == row.ownStop;
+        if (row.purpose == ErrandPurpose::BagsFull)
+        {
+            goal.SetErrand(row.purpose, true);
+            right = right && goal.reason == "bags_full_vendor_near" && id(goal) == id(text);
+        }
+    }
+    Check(right, "CN25i: every errand purpose keeps its word and its failure key");
+}
+
 int main()
 {
+    ErrandPurposeWords();
     SessionKeepsLaps();
     CraftTripMemory();
     QuestingMember();
@@ -5588,7 +5644,7 @@ int main()
         // NR3: a sick bot's stone in (the errand sick_hearth, its cast in a rest) arrives at the bind, is overrun when
         // the cast never took it there, and runs on until then; a sick bot's other errand has no planned end
         Active hearth = GoalOf(Goals::GoalKind::Errand, 0, Source::Planner);
-        hearth.reason = Goals::SICK_HEARTH_REASON;
+        hearth.SetErrand(Goals::ErrandPurpose::SickHearth);
         hearth.minutes = 1.0f;
         hearth.startedMs = 1000;
         PlannedFacts cast;
@@ -5604,7 +5660,7 @@ int main()
         late.nowMs = 1000 + static_cast<std::uint32_t>(ORDER_OVERRUN_FACTOR * 60000.0f);
         PlannedAnswer const overrun = PlannedEnd(hearth, late);
         Active errand = hearth;
-        errand.reason = "repair";
+        errand.SetErrand(Goals::ErrandPurpose::Repair);
         Check(casting.planned && !casting.ends && arrived.ends && arrived.outcome == StatusEnd::Outcome::Arrived &&
                   std::string(arrived.word) == "hearth_bind" && overrun.ends &&
                   overrun.outcome == StatusEnd::Outcome::TimedOut && !PlannedEnd(errand, home).planned,
@@ -6684,9 +6740,9 @@ int main()
         // failure alone, so the other repairer starts at once; when that trip dies out too, both are held (D11)
         BotGoals camp;
         Active campRepair = GoalOf(Goals::GoalKind::Errand, 1669, Source::Planner);
-        campRepair.reason = "repair";
+        campRepair.SetErrand(Goals::ErrandPurpose::Repair);
         Active townRepair = GoalOf(Goals::GoalKind::Errand, 1668, Source::Planner);
-        townRepair.reason = "repair";
+        townRepair.SetErrand(Goals::ErrandPurpose::Repair);
         camp.slot.Set(campRepair);
         NoteInterludeEnd(camp, Goals::GoalKind::Errand, Outcome::Abandoned, {NOW, 19}, true);
         bool const campOnly = WaitsFor(camp, campRepair, NOW + 1, 19) && !WaitsFor(camp, townRepair, NOW + 1, 19);
@@ -6816,7 +6872,7 @@ int main()
         Goals::Option errand;
         errand.kind = Goals::GoalKind::Errand;
         errand.level = Goals::NeedLevel::Pressing;
-        errand.reason = "repair";
+        errand.SetErrand(Goals::ErrandPurpose::Repair);
         plan->ranked.options.push_back(errand);
         goals.plan = plan;
         Check(OnFreshPlan(goals, true) == FreshPlan::Keep,
@@ -6873,7 +6929,7 @@ int main()
         Goals::Option errand;
         errand.kind = Goals::GoalKind::Errand;
         errand.level = Goals::NeedLevel::Pressing;
-        errand.reason = "sick_hearth";
+        errand.SetErrand(Goals::ErrandPurpose::SickHearth);
         auto const planOf = [](std::vector<Goals::Option> options, bool sickGoal, bool ok = true)
         {
             std::shared_ptr<Goals::GoalPlan> const plan = std::make_shared<Goals::GoalPlan>();
@@ -6915,7 +6971,7 @@ int main()
         stone.plan = planOf({errand, wait}, true);
         stone.slot.Set(FromOption(errand, Source::Planner, NOW));
         Check(OnFreshPlan(stone, true, true) == FreshPlan::Replan && !AdoptSickRest(stone, true, true, false, NOW) &&
-                  stone.slot.Query().reason == Goals::SICK_HEARTH_REASON,
+                  stone.slot.Query().errand == Goals::ErrandPurpose::SickHearth,
               "the stone's errand keeps its cast rest: a replan that stays adopts no rest over it, so it still ends at "
               "the bind (mutant: the rest adopted over the cast)");
         BotGoals behind;
@@ -7312,12 +7368,12 @@ int main()
               "nothing");
         // NQ23: an errand for full bags that finished with nothing sold misses, as a repair still due does: the same
         // full bags would start the same trip again at once
-        auto const bagWaits = [](char const* reason, bool sold)
+        auto const bagWaits = [](Goals::ErrandPurpose purpose, bool vendorNear, bool sold)
         {
             BotGoals goals;
             Goals::Option option;
             option.kind = GoalKind::Errand;
-            option.reason = reason;
+            option.SetErrand(purpose, vendorNear);
             Active const goal = FromOption(option, Source::Planner, NOW);
             goals.slot.Set(goal);
             goals.sold = sold;
@@ -7325,46 +7381,48 @@ int main()
             return Waits(goals, NOW + 2);
         };
         bool bagRight = true;
-        for (char const* reason : {"bags_full", "bags_full_vendor_near"})
-            bagRight = bagRight && bagWaits(reason, false) && !bagWaits(reason, true);
+        for (bool const near : {false, true})
+            bagRight = bagRight && bagWaits(Goals::ErrandPurpose::BagsFull, near, false) &&
+                       !bagWaits(Goals::ErrandPurpose::BagsFull, near, true);
         Check(bagRight,
               "a bag errand that finished with nothing sold waits and counts as the goal's miss, one that sold clears "
               "it (mutant: any finished errand clears)");
-        Check(!bagWaits("repair", false), "another errand reads nothing of what was sold");
+        Check(!bagWaits(Goals::ErrandPurpose::Repair, false, false), "another errand reads nothing of what was sold");
         {
-            auto const bagsAt = [](std::uint32_t vendor, char const* reason)
+            auto const bagsAt = [](std::uint32_t vendor, Goals::ErrandPurpose purpose, bool vendorNear = false)
             {
                 Active goal = GoalOf(GoalKind::Errand, vendor, Source::Planner);
-                goal.reason = reason;
+                goal.SetErrand(purpose, vendorNear);
                 return goal;
             };
             BotGoals goals;
-            goals.slot.Set(bagsAt(54, "bags_full_vendor_near"));
+            goals.slot.Set(bagsAt(54, Goals::ErrandPurpose::BagsFull, true));
             NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Stuck, {NOW});
-            Check(WaitsFor(goals, bagsAt(54, "bags_full"), NOW + 1) &&
-                      !WaitsFor(goals, bagsAt(55, "bags_full"), NOW + 1) &&
-                      !WaitsFor(goals, bagsAt(54, "repair"), NOW + 1),
+            Check(WaitsFor(goals, bagsAt(54, Goals::ErrandPurpose::BagsFull), NOW + 1) &&
+                      !WaitsFor(goals, bagsAt(55, Goals::ErrandPurpose::BagsFull), NOW + 1) &&
+                      !WaitsFor(goals, bagsAt(54, Goals::ErrandPurpose::Repair), NOW + 1),
                   "a failed bag errand waits under both its words, another vendor or need does not (mutant: the plain "
                   "reason, the trip starts again once the bot is farther from the vendor)");
         }
         // NR14: an errand to a stop of its own (riding, training, the tame) that finished without what it went for
         // waits out the retry time as the due repair does: the due stop ranks first and would start the trip again
-        auto const ownEnd = [](char const* reason, bool done, Outcome outcome)
+        auto const ownEnd = [](Goals::ErrandPurpose purpose, bool done, Outcome outcome)
         {
             BotGoals goals;
             Active errand = GoalOf(GoalKind::Errand, 4732, Source::Planner);
-            errand.reason = reason;
+            errand.SetErrand(purpose);
             goals.slot.Set(std::move(errand));
             goals.ownStopDone = done;
             NoteInterludeEnd(goals, GoalKind::Errand, outcome, {NOW});
             return Waits(goals, NOW + 1);
         };
         bool ownMissed = true;
-        for (char const* reason : {Goals::TRAINING_REASON, Goals::RIDING_REASON, Goals::PET_REASON, Goals::RUNE_REASON,
-                                   Goals::CHARTER_REASON})
+        for (Goals::ErrandPurpose const reason :
+             {Goals::ErrandPurpose::Training, Goals::ErrandPurpose::Riding, Goals::ErrandPurpose::Pet,
+              Goals::ErrandPurpose::Rune, Goals::ErrandPurpose::Charter})
             ownMissed = ownMissed && ownEnd(reason, false, Outcome::Finished) &&
                         !ownEnd(reason, true, Outcome::Finished) && !ownEnd(reason, false, Outcome::Interrupted);
-        Check(ownMissed && !ownEnd("repair", false, Outcome::Finished),
+        Check(ownMissed && !ownEnd(Goals::ErrandPurpose::Repair, false, Outcome::Finished),
               "an errand to a stop of its own that finished without its result waits out the retry time, one that got "
               "it clears; an end from outside and another errand read nothing of it (mutant: any finish clears, the "
               "due stop restarts the trip at once)");
@@ -7373,9 +7431,9 @@ int main()
         {
             constexpr std::uint8_t LEVEL = 20;
             Active riding = GoalOf(GoalKind::Errand, 4732, Source::Planner);
-            riding.reason = Goals::RIDING_REASON;
+            riding.SetErrand(Goals::ErrandPurpose::Riding);
             Active training = GoalOf(GoalKind::Errand, 911, Source::Planner);
-            training.reason = Goals::TRAINING_REASON;
+            training.SetErrand(Goals::ErrandPurpose::Training);
             auto const missAt = [](BotGoals& goals, Active const& goal, std::uint64_t at)
             {
                 goals.slot.Set(Active{goal});
@@ -7454,7 +7512,7 @@ int main()
             BotGoals rested;
             NoteRefused(rested, GoalOf(GoalKind::SickWait, 0, Source::Planner), {NOW, LEVEL});
             Active stone = GoalOf(GoalKind::Errand, 0, Source::Planner);
-            stone.reason = Goals::SICK_HEARTH_REASON;
+            stone.SetErrand(Goals::ErrandPurpose::SickHearth);
             NoteRefused(rested, stone, {NOW, LEVEL});
             Check(rested.failures.entries.empty(),
                   "a refused rest or sick hearth is tried again at the next plan (mutant: it waits 10 minutes)");

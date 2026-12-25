@@ -1036,7 +1036,7 @@ struct BotGoals
     bool sickOpenSeen{false};  // recover's hand-over of a sick bot as the errand trigger last saw it (SickOpenChanged)
     bool bagBought{
         false};  // the planner's bag purchase bought its bag (Planner::NoteBagBought); a goal's start clears it
-    // NR14: the planner's errand to a stop of its own (Goals::OwnStopReason) got what it went for there (the spells,
+    // NR14: the planner's errand to a stop of its own (Goals::OwnStopErrand) got what it went for there (the spells,
     // the rank or its mount, the tame); a goal's start clears it
     bool ownStopDone{false};
     bool sold{false};  // NQ23: a vendor took something since the goal started (Planner::NoteSold)
@@ -1417,7 +1417,7 @@ inline PlanLook TakePlan(BotGoals& goals, std::shared_ptr<Goals::GoalPlan const>
     // PY25: a bind's stone the plan offers no more is waited for no longer
     if (goals.stoneRefused == StoneRefused::Bound && goals.plan && goals.plan->ranked.ok &&
         std::none_of(goals.plan->ranked.options.begin(), goals.plan->ranked.options.end(),
-                     [](Goals::Option const& option) { return option.reason == Goals::BOUND_HEARTH_REASON; }))
+                     [](Goals::Option const& option) { return option.errand == Goals::ErrandPurpose::BoundHearth; }))
         goals.stoneRefused = StoneRefused::None;
     goals.planMs = planMs;
     goals.stopNumber = at.share ? at.stopNumber : 0;
@@ -2747,9 +2747,9 @@ inline FailureBook::Subject ErrandSubject(Active const& goal)
     mix(static_cast<std::uint64_t>(goal.kind));
     mix(static_cast<std::uint64_t>(goal.targetType));
     mix(goal.target);
-    std::string_view const reason = goal.reason;
-    constexpr std::string_view BAGS_FULL = "bags_full";
-    for (char const letter : reason.starts_with(BAGS_FULL) ? BAGS_FULL : reason)
+    bool const bags = goal.errand == Goals::ErrandPurpose::BagsFull;
+    std::string_view const reason = bags ? Goals::PurposeWord(goal.errand) : std::string_view(goal.reason);
+    for (char const letter : reason)
         mix(static_cast<unsigned char>(letter));
     return {FailureBook::SubjectKind::Errand, hash};
 }
@@ -2781,20 +2781,22 @@ inline bool EndChangesPlans(Goals::GoalKind kind)
 // need the stop was to serve, as whichever of them names the next trip waits (CN.40); done, it forgets them
 inline void NoteServiceErrand(BotGoals& goals, QuestOrder const& order, bool done, FailedAt const& at)
 {
+    using Goals::ErrandPurpose;
     using WorldTravel::ErrandKind;
-    constexpr std::array<std::pair<ErrandKind, char const*>, 5> NEEDS = {{{ErrandKind::Sell, "bags_full"},
-                                                                          {ErrandKind::Repair, "repair"},
-                                                                          {ErrandKind::Train, Goals::TRAINING_REASON},
-                                                                          {ErrandKind::Ride, Goals::RIDING_REASON},
-                                                                          {ErrandKind::Shop, Goals::STOCK_REASON}}};
-    for (auto const& [kind, reason] : NEEDS)
+    constexpr std::array<std::pair<ErrandKind, ErrandPurpose>, 5> NEEDS = {
+        {{ErrandKind::Sell, ErrandPurpose::BagsFull},
+         {ErrandKind::Repair, ErrandPurpose::Repair},
+         {ErrandKind::Train, ErrandPurpose::Training},
+         {ErrandKind::Ride, ErrandPurpose::Riding},
+         {ErrandKind::Shop, ErrandPurpose::Stock}}};
+    for (auto const& [kind, purpose] : NEEDS)
     {
         if (!(order.services & Goals::ErrandBit(kind)))
             continue;
         Active errand;
         errand.kind = Goals::GoalKind::Errand;
         errand.target = order.serviceEntry;
-        errand.reason = reason;
+        errand.SetErrand(purpose);
         if (done)
             FailureBook::Success(goals.failures, ErrandSubject(errand));
         else
@@ -2820,8 +2822,8 @@ inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::O
         return;
     Active const& goal = goals.slot.Query();
     bool const finished = outcome == StatusEnd::Outcome::Finished;
-    bool const ownStop = Goals::OwnStopReason(goal.reason) && !goals.ownStopDone;
-    bool const unsold = std::string_view(goal.reason).starts_with("bags_full") && !goals.sold;
+    bool const ownStop = Goals::OwnStopErrand(goal.errand) && !goals.ownStopDone;
+    bool const unsold = goal.errand == Goals::ErrandPurpose::BagsFull && !goals.sold;
     bool const missed = finished && ((kind == Goals::GoalKind::BuyBag && !goals.bagBought) ||
                                      (kind == Goals::GoalKind::Errand && (stillDue || ownStop || unsold)));
     if (!missed && (outcome == StatusEnd::Outcome::Arrived || finished))
@@ -2835,8 +2837,7 @@ inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::O
 // bound_hearth PW1): what refuses its cast passes, and the goal model offers it only while the stone is ready
 inline void NoteRefused(BotGoals& goals, Active const& goal, ErrandAt const& at)
 {
-    if (Goals::IsInterlude(goal.kind) && goal.kind != Goals::GoalKind::SickWait &&
-        !Goals::HearthErrandReason(goal.reason))
+    if (Goals::IsInterlude(goal.kind) && goal.kind != Goals::GoalKind::SickWait && !Goals::HearthErrand(goal.errand))
         NoteErrandFailed(goals, goal, at);
 }
 
@@ -2883,7 +2884,7 @@ inline PlannedAnswer PlannedEnd(Active const& goal, PlannedFacts const& in)
     // it) is overrun. Planner-4 PW1: the stone home at the no-option bound (bound_hearth) ends the same way
     constexpr float MS_PER_MINUTE = 60000.0f;
     if (in.owns && goal.source == Source::Planner && goal.kind == GoalKind::Errand &&
-        Goals::HearthErrandReason(goal.reason) && in.status == StatusEnd::STATUS_REST)
+        Goals::HearthErrand(goal.errand) && in.status == StatusEnd::STATUS_REST)
     {
         if (in.atBind)
             return {true, true, StatusEnd::Outcome::Arrived, "hearth_bind"};
@@ -2992,14 +2993,14 @@ enum class StartResult : std::uint8_t
 
 // Planner-5 PY25: what a start of a stone's errand leaves: refused at the cast it waits, started it is over; a try
 // that could not start yet leaves the wait as it was
-inline void NoteStoneStart(BotGoals& goals, std::string_view reason, StartResult result, Refusal path)
+inline void NoteStoneStart(BotGoals& goals, Goals::ErrandPurpose purpose, StartResult result, Refusal path)
 {
-    if (!Goals::HearthErrandReason(reason))
+    if (!Goals::HearthErrand(purpose))
         return;
     if (result == StartResult::Started)
         goals.stoneRefused = StoneRefused::None;
     else if (result == StartResult::Refused && path == Refusal::Stone)
-        goals.stoneRefused = reason == Goals::BOUND_HEARTH_REASON ? StoneRefused::Bound : StoneRefused::Sick;
+        goals.stoneRefused = purpose == Goals::ErrandPurpose::BoundHearth ? StoneRefused::Bound : StoneRefused::Sick;
 }
 
 // The SwitchNotStarted row's word (PlannerService NoteNotStarted): no_option for a plan without one, else the result's,
@@ -3159,7 +3160,7 @@ inline bool AdoptsSickRest(BotGoals const& goals, bool preemptible, bool sickRes
         return false;
     Active const& current = goals.slot.Query();
     if (current.Is() && (IsExternal(current.source) || current.kind == Goals::GoalKind::SickWait ||
-                         Goals::HearthErrandReason(current.reason)))
+                         Goals::HearthErrand(current.errand)))
         return false;
     return SickWaitIndex(goals.plan->ranked) < goals.plan->ranked.options.size();
 }

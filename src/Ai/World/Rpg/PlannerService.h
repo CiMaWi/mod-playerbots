@@ -58,6 +58,10 @@ struct SafeAreas;
 // The server side of the planner pool (travel plan WT12a): the instance, the snapshot and the per-bot hook
 namespace Planner
 {
+namespace Goals
+{
+enum class ErrandPurpose : std::uint8_t;  // GoalTypes.h
+}
 namespace QuestFailRows
 {
 struct Sums;  // QuestFailRows.h
@@ -152,7 +156,7 @@ struct Favours;
 // plan's fill and at the trigger's look (WorldTravel::LookDue)
 Goals::Favours FavoursNear(PlayerbotAI* botAI);
 // Whether an errand for that favour alone ended with the favour still owed (GoalApply::NoteInterludeEnd's miss)
-bool FavourStays(PlayerbotAI* botAI, std::string_view reason);
+bool FavourStays(PlayerbotAI* botAI, Goals::ErrandPurpose purpose);
 // Strength SG7, a test's `playerbots strength <bot> checkpoint`: a checkpoint's strength choice is due, as after a
 // route order done (GoalApply::BotGoals::strengthDue), and the next plan is asked
 void StrengthCheckpoint(PlayerbotAI* botAI);

@@ -683,10 +683,10 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
         {
             // A sick bot with no errand in reach goes by its hearthstone (NR3); its errand at the inn comes next. A bot
             // at the no-option bound goes home the same way (planner-4 PW1)
-            if (goal.source == GoalApply::Source::Planner && Goals::HearthErrandReason(goal.reason))
+            if (goal.source == GoalApply::Source::Planner && Goals::HearthErrand(goal.errand))
             {
                 goals.notStarted.path = GoalApply::Refusal::Stone;
-                return NewRpgInternal::StartSickHearth(botAI, word, goal.reason == Goals::BOUND_HEARTH_REASON);
+                return NewRpgInternal::StartSickHearth(botAI, word, goal.errand == Goals::ErrandPurpose::BoundHearth);
             }
             // The planner's order names its vendor (for a bag the nearest that sells it); the bridge's names none
             NewRpgInternal::ErrandOrder order{.order = true, .word = word};
@@ -695,19 +695,19 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 order.reason = goal.reason.c_str();
                 // A stop of its own (NR14) names a trainer key, a mount vendor or a beast: the trip plans it as the
                 // due need it is, not as an ordered vendor
-                if (!Goals::OwnStopReason(goal.reason))
+                if (!Goals::OwnStopErrand(goal.errand))
                     order.vendor = goal.target;
-                else if (goal.reason == Goals::TRAINING_REASON && goal.trainerEntry)
+                else if (goal.errand == Goals::ErrandPurpose::Training && goal.trainerEntry)
                 {
                     order.trainer = goal.trainerEntry;
                     order.trainerPlace = PositionOf(goal.place);
                 }
-                else if (goal.reason == Goals::RUNE_REASON && goal.trainerEntry)
+                else if (goal.errand == Goals::ErrandPurpose::Rune && goal.trainerEntry)
                 {
                     order.forge = goal.trainerEntry;
                     order.forgePlace = PositionOf(goal.place);
                 }
-                order.strengthGear = goal.reason == Goals::STRENGTH_GEAR_REASON;  // strength SG7: the buy trip
+                order.strengthGear = goal.errand == Goals::ErrandPurpose::StrengthGear;  // strength SG7: the buy trip
                 if (goal.kind == Goals::GoalKind::BuyBag)
                 {
                     std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr;
@@ -789,7 +789,7 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
         GoalApply::StartActive(goals, goal.kind, executor,
                                {key, log, XpNow(bot), true, GameMs(), bot->GetLevel(), GainNow(bot, goal.kind), notYet},
                                [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
-    GoalApply::NoteStoneStart(goals, goal.reason, result, goals.notStarted.path);
+    GoalApply::NoteStoneStart(goals, goal.errand, result, goals.notStarted.path);
     if (result != GoalApply::StartResult::Started && aside)
         goals.strengthRun = std::move(aside);
     NoteStalled(bot, goals);

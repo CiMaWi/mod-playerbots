@@ -5762,8 +5762,7 @@ void GoalWantedServices()
         situation.trainingWanted = true;
         Goals::Ranked const ranked = Goals::Rank(GoalBot(4, 0, at, {}), situation);
         for (Goals::Option const& option : ranked.options)
-            if (option.kind == Goals::GoalKind::Errand && option.reason == Goals::TRAINING_REASON &&
-                option.trainerEntry == TRAINER)
+            if (option.kind == Goals::GoalKind::Errand && option.reason == "training" && option.trainerEntry == TRAINER)
                 return true;
         return false;
     };
@@ -5790,7 +5789,7 @@ void GoalWantedServices()
     Goals::Ranked const ranked = Goals::Rank(GoalBot(4, 0, npc, {}), atEnd);
     bool const pickedUp =
         std::any_of(ranked.options.begin(), ranked.options.end(), [](Goals::Option const& option)
-                    { return option.kind == Goals::GoalKind::Errand && option.reason == Goals::TRAINING_REASON; });
+                    { return option.kind == Goals::GoalKind::Errand && option.reason == "training"; });
     Check(first(served) == 3 && served.tie == needWord && served.tieService &&
               std::abs(served.tieServiceYards - 25.0f) < 0.2f && pickedUp,
           "goals (PN3): a trainer 25 yd from the ender, 65 yd from its node's point, makes the hand-in the first stop, "

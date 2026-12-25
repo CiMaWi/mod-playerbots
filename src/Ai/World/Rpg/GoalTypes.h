@@ -31,16 +31,65 @@ namespace Goals
 {
 using WorldTravel::NeedLevel;
 constexpr char const* SICK_REASON = "sick";  // a sick bot rests; the sick gate drops what it may not take (NR3)
-// NR3 (NR.4, NQ.6): a sick bot with no errand in reach, one wanted and its hearthstone ready:
-// it uses the stone, then runs its errand at the inn (the errand option's place is the bind)
-constexpr char const* SICK_HEARTH_REASON = "sick_hearth";
-// Planner-4 PW1 (PW.1): a bot at the no-option bound (GoalApply::AtBound) goes home by its hearthstone, a forced errand
-// to its bind (AddBoundHearthErrand), cast as the sick bot's stone is (StartSickHearth, GoalApply::PlannedEnd)
-constexpr char const* BOUND_HEARTH_REASON = "bound_hearth";
-// The stone's errands (sick_hearth, bound_hearth): the cast, then a rest that ends at the bind
-inline bool HearthErrandReason(std::string_view reason)
+// Why the bot goes on an errand (a bag trip: Bag). Rules test the value; its word (PurposeWord) is what logs, rows,
+// the bridge and the failure key say
+enum class ErrandPurpose : std::uint8_t
 {
-    return reason == SICK_HEARTH_REASON || reason == BOUND_HEARTH_REASON;
+    None,  // every other goal, and the bridge's errands
+    BagsFull,
+    Repair,
+    Stock,  // NQ32 (NQ.18): wanted stock at a vendor at hand (the repair and the training at hand keep their own words)
+    // NR14 (NR.14): an errand to a stop of its own (OwnStop), named by the stop it starts with
+    Training,
+    Riding,
+    Pet,
+    Rune,     // class combat 2 KD4b: a runeforge, for a weapon without its rune
+    Charter,  // guilds WGU1c: what the guild book has it do at a guild master
+    Craft,
+    // Guilds WGU4e: a trip only for what a guildmate waits for (Favours): an order's mail, the guild's bank
+    OrderMail,
+    GuildBank,
+    // NR3 (NR.4, NQ.6): a sick bot with no errand in reach, one wanted and its hearthstone ready: it uses the stone,
+    // then runs its errand at the inn (the errand option's place is the bind)
+    SickHearth,
+    // Planner-4 PW1 (PW.1): a bot at the no-option bound (GoalApply::AtBound) goes home by its hearthstone, a forced
+    // errand to its bind (AddBoundHearthErrand), cast as the sick bot's stone is (StartSickHearth,
+    // GoalApply::PlannedEnd)
+    BoundHearth,
+    // Strength SG7 (PLAN 3.4): the buy trip Choose named, one stop at the nearest auctioneer of the bot's side
+    StrengthGear,
+    Bag,
+    Count
+};
+
+// vendorNear: full bags say by their word that the vendor is near
+inline char const* PurposeWord(ErrandPurpose purpose, bool vendorNear = false)
+{
+    constexpr std::array<char const*, static_cast<std::size_t>(ErrandPurpose::Count)> WORDS = {"",
+                                                                                               "bags_full",
+                                                                                               "repair",
+                                                                                               "stock",
+                                                                                               "training",
+                                                                                               "riding",
+                                                                                               "pet",
+                                                                                               "rune",
+                                                                                               "charter",
+                                                                                               "craft",
+                                                                                               "order_mail",
+                                                                                               "guild_bank",
+                                                                                               "sick_hearth",
+                                                                                               "bound_hearth",
+                                                                                               "strength_gear",
+                                                                                               "bag_worth_price"};
+    if (purpose == ErrandPurpose::BagsFull && vendorNear)
+        return "bags_full_vendor_near";
+    return WORDS[static_cast<std::size_t>(purpose)];
+}
+
+// The stone's errands: the cast, then a rest that ends at the bind
+inline bool HearthErrand(ErrandPurpose purpose)
+{
+    return purpose == ErrandPurpose::SickHearth || purpose == ErrandPurpose::BoundHearth;
 }
 // GC23 (GC.16): a goal whose place is on another map says so with this suffix on its reason (GoalModel's MarkOtherMap)
 constexpr char const* OTHER_MAP_SUFFIX = "_other_map";
@@ -52,27 +101,14 @@ inline std::string_view ReasonOnMap(std::string_view reason)
         reason.remove_suffix(suffix.size());
     return reason;
 }
-// NR14 (NR.14): an errand to a stop of its own (OwnStop), named by the stop it starts with
-constexpr char const* TRAINING_REASON = "training";
-constexpr char const* RIDING_REASON = "riding";
-constexpr char const* PET_REASON = "pet";
-constexpr char const* RUNE_REASON = "rune";        // class combat 2 KD4b: a runeforge, for a weapon without its rune
-constexpr char const* CHARTER_REASON = "charter";  // guilds WGU1c: what the guild book has it do at a guild master
-// Guilds WGU4e: a trip only for what a guildmate waits for (Favours): an order's mail, the guild's bank
-constexpr char const* ORDER_MAIL_REASON = "order_mail";
-constexpr char const* GUILD_BANK_REASON = "guild_bank";
-// NQ32 (NQ.18): wanted stock bought at a vendor at hand (the repair and the training at hand keep their own words)
-constexpr char const* STOCK_REASON = "stock";
 constexpr char const* NOFIGHT_REASON = "nofight";  // a test's nofight (Situation::fightsHeld) leaves the tame out
-// Strength SG7 (PLAN 3.4): the buy trip Choose named, one stop at the nearest auctioneer of the bot's side
-constexpr char const* STRENGTH_GEAR_REASON = "strength_gear";
 // Strength SG8 (PLAN 3.6): the earning Choose named, the Money goal on its circuit
 constexpr char const* STRENGTH_EARN_REASON = "earn";
 
-inline bool OwnStopReason(std::string_view reason)
+inline bool OwnStopErrand(ErrandPurpose purpose)
 {
-    return reason == TRAINING_REASON || reason == RIDING_REASON || reason == PET_REASON || reason == RUNE_REASON ||
-           reason == CHARTER_REASON;
+    return purpose == ErrandPurpose::Training || purpose == ErrandPurpose::Riding || purpose == ErrandPurpose::Pet ||
+           purpose == ErrandPurpose::Rune || purpose == ErrandPurpose::Charter;
 }
 constexpr float HEARTH_CAST_MINUTES = 10.0f / 60.0f;  // the hearthstone's cast
 constexpr char const* GUILD_MEETING_REASON = "guild_meeting";
