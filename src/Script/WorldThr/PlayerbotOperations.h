@@ -367,8 +367,9 @@ public:
         if (!botAI)
             return false;
 
-        // An asker gone by now is not the same as none: nothing happens
-        Player* asker = _askerGuid.IsEmpty() ? nullptr : ObjectAccessor::FindPlayer(_askerGuid);
+        // An asker gone by now is not the same as none: nothing happens. One behind a loading screen is still there
+        // (as Event::getOwner finds it)
+        Player* asker = _askerGuid.IsEmpty() ? nullptr : ObjectAccessor::FindConnectedPlayer(_askerGuid);
         if (!_askerGuid.IsEmpty() && !asker)
             return false;
 
