@@ -26,10 +26,10 @@
 // config load). An ability goes back onto the 1-99 scale through the same distribution, so every lerp that takes the
 // skill takes an ability; a trait is 50 + 50 * clamp(z_a / 3, -1, 1) (0-100, 50 neutral; its spread is in z_a).
 // The defaults (DefaultAttributeWeight) spread bots of one skill round it; ability loadings 1 and trait spreads 0 give
-// the skill itself and neutral traits. A bot's own personality then takes the style traits' place (SetStyle). Pure functions: no bots, no config singleton, so tests/tactics-selftest
-// (suite attributes) drives them with synthetic guids and skills. PlayerbotAI::SetPvpSkill caches the values once per
-// skill load: no per-tick cost, no generator state. Hidden like the skill: only GM commands and measurement records
-// show them.
+// the skill itself and neutral traits. A bot's own personality then takes the style traits' place (SetStyle). Pure
+// functions: no bots, no config singleton, so tests/tactics-selftest (suite attributes) drives them with synthetic
+// guids and skills. PlayerbotAI::SetPvpSkill caches the values once per skill load: no per-tick cost, no generator
+// state. Hidden like the skill: only GM commands and measurement records show them.
 
 // An ability is the skill itself at loading 1 (its own part has weight 0, so the matrix has no effect on it); a trait
 // is neutral at spread 0
