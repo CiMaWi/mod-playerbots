@@ -93,6 +93,10 @@ namespace BankMail
 {
 struct BotBankMail;  // BankMailState.h
 }
+namespace FishGear
+{
+struct Held;  // FishGearState.h
+}
 namespace Objectives
 {
 struct Memory;  // ObjectiveMemory.h
@@ -891,6 +895,8 @@ public:
     // Mail and bank knowledge and visits (BankMailState.h); a status change keeps it, so a visit survives it; a far
     // teleport or PlayerbotAI::Reset(true) keeps the knowledge and ends the visit (BankMail::AfterReset)
     BankMail::BotBankMail& bankMail;
+    // The weapons a fishing pole replaced, until they are back in hand (FishGearState.h)
+    FishGear::Held& fishGear;
     // A test's constraints (a TestConstraints::Set, `playerbots route constraint`); a reset keeps them; not saved
     TestConstraints::Set testConstraints{0};
     // The settings the row `tactics` gave the bot (Tune.h, read by Tune::Value only); null without them; not saved

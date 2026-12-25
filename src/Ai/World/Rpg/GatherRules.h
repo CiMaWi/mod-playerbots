@@ -100,6 +100,15 @@ struct Yield
     std::uint32_t otherCopper{0};   // a listing's expected proceeds (Market::View::ProceedsOf, WA7a), 0: none
 };
 
+// One item's yield at the bot's prices: what its skill path pays, a vendor pays and a listing is expected to bring
+inline Yield PricedYield(std::uint32_t item, double perNode, std::uint32_t pathCopper, std::uint32_t vendorCopper,
+                         Market::View const& market)
+{
+    std::uint32_t const listed =
+        market.Empty() ? 0u : static_cast<std::uint32_t>(market.ProceedsOf(item, vendorCopper));
+    return {item, perNode, pathCopper, vendorCopper, listed};
+}
+
 struct SkillValue
 {
     std::uint16_t skill{0};
@@ -115,6 +124,7 @@ struct Gatherer
     std::uint32_t level{0};                    // the fight estimate's and the grey level's; 0 counts as 1
     std::uint8_t side{Materials::BOTH_SIDES};  // its side's bit (Materials::SideBit); both: not known
     bool shortOfGold{false};                   // the planner's need: money below the reserve
+    bool skinningLags{false};                  // skinning is behind its reference (SessionRules::Lags)
     std::uint32_t zone{0};                     // where the circuit is planned: the observed rate's zone (WPC13b)
     GatherRate::View gatherRates;              // the observed minutes per take; empty: the static rule
 
@@ -126,6 +136,17 @@ struct Gatherer
         return nullptr;
     }
 };
+
+// A gatherer's prices, the server's gathering rates (a point is worth the server's gain) and its run speed
+// (0: the prices' own)
+inline void SetRates(Gatherer& gatherer, Materials::Rates const& rates, Recipes::ServerRates const& server,
+                     float runSpeed)
+{
+    gatherer.rates = rates;
+    gatherer.server = server;
+    if (runSpeed > 0.0f)
+        gatherer.rates.runSpeed = runSpeed;
+}
 
 enum class StopKind : std::uint8_t
 {
@@ -679,6 +700,15 @@ inline bool SkinsAtSkill(Node const& node, Gatherer const& bot)
            skill->value >= SkillPath::SkinRequirement(std::max(node.creature.minLevel, node.creature.maxLevel));
 }
 
+// A skinner behind its level: a hide it can skin now and that can give a point is reason enough for its stop (EC.11)
+inline bool GivesLagPoint(Node const& node, Gatherer const& bot)
+{
+    if (!bot.skinningLags || !MayFight(node, bot) || !SkinsAtSkill(node, bot))
+        return false;
+    std::uint32_t const required = SkillPath::SkinRequirement(HideOf(node).creatureLevel);
+    return ExpectedPoints(*bot.Find(SKINNING), required, bot.server) > 0.0;
+}
+
 // What one kill gives of the materials the path lacks: the corpse's loot and, at the skill, the hide
 inline double WayKillWorth(Node const& node, Gatherer const& bot)
 {
@@ -1193,13 +1223,14 @@ struct Passes
 // while a stop costs more walking and its own minutes (a gathering, a kill) at its place than its expected worth
 // (worth x share), the worst such stop leaves. A lap shorter than its longest respawn (a creature's as a node's) is
 // walked once; else it laps as often as the session holds, so no spawn is visited again before it is back. Creature
-// stops stay only for a bot short of gold or when one of those kept gives a material it wants (GivesWanted, WR.24);
-// else the circuit is built again from the nodes alone, whatever the creatures' XP. Minutes per take as bots get them
-// (WPC13b): the circuit built at the static rule gives the prior (its lap's minutes per expected take); each way's
-// factor is its zone's estimate over that prior; the circuit is built once more with every stop's walk and minutes in
-// the pruning times its way's factor and the lap's minutes times the factors' mean over the expected takes, so a
-// one-way circuit that keeps its stops takes the estimate's minutes per take. Its takes per stop are the plan's, or the
-// share of stops the bots took there where the plan is off by more than SHARE_OFF (EC57)
+// stops stay only for a bot short of gold or when one of those kept gives a material it wants (GivesWanted, WR.24) or a
+// lagging skinner a point (GivesLagPoint, EC.11); else the circuit is built again from the nodes alone, whatever the
+// creatures' XP. Minutes per take as bots get them (WPC13b): the circuit built at the static rule gives the prior (its
+// lap's minutes per expected take); each way's factor is its zone's estimate over that prior; the circuit is built once
+// more with every stop's walk and minutes in the pruning times its way's factor and the lap's minutes times the
+// factors' mean over the expected takes, so a one-way circuit that keeps its stops takes the estimate's minutes per
+// take. Its takes per stop are the plan's, or the share of stops the bots took there where the plan is off by more than
+// SHARE_OFF (EC57)
 namespace Detail
 {
 using Factors = std::array<double, GatherRate::WAYS>;
@@ -1367,7 +1398,7 @@ inline Circuit Loop(Planner::QuestPlan::Point const& anchor, std::vector<Node> c
         circuit.longestRespawnSecs = std::max(circuit.longestRespawnSecs, node.respawnSecs);
         circuit.worthPerLap += candidate.expected * take / candidate.take;
         stopping += candidate.stopMinutes;
-        wanted = wanted || (node.kind == StopKind::Creature && GivesWanted(node, bot));
+        wanted = wanted || (node.kind == StopKind::Creature && (GivesWanted(node, bot) || GivesLagPoint(node, bot)));
         takes += candidate.take;
         scaledTakes += take * candidate.factor;
         if (GatherRate::Way const way = WayOfStop(node); way != GatherRate::Way::None)
@@ -1412,6 +1443,13 @@ inline Observed ObservedOf(Circuit const& circuit, Gatherer const& bot, bool& ob
     return factors;
 }
 }  // namespace Detail
+
+// Whether a zone's creature kind is a candidate stop of a circuit (WR.24): it gives a material the path pays for,
+// or the bot is short of gold, or its hide is what the trip asks (`skins`) or what a lagging skinner needs (EC.11)
+inline bool ChoosesKind(bool material, bool skinRow, bool skins, Gatherer const& bot)
+{
+    return material || bot.shortOfGold || (skinRow && (skins || bot.skinningLags));
+}
 
 inline Circuit BuildCircuit(Planner::QuestPlan::Point const& anchor, std::vector<Node> const& nodes,
                             Gatherer const& bot, float radius = CIRCUIT_YARDS, float sessionMinutes = SESSION_MINUTES)

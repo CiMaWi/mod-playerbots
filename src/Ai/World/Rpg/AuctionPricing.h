@@ -29,6 +29,19 @@
 // CalculateAuctionOutBid; GPL v2) in the core's operation order and binary32 arithmetic.
 namespace AuctionRules
 {
+// ---- refusals ----
+// The core's answers to a bid under the next one (AuctionHouseMgr.h, checked in AuctionVisit.cpp)
+constexpr std::uint32_t ERROR_HIGHER_BID = 5;
+constexpr std::uint32_t ERROR_BID_INCREMENT = 7;
+
+// Why the core did not take a purchase, for the errors with no reason of their own (ED10b)
+inline AuctionWords::Reason UnnamedRefusalOf(std::uint32_t error, bool purseShort)
+{
+    if (error == ERROR_HIGHER_BID || error == ERROR_BID_INCREMENT)
+        return AuctionWords::Reason::Outbid;
+    return purseShort ? AuctionWords::Reason::Purse : AuctionWords::Reason::Unanswered;
+}
+
 // ---- fees ----
 // The houses as the core stores them (AuctionHouseId)
 constexpr std::uint8_t HOUSE_ALLIANCE = 2;
@@ -536,8 +549,9 @@ inline std::uint64_t WorthBid(OfferInput const& offer, std::uint64_t ceilingPerU
 
 // One offer: its buyout when within the ceiling and in hand; else a bid when the buyout is missing, over the
 // ceiling or not in hand, the auction ends within the patience, a bid slot is free, the bid is within the
-// ceiling and in hand: the next bid, or by worth when at least the next. The full price must be in hand (the core
-// checks it so even for a raise or a leader's buyout). A bot that leads an auction does not raise its own bid
+// ceiling and in hand: the next bid, or by worth when at least the next, at most the gold in hand. The full price must
+// be in hand (the core checks it so even for a raise or a leader's buyout). A bot that leads an auction does not raise
+// its own bid
 inline BuyChoice Consider(OfferInput const& offer, BuyInput const& in)
 {
     using AuctionWords::Reason;
@@ -558,7 +572,8 @@ inline BuyChoice Consider(OfferInput const& offer, BuyInput const& in)
         budget = true;
     }
     std::uint64_t const next = NextBid(line);
-    std::uint64_t const bid = in.bidByWorth ? WorthBid(offer, in.ceilingPerUnit) : next;
+    std::uint64_t const bid =
+        in.bidByWorth ? std::min(WorthBid(offer, in.ceilingPerUnit), std::max(in.spendable, next)) : next;
     bool const biddable = line.bidder != in.ownGuid && (!line.buyout || next < line.buyout) &&
                           line.endTime - in.now <= in.patienceSeconds;
     bool cap = false;
@@ -1057,14 +1072,21 @@ inline double DrawUnit(std::uint64_t bot, std::uint64_t decision)
     return static_cast<double>(x >> 11) / static_cast<double>(1ull << 52) - 1.0;
 }
 
-// A buyer's line at its drawn worth: the worth carries the draw, the getting cost and the need factor do not. A skill
-// path's line carries none (profession coverage WPC35, WPC.27): its worth is the path's own number (another way's
-// cost, or the price its climb counted where the auction is the only source), not a belief, so no draw takes a bot
-// under the lot its own path was priced on; nor does an input to make for sale, whose worth is the margin's bound, nor
-// a guild order's material, whose worth is what the ordered item costs
+// Whether a buyer's line carries the visit's draw, in its worth (DrawnLine) and in the reference value it is held
+// against (AuctionImperfect.h AnswersPrice, DemandLimit). A skill path's line carries none (profession coverage WPC35,
+// WPC.27): its worth is the path's own number (another way's cost, or the price its climb counted where the auction is
+// the only source), not a belief, so no draw takes a bot under the lot its own path was priced on; nor does an input to
+// make for sale, whose worth is the margin's bound, nor a guild order's material, whose worth is what the ordered item
+// costs
+inline bool CarriesDraw(LineOwner owner)
+{
+    return owner != LineOwner::Path && owner != LineOwner::SaleInput && owner != LineOwner::Order;
+}
+
+// A buyer's line at its drawn worth: the worth carries the draw, the getting cost and the need factor do not
 inline BuyLine DrawnLine(BuyLine line, double factor)
 {
-    if (line.owner != LineOwner::Path && line.owner != LineOwner::SaleInput && line.owner != LineOwner::Order)
+    if (CarriesDraw(line.owner))
         line.ceiling.worthValue *= std::max(factor, 0.0);
     return line;
 }

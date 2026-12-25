@@ -78,6 +78,12 @@ bool StationFor(Player* bot, CraftOrder& order, float reach, std::optional<Stati
 
 namespace
 {
+// Economy 2 ED11a: at the skill cap no cast gives a point: the trip's rank was not learned
+bool LacksRank(Player* bot, Recipes::Recipe const& recipe)
+{
+    return bot->GetPureSkillValue(recipe.skill) >= bot->GetPureMaxSkillValue(recipe.skill);
+}
+
 // Economy EC15b: the town run's craft (TownRun) as its casts and the bags allow now, with the queue's tests (the
 // recipe known, no record refusing it, an enchant's worn piece). The path's queue holds only the crafts the bags
 // allowed at its compute, so a craft from the run's purchases is not in it. Null: none, and why (economy EC61)
@@ -87,6 +93,9 @@ std::optional<CraftOrder> TownRunCraft(PlayerbotAI* botAI, Player* bot, TownRun 
     Recipes::Recipe const* recipe = index ? index->RecipeOf(run.recipe) : nullptr;
     why = "no_recipe";
     if (!recipe || !bot->HasSpell(Recipes::CastSpell(run.recipe)))
+        return std::nullopt;
+    why = "no_rank";  // the materials stay for a later run
+    if (LacksRank(bot, *recipe))
         return std::nullopt;
     uint32 casts = std::max<uint32>(run.casts, 1);
     for (Recipes::ItemCount const& reagent : recipe->reagents)
@@ -99,6 +108,22 @@ std::optional<CraftOrder> TownRunCraft(PlayerbotAI* botAI, Player* bot, TownRun 
     if (why)
         return std::nullopt;
     return CraftOrder{run.recipe, 0, recipe->focus, casts};
+}
+
+// Economy ED5d: the milling the town run's craft waits for, once: the herb's casts for the run, at most what the bags
+// hold. Null: nothing to mill
+std::optional<CraftOrder> TownRunMill(PlayerbotAI* botAI, Player* bot, TownRun const& run)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
+    Recipes::Recipe const* recipe = index ? index->RecipeOf(run.recipe) : nullptr;
+    uint32 const milling = Recipes::ProcessSpell(Recipes::ProcessKind::Mill);
+    uint32 stacks = 0;
+    if (!run.herb.Takes || run.milled || !recipe || LacksRank(bot, *recipe) || !bot->HasSpell(milling) ||
+        !ProcessableItem(bot, milling, run.herb.Item, stacks) ||
+        RecordRefuses(botAI, bot, milling, run.herb.Item, nullptr))
+        return std::nullopt;
+    uint32 const casts = WorldTravel::MillCasts(run.herb, std::max<uint32>(run.casts, 1));
+    return CraftOrder{milling, run.herb.Item, 0, std::min(casts, stacks)};
 }
 
 // Economy EC40b: a sale order's craft (SaleInputs::Run) as the units it bought and its spare ones allow, at most what
@@ -234,22 +259,31 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
         run.began = true;
         return true;
     }
-    // Economy EC15b: then the town run's own craft, once
+    // Economy EC15b: then the town run's own craft, once; ED5d: after its milling, whose visit the stop waits for
     char const* runRefusal = nullptr;
     if (first && run.recipe && !run.crafted)
     {
-        std::optional<CraftOrder> order = TownRunCraft(botAI, bot, run, runRefusal);
+        std::optional<CraftOrder> order = TownRunMill(botAI, bot, run);
+        bool const mill = order.has_value();
+        if (!mill)
+            order = TownRunCraft(botAI, bot, run, runRefusal);
         if (order && !StationFor(bot, *order, reach, spot))
             runRefusal = OwnFireOf(bot, order->focus) == CraftRules::OwnFire::Cooling ? "fire_cooling" : "no_station";
         else if (order && BeginCraftVisit(botAI, *order, spot ? &*spot : nullptr))
         {
-            run.crafted = run.began = run.open = true;
+            run.began = true;
+            if (mill)
+            {
+                run.milled = true;
+                return true;
+            }
+            run.crafted = run.open = true;
             run.postDue = run.postDue || run.post;
             return true;
         }
         else if (order)
             runRefusal = "busy";
-        // Economy EC61: the run made nothing. A running visit and the own fire's cooldown are no answers: both pass
+        // Economy EC61: the run made nothing. A running visit and the own fire's cooldown are no answers: they pass
         // without a change of the line, which a record would then hold back for good
         std::string_view const answer = runRefusal;
         if (answer != "busy" && answer != "fire_cooling")
@@ -362,7 +396,9 @@ std::optional<CraftOrder> DisenchantOrder(PlayerbotAI* botAI)
         // Not what came from the guild bank (guilds WGU2b): of its entry only the units beyond the marked ones
         uint32 const free = GuildBankStore::FreeInBags(bot, item->GetEntry());
         uint32 casts = 0;
-        if (uint32 const entry = free ? ProcessableItem(bot, DISENCHANT_SPELL, item->GetEntry(), casts) : 0)
+        uint32 const entry = free ? ProcessableItem(bot, DISENCHANT_SPELL, item->GetEntry(), casts) : 0;
+        // Not one a failed visit refuses (full bags): the stop would repeat that visit
+        if (entry && !RecordRefuses(botAI, bot, DISENCHANT_SPELL, entry, nullptr))
             return CraftOrder{DISENCHANT_SPELL, entry, 0,
                               std::clamp<uint32>(std::min(casts, free), 1, STOP_PROCESS_CASTS)};
     }
@@ -374,14 +410,12 @@ void NoteDisenchant(PlayerbotAI* botAI, Player* bot, uint32 entry, uint32 count)
     ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
     if (!botAI || !bot || !proto || !botAI->KeepsPossessions())
         return;
-    // WPC18: a green bought to disenchant; the mark goes once the visit takes every unit the bags hold
-    bool const bought = BoughtToDisenchant(botAI->bankMail, entry);
-    if (bought && count >= bot->GetItemCount(entry, false))
-        std::erase(botAI->bankMail.disenchantBought, entry);
     if (!WorldLog::Active())
         return;
     ItemUsageValue::DisenchantOutlet const outlet = ItemUsageValue::DisenchantOutletOf(botAI, proto);
     float const sellNow = static_cast<float>(proto->SellPrice);  // plain copper, as the outlet weighs it (WR14d)
+    // WPC18: a green bought to disenchant; its mark stays until the visit's end (WriteCraftEnd)
+    bool const bought = BoughtToDisenchant(botAI->bankMail, entry);
     Professions::Reason const reason = bought              ? Professions::Reason::Bought
                                        : outlet.usedByPath ? Professions::Reason::UseSoon
                                                            : Professions::Reason::Income;

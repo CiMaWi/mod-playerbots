@@ -207,6 +207,8 @@ struct Snapshot
     // The reagent items of the class spells the bot knows and pays reagents for, sorted
     // (ItemUsageValue::ClassSpellReagents)
     std::vector<std::uint32_t> knownReagents;
+    // Economy 2 ED12: the stock kinds (StockMask) a vendor refused with the bags full (BankMail::RefusedKinds)
+    std::uint16_t refusedStock{0};
     // Those of them the bot buys, each with the units of its dearest cast, sorted by item (ClassReagents.h)
     std::vector<ClassReagents::Purchase> boughtReagents;
     // The riding skill the bot's best known mount of each kind needs; a riding rank is complete with a mount of its
