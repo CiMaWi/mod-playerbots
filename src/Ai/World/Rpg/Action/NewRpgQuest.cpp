@@ -980,7 +980,23 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
     if (!object)
         return false;
 
+    // The stand rule owns the walk at the giver (questing-2 QS7b): a trip of the bot's status to this giver ends here
+    // as arrived once the bot is by the giver (its last link ends on the giver's own point), and the hand-in waits for
+    // the approach's end, so the bot hands in from its stand point by the giver, not from wherever the walk passes its
+    // reach. Only the trip's end judges its own giver (pathing-3 PD.3, StatusEnd::TripGoalGiver)
+    BotTravel& travel = botAI->GetTravel();
+    uint32 const status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
+    HeldTrip const* const trip = travel.Trip();
+    bool const ownGoal = trip && travel.TripHolder() == status && !StatusEnd::TripEndsHolder(status) &&
+                         object->GetExactDist(trip->dest) <= INTERACTION_DISTANCE;
     RpgMemos& memo = botAI->rpgMemos;
+    StatusEnd::GoalGiver const goal = StatusEnd::TripGoalGiver(
+        ownGoal, ::GoTo::ArrivedAtGiver(ownGoal, bot->GetExactDist(object)), StatusEnd::GiverWalk::Unasked);
+    // A way that failed here is not searched again at every tick
+    if (goal == StatusEnd::GoalGiver::Step || (goal == StatusEnd::GoalGiver::Ask && memo.goalGiverRefused == npcOrGo &&
+                                               GetMSTimeDiffToNow(memo.goalGiverRefusedMs) < GOAL_GIVER_ASK_MS))
+        return false;
+
     if (memo.questGiver != npcOrGo || !Planner::QuestExec::GiverHeld(memo.questGiverLastTry, getMSTime()))
     {
         memo.questGiver = npcOrGo;
@@ -1000,19 +1016,26 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
         return false;
     }
 
-    // The stand rule owns the walk at the giver (questing-2 QS7b): a trip of the bot's status to this giver ends here
-    // as arrived once the bot is by the giver (its last link ends on the giver's own point), and the hand-in waits for
-    // the approach's end, so the bot hands in from its stand point by the giver, not from wherever the walk passes its
-    // reach
-    BotTravel& travel = botAI->GetTravel();
-    uint32 const status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
-    if (HeldTrip const* const trip = travel.Trip();
-        trip && travel.TripHolder() == status && !StatusEnd::TripEndsHolder(status) &&
-        ::GoTo::ArrivedAtGiver(object->GetExactDist(trip->dest) <= INTERACTION_DISTANCE, bot->GetExactDist(object)))
-        RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);
     // Quiet: a giver seen in passing is skipped below, and no way from here does not refuse its place, which the
     // status's own trip may still reach from another side (pathing PA199c)
     ::GoTo::Answer const approach = Approach(npcOrGo, INTERACTION_DISTANCE, false, true);
+    if (goal == StatusEnd::GoalGiver::Ask)
+    {
+        StatusEnd::GiverWalk const walk = approach == ::GoTo::Answer::Failed ? StatusEnd::GiverWalk::Failed
+                                          : approach == ::GoTo::Answer::Going && GiverApproachByTrip()
+                                              ? StatusEnd::GiverWalk::ByTrip
+                                              : StatusEnd::GiverWalk::Feet;
+        if (StatusEnd::TripGoalGiver(true, true, walk) == StatusEnd::GoalGiver::Step)
+        {
+            // No skip: the trip goes on to its end, and the holder asks again from there
+            DropApproach();
+            memo.questGiver.Clear();
+            memo.goalGiverRefused = npcOrGo;
+            memo.goalGiverRefusedMs = getMSTime();
+            return false;
+        }
+        RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);
+    }
     if (approach == ::GoTo::Answer::Going)
         return true;
     if (bot->CanInteractWithQuestGiver(object))

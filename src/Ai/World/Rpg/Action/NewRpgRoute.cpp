@@ -670,12 +670,12 @@ bool NewRpgTravelAction::Execute(Event /*event*/)
     // QT38 (QS.6): a giver the trip passes is visited as the holder's own executor visits one off a trip, and the
     // follower yields for the whole approach and take (Owner::Giver pauses the trip's clocks). The search may end
     // the trip (a giver at its end) or the status, so the trip is read again
-    TravelRoute::Leg const* const leg = data->CurrentLeg();
+    TravelRoute::Leg const* leg = data->CurrentLeg();
     bool const onFoot = !bot->IsInFlight() && !bot->GetTransport() && !PassengerOwnsTravel(*bot, *data) &&
                         !data->route.waiting && !data->trip.descending && !data->trip.offFirst.sinceMs;
     bool aside = false;
-    if (StatusEnd::FollowerTakesGivers(botAI->GetTravel().TripHolder(), onFoot,
-                                       !leg || leg->type == TravelRoute::LegType::Walk))
+    if (takesGivers && StatusEnd::FollowerTakesGivers(botAI->GetTravel().TripHolder(), onFoot,
+                                                      !leg || leg->type == TravelRoute::LegType::Walk))
     {
         bool held;
         {
@@ -684,7 +684,12 @@ bool NewRpgTravelAction::Execute(Event /*event*/)
         }
         data = botAI->GetTravel().Trip();
         if (!data)
+        {
+            if (GiverApproachByTrip())
+                DropApproach();
             return true;
+        }
+        leg = data->CurrentLeg();
         StatusEnd::TripGiver const giver = StatusEnd::FollowerGiver(held, GiverApproachByTrip());
         if (giver == StatusEnd::TripGiver::Skip)
         {

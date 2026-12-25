@@ -246,6 +246,34 @@ constexpr TripGiver FollowerGiver(bool held, bool byTrip)
     return !held ? TripGiver::Step : (byTrip ? TripGiver::Skip : TripGiver::Aside);
 }
 
+// A giver that is the held trip's own goal (PD.3): on a trip to a giver only the trip's end judges that giver. Far
+// from it, the trip steps. Near it, the approach is asked first: the trip ends as arrived only when the bot is there or
+// walks on its own feet. A way that fails or needs a trip (a floor above or below) leaves the trip to its end
+enum class GoalGiver : std::uint8_t
+{
+    Other,  // not the trip's goal: as any giver
+    Step,   // the trip steps and no skip is written
+    Ask,    // ask the approach
+    Arrive  // the trip ends as arrived
+};
+
+enum class GiverWalk : std::uint8_t
+{
+    Unasked,
+    Feet,    // there, or on the way on its own feet
+    ByTrip,  // the approach waits on a trip
+    Failed
+};
+
+constexpr GoalGiver TripGoalGiver(bool ownGoal, bool near, GiverWalk walk)
+{
+    if (!ownGoal)
+        return GoalGiver::Other;
+    if (!near || walk == GiverWalk::ByTrip || walk == GiverWalk::Failed)
+        return GoalGiver::Step;
+    return walk == GiverWalk::Unasked ? GoalGiver::Ask : GoalGiver::Arrive;
+}
+
 // Whose end a held trip's own end is (WT64b): travel's status is its trip, so that status ends with it; any other
 // holder's status goes on and reads the end once (TripHold::Finish, TakeEnd)
 constexpr bool TripEndsHolder(std::uint32_t holder) { return holder == STATUS_TRAVEL; }

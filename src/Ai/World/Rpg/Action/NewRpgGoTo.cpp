@@ -278,6 +278,9 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     WorldObject* const object = botAI->GetWorldObject(guid);
     if (!object || !object->IsInWorld() || object->GetMapId() != bot->GetMapId())
         return ::GoTo::Answer::Failed;
+    // A walk that waits on a trip belongs to the object it was asked for
+    if (walk.byTrip && walk.object != guid)
+        walk = GoToWalk{};
     FreshWalk(walk);
     // The status's own trip under way to the target (pathing PA188, GoTo::AwaitsTrip)
     auto const awaitsTrip = [&]
@@ -985,7 +988,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             if (facts.tripHeld)
             {
                 // One stepper, the follower's action: an executor that runs ahead of it hands it the tick
-                walk.spent = NewRpgTravelAction(botAI).Execute(Event());
+                walk.spent = NewRpgTravelAction(botAI).StepHeld();
                 return Answer::Going;
             }
             // No second trip to a place a trip arrived at (GoToRules.h): its Stuck row and the record's entry
