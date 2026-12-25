@@ -2802,7 +2802,7 @@ inline Replan ReplanDecision(ReplanInput const& in)
     }
 
     // A pressing or blocking need replaces any goal but itself (it is the only such option, so such a current is it);
-    // blocking ends the order now, the bot returns to it after (GoalApply::BreakOrder, ResumeRoute)
+    // blocking takes the bot from its order now, and the place decides at the return (GoalApply::NextOrder)
     if (best != none && options[best].level >= NeedLevel::Pressing)
     {
         if (options[best].level == NeedLevel::Pressing && orderRuns && in.finishFirst)
@@ -2883,8 +2883,7 @@ inline Replan ReplanDecision(ReplanInput const& in)
         Option const& next = options[best];
         bool const rides = next.kind == GoalKind::Errand && (in.orderRuns || in.orderReplacedNow) && !stops;
         // Groups and guilds WS19b (WS.72), planner-7 PX2b: an awaited goal (the way to its own party's meeting place,
-        // the guild's meeting) leading the rank replaces the running order as a route change does
-        // (GoalApply::NoteReplan), unless its target is in hand
+        // the guild's meeting) leading the rank takes the bot from the running order, unless its target is in hand
         bool const awaited = IsAwaited(next.kind) && !in.targetInHand;
         if ((!orderRuns || awaited) && !rides)
             return IsInterlude(next.kind) ? pickUp(next) : switchTo(next);

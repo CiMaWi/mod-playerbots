@@ -253,6 +253,7 @@ GoalApply::StatusYield YieldOf(PlayerbotAI* botAI, Player* bot, GoalApply::BotGo
 {
     GoalApply::StatusAtPlan at;
     at.status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
+    at.waits = at.status == StatusEnd::STATUS_IDLE && GoalApply::RouteWaits(goals);
     at.meets = AtGuildMeeting(botAI);
     at.joinLeads = goals.plan && goals.plan->ranked.ok && Goals::AwaitedLeads(goals.plan->ranked, at.meets);
     at.aboard = bot->GetTransport() != nullptr;
@@ -330,7 +331,7 @@ GoalApply::StartResult StartReplan(PlayerbotAI* botAI, Player* bot, GoalApply::B
         ++index;
     GoalApply::StartResult const result = StartOption(botAI, bot, goals, *replan.chosen, index, now, LogNow(bot), tests,
                                                       SWITCH_WORD, replan.variationSeed);
-    GoalApply::NoteReplan(goals, replan, result == GoalApply::StartResult::Started);
+    GoalApply::NoteReplan(goals, replan);
     if (result != GoalApply::StartResult::Started)
     {
         NoteNotStarted(bot, result, replan.chosen->kind, goals.notStarted);
@@ -402,8 +403,10 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     bool const breaks = YieldOf(botAI, bot, goals) == GoalApply::StatusYield::Breaks;
     // WS20a2 (WS.78): a trip or an errand's walk breaks only for the way to its party's meeting place or its guild's
     // meeting (Goals::AwaitedLeads), the meeting's own status only for the party's. It starts now whoever started the
-    // trip (the planner, a fallback, an order); the status ends `replaced`
-    bool const joinEnds = breaks && GoalApply::STATUS_BREAKS[status] != GoalApply::StatusBreak::Any;
+    // trip (the planner, a fallback, an order); the status ends `replaced`. A route goal that waits idle for this plan
+    // (CN.72) weighs every switch
+    bool const waits = status == RPG_IDLE && GoalApply::RouteWaits(goals);
+    bool const joinEnds = breaks && !waits && GoalApply::STATUS_BREAKS[status] != GoalApply::StatusBreak::Any;
     GoalApply::FreshPlan const fresh = GoalApply::OnFreshPlan(goals, breaks, sickRest);
     char const* const before = goals.slot.Query().Is() ? Goals::KindWord(goals.slot.Query().kind) : "none";
     // Planner-4 PW4: the sickness rest becomes the plan's SickWait goal (GoalApply::AdoptSickRest) with its goal row
@@ -495,7 +498,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     SpendPlanMoments(botAI, goals);
     if (replan.verdict == Goals::ReplanVerdict::Stay || !replan.chosen)
     {
-        GoalApply::NoteReplan(goals, replan, false);
+        GoalApply::NoteReplan(goals, replan);
         bool const adopted = adoptRest(false);
         if (sickRest)
             WriteSickAnswer(bot, goals, "replan", before, replan.reason, static_cast<int>(replan.verdict), adopted);
@@ -998,6 +1001,19 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
     }
 }
 
+namespace
+{
+// CN.72: the idle bot's route goal waits for the plan that is being made (GoalApply::WaitsForPlan); a wait counts once
+bool HoldsForPlan(Planner::BotState const& state, GoalApply::BotGoals& goals, uint32 now)
+{
+    if (!GoalApply::WaitsForPlan(goals, state.pending || state.snapshotDue, now))
+        return false;
+    if (!std::exchange(goals.waitCounted, true))
+        planWaits.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+}  // namespace
+
 IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> const& workable)
 {
     Planner::BotState& state = botAI->planner;
@@ -1031,9 +1047,14 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
             Publish(bot, goals);
             return {true, false, nullptr};
         }
-        bool const goesOn = routeRuns && StartRoute(botAI, bot, goals, current.target);
+        if (HoldsForPlan(state, goals, now))
+            return {false, true, "plan_wait"};
+        char const* const resumeWord = goals.route.resumeWord;  // an interlude's end found the start waiting
+        bool const goesOn = routeRuns && StartRoute(botAI, bot, goals, current.target,
+                                                    resumeWord ? resumeWord : WorldLog::STATUS_REASON_OTHER);
         if (goesOn)
         {
+            GoalApply::EndPlanWait(goals);
             // The bot holds its next order, and an order's own end the route went on from alone asked for a plan
             // (PN24: the guard of AsksAtStatusEnd; a failure end asks, and is not counted): once a job
             AskClass const asked = state.pending       ? state.jobClass
@@ -1045,7 +1066,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
                 CountRow("planner ask spare");
             }
             GoalApply::ContinueRun(goals);
-            goalsContinued.fetch_add(1, std::memory_order_relaxed);
+            (resumeWord ? goalsResumed : goalsContinued).fetch_add(1, std::memory_order_relaxed);
             Publish(bot, goals);
             return {true, false, nullptr};
         }
@@ -1055,6 +1076,8 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
         if (goals.run.running && GoalApply::RunsRoute(current) && GoalApply::AwaitsPlan(goals) &&
             (state.pending || state.snapshotDue))
             return {false, true, "awaits_plan"};
+        if (std::exchange(goals.route.resumeWord, nullptr))
+            NoteResumeNotStarted(bot, current, GoalApply::Executor::Route);
         if (goals.run.running && !Goals::IsInterlude(current.kind))
             GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), GameMs(), bot->GetLevel(), GainNow(bot, goals.run.kind));
         NoteStalled(bot, goals);
@@ -1067,10 +1090,17 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
                 LOG_INFO("playerbots", "[Probe] {} resumes kind {}: its order counts {:.1f} of {:.1f} min{}",
                          bot->GetName(), static_cast<int>(resumed.kind), goals.slot.MinutesSince(now), resumed.minutes,
                          goals.slot.Bounded() ? " (interludes over the bound)" : "");
-            GoalApply::Executor const executor = GoalApply::ExecutorFor(resumed, ReachOf(bot, goals, resumed, tests));
-            if (StartGoal(botAI, bot, goals, resumed, executor, tests,
-                          goals.slot.Bounded() ? RESUME_BOUND_WORD : RESUME_WORD))
+            char const* const word = goals.slot.Bounded() ? RESUME_BOUND_WORD : RESUME_WORD;
+            if (HoldsForPlan(state, goals, now))
             {
+                goals.route.resumeWord = word;
+                Publish(bot, goals);
+                return {false, true, "plan_wait"};
+            }
+            GoalApply::Executor const executor = GoalApply::ExecutorFor(resumed, ReachOf(bot, goals, resumed, tests));
+            if (StartGoal(botAI, bot, goals, resumed, executor, tests, word))
+            {
+                GoalApply::EndPlanWait(goals);
                 GoalApply::ContinueRun(goals);
                 goalsResumed.fetch_add(1, std::memory_order_relaxed);
                 Publish(bot, goals);

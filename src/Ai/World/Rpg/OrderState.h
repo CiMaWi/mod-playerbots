@@ -19,7 +19,7 @@ enum class OrderPhase : std::uint8_t
     FarTrip,        // travels to the order's area
     UnderWay,       // walks to the place or works there
     SetAside,       // the bot does something else and comes back
-    Leaving,        // the newest plan or a pressing need ends the order
+    Leaving,        // the newest plan ends the order
     WaitingForPlan  // arrived in a new area without an order: only a plan for it gives one
 };
 
@@ -67,7 +67,6 @@ enum class OrderEvent : std::uint8_t
     TripArrived,            // a far goal's trip or the group's; also a far goal that is there without one
     TripFailed,             // a far goal's; the group's failed trip ends its order (Ended)
     TakenAway,              // the bot was taken from the order; also a kept order whose new start was refused
-    Broken,                 // a forced option or a pressing need started over the order
     ComeBack,               // the bot returns to an order that still ran, or to one it was to leave
     PlanKeeps,              // a plan was taken: the order goes on, or there is none
     PlanLeaves,             // the plan ends the order now
@@ -118,8 +117,6 @@ constexpr char const* OrderEventName(OrderEvent event)
             return "trip failed";
         case OrderEvent::TakenAway:
             return "taken away";
-        case OrderEvent::Broken:
-            return "broken";
         case OrderEvent::ComeBack:
             return "come back";
         case OrderEvent::PlanKeeps:
@@ -152,10 +149,8 @@ constexpr char const* OrderEventName(OrderEvent event)
 //                          the near route's order, not aside      under way (one to leave: leaving)
 //   TripFailed             far trip (goal), no order              none
 //   TakenAway              an order                               set aside
-//   Broken                 an order                               leaving (set aside: stays aside, and is one to leave)
 //   ComeBack               an order                               as before it was set aside
-//                          one to leave now, near route           none
-//                          one to leave now, a wait behind it     under way
+//                          one to leave now                       none
 //   PlanKeeps              any                                    stays, no wait for a plan any more
 //   PlanLeaves             an order, no far goal                  leaving, no wait for a plan any more
 //   PlanLeavesAtTargetEnd  the same, neither aside nor on a trip  leaving, no wait for a plan any more
@@ -209,22 +204,12 @@ constexpr bool MoveOrder(OrderState& state, OrderEvent event)
             state.order = OrderPhase::UnderWay;  // a trip is told again when it starts again
             state.aside = true;
             return true;
-        case OrderEvent::Broken:
-            if (!state.HasOrder())
-                return false;
-            state.leave = OrderLeave::Now;
-            return true;
         case OrderEvent::ComeBack:
             if (!state.HasOrder())
                 return false;
-            if (nearRoute && state.leave == OrderLeave::Now)
-            {
+            if (state.LeavesNow())  // only the near route's: a plan ends no order of a far goal
                 state = {};
-                return true;
-            }
             state.aside = false;
-            if (!nearRoute && !farGoal)  // no route has another order for it until the plan
-                state.leave = OrderLeave::Stays;
             return true;
         case OrderEvent::PlanKeeps:
         case OrderEvent::PlanLeaves:

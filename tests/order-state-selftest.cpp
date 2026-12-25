@@ -75,27 +75,23 @@ OrderState StateOf(std::string_view code)
 // clang-format off
 // The state, then the state after each event in the order of OrderEvent; ----: the event does not fit
 constexpr auto GRID = std::to_array<std::string_view>({
-    //     given far  stop star arri fail away brok back keep leav targ done end  drop
-    "....: .U.. F... ---- ---- ---- ---- ---- ---- ---- .... ---- ---- ---- ---- ----",
-    ".U..: ---- ---- ---- .T.. .U.. ---- .U.A .UL. .U.. .U.. .UL. .Ul. ---- .... ....",
-    ".U.A: ---- ---- ---- ---- ---- ---- .U.A .ULA .U.. .U.A .ULA ---- ---- .... ....",
-    ".Ul.: ---- ---- ---- .Tl. .Ul. ---- .UlA .UL. .Ul. .U.. .UL. .Ul. .UL. .... ....",
-    ".UlA: ---- ---- ---- ---- ---- ---- .UlA .ULA .Ul. .U.A .ULA ---- .ULA .... ....",
-    ".UL.: ---- ---- ---- .TL. .UL. ---- .ULA .UL. .... .U.. .UL. .Ul. ---- .... ....",
-    ".ULA: ---- ---- ---- ---- ---- ---- .ULA .ULA .... .U.A .ULA ---- ---- .... ....",
-    ".T..: ---- ---- ---- .T.. .U.. ---- .U.A .TL. .T.. .T.. .TL. ---- ---- .... ....",
-    ".Tl.: ---- ---- ---- .Tl. .Ul. ---- .UlA .TL. .Tl. .T.. .TL. ---- .TL. .... ....",
-    ".TL.: ---- ---- ---- .TL. .UL. ---- .ULA .TL. .... .T.. .TL. ---- ---- .... ....",
-    "F...: ---- ---- FU.. ---- WU.. .... ---- ---- ---- F... ---- ---- ---- ---- ----",
-    "FU..: ---- ---- ---- ---- WU.. ---- FU.A FUL. FU.. FU.. ---- ---- ---- F... F...",
-    "FU.A: ---- ---- ---- ---- WU.. ---- FU.A FULA FU.. FU.A ---- ---- ---- F... F...",
-    "FUL.: ---- ---- ---- ---- WU.. ---- FULA FUL. FUL. FU.. ---- ---- ---- F... F...",
-    "FULA: ---- ---- ---- ---- WU.. ---- FULA FULA FUL. FU.A ---- ---- ---- F... F...",
-    "W...: ---- ---- ---- ---- ---- ---- ---- ---- ---- .... ---- ---- ---- ---- ----",
-    "WU..: ---- ---- ---- ---- ---- ---- WU.A WUL. WU.. .U.. .UL. .Ul. ---- W... W...",
-    "WU.A: ---- ---- ---- ---- ---- ---- WU.A WULA WU.. .U.A .ULA ---- ---- W... W...",
-    "WUL.: ---- ---- ---- ---- ---- ---- WULA WUL. WU.. .U.. .UL. .Ul. ---- W... W...",
-    "WULA: ---- ---- ---- ---- ---- ---- WULA WULA WU.. .U.A .ULA ---- ---- W... W...",
+    //     given far  stop star arri fail away back keep leav targ done end  drop
+    "....: .U.. F... ---- ---- ---- ---- ---- ---- .... ---- ---- ---- ---- ----",
+    ".U..: ---- ---- ---- .T.. .U.. ---- .U.A .U.. .U.. .UL. .Ul. ---- .... ....",
+    ".U.A: ---- ---- ---- ---- ---- ---- .U.A .U.. .U.A .ULA ---- ---- .... ....",
+    ".Ul.: ---- ---- ---- .Tl. .Ul. ---- .UlA .Ul. .U.. .UL. .Ul. .UL. .... ....",
+    ".UlA: ---- ---- ---- ---- ---- ---- .UlA .Ul. .U.A .ULA ---- .ULA .... ....",
+    ".UL.: ---- ---- ---- .TL. .UL. ---- .ULA .... .U.. .UL. .Ul. ---- .... ....",
+    ".ULA: ---- ---- ---- ---- ---- ---- .ULA .... .U.A .ULA ---- ---- .... ....",
+    ".T..: ---- ---- ---- .T.. .U.. ---- .U.A .T.. .T.. .TL. ---- ---- .... ....",
+    ".Tl.: ---- ---- ---- .Tl. .Ul. ---- .UlA .Tl. .T.. .TL. ---- .TL. .... ....",
+    ".TL.: ---- ---- ---- .TL. .UL. ---- .ULA .... .T.. .TL. ---- ---- .... ....",
+    "F...: ---- ---- FU.. ---- WU.. .... ---- ---- F... ---- ---- ---- ---- ----",
+    "FU..: ---- ---- ---- ---- WU.. ---- FU.A FU.. FU.. ---- ---- ---- F... F...",
+    "FU.A: ---- ---- ---- ---- WU.. ---- FU.A FU.. FU.A ---- ---- ---- F... F...",
+    "W...: ---- ---- ---- ---- ---- ---- ---- ---- .... ---- ---- ---- ---- ----",
+    "WU..: ---- ---- ---- ---- ---- ---- WU.A WU.. .U.. .UL. .Ul. ---- W... W...",
+    "WU.A: ---- ---- ---- ---- ---- ---- WU.A WU.. .U.A .ULA ---- ---- W... W...",
 });
 // clang-format on
 
@@ -110,8 +106,7 @@ enum class Mutant : std::uint8_t
     GroupArrivalWaits,
     TargetWithoutLeave,
     UnfitMoves,
-    BreakGivenAgain,
-    WaitDropsBroken,
+    LeavingGivenAgain,
     EndForgetsWait,
     PlanKeepsWait,
     StopForgetsFarGoal,
@@ -120,7 +115,6 @@ enum class Mutant : std::uint8_t
     ComeBackKeepsPlan,
     FailedTripKept,
     DangerKeepsOrder,
-    BreakUnmarked,
     LeavingForgetsTrip,
     PlanEndsAside,
     Count
@@ -134,8 +128,7 @@ constexpr std::array<char const*, static_cast<std::size_t>(Mutant::Count)> MUTAN
     "a group's arrival waits for a plan",
     "a target's end moves an order that stays",
     "an unfit event changes the state",
-    "a broken order is given again",
-    "a broken order is dropped before the plan it waits for",
+    "an order to leave is given again",
     "an end forgets the wait",
     "a plan does not end the wait",
     "a stop ends the far goal",
@@ -144,7 +137,6 @@ constexpr std::array<char const*, static_cast<std::size_t>(Mutant::Count)> MUTAN
     "an order come back forgets the plan that ends it at the target's end",
     "a failed trip keeps the far goal",
     "a dropped order stays",
-    "a break leaves no mark",
     "leaving forgets the group's trip",
     "a plan brings an order back"};
 
@@ -182,13 +174,9 @@ bool Move(Mutant mutant, OrderState& state, Event event)
             if (!fits)
                 state = {};
             break;
-        case Mutant::BreakGivenAgain:
+        case Mutant::LeavingGivenAgain:
             if (event == Event::ComeBack && fits && !state.HasOrder())
                 state.order = Phase::UnderWay;
-            break;
-        case Mutant::WaitDropsBroken:
-            if (event == Event::ComeBack && before.goal == Phase::WaitingForPlan && before.leave == OrderLeave::Now)
-                state = {Phase::None, Phase::WaitingForPlan};
             break;
         case Mutant::EndForgetsWait:
             if (event == Event::Ended && fits)
@@ -220,10 +208,6 @@ bool Move(Mutant mutant, OrderState& state, Event event)
             break;
         case Mutant::DangerKeepsOrder:
             if (event == Event::Dropped)
-                state = before;
-            break;
-        case Mutant::BreakUnmarked:
-            if (event == Event::Broken)
                 state = before;
             break;
         case Mutant::LeavingForgetsTrip:
@@ -340,19 +324,14 @@ struct Chain
             TargetEnded(goals);
         else if (goals.route.running && (goals.route.trip.alone || goals.route.state.AwaitsPlan()) &&
                  random.Percent(10))
-        {
-            BreakOrder(goals);  // nobody told that the bot was taken away
             Lose();
-        }
         else if (goals.route.state.leave == OrderLeave::AtTargetEnd && Works() && random.Percent(40))
             Lose();
         else if (pick < 22)
             TakeOne();
         else if (pick < 25)
             NewGoal();
-        else if (pick < 28)
-            BreakOrder(goals);
-        else if (pick < 33)
+        else if (pick < 30)
             EndEqualOrder();
         else if (runs)
             WhileItRuns();
@@ -513,8 +492,6 @@ struct Chain
         {
             goals.run.outside = true;
             Leave(order);
-            if (random.Percent(25))
-                BreakOrder(goals);
         }
         else if (pick < 70)  // as Lose
             goals.run.outside = true;
@@ -530,11 +507,11 @@ struct Chain
         runs = false;
     }
 
-    void Begun(std::optional<QuestOrder> const& before, QuestOrder const& order, bool onTrip)
+    void Begun(QuestOrder const& order, bool onTrip)
     {
         if (random.OneIn(20))  // the start itself ended a status of the order
             Leave(order);
-        NoteOrderBegun(goals, before && SameOrder(*before, order), random.Percent(30), random.Percent(30));
+        NoteOrderBegun(goals);
         if (onTrip)
             TellOrder(goals, OrderEvent::TripStarted);
         TakeRouteRow(goals);
@@ -554,20 +531,19 @@ struct Chain
         }
         if (random.OneIn(8))
             map = 1 - map;
-        std::optional<QuestOrder> const before = OrderReplaced(goals) ? std::nullopt : goals.route.running;
-        auto const next = NextOrderOnMap(goals, OpenNeeds(), SomeMemory(), map, random.Percent(80));
+        auto const next = NextOrderOnMap(goals, OpenNeeds(), SomeMemory(), map, random.Percent(80), random.Percent(30));
         if (next.step != RouteStep::Order)
             return;
         QuestOrder const order = *next.order;
         if (order.stop == QuestStopKind::Far)
-            StartFarStop(order, before);
+            StartFarStop(order);
         else if (random.Percent(20))
             OrderNotStarted(goals);
         else
-            Begun(before, order, false);
+            Begun(order, false);
     }
 
-    void StartFarStop(QuestOrder const& order, std::optional<QuestOrder> const& before)
+    void StartFarStop(QuestOrder const& order)
     {
         TakeFarStop(goals, order);
         auto const next = NextFar(goals, {}, random.Percent(30), Now());
@@ -584,7 +560,7 @@ struct Chain
             OrderNotStarted(goals);
         }
         else
-            Begun(before, order, onTrip);
+            Begun(order, onTrip);
     }
 
     void StartFar()
@@ -611,7 +587,7 @@ struct Chain
             {
                 if (random.OneIn(20))  // as in Begun
                     Leave(QuestOrder(*next.order));
-                NoteAtWork(goals);
+                NoteOrderBegun(goals);
                 asideWrong += goals.route.state.aside ? 1 : 0;
                 runs = true;
                 trip = false;
