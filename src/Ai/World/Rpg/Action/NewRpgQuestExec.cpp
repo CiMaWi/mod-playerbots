@@ -1101,8 +1101,10 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
             Planner::UseSpell const* spell = rule && rule->spellId ? index->uses.Spell(rule->spellId) : nullptr;
             Planner::QuestExec::Work const work =
                 Planner::QuestExec::WorkOf(objective, static_cast<uint8>(bot->GetTeamId()));
-            // Both ways: the bot's standing with a faction counts only in the creature's own reaction
-            bool const hostile = bot->IsHostileTo(creature) || creature->IsHostileTo(bot);
+            // Hostile here is one that attacks the bot by itself (the clause of awareness's reach). Its own reaction is
+            // asked: only that reads the bot's standing. A civilian is walked up to at any standing (quest 10804)
+            bool const hostile = creature->IsHostileTo(bot) && creature->HasReactState(REACT_AGGRESSIVE) &&
+                                 !creature->IsCivilian() && !creature->IsImmuneToPC();
             if (!Planner::QuestExec::JudgesFight(
                     work, hostile,
                     Planner::QuestExec::Beaten(objective, rule, spell ? spell->weakPct : 0, creature->GetEntry())))
