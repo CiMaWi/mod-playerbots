@@ -426,7 +426,7 @@ bool CountRefused(PlayerbotAI* botAI, BotGoals& goals, ObjectGuid guid, uint16 s
     std::size_t const line = Gather::PassLine(skill);
     bool const first = line < Gather::PASS_LINES && goals.passes.counted.lines[line].noRoomFree < 0;
     JudgeSeen(botAI, goals, guid, {false, Gather::PassCause::NoRoom, 0.0}, 0.0f, skill,
-              first ? bot->GetFreeInventorySpace() : 0);
+              first ? WorldTravel::FreeGeneralSlots(bot) : 0);
     return true;
 }
 
