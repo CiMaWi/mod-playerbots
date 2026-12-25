@@ -81,11 +81,12 @@ TurnPlan PlanTurnNow(Player const* bot, TurnBotState& state, float goalRad, uint
 
 // The one door through which a fighting bot turns (VP24), to an object, a point or a direction (TurnGoal). TurnWayOf
 // says how: not at all (stunned; a hidden enemy player), with the natural flick (G2a, with
-// Natural.Facing.Enable), or at once. A flick under way to the same goal goes on, anything else starts a new one. The answer: whether a
-// cast that needs the goal may go now. For an object that is the core's 180-degree arc (Spell.cpp CheckCast), so the
-// cast may go while the flick finishes; for a direction the end of its flick, and at once for a bot that cannot turn
-// (CF.194: its leap goes the way it faces). While a direction turn waits for its cast, a turn to an object leaves it
-// alone (TurnDirectionHolds). A direction that is not reached within TURN_DIRECTION_GIVE_UP_MS is written at once.
+// Natural.Facing.Enable), or at once. A flick under way to the same goal goes on, anything else starts a new one. The
+// answer: whether a cast that needs the goal may go now. For an object that is the core's 180-degree arc (Spell.cpp
+// CheckCast), so the cast may go while the flick finishes; for a direction the end of its flick, and at once for a bot
+// that cannot turn (CF.194: its leap goes the way it faces). While a direction turn waits for its cast, a turn to an
+// object leaves it alone (TurnDirectionHolds). A direction that is not reached within TURN_DIRECTION_GIVE_UP_MS is
+// written at once.
 bool PlayerbotAI::Face(TurnGoal const& goal, TurnSnapSite site)
 {
     if (goal.NeedsTarget() && !goal.Target)
