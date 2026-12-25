@@ -685,7 +685,7 @@ inline std::uint64_t GoalKey(Active const& goal, Executor executor)
 }
 
 // What a route remembers is the order that failed, by its node or its place (RememberOrder). Its own key stalls only
-// when orders the book does not hold end in place (EndInPlace; WQ18a, WQ.43 point 6)
+// when orders the book does not hold, or holds as a dry node, end in place (EndInPlace; WQ18a, WQ.43 point 6)
 inline bool IsRouteKey(std::uint64_t key) { return (key >> 56) == static_cast<std::uint64_t>(Executor::Route); }
 
 // The book's subject of an order without a node (CN.40): its service's creature, else its square, tagged since the key
@@ -1104,15 +1104,15 @@ struct PlanView
 // An order the memory keeps the bot from: any at a shut node or a failed place, a field order at a dry node. A held
 // plan may predate the memory: its field order at a dry node is passed over whole, also one that hands in there, and
 // the next plan offers that visit alone. CN.67: a group's stop at a shop is never one, whatever the bot's own pause for
-// that shop says (that counts for a trip of its own, ErrandWaits)
-inline bool Remembered(NodeMemory const& memory, QuestOrder const& order)
+// that shop says (that counts for a trip of its own, ErrandWaits). `dry` false: a dry node keeps the bot from nothing
+inline bool Remembered(NodeMemory const& memory, QuestOrder const& order, bool dry = true)
 {
     if (!order.node)
         return !order.serviceEntry &&
                std::binary_search(memory.places.begin(), memory.places.end(), PlaceSubject(order).id);
     auto const holds = [&order](std::vector<std::uint32_t> const& nodes)
     { return std::binary_search(nodes.begin(), nodes.end(), order.node); };
-    return holds(memory.shut) || (order.word == QuestOrderWord::Field && holds(memory.dry));
+    return holds(memory.shut) || (dry && order.word == QuestOrderWord::Field && holds(memory.dry));
 }
 
 inline bool HasDanger(NodeMemory const& memory, std::uint32_t node)
@@ -2110,9 +2110,10 @@ inline void NoteRouteStart(BotGoals& goals, BotSpot const& at, std::uint64_t log
 // The route's running order ended by an end that may count (planner-3 PV3: CountsInPlace, no refused start and no
 // danger end; after EndRouteOrder or FailRouteOrder and their memory's row), the bot at `at` with this log. Another
 // map, more than IN_PLACE_YD from where the first counted order began or another log counts anew. An order
-// the book holds now (`memory`, Remembered) is not given again, so its end is not counted (CN.69). The IN_PLACE_ENDS-th
-// end in place ends the route's run, so the idle step ends its goal (no order more), and stalls the route's key as
-// EndRun stalls a goal's (WQ6b). True: a new stall, with its GoalStalled row (abandoned/in_place)
+// the book holds now (`memory`, Remembered) is not given again, so its end is not counted (CN.69); a dry node is held
+// only until its first respawn, never longer, so an order at one counts. The IN_PLACE_ENDS-th end in place
+// ends the route's run, so the idle step ends its goal (no order more), and stalls the route's key as EndRun stalls a
+// goal's (WQ6b). True: a new stall, with its GoalStalled row (abandoned/in_place)
 inline bool EndInPlace(BotGoals& goals, QuestOrder const& ended, NodeMemory const& memory, BotSpot const& at,
                        std::uint64_t log, std::uint64_t gameMs, std::uint8_t level)
 {
@@ -2126,7 +2127,7 @@ inline bool EndInPlace(BotGoals& goals, QuestOrder const& ended, NodeMemory cons
         ends = {};
         return false;
     }
-    if (Remembered(memory, ended) || ++ends.count < IN_PLACE_ENDS)
+    if (Remembered(memory, ended, false) || ++ends.count < IN_PLACE_ENDS)
         return false;
     ends = {};
     goals.run.running = false;
@@ -2141,7 +2142,7 @@ inline bool EndInPlace(BotGoals& goals, QuestOrder const& ended, NodeMemory cons
 // blocks the route's key: the bot gives that place up and takes its next quest, or waits for the refusal to lapse
 enum class SpotEnd : std::uint8_t
 {
-    Counted,    // the end of an order that ran: its node by its cause; ends in place count unless the book holds them
+    Counted,    // the end of an order that ran: its node by its cause; ends in place count (EndInPlace)
     Refused,    // its start was refused where it began (a live entry of the failed attempts): no node and no count;
                 // the run ends with its key free (EndRunHere), and the route starts once the refusal lapsed
     Danger,     // awareness gave the order up (its targets, or a way it judged too dangerous): its node, no count

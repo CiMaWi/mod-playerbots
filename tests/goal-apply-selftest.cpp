@@ -2614,7 +2614,8 @@ void RouteInPlace()
 
 // CN24d1 (CN.69): no order loops where the bot stands. Every route of one or two orders that each end at once at the
 // bot's spot, with an unchanged log and a new plan of the same orders after each end, over the real walk (NextOrder,
-// EndRouteOrder): an order whose end the book holds is given once, and all the others together IN_PLACE_ENDS times.
+// EndRouteOrder): an order the book keeps the bot from is given once, and the ends of those it does not and of field
+// orders at a dry node come together to IN_PLACE_ENDS, also when the dry hold is over before the next plan.
 // `guarded` false is the mutant without the guard (EndInPlace)
 void RouteNoLoop()
 {
@@ -2627,6 +2628,7 @@ void RouteNoLoop()
         QuestOrderEnd end;
         bool reached;
         bool booked;  // the book keeps the bot from the same order
+        bool dry{false};  // as a dry node, which still counts
     };
     auto const field = [](std::int32_t cell) { return OrderAt(cell * 3, 0, Word::Field, {{1, 0, 3}}); };
     auto const handIn = [](std::int32_t cell) { return OrderAt(cell * 3, 1, Word::HandIn, {{2, 0, 1}}); };
@@ -2657,8 +2659,8 @@ void RouteNoLoop()
         {field(7), QuestOrderEnd::Time, true, false},
         {field(8), QuestOrderEnd::Replaced, true, false},
         {field(9), QuestOrderEnd::Done, true, false},
-        {field(10), QuestOrderEnd::Dry, true, true},
-        {field(11), QuestOrderEnd::Stall, true, true},
+        {field(10), QuestOrderEnd::Dry, true, true, true},
+        {field(11), QuestOrderEnd::Stall, true, true, true},
         {field(12), QuestOrderEnd::Time, false, true},
         {goThere(13, 0), QuestOrderEnd::Time, false, true},
         {waits(14), QuestOrderEnd::Time, true, false},
@@ -2668,7 +2670,7 @@ void RouteNoLoop()
     std::uint64_t const routeKey =
         GoalKey(Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0), Executor::Route);
     // How often each order of the route was given
-    auto const walk = [&](std::vector<Shape> const& route, bool guarded)
+    auto const walk = [&](std::vector<Shape> const& route, bool guarded, std::uint32_t holdMs = 0)
     {
         std::vector<int> given(route.size(), 0);
         std::vector<QuestOrder> orders;
@@ -2691,7 +2693,10 @@ void RouteNoLoop()
                 std::size_t const at = SameOrder(order, orders.front()) ? 0 : 1;
                 ++given[at];
                 NoteRouteStart(goals, spot, LOG);
-                EndRouteOrder(goals, order, route[at].end, FailedWhen(LOG, nowMs), route[at].reached);
+                FailedAt when = FailedWhen(LOG, nowMs);
+                if (holdMs)
+                    when.endsMs = nowMs + holdMs;  // the node's first respawn
+                EndRouteOrder(goals, order, route[at].end, when, route[at].reached);
                 if (guarded)
                     EndInPlace(goals, order, NodesAt(goals, nowMs), spot, LOG, nowMs, 0);
                 if (!goals.run.running)
@@ -2707,18 +2712,21 @@ void RouteNoLoop()
     {
         std::vector<int> const given = walk(route, true);
         std::vector<int> const free = walk(route, false);
-        int openGiven = 0;
+        int counted = 0;
         bool anyOpen = false;
         bool right = true;
         for (std::size_t i = 0; i < route.size(); ++i)
         {
             anyOpen = anyOpen || !route[i].booked;
-            openGiven += route[i].booked ? 0 : given[i];
+            counted += route[i].booked && !route[i].dry ? 0 : given[i];
             right = right && (!route[i].booked || given[i] <= 1);
             open += !route[i].booked;
             unguarded += !route[i].booked && free[i] >= ROUNDS;
         }
-        right = right && openGiven == (anyOpen ? IN_PLACE_ENDS : 0);
+        int dryOnce = 0;
+        for (Shape const& shape : route)
+            dryOnce += shape.dry;
+        right = right && counted == (anyOpen ? IN_PLACE_ENDS : dryOnce);
         if (!right && wrong++ < 5)
             std::printf("  no loop: ends %s and %s, given %d and %d times\n", QuestOrderEndName(route.front().end),
                         QuestOrderEndName(route.back().end), given.front(), given.back());
@@ -2732,8 +2740,17 @@ void RouteNoLoop()
     }
     Check(wrong == 0,
           "no loop: orders that end where the bot stands, one or two on a route planned anew after each end, are "
-          "given once where the book holds them and three times together where it does not (mutants: EndInPlace ends "
-          "nothing; it counts only ends without a cause)");
+          "given once where the book holds them, and end three times together where it does not or holds a dry node "
+          "(mutants: EndInPlace ends nothing; it counts only ends without a cause)");
+    // A dry hold shorter than the time to the next plan: the order is given again, and only the count stops it
+    std::vector<Shape> dry;
+    std::copy_if(shapes.begin(), shapes.end(), std::back_inserter(dry), [](Shape const& shape) { return shape.dry; });
+    std::vector<int> const alone = walk({dry.front()}, true, 5000);
+    std::vector<int> const both = walk(dry, true, 5000);
+    Check(dry.size() == 2 && alone[0] == IN_PLACE_ENDS && both[0] + both[1] == IN_PLACE_ENDS &&
+              walk({dry.front()}, false, 5000)[0] == ROUNDS,
+          "no loop: a field order whose dry node is free again before each new plan is given three times (mutant: "
+          "EndInPlace leaves out the orders at a dry node)");
     Check(open > 0 && unguarded == open,
           "no loop: without the guard every order the book does not hold is given at each plan (the check meets the "
           "ends the guard is for)");

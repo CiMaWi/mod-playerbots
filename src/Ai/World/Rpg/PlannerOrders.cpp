@@ -314,9 +314,9 @@ SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goal
     return {end, GoalApply::RemembersNode(end, judged), GoalApply::HealsFirst(cause, sameCamp, bot->GetHealthPct())};
 }
 
-// Planner-3 PV3: after the node's memory: the end of an order that ran, which the book does not hold, goes to the count
-// of ends in place (CN.69), a refused start and a same danger end the route's run with its key free, and the same
-// danger asks a plan. A hurt bot at the same camp again heals first, whether the run goes on or not
+// Planner-3 PV3: after the node's memory: the end of an order that ran goes to the count of ends in place (CN.69,
+// EndInPlace), a refused start and a same danger end the route's run with its key free, and the same danger asks a
+// plan. A hurt bot at the same camp again heals first, whether the run goes on or not
 void EndAtSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order,
                SpotAnswer const& spot, uint64 log)
 {
