@@ -4470,6 +4470,16 @@ void CheckFollowerOwesRide()
     home.masterBack = true;
     Check(FollowStep(back, home, notes).act == FollowAct::None && !back.owed.vessel,
           "case 19: the master back at the bot's stop: the debt ends");
+    // Its own trip to the master ends the debt: beside the master, off the vessel, nothing walks it back to the old
+    // stop
+    TravelLegs::FollowCrossing ownWay;
+    FollowStep(ownWay, view(&STOP_TOP, on, 2000, away, true), notes);
+    FollowStep(ownWay, view(nullptr, on, 3000, away, true), notes);
+    bool const owing = ownWay.owed.vessel != 0;
+    TravelLegs::FollowOwnWay(ownWay);
+    Check(owing && !ownWay.owed.vessel && ownWay.stop == TravelCrossing::NO_STOP &&
+              FollowStep(ownWay, view(nullptr, on, 9000, away, false), notes).act == FollowAct::None,
+          "case 19: a trip of its own ends the debt");
     TravelLegs::FollowCrossing spent;
     FollowStep(spent, view(&STOP_TOP, on, 2000, away, true), notes);
     FollowStep(spent, view(nullptr, on, 3000, away, true), notes);

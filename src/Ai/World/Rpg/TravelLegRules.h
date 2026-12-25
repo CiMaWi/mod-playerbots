@@ -1350,6 +1350,17 @@ inline void FollowForget(FollowCrossing& follow)
     follow.owed = owed;
 }
 
+// The follower goes to its master by a trip of its own (a far follow's trip): the ride it owed and the docking it
+// waited at end, or it would walk back to the old stop from beside its master. An issued crossing still ends by its
+// outcome
+inline void FollowOwnWay(FollowCrossing& follow)
+{
+    if (follow.crossMs)
+        follow.owed = {};
+    else
+        follow = {};
+}
+
 // A follower that owes a ride (FollowCrossing::owed). The debt ends with its master back at its stop or aboard with
 // it, or at the wait clock's end (follow_timeout). Off the vessel the bot walks to the owed stop's boarding row's dock
 // point and waits there; when the vessel stands at that stop, the stop's rows as ever (nullopt: FollowStep goes on),

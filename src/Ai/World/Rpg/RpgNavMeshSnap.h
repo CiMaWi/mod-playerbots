@@ -34,7 +34,8 @@ enum class Result : uint8
     None      // no walkable poly within the box
 };
 
-// Searches `across` yd to each side and `vertical` yd up and down; `include` NAV_GROUND alone leaves water out
+// Searches `across` yd to each side and `vertical` yd up and down; `include` NAV_GROUND alone leaves water out, and a
+// liquid that hurts counts only where it is named
 inline Result Nearest(Map* map, float& x, float& y, float& z, float across, float vertical,
                       uint16 include = NAV_GROUND | NAV_EVENT_FLOOR | NAV_WATER)
 {
@@ -56,7 +57,7 @@ inline Result Nearest(Map* map, float& x, float& y, float& z, float across, floa
 
     dtQueryFilter filter;
     filter.setIncludeFlags(include);
-    filter.setExcludeFlags(TravelWalk::BOT_EXCLUDE_FLAGS);
+    filter.setExcludeFlags(static_cast<uint16>(TravelWalk::BOT_EXCLUDE_FLAGS & ~include));
     float const extents[3] = {across, vertical, across};
     dtPolyRef poly = 0;
     float nearest[3] = {0.0f, 0.0f, 0.0f};
