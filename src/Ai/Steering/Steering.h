@@ -35,6 +35,10 @@ namespace NamedPlaceRules
 {
 enum class Holding : std::uint8_t;
 }
+namespace TravelLegs
+{
+struct LandingCircle;
+}
 
 // The steering layer's game side (awareness-2 AS5b; INTERFACE.md §3, §5, §7, §10, §13). Sources add ranked entries
 // with a lapse on the bot's map thread; while any source has entries, the layer steps on its own clock from the early
@@ -91,6 +95,10 @@ std::uint64_t RunsPast(PlayerbotAI* botAI, std::vector<WayRoundRules::Spot>& ahe
 // source: to where it notices the bot, and back to where it is fought. True also while the pull of it runs. The bot's
 // map thread
 bool BeginPull(PlayerbotAI* botAI, std::uint64_t target);
+// AV5c (awareness-supervised INTERFACE.md §6): the notice circles of the creatures around the bot now that it does not
+// take, for where a flight lands: the walk's own (ReadCircles, MarkCircles) without the players and the notes of a
+// blocked way. One picture made anew and its judgements. The bot's map thread
+std::vector<TravelLegs::LandingCircle> LandingCircles(PlayerbotAI* botAI);
 // Whether a pull runs: whoever would walk or attack leaves the bot to it. O(1)
 bool Pulls(PlayerbotAI const* botAI);
 // The creature the walk attacks (AS18c, §19.7): named only while the walk's attack call runs, which the quest

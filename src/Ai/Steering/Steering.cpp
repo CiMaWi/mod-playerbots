@@ -2328,13 +2328,19 @@ bool LeaveForFight(PlayerbotAI* botAI, Player* bot, Store& store, bool held, std
 
 // One question and one act for a bot that walks `route` (AV4a; awareness-supervised INTERFACE.md §1, §2), at each step
 // of the watch and, while the walk source holds the bot, of the layer. `look`: a wanted creature and the one to fight
-// are attacked at WATCH_MS. False: the layer handed the bot back
+// are attacked at WATCH_MS. A bot in the air is asked nothing (AV5c): no creature on the ground notices it, and the
+// flight looks at its landing itself (LandingCircles). False: the layer handed the bot back
 bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Route const& route,
               SteeringRules::AttentionList const& attention, bool look, std::uint32_t now)
 {
     using WalkChoiceRules::Answer;
     PerfMonitorScope const scope(Row(ROW_WALK_CHOICE));
     bool const held = SteeringRules::Holds(store.list, SourceValue(Source::Walk));
+    if (InTheAir(bot))
+    {
+        store.way.reset();
+        return !held || Withdraw(botAI, bot, store, "air", now);
+    }
     Targets const targets = TargetsOf(botAI, bot);
     std::uint64_t pullNext = 0;
     if (look && AttackWanted(botAI, bot, store, attention, targets, route, pullNext, now))
@@ -5904,6 +5910,35 @@ std::uint64_t RunsPast(PlayerbotAI* botAI, std::vector<WayRoundRules::Spot>& ahe
 }
 
 bool Pulls(PlayerbotAI const* botAI) { return botAI && botAI->steering && PullRuns(*botAI->steering); }
+
+std::vector<TravelLegs::LandingCircle> LandingCircles(PlayerbotAI* botAI)
+{
+    std::vector<TravelLegs::LandingCircle> found;
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !bot->IsInWorld())
+        return found;
+    Store& store = StoreOf(botAI);
+    FillNear(botAI, bot, store, ROW_WATCH_READ);
+    Awareness::LookNow(botAI);
+    std::uint32_t const now = getMSTime();
+    WayStore around;
+    WayRoundRules::Input in;
+    in.bot = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    in.goal = in.bot;
+    in.speed = std::max(bot->GetSpeed(MOVE_RUN), 1.0f);
+    ReadCircles(botAI, bot, store, WantedOf(store, TargetsOf(botAI, bot)), around, in, now);
+    in.circles = around.circles.data();
+    in.circleCount = around.circleCount;
+    MarkCircles(botAI, bot, store, around, in, now);
+    for (std::size_t c = 0; c < around.circleCount; ++c)
+    {
+        WayRoundRules::Circle const& circle = around.circles[c];
+        if (circle.entry == WayRoundRules::Entry::Fight || ((around.noted | around.players) >> c & 1u))
+            continue;
+        found.push_back({circle.at.x, circle.at.y, circle.at.z, circle.radius, circle.bandYards});
+    }
+    return found;
+}
 
 bool BeginPull(PlayerbotAI* botAI, std::uint64_t target)
 {
