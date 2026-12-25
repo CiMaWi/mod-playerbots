@@ -1337,9 +1337,52 @@ void WatchOwnMoves(Player* bot, Store& store, std::uint32_t now)
     store.fightRawMs = now;
 }
 
-// The order (§7): on a change of the decision or when the order under way is nearly used up, a bare straight move to
-// the end the ground gave; a decision to stand stops a moving bot once
-void Order(Player* bot, Store& store, SteeringRules::Decision const& decision)
+// LaunchMove (Steering.h) with the caller's own questions: ground(from, angle, yards) for a piece of the turn,
+// keeps(path) for the whole curve. A refusal leaves the straight order
+template <typename Ground, typename Keeps>
+std::size_t LaunchTurn(Player* bot, PathVec const& end, bool turns, Ground&& ground, Keeps&& keeps)
+{
+    PathVec const from{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    TurnPath path;
+    // A standing bot has no way to bend: its turn is FaceTarget's (AV.18)
+    if (turns && !bot->movespline->Finalized())
+        path = PlanTurn(from, bot->GetOrientation(), end,
+                        [&ground](PathVec const& a, PathVec& b)
+                        {
+                            float const yards = PathDistance2d(a, b);
+                            SteeringRules::GroundAnswer const answer =
+                                ground(G3D::Vector3(a.X, a.Y, a.Z), std::atan2(b.Y - a.Y, b.X - a.X), yards);
+                            b.Z = answer.endZ;
+                            return SteeringRules::Passes(answer, yards);
+                        });
+    if (!path.Curved() || !keeps(path))
+    {
+        path.Count = 2;
+        path.Points[0] = from;
+        path.Points[1] = end;
+    }
+
+    // A generator still on the stack (chase, follow, point) would overwrite the spline at its next update
+    MotionMaster* motion = bot->GetMotionMaster();
+    if (motion->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
+        motion->Clear();
+    // a seated bot stands before it is moved (AT8)
+    if (bot->IsSitState())
+        bot->SetStandState(UNIT_STAND_STATE_STAND);
+    Movement::PointsArray points;
+    points.reserve(path.Count);
+    for (std::size_t i = 0; i < path.Count; ++i)
+        points.emplace_back(path.Points[i].X, path.Points[i].Y, path.Points[i].Z);
+    Movement::MoveSplineInit init(bot);
+    init.MovebyPath(points);
+    return init.Launch() ? path.Count : 0;
+}
+
+// The order (§7): on a change of the decision or when the order under way is nearly used up, a bare move to the end the
+// ground gave, a running bot's turn into it as a curve (AV9b) whose pieces ask `ground` as the decision asked it; a
+// decision to stand stops a moving bot once
+template <typename Ground>
+void Order(Player* bot, Store& store, SteeringRules::Decision const& decision, Ground&& ground)
 {
     PerfMonitorScope const scope(Row(ROW_ORDER));
     if (decision.move == SteeringRules::Move::Stand)
@@ -1359,21 +1402,29 @@ void Order(Player* bot, Store& store, SteeringRules::Decision const& decision)
         bot->movespline->Duration() - bot->movespline->timePassed() > static_cast<std::int32_t>(RENEW_MS))
         return;
 
-    // A generator still on the stack (chase, follow, point) would overwrite the spline at its next update
-    MotionMaster* motion = bot->GetMotionMaster();
-    if (motion->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
-        motion->Clear();
-    // a seated bot stands before it is moved (AT8)
-    if (bot->IsSitState())
-        bot->SetStandState(UNIT_STAND_STATE_STAND);
-    Movement::MoveSplineInit init(bot);
-    init.MoveTo(decision.endX, decision.endY, decision.endZ, false, false);
-    if (!init.Launch())
+    std::size_t const points = LaunchTurn(
+        bot, PathVec{decision.endX, decision.endY, decision.endZ}, true,
+        [&store, &ground](G3D::Vector3 const& from, float angle, float yards)
+        {
+            ++store.groundTests;
+            groundAll.fetch_add(1, std::memory_order_relaxed);
+            return ground(from, angle, yards);
+        },
+        [&store](TurnPath const& path)
+        {
+            std::array<SteeringRules::Point, TURN_POINTS> way;
+            for (std::size_t i = 0; i < path.Count; ++i)
+                way[i] = {path.Points[i].X, path.Points[i].Y};
+            return SteeringRules::CurveKeeps(store.last.prepared, way.data(), path.Count);
+        });
+    if (!points)
     {
         ++store.refusedLaunches;
         store.ordered = false;
         return;
     }
+    if (points > 2)
+        ++store.curves;
     store.ordered = true;
     store.stopped = false;
     store.orderedCandidate = decision.candidate;
@@ -1655,36 +1706,9 @@ SteeringRules::GroundAnswer GroundAt(Player* bot, G3D::Vector3 const& from, floa
 
 std::size_t LaunchMove(Player* bot, float x, float y, float z, bool turns)
 {
-    PathVec const from{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
-    PathVec const end{x, y, z};
-    TurnPath path;
-    path.Points[0] = from;
-    path.Points[1] = end;
-    // A standing bot has no way to bend: its turn is FaceTarget's (AV.18)
-    if (turns && !bot->movespline->Finalized())
-        path = PlanTurn(from, bot->GetOrientation(), end,
-                        [bot](PathVec const& a, PathVec& b)
-                        {
-                            float const yards = PathDistance2d(a, b);
-                            SteeringRules::GroundAnswer const answer =
-                                GroundAt(bot, G3D::Vector3(a.X, a.Y, a.Z), std::atan2(b.Y - a.Y, b.X - a.X), yards);
-                            b.Z = answer.endZ;
-                            return SteeringRules::Passes(answer, yards);
-                        });
-
-    // A generator still on the stack (chase, follow, point) would overwrite the spline at its next update
-    MotionMaster* motion = bot->GetMotionMaster();
-    if (motion->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
-        motion->Clear();
-    if (bot->IsSitState())
-        bot->SetStandState(UNIT_STAND_STATE_STAND);
-    Movement::PointsArray points;
-    points.reserve(path.Count);
-    for (std::size_t i = 0; i < path.Count; ++i)
-        points.emplace_back(path.Points[i].X, path.Points[i].Y, path.Points[i].Z);
-    Movement::MoveSplineInit init(bot);
-    init.MovebyPath(points);
-    return init.Launch() ? path.Count : 0;
+    return LaunchTurn(
+        bot, PathVec{x, y, z}, turns, [bot](G3D::Vector3 const& from, float angle, float yards)
+        { return GroundAt(bot, from, angle, yards); }, [](TurnPath const&) { return true; });
 }
 
 // The same for the flight from enemy players: past the stops of the mesh's straight line that are no wall
@@ -4889,11 +4913,15 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     bool const way = std::any_of(in.entries, in.entries + in.entryCount, [](Entry const& e) { return e.way; });
     // The commitment and a fleeing bot's look ask farther than the order's stretch: their answers refuse no direction
     float const stretch = in.bot.speed * SteeringRules::ORDER_SECONDS;
-    auto ground = [bot, &from, &store, fleesPlayers, way, stretch](float angle, float yards)
+    auto const ask = [bot, fleesPlayers, way](G3D::Vector3 const& at, float angle, float yards)
     {
-        SteeringRules::GroundAnswer const answer = fleesPlayers ? FlightGroundAt(bot, from, angle, yards)
-                                                   : way        ? GroundOnWay(bot, from, angle, yards, from.z)
-                                                                : GroundAt(bot, from, angle, yards);
+        return fleesPlayers ? FlightGroundAt(bot, at, angle, yards)
+               : way        ? GroundOnWay(bot, at, angle, yards, at.z)
+                            : GroundAt(bot, at, angle, yards);
+    };
+    auto ground = [&ask, &from, &store, stretch](float angle, float yards)
+    {
+        SteeringRules::GroundAnswer const answer = ask(from, angle, yards);
         if (yards <= stretch && !SteeringRules::Passes(answer, yards))
         {
             long const index = std::lround(angle / (SteeringRules::TWO_PI / SteeringRules::DIRECTIONS));
@@ -4926,7 +4954,7 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     if (danger && store.last.decision.move == SteeringRules::Move::Go && CastingNow(bot))
         CombatRecord::StopOwnCasts(bot, CastBreak::Reason::AreaDanger);
     DangerRows(bot, store, danger, now);
-    Order(bot, store, store.last.decision);
+    Order(bot, store, store.last.decision, ask);
     // The wake (§9): a change of the state, or a rank at or above the mark that breaks where none that high was broken
     if (store.last.report.state != before || brokenHigh < store.brokenHigh)
         WakeAI(botAI, store);
@@ -5294,14 +5322,13 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
                                                                      : "none";
     lines.push_back(Acore::StringFormat(
         "[AW] {} steer: active {} state {} at {:.1f} {:.1f} moving {} list {} units {} decision {} {:.0f} deg "
-        "{:.1f} yd quiet {} ms stuck {} ms; steps {} orders {} stops {} carried {} ground tests {} launches lost {} "
-        "walked {:.1f} "
-        "yd moving {} ms raw held {} wakes {} woken checks {} wobbles {} rows {}; {}",
+        "{:.1f} yd quiet {} ms stuck {} ms; steps {} orders {} curves {} stops {} carried {} ground tests {} launches "
+        "lost {} walked {:.1f} yd moving {} ms raw held {} wakes {} woken checks {} wobbles {} rows {}; {}",
         name, SteeringRules::Active(store->list) ? "true" : "false", StateName(last.report.state), bot->GetPositionX(),
         bot->GetPositionY(), bot->movespline->Finalized() ? "no" : "yes", store->list.count, store->unitCount, move,
         decision.angle / DEGREE, decision.yards, last.report.quietMs, last.report.stuckMs, store->steps, store->orders,
-        store->stops, store->carried, store->groundTests, store->refusedLaunches, store->walkedYards, store->movingMs,
-        store->refusedRaw, store->wakes, store->wokenChecks, store->wobbles, store->wobbleRows, all));
+        store->curves, store->stops, store->carried, store->groundTests, store->refusedLaunches, store->walkedYards,
+        store->movingMs, store->refusedRaw, store->wakes, store->wokenChecks, store->wobbles, store->wobbleRows, all));
     // The directions the last step's ground fell short on (degrees:yards reached; not "refused": scenario.js reads
     // that word in a reply as a failed command) and the pet the default keep-outs make room for
     std::string shortOn;

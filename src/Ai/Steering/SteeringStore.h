@@ -67,6 +67,7 @@ struct Store
     // The bot's counters (§13)
     std::uint32_t steps = 0;
     std::uint32_t orders = 0;
+    std::uint32_t curves = 0;  // orders launched as a curve (AV9b)
     std::uint32_t stops = 0;
     std::uint32_t carried = 0;  // steps a spell's movement carried the bot: no order and no stop given (AT.8)
     std::uint32_t groundTests = 0;
