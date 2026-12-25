@@ -61,7 +61,6 @@
 #include "LineTargetValue.h"
 #include "LogLevelValue.h"
 #include "LootStrategyValue.h"
-#include "LootValues.h"
 #include "MaintenanceValues.h"
 #include "NearestCorpsesValue.h"
 #include "NearestFriendlyPlayersValue.h"
@@ -339,15 +338,12 @@ public:
         creators["near leader"] = &ValueContext::near_leader;
 
         creators["and"] = &ValueContext::and_value;
-        creators["group count"] = &ValueContext::group_count;
         creators["group and"] = &ValueContext::group_and;
         creators["group or"] = &ValueContext::group_or;
         creators["group ready"] = &ValueContext::group_ready;
 
         creators["experience"] = &ValueContext::experience;
 
-        creators["entry loot usage"] = &ValueContext::entry_loot_usage;
-        creators["has upgrade"] = &ValueContext::has_upgrade;
         creators["items useful to give"] = &ValueContext::items_useful_to_give;
 
         creators["see spell location"] = &ValueContext::see_spell_location;
@@ -626,15 +622,12 @@ private:
     static UntypedValue* following_party(PlayerbotAI* botAI) { return new IsFollowingPartyValue(botAI); }
     static UntypedValue* near_leader(PlayerbotAI* botAI) { return new IsNearLeaderValue(botAI); }
     static UntypedValue* and_value(PlayerbotAI* botAI) { return new BoolANDValue(botAI); }
-    static UntypedValue* group_count(PlayerbotAI* botAI) { return new GroupBoolCountValue(botAI); }
     static UntypedValue* group_and(PlayerbotAI* botAI) { return new GroupBoolANDValue(botAI); }
     static UntypedValue* group_or(PlayerbotAI* botAI) { return new GroupBoolORValue(botAI); }
     static UntypedValue* group_ready(PlayerbotAI* botAI) { return new GroupReadyValue(botAI); }
 
     static UntypedValue* experience(PlayerbotAI* botAI) { return new ExperienceValue(botAI); }
 
-    static UntypedValue* entry_loot_usage(PlayerbotAI* botAI) { return new EntryLootUsageValue(botAI); }
-    static UntypedValue* has_upgrade(PlayerbotAI* botAI) { return new HasUpgradeValue(botAI); }
     static UntypedValue* items_useful_to_give(PlayerbotAI* botAI) { return new ItemsUsefulToGiveValue(botAI); }
 
     static UntypedValue* see_spell_location(PlayerbotAI* botAI) { return new SeeSpellLocationValue(botAI); }

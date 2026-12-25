@@ -9,11 +9,9 @@
 
 #include <mutex>
 
-#include "LootValues.h"
 #include "NamedObjectContext.h"
 #include "PlayerbotAI.h"
 #include "PvpValues.h"
-#include "QuestValues.h"
 #include "ReachCounter.h"
 
 class SharedValueContext : public NamedObjectContext<UntypedValue>
@@ -29,7 +27,7 @@ public:
     // Bots ask from their updates on any map or chunk. A value is made, calculated once (SingleCalculatedValue) and
     // kept in created under the lock before any thread can find it, so a value found here is complete and only read
     // afterwards. The calculation reads static data only and takes no other lock, but it may ask for another shared
-    // value on the same thread (entry quest relation asks item drop list, which asks drop map): a recursive lock.
+    // value on the same thread: a recursive lock.
     // The factory makes the value without keeping it (a context list would delete the value, and this context with
     // it, when it goes out of scope)
     template <class T>
@@ -69,16 +67,7 @@ public:
     }
 
 private:
-    SharedValueContext() : NamedObjectContext(true)
-    {
-        creators["bg masters"] = &SharedValueContext::bg_masters;
-        creators["drop map"] = &SharedValueContext::drop_map;
-        creators["item drop list"] = &SharedValueContext::item_drop_list;
-        creators["entry loot list"] = &SharedValueContext::entry_loot_list;
-
-        creators["entry quest relation"] = &SharedValueContext::entry_quest_relation;
-        creators["quest guidp map"] = &SharedValueContext::quest_guidp_map;
-    }
+    SharedValueContext() : NamedObjectContext(true) { creators["bg masters"] = &SharedValueContext::bg_masters; }
     ~SharedValueContext() = default;
 
     SharedValueContext(SharedValueContext const&) = delete;
@@ -88,12 +77,6 @@ private:
     SharedValueContext& operator=(SharedValueContext&&) = delete;
 
     static UntypedValue* bg_masters(PlayerbotAI* botAI) { return new BgMastersValue(botAI); }
-    static UntypedValue* drop_map(PlayerbotAI* botAI) { return new DropMapValue(botAI); }
-    static UntypedValue* item_drop_list(PlayerbotAI* botAI) { return new ItemDropListValue(botAI); }
-    static UntypedValue* entry_loot_list(PlayerbotAI* botAI) { return new EntryLootListValue(botAI); }
-
-    static UntypedValue* entry_quest_relation(PlayerbotAI* botAI) { return new EntryQuestRelationMapValue(botAI); }
-    static UntypedValue* quest_guidp_map(PlayerbotAI* botAI) { return new QuestGuidpMapValue(botAI); }
 
     std::recursive_mutex _lock;  // a leaf: guards created and each value's one calculation (getGlobalValue)
 };
