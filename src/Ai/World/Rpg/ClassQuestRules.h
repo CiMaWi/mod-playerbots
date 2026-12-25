@@ -23,7 +23,8 @@
 // bonus a governed bot (see GoalInterface.h) gets on the next step it can do, and who is given which spell when
 // (DueQuests; the completion is WU21a's). Std only, so tests/class-quest-selftest.cpp checks it; the planner job
 // (PlannerQuests.cpp GoalsCompute) applies it on the worker from the snapshot's facts.
-// The table comes from the hub's config/wu-class-quests.json (census 2026-11-11) and holds the class quests only; the
+// The table comes from the hub's config/wu-class-quests.json (census 2026-11-11), plus the shaman's earth and air totem
+// quests its filter leaves out (level 4; no learn effect). It holds the class quests only; the
 // chains are the quest index's (ClassQuestJoin.h): a step's prerequisites are its PrevQuestID and every quest whose
 // NextQuestID names it (the core's Quest::prevQuests; any one rewarded unlocks it). A step has no state of its own. The
 // trainer quests (their spell is on the class trainer: 31, 5061, 4490, 7463, 7631, 7647, 9737, 11001, 12172, 12173)
@@ -72,7 +73,7 @@ struct Entry
     std::uint32_t quest;
     Cause cause;
     std::uint32_t rewardSpell;  // the spell the quest casts at its reward (non-zero: a class quest)
-    std::uint32_t learns;       // the spell the bot learns from it
+    std::uint32_t learns;       // the spell the bot learns from it; 0: it teaches nothing (its reward is an item)
 };
 
 // Sorted by quest id, one row per class quest (the steps of their chains are the index's, WU39)
@@ -83,7 +84,11 @@ inline constexpr Entry TABLE[] = {
     {1498, Cause::Value, 8121, 71},            // Path of Defense
     {1504, Cause::Objective, 11520, 697},      // The Binding
     {1513, Cause::Objective, 11519, 712},      // The Binding
+    {1518, Cause::Value, 8073, 8071},          // Call of Earth
+    {1521, Cause::Value, 8073, 8071},          // Call of Earth
     {1527, Cause::Matrix, 2075, 3599},         // Call of Fire; PZ1b: slow early steps, a step held without a trip
+    {1531, Cause::Value, 8385, 0},             // Call of Air
+    {1532, Cause::Value, 8385, 0},             // Call of Air
     {1652, Cause::Value, 5503, 5502},          // The Tome of Valor
     {1661, Cause::Placeholder, 13820, 13819},  // The Tome of Nobility
     {1665, Cause::Value, 8121, 71},            // Bartleby's Mug
@@ -111,8 +116,10 @@ inline constexpr Entry TABLE[] = {
     {7583, Cause::Instance, 20700, 18540},     // Suppression
     {7603, Cause::Matrix, 1413, 1122},         // Kroshius' Infernal Core; PZ1b: far places, a held step with no goal
     {9364, Cause::Scripted, 28285, 28272},     // Fragmented Magic
+    {9451, Cause::Value, 8073, 8071},          // Call of Earth
     {9485, Cause::Objective, 1579, 1515},      // Taming the Beast
     {9509, Cause::Matrix, 5396, 5394},         // Call of Water; PZ1b: no walk to 9501's underwater ender; locked object
+    {9554, Cause::Value, 8385, 0},             // Call of Air
     {9555, Cause::Value, 2075, 3599},          // Call of Fire
     {9582, Cause::Objective, 8121, 71},        // Strength of One
     {9593, Cause::Objective, 1579, 1515},      // Taming the Beast
@@ -130,6 +137,9 @@ inline constexpr Entry TABLE[] = {
 };
 
 inline bool IsClassQuest(Entry const& entry) { return entry.rewardSpell != 0; }
+
+// What the versions of one class quest share: the spell they teach, else the one they cast
+inline std::uint32_t CallKey(Entry const& entry) { return entry.learns ? entry.learns : entry.rewardSpell; }
 
 inline Entry const* FindEntry(std::uint32_t quest)
 {
@@ -408,8 +418,8 @@ std::vector<SpellCall> Calls(Rows const& rows, BotFacts const& bot, TrainerTeach
 {
     std::vector<std::pair<std::uint32_t, Row const*>> bySpell;
     for (Row const& row : rows)
-        if (IsClassQuest(row) && row.own->learns && Fits(row, bot) && StateOf(row, trainerTeaches) != State::Ordinary)
-            bySpell.emplace_back(row.own->learns, &row);
+        if (IsClassQuest(row) && Fits(row, bot) && StateOf(row, trainerTeaches) != State::Ordinary)
+            bySpell.emplace_back(CallKey(*row.own), &row);
     std::sort(bySpell.begin(), bySpell.end(), [](auto const& a, auto const& b)
               { return a.first != b.first ? a.first < b.first : a.second->quest() < b.second->quest(); });
     std::vector<SpellCall> calls;
@@ -426,7 +436,7 @@ std::vector<SpellCall> Calls(Rows const& rows, BotFacts const& bot, TrainerTeach
             continue;
         }
         SpellCall call;
-        call.spell = bySpell[at].first;
+        call.spell = bySpell[at].second->own->learns;
         for (; at < end; ++at)
         {
             Row const& row = *bySpell[at].second;
@@ -469,7 +479,7 @@ enum class When : std::uint8_t
 
 struct Due
 {
-    std::uint32_t spell{0};  // the spell the bot lacks (the quest's learns)
+    std::uint32_t spell{0};  // the spell the bot lacks (the quest's learns; 0: none, only the quest is granted)
     std::uint32_t quest{0};  // the class quest the completion grants
     bool failed{false};      // the bot failed the doable quest (the grant's source class_quest_failed)
 };
@@ -505,37 +515,37 @@ inline std::vector<std::uint32_t> CompletionSteps(Rows const& rows, Row const& c
     return steps;
 }
 
-// The tool a class spell needs in the bags (SpellInfo::Totem and TotemCategory; 0: none)
-struct ToolNeed
+// A reward item a done class quest still owes the bot
+struct OwedTool
 {
-    std::array<std::uint32_t, 2> items{};
-    std::array<std::uint32_t, 2> categories{};
+    std::uint32_t quest{0};
+    std::uint32_t item{0};
 };
 
-// The completion gives no quest rewards, so it hands over the one the taught spell cannot do without (the shaman
-// totems): the first of the class quest's reward items (fixed or choice) that the spell needs, no vendor sells and the
-// bot does not hold; 0 none. Facts answers Fits(item, category), Sold(item), Holds(item) and HoldsFitting(category)
-// (any held item, a relic included, that serves the category)
+// A done class quest's reward item with a totem category (the shaman totems) is owed while nothing the bot has serves
+// that category, whoever completed the quest and however the item got lost. Facts answers Rewarded(quest),
+// Rewards(quest) (fixed and choice), Category(item) (0: none) and HoldsFitting(category) (bags, bank, a relic or an
+// item still in the mail)
 template <typename Facts>
-std::uint32_t QuestTool(ToolNeed const& need, std::vector<std::uint32_t> const& rewards, Facts const& facts)
+std::vector<OwedTool> OwedTools(Facts const& facts)
 {
-    for (std::uint32_t const item : rewards)
+    std::vector<OwedTool> owed;
+    std::vector<std::uint32_t> given;  // categories: two quests give the same item
+    for (Entry const& entry : TABLE)
     {
-        if (!item)
+        if (!IsClassQuest(entry) || !facts.Rewarded(entry.quest))
             continue;
-        bool needed = std::find(need.items.begin(), need.items.end(), item) != need.items.end();
-        bool held = false;
-        for (std::uint32_t const category : need.categories)
+        for (std::uint32_t const item : facts.Rewards(entry.quest))
         {
-            if (!category || !facts.Fits(item, category))
+            std::uint32_t const category = item ? facts.Category(item) : 0;
+            if (!category || facts.HoldsFitting(category) ||
+                std::find(given.begin(), given.end(), category) != given.end())
                 continue;
-            needed = true;
-            held = held || facts.HoldsFitting(category);
+            given.push_back(category);
+            owed.push_back({entry.quest, item});
         }
-        if (needed && !held && !facts.Holds(item) && !facts.Sold(item))
-            return item;
     }
-    return 0;
+    return owed;
 }
 
 // Every quest that gets the bonus for this bot (quest id, CLASS_BONUS_QUESTS), sorted by quest; empty for an

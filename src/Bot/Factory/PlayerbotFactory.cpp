@@ -4169,7 +4169,7 @@ void PlayerbotFactory::InitClassSpells()
             bot->learnSpell(331, true);
             // bot->learnSpell(66747, true); // Totem of the Earthen Ring
             if (level >= 4)
-                bot->learnSpell(8071, false);  // stoneskin totem (quests 1518, 1521, 9451: not in the table)
+                bot->learnSpell(8071, false);  // stoneskin totem (quests 1518, 1521, 9451)
             break;
         default:
             break;
