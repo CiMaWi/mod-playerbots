@@ -214,6 +214,8 @@ VisitTurn QueueNext(PlayerbotAI* botAI, Player* bot)
         visit.answered.push_back(*next);  // no session: never sent, not tried again
         return VisitTurn{VisitNext::Pending};
     }
+    if (next->kind == StepKind::Return)
+        Guilds::TellReturn(bot, next->mailId);
     visit.awaiting = *next;
     visit.stepTick = static_cast<uint32>(GameTime::GetGameTimeMS().count());
     return VisitTurn{VisitNext::Await};

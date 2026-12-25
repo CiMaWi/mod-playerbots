@@ -1604,7 +1604,8 @@ uint32_t PersonOrderItem(Player* bot, Player* person, std::string const& name)
                 bot->GetSkillValue(node.skill) >= std::max<uint32>(node.reqSkill, 1))
                 items.insert(node.item);
     }
-    for (GuildOrderRules::Order const& order : Guilds::OrdersOf(bot->GetGUID().GetCounter())->toMake)
+    std::shared_ptr<GuildOrderRules::BotOrders const> const orders = Guilds::OrdersOf(bot->GetGUID().GetCounter());
+    for (GuildOrderRules::Order const& order : orders->toMake)
         if (order.byPerson && order.asker == person->GetGUID().GetCounter())
             items.insert(order.item);
 

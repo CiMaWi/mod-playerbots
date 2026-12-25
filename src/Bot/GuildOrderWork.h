@@ -58,6 +58,8 @@ GuildOrderRules::MailRead ReadOrderMail(Player* bot, Mail const* mail);
 // At the mailbox: the bot tells what the delivered mails of its orders show. True: one stays closed until its order has
 // heard of it, which takes a tick or two; telling it again does no harm
 bool TellOrderMails(Player* bot);
+// Guilds WGU6g: the mail goes back now, and the person that sent it for an order hears so
+void TellReturn(Player* bot, uint32 mailId);
 
 struct OrderCraft
 {

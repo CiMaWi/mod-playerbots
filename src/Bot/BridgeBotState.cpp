@@ -1010,7 +1010,8 @@ Topics::GuildInput GuildInputOf(Player* bot)
     }
 
     // Guilds WGU6g: what persons ordered from the bot
-    for (GuildOrderRules::Order const& order : Guilds::OrdersOf(self)->toMake)
+    std::shared_ptr<GuildOrderRules::BotOrders const> const orders = Guilds::OrdersOf(self);
+    for (GuildOrderRules::Order const& order : orders->toMake)
     {
         using Stage = Topics::GuildOrderLine::Stage;
         ItemTemplate const* item = order.byPerson ? sObjectMgr->GetItemTemplate(order.item) : nullptr;

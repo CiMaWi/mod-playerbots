@@ -193,7 +193,8 @@ bool HandleOrderPersonCommand(ChatHandler* handler, char const* args)
     if (cancel)
     {
         uint32 cancelled = 0;
-        for (Order const& order : OrdersOf(bot->GetGUID().GetCounter())->toMake)
+        std::shared_ptr<BotOrders const> const orders = OrdersOf(bot->GetGUID().GetCounter());
+        for (Order const& order : orders->toMake)
             if (order.asker == asker && GuildBook::Instance().CancelOrder(order.id, asker))
                 ++cancelled;
         reply = Acore::StringFormat("FIXTURE order {}: {}, {} orders of {} cancelled", bot->GetName(),
