@@ -1491,6 +1491,14 @@ inline void FollowStrength(BotGoals& goals, std::uint32_t behindMs)
         goals.strengthRun->earn->scope.startMinutes -= static_cast<double>(shift) / MS_PER_MINUTE;
 }
 
+// The running order's executor started. The start itself may have ended a status of this order (NoteOrderLeft), which
+// set it aside: it is at work now
+inline void NoteAtWork(BotGoals& goals)
+{
+    if (goals.route.state.aside)
+        TellOrder(goals, OrderEvent::ComeBack);
+}
+
 // Questing-4 QU34 (P2): an order that begins while a plan is asked and not yet taken belongs to that plan, which keeps
 // it as its first stop or replaces it (RefreshRoute); one given again after an interlude stays as it was, unless the
 // bot comes back to it from elsewhere (QU35 review note 1, `moved`: a town errand, a bind trip; a rest beside the way
@@ -1501,8 +1509,7 @@ inline void NoteOrderBegun(BotGoals& goals, bool again, bool planAsked, bool mov
     if (!again || moved)
         goal.provisional = planAsked;
     goal.left.reset();
-    if (goal.state.aside)  // the start itself ended a status of this order
-        TellOrder(goals, OrderEvent::ComeBack);
+    NoteAtWork(goals);
 }
 
 // Questing-4 QU35: the bot stands elsewhere than where it left its order (NoteOrderLeft): another map, or farther than
@@ -2271,8 +2278,8 @@ inline void EndRunHere(BotGoals& goals)
 inline void ResumeRoute(BotGoals& goals)
 {
     RouteGoal& goal = goals.route;
-    if (goal.state
-            .AwaitsPlan())  // questing-3 QT5a: the arrival's order lies in no held route and is given again itself
+    // Questing-3 QT5a: the arrival's order lies in no held route and is given again itself
+    if (goal.state.AwaitsPlan())
     {
         goal.why = QuestOrderWhy::None;
         return;

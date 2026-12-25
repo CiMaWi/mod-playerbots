@@ -479,6 +479,7 @@ struct Chain
     void Leave(QuestOrder const& order)
     {
         NoteOrderLeft(goals, order, StatusEnd::Outcome::Interrupted, {map, 0.0f, 0.0f});
+        asideWrong += goals.route.state.aside ? 0 : 1;
     }
 
     void WhileItRuns()
@@ -535,6 +536,7 @@ struct Chain
         if (onTrip)
             TellOrder(goals, OrderEvent::TripStarted);
         TakeRouteRow(goals);
+        asideWrong += goals.route.state.aside ? 1 : 0;
         runs = true;
         trip = onTrip;
         goals.run.outside = false;
@@ -602,6 +604,10 @@ struct Chain
             }
             if (!refused)
             {
+                if (random.OneIn(20))  // as in Begun
+                    Leave(QuestOrder(*next.order));
+                NoteAtWork(goals);
+                asideWrong += goals.route.state.aside ? 1 : 0;
                 runs = true;
                 trip = false;
                 return;
@@ -616,8 +622,9 @@ struct Chain
     BotGoals goals;
     std::uint32_t map{0};
     std::uint32_t openQuests{(1U << QUESTS) - 1};
-    bool runs{false};  // a status holds the running order or the trip
-    bool trip{false};  // that status is a far goal's or the group's trip
+    bool runs{false};             // a status holds the running order or the trip
+    bool trip{false};             // that status is a far goal's or the group's trip
+    std::uint64_t asideWrong{0};  // orders left and not set aside, or begun and still set aside
 };
 
 // The state says the same as the order and the trips the route holds
@@ -647,6 +654,7 @@ int main()
     std::uint64_t unfit = 0;
     std::uint64_t disagrees = 0;
     std::uint64_t unlisted = 0;
+    std::uint64_t asideWrong = 0;
     std::array<std::uint64_t, GRID.size()> met{};
     for (std::uint32_t seed = 1; seed <= SEEDS; ++seed)
     {
@@ -667,9 +675,11 @@ int main()
             else
                 ++met[static_cast<std::size_t>(row - GRID.begin())];
         }
+        asideWrong += chain.asideWrong;
     }
     counts.Check(unfit == 0, "every event the route goal tells fits: " + std::to_string(unfit));
     counts.Check(disagrees == 0, "the state agrees with the order and the trips held: " + std::to_string(disagrees));
+    counts.Check(asideWrong == 0, "an order left is set aside, one begun is at work: " + std::to_string(asideWrong));
     counts.Check(unlisted == 0, "the grid lists every state: " + std::to_string(unlisted));
     for (std::size_t row = 0; row < GRID.size(); ++row)
     {

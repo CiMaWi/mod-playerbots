@@ -360,6 +360,7 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
     {
         if (next.order->mapId == bot->GetMapId() && NewRpgInternal::StartRouteOrder(botAI, bot, *next.order, word))
         {
+            GoalApply::NoteAtWork(goals);
             GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
             WriteRouteRow(bot, goals);
             return true;
@@ -391,6 +392,7 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
         goals.notStarted.path = GoalApply::Refusal::RouteOrder;
         return false;
     }
+    GoalApply::NoteAtWork(goals);
     GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
     WriteRouteRow(bot, goals);
     // Questing-3 QT3c: a move that reached its place (the night checks count the moves that did not)
