@@ -2940,6 +2940,13 @@
                 "src/Ai/Class/Rogue"
             ],
             "success": "rogue-opening: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "soulstone-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Warlock"
+            ],
+            "success": "\\d+ passed, 0 failed"
         }
     ]
 }

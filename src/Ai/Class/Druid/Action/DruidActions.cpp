@@ -13,6 +13,7 @@
 #include "ServerFacade.h"
 #include "TargetValue.h"
 #include "ReachRule.h"
+#include "WorldLog.h"
 
 namespace
 {
@@ -224,6 +225,23 @@ bool CastRebirthAction::isUseful()
 {
     return CastSpellAction::isUseful() &&
            AI_VALUE2(float, "distance", GetTargetName()) <= sPlayerbotAIConfig.SpellDistance;
+}
+
+// Dungeons WJ20a: the `rebirth` row names the raised one's role (nights: rebirth_by_role)
+bool CastRebirthAction::Execute(Event event)
+{
+    Unit* const target = GetTarget();
+    Player* const dead = target ? target->ToPlayer() : nullptr;
+    if (!ResurrectPartyMemberAction::Execute(event))
+        return false;
+
+    if (dead)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Death, "rebirth",
+                           PlayerbotAI::IsTank(dead)   ? "tank"
+                           : PlayerbotAI::IsHeal(dead) ? "healer"
+                                                       : "damage",
+                           bot->IsInCombat() ? 1.0f : 0.0f);
+    return true;
 }
 
 namespace

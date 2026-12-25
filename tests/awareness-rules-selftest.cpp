@@ -3267,6 +3267,20 @@ void TestDeadFixed()
     Check(SelfRiseStep(body) == SelfRiseAct::Wait, "self rise: a reached place waits for it to clear");
     body.bodySeconds = SELF_RISE_WAIT_SECONDS;
     Check(SelfRiseStep(body) == SelfRiseAct::Release, "self rise: the wait over: release");
+    // WJ20a: a grouped body on a dungeon map waits out its group's fight (here one that ends 90 s after the death)
+    body.bodySeconds = 90;
+    Check(SelfRiseStep(body) == SelfRiseAct::Release, "self rise: 90 s after the death the open world has released");
+    body.inDungeonParty = true;
+    Check(SelfRiseStep(body) == SelfRiseAct::Wait, "self rise: 90 s after the death a dungeon body still holds it");
+    body.own.clear = true;
+    body.own.inView = true;
+    Check(SelfRiseStep(body) == SelfRiseAct::Rise, "self rise: and rises when the fight has ended");
+    body.own = OneTakeable();
+    body.bodySeconds = SELF_RISE_DUNGEON_WAIT_SECONDS - 1;
+    Check(SelfRiseStep(body) == SelfRiseAct::Wait, "self rise: a dungeon body waits to its bound");
+    body.bodySeconds = SELF_RISE_DUNGEON_WAIT_SECONDS;
+    Check(SelfRiseStep(body) == SelfRiseAct::Release, "self rise: a dungeon body releases at its bound");
+    body.inDungeonParty = false;
     body.inBattleground = true;
     Check(SelfRiseStep(body) == SelfRiseAct::Rise, "self rise: a battleground body rises at once");
     body.inBattleground = false;
@@ -4474,9 +4488,10 @@ void TestDeadGenerated()
     Check(!WalkStartDue(false, true, 0.0f, 0.0f, ARRIVE_YARDS, 0.0f), "walk start: the same walk goes on");
 
     // SR1 Every self-rise run ends (AW33b): a body's steps at drawn delays (most a tick, some up to 5 s), its place
-    // drawn once and anew now and then: the run ends by Rise or Release, and the first step asked at or past
-    // SELF_RISE_WAIT_SECONDS ends it (within the wait and one step). SR2 A Rise has its cause: a clear place in view,
-    // a battleground or a player's bot; Wait only before the wait is over
+    // drawn once and anew now and then: the run ends by Rise or Release, and the first step asked at or past its wait
+    // (SELF_RISE_WAIT_SECONDS, a dungeon party's body SELF_RISE_DUNGEON_WAIT_SECONDS) ends it (within the wait and one
+    // step). SR2 A Rise has its cause: a clear place in view, a battleground or a player's bot; Wait only before the
+    // wait is over
     counterexamples = 0;
     int selfRises = 0;
     int selfReleases = 0;
@@ -4485,6 +4500,8 @@ void TestDeadGenerated()
     {
         std::uint32_t ms = generator.Next() % 2000;
         bool const rare = generator.Next() % 8 == 0;
+        bool const dungeonParty = generator.Next() % 16 == 0;
+        std::uint32_t const wait = dungeonParty ? SELF_RISE_DUNGEON_WAIT_SECONDS : SELF_RISE_WAIT_SECONDS;
         PointAnswer place = RandomAnswer(generator);  // the place, drawn anew now and then (a creature comes or goes)
         bool ended = false;
         while (!ended)
@@ -4496,15 +4513,16 @@ void TestDeadGenerated()
             facts.ownedByPlayer = rare && generator.Next() % 8 == 0;
             facts.bodySeconds = ms / 1000;
             facts.own = place;
+            facts.inDungeonParty = dungeonParty;
             SelfRiseAct const act = SelfRiseStep(facts);
             bool const cause = (facts.own.clear && facts.own.inView) || facts.inBattleground || facts.ownedByPlayer;
-            allowedFails += (act == SelfRiseAct::Rise && !cause) ||
-                            (act == SelfRiseAct::Wait && facts.bodySeconds >= SELF_RISE_WAIT_SECONDS);
+            allowedFails +=
+                (act == SelfRiseAct::Rise && !cause) || (act == SelfRiseAct::Wait && facts.bodySeconds >= wait);
             ended = act != SelfRiseAct::Wait;
-            counterexamples += !ended && facts.bodySeconds >= SELF_RISE_WAIT_SECONDS;
+            counterexamples += !ended && facts.bodySeconds >= wait;
             selfRises += act == SelfRiseAct::Rise;
             selfReleases += act == SelfRiseAct::Release;
-            if (!ended && facts.bodySeconds >= SELF_RISE_WAIT_SECONDS)
+            if (!ended && facts.bodySeconds >= wait)
                 break;  // counted: a wait past the bound of the self-rise
             ms += generator.Next() % 8 == 0 ? 1 + generator.Next() % 5000 : 1 + generator.Next() % 400;
         }

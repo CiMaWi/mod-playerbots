@@ -632,8 +632,10 @@ constexpr WalkWatch WatchPause(WalkWatch const& watch, std::uint32_t nowMs)
 // AW33b: a body that holds a self-resurrection (a soulstone, Reincarnation) before its release. It rises by itself
 // where its place is clear and in view on its own picture, at once in a battleground or as a player's bot; on a place
 // that is not it waits SELF_RISE_WAIT_SECONDS from the death for the place to clear, then releases (the ghost's rule
-// takes over and the self-resurrection is given up)
+// takes over and the self-resurrection is given up). Dungeons WJ20a: a grouped body on a non-raid dungeon map waits
+// SELF_RISE_DUNGEON_WAIT_SECONDS (mod-dungeon-clear's body hold), over its group's fight: it may save the run
 constexpr std::uint32_t SELF_RISE_WAIT_SECONDS = 30;
+constexpr std::uint32_t SELF_RISE_DUNGEON_WAIT_SECONDS = 300;
 
 enum class SelfRiseAct : std::uint8_t
 {
@@ -646,6 +648,7 @@ struct SelfRiseFacts
 {
     bool ownedByPlayer = false;     // the bot's master is a real player
     bool inBattleground = false;    // a battleground or an arena
+    bool inDungeonParty = false;    // grouped, on a non-raid dungeon map
     std::uint32_t bodySeconds = 0;  // since the death edge
     PointAnswer own;                // the body's place on its own picture
 };
@@ -656,7 +659,8 @@ constexpr SelfRiseAct SelfRiseStep(SelfRiseFacts const& facts)
         return SelfRiseAct::Rise;
     if (facts.own.clear && facts.own.inView)
         return SelfRiseAct::Rise;
-    if (facts.bodySeconds < SELF_RISE_WAIT_SECONDS)
+    std::uint32_t const wait = facts.inDungeonParty ? SELF_RISE_DUNGEON_WAIT_SECONDS : SELF_RISE_WAIT_SECONDS;
+    if (facts.bodySeconds < wait)
         return SelfRiseAct::Wait;
     return SelfRiseAct::Release;
 }

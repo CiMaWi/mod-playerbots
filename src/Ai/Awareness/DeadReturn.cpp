@@ -393,6 +393,7 @@ AwarenessRules::SelfRiseAct SelfRise(PlayerbotAI* botAI, std::uint32_t* bodySeco
         AwarenessRules::SelfRiseFacts& facts = store.selfRiseFacts;
         facts.inBattleground = SidePlans::InMatch(bot) || bot->InArena();
         facts.ownedByPlayer = botAI->HasGameClientMaster();
+        facts.inDungeonParty = bot->GetGroup() && bot->GetMap()->IsNonRaidDungeon();
         facts.bodySeconds =
             store.died ? wall - std::min(wall, store.died) : getMSTimeDiff(store.selfRiseStartMs, nowMs) / 1000;
         facts.own = JudgePoint(botAI, *bot);

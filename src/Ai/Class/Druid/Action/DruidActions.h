@@ -102,6 +102,7 @@ public:
 
     std::vector<NextAction> getPrerequisites() override;
     bool isUseful() override;
+    bool Execute(Event event) override;
 };
 
 class CastMarkOfTheWildAction : public GroupBuffSpellAction
