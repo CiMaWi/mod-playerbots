@@ -295,7 +295,6 @@ enum class StrandedExit : std::uint8_t
     Missing  // the exit is due but there is no stone: nothing is done (its row once, NoteStrandedExit)
 };
 
-// A route's legs and the follower's place on them
 // What an off-mesh recovery's short move did (NewRpgBaseAction::RecoverOffMesh): the bot was teleported, and onto
 // floor that joins the graph
 struct RescueMove
@@ -304,6 +303,7 @@ struct RescueMove
     bool joined{false};
 };
 
+// A route's legs and the follower's place on them
 struct Trip
 {
     std::vector<Leg> legs;
