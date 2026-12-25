@@ -330,14 +330,17 @@ public:
 class CastCurseOfAgonyAction : public CastDebuffSpellAction
 {
 public:
-    CastCurseOfAgonyAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "curse of agony", true) {}
+    CastCurseOfAgonyAction(PlayerbotAI* botAI)
+        : CastDebuffSpellAction(botAI, "curse of agony", true, LifeRules::CURSE_OF_AGONY_SECONDS)
+    {
+    }
 };
 
 class CastCurseOfAgonyOnAttackerAction : public CastDebuffSpellOnAttackerAction
 {
 public:
     CastCurseOfAgonyOnAttackerAction(PlayerbotAI* botAI)
-        : CastDebuffSpellOnAttackerAction(botAI, "curse of agony", true)
+        : CastDebuffSpellOnAttackerAction(botAI, "curse of agony", true, LifeRules::CURSE_OF_AGONY_SECONDS)
     {
     }
 };

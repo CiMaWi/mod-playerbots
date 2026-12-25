@@ -29,15 +29,16 @@ inline constexpr auto HolyHealRows = spec::Rows(
     // Flight (awareness AS12b): the move tools and the racials
     race::RaceRows,
     // Heal
-    spec::Heal("divine hymn", HealthTier::Low, HealScope::GroupHard),
     spec::Heal("guardian spirit on party", HealthTier::Critical),
     spec::Heal("prayer of mending on party", HealthTier::Low, HealScope::GroupHard),
     spec::Heal("power word: shield on party", HealthTier::Critical),
     spec::Heal("circle of healing on party", HealthTier::Low, HealScope::GroupHard),
-    spec::Heal("prayer of healing on party", HealthTier::Low, HealScope::GroupHard),
     spec::Heal("prayer of mending on party", HealthTier::Critical),
     spec::Heal("flash heal on party", HealthTier::Critical), spec::Heal("greater heal on party", HealthTier::Critical),
     spec::Heal("heal on party", HealthTier::Critical), spec::Heal("lesser heal on party", HealthTier::Critical),
+    // the group heals with a cast time, below every heal for a dying member (KE.9)
+    spec::Heal("divine hymn", HealthTier::Low, HealScope::GroupHard),
+    spec::Heal("prayer of healing on party", HealthTier::Low, HealScope::GroupHard),
     spec::Heal("prayer of mending on party", HealthTier::Medium, HealScope::Group),
     spec::Heal("circle of healing on party", HealthTier::Medium, HealScope::Group),
     spec::Heal("binding heal on party", HealthTier::Medium).When(spec::HealthBelow(70)),

@@ -17,8 +17,9 @@
 // Class combat KC5a-7: the named member (KC.22) and the save scope (KC.24). A Renewal row of subject Tank acts on the
 // `main tank` value's unit and counts the bot's own effect there when the core lets the spell from two casters sit on
 // one unit, else anyone's. A Party row whose effect the core keeps on one unit per caster is due only while the bot's
-// own effect is on no unit. A Heal row of scope Protect is due by the protect pick. Pure: `SpecRowTrigger.cpp` reads
-// the spell's facts once per rank and asks these; the selftest `spec-member` decides them from plain facts
+// own effect is on no unit. A Heal row of scope Protect is due by the protect pick (ProtectRules.h). Pure:
+// `SpecRowTrigger.cpp` reads the spell's facts once per rank and asks these; the selftest `spec-member` decides them
+// from plain facts
 namespace MemberRowRules
 {
 #ifdef SPEC_MEMBER_MUTANTS
@@ -133,23 +134,6 @@ inline bool SingleCastFree(spec::Subject subject, bool singleTarget, bool ownOnA
         return true;
 #endif
     return subject != spec::Subject::Party || !singleTarget || !ownOnAnyUnit;
-}
-
-// KC.24: the protect pick (PartyMemberToProtect's upstream picker): a grouped member under 30 % with
-// attackers, no tank and no flag carrier; the lowest such member is the unit
-inline constexpr float PROTECT_HEALTH_PCT = 30.0f;
-
-struct Member
-{
-    float healthPct = 100.0f;
-    bool attacked = false;
-    bool tank = false;
-    bool flagCarrier = false;
-};
-
-inline bool Protectable(Member const& member)
-{
-    return !member.flagCarrier && !member.tank && member.attacked && member.healthPct < PROTECT_HEALTH_PCT;
 }
 }  // namespace MemberRowRules
 

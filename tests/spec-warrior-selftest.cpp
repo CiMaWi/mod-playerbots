@@ -125,6 +125,7 @@ struct Moment
     bool grouped = false;
     bool relief = false;       // `relieve target` has a unit
     bool lost = false;         // the target turned to a member
+    uint32_t lostEnemies = 0;  // of the enemies, those an area taunt counts
     bool outOfReach = false;   // the target is out of melee reach
     bool refused = false;      // a cast was just refused for rage
     bool rendMissing = false;  // another attacker carries no Rend of the bot
@@ -208,6 +209,9 @@ bool RuleHolds(Moment const& moment, spec::Row const& row)
         case spec::Kind::Recover:
             return moment.refused;
         case spec::Kind::Aoe:
+            // An area taunt counts the lost enemies alone (TankTargetRules::Uncounted)
+            if (row.action == "challenging shout")
+                return moment.lostEnemies >= row.count;
             return moment.enemies >= row.count;
         case spec::Kind::Control:
             return row.controlUse == spec::ControlUse::Relieve && moment.relief;
@@ -527,8 +531,8 @@ void TestChargeFromRest()
     Expect(prot, tank, "charge", "Warbringer charges from Defensive Stance");
 }
 
-// KC19d-2 (KC.245): Mocking Blow while Taunt cools, no second owner of an enemy on a member, Challenging Shout in a
-// group only
+// KC19d-2 (KC.245): Mocking Blow while Taunt cools, no second owner of an enemy on a member, Challenging Shout on
+// lost enemies only (KE3b)
 void TestTaunts()
 {
     spec::TableView const prot = warrior::ProtectionTable.View();
@@ -554,10 +558,11 @@ void TestTaunts()
     pack.enemies = 4;
     pack.cooling.insert({"thunder clap", "shockwave"});
     pack.targetAuras.insert("thunder clap");
-    pack.grouped = true;
-    Expect(prot, pack, "challenging shout", "four enemies on a group");
-    pack.grouped = false;
-    Check(PlaysName(prot, pack) != "challenging shout", "prot: no Challenging Shout alone");
+    Check(PlaysName(prot, pack) != "challenging shout", "prot: no Challenging Shout on a held pack");
+    pack.lostEnemies = 2;
+    Expect(prot, pack, "challenging shout", "two lost enemies");
+    pack.lostEnemies = 1;
+    Check(PlaysName(prot, pack) != "challenging shout", "prot: no Challenging Shout for one lost enemy");
 }
 
 // KC19e-1 (KC.246): Sunder Armor and Bladestorm on one enemy only for a long fight, Shattering Throw a plain row, and

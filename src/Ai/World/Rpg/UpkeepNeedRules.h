@@ -177,6 +177,7 @@ struct Need
     std::uint64_t funded{0};                // what the bot's gold pays now, spent in the fixed order
     bool due{false};                        // worth its own trip; else it joins a trip that passes
     std::uint32_t units{0};                 // items to buy, spells to learn
+    bool refused{false};                    // consumables: a vendor refused the kind with the bags full (ED12)
     std::uint32_t item{0};                  // the item or the rank's spell
     std::uint32_t vendor{0};                // a vendor entry that sells it (0 = any repairer)
     std::uint32_t trainer{0};               // a trainer key that teaches it
@@ -2372,6 +2373,8 @@ inline NeedList ComputeNeeds(Snapshot const& snapshot, UpkeepIndex const& index,
     AddUseNeeds(list, index, snapshot, rates);
     AddMarketNeeds(list, rates);
     AddPvpGearNeeds(list, rates);
+    for (Need& need : list.needs)
+        need.refused = need.stock != UpkeepStock::Count && (snapshot.refusedStock & Planner::StockBit(need.stock)) != 0;
     Fund(list);
     return list;
 }
@@ -2451,7 +2454,7 @@ inline std::string Describe(RankValue const& value)
 // own when the gold Fund gives it pays at least one lot; else the trip would buy nothing (as RepairLevel)
 inline bool StockPayable(Need const& need)
 {
-    return need.stock != UpkeepStock::Count && need.lotPrice > 0 && need.funded >= need.lotPrice;
+    return need.stock != UpkeepStock::Count && !need.refused && need.lotPrice > 0 && need.funded >= need.lotPrice;
 }
 
 // A trip's stop buys something for the need (PN32, PN.34): class training the cheapest waiting spell (TrainingLevel),

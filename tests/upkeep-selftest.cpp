@@ -409,6 +409,31 @@ void CheckSickErrandOpen()
     Check(outside == "outside" && hub == "hub" && city == "city",
           "NR3: the sick_area word names the widest safe area the bot stands in");
 }
+
+// KE5a: a ready mana tool goes before a drink, and the rest holds its tick while it runs
+void CheckManaTool()
+{
+    using Upkeep::ManaToolStep;
+    auto const step = [](bool running, bool beforeDrink, bool cheat, bool healerLower, uint32_t missing)
+    { return Upkeep::ManaToolStepOf(running, beforeDrink, cheat, healerLower, missing, 600u); };
+    Check(step(false, true, false, false, 600) == ManaToolStep::Use &&
+              step(false, true, false, false, 599) == ManaToolStep::None,
+          "a mana tool before a drink, not while less is missing than it gives");
+    Check(step(false, true, false, true, 900) == ManaToolStep::None,
+          "no mana tool on the druid while a healer of the group is lower");
+    Check(step(false, true, true, false, 900) == ManaToolStep::None &&
+              step(false, false, false, false, 900) == ManaToolStep::None &&
+              Upkeep::ManaToolStepOf(false, true, false, false, 900, 0) == ManaToolStep::None,
+          "no mana tool under the food cheat, without a drink to start, or with nothing to give");
+    Check(step(true, true, false, false, 900) == ManaToolStep::Hold &&
+              step(true, false, true, true, 0) == ManaToolStep::Hold,
+          "the rest holds its tick while the mana tool runs");
+    Check(Upkeep::ManaToolStandsUp(ManaToolStep::Use, true, false) &&
+              !Upkeep::ManaToolStandsUp(ManaToolStep::Use, true, true) &&
+              !Upkeep::ManaToolStandsUp(ManaToolStep::Use, false, false) &&
+              !Upkeep::ManaToolStandsUp(ManaToolStep::None, true, false),
+          "a seated bot without a meal stands up for the tool");
+}
 }  // namespace
 
 int main()
@@ -420,6 +445,7 @@ int main()
     CheckSickRests();
     CheckErrandStart();
     CheckSickErrandOpen();
+    CheckManaTool();
 
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

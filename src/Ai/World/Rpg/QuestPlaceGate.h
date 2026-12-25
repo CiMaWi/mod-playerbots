@@ -19,7 +19,8 @@ struct QuestRecord;
 
 // Quest givers and enders that only a quest's state opens (questing-coverage, `giver_phase` and `giver_unfriendly`):
 // one in another phase, or one hostile until the area's aura makes its faction friendly (a disguise). The core gives
-// both by the `spell_area` rows of the place's area and zone, so the rows are read here too, and no list is kept
+// both by the `spell_area` rows of the place's area and zone, so the rows are read here too, and no list is kept. The
+// reverse holds as well: one of the default phase is out of sight while a row puts the bot into another phase only
 namespace PlaceGate
 {
 // World thread, in the gather, after the place's zone, area and hostileTo are set: a place outside the default phase or
@@ -28,7 +29,7 @@ namespace PlaceGate
 void Mark(QuestPlace& place, std::uint32_t phaseMask, std::uint32_t faction);
 
 // The bot's thread: whether the rows open a gated place for the bot with its quests as they are; true for a place
-// without a gate
+// without a gate, unless the rows put the bot into phases its spawn does not stand in
 bool OpenFor(Player const* bot, QuestPlace const& place);
 
 // The bot's thread: whether a giver of the quest that the bot's side can use is open for the bot; true when none is

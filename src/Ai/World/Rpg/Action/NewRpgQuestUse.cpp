@@ -351,6 +351,7 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
         return false;
 
     data.targetGuid = nearest->GetGUID();
+    data.askMs = 0;  // a target taken ends the look's asking (AV8c)
     ResetWalk(data);
     data.targetPos =
         WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
@@ -639,7 +640,12 @@ bool NewRpgDoQuestAction::FightBeforeUse(NewRpgInfo::DoQuest& data, Creature* fo
             PassOver(data, "invalid");
         return true;
     }
-    if (Judge(data, foe) == Planner::TargetJudgement::Left)
+    Planner::TargetJudgement const judged = Judge(data, foe);
+    if (judged == Planner::TargetJudgement::Asked)
+        return true;
+    if (judged == Planner::TargetJudgement::Pull && Steering::BeginPull(botAI, foe->GetGUID().GetRawValue()))
+        return true;
+    if (judged == Planner::TargetJudgement::Left || judged == Planner::TargetJudgement::Pull)
     {
         PassOver(data, "left");
         return true;

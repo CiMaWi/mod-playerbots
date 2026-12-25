@@ -193,9 +193,11 @@ bool TravelOrders::StartStatus(PlayerbotAI* botAI, Player* bot, TravelOrder cons
         BankMail::TownRun& run = botAI->bankMail.townRun;
         botAI->bankMail.saleRun = {};
         run.recipe = run.casts = 0;
-        run.post = run.crafted = run.postDue = run.began = false;
+        run.post = run.crafted = run.postDue = run.began = run.greenDue = false;
         run.held.clear();
         run.vendor.clear();
+        run.part = {};
+        run.herb = {};
     }
     // walkflush: the moves before the order are written ahead of its Status row, so the walk's rows are its own
     TravelOrders::FlushWalk(botAI);

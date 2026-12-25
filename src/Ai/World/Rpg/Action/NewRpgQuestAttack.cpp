@@ -157,8 +157,10 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
 bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest& data, Creature* creature,
                                       Planner::NodeTargets const* nodes) const
 {
-    // Open (alive, not tapped by another: its kill would bring no credit, not friendly) and not passed over
-    if (!SoughtTarget::Open(bot, creature) || Planner::QuestExec::Remembered(data.passed, creature->GetGUID()))
+    // Open (alive, not tapped by another: its kill would bring no credit, not friendly), not passed over and not one
+    // the attack door refuses by its mark (KE2e)
+    if (!SoughtTarget::Open(bot, creature) || Planner::QuestExec::Remembered(data.passed, creature->GetGUID()) ||
+        CombatTarget::Marked(botAI, creature))
         return false;
     // WT35g: what a use brought forth is killed when it is hostile; a neutral one the use made (a cured beast) is left
     // The same for what a script's act brings out or turns on the bot (QuestActRules.h)
@@ -180,6 +182,8 @@ bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest& data, Creature* creat
 
 bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, uint32 only, bool switching)
 {
+    // AV8c: a seek beside a held target (a switch, an act's foes) neither begins nor ends a look's asking
+    bool const beside = !data.targetGuid.IsEmpty();
     Quest const* quest = data.quest;
     int32 const slot = data.objectiveIdx;
     // QuestExec::SeekCreatures: a loot objective: the creatures its item drops from (QuestIndex.h SeekEntries); a kill
@@ -250,6 +254,8 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
             std::remove_if(asked.begin(), asked.end(), [&tierOf](Creature* creature) { return tierOf(creature) != 0; }),
             asked.end());
     Creature* target = nullptr;
+    // Awareness-supervised AV7c, AV8: the picked one is drawn out of its group, not attacked
+    bool pulls = false;
     if (!asked.empty())
     {
         std::vector<Awareness::TargetOffer> offers;
@@ -257,9 +263,15 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
         for (Creature* creature : asked)
             offers.push_back(Awareness::TargetOffer{creature->GetGUID().GetRawValue(), tierOf(creature)});
         Awareness::TargetPick const pick = Awareness::PickTarget(botAI, offers.data(), offers.size(), false);
+        if (pick.answer.act == AwarenessRules::PickAct::Ask && !beside && !data.askMs)
+            data.askMs = std::max<uint32>(getMSTime(), 1);
         if (pick.answer.act == AwarenessRules::PickAct::Take)
+        {
             target = asked[pick.answer.index];
-        else
+            pulls = pick.answer.answers[pick.answer.index].pull;
+        }
+        // The order's counts and rows of what it leaves; while the pick still asks, nothing counts as left (AV8)
+        else if (pick.answer.act != AwarenessRules::PickAct::Ask)
             for (Creature* creature : asked)
                 Judge(data, creature);
     }
@@ -272,6 +284,10 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     data.targetGuid = target->GetGUID();
     data.targetPos =
         WorldPosition(bot->GetMapId(), target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
+    data.targetPull = pulls;
+    // A target taken ends the asking here: the caller reads no data after it (the status may end)
+    if (!beside)
+        data.askMs = 0;
     data.engagedMs = 0;
     data.ticking = false;
     data.traced = static_cast<uint8>(data.traced & ~TRACED_ATTACK);
@@ -331,6 +347,9 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         return false;
     data.lastEngage = getMSTime();
     data.chainUse.Engaged(data.questId, Planner::QuestExec::ObjectiveOf(data.place), data.lastEngage);
+    // Awareness-supervised AV7c: the layer carries the pull out
+    if (Steering::Pulls(botAI))
+        return true;
 
     if (!creature || !creature->IsAlive())
     {
@@ -356,6 +375,29 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     if (creature->GetExactDist(data.targetPos) > QUEST_TARGET_MOVED_YARDS)
         data.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
                                        creature->GetPositionZ());
+
+    // Awareness-supervised AV7c: a target to pull is asked about all the way, or the bot walks into its group: the pull
+    // begins as soon as its plan is found, and without one the target is left
+    if (data.targetPull)
+    {
+        switch (Judge(data, creature))
+        {
+            case Planner::TargetJudgement::Pull:
+                if (Steering::BeginPull(botAI, creature->GetGUID().GetRawValue()))
+                    return true;
+                break;
+            case Planner::TargetJudgement::Asked:
+                return true;
+            case Planner::TargetJudgement::Left:
+                PassOver(data, "left");
+                return true;
+            case Planner::TargetJudgement::Take:
+                data.targetPull = false;
+                break;
+            default:
+                break;
+        }
+    }
 
     // A switch needs a target twice as close, so equally near creatures do not take turns; on an order only to one of
     // the held kind, which its pick chose by worth (questing-2 QS25b). Groups-guilds WS18e: a mate's foe is not
@@ -388,7 +430,18 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     // Questing-2 QS16a: the fight is asked once more as it begins (others may have come near since the hold): one
     // awareness leaves is passed over as a stalled one; an unknown answer keeps the hold's. A mate's foe is asked
     // without the order's counts and danger entry (WS18e, JudgeAssist)
-    if ((data.assist ? JudgeAssist(creature) : Judge(data, creature)) == Planner::TargetJudgement::Left)
+    // Awareness-supervised AV7b: one it still looks for a pull for is held without an attack
+    Planner::TargetJudgement const judged = data.assist ? JudgeAssist(creature) : Judge(data, creature);
+    if (judged == Planner::TargetJudgement::Asked)
+        return true;
+    if (judged == Planner::TargetJudgement::Pull)
+    {
+        // Others have come near since the hold
+        data.targetPull = true;
+        Steering::BeginPull(botAI, creature->GetGUID().GetRawValue());
+        return true;
+    }
+    if (judged == Planner::TargetJudgement::Left)
     {
         PassOver(data, "left");
         return true;

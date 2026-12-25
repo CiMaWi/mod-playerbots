@@ -15,6 +15,7 @@
 #include "AuctionPricing.h"
 #include "AuctionReference.h"
 #include "AuctionRules.h"
+#include "AuctionVisit.h"
 #include "BankMailState.h"
 #include "BankRulesInput.h"
 #include "ChatHelper.h"
@@ -120,8 +121,10 @@ ItemUsage ItemUsageValue::Calculate()
 
         // The inputs of its queued crafts for sale and research casts are kept until those are made (economy EC63): an
         // errand's vendor before its craft bought the ink. The auction label (",bank") does not ask: the post pass
-        // lists the units beyond them (AuctionVisit.cpp ListUnits)
-        if (!parsed.countBank && Planner::SaleCraftUnits(path, itemId))
+        // lists the units beyond them (AuctionVisit.cpp ListUnits). So are a town run's units and the parts it made
+        // for the path's next craft (ED5a)
+        if (!parsed.countBank &&
+            (Planner::SaleCraftUnits(path, itemId) || BankMail::TownRunUnits(botAI->bankMail.townRun, itemId)))
             return ITEM_USAGE_KEEP;
 
         // A recipe item the path learns from is kept (economy EC20): bought at the house or a vendor before the

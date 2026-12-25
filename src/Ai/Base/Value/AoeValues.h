@@ -70,6 +70,14 @@ public:
     ObjectGuid Calculate() override;
 };
 
+// When an area row last counted enough enemies for a spell whose action then asks its present target nothing
+// (AreaRules::RowAsksNoTarget), qualified by the spell id; 0 never
+class AreaCountedValue : public ManualSetValue<uint32>, public Qualified
+{
+public:
+    AreaCountedValue(PlayerbotAI* botAI) : ManualSetValue<uint32>(botAI, 0, "area counted") {}
+};
+
 class AoePositionValue : public CalculatedValue<WorldLocation>
 {
 public:
