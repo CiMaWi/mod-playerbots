@@ -51,7 +51,9 @@ enum class Mutant : std::uint8_t
     ShooterWaits,
     ShooterGoesNearer,
     ShootsForEver,
-    NotAwaited
+    NotAwaited,
+    RimIsNotice,
+    RefusedIsFailed
 };
 
 #ifdef PULL_ACT_MUTANTS
@@ -109,6 +111,21 @@ struct State
 
     bool Runs() const { return phase != Phase::None; }
 };
+
+// Whether the pull that was in this state and ended so refuses its creature. One that never had a way (its first
+// question was refused) has tried nothing: the call's own refusal stands (AV.59)
+inline bool Failed(State const& state, End end)
+{
+    bool const untried = end == End::Left && state.plan.way.count < 2 && !Wrong(Mutant::RefusedIsFailed);
+    return Failed(end) && !untried;
+}
+
+// Whether the bot stands at the end of a way that stops at the rim of the sight
+inline bool AtRim(State const& state, Spot const& bot)
+{
+    return state.phase == Phase::Approach && state.plan.outOfSight && state.plan.way.count &&
+           Yards(bot, state.plan.way.points[state.plan.way.count - 1]) <= THERE_YARDS && !Wrong(Mutant::RimIsNotice);
+}
 
 struct Facts
 {
@@ -227,7 +244,7 @@ Result Step(State& state, Facts const& f, Ask&& ask)
         misses || ((Yards(f.target, state.targetAt) > MOVED_YARDS || !f.holds) && !Wrong(Mutant::WalksOnOldPlan));
     bool const waits = state.phase == Phase::Waits;
     bool const again = state.phase == Phase::Approach || waits || state.open || stale;
-    std::uint32_t const after = state.open || waits || stale ? SOON_MS : AGAIN_MS;
+    std::uint32_t const after = state.open || waits || stale || AtRim(state, f.bot) ? SOON_MS : AGAIN_MS;
     bool const due = f.nowMs - state.askedMs >= after || Wrong(Mutant::AsksAtOnce);
     bool found = false;
     PullRules::Plan plan;
@@ -269,6 +286,9 @@ Result Step(State& state, Facts const& f, Ask&& ask)
             r.aim = way.points[state.next];
             return r;
         }
+        // The rim of the sight is no notice point: the bot stays on its way and the plan is due at once
+        if (state.plan.outOfSight && !Wrong(Mutant::RimIsNotice))
+            return r;
         state.phase = state.plan.shoots && !Wrong(Mutant::ShooterWaits) ? Phase::Shoots : Phase::Noticed;
         state.thereMs = f.nowMs;
     }

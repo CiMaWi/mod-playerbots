@@ -192,8 +192,8 @@ bool AttackAnythingAction::Execute(Event event)
     }
 
     // Awareness-supervised AV8: nothing is attacked while a pull is carried out, and a target to pull never plainly:
-    // the pull begins; too far off for its plan, the bot walks up to it (INTERFACE.md §5); else the next pick asks
-    // again
+    // the pull begins; too far off for its plan, the bot walks up to within that distance of it, not to its place,
+    // which may lie inside its camp (INTERFACE.md §5); else the next pick asks again
     if (Steering::Pulls(botAI))
         return true;
     Unit* const picked = GetTarget();
@@ -201,8 +201,8 @@ bool AttackAnythingAction::Execute(Event event)
     {
         if (Steering::BeginPull(botAI, picked->GetGUID().GetRawValue()))
             return true;
-        return bot->GetExactDist(picked) > WayRoundRules::Numbers{}.sightYards &&
-               MoveTo(picked->GetMapId(), picked->GetPositionX(), picked->GetPositionY(), picked->GetPositionZ());
+        float const sight = WayRoundRules::Numbers{}.sightYards;
+        return bot->GetExactDist(picked) > sight && MoveTo(picked, sight - 5.0f);
     }
 
     bool result = AttackAction::Execute(event);

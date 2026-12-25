@@ -368,7 +368,9 @@ void CheckPlan(Camp const& camp, Plan const& plan, float shot, bool closes)
 
     // L1: walked at the bot's pace, the wait at the notice point and the steps nearer included
     std::vector<Spot> places(plan.way.points.begin(), plan.way.points.begin() + plan.way.count);
-    places.push_back(plan.stand);
+    // Of a way to the rim of the sight only that way is walked: the rest is asked again there
+    if (!plan.outOfSight)
+        places.push_back(plan.stand);
     for (std::size_t m = 1; m < camp.mobs.size(); ++m)
     {
         Mob const& mob = camp.mobs[m];
@@ -406,8 +408,17 @@ void CheckPlan(Camp const& camp, Plan const& plan, float shot, bool closes)
     Check(4, plan.seconds <= 30.0f, "the plan takes too long", plan.seconds);
 
     Spot const& last = plan.way.points[plan.way.count - 1];
-    Check(6, Yards(plan.way.points[0], camp.bot) < 0.01f && Yards(last, plan.open) < 0.51f, "the way leads elsewhere",
-          Yards(last, plan.open));
+    float const sight = WayRoundRules::Numbers{}.sightYards;
+    Check(6, Yards(plan.way.points[0], camp.bot) < 0.01f, "the way begins elsewhere");
+    if (plan.outOfSight)
+    {
+        // The way's own end is OUTSIDE_YARDS farther out than the notice point
+        Check(6, Yards(camp.bot, plan.open) > sight - OUTSIDE_YARDS - 1.0f,
+              "a way ends short of a notice point in sight", Yards(camp.bot, plan.open));
+        Check(6, Yards(camp.bot, last) <= sight + 4.0f, "the way leads beyond the sight", Yards(camp.bot, last));
+    }
+    else
+        Check(6, Yards(last, plan.open) < 0.51f, "the way leads elsewhere", Yards(last, plan.open));
     // The way round asks the floor of the first 40 yd
     float ahead = 0.0f;
     for (std::size_t i = 0; i + 1 < plan.way.count && ahead < WayRoundRules::GROUND_AHEAD_YARDS; ++i)
@@ -711,6 +722,54 @@ Plan Drawn(char const* name, Camp const& camp, float shot = 0.0f, float spent = 
     return question.plan;
 }
 
+// A way search that ends halfway, whatever it is asked
+struct ShortAsks : Asks
+{
+    WayRoundRules::Answer Way(WayRoundRules::Input const& in)
+    {
+        ++ways;
+        WayRoundRules::Answer answer;
+        answer.result = WayRoundRules::Result::Clear;
+        answer.way.points[0] = in.bot;
+        answer.way.points[1] = Between(in.bot, in.goal, 0.5f);
+        answer.way.count = 2;
+        return answer;
+    }
+};
+
+// The notice point out of sight (AV.59): a plan to the rim of the sight; in sight a way that ends short is none
+void FarCamps()
+{
+    auto const begun = [](char const* name, Camp const& camp)
+    {
+        Plan const plan = Drawn(name, camp);
+        float const yards = Yards(plan.open, camp.bot);
+        Check(6, plan.Found() && plan.outOfSight && yards >= 58.0f && yards <= 70.0f, "no pull begun out of sight",
+              static_cast<float>(plan.why), yards);
+    };
+    // Alone, its near side taken by two others: the notice point lies behind it, nothing between
+    for (float const away : {56.0f, 60.0f, 64.0f})
+        begun("out of sight, behind it",
+              {{At(0.0f, 0.0f), At(20.0f, 18.0f, 12.0f), At(20.0f, -18.0f, 12.0f)}, {}, {away, 0.0f, 0.0f}});
+    // The camp of the live case pull-rim, from the far side of the way round it
+    for (Spot const& from : {Spot{19.8f, -36.0f, 0.0f}, Spot{22.0f, -40.0f, 0.0f}})
+        begun("out of sight, round a camp",
+              {{At(34.2f, 16.5f), At(30.0f, 0.0f), At(33.0f, -3.0f), At(28.0f, 3.5f)}, {}, from});
+
+    Camp const seen{{At(0.0f, 0.0f)}, {}, {40.0f, 0.0f, 0.0f}};
+    ReadFloor(seen.bot);
+    Question question(seen);
+    Tried tried;
+    Plan cut;
+    do
+    {
+        ShortAsks asks{{seen}};
+        cut = Find(question.in, tried, asks);
+    } while (cut.why == NoPull::NotYet);
+    place = "a way cut short in sight";
+    Check(6, cut.why == NoPull::Way, "a way that ends short in sight is a plan", static_cast<float>(cut.why));
+}
+
 // Camps drawn by hand: what must be found, and why there is none
 void DrawnCamps()
 {
@@ -890,6 +949,7 @@ void DrawnCamps()
 void All(int worlds, std::uint32_t seed, bool print)
 {
     DrawnCamps();
+    FarCamps();
     for (Bot const& bot : BOTS)
     {
         Table table;
@@ -940,6 +1000,8 @@ constexpr MutantRow MUTANTS[] = {
     {Mutant::CornerAnywhere, 8, "a corner in its sight"},
     {Mutant::NeverAtItsPlace, 8, "one that shoots is left where there is no corner"},
     {Mutant::AtItsPlaceFirst, 8, "one that shoots is fought where it stands though there is a corner"},
+    {Mutant::NeverFar, 6, "no pull whose notice point is out of sight"},
+    {Mutant::FarInSight, 6, "a way that ends short of a notice point in sight"},
 };
 }  // namespace
 

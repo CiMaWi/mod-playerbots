@@ -180,6 +180,10 @@ bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest& data, Creature* creat
 
 bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, uint32 only, bool switching)
 {
+    // AV8: only a look whose pick asks keeps the order standing, so every other one, also one without a candidate,
+    // ends the asking
+    uint32 const askedSince = data.askMs;
+    data.askMs = 0;
     Quest const* quest = data.quest;
     int32 const slot = data.objectiveIdx;
     // QuestExec::SeekCreatures: a loot objective: the creatures its item drops from (QuestIndex.h SeekEntries); a kill
@@ -259,10 +263,8 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
         for (Creature* creature : asked)
             offers.push_back(Awareness::TargetOffer{creature->GetGUID().GetRawValue(), tierOf(creature)});
         Awareness::TargetPick const pick = Awareness::PickTarget(botAI, offers.data(), offers.size(), false);
-        if (pick.answer.act != AwarenessRules::PickAct::Ask)
-            data.askMs = 0;
-        else if (!data.askMs)
-            data.askMs = std::max<uint32>(getMSTime(), 1);
+        if (pick.answer.act == AwarenessRules::PickAct::Ask)
+            data.askMs = askedSince ? askedSince : std::max<uint32>(getMSTime(), 1);
         if (pick.answer.act == AwarenessRules::PickAct::Take)
         {
             target = asked[pick.answer.index];

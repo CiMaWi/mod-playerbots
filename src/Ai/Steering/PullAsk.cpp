@@ -300,7 +300,7 @@ void EndAct(Player* bot, Store& store, PullActRules::State const& act, PullActRu
     alternatives.Add({"to_stand", bot->GetExactDist2d(act.plan.stand.x, act.plan.stand.y)});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "pull_end", PullActRules::Word(end),
                        static_cast<float>(now - act.beganMs) / 1000.0f, alternatives, ObjectGuid(act.id).GetEntry());
-    if (PullActRules::Failed(end))
+    if (PullActRules::Failed(act, end))
         PullBudgetRules::Fail(pull.budget, act.id, act.targetAt, now);
     else if (pull.budget.openId == act.id)
         PullBudgetRules::Drop(pull.budget);

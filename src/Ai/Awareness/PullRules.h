@@ -51,6 +51,7 @@ constexpr float COMES_FAR_SECONDS = 8.0f;
 constexpr float CORNER_YARDS = 15.0f;      // from the notice point to a stand point out of an enemy's sight
 constexpr float KEEPS_SLACK_YARDS = 0.1f;  // rounding, when a kept plan is read again
 constexpr float PULL_SECONDS = 30.0f;      // from the first step to the fight at the stand point
+constexpr float FAR_REST_SHARE = 1.25f;    // of the line beyond the rim of the sight, for the time of the way there
 
 constexpr std::size_t SECTORS = 32;     // directions from the target; one stand point is asked about in each
 constexpr std::size_t WAYS_MAX = 3;     // way searches of one plan, one in a call (AV.53)
@@ -121,7 +122,9 @@ enum class Mutant : std::uint8_t
     ShooterFollows,
     CornerAnywhere,
     NeverAtItsPlace,
-    AtItsPlaceFirst
+    AtItsPlaceFirst,
+    NeverFar,
+    FarInSight
 };
 
 #ifdef PULL_RULES_MUTANTS
@@ -154,6 +157,7 @@ struct Plan
     bool wait = false;           // it moves: the same question may have another answer soon
     bool shoots = false;         // from `open`; else the bot is noticed there
     bool corner = false;         // `stand` is out of the sight of the target, which shoots
+    bool outOfSight = false;     // `open` is out of sight: the way ends at the rim of the sight, not there
     Spot open;
     Spot stand;
     WayRoundRules::Way way;              // to `open`
@@ -803,11 +807,16 @@ private:
         WayRoundRules::Answer const answer = _asks.Way(way);
         bool const found =
             answer.result == WayRoundRules::Result::Clear || answer.result == WayRoundRules::Result::Round;
-        if (!found || !answer.way.count || answer.way.count == WayRoundRules::WAY_MAX ||
-            Yards(answer.way.points[answer.way.count - 1], end) > WayRoundRules::SAME_PLACE_YARDS)
+        if (!found || !answer.way.count || answer.way.count == WayRoundRules::WAY_MAX)
+            return Falls(NoPull::Way);
+        // Out of sight the way leads to the rim of the sight: the bot goes there and asks again
+        float const rest = Yards(answer.way.points[answer.way.count - 1], end);
+        bool const outOfSight = rest > WayRoundRules::SAME_PLACE_YARDS;
+        if (outOfSight && (Wrong(Mutant::NeverFar) ||
+                           (Yards(Bot(), end) <= _in.way.numbers.sightYards && !Wrong(Mutant::FarInSight))))
             return Falls(NoPull::Way);
         WayRoundRules::Way to = answer.way;
-        if (Yards(end, open) > 0.0f)
+        if (!outOfSight && Yards(end, open) > 0.0f)
             to.points[to.count++] = open;
 
         float seconds = 0.0f;
@@ -817,6 +826,8 @@ private:
             if (std::uint64_t const joiner = JoinerOn(to.points[i], to.points[i + 1], seconds, false))
                 return Falls(NoPull::Joins, joiner);
         }
+        if (outOfSight)
+            seconds += FAR_REST_SHARE * rest / _in.way.speed;
         seconds += NOTICE_WAIT_SECONDS;
         // Not noticed, it goes nearer, and all of that back
         if (!shoots)
@@ -835,6 +846,7 @@ private:
         _plan.open = open;
         _plan.stand = stand;
         _plan.way = to;
+        _plan.outOfSight = outOfSight;
         _plan.seconds = seconds;
         _plan.comesSeconds = comesSeconds;
         return true;

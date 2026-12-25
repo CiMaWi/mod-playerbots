@@ -307,6 +307,49 @@ void Named()
     Check(1, waited(40000, true) == End::Left, "its waits together have no end");
     Check(1, Failed(End::Late) && Failed(End::Left) && Failed(End::Gone) && !Failed(End::Fight) && !Failed(End::Joined),
           "what counts as a failed pull");
+
+    // The end of a way to the rim of the sight is no notice point, and the plan is due at once (AV.59)
+    {
+        PullRules::Plan rim = plan;
+        rim.outOfSight = true;
+        rim.way.points[1] = {-38.0f, 0.0f, 0.0f};
+        State state;
+        Begin(state, 7, rim, {}, 1000);
+        Facts f;
+        f.nowMs = 1000 + SOON_MS;
+        f.bot = rim.way.points[1];
+        bool asked = false;
+        Result const r = Step(state, f,
+                              [&](PullRules::Plan&)
+                              {
+                                  asked = true;
+                                  return false;
+                              });
+        Check(2, state.phase == Phase::Approach && !r.strikes && Yards(r.aim, f.bot) < 0.01f,
+              "the rim of the sight is taken for the notice point");
+        Check(3, asked, "at the rim the plan is not asked at once");
+    }
+    // A pull without a way whose first question is refused has tried nothing; one that had a way has
+    for (bool const hadWay : {false, true})
+    {
+        PullRules::Plan begun = plan;
+        if (!hadWay)
+            begun.way.count = 0;
+        State state;
+        Begin(state, 7, begun, {}, 1000);
+        State const before = state;
+        Facts f;
+        f.nowMs = 1000 + AGAIN_MS;
+        f.bot = {-40.0f, 0.0f, 0.0f};
+        End const end = Step(state, f,
+                             [](PullRules::Plan& answer)
+                             {
+                                 answer.why = NoPull::Joins;
+                                 return true;
+                             })
+                            .end;
+        Check(1, end == End::Left && Failed(before, end) == hadWay, "a refused first question counts wrongly");
+    }
 }
 
 void All(int worlds, std::uint32_t seed)
@@ -343,6 +386,8 @@ constexpr MutantRow MUTANTS[] = {
     {Mutant::ShooterGoesNearer, 2, "a shooter goes up to the creature"},
     {Mutant::ShootsForEver, 3, "a shot the door refuses is tried for ever"},
     {Mutant::NotAwaited, 4, "the creature is not waited for at the stand point"},
+    {Mutant::RimIsNotice, 2, "the rim of the sight is the notice point"},
+    {Mutant::RefusedIsFailed, 1, "a pull refused before its first step is failed"},
 };
 }  // namespace
 
