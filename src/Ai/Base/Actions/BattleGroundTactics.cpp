@@ -2270,6 +2270,15 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
     if (task.Key.Kind != TaskKind::Carry && task.Key.Kind != TaskKind::Reserve && !isOrdered)
         return std::nullopt;
 
+    // Under the terraces lie tunnels: only who asked for it, or where they stood, tells which floor is meant
+    if (isOrdered && task.Key.Kind == TaskKind::Escort)
+        if (Player const* const person =
+                ObjectAccessor::GetPlayer(*bot, ObjectGuid::Create<HighGuid::Player>(task.Key.OrderedBy)))
+            return person->GetPosition();
+
+    if (task.Height)
+        return Position(task.At.X, task.At.Y, *task.Height);
+
     constexpr float roomRadius = 80.0f;
     constexpr float reserveSpread = 15.0f;
     Position goal(task.At.X, task.At.Y, WS_ROAM_POS.GetPositionZ());

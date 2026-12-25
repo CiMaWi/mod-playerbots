@@ -155,8 +155,12 @@ bool PlayerHasFlag::Stays(PlayerbotAI* botAI) { return Stay(botAI) != CarrierSta
 
 CarrierStay PlayerHasFlag::Stay(PlayerbotAI* botAI)
 {
-    return Carries(botAI->GetBot()) ? botAI->GetAiObjectContext()->GetValue<CarrierStay>("carrier turns")->Get()
-                                    : CarrierStay::GoesOn;
+    Battleground const* const battleground = botAI->GetBot()->GetBattleground();
+    if (!battleground || battleground->GetBgTypeID(true) != BATTLEGROUND_WS)
+        return CarrierStay::GoesOn;
+
+    // Also for who carries nothing: that is how it learns that a trip is over
+    return botAI->GetAiObjectContext()->GetValue<CarrierStay>("carrier turns")->Get();
 }
 
 bool PlayerHasFlag::IsUnderWay(PlayerbotAI* botAI)

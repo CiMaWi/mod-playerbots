@@ -743,6 +743,7 @@ SidePlan::Asked SidePlan::Ask(Player* person, OrderKind kind, std::string const&
     order.Kind = kind;
     order.Leads = person->GetGroup() && person->GetGroup()->IsLeader(person->GetGUID());
     order.At = {person->GetPositionX(), person->GetPositionY()};
+    order.Height = person->GetPositionZ();
     order.Number = number;
     if (!place.empty() && kind != OrderKind::Free && kind != OrderKind::WithMe)
     {
@@ -756,6 +757,7 @@ SidePlan::Asked SidePlan::Ask(Player* person, OrderKind kind, std::string const&
             return Asked::NoPlace;
 
         order.At = marks[match.Index].At;
+        order.Height.reset();
     }
 
     if (!_sides[person->GetBgTeamId()].Orders.Give(order, getMSTime()))

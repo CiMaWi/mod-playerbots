@@ -36,6 +36,9 @@ public:
     LeaveVehicleAction(PlayerbotAI* botAI, std::string const& name = "leave vehicle") : MovementAction(botAI, name) {}
 
     bool Execute(Event event) override;
+
+private:
+    bool Stays(Unit const& vehicle);
 };
 
 // Isle of Conquest: whom the side's plan sends for an enemy engine attacks it once there

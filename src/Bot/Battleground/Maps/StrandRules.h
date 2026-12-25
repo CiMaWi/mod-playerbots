@@ -9,6 +9,7 @@
 
 #include <array>
 #include <optional>
+#include <span>
 #include <utility>
 
 #include "SideTasks.h"
@@ -54,6 +55,25 @@ struct Park
     Point At;
     int Waiting = 0;  // of our engines, without a driver
 };
+
+// One of ours that is ready and has no driver
+struct Engine
+{
+    Point Spawn;
+    Point At;
+};
+
+// The two of one park are built 78 yd apart, so each is looked for where it is built, and the park is where the first
+// of those stands that wait. One that was left on the way is lost for the plan
+inline Park ParkOf(Point const& first, std::span<Engine const> engines)
+{
+    constexpr float stillThere = 60.0f;
+    Park park{first};
+    for (Engine const& engine : engines)
+        if (Straight(engine.At, engine.Spawn) < stillThere && !park.Waiting++)
+            park.At = engine.At;
+    return park;
+}
 
 struct Field
 {

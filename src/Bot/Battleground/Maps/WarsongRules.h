@@ -113,6 +113,28 @@ struct Company
     uint32_t WaitedMs = 0;  // on this trip
 };
 
+// How long a carrier has waited on one trip, of all its stops together
+class WaitClock
+{
+public:
+    void Start() { *this = {}; }
+
+    uint32_t WaitedMs(uint32_t nowMs)
+    {
+        if (_since)
+            _waitedMs += nowMs - *_since;
+        _since.reset();
+        return _waitedMs;
+    }
+
+    void Wait(uint32_t nowMs) { _since = nowMs; }
+    void GoOn() { _since.reset(); }
+
+private:
+    uint32_t _waitedMs = 0;
+    std::optional<uint32_t> _since;  // none: it does not wait
+};
+
 // A carrier that runs ahead of its own people meets the next enemies alone. While nobody is after it, it gives them
 // time
 inline bool WaitsForCompany(Company const& company, uint32_t mostMs)

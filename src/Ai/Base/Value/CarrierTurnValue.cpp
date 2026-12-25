@@ -12,7 +12,6 @@
 #include "PvpTriggers.h"
 #include "Timer.h"
 #include "ValueContext.h"
-#include "WarsongRules.h"
 
 namespace
 {
@@ -29,15 +28,14 @@ CarrierStay CarrierTurnValue::Calculate()
     if (!PlayerHasFlag::Carries(bot))
     {
         _turns = false;
-        _waitedMs = 0;
-        _waitsSinceMs = 0;
+        _clock.Start();
         return CarrierStay::GoesOn;
     }
 
     if (Turns())
     {
         // A fight is no waiting
-        _waitsSinceMs = 0;
+        _clock.GoOn();
         return CarrierStay::Turns;
     }
 
@@ -80,15 +78,15 @@ bool CarrierTurnValue::Waits()
 {
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
     if (!task || !task->WaitsFor)
+    {
+        _clock.GoOn();
         return false;
+    }
 
     uint32 const nowMs = getMSTime();
-    if (_waitsSinceMs)
-        _waitedMs += getMSTimeDiff(_waitsSinceMs, nowMs);
-
     BgSide::Company company;
     company.HomeYards = bot->GetExactDist2d(task->At.X, task->At.Y);
-    company.WaitedMs = _waitedMs;
+    company.WaitedMs = _clock.WaitedMs(nowMs);
     for (ObjectGuid const& guid : AI_VALUE(GuidVector, "nearest enemy players"))
     {
         Player const* const enemy = ObjectAccessor::GetPlayer(*bot, guid);
@@ -110,6 +108,8 @@ bool CarrierTurnValue::Waits()
     }
 
     bool const waits = BgSide::WaitsForCompany(company, task->WaitsFor * IN_MILLISECONDS);
-    _waitsSinceMs = waits ? nowMs : 0;
+    if (waits)
+        _clock.Wait(nowMs);
+
     return waits;
 }

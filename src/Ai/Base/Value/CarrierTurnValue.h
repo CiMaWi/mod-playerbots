@@ -8,6 +8,7 @@
 #define PLAYERBOTS_CARRIERTURNVALUE_H
 
 #include "Value.h"
+#include "WarsongRules.h"
 
 class PlayerbotAI;
 
@@ -31,8 +32,7 @@ private:
     bool Waits();
 
     bool _turns = false;
-    uint32 _waitedMs = 0;
-    uint32 _waitsSinceMs = 0;  // 0: it does not wait
+    BgSide::WaitClock _clock;
 };
 
 #endif

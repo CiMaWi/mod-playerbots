@@ -101,9 +101,10 @@ public:
         for (int number = 0; number < Strand::PARKS; ++number)
         {
             uint32 const first = BG_SA_DEMOLISHER_1 + number * Strand::ENGINES_A_PARK;
-            field.Parks[number].At = Strand::CreatureAt(first);
+            std::vector<Strand::Engine> empty;
             for (uint32 engine = first; engine < first + Strand::ENGINES_A_PARK; ++engine)
-                Count(bg, engine, field.Attack, field.Parks[number], field.TheirEngines);
+                Look(bg, engine, field.Attack, empty, field.TheirEngines);
+            field.Parks[number] = Strand::ParkOf(Strand::CreatureAt(first), empty);
         }
 
         // A hard start for a test: as if the first engines were lost at once
@@ -177,7 +178,8 @@ private:
         return rules;
     }
 
-    static void Count(Battleground& bg, uint32 number, bool isOurs, Strand::Park& park, std::vector<Point>& theirs)
+    static void Look(Battleground& bg, uint32 number, bool isOurs, std::vector<Strand::Engine>& empty,
+                     std::vector<Point>& theirs)
     {
         // GetBGCreature reports every engine that is not built yet as an error
         Creature const* const engine = bg.GetBgMap()->GetCreature(bg.BgCreatures[number]);
@@ -185,11 +187,10 @@ private:
             return;
 
         Point const at = {engine->GetPositionX(), engine->GetPositionY()};
-        constexpr float stillThere = 60.0f;
         bool const isDriven = engine->GetVehicleKit()->IsVehicleInUse();
-        if (isOurs)
-            park.Waiting += !isDriven && !Strand::Burns(*engine) && Straight(at, park.At) < stillThere;
-        else if (isDriven)
+        if (isOurs && !isDriven)
+            empty.push_back({Strand::CreatureAt(number), at});
+        else if (!isOurs && isDriven)
             theirs.push_back(at);
     }
 
