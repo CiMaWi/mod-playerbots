@@ -98,6 +98,19 @@ int main()
     verdict = JudgeTown(halaa, holder);
     Check(verdict.step == TownStep::Burn && verdict.site == 2, "the holder burns it");
 
+    // What a click is credited for
+    Check(ClickDidIt(TownStep::Burn, Roost::NeutralAlliance, SIDE_HORDE) &&
+              ClickDidIt(TownStep::Burn, Roost::NeutralHorde, SIDE_ALLIANCE),
+          "burnt: the enemy's roost is a ruin");
+    Check(!ClickDidIt(TownStep::Burn, Roost::Alliance, SIDE_HORDE), "not while it stands");
+    Check(!ClickDidIt(TownStep::Burn, Roost::NeutralHorde, SIDE_HORDE) &&
+              !ClickDidIt(TownStep::Burn, Roost::NeutralAlliance, SIDE_ALLIANCE) &&
+              !ClickDidIt(TownStep::Burn, Roost::None, SIDE_HORDE),
+          "not when the town is lost at that moment");
+    Check(ClickDidIt(TownStep::Build, Roost::Alliance, SIDE_ALLIANCE) &&
+              !ClickDidIt(TownStep::Build, Roost::NeutralAlliance, SIDE_ALLIANCE),
+          "built: the own roost is ready");
+
     // The bombs
     std::vector<GuardFacts> guards = {{0, 0, 40}, {30, 0, 40}, {35, 0, 40}};
     Check(ChooseGuard(guards) == 1, "two guards at once");

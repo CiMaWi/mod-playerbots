@@ -38,6 +38,7 @@ public:
         uint8 Tier = 0;
         uint8 InventoryType = 0;
         uint16 ItemLevel = 0;
+        uint8 RequiredLevel = 0;
         uint32 Honor = 0;
         uint32 ArenaPoints = 0;
         uint32 Rating = 0;  // personal and team rating in any arena team (the 2v2 counts)
@@ -59,6 +60,7 @@ public:
         uint32 Rating = 0;
         bool TokenCost = false;  // asks for items (emblems, marks, tokens)
         bool CcBreak = false;
+        bool Sold = true;  // a vendor that sells it stands in the world
     };
 
     struct SkipCounts
@@ -72,6 +74,7 @@ public:
         uint32 Duplicate = 0;
         uint32 AboveCap = 0;      // needs a level above the cap
         uint32 OutsideSteps = 0;  // with a step list: an item of no open step
+        uint32 NoVendor = 0;      // its vendors stand nowhere
     };
 
     static PvpCatalogue& Instance()
@@ -91,7 +94,14 @@ public:
     // Playerbots.PvpGear.BaseTier, or the lowest open step
     uint8 BaseTier() const { return _baseTier; }
     CatalogueItem const* FindItem(uint32 entry) const;
-    // Whether the bot can wear it: level, class, armour type, weapon skill
+    // Arena ladder VL23: what a bot below the level cap buys, for honor or arena points alone: every such offer below
+    // the cap, whatever its tier or step (tier 0). The ladder's tiers and shop do not know these
+    std::vector<CatalogueItem> const& BelowCap() const { return _belowCap; }
+    // Every item a bot of the level may choose from: the tiers at the cap, BelowCap below it
+    void ForLevel(uint32 level, std::function<void(CatalogueItem const&)> const& visit) const;
+    // The level of the next better piece of the item's slot that BelowCap sells and the bot's class wears; 0: none
+    uint8 NextLevel(Player* bot, CatalogueItem const& item) const;
+    // Whether the bot can wear it: level, class, armour type of its level, weapon skill
     bool CanWear(Player* bot, CatalogueItem const& item) const;
     // Loadouts WLO6b: the creature entries whose vendor rows sell a catalogue item at its catalogue price (empty: none
     // or not in the catalogue), and whether an entry sells any
@@ -105,8 +115,7 @@ public:
 
     // Pure: the tier order option, one entry per tier, each a list of lower-case name prefixes ("hateful/savage")
     static std::vector<std::vector<std::string>> ParseTierOrder(std::string const& order);
-    // Pure: the lowest required level of the catalogue at a level cap, the cap before it + 1 (80: 71, 70: 61, 60: 0):
-    // the gear of an earlier cap is left behind
+    // Pure: the lowest required level of the catalogue at a level cap (LoadoutRules::LevelFloor)
     static uint8 LevelFloor(uint32 cap);
     // Pure, without a step list (tier 12, no progression module): the offers grouped into tiers by name prefix (sorted
     // by tier, then entry), required levels from LevelFloor(cap) to cap; left-out offers are counted in skipped
@@ -115,11 +124,14 @@ public:
                                                      SkipCounts& skipped);
     // Pure, with the open PvP gear steps (GP46): only their items, required levels from LevelFloor(cap) to cap, one
     // tier per step that keeps an item, in the steps' order (stepOfTier gets each tier's step); a step's item sold for
-    // items only joins (TokenCost: worn, never bought)
+    // items only joins (TokenCost: worn, never bought); the trinket that frees from control needs no step (every PvP
+    // player has one): without one it joins the lowest
     static std::vector<CatalogueItem> BuildStepCatalogue(std::vector<Offer> const& offers,
                                                          std::vector<ContentLocks::PvpStepItem> const& steps,
                                                          uint32 cap, SkipCounts& skipped,
                                                          std::vector<uint8>& stepOfTier);
+    // Pure: BelowCap of the offers, by entry
+    static std::vector<CatalogueItem> BuildBelowCap(std::vector<Offer> const& offers, uint32 cap);
     // Made-up offers, no game state (".playerbots pvpgear selftest")
     static void Selftest(std::function<void(bool, std::string const&)> const& check);
 
@@ -131,6 +143,8 @@ private:
     std::vector<std::string> _tierNames;
     uint8 _baseTier = 0;
     std::vector<std::vector<CatalogueItem>> _tiers;
+    std::vector<CatalogueItem> _belowCap;
+    uint32 _cap = 0;
     std::unordered_map<uint32, CatalogueItem const*> _byEntry;   // into _tiers
     std::unordered_map<uint32, std::vector<uint32>> _vendorsOf;  // catalogue item -> vendor entries at its price
     std::unordered_set<uint32> _pvpVendors;

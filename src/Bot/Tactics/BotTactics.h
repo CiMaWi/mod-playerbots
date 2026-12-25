@@ -27,8 +27,6 @@ class Unit;
 struct CastNote;
 struct CcBotState;
 struct FakeBotState;
-struct FocusTargetState;
-struct InterruptBotState;
 struct TrackBotState;
 struct TurnBotState;
 
@@ -49,24 +47,18 @@ public:
     // The busy bot (G0h3-b) applies: UpdateAI's cast wait and the reaction engine (CF11).
     // A bot with a skill in combat in a match whose gates are open
     bool BusyModel(uint8 pvpSkill) const { return timingCombat && pvpSkill != 0; }
-    // The skill's numbers live in BotSkill; these forwards keep the old names
     // Refreshed at each AI check: the bot is in an arena or a battleground, and in combat there while its gates are
     // open (the PerfMon rows NaturalTiming::*, the busy bot)
     bool IsInNaturalTimingScope() const { return timingScope; }
     bool IsInNaturalTimingCombat() const { return timingCombat; }
-    uint32 GetCheckStaggerMs() const { return botSkill.GetCheckStaggerMs(); }  // VS15
     // At each AI check, by the bot's own update, with the check's one context probe (kept for UpdateAIInternal's
     // store of the tactic context, GetCheckProbe); O(1): the match status
     void RefreshNaturalTiming(TacticContext context);
     TacticContext GetCheckProbe() const { return checkProbe; }
-    uint32 GetSkillNoticeMissPercent() const { return botSkill.GetSkillNoticeMissPercent(); }  // VS15
-    ReactionState const& GetReactionState() const { return botSkill.GetReactionState(); }      // VS15
-    ReactionTypeState const& GetReactionTypes() const { return botSkill.GetReactionTypes(); }  // VS15
     // What the bot saw its enemies cast and cancel in the current match (DT.12; bounded), and its own cast and GCD
     // ends for the busy-bot rules (G0h3-b). The bot's own update only.
     OpponentMemory& GetOpponentMemory() { return opponentMemory; }
     ReactionBusyState& GetReactionBusy() { return reactionBusy; }
-    bool HasFullSkillAbility() { return botSkill.Full(); }  // VS15
     // At least one tactic is enabled here (PlayerbotAI::TacticEnabledHere): the first test of the hooks of the parked
     // tactics in the base AI (TacticHooks.h). True in every arena while the control tactic is the base there.
     // Read from the mask and the context when asked, so it never lags behind them. Defined in TacticHooks.h.
@@ -74,25 +66,13 @@ public:
     // The tactic gate (TacticGate.h, BotSkill): enabled here (mask and scope), known at the bot's skill and used in the
     // current window. Later tactics call this, then NoteTacticUse when they act.
     bool TacticActive(TacticId id);
-    TacticGateState const& GetTacticGate() const { return botSkill.GetTacticGate(); }                // VS15
-    uint8 GetSkillEffort() { return botSkill.GetSkillEffort(); }                                     // VS15
-    uint8 GetSkillStyle(SkillStyleTrait trait) const { return botSkill.GetSkillStyle(trait); }       // VS15
-    BotAttributeValues const& GetAttributes() const { return botSkill.GetAttributes(); }             // VS15
-    uint8 GetAttribute(BotAttribute attribute) const { return botSkill.GetAttribute(attribute); }    // VS15
-    uint32 GetAttributeTemplate() const { return botSkill.GetAttributeTemplate(); }                  // VS15
-    void SetAttributeTemplate(uint32 templateGuid) { botSkill.SetAttributeTemplate(templateGuid); }  // VS15
     // A tactic fired: counted per tactic and context for .playerbots tactics stats
     void NoteTacticUse(TacticId id) const;
     // The tactic states below are made at first use, their numbers from the bot's skill (SetSkill recomputes the
     // numbers of the states that exist).
-    // The focus target (FocusTargetState.h, G4e). The bot's own update; the GM commands on the world thread while the
-    // maps wait.
-    FocusTargetState& GetFocusTarget();
     // Crowd control (CcState.h, G4b): the cached CcParams, the DR memory, the rank-resolved table and the trigger's
     // answer. The bot's own update and the aura hooks on its map thread; the GM commands on the world thread.
     CcBotState& GetCcState();
-    // Interrupts (ArenaInterrupt.h, G5b): the bot's decisions on the enemy casts in view. The bot's own update.
-    InterruptBotState& GetInterruptState();
     // Fake casts (NaturalCast.h, G5e), natural turning (NaturalTurn.h,
     // G2a) and tracking (NaturalMove.h, G2b): each bot's state, made at first use. The bot's own update (and the
     // aura or spell hooks on its map thread); the GM commands on the world thread while the maps wait.
@@ -103,25 +83,17 @@ public:
     // memory, the tracking ring, the followers), only for a bot the live test admits (TacticFollowers.h; true when it
     // ran). probed: the check's context probe
     bool OnCheck(uint32 nowMs, bool busyModel, TacticContext probed);
-    // After prepare() in PlayerbotAI::CastSpell: the harness counts, the focus act and the trace, with the tactics'
+    // After prepare() in PlayerbotAI::CastSpell: the harness counts and the trace, with the tactics'
     // hooks (TacticHooks.h) in their order. note: what CastSpell read before prepare() changed the target
     // (BotTacticsInternal.h)
     void AfterCast(uint32 spellId, SpellInfo const* spellInfo, Spell* spell, Unit* target, CastNote const& note);
     // The own cast's window as the bot sees it: at the end of the check that began it (the bot sleeps to the
     // cast's end, so no check may see it run) and at each check while it runs
     void NoteOwnCast(Spell* spell, uint32 nowMs);
-    // The own cast, in UpdateAI while a spell prepares: OnOwnCast stamps its window and decides the busy stop for a
-    // kick (true: the bot stops it); NoteUnfollowedStop, after the engines ran for a bot OnOwnCast stopped, notes a
-    // stop the kick did not follow
-    bool OnOwnCast(Spell* currentSpell, uint32 ownLeft, bool busyModel, uint32 nowMs);
-    void NoteUnfollowedStop(uint32 nowMs);
     // The natural pre-gate stepper (G5e's cancel instant, G2a's turn steps): called from UpdateAI before the AI
     // gates on every Player::Update while its work bit is set (SetNaturalPreGate(true)). nowMs = getMSTime().
     void StepNaturalPreGate(uint32 nowMs);
     void SetNaturalPreGate(bool on);
-    // The Interrupt tactic's hook (enabled here): true when the bot's kick may go at the enemy's cast now. One
-    // decision per cast (the shortcut or the judging path), its commit point from the bar's start.
-    bool DecideInterrupt(Unit* enemy);
     // Debug snapshot for .playerbots tactics show (world thread): the last "fight enemies" result
     void SetFightEnemiesSnapshot(GuidVector const& enemies);
     uint32 GetFightEnemiesSnapshot(std::array<ObjectGuid, TACTIC_FIGHT_ENEMIES_MAX>& enemies) const;
@@ -151,12 +123,10 @@ private:
     bool timingCombat = false;
     uint32 countsMs = 0;  // SampleCounts
     FocusSampleState focusSample;
-    std::unique_ptr<FocusTargetState> focusTarget;  // made at first use (GetFocusTarget); complete in BotTactics.cpp
-    std::unique_ptr<CcBotState> ccState;            // made at first use (GetCcState); complete in BotTactics.cpp
-    std::unique_ptr<InterruptBotState> interruptState;  // made at first use (GetInterruptState); the same
-    std::unique_ptr<FakeBotState> fakeState;            // the same (GetFakeState)
-    std::unique_ptr<TurnBotState> turnState;            // the same (GetTurnState)
-    std::unique_ptr<TrackBotState> trackState;          // the same (GetTrackState)
+    std::unique_ptr<CcBotState> ccState;        // made at first use (GetCcState); complete in BotTactics.cpp
+    std::unique_ptr<FakeBotState> fakeState;    // the same (GetFakeState)
+    std::unique_ptr<TurnBotState> turnState;    // the same (GetTurnState)
+    std::unique_ptr<TrackBotState> trackState;  // the same (GetTrackState)
     std::atomic<uint32> fightEnemyCount{0};
     std::array<std::atomic<uint64>, TACTIC_FIGHT_ENEMIES_MAX> fightEnemies{};
 };

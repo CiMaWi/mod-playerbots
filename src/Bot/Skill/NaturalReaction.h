@@ -12,11 +12,11 @@
 #include <cmath>
 
 #include "Define.h"
-#include "NaturalReactionConfig.h"
+#include "ReactionParams.h"
 #include "SplitMix64.h"
 #include "TacticGate.h"
 
-// Natural reaction times and attention (Playerbots.Natural.Reaction.*): the curves and the prices. A reaction is
+// Natural reaction times and attention (ReactionParams.h holds the numbers): the curves and the prices. A reaction is
 // log-normal with a median and a spread lerped over skill, at least MinMs, drawn from a hash through the inverse normal
 // CDF (no generator state). An event behind the bot (outside its view cone) costs a penalty, and so does a change of
 // focus from another category. What an event is, when it is due and whether its answer may go: Reaction.h.
@@ -50,6 +50,7 @@ struct ReactionTypeState
     uint32 ThinkDeepPercent = 0;
     uint32 PatienceWaitMs = 0;
     float AnticipateShare = 0.0f;
+    float WrongShare = 0.0f;
 };
 
 // The attributes the prices come from (abilities 1-99, the Patience trait 0-100)
@@ -67,8 +68,7 @@ struct ReactionTypeInputs
 enum class ReactionBusyAnswer : uint8
 {
     None = 0,
-    StoppedOwnCast,  // it stopped its own cast for the kick (user note 1)
-    Skipped          // its kick could land only at the cast's end or after it (user note 2)
+    Skipped = 2  // its kick could land only at the cast's end or after it (user note 2)
 };
 
 // One per bot: the category the bot attends to (0 = none) and when it last acted on it
@@ -175,6 +175,8 @@ inline ReactionTypeState ComputeReactionTypeState(ReactionParams const& params, 
         (static_cast<float>(params.Think.PatienceWaitMsAt100) - params.Think.PatienceWaitMsAt0) * patience + 0.5f);
     state.AnticipateShare =
         std::clamp(at(params.Anticipate.ShareAt1, params.Anticipate.ShareAt99, inputs.Foresight), 0.0f, 0.95f);
+    state.WrongShare =
+        std::max(at(params.Anticipate.WrongShareAt1, params.Anticipate.WrongShareAt99, inputs.Foresight), 0.0f);
     return state;
 }
 
@@ -260,7 +262,23 @@ inline uint32 AnticipatedMs(uint32 drawMs, float share, uint32 minMs)
     return std::min(drawMs, std::max(minMs, shortened));
 }
 
-// The hash of an enemy cast for the Interrupt tactic's deep check: guid, category and start time
+// What a draw takes longer when the bot expected something else
+inline uint32 MisledMs(uint32 drawMs, float share)
+{
+    return static_cast<uint32>(static_cast<float>(drawMs) * share + 0.5f);
+}
+
+// The bot's expected reaction to something it waits for: the reaction model's median plus extraMs (ping and display),
+// the button and the deep check, anticipated (Foresight)
+inline uint32 ExpectedReactionMs(ReactionState const& state, ReactionTypeState const& types, ReactionEase ease,
+                                 uint32 extraMs, uint32 minMs)
+{
+    uint32 const median = static_cast<uint32>(std::exp(state.Mu) + 0.5f) + extraMs + EaseCostMs(types, ease) +
+                          ThinkCostMs(types, ReactionThinkDepth::Deep);
+    return AnticipatedMs(median, types.AnticipateShare, minMs);
+}
+
+// The hash of an enemy cast: guid, category and start time
 inline uint64 ReactionEventHash(uint64 guid, uint8 category, uint32 startMs)
 {
     return SplitMix64((guid << 32) ^ (static_cast<uint64>(category) << 56) ^ startMs ^ ReactionSalt::Event);
@@ -277,7 +295,7 @@ inline uint32 CheckStaggerMs(uint64 guid)
 inline bool StopOwnCastForKick(ReactionReevalParams const& params, uint32 enemyCastMs, uint32 enemyRemainingMs,
                                uint32 ownRemainingMs)
 {
-    return params.Enable && enemyCastMs >= params.ImportantCastMs && ownRemainingMs >= params.MinOwnRemainingMs &&
+    return enemyCastMs >= params.ImportantCastMs && ownRemainingMs >= params.MinOwnRemainingMs &&
            ownRemainingMs + params.BusyMarginMs >= enemyRemainingMs;
 }
 
@@ -296,43 +314,14 @@ inline bool InterruptOutOfReach(ReactionReevalParams const& params, uint32 ready
 // ownMs: the due time stays at the bar's start, so it is the same one, but no earlier than the own cast's start
 inline int32 BusyFreeDueMs(int32 dueInMs, uint32 ownMs) { return std::max(dueInMs, -static_cast<int32>(ownMs)); }
 
-// After a stop for a kick the engine did not cast (it chose another action or target), no stop for this long
-constexpr uint32 REACTION_STOP_BACKOFF_MS = 30000;
-
-// Per bot (G0h3-b, its own update only): the bot's own cast and GCD as it last saw them, a stop for a kick and a
-// skipped kick, and the busy path's counts
+// Per bot (G0h3-b, its own update only): the bot's own cast and GCD as it last saw them, and the kicks it let go
+// because being busy made them late
 struct ReactionBusyState
 {
     uint32 CastStartMs = 0;
     uint32 CastEndMs = 0;
     uint32 GcdEndMs = 0;
-    uint32 NoStopUntilMs = 0;  // 0: none
-    uint32 KickStopMs = 0;
-    uint32 KickTargetGuid = 0;
-    uint32 KickSpellId = 0;
-    uint32 StoppedCasts = 0;
-    uint32 UnfollowedStops = 0;
     uint32 SkippedBusy = 0;
-
-    // None within the backoff after a stop the kick did not follow
-    bool MayStop(uint32 nowMs) const { return NoStopUntilMs == 0 || static_cast<int32>(nowMs - NoStopUntilMs) >= 0; }
-
-    void NoteStop(uint32 nowMs, uint32 targetGuid, uint32 kickSpellId)
-    {
-        KickStopMs = nowMs;
-        KickTargetGuid = targetGuid;
-        KickSpellId = kickSpellId;
-        NoStopUntilMs = 0;
-        ++StoppedCasts;
-    }
-
-    // The engine's check after the stop did not cast the kick: no stop for the backoff
-    void NoteStopUnfollowed(uint32 nowMs)
-    {
-        KickStopMs = 0;
-        NoStopUntilMs = std::max(1u, nowMs + REACTION_STOP_BACKOFF_MS);
-        ++UnfollowedStops;
-    }
 };
 
 // The opponent memory (G0h3-b; DT.12): per bot and match, what the bot saw each enemy cast, bounded to
@@ -458,17 +447,20 @@ struct OpponentMemory
         CloseCast(Slots[index], nowMs, toleranceMs, interrupted);
     }
 
-    // The enemy's cast of spellId (its bar ending at endMs) was predicted: it cast the same spell the time before.
+    // What the bot expected before the enemy's cast of spellId (its bar ending at endMs): the spell of the cast before.
     // The cast in view counts as this one, so asking before or after noting it gives the same answer.
-    bool Predicts(uint32 guid, uint32 spellId, uint32 endMs, uint32 toleranceMs) const
+    ReactionExpects Expects(uint32 guid, uint32 spellId, uint32 endMs, uint32 toleranceMs) const
     {
         OpponentMemorySlot const* slot = Find(guid);
         if (!slot || spellId == 0)
-            return false;
+            return ReactionExpects::Nothing;
 
         bool const inView =
             slot->ViewEndMs != 0 && slot->SpellId == spellId && SameEnd(slot->ViewEndMs, endMs, toleranceMs);
-        return (inView ? slot->PrevSpellId : slot->SpellId) == spellId;
+        uint32 const expected = inView ? slot->PrevSpellId : slot->SpellId;
+        return expected == 0         ? ReactionExpects::Nothing
+               : expected == spellId ? ReactionExpects::This
+                                     : ReactionExpects::Other;
     }
 
     // Cancels seen per casts seen, from minCasts casts on (0 before)

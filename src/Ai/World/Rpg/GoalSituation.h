@@ -443,6 +443,7 @@ struct Situation
     std::uint8_t specRoles{0};
     bool dead{false};
     bool joinsForced{false};
+    bool objectivesForced{false};  // a test's objectives: an area no rule refuses is chosen before any other goal
     // Strength SG7 (SG.5): the plan is asked at a checkpoint whose strength choice no plan has made yet
     // (GoalApply::BotGoals::strengthDue); strength is chosen only then
     bool strengthAsked{false};

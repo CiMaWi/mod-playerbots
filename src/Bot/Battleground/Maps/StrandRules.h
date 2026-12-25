@@ -9,6 +9,7 @@
 
 #include <array>
 #include <optional>
+#include <span>
 #include <utility>
 
 #include "SideTasks.h"
@@ -54,6 +55,25 @@ struct Park
     Point At;
     int Waiting = 0;  // of our engines, without a driver
 };
+
+// One of ours that is ready and has no driver
+struct Engine
+{
+    Point Spawn;
+    Point At;
+};
+
+// The two of one park are built 78 yd apart, so each is looked for where it is built, and the park is where the first
+// of those stands that wait. One that was left on the way is lost for the plan
+inline Park ParkOf(Point const& first, std::span<Engine const> engines)
+{
+    constexpr float stillThere = 60.0f;
+    Park park{first};
+    for (Engine const& engine : engines)
+        if (Straight(engine.At, engine.Spawn) < stillThere && !park.Waiting++)
+            park.At = engine.At;
+    return park;
+}
 
 struct Field
 {
@@ -408,6 +428,19 @@ private:
     std::vector<Task> _tasks;
 };
 }  // namespace Detail
+
+// Whether a defender on foot goes to take the fuse out of a laid charge: after the moment it takes to notice it, while
+// it can still be done before the charge goes off, and unless enough others are nearer to it
+inline bool TakesFuse(float yards, float seenSeconds, int nearer)
+{
+    constexpr float fuse = 10.0f;
+    constexpr float notices = 1.0f;
+    constexpr float cast = 2.0f;
+    constexpr float reach = 4.0f;
+    constexpr int enough = 2;
+    float const arrives = std::max(yards - reach, 0.0f) / RUN_SPEED;
+    return nearer < enough && seenSeconds >= notices && seenSeconds + arrives + cast < fuse;
+}
 
 inline std::vector<Task> Tasks(SideState const& state, Field const& field, Rules const& rules, Gatherings& gatherings)
 {

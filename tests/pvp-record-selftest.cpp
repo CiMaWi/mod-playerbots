@@ -59,6 +59,7 @@ int main()
     Check(Near(Margin('A', "", true, winners), 0.0) && Near(Margin('B', "", true, {}), 0.0), "a draw: 0");
     Check(!Margin('A', "", false, winners), "no result: none");
     Check(!Margin('A', "A", false, {EndState()}), "no health read: none");
+    Check(!Margin('A', "A", false, {winners.front(), EndState()}), "one winner's health not read: none");
     Check(Near(Margin('B', "A", false, {dead}), 0.0) &&
               MarginJson(Margin('B', "A", false, {dead})) == "\"margin\":0.0000",
           "no winner left alive: 0, not -0");
@@ -67,6 +68,13 @@ int main()
     // level, tickMs, fast
     Check(MatchJson(80, 20, true) == "\"level\":80,\"tickMs\":20,\"fast\":true", "level, tick length, fast");
     Check(MatchJson(0, 0, false) == "\"level\":null,\"tickMs\":null,\"fast\":false", "unknown level and tick: null");
+    std::uint32_t away = 0;
+    Check(CheckPresence(true, away) == Presence::There && CheckPresence(false, away) == Presence::Away &&
+              CheckPresence(false, away) == Presence::Away && CheckPresence(true, away) == Presence::There && !away,
+          "a loading screen passes and starts the count again");
+    CheckPresence(false, away);
+    CheckPresence(false, away);
+    Check(CheckPresence(false, away) == Presence::Gone, "the third check in a row out of the world: gone");
     Check(MeanTickMs(1010, 50) == 20 && MeanTickMs(1030, 50) == 21 && MeanTickMs(5, 0) == 0, "the mean tick");
 
     // VT7: occasions

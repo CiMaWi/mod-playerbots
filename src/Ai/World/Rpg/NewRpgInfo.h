@@ -230,11 +230,12 @@ struct NewRpgInfo
         ObjectGuid load;                     // the load in sight it goes to
         std::array<ObjectGuid, 4> passed{};  // the last loads it could not reach or take since the last delivery
         uint8 passedNext{0};
-        uint8 tries{0};           // clicks on `load` that brought nothing
-        uint32 looked{0};         // a bit per source looked at since the last delivery
-        uint32 actedMs{0};        // it last clicked a load or handed one in
-        uint8 source{NO_SOURCE};  // the source it walks to
-        bool carrying{false};     // at the last tick
+        uint8 tries{0};              // clicks on `load` that brought nothing
+        uint32 looked{0};            // a bit per source looked at since the last delivery
+        uint32 actedMs{0};           // it last clicked a load or handed one in
+        uint32 triedMs{0};           // its last click there was given up as one that brought nothing
+        uint8 source{NO_SOURCE};     // the source it walks to
+        bool carrying{false};        // at the last tick
         // Plant (WOP21); `carrying`, `load`, `passed`, `actedMs` and `tries` serve the standard and its banner too
         uint8 standard{0};     // the StandardStep of the last tick
         uint32 standardMs{0};  // the last look at whether the standard is due

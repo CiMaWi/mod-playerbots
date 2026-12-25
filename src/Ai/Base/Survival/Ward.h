@@ -55,8 +55,9 @@ private:
 class WardBareTrigger : public BuffTrigger
 {
 public:
-    WardBareTrigger(PlayerbotAI* botAI, std::string const& spell, bool own, WardOf of = WardOf::Side)
-        : BuffTrigger(botAI, spell, IN_MILLISECONDS, own), of(of)
+    // dear: a healer leaves it out once the gates are open (ThriftRules.h)
+    WardBareTrigger(PlayerbotAI* botAI, std::string const& spell, bool own, WardOf of = WardOf::Side, bool dear = false)
+        : BuffTrigger(botAI, spell, IN_MILLISECONDS, own), of(of), dear(dear)
     {
     }
 
@@ -65,6 +66,7 @@ public:
 
 private:
     WardOf const of;
+    bool const dear;
 };
 
 #endif

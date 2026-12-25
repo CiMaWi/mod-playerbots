@@ -175,6 +175,9 @@ struct Store
     // `units` whether it fights the bot or its group; counters: fights armed, steps that ran the rule
     bool fightArmed = false;
     FightPlaceRules::Memory fightMemory;
+    // VP28: the enemy player a melee bot runs after, as its reach and place have it; id 0 is none
+    FightPlaceRules::ChaseView chaseView;
+    SteeringRules::Unit chased;
     FightPlaceRules::Role fightRole = FightPlaceRules::Role::Melee;
     std::uint8_t fightAllow = 0;
     std::uint64_t fightLatchTarget = 0;

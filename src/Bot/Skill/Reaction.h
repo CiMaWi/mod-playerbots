@@ -54,6 +54,9 @@ struct Key
     // What tells this cast or aura from the next of the same spell (GroupClaims::CastIdentity, ReactionKeys.h), 0
     // unknown. No part of the draw
     uint32 Identity = 0;
+    // When the bot notices it, if it does not follow this unit (Attention.h): the reaction counts from then. 0: at
+    // once. No part of the draw
+    uint32 NoticedMs = 0;
 };
 
 // What weighs on the bot, one reading per check. A reaction prices the open events only, which it counts itself; the
@@ -85,7 +88,7 @@ struct Additions
     bool LoadTop = false;  // the event outranks every other open one
     ReactionEase Ease = ReactionEase::Common;
     bool Behind = false;     // outside the bot's view
-    bool Predicted = false;  // the bot expected it
+    ReactionExpects Expects = ReactionExpects::Nothing;
     bool Thinks = false;     // the answer takes a decision
     ReactionThinkDepth Depth = ReactionThinkDepth::Shortcut;
 };
@@ -123,7 +126,6 @@ struct Event
     bool AfterBar = false;  // that answer was tried on a bar already gone: it cut nothing
     bool Picked = false;    // the bot chose it as the cast to stop
     bool Skipped = false;   // no answer will do
-    bool Stopped = false;   // the bot stopped its own cast for the answer
     bool Closed = false;    // something newer took its place
     bool BarGone = false;
     bool RanOut = false;  // with BarGone: at its foreseeable end
@@ -199,6 +201,23 @@ inline uint32 FirstLook(uint32 surpriseMs, uint32 lookMs, uint32 nowMs)
     return surpriseMs ? Later(surpriseMs, nowMs - lookMs) : nowMs;
 }
 
+// The bot has not noticed it yet: it knows nothing of it
+inline bool Unnoticed(Event const& event, uint32 nowMs) { return Before(nowMs, event.AtMs); }
+
+// What the bot would have noticed at its next look it notices now or at noticedMs (0: now), if that is sooner: it has
+// begun to follow the unit
+inline void NoticeSooner(Event& event, uint32 noticedMs, uint32 nowMs)
+{
+    uint32 const atMs = noticedMs ? Later(noticedMs, nowMs) : nowMs;
+    if (event.Answered || !Before(atMs, event.AtMs))
+        return;
+
+    uint32 const soonerMs = event.AtMs - atMs;
+    event.AtMs -= soonerMs;
+    event.DueMs -= soonerMs;
+    event.FloorMs -= soonerMs;
+}
+
 inline uint32 Due(Event const& event) { return event.DueMs; }
 
 // From now to the due time, 0 once it is over
@@ -233,8 +252,8 @@ inline bool Ready(Event const& event, uint32 nowMs) { return CanPass(event, nowM
 // The bot's reaction to it runs and occupies the bot: until the answer is due, whether one can be given then or not
 inline bool IsOpen(Event const& event, uint32 nowMs)
 {
-    return Before(nowMs, event.DueMs) && !event.Answered && !event.BarGone && CanPass(event, nowMs) &&
-           nowMs - event.LastLookMs <= QuietGapMs;
+    return Before(nowMs, event.DueMs) && !Unnoticed(event, nowMs) && !event.Answered && !event.BarGone &&
+           CanPass(event, nowMs) && nowMs - event.LastLookMs <= QuietGapMs;
 }
 
 inline uint32 OpenEvents(Ring const& ring, uint32 nowMs, Event const* except = nullptr)
@@ -348,6 +367,7 @@ inline Event& Open(Ring& ring, Bot const& bot, ReactionParams const& params, Key
         if (!event.What.Identity)
             event.What.Identity = key.Identity;
 
+        NoticeSooner(event, key.NoticedMs, nowMs);
         return event;
     }
 
@@ -367,6 +387,9 @@ inline Event& Open(Ring& ring, Bot const& bot, ReactionParams const& params, Key
         event.What.StartMs = event.AtMs;
 
     event.SeenStartMs = event.What.StartMs;
+    if (key.NoticedMs)
+        event.AtMs = Later(event.AtMs, key.NoticedMs);
+
     event.SeenId = key.Id;
     event.LastLookMs = nowMs;
 
@@ -399,12 +422,16 @@ inline void Add(Ring& ring, Event& event, Bot const& bot, ReactionParams const& 
     if (event.Added || event.Answered)
         return;
 
-    bool const predicted = additions.Predicted && bot.Types.AnticipateShare > 0.0f;
+    bool const predicted = additions.Expects == ReactionExpects::This && bot.Types.AnticipateShare > 0.0f;
+    bool const misled = additions.Expects == ReactionExpects::Other && bot.Types.WrongShare > 0.0f;
     bool const choice = !predicted && additions.Options >= 2;
     uint32 const load = std::min(OpenEvents(ring, nowMs, &event), params.Load.MaxEvents);
     event.Added = true;
     event.Category = additions.Category;
-    event.Type = predicted ? ReactionType::Anticipated : (choice ? ReactionType::Choice : ReactionType::Simple);
+    event.Type = predicted ? ReactionType::Anticipated
+                 : misled  ? ReactionType::Misled
+                 : choice  ? ReactionType::Choice
+                           : ReactionType::Simple;
     event.Options = static_cast<uint8>(std::min<uint32>(additions.Options, 255));
     event.Load = static_cast<uint8>(load);
     event.Ease = additions.Ease;
@@ -418,7 +445,8 @@ inline void Add(Ring& ring, Event& event, Bot const& bot, ReactionParams const& 
     uint64 const hash = KeyHash(bot, event.What);
     uint32 const saved =
         predicted ? event.DrawMs - AnticipatedMs(event.DrawMs, bot.Types.AnticipateShare, params.MinMs) : 0;
-    uint32 const added = event.CostMs + (event.Behind ? BehindPenaltyMs(params, hash) : 0) +
+    uint32 const added = event.CostMs + (misled ? MisledMs(event.DrawMs, bot.Types.WrongShare) : 0) +
+                         (event.Behind ? BehindPenaltyMs(params, hash) : 0) +
                          (event.Switched ? SwitchCostMs(params, hash) : 0);
     event.DueMs = Later(event.DueMs + added - saved, event.FloorMs);
 }
@@ -514,16 +542,6 @@ inline void Pick(Event& event, uint32 barEndMs)
 
 // No answer can come in time (or need come): none for this event any more
 inline void Skip(Event& event) { event.Skipped = true; }
-
-// The reaction has been had elsewhere (the bot stopped its own cast for this answer): due now, nothing added
-inline void MakeDue(Event& event, uint32 nowMs)
-{
-    event.Skipped = false;
-    event.Missed = false;
-    event.Added = true;
-    if (Before(nowMs, event.DueMs))
-        event.DueMs = nowMs;
-}
 
 // From now to the earliest due time ahead, UINT32_MAX without one: a timer of the bot. One that is over is not named,
 // or the timer would never rest. What has no visible start is over once the bot has not looked for QuietGapMs, so where

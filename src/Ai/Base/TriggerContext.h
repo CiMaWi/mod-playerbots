@@ -11,7 +11,6 @@
 #include "BotStateTriggers.h"
 #include "ControlStrategy.h"
 #include "CureTriggers.h"
-#include "DispelStrategy.h"
 #include "FishingTriggers.h"
 #include "GenericTriggers.h"
 #include "GroupProvisions.h"
@@ -34,6 +33,7 @@
 #include "SpecRowTrigger.h"
 #include "StrikeTotemAction.h"
 #include "StuckTriggers.h"
+#include "Thrift.h"
 #include "TravelTriggers.h"
 #include "UseBuffsStrategy.h"
 #include "WaitForAttackTriggers.h"
@@ -115,7 +115,6 @@ public:
         creators["not dps target active"] = &TriggerContext::not_dps_target_active;
         creators["cc ready"] = &TriggerContext::cc_ready;
         creators["own cc target"] = &TriggerContext::own_cc_target;
-        creators["dispel cc on party"] = &TriggerContext::dispel_cc_on_party;
         creators["search hidden"] = &TriggerContext::search_hidden;
         creators["world pvp retreat"] = &TriggerContext::world_pvp_retreat;
         creators["enemy keeps away"] = [](PlayerbotAI* botAI) { return new EnemyKeepsAwayTrigger(botAI); };
@@ -135,6 +134,7 @@ public:
         creators["high aoe"] = &TriggerContext::HighAoe;
 
         creators["healer should attack"] = &TriggerContext::healer_should_attack;
+        creators["mana to spare"] = &TriggerContext::mana_to_spare;
         creators["medium aoe and healer should attack"] = &TriggerContext::medium_aoe_and_healer_should_attack;
 
         creators["has area debuff"] = &TriggerContext::HasAreaDebuff;
@@ -356,6 +356,7 @@ private:
     static Trigger* MediumAoe(PlayerbotAI* botAI) { return new MediumAoeTrigger(botAI); }
     static Trigger* HighAoe(PlayerbotAI* botAI) { return new HighAoeTrigger(botAI); }
     static Trigger* healer_should_attack(PlayerbotAI* botAI) { return new HealerShouldAttackTrigger(botAI); }
+    static Trigger* mana_to_spare(PlayerbotAI* botAI) { return new ManaToSpareTrigger(botAI); }
     static Trigger* medium_aoe_and_healer_should_attack(PlayerbotAI* botAI) { return new TwoTriggers(botAI, "medium aoe", "healer should attack"); }
     static Trigger* HasAreaDebuff(PlayerbotAI* botAI) { return new HasAreaDebuffTrigger(botAI); }
     static Trigger* combat_start(PlayerbotAI* botAI) { return new CombatStartTrigger(botAI); }
@@ -392,7 +393,6 @@ private:
     static Trigger* not_dps_target_active(PlayerbotAI* botAI) { return new NotDpsTargetActiveTrigger(botAI); }
     static Trigger* cc_ready(PlayerbotAI* botAI) { return new CcReadyTrigger(botAI); }
     static Trigger* own_cc_target(PlayerbotAI* botAI) { return new OwnCcTargetTrigger(botAI); }
-    static Trigger* dispel_cc_on_party(PlayerbotAI* botAI) { return new DispelCcOnPartyTrigger(botAI); }
     static Trigger* search_hidden(PlayerbotAI* botAI) { return new SearchHiddenTrigger(botAI); }
     static Trigger* world_pvp_retreat(PlayerbotAI* botAI) { return new WorldPvpRetreatTrigger(botAI); }
     static Trigger* fight_lost(PlayerbotAI* botAI) { return new FightLostTrigger(botAI); }

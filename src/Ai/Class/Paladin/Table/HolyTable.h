@@ -28,11 +28,13 @@ inline constexpr auto HolyRows = spec::Rows(
     // critical health, cancelled right after it is up; Divine Favor (its crit on the next heal, part of the cost back
     // by Illumination) just before Holy Light on a critical member
     ProtectRows, spec::Heal("holy shock on party", HealthTier::Critical),
-    spec::Heal("divine sacrifice", HealthTier::Low, HealScope::GroupHard),
-    spec::Heal("cancel divine sacrifice", HealthTier::Low, HealScope::GroupHard).When(spec::Has("divine sacrifice")),
-    spec::Heal("divine sacrifice", HealthTier::Critical),
-    spec::Heal("cancel divine sacrifice", HealthTier::Critical).When(spec::Has("divine sacrifice")),
-    spec::Heal("divine favor", HealthTier::Critical), spec::Heal("holy light on party", HealthTier::Critical),
+    spec::Heal("divine sacrifice", HealthTier::Low, HealScope::GroupHard).AtOnce(),
+    spec::Heal("cancel divine sacrifice", HealthTier::Low, HealScope::GroupHard)
+        .AtOnce()
+        .When(spec::Has("divine sacrifice")),
+    spec::Heal("divine sacrifice", HealthTier::Critical).AtOnce(),
+    spec::Heal("cancel divine sacrifice", HealthTier::Critical).AtOnce().When(spec::Has("divine sacrifice")),
+    spec::Heal("divine favor", HealthTier::Critical).AtOnce(), spec::Heal("holy light on party", HealthTier::Critical),
     spec::Heal("holy light on party", HealthTier::Low), spec::Heal("holy light on party", HealthTier::Medium),
     spec::Heal("flash of light on party", HealthTier::Medium),
     // near full health Flash of Light, Holy Light standing in for it
@@ -40,8 +42,10 @@ inline constexpr auto HolyRows = spec::Rows(
     spec::Heal("holy light on party", HealthTier::AlmostFull),
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
-    // Rotation: the heals under the shield, Beacon of Light and Sacred Shield on the main tank, then the cooldowns
-    BubbleHealRows, SnareRows, spec::Renewal("beacon of light on main tank", Subject::Tank),
+    // Rotation: the heals under the shield, Beacon of Light (in an arena only before the gates open, VM25) and Sacred
+    // Shield on the main tank, then the cooldowns
+    BubbleHealRows, SnareRows,
+    spec::Renewal("beacon of light on main tank", Subject::Tank).When(spec::Trigger("mana to spare")),
     spec::Renewal("sacred shield on main tank", Subject::Tank), ThreatRows, race::RaceCooldownRows,
     spec::Cooldown("avenging wrath", spec::CooldownUse::Damage).When(spec::Trigger("medium group heal setting")),
     spec::Recover("divine illumination", spec::ManaTier::Medium), HoldRows,

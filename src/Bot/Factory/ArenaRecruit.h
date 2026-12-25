@@ -11,6 +11,7 @@
 #include "ObjectGuid.h"
 
 class ChatHandler;
+class Player;
 
 // Scouting (Playerbots.ArenaRecruit.*): a real player's arena team invite to a random bot goes through a hidden rule.
 // The bot accepts only if it is not loyal to a winning team and the inviter's team rating is near what the bot
@@ -64,6 +65,10 @@ public:
     // Pure: the decision, detail gets the numbers behind it
     static RecruitResult Decide(RecruitInput const& input, RecruitParams const& params, RecruitDetail& detail);
     static char const* ResultName(RecruitResult result);
+
+    // World thread (the core's invitation): a person may invite a random bot out of a bot team of the same size,
+    // which it leaves in ProcessInvite; the core refuses everybody else who has a team
+    static bool MayInvite(Player* inviter, Player* target, uint32 targetTeamId);
 
     // World thread (ArenaTeamRecruitOperation): decides an invite the bot got, speaks, accepts or declines it
     static void ProcessInvite(ObjectGuid botGuid, ObjectGuid inviterGuid);

@@ -20,7 +20,8 @@ class Player;
 // sets in Factory/LoadoutStoreRules.h). A stored item keeps its item_instance row and has no character_inventory row,
 // as a mailed item; while the bot is online the store holds it as an Item that is in no container, no world and no
 // update queue. A row of set 3 only marks a worn PvP item. The only mover of stored items (R1). World thread only,
-// except WearsPvpSet.
+// except WearsPvpSet, and StoredSlots and StoredItem, which the bot's own map thread may read too: the world thread,
+// the only writer, waits while maps update (MapMgr::Update). It changes nothing on the item.
 namespace LoadoutStore
 {
 // One swap's writes (WLO5b, the two databases' crash window): a primitive given a batch adds its writes to it, and
@@ -67,6 +68,10 @@ std::string Unmark(Player* bot, uint8 slot, Batch* batch = nullptr);
 // Test-only (fixture pvpset): a new item of the bot (Item::CreateItem, in no container) into a set 0-2 under key: its
 // store row, then its item_instance row. "" when added (the store owns the Item), else the refusal (the caller's)
 std::string Add(Player* bot, uint8 set, uint8 key, Item* item, Batch* batch = nullptr);
+
+// The item stored under the set's key (sets 0-2) saved after a change of its enchants or gems, which put it into its
+// owner's update queue: taken from it, its item_instance row written. False when none is stored there
+bool SaveItem(Player* bot, uint8 set, uint8 key, Batch* batch = nullptr);
 
 // Loadouts WLO7, test-only (the ladder's grant on a test server, fixture pvpset): the item stored under a set-1 key
 // destroyed: its item row's delete, then its store row's (LoadoutGrantRules::DiscardWrites). "" when discarded, else

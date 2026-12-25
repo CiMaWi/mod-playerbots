@@ -438,6 +438,7 @@ PvpTestFightJob::PvpTestFightJob(PvpTestFightParams const& params, PvpTestSide s
 
     _loginRequested.assign(_members.size(), false);
     _arrived.assign(_members.size(), false);
+    _absentChecks.assign(_members.size(), 0);
     _origins.assign(_members.size(), Origin());
     _creatures.assign(_members.size(), ObjectGuid::Empty);
 
@@ -834,6 +835,10 @@ bool PvpTestFightJob::GatherMember(size_t index)
         return false;
     }
 
+    // As in an arena's gathering: a bot that fights a creature leaves that fight
+    if (player->IsInCombat())
+        player->CombatStopWithPets(true);
+
     return !player->IsInCombat();
 }
 
@@ -938,8 +943,17 @@ void PvpTestFightJob::UpdateArrive()
             return;
         }
 
+        bool const settled = player->IsInWorld() && !player->IsBeingTeleported();
+        // Killed at the spot before the start: it rises and the others wait for it
+        bool const died = settled && !player->IsAlive();
+        if (died)
+        {
+            player->ResurrectPlayer(1.0f);
+            player->SpawnCorpseBones();
+        }
+
         PvpTestFightRules::Place const& spot = _params.Spots[index];
-        bool const there = player->IsInWorld() && !player->IsBeingTeleported() && player->GetMapId() == spot.Map &&
+        bool const there = settled && !died && player->GetMapId() == spot.Map &&
                            player->GetExactDist2d(spot.X, spot.Y) < ArrivalRadius;
         _arrived[index] = there;
         if (!there)
@@ -1423,9 +1437,35 @@ void PvpTestFightJob::UpdateDuel()
     }
 }
 
+bool PvpTestFightJob::AllPresent()
+{
+    bool all = true;
+    for (size_t index = 0; index < _members.size(); ++index)
+    {
+        Player const* const player = ObjectAccessor::FindConnectedPlayer(_members[index]);
+        switch (PvpTestRecordRules::CheckPresence(player && player->IsInWorld(), _absentChecks[index]))
+        {
+            case PvpTestRecordRules::Presence::Gone:
+                _result.FightMs = _totalMs - _fightStartMs;
+                Fail(Acore::StringFormat("{} left the world during the fight", _names[index]));
+                return false;
+            case PvpTestRecordRules::Presence::Away:
+                all = false;
+                break;
+            case PvpTestRecordRules::Presence::There:
+                break;
+        }
+    }
+
+    return all;
+}
+
 // Ends when one side has nobody left alive; the survivors are pointed at living opponents
 void PvpTestFightJob::UpdateBrawl()
 {
+    if (!AllPresent())
+        return;
+
     std::array<std::vector<std::pair<size_t, Player*>>, 2> living;
     for (size_t index = 0; index < _members.size(); ++index)
     {

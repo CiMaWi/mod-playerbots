@@ -1250,6 +1250,7 @@ private:
             option.reason = wish.reason;
             option.minutes = candidate.walkMinutes + wish.stayMinutes;
             option.expected = WorthOf(wish);
+            option.forced = _situation.objectivesForced;
             // WOP22: it asks for a party first, at its side's camp
             if (Objectives::NeedsParty(row, facts))
             {

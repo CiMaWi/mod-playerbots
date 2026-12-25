@@ -59,10 +59,6 @@ struct PvpTestCcCounters
     X(FocusDiff, "focusDiff") \
     /* G4b: CC casts (a CC DR group) that went on the planned CC target (arena: moon; else the kept one) */ \
     X(CcOnTarget, "ccOnTarget") \
-    /* G4c: |landing - end of the team's previous loss-of-control CC| of a CC the bot picked as a chain */ \
-    X(ChainGapMs, "chainGapMs") \
-    /* G4c: those landings (the mean gap is chainGapMs / chains; G4c-d: picked chains only) */ \
-    X(Chains, "chains") \
     /* G4c: ms the bot's loss-of-control CC stayed on enemy players (the CC uptime) */ \
     X(CcHeldMs, "ccHeldMs") \
     /* G4c-b: own breaks by an area, cone or chain spell */ \
@@ -75,16 +71,6 @@ struct PvpTestCcCounters
     X(OppTrinkets, "oppTrinkets") \
     /* G4c-b: enemy dispels of the team's CC the bot's opponent memory learned */ \
     X(OppDispels, "oppDispels") \
-    /* G4c-d: the overlap of those chains (landing before the end), summed: the signed gap sum is chainGapMs - 2 * \
-       chainEarlyMs */ \
-    X(ChainEarlyMs, "chainEarlyMs") \
-    /* G4c-d: chains whose bot was still casting at the chain's moment */ \
-    X(ChainBusy, "chainBusy") \
-    /* G4c-d: the bot's other loss-of-control landings that follow the team's CC (a re-CC of a freed target, a \
-       rotation, racial or pet stun) */ \
-    X(ReCcs, "reCcs") \
-    /* G4c-d: their |gap|, summed */ \
-    X(ReCcGapMs, "reCcGapMs") \
     /* G5a: the CC's age (ms since it landed) at every break (CF.340: whoever decided it), summed (the mean is \
        breakMs / (cc.trinket + cc.racialBreak)) */ \
     X(BreakMs, "breakMs") \
@@ -104,21 +90,7 @@ struct PvpTestCcCounters
     /* G5b: enemy heals the bot saw finish (the opponent memory's casts seen to their end), counted once per heal \
        by the lowest-guid bot of the group alive in the map */ \
     X(IntHealDone, "intHealDone") \
-    /* G5c-c: damage casts the bot let go for an expected cast heal (HoldPolicy 1) */ \
-    X(IntHold, "intHold") \
-    /* G5c-c: hold episodes (from the first held cast to its reset, a heal kick or the match end) */ \
-    X(IntHoldEpisodes, "intHoldEpisodes") \
-    /* G5c-c: episodes that ended with a heal kicked */ \
-    X(IntHoldPaid, "intHoldPaid") \
-    /* G5c-c: episodes that ended with no heal bar of the healer seen (instants only or none) */ \
-    X(IntHoldVain, "intHoldVain") \
-    /* G5c-c: episodes that ran past the bot's longest hold (its damage casts kicked again) */ \
-    X(IntHoldExpired, "intHoldExpired") \
-    /* G4e: interrupts on the bot's focus target (not its target) */ \
-    X(FocusKick, "focusKick") \
-    /* G4e: crowd control on the bot's focus target (not its target) */ \
-    X(FocusCc, "focusCc") \
-    /* G4e: interrupts on an enemy that was neither the bot's target nor its focus */ \
+    /* G4e: interrupts on an enemy that was not the bot's target */ \
     X(SwitchKick, "switchKick") \
     /* G5e: casts the bot cancelled on purpose as a bait */ \
     X(Fakes, "fakes") \
@@ -146,10 +118,6 @@ struct PvpTestCcCounters
     X(MeleeNearMs, "meleeNearMs") \
     /* G3a: FleeAction executions of a bot in a counted match */ \
     X(FleeRuns, "fleeRuns") \
-    /* CF.340: the Interrupt tactic's decisions (BotTactics::DecideInterrupt, one per enemy cast) */ \
-    X(IntDecided, "intDecided") \
-    /* CF.340: casts of the Dispel tactic's dispel cc on party */ \
-    X(DispelCcCasts, "dispelCcCasts") \
     /* VG4: ms on a target the bot cannot act on (out of sight or, held in place, out of reach; not hurt below) */ \
     X(TargetIdleMs, "targetIdleMs") \
     /* VG4: ms on a target that lets half of the bot's damage or less through */ \
@@ -215,7 +183,11 @@ struct PvpTestCcCounters
     X(TrPushPrice, "trPushPrice") \
     /* VA3: readings compared with a mate's while both were free, and those that agreed */ \
     X(TrPairs, "trPairs") \
-    X(TrSame, "trSame")
+    X(TrSame, "trSame") \
+    /* VS20: verdicts to use a big cooldown on an enemy player, and those with the enemy farther than \
+       TargetRules::NEAR_S */ \
+    X(BigUsed, "bigUsed") \
+    X(BigFar, "bigFar")
 
 enum class TacticCounter : uint8
 {
