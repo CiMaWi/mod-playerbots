@@ -15,6 +15,16 @@
 class PlayerbotAI;
 class Unit;
 
+// What a life estimate reads of the fight, whichever enemy it is for: read once by who asks for several
+struct LifeReading
+{
+    float groupDps = 0.0f;
+    float othersDps = 0.0f;  // of it, without the bot's own share
+    uint32 attackers = 0;
+};
+LifeReading ReadLife(PlayerbotAI* botAI);
+float EstimatedLifeSeconds(LifeReading const& reading, Unit* target, bool othersOnly = false);
+
 // The seconds `target` still lives by "estimated group dps" (LifeRules.h); every reader of a life asks here. That
 // number is made for creatures: against a player (or what a player owns), who moves, holds, heals and is held, the bots
 // do about a quarter of it (level 80, 2026-12-23: 350 to 900 a second where it says 2,400), and with the whole of it no
@@ -36,7 +46,9 @@ class EstimatedGroupDpsValue : public FloatCalculatedValue
 {
 public:
     EstimatedGroupDpsValue(PlayerbotAI* botAI)
-        : FloatCalculatedValue(botAI, "estimated group dps", 20 * IN_MILLISECONDS) {}
+        : FloatCalculatedValue(botAI, "estimated group dps", 20 * IN_MILLISECONDS)
+    {
+    }
 
 public:
     float Calculate() override;

@@ -95,6 +95,11 @@ inline constexpr auto GraspRow =
     spec::Rows(spec::Renewal("nature's grasp", Subject::Self).When(spec::Trigger("being attacked")));
 
 // Rebirth on a party member dead in combat (Balance, Restoration, Cat)
+// KE5a (KE.13): one Innervate row for the three druid tables; the receiver rule picks a healer low on mana, else the
+// druid below the medium mana line
+inline constexpr auto InnervateRow =
+    spec::Rows(spec::Cooldown("innervate", spec::CooldownUse::Recover).When(spec::Trigger("innervate due")));
+
 inline constexpr auto RebirthRow =
     spec::Rows(spec::Cooldown("rebirth", spec::CooldownUse::Revive).When(spec::Trigger("combat party member dead")));
 

@@ -39,6 +39,7 @@
 #include "CombatRecord.h"
 #include "Config.h"
 #include "CornerSearchTally.h"
+#include "CreatureHealers.h"
 #include "DBUpdater.h"
 #include "DangerRules.h"
 #include "DatabaseEnv.h"
@@ -74,6 +75,7 @@
 #include "Matchmaker.h"
 #include "NaturalCast.h"
 #include "NaturalTrace.h"
+#include "NewRpgDoFish.h"
 #include "ObjectiveBoard.h"
 #include "ObjectiveCatalog.h"
 #include "ObjectiveTokens.h"
@@ -562,9 +564,13 @@ public:
 
     void OnPlayerBeforeLogout(Player* player) override
     {
-        // A bot's mailbox or bank visit ends with its row while its AI is still there (any logout path)
+        // A bot's mailbox or bank visit and its fishing trip end with their row while its AI is still there (any logout
+        // path); the core saves the character after this hook, so the weapons are saved in hand
         if (PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player))
+        {
             BankMail::EndVisits(botAI, BankMail::VisitEnd::Logout);
+            NewRpgDoFishAction::OnLogout(botAI);
+        }
 
         WorldLog::WriteLogoutCarry(player);
 
@@ -1082,6 +1088,7 @@ public:
         CheckMountStateAction::LoadPreferredMounts();
         BotStores::RegisterForget("preferred mounts", CheckMountStateAction::ForgetBot);
         Awareness::LoadCasting();  // AS28: the creature kinds that keep a spell's range, from the scripts just loaded
+        LoadCreatureHealers();     // KE2h: the creature kinds that heal, from the same spells and scripts
 
         // pathing PA199e: one query, an immutable table before any bot runs; the gather index asks it (PB13g)
         UnreachedSpawns::Load();

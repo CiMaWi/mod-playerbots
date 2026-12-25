@@ -78,9 +78,7 @@ Gather::Gatherer GathererOf(Player* bot, Materials::Rates const& rates)
     Gather::Gatherer gatherer;
     for (uint16 const skill : {SKILL_HERBALISM, SKILL_MINING, SKILL_SKINNING})
         gatherer.skills.push_back({skill, bot->GetSkillValue(skill), bot->GetMaxSkillValue(skill)});
-    gatherer.rates = rates;
-    gatherer.rates.runSpeed = bot->GetSpeed(MOVE_RUN);
-    gatherer.server = sGatherNodeMgr.Rates();
+    Gather::SetRates(gatherer, rates, sGatherNodeMgr.Rates(), bot->GetSpeed(MOVE_RUN));
     return gatherer;
 }
 

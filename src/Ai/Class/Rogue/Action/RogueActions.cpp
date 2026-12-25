@@ -83,16 +83,6 @@ bool CastHungerForBloodAction::isUseful()
     return target && target->HasAuraState(AURA_STATE_BLEEDING) && CastBuffSpellAction::isUseful();
 }
 
-// KC16f review: the base's relieve pick has no health term (no relieve tool breaks by damage), so a stun is due on
-// every attacker of a non-tank; Kidney Shot spends combo points, which a healthy victim needs for the finishers
-bool CastKidneyShotReliefAction::isUseful()
-{
-    Unit* const target = GetTarget();
-    Unit* const victim = target ? target->GetVictim() : nullptr;
-    return victim && victim->GetHealthPct() < static_cast<float>(sPlayerbotAIConfig.MediumHealth) &&
-           CastRelieveSpellAction::isUseful();
-}
-
 bool CastTricksOfTheTradeOnMainTankAction::isUseful()
 {
     return CastSpellAction::isUseful() && AI_VALUE2(float, "distance", GetTargetName()) < 20.0f;

@@ -1796,8 +1796,9 @@ std::size_t MetOf(Store const& store, SteeringRules::AttentionList const& attent
 }
 
 // What the awareness picture says of a creature (AS.51): whether the bot takes it (a unit the picture lacks is
-// unknown). A creature the combat engine dropped is left while its mark lasts (AS18c fix round 2): the attack door
-// refuses it. A creature that is left may be one to pull (AV.53), or that is still to be asked
+// unknown). A creature the combat engine dropped or the bot left as out of reach is left while its mark holds (AS18c
+// fix round 2): the attack door refuses it, and no pull of it is asked about. Another one that is left may be one to
+// pull (AV.53), or that is still to be asked
 enum class PullSaid : std::uint8_t
 {
     No,
@@ -1806,16 +1807,18 @@ enum class PullSaid : std::uint8_t
 };
 PullSaid Judge(PlayerbotAI* botAI, SteeringRules::Met& met)
 {
-    AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, met.unit.id, Awareness::PullAsk::Kept);
-    EngineRules::DropMarks const& dropped = botAI->EngineDropMarks();
-    bool const refused =
-        !dropped.Empty() && dropped.Holds(met.unit.id, static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count()));
+    // The unit is looked up for a running mark alone
+    Unit* const unit =
+        botAI->EngineDropMarks().Holds(met.unit.id, static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count()))
+            ? ObjectAccessor::GetUnit(*botAI->GetBot(), ObjectGuid(met.unit.id))
+            : nullptr;
+    bool const refused = unit && CombatTarget::Marked(botAI, unit);
+    AwarenessRules::TargetAnswer const answer =
+        Awareness::JudgeTarget(botAI, met.unit.id, refused ? Awareness::PullAsk::None : Awareness::PullAsk::Kept);
     met.judged = answer.take && !refused                                  ? SteeringRules::Judged::Take
                  : answer.reason == AwarenessRules::TargetReason::Unknown ? SteeringRules::Judged::Unknown
                                                                           : SteeringRules::Judged::Leave;
-    return answer.asks                                                 ? PullSaid::Asks
-           : !answer.take && !refused && answer.planned && answer.pull ? PullSaid::Yes
-                                                                       : PullSaid::No;
+    return answer.asks ? PullSaid::Asks : !answer.take && answer.planned && answer.pull ? PullSaid::Yes : PullSaid::No;
 }
 
 // The walk's row (AS18b): kind walk, the choice or `back`, its reason, ref the creature's entry. AT2a: a creature's row

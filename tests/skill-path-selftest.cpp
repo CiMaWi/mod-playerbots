@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "AuctionBuyList.h"
+#include "CatchUpRules.h"
 #include "GearWorthRules.h"
 #include "ItemWorthRules.h"
 #include "MaterialRules.h"
@@ -44,6 +45,7 @@
 #include "QuestBill.h"
 #include "RecipeIndex.h"
 #include "RecipeTerms.h"
+#include "ScrollWorthRules.h"
 #include "SessionRules.h"
 #include "SkillPathBridge.h"
 #include "SkillPathRules.h"
@@ -80,6 +82,47 @@ void Check(bool ok, std::string const& what)
         ++failed;
         std::cout << "FAIL: " << what << '\n';
     }
+}
+
+// Economy 2 ED8a: a catch-up trip goes to a zone the bot plays before a nearer strange one (EC.11)
+void CheckPlayedZones()
+{
+    constexpr std::uint32_t HOME = 10, LOW = 20, FOE = 30, HIGH = 40;
+    constexpr std::uint16_t MINING = 186;
+    constexpr std::uint32_t LEVEL = 25;
+    // zone, low, high, map, open
+    std::vector<SkillPathBridge::ZoneBracket> const zones = {{HOME, 20, 30, 0, true},
+                                                             {LOW, 5, 15, 0, true},
+                                                             {FOE, 5, 15, 0, false},
+                                                             {HIGH, LEVEL + 10, LEVEL + 20, 0, true}};
+    auto const spot = [](std::uint32_t zone, std::uint32_t required, float x)
+    {
+        CatchUp::Spot made;
+        made.skill = MINING;
+        made.required = required;
+        made.zone = zone;
+        made.at = {x, 0.0f, 0.0f};
+        return made;
+    };
+    SessionRules::SkillState line;
+    line.skill = MINING;
+    line.value = 1;
+    line.max = 75;
+    line.reference = 70;
+    line.nodesAboveShare = 1.0f;
+    CatchUp::Input in;
+    in.zone = HOME;
+    in.runSpeed = 7.0f;
+    in.lines = {line};
+    in.spots = {spot(HOME, 65, 500.0f), spot(FOE, 1, 1000.0f), spot(HIGH, 1, 2000.0f), spot(LOW, 1, 4000.0f)};
+    std::vector<CatchUp::Plan> const nearest = CatchUp::Plans(in);
+    Check(nearest.size() == 1 && nearest[0].zone == FOE, "ED8a control: without played zones the nearest wins");
+    in.played = SkillPathBridge::PlayedZones(zones, LEVEL);
+    std::vector<CatchUp::Plan> const plans = CatchUp::Plans(in);
+    Check(plans.size() == 1 && plans[0].zone == LOW && plans[0].tier == CatchUp::Tier::Played,
+          "ED8a: a played zone wins over a nearer zone of the other side and over one too high (zone " +
+              std::to_string(plans.empty() ? 0 : plans[0].zone) + ")");
+    Check(in.played == std::vector<std::uint32_t>{HOME, LOW}, "ED8a: the own side's zones, lower ones too");
 }
 
 bool Near(double a, double b) { return std::abs(a - b) <= 1e-6 * std::max(1.0, std::abs(b)); }
@@ -2074,6 +2117,157 @@ void CheckPartRecipes()
     Check(!needOf(poor, SMELT) && !wants(poor, ORE), "WPC50 (e): not one it cannot pay for");
 }
 
+// A market where an item sold at `typical`; buyers asked for `asked` units at up to `limit` each and did not get them,
+// and `offered` units stand at that limit
+void AddAsked(AuctionIndex::Snapshot& snapshot, std::uint32_t item, std::uint32_t typical, std::uint32_t asked,
+              std::uint32_t limit = 0, std::uint32_t offered = 0)
+{
+    AuctionIndex::ItemEntry& entry = snapshot.items[item];
+    entry.typical.unitPrice = typical;
+    entry.typical.sample = 10;
+    entry.typical.weight = 10.0;
+    if (asked)
+    {
+        entry.unmet.asks = 1;
+        entry.unmet.units = asked;
+        entry.unmet.limits = {limit};
+        entry.unmet.topLimit = limit;
+    }
+    entry.offers.units = offered;
+    entry.offers.auctions = offered ? 1 : 0;
+    entry.offers.cheapestUnitBuyout = offered ? limit : 0;
+}
+
+// ED5e: a part buyers ask for in vain has no auction source for a bot that can learn or knows its recipe. The smith of
+// CheckPartRecipes with bars that sold below what their ore costs it
+void CheckAskedPart()
+{
+    constexpr std::uint32_t PLATE = 9993;
+    constexpr std::uint32_t R_PLATE = 9004;
+    constexpr std::uint32_t FEE = 900;
+    constexpr std::uint32_t TYPICAL = 10;
+    World world;
+    world.recipes = {MakeRecipe(MINER, SMELT, BAR, {{ORE, 1}}, 155, 185, 1500),
+                     MakeRecipe(SMITH, R_AXE, AXE, {{BAR, 2}}, 200, 230, 3000),
+                     MakeRecipe(SMITH, R_PLATE, PLATE, {{BAR, 4}}, 220, 250, 3000)};
+    Trainer(world.recipes[0], 125, FEE);
+    Trainer(world.recipes[2], 185, 100);
+    world.rungs = Ladder(SMITH, 2018);
+    for (Rung const& rung : Ladder(MINER, 2575))
+        world.rungs.push_back(rung);
+    for (std::uint32_t const id : {ORE, BAR, AXE, PLATE})
+        world.items.push_back(Fact(id));
+    world.nodes = {{SAFE_ZONE, MINER, 1, 1731, 40, 60.0f, ORE, 2.0}};
+    PathBot smith = HandBot();
+    smith.level = 40;
+    smith.skills = {{SMITH, 170, 225}, {MINER, 150, 225}};
+    smith.knownRecipes = {R_AXE};
+    smith.uses = {{PLATE, 0, 50000.0f, 40}};
+    RecipeIndex const index = world.Index();
+    PathBot knows = smith;
+    knows.knownRecipes.push_back(SMELT);
+    PathWorld const unlisted = WorldOf(index, world);
+    double const made = Materials::Pricer(index, Weigher(knows, unlisted).MaterialBot(MINER, 150)).UnitCost(BAR).value;
+    std::uint32_t const sells = static_cast<std::uint32_t>(made) - 2;
+    std::cout << "a bar made costs " << made << ", sold at " << TYPICAL << ", at the vendor " << sells << "\n";
+    Check(TYPICAL < sells, "ED5e: the fixture's bars are cheaper at the auction, then at the vendor, than made");
+    auto const pathOf =
+        [](PathBot const& bot, RecipeIndex const& of, World const& facts, std::uint32_t asked, std::uint32_t offered)
+    {
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        AddAsked(*snapshot, BAR, TYPICAL, asked, TYPICAL, offered);
+        PathWorld paths = WorldOf(of, facts);
+        paths.market = {snapshot, {}, {}, {}};
+        return Weighed(bot, paths);
+    };
+    auto const learns = [](Path const& path)
+    {
+        return std::any_of(path.needs.begin(), path.needs.end(),
+                           [](Purchase const& need) { return need.spell == SMELT; });
+    };
+    auto const wants = [](Path const& path, std::uint32_t item)
+    {
+        return std::any_of(path.wants.begin(), path.wants.end(),
+                           [item](Want const& want) { return want.item == item; });
+    };
+    auto const buysBars = [&](Path const& path)
+    {
+        SkillPath::Material const* const bars = MaterialOf(path, BAR);
+        return path.chosen != NONE && !learns(path) && wants(path, BAR) && !wants(path, ORE) && bars &&
+               bars->source == static_cast<std::uint8_t>(Materials::Kind::Auction);
+    };
+
+    Path const vain = pathOf(smith, index, world, 40, 0);
+    std::cout << "bars at 10, 40 asked for in vain: " << Describe(vain) << "\n";
+    Check(vain.chosen != NONE && learns(vain), "ED5e: a part asked for in vain makes its recipe a need");
+    Check(wants(vain, ORE) && !wants(vain, BAR) && !MaterialOf(vain, BAR), "ED5e: and its ore is wanted, no bar");
+    Path const few = pathOf(smith, index, world, 40, 2);
+    Check(learns(few) && !wants(few, BAR), "ED5e: two bars listed for forty asked for are no source");
+    Path const own = pathOf(knows, index, world, 40, 0);
+    Check(own.chosen != NONE && !learns(own) && wants(own, ORE) && !wants(own, BAR),
+          "ED5e: a bot that knows the recipe makes the part asked for in vain");
+
+    Check(buysBars(pathOf(smith, index, world, 0, 0)), "ED5e control: nobody asked in vain: bought, nothing learned");
+    Check(buysBars(pathOf(smith, index, world, 40, 40)), "ED5e control: listed and cheaper: bought, nothing learned");
+    PathBot novice = smith;
+    novice.skills = {{SMITH, 170, 225}, {MINER, 100, 150}};
+    Check(buysBars(pathOf(novice, index, world, 40, 0)),
+          "ED5e: a recipe out of reach keeps the auction, so the want and its ask stay");
+
+    World oreless = world;
+    oreless.nodes.clear();
+    RecipeIndex const orelessIndex = oreless.Index();
+    Path const nobody = pathOf(smith, orelessIndex, oreless, 40, 0);
+    std::cout << "  no ore anywhere: " << Describe(nobody) << "\n";
+    Check(buysBars(nobody), "ED5e: a part nobody can make for want of its ore keeps the auction, and so its ask");
+    Check(std::any_of(nobody.wants.begin(), nobody.wants.end(),
+                      [](Want const& want) { return want.item == BAR && want.worthEach > 0.0; }),
+          "ED5e: and its want has the auction's worth");
+
+    World sold = world;
+    sold.vendors = {{BAR, sells, 1, 1, 0}};
+    RecipeIndex const soldIndex = sold.Index();
+    Path const vendor = pathOf(smith, soldIndex, sold, 40, 0);
+    SkillPath::Material const* const bars = MaterialOf(vendor, BAR);
+    Check(vendor.chosen != NONE && !learns(vendor) && wants(vendor, BAR) && bars &&
+              bars->source == static_cast<std::uint8_t>(Materials::Kind::Bought),
+          "ED5e: bars a vendor always sells below their ore are bought there, nothing learned");
+
+    // a miner who climbs by its nodes and holds the bars of the plate it makes to wear: nothing learned, the bars
+    // priced
+    PathBot holder = smith;
+    holder.skills = {{SMITH, 225, 225}, {MINER, 150, 225}};
+    holder.knownRecipes = {R_AXE, R_PLATE};
+    holder.held = {{BAR, 4}};
+    World nodes = world;
+    nodes.recipes[0] = MakeRecipe(MINER, SMELT, BAR, {{ORE, 1}}, 126, 140, 1500);  // gives the miner no point
+    Trainer(nodes.recipes[0], 125, FEE);
+    nodes.nodes[0].reqSkill = 150;
+    nodes.nodes.push_back({SAFE_ZONE, MINER, 175, 1732, 40, 60.0f, STONE, 2.0});
+    nodes.items.push_back(Fact(STONE));
+    nodes.sell[STONE] = 5000;
+    RecipeIndex const nodesIndex = nodes.Index();
+    for (std::uint32_t const asked : {0u, 40u})
+    {
+        Path const held = pathOf(holder, nodesIndex, nodes, asked, 0);
+        SkillPath::Material const* const kept = MaterialOf(held, BAR);
+        std::cout << "  bars held, " << asked << " asked for: " << Describe(held) << ", worth "
+                  << (kept ? kept->copperEach : 0) << "\n";
+        Check(held.chosen != NONE && !learns(held) && kept && kept->used == 4 && !kept->wanted &&
+                  kept->copperEach == TYPICAL,
+              "ED5e: held units keep their worth, " + std::to_string(asked) + " asked for in vain");
+    }
+
+    PathBot poor = smith;
+    poor.money = FEE - 1;
+    Path const unpaid = pathOf(poor, index, world, 40, 0);
+    std::cout << "  one copper short of the fee: " << Describe(unpaid) << "\n";
+    Check(!learns(unpaid) && !unpaid.weighed.empty() &&
+              std::any_of(unpaid.weighed.begin(), unpaid.weighed.end(),
+                          [](Stretch const& stretch) { return stretch.reason == Reason::GoldShort; }),
+          "ED5e: without the fee the stretch is short of gold and the recipe no need");
+}
+
 // WPC50 (item 4): a recipe whose skill is reached is bought for its own worth. A smith at 60, its thread at a vendor:
 // (a) two helms for one slot, the one that nets more is bought, for its worth; (b) the fee it lacks; (c) worth less
 // than fee and thread; (d) known; (e) a helm it makes already leaves the better one only its difference; (f) of two
@@ -2425,6 +2619,41 @@ void CheckPerkUse()
     Check(!castOf(cheapCast) && !wantOf(cheapWant, DUST) && !wantOf(cheapWant, ESSENCE),
           "perk (c): a perk worth less than its reagents is neither cast nor wanted");
 
+    // Economy 2 ED2c: 2 strength on the ring of a level 80 bot (a gain of 0.4 percent) with 100,000 gold to spend. Its
+    // reagents cost 200 gold: more than the time the enchant saves, less than its share of the purse
+    ScrollWorth::Piece finger;
+    finger.piece.slot = 10;
+    finger.piece.fits = true;
+    finger.piece.score = 2.0f;
+    finger.itemLevel = 200;
+    ScrollWorth::Bot wearer;
+    wearer.summedScore = 500.0f;
+    wearer.level = 80;
+    wearer.earnCopperPerMinute = 500.0f;
+    wearer.hoursPerLevel = GearWorth::HoursPerLevel(80);
+    wearer.spendable = 1000000000;
+    ScrollWorth::Value const value = ScrollWorth::ValueOf(ScrollWorth::InputOf(finger, wearer), wearer);
+    World dear = world;
+    dear.vendors = {{DUST, 200000, 1, 1, 0}, {ESSENCE, 400000, 1, 1, 0}};
+    RecipeIndex const dearIndex = dear.Index();
+    // the path's word on the ring: "not_worth" or "cast"
+    auto const wordAt = [&](std::uint32_t worth) -> std::string
+    {
+        PathBot owner = holds;
+        owner.uses = {{0, R_RING, static_cast<float>(worth), 1}};
+        PathWorld const paths = WorldOf(dearIndex, dear);
+        Path const path = Weigher(owner, paths).Weigh();
+        for (SkillPath::PerkNote const& one : path.perks)
+            if (one.spell == R_RING)
+                return one.word;
+        return "";
+    };
+    std::cout << "perk use (ED2c): time worth " << value.time << ", worth " << value.worth << ", bound " << value.bound
+              << "\n";
+    Check(value.time && value.bound && wordAt(value.time) == "not_worth",
+          "perk (e): control, by the time it saves the ring's enchant is not worth its reagents");
+    Check(wordAt(value.worth) == "cast", "perk (e): by the share of the purse the same enchant is cast");
+
     World noEssence = world;
     noEssence.vendors = {{DUST, 20, 1, 1, 0}};
     RecipeIndex const bare = noEssence.Index();
@@ -2534,6 +2763,69 @@ void CheckOwnPiece()
     std::reverse(dearer.uses.begin(), dearer.uses.end());
     Check(castsOf(pathOf(dearer), R_CHEST_B) == 1,
           "own piece (e): a refused piece leaves its slot to another, whatever the wants' order");
+
+    // ED11a: two pieces for two slots, each short of a part of its own that a trainer teaches for 600 copper
+    constexpr std::uint32_t PLATES = 2854;
+    constexpr std::uint32_t STUDS = 2855;
+    constexpr std::uint32_t R_PLATES = 9104;
+    constexpr std::uint32_t R_STUDS = 9105;
+    world.recipes[0].reagents = {{PLATES, 1}};
+    world.recipes[2].reagents = {{STUDS, 1}};
+    for (auto const& [spell, item] : {std::pair{R_PLATES, PLATES}, std::pair{R_STUDS, STUDS}})
+    {
+        Recipe part = MakeRecipe(SMITH, spell, item, {{BARS, 1}}, 20, 40, 3000);
+        Trainer(part, 20, 600);
+        world.recipes.push_back(part);
+        world.items.push_back(Fact(item));
+    }
+    RecipeIndex const parted = world.Index();
+    PathBot two = bot;
+    two.knownRecipes = {R_CHEST_A, R_GLOVES};
+    two.uses = {{CHEST_A, 0, 40000.0f, 1, SLOT_CHEST}, {GLOVES, 0, 30000.0f, 1, SLOT_HANDS}};
+    auto const wanted = [&](std::uint32_t money)
+    {
+        two.money = money;
+        PathWorld const paths = WorldOf(parted, world);
+        Path const path = Weigher(two, paths).Weigh();
+        return std::pair{wordOf(path, CHEST_A), wordOf(path, GLOVES)};
+    };
+    using Words = std::pair<std::string, std::string>;
+    Check(wanted(1199) == Words{"wanted", "no_source"},
+          "own piece (f): two fees that together pass the gold give one piece, the one most worth");
+    Check(wanted(1200) == Words{"wanted", "wanted"} && wanted(599) == Words{"no_source", "no_source"},
+          "own piece (f): gold for both gives both, gold for none gives none");
+
+    // ED5e: the same when the parts sold cheaply but buyers now ask for them in vain; without asks both are bought
+    auto const listed = [&](std::uint32_t money, std::uint32_t asked)
+    {
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        AddAsked(*snapshot, PLATES, 1, asked, 1);
+        AddAsked(*snapshot, STUDS, 1, asked, 1);
+        two.money = money;
+        PathWorld paths = WorldOf(parted, world);
+        paths.market = {snapshot, {}, {}, {}};
+        Path const path = Weigher(two, paths).Weigh();
+        return std::pair{wordOf(path, CHEST_A), wordOf(path, GLOVES)};
+    };
+    Check(listed(1199, 40) == Words{"wanted", "no_source"} && listed(1200, 40) == Words{"wanted", "wanted"} &&
+              listed(599, 40) == Words{"no_source", "no_source"},
+          "ED5e: parts asked for in vain cost their pieces the fees, which add up over the pieces");
+    Check(listed(599, 0) == Words{"wanted", "wanted"}, "ED5e control: parts nobody asks for in vain are bought");
+
+    // a held part whose recipe is still to learn costs the piece the auction's price, asked for in vain or not
+    for (std::uint32_t const asked : {0u, 40u})
+    {
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        AddAsked(*snapshot, PLATES, 1000000, asked, 1000000);
+        PathBot has = two;
+        has.held = {{PLATES, 1}};
+        has.uses = {{CHEST_A, 0, 40000.0f, 1, SLOT_CHEST}};
+        PathWorld paths = WorldOf(parted, world);
+        paths.market = {snapshot, {}, {}, {}};
+        Check(
+            wordOf(Weigher(has, paths).Weigh(), CHEST_A) == "not_worth",
+            "ED5e: a held part dearer than its piece is not used up, " + std::to_string(asked) + " asked for in vain");
+    }
 }
 
 // WPC35b: a product no vendor pays for and nobody lists sells in a climb as its crafter's first lot (AH11g), as
@@ -2702,6 +2994,32 @@ void CheckSaleClaim()
           "sale: the use's bracers first, then three chains for sale from the bars the use leaves");
     Check(kept.size() == 1 && !kept[0].forSale, "sale: no chain where the bars fetch more than the chains");
     Check(plain.size() == 1 && !plain[0].forSale, "sale: no craft for sale without a market");
+
+    // ED5e: held bars a smelt still to learn would make cost the sale the auction's price, asked for in vain or not
+    World smelts = world;
+    Trainer(smelts.recipes[0], 25, 100);
+    RecipeIndex const smeltsIndex = smelts.Index();
+    std::vector<std::uint64_t> costs;
+    for (std::uint32_t const asked : {0u, 40u})
+    {
+        Market::View const market = marketOf(20000, 0);
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>(*market.snapshot);
+        AddAsked(*snapshot, BAR, 3000, asked, 3000);
+        PathWorld paths = WorldOf(smeltsIndex, smelts);
+        paths.market = {snapshot, {}, {}, {}};
+        Weigher const weigher(bot, paths);
+        Path path;
+        weigher.TakeClaims(path, weigher.Claim(path));
+        for (Craft const& craft : path.queue)
+            if (craft.forSale)
+                costs.push_back(craft.copperEach);
+    }
+    std::cout << "  a chain's bars cost the sale, asked for in vain or not:";
+    for (std::uint64_t const cost : costs)
+        std::cout << " " << cost;
+    std::cout << "\n";
+    Check(costs.size() == 2 && costs[0] == 3000 && costs[1] == costs[0],
+          "ED5e: a sale's held bars keep the auction's price when buyers ask for them in vain");
 
     // The need for money decides no sale: a stud bought at 1 gold counts 1 gold at every share, as the proceeds do. At
     // the need factor alone a flush bot sold the band under its studs and a poor one never made it
@@ -6959,8 +7277,8 @@ void CheckQuestHandIns()
             falls = falls && kept == SECOND_QUEST;
     }
     std::cout << "kept quest (WPC7e): " << near << " worths just above the kept one's, " << clear << " clearly\n";
-    Check(near && stays, "hand-ins (i): the kept quest stays while the other is worth less than a quarter more");
-    Check(clear && falls, "hand-ins (i): it falls to one worth a quarter more");
+    Check(near && stays, "hand-ins (ED11b): the kept quest stays while the other is worth less than a quarter more");
+    Check(clear && falls, "hand-ins (ED11b): it falls to one worth a quarter more");
 }
 
 // WPC43, by hand: a smith at 50 of 75 with two quests that teach the smiths' specialisations. The armour smith's asks
@@ -7204,6 +7522,38 @@ void CheckSpecialisations()
               std::count_if(purchases.begin(), purchases.end(), [](UpkeepNeeds::PathPurchase const& purchase)
                             { return purchase.spell == R_BRACERS && purchase.copper == 250; }) == 1,
           "specialisations (g): the recipe the bill starts with is bought from its trainer");
+    // ED11b: what the bags hold for the bracers is claimed before their recipe is learned
+    auto const wantsBars = [](Path const& path)
+    { return std::any_of(path.wants.begin(), path.wants.end(), [](Want const& want) { return want.item == BAR; }); };
+    PathBot holder = learner;
+    holder.held = {{BAR, 9}};
+    Path const before = pathOf(holder);
+    Check(before.quest.id == FIRST_QUEST && HandInUnits(before, BAR) == 8 && !wantsBars(before) &&
+              MaterialOf(before, BAR) && MaterialOf(before, BAR)->used >= 8,
+          "hand-ins (ED11b): the held bars of a recipe still to learn are kept, none is wanted");
+    PathBot few = holder;
+    few.held = {{BAR, 3}};
+    Check(HandInUnits(pathOf(few), BAR) == 3 && !wantsBars(pathOf(few)),
+          "hand-ins (ED11b): so are the few it has, the rest is not wanted yet");
+    PathBot after = holder;
+    after.quests.rewarded = {FIRST_QUEST};
+    Path const freed = pathOf(after);
+    Check(!freed.quest.id && !HandInUnits(freed, BAR) && freed.quest.claimed.empty(),
+          "hand-ins (ED11b): and freed when the quest leaves the plan");
+    {
+        // the bars nobody sells, made of thread by a recipe to learn too
+        World const sold = world;
+        std::erase_if(world.vendors, [](VendorRow const& row) { return row.item == BAR; });
+        Recipe bars = MakeRecipe(SMITH, R_HELM, BAR, {{THREAD, 3}}, 55, 62, 2000);
+        Trainer(bars, 45, 250);
+        world.recipes.push_back(bars);
+        PathBot threads = learner;
+        threads.held = {{BAR, 2}, {THREAD, 30}};
+        Path const deep = pathOf(threads);
+        Check(deep.quest.id == FIRST_QUEST && HandInUnits(deep, BAR) == 2 && HandInUnits(deep, THREAD) == 18,
+              "hand-ins (ED11b): the two bars held, and the thread for the six that are made");
+        world = sold;
+    }
     world.recipes.push_back(MakeRecipe(SMITH, R_HELM, HELM, {{THREAD, 1}}, 55, 62, 2000));
     learner.knownRecipes = {R_HELM};
     learner.skills = {{SMITH, 44, 75}};
@@ -7970,6 +8320,7 @@ void CheckQuestChains(std::string const& root, std::ostream& file, std::string c
 // no standing asked) and by the index's own terms. The before side is a second index that says so
 void CheckVendorTerms(std::ostream& file, RecipeIndex const& index, World const& facts)
 {
+    constexpr float SLOW_EARNER = 3.0f;        // times the band's time a copper takes to earn
     constexpr float WANTED_WORTH = 100000.0f;  // copper: more than any such recipe and its materials
     std::vector<Recipe> recipes;
     for (Recipe const& recipe : index.Recipes())
@@ -8071,7 +8422,10 @@ void CheckVendorTerms(std::ostream& file, RecipeIndex const& index, World const&
         bot.level = 60;
         bot.cls = ProfessionRules::WARRIOR;
         bot.money = FLUSH_COPPER_PER_LEVEL * bot.level;
+        // a slow earner: with dear time a dearer recipe never pays
         bot.rates = RatesOf(bot.level, Planner::Goals::NEED_FLUSH);
+        bot.rates.exchange *= SLOW_EARNER;
+        bot.rates.factor *= SLOW_EARNER;
         bot.skills = {{recipe.skill, skill, std::min<std::uint32_t>(PATH_TOP, (skill / 75 + 1) * 75)}};
         bot.zones = {12, 40, 38, 44, 10, 11, 33, 405, 45, 47, 440, 51, 361, 28, 490};
         AllTools(real, bot);
@@ -8227,6 +8581,7 @@ int main(int argc, char** argv)
     CheckDropSources();
     CheckDependencies();
     CheckPartRecipes();
+    CheckAskedPart();
     CheckWorthwhile();
     CheckDisenchantOutlet();
     CheckProcessingClaims();
@@ -8251,6 +8606,7 @@ int main(int argc, char** argv)
     CheckUpgradeSplit(root);
     CheckHeldGoods();
     CheckQuestMilestones();
+    CheckPlayedZones();
     std::ostringstream search;
     Search(search);
     std::ostringstream fixture;

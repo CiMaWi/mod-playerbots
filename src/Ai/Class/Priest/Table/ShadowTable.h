@@ -61,10 +61,12 @@ inline constexpr auto ShadowRows = spec::Rows(
         .When(spec::Trigger("damage mana"))
         .Option("shadow aoe"),
     spec::Spender("mana burn on enemy").When(spec::TargetToDrain()),  // class matchups VM8
-    // Smite is Mind Flay's fall-back (INTERFACE 15.22), refused in Shadowform; Shadow Word: Death casts while moving
+    // Below Shadowform Smite is above Mind Flay, which against players stays above it for its slow; in the form Smite
+    // is out (INTERFACE 15.22). Shadow Word: Death casts while moving
     spec::Spender("mind blast").When(spec::Trigger("damage mana")),
+    spec::Spender("mind flay").When(spec::Trigger("damage mana"), spec::TargetToSnare()),
+    spec::Spender("smite").When(spec::Trigger("damage mana"), spec::Lacks("shadowform")),
     spec::Spender("mind flay").When(spec::Trigger("damage mana")),
-    spec::Spender("smite").When(spec::Trigger("damage mana")),
     spec::Spender("shadow word: death").When(spec::Trigger("damage mana")),
     // Filler: the wand, then the staff or mace
     spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)), spec::Filler("melee"));

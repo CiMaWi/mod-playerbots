@@ -170,6 +170,15 @@ inline std::optional<VisitEnd> WatchVisit(VisitWatchIn const& in)
     return std::nullopt;
 }
 
+// A fight cuts the cast a craft visit awaits: the bot's engine stops it, or damage and movement do (ED10b)
+inline bool CutByFight(VisitKind kind, bool awaiting, bool inCombat)
+{
+    return kind == VisitKind::Craft && awaiting && inCombat;
+}
+
+// The end of an awaited cast that made nothing: a cut cast ends as the fight, so the recipe is not recorded as failed
+inline VisitEnd CutOr(bool cut, VisitEnd otherwise) { return cut ? VisitEnd::Combat : otherwise; }
+
 // The moves one step of a bank visit makes at most (NR.15)
 constexpr uint32_t BANK_MOVES_PER_STEP = 8;
 

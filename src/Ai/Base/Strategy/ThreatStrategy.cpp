@@ -110,7 +110,8 @@ ThreatHolds::ActionClass ClassOf(PlayerbotAI* botAI, ThreatHolds& holds, Action*
     }
     ThreatHolds::ActionClass actionClass;
     if (holds.table)
-        actionClass = ThreatRules::Classify(holds.table->Table(), action->getName());
+        actionClass = ThreatRules::ByThreat(ThreatRules::Classify(holds.table->Table(), action->getName()),
+                                            action->getThreatType() == Action::ActionThreatType::Aoe);
     holds.classes.emplace(action, actionClass);
     return actionClass;
 }

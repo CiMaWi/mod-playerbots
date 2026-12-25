@@ -5,6 +5,7 @@
  */
 
 #include "DruidActions.h"
+#include "DruidTriggers.h"
 #include "AoeValues.h"
 #include "DruidShapeshiftActions.h"
 #include "Event.h"
@@ -181,16 +182,6 @@ bool CastStarfallAction::isUseful()
     if (!CastSpellAction::isUseful())
         return false;
 
-    // Avoid breaking CC
-    WorldLocation aoePos = *context->GetValue<WorldLocation>("aoe position");
-    Unit* ccTarget = context->GetValue<Unit*>("current cc target")->Get();
-    if (ccTarget && ccTarget->IsAlive())
-    {
-        float dist2d = ServerFacade::instance().GetDistance2d(ccTarget, aoePos.GetPositionX(), aoePos.GetPositionY());
-        if (ServerFacade::instance().IsDistanceLessOrEqualThan(dist2d, sPlayerbotAIConfig.AoeRadius))
-            return false;
-    }
-
     // Suppress if any unengaged hostile unit is within 40 yards — Starfall's 36-yard radius would pull them.
     Unit* currentTarget = AI_VALUE(Unit*, "current target");
     GuidVector const& nearbyNpcs = AI_VALUE(GuidVector, "possible targets");
@@ -235,22 +226,40 @@ bool CastRebirthAction::isUseful()
            AI_VALUE2(float, "distance", GetTargetName()) <= sPlayerbotAIConfig.SpellDistance;
 }
 
-bool CastInnervateOnHealerAction::isPossible()
+namespace
 {
-    Unit* target = GetTarget();
-    if (!target || !target->IsInWorld())
+// Its own check: CanCastSpell refuses a cat or bear the spell its prerequisite or Execute leaves the form for
+bool InnervateReady(PlayerbotAI* botAI, Unit* target)
+{
+    if (!target || !target->IsInWorld() || botAI->HasAura("innervate", target))
         return false;
 
-    if (botAI->HasAura("innervate", target))
-        return false;
-
-    uint32 spellId = AI_VALUE2(uint32, "spell id", "innervate");
-    return spellId && !bot->GetSpellHistory()->HasCooldown(spellId);
+    uint32 const spellId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", "innervate")->Get();
+    return spellId && !botAI->GetBot()->GetSpellHistory()->HasCooldown(spellId);
 }
+}  // namespace
 
-std::vector<NextAction> CastInnervateOnHealerAction::getPrerequisites()
+bool CastInnervateAction::isPossible() { return InnervateReady(botAI, GetTarget()); }
+
+std::vector<NextAction> CastInnervateAction::getPrerequisites()
 {
     return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), CastSpellAction::getPrerequisites());
+}
+
+bool DruidManaToolAction::isPossible() { return InnervateReady(botAI, bot); }
+
+bool DruidManaToolAction::HealerFirst()
+{
+    std::vector<Player*> healers;
+    return InnervateRules::HealerLower(InnervateHealers(botAI, healers), bot->GetPowerPct(POWER_MANA),
+                                       static_cast<float>(sPlayerbotAIConfig.MediumMana));
+}
+
+bool DruidManaToolAction::Execute(Event event)
+{
+    if (!druid::LeaveFormFor(botAI, spell, bot).empty())
+        bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+    return CastSpellAction::Execute(event);
 }
 
 std::vector<NextAction> CastRejuvenationOnPartyAction::getPrerequisites()

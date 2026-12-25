@@ -221,6 +221,14 @@ public:
     bool isUseful() override;
 };
 
+class PriestManaToolAction : public ManaToolAction
+{
+public:
+    PriestManaToolAction(PlayerbotAI* botAI) : ManaToolAction(botAI, "dispersion") {}
+    // Dispersion: 36 % of the maximum
+    uint32 Gain() const override { return CalculatePct(bot->GetMaxPower(POWER_MANA), 36); }
+};
+
 class CastDispersionAction : public CastSpellAction
 {
 public:
