@@ -1056,7 +1056,9 @@
             "file": "group-purpose-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
-                "src/Bot"
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "group-purpose: \\d+ passed, 0 failed"
         },

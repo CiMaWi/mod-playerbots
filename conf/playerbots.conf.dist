@@ -1635,9 +1635,10 @@ Playerbots.Friends.FadeSeconds = 1209600
 # is handed over and the party's tank takes the lead; until the run's `start` row the purpose's deadline is
 # DungeonRunSeconds (60..604800) from the hand-over, and at the `start` row (dungeons-2 WE5) it becomes
 # DungeonRunSeconds from the start, the bound of the run; the run's end ends it before. A party that set out (a
-# `setout` row) and is not all inside one instance of the dungeon DungeonEntrySeconds (10..3600) after it ends failed,
-# never_in, and its members are released (a questing group quests on). The run's end (done when all is cleared, else
-# failed) waits until no bot member stands in a dungeon, so the members leave the group outside; at the latest
+# `setout` row) and whose run has not started DungeonEntrySeconds (10..3600) after it, since a member is not inside or
+# the start is refused, ends failed, never_in, and its members are released (a questing group quests on). The run's end
+# (done when all is cleared, else failed) waits until no bot member stands in a dungeon or has its corpse there, so the
+# members leave the group outside; at the latest
 # DungeonLeaveSeconds (1..3600) after the run ended. With a real player the bots stay with it after the run; when it
 # has left the dungeon they walk out too, for at most DungeonLeaveSeconds (groups-3 GC18). A real player that left the
 # dungeon of its party for DungeonAskLeaveSeconds (1..3600) is asked whether to give it up (groups-3 GC13). The party

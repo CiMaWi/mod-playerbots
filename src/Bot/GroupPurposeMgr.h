@@ -384,7 +384,8 @@ private:
     // not stored, a restart joins again); EndPurpose drops an asker's entry
     std::unordered_map<uint32, uint32> _finderJoins;
     // Dungeons-2 WE5: when each set-out party was first seen set out (game seconds, by asker), the entry bound's
-    // start; a restart starts it again; dropped at all in and by EndPurpose
+    // start (DungeonCompanyRules::EntryMoveOf moves it on); a restart starts it again; dropped at the run's start
+    // and by EndPurpose
     std::unordered_map<uint32, uint32> _setOutAt;
     // Groups-3 GC9: the dungeon purposes with a person, by group; set at the change that makes one (a restart: at the
     // first pass), dropped when the last person leaves and at the purpose's end

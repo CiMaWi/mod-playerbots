@@ -9,14 +9,17 @@
 // ended record is out of the book and cannot end twice, every record is ended by the pass after its deadline), and
 // the console's set and check grammars; the kind Questing (WS13a): a Ready party at once, no deadline, done at a
 // disband; the kind EliteQuest (WS3b): never read as Questing, a questing group's purpose reopens as one, and its
-// party quests on after it, handed over at Ready or returned at an earlier end.
+// party quests on after it, handed over at Ready or returned at an earlier end; a set-out dungeon party over generated
+// entries, deaths, raises, held starts and restarts (EntryOrders), and its held end over ghosts (HeldEndOrders).
 
 #include <algorithm>
 #include <array>
 #include <iostream>
+#include <random>
 #include <string>
 #include <vector>
 
+#include "DungeonCompanyRules.h"
 #include "GroupPurposeRules.h"
 #include "StatusEndRules.h"
 
@@ -520,6 +523,11 @@ void AllInRules()
     Check(!AllInside(20, dungeon, one), "a player or an offline member: not all in");
     Check(!AllInside(0, dungeon, {inside}), "a lone asker is never all in");
     Check(!AllInside(20, 0, five) && !AllInside(20, dungeon, {}), "no catalogue dungeon or no member: not all in");
+    one = five;
+    one[0].alive = false;
+    Check(!AllInside(20, dungeon, one) && AllInside(20, dungeon, one, true), "a body inside: all in by place only");
+    one[0].map = outside;
+    Check(!AllInside(20, dungeon, one, true), "a ghost outside is not inside by place");
 
     Book book;
     uint32_t const now = 1000;
@@ -536,10 +544,16 @@ void AllInRules()
           "all in once, the deadline unchanged");
     Check(book.SetOutDungeons().empty() && book.WaitingToSetOut().empty() && !book.SetOut(2),
           "all in: no longer set out, never sets out again");
+    Check(book.SetOutDungeons(ALL_IN_STEP) == std::vector<uint32_t>{2}, "all in: listed until the run starts");
+    Check(book.StepOut(2) && held->step == SET_OUT_STEP && held->deadline == now + 600 && !book.StepOut(2) &&
+              GoesIn(held->kind, held->state, held->step, dungeon, outside) && book.AllIn(2),
+          "a member outside again: back to set out, once, the deadline unchanged, and it goes in");
     int starts = 0;
     for (int pass = 0; pass < 3; ++pass)
         starts += book.RunStarted(2, now + 900 + static_cast<uint32_t>(pass)) ? 1 : 0;
-    Check(starts == 1 && held->step == RUN_STEP && !book.AllIn(2), "the run is started once per purpose");
+    Check(starts == 1 && held->step == RUN_STEP && !book.AllIn(2) && !book.StepOut(2) &&
+              book.SetOutDungeons(ALL_IN_STEP).empty(),
+          "the run is started once per purpose, and no member outside undoes it");
     Check(held->deadline == now + 900, "WE5: at the start the deadline is the start's run seconds, set once");
     Check(book.Due(now + 899).empty() && book.Due(now + 900) == std::vector<uint32_t>{2},
           "WE5: the started run is due at the start's deadline, not the hand-over's");
@@ -564,7 +578,7 @@ void AllInRules()
           "another kind is never all in");
 }
 
-// Dungeons-2 WE5: a set-out party not all inside within the entry bound ends never_in; only the set-out step counts
+// Dungeons-2 WE5: a set-out party without a run within the entry bound ends never_in; before and after it nothing does
 void EntryBoundRules()
 {
     uint32_t const out = 1000;
@@ -573,13 +587,259 @@ void EntryBoundRules()
           "before the bound: not passed");
     Check(EntryBoundPassed(SET_OUT_STEP, out, out + 60, bound) && EntryBoundPassed(SET_OUT_STEP, out, out + 600, bound),
           "at and after the bound: passed");
-    for (uint8_t const step : {uint8_t(0), ALL_IN_STEP, RUN_STEP})
-        Check(!EntryBoundPassed(step, out, out + 600, bound), "never at another step (held, all in, running)");
+    Check(!EntryBoundPassed(ALL_IN_STEP, out, out + 59, bound) && EntryBoundPassed(ALL_IN_STEP, out, out + 60, bound),
+          "WJ1b: all in without a start is bounded too");
+    for (uint8_t const step : {uint8_t(0), RUN_STEP})
+        Check(!EntryBoundPassed(step, out, out + 600, bound), "never at another step (held, running)");
     Check(!EntryBoundPassed(SET_OUT_STEP, out + 10, out, bound),
           "a set-out time after now (a clock set back): not passed");
     // The manager starts the clock at its first look at a set-out party, so a restart's party starts it again
     Check(!EntryBoundPassed(SET_OUT_STEP, out + 600, out + 600, bound),
           "a restart's first look: the clock starts again");
+}
+
+// Dungeons-4 WJ1b: a party of five bots from its set-out to its run's start or its end, as NoteEntries and the driver
+// drive it, one Pass a second. The clock is checked against one of the test's own
+struct EntryWorld
+{
+    static constexpr uint32_t GROUP = 20;
+    static constexpr uint32_t ASKER = 2;
+    static constexpr uint32_t DUNGEON = 389;
+    static constexpr uint32_t BOUND = 60;
+
+    struct Body
+    {
+        bool inside = false;
+        bool alive = true;
+        bool settled = true;
+    };
+
+    Book book;
+    std::array<Body, 5> bodies;  // the first is the tank, without whom the driver refuses the start
+    bool startsHeld = false;
+    uint32_t now = 1000;
+    std::optional<uint32_t> setOutAt;
+    uint32_t bounded = 1001;  // since when the bound runs: the first pass, the manager's first look
+    bool started = false;
+    bool ended = false;
+    int stepsOut = 0;
+
+    EntryWorld()
+    {
+        Purpose party = Make(ASKER, GROUP, now + 100000);
+        party.kind = Kind::Dungeon;
+        book.Set(party, now);
+        book.Move(ASKER, State::Ready);
+        book.HandOver(ASKER, now + 100000, now);
+        book.SetOut(ASKER);
+    }
+
+    bool Over() const { return started || ended; }
+    uint8_t Step() const { return ended ? 0 : book.ByAsker(ASKER)->step; }
+    bool AllPlaced() const
+    {
+        return std::all_of(bodies.begin(), bodies.end(), [](Body const& body) { return body.inside && body.settled; });
+    }
+    bool AllAlive() const
+    {
+        return std::all_of(bodies.begin(), bodies.end(), [](Body const& body) { return body.alive; });
+    }
+
+    // The purpose is stored, the clock and a stop's hold are not
+    void Restart()
+    {
+        if (Over())
+            return;
+        Purpose const stored = *book.ByAsker(ASKER);
+        book = Book();
+        book.Admit(stored);
+        setOutAt.reset();
+        startsHeld = false;
+        bounded = now + 1;
+    }
+
+    void Pass(std::string const& at)
+    {
+        if (Over())
+            return;
+        ++now;
+        std::vector<DungeonCompanyRules::Place> places;
+        for (Body const& body : bodies)
+            places.push_back(
+                {MemberPlace{true, body.settled, body.inside ? DUNGEON : 1u, body.inside ? 7u : 0u, body.alive}});
+        uint8_t const before = Step();
+        if (before == ALL_IN_STEP && startsHeld)
+            bounded = now;
+        DungeonCompanyRules::EntryLook look;
+        look.step = before;
+        look.allIn = DungeonCompanyRules::AllIn(false, GROUP, DUNGEON, places);
+        look.allPlaced = DungeonCompanyRules::AllIn(false, GROUP, DUNGEON, places, true);
+        look.mayStart = !startsHeld;
+        look.now = now;
+        look.boundSeconds = BOUND;
+        if (!setOutAt)
+            setOutAt = now;
+        switch (DungeonCompanyRules::EntryMoveOf(look, *setOutAt))
+        {
+            case DungeonCompanyRules::EntryMove::AllIn:
+                Check(book.AllIn(ASKER) && AllPlaced() && AllAlive(), "all in: every member inside, no body" + at);
+                break;
+            case DungeonCompanyRules::EntryMove::StepOut:
+                Check(book.StepOut(ASKER) && !AllPlaced(), "a step back has a member outside, not a body" + at);
+                ++stepsOut;
+                break;
+            case DungeonCompanyRules::EntryMove::Bound:
+                Check(now - bounded >= BOUND, "no end before the bound" + at);
+                book.End(ASKER, EndReason::NeverIn);
+                ended = true;
+                return;
+            case DungeonCompanyRules::EntryMove::None:
+                break;
+        }
+        Check(Step() != ALL_IN_STEP || AllPlaced(), "a member outside is sent in again" + at);
+        if (Step() == ALL_IN_STEP && !startsHeld && bodies[0].alive)
+            started = book.RunStarted(ASKER, now + 100000);
+        Check(started || now - bounded <= BOUND, "started or ended within the bound" + at);
+    }
+};
+
+void EntryOrders()
+{
+    // The night's order: all in, the tank dead before the start and raised outside, a restart in between
+    {
+        EntryWorld world;
+        for (EntryWorld::Body& body : world.bodies)
+            body.inside = true;
+        world.startsHeld = true;
+        world.Pass(", night");
+        Check(world.Step() == ALL_IN_STEP, "night: all in, the start held");
+        world.bodies[0].alive = false;
+        for (int i = 0; i < 100; ++i)
+            world.Pass(", night");
+        Check(world.Step() == ALL_IN_STEP && !world.stepsOut, "night: a body inside is no step back, a hold no end");
+        world.bodies[0] = {false, true};
+        world.Restart();
+        world.Pass(", night");
+        Check(world.Step() == SET_OUT_STEP && GoesIn(Kind::Dungeon, State::Ready, world.Step(), EntryWorld::DUNGEON, 1),
+              "night: the tank outside gets its way in");
+        EntryWorld lost = world;
+        for (int i = 0; i < 100 && !lost.Over(); ++i)
+            lost.Pass(", night lost");
+        Check(lost.ended && lost.now - world.now == EntryWorld::BOUND,
+              "night: a tank that finds no way ends the party");
+        world.bodies[0].inside = true;
+        world.Pass(", night");
+        Check(world.started, "night: back inside, the run starts");
+    }
+    // The tank's body inside and nobody to raise it: the refused start is bounded
+    {
+        EntryWorld world;
+        world.bodies.fill({true, true});
+        world.startsHeld = true;
+        world.Pass(", body");
+        world.startsHeld = false;
+        world.bodies[0].alive = false;
+        for (int i = 0; i < 100 && !world.Over(); ++i)
+            world.Pass(", body");
+        Check(world.ended && !world.stepsOut, "a refused start ends at the bound, without a step back");
+    }
+
+    std::mt19937 dice(4);
+    auto const one = [&dice](uint32_t of) { return dice() % of == 0; };
+    int starts = 0;
+    int ends = 0;
+    int stepsOut = 0;
+    for (int order = 0; order < 20000; ++order)
+    {
+        EntryWorld world;
+        std::string const at = ", order " + std::to_string(order);
+        uint32_t const enters = 2 + dice() % 60;
+        uint32_t const dies = 5 + dice() % 60;
+        for (int second = 0; second < 2000 && !world.Over(); ++second)
+        {
+            for (EntryWorld::Body& body : world.bodies)
+            {
+                body.settled = !one(40);
+                if (!body.inside && one(enters))
+                    body = {true, true};  // a ghost rises at its entry
+                else if (body.alive && one(dies))
+                    body.alive = false;
+                else if (!body.alive && one(8))
+                    body.alive = true;  // raised where it lies, or by the graveyard's healer
+                else if (body.inside && !body.alive && one(8))
+                    body.inside = false;  // released
+            }
+            if (one(world.startsHeld ? 50 : 100))
+                world.startsHeld = !world.startsHeld;
+            if (one(150))
+                world.Restart();
+            world.Pass(at);
+        }
+        Check(world.Over(), "every order comes to its end" + at);
+        starts += world.started;
+        ends += world.ended;
+        stepsOut += world.stepsOut;
+    }
+    Check(starts > 1000 && ends > 1000 && stepsOut > 1000, "the orders reach starts, ends and steps back");
+}
+
+// Dungeons-4 WJ1b: a held end over generated walks out, deaths, releases and returns
+void HeldEndOrders()
+{
+    uint32_t const bound = 60;
+    std::mt19937 dice(5);
+    auto const one = [&dice](uint32_t of) { return dice() % of == 0; };
+    int waited = 0;
+    int atBound = 0;
+    for (int order = 0; order < 20000; ++order)
+    {
+        struct Body
+        {
+            bool inside = true;
+            bool alive = true;
+            bool corpseInside = false;
+        };
+        std::array<Body, 5> bodies;
+        uint32_t const leaves = 1 + dice() % 40;
+        uint32_t const since = 1000;
+        for (uint32_t now = since;; ++now)
+        {
+            for (Body& body : bodies)
+            {
+                if (body.inside && body.alive && one(leaves))
+                    body.inside = false;
+                else if (body.inside && body.alive && one(30))
+                    body = {true, false, true};
+                else if (body.inside && !body.alive && one(5))
+                    body.inside = false;  // released: a ghost on its way back
+                else if (!body.inside && !body.alive && one(20))
+                    body = {one(2), true, false};  // back at its corpse, or raised outside
+            }
+            bool anyInside = false;
+            bool ghostOnly = true;
+            for (Body const& body : bodies)
+            {
+                anyInside = anyInside || NotOutYet(body.inside, body.alive, body.corpseInside);
+                ghostOnly = ghostOnly && !body.inside;
+            }
+            bool const ghost =
+                std::any_of(bodies.begin(), bodies.end(), [](Body const& body) { return !body.inside && !body.alive; });
+            if (!EndsHeldRun(anyInside, since, now, bound))
+            {
+                Check(now - since < bound, "held: never past its bound");
+                waited += ghost && ghostOnly;
+                if (now - since > bound)
+                    break;
+                continue;
+            }
+            Check(now - since >= bound || (!ghost && ghostOnly), "held: a ghost on its way is waited for");
+            atBound += now - since >= bound;
+            break;
+        }
+    }
+    Check(waited > 1000 && atBound > 100, "held: the orders reach ghosts and the bound");
+    Check(!NotOutYet(false, true, true) && !NotOutYet(false, false, false),
+          "held: alive outside, or dead with the corpse outside, is out");
 }
 
 // Dungeons-4 WJ16b: every answer at the door is passing or lasting, and a lasting one ends the purpose once
@@ -941,8 +1201,10 @@ int main()
     FinderRules();
     AllInRules();
     EntryBoundRules();
+    EntryOrders();
     DoorRules();
     RunEndRules();
+    HeldEndOrders();
     EliteRules();
     ObjectiveRules();
     DungeonReturnRules();

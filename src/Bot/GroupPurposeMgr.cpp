@@ -1591,15 +1591,16 @@ void GroupPurposeMgr::SetOutParties(uint32 now)
 // `enter walk` row (`enter finder` at a row its faction reaches by the finder, WD6c) once it stands on the dungeon's
 // map after it was seen off it (GroupPurposeRules::LookAtEntry), with the whole minutes since the party's Ready. One
 // row per member and purpose, whatever its status did on the way (a reset at the portal's far teleport included); a
-// member between maps is looked at in a later pass. Walks the set-out parties with a catalogue target only, and moves
-// a party whose members all stand inside to ALL_IN_STEP (WD6b). Dungeons-2 WE5: a party not all inside
-// Playerbots.Assembly.DungeonEntrySeconds after its set-out ends failed, never_in (EntryBoundPassed)
+// member between maps is looked at in a later pass. Walks the set-out parties with a catalogue target only, up to
+// their run's start, and moves a party whose members all stand alive inside to ALL_IN_STEP (WD6b), and back once one
+// is outside again (dungeons-4 WJ1b). Dungeons-2 WE5: a party whose run has not started
+// Playerbots.Assembly.DungeonEntrySeconds after its set-out ends failed, never_in (DungeonCompanyRules::EntryMoveOf)
 // Groups-3 GC9: with a person, all in counts the persons and the members that go, and the bound runs from the person's
 // own entry (DungeonCompanyRules::AllIn, EntryBoundEnds); a member that comes later still writes its row. At the bound
 // such a party goes on without the bots that are not in (GC18), and ends only when none is
 void GroupPurposeMgr::NoteEntries(uint32 now)
 {
-    std::vector<uint32> const out = _book.SetOutDungeons();
+    std::vector<uint32> const out = _book.SetOutDungeons(ALL_IN_STEP);
     if (out.empty() && _personParties.empty())
         return;
     std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
@@ -1608,11 +1609,12 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
 
     for (auto const& [group, party] : _personParties)
         if (Purpose const* purpose = _book.ByGroup(group);
-            purpose && purpose->state == State::Ready && purpose->step > SET_OUT_STEP)
+            purpose && purpose->state == State::Ready && purpose->step > ALL_IN_STEP)
             if (DungeonCatalog::Entry const* entry = purpose->target ? catalogue->Find(purpose->target) : nullptr)
                 NoteEntryRows(*purpose, *entry, now);
 
     uint32 const entryBound = sPlayerbotAIConfig.Assembly.DungeonEntrySeconds;
+    bool const mayStart = DungeonRunMgr::Instance().MayStartRuns();
     std::vector<uint32> neverIn;
     for (uint32 const asker : out)
     {
@@ -1623,22 +1625,38 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
         NoteEntryRows(*purpose, *entry, now);
         auto const party = _personParties.find(purpose->group);
         bool const withPerson = party != _personParties.end();
-        uint32 const personInAt = withPerson ? party->second.personInAt : 0;
         // Dungeons WD6b: once every member of the group stands in one instance of the dungeon, the party is all in,
         // the driver's cue (mod-dungeon-clear starts the run and calls NoteRunStarted). Read from the members' current
         // places, not from _entries, whose Inside stays after a member left
-        if (DungeonCompanyRules::AllIn(withPerson, purpose->group, entry->mapId, MemberPlaces(purpose->group)) &&
-            _book.AllIn(asker))
+        std::vector<DungeonCompanyRules::Place> const places = MemberPlaces(purpose->group);
+        DungeonCompanyRules::EntryLook look;
+        look.withPerson = withPerson;
+        look.step = purpose->step;
+        look.allIn = DungeonCompanyRules::AllIn(withPerson, purpose->group, entry->mapId, places);
+        look.allPlaced = DungeonCompanyRules::AllIn(withPerson, purpose->group, entry->mapId, places, true);
+        look.mayStart = mayStart;
+        look.ending = _heldEnds.count(asker) || (withPerson && party->second.facts.ends);
+        look.personInAt = withPerson ? party->second.personInAt : 0;
+        look.now = now;
+        look.boundSeconds = entryBound;
+        DungeonCompanyRules::EntryMove const move =
+            DungeonCompanyRules::EntryMoveOf(look, _setOutAt.try_emplace(asker, now).first->second);
+        if (move == DungeonCompanyRules::EntryMove::AllIn && _book.AllIn(asker))
         {
-            _setOutAt.erase(asker);
             Save(*purpose);
             Publish();
             LOG_INFO("playerbots", "Group purpose: the dungeon party of {} (group {}) is all in map {}", NameOf(asker),
                      purpose->group, entry->mapId);
         }
-        else if (DungeonCompanyRules::EntryBoundEnds(withPerson, purpose->step,
-                                                     _setOutAt.try_emplace(asker, now).first->second, personInAt, now,
-                                                     entryBound))
+        else if (move == DungeonCompanyRules::EntryMove::StepOut && _book.StepOut(asker))
+        {
+            Save(*purpose);
+            Publish();
+            LOG_INFO("playerbots",
+                     "Group purpose: the dungeon party of {} (group {}) is no longer all in map {} before its run",
+                     NameOf(asker), purpose->group, entry->mapId);
+        }
+        else if (move == DungeonCompanyRules::EntryMove::Bound)
             neverIn.push_back(asker);
     }
     // After the walk: an end drops the asker's entries
@@ -1648,7 +1666,7 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
         DungeonCatalog::Entry const* entry = purpose ? catalogue->Find(purpose->target) : nullptr;
         if (entry && GoOnWithoutLate(*purpose, *entry))
             continue;
-        LOG_INFO("playerbots", "Group purpose: the dungeon party of {} is not all inside {} s after its set-out",
+        LOG_INFO("playerbots", "Group purpose: the dungeon party of {} has started no run {} s after its set-out",
                  NameOf(asker), entryBound);
         EndPurpose(asker, EndReason::NeverIn, 0, true);
     }
@@ -1925,6 +1943,7 @@ std::vector<DungeonCompanyRules::Place> GroupPurposeMgr::MemberPlaces(uint32 gro
             place.at.settled = member->IsInWorld() && !member->IsBeingTeleported();
             place.at.map = member->GetMapId();
             place.at.instance = member->GetInstanceId();
+            place.at.alive = member->IsAlive();
         }
         if (party != _personParties.end())
         {
@@ -1945,6 +1964,7 @@ bool GroupPurposeMgr::NoteRunStarted(uint32 asker)
     if (!_book.RunStarted(asker, Now() + runSeconds))
         return false;
 
+    _setOutAt.erase(asker);
     Purpose const* purpose = _book.ByAsker(asker);
     Save(*purpose);
     Publish();
@@ -1985,8 +2005,9 @@ std::vector<Player*> GroupPurposeMgr::BotMembers(Purpose const& purpose)
     return members;
 }
 
-// World thread, between map updates: an online bot member of the group stands on a dungeon map or is between maps (a
-// teleport out not finished yet). An offline member counts as out
+// World thread, between map updates: an online bot member of the group stands on a dungeon map, is between maps (a
+// teleport out not finished yet) or is dead with its corpse in a dungeon (dungeons-4 WJ1b: NotOutYet, so its group and
+// instance live until its ghost is back). An offline member counts as out
 bool GroupPurposeMgr::AnyBotInDungeon(uint32 groupId)
 {
     Group* group = groupId ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
@@ -1996,7 +2017,10 @@ bool GroupPurposeMgr::AnyBotInDungeon(uint32 groupId)
     for (Group::MemberSlot const& slot : group->GetMemberSlots())
     {
         Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
-        if (IsBot(member) && InDungeonOrBetween(member))
+        if (!IsBot(member))
+            continue;
+        MapEntry const* const corpseMap = sMapStore.LookupEntry(member->GetCorpseLocation().GetMapId());
+        if (NotOutYet(InDungeonOrBetween(member), member->IsAlive(), corpseMap && corpseMap->IsDungeon()))
             return true;
     }
     return false;
