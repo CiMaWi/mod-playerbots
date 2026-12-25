@@ -19,11 +19,13 @@
 #include "BotTravel.h"
 #include "ClassQuestRules.h"
 #include "CompanyWishes.h"
+#include "Creature.h"
 #include "DungeonVisits.h"
 #include "DungeonWishRules.h"
 #include "FailedAttemptRules.h"
 #include "FoodActions.h"
 #include "FriendMgr.h"
+#include "GameObject.h"
 #include "GatherRules.h"
 #include "GoalInterface.h"
 #include "Group.h"
@@ -34,6 +36,7 @@
 #include "NewRpgStatusEnd.h"
 #include "NewRpgTriggers.h"
 #include "NodeOffers.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
@@ -613,8 +616,19 @@ bool GiverRefused(PlayerbotAI* botAI, ObjectGuid const& giver)
 
 void NoteGiverDone(PlayerbotAI* botAI, ObjectGuid const& giver)
 {
-    if (botAI->planner.goals)
-        FailureBook::Success(botAI->planner.goals->failures, {FailureBook::SubjectKind::Giver, giver.GetRawValue()});
+    Player* const bot = botAI->GetBot();
+    if (!botAI->planner.goals || !bot)
+        return;
+    FailureBook::Book& book = botAI->planner.goals->failures;
+    FailureBook::Success(book, {FailureBook::SubjectKind::Giver, giver.GetRawValue()});
+    // It stands there: the count of the times it was gone ends too
+    std::uint64_t spawn = 0;
+    if (Creature const* const creature = ObjectAccessor::GetCreature(*bot, giver))
+        spawn = QuestAway::GiverId(false, creature->GetSpawnId());
+    else if (GameObject const* const object = ObjectAccessor::GetGameObject(*bot, giver))
+        spawn = QuestAway::GiverId(true, object->GetSpawnId());
+    if (spawn)
+        FailureBook::Success(book, {FailureBook::SubjectKind::Giver, spawn});
 }
 
 bool EndGiverSkips(PlayerbotAI* botAI, std::function<bool(ObjectGuid const&)> const& match)
@@ -657,6 +671,20 @@ bool NoteEnderLook(PlayerbotAI* botAI, std::uint32_t quest, std::optional<std::u
     GoalApply::BotGoals& goals = *botAI->planner.goals;
     SettleFailures(bot, goals);
     QuestAway::Judged const judged = QuestAway::Judge(goals, quest, bot->GetLevel(), GameMs(), holdMs);
+    SettleFailures(bot, goals);
+    strikes = judged.strikes;
+    return judged.verdict == QuestAway::Verdict::Away;
+}
+
+bool NoteGiverLook(PlayerbotAI* botAI, std::uint64_t giver, std::vector<std::uint32_t> const& quests,
+                   std::optional<std::uint64_t> holdMs, std::uint32_t& strikes)
+{
+    Player* const bot = botAI->GetBot();
+    if (!botAI->planner.goals || !bot)
+        return false;
+    GoalApply::BotGoals& goals = *botAI->planner.goals;
+    SettleFailures(bot, goals);
+    QuestAway::Judged const judged = QuestAway::JudgeGiver(goals, giver, quests, bot->GetLevel(), GameMs(), holdMs);
     SettleFailures(bot, goals);
     strikes = judged.strikes;
     return judged.verdict == QuestAway::Verdict::Away;

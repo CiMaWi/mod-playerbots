@@ -154,7 +154,8 @@ FailureBook::RefusedQuests QuestsNow(Player* bot, GoalApply::BotGoals& goals)
     SettleFailures(bot, goals);
     return FailureBook::QuestsRefused(
         goals.failures, bot->GetLevel(),
-        [bot](uint32 quest) { return bot->GetQuestStatus(quest) == QUEST_STATUS_COMPLETE; }, GameMs());
+        [bot](uint32 quest) { return bot->GetQuestStatus(quest) == QUEST_STATUS_COMPLETE; },
+        [bot](uint32 quest) { return InLog(bot, quest); }, GameMs());
 }
 
 GoalApply::FailedAt FailedNow(Player* bot) { return {LogNow(bot), getMSTime(), GameMs(), bot->GetLevel()}; }

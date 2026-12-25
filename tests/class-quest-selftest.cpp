@@ -1744,6 +1744,12 @@ void HeldSteps()
     G::GoalPlan const held = PlanOf(holding({Slot(STEP_A, true)}), context, plain, waits);
     Check(Trips(put.ranked) == 0 && Trips(held.ranked) == 0 && !Fails(put, STEP_A) && !Fails(held, STEP_A),
           "held step: set aside, or waiting for its hand-in's respawn, it has no trip and fails nothing");
+    // Consolidation-4 CN24e2: so does a step whose giver is gone, until its respawn
+    G::GoalPlan const offered = PlanOf(free, context, plain);
+    G::GoalPlan const gone = PlanOf(free, context, plain, waits);
+    Check(Trips(offered.ranked) == 1 && Trips(gone.ranked) == 0 && !Fails(gone, STEP_A),
+          "next step: while its giver is gone it has no trip and fails nothing (mutant: awayQuests not asked) " +
+              Ranked(offered) + " / " + Ranked(gone));
 }
 
 // The invariant (PZ.1) over generated worlds, logs, ways and near routes: a governed bot whose doable class step has a

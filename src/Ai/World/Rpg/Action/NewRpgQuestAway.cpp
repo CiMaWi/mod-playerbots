@@ -5,7 +5,8 @@
  */
 
 // Planner PT5: an ender that is away. The look at a ready quest's ender ended without a hand-in; when no living ender
-// of the quest stands at its spawn near the bot, the hand-in is held to the spawn's respawn (QuestAway). Split from
+// of the quest stands at its spawn near the bot, the hand-in is held to the spawn's respawn (QuestAway). The same for
+// the giver of a planned take (consolidation-4 CN24e2). Split from
 // NewRpgQuest.cpp at planner-2's landing (CS13's ceiling)
 
 #include <algorithm>
@@ -41,6 +42,7 @@
 
 namespace
 {
+// An ender's and a giver's
 constexpr float ENDER_AWAY_NEAR_YARDS = 60.0f;    // the enders the bot's look could have shown: those this near it
 constexpr float ENDER_AWAY_SPAWN_YARDS = 30.0f;   // a living ender within this of its spawn point stands there
 constexpr float ENDER_AWAY_REACH_YARDS = 110.0f;  // the look's yards plus the node's arrival beyond them (50)
@@ -68,7 +70,7 @@ uint32 RespawnPendingS(Player* bot, Planner::QuestPlace const& place, time_t bod
     return data ? data->spawntimesecs : 0;
 }
 
-// What the look at a quest's enders saw
+// What the look at a quest's enders, or its givers, saw
 struct EnderLook
 {
     std::optional<uint64> hold;  // milliseconds the enders near the bot stay away (the soonest respawn); none when one
@@ -76,9 +78,10 @@ struct EnderLook
     bool usableNear{false};      // a usable ender's place lies within the look's yards
     bool usableInReach{false};   // one lies within the order's reach
     bool stands{false};          // a living ender stands at its spawn
+    uint64 id{0};                // QuestAway::GiverId of the one that stands, else of the one back first
 };
 
-EnderLook EnderAwayLook(Player* bot, uint32 questId)
+EnderLook EnderAwayLook(Player* bot, uint32 questId, bool givers = false)
 {
     EnderLook look;
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
@@ -87,7 +90,7 @@ EnderLook EnderAwayLook(Player* bot, uint32 questId)
         return look;
     uint8 const team = static_cast<uint8>(bot->GetTeamId());
     std::optional<uint32> soonest;
-    for (uint32 const at : record->enders)
+    for (uint32 const at : givers ? record->givers : record->enders)
     {
         if (at >= index->places.size())
             continue;
@@ -100,12 +103,14 @@ EnderLook EnderAwayLook(Player* bot, uint32 questId)
         if (yards > ENDER_AWAY_NEAR_YARDS)
             continue;
         look.usableNear = true;
+        uint64 const id = Planner::QuestAway::GiverId(place.isObject, place.spawn);
         time_t bodyAt = 0;
         if (place.isObject)
         {
             if (bot->FindNearestGameObject(place.entry, ENDER_AWAY_NEAR_YARDS + ENDER_AWAY_SPAWN_YARDS, true))
             {
                 look.stands = true;
+                look.id = id;
                 return look;
             }
         }
@@ -120,13 +125,17 @@ EnderLook EnderAwayLook(Player* bot, uint32 questId)
                 if (creature->IsAlive())
                 {
                     look.stands = true;
+                    look.id = id;
                     return look;
                 }
                 bodyAt = std::max(bodyAt, creature->GetRespawnTime());
             }
         }
         uint32 const pending = RespawnPendingS(bot, place, bodyAt);
-        soonest = soonest ? std::min(*soonest, pending) : pending;
+        if (soonest && *soonest <= pending)
+            continue;
+        soonest = pending;
+        look.id = id;
     }
     if (soonest)
         look.hold = (static_cast<uint64>(*soonest) + ENDER_AWAY_MARGIN_S) * IN_MILLISECONDS;
@@ -159,13 +168,51 @@ bool NewRpgInternal::NoteEnderAway(PlayerbotAI* botAI, uint32 questId)
     return false;
 }
 
+std::vector<uint32> NewRpgInternal::RefusedByGiver(PlayerbotAI* botAI, std::vector<uint32> const& quests)
+{
+    // One visit is one time away, however many quests were to be taken there
+    struct Giver
+    {
+        uint64 id{0};
+        std::optional<uint64> hold;
+        std::vector<uint32> quests;
+    };
+    Player* const bot = botAI->GetBot();
+    std::vector<Giver> givers;
+    for (uint32 const questId : quests)
+    {
+        EnderLook const look = EnderAwayLook(bot, questId, true);
+        auto const known =
+            std::find_if(givers.begin(), givers.end(), [&look](Giver const& giver) { return giver.id == look.id; });
+        if (known != givers.end())
+            known->quests.push_back(questId);
+        else
+            givers.push_back({look.id, look.hold, {questId}});
+    }
+    std::vector<uint32> refused;
+    for (Giver const& giver : givers)
+    {
+        uint32 strikes = 0;
+        bool const away = Planner::NoteGiverLook(botAI, giver.id, giver.quests, giver.hold, strikes);
+        if (!away)
+            refused.insert(refused.end(), giver.quests.begin(), giver.quests.end());
+        if (!giver.hold || !strikes)
+            continue;
+        for (uint32 const questId : giver.quests)
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "giver_away", away ? "held" : "third_away",
+                               static_cast<float>(*giver.hold) / IN_MILLISECONDS,
+                               {{"strikes", static_cast<float>(strikes)}}, questId);
+    }
+    return refused;
+}
+
 std::vector<uint32> NewRpgInternal::GivenUpQuests(Player* bot)
 {
     std::vector<uint32> quests = Planner::QuestLog::Read(QuestFailRecord::RowsOf(bot->GetGUID().GetCounter())).givenUp;
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
     if (!botAI || !botAI->planner.goals)
         return quests;
-    // Planner PT5 and planner-3 PV6: the quests held for an ender that is away or a target that is dead
+    // Planner PT5 and planner-3 PV6: the quests held for an ender or giver that is away or a dead target
     std::vector<uint32> const held = Planner::HeldQuests(botAI);
     if (held.empty())
         return quests;

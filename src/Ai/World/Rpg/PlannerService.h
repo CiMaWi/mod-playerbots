@@ -297,6 +297,10 @@ void NoteLiving(PlayerbotAI* botAI, QuestOrderRun const& run, std::vector<QuestF
 // held; `strikes`: away in a row
 bool NoteEnderLook(PlayerbotAI* botAI, std::uint32_t quest, std::optional<std::uint64_t> holdMs,
                    std::uint32_t& strikes);
+// Consolidation-4 CN24e2: the end of a look at the giver of the planned takes `quests` (QuestAway::JudgeGiver, giver
+// its GiverId). True: away, the quests are held; `strikes`: away in a row, 0 when the book cannot name the giver
+bool NoteGiverLook(PlayerbotAI* botAI, std::uint64_t giver, std::vector<std::uint32_t> const& quests,
+                   std::optional<std::uint64_t> holdMs, std::uint32_t& strikes);
 // A quest giver given up on, or one whose stand point is not carried, joins the book of failures
 void NoteGiverSkipped(PlayerbotAI* botAI, ObjectGuid const& giver);
 // Whether the book keeps the bot from the giver

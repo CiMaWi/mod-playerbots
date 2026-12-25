@@ -1426,9 +1426,9 @@ std::optional<Planner::QuestOrderEnd> QuestGiveUp::OrderEnded(PlayerbotAI* botAI
     Planner::QuestOrderEnd const end = own.value_or(Planner::QuestOrderEnd::Replaced);
     // WQ18c (WQ.44 item 2): the one writer of a refused take. A planned take the order's own end leaves open at its
     // giver is one give-up of the quest (cannot_take) when the take test, the game's answer with it (CanTakeQuest,
-    // WQ41), still allows it: the giver did not offer it. The second puts it out for the bot as any cause does. A take
-    // the game refuses is none: the plan read an answer that is old now, so the next snapshot asks the game again. A
-    // bot the test keeps from choosing quests refused nothing
+    // WQ41), still allows it: the giver did not offer it (a giver that is away: RefusedByGiver). The second puts it out
+    // for the bot as any cause does. A take the game refuses is none: the plan read an answer that is old now, so the
+    // next snapshot asks the game again. A bot the test keeps from choosing quests refused nothing
     bool const givesUp = own && Planner::QuestFieldExec::GivesUpTakes(*own) &&
                          TestConstraints::QuestChoicesAllowed(botAI->testConstraints);
     if (givesUp)
@@ -1444,7 +1444,8 @@ std::optional<Planner::QuestOrderEnd> QuestGiveUp::OrderEnded(PlayerbotAI* botAI
             Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
             return quest && take.Allows(quest) && bot->CanAddQuest(quest, false);
         };
-        for (uint32 const questId : Planner::QuestFieldExec::RefusedTakes(run, *own, atGiver, mayTake))
+        std::vector<uint32> const open = Planner::QuestFieldExec::RefusedTakes(run, *own, atGiver, mayTake);
+        for (uint32 const questId : NewRpgInternal::RefusedByGiver(botAI, open))
         {
             NewRpgInfo::DoQuest one;
             one.questId = questId;

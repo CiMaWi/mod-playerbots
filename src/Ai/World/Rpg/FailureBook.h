@@ -481,16 +481,21 @@ inline Entry const* JudgedAt(Book const& book, std::uint32_t node, std::uint8_t 
 struct RefusedQuests
 {
     std::vector<std::uint32_t> aside;  // they give nothing: the route's alone
-    std::vector<std::uint32_t> held;   // the ender is away or the targets are dead: the picker's too
+    std::vector<std::uint32_t> held;   // the ender or the giver is away or the targets are dead: the picker's too
 };
 
-// `ready(quest)`: only the hand-in is left, which a quest without work now leaves open (CN.63)
-template <typename Ready>
-RefusedQuests QuestsRefused(Book const& book, std::uint8_t level, Ready const& ready, std::uint64_t nowMs)
+// `ready(quest)`: only the hand-in is left, which a quest without work now leaves open (CN.63). `inLog(quest)`: the bot
+// has it, so a giver that is gone holds it no more
+template <typename Ready, typename InLog>
+RefusedQuests QuestsRefused(Book const& book, std::uint8_t level, Ready const& ready, InLog const& inLog,
+                            std::uint64_t nowMs)
 {
     RefusedQuests refused;
     for (Entry const& entry : book.entries)
     {
+        if (entry.cause == Cause::GiverGone && Refuses(entry, {level, Question::Work, false, {}}, nowMs))
+            std::copy_if(entry.quests.begin(), entry.quests.end(), std::back_inserter(refused.held),
+                         [&inLog](std::uint32_t quest) { return !inLog(quest); });
         if (entry.subject.kind != SubjectKind::Quest)
             continue;
         std::uint32_t const quest = static_cast<std::uint32_t>(entry.subject.id);

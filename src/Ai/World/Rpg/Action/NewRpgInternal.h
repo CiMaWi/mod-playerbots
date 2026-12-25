@@ -189,6 +189,11 @@ std::function<bool(uint32)> OrderEnderElsewhere(Player* bot, Planner::QuestOrder
 // and the end is `ender_away`, no failure row. False: no_ender, written as one `quest_exec no_ender` decision row whose
 // reason is the cause (QuestAway::NoEnderCause: refused, third_away, not_near, out_of_reach)
 bool NoteEnderAway(PlayerbotAI* botAI, uint32 questId);
+// Consolidation-4 CN24e2: of the planned takes `quests` an order's end leaves open at their givers, those that count
+// as given up (cannot_take): the giver stands there and did not offer the quest, or it is away for the third time in a
+// row (QuestAway::JudgeGiver). The others are held out of the route until the respawn time, as for an ender. One
+// `quest_exec giver_away` decision row per quest of a giver that is away, reason held or third_away
+std::vector<uint32> RefusedByGiver(PlayerbotAI* botAI, std::vector<uint32> const& quests);
 // The quiet wait at an arrived order's place (NewRpgQuestSit.cpp): sit it out, once per quiet (questing-2 QS7a), and
 // draw the next place to wait at (planner PN44), at the arrival and after each sit
 void SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 questId, float yards);

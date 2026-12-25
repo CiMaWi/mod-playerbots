@@ -629,7 +629,11 @@ void CheckQuests(Counts& counts, std::uint64_t start)
     node.level = LEVEL;
     Add(book, node, start);
     auto const read = [&](std::uint8_t level, bool ready, std::uint64_t nowMs)
-    { return QuestsRefused(book, level, [ready](std::uint32_t) { return ready; }, nowMs); };
+    {
+        return QuestsRefused(
+            book, level, [ready](std::uint32_t) { return ready; }, [](std::uint32_t quest) { return quest < 20; },
+            nowMs);
+    };
     RefusedQuests const work = read(LEVEL, false, start);
     counts.Check(work.aside == Quests{3, 9} && work.held == Quests{5, 7},
                  "quests: those that give nothing apart from those held, each once and sorted, no node among them");
@@ -650,6 +654,28 @@ void CheckQuests(Counts& counts, std::uint64_t start)
     counts.Check(read(LEVEL, false, start).aside == Quests{9} && read(LEVEL, false, start).held == Quests{5, 7} &&
                      RefusedBy(book, node.subject, {LEVEL, Question::Work, false, {}}, start),
                  "quests: a quest that left the log is forgotten, a node's entry about it stays");
+
+    // A giver that is gone holds the quests its entry names; one the bot has since taken elsewhere is free
+    Book gone;
+    Failure giver;
+    giver.subject = {SubjectKind::Giver, 77};
+    giver.cause = Cause::GiverGone;
+    giver.quests = {21, 5, 20};
+    giver.level = LEVEL;
+    giver.endsMs = start + MINUTE;
+    Add(gone, giver, start);
+    Failure skipped = giver;
+    skipped.cause = Cause::GiverSkipped;
+    skipped.quests = {22};
+    Add(gone, skipped, start);
+    auto const waits = [&gone](std::uint64_t nowMs)
+    {
+        auto const inLog = [](std::uint32_t quest) { return quest < 20; };
+        return QuestsRefused(gone, LEVEL, [](std::uint32_t) { return false; }, inLog, nowMs).held;
+    };
+    counts.Check(waits(start) == Quests{20, 21} && waits(start + MINUTE).empty(),
+                 "quests: a gone giver's takes are held until its respawn, not one in the log, nor a skipped giver's "
+                 "(mutants: the log not asked; no Giver entry read)");
 
     // As the planner reads (SettleFailures): around each write, and not at all while the book is empty
     Book again;

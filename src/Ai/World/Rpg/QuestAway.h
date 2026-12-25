@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <utility>
+#include <vector>
 
 #include "FailureBook.h"
 #include "GoalInterface.h"
@@ -19,13 +21,16 @@
 // and of the lone turn-in's pick until the spawn's respawn time has passed, then it is offered again. The third away
 // in a row for a quest counts as today's no_ender. An ender that stands there and refuses the bot is no_ender at once
 // and ends the count. The hold and the count are one entry of the book of failures (FailureBook.h, EnderAway), which
-// leaves with its quest (a hand-in takes it from the log)
+// leaves with its quest (a hand-in takes it from the log).
+// Consolidation-4 CN24e2: a giver that is away is judged the same way (JudgeGiver). Its planned takes are no give-up
+// (cannot_take) and stay out of the route until the respawn; the third time in a row counts as one. The entry is the
+// giver's (GiverGone) and names the quests; a talk that takes or hands in there ends the count
 namespace Planner::QuestAway
 {
 enum class Verdict : std::uint8_t
 {
     Away,    // no living ender: the order ends ender_away, the quest is held
-    NoEnder  // an ender stands and refused, or the third away in a row: today's no_ender
+    NoEnder  // an ender stands and refused, or the third away in a row: today's no_ender (a giver: cannot_take)
 };
 
 // Why a hand-in's order ended no_ender (a word beside the end, not a new end: the end's name, row and outcome stay).
@@ -72,19 +77,20 @@ struct Judged
     std::uint32_t strikes{0};  // away in a row, this one included
 };
 
-// The bot found `quest`'s ender at the end of the look. holdMs: how long the spawn's respawn is still pending (none:
-// a living ender stands there, so the hand-in was refused). Away holds the quest for the respawn; the third in a row,
-// and a refusal, end the count and say no_ender
-inline Judged Judge(GoalApply::BotGoals& goals, std::uint32_t quest, std::uint8_t level, std::uint64_t nowMs,
-                    std::optional<std::uint64_t> holdMs)
+// What the bot found at the end of a look: `failure` is the entry to write, holdMs how long the spawn's respawn is
+// still pending (none: a living NPC stands there, so it refused the bot). Away holds for the respawn; the third in a
+// row, and a refusal, end the count and say no_ender. So does a subject the book cannot name
+inline Judged JudgeLook(GoalApply::BotGoals& goals, FailureBook::Failure failure, std::uint64_t nowMs,
+                        std::optional<std::uint64_t> holdMs)
 {
     namespace FB = FailureBook;
-    FB::Subject const subject{FB::SubjectKind::Quest, quest};
     Judged judged;
     if (holdMs)
     {
-        FB::Added const added =
-            GoalApply::NoteQuestFailure(goals, quest, FB::Cause::EnderAway, level, nowMs, nowMs + *holdMs);
+        failure.endsMs = nowMs + *holdMs;
+        FB::Added const added = GoalApply::NoteFailure(goals, failure, nowMs);
+        if (!added.written)
+            return judged;
         judged.strikes = added.repeats + 1;
         if (!added.giveUp)
         {
@@ -94,11 +100,46 @@ inline Judged Judge(GoalApply::BotGoals& goals, std::uint32_t quest, std::uint8_
     }
     else
         for (FB::Entry const& entry : goals.failures.entries)
-            if (entry.subject == subject && entry.cause == FB::Cause::EnderAway &&
-                FB::PhaseOf(entry, level, nowMs) != FB::Phase::Gone)
+            if (entry.subject == failure.subject && entry.cause == failure.cause &&
+                FB::PhaseOf(entry, failure.level, nowMs) != FB::Phase::Gone)
                 judged.strikes = entry.repeats + 1;
-    FB::Success(goals.failures, subject, FB::Question::HandIn);
+    FB::Success(goals.failures, failure.subject, FB::Question::HandIn);
     return judged;
+}
+
+// The look at `quest`'s ender
+inline Judged Judge(GoalApply::BotGoals& goals, std::uint32_t quest, std::uint8_t level, std::uint64_t nowMs,
+                    std::optional<std::uint64_t> holdMs)
+{
+    FailureBook::Failure failure;
+    failure.subject = {FailureBook::SubjectKind::Quest, quest};
+    failure.cause = FailureBook::Cause::EnderAway;
+    failure.level = level;
+    return JudgeLook(goals, std::move(failure), nowMs, holdMs);
+}
+
+// The book's id of a giver that is gone: its spawn's, since a body's guid does not outlive it (a skipped giver goes by
+// its guid). An object's and a creature's spawns share their numbers, a guid is never this small. 0: no spawn
+constexpr std::uint64_t GiverId(bool isObject, std::uint32_t spawn)
+{
+    return spawn ? (isObject ? std::uint64_t{1} << 32 : 0) | spawn : 0;
+}
+
+// The look at the giver of the planned takes `quests`. A quest it already holds stays held beside them
+inline Judged JudgeGiver(GoalApply::BotGoals& goals, std::uint64_t giver, std::vector<std::uint32_t> quests,
+                         std::uint8_t level, std::uint64_t nowMs, std::optional<std::uint64_t> holdMs)
+{
+    FailureBook::Failure failure;
+    failure.subject = {FailureBook::SubjectKind::Giver, giver};
+    failure.cause = FailureBook::Cause::GiverGone;
+    failure.level = level;
+    if (FailureBook::Entry const* const live =
+            FailureBook::LiveOf(goals.failures, failure.subject, failure.cause, level, nowMs))
+        for (std::uint32_t const quest : live->quests)
+            if (std::find(quests.begin(), quests.end(), quest) == quests.end())
+                quests.push_back(quest);
+    failure.quests = std::move(quests);
+    return JudgeLook(goals, std::move(failure), nowMs, holdMs);
 }
 }  // namespace Planner::QuestAway
 

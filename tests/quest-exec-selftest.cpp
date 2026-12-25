@@ -1742,7 +1742,7 @@ std::vector<std::uint32_t> HeldAway(GoalApply::BotGoals& goals, std::uint64_t no
     FailureBook::ReadProgress(
         goals.failures,
         [&inLog](std::uint32_t quest) { return inLog(quest) ? std::optional<std::uint32_t>(0) : std::nullopt; }, now);
-    return FailureBook::QuestsRefused(goals.failures, AWAY_LEVEL, [](std::uint32_t) { return true; }, now).held;
+    return FailureBook::QuestsRefused(goals.failures, AWAY_LEVEL, [](std::uint32_t) { return true; }, inLog, now).held;
 }
 
 struct AwayRules
@@ -1816,6 +1816,73 @@ void EnderAway(AwayRules const& rules)
     }
 }
 
+// Consolidation-4 CN24e2: a planned take whose giver is away. No give-up and held to the respawn; the third time in a
+// row is one give-up; a giver that stands and does not offer the quest is one at once
+using GiverJudge = std::function<QuestAway::Judged(GoalApply::BotGoals&, std::uint64_t, std::vector<std::uint32_t>,
+                                                   std::uint64_t, std::optional<std::uint64_t>)>;
+
+void GiverAway(GiverJudge const& judge)
+{
+    using QuestAway::Verdict;
+    using Quests = std::vector<std::uint32_t>;
+    constexpr std::uint64_t HOLD = 50000;
+    std::uint64_t const giver = QuestAway::GiverId(false, 80684);
+    auto const noLog = [](std::uint32_t) { return false; };
+    {
+        GoalApply::BotGoals book;
+        QuestAway::Judged const first = judge(book, giver, {106, 107}, 1000, HOLD);
+        Check(first.verdict == Verdict::Away && first.strikes == 1, "giver away: no give-up, once for two quests");
+        Check(HeldAway(book, 50999, noLog) == Quests{106, 107} && HeldAway(book, 51000, noLog).empty(),
+              "giver away: its quests are held until the respawn");
+        Check(HeldAway(book, 1000, [](std::uint32_t quest) { return quest == 106; }) == Quests{107},
+              "giver away: a quest taken elsewhere is free");
+    }
+    {
+        GoalApply::BotGoals book;
+        bool const twice = judge(book, giver, {106}, 0, HOLD).verdict == Verdict::Away &&
+                           judge(book, giver, {106}, 60000, HOLD).verdict == Verdict::Away;
+        QuestAway::Judged const third = judge(book, giver, {106}, 120000, HOLD);
+        Check(twice && third.verdict == Verdict::NoEnder && third.strikes == 3,
+              "giver away three times in a row: the third is a give-up");
+        Check(HeldAway(book, 120000, noLog).empty() && judge(book, giver, {106}, 180000, HOLD).verdict == Verdict::Away,
+              "giver away: after the give-up nothing is held and the count starts again");
+    }
+    {
+        GoalApply::BotGoals book;
+        judge(book, giver, {106}, 0, HOLD);
+        judge(book, giver, {106}, 60000, HOLD);
+        bool const refused = judge(book, giver, {106}, 120000, std::nullopt).verdict == Verdict::NoEnder;
+        Check(refused && HeldAway(book, 120000, noLog).empty() && judge(book, giver, {106}, 180000, HOLD).strikes == 1,
+              "a giver that stands and does not offer the quest: a give-up at once, the count ends");
+    }
+    {
+        GoalApply::BotGoals book;
+        judge(book, giver, {106}, 0, HOLD);
+        judge(book, giver, {107}, 10000, HOLD);
+        Check(HeldAway(book, 10000, noLog) == Quests{106, 107},
+              "a second look for another quest keeps the first one held");
+        judge(book, QuestAway::GiverId(true, 80684), {108}, 10000, HOLD);
+        Check(HeldAway(book, 10000, noLog) == Quests{106, 107, 108},
+              "an object's spawn and a creature's of one number are two givers");
+    }
+    {
+        GoalApply::BotGoals book;
+        QuestAway::Judged const unnamed = judge(book, QuestAway::GiverId(true, 0), {106}, 0, HOLD);
+        Check(unnamed.verdict == Verdict::NoEnder && !unnamed.strikes && HeldAway(book, 0, noLog).empty(),
+              "a giver without a spawn cannot be counted: a give-up as before, never a visit without end");
+    }
+}
+
+void GiverAwayMutant(char const* name, GiverJudge const& judge)
+{
+    Tally local;
+    local.print = false;
+    tally = &local;
+    GiverAway(judge);
+    tally = &total;
+    Check(local.failed > 0, std::string("mutant ") + name + " is caught");
+}
+
 void EnderAwayMutant(char const* name, AwayRules const& rules)
 {
     Tally local;
@@ -1856,6 +1923,23 @@ int main()
     keepsStrikes.held = [](GoalApply::BotGoals& book, std::uint64_t now, std::function<bool(std::uint32_t)> const&)
     { return HeldAway(book, now, [](std::uint32_t) { return true; }); };
     EnderAwayMutant("keeps the strikes after a hand-in", keepsStrikes);
+    GiverJudge const judgeGiver = [](GoalApply::BotGoals& book, std::uint64_t giver, std::vector<std::uint32_t> quests,
+                                     std::uint64_t now, std::optional<std::uint64_t> hold)
+    { return QuestAway::JudgeGiver(book, giver, std::move(quests), AWAY_LEVEL, now, hold); };
+    GiverAway(judgeGiver);
+    GiverAwayMutant("gives up at a dead giver",
+                    [&judgeGiver](GoalApply::BotGoals& book, std::uint64_t giver, std::vector<std::uint32_t> quests,
+                                  std::uint64_t now, std::optional<std::uint64_t>)
+                    { return judgeGiver(book, giver, std::move(quests), now, std::nullopt); });
+    GiverAwayMutant("never counts the third time",
+                    [&judgeGiver](GoalApply::BotGoals& book, std::uint64_t giver, std::vector<std::uint32_t> quests,
+                                  std::uint64_t now, std::optional<std::uint64_t> hold)
+                    {
+                        QuestAway::Judged judged = judgeGiver(book, giver, std::move(quests), now, hold);
+                        if (hold)
+                            judged.verdict = QuestAway::Verdict::Away;
+                        return judged;
+                    });
     SteeredWalk();
     TargetReach();
     SpawnWait();

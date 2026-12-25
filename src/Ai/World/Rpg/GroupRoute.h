@@ -805,7 +805,7 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
     {
         if (members[i].person)
             continue;
-        Take::Facts const facts = GoalRoute::FactsOf(*members[i].bot, *members[i].situation, listings[i]);
+        Take::Facts const facts = GoalRoute::FactsOf(*members[i].bot, listings[i]);
         std::vector<SharedQuest>& shares = result.members[i].shares;
         // WS20c (WS.81): a share is a take, the receiver's own log rule decides (the green rule of ListNeeds)
         auto const green = [&members, &listings, i](QuestRecord const& quest)
@@ -905,8 +905,7 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
     }
     result.route.deadlyFields = meter->deadlyNodes - deadlyBefore;
     if (alone)
-        GoalRoute::PriceMoves(result.route.farRoutes, graph, targets, index,
-                              GoalRoute::FactsOf(lead, *members.front().situation, listings.front()),
+        GoalRoute::PriceMoves(result.route.farRoutes, graph, targets, index, GoalRoute::FactsOf(lead, listings.front()),
                               listings.front().pricing, listings.front().needs, depth, lead.zone);
     else
     {
@@ -921,10 +920,9 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
         {
             auto pricing = listings[lowest].pricing;
             pricing.taste = nullptr;
-            GoalRoute::PriceMoves(
-                result.route.farRoutes, graph, targets, index,
-                GoalRoute::FactsOf(*members[lowest].bot, *members[lowest].situation, listings[lowest]), pricing, needs,
-                depth, lead.zone);
+            GoalRoute::PriceMoves(result.route.farRoutes, graph, targets, index,
+                                  GoalRoute::FactsOf(*members[lowest].bot, listings[lowest]), pricing, needs, depth,
+                                  lead.zone);
             std::erase_if(
                 result.route.farRoutes,
                 [members](Goals::RoutePlan const& route)
