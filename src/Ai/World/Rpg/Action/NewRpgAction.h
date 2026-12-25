@@ -225,6 +225,8 @@ protected:
     // covered: whether the look left a target out for a player
     bool SeekHeld(NewRpgInfo::DoQuest& data, uint32 only = 0, bool* covered = nullptr);
     bool SeekWork(NewRpgInfo::DoQuest& data, uint32 only);
+    // The foes an act at the held object or talker brought out: a bot that goes past the players takes covered ones too
+    bool SeekFoes(NewRpgInfo::DoQuest& data);
     // World PvP WP67b: a seek asks this last of a target it would take: true leaves it out, for a player the bot keeps
     // away from covers it (`service`: a talk, open to a bot whose flag is down). SeekHeld looks for the players once
     // per seek and seeks again with the covered ones when the bot goes past those players

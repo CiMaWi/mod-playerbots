@@ -12,7 +12,9 @@
 #include "ObjectGuid.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "PvpCover.h"
+#include "Steering.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 
@@ -66,4 +68,11 @@ bool NewRpgDoQuestAction::SeekHeld(NewRpgInfo::DoQuest& data, uint32 only, bool*
         return false;
     round.leaves = false;
     return SeekWork(data, only);
+}
+
+bool NewRpgDoQuestAction::SeekFoes(NewRpgInfo::DoQuest& data)
+{
+    CoverRound round(coverRound, WorldPvp::LookForCover(botAI));
+    round.leaves = !round.cover.count || !Steering::HeldByThreat(botAI, false);
+    return SeekTarget(data, sPlayerbotAIConfig.SightDistance);
 }

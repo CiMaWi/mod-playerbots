@@ -27,7 +27,6 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
-#include "PvpCover.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestFieldExec.h"
@@ -277,8 +276,7 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
                 return true;
             data.lastScan = getMSTime();
             ObjectGuid const clicked = data.held.targetGuid;
-            CoverRound const round(coverRound, WorldPvp::LookForCover(botAI));
-            bool const sought = SeekTarget(data, sPlayerbotAIConfig.SightDistance);
+            bool const sought = SeekFoes(data);
             // The look may have ended the status, and data with it
             if (auto* const still = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data); sought && still)
             {
