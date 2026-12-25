@@ -148,7 +148,7 @@ protected:
     void SuspendWsgRouteProgress();
     bool HangsInWsgJump();   // in the air below a graveyard's ledge
     bool FinishWsgJump();
-    // On the floor of the point its side gathers at, of the person who asks for it or of the spot of an order, and near it
+    // Near the point its side gathers at, the person who asks for it or the spot of an order, and on that floor
     bool WalksWsgStraight();
     void ClearWsgRoute();
 
