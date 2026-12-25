@@ -2463,6 +2463,17 @@
             "success": "overlook: \\d+ passed, 0 failed"
         },
         {
+            "file": "attention-selftest.cpp",
+            "includes": [
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Bot/Engine",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "attention: \\d+ passed, 0 failed"
+        },
+        {
             "file": "judgement-selftest.cpp",
             "includes": [
                 "src/Bot/Skill",
