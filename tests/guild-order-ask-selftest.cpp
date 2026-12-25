@@ -55,6 +55,7 @@ struct Rules
     uint32_t (*orderKeep)(uint32_t, uint32_t) = OrderKeep;
     uint32_t (*mayLeave)(uint32_t, uint32_t, uint32_t) = MayLeave;
     uint32_t (*own)(uint32_t, uint32_t) = OwnOf;
+    uint32_t (*ownInMail)(uint32_t, uint32_t, uint32_t) = OwnInMail;
     uint32_t (*most)(WorldTravel::SaleKeeps const&) = [](WorldTravel::SaleKeeps const& keeps) { return keeps.Most(); };
     uint32_t (*fit)(uint32_t, StackedUnits const&, std::vector<StackedUnits> const&) = CastsThatFit;
     Weighed (*weigh)(std::vector<Supply> const&, uint64_t, uint32_t) = Weigh;
@@ -106,6 +107,11 @@ std::vector<Case> Cases(Rules const& r)
         add(name + ", product", r.unitsFor(order, each.bot, 100) == each.product);
         add(name + ", another item", r.unitsFor(order, each.bot, 999) == 0);
     }
+    add("mail: an order's unopened materials are not the crafter's own", r.ownInMail(6, 0, 6) == 0);
+    add("mail: its own units beside them are", r.ownInMail(10, 0, 6) == 4);
+    add("mail: materials already in the bags hold nothing in the mail", r.ownInMail(5, 6, 6) == 5);
+    add("mail: part in the bags, the rest in the mail", r.ownInMail(5, 2, 6) == 1);
+    add("mail: no order, all its own", r.ownInMail(5, 0, 0) == 5);
     Order gather = CraftOrder(BOT, MATE, State::Asked);
     gather.kind = Kind::Gather;
     gather.materials.clear();
@@ -507,6 +513,8 @@ Control const CONTROLS[] = {
      "a unit of the guild bank sold"},
     {"a craft takes what the bags hold", [](Rules& r) { r.own = [](uint32_t carried, uint32_t) { return carried; }; },
      "a held unit left"},
+    {"a craft counts all its mail",
+     [](Rules& r) { r.ownInMail = [](uint32_t mailed, uint32_t, uint32_t) { return mailed; }; }, nullptr},
     {"no bound of a mail",
      [](Rules& r)
      {

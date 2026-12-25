@@ -87,6 +87,12 @@ constexpr uint32_t OrderKeep(uint32_t held, uint32_t ownUse) { return held ? hel
 // The bot's own of what it carries
 constexpr uint32_t OwnOf(uint32_t carried, uint32_t held) { return carried > held ? carried - held : 0; }
 
+// The bot's own of what waits in its mail: what an order holds beyond the bags is there, its materials still unopened
+constexpr uint32_t OwnInMail(uint32_t mailed, uint32_t inBags, uint32_t held)
+{
+    return OwnOf(mailed, OwnOf(held, inBags));
+}
+
 // The units that may leave the bot for good: neither an order's nor the guild bank's
 constexpr uint32_t MayLeave(uint32_t carried, uint32_t marked, uint32_t held)
 {
