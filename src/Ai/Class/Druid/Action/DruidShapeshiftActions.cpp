@@ -48,7 +48,7 @@ bool CastRefused(PlayerbotAI* botAI, SpellInfo const* info, Unit* target)
         return true;
 
     if (target && target != bot && (info->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT) &&
-        !bot->HasInArc(CAST_ANGLE_IN_FRONT, target) && !bot->isMoving() && NaturalFacingHere(botAI, getMSTime()))
+        !bot->HasInArc(CAST_ANGLE_IN_FRONT, target) && !bot->isMoving() && sPlayerbotAIConfig.NaturalFacing.Enable)
         return true;
 
     // The power is the cast gate's question (CanCastSpell has asked it); CheckPower would use up a buff's charge
@@ -130,15 +130,6 @@ std::vector<NextAction> CastMoonkinFormAction::getPrerequisites()
 std::vector<NextAction> CastDireBearFormAction::getAlternatives()
 {
     return NextAction::merge({NextAction("bear form")}, CastSpellAction::getAlternatives());
-}
-
-bool CastTravelFormAction::isUseful()
-{
-    bool firstmount = bot->GetLevel() >= 20;
-
-    // useful if no mount or with wsg flag
-    return !bot->IsMounted() && (!firstmount || (bot->HasAura(23333) || bot->HasAura(23335) || bot->HasAura(34976))) &&
-           !botAI->HasAura("dash", bot);
 }
 
 // The form's aura by type: RemoveShapeshift reads each form's name through the spellbook and misses a form whose spell

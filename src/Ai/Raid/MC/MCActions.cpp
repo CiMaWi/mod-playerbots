@@ -61,41 +61,60 @@ bool McShazzrahMoveAwayAction::Execute(Event /*event*/)
 
 bool McMoveFromLavaAction::Execute(Event /*event*/)
 {
-    // Escape to the nearest raid member on dry ground: raids fight on the
-    // rock shelves, so a dry teammate marks the closest safe floor.
-    Unit* dryTarget = nullptr;
-    float bestDist = 100.0f;
-
+    // Back to the nearest raid member on dry ground: the way leads to the shore nearest the bot from which that member
+    // can be reached (PathGenerator, a bot in a liquid that hurts), so not onto a rock in the pool.
+    constexpr float MEMBER_YARDS = 100.0f;
+    Player* dryMember = nullptr;
+    float nearest = MEMBER_YARDS;
     if (Group* group = bot->GetGroup())
     {
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || member == bot || !member->IsAlive() || member->GetMapId() != bot->GetMapId())
+            if (!member || member == bot || !member->IsAlive() || member->GetMapId() != bot->GetMapId() ||
+                (member->GetLiquidData().Flags & MAP_LIQUID_TYPE_MAGMA))
                 continue;
 
-            if (member->GetLiquidData().Flags & MAP_LIQUID_TYPE_MAGMA)
-                continue;
-
-            float dist = bot->GetDistance(member);
-            if (dist < bestDist)
+            float const distance = bot->GetDistance(member);
+            if (distance < nearest)
             {
-                bestDist = dist;
-                dryTarget = member;
+                nearest = distance;
+                dryMember = member;
             }
         }
     }
 
-    // No dry raid member in range: stay put and let the in-lava trigger fire
-    // again — any other destination (the current target included) can path
-    // straight back into the pool.
-    if (!dryTarget)
+    auto const found = [](PathGenerator const& way)
+    {
+        // a line that no search answered may lead straight through the pool
+        return !(way.GetPathType() & (PATHFIND_NOPATH | PATHFIND_NOT_USING_PATH)) && way.GetPath().size() >= 2;
+    };
+    PathGenerator path(bot);
+    if (dryMember)
+        path.CalculatePath(dryMember->GetPositionX(), dryMember->GetPositionY(), dryMember->GetPositionZ());
+
+    // Without one, or without a way to it: out by the nearest shore of all, a region round the bot itself
+    if (!dryMember || !found(path))
+    {
+        constexpr float SHORE_YARDS = 150.0f;
+        PathRegion around;
+        around.centre = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        around.greatest = SHORE_YARDS;
+        around.below = SHORE_YARDS;
+        around.above = SHORE_YARDS;
+        path.CalculateRegionPath(around.centre.x, around.centre.y, around.centre.z, around);
+    }
+
+    // No walk, so nothing to hold for: no way out, or the bot stands on its end already
+    constexpr float HERE_YARDS = 0.5f;
+    if (!found(path) || bot->GetExactDist2d(path.GetPath().back().x, path.GetPath().back().y) < HERE_YARDS)
         return false;
 
+    G3D::Vector3 const& end = path.GetPath().back();
     bot->CastStop();
-
-    if (!MoveTo(dryTarget->GetMapId(), dryTarget->GetPositionX(), dryTarget->GetPositionY(),
-                dryTarget->GetPositionZ(), false, false, false, true, MovementPriority::MOVEMENT_FORCED))
+    if (!MoveCounted(bot->GetMapId(), end.x, end.y, end.z, MeshMove::Kind::Other, path,
+                     MovementPriority::MOVEMENT_FORCED) ||
+        bot->movespline->Finalized())
         return false;
 
     // Hold the AI so rotation/facing actions can't cancel the escape spline
@@ -106,8 +125,7 @@ bool McMoveFromLavaAction::Execute(Event /*event*/)
 
     float const speed = bot->GetSpeed(MOVE_RUN);
     if (speed > MIN_ESCAPE_SPEED)
-        botAI->SetNextCheckDelay(
-            std::min(MAX_ESCAPE_HOLD_MS, uint32(IN_MILLISECONDS * bot->GetDistance(dryTarget) / speed)));
+        botAI->SetNextCheckDelay(std::min(MAX_ESCAPE_HOLD_MS, uint32(IN_MILLISECONDS * path.getPathLength() / speed)));
 
     return true;
 }

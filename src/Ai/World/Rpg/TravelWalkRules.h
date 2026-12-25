@@ -23,10 +23,12 @@
 // once (TravelLegs::FailReason::NoWalk), so that the replan leaves it out. A goal walk with no floor the walk arrives
 // on within the goal's reach (the stand rule's fragment) is refused without a call (StartPiece).
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -182,6 +184,97 @@ std::uint32_t Target(LinkWalk& walk, Points const& points, Bot const& bot, Far c
     return walk.point;
 }
 
+constexpr float NODE_PASS_YARDS = 5.0f;  // a way or a bot this close to a node passes it (TravelLegs::WAYPOINT_YARDS)
+
+// An order may run through a node (pathing-2 PB11), so that the bot does not halt there. The rule:
+// - (a) the link has no stored point left to order and its far node lies within LOOKAHEAD_YARDS (ThroughTarget), (b)
+//   the next stretch of the same walk leg is a graph link (TravelLegs::NextWalkLink): the order is the next link's,
+//   chosen as Target chooses there;
+// - (c) the mesh's whole way to it passes within NODE_PASS_YARDS of the node (JudgeThrough). Refused, no farther point
+//   is asked for this node: the order stays the last one given through it, else it is the node, as without the rule;
+// - an order once given through the node is never taken back to it while the mesh has a way to its point: the bot may
+//   be past the node already;
+// - the node then counts as passed by TravelLegs::NotePassed.
+// The invariant (travel-legs selftest CheckThroughNodes, searched over drawn routes): every node is passed once and in
+// order; no order's target lies behind the bot; each link books one outcome, on itself, and a failure names the link
+// the bot is on; where (c) held and no link is shorter than a tick's walk, ticks up to 5 s never leave the bot
+// standing at an inner node
+
+// The order through the walk's far node: the next link's stored point (in walking order; NO_POINT: its far node
+// nextFar), or none. nodeAt: the node between the two links, where nextPoints begin
+template <class Points, class Bot, class Node, class Far>
+std::optional<std::uint32_t> ThroughTarget(LinkWalk const& walk, Bot const& bot, Node const& nodeAt,
+                                           Points const& nextPoints, bool nextReversed, Far const& nextFar)
+{
+    if (!walk.Active() || walk.mode == Mode::Refused)
+        return std::nullopt;
+    if (walk.throughRefused)
+        return walk.through ? std::optional<std::uint32_t>(walk.throughPoint) : std::nullopt;
+    if (!walk.through &&
+        ((walk.mode == Mode::Stored && walk.point != NO_POINT) || Distance(bot, nodeAt) > LOOKAHEAD_YARDS))
+        return std::nullopt;
+    LinkWalk next;
+    Begin(next, walk.to, NO_NODE, NO_LINK, nextPoints, nextReversed, nodeAt, nextFar);
+    return Target(next, nextPoints, bot, nextFar);
+}
+
+// The nearest place to `bot` on the line from -> the link's points in walking order -> farAt
+struct LineFoot
+{
+    std::uint32_t ahead{0};  // the first stored point past the foot; the points' count: only farAt is
+    float along{0.0f};       // yards along the line from `from` to the foot
+    float away{0.0f};        // yards from the bot to the foot
+};
+
+template <class Points, class Bot, class From, class Far>
+LineFoot FootOn(Points const& points, bool reversed, Bot const& bot, From const& from, Far const& farAt)
+{
+    LineFoot foot;
+    foot.away = std::numeric_limits<float>::max();
+    std::uint32_t const count = static_cast<std::uint32_t>(points.size());
+    ProbePoint a{from.x, from.y, from.z};
+    float walked = 0.0f;
+    for (std::uint32_t index = 0; index <= count; ++index)
+    {
+        ProbePoint b{farAt.x, farAt.y, farAt.z};
+        if (index < count)
+        {
+            auto const& at = PointAt(points, reversed, index);
+            b = {at.x, at.y, at.z};
+        }
+        ProbePoint const s{b.x - a.x, b.y - a.y, b.z - a.z};
+        float const length = Distance(a, b);
+        float share = 0.0f;
+        if (length > 0.0f)
+            share = std::clamp(((bot.x - a.x) * s.x + (bot.y - a.y) * s.y + (bot.z - a.z) * s.z) / (length * length),
+                               0.0f, 1.0f);
+        float const away = Distance(bot, ProbePoint{a.x + s.x * share, a.y + s.y * share, a.z + s.z * share});
+        if (away < foot.away)
+            foot = {index, walked + length * share, away};
+        walked += length;
+        a = b;
+    }
+    return foot;
+}
+
+// (c): the way (the mesh's points, the bot's place first) comes within NODE_PASS_YARDS of the node
+template <class Way, class Node>
+bool PassesNode(Way const& way, Node const& node)
+{
+    if (way.empty())
+        return false;
+    return FootOn(way, false, node, way.front(), way.back()).away <= NODE_PASS_YARDS;
+}
+
+// Whether the bot is past the walk's far node after an order through it: within NODE_PASS_YARDS of the node; or past
+// the next link's start, within REACH_YARDS of its line and no nearer to the line of the link before (two lanes of a
+// hairpin lie close together: the bot is on the nearer one); or at the place the order ran to, where it would stand
+inline bool PastNode(LineFoot const& before, LineFoot const& next, float nodeYards, float orderYards)
+{
+    return nodeYards <= NODE_PASS_YARDS || orderYards <= PROGRESS_YARDS ||
+           (next.along > 0.0f && next.away <= REACH_YARDS && next.away <= before.away);
+}
+
 // The verdict on one order's answer. Stored points: no path, no polygon at the point or one more than 7 yd off falls
 // back, and so do NO_PROGRESS_STRIKES orders without gain or ordered again. The far node: no path refuses the link,
 // near it or far (WT64g: no stepping stone is sampled; a refusal is the leg's typed end)
@@ -212,6 +305,28 @@ inline Verdict Judge(LinkWalk& walk, EngineAnswer const& answer)
     if (walk.moves < std::numeric_limits<std::uint16_t>::max())
         ++walk.moves;
     return Verdict::Walk;
+}
+
+// The verdict on an order through the node (ThroughTarget's point): true, it is walked. Only a whole way counts, and
+// one to a new point must pass the node (c). A refusal is never the link's: ask ThroughTarget again, which answers the
+// last point given or none (then the order is the node and Judge's)
+template <class Way, class Node>
+bool JudgeThrough(LinkWalk& walk, std::uint32_t point, EngineAnswer const& answer, Way const& way, Node const& nodeAt)
+{
+    bool const given = walk.through && walk.throughPoint == point;
+    bool const whole = answer.result && answer.type == PATH_NORMAL;
+    if (!whole || (!given && !PassesNode(way, nodeAt)))
+    {
+        walk.throughRefused = true;
+        if (given)
+            walk.through = false;
+        return false;
+    }
+    walk.through = true;
+    walk.throughPoint = point;
+    if (walk.moves < std::numeric_limits<std::uint16_t>::max())
+        ++walk.moves;
+    return true;
 }
 
 // An accepted order that moved nothing counts as refused (WT64g; WT64b's followers that stood while the order to the
@@ -303,7 +418,22 @@ inline ProbeWhy SearchWhy(std::uint32_t type, std::uint32_t status)
 struct StepAnswer : ProbeAnswer
 {
     ProbeWhy why{ProbeWhy::None};
+    bool lake{false};  // the start lies in a liquid that hurts: points[1] is the shore (WayPoints)
 };
+
+// The points of the engine's way as the executors order them. shore: the index of the point where the way leaves a
+// liquid that hurts (PathGenerator::CornerSearch::shore), 0 without one. The points before it lie in the liquid,
+// where no move may end, so they are left out: the first order is the shore, however far it lies (pathing-2 PB46c)
+template <class Path>
+std::vector<ProbePoint> WayPoints(Path const& path, std::uint32_t shore)
+{
+    std::vector<ProbePoint> points;
+    points.reserve(path.size());
+    for (std::uint32_t i = 0; i < path.size(); ++i)
+        if (i == 0 || i >= shore)
+            points.push_back({path[i].x, path[i].y, path[i].z});
+    return points;
+}
 
 inline ProbeWhy AnswerWhy(ProbeAnswer const&) { return ProbeWhy::None; }
 inline ProbeWhy AnswerWhy(StepAnswer const& answer) { return answer.why; }

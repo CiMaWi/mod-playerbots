@@ -68,6 +68,8 @@ bool Answers(Player const* bot, Creature const* caller, Creature const* callee);
 
 // What is around the bot now, both sides; rebuilt first when it is older than its age (AwarenessRules::IsFresh)
 AwarenessRules::Picture const& Look(PlayerbotAI* botAI);
+// The same made anew, whatever its age: for a bot that flies, which leaves a picture's place behind within its age
+AwarenessRules::Picture const& LookNow(PlayerbotAI* botAI);
 
 // The bot's stored picture on an open-world map while it is fresh by its own age, for the target searches (AU62b, VW3):
 // nullptr when there is none, it is stale or the map is an instance, and the caller's own search answers. In a fight

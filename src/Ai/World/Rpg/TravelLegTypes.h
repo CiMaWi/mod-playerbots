@@ -28,6 +28,16 @@ using TravelRoute::Point;
 
 constexpr std::uint32_t NO_NODE = TravelWalk::NO_NODE;  // TravelGraph::NO_NODE
 
+// Where a creature the bot does not take notices it (awareness-supervised AV5c; Steering::LandingCircles)
+struct LandingCircle
+{
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+    float radius{0.0f};
+    float bandYards{0.0f};  // up and down from the creature
+};
+
 enum class Act : std::uint8_t
 {
     Walk,              // MoveFarTo(target) on the bot's map
@@ -318,6 +328,8 @@ struct Trip
     char const* mountWhy{""};
     // fly: the landing spot was checked for the open sky (NeedsLandingCheck, MoveLanding)
     bool landingChecked{false};
+    // fly: ... and for the creatures there (NeedsLandingLook, ChooseClearLanding)
+    bool landingLooked{false};
     std::uint8_t replans{0};
     bool wayBlocked{false};     // a leg failed way_blocked: a search that finds no other way ends as that (EndsAs)
     std::uint8_t spotFails{0};  // takeoffs refused where the bot stood that replanned flying (AfterFailure)

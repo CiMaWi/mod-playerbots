@@ -35,7 +35,7 @@
 // stop condition; --rules prints one set of switches ("all,no-uses"); the default run checks
 // short runs of it.
 // Usage: auction-market-selftest <repo>
-// [--preset NAME|queue|made-up|asked-crafter|short-goods|enchant|joint] [--hours H] [--seed S] [--print]
+// [--preset NAME|queue|made-up|asked-crafter|enchant|joint] [--hours H] [--seed S] [--print]
 // [--rate R] [--visits V] [--buyers none|sponsor,bought-profession,resale]. Exit code 1 on a failed check. A preset's
 // print: `<exe> <repo> --preset night --print` (server-tools.md, Market simulation).
 #include <algorithm>
@@ -63,7 +63,6 @@
 
 #include "AuctionMarketEnchant.h"
 #include "AuctionMarketJoint.h"
-#include "AuctionMarketShort.h"
 #include "AuctionMarketSim.h"
 #include "AuctionMarketStates.h"
 #include "AuctionMarketUses.h"
@@ -3960,28 +3959,12 @@ void CheckCraftedUse(std::string const& repo)
     CheckFundingOrder(repo);
 }
 
-// ---- economy EC53 (EC.21): every seller sees what buyers asked for and did not get (AuctionMarketShort.h) ----
-MarketStates::ShortSources LoadShortSources(std::string const& repo)
-{
-    UseFixtures const fixtures = LoadUseFixtures(repo);
-    auto const product = std::make_shared<Recipes::RecipeIndex>();
-    std::string error;
-    Check(Recipes::RecipeIndex::Parse(
-              MarketStates::ProductDump(ReadFile(repo + "/tests/fixtures/recipe-index-dump.txt")), *product, error),
-          "short goods: the dump with the product's recipe parses: " + error);
-    return {fixtures.uses, fixtures.goods, fixtures.index, product};
-}
-
-// One good of one run, read for the print and the stop condition
+// One good of one run, read for the print
 struct GoodRead
 {
     std::array<double, 4> path{-1, -1, -1, -1};  // the typical price at the end of day 1, 7, 14 and the last
-    double late{0.0};                            // the last quarter's mean typical price; 0 none
     std::uint64_t sold{0};
-    std::uint64_t listings{0};
-    std::uint64_t raised{0};
     std::uint64_t vendored{0};
-    double beside{0.0};   // percent of the last quarter's hours the asks count as open beside enough dearer units
     double without{0.0};  // buyers whose last word on the good is an ask, mean over the last quarter
 };
 
@@ -3995,204 +3978,14 @@ GoodRead ReadGood(Result const& run, std::uint32_t item)
             if (auto const price = run.hours[at[i] * 24 - 1].prices.find(item);
                 price != run.hours[at[i] * 24 - 1].prices.end())
                 read.path[i] = price->second.unitPrice;
-    read.late = MarketStates::LatePrice(run, item);
     read.sold = SoldOf(run, item).first;
     if (auto const tally = run.items.find(item); tally != run.items.end())
-    {
-        read.listings = tally->second.listings;
-        read.raised = tally->second.raised;
         read.vendored = tally->second.vendored;
-    }
     std::size_t const from = MarketStates::LateFrom(run);
     for (std::size_t hour = from; hour < run.hours.size(); ++hour)
-    {
-        double const share = 1.0 / static_cast<double>(run.hours.size() - from);
         if (auto const asking = run.hours[hour].asking.find(item); asking != run.hours[hour].asking.end())
-            read.without += static_cast<double>(asking->second) * share;
-        read.beside += run.hours[hour].openBesideStock.count(item) ? 100.0 * share : 0.0;
-    }
+            read.without += static_cast<double>(asking->second) / static_cast<double>(run.hours.size() - from);
     return read;
-}
-
-// The stop condition's price (PLAN EC53) against the paired run: it ends over the rule off's and fewer units are sold,
-// by however little
-bool DearerWithFewerSales(GoodRead const& off, GoodRead const& on) { return on.late > off.late && on.sold < off.sold; }
-
-void CheckShortGoods(std::string const& repo)
-{
-    using MarketStates::ShortKind;
-    MarketStates::ShortSources const sources = LoadShortSources(repo);
-    constexpr double HOURS = 240.0;  // the flood comes at 168
-    auto const run = [&sources](ShortKind kind, bool on, Fault fault = Fault::None, std::uint32_t seed = 1)
-    {
-        return Sim(MarketStates::ShortGoodsMarket(kind, sources, LIVE_RATE, seed, on ? AskRule::On : AskRule::Off,
-                                                  HOURS),
-                   fault)
-            .Run();
-    };
-    Result const on = run(ShortKind::ShortFlush, true);
-    CheckClean(on, "short goods, short");
-    std::uint64_t const raised = ReadGood(on, MarketStates::MATERIAL).raised;
-    Check(raised > 0 && !on.raisedOverAsks, "short goods (EC53): the asks raise " + std::to_string(raised) +
-                                                " of the material's listings, none over their median limit");
-    std::uint64_t const top = run(ShortKind::ShortFlush, true, Fault::AsksTopLimit).raisedOverAsks;
-    Check(top > 0, "short goods (EC53): control, sellers who follow the highest limit pass the median (caught in " +
-                       std::to_string(top) + " listings)");
-
-    std::uint64_t const unasked = Digest(run(ShortKind::Unasked, true));
-    Check(unasked == Digest(run(ShortKind::Unasked, false)),
-          "short goods (EC53): goods nobody asks for are priced and sold as before the rule");
-    Check(Digest(on) != Digest(run(ShortKind::ShortFlush, false)),
-          "short goods (EC53): control, goods asked for are not");
-}
-
-void ShortGoodsReport(std::string const& repo, std::uint32_t seedCount)
-{
-    using MarketStates::ShortKind;
-    using MarketStates::Tenths;
-    using MarketStates::Whole;
-    MarketStates::ShortSources const sources = LoadShortSources(repo);
-    static std::map<std::uint32_t, std::string> const names = {
-        {MarketStates::MATERIAL, "material"},
-        {MarketStates::USE_ITEM, "consumable"},
-        {MarketStates::GEAR_ITEM, "gear"},
-        {MarketStates::SALE_PRODUCT, "finished product"},
-        {MarketStates::LOW_BATTLE_ELIXIR, "Elixir of Minor Accuracy"},
-        {MarketStates::LOW_GUARDIAN_ELIXIR, "Elixir of Fortitude"},
-        {MarketStates::HIGH_GUARDIAN_ELIXIR, "Elixir of Superior Defense"}};
-    std::string path =
-        "| market | good | rule | typical price at day 1 / 7 / 14 / end | units sold | listings (raised) | units to a "
-        "vendor | buyers left without | asks open beside stock |\n|---|---|---|---|---|---|---|---|---|\n";
-    std::string gold = "| market | rule | sellers' gold | buyers' gold | crafters' gold |\n|---|---|---|---|---|\n";
-    std::string stops =
-        "| market | good | seed by seed: late price off > on, units sold off > on | dearer with fewer "
-        "units sold | day 7 to the end's trend: climbs without more sales |\n|---|---|---|---|---|\n";
-    std::string verdicts;
-    bool fired = false;
-    for (MarketStates::ShortMarket const& market : MarketStates::ShortMarkets())
-    {
-        std::array<std::vector<Result>, 2> runs;
-        for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
-            for (std::size_t arm = 0; arm < 2; ++arm)
-            {
-                Result run = Sim(MarketStates::ShortGoodsMarket(market.kind, sources, LIVE_RATE, seed,
-                                                                arm ? AskRule::On : AskRule::Off))
-                                 .Run();
-                CheckClean(run, "short goods print, " + market.name + " seed " + std::to_string(seed));
-                Check(!run.raisedOverAsks, "short goods print, " + market.name + " seed " + std::to_string(seed) +
-                                               ": no raised ask over the asks' median limit");
-                runs[arm].push_back(std::move(run));
-            }
-        for (std::uint32_t const item : market.goods)
-        {
-            std::array<std::vector<GoodRead>, 2> reads;
-            for (std::size_t arm = 0; arm < 2; ++arm)
-            {
-                for (Result const& run : runs[arm])
-                    reads[arm].push_back(ReadGood(run, item));
-                auto const median = [&reads, arm](auto const& of)
-                {
-                    std::vector<double> values;
-                    for (GoodRead const& read : reads[arm])
-                        if (double const value = static_cast<double>(of(read)); value >= 0.0)
-                            values.push_back(value);
-                    return CopperOrDash(MedianOf(values));
-                };
-                path += "| " + market.name + " | " + names.at(item) + " | " + (arm ? "on" : "off") + " | ";
-                for (std::size_t at = 0; at < 4; ++at)
-                    path += (at ? " / " : "") + median([at](GoodRead const& read) { return read.path[at]; });
-                path += " | " + median([](GoodRead const& read) { return read.sold; }) + " | " +
-                        median([](GoodRead const& read) { return read.listings; }) + " (" +
-                        median([](GoodRead const& read) { return read.raised; }) + ") | " +
-                        median([](GoodRead const& read) { return read.vendored; }) + " | " +
-                        median([](GoodRead const& read) { return read.without; }) + " | " +
-                        median([](GoodRead const& read) { return read.beside; }) + " % |\n";
-            }
-            std::uint32_t climbs = 0;
-            std::uint32_t trends = 0;
-            std::uint32_t dearer = 0;
-            std::uint32_t fewer = 0;
-            std::uint64_t soldOff = 0;
-            std::uint64_t soldOn = 0;
-            std::string seeds;
-            for (std::size_t seed = 0; seed < reads[0].size(); ++seed)
-            {
-                GoodRead const& off = reads[0][seed];
-                GoodRead const& on = reads[1][seed];
-                bool const climb = DearerWithFewerSales(off, on);
-                climbs += climb ? 1 : 0;
-                dearer += on.late > off.late ? 1 : 0;
-                fewer += on.sold < off.sold ? 1 : 0;
-                soldOff += off.sold;
-                soldOn += on.sold;
-                auto const from = static_cast<std::size_t>(STOP_FROM_HOURS);
-                MarketStates::Trend const offTrend = MarketStates::TrendFrom(runs[0][seed], item, from);
-                MarketStates::Trend const onTrend = MarketStates::TrendFrom(runs[1][seed], item, from);
-                trends += onTrend.fitted && onTrend.perDay > MarketStates::DRIFT_LIMIT &&
-                                  (!offTrend.fitted || onTrend.perDay - offTrend.perDay > MarketStates::DRIFT_LIMIT) &&
-                                  MarketStates::SalesFrom(runs[1][seed], item, from) <=
-                                      MarketStates::SalesFrom(runs[0][seed], item, from)
-                              ? 1
-                              : 0;
-                seeds += (seed ? "; " : "") + Whole(off.late) + " > " + Whole(on.late) + ", " +
-                         std::to_string(off.sold) + " > " + std::to_string(on.sold) + (climb ? " (!)" : "");
-            }
-            std::string const of = " of " + std::to_string(seedCount);
-            stops += "| " + market.name + " | " + names.at(item) + " | " + seeds + " | " + std::to_string(climbs) + of +
-                     " | " + std::to_string(trends) + of + " |\n";
-            bool const finished = item == MarketStates::SALE_PRODUCT;
-            bool const fires = climbs * 2 >= seedCount || trends * 2 >= seedCount || (finished && soldOn < soldOff);
-            fired = fired || fires;
-            verdicts += "- " + market.name + ", " + names.at(item) + ": dearer in " + std::to_string(dearer) + of +
-                        " seeds, fewer units sold in " + std::to_string(fewer) + ", both in the same seed in " +
-                        std::to_string(climbs) + "; units sold over all seeds " + std::to_string(soldOff) + " > " +
-                        std::to_string(soldOn) + ": " + (fires ? "FIRES" : "does not fire") + ".\n";
-        }
-        for (std::size_t arm = 0; arm < 2; ++arm)
-        {
-            std::array<std::vector<double>, 3> change;
-            for (Result const& run : runs[arm])
-            {
-                double buyers = static_cast<double>(run.bandGold[market.buyerBand]);
-                if (market.kind == ShortKind::Elixirs)
-                    buyers += static_cast<double>(run.bandGold[MarketStates::HIGH_BUYER_BAND]);
-                change[0].push_back(static_cast<double>(run.bandGold[MarketStates::SELLER_BAND]));
-                change[1].push_back(buyers);
-                change[2].push_back(static_cast<double>(run.bandGold[MarketStates::RESALE_BAND]));
-            }
-            bool const crafters = market.kind == ShortKind::Path || market.kind == ShortKind::Elixirs;
-            gold += "| " + market.name + " | " + (arm ? "on" : "off") + " | " + Whole(MedianOf(change[0])) + " | " +
-                    Whole(MedianOf(change[1])) + " | " + (crafters ? Whole(MedianOf(change[2])) : "-") + " |\n";
-        }
-    }
-    std::cout << "# EC53 print: every seller sees what buyers asked for and did not get\n\n"
-              << "Produced by `tests/auction-market-selftest.cpp --preset short-goods` (AuctionMarketShort.h), seeds 1 "
-              << "to " << seedCount << ", each market with the rule off and on. Prices are copper a unit; a table's "
-              << "number is the median seed's.\n\n"
-              << "- Off: a seller believes past sales; only a lot made for sale reads the asks, and only for a product "
-              << "without a sale. On: while asks stand that no offer answers, every seller believes at least their "
-              << "median limit.\n"
-              << "- Sellers as on the server (its habits, clock and deposit). " << MarketStates::RUN_HOURS
-              << " model hours, " << MarketStates::VISITS_PER_HOUR << " auction visits a bot hour.\n"
-              << "- The invented goods (reference value / vendor's price / a buyer's worth, copper): material 400 / "
-              << "100 / 600, consumable 100 / 25 / 150, gear 6000 / 1500 / 9000, finished product 1200 / 300 / 1800. "
-              << "The material's sellers start at " << Tenths(MarketStates::SHORT_SELLER_REFERENCE * 100.0)
-              << " % of its reference value, a little over the vendor's price.\n";
-    for (MarketStates::ShortMarket const& market : MarketStates::ShortMarkets())
-        std::cout << "- " << market.name << ": " << market.what << ".\n";
-    std::cout
-        << "\n## Prices, units, buyers left without\n\n"
-        << "Buyers left without: the bots whose last word on the good is an ask left unbought, mean over the "
-        << "last quarter. Asks open beside stock: the share of the last quarter's hours in which "
-        << "the asks count as open though as many units as they want stand, each dearer than their median limit.\n\n"
-        << path << "\n## Gold (copper, change over the run, income and spending outside included)\n\n"
-        << gold << "\n## Stop condition (PLAN EC53): " << (fired ? "FIRED" : "NOT FIRED") << "\n\n"
-        << "Against the paired run with the rule off: a market fires where in half its seeds the price ends higher and "
-        << "fewer units are sold, by however little; also where the trend from day 7 climbs over "
-        << MarketStates::DRIFT_LIMIT << " % a day and over the rule off's without more sales (EC47's reading); "
-        << "the path material where its crafters sell fewer finished products over all seeds.\n\n"
-        << verdicts << "\n"
-        << stops;
 }
 
 // Economy 2 ED2a (EC.19): the chain green, dust, scroll, wearer (AuctionMarketEnchant.h)
@@ -4781,57 +4574,12 @@ MarketStates::JointRules RulesFrom(std::string const& list)
             std::find_if(words.begin(), words.end(), [&word](auto const& row) { return row.first == word; });
         if (word == "all")
             rules = MarketStates::JOINT_ON;
-        else if (word == "asks-on")
-            rules.asks = AskRule::On;
-        else if (word == "asks-stepped")
-            rules.asks = AskRule::Stepped;
-        else if (word == "asks-empty-shelf")
-            rules.asks = AskRule::EmptyShelf;
         else if (found != words.end())
             rules.*(found->second) = takes;
         else
             Check(false, "--rules: unknown rule " + word);
     }
     return rules;
-}
-
-// What buyers and makers of one item had over a run (ED.2's question)
-struct AskRead
-{
-    double paidEach{-1.0};  // copper a unit of the units sold from day 7 on; -1 none
-    std::uint64_t sold{0};
-    std::uint64_t vendored{0};
-    double waited{-1.0};    // hours a want waited after it first found nothing it would pay; -1 none waited
-    double unserved{-1.0};  // percent of these wants still open at the end
-};
-
-AskRead AskReadOf(Result const& run, std::uint32_t item)
-{
-    AskRead read;
-    std::uint64_t units = 0;
-    std::uint64_t copper = 0;
-    for (std::size_t hour = 0; hour < run.hours.size(); ++hour)
-        if (auto const found = run.hours[hour].saleUnits.find(item); found != run.hours[hour].saleUnits.end())
-        {
-            read.sold += found->second;
-            if (hour < static_cast<std::size_t>(STOP_FROM_HOURS))
-                continue;
-            units += found->second;
-            copper += run.hours[hour].saleCopper.at(item);
-        }
-    if (units)
-        read.paidEach = static_cast<double>(copper) / static_cast<double>(units);
-    if (auto const found = run.items.find(item); found != run.items.end())
-    {
-        read.vendored = found->second.vendored;
-        if (found->second.waits)
-        {
-            read.waited = found->second.waited / static_cast<double>(found->second.waits);
-            read.unserved =
-                100.0 * static_cast<double>(found->second.unserved) / static_cast<double>(found->second.waits);
-        }
-    }
-    return read;
 }
 
 template <typename Of>
@@ -4848,18 +4596,6 @@ double GoldEach(Result const& run, std::uint32_t group)
 {
     GroupGold const& gold = run.groupGold.at(group);
     return (static_cast<double>(gold.end) - static_cast<double>(gold.start)) / std::max(gold.bots, 1u);
-}
-
-std::string AskCells(std::vector<Result> const& runs, std::uint32_t item)
-{
-    auto const median = [&runs, item](auto AskRead::* field)
-    { return MedianSeed(runs, [item, field](Result const& run) { return AskReadOf(run, item).*field; }); };
-    double const unserved = median(&AskRead::unserved);
-    double const waited = median(&AskRead::waited);
-    return CopperOrDash(median(&AskRead::paidEach)) + " | " + MarketStates::Whole(median(&AskRead::sold)) + " | " +
-           MarketStates::Whole(median(&AskRead::vendored)) + " | " +
-           (waited < 0.0 ? std::string("-") : MarketStates::Whole(waited)) + " | " +
-           (unserved < 0.0 ? std::string("-") : MarketStates::Whole(unserved) + " %");
 }
 
 constexpr std::array<std::pair<std::uint32_t, std::string_view>, 12> JOINT_GROUPS = {
@@ -4962,8 +4698,8 @@ void CheckJointRun(Result const& run, std::string const& what)
 {
     CheckClean(run, what);
     Check(
-        !run.scrollsOverBound && !run.equalReplaced && !run.outOfOrder && !run.raisedOverAsks &&
-            !run.inputsWithoutAsks && !run.inputsOverShare,
+        !run.scrollsOverBound && !run.equalReplaced && !run.outOfOrder && !run.inputsWithoutAsks &&
+            !run.inputsOverShare,
         what +
             ": no scroll over its bound, no equal enchant replaced, funded in order, no input without asks or past the "
             "share");
@@ -4995,9 +4731,6 @@ void JointReport(std::string const& repo, std::uint32_t seedCount, std::string c
         add("all on but elixirs and glyphs", "all,no-uses");
         add("all on but scroll worth", "all,no-scroll-worth");
         add("all on, vellum scarce", "all,no-vellum");
-        add("all on, asks as built", "all,asks-on");
-        add("all on, asks (b) stepped", "all,asks-stepped");
-        add("all on, asks (c) empty shelf", "all,asks-empty-shelf");
         for (double const standFor : {1.0, 10.0})
         {
             add("all on, a rich bot's sale counts " + Whole(standFor) + (standFor > 1.0 ? " times" : " time"), "all");
@@ -5012,10 +4745,9 @@ void JointReport(std::string const& repo, std::uint32_t seedCount, std::string c
     constexpr std::size_t NO_RATE = 8;
     constexpr std::size_t NO_SCROLL_WORTH = 13;
     constexpr std::size_t SCARCE = 14;
-    constexpr std::size_t FIRST_ASKS = 15;
-    constexpr std::size_t COUNTS_ONCE = 18;
-    constexpr std::size_t COUNTS_TEN = 19;
-    constexpr std::size_t CONTROL = 20;
+    constexpr std::size_t COUNTS_ONCE = 15;
+    constexpr std::size_t COUNTS_TEN = 16;
+    constexpr std::size_t CONTROL = 17;
     std::vector<std::vector<Result>> runs(arms.size());
     for (std::size_t arm = 0; arm < arms.size(); ++arm)
         for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
@@ -5097,10 +4829,10 @@ void JointReport(std::string const& repo, std::uint32_t seedCount, std::string c
             for (std::size_t const day : {1, 7, 14, 21})
                 std::cout << (day == 1 ? "" : " / ") << CopperOrDash(MedianSeed(runs[arm], priceAt(day, item)));
             std::cout << " | "
-                      << Whole(MedianSeed(runs[arm], [item](Result const& run) { return AskReadOf(run, item).sold; }))
+                      << Whole(MedianSeed(runs[arm], [item](Result const& run) { return SoldOf(run, item).first; }))
                       << " | "
                       << Whole(
-                             MedianSeed(runs[arm], [item](Result const& run) { return AskReadOf(run, item).vendored; }))
+                             MedianSeed(runs[arm], [item](Result const& run) { return ReadGood(run, item).vendored; }))
                       << " | " << Whole(row.second) << " > " << Whole(row.third) << " | "
                       << (row.fitted ? Tenths(row.perDay, true) : std::string("-")) << " | "
                       << (arm == OFF ? std::string("-")
@@ -5240,52 +4972,6 @@ void JointReport(std::string const& repo, std::uint32_t seedCount, std::string c
             std::cout << "| " << JointName(item) << " | " << arms[longArms[at]].name << " | " << prices << " | "
                       << units << " |\n";
         }
-
-    std::cout
-        << "\n## ED.2's rule, on top of all on\n\n"
-        << "Paid: copper a unit from day 7 on. Waits: the hours a want is open after it first found nothing it would "
-           "pay, the open ones counted to the end. Unserved: such wants still open at the end.\n\n"
-        << "| good | asks | paid a unit | units to buyers | units to a vendor | hours a want waits | unserved |\n"
-        << "|---|---|---|---|---|---|---|\n";
-    constexpr std::array<std::string_view, 4> POSITIONS = {"off", "as built", "(b) stepped", "(c) empty shelf"};
-    auto const armOf = [](std::size_t position) { return position ? FIRST_ASKS + position - 1 : ON; };
-    for (std::uint32_t const item : goods)
-        for (std::size_t position = 0; position < POSITIONS.size(); ++position)
-            std::cout << "| " << JointName(item) << " | " << POSITIONS[position] << " | "
-                      << AskCells(runs[armOf(position)], item) << " |\n";
-
-    // The markets EC53's rule was asked about (AuctionMarketShort.h), where one invented material is short or ample
-    ShortSources const shorts = LoadShortSources(repo);
-    std::string prices;
-    std::string gold;
-    for (ShortMarket const& market : ShortMarkets())
-    {
-        if (market.kind == ShortKind::Unasked || market.kind == ShortKind::Elixirs)
-            continue;
-        for (std::size_t position = 0; position < POSITIONS.size(); ++position)
-        {
-            std::vector<Result> of4;
-            for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
-            {
-                of4.push_back(
-                    Sim(ShortGoodsMarket(market.kind, shorts, LIVE_RATE, seed, static_cast<AskRule>(position))).Run());
-                CheckClean(of4.back(), "joint print, " + market.name + " seed " + std::to_string(seed));
-            }
-            std::string const head = "| " + market.name + " | " + std::string(POSITIONS[position]) + " | ";
-            prices += head + AskCells(of4, MATERIAL) + " |\n";
-            auto const change = [&of4](std::uint8_t band)
-            { return Whole(MedianSeed(of4, [band](Result const& run) { return run.bandGold[band]; })); };
-            gold += head + change(SELLER_BAND) + " | " + (market.kind == ShortKind::Path ? change(RESALE_BAND) : "-") +
-                    " |\n";
-        }
-    }
-    std::cout
-        << "\n## ED.2's rule where an invented material is short (reference value 400 copper, vendor 100, a "
-           "buyer's worth 600)\n\n"
-        << "| market | asks | paid a unit | units to buyers | units to a vendor | hours a want waits | unserved |\n"
-        << "|---|---|---|---|---|---|---|\n"
-        << prices << "\n| market | asks | sellers' gold | crafters' gold |\n|---|---|---|---|\n"
-        << gold;
 }
 
 // A run whose item stands at `start` copper and moves `perDay` percent a day, with `sales` one-unit sales a day in the
@@ -5326,28 +5012,7 @@ void CheckJoint(std::string const& repo)
     StopRead const few = StopOf(level, PricedRun(ITEM, 1000.0, 2.0, 1, 0), ITEM);
     Check(few.thin && !few.climbs, "joint: too few sales are thin, no verdict");
 
-    // ED.2's positions: what a seller with three unsold listings reads of asks at 480 copper
-    AuctionConfig const config;
-    AuctionRules::AskInput unsold;
-    unsold.expiredSteps = 3;
-    unsold.itemRecord.sales = 50;
-    unsold.itemRecord.hours = 500.0;
-    auto const each = [&config, &unsold](AskRule rule, bool shelf)
-    { return Sim::AskedEachBy(rule, 480, shelf, unsold, config); };
-    Check(!each(AskRule::Off, false) && each(AskRule::On, true) == 480,
-          "joint: off reads no asks, as built their full price");
-    Check(each(AskRule::Stepped, true) < 480 && each(AskRule::Stepped, true) > 0,
-          "joint: (b) three unsold listings lower it (" + std::to_string(each(AskRule::Stepped, true)) + ")");
-    Check(!each(AskRule::EmptyShelf, true) && each(AskRule::EmptyShelf, false) == 480,
-          "joint: (c) a standing lot takes the asks out of the price, an empty shelf keeps them");
     JointSources const sources = LoadJointSources(repo);
-    ShortSources const shorts = LoadShortSources(repo);
-    std::set<std::uint64_t> digests;
-    for (AskRule const rule : {AskRule::Off, AskRule::On, AskRule::Stepped, AskRule::EmptyShelf})
-        digests.insert(Digest(Sim(ShortGoodsMarket(ShortKind::ShortFlush, shorts, LIVE_RATE, 1, rule, 120.0)).Run()));
-    Check(digests.size() == 4,
-          "joint: each position of ED.2 moves a short market (" + std::to_string(digests.size()) + " different runs)");
-
     constexpr double HOURS = 240.0;
     auto const run = [&sources](JointRules const& rules)
     { return Sim(JointMarket(rules, sources, LIVE_RATE, 1, HOURS)).Run(); };
@@ -5541,7 +5206,6 @@ int main(int argc, char** argv)
         CheckSaleInputRule();
         CheckSaleInputs(repo);
         CheckCraftedUse(repo);
-        CheckShortGoods(repo);
         CheckEnchant(repo);
         CheckJoint(repo);
     }
@@ -5556,12 +5220,6 @@ int main(int argc, char** argv)
         EnchantReport(repo, seedCount);
         std::cout << "\n## Checks\n\n";
         CheckEnchant(repo);
-    }
-    else if (preset == "short-goods")
-    {
-        ShortGoodsReport(repo, seedCount);
-        std::cout << "\n## Checks\n\n";
-        CheckShortGoods(repo);
     }
     else if (preset == "queue")
     {

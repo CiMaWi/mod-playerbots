@@ -59,6 +59,14 @@ static bool FlyerInTheAir(Player* bot)
 // both on the world thread while no map updates
 std::unordered_map<uint32, PreferredMountCache> CheckMountStateAction::mountCache;
 
+// A druid below the mount level that knows Travel Form rides it as a mount (pathing PB19b). In a battleground
+// RunForm decides
+static bool RidesTravelForm(Player const* bot)
+{
+    return !bot->InBattleground() && bot->getClass() == CLASS_DRUID &&
+           bot->GetLevel() < sPlayerbotAIConfig.UseGroundMountAtMinLevel && bot->HasSpell(SPELL_TRAVEL_FORM);
+}
+
 MountData CollectMountData(Player const* bot)
 {
     MountData data;
@@ -148,6 +156,20 @@ bool CheckMountStateAction::Execute(Event event)
             return false;
         }
 
+        if (RidesTravelForm(bot))
+        {
+            if (botInShapeshiftForm == FORM_TRAVEL || bot->IsInWater())
+                return false;
+            botAI->RemoveShapeshift();  // another form first, as Mount does
+            if (!botAI->CanCastSpell(SPELL_TRAVEL_FORM, bot, true) || !botAI->CastSpell(SPELL_TRAVEL_FORM, bot))
+            {
+                botAI->GetTravel().TraceTravelMount(path, "travel_form");
+                return false;
+            }
+            botAI->GetTravel().TraceTravelMount(path, nullptr);
+            return true;
+        }
+
         bool const wasMounted = bot->IsMounted();
         bool const mounted = Mount();
         if (mounted && !wasMounted)
@@ -183,11 +205,16 @@ bool CheckMountStateAction::Execute(Event event)
         shouldMount = true;
     }
 
-    // If should dismount, or master (if any) is no longer in travel form, yet bot still is, remove the shapeshifts
+    // If should dismount, or the real master is no longer in travel form, yet bot still is, remove the shapeshifts. A
+    // travel form ridden as a mount stays while the master rides
+    bool const realMaster = master && master != bot;
     if (shouldDismount ||
-        (masterInShapeshiftForm != FORM_TRAVEL && botInShapeshiftForm == FORM_TRAVEL && !bot->InBattleground()) ||
-        (masterInShapeshiftForm != FORM_FLIGHT && botInShapeshiftForm == FORM_FLIGHT && master && !master->IsMounted()) ||
-        (masterInShapeshiftForm != FORM_FLIGHT_EPIC && botInShapeshiftForm == FORM_FLIGHT_EPIC && master && !master->IsMounted()))
+        (realMaster && masterInShapeshiftForm != FORM_TRAVEL && botInShapeshiftForm == FORM_TRAVEL &&
+         !bot->InBattleground() && !(RidesTravelForm(bot) && master->IsMounted())) ||
+        (masterInShapeshiftForm != FORM_FLIGHT && botInShapeshiftForm == FORM_FLIGHT && realMaster &&
+         !master->IsMounted()) ||
+        (masterInShapeshiftForm != FORM_FLIGHT_EPIC && botInShapeshiftForm == FORM_FLIGHT_EPIC && realMaster &&
+         !master->IsMounted()))
         botAI->RemoveShapeshift();
 
     if (shouldDismount && bot->IsMounted())
@@ -269,9 +296,10 @@ bool CheckMountStateAction::isUseful()
 
     master = GetMaster();
 
-    // Get shapeshift states, only applicable when there's a master
-    botInShapeshiftForm = master ? bot->GetShapeshiftForm() : FORM_NONE;
-    masterInShapeshiftForm = master ? master->GetShapeshiftForm() : FORM_NONE;
+    // The bot's form counts beside a master's or where it is its mount: any other (one it runs from a fight in) is not
+    // this action's to end
+    botInShapeshiftForm = master || RidesTravelForm(bot) ? bot->GetShapeshiftForm() : FORM_NONE;
+    masterInShapeshiftForm = master && master != bot ? master->GetShapeshiftForm() : FORM_NONE;
 
     // Not useful when in combat and not currently mounted / travel formed
     if ((bot->IsInCombat() || botAI->GetState() == BOT_STATE_COMBAT) &&
@@ -291,7 +319,8 @@ bool CheckMountStateAction::isUseful()
         return false;
 
     // Not useful when level lower than minimum required
-    if (bot->GetLevel() < sPlayerbotAIConfig.UseGroundMountAtMinLevel && !RunForm() && !RunFormEnds())
+    if (bot->GetLevel() < sPlayerbotAIConfig.UseGroundMountAtMinLevel && !RidesTravelForm(bot) && !RunForm() &&
+        !RunFormEnds())
         return false;
 
     // Allow mounting while transformed only if the form allows it
@@ -512,8 +541,16 @@ MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, Playerbot
     return MountRules::Policy(facts, wanted);
 }
 
+void CheckMountStateAction::LeaveTravelForm(Player* bot)
+{
+    if (bot->GetShapeshiftForm() == FORM_TRAVEL)
+        bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+}
+
 void CheckMountStateAction::Dismount(Player* bot, MountRules::How how)
 {
+    LeaveTravelForm(bot);
+
     // A flyer dismounted more than AIRBORNE_YARDS above the terrain (WU11b fix 11: Hudohrgand lost its mount about
     // 45 yd from its takeoff over Honor Hold, not in combat, right after this action ran; the logs could not show
     // why): the probe that judged it on the ground, its target and fight, for the log only. The terrain counts with
