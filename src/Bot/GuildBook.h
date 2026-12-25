@@ -315,8 +315,8 @@ private:
     void Promise(uint32 founder, std::string const& name, uint32 now);
     // The core takes it for a charter, and no guild and no charter has it
     bool IsFreeName(std::string const& name) const;
-    // A free name of the list, empty when the list is used up
-    std::string PickName() const;
+    // A free name of the pool that suits the founder (GuildRules::DrawName), empty when none is left
+    std::string PickName(uint32 founder) const;
     void JudgeCharter(uint32 owner, uint32 now);
     // One offer of the charter to a guildless bot in sight, by the game's own packet: the bot answers when it reads it
     void OfferCharter(uint32 owner, Charter& charter, uint32 now);
@@ -331,8 +331,8 @@ private:
     void Lapse(uint32 owner, char const* why, uint32 signatures, uint32 now);
     void RemoveCharter(uint32 owner);
 
-    std::vector<std::string> _names;   // playerbots_guild_names, read at the load
-    std::map<uint32, Entry> _entries;  // by guild id; ordered, so the pass can go on after the last one judged
+    std::vector<GuildRules::PoolName> _names;  // playerbots_guild_names, read at the load
+    std::map<uint32, Entry> _entries;          // by guild id; ordered, so the pass can go on after the last one judged
     std::unordered_set<uint32> _dirty;
     std::unordered_set<uint32> _deletes;
     // A member's rows to write and to delete: the guild and the bot

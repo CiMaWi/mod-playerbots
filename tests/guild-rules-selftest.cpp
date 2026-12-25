@@ -37,6 +37,7 @@
 #include <iterator>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -2075,6 +2076,106 @@ void RandomWorlds()
     }
 }
 
+using Draw = std::optional<std::size_t> (*)(std::vector<PoolName> const&, NameTaste const&, uint32_t,
+                                            std::set<std::string> const&);
+
+std::optional<std::size_t> SoundDraw(std::vector<PoolName> const& pool, NameTaste const& founder, uint32_t roll,
+                                     std::set<std::string> const& taken)
+{
+    return DrawName(pool, founder, roll, [&](std::string const& name) { return !taken.count(name); });
+}
+
+// What a draw does wrong over random pools, each used up name by name
+std::string DrawFault(Draw draw)
+{
+    uint64_t state = 0x6A3E;
+    auto const below = [&](uint32_t n) { return static_cast<uint32_t>(TraitRules::NextRandom(state) % n); };
+    for (uint32_t run = 0; run < 300; ++run)
+    {
+        std::vector<PoolName> pool;
+        uint32_t const size = below(60);
+        for (uint32_t i = 0; i < size; ++i)
+        {
+            std::string_view const side = below(3) ? SIDE_WORDS[below(2)] : "";
+            std::string_view const aim = below(3) ? AIM_WORDS[below(AIM_COUNT)] : "";
+            std::string_view const tone = below(3) ? TONE_WORDS[below(2)] : "";
+            pool.push_back(*ReadPoolName("n" + std::to_string(i), side, aim, tone));
+        }
+
+        NameTaste founder;
+        founder.side = below(2);
+        if (below(8))
+        {
+            founder.aim = static_cast<Aim>(below(AIM_COUNT));
+            founder.tone = static_cast<Tone>(below(2));
+        }
+
+        auto const anyone = [](PoolName const& n) { return !n.side && !n.aim && !n.tone; };
+        auto const suits = [&](PoolName const& n)
+        {
+            return !anyone(n) && (!n.side || *n.side == founder.side) && (!n.aim || n.aim == founder.aim) &&
+                   (!n.tone || n.tone == founder.tone);
+        };
+        std::set<std::string> taken;
+        while (true)
+        {
+            bool own = false;
+            bool any = false;
+            for (PoolName const& entry : pool)
+                if (!taken.count(entry.name))
+                {
+                    own = own || suits(entry);
+                    any = any || anyone(entry);
+                }
+
+            std::optional<std::size_t> const drawn = draw(pool, founder, below(1000), taken);
+            if (!drawn)
+            {
+                if (own || any)
+                    return "no name while one is free";
+                break;
+            }
+
+            PoolName const& name = pool[*drawn];
+            if (taken.count(name.name))
+                return "a taken name";
+            if (name.side && *name.side != founder.side)
+                return "a name of the other side";
+            if (own ? !suits(name) : !anyone(name))
+                return "a name of the wrong tier";
+            taken.insert(name.name);
+        }
+    }
+    return {};
+}
+
+void NameDraws()
+{
+    std::string const fault = DrawFault(SoundDraw);
+    Check(fault.empty(), "the name draw: " + fault);
+    Check(!ReadPoolName("x", "neutral", "", "") && !ReadPoolName("x", "", "fishing", "") &&
+              !ReadPoolName("x", "", "", "grim"),
+          "a row with an unknown word is no name");
+
+    // Controls: a draw that takes any free name, and one that gives a taken name
+    Check(!DrawFault(
+               [](std::vector<PoolName> const& pool, NameTaste const&, uint32_t roll,
+                  std::set<std::string> const& taken) -> std::optional<std::size_t>
+               {
+                   for (std::size_t i = 0; i < pool.size(); ++i)
+                       if (!taken.count(pool[(roll + i) % pool.size()].name))
+                           return (roll + i) % pool.size();
+                   return std::nullopt;
+               })
+               .empty(),
+          "control: a draw blind to the founder is caught");
+    Check(!DrawFault([](std::vector<PoolName> const& pool, NameTaste const& founder, uint32_t roll,
+                        std::set<std::string> const&)
+                     { return DrawName(pool, founder, roll, [](std::string const&) { return true; }); })
+               .empty(),
+          "control: a draw that gives a taken name is caught");
+}
+
 struct Control
 {
     char const* name;
@@ -2606,6 +2707,7 @@ int main()
     AimScales();
     Attenders();
     RandomWorlds();
+    NameDraws();
     Controls();
     std::cout << std::setprecision(1);
     // The inflow at the ceiling as global progression plans it (GP.21: about one an hour per 650 bots)

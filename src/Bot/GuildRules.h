@@ -13,7 +13,9 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "TraitRules.h"
@@ -294,6 +296,97 @@ inline Aim AimOf(TraitRules::BotTraits const& founder)
         if (AimScore(founder, static_cast<Aim>(i)) > AimScore(founder, best))
             best = static_cast<Aim>(i);
     return best;
+}
+
+// ---- The name
+
+enum class Tone : uint8_t
+{
+    Earnest,
+    Playful
+};
+constexpr std::array<std::string_view, 2> SIDE_WORDS = {"alliance", "horde"};  // by TeamId
+constexpr std::array<std::string_view, 2> TONE_WORDS = {"earnest", "playful"};
+
+inline Tone ToneOf(TraitRules::BotTraits const& founder)
+{
+    return TraitRules::Unit(founder, TraitRules::Trait::Humour) > 0.0f ? Tone::Playful : Tone::Earnest;
+}
+
+// A name of the pool; an unset field fits every founder
+struct PoolName
+{
+    std::string name;
+    std::optional<uint32_t> side;  // TeamId
+    std::optional<Aim> aim;
+    std::optional<Tone> tone;
+};
+
+// What the draw knows of a founder
+struct NameTaste
+{
+    uint32_t side = 0;
+    std::optional<Aim> aim;
+    std::optional<Tone> tone;
+};
+
+// A row of the pool by its words, each empty for any; none when a word is unknown
+inline std::optional<PoolName> ReadPoolName(std::string name, std::string_view side, std::string_view aim,
+                                            std::string_view tone)
+{
+    PoolName entry;
+    entry.name = std::move(name);
+    if (!side.empty())
+    {
+        auto const found = std::find(SIDE_WORDS.begin(), SIDE_WORDS.end(), side);
+        if (found == SIDE_WORDS.end())
+            return std::nullopt;
+        entry.side = static_cast<uint32_t>(found - SIDE_WORDS.begin());
+    }
+    if (!aim.empty())
+    {
+        Aim parsed = Aim::Questing;
+        if (!ParseAim(aim, parsed))
+            return std::nullopt;
+        entry.aim = parsed;
+    }
+    if (!tone.empty())
+    {
+        auto const found = std::find(TONE_WORDS.begin(), TONE_WORDS.end(), tone);
+        if (found == TONE_WORDS.end())
+            return std::nullopt;
+        entry.tone = static_cast<Tone>(found - TONE_WORDS.begin());
+    }
+    return entry;
+}
+
+// The index of a free name: first one whose side, aim and tone suit the founder, else one that says nothing and suits
+// anyone; so never one of the other side. roll picks where the search starts.
+template <class IsFree>
+std::optional<std::size_t> DrawName(std::vector<PoolName> const& pool, NameTaste const& founder, uint32_t roll,
+                                    IsFree const& isFree)
+{
+    for (bool const own : {true, false})
+    {
+        std::vector<std::size_t> tier;
+        for (std::size_t i = 0; i < pool.size(); ++i)
+        {
+            PoolName const& entry = pool[i];
+            bool const anyone = !entry.side && !entry.aim && !entry.tone;
+            bool const suits = (!entry.side || *entry.side == founder.side) &&
+                               (!entry.aim || entry.aim == founder.aim) && (!entry.tone || entry.tone == founder.tone);
+            if (own ? !anyone && suits : anyone)
+                tier.push_back(i);
+        }
+
+        for (std::size_t i = 0; i < tier.size(); ++i)
+        {
+            std::size_t const at = tier[(roll % tier.size() + i) % tier.size()];
+            if (isFree(pool[at].name))
+                return at;
+        }
+    }
+    return std::nullopt;
 }
 
 // How well an aim suits any bot, 0..1

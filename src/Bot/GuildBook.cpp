@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -648,15 +649,23 @@ void GuildBook::Load()
         Judge(id);
     DisbandLeftovers();
 
-    // The curated guild names; a start in the list is picked at random (PickName)
-    if (QueryResult result = CharacterDatabase.Query("SELECT {} FROM playerbots_guild_names",
+    // The pool of guild names, curated and written; the founder's character draws from it (PickName)
+    if (QueryResult result = CharacterDatabase.Query("SELECT {}, side, aim, tone FROM playerbots_guild_names",
                                                      RandomPlayerbotFactory::GetGuildNameSelector("name")))
     {
         do
         {
-            std::string name = result->Fetch()[0].Get<std::string>();
-            if (!name.empty())
-                _names.push_back(std::move(name));
+            Field* fields = result->Fetch();
+            std::string name = fields[0].Get<std::string>();
+            if (name.empty())
+                continue;
+
+            std::optional<GuildRules::PoolName> entry = GuildRules::ReadPoolName(
+                name, fields[1].Get<std::string>(), fields[2].Get<std::string>(), fields[3].Get<std::string>());
+            if (entry)
+                _names.push_back(std::move(*entry));
+            else
+                LOG_ERROR("playerbots", "playerbots_guild_names: '{}' has an unknown side, aim or tone", name);
         } while (result->NextRow());
     }
     if (_names.empty())
@@ -1073,7 +1082,7 @@ void GuildBook::WriteCensus(uint32 bot, uint32 team) const
 
 void GuildBook::Grant(GuildRules::FounderFacts const& founder, uint32 free, uint32 now)
 {
-    std::string const name = PickName();
+    std::string const name = PickName(founder.guid);
     if (name.empty())
     {
         LOG_ERROR("playerbots", "Guilds: no name left for {}'s guild (playerbots_guild_names)", NameOf(founder.guid));
@@ -1102,17 +1111,20 @@ bool GuildBook::IsFreeName(std::string const& name) const
                         { return GuildRules::TakesPlace(charter.second.stage) && charter.second.name == name; });
 }
 
-std::string GuildBook::PickName() const
+std::string GuildBook::PickName(uint32 founder) const
 {
-    size_t const first = _names.empty() ? 0 : urand(0, static_cast<uint32>(_names.size() - 1));
-    for (size_t i = 0; i < _names.size(); ++i)
+    GuildRules::NameTaste taste;
+    taste.side = sCharacterCache->GetCharacterTeamByGuid(PlayerGuid(founder));
+    if (std::optional<TraitRules::BotTraits> const traits = BotTraitMgr::instance().Find(founder))
     {
-        std::string const& name = _names[(first + i) % _names.size()];
-        if (IsFreeName(name))
-            return name;
+        taste.aim = GuildRules::AimOf(*traits);
+        taste.tone = GuildRules::ToneOf(*traits);
     }
 
-    return {};
+    std::optional<std::size_t> const drawn =
+        GuildRules::DrawName(_names, taste, urand(0, std::numeric_limits<uint32>::max()),
+                             [this](std::string const& name) { return IsFreeName(name); });
+    return drawn ? _names[*drawn].name : std::string();
 }
 
 void GuildBook::JudgeCharter(uint32 owner, uint32 now)
