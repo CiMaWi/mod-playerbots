@@ -4,8 +4,8 @@
  * or (at your option) any later version.
  */
 
-#ifndef _PLAYERBOT_REACTIONANSWER_H
-#define _PLAYERBOT_REACTIONANSWER_H
+#ifndef _PLAYERBOT_REACTIONANSWERTYPES_H
+#define _PLAYERBOT_REACTIONANSWERTYPES_H
 
 #include <cstdint>
 

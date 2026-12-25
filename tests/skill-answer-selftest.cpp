@@ -44,7 +44,7 @@
 #include "OffhealTable.h"
 #include "PaladinProtectionTable.h"
 #include "ProtectionTable.h"
-#include "ReactionAnswer.h"
+#include "ReactionAnswerTypes.h"
 #include "RestoTable.h"
 #include "RetributionTable.h"
 #include "RogueAssassinationTable.h"

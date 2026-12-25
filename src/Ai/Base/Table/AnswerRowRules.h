@@ -12,7 +12,7 @@
 #include <string_view>
 
 #include "CombatKinds.h"
-#include "ReactionAnswer.h"
+#include "ReactionAnswerTypes.h"
 #include "SpecTable.h"
 
 // Which actions wait for the bot's reaction, and what they answer (skill-reaction VS14): by the kind of the action's
