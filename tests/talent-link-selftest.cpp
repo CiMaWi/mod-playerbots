@@ -355,6 +355,10 @@ void EraRules()
     Expect(at({80}, 60, 35) == 80, "link: a spec with only .80 follows it");
     Expect(at({40}, 60, 35) == 40, "link: a spec with only a link below the cap follows it");
     Expect(at({}, 60, 35) == 0, "link: a spec without links has none");
+    Expect(TalentLinkRules::IsLinkText("05-2301-"), "link text: ranks and separators are taken");
+    Expect(!TalentLinkRules::IsLinkText("") && !TalentLinkRules::IsLinkText("fire") &&
+               !TalentLinkRules::IsLinkText("0536"),
+           "link text: empty, words and a rank above 5 are refused");
 }
 
 // The five cases of GP45's Do over every spec with links at 60, 70 and 80

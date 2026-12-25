@@ -58,6 +58,13 @@ constexpr std::array<LoneRow, 1> TestMissLogRows = {{
 constexpr std::array<LoneRow, 1> TestQuestingOnlyRows = {{
     {"", &LoneKeys::TestQuestingOnly, 0, 0, ConfigKind::Test},
 }};
+constexpr std::array<LoneRow, 1> WatchOnLoginRows = {{
+    {"", &LoneKeys::WatchOnLogin, 0, 0, ConfigKind::Role},
+}};
+// A share of a score: a negative one is no margin
+constexpr std::array<LoneRow, 1> LoadoutSwapMarginRows = {{
+    {"", &LoneKeys::LoadoutSwapMargin, 0.0, std::numeric_limits<double>::infinity(), ConfigKind::Tuning},
+}};
 
 }  // namespace
 
@@ -72,6 +79,8 @@ ConfigFamily<LoneKeys> const TestNamePrefixFamily{"Playerbots.RandomBotTestNameP
 ConfigFamily<LoneKeys> const DebugThreadChecksFamily{"Playerbots.DebugThreadChecks", DebugThreadChecksRows};
 ConfigFamily<LoneKeys> const TestMissLogFamily{"Playerbots.Test.MissLog", TestMissLogRows};
 ConfigFamily<LoneKeys> const TestQuestingOnlyFamily{"Playerbots.Test.QuestingOnly", TestQuestingOnlyRows};
+ConfigFamily<LoneKeys> const WatchOnLoginFamily{"Playerbots.Watch.OnLogin", WatchOnLoginRows};
+ConfigFamily<LoneKeys> const LoadoutSwapMarginFamily{"Playerbots.Loadout.Swap.Margin", LoadoutSwapMarginRows};
 
 LoneKeys& LoneKeysStorage()
 {

@@ -26,6 +26,8 @@ struct RoomCandidates
 
 // The bot's own map thread, only when the bags are full; the pointers hold until the bags change
 RoomCandidates CarriedCandidates(PlayerbotAI* botAI);
+// What the item is, for whether full bags may give it up at all
+RoomFacts RoomFactsOf(Player* bot, ItemTemplate const& proto);
 }  // namespace WorldTravel
 
 #endif

@@ -445,8 +445,6 @@ struct NewRpgInfo
     // The spawn points the bot took or found empty lately (professions WR13d): it outlives the gather status, so the
     // next circuit's plan and lap skip them until their respawn (GatherMemoryState.h)
     Gather::Memory gatherMemory;
-    // A gather status given up for danger: its zone plans no circuit for the planner's block time (WPC27c)
-    Gather::DangerStall gatherStall;
 
     using RpgData = std::variant<Idle, GoGrind, GoCamp, WanderNpc, WanderRandom, DoQuest, Rest, TravelFlight,
                                  OutdoorPvP, DoGather, Travel, Errands, DoFish, DoJoin>;

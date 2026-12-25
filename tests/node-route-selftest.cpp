@@ -3289,7 +3289,7 @@ void SeenEmptyNeighbours()
 
     auto const first = [&f](GoalApply::BotGoals const& goals)
     {
-        NodeMemory const memory = GoalApply::RememberedNodes(goals, {}, HELD_MS, 600000);
+        NodeMemory const memory = GoalApply::RememberedNodes(goals, 0, HELD_MS, HELD_MS);
         NodeRoute::Ask ask = f.ask;
         ask.emptiedNodes = memory.emptied;
         NodeRoute::Plan const plan = RouteOf(f.world, f.index, f.needs, ask);
@@ -5566,6 +5566,10 @@ void GoalRouteTakes()
               TakesOf(Goals::PlanGoals(TakeFixture::Answered(bot, context), context, asideTake, build).route, 91) == 1,
           "goals: a set-aside quest gives no field or hand-in stop, and a set-aside list leaves the takes alone "
           "(mutant: the set-aside joins givenUpQuests)");
+    Goals::Situation goneGiver = situation;
+    goneGiver.awayQuests = {91};
+    Check(TakesOf(Goals::PlanGoals(TakeFixture::Answered(bot, context), context, goneGiver, build).route, 91) == 0,
+          "goals: no take of a quest whose giver is gone, until its respawn (mutant: the takes read givenUpQuests)");
     // No rule for room (questing WQ40, WQ.46 item 1): a log of 25 or of 60 quests takes as the bot's own
     std::size_t const own =
         TakesOf(Goals::PlanGoals(TakeFixture::Answered(bot, context), context, situation, build).route, 91);

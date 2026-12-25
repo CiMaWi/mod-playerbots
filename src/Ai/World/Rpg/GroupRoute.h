@@ -208,6 +208,7 @@ inline std::vector<NodeCrowd> CrowdOf(std::unordered_map<std::uint32_t, std::uin
 
 // WS.35: a node any member's memory leaves out is left out; a node seen empty by several, as the latest saw it; WS16b
 // (WS.40): a node's danger entries of several members, the strongest (SortMemory)
+// CN.40: danger nobody judged (`lone`) does not bind a party, so it is not joined
 inline void JoinMemory(NodeMemory& joined, NodeMemory const& memory)
 {
     joined.dry.insert(joined.dry.end(), memory.dry.begin(), memory.dry.end());
@@ -804,7 +805,7 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
     {
         if (members[i].person)
             continue;
-        Take::Facts const facts = GoalRoute::FactsOf(*members[i].bot, *members[i].situation, listings[i]);
+        Take::Facts const facts = GoalRoute::FactsOf(*members[i].bot, listings[i]);
         std::vector<SharedQuest>& shares = result.members[i].shares;
         // WS20c (WS.81): a share is a take, the receiver's own log rule decides (the green rule of ListNeeds)
         auto const green = [&members, &listings, i](QuestRecord const& quest)
@@ -904,8 +905,7 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
     }
     result.route.deadlyFields = meter->deadlyNodes - deadlyBefore;
     if (alone)
-        GoalRoute::PriceMoves(result.route.farRoutes, graph, targets, index,
-                              GoalRoute::FactsOf(lead, *members.front().situation, listings.front()),
+        GoalRoute::PriceMoves(result.route.farRoutes, graph, targets, index, GoalRoute::FactsOf(lead, listings.front()),
                               listings.front().pricing, listings.front().needs, depth, lead.zone);
     else
     {
@@ -920,10 +920,9 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
         {
             auto pricing = listings[lowest].pricing;
             pricing.taste = nullptr;
-            GoalRoute::PriceMoves(
-                result.route.farRoutes, graph, targets, index,
-                GoalRoute::FactsOf(*members[lowest].bot, *members[lowest].situation, listings[lowest]), pricing, needs,
-                depth, lead.zone);
+            GoalRoute::PriceMoves(result.route.farRoutes, graph, targets, index,
+                                  GoalRoute::FactsOf(*members[lowest].bot, listings[lowest]), pricing, needs, depth,
+                                  lead.zone);
             std::erase_if(
                 result.route.farRoutes,
                 [members](Goals::RoutePlan const& route)

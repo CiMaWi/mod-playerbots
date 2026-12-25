@@ -93,6 +93,12 @@ bool CastSpellAction::AutoRepeatsAt(Player* bot, Unit* target)
 
 bool ManaToolAction::Runs() { return Holds() && botAI->HasAura(spell, bot); }
 
+bool ManaToolAction::Ready()
+{
+    uint32 const spellId = AI_VALUE2(uint32, "spell id", spell);
+    return spellId && !bot->GetSpellHistory()->HasCooldown(spellId);
+}
+
 bool CastSpellAction::isPossible()
 {
     if (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true))

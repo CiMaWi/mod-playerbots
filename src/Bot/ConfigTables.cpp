@@ -487,6 +487,8 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(DebugThreadChecksFamily, sPlayerbotAIConfig.Lone),
         MakeEntry(TestMissLogFamily, sPlayerbotAIConfig.Lone),
         MakeEntry(TestQuestingOnlyFamily, sPlayerbotAIConfig.Lone),
+        MakeEntry(WatchOnLoginFamily, sPlayerbotAIConfig.Lone),
+        MakeEntry(LoadoutSwapMarginFamily, sPlayerbotAIConfig.Lone),
         MakeEntry(WorldLogFamily, WorldLog::Options()),
         MakeEntry(PopulationRotationFamily, Population::Options()),
         MakeEntry(PopulationRetireFamily, Population::Options()),

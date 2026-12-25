@@ -448,7 +448,6 @@ bool IsQuestCapableDoing(Player* bot, Quest const* quest)
 ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit)
 {
     Player* bot = botAI->GetBot();
-    auto& skipped = botAI->rpgMemos.skippedQuestGivers;
     uint32 const now = getMSTime();
     // One accept's facts serve the whole search of a bot the log's rule covers (WQ34)
     std::optional<LogAccept> take;
@@ -462,7 +461,7 @@ ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit)
     WorldPvp::Cover const cover = bot->IsPvP() ? WorldPvp::LookForCover(botAI) : WorldPvp::Cover();
     auto yardsTo = [&](ObjectGuid const& guid) -> std::optional<float>
     {
-        if (Planner::QuestExec::GiverSkipped(skipped, guid, now))
+        if (Planner::GiverRefused(botAI, guid))
             return std::nullopt;
 
         object = ObjectAccessor::GetWorldObject(*bot, guid);
@@ -485,7 +484,7 @@ ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit)
     // The giver the bot walks to stays its giver, also past the limit and past a nearer one (QuestExec::GiverHeld)
     RpgMemos const& memo = botAI->rpgMemos;
     if (distanceLimit && !memo.questGiver.IsEmpty() && Planner::QuestExec::GiverHeld(memo.questGiverLastTry, now) &&
-        !Planner::QuestExec::GiverSkipped(skipped, memo.questGiver, now))
+        !Planner::GiverRefused(botAI, memo.questGiver))
     {
         object = ObjectAccessor::GetWorldObject(*bot, memo.questGiver);
         if (object && object->IsInWorld() && offers(memo.questGiver))
@@ -493,18 +492,14 @@ ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit)
     }
     // QuestExec::TakeNearer over one cache's list (logic-cost LG7): the list is sorted by the exact distance yardsTo
     // returns, so once an entry is not nearer than the best none after it is, and no yardsTo or offers is asked of the
-    // rest; only yardsTo's skip clock still runs over them, as the pass over the whole list did
+    // rest
     std::vector<std::pair<ObjectGuid, float>> candidates;
     auto const takeNearer = [&]()
     {
         for (auto entry = candidates.begin(); entry != candidates.end(); ++entry)
         {
             if (nearest && entry->second >= nearest->second)
-            {
-                for (; entry != candidates.end() && !skipped.empty(); ++entry)
-                    Planner::QuestExec::GiverSkipped(skipped, entry->first, now);
                 return;
-            }
             std::optional<float> const yards = yardsTo(entry->first);
             if (yards && (!nearest || *yards < nearest->second) && offers(entry->first))
                 nearest.emplace(entry->first, *yards);

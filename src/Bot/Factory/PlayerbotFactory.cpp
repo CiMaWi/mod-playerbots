@@ -1599,7 +1599,7 @@ void PlayerbotFactory::ResetQuests()
 
         bot->RemoveRewardedQuest(entry);
         bot->RemoveActiveQuest(entry, false);
-
+        bot->RemoveTimedQuest(entry);
     }
 }
 

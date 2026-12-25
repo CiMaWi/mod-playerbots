@@ -49,9 +49,6 @@ struct WorldTravelConfig
     bool TraitsAllowEdit = false;
     // WT12a: the planner's workers (read at startup; idle ones cost nothing, and 2 could not serve 5000 bots)
     uint32 PlannerThreads = 16;
-    // Questing WQ6b: how long a planner goal's key stays blocked after its goal ended without progress or its start
-    // was refused (a changed quest log lifts the block sooner)
-    uint32 PlannerBlockMinutes = 10;
     // WT12b: how often the live crowding data for the planner is rebuilt
     uint32 CrowdingRefreshSeconds = 5;
 };

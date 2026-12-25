@@ -81,8 +81,14 @@ public:
 
     HoldTrace& Trace() { return _trace; }
 
+    // CN24h (CN.65): the bot heals to full health before anything below the rest goes on (Upkeep::HealFirstGoesOn)
+    void HealFirst() { _healFirst = true; }
+    void EndHealFirst() { _healFirst = false; }
+    bool HealsFirst() const { return _healFirst; }
+
 private:
     bool _resting{false};
+    bool _healFirst{false};
     HoldTrace _trace;
 };
 

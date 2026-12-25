@@ -60,6 +60,7 @@ struct Order
     bool flush{false};
     std::uint32_t sight{0};
     bool sightObject{false};
+    bool forget{false};
     std::uint32_t rememberNode{0};
     std::string remember;
 };
@@ -692,10 +693,9 @@ void TestTable()
         later.skill = 60;
         Order swapped = first;
         Merge(swapped, std::move(later));
-        Check(
-            first.tactics == 5 && first.tune == 1 && (first.on & TACTICS) && swapped.tactics == 9 && swapped.tune == 2 &&
-                swapped.skill == 60,
-            "tactics: a pending order keeps its set through another row's order, a later set wins (CF.335)");
+        Check(first.tactics == 5 && first.tune == 1 && (first.on & TACTICS) && swapped.tactics == 9 &&
+                  swapped.tune == 2 && swapped.skill == 60,
+              "tactics: a pending order keeps its set through another row's order, a later set wins (CF.335)");
     }
     Check(Format(0) == "none" && Format(NOFIGHT | HEARTH) == "hearth,nofight", "format: none and table order");
     Check(Names() ==
@@ -917,6 +917,13 @@ void TestMerge()
     Check(remembering.pending->off == HOLD && remembering.pending->rememberNode == 11990 &&
               remembering.pending->remember == "dry" && remembering.pending->on == NOFIGHT,
           "merge: a release, a memory and a later constraint stay one order");
+    Order forget;
+    forget.forget = true;
+    remembering.Post(std::move(forget));
+    remembering.Post(On(HEARTH));
+    Check(remembering.pending->forget && !remembering.pending->rememberNode,
+          "merge: a forget stays through later orders and drops a memory posted before it (mutant: Merge without "
+          "`forget`)");
     // Planner PN48: a field order posted after a constraint in one take keeps its allowance
     ModelBot field;
     field.Post(Off(HOLD));
