@@ -55,7 +55,8 @@ public:
 
     // World thread, startup, after the book's entries: two synchronous queries
     void Load();
-    // World thread. Ask::Ask: the order stands, else why not. The caller knows that both are members of a book guild
+    // World thread. Ask::Ask: the order stands, else why not. The caller knows that both are members of a guild of
+    // either book
     GuildOrderRules::Ask Ask(GuildOrderRules::Order const& order, uint32 now);
     // World thread, a fixture: GuildOrderRules::Ledger::Age
     uint32 Age(uint32 bot, uint32 seconds, uint32 now);

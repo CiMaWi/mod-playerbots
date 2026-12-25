@@ -21,6 +21,7 @@
 #include "GuildGiftRules.h"
 #include "GuildOrderBoard.h"
 #include "GuildOrderWork.h"
+#include "GuildPersons.h"
 #include "ItemTemplate.h"
 #include "MailRules.h"
 #include "ObjectMgr.h"
@@ -29,8 +30,6 @@
 
 namespace
 {
-bool IsInBotGuild(Player const* bot) { return bot->GetGuildId() && Guilds::View()->contains(bot->GetGuildId()); }
-
 // What the thing may cost. The bot's own shortage of gold does not count, as it is not the bot that pays: its line's
 // ceiling as with its reserve full
 uint64 GiftCeiling(AuctionRules::BuyLine const& line)
@@ -58,7 +57,7 @@ bool HasToGive(Player* bot, GuildOrderRules::Order const& gift)
 void Guilds::TellMountGold(Player const* bot, UpkeepNeeds::NeedList const& needs)
 {
     // No rank at all: the list was made without the riding trainers
-    if (needs.ranks.empty() || !IsInBotGuild(bot))
+    if (needs.ranks.empty() || !MembersHelp(bot))
         return;
 
     uint32 const guid = bot->GetGUID().GetCounter();
@@ -82,7 +81,7 @@ void Guilds::TellMountGold(Player const* bot, UpkeepNeeds::NeedList const& needs
 
 bool Guilds::MayAskForGift(Player const* bot)
 {
-    if (!IsInBotGuild(bot))
+    if (!MembersHelp(bot))
         return false;
 
     GuildOrderRules::AskFacts facts;
@@ -134,7 +133,7 @@ void Guilds::AskForGift(Player const* bot, AuctionIndex::Snapshot const& index, 
 
 void Guilds::TellSpareGold(Player const* bot, uint64 spare)
 {
-    if (IsInBotGuild(bot))
+    if (MembersHelp(bot))
         GuildBook::Instance().PushGiftWord({.bot = bot->GetGUID().GetCounter(), .spare = spare});
 }
 

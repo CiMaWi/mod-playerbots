@@ -23,6 +23,7 @@
 #include "GuildBankVisit.h"
 #include "GuildBook.h"
 #include "GuildOrderBoard.h"
+#include "GuildPersons.h"
 #include "ItemTemplate.h"
 #include "Log.h"
 #include "MailRules.h"
@@ -251,7 +252,7 @@ Wish WishOf(PlayerbotAI* botAI, std::vector<AuctionRules::BuyLine> const& lines,
 void LookForOrder(PlayerbotAI* botAI, std::vector<AuctionRules::BuyLine> const& lines, uint64 purse)
 {
     Player* bot = botAI->GetBot();
-    if (lines.empty() || !bot->GetGuildId() || !View()->contains(bot->GetGuildId()) ||
+    if (lines.empty() || !MembersHelp(bot) ||
         OpenOf(OrdersOf(bot->GetGUID().GetCounter())->asked, Kind::Craft) >= ASKER_MOST_OPEN)
         return;
 

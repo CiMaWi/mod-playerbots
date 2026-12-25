@@ -83,7 +83,7 @@ enum class Event : uint8_t
     GaveUp,  // the crafter refuses the order or cannot fill it
     AskerLeft,
     CrafterLeft,
-    GuildGone,  // disbanded, or no longer the book's
+    GuildGone,  // disbanded, or in no book any more
     AskerDeleted,
     CrafterDeleted,
     Lapsed
