@@ -894,7 +894,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // An act that brings a source out at the order's place, at no target
     if (WorkBring(data))
         return true;
-    if (look)
+    if (Planner::QuestExec::EmptyLookCounts(look, lookHeld))
         NoteEmptyLook(botAI, bot, data, yards);
     // None in sight: to the aim (travel's walk), arrived or not (QS25a); only there the bot sits out the wait (QS7a;
     // the user, 2026-11-28). A node seen empty asks the planner at once (QT30); the order's dry end gives the choice
@@ -934,6 +934,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
 bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
 {
     using Planner::QuestFieldExec::Candidate;
+    lookHeld = false;
     // Groups-guilds WS18e (WS.56, WS.64): a mate's fight beside the member comes first, whatever the order seeks (a
     // hand-in's or a walk's look too) and before the group's spot and its party wait (a mate already fighting is not
     // waited for)
@@ -1083,11 +1084,31 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     Planner::QuestFieldExec::NodeView const view = Planner::QuestFieldExec::ViewOf(nodes.get());
     // Questing-2 QS16a: the creature a pick would return is asked of awareness first (Judge), in the pick's order
     // (QS25b: the most worth per second first), and one it leaves gives way to the next
-    auto const judge = [this, &data](Candidate const& candidate)
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    auto const judge = [this, &data, &run, &index](Candidate const& candidate)
     {
         Creature* const creature = ObjectAccessor::GetCreature(*bot, ObjectGuid(candidate.guid));
-        return creature ? Judge(data, creature) : Planner::TargetJudgement::Unknown;
+        if (!creature)
+            return Planner::TargetJudgement::Unknown;
+        // One the work only talks to or uses something on is no foe to ask about
+        Planner::QuestOrderOpen const& open = run.open[candidate.need];
+        Planner::QuestRecord const* record = index ? index->Find(open.quest) : nullptr;
+        if (record && open.objective < Planner::QuestExec::ObjectiveCount(*record))
+        {
+            Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, open.objective);
+            Planner::QuestUseRule const* rule = Planner::QuestFields::Detail::UseRuleOf(*index, *record, open.objective);
+            Planner::UseSpell const* spell = rule && rule->spellId ? index->uses.Spell(rule->spellId) : nullptr;
+            Planner::QuestExec::Work const work =
+                Planner::QuestExec::WorkOf(objective, static_cast<uint8>(bot->GetTeamId()));
+            if (!Planner::QuestExec::JudgesFight(
+                    work, bot->IsHostileTo(creature),
+                    Planner::QuestExec::Beaten(objective, rule, spell ? spell->weakPct : 0, creature->GetEntry())))
+                return Planner::TargetJudgement::Unasked;
+        }
+        return Judge(data, creature);
     };
+    lookHeld = std::any_of(candidates.begin(), candidates.end(), [&](Candidate const& found)
+                           { return Planner::QuestFieldExec::Takes(found, run.open, run.order, view, ask); });
     // The picked candidate's need becomes the executor's quest and objective, and that objective's own seek holds the
     // target of the picked kind (QS25b; its checks are the one-quest executor's); a kind of a need that seek refuses
     // is left for this look

@@ -190,6 +190,24 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
     }
 }
 
+// Whether awareness judges the target of a work as a foe: not one the work only talks to or uses something on,
+// unless it is hostile or the work ends in a fight with it
+inline bool JudgesFight(Work work, bool hostile, bool beaten)
+{
+    return hostile || beaten || (work != Work::Talk && work != Work::Use && work != Work::Cast);
+}
+
+// Whether the work ends in a fight with the creature of this entry: a use that wants it dead or weakened (`weakPct`,
+// UseSpell's), or a foe of a script's act
+inline bool Beaten(QuestObjective const& objective, QuestUseRule const* rule, std::uint8_t weakPct, std::uint32_t entry)
+{
+    return weakPct || (rule && (rule->kind == UseKind::UnitDead || rule->mustBeDead)) ||
+           std::find(objective.act.foes.begin(), objective.act.foes.end(), entry) != objective.act.foes.end();
+}
+
+// Whether a look that holds no target counts as an empty one: not when it left one by judgment
+inline bool EmptyLookCounts(bool look, bool held) { return look && !held; }
+
 // Whether the executor refuses an objective of this work: a row it does not do, or a talk whose option the gather
 // could not tell (WT35f)
 inline bool Refuses(QuestObjective const& objective, Work work)
