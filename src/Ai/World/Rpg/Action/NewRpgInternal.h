@@ -176,7 +176,7 @@ bool StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, f
 // the aim moves); any other new need is aimed at by the next count of the log
 std::function<bool(Planner::QuestOrderNeed const&)> OrderNeedOpen(PlayerbotAI* botAI, Player* bot);
 bool StartRouteOrder(PlayerbotAI* botAI, Player* bot, Planner::QuestOrder const& order, char const* word);
-void MarkOrderReplaced(PlayerbotAI* botAI, Planner::QuestOrder const& order, bool replaced);
+void MarkOrderReplaced(PlayerbotAI* botAI, Planner::QuestOrder const& order, bool replaced, Planner::QuestOrderWhy why);
 bool OrderWorking(PlayerbotAI* botAI, Planner::QuestOrder const& order);
 std::optional<bool> OrderArrived(PlayerbotAI* botAI, Planner::QuestOrder const& order);
 void MarkOrderWaits(PlayerbotAI* botAI, Planner::QuestOrder const& order, float pricedMinutes);

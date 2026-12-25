@@ -563,6 +563,7 @@ struct RouteGoal
     std::optional<QuestOrder> running;  // the order the executor runs
     std::size_t next{0};                // into the held route's orders: those before it lie behind the bot
     bool replaced{false};               // the newest route ends the running order as replaced (RefreshRoute)
+    QuestOrderWhy why{};                // CN25b: why it does, or will at the target's end; only the row reads it
     // Planner-2 PT9: the plan that replaced the running order left the route goal in the slot, so its goal row is due;
     // it waits for the new route's first order (TakeRouteRow). A route built again or a goal's start drops it
     bool rowDue{false};
@@ -631,6 +632,7 @@ inline void ResumeRoute(RouteGoal& goal)
     if (goal.awaits)  // questing-3 QT5a: the order given at arrival lies in no held route; it is given again itself
     {
         goal.replaced = false;
+        goal.why = QuestOrderWhy::None;
         return;
     }
     if (goal.held && !goal.replaced)  // questing-4 QU34: the kept order lies before the held route
@@ -641,6 +643,7 @@ inline void ResumeRoute(RouteGoal& goal)
         ForgetFarStop(goal);
     goal.running.reset();
     goal.replaced = false;
+    goal.why = QuestOrderWhy::None;
     goal.held = false;
 }
 
@@ -1274,6 +1277,7 @@ inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAt
     if (goal.farOrder)  // questing-3 QT3b: a far goal's order is no near route's; the plan's switch decides on it
     {
         goal.replaced = false;
+        goal.why = QuestOrderWhy::None;
         return;
     }
     goal.awaits = false;  // questing-3 QT5a: the plan a far arrival asked for, or a later one, is taken
@@ -1333,6 +1337,22 @@ inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAt
                     (at.emptied || at.stalled || (at.died && !tripKept) || (!tripKept && ends()));
     goal.held = goal.running.has_value() && !same && !goal.replaced;
     goal.toTargetEnd = goal.held && elsewhere && !tripKept;
+    // CN25b: the test that fired, in the order above; a share that moved the stop names that before the route's reasons
+    auto const why = [&]()
+    {
+        if (at.emptied)
+            return QuestOrderWhy::SeenEmpty;
+        if (at.stalled)
+            return QuestOrderWhy::Stalled;
+        if (at.died && !tripKept)
+            return QuestOrderWhy::Died;
+        if (!first)
+            return QuestOrderWhy::NothingLeft;
+        if (elsewhere)
+            return first->stop == QuestStopKind::Service ? QuestOrderWhy::Visit : QuestOrderWhy::StopMoved;
+        return provisional ? QuestOrderWhy::Provisional : QuestOrderWhy::QuestGone;
+    };
+    goal.why = goal.replaced || goal.toTargetEnd ? why() : QuestOrderWhy::None;
     bool const left =
         ownTrip ? goal.replaced && !tripKept
                 : at.trip && !goal.running && at.share && first && stop && stop->node != at.trip && !sameZone();
@@ -1513,6 +1533,8 @@ inline void BreakOrder(RouteGoal& goal)
 {
     if (!goal.running)
         return;
+    if (!goal.replaced)
+        goal.why = QuestOrderWhy::Broke;
     goal.replaced = true;
     goal.held = false;
     goal.heldAt = 0;

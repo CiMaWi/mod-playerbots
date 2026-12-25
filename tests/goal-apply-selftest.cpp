@@ -2627,7 +2627,7 @@ void RouteNoLoop()
         QuestOrder order;
         QuestOrderEnd end;
         bool reached;
-        bool booked;  // the book keeps the bot from the same order
+        bool booked;      // the book keeps the bot from the same order
         bool dry{false};  // as a dry node, which still counts
     };
     auto const field = [](std::int32_t cell) { return OrderAt(cell * 3, 0, Word::Field, {{1, 0, 3}}); };
@@ -3942,6 +3942,8 @@ void ShareRefresh()
     share.share = true;
     OrderAtPlan holding = share;
     holding.targetInHand = true;
+    QuestOrder visit = OrderAt(1, 1, Word::Way, {});
+    visit.stop = QuestStopKind::Service;
     BotGoals const lone = take(x, {y, x}, {});
     BotGoals const now = take(x, {y, x}, share);
     BotGoals atTarget = take(x, {y, x}, holding);
@@ -3958,6 +3960,28 @@ void ShareRefresh()
           "share (WS17b): a lone plan keeps the order to its end; a share replaces it at once, or at its target's end "
           "when the executor holds one; an order at the share's first node goes on (mutants: no mark read, the target "
           "ignored, TargetEnded a no-op)");
+
+    // CN25b: the reason the row names, set where the order is replaced or is to be at its target's end
+    OrderAtPlan died = share;
+    died.died = true;
+    OrderAtPlan stalled = died;
+    stalled.stalled = true;
+    OrderAtPlan emptied = stalled;
+    emptied.emptied = true;
+    BotGoals broken = take(x, {x, y}, {});
+    BreakOrder(broken.route);
+    Check(lone.route.why == QuestOrderWhy::None && same.route.why == QuestOrderWhy::None &&
+              now.route.why == QuestOrderWhy::StopMoved && atTarget.route.why == QuestOrderWhy::StopMoved &&
+              take(x, {visit, y}, share).route.why == QuestOrderWhy::Visit &&
+              take(x, {OrderAt(5, 0, Word::Field, {{2, 0, 1}})}, {}).route.why == QuestOrderWhy::QuestGone &&
+              take(x, {y, x}, {}, true).route.why == QuestOrderWhy::Provisional &&
+              take(x, {y, x}, share, true).route.why == QuestOrderWhy::StopMoved &&
+              take(x, {y, x}, died).route.why == QuestOrderWhy::Died &&
+              take(x, {y, x}, stalled).route.why == QuestOrderWhy::Stalled &&
+              take(x, {y, x}, emptied).route.why == QuestOrderWhy::SeenEmpty &&
+              broken.route.why == QuestOrderWhy::Broke,
+          "share (CN25b): each replaced order carries the test that fired; a share that moved the stop names that "
+          "before the route's reasons, never before an empty node, the stall net or a death");
 
     // Groups and guilds WS20f2 (WS.84): a running trip to the group's stop (a far order at node N, no need) is kept by
     // a newer share whose first stop past a service stop in front is at N, the share's order there after the arrival
@@ -4177,6 +4201,15 @@ void PlanGivesNoOrderAgain()
                                    : running.expected.front().quest == gone));
         wrongRule += replaced != expected || goals.route.held != (!same && !expected) ||
                      goals.route.toTargetEnd != (!same && !expected && elsewhere);
+        QuestOrderWhy const why = !expected && !goals.route.toTargetEnd ? QuestOrderWhy::None
+                                  : at.emptied                          ? QuestOrderWhy::SeenEmpty
+                                  : at.stalled                          ? QuestOrderWhy::Stalled
+                                  : at.died                             ? QuestOrderWhy::Died
+                                  : !gives                              ? QuestOrderWhy::NothingLeft
+                                  : elsewhere                           ? QuestOrderWhy::StopMoved
+                                  : provisional                         ? QuestOrderWhy::Provisional
+                                                                        : QuestOrderWhy::QuestGone;
+        wrongRule += goals.route.why != why;
         std::optional<float> const minutes = KeptMinutes(goals);
         wrongMinutes += minutes != (same ? std::optional<float>(gives->pricedMinutes) : std::nullopt) ||
                         KeptBy(goals) != (replaced ? OrderKept::None

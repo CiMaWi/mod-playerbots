@@ -1326,11 +1326,15 @@ bool NewRpgInternal::StartRouteOrder(PlayerbotAI* botAI, Player* bot, Planner::Q
                       {word, StatusEnd::Outcome::Interrupted, false});
 }
 
-void NewRpgInternal::MarkOrderReplaced(PlayerbotAI* botAI, Planner::QuestOrder const& order, bool replaced)
+void NewRpgInternal::MarkOrderReplaced(PlayerbotAI* botAI, Planner::QuestOrder const& order, bool replaced,
+                                       Planner::QuestOrderWhy why)
 {
     auto* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
     if (doing && doing->order && Planner::SameOrder(doing->order->order, order))
+    {
         doing->order->replaced = replaced;
+        doing->order->why = why;
+    }
 }
 
 void NewRpgInternal::MarkOrderWaits(PlayerbotAI* botAI, Planner::QuestOrder const& order, float pricedMinutes)
@@ -1411,8 +1415,8 @@ std::optional<Planner::QuestOrderEnd> QuestGiveUp::OrderEnded(PlayerbotAI* botAI
     if (!bot || !data.order)
         return std::nullopt;
     Planner::QuestOrderRun const& run = *data.order;
-    // The order's own ends come with their word and outcome (DoOrder); anything else took the bot over, which the row
-    // counts as replaced
+    // The order's own ends come with their word and outcome (DoOrder); anything else took the bot over, which counts
+    // as replaced (the row tells it apart: RowEndingOf)
     std::optional<Planner::QuestOrderEnd> const own = Planner::QuestFieldExec::OwnEnd(word, outcome);
     Planner::QuestOrderEnd const end = own.value_or(Planner::QuestOrderEnd::Replaced);
     // WQ18c (WQ.44 item 2): the one writer of a refused take. A planned take the order's own end leaves open at its
@@ -1456,10 +1460,11 @@ std::optional<Planner::QuestOrderEnd> QuestGiveUp::OrderEnded(PlayerbotAI* botAI
     // before that end (its interlude resumes the new route's first order, ResumeRoute)
     bool const byRoute = end == Planner::QuestOrderEnd::Replaced && run.replaced;
     std::uint8_t const plans = static_cast<std::uint8_t>(run.plans | (byRoute ? Planner::ORDER_ROUTE_REPLACED : 0));
+    Planner::QuestFieldExec::RowEnding const row = Planner::QuestFieldExec::RowEndingOf(
+        run.order.word, end, run.replaced, run.why, outcome == StatusEnd::Outcome::Interrupted);
     std::int64_t const amount =
-        Planner::QuestFieldExec::RowAmount(placeCredits, wayCredits, minutes, run.order.cell, plans);
-    EventLog::Emit(bot, EventLog::EventType::QuestOrder, Planner::QuestFieldExec::RowSource(run.order.word, end),
-                   quests, amount);
+        Planner::QuestFieldExec::RowAmount(placeCredits, wayCredits, minutes, run.order.cell, plans, row.why);
+    EventLog::Emit(bot, EventLog::EventType::QuestOrder, row.source, quests, amount);
     // The QuestOrder row holds every field of this line, so it is a debug line (WQ18b part 3: 2.6 % of a lab's log)
     LOG_DEBUG("playerbots",
               "[Quest] {} order {} ended {}: {} credits at the place, {} on the way, {} quests, {} min, {} left by "

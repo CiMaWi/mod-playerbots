@@ -360,6 +360,25 @@ constexpr std::uint8_t ORDER_KEPT_FIRST = 1;
 constexpr std::uint8_t ORDER_KEPT_WORKING = 2;
 constexpr std::uint8_t ORDER_ROUTE_REPLACED = 4;
 
+// Consolidation-4 CN25b: why an order ended short of its own end, for its QuestOrder row alone (no rule reads it). A
+// newer plan replaced it (1-7), the group's share moved its stop elsewhere (8, 9: a visit first, another stop) or
+// another status took the bot (10, 11)
+enum class QuestOrderWhy : std::uint8_t
+{
+    None = 0,
+    SeenEmpty = 1,
+    Died = 2,
+    Stalled = 3,
+    NothingLeft = 4,
+    QuestGone = 5,
+    Provisional = 6,
+    Broke = 7,
+    Visit = 8,
+    StopMoved = 9,
+    Switch = 10,
+    WalkFailed = 11
+};
+
 struct QuestOrderRun
 {
     QuestOrder order;
@@ -370,6 +389,7 @@ struct QuestOrderRun
     std::uint32_t closerAt{0};          // WQ43: before the arrival, the bot came nearer its aim than ever before
     float bestYards{0.0f};              // and that distance (QuestFieldExec::NoteCloser); a new aim forgets both
     bool replaced{false};               // a newer order asks for the bot: the next tick ends this one
+    QuestOrderWhy why{};                // CN25b: why the newer order does, for the row
     std::uint8_t plans{0};              // QT13: ORDER_KEPT_FIRST, ORDER_KEPT_WORKING as plans kept it (MarkOrderKept)
     std::vector<QuestOrderOpen> open;   // the log's open needs at the last count
     std::uint32_t fetchMark{0};         // those needs' fetches then (FetchMark)

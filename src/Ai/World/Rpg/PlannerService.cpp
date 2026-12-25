@@ -574,7 +574,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     std::uint32_t const changesAtPlan = goals.slot.Changes();
     if (goals.route.running)
     {
-        NewRpgInternal::MarkOrderReplaced(botAI, *goals.route.running, replaced);
+        NewRpgInternal::MarkOrderReplaced(botAI, *goals.route.running, replaced, goals.route.why);
         NewRpgInternal::MarkOrderNeeds(botAI, *goals.route.running);  // questing-3 QT46
         // Questing-3 QT13: a plan that keeps it says how, once per order and way
         if (GoalApply::OrderKept const kept = GoalApply::KeptBy(goals); kept != GoalApply::OrderKept::None)
@@ -879,7 +879,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
     {
         NewRpgInfo::DoQuest const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
         if ((!doing || doing->targetGuid.IsEmpty()) && GoalApply::TargetEnded(state.goals->route))
-            NewRpgInternal::MarkOrderReplaced(botAI, *state.goals->route.running, true);
+            NewRpgInternal::MarkOrderReplaced(botAI, *state.goals->route.running, true, state.goals->route.why);
     }
     if (state.goals && state.goals->route.tripLeft)
         EndLeftTrip(botAI, bot, *state.goals);

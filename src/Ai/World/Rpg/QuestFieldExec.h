@@ -1526,9 +1526,10 @@ inline std::uint32_t QuestsCredited(std::span<QuestOrderMark const> marks)
 
 // The QuestOrder row's amount: place credits, way credits and minutes (12 bits each, capped) and the place's cell
 // (10 bits a coordinate, two's complement), then (questing-3 QT13) the plans' bits (ORDER_KEPT_FIRST,
-// ORDER_KEPT_WORKING, ORDER_ROUTE_REPLACED) at bit 56; never negative
+// ORDER_KEPT_WORKING, ORDER_ROUTE_REPLACED) at bit 56 and (consolidation-4 CN25b) why the order ended short of its
+// own end at bits 59-62 (QuestOrderWhy; 0: its own end); never negative
 inline std::int64_t RowAmount(std::uint32_t placeCredits, std::uint32_t wayCredits, std::uint32_t minutes,
-                              std::uint64_t cell, std::uint8_t plans = 0)
+                              std::uint64_t cell, std::uint8_t plans = 0, QuestOrderWhy why = QuestOrderWhy::None)
 {
     auto const count = [](std::uint32_t n) { return static_cast<std::uint64_t>(std::min(n, ROW_COUNT_MAX)); };
     auto const coordinate = [](std::int32_t c)
@@ -1536,7 +1537,7 @@ inline std::int64_t RowAmount(std::uint32_t placeCredits, std::uint32_t wayCredi
     constexpr std::uint64_t PLAN_BITS = ORDER_KEPT_FIRST | ORDER_KEPT_WORKING | ORDER_ROUTE_REPLACED;
     return static_cast<std::int64_t>(count(placeCredits) | count(wayCredits) << 12 | count(minutes) << 24 |
                                      coordinate(FieldCellXOf(cell)) << 36 | coordinate(FieldCellYOf(cell)) << 46 |
-                                     (plans & PLAN_BITS) << 56);
+                                     (plans & PLAN_BITS) << 56 | (static_cast<std::uint64_t>(why) & 0xF) << 59);
 }
 
 // WQ38: the QuestStall row's amount: the stall sum's whole minutes (12 bits, capped) and the order's cell (10 bits a
@@ -1562,6 +1563,30 @@ inline char const* RowSource(QuestOrderWord word, QuestOrderEnd end)
     std::size_t const w = std::min<std::size_t>(static_cast<std::size_t>(word), 2);
     std::size_t const e = std::min<std::size_t>(static_cast<std::size_t>(end), 9);
     return SOURCES[w][e];
+}
+
+struct RowEnding
+{
+    char const* source;
+    QuestOrderWhy why;
+};
+
+// CN25b: the row's source and reason. An end `replaced` tells three endings apart: a newer plan's (`replaced`: the
+// run is marked, `why` names its test), the group's stop over (`stop_over`: that plan's share moved the stop) and
+// another status taking the bot (`taken`: not marked; `interrupted` by a start over it, else a failed walk). Every
+// other end keeps RowSource and has no reason
+inline RowEnding RowEndingOf(QuestOrderWord word, QuestOrderEnd end, bool marked, QuestOrderWhy why, bool interrupted)
+{
+    static constexpr char const* TAKEN[3] = {"field:taken", "hand_in:taken", "way:taken"};
+    static constexpr char const* STOP_OVER[3] = {"field:stop_over", "hand_in:stop_over", "way:stop_over"};
+    if (end != QuestOrderEnd::Replaced)
+        return {RowSource(word, end), QuestOrderWhy::None};
+    std::size_t const w = std::min<std::size_t>(static_cast<std::size_t>(word), 2);
+    if (!marked)
+        return {TAKEN[w], interrupted ? QuestOrderWhy::Switch : QuestOrderWhy::WalkFailed};
+    if (why == QuestOrderWhy::Visit || why == QuestOrderWhy::StopMoved)
+        return {STOP_OVER[w], why};
+    return {RowSource(word, end), why};
 }
 
 // Groups-guilds WS17e (plan 3.11 point 2, WS.49): the one point a quest group works a stop around, the board entry's

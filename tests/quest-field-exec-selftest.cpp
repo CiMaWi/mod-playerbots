@@ -318,6 +318,7 @@ struct Unpacked
     std::uint32_t minutes{0};
     std::int32_t cellX{0};
     std::int32_t cellY{0};
+    std::uint32_t why{0};
 };
 
 std::int32_t SignedTen(std::int64_t bits)
@@ -334,6 +335,7 @@ Unpacked Unpack(std::int64_t amount)
     u.minutes = static_cast<std::uint32_t>((amount >> 24) & 0xFFF);
     u.cellX = SignedTen(amount >> 36);
     u.cellY = SignedTen(amount >> 46);
+    u.why = static_cast<std::uint32_t>((amount >> 59) & 0xF);
     return u;
 }
 
@@ -2229,6 +2231,29 @@ void Bounds()
     Check((kept >> 56) == 6 && (kept & ((std::int64_t{1} << 56) - 1)) == plain && (all >> 56) == 7 && all > 0,
           "row: the plans' bits at 56 (kept first 1, kept working 2, replaced by the route 4), the fields below "
           "unchanged, never negative (mutant: the bits over the cell)");
+
+    // Consolidation-4 CN25b: the reason at bits 59-62, and the endings the row tells apart
+    std::int64_t const why = X::RowAmount(5000, 3, 12, FieldCellKey(MAP_A, -112, 8), 0, QuestOrderWhy::WalkFailed);
+    Check(Unpack(why).why == 11 && (why & ((std::int64_t{1} << 59) - 1)) == plain && why > 0 && Unpack(all).why == 0,
+          "row: the reason at 59, the fields below unchanged, never negative");
+    auto const is = [](X::RowEnding row, char const* source, QuestOrderWhy reason)
+    { return std::string(row.source) == source && row.why == reason; };
+    QuestOrderEnd const replaced = QuestOrderEnd::Replaced;
+    QuestOrderWord const field = QuestOrderWord::Field;
+    Check(is(X::RowEndingOf(field, replaced, true, QuestOrderWhy::QuestGone, true), "field:replaced",
+             QuestOrderWhy::QuestGone) &&
+              is(X::RowEndingOf(field, replaced, true, QuestOrderWhy::Visit, false), "field:stop_over",
+                 QuestOrderWhy::Visit) &&
+              is(X::RowEndingOf(QuestOrderWord::HandIn, replaced, true, QuestOrderWhy::StopMoved, true),
+                 "hand_in:stop_over", QuestOrderWhy::StopMoved) &&
+              is(X::RowEndingOf(QuestOrderWord::Way, replaced, false, QuestOrderWhy::StopMoved, true), "way:taken",
+                 QuestOrderWhy::Switch) &&
+              is(X::RowEndingOf(field, replaced, false, QuestOrderWhy::None, false), "field:taken",
+                 QuestOrderWhy::WalkFailed) &&
+              is(X::RowEndingOf(field, QuestOrderEnd::Done, true, QuestOrderWhy::Died, false), "field:done",
+                 QuestOrderWhy::None),
+          "row (CN25b): a newer plan, the group's stop over and a taken order each with their word and reason; an own "
+          "end keeps its word and has no reason");
 }
 }  // namespace
 
