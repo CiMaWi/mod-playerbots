@@ -299,6 +299,9 @@ inline int32 BusyFreeDueMs(int32 dueInMs, uint32 ownMs) { return std::max(dueInM
 // After a stop for a kick the engine did not cast (it chose another action or target), no stop for this long
 constexpr uint32 REACTION_STOP_BACKOFF_MS = 30000;
 
+// Longer than any GCD: an end further ahead of the clock than this is an old one the clock has come round to
+constexpr uint32 REACTION_GCD_MAX_MS = 60000;
+
 // Per bot (G0h3-b, its own update only): the bot's own cast and GCD as it last saw them, a stop for a kick and a
 // skipped kick, and the busy path's counts
 struct ReactionBusyState
@@ -314,8 +317,20 @@ struct ReactionBusyState
     uint32 UnfollowedStops = 0;
     uint32 SkippedBusy = 0;
 
+    // The GCD still to run, 0 when it is over or none was seen. An end and nowMs are getMSTime(), which starts again
+    // at 0 after 49.7 days, so only the distance between the two counts
+    uint32 GcdLeftMs(uint32 nowMs) const
+    {
+        uint32 const left = GcdEndMs - nowMs;
+        return GcdEndMs != 0 && left <= REACTION_GCD_MAX_MS ? left : 0;
+    }
+
     // None within the backoff after a stop the kick did not follow
-    bool MayStop(uint32 nowMs) const { return NoStopUntilMs == 0 || static_cast<int32>(nowMs - NoStopUntilMs) >= 0; }
+    bool MayStop(uint32 nowMs) const
+    {
+        uint32 const left = NoStopUntilMs - nowMs;
+        return NoStopUntilMs == 0 || left == 0 || left > REACTION_STOP_BACKOFF_MS;
+    }
 
     void NoteStop(uint32 nowMs, uint32 targetGuid, uint32 kickSpellId)
     {

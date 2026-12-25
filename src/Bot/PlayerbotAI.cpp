@@ -1126,7 +1126,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         tactics->NoteUnfollowedStop(nowMs);
 
     // The GCD of the spell the bot cast last (its end noted once, when it begins): the busy bot's rules read it
-    if (busyModel && nextAICheckDelay == 0 && static_cast<int32>(tactics->reactionBusy.GcdEndMs - nowMs) <= 0)
+    if (busyModel && nextAICheckDelay == 0 && tactics->reactionBusy.GcdLeftMs(nowMs) == 0)
     {
         LastSpellCast const& last = aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get();
         SpellInfo const* const info = last.id ? sSpellMgr->GetSpellInfo(last.id) : nullptr;

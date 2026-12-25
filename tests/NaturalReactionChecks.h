@@ -342,6 +342,19 @@ void RunReactionChecks(Check&& check, Say&& say, ReactionParams const& params, f
                   busy.UnfollowedStops == 1 && busy.StoppedCasts == 2,
               "the busy stop's backoff after an unfollowed stop");
 
+        // getMSTime() starts again at 0 after 49.7 days, and from half of that a signed difference to a stamp of 0
+        // turns over: no GCD and no backoff are still none, and one that runs across the step still ends on time
+        ReactionBusyState wrapped;
+        uint32 const late = 0x90000000u;
+        uint32 const before = 0xFFFFFFFFu - 499;
+        bool const none = wrapped.GcdLeftMs(late) == 0 && wrapped.MayStop(late);
+        wrapped.GcdEndMs = before + 1500;
+        wrapped.NoteStopUnfollowed(before);
+        check(none && wrapped.GcdLeftMs(before) == 1500 && wrapped.GcdLeftMs(200) == 800 &&
+                  wrapped.GcdLeftMs(1000) == 0 && !wrapped.MayStop(200) &&
+                  wrapped.MayStop(before + REACTION_STOP_BACKOFF_MS) && wrapped.MayStop(late),
+              "the GCD and the stop's backoff across the clock's step back to 0");
+
         say(
             std::format("types at attribute 50: choice {:.0f} ms per doubling, load {} ms / {} %, ease "
                         "{}/{}/{}/{} ms, think {}/{} ms (deep {} %), anticipate {:.2f}",

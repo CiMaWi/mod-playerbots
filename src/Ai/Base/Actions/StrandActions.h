@@ -35,7 +35,7 @@ private:
     // The last answer of ThroughGates: a search for a way is too dear for every tick
     BgSide::Point _wayTo;
     BgSide::Point _wayBy;
-    uint32 _wayUntilMs = 0;
+    uint32 _wayMadeMs = 0;
 };
 
 #endif

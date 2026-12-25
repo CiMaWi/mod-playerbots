@@ -784,9 +784,9 @@ bool SkillMultiplier::ButtonTooLate(ActionClass const& actionClass, SkillReactio
 
     ReactionBusyState const& busy = botAI->GetTactics().GetReactionBusy();
     uint32 waitMs = bot->GetSpellHistory()->GetRemainingCooldown(spellId);
-    if (info->StartRecoveryCategory != 0 && static_cast<int32>(busy.GcdEndMs - nowMs) > 0 &&
-        bot->GetSpellHistory()->HasGlobalCooldown(info))
-        waitMs = std::max(waitMs, busy.GcdEndMs - nowMs);
+    uint32 const gcdLeftMs = busy.GcdLeftMs(nowMs);
+    if (info->StartRecoveryCategory != 0 && gcdLeftMs != 0 && bot->GetSpellHistory()->HasGlobalCooldown(info))
+        waitMs = std::max(waitMs, gcdLeftMs);
 
     int32 const dueInMs = static_cast<int32>(event.DueMs - nowMs);
     return waitMs != 0 &&

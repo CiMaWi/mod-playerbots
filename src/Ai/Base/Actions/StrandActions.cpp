@@ -307,11 +307,11 @@ bool StrandTaskAction::GoTo(BattlegroundSA& strand, Point const& at, float withi
 
     constexpr uint32 holdsMs = 1000;
     uint32 const now = getMSTime();
-    if (now >= _wayUntilMs || Straight(_wayTo, at) > 0.0f)
+    if (_wayMadeMs == 0 || getMSTimeDiff(_wayMadeMs, now) >= holdsMs || Straight(_wayTo, at) > 0.0f)
     {
         _wayTo = at;
         _wayBy = ThroughGates(strand, *mover, at);
-        _wayUntilMs = now + holdsMs;
+        _wayMadeMs = now;
     }
 
     return MoveTo(bot->GetMapId(), _wayBy.X, _wayBy.Y, Strand::FloorAt(*bot->GetMap(), _wayBy));
