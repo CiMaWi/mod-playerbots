@@ -14,13 +14,16 @@
 #include "AuctionIndex.h"
 #include "AuctionPricing.h"
 #include "AuctionReference.h"
+#include "AuctionVisit.h"
 #include "BankMailState.h"
 #include "DBCStores.h"
 #include "GameTime.h"
 #include "GearLines.h"
 #include "GemReader.h"
+#include "GoalInterface.h"
 #include "Item.h"
 #include "ObjectMgr.h"
+#include "PlannerBotState.h"
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
@@ -195,7 +198,19 @@ EnchantPieces::Worn EnchantPieces::Read(Player* bot, SpellInfo const* info, uint
     return worn;
 }
 
-EnchantPieces::ScrollReader::ScrollReader(PlayerbotAI* botAI)
+namespace
+{
+// The purse above the kept plan's reserve, for the perks: they are read for every plan, and MarketKeptNow computes the
+// needs. Only a bot's first plan pays for that: without it the plan would drop a perk whose reagents the bot holds
+uint64 SpendableByPlan(PlayerbotAI* botAI)
+{
+    Planner::GoalApply::BotGoals const* goals = botAI->planner.goals.get();
+    uint64 const kept = goals && goals->plan ? goals->plan->ranked.need.reserve : BankMail::MarketKeptNow(botAI);
+    return AuctionRules::Spendable(botAI->GetBot()->GetMoney(), kept, 0);
+}
+}  // namespace
+
+EnchantPieces::ScrollReader::ScrollReader(PlayerbotAI* botAI, std::optional<uint64> spendable)
     : ai(botAI), bot(botAI->GetBot()), calculator(std::make_unique<StatsWeightCalculator>(botAI->GetBot()))
 {
     // gear's inputs as GearWorth::InputReader reads them (GearWorthInput.cpp): the positive scores of what is worn
@@ -211,11 +226,13 @@ EnchantPieces::ScrollReader::ScrollReader(PlayerbotAI* botAI)
     worthBot.earnCopperPerMinute = rates.EarnCopperPerMinute;
     worthBot.hoursPerLevel = GearWorth::HoursPerLevel(bot->GetLevel());
     weight = Planner::CopperWeightOf(botAI);
+    worthBot.spendable = spendable ? *spendable : SpendableByPlan(botAI);
+    worthBot.priceShare = AuctionRules::PriceShare(weight);
 }
 
 EnchantPieces::ScrollReader::~ScrollReader() = default;
 
-EnchantPieces::ScrollReader::Target EnchantPieces::ScrollReader::TargetOf(uint32 spell) const
+EnchantPieces::ScrollReader::Target EnchantPieces::ScrollReader::TargetOf(uint32 spell, uint64 beside) const
 {
     Target target;
     uint32 const enchantId = PermanentEnchantOf(spell);
@@ -225,12 +242,15 @@ EnchantPieces::ScrollReader::Target EnchantPieces::ScrollReader::TargetOf(uint32
     EnchantRules::Enchant const enchant = EnchantOf(info, enchantId);
     bool const socket = enchant.slot == EnchantRules::PRISMATIC_SLOT;
     Worn const worn = Read(bot, info, enchantId, calculator.get(), socket ? &SocketGems() : nullptr);
-    ScrollWorth::Target const best = ScrollWorth::Best(worn.pieces, enchant, worthBot);
+    ScrollWorth::Bot wearer = worthBot;
+    wearer.spendable += beside;
+    ScrollWorth::Target const best = ScrollWorth::Best(worn.pieces, enchant, wearer);
     if (best.piece == ScrollWorth::NO_PIECE)
         return target;
     target.piece = worn.items[best.piece];
     target.slot = worn.pieces[best.piece].piece.slot;
     target.worth = best.worth;
+    target.bound = best.bound;
     return target;
 }
 
@@ -322,21 +342,22 @@ std::optional<AuctionRules::BuyLine> EnchantPieces::ScrollLineAt(PlayerbotAI* bo
                 if (bot->HasItemCount(item) || bot->CanUseItem(proto) != EQUIP_ERR_OK)
                     break;
                 if (!reader)
-                    reader.emplace(botAI);
+                    reader.emplace(botAI, spendable);
                 target = reader->UpgradeOf(proto);
             }
             if (!target->worth)
                 break;
             uint32 const price =
                 static_cast<uint32>(std::min<uint64>(AuctionRules::RankPrice(lot), std::numeric_limits<uint32>::max()));
-            offers.push_back(ScrollWorth::OfferOf(item, target->slot, target->worth, price, reader->Weight()));
+            offers.push_back(
+                ScrollWorth::OfferOf(item, target->slot, target->worth, price, reader->Weight(), target->bound));
         }
     }
     if (offers.empty())
         return std::nullopt;
 
     std::size_t const chosen = ScrollWorth::Choose(offers, spendable);
-    return GearWorth::GearLine(offers[chosen].item, offers[chosen].worth, 0, reader->Weight());
+    return GearWorth::GearLine(offers[chosen].item, offers[chosen].worth, offers[chosen].bound, reader->Weight());
 }
 
 namespace
@@ -397,10 +418,11 @@ std::optional<CraftedAsks::Ask> EnchantPieces::AskAt(PlayerbotAI* botAI, Auction
             BankMail::UnitsOf(botAI->bankMail.mail.units, upgrade.item))
             return out;
         if (!reader)
-            reader.emplace(botAI);
+            reader.emplace(botAI, spendable);
         ScrollReader::Target const target = reader->UpgradeOf(proto);
         if (target.worth)
-            out = {target.worth, target.slot, GearWorth::CheapestLotHere(snapshot, upgrade.item, houseId, ownGuid)};
+            out = {target.worth, target.slot, GearWorth::CheapestLotHere(snapshot, upgrade.item, houseId, ownGuid),
+                   target.bound};
         return out;
     };
     return CraftedAsks::UpgradeAsk(UpgradesNow(), {bot->GetLevel(), spendable, Planner::CopperWeightOf(botAI)}, false,
@@ -412,7 +434,10 @@ std::vector<EnchantPieces::ScrollUse> EnchantPieces::ScrollUsesOf(PlayerbotAI* b
     std::vector<ScrollUse> uses;
     if (scrolls.empty())
         return uses;
-    ScrollReader const reader(botAI);
+    // The gold a purchase is weighed with now, as the visit that bought the scroll read it: a bot without a plan yet
+    // has a purse too
+    ScrollReader const reader(botAI,
+                              AuctionRules::Spendable(botAI->GetBot()->GetMoney(), BankMail::MarketKeptNow(botAI), 0));
     std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current();
     std::size_t best = std::numeric_limits<std::size_t>::max();  // none yet
     for (Item* scroll : scrolls)
@@ -423,11 +448,11 @@ std::vector<EnchantPieces::ScrollUse> EnchantPieces::ScrollUsesOf(PlayerbotAI* b
             continue;
         ScrollUse use;
         use.scroll = scroll;
-        ScrollReader::Target const target = reader.TargetOf(ScrollSpellOf(scroll->GetTemplate()));
-        use.slot = target.slot;
-        use.worth = target.worth;
         AuctionIndex::ItemEntry const* market = index ? index->Find(entry) : nullptr;
         uint32 const typical = market ? market->typical.unitPrice : 0;
+        ScrollReader::Target const target = reader.TargetOf(ScrollSpellOf(scroll->GetTemplate()), typical);
+        use.slot = target.slot;
+        use.worth = target.worth;
         if (!target.piece)
             use.verdict = ScrollVerdict::NoPiece;
         else if (!ScrollWorth::Applies(target.worth, typical, reader.Weight()))

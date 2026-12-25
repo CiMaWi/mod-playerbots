@@ -1104,7 +1104,8 @@ std::function<uint32(ItemTemplate const*)> BagWorthOf(PlayerbotAI* botAI)
     };
 }
 
-std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper)
+std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper,
+                                             std::function<uint32(uint32)> const& runUnits)
 {
     std::vector<AuctionRules::BuyLine> lines;
     Player* bot = botAI ? botAI->GetBot() : nullptr;
@@ -1204,8 +1205,9 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
             return proto ? proto->SellPrice : 0u;
         };
+        auto const run = [&runUnits](uint32 item) { return runUnits ? runUnits(item) : 0u; };
         for (AuctionRules::BuyLine const& line : AuctionRules::PathLines(
-                 path->materials, static_cast<uint8>(Materials::Kind::Auction), weight, held, payout, vendor))
+                 path->materials, static_cast<uint8>(Materials::Kind::Auction), weight, held, payout, vendor, run))
             lines.push_back(line);
         // Economy EC20: a recipe the path learns from an item only the house lists, at the fee the path counted
         // WPC46: a book's spell is "known" once its pool holds nothing the bot can learn

@@ -46,6 +46,14 @@ struct Want
     std::uint64_t worthEach{0};
 };
 
+// The units of a traded item the bot still lacks: what it holds for guild orders is not its own to hand in
+inline std::uint32_t UnitsLacking(std::uint32_t wanted, std::uint32_t inBags, std::uint32_t heldForOrders,
+                                  std::uint32_t inMail)
+{
+    std::uint32_t const held = inBags - std::min(inBags, heldForOrders) + inMail;
+    return wanted > held ? wanted - held : 0;
+}
+
 inline bool HasTrade(QuestRecord const& quest)
 {
     return std::any_of(quest.objectives.begin(), quest.objectives.end(),

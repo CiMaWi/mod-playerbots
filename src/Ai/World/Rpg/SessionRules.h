@@ -91,6 +91,7 @@ enum class Cause : std::uint8_t
     NoZone = 14,  // not offered: no zone of the bot's map within the trip's travel has a stop at the skill
     Bags,         // not offered: the bags refused the lap (the gather status's bag limit)
     Stalled,      // not offered: gathering in the bot's zone ended for danger within the block time
+    NoLap,        // not offered: a zone has a stop at the skill, its circuit is empty or gives no point
     Count
 };
 
@@ -100,7 +101,7 @@ constexpr char const* CauseWord(Cause cause)
     constexpr char const* WORDS[] = {"none",      "not_offered", "not_possible", "too_far",     "no_points",
                                      "at_cap",    "weighed",     "no_recipe",    "no_material", "material_planned",
                                      "no_target", "refused",     "no_station",   "no_worth",    "no_zone",
-                                     "bags",      "stalled"};
+                                     "bags",      "stalled",     "no_lap"};
     return static_cast<std::size_t>(cause) < sizeof(WORDS) / sizeof(WORDS[0]) ? WORDS[static_cast<std::size_t>(cause)]
                                                                               : "";
 }
@@ -163,30 +164,42 @@ struct Product
 {
     std::uint32_t level{0};
     std::uint32_t orange{0};
+    bool unrequired{false};  // the product has no required level: it is not worn or used from one
 };
 
 // A crafter's (and cooking's, first aid's: food, bandages): the skill at which its recipes make things of its level,
-// the lowest orange of the products from DUE_PRODUCT_LEVELS below the bot's level up to it. 0: no such product.
+// the lowest orange of the products from DUE_PRODUCT_LEVELS below the bot's level up to it. A product without a
+// required level (an intermediate part: a bar, a bolt, a powder) counts only when the window has no other (economy
+// ED5a): it is cheap and first learned early. 0: no such product.
 inline std::uint32_t CraftReference(std::vector<Product> const& products, std::uint32_t level)
 {
     std::uint32_t const from = level > DUE_PRODUCT_LEVELS ? level - DUE_PRODUCT_LEVELS : 0;
-    std::uint32_t best = 0;
+    std::uint32_t required = 0;
+    std::uint32_t any = 0;
     for (Product const& product : products)
-        if (product.level >= from && product.level <= level && (!best || product.orange < best))
-            best = product.orange;
-    return best;
+    {
+        if (product.level < from || product.level > level)
+            continue;
+        if (!any || product.orange < any)
+            any = product.orange;
+        if (!product.unrequired && (!required || product.orange < required))
+            required = product.orange;
+    }
+    return required ? required : any;
 }
 
 // The skill points a craft's casts are expected to give (a lagging line's town run, economy EC15a): a cast's chance
-// falls in a straight line from 1 at its yellow to 0 at its grey [E], at most to the cap
+// falls in a straight line from 1 at its yellow to 0 at its grey [E], a skill-up gives the server's step (SkillGain,
+// at least 1), at most to the cap. `value` and `max` are the pure skill, without a racial or item bonus
 inline float CraftPoints(std::uint32_t value, std::uint32_t max, std::uint32_t yellow, std::uint32_t grey,
-                         std::uint32_t casts)
+                         std::uint32_t casts, std::uint32_t step = 1)
 {
     float const chance = value < yellow ? 1.0f
                          : value >= grey || grey <= yellow
                              ? 0.0f
                              : static_cast<float>(grey - value) / static_cast<float>(grey - yellow);
-    return std::min(static_cast<float>(casts) * chance, static_cast<float>(max > value ? max - value : 0));
+    return std::min(static_cast<float>(casts) * chance * static_cast<float>(std::max(step, 1u)),
+                    static_cast<float>(max > value ? max - value : 0));
 }
 
 // The lag: the reference less the skill, never below 0
@@ -215,7 +228,7 @@ constexpr double WalkLimit(Candidate const& candidate)
 
 constexpr double WorkLimit(Candidate const& candidate) { return candidate.zone ? TRIP_STAY_MINUTES : SESSION_MINUTES; }
 
-// Economy EC6a: a lagging line the fill offered no lap for, and why (NoZone, Bags, Stalled)
+// Economy EC6a: a lagging line the fill offered no lap for, and why (NoZone, Bags, Stalled, NoLap)
 struct Unoffered
 {
     std::uint16_t skill{0};

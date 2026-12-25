@@ -181,6 +181,8 @@ struct Bot
     // Per unit, what buying an item at auction costs before the need factor: the market's typical price
     // (Market::View::BuyCopperOf, WA7a); empty, or 0 for an item: no auction offer, the vendor-only cost
     std::function<std::uint32_t(std::uint32_t)> auctionCopper;
+    // Buyers asked for the item at auction and did not get it (Market::View::OpenAsks, ED5e); empty: never
+    std::function<bool(std::uint32_t)> askedInVain;
     // Per disenchant group (Recipes::Process::source, an item's DisenchantID), the lowest typical unit price of a green
     // of the group the market lists (Market::View::GreenCopperOf, WPC18); empty, or 0 for a group: no green to buy
     std::function<std::uint32_t(std::uint32_t)> greenCopper;
@@ -475,7 +477,11 @@ private:
         Choice choice;
         choice.Offer(Bought(item));
         Cost const auction = Auctioned(item);
-        choice.Offer(auction);
+        // An item buyers ask for in vain has no auction source for a bot that makes it or can learn to (ED5e): else its
+        // low price hides the recipe from the bot
+        bool const inVain = !auction.Blocked() && _bot.askedInVain && _bot.askedInVain(item) && MakerInReach(item);
+        if (!inVain)
+            choice.Offer(auction);
         for (std::size_t const at : _index.NodesOf(item))
             if (_bot.Reaches(_index.Nodes()[at].zone))
                 choice.Offer(Gathered(_index.Nodes()[at]));
@@ -492,6 +498,9 @@ private:
                 choice.Offer(depth ? Made(solver, _index.Recipes()[at], depth - 1) : BlockedBy(Cause::Bound));
         for (std::size_t const at : _index.YieldedBy(item))
             choice.Offer(depth ? Processed(solver, _index.Processes()[at], item, depth - 1) : BlockedBy(Cause::Bound));
+        // A maker whose own materials have no source makes nothing: the auction stays, and so the want and its ask
+        if (inVain && choice.best.Blocked() && !choice.bounded && !MakerInReach(item, true))
+            choice.Offer(auction);
         return choice.Result();
     }
 
@@ -529,15 +538,41 @@ private:
 
     [[nodiscard]] Cost Gathered(Recipes::NodeRow const& node) const { return NodeCost(node, _bot); }
 
+    // The bot knows a recipe without a wait for the item, or can learn one at its skill. One still to learn counts also
+    // where the pricer leaves it out (step, not offered): that price must not fall back on the auction. leftOut: only
+    // those
+    [[nodiscard]] bool MakerInReach(std::uint32_t item, bool leftOut = false) const
+    {
+        std::vector<std::size_t> const& makers = _index.MadeBy(item);
+        return std::any_of(makers.begin(), makers.end(),
+                           [this, leftOut](std::size_t at)
+                           {
+                               Recipes::Recipe const& recipe = _index.Recipes()[at];
+                               if (Recipes::Waits(recipe))
+                                   return false;
+                               if (_bot.Knows(recipe.spell))
+                                   return !leftOut;
+                               Teaching const teaching = TeachingOf(recipe);
+                               return (teaching.offered ? !leftOut : teaching.step) &&
+                                      _bot.Skill(recipe.skill) >= teaching.skill;
+                           });
+    }
+
+    // How the bot comes by a recipe it does not know
+    [[nodiscard]] Teaching TeachingOf(Recipes::Recipe const& recipe) const
+    {
+        if (_bot.knownOnly)
+            return {};
+        return _bot.teaches ? _bot.teaches(recipe) : Teaching{true, false, recipe.minRank};
+    }
+
     // Its inputs plus its cast, over the items one cast makes; the walk to a station counts as zero here
     [[nodiscard]] Cost Made(Solver& solver, Recipes::Recipe const& recipe, std::uint32_t depth) const
     {
         bool learned = false;
         if (!_bot.Knows(recipe.spell))
         {
-            Teaching const teaching = _bot.knownOnly ? Teaching{}
-                                      : _bot.teaches ? _bot.teaches(recipe)
-                                                     : Teaching{true, false, recipe.minRank};
+            Teaching const teaching = TeachingOf(recipe);
             if (!teaching.offered || _bot.Skill(recipe.skill) < teaching.skill)
                 return BlockedBy(Cause::NoSource);
             learned = teaching.step;

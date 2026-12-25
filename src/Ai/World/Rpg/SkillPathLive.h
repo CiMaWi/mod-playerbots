@@ -7,9 +7,11 @@
 #ifndef _PLAYERBOT_SKILLPATHLIVE_H
 #define _PLAYERBOT_SKILLPATHLIVE_H
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "GatherRateRules.h"
 #include "MarketRules.h"
@@ -52,6 +54,9 @@ struct PathData
 
 // Any thread: the published recipe and planner indexes (null before their builds)
 PathData PathDataNow();
+
+// Any thread: the zones a bot of this team (Snapshot::team) and level plays in; none before the planner index
+std::vector<std::uint32_t> PlayedZonesOf(PlannerIndexes const* indexes, std::uint8_t team, std::uint32_t level);
 
 // Map thread: what a goals job copies for the path (item use's cached answer, mapped, and the upgrades the bot's
 // professions make that it would wear, WR12); empty for a bot item use does not answer for

@@ -47,7 +47,8 @@ std::uint64_t sequence = 0;             // world thread only
 std::uint32_t startupAuctions = 0;      // set once by the startup walk
 std::uint32_t startupHouses = 0;
 std::uint32_t walkMs = 0;
-std::int64_t accruedAt = 0;  // world thread only: game time of the last listing hours accrual
+std::int64_t accruedAt = 0;           // world thread only: game time of the last listing hours accrual
+std::vector<std::uint32_t> heldBids;  // world thread only: HoldBid's auctions, empty outside a test
 // The asks left unbought (EC39): the visits on the bots' map threads put them here, the world thread's publication
 // drains them into the book
 constexpr std::size_t UNMET_INBOX_MAX = 4096;  // [E] asks waiting for the next publication; more are dropped
@@ -125,6 +126,8 @@ void Publish()
             AuctionEntry const* entry = house ? house->GetAuction(line.id) : nullptr;
             if (!entry)
                 return false;
+            if (std::find(heldBids.begin(), heldBids.end(), line.id) != heldBids.end())
+                return true;
             line.bid = entry->bid;
             line.bidder = entry->bidder.GetRawValue();
             return true;
@@ -451,6 +454,12 @@ bool CreditListing(std::uint32_t item, double hours)
     book.CreditListing(item, kind, hours, GameNow(), WindowSeconds());
     Publish();
     return true;
+}
+
+void HoldBid(std::uint32_t auctionId)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AuctionIndex::HoldBid");
+    heldBids.push_back(auctionId);
 }
 
 std::size_t Backdate(std::uint32_t item, std::int64_t seconds)

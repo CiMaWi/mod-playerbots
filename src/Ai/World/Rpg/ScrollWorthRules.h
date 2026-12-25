@@ -29,10 +29,16 @@
 // worth nothing over an equal or better enchant. The price follows from the worth as gear's does (GearWorth::CeilingOf,
 // AH.19's share: never more than the worth in the bot's own value), and no other way of getting the scroll is counted
 // (a vendor sale is the same rule, BuyAction::BuyUpgradesByWorth; WPC.27's lower of the two is then the worth).
+// An enchant gives what no amount of time does (economy 2 ED2a, EC.19), so the worth is the larger of that time worth
+// and a share of what the bot may spend, scaled by the enchant's gain (ValueOf). A caller that leaves Bot::spendable
+// at 0 gets the time worth alone.
 // Pure and std only: tests/gear-worth-selftest.cpp checks this code and prints its worths by level and slot
 namespace ScrollWorth
 {
 constexpr std::size_t NO_PIECE = std::numeric_limits<std::size_t>::max();
+
+constexpr double SPEND_SHARE = 0.05;  // [E] the most one scroll takes of what the bot may spend at a visit
+constexpr double FULL_GAIN = 0.05;    // [E] the gain (GearWorth::Gain) that is worth the whole share
 
 // One worn piece as the scroll's worth reads it
 struct Piece
@@ -48,6 +54,8 @@ struct Bot
     std::uint32_t level = 0;
     float earnCopperPerMinute = 0.0f;  // the band's e (WorldTravel::SlotRates)
     float hoursPerLevel = 0.0f;        // GearWorth::HoursPerLevel(level)
+    std::uint64_t spendable = 0;       // copper the bot may spend now (AuctionRules::Spendable); 0: time worth alone
+    float priceShare = 1.0f;           // AuctionRules::PriceShare of the weight its line is priced with
 };
 
 // Gear's worth input for the enchant on the piece
@@ -65,12 +73,59 @@ inline GearWorth::WorthInput InputOf(Piece const& piece, Bot const& bot)
     return in;
 }
 
-// The enchant's worth on one piece, in copper: 0 where the enchant rule does not let it on
+// The most a gain is worth to the purse, a price in copper: SPEND_SHARE of the spendable gold at FULL_GAIN or more,
+// less in proportion under it. Exact, and in whole copper as a line's upper price
+inline double ExactBound(double gain, std::uint64_t spendable)
+{
+    return SPEND_SHARE * static_cast<double>(spendable) * std::min(std::max(gain, 0.0) / FULL_GAIN, 1.0);
+}
+
+inline std::uint32_t SpendBound(double gain, std::uint64_t spendable)
+{
+    return static_cast<std::uint32_t>(
+        std::min(std::floor(ExactBound(gain, spendable)), static_cast<double>(WorldTravel::WORTH_PRICELESS - 1)));
+}
+
+struct Value
+{
+    std::uint32_t worth = 0;  // copper at the neutral exchange, as GearWorth::Worth
+    std::uint32_t bound = 0;  // the line's upper price (GearLine's vendorCopper) where the share decides; 0: time does
+    std::uint32_t time = 0;   // the time worth alone
+};
+
+// The worth beyond time: the larger of the time worth and the spend bound; nothing for a piece worn no more hours. The
+// bound is a price and a line divides its worth by the bot's PriceShare, so the bound is lifted by that share before
+// the two meet: else a flush bot would take the bound where its time worth pays more, and pay less than without it
+// (they meet before either is rounded: a draw moves only the time worth's price past the bound, so rounding that turns
+// the choice as the gain rises would let a larger gain pay less)
+inline Value ValueOf(GearWorth::WorthInput const& in, Bot const& bot)
+{
+    Value value;
+    if (!(GearWorth::HoursWorn(in) > 0.0))
+        return value;
+    value.time = GearWorth::Worth(in);
+    value.worth = value.time;
+    double const gain = GearWorth::Gain(in);
+    double const share = static_cast<double>(bot.priceShare);
+    std::uint32_t const bound = SpendBound(gain, bot.spendable);
+    if (!bound || !(ExactBound(gain, bot.spendable) * share > GearWorth::ExactWorth(in)))
+        return value;
+    value.worth = std::max(value.time,
+                           static_cast<std::uint32_t>(std::min(std::ceil(static_cast<double>(bound) * share),
+                                                               static_cast<double>(WorldTravel::WORTH_PRICELESS - 1))));
+    value.bound = bound;
+    return value;
+}
+
+// The enchant's value on one piece: 0 where the enchant rule does not let it on
+inline Value ValueOn(Piece const& piece, EnchantRules::Enchant const& enchant, Bot const& bot)
+{
+    return EnchantRules::Takes(piece.piece, enchant) ? ValueOf(InputOf(piece, bot), bot) : Value{};
+}
+
 inline std::uint32_t WorthOn(Piece const& piece, EnchantRules::Enchant const& enchant, Bot const& bot)
 {
-    if (!EnchantRules::Takes(piece.piece, enchant))
-        return 0;
-    return GearWorth::Worth(InputOf(piece, bot));
+    return ValueOn(piece, enchant, bot).worth;
 }
 
 // Where a scroll goes and what it is worth there
@@ -78,25 +133,32 @@ struct Target
 {
     std::size_t piece = NO_PIECE;  // its position in worn
     std::uint32_t worth = 0;
+    std::uint32_t bound = 0;  // Value::bound there
 };
 
-// The scroll's piece: of the worn pieces, the one its enchant is worth most on (the first of equals); none when it is
-// worth nothing on any, so a scroll whose piece was replaced goes on another fitting piece or back to the market
+// The scroll's piece: of the worn pieces, the one its enchant is worth most on (of equals the one of the most time
+// worth, then the first: the share does not read how long a piece is worn); none when it is worth nothing on any, so a
+// scroll whose piece was replaced goes on another fitting piece or back to the market
 inline Target Best(std::vector<Piece> const& worn, EnchantRules::Enchant const& enchant, Bot const& bot)
 {
     Target best;
+    std::uint32_t bestTime = 0;
     for (std::size_t i = 0; i < worn.size(); ++i)
     {
-        std::uint32_t const worth = WorthOn(worn[i], enchant, bot);
-        if (worth > best.worth)
-            best = {i, worth};
+        Value const value = ValueOn(worn[i], enchant, bot);
+        if (value.worth > best.worth || (value.worth && value.worth == best.worth && value.time > bestTime))
+        {
+            best = {i, value.worth, value.bound};
+            bestTime = value.time;
+        }
     }
     return best;
 }
 
-// A listed scroll as gear's offer: the slot its piece is in, the price and the ceiling for the bot's copper weight
+// A listed scroll as gear's offer: the slot its piece is in, the price and the ceiling for the bot's copper weight.
+// The line of the chosen offer takes the same bound
 inline GearWorth::Offer OfferOf(std::uint32_t item, std::uint8_t slot, std::uint32_t worth, std::uint32_t price,
-                                AuctionRules::CopperWeight weight)
+                                AuctionRules::CopperWeight weight, std::uint32_t bound = 0)
 {
     GearWorth::Offer offer;
     offer.item = item;
@@ -104,7 +166,8 @@ inline GearWorth::Offer OfferOf(std::uint32_t item, std::uint8_t slot, std::uint
     offer.slots = 0;  // a scroll fills no slot: one scroll line per visit
     offer.worth = worth;
     offer.price = price;
-    offer.ceiling = GearWorth::CeilingOf(worth, 0, weight);
+    offer.ceiling = GearWorth::CeilingOf(worth, bound, weight);
+    offer.bound = bound;
     return offer;
 }
 
@@ -133,7 +196,8 @@ inline std::size_t Choose(std::vector<GearWorth::Offer> const& offers, std::uint
 // Whether a held scroll is put on now rather than kept as stock: its worth to the bot, priced as a purchase, reaches
 // what the market pays for it (typicalCopper, 0 when nothing is known: then any worth). One rule for a bought and a
 // made scroll, so no purchase needs a mark: a made one goes on its maker only when wearing it beats selling it, and a
-// bought one whose lot was under the market (its ceiling below the typical price) is stock again
+// bought one whose lot was under the market (its ceiling below the typical price) is stock again. A worth beyond time
+// falls with the purse the scroll was paid from: weigh a held scroll with its typical price added to Bot::spendable
 inline bool Applies(std::uint32_t worth, std::uint32_t typicalCopper, AuctionRules::CopperWeight weight)
 {
     if (!worth)

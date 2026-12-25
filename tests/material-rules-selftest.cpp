@@ -1127,6 +1127,55 @@ void CheckAuction()
     Check(same, "WA7a: a market without a price for the materials leaves every cost as the vendor-only one");
 }
 
+// ED5e: the auction is no source of an item buyers ask for in vain that the bot makes or can learn to make
+void CheckAskedInVain()
+{
+    std::vector<Recipe> recipes = {MakeRecipe(Skill::Mining, 2657, BAR, {{ORE, 1}}, 0),
+                                   MakeRecipe(Skill::Blacksmithing, 2663, BRACERS, {{BAR, 2}}, 5000)};
+    std::vector<VendorRow> const vendors = {{ORE, 50, 1, 1, 0}};
+    RecipeIndex const index = RecipeIndex::FromRecords(recipes, {}, {}, {}, vendors, {});
+    Bot bot = WithMarket(HandBot(), {{BAR, 10}, {LINEN, 10}, {BRACERS, 1}});
+    Teaching how{true, true, 75};
+    bot.teaches = [&how](Recipe const& recipe) { return recipe.spell == 2657 ? how : Teaching{}; };
+    auto const costOf = [&index](Bot const& of, std::uint32_t item) { return Pricer(index, of).UnitCost(item); };
+    Check(costOf(bot, BAR).kind == Kind::Auction, "ED5e control: no asks known: bought at auction");
+    std::set<std::uint32_t> asked;
+    bot.askedInVain = [&asked](std::uint32_t item) { return asked.count(item) != 0; };
+    Check(costOf(bot, BAR).kind == Kind::Auction, "ED5e control: nobody asks for it in vain: bought at auction");
+    asked = {BAR, LINEN, BRACERS};
+    Cost const learned = costOf(bot, BAR);
+    Check(learned.kind == Kind::Made && learned.learns.size() == 1, "ED5e: asked for in vain it is learned and made");
+    Check(costOf(bot, LINEN).kind == Kind::Auction, "ED5e: an item without a maker keeps the auction");
+    Check(costOf(bot, BRACERS).kind == Kind::Auction, "ED5e: a recipe nobody teaches the bot is no maker");
+
+    how = {false, true, 75};  // Makers::Known: a recipe it could learn but does not have
+    Check(costOf(bot, BAR).Blocked(), "ED5e: priced without the recipes to learn it has no source, not the auction");
+    how = {true, true, 101};
+    Check(costOf(bot, BAR).kind == Kind::Auction, "ED5e: a recipe above the bot's skill is out of reach");
+
+    // no vendor, node or market has the ore: the maker makes nothing
+    RecipeIndex const oreless = RecipeIndex::FromRecords(recipes, {}, {}, {}, {}, {});
+    how = {true, true, 75};
+    Check(Pricer(oreless, bot).UnitCost(BAR).kind == Kind::Auction,
+          "ED5e: a recipe whose material has no source hides no auction");
+    how = {false, true, 75};
+    Check(Pricer(oreless, bot).UnitCost(BAR).Blocked(),
+          "ED5e: without the recipes to learn the pricer cannot tell, and keeps it without a source");
+
+    how = {true, true, 75};
+    Bot known = bot;
+    known.knownOnly = true;
+    Check(costOf(known, BAR).kind == Kind::Auction, "ED5e: by the known recipes alone one to learn is no maker");
+    std::set<std::uint32_t> const smelt = {2657};
+    known.known = &smelt;
+    Check(costOf(known, BAR).kind == Kind::Made, "ED5e: by the known recipes alone a known one is");
+
+    recipes[0].cooldownSeconds = Recipes::LONG_WAIT_SECONDS;
+    RecipeIndex const waiting = RecipeIndex::FromRecords(recipes, {}, {}, {}, vendors, {});
+    Check(Recipes::Waits(*waiting.RecipeOf(2657)) && Pricer(waiting, bot).UnitCost(BAR).kind == Kind::Auction,
+          "ED5e: a craft with a wait is no maker");
+}
+
 void CheckProceeds()
 {
     AuctionRules::Fees const shared;  // the shared house's row as WA.9 sets it: deposit 5 %, cut 5 %, rates 1
@@ -1435,6 +1484,7 @@ int main(int argc, char** argv)
     CheckGreens();
     CheckDrops();
     CheckAuction();
+    CheckAskedInVain();
     CheckProceeds();
     CheckScroll();
     CheckTeaches();
