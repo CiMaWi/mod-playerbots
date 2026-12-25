@@ -31,6 +31,7 @@
 #include "GoalInterface.h"
 #include "GroupPurposeMgr.h"
 #include "GuildBankVisit.h"
+#include "GuildGiftVisit.h"
 #include "GuildOrderWish.h"
 #include "GuildOrderWork.h"
 #include "InterludeInputs.h"
@@ -1039,6 +1040,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                                : order.reason                                   ? order.reason
                                                                                 : "worth_it";
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, tripWord, reason, tripMinutes * MINUTE, weighed);
+    if (visit)
+        Guilds::TellMountGold(bot, needs);
     // The trip start's riding row (PV10), for a bot whose lowest missing rank it may learn: the reason of the start's
     // funded list, ref the rank's spell; kept: what the list the trip keeps for a first stop in reach funds the riding
     // need; replaced: the start came inside a running errand trip

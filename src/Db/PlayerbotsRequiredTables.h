@@ -23,7 +23,7 @@ struct Requirement
     char const* Update;  // the update file's name without .sql
 };
 
-inline constexpr std::array<Requirement, 44> Requirements = {{
+inline constexpr std::array<Requirement, 46> Requirements = {{
     {"playerbots_bot_profile", "", "2026_10_23_00_playerbots_bot_profile"},
     {"playerbots_acquaintance", "", "2026_10_25_00_playerbots_acquaintance"},
     {"playerbots_ladder_roster", "", "2026_10_26_00_playerbots_ladder_roster"},
@@ -68,6 +68,8 @@ inline constexpr std::array<Requirement, 44> Requirements = {{
     {"playerbots_guild_book", "event_end", "2026_12_23_04_playerbots_guild_event"},
     {"playerbots_bot_guild_bank", "", "2026_12_23_06_playerbots_bot_guild_bank"},
     {"playerbots_guild_order", "", "2026_12_24_04_playerbots_guild_order"},
+    {"playerbots_guild_mount_gift", "", "2026_12_25_02_playerbots_guild_mount_gift"},
+    {"playerbots_guild_order", "after_mail", "2026_12_26_00_playerbots_guild_order_person"},
 }};
 
 // A present table ("table") or column ("table.column"), as the startup query fills the set

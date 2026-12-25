@@ -50,6 +50,7 @@
 #include "GroupPurposeMgr.h"
 #include "GuildBankVisit.h"
 #include "GuildBook.h"
+#include "GuildOrderBoard.h"
 #include "GuildOrderWork.h"
 #include "InterludeInputs.h"
 #include "InventorySlots.h"
@@ -1265,6 +1266,7 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
     snapshot.zone = bot->GetZoneId();
     snapshot.area = bot->GetAreaId();
     snapshot.money = bot->GetMoney();
+    snapshot.mountGold = Guilds::OrdersOf(bot->GetGUID().GetCounter())->mountGold;
     FillBags(bot, snapshot);
     FillBankMail(bot, snapshot);
     for (std::uint16_t const skill : SNAPSHOT_SKILLS)

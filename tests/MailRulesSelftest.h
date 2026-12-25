@@ -576,6 +576,10 @@ inline void CheckSend(Checker& checker)
                       JudgeSent(0, 0, GOLD, GOLD - 129, 130) == SendWord::Core &&
                       JudgeSent(0, 0, GOLD, GOLD + 1, 130) == SendWord::Core,
                   "gold only: the purse fell by the sum and the postage");
+    checker.Check(MayHaveGone(2, 2, GOLD, GOLD + 500) && !MayHaveGone(2, 0, GOLD, 0) && !MayHaveGone(2, 1, GOLD, 0),
+                  "judged later: the items decide");
+    checker.Check(MayHaveGone(0, 0, GOLD, GOLD - 1) && !MayHaveGone(0, 0, GOLD, GOLD),
+                  "judged later, gold only: any fall of the purse, as other gold may have come in");
     checker.Check(std::string(SendWordOf(SendWord::Sent)) == "sent" &&
                       std::string(SendWordOf(SendWord::UnknownReceiver)) == "unknown_receiver" &&
                       std::string(SendWordOf(SendWord::Bound)) == "bound" &&

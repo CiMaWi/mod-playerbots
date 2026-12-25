@@ -198,6 +198,7 @@ struct Request
     // Groups-2 GR19a: the persons offered a seat in this request, each once (a new round keeps them). No planner
     // answers for a person, so it is in neither offered nor asked: no step waits for it, and its yes is TakeSeat
     std::unordered_set<uint32_t> persons;
+    bool guildAsked = false;  // WGU6e: the request's one guild line is said; not saved, as persons
     // Planner PX2d: the city step's capitals worth the walk (CitiesWorth), unset until looked; not saved
     std::optional<uint8_t> cities;
     uint32_t personUntil = 0;  // GR19b: until when the request waits for a person's yes at its last step (PersonsAsked)
@@ -450,6 +451,7 @@ inline void End(Request& request, EndReason reason)
     request.offered.clear();
     request.asked.clear();
     request.persons.clear();
+    request.guildAsked = false;
     request.personUntil = 0;
 }
 
@@ -504,8 +506,8 @@ inline bool InEarshot(Planner::WhoEntry const& asker, Planner::WhoEntry const& e
 }
 
 // Groups-2 GR19a: whether the step reaches a person, by the bots' rules: a whisper to one the asker knows at the
-// friend score (`friendship`, its acquaintance score or 0), a shout, the zone, the city (shout and zone). The guild
-// step reaches no person: guild chat's asks to a person are the guilds plan's (WGU6)
+// friend score (`friendship`, its acquaintance score or 0), a shout, the zone, the city (shout and zone), and the
+// guild step the asker's own guild (WGU6e)
 inline bool StepReaches(Step step, Planner::WhoEntry const& asker, Planner::WhoEntry const& entry, uint32_t friendship,
                         Tuning const& tuning)
 {
@@ -520,6 +522,7 @@ inline bool StepReaches(Step step, Planner::WhoEntry const& asker, Planner::WhoE
         case Step::City:
             return InEarshot(asker, entry, tuning) || entry.zoneId == asker.zoneId;
         case Step::Guild:
+            return asker.guildId && entry.guildId == asker.guildId;
         case Step::None:
             break;
     }

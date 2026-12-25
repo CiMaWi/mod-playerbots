@@ -348,12 +348,21 @@ inline std::vector<NeedSource> ItemSources(QuestIndex const& index, std::uint32_
     return sources;
 }
 
-// The use rule the index attached to the objective (QuestIndex's attach: the first rule that fits, in table order)
+// The use rule the index attached to the objective: a rule that credits first, else the first in table order, as
+// QuestIndex's attach goes. A rule that attach left off its goal (QuestUseRule::follows) is not of the attached kind
 inline QuestUseRule const* UseRuleOf(QuestIndex const& index, QuestRecord const& quest, std::uint32_t at)
 {
     std::size_t const size = quest.objectives.size();
+    QuestObjective const& attached = QuestExec::ObjectiveAt(quest, at);
+    auto const fits = [&attached](QuestUseRule const& rule)
+    { return HowOf(rule) == attached.use && rule.kind == attached.useKind; };
+    for (auto [rule, last] = index.uses.RulesFor(quest.id); rule != last; ++rule)
+        if (rule->credits && rule->objective < size && rule->objective == at && fits(*rule))
+            return &*rule;
     for (auto [rule, last] = index.uses.RulesFor(quest.id); rule != last; ++rule)
     {
+        if (!fits(*rule))
+            continue;
         if (rule->objective < size)
         {
             if (rule->objective == at)
@@ -652,8 +661,7 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
 // Needs-and-errands-4 NQ1 (plan 3.2): the quests of the log that call the bot back to a place: a usable hand-in, or a
 // usable open objective area, on the place's map within `reach` yards (2D). A quest counts once. The route's filters
 // hold (Needs): a given-up, red or refused quest, one whose hand-in only a group reaches, and a group quest of a lone
-// bot whose strength (`party`) does not hold against it call it nowhere. `hasSkill(id)` says whether the bot has the
-// skill an area needs (AreaUsable)
+// bot whose strength (`party`) does not hold against it call it nowhere. `hasSkill(id, rank)` as AreaUsable
 template <typename HasSkill>
 std::uint32_t QuestsNear(QuestIndex const& index, std::span<QuestSlot const> log, std::uint8_t team, std::uint8_t level,
                          std::uint32_t craftQuest, std::uint32_t groupSize, EliteQuest::Party const& party,

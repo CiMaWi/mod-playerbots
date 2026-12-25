@@ -10,6 +10,8 @@
 // median, merge, the column text, the book's event rules and its use from several threads.
 // Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg tests/quest-index-selftest.cpp
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -931,7 +933,7 @@ constexpr std::uint16_t HERBALISM = 182;
 
 bool CanUse(AreaPoint const& area, std::uint8_t team, std::vector<std::uint16_t> const& skills)
 {
-    return AreaUsable(area, team, [&skills](std::uint16_t id)
+    return AreaUsable(area, team, [&skills](std::uint16_t id, std::uint16_t)
                       { return std::find(skills.begin(), skills.end(), id) != skills.end(); });
 }
 
@@ -1115,6 +1117,154 @@ void Gates()
     Check(idx.calls.size() == 1 && idx.calls.front().item == 9001, "the calls reach the index");
 }
 
+// A creature's script as steps on its npc flags: which hit makes an ender that lies without its quest flag give it back
+void Revivals()
+{
+    using Step = NpcFlagStep;
+    constexpr std::uint32_t SYMBOL = 8593;
+    std::uint32_t const quest = QUESTGIVER_FLAG;
+    auto const revives = [](std::uint32_t flags, std::vector<Step> const& steps)
+    { return RevivingSpells(flags, steps); };
+    using Spells = std::vector<std::uint32_t>;
+    Step const cleared{0, Step::Do::Set, 0};
+    Check(revives(quest, {cleared, {SYMBOL, Step::Do::Set, quest}}) == Spells{SYMBOL},
+          "an ender that loses the flag at its reset and gets it by a spell is revived by that spell");
+    Check(revives(quest, {{SYMBOL, Step::Do::Set, quest}, cleared}) == Spells{SYMBOL}, "the rows' order is no matter");
+    Check(revives(0, {{SYMBOL, Step::Do::Add, quest | 1}}) == Spells{SYMBOL}, "so is one whose template lacks it");
+    Check(revives(quest | 1, {{0, Step::Do::Remove, quest}, {SYMBOL, Step::Do::Add, quest}}) == Spells{SYMBOL},
+          "the flag taken alone counts as well");
+    Check(revives(quest | 1, {{SYMBOL, Step::Do::Set, 3}}).empty(), "an ender that stands with the flag needs none");
+    Check(revives(quest, {{0, Step::Do::Remove, 1}, {SYMBOL, Step::Do::Set, quest}}).empty(),
+          "nor does one that loses another flag");
+    Check(revives(quest, {cleared, {0, Step::Do::Add, quest}, {SYMBOL, Step::Do::Set, quest}}).empty(),
+          "nor one that has it again within the reset");
+    Check(revives(quest, {cleared, {SYMBOL, Step::Do::Set, 1}}).empty(), "a hit that sets another flag revives none");
+}
+
+// q321 pays 1 of the 5 ingots that q324 asks for
+void RewardCounts()
+{
+    std::array<std::uint32_t, 4> const items{2702, 40, 2702, 0};
+    std::array<std::uint32_t, 4> const itemCounts{1, 3, 1, 0};
+    std::array<std::uint32_t, 6> const choices{50, 51, 40, 0, 0, 0};
+    std::array<std::uint32_t, 6> const choiceCounts{5, 1, 2, 0, 0, 0};
+    auto const covers = [&](std::uint32_t item, std::uint32_t asked)
+    { return RewardCovers(items, itemCounts, choices, choiceCounts, item, asked); };
+    Check(!covers(2702, 5), "a reward smaller than the demand does not cover it");
+    Check(covers(2702, 2) && !covers(2702, 3), "the same item in two of the rewards is paid twice");
+    Check(covers(40, 3), "a reward of the asked count covers it");
+    Check(covers(50, 5) && !covers(51, 2), "a choice covers the demand only with its count");
+    Check(covers(40, 5) && !covers(40, 6), "the choice comes beside the rewards");
+    Check(!covers(60, 1), "an item that the quest does not pay is not covered");
+}
+
+// Three creatures that share their spawns give one area three times (q9051): it takes one of the places
+void SameAreas()
+{
+    AreaPoint const shared{1, -7781.0f, -1448.0f, 10.0f, 150.0f, 2};
+    AreaPoint wider = shared;
+    wider.radius = 173.0f;
+    std::vector<AreaPoint> areas{shared, wider, shared};
+    for (std::uint32_t i = 0; i < MAX_OBJECTIVE_AREAS; ++i)
+        areas.push_back({1, 100.0f * static_cast<float>(i), 0.0f, 0.0f, 0.0f, 1});
+    Detail::KeepLargest(areas);
+    Check(areas.size() == MAX_OBJECTIVE_AREAS && areas[0].points == 2 && areas[1].points == 1,
+          "the same area is kept once and leaves the places to the others");
+    Check(areas[0].radius == 173.0f, "of the same area the wider radius stays");
+
+    AreaPoint hordeOnly = shared;
+    hordeOnly.notTeams = 1u << ALLIANCE;
+    AreaPoint otherFloor = shared;
+    otherFloor.floors = {FloorKey(1, 0, 0)};
+    areas = {shared, hordeOnly, otherFloor};
+    Detail::KeepLargest(areas);
+    Check(areas.size() == 3, "one point for other bots or with an own floor is another area");
+}
+
+// Questing-coverage: an item goal at the places of herbs and ore, which a skill at the lock's rank opens
+void GatherLocks()
+{
+    constexpr std::uint16_t MINING = 186;
+    QuestGather in;
+    auto const item = [&in](std::uint32_t quest, std::uint32_t entry)
+    {
+        QuestRecord record = Quest(quest, 5, 1);
+        record.objectives.push_back(Objective(ObjectiveKind::Item, entry, 4, POI_FIRST_ITEM));
+        in.quests.push_back(record);
+    };
+    auto const source = [&in](SourceKind kind, std::uint32_t entry, std::uint32_t itemId, float x,
+                              std::uint16_t skill = 0, std::uint16_t rank = 0, std::uint8_t friendlyTo = 0)
+    {
+        LootRow row;
+        row.lootId = entry;
+        row.item = itemId;
+        row.chance = 100.0f;
+        in.sources.tables[static_cast<std::size_t>(kind)].push_back(row);
+        in.sources.owners.push_back({kind, entry, entry});
+        SourceSpawn spawn{entry, kind == SourceKind::Object, MAP_A, x, x, 20.0f};
+        spawn.skill = skill;
+        spawn.rank = rank;
+        spawn.friendlyTo = friendlyTo;
+        in.sources.spawns.push_back(spawn);
+    };
+    // 1: veins of two ranks side by side (q466)
+    item(1, 9101);
+    source(SourceKind::Object, 6101, 9101, 1000.0f, MINING, 65);
+    source(SourceKind::Object, 6102, 9101, 1000.0f, MINING, 125);
+    // 2: a vein, or a chest for everybody
+    item(2, 9102);
+    source(SourceKind::Object, 6103, 9102, 2000.0f, MINING, 65);
+    source(SourceKind::Object, 6104, 9102, 3000.0f);
+    // 3: a hide, or a kill that is open to the Horde alone
+    item(3, 9103);
+    source(SourceKind::Skin, 5101, 9103, 4000.0f, SKINNING);
+    source(SourceKind::Corpse, 5102, 9103, 5000.0f, 0, 0, 1u << ALLIANCE);
+    // 4: a vein, and the item comes with the quest. 5: a kill of a creature that skinning also opens
+    item(4, 9101);
+    item(5, 9105);
+    source(SourceKind::Corpse, 5103, 9105, 6000.0f, SKINNING);
+
+    QuestIndex idx = QuestIndex::Build(in);
+    for (QuestRecord& quest : idx.quests)
+        if (quest.id == 4)
+            quest.objectives[0].given = true;
+    std::vector<AreaPoint> const& veins = idx.Find(1)->objectives[0].areas;
+    Check(
+        veins.size() == 2 && veins[0].need == MINING && veins[1].need == MINING && veins[0].rank + veins[1].rank == 190,
+        "gather locks: the veins of each rank are an area with its skill and rank");
+    auto const usable = [&idx](std::uint32_t quest, std::uint16_t value)
+    {
+        std::vector<AreaPoint> const& areas = idx.Find(quest)->objectives[0].areas;
+        return std::count_if(areas.begin(), areas.end(),
+                             [value](AreaPoint const& area)
+                             {
+                                 return AreaUsable(area, ALLIANCE, [value](std::uint16_t id, std::uint16_t rank)
+                                                   { return id == MINING && value >= rank; });
+                             });
+    };
+    Check(usable(1, 0) == 0 && usable(1, 1) == 0 && usable(1, 64) == 0, "gather locks: a new miner opens no vein");
+    Check(usable(1, 65) == 1 && usable(1, 125) == 2, "gather locks: a miner opens the veins of its rank");
+    auto const bars =
+        [&idx](std::uint32_t quest, std::uint8_t team, std::uint16_t skill, std::uint16_t value, std::uint32_t held = 0)
+    {
+        return SkillBars(
+            *idx.Find(quest), team,
+            [skill, value](std::uint16_t id, std::uint16_t rank) { return id == skill && value >= rank; },
+            [held](std::uint32_t, std::uint32_t count) { return held >= count; });
+    };
+    Check(bars(1, ALLIANCE, MINING, 0) && bars(1, ALLIANCE, HERBALISM, 300),
+          "skill bars: a goal of ore keeps out a bot that does not mine");
+    Check(bars(1, ALLIANCE, MINING, 64) && !bars(1, ALLIANCE, MINING, 65),
+          "skill bars: the rank of the lowest vein opens the goal");
+    Check(bars(1, ALLIANCE, MINING, 0, 3) && !bars(1, ALLIANCE, MINING, 0, 4),
+          "skill bars: a bot that holds the items needs no skill");
+    Check(!bars(2, ALLIANCE, MINING, 0), "skill bars: a chest for everybody keeps the goal open");
+    Check(bars(3, ALLIANCE, SKINNING, 0) && !bars(3, ALLIANCE, SKINNING, 1) && !bars(3, HORDE, SKINNING, 0),
+          "skill bars: a kill counts only for the side that can attack");
+    Check(!bars(4, ALLIANCE, MINING, 0), "skill bars: an item that comes with the quest needs no skill");
+    Check(!bars(5, ALLIANCE, SKINNING, 0), "skill bars: a corpse gives its loot without a skill");
+}
+
 int main()
 {
     QuestGather const input = Synthetic();
@@ -1128,6 +1278,10 @@ int main()
     Objectives(idx);
     Gates();
     SourcePlaces();
+    GatherLocks();
+    RewardCounts();
+    Revivals();
+    SameAreas();
     Hubs(idx);
     Guards(idx);
     Determinism(idx, input);

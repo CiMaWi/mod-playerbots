@@ -22,6 +22,7 @@
 #include "Creature.h"
 #include "EventWanted.h"
 #include "Group.h"
+#include "InventorySlots.h"
 #include "Item.h"
 #include "LoadoutSwap.h"
 #include "Log.h"
@@ -240,7 +241,7 @@ WorldLogFormat::StateRow StateRowOf(Player* player, uint64 t)
     }
 
     row.flags = StateFlags(player, !ai);
-    row.freeSlots = player->GetFreeInventorySpace();
+    row.freeSlots = WorldTravel::FreeGeneralSlots(player);
     ReadEquipment(player, row);
     if (Group const* group = player->GetGroup())
         row.group = group->GetLeaderGUID().GetCounter();
@@ -417,7 +418,7 @@ void WorldLog::WriteCarry(Player* bot, char const* source)
     WorldLogFormat::StateRow row;
     counts.worn = ReadEquipment(bot, row);
     counts.itemLevel = row.itemLevel;
-    counts.freeSlots = bot->GetFreeInventorySpace();
+    counts.freeSlots = WorldTravel::FreeGeneralSlots(bot);
 
     ForEachLogQuest(bot,
                     [&](uint16 /*slot*/, uint32 questId)

@@ -191,7 +191,8 @@ void GatherUseCredits(QuestUseGather& uses, std::unordered_set<uint32> const& ki
         if (info.AIName == "SmartGameObjectAI")
             read(sSmartScriptMgr->GetScript(static_cast<int32>(entry), SMART_SCRIPT_TYPE_GAMEOBJECT), entry, true);
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
-        read(sSmartScriptMgr->GetScript(-static_cast<int32>(guid), SMART_SCRIPT_TYPE_CREATURE), data.id, false);
+        for (SpawnEntry const& one : EntriesOfSpawn(data.id, data.id2, data.id3))
+            read(sSmartScriptMgr->GetScript(-static_cast<int32>(guid), SMART_SCRIPT_TYPE_CREATURE), one.entry, false);
     for (auto const& [guid, data] : sObjectMgr->GetAllGOData())
         read(sSmartScriptMgr->GetScript(-static_cast<int32>(guid), SMART_SCRIPT_TYPE_GAMEOBJECT), data.id, true);
     auto const key = [](HitCredit const& hit) { return std::tie(hit.credited, hit.spellId, hit.isObject, hit.entry); };
@@ -302,7 +303,7 @@ void AddState(UseSpell& spell, Condition const* condition, uint8 target)
         spell.requiresDead = true;
     else if (condition->ConditionType == CONDITION_HP_PCT && !condition->NegativeCondition &&
              (condition->ConditionValue2 == COMP_TYPE_LOW || condition->ConditionValue2 == COMP_TYPE_LOW_EQ))
-        spell.weakOnly = true;
+        AskWeak(spell, condition->ConditionValue1);
 }
 }  // namespace
 
@@ -373,7 +374,8 @@ void GatherUses(QuestGather& input)
             AddState(spell, condition, 1);
         }
         std::sort(spell.blockers.begin(), spell.blockers.end());
-        spell.weakOnly = spell.weakOnly || info->TargetAuraState == AURA_STATE_HEALTHLESS_20_PERCENT;
+        if (info->TargetAuraState == AURA_STATE_HEALTHLESS_20_PERCENT)
+            AskWeak(spell, 20);
         for (SpellEffectInfo const& effect : info->GetEffects())
             if (effect.ImplicitTargetConditions)
                 for (Condition const* condition : *effect.ImplicitTargetConditions)

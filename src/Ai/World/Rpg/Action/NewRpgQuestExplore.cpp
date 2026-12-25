@@ -4,12 +4,16 @@
  * or (at your option) any later version.
  */
 
+#include <cstddef>
 #include <memory>
+#include <optional>
 #include <string_view>
+#include <vector>
 
 #include "Log.h"
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
+#include "NewRpgInternal.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "PlannerIndexViews.h"
@@ -17,6 +21,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "QuestExecRules.h"
+#include "QuestFieldExec.h"
 #include "QuestIndex.h"
 #include "QuestLogWalk.h"
 #include "RpgNavMeshSnap.h"
@@ -42,6 +47,44 @@ void Trace(Player* bot, std::string_view choice, std::string_view reason, float 
            WorldLogFormat::Alternatives const& alternatives = {})
 {
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, choice, reason, value, alternatives, questId);
+}
+
+// Questing-3 QT32 (QT.20): the order's open explore needs (only: that one need, else every need) whose quest has not
+// explored yet, at their area triggers: the index's objective target, the core's trigger. O(open needs)
+std::vector<Planner::QuestFieldExec::TriggerSpot> TriggerSpots(Player* bot, Planner::QuestOrderRun const& run,
+                                                               std::size_t only)
+{
+    std::vector<Planner::QuestFieldExec::TriggerSpot> spots;
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    if (!index)
+        return spots;
+    uint8 const team = static_cast<uint8>(bot->GetTeamId());
+    bool const one = only < run.open.size();
+    for (std::size_t need = one ? only : 0; need < (one ? only + 1 : run.open.size()); ++need)
+    {
+        Planner::QuestOrderOpen const& open = run.open[need];
+        Planner::QuestRecord const* record = index->Find(open.quest);
+        Quest const* quest = sObjectMgr->GetQuestTemplate(open.quest);
+        auto const status = bot->getQuestStatusMap().find(open.quest);
+        if (!record || !quest || status == bot->getQuestStatusMap().end() ||
+            open.objective >= Planner::QuestExec::ObjectiveCount(*record))
+            continue;
+        Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, open.objective);
+        bool const scripted = objective.act.how == Planner::ActHow::Trigger;
+        if (Planner::QuestExec::WorkOf(objective, team) != Planner::QuestExec::Work::Explore ||
+            !Planner::LogSlotOpen(bot, quest, status->second, scripted ? objective.poiIndex : Planner::POI_NONE))
+            continue;
+        if (scripted)
+        {
+            for (Planner::AreaPoint const& area : objective.areas)
+                if (AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(area.trigger))
+                    spots.push_back({static_cast<uint32>(need), area.trigger, trigger->map, trigger->x, trigger->y});
+            continue;
+        }
+        if (AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(objective.target))
+            spots.push_back({static_cast<uint32>(need), objective.target, trigger->map, trigger->x, trigger->y});
+    }
+    return spots;
 }
 }  // namespace
 
@@ -187,4 +230,49 @@ bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition
               data.questId);
     Trace(bot, "explore_used", "trigger", yards, data.questId, {{"trigger", static_cast<float>(triggerId)}});
     return true;
+}
+
+void NewRpgInternal::NoteExploreNeeds(Player* bot, Planner::QuestOrderRun const& run, float yards)
+{
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
+    float const reach = Planner::QuestFieldExec::ViewOf(nodes.get()).reachYards;
+    for (Planner::QuestFieldExec::TriggerSpot const& spot : TriggerSpots(bot, run, run.open.size()))
+        if (Planner::QuestFieldExec::WorksTrigger(spot, run.open, run.order, reach))
+            Trace(bot, "explore_need", "order", yards, run.open[spot.need].quest,
+                  {{"trigger", static_cast<float>(spot.trigger)}, {"node", static_cast<float>(run.order.node)}});
+}
+
+bool NewRpgDoQuestAction::WorkTrigger(NewRpgInfo::DoQuest& data, bool const look)
+{
+    Planner::QuestOrderRun& run = *data.order;
+    if (!run.arrivedAt)
+        return false;
+    // Between looks only the trigger in work goes on (one need's check); a look picks anew
+    std::size_t const worked = data.work == static_cast<uint8>(Planner::QuestExec::Work::Explore)
+                                   ? NewRpgInternal::WorkedNeed(data)
+                                   : run.open.size();
+    if (!look && worked >= run.open.size())
+        return false;
+    std::vector<Planner::QuestFieldExec::TriggerSpot> const spots =
+        TriggerSpots(bot, run, look ? run.open.size() : worked);
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
+    std::optional<std::size_t> const at =
+        Planner::QuestFieldExec::PickTrigger(spots, run, Planner::QuestFieldExec::ViewOf(nodes.get()).reachYards,
+                                             worked, bot->GetPositionX(), bot->GetPositionY());
+    if (!at)
+        return false;
+    Planner::QuestFieldExec::TriggerSpot const& spot = spots[*at];
+    if (spot.need != worked)
+    {
+        if (!PickNeed(data, spot.need))
+            return false;
+        // A message sent at another trigger, or another work's act, is not this trigger's hold
+        data.actedAt = 0;
+    }
+    AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(spot.trigger);
+    if (!trigger)
+        return false;
+    // The walk is work found: the dry clock waits while the need stays open and not closed (CloseNeed)
+    run.lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+    return EngageTrigger(data, WorldPosition(trigger->map, trigger->x, trigger->y, trigger->z));
 }

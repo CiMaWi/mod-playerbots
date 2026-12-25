@@ -8,7 +8,7 @@
 // the supply against a brute count on a planted set, a member of two nodes in both, areatriggers and floors as loaded,
 // spawns without a node and rows without a spawn counted, both refusals (another graph's node count, an unknown node
 // id) and an unknown kind, listed spawns left out, determinism under shuffled input, and the publish latch in either
-// order and under a race.
+// order and under a race; a spawn that several creatures share gives all of them, with their shares.
 // Standalone:
 //   clang-cl /std:c++20 /EHsc /W4 /I src/Ai/World/Rpg tests/node-targets-selftest.cpp
 
@@ -188,6 +188,89 @@ void JoinAndMembers()
           "refused: a row of an unknown kind");
     Check(withBadKind.Stats().members == s.members, "a row of an unknown kind is no member");
     Check(t.ApproxBytes() > sizeof(NodeTargets), "the size estimate counts the vectors");
+}
+
+// A spawn that several creatures share (creature_multispawn): each is a member and a supply of the node, with the share
+// of the time it stands there
+void SharedSpawns()
+{
+    std::vector<FieldSpawn> const spawns = {
+        Spawn(FieldKind::Creature, 1, 101, 300, 0.5f),  Spawn(FieldKind::Creature, 1, 102, 300, 0.5f),
+        Spawn(FieldKind::Creature, 2, 103, 600, 0.25f), Spawn(FieldKind::Creature, 2, 101, 600, 0.25f),
+        Spawn(FieldKind::Creature, 2, 104, 600, 0.5f),  Spawn(FieldKind::Creature, 3, 101, 300),
+        Spawn(FieldKind::Object, 1, 101, 300),
+    };
+    std::vector<NodeTargetRow> const rows = {
+        Row(10, CREATURE, 1, 10), Row(10, CREATURE, 2, 20), Row(10, CREATURE, 3, 30),
+        Row(11, CREATURE, 1, 40), Row(12, OBJECT, 1, 50),
+    };
+    NodeTargets const t = NodeTargets::Build(BuildRow(GRAPH_NODES), rows, spawns);
+    auto const members = [&t](std::uint32_t node)
+    {
+        std::vector<std::pair<std::uint64_t, std::uint32_t>> found;
+        for (NodeMember const& member : t.MembersOf(node))
+            found.emplace_back(member.key, member.entry);
+        std::sort(found.begin(), found.end());
+        return found;
+    };
+    Check(members(11) == std::vector<std::pair<std::uint64_t, std::uint32_t>>({{1, 101}, {1, 102}}),
+          "a spawn of two creatures gives its node both");
+    Check(members(10) == std::vector<std::pair<std::uint64_t, std::uint32_t>>(
+                             {{1, 101}, {1, 102}, {2, 101}, {2, 103}, {2, 104}, {3, 101}}),
+          "a spawn of three creatures gives its node all three");
+    Check(members(12).size() == 1, "an object of a shared spawn's guid is its own");
+    Check(t.Stats().rowsWithoutSpawn == 0 && t.Stats().spawnsWithoutNode == 0, "every creature of a spawn is joined");
+    Check(t.NodesOf(FieldKind::Creature, 102) == std::vector<std::uint32_t>({10, 11}),
+          "the second creature of a spawn stands at the spawn's nodes");
+    Check(t.NodesOf(FieldKind::Creature, 104) == std::vector<std::uint32_t>({10}),
+          "the third creature of a spawn stands at the spawn's node");
+
+    auto const supplyOf = [&t](std::uint32_t node, std::uint32_t entry)
+    {
+        for (NodeSupply const& supply : t.SupplyOf(node))
+            if (supply.entry == entry)
+                return supply;
+        return NodeSupply{};
+    };
+    NodeSupply const first = supplyOf(10, 101);
+    Check(first.spawns == 3 && Near(first.weight, 1.75) && first.medianRespawn == 300,
+          "a creature of two shared spawns and an own one: three places, weight 1.75");
+    NodeSupply const third = supplyOf(10, 104);
+    Check(third.spawns == 1 && Near(third.weight, 0.5) && third.medianRespawn == 600,
+          "the third creature's supply has its own share and the spawn's respawn");
+
+    std::vector<NodeMember> const nodes = t.NodesOf(NodeTargetKind::Creature, 1);
+    Check(nodes.size() == 2 && nodes[0].node == 10 && nodes[1].node == 11,
+          "a shared spawn's place names each of its nodes once");
+    Check(t.WalkedYards(10, NodeTargetKind::Creature, 2) == 20, "a shared spawn's walked yards");
+}
+
+// The creatures of a spawn's slots and their chances
+void SpawnSlots()
+{
+    auto const chances = [](std::uint32_t id, std::uint32_t id2, std::uint32_t id3)
+    {
+        std::map<std::uint32_t, float> found;
+        std::size_t count = 0;
+        for (SpawnEntry const& one : EntriesOfSpawn(id, id2, id3))
+        {
+            found[one.entry] = one.chance;
+            ++count;
+        }
+        return count == found.size() ? found : std::map<std::uint32_t, float>{};
+    };
+    auto alone = chances(5, 0, 0);
+    Check(alone.size() == 1 && Near(alone[5], 1.0), "a spawn of one creature always stands as it");
+    auto two = chances(5, 6, 0);
+    Check(two.size() == 2 && Near(two[5], 0.5) && Near(two[6], 0.5), "a spawn of two creatures: half each");
+    auto three = chances(5, 6, 7);
+    Check(three.size() == 3 && Near(three[5], 1.0 / 3) && Near(three[6], 1.0 / 3) && Near(three[7], 1.0 / 3),
+          "a spawn of three creatures: a third each");
+    auto twice = chances(5, 5, 7);
+    Check(twice.size() == 2 && Near(twice[5], 2.0 / 3) && Near(twice[7], 1.0 / 3),
+          "a creature in two of three slots is named once, with two thirds");
+    auto same = chances(5, 5, 0);
+    Check(same.size() == 1 && Near(same[5], 1.0), "a creature in both slots always stands");
 }
 
 // A planted world: spawns of a few entries, rows putting each spawn into 0..3 nodes; every lookup against a brute count
@@ -415,6 +498,8 @@ void Listed()
 int main()
 {
     JoinAndMembers();
+    SharedSpawns();
+    SpawnSlots();
     Listed();
     Spots();
     BruteCount();

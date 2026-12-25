@@ -36,7 +36,8 @@ enum class LineOwner : std::uint8_t
     Buff,       // economy EC59b: item use's buffs and coatings (ItemMarketRules.h PaidLate), decided after the resale
                 // lines and before the inputs, not at its place here
     Glyph,      // economy EC62c: a glyph one of the bot's talent groups lacks (GlyphRules.h), paid before the buffs
-    Order,      // guilds WGU4c: a material of a guild order the bot asked for (GuildOrderWish.h AddOrderLines)
+    Order,      // guilds WGU4c: a material of a guild order the bot asked for (GuildOrderWish.h AddOrderLines); WGU5b:
+                // what it buys for a guildmate, never in a buy list (Guilds::NextGiftBuyout)
     Quest       // questing-coverage: an item of a quest in the log (QuestTradeRules.h), paid after the bags
 };
 
