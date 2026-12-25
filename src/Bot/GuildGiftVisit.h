@@ -21,10 +21,18 @@ namespace BankMail
 struct AuctionVisitData;
 }
 
+namespace UpkeepNeeds
+{
+struct NeedList;
+}
+
 // A member's part in the gifts among guildmates (rules GuildGiftRules.h) at its auction visit: what it tells the guild
 // book, which picks the sponsor (GuildBook::AskGift), and what it buys as one. On the bot's own thread
 namespace Guilds
 {
+// The copper the bot misses for its first riding rank and mount goes to the book (GuildBook::PushGiftWord): a new ask,
+// or less than its open gift of gold holds. `needs`: its needs list, read now
+void TellMountGold(Player const* bot, UpkeepNeeds::NeedList const& needs);
 // It is in a bot guild, has no gift open, and its last one is long enough ago
 bool MayAskForGift(Player const* bot);
 // Near the end of the visit, with what it could not buy. `wanted`: its lines of bags and gear; a line without a lot in

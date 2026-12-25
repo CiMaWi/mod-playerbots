@@ -304,6 +304,52 @@ void Giving()
     Check(later.Put(bare, T0 + 60) == Ask::NoMaterials, "only a gift does without an item");
 }
 
+void GoldForTheMount()
+{
+    Ledger ledger(T0);
+    Check(!ledger.LowerGold(1, 100, T0), "no gift of gold to lower");
+    ledger.Put(Gift(1, 2, 100), T0);
+    Check(!ledger.MayBeGiven(1, true) && !ledger.LowerGold(1, 100, T0) && ledger.Next()->money == 5000,
+          "a gift of a thing is not lowered");
+    ledger.Tell(OnlyId(ledger), 2, Event::ProductSent, T0);
+    Check(ledger.TakeMountGold().empty() && !ledger.View().at(1).mountGold, "and is no gold for the mount");
+
+    uint32_t now = T0 + DAY;
+    ledger.Put(Gift(1, 2, 0), now);
+    ledger.TakeWrites();
+    ledger.TakeDeletes();
+    ledger.View();
+    Check(ledger.LowerGold(1, 7000, now) && ledger.Next()->money == 5000 && !ledger.HasWrites(), "the sum never rises");
+    Check(ledger.LowerGold(1, 3000, now) && ledger.IsViewStale() && ledger.View().at(2).toMake[0].money == 3000,
+          "the sponsor sees what is missing now");
+    std::vector<Row> const rows = ledger.TakeWrites();
+    Check(rows.size() == 1 && rows[0].money == 3000, "and it is written");
+
+    ledger.Tell(OnlyId(ledger), 2, Event::ProductSent, now);
+    Check(ledger.View().at(1).mountGold == 3000 && ledger.HasWrites(), "given: the bot has it");
+    std::vector<std::pair<uint32_t, uint32_t>> const given = ledger.TakeMountGold();
+    Check(given.size() == 1 && given[0] == std::pair<uint32_t, uint32_t>{1, 3000}, "one row for its life");
+    ledger.TakeDeletes();
+    Check(!ledger.HasWrites() && ledger.TakeMountGold().empty(), "written once");
+    now += 2 * DAY;
+    Check(!ledger.MayBeGiven(1, true) && ledger.Put(Gift(1, 3, 0), now) == Ask::TooMany, "never gold again");
+    Check(ledger.MayBeGiven(1, false) && ledger.Put(Gift(1, 3, 100), now) == Ask::Ask, "but things");
+
+    Ledger later(now);
+    later.LoadMountGold(1, 3000);
+    Check(!later.HasWrites() && later.View().at(1).mountGold == 3000 && later.Put(Gift(1, 3, 0), now) == Ask::TooMany,
+          "also after a restart");
+    later.Put(Gift(4, 3, 0), now);
+    later.TakeWrites();
+    Check(later.LowerGold(4, 0, now) && !later.Size() && later.TakeMountGold().empty() && later.MayBeGiven(4, true),
+          "nothing is missing any more: the gift ends, and was none");
+    later.Put(Gift(4, 3, 0), now + DAY);
+    later.Tell(OnlyId(later), 3, Event::ProductSent, now + DAY);
+    later.Forget(4, now + DAY);
+    later.Forget(1, now + DAY);
+    Check(later.TakeMountGold().empty() && later.View().empty(), "a deleted bot leaves no row behind");
+}
+
 void PayingForGifts()
 {
     Ledger ledger(T0);
@@ -379,6 +425,9 @@ struct Server
                     Say("a gift without a pause");
                 if (!IsOpen(change.order))
                     giftEnds[change.order.asker] = now;
+                if (IsGoldGift(change.order) && change.order.end == End::Filled &&
+                    !mountGold.emplace(change.order.asker, change.order.money).second)
+                    Say("gold for a mount twice in a life");
             }
             if (!asks.contains(id))
                 Say("a row before the ask");
@@ -404,8 +453,15 @@ struct Server
             table[row.id] = row;
         }
         settled = ended;
+        for (auto const& [bot, copper] : ledger.TakeMountGold())
+            mountTable[bot] = copper;
+        if (mountTable != mountGold)
+            Say("the gold given for a mount is not in the table");
 
         OrderView const view = ledger.View();
+        for (auto const& [bot, copper] : mountGold)
+            if (!view.contains(bot) || view.at(bot).mountGold != copper)
+                Say("the gold given for a mount is not in the view");
         std::size_t asked = 0;
         std::size_t toMake = 0;
         for (auto const& [bot, orders] : view)
@@ -443,6 +499,9 @@ struct Server
                 lost.insert(id);
         ended = settled;  // an end whose write was lost comes again
         giftEnds.clear();
+        mountGold = mountTable;
+        for (auto const& [bot, copper] : mountTable)
+            ledger.LoadMountGold(bot, copper);
         for (auto const& [id, row] : table)
             if (!ledger.Load(row))
                 Say("a written row does not load");
@@ -453,7 +512,7 @@ struct Server
         now += Roll(4) ? 1 : Roll(DAY);
         uint32_t const bot = 1 + Roll(BOTS);
         uint32_t const other = 1 + Roll(BOTS);
-        switch (Roll(12))
+        switch (Roll(13))
         {
             case 0:
             case 1:
@@ -475,9 +534,15 @@ struct Server
                 ledger.Tell(known.id, Roll(2) ? known.asker : known.crafter, static_cast<Event>(Roll(10)), now);
                 break;
             }
+            case 12:
+                ledger.LowerGold(bot, Roll(3) * (1 + Roll(6000)), now);
+                break;
             case 6:
                 if (!Roll(10))
                 {
+                    ReadLog();
+                    mountGold.erase(bot);
+                    mountTable.erase(bot);
                     ledger.Forget(bot, now);
                     deleted.insert(bot);
                     std::erase_if(table, [bot](auto const& each)
@@ -541,7 +606,9 @@ struct Server
     std::set<uint32_t> deleted;
     std::string fault;
     std::set<uint32_t> everEnded;
-    std::map<uint32_t, uint32_t> giftEnds;  // by asker, since the start
+    std::map<uint32_t, uint32_t> giftEnds;    // by asker, since the start
+    std::map<uint32_t, uint32_t> mountGold;   // by who was given it
+    std::map<uint32_t, uint32_t> mountTable;  // of them, those whose write is done
     uint32_t endedAgain = 0;
     uint32_t crashes = 0;
 };
@@ -594,6 +661,7 @@ int main()
     Ageing();
     AskingAgain();
     Giving();
+    GoldForTheMount();
     PayingForGifts();
     Restarting();
     Servers();

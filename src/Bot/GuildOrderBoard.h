@@ -39,13 +39,14 @@ bool AllForOrders(Player const* bot, uint32 entry);
 }  // namespace Guilds
 
 // The guild book's part that holds the guild orders (rules GuildOrderRules.h, memory GuildOrderLedger.h):
-// `playerbots_guild_order`, one row per open order. The book calls it on the world thread and writes its rows in the
-// book's own transaction. An order changes by a bot's word (Push), by a deletion, or by the look at one order per tick,
-// which finds every way a member leaves and every deadline.
+// `playerbots_guild_order`, one row per open order, and `playerbots_guild_mount_gift`, one per bot that was given gold
+// for its first mount. The book calls it on the world thread and writes its rows in the book's own transaction. An
+// order changes by a bot's word (Push), by a deletion, or by the look at one order per tick, which finds every way a
+// member leaves and every deadline.
 class GuildOrderBoard
 {
 public:
-    // World thread, startup, after the book's entries: one synchronous query
+    // World thread, startup, after the book's entries: two synchronous queries
     void Load();
     // World thread. Ask::Ask: the order stands, else why not. The caller knows that both are members of a book guild
     GuildOrderRules::Ask Ask(GuildOrderRules::Order const& order, uint32 now);
@@ -53,6 +54,10 @@ public:
     uint32 Age(uint32 bot, uint32 seconds, uint32 now);
     // Any thread (the bot's own): what the bot did for an order; queue only. Both ends of a mail tell the same event
     void Push(uint32 order, uint32 bot, GuildOrderRules::Event event);
+    // World thread: GuildOrderRules::Ledger::MayBeGiven
+    bool MayBeGiven(uint32 bot, bool gold) const { return _ledger.MayBeGiven(bot, gold); }
+    // World thread: GuildOrderRules::Ledger::LowerGold, after the words told so far
+    bool LowerGold(uint32 asker, uint32 missing, uint32 now);
     // World thread: GuildOrderRules::Ledger::AddGiven
     void AddGiven(uint32 sponsor, uint64 copper, uint32 now) { _ledger.AddGiven(sponsor, copper, now); }
     // World thread, once per tick

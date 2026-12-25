@@ -1170,12 +1170,20 @@ VisitTurn AwaitListing(PlayerbotAI* botAI, Player* bot)
 
 }  // namespace
 
-uint64 MarketKeptNow(PlayerbotAI* botAI)
+namespace
+{
+// Null while the upkeep index is built
+std::shared_ptr<UpkeepNeeds::VisitNeeds const> NeedsNow(PlayerbotAI* botAI)
 {
     std::shared_ptr<Planner::UpkeepIndex const> const upkeep =
         Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
-    std::shared_ptr<UpkeepNeeds::VisitNeeds const> const needs =
-        upkeep ? NewRpgInternal::ErrandNeeds(botAI, upkeep) : nullptr;
+    return upkeep ? NewRpgInternal::ErrandNeeds(botAI, upkeep) : nullptr;
+}
+}  // namespace
+
+uint64 MarketKeptNow(PlayerbotAI* botAI)
+{
+    std::shared_ptr<UpkeepNeeds::VisitNeeds const> const needs = NeedsNow(botAI);
     return needs ? UpkeepNeeds::MarketKept(needs->needs) : std::numeric_limits<uint64>::max();
 }
 
@@ -1948,6 +1956,9 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
     // Last, so the bot's own wants come first
     if (BuyGift(bot, visit, auctioneer, houseId, *index))
         return VisitTurn{VisitNext::Await};
+    // One gift is open at a time, and the mount comes first
+    if (std::shared_ptr<UpkeepNeeds::VisitNeeds const> const needs = NeedsNow(botAI))
+        Guilds::TellMountGold(bot, needs->needs);
     AskForGift(bot, visit, *index, houseId, lines);
     return VisitTurn{VisitNext::End, VisitEnd::Done};
 }

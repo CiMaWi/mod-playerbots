@@ -66,7 +66,16 @@ bool Guilds::AllForOrders(Player const* bot, uint32 entry)
 void GuildOrderBoard::Load()
 {
     _ledger.StartAt(static_cast<uint32>(GameTime::GetGameTime().count()));
-    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_GUILD_ORDER_ALL);
+    PlayerbotsDatabasePreparedStatement* stmt =
+        PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_GUILD_MOUNT_GIFT_ALL);
+    if (PreparedQueryResult const gifts = PlayerbotsDatabase.Query(stmt))
+        do
+        {
+            Field const* fields = gifts->Fetch();
+            _ledger.LoadMountGold(fields[0].Get<uint32>(), fields[1].Get<uint32>());
+        } while (gifts->NextRow());
+
+    stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_GUILD_ORDER_ALL);
     PreparedQueryResult const result = PlayerbotsDatabase.Query(stmt);
     if (!result)
         return;
@@ -98,6 +107,15 @@ GuildOrderRules::Ask GuildOrderBoard::Ask(GuildOrderRules::Order const& order, u
     GuildOrderRules::Ask const answer = _ledger.Put(order, now);
     LogChanges();
     return answer;
+}
+
+bool GuildOrderBoard::LowerGold(uint32 asker, uint32 missing, uint32 now)
+{
+    // The sponsor may have mailed it already
+    TakeWords(now);
+    bool const isOpen = _ledger.LowerGold(asker, missing, now);
+    LogChanges();
+    return isOpen;
 }
 
 uint32 GuildOrderBoard::Age(uint32 bot, uint32 seconds, uint32 now)
@@ -174,6 +192,15 @@ void GuildOrderBoard::Write(PlayerbotsDatabaseTransaction const& transaction)
         stmt->SetData(10, row.seconds);
         stmt->SetData(11, row.auction);
         stmt->SetData(12, row.money);
+        transaction->Append(stmt);
+    }
+
+    for (auto const& [bot, copper] : _ledger.TakeMountGold())
+    {
+        PlayerbotsDatabasePreparedStatement* stmt =
+            PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_REP_GUILD_MOUNT_GIFT);
+        stmt->SetData(0, bot);
+        stmt->SetData(1, copper);
         transaction->Append(stmt);
     }
 }

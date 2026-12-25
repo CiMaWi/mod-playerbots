@@ -20,6 +20,7 @@
 #include <functional>
 #include <random>
 
+#include "GuildGiftRules.h"
 #include "NeedGoalBridge.h"
 #include "SkillPathBridge.h"
 #include "SkillPathTypes.h"
@@ -746,6 +747,124 @@ void FrugalBuy(UpkeepIndex const& index)
     NeedList const list = Show("frugal warrior at the gold it buys with", at, index, Rates(20));
     Check(bought && stays && list.money >= list.reserve, "it buys once its gold covers the scaled reserve");
     Check(clean, "it never buys the rank and reports a shortfall in the same list");
+}
+
+// Guilds WGU5c: the copper guildmates are asked for pays the first rank and its mount whole, whatever else the bot
+// needs and however it keeps its gold
+void MountGoldFromGuildmates(UpkeepIndex const& index, std::uint64_t seed)
+{
+    std::cout << "Scenario: gold from guildmates for the first mount\n";
+    auto const missingFor = [](Snapshot const& bot, NeedList const& list) -> std::uint32_t
+    {
+        RankValue const* const rank = UnpaidFirstRank(list);
+        return rank ? GuildGiftRules::MissingForMount({true, bot.mountGold > 0, bot.level, rank->reqLevel,
+                                                       static_cast<std::uint32_t>(rank->Price()), rank->savings})
+                    : 0;
+    };
+    auto const paid = [](NeedList const& list)
+    {
+        Need const* const riding = Find(list, NeedOrder::Riding);
+        return Buys(list, SPELL_APPRENTICE) && RidingErrandDue(*riding) && MarketKept(list) >= riding->copper;
+    };
+    auto const same = [](NeedList const& a, NeedList const& b)
+    {
+        return a.reserve == b.reserve && a.shortfall == b.shortfall && MarketKept(a) == MarketKept(b) &&
+               std::equal(a.needs.begin(), a.needs.end(), b.needs.begin(), b.needs.end(),
+                          [](Need const& x, Need const& y) { return x.kind == y.kind && x.funded == y.funded; });
+    };
+
+    std::mt19937_64 random(seed);
+    auto const roll = [&random](std::uint32_t below) { return static_cast<std::uint32_t>(random() % below); };
+    std::uint32_t asked = 0;
+    std::uint32_t mountOnly = 0;
+    std::uint32_t failsUnheld = 0;
+    std::string fault;
+    auto const expect = [&fault](bool holds, char const* what)
+    {
+        if (!holds && fault.empty())
+            fault = what;
+    };
+    for (std::uint32_t round = 0; round < 20000; ++round)
+    {
+        std::uint8_t const level = static_cast<std::uint8_t>(18 + roll(25));
+        bool const known = roll(3) == 0;
+        Snapshot bot = Bot(index, roll(2) ? CLASS_WARRIOR : CLASS_HUNTER, level, roll(12 * GOLD),
+                           static_cast<std::uint8_t>(level - roll(6)),
+                           known ? std::vector<std::uint32_t>{SPELL_APPRENTICE} : std::vector<std::uint32_t>{});
+        if (known)
+            bot.groundMountSkill = 0;
+        bot.traits = Traits(static_cast<int>(roll(201)) - 100, 0, roll(4) == 0);
+        if (roll(2))
+        {
+            bot.repairCost = roll(3 * GOLD);
+            bot.lowestDurabilityPercent = static_cast<std::uint8_t>(roll(100));
+        }
+        if (roll(2))
+            SetStock(bot, UpkeepStock::Food, 0);
+        NeedRates const rates = Rates(level, static_cast<float>(5 + roll(40)));
+        NeedList const before = ComputeNeeds(bot, index, rates);
+        std::uint32_t const missing = missingFor(bot, before);
+        if (!missing)
+            continue;
+        ++asked;
+        mountOnly += known ? 1 : 0;
+        RankValue const rank = *Rank(before, SPELL_APPRENTICE);
+        expect(missing <= rank.Price(), "never more than the price");
+
+        // On the way: it holds back what it has, and buys nothing yet
+        Snapshot waiting = bot;
+        waiting.mountGold = missing;
+        NeedList const onTheWay = ComputeNeeds(waiting, index, rates);
+        expect(MarketKept(onTheWay) >= std::min(missing, bot.money), "the market takes of the gold for the mount");
+        expect(!missingFor(waiting, onTheWay), "asked for twice in a life");
+
+        // It arrived
+        Snapshot rich = waiting;
+        rich.money += missing;
+        NeedList const list = ComputeNeeds(rich, index, rates);
+        expect(paid(list), "the gold given does not pay the rank and its mount");
+        NeedList trip = list;
+        ApplyTripFunds(trip, PlanFunds(list));
+        expect(paid(trip), "the trip's plan does not pay it");
+        Snapshot worn = rich;
+        worn.repairCost += 5 * GOLD;
+        NeedList repairs = ComputeNeeds(worn, index, rates);
+        ApplyTripFunds(repairs, PlanFunds(list));
+        Need const* const riding = Find(repairs, NeedOrder::Riding);
+        expect(!riding || RidingErrandDue(*riding), "a repair grown on the way takes of it");
+
+        Snapshot unheld = rich;
+        unheld.mountGold = 0;
+        NeedList const plain = ComputeNeeds(unheld, index, rates);
+        failsUnheld += Find(plain, NeedOrder::Riding) && paid(plain) ? 0 : 1;
+
+        // The rank is learned, the mount is left; then it has both
+        Snapshot learned = Bot(index, bot.cls, level, 0, level, {SPELL_APPRENTICE});
+        rich.knownRidingSpells = learned.knownRidingSpells;
+        rich.skills = learned.skills;
+        rich.groundMountSkill = 0;
+        rich.money -= static_cast<std::uint32_t>(rank.training);
+        expect(paid(ComputeNeeds(rich, index, rates)), "the rank learned, the mount is not paid");
+        rich.money -= static_cast<std::uint32_t>(rank.mount);
+        rich.groundMountSkill = learned.groundMountSkill;
+        Snapshot never = rich;
+        never.mountGold = 0;
+        expect(same(ComputeNeeds(rich, index, rates), ComputeNeeds(never, index, rates)),
+               "the gift outlives the mount");
+    }
+    std::cout << "    " << asked << " asks, " << mountOnly << " for the mount alone; without the rule " << failsUnheld
+              << " would not pay it\n";
+    Check(fault.empty() && asked > 1000 && mountOnly > 100, "the gold given pays the first mount: " + fault);
+    Check(failsUnheld > asked / 20, "without holding the gift many would not");
+
+    Snapshot poor = Bot(index, CLASS_WARRIOR, 40, 2 * GOLD, 40, {SPELL_APPRENTICE});
+    Check(!missingFor(poor, ComputeNeeds(poor, index, Rates(40, 50.0f))), "no gold for the second rank");
+    Snapshot enough = Bot(index, CLASS_WARRIOR, 20, 100 * GOLD, 20);
+    Check(!missingFor(enough, ComputeNeeds(enough, index, Rates(20))), "none for a bot that pays it itself");
+    Snapshot rare = Bot(index, CLASS_WARRIOR, 20, 2 * GOLD, 20);
+    Check(!missingFor(rare, ComputeNeeds(rare, index, Rates(20, 0.0f))), "none for one that does not want to ride");
+    Snapshot young = Bot(index, CLASS_WARRIOR, 19, 2 * GOLD, 19);
+    Check(!missingFor(young, ComputeNeeds(young, index, Rates(19))), "none below the rank's level");
 }
 
 void AmmoType(UpkeepIndex const& index)
@@ -3453,6 +3572,7 @@ int main(int argc, char** argv)
     RidingFunded(index);
     RidingReasons(index);
     FrugalBuy(index);
+    MountGoldFromGuildmates(index, seed);
     StaleBits(index);
     AmmoType(index);
     ReagentNeeds(index);

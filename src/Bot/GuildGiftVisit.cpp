@@ -25,6 +25,7 @@
 #include "MailRules.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "UpkeepNeedRules.h"
 
 namespace
 {
@@ -53,6 +54,31 @@ bool HasToGive(Player* bot, GuildOrderRules::Order const& gift)
     return BankMail::UnitsOf(mail.units, gift.item) >= gift.units;
 }
 }  // namespace
+
+void Guilds::TellMountGold(Player const* bot, UpkeepNeeds::NeedList const& needs)
+{
+    // No rank at all: the list was made without the riding trainers
+    if (needs.ranks.empty() || !IsInBotGuild(bot))
+        return;
+
+    uint32 const guid = bot->GetGUID().GetCounter();
+    std::shared_ptr<GuildOrderRules::BotOrders const> const orders = OrdersOf(guid);
+    GuildGiftRules::MountFacts facts;
+    if (UpkeepNeeds::RankValue const* const rank = UpkeepNeeds::UnpaidFirstRank(needs))
+    {
+        facts.firstRank = true;
+        facts.hadGold = orders->mountGold > 0;
+        facts.level = bot->GetLevel();
+        facts.reqLevel = rank->reqLevel;
+        facts.price = static_cast<uint32>(rank->Price());
+        facts.savings = rank->savings;
+    }
+    uint32 const missing = GuildGiftRules::MissingForMount(facts);
+
+    auto const open = std::find_if(orders->asked.begin(), orders->asked.end(), &GuildOrderRules::IsGoldGift);
+    if (open != orders->asked.end() ? missing < open->money : missing && MayAskForGift(bot))
+        GuildBook::Instance().PushGiftWord({.bot = guid, .mount = missing});
+}
 
 bool Guilds::MayAskForGift(Player const* bot)
 {

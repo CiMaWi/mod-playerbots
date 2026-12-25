@@ -48,6 +48,7 @@ struct BotOrders
     std::map<uint32_t, std::string> names;  // of the other ends, for the mails: the guild book's to fill
     std::optional<uint32_t> giftAt;         // game time its last gift ended, filled or not; none since the start
     GivenGold given;                        // to guildmates, since the start
+    uint32_t mountGold = 0;                 // copper it was given for its first mount; stored, once in its life
 };
 using OrderView = std::unordered_map<uint32_t, BotOrders>;  // by guid counter
 
@@ -127,6 +128,21 @@ public:
         return true;
     }
 
+    // A stored row: the gold the bot was given for its first mount
+    void LoadMountGold(uint32_t bot, uint32_t copper)
+    {
+        _mountGold[bot] = copper;
+        _viewStale = true;
+    }
+
+    // Whether the bot may be given this now, but for its pause (Put)
+    bool MayBeGiven(uint32_t bot, bool gold) const
+    {
+        return !(gold && _mountGold.contains(bot)) &&
+               std::none_of(_orders.begin(), _orders.end(), [bot](auto const& each)
+                            { return each.second.order.asker == bot && each.second.order.kind == Kind::Gift; });
+    }
+
     // Takes the order as Asked and gives it its id. The asker weighed it by an older view, so the ledger's own part is
     // judged again
     Ask Put(Order order, uint32_t now)
@@ -136,6 +152,8 @@ public:
         MoveTo(order, State::Asked);
         if (!ReadRow(WriteRow(order)))
             return Ask::NoMaterials;
+        if (IsGoldGift(order) && _mountGold.contains(order.asker))
+            return Ask::TooMany;
 
         AskFacts facts;
         facts.kind = order.kind;
@@ -171,6 +189,26 @@ public:
         if (!(mail && (byCrafter || bot == order.asker)) && !(event == Event::GaveUp && byCrafter))
             return false;
         return Commit(found, event, now);
+    }
+
+    // What the asker of an open gift of gold still misses. The sum never rises, and the gift ends at 0. False: it has
+    // none
+    bool LowerGold(uint32_t asker, uint32_t missing, uint32_t now)
+    {
+        auto const found = std::find_if(_orders.begin(), _orders.end(), [asker](auto const& each)
+                                        { return each.second.order.asker == asker && IsGoldGift(each.second.order); });
+        if (found == _orders.end())
+            return false;
+
+        if (!missing)
+            Commit(found, Event::GaveUp, now);
+        else if (missing < found->second.order.money)
+        {
+            found->second.order.money = missing;
+            _dirty.insert(found->first);
+            _viewStale = true;
+        }
+        return true;
     }
 
     // A sponsor paid for a gift. It counts whatever comes of the order
@@ -251,6 +289,8 @@ public:
         }
         std::erase_if(_unfilled, [bot](auto const& each) { return each.first.first == bot; });
         _gifts.erase(bot);
+        _mountGoldDirty.erase(bot);
+        _viewStale = _mountGold.erase(bot) || _viewStale;
         _viewStale = _given.erase(bot) || _viewStale;
     }
 
@@ -262,7 +302,7 @@ public:
                 _dirty.insert(id);
     }
 
-    bool HasWrites() const { return !_dirty.empty() || !_deletes.empty(); }
+    bool HasWrites() const { return !_dirty.empty() || !_deletes.empty() || !_mountGoldDirty.empty(); }
 
     // The rows to write; the caller writes them
     std::vector<Row> TakeWrites()
@@ -281,6 +321,16 @@ public:
 
     // The ids whose rows go; none of them is in TakeWrites
     std::set<uint32_t> TakeDeletes() { return std::exchange(_deletes, {}); }
+    // The new rows of gold given for a first mount: bot and copper. They belong in the transaction of TakeDeletes
+    std::vector<std::pair<uint32_t, uint32_t>> TakeMountGold()
+    {
+        std::vector<std::pair<uint32_t, uint32_t>> rows;
+        rows.reserve(_mountGoldDirty.size());
+        for (uint32_t const bot : std::exchange(_mountGoldDirty, {}))
+            rows.emplace_back(bot, _mountGold.at(bot));
+        return rows;
+    }
+
     std::vector<Change> TakeChanges() { return std::exchange(_changes, {}); }
 
     // An order was asked, changed its state or ended since the last View. Its running time alone does not count
@@ -301,6 +351,8 @@ public:
             view[asker].giftAt = at;
         for (auto const& [sponsor, given] : _given)
             view[sponsor].given = given;
+        for (auto const& [bot, copper] : _mountGold)
+            view[bot].mountGold = copper;
         return view;
     }
 
@@ -358,6 +410,11 @@ private:
         {
             std::erase_if(_gifts, isOver);
             _gifts[held.order.asker] = now;
+            if (IsGoldGift(held.order) && held.order.end == End::Filled)
+            {
+                _mountGold[held.order.asker] = held.order.money;
+                _mountGoldDirty.insert(held.order.asker);
+            }
         }
         else if (held.order.end != End::Filled)
         {
@@ -375,6 +432,8 @@ private:
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> _unfilled;  // by asker and item: the game time of the end
     std::map<uint32_t, uint32_t> _gifts;                          // by asker: the game time its last gift ended
     std::map<uint32_t, GivenGold> _given;                         // by sponsor
+    std::map<uint32_t, uint32_t> _mountGold;                      // by who was given it: the copper for its first mount
+    std::set<uint32_t> _mountGoldDirty;                           // bots in _mountGold
     std::set<uint32_t> _dirty;                                    // ids in _orders
     std::set<uint32_t> _deletes;                                  // ids not in _orders
     std::vector<Change> _changes;

@@ -136,6 +136,9 @@ struct Order
     RunningSpan inState;
 };
 
+// Gold is given for the first riding rank and its mount alone, once in a bot's life
+inline bool IsGoldGift(Order const& order) { return order.kind == Kind::Gift && !order.item; }
+
 inline bool IsOpen(Order const& order) { return order.state != State::Ended; }
 
 constexpr Holder HolderWhileOpen(Kind kind, State state)

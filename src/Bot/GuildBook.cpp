@@ -902,6 +902,8 @@ void GuildBook::TakeGiftWords()
                     member->second.spare = *word.spare;
         if (word.wants)
             AskGift(word.bot, *word.wants);
+        if (word.mount && !_orders.LowerGold(word.bot, *word.mount, Now()) && *word.mount)
+            AskGift(word.bot, {.price = *word.mount});
     }
 }
 
@@ -911,6 +913,9 @@ GuildOrderRules::Ask GuildBook::AskGift(uint32 receiver, GuildGiftRules::Offer c
     auto const found = _entries.find(sCharacterCache->GetCharacterGuildIdByGuid(PlayerGuid(receiver)));
     if (found == _entries.end())
         return GuildOrderRules::Ask::Nobody;
+    // Told by an older view, or behind another wish of the same visit
+    if (!_orders.MayBeGiven(receiver, !offer.item))
+        return GuildOrderRules::Ask::TooMany;
 
     GuildOrderRules::Order order;
     order.kind = GuildOrderRules::Kind::Gift;
