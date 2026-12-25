@@ -47,6 +47,7 @@
 #include "QuestPackets.h"
 #include "RandomPlayerbotMgr.h"
 #include "ScriptMgr.h"
+#include "SidePlan.h"
 #include "StringFormat.h"
 #include "TeamActivity.h"
 #include "TestPlayerConfig.h"
@@ -1184,6 +1185,55 @@ bool TestPlayerMgr::Character::TradeOffer(ChatHandler* handler, uint32 copper)
     _session->HandleAcceptTradeOpcode(accept);
     handler->PSendSysMessage("Test player {} offered {} copper to {}", _name, copper, other->GetName());
     return true;
+}
+
+bool TestPlayerMgr::HandleOrderCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream words(rest);
+    return character->OrderSide(handler, words);
+}
+
+bool TestPlayerMgr::Character::OrderSide(ChatHandler* handler, std::istringstream& words)
+{
+    using BgSide::OrderKind;
+    static std::map<std::string, OrderKind> const kinds = {{"guard", OrderKind::Guard},
+                                                           {"take", OrderKind::Take},
+                                                           {"help", OrderKind::Help},
+                                                           {"come", OrderKind::WithMe},
+                                                           {"free", OrderKind::Free}};
+    std::string word;
+    words >> word;
+    auto const kind = kinds.find(word);
+    int number = 1;
+    if (!(words >> number))
+    {
+        number = 1;
+        words.clear();
+    }
+    std::string place;
+    std::getline(words >> std::ws, place);
+    if (kind == kinds.end() || number < 1)
+        return Fail(handler, "Usage: .playerbots testplayer order guard|take|help|come|free [number] [place]");
+
+    Player* const player = OnlinePlayer();
+    std::shared_ptr<SidePlan> const plan = player ? SidePlans::Of(player) : nullptr;
+    if (!plan || !plan->Has(player))
+        return Fail(handler, "The test player is in no battleground with a side plan");
+
+    SidePlan::Asked const asked = plan->Ask(player, kind->second, place, number);
+    handler->PSendSysMessage("order {}: {}", word,
+                             asked == SidePlan::Asked::Taken     ? "applied"
+                             : asked == SidePlan::Asked::NoPlace ? "refused unknown_place"
+                                                                 : "refused cannot_now");
+    return asked == SidePlan::Asked::Taken;
 }
 
 bool TestPlayerMgr::HandleReadyCheckCommand(ChatHandler* handler, char const* args)
