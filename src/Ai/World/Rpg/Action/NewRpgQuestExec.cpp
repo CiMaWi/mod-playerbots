@@ -1090,7 +1090,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
             bool const hostile = creature->IsHostileTo(bot) && creature->HasReactState(REACT_AGGRESSIVE) &&
                                  !creature->IsCivilian() && !creature->IsImmuneToPC();
             if (!Planner::QuestExec::JudgesFight(
-                    work, hostile,
+                    work, hostile, creature->IsInCombatWith(bot),
                     Planner::QuestExec::Beaten(objective, rule, spell ? spell->weakPct : 0, creature->GetEntry())))
                 return Planner::TargetJudgement::Unasked;
         }

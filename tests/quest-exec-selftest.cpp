@@ -1424,12 +1424,13 @@ void Fights()
     for (Work const work : {Work::Talk, Work::Use, Work::Cast})
     {
         std::string const name = CapabilityOf(work).name;
-        Check(!JudgesFight(work, false, false), "walks up to a neutral elite to " + name);
-        Check(JudgesFight(work, true, false), "judges a hostile one, " + name);
-        Check(JudgesFight(work, false, true), "judges one the work beats, " + name);
+        Check(!JudgesFight(work, false, false, false), "walks up to a neutral elite to " + name);
+        Check(JudgesFight(work, true, false, false), "judges a hostile one, " + name);
+        Check(JudgesFight(work, false, true, false), "judges one that fights the bot, " + name);
+        Check(JudgesFight(work, false, false, true), "judges one the work beats, " + name);
     }
-    Check(JudgesFight(Work::Kill, false, false), "judges a kill on a neutral one");
-    Check(JudgesFight(Work::Loot, false, false), "judges a loot kill on a neutral one");
+    Check(JudgesFight(Work::Kill, false, false, false), "judges a kill on a neutral one");
+    Check(JudgesFight(Work::Loot, false, false, false), "judges a loot kill on a neutral one");
 
     QuestObjective const plain{};
     QuestUseRule alive;

@@ -176,10 +176,10 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
 }
 
 // Whether awareness judges the target of a work as a foe: not one the work only talks to or uses something on,
-// unless it is hostile or the work ends in a fight with it
-inline bool JudgesFight(Work work, bool hostile, bool beaten)
+// unless it is hostile, already fights the bot or the work ends in a fight with it
+inline bool JudgesFight(Work work, bool hostile, bool fighting, bool beaten)
 {
-    return hostile || beaten || (work != Work::Talk && work != Work::Use && work != Work::Cast);
+    return hostile || fighting || beaten || (work != Work::Talk && work != Work::Use && work != Work::Cast);
 }
 
 // Whether the work ends in a fight with the creature of this entry: a use that wants it dead or weakened (`weakPct`,
