@@ -65,6 +65,7 @@ struct MapRules
     uint8_t Yields = 0;
     bool GoesOn = false;           // whether a side that holds enough places and leads still takes more
     bool WaitForRest = false;      // a group for a place closes up before it goes in (SideGroups.h)
+    bool AtOneTime = false;        // Task::AtOneTime of a group for a place
     uint8_t RideOn = 0;            // Task::RideOn of the tasks at a place
     bool Presses = false;          // Task::Presses of the tasks at a place
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
@@ -706,6 +707,7 @@ private:
                              _rules.AssaultSeconds > 0.0f ? TaskEnd::Assaulted : TaskEnd::Turned);
             task.Key.Place = goal.At->Id;
             task.Together = true;
+            task.AtOneTime = _rules.AtOneTime;
             free -= size;
             --groups;
         }

@@ -18,6 +18,8 @@ constexpr float LACKS_ABILITY = 100.0f;
 constexpr float UNFIT = 400.0f;
 constexpr float NEEDED_ELSEWHERE = 50.0f;
 constexpr int NO_TASK = -1;
+constexpr int LEAST_AT_ONE_TIME = 3;  // open slots of a group from which on its hands are chosen as one
+constexpr float LATE_COUNTS = 0.25f;  // a second later for the whole group against one between its first and its last
 
 namespace Detail
 {
@@ -292,6 +294,46 @@ private:
         return best;
     }
 
+    // The open slots of a group go to those of the free who arrive closest to each other. Nobody is taken from another
+    // task for it, and with too few free the nearest go as ever.
+    void FillAtOneTime(size_t t)
+    {
+        int const open = _tasks[t].Wanted - _filled[t];
+        if (!_tasks[t].AtOneTime || open < LEAST_AT_ONE_TIME)
+            return;
+
+        std::vector<std::pair<float, size_t>> free;
+        for (size_t m = 0; m < _state.Members.size(); ++m)
+            if (_given[m] == NO_TASK && Heeds(_state.Members[m], _tasks[t]) && Can(m, t))
+                free.emplace_back(SecondsTo(_state, _state.Members[m], _tasks[t].At), m);
+        size_t const size = static_cast<size_t>(open);
+        if (free.size() <= size)
+            return;
+
+        std::sort(free.begin(), free.end());
+        Fit const fit = Lacking(t);
+        size_t best = 0;
+        float bestCost = std::numeric_limits<float>::max();
+        for (size_t first = 0; first + size <= free.size(); ++first)
+        {
+            float const last = free[first + size - 1].first;
+            float misfit = std::numeric_limits<float>::max();
+            for (size_t i = first; i < first + size; ++i)
+                misfit = std::min(misfit, Misfit(_state.Members[free[i].second], fit));
+            float const cost = last - free[first].first + LATE_COUNTS * last + misfit / RUN_SPEED;
+            if (cost < bestCost)
+            {
+                bestCost = cost;
+                best = first;
+            }
+        }
+        for (size_t i = best; i < best + size; ++i)
+        {
+            Give(free[i].second, t);
+            _fresh[free[i].second] = true;
+        }
+    }
+
     void FillOpen()
     {
         for (size_t t = 0; t < _tasks.size(); ++t)
@@ -301,6 +343,7 @@ private:
                 if (_filled[later] < _tasks[later].Wanted)
                     for (Fit const& fit : _tasks[later].Fits)
                         asked |= fit.Wanted;
+            FillAtOneTime(t);
             while (_filled[t] < _tasks[t].Wanted)
             {
                 Fit const fit = Lacking(t);
@@ -337,7 +380,8 @@ private:
     {
         for (size_t m = 0; m < _state.Members.size(); ++m)
         {
-            if (!_fresh[m])
+            // One of a group that was chosen as one stays in it
+            if (!_fresh[m] || _tasks[_given[m]].AtOneTime)
                 continue;
             size_t const mine = _given[m];
             int best = NO_TASK;

@@ -926,6 +926,66 @@ void TestTogether()
     Check(WaitsForGroup(20.0f, lineUp(5.0f), 0.0f, 50.0f), "with time left it waits");
 }
 
+// Two stand near the place, four further off beside each other: a group of four is those four
+void TestAtOneTime()
+{
+    SideState state;
+    for (float const x : {70.0f, 140.0f, 420.0f, 427.0f, 434.0f, 441.0f})
+    {
+        Member member;
+        member.Id = state.Members.size() + 1;
+        member.At = {x, 0.0f};
+        state.Members.push_back(member);
+    }
+    Task group;
+    group.Key.Kind = TaskKind::Take;
+    group.Key.Place = 1;
+    group.At = {0.0f, 0.0f};
+    group.Wanted = 4;
+    group.Worth = 40.0f;
+    group.Together = true;
+    Task rest;
+    rest.Key.Kind = TaskKind::Reserve;
+    rest.At = {0.0f, 0.0f};
+    rest.Wanted = 2;
+    rest.Worth = 10.0f;
+
+    using Given = std::vector<int>;
+    Check(AssignTasks(state, {group, rest}) == Given{0, 0, 0, 0, 1, 1}, "without the rule the nearest go");
+    group.AtOneTime = true;
+    Given const four = {1, 1, 0, 0, 0, 0};
+    Check(AssignTasks(state, {group, rest}) == four, "with it those who arrive at the same time");
+
+    for (size_t m = 0; m < state.Members.size(); ++m)
+        state.Members[m].Holds = m < 2 ? rest.Key : group.Key;
+    Check(AssignTasks(state, {group, rest}) == four, "and the next pass keeps them");
+    for (Member& member : state.Members)
+        member.Holds.reset();
+
+    // A healer counts for more than a few seconds between them, not for more than a long gap
+    group.Fits = {{ABILITY_HEALER, 0}};
+    state.Members[1].At = {385.0f, 0.0f};
+    state.Members[1].Abilities = ABILITY_HEALER;
+    Check(AssignTasks(state, {group, rest}) == Given{1, 0, 0, 0, 0, 1}, "a healer five seconds ahead comes along");
+    state.Members[1].At = {140.0f, 0.0f};
+    Check(AssignTasks(state, {group, rest}) == four, "one forty seconds ahead does not");
+    group.Fits.clear();
+
+    // Who already goes there stays, and with fewer than three open the nearest fill up
+    state.Members[0].Holds = group.Key;
+    state.Members[5].Holds = group.Key;
+    Check(AssignTasks(state, {group, rest}) == Given{0, 0, 0, 1, 1, 0}, "two on their way: the nearest two join them");
+
+    // The dead arrive after their wave
+    state.Members[0].Holds.reset();
+    state.Members[5].Holds.reset();
+    state.Members[3].Alive = false;
+    state.Members[3].StandsUpAtMs = state.NowMs + 25000;
+    group.Wanted = 3;
+    rest.Wanted = 3;
+    Check(AssignTasks(state, {group, rest}) == Given{1, 1, 0, 1, 0, 0}, "one who still lies dead is not of the group");
+}
+
 void TestVerdict()
 {
     auto const ask = [](Force const& ours, Force const& theirs, Purpose purpose)
@@ -1424,6 +1484,7 @@ int main()
     TestAbilities();
     TestCost();
     TestTogether();
+    TestAtOneTime();
     TestVerdict();
     TestAim();
     TestCompany();
