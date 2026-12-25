@@ -115,9 +115,6 @@ void EveryWordHasASentence()
     Reads(Numbered(Kind::Walk, "fight", "enters", 22.0f, {{"guid", 7.0f}, {"price", 14.0f}}),
           Names{"Young Forest Bear", "", "", ""},
           "Young Forest Bear is in my way, 22 yd away: fighting it, it takes about 14 s");
-    Reads(Numbered(Kind::Walk, "fight", "one_by_one", 22.0f, {{"guid", 7.0f}, {"price", 14.0f}}),
-          Names{"Kobold Miner", "", "", ""},
-          "Kobold Miner and another are in my way, 22 yd away: fighting it first, it takes about 14 s");
     Reads(Numbered(Kind::Walk, "give_up", "struck", 0.0f), {}, "Giving this way up: I get no farther");
     // The attack door's line of sight (CombatTarget::InvalidCause, EngineRules::Refusal) says why, as `sight` does
     Reads(Numbered(Kind::Walk, "refused", "los", 40.0f), Names{"Young Forest Bear", "", "", ""},

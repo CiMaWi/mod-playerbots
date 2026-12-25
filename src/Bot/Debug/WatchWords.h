@@ -480,8 +480,6 @@ constexpr Line TABLE[] = {
     {Kind::Walk, "wait", "",
      "Waiting for {who|a creature}, {#value} yd away[, {#waited} s so far][, out of sight for {#nosight} s]"},
     {Kind::Walk, "round", "", "Going round {who|a creature}, {#value} yd away"},
-    {Kind::Walk, "fight", "one_by_one",
-     "{who|A creature} and another are in my way, {#value} yd away: fighting it first[, it takes about {#price} s]"},
     {Kind::Walk, "fight", "",
      "{who|A creature} is in my way, {#value} yd away: fighting it[, it takes about {#price} s]"},
     {Kind::Walk, "run_past", "", "Running past {who|a creature}, {#value} yd away"},

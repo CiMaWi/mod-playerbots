@@ -437,10 +437,7 @@ void CheckOneFight(Walker const& walker, Answer const& answer)
                     Yards(CreatureAt(w.circles[c], (walked + s) / walker.speed), spot) < w.circles[c].radius - SLACK)
                     in |= 1u << c;
             std::uint32_t const next = in & ~before;
-            bool const pair = answer.pair && std::has_single_bit(before) && std::has_single_bit(next) &&
-                              Yards(w.circles[std::countr_zero(before)].at, w.circles[std::countr_zero(next)].at) >=
-                                  w.circles[std::countr_zero(next)].radius;
-            two = two || ((in & (in - 1)) && next && !pair);
+            two = two || ((in & (in - 1)) && next);
             before = in;
         }
         walked += length;
@@ -477,8 +474,7 @@ bool Found(Answer const& answer) { return answer.result == Result::Clear || answ
 
 void CheckBounds(Walker const& walker, Answer const& answer)
 {
-    bool const usual = Found(answer) && !answer.pair;
-    Check(7, answer.searches <= SEARCHES_MAX + (usual ? 0 : PAIR_SEARCHES), "too many searches", answer.searches);
+    Check(7, answer.searches <= SEARCHES_MAX, "too many searches", answer.searches);
     Check(7, answer.questions <= QUESTIONS_MAX && walker.asked <= static_cast<long>(QUESTIONS_MAX),
           "too many ground questions", static_cast<float>(walker.asked));
     Check(7, walker.allocated == 0, "a question allocates", static_cast<float>(walker.allocated));
@@ -1269,9 +1265,9 @@ void EndInFights()
     Check(9, !Found(Walker(w).Ask()), "a way ends beside two creatures' circles");
 }
 
-// W9: two creatures to fight whose circles shut a corridor together are fought one after the other (AV.37), and only
-// where nothing else leads on
-void OneByOne()
+// W9: two creatures to fight whose circles shut a corridor together are no way: the walk's choice fights the first
+// (AX.16)
+void TwoTogether()
 {
     auto const with = [](World w, std::vector<Circle> fights)
     {
@@ -1294,26 +1290,21 @@ void OneByOne()
     Circle const near = fight(20.0f, 0.0f, 12.0f, 5.0f);
     Circle const next = fight(34.0f, 0.0f, 12.0f, 5.0f);
 
-    World const both = with(wide, {near, next});
-    Walker walker(both);
-    Answer const answer = walker.Ask();
-    CheckAnswer(walker, answer, false);
-    Check(9, Found(answer) && answer.pair && answer.enters == first, "two fights that shut the way are no way",
-          static_cast<float>(answer.enters));
+    for (float const apart : {8.0f, 14.0f})
+    {
+        World const both = with(wide, {near, fight(20.0f + apart, 0.0f, 12.0f, 5.0f)});
+        Walker walker(both);
+        Answer const answer = walker.Ask();
+        CheckAnswer(walker, answer, false);
+        Check(9, answer.result == Result::None, "a way from one fight into the next", apart);
+    }
     World const left = with(wide, {next});
     Answer const second = Walker(left).Ask();
-    Check(9, Found(second) && !second.pair && second.enters == first, "the second is not fought once the first is gone",
+    Check(9, Found(second) && second.enters == first, "the second is not fought once the first is gone",
           static_cast<float>(second.enters));
 
-    World const inside = with(wide, {near, fight(28.0f, 0.0f, 12.0f, 5.0f)});
-    Check(9, Walker(inside).Ask().result == Result::None, "a first fight inside the second's circle");
     World const shut = with(wide, {near, fight(34.0f, 0.0f, 12.0f, 0.0f)});
     Check(9, Walker(shut).Ask().result == Result::None, "a way from a fight into a shut circle");
-    World above = inside;  // the first stands above the second's height band; the floor lies in both bands
-    above.circles[first].at.z = 4.0f;
-    above.circles[first + 1].at.z = -4.0f;
-    above.circles[first].bandYards = above.circles[first + 1].bandYards = 6.0f;
-    Check(9, Walker(above).Ask().pair, "a first fight above the second's height band counts as in its circle");
 
     // So narrow that only the route leads through: both circles begin at the same yard of it
     World const narrow = Corridor(34.5f, 8.0f);
@@ -1329,7 +1320,7 @@ void OneByOne()
     other = with(other,
                  {fight(20.0f, 0.0f, 12.0f, 1.0f), fight(34.0f, 0.0f, 12.0f, 1.0f), fight(27.0f, 27.0f, 14.5f, 12.0f)});
     Answer const round = Walker(other).Ask();
-    Check(9, Found(round) && !round.pair && round.enters == first + 2, "two fights though one is enough",
+    Check(9, Found(round) && round.enters == first + 2, "two fights though one is enough",
           static_cast<float>(round.enters));
 }
 
@@ -1553,7 +1544,7 @@ void All(int worlds)
     NarrowPassage();
     TurnBesideTheBot();
     EndInFights();
-    OneByOne();
+    TwoTogether();
     WayOut();
     FightOutside();
     NarrowGap();
@@ -1954,7 +1945,7 @@ struct MutantRow
     void (*drawn)() = nullptr;  // the world made by hand that catches it by itself; else the made-up ones do
 };
 
-constexpr std::array<MutantRow, 32> MUTANTS{{
+constexpr std::array<MutantRow, 28> MUTANTS{{
     {Mutant::CirclesStandStill, "takes a creature on a path where it stands now", 1},
     {Mutant::NoGround, "asks no ground", 2},
     {Mutant::ClearRouteSearched, "searches a way where the route is clear", 3},
@@ -1982,10 +1973,6 @@ constexpr std::array<MutantRow, 32> MUTANTS{{
     {Mutant::PointStepsForgotten, "forgets that a step from a point of the route fell short", 6, NarrowPassage},
     {Mutant::TurnsAtTheBot, "turns at a point the walk counts as passed", 2, TurnBesideTheBot},
     {Mutant::NoRim, "prices every yard alike, near a circle or not", 10, GroupBeside},
-    {Mutant::PairNeverTried, "fights no two one after the other", 9, OneByOne},
-    {Mutant::PairFromInside, "takes a first fight inside the second's circle", 9, OneByOne},
-    {Mutant::PairAtOnce, "enters both circles at one yard", 9, OneByOne},
-    {Mutant::PairInEverySearch, "fights two though another way leads on", 9, OneByOne},
     {Mutant::GuessThroughThePlayer, "guesses the rest straight through a player's circle", 11, PlayersThatMove},
     {Mutant::AnswersLeftWithTheFloor, "forgets what the ground answered with the bot's floor", 7, KeptOverANewFloor},
 }};

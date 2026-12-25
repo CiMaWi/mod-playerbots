@@ -55,7 +55,6 @@ constexpr std::size_t ROUTE_MAX = 64;
 constexpr std::size_t WAY_MAX = 128;
 constexpr std::size_t CELLS_MAX = 2048;
 constexpr std::size_t SEARCHES_MAX = 4;
-constexpr std::size_t PAIR_SEARCHES = 1;  // one more, from one fight into the next
 constexpr std::size_t QUESTIONS_MAX = 12;
 constexpr std::size_t QUESTIONS_KEPT = 5;  // not spent on looks beside: the next ways need them
 constexpr std::size_t ASKED_MAX = 64;      // ground answers kept with the floor, the oldest go first
@@ -97,10 +96,6 @@ enum class Mutant : std::uint8_t
     RouteLeftOut,
     PointStepsForgotten,
     TurnsAtTheBot,
-    PairNeverTried,
-    PairFromInside,
-    PairAtOnce,
-    PairInEverySearch,
     GuessThroughThePlayer,
     AnswersLeftWithTheFloor,
     RimAnywhere
@@ -377,7 +372,6 @@ struct Answer
     Spot aim;                                    // the way's next point, at most DRAW_YARDS ahead
     bool kept = false;                           // the way walked before
     std::int8_t enters = NO_CIRCLE;              // the first circle to fight that the way enters
-    bool pair = false;                           // it goes from that circle into another one to fight (AV.37)
     std::uint32_t shuts = 0;                     // bit i: circle i is shut and the route enters it
     std::array<float, CIRCLES_MAX> leastEdge{};  // to each circle along the way in sight
     std::uint8_t searches = 0;
@@ -585,9 +579,6 @@ public:
             _floor.askedCount = 0;
 #endif
         Circles(walk);
-#ifdef WAY_ROUND_RULES_MUTANTS
-        _pairs = Is(Mutant::PairInEverySearch) && Pairs();
-#endif
         Samples();
         for (std::size_t i = 0; i < _sampleCount; ++i)
             answer.shuts |= ShutOn(_s.samples[i]);
@@ -648,12 +639,6 @@ public:
             {
                 // The lattice misses a passage narrower than its step: the route's own points lead through it
                 _onRoute = true;
-                continue;
-            }
-            if (cost == NO_WAY && !_pairs && Pairs())
-            {
-                // Two creatures shut the way together: the first may be fought before the second (AV.37)
-                _pairs = true;
                 continue;
             }
             if (cost == NO_WAY)
@@ -796,7 +781,7 @@ private:
         if (Is(Mutant::NoBounds))
             return SEARCHES_MAX * 8;
 #endif
-        return SEARCHES_MAX + (_pairs ? PAIR_SEARCHES : 0);
+        return SEARCHES_MAX;
     }
 
     static std::size_t QuestionsMost()
@@ -1108,54 +1093,15 @@ private:
         return margin;
     }
 
-    // Fills _after: from whose circle to fight the way may go into another one's. The first creature stands outside the
-    // second's circle, else its fight is one with both. False: there are no such two near each other
-    bool Pairs()
-    {
-#ifdef WAY_ROUND_RULES_MUTANTS
-        if (Is(Mutant::PairNeverTried))
-            return false;
-#endif
-        bool any = false;
-        _after.fill(0);
-        for (std::uint32_t firsts = _active; firsts; firsts &= firsts - 1)
-            for (std::uint32_t nexts = _active; nexts; nexts &= nexts - 1)
-            {
-                int const first = Lowest(firsts);
-                int const next = Lowest(nexts);
-                if (first == next || _in.circles[first].entry != Entry::Fight ||
-                    _in.circles[next].entry != Entry::Fight ||
-                    Yards(_about[first], _about[next]) >= _reach[first] + _reach[next])
-                    continue;
-                bool outside = EdgeAt(_in.circles[next], _in.circles[first].at, 0.0f) >= 0.0f;
-#ifdef WAY_ROUND_RULES_MUTANTS
-                outside = outside || Is(Mutant::PairFromInside);
-#endif
-                if (!outside)
-                    continue;
-                _after[next] |= 1u << first;
-                any = true;
-            }
-        return any;
-    }
-
-    // Never two fights at once: no step enters a circle to fight while the bot is in another (AV.25). The search of
-    // pairs alone may go from one into a second (AV.37)
+    // Never two fights at once: no step enters a circle to fight while the bot is in another (AV.25). Two that shut
+    // every way are no way: the walk's choice fights the first on the route (AX.16)
     bool TwoAtOnce(std::uint32_t fight, std::uint32_t before) const
     {
 #ifdef WAY_ROUND_RULES_MUTANTS
         if (Is(Mutant::TwoFightsAtOnce))
             return false;
 #endif
-        std::uint32_t const next = fight & ~before;
-        if (!(fight & (fight - 1)) || !next)
-            return false;
-#ifdef WAY_ROUND_RULES_MUTANTS
-        if (Is(Mutant::PairAtOnce) && _pairs && !before)
-            return false;
-#endif
-        return !_pairs || !std::has_single_bit(before) || !std::has_single_bit(next) ||
-               !(_after[Lowest(next)] & before);
+        return (fight & (fight - 1)) && (fight & ~before);
     }
 
     float Fights(std::uint32_t entered) const
@@ -1855,7 +1801,6 @@ private:
         answer.result = result;
         answer.way = way;
         answer.cost = cost;
-        answer.pair = _pairs;
         answer.searches = static_cast<std::uint8_t>(_searches);
         answer.questions = static_cast<std::uint8_t>(_questions);
         answer.leastEdge.fill(NO_WAY);
@@ -1894,7 +1839,6 @@ private:
     std::size_t _circleCount;
     std::array<Spot, CIRCLES_MAX> _about{};
     std::array<float, CIRCLES_MAX> _reach{};
-    std::array<std::uint32_t, CIRCLES_MAX> _after{};  // bit i: circle i may be left into this one
     std::uint32_t _active = 0;
     std::uint32_t _moving = 0;
     std::size_t _sampleCount = 0;
@@ -1910,7 +1854,6 @@ private:
     bool _leads = false;    // a player shuts the route
     bool _guesses = true;   // where the ground ended is taken for a wall
     bool _onRoute = false;  // the search walks the route's points too
-    bool _pairs = false;    // and may go from one fight into the next
     Way _drawn;
     float _drawnCost = NO_WAY;
 };
