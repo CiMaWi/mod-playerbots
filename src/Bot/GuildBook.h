@@ -182,6 +182,8 @@ public:
     // World thread. An order of `asker` to `crafter`, both members of one guild of either book; the guild, the id and
     // the state are set here. Ask::Ask: it stands, else why not. The caller judged the rest (GuildOrderRules::JudgeAsk)
     GuildOrderRules::Ask AskOrder(GuildOrderRules::Order order);
+    // World thread. The person that asked wants it no more; false: it has no such order, or it is owed back already
+    bool CancelOrder(uint32 order, uint32 person);
     // Any thread (the asker's own): what it wants made; queue only, and the next Update asks for it
     void PushWish(GuildOrderRules::Wish wish);
     // World thread. Finds the crafters of a wish and asks for its first order that is worth it
@@ -194,9 +196,10 @@ public:
     // World thread, a fixture: the bot's open orders have run `seconds` longer; the number of them
     uint32 AgeOrders(uint32 bot, uint32 seconds);
     // Any thread (the bot's own): GuildOrderBoard::Push
-    void TellOrder(uint32 order, uint32 bot, GuildOrderRules::Event event, GuildOrderBoard::MountGold gold = {})
+    void TellOrder(uint32 order, uint32 bot, GuildOrderRules::Event event, GuildOrderBoard::MountGold gold = {},
+                   GuildOrderRules::Brought brought = {})
     {
-        _orders.Push(order, bot, event, gold);
+        _orders.Push(order, bot, event, gold, std::move(brought));
     }
 
     // World thread. The bot stands at a guild master: it does there what it has to do (Guilds::MasterTaskOf), through

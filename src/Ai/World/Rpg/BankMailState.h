@@ -81,6 +81,7 @@ struct MailVisitData
     std::vector<Step> answered;         // never queued again on this visit
     std::vector<MailVerdict> verdicts;  // the first plan's mails, with what was really taken from each
     bool planned{false};
+    std::optional<uint32> toldMs;  // since when the first plan waits for the orders of the bot's mails (guilds WGU6g)
     uint32 mailsOpened{0};
     uint32 moneyTaken{0};  // copper
     uint32 itemsTaken{0};

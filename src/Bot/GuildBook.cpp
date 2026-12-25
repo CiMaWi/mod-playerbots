@@ -900,6 +900,12 @@ GuildOrderRules::Ask GuildBook::AskOrder(GuildOrderRules::Order order)
     return _orders.Ask(order, Now());
 }
 
+bool GuildBook::CancelOrder(uint32 order, uint32 person)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::CancelOrder");
+    return _orders.Cancel(order, person, Now());
+}
+
 void GuildBook::PushWish(GuildOrderRules::Wish wish)
 {
     std::lock_guard<std::mutex> const lock(_wishesLock);

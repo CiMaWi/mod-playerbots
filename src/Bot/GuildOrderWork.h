@@ -54,9 +54,10 @@ uint32 MailableInBags(Player const* bot, uint32 entry);
 void NoteOrderSend(PlayerbotAI* botAI, BankMail::MailSendOrder const& sent, BankMail::SendWord word);
 
 // What the bot does with a mail in its box; nothing special for one that is no order's
-GuildOrderRules::MailRead ReadOrderMail(Player const* bot, Mail const* mail, uint32& order);
-// At the mailbox, once a visit: the bot tells what the delivered mails of its orders show
-void TellOrderMails(Player const* bot);
+GuildOrderRules::MailRead ReadOrderMail(Player* bot, Mail const* mail);
+// At the mailbox: the bot tells what the delivered mails of its orders show. True: one stays closed until its order has
+// heard of it, which takes a tick or two; telling it again does no harm
+bool TellOrderMails(Player* bot);
 
 struct OrderCraft
 {

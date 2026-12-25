@@ -61,8 +61,12 @@ public:
     // World thread, a fixture: GuildOrderRules::Ledger::Age
     uint32 Age(uint32 bot, uint32 seconds, uint32 now);
     // Any thread (the bot's own): what the bot did for an order; queue only. Both ends of a mail tell the same event;
-    // its sender adds the gold in it, which counts also when the order is over
-    void Push(uint32 order, uint32 bot, GuildOrderRules::Event event, MountGold gold = {});
+    // its sender adds the gold in it, which counts also when the order is over; the word on a person's craft order
+    // brings its mail or units
+    void Push(uint32 order, uint32 bot, GuildOrderRules::Event event, MountGold gold = {},
+              GuildOrderRules::Brought brought = {});
+    // World thread: GuildOrderRules::Ledger::Cancel, after the words told so far
+    bool Cancel(uint32 order, uint32 asker, uint32 now);
     // World thread: GuildOrderRules::Ledger::MayBeGiven
     bool MayBeGiven(uint32 bot, bool gold) const { return _ledger.MayBeGiven(bot, gold); }
     // World thread: GuildOrderRules::Ledger::LowerGold, after the words told so far
@@ -91,6 +95,7 @@ private:
         uint32 bot = 0;
         GuildOrderRules::Event event = GuildOrderRules::Event::GaveUp;
         MountGold gold;
+        GuildOrderRules::Brought brought;
     };
 
     void TakeWords(uint32 now);

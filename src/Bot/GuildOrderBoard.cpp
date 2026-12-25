@@ -134,10 +134,20 @@ uint32 GuildOrderBoard::Age(uint32 bot, uint32 seconds, uint32 now)
     return aged;
 }
 
-void GuildOrderBoard::Push(uint32 order, uint32 bot, GuildOrderRules::Event event, MountGold gold)
+bool GuildOrderBoard::Cancel(uint32 order, uint32 asker, uint32 now)
+{
+    // Its materials may have come in already
+    TakeWords(now);
+    bool const cancelled = _ledger.Cancel(order, asker, now);
+    LogChanges();
+    return cancelled;
+}
+
+void GuildOrderBoard::Push(uint32 order, uint32 bot, GuildOrderRules::Event event, MountGold gold,
+                           GuildOrderRules::Brought brought)
 {
     std::lock_guard<std::mutex> const lock(_wordsLock);
-    _words.push_back({order, bot, event, gold});
+    _words.push_back({order, bot, event, gold, std::move(brought)});
     _wordsQueued.store(true, std::memory_order_relaxed);
 }
 
@@ -152,7 +162,7 @@ void GuildOrderBoard::TakeWords(uint32 now)
 
     for (Word const& word : taken)
     {
-        _ledger.Tell(word.order, word.bot, word.event, now);
+        _ledger.Tell(word.order, word.bot, word.event, now, word.brought);
         // A receiver deleted meanwhile leaves no row behind
         if (word.gold.copper &&
             sCharacterCache->HasCharacterCacheEntry(ObjectGuid::Create<HighGuid::Player>(word.gold.receiver)))

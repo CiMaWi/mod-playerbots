@@ -51,23 +51,32 @@ bool IsThere(Mail const* mail, time_t now)
     return mail->messageType == MAIL_NORMAL && mail->state != MAIL_STATE_DELETED && now <= mail->expire_time;
 }
 
-MailFacts FactsOf(Mail const* mail)
+MailFacts FactsOf(Player* bot, Mail const* mail)
 {
-    return {ReadMark(mail->subject), static_cast<uint32>(mail->sender), (mail->checked & MAIL_CHECK_MASK_RETURNED) != 0,
-            (mail->checked & MAIL_CHECK_MASK_READ) != 0};
+    MailFacts facts;
+    facts.mark = ReadMark(mail->subject);
+    facts.sender = static_cast<uint32>(mail->sender);
+    facts.returned = (mail->checked & MAIL_CHECK_MASK_RETURNED) != 0;
+    facts.opened = (mail->checked & MAIL_CHECK_MASK_READ) != 0;
+    facts.id = mail->messageID;
+    facts.cod = mail->COD != 0;
+    facts.money = mail->money;
+    for (MailItemInfo const& info : mail->items)
+        if (Item const* item = bot->GetMItem(info.item_guid))
+            facts.items.push_back({item->GetEntry(), item->GetCount()});
+    return facts;
 }
 
+// An item the core did not load is missing from the facts: such a mail is not judged by what is in it
+bool IsLoaded(MailFacts const& facts, Mail const* mail) { return facts.items.size() == mail->items.size(); }
+
 // The materials the asker sent for the order are still in the bot's mailbox
-bool MaterialsInMail(Player const* bot, Order const& order)
+bool MaterialsInMail(Player* bot, Order const& order)
 {
     time_t const now = GameTime::GetGameTime().count();
     for (Mail const* mail : bot->GetMails())
     {
-        if (!IsThere(mail, now) || !mail->HasItems())
-            continue;
-        MailFacts const facts = FactsOf(mail);
-        if (facts.mark.order == order.id && facts.mark.leg == Leg::Materials && !facts.returned &&
-            facts.sender == order.asker)
+        if (IsThere(mail, now) && mail->HasItems() && IsMaterialMail(FactsOf(bot, mail), order))
             return true;
     }
     return false;
@@ -104,7 +113,7 @@ uint32 MateOf(Order const& order, uint32 bot) { return bot == order.asker ? orde
 // The bot's open orders, each with its part of the bags
 std::vector<OrderWork> SharesOf(PlayerbotAI* botAI, BotOrders const& orders, Recipes::RecipeIndex const& index)
 {
-    Player const* bot = botAI->GetBot();
+    Player* bot = botAI->GetBot();
     uint32 const guid = GuidOf(bot);
     std::vector<OrderWork> works;
     for (std::vector<Order> const* side : {&orders.toMake, &orders.asked})
@@ -217,7 +226,7 @@ std::optional<OrderMail> MailOf(Player const* bot, Order const& order, Work cons
                            freeSlot.emplace(bag, slot);
                    });
     Leg const leg = work.duty.leg;
-    Parcel const parcel = ParcelOf(std::move(stacks), LoadOf(order, leg, work.facts), leg == Leg::Back);
+    Parcel const parcel = ParcelOf(std::move(stacks), LoadOf(order, leg, work.facts), MayGoInParts(order, leg));
     OrderMail mail;
     mail.order = order.id;
     if (parcel.split)
@@ -236,6 +245,9 @@ std::optional<OrderMail> MailOf(Player const* bot, Order const& order, Work cons
     mail.send.items = parcel.items;
     mail.send.subject = SubjectOf(order, leg);
     mail.send.order = order.id;
+    if (EventOfSend(order, leg, parcel) == GuildOrderRules::Event::PartSent)
+        for (Material const& each : parcel.rest)
+            mail.send.orderRest.push_back({each.entry, each.units});
     return mail;
 }
 
@@ -243,6 +255,14 @@ std::optional<OrderMail> MailOf(Player const* bot, Order const& order, Work cons
 void TellSent(PlayerbotAI* botAI, BankMail::MailSendOrder const& sent)
 {
     Player const* bot = botAI->GetBot();
+    if (!sent.orderRest.empty())
+    {
+        Brought rest;
+        for (BankMail::WaitingUnits const& each : sent.orderRest)
+            rest.units.push_back({each.entry, each.units});
+        GuildBook::Instance().TellOrder(sent.order, GuidOf(bot), GuildOrderRules::Event::PartSent, {}, std::move(rest));
+        return;
+    }
     GuildOrderRules::Event const event = EventOf(ReadMark(sent.subject).leg);
     if (!sent.money)
     {
@@ -300,6 +320,8 @@ void ForEachWork(PlayerbotAI* botAI, Visitor&& visit)
         Work const work = WorkOn(botAI, bot, share, *index);
         if (work.duty.kind == Duty::Kind::GiveUp)
             GuildBook::Instance().TellOrder(share.order->id, GuidOf(bot), GuildOrderRules::Event::GaveUp);
+        else if (work.duty.kind == Duty::Kind::Settle)
+            GuildBook::Instance().TellOrder(share.order->id, GuidOf(bot), GuildOrderRules::Event::MaterialsReturned);
         if (!visit(bot, *orders, *share.order, work))
             return;
     }
@@ -338,6 +360,8 @@ uint32 MailUnitsFor(PlayerbotAI* botAI, uint32 order, uint32 receiver, uint32 en
         uint32 units = entry == share.order->item ? share.facts.product : 0;
         for (std::size_t i = 0; i < share.order->materials.size(); ++i)
             units += share.order->materials[i].entry == entry ? share.facts.materials[i] : 0;
+        for (std::size_t i = 0; i < share.order->extra.size(); ++i)
+            units += share.order->extra[i].entry == entry ? share.facts.extra[i] : 0;
         return units;
     }
     return 0;
@@ -362,13 +386,13 @@ std::optional<OrderMail> NextOrderMail(PlayerbotAI* botAI, std::vector<uint32> c
 
 bool HasOrderMail(PlayerbotAI* botAI)
 {
-    Player const* bot = botAI ? botAI->GetBot() : nullptr;
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
     if (!bot || !botAI->KeepsPossessions())
         return false;
     // Also once the order is over: gold that went counts
     SettleUnanswered(botAI, bot);
     std::shared_ptr<BotOrders const> const orders = OrdersOf(GuidOf(bot));
-    if (orders->asked.empty() && orders->toMake.empty())
+    if (orders->asked.empty() && orders->toMake.empty() && orders->closed.empty())
         return false;
 
     time_t const now = GameTime::GetGameTime().count();
@@ -377,9 +401,11 @@ bool HasOrderMail(PlayerbotAI* botAI)
         // What a visit opened and left has its worth seen: the mail errand's own rules send the bot for it
         if (!IsThere(mail, now) || now < mail->deliver_time || (mail->checked & MAIL_CHECK_MASK_READ))
             continue;
-        MailFacts const facts = FactsOf(mail);
+        MailFacts const facts = FactsOf(bot, mail);
         if (facts.mark.leg != Leg::None &&
             (FindOrder(orders->toMake, facts.mark.order) || FindOrder(orders->asked, facts.mark.order)))
+            return true;
+        if (IsLoaded(facts, mail) && JudgeHandMail(facts, *orders))
             return true;
     }
     return FindOrderMail(botAI, {}, false).has_value();
@@ -397,30 +423,30 @@ void NoteOrderSend(PlayerbotAI* botAI, BankMail::MailSendOrder const& sent, Bank
             BankMail::UnansweredSend{sent, botAI->bankMail.mailData.moneyBefore, botAI->bankMail.mailData.stepTick};
 }
 
-MailRead ReadOrderMail(Player const* bot, Mail const* mail, uint32& order)
+MailRead ReadOrderMail(Player* bot, Mail const* mail)
 {
-    order = 0;
-    if (mail->messageType != MAIL_NORMAL || mail->COD)
+    if (mail->messageType != MAIL_NORMAL)
         return {};
-    MailFacts const facts = FactsOf(mail);
-    if (facts.mark.leg == Leg::None)
-        return {};
-    order = facts.mark.order;
-    return JudgeMail(facts, *OrdersOf(GuidOf(bot)));
+    MailFacts const facts = FactsOf(bot, mail);
+    return IsLoaded(facts, mail) ? JudgeMail(facts, *OrdersOf(GuidOf(bot))) : MailRead{};
 }
 
-void TellOrderMails(Player const* bot)
+bool TellOrderMails(Player* bot)
 {
+    bool pending = false;
     time_t const now = GameTime::GetGameTime().count();
     for (Mail const* mail : bot->GetMails())
     {
         if (!IsThere(mail, now) || now < mail->deliver_time)
             continue;
-        uint32 order = 0;
-        MailRead const read = ReadOrderMail(bot, mail, order);
-        if (read.tell && read.step != MailStep::SendBack)
-            GuildBook::Instance().TellOrder(order, GuidOf(bot), *read.tell);
+        MailRead const read = ReadOrderMail(bot, mail);
+        if (!read.tell || read.step == MailStep::SendBack)
+            continue;
+        Brought const brought = read.hand == HandMail::Accepted ? Brought{mail->messageID, read.units} : Brought{};
+        GuildBook::Instance().TellOrder(read.order, GuidOf(bot), *read.tell, {}, brought);
+        pending = pending || read.step == MailStep::Tell;
     }
+    return pending;
 }
 
 std::vector<OrderCraft> OrderCrafts(PlayerbotAI* botAI)

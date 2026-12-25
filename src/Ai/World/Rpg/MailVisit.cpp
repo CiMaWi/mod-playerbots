@@ -42,6 +42,8 @@ namespace
 {
 // The bot looks for the mailbox once it is this close to the spawn (the spawn is the mailbox's own position)
 constexpr float MAILBOX_SEARCH_YARDS = 20.0f;
+// How long a visit waits for the guild book to hear of the materials in the box; a tick or two do
+constexpr uint32 ORDER_WORD_MS = 3 * IN_MILLISECONDS;
 
 bool SameStep(Step const& left, Step const& right)
 {
@@ -165,13 +167,25 @@ VisitTurn AwaitAnswer(PlayerbotAI* botAI, Player* bot)
     return VisitTurn{VisitNext::Continue};
 }
 
+// The bot tells of its orders' mails before the visit plans, so materials that nobody told of yet are taken at this
+// visit
+bool WaitsForOrders(Player* bot, MailVisitData& visit)
+{
+    if (!Guilds::TellOrderMails(bot))
+        return false;
+    uint32 const now = getMSTime();
+    if (!visit.toldMs)
+        visit.toldMs = now;
+    return getMSTimeDiff(*visit.toldMs, now) < ORDER_WORD_MS;
+}
+
 // Mail list read: the bot's own map thread inside its AI update (BankMailState.h). Planned again from the live list
 // at every step; the first planned step not answered yet is queued
 VisitTurn QueueNext(PlayerbotAI* botAI, Player* bot)
 {
     MailVisitData& visit = botAI->bankMail.mailData;
-    if (!visit.planned)
-        Guilds::TellOrderMails(bot);
+    if (!visit.planned && WaitsForOrders(bot, visit))
+        return VisitTurn{VisitNext::Pending};
     VisitPlan const plan = PlanMailVisit(BuildMailIn(botAI), BuildBagSpace(bot), visit.options);
     if (!visit.planned)
     {
