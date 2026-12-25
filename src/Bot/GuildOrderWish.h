@@ -8,6 +8,7 @@
 #define _PLAYERBOT_GUILDORDERWISH_H
 
 #include <functional>
+#include <string>
 #include <vector>
 
 #include "AuctionLineTypes.h"
@@ -16,11 +17,17 @@
 
 class ChatHandler;
 class PlayerbotAI;
+struct ItemTemplate;
 
 // The asker's part of a guild order (rules GuildOrderAsk.h): its buy list becomes orders, and an open order's materials
 // become buy lines. On the bot's own thread, or the world thread between the map updates
 namespace Guilds
 {
+// What a new item of the kind lets the core mail (WorldSession::HandleSendMail)
+bool Mailable(ItemTemplate const* proto);
+// One line, for the commands
+std::string DescribeOrder(GuildOrderRules::Order const& order);
+
 // What of the lines a guildmate may make, weighed. `purse`: copper the bot may spend on the market
 GuildOrderRules::Wish WishOf(PlayerbotAI* botAI, std::vector<AuctionRules::BuyLine> const& lines, uint64 purse);
 // At the errand check: the wish goes to the guild book, which asks for at most one order. Nothing for a bot that is in

@@ -227,6 +227,7 @@ struct RankValue
     float savedMinutes{0.0f};  // per hour of play
     float worth{0.0f};         // savedMinutes x e x horizon, copper
     float want{0.0f};          // collector and spendthrift, copper; decides a purchase, never the reserve
+    std::uint64_t savings{0};  // the copper the bot has for it: beyond the scaled reserve for nearer needs
     bool reserved{false};      // the rank within reach whose worth alone pays for it: in the reserve
     bool wanted{false};        // the price is at most worth and want
     bool affordable{false};    // the free gold pays it and leaves the scaled reserve with it
@@ -320,6 +321,10 @@ struct NeedList
     float reserveScale{1.0f};
     float horizonHours{0.0f};
     std::vector<RankValue> ranks;  // the riding ranks the bot does not know yet
+    // Gold guildmates gave for the first rank and its mount goes to them before any other need, until the bot has both.
+    // Part of `money`: what of the gift they still cost, and what no other need may take (the whole price once bought)
+    std::uint64_t gifted{0};
+    std::uint64_t heldForRiding{0};
 };
 
 inline float TraitUnit(Snapshot const& snapshot, TraitRules::Trait trait)
@@ -1475,6 +1480,13 @@ inline RankValue const* RankOf(NeedList const& list, std::uint32_t spellId)
     return nullptr;
 }
 
+// The first riding rank while the bot wants it now and its gold does not pay it, else nullptr: guildmates may help
+inline RankValue const* UnpaidFirstRank(NeedList const& list)
+{
+    RankValue const* const rank = RankOf(list, RIDING_RANKS.front().spellId);
+    return rank && rank->eligible && rank->wanted && !rank->bought ? rank : nullptr;
+}
+
 // Why the stop the trip planned for a rank's mount buys none when the needs, read after the stop's earlier purchases,
 // hold no purchase this vendor makes. sold: the vendor sells a mount of the rank; price: the mount's at this vendor
 inline char const* MountStopEnd(RankValue const& rank, bool sold, std::uint64_t price, std::uint64_t money)
@@ -1490,6 +1502,12 @@ inline char const* MountStopEnd(RankValue const& rank, bool sold, std::uint64_t 
 inline std::uint64_t Scaled(NeedList const& list, std::uint64_t copper)
 {
     return static_cast<std::uint64_t>(std::llround(static_cast<double>(copper) * list.reserveScale));
+}
+
+// The reserve for a sum of prices, riding's among them: the gift of guildmates is kept whole at any thrift
+inline std::uint64_t ReserveFor(NeedList const& list, std::uint64_t copper)
+{
+    return Scaled(list, copper - list.gifted) + list.gifted;
 }
 
 // Riding ranks by worth (WU.5): the travel minutes a rank saves per hour of play, times e, times the horizon; a
@@ -1567,12 +1585,25 @@ inline void AddRiding(NeedList& list, UpkeepIndex const& index, Snapshot const& 
         else if (air > 0.0f)
             value.savedMinutes = rates.northrendFlightMinutesPerHour * (1.0f - ground / air);
         value.savedMinutes = std::max(value.savedMinutes, 0.0f);
+        if (rank.spellId == RIDING_RANKS.front().spellId && value.eligible)
+        {
+            list.gifted = std::min<std::uint64_t>({snapshot.mountGold, snapshot.money, value.Price()});
+            std::uint64_t const own = snapshot.money - list.gifted;
+            free = (own > kept ? own - kept : 0) + list.gifted;
+        }
+        bool const gifted = list.gifted && rank.spellId == RIDING_RANKS.front().spellId;
+        value.savings = free;
         value.worth = value.savedMinutes * e * horizon;
         value.want = wantShare * static_cast<float>(free);
-        bool const worthIt = static_cast<float>(value.Price()) <= value.worth;
-        bool const wanted = static_cast<float>(value.Price()) <= value.worth + value.want;
-        // The purchase leaves the scaled reserve with this rank in it: a frugal bot never buys and falls short at once
-        bool const affordable = value.Price() <= free && Scaled(list, nearer + spent + value.Price()) <= snapshot.money;
+        // It wanted the rank when it was given the gold
+        bool const worthIt = gifted || static_cast<float>(value.Price()) <= value.worth;
+        bool const wanted = gifted || static_cast<float>(value.Price()) <= value.worth + value.want;
+        // The purchase leaves the scaled reserve with this rank in it: a frugal bot never buys and falls short at once.
+        // A gifted rank is bought once the purse pays it: guildmates give what is missing to its price and no more, so
+        // a fare or new wear on the way would else stop it
+        bool const affordable =
+            gifted ? value.Price() <= snapshot.money
+                   : value.Price() <= free && Scaled(list, nearer + spent + value.Price()) <= snapshot.money;
         std::size_t const kind = static_cast<std::size_t>(rank.kind);
         bool const next = !nextSeen[kind];
         nextSeen[kind] = true;
@@ -1581,7 +1612,7 @@ inline void AddRiding(NeedList& list, UpkeepIndex const& index, Snapshot const& 
         value.bought = next && value.eligible && wanted && affordable;
         if (value.bought)
         {
-            free -= value.Price();  // two ranks bought at once share the budget
+            free -= std::min(free, value.Price());  // two ranks bought at once share the budget
             spent += value.Price();
             Need need;
             need.order = NeedOrder::Riding;
@@ -1596,6 +1627,8 @@ inline void AddRiding(NeedList& list, UpkeepIndex const& index, Snapshot const& 
             need.without = "walks the long legs";
             list.needs.push_back(need);
         }
+        if (gifted)
+            list.heldForRiding = value.bought ? value.Price() : list.gifted;
         // Within reach: the lowest such rank, when its worth alone pays for it
         if (next && !reserved && worthIt && snapshot.level + RIDING_REACH_LEVELS >= spell.reqLevel && skillMet)
         {
@@ -2121,15 +2154,18 @@ inline bool ShareBuys(Need const& need, std::uint64_t share)
 // Short gold is spent in the fixed order (PN.34: repair, class training, the weapon skills, then the vendor buys from
 // what is left): each need takes what is left (a bot repairs what it can, learns what it can); a training or weapon
 // share that buys nothing (ShareBuys) takes nothing, so it leaves the gold to the needs after it; the use items and the
-// market's lines take only the gold above the reserve
+// market's lines take only the gold above the reserve. Before them all, a gift for riding (NeedList::heldForRiding)
 inline void Fund(NeedList& list)
 {
     std::stable_sort(list.needs.begin(), list.needs.end(),
                      [](Need const& a, Need const& b) { return a.order < b.order; });
-    std::uint64_t left = list.money;
+    std::uint64_t held = std::min(list.heldForRiding, list.money);
+    std::uint64_t left = list.money - held;
     std::uint64_t above = list.money > list.reserve ? list.money - list.reserve : 0;
     for (Need& need : list.needs)
     {
+        if (need.kind == UpkeepKind::Riding)
+            left += std::exchange(held, 0);
         bool const aboveOnly =
             need.order == NeedOrder::Use || need.order == NeedOrder::Market || need.order == NeedOrder::PvpGear;
         std::uint64_t const share = std::min(need.copper, aboveOnly ? std::min(left, above) : left);
@@ -2181,12 +2217,16 @@ inline TripFunds PlanFunds(NeedList const& list)
 }
 
 // A stop's funding (the list after Fund, in its order): the repair what the gold pays, every other need the least of
-// its price, what is left of its share and the gold left, by ShareBuys as Fund does
+// its price, what is left of its share and the gold left, by ShareBuys as Fund does. The repair takes nothing of a
+// gift for riding
 inline void ApplyTripFunds(NeedList& list, TripFunds const& plan)
 {
-    std::uint64_t left = list.money;
+    std::uint64_t held = std::min(list.heldForRiding, list.money);
+    std::uint64_t left = list.money - held;
     for (Need& need : list.needs)
     {
+        if (need.kind == UpkeepKind::Riding)
+            left += std::exchange(held, 0);
         std::uint64_t planned = need.copper;
         if (need.order != NeedOrder::Repair)
         {
@@ -2311,18 +2351,22 @@ inline void SpendFund(TripFunds& plan, Need const& need, std::uint64_t paid)
 
 // The copper the market leaves in the purse (auction house WA4b, PLAN 3.6), as Fund pays it: the market takes only
 // what every need before it leaves and only the gold above the reserve the use items leave, so it keeps the larger of
-// the two. A riding or training purchase beyond the reserve (a bot saving, a spendthrift's small reserve) stays kept
+// the two. A gift for riding stays kept while the bot saves the rest. A riding or training purchase beyond the reserve
+// (a bot saving, a spendthrift's small reserve) stays kept
 inline std::uint64_t MarketKept(NeedList const& list)
 {
     std::uint64_t before = 0;
     std::uint64_t useFunded = 0;
+    std::uint64_t riding = 0;
     for (Need const& need : list.needs)
     {
         if (need.order == NeedOrder::Market || need.order == NeedOrder::PvpGear)
             continue;
         before += need.funded;
         useFunded += need.order == NeedOrder::Use ? need.funded : 0;
+        riding += need.kind == UpkeepKind::Riding ? need.funded : 0;
     }
+    before += list.gifted > riding ? list.gifted - riding : 0;
     return std::max(list.reserve + useFunded, before);
 }
 
@@ -2364,7 +2408,7 @@ inline NeedList ComputeNeeds(Snapshot const& snapshot, UpkeepIndex const& index,
     std::uint64_t const nearer = list.reserveRepair + list.reserveStock + list.reserveTraining;
     AddRiding(list, index, snapshot, rates, nearer);
     AddProfessions(list, index, snapshot, rates);
-    list.reserve = Scaled(list, nearer + list.reserveRiding + list.reserveProfession);
+    list.reserve = ReserveFor(list, nearer + list.reserveRiding + list.reserveProfession);
     list.shortfall = list.reserve > list.money ? list.reserve - list.money : 0;
     for (Need& need : list.needs)
         if (need.kind == UpkeepKind::Pet && need.swap)
@@ -2840,6 +2884,7 @@ inline void FillTravel(NeedRates& rates, WorldTravel::SlotMeasure const& measure
 struct VisitKey
 {
     std::uint32_t money{0};
+    std::uint32_t mountGold{0};  // Snapshot::mountGold
     std::uint8_t level{0};
     std::uint32_t spells{0};  // the known spell count
     std::uint32_t pet{0};     // the current pet's number; 0 = none

@@ -41,19 +41,25 @@ struct OrderMail
     std::optional<SplitOff> split;
 };
 
-// The first mail owed that is not one of `tried`, and that the bags and the purse allow now
+// At the mailbox: the first mail owed that is not one of `tried`, and that the bags and the purse allow now. A sponsor
+// that may not pay its gift of gold any more gives it up here
 std::optional<OrderMail> NextOrderMail(PlayerbotAI* botAI, std::vector<uint32> const& tried);
 // The bot has something to do at a mailbox for an order: a mail owed, or an unopened one of an order in its box
 bool HasOrderMail(PlayerbotAI* botAI);
 // The units of an item in the bags that may go into the mail of the bot's order to `receiver` (its other end)
 uint32 MailUnitsFor(PlayerbotAI* botAI, uint32 order, uint32 receiver, uint32 entry);
+// The units of an item in the bags that a mail takes: neither bound nor a bag in use
+uint32 MailableInBags(Player const* bot, uint32 entry);
 // A send of the bot's order mail is through: its word goes to the guild book
 void NoteOrderSend(PlayerbotAI* botAI, BankMail::MailSendOrder const& sent, BankMail::SendWord word);
 
 // What the bot does with a mail in its box; nothing special for one that is no order's
-GuildOrderRules::MailRead ReadOrderMail(Player const* bot, Mail const* mail, uint32& order);
-// At the mailbox, once a visit: the bot tells what the delivered mails of its orders show
-void TellOrderMails(Player const* bot);
+GuildOrderRules::MailRead ReadOrderMail(Player* bot, Mail const* mail);
+// At the mailbox: the bot tells what the delivered mails of its orders show. True: one stays closed until its order has
+// heard of it, which takes a tick or two; telling it again does no harm
+bool TellOrderMails(Player* bot);
+// Guilds WGU6g: the mail goes back now, and the person that sent it for an order hears so
+void TellReturn(Player* bot, uint32 mailId);
 
 struct OrderCraft
 {

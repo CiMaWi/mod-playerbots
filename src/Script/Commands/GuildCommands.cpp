@@ -10,6 +10,7 @@
 #include "GuildBankCommands.h"
 #include "GuildBankReport.h"
 #include "GuildBook.h"
+#include "GuildOrderPerson.h"
 #include "GuildOrderWish.h"
 #include "ScriptMgr.h"
 
@@ -32,9 +33,10 @@ public:
             {"", HandleGuildBankCommand, SEC_PLAYER, Console::Yes},
         };
 
-        // Guilds WGU4c: the members' orders; ask and age are fixtures, list reads
+        // Guilds WGU4c: the members' orders; ask, person and age are fixtures, list reads
         static ChatCommandTable playerbotsGuildOrderCommandTable = {
             {"ask", Guilds::HandleOrderAskCommand, SEC_GAMEMASTER, Console::Yes},
+            {"person", Guilds::HandleOrderPersonCommand, SEC_GAMEMASTER, Console::Yes},
             {"list", Guilds::HandleOrderListCommand, SEC_PLAYER, Console::Yes},
             {"age", Guilds::HandleOrderAgeCommand, SEC_GAMEMASTER, Console::Yes},
         };

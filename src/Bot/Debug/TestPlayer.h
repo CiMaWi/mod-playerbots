@@ -71,6 +71,22 @@ public:
     // Invites a character as a client would (CMSG_GROUP_INVITE through the test player's session): the character's
     // answer decides; a bot's own trigger answers at once
     static bool HandleInviteCommand(ChatHandler* handler, char const* args);
+    // .playerbots testplayer guildinvite [as=<test player>] <character> (guilds WGU6b): the client's guild invite
+    static bool HandleGuildInviteCommand(ChatHandler* handler, char const* args);
+    // .playerbots testplayer joinguild [as=<test player>] <bot> (guilds WGU6c): the bridge's join_guild, for cases with
+    // the bridge off (PlayerbotBridge::PersonGuildWord, then PersonGuild): refused with its word, joined or invited.
+    // `guildaccept [as=<test player>]`: the person accepts the invitation it holds in the game's window
+    static bool HandleJoinGuildCommand(ChatHandler* handler, char const* args);
+    // .playerbots testplayer guildorder [as=<test player>] <bot> make|cancel <units> <item name> (guilds WGU6g): the
+    // bridge's guild_order, for cases with no bridge
+    static bool HandleGuildOrderCommand(ChatHandler* handler, char const* args);
+    static bool HandleGuildAcceptCommand(ChatHandler* handler, char const* args);
+    // TestPlayerMail.cpp (guilds WGU6g). `mail [as=<test player>] <character> [item=<entry>:<units> ..] [money=N]
+    // [cod=N]`: the client's CMSG_SEND_MAIL at the mailbox it stands at, from its backpack, a stack split as by hand.
+    // `mailbox [as=<test player>] <bot> [mails=N] [returned=N] [money=N] [cod=N] [<entry>=N ..]`: the mails in its box
+    // that the bot sent or returned, on their way too; answers FIXTURE check <bot>
+    static bool HandleMailCommand(ChatHandler* handler, char const* args);
+    static bool HandleMailboxCommand(ChatHandler* handler, char const* args);
     // The person's other client actions, each through the test player's session (GR10): "leave" leaves its group
     // (CMSG_GROUP_DISBAND), "decline" declines the pending invitation (CMSG_GROUP_DECLINE), "walk <x> <y> <z>|<place>"
     // walks to a point of its map or to a .tele place of it (a motion, no teleport), "quest <id>" (also "accept quest
@@ -168,6 +184,13 @@ private:
         bool ChannelChat(ChatHandler* handler, std::string const& channel, std::string const& text);
         bool GroupWith(ChatHandler* handler, std::string const& target);
         bool Invite(ChatHandler* handler, std::string const& target);
+        bool GuildInvite(ChatHandler* handler, std::string const& target);
+        bool JoinGuild(ChatHandler* handler, std::string const& botName);
+        bool GuildOrder(ChatHandler* handler, std::string const& botName, bool cancel, uint32 units,
+                        std::string const& item);
+        bool GuildAccept(ChatHandler* handler);
+        bool SendMail(ChatHandler* handler, std::string const& args);
+        bool CheckMailbox(ChatHandler* handler, std::string const& args);
         bool Leave(ChatHandler* handler);
         bool Decline(ChatHandler* handler);
         bool Wish(ChatHandler* handler, std::string const& botName, std::string const& word);

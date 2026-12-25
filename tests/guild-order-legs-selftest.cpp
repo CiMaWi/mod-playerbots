@@ -136,6 +136,18 @@ std::vector<Case> Cases(Rules const& r)
     add("gatherer: waits",
         r.duty(gather, CRAFTER, {{}, 1, 0}) == Duty{} && r.duty(gather, ASKER, {{}, 2, 0}) == Duty{});
 
+    Order gift = gather;
+    gift.kind = GuildOrderRules::Kind::Gift;
+    add("sponsor: sends what it bought", r.duty(gift, CRAFTER, {{}, 2, 0}) == Duty{Kind::Send, Leg::Product} &&
+                                             r.load(gift, Leg::Product, {}) == std::vector<Material>{{PRODUCT, 2}});
+    add("sponsor: waits until it has it",
+        r.duty(gift, CRAFTER, {{}, 1, 0}) == Duty{} && r.duty(gift, ASKER, {{}, 2, 0}) == Duty{});
+    Order gold = gift;
+    gold.item = gold.units = 0;
+    add("sponsor: gold goes at once, without an item", r.duty(gold, CRAFTER, {}) == Duty{Kind::Send, Leg::Product} &&
+                                                           r.duty(gold, ASKER, {}) == Duty{} &&
+                                                           r.load(gold, Leg::Product, {}).empty());
+
     // The bags of a bot with several orders. `have`: product, cloth, gems
     auto const share = [](std::vector<OrderWork> works, uint32_t bot, std::vector<uint32_t> const& have, uint32_t own)
     {
@@ -171,6 +183,8 @@ std::vector<Case> Cases(Rules const& r)
         two[0].facts.materials == Units{8, 2} && two[1].facts.materials == Units{0, 0});
     two = share({{&gather, {}}}, CRAFTER, {3, 0, 0}, 2);
     add("share: a gatherer's own use comes first", two[0].facts.product == 1);
+    two = share({{&gift, {}}}, CRAFTER, {3, 0, 0}, 2);
+    add("share: a sponsor's own use does not", two[0].facts.product == 2);
 
     // The parcel
     std::vector<BagStack> const bags = {{1, CLOTH, 5}, {2, CLOTH, 20}, {3, GEM, 3}, {4, CLOTH, 7}};
