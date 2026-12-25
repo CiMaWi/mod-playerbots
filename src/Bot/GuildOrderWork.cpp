@@ -257,6 +257,10 @@ void TellSent(PlayerbotAI* botAI, BankMail::MailSendOrder const& sent)
     Player const* bot = botAI->GetBot();
     if (!sent.orderRest.empty())
     {
+        // The product is in the first mail; the word of the order's last mail is only of what goes back
+        if (ReadMark(sent.subject).leg == Leg::Product)
+            if (Order const* order = FindOrder(OrdersOf(GuidOf(bot))->toMake, sent.order))
+                GuildBook::Instance().PushNotice(GuidOf(bot), order->asker, "guild_order_sent");
         Brought rest;
         for (BankMail::WaitingUnits const& each : sent.orderRest)
             rest.units.push_back({each.entry, each.units});
