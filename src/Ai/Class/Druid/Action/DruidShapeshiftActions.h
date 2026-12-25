@@ -74,14 +74,6 @@ public:
     CastAquaticFormAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "aquatic form") {}
 };
 
-class CastTravelFormAction : public CastBuffSpellAction
-{
-public:
-    CastTravelFormAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "travel form") {}
-
-    bool isUseful() override;
-};
-
 // No spell of its own: leaves whatever form the bot is in (the combat-names check lists a spell action with no spell)
 class CastCasterFormAction : public Action
 {

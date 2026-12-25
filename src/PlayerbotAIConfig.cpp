@@ -41,7 +41,6 @@
 #include "MatchLogConfig.h"
 #include "NaturalCastConfig.h"
 #include "NaturalMoveConfig.h"
-#include "NaturalPathConfig.h"
 #include "NaturalTraceConfig.h"
 #include "NaturalTurnConfig.h"
 #include "NewRpgInfo.h"
@@ -147,7 +146,6 @@ PlayerbotAIConfig::PlayerbotAIConfig()
       TacticFake(FakeConfigStorage()),
       NaturalFacing(TurnConfigStorage()),
       NaturalTrack(TrackConfigStorage()),
-      NaturalPath(PathConfigStorage()),
       WorldTravel(WorldTravelConfigStorage()),
       Upkeep(UpkeepConfigStorage()),
       WorldPvp(WorldPvpConfigStorage()),

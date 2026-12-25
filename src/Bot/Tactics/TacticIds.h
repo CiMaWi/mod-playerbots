@@ -119,7 +119,7 @@ struct TacticDefinition
     uint8 BaseScope;
 };
 
-// Default scopes per DT.9. Natural acts in PvE only in sight of a real player (the tactic tests that itself).
+// Default scopes per DT.9. Natural's tracking acts in PvE only in sight of a real player (it tests that itself).
 constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"cc", "Cc", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD,
      TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD},

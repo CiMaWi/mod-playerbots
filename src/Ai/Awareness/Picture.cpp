@@ -592,6 +592,13 @@ Picture const* OpenWorldPicture(PlayerbotAI* botAI)
 
 Picture const& Look(PlayerbotAI* botAI) { return Read(botAI, false); }
 
+Picture const& LookNow(PlayerbotAI* botAI)
+{
+    if (botAI->awareness)
+        botAI->awareness->built = false;
+    return Read(botAI, true);
+}
+
 bool OnPath(Creature const* creature)
 {
     return MotionOf(creature, true, creature->GetMotionMaster()->GetCurrentMovementGeneratorType()) == Motion::Path;

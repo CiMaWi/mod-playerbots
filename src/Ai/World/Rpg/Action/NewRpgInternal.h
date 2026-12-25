@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "Define.h"
@@ -33,6 +34,7 @@ class Player;
 class PlayerbotAI;
 class Transport;
 struct Position;
+struct TravelGraphPoint;
 
 namespace ItemUse
 {
@@ -218,7 +220,9 @@ void KeepKillValues(PlayerbotAI* botAI, std::vector<Planner::QuestFields::Need> 
 TravelRoute::Point GraphNodeAt(std::uint32_t index);
 // A fly leg's landing check near its end (NewRpgFlyLanding.cpp; pathing PA56, PA73): TravelLegs::ChooseLanding on the
 // engine's ground, open sky and navmesh walk, before the descent; one fly_landing trip row; bot's map thread
-TravelLegs::LandingCheck CheckLanding(Player* bot, TravelLegs::Trip& trip, uint32 tripId);
+// `creatures`: the second look (awareness-supervised AV5c), the circles of those there the bot does not take
+TravelLegs::LandingCheck CheckLanding(Player* bot, TravelLegs::Trip& trip, uint32 tripId,
+                                      std::vector<TravelLegs::LandingCircle> const* creatures = nullptr);
 // A walk off the graph as the bot starts it (NewRpgTravelWalk.cpp; WT56, WT64i, pathing PA115b): TravelWalk::StartPiece
 // on the judge's reader, GoTo::ProbeCarried; one search (AskTravelPath), done within arriveYards (the waypoint's
 // reach), on the bot's map thread
@@ -266,11 +270,15 @@ TravelWalk::StepAnswer AskTravelPath(Player* bot, TravelWalk::ProbePoint const& 
 // (GoTo::WalkWithin), none without such a way. Bot's map thread
 std::optional<float> BoundedWalk(Player* bot, TravelWalk::ProbePoint const& from, TravelWalk::ProbePoint const& to,
                                  float boundYards);
+// A walk link's stored points as the follower holds them (TravelWalk::PickRows), for the orders through a node
+// (TravelLegs::OrderThrough, NotePassed; NewRpgRoute.cpp defines it). O(the node's links), no copy of the points
+TravelLegs::LinkRowOf<std::span<TravelGraphPoint const>> WalkLinkRow(std::uint32_t from, std::uint32_t to);
 // The trip's decision rows and debug traces (NewRpgTripLog.cpp), written by the route follower (NewRpgRoute.cpp): a
 // walk leg's end (WT.23), a graph link's walk (WT58), a fly leg's end (WU10), a refused walk start at the bot's spot
 // (PA17a) and a walk leg's piece trace (WT70g-c, debug log only; also at a new route's start, NewRpgRouteRequest.cpp)
 void LogWalkLeg(Player* bot, HeldTrip const& data, uint32 index, TravelLegs::LegRecord const& record, uint32 nowMs,
                 uint32 elapsedMs, char const* how, bool done);
+// (its alternative `through`: 1 when an order ran through its far node onto the next link, pathing-2 PB11)
 void LogWalkLink(Player* bot, HeldTrip const& data, TravelWalk::LinkWalk const& walk, bool done);
 void LogFlyLeg(Player* bot, HeldTrip const& data, uint32 index, TravelLegs::LegRecord const& record, uint32 nowMs,
                uint32 elapsedMs, uint16 climbs, float peakZ, char const* how, bool done, char const* why = nullptr);

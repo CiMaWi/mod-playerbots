@@ -66,6 +66,11 @@ constexpr std::uint8_t TRIP_DEATHS = 3;          // deaths on one trip end it
 constexpr float FLY_WAYPOINT_YARDS = 25.0f;    // a flight waypoint is reached this close (3D)
 constexpr float FLY_CLIMB_YARDS = 30.0f;       // the climb after the takeoff and the descent before the landing
 constexpr float LANDING_CHECK_YARDS = 150.0f;  // the landing spot is checked from this close (2D; NeedsLandingCheck)
+// The creatures at the landing are looked at from this close (2D; NeedsLandingLook): the awareness picture ends 100 yd
+// (2D) from the bot at any height, so it then holds what stands up to 40 yd beyond the landing
+constexpr float LANDING_LOOK_YARDS = 60.0f;
+constexpr float LANDING_CLEAR_YARDS = 5.0f;    // a landing keeps this off a creature's circle
+constexpr float LANDING_BAND_YARDS = 1.0f;     // a circle's height band is this much wider, as the walk has it
 constexpr float LANDING_SEARCH_YARDS = 60.0f;  // an indoor landing moves at most this far back along the flight
 constexpr float LANDING_STEP_YARDS = 4.0f;     // the outdoor search's step
 constexpr float LANDING_SKY_YARDS = 3.0f;      // a surface this far above a landing's floor covers it (OpenSky)
@@ -213,8 +218,9 @@ struct TeleportState
     bool inCombat = false;
     bool flying = false;  // in the air (or in a flight): no dismount and no cast there
     bool mounted = false;
-    bool form = false;  // a shapeshift form is still on
-    bool mana = true;   // the power the spell costs (SpellInfo) is there
+    bool form = false;    // a shapeshift form is still on
+    bool mana = true;     // the power the spell costs (SpellInfo) is there
+    bool reagent = true;  // the spell's reagents (a mage's rune) are in the bags
 };
 
 constexpr char const* TeleportRefusalWord(TeleportState const& state)
@@ -233,6 +239,8 @@ constexpr char const* TeleportRefusalWord(TeleportState const& state)
         return "form";
     if (!state.mana)
         return "mana";
+    if (!state.reagent)
+        return "reagent";
     return "cast_failed";  // the core's cast check refused (the row's value is its SpellCastResult)
 }
 
@@ -988,6 +996,7 @@ void StartLeg(Trip& trip, std::uint32_t index, std::uint32_t nowMs, NodeAt const
     trip.foughtInFlight = false;
     trip.heightChecked = 0;
     trip.landingChecked = false;
+    trip.landingLooked = false;
     trip.climbs = 0;
     trip.peakZ = 0.0f;
     trip.mountTries = 0;
@@ -1345,6 +1354,17 @@ inline void FollowForget(FollowCrossing& follow)
     FollowCrossing::OwedRide const owed = follow.owed;
     follow = {};
     follow.owed = owed;
+}
+
+// The follower goes to its master by a trip of its own (a far follow's trip): the ride it owed and the docking it
+// waited at end, or it would walk back to the old stop from beside its master. An issued crossing still ends by its
+// outcome
+inline void FollowOwnWay(FollowCrossing& follow)
+{
+    if (follow.crossMs)
+        follow.owed = {};
+    else
+        follow = {};
 }
 
 // A follower that owes a ride (FollowCrossing::owed). The debt ends with its master back at its stop or aboard with
@@ -2240,6 +2260,9 @@ inline FailReason OverdueWalkReason(Trip const& trip, bool attempted, bool offMe
 //   of the route's part it replaces (RouteRestYards, RouteYardsTo: a lower bound, straight where no walked yards are
 //   known, so doubt stays on the route; the held link's piece in hand by its stored points from the bot onward,
 //   StoredYardsLeft, pathing G509);
+// - a join goes to the near side of a link that comes back (pathing-2 PB12): no later stored point of the joined link
+//   lies more than REACH_YARDS nearer to the bot than the joined one, unless the mesh had no way to it within the
+//   lesser of its route yards and LEAVE_YARDS;
 // - each is asked at most once per waypoint of a leg (AskLeave, AskJoin mark it; StartLeg clears the marks, so a new
 //   route asks anew);
 // - only over walk legs: a leave when every leg left is a walk, a join within the walk leg in hand from its start off
@@ -2635,7 +2658,8 @@ struct JoinCandidate
 // leg's start off the graph (waypoints[0], no node) for its first waypoint, the join was not asked on this leg, none
 // failed on the trip and no change is in hand: each graph node after the first waypoint on this leg whose route up to
 // it (RouteYardsTo) is below LEAVE_YARDS, that length its bound, and per link the farthest stored point ahead of the
-// bot's foot below it (PA163; the invariant above; linkOf(from, to) -> StoredLink). Asking marks the waypoint
+// bot's foot below it (PA163; the invariant above; linkOf(from, to) -> StoredLink). Where the link comes back towards
+// the bot after that point, its later point nearest to the bot is asked before it (PB12). Asking marks the waypoint
 // (Trip::joinAsked), so an empty answer is not asked again. O(the leg's waypoints and stored points), once per leg
 template <class KnownYards, class LinkOf>
 std::vector<JoinCandidate> AskJoinOn(Trip& trip, Point const& bot, KnownYards const& knownYards, LinkOf const& linkOf)
@@ -2659,20 +2683,35 @@ std::vector<JoinCandidate> AskJoinOn(Trip& trip, Point const& bot, KnownYards co
         // The link's farthest stored point whose route yards are below LEAVE_YARDS, a point before its node; the first
         // link after the bot's start (waypoints[1] is where it heads) counts from the bot's foot on it
         std::optional<JoinCandidate> stored;
+        std::optional<JoinCandidate> back;  // the later point nearest to the bot; its route yards may be over the bound
+        float backAway = 0.0f;
         ForStoredAhead(link.points, link.reversed, bot, index == 2, real, weighted, factor, 1.0f,
                        [&](std::uint32_t at, float pointReal, float pointWeighted)
                        {
-                           if (pointWeighted >= LEAVE_YARDS)
+                           bool const within = pointWeighted < LEAVE_YARDS;
+                           if (!within && !stored)
                                return false;
                            Point const p = PointOfStored(TravelWalk::PointAt(link.points, link.reversed, at));
-                           if (TravelWalk::Distance(p, point.at) > WAYPOINT_YARDS)
+                           JoinCandidate const candidate{index, point.node, {p, pointReal, from.node, point.node, at}};
+                           float const away = Distance(bot, p);
+                           if (within && Distance(p, point.at) > WAYPOINT_YARDS)
                            {
-                               stored = JoinCandidate{index, point.node, {p, pointReal, from.node, point.node, at}};
+                               stored = candidate;
+                               back.reset();
+                               backAway = away - TravelWalk::REACH_YARDS;
+                           }
+                           else if (stored && away < backAway)
+                           {
+                               back = candidate;
+                               back->ask.boundYards = std::min(pointReal, LEAVE_YARDS);
+                               backAway = away;
                            }
                            return true;
                        });
         if (stored)
             candidates.push_back(*stored);
+        if (back)
+            candidates.push_back(*back);  // asked first: the list is turned round below
         float const pair = PairYards(from, point, knownYards);
         real += pair;
         weighted += pair * factor;
@@ -3341,6 +3380,100 @@ inline std::pair<std::uint32_t, std::uint32_t> StuckEdge(Trip const& trip)
     return {from, to};
 }
 
+static_assert(WAYPOINT_YARDS == TravelWalk::NODE_PASS_YARDS, "a node is passed where the follower reaches it");
+
+// The graph link after the one in hand, within the same walk leg (pathing-2 PB11); {NO_NODE, NO_NODE} where the leg or
+// the graph ends at the next waypoint: a portal, dock, flight master, map edge or the goal's walk follows there
+inline std::pair<std::uint32_t, std::uint32_t> NextWalkLink(Trip const& trip)
+{
+    std::pair<std::uint32_t, std::uint32_t> const none{NO_NODE, NO_NODE};
+    if (trip.legIdx >= trip.legs.size() || trip.legs[trip.legIdx].type != LegType::Walk || trip.next == 0 ||
+        trip.next + 1 >= trip.waypoints.size())
+        return none;
+    std::uint32_t const from = trip.waypoints[trip.next].node;
+    std::uint32_t const to = trip.waypoints[trip.next + 1].node;
+    if (from == NO_NODE || to == NO_NODE)
+        return none;
+    return {from, to};
+}
+
+// A walk link's stored points as the follower holds them (TravelWalk::PickRows): NO_LINK and no points where it has
+// none
+template <class Points>
+struct LinkRowOf
+{
+    Points points{};
+    bool reversed{false};
+    std::uint32_t link{TravelWalk::NO_LINK};
+};
+
+// An order through the node in hand (TravelWalk::ThroughTarget): the next link's point and its place
+struct ThroughOrder
+{
+    std::uint32_t point{TravelWalk::NO_POINT};
+    Point at;
+};
+
+// The order through the next waypoint's node, or none (the order is the link's own). linkOf(from, to) -> LinkRowOf
+template <class LinkOf>
+std::optional<ThroughOrder> OrderThrough(Trip const& trip, Point const& bot, LinkOf const& linkOf)
+{
+    auto const [from, to] = NextWalkLink(trip);
+    auto const held = StuckEdge(trip);
+    if (from == NO_NODE || held.first == NO_NODE || !trip.walk.On(held.first, held.second))
+        return std::nullopt;
+    Point const& farAt = trip.waypoints[trip.next + 1].at;
+    auto const row = linkOf(from, to);
+    std::optional<std::uint32_t> const point =
+        TravelWalk::ThroughTarget(trip.walk, bot, trip.waypoints[trip.next].at, row.points, row.reversed, farAt);
+    if (!point)
+        return std::nullopt;
+    if (*point == TravelWalk::NO_POINT)
+        return ThroughOrder{*point, farAt};
+    auto const& at = TravelWalk::PointAt(row.points, row.reversed, *point);
+    return ThroughOrder{*point, Point{farAt.mapId, at.x, at.y, at.z}};
+}
+
+// The node an order ran through counts as passed (TravelWalk::PastNode): the trip goes on to the next link, whose walk
+// begins at the bot's foot on it, never at a point behind. Returns the walk of the link left, whose outcome the caller
+// books. The follower calls it before anything that fails a leg, so that a failure names the link the bot is on
+template <class LinkOf>
+std::optional<TravelWalk::LinkWalk> NotePassed(Trip& trip, Point const& bot, LinkOf const& linkOf)
+{
+    auto const [from, to] = NextWalkLink(trip);
+    auto const held = StuckEdge(trip);
+    if (!trip.walk.through || from == NO_NODE || !trip.walk.On(held.first, held.second) ||
+        bot.mapId != trip.waypoints[trip.next].at.mapId)
+        return std::nullopt;
+    Point const& start = trip.waypoints[trip.next - 1].at;
+    Point const& node = trip.waypoints[trip.next].at;
+    Point const& farAt = trip.waypoints[trip.next + 1].at;
+    auto const before = linkOf(held.first, held.second);
+    auto const next = linkOf(from, to);
+    TravelWalk::LineFoot const foot = TravelWalk::FootOn(next.points, next.reversed, bot, node, farAt);
+    float const orderYards =
+        trip.walk.throughPoint == TravelWalk::NO_POINT
+            ? TravelWalk::Distance(bot, farAt)
+            : TravelWalk::Distance(bot, TravelWalk::PointAt(next.points, next.reversed, trip.walk.throughPoint));
+    if (!TravelWalk::PastNode(TravelWalk::FootOn(before.points, before.reversed, bot, start, node), foot,
+                              TravelWalk::Distance(bot, node), orderYards))
+        return std::nullopt;
+    TravelWalk::LinkWalk const left = trip.walk;
+    ++trip.next;
+    TravelWalk::Begin(trip.walk, from, to, next.link, next.points, next.reversed, node, farAt);
+    if (trip.walk.mode == TravelWalk::Mode::Stored && foot.along > 0.0f)
+    {
+        std::uint32_t const last = foot.ahead ? foot.ahead - 1 : TravelWalk::NO_POINT;
+        trip.walk.point = TravelWalk::NextPoint(next.points, next.reversed, last, bot, farAt);
+        trip.walk.after =
+            trip.walk.point == TravelWalk::NO_POINT
+                ? TravelWalk::NO_POINT
+                : TravelWalk::NextPoint(next.points, next.reversed, trip.walk.point,
+                                        TravelWalk::PointAt(next.points, next.reversed, trip.walk.point), farAt);
+    }
+    return left;
+}
+
 // The trip's next route request: the bot's snapshot and the plain copy of its record's live entries
 // (FailedAttempts::LiveEntries, taken on the map thread: CONTRACT C3). What this trip's failed legs and the bot's
 // earlier trips failed at is in it (a graph link, a walk off the graph, a takeoff spot, a place, flying, the
@@ -3486,6 +3619,16 @@ inline bool CheckHeight(Trip& trip, std::vector<float> const& samples)
     return true;
 }
 
+// On a fly leg's way down (its last two waypoints), within so many yards (2D) of its landing
+inline bool NearLanding(Trip const& trip, Point const& bot, float yards)
+{
+    if (trip.legIdx >= trip.legs.size() || trip.legs[trip.legIdx].type != LegType::Fly || trip.waypoints.size() < 2 ||
+        trip.next + 2 < trip.waypoints.size())
+        return false;
+    Point const& landing = trip.waypoints.back().at;
+    return bot.mapId == landing.mapId && std::hypot(bot.x - landing.x, bot.y - landing.y) <= yards;
+}
+
 // The landing spot's check (WU11b): a fly leg planned onto an indoor goal (an inn's floor) comes down on the roof
 // above it, more than LANDING_YARDS from the leg's end. Once per fly leg, on the descent within LANDING_CHECK_YARDS
 // (2D) of the landing, where the bot has the landing's grid loaded, the follower asks whether the landing lies under
@@ -3493,11 +3636,14 @@ inline bool CheckHeight(Trip& trip, std::vector<float> const& samples)
 // G418), a leg of two waypoints (fewer than 3 planned points: no descent point) too
 inline bool NeedsLandingCheck(Trip const& trip, Point const& bot)
 {
-    if (trip.landingChecked || trip.legIdx >= trip.legs.size() || trip.legs[trip.legIdx].type != LegType::Fly ||
-        trip.waypoints.size() < 2 || trip.next + 2 < trip.waypoints.size())
-        return false;
-    Point const& landing = trip.waypoints.back().at;
-    return bot.mapId == landing.mapId && std::hypot(bot.x - landing.x, bot.y - landing.y) <= LANDING_CHECK_YARDS;
+    return !trip.landingChecked && NearLanding(trip, bot, LANDING_CHECK_YARDS);
+}
+
+// The second look, once per fly leg after the check (awareness-supervised AV5c, INTERFACE.md §6): whether a creature
+// the bot does not take stands at the landing
+inline bool NeedsLandingLook(Trip const& trip, Point const& bot)
+{
+    return trip.landingChecked && !trip.landingLooked && NearLanding(trip, bot, LANDING_LOOK_YARDS);
 }
 
 // The points the check looks at: back from the landing towards the last flight point every LANDING_STEP_YARDS, at
@@ -3631,6 +3777,46 @@ LandingCheck ChooseLanding(Trip& trip, std::vector<Point> const& line, Nodes con
     }
     trip.landingChecked = true;
     return LandingCheck::Refused;
+}
+
+// Whether a bot that lands there stays LANDING_CLEAR_YARDS off every circle
+inline bool ClearOfCircles(Point const& point, std::vector<LandingCircle> const& circles)
+{
+    return std::none_of(circles.begin(), circles.end(),
+                        [&point](LandingCircle const& circle)
+                        {
+                            return std::hypot(point.x - circle.x, point.y - circle.y) <
+                                       circle.radius + LANDING_CLEAR_YARDS &&
+                                   std::fabs(point.z - circle.z) <= circle.bandYards + LANDING_BAND_YARDS;
+                        });
+}
+
+// The second look's rule (awareness-supervised AV5c, INTERFACE.md §6): the landing stays when it is clear of the
+// circles; else ChooseLanding once more, a place in a circle not open. A walk in off the graph that began at the old
+// landing (the first check's) begins at the new one: the old one lies in a circle, and a walk to it would be shut
+template <class Nodes, class Open, class Joined>
+LandingCheck ChooseClearLanding(Trip& trip, std::vector<Point> const& line, std::vector<LandingCircle> const& circles,
+                                Nodes const& nodes, Open const& open, Joined const& joined)
+{
+    trip.landingLooked = true;
+    if (trip.waypoints.empty() || ClearOfCircles(trip.waypoints.back().at, circles))
+        return LandingCheck::Kept;
+    std::size_t const legs = trip.legs.size();
+    LandingCheck const check = ChooseLanding(
+        trip, line, nodes, [&](Point const& point) { return ClearOfCircles(point, circles) && open(point); }, joined);
+    std::size_t const next = trip.legIdx + 2;
+    if (trip.legs.size() > legs && next < trip.legs.size())
+    {
+        Leg& walk = trip.legs[next - 1];
+        Leg const& after = trip.legs[next];
+        if (after.type == LegType::Walk && after.nodes.empty() && Distance(after.from, walk.to) <= SAME_POINT_YARDS)
+        {
+            walk.to = after.to;
+            walk.seconds = Distance(walk.from, walk.to) / WALK_FLOOR_SPEED;
+            trip.legs.erase(trip.legs.begin() + static_cast<std::ptrdiff_t>(next));
+        }
+    }
+    return check;
 }
 
 // A flight leg's first hop (its first two graph nodes), the edge a failed taxi start is reported on;

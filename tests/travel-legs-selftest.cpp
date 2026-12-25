@@ -30,6 +30,7 @@
 #include <iostream>
 #include <limits>
 #include <optional>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -873,6 +874,10 @@ void CheckPredicates()
           "teleport: all met is the core's refusal");
     need.mana = false;
     Check(std::string(TravelLegs::TeleportRefusalWord(need)) == "mana", "teleport: too little mana is a refusal");
+    need.reagent = false;
+    need.mana = true;
+    Check(std::string(TravelLegs::TeleportRefusalWord(need)) == "reagent", "teleport: no rune is a refusal");
+    need.mana = false;
     need.mounted = true;
     Check(std::string(TravelLegs::TeleportRefusalWord(need)) == "mounted", "teleport: a mount left is named first");
     need.inCombat = true;
@@ -1568,6 +1573,129 @@ void CheckSkyLanding()
               hop.waypoints.size() == 2 && hop.waypoints.back().at.x == mouth.x && hop.legs.size() == 2 &&
               hop.legs[1].to.x == cave.x && !TravelLegs::NeedsLandingCheck(hop, takeoff),
           "two-waypoint fly leg: a cave landing not moved to the node, or checked again");
+}
+
+// AV5c: the second look's rule over one landing: which line points are left
+using ClearRule = bool (*)(Point const&, std::vector<TravelLegs::LandingCircle> const&);
+
+// What a flight along x to a landing at 0 does with these circles: ChooseClearLanding, everything open and joined
+TravelLegs::LandingCheck LookedLanding(Trip& trip, std::vector<TravelLegs::LandingCircle> const& circles,
+                                       std::vector<Point> const& nodes = {})
+{
+    return TravelLegs::ChooseClearLanding(
+        trip, TravelLegs::LandingLine(trip), circles, [&nodes]() { return nodes; }, [](Point const&) { return true; },
+        [](Point const&) { return true; });
+}
+
+std::vector<std::pair<bool, char const*>> ClearCase(ClearRule clear)
+{
+    std::vector<TravelLegs::LandingCircle> const one{{0.0f, 0.0f, 100.0f, 30.0f, 8.0f}};
+    return {{!clear({530, 10.0f, 0.0f, 100.0f}, one), "landing clear: inside a circle"},
+            {!clear({530, 34.0f, 0.0f, 100.0f}, one), "landing clear: within 5 yd of a circle"},
+            {clear({530, 35.5f, 0.0f, 100.0f}, one), "landing clear: more than 5 yd off a circle is not"},
+            {clear({530, 10.0f, 0.0f, 120.0f}, one), "landing clear: a ledge above the circle's band is not"},
+            {!clear({530, 10.0f, 0.0f, 108.5f}, one), "landing clear: at the band's edge"},
+            {clear({530, 10.0f, 0.0f, 100.0f}, {}), "landing clear: with no creature is not"}};
+}
+
+void CheckClearLanding()
+{
+    for (auto const& [ok, name] : ClearCase(TravelLegs::ClearOfCircles))
+        Check(ok, name);
+    struct ClearMutant
+    {
+        char const* name;
+        ClearRule rule;
+    };
+    using Circles = std::vector<TravelLegs::LandingCircle>;
+    ClearMutant const mutants[] = {
+        {"mutant killed: a landing at the circle's rim",
+         [](Point const& at, Circles const& circles)
+         {
+             Circles less = circles;
+             for (TravelLegs::LandingCircle& circle : less)
+                 circle.radius -= TravelLegs::LANDING_CLEAR_YARDS;
+             return TravelLegs::ClearOfCircles(at, less);
+         }},
+        {"mutant killed: a circle at every height",
+         [](Point const& at, Circles const& circles)
+         {
+             Circles all = circles;
+             for (TravelLegs::LandingCircle& circle : all)
+                 circle.bandYards = 1000.0f;
+             return TravelLegs::ClearOfCircles(at, all);
+         }},
+        {"mutant killed: only the open sky", [](Point const&, Circles const&) { return true; }},
+    };
+    for (ClearMutant const& mutant : mutants)
+    {
+        bool killed = false;
+        for (auto const& [ok, name] : ClearCase(mutant.rule))
+            killed = killed || !ok;
+        Check(killed, mutant.name);
+    }
+
+    Point const goal{530, 0.0f, 0.0f, 100.0f};
+    Leg leg = MakeLeg(LegType::Fly, {530, 500.0f, 0.0f, 100.0f}, goal, {}, 40.0f);
+    leg.flightPoints = {{530, 500.0f, 0.0f, 100.0f}, {530, 300.0f, 0.0f, 150.0f}, goal};
+    auto const checked = [&leg]()
+    {
+        Trip trip = StartedTrip({leg}, 0);
+        trip.next = static_cast<std::uint32_t>(trip.waypoints.size() - 2);
+        trip.landingChecked = true;
+        return trip;
+    };
+
+    // Once, after the first check, close enough
+    Trip due = checked();
+    Point const far{530, 70.0f, 0.0f, 150.0f};
+    Point const close{530, 55.0f, 0.0f, 150.0f};
+    bool const waits = !TravelLegs::NeedsLandingLook(due, far) && TravelLegs::NeedsLandingLook(due, close);
+    due.landingChecked = false;
+    Check(waits && !TravelLegs::NeedsLandingLook(due, close),
+          "landing look: not from 60 yd on, or before the first check");
+
+    // Over the landing, the creature 8 yd beyond it: back along the flight, clear of it, and a walk in
+    Trip over = checked();
+    std::vector<TravelLegs::LandingCircle> const elite{{-8.0f, 0.0f, 100.0f, 30.0f, 8.0f}};
+    TravelLegs::LandingCheck const moved = LookedLanding(over, elite);
+    Check(moved == TravelLegs::LandingCheck::Moved && std::fabs(over.legs[0].to.x - 28.0f) < 0.01f &&
+              TravelLegs::ClearOfCircles(over.waypoints.back().at, elite) && over.legs.size() == 2 &&
+              over.legs[1].type == LegType::Walk && over.legs[1].to.x == goal.x &&
+              !TravelLegs::NeedsLandingLook(over, close),
+          "landing look: a circle over the landing does not move it to the nearest clear point, with a walk in, once");
+
+    // Over the whole line: the nearest clear node; with none the leg is refused and stays as planned
+    std::vector<TravelLegs::LandingCircle> const wide{{30.0f, 0.0f, 100.0f, 45.0f, 8.0f}};
+    Point const shutNode{530, 0.0f, 30.0f, 100.0f};
+    Point const node{530, 0.0f, 90.0f, 100.0f};
+    Trip atNode = checked();
+    Check(LookedLanding(atNode, wide, {shutNode, node}) == TravelLegs::LandingCheck::Node &&
+              atNode.legs[0].to.y == node.y,
+          "landing look: a circle over the whole line does not land at the nearest clear node");
+    Trip refused = checked();
+    Check(LookedLanding(refused, wide, {shutNode}) == TravelLegs::LandingCheck::Refused && refused.landingLooked &&
+              refused.legs.size() == 1 && refused.legs[0].to.x == goal.x,
+          "landing look: with no clear place not refused, or the landing moved");
+
+    // A creature the bot takes makes no circle (Steering::LandingCircles): the landing stays
+    Trip taken = checked();
+    Check(LookedLanding(taken, {}, {node}) == TravelLegs::LandingCheck::Kept && taken.landingLooked &&
+              taken.legs.size() == 1 && taken.waypoints.back().at.x == goal.x,
+          "landing look: a creature the bot takes moves the landing");
+
+    // The first check had moved the landing: its walk in begins at the new one; a walk on the graph stays
+    Trip twice = checked();
+    Leg in = MakeLeg(LegType::Walk, goal, {530, -100.0f, 0.0f, 100.0f}, {}, 20.0f);
+    twice.legs.push_back(in);
+    LookedLanding(twice, elite);
+    Trip graph = checked();
+    in.nodes = {3, 4};
+    graph.legs.push_back(in);
+    LookedLanding(graph, elite);
+    Check(twice.legs.size() == 2 && twice.legs[1].to.x == -100.0f && std::fabs(twice.legs[1].from.x - 28.0f) < 0.01f &&
+              graph.legs.size() == 3 && graph.legs[2].nodes.size() == 2,
+          "landing look: the walk in leads through the shut landing, or a graph walk is lost");
 }
 
 void CheckJoinedLanding()
@@ -2668,7 +2796,12 @@ std::vector<std::pair<bool, std::string>> StartRowsCase(StartRule rule)
                         "start rows: a trip refused at its first ask has its goal and no start event");
     checks.emplace_back(rows({false, true, false, true}) == std::make_pair(1, 1),
                         "start rows: none, then a route: one goal, one start");
-    checks.emplace_back(rows({}) == std::make_pair(0, 0), "start rows: no answer, no rows");
+    checks.emplace_back(rows({}) == std::make_pair(0, 0), "start rows: no answer yet, no rows");
+    // PB10: the trip's end asks again with routed false (NoteUnanswered)
+    checks.emplace_back(rows({false}) == std::make_pair(1, 0), "start rows: ended with no answer: one goal, no start");
+    checks.emplace_back(rows({false, false}) == std::make_pair(1, 0), "start rows: none, then ended: one goal");
+    checks.emplace_back(rows({true, false}) == std::make_pair(1, 1),
+                        "start rows: routed, then ended: one goal, one start");
     return checks;
 }
 
@@ -4460,6 +4593,16 @@ void CheckFollowerOwesRide()
     home.masterBack = true;
     Check(FollowStep(back, home, notes).act == FollowAct::None && !back.owed.vessel,
           "case 19: the master back at the bot's stop: the debt ends");
+    // Its own trip to the master ends the debt: beside the master, off the vessel, nothing walks it back to the old
+    // stop
+    TravelLegs::FollowCrossing ownWay;
+    FollowStep(ownWay, view(&STOP_TOP, on, 2000, away, true), notes);
+    FollowStep(ownWay, view(nullptr, on, 3000, away, true), notes);
+    bool const owing = ownWay.owed.vessel != 0;
+    TravelLegs::FollowOwnWay(ownWay);
+    Check(owing && !ownWay.owed.vessel && ownWay.stop == TravelCrossing::NO_STOP &&
+              FollowStep(ownWay, view(nullptr, on, 9000, away, false), notes).act == FollowAct::None,
+          "case 19: a trip of its own ends the debt");
     TravelLegs::FollowCrossing spent;
     FollowStep(spent, view(&STOP_TOP, on, 2000, away, true), notes);
     FollowStep(spent, view(nullptr, on, 3000, away, true), notes);
@@ -5225,6 +5368,217 @@ void CheckShortcuts()
           "a failure past the joined node is the route's: a counted replan");
 }
 
+// pathing-2 PB12: a join goes to the near side of a link that comes back (the invariant above PairYards)
+void CheckJoinComesBack()
+{
+    using TravelLegs::JoinCandidate;
+    using TravelLegs::Waypoint;
+    // The route's nodes: 0 before the link (3 yd from it: one place would be one waypoint), 1 its start, 2 its end, 3
+    // beyond; before: the yards of the pair 0 to 1
+    struct Asked
+    {
+        Trip trip;
+        std::vector<JoinCandidate> candidates;
+    };
+    auto const askOf =
+        [](std::vector<Point> const& points, bool reversed, bool first, float before, bool roadLink, Point const& bot)
+    {
+        Point const& a = points.front();
+        Point const& b = points.back();
+        std::vector<Point> const nodes = {{a.mapId, a.x + 3.0f, a.y, a.z}, a, b, {a.mapId, b.x + 900.0f, b.y, b.z}};
+        auto const at = [&nodes](std::uint32_t node) { return nodes[node]; };
+        auto const yards = [&](Waypoint const& from, Waypoint const& to)
+        { return from.node == 0 && to.node == 1 ? before : -1.0f; };
+        auto const linkOf = [&](Waypoint const& from, Waypoint const& to)
+        {
+            TravelLegs::StoredLink link;
+            if (from.node != 1 || to.node != 2)
+                return link;
+            link.points = points;
+            link.reversed = reversed;
+            link.road = roadLink;
+            if (reversed)
+                std::reverse(link.points.begin(), link.points.end());
+            return link;
+        };
+        Asked asked;
+        std::vector<std::uint32_t> const route =
+            first ? std::vector<std::uint32_t>{1, 2, 3} : std::vector<std::uint32_t>{0, 1, 2, 3};
+        asked.trip.legs = {MakeLeg(LegType::Walk, bot, {a.mapId, b.x + 900.0f, b.y + 50.0f, b.z}, route, 400.0f)};
+        TravelLegs::StartLeg(asked.trip, 0, 1000, at);
+        asked.candidates = TravelLegs::AskJoinOn(asked.trip, bot, yards, linkOf);
+        return asked;
+    };
+
+    // Two links of the graph that come back by the start (nodes 6268 to 12343 and 3096 to 14837), and the one of
+    // trips 722 and 735, which runs away from it
+    std::vector<Point> const hill = {
+        {0, -9216.0f, -2216.0f, 66.0f}, {0, -9217.0f, -2213.0f, 66.0f}, {0, -9219.0f, -2209.0f, 66.0f},
+        {0, -9220.0f, -2206.0f, 66.0f}, {0, -9222.0f, -2203.0f, 66.0f}, {0, -9223.0f, -2200.0f, 66.0f},
+        {0, -9225.0f, -2197.0f, 66.0f}, {0, -9227.0f, -2197.0f, 66.0f}, {0, -9230.0f, -2198.0f, 65.0f},
+        {0, -9231.0f, -2201.0f, 65.0f}, {0, -9231.0f, -2204.0f, 66.0f}, {0, -9232.0f, -2207.0f, 66.0f},
+        {0, -9235.0f, -2208.0f, 66.0f}, {0, -9239.0f, -2210.0f, 66.0f}, {0, -9242.0f, -2210.0f, 66.0f},
+        {0, -9246.0f, -2211.0f, 66.0f}, {0, -9249.0f, -2212.0f, 66.0f}, {0, -9252.0f, -2213.0f, 65.0f},
+        {0, -9256.0f, -2214.0f, 64.0f}, {0, -9258.0f, -2216.0f, 64.0f}, {0, -9260.0f, -2217.0f, 64.0f},
+        {0, -9261.0f, -2219.0f, 64.0f}, {0, -9261.0f, -2221.0f, 64.0f}, {0, -9260.0f, -2224.0f, 64.0f},
+        {0, -9259.0f, -2227.0f, 64.0f}, {0, -9259.0f, -2230.0f, 64.0f}, {0, -9258.0f, -2233.0f, 64.0f},
+        {0, -9256.0f, -2236.0f, 64.0f}, {0, -9253.0f, -2237.0f, 64.0f}, {0, -9251.0f, -2239.0f, 64.0f},
+        {0, -9250.0f, -2239.0f, 64.0f}, {0, -9249.0f, -2242.0f, 64.0f}, {0, -9248.0f, -2245.0f, 67.0f},
+        {0, -9248.0f, -2248.0f, 64.0f}, {0, -9246.0f, -2251.0f, 64.0f}, {0, -9244.0f, -2254.0f, 64.0f},
+        {0, -9242.0f, -2258.0f, 64.0f}, {0, -9240.0f, -2261.0f, 64.0f}, {0, -9238.0f, -2264.0f, 64.0f},
+        {0, -9237.0f, -2268.0f, 64.0f}, {0, -9235.0f, -2271.0f, 65.0f}, {0, -9233.0f, -2274.0f, 67.0f},
+        {0, -9231.0f, -2278.0f, 69.0f}, {0, -9229.0f, -2281.0f, 72.0f}, {0, -9227.0f, -2284.0f, 75.0f},
+        {0, -9225.0f, -2288.0f, 79.0f}, {0, -9223.0f, -2290.0f, 83.0f}};
+    std::vector<Point> const coast = {
+        {1, 958.0f, -4740.0f, 29.0f}, {1, 956.0f, -4743.0f, 28.0f}, {1, 954.0f, -4747.0f, 28.0f},
+        {1, 951.0f, -4750.0f, 27.0f}, {1, 949.0f, -4753.0f, 25.0f}, {1, 947.0f, -4756.0f, 24.0f},
+        {1, 945.0f, -4759.0f, 24.0f}, {1, 942.0f, -4762.0f, 24.0f}, {1, 939.0f, -4764.0f, 24.0f},
+        {1, 937.0f, -4767.0f, 24.0f}, {1, 934.0f, -4769.0f, 24.0f}, {1, 931.0f, -4772.0f, 24.0f},
+        {1, 929.0f, -4774.0f, 23.0f}, {1, 926.0f, -4777.0f, 23.0f}, {1, 923.0f, -4779.0f, 23.0f},
+        {1, 921.0f, -4781.0f, 22.0f}, {1, 918.0f, -4783.0f, 22.0f}, {1, 915.0f, -4786.0f, 22.0f},
+        {1, 913.0f, -4788.0f, 20.0f}, {1, 910.0f, -4790.0f, 20.0f}, {1, 907.0f, -4792.0f, 19.0f},
+        {1, 905.0f, -4794.0f, 18.0f}, {1, 902.0f, -4796.0f, 16.0f}, {1, 899.0f, -4798.0f, 15.0f},
+        {1, 896.0f, -4800.0f, 15.0f}, {1, 893.0f, -4802.0f, 17.0f}, {1, 889.0f, -4803.0f, 18.0f},
+        {1, 885.0f, -4805.0f, 18.0f}, {1, 882.0f, -4807.0f, 17.0f}, {1, 878.0f, -4808.0f, 17.0f},
+        {1, 875.0f, -4810.0f, 16.0f}, {1, 871.0f, -4811.0f, 16.0f}, {1, 867.0f, -4813.0f, 15.0f},
+        {1, 864.0f, -4813.0f, 14.0f}, {1, 861.0f, -4813.0f, 14.0f}, {1, 857.0f, -4813.0f, 13.0f},
+        {1, 854.0f, -4813.0f, 11.0f}, {1, 851.0f, -4813.0f, 11.0f}, {1, 847.0f, -4812.0f, 11.0f},
+        {1, 844.0f, -4812.0f, 11.0f}, {1, 841.0f, -4812.0f, 11.0f}, {1, 838.0f, -4811.0f, 11.0f},
+        {1, 835.0f, -4810.0f, 11.0f}, {1, 835.0f, -4810.0f, 11.0f}, {1, 835.0f, -4810.0f, 11.0f}};
+    std::vector<Point> const straight = {
+        {0, -9074.0f, -344.0f, 74.0f}, {0, -9071.0f, -342.0f, 74.0f}, {0, -9068.0f, -341.0f, 74.0f},
+        {0, -9065.0f, -339.0f, 74.0f}, {0, -9061.0f, -337.0f, 74.0f}, {0, -9058.0f, -335.0f, 74.0f},
+        {0, -9055.0f, -333.0f, 74.0f}, {0, -9052.0f, -331.0f, 74.0f}, {0, -9049.0f, -329.0f, 74.0f},
+        {0, -9045.0f, -327.0f, 74.0f}, {0, -9042.0f, -325.0f, 74.0f}, {0, -9039.0f, -323.0f, 74.0f},
+        {0, -9036.0f, -322.0f, 74.0f}, {0, -9033.0f, -320.0f, 74.0f}, {0, -9030.0f, -319.0f, 74.0f},
+        {0, -9028.0f, -317.0f, 74.0f}, {0, -9024.0f, -316.0f, 74.0f}, {0, -9020.0f, -314.0f, 74.0f},
+        {0, -9017.0f, -313.0f, 74.0f}, {0, -9013.0f, -312.0f, 74.0f}, {0, -9009.0f, -310.0f, 74.0f},
+        {0, -9006.0f, -309.0f, 73.0f}, {0, -9002.0f, -308.0f, 72.0f}, {0, -8999.0f, -306.0f, 72.0f},
+        {0, -8996.0f, -303.0f, 71.0f}, {0, -8993.0f, -301.0f, 72.0f}, {0, -8990.0f, -298.0f, 72.0f},
+        {0, -8987.0f, -295.0f, 72.0f}, {0, -8985.0f, -292.0f, 72.0f}, {0, -8982.0f, -290.0f, 71.0f},
+        {0, -8979.0f, -287.0f, 72.0f}, {0, -8978.0f, -283.0f, 73.0f}, {0, -8978.0f, -279.0f, 73.0f},
+        {0, -8977.0f, -275.0f, 74.0f}, {0, -8977.0f, -271.0f, 74.0f}, {0, -8976.0f, -267.0f, 74.0f},
+        {0, -8975.0f, -263.0f, 76.0f}, {0, -8975.0f, -259.0f, 77.0f}, {0, -8974.0f, -256.0f, 74.0f},
+        {0, -8972.0f, -252.0f, 74.0f}, {0, -8971.0f, -248.0f, 74.0f}, {0, -8970.0f, -244.0f, 75.0f},
+        {0, -8969.0f, -240.0f, 75.0f}, {0, -8967.0f, -237.0f, 76.0f}, {0, -8966.0f, -233.0f, 76.0f},
+        {0, -8965.0f, -229.0f, 76.0f}, {0, -8964.0f, -225.0f, 77.0f}, {0, -8963.0f, -221.0f, 77.0f},
+        {0, -8961.0f, -218.0f, 77.0f}, {0, -8960.0f, -214.0f, 77.0f}, {0, -8959.0f, -210.0f, 77.0f},
+        {0, -8958.0f, -206.0f, 78.0f}, {0, -8957.0f, -202.0f, 78.0f}};
+
+    // The yards before the link that leave its point `last` the route's yards `bound` (the trip's join row)
+    auto const beforeOf = [](std::vector<Point> const& points, std::uint32_t last, float bound, Point const& bot)
+    {
+        float yards = TravelRoute::Distance(bot, {points[0].mapId, points[0].x + 3.0f, points[0].y, points[0].z});
+        for (std::uint32_t index = 1; index <= last; ++index)
+            yards += TravelRoute::Distance(points[index - 1], points[index]);
+        return bound - yards;
+    };
+    Point const hillStart{0, -9275.8f, -2283.4f, 64.0f};
+    Asked hillJoin = askOf(hill, false, false, beforeOf(hill, 4, 149.5f, hillStart), false, hillStart);
+    Check(hillJoin.candidates.size() >= 2 && hillJoin.candidates[0].ask.point == 39 &&
+              hillJoin.candidates[1].ask.point == 4 && hillJoin.candidates[0].ask.boundYards == TravelLegs::LEAVE_YARDS,
+          "join, a link that comes back: its near side is asked before the farthest point of the route's yards");
+    Trip hillRound = hillJoin.trip;
+    Check(TravelLegs::TakeJoin(hillJoin.trip, hillJoin.candidates, {45.0f, 120.0f}) &&
+              hillJoin.trip.waypoints[1].node == 1 && hillJoin.trip.waypoints[1].at.x == hill[39].x &&
+              hillJoin.trip.waypoints[2].node == 2,
+          "join, a link that comes back: the walk joins it at its near side and goes on to its far node");
+    Check(TravelLegs::TakeJoin(hillRound, hillJoin.candidates, {std::nullopt, 120.0f}) &&
+              hillRound.waypoints[1].at.x == hill[4].x,
+          "join, a link that comes back: no way to its near side (a wall): the farthest point, as before");
+    Point const coastStart{coast[0].mapId, 865.6f, -4813.6f, 14.0f};
+    Asked const coastJoin = askOf(coast, false, false, beforeOf(coast, 5, 149.0f, coastStart), false, coastStart);
+    std::cout << "join, links that come back: points " << hillJoin.candidates[0].ask.point << " and "
+              << coastJoin.candidates[0].ask.point << "\n";
+    Check(coastJoin.candidates.size() >= 2 && coastJoin.candidates[0].ask.point == 33 &&
+              coastJoin.candidates[1].ask.point == 5,
+          "join, a link that comes back within 2 yd of the start: that point first");
+    Asked const trip722 = askOf(straight, false, true, 0.0f, false, {straight[0].mapId, -9070.2f, -305.8f, 73.9f});
+    Asked const trip735 = askOf(straight, false, true, 0.0f, false, {straight[0].mapId, -9064.7f, -320.6f, 73.9f});
+    std::cout << "join, trips 722 and 735: points " << trip722.candidates[0].ask.point << " and "
+              << trip735.candidates[0].ask.point << "\n";
+    Check(trip722.candidates.size() == 1 && trip722.candidates[0].ask.point == 37 && trip735.candidates.size() == 1 &&
+              trip735.candidates[0].ask.point == 40,
+          "join, a link that runs away: trips 722 and 735 join where they did, by one ask");
+
+    // Searched over drawn links with bends and hairpins: a mesh with ways to some points only
+    int joins = 0;
+    int cameBack = 0;
+    int broken = 0;
+    int extraAsks = 0;
+    int order = 0;
+    for (int seed = 0; seed < 20000; ++seed)
+    {
+        std::mt19937 random(static_cast<std::uint32_t>(seed));
+        auto const draw = [&random](float low, float high)
+        { return std::uniform_real_distribution<float>(low, high)(random); };
+        std::vector<Point> points = {{0, 0.0f, 0.0f, 0.0f}};
+        float heading = draw(0.0f, 6.2831853f);
+        int const count = 10 + static_cast<int>(random() % 90);
+        while (static_cast<int>(points.size()) < count)
+        {
+            Point const last = points.back();
+            points.push_back({0, last.x + 4.0f * std::cos(heading), last.y + 4.0f * std::sin(heading), 0.0f});
+            unsigned const turn = random() % 20;
+            heading += turn == 0 ? 3.0f : turn == 1 ? draw(-1.6f, 1.6f) : draw(-0.1f, 0.1f);
+        }
+        Point const bot{0, draw(-90.0f, 90.0f), draw(-90.0f, 90.0f), 0.0f};
+        bool const first = random() % 2 != 0;
+        Asked asked = askOf(points, random() % 2 != 0, first, draw(0.0f, 60.0f), random() % 4 == 0, bot);
+        std::uint32_t const salt = random();
+        auto const mesh = [&](Point const& to) -> std::optional<float>
+        {
+            std::uint32_t const drawn = (static_cast<std::uint32_t>(std::fabs(to.x) * 977.0f) ^
+                                         static_cast<std::uint32_t>(std::fabs(to.y) * 1553.0f) ^ salt) *
+                                            2654435761u >>
+                                        28;
+            if (drawn < 3)
+                return std::nullopt;
+            return TravelRoute::Distance(bot, to) * (1.0f + 0.1f * static_cast<float>(drawn - 3));
+        };
+        std::vector<std::optional<float>> walked;
+        int stored = 0;
+        for (JoinCandidate const& candidate : asked.candidates)
+        {
+            walked.push_back(mesh(candidate.ask.to));
+            stored += candidate.ask.point != TravelWalk::NO_POINT;
+        }
+        extraAsks += stored == 2;
+        order += stored > 2 || (stored == 2 && asked.candidates[0].ask.point <= asked.candidates[1].ask.point &&
+                                asked.candidates[0].ask.point != TravelWalk::NO_POINT &&
+                                asked.candidates[1].ask.point != TravelWalk::NO_POINT);
+        if (!TravelLegs::TakeJoin(asked.trip, asked.candidates, walked) || asked.trip.waypoints[1].node != 1)
+            continue;
+        Point const& at = asked.trip.waypoints[1].at;
+        std::size_t joined = points.size();
+        for (std::size_t index = 0; index < points.size() && joined == points.size(); ++index)
+            if (TravelRoute::Distance(points[index], at) < 0.001f)
+                joined = index;
+        if (joined == points.size() || joined == 0)
+            continue;  // the link's start is its node, no stored point's join
+        ++joins;
+        std::size_t nearest = joined;
+        for (std::size_t index = joined + 1; index < points.size(); ++index)
+            if (TravelRoute::Distance(bot, points[index]) < TravelRoute::Distance(bot, points[nearest]))
+                nearest = index;
+        if (TravelRoute::Distance(bot, points[nearest]) >= TravelRoute::Distance(bot, at) - TravelWalk::REACH_YARDS)
+            continue;
+        ++cameBack;
+        // A later point nearer to the bot: right only where its way is none or over the bound (at most LEAVE_YARDS, or
+        // the route's yards to it, which are no less than the joined point's and the points' between)
+        std::optional<float> const way = mesh(points[nearest]);
+        float yards = TravelRoute::Distance(bot, at);
+        for (std::size_t index = joined + 1; index <= nearest; ++index)
+            yards += TravelRoute::Distance(points[index - 1], points[index]);
+        broken += way && *way <= std::min(yards, TravelLegs::LEAVE_YARDS);
+    }
+    std::cout << "join, drawn links: " << joins << " joins at a stored point, " << extraAsks << " with a second ask, "
+              << cameBack << " with a nearer later point the mesh had no way to, " << broken << " broken\n";
+    Check(joins > 2000 && extraAsks > 500 && cameBack > 50, "join, drawn links: both kinds of link are drawn");
+    Check(!broken, "join, drawn links: no later point of the joined link is 10 yd nearer unless the mesh had no way");
+    Check(!order, "join, drawn links: at most one more ask a link, its later point first");
+}
+
 // pathing-2 PB13f: a portal's own use forgets the walk's order, so its landing moves nothing; a foreign teleport
 // before the use, or on a walk, is measured from the order and still moves the trip
 void CheckPortalLanding()
@@ -5249,6 +5603,431 @@ void CheckPortalLanding()
     Order const walking = given;
     Check(TravelLegs::TeleportMoves(walking.To(LANDING)) && !TravelLegs::TeleportMoves(walking.To(50.0f)),
           "portal landing: a foreign teleport on a walk moves the trip, a short hop does not");
+}
+
+// Pathing-2 PB11a: the search over drawn routes for the invariant of an order through a node (TravelWalkRules.h, before
+// ThroughTarget). A drawn walk leg: links that turn by up to 180 degrees at each node, with stored points (some stored
+// against the walk, some sparse, some links without any). Its ground either lies between ridges (the mesh's way follows
+// the links, each lane 4 to 8 yd beside the straight line, so a hairpin's lanes lie close) or is open (the way is the
+// straight line). The walker runs its last order between ticks, stands at its end, and may be stopped anywhere, pushed
+// aside and made to order anew; the follower's tick is the rules' own calls in the order PB11b makes them
+enum class ThroughMutant
+{
+    None,
+    NoNote,           // NotePassed is never called
+    NoNearness,       // (c) left out: the mesh's way is taken wherever it runs
+    NoteAfterFailure  // a failure is read before the pass is booked
+};
+
+struct DrawnRoute
+{
+    std::vector<Point> nodes;
+    std::vector<std::vector<Point>> links;  // stored points, in walking order
+    std::vector<bool> reversed;             // held the other way round, as PickRows finds them
+    std::vector<Point> ground;              // the walkable line through all nodes
+    std::vector<float> yards;               // along the ground, per ground point
+    std::vector<float> nodeYards;           // along the ground, per node
+    bool open{false};
+};
+
+struct ThroughRun
+{
+    bool passedInOrder{true};  // every node passed once, in order, near it or on the next link's line
+    bool nothingBehind{true};
+    bool oneOutcome{true};
+    bool blameRight{true};
+    bool neverStood{true};
+    int through{0};  // nodes passed on an order through them
+    int refused{0};  // nodes whose order (c) refused
+
+    bool All() const { return passedInOrder && nothingBehind && oneOutcome && blameRight && neverStood; }
+};
+
+float YardsToSegment(Point const& at, Point const& a, Point const& b)
+{
+    return TravelWalk::FootOn(std::vector<Point>{}, false, at, a, b).away;
+}
+
+DrawnRoute DrawRoute(std::mt19937& random, float shortest)
+{
+    auto const draw = [&random](float low, float high)
+    { return std::uniform_real_distribution<float>(low, high)(random); };
+    for (;;)
+    {
+        DrawnRoute route;
+        route.open = draw(0.0f, 1.0f) < 0.4f;
+        std::size_t const count = 3 + random() % 6;
+        float heading = 0.0f;
+        route.nodes.push_back({0, 0.0f, 0.0f, 0.0f});
+        route.ground.push_back(route.nodes.back());
+        for (std::size_t link = 0; link < count; ++link)
+        {
+            // A third of the bends are slight, the rest anything up to a hairpin
+            float const bend = draw(0.0f, 1.0f) < 0.33f ? 0.3f : 3.14159265f;
+            heading += draw(-bend, bend);
+            float const length = draw(shortest, 220.0f);
+            float const lane = route.open ? 0.0f : draw(4.0f, 8.0f);
+            float const spacing = draw(0.0f, 1.0f) < 0.2f ? draw(40.0f, 120.0f) : draw(4.0f, 12.0f);
+            Point const from = route.nodes.back();
+            auto const at = [&](float along, float aside)
+            {
+                return Point{0, from.x + along * std::cos(heading) - aside * std::sin(heading),
+                             from.y + along * std::sin(heading) + aside * std::cos(heading), 0.0f};
+            };
+            std::vector<Point> points;
+            bool const bare = draw(0.0f, 1.0f) < 0.1f;
+            if (!bare)
+            {
+                points.push_back(from);
+                for (float along = spacing; along < length - 3.0f; along += spacing)
+                    points.push_back(at(along, lane));
+                points.push_back(at(length, 0.0f));
+            }
+            for (Point const& point : points)
+                if (TravelWalk::Distance(point, route.ground.back()) > 0.0f)
+                    route.ground.push_back(point);
+            route.nodes.push_back(at(length, 0.0f));
+            if (bare)
+                route.ground.push_back(route.nodes.back());
+            route.reversed.push_back(random() % 2 == 0);
+            route.links.push_back(std::move(points));
+        }
+        // A node that lies on the link before the one that leads to it is passed there, as before this step: not drawn
+        bool apart = true;
+        for (std::size_t link = 0; link + 1 < count; ++link)
+            apart = apart && TravelWalk::FootOn(route.links[link], false, route.nodes[link + 2], route.nodes[link],
+                                                route.nodes[link + 1])
+                                     .away > 12.0f;
+        if (!apart)
+            continue;
+        route.yards.push_back(0.0f);
+        for (std::size_t index = 1; index < route.ground.size(); ++index)
+            route.yards.push_back(route.yards.back() +
+                                  TravelWalk::Distance(route.ground[index - 1], route.ground[index]));
+        std::size_t index = 0;
+        for (Point const& node : route.nodes)
+        {
+            while (TravelWalk::Distance(route.ground[index], node) > 0.001f)
+                ++index;
+            route.nodeYards.push_back(route.yards[index]);
+        }
+        return route;
+    }
+}
+
+ThroughRun WalkDrawnRoute(DrawnRoute const& route, std::mt19937& random, float speed, float longestTick,
+                          bool interrupted, ThroughMutant mutant)
+{
+    auto const draw = [&random](float low, float high)
+    { return std::uniform_real_distribution<float>(low, high)(random); };
+    ThroughRun run;
+    std::size_t const count = route.links.size();
+    std::vector<std::uint32_t> nodes;
+    for (std::uint32_t node = 0; node <= count; ++node)
+        nodes.push_back(node);
+    Trip trip;
+    // A leg after it, so that its last node is no goal; no clock runs out in here
+    trip.legs = {MakeLeg(LegType::Walk, route.nodes.front(), route.nodes.back(), nodes, 1e5f),
+                 MakeLeg(LegType::Walk, route.nodes.back(), {0, 9e4f, 9e4f, 0.0f}, {}, 1e5f)};
+    TravelLegs::StartLeg(trip, 0, 1000, [&route](std::uint32_t node) { return route.nodes[node]; });
+    if (trip.waypoints.size() != count + 1)
+        return {false, false, false, false, false};
+
+    using Row = TravelLegs::LinkRowOf<std::vector<Point>>;
+    auto const linkOf = [&route](std::uint32_t from, std::uint32_t)
+    {
+        std::vector<Point> points = route.links[from];
+        if (route.reversed[from])
+            std::reverse(points.begin(), points.end());
+        return Row{points, route.reversed[from], points.empty() ? TravelWalk::NO_LINK : from};
+    };
+    // The place on the ground after so many yards
+    auto const placeAt = [&route](float yards)
+    {
+        for (std::size_t index = 1; index < route.ground.size(); ++index)
+            if (yards <= route.yards[index])
+            {
+                Point const& a = route.ground[index - 1];
+                Point const& b = route.ground[index];
+                float const share = (yards - route.yards[index - 1]) / (route.yards[index] - route.yards[index - 1]);
+                return Point{0, a.x + (b.x - a.x) * share, a.y + (b.y - a.y) * share, 0.0f};
+            }
+        return route.ground.back();
+    };
+
+    Point bot = route.nodes.front();
+    float truth = 0.0f;        // the bot's yards along the ground between ridges
+    float aside = 0.0f;        // how far it was pushed off the ground
+    bool passedAside = false;  // the last pass was booked there, on the next lane: the bot walks back to its node first
+    std::vector<Point> way{bot};
+    std::vector<float> wayTruth{0.0f};
+    std::vector<int> booked(count, 0);
+    std::vector<float> nearest(count + 1, 1e9f);  // the walked line's least yards to each node
+    std::vector<bool> refusedAt(count + 1, false);
+    std::size_t reachedNodes = 1;  // nodes the walked line came to, in order: the next one is watched
+    nearest[0] = 0.0f;
+    int const failTick = static_cast<int>(random() % 40);
+    float orderedTo = -1.0f;
+    bool stopped = false;
+
+    for (int tick = 0; tick < 1500; ++tick)
+    {
+        // The follower's tick
+        std::uint32_t const before = trip.next;
+        bool const byThrough = trip.walk.through;
+        auto const blame = [&]
+        {
+            // Between ridges only is the bot's link known; near a node either of its links is right
+            if (tick != failTick || route.open || aside > 0.0f)
+                return;
+            std::pair<std::uint32_t, std::uint32_t> const named = TravelLegs::StuckEdge(trip);
+            if (named.first == TravelLegs::NO_NODE)
+                return;
+            if (passedAside && truth < route.nodeYards[named.first])
+                return;
+            float const slack = TravelLegs::WAYPOINT_YARDS + 0.1f;
+            run.blameRight = run.blameRight && truth >= route.nodeYards[named.first] - slack &&
+                             truth <= route.nodeYards[named.second] + slack;
+        };
+        if (mutant == ThroughMutant::NoteAfterFailure)
+            blame();
+        if (mutant != ThroughMutant::NoNote)
+            if (std::optional<TravelWalk::LinkWalk> const left = TravelLegs::NotePassed(trip, bot, linkOf))
+            {
+                ++booked[left->from];
+                ++run.through;
+                passedAside = aside > 0.0f;
+                float const line =
+                    TravelWalk::FootOn(route.links[before], false, bot, route.nodes[before], route.nodes[before + 1])
+                        .away;
+                run.passedInOrder = run.passedInOrder && trip.next == before + 1 &&
+                                    (nearest[before] <= TravelLegs::WAYPOINT_YARDS + 0.01f ||
+                                     (interrupted && line <= TravelWalk::REACH_YARDS));
+            }
+        if (mutant != ThroughMutant::NoteAfterFailure)
+            blame();
+        TravelWalk::LinkWalk const walkBefore = trip.walk;
+        std::uint32_t const nextBefore = trip.next;
+        Decision const step = Step(trip, At(bot, 1000));
+        std::pair<std::uint32_t, std::uint32_t> const edge = TravelLegs::StuckEdge(trip);
+        if (walkBefore.Active() && !walkBefore.On(edge.first, edge.second))
+        {
+            ++booked[walkBefore.from];
+            trip.walk = {};
+        }
+        for (std::uint32_t node = nextBefore; node < trip.next; ++node)
+            run.passedInOrder =
+                run.passedInOrder && TravelWalk::Distance(bot, route.nodes[node]) <= TravelLegs::WAYPOINT_YARDS;
+        if (step.act == Act::Done)
+        {
+            for (int const outcomes : booked)
+                run.oneOutcome = run.oneOutcome && outcomes == 1;
+            for (std::size_t node = 1; node < count; ++node)
+                run.refused += refusedAt[node];
+            return run;
+        }
+        if (step.act != Act::Walk)
+            break;
+
+        // The order: the link's own (WalkLinkTarget), else through its node
+        Row const row = linkOf(edge.first, edge.second);
+        Point const& far = route.nodes[edge.second];
+        if (!trip.walk.On(edge.first, edge.second))
+            TravelWalk::Begin(trip.walk, edge.first, edge.second, row.link, row.points, row.reversed,
+                              route.nodes[edge.first], far);
+        std::uint32_t const own = TravelWalk::Target(trip.walk, row.points, bot, far);
+        Point target = own == TravelWalk::NO_POINT ? far : TravelWalk::PointAt(row.points, row.reversed, own);
+
+        // The mesh's way to a place, with the ground's yards of its points between ridges
+        auto const search = [&](Point const& to, std::uint32_t link, std::vector<float>& yards)
+        {
+            std::vector<Point> points{bot};
+            yards = {truth};
+            float goal = route.nodeYards[link];
+            for (std::size_t index = 0; index < route.ground.size(); ++index)
+                if (route.yards[index] >= route.nodeYards[link] && route.yards[index] <= route.nodeYards[link + 1] &&
+                    TravelWalk::Distance(route.ground[index], to) < 0.001f)
+                    goal = route.yards[index];
+            if (!route.open)
+            {
+                if (goal >= truth)
+                {
+                    for (std::size_t index = 0; index < route.ground.size(); ++index)
+                        if (route.yards[index] > truth && route.yards[index] < goal)
+                        {
+                            points.push_back(route.ground[index]);
+                            yards.push_back(route.yards[index]);
+                        }
+                }
+                else
+                {
+                    for (std::size_t index = route.ground.size(); index-- > 0;)
+                        if (route.yards[index] < truth && route.yards[index] > goal)
+                        {
+                            points.push_back(route.ground[index]);
+                            yards.push_back(route.yards[index]);
+                        }
+                }
+            }
+            points.push_back(to);
+            yards.push_back(goal);
+            return points;
+        };
+        std::vector<float> yards;
+        std::vector<Point> found;
+        std::uint32_t targetLink = edge.first;
+        while (std::optional<TravelLegs::ThroughOrder> const order = TravelLegs::OrderThrough(trip, bot, linkOf))
+        {
+            std::vector<Point> const beyond = search(order->at, edge.second, yards);
+            TravelWalk::EngineAnswer answer;
+            answer.result = true;
+            answer.type = TravelWalk::PATH_NORMAL;
+            bool const taken =
+                TravelWalk::JudgeThrough(trip.walk, order->point, answer,
+                                         mutant == ThroughMutant::NoNearness ? std::vector<Point>{far} : beyond, far);
+            if (taken)
+            {
+                target = order->at;
+                targetLink = edge.second;
+                found = beyond;
+                break;
+            }
+            // Refused before any order ran through: the bot halts at the node, as without the rule
+            if (!trip.walk.through)
+                refusedAt[edge.second] = true;
+        }
+        if (found.empty())
+            found = search(target, targetLink, yards);
+
+        // Nothing behind: not behind a node the walked line came to, nor behind the bot on the ground
+        float const targetYards = yards.back();
+        run.nothingBehind = run.nothingBehind && targetYards >= route.nodeYards[reachedNodes - 1] - 0.01f &&
+                            (route.open || targetYards >= truth - TravelLegs::WAYPOINT_YARDS);
+        if (targetYards != orderedTo || stopped)
+        {
+            way = found;
+            wayTruth = yards;
+            orderedTo = targetYards;
+            stopped = false;
+        }
+        if (byThrough && trip.next == before && !trip.walk.through)
+            run.passedInOrder = false;  // an order through the node was taken back
+
+        // The bot runs until the next tick
+        float left = draw(0.1f, longestTick) * speed;
+        bool const stop = interrupted && draw(0.0f, 1.0f) < 0.1f;
+        if (stop)
+            left *= draw(0.0f, 1.0f);
+        while (way.size() > 1 && left > 0.0f)
+        {
+            float const piece = TravelWalk::Distance(way[0], way[1]);
+            float const share = piece > left ? left / piece : 1.0f;
+            Point const to{0, way[0].x + (way[1].x - way[0].x) * share, way[0].y + (way[1].y - way[0].y) * share, 0.0f};
+            // The nodes to come only: a drawn route may cross itself
+            for (std::size_t node = trip.next; node <= count && node <= trip.next + 1; ++node)
+                nearest[node] = std::min(nearest[node], YardsToSegment(route.nodes[node], way[0], to));
+            truth = wayTruth[0] + (wayTruth[1] - wayTruth[0]) * share;
+            bot = to;
+            left -= piece;
+            if (share < 1.0f)
+            {
+                way[0] = to;
+                wayTruth[0] = truth;
+                break;
+            }
+            aside = 0.0f;  // back on the ground
+            way.erase(way.begin());
+            wayTruth.erase(wayTruth.begin());
+        }
+        // The nodes come to, in order; between ridges by the ground's own yards
+        while (reachedNodes <= count &&
+               (route.open ? trip.next > reachedNodes || (trip.next == reachedNodes && nearest[reachedNodes] < 0.5f)
+                           : truth > route.nodeYards[reachedNodes]))
+            ++reachedNodes;
+        if (way.size() == 1 && left > 0.0f && !stop)
+            for (std::size_t node = 1; node < count; ++node)
+                if (!refusedAt[node] && TravelWalk::Distance(bot, route.nodes[node]) < 0.5f)
+                    run.neverStood = false;
+        if (stop)
+        {
+            stopped = true;
+            if (random() % 2)
+            {
+                aside = draw(1.0f, 30.0f);
+                float const heading = draw(0.0f, 6.2831853f);
+                Point const ground = route.open ? bot : placeAt(truth);
+                Point const pushed{0, ground.x + aside * std::cos(heading), ground.y + aside * std::sin(heading), 0.0f};
+                // Not onto the node after the next: StepLeg skips a link so, as before this step
+                if (trip.next < count &&
+                    TravelWalk::Distance(pushed, route.nodes[trip.next + 1]) <= TravelLegs::WAYPOINT_YARDS)
+                    aside = 0.0f;
+                else
+                    bot = pushed;
+            }
+        }
+    }
+    run.passedInOrder = false;  // the walk never ended
+    return run;
+}
+
+void CheckThroughNodes()
+{
+    struct Tally
+    {
+        int routes{0};
+        int order{0};
+        int behind{0};
+        int outcome{0};
+        int blame{0};
+        int stood{0};
+        int through{0};
+        int refused{0};
+    };
+    // steady: ticks up to 5 s and no link shorter than such a tick's walk, where the bot must never stand at a node
+    auto const search = [](ThroughMutant mutant, bool steady, bool interrupted, int routes)
+    {
+        Tally tally;
+        for (int seed = 0; seed < routes; ++seed)
+        {
+            std::mt19937 random(static_cast<std::uint32_t>(seed));
+            float const speed = seed % 2 ? 7.0f : 14.0f;
+            DrawnRoute const route = DrawRoute(random, steady ? speed * 5.0f + 5.0f : 13.0f);
+            ThroughRun const run = WalkDrawnRoute(route, random, speed, steady ? 5.0f : 6.0f, interrupted, mutant);
+            ++tally.routes;
+            tally.order += !run.passedInOrder;
+            tally.behind += !run.nothingBehind;
+            tally.outcome += !run.oneOutcome;
+            tally.blame += !run.blameRight;
+            tally.stood += steady && !run.neverStood;
+            tally.through += run.through;
+            tally.refused += run.refused;
+        }
+        std::cout << "through nodes: mutant " << static_cast<int>(mutant) << (steady ? " steady" : " any")
+                  << (interrupted ? " interrupted" : "") << ": " << tally.routes << " routes, " << tally.through
+                  << " nodes passed on an order through them, " << tally.refused << " refused; broken: order "
+                  << tally.order << ", behind " << tally.behind << ", outcome " << tally.outcome << ", blame "
+                  << tally.blame << ", stood " << tally.stood << "\n";
+        return tally;
+    };
+    constexpr int ROUTES = 4000;
+    for (bool const steady : {true, false})
+        for (bool const interrupted : {false, true})
+        {
+            Tally const tally = search(ThroughMutant::None, steady, interrupted, ROUTES);
+            Check(tally.through > ROUTES && tally.refused > 0,
+                  "through nodes: the drawn routes hold both kinds of node");
+            Check(!tally.order, "through nodes: every node is passed once and in order");
+            Check(!tally.behind, "through nodes: no order's target lies behind the bot");
+            Check(!tally.outcome, "through nodes: each link books one outcome, on itself");
+            Check(!tally.blame, "through nodes: a failure names the link the bot is on");
+            Check(!tally.stood, "through nodes: the bot never stands at an inner node");
+        }
+    Tally const noNote = search(ThroughMutant::NoNote, true, false, ROUTES);
+    Check(noNote.order > 0, "mutant killed: a node passed between two ticks is never noted");
+    Tally const noNearness = search(ThroughMutant::NoNearness, true, false, ROUTES);
+    Check(noNearness.order > 0, "mutant killed: a hairpin's corner is cut");
+    Tally const late = search(ThroughMutant::NoteAfterFailure, true, false, ROUTES);
+    Check(late.blame > 0, "mutant killed: a failure read before the pass names the link left");
 }
 
 int main()
@@ -5281,6 +6060,7 @@ int main()
     CheckMountTries();
     CheckLanding();
     CheckPlaces();
+    CheckClearLanding();
     CheckInTheAir();
     CheckFlyFlag();
     CheckFightStep();
@@ -5318,6 +6098,8 @@ int main()
     CheckNextDeadline();
     CheckWalkStartWord();
     CheckShortcuts();
+    CheckJoinComesBack();
+    CheckThroughNodes();
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

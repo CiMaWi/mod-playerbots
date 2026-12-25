@@ -108,14 +108,6 @@ struct PvpTestCcCounters
     X(TrackChases, "trackChases") \
     /* G2b: the lag applied, summed over the chases (mean = trackLagMs / trackChases) */ \
     X(TrackLagMs, "trackLagMs") \
-    /* G2c: paths whose interior waypoints were offset sideways */ \
-    X(PathOffsets, "pathOffsets") \
-    /* G2c: strafe legs started */ \
-    X(PathStrafes, "pathStrafes") \
-    /* G2c: cosmetic hops made */ \
-    X(PathHops, "pathHops") \
-    /* G2c: hops refused by the guards (edge, void, arc ray, landing) */ \
-    X(PathHopsRefused, "pathHopsRefused") \
     /* G2e: ms a healer could not see an alive partner (both sides count it) */ \
     X(PartnerLosLostMs, "partnerLosLostMs") \
     /* G3a: sum of the distance x10 from a healer/caster to the nearest melee on it (1 sample/s) */ \

@@ -610,6 +610,7 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& maste
     view.onFoot = held && !bot->IsInFlight() && !bot->GetTransport() && !PassengerOwnsTravel(*bot, *trip) &&
                   !trip->route.waiting && !trip->trip.descending && !trip->trip.offFirst.sinceMs;
     view.flight = flight;
+    view.riding = master.vessel != 0;
     view.refused =
         !FailedAttempts::IsPlaceRefused(
              travel.Failures(), {goal.GetMapId(), goal.GetPositionX(), goal.GetPositionY(), goal.GetPositionZ()}, now)
@@ -671,6 +672,7 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& maste
                 WaitBegins(bot, master, memo, FollowFar::CauseOf(memo.masterOff, apart), straight);
                 return true;
             }
+            TravelLegs::FollowOwnWay(travel.FollowState());
             LOG_DEBUG("playerbots", "[Route] follow_trip bot={} master={} yards={:.1f} flight={} map={}",
                       bot->GetGUID().GetCounter(), master.counter, straight, flight ? 1 : 0, goal.GetMapId());
             [[fallthrough]];

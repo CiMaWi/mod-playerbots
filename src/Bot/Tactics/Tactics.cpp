@@ -33,7 +33,6 @@
 #include "Item.h"
 #include "NaturalCast.h"
 #include "NaturalMove.h"
-#include "NaturalPath.h"
 #include "NaturalReaction.h"
 #include "NaturalTurn.h"
 #include "ObjectAccessor.h"
@@ -1545,7 +1544,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
             "  turn: {}, 180 in {} ms, error {:.1f} deg, correction {} %, keyboard {} %; turns {} (keyboard "
             "{}), corrections {}, packets {}, snaps {}, abandoned {}, cast waits {} ({} ms); last {} deg "
             "in {} ms, error {:.1f} deg, {} ms ago; turning {}",
-            NaturalFacingHere(botAI, nowMs) ? "on here" : "off here", params.MsFor180, params.ErrorDeg,
+            sPlayerbotAIConfig.NaturalFacing.Enable ? "on" : "off", params.MsFor180, params.ErrorDeg,
             params.CorrectionPct, params.KeyboardPct, turn.Turns, turn.KeyboardTurns, turn.Corrections, turn.Packets,
             turn.Snaps, turn.Abandons, turn.CastWaits, turn.CastWaitMs, turn.LastTurnDeg, turn.LastTurnDurMs,
             turn.LastErrorDeg, turn.LastTurnMs ? getMSTimeDiff(turn.LastTurnMs, nowMs) : 0u,
@@ -1566,22 +1565,6 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
             mode(TrackMode::Velocity), mode(TrackMode::Arc), mode(TrackMode::Juke), mode(TrackMode::Pattern),
             track.Capped, track.Unsticks, track.Restarts, TrackModeName(track.LastMode), track.LastLagMs,
             track.LastLeadYards, track.LastOffYards, track.LastMs ? getMSTimeDiff(track.LastMs, nowMs) : 0u);
-    }
-    // G2c: the natural paths (its numbers, what the bot walked)
-    {
-        PathBotState const& path = botAI->GetTactics().GetPathState();
-        PathParams const& params = path.Params;
-        PathConfig const& config = sPlayerbotAIConfig.NaturalPath;
-        handler->PSendSysMessage(
-            "  path: {}, offset {:.2f} yd, curves {}, strafes {} (every {} ms), hops {} (every {} ms), walk {}; paths "
-            "{} (offset points {}, refused {}, curved {}), strafes {} (refused {}), hops {} (refused {}, last {}), "
-            "walks {}; last shaped {} ms ago",
-            NaturalPathHere(botAI, nowMs) ? "on here" : "off here", config.OffsetsEnable ? params.OffsetYards : 0.0f,
-            config.CurvesEnable ? "on" : "off", config.StrafeEnable && params.Strafe ? "yes" : "no",
-            params.StrafeEveryMs, config.HopsEnable && params.Hops ? "yes" : "no", params.HopEveryMs,
-            config.WalkEnable ? "on" : "off", path.Paths, path.OffsetPoints, path.Dropped, path.Curves, path.Strafes,
-            path.StrafesRefused, path.Hops, path.HopsRefused, PathHopWhyName(path.LastHopWhy), path.Walks,
-            path.LastShapeMs ? getMSTimeDiff(path.LastShapeMs, nowMs) : 0u);
     }
     CcBotState const& cc = botAI->GetTactics().GetCcState();
     std::string ccRows;

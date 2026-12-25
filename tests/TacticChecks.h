@@ -17,7 +17,6 @@
 #include "FocusSample.h"
 #include "NaturalCast.h"
 #include "NaturalMove.h"
-#include "NaturalPath.h"
 #include "NaturalReaction.h"
 #include "NaturalReactionChecks.h"
 #include "NaturalTurn.h"
@@ -70,7 +69,6 @@ inline constexpr std::array<TacticSuite, 11> TACTIC_SUITES = {{
     {"fake", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunFakeChecks(check); }},
     {"turn", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunTurnChecks(check); }},
     {"track", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunTrackChecks(check); }},
-    {"path", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunPathChecks(check); }},
     {"growth",
      [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunSkillGrowthChecks(check); }},
     {"followers",

@@ -1875,28 +1875,26 @@ Playerbots.Natural.Trace.MaxRowsPerUnit = 200000
 # .reload config switches new traces only. An unknown value is logged and jsonl is used. Default: jsonl
 Playerbots.Natural.Trace.Format = "jsonl"
 
-# Natural facing and turning (G2a): in Contexts (a tactic scope; PvP fights only unless OutsidePvpInSight) a bot that
-# turns to its target at the four combat facing points (attack start, the facing action, a cast's start and a cast in
-# progress) no longer snaps to it at once: a turn is a minimum-jerk flick (angle(t) = from + d * (10u^3 - 15u^4 +
-# 6u^5), u = t / duration), its duration from the angle and the bot's Dexterity (MsFor180AtSkill1..99 for 180 degrees,
-# at least MinMs, about 15 % spread), an aim error drawn once per turn (log-normal, ErrorDegAtSkill1..99 degrees,
-# spread ErrorSigmaPct, less for a narrow turn), an optional correction sub-flick CorrectionDelayMinMs..MaxMs later
-# (chance CorrectionPctAtSkill1..99, leaving CorrectionResidualPct of the error), and a low-skill bot sometimes turns
-# at a constant KeyboardDegPerS (chance KeyboardPctAtSkill1..99). A cast needing facing waits while its target is
-# outside the core's 180-degree arc (the bot tries again after CastRetryMs); swings wait for the core's own arc. The
-# server orientation is written at every map update; a heartbeat packet follows only on a change of more than
-# PacketMinDeg at least PacketMinMs after the last one, and the turn's end goes out as soon as that rate allows.
-# A moving bot keeps the snap (its path sets its facing). OutsidePvpInSight 1: also out of PvP and
-# out of dungeons and raids, for a bot with a real player within InSightYards (the answer is kept InSightCacheMs).
-# Scripted raid and dungeon facing is untouched. Needs the Natural tactic in the bot's tactic mask (the test
-# constraint row tactics) like the other natural layers. tests/tactics-selftest (suite turn) checks the curve;
+# Natural facing and turning: a standing bot that turns to a target, a point or a direction (attack start, the facing
+# action, a cast's start and a cast in progress, a use) does not snap to it: a turn is a minimum-jerk flick
+# (angle(t) = from + d * (10u^3 - 15u^4 + 6u^5), u = t / duration), its duration from the angle and the bot's
+# Dexterity (MsFor180AtSkill1..99 for 180 degrees, at least MinMs, about 15 % spread), an aim error drawn once per turn
+# (log-normal, ErrorDegAtSkill1..99 degrees, spread ErrorSigmaPct, less for a narrow turn), an optional correction
+# sub-flick CorrectionDelayMinMs..MaxMs later (chance CorrectionPctAtSkill1..99, leaving CorrectionResidualPct of the
+# error), and a low-skill bot sometimes turns at a constant KeyboardDegPerS (chance KeyboardPctAtSkill1..99). A cast
+# needing facing waits while its target is outside the core's 180-degree arc (the bot tries again after CastRetryMs);
+# swings wait for the core's own arc. The server orientation is written at every map update; a heartbeat packet follows
+# only on a change of more than PacketMinDeg at least PacketMinMs after the last one, and the turn's end goes out as
+# soon as that rate allows. A moving bot keeps the snap: its path sets its facing (a running bot's turn is its curve).
+# A script that writes a bot's facing itself is untouched. tests/tactics-selftest (suite turn) checks the curve;
 # tactics show prints a "turn:" line; harness counters tactics.turnFlicks, turnWaitMs, faceFails. With
 # Playerbots.PerfMonEnabled the rows NaturalTurn::Step (the pre-gate cost), NaturalTurn::Face, NaturalTurn::Packet
-# (heartbeats sent by turns) and NaturalTurn::Snap (snaps at the four points while it is off for the bot) show the
-# cost and the packet counts. Default: off (the instant snap).
-Playerbots.Natural.Facing.Enable = 0
+# (heartbeats sent by turns) and NaturalTurn::Snap (snaps while it is off) show the cost and the packet counts.
+# Default: on. 0: the instant snap.
+Playerbots.Natural.Facing.Enable = 1
 
-# Natural chasing and tracking (G2b): in Contexts (as above) a bot chasing a target sees it as it was Lag ms ago (a
+# Natural chasing and tracking (G2b): in Contexts (a tactic scope; PvP fights only unless OutsidePvpInSight), with
+# the Natural tactic in its mask, a bot chasing a target sees it as it was Lag ms ago (a
 # ring of the target's past positions, one sample per SampleMs, RingSamples of them), the lag log-normal around
 # LagMsAtSkill1..99 (spread LagSigmaPct) and predicts where it is now by skill: below VelocityFromSkill it runs to
 # where it last saw the target; from there it extrapolates the velocity with a gain of GainPctAtSkill1..99 per cent of
@@ -1909,33 +1907,14 @@ Playerbots.Natural.Facing.Enable = 0
 # resurrect reach keep the exact point). SkipLeadRule 1: the old 3-yard lead rule of ReachCombatTo is skipped.
 # The ring takes a sample at most every SampleMs (wider when RingSamples must reach back over a long lag and history);
 # the chaser sees the newest sample at least its lag old. A moving chaser faces its path, so it faces the same point.
-# OutsidePvpInSight as in Facing. With Playerbots.PerfMonEnabled the row NaturalMove::Track shows the cost; tactics
-# counters trackChases and trackLagMs (the age of what it saw, summed); tests/tactics-selftest (suite track) checks it.
+# OutsidePvpInSight 1: also out of PvP and out of dungeons and raids, for a bot with a real player within
+# InSightYards (the answer is kept InSightCacheMs). With Playerbots.PerfMonEnabled the row NaturalMove::Track shows the
+# cost; tactics counters trackChases and trackLagMs (the age of what it saw, summed); tests/tactics-selftest (suite
+# track) checks it.
 # Default: off (the exact target position).
 Playerbots.Natural.Track.Enable = 0
 # RefreshMs (13e-decide): while the bot waits for its last tracked chase move (MoveTo's destination hold), a new
 # tracked point replaces it once that move is RefreshMs old and the point moved more than 1 yd; 0 keeps the hold.
-
-# Natural paths (G2c): moving bots do not run in perfect straight lines. With Enable 1 the interior waypoints of a
-# bot's mmap path are moved sideways by a draw of OffsetYardsAtSkill1..99 yards (larger at low skill, spread
-# OffsetSigmaPct per cent), each point validated by the collision check and a ground probe and dropped on failure; a
-# path shorter than MinLegYards stays straight. Needs the Natural tactic in the bot's mask and
-# the bot in Contexts (Arena,Battleground,World); OutsidePvpInSight, InSightYards and InSightCacheMs as in Facing.
-# Offsets.Enable 0 turns the offsets off while keeping the other parts. Each part below has its own flag, default 0:
-#   Curves.Enable  catmullrom curves on open ground
-#   Strafe.Enable  strafe splines (SetFacing) for ranged bots from Strafe.FromSkill, a leg of LegMinYards..LegMaxYards,
-#                  every EveryMsAtSkill50..99 ms, never while casting
-#   Hops.Enable    cosmetic hops on flat validated ground while running or kiting from Hops.FromSkill, every
-#                  EveryMsAtSkill60..99 ms, a leg of at most MaxLegYards, never within EdgeYards of an edge
-#   Walk.Enable    walking on short legs (at most Walk.MaxLegYards) out of combat
-# With Playerbots.PerfMonEnabled the rows NaturalPath::* show the cost; tactics counters pathOffsets, pathStrafes,
-# pathHops and pathHopsRefused; tests/tactics-selftest (suite path) checks it. Default: off (straight paths).
-Playerbots.Natural.Path.Enable = 0
-Playerbots.Natural.Path.Offsets.Enable = 1
-Playerbots.Natural.Path.Curves.Enable = 0
-Playerbots.Natural.Path.Strafe.Enable = 0
-Playerbots.Natural.Path.Hops.Enable = 0
-Playerbots.Natural.Path.Walk.Enable = 0
 
 # Honest world travel of persistent bots (in a living world; arena instances with Playerbots.ArenaOnly.Enable
 # or the arena role keep their own cycle). These bots are never resurrected in place, never take the stuck
@@ -2362,7 +2341,7 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 #   Cc          Arena,Battleground,World   crowd control use
 #   OwnCc       All                        own crowd control kept
 #   Fake        Arena,Battleground,World   fake casts
-#   Natural     All                        natural reaction, facing, tracking, paths (PvE: in sight of a real player)
+#   Natural     All                        natural reaction and tracking (PvE: in sight of a real player)
 
 # Crowd control and its avoidance: the numbers of the Cc and OwnCc tactics (all keys optional, the defaults
 # below; the Cc tactic reads them from G4b, OwnCc in later steps). The defaults are proposals, not tuned

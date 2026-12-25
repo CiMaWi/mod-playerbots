@@ -133,8 +133,8 @@ TravelWalk::StepAnswer NewRpgInternal::AskTravelPath(Player* bot, TravelWalk::Pr
     TravelWalk::StepAnswer answer;
     answer.result = path.CalculatePath(start.x, start.y, start.z, end.x, end.y, end.z, false);
     answer.type = path.GetPathType();
-    for (G3D::Vector3 const& point : path.GetPath())
-        answer.points.push_back({point.x, point.y, point.z});
+    answer.lake = path.GetCornerSearch().shore != 0;
+    answer.points = TravelWalk::WayPoints(path.GetPath(), path.GetCornerSearch().shore);
     answer.why = TravelWalk::SearchWhy(answer.type, path.GetSearchStatus());
     return answer;
 }
@@ -216,10 +216,10 @@ bool NewRpgTravelAction::MoveFarTo(WorldPosition dest, WorldPosition const& ownE
     bool moved = false;
     if (!refusedBefore)
         moved = !TravelLegs::HasWalkTarget(travel->trip, travel->bindInn)
-                    ? MoveFarToImpl(*travel, dest, ownEnd)
+                    ? OrderWalk(*travel, dest, ownEnd)
                     : TravelProgress::ContinueWalk(
                           travel->progress, [&] { return botAI->GetTravel().ReadTravelWalk(); },
-                          [&] { return MoveFarToImpl(*travel, dest, ownEnd); }, [&](char const* reason)
+                          [&] { return OrderWalk(*travel, dest, ownEnd); }, [&](char const* reason)
                           { botAI->GetTravel().TraceTravelInteraction("route_resume", reason); });
 
     TravelLegs::FailReason const refused = travel->walkRefused;
@@ -233,7 +233,26 @@ bool NewRpgTravelAction::MoveFarTo(WorldPosition dest, WorldPosition const& ownE
     return Arrive(*travel, true);
 }
 
-bool NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPosition dest, WorldPosition const& ownEnd)
+bool NewRpgTravelAction::OrderWalk(HeldTrip& travel, WorldPosition const& dest, WorldPosition const& ownEnd)
+{
+    TravelRoute::Point const at{bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    // At most the place beyond the node, the last one given beyond it, then dest: a refusal asks no farther place again
+    while (auto const beyond = TravelLegs::OrderThrough(travel.trip, at, NewRpgInternal::WalkLinkRow))
+    {
+        WorldPosition const place(beyond->at.mapId, beyond->at.x, beyond->at.y, beyond->at.z);
+        // The trip says at each tick that it walks to the node (Steering::WalkGoesTo): the order's end lies beyond it
+        if (std::optional<bool> const used =
+                MoveFarToImpl(travel, place, ownEnd == WorldPosition() ? dest : ownEnd, beyond->point))
+        {
+            travel.trip.lastTarget = beyond->at;
+            return *used;
+        }
+    }
+    return MoveFarToImpl(travel, dest, ownEnd, std::nullopt).value_or(false);
+}
+
+std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPosition dest, WorldPosition const& ownEnd,
+                                                      std::optional<std::uint32_t> through)
 {
     if (dest == WorldPosition())
         return false;
@@ -245,13 +264,19 @@ bool NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPosition dest, Wor
     // A route follower's waypoints are graph nodes: the route search avoids stuck edges itself (StuckBook), so no
     // avoided-spot memo is read here (a status's refusal is GoTo's step 2)
     bool const newDest = dest != travel.walkTo;
-    if (newDest)
+    auto const takeDest = [&]
     {
+        if (!newDest)
+            return;
         travel.walkTo = dest;
         travel.walkOrderAt = WorldPosition();
         travel.walkOrderMs = 0;
         travel.walkStill = 0;
-    }
+    };
+    // An order through a node becomes the walk's only once the mesh's way is judged: refused, the order it runs on
+    // stays
+    if (!through)
+        takeDest();
 
     // performance optimization
     if (!newDest && IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))
@@ -318,7 +343,21 @@ bool NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPosition dest, Wor
             walk && PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::LinkOrder") : nullptr);
         result = path.CalculatePath(dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ());
     }
-    if (walk)
+    G3D::Vector3 const& end = path.GetActualEndPosition();
+    uint32 const type = path.GetPathType();
+    float const lastStep = MeshMove::LastStep(path.GetPath());
+    float const endYards = dest.GetExactDist(end.x, end.y, end.z);
+    bool const carries = result && ::GoTo::Carried(type, endYards, TravelWalk::REACH_YARDS, yards);
+    if (through)
+    {
+        TravelWalk::EngineAnswer answer = ReadWalkAnswer(bot, path, result, dest);
+        answer.result = carries;
+        if (!TravelWalk::JudgeThrough(travel.trip.walk, *through, answer, path.GetPath(),
+                                      travel.trip.waypoints[travel.trip.next].at))
+            return std::nullopt;
+        takeDest();
+    }
+    else if (walk)
     {
         TravelWalk::Mode const mode = walk->mode;
         std::uint32_t const point = walk->point;
@@ -350,12 +389,7 @@ bool NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPosition dest, Wor
             return true;
         }
     }
-    G3D::Vector3 const& end = path.GetActualEndPosition();
-    uint32 const type = path.GetPathType();
-    float const lastStep = MeshMove::LastStep(path.GetPath());
-    float const endYards = dest.GetExactDist(end.x, end.y, end.z);
-    bool const carried = result && (!walk || walk->mode != TravelWalk::Mode::Refused) &&
-                         ::GoTo::Carried(type, endYards, TravelWalk::REACH_YARDS, yards);
+    bool const carried = carries && (!walk || walk->mode != TravelWalk::Mode::Refused);
     float const moved = travel.walkOrderAt == WorldPosition() ? std::numeric_limits<float>::max()
                                                               : bot->GetExactDist(travel.walkOrderAt);
     std::uint8_t const strikesBefore = travel.walkStill;
@@ -397,9 +431,10 @@ bool NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPosition dest, Wor
     if (!MoveCounted(bot->GetMapId(), end.x, end.y, end.z, MeshMove::Kind::TravelWalk, path))
         return false;
     // AT61b: the order is the carried path's end; the walk's own end is ownEnd, else dest (the walk's choice judges on
-    // to it)
-    WorldPosition const& own = ownEnd == WorldPosition() ? dest : ownEnd;
-    Steering::NoteWalkEnd(botAI, end.x, end.y, own.GetPositionX(), own.GetPositionY(), own.GetPositionZ(), own);
+    // to it). An order through a node ends at dest, beyond the node the trip walks to
+    WorldPosition const& place = ownEnd == WorldPosition() ? dest : ownEnd;
+    WorldPosition const& own = through ? dest : place;
+    Steering::NoteWalkEnd(botAI, end.x, end.y, own.GetPositionX(), own.GetPositionY(), own.GetPositionZ(), place);
     // WT64i traces (debug log only, no fix): an order taken again without motion (a still strike; the next such order
     // is refused) with the spline it left, and an order beyond the local range taken on its gain alone (LEG_GAIN_YARDS:
     // its end out of reach of dest); the bot's next order or its leg's end says how each ended

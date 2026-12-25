@@ -146,6 +146,23 @@ void CountReadings()
     r.Update(460, 0, {0.0f, 0.0f}, 9.0f, true);
     Check(r.stops == 3 && r.offMax < 9.0f, "stops: an update with no time counts nothing");
 }
+
+void JumpsAndBends()
+{
+    Readings r;
+    r.speed = 7.0f;
+    r.Order(0, {}, {1.0f, 0.0f}, true);
+    r.Update(50, 50, {0.35f, 0.0f}, 0.0f, true);
+    r.Update(100, 50, {0.35f, 0.0f}, 0.0f, true);
+    Check(r.jumps == 0 && Near(r.jumpMax, 0.0f) && Near(r.bendMax, 0.0f), "jump, bend: none on a steady run");
+    r.Update(400, 300, {0.35f, 0.0f}, 0.0f, true);
+    r.Update(450, 50, {2.1f, 0.0f}, 0.0f, true);
+    Check(r.jumps == 0 && Near(r.jumpMax, 1.75f), "jump: the way of a slow update, made in the next one, is none");
+    r.Update(500, 50, {0.0f, 0.35f}, 0.0f, true);
+    Check(Near(r.bendMax, PI / 2.0f), "bend: a corner turned at once");
+    r.Update(550, 50, {-1.8f, 0.0f}, 0.0f, true);
+    Check(r.jumps == 1, "jump: back to where an order began");
+}
 }  // namespace
 
 int main()
@@ -155,6 +172,7 @@ int main()
     Circle();
     Lead();
     CountReadings();
+    JumpsAndBends();
     std::printf("awareness-redirect: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

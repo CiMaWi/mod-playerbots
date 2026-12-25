@@ -17,7 +17,6 @@
 #include "MapMgr.h"
 #include "NaturalCast.h"
 #include "NaturalMove.h"
-#include "NaturalPath.h"
 #include "NaturalReaction.h"
 #include "NaturalTrace.h"
 #include "NaturalTurn.h"
@@ -62,12 +61,6 @@ void FillParams(TrackBotState& state, uint8 skill, BotAttributeValues const& att
     PlayerbotAIConfig const& config = sPlayerbotAIConfig;
     state.Params = ComputeTrackParams(skill, attributes, config.SkillGate.CurveExponent, config.NaturalTrack);
 }
-
-void FillParams(PathBotState& state, uint8 skill, BotAttributeValues const& attributes, uint8 /*effort*/)
-{
-    PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-    state.Params = ComputePathParams(skill, attributes, config.SkillGate.CurveExponent, config.NaturalPath);
-}
 }  // namespace
 
 BotTactics::BotTactics(PlayerbotAI* botAI, Player* bot, BotSkill& botSkill) : botAI(botAI), bot(bot), botSkill(botSkill)
@@ -89,7 +82,7 @@ void PlayerbotAI::SetPvpSkill(uint8 skill, uint8 firstRoll)
 
 void BotTactics::SetSkill(uint8 skill)
 {
-    // The tactic states' numbers (crowd control, fake, facing, tracking, paths), whatever
+    // The tactic states' numbers (crowd control, fake, facing, tracking), whatever
     // their Enable says; skill 0 gives the skill-99 values. Only the states that exist: an accessor that makes one
     // later computes them from the same skill (FillParams)
     BotAttributeValues const& attributes = botSkill.GetAttributes();
@@ -102,8 +95,6 @@ void BotTactics::SetSkill(uint8 skill)
         FillParams(*turnState, skill, attributes, effort);
     if (trackState)
         FillParams(*trackState, skill, attributes, effort);
-    if (pathState)
-        FillParams(*pathState, skill, attributes, effort);
 }
 
 CcBotState& BotTactics::GetCcState()
@@ -148,17 +139,6 @@ TrackBotState& BotTactics::GetTrackState()
     }
 
     return *trackState;
-}
-
-PathBotState& BotTactics::GetPathState()
-{
-    if (!pathState)
-    {
-        pathState = std::make_unique<PathBotState>();
-        FillParams(*pathState, botAI->GetPvpSkill(), botSkill.GetAttributes(), botSkill.GetTacticGate().Effort);
-    }
-
-    return *pathState;
 }
 
 // The pre-gate stepper (G5e's fake cast, G2a's turn): UpdateAI calls it on every Player::Update while its work bit,
