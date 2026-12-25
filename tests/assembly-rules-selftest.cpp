@@ -515,6 +515,36 @@ void CandidatesTable()
     Check(!RecordOffer(request, {17, 0}), "no second offer in a round");
 }
 
+// WJ14: the look at the bot itself decides whether it is held, not the who entry's purpose at the last refresh
+void FreshLook()
+{
+    Tuning const tuning;
+    FailedMemory const memory;
+    uint32_t const now = 1000;
+    WhoEntry const asker = Who(1, WARRIOR, 20);
+    WhoSnapshot roster;
+    roster.Add(asker);
+    for (uint32_t const guid : {2u, 3u, 4u})
+    {
+        WhoEntry entry = Who(guid, PRIEST, 20);
+        entry.zoneId = asker.zoneId;
+        entry.purpose = guid == 2;  // 2 has left its group since the refresh, 3 has joined one since
+        entry.purposeKind = static_cast<uint8_t>(Kind::Company);
+        roster.Add(entry);
+    }
+    std::map<uint32_t, bool> const looks{{2, false}, {3, true}};  // 4 is not to be found
+    auto const held = [&looks](WhoEntry const& entry)
+    {
+        auto const look = looks.find(entry.guid);
+        return HeldAtOffer(look == looks.end() ? std::nullopt : std::optional<bool>(look->second));
+    };
+    Request request = MakeRequest({Role::Healer}, 15, 25, Steps({Step::Zone}), now + 600);
+    Check(Begin(request, memory, now, tuning) == Start::Ok, "WJ14: a healer request begins");
+    Check(Guids(Candidates(request, asker, roster, {}, held, tuning)) == std::set<uint32_t>{2},
+          "WJ14: held by the entry and free now is offered; free by the entry and held now, or not found, is not "
+          "(mutant: the entry's hold first)");
+}
+
 // WE6: a seat is offered to a bot whose spec role fills it, not to every bot of a class that could
 void SpecOffers()
 {
@@ -2254,6 +2284,7 @@ int main()
     WorthCities();
     StepOrder();
     CandidatesTable();
+    FreshLook();
     SpecOffers();
     Answers();
     OneSeat();

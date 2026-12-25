@@ -507,11 +507,17 @@ inline Start Begin(Request& request, FailedMemory const& memory, uint32_t now, T
 // group. A questing group that asks for itself (its purpose reopened as an elite request, not at Ready) holds them
 inline bool PurposeHolds(Kind kind, State state) { return kind != Kind::Questing || state != State::Ready; }
 
-// The who entry's part of `held`: its purpose at the refresh, if that holds the bot
+// The who entry's reading of a hold: its purpose at the refresh, if that holds the bot. A step's offers do not go by
+// it (HeldAtOffer)
 inline bool WhoHeld(Planner::WhoEntry const& entry)
 {
     return entry.purpose && PurposeHolds(static_cast<Kind>(entry.purposeKind), static_cast<State>(entry.purposeState));
 }
+
+// The `held` of a step's offers. `fresh` is the look at the bot itself now (PurposeHolds of the purpose its own group
+// or it has), which decides alone: a bot that just left a group is askable at once, whatever the who list still says.
+// No look (the bot is not to be found) holds it: it could not answer
+inline bool HeldAtOffer(std::optional<bool> fresh) { return fresh.value_or(true); }
 
 // Within a shout of the asker: the same map and instance, within the yell range (3D)
 inline bool InEarshot(Planner::WhoEntry const& asker, Planner::WhoEntry const& entry, Tuning const& tuning)
@@ -547,8 +553,8 @@ inline bool StepReaches(Step step, Planner::WhoEntry const& asker, Planner::WhoE
 }
 
 // The bots the current step may offer to: the asker's side, offerable, not held by a purpose, and fitting an open
-// slot by the role its spec fills (OfferedRoles) and level. `held(WhoEntry const&)` is the who entry's hold
-// (WhoHeld) or the caller's fresher check of the purpose's kind and state (PurposeHolds). Guild and earshot read the
+// slot by the role its spec fills (OfferedRoles) and level. `held(WhoEntry const&)` says whether a purpose holds the
+// entry against an offer (the desk: HeldAtOffer). Guild and earshot read the
 // whole snapshot, once per step start. Groups-2 GR19a: then, for a kind that OffersPersons, the persons the step
 // reaches by the same rules, by their roles (OfferedRoles), not in a group and not held; `knows(guid)` is the asker's
 // acquaintance score with the person (FriendMgr::Knows), its friendship from the friend score. The bots' offers come

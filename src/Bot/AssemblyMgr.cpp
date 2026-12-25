@@ -566,17 +566,15 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
     }
 
     std::shared_ptr<GroupPurposeMgr::View const> const purposes = GroupPurposeMgr::Instance().CurrentView();
-    // The who entry may be a refresh old: a bot it does not hold is checked again on the purpose view now (the world
-    // tick runs between map updates, so its group may be read). A questing group that plays holds nobody (WS20a)
+    // The who entry may be a refresh old, so the bot itself is looked at: its purpose on the view now (the world tick
+    // runs between map updates, so its group may be read). A questing group that plays holds nobody (WS20a)
     auto const held = [&purposes](Planner::WhoEntry const& entry)
     {
-        if (WhoHeld(entry))
-            return true;
         Player* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(entry.guid));
         if (!bot)
-            return true;
+            return HeldAtOffer(std::nullopt);
         std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::PurposeIn(*purposes, bot);
-        return purpose && PurposeHolds(purpose->kind, purpose->state);
+        return HeldAtOffer(purpose && PurposeHolds(purpose->kind, purpose->state));
     };
     // GR19a: a person's acquaintance score with the asker (the world thread's store)
     auto const knows = [&request](uint32 guid) { return FriendMgr::Knows(request.asker, guid); };
