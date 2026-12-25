@@ -51,6 +51,11 @@ namespace Ground
 enum class Origin : std::uint8_t;
 }
 
+namespace TravelLegs
+{
+struct RescueMove;  // TravelLegTypes.h
+}
+
 /// A base (composition) class for all new rpg actions
 /// All functions that may be shared by multiple actions should be declared here
 /// And we should make all actions composable instead of inheritable
@@ -99,8 +104,8 @@ protected:
     bool StandsOnSolidGround();
     // An off-mesh bot's way back onto the mesh (WorldTravel::OffMeshNext): hearth, else an unseen short move onto the
     // nearest floor that joins the graph, else onto the nearest; which one it took. snapOnly (a start's first refusal,
-    // pathing-2 PB.10): the move onto joined floor or nothing
-    WorldTravel::OffMeshRecovery RecoverOffMesh(bool snapOnly = false);
+    // pathing-2 PB.10): the move onto joined floor or nothing. move: what the short move did, if it came to one
+    WorldTravel::OffMeshRecovery RecoverOffMesh(bool snapOnly = false, TravelLegs::RescueMove* move = nullptr);
     // A place that hangs over the ground or stands on floor the graph does not join (a marker at a tower's top): the
     // nearest joined floor by it, else the place itself. A search round the place: once per place, not per tick
     WorldPosition OnJoinedFloor(WorldPosition const& place);
@@ -248,13 +253,13 @@ private:
         ::GoTo::Place place;
         uint32 status{0};
         uint32 statusStart{0};
-        uint32 moveSeq{0};    // the move stamp: counts the ends of the local orders given
-        uint32 lastMs{0};     // the last tick the local piece was served
-        bool ordered{false};  // a local order is under way
-        bool local{false};    // a local piece was ordered and its end is not seen yet (walkflush)
-        bool spent{false};    // Away's answer for the last tick
+        uint32 moveSeq{0};          // the move stamp: counts the ends of the local orders given
+        uint32 lastMs{0};           // the last tick the local piece was served
+        bool ordered{false};        // a local order is under way
+        bool local{false};          // a local piece was ordered and its end is not seen yet (walkflush)
+        bool spent{false};          // Away's answer for the last tick
         char const* lost{nullptr};  // the word of the last Failed (a literal), kept over its reset
-        ObjectGuid object;    // an approach's object, the place its region was searched at and the search's end
+        ObjectGuid object;          // an approach's object, the place its region was searched at and the search's end
         WorldPosition anchor;
         WorldPosition point;
         float reach{0.0f};       // the reach the region was asked for (GoTo::RepickStand)

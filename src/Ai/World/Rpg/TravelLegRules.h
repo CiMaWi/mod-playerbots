@@ -701,6 +701,16 @@ inline bool Resubmit(Trip& trip)
     return true;
 }
 
+// A start refused where the bot stood, and the rescue moved it onto joined floor: the trip asks its route once more
+// from there instead of ending (PD.5). Once per trip; false: the leg fails as NoRoute
+inline bool AskAfterRescue(Trip& trip, RescueMove const& move)
+{
+    if (trip.rescueAsked || !move.moved || !move.joined)
+        return false;
+    trip.rescueAsked = true;
+    return true;
+}
+
 // Routes begin and end with walks of 0 seconds (start or goal on a node); a 0-second walk whose ends lie apart is
 // walked, not skipped
 inline bool IsNoOp(Leg const& leg)

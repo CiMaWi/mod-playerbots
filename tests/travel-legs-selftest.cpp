@@ -953,6 +953,32 @@ void CheckWaypointsAndAnswers()
     Check(!TravelLegs::Resubmit(asking) && asking.replans == 0, "the fourth late answer fails the leg");
 }
 
+// PD13 (PD.5): after a start rescue the route is asked again only when the move put the bot on joined floor, once per
+// trip. The case's checks as (passed, name), so that the mutant is seen to fail it
+template <typename AskFn>
+std::vector<std::pair<bool, char const*>> RescueAskCase(AskFn ask)
+{
+    using TravelLegs::RescueMove;
+    Trip trip;
+    bool const stood = ask(trip, RescueMove{false, true}) || ask(trip, RescueMove{true, false});
+    bool const first = ask(trip, RescueMove{true, true});
+    bool const second = ask(trip, RescueMove{true, true});
+    return {{!stood, "rescue: no move onto joined floor, the trip ends as before"},
+            {first, "rescue: moved and joined asks the route once more"},
+            {!second && trip.replans == 0, "rescue: a second time the trip ends, and no replan is spent"}};
+}
+
+void CheckRescueAsk()
+{
+    for (auto const& [ok, name] : RescueAskCase(TravelLegs::AskAfterRescue))
+        Check(ok, name);
+    bool killed = false;
+    for (auto const& [ok, name] :
+         RescueAskCase([](Trip&, TravelLegs::RescueMove const& move) { return move.moved && move.joined; }))
+        killed = killed || !ok;
+    Check(killed, "mutant killed: asked again without bound");
+}
+
 void CheckResetAndDeadline()
 {
     // A far teleport (the portal's worldport) keeps the trip on its leg (StatusEnd::KeepsStatus, status-end); the kept
@@ -6056,6 +6082,7 @@ int main()
     CheckTimeouts();
     CheckProbedLimit();
     CheckStuckAndReplans();
+    CheckRescueAsk();
     CheckRefusedEnd();
     CheckStuckAvoid();
     CheckWrongMapAndFare();

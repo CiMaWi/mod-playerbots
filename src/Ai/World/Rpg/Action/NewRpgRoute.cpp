@@ -1330,13 +1330,21 @@ bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason
     }
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "replan", TravelLegs::FailWord(reason),
                        static_cast<float>(legSeconds), {{"leg", static_cast<float>(trip.legIdx + 1)}}, data.tripId);
+    AskRouteAgain(data);
+    return true;
+}
+
+void NewRpgTravelAction::AskRouteAgain(HeldTrip& data)
+{
+    TransportGeometry::DiscardMotion(*bot, data.passengerMotion);
+    TravelLegs::Trip& trip = data.trip;
+    trip.walk = {};
     trip.legs.clear();
     trip.legIdx = 0;
     trip.waypoints.clear();
     data.route.waiting = false;
     data.progress.Recover();
     data.failedMs = std::max<uint32>(getMSTime(), 1);  // 0 = no failed leg
-    return true;
 }
 
 bool NewRpgTravelAction::FlyDown(HeldTrip& data, TravelLegs::Decision const& down)

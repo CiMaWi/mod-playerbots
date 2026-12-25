@@ -400,6 +400,8 @@ private:
     // A route whose start reached no graph node (pathing PA160), or a walk with no polygon under the bot (PA199f): the
     // refusal at the bot's spot and its rescue on a floor nothing joined (joinsNone; FailedAttempts::Rules::RescueOf)
     bool StartRefused(HeldTrip& data, bool joinsNone);
+    // Drops the legs; the follower asks a new route from where the bot stands, REPLAN_DELAY_MS from now
+    void AskRouteAgain(HeldTrip& data);
     bool UsePortal(HeldTrip& data);
     bool UseStaticPortal(HeldTrip& data);
     bool TalkFlightMaster(HeldTrip& data);
