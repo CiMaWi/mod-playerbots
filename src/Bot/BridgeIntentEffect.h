@@ -57,6 +57,7 @@ namespace PlayerbotBridge
 // help a place, to come with it, or to go on as they like (SidePlan::Ask). The only act there, and there alone.
 // JoinGuild (join_guild, guilds WGU6c) the person asks for one guild with the bot (GuildBook::JudgePersonAsk): the bot
 // comes into the person's guild, out of its own in the same step, or its guild of bots invites the person.
+// GuildOrder (guild_order, guilds WGU6g) a guildmate asks the bot to make or gather an item for them, or cancels it.
 enum class Intent : uint8_t
 {
     Follow,
@@ -91,7 +92,8 @@ enum class Intent : uint8_t
     GroupAim,
     SideOrder,
     LeadWay,
-    JoinGuild
+    JoinGuild,
+    GuildOrder
 };
 
 enum class Result : uint8_t
@@ -173,7 +175,16 @@ enum class Refusal : uint8_t
     GuildLoyal,    // it is loyal to its guild.
     GuildFriends,  // its friends are in its guild.
     NotTaken,      // the bot's guild does not take the person.
-    AskOfficer     // another member of the bot's guild would have to invite.
+    AskOfficer,    // another member of the bot's guild would have to invite.
+    // GuildOrder (guilds WGU6g):
+    NoGuildmate,     // the person and the bot are not in one guild.
+    CannotMake,      // the bot neither makes nor gathers it, or its materials do not fit a mail.
+    ItemBound,       // it is bound to who makes it.
+    CrafterBusy,     // the bot has as many orders to work as it may.
+    TooManyOrders,   // the person has as many open orders as it may.
+    AlreadyOrdered,  // the person's order of it is open.
+    TooSoonAgain,    // one ended unfilled a moment ago.
+    NoOrder          // no open order to cancel.
 };
 
 // Formation only: the wire shapes, mapped to playerbots formations (close -> near, spread -> far, line -> line).
@@ -258,6 +269,7 @@ constexpr bool EndsStay(Intent operation)
         case Intent::ShareQuest:
         case Intent::AcceptQuest:
         case Intent::JoinGuild:
+        case Intent::GuildOrder:
             return false;
         case Intent::Follow:
         case Intent::Flee:

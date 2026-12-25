@@ -186,6 +186,8 @@ public:
     bool CancelOrder(uint32 order, uint32 person);
     // Any thread (the asker's own): what it wants made; queue only, and the next Update asks for it
     void PushWish(GuildOrderRules::Wish wish);
+    // Any thread: the bot tells the person of its order (Guilds::TellNotice), at the next update
+    void PushNotice(uint32 bot, uint32 person, char const* detail, std::vector<GuildOrderRules::Material> missing = {});
     // World thread. Finds the crafters of a wish and asks for its first order that is worth it
     GuildOrderRules::Chosen AskFor(GuildOrderRules::Wish const& wish);
     // Any thread (the bot's own): queue only, the next Update takes it
@@ -320,6 +322,7 @@ private:
     std::vector<GuildRules::MemberFacts> MembersOf(Entry const& entry, Guild const& guild, uint32 now) const;
     void TakeArrivals();
     void TakeWishes();
+    void TakeNotices();
     void TakeGiftWords();
     // The bots of a guild of either book, null when neither has it
     Guilds::BotMembers* BotsOf(uint32 guild);
@@ -412,6 +415,16 @@ private:
     std::mutex _wishesLock;
     std::vector<GuildOrderRules::Wish> _wishes;  // under the lock
     std::atomic<bool> _wishesQueued{false};
+    struct Notice
+    {
+        uint32 bot = 0;
+        uint32 person = 0;
+        char const* detail = nullptr;
+        std::vector<GuildOrderRules::Material> missing;
+    };
+    std::mutex _noticesLock;
+    std::vector<Notice> _notices;  // under the lock
+    std::atomic<bool> _noticesQueued{false};
     std::mutex _giftWordsLock;
     std::vector<GiftWord> _giftWords;  // under the lock
     std::atomic<bool> _giftWordsQueued{false};

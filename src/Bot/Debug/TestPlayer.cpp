@@ -409,6 +409,31 @@ bool TestPlayerMgr::HandleJoinGuildCommand(ChatHandler* handler, char const* arg
     return character->JoinGuild(handler, botName);
 }
 
+bool TestPlayerMgr::HandleGuildOrderCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string botName;
+    std::string what;
+    uint32 units = 0;
+    std::string item;
+    in >> botName >> what >> units;
+    std::getline(in >> std::ws, item);
+    if ((what != "make" && what != "cancel") || !units || item.empty())
+        return Fail(handler,
+                    "Usage: .playerbots testplayer guildorder [as=<test player>] <bot> make|cancel <units> "
+                    "<item name>");
+
+    return character->GuildOrder(handler, botName, what == "cancel", units, item);
+}
+
 bool TestPlayerMgr::HandleGuildAcceptCommand(ChatHandler* handler, char const* args)
 {
     if (!CheckEnabled(handler))
@@ -980,6 +1005,31 @@ bool TestPlayerMgr::Character::JoinGuild(ChatHandler* handler, std::string const
 
     handler->PSendSysMessage("Test player {} join_guild {}: {}", _name, botName, end);
     LOG_INFO("playerbots", "TestPlayer: {} join_guild {}: {}", _name, botName, end);
+    return true;
+}
+
+// guild_order's stand-in (guilds WGU6g): a refusal is the verb's result, said with its word, not a fault
+bool TestPlayerMgr::Character::GuildOrder(ChatHandler* handler, std::string const& botName, bool cancel, uint32 units,
+                                          std::string const& item)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(botName);
+    if (!bot || bot == player || !GET_PLAYERBOT_AI(bot))
+        return Fail(handler, Acore::StringFormat("{} is no bot that is online", botName));
+
+    uint32 const entry = PlayerbotBridge::PersonOrderItem(bot, player, item);
+    PlayerbotBridge::Refusal const why = entry ? PlayerbotBridge::PersonOrderAct(bot, player, entry, units, cancel)
+                                               : PlayerbotBridge::Refusal::CannotMake;
+    std::string const end = why != PlayerbotBridge::Refusal::None
+                                ? Acore::StringFormat("refused {}", PlayerbotBridge::RefusalWords(why).Word)
+                            : cancel ? "cancelled"
+                                     : "ordered";
+
+    handler->PSendSysMessage("Test player {} guildorder {}: {}", _name, botName, end);
+    LOG_INFO("playerbots", "TestPlayer: {} guildorder {}: {}", _name, botName, end);
     return true;
 }
 

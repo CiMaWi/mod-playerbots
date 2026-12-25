@@ -7,6 +7,8 @@
 #ifndef _PLAYERBOT_GUILDORDERPERSON_H
 #define _PLAYERBOT_GUILDORDERPERSON_H
 
+#include <vector>
+
 #include "Define.h"
 #include "GuildOrderRules.h"
 
@@ -30,6 +32,10 @@ struct PersonOrder
 PersonOrder PersonOrderOf(Player* bot, uint32 person, uint32 item, uint32 units);
 // Asks the bot for it: with Ask::Ask the order stands. Else also the guild book's own refusals (GuildBook::AskOrder)
 PersonOrder AskForPerson(Player* bot, uint32 person, uint32 item, uint32 units);
+
+// What the bot tells a person of its order: a starter for a reader, else a whisper; a person that is not online hears
+// nothing. `detail` is a DETAIL_SENTENCES row's (guild_order_short, _sent or _back), `missing` the short mail's
+void TellNotice(uint32 bot, uint32 person, char const* detail, std::vector<GuildOrderRules::Material> const& missing);
 
 // Fixture: playerbots guild order person <bot> <person> <item> [units=N]|cancel: the person's order, or the end of its
 // open ones with the bot; answers `FIXTURE order <bot>: ok, ..|gap, <why>`

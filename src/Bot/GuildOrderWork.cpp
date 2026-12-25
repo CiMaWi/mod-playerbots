@@ -264,6 +264,12 @@ void TellSent(PlayerbotAI* botAI, BankMail::MailSendOrder const& sent)
         return;
     }
     GuildOrderRules::Event const event = EventOf(ReadMark(sent.subject).leg);
+    // Guilds WGU6g: a person hears that its item, or its materials, are on the way
+    if (event == GuildOrderRules::Event::ProductSent || event == GuildOrderRules::Event::MaterialsReturned)
+        if (Order const* order = FindOrder(OrdersOf(GuidOf(bot))->toMake, sent.order); order && order->byPerson)
+            GuildBook::Instance().PushNotice(
+                GuidOf(bot), order->asker,
+                event == GuildOrderRules::Event::ProductSent ? "guild_order_sent" : "guild_order_back");
     if (!sent.money)
     {
         GuildBook::Instance().TellOrder(sent.order, GuidOf(bot), event);
@@ -440,6 +446,16 @@ bool TellOrderMails(Player* bot)
         if (!IsThere(mail, now) || now < mail->deliver_time)
             continue;
         MailRead const read = ReadOrderMail(bot, mail);
+        // Guilds WGU6g: a person's mail that goes back is told of once
+        if (read.step == MailStep::SendBack && read.hand != HandMail::None)
+            if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot); botAI && botAI->bankMail.toldReturn != mail->messageID)
+            {
+                botAI->bankMail.toldReturn = mail->messageID;
+                bool const missing = read.hand == HandMail::Short;
+                GuildBook::Instance().PushNotice(GuidOf(bot), mail->sender,
+                                                 missing ? "guild_order_short" : "guild_order_back",
+                                                 missing ? read.units : std::vector<Material>{});
+            }
         if (!read.tell || read.step == MailStep::SendBack)
             continue;
         Brought const brought = read.hand == HandMail::Accepted ? Brought{mail->messageID, read.units} : Brought{};

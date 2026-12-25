@@ -174,7 +174,7 @@ std::span<AbilityRow const> AbilityRows();
 
 // The number of Intent values (BridgeAbilities.cpp checks that each has a row). A new verb is appended to Intent and
 // given its row.
-constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::JoinGuild) + 1;
+constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::GuildOrder) + 1;
 
 // The refusals every row may give, in check order (Battleground, Travelling, Dead).
 std::span<Refusal const> CommonRefusals();
@@ -188,6 +188,11 @@ Refusal PersonJoinWord(Player* bot, Player* person);
 // bot is in the person's guild, or the person holds the invitation into the bot's. World thread
 Refusal PersonGuildWord(Player* bot, Player* person);
 Result PersonGuild(Player* bot, Player* person);
+// Guilds WGU6g: guild_order's item by its name, among what the bot makes or gathers and the person's open orders; 0 for
+// none. PersonOrderAct orders `units` of it from the bot, or cancels the person's order of it; None when done, else the
+// refusing term's word. World thread
+uint32_t PersonOrderItem(Player* bot, Player* person, std::string const& name);
+Refusal PersonOrderAct(Player* bot, Player* person, uint32_t item, uint32_t units, bool cancel);
 // Groups-2 GR20: group_aim's rule (CompanyRules::AimAsked) for the person and a quest of the bot's log (0: questing) or
 // a dungeon's finder id (groups-3 GC10), its refusing term's word; None when the person may set that aim. World thread
 Refusal PersonAimWord(Player* bot, Player* person, uint32_t questId, uint32_t dungeonId = 0);
@@ -411,7 +416,7 @@ inline constexpr TopicRow TopicTable[] = {{.Topic = BotStateTopic::Inventory,
                                            .Name = "guild",
                                            .Sentence = BridgeTexts::Lookups::GUILD_SENTENCE,
                                            .Params = {},
-                                           .Limit = 6,
+                                           .Limit = 9,
                                            .Lines = true}};
 
 constexpr bool TopicTableInOrder()

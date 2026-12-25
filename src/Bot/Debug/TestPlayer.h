@@ -77,6 +77,9 @@ public:
     // the bridge off (PlayerbotBridge::PersonGuildWord, then PersonGuild): refused with its word, joined or invited.
     // `guildaccept [as=<test player>]`: the person accepts the invitation it holds in the game's window
     static bool HandleJoinGuildCommand(ChatHandler* handler, char const* args);
+    // .playerbots testplayer guildorder [as=<test player>] <bot> make|cancel <units> <item name> (guilds WGU6g): the
+    // bridge's guild_order, for cases with no bridge
+    static bool HandleGuildOrderCommand(ChatHandler* handler, char const* args);
     static bool HandleGuildAcceptCommand(ChatHandler* handler, char const* args);
     // TestPlayerMail.cpp (guilds WGU6g). `mail [as=<test player>] <character> [item=<entry>:<units> ..] [money=N]
     // [cod=N]`: the client's CMSG_SEND_MAIL at the mailbox it stands at, from its backpack, a stack split as by hand.
@@ -183,6 +186,8 @@ private:
         bool Invite(ChatHandler* handler, std::string const& target);
         bool GuildInvite(ChatHandler* handler, std::string const& target);
         bool JoinGuild(ChatHandler* handler, std::string const& botName);
+        bool GuildOrder(ChatHandler* handler, std::string const& botName, bool cancel, uint32 units,
+                        std::string const& item);
         bool GuildAccept(ChatHandler* handler);
         bool SendMail(ChatHandler* handler, std::string const& args);
         bool CheckMailbox(ChatHandler* handler, std::string const& args);

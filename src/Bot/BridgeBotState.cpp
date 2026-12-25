@@ -57,6 +57,7 @@
 #include "Guild.h"
 #include "GuildBook.h"
 #include "GuildMgr.h"
+#include "GuildOrderBoard.h"
 #include "GuildRules.h"
 #include "HeldTrip.h"
 #include "ItemDemand.h"
@@ -1006,6 +1007,24 @@ Topics::GuildInput GuildInputOf(Player* bot)
         if (score >= sPlayerbotAIConfig.Friends.FriendScore && guild->GetUnorderedMembers().contains(mate) &&
             sCharacterCache->GetCharacterNameByGuid(ObjectGuid::Create<HighGuid::Player>(mate), name))
             in.friends.push_back(std::move(name));
+    }
+
+    // Guilds WGU6g: what persons ordered from the bot
+    for (GuildOrderRules::Order const& order : Guilds::OrdersOf(self)->toMake)
+    {
+        using Stage = Topics::GuildOrderLine::Stage;
+        ItemTemplate const* item = order.byPerson ? sObjectMgr->GetItemTemplate(order.item) : nullptr;
+        Topics::GuildOrderLine line;
+        if (!item ||
+            !sCharacterCache->GetCharacterNameByGuid(ObjectGuid::Create<HighGuid::Player>(order.asker), line.asker))
+            continue;
+        line.item = item->Name1;
+        line.units = order.units;
+        if (order.state == GuildOrderRules::State::Asked)
+            line.stage = order.kind == GuildOrderRules::Kind::Gather ? Stage::Gathering : Stage::Materials;
+        else
+            line.stage = order.state == GuildOrderRules::State::Sent ? Stage::Making : Stage::Owing;
+        in.orders.push_back(std::move(line));
     }
 
     std::shared_ptr<Guilds::GuildView const> const view = Guilds::View();

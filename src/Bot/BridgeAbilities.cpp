@@ -13,6 +13,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <list>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -45,6 +46,8 @@
 #include "Group.h"
 #include "GroupPurposeMgr.h"
 #include "GuildBook.h"
+#include "GuildOrderBoard.h"
+#include "GuildOrderPerson.h"
 #include "GuildPersonRules.h"
 #include "InviteToGroupAction.h"
 #include "ItemUse.h"
@@ -55,6 +58,7 @@
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
 #include "PlannerBotState.h"
+#include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -68,6 +72,7 @@
 #include "QuestPackets.h"
 #include "RandomPlayerbotMgr.h"
 #include "ReadyCheckAction.h"
+#include "RecipeIndex.h"
 #include "SetFocusHealTargetsAction.h"
 #include "ShareQuestAction.h"
 #include "SidePlan.h"
@@ -851,6 +856,17 @@ Result LeadOnce(ActFacts const& act, Refusal& why) { return PersonLead(act.Bot, 
 // join_guild (guilds WGU6c): PersonGuildWord and PersonGuild below (the test player's stand-in calls them too)
 Refusal GuildCheck(ActFacts const& act) { return PersonGuildWord(act.Bot, act.Partner); }
 
+// guild_order (guilds WGU6g): the index of `cancel` in ORDER_WORDS, and PersonOrderAct below
+constexpr uint8_t ORDER_CANCEL = 1;
+static_assert(std::size(BridgeTexts::Acts::ORDER_WORDS) == ORDER_CANCEL + 1);
+
+Result GuildOrderOnce(ActFacts const& act, Refusal& why)
+{
+    Refusal const reason =
+        PersonOrderAct(act.Bot, act.Partner, act.ItemId, act.Request.Count, act.Request.Choice == ORDER_CANCEL);
+    return reason == Refusal::None ? Result::Applied : Refuse(why, reason);
+}
+
 // take_seat's own rule (groups-2 GR20, U3 review): a person in another group cannot be seated (the join would fail
 // after the seat was taken, and the seat would be lost, AssemblyMgr::TakeSeat); a second take finds its offer gone
 // (no_offer, AssemblyRules::TakeSeat erases it) and a full request answers full, so nothing seats twice
@@ -955,6 +971,10 @@ constexpr ParamRow QuestParams[] = {
     {"quest", ParamKind::Quest, OrderField::QuestId, BridgeTexts::Acts::QUEST_QUEST, {}}};
 constexpr ParamRow EmoteParams[] = {
     {"emote", ParamKind::Choice, OrderField::Choice, BridgeTexts::Acts::EMOTE_EMOTE, BridgeTexts::Acts::EMOTE_WORDS}};
+constexpr ParamRow GuildOrderParams[] = {
+    {"item", ParamKind::Item, OrderField::ItemName, BridgeTexts::Acts::ORDER_ITEM, {}},
+    {"units", ParamKind::Count, OrderField::Count, BridgeTexts::Acts::ORDER_UNITS, {}},
+    {"what", ParamKind::Choice, OrderField::Choice, BridgeTexts::Acts::ORDER_WHAT, BridgeTexts::Acts::ORDER_WORDS}};
 constexpr ParamRow ShareQuestParams[] = {
     {"quest", ParamKind::Quest, OrderField::QuestId, BridgeTexts::Acts::QUEST_QUEST, {}}};
 constexpr ParamRow AimParams[] = {{"quest",
@@ -1007,6 +1027,9 @@ constexpr Refusal JoinRefusals[] = {Refusal::CannotNow,  Refusal::GroupFull, Ref
 constexpr Refusal GuildRefusals[] = {Refusal::NoGuild,  Refusal::CannotNow, Refusal::NoRight,    Refusal::GuildStays,
                                      Refusal::Stranger, Refusal::NotClose,  Refusal::GuildLoyal, Refusal::GuildFriends,
                                      Refusal::NotTaken, Refusal::AskOfficer};
+constexpr Refusal OrderRefusals[] = {Refusal::NoGuildmate,  Refusal::CannotMake,    Refusal::ItemBound,
+                                     Refusal::CrafterBusy,  Refusal::TooManyOrders, Refusal::AlreadyOrdered,
+                                     Refusal::TooSoonAgain, Refusal::NoOrder};
 constexpr Refusal QuestShareRefusals[] = {Refusal::NotInGroup, Refusal::UnknownName, Refusal::CannotNow};
 constexpr Refusal AcceptRefusals[] = {Refusal::NotInGroup,   Refusal::UnknownName,     Refusal::CannotNow,
                                       Refusal::QuestGrey,    Refusal::QuestRepeats,    Refusal::QuestHolidayOver,
@@ -1081,7 +1104,15 @@ constexpr RefusalText RefusalTexts[] = {
     {Refusal::GuildLoyal, "loyal", BridgeTexts::Refusals::GUILD_LOYAL},
     {Refusal::GuildFriends, "friends", BridgeTexts::Refusals::GUILD_FRIENDS},
     {Refusal::NotTaken, "not_taken", BridgeTexts::Refusals::NOT_TAKEN},
-    {Refusal::AskOfficer, "ask_officer", BridgeTexts::Refusals::ASK_OFFICER}};
+    {Refusal::AskOfficer, "ask_officer", BridgeTexts::Refusals::ASK_OFFICER},
+    {Refusal::NoGuildmate, "no_guildmate", BridgeTexts::Refusals::NO_GUILDMATE},
+    {Refusal::CannotMake, "cannot_make", BridgeTexts::Refusals::CANNOT_MAKE},
+    {Refusal::ItemBound, "bound", BridgeTexts::Refusals::ITEM_BOUND},
+    {Refusal::CrafterBusy, "crafter_busy", BridgeTexts::Refusals::CRAFTER_BUSY},
+    {Refusal::TooManyOrders, "too_many", BridgeTexts::Refusals::TOO_MANY_ORDERS},
+    {Refusal::AlreadyOrdered, "already_open", BridgeTexts::Refusals::ALREADY_ORDERED},
+    {Refusal::TooSoonAgain, "too_soon", BridgeTexts::Refusals::TOO_SOON_AGAIN},
+    {Refusal::NoOrder, "no_order", BridgeTexts::Refusals::NO_ORDER}};
 
 constexpr bool RefusalTextsInOrder()
 {
@@ -1089,7 +1120,7 @@ constexpr bool RefusalTextsInOrder()
         if (static_cast<std::size_t>(RefusalTexts[index].Code) != index)
             return false;
 
-    return static_cast<std::size_t>(Refusal::AskOfficer) + 1 == std::size(RefusalTexts);
+    return static_cast<std::size_t>(Refusal::NoOrder) + 1 == std::size(RefusalTexts);
 }
 static_assert(RefusalTextsInOrder(), "one text per Refusal, in the enum's order");
 
@@ -1524,9 +1555,24 @@ constexpr AbilityRow Rows[] = {
      .Refusals = GuildRefusals,
      .Effect = [](ActFacts const& act, Refusal&) { return PersonGuild(act.Bot, act.Partner); },
      .Done = Completion::AtOnce,
-     .StatePhrase = BridgeTexts::Acts::JOIN_GUILD_STATE}};
+     .StatePhrase = BridgeTexts::Acts::JOIN_GUILD_STATE},
+    // Guilds WGU6g: a guildmate's order, free, its materials and the item by mail
+    {.Operation = Intent::GuildOrder,
+     .Name = "guild_order",
+     .Sentence = BridgeTexts::Acts::GUILD_ORDER_SENTENCE,
+     .Params = GuildOrderParams,
+     .Group = GroupRule::None,
+     .GroupRefusal = Refusal::None,
+     .Check = nullptr,
+     .Refusals = OrderRefusals,
+     .Effect = GuildOrderOnce,
+     .Done = Completion::AtOnce,
+     .StatePhrase = BridgeTexts::Acts::GUILD_ORDER_STATE}};
 
 static_assert(std::size(Rows) == IntentCount, "every Intent has a row");
+
+// Below, with the other name lookups
+uint32_t IdNamed(std::vector<NameCandidate> const& candidates, std::string const& name);
 
 // Execute's body below it: one outcome per step that ran after the admission.
 Result ExecuteSteps(PostMapJoin const& phase, std::span<Order const> steps, std::function<bool()> const& authorize,
@@ -1542,6 +1588,70 @@ Refusal PersonJoinWord(Player* bot, Player* person)
 Refusal PersonGuildWord(Player* bot, Player* person)
 {
     return GuildRefusalOf(GuildBook::Instance().JudgePersonAsk(bot, person));
+}
+
+uint32_t PersonOrderItem(Player* bot, Player* person, std::string const& name)
+{
+    std::set<uint32> items;
+    if (std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex())
+    {
+        for (Recipes::Recipe const& recipe : index->Recipes())
+            if (recipe.product && !recipe.reagents.empty() && !Recipes::IsScrollKey(recipe.spell) &&
+                bot->HasSpell(recipe.spell))
+                items.insert(recipe.product);
+        for (Recipes::NodeRow const& node : index->Nodes())
+            if ((node.skill == SKILL_HERBALISM || node.skill == SKILL_MINING) &&
+                bot->GetSkillValue(node.skill) >= std::max<uint32>(node.reqSkill, 1))
+                items.insert(node.item);
+    }
+    for (GuildOrderRules::Order const& order : Guilds::OrdersOf(bot->GetGUID().GetCounter())->toMake)
+        if (order.byPerson && order.asker == person->GetGUID().GetCounter())
+            items.insert(order.item);
+
+    std::vector<NameCandidate> candidates;
+    for (uint32 const item : items)
+        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item))
+            candidates.push_back({proto->Name1, item});
+    return static_cast<uint32_t>(IdNamed(candidates, name));
+}
+
+Refusal PersonOrderAct(Player* bot, Player* person, uint32_t item, uint32_t units, bool cancel)
+{
+    namespace Rules = GuildOrderRules;
+    if (!bot->GetGuildId() || bot->GetGuildId() != person->GetGuildId())
+        return Refusal::NoGuildmate;
+
+    uint32 const asker = person->GetGUID().GetCounter();
+    std::shared_ptr<Rules::BotOrders const> const orders = Guilds::OrdersOf(bot->GetGUID().GetCounter());
+    if (cancel)
+    {
+        bool cancelled = false;
+        for (Rules::Order const& order : orders->toMake)
+            if (order.byPerson && order.asker == asker && order.item == item)
+                cancelled = GuildBook::Instance().CancelOrder(order.id, asker) || cancelled;
+        return cancelled ? Refusal::None : Refusal::NoOrder;
+    }
+
+    auto const worked = std::count_if(orders->toMake.begin(), orders->toMake.end(),
+                                      [](Rules::Order const& order) { return order.kind != Rules::Kind::Gift; });
+    if (worked >= static_cast<std::ptrdiff_t>(Rules::CRAFTER_MOST_OPEN))
+        return Refusal::CrafterBusy;
+
+    switch (Guilds::AskForPerson(bot, asker, item, units).answer)
+    {
+        case Rules::Ask::Ask:
+            return Refusal::None;
+        case Rules::Ask::NotMailable:
+            return Refusal::ItemBound;
+        case Rules::Ask::AlreadyOpen:
+            return Refusal::AlreadyOrdered;
+        case Rules::Ask::TooMany:
+            return Refusal::TooManyOrders;
+        case Rules::Ask::TooSoon:
+            return Refusal::TooSoonAgain;
+        default:
+            return Refusal::CannotMake;
+    }
 }
 
 Result PersonGuild(Player* bot, Player* person)
@@ -2142,9 +2252,10 @@ Result RunRow(AbilityRow const& row, ActFacts& act, Refusal& why)
     // An item among what the bot wears and carries, a spell among what it knows: two lists, one per kind.
     if (Takes(row, OrderField::ItemName))
     {
-        act.ItemId = IdNamed(CarriedItemNames(bot), act.Request.ItemName);
+        act.ItemId = row.Operation == Intent::GuildOrder ? PersonOrderItem(bot, act.Partner, act.Request.ItemName)
+                                                         : IdNamed(CarriedItemNames(bot), act.Request.ItemName);
         if (!act.ItemId)
-            return Refuse(why, Refusal::UnknownName);
+            return Refuse(why, row.Operation == Intent::GuildOrder ? Refusal::CannotMake : Refusal::UnknownName);
     }
 
     if (Takes(row, OrderField::SpellName))

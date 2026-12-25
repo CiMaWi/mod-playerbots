@@ -300,6 +300,8 @@ struct BotBankMail
     // Guilds WGU5c: the gift of gold the bot mailed last. It has no item whose absence would stop a second mail while
     // the published orders still show it
     uint32 goldOrderSent{0};
+    // Guilds WGU6g: the person's mail going back that the bot told of
+    uint32 toldReturn{0};
     BankVisitData bankData;
     CraftVisitData craftData;
     AuctionVisitData auctionData;

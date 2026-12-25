@@ -192,11 +192,11 @@ enum class BotStateTopic : uint8_t
 //               quest's title, value = its quest id; code 4 the bot's wish, code 5 its suggestion (a wish that is the
 //               group's choice): name = kind word, the text its reason and state words; code 6 the dungeon of a
 //               party with a person: name = the dungeon, the text who goes first and what the party waits for.
-//   Guild (6):  text = one sentence; code 0 none (no guild); code 1 the guild: name, value = members; code 2 its
+//   Guild (9):  text = one sentence; code 0 none (no guild); code 1 the guild: name, value = members; code 2 its
 //               aim; code 3 the bot's rank: name = rank word, value = seconds in the guild (0 unknown); code 4 its
 //               friends there: value = how many, the text names up to three; code 5 the leader; code 6 the
-//               standing meeting: name = kind word, value = seconds until it starts. A person's guild has no
-//               codes 2, 3 and 6.
+//               standing meeting: name = kind word, value = seconds until it starts; code 7 up to three persons'
+//               orders the bot works on: name = item, value = units. A person's guild has no codes 2, 3 and 6.
 // No topic carries a trait value or the hidden PvP skill: traits appear only as words. No text holds a number.
 struct BotStateItem
 {

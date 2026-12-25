@@ -110,6 +110,7 @@ public:
             {"invite", TestPlayerMgr::HandleInviteCommand, SEC_GAMEMASTER, Console::Yes},
             {"guildinvite", TestPlayerMgr::HandleGuildInviteCommand, SEC_GAMEMASTER, Console::Yes},
             {"joinguild", TestPlayerMgr::HandleJoinGuildCommand, SEC_GAMEMASTER, Console::Yes},
+            {"guildorder", TestPlayerMgr::HandleGuildOrderCommand, SEC_GAMEMASTER, Console::Yes},
             {"guildaccept", TestPlayerMgr::HandleGuildAcceptCommand, SEC_GAMEMASTER, Console::Yes},
             {"mail", TestPlayerMgr::HandleMailCommand, SEC_GAMEMASTER, Console::Yes},
             {"mailbox", TestPlayerMgr::HandleMailboxCommand, SEC_GAMEMASTER, Console::Yes},

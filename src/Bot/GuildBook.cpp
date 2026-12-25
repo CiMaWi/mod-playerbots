@@ -37,6 +37,7 @@
 #include "GroupPurposeRules.h"
 #include "Guild.h"
 #include "GuildMgr.h"
+#include "GuildOrderPerson.h"
 #include "GuildPackets.h"
 #include "GuildPersonRules.h"
 #include "GuildPersons.h"
@@ -785,6 +786,8 @@ void GuildBook::Update()
         TakeArrivals();
     if (_wishesQueued.load(std::memory_order_relaxed))
         TakeWishes();
+    if (_noticesQueued.load(std::memory_order_relaxed))
+        TakeNotices();
     if (_giftWordsQueued.load(std::memory_order_relaxed))
         TakeGiftWords();
     if (!_entries.empty())
@@ -911,6 +914,27 @@ void GuildBook::PushWish(GuildOrderRules::Wish wish)
     std::lock_guard<std::mutex> const lock(_wishesLock);
     _wishes.push_back(std::move(wish));
     _wishesQueued.store(true, std::memory_order_relaxed);
+}
+
+void GuildBook::PushNotice(uint32 bot, uint32 person, char const* detail,
+                           std::vector<GuildOrderRules::Material> missing)
+{
+    std::lock_guard<std::mutex> const lock(_noticesLock);
+    _notices.push_back({bot, person, detail, std::move(missing)});
+    _noticesQueued.store(true, std::memory_order_relaxed);
+}
+
+void GuildBook::TakeNotices()
+{
+    std::vector<Notice> taken;
+    {
+        std::lock_guard<std::mutex> const lock(_noticesLock);
+        taken.swap(_notices);
+        _noticesQueued.store(false, std::memory_order_relaxed);
+    }
+
+    for (Notice const& notice : taken)
+        Guilds::TellNotice(notice.bot, notice.person, notice.detail, notice.missing);
 }
 
 void GuildBook::TakeWishes()

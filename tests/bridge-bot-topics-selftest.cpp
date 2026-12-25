@@ -1112,6 +1112,11 @@ int main()
         guild.meeting = "dungeon_run";
         guild.place = "Goldshire";
         guild.meetingIn = 30 * 60;
+        using Stage = GuildOrderLine::Stage;
+        guild.orders = {{"Linen Bag", "Ann", 4, Stage::Materials},
+                        {"Peacebloom", "Ann", 3, Stage::Gathering},
+                        {"Copper Bar", "Ben", 1, Stage::Owing},
+                        {"Silk Bag", "Ben", 1, Stage::Making}};
         GuildItems(guild, items);
         bool numberless = true;
         bool worded = true;
@@ -1126,6 +1131,11 @@ int main()
                   items[2].text.find("weeks") != std::string::npos && items[4].text == "I lead the guild." &&
                   items[5].text == "Our next meeting: dungeon run in Goldshire, very soon." && items[5].value == 1800,
               "guild: time in it, the bot leading and the meeting, worded");
+        Check(items.size() == GUILD_SHOWN && items[6].name == "Linen Bag" && items[6].value == 4 &&
+                  items[6].text == "I wait for the materials by mail for Linen Bag for Ann." &&
+                  items[7].text == "I am gathering Peacebloom for Ann." &&
+                  items[8].text == "I still owe a mail about Copper Bar for Ben.",
+              "guild: at most three persons' orders, worded by how far they are");
     }
 
     // Groups-2 GR20: the group topic and its open keys

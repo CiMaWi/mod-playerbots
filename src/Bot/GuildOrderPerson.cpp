@@ -26,9 +26,11 @@
 #include "PlannerRecipes.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
 #include "RecipeIndex.h"
+#include "StarterMgr.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "ThreadCheck.h"
@@ -133,6 +135,37 @@ PersonOrder AskForPerson(Player* bot, uint32 person, uint32 item, uint32 units)
     if (made.answer == Ask::Ask)
         made.answer = GuildBook::Instance().AskOrder(made.order);
     return made;
+}
+
+void TellNotice(uint32 botGuid, uint32 personGuid, char const* detail, std::vector<Material> const& missing)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("TellNotice");
+    Player* bot = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(botGuid));
+    Player* person = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(personGuid));
+    if (!bot || !person || GET_PLAYERBOT_AI(person))
+        return;
+
+    std::string words;
+    for (Material const& each : missing)
+        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(each.entry))
+            words += Acore::StringFormat("{}{} {}", words.empty() ? "" : ", ", each.units, proto->Name1);
+    LOG_INFO("playerbots", "Guild order notice {} to {}: {} {}", bot->GetName(), person->GetName(), detail, words);
+    if (StarterMgr::Instance().HasReader())
+    {
+        StarterMgr::Instance().OnAnswer(bot, person, detail);
+        return;
+    }
+
+    std::string_view const key(detail);
+    std::string const line =
+        key == "guild_order_short"
+            ? PlayerbotTextMgr::instance().GetBotTextOrDefault(
+                  detail, "Your materials were not all there, so I sent them back. Missing: %missing",
+                  {{"%missing", words}})
+        : key == "guild_order_sent"
+            ? PlayerbotTextMgr::instance().GetBotTextOrDefault(detail, "Your order is in the mail to you.", {})
+            : PlayerbotTextMgr::instance().GetBotTextOrDefault(detail, "I sent your things back to you by mail.", {});
+    bot->Whisper(line, LANG_UNIVERSAL, person);
 }
 
 bool HandleOrderPersonCommand(ChatHandler* handler, char const* args)

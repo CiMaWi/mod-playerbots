@@ -675,6 +675,16 @@ inline constexpr char const* JOIN_GUILD_SENTENCE =
 // How the act join_guild reads in the bot's state.
 inline constexpr char const* JOIN_GUILD_STATE = "seeing to one guild for you both";
 
+// The act guild_order (guilds WGU6g): free work for a guildmate, the materials and the item by mail.
+inline constexpr char const* GUILD_ORDER_SENTENCE =
+    "Make or gather an item for a guildmate, free, or cancel it; they mail you the materials. First say what you need "
+    "(recipes), and order only after their yes.";
+inline constexpr char const* GUILD_ORDER_STATE = "seeing to a guildmate's order";
+inline constexpr char const* ORDER_ITEM = "The item they want.";
+inline constexpr char const* ORDER_UNITS = "How many they want; 1 for a cancel.";
+inline constexpr char const* ORDER_WHAT = "Order it, or cancel their open order of it.";
+inline constexpr char const* ORDER_WORDS[] = {"make", "cancel"};
+
 // The catalogue's sentence of the act share_quest.
 inline constexpr char const* SHARE_QUEST_SENTENCE = "Share a quest of your log with your group.";
 
@@ -938,7 +948,7 @@ inline constexpr char const* GROUP_REASON_CLOSE = ")";
 // GUILD_RANK, the word, how long ago the bot joined; the meeting's: GUILD_MEETING, its kind, its place, when.
 inline constexpr char const* GUILD_SENTENCE =
     "Your guild: its name, side and aim, its members, your rank and how long you are in it, your friends there, who "
-    "leads it and its next meeting.";
+    "leads it, its next meeting and the orders you work on for players.";
 inline constexpr char const* GUILD_NONE = "I am in no guild.";
 inline constexpr char const* GUILD_NAME = "My guild is ";
 inline constexpr char const* GUILD_ALLIANCE = ", of the Alliance.";
@@ -1073,6 +1083,14 @@ inline constexpr char const* NOT_CLOSE = "You do not know them well enough to le
 inline constexpr char const* GUILD_LOYAL = "You are loyal to your guild and do not leave it for them, not yet.";
 inline constexpr char const* GUILD_FRIENDS = "You have friends in your guild and do not leave them behind.";
 inline constexpr char const* NOT_TAKEN = "Your guild is not taking them in.";
+inline constexpr char const* NO_GUILDMATE = "You only take orders like that from your own guild.";
+inline constexpr char const* CANNOT_MAKE = "You can neither make nor gather that.";
+inline constexpr char const* ITEM_BOUND = "What you would make of that stays with its maker.";
+inline constexpr char const* CRAFTER_BUSY = "You have as many guild orders to work as you can manage.";
+inline constexpr char const* TOO_MANY_ORDERS = "They have enough guild orders open already.";
+inline constexpr char const* ALREADY_ORDERED = "That order of theirs is open already.";
+inline constexpr char const* TOO_SOON_AGAIN = "That order just ended unfilled; ask again another day.";
+inline constexpr char const* NO_ORDER = "There is no open order of theirs for that.";
 inline constexpr char const* ASK_OFFICER =
     "Your rank in your guild does not let you invite anyone; you have told them whom to ask.";
 
@@ -1180,7 +1198,13 @@ inline constexpr DetailSentence DETAIL_SENTENCES[] = {
     {"guild_stranger", "You just answered a player's invitation into their guild. Your answer: stranger.", false},
     {"charter_join", "You just answered a player who asked you to sign their guild charter. Your answer: take.", false},
     {"charter_stranger", "You just answered a player who asked you to sign their guild charter. Your answer: stranger.",
-     false}};
+     false},
+    // Guilds WGU6g: a person's order from the bot
+    {"guild_order_short",
+     "You have news of a guild order: a player's mail of materials was not complete, so you sent it back.", false},
+    {"guild_order_sent", "You have news of a guild order: the item a player ordered from you is in the mail to them.",
+     false},
+    {"guild_order_back", "You have news of a guild order: you sent a player their mail or materials back.", false}};
 
 // The row of a detail that has its own sentence, nullptr for any other
 constexpr DetailSentence const* SentenceOf(std::string_view detail)
@@ -1437,6 +1461,13 @@ inline constexpr char const* ROW_GUILD_RANK = "rank";
 inline constexpr char const* ROW_GUILD_FRIENDS = "friends";
 inline constexpr char const* ROW_GUILD_LEADER = "leader";
 inline constexpr char const* ROW_GUILD_MEETING = "meeting";
+inline constexpr char const* ROW_GUILD_ORDER = "order";
+// Guilds WGU6g: a person's order the bot works on
+inline constexpr char const* GUILD_ORDER_WAIT = "I wait for the materials by mail for ";
+inline constexpr char const* GUILD_ORDER_MAKE = "I am making ";
+inline constexpr char const* GUILD_ORDER_GATHER = "I am gathering ";
+inline constexpr char const* GUILD_ORDER_OWE = "I still owe a mail about ";
+inline constexpr char const* GUILD_ORDER_FOR = " for ";
 inline constexpr char const* ROW_NEED_PASSING = "passing";
 inline constexpr char const* ROW_NEED_RESERVE = "reserve";
 inline constexpr char const* ROW_NEED_SAVING = "saving";
@@ -1636,6 +1667,7 @@ inline constexpr char const* OWN_MOUNT_LINE = ", a mount you own.";
 inline constexpr char const* OWN_NO_MOUNT = "You own no mount.";
 inline constexpr char const* OWN_NO_RIDING = "You cannot ride and own no mount.";
 inline constexpr char const* OWN_MADE_WITH = "made with ";
+inline constexpr char const* OWN_CAST_TAKES = ", one cast takes ";
 inline constexpr char const* OWN_NO_RECIPE = "You cannot make anything of that.";
 
 // The professions topic (WR18, BridgeProfessionsTopic.h): the professions the bot has, how far it is, what it works
