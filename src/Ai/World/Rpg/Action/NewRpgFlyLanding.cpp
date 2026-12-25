@@ -25,13 +25,13 @@ namespace
 constexpr float LANDING_PROBE_YARDS = 5.0f;   // the landing check searches the ground down from this above a point
 constexpr float LANDING_PROBE_DEPTH = 40.0f;  // and this far down
 
-// The fly_landing row's word: kept (open_sky; unchecked without a map or a line), moved, node or refused
-char const* LandingWord(TravelLegs::LandingCheck check, bool checked)
+// The fly_landing row's word: kept (open_sky; clear at the look for creatures), moved, node or refused
+char const* LandingWord(TravelLegs::LandingCheck check, bool look)
 {
     switch (check)
     {
         case TravelLegs::LandingCheck::Kept:
-            return checked ? "open_sky" : "unchecked";
+            return look ? "clear" : "open_sky";
         case TravelLegs::LandingCheck::Moved:
             return "moved";
         case TravelLegs::LandingCheck::Node:
@@ -73,15 +73,26 @@ namespace NewRpgInternal
 // or the descent point's, the higher); joined to the planned landing by the walk in's navmesh walk (PA56, G356: one
 // smooth wide path call as a probe step asks, a normal path whose end lies within WAYPOINT_YARDS of the landing; asked
 // of open points only, at most 19 per fly leg). The outcome: TravelLegs::ChooseLanding, before the descent; one
-// fly_landing row per check, whichever branch ran
-TravelLegs::LandingCheck CheckLanding(Player* bot, TravelLegs::Trip& trip, uint32 tripId)
+// fly_landing row per check, whichever branch ran. `creatures` (awareness-supervised AV5c): the second look, by
+// TravelLegs::ChooseClearLanding
+TravelLegs::LandingCheck CheckLanding(Player* bot, TravelLegs::Trip& trip, uint32 tripId,
+                                      std::vector<TravelLegs::LandingCircle> const* creatures)
 {
     Map* map = bot->GetMap();
     std::vector<TravelRoute::Point> line = TravelLegs::LandingLine(trip);
     if (!map || line.empty())
     {
+        trip.landingLooked = true;
         TravelLegs::MoveLanding(trip, trip.waypoints.empty() ? TravelRoute::Point{} : trip.waypoints.back().at);
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "fly_landing", "unchecked", 0.0f, {}, tripId);
+        return TravelLegs::LandingCheck::Kept;
+    }
+    // Nearly every look ends here: no creature shuts the landing, and nothing is asked of the ground
+    if (creatures && TravelLegs::ClearOfCircles(trip.waypoints.back().at, *creatures))
+    {
+        trip.landingLooked = true;
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "fly_landing", "clear", 0.0f,
+                           {{"creatures", static_cast<float>(creatures->size())}}, tripId);
         return TravelLegs::LandingCheck::Kept;
     }
     uint32 const phase = bot->GetPhaseMask();
@@ -136,27 +147,33 @@ TravelLegs::LandingCheck CheckLanding(Player* bot, TravelLegs::Trip& trip, uint3
     auto const [terrainOver, aboveOver] = cover(plannedFloor);
     float const covered =
         plannedFloor.z > INVALID_HEIGHT ? std::max(0.0f, std::max(terrainOver, aboveOver) - plannedFloor.z) : -1.0f;
-    TravelLegs::LandingCheck const check = TravelLegs::ChooseLanding(trip, line, nodes, open, joined);
+    TravelLegs::LandingCheck const check =
+        creatures ? TravelLegs::ChooseClearLanding(trip, line, *creatures, nodes, open, joined)
+                  : TravelLegs::ChooseLanding(trip, line, nodes, open, joined);
     TravelRoute::Point const& landing = trip.waypoints.back().at;
     float const moved = TravelRoute::Distance(planned, landing);
     // The row (PA73): the word, the yards moved, the cover over the planned floor (0 open, -1 no floor found), the
-    // walk probes asked and the graph nodes looked at
-    WorldLog::Decision(
-        bot, WorldLogFormat::DecisionKind::Trip, "fly_landing", LandingWord(check, true), moved,
-        {{"cover", covered}, {"probes", static_cast<float>(probes)}, {"nodes", static_cast<float>(asked)}}, tripId);
+    // walk probes asked, the graph nodes looked at and the circles of the look for creatures (0: the first check)
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "fly_landing", LandingWord(check, creatures), moved,
+                       {{"cover", covered},
+                        {"probes", static_cast<float>(probes)},
+                        {"nodes", static_cast<float>(asked)},
+                        {"creatures", creatures ? static_cast<float>(creatures->size()) : 0.0f}},
+                       tripId);
+    char const* const shut = creatures ? "lies at a creature it does not take" : "is not under open sky";
     if (check == TravelLegs::LandingCheck::Refused)
         LOG_DEBUG("playerbots",
-                  "[Route] {} landing at ({:.0f}, {:.0f}, {:.0f}) is not under open sky ({:.0f} yd covered): none "
+                  "[Route] {} landing at ({:.0f}, {:.0f}, {:.0f}) {} ({:.0f} yd covered): none "
                   "joined of the line and {} graph nodes ({} probes); the fly leg fails landing before its descent",
-                  bot->GetName(), planned.x, planned.y, planned.z, covered, asked, probes);
+                  bot->GetName(), planned.x, planned.y, planned.z, shut, covered, asked, probes);
     else if (check == TravelLegs::LandingCheck::Kept)
-        LOG_DEBUG("playerbots", "[Route] {} landing at ({:.0f}, {:.0f}, {:.0f}) is under open sky: kept",
-                  bot->GetName(), planned.x, planned.y, planned.z);
+        LOG_DEBUG("playerbots", "[Route] {} landing at ({:.0f}, {:.0f}, {:.0f}) is open: kept", bot->GetName(),
+                  planned.x, planned.y, planned.z);
     else
         LOG_DEBUG("playerbots",
-                  "[Route] {} landing at ({:.0f}, {:.0f}, {:.0f}) is not under open sky ({:.0f} yd covered): lands "
+                  "[Route] {} landing at ({:.0f}, {:.0f}, {:.0f}) {} ({:.0f} yd covered): lands "
                   "{:.0f} yd away at {} ({:.0f}, {:.0f}, {:.0f}), joined ({} probes), and walks in",
-                  bot->GetName(), planned.x, planned.y, planned.z, covered, moved,
+                  bot->GetName(), planned.x, planned.y, planned.z, shut, covered, moved,
                   check == TravelLegs::LandingCheck::Node ? "a graph node" : "a point back along the flight", landing.x,
                   landing.y, landing.z, probes);
     return check;

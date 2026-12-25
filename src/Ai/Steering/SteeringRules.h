@@ -153,7 +153,10 @@ enum class Mutant : std::uint8_t
     CloseWayFirst,
     GroundAskedOnce,      // GroundAgain: a walk that goes nowhere is not asked again
     GroundNotWalkedBack,  // GroundAgain: an answer from beyond a real edge counts
-    ThreatLetGo           // ThreatWalkRules.h: a player out of the look is gone at once (walk-choice's selftest)
+    ThreatLetGo,          // ThreatWalkRules.h: a player out of the look is gone at once (walk-choice's selftest)
+    CurveUnasked,         // CurveKeeps (turn-curve's selftest): every curve passes
+    CurveAnchorsStand,    // ... the anchors do not move meanwhile
+    CurveNeverInside      // ... a curve in a circle the straight order is in as deep is refused
 };
 
 inline Mutant mutant = Mutant::None;
@@ -1308,6 +1311,94 @@ inline bool HeadingMeets(Prepared const& p, std::size_t heading, std::uint8_t da
             return true;
     }
     return false;
+}
+
+// The nearest an anchor comes to a bot that walks the points at its speed and then stands, over `seconds`; the anchor
+// moves straight between its places at the ends of the horizon's intervals
+inline float NearestOnWalk(Point const* points, std::size_t count, float speed, float seconds, Point const* anchor)
+{
+    Point bot = points[0];
+    std::size_t next = 1;
+    float now = 0.0f;
+    float nearest = std::numeric_limits<float>::max();
+    for (std::size_t k = 0; k < INTERVALS; ++k)
+    {
+        float const begin = static_cast<float>(k) * INTERVAL_SECONDS;
+        float const end = std::min(begin + INTERVAL_SECONDS, seconds);
+        auto const at = [&](float time)
+        { return Add(anchor[k], Scale(Sub(anchor[k + 1], anchor[k]), (time - begin) / INTERVAL_SECONDS)); };
+        while (now < end)
+        {
+            Point to = bot;
+            float then = end;
+            if (next < count)
+            {
+                float const arrives = now + Length(Sub(points[next], bot)) / speed;
+                if (arrives <= end)
+                {
+                    to = points[next++];
+                    then = arrives;
+                }
+                else
+                    to = Add(bot, Scale(Sub(points[next], bot), (end - now) / (arrives - now)));
+            }
+            nearest = std::min(nearest, SegmentMin(Sub(at(now), bot), Sub(at(then), to)));
+            bot = to;
+            now = then;
+        }
+        if (end >= seconds)
+            break;
+    }
+    return nearest;
+}
+
+// Whether an order walked along `points` (the bot's place, the turn, the order's end; AV9b) goes into no keep-out
+// deeper than the straight order to the same end does in the same time: the decision measured only that one
+inline bool CurveKeeps(Prepared const& p, Point const* points, std::size_t count)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::CurveUnasked)
+        return true;
+#endif
+    if (count < 2 || p.bot.speed <= 0.0f)
+        return true;
+    std::array<Point, 2> const straight{points[0], points[count - 1]};
+    float const yards = Length(Sub(straight[1], straight[0]));
+    float walk = 0.0f;
+    for (std::size_t i = 1; i < count; ++i)
+        walk += Length(Sub(points[i], points[i - 1]));
+    float const seconds = std::min(walk / p.bot.speed, HORIZON_SECONDS);
+    if (yards <= 0.0f || seconds <= 0.0f)
+        return true;
+    std::array<Point, INTERVALS + 1> bot;
+    std::array<Point, INTERVALS + 1> anchor;
+    for (std::size_t k = 0; k <= INTERVALS; ++k)
+        bot[k] =
+            Add(straight[0], Scale(Sub(straight[1], straight[0]),
+                                   std::min(1.0f, static_cast<float>(k) * INTERVAL_SECONDS * p.bot.speed / yards)));
+    for (std::size_t e = 0; e < p.entryCount; ++e)
+    {
+        Entry const& entry = p.entries[e];
+        if (!p.measured[e] || entry.kind != Kind::FartherThan)
+            continue;
+        AnchorTrack(p, e, bot.data(), anchor.data());
+#ifdef STEERING_RULES_MUTANTS
+        if (mutant == Mutant::CurveAnchorsStand)
+            anchor.fill(anchor[0]);
+#endif
+        float const curved = NearestOnWalk(points, count, p.bot.speed, seconds, anchor.data());
+        if (curved >= entry.range)
+            continue;
+#ifdef STEERING_RULES_MUTANTS
+        if (mutant == Mutant::CurveNeverInside)
+            return false;
+#endif
+        float const direct = NearestOnWalk(straight.data(), straight.size(), p.bot.speed, seconds, anchor.data());
+        // A caster's circle counts whole once entered (Entry::whole): then only whether the straight order enters it
+        if (entry.whole ? direct >= entry.range : direct - curved > KEPT_YARDS)
+            return false;
+    }
+    return true;
 }
 
 // A close within's own way (VP14a): straight to its point, and no farther. The bot's places on it, ORDER_SECONDS apart

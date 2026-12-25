@@ -240,6 +240,7 @@
         {
             "file": "bridge-bot-topics-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Bot",
                 "src/Ai/World/Rpg",
                 "src/Mgr/Travel",
@@ -250,6 +251,7 @@
         {
             "file": "bridge-knowledge-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Bot",
                 "src/Ai/World/Rpg",
                 "src/Mgr/Travel",
@@ -260,6 +262,7 @@
         {
             "file": "bridge-own-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Bot",
                 "src/Ai/World/Rpg",
                 "src/Mgr/Travel",
@@ -270,6 +273,7 @@
         {
             "file": "bridge-lookup-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Bot",
                 "src/Ai/World/Rpg",
                 "src/Mgr/Travel",
@@ -541,6 +545,7 @@
         {
             "file": "class-quest-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
@@ -594,7 +599,6 @@
                 "src/Bot/Tactics/ArenaInterruptConfig.cpp",
                 "src/Bot/Tactics/NaturalCastConfig.cpp",
                 "src/Bot/Tactics/NaturalMoveConfig.cpp",
-                "src/Bot/Tactics/NaturalPathConfig.cpp",
                 "src/Bot/Skill/NaturalReactionConfig.cpp",
                 "src/Bot/Tactics/NaturalTurnConfig.cpp",
                 "src/Bot/Skill/SkillConfig.cpp",
@@ -1032,6 +1036,7 @@
             "file": "go-to-selftest.cpp",
             "includes": [
                 "{core}/src/common/Navigation",
+                "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel"
@@ -1287,6 +1292,7 @@
         {
             "file": "goal-apply-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
@@ -1297,6 +1303,7 @@
         {
             "file": "goal-model-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
@@ -1528,6 +1535,7 @@
         {
             "file": "planner-need-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
@@ -1871,6 +1879,7 @@
         {
             "file": "node-route-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
@@ -1881,6 +1890,7 @@
         {
             "file": "group-route-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
@@ -2311,6 +2321,25 @@
                 "src/Ai/World/Rpg"
             ],
             "success": "tune: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "turn-curve-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Bot",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Util",
+                "{core}/src/common",
+                "{core}/src/common/Utilities",
+                "{core}/deps/fmt/include"
+            ],
+            "flags": [
+                "/O2",
+                "/utf-8",
+                "/DFMT_HEADER_ONLY"
+            ],
+            "success": "turn-curve: \\d+ passed, 0 failed"
         },
         {
             "file": "without-selftest.cpp",

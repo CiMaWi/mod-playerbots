@@ -34,6 +34,7 @@ enum class Clause : std::uint8_t
     Unavailable,  // gone, dead or a ghost (IsUnavailableCombatTarget)
     NoFight,      // a test bot under nofight and a creature the core refuses it (TestConstraints)
     LeftAlone,    // world PvP (WP24): a player or a player's pet the bot leaves alone
+    Range,        // over the search bound's range, and it fights neither the bot nor a mate (pathing-2 PB47b)
     Predicate
 };
 
@@ -56,6 +57,8 @@ struct Cause
                 return "nofight";
             case Clause::LeftAlone:
                 return "left_alone";
+            case Clause::Range:
+                return "range";
             case Clause::Predicate:
                 return EngineRules::Word(refusal);
             default:
@@ -81,7 +84,7 @@ constexpr bool DropsHeld(Cause cause, bool enemyPlayer)
 }
 
 // invalid target's one function (CF.89, I-C10): the first cause that holds for the unit, none when the bot may fight
-// it: unavailable, nofight, left_alone, then the predicate (Refusal). `invalid target` and the attack door
+// it: unavailable, nofight, left_alone, range, then the predicate (Refusal). `invalid target` and the attack door
 // (AttackAction::Attack) ask it and nothing beside it, so the door admits no unit the value drops in one state
 Cause InvalidCause(PlayerbotAI* botAI, Unit* target);
 // Whether the bot's DropMarks refuse the unit now. Every pick asks it: PossibleRefusal, the walk's judgement and the

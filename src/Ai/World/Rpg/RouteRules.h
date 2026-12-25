@@ -166,9 +166,25 @@ struct ClassTeleportSpell
     std::uint8_t classId;
     std::uint32_t spell;
 };
-// The druid's (CLASS_DRUID 11) and the death knight's Death Gate (CLASS_DEATH_KNIGHT 6, KD4a), which opens a gate to
-// click
-constexpr std::array<ClassTeleportSpell, 2> CLASS_TELEPORTS{{{11, 18960}, {6, 50977}}};
+// The mage's (CLASS_MAGE 8: Stormwind, Ironforge, Undercity, Orgrimmar, Exodar, Silvermoon, Theramore and Stonard at
+// level 20, Darnassus and Thunder Bluff at 30, Shattrath's two at 60, Dalaran at 71; the faction follows the spells the
+// bot knows), the druid's (CLASS_DRUID 11) and the death knight's Death Gate (CLASS_DEATH_KNIGHT 6, KD4a), which opens
+// a gate to click
+constexpr std::array<ClassTeleportSpell, 15> CLASS_TELEPORTS{{{8, 3561},
+                                                              {8, 3562},
+                                                              {8, 3563},
+                                                              {8, 3567},
+                                                              {8, 32271},
+                                                              {8, 32272},
+                                                              {8, 49359},
+                                                              {8, 49358},
+                                                              {8, 3565},
+                                                              {8, 3566},
+                                                              {8, 33690},
+                                                              {8, 35715},
+                                                              {8, 53140},
+                                                              {11, 18960},
+                                                              {6, 50977}}};
 
 // A class teleport the bot knows, filled from the core: where it lands, its cast and its cooldown left
 struct Teleport
@@ -178,6 +194,14 @@ struct Teleport
     float castSeconds{0.0f};
     std::uint32_t cooldownMs{0};  // 0 = ready
 };
+
+// The teleports the bot can cast: those it knows whose reagents (a mage's rune) are in its bags; has(spell) says so
+template <class Has>
+std::vector<Teleport> WithReagents(std::vector<Teleport> teleports, Has const& has)
+{
+    std::erase_if(teleports, [&](Teleport const& teleport) { return !has(teleport.spell); });
+    return teleports;
+}
 
 // A walk off the graph (start to goal, to or from an end's nearest nodes, bind point to goal) is proposed by distance
 // alone and priced as a run over it: the search has no navmesh. The bot's map thread probes such a walk on the navmesh
@@ -521,6 +545,7 @@ struct Result
     std::uint32_t expandedNodes{0};
     std::uint32_t flightSearches{0};  // the fly legs' FlightRules::Search calls and their time (Search)
     float flightMicros{0.0f};
+    float roundabout{0.0f};  // SearchWithoutRoundabout: the dropped stone way's seconds; 0 = Search's own answer
 };
 
 // The search without a goal (CostsFrom): its bound and what it found
@@ -1669,6 +1694,52 @@ inline Result Search(TravelGraph const& graph, Request const& request, StuckEdge
         }
     }
     return spent;  // not reached: the last search flies no edge
+}
+
+// The route of a bot's trip (pathing PB54, PB.16): Search, but the stone or a class teleport is no way round deadly
+// ground to a goal on the bot's own map. A deadly link costs an hour, so a goal close by is else reached over the bind
+// point and a ship or a portal. Where the same search without the danger term needs neither stone nor teleport, the
+// roundabout was taken for the danger alone: the answer is then the priced search without them, a safe way by land
+// where there is one, else the deadly way, which the trip's caller judges (Awareness::JudgeTripWay)
+inline Result SearchWithoutRoundabout(TravelGraph const& graph, Request const& request, StuckEdges const& stuck,
+                                      Params const& params)
+{
+    Result answer = Search(graph, request, stuck, params);
+    auto const casts = [](Leg const& leg) { return leg.type == LegType::Hearth || leg.type == LegType::Teleport; };
+    auto const carries = [](Leg const& leg)
+    { return leg.type == LegType::Transport || leg.type == LegType::Portal || leg.type == LegType::StaticPortal; };
+    if (!answer.ok || answer.legs.empty() || !casts(answer.legs.front()) ||
+        request.goal.mapId != request.snapshot.position.mapId ||
+        std::none_of(answer.legs.begin() + 1, answer.legs.end(), carries))
+        return answer;
+
+    auto const counted = [](Result& into, Result const& from)
+    {
+        into.expandedNodes += from.expandedNodes;
+        into.flightSearches += from.flightSearches;
+        into.flightMicros += from.flightMicros;
+    };
+    Result plain;
+    {
+        DangerRules::Unpriced const unpriced;  // this thread's searches alone
+        plain = Search(graph, request, stuck, params);
+    }
+    counted(answer, plain);
+    if (!plain.ok || std::any_of(plain.legs.begin(), plain.legs.end(), casts))
+        return answer;
+
+    Request stayed = request;
+    stayed.snapshot.hasHearthstone = false;
+    stayed.snapshot.teleports.clear();
+    Result way = Search(graph, stayed, stuck, params);
+    counted(way, answer);
+    if (!way.ok)
+    {
+        counted(answer, way);
+        return answer;
+    }
+    way.roundabout = answer.totalSeconds;
+    return way;
 }
 
 // The search without a goal (questing QS20, QS.17): GraphSearch from the bot's position, the seconds to every graph

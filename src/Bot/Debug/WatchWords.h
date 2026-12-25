@@ -216,7 +216,8 @@ constexpr Word REFUSED_WORDS[] = {{"sight", "I cannot see it"},
                                   {"untargetable", "it cannot be targeted"},
                                   {"dead", "it is dead"},
                                   {"nofight", "I start no fight"},
-                                  {"left_alone", "I leave it alone"}};
+                                  {"left_alone", "I leave it alone"},
+                                  {"range", "it is too far away"}};
 
 constexpr Word LEG_WORDS[] = {{"timeout", "took too long"},
                               {"wrong_map", "on the wrong map"},
@@ -285,6 +286,10 @@ inline std::string_view GoalWhy(std::string_view reason)
 
 inline std::string_view WhyWords(Why why, std::string_view reason)
 {
+    // An order the record of failed attempts refuses (GoTo::REFUSED_PREFIX, pathing-2 PB18)
+    if (reason.starts_with("refused:"))
+        return "tried before, waits";
+
     switch (why)
     {
         case Why::Goal:

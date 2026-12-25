@@ -55,10 +55,9 @@ constexpr std::uint32_t MAX_THREADS = 256;         // `pairs ... threads=N`: the
 constexpr std::chrono::seconds PROGRESS_TOLD{30};  // a threaded job's progress line, at most this often
 constexpr std::uint32_t CONTINENTS[] = {0, 1, 530, 571};
 // The bots' polygons (PathGenerator::CreateFilter for a headless player, core v21): ground, steep ground and water;
-// no lava, slime or fatigue water. Every polygon the filter lets pass costs its length and water an entry (the corner
+// no lava or slime. Every polygon the filter lets pass costs its length and water an entry (the corner
 // search every unit walks by, PA.23 items 2, 3, 8; pathing PA115d3: steep ground's area cost went with Detour's
-// search). `steep=` sets steep ground apart (BotIncludeFlags, BotExcludeFlags). Fatigue water is NAV_DEEP_WATER
-constexpr std::uint16_t NAV_FATIGUE_WATER = 0x20;
+// search). `steep=` sets steep ground apart (BotIncludeFlags, BotExcludeFlags)
 constexpr float HAZARD_PLAIN = 0.5f;  // yd: a point this near a plain polygon is not on a hazard
 
 // The path owner: PathGenerator needs a WorldObject on the map, not a unit. Never added to the map or the world;
@@ -125,8 +124,9 @@ char const* Title() { return job.pairsMode ? "pairs" : "links"; }
 
 std::uint16_t BotIncludeFlags()
 {
-    return static_cast<std::uint16_t>(NAV_GROUND | NAV_WATER | (job.options.SteepExcluded() ? 0 : NAV_GROUND_STEEP) |
-                                      (job.options.areasAll ? (NAV_MAGMA | NAV_FATIGUE_WATER) : 0));
+    return static_cast<std::uint16_t>(MMAP::CORNER_FLOOR_INCLUDE |
+                                      (job.options.SteepExcluded() ? 0 : NAV_GROUND_STEEP) |
+                                      (job.options.areasAll ? NAV_MAGMA : 0));
 }
 
 // The bots' own set is TravelWalk::BOT_EXCLUDE_FLAGS: their path calls are PathGenerator(bot), the core's filter for
@@ -139,8 +139,6 @@ std::uint16_t BotExcludeFlags()
         flags &= static_cast<std::uint16_t>(~NAV_GROUND_STEEP);
     if (job.options.areasAll)  // slime stays out: the engine's player filter does not include it
         flags &= static_cast<std::uint16_t>(~NAV_MAGMA);
-    else
-        flags |= NAV_FATIGUE_WATER;
     return flags;
 }
 
@@ -341,7 +339,7 @@ void CheckNode(TravelGraph const& graph, std::uint32_t index)
 }
 
 // The hazard areas an answer's path walks on (`areas=all`), read at its points and the middle of each leg: the nearest
-// polygon bots may use within a yard sideways and 4 yd up or down is lava, slime or fatigue water, and no plain polygon
+// polygon bots may use within a yard sideways and 4 yd up or down is lava or slime, and no plain polygon
 // (ground, water, steep ground) lies within HAZARD_PLAIN yd of the point, so a bank that borders a hazard does not
 // count. own: the caller's Detour query, else the map's
 std::uint32_t AreasUnder(Map* map, Movement::PointsArray const& points, dtNavMeshQuery const* own)
@@ -354,7 +352,7 @@ std::uint32_t AreasUnder(Map* map, Movement::PointsArray const& points, dtNavMes
     walk.setIncludeFlags(BotIncludeFlags());
     walk.setExcludeFlags(BotExcludeFlags());
     dtQueryFilter plain;
-    plain.setIncludeFlags(NAV_GROUND | NAV_WATER | NAV_GROUND_STEEP);
+    plain.setIncludeFlags(MMAP::CORNER_FLOOR_INCLUDE | NAV_GROUND_STEEP);
     plain.setExcludeFlags(0);
     float const extents[3] = {1.0f, 4.0f, 1.0f};
     std::uint32_t areas = 0;
@@ -404,6 +402,7 @@ WalkAnswer Ask(Searcher const& searcher, Vec const& at, Vec const& target, bool 
     if (searcher.query)
         path.SetNavMeshQuery(searcher.query);
     path.SetExcludeFlags(BotExcludeFlags());
+    path.SetBotRules();
     WalkAnswer answer;
     answer.result = path.CalculatePath(at.x, at.y, at.z, target.x, target.y, target.z, false);
     answer.type = path.GetPathType();
@@ -545,7 +544,7 @@ void CheckLink(TravelGraph const& graph, std::uint32_t index)
     {
         if (both.fwd.moves > 1)
             ++job.current.chained;
-        // `areas=all`: an ok link whose walk touched lava or fatigue water is listed too (the others have their row)
+        // `areas=all`: an ok link whose walk touched lava is listed too (the others have their row)
         if (job.options.areasAll && (both.fwd.areas || (both.revAsked && both.rev.areas)))
             job.rows.push_back(Line("links.areas", key, LinkValue(both.verdict, both.fwd, nullptr, false)));
         return;
