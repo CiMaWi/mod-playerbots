@@ -38,6 +38,14 @@ uint32 OwnInBags(Player const* bot, uint32 entry);
 bool AllForOrders(Player const* bot, uint32 entry);
 }  // namespace Guilds
 
+// Copper mailed to a bot for its first mount. Outside of the board: Clang and GCC refuse a nested class with member
+// initializers as a default argument of the class around it
+struct GuildMountGold
+{
+    uint32 receiver = 0;
+    uint32 copper = 0;
+};
+
 // The guild book's part that holds the guild orders (rules GuildOrderRules.h, memory GuildOrderLedger.h):
 // `playerbots_guild_order`, one row per open order and per closed one of a person that is still remembered, and
 // `playerbots_guild_mount_gift`, one per bot that was given gold for its first mount. The book calls it on the world
@@ -46,12 +54,7 @@ bool AllForOrders(Player const* bot, uint32 entry);
 class GuildOrderBoard
 {
 public:
-    // Copper mailed to a bot for its first mount
-    struct MountGold
-    {
-        uint32 receiver = 0;
-        uint32 copper = 0;
-    };
+    using MountGold = GuildMountGold;
 
     // World thread, startup, after the book's entries: two synchronous queries, a third with a person's craft order
     void Load();
