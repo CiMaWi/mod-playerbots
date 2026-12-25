@@ -684,8 +684,8 @@ inline std::uint64_t GoalKey(Active const& goal, Executor executor)
            (static_cast<std::uint64_t>(goal.targetType) << 40) | goal.target;
 }
 
-// A route's own key stalls only when its orders end in place (questing WQ42, EndInPlace; WQ18a, WQ.43 point 6): what a
-// route remembers is the order that failed, by its node or its place (RememberOrder)
+// What a route remembers is the order that failed, by its node or its place (RememberOrder). Its own key stalls only
+// when orders the book does not hold end in place (EndInPlace; WQ18a, WQ.43 point 6)
 inline bool IsRouteKey(std::uint64_t key) { return (key >> 56) == static_cast<std::uint64_t>(Executor::Route); }
 
 // The book's subject of an order without a node (CN.40): its service's creature, else its square, tagged since the key
@@ -707,9 +707,10 @@ enum class OrderFail : std::uint8_t
     Unreached
 };
 
-// Route orders that end one after another where the first of them began, without a credit, an accept or a hand-in
-// (questing WQ42, 3.11 part 5): at the third such end the route's goal fails, and its key stalls as any goal's
-// without progress (EndInPlace). Any progress or a move counts anew
+// Route orders the book of failures does not hold, most of them ended without a cause (arrived, the bags, a stay that
+// passed; CN.69): they could start again at once. At the third that ends where the first of them began, without a
+// credit, an accept or a hand-in (questing WQ42, 3.11 part 5), the route's goal fails, and its key stalls as any
+// goal's without progress (EndInPlace). Any progress or a move counts anew
 constexpr float IN_PLACE_YD = 10.0f;
 constexpr std::uint8_t IN_PLACE_ENDS = 3;
 constexpr char const* IN_PLACE_WORD = "in_place";  // the GoalStalled row's note: abandoned/in_place
@@ -2106,13 +2107,14 @@ inline void NoteRouteStart(BotGoals& goals, BotSpot const& at, std::uint64_t log
         goals.inPlace = {at, log, 0, true};
 }
 
-// The route's running order ended by an end that counts (planner-3 PV3: CountsInPlace, no refused start and no danger
-// end; after EndRouteOrder or FailRouteOrder and their memory's row), the bot at `at` with this log. Another map,
-// more than IN_PLACE_YD from where the first counted order began or another log counts anew; the IN_PLACE_ENDS-th
+// The route's running order ended by an end that may count (planner-3 PV3: CountsInPlace, no refused start and no
+// danger end; after EndRouteOrder or FailRouteOrder and their memory's row), the bot at `at` with this log. Another
+// map, more than IN_PLACE_YD from where the first counted order began or another log counts anew. An order
+// the book holds now (`memory`, Remembered) is not given again, so its end is not counted (CN.69). The IN_PLACE_ENDS-th
 // end in place ends the route's run, so the idle step ends its goal (no order more), and stalls the route's key as
-// EndRun stalls a goal's (WQ6b). True: a new stall, with its
-// GoalStalled row (abandoned/in_place)
-inline bool EndInPlace(BotGoals& goals, BotSpot const& at, std::uint64_t log, std::uint64_t gameMs, std::uint8_t level)
+// EndRun stalls a goal's (WQ6b). True: a new stall, with its GoalStalled row (abandoned/in_place)
+inline bool EndInPlace(BotGoals& goals, QuestOrder const& ended, NodeMemory const& memory, BotSpot const& at,
+                       std::uint64_t log, std::uint64_t gameMs, std::uint8_t level)
 {
     InPlaceEnds& ends = goals.inPlace;
     float const dx = at.x - ends.anchor.x;
@@ -2124,7 +2126,7 @@ inline bool EndInPlace(BotGoals& goals, BotSpot const& at, std::uint64_t log, st
         ends = {};
         return false;
     }
-    if (++ends.count < IN_PLACE_ENDS)
+    if (Remembered(memory, ended) || ++ends.count < IN_PLACE_ENDS)
         return false;
     ends = {};
     goals.run.running = false;
@@ -2135,11 +2137,11 @@ inline bool EndInPlace(BotGoals& goals, BotSpot const& at, std::uint64_t log, st
 }
 
 // Planner-3 PV3 (PV.1): what a route order's end at the bot's spot does besides its node. Only the end of an order
-// that ran counts in place (EndInPlace); a refused start and a danger end have their own answer, and none of them
+// that ran may count in place (EndInPlace); a refused start and a danger end have their own answer, and none of them
 // blocks the route's key: the bot gives that place up and takes its next quest, or waits for the refusal to lapse
 enum class SpotEnd : std::uint8_t
 {
-    Counted,    // the end of an order that ran: its node by its cause, and the count of ends in place
+    Counted,    // the end of an order that ran: its node by its cause; ends in place count unless the book holds them
     Refused,    // its start was refused where it began (a live entry of the failed attempts): no node and no count;
                 // the run ends with its key free (EndRunHere), and the route starts once the refusal lapsed
     Danger,     // awareness gave the order up (its targets, or a way it judged too dangerous): its node, no count

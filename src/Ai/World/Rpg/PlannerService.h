@@ -254,11 +254,11 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
 // QuestFieldExec::OwnEnd): the route's running order ends (GoalApply::EndRouteOrder), so its next start gives the
 // next order. `reached`: the bot had arrived at the order's place. An end that says the order failed (dry, danger;
 // time before the arrival: GoalApply::FailOfEnd) puts the order's node into the book of failures with that cause, with
-// one GoalStalled row. The third end in a row within 10 yd of where the first began and without progress (WQ42,
-// GoalApply::EndInPlace) fails the route's goal and blocks its key, with a second row (abandoned/in_place). Nothing
-// for a bot the planner does not own or for an order that is not its route's. O(1). Groups-guilds WS20e (WS.83): a
-// danger end after a judgement at the order's place writes nothing here (`judged`, QuestOrderRun::judged:
-// GoalApply::RemembersNode); the judgement wrote its own entry (NoteDangerJudged)
+// one GoalStalled row. The third end within 10 yd of where the first began, without progress and of orders the book
+// does not hold (WQ42, CN.69, GoalApply::EndInPlace), fails the route's goal and stalls its key, with the row
+// abandoned/in_place. Nothing for a bot the planner does not own or for an order that is not its route's. O(1).
+// Groups-guilds WS20e (WS.83): a danger end after a judgement at the order's place writes nothing here (`judged`,
+// QuestOrderRun::judged: GoalApply::RemembersNode); the judgement wrote its own entry (NoteDangerJudged)
 void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached, bool judged);
 // The same door, when an order's status ended by anything else (part 3). A failure of its walk or work
 // (GoalApply::FailsOrder: stuck, abandoned, timed out, danger; `note`: the end's word, a literal) ends the route's

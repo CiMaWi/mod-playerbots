@@ -2469,7 +2469,8 @@ void GrindRules()
 
 // Questing WQ42 (3.11 part 5): route orders that end one after another where the first of them began, without a
 // credit, an accept or a hand-in, end the route's goal as failed at the third such end, and its key is blocked as a
-// goal's without progress is (WQ6b's block); any progress or a move counts anew
+// goal's without progress is (WQ6b's block); any progress or a move counts anew. An end the book holds is not counted
+// (CN.69)
 void RouteInPlace()
 {
     constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
@@ -2489,7 +2490,7 @@ void RouteInPlace()
     for (std::int32_t cell = 0; cell < 8; ++cell)
         orders.push_back(OrderAt(cell * 3, 0, Word::Field, {{static_cast<std::uint32_t>(cell + 1), 0, 3}}));
     // A bot on its route's goal as the service walks it: each order starts where the bot stands (StartRoute) and ends
-    // by its own end (replaced) or a failed walk (no_walk); the node's row is written before the route's
+    // by its own end (replaced) or a failed walk (no_walk), whose node the book holds
     struct Bot
     {
         BotGoals goals;
@@ -2519,7 +2520,7 @@ void RouteInPlace()
                               : EndRouteOrder(bot.goals, ended, QuestOrderEnd::Replaced, FailedWhen(endLog, bot.nowMs));
         if (node)
             bot.rows.push_back(*std::exchange(bot.goals.stallRow, std::nullopt));
-        if (route && EndInPlace(bot.goals, end, endLog, bot.nowMs, 0))
+        if (route && EndInPlace(bot.goals, ended, NodesAt(bot.goals, bot.nowMs), end, endLog, bot.nowMs, 0))
             bot.rows.push_back(*std::exchange(bot.goals.stallRow, std::nullopt));
         bot.log = endLog;
     };
@@ -2528,18 +2529,20 @@ void RouteInPlace()
 
     {
         Bot bot = begin();
-        order(bot, spot, spot, true, LOG0);
+        order(bot, spot, spot, false, LOG0);
         order(bot, spot, near, false, LOG0);
-        bool const afterTwo = going(bot) && bot.rows.size() == 1;
         order(bot, spot, spot, true, LOG0);
+        bool const afterTwo = going(bot) && bot.rows.size() == 1;
+        order(bot, spot, spot, false, LOG0);
         StallRow const last = bot.rows.empty() ? StallRow{} : bot.rows.back();
         Check(afterTwo && !bot.goals.run.running && !GoalApply::MayStart(bot.goals, routeKey, bot.nowMs, 0) &&
-                  bot.rows.size() == 3 && std::string(bot.rows[1].note) == "no_walk" &&
+                  bot.rows.size() == 2 && std::string(bot.rows[0].note) == "no_walk" &&
                   last.kind == Goals::GoalKind::Quest && last.judged && last.outcome == StatusEnd::Outcome::Abandoned &&
                   std::string(last.note) == IN_PLACE_WORD,
-              "route in place: the third order in a row that ends within 10 yd of where the first began, without "
-              "progress and by any end (a failed walk, replaced), ends the route's run and blocks its key, with the "
-              "row abandoned/in_place after the remembered node's own (mutant: no bound, EndInPlace ends nothing)");
+              "route in place: the third order that ends within 10 yd of where the first began, without progress and "
+              "with nothing in the book (replaced), ends the route's run and blocks its key, with the row "
+              "abandoned/in_place; a failed walk between them, whose node the book holds, is not counted (mutants: no "
+              "bound, EndInPlace ends nothing; every end counts)");
         TakePlan(bot.goals, RouteOf(orders), 60000);
         StartFacts facts;
         facts.key = routeKey;
@@ -2560,34 +2563,34 @@ void RouteInPlace()
     }
     {
         Bot moved = begin();
-        order(moved, spot, spot, true, LOG0);
-        order(moved, spot, spot, true, LOG0);
-        order(moved, spot, away, true, LOG0);
+        order(moved, spot, spot, false, LOG0);
+        order(moved, spot, spot, false, LOG0);
+        order(moved, spot, away, false, LOG0);
         bool const reset = going(moved);
-        order(moved, away, away, true, LOG0);
+        order(moved, away, away, false, LOG0);
         order(moved, away, away, false, LOG0);
         bool const counting = going(moved);
-        order(moved, away, away, true, LOG0);
+        order(moved, away, away, false, LOG0);
         Check(reset && counting && !going(moved),
               "route in place: an end 15 yd from where the first began counts anew, and three ends at the new spot "
               "fail the route (mutant: the distance is not checked, or the anchor stays at the first spot)");
     }
     {
         Bot progress = begin();
-        order(progress, spot, spot, true, LOG0);
-        order(progress, spot, spot, true, LOG0);
-        order(progress, spot, spot, true, LOG1);
-        bool const credit = going(progress) && progress.rows.size() == 3;
-        order(progress, spot, spot, true, LOG1);
-        order(progress, spot, spot, true, LOG1);
-        order(progress, spot, otherMap, true, LOG1);
+        order(progress, spot, spot, false, LOG0);
+        order(progress, spot, spot, false, LOG0);
+        order(progress, spot, spot, false, LOG1);
+        bool const credit = going(progress) && progress.rows.empty();
+        order(progress, spot, spot, false, LOG1);
+        order(progress, spot, spot, false, LOG1);
+        order(progress, spot, otherMap, false, LOG1);
         bool const map = going(progress);
         Bot released = begin();
-        order(released, spot, spot, true, LOG0);
-        order(released, spot, spot, true, LOG0);
+        order(released, spot, spot, false, LOG0);
+        order(released, spot, spot, false, LOG0);
         Release(released.goals);
         BeginRun(released.goals, routeKey, LOG0);
-        order(released, spot, spot, true, LOG0);
+        order(released, spot, spot, false, LOG0);
         Check(credit && map && going(released) && released.goals.inPlace.count == 1,
               "route in place: an end at another log (a credit, an accept, a hand-in) or on another map counts anew, "
               "and a test's release clears the count (mutant: the log or the map is not checked)");
@@ -2607,6 +2610,133 @@ void RouteInPlace()
               "route in place: an order's end without the bot's spot (a test's order, EndRouteOrder alone) counts "
               "nothing");
     }
+}
+
+// CN24d1 (CN.69): no order loops where the bot stands. Every route of one or two orders that each end at once at the
+// bot's spot, with an unchanged log and a new plan of the same orders after each end, over the real walk (NextOrder,
+// EndRouteOrder): an order whose end the book holds is given once, and all the others together IN_PLACE_ENDS times.
+// `guarded` false is the mutant without the guard (EndInPlace)
+void RouteNoLoop()
+{
+    constexpr std::uint64_t LOG = 11;
+    constexpr int ROUNDS = 50;  // 10 s each: within the first pause, which lasts 10 min
+    using Word = QuestOrderWord;
+    struct Shape
+    {
+        QuestOrder order;
+        QuestOrderEnd end;
+        bool reached;
+        bool booked;  // the book keeps the bot from the same order
+    };
+    auto const field = [](std::int32_t cell) { return OrderAt(cell * 3, 0, Word::Field, {{1, 0, 3}}); };
+    auto const handIn = [](std::int32_t cell) { return OrderAt(cell * 3, 1, Word::HandIn, {{2, 0, 1}}); };
+    auto const goThere = [](std::int32_t cell, std::uint32_t node)
+    {
+        QuestOrder order = OrderAt(cell * 3, 2, Word::Way, {});  // as GroupRoute's FarShare
+        order.end = QuestOrderEnd::Arrived;
+        order.stop = QuestStopKind::Far;
+        order.node = node;
+        return order;
+    };
+    auto const waits = [](std::int32_t cell)
+    {
+        QuestOrder order = OrderAt(cell * 3, 3, Word::Way, {});  // a member that waits at the group's shop
+        order.stop = QuestStopKind::Service;
+        order.node = 0;
+        order.serviceEntry = 70 + static_cast<std::uint32_t>(cell);
+        return order;
+    };
+    std::vector<Shape> const shapes = {
+        {goThere(0, 9), QuestOrderEnd::Arrived, true, false},  // the group's far stop, a mate still on its way
+        {goThere(1, 0), QuestOrderEnd::Arrived, true, false},  // a person's place without a node
+        {handIn(2), QuestOrderEnd::Bags, true, false},
+        {handIn(3), QuestOrderEnd::NoEnder, true, false},
+        {handIn(4), QuestOrderEnd::EnderAway, true, false},
+        {handIn(5), QuestOrderEnd::Dry, true, false},  // the node is dry, which leaves a hand-in there open
+        {handIn(6), QuestOrderEnd::Time, false, true},
+        {field(7), QuestOrderEnd::Time, true, false},
+        {field(8), QuestOrderEnd::Replaced, true, false},
+        {field(9), QuestOrderEnd::Done, true, false},
+        {field(10), QuestOrderEnd::Dry, true, true},
+        {field(11), QuestOrderEnd::Stall, true, true},
+        {field(12), QuestOrderEnd::Time, false, true},
+        {goThere(13, 0), QuestOrderEnd::Time, false, true},
+        {waits(14), QuestOrderEnd::Time, true, false},
+        {waits(15), QuestOrderEnd::Dry, true, false},  // the bot's book never holds a group's shop stop (CN.67)
+    };
+    BotSpot const spot{0, 100.0f, 100.0f};
+    std::uint64_t const routeKey =
+        GoalKey(Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0), Executor::Route);
+    // How often each order of the route was given
+    auto const walk = [&](std::vector<Shape> const& route, bool guarded)
+    {
+        std::vector<int> given(route.size(), 0);
+        std::vector<QuestOrder> orders;
+        for (Shape const& shape : route)
+            orders.push_back(shape.order);
+        BotGoals goals;
+        std::uint32_t nowMs = 1000;
+        for (int round = 0; round < ROUNDS; ++round, nowMs += 10000)
+        {
+            TakePlan(goals, RouteOf(orders), nowMs);
+            if (!goals.run.running && !GoalApply::MayStart(goals, routeKey, nowMs, 0))
+                break;
+            if (!goals.run.running)
+                BeginRun(goals, routeKey, LOG);
+            while (NextOrder(
+                       goals, [](QuestOrderNeed const&) { return true; }, AloneAt(goals, nowMs))
+                       .step == RouteStep::Order)
+            {
+                QuestOrder const order = *goals.route.running;
+                std::size_t const at = SameOrder(order, orders.front()) ? 0 : 1;
+                ++given[at];
+                NoteRouteStart(goals, spot, LOG);
+                EndRouteOrder(goals, order, route[at].end, FailedWhen(LOG, nowMs), route[at].reached);
+                if (guarded)
+                    EndInPlace(goals, order, NodesAt(goals, nowMs), spot, LOG, nowMs, 0);
+                if (!goals.run.running)
+                    break;
+            }
+        }
+        return given;
+    };
+    int wrong = 0;
+    int unguarded = 0;
+    int open = 0;
+    auto const judge = [&](std::vector<Shape> const& route)
+    {
+        std::vector<int> const given = walk(route, true);
+        std::vector<int> const free = walk(route, false);
+        int openGiven = 0;
+        bool anyOpen = false;
+        bool right = true;
+        for (std::size_t i = 0; i < route.size(); ++i)
+        {
+            anyOpen = anyOpen || !route[i].booked;
+            openGiven += route[i].booked ? 0 : given[i];
+            right = right && (!route[i].booked || given[i] <= 1);
+            open += !route[i].booked;
+            unguarded += !route[i].booked && free[i] >= ROUNDS;
+        }
+        right = right && openGiven == (anyOpen ? IN_PLACE_ENDS : 0);
+        if (!right && wrong++ < 5)
+            std::printf("  no loop: ends %s and %s, given %d and %d times\n", QuestOrderEndName(route.front().end),
+                        QuestOrderEndName(route.back().end), given.front(), given.back());
+    };
+    for (Shape const& first : shapes)
+    {
+        judge({first});
+        for (Shape const& second : shapes)
+            if (!SameOrder(first.order, second.order))
+                judge({first, second});
+    }
+    Check(wrong == 0,
+          "no loop: orders that end where the bot stands, one or two on a route planned anew after each end, are "
+          "given once where the book holds them and three times together where it does not (mutants: EndInPlace ends "
+          "nothing; it counts only ends without a cause)");
+    Check(open > 0 && unguarded == open,
+          "no loop: without the guard every order the book does not hold is given at each plan (the check meets the "
+          "ends the guard is for)");
 }
 
 // Questing-3 QT3b (PLAN 4 point 2, design 6): the far goal's walk (NextFar): a trip to its order's place first, the
@@ -4821,6 +4951,7 @@ int main()
     HealFirst();
     SetAside();
     RouteInPlace();
+    RouteNoLoop();
     GrindRules();
     KindEnds();
     // The pinned table of who the planner leads (questing WQ6e, WQ.39): every bot that keeps its possessions and
@@ -7227,7 +7358,8 @@ int main()
             if (FailRouteOrder(goals, order, outcome, StatusEnd::Word(outcome), FailedWhen(LOG, nodeNowMs),
                                RemembersNode(end, false)))
                 rows.push_back(*std::exchange(goals.stallRow, std::nullopt));
-            if (route && CountsInPlace(end) && EndInPlace(goals, ended, LOG, nodeNowMs, 0))
+            if (route && CountsInPlace(end) &&
+                EndInPlace(goals, order, NodesAt(goals, nodeNowMs), ended, LOG, nodeNowMs, 0))
                 rows.push_back(*std::exchange(goals.stallRow, std::nullopt));
             if (EndsRunHere(end))
                 EndRunHere(goals);
@@ -7314,8 +7446,8 @@ int main()
         // Planner-3 PV3 (PV.1): a refused start is no end in place. Three route orders in a row whose start a live
         // entry refuses where they began remember no node, count nothing and end the run with the route's key free
         // (the route starts again once the refusal lapsed: StartOption's NotYet); the same three ends with no
-        // refusal there are the loop the count guards (abandoned/in_place), and a walk that failed far from where it
-        // began is no refused start
+        // refusal there remember their nodes, which the book holds, so the route goes on (CN.69), and a walk that
+        // failed far from where it began is no refused start
         BotGoals refusedBot = onRoute();
         std::vector<StallRow> refusedRows;
         for (int end = 0; end < 3; ++end)
@@ -7328,9 +7460,9 @@ int main()
         far.spotEnds.begun = elsewhere;
         bool const farCounted = SpotEndOf(far, OrderFail::Unreached, true, 0, rise, LOG, clockMs) == SpotEnd::Counted;
         Check(refusedRows.empty() && !Stalls(refusedBot) && GoalApply::MayStart(refusedBot, hubRoute, NOW, 0) &&
-                  ranRows.size() == 4 && inPlaceRow(ranRows) && farCounted,
+                  ranRows.size() == 3 && !inPlaceRow(ranRows) && ranBot.run.running && farCounted,
               "PV3: three refused starts in a row block no node and not the route (the route is startable), three "
-              "failed walks that ran block three nodes and the route (abandoned/in_place), and a failed walk 30 yd "
+              "failed walks that ran block three nodes and not the route, and a failed walk 30 yd "
               "from its start is counted (mutant: SpotEndOf ignores refusedHere)");
 
         // Planner-3 PV3 (PV.1): a fallback status asks a plan every FALLBACK_ASK_MS, and a blocked key that lapsed

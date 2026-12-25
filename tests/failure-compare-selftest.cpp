@@ -46,8 +46,8 @@
 // (CN.58), a lone bot that holds the judged fight may go (CN.60), a quest that left the log is forgotten (CN.61), a
 // credit of the quest ends a hold for dead targets (CN.62).
 //
-// Not compared: the route's key (EndInPlace falls later, the invariant above takes its place), a start refused where
-// the bot stands (neither side writes), a held plan's older snapshot (HeldPlanMemory), travel's own end, skipped
+// Not compared: the route's key (EndInPlace counts what the book does not hold: goal-apply-selftest), a start refused
+// where the bot stands (neither side writes), a held plan's older snapshot (HeldPlanMemory), travel's own end, skipped
 // givers and the gathering zone. Nor the old turn of dead targets into a quest that gives nothing, once twice their
 // respawn passed: the caller tells the book which of the two it is.
 

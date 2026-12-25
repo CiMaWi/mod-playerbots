@@ -314,16 +314,17 @@ SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goal
     return {end, GoalApply::RemembersNode(end, judged), GoalApply::HealsFirst(cause, sameCamp, bot->GetHealthPct())};
 }
 
-// Planner-3 PV3: after the node's memory: an end that counts goes to the count of ends in place, a refused start and
-// a same danger end the route's run with its key free, and the same danger asks a plan. A hurt bot at the same camp
-// again heals first, whether the run goes on or not
-void EndAtSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, SpotAnswer const& spot, uint64 log)
+// Planner-3 PV3: after the node's memory: the end of an order that ran, which the book does not hold, goes to the count
+// of ends in place (CN.69), a refused start and a same danger end the route's run with its key free, and the same
+// danger asks a plan. A hurt bot at the same camp again heals first, whether the run goes on or not
+void EndAtSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order,
+               SpotAnswer const& spot, uint64 log)
 {
     if (spot.healsFirst)
         RestToFullAction::HealFirst(botAI, bot);
     if (GoalApply::CountsInPlace(spot.end))
     {
-        if (GoalApply::EndInPlace(goals, SpotOf(bot), log, GameMs(), bot->GetLevel()))
+        if (GoalApply::EndInPlace(goals, order, NodesNow(bot, goals), SpotOf(bot), log, GameMs(), bot->GetLevel()))
             NoteStalled(bot, goals);  // the route goal's row
         return;
     }
@@ -400,7 +401,7 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
             QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
     }
     if (route)
-        EndAtSpot(botAI, bot, goals, spot, at.log);
+        EndAtSpot(botAI, bot, goals, order, spot, at.log);
     // Questing-4 QU36: a field quest the stall net ended ASIDE_STALLS orders of in one round is set aside
     if (route && end == QuestOrderEnd::Stall)
     {
@@ -464,7 +465,7 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
             QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
     }
     if (route)
-        EndAtSpot(botAI, bot, goals, spot, at.log);
+        EndAtSpot(botAI, bot, goals, order, spot, at.log);
 }
 
 namespace
