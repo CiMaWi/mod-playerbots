@@ -696,11 +696,18 @@ void AssemblyMgr::Close(uint32 asker, EndReason reason, Step step)
         OnPurposeEnded(asker, reason, static_cast<uint8>(step));
 }
 
-void AssemblyMgr::OnPurposeEnded(uint32 asker, EndReason reason, uint8 step)
+void AssemblyMgr::OnPurposeEnded(uint32 asker, EndReason reason, uint8 step, uint32 neverIn)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::OnPurposeEnded");
     if (!_desk.Find(asker))
+    {
+        if (neverIn)
+        {
+            _memory.Remember(asker, Kind::Dungeon, neverIn, Now(), TuningNow());
+            _inboxChanged = true;
+        }
         return;
+    }
 
     Withdraw(asker);
     _resume.erase(asker);

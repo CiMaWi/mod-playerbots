@@ -358,6 +358,14 @@ inline bool CountsAsFailed(EndReason reason)
     return reason == EndReason::Failed || reason == EndReason::Deadline || reason == EndReason::NeverIn;
 }
 
+// Dungeons-4 WJ2: whether a dungeon's party ended without ever getting in, at the step its purpose had reached. At its
+// deadline a party some of whose bots stand inside is not one
+inline bool NeverGotIn(Kind kind, EndReason reason, uint8_t step, bool botInside)
+{
+    return kind == Kind::Dungeon && CountsAsFailed(reason) && step < GroupPurposeRules::ALL_IN_STEP &&
+           !(reason == EndReason::Deadline && botInside);
+}
+
 // Per asker, kind and target: until when a new request is refused. Plain memory (not kept over a restart); Prune
 // drops what has expired
 class FailedMemory
@@ -366,10 +374,14 @@ public:
     // The manager tells it every end; only a failed one counts
     void Remember(Request const& ended, uint32_t now, Tuning const& tuning)
     {
-        if (ended.state != State::Ended || !CountsAsFailed(ended.reason))
-            return;
+        if (ended.state == State::Ended && CountsAsFailed(ended.reason))
+            Remember(ended.asker, ended.kind, ended.target, now, tuning);
+    }
 
-        uint32_t& expiry = _expiry[KeyOf(ended.asker, ended.kind, ended.target)];
+    // A failed ask whose request the desk no longer holds (NeverGotIn)
+    void Remember(uint32_t asker, Kind kind, uint32_t target, uint32_t now, Tuning const& tuning)
+    {
+        uint32_t& expiry = _expiry[KeyOf(asker, kind, target)];
         expiry = std::max(expiry, now + tuning.memorySeconds);
     }
 

@@ -1387,6 +1387,11 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     Purpose const* held = _book.ByAsker(asker);
     uint32 const heldGroup = held ? held->group : 0;
     Kind const heldKind = held ? held->kind : Kind::Company;
+    // Dungeons-4 WJ2: read before the end, which drops the step, and before the release takes the bots out
+    uint32 const neverIn = held && AssemblyRules::NeverGotIn(heldKind, reason, held->step,
+                                                             heldKind == Kind::Dungeon && AnyBotInDungeon(heldGroup))
+                               ? held->target
+                               : 0;
     // Groups-3 GC8 (GC.4): a dungeon's party with a person is not released, it is the person's company again
     bool const withPerson = heldGroup && heldKind == Kind::Dungeon &&
                             CompanyRules::IsCompany(RosterOf(sGroupMgr->GetGroupByGUID(heldGroup)));
@@ -1418,7 +1423,7 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) ended {}", KindWord(ended->kind), NameOf(asker),
              ended->group, EndWord(reason));
     // Every end reaches assembly: the one place that drops a request and remembers a failed one (WS12b)
-    AssemblyMgr::Instance().OnPurposeEnded(asker, reason, ended->step);
+    AssemblyMgr::Instance().OnPurposeEnded(asker, reason, ended->step, neverIn);
     // Before the release, which removes the members: a purpose finished together counts for every bot pair (WS11a)
     if (reason == EndReason::Done && ended->group)
         FriendMgr::Instance().AddGoal(ended->group);
@@ -1991,6 +1996,8 @@ bool GroupPurposeMgr::QuestOn(uint32 asker, EndReason reason, uint8 step)
     // takes it out
     Kind const was = held->kind;
     bool const dungeon = was == Kind::Dungeon;
+    // Read before Return resets the step; no bot stands inside where this goes on
+    uint32 const neverIn = AssemblyRules::NeverGotIn(was, reason, held->step, false) ? held->target : 0;
     if ((dungeon && AnyBotInDungeon(held->group)) || !_book.Return(asker))
         return false;
 
@@ -2020,7 +2027,7 @@ bool GroupPurposeMgr::QuestOn(uint32 asker, EndReason reason, uint8 step)
     LOG_INFO("playerbots", "Group purpose: the {} request of {} ended {}, group {} quests on", KindWord(was),
              NameOf(asker), EndWord(reason), purpose.group);
     // The request ends with the reason (a failed one remembered), as at any purpose end
-    AssemblyMgr::Instance().OnPurposeEnded(asker, reason, step);
+    AssemblyMgr::Instance().OnPurposeEnded(asker, reason, step, neverIn);
     // A purpose finished together counts for every bot pair (WS11a), before members leave
     if (reason == EndReason::Done)
         FriendMgr::Instance().AddGoal(purpose.group);

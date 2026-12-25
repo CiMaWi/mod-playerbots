@@ -965,6 +965,50 @@ void EliteMemory()
               !memory.Blocks(1, Kind::EliteQuest, 176, now + 60),
           "elite memory (WS20b): a block ends at its time and is listed no more");
 }
+
+// Dungeons-4 WJ2: a party handed over that never got in is remembered as a request ending in the desk is
+void HandedOverMemory()
+{
+    Tuning const tuning;
+    Request request;
+    request.asker = 7;
+    request.kind = Kind::Dungeon;
+    request.target = 5;
+
+    Desk held;
+    FailedMemory heldMemory;
+    held.Add(request, 100);
+    Check(held.Finish(7, EndReason::NeverIn, 0, heldMemory, 100, tuning).has_value(), "never in: ends in the desk");
+
+    Desk handed;
+    FailedMemory handedMemory;
+    handed.Add(request, 100);
+    if (Request* live = handed.Find(7))
+        live->state = State::Ready;  // HandsOver takes no other
+    Check(handed.HandOver(7) && !handed.Finish(7, EndReason::NeverIn, 0, handedMemory, 100, tuning),
+          "handed over: the end finds no request");
+    if (NeverGotIn(Kind::Dungeon, EndReason::NeverIn, GroupPurposeRules::SET_OUT_STEP, false))
+        handedMemory.Remember(7, request.kind, request.target, 100, tuning);
+    for (FailedMemory const* memory : {&heldMemory, &handedMemory})
+        Check(memory->Blocks(7, Kind::Dungeon, 5, 1899) && !memory->Blocks(7, Kind::Dungeon, 5, 1900) &&
+                  !memory->Blocks(7, Kind::Dungeon, 6, 101),
+              "never in: blocked for that dungeon alone, for 1,800 s");
+
+    using GroupPurposeRules::ALL_IN_STEP;
+    using GroupPurposeRules::RUN_STEP;
+    using GroupPurposeRules::SET_OUT_STEP;
+    Check(NeverGotIn(Kind::Dungeon, EndReason::Failed, SET_OUT_STEP, false) &&
+              NeverGotIn(Kind::Dungeon, EndReason::Deadline, SET_OUT_STEP, false),
+          "a failed set-out and a deadline with nobody in count");
+    Check(!NeverGotIn(Kind::Dungeon, EndReason::Deadline, RUN_STEP, false) &&
+              !NeverGotIn(Kind::Dungeon, EndReason::Deadline, SET_OUT_STEP, true) &&
+              !NeverGotIn(Kind::Dungeon, EndReason::Failed, RUN_STEP, false) &&
+              !NeverGotIn(Kind::Dungeon, EndReason::Failed, ALL_IN_STEP, false),
+          "a party that got in, or partly, leaves no memory");
+    Check(!NeverGotIn(Kind::Dungeon, EndReason::Done, SET_OUT_STEP, false) &&
+              !NeverGotIn(Kind::Questing, EndReason::Deadline, 0, false),
+          "a done end and another kind leave none");
+}
 }  // namespace
 
 int main()
@@ -980,6 +1024,7 @@ int main()
     Search();
     GatherSearch();
     EliteMemory();
+    HandedOverMemory();
     std::cout << "assembly-desk: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
