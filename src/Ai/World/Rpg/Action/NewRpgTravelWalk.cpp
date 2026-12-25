@@ -133,8 +133,8 @@ TravelWalk::StepAnswer NewRpgInternal::AskTravelPath(Player* bot, TravelWalk::Pr
     TravelWalk::StepAnswer answer;
     answer.result = path.CalculatePath(start.x, start.y, start.z, end.x, end.y, end.z, false);
     answer.type = path.GetPathType();
-    for (G3D::Vector3 const& point : path.GetPath())
-        answer.points.push_back({point.x, point.y, point.z});
+    answer.lake = path.GetCornerSearch().shore != 0;
+    answer.points = TravelWalk::WayPoints(path.GetPath(), path.GetCornerSearch().shore);
     answer.why = TravelWalk::SearchWhy(answer.type, path.GetSearchStatus());
     return answer;
 }

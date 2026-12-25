@@ -1058,6 +1058,18 @@ void ApproachOrders(OrderFn order, Counts& c)
         c.Check(order(path, LOOK) == 25, "PA5: a path that doubles back by the bot orders the first point past it");
     }
 
+    // Pathing-2 PB46c: out of a lake whose shore is point 40 (160 yd off), the order is the shore, never a point in
+    // the lake; a shore within the lookahead is passed as any point
+    {
+        Path const far = TravelWalk::WayPoints(Line(51), 40);
+        c.Check(far.size() == 12 && far[1].x == 160.0f && order(far, LOOK) == 1,
+                "PB46c: a shore beyond the lookahead is the order");
+        Path const near = TravelWalk::WayPoints(Line(51), 5);
+        c.Check(near.size() == 47 && near[1].x == 20.0f && near[order(near, LOOK)].x == 88.0f,
+                "PB46c: past a near shore the order is the furthest point within the lookahead");
+        c.Check(TravelWalk::WayPoints(Line(51), 0).size() == 51, "PB46c: a way without a shore keeps its points");
+    }
+
     // The judge's own rule on its path
     c.Check(
         GoTo::Carried(NORMAL, 1.0f, REACH) && !GoTo::Carried(INCOMPLETE, REACH + 1.0f, REACH),

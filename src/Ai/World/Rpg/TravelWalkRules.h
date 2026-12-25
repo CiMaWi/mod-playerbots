@@ -418,7 +418,22 @@ inline ProbeWhy SearchWhy(std::uint32_t type, std::uint32_t status)
 struct StepAnswer : ProbeAnswer
 {
     ProbeWhy why{ProbeWhy::None};
+    bool lake{false};  // the start lies in a liquid that hurts: points[1] is the shore (WayPoints)
 };
+
+// The points of the engine's way as the executors order them. shore: the index of the point where the way leaves a
+// liquid that hurts (PathGenerator::CornerSearch::shore), 0 without one. The points before it lie in the liquid,
+// where no move may end, so they are left out: the first order is the shore, however far it lies (pathing-2 PB46c)
+template <class Path>
+std::vector<ProbePoint> WayPoints(Path const& path, std::uint32_t shore)
+{
+    std::vector<ProbePoint> points;
+    points.reserve(path.size());
+    for (std::uint32_t i = 0; i < path.size(); ++i)
+        if (i == 0 || i >= shore)
+            points.push_back({path[i].x, path[i].y, path[i].z});
+    return points;
+}
 
 inline ProbeWhy AnswerWhy(ProbeAnswer const&) { return ProbeWhy::None; }
 inline ProbeWhy AnswerWhy(StepAnswer const& answer) { return answer.why; }

@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <mutex>
+#include <span>
 #include <vector>
 
 #include "Awareness.h"
@@ -192,8 +193,8 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
         answer.way = TravelWalk::StepAnswer{};
         answer.way.result = result;
         answer.way.type = type & ~uint32(PATHFIND_SHORT_OF_REGION);
-        for (G3D::Vector3 const& point : path.GetPath())
-            answer.way.points.push_back({point.x, point.y, point.z});
+        answer.way.lake = path.GetCornerSearch().shore != 0;
+        answer.way.points = TravelWalk::WayPoints(path.GetPath(), path.GetCornerSearch().shore);
         answer.way.why = TravelWalk::SearchWhy(answer.way.type, path.GetSearchStatus());
         // the end's height is where the bot will stand (the way's points are put on the ground), which may lie off the
         // mesh's floor the search chose (a surface under it, pathing PA155); a search that did not run keeps the end's
@@ -819,11 +820,12 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         bool carried = ::GoTo::Carried(answer.type, endYards, reach);
         order = {end.x, end.y, end.z, answer.type, lastStep, end.x, end.y, end.z};
         // A local piece's move ends at the holder's reach (pathing PA47, TravelWalk::ReachCut): its approach takes the
-        // last yards to its stand point
+        // last yards to its stand point. Out of a liquid that hurts the way counts from the shore: no move ends in it
         if (carried && trips)
         {
             TravelWalk::ProbePoint const cut = TravelWalk::ReachCut(
-                answer.points, {place.GetPositionX(), place.GetPositionY(), place.GetPositionZ()}, reach);
+                std::span<TravelWalk::ProbePoint const>(answer.points).subspan(answer.lake ? 1 : 0),
+                {place.GetPositionX(), place.GetPositionY(), place.GetPositionZ()}, reach);
             order.x = cut.x;
             order.y = cut.y;
             order.z = cut.z;
