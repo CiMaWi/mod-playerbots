@@ -318,20 +318,65 @@ inline void ListEliteOffers(Listing& listing, QuestIndex const& index, Snapshot 
     }
 }
 
+// CN.74: the needs the log gives for one quest, by the rules of every quest (QuestFields::Needs): none for a quest that
+// is not in it, given up, set aside, away, red, or an elite, group or instance quest its party does not hold against
+inline std::vector<QuestFields::Need> OnlyQuestNeeds(Listing const& listing, QuestIndex const& index,
+                                                     Snapshot const& bot, std::uint32_t groupSize, std::uint32_t quest)
+{
+    std::vector<QuestSlot> slot;
+    std::copy_if(bot.quests.begin(), bot.quests.end(), std::back_inserter(slot),
+                 [quest](QuestSlot const& held) { return held.quest == quest; });
+    return QuestFields::Needs(index, slot, bot.team, listing.pricing, groupSize, listing.notWorked);
+}
+
+// CN.78: whether a route of `quest` alone has something to go to on the bot's map: a need of it (OnlyQuestNeeds; a sick
+// bot's safe visits) that is not wide and that a node there holds. Read before the order is taken, so that a refusal is
+// told at once; no search, so a node no way leads to shows at the plan
+inline bool WorksOnlyQuest(TravelGraph const& graph, NodeTargets const& targets, Snapshot const& bot,
+                           RouteContext const& context, Goals::Situation const& situation, std::uint32_t quest)
+{
+    if (!context.quests)
+        return false;
+    QuestIndex const& index = *context.quests;
+    Listing const listing = ListingOf(bot, context, situation, {});
+    std::vector<QuestFields::Need> needs = OnlyQuestNeeds(listing, index, bot, bot.groupSize, quest);
+    if (situation.sickSafePlace)
+        needs = QuestFields::SafeVisits(index, std::move(needs), bot.team, situation.sickSafePlace);
+    auto const here = [&graph, mapId = bot.position.map](std::uint32_t id)
+    {
+        std::uint32_t const node = graph.IndexOfId(id);
+        return node != TravelGraph::NO_NODE && graph.GetNode(node).mapId == mapId;
+    };
+    return std::any_of(needs.begin(), needs.end(),
+                       [&targets, &here](QuestFields::Need const& need)
+                       {
+                           if (need.wide)
+                               return false;
+                           std::vector<std::uint32_t> const nodes = NodeRoute::NodesOfNeed(targets, need).nodes;
+                           return std::any_of(nodes.begin(), nodes.end(), here);
+                       });
+}
+
 // The needs of the bot's route (Build): the log's open objectives and ready quests by `groupSize` (QuestFields::Needs:
 // elite, group and instance quests only above 1, or those its party holds against) and the takes the take rules allow
 // the bot of every quest given on the map of the point; with far places the takes of the game's answer given on no
 // giver of that map; a sick bot's safe visits of them. Groups-guilds WS2a: one listing for the bot alone and for each
 // member of a group; WS3a: the elite offers of its party (ListEliteOffers)
 // PN22: a take the log's accept would refuse as green beside yellow is no need (a planned take would end refused)
+// CN.74: a bot told to do one quest (Situation::onlyQuest) has that quest's needs only: no take, far lane (AskOf) or
+// elite offer. The yellow takes stay counted, for the log's accept reads them
 inline void ListNeeds(Listing& listing, QuestIndex const& index, Snapshot const& bot, Goals::Situation const& situation,
                       std::uint32_t groupSize, std::uint32_t mapId, float x, float y, std::size_t farPlaces,
                       NodeRoute::Meter& meter)
 {
-    listing.needs = QuestFields::Needs(index, bot.quests, bot.team, listing.pricing, groupSize, listing.notWorked);
+    std::uint32_t const only = situation.onlyQuest;
+    listing.needs =
+        only ? OnlyQuestNeeds(listing, index, bot, groupSize, only)
+             : QuestFields::Needs(index, bot.quests, bot.team, listing.pricing, groupSize, listing.notWorked);
     Take::Facts const facts = FactsOf(bot, listing);
     std::vector<std::uint32_t> const candidates = QuestFields::TakeCandidates(index, mapId, x, y, WHOLE_MAP_YARDS);
-    ListEliteOffers(listing, index, bot, facts, candidates, groupSize <= 1, situation.eliteGap);
+    if (!only)
+        ListEliteOffers(listing, index, bot, facts, candidates, groupSize <= 1, situation.eliteGap);
     std::vector<QuestFields::Need> takes = QuestFields::TakeNeeds(index, facts, mapId, candidates, listing.pricing);
     listing.yellowTakes = static_cast<std::uint32_t>(
         std::count_if(takes.begin(), takes.end(), [&index, &bot](QuestFields::Need const& take)
@@ -344,13 +389,15 @@ inline void ListNeeds(Listing& listing, QuestIndex const& index, Snapshot const&
                    QuestLog::GreenWork(*quest, bot.level, bot.craftQuest, QuestFields::WorkLeft(*quest, {})), yellow);
     };
     std::erase_if(takes, green);
+    if (only)
+        takes.clear();
     for (QuestFields::Need& take : takes)
         listing.needs.push_back(std::move(take));
     meter.takes += static_cast<std::uint32_t>(candidates.size());
     // Questing-3 QT2: the far lane's takes are the quests of the game's answer that no giver of the bot's map gives
     // (one given there is today's take, or none), at their givers on every map; after today's, so the near route's
     // needs are today's. QT3a: a giver the bot's side cannot use gives nothing (EnderUsable, as TakeNeed)
-    if (farPlaces)
+    if (farPlaces && !only)
     {
         auto const givenHere = [&index, mapId, team = bot.team](QuestRecord const& quest)
         {
@@ -436,7 +483,7 @@ inline NodeRoute::Ask AskOf(Snapshot const& bot, RouteContext const& context, Go
     ask.tieMargin = depth.tieMargin;
     // Questing-3 QT37 (QT.25): the stop the bot is walking to, the bench's where its depth names one
     ask.underWay = depth.underWay.node ? depth.underWay : situation.underWay;
-    ask.farPlaces = situation.sickSafePlace ? 0 : depth.farPlaces;
+    ask.farPlaces = situation.sickSafePlace || situation.onlyQuest ? 0 : depth.farPlaces;
     // Questing-4 QU39 (QU.33): a sick bot's takes open only safe visits
     ask.safe = situation.sickSafePlace ? &situation.sickSafePlace : nullptr;
     // Questing-3 QT45b (QT.38): a bot with a taste and the nodes' zones picks its far places by its own factors, one in

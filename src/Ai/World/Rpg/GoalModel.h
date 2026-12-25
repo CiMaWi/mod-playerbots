@@ -2068,6 +2068,7 @@ struct GoalPlan
     std::vector<ClassQuests::Due> classFailed;  // failed doable class quests: the map thread completes them (WU21a)
     std::uint32_t craftNoWay{0};                // WPC45b: Situation::craftNoWay, for the path's next bills
     RoutePlan route;                            // the quest route (questing WQ18a)
+    std::uint32_t onlyQuest{0};                 // CN.74: Situation::onlyQuest, the one quest its route holds; 0: any
     // The circuits of the gather goals the plan may start (professions WR13b): each ranked gather option's and the
     // variation's, whose target is the first stop
     struct GatherCircuit
@@ -2566,9 +2567,11 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     context.weights = RouteWeightsFor(model);
     // The route's searches are the job's first after the class quests' (whose bonus prices it)
     bool const groupPlan = situation.route != nullptr;
-    if (situation.route)
+    plan.onlyQuest = situation.onlyQuest;
+    // CN.78: a group's plan is no route of one quest, so a bot told to do one has no route while a group plans for it
+    if (groupPlan && !situation.onlyQuest)
         plan.route = *situation.route;
-    else if (buildRoute)
+    else if (!groupPlan && buildRoute)
         plan.route = buildRoute(bot, context, model, situation);
     situation.route = &plan.route;
     CopyEliteOffers(bot, plan.route, situation, groupPlan);

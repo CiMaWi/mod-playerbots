@@ -53,6 +53,12 @@ namespace Planner
 // quest: a quest order's quest
 GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BridgeOrder order,
                                    std::string const& place, std::uint32_t quest);
+
+// PlannerService.cpp, on the threads of BridgeGoal. CN.74: the bot does this quest of its log alone, by the rules of
+// every quest: a route goal that holds only it (GoalApply::OnlyQuestGoal). Its first order comes from the plan asked
+// here; once the quest is handed in or gives nothing more, the goal ends and the bot returns to its own plan. A refusal
+// (GoalApply::OnlyQuestCheck) changes nothing
+GoalApply::BridgeAnswer DoOnlyQuest(PlayerbotAI* botAI, Player* bot, std::uint32_t quest);
 }  // namespace Planner
 
 #endif

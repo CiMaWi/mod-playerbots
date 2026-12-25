@@ -410,6 +410,9 @@ struct Situation
     // keeps to the safe area it stands in, the errands' test (Planner SafeWalk). The map thread sets it with the bot's
     // facts copied in; the route's build calls it (GoalRoute::Build), a sick bot's route then holds only such visits
     std::function<bool(std::uint32_t, float, float, std::uint32_t, std::uint32_t)> sickSafePlace;
+    // CN.74: the quest the bot was told to do (GoalApply::OnlyQuestOf): the plan's route holds that quest alone, by the
+    // rules of every quest (GoalRoute::ListNeeds); 0: none
+    std::uint32_t onlyQuest{0};
     std::uint64_t reserveCopper{0};  // upkeep's reserve (NeedGoalBridge, WU16), unscaled: the model scales it by thrift
     std::uint64_t shortfallCopper{0};  // upkeep's shortfall against its reserve; 0 = none
     // PN32: what a stop's bag purchase keeps back (NeedGoalBridge, UpkeepNeeds::MarketKept), thrift already in it

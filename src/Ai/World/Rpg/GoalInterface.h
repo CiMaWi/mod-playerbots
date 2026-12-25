@@ -135,6 +135,9 @@ struct Active : Goals::Goal
 {
     Source source{Source::Planner};
     std::uint32_t startedMs{0};
+    // CN.74: a route goal of this quest alone ("do this quest", OnlyQuestGoal); 0: no such goal. It is the goal's own,
+    // so whatever ends or replaces the goal ends it too (OnlyQuestOf)
+    std::uint32_t onlyQuest{0};
 
     bool Is() const { return kind != Goals::GoalKind::None; }
 };
@@ -676,9 +679,12 @@ inline std::uint64_t LogSignature(std::vector<QuestSlot> const& quests, std::uin
 // false) is not judged (NoteStatusEnd, consolidation CS14e).
 
 // A goal's key: its executor, kind, target type and target, so a delivery's trip to the ender's map and its turn-in
-// there stall apart
+// there stall apart. CN.74: a route of one quest has a key of its own, so its stall leaves the bot's own route free
 inline std::uint64_t GoalKey(Active const& goal, Executor executor)
 {
+    if (goal.onlyQuest)
+        return (static_cast<std::uint64_t>(executor) << 56) | (static_cast<std::uint64_t>(goal.kind) << 48) |
+               (static_cast<std::uint64_t>(Goals::TargetType::Quest) << 40) | goal.onlyQuest;
     return (static_cast<std::uint64_t>(executor) << 56) | (static_cast<std::uint64_t>(goal.kind) << 48) |
            (static_cast<std::uint64_t>(goal.targetType) << 40) | goal.target;
 }
@@ -1070,6 +1076,17 @@ struct BotGoals
     // Economy EC9b: the kill on the way it holds (WayKillRules.h), made at its first look for one
     std::shared_ptr<Gather::WayKills> wayKills;
 };
+
+// CN.74: the quest the bot was told to do, its goal in the slot or behind the interlude that holds it; 0: none
+inline std::uint32_t OnlyQuestOf(BotGoals const& goals)
+{
+    Active const* const quest = goals.slot.Holding(Goals::GoalKind::Quest);
+    return quest ? quest->onlyQuest : 0;
+}
+
+// Whether the held plan is one for the goals as they are: its route holds the quest the bot was told to do and no
+// other, or the bot was told none and the route is its own. No order comes from a plan that does not fit (AdvanceRoute)
+inline bool PlanFits(BotGoals const& goals) { return (goals.plan ? goals.plan->onlyQuest : 0) == OnlyQuestOf(goals); }
 
 // The one way the route's state changes: what happened to the order. An event that does not fit changes nothing and is
 // kept for the log
@@ -2044,14 +2061,14 @@ inline bool FailOrder(BotGoals& goals, StatusEnd::Outcome outcome, char const* n
 // The route goal's next order (questing WQ18a): the held route's next that the memory does not keep the bot from
 // (Remembered) and one of whose expected needs is still open (`open`, read from the bot's log on its map thread). An
 // order with nothing open is never started, so a way, which expects nothing, is no route's order until a batch plans
-// one. None left: done; the goal ends and the held plan starts nothing more (planUsed), so the idle step asks for a
-// new one
+// one. CN.74: a plan that does not fit the goal (PlanFits) gives none. None left: done; the goal ends and the held plan
+// starts nothing more (planUsed), so the idle step asks for a new one
 inline RouteNext AdvanceRoute(BotGoals& goals, std::function<bool(QuestOrderNeed const&)> const& open,
                               NodeMemory const& memory)
 {
     RouteGoal& goal = goals.route;
     DropOrder(goals);
-    if (goals.plan)
+    if (goals.plan && PlanFits(goals))
     {
         std::vector<QuestOrder> const& orders = goals.plan->route.orders;
         while (goal.next < orders.size())
@@ -2344,7 +2361,8 @@ inline bool AwaitsPlan(BotGoals const& goals) { return goals.route.state.AwaitsP
 // CN.72: whether the route goal's next start waits for the plan that is being made (`jobComing`: a job out or due): the
 // next order, or the order given again after an interlude. At most PLAN_WAIT_MS from the first wait on; then the held
 // plan's order starts. A bot's own far trip waits for no plan (none changes it), and a goal that arrived without an
-// order has a wait of its own (AwaitsPlan)
+// order has a wait of its own (AwaitsPlan). CN.74: a goal whose held plan does not fit (PlanFits) has nothing to start
+// from it and waits as long as a plan is coming
 inline bool WaitsForPlan(BotGoals& goals, bool jobComing, std::uint32_t nowMs)
 {
     Active const& goal = goals.slot.Query();
@@ -2352,7 +2370,7 @@ inline bool WaitsForPlan(BotGoals& goals, bool jobComing, std::uint32_t nowMs)
         return false;
     if (!goals.idleSinceMs)
         goals.idleSinceMs = std::max<std::uint32_t>(nowMs, 1);
-    return nowMs - goals.idleSinceMs < PLAN_WAIT_MS;
+    return !PlanFits(goals) || nowMs - goals.idleSinceMs < PLAN_WAIT_MS;
 }
 
 // An idle bot's route goal waits for a plan now (WaitsForPlan, counted by the service)
@@ -2378,10 +2396,13 @@ constexpr bool OwnEndGoesOn(QuestOrderEnd end, bool reached)
 // Planner PN7 (PN.32): whether the held plan's switch changes the goal at this status end: ReplanDecision's own, with
 // the moments since the last plan and the next order walking, as the plan asked here meets them (a pick-up, a deferred
 // pressing need, a better goal; an end with no moment changes nothing). Its variation is the idle step's
-// (Goals::HeldVariation), so none is drawn here. Only the fresh plan switches: the held plan prices from its snapshot
+// (Goals::HeldVariation), so none is drawn here. Only the fresh plan switches: the held plan prices from its snapshot.
+// No plan switches an external goal (OnFreshPlan)
 inline bool StopSwitches(BotGoals const& goals)
 {
     Active const& goal = goals.slot.Query();
+    if (IsExternal(goal.source))
+        return false;
     Goals::ReplanInput in;
     in.current = {goal.kind, goal.target, goal.valuePerMinute, false, false, goal.targetType};
     in.fresh = &goals.plan->ranked;
@@ -3282,16 +3303,18 @@ inline char const* BridgeReason(BridgeOrder order)
 // a trip every other check let through
 struct BridgeFacts
 {
-    bool inScope{false};          // the planner saw the bot in scope, no real master, persistent
-    Active current;               // the goal in the slot
-    bool placeKnown{false};       // a trip's place resolved
-    bool there{false};            // the place is on the bot's map within GIVER_YARDS
-    bool openWorld{true};         // the bot is not in an instance
-    bool questInLog{false};       // the quest is in the log and has not failed
-    bool companyAim{false};       // the quest is the open aim of the bot's company (CompanyRules::HoldsQuestOrder)
-    bool canGrind{true};          // the bot is not resting (a town or an inn)
-    bool canGather{false};        // herbalism or mining
-    std::function<bool()> route;  // a route from the bot to the place exists
+    bool inScope{false};              // the planner saw the bot in scope, no real master, persistent
+    Active current;                   // the goal in the slot
+    bool placeKnown{false};           // a trip's place resolved
+    bool there{false};                // the place is on the bot's map within GIVER_YARDS
+    bool openWorld{true};             // the bot is not in an instance
+    bool questInLog{false};           // the quest is in the log and has not failed
+    bool companyAim{false};           // the quest is the open aim of the bot's company (CompanyRules::HoldsQuestOrder)
+    bool canGrind{true};              // the bot is not resting (a town or an inn)
+    bool canGather{false};            // herbalism or mining
+    std::function<bool()> route;      // a route from the bot to the place exists
+    bool groupHolds{false};           // CN.78: the bot plays in a questing group, whose plan is its route
+    std::function<bool()> questWork;  // a route of the quest alone has something to go to (GoalRoute::WorksOnlyQuest)
 };
 
 // The plausibility gate's order: scope, the holder, then the order's own rule; Done lets the order through
@@ -3381,6 +3404,48 @@ inline bool TakeBridgeGoal(BotGoals& goals, Active goal)
     goals.paused = false;
     goals.stayPause = false;
     return true;
+}
+
+// CN.74, CN.78: whether the bot may be told to do the quest alone. The rules are every quest's, so what the route would
+// refuse (given up, red, elite, on another map) fails here; the listing is read last
+inline BridgeAnswer OnlyQuestCheck(BridgeFacts const& facts)
+{
+    if (!facts.inScope)
+        return BridgeAnswer::NotPlanner;
+    if (facts.companyAim || facts.groupHolds)
+        return BridgeAnswer::GoalHeld;
+    if (!facts.questInLog)
+        return BridgeAnswer::NoSuchQuest;
+    return facts.questWork && facts.questWork() ? BridgeAnswer::Done : BridgeAnswer::Failed;
+}
+
+// CN.74: the goal of "do this quest": a route goal on the bot's own map (target 0) that holds the quest alone
+inline Active OnlyQuestGoal(std::uint32_t quest, Place const& here, std::uint32_t nowMs)
+{
+    Active goal;
+    goal.source = Source::Bridge;
+    goal.kind = Goals::GoalKind::Quest;
+    goal.targetType = Goals::TargetType::Route;
+    goal.reason = BridgeReason(BridgeOrder::Quest);
+    goal.place = here;
+    goal.startedMs = nowMs;
+    goal.onlyQuest = quest;
+    return goal;
+}
+
+// CN.74: the goal takes the slot and its run begins without an order: the held plan was made for other goals, so the
+// first order comes from the plan the caller asks for (WaitsForPlan, AdvanceRoute). The goal before it ends as at any
+// goal's start (StartActive). `facts.key`: the goal's (GoalKey)
+inline void StartOnlyQuest(BotGoals& goals, Active goal, StartFacts const& facts)
+{
+    EndRun(goals, facts.log, facts.xp, facts.gameMs, facts.level, facts.gain);
+    BeginRun(goals, facts.key, facts.log, facts.xp);
+    goals.run.kind = goal.kind;
+    goals.run.startGain = facts.gain;
+    goals.noOptionRun = 0;
+    goals.heldAsk.reset();
+    EndPlanWait(goals);
+    TakeBridgeGoal(goals, std::move(goal));
 }
 
 // Pause ends the goal in the slot without a stall and holds the plan; Resume ends a pause and a bridge goal and asks

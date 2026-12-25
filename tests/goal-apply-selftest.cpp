@@ -5326,8 +5326,155 @@ void ErrandPurposeWords()
     Check(right, "CN25i: every errand purpose keeps its word and its failure key");
 }
 
+// CN.74, CN.78: "do this quest" is a route goal of that quest alone. The invariant, whatever plan is held and whatever
+// ends the goal: no order of a plan made for other goals is given to it, and none of its plan to another goal
+void OnlyQuest()
+{
+    constexpr std::uint32_t TOLD = 77;
+    constexpr std::uint32_t OTHER = 78;
+    constexpr std::uint32_t NOW = 5000;
+    Place const here{0, 1.0f, 2.0f, 3.0f};
+    auto const open = [](QuestOrderNeed const&) { return true; };
+    auto const planFor = [](std::uint32_t only, std::uint32_t quest)
+    {
+        auto plan = std::make_shared<Goals::GoalPlan>();
+        plan->onlyQuest = only;
+        QuestOrder order;
+        order.node = quest;
+        order.expected = {{quest, 0, 1}};
+        plan->route.orders = {order};
+        return plan;
+    };
+    // The quest of the order the route gives now; 0: none
+    auto const gives = [&open](BotGoals& goals) -> std::uint32_t
+    {
+        RouteNext const next = NextOrderOnMap(goals, open, {}, 0, true);
+        return next.step == RouteStep::Order ? next.order->expected.front().quest : 0;
+    };
+    Active const goal = OnlyQuestGoal(TOLD, here, NOW);
+    std::uint64_t const key = GoalKey(goal, Executor::Route);
+    Active const own = Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0);
+    std::uint64_t const ownKey = GoalKey(own, Executor::Route);
+    // A bot on its own route, told to do the quest
+    auto const told = [&]
+    {
+        BotGoals goals;
+        goals.slot.Set(own);
+        BeginRun(goals, ownKey, 5);
+        TakePlan(goals, planFor(0, OTHER), 1);
+        gives(goals);
+        StartOnlyQuest(goals, goal, {key, 5});
+        return goals;
+    };
+
+    Check(IsExternal(goal.source) && RunsRoute(goal) && !IsFarRoute(goal) &&
+              ExecutorFor(goal, Reach{}) == Executor::Route && goal.onlyQuest == TOLD && IsRouteKey(key) &&
+              key != ownKey && key != GoalKey(OnlyQuestGoal(OTHER, here, NOW), Executor::Route),
+          "only quest: an external near route goal with a key of its own (mutant: the own route's key)");
+
+    BotGoals waiting = told();
+    Check(OnlyQuestOf(waiting) == TOLD && waiting.run.running && !waiting.route.running && !PlanFits(waiting) &&
+              WaitsForPlan(waiting, true, NOW) && WaitsForPlan(waiting, true, NOW + 10 * PLAN_WAIT_MS),
+          "only quest: the goal waits for its own plan however long it takes (mutant: the 10 s bound, then the held "
+          "plan's order)");
+    Check(!WaitsForPlan(waiting, false, NOW) && gives(waiting) == 0 && waiting.planUsed,
+          "only quest: with no plan coming the held plan gives no order, so the goal ends (mutant: no PlanFits)");
+
+    BotGoals works = told();
+    TakePlan(works, planFor(TOLD, TOLD), 2);
+    EndPlanWait(works);
+    bool const bounded =
+        WaitsForPlan(works, true, NOW) && !WaitsForPlan(works, true, NOW + PLAN_WAIT_MS) && PlanFits(works);
+    Check(bounded && gives(works) == TOLD, "only quest: its plan's order starts, and the wait has its bound again");
+    // A pressing need in the held plan switches the bot's own route goal at a checkpoint, not the told quest's
+    auto pressed = std::make_shared<Goals::GoalPlan>(*planFor(TOLD, TOLD));
+    Goals::Option need;
+    need.kind = Goals::GoalKind::Errand;
+    need.target = 911;
+    need.level = Goals::NeedLevel::Pressing;
+    need.SetErrand(Goals::ErrandPurpose::Training);
+    need.minutes = 10.0f;
+    need.valuePerMinute = 4.68f;
+    pressed->ranked.ok = true;
+    pressed->ranked.options = {need};
+    works.plan = pressed;
+    works.checkpoint = true;
+    BotGoals ownRoute = works;
+    ownRoute.slot = {};
+    ownRoute.slot.Set(own);
+    Check(StopSwitches(ownRoute) && !StopSwitches(works),
+          "only quest: no held plan switches an external goal (mutant: every stop asks)");
+
+    // Every way the goal ends or is replaced; the pin goes with it, and its plan gives nobody an order
+    struct End
+    {
+        char const* word;
+        std::function<void(BotGoals&)> apply;
+    };
+    std::vector<End> const ends = {
+        {"its executor", [](BotGoals& goals) { goals.slot.End(0); }},
+        {"a pause", [](BotGoals& goals) { BridgePause(goals, true, NOW); }},
+        {"a resume", [](BotGoals& goals) { BridgePause(goals, false, NOW); }},
+        {"another order", [&here](BotGoals& goals)
+         { TakeBridgeGoal(goals, BridgeGoalFor(BridgeOrder::GrindHere, here, here, 0, NOW)); }},
+        {"another quest's order",
+         [&here](BotGoals& goals)
+         {
+             Active const next = OnlyQuestGoal(OTHER, here, NOW);
+             StartOnlyQuest(goals, next, {GoalKey(next, Executor::Route), 5});
+         }},
+    };
+    for (End const& end : ends)
+    {
+        BotGoals goals = told();
+        TakePlan(goals, planFor(TOLD, TOLD), 2);
+        end.apply(goals);
+        bool const gone = OnlyQuestOf(goals) != TOLD && !PlanFits(goals);
+        if (!goals.slot.Query().Is())
+            goals.slot.Set(own);
+        ClearRoute(goals);
+        Check(gone && gives(goals) == 0, end.word);
+    }
+
+    BotGoals errand = told();
+    TakePlan(errand, planFor(TOLD, TOLD), 2);
+    bool const refused = !errand.slot.Set(GoalOf(Goals::GoalKind::Errand, 1, Source::Planner));
+    TakeBridgeGoal(errand, BridgeGoalFor(BridgeOrder::Errands, here, here, 0, NOW));
+    bool const held = OnlyQuestOf(errand) == TOLD && PlanFits(errand);
+    errand.slot.End(0);
+    Check(refused && held && OnlyQuestOf(errand) == TOLD && gives(errand) == TOLD,
+          "only quest: an ordered errand keeps the goal behind it (mutant: only the slot's current goal is read)");
+
+    BotGoals stalled = told();
+    StallGoal(stalled, stalled.run.key, 0, 0);
+    Check(!MayStart(stalled, key) && MayStart(stalled, ownKey),
+          "only quest: its stall leaves the bot's own route free to start");
+
+    BridgeFacts facts;
+    facts.inScope = facts.questInLog = true;
+    int read = 0;
+    facts.questWork = [&read] { return ++read > 0; };
+    auto const answer = [&facts, &read](auto change)
+    {
+        BridgeFacts changed = facts;
+        change(changed);
+        read = 0;
+        return OnlyQuestCheck(changed);
+    };
+    Check(answer([](BridgeFacts&) {}) == BridgeAnswer::Done && read == 1 &&
+              answer([](BridgeFacts& f) { f.inScope = false; }) == BridgeAnswer::NotPlanner && !read &&
+              answer([](BridgeFacts& f) { f.groupHolds = true; }) == BridgeAnswer::GoalHeld && !read &&
+              answer([](BridgeFacts& f) { f.companyAim = true; }) == BridgeAnswer::GoalHeld && !read &&
+              answer([](BridgeFacts& f) { f.questInLog = false; }) == BridgeAnswer::NoSuchQuest && !read &&
+              answer([](BridgeFacts& f) { f.questWork = [] { return false; }; }) == BridgeAnswer::Failed &&
+              answer([](BridgeFacts& f) { f.questWork = nullptr; }) == BridgeAnswer::Failed,
+          "only quest: refused at once out of scope, in a questing group, without the quest and with nothing to go to; "
+          "the listing is read last");
+}
+
 int main()
 {
+    OnlyQuest();
     ErrandPurposeWords();
     SessionKeepsLaps();
     CraftTripMemory();

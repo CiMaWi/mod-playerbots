@@ -38,6 +38,7 @@
 #include "FriendMgr.h"
 #include "GatherRules.h"
 #include "GoalInterface.h"
+#include "GoalRoute.h"
 #include "GoalsJobInputs.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
@@ -532,6 +533,14 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
         goals.lastFailed = false;
         return;
     }
+    // CN.74: the bot was told to do a quest, or that goal ended, since the job was asked: its route is not this bot's
+    if (answer->plan->onlyQuest != GoalApply::OnlyQuestOf(goals))
+    {
+        goals.lastRejected = true;
+        goals.lastFailed = false;
+        botAI->planner.AskPlan(ASK_OTHER);
+        return;
+    }
     bool const wasReplaced = GoalApply::OrderReplaced(goals);
     std::shared_ptr<Goals::GoalPlan const> const lastPlan = goals.plan;
     // Questing-4 QU34: the breaking moments since the last plan taken. A plan taken answers the bot's state version, so
@@ -805,8 +814,9 @@ void StepStallNet(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uin
     GoalApply::BotGoals const& goals = *state.goals;
     GoalApply::Active const& goal = goals.slot.Query();
     uint32 const status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
-    bool const watched = goal.source == GoalApply::Source::Planner && goals.run.running && bot->IsAlive() &&
-                         GoalApply::StallWatched(goal.kind, status);
+    // CN.74: a route of one quest is worked by the rules of every quest
+    bool const planned = goal.source == GoalApply::Source::Planner || goal.onlyQuest;
+    bool const watched = planned && goals.run.running && bot->IsAlive() && GoalApply::StallWatched(goal.kind, status);
     // QU35a: held where the bot does not work the goal: flight, a transport, a quest order's way or its respawn wait
     Planner::QuestOrderRun const* order = nullptr;
     if (NewRpgInfo::DoQuest const* quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data))
@@ -1030,6 +1040,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     // goes on, or the ask is made below (OwesAsk)
     std::optional<QuestOrderEnd> const heldAsk = std::exchange(goals.heldAsk, std::nullopt);
 
+    uint32 const onlyQuest = GoalApply::OnlyQuestOf(goals);
     // The current goal goes on: the route's next order (questing WQ18b: StartRoute
     // gives the order again when its executor did not end it), or the goal an interlude interrupted. A goal whose
     // executor ended ends its run (GoalApply::EndRun): its key stalls when it made
@@ -1041,8 +1052,9 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
         bool const routeRuns = goals.run.running && GoalApply::RunsRoute(current);
         // Planner PN24 (PN.32): the checkpoint of a held ask reads the held plan: its variation, before the next order.
         // A job out or due draws it from the fresh plan instead (ConsiderSwitch)
-        if (routeRuns && heldAsk == QuestOrderEnd::Done && !state.pending && !state.snapshotDue &&
-            StartHeldVariation(botAI, bot, goals, now, tests))
+        // No plan's trip replaces an external goal
+        if (routeRuns && !goals.slot.HasExternal() && heldAsk == QuestOrderEnd::Done && !state.pending &&
+            !state.snapshotDue && StartHeldVariation(botAI, bot, goals, now, tests))
         {
             Publish(bot, goals);
             return {true, false, nullptr};
@@ -1122,6 +1134,10 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
         }
     }
 
+    // CN.74: the quest the bot was told to do is over: the held plan is that quest's (PlanFits), so its own is asked
+    if (onlyQuest && !GoalApply::OnlyQuestOf(goals) && !state.pending && !state.snapshotDue)
+        state.AskPlan(ASK_OTHER);
+
     // A goal's or a pause's end above shows now: a bot that waits below publishes nothing until its job's answer
     if (GoalApply::ViewStale(goals))
         Publish(bot, goals);
@@ -1134,7 +1150,8 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     in.ready = GoalsDataReady();
     // An unused plan is the bot's next step whatever its age; one from before a change of its situation is not (as
     // Recheck refuses a result), and the plan asked for at the change is waited for
-    in.freshPlan = goals.plan && !goals.planUsed && goals.planVersion == state.stateVersion;
+    in.freshPlan =
+        goals.plan && !goals.planUsed && goals.planVersion == state.stateVersion && GoalApply::PlanFits(goals);
     in.jobComing = state.pending || state.snapshotDue;
     if (!goals.idleSinceMs)
         goals.idleSinceMs = std::max<uint32>(now, 1);
@@ -1283,6 +1300,49 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
     if (result != GoalApply::StartResult::Started)
         return GoalApply::BridgeRefused(order);
     GoalApply::TakeBridgeGoal(goals, std::move(goal));
+    Publish(bot, goals);
+    return BridgeAnswer::Done;
+}
+
+GoalApply::BridgeAnswer DoOnlyQuest(PlayerbotAI* botAI, Player* bot, uint32 quest)
+{
+    using GoalApply::BridgeAnswer;
+    Planner::BotState& state = botAI->planner;
+    GoalApply::BridgeFacts facts;
+    facts.inScope = (state.stateKey & STATE_SCOPE_BIT) && InScopeNow(botAI);
+    QuestStatus const status = quest ? bot->GetQuestStatus(quest) : QUEST_STATUS_NONE;
+    facts.questInLog = status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE;
+    facts.groupHolds = PurposeKey(state, bot) & STATE_PURPOSE_KIND_BIT;
+    uint32 const now = getMSTime();
+    // The inputs a job would get now, for this quest's part of the route's listing alone; no search
+    facts.questWork = [&]
+    {
+        QuestJobData const data = QuestJobDataNow();
+        if (!data.quests || !data.nodes || !TravelGraph::Instance().IsReady())
+            return false;
+        GoalsInputs const inputs = GoalsInputsOf(botAI, bot, state.stateVersion, now);
+        return GoalRoute::WorksOnlyQuest(TravelGraph::Instance(), *data.nodes, inputs.snapshot, data.Context(),
+                                         inputs.situation, quest);
+    };
+    BridgeAnswer const answer = GoalApply::OnlyQuestCheck(facts);
+    if (answer != BridgeAnswer::Done)
+        return answer;
+
+    GoalApply::BotGoals& goals = GoalsOf(botAI, bot);
+    // As at any goal's start the running status ends first, which marks the run it belongs to (StartActive)
+    RpgStatus::End(botAI, StatusEnd::Outcome::Ordered);
+    GoalApply::Active goal = GoalApply::OnlyQuestGoal(quest, PlaceOf(bot), now);
+    GoalApply::StartFacts const start{GoalApply::GoalKey(goal, GoalApply::Executor::Route),
+                                      LogNow(bot),
+                                      XpNow(bot),
+                                      false,
+                                      GameMs(),
+                                      bot->GetLevel(),
+                                      GainNow(bot, goal.kind)};
+    GoalApply::StartOnlyQuest(goals, std::move(goal), start);
+    NoteStalled(bot, goals);
+    ++state.stateVersion;  // a job out from before the order plans for other goals
+    state.AskPlan(ASK_OTHER);
     Publish(bot, goals);
     return BridgeAnswer::Done;
 }

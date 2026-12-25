@@ -739,6 +739,12 @@ std::vector<Edit> Marks()
              return !was;
          },
          "sickness"},
+        {[](Inputs& in)
+         {
+             in.situation.onlyQuest = 100;
+             return true;
+         },
+         "a quest the member was told to do (CN.74)"},
     };
 }
 
