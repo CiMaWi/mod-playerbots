@@ -681,7 +681,9 @@ void SidePlan::NoteArrivals(SideMatch const& match, uint32 nowMs)
             continue;
         holder.There = true;
         WorldLog::Decision(IdOf(player), DecisionKind::SideTask, "there", WordOf(holder.Task->Key.Kind),
-                           getMSTimeDiff(holder.SinceMs, nowMs) / SECOND_MS, {{"place", PlaceNumber(holder.Task->Key)}},
+                           getMSTimeDiff(holder.SinceMs, nowMs) / SECOND_MS,
+                           {{"place", PlaceNumber(holder.Task->Key)},
+                            {"side", static_cast<float>(player->GetBgTeamId())}},
                            _match);
     }
 }
