@@ -1518,7 +1518,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
     uint32 const attributeTemplate = botAI->GetBotSkill().GetAttributeTemplate();
     handler->PSendSysMessage(
         "  attributes ({}{}): {}",
-        AttributesAtDefaults(config.SkillAttributes) ? "defaults: every ability is the skill" : "drawn",
+        AttributesArePlain(config.SkillAttributes) ? "every ability is the skill" : "drawn",
         attributeTemplate ? Acore::StringFormat(", from template guid {}", attributeTemplate) : std::string(),
         FormatBotAttributes(botAI->GetBotSkill().GetAttributes()));
 

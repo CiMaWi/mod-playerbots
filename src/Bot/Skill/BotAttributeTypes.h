@@ -94,14 +94,50 @@ struct SkillDistributionParams
     double Max = 99.0;
 };
 
-// The defaults: loading 1 for the abilities and 0 for the traits, spreads 0, no correlations
+// The defaults: bots of one skill differ, and the mean ability stays the skill's (at skill 80 it is 77 to 79). What a
+// bot has learned lies near its skill, its hands and reactions vary the most. The traits have neither.
+struct AttributeWeight
+{
+    float Loading = 0.0f;
+    float Spread = 0.0f;
+};
+
+constexpr AttributeWeight DefaultAttributeWeight(uint32 index)
+{
+    switch (static_cast<BotAttribute>(index))
+    {
+        case BotAttribute::Knowledge:
+        case BotAttribute::Wisdom:
+        case BotAttribute::Foresight:
+            return {0.95f, 1.3f};
+        case BotAttribute::Speed:
+        case BotAttribute::Dexterity:
+            return {0.9f, 1.5f};
+        case BotAttribute::Focus:
+        case BotAttribute::Discipline:
+        case BotAttribute::Grit:
+            return {0.93f, 1.5f};
+        default:
+            return {};
+    }
+}
+
 inline std::array<float, BOT_ATTRIBUTE_COUNT> DefaultAttributeLoadings()
 {
     std::array<float, BOT_ATTRIBUTE_COUNT> loadings{};
-    for (uint32 index = 0; index < BOT_ABILITY_COUNT; ++index)
-        loadings[index] = 1.0f;
+    for (uint32 index = 0; index < BOT_ATTRIBUTE_COUNT; ++index)
+        loadings[index] = DefaultAttributeWeight(index).Loading;
 
     return loadings;
+}
+
+inline std::array<float, BOT_ATTRIBUTE_COUNT> DefaultAttributeSpreads()
+{
+    std::array<float, BOT_ATTRIBUTE_COUNT> spreads{};
+    for (uint32 index = 0; index < BOT_ATTRIBUTE_COUNT; ++index)
+        spreads[index] = DefaultAttributeWeight(index).Spread;
+
+    return spreads;
 }
 
 // Read once at config load (PlayerbotAIConfig::SkillAttributes). Loading and Spread are config table rows
@@ -110,7 +146,7 @@ inline std::array<float, BOT_ATTRIBUTE_COUNT> DefaultAttributeLoadings()
 struct BotAttributeParams
 {
     std::array<float, BOT_ATTRIBUTE_COUNT> Loading = DefaultAttributeLoadings();  // Loading.<Name>, 0-1
-    std::array<float, BOT_ATTRIBUTE_COUNT> Spread{};                              // Spread.<Name>, 0-3
+    std::array<float, BOT_ATTRIBUTE_COUNT> Spread = DefaultAttributeSpreads();    // Spread.<Name>, 0-3
     AttributeMatrix Correlation = IdentityAttributeMatrix();                      // Corr.<A>-<B>
     AttributeMatrix Factor = IdentityAttributeMatrix();                           // its Cholesky factor L
 };

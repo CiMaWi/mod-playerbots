@@ -33,7 +33,7 @@ inline BotSkillProfile ComputeBotSkillProfile(SkillConfig const& skillConfig, Bo
                                               uint64 guid, std::optional<BotStyle> const& style = std::nullopt)
 {
     BotSkillProfile profile;
-    // The attributes from the skill and the guid (BotAttributes.h; with the defaults every ability is the skill).
+    // The attributes from the skill and the guid (BotAttributes.h).
     // DT.14: the learnable ones read the (grown) skill, the fixed ones the first roll (G6b; the skill without growth)
     SkillDistributionParams const distribution{skillConfig.DistributionUniform, skillConfig.Mean, skillConfig.Sd,
                                                skillConfig.Min, skillConfig.Max};

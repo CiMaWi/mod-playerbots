@@ -1101,6 +1101,7 @@ void TestAttributeFamilies()
 {
     BotAttributeParams attributes;
     attributes.Loading.fill(0.5f);
+    attributes.Spread.fill(0.5f);
     std::vector<std::string> warnings;
     auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
     FakeReader reader;
@@ -1120,11 +1121,11 @@ void TestAttributeFamilies()
         defaults = defaults && loading == std::string("Playerbots.Skill.Attributes.Loading.") +
                                               BOT_ATTRIBUTE_DEFINITIONS[index].Name;
         if (index != focus)
-            defaults = defaults && attributes.Loading[index] == (IsBotPersonality(index) ? 0.0f : 1.0f);
+            defaults = defaults && attributes.Loading[index] == DefaultAttributeWeight(index).Loading;
         if (index != grit && index != teamwork)
-            defaults = defaults && attributes.Spread[index] == 0.0f;
+            defaults = defaults && attributes.Spread[index] == DefaultAttributeWeight(index).Spread;
     }
-    Check(defaults, "attributes: rows keyed by name, defaults 1 (abilities), 0 (traits) and spread 0");
+    Check(defaults, "attributes: rows keyed by name, each with its own default");
     Check(warned == 1 && attributes.Loading[focus] == 0.6f && attributes.Spread[grit] == 3.0f &&
               attributes.Spread[teamwork] == 1.0f,
           "attributes: a loading and a spread read, a spread above 3 clamped with a warning");

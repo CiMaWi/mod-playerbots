@@ -2317,19 +2317,18 @@ Playerbots.Skill.StyleSpread = 0
 #     only while Grit's Loading is 1); Wisdom, Foresight and Dexterity are read by later tactics.
 #   Traits (0-100, 50 neutral): Aggression, Caution and Patience are the bot's one personality (.playerbots traits),
 #     whatever StyleSpread and their Loading, Spread and Corr say; Teamwork (read by later tactics) is drawn here.
-#   Loading.<Name>: 0-1, the attribute's correlation with the skill when its Spread is 1. Default 1 for the abilities
-#     (the ability is the skill itself, exactly: its own part has weight 0, so the Corr entries do not touch it) and
-#     0 for the traits.
-#   Spread.<Name>: 0-3, the weight of the own part (1: the attribute spreads like the skill). Default 0: an ability
-#     with a Loading below 1 then only moves toward the mean (Loading x z_skill); a trait stays at 50.
+#   Loading.<Name>: 0-1, the attribute's correlation with the skill when its Spread is 1. With 1 the ability is the
+#     skill itself, exactly: its own part has weight 0, so the Corr entries do not touch it.
+#   Spread.<Name>: 0-3, the weight of the own part (1: the attribute spreads like the skill). With 0 an ability with a
+#     Loading below 1 only moves toward the mean (Loading x z_skill), and a trait stays at 50.
+#   Defaults (Loading, Spread): Knowledge, Wisdom, Foresight 0.95, 1.3; Speed, Dexterity 0.9, 1.5; Focus, Discipline,
+#     Grit 0.93, 1.5; the traits 0, 0. Bots of one skill then differ by 6 to 10 points in each ability, and the mean
+#     ability stays within 3 points of the skill.
 #   Corr.<A>-<B>: the correlation of two own parts, -0.99 to 0.99, either order, any pair (default 0). The matrix is
 #     factorised (Cholesky) at load; a matrix that is not positive definite is refused with an error line and the own
-#     parts are drawn uncorrelated. The entries below are the proposed links; at the default Loadings and Spreads
-#     they change nothing.
+#     parts are drawn uncorrelated. The entries below are the links in use.
 #   Learnable (DT.14, for practice later, G6b): Knowledge, Wisdom, Foresight and Teamwork at the full rate,
 #     Dexterity at half; Speed, Focus, Discipline, Grit and the traits fixed. No growth yet.
-# Proposed starting values (not the defaults; G6a tunes them): Loading 0.8 for Knowledge, Wisdom and Foresight, 0.7
-# Teamwork, 0.6 Focus, Discipline and Grit, 0.5 Speed and Dexterity, 0 the traits; every Spread 1.
 # .reload config changes them (the Corr. keys need a restart); a logged-in bot draws again at its next skill load or
 # at .playerbots attributes reapply [<bot>|all]. tests/tactics-selftest (suite attributes) checks the model.
 # Lab copies (G0j-b, GM only, in memory, only where Playerbots.Ladder.ServerId is lab*): .playerbots attributes pin

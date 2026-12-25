@@ -25,24 +25,24 @@
 // own parts e_a are standard normals from the guid hash, correlated by a small matrix (its Cholesky factor, made at
 // config load). An ability goes back onto the 1-99 scale through the same distribution, so every lerp that takes the
 // skill takes an ability; a trait is 50 + 50 * clamp(z_a / 3, -1, 1) (0-100, 50 neutral; its spread is in z_a).
-// Defaults reproduce the skill: ability loadings 1 (the ability is the skill, exactly; the matrix has no effect) and
-// trait spreads 0 (neutral 50). Pure functions: no bots, no config singleton, so tests/tactics-selftest
+// The defaults (DefaultAttributeWeight) spread bots of one skill round it; ability loadings 1 and trait spreads 0 give
+// the skill itself and neutral traits. A bot's own personality then takes the style traits' place (SetStyle). Pure functions: no bots, no config singleton, so tests/tactics-selftest
 // (suite attributes) drives them with synthetic guids and skills. PlayerbotAI::SetPvpSkill caches the values once per
 // skill load: no per-tick cost, no generator state. Hidden like the skill: only GM commands and measurement records
 // show them.
 
 // An ability is the skill itself at loading 1 (its own part has weight 0, so the matrix has no effect on it); a trait
 // is neutral at spread 0
-inline bool AttributeAtDefault(BotAttributeParams const& params, uint32 index)
+inline bool AttributeIsPlain(BotAttributeParams const& params, uint32 index)
 {
     return IsBotPersonality(index) ? params.Spread[index] == 0.0f : params.Loading[index] == 1.0f;
 }
 
-inline bool AttributesAtDefaults(BotAttributeParams const& params)
+inline bool AttributesArePlain(BotAttributeParams const& params)
 {
     for (uint32 index = 0; index < BOT_ATTRIBUTE_COUNT; ++index)
     {
-        if (!AttributeAtDefault(params, index))
+        if (!AttributeIsPlain(params, index))
             return false;
     }
 
@@ -189,7 +189,7 @@ inline BotAttributeValues ComputeBotAttributes(BotAttributeParams const& params,
     double const zSkill = SkillScore(distribution, skill);
     double const zFirstRoll = firstRoll == skill ? zSkill : SkillScore(distribution, firstRoll);
     std::array<double, BOT_ATTRIBUTE_COUNT> scores{};
-    if (!AttributesAtDefaults(params))
+    if (!AttributesArePlain(params))
         scores = ComputeAttributeScores(params, zSkill, zFirstRoll, guid);
 
     for (uint32 index = 0; index < BOT_ATTRIBUTE_COUNT; ++index)
@@ -197,7 +197,7 @@ inline BotAttributeValues ComputeBotAttributes(BotAttributeParams const& params,
         AttributeLearnable const learnable = BOT_ATTRIBUTE_DEFINITIONS[index].Learnable;
         if (IsBotPersonality(index))
             values.Value[index] = PersonalityFromScore(params.Spread[index], scores[index]);
-        else if (!AttributeAtDefault(params, index))
+        else if (!AttributeIsPlain(params, index))
             values.Value[index] = SkillFromScore(distribution, scores[index]);
         else if (firstRoll == skill || learnable == AttributeLearnable::Full)
             values.Value[index] = skill;
@@ -241,12 +241,12 @@ inline TacticGateInputs AttributeGateInputs(BotAttributeParams const& params, Bo
     inputs.Knowledge = values.Get(BotAttribute::Knowledge);
     inputs.Discipline = values.Get(BotAttribute::Discipline);
     inputs.Grit = values.Get(BotAttribute::Grit);
-    inputs.EffortJitter = AttributeAtDefault(params, static_cast<uint32>(BotAttribute::Grit));
+    inputs.EffortJitter = AttributeIsPlain(params, static_cast<uint32>(BotAttribute::Grit));
     for (uint32 trait = 0; trait < SKILL_STYLE_TRAIT_COUNT; ++trait)
     {
         uint32 const index = static_cast<uint32>(BotAttribute::Aggression) + trait;
         inputs.Style[trait] = values.Value[index];
-        if (!AttributeAtDefault(params, index))
+        if (!AttributeIsPlain(params, index))
             inputs.StyleMask |= 1u << trait;
     }
 

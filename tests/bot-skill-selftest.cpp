@@ -33,6 +33,10 @@ Inputs MakeInputs(int set)
 {
     Inputs in;
     in.Reaction.MedianMsAtSkill1 = 690.0f;  // the default when the values were printed
+    // as were these: every ability the skill itself, every trait neutral
+    in.Attributes.Loading.fill(1.0f);
+    std::fill(in.Attributes.Loading.begin() + BOT_ABILITY_COUNT, in.Attributes.Loading.end(), 0.0f);
+    in.Attributes.Spread.fill(0.0f);
     if (set == 0)
         return in;
 

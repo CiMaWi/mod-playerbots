@@ -96,8 +96,8 @@ public:
     uint8 GetSkillEffort() const { return Full() ? SKILL_GATE_FULL : profile.tacticGate.Effort; }
     uint8 GetSkillStyle(SkillStyleTrait trait) const { return profile.tacticGate.Style[static_cast<uint32>(trait)]; }
     // Attributes (Playerbots.Skill.Attributes.*, BotAttributes.h): eight abilities on the skill's 1-99 scale and four
-    // traits (0-100, 50 neutral) drawn from the skill and the guid hash (abilities 0 and traits 50 at skill 0). With
-    // the defaults every ability is the skill. Hidden like the skill: GM commands, records only.
+    // traits (0-100, 50 neutral) drawn from the skill and the guid hash (abilities 0 and traits 50 at skill 0).
+    // Hidden like the skill: GM commands, records only.
     BotAttributeValues const& GetAttributes() const { return profile.attributes; }
     uint8 GetAttribute(BotAttribute attribute) const { return profile.attributes.Get(attribute); }
     // Lab copies (G0j-b): the guid whose hashes draw the attributes and the tactic gate (0 = the bot's own). Set on the

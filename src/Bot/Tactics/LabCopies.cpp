@@ -456,7 +456,7 @@ bool LabCopyMgr::HandleReapplyCommand(ChatHandler* handler, char const* args)
     }
 
     handler->PSendSysMessage("ATTRIBUTES reapply: {} bots drew their attributes again ({})", count,
-                             AttributesAtDefaults(sPlayerbotAIConfig.SkillAttributes) ? "defaults" : "drawn");
+                             AttributesArePlain(sPlayerbotAIConfig.SkillAttributes) ? "every ability is the skill" : "drawn");
     return true;
 }
 
