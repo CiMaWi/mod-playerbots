@@ -2287,9 +2287,11 @@ inline void ResumeRoute(BotGoals& goals)
 // The route goal's executor starts (questing WQ18b): a new goal, the continuation after its order's end, the goal
 // resumed after an interlude. An order its executor did not end (the bot was taken from it: an interlude, a status
 // ended from outside) is given again (ResumeRoute), unless a newer route replaced it; then the route's next order
-// (AdvanceRoute). CN.73: only for a bot that stands where it left the order. `moved` (MovedFrom): the order is given up
-// and the newest route begins at its first order, which can be the same one. An arrival's order goes on either way: no
-// held route has another for the new area
+// (AdvanceRoute). CN.73: `moved` (MovedFrom), the bot is back elsewhere than it left the order: an order from before
+// the held route (next 0) is given up for that route's first. A route that gives none leaves the bot its order. An
+// order of the held route itself is that route's first one left: those before it lie behind the bot, and an ended one
+// (its time passed, a service stop made) is not given again. An arrival's order goes on either way: no held route has
+// another for the new area
 inline RouteNext NextOrder(BotGoals& goals, std::function<bool(QuestOrderNeed const&)> const& open,
                            NodeMemory const& memory, bool moved = false)
 {
@@ -2306,14 +2308,18 @@ inline RouteNext NextOrder(BotGoals& goals, std::function<bool(QuestOrderNeed co
         goals.planUsed = true;
         return {};
     }
-    if (goals.route.running && moved && !goals.route.state.LeavesNow())
+    if (goals.route.running && moved && !goals.route.next && !goals.route.state.LeavesNow())
     {
-        DropOrder(goals);
-        goals.route.next = 0;
+        RouteGoal kept = goals.route;
+        bool const planUsed = goals.planUsed;
         goals.route.heldAt = 0;
         goals.route.why = QuestOrderWhy::None;
+        if (RouteNext const next = AdvanceRoute(goals, open, memory); next.step == RouteStep::Order)
+            return next;
+        goals.route = std::move(kept);
+        goals.planUsed = planUsed;
     }
-    else if (goals.route.running)
+    if (goals.route.running)
     {
         ResumeRoute(goals);
         // Groups-guilds WS16d-3 (WS.40): a kept order at a node where the bot's danger memory holds an entry, not

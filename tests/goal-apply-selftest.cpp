@@ -1815,6 +1815,19 @@ void RouteSwitch()
                   "it is the order the bot left (mutants: the order goes on anywhere; the held place still passed "
                   "over)");
 
+            BotGoals behind = running({a, b, c});
+            EndRouteOrder(behind, a, QuestOrderEnd::Time, FailedWhen(LOG0, 1500));
+            NextOrder(behind, anyOpen, none);
+            bool const noRepeat = gives(back(behind, b, std::nullopt, away), b) && behind.route.next == 2;
+            EndRouteOrder(behind, b, QuestOrderEnd::Done, FailedWhen(LOG0, 3000));
+            bool const goesAhead = sameAs(NextOrder(behind, anyOpen, none), c);
+            BotGoals nothing = running({a, b});
+            bool const keepsOrder = gives(back(nothing, a, std::vector<QuestOrder>{}, away), a) && !nothing.planUsed;
+            Check(noRepeat && goesAhead && keepsOrder && behind.unfitEvents.empty() && nothing.unfitEvents.empty(),
+                  "return (CN.73): with no newer plan an order that ended is not given again, and a newest plan that "
+                  "gives nothing leaves the bot its order (mutants: the held route starts at its front; the goal ends "
+                  "without an order)");
+
             BotGoals unknown = running({a, b});
             TakePlan(unknown, RouteOf({c, a2}), 2000);
             bool const unknownGoesOn =
