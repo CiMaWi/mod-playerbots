@@ -19,7 +19,6 @@
 #include <optional>
 #include <queue>
 #include <random>
-#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -412,15 +411,6 @@ struct Planted
     std::uint32_t hours{12};
 };
 
-// What the asks no offer answers do to every seller's belief (economy EC53, DECISIONS ED.2)
-enum class AskRule : std::uint8_t
-{
-    Off,        // the server
-    On,         // as built (AskInput::askedEach): the belief never lies under their median limit
-    Stepped,    // an unsold listing lowers that limit too, by the belief's own step
-    EmptyShelf  // they count only while no lot of the item stands
-};
-
 struct Market
 {
     std::vector<Goods> goods;
@@ -441,8 +431,7 @@ struct Market
     // AuctionRules::WithDisenchant); empty: none
     std::function<std::uint64_t(AuctionIndex::Snapshot const&, std::uint32_t)> disenchantEach;
     std::shared_ptr<UseSource> uses;  // empty: no use wants (economy EC59a)
-    AskRule asks{AskRule::Off};
-    bool lastListing{true};  // EC52: a lot made for sale has one listing at its cost past the relist limit
+    bool lastListing{true};           // EC52: a lot made for sale has one listing at its cost past the relist limit
     bool measuresRates{
         false};  // a bot's minute is worth what it earned (CurrentRates over its own income), not the band's
     std::shared_ptr<PieceSource> pieces;  // empty: no bot wants gear or asks for a bag
@@ -470,8 +459,6 @@ enum class Fault : std::uint8_t
     ServedKept,          // a purchase leaves the buyer's ask in the record (EC47)
     BuffsFirst,          // buffs and coatings are funded with the other use items, before bags, path and gear (EC59a)
     InputsFirst,         // a crafter buys its sale crafts' inputs before what it wants itself (EC59a)
-    AsksTopLimit,        // the asks raise a seller's belief to their highest limit, not their median (EC53)
-    ServedAsksRaise,     // asks that offers answer go on raising it (EC53)
     ShareIgnored,        // a scroll's line loses its upper price, the share of the purse (economy 2 ED2a)
     PresentIgnored,      // a wearer's read forgets the enchant its piece carries (economy 2 ED2a)
     PartDropped,         // the carried part of a disenchant's yield is no unit made (economy 2 ED2a)
@@ -581,19 +568,12 @@ struct ItemTally
     // purchase (false): the buyers that asked, and those whose ask the record should still hold
     std::map<std::uint64_t, bool> asked;
     std::uint64_t vendored{0};         // units a vendor took
-    std::uint64_t raised{0};           // listings the asks raised over the seller's own ask (EC53)
     std::uint64_t crafterVendored{0};  // units the crafters that buy inputs took to a vendor (EC47)
     std::uint64_t disenchanted{0};     // units broken down (economy 2 ED2a)
     std::uint64_t come{0};             // units that came by
     // An input's decisions by its product (EC40a), and the decisions that found this item on offer nowhere
     std::array<std::uint64_t, SaleInputs::REASON_COUNT> inputReasons{};
     std::uint64_t unoffered{0};
-    // Economy 2 ED2b: the wants that began with an ask left unbought, those still open at the end, and the hours all of
-    // them waited for a purchase (an open one until the end)
-    std::map<std::uint64_t, std::int64_t> askedSince;  // by buyer
-    std::uint64_t waits{0};
-    std::uint64_t unserved{0};
-    double waited{0.0};
 };
 
 // One kind of the sale chance (class, quality and level band, AuctionIndex::KindOf) in one model hour
@@ -638,9 +618,6 @@ struct HourTally
     std::map<std::uint32_t, std::uint32_t> asking;
     std::map<std::uint32_t, std::uint64_t> saleUnits;
     std::map<std::uint32_t, std::uint64_t> saleCopper;
-    // Economy EC53: the items whose asks count as open at the hour's end though as many units as they want stand, all
-    // dearer than their median limit
-    std::set<std::uint32_t> openBesideStock;
     // the units the crafters that buy inputs have of an item at the hour's end: their lots standing and carried
     std::map<std::uint32_t, std::uint32_t> own;
 };
@@ -755,10 +732,6 @@ struct Result
     std::uint64_t outOfOrder{0};
     std::uint64_t crafterMoneyStart{0};
     std::uint64_t crafterMoneyEnd{0};
-    // Economy EC53: of the listings the asks raised (ItemTally::raised), those over the asks' median limit and over the
-    // floor that backs them (none under the rule); and what each band's purses gained over the run
-    std::uint64_t raisedOverAsks{0};
-    std::array<std::int64_t, WorldTravel::LEVEL_BAND_COUNT> bandGold{};
     // Economy 2 ED2a: the scrolls wearers bought; those put on, of them over a weaker enchant, over an equal or better
     // one and those bought over the larger of time and share (both none under the rule); the purses by
     // BotSetup::group
@@ -920,7 +893,6 @@ public:
         {
             Schedule(index, false, 0.0);
             Schedule(index, true, 0.0);
-            _result.bandGold[_bots[index].band] -= static_cast<std::int64_t>(_bots[index].money);
         }
         Publish(0);
         WeighPaths();
@@ -965,7 +937,6 @@ public:
         for (Bot const& bot : _bots)
         {
             _result.moneyEnd += bot.money;
-            _result.bandGold[bot.band] += static_cast<std::int64_t>(bot.money);
             _result.crafterMoneyEnd += bot.buysInputs ? bot.money : 0;
             _result.gearUnitsLeft += GearUnits(bot.lines);
             GroupGold& group = _result.groupGold[bot.group];
@@ -994,13 +965,6 @@ public:
             else
                 ++_result.endUnpriced[kind];
         }
-        for (auto& [item, tally] : _result.items)
-            for (auto const& [buyer, asking] : tally.asked)
-                if (asking)
-                {
-                    ++tally.unserved;
-                    tally.waited += HoursOf(end - tally.askedSince.at(buyer));
-                }
         for (HourTally const& hour : _result.hours)
             for (auto const& [kind, tally] : hour.levelKinds)
                 _result.endRecords[kind] = _snapshot.KindRecord({kind});
@@ -1478,43 +1442,18 @@ private:
         in.listedSteps = memory.listedSteps;
         in.fees = _market.fees;
         in.houseId = _market.houseId;
-        // a lot made for sale reads the asks (EC47); as built EC53's rule takes that reading's place
+        // a lot made for sale reads the asks (EC47)
         AuctionIndex::ItemEntry const* known = _snapshot.Find(lot.item);
         AuctionRules::AsMade(in, lot.costToMake, !lot.forSkill, bot.drawId, lot.item,
-                             _market.asks == AskRule::On || lot.forSkill ? 0 : ::Market::AsksPriceEach(known));
+                             lot.forSkill ? 0 : ::Market::AsksPriceEach(known));
         if (!_market.lastListing)
             in.paidEach = 0;  // nothing else reads it (AuctionRules::LastListing)
         if (_market.disenchantEach)
             AuctionRules::WithDisenchant(in, _market.disenchantEach(_snapshot, lot.item));
-        if (_market.asks != AskRule::Off)
-            in.askedEach =
-                AskedEachBy(_market.asks, AsksEachOf(lot.item), known && known->offers.auctions, in, _market.config);
         in.beliefFactor = AuctionRules::SellerDraw(bot.drawId, bot.greed, now, lot.item, in);
         if (_fault == Fault::AsksOverBelief)
             in.beliefFactor *= 1.2;
         return in;
-    }
-
-    // What the asks no offer answers add to every seller's belief (EC53), or a fault's reading of them
-    std::uint64_t AsksEachOf(std::uint32_t item) const
-    {
-        AuctionIndex::ItemEntry const* entry = _snapshot.Find(item);
-        if (entry && !entry->unmet.Empty() && _fault == Fault::ServedAsksRaise)
-            return ::Market::AskedEach(entry->unmet);
-        std::uint32_t const each = ::Market::OpenAsksEach(entry);
-        return each && _fault == Fault::AsksTopLimit ? entry->unmet.topLimit : each;
-    }
-
-    // Counts a listing the asks raised: over the ask the same seller draws without them; it must not lie over their
-    // median limit unless its floor does
-    void CountRaised(Bot const& bot, Lot const& lot, AuctionRules::AskResult const& ask, std::int64_t now)
-    {
-        std::uint32_t const median = ::Market::OpenAsksEach(_snapshot.Find(lot.item));
-        if (_market.asks == AskRule::Off || !median || ask.ask <= AskAt(bot, lot, now, true).ask)
-            return;
-        ++_result.items[lot.item].raised;
-        std::uint64_t const most = static_cast<std::uint64_t>(median) * AuctionRules::Units(lot.units);
-        _result.raisedOverAsks += ask.ask > most && ask.ask > ask.floor ? 1 : 0;
     }
 
     // The unsold steps a bot counts on an item, all of them (AuctionImperfect.h StepsOf, the server's rule)
@@ -1541,19 +1480,6 @@ private:
     }
 
 public:
-    // A unit's share of the asks in a seller's belief under a position of ED.2; `shelf`: a lot of the item stands
-    static std::uint64_t AskedEachBy(AskRule rule, std::uint64_t each, bool shelf, AuctionRules::AskInput const& in,
-                                     AuctionConfig const& config)
-    {
-        if (rule == AskRule::Off || (rule == AskRule::EmptyShelf && shelf))
-            return 0;
-        double left = static_cast<double>(each);
-        if (rule == AskRule::Stepped)
-            for (std::uint32_t n = std::min(in.expiredSteps, AuctionRules::OUTCOME_STEPS_MAX); n; --n)
-                left *= 1.0 - AuctionRules::UnsoldStep(in, config);  // as OwnBelief
-        return static_cast<std::uint64_t>(left);
-    }
-
     // The selftest's view of a bot's seller (AH11c): its plain facts, the evidence it reads and the Seller built of
     // them
     AuctionRules::SellerFacts SellerFactsAt(std::size_t bot) const { return FactsOf(_bots.at(bot)); }
@@ -1567,13 +1493,10 @@ public:
     }
 
 private:
-    // What a bot asks at the auctioneer: the rule's ask with the seller's chances (AH27); `blind` without the asks
-    // (EC53)
-    AuctionRules::AskResult AskAt(Bot const& bot, Lot const& lot, std::int64_t now, bool blind = false) const
+    // What a bot asks at the auctioneer: the rule's ask with the seller's chances (AH27)
+    AuctionRules::AskResult AskAt(Bot const& bot, Lot const& lot, std::int64_t now) const
     {
-        AuctionRules::AskInput in = AskOf(bot, lot, true, now);
-        if (blind)
-            in.askedEach = 0;
+        AuctionRules::AskInput const in = AskOf(bot, lot, true, now);
         AuctionRules::AskResult const ask = AuctionRules::SellerAsk(in, SellerOf(bot, lot.item, now), _market.config);
         return AuctionRules::WithinRelistLimit(ask, in, StepsOf(bot, lot.item, now), _market.config);
     }
@@ -1715,7 +1638,6 @@ private:
                 continue;
             }
             Trace(bot, lot, now, "listed");
-            CountRaised(bot, lot, ask, now);
             List(index, lot, ask, now);
         }
         bot.stock = std::move(remaining);
@@ -2467,14 +2389,7 @@ private:
                                line.units, now, _fault == Fault::AskWithoutBuyer ? 0 : Guid(index)});
                     std::int64_t const end = std::max<std::int64_t>(std::llround(_market.hours * HOUR_SECONDS), 1);
                     ++_result.items[line.item].asks[std::min<std::int64_t>(now * 4 / end, 3)];
-                    ItemTally& item = _result.items[line.item];
-                    bool& asking = item.asked[Guid(index)];
-                    if (!asking)
-                    {
-                        ++item.waits;
-                        item.askedSince[Guid(index)] = now;
-                    }
-                    asking = true;
+                    _result.items[line.item].asked[Guid(index)] = true;
                 }
                 return false;
             }
@@ -2486,11 +2401,7 @@ private:
             if (placed)
                 if (auto const asked = _result.items.find(line.item); asked != _result.items.end())
                     if (auto const buyer = asked->second.asked.find(Guid(index)); buyer != asked->second.asked.end())
-                    {
-                        if (buyer->second)
-                            asked->second.waited += HoursOf(now - asked->second.askedSince.at(Guid(index)));
                         buyer->second = false;
-                    }
             if (placed)
             {
                 if (int const place = FundingPlace(bot, line))
@@ -2817,8 +2728,6 @@ private:
             if (!entry || !entry->unmet.asks)
                 continue;
             tally.unmet[item] = entry->unmet.asks;
-            if (::Market::OpenAskedUnits(*entry) && entry->offers.units >= entry->unmet.units)
-                tally.openBesideStock.insert(item);
             if (auto const asked = _result.items.find(item); asked != _result.items.end())
                 tally.asking[item] =
                     static_cast<std::uint32_t>(std::count_if(asked->second.asked.begin(), asked->second.asked.end(),
