@@ -218,6 +218,7 @@ constexpr Case CASES[] = {
     {"crossing_failed", Leg::Ride, false, Expect::Link},
     {"portal", Leg::Portal, false, Expect::Link},
     {"no_arrival", Leg::Portal, false, Expect::Link},
+    {"portal_refused", Leg::Portal, false, Expect::None},     // dungeons-4 WJ16b: the door's refusal blames no link
     {"way_blocked", Leg::GraphWalk, false, Expect::Link},     // awareness AS18c: the link given up
     {"way_blocked", Leg::OffGraphWalk, false, Expect::Walk},  // or the piece (from the spot: BlockedFrom)
     {"taxi", Leg::Taxi, false, Expect::Link},
@@ -589,7 +590,7 @@ void Table(Counts& counts)
     counts.Check(unique, "table: one row per word");
 
     bool legWords = true;
-    for (int reason = 0; reason <= static_cast<int>(TravelLegs::FailReason::WayBlocked); ++reason)
+    for (int reason = 0; reason <= static_cast<int>(TravelLegs::FailReason::PortalRefused); ++reason)
     {
         auto const fail = static_cast<TravelLegs::FailReason>(reason);
         legWords = legWords && FailedAttempts::FindCause(TravelLegs::FailWord(fail)) &&

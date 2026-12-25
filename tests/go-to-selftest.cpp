@@ -846,7 +846,7 @@ bool CarriedWithoutReach(std::uint32_t pathType, float, float, float)
 void Causes(Counts& c)
 {
     using TravelLegs::FailReason;
-    for (int r = static_cast<int>(FailReason::Timeout); r <= static_cast<int>(FailReason::WayBlocked); ++r)
+    for (int r = static_cast<int>(FailReason::Timeout); r <= static_cast<int>(FailReason::PortalRefused); ++r)
     {
         FailReason const reason = static_cast<FailReason>(r);
         char const* const word = TravelLegs::AbortSource(reason);

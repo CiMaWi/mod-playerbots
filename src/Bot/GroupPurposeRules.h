@@ -305,6 +305,37 @@ inline bool EntryBoundPassed(uint8_t step, uint32_t setOutAt, uint32_t now, uint
     return step == SET_OUT_STEP && now >= setOutAt && now - setOutAt >= boundSeconds;
 }
 
+// Dungeons-4 WJ16b: the core's answers at an instance's door, by Map::EnterState's value (the glue asserts the two
+// passing ones against it)
+constexpr uint8_t DOOR_MAX_PLAYERS = 9;
+constexpr uint8_t DOOR_ZONE_IN_COMBAT = 10;
+constexpr std::array<std::string_view, 12> DOOR_WORDS = {
+    "can_enter", "already_in_map", "no_entry",           "uninstanced", "difficulty",     "not_in_raid",
+    "corpse",    "bind_mismatch",  "too_many_instances", "max_players", "zone_in_combat", "unspecified"};
+inline std::string_view DoorWord(uint8_t state)
+{
+    return state < DOOR_WORDS.size() ? DOOR_WORDS[state] : "unspecified";
+}
+
+// Passing: the instance is full or a boss fight is on, asked again within the party's bound. Every other refusal lasts
+inline bool DoorPassing(uint8_t state) { return state == DOOR_MAX_PLAYERS || state == DOOR_ZONE_IN_COMBAT; }
+
+// What a bot member's lasting refusal does to its party's attempt: only a set-out dungeon party's counts. With a person
+// in the party the member stays outside (as one with no way in, groups-3 GC9); a party of bots ends never_in. An ended
+// purpose is found no more, so a second report does nothing
+enum class DoorMove : uint8_t
+{
+    None,
+    StaysOutside,
+    EndsParty
+};
+inline DoorMove DoorRefusalMove(Kind kind, uint8_t step, bool withPerson)
+{
+    if (kind != Kind::Dungeon || step != SET_OUT_STEP)
+        return DoorMove::None;
+    return withPerson ? DoorMove::StaysOutside : DoorMove::EndsParty;
+}
+
 // Dungeons WD6c: what the world thread does for a set-out finder party at one pass
 enum class FinderMove : uint8_t
 {

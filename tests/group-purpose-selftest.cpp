@@ -582,6 +582,31 @@ void EntryBoundRules()
           "a restart's first look: the clock starts again");
 }
 
+// Dungeons-4 WJ16b: every answer at the door is passing or lasting, and a lasting one ends the purpose once
+void DoorRules()
+{
+    int passing = 0;
+    for (uint8_t state = 1; state < DOOR_WORDS.size(); ++state)
+    {
+        passing += DoorPassing(state) ? 1 : 0;
+        Check(!DoorWord(state).empty(), "door: every answer has its word");
+    }
+    Check(passing == 2 && DoorPassing(DOOR_MAX_PLAYERS) && DoorPassing(DOOR_ZONE_IN_COMBAT),
+          "door: only a full instance and a boss fight pass");
+    Check(DoorWord(200) == "unspecified", "door: an unknown answer is unspecified");
+    Check(DoorRefusalMove(Kind::Dungeon, SET_OUT_STEP, false) == DoorMove::EndsParty &&
+              DoorRefusalMove(Kind::Dungeon, SET_OUT_STEP, true) == DoorMove::StaysOutside,
+          "door: a set-out party of bots ends, a person's party keeps the member outside");
+    Check(DoorRefusalMove(Kind::Meet, SET_OUT_STEP, false) == DoorMove::None &&
+              DoorRefusalMove(Kind::Dungeon, RUN_STEP, false) == DoorMove::None,
+          "door: no other purpose and no other step");
+
+    Book book;
+    uint32_t const now = 1000;
+    book.Set(Make(1, 10, now + 60), now);
+    Check(book.End(1, EndReason::NeverIn).has_value() && !book.ByGroup(10), "door: the second report finds no purpose");
+}
+
 // Dungeons WD5c: the driver's run end reaches a dungeon purpose only, and ends it once the members are out or at
 // the bound
 void RunEndRules()
@@ -916,6 +941,7 @@ int main()
     FinderRules();
     AllInRules();
     EntryBoundRules();
+    DoorRules();
     RunEndRules();
     EliteRules();
     ObjectiveRules();

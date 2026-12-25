@@ -172,7 +172,7 @@ void EveryWordHasASentence()
         }
 
     // a failed leg: every reason has words
-    for (int reason = 1; reason <= static_cast<int>(TravelLegs::FailReason::WayBlocked); ++reason)
+    for (int reason = 1; reason <= static_cast<int>(TravelLegs::FailReason::PortalRefused); ++reason)
     {
         Row row;
         std::string const source = TravelLegs::LegFailedSource(static_cast<TravelLegs::FailReason>(reason));

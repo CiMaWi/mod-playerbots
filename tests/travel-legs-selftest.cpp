@@ -1096,7 +1096,7 @@ void CheckEventSources()
                            std::string("leg_done:") + TravelRoute::LegTypeWord(type);
     Check(legs, "events: leg_done:<leg type> for every leg type");
     bool reasons = true;
-    for (int r = 0; r <= static_cast<int>(FailReason::WayBlocked); ++r)
+    for (int r = 0; r <= static_cast<int>(FailReason::PortalRefused); ++r)
     {
         FailReason const reason = static_cast<FailReason>(r);
         std::string const word = TravelLegs::FailWord(reason);
@@ -1132,8 +1132,9 @@ void CheckEventSources()
         {FailReason::Moved, Outcome::Abandoned},
         {FailReason::NoArrival, Outcome::Abandoned},
         {FailReason::WayBlocked, Outcome::Danger},
+        {FailReason::PortalRefused, Outcome::Abandoned},
     };
-    static_assert(sizeof(outcomes) / sizeof(outcomes[0]) == static_cast<std::size_t>(FailReason::WayBlocked) + 1,
+    static_assert(sizeof(outcomes) / sizeof(outcomes[0]) == static_cast<std::size_t>(FailReason::PortalRefused) + 1,
                   "every fail reason has its outcome line");
     for (auto const& [reason, outcome] : outcomes)
         Check(TravelLegs::FailOutcome(reason) == outcome, std::string("outcome: ") + TravelLegs::FailWord(reason) +
@@ -5581,6 +5582,26 @@ void CheckJoinComesBack()
 
 // pathing-2 PB13f: a portal's own use forgets the walk's order, so its landing moves nothing; a foreign teleport
 // before the use, or on a walk, is measured from the order and still moves the trip
+// Dungeons-4 WJ16b: a lasting refusal at a door ends the trip in the same tick; a passing one and a merely slow portal
+void CheckDoorRefused()
+{
+    Trip trip = StartedTrip({MakeLeg(LegType::Portal, NODES[2], NODES[3], {2, 3}, 3.0f)});
+    Check(TravelLegs::AfterFailure(trip, FailReason::PortalRefused) == TravelLegs::Recovery::Abort && !trip.replans,
+          "door: a lasting refusal aborts the trip with no replan");
+
+    Trip slow = StartedTrip({MakeLeg(LegType::Portal, NODES[2], NODES[3], {2, 3}, 3.0f)});
+    slow.triggered = true;
+    std::uint32_t const start = slow.legStartMs;
+    Observation at = At(NODES[2], start + 19000);
+    Check(TravelLegs::StepLeg(slow, at).act == Act::Wait, "door: a portal merely slow still waits at 19 s");
+
+    TravelLegs::DoorWaits(slow, start + 19000);
+    at.nowMs = start + 19000 + TravelLegs::DOOR_RETRY_MS - 1;
+    Check(!slow.triggered && TravelLegs::StepLeg(slow, at).act == Act::Wait, "door: a passing refusal waits 10 s");
+    at.nowMs = start + 19000 + TravelLegs::DOOR_RETRY_MS;
+    Check(TravelLegs::StepLeg(slow, at).act == Act::UseTrigger, "door: then the trigger is used again");
+}
+
 void CheckPortalLanding()
 {
     struct Order
@@ -6075,6 +6096,7 @@ int main()
     CheckNoCrossing();
     CheckRefusedOrderWalk();
     CheckWayBlocked();
+    CheckDoorRefused();
     CheckWaitClockAndLoss();
     CheckBack();
     CheckDeckReach();

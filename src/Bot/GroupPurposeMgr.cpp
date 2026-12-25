@@ -1128,6 +1128,8 @@ void GroupPurposeMgr::NotePersonArrived(Player* player)
 
 void GroupPurposeMgr::QueueNoWay(uint32 group, uint32 member) { Push({HookKind::NoWay, group, member}); }
 
+void GroupPurposeMgr::QueueDoorRefused(uint32 group, uint32 member) { Push({HookKind::DoorRefused, group, member}); }
+
 bool GroupPurposeMgr::QueueRoleCheck(Player* bot)
 {
     Group const* group = bot->GetGroup();
@@ -1274,6 +1276,19 @@ void GroupPurposeMgr::Drain()
                                                   event.member, event.map != 0))
                     HearPerson(event.group, DungeonCompanyRules::Heard::ReadyCheck);
                 break;
+            }
+            case HookKind::DoorRefused:
+            {
+                Purpose const* purpose = _book.ByGroup(event.group);
+                if (!purpose)
+                    break;
+                GroupPurposeRules::DoorMove const move = GroupPurposeRules::DoorRefusalMove(
+                    purpose->kind, purpose->step, _personParties.contains(event.group));
+                if (move == GroupPurposeRules::DoorMove::EndsParty)
+                    EndPurpose(purpose->asker, EndReason::NeverIn, 0, true);
+                if (move != GroupPurposeRules::DoorMove::StaysOutside)
+                    break;
+                [[fallthrough]];
             }
             case HookKind::NoWay:
             {

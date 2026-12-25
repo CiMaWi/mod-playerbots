@@ -220,6 +220,9 @@ public:
     void NotePersonArrived(Player* player);
     // Any thread: no way leads the member into its dungeon (its trip's answer); queue only. It stays outside
     void QueueNoWay(uint32 group, uint32 member);
+    // Any thread (dungeons-4 WJ16b): the core refused the member for good at its dungeon's door; queue only
+    // (GroupPurposeRules::DoorRefusalMove)
+    void QueueDoorRefused(uint32 group, uint32 member);
     // The bot's own thread (groups-3 GC12): the finder asks the bot for its role in a group with a person, where the
     // world thread answers for all its bots at once (AnswerRoleCheck); queue only. False: the bot answers itself
     bool QueueRoleCheck(Player* bot);
@@ -251,6 +254,7 @@ private:
         RunFailed,
         PersonArrived,  // groups-3 GC9: a company's person stands in an instance
         NoWay,          // groups-3 GC9: no way leads the member into its dungeon
+        DoorRefused,    // dungeons-4 WJ16b: the member's lasting refusal at the door
         RoleCheck,      // groups-3 GC12: the finder asks the group's bots for their roles
         ReadyOpened,    // groups-3 GC13: a person opened a ready check
         ReadyAnswer     // groups-3 GC13: a member's answer to it (map: 1 ready)
