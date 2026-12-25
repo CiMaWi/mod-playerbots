@@ -875,6 +875,32 @@ void Sighted_(Counts& counts)
                      AfterArrival(Arrival::Walk, true) == ArrivalStep::Walk,
                  "arrival: a first blind arrival asks again, a second ends no_path; short ends no_path");
 
+    // a person who walked off is picked again; a blind spot with nothing left takes the fallback (PD.4)
+    counts.Check(AfterArrival(Arrival::Short, false, 2.0f) == ArrivalStep::Repick &&
+                     AfterArrival(Arrival::Short, true, 1.1f) == ArrivalStep::Repick,
+                 "arrival: short on a target that moved is picked again");
+    counts.Check(AfterArrival(Arrival::Short, false, 0.0f) == ArrivalStep::NoPath &&
+                     AfterArrival(Arrival::Short, false, STAND_MOVED_YARDS) == ArrivalStep::NoPath,
+                 "arrival: short on a target that stood still ends no_path");
+    bool const person = FallsBack(true, false);
+    bool const fire = FallsBack(true, true, false);
+    bool const roomFire = FallsBack(true, true, true);
+    counts.Check(AfterArrival(Arrival::Blind, true, 0.0f, person) == ArrivalStep::Unsighted &&
+                     AfterArrival(Arrival::Blind, true, 0.0f, roomFire) == ArrivalStep::Unsighted,
+                 "arrival: blind with no point left, a person or a fire with room is used without sight");
+    counts.Check(AfterArrival(Arrival::Blind, true, 0.0f, fire) == ArrivalStep::NoPath,
+                 "arrival: blind with no point left, a fire without room ends no_path");
+    counts.Check(AfterArrival(Arrival::Blind, false, 0.0f, person) == ArrivalStep::AskAgain,
+                 "arrival: a first blind arrival asks again before any fallback");
+
+    // a stand claim's age: a stamp a little ahead (another map thread) stays, across the clock's wrap too
+    counts.Check(!ClaimExpired(1005, 1000, 60000), "claim: a stamp later than now stays");
+    counts.Check(ClaimExpired(1000, 61001, 60000) && !ClaimExpired(1000, 61000, 60000),
+                 "claim: older than the keep time goes");
+    counts.Check(!ClaimExpired(0xFFFFFFF0u, 10, 60000) && ClaimExpired(0xFFFFFFF0u, 70000, 60000) &&
+                     !ClaimExpired(5, 0xFFFFFFF0u, 60000),
+                 "claim: right across the 49-day wrap");
+
     // a blind arrival's set: the seen points round where the bot stands dropped; a floor over it kept
     std::vector<Place> left{{1.0f, 0.0f, 0.0f}, {3.0f, 2.0f, 0.5f}, {1.0f, 0.0f, 5.0f}, {6.0f, 0.0f, 0.0f}};
     bool const some = DropBlind(left, {1.0f, 0.5f, 0.0f}, placeOf);

@@ -701,6 +701,16 @@ inline bool Resubmit(Trip& trip)
     return true;
 }
 
+// A start refused where the bot stood, and the rescue moved it onto joined floor: the trip asks its route once more
+// from there instead of ending (PD.5). Once per trip; false: the leg fails as NoRoute
+inline bool AskAfterRescue(Trip& trip, RescueMove const& move)
+{
+    if (trip.rescueAsked || !move.moved || !move.joined)
+        return false;
+    trip.rescueAsked = true;
+    return true;
+}
+
 // Routes begin and end with walks of 0 seconds (start or goal on a node); a 0-second walk whose ends lie apart is
 // walked, not skipped
 inline bool IsNoOp(Leg const& leg)
@@ -976,6 +986,19 @@ inline bool DiedTooOften(Trip const& trip) { return trip.record.deaths >= LEG_DE
 
 // The trip's third death ends it (AfterFailure); a count past the third, from deaths between two ticks, is the same end
 inline bool EndsOnDeaths(Trip const& trip) { return trip.deaths >= TRIP_DEATHS; }
+
+// The bot lands after fly leg legIdx unless the next leg it starts (no-op walks skipped) flies too: a landing there
+// would read as a fall on that leg's first tick
+inline bool LandsAfter(Trip const& trip, std::uint32_t legIdx)
+{
+    std::size_t next = static_cast<std::size_t>(legIdx) + 1;
+    while (next < trip.legs.size() && IsNoOp(trip.legs[next]))
+        ++next;
+    return next >= trip.legs.size() || trip.legs[next].type != LegType::Fly;
+}
+
+// A walk's "blocked" stamp fails the leg it is read on, but not a fly leg: there it is one left by a walk before
+inline bool BlockedFailsLeg(LegType type) { return type != LegType::Fly; }
 
 // Starts leg index (no-op walks skipped); index past the last leg: the trip has arrived
 template <class NodeAt>
@@ -1378,10 +1401,16 @@ inline std::optional<FollowDecision> FollowOwed(FollowCrossing& follow, FollowVi
     using TravelCrossing::Direction;
     FollowCrossing::OwedRide& owed = follow.owed;
     FollowDecision decision;
-    if ((view.masterBack && !view.aboard) || (view.masterAboard && view.aboard))
+    if (view.masterAboard && view.aboard)
     {
         owed = {};
         return std::nullopt;
+    }
+    // Its master ashore at its stop, or the bot ashore on another map: no ride to take, also with the vessel standing
+    if (!view.aboard && (view.masterBack || (view.owedStop && view.bot.mapId != view.owedStop->mapId)))
+    {
+        follow = {};
+        return decision;
     }
     if (owed.to == TravelCrossing::NO_STOP && view.masterOffAt != TravelCrossing::NO_STOP)
         owed.to = view.masterOffAt;

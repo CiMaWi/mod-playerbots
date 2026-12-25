@@ -81,6 +81,7 @@ struct MailVisitData
     std::vector<Step> answered;         // never queued again on this visit
     std::vector<MailVerdict> verdicts;  // the first plan's mails, with what was really taken from each
     bool planned{false};
+    std::optional<uint32> toldMs;  // since when the first plan waits for the orders of the bot's mails (guilds WGU6g)
     uint32 mailsOpened{0};
     uint32 moneyTaken{0};  // copper
     uint32 itemsTaken{0};
@@ -189,6 +190,9 @@ struct AuctionVisitData
     std::vector<AuctionRules::BuyLine> gearLines;
     bool gearBuilt{false};
     bool gearTaken{false};
+    // Guilds WGU5b: the gear lines a guildmate may pay for; also those of a bot that has no gold for any
+    std::vector<AuctionRules::BuyLine> giftGear;
+    bool giftTaken{false};  // it bought what it gives a guildmate (Guilds::NextGiftBuyout); one purchase per visit
     // Economy EC55b (EC.22): the bag and the piece of gear a crafter could make that the bot asks for at this visit
     // (CraftedAsks.h), each chosen once; 0 = none. gearOffered: a bit per slot the visit found an offer for
     bool bagAskBuilt{false};
@@ -225,6 +229,7 @@ struct AuctionVisitData
     bool awaitBag{false};
     bool awaitGear{false};
     bool awaitResale{false};
+    bool awaitGift{false};
     bool awaitGreen{false};  // the awaited purchase is the green line's: the green is marked to disenchant
     uint32 awaitAge{0};      // seconds since the index publication its offer came from (AH19)
     uint32 bidError{0};      // the core's AuctionError answer to it; 0 = none (PlayerbotAI::HandleBotOutgoingPacket)
@@ -275,6 +280,14 @@ struct TownRun
 
 struct GuildBankState;  // GuildBankVisit.h
 
+// A guild order's mail that was queued without a clear answer of the core
+struct UnansweredSend
+{
+    MailSendOrder send;
+    uint32 moneyBefore{0};  // the bot's copper when it was queued
+    uint32 tick{0};         // the world tick (game time ms) it was queued in
+};
+
 struct BotBankMail
 {
     MailKnowledge mail;
@@ -282,8 +295,11 @@ struct BotBankMail
     VisitState visit;  // the one visit the driver runs (Visit.h), of any kind
     MailVisitData mailData;
     MailSendResult lastSend;  // None again when a visit with a new order begins; it outlives a reset
-    // Guilds WGU4c: a guild order's mail whose send ended unanswered, until the bags show whether it went
-    std::optional<MailSendOrder> unansweredOrder;
+    // Guilds WGU4c: until the bags or the purse show whether it went
+    std::optional<UnansweredSend> unansweredOrder;
+    // Guilds WGU5c: the gift of gold the bot mailed last. It has no item whose absence would stop a second mail while
+    // the published orders still show it
+    uint32 goldOrderSent{0};
     BankVisitData bankData;
     CraftVisitData craftData;
     AuctionVisitData auctionData;

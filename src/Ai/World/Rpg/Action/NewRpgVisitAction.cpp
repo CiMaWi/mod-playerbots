@@ -11,6 +11,7 @@
 #include "GoToRules.h"
 #include "Log.h"
 #include "MoveSpline.h"
+#include "NewRpgAction.h"
 #include "NewRpgInternal.h"
 #include "PlayerbotAI.h"
 #include "Random.h"
@@ -87,6 +88,12 @@ bool NewRpgVisitAction::Execute(Event /*event*/)
     // while the step found the object out of reach, with both standing still, ends the visit too (NR9: an end a floor
     // away), unreached
     ::GoTo::Answer const answer = Approach(step.object, step.reach);
+    // The approach waits for the status's trip, or the bot is carried: this action runs before the follower
+    if (answer == ::GoTo::Answer::Going && botAI->GetTravel().Trip() &&
+        botAI->GetTravel().TripHolder() == static_cast<uint32>(botAI->rpgInfo.GetStatus()) &&
+        (!ApproachState().awaited.IsEmpty() || bot->GetTransport() ||
+         bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT)))
+        NewRpgTravelAction(botAI).StepHeld();
     if (botAI->testConstraints)
         ProbeWalk("reach", WalkWord(answer));
     bool const there = answer == ::GoTo::Answer::There;

@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -51,6 +52,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "GuildBankStore.h"
+#include "GuildGiftVisit.h"
 #include "GuildOrderAsk.h"
 #include "GuildOrderBoard.h"
 #include "Item.h"
@@ -1064,6 +1066,11 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
             trip.spent += paid;
         }
         visit.resaleTaken = visit.resaleTaken || visit.awaitResale;
+        if (visit.awaitGift)
+        {
+            visit.giftTaken = true;
+            Guilds::NoteGiftPaid(bot, visit.awaitPrice);
+        }
         // EC47: the purchase answers the bot's ask of the item, if it left one
         AuctionIndex::NoteServedAsk(visit.awaitingEntry, bot->GetGUID().GetCounter());
         // WPC18: the green line's purchase is marked to disenchant (BankMailState.h), a buyout and a bid alike
@@ -1163,12 +1170,20 @@ VisitTurn AwaitListing(PlayerbotAI* botAI, Player* bot)
 
 }  // namespace
 
-uint64 MarketKeptNow(PlayerbotAI* botAI)
+namespace
+{
+// Null while the upkeep index is built
+std::shared_ptr<UpkeepNeeds::VisitNeeds const> NeedsNow(PlayerbotAI* botAI)
 {
     std::shared_ptr<Planner::UpkeepIndex const> const upkeep =
         Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
-    std::shared_ptr<UpkeepNeeds::VisitNeeds const> const needs =
-        upkeep ? NewRpgInternal::ErrandNeeds(botAI, upkeep) : nullptr;
+    return upkeep ? NewRpgInternal::ErrandNeeds(botAI, upkeep) : nullptr;
+}
+}  // namespace
+
+uint64 MarketKeptNow(PlayerbotAI* botAI)
+{
+    std::shared_ptr<UpkeepNeeds::VisitNeeds const> const needs = NeedsNow(botAI);
     return needs ? UpkeepNeeds::MarketKept(needs->needs) : std::numeric_limits<uint64>::max();
 }
 
@@ -1216,6 +1231,51 @@ BuyerAtVisit BuyerAt(PlayerbotAI* botAI, uint8 houseId)
     at.flipper = TestConstraints::FlipperForced(botAI->testConstraints) ||
                  AuctionRules::IsFlipper(at.facts.drawId, at.facts.greed);
     return at;
+}
+
+// What a purchase's rows say beside its line; copper but for the units
+struct PurchaseNote
+{
+    uint64 ceiling{0};
+    uint64 cost{0};
+    uint64 spendable{0};
+    uint64 worth{0};
+    uint32 units{0};
+};
+
+// Sends the core's bid packet for the choice and awaits its answer (AwaitPurchase). `gift`: it is for a guildmate
+// (guilds WGU5b)
+void SendPurchase(Player* bot, AuctionVisitData& visit, Creature const* auctioneer, uint32 indexMs,
+                  AuctionRules::BuyLine const& line, AuctionRules::BuyChoice const& choice, PurchaseNote const& note,
+                  bool gift)
+{
+    // QueuePacket takes ownership; the world thread runs the handler when it drains the bot's session
+    WorldPacket* packet = new WorldPacket(CMSG_AUCTION_PLACE_BID, BID_PACKET_BYTES);
+    *packet << auctioneer->GetGUID() << choice.auctionId << Clamped(choice.price);
+    visit.bidError = 0;
+    bot->GetSession()->QueuePacket(packet);
+    visit.awaitKey = AuctionRules::DecidedKey(line);
+    visit.awaitAuction = choice.auctionId;
+    visit.awaitingEntry = line.item;
+    visit.awaitPrice = Clamped(choice.price);
+    visit.awaitCeiling = Clamped(note.ceiling);
+    visit.awaitCost = Clamped(note.cost);
+    visit.awaitSpendable = Clamped(note.spendable);
+    visit.awaitKind = static_cast<uint8>(choice.kind);
+    visit.awaitReason = static_cast<uint8>(choice.reason);
+    visit.awaitFactor = FactorPercent(line);
+    visit.awaitOwner = static_cast<uint8>(line.owner);
+    visit.awaitWorth = Clamped(note.worth);
+    visit.awaitUnits = note.units;
+    visit.awaitSlot = line.useSlot;
+    visit.awaitBag = line.owner == AuctionRules::LineOwner::Bag;
+    visit.awaitGear = line.owner == AuctionRules::LineOwner::Gear && !EnchantPieces::IsUpgrade(line.item);
+    visit.awaitResale = line.owner == AuctionRules::LineOwner::Resale;
+    visit.awaitGift = gift;
+    visit.awaitGreen = line.owner == AuctionRules::LineOwner::Path && visit.greenItem && line.item == visit.greenItem;
+    visit.awaitAge = getMSTimeDiff(indexMs, getMSTime()) / IN_MILLISECONDS;
+    visit.moneyBefore = bot->GetMoney();
+    visit.stepTick = GameTick();
 }
 
 // One line of the buy step, decided once per visit unless the core refuses its purchase (then again, without the
@@ -1335,32 +1395,7 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
         return false;
     }
 
-    // QueuePacket takes ownership; the world thread runs the handler when it drains the bot's session
-    WorldPacket* packet = new WorldPacket(CMSG_AUCTION_PLACE_BID, BID_PACKET_BYTES);
-    *packet << auctioneer->GetGUID() << choice.auctionId << Clamped(choice.price);
-    visit.bidError = 0;
-    bot->GetSession()->QueuePacket(packet);
-    visit.awaitKey = key;
-    visit.awaitAuction = choice.auctionId;
-    visit.awaitingEntry = line.item;
-    visit.awaitPrice = Clamped(choice.price);
-    visit.awaitCeiling = Clamped(ceiling);
-    visit.awaitCost = Clamped(cost);
-    visit.awaitSpendable = Clamped(spendable);
-    visit.awaitKind = static_cast<uint8>(choice.kind);
-    visit.awaitReason = static_cast<uint8>(choice.reason);
-    visit.awaitFactor = FactorPercent(line);
-    visit.awaitOwner = owner;
-    visit.awaitWorth = Clamped(worth);
-    visit.awaitUnits = units;
-    visit.awaitSlot = line.useSlot;
-    visit.awaitBag = bag;
-    visit.awaitGear = gear;
-    visit.awaitResale = resale;
-    visit.awaitGreen = line.owner == AuctionRules::LineOwner::Path && visit.greenItem && line.item == visit.greenItem;
-    visit.awaitAge = getMSTimeDiff(index.takenMs, getMSTime()) / IN_MILLISECONDS;
-    visit.moneyBefore = bot->GetMoney();
-    visit.stepTick = GameTick();
+    SendPurchase(bot, visit, auctioneer, index.takenMs, line, choice, {ceiling, cost, spendable, worth, units}, false);
     return true;
 }
 
@@ -1380,7 +1415,14 @@ void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot cons
     uint64 const spendable = AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0);
     GearWorth::AuctionGear gear;
     if (!GearWorth::BuysNoGear(spendable))
+    {
         gear = GearWorth::LinesAt(botAI, index, houseId, visit.only, visit.refusedAuctions, spendable);
+        visit.giftGear = gear.lines;
+    }
+    else if (Guilds::MayAskForGift(bot))
+        visit.giftGear = GearWorth::LinesAt(botAI, index, houseId, visit.only, visit.refusedAuctions,
+                                            std::numeric_limits<uint64>::max())
+                             .lines;
     BankMail::StrengthTrip& trip = botAI->bankMail.strengthTrip;
     if (trip.on)
     {
@@ -1781,6 +1823,50 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
     RecordStep("auction sale inputs", started);
 }
 
+// Guilds WGU5b: at the end of the buy step, the bag or piece of gear the bot wants most and cannot pay goes to the
+// guild book. Of a kind it bought on this visit it asks for nothing more
+void AskForGift(Player const* bot, AuctionVisitData const& visit, AuctionIndex::Snapshot const& index, uint8 houseId,
+                std::vector<AuctionRules::BuyLine> const& lines)
+{
+    std::vector<AuctionRules::BuyLine> wanted;
+    if (!visit.gearTaken)
+        wanted = visit.giftGear;
+    if (!visit.bagTaken)
+        std::copy_if(lines.begin(), lines.end(), std::back_inserter(wanted),
+                     [&visit](AuctionRules::BuyLine const& line)
+                     {
+                         return line.owner == AuctionRules::LineOwner::Bag &&
+                                (visit.only.empty() ||
+                                 std::find(visit.only.begin(), visit.only.end(), line.item) != visit.only.end());
+                     });
+    Guilds::AskForGift(bot, index, houseId, wanted, AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0));
+}
+
+// Guilds WGU5b: what the bot buys for a guildmate, a buyout under the owner of the guild orders' lines. A refused lot
+// is left out and the step asks again (true: it awaits the core's answer)
+bool BuyGift(Player* bot, AuctionVisitData& visit, Creature const* auctioneer, uint8 houseId,
+             AuctionIndex::Snapshot const& index)
+{
+    if (visit.giftTaken)
+        return false;
+    std::optional<Guilds::GiftBuyout> const gift = Guilds::NextGiftBuyout(bot, visit, index, houseId);
+    if (!gift)
+        return false;
+
+    AuctionRules::BuyLine line = AuctionRules::LineOf(AuctionRules::LineOwner::Order, gift->item, 1,
+                                                      static_cast<double>(gift->most), -1.0, 1.0f, 0);
+    line.auctionId = gift->auction;
+    AuctionRules::BuyChoice choice;
+    choice.kind = AuctionRules::BuyKind::Buyout;
+    choice.auctionId = gift->auction;
+    choice.price = gift->price;
+    SendPurchase(
+        bot, visit, auctioneer, index.takenMs, line, choice,
+        {gift->most, gift->price, AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0), gift->most, line.units},
+        true);
+    return true;
+}
+
 // The buy step after the stock (WA4b, PLAN 3.6): each line of the buy list once per visit, then the gear lines, a
 // flipper's resale lines, the glyphs, the buffs and the inputs of products to make for sale (BuildSaleOrders), at the
 // house's current offers (WA.4: read only here, at the auctioneer), each by DecideLine. One auction per line, but for
@@ -1867,6 +1953,14 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
                         return VisitTurn{VisitNext::Await};
                 order.casts = SaleInputs::CastsOf(order, input);
             }
+    // Last, so the bot's own wants come first
+    if (BuyGift(bot, visit, auctioneer, houseId, *index))
+        return VisitTurn{VisitNext::Await};
+    // One gift is open at a time, and the mount comes first
+    if (std::shared_ptr<UpkeepNeeds::VisitNeeds const> const needs = NeedsNow(botAI))
+        Guilds::TellMountGold(bot, needs->needs);
+    AskForGift(bot, visit, *index, houseId, lines);
+    Guilds::LookForPersonGifts(bot, *index, houseId, AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0));
     return VisitTurn{VisitNext::End, VisitEnd::Done};
 }
 
@@ -1982,6 +2076,9 @@ bool WriteAuctionEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, V
               visit.spent, getMSTimeDiff(state.startedMs, getMSTime()) / IN_MILLISECONDS);
     if (botAI->testConstraints)
         ProbeEnd(bot, state, how);
+    // Before its buy step the visit does not know what the bot's needs keep
+    if (visit.buying)
+        Guilds::TellSpareGold(bot, AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0));
     // PW12: a visit that ran to its end leaves the stock it did not spend out of the auction offer until the bags, the
     // purse, the buy list or the level change. A test's filtered visit looked at some lines only
     if (end == VisitEnd::Done)

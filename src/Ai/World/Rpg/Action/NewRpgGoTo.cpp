@@ -143,7 +143,7 @@ std::vector<std::array<float, 3>> StandOccupants(Player* bot, StandRules::Target
             occupants.push_back({player->GetPositionX(), player->GetPositionY(), player->GetPositionZ()});
     std::lock_guard<std::mutex> lock(standClaimLock);
     std::erase_if(standClaims, [&](StandClaim const& claim)
-                  { return claim.bot == bot->GetGUID() || getMSTimeDiff(claim.atMs, now) > STAND_CLAIM_MS; });
+                  { return claim.bot == bot->GetGUID() || StandRules::ClaimExpired(claim.atMs, now, STAND_CLAIM_MS); });
     for (StandClaim const& claim : standClaims)
         if (claim.mapId == bot->GetMapId() && claim.instanceId == bot->GetInstanceId() &&
             StandRules::CountsFor(target, claim.at[0], claim.at[1], claim.at[2]))
@@ -278,6 +278,9 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     WorldObject* const object = botAI->GetWorldObject(guid);
     if (!object || !object->IsInWorld() || object->GetMapId() != bot->GetMapId())
         return ::GoTo::Answer::Failed;
+    // A walk that waits on a trip belongs to the object it was asked for
+    if (walk.byTrip && walk.object != guid)
+        walk = GoToWalk{};
     FreshWalk(walk);
     // The status's own trip under way to the target (pathing PA188, GoTo::AwaitsTrip)
     auto const awaitsTrip = [&]
@@ -622,13 +625,28 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     if (arrival == StandRules::Arrival::Blind)
     {
         // In reach, out of sight (pathing PA207): the first asks the region once more from here with the seen points
-        // round it dropped (StandRules::DropBlind), on the next tick; a second, or none left, ends no_path
+        // round it dropped (StandRules::DropBlind), on the next tick. A second, or none left, uses the target without
+        // sight (pathing PA208b, PD8b): a person from here, a fire from its room's floor; a fire without room ends
         arrivalRow("blind");
-        if (StandRules::AfterArrival(arrival, walk.askedAgain == guid) == StandRules::ArrivalStep::AskAgain &&
-            StandRules::DropBlind(walk.sighted->seen, at, PlaceOf))
+        bool const room = walk.fire && walk.sighted &&
+                          SightFloor::HasRoom(bot->GetMap(), StandTargetOf(bot, object, distance), *walk.sighted);
+        bool const fallsBack = StandRules::FallsBack(walk.bySight, walk.fire, room);
+        StandRules::ArrivalStep step = StandRules::AfterArrival(arrival, walk.askedAgain == guid, 0.0f, fallsBack);
+        if (step == StandRules::ArrivalStep::AskAgain)
         {
-            walk.askedAgain = guid;
-            walk.askAgain = true;
+            if (StandRules::DropBlind(walk.sighted->seen, at, PlaceOf))
+            {
+                walk.askedAgain = guid;
+                walk.askAgain = true;
+                return ::GoTo::Answer::Going;
+            }
+            step = StandRules::AfterArrival(arrival, true, 0.0f, fallsBack);
+        }
+        if (step == StandRules::ArrivalStep::Unsighted)
+        {
+            walk.unsighted = guid;
+            walk.bySight = false;
+            walk.askAgain = walk.fire;
             return ::GoTo::Answer::Going;
         }
         LOG_DEBUG("playerbots", "[Route] {} approach to {} blind on its point at ({:.1f}, {:.1f}, {:.1f}): no_path",
@@ -642,6 +660,12 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     }
     if (arrival == StandRules::Arrival::Short)
     {
+        // A target that walked off is picked again, and no failure of its place (pathing PD8b, PD.4)
+        if (StandRules::AfterArrival(arrival, false, object->GetExactDist(anchor)) == StandRules::ArrivalStep::Repick)
+        {
+            walk.object = ObjectGuid();
+            return ::GoTo::Answer::Going;
+        }
         arrivalRow("short");
         LOG_DEBUG("playerbots",
                   "[Route] {} approach to ({:.1f}, {:.1f}, {:.1f}) short on its point: core {:.1f} yd of {:.1f}, "
@@ -964,7 +988,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             if (facts.tripHeld)
             {
                 // One stepper, the follower's action: an executor that runs ahead of it hands it the tick
-                walk.spent = NewRpgTravelAction(botAI).Execute(Event());
+                walk.spent = NewRpgTravelAction(botAI).StepHeld();
                 return Answer::Going;
             }
             // No second trip to a place a trip arrived at (GoToRules.h): its Stuck row and the record's entry

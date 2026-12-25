@@ -71,7 +71,6 @@
 #include "QuestPlaceGate.h"
 #include "QuestRoute.h"
 #include "Random.h"
-#include "RpgMemos.h"
 #include "Steering.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
@@ -877,72 +876,6 @@ bool NewRpgBaseAction::OrganizeQuestLog()
     }
 
     return true;
-}
-
-bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
-{
-    OrganizeQuestLog();
-    ObjectGuid npcOrGo = AI_VALUE(ObjectGuid, "new rpg quest giver");
-    // A bot on an order: its pickups' plan is due once no giver in reach offers more (questing WQ31)
-    if (NewRpgHelpers::OnOrder(botAI))
-        Planner::NotePickup(botAI, false, !npcOrGo.IsEmpty());
-    if (!npcOrGo)
-        return CallQuestPerson();
-
-    WorldObject* object = ObjectAccessor::GetWorldObject(*bot, npcOrGo);
-    if (!object)
-        return false;
-
-    RpgMemos& memo = botAI->rpgMemos;
-    if (memo.questGiver != npcOrGo || !Planner::QuestExec::GiverHeld(memo.questGiverLastTry, getMSTime()))
-    {
-        memo.questGiver = npcOrGo;
-        memo.questGiverSince = getMSTime();
-    }
-    memo.questGiverLastTry = getMSTime();
-
-    // Unreachable, or an offer the interaction never clears: let the status action and grinding resume.
-    if (GetMSTimeDiffToNow(memo.questGiverSince) > questGiverGiveUpTime)
-    {
-        LOG_DEBUG("playerbots", "[New RPG] {} gives up on quest giver {}", bot->GetName(), npcOrGo.ToString());
-        if (TestProbe::On(botAI->testConstraints))
-            LOG_INFO("playerbots", "[Probe] {} giver {} given up: interacts {} at {:.1f} yd", bot->GetName(),
-                     object->GetEntry(), bot->CanInteractWithQuestGiver(object), bot->GetDistance(object));
-        Planner::NoteGiverSkipped(botAI, npcOrGo);
-        memo.questGiver.Clear();
-        return false;
-    }
-
-    // The stand rule owns the walk at the giver (questing-2 QS7b): a trip of the bot's status to this giver ends here
-    // as arrived once the bot is by the giver (its last link ends on the giver's own point), and the hand-in waits for
-    // the approach's end, so the bot hands in from its stand point by the giver, not from wherever the walk passes its
-    // reach
-    BotTravel& travel = botAI->GetTravel();
-    uint32 const status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
-    if (HeldTrip const* const trip = travel.Trip();
-        trip && travel.TripHolder() == status && !StatusEnd::TripEndsHolder(status) &&
-        ::GoTo::ArrivedAtGiver(object->GetExactDist(trip->dest) <= INTERACTION_DISTANCE, bot->GetExactDist(object)))
-        RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);
-    // Quiet: a giver seen in passing is skipped below, and no way from here does not refuse its place, which the
-    // status's own trip may still reach from another side (pathing PA199c)
-    ::GoTo::Answer const approach = Approach(npcOrGo, INTERACTION_DISTANCE, false, true);
-    if (approach == ::GoTo::Answer::Going)
-        return true;
-    if (bot->CanInteractWithQuestGiver(object))
-    {
-        InteractWithNpcOrGameObjectForQuest(npcOrGo);
-        ForceToWait(5000);
-        return true;
-    }
-    if (approach != ::GoTo::Answer::Failed)
-        return true;
-    // Someone the bot called is still in the air: the bot stays and looks again
-    if (AwaitsCalled() && object->IsCreature() && !object->ToCreature()->GetSpawnId())
-        return true;
-    // Its stand point is not carried: skipped as a giver given up on
-    Planner::NoteGiverSkipped(botAI, npcOrGo);
-    memo.questGiver.Clear();
-    return false;
 }
 
 namespace

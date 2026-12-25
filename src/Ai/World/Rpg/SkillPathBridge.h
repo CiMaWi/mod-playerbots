@@ -90,8 +90,8 @@ inline Materials::PlaceRisk BracketRisk(ZoneBracket const& zone, std::uint32_t l
 // the gold above it, so it never reads its own needs' funding
 inline std::uint64_t ReserveBeforeProfession(UpkeepNeeds::NeedList const& list)
 {
-    return UpkeepNeeds::Scaled(list,
-                               list.reserveRepair + list.reserveStock + list.reserveTraining + list.reserveRiding);
+    return UpkeepNeeds::ReserveFor(list,
+                                   list.reserveRepair + list.reserveStock + list.reserveTraining + list.reserveRiding);
 }
 
 // The planner's own measures for the path: the need factor against that reserve at the bot's e (its NeedRates'), a

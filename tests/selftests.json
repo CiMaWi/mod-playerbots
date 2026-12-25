@@ -1252,6 +1252,14 @@
             "success": "friend-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "guild-person-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-person-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "guild-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
@@ -1266,6 +1274,14 @@
                 "src/Bot"
             ],
             "success": "guild-bank-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "guild-gift-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-gift-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "guild-order-rules-selftest.cpp",
@@ -1290,6 +1306,14 @@
                 "src/Bot"
             ],
             "success": "guild-order-legs: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "guild-order-person-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-order-person: \\d+ passed, 0 failed"
         },
         {
             "file": "guild-order-ledger-selftest.cpp",

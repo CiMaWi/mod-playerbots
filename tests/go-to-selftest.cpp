@@ -37,6 +37,7 @@
 #include "PursuitRules.h"
 #include "QuestUseExecRules.h"
 #include "StandRules.h"
+#include "StatusEndRules.h"
 #include "TravelLegRules.h"
 #include "WorldTravelRules.h"
 
@@ -267,6 +268,13 @@ void Refusals(Counts& c)
     c.Check(GoTo::ArrivedAtGiver(true, GoTo::ARRIVED_YARDS), "giver: the bot by it, the trip arrived");
     c.Check(!GoTo::ArrivedAtGiver(true, 76.0f), "giver: seen from another floor, the trip goes on");
     c.Check(!GoTo::ArrivedAtGiver(false, 2.0f), "giver: the trip leads elsewhere");
+    // PD.3: in sight and height reach, but the way there is far round (ApproachBound): the trip does not end here
+    float const floorAway = 6.0f;
+    bool const farRound = 500.0f > GoTo::ApproachBound(floorAway);
+    StatusEnd::GiverWalk const walk = farRound ? StatusEnd::GiverWalk::ByTrip : StatusEnd::GiverWalk::Feet;
+    c.Check(farRound && StatusEnd::TripGoalGiver(true, GoTo::ArrivedAtGiver(true, floorAway), walk) ==
+                            StatusEnd::GoalGiver::Step,
+            "giver: a floor away with a long way round, the trip goes on");
 }
 
 // Pathing PA199e: a listed unreached spawn at its spawn point is refused before the search (unreachable_poi, its rows

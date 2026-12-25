@@ -1431,6 +1431,15 @@ static std::map<std::string, ChatMsg> const chatMap = {{"#w ", CHAT_MSG_WHISPER}
                                                        {"#g ", CHAT_MSG_GUILD}};
 void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fromPlayer, const uint32 lang)
 {
+    // The leader's "guild leave" goes past the security gates, also the queued command's own (BotKind::LeaderAsksLeave)
+    if (BotKind::LeaderAsksLeave(bot, &fromPlayer, type, text))
+    {
+        currentChat = std::pair<ChatMsg, time_t>(CHAT_MSG_WHISPER, 0);
+        chatCommands.push_back(
+            ChatCommandHolder("guild leave", fromPlayer.GetGUID(), PLAYERBOT_SECURITY_DENY_ALL, type));
+        return;
+    }
+
     if (!bot || BotKind::RefusesCommand(bot, &fromPlayer))
         return;
 
@@ -1783,6 +1792,15 @@ bool PlayerbotAI::IsAllowedCommand(std::string const text)
 
 void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fromPlayer)
 {
+    // The leader's "guild leave" goes past the security gates, also the queued command's own (BotKind::LeaderAsksLeave)
+    if (BotKind::LeaderAsksLeave(bot, fromPlayer, type, text))
+    {
+        currentChat = std::pair<ChatMsg, time_t>(CHAT_MSG_WHISPER, 0);
+        chatCommands.push_back(
+            ChatCommandHolder("guild leave", fromPlayer->GetGUID(), PLAYERBOT_SECURITY_DENY_ALL, type));
+        return;
+    }
+
     if (BotKind::RefusesCommand(bot, fromPlayer) ||
         !GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, type != CHAT_MSG_WHISPER, fromPlayer))
         return;
