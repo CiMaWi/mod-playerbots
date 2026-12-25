@@ -1824,7 +1824,6 @@ void ServiceWait()
           "service wait: the same way at a quest stop ends dry after the look time (the mutant's control)");
 }
 
-// planner-3 PV6 (PV.2): a wait for a known respawn lasts until it, over a shorter price and over the order's stay
 // The order's own waits (NoteWait) are no find, and the quiet, the emptiness and the working order read them as one
 void OwnWaits()
 {
@@ -1863,6 +1862,7 @@ void OwnWaits()
     }
 }
 
+// planner-3 PV6 (PV.2): a wait for a known respawn lasts until it, over a shorter price and over the order's stay
 void RespawnWait()
 {
     QuestOrderRun run;
