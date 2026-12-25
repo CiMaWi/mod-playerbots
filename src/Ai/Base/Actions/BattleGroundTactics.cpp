@@ -2248,14 +2248,17 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
 {
     using BgSide::TaskKind;
     BattlegroundWS const* const warsong = bot->GetBattleground()->ToBattlegroundWS();
-    if (task.WaitsAt)
+    // The highest floor there
+    auto const fromAbove = [&](BgSide::Point const& at)
     {
         constexpr float aboveTerraces = 45.0f;
-        Position point(task.WaitsAt->X, task.WaitsAt->Y);
-        point.m_positionZ = bot->GetMap()->GetHeight(point.GetPositionX(), point.GetPositionY(),
-                                                     WS_ROAM_POS.GetPositionZ() + aboveTerraces);
+        return Position(at.X, at.Y,
+                        bot->GetMap()->GetHeight(at.X, at.Y, WS_ROAM_POS.GetPositionZ() + aboveTerraces));
+    };
+    if (task.WaitsAt)
+    {
         constexpr float musterSpread = 8.0f;
-        return bot->GetRandomPoint(point, musterSpread);
+        return bot->GetRandomPoint(fromAbove(*task.WaitsAt), musterSpread);
     }
     if (task.Key.AboutFlag && (task.Key.Kind == TaskKind::Recover || task.Key.Kind == TaskKind::Take))
     {
@@ -2272,9 +2275,11 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
 
     // Under the terraces lie tunnels: only who asked for it, or where they stood, tells which floor is meant
     if (isOrdered && task.Key.Kind == TaskKind::Escort)
-        if (Player const* const person =
-                ObjectAccessor::GetPlayer(*bot, ObjectGuid::Create<HighGuid::Player>(task.Key.OrderedBy)))
-            return person->GetPosition();
+    {
+        Player const* const person =
+            ObjectAccessor::GetPlayer(*bot, ObjectGuid::Create<HighGuid::Player>(task.Key.OrderedBy));
+        return person ? person->GetPosition() : fromAbove(task.At);
+    }
 
     if (task.Height)
         return Position(task.At.X, task.At.Y, *task.Height);

@@ -86,7 +86,11 @@ bool EnterVehicleAction::Execute(Event event)
         Vehicle* veh = vehicleBase->GetVehicleKit();
         if (vehicleBase->IsVehicle() && veh && veh->GetAvailableSeatCount())
         {
-            return EnterVehicle(vehicleBase, false);
+            if (!EnterVehicle(vehicleBase, false))
+                return false;
+
+            SET_AI_VALUE(ObjectGuid, "ordered vehicle", vehicleBase->GetGUID());
+            return true;
         }
         return false;
     }
@@ -191,10 +195,14 @@ bool EnterVehicleAction::FireGun()
 }
 
 // A driver keeps the engine to its end, also when it burns: he gets out of it alive, and a new one comes only for one
-// that the enemy has destroyed. A gunner stays while there is something to shoot at
+// that the enemy has destroyed. A gunner stays while there is something to shoot at, and whoever boarded at its
+// player's word until its player says otherwise
 bool LeaveVehicleAction::Stays(Unit const& vehicle)
 {
     constexpr float backBeforeGun = 20.0f;
+    if (vehicle.GetGUID() == AI_VALUE(ObjectGuid, "ordered vehicle"))
+        return true;
+
     if (vehicle.GetEntry() == NPC_KEEP_CANNON)
         return EngineBefore(bot, &vehicle, GUN_YARDS + backBeforeGun);
 
