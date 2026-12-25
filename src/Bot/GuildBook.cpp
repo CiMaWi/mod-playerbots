@@ -83,11 +83,13 @@ constexpr std::string_view EVENT_AT = "at=";
 constexpr std::string_view EVENT_END = "end";
 constexpr std::string_view PARTIES_REFUSED = "refused";  // assembly took no party of the split
 constexpr size_t MOTD_LENGTH = 128;                      // characters: the client's limit and the core's column
+constexpr std::string_view MOTD_UNSET = "unset";         // a check's word: nobody wrote a message yet
+constexpr std::string_view MOTD_OF_NEW_GUILD = "No message set.";  // Guild::Create's
 constexpr char const* SHOW_USAGE = "GUILDS show: wants <member or guild name>";
 constexpr char const* CHECK_USAGE =
     "GUILDS check: wants <member, bot or guild name>, then any of entry=yes, entry=none, aim=, members=, target=, "
     "founder=, open=yes, open=no, wish=yes, wish=no, charter=none, charter=<stage>, free=yes, free=no, "
-    "rank=<leader, officer, veteran, member, initiate or none>, event=yes, event=none, motd=yes, motd=none";
+    "rank=<leader, officer, veteran, member, initiate or none>, event=yes, event=none, motd=yes, motd=none, motd=unset";
 constexpr char const* FOUND_USAGE = "GUILDS found: wants <bot> <guild name>";
 constexpr char const* JOIN_USAGE = "GUILDS join: wants <bot> <member>";
 constexpr char const* LEAVE_USAGE = "GUILDS leave: wants <bot>";
@@ -576,7 +578,7 @@ bool ParseWant(std::string_view word, CheckWants& wants)
         wants.rank = value;
     else if (key == "event" && IsYesNone(value))
         wants.event = value;
-    else if (key == "motd" && IsYesNone(value))
+    else if (key == "motd" && (IsYesNone(value) || value == MOTD_UNSET))
         wants.motd = value;
     else
         return false;
@@ -2832,8 +2834,12 @@ bool GuildBook::HandleCheckCommand(ChatHandler* handler, char const* args)
     Gap(gaps, "target", wants.target, entry ? std::to_string(entry->target) : "none");
     Gap(gaps, "members", wants.members, std::to_string(subject.guild ? subject.guild->GetMemberCount() : 0));
     Gap(gaps, "event", wants.event, entry && GuildRules::IsStanding(entry->meeting.time, Now()) ? "yes" : "none");
-    Gap(gaps, "motd", wants.motd,
-        entry && subject.guild && ShowsNotice(*subject.guild, entry->meeting) ? "yes" : "none");
+    if (wants.motd == MOTD_UNSET)
+        Gap(gaps, "motd", wants.motd,
+            subject.guild && subject.guild->GetMOTD() == MOTD_OF_NEW_GUILD ? wants.motd : "written");
+    else
+        Gap(gaps, "motd", wants.motd,
+            entry && subject.guild && ShowsNotice(*subject.guild, entry->meeting) ? "yes" : "none");
     if (wants.OfBot() && !subject.bot)
         Gap(gaps, "bot", "yes", "no");
     else if (wants.OfBot())
