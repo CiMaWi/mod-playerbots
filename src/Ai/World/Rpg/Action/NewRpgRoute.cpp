@@ -1045,6 +1045,17 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         if (landing == TravelLegs::LandingCheck::Moved || landing == TravelLegs::LandingCheck::Node)
             next.target = trip.waypoints[trip.next].at;
     }
+    // And once more, closer (awareness-supervised AV5c): a landing at a creature the bot does not take moves the same
+    // way, or the leg fails `landing`. In the air the walk source asks about no creature (Steering::StepWalk)
+    if (next.act == TravelLegs::Act::Fly && TravelLegs::NeedsLandingLook(trip, seen.bot))
+    {
+        std::vector<TravelLegs::LandingCircle> const creatures = Steering::LandingCircles(botAI);
+        TravelLegs::LandingCheck const landing = CheckLanding(bot, data->trip, data->tripId, &creatures);
+        if (landing == TravelLegs::LandingCheck::Refused)
+            return LegFailed(*data, TravelLegs::FailReason::Landing, LANDING_NONE_JOINED);
+        if (landing != TravelLegs::LandingCheck::Kept)
+            next.target = trip.waypoints[trip.next].at;
+    }
     // A transport leg's first tick wakes the bot's followers (their checks at the scan's pace from now on)
     NewRpgInternal::WakeFollowers(bot, data->trip);
     // PA117c: near its goal a walk leaves its route for the goal, near its start it joins the route at a node ahead

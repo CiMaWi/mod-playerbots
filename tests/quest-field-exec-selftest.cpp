@@ -2435,22 +2435,22 @@ void SwitchRules()
         // PW9: a no_ender end names its cause beside the end (a word, not a new end: name, row source and outcome
         // stay); one case per cause. The look's facts go in, the word comes out (mutant: Classify returns one word)
         namespace QA = Planner::QuestAway;
-        QA::Book book;
-        bool const refused = QA::Judge(book, 60, 1000, std::nullopt) == QA::Verdict::NoEnder &&
+        Planner::GoalApply::BotGoals book;
+        bool const refused = QA::Judge(book, 60, 10, 1000, std::nullopt).verdict == QA::Verdict::NoEnder &&
                              QA::Classify(true, true, true, false) == QA::NoEnderCause::Refused &&
                              std::string(QA::NoEnderCauseName(QA::NoEnderCause::Refused)) == "refused";
         Check(refused,
               "no_ender cause refused: an ender stands near and takes no hand-in (Judge with no hold is "
               "NoEnder): `refused` (mutant: a standing ender counted as not near)");
         std::vector<QA::Verdict> seen;
-        for (std::uint32_t at = 0; at < QA::AWAY_LIMIT; ++at)
-            seen.push_back(QA::Judge(book, 61, 1000, std::optional<std::uint64_t>(5000)));
+        for (std::uint32_t at = 0; at < Planner::FailureBook::GIVE_UP_IN_ROW; ++at)
+            seen.push_back(QA::Judge(book, 61, 10, 1000, std::optional<std::uint64_t>(5000)).verdict);
         Check(seen[0] == QA::Verdict::Away && seen[1] == QA::Verdict::Away && seen[2] == QA::Verdict::NoEnder &&
                   QA::Classify(true, true, false, true) == QA::NoEnderCause::ThirdAway &&
                   QA::Classify(true, true, true, true) == QA::NoEnderCause::Refused &&
                   std::string(QA::NoEnderCauseName(QA::NoEnderCause::ThirdAway)) == "third_away",
               "no_ender cause third_away: the first two away are Away, the third in a row is NoEnder with `third_away` "
-              "(an ender standing at the third look is still `refused`; mutant: AWAY_LIMIT counted from one)");
+              "(an ender standing at the third look is still `refused`; mutant: GIVE_UP_IN_ROW counted from one)");
         Check(QA::Classify(false, false, false, false) == QA::NoEnderCause::NotNear &&
                   std::string(QA::NoEnderCauseName(QA::NoEnderCause::NotNear)) == "not_near",
               "no_ender cause not_near: no usable ender within the order's reach: `not_near` (mutant: out_of_reach)");
@@ -3699,19 +3699,18 @@ void ShareAndAmounts()
 // not before the arrival and not while it moves
 // questing-4 QU18: giver 100 ends quest 1 (a hand-in the order expects), 200 ends quest 2 (expected as a take), 300
 // ends nothing of the order
-void ArrivalDropsEnderSkips()
+void ArrivalEndsEnderSkips()
 {
     QuestOrder order;
     order.expected = {{.quest = 1, .objective = HAND_IN}, {.quest = 2, .objective = TAKE}};
-    std::map<std::uint32_t, std::uint32_t> skips = {{100, 1}, {200, 2}, {300, 3}};
-    auto const isEnder = [](std::uint32_t giver, std::uint32_t quest) { return giver == 100 * quest; };
-    std::size_t const dropped = X::DropEnderSkips(skips, order, isEnder);
-    Check(dropped == 1 && !skips.contains(100) && skips.contains(200) && skips.contains(300),
-          "arrive: the skip of an expected hand-in's ender is dropped, of no other giver (QU18)");
+    auto const isEnder = [](std::uint64_t giver, std::uint32_t quest) { return giver == 100 * quest; };
+    Check(X::ExpectedEnder(order, std::uint64_t{100}, isEnder) &&
+              !X::ExpectedEnder(order, std::uint64_t{200}, isEnder) &&
+              !X::ExpectedEnder(order, std::uint64_t{300}, isEnder),
+          "arrive: the ender of an expected hand-in, no other giver (QU18)");
     order.expected.erase(order.expected.begin());
-    skips[100] = 1;
-    Check(X::DropEnderSkips(skips, order, isEnder) == 0 && skips.size() == 3,
-          "arrive: an order that expects no hand-in drops no skip (mutant: a take's giver dropped)");
+    Check(!X::ExpectedEnder(order, std::uint64_t{100}, isEnder),
+          "arrive: an order that expects no hand-in names no ender (mutant: a take's giver named)");
 }
 
 // Questing-2 QS25a (QS.23): a field order at a node arrives 150 yards from its point and its clocks start there; a
@@ -5525,7 +5524,7 @@ int main(int argc, char** argv)
     HandInLeftLog();
     SitOut();
     WaitPlaces();
-    ArrivalDropsEnderSkips();
+    ArrivalEndsEnderSkips();
     ArrivalAndAim();
     PickByWorth();
     SeenEmpty(seed);

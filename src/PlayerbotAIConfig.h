@@ -122,7 +122,6 @@ struct ItemUseConfig;
 struct LadderConfig;
 struct LoneKeys;
 struct MatchLogConfig;
-struct PathConfig;
 struct ProfessionConfig;
 struct PvpGearConfig;
 struct PvpTestConfig;
@@ -412,9 +411,6 @@ public:
     uint32 RandomBotHordeRatio;
     bool DisableDeathKnightLogin;
     bool LimitTalentsExpansion;
-    // Playerbots.Loadout.Swap.Margin (loadouts WLO5b): a stored PvP item goes on at a battleground or arena entry
-    // unless its PvP score is below this share of the worn item's (LoadoutRules::PlanSwap)
-    float LoadoutSwapMargin;
     // TestPlayer: see TestPlayerConfig.h
     TestPlayerConfig& TestPlayer;
     // PvpTest: see PvpTestConfig.h
@@ -464,8 +460,6 @@ public:
     // NaturalMove.h); Enable 0 keeps the instant facing snap and the exact chase point
     TurnConfig& NaturalFacing;
     TrackConfig& NaturalTrack;
-    // Playerbots.Natural.Path.* (G2c): natural paths (NaturalPath.h); Enable 0 keeps the straight mmap paths
-    PathConfig& NaturalPath;
     // Playerbots.WorldTravel.*: honest travel of persistent bots (sight rule, corpse runs, stuck spots)
     WorldTravelConfig& WorldTravel;
     // Honest upkeep of persistent bots: the training reserve and the flight numbers (UpkeepConfig.h, no conf key)

@@ -33,6 +33,7 @@
 #include "GoalInterface.h"
 #include "Group.h"
 #include "Item.h"
+#include "LoneKeys.h"
 #include "Mail.h"
 #include "MailMgr.h"
 #include "Map.h"
@@ -147,7 +148,7 @@ std::unordered_set<uint32> decided;
 std::unordered_set<uint32> nextAsked;
 std::unordered_set<uint32> waiting;
 
-bool AutoOn() { return sConfigMgr->GetOption<bool>("Playerbots.Watch.OnLogin", false, false); }
+bool AutoOn() { return sPlayerbotAIConfig.Lone.WatchOnLogin; }
 
 std::mutex thoughtLock;
 std::vector<Thought> thoughts;

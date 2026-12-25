@@ -24,18 +24,18 @@
 #include "BridgeGoals.h"
 #include "EarnRules.h"
 #include "EliteQuestRules.h"
+#include "FailureBook.h"
 #include "GatherRules.h"
-#include "GoToRules.h"
 #include "GoalModel.h"
 #include "InterludeInputs.h"
 #include "QuestAside.h"
-#include "QuestAway.h"
 #include "QuestFailRows.h"
 #include "QuestLogRules.h"
 #include "QuestOrderTypes.h"
 #include "SkillPathTypes.h"
 #include "StallNet.h"
 #include "StatusEndRules.h"
+#include "UpkeepRules.h"
 
 // WT16: the goals interface (3.12) and the rules for applying the planner's answers. Player-free, so the offline
 // selftest (tests/goal-apply-selftest.cpp) checks them; PlannerService.cpp applies them on the bot's map thread.
@@ -669,12 +669,12 @@ inline std::uint64_t LogSignature(std::vector<QuestSlot> const& quests, std::uin
 
 // The stall rule, one for every goal the planner starts (a route, a delivery, a move, a grind, any later kind) but
 // the interludes, which hand the slot back to the goal they interrupted: a goal has a key; when its executor ends
-// with the log signature as it was at the goal's start, that key stalls until the signature changes or the block
-// time passed (WQ6b), and so does the key of a start its executor refused; options with a stalled key do not start,
-// so the plan's next option or the counted fallback runs. It ends every "start,
-// fail, start again" loop: takes the givers refuse, a delivery without a reward POI or one that failed at the ender,
-// a trip without a route, a move between two dry hubs. A run whose status was ended from outside (a planner switch,
-// an order, a hold, a pause, sickness: StatusEnd::Judged false) is not judged (NoteStatusEnd, consolidation CS14e).
+// without progress (EndRun) or refuses its start, that key goes to the book of failures (Cause::GoalStalled: 10, 20,
+// 40, 80 min; only its own progress or a level forgets it); options with a stalled key do not start, so the plan's
+// next option or the counted fallback runs. It ends every "start, fail, start again" loop: takes the givers refuse, a
+// delivery without a reward POI or one that failed at the ender, a trip without a route, a move between two dry hubs.
+// A run whose status was ended from outside (a planner switch, an order, a hold, a pause, sickness: StatusEnd::Judged
+// false) is not judged (NoteStatusEnd, consolidation CS14e).
 
 // A goal's key: its executor, kind, target type and target, so a delivery's trip to the ender's map and its turn-in
 // there stall apart
@@ -684,32 +684,21 @@ inline std::uint64_t GoalKey(Active const& goal, Executor executor)
            (static_cast<std::uint64_t>(goal.targetType) << 40) | goal.target;
 }
 
-// A route's own key is blocked only when its orders end in place (questing WQ42, EndInPlace; WQ18a, WQ.43 point 6):
-// what a route remembers is the node of an order that failed, with the cause (questing-3 QT25, QT.11), a block in the
-// same list under a key of its own kind. Bit 63 tags it and bit 62 marks a node; an order at no node (a way, a test
-// order) keeps its square's key without those two bits, which no route reads. A goal's key holds its executor in bits
-// 56 to 63 (below 128: never bit 63)
-constexpr std::uint64_t ORDER_KEY = 1ULL << 63;
-constexpr std::uint64_t NODE_KEY = 1ULL << 62;
-static_assert(static_cast<std::uint64_t>(Executor::Step) < 128);
-
+// What a route remembers is the order that failed, by its node or its place (RememberOrder). Its own key stalls only
+// when orders the book does not hold, or holds as a dry node, end in place (EndInPlace; WQ18a, WQ.43 point 6)
 inline bool IsRouteKey(std::uint64_t key) { return (key >> 56) == static_cast<std::uint64_t>(Executor::Route); }
 
-inline std::uint64_t OrderBlockKey(QuestOrder const& order)
-{
-    return order.node ? ORDER_KEY | NODE_KEY | order.node : ORDER_KEY | (order.cell & ~(ORDER_KEY | NODE_KEY));
-}
+// The book's subject of an order without a node (CN.40): its service's creature, else its square, tagged since the key
+// of map 0's square (0, 0) is 0. The two ids never meet
+constexpr std::uint64_t ORDER_STOP = 1ULL << 63;
 
-inline bool IsOrderBlock(std::uint64_t key) { return (key & ORDER_KEY) != 0; }
-
-// The node an order's block remembers; 0: none (an order at no node, or a goal's block)
-inline std::uint32_t NodeOfBlock(std::uint64_t key)
+inline FailureBook::Subject PlaceSubject(QuestOrder const& order)
 {
-    return IsOrderBlock(key) && (key & NODE_KEY) ? static_cast<std::uint32_t>(key) : 0;
+    return FailureBook::OrderSubject(order.serviceEntry, ORDER_STOP | order.cell);
 }
 
 // Why a route's order failed (questing-3 QT25): the place gave nothing (dry), its targets were all ones awareness
-// leaves (danger), or it was not reached (unreached). None: no failure, and every goal's block
+// leaves (danger), or it was not reached (unreached). None: no failure
 enum class OrderFail : std::uint8_t
 {
     None,
@@ -718,15 +707,10 @@ enum class OrderFail : std::uint8_t
     Unreached
 };
 
-// The keys whose goals ended without progress or whose starts were refused, all for one log signature: a changed
-// signature lifts them all, and each block also ends by itself once the block time passed (questing WQ6b, the
-// stopgap of WQ.33: Planner.BlockMinutes), so whatever a bot's goals did, some goal may start again within the block
-// time and one fallback status. Times are the planner's getMSTime(), compared as differences (it wraps)
-constexpr std::size_t MAX_STALLED = 8;
-
-// Route orders that end one after another where the first of them began, without a credit, an accept or a hand-in
-// (questing WQ42, 3.11 part 5): at the third such end the route's goal fails, and its key is blocked as any goal's
-// without progress (EndInPlace). Any progress or a move counts anew
+// Route orders the book of failures does not hold, most of them ended without a cause (arrived, the bags, a stay that
+// passed; CN.69): they could start again at once. At the third that ends where the first of them began, without a
+// credit, an accept or a hand-in (questing WQ42, 3.11 part 5), the route's goal fails, and its key stalls as any
+// goal's without progress (EndInPlace). Any progress or a move counts anew
 constexpr float IN_PLACE_YD = 10.0f;
 constexpr std::uint8_t IN_PLACE_ENDS = 3;
 constexpr char const* IN_PLACE_WORD = "in_place";  // the GoalStalled row's note: abandoned/in_place
@@ -741,30 +725,18 @@ struct InPlaceEnds
 };
 
 // Planner-3 PV3 (PV.1): where the route's running order began (NoteRouteStart) and where its last danger end was, at
-// which log (SpotEndOf)
+// which log, of an order at which node (SpotEndOf)
 struct SpotEnds
 {
     std::optional<BotSpot> begun;
     std::optional<BotSpot> danger;
     std::uint64_t dangerLog{0};
+    std::uint32_t dangerNode{0};  // the travel graph node of that end's order; 0: it had none
     std::uint64_t dangerMs{
         0};  // Planner-4 PW2: game time of that end; one older than QuestAside::DANGER_LAPSE_MS is no memory
 };
 
-struct Block
-{
-    std::uint64_t key{0};              // GoalKey, or an order's (OrderBlockKey)
-    std::uint32_t sinceMs{0};          // set then
-    OrderFail cause{OrderFail::None};  // an order's: why it failed
-};
-
-struct Stalled
-{
-    std::uint64_t log{0};
-    std::vector<Block> blocks;  // oldest first
-};
-
-// Questing-3 QT30 (QT.12, QT.19): a node the bot saw empty and when (NoteEmpty). Times as a block's
+// Questing-3 QT30 (QT.12, QT.19): a node the bot saw empty and when (NoteEmpty), in getMSTime()
 struct EmptySeen
 {
     std::uint32_t node{0};
@@ -773,21 +745,12 @@ struct EmptySeen
 
 constexpr std::size_t MAX_EMPTIED = 8;
 
-// Groups-guilds WS16d-1 (WS.40): a node where awareness left a fight while an order worked it, with that fight and the
-// time it was written (NoteDanger). Times as a block's; bounded as the nodes seen empty
-struct DangerSeen
+// A judged danger whose entry ended, for its `danger_clear` row: held, level, credit, expired, evicted
+struct DangerCleared
 {
     DangerNode entry;
-    std::uint32_t sinceMs{0};
+    char const* why;
 };
-
-constexpr std::size_t MAX_DANGER = MAX_EMPTIED;
-
-// A block still holds at nowMs
-inline bool BlockHolds(Block const& block, std::uint32_t nowMs, std::uint32_t blockMs)
-{
-    return static_cast<std::int32_t>(nowMs - block.sinceMs) < static_cast<std::int32_t>(blockMs);
-}
 
 // The goals whose product is experience or money: a grind or a gather gains XP without a log change
 inline bool XpIsProgress(Goals::GoalKind kind)
@@ -847,18 +810,18 @@ struct Run
     std::uint64_t startGain{0};  // the bot's copper plus its bag items' count at the start (Planner GainNow)
     bool gainCounts{false};      // GainIsProgress(kind): a gain of them is progress
     bool danger{false};          // its judged last outcome is Danger (NoteStatusEnd, AW38b): kept until the run ends
-    bool caught{false};          // a fishing trip of it caught something (NoteCatch): its block writes no stall row
+    bool caught{false};          // a fishing trip of it caught something (NoteCatch): EndRun
 };
 
 // A stall EndRun recorded, until the planner writes its event row (GoalStalled): the goal's kind and what last
-// ended its executor (3.19 (6): the nights rank stalls by it), or a refused start's block (StartActive, WQ6b)
+// ended its executor (3.19 (6): the nights rank stalls by it), or a refused start (StartActive, WQ6b)
 struct StallRow
 {
     Goals::GoalKind kind{Goals::GoalKind::None};
     bool judged{false};
     StatusEnd::Outcome outcome{StatusEnd::Outcome::Finished};
     char const* note{""};
-    bool refused{false};    // the block of a start its executor refused: the row's word is "refused"
+    bool refused{false};    // its executor refused the start: the row's word is "refused"
     std::uint32_t node{0};  // a failed order's node (RememberOrder): the row's amount
 };
 
@@ -872,20 +835,6 @@ inline Goals::Ranked ChosenFirst(Goals::Ranked ranked, std::size_t index)
                     ranked.options.begin() + static_cast<std::ptrdiff_t>(index) + 1);
     return ranked;
 }
-
-// The last interlude that missed what it went for (NoteInterludeEnd) or whose start was refused (NoteRefused): the
-// goal (kind, target, reason) at the bot's level then, when, and how many misses of it in a row came before
-struct Missed
-{
-    Goals::GoalKind kind{Goals::GoalKind::None};
-    Goals::TargetType targetType{Goals::TargetType::Default};
-    std::uint32_t target{0};
-    std::string reason;
-    std::uint8_t level{0};
-    std::uint32_t lastMs{0};  // 0 = none
-    std::uint32_t repeats{0};
-    std::uint32_t price{0};  // the copper the missed trip needed (NQ33: the gold that lifts a hold; 0 = no gold exit)
-};
 
 // Strength SG8 (PLAN 3.6): an earning under way: its scope (the part, the purse to reach, the bound; its start 0, the
 // clock the minutes since StrengthRun::startedMs, so a test's age moves the start back), the needs' reserve the plan
@@ -1007,7 +956,8 @@ inline bool TellCraftFar(CraftTrips& trips, std::uint32_t quest)
     return quest && std::exchange(trips.toldFar, quest) != quest;
 }
 
-// A bot's planner side on its map thread (Planner::BotState::goals). A reset of the AI starts it anew
+// A bot's planner side on its map thread (Planner::BotState::goals). A reset that ends the status starts it anew
+// (Planner::ResetPlanner)
 struct BotGoals
 {
     Slot slot;
@@ -1018,9 +968,9 @@ struct BotGoals
     InPlaceEnds inPlace;                          // route orders ended in place, across goals (EndInPlace)
     SpotEnds spotEnds;                            // planner-3 PV3: a refused start's and a danger end's spots
     Run run;                                      // the current goal's run (the stall rule)
-    std::optional<Stalled> stalled;               // keys blocked: no progress, or a refused start
     std::vector<EmptySeen> emptied;               // nodes seen empty, oldest first (NoteEmpty)
-    std::vector<DangerSeen> danger;               // WS16d-1: danger entries, one per node, oldest first (NoteDanger)
+    FailureBook::Book failures;                   // CN24: what failed; every reset keeps it (ResetPlanner)
+    std::vector<DangerCleared> dangerCleared;     // rows still to write (SettleFailures)
     std::uint32_t dangerLoggedMs{0};              // the last quest_field danger rows (QS16b, once a minute)
     std::uint64_t goalRowMs{0};                   // planner-4 PW8: the log ms of the last goal row (TakeGoalRow)
     bool inFallback{false};                       // the status is the idle step's fallback (NoteFallback)
@@ -1078,11 +1028,8 @@ struct BotGoals
     bool stayPause{false};              // the pause belongs to a "wait here" and lasts as long as it (GC25)
     std::uint32_t publishedChanges{0};  // the slot's change count and the pause as last published (MarkPublished)
     bool publishedPaused{false};
-    bool shortOpen{false};  // a NeedShort window is open: the plans taken since its begin had a shortfall
-    std::string shortKind;  // its kind word, as at the begin (the end row repeats it)
-    // By goal kind: when an interlude of that kind last failed (NoteInterludeEnd); 0 = none
-    std::array<std::uint32_t, static_cast<std::size_t>(Goals::GoalKind::Count)> failedMs{};
-    Missed missed;                  // the same goal's own, longer wait after misses in a row (MissedWaits)
+    bool shortOpen{false};          // a NeedShort window is open: the plans taken since its begin had a shortfall
+    std::string shortKind;          // its kind word, as at the begin (the end row repeats it)
     std::uint16_t bagSlotsSeen{0};  // the bag capacity as the errand trigger last saw it (BagSlotsChanged); 0 = not yet
     bool sickOpenSeen{false};  // recover's hand-over of a sick bot as the errand trigger last saw it (SickOpenChanged)
     bool bagBought{
@@ -1096,8 +1043,7 @@ struct BotGoals
     std::uint32_t businessHub{NO_HUB};
     std::optional<StallRow> stallRow;  // EndRun's newest stall, until its row is written
     QuestFailRows::Sums questStalls;   // questing WQ38: per quest worked on orders, the time without a credit
-    QuestAside::Book aside;            // questing-4 QU36: the quests set aside for the bot and their rounds
-    QuestAway::Book away;              // planner PT5: the quests whose ender was away, held out for its respawn
+    QuestAside::Rounds questRounds;    // questing-4 QU36: what the bot saw of its quests' fields since a credit
     // The game's answer about takes as last asked (questing WQ41a, Snapshot::takeable), the key of what it depends
     // on (PlannerFill.cpp TakeKey) and when it was asked: the goals job's snapshot asks the game again when the key
     // changed or the answer is TAKE_ANSWER_MS old (WQ41b); key 0 asks at the next snapshot (AskTakesAgain)
@@ -1155,26 +1101,40 @@ struct PlanView
     bool paused{false};  // the bridge paused the bot's plan
 };
 
-// An order the memory keeps the bot from: any at a shut node, a field order at a dry node. A held plan may predate the
-// memory: its field order at a dry node is passed over whole, also one that hands in there, and the next plan offers
-// that visit alone
-inline bool Remembered(NodeMemory const& memory, QuestOrder const& order)
+// An order the memory keeps the bot from: any at a shut node or a failed place, a field order at a dry node. A held
+// plan may predate the memory: its field order at a dry node is passed over whole, also one that hands in there, and
+// the next plan offers that visit alone. CN.67: a group's stop at a shop is never one, whatever the bot's own pause for
+// that shop says (that counts for a trip of its own, ErrandWaits). `dry` false: a dry node keeps the bot from nothing
+inline bool Remembered(NodeMemory const& memory, QuestOrder const& order, bool dry = true)
 {
+    if (!order.node)
+        return !order.serviceEntry &&
+               std::binary_search(memory.places.begin(), memory.places.end(), PlaceSubject(order).id);
     auto const holds = [&order](std::vector<std::uint32_t> const& nodes)
     { return std::binary_search(nodes.begin(), nodes.end(), order.node); };
-    return order.node && (holds(memory.shut) || (order.word == QuestOrderWord::Field && holds(memory.dry)));
+    return holds(memory.shut) || (dry && order.word == QuestOrderWord::Field && holds(memory.dry));
+}
+
+inline bool HasDanger(NodeMemory const& memory, std::uint32_t node)
+{
+    return node && std::any_of(memory.danger.begin(), memory.danger.end(),
+                               [node](DangerNode const& entry) { return entry.node == node; });
 }
 
 // Groups-guilds WS16d-1 (WS.40): the memory a held plan's next order is read against (AdvanceRoute, NextFar): a danger
 // entry written after the plan's snapshot (planMs) is one that plan did not weigh, so its node is shut for it until a
-// plan that knows the entry comes (which lists the node only for a side that holds)
-inline NodeMemory HeldPlanMemory(BotGoals const& goals, NodeMemory memory)
+// plan that knows the entry comes (which lists the node only for a side that holds). `alone`: the bot is in no party
+inline NodeMemory HeldPlanMemory(BotGoals const& goals, NodeMemory memory, bool alone = true)
 {
+    if (alone)
+        memory.dry = DryAlone(memory);
     bool added = false;
-    for (DangerSeen const& seen : goals.danger)
-        if (!goals.planMs || static_cast<std::int32_t>(seen.sinceMs - goals.planMs) > 0)
+    for (FailureBook::Entry const& entry : goals.failures.entries)
+        if (std::uint32_t const node = static_cast<std::uint32_t>(entry.subject.id);
+            entry.cause == FailureBook::Cause::Danger && HasDanger(memory, node) &&
+            (!goals.planMs || static_cast<std::int32_t>(entry.writtenMs - goals.planMs) > 0))
         {
-            memory.shut.push_back(seen.entry.node);
+            memory.shut.push_back(node);
             added = true;
         }
     if (added)
@@ -1234,6 +1194,7 @@ struct OrderAtPlan
     std::optional<std::uint32_t> mapId{};
     bool leaves{false};
     std::function<bool(std::uint32_t)> inLog{};
+    bool alone{true};  // in no party (HeldPlanMemory)
     // Planner-7 PX2c: the node of the group's far stop that the bot's status travels to (NewRpgInfo::Travel::groupStop;
     // 0: no such trip, or a member's plan without a share), and the zone of a node (0 or left out: not known, so no
     // other node is in it)
@@ -1298,10 +1259,9 @@ inline bool GoesOnAs(QuestOrder const& running, QuestOrder const& order,
 // anew. Groups-guilds WS17b (WS.48): a questing group's share (at.share) replaces an order at another node than its
 // first stop unless the executor holds a target, and then at that target's end; an order at the share's first node goes
 // on. Planner-7 PX2c: a trip to the group's far stop that is under way (at.trip) also goes on when the new stop lies in
-// the zone of its node. A replaced order leaves its trip (tripLeft, EndsLeftTrip). A far teleport drops the goals and
-// keeps the trip, so a share also leaves a trip that no order holds any more, when it gives an order elsewhere. PX11
-// (PX.6): the bot's death is no breaking moment for a trip that is kept, else a member would drop out of its group's
-// order each time it dies on the way
+// the zone of its node. A replaced order leaves its trip (tripLeft, EndsLeftTrip). A share also leaves a trip that no
+// order holds, when it gives an order elsewhere. PX11 (PX.6): the bot's death is no breaking moment for a trip that is
+// kept, else a member would drop out of its group's order each time it dies on the way
 inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAtPlan const& at = {})
 {
     bool const provisional = std::exchange(goal.provisional, false);
@@ -1411,7 +1371,8 @@ inline void TakePlan(BotGoals& goals, std::shared_ptr<Goals::GoalPlan const> pla
                      [](Goals::Option const& option) { return option.reason == Goals::BOUND_HEARTH_REASON; }))
         goals.stoneRefused = StoneRefused::None;
     goals.planMs = planMs;
-    at.memory = HeldPlanMemory(goals, std::move(at.memory));  // against this plan's time, as its orders' starts read it
+    at.memory = HeldPlanMemory(goals, std::move(at.memory),
+                               at.alone);  // against this plan's time, as its orders' starts read it
     RefreshRoute(goals.route, goals.plan ? &goals.plan->route : nullptr, at);
     goals.planUsed = false;
     // Strength (SG6): a checkpoint's plan read the parts; one that reads fine loses its memory here too, as Forget did
@@ -1743,39 +1704,11 @@ inline ShortChange NoteShort(BotGoals& goals, std::uint64_t shortfallCopper, std
     return ShortChange::None;
 }
 
-// A goal with this key may start: not while its key is blocked, the log still as it was then and the block time
-// (blockMs) not yet passed. A scan of at most MAX_STALLED entries
-inline bool MayStart(BotGoals const& goals, std::uint64_t key, std::uint64_t log, std::uint32_t nowMs,
-                     std::uint32_t blockMs)
+// A goal with this key may start: the book holds no stall of it now
+inline bool MayStart(BotGoals const& goals, std::uint64_t key, std::uint64_t gameMs, std::uint8_t level)
 {
-    if (!goals.stalled || goals.stalled->log != log)
-        return true;
-    return std::none_of(goals.stalled->blocks.begin(), goals.stalled->blocks.end(),
-                        [&](Block const& block) { return block.key == key && BlockHolds(block, nowMs, blockMs); });
-}
-
-// Blocks the key from nowMs at this log (a changed log starts the list anew). The blocks that ended leave the list,
-// and the key's own older entry too, so a key blocked again after its block ended is blocked anew; when the list is
-// full its oldest entry goes. True when the key was not blocked: a new block, which gets its GoalStalled row. An
-// order's block carries its cause; the newest end's cause wins
-inline bool BlockKey(BotGoals& goals, std::uint64_t key, std::uint64_t log, std::uint32_t nowMs, std::uint32_t blockMs,
-                     OrderFail cause = OrderFail::None)
-{
-    if (!goals.stalled || goals.stalled->log != log)
-        goals.stalled = Stalled{log, {}};
-    std::vector<Block>& blocks = goals.stalled->blocks;
-    bool held = false;
-    std::erase_if(blocks,
-                  [&](Block const& block)
-                  {
-                      bool const holds = BlockHolds(block, nowMs, blockMs);
-                      held = held || (block.key == key && holds);
-                      return block.key == key || !holds;
-                  });
-    if (blocks.size() >= MAX_STALLED)
-        blocks.erase(blocks.begin());
-    blocks.push_back({key, nowMs, cause});
-    return !held;
+    return !FailureBook::RefusedBy(goals.failures, {FailureBook::SubjectKind::Goal, key},
+                                   {level, FailureBook::Question::Work, false, {}}, gameMs);
 }
 
 // Questing-3 QT30 (QT.12, QT.19): the bot saw a node empty at nowMs (the executor's look at the node's point found no
@@ -1808,115 +1741,142 @@ inline void NoteSeenEmpty(BotGoals& goals, std::uint32_t held, std::span<std::ui
     NoteEmpty(goals, held, nowMs);
 }
 
-// Groups-guilds WS16d-1 (WS.40): whether the bot holds a danger entry at the node
-inline bool HasDanger(BotGoals const& goals, std::uint32_t node)
+inline DangerNode DangerOf(FailureBook::Entry const& entry)
 {
-    return node && std::any_of(goals.danger.begin(), goals.danger.end(),
-                               [node](DangerSeen const& seen) { return seen.entry.node == node; });
+    return {static_cast<std::uint32_t>(entry.subject.id), entry.fight.strength, entry.fight.level};
 }
 
-// Groups-guilds WS16d-1 (WS.40): awareness left a fight while an order worked `entry.node`; the order's lowest fight
-// left is `entry.strength` judged at `entry.level` (QuestOrderRun::left), written at the judgement (WS16d-3,
-// Planner::NoteDangerJudged). The node's entry is this one, written now: the newest judgement replaces an older one. Of
-// more than MAX_DANGER nodes the oldest goes. No change of the log lifts it: the place is as dangerous for any log (the
-// coordinator's default, D4b). WS20e (WS.83): the answer names the entry pushed out (`danger_clear evicted`)
-struct DangerWritten
+// The judged dangers that ended wait for their rows
+inline void NoteEnded(BotGoals& goals, std::uint8_t level, std::uint64_t gameMs)
 {
-    bool written{false};
-    std::optional<DangerNode> evicted;
+    for (FailureBook::Ended const& ended : FailureBook::TakeEnded(goals.failures, level, gameMs))
+        goals.dangerCleared.push_back({DangerOf(ended.entry), ended.why});
+}
 
-    explicit operator bool() const { return written; }
+// The one write to the book: the rows it owes are kept (dangerCleared), a danger pushed out of it too (WS.83)
+inline FailureBook::Added NoteFailure(BotGoals& goals, FailureBook::Failure const& failure, std::uint64_t gameMs)
+{
+    NoteEnded(goals, failure.level, gameMs);
+    FailureBook::Added const added = FailureBook::Add(goals.failures, failure, gameMs);
+    if (added.evicted && added.evicted->cause == FailureBook::Cause::Danger)
+        goals.dangerCleared.push_back({DangerOf(*added.evicted), "evicted"});
+    return added;
+}
+
+// A goal's key stalls. True: it did not yet, a new stall, which gets its GoalStalled row
+inline bool StallGoal(BotGoals& goals, std::uint64_t key, std::uint64_t gameMs, std::uint8_t level)
+{
+    FailureBook::Failure failure;
+    failure.subject = {FailureBook::SubjectKind::Goal, key};
+    failure.cause = FailureBook::Cause::GoalStalled;
+    failure.level = level;
+    FailureBook::Added const added = NoteFailure(goals, failure, gameMs);
+    return added.written && !added.renewed;
+}
+
+// A quest failed; `endsMs`: the respawn it waits for
+inline FailureBook::Added NoteQuestFailure(BotGoals& goals, std::uint32_t quest, FailureBook::Cause cause,
+                                           std::uint8_t level, std::uint64_t gameMs,
+                                           std::optional<std::uint64_t> endsMs = std::nullopt)
+{
+    FailureBook::Failure failure;
+    failure.subject = {FailureBook::SubjectKind::Quest, quest};
+    failure.cause = cause;
+    failure.level = level;
+    failure.endsMs = endsMs;
+    return NoteFailure(goals, failure, gameMs);
+}
+
+// The quests an order is about, each once
+inline std::vector<std::uint32_t> QuestsOf(QuestOrder const& order)
+{
+    std::vector<std::uint32_t> quests;
+    for (QuestOrderNeed const& need : order.expected)
+        if (std::find(quests.begin(), quests.end(), need.quest) == quests.end())
+            quests.push_back(need.quest);
+    return quests;
+}
+
+// When an order failed, and for whom: the log and the planner's clock, game time and level for the book
+struct FailedAt
+{
+    std::uint64_t log{0};
+    std::uint32_t nowMs{0};
+    std::uint64_t gameMs{0};
+    std::uint8_t level{0};
+    std::optional<std::uint64_t> endsMs{};  // FailureBook::Failure::endsMs
 };
 
-inline DangerWritten NoteDanger(BotGoals& goals, DangerNode const& entry, std::uint32_t nowMs)
+// Groups-guilds WS16d-1 (WS.40): awareness left a fight while `order` worked its node; its lowest fight left is `left`
+// (QuestOrderRun::left), written at the judgement (WS16d-3, Planner::NoteDangerJudged). True: written
+inline bool NoteDanger(BotGoals& goals, QuestOrder const& order, DangerNode const& left, FailedAt const& at)
 {
-    DangerWritten written;
-    if (!entry.node || !entry.strength)
-        return written;
-    std::erase_if(goals.danger, [&entry](DangerSeen const& seen) { return seen.entry.node == entry.node; });
-    if (goals.danger.size() >= MAX_DANGER)
-    {
-        written.evicted = goals.danger.front().entry;
-        goals.danger.erase(goals.danger.begin());
-    }
-    goals.danger.push_back({entry, nowMs});
-    written.written = true;
-    return written;
+    if (!left.strength)
+        return false;
+    FailureBook::Failure failure;
+    failure.subject = {FailureBook::SubjectKind::Node, left.node};
+    failure.cause = FailureBook::Cause::Danger;
+    failure.quests = QuestsOf(order);
+    failure.level = at.level;
+    failure.fight = {left.strength, left.level};
+    failure.writtenMs = at.nowMs;
+    return NoteFailure(goals, failure, at.gameMs).written;
 }
 
-// Groups-guilds WS16d-1 (WS.40): a fight `taken` alone at its node succeeded (a credit at the place): the node's entry
-// is cleared when that fight was at least as strong, both at the entry's level (EliteQuest::StrengthAt, awareness's
-// level rule). The entry cleared, or none
-inline std::optional<DangerNode> ClearHeld(BotGoals& goals, DangerNode const& taken)
+// A credit at the node, `taken` the strongest fight the bot began there alone: a success (CN.25), so the node's
+// entries go; a judged danger only by a fight as strong at its level (WS.40). True: that danger held and is gone
+inline bool NoteNodeSuccess(BotGoals& goals, std::uint32_t node, DangerNode const& taken, std::uint8_t level,
+                            std::uint64_t gameMs)
 {
-    auto const found = std::find_if(goals.danger.begin(), goals.danger.end(),
-                                    [&taken](DangerSeen const& seen) { return seen.entry.node == taken.node; });
-    if (!taken.node || !taken.strength || found == goals.danger.end() ||
-        EliteQuest::StrengthAt(taken.strength, taken.level, found->entry.level) < found->entry.strength)
-        return std::nullopt;
-    DangerNode const cleared = found->entry;
-    goals.danger.erase(found);
-    return cleared;
+    NoteEnded(goals, level, gameMs);
+    FailureBook::Entry const* const judged = FailureBook::JudgedAt(goals.failures, node, level, gameMs);
+    std::optional<DangerNode> const before = judged ? std::optional(DangerOf(*judged)) : std::nullopt;
+    FailureBook::Success(goals.failures, {FailureBook::SubjectKind::Node, node}, FailureBook::Question::Work,
+                         {taken.strength, taken.level});
+    if (!before || FailureBook::JudgedAt(goals.failures, node, level, gameMs))
+        return false;
+    goals.dangerCleared.push_back({*before, "held"});
+    return true;
 }
 
-// Why an entry lapsed (LapseDanger): the bot gained a level since its judgement, or its block time passed
-enum class DangerLapse : std::uint8_t
+// The nodes the book keeps the bot from now (Situation::remembered, AdvanceRoute), by the cause table's answers: shut
+// for a hand-in, dry for field work alone, `lone` for a lone bot's field work alone. A judged danger goes to `danger`,
+// where the route weighs it against the side (NodeRoute::Unheld). With them the nodes seen empty and the seconds since
+// (QT30)
+inline NodeMemory RememberedNodes(BotGoals const& goals, std::uint8_t level, std::uint64_t gameMs, std::uint32_t nowMs)
 {
-    Level,
-    Expired
-};
-
-constexpr char const* DangerLapseWord(DangerLapse lapse) { return lapse == DangerLapse::Level ? "level" : "expired"; }
-
-struct DangerLapsed
-{
-    DangerNode entry;
-    DangerLapse cause{DangerLapse::Expired};
-};
-
-// Groups-guilds WS16d-1 (WS.40): the entries a level-up (judged below `level`) or the block time cleared, removed and
-// returned, each once, for their rows. The bot's map thread, before each read of the memory (RememberedNodes)
-inline std::vector<DangerLapsed> LapseDanger(BotGoals& goals, std::uint8_t level, std::uint32_t nowMs,
-                                             std::uint32_t blockMs)
-{
-    std::vector<DangerLapsed> lapsed;
-    std::erase_if(goals.danger,
-                  [&](DangerSeen const& seen)
-                  {
-                      if (seen.entry.level < level)
-                          lapsed.push_back({seen.entry, DangerLapse::Level});
-                      else if (nowMs - seen.sinceMs >= blockMs)
-                          lapsed.push_back({seen.entry, DangerLapse::Expired});
-                      else
-                          return false;
-                      return true;
-                  });
-    return lapsed;
-}
-
-// The nodes the bot's failed orders keep it from now (Situation::remembered, AdvanceRoute): those remembered at this
-// log within the block time, by their cause. A changed log frees them, as it lifts every stall. With them the nodes
-// seen empty and the seconds since (QT30), and the danger entries within the block time (WS16d-1), at any log
-inline NodeMemory RememberedNodes(BotGoals const& goals, std::uint64_t log, std::uint32_t nowMs, std::uint32_t blockMs)
-{
+    namespace FB = FailureBook;
     constexpr float MS_PER_SECOND = 1000.0f;
     NodeMemory memory;
-    for (DangerSeen const& seen : goals.danger)
-        if (nowMs - seen.sinceMs < blockMs)
-            memory.danger.push_back(seen.entry);
-    std::sort(memory.danger.begin(), memory.danger.end(),
-              [](DangerNode const& a, DangerNode const& b) { return a.node < b.node; });
+    for (FB::Entry const& entry : goals.failures.entries)
+    {
+        if (FB::PhaseOf(entry, level, gameMs) != FB::Phase::Live)
+            continue;
+        if (entry.cause == FB::Cause::OrderInPlace)
+            memory.places.push_back(entry.subject.id);
+        if (entry.subject.kind != FB::SubjectKind::Node)
+            continue;
+        if (entry.cause == FB::Cause::Danger)
+        {
+            memory.danger.push_back(DangerOf(entry));
+            continue;
+        }
+        std::uint32_t const node = static_cast<std::uint32_t>(entry.subject.id);
+        if (FB::Refuses(entry, {level, FB::Question::HandIn, false, {}}, gameMs))
+            memory.shut.push_back(node);
+        else if (FB::Refuses(entry, {level, FB::Question::Work, true, {}}, gameMs))
+            memory.dry.push_back(node);
+        else
+            memory.lone.push_back(node);
+    }
     for (EmptySeen const& seen : goals.emptied)
         memory.emptied.push_back({seen.node, static_cast<float>(nowMs - seen.sinceMs) / MS_PER_SECOND});
-    std::sort(memory.emptied.begin(), memory.emptied.end(),
-              [](EmptiedNode const& a, EmptiedNode const& b) { return a.node < b.node; });
-    if (!goals.stalled || goals.stalled->log != log)
-        return memory;
-    for (Block const& block : goals.stalled->blocks)
-        if (std::uint32_t const node = NodeOfBlock(block.key); node && BlockHolds(block, nowMs, blockMs))
-            (block.cause == OrderFail::Dry ? memory.dry : memory.shut).push_back(node);
-    std::sort(memory.dry.begin(), memory.dry.end());
-    std::sort(memory.shut.begin(), memory.shut.end());
+    auto const byNode = [](auto const& a, auto const& b) { return a.node < b.node; };
+    std::sort(memory.danger.begin(), memory.danger.end(), byNode);
+    std::sort(memory.emptied.begin(), memory.emptied.end(), byNode);
+    for (std::vector<std::uint32_t>* nodes : {&memory.dry, &memory.shut, &memory.lone})
+        std::sort(nodes->begin(), nodes->end());
+    std::sort(memory.places.begin(), memory.places.end());
     return memory;
 }
 
@@ -1950,16 +1910,6 @@ inline std::uint32_t FieldOrderNode(BotGoals const& goals)
     if (!goals.route.running || goals.route.running->word != QuestOrderWord::Field)
         return 0;
     return goals.route.running->node;
-}
-
-// A changed log lifts every stall. An order remembered at this very log (one that failed while the goal ran) stays
-// remembered: its block is newer than the change
-inline void LiftStalls(BotGoals& goals, std::uint64_t log)
-{
-    if (goals.stalled && goals.stalled->log == log)
-        std::erase_if(goals.stalled->blocks, [](Block const& block) { return !IsOrderBlock(block.key); });
-    if (goals.stalled && (goals.stalled->log != log || goals.stalled->blocks.empty()))
-        goals.stalled.reset();
 }
 
 // What an order's own end says of its place (questing WQ18b part 3, which revises WQ.43 point 6 narrowly; questing-3
@@ -2001,30 +1951,36 @@ inline std::uint32_t WaitingShareFailed(QuestOrder const& order, OrderFail cause
     return waits && cause != OrderFail::None ? order.serviceEntry : 0;
 }
 
-// A failed order's node is remembered with its cause for the block time, and nothing around it (QT.11): the route
-// leaves out a dry node's field work and a danger or unreached node whole (NodeRoute::Choices, Offers::List,
-// AdvanceRoute). True: a new memory, which gets its one GoalStalled row (a quest goal's order, with the outcome and
-// the word of what ended it: timeout/dry, timeout/time, abandoned/no_walk; its node as the amount)
+// A failed order's node goes to the book with its cause, and nothing around it (QT.11). A danger here is one nobody
+// judged; a judged one was written at the judgement (NoteDanger). An order without a node is known by its place
+// (PlaceSubject), whatever ended it. True: a new memory, which gets its one GoalStalled row (a quest goal's order, with
+// the outcome and the word of what ended it: timeout/dry, timeout/time, abandoned/no_walk; its node as the amount)
 inline bool RememberOrder(BotGoals& goals, QuestOrder const& order, OrderFail cause, StatusEnd::Outcome outcome,
-                          char const* note, std::uint64_t log, std::uint32_t nowMs, std::uint32_t blockMs)
+                          char const* note, FailedAt const& at)
 {
-    // Groups-guilds WS16d-1 (the coordinator's default, D4b): a danger end at a node with a danger entry leaves the
-    // node to that memory, which keeps a side too weak away and lets one that holds plan it; with no entry (nothing
-    // judged to remember) the node is shut as before
-    if (cause == OrderFail::Danger && HasDanger(goals, order.node))
-        return false;
-    if (!BlockKey(goals, OrderBlockKey(order), log, nowMs, blockMs, cause))
+    FailureBook::Failure failure;
+    failure.subject =
+        order.node ? FailureBook::Subject{FailureBook::SubjectKind::Node, order.node} : PlaceSubject(order);
+    failure.cause = !order.node                  ? FailureBook::Cause::OrderInPlace
+                    : cause == OrderFail::Dry    ? FailureBook::Cause::Dry
+                    : cause == OrderFail::Danger ? FailureBook::Cause::Danger
+                                                 : FailureBook::Cause::NotReached;
+    failure.quests = QuestsOf(order);
+    failure.level = at.level;
+    failure.endsMs = at.endsMs;
+    failure.writtenMs = at.nowMs;
+    FailureBook::Added const added = NoteFailure(goals, failure, at.gameMs);
+    if (!added.written || added.renewed)
         return false;
     goals.stallRow = StallRow{Goals::GoalKind::Quest, true, outcome, note, false, order.node};
     return true;
 }
 
 // The running order ended, by the executor's word for its end; `reached`: the bot had arrived at its place. An end
-// that says the order failed (FailOfEnd) remembers its node; no other end blocks anything, and the route itself is
-// blocked only by its orders' ends in place (EndInPlace; not by EndRun or StartActive). `remember` false: the node is
-// left alone (planner-3 PV3, RemembersNode). True: a new memory
-inline bool EndOrder(BotGoals& goals, QuestOrderEnd end, std::uint64_t log, std::uint32_t nowMs, std::uint32_t blockMs,
-                     bool reached = true, bool remember = true)
+// that says the order failed (FailOfEnd) remembers its node or place; no other end blocks anything, and the route
+// itself stalls only by its orders' ends in place (EndInPlace; not by EndRun or StartActive). `remember` false: the
+// node is left alone (planner-3 PV3, RemembersNode). True: a new memory
+inline bool EndOrder(BotGoals& goals, QuestOrderEnd end, FailedAt const& at, bool reached = true, bool remember = true)
 {
     std::optional<QuestOrder> const order = std::exchange(goals.route.running, std::nullopt);
     goals.route.replaced = false;
@@ -2034,15 +1990,14 @@ inline bool EndOrder(BotGoals& goals, QuestOrderEnd end, std::uint64_t log, std:
     OrderFail const cause = FailOfEnd(end, reached);
     if (!order || cause == OrderFail::None || !remember)
         return false;
-    return RememberOrder(goals, *order, cause, StatusEnd::Outcome::TimedOut, QuestOrderEndName(end), log, nowMs,
-                         blockMs);
+    return RememberOrder(goals, *order, cause, StatusEnd::Outcome::TimedOut, QuestOrderEndName(end), at);
 }
 
 // The running order's status ended by a failure that is not the order's own end (FailOfOutcome; `note`: a literal,
 // null: the outcome's word): the order is over, not given again, and its node is remembered unless `remember` is
 // false (planner-3 PV3, RemembersNode). True: a new memory
-inline bool FailOrder(BotGoals& goals, StatusEnd::Outcome outcome, char const* note, std::uint64_t log,
-                      std::uint32_t nowMs, std::uint32_t blockMs, bool remember = true)
+inline bool FailOrder(BotGoals& goals, StatusEnd::Outcome outcome, char const* note, FailedAt const& at,
+                      bool remember = true)
 {
     std::optional<QuestOrder> const order = std::exchange(goals.route.running, std::nullopt);
     goals.route.replaced = false;
@@ -2050,7 +2005,7 @@ inline bool FailOrder(BotGoals& goals, StatusEnd::Outcome outcome, char const* n
     OrderFail const cause = FailOfOutcome(outcome);
     if (!order || cause == OrderFail::None || !remember)
         return false;
-    return RememberOrder(goals, *order, cause, outcome, note ? note : StatusEnd::Word(outcome), log, nowMs, blockMs);
+    return RememberOrder(goals, *order, cause, outcome, note ? note : StatusEnd::Word(outcome), at);
 }
 
 // The route goal's next order (questing WQ18a): the held route's next that the memory does not keep the bot from
@@ -2090,10 +2045,12 @@ inline bool IsRouteOrder(BotGoals const& goals, QuestOrder const& order)
     return goals.route.running && SameOrder(*goals.route.running, order);
 }
 
+inline void NoteServiceErrand(BotGoals& goals, QuestOrder const& order, bool done, FailedAt const& at);
+
 // The executor ended an order by its own end (Planner::OnOrderEnd, questing WQ18b). Only the route's running order
 // ends by it (IsRouteOrder). True: a new memory (EndOrder)
-inline bool EndRouteOrder(BotGoals& goals, QuestOrder const& ended, QuestOrderEnd end, std::uint64_t log,
-                          std::uint32_t nowMs, std::uint32_t blockMs, bool reached = true, bool remember = true)
+inline bool EndRouteOrder(BotGoals& goals, QuestOrder const& ended, QuestOrderEnd end, FailedAt const& at,
+                          bool reached = true, bool remember = true)
 {
     if (!IsRouteOrder(goals, ended))
         return false;
@@ -2110,18 +2067,27 @@ inline bool EndRouteOrder(BotGoals& goals, QuestOrder const& ended, QuestOrderEn
     }
     goals.ownEnd = end;  // planner PN24: the status end that follows reads it (AsksAtStatusEnd)
     goals.ownEndReached = reached;
-    return EndOrder(goals, end, log, nowMs, blockMs, reached, remember);
+    // The member's share of a shop stop with errands of its own ends done or arrived alone (Planner::EndService)
+    if (ended.stop == QuestStopKind::Service && ended.services &&
+        (end == QuestOrderEnd::Done || end == QuestOrderEnd::Arrived))
+        NoteServiceErrand(goals, ended, end == QuestOrderEnd::Done, at);
+    if (end == QuestOrderEnd::Done && reached && !ended.node)  // CN.25: a success of its kind
+        FailureBook::Success(goals.failures, PlaceSubject(ended));
+    else if (end == QuestOrderEnd::Done && reached && ended.word != QuestOrderWord::Field)
+        FailureBook::Success(goals.failures, {FailureBook::SubjectKind::Node, ended.node},
+                             FailureBook::Question::HandIn);
+    return EndOrder(goals, end, at, reached, remember);
 }
 
 // An order's status ended by a failure that is not its own end (Planner::OnOrderFailed, FailsOrder): the route's
 // running order only, as EndRouteOrder. True: a new memory (FailOrder)
 inline bool FailRouteOrder(BotGoals& goals, QuestOrder const& ended, StatusEnd::Outcome outcome, char const* note,
-                           std::uint64_t log, std::uint32_t nowMs, std::uint32_t blockMs, bool remember = true)
+                           FailedAt const& at, bool remember = true)
 {
     if (!IsRouteOrder(goals, ended))
         return false;
     goals.orderEnded = goals.orderEnded || std::exchange(goals.route.switchWaits, false);
-    return FailOrder(goals, outcome, note, log, nowMs, blockMs, remember);
+    return FailOrder(goals, outcome, note, at, remember);
 }
 
 // Questing-4 QU35 (review note 1): the route's running order ended by a take-over (an interlude, a switch, a hold: no
@@ -2141,14 +2107,15 @@ inline void NoteRouteStart(BotGoals& goals, BotSpot const& at, std::uint64_t log
         goals.inPlace = {at, log, 0, true};
 }
 
-// The route's running order ended by an end that counts (planner-3 PV3: CountsInPlace, no refused start and no danger
-// end; after EndRouteOrder or FailRouteOrder and their memory's row), the bot at `at` with this log. Another map,
-// more than IN_PLACE_YD from where the first counted order began or another log counts anew; the IN_PLACE_ENDS-th
-// end in place ends the route's run, so the idle step ends its goal (no order more), and blocks the route's key as
-// EndRun blocks a goal's (WQ6b: until the block time passes or the log changes). True: a new block, with its
-// GoalStalled row (abandoned/in_place)
-inline bool EndInPlace(BotGoals& goals, BotSpot const& at, std::uint64_t log, std::uint32_t nowMs,
-                       std::uint32_t blockMs)
+// The route's running order ended by an end that may count (planner-3 PV3: CountsInPlace, no refused start and no
+// danger end; after EndRouteOrder or FailRouteOrder and their memory's row), the bot at `at` with this log. Another
+// map, more than IN_PLACE_YD from where the first counted order began or another log counts anew. An order
+// the book holds now (`memory`, Remembered) is not given again, so its end is not counted (CN.69); a dry node is held
+// only until its first respawn, never longer, so an order at one counts. The IN_PLACE_ENDS-th end in place
+// ends the route's run, so the idle step ends its goal (no order more), and stalls the route's key as EndRun stalls a
+// goal's (WQ6b). True: a new stall, with its GoalStalled row (abandoned/in_place)
+inline bool EndInPlace(BotGoals& goals, QuestOrder const& ended, NodeMemory const& memory, BotSpot const& at,
+                       std::uint64_t log, std::uint64_t gameMs, std::uint8_t level)
 {
     InPlaceEnds& ends = goals.inPlace;
     float const dx = at.x - ends.anchor.x;
@@ -2160,28 +2127,27 @@ inline bool EndInPlace(BotGoals& goals, BotSpot const& at, std::uint64_t log, st
         ends = {};
         return false;
     }
-    if (++ends.count < IN_PLACE_ENDS)
+    if (Remembered(memory, ended, false) || ++ends.count < IN_PLACE_ENDS)
         return false;
     ends = {};
     goals.run.running = false;
-    if (!BlockKey(goals, goals.run.key, log, nowMs, blockMs))
+    if (!StallGoal(goals, goals.run.key, gameMs, level))
         return false;
     goals.stallRow = StallRow{Goals::GoalKind::Quest, true, StatusEnd::Outcome::Abandoned, IN_PLACE_WORD};
     return true;
 }
 
 // Planner-3 PV3 (PV.1): what a route order's end at the bot's spot does besides its node. Only the end of an order
-// that ran counts in place (EndInPlace); a refused start and a danger end have their own answer, and none of them
+// that ran may count in place (EndInPlace); a refused start and a danger end have their own answer, and none of them
 // blocks the route's key: the bot gives that place up and takes its next quest, or waits for the refusal to lapse
 enum class SpotEnd : std::uint8_t
 {
-    Counted,    // the end of an order that ran: its node by its cause, and the count of ends in place
+    Counted,    // the end of an order that ran: its node by its cause; ends in place count (EndInPlace)
     Refused,    // its start was refused where it began (a live entry of the failed attempts): no node and no count;
                 // the run ends with its key free (EndRunHere), and the route starts once the refusal lapsed
     Danger,     // awareness gave the order up (its targets, or a way it judged too dangerous): its node, no count
-    SameDanger  // a danger end within IN_PLACE_YD of the last one at this log: the same danger. The place is given
-                // up: the order's quests are set aside (QuestAside::NoteDangerEnd), its node only when no quest was
-                // new, and the run ends with its key free, so the next plan takes the bot's next quest
+    SameDanger  // a danger end within IN_PLACE_YD of the last one at this log: the same danger. Its node as a first
+                // one's (CN.26: the place, not the quest), and the run ends with its key free, so a new plan decides
 };
 
 // Within IN_PLACE_YD of `from`, on its map
@@ -2192,11 +2158,22 @@ inline bool NearSpot(BotSpot const& from, BotSpot const& at)
     return at.mapId == from.mapId && dx * dx + dy * dy <= IN_PLACE_YD * IN_PLACE_YD;
 }
 
-// The route's running order ended with this cause (FailOfEnd, FailOfOutcome), the bot at `at` with this log;
-// `refusedHere`: a live entry of the failed attempts refuses a start where the bot stands. A danger end is the next
-// one's reference
-inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, BotSpot const& at, std::uint64_t log,
-                         std::uint64_t nowMs)
+// CN.65: an order at `node` (0: none) that ends now ends at the camp of the last danger end. The camp is the order's
+// node, wherever in it the bot broke off, since its creatures move; an order without one has only the spot. Read before
+// SpotEndOf, which makes this end the last one
+inline bool SameCamp(SpotEnds const& ends, std::uint32_t node, BotSpot const& at, std::uint64_t log,
+                     std::uint64_t nowMs)
+{
+    if (!ends.danger || ends.dangerLog != log || !QuestAside::Fresh(ends.dangerMs, nowMs))
+        return false;
+    return node ? node == ends.dangerNode : NearSpot(*ends.danger, at);
+}
+
+// The route's running order at `node` (0: none) ended with this cause (FailOfEnd, FailOfOutcome), the bot at `at` with
+// this log; `refusedHere`: a live entry of the failed attempts refuses a start where the bot stands. A danger end is
+// the next one's reference
+inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, std::uint32_t node, BotSpot const& at,
+                         std::uint64_t log, std::uint64_t nowMs)
 {
     SpotEnds& ends = goals.spotEnds;
     if (cause == OrderFail::Danger)
@@ -2205,6 +2182,7 @@ inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, Bot
                           NearSpot(*ends.danger, at);
         ends.danger = at;
         ends.dangerLog = log;
+        ends.dangerNode = node;
         ends.dangerMs = nowMs;
         return same ? SpotEnd::SameDanger : SpotEnd::Danger;
     }
@@ -2228,6 +2206,13 @@ constexpr bool RemembersNode(SpotEnd end, bool judged)
 
 constexpr bool EndsRunHere(SpotEnd end) { return end == SpotEnd::Refused || end == SpotEnd::SameDanger; }
 
+// CN24h (CN.65): a hurt bot whose order ends by danger at the last danger's camp (SameCamp) heals to full health before
+// it goes back; the camp and the quest stay open and the book gets no entry
+constexpr bool HealsFirst(OrderFail cause, bool sameCamp, float healthPct)
+{
+    return cause == OrderFail::Danger && sameCamp && healthPct < Upkeep::REST_FULL_PERCENT;
+}
+
 // A Refused or SameDanger end (EndsRunHere): the route's run ends with its key free, so the idle step ends its goal
 // and a plan decides what comes next (the planner asks one); the count of ends in place starts anew
 inline void EndRunHere(BotGoals& goals)
@@ -2248,7 +2233,7 @@ inline RouteNext NextOrder(BotGoals& goals, std::function<bool(QuestOrderNeed co
     {
         goals.route.replaced = false;
         // Groups-guilds WS20e (WS.83): nor is the arrival's order given again at a danger entry's node (as below)
-        if (goals.route.running && !goals.route.running->party && HasDanger(goals, goals.route.running->node))
+        if (goals.route.running && !goals.route.running->party && HasDanger(memory, goals.route.running->node))
             goals.route.running.reset();
         if (goals.route.running)
             return {RouteStep::Order, &*goals.route.running};
@@ -2261,7 +2246,7 @@ inline RouteNext NextOrder(BotGoals& goals, std::function<bool(QuestOrderNeed co
         // Groups-guilds WS16d-3 (WS.40): a kept order at a node where the bot's danger memory holds an entry, not
         // marked for the party, is not given again: the interlude ended its stay where it left a fight, as the order's
         // danger end would, and the held route's next order follows (a route lists the node only for a side that holds)
-        if (goals.route.running && !goals.route.running->party && HasDanger(goals, goals.route.running->node))
+        if (goals.route.running && !goals.route.running->party && HasDanger(memory, goals.route.running->node))
         {
             goals.route.running.reset();
             goals.route.held = false;
@@ -2415,8 +2400,7 @@ inline Goals::RoutePlan const* FarRouteOf(Goals::GoalPlan const* plan, std::uint
 // not end it: an interlude) is given again, at most FAR_TRIPS times in all. A later plan does not change the stops
 // (RefreshRoute); the trip's count is the trip's alone
 inline RouteNext NextFar(BotGoals& goals, std::uint32_t node, NodeMemory const& memory,
-                         std::function<bool(QuestOrder const&)> const& arrived, std::uint64_t log, std::uint32_t nowMs,
-                         std::uint32_t blockMs)
+                         std::function<bool(QuestOrder const&)> const& arrived, FailedAt const& at)
 {
     RouteGoal& goal = goals.route;
     if (!goal.farOrder)
@@ -2463,7 +2447,7 @@ inline RouteNext NextFar(BotGoals& goals, std::uint32_t node, NodeMemory const& 
     if (goal.farTrips > 0 && (!goals.run.outside || goal.farTrips >= FAR_TRIPS))
     {
         StatusEnd::Outcome const outcome = goals.run.judged ? goals.run.lastOutcome : StatusEnd::Outcome::Abandoned;
-        RememberOrder(goals, order, OrderFail::Unreached, outcome, FAR_TRIP_WORD, log, nowMs, blockMs);
+        RememberOrder(goals, order, OrderFail::Unreached, outcome, FAR_TRIP_WORD, at);
         goal = {};
         return {};
     }
@@ -2585,8 +2569,8 @@ inline std::size_t RouteOptionOf(Goals::Ranked const& ranked, std::uint32_t targ
 
 // Planner-7 PX2c: whether the running trip to the group's far stop at node `trip` (0: no such trip) ends now because
 // the group has left that stop. Never while something carries the bot (`carried`: a transport, a flight, a teleport):
-// the mark stays and is read again after the landing. A trip that no order holds any more (a far teleport dropped the
-// goals) ends only for a plan with a route to start
+// the mark stays and is read again after the landing. A trip that no order holds ends only for a plan with a route to
+// start
 inline bool EndsLeftTrip(BotGoals const& goals, std::uint32_t trip, bool carried)
 {
     if (!trip || goals.route.tripLeft != trip || carried)
@@ -2666,21 +2650,42 @@ inline void NoteStatusEnd(BotGoals& goals, StatusEnd::Outcome outcome, bool toId
 // of what it starts now is judged again
 inline void ContinueRun(BotGoals& goals) { goals.run.outside = false; }
 
-// The goal is the missed one: its kind, target and reason, at the level it missed at
-inline bool SameMissed(Missed const& missed, Active const& goal, std::uint8_t level)
+// The bot when an errand fails or is asked for: game time in ms, copper
+struct ErrandAt
 {
-    return missed.lastMs && missed.kind == goal.kind && missed.targetType == goal.targetType &&
-           missed.target == goal.target && missed.reason == goal.reason && missed.level == level;
+    std::uint64_t gameMs{0};
+    std::uint8_t level{0};
+    std::uint64_t gold{0};
+};
+
+// The book's subject of an interlude: its kind, target and reason. Full bags have two words by the vendor's distance
+// (GoalModel), which changes on the way: one errand, or its other word would start it again at once
+inline FailureBook::Subject ErrandSubject(Active const& goal)
+{
+    constexpr std::uint64_t FNV_OFFSET = 14695981039346656037ULL;
+    constexpr std::uint64_t FNV_PRIME = 1099511628211ULL;
+    std::uint64_t hash = FNV_OFFSET;
+    auto const mix = [&hash](std::uint64_t value) { hash = (hash ^ value) * FNV_PRIME; };
+    mix(static_cast<std::uint64_t>(goal.kind));
+    mix(static_cast<std::uint64_t>(goal.targetType));
+    mix(goal.target);
+    std::string_view const reason = goal.reason;
+    constexpr std::string_view BAGS_FULL = "bags_full";
+    for (char const letter : reason.starts_with(BAGS_FULL) ? BAGS_FULL : reason)
+        mix(static_cast<unsigned char>(letter));
+    return {FailureBook::SubjectKind::Errand, hash};
 }
 
-// A miss of the goal at the bot's level: the same goal missed again counts one repeat more (at most
-// WorldTravel::STUCK_REPEAT_MAX); another goal, or a new level (it brings new due needs), starts the count anew
-inline void NoteMissed(BotGoals& goals, Active const& goal, std::uint8_t level, std::uint32_t nowMs)
+// The interlude failed. Its price is the cause only when the purse does not reach it (NQ33): then gold ends the pause
+// early, else a rich bot would start the same trip again at once
+inline void NoteErrandFailed(BotGoals& goals, Active const& goal, ErrandAt const& at)
 {
-    std::uint32_t const repeats =
-        SameMissed(goals.missed, goal, level) ? std::min(goals.missed.repeats + 1, WorldTravel::STUCK_REPEAT_MAX) : 0;
-    goals.missed = {goal.kind, goal.targetType, goal.target, goal.reason, level, std::max<std::uint32_t>(nowMs, 1),
-                    repeats,   goal.price};
+    FailureBook::Failure failure;
+    failure.subject = ErrandSubject(goal);
+    failure.cause = FailureBook::Cause::ErrandFailed;
+    failure.level = at.level;
+    failure.price = at.gold < goal.price ? goal.price : 0;
+    NoteFailure(goals, failure, at.gameMs);
 }
 
 // NQL4a (goal-train60-A): a trip's end changes what every plan from before it priced (the gold spent, the bags, the
@@ -2693,52 +2698,68 @@ inline bool EndChangesPlans(Goals::GoalKind kind)
     return kind == Goals::GoalKind::Errand || kind == Goals::GoalKind::BuyBag;
 }
 
-// An interlude's status ended (3.19 (6)): one that timed out, got stuck or was abandoned stamps its kind, which then
-// waits out the failed goal's wait (RetryWaits); one that arrived or finished clears the stamp. An end from outside
-// (interrupted, ordered, sick) says nothing about the interlude. A rest has no result to miss: its overrun is no
-// failure (PlannedEnd). An interlude that finished without its result missed it, as a failure: a bag trip without its
-// bag (bagBought unset), an errand with the repair or its guild favour still due (stillDue, read at that end: a
-// repairer dead or gone, a stand point off the mesh; the due repair ranks first and would start the same trip again at
-// once), an errand to a stop of its own without what it went for (ownStopDone unset, NR14: the due stop ranks first as
-// the repair does), an errand for full bags that sold nothing (sold unset, NQ23: the same bags would start the same
-// trip again). Every failure is also the goal's miss (NoteMissed), a success of that goal ends its count. Only the end
-// of the status the goal started is judged (NQ20, TakeEnd): the walk away from the danger that ended an errand arrives
-// while the errand still holds the slot, and says nothing about it. An errand ended on its trip's deaths (endWord
-// "trip_deaths") stamps no kind: its miss and the place's refusal hold that trip, another stop may start at once
-inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::Outcome outcome, std::uint32_t nowMs,
-                             bool stillDue = false, std::uint8_t level = 0, char const* endWord = nullptr)
+// CN.66: the member's own errand at its group's shop stop is an errand to that shop, besides what the group remembers
+// (QuestGroupBoard::NoteServiceFailed). Refused or failed, it is kept under the key an errand alone there has for each
+// need the stop was to serve, as whichever of them names the next trip waits (CN.40); done, it forgets them
+inline void NoteServiceErrand(BotGoals& goals, QuestOrder const& order, bool done, FailedAt const& at)
+{
+    using WorldTravel::ErrandKind;
+    constexpr std::array<std::pair<ErrandKind, char const*>, 5> NEEDS = {{{ErrandKind::Sell, "bags_full"},
+                                                                          {ErrandKind::Repair, "repair"},
+                                                                          {ErrandKind::Train, Goals::TRAINING_REASON},
+                                                                          {ErrandKind::Ride, Goals::RIDING_REASON},
+                                                                          {ErrandKind::Shop, Goals::STOCK_REASON}}};
+    for (auto const& [kind, reason] : NEEDS)
+    {
+        if (!(order.services & Goals::ErrandBit(kind)))
+            continue;
+        Active errand;
+        errand.kind = Goals::GoalKind::Errand;
+        errand.target = order.serviceEntry;
+        errand.reason = reason;
+        if (done)
+            FailureBook::Success(goals.failures, ErrandSubject(errand));
+        else
+            NoteErrandFailed(goals, errand, {at.gameMs, at.level});
+    }
+}
+
+// An interlude's status ended (3.19 (6)): one that timed out, got stuck or was abandoned goes to the book of failures,
+// for that errand alone (D5: another stop may start at once); one that arrived or finished is a success and forgets
+// its failures. An end from outside (interrupted, ordered, sick) says nothing about the interlude. A rest has no
+// result to miss: its overrun is no failure (PlannedEnd). An interlude that finished without its result missed it, as
+// a failure: a bag trip without its bag (bagBought unset), an errand with the repair or its guild favour still due
+// (stillDue, read at that end: a repairer dead or gone, a stand point off the mesh; the due repair ranks first and
+// would start the same trip again at once), an errand to a stop of its own without what it went for (ownStopDone
+// unset, NR14: the due stop ranks first as the repair does), an errand for full bags that sold nothing (sold unset,
+// NQ23: the same bags would start the same trip again). Only the end of the status the goal started is judged (NQ20,
+// TakeEnd): the walk away from the danger that ended an errand arrives while the errand still holds the slot, and says
+// nothing about it
+inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::Outcome outcome, ErrandAt const& at,
+                             bool stillDue = false)
 {
     if (!Goals::IsInterlude(kind) || kind == Goals::GoalKind::SickWait || !goals.slot.TakeEnd())
         return;
     Active const& goal = goals.slot.Query();
-    std::uint32_t& failed = goals.failedMs[static_cast<std::size_t>(kind)];
     bool const finished = outcome == StatusEnd::Outcome::Finished;
     bool const ownStop = Goals::OwnStopReason(goal.reason) && !goals.ownStopDone;
     bool const unsold = std::string_view(goal.reason).starts_with("bags_full") && !goals.sold;
     bool const missed = finished && ((kind == Goals::GoalKind::BuyBag && !goals.bagBought) ||
                                      (kind == Goals::GoalKind::Errand && (stillDue || ownStop || unsold)));
     if (!missed && (outcome == StatusEnd::Outcome::Arrived || finished))
-    {
-        failed = 0;
-        if (SameMissed(goals.missed, goal, level))
-            goals.missed = {};
-    }
+        FailureBook::Success(goals.failures, ErrandSubject(goal));
     else if (StatusEnd::Judged(outcome))
-    {
-        if (kind != Goals::GoalKind::Errand || !endWord || ::GoTo::CauseOf(endWord) != "trip_deaths")
-            failed = std::max<std::uint32_t>(nowMs, 1);
-        NoteMissed(goals, goal, level, nowMs);
-    }
+        NoteErrandFailed(goals, goal, at);
 }
 
-// An interlude whose start was refused (StartActive's Refused; a rest's refusal is none to wait on) counts as its
-// miss: the errand start, which computes the needs, is not tried again at every plan. Not the stone's (sick_hearth
-// NQ5, bound_hearth PW1): what refuses its cast passes, and the goal model offers it only while the stone is ready
-inline void NoteRefused(BotGoals& goals, Active const& goal, std::uint8_t level, std::uint32_t nowMs)
+// An interlude whose start was refused (StartActive's Refused; a rest's refusal is none to wait on) failed too: the
+// errand start, which computes the needs, is not tried again at every plan. Not the stone's (sick_hearth NQ5,
+// bound_hearth PW1): what refuses its cast passes, and the goal model offers it only while the stone is ready
+inline void NoteRefused(BotGoals& goals, Active const& goal, ErrandAt const& at)
 {
     if (Goals::IsInterlude(goal.kind) && goal.kind != Goals::GoalKind::SickWait &&
         !Goals::HearthErrandReason(goal.reason))
-        NoteMissed(goals, goal, level, nowMs);
+        NoteErrandFailed(goals, goal, at);
 }
 
 // What a planned status's end reads besides the goal (3.19 (4)), on the bot's map thread
@@ -2818,48 +2839,30 @@ inline std::uint32_t OrderedBagOf(BotGoals const& goals)
     return ordered && !goals.bagBought ? current.target : 0;
 }
 
-// A failed goal's own memory (NQ.10: a failure is remembered by its own end, not by a need's repeat): the wait after it
-constexpr std::uint32_t FAILED_GOAL_WAIT_MS = 5 * 60 * 1000;
-
-// The kind failed as an interlude within the failed goal's wait: the planner passes it over until then
-inline bool RetryWaits(BotGoals const& goals, Goals::GoalKind kind, std::uint32_t nowMs)
+// The interlude failed a while ago and is not tried again yet (Cause::ErrandFailed: 10, 20, 40, 80 min); a purse that
+// now reaches the price it lacked ends the pause
+inline bool ErrandWaits(BotGoals& goals, Active const& goal, ErrandAt const& at)
 {
-    if (kind >= Goals::GoalKind::Count)
-        return false;
-    std::uint32_t const failed = goals.failedMs[static_cast<std::size_t>(kind)];
-    return failed && nowMs - failed < FAILED_GOAL_WAIT_MS;
+    FailureBook::Gold(goals.failures, at.gold, at.gameMs);
+    return FailureBook::RefusedBy(goals.failures, ErrandSubject(goal),
+                                  {at.level, FailureBook::Question::Work, false, {}}, at.gameMs) != nullptr;
 }
 
-// The missed goal waits the failed goal's wait doubled per repeat (WorldTravel::StuckAvoidMs: 5, 10, 20, then 40 min),
-// so a pressing stop that keeps failing, which ranks first, is tried less and less often and the quests fill the time.
-// NQ33: a goal that missed twice in a row (repeats >= 1) for the same target and reason is held back with no time limit
-// until its cause changed: another level or target (SameMissed fails) or the bot's gold reaching the price the missed
-// trip needed (a bag's offer, a repair's cost; price 0 = no gold exit); the bot's `gold` is its copper now
-inline bool MissedWaits(BotGoals const& goals, Active const& goal, std::uint8_t level, std::uint32_t nowMs,
-                        std::uint64_t gold)
-{
-    if (!SameMissed(goals.missed, goal, level))
-        return false;
-    if (goals.missed.repeats >= 1 && (!goals.missed.price || gold < goals.missed.price))
-        return true;
-    return nowMs - goals.missed.lastMs < WorldTravel::StuckAvoidMs(FAILED_GOAL_WAIT_MS, goals.missed.repeats);
-}
-
-// A fishing trip with a catch is no stall (PX.11): the pause at that water stays, but no row is written for it
+// A fishing trip with a catch is no stall (PX.11): the pause at that water stays the first one, and no row is written
 inline void NoteCatch(BotGoals& goals)
 {
     if (goals.run.running && goals.run.kind == Goals::GoalKind::Fish)
         goals.run.caught = true;
 }
 
-// The running goal's executor ended: its key stalls for the block time (BlockKey) when the log is as it was at the
-// goal's start; a changed log lifts every stall. A grind, gather or money goal that gained XP made progress, and so
-// did a gather or money goal that gained items or copper (gain: GainNow, WR20c): it does not stall, and the others
-// stay stalled (a kill on the way lifts nothing). A run ended from outside (NoteStatusEnd) closes without a stall; a
-// changed log still lifts every stall (LiftStalls). A run marked by Danger (AW38b) stalls whatever it gained and
-// whatever ended its later statuses, at the log of its end. A route's run never stalls here: its failed orders are
-// remembered by their nodes (EndOrder, FailOrder), and its orders' ends in place fail it (EndInPlace)
-inline void EndRun(BotGoals& goals, std::uint64_t log, std::uint64_t xp, std::uint32_t nowMs, std::uint32_t blockMs,
+// The running goal's executor ended without progress: its key stalls (StallGoal). A changed log is progress, and so are
+// the XP a grind, gather or money goal gained and the items or copper a gather or money goal gained (gain: GainNow,
+// WR20c): such a run does not stall and forgets the key's failures; other goals stay stalled. A run ended from outside
+// (NoteStatusEnd) closes without a stall. A run marked by Danger (AW38b) stalls whatever it gained and whatever ended
+// its later statuses. A route's run never stalls here: its failed orders are remembered by their nodes and places
+// (EndOrder, FailOrder), and its orders' ends in place fail it (EndInPlace). A fishing trip's catch (NoteCatch)
+// forgets the key's failures and still pauses that water: the pause never doubles
+inline void EndRun(BotGoals& goals, std::uint64_t log, std::uint64_t xp, std::uint64_t gameMs, std::uint8_t level,
                    std::uint64_t gain = 0)
 {
     if (!goals.run.running)
@@ -2867,18 +2870,13 @@ inline void EndRun(BotGoals& goals, std::uint64_t log, std::uint64_t xp, std::ui
     goals.run.running = false;
     bool const outside = std::exchange(goals.run.outside, false);
     bool const danger = std::exchange(goals.run.danger, false);
-    if (log != goals.run.startLog)
-    {
-        LiftStalls(goals, log);
-        if (!danger)
-            return;
-    }
-    if (IsRouteKey(goals.run.key))
-        return;
     ProgressMark const start{goals.run.startLog, goals.run.startXp, goals.run.startGain};
-    if (!danger && (outside || MarkProgressed(start, {log, xp, gain}, goals.run.xpCounts, goals.run.gainCounts)))
+    bool const progressed = !danger && MarkProgressed(start, {log, xp, gain}, goals.run.xpCounts, goals.run.gainCounts);
+    if (progressed || goals.run.caught)
+        FailureBook::Success(goals.failures, {FailureBook::SubjectKind::Goal, goals.run.key});
+    if (progressed || IsRouteKey(goals.run.key) || (outside && !danger))
         return;
-    if (BlockKey(goals, goals.run.key, log, nowMs, blockMs) && !goals.run.caught)
+    if (StallGoal(goals, goals.run.key, gameMs, level) && !goals.run.caught)
         goals.stallRow = StallRow{goals.run.kind, goals.run.judged, goals.run.lastOutcome, goals.run.lastNote};
 }
 
@@ -2887,16 +2885,14 @@ inline void EndRun(BotGoals& goals, std::uint64_t log, std::uint64_t xp, std::ui
 // release starts no goal, so the first goal after it comes from the release's own snapshot, chosen under the
 // constraints the release keeps (professions WR30: a zone move taken at the pool spot before the hold walked the
 // released bot away from its fixture). A quest goal under a kept noquest is one such goal; the plans offer it none
-// (Goals::Situation::questsHeld). The bridge's goal stays. The stall list and the count of route orders ended in
-// place (EndInPlace) go too, also when no goal ended: a start
-// refused before the hold (a bot logged in flying) left nothing in the slot but its block. The nodes seen empty are
-// forgotten with the stalls. True when a goal ended
+// (Goals::Situation::questsHeld). The bridge's goal stays. The book of failures and the count of route
+// orders ended in place (EndInPlace) go too, also when no goal ended: a start refused before the hold (a bot logged in
+// flying) left nothing in the slot but its stall. The nodes seen empty are forgotten with them. True when a goal ended
 inline bool Release(BotGoals& goals)
 {
     goals.planUsed = true;
-    goals.stalled.reset();
     goals.emptied.clear();
-    goals.danger.clear();
+    goals.failures = {};
     goals.inPlace = {};
     goals.spotEnds = {};
     if (!goals.slot.Cancel(Source::Planner))
@@ -2905,14 +2901,14 @@ inline bool Release(BotGoals& goals)
     return true;
 }
 
-// How a goal's start went (3.5); anything but Started changed nothing but a refused goal's block (StartActive)
+// How a goal's start went (3.5); anything but Started changed nothing but a refused goal's stall (StartActive)
 enum class StartResult : std::uint8_t
 {
     Started,
     NoExecutor,  // nothing starts it from here (Executor::None)
-    Stalled,     // its key stalled at this log (MayStart)
+    Stalled,     // its key stalled (MayStart)
     Refused,     // its executor cannot start it now (no place, the errand entry's refusal)
-    Retry,       // its kind failed as an interlude within the retry time (RetryWaits)
+    Retry,       // the same interlude failed a while ago (ErrandWaits)
     NotYet       // it cannot be tried this second (StartFacts::notYet): no failure, the next plan tries again
 };
 
@@ -2949,21 +2945,21 @@ inline char const* NotStartedWord(StartResult result, Goals::GoalKind kind, Refu
     }
 }
 
-// What a goal's start reads besides the goal: its stall key, the log and XP now, the clock and the block time
+// What a goal's start reads besides the goal: its stall key, the log and XP now, game time and the level
 struct StartFacts
 {
     std::uint64_t key{0};
     std::uint64_t log{0};
     std::uint64_t xp{0};
-    bool stallRule{true};      // false: the bridge's order, the partner's wish
-    std::uint32_t nowMs{0};    // the planner's clock (getMSTime)
-    std::uint32_t blockMs{0};  // how long a block holds (Planner.BlockMinutes); 0: none holds
-    std::uint64_t gain{0};     // the bot's copper plus its bag items' count (GainNow)
-    bool notYet{false};        // an errand or bind order that cannot start this second (ErrandBlocked)
+    bool stallRule{true};  // false: the bridge's order, the partner's wish
+    std::uint64_t gameMs{0};
+    std::uint8_t level{0};
+    std::uint64_t gain{0};  // the bot's copper plus its bag items' count (GainNow)
+    bool notYet{false};     // an errand or bind order that cannot start this second (ErrandBlocked)
 };
 
 // One goal started by its executor (3.5): `start` (StartGoal) returns false having ended nothing, and then the goals
-// are as before, but a goal's key (no interlude, no bridge order) is blocked as a goal without progress is (WQ6b):
+// are as before, but a goal's key (no interlude, no bridge order) stalls as a goal without progress does (WQ6b):
 // the next idles try the plan's other options. A start ends the running status as interrupted, which marks the
 // running run outside (NoteStatusEnd), so that run closes without a stall and the new goal's run begins unmarked. An
 // interlude begins no run: the goal it interrupts keeps its run and progress. The caller sets the slot (Slot::Set
@@ -2982,18 +2978,17 @@ inline StartResult StartActive(BotGoals& goals, Goals::GoalKind kind, Executor e
         goals.noOptionRun = 0;  // the bot got work: the no-option bound counts anew
         return StartResult::Started;
     }
-    if (facts.stallRule && !MayStart(goals, facts.key, facts.log, facts.nowMs, facts.blockMs))
+    if (facts.stallRule && !MayStart(goals, facts.key, facts.gameMs, facts.level))
         return StartResult::Stalled;
     RouteGoal route = std::exchange(goals.route, {});  // a goal's route progress starts anew
     if (!start())
     {
         goals.route = std::move(route);
-        if (facts.stallRule && !IsRouteKey(facts.key) &&
-            BlockKey(goals, facts.key, facts.log, facts.nowMs, facts.blockMs))
+        if (facts.stallRule && !IsRouteKey(facts.key) && StallGoal(goals, facts.key, facts.gameMs, facts.level))
             goals.stallRow = StallRow{kind, false, StatusEnd::Outcome::Finished, "", true};
         return StartResult::Refused;
     }
-    EndRun(goals, facts.log, facts.xp, facts.nowMs, facts.blockMs, facts.gain);
+    EndRun(goals, facts.log, facts.xp, facts.gameMs, facts.level, facts.gain);
     goals.run = {facts.key, facts.log, facts.xp, XpIsProgress(kind), true, false, kind};
     goals.run.startGain = facts.gain;
     goals.run.gainCounts = GainIsProgress(kind);

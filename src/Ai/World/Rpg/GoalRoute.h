@@ -206,7 +206,8 @@ inline void PriceMoves(std::vector<Goals::RoutePlan>& farRoutes, TravelGraph con
 struct Listing
 {
     QuestFields::Pricing pricing;
-    std::vector<std::uint32_t> notWorked;  // given up and set aside
+    std::vector<std::uint32_t> notWorked;  // given up, set aside and away
+    std::vector<std::uint32_t> notTaken;   // given up and away (its giver is gone)
     std::vector<std::uint32_t> inLog;
     NodeMemory remembered;
     std::vector<QuestFields::Need> needs;
@@ -226,14 +227,16 @@ inline Listing ListingOf(Snapshot const& bot, RouteContext const& context, Goals
     listing.pricing = PricingOf(bot, context, depth);
     // WS3a: the bot's own fight strength; a group's plan sets its party's (GroupRoute::Build)
     listing.pricing.party = EliteQuest::LoneParty(bot.worthHundredths, bot.level);
-    // Questing-4 QU36: the quests the planner set aside give no need either, for the route alone (the takes and the
-    // class quests read givenUpQuests)
+    // Questing-4 QU36: the quests the planner set aside give no need either, for the route alone (the class
+    // quests read givenUpQuests, the takes notTaken)
     std::vector<std::uint32_t> notDone;
     std::set_union(situation.givenUpQuests.begin(), situation.givenUpQuests.end(), situation.setAsideQuests.begin(),
                    situation.setAsideQuests.end(), std::back_inserter(notDone));
-    // Planner PT5: the quests whose ender was away, held out until its respawn (QuestAway::Held)
+    // Planner PT5: the quests whose ender or giver is away or whose targets are dead (FailureBook::QuestsRefused)
     std::set_union(notDone.begin(), notDone.end(), situation.awayQuests.begin(), situation.awayQuests.end(),
                    std::back_inserter(listing.notWorked));
+    std::set_union(situation.givenUpQuests.begin(), situation.givenUpQuests.end(), situation.awayQuests.begin(),
+                   situation.awayQuests.end(), std::back_inserter(listing.notTaken));
     for (QuestSlot const& slot : bot.quests)
         if (slot.quest)
             listing.inLog.push_back(slot.quest);
@@ -249,14 +252,14 @@ inline Listing ListingOf(Snapshot const& bot, RouteContext const& context, Goals
 }
 
 // The take rules' facts of the bot; elite and group quests only those its listing's party holds against (WS3a)
-inline Take::Facts FactsOf(Snapshot const& bot, Goals::Situation const& situation, Listing const& listing)
+inline Take::Facts FactsOf(Snapshot const& bot, Listing const& listing)
 {
     return {.race = bot.race,
             .level = bot.level,
             .party = listing.pricing.party,
             .rewarded = bot.rewardedQuests,
             .inLog = listing.inLog,
-            .givenUp = situation.givenUpQuests,
+            .givenUp = listing.notTaken,
             .takeable = bot.takeable,
             .supplied = bot.supplied,
             .craftQuest = bot.craftQuest};
@@ -326,7 +329,7 @@ inline void ListNeeds(Listing& listing, QuestIndex const& index, Snapshot const&
                       NodeRoute::Meter& meter)
 {
     listing.needs = QuestFields::Needs(index, bot.quests, bot.team, listing.pricing, groupSize, listing.notWorked);
-    Take::Facts const facts = FactsOf(bot, situation, listing);
+    Take::Facts const facts = FactsOf(bot, listing);
     std::vector<std::uint32_t> const candidates = QuestFields::TakeCandidates(index, mapId, x, y, WHOLE_MAP_YARDS);
     ListEliteOffers(listing, index, bot, facts, candidates, groupSize <= 1, situation.eliteGap);
     std::vector<QuestFields::Need> takes = QuestFields::TakeNeeds(index, facts, mapId, candidates, listing.pricing);
@@ -388,6 +391,7 @@ inline void ListNeeds(Listing& listing, QuestIndex const& index, Snapshot const&
 // What the route's ask points into, its caller's for the build
 struct AskParts
 {
+    std::vector<std::uint32_t> dry;
     std::vector<NodeCrowd> crowd;
     NodeRoute::FarPick farPick;
     NodeRoute::Draw draw;
@@ -409,7 +413,8 @@ inline NodeRoute::Ask AskOf(Snapshot const& bot, RouteContext const& context, Go
     ask.runSpeed = NodeSearchSpeed(bot.route);
     ask.groupSize = bot.groupSize;
     ask.givenUp = listing.notWorked;
-    ask.dryNodes = listing.remembered.dry;
+    parts.dry = bot.groupSize ? listing.remembered.dry : DryAlone(listing.remembered);
+    ask.dryNodes = parts.dry;
     ask.shutNodes = listing.remembered.shut;
     ask.emptiedNodes = listing.remembered.emptied;
     // Groups-guilds WS16b (WS.40): the danger entries against the bot alone, a party of one (ListingOf)
@@ -687,8 +692,8 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
             route.worth = farPlans[i].worth;
             route.minutes = farPlans[i].minutes;
         }
-        PriceMoves(moves.farRoutes, graph, targets, index, FactsOf(bot, situation, listing), listing.pricing,
-                   listing.needs, depth, bot.zone);
+        PriceMoves(moves.farRoutes, graph, targets, index, FactsOf(bot, listing), listing.pricing, listing.needs, depth,
+                   bot.zone);
         pricedMoves.clear();
         for (Goals::RoutePlan const& route : moves.farRoutes)
             pricedMoves.push_back(route.move);
@@ -727,8 +732,8 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
         for (std::size_t i = 0; i < pricedMoves.size(); ++i)
             result.farRoutes[i].move = pricedMoves[i];
     else
-        PriceMoves(result.farRoutes, graph, targets, index, FactsOf(bot, situation, listing), listing.pricing,
-                   listing.needs, depth, bot.zone);
+        PriceMoves(result.farRoutes, graph, targets, index, FactsOf(bot, listing), listing.pricing, listing.needs,
+                   depth, bot.zone);
     if (pricingMoves)
         meter->farNanos += static_cast<std::uint64_t>(std::max<long long>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(Meter::Clock::now() - *pricingMoves).count(), 0));

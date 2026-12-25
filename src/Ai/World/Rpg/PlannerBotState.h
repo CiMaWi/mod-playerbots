@@ -28,8 +28,8 @@ class KillValues;  // KillValues.h
 
 namespace Planner
 {
-// The planner's view of the bot (PlayerbotAI::planner; Planner::PlannerHook, PlannerService.cpp); a reset
-// starts it fresh, which only costs a new snapshot (StatusEnd::ResetOf)
+// The planner's view of the bot (PlayerbotAI::planner; Planner::PlannerHook, PlannerService.cpp). A reset starts it
+// fresh with the status, and keeps it where a held trip keeps the status over a map change (StatusEnd::ResetOf)
 // Why a job is asked for (BotState::AskPlan). The planner counts its jobs by it (`planner status`, the PerfMonitor
 // rows `planner ask <word>`), so a night shows which asks could be saved
 enum Ask : uint8

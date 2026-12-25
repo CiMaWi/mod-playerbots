@@ -36,7 +36,6 @@
 #include "MatchLogConfig.h"
 #include "NaturalCastConfig.h"
 #include "NaturalMoveConfig.h"
-#include "NaturalPathConfig.h"
 #include "NaturalReactionConfig.h"
 #include "NaturalTraceConfig.h"
 #include "NaturalTurnConfig.h"
@@ -448,7 +447,6 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(ReactionMemoryFamily, sPlayerbotAIConfig.NaturalReaction.Memory),
         MakeEntry(NaturalFacingFamily, sPlayerbotAIConfig.NaturalFacing),
         MakeEntry(NaturalTrackFamily, sPlayerbotAIConfig.NaturalTrack),
-        MakeEntry(NaturalPathFamily, sPlayerbotAIConfig.NaturalPath),
         MakeEntry(NaturalTraceFamily, sPlayerbotAIConfig.NaturalTraceConfig),
         MakeEntry(FleeFamily, sPlayerbotAIConfig.Flee),
         MakeEntry(WorldTravelFamily, sPlayerbotAIConfig.WorldTravel),
@@ -476,6 +474,8 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(DebugThreadChecksFamily, sPlayerbotAIConfig.Lone),
         MakeEntry(TestMissLogFamily, sPlayerbotAIConfig.Lone),
         MakeEntry(TestQuestingOnlyFamily, sPlayerbotAIConfig.Lone),
+        MakeEntry(WatchOnLoginFamily, sPlayerbotAIConfig.Lone),
+        MakeEntry(LoadoutSwapMarginFamily, sPlayerbotAIConfig.Lone),
         MakeEntry(WorldLogFamily, WorldLog::Options()),
         MakeEntry(PopulationRotationFamily, Population::Options()),
         MakeEntry(PopulationRetireFamily, Population::Options()),

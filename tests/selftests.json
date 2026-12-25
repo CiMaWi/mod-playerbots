@@ -599,7 +599,6 @@
                 "src/Bot/Tactics/ArenaInterruptConfig.cpp",
                 "src/Bot/Tactics/NaturalCastConfig.cpp",
                 "src/Bot/Tactics/NaturalMoveConfig.cpp",
-                "src/Bot/Tactics/NaturalPathConfig.cpp",
                 "src/Bot/Skill/NaturalReactionConfig.cpp",
                 "src/Bot/Tactics/NaturalTurnConfig.cpp",
                 "src/Bot/Skill/SkillConfig.cpp",
@@ -706,6 +705,26 @@
             "includes": [
                 "src/Bot/Debug",
                 "{core}/src/common"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "failure-book-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "failure-compare-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -1468,6 +1487,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "item-answer-selftest.cpp",
+            "includes": [
+                "src/Ai/Item"
+            ],
+            "success": "item-answer: \\d+ passed, 0 failed"
+        },
+        {
             "file": "hand-in-room-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"
@@ -1811,7 +1837,9 @@
             "includes": [
                 "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
-                "src/Bot"
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -2193,6 +2221,15 @@
             "success": "mutants missed: 0[\\s\\S]*fight-circle: \\d+ passed, 0 failed"
         },
         {
+            "file": "bot-motion-selftest.cpp",
+            "includes": [
+                "src/Mgr/Move",
+                "src/Ai/Steering",
+                "src/Ai/Base/Value"
+            ],
+            "success": "mutants missed: 0[\\s\\S]*bot-motion: \\d+ passed, 0 failed"
+        },
+        {
             "file": "fight-shift-selftest.cpp",
             "includes": [
                 "src/Ai/Steering",
@@ -2284,6 +2321,25 @@
                 "src/Ai/World/Rpg"
             ],
             "success": "tune: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "turn-curve-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Bot",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Util",
+                "{core}/src/common",
+                "{core}/src/common/Utilities",
+                "{core}/deps/fmt/include"
+            ],
+            "flags": [
+                "/O2",
+                "/utf-8",
+                "/DFMT_HEADER_ONLY"
+            ],
+            "success": "turn-curve: \\d+ passed, 0 failed"
         },
         {
             "file": "without-selftest.cpp",

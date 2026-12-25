@@ -18,7 +18,6 @@
 #include "FocusSample.h"
 #include "NaturalCast.h"
 #include "NaturalMove.h"
-#include "NaturalPath.h"
 #include "NaturalReaction.h"
 #include "NaturalReactionChecks.h"
 #include "NaturalTurn.h"
@@ -48,7 +47,7 @@ struct TacticSuite
 
 // The suites; scope, cc and interrupt need the server (the command's parser, the spell store): Tactics.cpp runs them as
 // `.playerbots tactics selftest <name>`
-inline constexpr std::array<TacticSuite, 12> TACTIC_SUITES = {{
+inline constexpr std::array<TacticSuite, 11> TACTIC_SUITES = {{
     {"reaction", [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const& inputs)
      { RunReactionChecks(check, say, inputs.Reaction, inputs.CurveExponent); }},
     {"attributes",
@@ -62,7 +61,6 @@ inline constexpr std::array<TacticSuite, 12> TACTIC_SUITES = {{
     {"fake", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunFakeChecks(check); }},
     {"turn", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunTurnChecks(check); }},
     {"track", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunTrackChecks(check); }},
-    {"path", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunPathChecks(check); }},
     {"growth",
      [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunSkillGrowthChecks(check); }},
     {"followers",

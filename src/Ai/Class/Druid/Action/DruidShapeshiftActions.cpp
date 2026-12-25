@@ -45,7 +45,7 @@ bool CastRefused(PlayerbotAI* botAI, SpellInfo const* info, Unit* target)
         return true;
 
     if (target && target != bot && (info->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT) &&
-        !bot->HasInArc(CAST_ANGLE_IN_FRONT, target) && !bot->isMoving() && NaturalFacingHere(botAI, getMSTime()))
+        !bot->HasInArc(CAST_ANGLE_IN_FRONT, target) && !bot->isMoving() && sPlayerbotAIConfig.NaturalFacing.Enable)
         return true;
 
     // The power is the cast gate's question (CanCastSpell has asked it); CheckPower would use up a buff's charge

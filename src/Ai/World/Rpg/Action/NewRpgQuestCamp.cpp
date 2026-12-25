@@ -278,10 +278,8 @@ Planner::QuestGroupRules::PartyStep PartyStepAt(Player* bot, Planner::QuestOrder
             self = atSpot.back();
     }
     Planner::QuestGroupRules::PartyFoe foe;
-    if (botAI->planner.goals)
-        for (Planner::GoalApply::DangerSeen const& seen : botAI->planner.goals->danger)
-            if (seen.entry.node == run.order.node)
-                foe.danger = seen.entry;
+    if (std::optional<Planner::DangerNode> const danger = Planner::DangerNow(botAI, run.order.node))
+        foe.danger = *danger;
     if (std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests())
         for (Planner::QuestOrderNeed const& need : run.order.expected)
         {
@@ -390,10 +388,8 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
     // entry in the member's memory (QuestGroupRules::PartyStop)
     if (choice.word != SpotWord::Take && choice.word != SpotWord::Move)
         return choice;
-    bool dangerKnown = false;
-    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot); botAI && botAI->planner.goals)
-        for (Planner::GoalApply::DangerSeen const& seen : botAI->planner.goals->danger)
-            dangerKnown = dangerKnown || seen.entry.node == run.order.node;
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    bool const dangerKnown = botAI && Planner::DangerNow(botAI, run.order.node);
     if (Planner::QuestGroupRules::PartyStop(run.order.party, dangerKnown))
     {
         bool const there = bot->GetExactDist2d(view.x, view.y) <= help;

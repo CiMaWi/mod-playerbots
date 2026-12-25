@@ -15,6 +15,7 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
+#include "TalentLinkRules.h"
 #include "Upkeep.h"
 
 bool ChangeTalentsAction::Execute(Event event)
@@ -178,7 +179,9 @@ std::string ChangeTalentsAction::SpecApply(std::string param)
 {
     int cls = bot->getClass();
     std::ostringstream out;
-    std::vector<std::vector<uint32>> parsedSpecLink = PlayerbotAIConfig::ParseTempTalentsOrder(cls, param);
+    std::vector<std::vector<uint32>> parsedSpecLink;
+    if (TalentLinkRules::IsLinkText(param))
+        parsedSpecLink = PlayerbotAIConfig::ParseTempTalentsOrder(cls, param);
     if (parsedSpecLink.size() == 0)
     {
         out << "Invalid link " << param;
