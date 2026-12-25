@@ -126,7 +126,8 @@ void TableChecks()
     Check(RowOf(Kind::Answer).Event == EventType::Unknown && std::string_view(Word(Kind::Answer)) == "answer" &&
               std::string_view(Word(Scope::Whisper)) == "whisper" && KIND_COUNT == 11,
           "table: answer is a computed row with its word, its scope the whisper");
-    // Groups-2 GR19b: a request's ask to a person is a computed row (StarterMgr::OnAsk), whispered, yelled or said in guild chat
+    // Groups-2 GR19b: a request's ask to a person is a computed row (StarterMgr::OnAsk), whispered, yelled or said in
+    // guild chat
     Check(RowOf(Kind::Ask).Event == EventType::Unknown && std::string_view(Word(Kind::Ask)) == "ask" &&
               std::string_view(Word(Scope::Yell)) == "yell" && static_cast<int>(Scope::Yell) == 3 &&
               std::string_view(Word(Scope::Guild)) == "guild" && static_cast<int>(Scope::Guild) == 4,
