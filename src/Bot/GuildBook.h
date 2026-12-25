@@ -181,6 +181,17 @@ public:
 
     // Any thread (the bot's own): the bot stands at its guild's meeting; queue only
     void PushArrival(uint32 guild, uint32 bot);
+    // World thread. When the member joined its guild of the book (game time); empty when the book has no such member
+    std::optional<uint32> JoinedAt(uint32 guild, uint32 bot) const
+    {
+        auto const entry = _entries.find(guild);
+        if (entry == _entries.end())
+            return std::nullopt;
+        auto const member = entry->second.members.find(bot);
+        if (member == entry->second.members.end())
+            return std::nullopt;
+        return member->second.joined;
+    }
 
     // World thread. An order of `asker` to `crafter`, both members of one guild of the book; the guild, the id and the
     // state are set here. Ask::Ask: it stands, else why not. The caller judged the rest (GuildOrderRules::JudgeAsk)

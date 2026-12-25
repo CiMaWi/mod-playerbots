@@ -406,6 +406,12 @@ inline constexpr TopicRow TopicTable[] = {{.Topic = BotStateTopic::Inventory,
                                            .Sentence = BridgeTexts::Lookups::GROUP_SENTENCE,
                                            .Params = {},
                                            .Limit = 8,
+                                           .Lines = true},
+                                          {.Topic = BotStateTopic::Guild,
+                                           .Name = "guild",
+                                           .Sentence = BridgeTexts::Lookups::GUILD_SENTENCE,
+                                           .Params = {},
+                                           .Limit = 6,
                                            .Lines = true}};
 
 constexpr bool TopicTableInOrder()
@@ -414,7 +420,7 @@ constexpr bool TopicTableInOrder()
         if (static_cast<std::size_t>(TopicTable[index].Topic) != index)
             return false;
 
-    return static_cast<std::size_t>(BotStateTopic::Group) + 1 == std::size(TopicTable);
+    return static_cast<std::size_t>(BotStateTopic::Guild) + 1 == std::size(TopicTable);
 }
 static_assert(TopicTableInOrder(), "one row per BotStateTopic, in the enum's order");
 static_assert(TopicRowsValid(TopicTable), "a topic takes at most one parameter, a name; a new one answers lines");

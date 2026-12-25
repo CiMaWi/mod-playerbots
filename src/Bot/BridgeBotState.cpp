@@ -30,6 +30,7 @@
 #include "BridgeBotTraits.h"
 #include "BridgeDungeonNames.h"
 #include "BridgeGroupTopic.h"
+#include "BridgeGuildTopic.h"
 #include "BridgeItemsTopic.h"
 #include "BridgeKnowledgeRules.h"
 #include "BridgeLookupRules.h"
@@ -47,10 +48,16 @@
 #include "DBCStores.h"
 #include "DungeonCatalog.h"
 #include "Formulas.h"
+#include "FriendMgr.h"
+#include "FriendsConfig.h"
 #include "GameObject.h"
 #include "GameTime.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "Guild.h"
+#include "GuildBook.h"
+#include "GuildMgr.h"
+#include "GuildRules.h"
 #include "HeldTrip.h"
 #include "ItemDemand.h"
 #include "ItemUse.h"
@@ -976,6 +983,55 @@ Topics::GroupInput GroupInputOf(Player* bot)
 static_assert(TopicTable[static_cast<std::size_t>(BotStateTopic::Group)].Limit == Topics::GROUP_SHOWN,
               "the group topic's row limit is its formatter's");
 
+// Guilds WGU6c: the bot's guild as the guild topic tells it (BridgeGuildTopic.h). Aim, rank word, time in it and the
+// meeting are told of a guild of the book only (Guilds::View has no row of a person's guild). The member scan for
+// friends goes over the bot's friends, not the guild's members
+Topics::GuildInput GuildInputOf(Player* bot)
+{
+    Topics::GuildInput in;
+    Guild const* guild = sGuildMgr->GetGuildById(bot->GetGuildId());
+    if (!guild)
+        return in;
+
+    uint32 const self = bot->GetGUID().GetCounter();
+    in.name = guild->GetName();
+    in.horde = bot->GetTeamId() == TEAM_HORDE;
+    in.members = guild->GetMemberCount();
+    in.leads = guild->GetLeaderGUID() == bot->GetGUID();
+    sCharacterCache->GetCharacterNameByGuid(guild->GetLeaderGUID(), in.leader);
+    std::shared_ptr<FriendRules::FriendView const> const friends = Friends::View();
+    for (auto const& [mate, score] : friends->Of(self))
+    {
+        std::string name;
+        if (score >= sPlayerbotAIConfig.Friends.FriendScore && guild->GetUnorderedMembers().contains(mate) &&
+            sCharacterCache->GetCharacterNameByGuid(ObjectGuid::Create<HighGuid::Player>(mate), name))
+            in.friends.push_back(std::move(name));
+    }
+
+    std::shared_ptr<Guilds::GuildView const> const view = Guilds::View();
+    auto const booked = view->find(guild->GetId());
+    if (booked == view->end())
+        return in;
+
+    in.aim = std::string(GuildRules::AimWord(booked->second.aim));
+    auto const member = guild->GetUnorderedMembers().find(self);
+    if (member != guild->GetUnorderedMembers().end() && member->second.GetRankId() < GuildRules::RANK_WORDS.size())
+        in.rank = std::string(GuildRules::RANK_WORDS[member->second.GetRankId()]);
+    uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
+    if (std::optional<uint32> const joined = GuildBook::Instance().JoinedAt(guild->GetId(), self))
+        in.inFor = now > *joined ? now - *joined : 0;
+    if (std::optional<Guilds::GuildMeeting> const meeting = Guilds::StandingMeeting(guild->GetId(), now))
+    {
+        in.meeting = std::string(GuildRules::MeetingKindWord(meeting->kind));
+        in.place = PlayerbotAI::GetLocalizedAreaName(sAreaTableStore.LookupEntry(meeting->area));
+        in.meetingIn = meeting->time.start > now ? meeting->time.start - now : 0;
+    }
+    return in;
+}
+
+static_assert(TopicTable[static_cast<std::size_t>(BotStateTopic::Guild)].Limit == Topics::GUILD_SHOWN,
+              "the guild topic's row limit is its formatter's");
+
 // WA9: what the bot has listed, looks for and has bid on, worded by BridgeAuctionTopic.h. The listings are a scan of
 // the distinct houses' auctions by owner (AuctionIndex::Houses: one under the two-side switch, WAL1): O(all auctions)
 // per ask, on demand only (the console or a wire ask, never a tick), and complete after a restart (the core's auctions
@@ -1121,7 +1177,9 @@ constexpr TopicReader Readers[] = {
     {BotStateTopic::Professions, [](TopicSource const& in, Items& items) { ReadProfessions(in.Bot, in.Ai, items); }},
     {BotStateTopic::Auction, [](TopicSource const& in, Items& items) { ReadAuction(in.Bot, in.Ai, items); }},
     {BotStateTopic::Group,
-     [](TopicSource const& in, Items& items) { Topics::GroupItems(GroupInputOf(in.Bot), items); }}};
+     [](TopicSource const& in, Items& items) { Topics::GroupItems(GroupInputOf(in.Bot), items); }},
+    {BotStateTopic::Guild,
+     [](TopicSource const& in, Items& items) { Topics::GuildItems(GuildInputOf(in.Bot), items); }}};
 
 constexpr bool ReadersInOrder()
 {

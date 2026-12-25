@@ -933,6 +933,32 @@ inline constexpr WaitText GROUP_WAITS[] = {{"logged_out", "we wait for the playe
                                            {"rest", "we wait for the player to rest"}};
 inline constexpr char const* GROUP_REASON_OPEN = " (";
 inline constexpr char const* GROUP_REASON_CLOSE = ")";
+
+// Guilds WGU6c: the guild topic (BridgeGuildTopic.h). The guild's line: GUILD_NAME, its name and its side; the rank's:
+// GUILD_RANK, the word, how long ago the bot joined; the meeting's: GUILD_MEETING, its kind, its place, when.
+inline constexpr char const* GUILD_SENTENCE =
+    "Your guild: its name, side and aim, its members, your rank and how long you are in it, your friends there, who "
+    "leads it and its next meeting.";
+inline constexpr char const* GUILD_NONE = "I am in no guild.";
+inline constexpr char const* GUILD_NAME = "My guild is ";
+inline constexpr char const* GUILD_ALLIANCE = ", of the Alliance.";
+inline constexpr char const* GUILD_HORDE = ", of the Horde.";
+inline constexpr char const* GUILD_AIM = "Our guild is about ";
+inline constexpr char const* GUILD_RANK = "My rank there: ";
+inline constexpr char const* GUILD_JOINED_TODAY = ", I joined today";
+inline constexpr char const* GUILD_JOINED_DAYS = ", I joined some days ago";
+inline constexpr char const* GUILD_JOINED_WEEKS = ", I joined some weeks ago";
+inline constexpr char const* GUILD_JOINED_MONTHS = ", I have been in it for months";
+inline constexpr char const* GUILD_FRIENDS = "My friends in the guild: ";
+inline constexpr char const* GUILD_MORE_FRIENDS = " and others";
+inline constexpr char const* GUILD_I_LEAD = "I lead the guild.";
+inline constexpr char const* GUILD_LEADS = " leads the guild.";
+inline constexpr char const* GUILD_MEETING = "Our next meeting: ";
+inline constexpr char const* GUILD_MEETING_AT = " in ";
+inline constexpr char const* GUILD_MEETING_NOW = ", now";
+inline constexpr char const* GUILD_MEETING_SOON = ", very soon";
+inline constexpr char const* GUILD_MEETING_TODAY = ", within the day";
+inline constexpr char const* GUILD_MEETING_LATER = ", in some days";
 }  // namespace Lookups
 
 // ---------------------------------------------------------------------------------------------
@@ -1403,6 +1429,14 @@ inline constexpr char const* ROW_GROUP_AIM = "aim";
 inline constexpr char const* ROW_GROUP_WISH = "wish";
 inline constexpr char const* ROW_GROUP_SUGGESTION = "suggestion";
 inline constexpr char const* ROW_GROUP_DUNGEON = "dungeon";
+// Guilds WGU6c: the guild topic's rows
+inline constexpr char const* ROW_GUILD_NONE = "none";
+inline constexpr char const* ROW_GUILD_GUILD = "guild";
+inline constexpr char const* ROW_GUILD_AIM = "aim";
+inline constexpr char const* ROW_GUILD_RANK = "rank";
+inline constexpr char const* ROW_GUILD_FRIENDS = "friends";
+inline constexpr char const* ROW_GUILD_LEADER = "leader";
+inline constexpr char const* ROW_GUILD_MEETING = "meeting";
 inline constexpr char const* ROW_NEED_PASSING = "passing";
 inline constexpr char const* ROW_NEED_RESERVE = "reserve";
 inline constexpr char const* ROW_NEED_SAVING = "saving";
