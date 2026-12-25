@@ -2085,8 +2085,8 @@ bool BGTactics::ExecuteWsgRoute()
 
     ValidateWsgRoute();
     UpdateWsgRouteLane();
-    // A corridor that leads past the gathering point goes on far behind it
-    if (IsNearWsgMuster())
+    // A corridor that leads past the gathering point, or past the person who asks, goes on far behind it
+    if (WalksWsgStraight())
         ClearWsgRoute();
     CheckWsgRouteProgress();
     LastMovement const& lastMove = AI_VALUE(LastMovement&, "last movement");
@@ -2115,7 +2115,7 @@ bool BGTactics::ExecuteWsgRoute()
     }
 
     // Nor does it jump down from the level it is to wait on
-    if (IsNearWsgMuster())
+    if (WalksWsgStraight())
         return false;
 
     WsgJumpResult jumpResult = WsJumpDown();
@@ -2124,12 +2124,21 @@ bool BGTactics::ExecuteWsgRoute()
     return jumpResult == WsgJumpResult::Moved;
 }
 
-bool BGTactics::IsNearWsgMuster()
+bool BGTactics::WalksWsgStraight()
 {
     constexpr float walksStraight = 150.0f;
     constexpr float sameLevel = 12.0f;
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
-    if (!task || !task->WaitsAt || bot->GetExactDist2d(task->WaitsAt->X, task->WaitsAt->Y) > walksStraight)
+    if (!task)
+        return false;
+
+    bool const isAtOrder =
+        task->Key.OrderedBy != BgSide::NO_MEMBER && (task->Key.Kind == BgSide::TaskKind::Escort || task->Height);
+    if (!task->WaitsAt && !isAtOrder)
+        return false;
+
+    BgSide::Point const spot = task->WaitsAt.value_or(task->At);
+    if (bot->GetExactDist2d(spot.X, spot.Y) > walksStraight)
         return false;
 
     PositionInfo goal = AI_VALUE(PositionMap&, "position")["bg objective"];
@@ -2154,7 +2163,7 @@ bool WsgObjectiveApproachAction::Execute(Event /*event*/) { return moveToObjecti
 
 bool WsgObjectiveCorridorAction::isUseful()
 {
-    return CanStartWsgRouteFallback() && !IsNearWsgMuster() && WsgObjectiveRouteAction::isUseful();
+    return CanStartWsgRouteFallback() && !WalksWsgStraight() && WsgObjectiveRouteAction::isUseful();
 }
 
 bool WsgObjectiveCorridorAction::Execute(Event /*event*/) { return selectObjectiveWp(vPaths_WS); }
@@ -2248,14 +2257,17 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
 {
     using BgSide::TaskKind;
     BattlegroundWS const* const warsong = bot->GetBattleground()->ToBattlegroundWS();
-    if (task.WaitsAt)
+    // The highest floor there
+    auto const fromAbove = [&](BgSide::Point const& at)
     {
         constexpr float aboveTerraces = 45.0f;
-        Position point(task.WaitsAt->X, task.WaitsAt->Y);
-        point.m_positionZ = bot->GetMap()->GetHeight(point.GetPositionX(), point.GetPositionY(),
-                                                     WS_ROAM_POS.GetPositionZ() + aboveTerraces);
+        return Position(at.X, at.Y,
+                        bot->GetMap()->GetHeight(at.X, at.Y, WS_ROAM_POS.GetPositionZ() + aboveTerraces));
+    };
+    if (task.WaitsAt)
+    {
         constexpr float musterSpread = 8.0f;
-        return bot->GetRandomPoint(point, musterSpread);
+        return bot->GetRandomPoint(fromAbove(*task.WaitsAt), musterSpread);
     }
     if (task.Key.AboutFlag && (task.Key.Kind == TaskKind::Recover || task.Key.Kind == TaskKind::Take))
     {
@@ -2269,6 +2281,17 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
     bool const isOrdered = task.Key.OrderedBy != BgSide::NO_MEMBER;
     if (task.Key.Kind != TaskKind::Carry && task.Key.Kind != TaskKind::Reserve && !isOrdered)
         return std::nullopt;
+
+    // Under the terraces lie tunnels: only who asked for it, or where they stood, tells which floor is meant
+    if (isOrdered && task.Key.Kind == TaskKind::Escort)
+    {
+        Player const* const person =
+            ObjectAccessor::GetPlayer(*bot, ObjectGuid::Create<HighGuid::Player>(task.Key.OrderedBy));
+        return person ? person->GetPosition() : fromAbove(task.At);
+    }
+
+    if (task.Height)
+        return Position(task.At.X, task.At.Y, *task.Height);
 
     constexpr float roomRadius = 80.0f;
     constexpr float reserveSpread = 15.0f;

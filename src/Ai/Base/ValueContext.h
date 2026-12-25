@@ -282,6 +282,7 @@ public:
         creators["next rpg action"] = &ValueContext::next_rpg_action;
         creators["talk target"] = &ValueContext::talk_target;
         creators["pull target"] = &ValueContext::pull_target;
+        creators["ordered vehicle"] = &ValueContext::ordered_vehicle;
         creators["pull strategy target"] = &ValueContext::pull_strategy_target;
         creators["focus heal targets"] = &ValueContext::focus_heal_targets;
         creators["group"] = &ValueContext::group;
@@ -567,6 +568,11 @@ private:
     static UntypedValue* talk_target(PlayerbotAI* botAI) { return new TalkTargetValue(botAI); }
     static UntypedValue* next_rpg_action(PlayerbotAI* botAI) { return new NextRpgActionValue(botAI); }
     static UntypedValue* pull_target(PlayerbotAI* botAI) { return new PullTargetValue(botAI); }
+    // The vehicle that it boarded at its player's word
+    static UntypedValue* ordered_vehicle(PlayerbotAI* botAI)
+    {
+        return new ManualSetValue<ObjectGuid>(botAI, ObjectGuid::Empty, "ordered vehicle");
+    }
     static UntypedValue* pull_strategy_target(PlayerbotAI* botAI) { return new PullStrategyTargetValue(botAI); }
     static UntypedValue* focus_heal_targets(PlayerbotAI* botAI) { return new FocusHealTargetValue(botAI); }
 

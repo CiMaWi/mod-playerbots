@@ -180,7 +180,8 @@ bool StrandTaskAction::Drive(BattlegroundSA& strand, Task const* task)
         return true;
     }
 
-    if (!task || task->Key.Kind != TaskKind::Crew || !task->DriveTo || Strand::Burns(*base))
+    // It is driven to its end: the driver gets out of it alive, and a new one comes only for one that is destroyed
+    if (!task || task->Key.Kind != TaskKind::Crew || !task->DriveTo)
     {
         bot->ExitVehicle();
         return true;
@@ -232,7 +233,7 @@ bool StrandTaskAction::Man(BattlegroundSA& strand, uint32 first, uint32 last)
     for (uint32 number = first; number <= last; ++number)
     {
         Creature* const engine = strand.GetBgMap()->GetCreature(strand.BgCreatures[number]);
-        if (!IsEmpty(engine) || Strand::Burns(*engine) || bot->GetExactDist2d(engine) > least)
+        if (!IsEmpty(engine) || bot->GetExactDist2d(engine) > least)
             continue;
 
         least = bot->GetExactDist2d(engine);

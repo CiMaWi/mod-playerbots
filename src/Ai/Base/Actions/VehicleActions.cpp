@@ -25,6 +25,9 @@ constexpr float GUN_YARDS = 95.0f;   // from the walls to where engines stand be
 constexpr uint32 GUN_SHOT = 67452;
 constexpr uint32 MOST_GUNNERS = 4;  // of a side
 
+// The side's plan says who drives; without one whoever stands beside an engine
+bool Drives(std::optional<BgSide::Task> const& task) { return !task || task->Key.Kind == BgSide::TaskKind::Crew; }
+
 // The enemy's engine with a driver nearest to a unit, within a reach
 Unit* EngineBefore(Player const* bot, Unit const* from, float least = GUN_YARDS)
 {
@@ -83,14 +86,18 @@ bool EnterVehicleAction::Execute(Event event)
         Vehicle* veh = vehicleBase->GetVehicleKit();
         if (vehicleBase->IsVehicle() && veh && veh->GetAvailableSeatCount())
         {
-            return EnterVehicle(vehicleBase, false);
+            if (!EnterVehicle(vehicleBase, false))
+                return false;
+
+            SET_AI_VALUE(ObjectGuid, "ordered vehicle", vehicleBase->GetGUID());
+            return true;
         }
         return false;
     }
 
-    // The side's plan says who drives; a gun is for whoever stands beside it
+    // A gun is for whoever stands beside it
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
-    bool const drives = !task || task->Key.Kind == BgSide::TaskKind::Crew;
+    bool const drives = Drives(task);
 
     GuidVector npcs = AI_VALUE(GuidVector, "nearest vehicles");
     for (GuidVector::iterator i = npcs.begin(); i != npcs.end(); i++)
@@ -187,21 +194,28 @@ bool EnterVehicleAction::FireGun()
     return engine && botAI->CastVehicleSpell(GUN_SHOT, engine);
 }
 
-bool LeaveVehicleAction::Execute(Event /*event*/)
+// A driver keeps the engine to its end, also when it burns: he gets out of it alive, and a new one comes only for one
+// that the enemy has destroyed. A gunner stays while there is something to shoot at, and whoever boarded at its
+// player's word until its player says otherwise
+bool LeaveVehicleAction::Stays(Unit const& vehicle)
+{
+    constexpr float backBeforeGun = 20.0f;
+    if (vehicle.GetGUID() == AI_VALUE(ObjectGuid, "ordered vehicle"))
+        return true;
+
+    if (vehicle.GetEntry() == NPC_KEEP_CANNON)
+        return EngineBefore(bot, &vehicle, GUN_YARDS + backBeforeGun);
+
+    return Drives(AI_VALUE(std::optional<BgSide::Task>, "side task"));
+}
+
+bool LeaveVehicleAction::Execute(Event event)
 {
     Vehicle* myVehicle = bot->GetVehicle();
     if (!myVehicle)
         return false;
 
-    // A driver of the side's plan leaves an engine that burns, or when nobody needs engines any more
-    constexpr float burns = 15.0f;
-    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
-    if (task && task->Key.Kind == BgSide::TaskKind::Crew && myVehicle->GetBase()->GetEntry() != NPC_KEEP_CANNON &&
-        myVehicle->GetBase()->GetHealthPct() > burns)
-        return false;
-
-    // A gunner stays while there is something to shoot at
-    if (myVehicle->GetBase()->GetEntry() == NPC_KEEP_CANNON && EngineBefore(bot, myVehicle->GetBase()))
+    if (!event.getOwner() && Stays(*myVehicle->GetBase()))
         return false;
 
     VehicleSeatEntry const* seat = myVehicle->GetSeatForPassenger(bot);

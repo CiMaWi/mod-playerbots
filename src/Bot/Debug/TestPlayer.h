@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -120,6 +121,9 @@ public:
     // <word>
     static bool HandleAimCommand(ChatHandler* handler, char const* args);
     static bool HandleFollowCommand(ChatHandler* handler, char const* args);
+    // Battlegrounds VB35, the bridge row side_order with the bridge off: `order [as=<test player>]
+    // guard|take|help|come|free [number] [place]` asks the bots of its side, without a place for where it stands
+    static bool HandleOrderCommand(ChatHandler* handler, char const* args);
     static bool HandleWalkCommand(ChatHandler* handler, char const* args);
     static bool HandleQuestCommand(ChatHandler* handler, char const* args);
     static bool HandleAcceptCommand(ChatHandler* handler, char const* args);
@@ -199,6 +203,7 @@ private:
         bool BattlegroundQueue(ChatHandler* handler, uint32 type);
         bool Charter(ChatHandler* handler, std::string const& botName, uint8 type, bool check);
         bool OpenReadyCheck(ChatHandler* handler, std::string const& target);
+        bool OrderSide(ChatHandler* handler, std::istringstream& words);
         void Update(uint32 diff);
         void Reset();
 

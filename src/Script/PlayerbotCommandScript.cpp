@@ -122,6 +122,7 @@ public:
             {"take", TestPlayerMgr::HandleTakeCommand, SEC_GAMEMASTER, Console::Yes},
             {"aim", TestPlayerMgr::HandleAimCommand, SEC_GAMEMASTER, Console::Yes},
             {"follow", TestPlayerMgr::HandleFollowCommand, SEC_GAMEMASTER, Console::Yes},
+            {"order", TestPlayerMgr::HandleOrderCommand, SEC_GAMEMASTER, Console::Yes},
             {"quest", TestPlayerMgr::HandleQuestCommand, SEC_GAMEMASTER, Console::Yes},
             {"charter", TestPlayerMgr::HandleCharterCommand, SEC_GAMEMASTER, Console::Yes},
             {"accept", TestPlayerMgr::HandleAcceptCommand, SEC_GAMEMASTER, Console::Yes},

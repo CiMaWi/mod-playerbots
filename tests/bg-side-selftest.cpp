@@ -1398,6 +1398,26 @@ void TestOrderHands()
     {
         Board board;
         fill(board);
+        Member const& person = board.State.Members[12];
+        auto const height = [&](OrderKind kind)
+        {
+            OrderBook book;
+            Order order{person.Id, kind, false, NO_PLACE, {-500.0f, -500.0f}, 1};
+            order.Height = 352.0f;
+            book.Give(order, board.State.NowMs);
+            std::vector<Task> tasks = ListTasks(board.State, board.Rules, board.Goal);
+            book.Write(board.State, tasks);
+            Check(tasks.front().Asker == person.Id, "the order stands first");
+            return tasks.front().Height;
+        };
+        Check(height(OrderKind::Guard) == 352.0f, "a spot is meant at the height it was named at");
+        Check(!height(OrderKind::WithMe), "who comes along goes by where the person is now");
+        for (Task const& task : ListTasks(board.State, board.Rules, board.Goal))
+            Check(!task.Height, "the plan's own tasks have no height");
+    }
+    {
+        Board board;
+        fill(board);
         OrderBook book;
         MemberId const person = board.State.Members[12].Id;
         book.Give({person, OrderKind::Take, false, ST, AT[ST], 3}, board.State.NowMs);

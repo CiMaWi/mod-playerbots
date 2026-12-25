@@ -681,7 +681,9 @@ void SidePlan::NoteArrivals(SideMatch const& match, uint32 nowMs)
             continue;
         holder.There = true;
         WorldLog::Decision(IdOf(player), DecisionKind::SideTask, "there", WordOf(holder.Task->Key.Kind),
-                           getMSTimeDiff(holder.SinceMs, nowMs) / SECOND_MS, {{"place", PlaceNumber(holder.Task->Key)}},
+                           getMSTimeDiff(holder.SinceMs, nowMs) / SECOND_MS,
+                           {{"place", PlaceNumber(holder.Task->Key)},
+                            {"side", static_cast<float>(player->GetBgTeamId())}},
                            _match);
     }
 }
@@ -743,6 +745,7 @@ SidePlan::Asked SidePlan::Ask(Player* person, OrderKind kind, std::string const&
     order.Kind = kind;
     order.Leads = person->GetGroup() && person->GetGroup()->IsLeader(person->GetGUID());
     order.At = {person->GetPositionX(), person->GetPositionY()};
+    order.Height = person->GetPositionZ();
     order.Number = number;
     if (!place.empty() && kind != OrderKind::Free && kind != OrderKind::WithMe)
     {
@@ -756,6 +759,7 @@ SidePlan::Asked SidePlan::Ask(Player* person, OrderKind kind, std::string const&
             return Asked::NoPlace;
 
         order.At = marks[match.Index].At;
+        order.Height.reset();
     }
 
     if (!_sides[person->GetBgTeamId()].Orders.Give(order, getMSTime()))

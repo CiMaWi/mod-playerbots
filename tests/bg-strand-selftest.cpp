@@ -325,6 +325,21 @@ void TestGathering()
     Check(holds(100000) && !holds(160000), "and anew at the next attack");
 }
 
+void TestParks()
+{
+    Point const first = {1500, 0};
+    Point const second = {1500, 78};
+    std::vector<Strand::Engine> engines = {{first, first}, {second, second}};
+    Strand::Park park = Strand::ParkOf(first, engines);
+    Check(park.Waiting == 2 && park.At.Y == first.Y, "both engines of a park wait, 78 yd from each other");
+    engines.erase(engines.begin());
+    park = Strand::ParkOf(first, engines);
+    Check(park.Waiting == 1 && park.At.Y == second.Y, "with the first gone the crew goes to the second");
+    engines[0].At = {1400, 78};
+    park = Strand::ParkOf(first, engines);
+    Check(!park.Waiting && park.At.Y == first.Y, "one left on the way is not waited for");
+}
+
 void TestFuse()
 {
     Check(!Strand::TakesFuse(5, 0, 0), "nobody knows of a charge the moment it is laid");
@@ -341,6 +356,7 @@ int main()
     TestDefence();
     TestGathering();
     TestFuse();
+    TestParks();
     std::printf("bg-strand selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
