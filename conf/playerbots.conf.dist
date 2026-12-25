@@ -2208,8 +2208,8 @@ Playerbots.PvpGear.Buy.CheckIntervalMinutes = 60
 # Default: 5
 Playerbots.PvpGear.Buy.BatchPerTick = 5
 
-# Hidden bot skill. Every bot gets a persistent skill 1-99 at its first login (normal distribution, mean 50,
-# sd 15, rounded and clamped, seeded from the bot's guid so a reset reproduces it), stored in the playerbots table
+# Hidden bot skill. Every bot gets a persistent skill 1-99 at its first login (see Playerbots.Skill.Distribution;
+# seeded from the bot's guid so a reset reproduces it), stored in the playerbots table
 # playerbots_bot_profile. All profiles are loaded with one query at startup; a bot login reads memory only, new rows
 # are written asynchronously. The skill is hidden: only the GM command
 # .playerbots skill [<bot> [set <1-99>]] and the PvP test harness records show it.
@@ -2231,12 +2231,13 @@ Playerbots.Skill.NoticeWindowMs = 1500
 # Skill distribution. Every bot keeps a fixed percentile (from its guid, stored in playerbots_bot_profile.percentile);
 # its skill is that percentile mapped through this distribution, rounded and clamped to 1-99. Changing the
 # distribution or its parameters only stretches or shrinks the spread at the next start: every bot keeps its rank.
-#    normal  = mean Mean, standard deviation Sd (default 50 and 15: exactly the skills rolled before; config table
-#              rows, documented at SkillConfig)
-#    uniform = evenly from Min to Max
+#    uniform = evenly from Min to Max (default): as many weak and strong bots as middling ones, so an arena ladder is
+#              lively over its whole range
+#    normal  = mean Mean, standard deviation Sd (50 and 15; config table rows, documented at SkillConfig): most bots
+#              in the middle, as among people
 # The GM command .playerbots skill <bot> set <1-99> sets the skill and the matching percentile. .playerbots skill
 # selftest checks the mapping.
-Playerbots.Skill.Distribution = normal
+Playerbots.Skill.Distribution = uniform
 Playerbots.Skill.Min = 1
 Playerbots.Skill.Max = 99
 
@@ -2291,9 +2292,9 @@ Playerbots.Skill.StyleSpread = 0
 # Attributes (G0j): the hidden skill is a bot's latent general ability, and each bot draws eight abilities and four
 # personality traits from it (hidden: only .playerbots skill <bot> and .playerbots tactics show <bot> list them). In
 # normal scores an attribute is z = Loading x z_skill + Spread x sqrt(1 - Loading^2) x e, where z_skill is the skill's
-# score through Playerbots.Skill.Distribution and e the attribute's own part: a standard normal from the guid hash,
-# drawn at each skill load (login, .playerbots skill set; no per-tick cost), correlated with the other own parts by the
-# Corr entries. An ability goes back onto the 1-99 scale through the same distribution; a trait is
+# score, (skill - 50) / 15 whatever the distribution above is, and e the attribute's own part: a standard normal from
+# the guid hash, drawn at each skill load (login, .playerbots skill set; no per-tick cost), correlated with the other
+# own parts by the Corr entries. An ability goes back onto the 1-99 scale the same way; a trait is
 # 50 + 50 x clamp(z / 3, -1, 1), its Spread inside z once (Spread 1: three standard deviations reach 0 or 100).
 #   Abilities (1-99) and what reads them: Speed the natural reaction's draw (ReactionParams.h); Focus the
 #     notice miss chance (NoticeMissPercentAtSkill*); Knowledge the tactics' KnownFromSkill test (KnowledgeSpread's

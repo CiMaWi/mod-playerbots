@@ -18,7 +18,7 @@
 // What a bot's hidden skill derives (BotSkill keeps one). Free of game types, so a selftest compiles it.
 struct BotSkillProfile
 {
-    BotAttributeValues attributes = ComputeBotAttributes(BotAttributeParams(), SkillDistributionParams(), 0, 0, 0);
+    BotAttributeValues attributes = ComputeBotAttributes(BotAttributeParams(), 0, 0, 0);
     TacticGateState tacticGate = ComputeTacticGate(TacticGateParams(), {}, 0, 0);
     ReactionState reactionState;
     ReactionTypeState reactionTypes;
@@ -35,9 +35,7 @@ inline BotSkillProfile ComputeBotSkillProfile(SkillConfig const& skillConfig, Bo
     BotSkillProfile profile;
     // The attributes from the skill and the guid (BotAttributes.h).
     // DT.14: the learnable ones read the (grown) skill, the fixed ones the first roll (G6b; the skill without growth)
-    SkillDistributionParams const distribution{skillConfig.DistributionUniform, skillConfig.Mean, skillConfig.Sd,
-                                               skillConfig.Min, skillConfig.Max};
-    profile.attributes = ComputeBotAttributes(attributeParams, distribution, skill, firstRoll, guid);
+    profile.attributes = ComputeBotAttributes(attributeParams, skill, firstRoll, guid);
     // The tactic gate from the knowledge, discipline, grit and style attributes (skill 0: full ability)
     bool const styled = style && skill != 0;
     if (styled)
