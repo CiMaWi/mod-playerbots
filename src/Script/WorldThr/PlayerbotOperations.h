@@ -15,6 +15,7 @@
 #include "BattleGroundJoinAction.h"
 #include "BotArenaTeams.h"
 #include "BotKind.h"
+#include "Event.h"
 #include "Group.h"
 #include "GroupMgr.h"
 #include "GuildMgr.h"
@@ -28,6 +29,7 @@
 #include "Playerbots.h"
 #include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
+#include "SendMailAction.h"
 #include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "UseMeetingStoneAction.h"
@@ -347,6 +349,45 @@ private:
     bool _summon;
     bool _answered;
     std::string _grouped;
+};
+
+// A bot's "sendmail" (SendMailAction), whole on the world thread: it writes the receiver's mailbox
+class SendMailOperation : public PlayerbotOperation
+{
+public:
+    SendMailOperation(ObjectGuid botGuid, ObjectGuid askerGuid, std::string text)
+        : _botGuid(botGuid), _askerGuid(askerGuid), _text(std::move(text))
+    {
+    }
+
+    bool Execute() override
+    {
+        Player* bot = ObjectAccessor::FindPlayer(_botGuid);
+        PlayerbotAI* botAI = bot ? PlayerbotsMgr::instance().GetPlayerbotAI(bot) : nullptr;
+        if (!botAI)
+            return false;
+
+        // An asker gone by now is not the same as none: nothing happens
+        Player* asker = _askerGuid.IsEmpty() ? nullptr : ObjectAccessor::FindPlayer(_askerGuid);
+        if (!_askerGuid.IsEmpty() && !asker)
+            return false;
+
+        SendMailAction action(botAI);
+        return action.Execute(Event("sendmail", _text, asker));
+    }
+
+    ObjectGuid GetBotGuid() const override { return _botGuid; }
+
+    uint32 GetPriority() const override { return 50; }
+
+    std::string GetName() const override { return "SendMail"; }
+
+    bool IsValid() const override { return ObjectAccessor::FindPlayer(_botGuid) != nullptr; }
+
+private:
+    ObjectGuid _botGuid;
+    ObjectGuid _askerGuid;
+    std::string _text;
 };
 
 // Groups-2 GR18: a random bot's planner answered a person's invitation (PlannerService's AnswerPersonInvite, the bot's

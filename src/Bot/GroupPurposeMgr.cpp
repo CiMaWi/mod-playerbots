@@ -464,6 +464,7 @@ public:
     void OnRemoveMember(Group* group, ObjectGuid guid, RemoveMethod method, ObjectGuid /*kicker*/,
                         char const* /*reason*/) override
     {
+        PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr OnRemoveMember");
         if (!group)
             return;
         if (method == GROUP_REMOVEMETHOD_KICK)
@@ -475,6 +476,7 @@ public:
     // A disbanded group's id is handed out again after a restart (GroupMgr): its purpose ends at once (cancelled)
     void OnDisband(Group* group) override
     {
+        PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr OnDisband");
         if (group)
             GroupPurposeMgr::Instance().QueueDisband(group->GetGUID().GetCounter());
     }
