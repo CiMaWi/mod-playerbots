@@ -723,6 +723,8 @@ bool NewRpgBaseAction::InteractWithNpcOrGameObjectForQuest(ObjectGuid guid)
             {
                 AcceptQuest(quest, guid);
                 Planner::NoteBusiness(botAI);
+                if (bot->GetQuestStatus(questId) != QUEST_STATUS_NONE)
+                    Planner::NoteGiverDone(botAI, guid);
                 if (onOrder)
                     Planner::NotePickup(botAI, true, true);
                 if (botAI->GetMaster())
@@ -754,6 +756,7 @@ bool NewRpgBaseAction::HandInQuest(Quest const* quest, ObjectGuid guid)
     if (!TurnInQuest(quest, guid) || bot->GetQuestStatus(quest->GetQuestId()) == QUEST_STATUS_COMPLETE)
         return false;
     Planner::NoteBusiness(botAI);
+    Planner::NoteGiverDone(botAI, guid);
     if (botAI->GetMaster())
         botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
             "new_rpg_quest_rewarded", "Quest rewarded %quest", {{"%quest", ChatHelper::FormatQuest(quest)}}));
@@ -990,7 +993,7 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
         if (TestProbe::On(botAI->testConstraints))
             LOG_INFO("playerbots", "[Probe] {} giver {} given up: interacts {} at {:.1f} yd", bot->GetName(),
                      object->GetEntry(), bot->CanInteractWithQuestGiver(object), bot->GetDistance(object));
-        memo.skippedQuestGivers[npcOrGo] = getMSTime();
+        Planner::NoteGiverSkipped(botAI, npcOrGo);
         memo.questGiver.Clear();
         return false;
     }
@@ -1022,7 +1025,7 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
     if (AwaitsCalled() && object->IsCreature() && !object->ToCreature()->GetSpawnId())
         return true;
     // Its stand point is not carried: skipped as a giver given up on
-    memo.skippedQuestGivers[npcOrGo] = getMSTime();
+    Planner::NoteGiverSkipped(botAI, npcOrGo);
     memo.questGiver.Clear();
     return false;
 }
@@ -1032,7 +1035,7 @@ void NewRpgBaseAction::SkipApproachedGiver()
     // The next giver in reach (or none) answers on the next read, not the skipped one until the value's next turn
     RpgMemos& memo = botAI->rpgMemos;
     if (!memo.questGiver.IsEmpty())
-        memo.skippedQuestGivers[memo.questGiver] = getMSTime();
+        Planner::NoteGiverSkipped(botAI, memo.questGiver);
     memo.questGiver.Clear();
     approachWalk.reset();
     context->GetValue<ObjectGuid>("new rpg quest giver")->Reset();

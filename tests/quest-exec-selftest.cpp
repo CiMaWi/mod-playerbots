@@ -1694,16 +1694,9 @@ void UseChains()
     Check(REAL()(nowhere).act == Act::NoPlace, "a summon without an anchor's place: no_place");
 }
 
-// Questing-3 QT11: a skipped giver comes back after its time; the nearest giver that offers, over both lists
+// Questing-3 QT11: the giver the bot walks to stays its giver; the nearest giver that offers, over both lists
 void Givers()
 {
-    std::unordered_map<int, std::uint32_t> skips{{7, 1000}, {8, 0xFFFFFF00u}};
-    Check(GiverSkipped(skips, 7, 1000 + GIVER_SKIP_MS - 1) && skips.count(7), "a skipped giver stays skipped");
-    Check(!GiverSkipped(skips, 7, 1000 + GIVER_SKIP_MS) && !skips.count(7),
-          "its time over: offered again, the entry dropped");
-    Check(GiverSkipped(skips, 8, 500), "the skip holds across the clock's wrap");
-    Check(!GiverSkipped(skips, 9, 500), "a giver never skipped");
-
     Check(GiverHeld(1000, 1000 + GIVER_HELD_MS) && !GiverHeld(1000, 1001 + GIVER_HELD_MS),
           "the giver last tried is the bot's until the pause is over");
     Check(GiverHeld(0xFFFFFF00u, 500), "held across the clock's wrap");

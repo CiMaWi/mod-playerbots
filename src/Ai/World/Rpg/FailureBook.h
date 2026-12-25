@@ -398,12 +398,24 @@ inline void Gold(Book& book, std::uint64_t gold, std::uint64_t nowMs)
             Detail::End(entry, nowMs);
 }
 
-// An order sends the bot to the giver
+// An order sends the bot to the givers `match(guid)` names. Returns how many entries that still held it ended
+template <typename Match>
+std::size_t OrderedToWhere(Book& book, Match const& match, std::uint64_t nowMs)
+{
+    std::size_t ended = 0;
+    for (Entry& entry : book.entries)
+        if (entry.subject.kind == SubjectKind::Giver && Ends(ORDER, entry.cause) && nowMs < entry.untilMs &&
+            match(entry.subject.id))
+        {
+            Detail::End(entry, nowMs);
+            ++ended;
+        }
+    return ended;
+}
+
 inline void OrderedTo(Book& book, std::uint64_t giver, std::uint64_t nowMs)
 {
-    for (Entry& entry : book.entries)
-        if (entry.subject == Subject{SubjectKind::Giver, giver} && Ends(ORDER, entry.cause))
-            Detail::End(entry, nowMs);
+    OrderedToWhere(book, [giver](std::uint64_t id) { return id == giver; }, nowMs);
 }
 
 // Finds the credits: each quest an entry names whose progress rose since the last read gets one. `progressOf(quest)`:

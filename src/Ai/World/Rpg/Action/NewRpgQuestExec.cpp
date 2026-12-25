@@ -705,7 +705,8 @@ bool DropOrderEnderSkips(PlayerbotAI* botAI, Planner::QuestOrder const& order)
                                                 index->places[at].isObject == giver.IsGameObject();
                                      });
     };
-    return Planner::QuestFieldExec::DropEnderSkips(botAI->rpgMemos.skippedQuestGivers, order, isEnder) > 0;
+    return Planner::EndGiverSkips(botAI, [&order, &isEnder](ObjectGuid const& giver)
+                                  { return Planner::QuestFieldExec::ExpectedEnder(order, giver, isEnder); });
 }
 }  // namespace
 

@@ -29,6 +29,7 @@
 enum NewRpgStatus : int;
 
 class ChatHandler;
+class ObjectGuid;
 class Player;
 struct CreatureTemplate;
 struct ItemTemplate;
@@ -296,6 +297,14 @@ void NoteLiving(PlayerbotAI* botAI, QuestOrderRun const& run, std::vector<QuestF
 // held; `strikes`: away in a row
 bool NoteEnderLook(PlayerbotAI* botAI, std::uint32_t quest, std::optional<std::uint64_t> holdMs,
                    std::uint32_t& strikes);
+// A quest giver given up on, or one whose stand point is not carried, joins the book of failures
+void NoteGiverSkipped(PlayerbotAI* botAI, ObjectGuid const& giver);
+// Whether the book keeps the bot from the giver
+bool GiverRefused(PlayerbotAI* botAI, ObjectGuid const& giver);
+// A talk with the giver took or handed in a quest: what failed there is forgotten (CN.25)
+void NoteGiverDone(PlayerbotAI* botAI, ObjectGuid const& giver);
+// An order sends the bot to the givers `match` names: their skips end. True: one still held
+bool EndGiverSkips(PlayerbotAI* botAI, std::function<bool(ObjectGuid const&)> const& match);
 // A gather status given up for danger: the zone joins the book of failures
 void NoteGatherDanger(PlayerbotAI* botAI, std::uint32_t zone);
 // The zones whose gathering the book refuses the bot, sorted

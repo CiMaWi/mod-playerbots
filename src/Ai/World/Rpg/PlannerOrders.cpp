@@ -586,6 +586,46 @@ void NoteLiving(PlayerbotAI* botAI, QuestOrderRun const& run, std::vector<QuestF
     }
 }
 
+void NoteGiverSkipped(PlayerbotAI* botAI, ObjectGuid const& giver)
+{
+    Player* const bot = botAI->GetBot();
+    if (!bot)
+        return;
+    GoalApply::BotGoals& goals = GoalsOf(botAI, bot);
+    FailureBook::Failure failure;
+    failure.subject = {FailureBook::SubjectKind::Giver, giver.GetRawValue()};
+    failure.cause = FailureBook::Cause::GiverSkipped;
+    failure.level = bot->GetLevel();
+    failure.writtenMs = getMSTime();
+    SettleFailures(bot, goals);
+    GoalApply::NoteFailure(goals, failure, GameMs());
+}
+
+bool GiverRefused(PlayerbotAI* botAI, ObjectGuid const& giver)
+{
+    Player* const bot = botAI->GetBot();
+    if (!botAI->planner.goals || !bot)
+        return false;
+    return FailureBook::RefusedBy(botAI->planner.goals->failures,
+                                  {FailureBook::SubjectKind::Giver, giver.GetRawValue()},
+                                  {bot->GetLevel(), FailureBook::Question::Work, false, {}}, GameMs()) != nullptr;
+}
+
+void NoteGiverDone(PlayerbotAI* botAI, ObjectGuid const& giver)
+{
+    if (botAI->planner.goals)
+        FailureBook::Success(botAI->planner.goals->failures, {FailureBook::SubjectKind::Giver, giver.GetRawValue()});
+}
+
+bool EndGiverSkips(PlayerbotAI* botAI, std::function<bool(ObjectGuid const&)> const& match)
+{
+    if (!botAI->planner.goals)
+        return false;
+    return FailureBook::OrderedToWhere(
+               botAI->planner.goals->failures, [&match](std::uint64_t giver) { return match(ObjectGuid(giver)); },
+               GameMs()) > 0;
+}
+
 void NoteGatherDanger(PlayerbotAI* botAI, std::uint32_t zone)
 {
     Player* const bot = botAI->GetBot();

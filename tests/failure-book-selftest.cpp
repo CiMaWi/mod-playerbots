@@ -430,6 +430,21 @@ void CheckSpecials(Counts& counts, std::uint64_t start)
                  name + "a giver's whole guid");
 }
 
+// CN24e2a: an order ends the skips of the givers it names, and only those that still hold
+void CheckOrderedToGivers(Counts& counts, std::uint64_t start)
+{
+    Book book;
+    Add(book, FailureOf(EXPECTED[10], 100), start);  // giver skipped
+    Add(book, FailureOf(EXPECTED[10], 200), start);
+    Add(book, FailureOf(EXPECTED[11], 300), start);  // giver gone: no order ends it
+    auto const named = [](std::uint64_t giver) { return giver != 200; };
+    counts.Check(OrderedToWhere(book, named, start) == 1 && !Refused(book, {SubjectKind::Giver, 100}, Lone(), start) &&
+                     Refused(book, {SubjectKind::Giver, 200}, Lone(), start) &&
+                     Refused(book, {SubjectKind::Giver, 300}, Lone(), start),
+                 "an order to givers: the named skips end, others and a gone giver stay");
+    counts.Check(OrderedToWhere(book, named, start) == 0, "an order to givers: an ended skip is not counted again");
+}
+
 void CheckEviction(Counts& counts, std::uint64_t start)
 {
     auto const full = [start]
@@ -676,6 +691,7 @@ int main()
         for (Expected const& row : EXPECTED)
             CheckRow(counts, row, start);
         CheckSpecials(counts, start);
+        CheckOrderedToGivers(counts, start);
         CheckEviction(counts, start);
         CheckNoLoop(counts, start);
         CheckReads(counts, start);
