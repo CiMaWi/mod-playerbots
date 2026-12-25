@@ -85,6 +85,20 @@ struct Joiner
     JoinClause clause = JoinClause::None;
 };
 
+// A pull (awareness-supervised INTERFACE.md §5): where the target shall notice the bot, or is shot from, and where the
+// bot fights it
+struct PullPoints
+{
+    bool shoots = false;
+    float openX = 0.0f;
+    float openY = 0.0f;
+    float openZ = 0.0f;
+    float standX = 0.0f;
+    float standY = 0.0f;
+    float standZ = 0.0f;
+    float healthLost = 0.0f;  // TargetAnswer's, of the fight there
+};
+
 // The fight as it would stand; strengths in thousandths
 struct TargetAnswer
 {
@@ -98,9 +112,16 @@ struct TargetAnswer
     // AV4a (AV.25): the share of its health the bot's side loses in this fight, at most 1: (`weight` / the side's
     // strength at full health) squared, the worth's own equation (WorthOf). 0 for an unknown target
     float healthLost = 0.0f;
+    std::uint8_t mates = 0;  // the units beside the asking one that would fight with it, its own pet not counted
+    // AV7b (AV.53), set by Awareness::JudgeTarget for a caller that asks for a pull: the target is left as `many`, but
+    // can be drawn out of its group. `take` stays false. Without `planned` it is too far off to look for the points
+    bool pull = false;
+    bool planned = false;
+    PullPoints points;
+    bool asks = false;  // Unknown only because the pull is not looked for yet: ask again
 };
 
-constexpr char const* Word(TargetAnswer const& answer) { return answer.take ? "take" : "leave"; }
+constexpr char const* Word(TargetAnswer const& answer) { return answer.take ? "take" : answer.pull ? "pull" : "leave"; }
 
 // AW14: a caller's row about a candidate it leaves comes at most once per candidate and this many seconds
 constexpr std::int64_t TARGET_ROW_SECONDS = 60;
@@ -112,8 +133,7 @@ constexpr bool RowDue(std::int64_t lastWrite, std::int64_t now)
 }
 
 // AW53 (§3.9 part 3): the approach, the segment from the place of the unit that would attack to the place it fights
-// from (the target's, until phase D's pull place replaces that end); its height runs linear from one end's to the
-// other's
+// from (the target's, or a pull's places: PullWay); its height runs linear from one end's to the other's
 struct Approach
 {
     float fromX = 0.0f;
@@ -305,6 +325,14 @@ inline Approach ApproachOf(Picture const& picture, std::int16_t self, std::int16
     return approach;
 }
 
+// The bot's way of a pull, instead of the one approach to the target's place: the pieces to where it opens, the last
+// one from there to where it fights. Only that one's end is asked for the sight of a unit the bot does not see
+struct PullWay
+{
+    Approach const* pieces = nullptr;
+    std::size_t count = 0;
+};
+
 // AT1b: a picture's units as bits, for the end's sight of one judgement (AsTaken's `endBlind`)
 static_assert(PICTURE_SIZE <= 32, "a unit's bit must fit in 32 bits");
 constexpr std::uint32_t UnitBit(std::size_t slot) { return std::uint32_t(1) << slot; }
@@ -386,16 +414,26 @@ inline std::uint32_t EndRaysWanted(Picture const& picture, std::int16_t target, 
 // 3. Each ally that stands by `self` (StandsBy) and fights nobody is given the target
 // AT1b: the units of `endBlind` (UnitBit) are not seen from the approach's end (EndRaysWanted, Awareness::EndBlindIn).
 // AT2a: `clauses`, when given, gets each unit of `joined` its clause at the same index; AT6a: a unit of `joins` marked
-// in `joins.formation` joins as Formation, the others of `joins` as Call
+// in `joins.formation` joins as Formation, the others of `joins` as Call. AV7b: with a `pull` of the bot the approach
+// is that way, and both stand at its end; `joins` are then the calls the target makes on it (Awareness::PullJoiners)
 inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t target, UnitList const& joins,
-                       UnitList& joined, std::uint32_t endBlind = 0, JoinClause* clauses = nullptr)
+                       UnitList& joined, std::uint32_t endBlind = 0, JoinClause* clauses = nullptr,
+                       PullWay const& pull = {})
 {
     Picture taken = picture;
     bool const bot = self == THE_BOT;
+    bool const pulled = bot && pull.count;
+    if (pulled)
+    {
+        Approach const& last = pull.pieces[pull.count - 1];
+        taken.self.x = taken.units[target].x = last.toX;
+        taken.self.y = taken.units[target].y = last.toY;
+        taken.self.z = taken.units[target].z = last.toZ;
+    }
     Seen const& aim = picture.units[target];
     std::uint64_t const selfGuid = bot ? picture.self.guid : picture.units[self].guid;
-    float const selfX = bot ? picture.self.x : picture.units[self].x;
-    float const selfY = bot ? picture.self.y : picture.units[self].y;
+    float const selfX = bot ? taken.self.x : picture.units[self].x;
+    float const selfY = bot ? taken.self.y : picture.units[self].y;
     auto setFight = [&taken](std::size_t slot, std::uint64_t guid, std::int16_t ref)
     {
         taken.units[slot].busy = Busy::Fighting;
@@ -438,15 +476,15 @@ inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t t
                 join(slot, (joins.formation & UnitBit(slot)) ? JoinClause::Formation : JoinClause::Call);
             }
         Approach const approach = ApproachOf(picture, self, target);
+        PullWay const way = pulled ? pull : PullWay{&approach, 1};
         for (std::size_t i = 0; i < picture.count; ++i)
-        {
-            if (given[i] || Fights(picture.units[i]))
-                continue;
-            JoinClause const clause =
-                ApproachClause(picture.units[i], approach, picture.units[i].endSees && !(endBlind & UnitBit(i)));
-            if (clause != JoinClause::None)
-                join(i, clause);
-        }
+            for (std::size_t p = 0; p < way.count && !given[i] && !Fights(picture.units[i]); ++p)
+            {
+                bool const endSees = p + 1 == way.count && picture.units[i].endSees && !(endBlind & UnitBit(i));
+                JoinClause const clause = ApproachClause(picture.units[i], way.pieces[p], endSees);
+                if (clause != JoinClause::None)
+                    join(i, clause);
+            }
     }
     for (std::size_t i = 0; i < picture.count; ++i)
     {
@@ -486,9 +524,10 @@ constexpr bool Takes(std::uint32_t ours, std::uint32_t weight) { return ours >= 
 // `weight`. `careful` (the stretch after a death, set by the caller) keeps CARE_RESERVE instead and takes only a fight
 // with the target alone: one enemy on the picture as it would be. `reason` is Strong when the target's own strength is
 // above `ours`, else Many; Unknown (leave) when the target is not a living unit of the picture other than `self`.
-// `joins` are slots of this picture; `endBlind` the units the approach's end does not see (AsTaken)
+// `joins` are slots of this picture; `endBlind` the units the approach's end does not see (AsTaken). `pull`: the fight
+// judged where the bot draws the target to
 inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::int16_t target, UnitList const& joins,
-                                bool careful = false, std::uint32_t endBlind = 0)
+                                bool careful = false, std::uint32_t endBlind = 0, PullWay const& pull = {})
 {
     TargetAnswer answer;
     bool const selfLiving =
@@ -497,12 +536,18 @@ inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::
         picture.units[target].busy == Busy::Dead)
         return answer;
     std::array<JoinClause, PICTURE_SIZE> clauses{};
-    Picture const taken = AsTaken(picture, self, target, joins, answer.joins, endBlind, clauses.data());
+    Picture const taken = AsTaken(picture, self, target, joins, answer.joins, endBlind, clauses.data(), pull);
     for (std::size_t i = 0; i < answer.joins.size && i < JOINERS_NAMED; ++i)
         answer.named[i] = {picture.units[answer.joins.refs[i]].entry, clauses[i]};
     Sides const sides = SidesAround(taken, self);
     bool const alone = sides.against.size == 1 && sides.against.refs[0] == target;
     answer.others = static_cast<std::uint8_t>(sides.against.size > 0 ? sides.against.size - 1 : 0);
+    std::uint64_t const selfGuid = self == THE_BOT ? picture.self.guid : picture.units[self].guid;
+    for (std::uint8_t i = 0; i < sides.beside.size; ++i)
+    {
+        std::int16_t const ref = sides.beside.refs[i];
+        answer.mates += ref == THE_BOT || !selfGuid || picture.units[ref].ownerGuid != selfGuid;
+    }
     answer.ours = StrengthKeptAt(taken, self, careful ? CARE_RESERVE : RESERVE) + StrengthOf(taken, sides.beside);
     answer.weight = PriceOf(taken, sides.against);
     double full = StrengthWholeAt(taken, self);

@@ -2760,6 +2760,39 @@
             "success": "stage-file: \\d+ passed, 0 failed"
         },
         {
+            "file": "pull-act-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "pull-act: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pull-budget-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "pull-budget: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pull-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "pull-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "walk-choice-selftest.cpp",
             "includes": [
                 "src/Ai/Steering",

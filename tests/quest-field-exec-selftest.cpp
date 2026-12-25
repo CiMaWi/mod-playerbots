@@ -4110,6 +4110,16 @@ void PickByWorth()
         taken == std::size_t{1} && asked == std::vector<std::uint64_t>{1, 2},
         "pick-worth: awareness is asked by worth per second; the best left, the next is taken, the nearest not asked");
 
+    // AV7c: one that can only be pulled out of its group waits until no other is taken; then the best of them is
+    auto const pullsBut = [&](std::uint64_t taker)
+    {
+        std::vector<X::Candidate> group = {at(1, 90.0f, 40, 3.0f), at(2, 60.0f, 41, 1.5f), at(3, 5.0f, 43, 0.0f)};
+        return X::PickJudged(group, open, order, NO_NODES, ask, [taker](X::Candidate const& candidate)
+                             { return candidate.guid == taker ? TargetJudgement::Take : TargetJudgement::Pull; });
+    };
+    Check(pullsBut(3) == std::size_t{2} && pullsBut(0) == std::size_t{0},
+          "pick-worth: a target to pull is picked only when no other is taken, the best one first");
+
     std::vector<std::uint32_t> const entries = {40, 41};
     Check(X::Lists(entries, 41) && !X::Lists(entries, 42) && !X::Lists(entries, 0),
           "pick-worth: a seek narrows to the picked kind only when its entries list it");
