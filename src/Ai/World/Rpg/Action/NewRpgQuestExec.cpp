@@ -339,11 +339,12 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
         {
             data.lastScan = getMSTime();
             uint32 const askedSince = BeginLook(data);
-            if (SeekHeld(data))
+            bool covered = false;
+            if (SeekHeld(data, 0, &covered))
                 return true;
             EndLook(data, askedSince);
             // A target a player covers is waited for: the look round of the place is held while one is in sight
-            if (coveredSeen && AtWork(data))
+            if (covered && AtWork(data))
                 data.lastEngage = getMSTime();
         }
     }
@@ -859,9 +860,9 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         NewRpgHelpers::StandFromOrderWait(botAI, "target");
         // Groups-guilds WS17f (WS.49): a target taken at the group's spot keeps the member's busy mark (the spot does
         // not move while one is busy there), renewed every SPOT_RENEW_MS
-        if (spotBusyMs && getMSTimeDiff(spotBusyMs, now) >= SPOT_RENEW_MS)
+        if (run.spotBusyMs && getMSTimeDiff(run.spotBusyMs, now) >= SPOT_RENEW_MS)
         {
-            spotBusyMs = std::max<uint32>(now, 1);
+            run.spotBusyMs = std::max<uint32>(now, 1);
             QuestGroupBoard::Instance().NoteSpotBusy(bot->GetGUID().GetRawValue(), run.order.node);
         }
         ObjectGuid const target = data.held.targetGuid;
@@ -906,7 +907,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // Groups and guilds WS19f (WS.74): a lone bot's look that holds nothing also asks the players it sees, at most
     // every SightSeconds (its planner has no moment while the order runs; NewRpgQuestCamp.cpp SightLook)
     if (look)
-        NewRpgInternal::SightLook(botAI, bot, sightLookMs);
+        NewRpgInternal::SightLook(botAI, bot, run.sightLookMs);
     // Groups-guilds WS17f (WS.49): at its group's held stop a member walks to the group's spot, or stands there while
     // another is busy with nothing in reach of it or its party is not there yet (its last look's answer). Before the
     // trip's turn: the answer ends the order's own trip to elsewhere (round 9, QuestFieldExec::SpotEndsTrip)
@@ -952,7 +953,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // Planner-3 PV7 (PV.2): a bot waiting here for its target's respawn asks another waiting for it to group, so the
     // one kill credits both (the camp trigger's cause spawn), only at a look: its campLookMs is the Tap ask's too
     if (look && Planner::QuestFieldExec::AwaitsRespawn(run))
-        NewRpgInternal::SpawnTrigger(botAI, bot, run, campLookMs);
+        NewRpgInternal::SpawnTrigger(botAI, bot, run, run.campLookMs);
     // WS19a (WS.71): a member at its group's spot moves on as a lone bot does, but with the spot: its sit that lasted
     // its length stands it up and its next look is due at once, which moves the spot on to the place's next node or
     // waits (AskSpot); drawing a place of its own would be put back by that look
@@ -977,7 +978,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     // waited for)
     if (TakeAssist(data))
         return true;
-    Planner::QuestOrderRun const& run = *data.order;
+    Planner::QuestOrderRun& run = *data.order;
     if (run.seeks.empty())
         return false;
     // The look's grid searches and its pick, two rows (PN45)
@@ -998,7 +999,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     std::vector<Candidate> candidates;
     // World PvP WP67b: the candidates a player covers whom the bot keeps away from
     std::vector<Candidate> coveredOnes;
-    cover = WorldPvp::LookForCover(botAI);
+    WorldPvp::Cover const cover = WorldPvp::LookForCover(botAI);
     // Questing-2 QS25b: each candidate carries its kind's worth to the bot (the values of its last count)
     std::shared_ptr<Planner::QuestFields::KillValues const> const values = botAI->planner.killValues;
     auto const add = [&](uint32 entry, bool object, uint64 guid, uint32 spawn, WorldObject const* at)
@@ -1035,7 +1036,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         // tapped, its tapper a candidate. Map chunks MC29: the tapper on the bot's map, cut beyond the reach in a task
         if (passedOver)
             AskBotsSeen(botAI, bot, ObjectAccessor::GetPlayer(*bot, passedOver->GetLootRecipientGUID()),
-                        QuestGroupBoard::Trigger::Tap, campLookMs);
+                        QuestGroupBoard::Trigger::Tap, run.campLookMs);
     }
     if (!objectEntries.empty())
     {
@@ -1071,8 +1072,8 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         {
             // A find the bot is kept from: the place is neither empty nor dry, and a group's spot stays
             data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
-            spotWord = 0;
-            spotBusyMs = 0;
+            run.spotWord = 0;
+            run.spotBusyMs = 0;
             return false;
         }
     }
@@ -1083,20 +1084,20 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     bool const seen = !candidates.empty();
     if (seen)
         Planner::NoteLiving(botAI, run, candidates);
-    spotBusyMs = 0;  // the look holds no target: ReadSpot let its mark lapse
+    run.spotBusyMs = 0;  // the look holds no target: ReadSpot let its mark lapse
     std::optional<Planner::QuestFieldExec::SpotChoice> const spot =
         NewRpgInternal::AskSpot(bot, *data.order, candidates, data.questId, true);
-    spotWord = spot ? static_cast<uint8>(1 + static_cast<uint8>(spot->word)) : 0;
-    spotNode = run.order.node;
-    spotX = spot ? spot->x : 0.0f;
-    spotY = spot ? spot->y : 0.0f;
+    run.spotWord = spot ? static_cast<uint8>(1 + static_cast<uint8>(spot->word)) : 0;
+    run.spotNode = run.order.node;
+    run.spotX = spot ? spot->x : 0.0f;
+    run.spotY = spot ? spot->y : 0.0f;
     // WS19a (WS.71): the spot moved on to another node of the place: the member walks there (StepToSpot, as a Walk:
     // SpotEndsTrip reads it so), and the move is a find, so the quiet of the node left neither ends the order dry nor
     // begins a paid wait there while the spot is elsewhere
     if (spot && spot->word == SpotWord::Next)
     {
         data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
-        spotWord = static_cast<uint8>(1 + static_cast<uint8>(SpotWord::Walk));
+        run.spotWord = static_cast<uint8>(1 + static_cast<uint8>(SpotWord::Walk));
         return false;
     }
     // Wait (every node of the place noted empty) is a Stay with nothing in sight: the member's own empty report
@@ -1106,7 +1107,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         if (seen)
             data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
         else if (spot->word != SpotWord::Walk)
-            spotWord = 0;  // nothing in sight at the spot: the order's own empty look and walk
+            run.spotWord = 0;  // nothing in sight at the spot: the order's own empty look and walk
         return false;
     }
     scanRow.reset();
@@ -1136,25 +1137,30 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
             float const atY = list[*at].y;
             if (PickNeed(data, need) && SeekHeld(data, entry))
             {
-                // WS17f: the take at the spot marks the member busy there; a Move takes the spot along (spotX, spotY:
-                // the spot the held target's switch keeps to, SeekTarget)
-                if (spot && spot->word == SpotWord::Move)
-                {
-                    // round 10: the spot keeps the held target's height (SeekHeld's targetPos), else the mover's ground
-                    bool const atTarget =
-                        !data.held.targetGuid.IsEmpty() && data.held.targetPos.GetExactDist2d(atX, atY) < 1.0f;
-                    float const ground = bot->GetMapHeight(atX, atY, bot->GetPositionZ());
-                    float const atZ = atTarget ? data.held.targetPos.GetPositionZ()
-                                               : (ground > INVALID_HEIGHT ? ground : bot->GetPositionZ());
-                    NewRpgInternal::MoveSpot(bot, run, atX, atY, atZ, data.questId);
-                    spotX = atX;
-                    spotY = atY;
-                }
-                else if (spot)
-                    QuestGroupBoard::Instance().NoteSpotBusy(bot->GetGUID().GetRawValue(), run.order.node);
-                spotBusyMs = spot ? std::max<uint32>(getMSTime(), 1) : 0;
-                spotWord = 0;
                 // The seek may have ended the status, and data with it
+                if (auto* const still = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data); still && still->order)
+                {
+                    // WS17f: the take at the spot marks the member busy there; a Move takes the spot along (spotX,
+                    // spotY: the spot the held target's switch keeps to, SeekTarget)
+                    if (spot && spot->word == SpotWord::Move)
+                    {
+                        // round 10: the spot keeps the held target's height (SeekHeld's targetPos), else the mover's
+                        // ground
+                        bool const atTarget =
+                            !still->held.targetGuid.IsEmpty() && still->held.targetPos.GetExactDist2d(atX, atY) < 1.0f;
+                        float const ground = bot->GetMapHeight(atX, atY, bot->GetPositionZ());
+                        float const atZ = atTarget ? still->held.targetPos.GetPositionZ()
+                                                   : (ground > INVALID_HEIGHT ? ground : bot->GetPositionZ());
+                        NewRpgInternal::MoveSpot(bot, *still->order, atX, atY, atZ, still->questId);
+                        still->order->spotX = atX;
+                        still->order->spotY = atY;
+                    }
+                    else if (spot)
+                        QuestGroupBoard::Instance().NoteSpotBusy(bot->GetGUID().GetRawValue(),
+                                                                 still->order->order.node);
+                    still->order->spotBusyMs = spot ? std::max<uint32>(getMSTime(), 1) : 0;
+                    still->order->spotWord = 0;
+                }
                 if (!coveredOnes.empty())
                     WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Quest, true, true, false);
                 return true;
@@ -1178,7 +1184,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         else
             data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
     }
-    spotWord = 0;
+    run.spotWord = 0;
     if (spot)
         AskSpotAgain(data, candidates);
     return false;

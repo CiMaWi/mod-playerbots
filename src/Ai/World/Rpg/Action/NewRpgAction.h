@@ -222,7 +222,8 @@ protected:
     bool StallTriesPlace(NewRpgInfo::DoQuest const& data) const;  // WQL2b note 2: a stalled walk to a place
     // The held target's engagement and the seek of the objective being worked, by its work (WT35a-g)
     bool EngageHeld(NewRpgInfo::DoQuest& data);
-    bool SeekHeld(NewRpgInfo::DoQuest& data, uint32 only = 0);
+    // covered: whether the look left a target out for a player
+    bool SeekHeld(NewRpgInfo::DoQuest& data, uint32 only = 0, bool* covered = nullptr);
     bool SeekWork(NewRpgInfo::DoQuest& data, uint32 only);
     // World PvP WP67b: a seek asks this last of a target it would take: true leaves it out, for a player the bot keeps
     // away from covers it (`service`: a talk, open to a bot whose flag is down). SeekHeld looks for the players once
@@ -240,7 +241,7 @@ protected:
     bool EndsInDanger(NewRpgInfo::DoQuest& data);
     bool LookOrder(NewRpgInfo::DoQuest& data);
     // Groups-guilds WS17f (WS.49): at its group's held stop a member walks to the group's spot (`to_spot`) or stands
-    // there while another is busy, as its last look answered (spotWord)
+    // there while another is busy, as its last look answered (QuestOrderRun::spotWord)
     bool StepToSpot(NewRpgInfo::DoQuest& data);
     // Groups-guilds WS18e (WS.56, WS.64; NewRpgQuestCamp.cpp): a questing group's member out of a fight takes first a
     // creature in a fight with a present mate within helpYards (QuestGroupRules::AssistPick) that awareness takes,
@@ -273,24 +274,27 @@ public:
 
 private:
     std::unordered_map<uint64, std::time_t> leftRows;
-    // World PvP WP67b, for one seek: the players near, whether it leaves out what they cover, and whether it did
-    WorldPvp::Cover cover;
-    bool leavesCovered = false;
-    bool coveredSeen = false;
-    // Groups and guilds WS16d-2, WS18d: the last look of the sight trigger at a camp moment (getMSTime, 0: none)
-    uint32 campLookMs = 0;
-    // Groups and guilds WS19f (WS.74): the last sight look of a field order's scan (getMSTime, 0: none), its own stamp
-    // so the camp asks and the SightSeconds look do not starve each other
-    uint32 sightLookMs = 0;
-    // Groups-guilds WS17f (WS.49): the group's spot as the last look at the group's held stop (spotNode) answered
-    // (QuestFieldExec::SpotAnswer, 1 + its SpotWord; 0: no spot rule): during that look's picks a Take keeps the seek
-    // within helpYards of the spot; until the next look a Walk goes to it and a Stay stands. spotBusyMs: the member's
-    // busy mark on the board renewed last (getMSTime; 0: it took no target at a spot)
-    uint8 spotWord = 0;
-    uint32 spotNode = 0;
-    float spotX = 0.0f;
-    float spotY = 0.0f;
-    uint32 spotBusyMs = 0;
+    // World PvP WP67b, one look round: the players near, whether it leaves out what they cover, and whether it did.
+    // Its seeks ask the running round (LeavesCovered); outside one nothing is left out
+    struct CoverRound
+    {
+        CoverRound(CoverRound*& slot, WorldPvp::Cover players)
+            : cover(std::move(players)), running(slot), outer(std::exchange(slot, this))
+        {
+        }
+        ~CoverRound() { running = outer; }
+        CoverRound(CoverRound const&) = delete;
+        CoverRound& operator=(CoverRound const&) = delete;
+
+        WorldPvp::Cover const cover;
+        bool leaves{true};
+        bool seen{false};
+
+    private:
+        CoverRound*& running;
+        CoverRound* const outer;
+    };
+    CoverRound* coverRound = nullptr;
     // Awareness AS.65: the order whose blocked target walks are counted (its start), and how many passed over
     uint32 blockedOrderAt = 0;
     uint8 blockedPasses = 0;

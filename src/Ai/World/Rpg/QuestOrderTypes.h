@@ -471,6 +471,20 @@ struct QuestOrderRun
     bool judged{false};
     // Groups-guilds WS20e2: the order's party take wrote its row (`quest_exec party_take`, one an order)
     bool partyTaken{false};
+    // Groups and guilds WS16d-2, WS18d: the last look of the sight trigger at a camp moment (getMSTime, 0: none)
+    std::uint32_t campLookMs{0};
+    // Groups and guilds WS19f (WS.74): the last sight look of a field order's scan (getMSTime, 0: none), its own stamp
+    // so the camp asks and the SightSeconds look do not starve each other
+    std::uint32_t sightLookMs{0};
+    // Groups-guilds WS17f (WS.49): the group's spot as the last look at the group's held stop (spotNode) answered
+    // (QuestFieldExec::SpotAnswer, 1 + its SpotWord; 0: no spot rule): during that look's picks a Take keeps the seek
+    // within helpYards of the spot; until the next look a Walk goes to it and a Stay stands. spotBusyMs: the member's
+    // busy mark on the board renewed last (getMSTime; 0: it took no target at a spot)
+    std::uint8_t spotWord{0};
+    std::uint32_t spotNode{0};
+    float spotX{0.0f};
+    float spotY{0.0f};
+    std::uint32_t spotBusyMs{0};
 };
 }  // namespace Planner
 

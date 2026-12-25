@@ -444,12 +444,12 @@ void MoveSpot(Player* bot, Planner::QuestOrderRun const& run, float x, float y, 
 
 bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
 {
-    Planner::QuestOrderRun const& run = *data.order;
+    Planner::QuestOrderRun& run = *data.order;
     // Pathing-2 PB16a: on another map than the order's (the tram's) no spot answer holds the member or ends its trip
-    if (!spotWord || spotNode != run.order.node || run.order.mapId != bot->GetMapId())
+    if (!run.spotWord || run.spotNode != run.order.node || run.order.mapId != bot->GetMapId())
         return false;
     using Planner::QuestFieldExec::SpotWord;
-    auto const word = static_cast<SpotWord>(spotWord - 1);
+    auto const word = static_cast<SpotWord>(run.spotWord - 1);
     if (word != SpotWord::Stay && word != SpotWord::Walk)
         return false;
     float const reach = AwarenessRules::STRENGTH.helpYards / 2.0f;
@@ -460,9 +460,9 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
     bool const tripHeld = trip && travel.TripHolder() == static_cast<uint32>(botAI->rpgInfo.GetStatus());
     // GR26a: only a trip that is a walk to the spot goes on by nearing it; any other ends unless it ends at the spot
     bool const toSpot = tripHeld && trip->dest == data.spotWalk && trip->dest.GetMapId() == bot->GetMapId();
-    float const memberToSpot = toSpot ? bot->GetExactDist2d(spotX, spotY) : 0.0f;
+    float const memberToSpot = toSpot ? bot->GetExactDist2d(run.spotX, run.spotY) : 0.0f;
     bool const tripEnds = Planner::QuestFieldExec::SpotEndsTrip(
-        word, tripHeld, tripHeld ? trip->dest.GetExactDist2d(spotX, spotY) : 0.0f, memberToSpot,
+        word, tripHeld, tripHeld ? trip->dest.GetExactDist2d(run.spotX, run.spotY) : 0.0f, memberToSpot,
         toSpot ? bot->GetExactDist2d(trip->dest.GetPositionX(), trip->dest.GetPositionY()) : 0.0f, reach);
     if (tripEnds)
     {
@@ -485,9 +485,9 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
     }
     if (tripEnds)
         ResetWalk(data);
-    if (bot->GetExactDist2d(spotX, spotY) <= reach)
+    if (bot->GetExactDist2d(run.spotX, run.spotY) <= reach)
     {
-        spotWord = 0;  // there: the next look answers anew
+        run.spotWord = 0;  // there: the next look answers anew
         return false;
     }
     // WS19a (WS.71): a member on its way to the group's spot is not quiet: the spot is where the group works, and a
@@ -495,22 +495,24 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
     // quiet ended the order dry on a 195 yd walk, and with it the group's stop). The quiet counts from the arrival
     data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
     // One aim per spot: the walk is begun once (one `to_spot` row), not anew each tick
-    bool const walking = data.walkDest != WorldPosition() && !data.walkToTarget && data.walkDest == data.spotWalk &&
-                         data.walkDest.GetMapId() == bot->GetMapId() &&
-                         Planner::QuestFieldExec::SpotWalkServes(
-                             data.walkDest.GetExactDist2d(spotX, spotY), bot->GetExactDist2d(spotX, spotY),
-                             bot->GetExactDist2d(data.walkDest.GetPositionX(), data.walkDest.GetPositionY()), reach);
+    bool const walking =
+        data.walkDest != WorldPosition() && !data.walkToTarget && data.walkDest == data.spotWalk &&
+        data.walkDest.GetMapId() == bot->GetMapId() &&
+        Planner::QuestFieldExec::SpotWalkServes(
+            data.walkDest.GetExactDist2d(run.spotX, run.spotY), bot->GetExactDist2d(run.spotX, run.spotY),
+            bot->GetExactDist2d(data.walkDest.GetPositionX(), data.walkDest.GetPositionY()), reach);
     WorldPosition dest = data.walkDest;
     if (!walking)
     {
         // round 10: the spot's own height, which AskSpot put on the run's group place (run 9: a height read from the
         // member's own put the spot 10 yd under the ground and the walk was refused, `fragment:none`)
         bool const placed = run.waitSpot == NewRpgInternal::GROUP_SPOT_PLACE &&
-                            std::hypot(run.waitX - spotX, run.waitY - spotY) <= 1.0f;
-        float const ground = placed ? run.waitZ : bot->GetMapHeight(spotX, spotY, bot->GetPositionZ());
-        dest = WorldPosition(run.order.mapId, spotX, spotY, ground > INVALID_HEIGHT ? ground : bot->GetPositionZ());
-        Trace(bot, "to_spot", run.order.party ? "party" : "group", bot->GetExactDist2d(spotX, spotY), data.questId,
-              {{"x", spotX}, {"y", spotY}, {"node", static_cast<float>(run.order.node)}});
+                            std::hypot(run.waitX - run.spotX, run.waitY - run.spotY) <= 1.0f;
+        float const ground = placed ? run.waitZ : bot->GetMapHeight(run.spotX, run.spotY, bot->GetPositionZ());
+        dest = WorldPosition(run.order.mapId, run.spotX, run.spotY,
+                             ground > INVALID_HEIGHT ? ground : bot->GetPositionZ());
+        Trace(bot, "to_spot", run.order.party ? "party" : "group", bot->GetExactDist2d(run.spotX, run.spotY),
+              data.questId, {{"x", run.spotX}, {"y", run.spotY}, {"node", static_cast<float>(run.order.node)}});
         data.spotWalk = dest;
     }
     return WalkOn(data, dest, bot->GetDistance(dest), false, 0, reach);
@@ -564,7 +566,7 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
         }
         // Groups and guilds WS16d-2, WS18d: the sight trigger's cause left (WS.41), at every judgement (not only its
         // row), one look a QUEST_SCAN_MS
-        AskBotsSeen(botAI, bot, nullptr, QuestGroupBoard::Trigger::Left, campLookMs);
+        AskBotsSeen(botAI, bot, nullptr, QuestGroupBoard::Trigger::Left, data.order->campLookMs);
     }
     NoteLeftRow(bot, leftRows, creature, answer);
     return Planner::TargetJudgement::Left;
@@ -624,9 +626,9 @@ void NewRpgDoQuestAction::AskSpotAgain(NewRpgInfo::DoQuest& data,
         NewRpgInternal::AskSpot(bot, run, candidates, data.questId);
     if (!again || (again->word != SpotWord::Walk && again->word != SpotWord::Stay))
         return;
-    spotWord = static_cast<uint8>(1 + static_cast<uint8>(again->word));
-    spotX = again->x;
-    spotY = again->y;
+    run.spotWord = static_cast<uint8>(1 + static_cast<uint8>(again->word));
+    run.spotX = again->x;
+    run.spotY = again->y;
     run.lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
 }
 
@@ -684,8 +686,8 @@ bool NewRpgDoQuestAction::TakeAssist(NewRpgInfo::DoQuest& data)
                                             creature->GetPositionZ());
         data.held.assist = true;
         // The look holds no target of the group's spot: no busy mark and no spot step while the fight is helped
-        spotBusyMs = 0;
-        spotWord = 0;
+        data.order->spotBusyMs = 0;
+        data.order->spotWord = 0;
         Trace(bot, "assist", "mate", foes[*at].foeYards, data.questId,
               {{"entry", static_cast<float>(creature->GetEntry())},
                {"mate_yards", foes[*at].mateYards},

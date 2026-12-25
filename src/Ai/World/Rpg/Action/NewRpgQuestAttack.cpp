@@ -216,14 +216,16 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     // Groups-guilds WS17f (WS.49): a look kept to the group's spot (LookOrder's Take) seeks within helpYards of it, and
     // so does the switch of a target taken at the spot (EngageHeld's look on its way; run 7: a member walking to a spot
     // target switched to one 63 yd from the spot)
-    bool const spotHeld =
-        spotBusyMs && !data.held.targetGuid.IsEmpty() && data.order && spotNode == data.order->order.node;
-    bool const atSpot = spotHeld || spotWord == 1 + static_cast<uint8>(Planner::QuestFieldExec::SpotWord::Take);
+    bool const spotHeld = data.order && data.order->spotBusyMs && !data.held.targetGuid.IsEmpty() &&
+                          data.order->spotNode == data.order->order.node;
+    bool const atSpot = spotHeld || (data.order && data.order->spotWord ==
+                                                       1 + static_cast<uint8>(Planner::QuestFieldExec::SpotWord::Take));
     auto const valid = [this, &data, &nodes, atSpot](Creature* creature)
     {
         return ValidTarget(data, creature, nodes.get()) &&
-               (!atSpot || std::hypot(creature->GetPositionX() - spotX, creature->GetPositionY() - spotY) <=
-                               AwarenessRules::STRENGTH.helpYards) &&
+               (!atSpot ||
+                std::hypot(creature->GetPositionX() - data.order->spotX,
+                           creature->GetPositionY() - data.order->spotY) <= AwarenessRules::STRENGTH.helpYards) &&
                !LeavesCovered(creature);
     };
     std::vector<Creature*> asked;
@@ -317,7 +319,10 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     // 9: `spot` (alternative 5) what kept the seek, 1 the group's spot (a Take, or the switch of a spot take), 2 none
     // with the spot to follow the take (Move), 0 none (no spot: not a group's held stop, or no look)
     uint8 const kept =
-        atSpot ? 1 : (spotWord == 1 + static_cast<uint8>(Planner::QuestFieldExec::SpotWord::Move) ? 2 : 0);
+        atSpot ? 1
+               : (data.order && data.order->spotWord == 1 + static_cast<uint8>(Planner::QuestFieldExec::SpotWord::Move)
+                      ? 2
+                      : 0);
     Trace(bot, "hold", seen ? "los" : "no_los", targetYards, data.questId,
           {{"entry", static_cast<float>(target->GetEntry())},
            {"candidates", static_cast<float>(candidates)},
@@ -411,8 +416,7 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         if (data.order && TakeAssist(data))
             return true;
         ObjectGuid const held = data.held.targetGuid;
-        cover = WorldPvp::LookForCover(botAI);
-        leavesCovered = true;
+        CoverRound const round(coverRound, WorldPvp::LookForCover(botAI));
         if (SeekTarget(data, yards * 0.5f, data.order ? creature->GetEntry() : 0, true) && data.held.targetGuid != held)
             return true;
     }

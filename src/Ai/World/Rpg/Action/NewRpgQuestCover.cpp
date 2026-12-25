@@ -20,9 +20,10 @@
 
 bool NewRpgDoQuestAction::LeavesCovered(WorldObject const* target, bool service)
 {
-    if (!leavesCovered || !cover.count || (service && !bot->IsPvP()) || !WorldPvp::Covers(cover, bot, target))
+    if (!coverRound || !coverRound->leaves || !coverRound->cover.count || (service && !bot->IsPvP()) ||
+        !WorldPvp::Covers(coverRound->cover, bot, target))
         return false;
-    coveredSeen = true;
+    coverRound->seen = true;
     return true;
 }
 
@@ -49,20 +50,20 @@ bool NewRpgDoQuestAction::LetGoCovered(NewRpgInfo::DoQuest& data)
     return true;
 }
 
-bool NewRpgDoQuestAction::SeekHeld(NewRpgInfo::DoQuest& data, uint32 only)
+bool NewRpgDoQuestAction::SeekHeld(NewRpgInfo::DoQuest& data, uint32 only, bool* covered)
 {
-    cover = WorldPvp::LookForCover(botAI);
-    leavesCovered = true;
-    coveredSeen = false;
+    CoverRound round(coverRound, WorldPvp::LookForCover(botAI));
     if (SeekWork(data, only))
     {
         // The seek may have ended the status, and data with it
-        WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Quest, true, coveredSeen, false);
+        WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Quest, true, round.seen, false);
         return true;
     }
-    if (!coveredSeen || WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Quest, false, true, AtWork(data)) !=
-                            WorldPvp::CoverAct::All)
+    if (covered)
+        *covered = round.seen;
+    if (!round.seen || WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Quest, false, true, AtWork(data)) !=
+                           WorldPvp::CoverAct::All)
         return false;
-    leavesCovered = false;
+    round.leaves = false;
     return SeekWork(data, only);
 }
