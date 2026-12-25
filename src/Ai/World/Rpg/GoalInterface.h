@@ -1283,6 +1283,8 @@ constexpr bool IsBroken(QuestOrderWhy why)
 //   moment again, until one begins with it;
 // - nothing of it is left to do (WorksQuest). A quest the route merely leaves out is worked to the order's own end;
 // - its questing group's stop is over: the share's stop number is not the order's, and the share gives an order now;
+// - its group's stop gives way to an urgent visit, the share's first order now (CN.71; QuestOrder::urgent). A lesson
+//   visit is no reason by itself: the group makes it when its stop is over;
 // - it began while this plan was asked (P2: it is this plan's to keep or replace).
 // The bot finishes the target in hand first (TargetEnded), unless it died.
 // Planner-7 PX2c: a trip to the group's far stop goes on when the share's stop is the same one, and while it is under
@@ -1369,6 +1371,8 @@ inline PlanLook RefreshRoute(BotGoals& goals, Goals::RoutePlan const* fresh, Ord
             return QuestOrderWhy::None;
         if (at.share && first && goal.stopNumber != at.stopNumber)
             return QuestOrderWhy::StopMoved;
+        if (first && first->urgent)
+            return QuestOrderWhy::Visit;
         if (!WorksQuest(at, *goal.running))
             return QuestOrderWhy::NothingLeft;
         return first && provisional ? QuestOrderWhy::Provisional : QuestOrderWhy::None;

@@ -3996,6 +3996,9 @@ void EndingRule()
     QuestOrder const other = OrderAt(5, 0, Word::Field, {{2, 0, 1}});
     QuestOrder visit = OrderAt(1, 1, Word::Way, {});
     visit.stop = QuestStopKind::Service;
+    QuestOrder urgent = OrderAt(2, 1, Word::Way, {});
+    urgent.stop = QuestStopKind::Service;
+    urgent.urgent = true;
     OrderAtPlan const own;
     OrderAtPlan const stop1 = shareOf(1);
     OrderAtPlan const stop2 = shareOf(2);
@@ -4046,6 +4049,13 @@ void EndingRule()
         {"share, same stop elsewhere", x, stop1, {y, x}, stop1, STAYS, Why::None},
         {"share, same stop, target", x, stop1, {y, x}, target(stop1), STAYS, Why::None},
         {"share, same stop, a visit first", x, stop1, {visit, y}, stop1, STAYS, Why::None},
+        {"share, same stop, an urgent visit first", x, stop1, {urgent, x}, stop1, NOW, Why::Visit},
+        {"share, same stop, an urgent visit first, target", x, stop1, {urgent, x}, target(stop1), AT_END, Why::Visit},
+        {"share, same stop, an urgent visit later", x, stop1, {y, urgent, x}, stop1, STAYS, Why::None},
+        {"the urgent visit runs", urgent, stop1, {urgent, x}, stop1, STAYS, Why::None},
+        {"a lesson visit, the next stop's", x, stop1, {visit, y}, stop2, NOW, Why::StopMoved},
+        {"a lesson visit still listed", visit, stop1, {visit, y}, stop1, STAYS, Why::None},
+        {"a lesson visit, an urgent one first", visit, stop1, {urgent, y}, stop1, NOW, Why::Visit},
         {"share, same stop, no quest left", x, stop1, {y}, noQuest(stop1), NOW, Why::NothingLeft},
         {"share, next stop", x, stop1, {y, x}, stop2, NOW, Why::StopMoved},
         {"share, next stop, target", x, stop1, {y, x}, target(stop2), AT_END, Why::StopMoved},
@@ -4069,8 +4079,9 @@ void EndingRule()
             wrong += std::string(row.name) + "; ";
     }
     Check(wrong.empty(),
-          "ending (CN.70): a newer plan ends an order that broke, has nothing left or was given for another stop of "
-          "the group, at the end of the target in hand unless the bot died, and no other (mutants: the place read for "
+          "ending (CN.70, CN.71): a newer plan ends an order that broke, has nothing left, was given for another stop "
+          "of the group or gives way to an urgent visit, at the end of the target in hand unless the bot died, and no "
+          "other (mutants: the place read for "
           "the stop; a quest left out counts; a target not waited for alone; a death waits)");
     if (!wrong.empty())
         std::printf("  ending wrong: %s\n", wrong.c_str());
@@ -4133,6 +4144,8 @@ void EndingRule()
     };
     BotGoals const tripHeld = takeTrip({visit, atStop}, stop2);
     BotGoals const tripMoved = takeTrip({another}, stop2);
+    Check(HeldBehind(takeTrip({urgent, atStop}, stop1)) && OrderReplaced(takeTrip({urgent, another}, stop1)),
+          "share (CN.71): a trip to the group's stop goes on past an urgent visit in front of that stop");
     bool const tripKept = tripHeld.route.running && tripHeld.route.running->stop == QuestStopKind::Far &&
                           HeldBehind(tripHeld) && !OrderReplaced(tripHeld) && !ToTargetEnd(tripHeld) &&
                           tripHeld.route.next == 0;
@@ -4173,6 +4186,9 @@ void EndingRule()
             for (int k = pick(0, 3); k > 0; --k)
                 fresh.push_back(drawn());
             std::uint64_t const stop = static_cast<std::uint64_t>(pick(0, 2));
+            int const front = stop ? pick(0, 5) : 0;  // 1: a lesson visit first, 2: an urgent one
+            if (front == 1 || front == 2)
+                fresh.insert(fresh.begin(), front == 1 ? visit : urgent);
             OrderAtPlan at = stop ? shareOf(stop) : own;
             at.targetInHand = pick(0, 1) == 1;
             at.died = pick(0, 9) == 0;
@@ -4195,7 +4211,7 @@ void EndingRule()
             }
             brokenYet = brokenYet || at.Breaks();
             bool const over = stop && !fresh.empty() && stop != number;
-            bool const goes = brokenYet || over;
+            bool const goes = brokenYet || over || front == 2;
             OrderLeave const leave = goals.route.state.leave;
             noReason += !goes && (leave != STAYS || goals.route.why != Why::None) ? 1 : 0;
             stayed += goes && (leave == STAYS || goals.route.why == Why::None) ? 1 : 0;

@@ -203,6 +203,9 @@ struct QuestOrder
     std::uint16_t services{0};
     // WS18g: a service stop's creature entry (the vendor or trainer each member's errand order names); 0 elsewhere
     std::uint32_t serviceEntry{0};
+    // CN.71: a service stop that serves a member's due sale or repair: the group leaves its stop for it. A lesson visit
+    // is not urgent
+    bool urgent{false};
 };
 
 // Planner-2 PT4 (PT.1): a ready quest's hand-in as a far move prices it before its trip (NodeRoute::Detail::

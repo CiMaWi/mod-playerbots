@@ -322,6 +322,20 @@ constexpr std::uint16_t ErrandBit(WorldTravel::ErrandKind kind)
     return static_cast<std::uint16_t>(1u << static_cast<unsigned>(kind));
 }
 
+// CN.71: the due errands a group leaves its stop for, and those that wait until that stop is over
+constexpr std::uint16_t URGENT_ERRANDS =
+    ErrandBit(WorldTravel::ErrandKind::Sell) | ErrandBit(WorldTravel::ErrandKind::Repair);
+constexpr std::uint16_t LESSON_ERRANDS =
+    ErrandBit(WorldTravel::ErrandKind::Train) | ErrandBit(WorldTravel::ErrandKind::Ride);
+
+// The errands while the group's stop stands: a due lesson makes no trip and only rides on one made anyway
+constexpr GroupErrands LessonsWait(GroupErrands errands)
+{
+    errands.wanted |= errands.due & LESSON_ERRANDS;
+    errands.due &= URGENT_ERRANDS;
+    return errands;
+}
+
 inline GroupErrands GroupErrandsOf(Snapshot const& bot, Situation const& situation)
 {
     using WorldTravel::ErrandKind;

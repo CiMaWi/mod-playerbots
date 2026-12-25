@@ -526,6 +526,26 @@ void HeldStop()
           "an empty plan that ends the held stop keeps it shut (its plan was built with that stop held)");
     hold.Reset();
     Check(!hold.Held().Held() && !hold.Left(), "a new roster holds nothing and leaves nothing shut");
+
+    // CN.71: the plan of a lesson visit (`b` is the stop behind it)
+    Hold visits;
+    visits.Plan(&a, true, false, 1000, tuning);
+    change = visits.Plan(&b, true, false, 2000, tuning, true, true);
+    Check(change.ended == StopEnd::Done && change.endedNode == 11 && !change.taken && !change.turned &&
+              !visits.Held().Held() && visits.Left() == 11,
+          "a lesson visit ends the stop and takes none (mutant: the stop behind it is held)");
+    change = visits.Plan(nullptr, true, false, 3000, tuning, true, true);
+    Check(!change.reopened && visits.Left() == 11, "nor does it open the stop left again");
+    change = visits.Plan(&b, true, false, 4000, tuning, true, true);
+    Check(!change.turned && !change.taken, "a second plan of the visit with the same stop behind it turns nothing");
+    Hold same = visits;
+    change = same.Plan(&b, true, false, 5000, tuning);
+    Check(change.taken && !change.turned && same.Held().node == 12, "the plan after the visit holds its stop");
+    change = same.Plan(&c, true, false, 6000, tuning);
+    Check(change.taken && !change.turned, "a held stop that ends is no turn");
+    change = visits.Plan(&c, true, false, 5000, tuning);
+    Check(change.taken && change.turned && visits.Held().node == 13,
+          "a plan after the visit that holds another stop than the visit's plan led to has turned from it");
 }
 
 QuestRecord Record(std::uint32_t id, std::uint32_t kills, std::uint32_t items)
@@ -829,8 +849,10 @@ void HoldSearch()
                 lastPresent = generate.Number(0, 2) != 0;
                 lastAway = generate.Number(0, 1) != 0;
                 lastHere = !none && held && node == held;
+                bool const lesson = !generate.Number(0, 7);
                 refused += !none && node && node == hold.Left() && !held;
-                change = hold.Plan(none ? nullptr : &order, lastPresent, lastAway, now, tuning);
+                change = hold.Plan(none ? nullptr : &order, lastPresent, lastAway, now, tuning, true, lesson);
+                broken[2] += lesson && (change.taken || change.reopened);
                 planned = true;
             }
             else if (kind < 13)

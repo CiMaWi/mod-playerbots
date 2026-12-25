@@ -121,8 +121,9 @@ struct QuestGroupBoard::Published
     // Set at the publish: the newest of the group's events (Entry::events), so a member that took no plan of a wait, of
     // its move or of a stop's end still writes each once
     uint32 events = 0;
-    // Set at the publish (CN.70): the number of the group's stop this plan leads to, the count of its stops over before
-    // that one plus one. A new roster goes on counting, so its members keep their orders
+    // Set at the publish (CN.70): the number of the group's stop this plan leads to, the count of its stops over and
+    // turned from (Entry::stopTurns) before that one plus one. A new roster goes on counting, so its members keep their
+    // orders
     uint32 stopNumber = 0;
     // WS17c: whether a present member, and an away one, has own work at its first stop (the hold's facts), the clocks
     // its job read
@@ -275,6 +276,9 @@ struct QuestGroupBoard::State
         // Groups and guilds WS17c (WS.48): the group's held stop; the count of stops over and the last one's node
         HeldStop stop;
         uint32 stopEnds = 0;
+        // CN.71: the stops a plan of a lesson visit led to and a later plan did not, before any was held
+        // (QuestGroupRules::Hold::Change::turned): an order given for one is not the next stop's
+        uint32 stopTurns = 0;
         uint32 endNode = 0;
         uint32 gaveWay = 0;  // the plans that moved the held stop off the front with own work there (never reset)
         uint32 endMs = 0;    // when the last stop ended (getMSTime, never 0)
