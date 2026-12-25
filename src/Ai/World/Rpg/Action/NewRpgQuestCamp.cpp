@@ -493,7 +493,7 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
     // WS19a (WS.71): a member on its way to the group's spot is not quiet: the spot is where the group works, and a
     // spot moved on to the place's next node may stand a longer walk off than the look time (WS19a run 2: the quick
     // quiet ended the order dry on a 195 yd walk, and with it the group's stop). The quiet counts from the arrival
-    data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+    Planner::QuestFieldExec::NoteWait(*data.order, Planner::OrderWaitKind::Group, getMSTime());
     // One aim per spot: the walk is begun once (one `to_spot` row), not anew each tick
     bool const walking =
         data.walkDest != WorldPosition() && !data.walkToTarget && data.walkDest == data.spotWalk &&
@@ -629,7 +629,7 @@ void NewRpgDoQuestAction::AskSpotAgain(NewRpgInfo::DoQuest& data,
     run.spotWord = static_cast<uint8>(1 + static_cast<uint8>(again->word));
     run.spotX = again->x;
     run.spotY = again->y;
-    run.lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+    Planner::QuestFieldExec::NoteWait(run, Planner::OrderWaitKind::Group, getMSTime());
 }
 
 bool NewRpgDoQuestAction::TakeAssist(NewRpgInfo::DoQuest& data)

@@ -61,13 +61,13 @@ bool SitsInOrderWait(PlayerbotAI* botAI)
         return false;
     auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
     Player* const bot = botAI->GetBot();
-    return doing && doing->order && doing->order->sitting && bot && !bot->IsInCombat();
+    return doing && doing->order && doing->order->wait.sitting && bot && !bot->IsInCombat();
 }
 
 void StandFromOrderWait(PlayerbotAI* botAI, char const* why)
 {
     auto* const doing = botAI ? std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data) : nullptr;
-    if (!doing || !doing->order || !doing->order->sitting)
+    if (!doing || !doing->order || !doing->order->wait.sitting)
         return;
     Player* const bot = botAI->GetBot();
     uint32 const sat = Planner::QuestFieldExec::StoodUp(*doing->order, getMSTime(), false);

@@ -383,12 +383,41 @@ enum class QuestOrderWhy : std::uint8_t
     WalkFailed = 11
 };
 
+// Why an order at its place waits, by its own act: for the empty node's respawn, for its group (the group's spot, a
+// busy mate) or back from another player's target. A quiet look round is none of them
+enum class OrderWaitKind : std::uint8_t
+{
+    None = 0,
+    Respawn = 1,
+    Group = 2,
+    StandBack = 3
+};
+
+// An order's wait
+struct OrderWait
+{
+    OrderWaitKind kind{};  // the last wait begun; one of a kind renewed with no find between goes on (since)
+    std::uint32_t since{0};
+    // The last tick of a wait for the group or back from a target: the quiet, the emptiness and the sit read it beside
+    // QuestOrderRun::lastFound (QuestFieldExec::LastSign). A wait for the respawn is the quiet itself and never sets it
+    std::uint32_t at{0};
+    // Questing-3 QT30: the wait at the empty node the planner paid for: its start and its priced length
+    // (QuestFieldExec::BeginPaidWait)
+    std::uint32_t paidSince{0};
+    std::uint32_t paidMs{0};
+    // Questing-2 QS7a: the quiet wait sat out (QuestFieldExec::SitsDown): seated by the wait, since when and the quiet
+    // it sat down in (QuietSince)
+    bool sitting{false};
+    std::uint32_t satAt{0};
+    std::uint32_t satQuiet{0};
+};
+
 struct QuestOrderRun
 {
     QuestOrder order;
     std::uint32_t startedAt{0};
     std::uint32_t arrivedAt{0};         // the bot came within the arrival yards of its aim (QuestFieldExec::ArrivesNow)
-    std::uint32_t lastFound{0};         // a candidate it may take was seen or a credit came: the dry clock restarts
+    std::uint32_t lastFound{0};         // a target, a credit, a quest taken or handed in: the dry clock restarts
     std::uint32_t lastCount{0};         // the open needs were counted: the start and after each credit
     std::uint32_t closerAt{0};          // WQ43: before the arrival, the bot came nearer its aim than ever before
     float bestYards{0.0f};              // and that distance (QuestFieldExec::NoteCloser); a new aim forgets both
@@ -424,12 +453,8 @@ struct QuestOrderRun
     // WQ18b: the bot's failure record as the order last read it, with the record's version then (QuestFail::Reread):
     // read again only after a write, so the executor's tick copies no rows and takes no lock
     std::shared_ptr<QuestLog::Record const> fails;
-    // Questing-2 QS7a: the quiet wait sat out (QuestFieldExec::SitsDown): seated by the wait, since when, the quiet it
-    // sat down in (QuietSince) and the last stand by something else
-    bool sitting{false};
-    std::uint32_t satAt{0};
-    std::uint32_t satQuiet{0};
-    std::uint32_t stoodAt{0};
+    OrderWait wait;
+    std::uint32_t stoodAt{0};  // QS7a: the wait's sit was last ended by something else (QuestFieldExec::StoodUp)
     std::uint64_t failsVersion{0};
     // Questing-2 QS25a: the current aim's arrival distance (QuestFieldExec::ArriveYards; 0: at the aim) and whether
     // it is an NPC (both set by AimOrder), and when the bot first stood at a node's point (QuestFieldExec::PointNow)
@@ -439,11 +464,8 @@ struct QuestOrderRun
     // Questing-3 QT29: the last held target off the order's place whose row was written (QuestFieldExec::OffPlace)
     std::uint64_t offPlace{0};
     // Questing-3 QT30 (QT.12): when the order last reported its node as seen empty (QuestFieldExec::ReportEmpty; a
-    // find after it ends that emptiness), and the wait the planner then paid for: its start and its priced length
-    // (BeginPaidWait)
+    // find or a wait of its own after it ends that emptiness, EmptyHolds)
     std::uint32_t emptyAt{0};
-    std::uint32_t paidSince{0};
-    std::uint32_t paidMs{0};
     // Planner-3 PV6 (PV.2): the time until the empty node's target respawns, within the paid wait's cap (0: none); a
     // wait begun for it lasts at least this long and outlasts the stay (QuestFieldExec::BeginPaidWait, End)
     std::uint32_t respawnMs{0};

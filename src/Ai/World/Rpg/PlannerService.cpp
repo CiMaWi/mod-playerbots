@@ -812,7 +812,7 @@ void StepStallNet(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uin
     if (NewRpgInfo::DoQuest const* quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data))
         order = quest->order ? &*quest->order : nullptr;
     bool const held = watched && GoalApply::StallHeld(status, bot->IsInFlight() || bot->GetTransport(),
-                                                      order && !order->arrivedAt, order && order->sitting);
+                                                      order && !order->arrivedAt, order && order->wait.sitting);
     StallStep const step = StepStall(state.stallNet, watched, held, bot->IsInCombat(), now);
     if (step == StallStep::None)
         return;

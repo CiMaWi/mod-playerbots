@@ -46,7 +46,7 @@ void NewRpgInternal::SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 que
 {
     uint32 const now = getMSTime();
     // Stood up by something else (a cast, a hit): it may sit again once still for a while
-    if (run.sitting && bot->IsStandState())
+    if (run.wait.sitting && bot->IsStandState())
         Trace(bot, "stand_up", "other", Planner::QuestFieldExec::StoodUp(run, now, true) / 1000.0f, questId);
     bool const still = bot->IsStandState() && !bot->isMoving() && !bot->IsInCombat() && !bot->IsMounted() &&
                        !bot->IsInWater() && !bot->IsFalling() && !bot->IsInFlight() && !bot->GetTransport() &&

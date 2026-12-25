@@ -1825,6 +1825,44 @@ void ServiceWait()
 }
 
 // planner-3 PV6 (PV.2): a wait for a known respawn lasts until it, over a shorter price and over the order's stay
+// The order's own waits (NoteWait) are no find, and the quiet, the emptiness and the working order read them as one
+void OwnWaits()
+{
+    for (OrderWaitKind const kind : {OrderWaitKind::Group, OrderWaitKind::StandBack})
+    {
+        std::string const name = kind == OrderWaitKind::Group ? "wait for the group: " : "wait back: ";
+        QuestOrderRun run;
+        run.order.word = QuestOrderWord::Field;
+        run.order.node = 5;
+        run.order.minutes = 10.0f;
+        run.startedAt = run.arrivedAt = run.pointAt = 1000;
+        X::ReportEmpty(run, 2000);
+        run.respawnMs = 43000;
+        X::BeginPaidWait(run, 3000, 0.1f);
+        bool const paid = X::PaidWait(run) && run.wait.kind == OrderWaitKind::Respawn && run.wait.since == 3000;
+        X::NoteWait(run, kind, 2000);
+        bool const tie = X::PaidWait(run);
+        X::NoteWait(run, kind, 30000);
+        Check(paid && tie && !X::PaidWait(run) && !X::EmptyHolds(run) && !X::AwaitsRespawn(run),
+              name + "ends the emptiness and its paid wait (mutant: only a find does), not one reported at that time");
+        X::NoteWait(run, kind, 40000);
+        Check(X::QuietMs(run, 41000) == 1000 && !X::End(run, 40000 + X::LOOK_MS - 1, false).has_value() &&
+                  X::End(run, 40000 + X::LOOK_MS, false) == QuestOrderEnd::Dry,
+              name + "the quiet starts anew at its last tick (mutant: the quiet runs through it)");
+        Check(X::Working(run, 40000 + X::LOOK_MS - 1, false) && !X::Working(run, 40000 + X::LOOK_MS, false),
+              name + "the order works for the look time after it");
+        bool const kept = run.wait.since == 2000 && run.lastFound == 0;
+        run.lastFound = 42000;
+        X::NoteWait(run, kind, 43000);
+        Check(kept && run.wait.since == 43000 && run.wait.at == 43000 && run.lastFound == 42000,
+              name + "it lasts while renewed, a find ends it, and it is no find");
+        run.lastFound = 0;
+        run.arrivedAt = 50000;
+        run.pointAt = 0;
+        Check(X::QuietMs(run, 60000) == 0, name + "one before the arrival starts no quiet at a node's place");
+    }
+}
+
 void RespawnWait()
 {
     QuestOrderRun run;
@@ -1836,7 +1874,7 @@ void RespawnWait()
     run.pointAt = 1000;
     X::ReportEmpty(run, 2000);
     run.respawnMs = 43000;
-    Check(X::BeginPaidWait(run, 3000, 0.1f) && run.paidMs == 43000,
+    Check(X::BeginPaidWait(run, 3000, 0.1f) && run.wait.paidMs == 43000,
           "respawn wait: lasts to the respawn though the plan priced less (mutant: the price alone)");
     Check(!X::End(run, 45000, false).has_value(),
           "respawn wait: outlasts the order's stay until the respawn (mutant: the stay ends it dry)");
@@ -1875,7 +1913,7 @@ void QuickOrder()
     Check(X::End(run, 1000 + X::LOOK_MS / X::QUICK_DIVISOR, false) == QuestOrderEnd::Dry,
           "quick: a quick field order's look time is a quarter");
     run.emptyAt = 2000;
-    Check(X::BeginPaidWait(run, 3000, 4.0f) && run.paidMs == X::MinutesMs(4.0f) / X::QUICK_DIVISOR,
+    Check(X::BeginPaidWait(run, 3000, 4.0f) && run.wait.paidMs == X::MinutesMs(4.0f) / X::QUICK_DIVISOR,
           "quick: a quick field order's paid wait is a quarter of its price");
     QuestOrderRun npc = run;
     npc.order.word = QuestOrderWord::HandIn;
@@ -3898,8 +3936,8 @@ void SitOut()
     Check(!X::SitsDown(run, false, 7000), "sit: not while it moves, fights or rides");
     Check(X::SitsDown(run, true, 7000), "sit: still, SIT_AFTER_MS into the quiet");
     X::SatDown(run, 7000);
-    Check(run.sitting && !X::SitsDown(run, true, 8000), "sit: once, not again while seated");
-    Check(X::StoodUp(run, 10000, false) == 3000 && !run.sitting, "sit: the way out stands it up after 3 s");
+    Check(run.wait.sitting && !X::SitsDown(run, true, 8000), "sit: once, not again while seated");
+    Check(X::StoodUp(run, 10000, false) == 3000 && !run.wait.sitting, "sit: the way out stands it up after 3 s");
     Check(!X::SitsDown(run, true, 40000), "sit: the quiet it stood up from is spent");
     run.lastFound = 41000;
     Check(!X::SitsDown(run, true, 44000) && X::SitsDown(run, true, 46000), "sit: a find starts a new quiet");
@@ -4223,7 +4261,7 @@ EmptyRun EmptyTicks(QuestOrderRun& run, EmptyScript const& script, std::uint32_t
         if (std::optional<QuestOrderEnd> const end = X::End(run, now, false))
         {
             if (*end == QuestOrderEnd::Dry)
-                out.sound = out.sound && (X::PaidWait(run) ? now - run.paidSince >= run.paidMs ||
+                out.sound = out.sound && (X::PaidWait(run) ? now - run.wait.paidSince >= run.wait.paidMs ||
                                                                  now - run.arrivedAt >= X::MinutesMs(run.order.minutes)
                                                            : X::QuietMs(run, now) >= X::LOOK_MS);
             out.end = end;
@@ -5516,6 +5554,7 @@ void SpotNext(std::uint32_t seed)
 int main(int argc, char** argv)
 {
     RespawnWait();
+    OwnWaits();
     std::uint32_t seed = DEFAULT_SEED;
     std::size_t show = NO_ORDER;
     if (argc > 1)

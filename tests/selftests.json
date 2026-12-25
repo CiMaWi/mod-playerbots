@@ -1684,6 +1684,16 @@
             "success": "seed=\\d+ logs=\\d+[\\s\\S]*\\d+ passed, 0 failed"
         },
         {
+            "file": "order-wait-compare-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "seed=\\d+ orders=\\d+[\\s\\S]*same answers: 0 wrong"
+        },
+        {
             "file": "quest-field-exec-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

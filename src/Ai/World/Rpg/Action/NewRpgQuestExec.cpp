@@ -1070,8 +1070,8 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         }
         else if (act == WorldPvp::CoverAct::Wait && AtWork(data))
         {
-            // A find the bot is kept from: the place is neither empty nor dry, and a group's spot stays
-            data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+            // The bot is kept from a target: the place is neither empty nor dry, and a group's spot stays
+            Planner::QuestFieldExec::NoteWait(run, Planner::OrderWaitKind::StandBack, getMSTime());
             run.spotWord = 0;
             run.spotBusyMs = 0;
             return false;
@@ -1080,7 +1080,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     // Groups-guilds WS17f (WS.49): at the group's held stop, arrived or on its way, the look keeps to the group's spot
     // (QuestFieldExec::SpotAnswer): Take, only the candidates within helpYards of it (the seek of the picked kind asks
     // the same, spotWord for this look's picks); Move, any, and the spot goes to the take; Walk and Stay take none
-    // (StepToSpot). Targets seen but kept from are a find: a member waiting on the others' fight is not dry
+    // (StepToSpot). Targets seen but kept from make a wait: a member waiting on the others' fight is not dry
     bool const seen = !candidates.empty();
     if (seen)
         Planner::NoteLiving(botAI, run, candidates);
@@ -1092,11 +1092,11 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     run.spotX = spot ? spot->x : 0.0f;
     run.spotY = spot ? spot->y : 0.0f;
     // WS19a (WS.71): the spot moved on to another node of the place: the member walks there (StepToSpot, as a Walk:
-    // SpotEndsTrip reads it so), and the move is a find, so the quiet of the node left neither ends the order dry nor
-    // begins a paid wait there while the spot is elsewhere
+    // SpotEndsTrip reads it so), and the move is a wait for the group, so the quiet of the node left
+    // neither ends the order dry nor begins a paid wait there while the spot is elsewhere
     if (spot && spot->word == SpotWord::Next)
     {
-        data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+        Planner::QuestFieldExec::NoteWait(run, Planner::OrderWaitKind::Group, getMSTime());
         run.spotWord = static_cast<uint8>(1 + static_cast<uint8>(SpotWord::Walk));
         return false;
     }
@@ -1105,7 +1105,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     if (spot && (spot->word == SpotWord::Walk || spot->word == SpotWord::Stay || spot->word == SpotWord::Wait))
     {
         if (seen)
-            data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+            Planner::QuestFieldExec::NoteWait(run, Planner::OrderWaitKind::Group, getMSTime());
         else if (spot->word != SpotWord::Walk)
             run.spotWord = 0;  // nothing in sight at the spot: the order's own empty look and walk
         return false;
@@ -1182,7 +1182,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                 return true;
         }
         else
-            data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+            Planner::QuestFieldExec::NoteWait(run, Planner::OrderWaitKind::StandBack, getMSTime());
     }
     run.spotWord = 0;
     if (spot)

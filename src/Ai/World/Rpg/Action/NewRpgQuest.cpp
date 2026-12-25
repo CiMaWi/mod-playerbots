@@ -1348,7 +1348,7 @@ void NewRpgInternal::MarkOrderWaits(PlayerbotAI* botAI, Planner::QuestOrder cons
         return;
     WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::QuestField, "paid_wait",
                        Planner::QuestOrderWordName(run.order.word), static_cast<float>(run.order.node),
-                       {{"priced_s", run.paidMs / static_cast<float>(IN_MILLISECONDS)},
+                       {{"priced_s", run.wait.paidMs / static_cast<float>(IN_MILLISECONDS)},
                         {"empty_s", (now - run.emptyAt) / static_cast<float>(IN_MILLISECONDS)}},
                        doing->questId);
 }
