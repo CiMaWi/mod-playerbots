@@ -142,6 +142,7 @@ public:
     static bool HandleArenaQueueCommand(ChatHandler* handler, char const* args);
     // ".playerbots testplayer arenainvite": into its own team of that size, by the client's packet
     static bool HandleArenaInviteCommand(ChatHandler* handler, char const* args);
+    // Queues for a battleground, alone or with "group" as the leader of its group: the others come along
     static bool HandleBattlegroundQueueCommand(ChatHandler* handler, char const* args);
     // .playerbots testplayer charter [as=<test player>] <bot> guild|arena [check] (guilds WGU1c): the person's charter
     // offered to a bot through the test player's session. The charter is put into the core's store without the vendor
@@ -200,7 +201,7 @@ private:
         bool ArenaInvite(ChatHandler* handler, std::string const& botName, uint32 size);
         // Its arena team of that size, founded when it has none; null after a reply why not
         ArenaTeam* OwnArenaTeam(ChatHandler* handler, Player* player, uint32 size);
-        bool BattlegroundQueue(ChatHandler* handler, uint32 type);
+        bool BattlegroundQueue(ChatHandler* handler, uint32 type, bool asGroup);
         bool Charter(ChatHandler* handler, std::string const& botName, uint8 type, bool check);
         bool OpenReadyCheck(ChatHandler* handler, std::string const& target);
         bool OrderSide(ChatHandler* handler, std::istringstream& words);

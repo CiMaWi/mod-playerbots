@@ -571,7 +571,6 @@ bool BGLeaveAction::Execute(Event /*event*/)
 
     botAI->ResetStrategies(!IsRandomBot);
     botAI->GetAiObjectContext()->GetValue<uint32>("bg type")->Set(0);
-    botAI->GetAiObjectContext()->GetValue<uint32>("bg role")->Set(0);
 
     return true;
 }
@@ -659,7 +658,6 @@ bool LeaveBGNow(PlayerbotAI* botAI)
 
     botAI->ResetStrategies(!isRandomBot);
     botAI->GetAiObjectContext()->GetValue<uint32>("bg type")->Set(0);
-    botAI->GetAiObjectContext()->GetValue<uint32>("bg role")->Set(0);
     PositionMap& posMap = botAI->GetAiObjectContext()->GetValue<PositionMap&>("position")->Get();
     PositionInfo pos = botAI->GetAiObjectContext()->GetValue<PositionMap&>("position")->Get()["bg objective"];
     pos.Reset();
@@ -846,7 +844,6 @@ bool BGStatusAction::Execute(Event event)
                         // properly, set bg for "bg strategy check" to fix that
                         botAI->ChangeStrategy("+bg", BOT_STATE_NON_COMBAT);
                     }
-                    context->GetValue<uint32>("bg role")->Set(urand(0, 9));
                     PositionMap& posMap = context->GetValue<PositionMap&>("position")->Get();
                     PositionInfo pos = context->GetValue<PositionMap&>("position")->Get()["bg objective"];
                     pos.Reset();
@@ -895,7 +892,6 @@ bool BGStatusAction::Execute(Event event)
 
             botAI->ResetStrategies(!IsRandomBot);
             botAI->GetAiObjectContext()->GetValue<uint32>("bg type")->Set(0);
-            botAI->GetAiObjectContext()->GetValue<uint32>("bg role")->Set(0);
 
             return true;
         }
@@ -966,7 +962,6 @@ bool BGStatusAction::Execute(Event event)
             // set bg for "bg strategy check" to fix that
             botAI->ChangeStrategy("+bg", BOT_STATE_NON_COMBAT);
         }
-        context->GetValue<uint32>("bg role")->Set(urand(0, 9));
         PositionMap& posMap = context->GetValue<PositionMap&>("position")->Get();
         PositionInfo pos = context->GetValue<PositionMap&>("position")->Get()["bg objective"];
         PositionInfo pos2 = context->GetValue<PositionMap&>("position")->Get()["bg siege"];
@@ -1024,7 +1019,6 @@ bool AcceptArenaOnlyInvite(PlayerbotAI* botAI, Player* bot)
             botAI->ChangeStrategy("+bg", BOT_STATE_NON_COMBAT);
 
         AiObjectContext* context = botAI->GetAiObjectContext();
-        context->GetValue<uint32>("bg role")->Set(urand(0, 9));
         PositionMap& posMap = context->GetValue<PositionMap&>("position")->Get();
         PositionInfo pos = posMap["bg objective"];
         pos.Reset();

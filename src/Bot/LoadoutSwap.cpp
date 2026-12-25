@@ -595,8 +595,13 @@ void QueueConverge(Player* bot)
 bool ConvergeWhenAble(Player* bot, uint8_t group)
 {
     using LoadoutRules::SwapStep;
+    // One that a person leads by now changes back when the person lets it go
     if (!OwnsBuild(bot))
-        return true;
+        return group || (!bot->GetActiveSpec() && !WearsPvpSet(bot));
+
+    // The change of talents would throw it out
+    if (bot->GetVehicle())
+        return false;
 
     LoadoutRules::SwapInput const in = InputOf(bot, -1);
     if (in.want != group)

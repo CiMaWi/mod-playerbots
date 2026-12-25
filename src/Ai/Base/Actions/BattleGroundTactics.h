@@ -27,44 +27,6 @@ class PositionInfo;
 
 #define SPELL_CAPTURE_BANNER 21651
 
-enum WSBotStrategy : uint8
-{
-    WS_STRATEGY_BALANCED      = 0,
-    WS_STRATEGY_OFFENSIVE     = 1,
-    WS_STRATEGY_DEFENSIVE     = 2,
-    WS_STRATEGY_MAX           = 3,
-};
-
-constexpr uint8 WSG_DEFENDER_ROLES_BALANCED = 3;
-constexpr uint8 WSG_DEFENDER_ROLES_OFFENSIVE = 2;
-constexpr uint8 WSG_DEFENDER_ROLES_DEFENSIVE = 5;
-constexpr uint8 WSG_ATTACKER_ROLES_BALANCED = 3;
-constexpr uint8 WSG_ATTACKER_ROLES_OFFENSIVE = 5;
-constexpr uint8 WSG_ATTACKER_ROLES_DEFENSIVE = 2;
-
-enum ABBotStrategy : uint8
-{
-    AB_STRATEGY_BALANCED      = 0,
-    AB_STRATEGY_OFFENSIVE     = 1,
-    AB_STRATEGY_DEFENSIVE     = 2,
-    AB_STRATEGY_MAX           = 3,
-};
-
-enum EYBotStrategy : uint8
-{
-    EY_STRATEGY_BALANCED      = 0,
-    EY_STRATEGY_FRONT_FOCUS   = 1,
-    EY_STRATEGY_BACK_FOCUS    = 2,
-    EY_STRATEGY_FLAG_FOCUS    = 3,
-    EY_STRATEGY_MAX           = 4
-};
-
-struct BGStrategyData
-{
-    uint8 allianceStrategy = 0;
-    uint8 hordeStrategy = 0;
-};
-
 struct AVNodePositionData
 {
     Position pos;
@@ -100,11 +62,6 @@ class BGTactics : public MovementAction
 {
 public:
     static bool HandleConsoleCommand(ChatHandler* handler, char const* args);
-    // The strategy the bot's own side drew; the enemy's is not for it to know
-    static uint8 OwnStrategy(Player const* bot);
-    static void SetBotStrategies(uint32 instanceId, BGStrategyData const& data);
-    static void ClearBotStrategies(uint32 instanceId);
-    static uint8 GetWsgDefenderCount(Player const* bot);
     static bool ShouldYieldWsgTactics(PlayerbotAI* botAI);
 
     BGTactics(PlayerbotAI* botAI, std::string const name = "bg tactics")
@@ -259,8 +216,8 @@ public:
     bool Execute(Event event) override;
 
 private:
-    uint8 _escortIndex = 0;
-    bool _hasEscortIndex = false;
+    uint32 _escortRank = 0;
+    bool _hasEscortRank = false;
 };
 
 class WsgObjectiveRouteAction : public BGTactics

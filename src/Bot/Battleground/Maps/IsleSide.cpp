@@ -61,8 +61,6 @@ class IsleSide : public BattlegroundSide
 public:
     IsleSide() : BattlegroundSide(IsleRules()) {}
 
-    bool HasOldPlay() const override { return false; }
-
     bool Watch(Battleground const& bg, uint32 nowMs) override
     {
         BattlegroundIC const& match = *bg.ToBattlegroundIC();
