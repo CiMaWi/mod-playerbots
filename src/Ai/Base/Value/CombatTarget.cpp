@@ -220,7 +220,11 @@ CombatTarget::Cause CombatTarget::InvalidCause(PlayerbotAI* botAI, Unit* target)
         return {Clause::LeftAlone};
 
     // No approach is asked over the search bound's range (MovementAction::ReachCombatTo)
-    if (Acore::CornerPath::OverRange(bot->GetExactDist2d(target)) && !FightsOurSide(target, bot))
+    float const distance = bot->GetExactDist2d(target);
+    bool const beyondSight = distance > sPlayerbotAIConfig.SightDistance;
+    bool const overRange = Acore::CornerPath::OverRange(distance);
+    if ((overRange || beyondSight) && !FightsOurSide(target, bot) &&
+        (overRange || CombatTarget::LeftBehind(beyondSight, bot->IsInCombatWith(target), Ordered(botAI, target))))
         return {Clause::Range};
 
     EngineRules::Refusal const refusal = CombatTarget::Refusal(bot, target);
