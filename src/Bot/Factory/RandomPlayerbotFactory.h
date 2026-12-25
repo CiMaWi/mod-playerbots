@@ -14,6 +14,7 @@
 #include "SharedDefines.h"
 #include <atomic>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -57,6 +58,9 @@ public:
     Player* CreateRandomBot(WorldSession* session, uint8 cls,
                             std::unordered_map<NameRaceAndGender, std::vector<std::string>>& names, uint8 race = 0);
     static void CreateRandomBots();
+    // The ids of the accounts whose name starts with the running prefix (Playerbots.RandomBotAccountPrefix): only these
+    // are bot accounts of this realm. A synchronous read for the startup on the world thread
+    static std::set<uint32> PrefixAccounts();
     static uint32 CalculateTotalAccountCount();
     static uint32 CalculateAvailableCharsPerAccount();
     // GP20: whether a Death Knight may be made (PopulationPolicy::DeathKnightMayBeMade over Playerbots.
