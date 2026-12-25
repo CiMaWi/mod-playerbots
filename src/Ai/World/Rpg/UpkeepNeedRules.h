@@ -1599,9 +1599,11 @@ inline void AddRiding(NeedList& list, UpkeepIndex const& index, Snapshot const& 
         bool const worthIt = gifted || static_cast<float>(value.Price()) <= value.worth;
         bool const wanted = gifted || static_cast<float>(value.Price()) <= value.worth + value.want;
         // The purchase leaves the scaled reserve with this rank in it: a frugal bot never buys and falls short at once.
-        // Not asked of a gifted rank: guildmates give what is missing to its price, not to the reserve
+        // A gifted rank is bought once the purse pays it: guildmates give what is missing to its price and no more, so
+        // a fare or new wear on the way would else stop it
         bool const affordable =
-            value.Price() <= free && (gifted || Scaled(list, nearer + spent + value.Price()) <= snapshot.money);
+            gifted ? value.Price() <= snapshot.money
+                   : value.Price() <= free && Scaled(list, nearer + spent + value.Price()) <= snapshot.money;
         std::size_t const kind = static_cast<std::size_t>(rank.kind);
         bool const next = !nextSeen[kind];
         nextSeen[kind] = true;
@@ -1610,7 +1612,7 @@ inline void AddRiding(NeedList& list, UpkeepIndex const& index, Snapshot const& 
         value.bought = next && value.eligible && wanted && affordable;
         if (value.bought)
         {
-            free -= value.Price();  // two ranks bought at once share the budget
+            free -= std::min(free, value.Price());  // two ranks bought at once share the budget
             spent += value.Price();
             Need need;
             need.order = NeedOrder::Riding;

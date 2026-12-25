@@ -831,7 +831,11 @@ void MountGoldFromGuildmates(UpkeepIndex const& index, std::uint64_t seed)
         NeedList repairs = ComputeNeeds(worn, index, rates);
         ApplyTripFunds(repairs, PlanFunds(list));
         Need const* const riding = Find(repairs, NeedOrder::Riding);
-        expect(!riding || RidingErrandDue(*riding), "a repair grown on the way takes of it");
+        expect(riding && RidingErrandDue(*riding), "a repair grown on the way takes of it");
+        Snapshot fare = rich;
+        fare.money =
+            static_cast<std::uint32_t>(std::max<std::uint64_t>(rank.Price(), fare.money > 200 ? fare.money - 200 : 0));
+        expect(paid(ComputeNeeds(fare, index, rates)), "a fare on the way stops it");
 
         Snapshot unheld = rich;
         unheld.mountGold = 0;
