@@ -23,6 +23,7 @@
 #include "CastSource.h"
 #include "CombatNames.h"
 #include "CombatRecord.h"
+#include "CombatStepRows.h"
 #include "CombatTally.h"
 #include "CombatTrace.h"
 #include "Event.h"
@@ -312,6 +313,19 @@ PerformanceData* PushPartRow(bool triggers)
     }
     return data;
 }
+
+// The loop's two questions to a candidate, timed in a combat step (CombatStepRows.h)
+bool AskUseful(Action* action)
+{
+    PerfMonitorScope const scope(CombatStepRows::UsefulRow());
+    return action->isUseful();
+}
+
+bool AskPossible(Action* action)
+{
+    PerfMonitorScope const scope(CombatStepRows::PossibleRow());
+    return action->isPossible();
+}
 }  // namespace
 
 bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
@@ -320,6 +334,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     StallScope const tickScope("Engine tick",
                                PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Engine tick") : nullptr,
                                botAI->GetBot());
+    CombatStepRows::Step combatStep(state == BOT_STATE_COMBAT);
     StepCountRows const stepCounts;
     LogAction("--- AI Tick ---");
 
@@ -482,11 +497,11 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             // VT17: a test's side plays without this action; its alternatives stand in as for an impossible one, so
             // only where the action was useful
             LogAction("A:%s - LEFT OUT", action->getName().c_str());
-            if (action->isUseful())
+            if (AskUseful(action))
                 MultiplyAndPush(actionNode->getAlternatives(), relevance + 0.003f, false, event, "alt");
         }
         else if (bool const follower = idleTrip && action->getName() == "new rpg travel";
-                 ClearRefusal(botAI, castRead) && action->isUseful())
+                 ClearRefusal(botAI, castRead) && AskUseful(action))
         {
             Multiplier* vetoing = nullptr;
             float vetoValue = 0.0f;
@@ -527,7 +542,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                         rejects->Add(botAI, action, action->getName(), CombatTrace::RejectReason::Vetoed, relevance,
                                      "hesitation", 0.0f);
                     // No alternative: the bot still means this button
-                    if (pass.Keeps() && action->isPossible())
+                    if (pass.Keeps() && AskPossible(action))
                         pass.Keep(row.Id, {actionNode, event, rank, skipPrerequisites, marks});
                     else
                         queue.FreeNode(actionNode);
@@ -541,7 +556,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             PerfMonitorOperation* const vetoPmo = relevance <= 0 && PerfMonitor::IsEnabled()
                                                       ? sPerfMonitor.start(PERF_MON_TOTAL, "Veto test", nullptr)
                                                       : nullptr;
-            bool const possible = action->isPossible();
+            bool const possible = AskPossible(action);
             if (vetoPmo)
                 vetoPmo->finish();
             if (possible && relevance > 0)
@@ -643,6 +658,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                         iterationsPerTick += 2;
                         continue;
                     }
+                    combatStep.Pressed(rank);
                     break;
                 }
                 else
@@ -1102,7 +1118,10 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
                                                                  trigger->perfRow, trigger->perfRowParent)
                                             : nullptr;
             ++BotStepRows::tally.triggers;
-            event = trigger->Check();
+            {
+                CombatStepRows::TableRow const row(nodes[index]->getFirstRelevance(), true);
+                event = trigger->Check();
+            }
             if (pmo)
                 pmo->finish();
 
@@ -1118,6 +1137,7 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
 
         void Push(std::size_t index, Event const& event) const
         {
+            CombatStepRows::TableRow const row(nodes[index]->getFirstRelevance(), false);
             Trigger* const trigger = nodes[index]->getTrigger();
             uint8 const marks = trigger && trigger->IsCheckedSeldom() ? PacePass::MARK_SELDOM : PacePass::MARK_NONE;
             // Logic cost LG12b: the engine's own nodes push their kept handler lists; other lists (the reaction

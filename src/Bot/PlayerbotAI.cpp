@@ -57,6 +57,7 @@
 #include "CombatNames.h"
 #include "CastWatch.h"
 #include "CombatRecord.h"
+#include "CombatStepRows.h"
 #include "CombatTrace.h"
 #include "Common.h"
 #include "CreatureData.h"
@@ -3507,6 +3508,7 @@ bool IsRealAura(Player* bot, AuraEffect const* aurEff, Unit const* unit)
 bool PlayerbotAI::HasAura(std::string const name, Unit* unit, bool maxStack, bool checkIsOwner, int maxAuraAmount,
                           bool checkDuration)
 {
+    PerfMonitorScope const scope(CombatStepRows::AuraRow());
     if (!IsValidUnit(unit))
         return false;
 
@@ -3593,6 +3595,7 @@ bool PlayerbotAI::HasSpell(std::string const spellName) const
 
 Aura* PlayerbotAI::GetAura(std::string const name, Unit* unit, bool checkIsOwner, bool checkDuration, int checkStack)
 {
+    PerfMonitorScope const scope(CombatStepRows::AuraRow());
     if (!IsValidUnit(unit))
         return nullptr;
 
