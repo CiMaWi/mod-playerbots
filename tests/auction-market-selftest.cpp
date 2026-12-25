@@ -28,10 +28,16 @@
 // profession coverage's sale crafts: it must craft where its product sells dear and not where it sells under the
 // vendor. --preset queue runs the invented markets over the seeds under the invariants and prints, as markdown,
 // each property's verdict on the queue rule (met on every seed, failed on none, else unstable, with its measure's
-// spread; printed, not required) and each market's typical price per model hour. Usage: auction-market-selftest <repo>
-// [--preset NAME|queue|made-up|asked-crafter|sale-inputs|crafted-use] [--hours H] [--seed S] [--print] [--rate R]
-// [--visits V] [--buyers none|sponsor,bought-profession,resale]. Exit code 1 on a failed check. A preset's print:
-// `<exe> <repo> --preset night --print` (server-tools.md, Market simulation).
+// spread; printed, not required) and each market's typical price per model hour. The scroll market (economy 2 ED2a,
+// tests/AuctionMarketEnchant.h: greens, dust, scrolls and wearers) runs in the default run with the scrolls' inputs on
+// offer, where no scroll may pass its bound and no equal or better enchant be replaced; --preset enchant prints it.
+// --preset joint runs every price rule in one market (tests/AuctionMarketJoint.h), all, alone and none, and prints the
+// stop condition; --rules prints one set of switches ("all,no-uses"); the default run checks
+// short runs of it.
+// Usage: auction-market-selftest <repo>
+// [--preset NAME|queue|made-up|asked-crafter|short-goods|enchant|joint] [--hours H] [--seed S] [--print]
+// [--rate R] [--visits V] [--buyers none|sponsor,bought-profession,resale]. Exit code 1 on a failed check. A preset's
+// print: `<exe> <repo> --preset night --print` (server-tools.md, Market simulation).
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -51,9 +57,12 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
+#include "AuctionMarketEnchant.h"
+#include "AuctionMarketJoint.h"
 #include "AuctionMarketShort.h"
 #include "AuctionMarketSim.h"
 #include "AuctionMarketStates.h"
@@ -2266,9 +2275,10 @@ std::array<Preset, 6> const PRESETS = {
 // [E] The default run's invented markets: the shock and two days after it. The invariants, the digest and the
 // controls need no settled market; the verdicts' long runs are --preset queue's
 constexpr double CHECK_HOURS = MarketStates::SHOCK_HOUR + 48.0;
-// [E] The default run's cold start: its first day. Its lots relist often and the house's work grows with the lots
-// standing; the invariants need no second day
-constexpr double COLD_CHECK_HOURS = COLD_RUN_HOURS / 2.0;
+// [E] The default run's cold start: its first 8 hours, where every kind of trade good sells. The house's work grows
+// with the lots standing: the first day took most of the whole selftest. Lots that expire and relist are the invented
+// markets' (CHECK_HOURS); --preset cold-start runs its two days
+constexpr double COLD_CHECK_HOURS = COLD_RUN_HOURS / 6.0;
 
 MarketSim::Market StateOf(std::string_view name, std::uint32_t seed)
 {
@@ -3691,75 +3701,8 @@ void CheckSaleInputs(std::string const& repo)
         "sale inputs, glut-flush: an input read on offer nowhere stood in the house at the snapshot (the sim's fault)");
 }
 
-// Economy EC47's print (--preset sale-inputs; EC40a's before it): per kind of product, how its buyers own it, the
-// paired runs over the seeds at the live clock and deposit, crafters off and on: the crafters' gold, the inputs they
-// bought against the products sold, the product's price by day, whether their input buying ends once the asks are
-// served, and the stop condition (PLAN EC47): crafters of a product that keeps its buyers (used up) lose gold, or a
-// material climbs while nothing more is sold; a product that saturates may fall in price while its input buying ends
-// with the asks. A climb: the material's trend from day 7 (AH.33's span) over DRIFT_LIMIT and over the paired run's by
-// more, its lots sold over the same span no more than the paired run's. A market fires when it holds in half its seeds
+// The stop conditions read a price from this hour on
 constexpr double STOP_FROM_HOURS = MarketStates::SHOCK_HOUR;
-
-// One seed's run with the crafters on, read for the print
-struct KindSeed
-{
-    double goldChange{0.0};  // copper, both crafters
-    std::uint64_t inputUnits{0};
-    std::uint64_t made{0};
-    std::uint64_t sold{0};                       // product units sold
-    std::array<double, 3> dayPrice{-1, -1, -1};  // copper a unit sold on day 1, day 7 and the last day; -1 none
-    AskPath asks;
-    Ending ending{Ending::Open};
-    bool climb{false};
-    bool fell{false};
-    std::uint64_t lowestListed{0};  // the lowest unit buyout listed; 0 none
-    std::uint64_t paidEach{0};      // input copper a product made; 0 none
-};
-
-KindSeed KindSeedOf(Result const& off, Result const& on, std::uint32_t product)
-{
-    KindSeed seed;
-    auto const from = static_cast<std::size_t>(STOP_FROM_HOURS);
-    seed.goldChange = static_cast<double>(on.crafterMoneyEnd) - static_cast<double>(on.crafterMoneyStart);
-    seed.fell = on.crafterMoneyEnd < on.crafterMoneyStart;
-    seed.inputUnits = on.inputUnits;
-    seed.made = on.unitsCrafted;
-    auto const item = on.items.find(product);
-    seed.lowestListed =
-        item == on.items.end() || item->second.lowestUnitAsk == std::numeric_limits<std::uint64_t>::max()
-            ? 0
-            : item->second.lowestUnitAsk;
-    seed.paidEach = on.unitsCrafted ? on.inputCopper / on.unitsCrafted : 0;
-    for (HourTally const& hour : on.hours)
-        if (auto const found = hour.saleUnits.find(product); found != hour.saleUnits.end())
-            seed.sold += found->second;
-    std::size_t const days = on.hours.size() / 24;
-    std::array<std::size_t, 3> const at = {1, 7, days};
-    for (std::size_t i = 0; i < at.size(); ++i)
-    {
-        if (!at[i] || at[i] > days)
-            continue;
-        std::uint64_t units = 0;
-        std::uint64_t copper = 0;
-        for (std::size_t hour = (at[i] - 1) * 24; hour < at[i] * 24; ++hour)
-        {
-            auto const u = on.hours[hour].saleUnits.find(product);
-            auto const c = on.hours[hour].saleCopper.find(product);
-            units += u == on.hours[hour].saleUnits.end() ? 0 : u->second;
-            copper += c == on.hours[hour].saleCopper.end() ? 0 : c->second;
-        }
-        seed.dayPrice[i] = units ? static_cast<double>(copper) / static_cast<double>(units) : -1.0;
-    }
-    seed.asks = AskPathOf(on, product);
-    seed.ending = EndingOf(seed.asks);
-    MarketStates::Trend const offTrend = MarketStates::TrendFrom(off, MarketStates::MATERIAL, from);
-    MarketStates::Trend const onTrend = MarketStates::TrendFrom(on, MarketStates::MATERIAL, from);
-    bool const climbs = onTrend.fitted && onTrend.perDay > MarketStates::DRIFT_LIMIT &&
-                        (!offTrend.fitted || onTrend.perDay - offTrend.perDay > MarketStates::DRIFT_LIMIT);
-    seed.climb = climbs && MarketStates::SalesFrom(on, MarketStates::MATERIAL, from) <=
-                               MarketStates::SalesFrom(off, MarketStates::MATERIAL, from);
-    return seed;
-}
 
 double MedianOf(std::vector<double> values)
 {
@@ -3770,234 +3713,6 @@ double MedianOf(std::vector<double> values)
 }
 
 std::string CopperOrDash(double value) { return value < 0.0 ? std::string("-") : MarketStates::Whole(value); }
-
-void SaleInputReport(std::string const& repo, std::uint32_t seedCount)
-{
-    using MarketStates::Tenths;
-    using MarketStates::Whole;
-    auto const product = std::make_shared<Recipes::RecipeIndex>();
-    std::string error;
-    Check(Recipes::RecipeIndex::Parse(
-              MarketStates::ProductDump(ReadFile(repo + "/tests/fixtures/recipe-index-dump.txt")), *product, error),
-          "sale inputs print: the dump with the product's recipe parses: " + error);
-    struct Row
-    {
-        std::string name;
-        MarketStates::Params params;
-    };
-    std::vector<Row> rows;
-    for (std::string_view const name :
-         {"balanced-flush", "balanced-flush", "scarce-flush", "balanced-poor", "glut-flush"})
-    {
-        auto const state = std::find_if(MarketStates::STATE_PRESETS.begin(), MarketStates::STATE_PRESETS.end(),
-                                        [name](MarketStates::StatePreset const& row) { return row.name == name; });
-        MarketStates::Params params = state->params;
-        params.clockRate = LIVE_RATE;
-        params.arm.depositRate = LIVE_RATE;
-        std::string label(name);
-        if (rows.size() == 1)
-        {
-            params.visitsPerHour = 0.28;
-            label += " at 0.28 visits";
-        }
-        rows.push_back({label, params});
-    }
-    double const crafters = MarketStates::SALE_CRAFTERS;
-    std::cout << "# EC47 print: made lots priced from the asks, one ask a buyer, by kind of product\n\n"
-              << "Produced by `tests/auction-market-selftest.cpp --preset sale-inputs` (AuctionMarketSim.h, "
-              << "AuctionMarketStates.h SaleInputMarket and AskedBagMarket, SaleInputRules.h, AuctionImperfect.h "
-              << "AsMade), seeds 1 to " << seedCount << ".\n\n## Settings\n\n"
-              << "- A lot made for sale where the asks price the product first asks their median limit, never under "
-              << "its marked-up paid inputs, and never lists under the inputs it paid for; one buyer is one ask, its "
-              << "purchase ends it.\n"
-              << "- The crafters' input rule (SaleInputs::Decide): margin " << SaleInputs::MARGIN << " [E], share "
-              << SaleInputs::SHARE << " [E], at most a lot (" << ::Market::MAX_LOT << ") a product.\n"
-              << "- The state markets: each invented state with a product of two units of the material (reference "
-              << MarketStates::SALE_GOOD.goods.reference << " copper, a buyer's worth "
-              << Whole(MarketStates::SALE_GOOD.goods.reference * MarketStates::SALE_GOOD.worthShare)
-              << "), its 20 plain buyers, nobody else lists it; " << MarketStates::SALE_CRAFTERS << " crafters with "
-              << MarketStates::FLUSH_MONEY << " copper each (keep " << MarketStates::RESERVE
-              << "), nothing held, no income: their purse moves only by what they buy and sell. "
-              << MarketStates::RUN_HOURS << " model hours, live clock and deposit " << Tenths(LIVE_RATE * 100.0)
-              << " %. Used up: each buyer uses " << MarketStates::SALE_GOOD.ratePerBuyer << " a model hour (keeps "
-              << MarketStates::SALE_GOOD.lineUnits << " on hand). Binds at use: each "
-              << "buyer wants one, once, and keeps it (a one-unit use line, never renewed or resold: the model has no "
-              << "gear slot for a made product).\n"
-              << "- The bag: EC19's asked-bag market, " << MarketStates::BAG_BUYERS << " buyers each want one bag "
-              << "(worth " << MarketStates::BAG_WORTH << "), a tailor buys bolts and thread (" << BAG_INPUTS
-              << " copper a bag), " << MarketStates::ASK_HOURS << " model hours.\n"
-              << "- Gold is both crafters' together; prices are copper a unit sold over the day; input buying "
-              << "ends with the asks when nothing was made for nobody: every product made was bought, or at the end "
-              << "stands or is carried for an ask still open, and none went to a vendor. 'ended' = at the end the "
-              << "crafters' own units answer every ask left (none left: all served); 'still asked' = buyers still ask "
-              << "for more than the crafters have; 'runs on' = a product went to a vendor, or the crafters hold more "
-              << "than the asks left.\n";
-    struct KindRow
-    {
-        std::string name;
-        MarketStates::ProductKind kind;
-    };
-    std::array<KindRow, 2> const kinds = {
-        {{"Used up (renewing need; keeps its buyers)", MarketStates::ProductKind::UsedUp},
-         {"Binds at use (one need a buyer; saturates)", MarketStates::ProductKind::BindsAtUse}}};
-    bool fired = false;
-    std::string verdicts;
-    for (KindRow const& kind : kinds)
-    {
-        bool const keeps = kind.kind == MarketStates::ProductKind::UsedUp;
-        std::cout << "\n## " << kind.name << "\n\n"
-                  << "| market | crafters' gold start / end, median (copper) | gold change a crafter, median (copper) "
-                  << "| seeds gold falls | input units bought / products made / sold / to a vendor (all seeds) | price "
-                  << "day 1 / 7 / 21, median (copper a unit) | lowest listed / paid inputs a product, median (copper) "
-                  << "| asks open at the end, median | input buying and the asks: ended / still asked / runs on "
-                  << "(seeds) | material climbs without sales |\n"
-                  << "|---|---|---|---|---|---|---|---|---|---|\n";
-        for (Row const& row : rows)
-        {
-            std::vector<KindSeed> seeds;
-            std::uint64_t start = 0;
-            std::vector<double> ends;
-            for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
-            {
-                Result const off =
-                    Sim(MarketStates::SaleInputMarket(row.params, product, seed, false, kind.kind)).Run();
-                Result const on = Sim(MarketStates::SaleInputMarket(row.params, product, seed, true, kind.kind)).Run();
-                std::string const what =
-                    "sale inputs print, " + kind.name + ", " + row.name + " seed " + std::to_string(seed);
-                CheckClean(off, what + " off");
-                CheckClean(on, what + " on");
-                Check(!on.inputsWithoutAsks && !on.inputsOverShare,
-                      what + ": no purchase without asks or past the share");
-                seeds.push_back(KindSeedOf(off, on, MarketStates::SALE_PRODUCT));
-                start = on.crafterMoneyStart;
-                ends.push_back(static_cast<double>(on.crafterMoneyEnd));
-            }
-            std::uint32_t falls = 0;
-            std::uint32_t climbs = 0;
-            std::uint32_t endsWith = 0;
-            std::uint32_t stillAsked = 0;
-            std::uint32_t runsOn = 0;
-            std::uint64_t vendored = 0;
-            std::uint64_t inputs = 0;
-            std::uint64_t made = 0;
-            std::uint64_t sold = 0;
-            std::vector<double> change;
-            std::array<std::vector<double>, 3> prices;
-            std::vector<double> lowest;
-            std::vector<double> paid;
-            std::vector<double> open;
-            std::vector<double> lastBuy;
-            for (KindSeed const& seed : seeds)
-            {
-                falls += seed.fell ? 1 : 0;
-                climbs += seed.climb ? 1 : 0;
-                endsWith += seed.ending == Ending::Ended ? 1 : 0;
-                stillAsked += seed.ending == Ending::Open ? 1 : 0;
-                runsOn += seed.ending == Ending::Runs ? 1 : 0;
-                vendored += seed.asks.vendored;
-                inputs += seed.inputUnits;
-                made += seed.made;
-                sold += seed.sold;
-                change.push_back(seed.goldChange / crafters);
-                for (std::size_t i = 0; i < prices.size(); ++i)
-                    if (seed.dayPrice[i] >= 0.0)
-                        prices[i].push_back(seed.dayPrice[i]);
-                if (seed.lowestListed)
-                    lowest.push_back(static_cast<double>(seed.lowestListed));
-                if (seed.paidEach)
-                    paid.push_back(static_cast<double>(seed.paidEach));
-                open.push_back(seed.asks.end);
-                if (seed.asks.lastBuy >= 0)
-                    lastBuy.push_back(seed.asks.lastBuy);
-            }
-            bool const goldFires = keeps && falls * 2 >= seedCount;
-            bool const climbFires = climbs * 2 >= seedCount;
-            bool const endsFires = !keeps && made && runsOn * 2 >= seedCount;
-            bool const rowFires = goldFires || climbFires || endsFires;
-            fired = fired || rowFires;
-            std::string const ending =
-                std::to_string(endsWith) + " / " + std::to_string(stillAsked) + " / " + std::to_string(runsOn) +
-                " of " + std::to_string(seedCount) + " seeds" +
-                (lastBuy.empty() ? std::string(", nothing bought")
-                                 : ", last purchase hour " + Whole(MedianOf(lastBuy)) + " median");
-            std::cout << "| " << row.name << " | " << start << " / " << Whole(MedianOf(ends)) << " | "
-                      << Whole(MedianOf(change)) << " | " << falls << " of " << seedCount << " ("
-                      << Whole(100.0 * falls / seedCount) << " %) | " << inputs << " / " << made << " / " << sold
-                      << " / " << vendored << " | " << CopperOrDash(MedianOf(prices[0])) << " / "
-                      << CopperOrDash(MedianOf(prices[1])) << " / " << CopperOrDash(MedianOf(prices[2])) << " | "
-                      << CopperOrDash(MedianOf(lowest)) << " / " << CopperOrDash(MedianOf(paid)) << " | "
-                      << Whole(MedianOf(open)) << " | " << ending << " | " << climbs << " of " << seedCount << " |\n";
-            verdicts += "- " + kind.name + ", " + row.name + ": gold falls in " + std::to_string(falls) + " of " +
-                        std::to_string(seedCount) + " seeds (median " + Whole(MedianOf(change)) +
-                        " copper a crafter), input buying and the asks ended / still asked / runs on in " + ending +
-                        ", material climbs without sales in " + std::to_string(climbs) + ": " +
-                        (rowFires ? "FIRES" : "does not fire") + ".\n";
-        }
-    }
-    auto const bags = std::make_shared<Recipes::RecipeIndex>();
-    Check(Recipes::RecipeIndex::Parse(ReadFile(repo + "/tests/fixtures/recipe-index-dump.txt"), *bags, error),
-          "sale inputs print: the recipe index dump parses: " + error);
-    std::cout << "\n## The bag (one need a buyer; saturates)\n\n"
-              << "| seed | input units bought (copper) | bags made / sold | bag price day 1 / day 2 (copper a bag) | "
-              << "lowest bag listed (copper) | published asks most / at the end | input buying and the asks | bags "
-              << "to a vendor | tailor's gold start / end (copper) |\n|---|---|---|---|---|---|---|---|---|\n";
-    std::uint32_t bagFalls = 0;
-    std::uint32_t bagEnds = 0;
-    std::uint32_t bagOpen = 0;
-    std::uint32_t bagRuns = 0;
-    std::vector<double> bagGold;
-    for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
-    {
-        Result const run = Sim(MarketStates::AskedBagMarket(bags, seed, true)).Run();
-        std::string const what = "sale inputs print, bag market seed " + std::to_string(seed);
-        CheckClean(run, what);
-        Check(!run.inputsWithoutAsks && !run.inputsOverShare, what + ": no purchase without asks or past the share");
-        auto const item = run.items.find(MarketStates::LINEN_BAG);
-        ItemTally const bag = item == run.items.end() ? ItemTally{} : item->second;
-        AskPath const asks = AskPathOf(run, MarketStates::LINEN_BAG);
-        Ending const ending = EndingOf(asks);
-        std::array<std::string, 2> day;
-        for (std::size_t d = 0; d < day.size(); ++d)
-        {
-            std::uint64_t units = 0;
-            std::uint64_t copper = 0;
-            for (std::size_t hour = d * 24; hour < std::min((d + 1) * 24, run.hours.size()); ++hour)
-            {
-                auto const u = run.hours[hour].saleUnits.find(MarketStates::LINEN_BAG);
-                auto const c = run.hours[hour].saleCopper.find(MarketStates::LINEN_BAG);
-                units += u == run.hours[hour].saleUnits.end() ? 0 : u->second;
-                copper += c == run.hours[hour].saleCopper.end() ? 0 : c->second;
-            }
-            day[d] = units ? Whole(static_cast<double>(copper) / static_cast<double>(units)) : std::string("-");
-        }
-        bool const fell = run.crafterMoneyEnd < run.crafterMoneyStart;
-        bagFalls += fell ? 1 : 0;
-        bagEnds += ending == Ending::Ended ? 1 : 0;
-        bagOpen += ending == Ending::Open ? 1 : 0;
-        bagRuns += ending == Ending::Runs ? 1 : 0;
-        bagGold.push_back(static_cast<double>(run.crafterMoneyEnd) - static_cast<double>(run.crafterMoneyStart));
-        std::cout << "| " << seed << " | " << run.inputUnits << " (" << run.inputCopper << ") | " << bag.crafted
-                  << " / " << bag.sales << " | " << day[0] << " / " << day[1] << " | "
-                  << (bag.lowestUnitAsk == std::numeric_limits<std::uint64_t>::max()
-                          ? std::string("-")
-                          : std::to_string(bag.lowestUnitAsk))
-                  << " | " << asks.peak << " / " << asks.end << " | "
-                  << (ending == Ending::Ended  ? "ended, last purchase hour " + std::to_string(asks.lastBuy)
-                      : ending == Ending::Open ? "still asked, last purchase hour " + std::to_string(asks.lastBuy)
-                                               : "runs on, last purchase hour " + std::to_string(asks.lastBuy))
-                  << " | " << asks.vendored << " | " << run.crafterMoneyStart << " / " << run.crafterMoneyEnd << " |\n";
-    }
-    bool const bagFires = bagRuns * 2 >= seedCount;
-    fired = fired || bagFires;
-    std::string const bagSummary =
-        "gold falls in " + std::to_string(bagFalls) + " of " + std::to_string(seedCount) + " seeds (median " +
-        Whole(MedianOf(bagGold)) + " copper), input buying and the asks ended / still asked / runs on in " +
-        std::to_string(bagEnds) + " / " + std::to_string(bagOpen) + " / " + std::to_string(bagRuns) + " of " +
-        std::to_string(seedCount) + ": " + (bagFires ? "FIRES" : "does not fire");
-    std::cout << "\nSummary: " << bagSummary << ".\n";
-    verdicts += "- the bag: " + bagSummary + ".\n";
-    std::cout << "\n## Stop condition (PLAN EC47): " << (fired ? "FIRED" : "NOT FIRED") << "\n\n" << verdicts;
-}
 
 // Economy EC59a (EC.26): buyers who want what a player can craft (AuctionMarketUses.h), and the order their gold goes
 // in: healing and the other fight items, bags, path materials, gear, then buffs and coatings, then a crafter's inputs
@@ -4129,6 +3844,7 @@ struct GlyphRead
     std::uint64_t low{0};  // lots to the buyers of the low band
     std::uint64_t high{0};
     std::uint64_t slots{0};
+    std::uint64_t most{0};  // lots of one glyph to the buyers of one band, of whom each needs one
 };
 
 GlyphRead ReadGlyphs(UseFixtures const& fixtures, Result const& run)
@@ -4149,6 +3865,8 @@ GlyphRead ReadGlyphs(UseFixtures const& fixtures, Result const& run)
         {
             read.low += tally->second.bandSales[LOW_BUYER_BAND];
             read.high += tally->second.bandSales[HIGH_BUYER_BAND];
+            read.most = std::max<std::uint64_t>(
+                {read.most, tally->second.bandSales[LOW_BUYER_BAND], tally->second.bandSales[HIGH_BUYER_BAND]});
         }
     }
     // A slot is a unit: three at level 39, six in each of two groups at 80
@@ -4159,6 +3877,7 @@ GlyphRead ReadGlyphs(UseFixtures const& fixtures, Result const& run)
 
 void CheckGlyphRun(UseFixtures const& fixtures, Result const& off, Result const& on, std::string const& what)
 {
+    using MarketStates::USE_BUYERS_EACH;
     GlyphRead const before = ReadGlyphs(fixtures, off);
     GlyphRead const after = ReadGlyphs(fixtures, on);
     Check(!before.asked && !before.made && !before.sold, what + ", rule off: nobody asks for, makes or buys a glyph");
@@ -4169,6 +3888,9 @@ void CheckGlyphRun(UseFixtures const& fixtures, Result const& off, Result const&
     Check(after.low + after.high <= after.slots,
           what + ", rule on: no more lots of glyphs bought than there are slots (" +
               std::to_string(after.low + after.high) + " of " + std::to_string(after.slots) + ")");
+    Check(after.most <= USE_BUYERS_EACH, what + ", rule on: no buyer buys a glyph twice (at most " +
+                                             std::to_string(after.most) + " lots of one to " +
+                                             std::to_string(USE_BUYERS_EACH) + " buyers)");
     Check(after.low > 0 && after.high > 0, what + ", rule on: buyers of both level bands buy glyphs (" +
                                                std::to_string(after.low) + " and " + std::to_string(after.high) + ")");
 }
@@ -4229,122 +3951,13 @@ void CheckCraftedUse(std::string const& repo)
     Check(Digest(on) == Digest(run(true, false)), "crafted use: the same seed gives the same run");
     Result const control = run(true, true, true);
     GlyphRead const forgets = ReadGlyphs(fixtures, control);
-    Check(forgets.low + forgets.high > forgets.slots,
-          "crafted use: control, buyers who forget their glyphs buy more lots than they have slots (" +
-              std::to_string(forgets.low + forgets.high) + " of " + std::to_string(forgets.slots) + ")");
+    Check(forgets.most > USE_BUYERS_EACH, "crafted use: control, buyers who forget their glyphs buy one twice (" +
+                                              std::to_string(forgets.most) + " lots of one to " +
+                                              std::to_string(USE_BUYERS_EACH) + " buyers)");
     std::uint64_t const cheap = SoldOf(control, DEAR_FLASK).first;
     Check(cheap > 0,
           "crafted use: control, the same flasks under their use are bought (" + std::to_string(cheap) + ")");
     CheckFundingOrder(repo);
-}
-
-void CraftedUseReport(std::string const& repo, std::uint32_t seedCount)
-{
-    using namespace MarketStates;
-    UseFixtures const fixtures = LoadUseFixtures(repo);
-    struct Sum
-    {
-        std::uint64_t made{0};
-        std::uint64_t sold{0};
-        std::uint64_t lots{0};  // of a glyph
-        std::vector<double> price;
-        std::vector<double> open;
-    };
-    std::array<std::map<std::uint32_t, Sum>, 2> arms;
-    std::map<std::uint32_t, Sum> glyphs;
-    std::uint64_t looted = 0;
-    std::uint64_t otherAsks = 0;
-    for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
-    {
-        std::array<Result, 2> runs;
-        for (std::size_t arm = 0; arm < 2; ++arm)
-        {
-            runs[arm] = Sim(CraftedUseMarket(fixtures.uses, fixtures.goods, fixtures.index, LIVE_RATE, seed, arm == 1,
-                                             false, {&fixtures.glyphs, false}))
-                            .Run();
-            for (std::uint32_t const item : USE_ITEMS)
-            {
-                Sum& sum = arms[arm][item];
-                auto const [units, copper] = SoldOf(runs[arm], item);
-                sum.made += CraftedOf(runs[arm], item);
-                sum.sold += units;
-                if (units)
-                    sum.price.push_back(static_cast<double>(copper) / static_cast<double>(units));
-                sum.open.push_back(AskPathOf(runs[arm], item).end);
-            }
-        }
-        looted += runs[1].unitsCome;
-        for (auto const& [item, tally] : runs[1].items)
-            otherAsks += std::find(USE_ITEMS.begin(), USE_ITEMS.end(), item) == USE_ITEMS.end() &&
-                                 !fixtures.glyphs.data.items.count(item)
-                             ? tally.asked.size()
-                             : 0;
-        CheckCraftedUseRun(runs[0], runs[1], "crafted use print, seed " + std::to_string(seed));
-        CheckGlyphRun(fixtures, runs[0], runs[1], "crafted use print, seed " + std::to_string(seed));
-        for (Goods const& goods : fixtures.glyphs.goods)
-            if (fixtures.glyphs.data.items.count(goods.item))
-            {
-                Sum& sum = glyphs[goods.item];
-                auto const [units, copper] = SoldOf(runs[1], goods.item);
-                sum.made += CraftedOf(runs[1], goods.item);
-                sum.sold += units;
-                if (auto const tally = runs[1].items.find(goods.item); tally != runs[1].items.end())
-                    sum.lots += tally->second.bandSales[LOW_BUYER_BAND] + tally->second.bandSales[HIGH_BUYER_BAND];
-                if (units)
-                    sum.price.push_back(static_cast<double>(copper) / static_cast<double>(units));
-                sum.open.push_back(AskPathOf(runs[1], goods.item).end);
-            }
-    }
-    static std::map<std::uint32_t, std::string> const names = {
-        {LOW_BATTLE_ELIXIR, "Elixir of Minor Accuracy (level 15)"},
-        {LOW_GUARDIAN_ELIXIR, "Elixir of Fortitude (level 25)"},
-        {HIGH_GUARDIAN_ELIXIR, "Elixir of Superior Defense (level 43)"},
-        {LOOTED_POTION, "Swim Speed Potion (level 10, looted in plenty)"},
-        {LOOTED_HEALING, "Greater Healing Potion (level 21, looted in plenty)"},
-        {DEAR_FLASK, "Flask of Stoneblood (dearer than its use)"}};
-    std::cout
-        << "# EC59a print: a market whose buyers want what players craft\n\n"
-        << "Produced by `tests/auction-market-selftest.cpp --preset crafted-use` (AuctionMarketUses.h), seeds 1 to "
-        << seedCount << ", each run with the rule off and on.\n\n"
-        << "- " << USE_BUYERS_EACH << " warriors of level " << int(LOW_BUYER_LEVEL) << " and " << USE_BUYERS_EACH
-        << " warrior tanks of level " << int(HIGH_BUYER_LEVEL) << ", with gold; they use items at demand's rates.\n"
-        << "- " << SALE_CRAFTERS << " alchemists who know the six recipes, each with herbs for " << USE_CASTS
-        << " casts of each.\n"
-        << "- " << USE_BUYERS_EACH
-        << " arms warriors of each level who want glyphs, the high ones for a PvP group too, and " << SALE_CRAFTERS
-        << " scribes with ink and parchment (EC62a).\n"
-        << "- " << SELLERS << " sellers loot both potions, " << looted / seedCount << " units a run; one has "
-        << FLASK_LOTS << " flasks at " << DEAR_FLASK_COPPER << " copper.\n"
-        << "- " << RUN_HOURS << " model hours, live clock and deposit, " << VISITS_PER_HOUR
-        << " auction visits a bot hour. Sums over the seeds; prices are the median seed's average.\n"
-        << "- Herbs have no price here, so an alchemist goes on making while asks stand, until its herbs are gone: "
-        << "the units made show that, not the need.\n"
-        << "- Not modelled: stones and oils, and the elixirs an alchemist makes for itself.\n\n"
-        << "| item | reference | made, off / on | units sold, off / on | price a unit, on | units asked for at the "
-        << "end, median, on |\n|---|---|---|---|---|---|\n";
-    for (std::uint32_t const item : USE_ITEMS)
-    {
-        auto const row = std::find_if(fixtures.goods.begin(), fixtures.goods.end(),
-                                      [item](Goods const& goods) { return goods.item == item; });
-        Sum const& off = arms[0][item];
-        Sum const& on = arms[1][item];
-        std::cout << "| " << names.at(item) << " | " << row->reference << " | " << off.made << " / " << on.made << " | "
-                  << off.sold << " / " << on.sold << " | " << CopperOrDash(MedianOf(on.price)) << " | "
-                  << CopperOrDash(MedianOf(on.open)) << " |\n";
-    }
-    std::cout << "\n| glyph (rule on) | reference | made | units sold | lots sold | price a unit | units asked for at "
-                 "the end, median "
-                 "|\n|---|---|---|---|---|---|---|\n";
-    for (auto const& [item, sum] : glyphs)
-    {
-        auto const row = std::find_if(fixtures.glyphs.goods.begin(), fixtures.glyphs.goods.end(),
-                                      [item = item](Goods const& goods) { return goods.item == item; });
-        std::cout << "| " << fixtures.glyphs.data.items.at(item).name << " | " << row->reference << " | " << sum.made
-                  << " | " << sum.sold << " | " << sum.lots << " | " << CopperOrDash(MedianOf(sum.price)) << " | "
-                  << CopperOrDash(MedianOf(sum.open)) << " |\n";
-    }
-    std::cout << "\nThe buyers also asked for crafted items nobody here makes: " << otherAsks / seedCount
-              << " buyer and item pairs a run.\n";
 }
 
 // ---- economy EC53 (EC.21): every seller sees what buyers asked for and did not get (AuctionMarketShort.h) ----
@@ -4411,7 +4024,12 @@ void CheckShortGoods(std::string const& repo)
     MarketStates::ShortSources const sources = LoadShortSources(repo);
     constexpr double HOURS = 240.0;  // the flood comes at 168
     auto const run = [&sources](ShortKind kind, bool on, Fault fault = Fault::None, std::uint32_t seed = 1)
-    { return Sim(MarketStates::ShortGoodsMarket(kind, sources, LIVE_RATE, seed, on, HOURS), fault).Run(); };
+    {
+        return Sim(MarketStates::ShortGoodsMarket(kind, sources, LIVE_RATE, seed, on ? AskRule::On : AskRule::Off,
+                                                  HOURS),
+                   fault)
+            .Run();
+    };
     Result const on = run(ShortKind::ShortFlush, true);
     CheckClean(on, "short goods, short");
     std::uint64_t const raised = ReadGood(on, MarketStates::MATERIAL).raised;
@@ -4457,7 +4075,9 @@ void ShortGoodsReport(std::string const& repo, std::uint32_t seedCount)
         for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
             for (std::size_t arm = 0; arm < 2; ++arm)
             {
-                Result run = Sim(MarketStates::ShortGoodsMarket(market.kind, sources, LIVE_RATE, seed, arm == 1)).Run();
+                Result run = Sim(MarketStates::ShortGoodsMarket(market.kind, sources, LIVE_RATE, seed,
+                                                                arm ? AskRule::On : AskRule::Off))
+                                 .Run();
                 CheckClean(run, "short goods print, " + market.name + " seed " + std::to_string(seed));
                 Check(!run.raisedOverAsks, "short goods print, " + market.name + " seed " + std::to_string(seed) +
                                                ": no raised ask over the asks' median limit");
@@ -4575,6 +4195,1195 @@ void ShortGoodsReport(std::string const& repo, std::uint32_t seedCount)
         << stops;
 }
 
+// Economy 2 ED2a (EC.19): the chain green, dust, scroll, wearer (AuctionMarketEnchant.h)
+MarketStates::ChainParts LoadChainParts(std::string const& repo)
+{
+    MarketStates::ChainParts parts;
+    auto index = std::make_shared<Recipes::RecipeIndex>();
+    std::string error;
+    std::string core;
+    std::vector<AuctionRules::ItemInput> inputs;
+    Check(Recipes::RecipeIndex::Parse(ReadFile(repo + "/tests/fixtures/recipe-index-dump.txt"), *index, error),
+          "enchant: the recipe index dump parses: " + error);
+    Check(
+        AuctionRules::ParseInputs(ReadFile(repo + "/tests/fixtures/auction-reference-inputs.txt"), inputs, core, error),
+        "enchant: the reference inputs parse: " + error);
+    AuctionRules::Table const table = AuctionRules::Build(inputs, *index);
+    std::unordered_map<std::uint32_t, AuctionRules::ItemInput> templates;
+    for (AuctionRules::ItemInput const& input : table.inputs)
+        templates.emplace(input.id, input);
+    std::vector<std::uint32_t> items(MarketStates::CHAIN_MATERIALS.begin(), MarketStates::CHAIN_MATERIALS.end());
+    items.push_back(MarketStates::WAND);
+    for (Recipes::Recipe const& recipe : index->Recipes())
+        if (recipe.spell == MarketStates::VELLUM_SPELL)
+            for (Recipes::ItemCount const& reagent : recipe.reagents)
+                items.push_back(reagent.item);
+    for (CraftedUses::Upgrade const& upgrade : CraftedUses::Upgrades(*index, &table))
+        for (MarketStates::ScrollKind const& scroll : MarketStates::SCROLLS)
+            if (upgrade.item == scroll.item)
+            {
+                parts.scrolls.push_back(upgrade);
+                items.push_back(upgrade.item);
+            }
+    for (std::uint32_t const item : items)
+        parts.goods.push_back(GoodsRow(templates, table, item));
+    Check(parts.scrolls.size() == MarketStates::SCROLLS.size() && table.Find(MarketStates::DUST) &&
+              table.Find(MarketStates::VELLUM) && index->DisenchantOf(MarketStates::GREEN_GROUP),
+          "enchant: the scrolls, dust and vellum have reference values and the green a disenchant");
+    parts.index = index;
+    return parts;
+}
+
+// The skill casts of the levelling enchanters that made one of the market's scrolls
+std::uint64_t ScrollsForSkill(Result const& run)
+{
+    std::uint64_t made = 0;
+    for (MarketStates::ScrollKind const& scroll : MarketStates::SCROLLS)
+        if (auto const found = run.skillCasts.find(scroll.item); found != run.skillCasts.end())
+            made += found->second;
+    return made;
+}
+
+std::uint64_t ScrollsOverTime(Result const& run)
+{
+    return static_cast<std::uint64_t>(std::count_if(run.scrollSales.begin(), run.scrollSales.end(),
+                                                    [](ScrollSale const& sale) { return sale.price > sale.timePays; }));
+}
+
+// What an enchanter's path makes of the bracer enchant at skill 1 (LevellingEnchanter::OptionsNow, the server's
+// CraftOptionAt): a skill point by the enchant on its own gear and by its scroll, value units. The dust is held, the
+// vellum at 60 copper; the scroll is asked for by `askers` at `limit` and has a typical price of `typical`, 0 none,
+// sold or only listed
+struct PathChoice
+{
+    double gear{0.0};
+    double scroll{0.0};
+};
+
+PathChoice ChoiceOf(MarketStates::ChainParts const& parts, std::uint32_t askers, std::uint32_t limit,
+                    std::uint32_t typical = 0)
+{
+    using namespace MarketStates;
+    AuctionIndex::Snapshot snapshot;
+    auto const priced = [&snapshot](std::uint32_t item, std::uint32_t price)
+    {
+        AuctionIndex::ItemEntry& entry = snapshot.items[item];
+        entry.typical.unitPrice = price;
+        entry.typical.sample = 10;
+        entry.typical.weight = 10.0;
+        entry.record = {10.0, 24.0};
+    };
+    priced(DUST, 200);
+    priced(VELLUM, 60);
+    ScrollKind const& scroll = SCROLLS[0];
+    if (typical)
+        priced(scroll.item, typical);
+    if (askers)
+    {
+        AuctionIndex::UnmetAsks& unmet = snapshot.items[scroll.item].unmet;
+        unmet.asks = unmet.units = askers;
+        unmet.topLimit = limit;
+        unmet.limits.assign(askers, limit);
+    }
+    auto const enchanter = LevellerOf(parts, LEVELLERS[0], {}, {});
+    std::map<std::uint32_t, std::uint32_t> const held = {{DUST, 20}};
+    MarketSim::PathTurn turn;
+    turn.own.reagents = &held;
+    turn.own.stepsOf = [](std::uint32_t) { return 0u; };
+    turn.money = 100000;
+    turn.weight = {1.0f, 1.0f};
+    enchanter->Begin(snapshot, turn);
+    PathChoice choice;
+    for (SkillPath::Option const& option : enchanter->OptionsNow(snapshot, held))
+        if (option.id == scroll.spell)
+            choice.gear = option.value;
+        else if (option.id == Recipes::ScrollKey(scroll.spell))
+            choice.scroll = option.value;
+    return choice;
+}
+
+void CheckLevelling(MarketStates::ChainParts const& parts)
+{
+    auto const told = [](PathChoice const& one)
+    { return std::to_string(one.gear) + " on its gear, " + std::to_string(one.scroll) + " as a scroll"; };
+    PathChoice const fresh = ChoiceOf(parts, 0, 0);
+    // a path without either option leaves its 0
+    Check(fresh.scroll != 0.0 && fresh.gear != 0.0 && fresh.scroll < fresh.gear,
+          "levelling: a scroll nobody sold or asked for counts as a first lot and costs less "
+          "a point than the enchant on gear: " +
+              told(fresh));
+    PathChoice const worthless = ChoiceOf(parts, 0, 0, 1);
+    Check(worthless.scroll > worthless.gear,
+          "levelling: control, a scroll worth a copper does not: " + told(worthless));
+    PathChoice const low = ChoiceOf(parts, 5, 300);
+    PathChoice const high = ChoiceOf(parts, 5, 3000);
+    Check(high.scroll < low.scroll && high.gear == low.gear,
+          "levelling: higher asks make the unsold scroll cheaper a point: " + told(low) + "; " + told(high));
+    PathChoice const priced = ChoiceOf(parts, 0, 0, 100);
+    PathChoice const asked = ChoiceOf(parts, 5, 15000, 100);
+    Check(priced.scroll != 0.0 && priced.scroll == asked.scroll && priced.scroll != worthless.scroll,
+          "levelling: once the scroll has a typical price it counts, and the asks no more: " + told(priced) + "; " +
+              told(asked));
+}
+
+// One seed over 240 hours, with the scrolls' inputs on offer: the greens and the seeded asks alone bring too few
+// scrolls to judge a wearer by (EnchantReport shows which link stops)
+void CheckEnchant(std::string const& repo)
+{
+    using namespace MarketStates;
+    constexpr double HOURS = 240.0;
+    constexpr double FAULT_HOURS = 48.0;  // a few greens broken down
+    ChainParts const parts = LoadChainParts(repo);
+    auto const run = [&parts](ChainRules const& rules)
+    { return Sim(EnchantMarket(parts, rules, LIVE_RATE, 1, HOURS)).Run(); };
+    Result on = run(CHAIN_SUPPLIED);
+    CheckClean(on, "enchant");
+    std::uint64_t made = 0;
+    for (ScrollKind const& scroll : SCROLLS)
+        made += on.items[scroll.item].crafted;
+    Check(on.items[GREEN].disenchanted > 0 && SoldOf(on, DUST).first > 0 && made > 0 && on.scrollsWorn > 0,
+          "enchant: the chain runs: " + std::to_string(on.items[GREEN].disenchanted) + " greens disenchanted, " +
+              std::to_string(SoldOf(on, DUST).first) + " dust sold, " + std::to_string(made) + " scrolls made, " +
+              std::to_string(on.scrollsWorn) + " put on");
+    Check(!on.scrollSales.empty() && !on.scrollsOverBound && !on.equalReplaced,
+          "enchant: no scroll over the larger of its time worth and its share of the purse (" +
+              std::to_string(on.scrollsOverBound) + " of " + std::to_string(on.scrollSales.size()) +
+              "), no equal or better enchant replaced (" + std::to_string(on.equalReplaced) + ")");
+    Check(ScrollsOverTime(on) > 0,
+          "enchant: scrolls sell for more than the time they save (" + std::to_string(ScrollsOverTime(on)) + ")");
+    ChainRules noShare = CHAIN_SUPPLIED;
+    noShare.share = false;
+    Result const timeOnly = run(noShare);
+    Check(!timeOnly.scrollSales.empty() && !ScrollsOverTime(timeOnly),
+          "enchant: control, none does without the share (" + std::to_string(timeOnly.scrollSales.size()) + " sold)");
+
+    Result chain = run(CHAIN_ON);
+    CheckClean(chain, "enchant, nothing looted but greens");
+
+    std::uint64_t const forSkill = ScrollsForSkill(chain);
+    auto const onGear = chain.skillCasts.find(0);
+    std::uint64_t listed = 0;
+    for (ScrollKind const& scroll : SCROLLS)
+        listed += chain.items[scroll.item].listings;
+    Check(chain.skills.size() == LEVELLERS.size() && onGear != chain.skillCasts.end() && forSkill > 0 && listed > 0,
+          "enchant: levelling enchanters climb by enchants on their gear and by scrolls (" + std::to_string(forSkill) +
+              "), and list these (" + std::to_string(listed) + " listings)");
+    CheckLevelling(parts);
+
+    // The same on a shelf of dear and cheap scrolls, where each fault shows
+    auto const shelf = [&parts](Fault fault) { return Sim(ScrollShelfMarket(parts, 1), fault).Run(); };
+    Result const shown = shelf(Fault::None);
+    CheckClean(shown, "enchant, shelf");
+    Check(!shown.scrollsOverBound && !shown.equalReplaced && shown.weakerReplaced > 0,
+          "enchant: a weaker enchant is replaced (" + std::to_string(shown.weakerReplaced) +
+              "), no equal or better one (" + std::to_string(shown.equalReplaced) + "), none over the bound (" +
+              std::to_string(shown.scrollsOverBound) + ")");
+    std::uint64_t const unbounded = shelf(Fault::ShareIgnored).scrollsOverBound;
+    Check(unbounded > 0, "enchant: control, a line without the share as its upper price passes it (" +
+                             std::to_string(unbounded) + ")");
+    std::uint64_t const forgotten = shelf(Fault::PresentIgnored).equalReplaced;
+    Check(forgotten > 0, "enchant: control, a wearer that forgets its enchant replaces an equal or better one (" +
+                             std::to_string(forgotten) + ")");
+    Check(shelf(Fault::KeptIgnored).violations[Slot(Invariant::Kept)] > 0,
+          "enchant: control, a purse that ignores the reserve is caught");
+    Check(Sim(EnchantMarket(parts, CHAIN_SUPPLIED, LIVE_RATE, 1, FAULT_HOURS), Fault::PartDropped)
+                  .Run()
+                  .violations[Slot(Invariant::Items)] > 0,
+          "enchant: control, a disenchant whose carried part is not counted is caught");
+}
+
+// The stop condition's reading of one seed (PLAN ED2b's definition): the typical price climbs from day 7 on, by itself
+// and over the paired run's trend, while the third week sells no more units than the second
+struct StopRead
+{
+    bool thin{false};  // under MIN_SALES sales or TREND_POINTS daily prices: no verdict
+    double perDay{0.0};
+    std::uint64_t second{0};  // units sold on days 8 to 14
+    std::uint64_t third{0};   // and on days 15 to 21
+    bool climbs{false};
+};
+
+StopRead StopOf(Result const& off, Result const& on, std::uint32_t item)
+{
+    auto const units = [&on, item](std::size_t from, std::size_t to)
+    {
+        std::uint64_t sold = 0;
+        for (std::size_t hour = from; hour < std::min(to, on.hours.size()); ++hour)
+            if (auto const found = on.hours[hour].saleUnits.find(item); found != on.hours[hour].saleUnits.end())
+                sold += found->second;
+        return sold;
+    };
+    auto const from = static_cast<std::size_t>(STOP_FROM_HOURS);
+    MarketStates::Trend const offTrend = MarketStates::TrendFrom(off, item, from);
+    MarketStates::Trend const onTrend = MarketStates::TrendFrom(on, item, from);
+    StopRead read;
+    read.thin = !onTrend.fitted || MarketStates::SalesFrom(on, item, from) < MarketStates::MIN_SALES;
+    read.perDay = onTrend.perDay;
+    read.second = units(from, 2 * from);
+    read.third = units(2 * from, 3 * from);
+    read.climbs = !read.thin && onTrend.perDay > MarketStates::DRIFT_LIMIT &&
+                  (!offTrend.fitted || onTrend.perDay - offTrend.perDay > MarketStates::DRIFT_LIMIT) &&
+                  read.third <= read.second;
+    return read;
+}
+
+void EnchantReport(std::string const& repo, std::uint32_t seedCount)
+{
+    using namespace MarketStates;
+    using MarketStates::Whole;
+    static std::map<std::uint32_t, std::string> const names = {
+        {GREEN, "green (Brown Linen Pants)"}, {DUST, "Strange Dust"},
+        {ESSENCE, "Lesser Magic Essence"},    {VELLUM, "Armor Vellum"},
+        {38679, "scroll: bracer health"},     {38771, "scroll: bracer stamina"},
+        {38773, "scroll: chest health"}};
+    ChainParts const parts = LoadChainParts(repo);
+    struct ArmRow
+    {
+        std::string name;
+        ChainRules rules;
+    };
+    std::vector<ArmRow> const arms = {{"off: the server today", CHAIN_OFF},
+                                      {"on, without the share", {false, true, 1.0}},
+                                      {"on: share 5 %", CHAIN_ON},
+                                      {"half the share, 2.5 %", {true, true, 0.5}},
+                                      {"double the share, 10 %", {true, true, 2.0}},
+                                      {"5 %, vellum on offer", {true, true, 1.0, true}},
+                                      {"inputs on offer, without the share", {false, true, 1.0, false, true}},
+                                      {"inputs on offer, share 5 %", CHAIN_SUPPLIED},
+                                      {"inputs on offer, 2.5 %", {true, true, 0.5, false, true}},
+                                      {"inputs on offer, 10 %", {true, true, 2.0, false, true}}};
+    constexpr std::size_t ON = 2;
+    constexpr std::size_t VELLUM_ONLY = 5;
+    constexpr std::size_t SUPPLIED = 7;
+    constexpr std::array<std::size_t, 4> READ = {0, ON, VELLUM_ONLY, SUPPLIED};
+    std::vector<std::vector<Result>> runs(arms.size());
+    for (std::size_t arm = 0; arm < arms.size(); ++arm)
+        for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
+        {
+            runs[arm].push_back(Sim(EnchantMarket(parts, arms[arm].rules, LIVE_RATE, seed)).Run());
+            CheckClean(runs[arm].back(), "enchant print, " + arms[arm].name + " seed " + std::to_string(seed));
+            Check(!runs[arm].back().scrollsOverBound && !runs[arm].back().equalReplaced,
+                  "enchant print, " + arms[arm].name + " seed " + std::to_string(seed) +
+                      ": no scroll over its bound, no equal or better enchant replaced");
+        }
+    auto const median = [&runs](std::size_t arm, auto const& of)
+    {
+        std::vector<double> values;
+        for (Result& run : runs[arm])
+            if (double const value = static_cast<double>(of(run)); value >= 0.0)
+                values.push_back(value);
+        return CopperOrDash(MedianOf(values));
+    };
+    auto const signedMedian = [&runs](std::size_t arm, auto const& of)
+    {
+        std::vector<double> values;
+        for (Result& run : runs[arm])
+            values.push_back(of(run));
+        return Whole(MedianOf(values));
+    };
+    auto const quantile = [](std::vector<double> values, double at)
+    {
+        if (values.empty())
+            return std::string("-");
+        std::sort(values.begin(), values.end());
+        return Tenths(values[static_cast<std::size_t>(at * static_cast<double>(values.size() - 1))]);
+    };
+
+    std::cout
+        << "## Scroll sales, all seeds together\n\n"
+        << "| arm | scrolls sold a seed | put on | price paid, median | of the purse: median / 90 % / highest | "
+        << "the share decided | the time worth decided | over the time worth |\n|---|---|---|---|---|---|---|---|\n";
+    for (std::size_t arm = 0; arm < arms.size(); ++arm)
+    {
+        std::vector<double> parts100;
+        std::vector<double> prices;
+        std::uint64_t byShare = 0;
+        std::uint64_t over = 0;
+        for (Result const& run : runs[arm])
+        {
+            over += ScrollsOverTime(run);
+            for (ScrollSale const& sale : run.scrollSales)
+            {
+                parts100.push_back(100.0 * static_cast<double>(sale.price) /
+                                   static_cast<double>(std::max<std::uint64_t>(sale.spendable, 1)));
+                prices.push_back(static_cast<double>(sale.price));
+                byShare += sale.byShare ? 1 : 0;
+            }
+        }
+        std::cout << "| " << arms[arm].name << " | "
+                  << median(arm, [](Result const& run) { return run.scrollSales.size(); }) << " | "
+                  << median(arm, [](Result const& run) { return run.scrollsWorn; }) << " | "
+                  << CopperOrDash(MedianOf(prices)) << " | " << quantile(parts100, 0.5) << " % / "
+                  << quantile(parts100, 0.9) << " % / " << quantile(parts100, 1.0) << " % | " << byShare << " | "
+                  << parts100.size() - byShare << " | " << over << " |\n";
+    }
+
+    std::cout
+        << "\n## The wearers who bought: inputs on offer, share 5 %, all seeds\n\n"
+        << "| spendable at the visit (copper) | scrolls | price, median | time worth pays, median | share, median | "
+        << "of the purse, highest |\n|---|---|---|---|---|---|\n";
+    std::array<double, 6> const steps = {0.0, 50000.0, 500000.0, 1500000.0, 6000000.0, 1e18};
+    std::array<std::string, 5> const words = {"under 50,000", "50,000 to 500,000", "500,000 to 1.5 million",
+                                              "1.5 to 6 million", "over 6 million"};
+    for (std::size_t step = 0; step + 1 < steps.size(); ++step)
+    {
+        std::vector<double> prices;
+        std::vector<double> times;
+        std::vector<double> shares;
+        std::vector<double> purse;
+        for (Result const& run : runs[SUPPLIED])
+            for (ScrollSale const& sale : run.scrollSales)
+                if (static_cast<double>(sale.spendable) >= steps[step] &&
+                    static_cast<double>(sale.spendable) < steps[step + 1])
+                {
+                    prices.push_back(static_cast<double>(sale.price));
+                    times.push_back(static_cast<double>(sale.timePays));
+                    shares.push_back(sale.share);
+                    purse.push_back(100.0 * static_cast<double>(sale.price) / static_cast<double>(sale.spendable));
+                }
+        std::cout << "| " << words[step] << " | " << prices.size() << " | " << CopperOrDash(MedianOf(prices)) << " | "
+                  << CopperOrDash(MedianOf(times)) << " | " << CopperOrDash(MedianOf(shares)) << " | "
+                  << quantile(purse, 1.0) << " % |\n";
+    }
+
+    std::cout
+        << "\n## Prices and units, the median seed\n\n"
+        << "| good (reference value) | rules | typical price at day 1 / 7 / 14 / 21 | come by or made | sold | to a "
+        << "vendor | buyers left asking |\n|---|---|---|---|---|---|---|\n";
+    for (Goods const& goods : parts.goods)
+    {
+        auto const name = names.find(goods.item);
+        if (name == names.end())
+            continue;
+        for (std::size_t const arm : READ)
+        {
+            std::uint32_t const item = goods.item;
+            std::cout << "| " << name->second << " (" << goods.reference << ") | " << arms[arm].name << " | ";
+            for (std::size_t at = 0; at < 4; ++at)
+                std::cout << (at ? " / " : "")
+                          << median(arm, [item, at](Result const& run) { return ReadGood(run, item).path[at]; });
+            std::cout << " | "
+                      << median(arm, [item](Result& run) { return run.items[item].come + run.items[item].crafted; })
+                      << " | " << median(arm, [item](Result const& run) { return ReadGood(run, item).sold; }) << " | "
+                      << median(arm, [item](Result const& run) { return ReadGood(run, item).vendored; }) << " | "
+                      << median(arm, [item](Result const& run) { return ReadGood(run, item).without; }) << " |\n";
+        }
+    }
+    for (std::size_t const arm : READ)
+        std::cout << "\nGreens, " << arms[arm].name << ": "
+                  << median(arm, [](Result& run) { return run.items[GREEN].disenchanted; }) << " disenchanted, "
+                  << median(arm, [](Result& run) { return run.items[GREEN].vendored; }) << " to a vendor, "
+                  << median(
+                         arm, [](Result& run)
+                         { return run.items[GREEN].come - run.items[GREEN].disenchanted - run.items[GREEN].vendored; })
+                  << " still held or listed.\n";
+
+    std::cout
+        << "\n## The enchanters' path, the median seed\n\n"
+        << "| rules | casts for skill on own gear / wands / scrolls | scrolls made for sale | scrolls listed | own "
+        << "greens broken down / bought | skill at the end, lowest / median / highest |\n|---|---|---|---|---|---|\n";
+    for (std::size_t arm = 0; arm < arms.size(); ++arm)
+    {
+        auto const cast = [](Result& run, std::uint32_t item)
+        {
+            auto const found = run.skillCasts.find(item);
+            return found == run.skillCasts.end() ? std::uint64_t{0} : found->second;
+        };
+        auto const scrolls = [](Result& run, auto const& of)
+        {
+            std::uint64_t sum = 0;
+            for (ScrollKind const& scroll : SCROLLS)
+                sum += of(run.items[scroll.item]);
+            return sum;
+        };
+        auto const skill = [](Result& run, std::size_t part)
+        {
+            std::sort(run.skills.begin(), run.skills.end());
+            return run.skills[part * (run.skills.size() - 1) / 2];
+        };
+        std::cout << "| " << arms[arm].name << " | " << median(arm, [&](Result& run) { return cast(run, 0); }) << " / "
+                  << median(arm, [&](Result& run) { return cast(run, WAND); }) << " / "
+                  << median(arm, [](Result& run) { return ScrollsForSkill(run); }) << " | "
+                  << median(arm,
+                            [&](Result& run)
+                            {
+                                return scrolls(run, [](ItemTally const& item) { return item.crafted; }) -
+                                       ScrollsForSkill(run);
+                            })
+                  << " | "
+                  << median(arm, [&](Result& run)
+                            { return scrolls(run, [](ItemTally const& item) { return item.listings; }); })
+                  << " | " << median(arm, [](Result& run) { return run.items[GREEN].disenchanted; }) << " / "
+                  << median(arm, [](Result& run) { return run.items[GREEN].sales; }) << " | "
+                  << median(arm, [&](Result& run) { return skill(run, 0); }) << " / "
+                  << median(arm, [&](Result& run) { return skill(run, 1); }) << " / "
+                  << median(arm, [&](Result& run) { return skill(run, 2); }) << " |\n";
+    }
+
+    std::cout << "\n## Gold (copper a bot, change over the run, the median seed)\n\n"
+              << "| rules | sellers | rich wearers | poor wearers | enchanters | scribes |\n"
+              << "|---|---|---|---|---|---|\n";
+    for (std::size_t arm = 0; arm < arms.size(); ++arm)
+    {
+        std::cout << "| " << arms[arm].name;
+        for (std::uint32_t group = CHAIN_SELLERS; group <= CHAIN_SCRIBES; ++group)
+            std::cout << " | "
+                      << signedMedian(arm,
+                                      [group](Result& run)
+                                      {
+                                          GroupGold const& gold = run.groupGold[group];
+                                          return (static_cast<double>(gold.end) - static_cast<double>(gold.start)) /
+                                                 static_cast<double>(std::max(gold.bots, 1u));
+                                      });
+        std::cout << " |\n";
+    }
+
+    constexpr std::array<std::size_t, 3> DECIDED = {ON, VELLUM_ONLY, SUPPLIED};
+    std::cout << "\n## The enchanters' input decisions, all seeds (one a visit and product)\n\n| arm | product";
+    for (char const* const word : SaleInputs::REASON_WORDS)
+        std::cout << " | " << word;
+    std::cout << " |\n|---|---|---|---|---|---|---|---|---|\n";
+    for (std::size_t const arm : DECIDED)
+        for (std::uint32_t const item : {SCROLLS[0].item, SCROLLS[1].item, SCROLLS[2].item})
+        {
+            std::cout << "| " << arms[arm].name << " | " << names.at(item);
+            for (std::size_t reason = 0; reason < SaleInputs::REASON_COUNT; ++reason)
+            {
+                std::uint64_t count = 0;
+                for (Result& run : runs[arm])
+                    count += run.items[item].inputReasons[reason];
+                std::cout << " | " << count;
+            }
+            std::cout << " |\n";
+        }
+    for (std::size_t const arm : DECIDED)
+    {
+        std::cout << "\nOn offer nowhere, times, " << arms[arm].name << ":";
+        for (std::uint32_t const item : {DUST, ESSENCE, VELLUM})
+        {
+            std::uint64_t count = 0;
+            for (Result& run : runs[arm])
+                count += run.items[item].unoffered;
+            std::cout << (item == DUST ? " " : ", ") << names.at(item) << " " << count;
+        }
+        std::cout << ".\n";
+    }
+
+    bool fired = false;
+    std::uint32_t thinOnes = 0;
+    std::string rows;
+    std::string const of = " of " + std::to_string(seedCount);
+    for (std::size_t const arm : DECIDED)
+    {
+        for (std::uint32_t const item : CHAIN_MATERIALS)
+        {
+            std::uint32_t climbs = 0;
+            std::uint32_t thin = 0;
+            std::vector<double> trends;
+            std::vector<double> second;
+            std::vector<double> third;
+            for (std::size_t seed = 0; seed < runs[arm].size(); ++seed)
+            {
+                StopRead const read = StopOf(runs[0][seed], runs[arm][seed], item);
+                climbs += read.climbs ? 1 : 0;
+                thin += read.thin ? 1 : 0;
+                if (!read.thin)
+                    trends.push_back(read.perDay);
+                second.push_back(static_cast<double>(read.second));
+                third.push_back(static_cast<double>(read.third));
+            }
+            bool const fires = climbs * 2 >= seedCount;
+            fired = fired || (fires && arm == ON);
+            thinOnes += arm == ON && thin * 2 >= seedCount ? 1 : 0;
+            rows += "| " + arms[arm].name + " | " + names.at(item) + " | " + std::to_string(climbs) + of + " | " +
+                    (trends.empty() ? "-" : Tenths(MedianOf(trends), true)) + " | " + Whole(MedianOf(second)) + " > " +
+                    Whole(MedianOf(third)) + " | " +
+                    (fires                   ? "FIRES"
+                     : thin * 2 >= seedCount ? "thin"
+                                             : "does not fire") +
+                    " |\n";
+        }
+        std::uint32_t loses = 0;
+        for (Result& run : runs[arm])
+            loses += run.groupGold[CHAIN_ENCHANTERS].end < run.groupGold[CHAIN_ENCHANTERS].start ? 1 : 0;
+        bool const fires = loses * 2 >= seedCount;
+        fired = fired || (fires && arm == ON);
+        rows += "| " + arms[arm].name + " | the enchanters' gold falls | " + std::to_string(loses) + of +
+                " | - | - | " + (fires ? "FIRES" : "does not fire") + " |\n";
+    }
+    std::cout
+        << "\n## Stop condition (EC48a, read as PLAN ED2b defines it): " << (fired ? "FIRED" : "NOT FIRED")
+        << "\n\nThe verdict is the 5 % share's; the other rows are for comparison. " << thinOnes << " of its "
+        << CHAIN_MATERIALS.size() << " materials traded too little to judge (thin).\n\n"
+        << "| arm | what | seeds in which it holds | trend from day 7, % a day | units sold, week 2 > week 3 | |\n"
+        << "|---|---|---|---|---|---|\n"
+        << rows;
+}
+
+// ---- economy 2 ED2b (EC.20): every price rule in one market (AuctionMarketJoint.h) ----
+MarketStates::JointSources LoadJointSources(std::string const& repo)
+{
+    UseFixtures const fixtures = LoadUseFixtures(repo);
+    MarketStates::JointSources sources;
+    sources.chain = LoadChainParts(repo);
+    sources.uses = fixtures.uses;
+    sources.useGoods = fixtures.goods;
+    sources.glyphs = fixtures.glyphs;
+    std::string error;
+    std::string core;
+    std::vector<AuctionRules::ItemInput> inputs;
+    AuctionRules::ParseInputs(ReadFile(repo + "/tests/fixtures/auction-reference-inputs.txt"), inputs, core, error);
+    AuctionRules::Table const table = AuctionRules::Build(inputs, *sources.chain.index);
+    std::unordered_map<std::uint32_t, AuctionRules::ItemInput> templates;
+    for (AuctionRules::ItemInput const& input : table.inputs)
+        templates.emplace(input.id, input);
+    std::vector<std::uint32_t> items(MarketStates::RICH_GEAR.begin(), MarketStates::RICH_GEAR.end());
+    items.insert(items.end(), {MarketStates::LINEN_BAG, MarketStates::BOLT, MarketStates::THREAD});
+    for (std::uint32_t const item : items)
+    {
+        sources.pieceGoods.push_back(GoodsRow(templates, table, item));
+        Check(sources.pieceGoods.back().sellPrice > 0, "joint: item " + std::to_string(item) + " is known");
+    }
+    for (CraftedUses::Piece const& piece : CraftedUses::Pieces(*sources.chain.index, &table))
+        if (piece.item == MarketStates::LINEN_BAG || piece.item == MarketStates::LINEN_PANTS)
+            sources.pieces.push_back(piece);
+    Check(sources.pieces.size() == 2, "joint: a player can make the bag and the trousers");
+    return sources;
+}
+
+struct JointArm
+{
+    std::string name;
+    MarketStates::JointRules rules;
+    Fault fault{Fault::None};
+};
+
+// The switches by their words, for --rules: "all" or a list, "no-" before a word takes it out
+MarketStates::JointRules RulesFrom(std::string const& list)
+{
+    using MarketStates::JointRules;
+    static std::vector<std::pair<std::string, bool JointRules::*>> const words = {
+        {"inputs", &JointRules::inputs},
+        {"last-listing", &JointRules::lastListing},
+        {"asked-pieces", &JointRules::askedPieces},
+        {"uses", &JointRules::uses},
+        {"scroll-worth", &JointRules::scrollWorth},
+        {"rate-ceiling", &JointRules::rateCeiling},
+        {"vellum", &JointRules::vellum}};
+    JointRules rules = MarketStates::JOINT_OFF;
+    std::stringstream in(list);
+    for (std::string word; std::getline(in, word, ',');)
+    {
+        bool const takes = word.rfind("no-", 0) != 0;
+        if (!takes)
+            word = word.substr(3);
+        auto const found =
+            std::find_if(words.begin(), words.end(), [&word](auto const& row) { return row.first == word; });
+        if (word == "all")
+            rules = MarketStates::JOINT_ON;
+        else if (word == "asks-on")
+            rules.asks = AskRule::On;
+        else if (word == "asks-stepped")
+            rules.asks = AskRule::Stepped;
+        else if (word == "asks-empty-shelf")
+            rules.asks = AskRule::EmptyShelf;
+        else if (found != words.end())
+            rules.*(found->second) = takes;
+        else
+            Check(false, "--rules: unknown rule " + word);
+    }
+    return rules;
+}
+
+// What buyers and makers of one item had over a run (ED.2's question)
+struct AskRead
+{
+    double paidEach{-1.0};  // copper a unit of the units sold from day 7 on; -1 none
+    std::uint64_t sold{0};
+    std::uint64_t vendored{0};
+    double waited{-1.0};    // hours a want waited after it first found nothing it would pay; -1 none waited
+    double unserved{-1.0};  // percent of these wants still open at the end
+};
+
+AskRead AskReadOf(Result const& run, std::uint32_t item)
+{
+    AskRead read;
+    std::uint64_t units = 0;
+    std::uint64_t copper = 0;
+    for (std::size_t hour = 0; hour < run.hours.size(); ++hour)
+        if (auto const found = run.hours[hour].saleUnits.find(item); found != run.hours[hour].saleUnits.end())
+        {
+            read.sold += found->second;
+            if (hour < static_cast<std::size_t>(STOP_FROM_HOURS))
+                continue;
+            units += found->second;
+            copper += run.hours[hour].saleCopper.at(item);
+        }
+    if (units)
+        read.paidEach = static_cast<double>(copper) / static_cast<double>(units);
+    if (auto const found = run.items.find(item); found != run.items.end())
+    {
+        read.vendored = found->second.vendored;
+        if (found->second.waits)
+        {
+            read.waited = found->second.waited / static_cast<double>(found->second.waits);
+            read.unserved =
+                100.0 * static_cast<double>(found->second.unserved) / static_cast<double>(found->second.waits);
+        }
+    }
+    return read;
+}
+
+template <typename Of>
+double MedianSeed(std::vector<Result> const& runs, Of const& of)
+{
+    std::vector<double> values;
+    for (Result const& run : runs)
+        values.push_back(static_cast<double>(of(run)));
+    std::sort(values.begin(), values.end());
+    return values.empty() ? 0.0 : values[(values.size() - 1) / 2];
+}
+
+double GoldEach(Result const& run, std::uint32_t group)
+{
+    GroupGold const& gold = run.groupGold.at(group);
+    return (static_cast<double>(gold.end) - static_cast<double>(gold.start)) / std::max(gold.bots, 1u);
+}
+
+std::string AskCells(std::vector<Result> const& runs, std::uint32_t item)
+{
+    auto const median = [&runs, item](auto AskRead::* field)
+    { return MedianSeed(runs, [item, field](Result const& run) { return AskReadOf(run, item).*field; }); };
+    double const unserved = median(&AskRead::unserved);
+    double const waited = median(&AskRead::waited);
+    return CopperOrDash(median(&AskRead::paidEach)) + " | " + MarketStates::Whole(median(&AskRead::sold)) + " | " +
+           MarketStates::Whole(median(&AskRead::vendored)) + " | " +
+           (waited < 0.0 ? std::string("-") : MarketStates::Whole(waited)) + " | " +
+           (unserved < 0.0 ? std::string("-") : MarketStates::Whole(unserved) + " %");
+}
+
+constexpr std::array<std::pair<std::uint32_t, std::string_view>, 12> JOINT_GROUPS = {
+    {{MarketStates::CHAIN_SELLERS, "looters of greens"},
+     {MarketStates::JOINT_LOOTERS, "looters of cloth and potions"},
+     {MarketStates::CHAIN_ENCHANTERS, "enchanters"},
+     {MarketStates::JOINT_TAILORS, "tailors"},
+     {MarketStates::CHAIN_SCRIBES, "vellum scribes"},
+     {MarketStates::JOINT_MAKERS, "alchemists, glyph scribes"},
+     {MarketStates::JOINT_BEGINNERS, "level 8"},
+     {MarketStates::CHAIN_RICH, "level 25, rich"},
+     {MarketStates::CHAIN_POOR, "level 25, poor"},
+     {MarketStates::JOINT_USERS, "elixir and glyph buyers"},
+     {MarketStates::JOINT_NEWCOMERS, "level 41"},
+     {MarketStates::JOINT_SETTLED, "level 44"}}};
+// The kinds of crafter that pay for their inputs, whose loss of gold fires the stop condition
+constexpr std::array<std::uint32_t, 2> PAYING_CRAFTERS = {MarketStates::CHAIN_ENCHANTERS, MarketStates::JOINT_TAILORS};
+constexpr std::array<std::uint32_t, 12> JUDGED_GOODS = {
+    MarketStates::GREEN,        MarketStates::DUST,         MarketStates::ESSENCE,      MarketStates::VELLUM,
+    MarketStates::BOLT,         MarketStates::THREAD,       MarketStates::RICH_GEAR[0], MarketStates::RICH_GEAR[1],
+    MarketStates::RICH_GEAR[2], MarketStates::RICH_GEAR[3], MarketStates::RICH_GEAR[4], MarketStates::RICH_GEAR[5]};
+constexpr std::array<std::uint32_t, 7> FINISHED_GOODS = {
+    MarketStates::LINEN_BAG,           MarketStates::LOW_BATTLE_ELIXIR,
+    MarketStates::LOW_GUARDIAN_ELIXIR, MarketStates::HIGH_GUARDIAN_ELIXIR,
+    MarketStates::SCROLLS[0].item,     MarketStates::SCROLLS[1].item,
+    MarketStates::SCROLLS[2].item};
+
+std::string JointName(std::uint32_t item)
+{
+    static std::map<std::uint32_t, std::string> const names = {
+        {MarketStates::GREEN, "green trousers"},
+        {MarketStates::DUST, "Strange Dust"},
+        {MarketStates::ESSENCE, "Lesser Magic Essence"},
+        {MarketStates::VELLUM, "Armor Vellum"},
+        {MarketStates::BOLT, "Bolt of Linen Cloth"},
+        {MarketStates::THREAD, "Coarse Thread"},
+        {MarketStates::RICH_GEAR[0], "level 40 shoulders"},
+        {MarketStates::RICH_GEAR[1], "level 41 chest"},
+        {MarketStates::RICH_GEAR[2], "level 41 belt"},
+        {MarketStates::RICH_GEAR[3], "level 40 leggings"},
+        {MarketStates::RICH_GEAR[4], "level 41 bracers"},
+        {MarketStates::RICH_GEAR[5], "level 40 sword"},
+        {MarketStates::LINEN_BAG, "Linen Bag"},
+        {MarketStates::LOW_BATTLE_ELIXIR, "Elixir of Minor Accuracy"},
+        {MarketStates::LOW_GUARDIAN_ELIXIR, "Elixir of Fortitude"},
+        {MarketStates::HIGH_GUARDIAN_ELIXIR, "Elixir of Superior Defense"},
+        {MarketStates::SCROLLS[0].item, "scroll: bracer health"},
+        {MarketStates::SCROLLS[1].item, "scroll: bracer stamina"},
+        {MarketStates::SCROLLS[2].item, "scroll: chest health"}};
+    return names.at(item);
+}
+
+// One good of an arm against the runs with every rule off (StopOf per seed)
+struct StopRow
+{
+    std::uint32_t climbs{0};
+    std::uint32_t thin{0};
+    double perDay{0.0};
+    bool fitted{false};
+    double second{0.0};
+    double third{0.0};
+    std::string word;
+};
+
+StopRow StopRowOf(std::vector<Result> const& off, std::vector<Result> const& on, std::uint32_t item)
+{
+    StopRow row;
+    std::vector<double> trends;
+    std::vector<double> second;
+    std::vector<double> third;
+    for (std::size_t seed = 0; seed < on.size(); ++seed)
+    {
+        StopRead const read = StopOf(off[seed], on[seed], item);
+        row.climbs += read.climbs ? 1 : 0;
+        row.thin += read.thin ? 1 : 0;
+        if (!read.thin)
+            trends.push_back(read.perDay);
+        second.push_back(static_cast<double>(read.second));
+        third.push_back(static_cast<double>(read.third));
+    }
+    row.fitted = !trends.empty();
+    if (row.fitted)
+    {
+        std::sort(trends.begin(), trends.end());
+        row.perDay = trends[(trends.size() - 1) / 2];
+    }
+    row.second = MedianOf(second);
+    row.third = MedianOf(third);
+    row.word = row.climbs * 2 >= on.size() ? "FIRES" : row.thin * 2 >= on.size() ? "thin" : "does not fire";
+    return row;
+}
+
+std::uint32_t SeedsLosing(std::vector<Result> const& runs, std::uint32_t group)
+{
+    return static_cast<std::uint32_t>(
+        std::count_if(runs.begin(), runs.end(), [group](Result const& run) { return GoldEach(run, group) < 0.0; }));
+}
+
+void CheckJointRun(Result const& run, std::string const& what)
+{
+    CheckClean(run, what);
+    Check(
+        !run.scrollsOverBound && !run.equalReplaced && !run.outOfOrder && !run.raisedOverAsks &&
+            !run.inputsWithoutAsks && !run.inputsOverShare,
+        what +
+            ": no scroll over its bound, no equal enchant replaced, funded in order, no input without asks or past the "
+            "share");
+}
+
+void JointReport(std::string const& repo, std::uint32_t seedCount, std::string const& only)
+{
+    using namespace MarketStates;
+    using MarketStates::Whole;
+    JointSources const sources = LoadJointSources(repo);
+    std::vector<JointArm> arms = {{"all off", JOINT_OFF}};
+    auto const add = [&arms](std::string const& name, std::string const& rules)
+    { arms.push_back({name, RulesFrom(rules)}); };
+    if (!only.empty())
+        add(only, only);
+    else
+    {
+        add("all on", "all");
+        add("inputs alone", "inputs");
+        add("last listing alone", "last-listing");
+        add("asked bags and gear alone", "asked-pieces");
+        add("elixirs and glyphs alone", "uses");
+        add("scroll worth alone", "scroll-worth");
+        add("rate ceiling alone", "rate-ceiling");
+        add("all on but the rate ceiling", "all,no-rate-ceiling");
+        add("all on but inputs", "all,no-inputs");
+        add("all on but last listing", "all,no-last-listing");
+        add("all on but asked bags and gear", "all,no-asked-pieces");
+        add("all on but elixirs and glyphs", "all,no-uses");
+        add("all on but scroll worth", "all,no-scroll-worth");
+        add("all on, vellum scarce", "all,no-vellum");
+        add("all on, asks as built", "all,asks-on");
+        add("all on, asks (b) stepped", "all,asks-stepped");
+        add("all on, asks (c) empty shelf", "all,asks-empty-shelf");
+        for (double const standFor : {1.0, 10.0})
+        {
+            add("all on, a rich bot's sale counts " + Whole(standFor) + (standFor > 1.0 ? " times" : " time"), "all");
+            arms.back().rules.salesStandFor = standFor;
+        }
+        add("control: all on, every seller asks a fifth more", "all");
+        arms.back().fault = Fault::AsksOverBelief;
+    }
+    constexpr std::size_t OFF = 0;
+    constexpr std::size_t ON = 1;
+    constexpr std::size_t RATE_ALONE = 7;
+    constexpr std::size_t NO_RATE = 8;
+    constexpr std::size_t NO_SCROLL_WORTH = 13;
+    constexpr std::size_t SCARCE = 14;
+    constexpr std::size_t FIRST_ASKS = 15;
+    constexpr std::size_t COUNTS_ONCE = 18;
+    constexpr std::size_t COUNTS_TEN = 19;
+    constexpr std::size_t CONTROL = 20;
+    std::vector<std::vector<Result>> runs(arms.size());
+    for (std::size_t arm = 0; arm < arms.size(); ++arm)
+        for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
+        {
+            runs[arm].push_back(Sim(JointMarket(arms[arm].rules, sources, LIVE_RATE, seed), arms[arm].fault).Run());
+            CheckJointRun(runs[arm].back(), "joint print, " + arms[arm].name + " seed " + std::to_string(seed));
+        }
+
+    std::string const of = " of " + std::to_string(seedCount);
+    std::string verdict;
+    std::vector<bool> fires(arms.size(), false);
+    for (std::size_t arm = 1; arm < arms.size(); ++arm)
+    {
+        std::string fired;
+        std::string thin;
+        std::string near;
+        for (std::uint32_t const item : JUDGED_GOODS)
+        {
+            StopRow const row = StopRowOf(runs[OFF], runs[arm], item);
+            std::string const words = JointName(item) + " (" + std::to_string(row.climbs) + of + ", " +
+                                      Tenths(row.perDay, true) + " % a day)";
+            std::string& list = row.word == "FIRES" ? fired : row.word == "thin" ? thin : near;
+            if (row.word != "does not fire" || row.climbs)
+                list += (list.empty() ? "" : "; ") + (row.word == "thin" ? JointName(item) : words);
+        }
+        std::string gold;
+        for (std::uint32_t const group : PAYING_CRAFTERS)
+        {
+            std::uint32_t const loses = SeedsLosing(runs[arm], group);
+            std::string const name = group == CHAIN_ENCHANTERS ? "enchanters" : "tailors";
+            gold += (gold.empty() ? "" : ", ") + name + " " + std::to_string(loses) + of;
+            if (loses * 2 >= seedCount)
+                fired += (fired.empty() ? "" : "; ") + name + " lose gold";
+        }
+        fires[arm] = !fired.empty();
+        bool const same = std::equal(runs[arm].begin(), runs[arm].end(), runs[OFF].begin(),
+                                     [](Result const& a, Result const& b) { return Digest(a) == Digest(b); });
+        verdict += "| " + arms[arm].name + " | " +
+                   (same            ? "no effect alone, the same runs"
+                    : fired.empty() ? "does not fire"
+                                    : "FIRES: " + fired) +
+                   " | " + (near.empty() ? "-" : near) + " | " + (thin.empty() ? "-" : thin) + " | " + gold + " |\n";
+    }
+    if (only.empty())
+        Check(fires[CONTROL], "joint print: the stop condition fires on prices that do run away (the control)");
+    std::cout
+        << "# Every price rule in one market (PLAN ED2b): the tables\n\n"
+        << "Seeds 1 to " << seedCount << ", " << RUN_HOURS << " model hours, copper; a number is the median seed's.\n\n"
+        << "## Stop condition (PLAN ED2b), all on: " << (fires[ON] ? "FIRED" : "NOT FIRED") << "\n\n"
+        << "| arm | verdict | climbed in some seeds, not enough to fire | too few sales to judge | seeds in which "
+           "crafters lose gold |\n|---|---|---|---|---|\n"
+        << verdict;
+
+    auto const priceAt = [](std::size_t day, std::uint32_t item)
+    {
+        return [day, item](Result const& run) -> double
+        {
+            if (run.hours.size() < day * 24)
+                return -1.0;
+            auto const& prices = run.hours[day * 24 - 1].prices;
+            auto const found = prices.find(item);
+            return found == prices.end() ? -1.0 : static_cast<double>(found->second.unitPrice);
+        };
+    };
+    std::vector<std::size_t> const shown = only.empty()
+                                               ? std::vector<std::size_t>{OFF, ON, NO_RATE, NO_SCROLL_WORTH, SCARCE}
+                                               : std::vector<std::size_t>{OFF, ON};
+    std::cout
+        << "\n## Prices and units\n\n| good | rules | typical price at day 1 / 7 / 14 / 21 | sold | to a vendor | "
+           "units sold, week 2 > week 3 | trend, % a day | stop condition |\n|---|---|---|---|---|---|---|---|\n";
+    std::vector<std::uint32_t> goods(JUDGED_GOODS.begin(), JUDGED_GOODS.end());
+    goods.insert(goods.end(), FINISHED_GOODS.begin(), FINISHED_GOODS.end());
+    for (std::uint32_t const item : goods)
+        for (std::size_t const arm : shown)
+        {
+            StopRow const row = StopRowOf(runs[OFF], runs[arm], item);
+            bool const judged = std::find(JUDGED_GOODS.begin(), JUDGED_GOODS.end(), item) != JUDGED_GOODS.end();
+            std::cout << "| " << JointName(item) << " | " << arms[arm].name << " | ";
+            for (std::size_t const day : {1, 7, 14, 21})
+                std::cout << (day == 1 ? "" : " / ") << CopperOrDash(MedianSeed(runs[arm], priceAt(day, item)));
+            std::cout << " | "
+                      << Whole(MedianSeed(runs[arm], [item](Result const& run) { return AskReadOf(run, item).sold; }))
+                      << " | "
+                      << Whole(
+                             MedianSeed(runs[arm], [item](Result const& run) { return AskReadOf(run, item).vendored; }))
+                      << " | " << Whole(row.second) << " > " << Whole(row.third) << " | "
+                      << (row.fitted ? Tenths(row.perDay, true) : std::string("-")) << " | "
+                      << (arm == OFF ? std::string("-")
+                                     : (judged ? "" : "not judged, ") + row.word + " (" + std::to_string(row.climbs) +
+                                           of + ")")
+                      << " |\n";
+        }
+
+    std::cout << "\n## Gold, change over the run, copper a bot (outside income and spending cancel)\n\n| rules";
+    for (auto const& [group, name] : JOINT_GROUPS)
+        std::cout << " | " << name;
+    std::cout << " |\n|---";
+    for (std::size_t at = 0; at < JOINT_GROUPS.size(); ++at)
+        std::cout << "|---";
+    std::cout << "|\n";
+    for (std::size_t arm = 0; arm < arms.size(); ++arm)
+    {
+        std::cout << "| " << arms[arm].name;
+        for (auto const& [group, name] : JOINT_GROUPS)
+            std::cout << " | "
+                      << Whole(MedianSeed(runs[arm],
+                                          [group = group](Result const& run) { return GoldEach(run, group); }));
+        std::cout << " |\n";
+    }
+    std::cout << "\nThe unsold goods and inputs of the enchanters / tailors at the end cost them, a bot:";
+    for (std::size_t const arm : shown)
+    {
+        std::cout << (arm == OFF ? " " : "; ") << arms[arm].name;
+        for (std::uint32_t const group : PAYING_CRAFTERS)
+            std::cout << (group == PAYING_CRAFTERS[0] ? " " : " / ")
+                      << Whole(MedianSeed(runs[arm],
+                                          [group](Result const& run)
+                                          {
+                                              return static_cast<double>(run.groupGold.at(group).stockCost) /
+                                                     std::max(run.groupGold.at(group).bots, 1u);
+                                          }));
+    }
+    std::cout << ".\n";
+    if (!only.empty())
+        return;
+
+    std::cout << "\n## The rate (ED1): what a minute is worth to the group's median bot, copper\n\n"
+              << "| group | rules | day 1 / 7 / 14 / 21 | income a minute | of it sales |\n|---|---|---|---|---|\n";
+    for (auto const& [group, name] : JOINT_GROUPS)
+        for (std::size_t const arm : {OFF, RATE_ALONE, NO_RATE, ON})
+        {
+            std::cout << "| " << name << " | " << arms[arm].name << " | ";
+            for (std::size_t const day : {1, 7, 14, 21})
+                std::cout << (day == 1 ? "" : " / ")
+                          << Whole(MedianSeed(runs[arm], [day, group = group](Result const& run)
+                                              { return run.dayRates.at(day - 1).at(group); }));
+            std::cout << " | "
+                      << Whole(MedianSeed(runs[arm],
+                                          [group = group](Result const& run)
+                                          {
+                                              GroupGold const& gold = run.groupGold.at(group);
+                                              return static_cast<double>(gold.earned) / std::max(gold.bots, 1u) /
+                                                     (static_cast<double>(run.hours.size()) * 60.0);
+                                          }))
+                      << " | "
+                      << Whole(MedianSeed(runs[arm],
+                                          [group = group](Result const& run)
+                                          {
+                                              GroupGold const& gold = run.groupGold.at(group);
+                                              return 100.0 * static_cast<double>(gold.sales) /
+                                                     static_cast<double>(std::max<std::uint64_t>(gold.earned, 1));
+                                          }))
+                      << " % |\n";
+        }
+
+    std::cout << "\n## Gear a level 41 and a level 44 bot buys over the run\n\n"
+              << "| bots | rules | pieces a bot | copper a piece |\n|---|---|---|---|\n";
+    // the rich bots are the market's last, in RICH_BOTS' order
+    auto const gearOf = [](Result const& run, std::size_t from, std::size_t to)
+    {
+        std::size_t bots = 0;
+        for (auto const& [group, gold] : run.groupGold)
+            bots += gold.bots;
+        std::pair<double, double> sum;
+        for (std::size_t at = from; at < to; ++at)
+            if (auto const found = run.piecesOf.find(static_cast<std::uint32_t>(bots - RICH_BOTS.size() + at));
+                found != run.piecesOf.end())
+            {
+                sum.first += static_cast<double>(found->second.first);
+                sum.second += static_cast<double>(found->second.second);
+            }
+        return std::pair{sum.first / static_cast<double>(to - from), sum.second / std::max(sum.first, 1.0)};
+    };
+    constexpr std::size_t NEW = 5;  // of RICH_BOTS, those of level 41
+    for (auto const& [name, from, to] : {std::tuple<std::string_view, std::size_t, std::size_t>{"level 41", 0, NEW},
+                                         {"the poorest of level 41", 0, 1},
+                                         {"level 44", NEW, RICH_BOTS.size()}})
+        for (std::size_t const arm : {NO_RATE, ON, COUNTS_ONCE, COUNTS_TEN})
+            std::cout << "| " << name << " | " << arms[arm].name << " | "
+                      << Whole(MedianSeed(runs[arm], [&, from = from, to = to](Result const& run)
+                                          { return gearOf(run, from, to).first; }))
+                      << " | "
+                      << Whole(MedianSeed(runs[arm], [&, from = from, to = to](Result const& run)
+                                          { return gearOf(run, from, to).second; }))
+                      << " |\n";
+
+    // Twice the time: whether the scrolls' climb ends, and whether ED2c's worth makes it
+    constexpr std::size_t WEEKS = 6;
+    std::cout << "\n## Scrolls over " << WEEKS << " weeks\n\n"
+              << "| good | rules | typical price at the end of week 1 to " << WEEKS << " | units sold in each week |\n"
+              << "|---|---|---|---|\n";
+    std::array<std::vector<Result>, 2> longRuns;
+    std::array<std::size_t, 2> const longArms = {ON, NO_SCROLL_WORTH};
+    for (std::size_t at = 0; at < longArms.size(); ++at)
+        for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
+        {
+            longRuns[at].push_back(
+                Sim(JointMarket(arms[longArms[at]].rules, sources, LIVE_RATE, seed, WEEKS * 168.0)).Run());
+            CheckJointRun(longRuns[at].back(), "joint print, " + arms[longArms[at]].name + ", " +
+                                                   std::to_string(WEEKS) + " weeks, seed " + std::to_string(seed));
+        }
+    for (std::uint32_t const item : {SCROLLS[0].item, SCROLLS[1].item, SCROLLS[2].item, DUST, VELLUM})
+        for (std::size_t at = 0; at < longArms.size(); ++at)
+        {
+            std::string prices;
+            std::string units;
+            for (std::size_t week = 0; week < WEEKS; ++week)
+            {
+                std::string const cut = week ? " / " : "";
+                prices += cut + CopperOrDash(MedianSeed(longRuns[at], priceAt((week + 1) * 7, item)));
+                units += cut + Whole(MedianSeed(longRuns[at],
+                                                [week, item](Result const& run)
+                                                {
+                                                    std::uint64_t sold = 0;
+                                                    for (std::size_t hour = week * 168; hour < (week + 1) * 168; ++hour)
+                                                        if (auto const found = run.hours[hour].saleUnits.find(item);
+                                                            found != run.hours[hour].saleUnits.end())
+                                                            sold += found->second;
+                                                    return sold;
+                                                }));
+            }
+            std::cout << "| " << JointName(item) << " | " << arms[longArms[at]].name << " | " << prices << " | "
+                      << units << " |\n";
+        }
+
+    std::cout
+        << "\n## ED.2's rule, on top of all on\n\n"
+        << "Paid: copper a unit from day 7 on. Waits: the hours a want is open after it first found nothing it would "
+           "pay, the open ones counted to the end. Unserved: such wants still open at the end.\n\n"
+        << "| good | asks | paid a unit | units to buyers | units to a vendor | hours a want waits | unserved |\n"
+        << "|---|---|---|---|---|---|---|\n";
+    constexpr std::array<std::string_view, 4> POSITIONS = {"off", "as built", "(b) stepped", "(c) empty shelf"};
+    auto const armOf = [](std::size_t position) { return position ? FIRST_ASKS + position - 1 : ON; };
+    for (std::uint32_t const item : goods)
+        for (std::size_t position = 0; position < POSITIONS.size(); ++position)
+            std::cout << "| " << JointName(item) << " | " << POSITIONS[position] << " | "
+                      << AskCells(runs[armOf(position)], item) << " |\n";
+
+    // The markets EC53's rule was asked about (AuctionMarketShort.h), where one invented material is short or ample
+    ShortSources const shorts = LoadShortSources(repo);
+    std::string prices;
+    std::string gold;
+    for (ShortMarket const& market : ShortMarkets())
+    {
+        if (market.kind == ShortKind::Unasked || market.kind == ShortKind::Elixirs)
+            continue;
+        for (std::size_t position = 0; position < POSITIONS.size(); ++position)
+        {
+            std::vector<Result> of4;
+            for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
+            {
+                of4.push_back(
+                    Sim(ShortGoodsMarket(market.kind, shorts, LIVE_RATE, seed, static_cast<AskRule>(position))).Run());
+                CheckClean(of4.back(), "joint print, " + market.name + " seed " + std::to_string(seed));
+            }
+            std::string const head = "| " + market.name + " | " + std::string(POSITIONS[position]) + " | ";
+            prices += head + AskCells(of4, MATERIAL) + " |\n";
+            auto const change = [&of4](std::uint8_t band)
+            { return Whole(MedianSeed(of4, [band](Result const& run) { return run.bandGold[band]; })); };
+            gold += head + change(SELLER_BAND) + " | " + (market.kind == ShortKind::Path ? change(RESALE_BAND) : "-") +
+                    " |\n";
+        }
+    }
+    std::cout
+        << "\n## ED.2's rule where an invented material is short (reference value 400 copper, vendor 100, a "
+           "buyer's worth 600)\n\n"
+        << "| market | asks | paid a unit | units to buyers | units to a vendor | hours a want waits | unserved |\n"
+        << "|---|---|---|---|---|---|---|\n"
+        << prices << "\n| market | asks | sellers' gold | crafters' gold |\n|---|---|---|---|\n"
+        << gold;
+}
+
+// A run whose item stands at `start` copper and moves `perDay` percent a day, with `sales` one-unit sales a day in the
+// second week and `sales` + `more` in the third
+Result PricedRun(std::uint32_t item, double start, double perDay, std::uint64_t sales, std::uint64_t more)
+{
+    Result run;
+    run.hours.resize(504);
+    for (std::size_t hour = 0; hour < run.hours.size(); ++hour)
+    {
+        double const days = static_cast<double>(hour) / 24.0;
+        run.hours[hour].prices[item] = {
+            static_cast<std::uint32_t>(std::llround(start * std::pow(1.0 + perDay / 100.0, days))),
+            AuctionIndex::PriceBasis::None};
+        if (hour % 24 == 0)
+        {
+            std::uint64_t const day = sales + (days >= 14.0 ? more : 0);
+            run.hours[hour].sales[item] = day;
+            run.hours[hour].saleUnits[item] = day;
+        }
+    }
+    return run;
+}
+
+void CheckJoint(std::string const& repo)
+{
+    using namespace MarketStates;
+    using MarketStates::Whole;
+    constexpr std::uint32_t ITEM = DUST;
+    Result const level = PricedRun(ITEM, 1000.0, 0.0, 5, 0);
+    Check(StopOf(level, PricedRun(ITEM, 1000.0, 2.0, 5, 0), ITEM).climbs,
+          "joint: the stop reading fires on 2 % a day with level sales");
+    Check(!StopOf(level, PricedRun(ITEM, 1000.0, 2.0, 5, 3), ITEM).climbs,
+          "joint: it does not while sales grow with the price");
+    Check(!StopOf(level, level, ITEM).climbs, "joint: it does not on a level price");
+    Check(!StopOf(PricedRun(ITEM, 1000.0, 2.0, 5, 0), PricedRun(ITEM, 1000.0, 2.0, 5, 0), ITEM).climbs,
+          "joint: it does not where the price climbs as much without the rules");
+    StopRead const few = StopOf(level, PricedRun(ITEM, 1000.0, 2.0, 1, 0), ITEM);
+    Check(few.thin && !few.climbs, "joint: too few sales are thin, no verdict");
+
+    // ED.2's positions: what a seller with three unsold listings reads of asks at 480 copper
+    AuctionConfig const config;
+    AuctionRules::AskInput unsold;
+    unsold.expiredSteps = 3;
+    unsold.itemRecord.sales = 50;
+    unsold.itemRecord.hours = 500.0;
+    auto const each = [&config, &unsold](AskRule rule, bool shelf)
+    { return Sim::AskedEachBy(rule, 480, shelf, unsold, config); };
+    Check(!each(AskRule::Off, false) && each(AskRule::On, true) == 480,
+          "joint: off reads no asks, as built their full price");
+    Check(each(AskRule::Stepped, true) < 480 && each(AskRule::Stepped, true) > 0,
+          "joint: (b) three unsold listings lower it (" + std::to_string(each(AskRule::Stepped, true)) + ")");
+    Check(!each(AskRule::EmptyShelf, true) && each(AskRule::EmptyShelf, false) == 480,
+          "joint: (c) a standing lot takes the asks out of the price, an empty shelf keeps them");
+    JointSources const sources = LoadJointSources(repo);
+    ShortSources const shorts = LoadShortSources(repo);
+    std::set<std::uint64_t> digests;
+    for (AskRule const rule : {AskRule::Off, AskRule::On, AskRule::Stepped, AskRule::EmptyShelf})
+        digests.insert(Digest(Sim(ShortGoodsMarket(ShortKind::ShortFlush, shorts, LIVE_RATE, 1, rule, 120.0)).Run()));
+    Check(digests.size() == 4,
+          "joint: each position of ED.2 moves a short market (" + std::to_string(digests.size()) + " different runs)");
+
+    constexpr double HOURS = 240.0;
+    auto const run = [&sources](JointRules const& rules)
+    { return Sim(JointMarket(rules, sources, LIVE_RATE, 1, HOURS)).Run(); };
+    Result const off = run(JOINT_OFF);
+    Result const on = run(JOINT_ON);
+    CheckJointRun(off, "joint, all off");
+    CheckJointRun(on, "joint, all on");
+    double const today = off.dayRates.back().at(JOINT_SETTLED);
+    double const raised = on.dayRates.back().at(JOINT_SETTLED);
+    Check(today <= 500.0 && raised > 500.0,
+          "joint: a rich bot's minute passes today's ceiling of 500 only with ED1 on (" + Whole(today) + " > " +
+              Whole(raised) + ")");
+    GroupGold const& rich = on.groupGold.at(JOINT_SETTLED);
+    double const share = 100.0 * static_cast<double>(rich.sales) / static_cast<double>(rich.earned);
+    Check(share > 25.0, "joint: the loop is closed, " + Whole(share) + " % of the rich bots' income is sales");
+    Check(AskedOf(on, LINEN_BAG) && CraftedOf(on, LINEN_BAG) > 0 && SoldOf(on, LINEN_BAG).first > 0,
+          "joint: a bag nobody listed is asked for, made and bought");
+    Check(!AskedOf(off, LINEN_BAG) && !CraftedOf(off, LINEN_BAG),
+          "joint: control, nobody asks for or makes one without");
+    for (bool JointRules::* one : {&JointRules::inputs, &JointRules::lastListing, &JointRules::askedPieces,
+                                   &JointRules::uses, &JointRules::scrollWorth, &JointRules::rateCeiling})
+    {
+        JointRules rules = JOINT_ON;
+        rules.*one = false;
+        Check(Digest(run(rules)) != Digest(on), "joint: with one rule taken out the market moves");
+    }
+
+    // The stop condition can fire in this market: where every seller asks a fifth over its belief, prices run away
+    Result const calm = Sim(JointMarket(JOINT_OFF, sources, LIVE_RATE, 1)).Run();
+    Result const planted = Sim(JointMarket(JOINT_ON, sources, LIVE_RATE, 1), Fault::AsksOverBelief).Run();
+    auto const climbing = std::count_if(RICH_GEAR.begin(), RICH_GEAR.end(),
+                                        [&](std::uint32_t item) { return StopOf(calm, planted, item).climbs; });
+    Check(climbing >= 3, "joint: control, a planted runaway fires the stop reading (" + std::to_string(climbing) +
+                             " of 6 pieces of gear)");
+}
+
 void RunPreset(std::string const& repo, std::string const& name, double hours, std::uint32_t seed, bool print,
                MarketStates::Overrides const& overrides = {}, std::int64_t traceHour = -1)
 {
@@ -4640,6 +5449,7 @@ int main(int argc, char** argv)
     std::int64_t traceHour = -1;
     std::uint32_t seedCount = static_cast<std::uint32_t>(MarketStates::SEEDS.size());
     bool imperfection = false;
+    std::string rules;  // --preset joint: one arm of these switches against all off
     MarketStates::Overrides overrides;
     for (int index = 1; index < argc; ++index)
     {
@@ -4699,6 +5509,8 @@ int main(int argc, char** argv)
         }
         else if (arg == "--deposit" && valued)
             overrides.depositRate = std::stod(argv[++index]);
+        else if (arg == "--rules" && valued)
+            rules = argv[++index];
         else if (arg == "--imperfection")
             imperfection = true;
         else if (index == 1 && arg.rfind("--", 0) != 0)
@@ -4730,25 +5542,26 @@ int main(int argc, char** argv)
         CheckSaleInputs(repo);
         CheckCraftedUse(repo);
         CheckShortGoods(repo);
+        CheckEnchant(repo);
+        CheckJoint(repo);
+    }
+    else if (preset == "joint")
+    {
+        JointReport(repo, seedCount, rules);
+        std::cout << "\n## Checks\n\n";
+        CheckJoint(repo);
+    }
+    else if (preset == "enchant")
+    {
+        EnchantReport(repo, seedCount);
+        std::cout << "\n## Checks\n\n";
+        CheckEnchant(repo);
     }
     else if (preset == "short-goods")
     {
         ShortGoodsReport(repo, seedCount);
         std::cout << "\n## Checks\n\n";
         CheckShortGoods(repo);
-    }
-    else if (preset == "crafted-use")
-    {
-        CraftedUseReport(repo, seedCount);
-        std::cout << "\n## Checks\n\n";
-        CheckCraftedUse(repo);
-    }
-    else if (preset == "sale-inputs")
-    {
-        SaleInputReport(repo, seedCount);
-        std::cout << "\n## Checks\n\n";
-        CheckSaleInputRule();
-        CheckSaleInputs(repo);
     }
     else if (preset == "queue")
     {

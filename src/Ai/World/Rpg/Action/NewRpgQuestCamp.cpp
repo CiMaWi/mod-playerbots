@@ -111,6 +111,12 @@ void NoteLeftRow(Player* bot, std::unordered_map<uint64, std::time_t>& rows, Cre
     // joiners as `<clause>` <entry>
     WorldLogFormat::Alternatives alternatives{{"ours", static_cast<float>(answer.ours) / 1000.0f},
                                               {"others", static_cast<float>(answer.others)}};
+    // Awareness-supervised AV7b: it can be pulled out of them, to be fought there
+    if (answer.planned)
+    {
+        alternatives.Add({"stand_x", answer.points.standX});
+        alternatives.Add({"stand_y", answer.points.standY});
+    }
     for (AwarenessRules::Joiner const& joiner : answer.named)
         if (joiner.clause != AwarenessRules::JoinClause::None)
             alternatives.Add({AwarenessRules::Word(joiner.clause), static_cast<float>(joiner.entry)});
@@ -519,7 +525,7 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
         creature->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE) || creature->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE_2))
         return Planner::TargetJudgement::Unasked;
     uint64 const guid = creature->GetGUID().GetRawValue();
-    AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, guid);
+    AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, guid, Awareness::PullAsk::Now);
     if (answer.take)
     {
         // Groups-guilds WS16d-1 (WS.40): the held target's fight begun alone, which a credit at the place makes held
@@ -527,6 +533,10 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
             Planner::QuestFieldExec::NoteTaken(*data.order, answer.weight, bot->GetLevel());
         return Planner::TargetJudgement::Take;
     }
+    if (answer.asks)
+        return Planner::TargetJudgement::Asked;
+    if (answer.pull)
+        return Planner::TargetJudgement::Pull;
     if (answer.reason == AwarenessRules::TargetReason::Unknown)
         return Planner::TargetJudgement::Unknown;
     if (data.order)

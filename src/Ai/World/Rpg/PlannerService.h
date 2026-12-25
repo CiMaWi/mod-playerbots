@@ -421,8 +421,11 @@ UpkeepNeeds::NeedRates BotNeedRates(PlayerbotAI* botAI, Snapshot const& snapshot
 // bag slot empty or holding a smaller bag, the generic bags the auction index knows, each by the slots it adds
 // (ItemWorthRules.h BagWorth), all at the bot's CopperWeightOf (AH.5). Empty for a bot that keeps no possessions
 // (WA.12). houseCopper: an item's cheapest unit in the house, given at the auctioneer alone (WA.4); without it the
-// index's typical price stands in, 0 where none is known. The caller includes AuctionBuyList.h
-std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper = {});
+// index's typical price stands in, 0 where none is known. runUnits (economy ED5c): the units a town run needs of an
+// item, which the path's lines cover too (AuctionRules::PathLines); only the run's own plan and visit give it. The
+// caller includes AuctionBuyList.h
+std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper = {},
+                                             std::function<uint32(uint32)> const& runUnits = {});
 // The bot's thread: what a bag is worth to the bot now (ItemWorthRules.h BagWorth over its smallest worn bag, at its
 // measured rates), copper; 0 for one no larger or one waiting in its mail (read before: BankMail::ReadMailUnits). Valid
 // while its bags stay as they are

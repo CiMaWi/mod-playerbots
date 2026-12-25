@@ -105,7 +105,7 @@ struct LiveReader::State
             claims.push_back({Claim::Path, used - quest, again, 0, material->dueSkill});
         claims.push_back({Claim::SaleCraft, Planner::SaleCraftUnits(path, entry), again});
         claims.push_back({Claim::SaleInput, SaleInputs::HeldUnits(botAI->bankMail.saleRun, entry), again});
-        std::uint32_t const townRun = BankMail::TownRunUnitsOf(botAI, entry);
+        std::uint32_t const townRun = BankMail::TownRunUnits(botAI->bankMail.townRun, entry);
         if (townRun > used)
             claims.push_back({Claim::TownRun, townRun - used, again});
 

@@ -59,6 +59,7 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "PullAsk.h"
 #include "PursuitRules.h"
 #include "PvpCover.h"
 #include "QuestDef.h"
@@ -90,6 +91,29 @@ using NewRpgInternal::TRACED_ATTACK;
 
 namespace
 {
+// Awareness-supervised AV8: a look's pick still asks for a pull (a pick makes one call, at most one a candidate): the
+// order stands and looks at the pace of the calls, no longer than a call for each candidate takes
+bool StillAsks(NewRpgInfo::DoQuest const& data)
+{
+    return data.askMs && GetMSTimeDiffToNow(data.askMs) < PullBudgetRules::CALL_MS * AwarenessRules::PICK_CANDIDATES;
+}
+
+// Awareness-supervised AV8c: the asking is the look's, not one seek's. A look begins with none (BeginLook gives the
+// running one's stamp); one that held nothing and asked again goes on with it, 4 s from the first look that asked
+uint32 BeginLook(NewRpgInfo::DoQuest& data) { return std::exchange(data.askMs, 0); }
+void EndLook(NewRpgInfo::DoQuest& data, uint32 askedSince)
+{
+    if (data.askMs && askedSince)
+        data.askMs = askedSince;
+}
+
+bool SeekDue(PlayerbotAI const* botAI, NewRpgInfo::DoQuest const& data)
+{
+    uint32 const since = GetMSTimeDiffToNow(data.lastScan);
+    return Planner::QuestFieldExec::LookDue(data.lastScan, since) ||
+           (since >= PullBudgetRules::CALL_MS && (StillAsks(data) || Steering::StandsForPull(botAI)));
+}
+
 // WT35a: the executor's place tuning (adapted from mod-playerbots PR #2632, head d4e5d110; the target's engagement:
 // NewRpgQuestAttack.cpp)
 constexpr float QUEST_ARRIVE_YARDS = 10.0f;                   // at the place
@@ -311,11 +335,13 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
     {
         if (!data.targetGuid.IsEmpty())
             return EngageHeld(data);
-        if (Planner::QuestFieldExec::LookDue(data.lastScan, GetMSTimeDiffToNow(data.lastScan)))
+        if (SeekDue(botAI, data))
         {
             data.lastScan = getMSTime();
+            uint32 const askedSince = BeginLook(data);
             if (SeekHeld(data))
                 return true;
+            EndLook(data, askedSince);
             // A target a player covers is waited for: the look round of the place is held while one is in sight
             if (coveredSeen && AtWork(data))
                 data.lastEngage = getMSTime();
@@ -848,10 +874,11 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     }
     part.reset();
     // A target let go makes the next look due at once (ClearTarget), so one in sight is taken before a step to the aim
-    bool const look = Planner::QuestFieldExec::LookDue(data.lastScan, GetMSTimeDiffToNow(data.lastScan));
+    bool const look = SeekDue(botAI, data);
     if (look)
     {
         data.lastScan = getMSTime();
+        uint32 const askedSince = BeginLook(data);
         if (LookOrder(data))
         {
             // The picked need's seek can end the status (a use that really fails): the order is gone then, and the
@@ -865,6 +892,15 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             }
             return true;
         }
+        EndLook(data, askedSince);
+    }
+    // Awareness-supervised AV8: while the pick asks, the order neither walks on, waits aside nor counts the look empty
+    if (StillAsks(data))
+    {
+        NewRpgHelpers::StandFromOrderWait(botAI, "ask");
+        if (data.walkDest != WorldPosition())
+            ResetWalk(data);
+        return true;
     }
     // Groups and guilds WS19f (WS.74): a lone bot's look that holds nothing also asks the players it sees, at most
     // every SightSeconds (its planner has no moment while the order runs; NewRpgQuestCamp.cpp SightLook)
@@ -1285,6 +1321,7 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
     data.targetPos = WorldPosition();
     data.tripCarried = ObjectGuid::Empty;
     data.assist = false;
+    data.targetPull = false;
     data.traced = static_cast<uint8>(data.traced & ~TRACED_ATTACK);  // per hold (the next may be TakeAssist's)
     data.engagedMs = 0;
     data.ticking = false;

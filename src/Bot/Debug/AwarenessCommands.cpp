@@ -507,7 +507,7 @@ constexpr char const* JUDGE_USAGE =
     "[expect=<clear|reached|inview|outview|takeable|untakeable|supported|unsupported,..>] | "
     "sides <self|name|entry|guid:<counter>> [helpers=<none|name,..>] [enemies=<none|name,..>] "
     "[expect=<holds|outweighed>] | "
-    "target <name|entry|guid:<counter>> [expect=<take|leave|none|strong|many|unknown|joins0,..>] | "
+    "target <name|entry|guid:<counter>> [expect=<take|leave|pull|none|strong|many|unknown|joins0,..>] | "
     "fight [expect=<stay|leave|none|judged|player|helped|instance|fled,..>]";
 constexpr char const* SAFE_USAGE =
     "Usage: .playerbots aw safe <bot> <radius 0..46.5> [expect=<found|none|clear|reached,..>]";
@@ -657,12 +657,19 @@ static bool JudgeUnitCommand(ChatHandler* handler, PlayerbotAI* botAI, Player* b
     }
     else
     {
-        AwarenessRules::TargetAnswer const answer = JudgeTarget(botAI, guid);
+        AwarenessRules::TargetAnswer const answer = JudgeTarget(botAI, guid, PullAsk::Now);
         bool const careful = CareStretch(botAI);
         text = Acore::StringFormat(
             "{} reason {} ours {:.3f} weight {:.3f} joins {}{} worth {:.2f} {}", AwarenessRules::Word(answer),
             AwarenessRules::Word(answer.reason), Figure(answer.ours), Figure(answer.weight), answer.joins.size,
             SlotsText(answer.joins), WorthHundredths(botAI) / 100.0f, careful ? "careful" : "plain");
+        if (answer.planned)
+            text += Acore::StringFormat(" {} from {:.1f} {:.1f} {:.1f} fought at {:.1f} {:.1f} {:.1f}",
+                                        answer.points.shoots ? "shot" : "noticed", answer.points.openX,
+                                        answer.points.openY, answer.points.openZ, answer.points.standX,
+                                        answer.points.standY, answer.points.standZ);
+        if (answer.asks)
+            text += " asks for a pull";
         got = {AwarenessRules::Word(answer), AwarenessRules::Word(answer.reason), careful ? "careful" : "plain"};
         if (!answer.joins.size)
             got.push_back("joins0");
@@ -735,12 +742,13 @@ bool HandleJudgeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vi
     if (!words.empty() && words.back().substr(0, 7) == "expect=")
     {
         std::vector<std::string_view> const known =
-            bySides    ? std::vector<std::string_view>{"holds", "outweighed"}
-            : byTarget ? std::vector<std::string_view>{"take", "leave", "none", "strong", "many", "unknown", "joins0"}
-            : byFight  ? std::vector<std::string_view>{"stay",   "leave",  "none",     "judged",
-                                                       "player", "helped", "instance", "fled"}
-                       : std::vector<std::string_view>{"clear",    "reached",    "inview",    "outview",
-                                                       "takeable", "untakeable", "supported", "unsupported"};
+            bySides ? std::vector<std::string_view>{"holds", "outweighed"}
+            : byTarget
+                ? std::vector<std::string_view>{"take", "leave", "pull", "none", "strong", "many", "unknown", "joins0"}
+            : byFight ? std::vector<std::string_view>{"stay",   "leave",  "none",     "judged",
+                                                      "player", "helped", "instance", "fled"}
+                      : std::vector<std::string_view>{"clear",    "reached",    "inview",    "outview",
+                                                      "takeable", "untakeable", "supported", "unsupported"};
         expectOk = ParseExpect(words.back().substr(7), expect, known);
         words.pop_back();
     }

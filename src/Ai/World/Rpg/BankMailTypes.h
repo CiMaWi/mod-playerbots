@@ -66,6 +66,22 @@ struct WaitingAuctionMail
     uint64_t copper = 0;
 };
 
+// An item stack of a delivered auction house mail
+struct MailGoods
+{
+    uint64_t copperEach = 0;
+    uint32_t units = 0;  // 0: not known, counted as one
+};
+
+// The copper a delivered auction house mail stands for: its money and its items at their unit prices
+inline uint64_t AuctionMailCopper(uint64_t money, std::vector<MailGoods> const& goods)
+{
+    uint64_t copper = money;
+    for (MailGoods const& stack : goods)
+        copper += stack.copperEach * std::max<uint32_t>(stack.units, 1);
+    return copper;
+}
+
 // The expected copper: what a visit saw and left is in the seen worth already, so it is left out here
 inline uint32_t UnseenCopper(std::vector<WaitingAuctionMail> const& mails, std::vector<uint32_t> const& seenMails)
 {

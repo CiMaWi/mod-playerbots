@@ -1306,6 +1306,7 @@ void CraftReferencesLive(Recipes::RecipeIndex const& recipes, std::string const&
 {
     std::cout << "Scenario: a crafter's reference on the dumped index and the products' levels (WPC29d)\n";
     std::map<std::uint32_t, std::uint32_t> levels;
+    std::set<std::uint32_t> worn;  // the products with a required level
     std::ifstream in(root + "/tests/fixtures/product-levels.tsv", std::ios::binary);
     std::string line;
     while (std::getline(in, line))
@@ -1317,7 +1318,11 @@ void CraftReferencesLive(Recipes::RecipeIndex const& recipes, std::string const&
         std::uint32_t required = 0;
         std::uint32_t itemLevel = 0;
         if (row >> entry >> required >> itemLevel)
+        {
             levels[entry] = required ? required : itemLevel;
+            if (required)
+                worn.insert(entry);
+        }
     }
     Check(levels.size() > 3000, "the product levels fixture reads (" + std::to_string(levels.size()) + " items)");
     auto const productLevel = [&levels](std::uint32_t item) -> std::uint32_t
@@ -1325,7 +1330,10 @@ void CraftReferencesLive(Recipes::RecipeIndex const& recipes, std::string const&
         auto const found = levels.find(item);
         return found != levels.end() ? found->second : 0;
     };
-    SkillPath::PathWorld const world{recipes, {}, {}, {}, {}, {}, {}, {}, {}, productLevel, {}};
+    auto const requiresLevel = [&worn](std::uint32_t item) { return worn.count(item) != 0; };
+    SkillPath::PathWorld world{recipes, {}, {}, {}, {}, {}, {}, {}, {}, productLevel, {}};
+    SkillPath::PathWorld const unfiltered = world;  // every product counted, as before ED5a
+    world.requiresLevel = requiresLevel;
     SkillPath::PathWorld const blind{recipes, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}};
     auto const stateOf =
         [](SkillPath::PathWorld const& paths, std::uint16_t skill, std::uint32_t level, std::uint32_t value)
@@ -1368,15 +1376,54 @@ void CraftReferencesLive(Recipes::RecipeIndex const& recipes, std::string const&
                   verdictOf(at) == SessionRules::Reason::AtReference,
               what + ": control: at the reference, no lag, at_reference");
     }
+    // ED5a: the reference per craft, before (every product) and after (products without a required level only when the
+    // window has no other); no craft's reference falls
+    {
+        std::pair<Skill, char const*> const crafts[] = {{Skill::Blacksmithing, "blacksmith"},
+                                                        {Skill::Engineering, "engineer"},
+                                                        {Skill::Jewelcrafting, "jewelcraft"},
+                                                        {Skill::Tailoring, "tailoring"},
+                                                        {Skill::Leatherworking, "leatherwork"},
+                                                        {Skill::Alchemy, "alchemy"},
+                                                        {Skill::Enchanting, "enchanting"},
+                                                        {Skill::Inscription, "inscription"},
+                                                        {Skill::Cooking, "cooking"},
+                                                        {Skill::FirstAid, "first aid"}};
+        std::map<std::pair<std::string, std::uint32_t>, std::pair<std::uint32_t, std::uint32_t>> rows;
+        int fallen = 0;
+        for (auto const& [craft, name] : crafts)
+        {
+            std::ostringstream before;
+            std::ostringstream after;
+            for (std::uint32_t level = 5; level <= 80; level += 5)
+            {
+                auto const id = static_cast<std::uint16_t>(craft);
+                std::uint32_t const was = stateOf(unfiltered, id, level, 1).reference;
+                std::uint32_t const is = stateOf(world, id, level, 1).reference;
+                rows[{name, level}] = {was, is};
+                fallen += is < was;
+                before << ' ' << was;
+                after << ' ' << is;
+            }
+            std::cout << "  reference " << name << " 5..80 before:" << before.str() << "\n  reference " << name
+                      << " 5..80 after: " << after.str() << "\n";
+        }
+        Check(!fallen, "ED5a: no craft's reference falls at levels 5 to 80 (" + std::to_string(fallen) + " fall)");
+        Check(rows[{"jewelcraft", 20}].second == 30 && rows[{"blacksmith", 20}].second == 100 &&
+                  rows[{"tailoring", 10}].second == 30,
+              "ED5a: a cheap part without a required level no longer sets the reference (jewelcrafting and "
+              "blacksmithing at 20, tailoring at 10)");
+    }
     // LG21: the references over the index's tables (the products' rows built once, with the item levels) against the
     // old way, every profession's state and the bot's references, with held skills and known recipes; and the mutant,
     // tables built with out-of-date item levels
     {
         SkillPath::PathWorld tabled = world;
-        tabled.tables = SkillPathBridge::BuildTables(recipes, productLevel);
+        tabled.tables = SkillPathBridge::BuildTables(recipes, productLevel, requiresLevel);
         SkillPath::PathWorld stale = world;
         stale.tables = SkillPathBridge::BuildTables(
-            recipes, [&productLevel](std::uint32_t item) { return productLevel(item) ? productLevel(item) + 5 : 0u; });
+            recipes, [&productLevel](std::uint32_t item) { return productLevel(item) ? productLevel(item) + 5 : 0u; },
+            requiresLevel);
         SkillPath::PathWorld tablesBlind = blind;
         tablesBlind.tables = SkillPathBridge::BuildTables(recipes, {});  // no item levels in the tables: its own work
         auto const everyState = [&recipes](SkillPath::PathWorld const& paths, std::uint32_t level)

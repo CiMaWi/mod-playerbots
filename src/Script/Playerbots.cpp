@@ -75,6 +75,7 @@
 #include "Matchmaker.h"
 #include "NaturalCast.h"
 #include "NaturalTrace.h"
+#include "NewRpgDoFish.h"
 #include "ObjectiveBoard.h"
 #include "ObjectiveCatalog.h"
 #include "ObjectiveTokens.h"
@@ -563,9 +564,13 @@ public:
 
     void OnPlayerBeforeLogout(Player* player) override
     {
-        // A bot's mailbox or bank visit ends with its row while its AI is still there (any logout path)
+        // A bot's mailbox or bank visit and its fishing trip end with their row while its AI is still there (any logout
+        // path); the core saves the character after this hook, so the weapons are saved in hand
         if (PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player))
+        {
             BankMail::EndVisits(botAI, BankMail::VisitEnd::Logout);
+            NewRpgDoFishAction::OnLogout(botAI);
+        }
 
         WorldLog::WriteLogoutCarry(player);
 

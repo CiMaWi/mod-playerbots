@@ -132,7 +132,8 @@ enum class Why : std::uint8_t
     StaysPut,    // give up: nothing that shuts the route moves
     UnitShut,    // wait: no way to the unit the bot follows, or it stands at the last open place before it
     Struck,      // give up: the way there is was tried without getting on
-    Threat       // round, fight, wait: a player the bot keeps away from shuts the route (INTERFACE.md §9)
+    Threat,      // round, fight, wait: a player the bot keeps away from shuts the route (INTERFACE.md §9)
+    Pull         // wait, the caller's: the plan to pull this creature is begun and not answered (§5, AV.53)
 };
 
 // Why the bot does not run past: the first condition that fails, in this order. A give-up's row holds the number
@@ -271,9 +272,9 @@ inline char const* WordOf(Answer answer)
 
 inline char const* WordOf(Why why)
 {
-    constexpr std::array<char const*, 14> WORDS{"clear",     "busy",      "free",   "enters",      "one_by_one",
+    constexpr std::array<char const*, 15> WORDS{"clear",     "busy",      "free",   "enters",      "one_by_one",
                                                 "cut_short", "moves",     "passes", "waited_here", "waited_all",
-                                                "stays_put", "unit_shut", "struck", "threat"};
+                                                "stays_put", "unit_shut", "struck", "threat",      "pull"};
     return WORDS[static_cast<std::size_t>(why)];
 }
 

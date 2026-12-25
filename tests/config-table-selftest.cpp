@@ -325,6 +325,7 @@ void TestAuctionWalk()
               AuctionWords::ChoiceWord(AuctionWords::Choice::Factor) == "factor" &&
               AuctionWords::ReasonWord(AuctionWords::Reason::DetourTooLong) == "detour_too_long",
           "Auction: the decision words");
+    Check(AuctionWords::ReasonWord(AuctionWords::Reason::Outbid) == "outbid", "Auction: the outbid word");
 }
 
 void TestTypesWalk()

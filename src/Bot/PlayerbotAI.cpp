@@ -401,6 +401,7 @@ PlayerbotAI::PlayerbotAI()
       rpgInfo(rpgState->rpgInfo),
       planner(rpgState->planner),
       bankMail(rpgState->bankMail),
+      fishGear(rpgState->fishGear),
       fightTally(rpgState->fightTally),
       castRefusal(rpgState->castRefusal),
       powerGate(rpgState->powerGate),
@@ -432,6 +433,7 @@ PlayerbotAI::PlayerbotAI(Player* bot)
       rpgInfo(rpgState->rpgInfo),
       planner(rpgState->planner),
       bankMail(rpgState->bankMail),
+      fishGear(rpgState->fishGear),
       fightTally(rpgState->fightTally),
       castRefusal(rpgState->castRefusal),
       powerGate(rpgState->powerGate),
@@ -2359,6 +2361,10 @@ void PlayerbotAI::DoNextAction(bool min)
         NoteReturn(this, "do_teleport");
         return;
     }
+
+    // Weapons a fishing trip could not give back at its end
+    if (fishGear.pending)
+        NewRpgDoFishAction::RetryGear(this);
 
     // Change engine if just died
     bool isBotAlive = bot->IsAlive();
