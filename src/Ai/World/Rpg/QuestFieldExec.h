@@ -1572,7 +1572,7 @@ struct RowEnding
 };
 
 // CN25b: the row's source and reason. An end `replaced` tells three endings apart: a newer plan's (`replaced`: the
-// run is marked, `why` names its test), the group's stop over (`stop_over`: that plan's share moved the stop) and
+// run is marked, `why` names its test), the group's stop over (`stop_over`: that plan's share begins elsewhere) and
 // another status taking the bot (`taken`: not marked; `interrupted` by a start over it, else a failed walk). Every
 // other end keeps RowSource and has no reason
 inline RowEnding RowEndingOf(QuestOrderWord word, QuestOrderEnd end, bool marked, QuestOrderWhy why, bool interrupted)
