@@ -84,19 +84,19 @@ bool OnContinent(uint32 mapId)
 }  // namespace
 
 // WQ13: a continent's creature spawn for the node targets
-std::optional<FieldSpawn> FieldCreature(ObjectGuid::LowType guid, CreatureData const& data)
+std::optional<FieldSpawn> FieldCreature(ObjectGuid::LowType guid, CreatureData const& data, SpawnEntry const& one)
 {
-    if (!OnContinent(data.mapid) || !sObjectMgr->GetCreatureTemplate(data.id))
+    if (!OnContinent(data.mapid) || !sObjectMgr->GetCreatureTemplate(one.entry))
         return std::nullopt;
     FieldSpawn spawn;
     spawn.kind = FieldKind::Creature;
-    spawn.entry = data.id;
+    spawn.entry = one.entry;
     spawn.mapId = data.mapid;
     spawn.x = data.posX;
     spawn.y = data.posY;
     spawn.z = data.posZ;
     spawn.respawnSecs = data.spawntimesecs;
-    spawn.share = FieldPoolShare<Creature>(guid);
+    spawn.share = FieldPoolShare<Creature>(guid) * one.chance;
     spawn.guid = guid;
     return spawn;
 }

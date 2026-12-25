@@ -92,20 +92,20 @@ inline constexpr Entry TABLE[] = {
     {1689, Cause::Objective, 11520, 697},      // The Binding
     {1719, Cause::Scripted, 8616, 2458},       // The Affray
     {1739, Cause::Matrix, 11519, 712},         // The Binding; PZ1b: far travel step 1716 takes 64-72 min
-    {1785, Cause::Matrix, 7329, 7328},         // The Tome of Divinity; PZ1b: item-started step; hand-in at a dead NPC
-    {1788, Cause::Matrix, 7329, 7328},         // The Tome of Divinity; PZ1b: item-started step; hand-in at a dead NPC
+    {1785, Cause::Objective, 7329, 7328},      // The Tome of Divinity
+    {1788, Cause::Objective, 7329, 7328},      // The Tome of Divinity
     {1795, Cause::Matrix, 1373, 691},          // The Binding; PZ1b: ways blocked or deadly, travel fills the window
     {1819, Cause::Matrix, 8121, 71},           // Ulag the Cleaver; PZ1b: summoning object not taught; never taken
     {6001, Cause::Objective, 19179, 5487},     // Body and Heart
     {6002, Cause::Objective, 19179, 5487},     // Body and Heart
-    {6081, Cause::Matrix, 5300, 6991},         // Training the Beast; PZ1b: next taming refused while still charmed
-    {6082, Cause::Matrix, 1579, 1515},         // Taming the Beast; PZ1b: next taming refused while still charmed
+    {6081, Cause::Objective, 5300, 6991},      // Training the Beast
+    {6082, Cause::Objective, 1579, 1515},      // Taming the Beast
     {6085, Cause::Objective, 1579, 1515},      // Taming the Beast
     {6086, Cause::Objective, 5300, 6991},      // Training the Beast
     {6088, Cause::Objective, 1579, 1515},      // Taming the Beast
     {6089, Cause::Objective, 5300, 6991},      // Training the Beast
-    {6102, Cause::Matrix, 1579, 1515},         // Taming the Beast; PZ1b: next taming refused while still charmed
-    {6103, Cause::Matrix, 5300, 6991},         // Training the Beast; PZ1b: next taming refused while still charmed
+    {6102, Cause::Objective, 1579, 1515},      // Taming the Beast
+    {6103, Cause::Objective, 5300, 6991},      // Training the Beast
     {6125, Cause::Matrix, 8947, 8946},         // Power over Poison; PZ1b: blocked ways in Darkshore
     {6130, Cause::Matrix, 8947, 8946},         // Power over Poison; PZ1b: gathering steps reached late or unworked
     {7583, Cause::Instance, 20700, 18540},     // Suppression

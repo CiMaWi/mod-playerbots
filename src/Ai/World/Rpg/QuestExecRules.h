@@ -18,6 +18,7 @@
 
 #include "QuestIndex.h"
 #include "QuestPlaceRules.h"
+#include "StatusEndTypes.h"
 
 // What the quest executor does next (questing WT35a, PLAN 3.2): one step function over the bot's quest log, the
 // index's places, the capability table and the places tried in this run. The log is the state: the function keeps
@@ -174,6 +175,24 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
     }
 }
 
+// Whether awareness judges the target of a work as a foe: not one the work only talks to or uses something on,
+// unless it is hostile or the work ends in a fight with it
+inline bool JudgesFight(Work work, bool hostile, bool beaten)
+{
+    return hostile || beaten || (work != Work::Talk && work != Work::Use && work != Work::Cast);
+}
+
+// Whether the work ends in a fight with the creature of this entry: a use that wants it dead or weakened (`weakPct`,
+// UseSpell's), or a foe of a script's act
+inline bool Beaten(QuestObjective const& objective, QuestUseRule const* rule, std::uint8_t weakPct, std::uint32_t entry)
+{
+    return weakPct || (rule && (rule->kind == UseKind::UnitDead || rule->mustBeDead)) ||
+           std::find(objective.act.foes.begin(), objective.act.foes.end(), entry) != objective.act.foes.end();
+}
+
+// Whether a look that holds no target counts as an empty one: not when it left one by judgment
+inline bool EmptyLookCounts(bool look, bool held) { return look && !held; }
+
 // Whether the executor refuses an objective of this work: a row it does not do, or a talk whose option the gather
 // could not tell (WT35f)
 inline bool Refuses(QuestObjective const& objective, Work work)
@@ -308,7 +327,8 @@ enum class Act : std::uint8_t
     NoPlace,   // no open objective has a usable place on this map
     NoTarget,  // every place of the open objectives was tried in this run without a target
     Done,      // the quest is not in the log
-    NoEnder    // WT35h: complete, and every ender on this map the bot can use was tried in this run
+    NoEnder,   // WT35h: complete, and every ender on this map the bot can use was tried in this run
+    Elsewhere  // all that is open are items the market or another quest gives: no stand, no give-up
 };
 
 struct Step
@@ -425,7 +445,7 @@ inline bool AsksItemsOnly(QuestRecord const& quest)
 
 // The next step. `open(poiIndex)` says whether the objective in that quest-log slot still needs progress, and
 // open(POI_NONE) whether the quest's exploration or event has not happened yet (one flag in the log for both);
-// `hasSkill(id)` whether the bot has a skill; `prefer(candidates)` is a planner's pick among the candidates (nearest
+// `hasSkill(id, rank)` as AreaUsable; `prefer(candidates)` is a planner's pick among the candidates (nearest
 // first), -1 for the nearest. `skip` is the place a stay with progress left (WT33b), passed over while the objective
 // has another; `tried` the places tried in this run without a target
 template <typename Open, typename HasSkill, typename Prefer>
@@ -443,14 +463,24 @@ Step Next(QuestRecord const& quest, LogState log, Open open, std::uint32_t mapId
 
     std::vector<Candidate> candidates;
     bool placed = false;  // an open objective has a usable place on this map, tried or not
+    bool elsewhere = false;
+    bool worked = false;  // an open objective the bot would have to work for itself
     for (std::uint32_t i = 0; i < ObjectiveCount(quest); ++i)
     {
         QuestObjective const& objective = ObjectiveAt(quest, i);
-        if (WorkOf(objective, team) == Work::Count || !open(objective.poiIndex))
+        if (!open(objective.poiIndex))
+            continue;
+        if (objective.ComesElsewhere())
+        {
+            elsewhere = true;
+            continue;
+        }
+        if (WorkOf(objective, team) == Work::Count)
             continue;
         // Questing-coverage: a use waits for the item its own objective fetches (QuestFetchRules.h)
         if (WaitsForSlot(objective, open))
             continue;
+        worked = true;
         std::size_t const first = candidates.size();
         std::size_t left = SIZE_MAX;
         for (std::uint32_t a = 0; a < objective.areas.size(); ++a)
@@ -470,7 +500,11 @@ Step Next(QuestRecord const& quest, LogState log, Open open, std::uint32_t mapId
             candidates.erase(candidates.begin() + static_cast<std::ptrdiff_t>(left));
     }
     if (candidates.empty())
+    {
+        if (elsewhere && !worked)
+            return {Act::Elsewhere};
         return {placed ? Act::NoTarget : Act::NoPlace};
+    }
 
     std::stable_sort(candidates.begin(), candidates.end(),
                      [](Candidate const& a, Candidate const& b) { return a.yards < b.yards; });
@@ -506,9 +540,17 @@ inline char const* EndWord(Step const& step, bool locked = false)
             return locked ? LOCKED : "no_target";
         case Act::NoEnder:
             return "no_ender";
+        case Act::Elsewhere:
+            return "elsewhere";  // no give-up word (PursuitRules.h): the item may be on its way
         default:
             return nullptr;
     }
+}
+
+// The outcome a status ends with at such a step: an item on its way is no reason to give the quest up
+inline StatusEnd::Outcome EndOutcome(Step const& step)
+{
+    return step.act == Act::Elsewhere ? StatusEnd::Outcome::TimedOut : StatusEnd::Outcome::Abandoned;
 }
 
 // WT35h: the turn-in's ender, nearest first: a Turnin area on the map the bot can use, not tried in this run (TurnIn
@@ -528,8 +570,8 @@ inline Step NextEnder(QuestRecord const& quest, std::uint32_t mapId, float x, fl
             float const yards = std::hypot(area.x - x, area.y - y);
             if (next.act == Act::NoPlace)
                 next.act = Act::NoEnder;
-            if (AreaUsable(area, team, [](std::uint16_t) { return true; }) && !WasTried(tried, Key(i, a)) &&
-                (!next.place || yards < best))
+            if (AreaUsable(area, team, [](std::uint16_t, std::uint16_t) { return true; }) &&
+                !WasTried(tried, Key(i, a)) && (!next.place || yards < best))
             {
                 next = {Act::TurnIn, Work::Count, i, a, &area};
                 best = yards;

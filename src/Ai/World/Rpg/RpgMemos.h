@@ -12,6 +12,7 @@
 
 #include "Define.h"
 #include "ObjectGuid.h"
+#include "QuestCallRules.h"
 #include "QuestGuardRules.h"
 #include "Timer.h"
 #include "TravelMgr.h"
@@ -50,11 +51,11 @@ struct RpgMemos
     ObjectGuid questGiver;  // giver the bot is walking to or talking with
     uint32 questGiverSince{0};
     uint32 questGiverLastTry{0};
-    // The last look for a giver or an ender to call (NewRpgQuestCall.cpp), and the last call: when, whom
+    // The last look for a giver or an ender to call (NewRpgQuestCall.cpp), the last call the bot stands for, and
+    // each called quest's own time
     uint32 callLookAt{0};
     uint32 calledAt{0};
-    uint32 calledQuest{0};
-    bool callRefused{false};    // the last call was refused for good: no one is on the way
+    Planner::QuestCalls::Memo calls;
     ObjectGuid calledAtObject;  // the object clicked, until the bot picked an option of its talk
     // END QUEST GIVER
 

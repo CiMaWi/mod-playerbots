@@ -338,6 +338,21 @@ float Worth(QuestIndex const* index, QuestRecord const& quest, std::uint8_t leve
 // the hand-in ends it: first the item is held, then the class quest is in the log, then it is rewarded
 constexpr bool StarterWanted(bool startedTakeable, bool itemHeld) { return startedTakeable && !itemHeld; }
 
+// Whether the bot can meet the quest's goal of standing: it has the standing, or the quest's own kills raise it.
+// `raises(creature)` says whether a kill of the creature gives the bot standing with the goal's faction
+template <typename Raises>
+bool StandingInReach(QuestRecord const& quest, std::int32_t standing, std::int32_t asked, Raises raises)
+{
+    return standing >= asked ||
+           std::any_of(quest.objectives.begin(), quest.objectives.end(),
+                       [&raises](QuestObjective const& objective)
+                       {
+                           return !objective.given &&
+                                  ((objective.kind == ObjectiveKind::Kill && raises(objective.target)) ||
+                                   std::any_of(objective.seek.begin(), objective.seek.end(), raises));
+                       });
+}
+
 // Given up: the quest itself, or the class quest its reward starts
 inline bool GivenUp(std::uint32_t quest, std::uint32_t starts, std::span<std::uint32_t const> givenUp)
 {
@@ -349,7 +364,9 @@ inline bool GivenUp(std::uint32_t quest, std::uint32_t starts, std::span<std::ui
 inline std::optional<Reason> Own(QuestRecord const& quest, Facts const& bot)
 {
     bool const objective = Holds(bot.objectiveQuests, quest.id);
-    if (!quest.partnerOf && Holds(bot.rewarded, quest.id) && !(objective && (quest.flags & REPEAT_FLAGS)))
+    // The core keeps a holiday's quest among the rewarded ones when the holiday comes again; its answer then allows it
+    bool const again = quest.holidayRuns && Holds(bot.takeable, quest.id);
+    if (!quest.partnerOf && !again && Holds(bot.rewarded, quest.id) && !(objective && (quest.flags & REPEAT_FLAGS)))
         return Reason::Done;
     if (Holds(bot.inLog, quest.id))
         return Reason::InLog;

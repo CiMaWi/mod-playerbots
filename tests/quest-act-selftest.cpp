@@ -146,7 +146,7 @@ bool Works(QuestIndex const& index, std::uint32_t quest, Work work, float x)
 {
     Step const step = Next(
         *index.Find(quest), {true, false}, [](std::int32_t) { return true; }, MAP, 0.0f, 0.0f, 0,
-        [](std::uint16_t) { return true; }, {}, {}, [](std::vector<Candidate> const&) { return -1; });
+        [](std::uint16_t, std::uint16_t) { return true; }, {}, {}, [](std::vector<Candidate> const&) { return -1; });
     return step.act == Act::Work && step.work == work && step.place && step.place->x == x;
 }
 
@@ -218,6 +218,8 @@ void Hand()
               "and what it is done at " + quest);
         Check(row.act.how != ActHow::Emote || row.act.emote, "an emote is named " + quest);
         Check(row.act.how != ActHow::Beat || !row.goal, "a beaten giver gives an event " + quest);
+        // Its flight is on the second page: the first page's option leads there
+        Check(row.questId != 10710 || (hand.menu == 8454 && !hand.option), "the flight's page and option " + quest);
     }
 }
 }  // namespace
