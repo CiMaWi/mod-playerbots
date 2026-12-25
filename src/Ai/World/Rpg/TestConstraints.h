@@ -209,6 +209,9 @@ constexpr Set NOFAR = Bit(67);
 // an ordered trip walks to its goal by the mesh's own way however far it is, where the graph's roads would lead it
 // round (world PvP WP67a: a case's bot must pass the player its case puts on the way; bit 68)
 constexpr Set STRAIGHT = Bit(68);
+// at assembly's join the bot counts as between two maps, as the asker or as a taker, until it is taken off (dungeons-4
+// WJ3: that moment lasts one update, too short for a case to hit; bit 72: 69 to 71 are another branch's)
+constexpr Set JOINWAIT = Bit(72);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -366,6 +369,8 @@ constexpr Row ROWS[] = {
     {"nofar", Kind::Other, NOFAR,
      "planner's ranking (AddFarRoute): no option moves the lone bot to a far place's quests; nothing to apply"},
     {"straight", Kind::Other, STRAIGHT, "route request: a goal the mesh reaches is walked to directly at any distance"},
+    {"joinwait", Kind::Other, JOINWAIT,
+     "assembly's join (AssemblyMgr LeadFactsOf, TakerFactsOf): the bot counts as between two maps; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -664,6 +669,8 @@ inline bool ClosesEarnHour(Set set) { return (set & EARNHOUR) != 0; }
 // shortbound, read where the planner counts the no-option bound and times a fallback status (PlannerRows.cpp;
 // nothing to apply or undo)
 inline bool BoundShortened(Set set) { return (set & SHORTBOUND) != 0; }
+// joinwait, read by the world thread at assembly's join (nothing to apply)
+inline bool JoinHeldUp(Set set) { return (set & JOINWAIT) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
 // apply)
 inline bool FollowedAsPlayer(Set set) { return (set & ASPLAYER) != 0; }

@@ -655,8 +655,8 @@ Change Close(Request& request, std::vector<Answer> const& answers, uint32_t now,
     return Advance(request, now, tuning);
 }
 
-// Planner-7 PX2b: an answer is not a seat. Two takers of one slot are both counted; at the step's end only the nearer one
-// holds a slot of the gathering party and is told to join, the other stands in none, so nothing ends what it does
+// Planner-7 PX2b: an answer is not a seat. Two takers of one slot are both counted; at the step's end only the nearer
+// one holds a slot of the gathering party and is told to join, the other stands in none, so nothing ends what it does
 void OneSeat()
 {
     Tuning const tuning;
@@ -2190,6 +2190,62 @@ void Search()
 }
 }  // namespace
 
+// Dungeons-4 WJ3: every combination of what a join can find. Only between two maps and in the air pass by themselves;
+// a wait starts with the first passing hindrance, is not renewed by a second, and ends at its bound
+void JoinLooks()
+{
+    bool only = true;
+    bool clean = true;
+    bool person = true;
+    for (uint32_t bits = 0; bits < (1u << 13); ++bits)
+    {
+        auto const bit = [bits](uint32_t at) { return (bits >> at & 1) != 0; };
+        LeadFacts const lead{bit(0), bit(1), bit(2), bit(3), bit(4)};
+        TakerFacts taker{false, bit(5), bit(6), bit(7), bit(8), bit(9), bit(10), bit(11), bit(12)};
+        bool const leadLasting = !lead.known || (lead.inWorld && (!lead.ownGroup || lead.instanced));
+        bool const leadPassing = !leadLasting && (!lead.inWorld || lead.inTheAir);
+        bool const takerLasting =
+            !taker.known ||
+            (taker.inWorld && (!taker.alive || taker.grouped || taker.held || taker.instanced || taker.otherSide));
+        bool const takerPassing = !takerLasting && (!taker.inWorld || taker.inTheAir);
+        bool const lasting = leadLasting || (!leadPassing && takerLasting);
+        bool const passing = !lasting && (leadPassing || takerPassing);
+        JoinStep const want = lasting ? JoinStep::Lose : passing ? JoinStep::Wait : JoinStep::Join;
+        Slot slot;
+        slot.member = 5;
+        JoinLook const look = LookAtJoin(slot, lead, taker, 100);
+        only = only && look.step == want && look.why.empty() == (want == JoinStep::Join);
+        clean = clean && slot.joinUntil == (want == JoinStep::Wait ? 100 + JOIN_WAIT_SECONDS : 0);
+
+        // A person's seat never waits, and its flight or its asker's is no refusal
+        taker.person = true;
+        Slot seat;
+        seat.member = 5;
+        bool const refused = leadLasting || takerLasting || !lead.inWorld || !taker.inWorld;
+        person = person && !Joining(seat) &&
+                 LookAtJoin(seat, lead, taker, 100).step == (refused ? JoinStep::Lose : JoinStep::Join) &&
+                 !seat.joinUntil;
+    }
+    Check(only, "a join waits for a passing hindrance only, a lasting one loses the taker");
+    Check(clean, "only a waiting join has an end of its wait");
+    Check(person, "a person sits down at once or not at all");
+
+    LeadFacts const lead{true, true, true, false, false};
+    TakerFacts away{false, true, false, true, false, false, false, false, false};
+    TakerFacts air = away;
+    air.inWorld = true;
+    air.inTheAir = true;
+    Slot slot;
+    slot.member = 5;
+    Check(LookAtJoin(slot, lead, away, 100).step == JoinStep::Wait &&
+              LookAtJoin(slot, lead, air, 129).step == JoinStep::Wait && slot.joinUntil == 130,
+          "a second hindrance does not renew the wait");
+    Slot flying = slot;
+    Check(LookAtJoin(slot, lead, away, 130).step == JoinStep::Lose, "the wait ends at its bound");
+    Check(LookAtJoin(flying, lead, air, 130).step == JoinStep::Join && !flying.joinUntil,
+          "a flight holds a join up for the wait at most");
+}
+
 int main()
 {
     PurposeMoves();
@@ -2209,6 +2265,7 @@ int main()
     Memory();
     Needs();
     AskedRows();
+    JoinLooks();
     PersonOffers();
     Search();
     PersonSearch();

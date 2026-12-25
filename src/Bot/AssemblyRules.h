@@ -81,6 +81,10 @@ static_assert(LONGEST_NEEDS <= NEEDS_LENGTH, "the longest request must fit the n
 constexpr float MEET_YARDS = 15.0f;
 // A Gathering request is looked at so often (seconds): who stands at the meeting place now
 constexpr uint32_t GATHER_LOOK_SECONDS = 2;
+// A take whose join a passing hindrance holds up (LookAtJoin) keeps its slot at most so long, looked at so often
+// (seconds)
+constexpr uint32_t JOIN_WAIT_SECONDS = 30;
+constexpr uint32_t JOIN_LOOK_SECONDS = 1;
 
 inline bool AtMeeting(float dx, float dy, float dz)
 {
@@ -138,7 +142,11 @@ struct Slot
     bool memberHeals = false;
     int memberFit = 0;     // its fit points when it was seated, for the row
     bool arrived = false;  // at the meeting place
+    // Until when its member's join waits for a passing hindrance to end (LookAtJoin); 0: it is in the group. Not saved
+    uint32_t joinUntil = 0;
 };
+
+inline bool Joining(Slot const& slot) { return slot.member && slot.joinUntil; }
 
 // A candidate the current step may offer to
 struct Offer
@@ -736,6 +744,7 @@ inline SeatTake TakeSeat(Request& request, Answer const& take, uint32_t now)
     seat->memberHeals = take.heals;
     seat->memberFit = 0;
     seat->arrived = false;
+    seat->joinUntil = 0;
     request.persons.erase(take.guid);
     return SeatTake::Seated;
 }
@@ -935,10 +944,28 @@ inline bool StepOver(Request const& request, uint32_t now)
     return static_cast<size_t>(std::count_if(owner.begin(), owner.end(), [](int index) { return index >= 0; })) == open;
 }
 
+// The members whose join still waits (LookAtJoin), in slot order
+inline std::vector<uint32_t> JoiningOf(Request const& request)
+{
+    std::vector<uint32_t> joining;
+    for (Slot const& slot : request.slots)
+        if (Joining(slot))
+            joining.push_back(slot.member);
+    return joining;
+}
+
+inline bool AnyJoining(Request const& request)
+{
+    return std::any_of(request.slots.begin(), request.slots.end(), Joining);
+}
+
 // When the manager looks again (a live request); never after the deadline. A Gathering one is looked at every
-// GATHER_LOOK_SECONDS for who stands at the meeting place
+// GATHER_LOOK_SECONDS for who stands at the meeting place, one with a waiting join every JOIN_LOOK_SECONDS
 inline uint32_t NextCheck(Request const& request, uint32_t now)
 {
+    if (AnyJoining(request))
+        return std::min({now + JOIN_LOOK_SECONDS, request.deadline,
+                         request.state == State::Assembling ? request.stepEnds : request.deadline});
     if (request.state == State::Assembling)
         return std::min(request.stepEnds, request.deadline);
     if (request.state == State::Gathering)
@@ -949,8 +976,8 @@ inline uint32_t NextCheck(Request const& request, uint32_t now)
 
 inline bool AllThere(Request const& request)
 {
-    return request.askerArrived && std::all_of(request.slots.begin(), request.slots.end(),
-                                               [](Slot const& slot) { return slot.member && slot.arrived; });
+    return request.askerArrived && std::all_of(request.slots.begin(), request.slots.end(), [](Slot const& slot)
+                                               { return slot.member && slot.arrived && !slot.joinUntil; });
 }
 
 inline void ReadyIfAllThere(Request& request)
@@ -1041,6 +1068,7 @@ inline Change Advance(Request& request, uint32_t now, Tuning const& tuning)
         slot.memberHeals = taker.heals;
         slot.memberFit = fitAt[static_cast<size_t>(owner[index])];
         slot.arrived = false;
+        slot.joinUntil = 0;
         placed[static_cast<size_t>(owner[index])] = true;
     }
     for (size_t index = 0; index < takers.size(); ++index)
@@ -1141,6 +1169,7 @@ inline bool Lose(Request& request, uint32_t guid, uint32_t now, Tuning const& tu
     slot->memberHeals = false;
     slot->memberFit = 0;
     slot->arrived = false;
+    slot->joinUntil = 0;
     request.lost.push_back(guid);
     if (now >= request.deadline)
     {
@@ -1152,6 +1181,109 @@ inline bool Lose(Request& request, uint32_t guid, uint32_t now, Tuning const& tu
         Move(request, State::Assembling);
     StartRound(request, now, tuning);
     return true;
+}
+
+// The asker at a join, as the world thread finds it
+struct LeadFacts
+{
+    bool known = false;      // online, and its purpose lives
+    bool inWorld = false;    // not between two maps
+    bool ownGroup = false;   // in its purpose's group, or alone when the purpose has none
+    bool instanced = false;  // in an instance
+    bool inTheAir = false;   // on a taxi
+};
+
+// The taker at a join
+struct TakerFacts
+{
+    bool person = false;   // by its own yes (TakeSeat): it sits down at once or not at all
+    bool known = false;    // online (a bot with its AI)
+    bool inWorld = false;  // not between two maps
+    bool alive = false;
+    bool grouped = false;    // in a group it does not leave for the offer
+    bool held = false;       // a purpose holds it
+    bool instanced = false;  // in an instance or a battleground queue
+    bool otherSide = false;  // of the other faction
+    bool inTheAir = false;   // on a taxi
+};
+
+// Why a join cannot be made now (empty: it can), and whether that passes by itself in a moment
+struct JoinAnswer
+{
+    std::string_view why;
+    bool passing = false;
+};
+
+// waited: the join has waited its whole time. A flight then holds it up no more: it is no refusal, only a bad moment
+inline JoinAnswer LeadAnswer(LeadFacts const& lead, bool waited)
+{
+    if (!lead.known)
+        return {"the asker is not in the world", false};
+    if (!lead.inWorld)
+        return {"the asker is between two maps", true};
+    if (!lead.ownGroup)
+        return {"the asker is in no group of its purpose", false};
+    if (lead.instanced)
+        return {"the asker is in an instance", false};
+    if (lead.inTheAir && !waited)
+        return {"the asker is in the air", true};
+    return {};
+}
+
+inline JoinAnswer TakerAnswer(TakerFacts const& taker, bool waited)
+{
+    if (!taker.known)
+        return {"not in the world", false};
+    if (!taker.inWorld)
+        return {"between two maps", true};
+    if (!taker.alive)
+        return {"dead", false};
+    if (taker.grouped)
+        return {"grouped meanwhile", false};
+    if (taker.held)
+        return {"a purpose holds it", false};
+    if (taker.instanced)
+        return {"in an instance or a queue", false};
+    if (taker.otherSide)
+        return {"another faction", false};
+    if (taker.inTheAir && !waited)
+        return {"in the air", true};
+    return {};
+}
+
+enum class JoinStep : uint8_t
+{
+    Join,  // now, nothing is in its way
+    Wait,  // the slot is kept, the next look comes in JOIN_LOOK_SECONDS
+    Lose   // for good (Lose)
+};
+
+struct JoinLook
+{
+    JoinStep step = JoinStep::Join;
+    std::string_view why;
+};
+
+// Dungeons-4 WJ3: one look at a seated taker that is not in the group yet. A passing hindrance of the asker or of the
+// taker keeps its slot, for JOIN_WAIT_SECONDS from the first one on; a lasting one, or a passing one after that,
+// loses the taker
+inline JoinLook LookAtJoin(Slot& slot, LeadFacts const& lead, TakerFacts const& taker, uint32_t now)
+{
+    bool const waited = taker.person || (slot.joinUntil && now >= slot.joinUntil);
+    JoinAnswer answer = LeadAnswer(lead, waited);
+    if (answer.why.empty())
+        answer = TakerAnswer(taker, waited);
+    if (answer.why.empty())
+    {
+        slot.joinUntil = 0;
+        return {};
+    }
+    if (!answer.passing || waited)
+        return {JoinStep::Lose, answer.why};
+
+    if (!slot.joinUntil)
+        slot.joinUntil = now + JOIN_WAIT_SECONDS;
+    return {JoinStep::Wait, answer.why};
 }
 
 inline bool Cancel(Request& request)
@@ -1190,7 +1322,8 @@ inline void Resume(Request& request, uint32_t now, Tuning const& tuning)
 }
 
 // The needs text (playerbots_group_purpose.needs): the steps' digits in order, a space, then the slots comma
-// separated, each <role letter><min>-<max> with :<member> when filled: "124 t15-20:4021,h15-20,d15-20". The current
+// separated, each <role letter><min>-<max> with :<member> when filled (a member whose join still waits is not in the
+// group and not saved: its slot is sought again after a restart): "124 t15-20:4021,h15-20,d15-20". The current
 // step is the purpose's step column; arrivals and offers are not saved
 inline std::string FormatNeeds(Request const& request)
 {
@@ -1206,7 +1339,7 @@ inline std::string FormatNeeds(Request const& request)
             text += ',';
         text += ROLE_LETTERS[static_cast<uint8_t>(slot.role) % ROLE_LETTERS.size()];
         text += std::to_string(slot.minLevel) + "-" + std::to_string(slot.maxLevel);
-        if (slot.member)
+        if (slot.member && !slot.joinUntil)
             text += ":" + std::to_string(slot.member);
     }
 

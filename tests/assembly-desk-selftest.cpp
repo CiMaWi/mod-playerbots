@@ -102,10 +102,100 @@ struct SimHooks
         return true;
     }
 
+    // Dungeons-4 WJ3: the hindrances at the join, each from a second on until another. The lead's is the asker's guid
+    enum class Hindrance : uint8_t
+    {
+        Away,  // between two maps
+        Air,   // on a taxi
+        Dead   // a lasting one (of the lead: it is offline)
+    };
+    struct Spell
+    {
+        uint32_t from = 0;
+        uint32_t until = 0;
+        Hindrance what = Hindrance::Away;
+    };
+    bool joining = false;  // the join looks at the hindrances, as the manager's
+    std::map<uint32_t, std::vector<Spell>> spells;
+    std::map<uint32_t, uint32_t> joinedAt;
+    std::map<uint32_t, uint32_t> lostAt;
+    std::map<uint32_t, uint32_t> firstWait;
+    uint32_t waits = 0;
+    bool joinHonest = true;     // joins only with a clear way, or on a flight that waited its whole time
+    bool lossHonest = true;     // losses only by a lasting hindrance or after the whole wait
+    bool presentWaits = false;  // the party was looked for at its meeting place while a join waited
+
+    bool Has(uint32_t guid, Hindrance what) const
+    {
+        auto const it = spells.find(guid);
+        return it != spells.end() &&
+               std::any_of(it->second.begin(), it->second.end(), [this, what](Spell const& spell)
+                           { return spell.what == what && spell.from <= now && now < spell.until; });
+    }
+
+    bool Clear(uint32_t asker, uint32_t guid) const
+    {
+        for (uint32_t const who : {asker, guid})
+            for (Hindrance const what : {Hindrance::Away, Hindrance::Air, Hindrance::Dead})
+                if (Has(who, what))
+                    return false;
+        return true;
+    }
+
+    // AssemblyMgr::Join without the game: the same looks, a join is a mark
+    void JoinAll(Request const& request, std::vector<uint32_t> const& guids)
+    {
+        Request* live = desk.Find(request.asker);
+        if (!live)
+            return;
+        uint32_t const asker = live->asker;
+        LeadFacts const lead{!Has(asker, Hindrance::Dead), !Has(asker, Hindrance::Away), true, false,
+                             Has(asker, Hindrance::Air)};
+        for (uint32_t const guid : guids)
+        {
+            auto const seat = std::find_if(live->slots.begin(), live->slots.end(),
+                                           [guid](Slot const& slot) { return slot.member == guid; });
+            if (seat == live->slots.end())
+                continue;
+            TakerFacts taker;
+            taker.known = true;
+            taker.inWorld = !Has(guid, Hindrance::Away);
+            taker.alive = !Has(guid, Hindrance::Dead);
+            taker.inTheAir = Has(guid, Hindrance::Air);
+            JoinLook const look = LookAtJoin(*seat, lead, taker, now);
+            bool const waited = firstWait.count(guid) && now >= firstWait[guid] + JOIN_WAIT_SECONDS;
+            bool const away = Has(asker, Hindrance::Away) || Has(guid, Hindrance::Away);
+            bool const dead = Has(asker, Hindrance::Dead) || Has(guid, Hindrance::Dead);
+            if (look.step == JoinStep::Wait)
+            {
+                ++waits;
+                firstWait.emplace(guid, now);
+            }
+            else if (look.step == JoinStep::Join)
+            {
+                joinHonest = joinHonest && (Clear(asker, guid) || (waited && !away && !dead));
+                joinedAt[guid] = now;
+            }
+            else
+            {
+                lossHonest = lossHonest && (dead || (waited && away));
+                lostAt[guid] = now;
+                Lose(*live, guid, now, tuning);
+            }
+        }
+        if (!Live(*live))
+            Close(asker, live->reason, live->step);
+    }
+
     void Taken(Request const& request, std::vector<uint32_t> const& guids)
     {
         taken.push_back(guids);
         takenLive = takenLive && Live(request);
+        if (joining)
+        {
+            JoinAll(request, guids);
+            return;
+        }
         if (loseTaken)
             if (Request* live = desk.Find(request.asker))
                 Lose(*live, guids.front(), now, tuning);
@@ -116,6 +206,7 @@ struct SimHooks
 
     std::vector<uint32_t> Present(Request const& request)
     {
+        presentWaits = presentWaits || AnyJoining(request);
         std::vector<uint32_t> present;
         std::vector<uint32_t> party = {request.asker};
         for (Slot const& slot : request.slots)
@@ -812,6 +903,196 @@ void GatherSearch()
               std::to_string(lost) + " " + std::to_string(ready) + " " + std::to_string(handed) + ")");
 }
 
+// Dungeons-4 WJ3: the asker is between two maps in the second the last taker says yes
+void HeldJoin()
+{
+    Tuning const tuning = ShortTuning(10);
+    uint8_t const damage = RoleBit(Role::Damage);
+    uint32_t const now = 1000;
+    // How long the hindrance lasts, whose it is (0: the asker's, 1: the second taker's), its kind
+    auto const run = [&](uint32_t seconds, uint32_t whose, SimHooks::Hindrance what, SimHooks& hooks, Desk& desk)
+    {
+        hooks.joining = true;
+        hooks.now = now;
+        Start start = Start::Invalid;
+        desk.Add(MakeRequest(7, "3 d10-20,d10-20", now, 100, hooks.memory, tuning, start), now);
+        hooks.candidates[7][static_cast<uint8_t>(Step::Earshot)] = 2;
+        LookAt(desk, 7, now, tuning, 2, hooks);
+        Request* live = desk.Find(7);
+        for (uint32_t const guid : {100000u, 100001u})
+            Receive(*live, {guid, live->serial, true, 8, 15, 1.0f, damage}, now + 1);
+        hooks.spells[whose ? 100001 : 7] = {{now + 1, now + 1 + seconds, what}};
+        desk.Schedule(7, now + 1);
+        // No candidate is left for a second round
+        hooks.candidates[7] = {};
+    };
+    auto const pass = [&](uint32_t until, SimHooks& hooks, Desk& desk)
+    {
+        for (uint32_t at = hooks.now + 1; at <= until; ++at)
+        {
+            hooks.now = at;
+            for (uint32_t const asker : desk.Due(at))
+                LookAt(desk, asker, at, tuning, 2, hooks);
+        }
+    };
+
+    FailedMemory memory;
+    {
+        Desk desk;
+        SimHooks hooks(desk, memory, tuning);
+        run(5, 0, SimHooks::Hindrance::Away, hooks, desk);
+        pass(now + 5, hooks, desk);
+        Request const* live = desk.Find(7);
+        Check(live && live->state == State::Gathering && JoiningOf(*live).size() == 2 && hooks.joinedAt.empty() &&
+                  hooks.lostAt.empty() && FormatNeeds(*live) == "3 d10-20,d10-20",
+              "held join: the takes keep their slots, nobody has joined and nothing is saved of them");
+        pass(now + 8, hooks, desk);
+        live = desk.Find(7);
+        Check(live && hooks.joinedAt[100000] == now + 6 && hooks.joinedAt[100001] == now + 6 && !AnyJoining(*live) &&
+                  FormatNeeds(*live) == "3 d10-20:100001,d10-20:100000" && !hooks.presentWaits,
+              "held join: the same two join in the second the asker is back, and only then the party gathers");
+    }
+    {
+        Desk desk;
+        SimHooks hooks(desk, memory, tuning);
+        run(5, 1, SimHooks::Hindrance::Away, hooks, desk);
+        pass(now + 8, hooks, desk);
+        Check(hooks.joinedAt[100000] == now + 1 && hooks.joinedAt[100001] == now + 6 && hooks.lostAt.empty(),
+              "held join: a taker's own hindrance holds up that taker alone");
+    }
+    {
+        Desk desk;
+        SimHooks hooks(desk, memory, tuning);
+        run(60, 0, SimHooks::Hindrance::Away, hooks, desk);
+        pass(now + 31, hooks, desk);
+        Check(hooks.lostAt[100000] == now + 31 && hooks.lostAt[100001] == now + 31 && hooks.joinedAt.empty() &&
+                  hooks.how[7] == EndReason::Failed,
+              "held join: after the whole wait the takers are lost, as without one");
+    }
+    {
+        Desk desk;
+        SimHooks hooks(desk, memory, tuning);
+        run(60, 1, SimHooks::Hindrance::Air, hooks, desk);
+        pass(now + 32, hooks, desk);
+        Check(hooks.joinedAt[100001] == now + 31 && hooks.lostAt.empty(),
+              "held join: a flight longer than the wait costs nobody its seat");
+    }
+    {
+        Desk desk;
+        SimHooks hooks(desk, memory, tuning);
+        run(5, 0, SimHooks::Hindrance::Dead, hooks, desk);
+        pass(now + 1, hooks, desk);
+        Check(hooks.lostAt.size() == 2 && !hooks.waits, "held join: a lasting hindrance loses the takers at once");
+    }
+}
+
+// Dungeons-4 WJ3: takes, hindrances and their ends in any order. No taker is lost to a passing hindrance before its
+// whole wait, none joins during one, a waiting one joins in the first clear second, the party neither gathers nor is
+// saved with one that waits, and every request ends once, by its deadline
+void JoinSearch()
+{
+    using Hindrance = SimHooks::Hindrance;
+    std::mt19937 rng(20261225);
+    uint32_t joins = 0;
+    uint32_t late = 0;
+    uint32_t losses = 0;
+    uint32_t waits = 0;
+    uint32_t readies = 0;
+    bool holds = true;
+    bool ends = true;
+    bool joinHonest = true;
+    bool lossHonest = true;
+    bool prompt = true;
+    bool saved = true;
+    bool gathers = true;
+    for (uint32_t round = 0; round < 2000; ++round)
+    {
+        Tuning const tuning = ShortTuning(1 + rng() % 6);
+        FailedMemory memory;
+        Desk desk;
+        SimHooks hooks{desk, memory, tuning};
+        hooks.joining = true;
+        hooks.mix = &rng;
+        hooks.presentPerMille = 500 + rng() % 500;
+        uint32_t const deadline = 10 + rng() % 90;
+        auto const spell = [&rng](uint32_t from)
+        {
+            uint32_t const kind = rng() % 10;
+            return SimHooks::Spell{from, from + 1 + (rng() % 4 ? rng() % 12 : rng() % 60),
+                                   kind < 6   ? Hindrance::Away
+                                   : kind < 9 ? Hindrance::Air
+                                              : Hindrance::Dead};
+        };
+        for (uint32_t count = rng() % 4; count; --count)
+            hooks.spells[7].push_back(spell(rng() % deadline));
+        Start start = Start::Invalid;
+        desk.Add(MakeRequest(7, "34 d10-20,d10-20,d10-20", 0, deadline, memory, tuning, start), 0);
+        hooks.candidates[7][static_cast<uint8_t>(Step::Earshot)] = 1 + rng() % 4;
+        hooks.candidates[7][static_cast<uint8_t>(Step::Zone)] = 1 + rng() % 4;
+        for (uint32_t now = 0; now <= deadline + 2; ++now)
+        {
+            hooks.now = now;
+            if (Request* live = desk.Find(7))
+            {
+                if (live->state == State::Assembling && live->offersMade)
+                    for (auto const& [guid, offered] : live->offered)
+                        if (!offered.answered && rng() % 3 == 0)
+                        {
+                            if (rng() % 3 == 0)
+                                hooks.spells[guid].push_back(spell(now + rng() % 4));
+                            Receive(*live, {guid, live->serial, rng() % 6 != 0, 8, 15, 1.0f, RoleBit(Role::Damage)},
+                                    now);
+                            if (rng() % 2)
+                                desk.Schedule(7, now);
+                        }
+                // A member or a waiting one leaves meanwhile (the world thread's LoseMember)
+                uint32_t const member = live->slots[rng() % live->slots.size()].member;
+                if (member && rng() % 40 == 0 && Lose(*live, member, now, tuning))
+                {
+                    if (!Live(*live))
+                        hooks.Close(7, live->reason, live->step);
+                    else
+                        LookAt(desk, 7, now, tuning, 2, hooks);
+                }
+            }
+            if (Request const* live = desk.Find(7))
+                if (live->deadline <= now)
+                    hooks.End(7, EndReason::Deadline, 0);
+            for (uint32_t const asker : desk.Due(now))
+                LookAt(desk, asker, now, tuning, 2, hooks);
+            holds = holds && desk.Holds();
+            if (Request const* live = desk.Find(7))
+                for (uint32_t const guid : JoiningOf(*live))
+                {
+                    prompt = prompt && !hooks.Clear(7, guid);
+                    saved = saved && FormatNeeds(*live).find(std::to_string(guid)) == std::string::npos;
+                }
+        }
+        for (auto const& [guid, at] : hooks.joinedAt)
+            late += hooks.firstWait.count(guid) ? 1 : 0;
+        joins += hooks.joinedAt.size();
+        losses += hooks.lostAt.size();
+        waits += hooks.waits;
+        readies += hooks.readies;
+        ends = ends && hooks.finishes[7] == 1 && hooks.finishedAt[7] <= deadline;
+        joinHonest = joinHonest && hooks.joinHonest;
+        lossHonest = lossHonest && hooks.lossHonest;
+        gathers = gathers && !hooks.presentWaits && !hooks.readyWithoutAll;
+    }
+
+    Check(holds, "join search: the desk's invariant after every pass");
+    Check(ends, "join search: every request ends once, by its deadline");
+    Check(joinHonest, "join search: no join during a passing hindrance");
+    Check(lossHonest, "join search: no taker is lost to a passing hindrance before its whole wait");
+    Check(prompt, "join search: a waiting join is made in the first clear second");
+    Check(saved, "join search: a waiting member is not saved");
+    Check(gathers, "join search: a party gathers only when everyone joined");
+    Check(joins > 1000 && late > 200 && losses > 100 && waits > 2000 && readies > 100,
+          "join search: joins, late joins, losses, waits and readies exercised (" + std::to_string(joins) + " " +
+              std::to_string(late) + " " + std::to_string(losses) + " " + std::to_string(waits) + " " +
+              std::to_string(readies) + ")");
+}
+
 void Search()
 {
     std::mt19937 rng(20261208);
@@ -1023,6 +1304,8 @@ int main()
     Gathering();
     Search();
     GatherSearch();
+    HeldJoin();
+    JoinSearch();
     EliteMemory();
     HandedOverMemory();
     std::cout << "assembly-desk: " << passed << " passed, " << failed << " failed\n";
