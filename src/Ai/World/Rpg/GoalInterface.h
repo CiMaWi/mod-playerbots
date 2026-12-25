@@ -138,6 +138,8 @@ struct Active : Goals::Goal
     // CN.74: a route goal of this quest alone ("do this quest", OnlyQuestGoal); 0: no such goal. It is the goal's own,
     // so whatever ends or replaces the goal ends it too (OnlyQuestOf)
     std::uint32_t onlyQuest{0};
+    // CN.79: a test's order (`route quest`) tries its quest although it is listed as impossible
+    bool onlyQuestTried{false};
 
     bool Is() const { return kind != Goals::GoalKind::None; }
 };
@@ -1065,6 +1067,13 @@ inline std::uint32_t OnlyQuestOf(BotGoals const& goals)
 {
     Active const* const quest = goals.slot.Holding(Goals::GoalKind::Quest);
     return quest ? quest->onlyQuest : 0;
+}
+
+// CN.79: OnlyQuestOf for a test's order, whose quest is worked although listed as impossible; 0: none
+inline std::uint32_t TriedQuestOf(BotGoals const& goals)
+{
+    Active const* const quest = goals.slot.Holding(Goals::GoalKind::Quest);
+    return quest && quest->onlyQuestTried ? quest->onlyQuest : 0;
 }
 
 // Whether the held plan is one for the goals as they are: its route holds the quest the bot was told to do and no

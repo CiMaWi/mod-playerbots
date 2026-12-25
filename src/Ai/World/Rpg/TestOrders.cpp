@@ -63,7 +63,8 @@ bool TakeArrivalFlag(ObjectGuid guid)
     return arrivalPosted.erase(guid) > 0;
 }
 
-// `route quest`: "do this quest" as the chat command and the bridge give it, past a hold (Planner::PlannerFree)
+// `route quest`: "do this quest" as the chat command and the bridge give it, past a hold (Planner::PlannerFree); a
+// test's order alone also tries a quest listed as impossible (CN.79)
 bool OrderQuest(PlayerbotAI* botAI, Player* bot, uint32 questId)
 {
     using Planner::GoalApply::BridgeAnswer;
@@ -75,7 +76,7 @@ bool OrderQuest(PlayerbotAI* botAI, Player* bot, uint32 questId)
         "engine {}, target {} {:.1f} yd, moving {}, move prio {}",
         botAI->GetState() == BOT_STATE_COMBAT ? "combat" : "noncombat", target ? target->GetEntry() : 0,
         target ? bot->GetDistance(target) : 0.0f, bot->isMoving() ? 1 : 0, static_cast<int>(lastMove.priority));
-    BridgeAnswer const answer = Planner::DoOnlyQuest(botAI, bot, questId);
+    BridgeAnswer const answer = Planner::DoOnlyQuest(botAI, bot, questId, true);
     switch (answer)
     {
         case BridgeAnswer::Done:

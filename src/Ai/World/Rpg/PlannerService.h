@@ -93,6 +93,8 @@ struct QuestIndex;
 // plan's path), if the bot has the skill the quest asks (Player::SatisfyQuestSkill: the path may have chosen it for a
 // later climb); 0: none. One answer for the plan (Snapshot::craftQuest), the accept and the log's drop (WPC45a). O(1)
 std::uint32_t CraftQuestOf(Player* bot);
+// CN.79, the bot's map thread: the listed quest a test's order makes it work (GoalApply::TriedQuestOf); 0: none
+std::uint32_t TriedQuestOf(Player* bot);
 // Map thread only: of `takeable` (ascending), the quests that ask only for items and whose items the bags hold in full,
 // less the units `path` uses (null: no path), and whose price and standing the bot has (Take::Supplied). One answer for
 // the plan (FillSupplied) and the accept (LogAccept, WPC44b)

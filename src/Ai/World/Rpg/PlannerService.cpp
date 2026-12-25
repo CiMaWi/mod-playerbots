@@ -1288,7 +1288,7 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
     return BridgeAnswer::Done;
 }
 
-GoalApply::BridgeAnswer DoOnlyQuest(PlayerbotAI* botAI, Player* bot, uint32 quest)
+GoalApply::BridgeAnswer DoOnlyQuest(PlayerbotAI* botAI, Player* bot, uint32 quest, bool tryListed)
 {
     using GoalApply::BridgeAnswer;
     Planner::BotState& state = botAI->planner;
@@ -1306,7 +1306,8 @@ GoalApply::BridgeAnswer DoOnlyQuest(PlayerbotAI* botAI, Player* bot, uint32 ques
         QuestJobData const data = QuestJobDataNow();
         if (!data.quests || !data.nodes || !TravelGraph::Instance().IsReady())
             return false;
-        GoalsInputs const inputs = GoalsInputsOf(botAI, bot, state.stateVersion, now);
+        GoalsInputs inputs = GoalsInputsOf(botAI, bot, state.stateVersion, now);
+        inputs.situation.triedQuest = tryListed ? quest : 0;  // the goal is not in the slot yet
         return GoalRoute::WorksOnlyQuest(TravelGraph::Instance(), *data.nodes, inputs.snapshot, data.Context(),
                                          inputs.situation, quest);
     };
@@ -1318,6 +1319,7 @@ GoalApply::BridgeAnswer DoOnlyQuest(PlayerbotAI* botAI, Player* bot, uint32 ques
     // As at any goal's start the running status ends first, which marks the run it belongs to (StartActive)
     RpgStatus::End(botAI, StatusEnd::Outcome::Ordered);
     GoalApply::Active goal = GoalApply::OnlyQuestGoal(quest, PlaceOf(bot), now);
+    goal.onlyQuestTried = tryListed;
     GoalApply::StartFacts const start{GoalApply::GoalKey(goal, GoalApply::Executor::Route),
                                       LogNow(bot),
                                       XpNow(bot),

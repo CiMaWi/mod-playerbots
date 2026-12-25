@@ -840,7 +840,8 @@ public:
     }
 
     // `playerbots route quest <bot> <id>` (tests): the bot does this quest of its log alone, as the chat command
-    // `rpg do quest` orders it, a held planner too; its first order comes with the plan asked here
+    // `rpg do quest` orders it, a held planner too, and also a quest listed as impossible (CN.79: the way a case shows
+    // that a quest may leave the list); its first order comes with the plan asked here
     static bool HandleRouteQuestCommand(ChatHandler* handler, PlayerIdentifier target, uint32 questId)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);

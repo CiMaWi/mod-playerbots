@@ -5997,6 +5997,20 @@ void GoalOnlyQuest()
     }
     context.quests = &f.index;
 
+    // CN.79: a listed quest is worked only for a test's order of it
+    for (QuestRecord& quest : gather.quests)
+        if (quest.id == 92)
+            quest.impossible = "listed";
+    QuestIndex const shut = QuestIndex::Build(gather);
+    context.quests = &shut;
+    Goals::Situation listed;
+    listed.onlyQuest = 92;
+    bool const refused = !works(listed, 92) && build(listed).orders.empty();
+    listed.triedQuest = 92;
+    Check(refused && works(listed, 92) && !build(listed).orders.empty(),
+          "only quest: a listed quest is refused, and worked for a test's order (mutant: the list passed over)");
+    context.quests = &f.index;
+
     // CN.78: a group's plan is no route of one quest
     Goals::Situation shared;
     shared.route = &all;

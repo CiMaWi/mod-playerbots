@@ -40,6 +40,13 @@
 // whose items the bags hold and the gear their rewards improve, each asked again only when what it depends on changed
 namespace Planner
 {
+std::uint32_t TriedQuestOf(Player* bot)
+{
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+    GoalApply::BotGoals const* const goals = botAI ? botAI->planner.goals.get() : nullptr;
+    return goals ? GoalApply::TriedQuestOf(*goals) : 0;
+}
+
 std::uint32_t CraftQuestOf(Player* bot)
 {
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);

@@ -123,7 +123,7 @@ std::vector<Planner::QuestFields::Need> SlotNeeds(Player* bot, Planner::QuestInd
     if (!group)
         pricing.party = Planner::LoneParty(bot);
     return Planner::QuestFields::Needs(index, slots, static_cast<uint8>(bot->GetTeamId()), pricing,
-                                       group ? group->GetMembersCount() : 1, givenUp);
+                                       group ? group->GetMembersCount() : 1, givenUp, Planner::TriedQuestOf(bot));
 }
 
 std::vector<Planner::QuestSlot> LogSlots(Player* bot)

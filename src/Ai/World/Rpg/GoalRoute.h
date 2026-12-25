@@ -208,6 +208,7 @@ struct Listing
     QuestFields::Pricing pricing;
     std::vector<std::uint32_t> notWorked;  // given up, set aside and away
     std::vector<std::uint32_t> notTaken;   // given up and away (its giver is gone)
+    std::uint32_t triedQuest{0};           // CN.79: Situation::triedQuest
     std::vector<std::uint32_t> inLog;
     NodeMemory remembered;
     std::vector<QuestFields::Need> needs;
@@ -225,6 +226,7 @@ inline Listing ListingOf(Snapshot const& bot, RouteContext const& context, Goals
 {
     Listing listing;
     listing.pricing = PricingOf(bot, context, depth);
+    listing.triedQuest = situation.triedQuest;
     // WS3a: the bot's own fight strength; a group's plan sets its party's (GroupRoute::Build)
     listing.pricing.party = EliteQuest::LoneParty(bot.worthHundredths, bot.level);
     // Questing-4 QU36: the quests the planner set aside give no need either, for the route alone (the class
@@ -326,7 +328,7 @@ inline std::vector<QuestFields::Need> OnlyQuestNeeds(Listing const& listing, Que
     std::vector<QuestSlot> slot;
     std::copy_if(bot.quests.begin(), bot.quests.end(), std::back_inserter(slot),
                  [quest](QuestSlot const& held) { return held.quest == quest; });
-    return QuestFields::Needs(index, slot, bot.team, listing.pricing, groupSize, listing.notWorked);
+    return QuestFields::Needs(index, slot, bot.team, listing.pricing, groupSize, listing.notWorked, listing.triedQuest);
 }
 
 // CN.78: whether a route of `quest` alone has something to go to on the bot's map: a need of it (OnlyQuestNeeds; a sick
