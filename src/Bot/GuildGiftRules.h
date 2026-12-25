@@ -85,6 +85,17 @@ struct Candidate
     uint32_t wearSlots = 0;  // of armor: a bit for each equipment slot it goes in
 };
 
+// A person online in a guild with a bot that knows it well, as the guild book last looked
+struct GiftPerson
+{
+    uint32_t guid = 0;
+    uint32_t guild = 0;
+    uint32_t classId = 0;
+    uint32_t raceMask = 0;
+    PersonFacts facts;
+    std::vector<uint32_t> knowers;  // the bots that may give to it
+};
+
 // What it adds to what the person wears: slots of a bag, item levels of armor; 0: nothing
 inline uint32_t Gain(PersonFacts const& person, Candidate const& thing)
 {

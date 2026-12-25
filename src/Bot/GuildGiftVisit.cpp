@@ -26,7 +26,9 @@
 #include "MailRules.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "RandomItemMgr.h"
 #include "UpkeepNeedRules.h"
+#include "WorldLog.h"
 
 namespace
 {
@@ -129,6 +131,119 @@ void Guilds::AskForGift(Player const* bot, AuctionIndex::Snapshot const& index, 
 
     if (GuildGiftRules::Offer const* offer = GuildGiftRules::PickOffer(offers, spendable))
         GuildBook::Instance().PushGiftWord({.bot = bot->GetGUID().GetCounter(), .wants = *offer});
+}
+
+namespace
+{
+// The equipment slots a piece of armor goes in, a bit each; 0: none that a gift fills
+uint32 WearSlots(uint32 inventoryType)
+{
+    switch (inventoryType)
+    {
+        case INVTYPE_HEAD:
+            return 1u << EQUIPMENT_SLOT_HEAD;
+        case INVTYPE_NECK:
+            return 1u << EQUIPMENT_SLOT_NECK;
+        case INVTYPE_SHOULDERS:
+            return 1u << EQUIPMENT_SLOT_SHOULDERS;
+        case INVTYPE_CHEST:
+        case INVTYPE_ROBE:
+            return 1u << EQUIPMENT_SLOT_CHEST;
+        case INVTYPE_WAIST:
+            return 1u << EQUIPMENT_SLOT_WAIST;
+        case INVTYPE_LEGS:
+            return 1u << EQUIPMENT_SLOT_LEGS;
+        case INVTYPE_FEET:
+            return 1u << EQUIPMENT_SLOT_FEET;
+        case INVTYPE_WRISTS:
+            return 1u << EQUIPMENT_SLOT_WRISTS;
+        case INVTYPE_HANDS:
+            return 1u << EQUIPMENT_SLOT_HANDS;
+        case INVTYPE_FINGER:
+            return (1u << EQUIPMENT_SLOT_FINGER1) | (1u << EQUIPMENT_SLOT_FINGER2);
+        case INVTYPE_TRINKET:
+            return (1u << EQUIPMENT_SLOT_TRINKET1) | (1u << EQUIPMENT_SLOT_TRINKET2);
+        case INVTYPE_CLOAK:
+            return 1u << EQUIPMENT_SLOT_BACK;
+        default:
+            return 0;
+    }
+}
+
+// The bags and armor of this house a sponsor may buy for the person: the cheapest lot of each
+std::vector<GuildGiftRules::Candidate> PersonCandidates(Player const* bot, GuildGiftRules::GiftPerson const& person,
+                                                        AuctionIndex::Snapshot const& index, uint8 houseId)
+{
+    int64 const now = static_cast<int64>(GameTime::GetGameTime().count());
+    AuctionMemory::SellerMemory const memory = AuctionMemory::MemoryOf(bot->GetGUID().GetCounter());
+    std::vector<GuildGiftRules::Candidate> things;
+    for (auto const& [item, entry] : index.items)
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+        if (!proto)
+            continue;
+
+        bool const bag = proto->Class == ITEM_CLASS_CONTAINER && proto->SubClass == ITEM_SUBCLASS_CONTAINER;
+        uint32 const slots = proto->Class == ITEM_CLASS_ARMOR ? WearSlots(proto->InventoryType) : 0;
+        if (!bag && !slots)
+            continue;
+
+        AuctionIndex::OfferLine const* cheapest = nullptr;
+        for (AuctionIndex::OfferLine const& lot : entry.offers.cheapest)
+        {
+            bool const own =
+                std::any_of(memory.listings.begin(), memory.listings.end(),
+                            [&lot](AuctionMemory::Listing const& listing) { return listing.auctionId == lot.id; });
+            if (lot.houseId == houseId && lot.buyout && lot.count == 1 && lot.endTime >= now && !own &&
+                !AuctionIndex::Gone(lot.id) && (!cheapest || lot.buyout < cheapest->buyout))
+                cheapest = &lot;
+        }
+        if (!cheapest)
+            continue;
+
+        GuildGiftRules::Candidate& thing = things.emplace_back();
+        thing.offer = {cheapest->id,     item, 1,
+                       cheapest->buyout, 0.0f, bag ? GuildGiftRules::Thing::Bag : GuildGiftRules::Thing::Gear};
+        thing.typical = entry.typical.unitPrice;
+        thing.reqLevel = proto->RequiredLevel;
+        thing.usable = (proto->AllowableClass & (1u << (person.classId - 1))) &&
+                       (proto->AllowableRace & person.raceMask) &&
+                       (bag || sRandomItemMgr.CanEquipArmor(proto, person.classId, person.facts.level));
+        thing.bagSlots = bag ? proto->ContainerSlots : 0;
+        thing.itemLevel = bag ? 0 : proto->ItemLevel;
+        thing.wearSlots = slots;
+    }
+    return things;
+}
+}  // namespace
+
+void Guilds::LookForPersonGifts(Player const* bot, AuctionIndex::Snapshot const& index, uint8 houseId, uint64 spare)
+{
+    if (!MembersHelp(bot))
+        return;
+
+    uint32 const guid = bot->GetGUID().GetCounter();
+    for (GuildGiftRules::GiftPerson const& person : *GiftPersons())
+    {
+        if (person.guild != bot->GetGuildId() ||
+            std::find(person.knowers.begin(), person.knowers.end(), guid) == person.knowers.end())
+            continue;
+
+        uint64 const left = GuildGiftRules::DayLeft(
+            spare, OrdersOf(guid)->given.Today(static_cast<uint32>(GameTime::GetGameTime().count())),
+            BotTraitMgr::instance().Trait(guid, TraitRules::Trait::Generosity));
+        std::vector<GuildGiftRules::Candidate> const things = PersonCandidates(bot, person, index, houseId);
+        GuildGiftRules::Offer const* offer =
+            left > BankMail::POSTAGE_COPPER
+                ? GuildGiftRules::PickForPerson(person.facts, things, left - BankMail::POSTAGE_COPPER)
+                : nullptr;
+        if (offer)
+            GuildBook::Instance().PushGiftWord({.bot = guid, .spare = spare, .wants = *offer, .person = person.guid});
+        else
+            WorldLog::Decision(person.guid, WorldLogFormat::DecisionKind::GuildOrder, "none",
+                               GuildOrderRules::KindWord(GuildOrderRules::Kind::Gift), 0.0f,
+                               {{"guild", static_cast<float>(person.guild)}});
+    }
 }
 
 void Guilds::TellSpareGold(Player const* bot, uint64 spare)

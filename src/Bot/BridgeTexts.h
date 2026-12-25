@@ -1091,6 +1091,7 @@ inline constexpr char const* TOO_MANY_ORDERS = "They have enough guild orders op
 inline constexpr char const* ALREADY_ORDERED = "That order of theirs is open already.";
 inline constexpr char const* TOO_SOON_AGAIN = "That order just ended unfilled; ask again another day.";
 inline constexpr char const* NO_ORDER = "There is no open order of theirs for that.";
+inline constexpr char const* NO_MAIL = "What that takes cannot all go by mail.";
 inline constexpr char const* ASK_OFFICER =
     "Your rank in your guild does not let you invite anyone; you have told them whom to ask.";
 
@@ -1204,7 +1205,10 @@ inline constexpr DetailSentence DETAIL_SENTENCES[] = {
      "You have news of a guild order: a player's mail of materials was not complete, so you sent it back.", false},
     {"guild_order_sent", "You have news of a guild order: the item a player ordered from you is in the mail to them.",
      false},
-    {"guild_order_back", "You have news of a guild order: you sent a player their mail or materials back.", false}};
+    {"guild_order_back", "You have news of a guild order: you sent a player their mail or materials back.", false},
+    // Guilds WGU6h: a gift for a person of the guild
+    {"guild_gift_sent",
+     "You have news of a gift: you bought a guildmate something useful and it is in the mail to them.", false}};
 
 // The row of a detail that has its own sentence, nullptr for any other
 constexpr DetailSentence const* SentenceOf(std::string_view detail)

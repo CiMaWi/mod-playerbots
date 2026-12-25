@@ -1960,6 +1960,7 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
     if (std::shared_ptr<UpkeepNeeds::VisitNeeds const> const needs = NeedsNow(botAI))
         Guilds::TellMountGold(bot, needs->needs);
     AskForGift(bot, visit, *index, houseId, lines);
+    Guilds::LookForPersonGifts(bot, *index, houseId, AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0));
     return VisitTurn{VisitNext::End, VisitEnd::Done};
 }
 

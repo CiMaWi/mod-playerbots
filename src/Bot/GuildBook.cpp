@@ -36,12 +36,14 @@
 #include "GroupPurposeMgr.h"
 #include "GroupPurposeRules.h"
 #include "Guild.h"
+#include "GuildGiftVisit.h"
 #include "GuildMgr.h"
 #include "GuildOrderPerson.h"
 #include "GuildPackets.h"
 #include "GuildPersonRules.h"
 #include "GuildPersons.h"
 #include "GuildsConfig.h"
+#include "ItemUsageValue.h"
 #include "Log.h"
 #include "MapMgr.h"
 #include "ObjectAccessor.h"
@@ -106,6 +108,7 @@ constexpr char const* CHARTER_USAGE = "GUILDS charter: wants <bot> <guild name>"
 
 Planner::SharedSlot<Guilds::GuildView> guildViewSlot;
 Planner::SharedSlot<Guilds::MasterTasks> masterTaskSlot;
+Planner::SharedSlot<std::vector<GuildGiftRules::GiftPerson>> giftPersonsSlot;
 
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
 
@@ -601,6 +604,14 @@ std::shared_ptr<Guilds::GuildView const> Guilds::View()
     return view ? view : empty;
 }
 
+std::shared_ptr<std::vector<GuildGiftRules::GiftPerson> const> Guilds::GiftPersons()
+{
+    static std::shared_ptr<std::vector<GuildGiftRules::GiftPerson> const> const empty =
+        std::make_shared<std::vector<GuildGiftRules::GiftPerson> const>();
+    std::shared_ptr<std::vector<GuildGiftRules::GiftPerson> const> persons = giftPersonsSlot.Current();
+    return persons ? persons : empty;
+}
+
 std::optional<Guilds::GuildMeeting> Guilds::StandingMeeting(uint32 guild, uint32 now)
 {
     std::shared_ptr<GuildView const> const view = View();
@@ -817,6 +828,7 @@ void GuildBook::Update()
         JudgeCharter(_charterCursor, now);
     }
 
+    LookAtGiftPersons();
     _orders.Update(now, [this](uint32 id) { return StandsForOrders(id); });
     Sweep(now);
     _persons.PublishView(enabled);
@@ -992,7 +1004,9 @@ void GuildBook::TakeGiftWords()
             if (Guilds::BotMembers* members = BotsOf(sCharacterCache->GetCharacterGuildIdByGuid(PlayerGuid(word.bot))))
                 if (auto const member = members->find(word.bot); member != members->end())
                     member->second.spare = *word.spare;
-        if (word.wants)
+        if (word.wants && word.person)
+            AskPersonGift(word.person, word.bot, *word.wants);
+        else if (word.wants)
             AskGift(word.bot, *word.wants);
         if (word.mount && !_orders.LowerGold(word.bot, *word.mount, Now()) && *word.mount)
             AskGift(word.bot, {.price = *word.mount});
@@ -1029,6 +1043,82 @@ GuildOrderRules::Ask GuildBook::AskGift(uint32 receiver, GuildGiftRules::Offer c
                         {"units", static_cast<float>(order.units)},
                         {"money", static_cast<float>(order.money)}});
     return GuildOrderRules::Ask::Nobody;
+}
+
+GuildOrderRules::Ask GuildBook::AskPersonGift(uint32 person, uint32 sponsor, GuildGiftRules::Offer const& offer)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::AskPersonGift");
+    uint32 const guild = sCharacterCache->GetCharacterGuildIdByGuid(PlayerGuid(person));
+    Guilds::BotMembers const* members = BotsOf(guild);
+    std::shared_ptr<std::vector<GuildGiftRules::GiftPerson> const> const persons = Guilds::GiftPersons();
+    auto const found = std::find_if(persons->begin(), persons->end(),
+                                    [person](GuildGiftRules::GiftPerson const& each) { return each.guid == person; });
+    if (!members || found == persons->end())
+        return GuildOrderRules::Ask::Nobody;
+    if (!_orders.MayBeGiven(person, false))
+        return GuildOrderRules::Ask::TooMany;
+
+    std::vector<GuildGiftRules::Sponsor> sponsors = SponsorsOf(*members, person);
+    std::erase_if(sponsors, [sponsor](GuildGiftRules::Sponsor const& each) { return each.guid != sponsor; });
+    for (GuildGiftRules::Sponsor& each : sponsors)
+        each.stranger = FriendMgr::Knows(each.guid, person) < CompanyConfigStorage().KnowingOf().knowScore;
+
+    GuildOrderRules::Order order;
+    order.kind = GuildOrderRules::Kind::Gift;
+    order.asker = person;
+    order.crafter = GuildGiftRules::PickPersonSponsor(sponsors, person, found->facts.level, offer);
+    order.item = offer.item;
+    order.units = offer.units;
+    order.auction = offer.auction;
+    order.money = offer.price;
+    if (order.crafter)
+        return AskOrder(order);
+
+    WorldLog::Decision(person, WorldLogFormat::DecisionKind::GuildOrder, "none", GuildOrderRules::KindWord(order.kind),
+                       0.0f,
+                       {{"guild", static_cast<float>(guild)},
+                        {"item", static_cast<float>(order.item)},
+                        {"units", static_cast<float>(order.units)},
+                        {"money", static_cast<float>(order.money)}});
+    return GuildOrderRules::Ask::Nobody;
+}
+
+void GuildBook::LookAtGiftPersons()
+{
+    std::shared_ptr<Planner::WhoSnapshot const> const who = Planner::Who();
+    if (!who || who->sequence == _giftPersonsSeen)
+        return;
+    _giftPersonsSeen = who->sequence;
+
+    auto persons = std::make_shared<std::vector<GuildGiftRules::GiftPerson>>();
+    int const knowScore = CompanyConfigStorage().KnowingOf().knowScore;
+    for (Planner::WhoEntry const& entry : who->persons)
+    {
+        Guilds::BotMembers const* members = entry.guildId ? BotsOf(entry.guildId) : nullptr;
+        // Between two map updates
+        Player* person = members ? ObjectAccessor::FindConnectedPlayer(PlayerGuid(entry.guid)) : nullptr;
+        if (!person)
+            continue;
+
+        GuildGiftRules::GiftPerson gift;
+        for (auto const& [guid, member] : *members)
+            if (FriendMgr::Knows(guid, entry.guid) >= knowScore)
+                gift.knowers.push_back(guid);
+        if (gift.knowers.empty())
+            continue;
+
+        gift.guid = entry.guid;
+        gift.guild = entry.guildId;
+        gift.classId = person->getClass();
+        gift.raceMask = person->getRaceMask();
+        gift.facts.level = person->GetLevel();
+        gift.facts.smallestBag = ItemUsageValue::SmallestBagSize(person);
+        for (uint8 slot = 0; slot < GuildGiftRules::WEAR_SLOTS; ++slot)
+            if (Item const* worn = person->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                gift.facts.worn[slot] = static_cast<uint16>(worn->GetTemplate()->ItemLevel);
+        persons->push_back(std::move(gift));
+    }
+    giftPersonsSlot.Publish(std::move(persons));
 }
 
 std::vector<GuildGiftRules::Sponsor> GuildBook::SponsorsOf(Guilds::BotMembers const& members, uint32 receiver) const

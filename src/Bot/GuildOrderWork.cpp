@@ -271,10 +271,13 @@ void TellSent(PlayerbotAI* botAI, BankMail::MailSendOrder const& sent)
     GuildOrderRules::Event const event = EventOf(ReadMark(sent.subject).leg);
     // Guilds WGU6g: a person hears that its item, or its materials, are on the way
     if (event == GuildOrderRules::Event::ProductSent || event == GuildOrderRules::Event::MaterialsReturned)
-        if (Order const* order = FindOrder(orders->toMake, sent.order); order && order->byPerson)
-            GuildBook::Instance().PushNotice(
-                GuidOf(bot), order->asker,
-                event == GuildOrderRules::Event::ProductSent ? "guild_order_sent" : "guild_order_back");
+        // Guilds WGU6h: and of a gift that is on the way; of a bot asker the notice says nothing
+        if (Order const* order = FindOrder(orders->toMake, sent.order);
+            order && (order->byPerson || (order->kind == GuildOrderRules::Kind::Gift && order->item)))
+            GuildBook::Instance().PushNotice(GuidOf(bot), order->asker,
+                                             !order->byPerson                               ? "guild_gift_sent"
+                                             : event == GuildOrderRules::Event::ProductSent ? "guild_order_sent"
+                                                                                            : "guild_order_back");
     if (!sent.money)
     {
         GuildBook::Instance().TellOrder(sent.order, GuidOf(bot), event);

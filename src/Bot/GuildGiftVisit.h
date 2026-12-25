@@ -7,12 +7,14 @@
 #ifndef _PLAYERBOT_GUILDGIFTVISIT_H
 #define _PLAYERBOT_GUILDGIFTVISIT_H
 
+#include <memory>
 #include <optional>
 #include <vector>
 
 #include "AuctionIndexRules.h"
 #include "AuctionLineTypes.h"
 #include "Define.h"
+#include "GuildGiftRules.h"
 
 class Player;
 
@@ -39,6 +41,11 @@ bool MayAskForGift(Player const* bot);
 // the house, or that it can pay, is passed over. The one it wants most goes to the book
 void AskForGift(Player const* bot, AuctionIndex::Snapshot const& index, uint8 houseId,
                 std::vector<AuctionRules::BuyLine> const& wanted, uint64 spendable);
+// The persons a gift may go to, as the guild book last published them; empty before that
+std::shared_ptr<std::vector<GuildGiftRules::GiftPerson> const> GiftPersons();
+// Near the end of the visit, of a bot that knows a person of its guild well: what of this house adds to what the
+// person wears goes to the book, else a `none` row under the person. `spare`: as TellSpareGold's
+void LookForPersonGifts(Player const* bot, AuctionIndex::Snapshot const& index, uint8 houseId, uint64 spare);
 // At the end of the visit: the copper above what its own needs keep
 void TellSpareGold(Player const* bot, uint64 spare);
 

@@ -178,13 +178,14 @@ enum class Refusal : uint8_t
     AskOfficer,    // another member of the bot's guild would have to invite.
     // GuildOrder (guilds WGU6g):
     NoGuildmate,     // the person and the bot are not in one guild.
-    CannotMake,      // the bot neither makes nor gathers it, or its materials do not fit a mail.
+    CannotMake,      // the bot neither makes nor gathers it.
     ItemBound,       // it is bound to who makes it.
     CrafterBusy,     // the bot has as many orders to work as it may.
     TooManyOrders,   // the person has as many open orders as it may.
     AlreadyOrdered,  // the person's order of it is open.
     TooSoonAgain,    // one ended unfilled a moment ago.
-    NoOrder          // no open order to cancel.
+    NoOrder,         // no open order to cancel.
+    NoMail           // the materials cannot be mailed, or one cast of them does not fit a mail (WGU6h).
 };
 
 // Formation only: the wire shapes, mapped to playerbots formations (close -> near, spread -> far, line -> line).

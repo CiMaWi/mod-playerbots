@@ -144,6 +144,7 @@ public:
         uint64 paid = 0;                               // copper it just paid for a gift, with the postage
         std::optional<GuildGiftRules::Offer> wants{};  // what it cannot pay itself
         std::optional<uint32> mount{};                 // the copper it misses for its first mount; 0: none any more
+        uint32 person = 0;                             // `wants` is for this person of its guild, not for itself
     };
 
     static GuildBook& Instance()
@@ -195,6 +196,8 @@ public:
     // World thread. Picks the sponsor for what a member found, or for the gold it misses (no item, `price` the sum),
     // and asks for the gift. Ask::Nobody: a row says so where no member may give it
     GuildOrderRules::Ask AskGift(uint32 receiver, GuildGiftRules::Offer const& offer);
+    // The same for a person's gift: `sponsor` found the thing, and is judged alone
+    GuildOrderRules::Ask AskPersonGift(uint32 person, uint32 sponsor, GuildGiftRules::Offer const& offer);
     // World thread, a fixture: the bot's open orders have run `seconds` longer; the number of them
     uint32 AgeOrders(uint32 bot, uint32 seconds);
     // Any thread (the bot's own): GuildOrderBoard::Push
@@ -324,6 +327,8 @@ private:
     void TakeWishes();
     void TakeNotices();
     void TakeGiftWords();
+    // Publishes Guilds::GiftPersons, once per refresh of the who-list
+    void LookAtGiftPersons();
     // The bots of a guild of either book, null when neither has it
     Guilds::BotMembers* BotsOf(uint32 guild);
     // The search of a guild of either book, null when neither has it
@@ -428,6 +433,7 @@ private:
     std::mutex _giftWordsLock;
     std::vector<GiftWord> _giftWords;  // under the lock
     std::atomic<bool> _giftWordsQueued{false};
+    uint64 _giftPersonsSeen = 0;  // the who-list's refresh LookAtGiftPersons read last
     uint32 _cursor = 0;
     GuildPersons _persons;
     GuildOrderBoard _orders;

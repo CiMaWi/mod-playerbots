@@ -1112,7 +1112,8 @@ constexpr RefusalText RefusalTexts[] = {
     {Refusal::TooManyOrders, "too_many", BridgeTexts::Refusals::TOO_MANY_ORDERS},
     {Refusal::AlreadyOrdered, "already_open", BridgeTexts::Refusals::ALREADY_ORDERED},
     {Refusal::TooSoonAgain, "too_soon", BridgeTexts::Refusals::TOO_SOON_AGAIN},
-    {Refusal::NoOrder, "no_order", BridgeTexts::Refusals::NO_ORDER}};
+    {Refusal::NoOrder, "no_order", BridgeTexts::Refusals::NO_ORDER},
+    {Refusal::NoMail, "no_mail", BridgeTexts::Refusals::NO_MAIL}};
 
 constexpr bool RefusalTextsInOrder()
 {
@@ -1120,7 +1121,7 @@ constexpr bool RefusalTextsInOrder()
         if (static_cast<std::size_t>(RefusalTexts[index].Code) != index)
             return false;
 
-    return static_cast<std::size_t>(Refusal::NoOrder) + 1 == std::size(RefusalTexts);
+    return static_cast<std::size_t>(Refusal::NoMail) + 1 == std::size(RefusalTexts);
 }
 static_assert(RefusalTextsInOrder(), "one text per Refusal, in the enum's order");
 
@@ -1650,6 +1651,8 @@ Refusal PersonOrderAct(Player* bot, Player* person, uint32_t item, uint32_t unit
             return Refusal::TooManyOrders;
         case Rules::Ask::TooSoon:
             return Refusal::TooSoonAgain;
+        case Rules::Ask::NoMaterials:
+            return Refusal::NoMail;
         default:
             return Refusal::CannotMake;
     }

@@ -162,6 +162,8 @@ void TellNotice(uint32 botGuid, uint32 personGuid, char const* detail, std::vect
             ? PlayerbotTextMgr::instance().GetBotTextOrDefault(
                   detail, "Your materials were not all there, so I sent them back. Missing: %missing",
                   {{"%missing", words}})
+        : key == "guild_gift_sent"
+            ? PlayerbotTextMgr::instance().GetBotTextOrDefault(detail, "I sent you a little something by mail.", {})
         : key == "guild_order_sent"
             ? PlayerbotTextMgr::instance().GetBotTextOrDefault(detail, "Your order is in the mail to you.", {})
             : PlayerbotTextMgr::instance().GetBotTextOrDefault(detail, "I sent your things back to you by mail.", {});
