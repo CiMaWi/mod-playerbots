@@ -7,7 +7,6 @@
 #ifndef PLAYERBOTS_ALTERACRULES_H
 #define PLAYERBOTS_ALTERACRULES_H
 
-#include <limits>
 #include <utility>
 
 #include "SideTasks.h"
@@ -54,23 +53,23 @@ struct Field
 struct Rules
 {
     int MineHands = 0;  // two of a side for a point a minute, and a mine is full of their miners
-    int MiddleHands = 5;
+    int MiddleHands = 2;
     int TowerHands = 6;  // stay at a tower of theirs until it burns
     int GraveyardHands = 4;
     int RecallHands = 5;  // the fewest that ride back to a place of ours
-    int CaptainHands = 13;
+    int CaptainHands = 20;
     int CaptainLeast = 8;             // gathered before his house, then they go in: he kills fewer one by one
-    int CaptainGuards = 0;            // ride back when ours calls and nobody has seen how many are there; 0: never
+    int CaptainGuards = 10;           // ride back when ours calls and nobody has seen how many are there; 0: never
     int Healers = 3;                  // with those who go for a captain or a boss
-    int TowersForBoss = 2;            // burnt before the boss is worth a try: each takes strength from him
+    // Burnt before the boss is worth a try: each takes strength from him, and the try takes the whole side
+    int TowersForBoss = 4;
     size_t Window = 2;                // so many of their places are attacked at a time
-    float FirmYards = 0.0f;           // while the time of one runs, the next is no farther from it; 0: anywhere
     float BossShare = 0.5f;           // of the side, gathered before it goes in
     uint32_t CaptainWaitsMs = 90000;  // of the group for the rest of it, three waves
     float RecallMost = 0.334f;        // of the side, for one place of ours
-    bool TowersFirst = false;         // of their places: only a burnt tower costs them reinforcements
-    bool RecallsAsOne = false;        // all who ride back go for one place after the other
-    uint32_t FewLeft = 150;  // reinforcements: two towers' worth, from here on half the side rides back for one
+    // Reinforcements: when what is under attack would leave no more, half the side rides back
+    uint32_t FewLeft = 75;
+    bool LastAll = true;  // then that half goes at once, shared by all that is in danger, and before their boss
 };
 
 // The captain's group before his house, from one look at the match to the next
@@ -83,6 +82,7 @@ struct Gathering
 
 namespace Detail
 {
+constexpr float WORTH_LAST_TOWER = 80.0f;  // near the end; our captain is worth as much then
 constexpr float WORTH_BOSS = 75.0f;
 constexpr float WORTH_OUR_CAPTAIN = 73.0f;  // his death costs more than a tower
 constexpr float WORTH_TOWER_BACK = 72.0f;
@@ -93,9 +93,12 @@ constexpr float WORTH_MINE = 55.0f;
 constexpr float WORTH_MIDDLE = 52.0f;
 constexpr float WORTH_CAPTAIN = 48.0f;
 constexpr float WORTH_ATTACK = 40.0f;
+constexpr uint32_t COST_TOWER = 75;  // reinforcements
+constexpr uint32_t COST_CAPTAIN = 100;
 constexpr float NEAR_BOSS = 200.0f;
-constexpr float NEAR_CAPTAIN = 125.0f;  // his house and the way up to it
-constexpr float AT_BOSS = 20.0f;        // nearer than any rally point
+constexpr float NEAR_CAPTAIN = 125.0f;      // his house and the way up to it
+constexpr float CAPTAIN_HOLDS_OUT = 60.0f;  // seconds, about
+constexpr float AT_BOSS = 20.0f;            // nearer than any rally point
 
 class Planner
 {
@@ -118,15 +121,11 @@ public:
             return {};
         }
 
-        if (_rules.RecallsAsOne)
-            WinBackAsOne();
-        else
-        {
-            for (Node const& node : _field.Ours)
-                WinBack(node);
-        }
+        for (Node const& node : _field.Ours)
+            WinBack(node);
 
         SaveCaptain();
+        ShareLast();
         if (_rules.MineHands && !_field.MineIsOurs)
             Add(TaskKind::Take, MINE, _field.Mine, Share(_rules.MineHands), 1, WORTH_MINE);
 
@@ -204,28 +203,57 @@ private:
             Add(TaskKind::Take, node.Id, node.At, hands, 1, WORTH_MIDDLE);
     }
 
-    // Five for each of three places meet the same enemies one after the other
-    void WinBackAsOne()
+    // What is under attack counts as lost: with two towers attacked the match hangs on them earlier than with one.
+    // "More" is what else falls. Our captain's call comes and goes, so it must not decide whether the end is near
+    bool HangsOnIt(uint32_t more = 0) const
     {
-        auto const before = static_cast<std::ptrdiff_t>(_tasks.size());
-        for (Node const& node : _field.Ours)
-            WinBack(node);
+        auto const isAttacked = [](Node const& node)
+        { return node.Tower && !node.Burnt && node.Assault == Side::Them; };
+        uint32_t const cost = COST_TOWER * static_cast<uint32_t>(std::ranges::count_if(_field.Ours, isAttacked));
+        return _field.Left <= _rules.FewLeft + cost + more;
+    }
 
-        // Who holds a place we are taking back stays there
-        auto const isHeld = [](Task const& task) { return task.Key.Kind == TaskKind::HoldAssault; };
-        auto const first = std::stable_partition(_tasks.begin() + before, _tasks.end(), isHeld);
-        if (std::distance(first, _tasks.end()) < 2)
-            return;
+    // Near the end half the side saves what would cost most of what is left; the other half goes on. Only what somebody
+    // is sent to counts: a place that cannot be saved must not take its part of the half
+    void ShareLast()
+    {
+        auto const isLast = [](Task const& task)
+        { return task.Key.Kind == TaskKind::Relieve && task.Worth == WORTH_LAST_TOWER; };
+        int const inDanger = static_cast<int>(std::ranges::count_if(_tasks, isLast));
+        for (Task& task : _tasks)
+        {
+            if (!isLast(task))
+                continue;
 
-        // A tower before a graveyard, then the one whose time runs out first: those behind it can still be reached.
-        // One that is theirs already has no time left to run
-        auto const turnsAt = [](Task const& task)
-        { return task.EndsAtMs ? task.EndsAtMs : std::numeric_limits<uint32_t>::max(); };
-        auto const next =
-            std::ranges::min_element(first, _tasks.end(), [&](Task const& a, Task const& b)
-                                     { return std::pair(-a.Worth, turnsAt(a)) < std::pair(-b.Worth, turnsAt(b)); });
-        std::iter_swap(first, next);
-        _tasks.erase(first + 1, _tasks.end());
+            int share = std::max(_hands / 2 / inDanger, 1);
+            if (task.Key.Place == OUR_CAPTAIN)
+            {
+                // One enemy alone can make him call: until somebody sees how many they are, a quarter at the most
+                share = std::min(share, std::max(_hands / 4, 1));
+                if (Foes(task.At) || share <= task.Wanted || SecondsFor(task.At, share) > CAPTAIN_HOLDS_OUT)
+                    continue;
+
+                task.Least = static_cast<uint8_t>((share + 1) / 2);
+            }
+            else
+            {
+                // The last of them may come too late: then as many as are there in time
+                while (share > task.Wanted && !InTime(task.At, share, task.EndsAtMs))
+                    --share;
+
+                if (share <= task.Wanted)
+                    continue;
+            }
+
+            task.Wanted = static_cast<uint8_t>(share);
+        }
+    }
+
+    bool InTime(Point const& at, int hands, uint32_t turnsAtMs) const
+    {
+        constexpr float toTurnIt = 12.0f;
+        float const left = turnsAtMs > _state.NowMs ? (turnsAtMs - _state.NowMs) / SECOND_MS : 0.0f;
+        return SecondsFor(at, hands) + toTurnIt <= left;
     }
 
     void WinBack(Node const& node)
@@ -242,35 +270,39 @@ private:
         int const hands = std::max(Share(_rules.RecallHands), Foes(node.At) + 1);
         // More than a third of the side for one place loses more than the place, until the match hangs on it
         int const usual = static_cast<int>(static_cast<float>(_hands) * _rules.RecallMost);
-        int const most = node.Tower && _field.Left <= _rules.FewLeft ? std::max(_hands / 2, usual) : usual;
+        bool const isLast = node.Tower && HangsOnIt();
+        int const most = isLast ? std::max(_hands / 2, usual) : usual;
         if (hands > std::max(most, Share(_rules.RecallHands)))
             return;
 
-        constexpr float toTurnIt = 12.0f;
-        float const left = node.TurnsAtMs > _state.NowMs ? (node.TurnsAtMs - _state.NowMs) / SECOND_MS : 0.0f;
-        if (node.Tower && SecondsFor(node.At, hands) + toTurnIt > left)
+        if (node.Tower && !InTime(node.At, hands, node.TurnsAtMs))
             return;
 
+        // The least are those needed for whom somebody saw; nobody may have seen how many hold it
         Task& task = Add(TaskKind::Relieve, node.Id, node.At, hands, hands,
-                         node.Tower ? WORTH_TOWER_BACK : WORTH_GRAVEYARD_BACK);
+                         isLast && _rules.LastAll ? WORTH_LAST_TOWER
+                         : node.Tower             ? WORTH_TOWER_BACK
+                                                  : WORTH_GRAVEYARD_BACK);
         task.EndsAtMs = node.TurnsAtMs;
         task.End = TaskEnd::Relieved;
     }
 
     void SaveCaptain()
     {
-        if (!_rules.CaptainGuards || !_field.OurCaptain || !_field.CaptainCalls)
+        bool const isLast = _rules.LastAll && HangsOnIt(COST_CAPTAIN);
+        if ((!_rules.CaptainGuards && !isLast) || !_field.OurCaptain || !_field.CaptainCalls)
             return;
 
         Point const& at = *_field.OurCaptain;
         int const foes = Foes(at);
-        int const hands = foes ? std::max(foes + 1, Share(_rules.RecallHands)) : Share(_rules.CaptainGuards);
-        // He holds out for about a minute
-        constexpr float holdsOut = 60.0f;
-        if (hands > std::max(_hands / 2, 1) || SecondsFor(at, hands) > holdsOut)
+        int const usual = Share(std::max(_rules.CaptainGuards, _rules.RecallHands));
+        int const hands = foes ? std::max(foes + 1, Share(_rules.RecallHands)) : usual;
+        int const most = std::max(_hands / 2, 1);
+        if (hands > most || SecondsFor(at, hands) > CAPTAIN_HOLDS_OUT)
             return;
 
-        Task& task = Add(TaskKind::Relieve, OUR_CAPTAIN, at, hands, (hands + 1) / 2, WORTH_OUR_CAPTAIN);
+        Task& task = Add(TaskKind::Relieve, OUR_CAPTAIN, at, hands, (hands + 1) / 2,
+                         isLast ? WORTH_LAST_TOWER : WORTH_OUR_CAPTAIN);
         task.End = TaskEnd::Relieved;
         task.Together = true;
     }
@@ -307,9 +339,6 @@ private:
                 goals.push_back(node);
         }
 
-        if (_rules.TowersFirst)
-            std::ranges::stable_partition(goals, [](Node const& node) { return node.Tower; });
-
         return goals;
     }
 
@@ -343,21 +372,6 @@ private:
             BOSS,
             GoesIn(*_field.Boss, NEAR_BOSS, needed, [](Member const&) { return true; }) ? *_field.Boss : _field.Rally,
             _hands, needed, WORTH_BOSS);
-    }
-
-    // Of their places whose time runs for us the one that turns last
-    Task* Newest()
-    {
-        Task* newest = nullptr;
-        for (Task& task : _tasks)
-        {
-            bool const isTheirs =
-                std::ranges::any_of(_field.Theirs, [&](Node const& node) { return node.Id == task.Key.Place; });
-            if (isTheirs && task.Key.Kind == TaskKind::HoldAssault && (!newest || task.EndsAtMs > newest->EndsAtMs))
-                newest = &task;
-        }
-
-        return newest;
     }
 
     void GoForCaptain()
@@ -408,18 +422,10 @@ private:
     void Attack()
     {
         GoForCaptain();
-        std::vector<Node> goals = Goals();
+        std::vector<Node> const goals = Goals();
         int free = _hands;
         for (Task const& task : _tasks)
             free -= task.Wanted;
-
-        // Whoever goes on too early meets their whole side alone, and those who stay lose the place again
-        if (Task* const held = Newest(); held && _rules.FirmYards > 0.0f)
-        {
-            std::erase_if(goals, [&](Node const& node) { return Straight(node.At, held->At) > _rules.FirmYards; });
-            if (goals.empty() && free > 0)
-                held->Wanted = static_cast<uint8_t>(held->Wanted + free);
-        }
 
         size_t const count = std::min(_rules.Window, goals.size());
         for (size_t i = 0; i < count && free > 0; ++i)

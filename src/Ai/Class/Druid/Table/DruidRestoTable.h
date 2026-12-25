@@ -31,7 +31,7 @@ inline constexpr auto RestoRows = spec::Rows(
     // Heal: Nature's Swiftness at critical health, the Healing Touch it makes instant right under it; that one on any
     // tier, as the old link: the patient often recovers during the global cooldown, and a critical tier then lets a
     // lower heal spend the instant cast
-    spec::Heal("nature's swiftness", HealthTier::Critical),
+    spec::Heal("nature's swiftness", HealthTier::Critical).AtOnce(),
     spec::Heal("healing touch on party", HealthTier::AlmostFull).When(spec::Trigger("nature's swiftness active")),
     // critical: Swiftmend (on a member carrying the bot's Rejuvenation or Regrowth), Nourish, Regrowth; Tranquility for
     // the group (option "tranquility"); then Healing Touch
@@ -49,7 +49,8 @@ inline constexpr auto RestoRows = spec::Rows(
     spec::Heal("regrowth on party", HealthTier::Medium),
     // almost full
     spec::Heal("rejuvenation on party", HealthTier::AlmostFull),
-    // Rotation: Lifebloom kept at three stacks on the tank (its action refreshes it with under 2 s left: it rolls)
+    // Rotation: Lifebloom kept at three stacks on the tank (its action refreshes it with under 2 s left: it rolls; in a
+    // 2v2 arena on a hurt friend only, ThriftRules.h)
     CcRows, GraspRow, RebirthRow, InnervateRow, HurricaneRows, race::RaceCooldownRows,
     spec::Renewal("lifebloom on main tank", Subject::Tank).Stacks(3),
     // option "blanketing": Wild Growth, then Rejuvenation, on a group member without it
@@ -58,14 +59,14 @@ inline constexpr auto RestoRows = spec::Rows(
     // option "healer dps" (INTERFACE 15.27 Q3), between the "aoe" rows by the old numbers; none for a grouped druid
     // that knows Tree of Life (the trigger); the form refuses the "aoe" rows' spells too
     spec::Renewal("moonfire", Subject::TargetMine)
-        .When(spec::Trigger("healer should attack and not blanketing"))
+        .When(spec::Trigger("healer should attack and not blanketing"), spec::Trigger("mana to spare"))
         .Option("healer dps"),
     spec::Renewal("insect swarm on attacker", Subject::Attacker)
         .When(spec::Trigger("healer should attack and not blanketing"))
         .Option("aoe"),
     spec::Spender("wrath").When(spec::Trigger("healer should attack and not blanketing")).Option("healer dps"),
     spec::Renewal("moonfire on attacker", Subject::Attacker)
-        .When(spec::Trigger("healer should attack and not blanketing"))
+        .When(spec::Trigger("healer should attack and not blanketing"), spec::Trigger("mana to spare"))
         .Option("aoe"),
     spec::Spender("starfire").When(spec::Trigger("healer should attack and not blanketing")).Option("healer dps"),
     // Filler

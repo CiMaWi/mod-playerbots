@@ -82,12 +82,21 @@ bool PetCasts(Player const* bot, uint32 spellId)
     return spellId && pet && pet->HasSpell(spellId);
 }
 
-// The ranks of the pet spells the tables name (Spell Lock, Devour Magic): the bot presses them on the pet bar (CF.90).
-// The other pet spells reach CastSpell as an autocast toggle
+// The ranks of the pet spells the tables name (Sacrifice, Spell Lock, Devour Magic): the bot presses them on the pet
+// bar (CF.90). The other pet spells reach CastSpell as an autocast toggle
 bool PetBarSpell(uint32 spellId)
 {
     switch (spellId)
     {
+        case 7812:   // Sacrifice rank 1
+        case 19438:  // Sacrifice rank 2
+        case 19440:  // Sacrifice rank 3
+        case 19441:  // Sacrifice rank 4
+        case 19442:  // Sacrifice rank 5
+        case 19443:  // Sacrifice rank 6
+        case 27273:  // Sacrifice rank 7
+        case 47985:  // Sacrifice rank 8
+        case 47986:  // Sacrifice rank 9
         case 19244:  // Spell Lock rank 1
         case 19647:  // Spell Lock rank 2
         case 19505:  // Devour Magic rank 1
@@ -498,19 +507,16 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
     if (!itemTarget)
     {
         // Exception for Deep Freeze (44572) - allow cast for damage on immune targets (e.g., bosses)
-        // G4c-d: and the team cc chain onto the team's own cyclone, timed to land after its end (CcLandsInImmunity),
-        // unless an immunity besides the cyclone's blocks it (the state is read only here, never made)
         // KC29: a friend is asked again with the caster named, since a shield like Divine Shield stops no friend's heal
         if (target->IsImmunedToSpell(spellInfo) &&
             (!bot->IsFriendlyTo(target) || target->IsImmunedToSpell(spellInfo, bot)))
         {
-            bool const chainThroughCyclone = TacticHooks::CastsThroughImmunity(*tactics, target, spellInfo, spellid);
             // KE4a: a creature immune to the tool's own effects whose running cast the core's extra interrupt stops
             // (the pet's spells returned above)
             bool const stopsCast = target->IsCreature() && !target->IsCharmedOwnedByPlayerOrPlayer() &&
                                    GroupClaims::StopsCast(spellInfo, target, bot);
             // Deep Freeze; Shattering Throw (64382), which removes the immunity
-            if (spellid != 44572 && spellid != 64382 && !chainThroughCyclone && !stopsCast)
+            if (spellid != 44572 && spellid != 64382 && !stopsCast)
             {
                 if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
                     LOG_DEBUG("playerbots", "target is immuned to spell - target name: {}, spellid: {}, bot name: {}",

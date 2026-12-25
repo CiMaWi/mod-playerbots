@@ -13,6 +13,7 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "StatsWeightCalculator.h"
+#include "UpkeepGear.h"
 
 static_assert(MAX_GEM_SOCKETS == GemRules::SOCKETS, "GemRules.h counts the core's gem sockets");
 
@@ -93,6 +94,12 @@ GemRules::Gem GemOf(ItemTemplate const* proto, uint32 enchantId, StatsWeightCalc
     gem.entry = proto->ItemId;
     gem.enchant = enchantId;
     gem.colour = static_cast<uint8>(properties->color);
+    if (calculator && calculator->PenetrationGoal() > 0.0f)
+    {
+        gem.goalPoints = calculator->PenetrationOf(enchantId);
+        gem.goalWorth = calculator->PenetrationWorth();
+        gem.goalRoom = calculator->GemPenetrationRoom();
+    }
     gem.score = calculator ? calculator->CalculateEnchant(enchantId) : 0.0f;
     gem.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE);
     if (ItemLimitCategoryEntry const* limit =
@@ -135,12 +142,12 @@ GemRules::Gem CandidateOf(Player* bot, ItemTemplate const* proto, StatsWeightCal
     return gem;
 }
 
-GemRules::Body BodyOf(Player* bot, uint8 exceptSlot, StatsWeightCalculator* calculator)
+GemRules::Body BodyOf(Player* bot, uint8 exceptSlot, StatsWeightCalculator* calculator, UpkeepGear::Body gear)
 {
     GemRules::Body body;
     for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
     {
-        Item* item = slot == exceptSlot ? nullptr : bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        Item* item = slot == exceptSlot ? nullptr : UpkeepGear::BesideAt(bot, gear, slot);
         if (!item || item->IsBroken() || !item->HasSocket())
             continue;
         for (uint32 enchantSlot = SOCK_ENCHANTMENT_SLOT; enchantSlot <= PRISMATIC_ENCHANTMENT_SLOT; ++enchantSlot)
@@ -164,18 +171,18 @@ GemRules::Piece PieceOf(Item const* item, StatsWeightCalculator& calculator)
     return piece;
 }
 
-Worn WornOf(Player* bot, StatsWeightCalculator& calculator)
+Worn WornOf(Player* bot, StatsWeightCalculator& calculator, UpkeepGear::Body gear)
 {
     Worn worn;
     for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
     {
-        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        Item* item = UpkeepGear::PieceAt(bot, gear, slot);
         if (!item || item->IsBroken() || !item->HasSocket())
             continue;
         worn.items.push_back(item);
         worn.slots.push_back(slot);
         worn.pieces.push_back(PieceOf(item, calculator));
-        worn.bodies.push_back(BodyOf(bot, slot, &calculator));
+        worn.bodies.push_back(BodyOf(bot, slot, &calculator, gear));
     }
     return worn;
 }
@@ -232,11 +239,11 @@ Held HeldOf(Player* bot, std::vector<Item*> const& gems, StatsWeightCalculator& 
     return held;
 }
 
-Socketing Best(Player* bot, Held const& held, StatsWeightCalculator& calculator)
+Socketing Best(Player* bot, Held const& held, StatsWeightCalculator& calculator, UpkeepGear::Body gear)
 {
     if (held.candidates.empty())
         return Socketing();
-    return BestOf(WornOf(bot, calculator), held.candidates, &held.items);
+    return BestOf(WornOf(bot, calculator, gear), held.candidates, &held.items);
 }
 
 Socketing GainOf(Player* bot, Worn const& worn, ItemTemplate const* proto, StatsWeightCalculator& calculator)
@@ -249,16 +256,17 @@ Socketing GainOf(Player* bot, Worn const& worn, ItemTemplate const* proto, Stats
 
 bool FitsWorn(Player* bot, GemRules::Gem const& gem)
 {
-    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-    {
-        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        if (!item || item->IsBroken() || !item->HasSocket())
-            continue;
-        GemRules::Piece const piece = PlacesOf(item);
-        for (size_t i = 0; i < GemRules::SOCKETS; ++i)
-            if ((piece.socket[i] || piece.prismatic[i]) && GemRules::Fits(piece, i, gem))
-                return true;
-    }
+    for (UpkeepGear::Body const gear : UpkeepGear::BodiesOf(bot))
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            Item* item = UpkeepGear::PieceAt(bot, gear, slot);
+            if (!item || item->IsBroken() || !item->HasSocket())
+                continue;
+            GemRules::Piece const piece = PlacesOf(item);
+            for (size_t i = 0; i < GemRules::SOCKETS; ++i)
+                if ((piece.socket[i] || piece.prismatic[i]) && GemRules::Fits(piece, i, gem))
+                    return true;
+        }
     return false;
 }
 
@@ -266,19 +274,24 @@ bool WouldSocket(Player* bot, ItemTemplate const* proto)
 {
     if (!bot || !proto || proto->Class != ITEM_CLASS_GEM)
         return false;
-    StatsWeightCalculator calculator(bot);
-    calculator.SetUpForEquipCompare();
-    GemRules::Gem const gem = CandidateOf(bot, proto, calculator);
-    if (!gem.entry || !FitsWorn(bot, gem))
-        return false;
-    return BestOf(WornOf(bot, calculator), {gem}, nullptr).piece != nullptr;
+    for (UpkeepGear::Body const gear : UpkeepGear::BodiesOf(bot))
+    {
+        StatsWeightCalculator calculator(bot);
+        UpkeepGear::SetUp(calculator, bot, gear);
+        GemRules::Gem const gem = CandidateOf(bot, proto, calculator);
+        if (!gem.entry || !FitsWorn(bot, gem))
+            return false;
+        if (BestOf(WornOf(bot, calculator, gear), {gem}, nullptr).piece)
+            return true;
+    }
+    return false;
 }
 
-float SocketGainOf(Player* bot, Item const* item, std::vector<GemRules::Gem> const& candidates,
-                   StatsWeightCalculator& calculator)
+float SocketGainOf(Player* bot, Item const* item, uint8 slot, std::vector<GemRules::Gem> const& candidates,
+                   StatsWeightCalculator& calculator, UpkeepGear::Body gear)
 {
     if (!bot || !item || item->IsBroken() || candidates.empty())
         return 0.0f;
-    return GemRules::SocketGain(PieceOf(item, calculator), BodyOf(bot, item->GetSlot(), &calculator), candidates);
+    return GemRules::SocketGain(PieceOf(item, calculator), BodyOf(bot, slot, &calculator, gear), candidates);
 }
 }  // namespace GemReader

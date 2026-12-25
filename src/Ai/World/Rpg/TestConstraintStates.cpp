@@ -11,6 +11,7 @@
 
 #include "Awareness.h"
 #include "BotKind.h"
+#include "BotSkill.h"
 #include "BotTravel.h"
 #include "CombatRecord.h"
 #include "EventLog.h"
@@ -97,12 +98,11 @@ void SyncTacticStrategies(Player& bot, uint32 before, uint32 after)
     if (!botAI)
         return;
     TacticContext const built = ClassifyTacticContext(bot.InArena(), bot.InBattleground(), false);
-    bool const cleanser = TacticCleanser(bot.getClass());
     for (TacticStrategyRow const& row : TACTIC_STRATEGY_ROWS)
     {
         BotState const state = row.Engine == TacticEngine::Combat ? BOT_STATE_COMBAT : BOT_STATE_NON_COMBAT;
-        bool const was = TacticRowWanted(row, before, built, cleanser);
-        bool const is = TacticRowWanted(row, after, built, cleanser);
+        bool const was = TacticRowWanted(row, before, built);
+        bool const is = TacticRowWanted(row, after, built);
         if (is && !botAI->HasStrategy(row.Strategy, state))
             botAI->ChangeStrategy(std::string("+") + row.Strategy, state);
         else if (was && !is && botAI->HasStrategy(row.Strategy, state))
@@ -206,6 +206,8 @@ void TravelOrders::ApplyConstraints(PlayerbotAI* botAI, Player* bot, TravelOrder
             SyncTacticStrategies(*bot, was, order.tactics);
     }
     TestConstraints::ChangeStates(STATE_OPS, *bot, before, after);
+    if ((order.on | order.off) & TestConstraints::TACTICS)
+        botAI->GetBotSkill().ReadOverlooks();
     // What the bot reads now, when the order gave or took settings
     if ((order.on | order.off) & TestConstraints::TACTICS && (hadTune || botAI->testTune))
         LOG_INFO("playerbots", "[Route] {} tune: {}", bot->GetName(), Tune::Describe(botAI));

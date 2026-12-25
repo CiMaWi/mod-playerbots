@@ -160,6 +160,8 @@ void SetRealmFlag(Player* bot)
 {
     // Asked by the character: at its login a bot may have no AI yet
     bool const persistent = BotKindRules::IsPersistentBot(BotKind::LivingWorld(), sRandomPlayerbotMgr.IsRandomBot(bot));
+    if (RealmTakesWish(Enabled(), persistent))
+        bot->RemovePlayerFlag(PLAYER_FLAGS_IN_PVP);
     if (RealmSetsFlag(Enabled(), persistent))
         bot->SetPvP(sWorld->IsPvPRealm());
 }

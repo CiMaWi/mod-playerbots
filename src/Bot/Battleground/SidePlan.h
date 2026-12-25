@@ -45,12 +45,13 @@ public:
 
     // The match's map threads
     void See(Player* member, GuidVector const& enemies);
+    bool IsLookDue(Player const* member) const;
     void Fell(Player const* killer, Player const* killed);
     std::optional<BgSide::Task> TaskOf(Player const* member) const;
     bool Has(Player const* player) const;
 
-    // World thread, before the first pass of a test match: "off" leaves this side to play without a plan, else
-    // rule:number pairs with commas between them. False when it names no rule.
+    // World thread, before the first pass of a test match: rule:number pairs with commas between them.
+    // False when it names no rule.
     bool Order(TeamId team, std::string const& order);
 
     // World thread: what a person on this side asks of its bots, at a landmark by name, or, without one, where they are
@@ -99,7 +100,6 @@ private:
         BgSide::Company Company;
         BgSide::CallBook Calls;
         BgSide::OrderBook Orders;
-        bool Off = false;
     };
 
     // True when somebody came, left, died or stood up

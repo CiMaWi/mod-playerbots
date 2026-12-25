@@ -23,7 +23,6 @@
 #include "ChooseTargetActions.h"
 #include "ControlStrategy.h"
 #include "DelayAction.h"
-#include "DispelStrategy.h"
 #include "DropQuestAction.h"
 #include "EmoteAction.h"
 #include "FishingAction.h"
@@ -138,7 +137,6 @@ public:
         creators["team cc"] = &ActionContext::team_cc;
         creators["cc retarget"] = &ActionContext::cc_retarget;
         creators["pvp trinket"] = &ActionContext::pvp_trinket;
-        creators["dispel cc on party"] = &ActionContext::dispel_cc_on_party;
         creators["search hidden"] = &ActionContext::search_hidden;
         creators["flee attackers"] = &ActionContext::flee_attackers;
         creators["keep at hand"] = [](PlayerbotAI* botAI) { return new KeepAtHandAction(botAI); };
@@ -248,6 +246,7 @@ public:
 
         // Vehicles
         creators["enter vehicle"] = &ActionContext::enter_vehicle;
+        creators["hunt engine"] = &ActionContext::hunt_engine;
         creators["leave vehicle"] = &ActionContext::leave_vehicle;
         creators["strand task"] = &ActionContext::strand_task;
         creators["war task"] = &ActionContext::war_task;
@@ -380,7 +379,6 @@ private:
     static Action* team_cc(PlayerbotAI* botAI) { return new TeamCcAction(botAI); }
     static Action* cc_retarget(PlayerbotAI* botAI) { return new CcRetargetAction(botAI); }
     static Action* pvp_trinket(PlayerbotAI* botAI) { return new PvpTrinketAction(botAI); }
-    static Action* dispel_cc_on_party(PlayerbotAI* botAI) { return new DispelCcOnPartyAction(botAI); }
     static Action* search_hidden(PlayerbotAI* botAI) { return new SearchHiddenAction(botAI); }
     static Action* flee_attackers(PlayerbotAI* botAI) { return new FleeAttackersAction(botAI); }
     static Action* retreat(PlayerbotAI* botAI) { return new AwarenessRetreatAction(botAI); }
@@ -480,6 +478,7 @@ private:
 
     // Vehicles
     static Action* enter_vehicle(PlayerbotAI* botAI) { return new EnterVehicleAction(botAI); }
+    static Action* hunt_engine(PlayerbotAI* botAI) { return new HuntEngineAction(botAI); }
     static Action* strand_task(PlayerbotAI* botAI) { return new StrandTaskAction(botAI); }
     static Action* war_task(PlayerbotAI* botAI) { return new WarTaskAction(botAI); }
     static Action* leave_vehicle(PlayerbotAI* botAI) { return new LeaveVehicleAction(botAI); }

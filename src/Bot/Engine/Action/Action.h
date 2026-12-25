@@ -10,6 +10,7 @@
 #include "AiObject.h"
 #include "Event.h"
 #include "NameIds.h"
+#include "ReactionAnswerTypes.h"
 #include "Value.h"
 
 class PlayerbotAI;
@@ -122,6 +123,13 @@ public:
     // row it was found under (a start under another parent looks its row up again)
     PerformanceData* perfRow = nullptr;
     PerformanceData const* perfRowParent = nullptr;
+
+    // The name the context made the action under, as the table rows and the nodes say it; getName() can be another one
+    // ("hamstring" calls itself "hamstring on snare target"). Empty for an action no context made
+    std::string registeredName;
+
+    // Skill-reaction VS14: what the action answers, kept by SkillAnswers::Of
+    KeptAnswer keptAnswer;
 
 protected:
     void SetDuration(uint32 inDuration) { duration = inDuration; }

@@ -53,8 +53,7 @@ constexpr char const* Usage =
     "[level=<n>|<lo>-<hi>] [seed=<n>] [skillA=<1-99>] [skillB=<1-99>] [tacticsA=<+name,-name>] "
     "[tacticsB=<+name,-name>] [tuneA=<key>:<value>+..] [tuneB=<key>:<value>+..] [withoutA=<action>+kind:<kind>] "
     "[withoutB=..] [trace=0|1] "
-    "[planA=off|<rule>:<n>,..] [planB=..] (battlegrounds: the side plays without the side plan, or with other numbers) "
-    "[style=0|1|2] (battlegrounds: the old play's strategy, instead of a draw) "
+    "[planA=<rule>:<n>,..] [planB=..] (battlegrounds: the side plays by other numbers) "
     "[state=<name>] (ws, ab: starts from the set state <LogsDir>/pvptest/states/<name>.txt, BgStartState.h) "
     "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the empty mask, "
     "an empty value means no tactic; copyX: the side plays as lab copies of the template, which gives the skill)";
@@ -200,12 +199,10 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
         {
             // Before any bot is moved: a match that is made and then refused would stay
             if (!SidePlans::IsOrder(ToLower(value)))
-                return CommandFail(handler, Acore::StringFormat("Bad option '{}': off or known rule:number", token));
+                return CommandFail(handler, Acore::StringFormat("Bad option '{}': no known rule:number", token));
 
             (key == "plana" ? params.PlanA : params.PlanB) = ToLower(value);
         }
-        else if (key == "style" && Acore::StringTo<uint8>(value).value_or(3) < 3)
-            params.OldStyle = *Acore::StringTo<uint8>(value);
         else if (key == "state")
         {
             std::string stateError;
@@ -273,8 +270,8 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
     if (params.Rated && IsForcedGround(params.Map))
         return CommandFail(handler, "a battleground plays unrated");
 
-    if ((params.PlanA || params.PlanB || params.OldStyle) && !IsForcedGround(params.Map))
-        return CommandFail(handler, "planA / planB / style only with map=ws|ab|ey|av|ic|sa");
+    if ((params.PlanA || params.PlanB) && !IsForcedGround(params.Map))
+        return CommandFail(handler, "planA / planB only with map=ws|ab|ey|av|ic|sa");
 
     std::set<ObjectGuid> const inUse = manager.MembersInUse();
     for (PvpTestSide const* side : {&sideA, &sideB})

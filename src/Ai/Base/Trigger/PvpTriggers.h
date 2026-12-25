@@ -87,17 +87,8 @@ private:
     ObjectGuid _hordeDropped;
     bool _allianceBaseReady = false;
     bool _hordeBaseReady = false;
-    uint32 _role = 0;
-    uint8 _defenders = 0;
-    uint8 _escorts = 0;
-    uint8 _escortIndex = 0;
     bool _escort = false;
-    bool _baseDefender = false;
-    bool _defender = false;
-    bool _attacker = false;
-    bool _returner = false;
-    bool _committedAttack = false;
-    bool _assignmentValid = false;
+    uint32 _escortRank = 0;
     uint8 _taskKind = 0;
     float _taskX = 0.0f;  // of a goal that stands still, else 0
     float _taskY = 0.0f;

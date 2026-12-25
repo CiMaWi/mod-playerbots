@@ -35,7 +35,6 @@
 #include "PvpPlace.h"
 #include "QuestGroupBoard.h"
 #include "SharedDefines.h"
-#include "TacticHooks.h"
 #include "TargetValue.h"
 #include "TemporarySummon.h"
 #include "TestConstraints.h"
@@ -392,10 +391,6 @@ bool InterruptSpellTrigger::IsActive()
         return false;
 
     Unit* const target = GetTarget();
-    // CF.129: with the Interrupt tactic on here, its own path (TacticHooks)
-    if (TacticHooks::OwnsInterrupt(botAI))
-        return TacticHooks::InterruptDue(botAI, target, getName());
-
     // CF.125 (4): due when the tool's one pick is the bot's target (the EnemyHealer row takes another unit), or when a
     // press on the target's cast that is gone still goes out
     return target && (context->GetValue<Unit*>("interrupt pick", getName())->Get() == target ||

@@ -117,7 +117,6 @@ struct CcConfig;
 struct FakeConfig;
 struct FleeConfig;
 struct FocusConfig;
-struct InterruptConfig;
 struct ItemUseConfig;
 struct LadderConfig;
 struct LoneKeys;
@@ -126,7 +125,6 @@ struct ProfessionConfig;
 struct PvpGearConfig;
 struct PvpTestConfig;
 struct QuestingConfig;
-struct ReactionParams;
 struct SkillConfig;
 struct SkillGrowthParams;
 struct TacticGateParams;
@@ -440,20 +438,16 @@ public:
     // Playerbots.Skill.Attributes.*: loadings, spreads and the correlation matrix (factorised at load) of the attribute
     // model (BotAttributes.h); the defaults make every ability the skill and every trait neutral
     BotAttributeParams& SkillAttributes;
-    // Playerbots.Natural.Reaction.*: human reaction times in the skill multiplier (NaturalReaction.h)
-    ReactionParams& NaturalReaction;
     // ArenaOnly: see ArenaOnlyConfig.h
     ArenaOnlyConfig& ArenaOnly;
     // Playerbots.Tactics.<Name>.*: each tactic's skill gate values
     TacticsConfig& Tactics;
     // The check hook's follower table (TacticFollowers.h, CS5 design 6.4): per context, the followers whose guard can
     // pass, from the switches and scopes at load and reload
-    std::array<uint8, TACTIC_CONTEXT_COUNT> TacticFollowersFor{};
-    // Playerbots.Tactics.FocusTarget.*: the numbers of the focus target (ArenaFocusConfig.h)
+    std::array<bool, TACTIC_CONTEXT_COUNT> TacticFollowersFor{};
+    // The retired keys of removed tactics (ArenaFocusConfig.h)
     FocusConfig& TacticFocus;
     CcConfig& TacticCc;
-    // Playerbots.Tactics.Interrupt.*: the Interrupt tactic's numbers (ArenaInterrupt.h, G5b)
-    InterruptConfig& TacticInterrupt;
     // Playerbots.Tactics.Fake.* (G5e): the numbers of the fake casts (NaturalCast.h)
     FakeConfig& TacticFake;
     // Playerbots.Natural.Facing.* (G2a) and .Track.* (G2b): natural turning and chasing in PvP (NaturalTurn.h,

@@ -1066,6 +1066,26 @@ void CheckScroll()
     Check(AuctionRules::CeilingOf(GearWorth::GearLine(2, 9000, 0, reserve)) == offers[1].ceiling,
           "scroll line: the line's ceiling is the offer's, so the buy step refuses what Pick refused");
 
+    // VL22: a stored PvP set's offers after the worn pieces'
+    std::vector<GearWorth::Offer> const setOffers = {ScrollWorth::OfferOf(4, SLOT_CHEST, 5000, 200, reserve),
+                                                     ScrollWorth::OfferOf(5, SLOT_CHEST, 8000, 100, reserve)};
+    auto const is = [](ScrollWorth::Ordered const& got, bool stored, std::size_t offer)
+    { return got.offer == offer && (offer == GearWorth::NO_OFFER || got.stored == stored); };
+    Check(is(ScrollWorth::PickInOrder(offers, setOffers, 100000), false, 2),
+          "order: a worn piece's upgrade first, though a set piece's is worth more above its price");
+    Check(is(ScrollWorth::PickInOrder({offers[1]}, setOffers, 100000), true, 1),
+          "order: no worn piece's upgrade worth its price, the set's");
+    Check(is(ScrollWorth::PickInOrder({}, setOffers, 100000), true, 1), "order: nothing for a worn piece, the set's");
+    Check(is(ScrollWorth::PickInOrder(offers, setOffers, 300), true, GearWorth::NO_OFFER),
+          "order: gold short for a worn piece's upgrade, the set's waits");
+    Check(is(ScrollWorth::PickInOrder({}, setOffers, 300), true, 1), "control: that gold buys the set's");
+    Check(is(ScrollWorth::ChooseInOrder(offers, setOffers, 300), false, 1),
+          "order: the line that is not bought is the worn piece's");
+    for (std::uint64_t const gold : {0u, 300u, 900u, 100000u})
+        Check(ScrollWorth::ChooseInOrder(offers, {}, gold).offer == ScrollWorth::Choose(offers, gold) &&
+                  ScrollWorth::PickInOrder(offers, {}, gold).offer == ScrollWorth::Pick(offers, gold),
+              "order: a bot without a set buys as before, gold " + std::to_string(gold));
+
     // Put on or kept: against what the market pays
     Check(!ScrollWorth::Applies(0, 0, reserve), "apply: no worth, kept");
     Check(ScrollWorth::Applies(10, 0, reserve), "apply: no market price, any worth");

@@ -16,6 +16,7 @@
 #include "CombatTarget.h"
 #include "CombatTrace.h"
 #include "ControlRules.h"
+#include "ControlStrategy.h"
 #include "FightListValue.h"
 #include "GameTime.h"
 #include "Group.h"
@@ -138,6 +139,7 @@ public:
         if (!bot || !tool)
             return false;
 
+        creaturesOnly = (CcOldActionName(spell, true) || CcOldActionName(spell, false)) && CcTacticActs(botAI);
         grouped = bot->GetGroup() != nullptr;
         mark = context->GetValue<Unit*>("rti cc target")->Get();
         target = context->GetValue<Unit*>("current target")->Get();
@@ -152,7 +154,7 @@ public:
 
     void CheckAttacker(Unit* unit, ThreatManager* /*threatMgr*/) override
     {
-        if (ended)
+        if (ended || (creaturesOnly && unit->GetCharmerOrOwnerPlayerOrPlayerItself()))
             return;
         ++judged;
         // Read apart from the judging, which may refuse the unit before it comes to the own control
@@ -379,6 +381,7 @@ private:
     Player* bot = nullptr;
     uint32 spellId = 0;
     SpellInfo const* tool = nullptr;
+    bool creaturesOnly = false;  // the Cc tactic acts and this tool is its own at players and their pets
     bool grouped = false;
     bool ended = false;
     bool ownRunsOut = false;  // the own control on a unit is due for its renewal

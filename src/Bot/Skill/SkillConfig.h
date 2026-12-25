@@ -26,8 +26,8 @@ struct SkillConfig
     // Distribution (normal or uniform) and its parameters: a bot's fixed percentile maps to its skill through it.
     // Mean (1-99) and Sd (0.1-100) shape the normal one and are not in conf.dist; Min and Max (1-99, Max at least
     // Min) bound the uniform one.
-    std::string Distribution = "normal";
-    bool DistributionUniform = false;  // derived from Distribution
+    std::string Distribution = "uniform";
+    bool DistributionUniform = true;  // derived from Distribution
     float Mean = 50.0f;
     float Sd = 15.0f;
     float Min = 1.0f;

@@ -4,28 +4,43 @@
  * or (at your option) any later version.
  */
 
-#ifndef _PLAYERBOT_NATURALREACTIONCONFIG_H
-#define _PLAYERBOT_NATURALREACTIONCONFIG_H
+#ifndef _PLAYERBOT_REACTIONPARAMS_H
+#define _PLAYERBOT_REACTIONPARAMS_H
 
+#include <algorithm>
 #include <array>
-#include <string>
+#include <functional>
 
 #include "Define.h"
 #include "TacticIds.h"
 
-// The numbers of the natural reaction (Playerbots.Natural.Reaction.*, PlayerbotAIConfig::NaturalReaction), kept apart
-// from NaturalReaction.h so that the model can change without rebuilding every PlayerbotAIConfig.h user.
+// The numbers of the natural reaction (NaturalReaction.h has the model). In every fight a bot with a skill answers what
+// it sees only after a human reaction time: log-normal, with the median and the log-space sigma lerped from skill 1 to
+// 99 (along Playerbots.Skill.CurveExponent), at least MinMs, drawn once per event. An event behind the bot (outside
+// ConeDegrees) and one of another category than the one it last answered (within FocusTimeoutMs) cost more.
+// The medians are the plan's estimate, about 220 ms at skill 99 and 850 ms at 20. Sigma 0.25 is the spread of a simple
+// visual reaction (about 6 % of the draws at skill 99 are raised to the minimum), 0.45 that of a choice under load.
 
-// The structure of a reaction: one known answer, a choice between real options, or an event the bot predicted
+// The structure of a reaction: one known answer, a choice between real options, or an event the bot expected
+// (Anticipated) or expected otherwise (Misled)
 enum class ReactionType : uint8
 {
     Simple = 0,
     Choice,
-    Anticipated
+    Anticipated,
+    Misled
+};
+
+// What the bot expected before the event: nothing, this, or something else
+enum class ReactionExpects : uint8
+{
+    Nothing = 0,
+    This,
+    Other
 };
 
 // How hard the answer is to give: a common button, a rare one (defensive cooldowns, crowd-control breaks), an action
-// on the focus target (G4e) or on a new target (a unit other than the bot's target)
+// on a focus target (priced, but no action is at it now) or on a new target (a unit other than the bot's target)
 enum class ReactionEase : uint8
 {
     Common = 0,
@@ -45,7 +60,7 @@ enum class ReactionThinkDepth : uint8
 };
 
 // Reaction types (G0h3): each part has prices at attribute 1
-// and 99 (Playerbots.Skill.Attributes.*; with their defaults every ability is the skill), lerped along
+// and 99 (Playerbots.Skill.Attributes.*), lerped along
 // Playerbots.Skill.CurveExponent. Every cost is added once to the event's due time (Reaction.h). The
 // playerbots.reaction trace has one line when an event gets its answer's price ("open": category, kind, unit and id of
 // its key, at (dated from), due, draw, missed, type (0 simple, 1 choice, 2 anticipated), options, load (other open
@@ -59,7 +74,7 @@ enum class ReactionThinkDepth : uint8
 //   (0-100) more miss share; an event that outranks every pending one (interrupt, defensive, cc break, dispel,
 //   crowd control, target switch) keeps TopProtect (0-1) of both off.
 // Ease (Dexterity): the price of the answer's button: Common (interrupts, dispels, crowd control) < Rare
-//   (defensive cooldowns, cc breaks, strangulate, mass dispel) < Focus (an action on the focus target, G4e;
+//   (defensive cooldowns, cc breaks, strangulate, mass dispel) < Focus (no action is priced at it now;
 //   below FocusDexterity, 1-99, a new target's price) < NewTarget (a target switch, or an action on an enemy
 //   other than the bot's target). Each price is raised to 1 ms above the one before at both ends if needed, so
 //   the order holds at every Dexterity.
@@ -67,28 +82,22 @@ enum class ReactionThinkDepth : uint8
 //   the Deep check (charged by later tactics, which take it DeepPercent, 0-100, of the time); PatienceWaitMs
 //   (Patience trait 0 and 100, straight line) is how long a bot waits for a better moment (read by later
 //   tactics).
-// Anticipate (Foresight): an interrupt the opponent memory predicts (the enemy cast the same spell the time
-//   before) saves Share (0-0.95) of the draw, never below MinMs; it is no choice.
-// Reeval (the user's notes of 2026-10-30): Enable stops the bot's own cast (MinOwnRemainingMs or more left) for
-//   a kick of its target's cast of at least ImportantCastMs (a stand-in for judging the spell) that the own
-//   cast would end too late for, once its reaction to the cast bar is over (draw and shortcut think cost, end
-//   to end from the bar's start) and its interrupt is ready; the kick follows in the same check. Once per enemy
-//   cast; after a stop the kick did not follow (its trigger or a higher action picked something else) none for
-//   30 s. An opt-in stand-in until G5b's judgement: it never weighs the own cast (a heal on a dying partner is
-//   stopped too). A kick that a bot busy with its own cast, the kick's cooldown or the GCD would land only
-//   within BusyMarginMs of the cast's end or after it is dropped, when being busy is what makes it late (one
-//   late from its reaction alone is tried). The trace's busy field: 1 stopped its own cast for the kick, 2
-//   skipped; own: ms of own cast within the event.
+// Anticipate (Foresight): before an enemy's cast the bot expects the spell it saw it cast the time before. Right,
+//   that saves Share (0-0.95) of the draw, never below MinMs, and is no choice; wrong, it costs WrongShare of it.
+//   Skill lowers what a wrong expectation costs and hardly raises what a right one gives. WrongShare is nowhere
+//   below Share, so against an enemy that mixes two spells evenly nobody gains by expecting.
+// Reeval (the user's notes of 2026-10-30): the numbers of two rules. The own cast stops for a kick of an important
+//   enemy cast it would end too late for (CastBreakRules.h). And a kick that a bot busy with its own cast, the
+//   kick's cooldown or the GCD would land only within BusyMarginMs of the cast's end or after it is dropped, when
+//   being busy is what makes it late (one late from its reaction alone is tried). The trace's busy field: 2 is
+//   such a kick; own: ms of own cast within the event.
 // Memory (DT.12): per bot and match (cleared when it ends), the cast bars the bot sees on its target and
 //   attackers (at most 8 enemies) at its own checks; a bar gone before its end without a visible interrupt
 //   (school lock, silence, stun, fear, death) is a cancel. The fake rate counts from MinCasts (1-100) casts; a
 //   bar gone within EndToleranceMs of its end finished. Anticipate reads it.
 // Movement: avoid aoe as a reaction, stamped with the ground effect's start (a trap or trigger NPC: the first
 //   look); every bot has it where the steering layer asks the engine's multipliers about avoid aoe (CF.115).
-// Times 0-10000 ms. On a running server .reload config: changed prices reach a logged-in
-// bot at its next skill load. .playerbots tactics show <bot> lists the bot's prices.
-// The prices are tuning values (Playerbots.Natural.Reaction.<Part>.*, config table rows in NaturalReactionConfig.cpp)
-// without a conf.dist line; `playerbots config Playerbots.Natural.Reaction` prints each with its default and bounds.
+// .playerbots tactics show <bot> lists the bot's prices.
 
 // G0h3's parts with their prices at attribute 1 and 99 (lerped along Playerbots.Skill.CurveExponent)
 struct ReactionChoiceParams  // Wisdom
@@ -134,17 +143,19 @@ struct ReactionThinkParams  // Wisdom (depth and cost), Patience (waiting)
 
 struct ReactionAnticipateParams  // Foresight
 {
-    // The share of the draw a predicted event saves (never below MinMs)
-    float ShareAt1 = 0.1f;
-    float ShareAt99 = 0.5f;
+    // The share of the draw an expected event saves (never below MinMs)
+    float ShareAt1 = 0.15f;
+    float ShareAt99 = 0.15f;
+    // The share of the draw it takes longer when the bot expected another
+    float WrongShareAt1 = 0.4f;
+    float WrongShareAt99 = 0.15f;
 };
 
 // The busy bot (G0h3-b; the user's DT.11 addendum, 2026-10-30)
 struct ReactionReevalParams
 {
-    // Stop the bot's own cast for a kick of an important enemy cast (at least ImportantCastMs: a stand-in for G5b's
-    // judgement) when the own cast has MinOwnRemainingMs left and would end too late for the kick; once per enemy cast
-    bool Enable = false;
+    // The own cast stops for a kick of an important enemy cast (at least ImportantCastMs) when it has MinOwnRemainingMs
+    // left and would end too late for the kick (CastBreakRules.h)
     uint32 ImportantCastMs = 1500;
     uint32 MinOwnRemainingMs = 300;
     // No kick that a bot busy with its own cast or GCD could land only within BusyMarginMs of the enemy cast's end,
@@ -188,21 +199,12 @@ struct ReactionParams
     ReactionMemoryParams Memory;
 };
 
-template <typename Struct>
-struct ConfigFamily;
+// The numbers every bot reacts by. They are settled (VS16): a test of others changes them here
+inline constexpr ReactionParams REACTION_PARAMS{};
 
-// The config table families (NaturalReactionConfig.cpp): the base keys, then one family per part
-extern ConfigFamily<ReactionParams> const ReactionFamily;
-extern ConfigFamily<ReactionChoiceParams> const ReactionChoiceFamily;
-extern ConfigFamily<ReactionLoadParams> const ReactionLoadFamily;
-extern ConfigFamily<ReactionEaseParams> const ReactionEaseFamily;
-extern ConfigFamily<ReactionThinkParams> const ReactionThinkFamily;
-extern ConfigFamily<ReactionAnticipateParams> const ReactionAnticipateFamily;
-extern ConfigFamily<ReactionReevalParams> const ReactionReevalFamily;
-extern ConfigFamily<ReactionMemoryParams> const ReactionMemoryFamily;
-
-// The one instance (NaturalReactionConfig.cpp), filled by the config walk. Only PlayerbotAIConfig's constructor calls
-// this: readers use sPlayerbotAIConfig.NaturalReaction.
-ReactionParams& ReactionParamsStorage();
+static_assert(REACTION_PARAMS.BehindMinMs <= REACTION_PARAMS.BehindMaxMs);
+static_assert(REACTION_PARAMS.SwitchMinMs <= REACTION_PARAMS.SwitchMaxMs);
+static_assert(std::ranges::is_sorted(REACTION_PARAMS.Ease.MsAt1, std::less_equal{}) &&
+              std::ranges::is_sorted(REACTION_PARAMS.Ease.MsAt99, std::less_equal{}));
 
 #endif
