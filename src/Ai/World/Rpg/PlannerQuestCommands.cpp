@@ -769,11 +769,14 @@ void SendTakeAnswer(ChatHandler* handler, QuestIndex const& quests, QuestRecord 
                                     listed ? "lists it" : "does not list it");
         break;
     }
+    // The planner's own reasons beside the game's
+    std::string const reach = std::string(StandingInReach(bot, record, *proto) ? "" : " no_standing") +
+                              (SkillsInReach(bot, record) ? "" : " no_skill");
     // One short line led by the command's word and the bot's name (the scenario runner logs 140 characters of it)
-    handler->PSendSysMessage("PLANNER answer {} quest {} level {}: game {}{}, planner {} ({}), giver {}",
+    handler->PSendSysMessage("PLANNER answer {} quest {} level {}: game {}{}, planner {} ({}){}, giver {}",
                              bot->GetName(), record.id, bot->GetLevel(), game ? "yes" : "no",
                              failing.empty() ? "" : Acore::StringFormat(" ({})", failing),
-                             planned ? "holds it" : "lacks it", snapshot.takeable.size(), shown);
+                             planned ? "holds it" : "lacks it", snapshot.takeable.size(), reach, shown);
 }
 }  // namespace
 

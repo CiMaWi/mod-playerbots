@@ -83,8 +83,8 @@ QuestExec::Step Next(QuestRecord const& quest, bool holds, bool met)
     auto const open = [&](std::int32_t slot)
     { return QuestFetch::IsFetch(slot) ? QuestFetch::ToFetch(quest, slot, holds, log) : log(slot); };
     return QuestExec::Next(
-        quest, {true, false}, open, MAP, 100.0f, 100.0f, ALLIANCE, [](std::uint16_t) { return true; }, {}, {},
-        [](std::vector<QuestExec::Candidate> const&) { return -1; });
+        quest, {true, false}, open, MAP, 100.0f, 100.0f, ALLIANCE, [](std::uint16_t, std::uint16_t) { return true; },
+        {}, {}, [](std::vector<QuestExec::Candidate> const&) { return -1; });
 }
 
 void Dropped()
