@@ -51,7 +51,7 @@ struct Sum
     std::uint32_t lastTick{0};   // the game's ms stamp of the last tick; 0 = none yet
 };
 
-// The bot's sums, one per quest it worked on an order (GoalApply::BotGoals::stalls; a reset of the AI starts anew)
+// The bot's sums, one per quest it worked on an order (GoalApply::BotGoals::questStalls)
 struct Sums
 {
     std::vector<Sum> quests;

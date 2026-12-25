@@ -24,8 +24,9 @@ namespace
 // carry no conjured flag
 constexpr uint32 MANA_GEM_LIMIT_CATEGORY = 4;
 constexpr uint32 ITEM_HEARTHSTONE_ENTRY = 6948;
+}  // namespace
 
-WorldTravel::RoomFacts FactsOf(Player* bot, ItemTemplate const& proto)
+WorldTravel::RoomFacts WorldTravel::RoomFactsOf(Player* bot, ItemTemplate const& proto)
 {
     WorldTravel::RoomFacts facts;
     facts.OwnedQuestItem = OwnsQuestItem(bot, proto);
@@ -44,7 +45,6 @@ WorldTravel::RoomFacts FactsOf(Player* bot, ItemTemplate const& proto)
     facts.VendorPrice = proto.SellPrice != 0;
     return facts;
 }
-}  // namespace
 
 WorldTravel::RoomCandidates WorldTravel::CarriedCandidates(PlayerbotAI* botAI)
 {
@@ -77,7 +77,7 @@ WorldTravel::RoomCandidates WorldTravel::CarriedCandidates(PlayerbotAI* botAI)
         SpaceCandidate candidate;
         ItemTemplate const* proto = item->GetTemplate();
         bool const inKeptStock = keptStock.Take(item);
-        candidate.Protected = inKeptStock || !InGeneralSlot(bot, item) || StaysInBags(FactsOf(bot, *proto));
+        candidate.Protected = inKeptStock || !InGeneralSlot(bot, item) || StaysInBags(RoomFactsOf(bot, *proto));
         if (!candidate.Protected)
         {
             ItemUsage const usage = AI_VALUE2(ItemUsage, "item usage", item->GetEntry());

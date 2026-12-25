@@ -8,7 +8,6 @@
 #define PLAYERBOTS_RPGMEMOS_H
 
 #include <cfloat>
-#include <unordered_map>
 #include <vector>
 
 #include "Define.h"
@@ -33,7 +32,8 @@ struct QuestSceneMemo
 };
 
 // The RPG actions' memos of the bot (PlayerbotAI::rpgMemos): the ghost's searches, the quest giver
-// talked to. A reset starts them fresh (StatusEnd::ResetOf); failed attempts are travel's record (BotTravel::Failures)
+// talked to. A reset starts them fresh (StatusEnd::ResetOf); it keeps the failed attempts, which are travel's record
+// (BotTravel::Failures)
 struct RpgMemos
 {
     // GHOST (SpiritHealerAction): the last spirit healer search
@@ -50,8 +50,6 @@ struct RpgMemos
     ObjectGuid questGiver;  // giver the bot is walking to or talking with
     uint32 questGiverSince{0};
     uint32 questGiverLastTry{0};
-    // Givers skipped -> when: until their time ran out (QuestExec::GiverSkipped) or the next IDLE
-    std::unordered_map<ObjectGuid, uint32> skippedQuestGivers;
     // The last look for a giver or an ender to call (NewRpgQuestCall.cpp), and the last call: when, whom
     uint32 callLookAt{0};
     uint32 calledAt{0};

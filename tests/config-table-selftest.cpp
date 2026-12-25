@@ -546,7 +546,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(PopulationFollowFamily, 1, "Population follow");
         visit(WorldPvpFamily, 4, "World PvP");
         visit(WorldPvpEnthusiasmFamily, 39, "World PvP enthusiasm");
-        visit(WorldTravelFamily, 19, "World travel");
+        visit(WorldTravelFamily, 18, "World travel");
         visit(PvpGearFamily, 5, "PvP gear");
         visit(ArenaRecruitFamily, 8, "Arena recruit");
         visit(ArenaTeamFamily, 27, "Arena team");
@@ -995,8 +995,8 @@ void TestWorldFamilies()
     Check(ladder.Role == 0 && ladder.ServerId.empty() && ladder.DepartTimeoutSeconds == 600 &&
               ladder.ContactMinutes == 15 && ladder.Teams2v2 == 60 && ladder.Teams3v3 == 40 && ladder.Teams5v5 == 20 &&
               ladder.KeptTeams == 3 && ladder.TeamBots() == 340 && !matchmaker.Enable &&
-              matchmaker.DelayMinSeconds == 3 && matchmaker.DelayMaxSeconds == 8 && matchmaker.MmrWidth == 150 && matchmaker.Skirmish &&
-              ladderEmpty.missingWarnings.size() == 11,
+              matchmaker.DelayMinSeconds == 3 && matchmaker.DelayMaxSeconds == 8 && matchmaker.MmrWidth == 150 &&
+              matchmaker.Skirmish && ladderEmpty.missingWarnings.size() == 11,
           "ladder: the defaults; the role, the server id and the eight listed tuning keys warn when missing");
     FakeReader ladderReader;
     ladderReader.values = {{"Playerbots.Ladder.Role", "7"},

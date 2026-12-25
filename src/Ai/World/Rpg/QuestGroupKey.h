@@ -89,6 +89,9 @@ inline std::uint64_t InputsKey(Snapshot const& snapshot, Goals::Situation const&
     for (std::uint32_t const node : situation.remembered.shut)
         mix(node);
     mix(situation.remembered.shut.size());
+    for (std::uint32_t const node : situation.remembered.lone)
+        mix(node);
+    mix(situation.remembered.lone.size());
     for (EmptiedNode const& emptied : situation.remembered.emptied)
         mix(emptied.node);
     mix(situation.remembered.emptied.size());

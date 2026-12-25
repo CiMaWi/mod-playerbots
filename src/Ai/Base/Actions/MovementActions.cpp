@@ -22,6 +22,7 @@
 #include "Corpse.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "FleeRules.h"
 #include "G3D/Vector3.h"
 #include "GameObject.h"
 #include "GoToRules.h"
@@ -1051,9 +1052,6 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         return false;
     }
 
-    if (target->IsFriendlyTo(bot) && bot->IsMounted() && AI_VALUE(GuidVector, "all targets").empty())
-        distance += angle;
-
     if (!bot->InBattleground() && beside())
     {
         // botAI->TellError("No need to follow");
@@ -1416,7 +1414,8 @@ void MovementAction::SearchForBestPath(float x, float y, float z, float& modifie
     bool const pointsGround = std::fabs(nearZ - z) < 0.5f;
     best.emplace(bot);
     search(*best, nearZ);
-    float min_length = best->getPathLength();
+    // A search with no points (no ground found at the height asked for) is no way for a probe to be shorter than
+    float min_length = best->GetPath().empty() ? std::numeric_limits<float>::max() : best->getPathLength();
     if (best->GetPathType() & typeOk)
     {
         modified_z = nearZ;
@@ -1755,7 +1754,7 @@ bool MovementAction::CheckLastFlee(float curAngle, std::list<FleeInfo>& infoList
         }
         float revAngle = Position::NormalizeOrientation(info.angle + M_PI);
         // angle too close
-        if (fabs(revAngle - curAngle) < M_PI / 4)
+        if (FleeRules::HeadingsWithin(revAngle, curAngle, M_PI / 4))
         {
             return false;
         }

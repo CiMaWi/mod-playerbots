@@ -3137,6 +3137,19 @@ void PersonsAcross()
     Check(freeOff == 0, "persons (GR13 invariant 3): every free plan is the build without the pin and never no plan; " +
                             std::to_string(freeOff) + " off");
 }
+// CN.40: danger nobody judged keeps a lone bot's field work away; no party inherits it from a member
+void LoneDanger()
+{
+    NodeMemory member;
+    member.dry = {3};
+    member.shut = {4};
+    member.lone = {1, 5};
+    NodeMemory joined;
+    GroupRoute::Detail::JoinMemory(joined, member);
+    Check(DryAlone(member) == std::vector<std::uint32_t>{1, 3, 5} && joined.dry == member.dry &&
+              joined.shut == member.shut && joined.lone.empty(),
+          "lone danger: dry for the bot alone, not joined into a party's memory (mutant: JoinMemory takes `lone`)");
+}
 }  // namespace
 
 // Groups and guilds WS3a: elite quests against the party's fight strength. Level-10 members at the login prior and full
@@ -3591,6 +3604,7 @@ int main(int argc, char** argv)
     CraftQuestTaken();
     EliteQuests();
     EliteReach();
+    LoneDanger();
     DangerMemory();
     CampAsk();
     GeneratedWorlds(seed);

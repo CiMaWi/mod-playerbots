@@ -1165,7 +1165,8 @@ void PlayerbotAI::SetActionDuration(Action const* action)
     if (!action)
         return;
 
-    if (action->IsReaction())
+    // A meal taken as a reaction must not stop the bot's other reactions: its length is a main delay
+    if (action->IsReaction() && !dynamic_cast<UseItemAction const*>(action))
     {
         if (reactionEngine)
             reactionEngine->SetReactionDuration(action);
@@ -2376,6 +2377,7 @@ void PlayerbotAI::DoNextAction(bool min)
         aiObjectContext->GetValue<LootObject>("loot target")->Set(LootObject());
         // A dead bot's flight from enemy players is over, one under way too; it may flee again in its next PvP combat
         aiObjectContext->GetValue<FleeRules::Flight&>("flee flight")->Get() = FleeRules::Flight();
+        RestToFullAction::EndHealFirst(this);  // CN24h: after the rise the recovery is the bot's rest
 
         // The dead engine has no battleground strategy, so its "dead" trigger cannot reset this route.
         if (Battleground* bg = bot->GetBattleground())

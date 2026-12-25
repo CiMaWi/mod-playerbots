@@ -20,6 +20,7 @@
 #include "BotAttributes.h"
 #include "BotKind.h"
 #include "BotKindRules.h"
+#include "BotStores.h"
 #include "Config.h"
 #include "ConfigTables.h"
 #include "FleeConfig.h"
@@ -783,7 +784,6 @@ bool PlayerbotAIConfig::Initialize()
     }
     DisableDeathKnightLogin = sConfigMgr->GetOption<bool>("Playerbots.DisableDeathKnightLogin", 0);
     LimitTalentsExpansion = sConfigMgr->GetOption<bool>("Playerbots.LimitTalentsExpansion", 0);
-    LoadoutSwapMargin = sConfigMgr->GetOption<float>("Playerbots.Loadout.Swap.Margin", LoadoutRules::SWAP_MARGIN);
     // The activity ladder is gone (CS24b): a config that still throttles is told once
     if (sConfigMgr->GetOption<int32>("Playerbots.BotActiveAlone", 100) < 100 ||
         sConfigMgr->GetOption<bool>("Playerbots.botActiveAloneSmartScale", false))
@@ -927,6 +927,12 @@ bool PlayerbotAIConfig::Initialize()
     BotKind::LoadLivingWorld();
 
     SelfBotLevel = sConfigMgr->GetOption<int32>("Playerbots.SelfBotLevel", 1);
+
+    // Before CreateRandomBots: a new character may get a deleted one's guid and would inherit its rows
+    uint32 const sweepStart = getMSTime();
+    BotStores::SweepPlayerbotsRows(CharacterDatabase.GetConnectionInfo()->database);
+    LOG_INFO("server.loading", ">> Swept the playerbots rows of deleted characters in {} ms",
+             GetMSTimeDiffToNow(sweepStart));
 
     RandomPlayerbotFactory::LoadLocalizedNameColumns();
     RandomPlayerbotFactory::CreateRandomBots();

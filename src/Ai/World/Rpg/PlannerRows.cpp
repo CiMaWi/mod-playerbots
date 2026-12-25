@@ -19,17 +19,21 @@
 
 #include "AiObjectContext.h"
 #include "BankMailState.h"
+#include "BotTravel.h"
 #include "ClassQuestRules.h"
 #include "CompanyWishes.h"
 #include "DungeonWishRules.h"
 #include "EventLog.h"
+#include "FailedAttemptRules.h"
 #include "FriendMgr.h"
+#include "GameTime.h"
 #include "GoalInterface.h"
 #include "GoalModelLog.h"
 #include "GroupPurposeMgr.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
 #include "Log.h"
+#include "NewRpgInternal.h"
 #include "NodeOffers.h"
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
@@ -46,6 +50,7 @@
 #include "ProfessionConfig.h"
 #include "QuestFailRecord.h"
 #include "QuestGroupRules.h"
+#include "QuestLogWalk.h"
 #include "SessionRules.h"
 #include "SkillPathLive.h"
 #include "StrengthBuy.h"
@@ -108,11 +113,8 @@ void RecordPerf(std::uint64_t computeUs, std::uint64_t waitUs)
         row->Record(computeUs);
 }
 
-// How long a planner goal's key stays blocked (GoalApply::BlockKey, questing WQ6b)
-uint32 BlockMs() { return sPlayerbotAIConfig.WorldTravel.PlannerBlockMinutes * MINUTE * IN_MILLISECONDS; }
-
 // Groups-guilds WS16d-1 (WS.40): a danger entry's row, `quest_field danger_mark` (written; reason the order's word) or
-// `danger_clear` (reason `held`, `level`, `expired`; WS20e: `evicted`, pushed out of the MAX_DANGER); value the node,
+// `danger_clear` (reason GoalApply::DangerCleared::why; WS20e: `evicted`, pushed out of the book); value the node,
 // alternatives the fight's strength in ordinary creatures and the level it was judged at (WS20e2: the mark's own row,
 // NoteDangerJudged, adds `own`)
 void LogDanger(Player* bot, std::string_view choice, std::string_view reason, DangerNode const& entry)
@@ -123,14 +125,49 @@ void LogDanger(Player* bot, std::string_view choice, std::string_view reason, Da
         {{"strength", static_cast<float>(entry.strength) / PER_CREATURE}, {"level", static_cast<float>(entry.level)}});
 }
 
-// The bot's danger entries a level-up or the block time cleared, each with its row (GoalApply::LapseDanger), before
-// the memory is read
-void LapseDanger(Player* bot, GoalApply::BotGoals& goals, uint32 now)
+// The book of failures' clock
+std::uint64_t GameMs() { return GameTime::GetGameTime().count() * 1000ULL; }
+
+// The credits since the last call, the quests that left the log and the judged dangers that ended, these with a row:
+// before the book is read, and around each write to it (FailureBook::ReadProgress)
+void SettleFailures(Player* bot, GoalApply::BotGoals& goals)
 {
-    if (goals.danger.empty())
+    if (FailureBook::Empty(goals.failures) && goals.dangerCleared.empty())
         return;
-    for (GoalApply::DangerLapsed const& lapsed : GoalApply::LapseDanger(goals, bot->GetLevel(), now, BlockMs()))
-        LogDanger(bot, "danger_clear", GoalApply::DangerLapseWord(lapsed.cause), lapsed.entry);
+    std::uint64_t const now = GameMs();
+    FailureBook::ReadProgress(
+        goals.failures, [bot](uint32 quest)
+        { return InLog(bot, quest) ? std::optional(NewRpgInternal::QuestProgress(bot, quest)) : std::nullopt; }, now);
+    GoalApply::NoteEnded(goals, bot->GetLevel(), now);
+    for (GoalApply::DangerCleared const& cleared : std::exchange(goals.dangerCleared, {}))
+        LogDanger(bot, "danger_clear", cleared.why, cleared.entry);
+}
+
+NodeMemory NodesNow(Player* bot, GoalApply::BotGoals& goals)
+{
+    SettleFailures(bot, goals);
+    return GoalApply::RememberedNodes(goals, bot->GetLevel(), GameMs(), getMSTime());
+}
+
+FailureBook::RefusedQuests QuestsNow(Player* bot, GoalApply::BotGoals& goals)
+{
+    SettleFailures(bot, goals);
+    return FailureBook::QuestsRefused(
+        goals.failures, bot->GetLevel(),
+        [bot](uint32 quest) { return bot->GetQuestStatus(quest) == QUEST_STATUS_COMPLETE; },
+        [bot](uint32 quest) { return InLog(bot, quest); }, GameMs());
+}
+
+GoalApply::FailedAt FailedNow(Player* bot) { return {LogNow(bot), getMSTime(), GameMs(), bot->GetLevel()}; }
+
+GoalApply::ErrandAt ErrandNow(Player* bot) { return {GameMs(), bot->GetLevel(), bot->GetMoney()}; }
+
+// CN.40: a place not reached is left as long as travel refuses it, when travel has an entry for it
+void TravelsEnd(PlayerbotAI* botAI, QuestOrder const& order, GoalApply::FailedAt& at)
+{
+    if (std::optional<uint32> const leftMs = ::FailedAttempts::PlaceRefusedMs(
+            botAI->GetTravel().Failures(), {order.mapId, order.x, order.y, order.z}, at.nowMs))
+        at.endsMs = at.gameMs + *leftMs;
 }
 
 Place PlaceOf(Player* bot) { return {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}; }
@@ -143,7 +180,7 @@ std::atomic<uint64> planWaits{0};         // idle stretches that waited for a co
 std::atomic<uint64> scopeRefused{0};      // a bot found out of scope right before its job
 std::atomic<uint64> stalledSkips{0};      // an option not started: its key stalled (GoalApply::MayStart)
 std::atomic<uint64> switchNotStarted{0};  // a switch or a fallback's plan started nothing: no executor, stall, refusal
-std::atomic<uint64> retrySkips{0};        // an interlude passed over: its kind failed within the retry time (WT63c)
+std::atomic<uint64> retrySkips{0};        // an interlude passed over: it failed a while ago (GoalApply::ErrandWaits)
 std::array<std::atomic<uint64>, static_cast<std::size_t>(GoalApply::Fallback::Count)> fallbacks{};
 
 std::mutex viewsMutex;

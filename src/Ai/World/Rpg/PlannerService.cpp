@@ -233,7 +233,7 @@ void EndLeftTrip(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals)
         return;
     goals.route.tripLeft = 0;
     if (std::optional<QuestOrder> const order = goals.route.running)
-        GoalApply::EndRouteOrder(goals, *order, QuestOrderEnd::Replaced, LogNow(bot), getMSTime(), BlockMs(), false);
+        GoalApply::EndRouteOrder(goals, *order, QuestOrderEnd::Replaced, FailedNow(bot), false);
     RpgStatus::End(botAI, StatusEnd::Outcome::Interrupted, {.word = STOP_LEFT_WORD});
 }
 
@@ -547,8 +547,8 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     at.leaves = !bot->GetMap()->Instanceable();
     if ((goals.route.running && !goals.route.farOrder) || WorldLog::Active())
     {
-        LapseDanger(bot, goals, now);
-        at.memory = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
+        at.memory = NodesNow(bot, goals);
+        at.alone = !bot->GetGroup();
         at.open = NewRpgInternal::OrderNeedOpen(botAI, bot);
         at.inLog = [bot](uint32 quest) { return InLog(bot, quest); };
     }
@@ -890,7 +890,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
         StepStallNet(botAI, bot, state, now);
         // Planner-3 PV6: a hold for a respawn ended: its nodes are no longer known empty, and a plan is asked
         std::vector<uint32> const back =
-            QuestAside::HoldsEnded(state.goals->aside, GameTime::GetGameTime().count() * 1000ULL);
+            QuestAside::HoldsEnded(state.goals->questRounds, GameTime::GetGameTime().count() * 1000ULL);
         if (!back.empty())
         {
             std::erase_if(state.goals->emptied, [&back](auto const& seen)
@@ -1006,8 +1006,8 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
 
     // The current goal goes on: the route's next order (questing WQ18b: StartRoute
     // gives the order again when its executor did not end it), or the goal an interlude interrupted. A goal whose
-    // executor ended ends its run (GoalApply::EndRun): its key stalls for the block time (BlockMs) when the log is as
-    // it was at its start, unless its status was ended from outside (GoalApply::NoteStatusEnd); its executor starting
+    // executor ended ends its run (GoalApply::EndRun): its key stalls when it made
+    // no progress, unless its status was ended from outside (GoalApply::NoteStatusEnd); its executor starting
     // again clears that mark
     if (goals.slot.Query().Is())
     {
@@ -1046,7 +1046,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
             (state.pending || state.snapshotDue))
             return {false, true, "awaits_plan"};
         if (goals.run.running && !Goals::IsInterlude(current.kind))
-            GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot, goals.run.kind));
+            GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), GameMs(), bot->GetLevel(), GainNow(bot, goals.run.kind));
         NoteStalled(bot, goals);
         std::uint32_t const behindMs = goals.slot.PreviousStartedMs();
         if (goals.slot.End(now))
@@ -1075,7 +1075,8 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
                 SituationChanged(botAI);
             }
             if (goals.run.running)
-                GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot, goals.run.kind));
+                GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), GameMs(), bot->GetLevel(),
+                                  GainNow(bot, goals.run.kind));
             NoteStalled(bot, goals);
             goals.slot.End(now);
         }
@@ -1233,10 +1234,11 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
     char const* const word = order == BridgeOrder::Errands     ? "errand"
                              : order == BridgeOrder::SetHearth ? "inn"
                                                                : WorldLog::STATUS_REASON_OTHER;
-    GoalApply::StartResult const result = GoalApply::StartActive(
-        goals, goal.kind, executor,
-        {GoalApply::GoalKey(goal, executor), LogNow(bot), XpNow(bot), false, now, BlockMs(), GainNow(bot, goal.kind)},
-        [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
+    GoalApply::StartResult const result =
+        GoalApply::StartActive(goals, goal.kind, executor,
+                               {GoalApply::GoalKey(goal, executor), LogNow(bot), XpNow(bot), false, GameMs(),
+                                bot->GetLevel(), GainNow(bot, goal.kind)},
+                               [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
     NoteStalled(bot, goals);
     if (result != GoalApply::StartResult::Started)
         return GoalApply::BridgeRefused(order);

@@ -89,7 +89,6 @@ struct RpgStatusCore
         else if (std::holds_alternative<NewRpgInfo::Idle>(info.data))
         {
             botAI->rpgMemos.questGiver.Clear();
-            botAI->rpgMemos.skippedQuestGivers.clear();
         }
     }
 };
@@ -275,15 +274,15 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
         botAI->GetTravel().NoteFailure("gather_no_walk", failure, 0);
     }
     // A gather status given up for danger (a refused way, a way blocked at its third stop, the leaving after a rise):
-    // its zone, the planned circuit's, plans no circuit for the planner's block time (professions WPC27c,
-    // Gather::DangerStall), so the next plan does not build it again from another of its stops. A trip to a greedy
-    // bot's place stalls that place's zone (economy EC36b): the span has the zone the trip began in. Not for a place
-    // given up because of a player: the record keeps the bot from its ground alone
+    // the book of failures refuses its zone, the planned circuit's (professions WPC27c), so the next plan does not
+    // build it again from another of its stops. A trip to a greedy bot's place refuses that place's zone (economy
+    // EC36b): the span has the zone the trip began in. Not for a place given up because of a player: the record keeps
+    // the bot from its ground alone
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data);
         gather && outcome == StatusEnd::Outcome::Danger && !note.here)
     {
         uint32 const planned = gather->visit.key.zone ? gather->visit.key.zone : gather->span.zone;
-        info.gatherStall.Note(planned ? planned : botAI->GetBot()->GetZoneId(), getMSTime());
+        Planner::NoteGatherDanger(botAI, planned ? planned : botAI->GetBot()->GetZoneId());
     }
     // A planned circuit's span enters the observed rate's tally (professions WPC13b)
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data))
@@ -365,7 +364,7 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
     }
     Planner::ResetPlanner(botAI, list);
     StatusEnd::ApplyReset(list.rpgMemos, botAI->rpgMemos);
-    botAI->GetTravel().ResetFailures(list.rpgMemos);  // the record of failed attempts with the memos
+    botAI->GetTravel().ResetFailures(list.failures);
     StatusEnd::ApplyReset(list.testConstraints, botAI->testConstraints);
     WorldLog::NoteStatus(botAI->GetBot(), oldStatus, info.GetStatus(), farTeleport ? "teleport" : "reset");
 }

@@ -773,6 +773,11 @@ void Merge(Order& pending, Order&& incoming)
         pending.sight = incoming.sight;
         pending.sightObject = incoming.sightObject;
     }
+    if (incoming.forget)  // applied before the memory below, which is posted later
+    {
+        pending.forget = true;
+        pending.rememberNode = 0;
+    }
     if (incoming.rememberNode)  // applied after the constraints: a release posted with it does not forget it
     {
         pending.rememberNode = incoming.rememberNode;

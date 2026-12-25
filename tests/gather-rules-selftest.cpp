@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "CatchUpRules.h"
+#include "FailureBook.h"
 #include "GatherMemoryState.h"
 #include "GatherRules.h"
 #include "WayKillRules.h"
@@ -2633,7 +2634,7 @@ void PoolSearchChecks()
 // note each plan) and every circuit it gets is refused for danger
 enum class DangerRule : std::uint8_t
 {
-    ZoneStall,  // the rule: the zone plans no circuit for the block time (Gather::DangerStall)
+    ZoneStall,  // the rule: the book of failures refuses the zone, which plans no circuit
     RingHold    // control: every stop of the refused circuit held in the respawn ring (WPC27c's first repair)
 };
 
@@ -2646,12 +2647,27 @@ struct RefusalTrace
     bool otherZone{true};    // within it, a plan in another zone gets its circuit
 };
 
+// The entry Planner::NoteGatherDanger writes
+Planner::FailureBook::Added NoteZoneDanger(Planner::FailureBook::Book& book, std::uint32_t zone, std::uint32_t nowMs)
+{
+    Planner::FailureBook::Failure failure;
+    failure.subject = {Planner::FailureBook::SubjectKind::Zone, zone};
+    failure.cause = Planner::FailureBook::Cause::GatherDanger;
+    return Planner::FailureBook::Add(book, failure, nowMs);
+}
+
+bool ZoneRefused(Planner::FailureBook::Book const& book, std::uint32_t zone, std::uint32_t nowMs)
+{
+    std::vector<std::uint32_t> const zones = Planner::FailureBook::ZonesRefused(book, 0, nowMs);
+    return std::binary_search(zones.begin(), zones.end(), zone);
+}
+
 // The plan's order (GatherLive.cpp FillGatherSight, FillGatherCircuit): a stalled zone plans no circuit, before sight
 std::vector<std::uint32_t> PlanInZone(std::vector<Node> const& nodes, Gather::Memory const& memory,
-                                      Gather::DangerStall const& stall, std::uint32_t zone,
-                                      std::vector<std::uint32_t> const& up, std::uint32_t nowMs, std::uint32_t blockMs)
+                                      Planner::FailureBook::Book const& book, std::uint32_t zone,
+                                      std::vector<std::uint32_t> const& up, std::uint32_t nowMs)
 {
-    if (stall.Holds(zone, nowMs, blockMs))
+    if (ZoneRefused(book, zone, nowMs))
         return {};
     std::vector<std::uint32_t> down;
     for (Gather::Memory::Entry const& entry : memory.ring)
@@ -2684,11 +2700,11 @@ RefusalTrace RefusalLoop(DangerRule rule)
     std::uint32_t constexpr ZONE = 17;
     RefusalTrace trace;
     Gather::Memory memory;
-    Gather::DangerStall stall;
+    Planner::FailureBook::Book book;
     std::vector<std::pair<std::uint32_t, std::vector<std::uint32_t>>> refused;
     for (std::uint32_t now = START; now < END; now += STEP)
     {
-        std::vector<std::uint32_t> const plan = PlanInZone(nodes, memory, stall, ZONE, {}, now, BLOCK);
+        std::vector<std::uint32_t> const plan = PlanInZone(nodes, memory, book, ZONE, {}, now);
         for (auto const& [atMs, stops] : refused)
             if (now - atMs < BLOCK && shares(plan, stops))
                 ++trace.repeats;
@@ -2696,9 +2712,9 @@ RefusalTrace RefusalLoop(DangerRule rule)
             trace.back = true;
         if (!refused.empty() && now - refused.back().first < BLOCK)
         {
-            trace.sightHeld = trace.sightHeld &&
-                              !shares(PlanInZone(nodes, memory, stall, ZONE, all, now, BLOCK), refused.back().second);
-            trace.otherZone = trace.otherZone && !PlanInZone(nodes, memory, stall, ZONE + 1, {}, now, BLOCK).empty();
+            trace.sightHeld =
+                trace.sightHeld && !shares(PlanInZone(nodes, memory, book, ZONE, all, now), refused.back().second);
+            trace.otherZone = trace.otherZone && !PlanInZone(nodes, memory, book, ZONE + 1, {}, now).empty();
         }
         memory.Note(90000 + now / STEP, now, BLOCK);  // a take elsewhere: a respawn note
         if (plan.empty())
@@ -2706,7 +2722,7 @@ RefusalTrace RefusalLoop(DangerRule rule)
         refused.emplace_back(now, plan);
         ++trace.refusals;
         if (rule == DangerRule::ZoneStall)
-            stall.Note(ZONE, now);
+            NoteZoneDanger(book, ZONE, now);
         else
             for (std::uint32_t const stop : plan)
                 memory.Note(stop, now, BLOCK);
@@ -2723,6 +2739,15 @@ void DangerCases()
     Check(stall.back, "after the block time the refused circuit's stops come back");
     Check(stall.sightHeld, "within the block time a refused circuit stays out with all its points seen up");
     Check(stall.otherZone, "within the block time another zone's circuit is planned");
+    Planner::FailureBook::Book book;
+    std::uint32_t constexpr FIRST = Planner::FailureBook::FIRST_PAUSE_MS;
+    NoteZoneDanger(book, 17, 1000);
+    NoteZoneDanger(book, 18, 2000);
+    Check(ZoneRefused(book, 17, 3000) && ZoneRefused(book, 18, 3000), "two dangerous zones are both refused");
+    std::uint32_t const again = 1000 + FIRST;
+    NoteZoneDanger(book, 17, again);
+    Check(ZoneRefused(book, 17, again + 2 * FIRST - 1) && !ZoneRefused(book, 17, again + 2 * FIRST),
+          "the second refusal of a zone holds 20 minutes");
     RefusalTrace const ring = RefusalLoop(DangerRule::RingHold);
     Check(ring.repeats > 0,
           "control: held in the respawn ring of 32, a refused circuit's stops come back within the "

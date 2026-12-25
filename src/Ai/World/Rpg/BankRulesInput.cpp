@@ -738,6 +738,31 @@ uint32_t AuctionVendorPayout(Item const* item, uint32_t units)
     return VendorPayoutOf(item, item->GetTemplate(), units);
 }
 
+struct KeepReader::State
+{
+    ItemReader reader;
+};
+
+KeepReader::KeepReader(PlayerbotAI* botAI) : state(new State{ItemReader(botAI)}) {}
+
+KeepReader::~KeepReader() = default;
+
+KeepItemIn KeepReader::Read(Item const* item)
+{
+    return state->reader.Read(item, item->GetBagSlot(), item->GetSlot()).item;
+}
+
+bool WearableLater(Player const* bot, ItemTemplate const* proto)
+{
+    uint32 const level = std::max<uint32>(proto->RequiredLevel, bot->GetLevel());
+    return SlotsFor(bot, proto, level).first != NULL_SLOT && IsWearable(bot, proto, level);
+}
+
+bool AuctionMayHold(ItemTemplate const* proto, AuctionRules::Table const& reference)
+{
+    return MaybeAuctionStock(proto, reference);
+}
+
 KeepBotIn BuildKeepBot(Player const* bot)
 {
     KeepBotIn keepBot;
