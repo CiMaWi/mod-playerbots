@@ -46,7 +46,8 @@ struct TacticSuite
 
 // The suites; scope, cc and interrupt need the server (the command's parser, the spell store): Tactics.cpp runs them as
 // `.playerbots tactics selftest <name>`
-inline constexpr std::array<TacticSuite, 11> TACTIC_SUITES = {{
+// The compiler counts: a row too few left an empty suite after a merge
+inline constexpr auto TACTIC_SUITES = std::to_array<TacticSuite>({
     {"reaction", [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const& inputs)
      { RunReactionChecks(check, say, inputs.Reaction, inputs.CurveExponent); }},
     {"attributes",
@@ -77,7 +78,7 @@ inline constexpr std::array<TacticSuite, 11> TACTIC_SUITES = {{
      [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const&) { RunStrategyChecks(check, say); }},
     {"gate",
      [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const&) { RunGateChecks(check, say); }},
-}};
+});
 
 // Runs one suite: every failure and every line of the suite go to print with the prefix "TACTICS selftest <name>",
 // then the total; true when no check failed
