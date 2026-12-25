@@ -2151,23 +2151,25 @@ bool TestPlayerMgr::HandleBattlegroundQueueCommand(ChatHandler* handler, char co
 
     std::istringstream in(rest);
     std::string map;
-    in >> map;
+    std::string group;
+    in >> map >> group;
     ForcedGround const* const ground = FindForcedGround(map);
-    if (!ground)
-        return Fail(handler, "Usage: .playerbots testplayer battlegroundqueue [as=<test player>] ws|ab|av|ey|sa|ic");
+    if (!ground || (!group.empty() && group != "group"))
+        return Fail(handler,
+                    "Usage: .playerbots testplayer battlegroundqueue [as=<test player>] ws|ab|av|ey|sa|ic [group]");
 
-    return character->BattlegroundQueue(handler, ground->Type);
+    return character->BattlegroundQueue(handler, ground->Type, !group.empty());
 }
 
 // As the client's battleground window asks for the first match that has room
-bool TestPlayerMgr::Character::BattlegroundQueue(ChatHandler* handler, uint32 type)
+bool TestPlayerMgr::Character::BattlegroundQueue(ChatHandler* handler, uint32 type, bool asGroup)
 {
     Player* player = OnlinePlayer();
     if (!player)
         return Fail(handler, "No test player is online");
 
     WorldPacket packet(CMSG_BATTLEMASTER_JOIN, 8 + 4 + 4 + 1);
-    packet << player->GetGUID() << type << uint32(0) << uint8(0);
+    packet << player->GetGUID() << type << uint32(0) << uint8(asGroup);
     _session->HandleBattlemasterJoinOpcode(packet);
     if (!player->InBattlegroundQueueForBattlegroundQueueType(
             BattlegroundMgr::BGQueueTypeId(static_cast<BattlegroundTypeId>(type), 0)))

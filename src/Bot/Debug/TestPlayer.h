@@ -111,6 +111,7 @@ public:
     // that size with them, founded if missing); "leave" leaves the queue. The test player accepts every battleground
     // invite
     static bool HandleArenaQueueCommand(ChatHandler* handler, char const* args);
+    // Queues for a battleground, alone or with "group" as the leader of its group: the others come along
     static bool HandleBattlegroundQueueCommand(ChatHandler* handler, char const* args);
     // .playerbots testplayer charter [as=<test player>] <bot> guild|arena [check] (guilds WGU1c): the person's charter
     // offered to a bot through the test player's session. The charter is put into the core's store without the vendor
@@ -158,7 +159,7 @@ private:
         bool Trade(ChatHandler* handler, std::string const& botName);
         bool TradeOffer(ChatHandler* handler, uint32 copper);
         bool ArenaQueue(ChatHandler* handler, std::string const& partnerNames, bool rated);
-        bool BattlegroundQueue(ChatHandler* handler, uint32 type);
+        bool BattlegroundQueue(ChatHandler* handler, uint32 type, bool asGroup);
         bool Charter(ChatHandler* handler, std::string const& botName, uint8 type, bool check);
         bool OpenReadyCheck(ChatHandler* handler, std::string const& target);
         bool OrderSide(ChatHandler* handler, std::istringstream& words);
