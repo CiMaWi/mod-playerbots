@@ -46,8 +46,7 @@ struct JointRules
     bool uses{false};         // EC59b, EC62a: elixirs and glyphs only a player makes are wanted
     bool scrollWorth{false};  // ED2c: a scroll is worth a share of the purse and asked for by its price
     bool rateCeiling{false};  // ED1
-    MarketSim::AskRule asks{MarketSim::AskRule::Off};  // ED.2
-    bool vellum{true};                                 // no rule: vellum stands on offer, as on w7's shelf
+    bool vellum{true};        // no rule: vellum stands on offer, as on w7's shelf
     double salesStandFor{SALES_STAND_FOR};
 };
 constexpr JointRules JOINT_OFF{};
@@ -278,14 +277,11 @@ inline std::shared_ptr<MarketSim::Band const> LivingOf(MarketSim::Band band, dou
 inline MarketSim::Market JointMarket(JointRules const& rules, JointSources const& sources, double clockRate,
                                      std::uint32_t seed, double hours = RUN_HOURS)
 {
-    bool const seesAsks = rules.asks != MarketSim::AskRule::Off;
     MarketSim::Market market = CraftedUseMarket(sources.uses, sources.useGoods, sources.chain.index, clockRate, seed,
                                                 rules.uses, false, {&sources.glyphs});
-    ChainRules chainRules{rules.scrollWorth, rules.scrollWorth, 1.0, rules.vellum};
-    chainRules.seesAsks = seesAsks;
+    ChainRules const chainRules{rules.scrollWorth, rules.scrollWorth, 1.0, rules.vellum};
     MarketSim::Market chain = EnchantMarket(sources.chain, chainRules, clockRate, seed, hours);
     market.hours = hours;
-    market.asks = rules.asks;
     market.lastListing = rules.lastListing;
     market.measuresRates = true;
 
@@ -434,11 +430,6 @@ inline MarketSim::Market JointMarket(JointRules const& rules, JointSources const
     std::vector<MarketSim::Goods> gear = sources.pieceGoods;
     gear.insert(gear.end(), sources.chain.goods.begin(), sources.chain.goods.end());
     market.pieces = std::make_shared<JointPieces>(gear, sources.pieces, rules.askedPieces);
-
-    if (seesAsks)
-        for (MarketSim::BotSetup const& bot : market.bots)
-            if (auto const crafter = std::dynamic_pointer_cast<SaleCrafter>(bot.crafts))
-                crafter->SeeAsks();
     return market;
 }
 }  // namespace MarketStates

@@ -914,7 +914,6 @@ public:
             KnowRecipes();
     }
 
-    void SeeAsks() { _seesAsks = true; }  // economy EC53: its market view follows the open asks (sellersSeeAsks)
     void BuyNoInputs() { _buysInputs = false; }
 
     std::vector<MarketSim::Made> Casts(AuctionIndex::Snapshot const& snapshot,
@@ -1003,7 +1002,6 @@ protected:
     ::Market::View ViewOf(AuctionIndex::Snapshot const& snapshot) const
     {
         ::Market::View view{std::make_shared<AuctionIndex::Snapshot const>(snapshot), _fees, _config, {}};
-        view.sellersSeeAsks = _seesAsks;
         if (!_stacks.empty())
             view.lotOf = [this](std::uint32_t item) { return StackOf(item); };
         return view;
@@ -1040,8 +1038,7 @@ private:
     AuctionConfig _config;
     std::unordered_map<std::uint32_t, std::uint32_t> _stacks;  // the stack of an item listed (EC19); none: the whole
     bool _buysInputs{false};                                   // economy EC40a: Inputs answers
-    bool _seesAsks{false};
-    std::vector<Recipes::Recipe const*> _made;  // the known recipes that make a product from reagents
+    std::vector<Recipes::Recipe const*> _made;                 // the known recipes that make a product from reagents
 };
 
 // The one source for every bot that holds reagents or buys inputs

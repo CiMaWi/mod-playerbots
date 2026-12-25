@@ -115,7 +115,6 @@ struct ChainRules
     double shareFactor{1.0};   // times ScrollWorth::SPEND_SHARE
     bool vellumLooted{false};  // sellers bring vellum too, as much as with inputsLooted
     bool inputsLooted{false};  // sellers bring dust, essence and vellum too, so the scrolls' inputs stand on offer
-    bool seesAsks{false};      // the asks for dust raise a green's worth (economy EC53, View::sellersSeeAsks)
 };
 constexpr ChainRules CHAIN_OFF{};
 constexpr ChainRules CHAIN_ON{true, true, 1.0};
@@ -732,7 +731,7 @@ inline MarketSim::Market EnchantMarket(ChainParts const& parts, ChainRules const
         market.bots.push_back(maker);
 
     market.wears = std::make_shared<ScrollWearers>(parts.scrolls, rules);
-    market.disenchantEach = [index = parts.index, fees = market.fees, config = market.config, sees = rules.seesAsks,
+    market.disenchantEach = [index = parts.index, fees = market.fees, config = market.config,
                              cached = std::make_shared<std::pair<std::uint64_t, std::uint64_t>>()](
                                 AuctionIndex::Snapshot const& snapshot, std::uint32_t item) -> std::uint64_t
     {
@@ -740,8 +739,7 @@ inline MarketSim::Market EnchantMarket(ChainParts const& parts, ChainRules const
             return 0;
         if (cached->first != snapshot.sequence || !snapshot.sequence)
         {
-            ::Market::View view{std::make_shared<AuctionIndex::Snapshot const>(snapshot), fees, config, {}};
-            view.sellersSeeAsks = sees;
+            ::Market::View const view{std::make_shared<AuctionIndex::Snapshot const>(snapshot), fees, config, {}};
             *cached = {snapshot.sequence, DisenchantEach(*index->DisenchantOf(GREEN_GROUP), view)};
         }
         return cached->second;
