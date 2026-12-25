@@ -212,6 +212,14 @@ inline bool EpisodeFell(bool& was, bool now)
 // At that edge the stand is over: the next PvP combat may be fled. A flight under way runs on to its outcome (its
 // Flee row); a death resets the whole flight (PlayerbotAI::DoNextAction)
 inline void EpisodeEnd(Flight& flight) { flight.stood = false; }
+
+// Whether two headings in [0, 2 pi) differ by less than `limit` radians, the short way round
+inline bool HeadingsWithin(float first, float second, float limit)
+{
+    constexpr float FULL_TURN = 6.2831853f;
+    float const apart = std::fabs(first - second);
+    return std::min(apart, FULL_TURN - apart) < limit;
+}
 }  // namespace FleeRules
 
 #endif

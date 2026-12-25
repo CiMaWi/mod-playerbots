@@ -38,7 +38,6 @@
 #include "MatchLogConfig.h"
 #include "NaturalCastConfig.h"
 #include "NaturalMoveConfig.h"
-#include "NaturalPathConfig.h"
 #include "NaturalReactionConfig.h"
 #include "NaturalTraceConfig.h"
 #include "NaturalTurnConfig.h"
@@ -536,9 +535,8 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(ReactionAnticipateFamily, 2, "Reaction anticipate");
         visit(ReactionReevalFamily, 4, "Reaction reeval");
         visit(ReactionMemoryFamily, 2, "Reaction memory");
-        visit(NaturalFacingFamily, 22, "Natural facing");
+        visit(NaturalFacingFamily, 18, "Natural facing");
         visit(NaturalTrackFamily, 24, "Natural track");
-        visit(NaturalPathFamily, 25, "Natural path");
         visit(NaturalTraceFamily, 8, "Natural trace");
         visit(FleeFamily, 3, "Flee");
         visit(WorldLogFamily, 9, "World log");
@@ -548,7 +546,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(PopulationFollowFamily, 1, "Population follow");
         visit(WorldPvpFamily, 4, "World PvP");
         visit(WorldPvpEnthusiasmFamily, 39, "World PvP enthusiasm");
-        visit(WorldTravelFamily, 19, "World travel");
+        visit(WorldTravelFamily, 18, "World travel");
         visit(PvpGearFamily, 5, "PvP gear");
         visit(ArenaRecruitFamily, 8, "Arena recruit");
         visit(ArenaTeamFamily, 27, "Arena team");
@@ -917,20 +915,18 @@ void TestNaturalMoveFamilies()
     TurnConfig turn;
     FakeReader turnEmpty;
     LoadConfigFamily(NaturalFacingFamily, turn, turnEmpty, warn);
-    Check(turn.Enable == false && turn.CorrectionDelayMaxMs == 250 && turn.InSightYards == 60 &&
-              turn.Contexts == worldPvp && turnEmpty.missingWarnings.size() == 1,
+    Check(turn.Enable && turn.CorrectionDelayMaxMs == 250 && turn.PacketMinDeg == 8 &&
+              turnEmpty.missingWarnings.size() == 1,
           "facing: the defaults, only Enable listed (a missing one warns)");
     FakeReader turnReader;
-    turnReader.values = {{"Playerbots.Natural.Facing.Enable", "1"},
-                         {"Playerbots.Natural.Facing.InSightYards", "900"},
+    turnReader.values = {{"Playerbots.Natural.Facing.Enable", "0"},
+                         {"Playerbots.Natural.Facing.PacketMinDeg", "900"},
                          {"Playerbots.Natural.Facing.CorrectionDelayMinMs", "400"},
-                         {"Playerbots.Natural.Facing.KeyboardDegPerS", "70000"},
-                         {"Playerbots.Natural.Facing.Contexts", "Arena,Moon"}};
-    Check(LoadConfigFamily(NaturalFacingFamily, turn, turnReader, warn) == 3 && turn.Enable &&
-              turn.InSightYards == 500 && turn.KeyboardDegPerS == 60000 && turn.CorrectionDelayMinMs == 400 &&
-              turn.CorrectionDelayMaxMs == 400 && turn.ContextsText == "Arena,Battleground,World" &&
-              turn.Contexts == worldPvp,
-          "facing: two values clamped, Max raised to Min, a bad contexts text keeps the default");
+                         {"Playerbots.Natural.Facing.KeyboardDegPerS", "70000"}};
+    Check(LoadConfigFamily(NaturalFacingFamily, turn, turnReader, warn) == 2 && !turn.Enable &&
+              turn.PacketMinDeg == 360 && turn.KeyboardDegPerS == 60000 && turn.CorrectionDelayMinMs == 400 &&
+              turn.CorrectionDelayMaxMs == 400,
+          "facing: two values clamped, Max raised to Min");
 
     TrackConfig track;
     FakeReader trackEmpty;
@@ -948,22 +944,6 @@ void TestNaturalMoveFamilies()
               track.SkipLeadRule == 1 && track.VelocityFromSkill == 100 && track.MaxLeadYards == 9 &&
               track.Contexts == 0 && track.ContextsText == "None",
           "track: RingSamples 4-32 and the other caps clamp with a warning, None is an empty mask");
-
-    PathConfig path;
-    FakeReader pathEmpty;
-    LoadConfigFamily(NaturalPathFamily, path, pathEmpty, warn);
-    Check(path.Enable == false && path.OffsetsEnable && path.OffsetYardsAtSkill1 == 1.5f &&
-              path.StrafeLegMaxYards == 4 && path.Contexts == worldPvp && pathEmpty.missingWarnings.size() == 6,
-          "path: the defaults, the six switches listed (a missing one warns)");
-    FakeReader pathReader;
-    pathReader.values = {{"Playerbots.Natural.Path.OffsetYardsAtSkill1", "25.5"},
-                         {"Playerbots.Natural.Path.Strafe.LegMinYards", "9"},
-                         {"Playerbots.Natural.Path.Hops.EdgeYards", "501"},
-                         {"Playerbots.Natural.Path.Walk.Enable", "1"}};
-    Check(LoadConfigFamily(NaturalPathFamily, path, pathReader, warn) == 2 && path.OffsetYardsAtSkill1 == 20.0f &&
-              path.StrafeLegMinYards == 9 && path.StrafeLegMaxYards == 9 && path.HopsEdgeYards == 500 &&
-              path.WalkEnable,
-          "path: an offset and a distance clamp with a warning, the strafe leg's Max raised to Min");
 
     TraceConfig trace;
     FakeReader traceEmpty;
@@ -1015,8 +995,8 @@ void TestWorldFamilies()
     Check(ladder.Role == 0 && ladder.ServerId.empty() && ladder.DepartTimeoutSeconds == 600 &&
               ladder.ContactMinutes == 15 && ladder.Teams2v2 == 60 && ladder.Teams3v3 == 40 && ladder.Teams5v5 == 20 &&
               ladder.KeptTeams == 3 && ladder.TeamBots() == 340 && !matchmaker.Enable &&
-              matchmaker.DelayMinSeconds == 3 && matchmaker.DelayMaxSeconds == 8 && matchmaker.MmrWidth == 150 && matchmaker.Skirmish &&
-              ladderEmpty.missingWarnings.size() == 11,
+              matchmaker.DelayMinSeconds == 3 && matchmaker.DelayMaxSeconds == 8 && matchmaker.MmrWidth == 150 &&
+              matchmaker.Skirmish && ladderEmpty.missingWarnings.size() == 11,
           "ladder: the defaults; the role, the server id and the eight listed tuning keys warn when missing");
     FakeReader ladderReader;
     ladderReader.values = {{"Playerbots.Ladder.Role", "7"},

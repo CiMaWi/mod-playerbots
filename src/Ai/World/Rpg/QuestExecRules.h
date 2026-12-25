@@ -27,22 +27,6 @@ namespace Planner
 {
 namespace QuestExec
 {
-// A quest giver the bot skipped (given up on, stand point not carried) is offered again after this (questing-3 QT11)
-constexpr std::uint32_t GIVER_SKIP_MS = 5 * 60 * 1000;
-
-// Whether the giver is still skipped (skips: giver -> when it was skipped); an entry whose time ran out is dropped
-template <class Skips, class Id>
-bool GiverSkipped(Skips& skips, Id const& giver, std::uint32_t nowMs)
-{
-    auto const entry = skips.find(giver);
-    if (entry == skips.end())
-        return false;
-    if (nowMs - entry->second < GIVER_SKIP_MS)
-        return true;
-    skips.erase(entry);
-    return false;
-}
-
 // The bot is on its way to a giver, or talks to it, until this long after its last try: a bot of a full server acts
 // every 5 to 8 s. A longer pause (combat, eating) starts anew
 constexpr std::uint32_t GIVER_HELD_MS = 15 * 1000;

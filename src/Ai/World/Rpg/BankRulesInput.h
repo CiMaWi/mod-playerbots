@@ -7,6 +7,9 @@
 #ifndef _PLAYERBOT_BANKRULESINPUT_H
 #define _PLAYERBOT_BANKRULESINPUT_H
 
+#include <memory>
+
+#include "AuctionRules.h"
 #include "BankRules.h"
 
 class Item;
@@ -36,6 +39,24 @@ void RefreshCarriedKeeps(PlayerbotAI* botAI, bool asUnmarked = false);
 uint32_t CarriedWorthEach(PlayerbotAI* botAI, uint32_t entry);
 // Auction house WA3b: what a vendor pays for units of the item now, as its sell handler reads it (V of WA.17)
 uint32_t AuctionVendorPayout(Item const* item, uint32_t units);
+// What the bank rule's reader reads of one carried or banked item; writes nothing (the item answer, CN20b)
+class KeepReader
+{
+public:
+    explicit KeepReader(PlayerbotAI* botAI);
+    ~KeepReader();
+    KeepReader(KeepReader const&) = delete;
+    KeepReader& operator=(KeepReader const&) = delete;
+    KeepItemIn Read(Item const* item);
+
+private:
+    struct State;
+    std::unique_ptr<State> state;
+};
+// Whether the bot would wear the gear at its required level, or its own when higher, by the bank rule's gates
+bool WearableLater(Player const* bot, ItemTemplate const* proto);
+// Whether auction stock may hold the item, by the bank rule's gate
+bool AuctionMayHold(ItemTemplate const* proto, AuctionRules::Table const& reference);
 }  // namespace BankMail
 
 #endif

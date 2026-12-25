@@ -319,8 +319,7 @@ Planner::GoalHarness::Check SuppliedTake()
     {
         GoalRoute::Listing listing;
         listing.pricing.level = bot.level;
-        Goals::Situation const situation;
-        return QuestFields::TakeNeeds(index, GoalRoute::FactsOf(bot, situation, listing), std::nullopt, bot.takeable,
+        return QuestFields::TakeNeeds(index, GoalRoute::FactsOf(bot, listing), std::nullopt, bot.takeable,
                                       listing.pricing)
             .size();
     };

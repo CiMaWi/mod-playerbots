@@ -2264,7 +2264,9 @@ inline void FillClassQuests(Snapshot const& bot, RouteContext& context, Model co
         std::optional<ClassTrip> best;
         ClassQuests::Route const answer =
             ClassQuestRoute(bot, context, model, quest, RouteCaller::ClassQuest, situation.routeGaps, best);
-        if (best && (!best->held || RouteWorks(bot, quests, situation, *SlotOf(bot, quest))))
+        // A take whose giver is gone waits as such a step does: no trip, and no failure of the class quest
+        if (best && (best->held ? RouteWorks(bot, quests, situation, *SlotOf(bot, quest))
+                                : !Take::Holds(situation.awayQuests, quest)))
             trips.push_back(*best);
         asked.emplace_back(quest, answer);
         return answer;
@@ -2319,7 +2321,7 @@ inline void FillCraftQuest(Snapshot const& bot, RouteContext const& context, Mod
                                 .takeable = bot.takeable,
                                 .supplied = bot.supplied,
                                 .craftQuest = bot.craftQuest};
-        if (Take::May(*record, facts))
+        if (Take::May(*record, facts) || Take::Holds(situation.awayQuests, bot.craftQuest))
             return;
     }
     if (ClassQuestRoute(bot, context, model, bot.craftQuest, RouteCaller::CraftQuest, situation.routeGaps,

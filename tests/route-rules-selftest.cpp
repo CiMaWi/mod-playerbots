@@ -2797,6 +2797,213 @@ std::string BuildCostsAir(TravelGraph& graph)
     return error;
 }
 
+// pb) The stone is no way round deadly ground (PB54, SearchWithoutRoundabout). Map 0: the start S, the goal G 400 yd
+//    east over a deadly link of 200 yd, a safe way of 4200 yd round it, a bind point on map 1 with a portal back to G
+std::uint32_t RoundaboutSelftest(std::vector<std::string>& failures)
+{
+    std::uint32_t checks = 0;
+    auto const check = [&checks, &failures](bool ok, std::string const& what)
+    {
+        ++checks;
+        if (!ok)
+            failures.push_back("pb) " + what);
+        return ok;
+    };
+    enum : std::uint32_t
+    {
+        S = 1,
+        A,
+        B,
+        G,
+        H,
+        H2,
+        P,
+        W,
+        C,
+        Q,
+        I
+    };
+    using TravelRoute::LegType;
+    using TravelRoute::Point;
+    std::vector<Point> const at{{0, 0, 0, 0},     {0, 0, 0, 0},     {0, 100, 0, 0},   {0, 300, 0, 0},
+                                {0, 400, 0, 0},   {1, 0, 0, 0},     {1, 0, 60, 0},    {0, 400, 60, 0},
+                                {0, 400, -60, 0}, {0, 200, 300, 0}, {0, 3000, 50, 0}, {0, 3000, 0, 0}};
+    auto const link = [](TravelGraphBuilder& builder, std::uint32_t from, std::uint32_t to, std::uint32_t type,
+                         float distance, float cost = 0.0f)
+    {
+        TravelGraphBuilder::LinkRow row;
+        row.fromId = from;
+        row.toId = to;
+        row.type = type;
+        row.distance = distance;
+        row.extraCost = cost;
+        builder.AddLink(row);
+    };
+    auto const walk = [&link](TravelGraphBuilder& builder, std::uint32_t a, std::uint32_t b, float distance)
+    {
+        link(builder, a, b, 1, distance);
+        link(builder, b, a, 1, distance);
+    };
+    auto const finish = [](TravelGraphBuilder& builder, TravelGraph& graph, std::uint32_t from, std::uint32_t to)
+    {
+        std::string error;
+        builder.EndLinks(error);
+        builder.AddPoint(from, to, 0, 0, 0.0f, 0.0f, 0.0f);  // a graph needs a path row
+        builder.Finish(graph, error);
+        graph.Publish(0, 0);
+        return error;
+    };
+    auto const build = [&](TravelGraph& graph, bool shortWay, bool safeWay)
+    {
+        TravelGraphBuilder builder;
+        for (std::uint32_t node = S; node <= I; ++node)
+            builder.AddNode(node, "n" + std::to_string(node), at[node].mapId, at[node].x, at[node].y, at[node].z);
+        if (shortWay)
+        {
+            walk(builder, S, A, 100.0f);
+            walk(builder, A, B, 200.0f);
+            walk(builder, B, G, 100.0f);
+        }
+        if (safeWay)
+        {
+            walk(builder, S, C, 2100.0f);
+            walk(builder, C, G, 2100.0f);
+        }
+        walk(builder, G, P, 60.0f);
+        walk(builder, G, W, 60.0f);
+        walk(builder, H, H2, 60.0f);
+        walk(builder, Q, I, 50.0f);
+        link(builder, H, P, 6, 0.0f, 30.0f);
+        link(builder, H, Q, 6, 0.0f, 30.0f);
+        return finish(builder, graph, G, P);
+    };
+    TravelGraph deadly;
+    TravelGraph both;
+    TravelGraph round;
+    check(build(deadly, true, false).empty() && build(both, true, true).empty() && build(round, false, true).empty(),
+          "the hand-made graphs build");
+
+    DangerRules::Known danger;
+    auto const fold =
+        [&danger](TravelGraph const& graph, std::vector<std::pair<std::uint32_t, std::uint32_t>> const& on)
+    {
+        danger.graphLinks = graph.LinkCount();
+        danger.links.assign(danger.graphLinks * DangerRules::SIDE_COUNT, DangerRules::LinkDanger{});
+        for (auto const& [a, b] : on)
+            for (auto const& [one, other] : {std::pair{a, b}, std::pair{b, a}})
+                for (TravelGraphLink const& edge : graph.LinksOf(graph.IndexOfId(one)))
+                    if (edge.to == graph.IndexOfId(other))
+                        danger.links[graph.IndexOfLink(edge) * DangerRules::SIDE_COUNT] = {30, 30, 200};
+    };
+    DangerRules::Known const* const published = DangerRules::Published();
+    DangerRules::Store::published.store(&danger, std::memory_order_release);
+
+    TravelRoute::Request trip;
+    trip.snapshot.position = at[S];
+    trip.snapshot.level = 10;
+    trip.snapshot.hasHearthstone = true;
+    trip.snapshot.hearth = at[H];
+    trip.goal = at[G];
+    auto const ask = [](TravelGraph const& graph, TravelRoute::Request const& request)
+    { return TravelRoute::SearchWithoutRoundabout(graph, request, TravelRoute::StuckEdges{}, {}); };
+    auto const has = [](TravelRoute::Result const& route, LegType type)
+    {
+        return std::any_of(route.legs.begin(), route.legs.end(),
+                           [type](TravelRoute::Leg const& leg) { return leg.type == type; });
+    };
+    auto const words = [](TravelRoute::Result const& route)
+    {
+        std::string text = std::to_string(route.totalSeconds) + " s:";
+        for (TravelRoute::Leg const& leg : route.legs)
+            text += std::string(" ") + TravelRoute::LegTypeWord(leg.type);
+        return text;
+    };
+    auto const stoneStays = [&](TravelRoute::Result const& route, LegType first, std::string const& label)
+    {
+        check(route.ok && route.roundabout == 0.0f && !route.legs.empty() && route.legs.front().type == first,
+              label + ": " + words(route));
+    };
+
+    fold(deadly, {{A, B}});
+    TravelRoute::Result const straight = ask(deadly, trip);
+    check(straight.ok && !has(straight, LegType::Hearth) && straight.totalSeconds > DangerRules::DEADLY_LINK_SECONDS &&
+              straight.roundabout > 0.0f && straight.roundabout < 600.0f,
+          "no safe way: not the deadly way: " + words(straight));
+    TravelRoute::Request teleporter = trip;
+    teleporter.snapshot.hasHearthstone = false;
+    teleporter.snapshot.teleports = {{18960, at[H], 40.0f, 0}};
+    TravelRoute::Result const cast = ask(deadly, teleporter);
+    check(cast.ok && !has(cast, LegType::Teleport) && cast.roundabout > 0.0f, "a class teleport: " + words(cast));
+    TravelRoute::Request veteran = trip;
+    veteran.snapshot.level = 60;
+    TravelRoute::Result const walked = ask(deadly, veteran);
+    check(walked.ok && !has(walked, LegType::Hearth) && walked.totalSeconds < 100.0f && walked.roundabout == 0.0f,
+          "a level the link is not deadly to: " + words(walked));
+    TravelRoute::Request island = trip;
+    island.goal = at[I];
+    stoneStays(ask(deadly, island), LegType::Hearth, "a goal the stone is quicker to without the danger term too");
+    TravelRoute::Request abroad = trip;
+    abroad.goal = at[H2];
+    stoneStays(ask(deadly, abroad), LegType::Hearth, "a goal on another continent");
+    TravelRoute::Request near = trip;
+    near.snapshot.hearth = at[W];
+    stoneStays(ask(deadly, near), LegType::Hearth, "a stone home and a walk without ship or portal");
+
+    fold(both, {{A, B}});
+    TravelRoute::Result const around = ask(both, trip);
+    check(around.ok && !has(around, LegType::Hearth) && std::fabs(around.totalSeconds - 600.0f) < 1.0f &&
+              around.roundabout > 0.0f,
+          "a safe way of 600 s: " + words(around));
+    fold(round, {});
+    stoneStays(ask(round, trip), LegType::Hearth, "no danger and the stone is quicker");
+
+    // Over generated graphs: where the answer is changed, the way without the danger term needs no stone
+    std::mt19937 random(54u);
+    std::uniform_real_distribution<float> spread(0.0f, 1200.0f);
+    constexpr std::uint32_t NODES = 12;
+    std::uint32_t changed = 0;
+    std::uint32_t broken = 0;
+    for (std::uint32_t round_ = 0; round_ < 200; ++round_)
+    {
+        std::vector<Point> points{{}};
+        TravelGraphBuilder builder;
+        for (std::uint32_t node = 1; node <= NODES; ++node)
+        {
+            points.push_back({node == NODES ? 1u : 0u, spread(random), spread(random), 0.0f});
+            builder.AddNode(node, "r" + std::to_string(node), points.back().mapId, points.back().x, points.back().y,
+                            0.0f);
+        }
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> links;
+        for (std::uint32_t node = 2; node < NODES; ++node)
+            links.emplace_back(node, 1 + random() % (node - 1));
+        for (auto const& [a, b] : links)
+            walk(builder, a, b, TravelRoute::Distance(points[a], points[b]));
+        link(builder, NODES, 2 + random() % (NODES - 2), 6, 0.0f, 30.0f);
+        TravelGraph graph;
+        finish(builder, graph, 2, 1);
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> on;
+        for (auto const& pair : links)
+            if (random() % 3 == 0)
+                on.push_back(pair);
+        fold(graph, on);
+        TravelRoute::Request request = trip;
+        request.snapshot.position = points[1];
+        request.snapshot.hearth = points[NODES];
+        request.goal = points[2 + random() % (NODES - 2)];
+        TravelRoute::Result const answer = ask(graph, request);
+        if (answer.roundabout == 0.0f)
+            continue;
+        ++changed;
+        DangerRules::Unpriced const unpriced;
+        TravelRoute::Result const plain = TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, {});
+        broken += has(plain, LegType::Hearth) || has(answer, LegType::Hearth) ? 1 : 0;
+    }
+    check(changed > 0 && !broken,
+          "generated graphs: " + std::to_string(changed) + " changed, " + std::to_string(broken) + " with a stone");
+    DangerRules::Store::published.store(published, std::memory_order_release);
+    return checks;
+}
+
 std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vector<std::string>& failures,
                             std::vector<std::string>& notes)
 {
@@ -3376,9 +3583,33 @@ int main(int argc, char** argv)
     checks += timed("none", NoneCountSelftest(failures));
     checks += timed("portal", PortalGateSelftest(failures));
     checks += timed("road", RoadPriceSelftest(failures));
+    checks += timed("roundabout", RoundaboutSelftest(failures));
     checks += timed("costs", CostsSelftest(graph, everyNode, failures, notes));
     auto const selftestMs =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    // The route checks again on the graph with tier 1's closed places (PB49): `playerbots route selftest` runs on the
+    // server's own locks, so it has to pass at every tier. Its count stands apart from the first run's
+    TravelGraph locked;
+    std::vector<std::string> lockedFailures;
+    std::vector<std::string> lockedNotes;
+    std::uint32_t lockedChecks = 0;
+    if (!TravelGraphSql::Load(root, dbcDir, locked, info, error, graphDir, TravelGraphSql::TierOne(),
+                              TravelGraphSql::TestZone))
+    {
+        std::cout << "route-rules-selftest: build with tier 1 failed: " << error << "\n";
+        return 2;
+    }
+    lockedChecks += TravelRoute::Selftest(locked, lockedFailures, lockedNotes);
+    lockedChecks += TravelRoute::ServiceSelftest(locked, lockedFailures, lockedNotes);
+    lockedChecks += TravelPlaces::Selftest(locked, lockedFailures, lockedNotes);
+    timed("tier1", 0);
+    for (std::string const& note : lockedNotes)
+        if (note.find("closed at this tier") != std::string::npos)
+            std::cout << "  tier 1: " << note << "\n";
+    for (std::string const& failure : lockedFailures)
+        std::cout << "FAIL: tier 1: " << failure << "\n";
+    std::cout << "tier 1: " << (lockedChecks - lockedFailures.size()) << "/" << lockedChecks << " passed\n";
+
     std::cout << "parts: " << parts << "\n";
     for (std::string const& note : notes)
         std::cout << "  " << note << "\n";
@@ -3386,5 +3617,5 @@ int main(int argc, char** argv)
         std::cout << "FAIL: " << failure << "\n";
     std::cout << "route-rules-selftest: " << (checks - failures.size()) << "/" << checks << " passed (checks in "
               << selftestMs << " ms)\n";
-    return failures.empty() ? 0 : 1;
+    return failures.empty() && lockedFailures.empty() ? 0 : 1;
 }

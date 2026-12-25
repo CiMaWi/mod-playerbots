@@ -116,6 +116,8 @@ struct NewRpgInfo
         // time (0: none yet), which bounds the critter exception (SoughtTarget::Engaging)
         uint8 attackCalls{0};
         uint32 attackedAt{0};
+        bool targetPull{false};       // the held target is to be pulled out of its group (awareness-supervised AV7c)
+        uint32 askMs{0};              // the pick has asked for a pull since (AV8), 0: it does not
         bool ordered{false};          // started by an order (its first tick is traced)
         std::vector<uint16> tried{};  // QuestExec::PlaceKey of the places tried without a target
         uint16 place{0};              // QuestExec::PlaceKey of the place being worked
@@ -226,17 +228,17 @@ struct NewRpgInfo
         ObjectGuid load;                     // the load in sight it goes to
         std::array<ObjectGuid, 4> passed{};  // the last loads it could not reach or take since the last delivery
         uint8 passedNext{0};
-        uint8 tries{0};              // clicks on `load` that brought nothing
-        uint32 looked{0};            // a bit per source looked at since the last delivery
-        uint32 actedMs{0};           // it last clicked a load or handed one in
-        uint8 source{NO_SOURCE};     // the source it walks to
-        bool carrying{false};        // at the last tick
+        uint8 tries{0};           // clicks on `load` that brought nothing
+        uint32 looked{0};         // a bit per source looked at since the last delivery
+        uint32 actedMs{0};        // it last clicked a load or handed one in
+        uint8 source{NO_SOURCE};  // the source it walks to
+        bool carrying{false};     // at the last tick
         // Plant (WOP21); `carrying`, `load`, `passed`, `actedMs` and `tries` serve the standard and its banner too
         uint8 standard{0};     // the StandardStep of the last tick
         uint32 standardMs{0};  // the last look at whether the standard is due
         uint32 settleMs{0};    // since it waits for the board to show what just changed; 0: it does not
         bool standardDue{false};
-        bool noStandard{false};      // the scout had none for the bot
+        bool noStandard{false};  // the scout had none for the bot
         // Town (WOP23, WOP24); `load`, `passed`, `actedMs`, `tries` and `settleMs` serve what it clicks at a roost
         uint8 town{0};         // the TownStep of the last tick
         uint8 site{NO_POINT};  // the roost it goes to
@@ -442,8 +444,6 @@ struct NewRpgInfo
     // The spawn points the bot took or found empty lately (professions WR13d): it outlives the gather status, so the
     // next circuit's plan and lap skip them until their respawn (GatherMemoryState.h)
     Gather::Memory gatherMemory;
-    // A gather status given up for danger: its zone plans no circuit for the planner's block time (WPC27c)
-    Gather::DangerStall gatherStall;
 
     using RpgData = std::variant<Idle, GoGrind, GoCamp, WanderNpc, WanderRandom, DoQuest, Rest, TravelFlight,
                                  OutdoorPvP, DoGather, Travel, Errands, DoFish, DoJoin>;

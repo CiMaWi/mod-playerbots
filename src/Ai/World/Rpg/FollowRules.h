@@ -93,6 +93,7 @@ struct View
     bool held = false;       // the follow code holds a trip
     bool onFoot = false;     // its bot walks (no vessel, flight, passenger motion or route under way): it may end now
     bool flight = false;     // the master is on a taxi flight: the goal is the flight's end, never the generator's
+    bool riding = false;     // the master is aboard a vessel: beyond the bound its place is no goal
     bool refused = false;    // the record of failed attempts refuses the goal
     bool standing = false;   // the follow generator stands apart from the formation's place, height counted (its no-way
                              // stop; a master below a ledge is apart though it stands a few yards off on the map)
@@ -103,6 +104,10 @@ struct View
 
 constexpr Act Decide(View const& v)
 {
+    // A master that rides far off is no goal: its place is a car in a tunnel or a ship at sea, and each tick another
+    // one. The bot stands (a held trip goes on to its end) and asks the trip once the master has stepped off
+    if (v.riding && v.straight >= BOUND_YARDS)
+        return v.held ? Act::Step : Act::Stand;
     if (v.held)
     {
         if (v.moved > REASK_YARDS && v.onFoot)
@@ -260,6 +265,11 @@ constexpr View Flight(float straight)
     v.straight = straight;
     return v;
 }
+constexpr View Riding(View v)
+{
+    v.riding = true;
+    return v;
+}
 constexpr View Refused(View v)
 {
     v.refused = true;
@@ -301,6 +311,10 @@ static_assert(Decide(Proof::Held(300.0f, 40.0f, true, false)) == Act::Reask, "a 
 static_assert(Decide(Proof::Held(300.0f, 40.0f, false, false)) == Act::Step, "aboard, the ride goes on first");
 static_assert(Decide(Proof::Flight(500.0f)) == Act::Begin && Decide(Proof::Flight(20.0f)) == Act::Stand,
               "a taxi master: a trip to its flight's end");
+static_assert(Decide(Proof::Riding(Proof::Far())) == Act::Stand &&
+                  Decide(Proof::Riding(Proof::Held(300.0f, 400.0f, true, true))) == Act::Step &&
+                  Decide(Proof::Riding(View{})) == Act::Near,
+              "a master riding far off: no trip to the vessel, a held one goes on; near, the aboard rules are asked");
 }  // namespace FollowFar
 
 #endif

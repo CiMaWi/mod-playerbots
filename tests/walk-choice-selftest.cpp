@@ -1330,6 +1330,16 @@ struct Trip
 
     NoPast RunPast(std::uint64_t, WayRoundRules::Way const&) const { return runs ? NoPast::None : NoPast::Off; }
 
+    // The route's first piece, as far as the rule asks its ground, has no wall in it
+    bool RouteOpen() const
+    {
+        Spot const& on =
+            *std::find_if(route.begin(), route.end() - 1, [&](Spot const& at) { return Yards(at, bot) > 0.5f; });
+        float const length = std::max(Yards(bot, on), 0.01f);
+        float const yards = std::min(length, WayRoundRules::GROUND_AHEAD_YARDS);
+        return Reach(bot, Between(bot, on, yards / length)) >= yards - 0.1f;
+    }
+
     // §4's conditions, read here at each quarter yard: whether the bot may run past `creature`; 0: past whichever the
     // route comes nearest to. spare: the yards by which the two readings may differ
     bool MayPass(float spare, std::uint64_t creature = 0) const
@@ -1763,7 +1773,9 @@ Walked Walk(Dice& dice, Kind const& kind, int worlds)
                 constexpr float SPARE = 0.3f;
                 Check(9, out.answer != Answer::RunPast || trip.MayPass(SPARE, out.creature),
                       "a run past against the conditions", static_cast<float>(out.creature));
-                Check(9, out.answer != Answer::GiveUp || !trip.MayPass(-SPARE) || out.noPast == NoPast::Struck,
+                Check(9,
+                      out.answer != Answer::GiveUp || !trip.MayPass(-SPARE) || !trip.RouteOpen() ||
+                          out.noPast == NoPast::Struck,
                       "given up though a run past holds", static_cast<float>(out.noPast));
             }
             // The waits count anew 25 yd farther along the way

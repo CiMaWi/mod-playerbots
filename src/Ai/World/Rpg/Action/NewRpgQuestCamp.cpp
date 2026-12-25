@@ -111,6 +111,12 @@ void NoteLeftRow(Player* bot, std::unordered_map<uint64, std::time_t>& rows, Cre
     // joiners as `<clause>` <entry>
     WorldLogFormat::Alternatives alternatives{{"ours", static_cast<float>(answer.ours) / 1000.0f},
                                               {"others", static_cast<float>(answer.others)}};
+    // Awareness-supervised AV7b: it can be pulled out of them, to be fought there
+    if (answer.planned)
+    {
+        alternatives.Add({"stand_x", answer.points.standX});
+        alternatives.Add({"stand_y", answer.points.standY});
+    }
     for (AwarenessRules::Joiner const& joiner : answer.named)
         if (joiner.clause != AwarenessRules::JoinClause::None)
             alternatives.Add({AwarenessRules::Word(joiner.clause), static_cast<float>(joiner.entry)});
@@ -272,10 +278,8 @@ Planner::QuestGroupRules::PartyStep PartyStepAt(Player* bot, Planner::QuestOrder
             self = atSpot.back();
     }
     Planner::QuestGroupRules::PartyFoe foe;
-    if (botAI->planner.goals)
-        for (Planner::GoalApply::DangerSeen const& seen : botAI->planner.goals->danger)
-            if (seen.entry.node == run.order.node)
-                foe.danger = seen.entry;
+    if (std::optional<Planner::DangerNode> const danger = Planner::DangerNow(botAI, run.order.node))
+        foe.danger = *danger;
     if (std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests())
         for (Planner::QuestOrderNeed const& need : run.order.expected)
         {
@@ -384,10 +388,8 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
     // entry in the member's memory (QuestGroupRules::PartyStop)
     if (choice.word != SpotWord::Take && choice.word != SpotWord::Move)
         return choice;
-    bool dangerKnown = false;
-    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot); botAI && botAI->planner.goals)
-        for (Planner::GoalApply::DangerSeen const& seen : botAI->planner.goals->danger)
-            dangerKnown = dangerKnown || seen.entry.node == run.order.node;
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    bool const dangerKnown = botAI && Planner::DangerNow(botAI, run.order.node);
     if (Planner::QuestGroupRules::PartyStop(run.order.party, dangerKnown))
     {
         bool const there = bot->GetExactDist2d(view.x, view.y) <= help;
@@ -523,7 +525,7 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
         creature->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE) || creature->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE_2))
         return Planner::TargetJudgement::Unasked;
     uint64 const guid = creature->GetGUID().GetRawValue();
-    AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, guid);
+    AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, guid, Awareness::PullAsk::Now);
     if (answer.take)
     {
         // Groups-guilds WS16d-1 (WS.40): the held target's fight begun alone, which a credit at the place makes held
@@ -531,6 +533,10 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
             Planner::QuestFieldExec::NoteTaken(*data.order, answer.weight, bot->GetLevel());
         return Planner::TargetJudgement::Take;
     }
+    if (answer.asks)
+        return Planner::TargetJudgement::Asked;
+    if (answer.pull)
+        return Planner::TargetJudgement::Pull;
     if (answer.reason == AwarenessRules::TargetReason::Unknown)
         return Planner::TargetJudgement::Unknown;
     if (data.order)

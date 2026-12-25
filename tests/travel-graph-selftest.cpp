@@ -428,42 +428,15 @@ std::uint32_t CrossingChecks(std::vector<std::string>& failures)
     return checks;
 }
 
-// GP8: a tier's closed places. A synthetic zone stands in for the engine's area lookup, which the server's loader asks
-// on the world thread (the real zones are proven live by global progression GP11): on map 530 the Isle of Quel'Danas
-// east of x 11500, the blood elf and draenei lands south of y -4000, Outland elsewhere. Every other map: no zone
-constexpr std::uint32_t OUTLAND_MAP = 530;
-constexpr std::uint32_t NORTHREND_MAP = 571;
-constexpr std::uint32_t HELLFIRE = 3483;
-constexpr std::uint32_t ISLE = 4080;
-constexpr std::uint32_t EVERSONG = 3430;
-constexpr std::uint32_t AZUREMYST = 3524;
-
-std::uint32_t TestZone(TravelGraphNode const& node)
-{
-    if (node.mapId != OUTLAND_MAP)
-        return 0;
-    if (node.x > 11500.0f)
-        return ISLE;
-    if (node.y < -4000.0f)
-        return node.x > 0.0f ? EVERSONG : AZUREMYST;
-    return HELLFIRE;
-}
-
-// Tier 1 as global progression closes it (GP2): Northrend, the four later raids of the old world, every dungeon and
-// raid of the two later expansions (the module takes them from the map store), Outland's zones and the Isle, and the
-// four ships and zeppelins to Northrend. Its quests and loot do not touch the graph
-ContentLocks::LockSet TierOne()
-{
-    ContentLocks::LockSet set;
-    set.tier = 1;
-    set.maps = {NORTHREND_MAP, 469, 309, 509, 531, 269, 532, 534, 540, 542, 543, 544, 545, 546, 547, 548, 550, 552,
-                553,           554, 555, 556, 557, 558, 560, 564, 565, 568, 580, 585, 533, 574, 575, 576, 578, 595,
-                599,           600, 601, 602, 603, 604, 608, 615, 616, 619, 624, 631, 632, 649, 650, 658, 668, 724};
-    for (std::uint32_t const zone : {HELLFIRE, 3518u, 3519u, 3520u, 3521u, 3522u, 3523u, 3703u, 3917u, ISLE})
-        set.CloseZone(OUTLAND_MAP, zone);
-    set.transports = {181688, 181689, 186238, 190536};
-    return set;
-}
+// GP8: a tier's closed places, with TravelGraphSql.h's tier 1 and its stand-in for the engine's area lookup
+using TravelGraphSql::AZUREMYST;
+using TravelGraphSql::EVERSONG;
+using TravelGraphSql::HELLFIRE;
+using TravelGraphSql::ISLE;
+using TravelGraphSql::NORTHREND_MAP;
+using TravelGraphSql::OUTLAND_MAP;
+using TravelGraphSql::TestZone;
+using TravelGraphSql::TierOne;
 
 // The route search for a level-60 Alliance bot from one place to another (positions; no flight is known offline)
 TravelRoute::Result RouteAt60(TravelGraph const& graph, std::uint32_t from, std::uint32_t to)

@@ -22,6 +22,7 @@
 #include "LoadoutStoreRules.h"
 #include "LoadoutSwapSteps.h"
 #include "Log.h"
+#include "LoneKeys.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
@@ -317,7 +318,7 @@ GearDone Apply(Player* bot, PlayerbotAI* botAI, uint8 want, bool gearPvp)
         if (!wears)
         {
             LoadoutRules::SwapPlan const plan =
-                LoadoutRules::PlanSwap(StateOf(bot), sPlayerbotAIConfig.LoadoutSwapMargin);
+                LoadoutRules::PlanSwap(StateOf(bot), sPlayerbotAIConfig.Lone.LoadoutSwapMargin);
             Plans()[guid] = plan;
             if (!plan.moves.empty())
                 done = RunSteps(bot, LoadoutRules::EnterSteps(plan), uint32(plan.moves.size()), 1);
@@ -328,7 +329,7 @@ GearDone Apply(Player* bot, PlayerbotAI* botAI, uint8 want, bool gearPvp)
         if (!wears)
         {
             LoadoutRules::SwapPlan const plan =
-                LoadoutRules::PlanSwap(StateOf(bot), sPlayerbotAIConfig.LoadoutSwapMargin);
+                LoadoutRules::PlanSwap(StateOf(bot), sPlayerbotAIConfig.Lone.LoadoutSwapMargin);
             Plans()[guid] = plan;
             if (!plan.moves.empty())
                 done = RunSteps(bot, LoadoutRules::EnterSteps(plan), uint32(plan.moves.size()), 0);

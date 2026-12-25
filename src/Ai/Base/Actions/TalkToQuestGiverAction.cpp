@@ -172,6 +172,12 @@ ItemIds TalkToQuestGiverAction::BestRewards(Quest const* quest)
 void TalkToQuestGiverAction::RewardMultipleItem(Quest const* quest, Object* questGiver, std::ostringstream& out)
 {
     std::set<uint32> bestIds;
+    auto const refuse = [&]
+    {
+        std::map<std::string, std::string> args;
+        args["%quest"] = chat->FormatQuest(quest);
+        out << PlayerbotTextMgr::instance().GetBotText("quest_status_unable_to_complete", args);
+    };
 
     std::ostringstream outid;
     if (!botAI->IsAltBot() || sPlayerbotAIConfig.AutoPickReward == "yes")
@@ -198,8 +204,13 @@ void TalkToQuestGiverAction::RewardMultipleItem(Quest const* quest, Object* ques
                 }
             }
             ItemTemplate const* item = sObjectMgr->GetItemTemplate(quest->RewardChoiceItemId[best]);
-            bot->RewardQuest(quest, best, questGiver, true);
-            out << "Rewarded " << ChatHelper::FormatItem(item);
+            if (bot->CanRewardQuest(quest, false))
+            {
+                bot->RewardQuest(quest, best, questGiver, true);
+                out << "Rewarded " << ChatHelper::FormatItem(item);
+            }
+            else
+                refuse();
         }
         else
         {
@@ -225,9 +236,13 @@ void TalkToQuestGiverAction::RewardMultipleItem(Quest const* quest, Object* ques
             // Pick the first item
             uint32 firstId = *bestIds.begin();
             ItemTemplate const* item = sObjectMgr->GetItemTemplate(quest->RewardChoiceItemId[firstId]);
-            bot->RewardQuest(quest, firstId, questGiver, true);
-
-            out << "Rewarded " << ChatHelper::FormatItem(item);
+            if (bot->CanRewardQuest(quest, false))
+            {
+                bot->RewardQuest(quest, firstId, questGiver, true);
+                out << "Rewarded " << ChatHelper::FormatItem(item);
+            }
+            else
+                refuse();
         }
     }
 }

@@ -248,6 +248,7 @@ bool NewRpgDoQuestAction::SeekTalk(NewRpgInfo::DoQuest& data, float maxYards)
         return false;
 
     data.targetGuid = nearest->GetGUID();
+    data.askMs = 0;  // a target taken ends the look's asking (AV8c)
     ResetWalk(data);
     data.targetPos =
         WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
@@ -431,6 +432,7 @@ bool NewRpgDoQuestAction::SeekBeat(NewRpgInfo::DoQuest& data, float maxYards)
         return false;
 
     data.targetGuid = nearest->GetGUID();
+    data.askMs = 0;  // a target taken ends the look's asking (AV8c)
     ResetWalk(data);
     data.targetPos =
         WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());

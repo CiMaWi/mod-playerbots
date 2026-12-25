@@ -22,6 +22,8 @@
 #include "ItemWorthRules.h"
 #include "LoadoutSwap.h"
 #include "Log.h"
+#include "Map.h"
+#include "MapMgr.h"
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
 #include "NewRpgInfo.h"
@@ -89,7 +91,6 @@ struct RpgStatusCore
         else if (std::holds_alternative<NewRpgInfo::Idle>(info.data))
         {
             botAI->rpgMemos.questGiver.Clear();
-            botAI->rpgMemos.skippedQuestGivers.clear();
         }
     }
 };
@@ -121,9 +122,21 @@ void EndErrands(PlayerbotAI* botAI, NewRpgInfo::Errands const& data, Outcome out
                        int64(minutes));
 }
 
-// The trip's arrive arm: the log line and the arrived Travel event (the inn bind stays the trip's own work)
-void ArriveTrip(Player* bot, HeldTrip const& data)
+// A trip that ends before its first route answer still has its goal: its start decision, 0 s and no legs (pathing
+// PA56, pathing-2 PB10). Both writers of a trip's end rows ask it, before the holder's end is taken (TripGoal reads it)
+void NoteUnanswered(PlayerbotAI* botAI, HeldTrip& data)
 {
+    if (TravelLegs::TakeStartRows(data.trip, false).goal)
+        WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Trip, "start",
+                           RpgStatus::TripGoal(botAI, data.bindInn), 0.0f, RpgStatus::StartStop(botAI, data.dest, 0),
+                           data.tripId);
+}
+
+// The trip's arrive arm: the log line and the arrived Travel event (the inn bind stays the trip's own work)
+void ArriveTrip(PlayerbotAI* botAI, HeldTrip& data)
+{
+    NoteUnanswered(botAI, data);
+    Player* const bot = botAI->GetBot();
     uint32 const seconds = GetMSTimeDiffToNow(data.tripStartMs) / IN_MILLISECONDS;
     if (data.place.empty())
         LOG_DEBUG("playerbots", "[Route] {} arrived after {} s (estimate {:.0f} s, {} replans)", bot->GetName(),
@@ -138,8 +151,9 @@ void ArriveTrip(Player* bot, HeldTrip const& data)
 // decision; a note without source writes the outcome's (StatusEnd::TripAbortSource), one without text logs the reason.
 // A sick end after TRIP_DEATHS deaths writes the goal's place to the record, as the third death's end would have
 // (pathing PA56, TravelLegs::SickEndFailure): on the bot's own status update, not in the death hook
-void AbortTrip(PlayerbotAI* botAI, HeldTrip const& data, Outcome outcome, StatusEnd::Note const& note)
+void AbortTrip(PlayerbotAI* botAI, HeldTrip& data, Outcome outcome, StatusEnd::Note const& note)
 {
+    NoteUnanswered(botAI, data);
     Player* const bot = botAI->GetBot();
     if (outcome == Outcome::Sick)
         if (auto const failure = TravelLegs::SickEndFailure(
@@ -213,11 +227,11 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
     // another holder's trip never outlives it (WT64b) and ends with the holder's outcome and note, at every end
     bool const tripRows =
         !StatusEnd::TripEndsHolder(travel.TripHolder()) || StatusEnd::CleansUp(travel.TripHolder(), outcome);
-    if (HeldTrip const* const trip = travel.Trip(); trip && tripRows)
+    if (HeldTrip* const trip = botAI->GetTravel().Trip(); trip && tripRows)
     {
         NoteGiversPassed(botAI, *trip);
         if (outcome == Outcome::Arrived)
-            ArriveTrip(botAI->GetBot(), *trip);
+            ArriveTrip(botAI, *trip);
         else
             AbortTrip(botAI, *trip, outcome, note);
     }
@@ -238,7 +252,7 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
     // failed hand-ins (WQ19b, Pursuit::WritesFailure) and, at its own end below, for the planned takes it leaves open
     // at their giver (WQ18c, QuestGiveUp::OrderEnded)
     if (auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&info.data);
-        quest && Pursuit::WritesFailure(quest->order.has_value(), outcome, word))
+        quest && Pursuit::WritesFailure(quest->order.has_value(), outcome, ::GoTo::WithoutRefusal(word)))
         QuestGiveUp::Noted(botAI, *quest, word);
     // An order's one QuestOrder row, whatever ended it (questing WQ19a); its own end goes on to the route it belongs
     // to (WQ18b: the route's next order follows; an end that says the place gave nothing or was not reached remembers
@@ -275,15 +289,15 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
         botAI->GetTravel().NoteFailure("gather_no_walk", failure, 0);
     }
     // A gather status given up for danger (a refused way, a way blocked at its third stop, the leaving after a rise):
-    // its zone, the planned circuit's, plans no circuit for the planner's block time (professions WPC27c,
-    // Gather::DangerStall), so the next plan does not build it again from another of its stops. A trip to a greedy
-    // bot's place stalls that place's zone (economy EC36b): the span has the zone the trip began in. Not for a place
-    // given up because of a player: the record keeps the bot from its ground alone
+    // the book of failures refuses its zone, the planned circuit's (professions WPC27c), so the next plan does not
+    // build it again from another of its stops. A trip to a greedy bot's place refuses that place's zone (economy
+    // EC36b): the span has the zone the trip began in. Not for a place given up because of a player: the record keeps
+    // the bot from its ground alone
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data);
         gather && outcome == StatusEnd::Outcome::Danger && !note.here)
     {
         uint32 const planned = gather->visit.key.zone ? gather->visit.key.zone : gather->span.zone;
-        info.gatherStall.Note(planned ? planned : botAI->GetBot()->GetZoneId(), getMSTime());
+        Planner::NoteGatherDanger(botAI, planned ? planned : botAI->GetBot()->GetZoneId());
     }
     // A planned circuit's span enters the observed rate's tally (professions WPC13b)
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data))
@@ -365,7 +379,7 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
     }
     Planner::ResetPlanner(botAI, list);
     StatusEnd::ApplyReset(list.rpgMemos, botAI->rpgMemos);
-    botAI->GetTravel().ResetFailures(list.rpgMemos);  // the record of failed attempts with the memos
+    botAI->GetTravel().ResetFailures(list.failures);
     StatusEnd::ApplyReset(list.testConstraints, botAI->testConstraints);
     WorldLog::NoteStatus(botAI->GetBot(), oldStatus, info.GetStatus(), farTeleport ? "teleport" : "reset");
 }
@@ -448,7 +462,7 @@ void RpgStatus::TripEnded(PlayerbotAI* botAI, StatusEnd::Outcome outcome, Status
     Player* const bot = botAI->GetBot();
     char const* word = StatusEnd::Word(Outcome::Arrived);
     if (outcome == Outcome::Arrived)
-        ArriveTrip(bot, *trip);
+        ArriveTrip(botAI, *trip);
     else
     {
         AbortTrip(botAI, *trip, outcome, note);
@@ -458,6 +472,38 @@ void RpgStatus::TripEnded(PlayerbotAI* botAI, StatusEnd::Outcome outcome, Status
     LandsItsBot(botAI, *trip);
     RpgStatusCore::Hold(travel).Finish(outcome, word, bot->GetExactDist(trip->dest));
     TravelOrders::FlushWalk(botAI);
+}
+
+// What the trip's start row says of its first stop (PW10): its area, and for an errand trip the stop's creature (the
+// one that takes a quest, else its vendor, else its trainer) and the quest handed in there. The watch words them
+// ("Going to {who} in {place} to hand in {quest}"); old readers ignore the alternatives
+WorldLogFormat::Alternatives RpgStatus::StartStop(PlayerbotAI* botAI, WorldPosition const& dest, uint32 legs)
+{
+    WorldLogFormat::Alternatives fields{{"legs", static_cast<float>(legs)}};
+    WorldPosition at = dest;
+    if (auto const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
+        errands && errands->stop < errands->stops.size())
+    {
+        NewRpgInfo::ErrandStop const& stop = errands->stops[errands->stop];
+        at = stop.pos;
+        uint32 entry = 0;
+        if (!stop.turnIns.empty() && !stop.turnIns.front().enderIsObject)
+        {
+            entry = stop.turnIns.front().ender;
+            fields.Add({"quest", static_cast<float>(stop.turnIns.front().questId)});
+        }
+        else if (stop.vendorEntry)
+            entry = stop.vendorEntry;
+        else if (stop.trainerEntry)
+            entry = stop.trainerEntry;
+        if (entry)
+            fields.Add({"entry", static_cast<float>(entry)});
+    }
+    // By map id: the stop can lie on another map, whose own threads may be running
+    if (sMapMgr->FindMap(at.GetMapId(), 0))
+        if (uint32 const area = sMapMgr->GetAreaId(PHASEMASK_NORMAL, at.GetMapId(), at))
+            fields.Add({"area", static_cast<float>(area)});
+    return fields;
 }
 
 char const* RpgStatus::TripGoal(PlayerbotAI* botAI, bool inn)

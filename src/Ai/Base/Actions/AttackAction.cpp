@@ -210,7 +210,9 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
 
     // Off the mount on the ground before the attack: the core refuses a mounted player's attack (Unit::Attack), so a
     // mounted bot ticked its engine with no victim (CF9d; upstream's commented dismount here). One in the air is left
-    // alone: the mount action flies it down first (TravelLegs::FightStepOf, as CheckMountStateAction reads it)
+    // alone: the mount action flies it down first (TravelLegs::FightStepOf, as CheckMountStateAction reads it). A
+    // travel form ridden as a mount is left too
+    CheckMountStateAction::LeaveTravelForm(bot);
     if (bot->IsMounted())
     {
         bool const flyer = bot->HasIncreaseMountedFlightSpeedAura() || bot->HasFlyAura();
