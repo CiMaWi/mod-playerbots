@@ -444,9 +444,16 @@ void WriteKey(PlayerbotAI* owner, Key const& key, uint32 spellId, uint32 castMs)
     if (MatchTrace::Runs(owner->GetBot()) && !owner->groupClaims->Find(key, nowMs))
         MatchTrace::OnClaim(owner->GetBot(), MatchTraceRules::ClaimIndex(key.kind), ObjectGuid(key.unit), spellId);
     owner->groupClaims->Write(key, spellId, nowMs, castMs);
+}
+}  // namespace
+
+void Write(PlayerbotAI* owner, Press const& press, uint32 spellId, uint32 castMs)
+{
+    Key const key = Classify(press);
+    WriteKey(owner, key, spellId, castMs);
 
     // FightStops: a creature's cast the press stops, by its kind
-    if (CountsStop(key.kind, press))
+    if (owner && CountsStop(key.kind, press))
     {
         SpellInfo const* const cast = sSpellMgr->GetSpellInfo(press.cast.spell);
         SpellInfo const* const tool = sSpellMgr->GetSpellInfo(spellId);
@@ -455,12 +462,6 @@ void WriteKey(PlayerbotAI* owner, Key const& key, uint32 spellId, uint32 castMs)
                 KindOf(IsHeal(cast), Summons(cast), ControlCast(cast), cast->IsAffectingArea()),
                 CombatTally::LongStop(tool->RecoveryTime, tool->CategoryRecoveryTime, press.picked));
     }
-}
-}  // namespace
-
-void Write(PlayerbotAI* owner, Press const& press, uint32 spellId, uint32 castMs)
-{
-    WriteKey(owner, Classify(press), spellId, castMs);
 }
 
 void WriteControl(PlayerbotAI* owner, Unit const* unit, uint32 spellId, uint32 landsMs)
