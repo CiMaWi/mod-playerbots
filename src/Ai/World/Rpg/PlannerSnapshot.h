@@ -265,7 +265,7 @@ struct Snapshot
     // The middles of the grounds the bot gave up because of a player (world PvP WP68, FailedAttempts::Kind::Area): no
     // option, order or circuit stop lies in one. Empty for a bot in a person's company: that person picks the places
     std::vector<WorldTravel::SightPoint> leftAreas;
-    // A gather status here ended for danger within the planner's block time: no circuit (Gather::DangerStall, WPC27c)
+    // The book of failures refuses this zone's gathering, a status here ended for danger: no circuit (WPC27c)
     bool gatherStalled{false};
     // A greedy bot's memory of the places that paid (economy EC36b, GatherLive.cpp OfferPlaces)
     GatherPlaces::View places;

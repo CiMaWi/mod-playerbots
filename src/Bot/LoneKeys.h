@@ -34,6 +34,13 @@ struct LoneKeys
     // Playerbots.Test.QuestingOnly (test): the planner keeps only the options that serve levelling, a planner bot's
     // fallback is a rest (questing WQ37)
     bool TestQuestingOnly = false;
+    // Playerbots.Watch.OnLogin (role): the login watch (GP38, BotWatch.cpp); on only on worlds, a test tool
+    bool WatchOnLogin = false;
+    // Playerbots.Loadout.Swap.Margin (tuning, loadouts WLO5b): a stored PvP item goes on at a battleground or arena
+    // entry unless its PvP score is below this share of the worn item's (LoadoutRules::PlanSwap); nothing is created
+    // or destroyed by the swap, and the PvE items go back on at the leave. The default is LoadoutRules::SWAP_MARGIN
+    // (LoadoutSwapPlan.h); this header stays free of the game's headers (the config selftest compiles it alone)
+    float LoadoutSwapMargin = 0.85f;
 };
 
 template <typename Struct>
@@ -53,6 +60,10 @@ extern ConfigFamily<LoneKeys> const DebugThreadChecksFamily;
 extern ConfigFamily<LoneKeys> const TestMissLogFamily;
 // Playerbots.Test.QuestingOnly
 extern ConfigFamily<LoneKeys> const TestQuestingOnlyFamily;
+// Playerbots.Watch.OnLogin
+extern ConfigFamily<LoneKeys> const WatchOnLoginFamily;
+// Playerbots.Loadout.Swap.Margin
+extern ConfigFamily<LoneKeys> const LoadoutSwapMarginFamily;
 
 // The one instance (LoneKeys.cpp), filled by the config walk. Only PlayerbotAIConfig's constructor calls this: readers
 // use sPlayerbotAIConfig.Lone.

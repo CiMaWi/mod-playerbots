@@ -19,6 +19,7 @@
 #include "BotSkill.h"
 #include "BotStepRows.h"
 #include "BotTravel.h"
+#include "ByteBuffer.h"
 #include "CastSource.h"
 #include "CombatNames.h"
 #include "CombatRecord.h"
@@ -1264,7 +1265,16 @@ bool Engine::ListenAndExecute(Action* action, Event event)
     {
         // Money and items that move inside the action carry its name in the world log's event rows
         EventLog::SourceScope const source(action);
-        actionExecuted = actionExecutionListeners.AllowExecution(action, event) ? action->Execute(event) : true;
+        try
+        {
+            actionExecuted = actionExecutionListeners.AllowExecution(action, event) ? action->Execute(event) : true;
+        }
+        // A packet action reads a copy of a player's packet before the core does: a cut one fails the action only
+        catch (ByteBufferException const&)
+        {
+            LOG_WARN("playerbots", "Action {} read past the end of packet with opcode {}", action->getName(),
+                     event.getPacket().GetOpcode());
+        }
     }
 
     if (botAI->HasStrategy("debug", BOT_STATE_NON_COMBAT))

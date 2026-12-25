@@ -61,6 +61,7 @@ struct TravelOrder
     // sighted floor the bot logs; 0 = none. No trip: taken in a fight too, and outside the new rpg strategy
     uint32 sight{0};
     bool sightObject{false};
+    bool forget{false};  // `route forget`: what failed is forgotten (Planner::ForgetFailures)
     // `route remember` (questing-3 QT25b): the travel-graph node the planner remembers as a failed order's, after the
     // order's constraints (Planner::RememberNode), and the cause's word; 0 = none
     uint32 rememberNode{0};

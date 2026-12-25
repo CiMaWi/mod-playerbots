@@ -370,7 +370,17 @@ void TestGetsAway()
           "away: not while the bot itself cannot move, unless he cannot act");
 }
 
-// AW43: a step off the navmesh (a deck the mesh does not cover) does not leave the ground the bot stands on
+void TestHeadings()
+{
+    float const limit = 0.785f;
+    float const turn = 6.2831853f;
+    Check(HeadingsWithin(0.1f, turn - 0.1f, limit), "headings: 0.1 and 2 pi - 0.1 are close");
+    Check(HeadingsWithin(turn - 0.1f, 0.1f, limit), "headings: 2 pi - 0.1 and 0.1 are close");
+    Check(HeadingsWithin(0.0f, turn - 0.001f, limit), "headings: 0 and just under 2 pi are close");
+    Check(!HeadingsWithin(0.5f, turn - 0.5f, limit), "headings: a radian apart over 0 is not close");
+    Check(!HeadingsWithin(0.0f, 3.14f, limit), "headings: opposite are not close");
+    Check(HeadingsWithin(1.0f, 1.5f, limit), "headings: half a radian apart are close");
+}
 }  // namespace
 
 int main()
@@ -384,6 +394,7 @@ int main()
     TestBound();
     TestDue();
     TestEpisode();
+    TestHeadings();
     TestGetsAway();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

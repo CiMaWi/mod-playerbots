@@ -6,7 +6,8 @@
 
 // Offline selftest of the startup's required tables (src/Db/PlayerbotsRequiredTables.h): the missing-item decision on
 // fake sets of present tables and columns, every requirement against its update file, and every playerbots table of
-// BotStores.h's per-bot list against a requirement or the base schema (argv[1] = the module root).
+// BotStores.h's per-bot list against a requirement or the base schema (argv[1] = the module root); the text of the
+// startup sweep's statement.
 
 #include <filesystem>
 #include <fstream>
@@ -139,6 +140,16 @@ int main(int argc, char** argv)
 
         Check(!Guaranteed(argv[1], "playerbots_not_a_table"), "a table without either is refused");
     }
+
+    // The sweep of every start names no account ("NOT IN ()" is invalid SQL); a reset of the bots leaves theirs out
+    BotRow const swept = {BotRowDb::Playerbots, "playerbots_friendship", "bot_b", false, BotRowOwner::Playerbots};
+    Check(BotStores::SweepStatement(swept, "chars", "") ==
+              "DELETE FROM playerbots_friendship WHERE bot_b <> 0 AND bot_b NOT IN (SELECT guid FROM chars.characters)",
+          "the sweep of every start keeps every character's rows and guid 0");
+    Check(BotStores::SweepStatement(swept, "chars", "4, 7") ==
+              "DELETE FROM playerbots_friendship WHERE bot_b <> 0 AND bot_b NOT IN (SELECT guid FROM chars.characters "
+              "WHERE account NOT IN (4, 7))",
+          "a reset's sweep keeps only the characters outside the bot accounts");
 
     std::cout << "required-tables: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

@@ -7,22 +7,13 @@
 #ifndef PLAYERBOTS_LASTMOVEMENTVALUE_H
 #define PLAYERBOTS_LASTMOVEMENTVALUE_H
 
+#include "MovementPriority.h"
 #include "ObjectGuid.h"
 #include "Value.h"
 #include "WorldPosition.h"
 
 class PlayerbotAI;
 class Unit;
-
-// High priority movement can override the previous low priority one
-enum class MovementPriority
-{
-    MOVEMENT_IDLE,
-    MOVEMENT_WANDER,
-    MOVEMENT_NORMAL,
-    MOVEMENT_COMBAT,
-    MOVEMENT_FORCED
-};
 
 class LastMovement
 {

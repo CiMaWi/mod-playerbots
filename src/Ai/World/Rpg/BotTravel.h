@@ -110,8 +110,8 @@ public:
 
     // The next route request id (Snapshot::requestId): ids run on across trips and resets (no old answer passes Judge)
     uint32 NextRouteRequest() { return ++routeRequests; }
-    // The record of failed attempts (WT64c): memory only, fresh where the RPG memos reset; GoTo reads it, the route
-    // request and planner a copy (LiveEntries)
+    // The record of failed attempts (WT64c): memory only, a reset keeps it (StatusEnd::ResetOf); GoTo reads
+    // it, the route request and planner a copy (LiveEntries)
     FailedAttempts::Record const& Failures() const { return failures; }
     void ResetFailures(StatusEnd::ResetEffect effect)
     {

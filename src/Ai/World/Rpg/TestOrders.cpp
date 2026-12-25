@@ -75,6 +75,11 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
     }
     if (constrained)
         TravelOrders::ApplyConstraints(botAI, bot, order, trip);
+    if (order.forget)
+    {
+        Planner::ForgetFailures(botAI);
+        LOG_INFO("playerbots", "[Route] {} forget: applied", bot->GetName());
+    }
     // A memory after the constraints: a release in the same order forgets every memory (GoalApply::Release)
     bool const remembered = order.rememberNode && Planner::RememberNode(botAI, order.rememberNode, order.remember);
     if (order.rememberNode)
@@ -86,7 +91,7 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
         LOG_INFO("playerbots", "[Route] {} order '{}' refused: the bot does not run the new rpg strategy",
                  bot->GetName(), order.place);
         TakeArrivalFlag(bot->GetGUID());  // a refused order ends no trip: its posted flag is not left for the next one
-        return constrained || remembered || order.skill;
+        return constrained || remembered || order.skill || order.forget;
     }
     if (order.aboard)
         PlaceAboard(botAI, bot, order.aboard, order.aboardAt ? &*order.aboardAt : nullptr);
@@ -94,7 +99,8 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
         botAI->GetTravel().FlushMeshMoves(getMSTime());
     if (order.sight)
         SightFloor::Probe(bot, order.sight, order.sightObject);
-    bool const applied = constrained || remembered || order.skill || order.aboard || order.flush || order.sight;
+    bool const applied =
+        constrained || remembered || order.skill || order.aboard || order.flush || order.sight || order.forget;
     if (!trip)
         return applied;
     bool const endsAtArrival = TakeArrivalFlag(bot->GetGUID());
