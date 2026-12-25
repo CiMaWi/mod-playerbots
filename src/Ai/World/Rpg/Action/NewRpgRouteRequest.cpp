@@ -244,8 +244,9 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
 // (FailedAttempts::Rules::RescueOf) a bot that stands still on solid ground is moved onto the nearest joined floor at
 // once (pathing-2 PB.10), which clears the entry; refused there again once the entry expired, it gets the off-mesh
 // recovery, its hearthstone first. One left where it stands waits for the next repeat (10, 20, 40, 80 min). The
-// trip itself ends no_route as before (its leg's reason, GoTo's word). A walk off the graph that finds no polygon
-// under the bot is the same start refused (pathing G546), with joinsNone set
+// trip whose bot the rescue moved onto joined floor asks its route once more from there (PD.5, AskAfterRescue);
+// every other one, and a second refusal, ends no_route (its leg's reason, GoTo's word). A walk off the graph that
+// finds no polygon under the bot is the same start refused (pathing G546), with joinsNone set
 bool NewRpgTravelAction::StartRefused(HeldTrip& data, bool joinsNone)
 {
     FailedAttempts::Failure failure;
@@ -261,9 +262,15 @@ bool NewRpgTravelAction::StartRefused(HeldTrip& data, bool joinsNone)
     FailedAttempts::Rescue const rescue =
         noted ? FailedAttempts::Rules::RescueOf(*noted, joinsNone, rider, StandsOnSolidGround())
               : FailedAttempts::Rescue::None;
+    TravelLegs::RescueMove move;
     if (rescue != FailedAttempts::Rescue::None)
         EventLog::Emit(bot, EventLog::EventType::Travel,
-                       StartRescueSource(RecoverOffMesh(rescue == FailedAttempts::Rescue::Snap)), data.tripId);
+                       StartRescueSource(RecoverOffMesh(rescue == FailedAttempts::Rescue::Snap, &move)), data.tripId);
+    if (TravelLegs::AskAfterRescue(data.trip, move))
+    {
+        AskRouteAgain(data);
+        return true;
+    }
     return LegFailed(data, TravelLegs::FailReason::NoRoute, FailedAttempts::NO_START_WORD.data());
 }
 

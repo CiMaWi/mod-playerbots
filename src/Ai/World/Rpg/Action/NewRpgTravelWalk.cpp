@@ -348,6 +348,18 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
     float const lastStep = MeshMove::LastStep(path.GetPath());
     float const endYards = dest.GetExactDist(end.x, end.y, end.z);
     bool const carries = result && ::GoTo::Carried(type, endYards, TravelWalk::REACH_YARDS, yards);
+    // A steering step since the last order (a hold, a way round) voids its comparison: the layer held or moved the
+    // bot, and the hold ends in the layer's decision, never in a refused walk (planner-3 PV2, PV.1). So does anything
+    // else that took the bot in between (PB13i)
+    LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
+    TravelWalk::SinceOrder since;
+    if (travel.walkOrderMs)
+    {
+        since.ageMs = getMSTimeDiff(travel.walkOrderMs, getMSTime());
+        since.stepped = TravelWalk::SteppedSince(Steering::LastStepOf(botAI).atMs, travel.walkOrderMs);
+        since.interrupted = travel.progress.Breaks() != travel.walkBreaks;
+        since.movedElsewise = lastMove.msTime != travel.walkMoveMs;
+    }
     if (through)
     {
         TravelWalk::EngineAnswer answer = ReadWalkAnswer(bot, path, result, dest);
@@ -361,7 +373,8 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
     {
         TravelWalk::Mode const mode = walk->mode;
         std::uint32_t const point = walk->point;
-        TravelWalk::Verdict const verdict = TravelWalk::Judge(*walk, ReadWalkAnswer(bot, path, result, dest));
+        TravelWalk::Verdict const verdict = TravelWalk::Judge(
+            *walk, ReadWalkAnswer(bot, path, result, dest), since.stepped || since.interrupted || since.movedElsewise);
         bool const offMeshRefusal = verdict == TravelWalk::Verdict::Refuse && BotOffMesh();
         // PA54 trace (debug log, once per link: the walk leaves its mode): why a link fell back from its stored points
         // or its far-node order, and where the bot stood (G134, Revantusk, Vetteri)
@@ -393,18 +406,6 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
     float const moved = travel.walkOrderAt == WorldPosition() ? std::numeric_limits<float>::max()
                                                               : bot->GetExactDist(travel.walkOrderAt);
     std::uint8_t const strikesBefore = travel.walkStill;
-    // A steering step since the last order (a hold, a way round) voids its comparison: the layer held or moved the
-    // bot, and the hold ends in the layer's decision, never in a refused walk (planner-3 PV2, PV.1). So does anything
-    // else that took the bot in between (PB13i)
-    LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
-    TravelWalk::SinceOrder since;
-    if (travel.walkOrderMs)
-    {
-        since.ageMs = getMSTimeDiff(travel.walkOrderMs, getMSTime());
-        since.stepped = TravelWalk::SteppedSince(Steering::LastStepOf(botAI).atMs, travel.walkOrderMs);
-        since.interrupted = travel.progress.Breaks() != travel.walkBreaks;
-        since.movedElsewise = lastMove.msTime != travel.walkMoveMs;
-    }
     bool const still = carried && TravelWalk::StillSince(travel.walkStill, !newDest, moved, yards, since);
     if (!carried || still || travel.walkStill > strikesBefore)
         StillOrderRow(bot, botAI, travel, carried, moved, yards);

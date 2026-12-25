@@ -953,6 +953,32 @@ void CheckWaypointsAndAnswers()
     Check(!TravelLegs::Resubmit(asking) && asking.replans == 0, "the fourth late answer fails the leg");
 }
 
+// PD13 (PD.5): after a start rescue the route is asked again only when the move put the bot on joined floor, once per
+// trip. The case's checks as (passed, name), so that the mutant is seen to fail it
+template <typename AskFn>
+std::vector<std::pair<bool, char const*>> RescueAskCase(AskFn ask)
+{
+    using TravelLegs::RescueMove;
+    Trip trip;
+    bool const stood = ask(trip, RescueMove{false, true}) || ask(trip, RescueMove{true, false});
+    bool const first = ask(trip, RescueMove{true, true});
+    bool const second = ask(trip, RescueMove{true, true});
+    return {{!stood, "rescue: no move onto joined floor, the trip ends as before"},
+            {first, "rescue: moved and joined asks the route once more"},
+            {!second && trip.replans == 0, "rescue: a second time the trip ends, and no replan is spent"}};
+}
+
+void CheckRescueAsk()
+{
+    for (auto const& [ok, name] : RescueAskCase(TravelLegs::AskAfterRescue))
+        Check(ok, name);
+    bool killed = false;
+    for (auto const& [ok, name] :
+         RescueAskCase([](Trip&, TravelLegs::RescueMove const& move) { return move.moved && move.joined; }))
+        killed = killed || !ok;
+    Check(killed, "mutant killed: asked again without bound");
+}
+
 void CheckResetAndDeadline()
 {
     // A far teleport (the portal's worldport) keeps the trip on its leg (StatusEnd::KeepsStatus, status-end); the kept
@@ -4593,6 +4619,40 @@ void CheckFollowerOwesRide()
     home.masterBack = true;
     Check(FollowStep(back, home, notes).act == FollowAct::None && !back.owed.vessel,
           "case 19: the master back at the bot's stop: the debt ends");
+    // A player master names no exit: back is within the player stop's reach of a boarding dock point of the owed stop
+    auto const atStop = [](Point pos)
+    { return TravelLegs::NearStopRows(STOP_TOP, pos, TC::Direction::Board, TravelLegs::PLAYER_STOP_YARDS); };
+    auto const owingFrom = [&](TravelLegs::FollowCrossing& owing)
+    {
+        FollowStep(owing, view(&STOP_TOP, on, 2000, away, true), notes);
+        FollowStep(owing, view(nullptr, on, 3000, away, true), notes);
+    };
+    TravelLegs::FollowCrossing playerBack;
+    owingFrom(playerBack);
+    TravelLegs::FollowView ashore = view(nullptr, on, 9000, away, false);
+    ashore.masterBack = atStop(dock);
+    Check(ashore.masterBack && FollowStep(playerBack, ashore, notes).act == FollowAct::None && !playerBack.owed.vessel,
+          "case 19: a player master back at the stop: the debt ends");
+    TravelLegs::FollowCrossing offTop;
+    FollowStep(offTop, view(&STOP_BOTTOM, on, 2000, away, true), notes);
+    FollowStep(offTop, view(nullptr, on, 3000, away, true), notes);
+    TravelLegs::FollowView above = view(nullptr, on, 9000, away, false);
+    above.owedStop = &STOP_BOTTOM;
+    above.masterBack = TravelLegs::NearStopRows(STOP_BOTTOM, dock, TC::Direction::Board, TravelLegs::PLAYER_STOP_YARDS);
+    Check(!above.masterBack && FollowStep(offTop, above, notes).act != FollowAct::None && offTop.owed.vessel,
+          "case 19: a player master off at the lift's top, above the stop's dock: the debt stays");
+    TravelLegs::FollowCrossing standing;
+    owingFrom(standing);
+    TravelLegs::FollowView carHere = view(&STOP_TOP, on, 20000, dock, false);
+    carHere.masterBack = atStop(dock);
+    Check(FollowStep(standing, carHere, notes).act == FollowAct::None && !standing.owed.vessel,
+          "case 19: the master back with the vessel standing: no boarding, the debt ends");
+    TravelLegs::FollowCrossing elsewhere;
+    owingFrom(elsewhere);
+    Point const otherMap{1, 495.0f, 500.0f, 50.0f};
+    Check(FollowStep(elsewhere, view(nullptr, on, 9000, otherMap, false), notes).act == FollowAct::None &&
+              !elsewhere.owed.vessel,
+          "case 19: the bot ashore on another map than the owed stop: the debt ends");
     // Its own trip to the master ends the debt: beside the master, off the vessel, nothing walks it back to the old
     // stop
     TravelLegs::FollowCrossing ownWay;
@@ -6030,6 +6090,24 @@ void CheckThroughNodes()
     Check(late.blame > 0, "mutant killed: a failure read before the pass names the link left");
 }
 
+// PD21a: a flight goes on into the next fly leg, and a walk's "blocked" stamp does not end it
+void CheckFlyLegHandOver()
+{
+    Leg const walk = MakeLeg(LegType::Walk, NODES[0], NODES[1], {0, 1}, 30.0f);
+    Leg const fly = MakeLeg(LegType::Fly, NODES[1], NODES[2], {1, 2}, 30.0f);
+    Leg const noOp = MakeLeg(LegType::Walk, NODES[2], NODES[2], {}, 0.0f);
+
+    Trip const two = StartedTrip({walk, fly, fly, walk});
+    Check(!TravelLegs::LandsAfter(two, 1), "a fly leg after a fly leg does not land");
+    Check(TravelLegs::LandsAfter(two, 2), "a fly leg before a walk leg lands");
+    Check(!TravelLegs::LandsAfter(StartedTrip({fly, noOp, fly}), 0), "a no-op walk between two fly legs is no landing");
+    Check(TravelLegs::LandsAfter(StartedTrip({walk, fly}), 1), "the last fly leg lands");
+    Check(TravelLegs::LandsAfter(StartedTrip({fly, noOp}), 0), "a fly leg before the trip's end walk lands");
+
+    Check(TravelLegs::BlockedFailsLeg(LegType::Walk), "a blocked stamp fails a walk leg");
+    Check(!TravelLegs::BlockedFailsLeg(LegType::Fly), "a blocked stamp does not fail a fly leg");
+}
+
 int main()
 {
     CheckFullRoute();
@@ -6038,6 +6116,7 @@ int main()
     CheckTimeouts();
     CheckProbedLimit();
     CheckStuckAndReplans();
+    CheckRescueAsk();
     CheckRefusedEnd();
     CheckStuckAvoid();
     CheckWrongMapAndFare();
@@ -6056,6 +6135,7 @@ int main()
     CheckSkyLanding();
     CheckStartRows();
     CheckFlyLeg();
+    CheckFlyLegHandOver();
     CheckFlyLegMountOwner();
     CheckMountTries();
     CheckLanding();

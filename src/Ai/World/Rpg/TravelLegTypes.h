@@ -295,6 +295,14 @@ enum class StrandedExit : std::uint8_t
     Missing  // the exit is due but there is no stone: nothing is done (its row once, NoteStrandedExit)
 };
 
+// What an off-mesh recovery's short move did (NewRpgBaseAction::RecoverOffMesh): the bot was teleported, and onto
+// floor that joins the graph
+struct RescueMove
+{
+    bool moved{false};
+    bool joined{false};
+};
+
 // A route's legs and the follower's place on them
 struct Trip
 {
@@ -334,6 +342,7 @@ struct Trip
     bool wayBlocked{false};     // a leg failed way_blocked: a search that finds no other way ends as that (EndsAs)
     std::uint8_t spotFails{0};  // takeoffs refused where the bot stood that replanned flying (AfterFailure)
     std::uint8_t resubmits{0};  // route requests asked again after a late or lost answer (Resubmit)
+    bool rescueAsked{false};    // a start rescue's move has had the route asked again (AskAfterRescue)
     bool stuckSeen{false};
     Point stuckAt;           // the waypoint of the trip's last stuck walk (StuckAgain)
     bool endRefused{false};  // a walk to the trip's own end was refused on this trip (EndRefused), at endRefusedAt
