@@ -79,6 +79,9 @@ bool StrandTaskAction::isUseful()
     if (!isRunning && (isAttacker || bg->GetStatus() == STATUS_WAIT_LEAVE))
         return false;
 
+    // Reading the task is also how the bot's side hears whom it sees, in a fight above all
+    AI_VALUE(std::optional<Task>, "side task");
+
     // On foot a fight comes first; whoever opens the relic goes on with it, and a laid charge does not wait
     return bot->GetVehicle() || !bot->IsInCombat() || isAttacker || LaidCharge(*strand);
 }
