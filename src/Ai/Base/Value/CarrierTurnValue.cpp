@@ -12,6 +12,7 @@
 #include "PvpTriggers.h"
 #include "Timer.h"
 #include "ValueContext.h"
+#include "WarsongRules.h"
 
 namespace
 {

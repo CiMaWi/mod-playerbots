@@ -7,8 +7,8 @@
 #ifndef PLAYERBOTS_CARRIERTURNVALUE_H
 #define PLAYERBOTS_CARRIERTURNVALUE_H
 
+#include "SideGroups.h"
 #include "Value.h"
-#include "WarsongRules.h"
 
 class PlayerbotAI;
 
