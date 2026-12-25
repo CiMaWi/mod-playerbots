@@ -2085,8 +2085,8 @@ bool BGTactics::ExecuteWsgRoute()
 
     ValidateWsgRoute();
     UpdateWsgRouteLane();
-    // A corridor that leads past the gathering point goes on far behind it
-    if (IsNearWsgMuster())
+    // A corridor that leads past the gathering point, or past the person who asks, goes on far behind it
+    if (WalksWsgStraight())
         ClearWsgRoute();
     CheckWsgRouteProgress();
     LastMovement const& lastMove = AI_VALUE(LastMovement&, "last movement");
@@ -2115,7 +2115,7 @@ bool BGTactics::ExecuteWsgRoute()
     }
 
     // Nor does it jump down from the level it is to wait on
-    if (IsNearWsgMuster())
+    if (WalksWsgStraight())
         return false;
 
     WsgJumpResult jumpResult = WsJumpDown();
@@ -2124,12 +2124,21 @@ bool BGTactics::ExecuteWsgRoute()
     return jumpResult == WsgJumpResult::Moved;
 }
 
-bool BGTactics::IsNearWsgMuster()
+bool BGTactics::WalksWsgStraight()
 {
     constexpr float walksStraight = 150.0f;
     constexpr float sameLevel = 12.0f;
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
-    if (!task || !task->WaitsAt || bot->GetExactDist2d(task->WaitsAt->X, task->WaitsAt->Y) > walksStraight)
+    if (!task)
+        return false;
+
+    bool const isAtOrder =
+        task->Key.OrderedBy != BgSide::NO_MEMBER && (task->Key.Kind == BgSide::TaskKind::Escort || task->Height);
+    if (!task->WaitsAt && !isAtOrder)
+        return false;
+
+    BgSide::Point const spot = task->WaitsAt.value_or(task->At);
+    if (bot->GetExactDist2d(spot.X, spot.Y) > walksStraight)
         return false;
 
     PositionInfo goal = AI_VALUE(PositionMap&, "position")["bg objective"];
@@ -2154,7 +2163,7 @@ bool WsgObjectiveApproachAction::Execute(Event /*event*/) { return moveToObjecti
 
 bool WsgObjectiveCorridorAction::isUseful()
 {
-    return CanStartWsgRouteFallback() && !IsNearWsgMuster() && WsgObjectiveRouteAction::isUseful();
+    return CanStartWsgRouteFallback() && !WalksWsgStraight() && WsgObjectiveRouteAction::isUseful();
 }
 
 bool WsgObjectiveCorridorAction::Execute(Event /*event*/) { return selectObjectiveWp(vPaths_WS); }
