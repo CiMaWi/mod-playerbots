@@ -351,6 +351,13 @@ inline void NoteTaken(QuestOrderRun& run, std::uint32_t strength, std::uint8_t l
 // SIT_AFTER_MS later
 constexpr std::uint32_t SIT_AFTER_MS = 5 * 1000;
 
+// Questing-coverage WQC17: a bot that waits at its order's place is on foot (a mounted one never sits, so never moves
+// on). It ages out, so a bot that walks on may mount again
+inline bool KeepsOnFoot(QuestOrderRun const& run, std::uint32_t now)
+{
+    return run.waitedAt && now - run.waitedAt < SIT_AFTER_MS;
+}
+
 // The later of two stamps (0: not yet; stamps wrap, compared as differences)
 inline std::uint32_t Later(std::uint32_t a, std::uint32_t b)
 {
@@ -1068,13 +1075,17 @@ inline std::vector<QuestOrderOpen> Open(std::span<QuestFields::Need const> needs
 }
 
 // WQ33: a recount of the needs keeps each need's refusals from the count before while it gained no credit (its credits
-// left the same); a credit clears them
+// left the same); a credit clears them. The last ask of its item stays either way
 inline void CarryRefusals(std::span<QuestOrderOpen const> before, std::span<QuestOrderOpen> after)
 {
     for (QuestOrderOpen& need : after)
         for (QuestOrderOpen const& was : before)
             if (was.quest == need.quest && was.objective == need.objective)
+            {
                 need.refusals = was.left == need.left ? was.refusals : 0;
+                need.askedAt = was.askedAt;
+                need.waitMs = was.waitMs;
+            }
 }
 
 // Questing-2 QS25a: whether the need is worked at the node as the route finds its nodes (NodeRoute::NodesOfNeed: the

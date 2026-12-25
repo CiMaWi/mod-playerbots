@@ -13,6 +13,7 @@
 #include "GameObject.h"
 #include "Item.h"
 #include "ItemUse.h"
+#include "ItemUseIndex.h"
 #include "Log.h"
 #include "NewRpgAction.h"
 #include "NewRpgHelpers.h"
@@ -25,6 +26,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "QuestCallRules.h"
 #include "QuestDef.h"
 #include "QuestIndex.h"
 #include "QuestLogWalk.h"
@@ -41,14 +43,14 @@
 
 // Questing-coverage (`ender_by_script`, `giver_by_script`): the person who takes or gives a quest stands nowhere until
 // an item from the bags or an object calls it. The bot calls it, waits a few seconds, and the giver search finds it as
-// any other giver. The calls come from the quest index (Planner::GatherCalls)
+// any other giver. The calls come from the quest index (Planner::GatherCalls). An ender that lies dead at its spawn is
+// called alike: the bot walks up and uses the item that revives it (QuestCall::revives)
 namespace
 {
-constexpr uint32 CALL_LOOK_MS = 3 * IN_MILLISECONDS;    // between two looks for someone to call
-constexpr uint32 CALL_WAIT_MS = 8 * IN_MILLISECONDS;    // the stand after a call, for the person to come
-constexpr uint32 CALL_AGAIN_MS = 60 * IN_MILLISECONDS;  // before the same quest's person is called again
-constexpr float CALL_OBJECT_YARDS = 40.0f;              // an object this near is walked to and clicked
-constexpr float CALL_PERSON_YARDS = 50.0f;              // a person this near is not called again
+constexpr uint32 CALL_LOOK_MS = 3 * IN_MILLISECONDS;  // between two looks for someone to call
+constexpr uint32 CALL_WAIT_MS = 8 * IN_MILLISECONDS;  // the stand after a call, for the person to come
+constexpr float CALL_OBJECT_YARDS = 40.0f;            // an object this near is walked to and clicked
+constexpr float CALL_PERSON_YARDS = 50.0f;            // a person this near is not called again
 
 // Whether the object itself takes or gives the quest; one that only calls the person does not
 bool ServesItself(uint32 object, uint32 questId, bool ender)
@@ -104,13 +106,22 @@ bool PickOption(Player* bot, ObjectGuid const& object)
     bot->GetSession()->HandleGossipSelectOptionOpcode(packet);
     return true;
 }
+
+// The use of the call's item: on the dead ender when its spell takes a target, else at the bot; the spell then finds
+// the ender by itself
+ItemUse::Request RequestFor(Player* bot, Item* item, Creature* lying)
+{
+    if (lying)
+        for (ItemUse::Record const& record : ItemUseIndex::Get().OfItem(item->GetEntry()))
+            if (Planner::QuestExec::AimOf(record.shape) == Planner::QuestExec::UseAim::Unit)
+                return ItemUse::OnUnit(item, lying, ItemUse::Caller::Quest);
+    return NewRpgInternal::RequestAtSelf(bot, item);
+}
 }  // namespace
 
 bool NewRpgBaseAction::AwaitsCalled(uint32 questId) const
 {
-    RpgMemos const& memo = botAI->rpgMemos;
-    return memo.calledAt && !memo.callRefused && (!questId || memo.calledQuest == questId) &&
-           GetMSTimeDiffToNow(memo.calledAt) < CALL_AGAIN_MS;
+    return Planner::QuestCalls::Awaits(botAI->rpgMemos.calls, questId, getMSTime());
 }
 
 bool NewRpgBaseAction::CallQuestPerson()
@@ -125,6 +136,8 @@ bool NewRpgBaseAction::CallQuestPerson()
             memo.calledAtObject.Clear();
             memo.calledAt = getMSTime();  // the person comes from now on
         }
+        else if (ItemUse::Pending(bot))
+            memo.calledAt = getMSTime();  // and not before the item's cast is over
         return true;
     }
     if (memo.callLookAt && GetMSTimeDiffToNow(memo.callLookAt) < CALL_LOOK_MS)
@@ -135,13 +148,11 @@ bool NewRpgBaseAction::CallQuestPerson()
         return false;
 
     Wants wants(botAI);
-    auto const due = [&memo](uint32 questId)
-    { return memo.calledQuest != questId || !memo.calledAt || GetMSTimeDiffToNow(memo.calledAt) >= CALL_AGAIN_MS; };
+    auto const due = [&memo](uint32 questId) { return Planner::QuestCalls::Due(memo.calls, questId, getMSTime()); };
     auto const note = [this, &memo](uint32 questId, std::string_view how, uint32 via, bool ender)
     {
         memo.calledAt = getMSTime();
-        memo.calledQuest = questId;
-        memo.callRefused = false;
+        Planner::QuestCalls::Note(memo.calls, questId, memo.calledAt, false);
         memo.calledAtObject.Clear();
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "call", how, 0.0f,
                            {{"entry", static_cast<float>(via)}, {"ender", ender ? 1.0f : 0.0f}}, questId);
@@ -149,10 +160,27 @@ bool NewRpgBaseAction::CallQuestPerson()
 
     for (Planner::QuestCall const& call : index->calls)
     {
-        if (!bot->HasItemCount(call.item) || !due(call.quest) || !wants(call.quest, call.ender))
+        // A cast at a dead ender that was broken off spent nothing: no wait before the next
+        bool const again = call.revives && ItemUse::LastInterrupted(bot, call.item);
+        if (!bot->HasItemCount(call.item) || !(again || due(call.quest)) || !wants(call.quest, call.ender))
             continue;
-        if (call.isObject ? bot->FindNearestGameObject(call.person, CALL_PERSON_YARDS, true) != nullptr
-                          : bot->FindNearestCreature(call.person, CALL_PERSON_YARDS) != nullptr)
+        Creature* lying = nullptr;
+        if (call.revives)
+        {
+            lying = bot->FindNearestCreature(call.person, NewRpgHelpers::QUEST_GIVER_SEARCH_DISTANCE);
+            if (!lying || lying->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER))
+                continue;
+            if (!ItemUse::Pending(bot) &&
+                Approach(lying->GetGUID(), INTERACTION_DISTANCE, false, true) == ::GoTo::Answer::Going)
+            {
+                memo.callLookAt = 0;  // the walk goes on at the next tick
+                return true;
+            }
+            if (!lying->IsWithinDistInMap(bot, INTERACTION_DISTANCE))
+                continue;
+        }
+        else if (call.isObject ? bot->FindNearestGameObject(call.person, CALL_PERSON_YARDS, true) != nullptr
+                               : bot->FindNearestCreature(call.person, CALL_PERSON_YARDS) != nullptr)
             continue;
         if (ItemUse::Pending(bot))
             return true;
@@ -162,19 +190,23 @@ bool NewRpgBaseAction::CallQuestPerson()
         if (bot->isMoving() && !Steering::Refuses(botAI))
             bot->StopMoving();
         if (bot->IsMounted())
-            bot->Dismount();
-        ItemUse::UseResult const result = ItemUse::Use(bot, NewRpgInternal::RequestAtSelf(bot, item));
+            bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+        ItemUse::UseResult const result = ItemUse::Use(bot, RequestFor(bot, item, lying));
         if (result.outcome != ItemUse::Outcome::Used && result.outcome != ItemUse::Outcome::Pending)
         {
             LOG_DEBUG("playerbots", "[New RPG] {} quest {}: call item {} refused, cause {}", bot->GetName(), call.quest,
                       call.item, ItemUse::CauseWord(result.cause));
-            // Asked again as after a call, but with no wait for a person
-            memo.calledAt = getMSTime() - CALL_WAIT_MS;
-            memo.calledQuest = call.quest;
-            memo.callRefused = Planner::QuestExec::RefusalOf(result.cause) == Planner::QuestExec::Refusal::GiveUp;
+            // Asked again as after a call, but with no wait for a person; at a dead ender at the next look, where what
+            // refused it passes by itself
+            bool const refused = Planner::QuestExec::RefusalOf(result.cause) == Planner::QuestExec::Refusal::GiveUp;
+            bool const passes = result.cause != ItemUse::Cause::Engine && result.cause != ItemUse::Cause::Handler;
+            if (lying && !refused && passes)
+                Planner::QuestCalls::Forget(memo.calls, call.quest);
+            else
+                Planner::QuestCalls::Note(memo.calls, call.quest, getMSTime(), refused);
             continue;
         }
-        note(call.quest, "item", call.item, call.ender);
+        note(call.quest, call.revives ? "revive" : "item", call.item, call.ender);
         return true;
     }
 
@@ -224,9 +256,7 @@ bool NewRpgBaseAction::CallQuestPerson()
         ObjectUse::State const used = ObjectUse::Use(bot, object, ItemUse::Caller::Quest).state;
         if (used == ObjectUse::State::Locked || used == ObjectUse::State::Refused)
         {
-            memo.calledAt = getMSTime() - CALL_WAIT_MS;
-            memo.calledQuest = spot.quest;
-            memo.callRefused = used == ObjectUse::State::Locked;
+            Planner::QuestCalls::Note(memo.calls, spot.quest, getMSTime(), used == ObjectUse::State::Locked);
             continue;
         }
         note(spot.quest, "object", spot.object, spot.ender);

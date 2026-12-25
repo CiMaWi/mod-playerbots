@@ -64,6 +64,17 @@ bool SitsInOrderWait(PlayerbotAI* botAI)
     return doing && doing->order && doing->order->sitting && bot && !bot->IsInCombat();
 }
 
+bool QuestKeepsOnFoot(PlayerbotAI* botAI)
+{
+    if (!botAI)
+        return false;
+    QuestSceneMemo const& scene = botAI->rpgMemos.scene;
+    if (scene.quest && scene.end != WorldPosition())
+        return true;
+    auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    return doing && doing->order && Planner::QuestFieldExec::KeepsOnFoot(*doing->order, getMSTime());
+}
+
 void StandFromOrderWait(PlayerbotAI* botAI, char const* why)
 {
     auto* const doing = botAI ? std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data) : nullptr;
@@ -190,8 +201,10 @@ Planner::QuestLog::Offer OfferOf(Player* bot, Quest const* quest, Planner::Quest
             .starts = record ? record->starts : 0,
             .holidayEnded = HolidayEnded(quest),
             // questing-4 QU5: and the index's race mask, which keeps a class quest version for its home's races
-            .gameAllows = bot->CanTakeQuest(quest, false) && (!record || (record->AllowsRaces(bot->getRaceMask()) &&
-                                                                          Planner::ItemsInReach(bot, *record, *quest))),
+            .gameAllows = bot->CanTakeQuest(quest, false) &&
+                          (!record ||
+                           (record->AllowsRaces(bot->getRaceMask()) && Planner::StandingInReach(bot, *record, *quest) &&
+                            Planner::SkillsInReach(bot, *record) && Planner::ItemsInReach(bot, *record, *quest))),
             .listed = record && Planner::ListedFor(*record, supplied),
             .greenWork = greenWork,
             .specialises = record && record->Has(Planner::QuestFlag::SPECIALISATION)};

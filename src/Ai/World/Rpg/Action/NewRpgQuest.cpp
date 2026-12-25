@@ -1063,7 +1063,7 @@ NewRpgBaseAction::PlaceAnswer NewRpgBaseAction::QuestPlaces(uint32 questId, std:
         auto const open = [this, quest, &progress](int32 slot)
         { return slot >= 0 && Planner::LogSlotOpen(bot, quest, progress, slot); };
         Player* const player = bot;
-        auto const hasSkill = [player](uint16 skill) { return player->HasSkill(skill); };
+        auto const hasSkill = [player](uint16 skill, uint16 rank) { return player->GetSkillValue(skill) >= rank; };
         Planner::QuestPlaces::Skip skip;
         if (left)
             skip = {true, left->GetPositionX(), left->GetPositionY()};
