@@ -2033,7 +2033,7 @@ Playerbots.WorldTravel.Traits.AllowEdit = 0
 # group), a goal or an order ends, or its goal made no progress for some minutes; never by the clock. A result is used
 # while the bot is alive and its situation unchanged, however long it took: a changed situation asks for the next plan
 # at once. Until the planner has an answer the bot waits a few seconds, then rests or wanders until the plan comes.
-# BlockMinutes: how long the planner offers no gathering in a zone the bot left for danger.
+# BlockMinutes: sets nothing any more (the book of failures has its own pauses).
 # Crowding.RefreshSeconds: how often the live crowding data the planner reads is rebuilt. `.playerbots planner status` shows the counters. (Ranges: Threads 1-16; BlockMinutes 1-240;
 # Crowding.RefreshSeconds 1-300.) Defaults: 16, 10, 5
 # Persistent bots take their next activity from the planner's ranked goals.

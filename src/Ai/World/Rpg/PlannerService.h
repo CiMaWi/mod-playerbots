@@ -296,6 +296,10 @@ void NoteLiving(PlayerbotAI* botAI, QuestOrderRun const& run, std::vector<QuestF
 // held; `strikes`: away in a row
 bool NoteEnderLook(PlayerbotAI* botAI, std::uint32_t quest, std::optional<std::uint64_t> holdMs,
                    std::uint32_t& strikes);
+// A gather status given up for danger: the zone joins the book of failures
+void NoteGatherDanger(PlayerbotAI* botAI, std::uint32_t zone);
+// The zones whose gathering the book refuses the bot, sorted
+std::vector<std::uint32_t> DangerZones(PlayerbotAI* botAI);
 // The quests held for an ender that is away or for dead targets, sorted
 std::vector<std::uint32_t> HeldQuests(PlayerbotAI* botAI);
 // A test's `playerbots route forget`: the book of failures and travel's record start empty

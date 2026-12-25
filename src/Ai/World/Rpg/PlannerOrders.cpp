@@ -586,6 +586,29 @@ void NoteLiving(PlayerbotAI* botAI, QuestOrderRun const& run, std::vector<QuestF
     }
 }
 
+void NoteGatherDanger(PlayerbotAI* botAI, std::uint32_t zone)
+{
+    Player* const bot = botAI->GetBot();
+    if (!bot)
+        return;
+    GoalApply::BotGoals& goals = GoalsOf(botAI, bot);
+    FailureBook::Failure failure;
+    failure.subject = {FailureBook::SubjectKind::Zone, zone};
+    failure.cause = FailureBook::Cause::GatherDanger;
+    failure.level = bot->GetLevel();
+    failure.writtenMs = getMSTime();
+    SettleFailures(bot, goals);
+    GoalApply::NoteFailure(goals, failure, GameMs());
+}
+
+std::vector<std::uint32_t> DangerZones(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    if (!botAI->planner.goals || !bot)
+        return {};
+    return FailureBook::ZonesRefused(botAI->planner.goals->failures, bot->GetLevel(), GameMs());
+}
+
 bool NoteEnderLook(PlayerbotAI* botAI, std::uint32_t quest, std::optional<std::uint64_t> holdMs, std::uint32_t& strikes)
 {
     Player* const bot = botAI->GetBot();

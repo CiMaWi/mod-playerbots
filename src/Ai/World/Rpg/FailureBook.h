@@ -493,6 +493,17 @@ RefusedQuests QuestsRefused(Book const& book, std::uint8_t level, Ready const& r
     return refused;
 }
 
+// The zones whose gathering the book refuses, sorted
+inline std::vector<std::uint32_t> ZonesRefused(Book const& book, std::uint8_t level, std::uint64_t nowMs)
+{
+    std::vector<std::uint32_t> zones;
+    for (Entry const& entry : book.entries)
+        if (entry.subject.kind == SubjectKind::Zone && Refuses(entry, {level, Question::Work, false, {}}, nowMs))
+            zones.push_back(static_cast<std::uint32_t>(entry.subject.id));
+    std::sort(zones.begin(), zones.end());
+    return zones;
+}
+
 struct Ended
 {
     Entry entry;

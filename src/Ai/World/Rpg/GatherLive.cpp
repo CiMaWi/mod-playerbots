@@ -822,8 +822,7 @@ void OfferPlaces(Snapshot const& snapshot, SkillPath::Path const* path, PathData
     in.bot = static_cast<uint32>(ObjectGuid(snapshot.bot).GetCounter());
     in.now = view.now;
     in.sick = snapshot.sickMs != 0;
-    if (view.stalledZone)
-        in.stalled.push_back(view.stalledZone);
+    in.stalled = view.stalledZones;
     in.skills = gatherer.skills;
     in.map = snapshot.position.map;
     in.here = HereOf(snapshot);
@@ -1055,14 +1054,9 @@ void FillGatherSight(Player* bot, Snapshot& snapshot)
         return;
     uint32 const now = getMSTime();
     snapshot.gatherRefused = Gather::RefusedPlaces(botAI->GetTravel().Failures(), now);
-    snapshot.gatherStalled = botAI->rpgInfo.gatherStall.Holds(
-        snapshot.zone, now, sPlayerbotAIConfig.WorldTravel.PlannerBlockMinutes * MINUTE * IN_MILLISECONDS);
-    Gather::DangerStall const& stall = botAI->rpgInfo.gatherStall;
-    snapshot.places = PlaceFeed::ViewOf(
-        bot, botAI,
-        stall.Holds(stall.zone, now, sPlayerbotAIConfig.WorldTravel.PlannerBlockMinutes * MINUTE * IN_MILLISECONDS)
-            ? stall.zone
-            : 0);
+    std::vector<uint32> zones = Planner::DangerZones(botAI);
+    snapshot.gatherStalled = std::binary_search(zones.begin(), zones.end(), snapshot.zone);
+    snapshot.places = PlaceFeed::ViewOf(bot, botAI, std::move(zones));
     for (Gather::Memory::Entry const& entry : botAI->rpgInfo.gatherMemory.ring)
         if (botAI->rpgInfo.gatherMemory.Away(entry.spawn, now))
             snapshot.gatherDown.push_back(entry.spawn);
