@@ -296,8 +296,6 @@ public:
 
         creators["bg type"] = &ValueContext::bg_type;
         creators["rpg bg type"] = &ValueContext::rpg_bg_type;
-        creators["bg role"] = &ValueContext::bg_role;
-        creators["wsg team assignment"] = &ValueContext::wsg_team_assignment;
         creators["wsg support target"] = &ValueContext::wsg_support_target;
         creators["wsg follow carrier"] = &ValueContext::wsg_follow_carrier;
         creators["wsg route"] = &ValueContext::wsg_route;
@@ -579,12 +577,10 @@ private:
     static UntypedValue* focus_heal_targets(PlayerbotAI* botAI) { return new FocusHealTargetValue(botAI); }
 
     static UntypedValue* bg_master(PlayerbotAI* botAI) { return new BgMasterValue(botAI); }
-    static UntypedValue* bg_role(PlayerbotAI* botAI) { return new BgRoleValue(botAI); }
     static UntypedValue* wsg_route(PlayerbotAI* botAI) { return new WsgRouteStateValue(botAI); }
     static UntypedValue* place_hold(PlayerbotAI* botAI) { return new PlaceHoldValue(botAI); }
     static UntypedValue* carrier_turns(PlayerbotAI* botAI);  // CarrierTurnValue.cpp
-    static UntypedValue* side_task(PlayerbotAI* botAI);  // SideTaskValue.cpp
-    static UntypedValue* wsg_team_assignment(PlayerbotAI* botAI) { return new WsgTeamAssignmentValue(botAI); }
+    static UntypedValue* side_task(PlayerbotAI* botAI);      // SideTaskValue.cpp
     static UntypedValue* wsg_support_target(PlayerbotAI* botAI) { return new WsgSupportTargetValue(botAI); }
     static UntypedValue* wsg_follow_carrier(PlayerbotAI* botAI)
     {

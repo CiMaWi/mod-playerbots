@@ -16,7 +16,6 @@
 #include "AiFactory.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
-#include "BattleGroundTactics.h"
 #include "Battleground.h"
 #include "BattlegroundAV.h"
 #include "BattlegroundIC.h"
@@ -664,7 +663,7 @@ bool PvpTestArenaJob::StartArena(std::string& error)
     if ((_params.PlanA && !SidePlans::Order(arena, TEAM_ALLIANCE, *_params.PlanA)) ||
         (_params.PlanB && !SidePlans::Order(arena, TEAM_HORDE, *_params.PlanB)))
     {
-        error = "planA / planB names an unknown rule, or 'off' on a map whose old play is gone";
+        error = "planA / planB names an unknown rule";
         return false;
     }
 
@@ -899,12 +898,6 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
         _fightStartMs = _totalMs;
         SetCounting(true);
         CaptureGear();
-        if (_params.OldStyle)
-        {
-            BGTactics::SetBotStrategies(_instanceId, {*_params.OldStyle, *_params.OldStyle});
-            LOG_INFO("playerbots", "Battleground instance {}: old play's strategy set to {} in place of the draw",
-                     _instanceId, *_params.OldStyle);
-        }
     }
 
     if (status == STATUS_IN_PROGRESS)

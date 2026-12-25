@@ -28,7 +28,6 @@
 
 namespace
 {
-constexpr std::string_view NO_PLAN = "off";
 using namespace BgSide;
 
 constexpr uint32 PASS_MS = 5 * IN_MILLISECONDS;
@@ -295,8 +294,6 @@ void SidePlan::Update(SideMatch const& match)
         _nextPassMs = nowMs + PASS_MS;
     for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
     {
-        if (_sides[team].Off)
-            continue;
         if (passes)
             Pass(match, team, nowMs);
         if (_sides[team].TurnsBackTo || _sides[team].ShunsOnTheWay)
@@ -304,14 +301,7 @@ void SidePlan::Update(SideMatch const& match)
     }
 }
 
-bool SidePlan::Order(TeamId team, std::string const& order)
-{
-    if (order == NO_PLAN && !_map->HasOldPlay())
-        return false;
-
-    _sides[team].Off = order == NO_PLAN;
-    return _sides[team].Off || _map->SetRules(team, order);
-}
+bool SidePlan::Order(TeamId team, std::string const& order) { return _map->SetRules(team, order); }
 
 bool SidePlan::TakeMembers(SideMatch const& match, uint32 nowMs)
 {
@@ -736,7 +726,7 @@ bool SidePlan::IsLookDue(Player const* member) const
 {
     OneSide const& side = _sides[member->GetBgTeamId()];
     auto const it = side.Holders.find(IdOf(member));
-    return !side.Off && it != side.Holders.end() && getMSTime() - it->second.SeenMs >= SEE_MS;
+    return it != side.Holders.end() && getMSTime() - it->second.SeenMs >= SEE_MS;
 }
 
 void SidePlan::Fell(Player const* killer, Player const* killed)
@@ -829,7 +819,7 @@ std::shared_ptr<SidePlan> Make(Battlefield& war)
 bool SidePlans::IsOrder(std::string const& order)
 {
     BgSide::MapRules rules;
-    return order == NO_PLAN || MapSide::SetRules(rules, order);
+    return MapSide::SetRules(rules, order);
 }
 
 bool SidePlans::Order(Battleground* bg, TeamId team, std::string const& order)

@@ -60,9 +60,6 @@ public:
     };
     virtual std::vector<Landmark> Landmarks(TeamId team) const = 0;
 
-    // Whether bots play the map without a side plan too; a side without either would stand still
-    virtual bool HasOldPlay() const { return true; }
-
     // For a test match: rule:number pairs with commas between them; false when one names no rule or no fit number
     static bool SetRules(BgSide::MapRules& rules, std::string_view order);
     bool SetRules(TeamId team, std::string_view order) { return SetRules(_rules[team], order); }

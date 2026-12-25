@@ -67,7 +67,6 @@ struct PvpTestArenaParams
     // battlegrounds VB11a: how each side of a battleground plays (SidePlan::Order), unset = by the side plan as it is
     std::optional<std::string> PlanA;
     std::optional<std::string> PlanB;
-    std::optional<uint8> OldStyle;  // the old play's strategy, both sides, in place of the match's draw
     // test bench VT15b: the state the match is put into when its gates open, unset = the start as it is
     std::optional<BgStart::State> Start;
     // G0e: trace=1: the match keeps its match trace, and the bots leave a natural trace (when that tracer is on and
