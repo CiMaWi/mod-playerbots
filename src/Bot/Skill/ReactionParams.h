@@ -60,7 +60,7 @@ enum class ReactionThinkDepth : uint8
 };
 
 // Reaction types (G0h3): each part has prices at attribute 1
-// and 99 (Playerbots.Skill.Attributes.*; with their defaults every ability is the skill), lerped along
+// and 99 (Playerbots.Skill.Attributes.*), lerped along
 // Playerbots.Skill.CurveExponent. Every cost is added once to the event's due time (Reaction.h). The
 // playerbots.reaction trace has one line when an event gets its answer's price ("open": category, kind, unit and id of
 // its key, at (dated from), due, draw, missed, type (0 simple, 1 choice, 2 anticipated), options, load (other open

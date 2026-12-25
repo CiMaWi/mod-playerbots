@@ -443,7 +443,7 @@ void RunCcSelftest(ChatHandler* handler)
     // The rules are checked with a floor of 3 s, under the second repeat of a group; the default's own check is below
     CcConfig config;
     config.CcMinExpectedMs = 3000;
-    // The attribute defaults: every ability the skill (0 at skill 0), every trait 50
+    // Without a spread: every ability the skill (0 at skill 0), every trait 50
     auto const plain = [](uint8 skill)
     {
         BotAttributeValues values;
@@ -1517,8 +1517,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
                              botAI->GetBotSkill().GetSkillStyle(SkillStyleTrait::Patience));
     uint32 const attributeTemplate = botAI->GetBotSkill().GetAttributeTemplate();
     handler->PSendSysMessage(
-        "  attributes ({}{}): {}",
-        AttributesAtDefaults(config.SkillAttributes) ? "defaults: every ability is the skill" : "drawn",
+        "  attributes ({}{}): {}", AttributesArePlain(config.SkillAttributes) ? "every ability is the skill" : "drawn",
         attributeTemplate ? Acore::StringFormat(", from template guid {}", attributeTemplate) : std::string(),
         FormatBotAttributes(botAI->GetBotSkill().GetAttributes()));
 

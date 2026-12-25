@@ -9,8 +9,10 @@
 // (BotTactics::SetSkill at 68ae54fd). Tactics added after those values were printed stand behind them in TacticId and
 // are left out of the line. A printed value depends on its place in TacticId, so a removed tactic shortens the lists at
 // their end.
+#include <algorithm>
 #include <cstdio>
 #include <format>
+#include <optional>
 #include <string>
 
 #include "BotSkillProfile.h"
@@ -31,6 +33,10 @@ Inputs MakeInputs(int set)
 {
     Inputs in;
     in.Reaction.MedianMsAtSkill1 = 690.0f;  // the default when the values were printed
+    // as were these: every ability the skill itself, every trait neutral
+    in.Attributes.Loading.fill(1.0f);
+    std::fill(in.Attributes.Loading.begin() + BOT_ABILITY_COUNT, in.Attributes.Loading.end(), 0.0f);
+    in.Attributes.Spread.fill(0.0f);
     if (set == 0)
         return in;
 
@@ -178,6 +184,46 @@ int main()
 
                 ++checks;
             }
+
+    // VS19: the personality's traits replace the drawn ones everywhere, and nothing else; none at skill 0
+    BotStyle const style{StyleFromTrait(-100), StyleFromTrait(100), StyleFromTrait(41)};
+    auto const expect = [&](bool ok, char const* what)
+    {
+        ++checks;
+        if (ok)
+            return;
+
+        ++failed;
+        std::printf("FAIL %s\n", what);
+    };
+    expect(style.Aggression == 0 && style.Caution == 100 && style.Patience == 70 && StyleFromTrait(0) == 50,
+           "a trait's place on the 0-100 scale");
+    for (int set = 0; set < 2; ++set)
+    {
+        Inputs const in = MakeInputs(set);
+        auto const compute = [&](uint8 skill, std::optional<BotStyle> const& given)
+        {
+            return ComputeBotSkillProfile(in.Skill, in.Attributes, in.Gate, in.Tactics, in.Reaction, skill, skill, 4711,
+                                          given);
+        };
+        BotSkillProfile const plain = compute(50, std::nullopt);
+        BotSkillProfile const styled = compute(50, style);
+        BotAttributeValues const& traits = styled.attributes;
+        expect(traits.Get(BotAttribute::Aggression) == 0 && traits.Get(BotAttribute::Caution) == 100 &&
+                   traits.Get(BotAttribute::Patience) == 70,
+               "the attributes hold the personality");
+        expect(styled.tacticGate.Style[0] == 0 && styled.tacticGate.Style[1] == 100 && styled.tacticGate.Style[2] == 70,
+               "the tactics' style is the personality");
+        expect(styled.reactionTypes.PatienceWaitMs != plain.reactionTypes.PatienceWaitMs,
+               "the patient wait reads the personality");
+        expect(std::equal(traits.Value.begin(), traits.Value.begin() + BOT_ABILITY_COUNT,
+                          plain.attributes.Value.begin()) &&
+                   traits.Get(BotAttribute::Teamwork) == plain.attributes.Get(BotAttribute::Teamwork) &&
+                   styled.reactionState.Mu == plain.reactionState.Mu,
+               "no ability changes with the personality");
+        expect(compute(0, style).attributes.Value == compute(0, std::nullopt).attributes.Value,
+               "full ability has no personality");
+    }
 
     std::printf("bot-skill selftest: %u passed, %u failed\n", checks - failed, failed);
     return failed ? 1 : 0;

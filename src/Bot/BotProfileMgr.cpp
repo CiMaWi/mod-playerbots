@@ -599,7 +599,7 @@ bool BotProfileMgr::HandleSkillCommand(ChatHandler* handler, char const* args)
                                  botAI->GetBotSkill().GetSkillNoticeMissPercent(), verdicts);
     }
 
-    // The attributes drawn from the skill (Playerbots.Skill.Attributes.*; at the defaults every ability is the skill)
+    // The attributes drawn from the skill (Playerbots.Skill.Attributes.*)
     if (botAI)
         handler->PSendSysMessage("Attributes: {}", FormatBotAttributes(botAI->GetBotSkill().GetAttributes()));
 
