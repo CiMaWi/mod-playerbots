@@ -64,7 +64,7 @@ struct Dice
 struct Mob
 {
     Spot at;
-    Spot home;
+    Spot origin;
     float reach = 15.0f;
     float wander = 0.0f;
     int faction = 0;
@@ -192,8 +192,8 @@ struct Question
             unit.x = mob.at.x;
             unit.y = mob.at.y;
             unit.z = mob.at.z;
-            unit.homeX = mob.home.x;
-            unit.homeY = mob.home.y;
+            unit.homeX = mob.origin.x;
+            unit.homeY = mob.origin.y;
             unit.casts = mob.casts;
             unit.reachYards = mob.neutral ? 0.0f : mob.reach;
             unit.bandYards = 10.0f;
@@ -353,7 +353,7 @@ void CheckPlan(Camp const& camp, Plan const& plan, float shot, bool closes)
     if (corner && !here)
     {
         Check(8, !camp.Casts(target.at, plan.stand), "the stand point is in its sight");
-        Check(8, !camp.Casts(target.home, plan.stand), "the stand point is in sight of its home");
+        Check(8, !camp.Casts(target.origin, plan.stand), "the stand point is in sight of its home");
         Check(8, Yards(plan.open, plan.stand) <= 15.01f, "the corner is far from the notice point",
               Yards(plan.open, plan.stand));
         for (std::size_t m = 1; m < camp.mobs.size(); ++m)
@@ -397,14 +397,14 @@ void CheckPlan(Camp const& camp, Plan const& plan, float shot, bool closes)
         // L2: a wanderer that can be there in time does not come near enough on the way back
         float const from = ToSegment(plan.open, plan.stand, mob.at) - mob.reach;
         if (mob.wander > 0.0f && from < WANDER_SPEED * (seconds - 0.5f))
-            Check(2, ToSegment(plan.open, plan.stand, mob.home) > mob.reach + mob.wander, "a wanderer can come there",
-                  ToSegment(plan.open, plan.stand, mob.home) - mob.reach, mob.wander);
+            Check(2, ToSegment(plan.open, plan.stand, mob.origin) > mob.reach + mob.wander, "a wanderer can come there",
+                  ToSegment(plan.open, plan.stand, mob.origin) - mob.reach, mob.wander);
     }
 
-    Check(3, Yards(plan.stand, target.home) <= 25.01f, "the stand point is beyond the leash",
-          Yards(plan.stand, target.home));
-    Check(3, Yards(plan.open, target.home) <= 25.01f, "the notice point is beyond the leash",
-          Yards(plan.open, target.home));
+    Check(3, Yards(plan.stand, target.origin) <= 25.01f, "the stand point is beyond the leash",
+          Yards(plan.stand, target.origin));
+    Check(3, Yards(plan.open, target.origin) <= 25.01f, "the notice point is beyond the leash",
+          Yards(plan.open, target.origin));
     Check(4, plan.seconds <= 30.0f, "the plan takes too long", plan.seconds);
 
     Spot const& last = plan.way.points[plan.way.count - 1];
@@ -546,7 +546,7 @@ Outcome CarryOut(Camp camp, Dice& dice, float shot, bool closes)
                 follows = follows || !mob.casts || unseen >= 4.0f;
                 if (follows && Yards(mob.at, camp.bot) > 3.0f)
                     Step(mob.at, camp.bot, CHASE_SPEED * TICK);
-                out.leash = std::max(out.leash, Yards(mob.at, mob.home));
+                out.leash = std::max(out.leash, Yards(mob.at, mob.origin));
                 if (mob.callIn <= 0.0f)
                 {
                     for (std::size_t other = 1; other < camp.mobs.size(); ++other)
@@ -572,7 +572,7 @@ Outcome CarryOut(Camp camp, Dice& dice, float shot, bool closes)
                     mob.rest = dice.In(0.0f, 6.0f);
                     float const angle = dice.In(0.0f, 6.28f);
                     float const yards = dice.In(0.0f, mob.wander);
-                    mob.to = {mob.home.x + yards * std::cos(angle), mob.home.y + yards * std::sin(angle), 0.0f};
+                    mob.to = {mob.origin.x + yards * std::cos(angle), mob.origin.y + yards * std::sin(angle), 0.0f};
                 }
             }
         }
@@ -594,18 +594,18 @@ Camp MadeUp(Dice& dice, bool casts)
     for (int m = 0; m < count; ++m)
     {
         Mob mob;
-        mob.home = {dice.In(-spread, spread), dice.In(-spread, spread), 0.0f};
+        mob.origin = {dice.In(-spread, spread), dice.In(-spread, spread), 0.0f};
         mob.reach = dice.In(5.0f, 17.0f);
         mob.faction = dice.Of(5) == 0;
         mob.neutral = dice.Of(12) == 0;
-        mob.at = mob.home;
+        mob.at = mob.origin;
         int const kind = dice.Of(10);
         if (kind < 4)
         {
             mob.wander = dice.In(3.0f, 8.0f);
             float const angle = dice.In(0.0f, 6.28f);
             float const yards = dice.In(0.0f, mob.wander);
-            mob.at = {mob.home.x + yards * std::cos(angle), mob.home.y + yards * std::sin(angle), 0.0f};
+            mob.at = {mob.origin.x + yards * std::cos(angle), mob.origin.y + yards * std::sin(angle), 0.0f};
         }
         else if (kind == 4 && m)
             mob.path = {{dice.In(-spread, spread), dice.In(-spread, spread), 0.0f},
@@ -707,7 +707,7 @@ void MadeUpCamps(int worlds, std::uint32_t seed, Bot const& bot, Table& table)
 Mob At(float x, float y, float reach = 15.0f)
 {
     Mob mob;
-    mob.at = mob.home = mob.to = {x, y, 0.0f};
+    mob.at = mob.origin = mob.to = {x, y, 0.0f};
     mob.reach = reach;
     return mob;
 }
@@ -794,7 +794,7 @@ void DrawnCamps()
 
     // All the floor lies 25 yd below it
     Mob above = At(0.0f, 0.0f);
-    above.at.z = above.home.z = 25.0f;
+    above.at.z = above.origin.z = 25.0f;
     place = "above the floor";
     Question const below({{above}, {}, bot});
     Check(6, below.plan.why == NoPull::Notice, "noticed from far below", why(below.plan));
@@ -936,7 +936,7 @@ void DrawnCamps()
         for (float const away : {40.0f, 23.0f})
         {
             Mob strayed = caster;
-            strayed.home.x = -away;
+            strayed.origin.x = -away;
             plan = Drawn("a caster away from its home", {{strayed}, {}, bot}, shot, 0.0f, true);
             Check(3, plan.Found() == (away < 25.0f), "a caster beyond its leash", why(plan), away);
         }
