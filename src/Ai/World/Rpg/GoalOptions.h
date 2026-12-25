@@ -306,6 +306,7 @@ struct RoutePlan
     // Questing-3 QT34: what the tie decided of the first stop (NodeRoute::TieWord: 0 nothing, 1 work at hand, 2 yellow
     // hand-ins, 3 the shorter walk, and on), the `route` row's ref
     std::uint8_t tie{0};
+    bool ownArea{false};  // NodeRoute::Plan::ownArea: the first stop is work in the bot's own area
     // NodeRoute::Plan::tieService and its yards: what a tie decided by a wanted need counted on
     std::optional<WorldTravel::WantedService> tieService;
     float tieServiceYards{0.0f};

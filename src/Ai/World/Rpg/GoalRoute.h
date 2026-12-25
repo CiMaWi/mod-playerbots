@@ -476,6 +476,7 @@ inline Goals::RoutePlan RoutePlanOf(NodeRoute::Plan& plan)
     result.walkCalls = plan.searches;
     result.unreached = std::move(plan.unreached);
     result.tie = static_cast<std::uint8_t>(plan.tie);
+    result.ownArea = plan.ownArea;
     result.tieService = plan.tieService;
     result.tieServiceYards = plan.tieServiceYards;
     bool const failed = plan.failure != TravelRoute::Failure::None;

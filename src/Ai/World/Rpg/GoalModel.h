@@ -1757,6 +1757,13 @@ private:
                                 _situation.bags.minutesToNextStop / WorldTravel::MINUTES_PER_HOUR;
             option.expected = saved * _model.need.exchange;
             option.reason = "bag_worth_price";
+            // Planner-8 PQ7 (PQ.1): a bag makes no trip while the kept route starts with work in the bot's own area
+            if (_routed && _situation.route->ownArea)
+            {
+                ++_ranked.considered;
+                Drop(option, "bag_after_own_area");
+                continue;
+            }
             Add(std::move(option), {});
         }
     }

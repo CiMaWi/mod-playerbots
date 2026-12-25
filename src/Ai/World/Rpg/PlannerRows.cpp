@@ -740,6 +740,7 @@ void LogRoute(Player* bot, GoalApply::RouteGoal const& held, Goals::GoalPlan con
             quests.push_back(need.quest);
     for (std::uint32_t const quest : quests)
         alternatives.Add({"quest", static_cast<float>(quest)});
+    alternatives.Add({"own_area", route.ownArea ? 1.0f : 0.0f});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "route", Goals::RouteWord(route),
                        static_cast<float>(route.unreached.size()), alternatives, route.tie);
     for (Goals::RouteCompared const& compared : route.compared)

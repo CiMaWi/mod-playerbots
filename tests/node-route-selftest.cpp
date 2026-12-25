@@ -2861,6 +2861,8 @@ void TieKeys()
                   listed.front().node == c.first && listed.front().taken,
               what + "the first stop is node " + std::to_string(c.first) + ", listed first, " +
                   NodeRoute::TIE_WORDS[static_cast<std::size_t>(c.word)] + ": " + TieText(plan));
+        // Planner-8 PQ7: the plan says whether its first stop is work in the bot's own area
+        Check(plan.ownArea == (c.ownAt && c.botArea && c.first == c.ownAt), what + "ownArea of the first stop");
     }
 
     // The whole routes: node 3's route has earned more when node 2's ends, within the margin; work at hand takes node

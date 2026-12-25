@@ -181,6 +181,7 @@ struct Plan
     // A search failed: at the first step the plan is empty, at a later one the route ends with the stops before it
     TravelRoute::Failure failure{TravelRoute::Failure::None};
     TieWord tie{TieWord::None};  // what the tie decided of the first stop (Build)
+    bool ownArea{false};         // the first stop is work in the bot's own area (TieKey::ownArea), tied or not
     // The wanted need's service the tie counted and its largest yards from the NPCs of the stop's order; set when tie
     // is Need
     std::optional<WorldTravel::WantedService> tieService;
@@ -1506,6 +1507,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
     std::optional<Detail::Walk> drawnWalk;  // questing-4 QU48: the draw's route from a stop none was begun at
     Detail::Walk* taken = &base;
     TieWord tie = TieWord::None;
+    bool ownArea = false;
     std::optional<WorldTravel::WantedService> tieService;
     float tieServiceYards = 0.0f;
     std::vector<Plan> farRoutes;
@@ -1674,6 +1676,8 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
                     tieServiceYards = key.serviceYards;
                 }
             }
+            // Before Take, which relists the offers the choices point into
+            ownArea = TieKeyOf(*first, base.log.needs, index, ask).ownArea;
             if (ask.meter && ask.meter->choices)
                 *ask.meter->choices = ListChoices(choices, *first, base.log.needs, index, ask, base.ahead.needs);
             if (firsts == 1)
@@ -1694,6 +1698,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
     }
     Plan plan = std::move(taken->plan);
     plan.tie = tie;
+    plan.ownArea = ownArea;
     plan.tieService = tieService;
     plan.tieServiceYards = tieServiceYards;
     plan.farRoutes = std::move(farRoutes);
