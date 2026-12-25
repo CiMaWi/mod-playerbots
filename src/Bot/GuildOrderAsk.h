@@ -46,7 +46,10 @@ inline uint32_t UnitsFor(Order const& order, uint32_t bot, uint32_t entry)
         return order.state == State::Asked && bot == order.crafter ? product : 0;
     if (order.state == State::Asked)
         return bot == order.asker ? UnitsIn(order.materials, entry) : 0;
-    return IsOpen(order) && bot == order.crafter ? UnitsIn(order.materials, entry) + product : 0;
+    if (!IsOpen(order) || bot != order.crafter)
+        return 0;
+    uint32_t const extra = UnitsIn(order.extra, entry);
+    return order.state == State::Rest ? extra : UnitsIn(order.materials, entry) + extra + product;
 }
 
 // Of the orders the bot asked for: what it has to mail

@@ -33,6 +33,7 @@
 #include "Group.h"
 #include "GroupPurposeMgr.h"
 #include "GuildBook.h"
+#include "GuildOrderBoard.h"
 #include "KeptTeams.h"
 #include "LFGMgr.h"
 #include "LadderMgr.h"
@@ -396,7 +397,8 @@ bool InArenaTeam(CharacterCacheEntry const& entry) { return LoadoutGrantRules::I
 
 // The protections the world thread knows without a query: online, away, a clone account, a circle whose shared past
 // tells of the bot, the character cache's arena teams and group (the pass's query checks those again in the DB) and a
-// raiding bot guild's membership (the guild book's view; guilds WGU.6, also for global progression's replacement GP52)
+// raiding bot guild's membership (the guild book's view; guilds WGU.6, also for global progression's replacement GP52),
+// and an open guild order of a person
 uint32 MemoryProtect(Retire const& retire, uint32 guid)
 {
     ObjectGuid const playerGuid = ObjectGuid::Create<HighGuid::Player>(guid);
@@ -425,6 +427,11 @@ uint32 MemoryProtect(Retire const& retire, uint32 guid)
         if (guild != view->end() && GuildRules::KeptFromReplacement(guild->second.aim, GuildRules::Rank::Member))
             protect |= PopulationPolicy::RetireRaidGuild;
     }
+
+    std::shared_ptr<GuildOrderRules::BotOrders const> const orders = Guilds::OrdersOf(guid);
+    if (std::any_of(orders->toMake.begin(), orders->toMake.end(),
+                    [](GuildOrderRules::Order const& each) { return each.byPerson; }))
+        protect |= PopulationPolicy::RetirePersonOrder;
 
     return protect | BotCircleMgr::Instance().RetireProtect(guid);
 }

@@ -97,9 +97,18 @@ void GuildOrderBoard::Load()
         row.seconds = fields[10].Get<uint32>();
         row.auction = fields[11].Get<uint32>();
         row.money = fields[12].Get<uint32>();
+        row.person = fields[13].Get<uint8>();
+        row.afterMail = fields[14].Get<uint32>();
+        row.mail = fields[15].Get<uint32>();
+        row.extra = fields[16].Get<std::string>();
         if (!_ledger.Load(row))
             LOG_ERROR("playerbots", "Guilds: the row of guild order {} is no open order, it is deleted", row.id);
     } while (result->NextRow());
+
+    if (!_ledger.KnowsMails())
+        return;
+    QueryResult const highest = CharacterDatabase.Query("SELECT MAX(id) FROM mail");
+    _ledger.MailsUpTo(highest ? highest->Fetch()[0].Get<uint32>() : 0);
 }
 
 GuildOrderRules::Ask GuildOrderBoard::Ask(GuildOrderRules::Order const& order, uint32 now)
@@ -157,6 +166,7 @@ void GuildOrderBoard::Update(uint32 now, std::function<bool(uint32)> const& inBo
         TakeWords(now);
     if (Order const* order = _ledger.Next())
         _ledger.Look(order->id, StandingOf(*order, inBook(order->guild)), now);
+    _ledger.PassClosed(now);
     LogChanges();
 }
 
@@ -198,6 +208,10 @@ void GuildOrderBoard::Write(PlayerbotsDatabaseTransaction const& transaction)
         stmt->SetData(10, row.seconds);
         stmt->SetData(11, row.auction);
         stmt->SetData(12, row.money);
+        stmt->SetData(13, row.person);
+        stmt->SetData(14, row.afterMail);
+        stmt->SetData(15, row.mail);
+        stmt->SetData(16, row.extra);
         transaction->Append(stmt);
     }
 

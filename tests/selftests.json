@@ -1298,6 +1298,14 @@
             "success": "guild-order-legs: \\d+ passed, 0 failed"
         },
         {
+            "file": "guild-order-person-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-order-person: \\d+ passed, 0 failed"
+        },
+        {
             "file": "guild-order-ledger-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

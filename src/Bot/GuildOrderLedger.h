@@ -49,6 +49,7 @@ struct BotOrders
     std::optional<uint32_t> giftAt;         // game time its last gift ended, filled or not; none since the start
     GivenGold given;                        // to guildmates, since the start
     uint32_t mountGold = 0;                 // copper it was given for its first mount; stored, once in its life
+    std::vector<Order> closed;  // persons' craft orders to it that are over, for the mails of their materials that come
 };
 using OrderView = std::unordered_map<uint32_t, BotOrders>;  // by guid counter
 
@@ -96,6 +97,13 @@ inline std::optional<Event> JudgeStanding(Order const& order, Standing const& st
     return JudgeGuilds(order, standing.guildStands, standing.askerGuild, standing.crafterGuild);
 }
 
+// What a word on a person's craft order brings with it
+struct Brought
+{
+    uint32_t mail = 0;            // MaterialsSent: the mail they came in
+    std::vector<Material> units;  // MaterialsSent: those beyond the order's materials. PartSent: those still owed
+};
+
 class Ledger
 {
 public:
@@ -123,9 +131,34 @@ public:
             _deletes.insert(row.id);
             return false;
         }
-        _orders[row.id] = {*order};
+        (IsOpen(*order) ? _orders : _closed)[row.id] = {*order};
         _viewStale = true;
         return true;
+    }
+
+    // Whether MailsUpTo has to be told
+    bool KnowsMails() const
+    {
+        return !_closed.empty() || std::any_of(_orders.begin(), _orders.end(),
+                                               [](auto const& each) { return IsPersonCraft(each.second.order); });
+    }
+
+    // After the last Load: the highest id of any mail now. The core numbers new mails from there, so it gives the ids
+    // of deleted mails a second time
+    void MailsUpTo(uint32_t highest)
+    {
+        for (Orders* const orders : {&_orders, &_closed})
+            for (auto& [id, held] : *orders)
+            {
+                Order& order = held.order;
+                if (order.afterMail <= highest && order.mail <= highest)
+                    continue;
+                order.afterMail = std::min(order.afterMail, highest);
+                if (order.mail > highest)
+                    order.mail = 0;
+                _dirty.insert(id);
+                _viewStale = true;
+            }
     }
 
     // A stored row: the gold the bot was given for its first mount
@@ -149,6 +182,8 @@ public:
     {
         order.id = _nextId;
         order.end = End::None;
+        order.mail = 0;
+        order.extra.clear();
         MoveTo(order, State::Asked);
         if (!ReadRow(WriteRow(order)))
             return Ask::NoMaterials;
@@ -175,20 +210,48 @@ public:
     }
 
     // A bot's word of what it did. Only its own part of its own order is believed
-    bool Tell(uint32_t id, uint32_t bot, Event event, uint32_t now)
+    bool Tell(uint32_t id, uint32_t bot, Event event, uint32_t now, Brought const& brought = {})
     {
         auto const found = _orders.find(id);
         if (found == _orders.end())
             return false;
 
-        Order const& order = found->second.order;
+        Order& order = found->second.order;
         bool const byCrafter = bot == order.crafter;
         // Both ends of a mail tell it; only the crafter gives up
         bool const mail =
             event == Event::MaterialsSent || event == Event::ProductSent || event == Event::MaterialsReturned;
-        if (!(mail && (byCrafter || bot == order.asker)) && !(event == Event::GaveUp && byCrafter))
+        bool const crafters = event == Event::GaveUp || event == Event::PartSent;
+        if (!(mail && (byCrafter || bot == order.asker)) && !(crafters && byCrafter))
             return false;
+        if (!IsPersonCraft(order))
+            return Commit(found, event, now);
+
+        // A person tells nothing. Its crafter names the mail, once
+        if (!byCrafter)
+            return false;
+        if (event == Event::MaterialsSent)
+        {
+            if (order.state != State::Asked || brought.mail <= order.afterMail)
+                return false;
+            order.mail = brought.mail;
+            order.extra = brought.units;
+        }
+        else if (event == Event::PartSent)
+        {
+            if (order.state == State::Asked || brought.units.empty())
+                return false;
+            order.extra = brought.units;
+        }
         return Commit(found, event, now);
+    }
+
+    // The person that asked wants it no more. False: no such order, or it is owed back already
+    bool Cancel(uint32_t id, uint32_t asker, uint32_t now)
+    {
+        auto const found = _orders.find(id);
+        return found != _orders.end() && found->second.order.byPerson && found->second.order.asker == asker &&
+               Commit(found, Event::Cancelled, now);
     }
 
     // What the asker of an open gift of gold still misses. The sum never rises, and the gift ends at 0. False: it has
@@ -264,9 +327,27 @@ public:
             _dirty.insert(id);
     }
 
-    // A fixture: the open orders the bot is part of have run `seconds` longer; the number of them
+    // The time of the closed orders, all at once: there are few, and nothing else is to be judged
+    void PassClosed(uint32_t now)
+    {
+        for (auto each = _closed.begin(); each != _closed.end();)
+        {
+            auto const current = each++;
+            uint32_t const elapsed = GuildRules::SinceLook(current->second.lastLook, now);
+            current->second.lastLook = now;
+            AgeClosed(current, elapsed);
+        }
+    }
+
+    // A fixture: the open orders the bot is part of have run `seconds` longer; the number of them. Its closed ones too
     uint32_t Age(uint32_t bot, uint32_t seconds, uint32_t now)
     {
+        for (auto each = _closed.begin(); each != _closed.end();)
+        {
+            auto const current = each++;
+            if (current->second.order.asker == bot || current->second.order.crafter == bot)
+                AgeClosed(current, seconds);
+        }
         uint32_t aged = 0;
         for (auto each = _orders.begin(); each != _orders.end();)
         {
@@ -297,6 +378,12 @@ public:
             else if (order.crafter == bot)
                 Commit(current, Event::CrafterDeleted, now);
         }
+        for (auto each = _closed.begin(); each != _closed.end();)
+        {
+            auto const current = each++;
+            if (current->second.order.asker == bot || current->second.order.crafter == bot)
+                DropClosed(current);
+        }
         std::erase_if(_unfilled, [bot](auto const& each) { return each.first.first == bot; });
         _gifts.erase(bot);
         _mountGoldDirty.erase(bot);
@@ -307,9 +394,10 @@ public:
     // Before the last write: the time counted since each row's last one
     void StoreTimes()
     {
-        for (auto const& [id, held] : _orders)
-            if (held.order.inState.seconds != held.order.inState.stored)
-                _dirty.insert(id);
+        for (Orders const* const orders : {&_orders, &_closed})
+            for (auto const& [id, held] : *orders)
+                if (held.order.inState.seconds != held.order.inState.stored)
+                    _dirty.insert(id);
     }
 
     bool HasWrites() const { return !_dirty.empty() || !_deletes.empty() || !_mountGoldDirty.empty(); }
@@ -321,7 +409,8 @@ public:
         rows.reserve(_dirty.size());
         for (uint32_t const id : _dirty)
         {
-            Order& order = _orders.at(id).order;
+            auto const open = _orders.find(id);
+            Order& order = (open != _orders.end() ? open->second : _closed.at(id)).order;
             order.inState.stored = order.inState.seconds;
             rows.push_back(WriteRow(order));
         }
@@ -355,6 +444,8 @@ public:
             view[held.order.asker].asked.push_back(held.order);
             view[held.order.crafter].toMake.push_back(held.order);
         }
+        for (auto const& [id, held] : _closed)
+            view[held.order.crafter].closed.push_back(held.order);
         for (auto const& [key, at] : _unfilled)
             view[key.first].unfilled.push_back({key.second, at});
         for (auto const& [asker, at] : _gifts)
@@ -367,6 +458,7 @@ public:
     }
 
     std::size_t Size() const { return _orders.size(); }
+    std::size_t ClosedSize() const { return _closed.size(); }
 
 private:
     struct Held
@@ -389,6 +481,24 @@ private:
         if (auto const gift = _gifts.find(bot); gift != _gifts.end())
             orders.giftAt = gift->second;
         return orders;
+    }
+
+    void DropClosed(Orders::iterator found)
+    {
+        _dirty.erase(found->first);
+        _deletes.insert(found->first);
+        _closed.erase(found);
+        _viewStale = true;
+    }
+
+    void AgeClosed(Orders::iterator found, uint32_t elapsed)
+    {
+        RunningSpan& span = found->second.order.inState;
+        span = GuildRules::CountSpan(span, elapsed, true);
+        if (span.seconds >= LATE_WITHIN)
+            DropClosed(found);
+        else if (GuildRules::IsStoreDue(span))
+            _dirty.insert(found->first);
     }
 
     bool Commit(Orders::iterator found, Event event, uint32_t now)
@@ -431,21 +541,36 @@ private:
             std::erase_if(_unfilled, isOver);
             _unfilled[{held.order.asker, held.order.item}] = now;
         }
-        _dirty.erase(id);
-        _deletes.insert(id);
+        // A mail of its materials may still be under way, or come once more
+        bool const remembered =
+            IsPersonCraft(held.order) && held.order.end != End::AskerDeleted && held.order.end != End::CrafterDeleted;
+        if (remembered)
+        {
+            Held& closed = _closed[id];
+            closed = {held.order, now};
+            closed.order.mail = 0;
+            closed.order.extra.clear();
+            _dirty.insert(id);
+        }
+        else
+        {
+            _dirty.erase(id);
+            _deletes.insert(id);
+        }
         _orders.erase(found);
     }
 
     uint32_t _nextId;
     uint32_t _cursor = 0;
     Orders _orders;
+    Orders _closed;  // persons' craft orders for LATE_WITHIN after their end; they count for nothing and hold no units
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> _unfilled;  // by asker and item: the game time of the end
     std::map<uint32_t, uint32_t> _gifts;                          // by asker: the game time its last gift ended
     std::map<uint32_t, GivenGold> _given;                         // by sponsor
     std::map<uint32_t, uint32_t> _mountGold;                      // by who was given it: the copper for its first mount
     std::set<uint32_t> _mountGoldDirty;                           // bots in _mountGold
-    std::set<uint32_t> _dirty;                                    // ids in _orders
-    std::set<uint32_t> _deletes;                                  // ids not in _orders
+    std::set<uint32_t> _dirty;                                    // ids in _orders or _closed
+    std::set<uint32_t> _deletes;                                  // ids in neither
     std::vector<Change> _changes;
     bool _viewStale = false;
 };

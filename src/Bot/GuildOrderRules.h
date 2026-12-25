@@ -29,6 +29,9 @@
 //   mails gold. Its limits are its own: gifts do not count among the other orders, nor these among gifts.
 // - The guild book judges orders on the world thread, while the bots mail on map threads by a view that may be a tick
 //   old. So a mail can arrive after its order ended: what the crafter may do with it is JudgeMaterialMail's.
+// - A person asks craft and gather orders too, by talk. It has no AI: it tells the guild book nothing, and its mails
+//   carry no mark, so its materials are known by what is in the mail (GuildOrderLegs.h JudgeHandMail). None of them
+//   stays with the crafter: what it owes never lapses, and a closed order is remembered for the mails still under way.
 // - A crash can lose the word of a mail but not the mail. So both ends of a mail tell the same event, and telling it
 //   twice changes nothing.
 namespace GuildOrderRules
@@ -53,9 +56,10 @@ enum class State : uint8_t
     Asked,      // the asker has yet to mail the materials, or the gatherer or sponsor the goods
     Sent,       // the materials are the crafter's to work
     Returning,  // the crafter owes a mail: the materials, or the item where it is made already
-    Ended
+    Ended,
+    Rest  // a person's craft order: one mail did not hold all, and the crafter owes what is left (Order::extra)
 };
-constexpr std::array<std::string_view, 4> STATE_WORDS = {"asked", "sent", "returning", "ended"};
+constexpr std::array<std::string_view, 5> STATE_WORDS = {"asked", "sent", "returning", "ended", "rest"};
 
 enum class End : uint8_t
 {
@@ -69,11 +73,12 @@ enum class End : uint8_t
     GuildGone,
     AskerDeleted,
     CrafterDeleted,
-    MaterialsKept  // the crafter owed them past the last deadline
+    MaterialsKept,  // the crafter owed them past the last deadline
+    Cancelled       // by the person that asked, before the materials were sent, or a kind without any
 };
-constexpr std::array<std::string_view, 11> END_WORDS = {
-    "none",         "filled",     "returned",      "gave_up",         "lapsed",        "asker_left",
-    "crafter_left", "guild_gone", "asker_deleted", "crafter_deleted", "materials_kept"};
+constexpr std::array<std::string_view, 12> END_WORDS = {
+    "none",         "filled",     "returned",      "gave_up",         "lapsed",         "asker_left",
+    "crafter_left", "guild_gone", "asker_deleted", "crafter_deleted", "materials_kept", "cancelled"};
 
 enum class Event : uint8_t
 {
@@ -86,11 +91,13 @@ enum class Event : uint8_t
     GuildGone,  // disbanded, or in no book any more
     AskerDeleted,
     CrafterDeleted,
-    Lapsed
+    Lapsed,
+    Cancelled,  // by the person that asked
+    PartSent    // a person's craft order: the crafter mailed a part of what it owes
 };
-constexpr std::array<std::string_view, 10> EVENT_WORDS = {
-    "materials_sent", "product_sent", "materials_returned", "gave_up",         "asker_left",
-    "crafter_left",   "guild_gone",   "asker_deleted",      "crafter_deleted", "lapsed"};
+constexpr std::array<std::string_view, 12> EVENT_WORDS = {
+    "materials_sent", "product_sent",  "materials_returned", "gave_up", "asker_left", "crafter_left",
+    "guild_gone",     "asker_deleted", "crafter_deleted",    "lapsed",  "cancelled",  "part_sent"};
 
 // Whose the materials are; at the end of an order, whose they stay
 enum class Holder : uint8_t
@@ -134,7 +141,14 @@ struct Order
     End end = End::None;
     Holder holder = Holder::Asker;
     RunningSpan inState;
+    bool byPerson = false;
+    // The rest of a person's craft order alone
+    uint32_t afterMail = 0;  // the highest mail id in the crafter's mailbox at the ask: only later mails are for it
+    uint32_t mail = 0;       // the mail its materials came in; 0: none yet
+    std::vector<Material> extra;  // the units in that mail beyond the materials. State::Rest: all that is still owed
 };
+
+inline bool IsPersonCraft(Order const& order) { return order.byPerson && TakesMaterials(order.kind); }
 
 // Gold is given for the first riding rank and its mount alone, once in a bot's life
 inline bool IsGoldGift(Order const& order) { return order.kind == Kind::Gift && !order.item; }
@@ -252,6 +266,8 @@ constexpr uint32_t SEND_WITHIN = DAY;
 constexpr uint32_t GATHER_WITHIN = 3 * DAY;  // a gift too
 constexpr uint32_t CRAFT_WITHIN = 3 * DAY;
 constexpr uint32_t RETURN_WITHIN = 3 * DAY;
+// So long a person's closed craft order still tells a mail of its materials, which then goes back
+constexpr uint32_t LATE_WITHIN = 3 * DAY;
 
 constexpr uint32_t Deadline(Kind kind, State state)
 {
@@ -270,6 +286,9 @@ constexpr uint32_t Deadline(Kind kind, State state)
 
 inline bool IsOverdue(Order const& order)
 {
+    // A person's units are owed until they are mailed
+    if (IsPersonCraft(order) && (order.state == State::Returning || order.state == State::Rest))
+        return false;
     return IsOpen(order) && order.inState.seconds >= Deadline(order.kind, order.state);
 }
 
@@ -303,6 +322,8 @@ constexpr End EndBeforeSend(Event event)
             return End::GuildGone;
         case Event::Lapsed:
             return End::Lapsed;
+        case Event::Cancelled:
+            return End::Cancelled;
         default:
             return End::None;
     }
@@ -324,12 +345,19 @@ inline bool Apply(Order& order, Event event)
             MoveTo(order, State::Sent);
             return true;
         case Event::ProductSent:
+            if (order.state == State::Rest)
+                return false;
             EndOrder(order, End::Filled, asked ? Holder::Asker : Holder::Used);
             return true;
         case Event::MaterialsReturned:
             if (asked)
                 return false;
             EndOrder(order, End::Returned, Holder::Asker);
+            return true;
+        case Event::PartSent:
+            if (asked || !IsPersonCraft(order))
+                return false;
+            MoveTo(order, State::Rest);
             return true;
         case Event::AskerDeleted:
             EndOrder(order, End::AskerDeleted, asked ? Holder::Deleted : Holder::Crafter);
@@ -385,12 +413,12 @@ enum class MailStep : uint8_t
 // not open any more
 inline MailStep JudgeMaterialMail(Order const* order)
 {
-    if (!order || order->state == State::Returning || !IsOpen(*order))
+    if (!order || (order->state != State::Asked && order->state != State::Sent))
         return MailStep::SendBack;
     return order->state == State::Sent ? MailStep::Take : MailStep::Tell;
 }
 
-// ---- The table row, one per open order
+// ---- The table row, one per open order and per closed one that is still remembered (LATE_WITHIN)
 
 // "entry:units,..."
 inline std::string WriteMaterials(std::vector<Material> const& materials)
@@ -429,6 +457,10 @@ struct Row
     uint32_t seconds = 0;  // in the state
     uint32_t auction = 0;
     uint32_t money = 0;
+    uint8_t person = 0;
+    uint32_t afterMail = 0;
+    uint32_t mail = 0;
+    std::string extra;
 };
 
 inline Row WriteRow(Order const& order)
@@ -445,7 +477,11 @@ inline Row WriteRow(Order const& order)
             static_cast<uint8_t>(order.state),
             order.inState.seconds,
             order.auction,
-            order.money};
+            order.money,
+            static_cast<uint8_t>(order.byPerson),
+            order.afterMail,
+            order.mail,
+            WriteMaterials(order.extra)};
 }
 
 // Whether the order wants what its kind can give: an item, or a gift of gold; only a gift names a sum, and the auction
@@ -457,10 +493,23 @@ constexpr bool IsWantSound(Order const& order)
     return order.money && !order.item == !order.units && !order.item == !order.auction;
 }
 
-// None: no row of an open order
+// Whether what an order keeps of a person's mails fits its state
+inline bool IsHandPartSound(Order const& order)
+{
+    if (!IsPersonCraft(order))
+        return !order.afterMail && !order.mail && order.extra.empty() && IsOpen(order) && order.state != State::Rest &&
+               !(order.byPerson && order.kind == Kind::Gift);
+    if (order.mail && order.mail <= order.afterMail)
+        return false;
+    if (order.state == State::Asked || order.state == State::Ended)
+        return !order.mail && order.extra.empty();
+    return order.state != State::Rest || !order.extra.empty();
+}
+
+// None: no row of an open order. State::Ended: a person's closed one
 inline std::optional<Order> ReadRow(Row const& row)
 {
-    if (row.kind >= KIND_WORDS.size() || row.state >= static_cast<uint8_t>(State::Ended))
+    if (row.kind >= KIND_WORDS.size() || row.state >= STATE_WORDS.size())
         return std::nullopt;
 
     Order order;
@@ -475,13 +524,17 @@ inline std::optional<Order> ReadRow(Row const& row)
     order.materials = ReadMaterials(row.materials);
     order.auction = row.auction;
     order.money = row.money;
+    order.byPerson = row.person;
+    order.afterMail = row.afterMail;
+    order.mail = row.mail;
+    order.extra = ReadMaterials(row.extra);
     order.state = static_cast<State>(row.state);
     order.holder = HolderWhileOpen(order.kind, order.state);
     order.inState = {row.seconds, row.seconds};
 
     bool const bare = !TakesMaterials(order.kind);
     if (!order.id || !order.asker || !order.crafter || order.asker == order.crafter || !IsWantSound(order) ||
-        bare != order.materials.empty() || (bare && order.state != State::Asked))
+        !IsHandPartSound(order) || bare != order.materials.empty() || (bare && order.state != State::Asked))
         return std::nullopt;
     return order;
 }

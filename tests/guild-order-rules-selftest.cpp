@@ -98,6 +98,19 @@ Order GatherOrder()
     return order;
 }
 
+Order PersonOrder(State state)
+{
+    Order order = CraftOrder(state);
+    order.byPerson = true;
+    order.afterMail = 50;
+    if (state != State::Asked && state != State::Ended)
+    {
+        order.mail = 51;
+        order.extra = {{300, 7}};
+    }
+    return order;
+}
+
 Order GiftOrder()
 {
     Order order = GatherOrder();
@@ -230,6 +243,12 @@ std::vector<Case> Cases(Rules const& r)
         {Returning, Event::AskerDeleted, Ended, End::AskerDeleted, Holder::Crafter},
         {Returning, Event::CrafterDeleted, Ended, End::CrafterDeleted, Holder::Deleted},
         {Returning, Event::Lapsed, Ended, End::MaterialsKept, Holder::Crafter},
+        {Asked, Event::Cancelled, Ended, End::Cancelled, Holder::Asker},
+        {Sent, Event::Cancelled, Returning, End::None, Holder::Crafter},
+        {Returning, Event::Cancelled, Returning, End::None, Holder::Crafter},
+        {Asked, Event::PartSent, Asked, End::None, Holder::Asker},
+        {Sent, Event::PartSent, Sent, End::None, Holder::Crafter},
+        {Returning, Event::PartSent, Returning, End::None, Holder::Crafter},
     };
     for (Step const& step : steps)
     {
@@ -248,6 +267,32 @@ std::vector<Case> Cases(Rules const& r)
                 !r.apply(order, static_cast<Event>(event)) && order.end == step.end && order.holder == step.holder);
     }
 
+    // A person's order: what differs
+    for (Step const& step :
+         std::initializer_list<Step>{{Sent, Event::Lapsed, Returning, End::None, Holder::Crafter},
+                                     {Returning, Event::Lapsed, Returning, End::None, Holder::Crafter},
+                                     {Returning, Event::MaterialsReturned, Ended, End::Returned, Holder::Asker},
+                                     {Asked, Event::PartSent, Asked, End::None, Holder::Asker},
+                                     {Sent, Event::PartSent, State::Rest, End::None, Holder::Crafter},
+                                     {Returning, Event::PartSent, State::Rest, End::None, Holder::Crafter},
+                                     {State::Rest, Event::PartSent, State::Rest, End::None, Holder::Crafter},
+                                     {State::Rest, Event::MaterialsReturned, Ended, End::Returned, Holder::Asker},
+                                     {State::Rest, Event::ProductSent, State::Rest, End::None, Holder::Crafter},
+                                     {State::Rest, Event::MaterialsSent, State::Rest, End::None, Holder::Crafter},
+                                     {State::Rest, Event::Cancelled, State::Rest, End::None, Holder::Crafter},
+                                     {State::Rest, Event::GaveUp, State::Rest, End::None, Holder::Crafter},
+                                     {State::Rest, Event::AskerLeft, State::Rest, End::None, Holder::Crafter},
+                                     {State::Rest, Event::Lapsed, State::Rest, End::None, Holder::Crafter},
+                                     {State::Rest, Event::AskerDeleted, Ended, End::AskerDeleted, Holder::Crafter},
+                                     {State::Rest, Event::CrafterDeleted, Ended, End::CrafterDeleted, Holder::Deleted}})
+    {
+        Order order = PersonOrder(step.from);
+        order.inState.seconds = 100 * DAY;
+        r.apply(order, step.event);
+        add("a person's: " + std::string(StateWord(step.from)) + " + " + std::string(EventWord(step.event)),
+            order.state == step.to && order.end == step.end && order.holder == step.holder);
+    }
+
     for (Order const& bare : {GatherOrder(), GiftOrder(), GoldGift()})
         for (std::size_t each = 0; each < EVENT_WORDS.size(); ++each)
         {
@@ -255,7 +300,8 @@ std::vector<Case> Cases(Rules const& r)
             Order order = bare;
             order.inState.seconds = Deadline(order.kind, order.state);
             r.apply(order, event);
-            bool const ignored = event == Event::MaterialsSent || event == Event::MaterialsReturned;
+            bool const ignored =
+                event == Event::MaterialsSent || event == Event::MaterialsReturned || event == Event::PartSent;
             std::string const name = std::string(KindWord(order.kind)) + " + " + std::string(EventWord(event));
             add(name, IsOpen(order) == ignored && order.holder == Holder::None && (order.end == End::None) == ignored);
             add(name + ": what the end says",
@@ -305,8 +351,28 @@ std::vector<Case> Cases(Rules const& r)
                 back->units == each.units && back->spell == each.spell && back->materials == each.materials &&
                 back->state == each.state && back->holder == each.holder && back->end == End::None &&
                 back->auction == each.auction && back->money == each.money && back->inState.seconds == 4000 &&
-                back->inState.stored == 4000);
+                back->inState.stored == 4000 && !back->byPerson);
     }
+    for (Order each :
+         {PersonOrder(Asked), PersonOrder(Sent), PersonOrder(Returning), PersonOrder(State::Rest), PersonOrder(Ended)})
+    {
+        std::optional<Order> const back = r.read(r.write(each));
+        add("row: a person's " + std::string(StateWord(each.state)),
+            back && back->byPerson && back->state == each.state && back->afterMail == each.afterMail &&
+                back->mail == each.mail && back->extra == each.extra && back->materials == each.materials);
+    }
+    auto const damagedHand = [&](std::string const& name, Order const& sound, auto change)
+    {
+        Row row = WriteRow(sound);
+        change(row);
+        add("row refused: a person's " + name, !r.read(row));
+    };
+    damagedHand("mail as old as the order", PersonOrder(Sent), [](Row& row) { row.mail = row.afterMail; });
+    damagedHand("mail before it was sent", PersonOrder(Asked), [](Row& row) { row.mail = 60; });
+    damagedHand("rest of nothing", PersonOrder(State::Rest), [](Row& row) { row.extra.clear(); });
+    damagedHand("part on a bot's order", PersonOrder(Sent), [](Row& row) { row.person = 0; });
+    damagedHand("closed order, a bot's", PersonOrder(Ended), [](Row& row) { row.person = row.afterMail = 0; });
+    damagedHand("gift", GiftOrder(), [](Row& row) { row.person = 1; });
     auto const damaged = [&](std::string const& name, auto change)
     {
         Row row = WriteRow(CraftOrder(Sent));
@@ -768,7 +834,7 @@ private:
                 break;
             default:
                 if (order && _bots[crafter].alive && Roll(4) == 0)
-                    Tell(id, Event::GaveUp);
+                    Tell(id, id % 8 ? Event::GaveUp : Event::Cancelled);
                 break;
         }
     }

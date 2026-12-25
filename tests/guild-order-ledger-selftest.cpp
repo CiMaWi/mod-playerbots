@@ -7,7 +7,7 @@
 // Offline selftest of the guild orders' memory (src/Bot/GuildOrderLedger.h, guilds WGU4b): its cases, and random
 // servers with a table beside the ledger. The server asks, tells, looks, deletes bots, writes, stops and crashes. Held
 // against its table and its world log after every write:
-// - the table holds exactly the open orders, in their state;
+// - the table holds exactly the open orders, in their state, and persons' craft orders for a while after their end;
 // - no row of a deleted bot comes back;
 // - every order has one ask row first and one end row last. A crash may lose the end's write: then it ends once more.
 //   Or the ask's: then the order is gone, before any bot saw it in the view;
@@ -77,6 +77,13 @@ Order Gift(uint32_t asker, uint32_t sponsor, uint32_t item)
     order.units = item ? 1 : 0;
     order.auction = item ? 900 : 0;
     order.money = 5000;
+    return order;
+}
+
+Order ByPerson(Order order, uint32_t afterMail = 50)
+{
+    order.byPerson = true;
+    order.afterMail = TakesMaterials(order.kind) ? afterMail : 0;
     return order;
 }
 
@@ -429,6 +436,73 @@ void Restarting()
     Check(ledger.TakeChanges()[0].order.id == T0 + 51, "a new id is above the stored ones");
 }
 
+void Persons()
+{
+    Ledger ledger(T0);
+    Order asked = ByPerson(Craft(1, 2, 100));
+    asked.mail = 77;
+    asked.extra = {{1, 1}};
+    Check(ledger.Put(asked, T0) == Ask::Ask, "a person asks");
+    uint32_t const id = OnlyId(ledger);
+    Check(!ledger.Next()->mail && ledger.Next()->extra.empty(), "and has sent nothing yet");
+    Check(ledger.Put(ByPerson(Craft(1, 3, 100)), T0) == Ask::AlreadyOpen &&
+              ledger.Put(ByPerson(Craft(1, 3, 101)), T0) == Ask::Ask &&
+              ledger.Put(ByPerson(Gather(1, 3, 102)), T0) == Ask::TooMany,
+          "the caps are the bots'");
+
+    Check(!ledger.Tell(id, 1, Event::MaterialsSent, T0, {60, {}}), "a person's word is none");
+    Check(!ledger.Tell(id, 2, Event::MaterialsSent, T0), "the materials came in a mail");
+    Check(!ledger.Tell(id, 2, Event::MaterialsSent, T0, {50, {}}), "that is no older than the order");
+    Check(!ledger.Tell(id, 2, Event::PartSent, T0, {0, {{2589, 1}}}), "nothing to send a part of");
+    Check(ledger.Tell(id, 2, Event::MaterialsSent, T0, {60, {{2589, 3}}}), "the crafter names the mail");
+    Check(!ledger.Tell(id, 2, Event::MaterialsSent, T0, {61, {}}), "once");
+    Order const sent = ledger.View()[2].toMake[0];
+    Check(sent.mail == 60 && sent.extra == std::vector<Material>{{2589, 3}}, "the order keeps it");
+    Check(!ledger.Cancel(id, 3, T0) && ledger.Cancel(id, 1, T0) && !ledger.Cancel(id, 1, T0),
+          "the asker alone cancels, once");
+    ledger.Age(2, 100 * DAY, T0);
+    Check(ledger.Size() == 2 && ledger.View()[2].toMake[0].state == State::Returning, "what is owed does not lapse");
+    Check(!ledger.Tell(id, 2, Event::PartSent, T0), "a part leaves a rest");
+    Check(ledger.Tell(id, 2, Event::PartSent, T0, {0, {{2320, 1}}}) &&
+              ledger.View()[2].toMake[0].extra == std::vector<Material>{{2320, 1}},
+          "the rest is owed");
+    ledger.TakeDeletes();
+    ledger.TakeWrites();
+    Check(ledger.Tell(id, 2, Event::MaterialsReturned, T0) && ledger.ClosedSize() == 1, "a closed order is remembered");
+    std::vector<Row> const rows = ledger.TakeWrites();
+    Check(rows.size() == 1 && rows[0].id == id && rows[0].state == static_cast<uint8_t>(State::Ended) &&
+              !rows[0].mail && ledger.TakeDeletes().empty(),
+          "in its row");
+    Check(ledger.View()[2].closed.size() == 1 && ledger.View()[1].asked.size() == 1, "its crafter sees it");
+
+    // A restart, and the ids of deleted mails come again
+    Ledger later(T0);
+    Check(later.Load(rows[0]) && !later.Size() && later.ClosedSize() == 1 && later.KnowsMails(), "a restart keeps it");
+    later.MailsUpTo(1000);
+    Check(!later.HasWrites(), "all its mails are there");
+    later.MailsUpTo(20);
+    Check(later.View()[2].closed[0].afterMail == 20 && later.TakeWrites().size() == 1, "a new mail may have a low id");
+    later.PassClosed(T0 + 9999);
+    later.PassClosed(T0 + 9999 + LATE_WITHIN - 1);
+    Check(later.ClosedSize() == 1, "not forgotten before its time");
+    later.TakeWrites();
+    later.PassClosed(T0 + 9999 + LATE_WITHIN);
+    Check(!later.ClosedSize() && later.TakeDeletes() == std::set<uint32_t>{id} && later.TakeWrites().empty(),
+          "then forgotten");
+
+    Ledger gone(T0);
+    gone.Load(rows[0]);
+    gone.Forget(1, T0);
+    Check(!gone.ClosedSize() && gone.TakeDeletes() == std::set<uint32_t>{id}, "a deleted asker's is not remembered");
+    Ledger herbs(T0);
+    herbs.Put(ByPerson(Gather(1, 2, 100)), T0);
+    Check(!herbs.KnowsMails() && herbs.Tell(OnlyId(herbs), 2, Event::ProductSent, T0) && !herbs.ClosedSize(),
+          "a gather order knows no mail");
+    Ledger bots(T0);
+    bots.Put(Craft(1, 2, 100), T0);
+    Check(!bots.Cancel(OnlyId(bots), 1, T0), "a bot does not cancel");
+}
+
 // ---- Random servers
 
 struct Server
@@ -514,8 +588,20 @@ struct Server
                     Say("an open order is not in the table");
             }
         }
-        if (asked != ledger.Size() || toMake != ledger.Size() || table.size() != ledger.Size())
-            Say("the table is not the open orders");
+        std::size_t closed = 0;
+        for (auto const& [bot, orders] : view)
+            for (Order const& order : orders.closed)
+            {
+                ++closed;
+                auto const row = table.find(order.id);
+                if (order.crafter != bot || row == table.end() ||
+                    row->second.state != static_cast<uint8_t>(State::Ended) || !row->second.person)
+                    Say("a closed order is not in the table");
+            }
+        if (asked != ledger.Size() || toMake != ledger.Size() || table.size() != ledger.Size() + closed ||
+            closed != ledger.ClosedSize())
+            Say("the table is not the open orders and the closed ones");
+        remembered += closed;
         for (auto const& [id, row] : table)
             if (deleted.contains(row.asker) || deleted.contains(row.crafter))
                 Say("a deleted bot's row came back");
@@ -550,10 +636,12 @@ struct Server
             case 1:
             case 2:
                 if (!deleted.contains(bot) && !deleted.contains(other))
-                    ledger.Put(Roll(4)   ? Craft(bot, other, 100 + Roll(3))
-                               : Roll(2) ? Gather(bot, other, 100 + Roll(3))
-                                         : Gift(bot, other, Roll(3) ? 100 + Roll(3) : 0),
-                               now);
+                {
+                    Order order = Roll(4)   ? Craft(bot, other, 100 + Roll(3))
+                                  : Roll(2) ? Gather(bot, other, 100 + Roll(3))
+                                            : Gift(bot, other, Roll(3) ? 100 + Roll(3) : 0);
+                    ledger.Put(bot <= PERSONS && order.kind != Kind::Gift ? ByPerson(order) : order, now);
+                }
                 break;
             case 3:
             case 4:
@@ -563,7 +651,10 @@ struct Server
                 if (!order)
                     break;
                 Order const known = *order;
-                ledger.Tell(known.id, Roll(2) ? known.asker : known.crafter, static_cast<Event>(Roll(10)), now);
+                ledger.Tell(known.id, Roll(2) ? known.asker : known.crafter, static_cast<Event>(Roll(12)), now,
+                            {51 + Roll(9), {{2589, 1 + Roll(5)}}});
+                if (!Roll(6))
+                    ledger.Cancel(known.id, known.asker, now);
                 break;
             }
             case 12:
@@ -611,6 +702,7 @@ struct Server
                         standing.crafterGuild = 0;
                     ledger.Look(order->id, standing, now);
                 }
+                ledger.PassClosed(now);
         }
         ReadLog();
         if (Roll(3))
@@ -627,6 +719,7 @@ struct Server
     }
 
     static constexpr uint32_t BOTS = 12;
+    static constexpr uint32_t PERSONS = 3;  // the first of them
     std::mt19937 random;
     uint32_t now = T0;
     Ledger ledger;
@@ -643,6 +736,7 @@ struct Server
     std::map<uint32_t, uint32_t> mountTable;  // of them, those whose write is done
     uint32_t endedAgain = 0;
     uint32_t crashes = 0;
+    std::size_t remembered = 0;
 };
 
 void Servers()
@@ -652,17 +746,25 @@ void Servers()
     uint32_t endedAgain = 0;
     uint32_t lost = 0;
     uint32_t crashes = 0;
+    std::size_t remembered = 0;
     std::string fault;
     for (uint32_t seed = 1; seed <= COUNT && fault.empty(); ++seed)
     {
         Server server(seed);
         for (uint32_t step = 0; step < 400 && server.fault.empty(); ++step)
             server.Step();
-        // Time alone ends the rest
-        for (uint32_t look = 0; look < 1000 && server.ledger.Size(); ++look)
+        // Time alone ends the rest, but for what is owed to a person
+        for (uint32_t look = 0; look < 1000 && server.ledger.Size() + server.ledger.ClosedSize(); ++look)
         {
             server.now += DAY;
-            server.ledger.Look(server.ledger.Next()->id, BOTH_IN, server.now);
+            if (Order const* order = server.ledger.Next())
+            {
+                Order const known = *order;
+                server.ledger.Look(known.id, BOTH_IN, server.now);
+                if (known.byPerson && (known.state == State::Returning || known.state == State::Rest))
+                    server.ledger.Tell(known.id, known.crafter, Event::MaterialsReturned, server.now);
+            }
+            server.ledger.PassClosed(server.now);
         }
         server.ReadLog();
         server.Write();
@@ -677,7 +779,9 @@ void Servers()
         endedAgain += server.endedAgain;
         lost += static_cast<uint32_t>(server.lost.size());
         crashes += server.crashes;
+        remembered += server.remembered;
     }
+    Check(remembered > COUNT, "the servers remember closed orders of persons");
     Check(fault.empty(), "the servers: " + fault);
     Check(crashes > COUNT && endedAgain && lost, "the servers crash, and lose the writes of asks and ends");
     std::cout << COUNT << " servers, " << asks << " orders, " << endedAgain << " ended twice by a crash, " << lost
@@ -697,6 +801,7 @@ int main()
     GoldForAnOrderThatIsOver();
     PayingForGifts();
     Restarting();
+    Persons();
     Servers();
 
     std::cout << "\nguild-order-ledger: " << passed << " passed, " << failed << " failed\n";

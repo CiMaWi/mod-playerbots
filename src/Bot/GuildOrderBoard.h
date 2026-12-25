@@ -39,10 +39,10 @@ bool AllForOrders(Player const* bot, uint32 entry);
 }  // namespace Guilds
 
 // The guild book's part that holds the guild orders (rules GuildOrderRules.h, memory GuildOrderLedger.h):
-// `playerbots_guild_order`, one row per open order, and `playerbots_guild_mount_gift`, one per bot that was given gold
-// for its first mount. The book calls it on the world thread and writes its rows in the book's own transaction. An
-// order changes by a bot's word (Push), by a deletion, or by the look at one order per tick, which finds every way a
-// member leaves and every deadline.
+// `playerbots_guild_order`, one row per open order and per closed one of a person that is still remembered, and
+// `playerbots_guild_mount_gift`, one per bot that was given gold for its first mount. The book calls it on the world
+// thread and writes its rows in the book's own transaction. An order changes by a bot's word (Push), by a deletion, or
+// by the look at one order per tick, which finds every way a member leaves and every deadline.
 class GuildOrderBoard
 {
 public:
@@ -53,7 +53,7 @@ public:
         uint32 copper = 0;
     };
 
-    // World thread, startup, after the book's entries: two synchronous queries
+    // World thread, startup, after the book's entries: two synchronous queries, a third with a person's craft order
     void Load();
     // World thread. Ask::Ask: the order stands, else why not. The caller knows that both are members of a guild of
     // either book
