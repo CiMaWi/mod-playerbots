@@ -1030,17 +1030,6 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
     return false;
 }
 
-void NewRpgBaseAction::SkipApproachedGiver()
-{
-    // The next giver in reach (or none) answers on the next read, not the skipped one until the value's next turn
-    RpgMemos& memo = botAI->rpgMemos;
-    if (!memo.questGiver.IsEmpty())
-        Planner::NoteGiverSkipped(botAI, memo.questGiver);
-    memo.questGiver.Clear();
-    approachWalk.reset();
-    context->GetValue<ObjectGuid>("new rpg quest giver")->Reset();
-}
-
 // WT33b: the places come from the quest index (spawn heights; a baked floor where only a POI gives one), by the rule
 // the planner uses (QuestPlaceRules.h). One snapshot lookup, only when the executor needs a destination
 NewRpgBaseAction::PlaceAnswer NewRpgBaseAction::QuestPlaces(uint32 questId, std::vector<QuestDestination>& places,

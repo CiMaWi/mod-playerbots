@@ -6,7 +6,7 @@
 
 // Planner PT5: an ender that is away. The look at a ready quest's ender ended without a hand-in; when no living ender
 // of the quest stands at its spawn near the bot, the hand-in is held to the spawn's respawn (QuestAway). The same for
-// the giver of a planned take (consolidation-4 CN24e2). Split from
+// the giver of a planned take (consolidation-4 CN24e2). The skip of the giver the bot walks to is here too. Split from
 // NewRpgQuest.cpp at planner-2's landing (CS13's ceiling)
 
 #include <algorithm>
@@ -23,6 +23,7 @@
 #include "GameTime.h"
 #include "GoalInterface.h"
 #include "Map.h"
+#include "NewRpgBaseAction.h"
 #include "NewRpgInternal.h"
 #include "ObjectMgr.h"
 #include "PlannerBotState.h"
@@ -37,6 +38,7 @@
 #include "QuestLogRules.h"
 #include "QuestLogWalk.h"
 #include "QuestPlaceGate.h"
+#include "RpgMemos.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 
@@ -204,6 +206,17 @@ std::vector<uint32> NewRpgInternal::RefusedByGiver(PlayerbotAI* botAI, std::vect
                                {{"strikes", static_cast<float>(strikes)}}, questId);
     }
     return refused;
+}
+
+void NewRpgBaseAction::SkipApproachedGiver()
+{
+    // The next giver in reach (or none) answers on the next read, not the skipped one until the value's next turn
+    RpgMemos& memo = botAI->rpgMemos;
+    if (!memo.questGiver.IsEmpty())
+        Planner::NoteGiverSkipped(botAI, memo.questGiver);
+    memo.questGiver.Clear();
+    approachWalk.reset();
+    context->GetValue<ObjectGuid>("new rpg quest giver")->Reset();
 }
 
 std::vector<uint32> NewRpgInternal::GivenUpQuests(Player* bot)
