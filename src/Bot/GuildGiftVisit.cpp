@@ -9,13 +9,21 @@
 #include <algorithm>
 #include <memory>
 
+#include "AuctionBuyList.h"
 #include "AuctionIndex.h"
 #include "AuctionPricing.h"
 #include "AuctionVisit.h"
+#include "BankMailService.h"
+#include "BankMailState.h"
+#include "BotTraitMgr.h"
 #include "GameTime.h"
 #include "GuildBook.h"
 #include "GuildGiftRules.h"
 #include "GuildOrderBoard.h"
+#include "GuildOrderWork.h"
+#include "ItemTemplate.h"
+#include "MailRules.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 
 namespace
@@ -33,6 +41,16 @@ uint64 GiftCeiling(AuctionRules::BuyLine const& line)
         input.gettingValue /= input.factor;
     input.factor = 1.0f;
     return AuctionRules::Ceiling(input);
+}
+
+bool HasToGive(Player* bot, GuildOrderRules::Order const& gift)
+{
+    if (Guilds::MailableInBags(bot, gift.item) >= gift.units)
+        return true;
+    // Read now: a buyout of this visit lies there already
+    BankMail::MailKnowledge mail;
+    BankMail::ReadMailUnits(bot, mail);
+    return BankMail::UnitsOf(mail.units, gift.item) >= gift.units;
 }
 }  // namespace
 
@@ -92,4 +110,55 @@ void Guilds::TellSpareGold(Player const* bot, uint64 spare)
 {
     if (IsInBotGuild(bot))
         GuildBook::Instance().PushGiftWord({.bot = bot->GetGUID().GetCounter(), .spare = spare});
+}
+
+std::optional<Guilds::GiftBuyout> Guilds::NextGiftBuyout(Player* bot, BankMail::AuctionVisitData const& visit,
+                                                         AuctionIndex::Snapshot const& index, uint8 houseId)
+{
+    uint32 const guid = bot->GetGUID().GetCounter();
+    auto const listed = [](std::vector<uint32> const& ids, uint32 id)
+    { return std::find(ids.begin(), ids.end(), id) != ids.end(); };
+    std::shared_ptr<GuildOrderRules::BotOrders const> const orders = OrdersOf(guid);
+    auto const gift = std::find_if(orders->toMake.begin(), orders->toMake.end(),
+                                   [&visit, &listed](GuildOrderRules::Order const& order)
+                                   {
+                                       return order.kind == GuildOrderRules::Kind::Gift && order.item &&
+                                              order.state == GuildOrderRules::State::Asked &&
+                                              (visit.only.empty() || listed(visit.only, order.item));
+                                   });
+    ItemTemplate const* proto = gift != orders->toMake.end() ? sObjectMgr->GetItemTemplate(gift->item) : nullptr;
+    if (!proto || HasToGive(bot, *gift))
+        return std::nullopt;
+
+    int64 const now = static_cast<int64>(GameTime::GetGameTime().count());
+    auto const stands = [&visit, &listed](uint32 auction)
+    { return !listed(visit.refusedAuctions, auction) && !AuctionIndex::Gone(auction); };
+    // A piece with a random suffix may be no upgrade with another one, and only its receiver's own thread can judge
+    // that: such a piece is the seen lot or none
+    std::vector<GuildGiftRules::Lot> others;
+    AuctionIndex::ItemEntry const* entry =
+        proto->RandomProperty || proto->RandomSuffix ? nullptr : index.Find(gift->item);
+    if (entry)
+        for (AuctionIndex::OfferLine const& lot : entry->offers.cheapest)
+            if (lot.id != gift->auction && lot.houseId == houseId && lot.count == gift->units && lot.endTime >= now &&
+                stands(lot.id))
+                others.push_back({lot.id, lot.buyout});
+
+    // The seen lot is not looked up: the index lists an item's cheapest lots only. The core refuses one that is gone or
+    // in another house, and the next call goes on without it
+    GuildGiftRules::Lot const lot = GuildGiftRules::PickLot(
+        *gift, stands(gift->auction), others, AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0),
+        orders->given.Today(static_cast<uint32>(now)),
+        BotTraitMgr::instance().Trait(guid, TraitRules::Trait::Generosity));
+    if (!lot.auction)
+    {
+        GuildBook::Instance().TellOrder(gift->id, guid, GuildOrderRules::Event::GaveUp);
+        return std::nullopt;
+    }
+    return GiftBuyout{gift->item, lot.auction, lot.price, gift->money};
+}
+
+void Guilds::NoteGiftPaid(Player const* bot, uint64 copper)
+{
+    GuildBook::Instance().PushGiftWord({.bot = bot->GetGUID().GetCounter(), .paid = copper + BankMail::POSTAGE_COPPER});
 }

@@ -191,6 +191,7 @@ struct AuctionVisitData
     bool gearTaken{false};
     // Guilds WGU5b: the gear lines a guildmate may pay for; also those of a bot that has no gold for any
     std::vector<AuctionRules::BuyLine> giftGear;
+    bool giftTaken{false};  // it bought what it gives a guildmate (Guilds::NextGiftBuyout); one purchase per visit
     // Economy EC55b (EC.22): the bag and the piece of gear a crafter could make that the bot asks for at this visit
     // (CraftedAsks.h), each chosen once; 0 = none. gearOffered: a bit per slot the visit found an offer for
     bool bagAskBuilt{false};
@@ -227,6 +228,7 @@ struct AuctionVisitData
     bool awaitBag{false};
     bool awaitGear{false};
     bool awaitResale{false};
+    bool awaitGift{false};
     bool awaitGreen{false};  // the awaited purchase is the green line's: the green is marked to disenchant
     uint32 awaitAge{0};      // seconds since the index publication its offer came from (AH19)
     uint32 bidError{0};      // the core's AuctionError answer to it; 0 = none (PlayerbotAI::HandleBotOutgoingPacket)

@@ -258,6 +258,18 @@ uint32 MailUnitsFor(PlayerbotAI* botAI, uint32 order, uint32 receiver, uint32 en
     return 0;
 }
 
+uint32 MailableInBags(Player const* bot, uint32 entry)
+{
+    uint32 units = 0;
+    ForEachBagSlot(bot,
+                   [&units, entry](uint8, uint8, Item const* item, bool)
+                   {
+                       if (item && item->GetEntry() == entry && item->CanBeTraded(true))
+                           units += item->GetCount();
+                   });
+    return units;
+}
+
 std::optional<OrderMail> NextOrderMail(PlayerbotAI* botAI, std::vector<uint32> const& tried)
 {
     std::optional<OrderMail> next;

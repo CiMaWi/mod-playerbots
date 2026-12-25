@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_GUILDGIFTVISIT_H
 #define _PLAYERBOT_GUILDGIFTVISIT_H
 
+#include <optional>
 #include <vector>
 
 #include "AuctionIndexRules.h"
@@ -15,8 +16,13 @@
 
 class Player;
 
+namespace BankMail
+{
+struct AuctionVisitData;
+}
+
 // A member's part in the gifts among guildmates (rules GuildGiftRules.h) at its auction visit: what it tells the guild
-// book, which picks the sponsor (GuildBook::AskGift). On the bot's own thread
+// book, which picks the sponsor (GuildBook::AskGift), and what it buys as one. On the bot's own thread
 namespace Guilds
 {
 // It is in a bot guild, has no gift open, and its last one is long enough ago
@@ -27,6 +33,23 @@ void AskForGift(Player const* bot, AuctionIndex::Snapshot const& index, uint8 ho
                 std::vector<AuctionRules::BuyLine> const& wanted, uint64 spendable);
 // At the end of the visit: the copper above what its own needs keep
 void TellSpareGold(Player const* bot, uint64 spare);
+
+// A buyout for a gift the bot is to give; copper
+struct GiftBuyout
+{
+    uint32 item = 0;
+    uint32 auction = 0;
+    uint32 price = 0;
+    uint32 most = 0;  // what the order lets it cost
+};
+
+// The lot the bot, as a sponsor, buys on this visit, with the gold it has now. None without a gift to give, or once it
+// has the thing in its bags or its mail. A gift that no lot of this house will do for is given up here. No line of the
+// buy list (Planner::BuyListOf): those draw the bot into a trip and claim its gold, and nobody travels for a gift
+std::optional<GiftBuyout> NextGiftBuyout(Player* bot, BankMail::AuctionVisitData const& visit,
+                                         AuctionIndex::Snapshot const& index, uint8 houseId);
+// The core took the buyout
+void NoteGiftPaid(Player const* bot, uint64 copper);
 }  // namespace Guilds
 
 #endif

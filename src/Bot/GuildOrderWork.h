@@ -47,6 +47,8 @@ std::optional<OrderMail> NextOrderMail(PlayerbotAI* botAI, std::vector<uint32> c
 bool HasOrderMail(PlayerbotAI* botAI);
 // The units of an item in the bags that may go into the mail of the bot's order to `receiver` (its other end)
 uint32 MailUnitsFor(PlayerbotAI* botAI, uint32 order, uint32 receiver, uint32 entry);
+// The units of an item in the bags that a mail takes: neither bound nor a bag in use
+uint32 MailableInBags(Player const* bot, uint32 entry);
 // A send of the bot's order mail is through: its word goes to the guild book
 void NoteOrderSend(PlayerbotAI* botAI, BankMail::MailSendOrder const& sent, BankMail::SendWord word);
 

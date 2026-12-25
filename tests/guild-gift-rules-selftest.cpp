@@ -76,6 +76,7 @@ struct Rules
     uint32_t (*missing)(MountFacts const&) = [](MountFacts const& facts) { return MissingForMount(facts); };
     uint32_t (*pickSponsor)(std::vector<Sponsor> const&, uint32_t, uint32_t, uint32_t) = PickSponsor;
     uint32_t (*payNow)(Order const&, uint32_t, uint64_t, uint64_t, float) = PayNow;
+    Lot (*pickLot)(Order const&, bool, std::vector<Lot> const&, uint64_t, uint64_t, float) = PickLot;
     Ask (*put)(Ledger&, Order const&, uint32_t) = [](Ledger& ledger, Order const& order, uint32_t now)
     { return ledger.Put(order, now); };
     void (*look)(Ledger&, uint32_t, Standing const&, uint32_t) =
@@ -189,6 +190,20 @@ std::vector<Case> Cases(Rules const& rules)
     add("pay: the sponsor spent its gold meanwhile",
         rules.payNow(thing, 970, 19999, 0, 0.0f) == 0 && rules.payNow(gold, 970, 0, 0, 1.0f) == 0);
     add("pay: today's gifts count", rules.payNow(thing, 970, 20000, 500, 0.0f) == 0);
+
+    // The lot: 900 was seen, at 970
+    auto const lot = [&](bool stands, std::vector<Lot> const& others, uint64_t spare = 20000, uint64_t given = 0)
+    { return rules.pickLot(thing, stands, others, spare, given, 0.0f); };
+    add("lot: the seen one, though another is cheaper",
+        lot(true, {{901, 500}}).auction == 900 && lot(true, {{901, 500}}).price == 970);
+    add("lot: it is gone, so the cheapest other",
+        lot(false, {{901, 960}, {902, 500}, {903, 600}}).auction == 902 && lot(false, {{902, 500}}).price == 500);
+    add("lot: one without a buyout is none", lot(false, {{901, 0}, {902, 960}}).auction == 902);
+    add("lot: no other above the seen price", !lot(false, {{901, 971}}, 1000000).auction);
+    add("lot: none left", !lot(false, {}).auction && !lot(false, {}).price);
+    add("lot: a cheaper one where the gold no longer reaches", lot(true, {{901, 500}}, 19999).auction == 901);
+    add("lot: none that the gold reaches", !lot(true, {{901, 960}}, 10000).auction);
+    add("lot: today's gifts count", !lot(true, {{901, 960}}, 20000, 500).auction);
     return cases;
 }
 
@@ -733,6 +748,13 @@ struct Control
 };
 
 constexpr Control CONTROLS[] = {
+    {"the seen lot is bought though it is gone",
+     [](Rules& r)
+     {
+         r.pickLot = [](Order const& gift, bool, std::vector<Lot> const& others, uint64_t spare, uint64_t given,
+                        float generosity) { return PickLot(gift, true, others, spare, given, generosity); };
+     },
+     nullptr},
     {"levels are not asked", BreakSponsor<[](Sponsor& s) { s.level += 10; }>, "a sponsor near the receiver's level"},
     {"the least generous gives too", BreakSponsor<[](Sponsor& s) { s.generosity = std::max(s.generosity, -0.5f); }>,
      "a gift asked of one that gives nothing"},

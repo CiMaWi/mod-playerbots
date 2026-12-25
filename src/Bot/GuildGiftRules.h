@@ -132,6 +132,27 @@ inline uint32_t PayNow(GuildOrderRules::Order const& gift, uint32_t due, uint64_
     uint32_t const sum = std::min(due, gift.money);
     return sum && uint64_t{sum} + BankMail::POSTAGE_COPPER <= DayLeft(spare, givenToday, generosity) ? sum : 0;
 }
+
+struct Lot
+{
+    uint32_t auction = 0;  // 0: none
+    uint32_t price = 0;    // copper, its buyout
+};
+
+// The lot the sponsor buys for an open gift of an item: the one its receiver saw while it `stands`, else the cheapest
+// of the others; none: it gives the order up. The seen lot needs no price: the order's money is its buyout
+inline Lot PickLot(GuildOrderRules::Order const& gift, bool stands, std::vector<Lot> const& others, uint64_t spare,
+                   uint64_t givenToday, float generosity)
+{
+    if (stands && PayNow(gift, gift.money, spare, givenToday, generosity))
+        return {gift.auction, gift.money};
+
+    Lot best;
+    for (Lot const& each : others)
+        if (each.price && (!best.auction || each.price < best.price))
+            best = each;
+    return PayNow(gift, best.price, spare, givenToday, generosity) ? best : Lot{};
+}
 }  // namespace GuildGiftRules
 
 #endif
