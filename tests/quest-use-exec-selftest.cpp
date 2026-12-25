@@ -110,6 +110,22 @@ constexpr std::uint32_t LISTENER = 15221;  // the credit, spawned elsewhere
 constexpr std::uint32_t TALKER = 15171;
 constexpr std::uint32_t Q_TOLD_EVENT = 4022;  // a talk gives the event
 constexpr std::uint32_t Q_TOLD_SCENE = 2954;  // the same by a creature without a spawn
+// WQC15: an item used at a focus, which no fact ties to the goal
+constexpr std::uint32_t Q_LEADS_NOWHERE = 3514;  // the focus has no spawn, the foe has one
+constexpr std::uint32_t Q_LEADS_CHEST = 1079;    // a chest holds the item
+constexpr std::uint32_t Q_LEADS_MANY = 90020;    // many foes stand in the world
+constexpr std::uint32_t Q_LEADS_EVENT = 90022;   // the same, and the use gives the quest's event
+constexpr std::uint32_t Q_KEY_CAGES = 9544;      // a key for the cages of many prisoners
+constexpr std::uint32_t Q_KEY_CHEST = 1026;      // a key for the chest that holds the item
+constexpr std::uint32_t Q_LEADS_ONE = 10182;     // one foe: the use calls it
+constexpr std::uint32_t Q_LEADS_DROP = 10035;    // a creature's drop
+constexpr std::uint32_t Q_CLASS_SPELLS = 9586;   // a creature that takes one of two class spells
+constexpr std::uint32_t LEAD_FOE = 8518;
+constexpr std::uint32_t LEAD_CHEST = 19602;
+constexpr std::uint32_t LEAD_LOCK = 19603;
+constexpr std::uint32_t LEAD_ITEM = 5718;
+constexpr std::uint32_t LEAD_DROP = 5719;
+constexpr std::uint32_t PATIENT = 17551;
 
 QuestGather Gather()
 {
@@ -212,6 +228,55 @@ QuestGather Gather()
         event.event = QuestEvent::Script;
         event.eventUse.talk = {TalkHow::Select, 57018, 0, 3, talker, {{1323, 0}}};
         in.quests.push_back(event);
+    }
+
+    in.targets.push_back({LEAD_FOE, false, MAP, 2366.0f, 1795.0f, 1.0f});
+    in.targets.push_back({LEAD_LOCK, true, MAP, 700.0f, 700.0f, 1.0f});
+    in.sources.tables[static_cast<std::size_t>(SourceKind::Object)].push_back({1, LEAD_ITEM, 0, 100.0f});
+    in.sources.tables[static_cast<std::size_t>(SourceKind::Corpse)].push_back({2, LEAD_DROP, 0, 100.0f});
+    in.sources.owners.push_back({SourceKind::Object, 1, LEAD_CHEST});
+    in.sources.owners.push_back({SourceKind::Corpse, 2, LEAD_FOE});
+    in.sources.spawns.push_back({LEAD_CHEST, true, MAP, 1245.0f, 18.0f, 1.0f});
+    in.sources.spawns.push_back({LEAD_FOE, false, MAP, 2366.0f, 1795.0f, 1.0f});
+    // The use's object is `object`: a focus, or a lock that the item opens
+    auto const leads = [&in](std::uint32_t id, QuestObjective const& goal, std::uint32_t object, bool lock)
+    {
+        QuestRecord quest = Quest(id);
+        quest.objectives.push_back(goal);
+        in.quests.push_back(quest);
+        UseSpell spell = Spell(70000 + id, lock ? UseTarget::OBJECT : UseTarget::SELF);
+        if (!lock)
+        {
+            spell.focusId = 60;
+            spell.focusObjects = {object};
+            spell.focusYards = 10.0f;
+        }
+        in.uses.spells.push_back(spell);
+        in.uses.items.push_back(
+            {id, 80000 + id, 70000 + id, lock ? std::vector<std::uint32_t>{object} : std::vector<std::uint32_t>{}});
+    };
+    leads(Q_LEADS_NOWHERE, Objective(ObjectiveKind::Kill, LEAD_FOE, 1, 0), LEAD_LOCK + 1, false);
+    leads(Q_LEADS_CHEST, Objective(ObjectiveKind::Item, LEAD_ITEM, 1, 0), ALTAR, false);
+    leads(Q_LEADS_MANY, Objective(ObjectiveKind::Kill, LEAD_FOE, 50, 0), ALTAR, false);
+    leads(Q_LEADS_EVENT, Objective(ObjectiveKind::Kill, LEAD_FOE, 50, 0), ALTAR, false);
+    in.uses.spells.back().explores = Q_LEADS_EVENT;
+    in.quests.back().event = QuestEvent::Script;
+    in.targets.push_back({LEAD_CHEST, true, MAP, 1245.0f, 18.0f, 1.0f});
+    leads(Q_KEY_CAGES, Objective(ObjectiveKind::Kill, LEAD_FOE, 50, 0), LEAD_LOCK, true);
+    leads(Q_KEY_CHEST, Objective(ObjectiveKind::Item, LEAD_ITEM, 1, 0), LEAD_CHEST, true);
+    leads(Q_LEADS_ONE, Objective(ObjectiveKind::Kill, LEAD_FOE, 1, 0), ALTAR, false);
+    leads(Q_LEADS_DROP, Objective(ObjectiveKind::Item, LEAD_DROP, 1, 0), ALTAR, false);
+
+    QuestRecord patient = Quest(Q_CLASS_SPELLS);
+    patient.classMask = 16;
+    patient.objectives.push_back(Objective(ObjectiveKind::Kill, PATIENT, 1, 0));
+    in.quests.push_back(patient);
+    in.targets.push_back({PATIENT, false, MAP, -4121.0f, -12789.0f, 1.0f});
+    for (std::uint32_t const id : {139u, 2050u})
+    {
+        in.uses.spells.push_back(Spell(id, UseTarget::UNIT));
+        in.uses.spells.back().classFamily = true;
+        in.uses.hits.push_back({PATIENT, id});
     }
     return in;
 }
@@ -505,6 +570,43 @@ void IndexPlaces(Impl const& impl)
     Step const after = StepOf(*dead, open, tried);
     Check(after.act == Act::NoTarget && StepOf(*dead, open, tried) == after,
           "the only place tried ends as no_target, again on a fresh start");
+}
+
+// WQC15: a use that only leads to its goal takes no goal over that the world holds without it, and each class spell a
+// creature takes has its rule
+void Leads()
+{
+    QuestIndex const idx = QuestIndex::Build(Gather());
+    auto const goal = [&idx](std::uint32_t id) { return idx.Find(id)->objectives[0]; };
+    auto const rules = [&idx](std::uint32_t id)
+    {
+        auto const [first, last] = idx.uses.RulesFor(id);
+        return std::vector<QuestUseRule>(first, last);
+    };
+    for (std::uint32_t const id : {Q_LEADS_NOWHERE, Q_LEADS_CHEST, Q_LEADS_MANY})
+    {
+        QuestObjective const own = goal(id);
+        std::string const what = "quest " + std::to_string(id) + ": ";
+        Check(own.use == UseHow::None && WorkOf(own) != Work::Use, what + "the goal is worked without the use");
+        Check(own.placeFrom == (id == Q_LEADS_CHEST ? PlaceFrom::Sources : PlaceFrom::Target) && own.areas.size() == 1,
+              what + "the goal keeps its own place");
+        Check(rules(id).size() == 1, what + "the rule stays in the table");
+    }
+    for (std::uint32_t const id : {Q_LEADS_ONE, Q_LEADS_DROP, Q_LEADS_EVENT, Q_KEY_CAGES, Q_KEY_CHEST})
+    {
+        QuestObjective const own = goal(id);
+        Check(own.use == UseHow::Item && own.placeFrom == PlaceFrom::UseRule && WorkOf(own) == Work::Use,
+              "quest " + std::to_string(id) + ": the goal is worked by the use, at its object");
+    }
+    std::vector<QuestUseRule> const spells = rules(Q_CLASS_SPELLS);
+    for (std::uint32_t const known : {139u, 2050u})
+    {
+        UsePick const pick = PickRule(
+            spells.begin(), spells.end(), 0, UseKind::UnitAlive, [](std::uint32_t) { return false; },
+            [known](std::uint32_t spell) { return spell == known; });
+        Check(pick.rule && pick.rule->spellId == known,
+              "q9586: a bot casts the spell it knows, " + std::to_string(known));
+    }
 }
 
 // (c) the verdict at a target
@@ -837,6 +939,7 @@ void RealRules()
     WorkRows(REAL);
     Capabilities();
     IndexPlaces(REAL);
+    Leads();
     Verdicts(REAL);
     Causes(REAL);
     Rows(REAL);

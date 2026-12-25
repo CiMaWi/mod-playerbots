@@ -493,6 +493,34 @@ void Credits()
     quests.push_back(Quest(7000, {{UseGoalKind::Kill, 71}, {UseGoalKind::Kill, 72}}));
     in.handUses.push_back({7001, 71, 70, 701, UseKind::UnitAlive, {79}, 5.0f, 0, 0});    // no such quest
     in.handUses.push_back({5621, 1, 0, 2052, UseKind::UnitAlive, {12429}, 5.0f, 0, 0});  // no such goal
+    // WQC15: the item names the goal's creature and others whose script credits it. q11593: the goal's own credits too;
+    // q6041: it does not; 90040: the same for the item's second goal, and the first is the goal's own creature's
+    in.spells.push_back(Spell(45474, UseTarget::UNIT, {{25342, false, true}, {25343, false, true}}));
+    in.items.push_back({11593, 34692, 45474, {}});
+    in.hitCredits.push_back({45474, 25342, false, true, 25342});
+    in.hitCredits.push_back({45474, 25343, false, true, 25342});
+    quests.push_back(Quest(11593, {{UseGoalKind::Kill, 25342}}));
+    in.spells.push_back(
+        Spell(19250, UseTarget::UNIT,
+              {{12244, false, false}, {12247, false, false}, {12249, false, false}, {12250, false, false}}));
+    in.items.push_back({6041, 15736, 19250, {}});
+    in.hitCredits.push_back({19250, 12244, false, false, 12247});
+    in.hitCredits.push_back({19250, 12249, false, false, 12247});
+    in.hitCredits.push_back({19251, 12250, false, false, 12247});  // another spell's hit
+    in.hitCredits.push_back({19250, 12251, false, false, 12247});  // a creature the item's spell does not take
+    quests.push_back(Quest(6041, {{UseGoalKind::Kill, 12247}}));
+    in.spells.push_back(Spell(90041, UseTarget::UNIT, {{731, false, false}, {732, false, false}, {733, false, false}}));
+    in.items.push_back({90040, 90042, 90041, {}});
+    in.hitCredits.push_back({90041, 733, false, false, 732});
+    quests.push_back(Quest(90040, {{UseGoalKind::Kill, 731}, {UseGoalKind::Kill, 732}}));
+    // q9586: the creature takes either class spell
+    for (std::uint32_t const id : {2050u, 139u})
+    {
+        in.spells.push_back(Spell(id, UseTarget::UNIT));
+        in.spells.back().classFamily = true;
+        in.hits.push_back({17551, id});
+    }
+    quests.push_back(Quest(9586, {{UseGoalKind::Kill, 17551}}, 16));
 
     QuestUseTable const table = QuestUseTable::Build(in, quests);
     for (std::string const& violation : table.Violations())
@@ -537,6 +565,21 @@ void Credits()
     rule = only(10723);
     Check(rule.objective == 1 && rule.kind == UseKind::Focus && rule.credits,
           "a focus use goes to the goal its spell credits, not to the first item goal");
+    rule = only(11593);
+    Check(rule.objective == 0 && rule.credits && rule.kind == UseKind::UnitDead &&
+              rule.entries == std::vector<std::uint32_t>{25342, 25343},
+          "q11593: used on each creature whose script credits the goal");
+    rule = only(6041);
+    Check(rule.objective == 0 && rule.credits && rule.entries == std::vector<std::uint32_t>{12244, 12249},
+          "q6041: used on the creatures that credit the goal, not on the goal's own, which does not");
+    std::vector<QuestUseRule> const two = RulesOf(table, 90040);
+    Check(two.size() == 2 && !two[0].credits && two[0].entries == std::vector<std::uint32_t>{731} && two[1].credits &&
+              two[1].entries == std::vector<std::uint32_t>{733},
+          "an item's second goal has its own crediting creatures, the first keeps its creature");
+    std::vector<QuestUseRule> const renewed = RulesOf(table, 9586);
+    Check(renewed.size() == 2 && renewed[0].spellId == 139 && renewed[1].spellId == 2050 && renewed[1].classSpell &&
+              renewed[1].objective == 0,
+          "q9586: a rule for each class spell the creature takes");
     std::vector<QuestUseRule> const garments = RulesOf(table, 5621);
     Check(garments.size() == 2 && garments[0].spellId == 2052 && garments[0].step == 0 && garments[1].spellId == 1243 &&
               garments[1].step == 1 && garments[0].waitMs == 3000,

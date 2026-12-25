@@ -578,7 +578,7 @@ bool WriteIndex(std::filesystem::path const& path, QuestIndex const& index)
                  << " brings=" << int(rule->brings) << " mustBeDead=" << rule->mustBeDead << " focus=" << rule->focusId
                  << " atFocus=" << rule->standAtFocus << " range=" << std::lround(rule->rangeYards)
                  << " classSpell=" << rule->classSpell << " waitMs=" << rule->waitMs
-                 << " weakOnly=" << (spell && spell->weakOnly);
+                 << " weakOnly=" << (spell && spell->weakOnly) << " follows=" << rule->follows;
             rules.push_back(line.str());
         }
         std::sort(rules.begin(), rules.end());

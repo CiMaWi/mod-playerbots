@@ -203,6 +203,9 @@ struct QuestUseRule
     bool credits{false};
     std::uint32_t waitMs{0};  // how long the script takes to credit after the use
     std::uint8_t step{0};     // HandUse::step
+    // The item is used at a spell focus, and no fact ties the use to its objective (FollowingGoal). QuestIndex's attach
+    // leaves such an objective its places where the world holds it without the use. A key's lock is such a fact
+    bool follows{false};
 };
 
 // The yards from the giver within which the bot uses an item that needs no place
@@ -751,6 +754,8 @@ private:
                 QuestUseRule other = rule;
                 other.objective = goal;
                 other.entries = {quest.goals[goal].second};
+                other.credits = false;
+                NameCrediting(quest, *spell, named, other);
                 SetBrings(quest, *spell, other);
                 more.push_back(std::move(other));
             }
@@ -803,7 +808,6 @@ private:
                             continue;
                         rules.push_back(std::move(rule));
                         covered[g] = true;
-                        break;
                     }
             if (covered[g])
                 continue;
@@ -890,6 +894,7 @@ private:
             }
             named = units;
             Named(quest, UseGoalKind::Kill, unitKind, std::move(units), dead, rule);
+            NameCrediting(quest, spell, named, rule);
             // Used on other creatures than the goal's, the spell itself may give the goal (q9931: a marker's credit)
             if (std::optional<std::uint32_t> const given = GivenBySpell(quest, spell);
                 given && rule.objective == USE_COMPLETES_QUEST)
@@ -926,6 +931,7 @@ private:
             std::optional<std::uint32_t> const given = GivenBySpell(quest, spell);
             rule.credits = given.has_value();
             rule.objective = given ? *given : FollowingGoal(quest, item.itemId);
+            rule.follows = !given && spell.explores != quest.id;
             return true;
         }
         if (!item.lockObjects.empty() && UseFits(UseKind::Object, spell))
@@ -959,6 +965,28 @@ private:
         else
             rule.entries = std::move(entries);
         return true;
+    }
+
+    // Where the scripts of others among the named units credit the rule's kill goal for the spell, the rule names each
+    // unit that credits it. The goal's own creature is one of them only if its script does too (q11593, not q6041)
+    void NameCrediting(UseQuest const& quest, UseSpell const& spell, std::vector<std::uint32_t> const& named,
+                       QuestUseRule& rule) const
+    {
+        if (rule.objective >= quest.goals.size() || quest.goals[rule.objective].first != UseGoalKind::Kill)
+            return;
+        auto const credits = _hitCredits.find(quest.goals[rule.objective].second);
+        if (credits == _hitCredits.end())
+            return;
+        std::vector<std::uint32_t> crediting;
+        for (HitCredit const& hit : credits->second)
+            if (KindOf(hit, spell) == rule.kind && Casts(spell, hit.spellId) &&
+                std::binary_search(named.begin(), named.end(), hit.entry))
+                crediting.push_back(hit.entry);
+        SortUnique(crediting);
+        if (crediting.empty() || crediting == rule.entries)
+            return;
+        rule.entries = std::move(crediting);
+        rule.credits = true;
     }
 
     // A rule whose use itself credits: a hand row, else a source item whose spell gives the objective or hits each

@@ -1605,6 +1605,20 @@ private:
                 bool const brought = objective.bring.how != BringHow::None;
                 if (objective.use != UseHow::None || (brought && objective.bring.how != BringHow::Item))
                     return;
+                std::vector<AreaPoint> areas;
+                for (std::uint32_t const entry : rule.entries)
+                    for (AreaPoint const& area :
+                         areasOfTarget(entry, rule.kind == UseKind::Object || rule.kind == UseKind::Focus))
+                        areas.push_back(area);
+                Detail::KeepLargest(areas);
+                // A use that only leads to a goal the world holds is none where it has no place, where a chest holds
+                // the item, or where many are to be killed: what a use calls is one
+                bool const held = objective.placeFrom == PlaceFrom::Target || objective.placeFrom == PlaceFrom::Sources;
+                bool const chest = (objective.sourceKinds & SourceBit(SourceKind::Object)) != 0;
+                bool const many = objective.kind == ObjectiveKind::Kill && objective.count > 1;
+                if (rule.follows && !brought && rule.brings == UseBrings::Credit && held &&
+                    (areas.empty() || chest || many))
+                    return;
                 if (brought)
                     objective.bring.reach = rule.rangeYards;
                 objective.use = HowOf(rule);
@@ -1621,12 +1635,6 @@ private:
                     objective.seek = spell->summons;
                     objective.brings = UseBrings::Summon;
                 }
-                std::vector<AreaPoint> areas;
-                for (std::uint32_t const entry : rule.entries)
-                    for (AreaPoint const& area :
-                         areasOfTarget(entry, rule.kind == UseKind::Object || rule.kind == UseKind::Focus))
-                        areas.push_back(area);
-                Detail::KeepLargest(areas);
                 if (!areas.empty())
                     std::tie(objective.areas, objective.placeFrom) = std::make_pair(areas, PlaceFrom::UseRule);
             };
