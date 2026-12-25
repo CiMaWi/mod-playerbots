@@ -16,6 +16,7 @@
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PullAsk.h"
 #include "SpellAuraEffects.h"
 #include "Steering.h"
 #include "Timer.h"
@@ -266,13 +267,52 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
     AwarenessRules::WaitClock const before = waits ? store.waitClock : AwarenessRules::WaitClock{};
     // AW55: careful in the stretch after a death (CareStretch), for every caller
     pick.careful = CareStretch(botAI);
-    pick.answer = AwarenessRules::PickTarget(picture, candidates.data(), count, pick.careful, before,
-                                             static_cast<std::int64_t>(GetEpochTime().count()), clearPoint);
+    std::int64_t const now = static_cast<std::int64_t>(GetEpochTime().count());
+    // AV8 (AV.53): a candidate left as `many` may be drawn out of its group: what is kept of that, no call
+    auto const pulls = [botAI, offers](std::size_t i, AwarenessRules::TargetAnswer& answer)
+    { Steering::AnswerPull(botAI, offers[i].guid, answer, false); };
+    pick.answer =
+        AwarenessRules::PickTarget(picture, candidates.data(), count, pick.careful, before, now, clearPoint, {}, pulls);
+    // The times decide only between two, and the meal's pace reads what the bot carries: asked only then
+    AwarenessRules::PickCosts costs;
+    if (std::count_if(pick.answer.answers.begin(), pick.answer.answers.begin() + pick.answer.judged,
+                      [](AwarenessRules::TargetAnswer const& answer)
+                      { return answer.take || answer.pull || answer.asks; }) > 1)
+    {
+        costs = {FightSeconds(botAI), MealPace(botAI)};
+        AwarenessRules::ChoosePick(picture, candidates.data(), now, clearPoint, costs, pick.answer);
+    }
+    if (pmo)
+        pmo->finish();
+    // One call for a pick (INTERFACE.md §5), outside the pick's cost row: the plan that is begun, else the candidate
+    // that could be quickest; none while a pull is carried out
+    bool const calls = pick.answer.act == AwarenessRules::PickAct::Ask && !Steering::Pulls(botAI);
+    if (calls)
+    {
+        std::size_t called = static_cast<std::size_t>(pick.answer.ask);
+        if (std::uint64_t const open = Steering::StandsForPull(botAI))
+            for (std::size_t i = 0; i < pick.answer.judged; ++i)
+                if (offers[i].guid == open && pick.answer.answers[i].asks)
+                    called = i;
+        pick.answer.answers[called] = JudgeTarget(botAI, offers[called].guid, PullAsk::Now);
+        // The call may have made the picture anew, which renumbers its slots
+        Picture const& after = Look(botAI);
+        for (std::size_t i = 0; i < pick.answer.judged; ++i)
+        {
+            candidates[i].slot = AwarenessRules::SlotOf(after, offers[i].guid);
+            candidates[i].joins = JoinersIn(bot, after, candidates[i].slot, AwarenessRules::CallReach::Chain);
+            AwarenessRules::TargetAnswer& judged = pick.answer.answers[i];
+            // One gone from the picture is unknown, and asked about no more
+            if (candidates[i].slot < 0)
+                judged = AwarenessRules::TargetAnswer{};
+        }
+        AwarenessRules::ChoosePick(after, candidates.data(), now, clearPoint, costs, pick.answer);
+    }
 
     for (std::size_t i = 0; i < pick.answer.judged; ++i)
     {
         AwarenessRules::TargetAnswer const& judged = pick.answer.answers[i];
-        if (judged.take || judged.reason == AwarenessRules::TargetReason::Unknown)
+        if (judged.take || judged.pull || judged.reason == AwarenessRules::TargetReason::Unknown)
             continue;
         if (pick.smallestReason == AwarenessRules::TargetReason::Unknown || judged.weight < pick.smallest)
         {
@@ -281,15 +321,24 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
         }
     }
     if (pick.answer.act == AwarenessRules::PickAct::Take)
-        KeepNamed(store, picture, offers[pick.answer.index].guid, pick.answer.answers[pick.answer.index].joins);
+    {
+        // After a call the answers' slots may be those of an older picture: judged again for the joiners' names
+        Picture const& seen = Look(botAI);
+        AwarenessRules::PickCandidate const& won = candidates[pick.answer.index];
+        KeepNamed(
+            store, seen, offers[pick.answer.index].guid,
+            calls ? AwarenessRules::JudgeTarget(seen, AwarenessRules::THE_BOT, won.slot, won.joins, pick.careful).joins
+                  : pick.answer.answers[pick.answer.index].joins);
+    }
+    // Nothing was decided: the wait and its clock stay as they are
+    if (pick.answer.act == AwarenessRules::PickAct::Ask)
+        return pick;
     if (waits)
         pick.rowDue = KeepWait(
             store, bot, AwarenessRules::GRIND_WAIT, pick.answer.clock, pick.answer.act == AwarenessRules::PickAct::Wait,
             pick.answer.act == AwarenessRules::PickAct::Crowded, pick.answer.x, pick.answer.y, pick.answer.z);
     else if (pick.answer.act == AwarenessRules::PickAct::Take && store.waitClock.set)
         EndWait(store, bot, AwarenessRules::ClockEvent::Take);  // AW54d: the quest executor's take ends its hold's wait
-    if (pmo)
-        pmo->finish();
     return pick;
 }
 

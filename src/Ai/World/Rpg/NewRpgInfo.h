@@ -116,6 +116,8 @@ struct NewRpgInfo
         // time (0: none yet), which bounds the critter exception (SoughtTarget::Engaging)
         uint8 attackCalls{0};
         uint32 attackedAt{0};
+        bool targetPull{false};       // the held target is to be pulled out of its group (awareness-supervised AV7c)
+        uint32 askMs{0};              // the pick has asked for a pull since (AV8), 0: it does not
         bool ordered{false};          // started by an order (its first tick is traced)
         std::vector<uint16> tried{};  // QuestExec::PlaceKey of the places tried without a target
         uint16 place{0};              // QuestExec::PlaceKey of the place being worked
@@ -237,7 +239,7 @@ struct NewRpgInfo
         uint32 standardMs{0};  // the last look at whether the standard is due
         uint32 settleMs{0};    // since it waits for the board to show what just changed; 0: it does not
         bool standardDue{false};
-        bool noStandard{false};      // the scout had none for the bot
+        bool noStandard{false};  // the scout had none for the bot
         // Town (WOP23, WOP24); `load`, `passed`, `actedMs`, `tries` and `settleMs` serve what it clicks at a roost
         uint8 town{0};         // the TownStep of the last tick
         uint8 site{NO_POINT};  // the roost it goes to

@@ -11,6 +11,7 @@
 #include "ChooseRpgTargetAction.h"
 #include "CombatTarget.h"
 #include "Event.h"
+#include "GrindTargetValue.h"
 #include "KillValues.h"
 #include "LootObjectStack.h"
 #include "NewRpgStrategy.h"
@@ -26,6 +27,7 @@
 #include "ServerFacade.h"
 #include "Steering.h"
 #include "TestConstraints.h"
+#include "WayRoundRules.h"
 #include "WorldLog.h"
 #include "WorldPvp.h"
 
@@ -184,6 +186,23 @@ bool AttackAnythingAction::Execute(Event event)
         if (bot->GetExactDist2d(point.GetPositionX(), point.GetPositionY()) > AwarenessRules::WAIT_ARRIVED_YARDS)
             MoveTo(bot->GetMapId(), point.GetPositionX(), point.GetPositionY(), point.GetPositionZ());
         return true;
+    }
+
+    // Awareness-supervised AV8: nothing is attacked while a pull is carried out, and a target to pull never plainly:
+    // the pull begins; too far off for its plan, the bot walks up to within that distance of it, not to its place,
+    // which may lie inside its camp (INTERFACE.md §5); else the next pick asks again
+    if (Steering::Pulls(botAI))
+        return true;
+    Unit* const picked = GetTarget();
+    if (dynamic_cast<GrindTargetValue*>(context->GetValue<Unit*>("grind target"))->Pulls(picked))
+    {
+        if (Steering::BeginPull(botAI, picked->GetGUID().GetRawValue()))
+            return true;
+        float const sight = WayRoundRules::Numbers{}.sightYards;
+        float const yards = bot->GetExactDist(picked);
+        // MoveTo counts between the two edges, the sight between the centres: a large creature would else be left
+        // out of sight
+        return yards > sight && MoveTo(picked, sight - 5.0f - (yards - bot->GetDistance(picked)));
     }
 
     bool result = AttackAction::Execute(event);

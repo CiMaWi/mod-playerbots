@@ -37,6 +37,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "PullAsk.h"
 #include "SpecTableStrategy.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
@@ -82,7 +83,7 @@ AwarenessRules::SidesAnswer JudgeSides(PlayerbotAI* botAI, std::uint64_t unitGui
     return answer;
 }
 
-AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targetGuid)
+AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targetGuid, PullAsk pull)
 {
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness target", nullptr) : nullptr;
@@ -99,6 +100,8 @@ AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targe
     }
     if (pmo)
         pmo->finish();
+    if (pull != PullAsk::None && !answer.take && answer.reason == AwarenessRules::TargetReason::Many)
+        Steering::AnswerPull(botAI, targetGuid, answer, pull == PullAsk::Now);
     return answer;
 }
 

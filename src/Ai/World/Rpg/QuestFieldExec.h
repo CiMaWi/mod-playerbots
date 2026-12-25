@@ -782,7 +782,8 @@ inline std::optional<std::size_t> Pick(std::span<Candidate const> candidates, st
 // Questing-2 QS16a: Pick, asking awareness of each creature the pick would return, in Pick's order (QS25b: the most
 // worth per second first), until one is taken (judge: a candidate to its answer; Unasked, a creature it does not ask
 // of, is a take). A left or unknown one keeps its answer for the look and the next by Pick is tried; an object is
-// never asked, nor a candidate twice, so every call ends after at most one answer per candidate
+// never asked, nor a candidate twice, so every call ends after at most one answer per candidate. With none taken, the
+// best of those that can be pulled out of their group is (awareness-supervised AV.53)
 template <typename Judge>
 std::optional<std::size_t> PickJudged(std::span<Candidate> candidates, std::span<QuestOrderOpen const> open,
                                       QuestOrder const& order, NodeView const& view, PickAsk const& ask,
@@ -798,7 +799,10 @@ std::optional<std::size_t> PickJudged(std::span<Candidate> candidates, std::span
         if (candidate.judged == TargetJudgement::Take)
             return at;
     }
-    return std::nullopt;
+    for (Candidate& candidate : candidates)
+        if (candidate.judged == TargetJudgement::Pull)
+            candidate.judged = TargetJudgement::Take;
+    return Pick(candidates, open, order, view, ask);
 }
 
 // Questing-2 QS25b: whether a seek's entries list the kind a pick chose (0: none chosen); a seek that does searches

@@ -57,6 +57,7 @@ struct GrindTargetValue::Listed
 Unit* GrindTargetValue::Calculate()
 {
     KeepValues();
+    _pulled.Clear();
     uint32 memberCount = 1;
     Group* group = bot->GetGroup();
     if (group)
@@ -258,7 +259,12 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked, 
     for (std::size_t i = 0; i < pick.answer.judged; ++i)
         NoteLeft(offers[i].guid, pick.answer.answers[i], worth, pick.careful);
     if (pick.answer.act == AwarenessRules::PickAct::Take)
+    {
+        // Awareness-supervised AV8: one to draw out of its group is pulled, not attacked (AttackAnythingAction)
+        if (pick.answer.answers[pick.answer.index].pull)
+            _pulled = found[pick.answer.index].unit->GetGUID();
         return found[pick.answer.index].unit;
+    }
     if (pick.rowDue)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, AwarenessRules::Word(pick.answer.act),
                            AwarenessRules::Word(pick.smallestReason), static_cast<float>(pick.smallest) / 1000.0f,
@@ -284,7 +290,7 @@ void GrindTargetValue::KeepValues()
 void GrindTargetValue::NoteLeft(uint64 guid, AwarenessRules::TargetAnswer const& answer, std::uint32_t worth,
                                 bool careful)
 {
-    if (answer.take || answer.reason == AwarenessRules::TargetReason::Unknown)
+    if (answer.take || answer.pull || answer.reason == AwarenessRules::TargetReason::Unknown)
         return;
 
     std::time_t const now = GetEpochTime().count();

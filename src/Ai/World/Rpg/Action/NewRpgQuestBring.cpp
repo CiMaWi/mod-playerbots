@@ -231,6 +231,7 @@ bool NewRpgDoQuestAction::SeekBring(NewRpgInfo::DoQuest& data, float maxYards, u
     if (!nearest)
         return false;
     data.targetGuid = nearest->GetGUID();
+    data.askMs = 0;  // a target taken ends the look's asking (AV8c)
     data.targetPos =
         WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
     data.engagedMs = 0;
