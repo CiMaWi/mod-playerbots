@@ -26,6 +26,7 @@
 #include "FarTaste.h"
 #include "GoalInterface.h"
 #include "GoalModel.h"
+#include "GuildBankStore.h"
 #include "GuildOrderAsk.h"
 #include "GuildOrderBoard.h"
 #include "InventorySlots.h"
@@ -351,7 +352,9 @@ void FillReagent(PlayerbotAI* botAI, Player* bot, RunMarket const& market, World
 {
     unit.Bags = Guilds::OwnInBags(bot, unit.Item);
     unit.Bank = bot->GetItemCount(unit.Item, true) - bot->GetItemCount(unit.Item, false);
-    unit.Mail = BankMail::UnitsOf(botAI->bankMail.mail.units, unit.Item);
+    unit.Mail = GuildOrderRules::OwnInMail(BankMail::UnitsOf(botAI->bankMail.mail.units, unit.Item),
+                                           GuildBankStore::InBags(bot, unit.Item),
+                                           Guilds::HeldForCrafts(bot->GetGUID().GetCounter(), unit.Item));
     auto const buyLine =
         std::find_if(market.buyList.begin(), market.buyList.end(), [&unit](AuctionRules::BuyLine const& want)
                      { return want.item == unit.Item && want.owner == AuctionRules::LineOwner::Path; });

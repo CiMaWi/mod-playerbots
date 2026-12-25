@@ -402,6 +402,20 @@ int main()
         Target(reset, points, PointAt(points, false, at), graph.nodes[3]);
         check(reset.strikes == 0 && Judge(reset, Answer(NORMAL, 0.5f)) == Verdict::Walk,
               "no progress: reaching a point clears the strikes");
+        // PD23: a walk broken by a steering step, a fight or another move since the last order starts its strikes anew
+        LinkWalk broken;
+        Begin(broken, 2, 3, 5, points, false, graph.nodes[2], graph.nodes[3]);
+        Target(broken, points, graph.nodes[2], graph.nodes[3]);
+        Judge(broken, Answer(NORMAL, 0.5f));
+        Judge(broken, Answer(NORMAL, 0.5f));
+        Verdict const held = Judge(broken, Answer(NORMAL, 0.5f), true);
+        check(held == Verdict::Walk && broken.strikes == 1 && broken.mode == Mode::Stored,
+              "no progress: a broken walk counts its strikes anew");
+        LinkWalk same;
+        Begin(same, 2, 3, 5, points, false, graph.nodes[2], graph.nodes[3]);
+        Judge(same, Answer(NORMAL));
+        Judge(same, Answer(NORMAL), true);
+        check(same.strikes == 0, "no progress: the same point after a break is no strike");
         // A bot within LOOKAHEAD_YARDS of the far node heads for it
         LinkWalk skip;
         Begin(skip, 2, 3, 5, points, false, graph.nodes[2], graph.nodes[3]);

@@ -52,14 +52,16 @@ public:
     // person wherever it stands. reply: the reply word of its `decision company invite` row
     void OnAnswer(Player* bot, Player* person, std::string_view reply = {});
     // Groups-2 GR19b, the world thread: a bot's assembly asks a person to take a seat (Kind::Ask), whispered to it,
-    // yelled at the earshot step
-    void OnAsk(Player* bot, Player* person, bool yell, std::string_view detail = {});
+    // yelled at the earshot step, said once in guild chat at the guild step (WGU6e)
+    void OnAsk(Player* bot, Player* person, StarterRules::Scope where, std::string_view detail = {});
     // Any thread: a real player is online (one atomic load)
     bool Online() const { return _online.load(std::memory_order_acquire) != 0; }
     // A copy of the starters offered to one real player, oldest first
     std::vector<StarterRules::Entry> Queued(ObjectGuid listener) const;
     // Groups-2 GR21, any thread: the starters offered to one real player after the reader's mark (Entry::Seq)
     std::vector<StarterRules::Entry> Since(ObjectGuid listener, uint64 afterSeq) const;
+    // Any thread: a reader has taken starters (Since) since the server started, so a starter is worded for its player
+    bool HasReader() const { return _read.load(std::memory_order_relaxed); }
     // Groups-2 GR21, any thread: a copy of the real players online (a short list)
     std::vector<ObjectGuid> Listeners() const;
 
@@ -72,6 +74,7 @@ private:
                StarterRules::Scope toScope = StarterRules::Scope::Whisper, std::string_view detail = {});
 
     std::atomic<uint32> _online{0};
+    mutable std::atomic<bool> _read{false};
     mutable std::mutex _lock;
     std::vector<ObjectGuid> _listeners;
     StarterRules::Book _book;

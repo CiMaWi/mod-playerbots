@@ -1760,14 +1760,6 @@ Movement::PointsArray RoundedWay(Player* bot, Movement::PointsArray const& way)
     return result;
 }
 
-// The same for the flight from enemy players: past the stops of the mesh's straight line that are no wall
-SteeringRules::GroundAnswer FlightGroundAt(Player* bot, G3D::Vector3 const& from, float angle, float yards)
-{
-    return GroundPast(from.x, from.y, from.z, angle, yards,
-                      [bot](float x, float y, float z, float lineAngle, float lineYards)
-                      { return GroundAt(bot, G3D::Vector3(x, y, z), lineAngle, lineYards); });
-}
-
 SteeringRules::GroundAnswer GroundOnWay(Player* bot, G3D::Vector3 const& from, float angle, float yards, float farZ)
 {
     SteeringRules::GroundAnswer answer = GroundAt(bot, from, angle, yards);
@@ -4844,7 +4836,7 @@ void KeepFlightWay(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t 
     {
         G3D::Vector3 const from(at.x, at.y, bot->GetPositionZ());
         if (!FollowWay(way, at, now,
-                       [bot, &from](float angle, float yards) { return FlightGroundAt(bot, from, angle, yards); }))
+                       [bot, &from](float angle, float yards) { return GroundAt(bot, from, angle, yards); }))
             WakeAI(botAI, store);
     }
     StateLeg(store.list.entries.data(), store.list.count, at, LegEnd(way, at));
@@ -4956,12 +4948,8 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     bool const way = std::any_of(in.entries, in.entries + in.entryCount, [](Entry const& e) { return e.way; });
     // The commitment and a fleeing bot's look ask farther than the order's stretch: their answers refuse no direction
     float const stretch = in.bot.speed * SteeringRules::ORDER_SECONDS;
-    auto const ask = [bot, fleesPlayers, way](G3D::Vector3 const& at, float angle, float yards)
-    {
-        return fleesPlayers ? FlightGroundAt(bot, at, angle, yards)
-               : way        ? GroundOnWay(bot, at, angle, yards, at.z)
-                            : GroundAt(bot, at, angle, yards);
-    };
+    auto const ask = [bot, way](G3D::Vector3 const& at, float angle, float yards)
+    { return way ? GroundOnWay(bot, at, angle, yards, at.z) : GroundAt(bot, at, angle, yards); };
     auto ground = [&ask, &from, &store, stretch](float angle, float yards)
     {
         SteeringRules::GroundAnswer const answer = ask(from, angle, yards);
@@ -5947,11 +5935,6 @@ bool FightMoves(PlayerbotAI* botAI)
             SteeringRules::Holds(store->list, SourceValue(Source::Shift)) ||
             SteeringRules::Holds(store->list, SourceValue(Source::Stand))) &&
            OwnOrderRuns(botAI->GetBot(), *store);
-}
-
-SteeringRules::GroundAnswer FlightGroundFrom(Player* bot, float x, float y, float z, float angle, float yards)
-{
-    return FlightGroundAt(bot, G3D::Vector3(x, y, z), angle, yards);
 }
 
 void SetFlightWay(PlayerbotAI* botAI, FlightWay const& way) { StoreOf(botAI).flightWay = way; }

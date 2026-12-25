@@ -157,22 +157,17 @@ struct Field
 
     SteeringRules::GroundAnswer Ground(Point from, float angle, float yards) const
     {
-        return Steering::GroundPast(from.x, from.y, 0.0f, angle, yards,
-                                    [this](float x, float y, float z, float lineAngle, float lineYards)
-                                    {
-                                        float const point[3] = {y, z, x};
-                                        Acore::Straight::Step const line = Acore::Straight::From(
-                                            *query, floor, point, std::sin(lineAngle), std::cos(lineAngle), lineYards);
-                                        SteeringRules::GroundAnswer answer;
-                                        answer.status = line.ground == Acore::Straight::Ground::FLOOR
-                                                            ? SteeringRules::Ground::Floor
-                                                            : SteeringRules::Ground::NoFloor;
-                                        answer.reached = line.yards;
-                                        answer.endX = line.end[2];
-                                        answer.endY = line.end[0];
-                                        answer.endZ = line.end[1];
-                                        return answer;
-                                    });
+        float const point[3] = {from.y, 0.0f, from.x};
+        Acore::Straight::Step const line =
+            Acore::Straight::From(*query, floor, point, std::sin(angle), std::cos(angle), yards);
+        SteeringRules::GroundAnswer answer;
+        answer.status = line.ground == Acore::Straight::Ground::FLOOR ? SteeringRules::Ground::Floor
+                                                                      : SteeringRules::Ground::NoFloor;
+        answer.reached = line.yards;
+        answer.endX = line.end[2];
+        answer.endY = line.end[0];
+        answer.endZ = line.end[1];
+        return answer;
     }
 
     bool Find(Steering::FlightWay& way) const
@@ -395,7 +390,17 @@ void TestFollow()
     Check(Steering::FollowWay(cut, {}, 1000, open) && cut.next == 2, "follow: a point in sight cuts the way short");
     Steering::FlightWay held = way;
     Check(Steering::FollowWay(held, {}, 1000, shut) && held.next == 0, "follow: else its corners are run");
-    Check(Steering::FollowWay(held, {4.5f, 0.0f}, 1200, shut) && held.next == 1, "follow: a point reached is passed");
+    Check(Steering::FollowWay(held, {4.5f, 0.0f}, 1100, shut) && held.next == 0,
+          "follow: a point is kept while its next leg is shut");
+    // The next leg is 5 yd, the one after it 16
+    auto const near = [](float, float yards)
+    {
+        SteeringRules::GroundAnswer answer;
+        answer.status = SteeringRules::Ground::Floor;
+        answer.reached = yards < 6.0f ? yards : 0.0f;
+        return answer;
+    };
+    Check(Steering::FollowWay(held, {4.5f, 0.0f}, 1200, near) && held.next == 1, "follow: a point reached is passed");
     Check(Steering::FollowWay(held, {4.5f, 0.0f}, 1200 + Steering::FLIGHT_LOST_MS - 1, shut) &&
               !Steering::FollowWay(held, {4.5f, 0.0f}, 1200 + Steering::FLIGHT_LOST_MS, shut),
           "follow: a bot that gets no nearer lost its way");
@@ -406,27 +411,6 @@ void TestFollow()
     Point const on = Steering::LegEnd(last, {19.5f, 5.0f});
     Check(on.x > 100.0f && std::fabs(on.y - 5.0f) < 0.1f, "follow: past its end the bot runs on ahead");
 }
-
-void TestFalseWall()
-{
-    // The straight line stops at 4 yd of 10 and goes on from behind the stop; at 7 yd stands a wall
-    auto const line = [](bool wall)
-    {
-        return [wall](float x, float, float, float, float yards)
-        {
-            float const stop = x < 4.0f ? 4.0f : wall ? 7.0f : 100.0f;
-            SteeringRules::GroundAnswer answer;
-            answer.status = SteeringRules::Ground::Floor;
-            answer.reached = std::max(0.0f, std::min(yards, (stop - x) * 0.99f));
-            answer.endX = x + answer.reached;
-            return answer;
-        };
-    };
-    Check(SteeringRules::Passes(Steering::GroundPast(0.0f, 0.0f, 0.0f, 0.0f, 10.0f, line(false)), 10.0f),
-          "false wall: the line goes on behind it");
-    float const reached = Steering::GroundPast(0.0f, 0.0f, 0.0f, 0.0f, 10.0f, line(true)).reached;
-    Check(reached > 6.8f && reached <= 7.0f, "false wall: a wall ends it");
-}
 }  // namespace
 
 int main()
@@ -436,7 +420,6 @@ int main()
     TestShut();
     TestCorners();
     TestFollow();
-    TestFalseWall();
     std::printf("flee-way: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

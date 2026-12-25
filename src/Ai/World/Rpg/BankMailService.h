@@ -58,6 +58,7 @@ inline BotBankMail AfterReset(BotBankMail const& before)
     after.guildBank = before.guildBank;
     after.lastSend = before.lastSend;
     after.unansweredOrder = before.unansweredOrder;
+    after.goldOrderSent = before.goldOrderSent;
     return after;
 }
 

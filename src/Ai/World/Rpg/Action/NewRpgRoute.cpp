@@ -670,12 +670,12 @@ bool NewRpgTravelAction::Execute(Event /*event*/)
     // QT38 (QS.6): a giver the trip passes is visited as the holder's own executor visits one off a trip, and the
     // follower yields for the whole approach and take (Owner::Giver pauses the trip's clocks). The search may end
     // the trip (a giver at its end) or the status, so the trip is read again
-    TravelRoute::Leg const* const leg = data->CurrentLeg();
+    TravelRoute::Leg const* leg = data->CurrentLeg();
     bool const onFoot = !bot->IsInFlight() && !bot->GetTransport() && !PassengerOwnsTravel(*bot, *data) &&
                         !data->route.waiting && !data->trip.descending && !data->trip.offFirst.sinceMs;
     bool aside = false;
-    if (StatusEnd::FollowerTakesGivers(botAI->GetTravel().TripHolder(), onFoot,
-                                       !leg || leg->type == TravelRoute::LegType::Walk))
+    if (takesGivers && StatusEnd::FollowerTakesGivers(botAI->GetTravel().TripHolder(), onFoot,
+                                                      !leg || leg->type == TravelRoute::LegType::Walk))
     {
         bool held;
         {
@@ -684,7 +684,12 @@ bool NewRpgTravelAction::Execute(Event /*event*/)
         }
         data = botAI->GetTravel().Trip();
         if (!data)
+        {
+            if (GiverApproachByTrip())
+                DropApproach();
             return true;
+        }
+        leg = data->CurrentLeg();
         StatusEnd::TripGiver const giver = StatusEnd::FollowerGiver(held, GiverApproachByTrip());
         if (giver == StatusEnd::TripGiver::Skip)
         {
@@ -848,11 +853,13 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     }
     // Awareness AS18c (AS.33, AS.55): the walk found no way round a creature (Steering::TakeBlocked): awareness's
     // `way_blocked` danger, and the leg fails as a stretch given up (the replan leaves it out; after MAX_REPLANS the
-    // trip ends `danger`). A trip held for an order fails its leg; the order is not ended by the event. Only a leg
-    // that walks takes it: while the replan's route is pending (no leg) the walk's hold keeps the bot at its spot and
-    // the stamp goes stale (lab10: a second stamp 0.5 s after a replan failed "leg 1/0" and spent a replan)
+    // trip ends `danger`). A trip held for an order fails its leg; the order is not ended by the event. Only a
+    // current leg takes it: while the replan's route is pending (no leg) the walk's hold keeps the bot at its spot and
+    // the stamp goes stale (lab10: a second stamp 0.5 s after a replan failed "leg 1/0" and spent a replan). A fly leg
+    // takes it too, which clears the stamp and the hold, and flies on
     std::vector<BlockedWay::Spot> shut;
-    if (data->CurrentLeg() && Steering::TakeBlocked(botAI, nullptr, &shut))
+    TravelRoute::Leg const* const leg = data->CurrentLeg();
+    if (leg && Steering::TakeBlocked(botAI, nullptr, &shut) && TravelLegs::BlockedFailsLeg(leg->type))
     {
         botAI->GetTravel().NoteBlocked(shut);
         Awareness::RaiseWalkDanger(botAI);
@@ -866,7 +873,15 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     if (data->trip.descending)
         return FlyDown(*data, TravelLegs::StepDescent(data->trip, BotPoint(bot), OnFlyingMount(bot), getMSTime()));
     if (data->route.waiting)
-        return TakeRoute(*data);
+    {
+        uint32 const tripId = data->tripId;
+        bool const taken = TakeRoute(*data);
+        // PD23: a route taken is walked in this same check, or the bot goes on by its old order until the next one.
+        // TakeRoute may have ended the trip, failed the leg or asked again
+        HeldTrip const* const held = botAI->GetTravel().Trip();
+        if (held != data || held->tripId != tripId || held->route.waiting || held->trip.legs.empty())
+            return taken;
+    }
     if (data->trip.legs.empty())
     {
         // The trip's start, or a new route once the failed leg's stuck report has reached the published book; none
@@ -1004,7 +1019,8 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         {
             LogFlyLeg(bot, *data, i, recordBefore, seen.nowMs, seen.nowMs - legStartBefore, climbsBefore, peakBefore,
                       "done", true);
-            CheckMountStateAction::LandAndDismount(bot);
+            if (TravelLegs::LandsAfter(trip, i))
+                CheckMountStateAction::LandAndDismount(bot);
         }
     }
     // A test's flyfail or flyabort row: past the leg's middle and in the air the fly leg fails as its timeout would
@@ -1314,13 +1330,21 @@ bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason
     }
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "replan", TravelLegs::FailWord(reason),
                        static_cast<float>(legSeconds), {{"leg", static_cast<float>(trip.legIdx + 1)}}, data.tripId);
+    AskRouteAgain(data);
+    return true;
+}
+
+void NewRpgTravelAction::AskRouteAgain(HeldTrip& data)
+{
+    TransportGeometry::DiscardMotion(*bot, data.passengerMotion);
+    TravelLegs::Trip& trip = data.trip;
+    trip.walk = {};
     trip.legs.clear();
     trip.legIdx = 0;
     trip.waypoints.clear();
     data.route.waiting = false;
     data.progress.Recover();
     data.failedMs = std::max<uint32>(getMSTime(), 1);  // 0 = no failed leg
-    return true;
 }
 
 bool NewRpgTravelAction::FlyDown(HeldTrip& data, TravelLegs::Decision const& down)
@@ -1390,7 +1414,12 @@ bool NewRpgTravelAction::Arrive(HeldTrip& data, bool stuck)
         bool lost = stuck;
         if (keeper && !stuck)
         {
+            uint32 const tripId = data.tripId;
             ::GoTo::Answer const approach = Approach(keeper->GetGUID());
+            // The approach may step this very trip to its end (StepHeld): `data` is gone then
+            HeldTrip const* const held = botAI->GetTravel().Trip();
+            if (held != &data || held->tripId != tripId)
+                return true;
             if (approach == ::GoTo::Answer::Going && !GiverApproachByTrip())
                 return true;
             there = approach == ::GoTo::Answer::There;

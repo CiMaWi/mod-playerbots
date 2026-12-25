@@ -49,8 +49,8 @@ int main()
     Intent const standing[] = {Intent::Stay,         Intent::PausePlan, Intent::WishHold, Intent::Emote,
                                Intent::Roll,         Intent::Ready,     Intent::Mark,     Intent::Formation,
                                Intent::FocusHealing, Intent::Cast,      Intent::UseItem,  Intent::ShareQuest,
-                               Intent::AcceptQuest};
-    for (int act = 0; act <= static_cast<int>(Intent::LeadWay); ++act)
+                               Intent::AcceptQuest,  Intent::JoinGuild};
+    for (int act = 0; act <= static_cast<int>(Intent::JoinGuild); ++act)
     {
         Intent const operation = static_cast<Intent>(act);
         bool keeps = false;

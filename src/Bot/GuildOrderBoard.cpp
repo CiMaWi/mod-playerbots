@@ -66,7 +66,16 @@ bool Guilds::AllForOrders(Player const* bot, uint32 entry)
 void GuildOrderBoard::Load()
 {
     _ledger.StartAt(static_cast<uint32>(GameTime::GetGameTime().count()));
-    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_GUILD_ORDER_ALL);
+    PlayerbotsDatabasePreparedStatement* stmt =
+        PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_GUILD_MOUNT_GIFT_ALL);
+    if (PreparedQueryResult const gifts = PlayerbotsDatabase.Query(stmt))
+        do
+        {
+            Field const* fields = gifts->Fetch();
+            _ledger.LoadMountGold(fields[0].Get<uint32>(), fields[1].Get<uint32>());
+        } while (gifts->NextRow());
+
+    stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_GUILD_ORDER_ALL);
     PreparedQueryResult const result = PlayerbotsDatabase.Query(stmt);
     if (!result)
         return;
@@ -86,9 +95,20 @@ void GuildOrderBoard::Load()
         row.materials = fields[8].Get<std::string>();
         row.state = fields[9].Get<uint8>();
         row.seconds = fields[10].Get<uint32>();
+        row.auction = fields[11].Get<uint32>();
+        row.money = fields[12].Get<uint32>();
+        row.person = fields[13].Get<uint8>();
+        row.afterMail = fields[14].Get<uint32>();
+        row.mail = fields[15].Get<uint32>();
+        row.extra = fields[16].Get<std::string>();
         if (!_ledger.Load(row))
             LOG_ERROR("playerbots", "Guilds: the row of guild order {} is no open order, it is deleted", row.id);
     } while (result->NextRow());
+
+    if (!_ledger.KnowsMails())
+        return;
+    QueryResult const highest = CharacterDatabase.Query("SELECT MAX(id) FROM mail");
+    _ledger.MailsUpTo(highest ? highest->Fetch()[0].Get<uint32>() : 0);
 }
 
 GuildOrderRules::Ask GuildOrderBoard::Ask(GuildOrderRules::Order const& order, uint32 now)
@@ -98,6 +118,15 @@ GuildOrderRules::Ask GuildOrderBoard::Ask(GuildOrderRules::Order const& order, u
     return answer;
 }
 
+bool GuildOrderBoard::LowerGold(uint32 asker, uint32 missing, uint32 now)
+{
+    // The sponsor may have mailed it already
+    TakeWords(now);
+    bool const isOpen = _ledger.LowerGold(asker, missing, now);
+    LogChanges();
+    return isOpen;
+}
+
 uint32 GuildOrderBoard::Age(uint32 bot, uint32 seconds, uint32 now)
 {
     uint32 const aged = _ledger.Age(bot, seconds, now);
@@ -105,10 +134,20 @@ uint32 GuildOrderBoard::Age(uint32 bot, uint32 seconds, uint32 now)
     return aged;
 }
 
-void GuildOrderBoard::Push(uint32 order, uint32 bot, GuildOrderRules::Event event)
+bool GuildOrderBoard::Cancel(uint32 order, uint32 asker, uint32 now)
+{
+    // Its materials may have come in already
+    TakeWords(now);
+    bool const cancelled = _ledger.Cancel(order, asker, now);
+    LogChanges();
+    return cancelled;
+}
+
+void GuildOrderBoard::Push(uint32 order, uint32 bot, GuildOrderRules::Event event, MountGold gold,
+                           GuildOrderRules::Brought brought)
 {
     std::lock_guard<std::mutex> const lock(_wordsLock);
-    _words.push_back({order, bot, event});
+    _words.push_back({order, bot, event, gold, std::move(brought)});
     _wordsQueued.store(true, std::memory_order_relaxed);
 }
 
@@ -122,7 +161,13 @@ void GuildOrderBoard::TakeWords(uint32 now)
     }
 
     for (Word const& word : taken)
-        _ledger.Tell(word.order, word.bot, word.event, now);
+    {
+        _ledger.Tell(word.order, word.bot, word.event, now, word.brought);
+        // A receiver deleted meanwhile leaves no row behind
+        if (word.gold.copper &&
+            sCharacterCache->HasCharacterCacheEntry(ObjectGuid::Create<HighGuid::Player>(word.gold.receiver)))
+            _ledger.MailGold(word.gold.receiver, word.gold.copper, now);
+    }
 }
 
 void GuildOrderBoard::Update(uint32 now, std::function<bool(uint32)> const& inBook)
@@ -131,6 +176,7 @@ void GuildOrderBoard::Update(uint32 now, std::function<bool(uint32)> const& inBo
         TakeWords(now);
     if (Order const* order = _ledger.Next())
         _ledger.Look(order->id, StandingOf(*order, inBook(order->guild)), now);
+    _ledger.PassClosed(now);
     LogChanges();
 }
 
@@ -170,6 +216,21 @@ void GuildOrderBoard::Write(PlayerbotsDatabaseTransaction const& transaction)
         stmt->SetData(8, row.materials);
         stmt->SetData(9, row.state);
         stmt->SetData(10, row.seconds);
+        stmt->SetData(11, row.auction);
+        stmt->SetData(12, row.money);
+        stmt->SetData(13, row.person);
+        stmt->SetData(14, row.afterMail);
+        stmt->SetData(15, row.mail);
+        stmt->SetData(16, row.extra);
+        transaction->Append(stmt);
+    }
+
+    for (auto const& [bot, copper] : _ledger.TakeMountGold())
+    {
+        PlayerbotsDatabasePreparedStatement* stmt =
+            PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_REP_GUILD_MOUNT_GIFT);
+        stmt->SetData(0, bot);
+        stmt->SetData(1, copper);
         transaction->Append(stmt);
     }
 }
@@ -203,13 +264,15 @@ void GuildOrderBoard::LogChanges()
             choice = IsOpen(order) ? StateWord(order.state) : "end";
             reason = IsOpen(order) ? EventWord(*change.event) : EndWord(order.end);
         }
+        // The row has room for five; a gift has no recipe
+        bool const gift = order.kind == Kind::Gift;
         WorldLog::Decision(order.asker, WorldLogFormat::DecisionKind::GuildOrder, choice, reason,
                            static_cast<float>(change.lasted),
                            {{"guild", static_cast<float>(order.guild)},
                             {"crafter", static_cast<float>(order.crafter)},
                             {"item", static_cast<float>(order.item)},
                             {"units", static_cast<float>(order.units)},
-                            {"spell", static_cast<float>(order.spell)}},
+                            {gift ? "money" : "spell", static_cast<float>(gift ? order.money : order.spell)}},
                            order.id);
     }
 }
