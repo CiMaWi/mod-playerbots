@@ -41,7 +41,7 @@ inline Planner::AreaPoint const* TurnInPlace(Planner::QuestRecord const& quest, 
 {
     for (Planner::QuestObjective const& objective : quest.objectives)
         if (objective.kind == Planner::ObjectiveKind::Turnin)
-            return PlaceOf(objective, mapId, x, y, team, [](std::uint16_t) { return true; });
+            return PlaceOf(objective, mapId, x, y, team, [](std::uint16_t, std::uint16_t) { return true; });
     return nullptr;
 }
 
@@ -71,7 +71,7 @@ Found Nearest(Planner::QuestRecord const& quest, Open open, std::uint32_t mapId,
         if (work == Work::Count || !open(objective.poiIndex) || Planner::WaitsForSlot(objective, open))
             continue;
         Planner::AreaPoint const* const place =
-            PlaceOf(objective, mapId, x, y, team, [](std::uint16_t) { return true; });
+            PlaceOf(objective, mapId, x, y, team, [](std::uint16_t, std::uint16_t) { return true; });
         float const yards = place ? std::hypot(place->x - x, place->y - y) : 0.0f;
         if (!place || (found.works && yards >= best))
             continue;

@@ -330,6 +330,9 @@ struct QuestOrderOpen
     // Groups-guilds WS13b: another member's need the bot helps with (QuestFieldExec::OpenHelps): not in its log, so
     // its one credit left is never counted down
     bool help{false};
+    // Questing-coverage WQC20: the last ask of the item that brings it, and the cooldown left then
+    std::uint32_t askedAt{0};
+    std::uint32_t waitMs{0};
 };
 
 // WQ19a: one entry the executor's look seeks for an open need; one look per kind (creatures, objects) covers the
@@ -410,6 +413,7 @@ struct OrderWait
     bool sitting{false};
     std::uint32_t satAt{0};
     std::uint32_t satQuiet{0};
+    std::uint32_t waitedAt{0};  // questing-coverage WQC17: the executor last came to the wait
 };
 
 struct QuestOrderRun

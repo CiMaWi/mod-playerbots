@@ -151,7 +151,8 @@ std::string Show(Judgement const& judgement)
 // automatic. PY12a (planner-5, PY.2, PY.14; measurements/2026-12-23-wu-class-quests.md) ran those again: eight were
 // finished by the bots and lost their grant, 24 stayed. PZ1b (planner-6, PZ.2;
 // measurements/2026-12-23-planner-6-wu-class-quests.md) ran the 24: eight more were finished and lost their grant, 16
-// stay (1785 and 1788 among them); the untested rows keep their causes
+// stay; the untested rows keep their causes. WQC7, WQC8 (questing-coverage): six of them, the paladin tomes 1785 and
+// 1788 and the hunter's 6081, 6082, 6102 and 6103, whose faults were repaired, lost their grant too
 void FinalTable()
 {
     int matrix = 0;
@@ -164,7 +165,7 @@ void FinalTable()
             row.own = &entry;
             automatic = automatic && StateOf(row, noTrainer) == State::Automatic;
         }
-    Check(matrix == 16 && automatic, "PZ1c: 16 matrix-failed class quests, automatic: " + std::to_string(matrix));
+    Check(matrix == 10 && automatic, "WQC8: 10 matrix-failed class quests, automatic: " + std::to_string(matrix));
     bool doable = true;
     for (std::uint32_t quest : {1504u, 1471u})
     {
@@ -190,6 +191,14 @@ void FinalTable()
         finished = finished && row.own && StateOf(row, noTrainer) == State::Doable;
     }
     Check(finished, "PZ1c: the eight quests the long run's bots finished are doable");
+    bool repaired = true;
+    for (std::uint32_t quest : {1785u, 1788u, 6081u, 6082u, 6102u, 6103u})
+    {
+        Row row;
+        row.own = FindEntry(quest);
+        repaired = repaired && row.own && StateOf(row, noTrainer) == State::Doable;
+    }
+    Check(repaired, "WQC8: the six quests whose faults were repaired are doable");
 }
 
 void Table()

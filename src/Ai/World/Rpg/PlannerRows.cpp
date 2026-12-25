@@ -50,6 +50,7 @@
 #include "ProfessionConfig.h"
 #include "QuestFailRecord.h"
 #include "QuestGroupRules.h"
+#include "QuestIndex.h"
 #include "QuestLogWalk.h"
 #include "SessionRules.h"
 #include "SkillPathLive.h"
@@ -152,10 +153,21 @@ NodeMemory NodesNow(Player* bot, GoalApply::BotGoals& goals)
 FailureBook::RefusedQuests QuestsNow(Player* bot, GoalApply::BotGoals& goals)
 {
     SettleFailures(bot, goals);
-    return FailureBook::QuestsRefused(
+    FailureBook::RefusedQuests refused = FailureBook::QuestsRefused(
         goals.failures, bot->GetLevel(),
         [bot](uint32 quest) { return bot->GetQuestStatus(quest) == QUEST_STATUS_COMPLETE; },
         [bot](uint32 quest) { return InLog(bot, quest); }, GameMs());
+    // Nor is a quest handed in at a dead ender while the bot has no item to revive it: its partner quest goes first
+    if (std::shared_ptr<QuestIndex const> const index = Quests())
+        for (QuestCall const& call : index->calls)
+            if (call.revives && bot->GetQuestStatus(call.quest) == QUEST_STATUS_COMPLETE &&
+                index->LacksReviver(call.quest, [bot](std::uint32_t item) { return bot->HasItemCount(item); }))
+            {
+                auto const at = std::lower_bound(refused.held.begin(), refused.held.end(), call.quest);
+                if (at == refused.held.end() || *at != call.quest)
+                    refused.held.insert(at, call.quest);
+            }
+    return refused;
 }
 
 GoalApply::FailedAt FailedNow(Player* bot) { return {LogNow(bot), getMSTime(), GameMs(), bot->GetLevel()}; }

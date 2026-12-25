@@ -220,7 +220,7 @@ bool GuardQuestSceneAction::Lead()
         bot->SetStandState(UNIT_STAND_STATE_STAND);
     // A mount would leave the giver behind
     if (bot->IsMounted())
-        bot->Dismount();
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
     if (bot->isMoving() || bot->GetExactDist(end) <= LEAD_REACH_YARDS)
         return true;
     return MoveTo(end.GetMapId(), end.GetPositionX(), end.GetPositionY(), end.GetPositionZ()) ||
@@ -295,7 +295,7 @@ bool GuardQuestSceneAction::Execute(Event /*event*/)
             context->GetValue<Unit*>("current target")->Set(attacker);
             bot->SetSelection(attacker->GetGUID());
             if (bot->IsMounted())
-                bot->Dismount();
+                bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
             // Out of sight or already fought: the bot closes up with the giver, where its attacker is, or with a foe
             // that waits elsewhere in the arena (q12427's, 65 yd off and below the stands)
             if (!Attack(attacker))

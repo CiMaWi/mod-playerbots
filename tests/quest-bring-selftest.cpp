@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "QuestCallRules.h"
 #include "QuestExecRules.h"
 #include "QuestFetchRules.h"
 #include "QuestFields.h"
@@ -252,6 +253,8 @@ void Turns()
         Check(TurnOf(how, false, 0) == Turn::Act, name + ": the first act at once");
         Check(TurnOf(how, true, SETTLE_MS - 1) == Turn::Wait, name + ": what comes has its time");
         Check(TurnOf(how, true, SETTLE_MS) == (one ? Turn::Wait : Turn::Act), name + ": then the next target, if any");
+        Check(StayMs(how) >= SETTLE_MS && StayMs(how) <= AGAIN_MS,
+              name + ": the stay ends before the act is due again");
         Check(TurnOf(how, true, AGAIN_MS) == Turn::Again, name + ": nothing came: once more");
     }
     Check(!ActOver(false, false, AGAIN_MS) && ActOver(true, false, 0), "an act that a fight broke off is over at once");
@@ -356,6 +359,28 @@ void Items()
     Check(StepOf(index, 4).refused && index.Find(4)->objectives.size() == 1,
           "an item whose part has no place stays refused");
 }
+// Questing-coverage: each called quest keeps its own time and refusal
+void Calls()
+{
+    namespace QC = Planner::QuestCalls;
+    QC::Memo calls;
+    std::uint32_t const at = 100000;
+    QC::Note(calls, 1, at, true);
+    QC::Note(calls, 2, at + 3000, true);
+    Check(!QC::Due(calls, 1, at + 6000) && !QC::Due(calls, 2, at + 6000),
+          "two refused calls are not due again at once");
+    Check(!QC::Due(calls, 1, at + QC::AGAIN_MS - 1) && QC::Due(calls, 1, at + QC::AGAIN_MS),
+          "the first is due again after 60 s");
+    Check(!QC::Due(calls, 2, at + QC::AGAIN_MS + 2999) && QC::Due(calls, 2, at + QC::AGAIN_MS + 3000),
+          "the second is due again after its own 60 s");
+    QC::Note(calls, 3, at, false);
+    QC::Note(calls, 4, at + 1000, false);
+    Check(QC::Awaits(calls, 3, at + 2000) && QC::Awaits(calls, 4, at + 2000),
+          "a call awaited for one quest survives the call for a second");
+    Check(QC::Awaits(calls, 0, at + 2000) && !QC::Awaits(calls, 1, at + 2000),
+          "any call awaited; a refused one is not");
+    Check(!QC::Awaits(calls, 4, at + 1000 + QC::AGAIN_MS), "a call is awaited for 60 s");
+}
 }  // namespace
 
 int main()
@@ -366,6 +391,7 @@ int main()
     Unchanged(index);
     Seeks(index);
     Turns();
+    Calls();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

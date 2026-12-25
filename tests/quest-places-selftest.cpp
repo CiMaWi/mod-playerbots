@@ -73,8 +73,8 @@ QuestObjective Objective(ObjectiveKind kind, std::uint32_t target, std::int32_t 
     return {kind, target, 4, poiIndex, {}};
 }
 
-auto const noSkill = [](std::uint16_t) { return false; };
-auto const anySkill = [](std::uint16_t) { return true; };
+auto const noSkill = [](std::uint16_t, std::uint16_t) { return false; };
+auto const anySkill = [](std::uint16_t, std::uint16_t) { return true; };
 
 struct Fixture
 {

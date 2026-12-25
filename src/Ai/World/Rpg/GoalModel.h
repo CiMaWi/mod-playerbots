@@ -477,10 +477,10 @@ inline QuestSlot const* SlotOf(Snapshot const& bot, std::uint32_t quest)
     return it == bot.quests.end() ? nullptr : &*it;
 }
 
-inline bool HasSkill(Snapshot const& bot, std::uint16_t id)
+inline bool HasSkill(Snapshot const& bot, std::uint16_t id, std::uint16_t rank)
 {
     return std::any_of(bot.skills.begin(), bot.skills.end(),
-                       [id](Skill const& skill) { return skill.id == id && skill.value > 0; });
+                       [id, rank](Skill const& skill) { return skill.id == id && skill.value >= rank; });
 }
 
 // WOP14: the wish's facts of an area with the bot's own
@@ -2149,7 +2149,8 @@ inline std::vector<ClassTrip> ClassPlaces(Snapshot const& bot, QuestIndex const&
                 continue;
             std::size_t const before = places.size();
             for (AreaPoint const& area : objective.areas)
-                if (AreaUsable(area, bot.team, [&bot](std::uint16_t id) { return HasSkill(bot, id); }))
+                if (AreaUsable(area, bot.team,
+                               [&bot](std::uint16_t id, std::uint16_t rank) { return HasSkill(bot, id, rank); }))
                     add(true, NO_CAMP, area);
             missing = missing || places.size() == before;
         }
@@ -2351,7 +2352,7 @@ inline void FillCraftQuest(Snapshot const& bot, RouteContext const& context, Mod
 inline std::uint32_t HomeRating(QuestIndex const& index, Snapshot const& bot, std::span<std::uint32_t const> givenUp,
                                 Place const& place, bool capital, std::uint32_t* quests = nullptr)
 {
-    auto const hasSkill = [&bot](std::uint16_t id) { return HasSkill(bot, id); };
+    auto const hasSkill = [&bot](std::uint16_t id, std::uint16_t rank) { return HasSkill(bot, id, rank); };
     std::uint32_t const calling =
         QuestFields::QuestsNear(index, bot.quests, bot.team, bot.level, bot.craftQuest, bot.groupSize,
                                 EliteQuest::LoneParty(bot.worthHundredths, bot.level), givenUp, place,

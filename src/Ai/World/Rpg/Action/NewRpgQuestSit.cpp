@@ -13,6 +13,8 @@
 #include <string_view>
 
 #include "BotTravel.h"
+#include "CheckMountStateAction.h"
+#include "MountRules.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
 #include "PlannerIndexViews.h"
@@ -47,12 +49,22 @@ void NewRpgInternal::SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 que
     uint32 const now = getMSTime();
     // Stood up by something else (a cast, a hit): it may sit again once still for a while
     if (run.wait.sitting && bot->IsStandState())
-        Trace(bot, "stand_up", "other", Planner::QuestFieldExec::StoodUp(run, now, true) / 1000.0f, questId);
-    bool const still = bot->IsStandState() && !bot->isMoving() && !bot->IsInCombat() && !bot->IsMounted() &&
-                       !bot->IsInWater() && !bot->IsFalling() && !bot->IsInFlight() && !bot->GetTransport() &&
+        Trace(bot, "stand_up", "other", Planner::QuestFieldExec::StoodUp(run, now, true) / 1000.0f, questId,
+              {{"mounted", bot->IsMounted() ? 1.0f : 0.0f},
+               {"casting", bot->IsNonMeleeSpellCast(false) ? 1.0f : 0.0f},
+               {"moving", bot->isMoving() ? 1.0f : 0.0f}});
+    bool const still = bot->IsStandState() && !bot->isMoving() && !bot->IsInCombat() && !bot->IsInWater() &&
+                       !bot->IsFalling() && !bot->IsInFlight() && !bot->GetTransport() &&
                        !bot->IsNonMeleeSpellCast(true);
     if (!Planner::QuestFieldExec::SitsDown(run, still, now))
         return;
+    // WQC17: a mounted bot gets off first and sits at its next check; a flyer in the air is left alone
+    if (bot->IsMounted())
+    {
+        if (!bot->IsFlying())
+            CheckMountStateAction::Dismount(bot, MountRules::How::Plain);
+        return;
+    }
     bot->SetStandState(UNIT_STAND_STATE_SIT);
     // Planner PN44: the sit at a drawn place lasts a drawn length (MovesOn); the row names where the bot sits and its
     // yards to the nearest spawn of a sought entry at the node (-1: none), once per sit (a row keeps 3 alternatives)

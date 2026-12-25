@@ -1027,6 +1027,40 @@ void Capabilities(Marker const& marked)
 
 // WPC44a: a quest is items-only when it is refused for items and asks for nothing else, whatever other items a world
 // source holds; another work beside them, done by the executor or refused, disqualifies it
+// DECISIONS WQC.13: only a fight is judged, and a look that left its target by judgment is not empty
+void Fights()
+{
+    for (Work const work : {Work::Talk, Work::Use, Work::Cast})
+    {
+        std::string const name = CapabilityOf(work).name;
+        Check(!JudgesFight(work, false, false), "walks up to a neutral elite to " + name);
+        Check(JudgesFight(work, true, false), "judges a hostile one, " + name);
+        Check(JudgesFight(work, false, true), "judges one the work beats, " + name);
+    }
+    Check(JudgesFight(Work::Kill, false, false), "judges a kill on a neutral one");
+    Check(JudgesFight(Work::Loot, false, false), "judges a loot kill on a neutral one");
+
+    QuestObjective const plain{};
+    QuestUseRule alive;
+    QuestUseRule dead;
+    dead.kind = UseKind::UnitDead;
+    QuestUseRule corpse;
+    corpse.mustBeDead = true;
+    QuestObjective acted;
+    acted.act.foes = {12, 34};
+    Check(!Beaten(plain, &alive, 0, 12), "a use on a living one beats nothing");
+    Check(!Beaten(plain, nullptr, 0, 12), "work without a rule beats nothing");
+    Check(Beaten(plain, &dead, 0, 12), "a use on a dead one");
+    Check(Beaten(plain, &corpse, 0, 12), "a use that asks for a dead one");
+    Check(Beaten(plain, &alive, 20, 12), "a use on a weakened one");
+    Check(Beaten(acted, nullptr, 0, 34), "an act's foe");
+    Check(!Beaten(acted, nullptr, 0, 56), "an act's other creature");
+
+    Check(EmptyLookCounts(true, false), "a look with nothing is empty");
+    Check(!EmptyLookCounts(true, true), "a look that left its target is not empty");
+    Check(!EmptyLookCounts(false, false), "no look, no empty one");
+}
+
 void ItemsOnly()
 {
     auto const marked = [](std::vector<QuestObjective> objectives, QuestEvent event = QuestEvent::None)
@@ -1556,6 +1590,7 @@ int main()
     Givers();
     Capabilities(Marked);
     ItemsOnly();
+    Fights();
     CapabilityMutant("marks the Alliance's refusal for both sides",
                      [](QuestRecord const& quest, std::uint8_t) { return Marked(quest, ALLIANCE); });
     CapabilityMutant("ignores the event",

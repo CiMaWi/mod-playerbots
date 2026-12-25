@@ -357,8 +357,11 @@ void GatherActs(QuestGather& input)
     {
         SmartAIEventList const script =
             sSmartScriptMgr->GetScript(-static_cast<int32>(guid), SMART_SCRIPT_TYPE_CREATURE);
-        if (CreatureTemplate const* info = script.empty() ? nullptr : sObjectMgr->GetCreatureTemplate(data.id))
-            OfCreature(wanted, *info, script, found);
+        if (script.empty())
+            continue;
+        for (SpawnEntry const& one : EntriesOfSpawn(data.id, data.id2, data.id3))
+            if (CreatureTemplate const* info = sObjectMgr->GetCreatureTemplate(one.entry))
+                OfCreature(wanted, *info, script, found);
     }
     for (auto const& [entry, info] : *sObjectMgr->GetGameObjectTemplates())
         if (info.AIName == "SmartGameObjectAI")

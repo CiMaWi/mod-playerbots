@@ -760,8 +760,16 @@ bool PlayerbotAI::OpenerFirst(uint32 spellId)
         return false;
     Unit* const target = aiObjectContext->GetValue<Unit*>("current target")->Get();
     SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
-    if (!target || !target->IsPlayer() || !target->IsAlive() || !bot->IsValidAttackTarget(target) || !info ||
+    if (!target || !target->IsAlive() || !bot->IsValidAttackTarget(target) || !info ||
         info->HasAttribute(SPELL_ATTR0_ONLY_STEALTHED) || info->HasAttribute(SPELL_ATTR1_ALLOW_WHILE_STEALTHED))
+        return false;
+    bool const onPlayer = target->IsPlayer();
+    bool const melee = info->RangeEntry && info->RangeEntry->Flags == SPELL_RANGE_MELEE;
+    auto const knows = [this](char const* spell)
+    { return aiObjectContext->GetValue<uint32>("spell id", spell)->Get() != 0; };
+    bool const openerKnown = !onPlayer && melee && (knows("ambush") || knows("garrote") || knows("cheap shot"));
+    // A spell that is not held must not touch the hold's clock
+    if (!rogue::HoldsForOpener(onPlayer, melee, openerKnown))
         return false;
     bool const inReach = bot->IsWithinMeleeRange(target);
     bool const waits = aiObjectContext->GetValue<rogue::OpeningHold>("opening hold")

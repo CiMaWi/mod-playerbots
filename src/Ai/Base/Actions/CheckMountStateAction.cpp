@@ -23,6 +23,7 @@
 #include "MountRules.h"
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
+#include "NewRpgHelpers.h"
 #include "NewRpgOutdoorPvP.h"
 #include "PartyMemberToHeal.h"
 #include "PlayerbotAI.h"
@@ -463,12 +464,14 @@ MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, Playerbot
     facts.patient = PatientWaitsFor(bot, botAI);
     // A transport leg (waiting at the dock, boarding, aboard), a tame, a craft visit (a recipe is not cast mounted;
     // professions WR8), a fishing trip near its stand (WR16b), an objective's radius (WOP13b) or the recovery (AW9,
-    // AS15: after a rise or a flight's end; a mounted bot can neither eat nor drink) keeps the bot on foot
+    // AS15: after a rise or a flight's end; a mounted bot can neither eat nor drink) keeps the bot on foot, as does a
+    // quest step (questing-coverage WQC9, WQC17: a giver that follows it, the wait at its order's place)
     AwarenessRules::RecoverFacts recover;
     facts.onFoot = TravelKeepsOnFoot(botAI) ||
                    BankMail::VisitRunsOf(botAI->bankMail.visit, BankMail::VisitKind::Craft) ||
                    NewRpgDoFishAction::KeepsOnFoot(botAI, bot) || NewRpgOutdoorPvpAction::KeepsOnFoot(botAI) ||
                    (Awareness::RecoverFactsOf(botAI, recover) && AwarenessRules::KeepsOnFoot(recover)) ||
+                   NewRpgHelpers::QuestKeepsOnFoot(botAI) ||
                    RestToFullAction::HealsFirst(botAI, bot);  // CN24h: or a bot that heals first
     return MountRules::Policy(facts, wanted);
 }

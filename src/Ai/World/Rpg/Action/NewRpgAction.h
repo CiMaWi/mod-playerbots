@@ -289,6 +289,8 @@ private:
         CoverRound* const outer;
     };
     CoverRound* coverRound = nullptr;
+    // The latest look saw a target the order takes: one it left by judgment does not make the look an empty one
+    bool lookHeld = false;
     // Awareness AS.65: the order whose blocked target walks are counted (its start), and how many passed over
     uint32 blockedOrderAt = 0;
     uint8 blockedPasses = 0;

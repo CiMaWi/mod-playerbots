@@ -181,6 +181,13 @@ inline bool ActOver(bool interrupted, bool gained, std::uint32_t sinceMs)
     return interrupted || (gained && sinceMs >= SETTLE_MS);
 }
 
+// How long an order's act at a target keeps the turn before another need is asked. A creature that a walk up to another
+// one or an accept brings out may wait until the bot is ready for it
+inline std::uint32_t StayMs(BringHow how)
+{
+    return how == BringHow::Near || how == BringHow::Accept ? AGAIN_MS : SETTLE_MS;
+}
+
 // The item that a spell's script puts together, half of the time another one: a skull that is tested (q5206), meat that
 // is purified (q9361). No data names what they make; 0 for any other spell
 constexpr std::uint32_t MadeByScript(std::uint32_t spell)

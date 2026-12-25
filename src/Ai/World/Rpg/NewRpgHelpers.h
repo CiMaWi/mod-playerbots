@@ -47,6 +47,9 @@ bool OnOrder(PlayerbotAI* botAI);
 // Questing-2 QS7a: the bot sits out its order's quiet wait (QuestFieldExec::SitsDown) and is not in combat; the
 // stand-up after a check (PlayerbotAI::DoNextAction) leaves it seated then. O(1)
 bool SitsInOrderWait(PlayerbotAI* botAI);
+// Questing-coverage WQC9, WQC17: a quest step keeps the bot off its mount: a giver follows it, or it waits at its
+// order's place (QuestFieldExec::KeepsOnFoot). O(1)
+bool QuestKeepsOnFoot(PlayerbotAI* botAI);
 // A bot seated by its order's wait stands up, with a quest_exec `stand_up` row (reason `why`, value the seconds sat);
 // any other bot is left as it is. O(1)
 void StandFromOrderWait(PlayerbotAI* botAI, char const* why);

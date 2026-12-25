@@ -33,7 +33,8 @@ constexpr float USE_REACH_RISE_YARDS = 5.0f;  // the room on the floor under a t
 
 // The rule the bot works an objective by: of the objective's own rules, else of the rules that complete the quest
 // (QuestIndex attaches those to the event or to the objectives no spawn places), the first of the objective's kind
-// whose item the bot holds or whose spell it knows (a ranked class spell lists a rule per rank). None: the word
+// whose item the bot holds or whose spell it knows (a ranked class spell lists a rule per rank); of these a use that
+// credits comes before one that only leads to the goal, as in the index (q7647). None: the word
 struct UsePick
 {
     QuestUseRule const* rule{nullptr};
@@ -46,15 +47,24 @@ UsePick PickRule(Iterator first, Iterator last, std::uint32_t objective, UseKind
 {
     bool items = false;
     for (std::uint32_t const wanted : {objective, USE_COMPLETES_QUEST})
+    {
+        QuestUseRule const* leads = nullptr;
         for (Iterator it = first; it != last; ++it)
         {
             QuestUseRule const& rule = *it;
             if (rule.objective != wanted || rule.kind != kind || rule.spellId == 0 || rule.step != step)
                 continue;
             items = items || rule.itemId != 0;
-            if (rule.itemId ? holds(rule.itemId) : knows(rule.spellId))
+            if (!(rule.itemId ? holds(rule.itemId) : knows(rule.spellId)))
+                continue;
+            if (rule.credits)
                 return {&rule, nullptr};
+            if (!leads)
+                leads = &rule;
         }
+        if (leads)
+            return {leads, nullptr};
+    }
     return {nullptr, items ? NO_ITEM : NO_SPELL};
 }
 
@@ -112,6 +122,13 @@ enum class UseAct : std::uint8_t
     Fight,  // fight first: the target down or weak, or the creature in the way of the use
     Use     // ask the framework
 };
+
+// Whether a target has too much health for a spell that asks for a weak one (UseSpell::weakPct). Counted as
+// Unit::HealthBelowPct counts, by which the game sets the aura state of 20 %
+inline bool TooStrong(std::uint8_t weakPct, std::uint32_t health, std::uint32_t maxHealth)
+{
+    return weakPct && health >= std::uint64_t{maxHealth} * weakPct / 100;
+}
 
 // Whether the target itself is still to be fought: alive where the use wants a corpse, or too strong for it
 inline bool NeedsFight(UseSeen const& seen) { return (seen.wantDead && !seen.dead) || seen.strong; }

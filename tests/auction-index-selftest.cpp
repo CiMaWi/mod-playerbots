@@ -1187,23 +1187,23 @@ void CheckUnmetAsks()
               capped->unmet.limits.back() == 104,
           "unmet: an item keeps the newest UNMET_ASKS_MAX asks");
 
-    // EC53: the asks price an item for every seller while no offer answers them. A lot at their median limit answers
-    // them, so the price can fall again; a dearer lot, or fewer units than asked, does not; without asks nothing
+    // The asks price a made lot of an item nobody sold while no offer answers them (EC47). A lot at their median limit
+    // answers them; a dearer lot, or fewer units than asked, does not; without asks nothing
     ItemEntry wanted;
-    wanted.typical = {6, 9, 9.0};
-    Check(!Market::OpenAsksEach(&wanted) && !Market::OpenAsksEach(nullptr), "asks price: none without asks");
+    Check(!Market::AsksPriceEach(&wanted) && !Market::AsksPriceEach(nullptr), "asks price: none without asks");
     wanted.unmet = {3, 3, 40, {40, 20, 10}};
-    Check(Market::OpenAsksEach(&wanted) == 20 && !Market::AsksPriceEach(&wanted),
-          "asks price: the asks' median limit, of an item that sold too (control: a made lot's own reading stops at a "
-          "sale)");
+    ItemEntry priced = wanted;
+    priced.typical = {6, 9, 9.0};
+    Check(Market::AsksPriceEach(&wanted) == 20 && !Market::AsksPriceEach(&priced),
+          "asks price: the asks' median limit (control: none for an item that sold)");
     wanted.offers.auctions = 1;
     wanted.offers.units = 3;
     wanted.offers.cheapestUnitBuyout = 21;
-    Check(Market::OpenAsksEach(&wanted) == 20, "asks price: a dearer lot answers no ask");
+    Check(Market::AsksPriceEach(&wanted) == 20, "asks price: a dearer lot answers no ask");
     wanted.offers.cheapestUnitBuyout = 20;
-    Check(!Market::OpenAsksEach(&wanted), "asks price: a lot at their median limit answers them, the price is free");
+    Check(!Market::AsksPriceEach(&wanted), "asks price: a lot at their median limit answers them");
     wanted.offers.units = 2;
-    Check(Market::OpenAsksEach(&wanted) == 20, "asks price: two units answer not three");
+    Check(Market::AsksPriceEach(&wanted) == 20, "asks price: two units answer not three");
 
     snapshot = Take(book, NOW + unmetWindow - 20);
     Check(Item(snapshot, 601) && Item(snapshot, 601)->unmet.asks == 1, "unmet: an ask past the unmet window leaves");

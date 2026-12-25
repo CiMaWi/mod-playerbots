@@ -218,6 +218,8 @@ void Hand()
               "and what it is done at " + quest);
         Check(row.act.how != ActHow::Emote || row.act.emote, "an emote is named " + quest);
         Check(row.act.how != ActHow::Beat || !row.goal, "a beaten giver gives an event " + quest);
+        // Its flight is on the second page: the first page's option leads there
+        Check(row.questId != 10710 || (hand.menu == 8454 && !hand.option), "the flight's page and option " + quest);
     }
 }
 }  // namespace

@@ -153,6 +153,8 @@ struct NewRpgInfo
         bool bringing{false};
         uint32 broughtAt{0};
         uint32 broughtHeld{0};
+        uint32 broughtQuest{0};  // the need that acted
+        uint32 broughtObjective{0};
         uint8 lastingPasses{0};  // questing-3 QT48 (LastingEnds): since the last use or closed need, over all needs
         ObjectGuid useFoe{};     // while the attack is asked: the creature fought before the use at the held target
         uint32 useWaitMs{0};     // questing-3 QT9: the cooldown left at a not_ready refusal, waited out from useAskedAt

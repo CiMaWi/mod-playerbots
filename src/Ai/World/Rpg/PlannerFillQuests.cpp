@@ -56,6 +56,43 @@ std::uint32_t CraftQuestOf(Player* bot)
     return quest && bot->SatisfyQuestSkill(quest, false) ? id : 0;
 }
 
+namespace
+{
+bool HasStanding(Player* bot, Quest const& quest)
+{
+    uint32 const faction = quest.GetRepObjectiveFaction();
+    return !faction || bot->GetReputationMgr().GetReputation(faction) >= quest.GetRepObjectiveValue();
+}
+}  // namespace
+
+bool StandingInReach(Player* bot, QuestRecord const& record, Quest const& quest)
+{
+    if (HasStanding(bot, quest))
+        return true;
+    uint32 const faction = quest.GetRepObjectiveFaction();
+    TeamId const team = bot->GetTeamId(true);
+    uint32 const rank = bot->GetReputationRank(faction);
+    // A kill's standing, as Player::RewardReputation gives it
+    auto const raises = [faction, team, rank](std::uint32_t entry)
+    {
+        ReputationOnKillEntry const* const kill = sObjectMgr->GetReputationOnKilEntry(entry);
+        return kill && ((kill->RepFaction1 == faction && kill->RepValue1 > 0.0f && rank <= kill->ReputationMaxCap1 &&
+                         (!kill->TeamDependent || team == TEAM_ALLIANCE)) ||
+                        (kill->RepFaction2 == faction && kill->RepValue2 > 0.0f && rank <= kill->ReputationMaxCap2 &&
+                         (!kill->TeamDependent || team == TEAM_HORDE)));
+    };
+    return Take::StandingInReach(record, bot->GetReputationMgr().GetReputation(faction), quest.GetRepObjectiveValue(),
+                                 raises);
+}
+
+bool SkillsInReach(Player* bot, QuestRecord const& record)
+{
+    return !SkillBars(
+        record, static_cast<std::uint8_t>(bot->GetTeamId()),
+        [bot](std::uint16_t skill, std::uint16_t rank) { return bot->GetSkillValue(skill) >= rank; },
+        [bot](std::uint32_t item, std::uint32_t count) { return bot->GetItemCount(item) >= count; });
+}
+
 // The game's answer (questing WQ41a, decision WQ.47): the planner reads it at any distance, on every map. The filter
 // before the ask only saves work: the core refuses a quest of the other side or below its minimum level itself, and
 // a grey quest (Take::IsGrey) is refused by the plan and the accept alike. A quest whose availability reads
@@ -80,9 +117,9 @@ void FillTakeable(Player* bot, Snapshot& snapshot)
             continue;
         if (Take::IsGrey(record, level, snapshot.craftQuest))
             continue;
-        if (Quest const* quest = sObjectMgr->GetQuestTemplate(record.id); quest && bot->CanTakeQuest(quest, false) &&
-                                                                          PlaceGate::GiverOpen(bot, *quests, record) &&
-                                                                          ItemsInReach(bot, record, *quest))
+        if (Quest const* quest = sObjectMgr->GetQuestTemplate(record.id);
+            quest && bot->CanTakeQuest(quest, false) && PlaceGate::GiverOpen(bot, *quests, record) &&
+            StandingInReach(bot, record, *quest) && SkillsInReach(bot, record) && ItemsInReach(bot, record, *quest))
             snapshot.takeable.push_back(record.id);
     }
 }
@@ -118,18 +155,15 @@ std::vector<std::uint32_t> SuppliedOf(Player* bot, QuestIndex const& quests, std
         [path](std::uint32_t quest, std::uint32_t item)
         { return path ? SkillPath::UsedBeside(*path, quest, item) : 0u; });
     // The core completes a quest only with its price and its standing too (Player::CanCompleteQuest)
-    std::erase_if(
-        supplied,
-        [bot](std::uint32_t id)
-        {
-            Quest const* quest = sObjectMgr->GetQuestTemplate(id);
-            if (!quest)
-                return true;
-            int32 const money = quest->GetRewOrReqMoney();
-            uint32 const faction = quest->GetRepObjectiveFaction();
-            return (money < 0 && !bot->HasEnoughMoney(-money)) ||
-                   (faction && bot->GetReputationMgr().GetReputation(faction) < quest->GetRepObjectiveValue());
-        });
+    std::erase_if(supplied,
+                  [bot](std::uint32_t id)
+                  {
+                      Quest const* quest = sObjectMgr->GetQuestTemplate(id);
+                      if (!quest)
+                          return true;
+                      int32 const money = quest->GetRewOrReqMoney();
+                      return (money < 0 && !bot->HasEnoughMoney(-money)) || !HasStanding(bot, *quest);
+                  });
     return supplied;
 }
 
