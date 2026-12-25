@@ -1242,6 +1242,14 @@
             "success": "friend-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "guild-person-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-person-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "guild-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
