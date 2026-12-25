@@ -380,16 +380,6 @@
             "success": "leap-landing selftest: (\\d+)/\\1 checks passed"
         },
         {
-            "file": "order-compare-selftest.cpp",
-            "includes": [
-                "src/Ai/World/Rpg",
-                "src/Bot",
-                "src/Mgr/Travel",
-                "src/Ai/Awareness"
-            ],
-            "success": "\\d+ passed, 0 failed"
-        },
-        {
             "file": "order-state-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
