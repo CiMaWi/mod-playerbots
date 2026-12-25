@@ -189,6 +189,8 @@ struct AuctionVisitData
     std::vector<AuctionRules::BuyLine> gearLines;
     bool gearBuilt{false};
     bool gearTaken{false};
+    // Guilds WGU5b: the gear lines a guildmate may pay for; also those of a bot that has no gold for any
+    std::vector<AuctionRules::BuyLine> giftGear;
     // Economy EC55b (EC.22): the bag and the piece of gear a crafter could make that the bot asks for at this visit
     // (CraftedAsks.h), each chosen once; 0 = none. gearOffered: a bit per slot the visit found an offer for
     bool bagAskBuilt{false};

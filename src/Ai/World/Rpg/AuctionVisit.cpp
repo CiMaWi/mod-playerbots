@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -51,6 +52,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "GuildBankStore.h"
+#include "GuildGiftVisit.h"
 #include "GuildOrderAsk.h"
 #include "GuildOrderBoard.h"
 #include "Item.h"
@@ -1380,7 +1382,14 @@ void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot cons
     uint64 const spendable = AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0);
     GearWorth::AuctionGear gear;
     if (!GearWorth::BuysNoGear(spendable))
+    {
         gear = GearWorth::LinesAt(botAI, index, houseId, visit.only, visit.refusedAuctions, spendable);
+        visit.giftGear = gear.lines;
+    }
+    else if (Guilds::MayAskForGift(bot))
+        visit.giftGear = GearWorth::LinesAt(botAI, index, houseId, visit.only, visit.refusedAuctions,
+                                            std::numeric_limits<uint64>::max())
+                             .lines;
     BankMail::StrengthTrip& trip = botAI->bankMail.strengthTrip;
     if (trip.on)
     {
@@ -1781,6 +1790,25 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
     RecordStep("auction sale inputs", started);
 }
 
+// Guilds WGU5b: at the end of the buy step, the bag or piece of gear the bot wants most and cannot pay goes to the
+// guild book. Of a kind it bought on this visit it asks for nothing more
+void AskForGift(Player const* bot, AuctionVisitData const& visit, AuctionIndex::Snapshot const& index, uint8 houseId,
+                std::vector<AuctionRules::BuyLine> const& lines)
+{
+    std::vector<AuctionRules::BuyLine> wanted;
+    if (!visit.gearTaken)
+        wanted = visit.giftGear;
+    if (!visit.bagTaken)
+        std::copy_if(lines.begin(), lines.end(), std::back_inserter(wanted),
+                     [&visit](AuctionRules::BuyLine const& line)
+                     {
+                         return line.owner == AuctionRules::LineOwner::Bag &&
+                                (visit.only.empty() ||
+                                 std::find(visit.only.begin(), visit.only.end(), line.item) != visit.only.end());
+                     });
+    Guilds::AskForGift(bot, index, houseId, wanted, AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0));
+}
+
 // The buy step after the stock (WA4b, PLAN 3.6): each line of the buy list once per visit, then the gear lines, a
 // flipper's resale lines, the glyphs, the buffs and the inputs of products to make for sale (BuildSaleOrders), at the
 // house's current offers (WA.4: read only here, at the auctioneer), each by DecideLine. One auction per line, but for
@@ -1867,6 +1895,7 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
                         return VisitTurn{VisitNext::Await};
                 order.casts = SaleInputs::CastsOf(order, input);
             }
+    AskForGift(bot, visit, *index, houseId, lines);
     return VisitTurn{VisitNext::End, VisitEnd::Done};
 }
 
@@ -1982,6 +2011,9 @@ bool WriteAuctionEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, V
               visit.spent, getMSTimeDiff(state.startedMs, getMSTime()) / IN_MILLISECONDS);
     if (botAI->testConstraints)
         ProbeEnd(bot, state, how);
+    // Before its buy step the visit does not know what the bot's needs keep
+    if (visit.buying)
+        Guilds::TellSpareGold(bot, AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0));
     // PW12: a visit that ran to its end leaves the stock it did not spend out of the auction offer until the bags, the
     // purse, the buy list or the level change. A test's filtered visit looked at some lines only
     if (end == VisitEnd::Done)

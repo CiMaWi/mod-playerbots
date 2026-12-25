@@ -110,6 +110,12 @@ int32 PlayedBy(Player* bot) { return static_cast<int32>(bot->GetTotalPlayedTime(
 
 ObjectGuid PlayerGuid(uint32 guid) { return ObjectGuid::Create<HighGuid::Player>(guid); }
 
+uint32 LevelOf(uint32 guid)
+{
+    Player const* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid));
+    return bot ? bot->GetLevel() : sCharacterCache->GetCharacterLevelByGuid(PlayerGuid(guid));
+}
+
 // What the split needs of a member that came, or nothing when it is not there to be asked: gone, dead, or taken
 std::optional<GuildRules::Attendee> AttendeeAt(Guilds::GuildMeeting const& meeting, uint32 guild, uint32 guid)
 {
@@ -748,6 +754,8 @@ void GuildBook::Update()
         TakeArrivals();
     if (_wishesQueued.load(std::memory_order_relaxed))
         TakeWishes();
+    if (_giftWordsQueued.load(std::memory_order_relaxed))
+        TakeGiftWords();
     if (!_entries.empty())
     {
         auto next = _entries.upper_bound(_cursor);
@@ -864,6 +872,99 @@ GuildOrderRules::Chosen GuildBook::AskFor(GuildOrderRules::Wish const& wish)
     return chosen;
 }
 
+void GuildBook::PushGiftWord(GiftWord word)
+{
+    std::lock_guard<std::mutex> const lock(_giftWordsLock);
+    _giftWords.push_back(std::move(word));
+    _giftWordsQueued.store(true, std::memory_order_relaxed);
+}
+
+void GuildBook::TakeGiftWords()
+{
+    std::vector<GiftWord> taken;
+    {
+        std::lock_guard<std::mutex> const lock(_giftWordsLock);
+        taken.swap(_giftWords);
+        _giftWordsQueued.store(false, std::memory_order_relaxed);
+    }
+
+    for (GiftWord const& word : taken)
+    {
+        if (word.paid)
+        {
+            _orders.AddGiven(word.bot, word.paid, Now());
+            _viewStale = true;
+        }
+        if (word.spare)
+            if (auto const entry = _entries.find(sCharacterCache->GetCharacterGuildIdByGuid(PlayerGuid(word.bot)));
+                entry != _entries.end())
+                if (auto const member = entry->second.members.find(word.bot); member != entry->second.members.end())
+                    member->second.spare = *word.spare;
+        if (word.wants)
+            AskGift(word.bot, *word.wants);
+    }
+}
+
+GuildOrderRules::Ask GuildBook::AskGift(uint32 receiver, GuildGiftRules::Offer const& offer)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::AskGift");
+    auto const found = _entries.find(sCharacterCache->GetCharacterGuildIdByGuid(PlayerGuid(receiver)));
+    if (found == _entries.end())
+        return GuildOrderRules::Ask::Nobody;
+
+    GuildOrderRules::Order order;
+    order.kind = GuildOrderRules::Kind::Gift;
+    order.asker = receiver;
+    order.crafter =
+        GuildGiftRules::PickSponsor(SponsorsOf(found->second, receiver), receiver, LevelOf(receiver), offer.price);
+    order.item = offer.item;
+    order.units = offer.units;
+    order.auction = offer.auction;
+    order.money = offer.price;
+    if (order.crafter)
+        return AskOrder(order);
+
+    WorldLog::Decision(receiver, WorldLogFormat::DecisionKind::GuildOrder, "none",
+                       GuildOrderRules::KindWord(order.kind), 0.0f,
+                       {{"guild", static_cast<float>(found->first)},
+                        {"item", static_cast<float>(order.item)},
+                        {"units", static_cast<float>(order.units)},
+                        {"money", static_cast<float>(order.money)}});
+    return GuildOrderRules::Ask::Nobody;
+}
+
+std::vector<GuildGiftRules::Sponsor> GuildBook::SponsorsOf(Entry const& entry, uint32 receiver) const
+{
+    uint32 const now = Now();
+    std::vector<GuildGiftRules::Sponsor> sponsors;
+    sponsors.reserve(entry.members.size());
+    for (auto const& [guid, member] : entry.members)
+    {
+        std::shared_ptr<GuildOrderRules::BotOrders const> const orders = Guilds::OrdersOf(guid);
+        GuildGiftRules::Sponsor& sponsor = sponsors.emplace_back();
+        sponsor.guid = guid;
+        sponsor.level = LevelOf(guid);
+        sponsor.generosity = BotTraitMgr::instance().Trait(guid, TraitRules::Trait::Generosity);
+        sponsor.openGifts = GuildOrderRules::OpenOf(orders->toMake, GuildOrderRules::Kind::Gift);
+        sponsor.offlineFor = OfflineFor(guid, member, ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid)));
+        sponsor.spare = member.spare;
+        sponsor.givenToday = orders->given.Today(now);
+    }
+
+    for (auto const& [mate, score] : Friends::View()->Of(receiver))
+        if (score >= sPlayerbotAIConfig.Friends.FriendScore)
+            for (GuildGiftRules::Sponsor& sponsor : sponsors)
+                sponsor.isFriend = sponsor.isFriend || sponsor.guid == mate;
+    return sponsors;
+}
+
+uint32 GuildBook::OfflineFor(uint32 guid, Member const& member, Player const* bot) const
+{
+    if (auto const away = _away.find(guid); away != _away.end())
+        return away->second;
+    return bot ? 0 : std::max<uint32>(member.absent.seconds, 1);
+}
+
 uint32 GuildBook::AgeOrders(uint32 bot, uint32 seconds)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::AgeOrders");
@@ -892,11 +993,8 @@ std::vector<GuildOrderRules::Crafter> GuildBook::CraftersOf(Entry const& entry,
                      : !std::binary_search(member.recipes.begin(), member.recipes.end(), recipe.spell))
             continue;
 
-        auto const away = _away.find(guid);
-        uint32 const offline = away != _away.end() ? away->second
-                               : bot               ? 0
-                                                   : std::max<uint32>(member.absent.seconds, 1);
-        crafters.push_back({guid, offline, GuildOrderRules::OpenOf(Guilds::OrdersOf(guid)->toMake, recipe.kind)});
+        crafters.push_back({guid, OfflineFor(guid, member, bot),
+                            GuildOrderRules::OpenOf(Guilds::OrdersOf(guid)->toMake, recipe.kind)});
     }
     return crafters;
 }

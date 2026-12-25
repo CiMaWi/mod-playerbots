@@ -304,6 +304,30 @@ void Giving()
     Check(later.Put(bare, T0 + 60) == Ask::NoMaterials, "only a gift does without an item");
 }
 
+void PayingForGifts()
+{
+    Ledger ledger(T0);
+    ledger.Put(Gift(1, 2, 100), T0);
+    uint32_t const id = OnlyId(ledger);
+    ledger.View();
+    ledger.AddGiven(2, 900, T0 + 10);
+    Check(ledger.IsViewStale() && ledger.View().at(2).given.Today(T0 + 10) == 900, "a sponsor's payment is seen");
+    ledger.Tell(id, 2, Event::GaveUp, T0 + 20);
+    Check(ledger.View().at(2).given.Today(T0 + 20) == 900, "it counts though the gift failed");
+    ledger.AddGiven(2, 100, T0 + 9 + DAY);
+    GivenGold const given = ledger.View().at(2).given;
+    Check(given.Today(T0 + 9 + DAY) == 1000, "a day's payments add up");
+    Check(!given.Today(T0 + 10 + DAY), "a day after the first they are over, without a new view");
+    ledger.AddGiven(2, 50, T0 + 10 + DAY);
+    Check(ledger.View().at(2).given.Today(T0 + 10 + DAY) == 50, "the next day begins with the next payment");
+    ledger.AddGiven(3, 70, T0 + 11 + DAY);
+    OrderView const view = ledger.View();
+    Check(view.at(2).given.copper == 50 && view.at(3).given.copper == 70 && !view.at(1).given.copper,
+          "each sponsor has its own sum");
+    ledger.Forget(2, T0 + 11 + DAY);
+    Check(ledger.IsViewStale() && !ledger.View().contains(2), "a deleted sponsor leaves nothing");
+}
+
 void Restarting()
 {
     Ledger ledger(T0);
@@ -570,6 +594,7 @@ int main()
     Ageing();
     AskingAgain();
     Giving();
+    PayingForGifts();
     Restarting();
     Servers();
 

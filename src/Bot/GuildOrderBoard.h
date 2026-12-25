@@ -53,6 +53,8 @@ public:
     uint32 Age(uint32 bot, uint32 seconds, uint32 now);
     // Any thread (the bot's own): what the bot did for an order; queue only. Both ends of a mail tell the same event
     void Push(uint32 order, uint32 bot, GuildOrderRules::Event event);
+    // World thread: GuildOrderRules::Ledger::AddGiven
+    void AddGiven(uint32 sponsor, uint64 copper, uint32 now) { _ledger.AddGiven(sponsor, copper, now); }
     // World thread, once per tick
     void Update(uint32 now, std::function<bool(uint32)> const& inBook);
     // World thread, server shutdown, before the last write

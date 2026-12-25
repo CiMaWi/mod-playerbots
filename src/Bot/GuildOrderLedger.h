@@ -30,6 +30,15 @@ struct Unfilled
     uint32_t at = 0;  // game time of the order's end
 };
 
+// The copper a sponsor gave, with the postage. The day begins with its first gift
+struct GivenGold
+{
+    uint64_t copper = 0;
+    uint32_t since = 0;  // game time
+
+    uint64_t Today(uint32_t now) const { return now >= since && now - since < DAY ? copper : 0; }
+};
+
 // One bot's part in the orders
 struct BotOrders
 {
@@ -38,6 +47,7 @@ struct BotOrders
     std::vector<Unfilled> unfilled;  // asked by it and ended unfilled since the start, not older than ASK_AGAIN_AFTER
     std::map<uint32_t, std::string> names;  // of the other ends, for the mails: the guild book's to fill
     std::optional<uint32_t> giftAt;         // game time its last gift ended, filled or not; none since the start
+    GivenGold given;                        // to guildmates, since the start
 };
 using OrderView = std::unordered_map<uint32_t, BotOrders>;  // by guid counter
 
@@ -163,6 +173,17 @@ public:
         return Commit(found, event, now);
     }
 
+    // A sponsor paid for a gift. It counts whatever comes of the order
+    void AddGiven(uint32_t sponsor, uint64_t copper, uint32_t now)
+    {
+        std::erase_if(_given, [now](auto const& each) { return !each.second.Today(now); });
+        auto const [found, isNew] = _given.try_emplace(sponsor);
+        if (isNew)
+            found->second.since = now;
+        found->second.copper += copper;
+        _viewStale = true;
+    }
+
     // The next open order in a round over all of them
     Order const* Next()
     {
@@ -230,6 +251,7 @@ public:
         }
         std::erase_if(_unfilled, [bot](auto const& each) { return each.first.first == bot; });
         _gifts.erase(bot);
+        _viewStale = _given.erase(bot) || _viewStale;
     }
 
     // Before the last write: the time counted since each row's last one
@@ -277,6 +299,8 @@ public:
             view[key.first].unfilled.push_back({key.second, at});
         for (auto const& [asker, at] : _gifts)
             view[asker].giftAt = at;
+        for (auto const& [sponsor, given] : _given)
+            view[sponsor].given = given;
         return view;
     }
 
@@ -350,6 +374,7 @@ private:
     Orders _orders;
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> _unfilled;  // by asker and item: the game time of the end
     std::map<uint32_t, uint32_t> _gifts;                          // by asker: the game time its last gift ended
+    std::map<uint32_t, GivenGold> _given;                         // by sponsor
     std::set<uint32_t> _dirty;                                    // ids in _orders
     std::set<uint32_t> _deletes;                                  // ids not in _orders
     std::vector<Change> _changes;

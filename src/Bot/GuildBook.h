@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "Define.h"
+#include "GuildGiftRules.h"
 #include "GuildOrderAsk.h"
 #include "GuildOrderBoard.h"
 #include "GuildRules.h"
@@ -110,6 +111,8 @@ public:
         uint32 recipesAt = 0;
         uint16 herbalism = 0;  // the skill values at the same look
         uint16 mining = 0;
+        // Memory only: the copper above its own needs, as it told at its last auction visit
+        uint64 spare = 0;
     };
 
     struct Entry
@@ -146,6 +149,15 @@ public:
         std::unordered_set<uint32> asked;  // one offer per bot and charter
     };
 
+    // A member's word about gifts; each part stands for itself
+    struct GiftWord
+    {
+        uint32 bot = 0;
+        std::optional<uint64> spare{};                 // the copper above its own needs
+        uint64 paid = 0;                               // copper it just paid for a gift, with the postage
+        std::optional<GuildGiftRules::Offer> wants{};  // what it cannot pay itself
+    };
+
     static GuildBook& Instance()
     {
         static GuildBook instance;
@@ -175,6 +187,11 @@ public:
     void PushWish(GuildOrderRules::Wish wish);
     // World thread. Finds the crafters of a wish and asks for its first order that is worth it
     GuildOrderRules::Chosen AskFor(GuildOrderRules::Wish const& wish);
+    // Any thread (the bot's own): queue only, the next Update takes it
+    void PushGiftWord(GiftWord word);
+    // World thread. Picks the sponsor for what a member found and asks for the gift. Ask::Nobody: a row says so where
+    // no member may give it
+    GuildOrderRules::Ask AskGift(uint32 receiver, GuildGiftRules::Offer const& offer);
     // World thread, a fixture: the bot's open orders have run `seconds` longer; the number of them
     uint32 AgeOrders(uint32 bot, uint32 seconds);
     // Any thread (the bot's own): GuildOrderBoard::Push
@@ -274,12 +291,17 @@ private:
     std::vector<GuildRules::MemberFacts> MembersOf(Entry const& entry, Guild const& guild, uint32 now) const;
     void TakeArrivals();
     void TakeWishes();
+    void TakeGiftWords();
     // Looks at the recipes of the online member that was looked at longest ago
     void LearnRecipes(Entry& entry, uint32 now);
     // The members that can cast the recipe, or have the skill to gather it: read from who is online, remembered of
     // the others
     std::vector<GuildOrderRules::Crafter> CraftersOf(Entry const& entry,
                                                      GuildOrderRules::WishRecipe const& recipe) const;
+    // Every member as one that may give the receiver something
+    std::vector<GuildGiftRules::Sponsor> SponsorsOf(Entry const& entry, uint32 receiver) const;
+    // Seconds; 0 while online. `bot`: the member, null when it is offline
+    uint32 OfflineFor(uint32 guid, Member const& member, Player const* bot) const;
     // Plans the next meeting when none stands, forms the standing one's parties in time, and keeps its announcement
     void Meet(uint32 id, uint32 now);
     // The meeting after `last`, at a place near its members that are online; empty when planned, else the reason
@@ -344,6 +366,9 @@ private:
     std::mutex _wishesLock;
     std::vector<GuildOrderRules::Wish> _wishes;  // under the lock
     std::atomic<bool> _wishesQueued{false};
+    std::mutex _giftWordsLock;
+    std::vector<GiftWord> _giftWords;  // under the lock
+    std::atomic<bool> _giftWordsQueued{false};
     uint32 _cursor = 0;
     GuildOrderBoard _orders;
     std::map<uint32, Charter> _charters;  // by the founder's guid counter; ordered as _entries
