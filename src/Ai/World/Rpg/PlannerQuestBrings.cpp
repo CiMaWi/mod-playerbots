@@ -20,6 +20,8 @@
 #include <utility>
 #include <vector>
 
+#include "ConditionMgr.h"
+#include "CreatureData.h"
 #include "DBCStores.h"
 #include "GameObjectData.h"
 #include "ItemTemplate.h"
@@ -443,6 +445,102 @@ Sources OfTalk(GameObjectTemplate const& info)
                           [](SmartEvent const& event) { return event.type == SMART_EVENT_GOSSIP_SELECT; })
                : Sources{};
 }
+
+static_assert(QUESTGIVER_FLAG == UNIT_NPC_FLAG_QUESTGIVER);
+
+// What the creature's own rows do to its npc flags at its reset and by the spells that hit it
+std::vector<NpcFlagStep> FlagStepsOf(uint32 entry)
+{
+    std::vector<NpcFlagStep> steps;
+    auto const read = [entry, &steps](uint32 spell, std::function<bool(SmartEvent const&)> const& starts)
+    {
+        ForSteps(entry, SMART_SCRIPT_TYPE_CREATURE, starts,
+                 [spell, &steps](SmartScriptHolder const& row)
+                 {
+                     if (row.target.type != SMART_TARGET_SELF)
+                         return;
+                     uint32 const flags = row.action.unitFlag.flag;
+                     if (row.action.type == SMART_ACTION_SET_NPC_FLAG)
+                         steps.push_back({spell, NpcFlagStep::Do::Set, flags});
+                     else if (row.action.type == SMART_ACTION_ADD_NPC_FLAG)
+                         steps.push_back({spell, NpcFlagStep::Do::Add, flags});
+                     else if (row.action.type == SMART_ACTION_REMOVE_NPC_FLAG)
+                         steps.push_back({spell, NpcFlagStep::Do::Remove, flags});
+                 });
+    };
+    read(0,
+         [](SmartEvent const& event)
+         {
+             return event.type == SMART_EVENT_RESET || event.type == SMART_EVENT_RESPAWN ||
+                    event.type == SMART_EVENT_AI_INIT;
+         });
+    std::set<uint32> hits;
+    for (SmartScriptHolder const& row :
+         sSmartScriptMgr->GetScript(static_cast<int32>(entry), SMART_SCRIPT_TYPE_CREATURE))
+        if (row.event.type == SMART_EVENT_SPELLHIT && row.event.spellHit.spell)
+            hits.insert(row.event.spellHit.spell);
+    for (uint32 const spell : hits)
+        read(spell, [spell](SmartEvent const& event)
+             { return event.type == SMART_EVENT_SPELLHIT && event.spellHit.spell == spell; });
+    return steps;
+}
+
+// Whether the game offers the quest only until the other one is rewarded
+bool OpenUntilRewarded(uint32 questId, uint32 other)
+{
+    ConditionList const conditions =
+        sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_QUEST_AVAILABLE, questId);
+    return std::any_of(conditions.begin(), conditions.end(),
+                       [other](Condition const* condition)
+                       {
+                           return condition->NegativeCondition && condition->ConditionValue1 == other &&
+                                  (condition->ConditionType == CONDITION_QUESTREWARDED ||
+                                   (condition->ConditionType == CONDITION_QUESTSTATE &&
+                                    condition->ConditionValue2 == 1u << QUEST_STATUS_REWARDED));
+                       });
+}
+
+// The enders that lie without their quest flag until an item's spell hits them, and the quests that pay such an item
+// to a bot that lost it
+void GatherRevivals(QuestGather& input)
+{
+    std::unordered_map<uint32, std::vector<uint32>> items;  // by the spell of their use
+    for (auto const& [entry, item] : *sObjectMgr->GetItemTemplateStore())
+        for (_Spell const& spell : item.Spells)
+            if (spell.SpellId > 0 && spell.SpellTrigger == ITEM_SPELLTRIGGER_ON_USE)
+                items[static_cast<uint32>(spell.SpellId)].push_back(entry);
+    std::vector<QuestCall> revivals;
+    for (QuestRelation const& relation : input.relations)
+    {
+        CreatureTemplate const* const person =
+            relation.ender && !relation.isObject ? sObjectMgr->GetCreatureTemplate(relation.entry) : nullptr;
+        if (!person || person->AIName != "SmartAI")
+            continue;
+        for (uint32 const spell : RevivingSpells(person->npcflag, FlagStepsOf(relation.entry)))
+            for (uint32 const item : items[spell])
+                revivals.push_back({relation.questId, item, relation.entry, false, true, true});
+    }
+    std::sort(revivals.begin(), revivals.end(), [](QuestCall const& a, QuestCall const& b)
+              { return std::tie(a.quest, a.item, a.person) < std::tie(b.quest, b.item, b.person); });
+    for (QuestCall const& call : revivals)
+    {
+        LOG_DEBUG("playerbots", "Quest {}: item {} revives the ender {}", call.quest, call.item, call.person);
+        for (QuestRecord& record : input.quests)
+        {
+            Quest const* const quest =
+                record.Has(QuestFlag::REPEATABLE) ? sObjectMgr->GetQuestTemplate(record.id) : nullptr;
+            if (!quest || record.partnerOf ||
+                std::find(std::begin(quest->RewardItemId), std::end(quest->RewardItemId), call.item) ==
+                    std::end(quest->RewardItemId) ||
+                !OpenUntilRewarded(record.id, call.quest))
+                continue;
+            record.partnerOf = call.quest;
+            record.partnerItem = call.item;
+        }
+    }
+    LOG_INFO("playerbots", "Quest index: {} calls of a dead ender by an item that revives it", revivals.size());
+    input.calls.insert(input.calls.end(), revivals.begin(), revivals.end());
+}
 }  // namespace
 
 void GatherCalls(QuestGather& input)
@@ -503,6 +601,7 @@ void GatherCalls(QuestGather& input)
         input.relations.push_back({questId, object, true, ender});
     LOG_INFO("playerbots", "Quest index: {} calls of a giver or an ender by an item, {} by an object",
              input.calls.size(), clicked.size());
+    GatherRevivals(input);
 }
 
 void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const& friendlyTo)

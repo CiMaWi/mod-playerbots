@@ -23,6 +23,7 @@
 #include "NewRpgInfo.h"
 #include "NewRpgSoughtTarget.h"
 #include "ObjectGuid.h"
+#include "ObjectMgr.h"
 #include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -34,6 +35,7 @@
 #include "QuestFieldExec.h"
 #include "QuestIndex.h"
 #include "QuestUseExecRules.h"
+#include "SpellAuraEffects.h"
 #include "Steering.h"
 #include "Timer.h"
 #include "UpkeepNeedRules.h"
@@ -69,6 +71,37 @@ void TraceUse(Player* bot, Planner::QuestUseRule const& rule, std::string_view r
                         {"entry", static_cast<float>(entry)},
                         {"kind", static_cast<float>(static_cast<uint8>(rule.kind))}},
                        rule.questId);
+}
+
+bool HasSpellScript(uint32 spellId, std::string_view name)
+{
+    SpellScriptsBounds const bounds = sObjectMgr->GetSpellScriptsBounds(spellId);
+    for (auto itr = bounds.first; itr != bounds.second; ++itr)
+        if (sObjectMgr->GetScriptName(itr->second) == name)
+            return true;
+    return false;
+}
+
+// The bot holds a beast that a quest's rod tamed
+bool HoldsQuestBeast(Player* bot)
+{
+    Unit* const charm = bot->GetCharm();
+    if (!charm)
+        return false;
+    for (AuraEffect const* effect : charm->GetAuraEffectsByType(SPELL_AURA_MOD_CHARM))
+        if (effect->GetCasterGUID() == bot->GetGUID() && HasSpellScript(effect->GetId(), "spell_hun_taming_the_beast"))
+            return true;
+    return false;
+}
+
+// Questing-coverage WQC7: the core refuses a tame while an earlier quest's beast is still held; it is let go as a
+// player dismisses it. No other charm ends
+void LetBeastGo(Player* bot, Planner::QuestUseRule const& rule, float yards, uint32 questId)
+{
+    if (!HasSpellScript(rule.spellId, "spell_hun_tame_beast") || !HoldsQuestBeast(bot))
+        return;
+    bot->StopCastingCharm();
+    Trace(bot, "released", "use", yards, questId);
 }
 
 // The rule this bot works the step's objective by; null with a word when it holds no rule's item (or knows no rule's
@@ -577,6 +610,7 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
         CloseWorked(data, Planner::QuestExec::NO_ITEM);
         return true;
     }
+    LetBeastGo(bot, *rule, yards, data.questId);
     ItemUse::UseResult const result = ItemUse::Use(bot, RequestFor(item, creature, go, *rule));
     LOG_DEBUG("playerbots", "[New RPG] {} uses quest item {} on {} for quest {}: outcome {} cause {}", bot->GetName(),
               rule->itemId, entry, data.questId, static_cast<uint32>(result.outcome), ItemUse::CauseWord(result.cause));
@@ -733,6 +767,7 @@ bool NewRpgDoQuestAction::UseInFight(PlayerbotAI* botAI)
     data->useHoldMs = rule->waitMs;
     if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
+    LetBeastGo(bot, *rule, bot->GetDistance(foe), data->questId);
     ItemUse::UseResult const result = ItemUse::Use(bot, RequestFor(item, creature, nullptr, *rule));
     TraceUse(bot, *rule, Planner::QuestExec::UseRowWord(result.outcome, result.cause), bot->GetDistance(foe),
              foe->GetEntry());
@@ -745,6 +780,12 @@ bool NewRpgDoQuestAction::UseInFight(PlayerbotAI* botAI)
         data->actedAt = std::max<uint32>(getMSTime(), 1);
     else if (result.outcome == ItemUse::Outcome::Pending)
         data->usePending = true;
+    else if (result.cause == ItemUse::Cause::Form && NewRpgHelpers::RealShapeshift(bot))
+    {
+        // Only a spell the form forbids costs the form; the next ask follows at once and this one counts as no try
+        bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+        data->useAskedAt = 0;
+    }
     else if (++data->useTries >= Planner::QuestExec::USE_RETRIES)
         data->useInFight = false;  // it cannot be used here: the fight goes on
     return true;

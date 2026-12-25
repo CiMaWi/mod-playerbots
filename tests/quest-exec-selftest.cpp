@@ -601,6 +601,23 @@ void PlacesRunOut(Maker const& make)
     Check(IsWork(step(side), Work::Kill, 0, 0), "the other side uses it");
 }
 
+// Questing-coverage: an item that the market or another quest gives gets no stand, and alone it gives the quest up not
+void ElsewhereItems(Maker const& make)
+{
+    StepFn const step = make();
+    Situation s = OneQuest({Objective(ObjectiveKind::Kill, 0, 8, {Area(MAP_A, 90, 0)}),
+                            Objective(ObjectiveKind::Item, POI_FIRST_ITEM, 2, {Area(MAP_A, 10, 0)})});
+    s.quest.objectives[1].trade = true;
+    Check(IsWork(step(s), Work::Kill, 0, 0), "a quest with a kill and a market item goes to the kill");
+    s.have[0] = 8;
+    Step const left = step(s);
+    char const* const word = EndWord(left);
+    Check(left.act != Act::Work && word && !Pursuit::IsGiveUpWord(word),
+          "with only the market item left it has no step and no give-up word");
+    Check(!Pursuit::WritesFailure(false, EndOutcome(left), word),
+          "its end writes no failure for a bot without an order");
+}
+
 // The start asks the step function once (EndWord): an escort ends before any work, a quest without a place or with
 // every place tried ends by that word, a workable quest and a turn-in go on
 void RefusalAtStart(Maker const& make)
@@ -1492,6 +1509,7 @@ void All(Maker const& make)
     MetNeverWorked(make);
     LostTargetNextPlace(make);
     PlacesRunOut(make);
+    ElsewhereItems(make);
     SkipAndPlan(make);
     Invariant(make);
 }

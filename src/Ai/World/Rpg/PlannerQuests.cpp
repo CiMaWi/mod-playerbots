@@ -324,22 +324,27 @@ void GatherSources(SourceGather& sources)
             sources.owners.push_back({SourceKind::Object, lootId, entry});
 }
 
-// World thread, in GatherQuests: the start items that put on an aura which a talk (15), an object's or area trigger's
-// script (22) or a menu (14) asks for
-void GatherWears(std::vector<QuestRecord>& quests)
+// World thread: what the positive conditions of one type ask for, in these source types: 14 a menu, 15 a menu option,
+// 22 an object's or area trigger's script
+std::unordered_set<uint32> AskedBy(ConditionTypes type, char const* sources)
 {
     std::unordered_set<uint32> asked;
-    QueryResult result = WorldDatabase.Query(
-        "SELECT DISTINCT ConditionValue1 FROM conditions WHERE ConditionTypeOrReference = {} AND NegativeCondition = 0 "
-        "AND SourceTypeOrReferenceId IN ({}, {}, {})",
-        static_cast<uint32>(CONDITION_AURA), static_cast<uint32>(CONDITION_SOURCE_TYPE_GOSSIP_MENU),
-        static_cast<uint32>(CONDITION_SOURCE_TYPE_GOSSIP_MENU_OPTION),
-        static_cast<uint32>(CONDITION_SOURCE_TYPE_SMART_EVENT));
-    if (!result)
-        return;
-    do
-        asked.insert(result->Fetch()[0].Get<uint32>());
-    while (result->NextRow());
+    if (QueryResult result = WorldDatabase.Query(
+            "SELECT DISTINCT ConditionValue1 FROM conditions WHERE ConditionTypeOrReference = {} AND "
+            "NegativeCondition = 0 AND SourceTypeOrReferenceId IN ({})",
+            static_cast<uint32>(type), sources))
+        do
+            asked.insert(result->Fetch()[0].Get<uint32>());
+        while (result->NextRow());
+    return asked;
+}
+
+// World thread, in GatherQuests: the start items that a talk needs used first. A disguise puts on an aura which a talk,
+// a script or a menu asks for; a paper's spell changes the item itself into the item a talk asks for (signed)
+void GatherWears(std::vector<QuestRecord>& quests)
+{
+    std::unordered_set<uint32> const auras = AskedBy(CONDITION_AURA, "14, 15, 22");
+    std::unordered_set<uint32> const items = AskedBy(CONDITION_ITEM, "14, 15");
     for (QuestRecord& record : quests)
     {
         Quest const* const quest = sObjectMgr->GetQuestTemplate(record.id);
@@ -350,15 +355,20 @@ void GatherWears(std::vector<QuestRecord>& quests)
         for (auto const& use : item->Spells)
         {
             uint32 const spellId = use.SpellId > 0 && use.SpellTrigger == ITEM_SPELLTRIGGER_ON_USE ? use.SpellId : 0;
-            SpellInfo const* const spell = asked.count(spellId) ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+            SpellInfo const* const spell = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
             if (!spell)
                 continue;
             for (SpellEffectInfo const& effect : spell->Effects)
-                if (effect.IsAura() && effect.TargetA.GetTarget() == TARGET_UNIT_CASTER)
+            {
+                bool const disguise =
+                    auras.count(spellId) && effect.IsAura() && effect.TargetA.GetTarget() == TARGET_UNIT_CASTER;
+                bool const paper = effect.Effect == SPELL_EFFECT_SUMMON_CHANGE_ITEM && items.count(effect.ItemType);
+                if (disguise || paper)
                 {
                     record.wearItem = item->ItemId;
                     record.wearAura = spellId;
                 }
+            }
         }
     }
 }

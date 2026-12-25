@@ -159,7 +159,7 @@ inline std::vector<HandAct> Rows()
     rows.push_back(TalkTo(12245, 27381, 27381, 9510, 0, 30 * 1000, {27381}));
     // A test flight begins with the talk
     rows.push_back(TalkTo(10557, 0, 21461, 8304, 0, 60 * 1000));
-    rows.push_back(TalkTo(10710, 0, 21461, 8304, 1, 60 * 1000));
+    rows.push_back(TalkTo(10710, 0, 21461, 8454, 0, 60 * 1000));
     rows.push_back(TalkTo(10711, 0, 21461, 8304, 2, 60 * 1000));
     return rows;
 }

@@ -1117,6 +1117,30 @@ void Gates()
     Check(idx.calls.size() == 1 && idx.calls.front().item == 9001, "the calls reach the index");
 }
 
+// A creature's script as steps on its npc flags: which hit makes an ender that lies without its quest flag give it back
+void Revivals()
+{
+    using Step = NpcFlagStep;
+    constexpr std::uint32_t SYMBOL = 8593;
+    std::uint32_t const quest = QUESTGIVER_FLAG;
+    auto const revives = [](std::uint32_t flags, std::vector<Step> const& steps)
+    { return RevivingSpells(flags, steps); };
+    using Spells = std::vector<std::uint32_t>;
+    Step const cleared{0, Step::Do::Set, 0};
+    Check(revives(quest, {cleared, {SYMBOL, Step::Do::Set, quest}}) == Spells{SYMBOL},
+          "an ender that loses the flag at its reset and gets it by a spell is revived by that spell");
+    Check(revives(quest, {{SYMBOL, Step::Do::Set, quest}, cleared}) == Spells{SYMBOL}, "the rows' order is no matter");
+    Check(revives(0, {{SYMBOL, Step::Do::Add, quest | 1}}) == Spells{SYMBOL}, "so is one whose template lacks it");
+    Check(revives(quest | 1, {{0, Step::Do::Remove, quest}, {SYMBOL, Step::Do::Add, quest}}) == Spells{SYMBOL},
+          "the flag taken alone counts as well");
+    Check(revives(quest | 1, {{SYMBOL, Step::Do::Set, 3}}).empty(), "an ender that stands with the flag needs none");
+    Check(revives(quest, {{0, Step::Do::Remove, 1}, {SYMBOL, Step::Do::Set, quest}}).empty(),
+          "nor does one that loses another flag");
+    Check(revives(quest, {cleared, {0, Step::Do::Add, quest}, {SYMBOL, Step::Do::Set, quest}}).empty(),
+          "nor one that has it again within the reset");
+    Check(revives(quest, {cleared, {SYMBOL, Step::Do::Set, 1}}).empty(), "a hit that sets another flag revives none");
+}
+
 // q321 pays 1 of the 5 ingots that q324 asks for
 void RewardCounts()
 {
@@ -1256,6 +1280,7 @@ int main()
     SourcePlaces();
     GatherLocks();
     RewardCounts();
+    Revivals();
     SameAreas();
     Hubs(idx);
     Guards(idx);

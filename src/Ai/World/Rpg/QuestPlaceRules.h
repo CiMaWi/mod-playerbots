@@ -109,7 +109,7 @@ std::vector<Place> OpenPlaces(QuestRecord const& quest, std::uint32_t mapId, flo
     for (std::uint32_t i = 0; i < quest.objectives.size(); ++i)
     {
         QuestObjective const& objective = quest.objectives[i];
-        if (!Walked(objective.kind) || !open(objective.poiIndex))
+        if (!Walked(objective.kind) || !open(objective.poiIndex) || objective.ComesElsewhere())
             continue;
         float yards = 0.0f;
         if (AreaPoint const* area = PlaceOf(objective, mapId, x, y, team, hasSkill, &yards, skip))

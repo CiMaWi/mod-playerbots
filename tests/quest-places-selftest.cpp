@@ -420,6 +420,11 @@ void Open(QuestIndex const& idx)
     Check(slots(true, true) == "0@1010 1@2000 ", "both open: the nearer first (" + slots(true, true) + ")");
     Check(slots(false, true) == "1@2000 ", "the kill done: only the item's place");
     Check(slots(false, false).empty(), "all done: no objective place (the turn-in follows)");
+    QuestRecord traded = quest;
+    traded.objectives[1].trade = true;
+    std::vector<QuestPlaces::Place> const left =
+        QuestPlaces::OpenPlaces(traded, MAP_A, 100.0f, 100.0f, ALLIANCE, [](std::int32_t) { return true; }, noSkill);
+    Check(left.size() == 1 && left[0].objective == 0, "OpenPlaces leaves out the area of an item that comes elsewhere");
 }
 
 // After a stay with progress the executor picks again and leaves the place it stayed at for the objective's next

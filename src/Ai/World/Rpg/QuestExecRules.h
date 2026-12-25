@@ -18,6 +18,7 @@
 
 #include "QuestIndex.h"
 #include "QuestPlaceRules.h"
+#include "StatusEndTypes.h"
 
 // What the quest executor does next (questing WT35a, PLAN 3.2): one step function over the bot's quest log, the
 // index's places, the capability table and the places tried in this run. The log is the state: the function keeps
@@ -326,7 +327,8 @@ enum class Act : std::uint8_t
     NoPlace,   // no open objective has a usable place on this map
     NoTarget,  // every place of the open objectives was tried in this run without a target
     Done,      // the quest is not in the log
-    NoEnder    // WT35h: complete, and every ender on this map the bot can use was tried in this run
+    NoEnder,   // WT35h: complete, and every ender on this map the bot can use was tried in this run
+    Elsewhere  // all that is open are items the market or another quest gives: no stand, no give-up
 };
 
 struct Step
@@ -461,14 +463,24 @@ Step Next(QuestRecord const& quest, LogState log, Open open, std::uint32_t mapId
 
     std::vector<Candidate> candidates;
     bool placed = false;  // an open objective has a usable place on this map, tried or not
+    bool elsewhere = false;
+    bool worked = false;  // an open objective the bot would have to work for itself
     for (std::uint32_t i = 0; i < ObjectiveCount(quest); ++i)
     {
         QuestObjective const& objective = ObjectiveAt(quest, i);
-        if (WorkOf(objective, team) == Work::Count || !open(objective.poiIndex))
+        if (!open(objective.poiIndex))
+            continue;
+        if (objective.ComesElsewhere())
+        {
+            elsewhere = true;
+            continue;
+        }
+        if (WorkOf(objective, team) == Work::Count)
             continue;
         // Questing-coverage: a use waits for the item its own objective fetches (QuestFetchRules.h)
         if (WaitsForSlot(objective, open))
             continue;
+        worked = true;
         std::size_t const first = candidates.size();
         std::size_t left = SIZE_MAX;
         for (std::uint32_t a = 0; a < objective.areas.size(); ++a)
@@ -488,7 +500,11 @@ Step Next(QuestRecord const& quest, LogState log, Open open, std::uint32_t mapId
             candidates.erase(candidates.begin() + static_cast<std::ptrdiff_t>(left));
     }
     if (candidates.empty())
+    {
+        if (elsewhere && !worked)
+            return {Act::Elsewhere};
         return {placed ? Act::NoTarget : Act::NoPlace};
+    }
 
     std::stable_sort(candidates.begin(), candidates.end(),
                      [](Candidate const& a, Candidate const& b) { return a.yards < b.yards; });
@@ -524,9 +540,17 @@ inline char const* EndWord(Step const& step, bool locked = false)
             return locked ? LOCKED : "no_target";
         case Act::NoEnder:
             return "no_ender";
+        case Act::Elsewhere:
+            return "elsewhere";  // no give-up word (PursuitRules.h): the item may be on its way
         default:
             return nullptr;
     }
+}
+
+// The outcome a status ends with at such a step: an item on its way is no reason to give the quest up
+inline StatusEnd::Outcome EndOutcome(Step const& step)
+{
+    return step.act == Act::Elsewhere ? StatusEnd::Outcome::TimedOut : StatusEnd::Outcome::Abandoned;
 }
 
 // WT35h: the turn-in's ender, nearest first: a Turnin area on the map the bot can use, not tried in this run (TurnIn

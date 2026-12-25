@@ -298,7 +298,7 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
         // or every place tried without a target (locked when the run passed over a container it could not open)
         if (char const* const word = Planner::QuestExec::EndWord(step, data.lockedSeen))
         {
-            RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = word});
+            RpgStatus::End(botAI, Planner::QuestExec::EndOutcome(step), {.word = word});
             return true;
         }
         if (step.act != Act::Work)
@@ -664,56 +664,6 @@ void NoteEmptyLook(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest& data, f
                        {{"yards", yards}, {"quiet_s", quiet / static_cast<float>(IN_MILLISECONDS)}}, data.questId);
 }
 
-// Questing-3 QT32 (QT.20): the order's open explore needs (only: that one need, else every need) whose quest has not
-// explored yet, at their area triggers: the index's objective target, the core's trigger. O(open needs)
-std::vector<Planner::QuestFieldExec::TriggerSpot> TriggerSpots(Player* bot, Planner::QuestOrderRun const& run,
-                                                               std::size_t only)
-{
-    std::vector<Planner::QuestFieldExec::TriggerSpot> spots;
-    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
-    if (!index)
-        return spots;
-    uint8 const team = static_cast<uint8>(bot->GetTeamId());
-    bool const one = only < run.open.size();
-    for (std::size_t need = one ? only : 0; need < (one ? only + 1 : run.open.size()); ++need)
-    {
-        Planner::QuestOrderOpen const& open = run.open[need];
-        Planner::QuestRecord const* record = index->Find(open.quest);
-        Quest const* quest = sObjectMgr->GetQuestTemplate(open.quest);
-        auto const status = bot->getQuestStatusMap().find(open.quest);
-        if (!record || !quest || status == bot->getQuestStatusMap().end() ||
-            open.objective >= Planner::QuestExec::ObjectiveCount(*record))
-            continue;
-        Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, open.objective);
-        bool const scripted = objective.act.how == Planner::ActHow::Trigger;
-        if (Planner::QuestExec::WorkOf(objective, team) != Planner::QuestExec::Work::Explore ||
-            !Planner::LogSlotOpen(bot, quest, status->second, scripted ? objective.poiIndex : Planner::POI_NONE))
-            continue;
-        if (scripted)
-        {
-            for (Planner::AreaPoint const& area : objective.areas)
-                if (AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(area.trigger))
-                    spots.push_back({static_cast<uint32>(need), area.trigger, trigger->map, trigger->x, trigger->y});
-            continue;
-        }
-        if (AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(objective.target))
-            spots.push_back({static_cast<uint32>(need), objective.target, trigger->map, trigger->x, trigger->y});
-    }
-    return spots;
-}
-
-// QT32: an arrived field order names each open explore need it works (WorksTrigger), so a night counts those that end
-// without entering the trigger (config/wlog-checks/questing.sql)
-void NoteExploreNeeds(Player* bot, Planner::QuestOrderRun const& run, float yards)
-{
-    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
-    float const reach = Planner::QuestFieldExec::ViewOf(nodes.get()).reachYards;
-    for (Planner::QuestFieldExec::TriggerSpot const& spot : TriggerSpots(bot, run, run.open.size()))
-        if (Planner::QuestFieldExec::WorksTrigger(spot, run.open, run.order, reach))
-            Trace(bot, "explore_need", "order", yards, run.open[spot.need].quest,
-                  {{"trigger", static_cast<float>(spot.trigger)}, {"node", static_cast<float>(run.order.node)}});
-}
-
 // questing-4 QU18: the trip's giver rule may have skipped the very ender the order goes to; whether one did
 bool DropOrderEnderSkips(PlayerbotAI* botAI, Planner::QuestOrder const& order)
 {
@@ -788,7 +738,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         Planner::NoteProgress(botAI);  // questing-4 QU35: an arrival is progress (the stall net)
         Trace(bot, "place_reached", "order", yards, data.questId,
               {{"open", static_cast<float>(run.open.size())}, {"credits", static_cast<float>(run.wayCredits)}});
-        NoteExploreNeeds(bot, run, yards);
+        NewRpgInternal::NoteExploreNeeds(bot, run, yards);
         // As SkipApproachedGiver: the value answers anew on its next read, not at its next turn
         if (DropOrderEnderSkips(botAI, run.order))
             context->GetValue<ObjectGuid>("new rpg quest giver")->Reset();
@@ -1403,10 +1353,7 @@ void NewRpgDoQuestAction::PassOver(NewRpgInfo::DoQuest& data, char const* reason
         StandRefusal(data);
 }
 
-namespace
-{
-// The order's open need the executor works (PickNeed's quest and objective); open.size() when none is
-std::size_t WorkedNeed(NewRpgInfo::DoQuest const& data)
+std::size_t NewRpgInternal::WorkedNeed(NewRpgInfo::DoQuest const& data)
 {
     std::vector<Planner::QuestOrderOpen> const& open = data.order->open;
     uint32 const objective = Planner::QuestExec::ObjectiveOf(data.place);
@@ -1415,7 +1362,6 @@ std::size_t WorkedNeed(NewRpgInfo::DoQuest const& data)
             return at;
     return open.size();
 }
-}  // namespace
 
 bool NewRpgDoQuestAction::CloseWorked(NewRpgInfo::DoQuest& data, char const* word, bool const givesUp)
 {
@@ -1427,7 +1373,7 @@ bool NewRpgDoQuestAction::CloseWorked(NewRpgInfo::DoQuest& data, char const* wor
         return true;
     }
     std::vector<Planner::QuestOrderOpen>& open = data.order->open;
-    if (std::size_t const need = WorkedNeed(data); need < open.size())
+    if (std::size_t const need = NewRpgInternal::WorkedNeed(data); need < open.size())
     {
         bool const first = Planner::QuestFieldExec::CloseNeed(open, need);
         Trace(bot, "need_closed", word, static_cast<float>(open[need].refusals), data.questId,
@@ -1448,7 +1394,8 @@ void NewRpgDoQuestAction::StandRefusal(NewRpgInfo::DoQuest& data)
     if (data.order)
     {
         std::vector<Planner::QuestOrderOpen>& open = data.order->open;
-        if (std::size_t const need = WorkedNeed(data); need < open.size() && Field::StandRefused(open[need].refusals))
+        if (std::size_t const need = NewRpgInternal::WorkedNeed(data);
+            need < open.size() && Field::StandRefused(open[need].refusals))
             CloseWorked(data, Field::NO_STAND);
         return;
     }
@@ -1459,40 +1406,6 @@ void NewRpgDoQuestAction::StandRefusal(NewRpgInfo::DoQuest& data)
     CloseWorked(data, Field::NO_STAND);
 }
 
-bool NewRpgDoQuestAction::WorkTrigger(NewRpgInfo::DoQuest& data, bool const look)
-{
-    Planner::QuestOrderRun& run = *data.order;
-    if (!run.arrivedAt)
-        return false;
-    // Between looks only the trigger in work goes on (one need's check); a look picks anew
-    std::size_t const worked =
-        data.work == static_cast<uint8>(Planner::QuestExec::Work::Explore) ? WorkedNeed(data) : run.open.size();
-    if (!look && worked >= run.open.size())
-        return false;
-    std::vector<Planner::QuestFieldExec::TriggerSpot> const spots =
-        TriggerSpots(bot, run, look ? run.open.size() : worked);
-    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
-    std::optional<std::size_t> const at =
-        Planner::QuestFieldExec::PickTrigger(spots, run, Planner::QuestFieldExec::ViewOf(nodes.get()).reachYards,
-                                             worked, bot->GetPositionX(), bot->GetPositionY());
-    if (!at)
-        return false;
-    Planner::QuestFieldExec::TriggerSpot const& spot = spots[*at];
-    if (spot.need != worked)
-    {
-        if (!PickNeed(data, spot.need))
-            return false;
-        // A message sent at another trigger, or another work's act, is not this trigger's hold
-        data.actedAt = 0;
-    }
-    AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(spot.trigger);
-    if (!trigger)
-        return false;
-    // The walk is work found: the dry clock waits while the need stays open and not closed (CloseNeed)
-    run.lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
-    return EngageTrigger(data, WorldPosition(trigger->map, trigger->x, trigger->y, trigger->z));
-}
-
 void NewRpgDoQuestAction::StandWorked(NewRpgInfo::DoQuest& data)
 {
     if (!data.order)
@@ -1500,7 +1413,7 @@ void NewRpgDoQuestAction::StandWorked(NewRpgInfo::DoQuest& data)
         Planner::QuestFieldExec::StandWorked(data.standRefusals);
         return;
     }
-    std::size_t const need = WorkedNeed(data);
+    std::size_t const need = NewRpgInternal::WorkedNeed(data);
     if (need < data.order->open.size())
         Planner::QuestFieldExec::StandWorked(data.order->open[need].refusals);
 }
@@ -1517,6 +1430,6 @@ bool NewRpgInternal::EndQuestAtStart(PlayerbotAI* botAI, Player* bot)
     char const* const word = Planner::QuestExec::EndWord(step);
     if (!word)
         return false;
-    RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = word});
+    RpgStatus::End(botAI, Planner::QuestExec::EndOutcome(step), {.word = word});
     return true;
 }

@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "BotTravel.h"
@@ -113,6 +114,8 @@ Turn TurnNow(NewRpgInfo::DoQuest const& data, BringHow how)
 void NoteBrought(Player* bot, NewRpgInfo::DoQuest& data, BringHow how, uint32 entry)
 {
     data.broughtAt = std::max<uint32>(getMSTime(), 1);
+    data.broughtQuest = data.questId;
+    data.broughtObjective = Planner::QuestExec::ObjectiveOf(data.place);
     Trace(bot, "brought", Planner::BringHowName(how), 0.0f, data.questId, {{"entry", static_cast<float>(entry)}});
 }
 }  // namespace
@@ -368,9 +371,9 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
     uint32 const held = GainedNow(bot, data.questId, *objective);
     bool const gained = held > data.broughtHeld;
     if (data.broughtAt && !bring.first &&
-        Planner::QuestBrings::ActOver(
-            bring.how == BringHow::Item && ItemUse::LastInterrupted(bot, bring.entries.front()), gained,
-            GetMSTimeDiffToNow(data.broughtAt)))
+        Planner::QuestBrings::ActOver((bring.how == BringHow::Item || (bring.how == BringHow::Make && !bring.opens)) &&
+                                          ItemUse::LastInterrupted(bot, bring.entries.front()),
+                                      gained, GetMSTimeDiffToNow(data.broughtAt)))
         data.broughtAt = 0;
     if (TurnNow(data, bring.how) == Turn::Wait)
         return false;
@@ -475,27 +478,66 @@ bool NewRpgDoQuestAction::WorkBring(NewRpgInfo::DoQuest& data)
         return false;
     std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     float const reach = Planner::QuestFieldExec::ViewOf(nodes.get()).reachYards;
-    for (std::size_t need = 0; need < run.open.size(); ++need)
+    // The objective of a need this can still work, with the order's nearest area of it; nullptr for none
+    Planner::QuestObjective const* objective = nullptr;
+    auto const areaOf = [&](Planner::QuestOrderOpen const& open) -> Planner::AreaPoint const*
     {
-        Planner::QuestOrderOpen const& open = run.open[need];
         Planner::QuestRecord const* const record = index->Find(open.quest);
         if (!open.left || Planner::QuestFieldExec::StandClosed(open.refusals) || !record ||
             open.objective >= Planner::QuestExec::ObjectiveCount(*record))
-            continue;
-        Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, open.objective);
-        if (objective.bring.how == BringHow::None || Planner::BringsAtTarget(objective.bring.how))
-            continue;
+            return nullptr;
+        objective = &Planner::QuestExec::ObjectiveAt(*record, open.objective);
+        if (objective->bring.how == BringHow::None)
+            return nullptr;
         Planner::AreaPoint const* nearest = nullptr;
         float nearestYards = reach;
-        for (Planner::AreaPoint const& area : objective.areas)
+        for (Planner::AreaPoint const& area : objective->areas)
             if (float const yards = std::hypot(area.x - run.order.x, area.y - run.order.y);
                 area.mapId == run.order.mapId && yards <= nearestYards)
             {
                 nearest = &area;
                 nearestYards = yards;
             }
-        if (nearest && PickNeed(data, static_cast<uint32>(need)))
-            return BringHere(data, WorldPosition(nearest->mapId, nearest->x, nearest->y, nearest->z));
+        return nearest;
+    };
+    auto const acted = [&data](Planner::QuestOrderOpen const& open)
+    { return data.broughtAt && open.quest == data.broughtQuest && open.objective == data.broughtObjective; };
+    // broughtAt and broughtHeld belong to the need that acted last: while its act is waited for, only that one is
+    // asked: an act at a target as long as the bot stays for it (StayMs), another until it is due again
+    bool const alone = std::any_of(run.open.begin(), run.open.end(),
+                                   [&](Planner::QuestOrderOpen const& open)
+                                   {
+                                       return acted(open) && areaOf(open) &&
+                                              GetMSTimeDiffToNow(data.broughtAt) <
+                                                  (Planner::BringsAtTarget(objective->bring.how)
+                                                       ? Planner::QuestBrings::StayMs(objective->bring.how)
+                                                       : Planner::QuestBrings::AGAIN_MS);
+                                   });
+    for (std::size_t need = 0; need < run.open.size(); ++need)
+    {
+        Planner::QuestOrderOpen& open = data.order->open[need];
+        if (alone && !acted(open))
+            continue;
+        Planner::AreaPoint const* const nearest = areaOf(open);
+        if (!nearest || Planner::BringsAtTarget(objective->bring.how) || !PickNeed(data, static_cast<uint32>(need)))
+            continue;
+        // Another need's act is over once this one acts: its count is not compared with this one's
+        uint32 const broughtByOther = data.broughtAt && !acted(open) ? data.broughtAt : 0;
+        if (broughtByOther)
+            data.broughtAt = 0;
+        // Each need waits for its own item only
+        uint32 const askedAt = std::exchange(data.useAskedAt, open.askedAt);
+        uint32 const waitMs = std::exchange(data.useWaitMs, open.waitMs);
+        bool const worked = BringHere(data, WorldPosition(nearest->mapId, nearest->x, nearest->y, nearest->z));
+        open.askedAt = data.useAskedAt;
+        open.waitMs = data.useWaitMs;
+        if (worked)
+            return true;
+        // A need that cannot act passes its turn on
+        data.useAskedAt = askedAt;
+        data.useWaitMs = waitMs;
+        if (broughtByOther && !data.broughtAt)
+            data.broughtAt = broughtByOther;
     }
     return false;
 }

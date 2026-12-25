@@ -398,8 +398,8 @@ struct QuestRecord
     // one negative active opens it (Player::SatisfyQuestPreviousQuest); empty in synthetic records, which give prev
     std::vector<std::int32_t> prevAny;
     QuestEvent event{QuestEvent::None};
-    // The start item whose spell puts on the aura that a talk option, an object or an area trigger asks for (a
-    // disguise, a sight), and that aura; 0: none
+    // The start item to use first (GatherWears), and its spell; 0: none. A disguise or a sight: the spell puts on the
+    // aura that a talk option, an object or an area trigger asks for. A paper: the spell signs it into the talk's item
     std::uint32_t wearItem{0};
     std::uint32_t wearAura{0};
     // WT35b: a use rule that completes the quest (its event flag, POI_NONE), worked as an objective; use None: none
@@ -422,8 +422,9 @@ struct QuestRecord
     // and its rank (AwarenessRules::Rank's number, Awareness::RankOf); level 0: none, EliteQuest::FoeOf reads the quest
     std::uint8_t foeLevel{0};
     std::uint8_t foeRank{0};
-    // A repeatable quest open only while `partnerOf` is in the log, whose reward `partnerItem` that quest asks for:
-    // it is taken for that item alone and as often as it takes (PlannerQuestTrade.cpp ItemsInReach). 0: none
+    // A repeatable quest open only while `partnerOf` is in the log, whose reward `partnerItem` that quest asks for, or
+    // its dead ender (QuestCall::revives): it is taken for that item alone and as often as it takes
+    // (PlannerQuestTrade.cpp ItemsInReach). 0: none
     std::uint32_t partnerOf{0};
     std::uint32_t partnerItem{0};
     // A repeatable quest whose reward `startItem` starts the class quest `starts` (planner-7 PX8a): it is taken for
@@ -524,7 +525,44 @@ struct QuestCall
     std::uint32_t person{0};
     bool isObject{false};
     bool ender{false};
+    // The ender has a spawn, but lies there without its quest flag until the item is used on it (RevivingSpells)
+    bool revives{false};
 };
+
+constexpr std::uint32_t QUESTGIVER_FLAG = 0x2;  // UNIT_NPC_FLAG_QUESTGIVER
+
+// What a creature's script does to its own npc flags, at its reset or when a spell hits it
+struct NpcFlagStep
+{
+    enum class Do : std::uint8_t
+    {
+        Set,  // to these alone
+        Add,
+        Remove
+    };
+
+    std::uint32_t spell{0};  // that hits it; 0: its reset
+    Do what{Do::Set};
+    std::uint32_t flags{0};
+
+    std::uint32_t On(std::uint32_t npcFlags) const
+    {
+        return what == Do::Set ? flags : what == Do::Add ? npcFlags | flags : npcFlags & ~flags;
+    }
+};
+
+// The spells whose hit gives a creature its quest flag, where it lacks the flag once its reset is over
+inline std::vector<std::uint32_t> RevivingSpells(std::uint32_t npcFlags, std::vector<NpcFlagStep> const& steps)
+{
+    for (NpcFlagStep const& step : steps)
+        if (!step.spell)
+            npcFlags = step.On(npcFlags);
+    std::vector<std::uint32_t> spells;
+    for (NpcFlagStep const& step : steps)
+        if (!(npcFlags & QUESTGIVER_FLAG) && step.spell && (step.On(npcFlags) & QUESTGIVER_FLAG))
+            spells.push_back(step.spell);
+    return spells;
+}
 
 struct QuestGather
 {
@@ -871,6 +909,28 @@ public:
             std::lower_bound(quests.begin(), quests.end(), id,
                              [](QuestRecord const& quest, std::uint32_t value) { return quest.id < value; });
         return it != quests.end() && it->id == id ? &*it : nullptr;
+    }
+
+    // Whether the item brings an ender of the quest: it calls the ender or revives it
+    bool CallsEnder(std::uint32_t quest, std::uint32_t item) const
+    {
+        return std::any_of(calls.begin(), calls.end(), [quest, item](QuestCall const& call)
+                           { return call.ender && call.quest == quest && call.item == item; });
+    }
+
+    // Whether the quest's ender lies dead (QuestCall::revives) and the bot has no item to revive it: no hand-in yet
+    template <typename Holds>
+    bool LacksReviver(std::uint32_t quest, Holds const& holds) const
+    {
+        bool lies = false;
+        for (QuestCall const& call : calls)
+            if (call.revives && call.quest == quest)
+            {
+                if (holds(call.item))
+                    return false;
+                lies = true;
+            }
+        return lies;
     }
 
     // The creatures, skins and objects the item comes from, by kind and entry
@@ -1821,8 +1881,8 @@ private:
         }
     }
 
-    // The items that a partner quest pays (QuestRecord::partnerOf), where nothing else gives them; a partner without
-    // such an item is an ordinary repeatable quest
+    // The items that a partner quest pays (QuestRecord::partnerOf), where nothing else gives them, or that revive its
+    // quest's ender; a partner without such an item is an ordinary repeatable quest
     void BuildPartners()
     {
         for (QuestRecord& partner : quests)
@@ -1832,7 +1892,9 @@ private:
             auto const quest =
                 std::lower_bound(quests.begin(), quests.end(), partner.partnerOf,
                                  [](QuestRecord const& record, std::uint32_t id) { return record.id < id; });
-            bool wanted = false;
+            bool wanted = std::any_of(
+                calls.begin(), calls.end(), [&partner](QuestCall const& call)
+                { return call.revives && call.quest == partner.partnerOf && call.item == partner.partnerItem; });
             if (quest != quests.end() && quest->id == partner.partnerOf)
                 for (QuestObjective& objective : quest->objectives)
                     if (objective.kind == ObjectiveKind::Item && objective.target == partner.partnerItem &&
