@@ -231,8 +231,15 @@ Transport* FollowVessel(Player* bot, Player* master, TravelLegs::FollowCrossing 
     {
         view.owedStop = crossings.At(follow.owed.from);
         view.owedLeave = crossings.At(follow.owed.to);
+        // No exit named (a player master): back is at a boarding dock point of the owed stop
         view.masterBack =
-            !masterVessel && view.owedStop && view.owedLeave && MasterBack(master, *view.owedStop, *view.owedLeave);
+            !masterVessel && view.owedStop &&
+            (view.owedLeave
+                 ? MasterBack(master, *view.owedStop, *view.owedLeave)
+                 : TravelLegs::NearStopRows(
+                       *view.owedStop,
+                       {master->GetMapId(), master->GetPositionX(), master->GetPositionY(), master->GetPositionZ()},
+                       TravelCrossing::Direction::Board, TravelLegs::PLAYER_STOP_YARDS));
     }
     if (!vessel)
         return follow.owed.vessel || ridden || masterVessel ? nullptr : MasterBoardingView(bot, master, view);

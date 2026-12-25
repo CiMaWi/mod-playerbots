@@ -4619,6 +4619,40 @@ void CheckFollowerOwesRide()
     home.masterBack = true;
     Check(FollowStep(back, home, notes).act == FollowAct::None && !back.owed.vessel,
           "case 19: the master back at the bot's stop: the debt ends");
+    // A player master names no exit: back is within the player stop's reach of a boarding dock point of the owed stop
+    auto const atStop = [](Point pos)
+    { return TravelLegs::NearStopRows(STOP_TOP, pos, TC::Direction::Board, TravelLegs::PLAYER_STOP_YARDS); };
+    auto const owingFrom = [&](TravelLegs::FollowCrossing& owing)
+    {
+        FollowStep(owing, view(&STOP_TOP, on, 2000, away, true), notes);
+        FollowStep(owing, view(nullptr, on, 3000, away, true), notes);
+    };
+    TravelLegs::FollowCrossing playerBack;
+    owingFrom(playerBack);
+    TravelLegs::FollowView ashore = view(nullptr, on, 9000, away, false);
+    ashore.masterBack = atStop(dock);
+    Check(ashore.masterBack && FollowStep(playerBack, ashore, notes).act == FollowAct::None && !playerBack.owed.vessel,
+          "case 19: a player master back at the stop: the debt ends");
+    TravelLegs::FollowCrossing offTop;
+    FollowStep(offTop, view(&STOP_BOTTOM, on, 2000, away, true), notes);
+    FollowStep(offTop, view(nullptr, on, 3000, away, true), notes);
+    TravelLegs::FollowView above = view(nullptr, on, 9000, away, false);
+    above.owedStop = &STOP_BOTTOM;
+    above.masterBack = TravelLegs::NearStopRows(STOP_BOTTOM, dock, TC::Direction::Board, TravelLegs::PLAYER_STOP_YARDS);
+    Check(!above.masterBack && FollowStep(offTop, above, notes).act != FollowAct::None && offTop.owed.vessel,
+          "case 19: a player master off at the lift's top, above the stop's dock: the debt stays");
+    TravelLegs::FollowCrossing standing;
+    owingFrom(standing);
+    TravelLegs::FollowView carHere = view(&STOP_TOP, on, 20000, dock, false);
+    carHere.masterBack = atStop(dock);
+    Check(FollowStep(standing, carHere, notes).act == FollowAct::None && !standing.owed.vessel,
+          "case 19: the master back with the vessel standing: no boarding, the debt ends");
+    TravelLegs::FollowCrossing elsewhere;
+    owingFrom(elsewhere);
+    Point const otherMap{1, 495.0f, 500.0f, 50.0f};
+    Check(FollowStep(elsewhere, view(nullptr, on, 9000, otherMap, false), notes).act == FollowAct::None &&
+              !elsewhere.owed.vessel,
+          "case 19: the bot ashore on another map than the owed stop: the debt ends");
     // Its own trip to the master ends the debt: beside the master, off the vessel, nothing walks it back to the old
     // stop
     TravelLegs::FollowCrossing ownWay;

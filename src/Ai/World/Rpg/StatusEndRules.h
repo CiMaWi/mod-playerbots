@@ -265,11 +265,11 @@ enum class GiverWalk : std::uint8_t
     Failed
 };
 
-constexpr GoalGiver TripGoalGiver(bool ownGoal, bool near, GiverWalk walk)
+constexpr GoalGiver TripGoalGiver(bool ownGoal, bool inReach, GiverWalk walk)
 {
     if (!ownGoal)
         return GoalGiver::Other;
-    if (!near || walk == GiverWalk::ByTrip || walk == GiverWalk::Failed)
+    if (!inReach || walk == GiverWalk::ByTrip || walk == GiverWalk::Failed)
         return GoalGiver::Step;
     return walk == GiverWalk::Unasked ? GoalGiver::Ask : GoalGiver::Arrive;
 }

@@ -1401,10 +1401,16 @@ inline std::optional<FollowDecision> FollowOwed(FollowCrossing& follow, FollowVi
     using TravelCrossing::Direction;
     FollowCrossing::OwedRide& owed = follow.owed;
     FollowDecision decision;
-    if ((view.masterBack && !view.aboard) || (view.masterAboard && view.aboard))
+    if (view.masterAboard && view.aboard)
     {
         owed = {};
         return std::nullopt;
+    }
+    // Its master ashore at its stop, or the bot ashore on another map: no ride to take, also with the vessel standing
+    if (!view.aboard && (view.masterBack || (view.owedStop && view.bot.mapId != view.owedStop->mapId)))
+    {
+        follow = {};
+        return decision;
     }
     if (owed.to == TravelCrossing::NO_STOP && view.masterOffAt != TravelCrossing::NO_STOP)
         owed.to = view.masterOffAt;
