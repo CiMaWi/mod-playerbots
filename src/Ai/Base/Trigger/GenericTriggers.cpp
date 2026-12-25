@@ -18,6 +18,7 @@
 #include "CreatureAI.h"
 #include "EstimatedLifetimeValue.h"
 #include "GenericBuffUtils.h"
+#include "InventorySlots.h"
 #include "ItemUsable.h"
 #include "ItemVisitors.h"
 #include "LastSpellCastValue.h"
@@ -230,7 +231,7 @@ bool AoeTrigger::IsActive()
 static bool ConjureActive(PlayerbotAI* botAI, Planner::UpkeepStock kind)
 {
     uint32 const stacks = static_cast<uint32>(Handout::Stacks(botAI, kind).size());
-    bool const freeSlot = botAI->GetBot()->GetFreeInventorySpace() > 0;
+    bool const freeSlot = WorldTravel::FreeGeneralSlots(botAI->GetBot()) > 0;
     bool const cheat = Upkeep::FoodCheat(botAI);
     // The group is asked only where the answer hangs on it
     bool const own = UpkeepNeeds::ConjureWanted(stacks, freeSlot, cheat, false);
