@@ -255,10 +255,14 @@ void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRule
                        static_cast<int64>(row->StarterKind));
 }
 
-std::vector<StarterRules::Entry> StarterMgr::Queued(ObjectGuid listener) const { return Since(listener, 0); }
+std::vector<StarterRules::Entry> StarterMgr::Queued(ObjectGuid listener) const
+{
+    return _inbox.Since(listener.GetCounter(), 0);
+}
 
 std::vector<StarterRules::Entry> StarterMgr::Since(ObjectGuid listener, uint64 afterSeq) const
 {
+    _read.store(true, std::memory_order_relaxed);
     return _inbox.Since(listener.GetCounter(), afterSeq);
 }
 

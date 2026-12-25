@@ -108,6 +108,7 @@ public:
             {"channel", TestPlayerMgr::HandleChannelCommand, SEC_GAMEMASTER, Console::Yes},
             {"group", TestPlayerMgr::HandleGroupCommand, SEC_GAMEMASTER, Console::Yes},
             {"invite", TestPlayerMgr::HandleInviteCommand, SEC_GAMEMASTER, Console::Yes},
+            {"guildinvite", TestPlayerMgr::HandleGuildInviteCommand, SEC_GAMEMASTER, Console::Yes},
             {"leave", TestPlayerMgr::HandleLeaveCommand, SEC_GAMEMASTER, Console::Yes},
             {"decline", TestPlayerMgr::HandleDeclineCommand, SEC_GAMEMASTER, Console::Yes},
             {"wish", TestPlayerMgr::HandleWishCommand, SEC_GAMEMASTER, Console::Yes},

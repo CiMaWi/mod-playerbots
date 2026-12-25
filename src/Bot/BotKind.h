@@ -7,6 +7,9 @@
 #ifndef _PLAYERBOT_BOTKIND_H
 #define _PLAYERBOT_BOTKIND_H
 
+#include <cstdint>
+#include <string_view>
+
 class Player;
 class PlayerbotAI;
 
@@ -31,6 +34,10 @@ bool KeepsPossessions(Player* bot);
 // A random bot obeys no chat command from a non-GM other than itself (groups-2 GR.6, CompanyRules::CommandLevel); the
 // definition is in BotKind.cpp beside PlayerbotAI::FindNewMaster, the master rule of the same kinds
 bool RefusesCommand(Player* bot, Player* from);
+
+// The one command a random bot takes from a non-GM (guilds WGU6b): "guild leave", whispered by the leader of the bot's
+// guild. Cheap, on any thread
+bool LeaderAsksLeave(Player* bot, Player* from, uint32_t type, std::string_view text);
 
 // CompanyRules::StandsWithPerson for a bot, from its master and the cached kind of its group's purpose (GC5, GR.23):
 // cheap, on any thread

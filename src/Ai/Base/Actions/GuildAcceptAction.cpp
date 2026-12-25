@@ -13,6 +13,7 @@
 #include "PlayerbotTextMgr.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 
 namespace
 {
@@ -42,6 +43,35 @@ public:
 
 private:
     ObjectGuid _botGuid;
+};
+
+// A person's invitation: the bot's own answer (GuildBook::AnswerPersonInvite)
+class GuildPersonInviteOperation : public PlayerbotOperation
+{
+public:
+    GuildPersonInviteOperation(ObjectGuid botGuid, ObjectGuid person) : _botGuid(botGuid), _person(person) {}
+
+    bool Execute() override
+    {
+        Player* bot = ObjectAccessor::FindPlayer(_botGuid);
+        if (!bot)
+            return false;
+
+        GuildBook::Instance().AnswerPersonInvite(bot, ObjectAccessor::FindPlayer(_person));
+        return true;
+    }
+
+    ObjectGuid GetBotGuid() const override { return _botGuid; }
+
+    uint32 GetPriority() const override { return 50; }
+
+    std::string GetName() const override { return "GuildPersonInvite"; }
+
+    bool IsValid() const override { return ObjectAccessor::FindPlayer(_botGuid) != nullptr; }
+
+private:
+    ObjectGuid _botGuid;
+    ObjectGuid _person;
 };
 
 bool IsRandomBotAccount(Player const* player)
@@ -83,6 +113,9 @@ bool GuildAcceptAction::Execute(Event event)
                                                                           "Sorry, I am in a guild already", {}));
         accept = false;
     }
+    else if (sRandomPlayerbotMgr.IsRandomBot(bot) && IsPersonPlayer(inviter))
+        return PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+            std::make_unique<GuildPersonInviteOperation>(bot->GetGUID(), inviter->GetGUID()));
     else if (!botAI->GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, false, inviter, true))
     {
         botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(

@@ -38,6 +38,7 @@
 #include "Guild.h"
 #include "GuildMgr.h"
 #include "GuildPackets.h"
+#include "GuildPersonRules.h"
 #include "GuildsConfig.h"
 #include "Log.h"
 #include "MapMgr.h"
@@ -54,9 +55,11 @@
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
+#include "QuestGroupConfig.h"
 #include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
 #include "SocialMgr.h"
+#include "StarterMgr.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "ThreadCheck.h"
@@ -1438,6 +1441,117 @@ void GuildBook::AnswerOffer(Player* bot, ObjectGuid petitionGuid)
     WorldLog::Decision(guid, WorldLogFormat::DecisionKind::Guild, "sign",
                        signs && !signedIt ? std::string_view("refused") : GuildRules::SignAnswerWord(answer), worth,
                        {{"signatures", static_cast<float>(count)}}, owner);
+}
+
+namespace
+{
+// The facts of the rule both ways a person asks: an invitation and a charter
+GuildRules::PersonAsk AskOf(Player* bot, Player* person)
+{
+    uint32 const guid = bot->GetGUID().GetCounter();
+    GuildRules::PersonAsk ask;
+    ask.score = FriendMgr::Knows(guid, person->GetGUID().GetCounter());
+    ask.knowScore = CompanyConfigStorage().KnowingOf().knowScore;
+    ask.knowWellScore = QuestGroupConfigStorage().CloseFriendScore;
+    if (std::optional<TraitRules::BotTraits> const traits = BotTraitMgr::instance().Find(guid))
+    {
+        ask.sociability = TraitRules::Unit(*traits, TraitRules::Trait::Sociability);
+        ask.loyalty = TraitRules::Unit(*traits, TraitRules::Trait::Loyalty);
+    }
+    if (Guild const* guild = sGuildMgr->GetGuildById(bot->GetGuildId()))
+    {
+        ask.guilded = true;
+        ask.friendsHere = FriendsInside(*guild, guid);
+        ask.rank = guild->GetLeaderGUID() == bot->GetGUID() ? GuildRules::Rank::Leader : GuildRules::Rank::Member;
+    }
+    return ask;
+}
+
+// The model words the answer from the starter; with no reader of the starters the bot says it plainly
+void TellPerson(Player* bot, Player* person, bool charter, GuildRules::PersonAnswer answer)
+{
+    bool const joins = answer == GuildRules::PersonAnswer::Join;
+    if (StarterMgr::Instance().HasReader())
+    {
+        char const* const detail =
+            charter ? (joins ? "charter_join" : "charter_stranger") : (joins ? "guild_join" : "guild_stranger");
+        StarterMgr::Instance().OnAnswer(bot, person, detail);
+        return;
+    }
+
+    std::string const line =
+        joins ? PlayerbotTextMgr::instance().GetBotTextOrDefault("guild_person_join", "Sure, count me in!", {})
+              : PlayerbotTextMgr::instance().GetBotTextOrDefault("guild_person_stranger",
+                                                                 "Sorry, I don't know you well enough for that.", {});
+    bot->Whisper(line, LANG_UNIVERSAL, person);
+}
+}  // namespace
+
+void GuildBook::AnswerPersonInvite(Player* bot, Player* person)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::AnswerPersonInvite");
+    // Taken back since, or answered
+    uint32 const id = bot->GetGuildIdInvited();
+    if (!id)
+        return;
+
+    Guild* guild = sGuildMgr->GetGuildById(id);
+    if (!person || !guild)
+    {
+        SendGuildDecline(bot);
+        return;
+    }
+
+    GuildRules::PersonAsk const ask = AskOf(bot, person);
+    GuildRules::PersonAnswer const answer = GuildRules::AnswerPerson(ask);
+    bool const joins = answer == GuildRules::PersonAnswer::Join;
+    if (joins)
+    {
+        WorldPackets::Guild::AcceptGuildInvite packet{WorldPacket(CMSG_GUILD_ACCEPT)};
+        bot->GetSession()->HandleGuildAcceptOpcode(packet);
+    }
+    // The core can refuse the join
+    bool const joined = joins && bot->GetGuildId() == id;
+    if (!joined)
+        SendGuildDecline(bot);
+
+    Emit(bot, joined ? "join" : "decline", id, guild->GetMemberCount());
+    WorldLog::Decision(
+        bot->GetGUID().GetCounter(), WorldLogFormat::DecisionKind::Guild, "join",
+        joins && !joined ? std::string_view("refused") : GuildRules::PersonAnswerWord(answer),
+        static_cast<float>(ask.score),
+        {{"friends", static_cast<float>(ask.friendsHere)}, {"members", static_cast<float>(guild->GetMemberCount())}},
+        id);
+    if (joins == joined)
+        TellPerson(bot, person, false, answer);
+}
+
+void GuildBook::AnswerPersonCharter(Player* bot, Player* person, ObjectGuid petitionGuid)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::AnswerPersonCharter");
+    if (!sPetitionMgr->GetPetition(petitionGuid))
+        return;
+
+    GuildRules::PersonAsk const ask = AskOf(bot, person);
+    GuildRules::PersonAnswer const answer = GuildRules::AnswerPerson(ask);
+    bool const signs = answer == GuildRules::PersonAnswer::Join;
+    WorldPacket packet = signs ? PetitionPackets::Sign(petitionGuid) : PetitionPackets::Decline(petitionGuid);
+    if (signs)
+        bot->GetSession()->HandlePetitionSignOpcode(packet);
+    else
+        bot->GetSession()->HandlePetitionDeclineOpcode(packet);
+
+    // The core can refuse a signature
+    Signatures const* signatures = sPetitionMgr->GetSignature(petitionGuid);
+    bool const signedIt = signatures && signatures->signatureMap.contains(bot->GetGUID());
+    uint32 const count = SignaturesOf(petitionGuid);
+    Emit(bot, signedIt ? "sign" : "decline", 0, count);
+    WorldLog::Decision(bot->GetGUID().GetCounter(), WorldLogFormat::DecisionKind::Guild, "sign",
+                       signs && !signedIt ? std::string_view("refused") : GuildRules::PersonAnswerWord(answer),
+                       static_cast<float>(ask.score), {{"signatures", static_cast<float>(count)}},
+                       person->GetGUID().GetCounter());
+    if (signs == signedIt)
+        TellPerson(bot, person, true, answer);
 }
 
 void GuildBook::Recruit(uint32 id, uint32 now)

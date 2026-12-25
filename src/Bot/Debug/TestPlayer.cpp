@@ -33,6 +33,7 @@
 #include "Group.h"
 #include "GroupMgr.h"
 #include "GroupPurposeMgr.h"
+#include "GuildPackets.h"
 #include "LFGMgr.h"
 #include "LFGPackets.h"
 #include "Log.h"
@@ -368,6 +369,25 @@ bool TestPlayerMgr::HandleInviteCommand(ChatHandler* handler, char const* args)
         return Fail(handler, "Usage: .playerbots testplayer invite [as=<test player>] <character>");
 
     return character->Invite(handler, target);
+}
+
+bool TestPlayerMgr::HandleGuildInviteCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string target;
+    in >> target;
+    if (target.empty())
+        return Fail(handler, "Usage: .playerbots testplayer guildinvite [as=<test player>] <character>");
+
+    return character->GuildInvite(handler, target);
 }
 
 bool TestPlayerMgr::HandleLeaveCommand(ChatHandler* handler, char const* args)
@@ -885,6 +905,27 @@ bool TestPlayerMgr::Character::GroupWith(ChatHandler* handler, std::string const
 
     handler->PSendSysMessage("Test player {} groups with {}", _name, member->GetName());
     LOG_INFO("playerbots", "TestPlayer: {} groups with {}", _name, member->GetName());
+    return true;
+}
+
+bool TestPlayerMgr::Character::GuildInvite(ChatHandler* handler, std::string const& target)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* member = ObjectAccessor::FindPlayerByName(target);
+    if (!member || member == player)
+        return Fail(handler, Acore::StringFormat("{} is not online", target));
+
+    // The client's packet: the name; the core checks it and tells the test player
+    WorldPacket data(CMSG_GUILD_INVITE, member->GetName().size() + 1);
+    data << member->GetName();
+    WorldPackets::Guild::GuildInviteByName packet(std::move(data));
+    packet.Read();
+    _session->HandleGuildInviteOpcode(packet);
+    handler->PSendSysMessage("Test player {} invited {} into its guild", _name, member->GetName());
+    LOG_INFO("playerbots", "TestPlayer: {} invited {} into its guild", _name, member->GetName());
     return true;
 }
 

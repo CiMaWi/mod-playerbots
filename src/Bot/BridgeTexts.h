@@ -1127,7 +1127,14 @@ inline constexpr DetailSentence DETAIL_SENTENCES[] = {
     {"leave_dungeon", "You just thought that your party had better leave this dungeon.", true},
     {"wait_for_you", "Your party in the dungeon is waiting for the player.", false},
     {"run_done", "Your party has just finished this dungeon.", false},
-    {"needs_you", "Your party in the dungeon cannot go on without the player's help.", false}};
+    {"needs_you", "Your party in the dungeon cannot go on without the player's help.", false},
+    // Guilds WGU6b: the answer to a person's guild invitation or charter; the word after "Your answer" is one of the
+    // answer note's (the hub's prompt-texts.mjs)
+    {"guild_join", "You just answered a player's invitation into their guild. Your answer: take.", false},
+    {"guild_stranger", "You just answered a player's invitation into their guild. Your answer: stranger.", false},
+    {"charter_join", "You just answered a player who asked you to sign their guild charter. Your answer: take.", false},
+    {"charter_stranger", "You just answered a player who asked you to sign their guild charter. Your answer: stranger.",
+     false}};
 
 // The row of a detail that has its own sentence, nullptr for any other
 constexpr DetailSentence const* SentenceOf(std::string_view detail)

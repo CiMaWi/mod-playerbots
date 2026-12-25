@@ -60,6 +60,8 @@ public:
     std::vector<StarterRules::Entry> Queued(ObjectGuid listener) const;
     // Groups-2 GR21, any thread: the starters offered to one real player after the reader's mark (Entry::Seq)
     std::vector<StarterRules::Entry> Since(ObjectGuid listener, uint64 afterSeq) const;
+    // Any thread: a reader has taken starters (Since) since the server started, so a starter is worded for its player
+    bool HasReader() const { return _read.load(std::memory_order_relaxed); }
     // Groups-2 GR21, any thread: a copy of the real players online (a short list)
     std::vector<ObjectGuid> Listeners() const;
 
@@ -72,6 +74,7 @@ private:
                StarterRules::Scope toScope = StarterRules::Scope::Whisper, std::string_view detail = {});
 
     std::atomic<uint32> _online{0};
+    mutable std::atomic<bool> _read{false};
     mutable std::mutex _lock;
     std::vector<ObjectGuid> _listeners;
     StarterRules::Book _book;

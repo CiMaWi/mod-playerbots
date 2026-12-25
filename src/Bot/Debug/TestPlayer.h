@@ -71,6 +71,8 @@ public:
     // Invites a character as a client would (CMSG_GROUP_INVITE through the test player's session): the character's
     // answer decides; a bot's own trigger answers at once
     static bool HandleInviteCommand(ChatHandler* handler, char const* args);
+    // .playerbots testplayer guildinvite [as=<test player>] <character> (guilds WGU6b): the client's guild invite
+    static bool HandleGuildInviteCommand(ChatHandler* handler, char const* args);
     // The person's other client actions, each through the test player's session (GR10): "leave" leaves its group
     // (CMSG_GROUP_DISBAND), "decline" declines the pending invitation (CMSG_GROUP_DECLINE), "walk <x> <y> <z>|<place>"
     // walks to a point of its map or to a .tele place of it (a motion, no teleport), "quest <id>" (also "accept quest
@@ -168,6 +170,7 @@ private:
         bool ChannelChat(ChatHandler* handler, std::string const& channel, std::string const& text);
         bool GroupWith(ChatHandler* handler, std::string const& target);
         bool Invite(ChatHandler* handler, std::string const& target);
+        bool GuildInvite(ChatHandler* handler, std::string const& target);
         bool Leave(ChatHandler* handler);
         bool Decline(ChatHandler* handler);
         bool Wish(ChatHandler* handler, std::string const& botName, std::string const& word);

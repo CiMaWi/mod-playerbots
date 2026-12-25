@@ -210,6 +210,10 @@ public:
     void AnswerOffer(Player* bot, ObjectGuid petition);
     // World thread. A random bot invited the bot into a guild of the book: it joins or declines
     void AnswerInvite(Player* bot);
+    // World thread. A person invited the random bot into its guild, or offered it its guild charter: the bot answers by
+    // GuildRules::AnswerPerson, joins (signs) or declines, and says why
+    void AnswerPersonInvite(Player* bot, Player* person);
+    void AnswerPersonCharter(Player* bot, Player* person, ObjectGuid petition);
 
     // .playerbots guild list: the counters and every entry
     static bool HandleListCommand(ChatHandler* handler, char const* args);
