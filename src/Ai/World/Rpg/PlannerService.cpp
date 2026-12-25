@@ -540,13 +540,12 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     at.died = std::exchange(botAI->planner.died, false);
     at.stalled = std::exchange(botAI->planner.stalled, false);
     goals.stall = goals.stall || at.stalled;
-    // Groups and guilds WS17c (WS.48): a questing group's share replaces a running order at another stop at once, or
-    // at the end of the target the executor holds for it (RefreshRoute; TargetEnded in the planner's tick); an order
-    // at the share's first stop goes on. A help order is no exception any more: it too finishes its target first
+    // CN.70: a questing group's share ends an order given for another stop. An order this plan ends waits for the
+    // target the executor holds (RefreshRoute; TargetEnded in the planner's tick)
     bool const questing = botAI->planner.purposeBits & STATE_PURPOSE_KIND_BIT;
-    at.share = questing && QuestGroupBoard::Instance().ReadShare(bot->GetGUID().GetRawValue());
-    if (at.share)
-        at.targetInHand = TargetInHand(botAI, goals);
+    at.stopNumber = questing ? QuestGroupBoard::Instance().ReadShare(bot->GetGUID().GetRawValue()) : 0;
+    at.share = at.stopNumber != 0;
+    at.targetInHand = TargetInHand(botAI, goals);
     // A member's plan without a share (a new roster's plan is still being made) says nothing about the group's stop
     at.trip = questing && !at.share ? 0 : GroupTripOf(botAI);
     at.zone = ZoneOfNode;
@@ -882,7 +881,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
             if (asks)
                 SituationChanged(botAI);
         }
-    // Groups and guilds WS17c (WS.48): a running order a share replaces once the executor's target ends
+    // A running order a plan replaces once the executor's target ends
     // (OrderLeave::AtTargetEnd) is replaced when the executor holds no target any more
     if (state.goals && state.goals->route.state.leave == OrderLeave::AtTargetEnd)
     {

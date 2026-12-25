@@ -585,6 +585,9 @@ struct RouteGoal
     std::size_t next{0};  // into the held route's orders: those before it lie behind the bot; 0: before the first
     QuestOrderWhy why{};  // CN25b: why the order leaves, or will at the target's end; only the row reads it
     FarTrip trip;
+    // CN.70: the group's stop the running order was given for (QuestGroupBoard::ReadShare); 0: the bot's own. A share
+    // with another number ends the order (RefreshRoute)
+    std::uint64_t stopNumber{0};
     // Questing-4 QU34: the place in the held route (1-based; 0: none) of a running order that goes on though that route
     // begins elsewhere (RefreshRoute): it is passed over after the order's end
     std::size_t heldAt{0};
@@ -985,9 +988,10 @@ struct BotGoals
     bool situationChanged{false};  // level, zone, life or group changed since the last plan decided (MomentsOf)
     StoneRefused stoneRefused{StoneRefused::None};  // PY25: waits for its next try (NoteStoneStart, StoneWaits)
     bool orderEnded{false};                         // questing-4 QU34: the order a switch waited for ended since then
-    bool checkpoint{false};  // questing-4 QU35: a route order ended done since then (its field or its hand-ins)
-    bool stall{false};       // questing-4 QU35: the stall net asked since then (Planner::BotState::stalled)
-    bool group{false};       // groups and guilds WS13c (WS.34): the bot joined a questing group since then
+    bool checkpoint{false};       // questing-4 QU35: a route order ended done since then (its field or its hand-ins)
+    bool stall{false};            // questing-4 QU35: the stall net asked since then (Planner::BotState::stalled)
+    std::uint64_t stopNumber{0};  // CN.70: the newest plan's, for the orders it gives; 0: the plan is no group's share
+    bool group{false};            // groups and guilds WS13c (WS.34): the bot joined a questing group since then
     // Questing-4 QU37c: the route orders done (the variation draw's seed) and whether a variation was taken since the
     // last one; memory only, a logout starts both anew
     std::uint32_t ordersDone{0};
@@ -1200,11 +1204,11 @@ struct OrderAtPlan
     // between waiting there (KeptMinutes) and another stop
     bool emptied{false};
     bool stalled{false};  // the stall net (QU35)
-    // Groups-guilds WS17b (WS.48): the plan is a questing group's share, and the executor holds a target of the running
-    // order (a creature it fights, an object it opens). A share's route replaces a running order at another node than
-    // its first at once, or at that target's end (TargetEnded). A lone bot's plan sets neither: its rule is the one
-    // before
+    // The plan is a questing group's share, and which stop of which group it was made for (RouteGoal::stopNumber)
     bool share{false};
+    std::uint64_t stopNumber{0};
+    // The executor holds a target of the running order (a creature it fights, an object it opens): a plan that ends the
+    // order ends it when that target is finished (TargetEnded)
     bool targetInHand{false};
     // Planner-5 PY17a: what the new route's orders are tested against, as at an order's start (GivesOrder,
     // StartsOnMap): the open needs, the memory (TakePlan adds the danger entries newer than the plan) and the bot's
@@ -1225,20 +1229,6 @@ struct OrderAtPlan
 
     bool Breaks() const { return died || emptied || stalled; }
 };
-
-// Whether any quest the order works is one any order of the route works: a quest gone from the log has no need, so no
-// order of a fresh route names it
-inline bool QuestInRoute(Goals::RoutePlan const* route, QuestOrder const& order)
-{
-    if (!route)
-        return false;
-    for (QuestOrder const& other : route->orders)
-        for (QuestOrderNeed const& need : other.expected)
-            if (std::any_of(order.expected.begin(), order.expected.end(),
-                            [&need](QuestOrderNeed const& own) { return own.quest == need.quest; }))
-                return true;
-    return false;
-}
 
 // Whether the order still works a quest of the bot: one in its log, or a take or help need still open
 inline bool WorksQuest(OrderAtPlan const& at, QuestOrder const& order)
@@ -1275,23 +1265,31 @@ struct PlanLook
     bool goesOn{false};  // that order is the running one (GoesOnAs)
 };
 
+// The reasons that broke an order: each is told to one plan only (OrderAtPlan)
+constexpr bool IsBroken(QuestOrderWhy why)
+{
+    return why == QuestOrderWhy::SeenEmpty || why == QuestOrderWhy::Died || why == QuestOrderWhy::Stalled;
+}
+
 // A new plan's route replaces the held one (questing WQ18a). Its first order is the first it gives now (planner-5
 // PY17a: GivesOrder, StartsOnMap), not its front: the order a replaced one would be followed by, so no plan ends an
-// order and gives it again. A route that gives nothing now ends no order that still works a quest of the bot, except
-// at a breaking moment. The order that is running goes on when the new route's first order is it (GoesOnAs), and the
-// walk goes on behind it: a refreshed route never starts the running order again, which would begin its stay anew with
-// every plan. It does take that first order's needs (QT46: what has opened at its
-// node since it started, so it does not end done before it; the executor's copy follows,
-// NewRpgInternal::MarkOrderNeeds). A route that begins elsewhere waits for the running order's own end (questing-4
-// QU34, QU.20), and then its first order follows (NextOrder). It replaces the running order (the executor ends it by
-// that word) only at a breaking moment (OrderAtPlan), when the order no longer serves any quest of the new route, or
-// when the order began while this plan was asked (P2: it is this plan's to keep or replace). Each plan taken judges
-// anew. Groups-guilds WS17b (WS.48): a questing group's share (at.share) replaces an order at another node than its
-// first stop unless the executor holds a target, and then at that target's end; an order at the share's first node goes
-// on. Planner-7 PX2c: a trip to the group's far stop that is under way (at.trip) also goes on when the new stop lies in
-// the zone of its node. A replaced order leaves its trip (FarTrip::left, EndsLeftTrip). A share also leaves a trip that
-// no order holds, when it gives an order elsewhere. PX11 (PX.6): the bot's death is no breaking moment for a trip that
-// is kept, else a member would drop out of its group's order each time it dies on the way
+// order and gives it again. The order that is running goes on when the new route's first order is it (GoesOnAs), and
+// the walk goes on behind it: a refreshed route never starts the running order again, which would begin its stay anew
+// with every plan. It does take that first order's needs (QT46: what has opened at its node since it started, so it
+// does not end done before it; the executor's copy follows, NewRpgInternal::MarkOrderNeeds) and, from a share, its stop
+// number. A route that begins elsewhere waits for the running order's own end, and then its first order follows
+// (NextOrder; QU.20). It ends the running order only for a reason of CN.70:
+// - something broke it (OrderAtPlan::Breaks). It then leaves also at the plans after that one, which do not hear of the
+//   moment again, until one begins with it;
+// - nothing of it is left to do (WorksQuest). A quest the route merely leaves out is worked to the order's own end;
+// - its questing group's stop is over: the share's stop number is not the order's, and the share gives an order now;
+// - it began while this plan was asked (P2: it is this plan's to keep or replace).
+// The bot finishes the target in hand first (TargetEnded), unless it died.
+// Planner-7 PX2c: a trip to the group's far stop goes on when the share's stop is the same one, and while it is under
+// way (at.trip) also when the stop lies in the zone of its node. PX11 (PX.6): the bot's death does not break a trip
+// that is kept, else a member would drop out of its group's order each time it dies on the way. A replaced order leaves
+// its trip (FarTrip::left, EndsLeftTrip). A share also leaves a trip that no order holds, when it gives an order
+// elsewhere
 inline PlanLook RefreshRoute(BotGoals& goals, Goals::RoutePlan const* fresh, OrderAtPlan const& at = {})
 {
     RouteGoal& goal = goals.route;
@@ -1338,10 +1336,10 @@ inline PlanLook RefreshRoute(BotGoals& goals, Goals::RoutePlan const* fresh, Ord
     {
         goal.running->expected = first->expected;
         goal.running->party = first->party;  // groups-guilds WS16d-3: the executor's copy follows too
+        if (at.share)
+            goal.stopNumber = at.stopNumber;
     }
     goal.next = same ? look.given : 0;
-    bool const elsewhere =
-        at.share && goal.running && first && !same && !(goal.running->node && goal.running->node == first->node);
     // Groups and guilds WS20f2 (WS.84): a running trip to the group's stop (a far stop's order) goes on when the newer
     // share names the same stop (its first stop past a service stop in front); the share's order there comes after
     // the arrival (next 0)
@@ -1353,49 +1351,51 @@ inline PlanLook RefreshRoute(BotGoals& goals, Goals::RoutePlan const* fresh, Ord
         return zone && zone == at.zone(stop->node);
     };
     bool const tripKept = farRuns && !same && stop && (stop->node == goal.running->node || (ownTrip && sameZone()));
-    auto const ends = [&]()
+    bool const brokenBefore = goal.state.leave != OrderLeave::Stays && IsBroken(goal.why);
+    // CN25b: the row names the first reason that holds
+    auto const reason = [&]()
     {
-        return first ? provisional || !QuestInRoute(fresh, *goal.running) || (elsewhere && !at.targetInHand)
-                     : !WorksQuest(at, *goal.running);
-    };
-    bool const replaced = goal.running.has_value() && !same &&
-                          (at.emptied || at.stalled || (at.died && !tripKept) || (!tripKept && ends()));
-    bool const held = goal.running.has_value() && !same && !replaced;
-    bool const toTargetEnd = held && elsewhere && !tripKept;
-    // Questing-3 QT5a: any of the three ends the wait for the plan a far arrival asked for
-    TellOrder(goals, replaced      ? OrderEvent::PlanLeaves
-                     : toTargetEnd ? OrderEvent::PlanLeavesAtTargetEnd
-                                   : OrderEvent::PlanKeeps);
-    // CN25b: the test that fired, in the order above; a share that moved the stop names that before the route's reasons
-    auto const why = [&]()
-    {
+        if (!goal.running || same)
+            return QuestOrderWhy::None;
         if (at.emptied)
             return QuestOrderWhy::SeenEmpty;
         if (at.stalled)
             return QuestOrderWhy::Stalled;
         if (at.died && !tripKept)
             return QuestOrderWhy::Died;
-        if (!first)
+        if (brokenBefore)
+            return goal.why;
+        if (tripKept)
+            return QuestOrderWhy::None;
+        if (at.share && first && goal.stopNumber != at.stopNumber)
+            return QuestOrderWhy::StopMoved;
+        if (!WorksQuest(at, *goal.running))
             return QuestOrderWhy::NothingLeft;
-        if (elsewhere)
-            return first->stop == QuestStopKind::Service ? QuestOrderWhy::Visit : QuestOrderWhy::StopMoved;
-        return provisional ? QuestOrderWhy::Provisional : QuestOrderWhy::QuestGone;
+        return first && provisional ? QuestOrderWhy::Provisional : QuestOrderWhy::None;
     };
-    goal.why = replaced || toTargetEnd ? why() : QuestOrderWhy::None;
+    goal.why = reason();
+    bool const replaced = goal.why != QuestOrderWhy::None;
+    // Only an order at work holds a target
+    bool const toTargetEnd = replaced && !at.died && at.targetInHand && goal.state.order == OrderPhase::UnderWay &&
+                             !goal.state.aside && !goal.state.LeavesNow();
+    // Questing-3 QT5a: any of the three ends the wait for the plan a far arrival asked for
+    TellOrder(goals, toTargetEnd ? OrderEvent::PlanLeavesAtTargetEnd
+                     : replaced  ? OrderEvent::PlanLeaves
+                                 : OrderEvent::PlanKeeps);
     bool const left =
-        ownTrip ? replaced && !tripKept
+        ownTrip ? replaced
                 : at.trip && !goal.running && at.share && first && stop && stop->node != at.trip && !sameZone();
     goal.trip.left = left ? at.trip : 0;
     goal.heldAt = 0;
-    if (held && fresh)
+    if (fresh && goal.running && !same && (!replaced || toTargetEnd))
         for (std::size_t index = 0; index < fresh->orders.size() && !goal.heldAt; ++index)
             if (SameOrder(fresh->orders[index], *goal.running))
                 goal.heldAt = index + 1;
     return look;
 }
 
-// Groups-guilds WS17b (WS.48): the executor's target of a share's order held to that target's end (RefreshRoute) has
-// ended: the order is replaced now, as a take without a target in hand would have done. True: it was
+// The executor's target of an order held to that target's end (RefreshRoute) has ended: the order is replaced now, as a
+// take without a target in hand would have done. True: it was
 inline bool TargetEnded(BotGoals& goals)
 {
     if (goals.route.state.leave != OrderLeave::AtTargetEnd)
@@ -1419,6 +1419,7 @@ inline PlanLook TakePlan(BotGoals& goals, std::shared_ptr<Goals::GoalPlan const>
                      [](Goals::Option const& option) { return option.reason == Goals::BOUND_HEARTH_REASON; }))
         goals.stoneRefused = StoneRefused::None;
     goals.planMs = planMs;
+    goals.stopNumber = at.share ? at.stopNumber : 0;
     at.memory = HeldPlanMemory(goals, std::move(at.memory),
                                at.alone);  // against this plan's time, as its orders' starts read it
     PlanLook const look = RefreshRoute(goals, goals.plan ? &goals.plan->route : nullptr, at);
@@ -2090,6 +2091,7 @@ inline RouteNext AdvanceRoute(BotGoals& goals, std::function<bool(QuestOrderNeed
             if (!GivesOrder(order, open, memory))
                 continue;
             goal.running = order;
+            goal.stopNumber = goals.stopNumber;
             TellOrder(goals, OrderEvent::Given);
             return {RouteStep::Order, &order};
         }

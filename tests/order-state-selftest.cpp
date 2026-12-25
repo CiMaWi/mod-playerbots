@@ -417,7 +417,8 @@ struct Chain
         // A target in hand at the group's far stop, and that stop left for another, are rare in a chain without help
         bool const atFarStop = Works() && goals.route.running->stop == QuestStopKind::Far;
         at.share = random.Percent(atFarStop ? 90 : 45);
-        at.targetInHand = at.share && Works() && random.Percent(atFarStop ? 90 : 60);
+        at.stopNumber = at.share ? 1 + random.Below(3) : 0;
+        at.targetInHand = Works() && random.Percent(atFarStop ? 90 : 60);
         at.open = OpenNeeds();
         at.memory = SomeMemory();
         at.mapId = map;

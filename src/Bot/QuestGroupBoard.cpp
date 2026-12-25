@@ -374,6 +374,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                     share.route = published->shares[i];
                     share.version = published->version;
                     own.shared = true;
+                    own.askedStop = published->stopNumber;
                     own.askedAway = (published->away >> i) & 1;
                 }
         }
@@ -660,6 +661,8 @@ void QuestGroupBoard::Publish(uint32 group, uint64 job, uint64 token, bool movin
         else
             entry.stop.heldFar.reset();
     }
+    // A plan asked before its stop was over leads to the stop just left: that one's number
+    published->stopNumber = first && !entry.stop.hold.Held().node ? entry.stopEnds : entry.stopEnds + 1;
     if (change.reopened)
         ++entry.inputSeq;  // the stop left is open again: the next plan may lead there
     if (moving)
@@ -1053,19 +1056,21 @@ void QuestGroupBoard::NoteServiceFailed(uint64 member, uint32 entry)
     ++group->inputSeq;
 }
 
-bool QuestGroupBoard::ReadShare(uint64 member) const
+uint64 QuestGroupBoard::ReadShare(uint64 member) const
 {
     if (!_members.load(std::memory_order_relaxed))
-        return false;
+        return 0;
     std::lock_guard<std::mutex> lock(_state->mutex);
     auto const group = _state->memberGroup.find(member);
     if (group == _state->memberGroup.end())
-        return false;
+        return 0;
     auto const found = _state->groups.find(group->second);
     if (found == _state->groups.end())
-        return false;
+        return 0;
     auto const own = found->second.members.find(member);
-    return own != found->second.members.end() && own->second.shared;
+    if (own == found->second.members.end() || !own->second.shared)
+        return 0;
+    return uint64(group->second) << 32 | own->second.askedStop;
 }
 
 void QuestGroupBoard::Forget(uint32 group, uint32 code)

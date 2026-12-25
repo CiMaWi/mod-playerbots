@@ -121,6 +121,9 @@ struct QuestGroupBoard::Published
     // Set at the publish: the newest of the group's events (Entry::events), so a member that took no plan of a wait, of
     // its move or of a stop's end still writes each once
     uint32 events = 0;
+    // Set at the publish (CN.70): the number of the group's stop this plan leads to, the count of its stops over before
+    // that one plus one. A new roster goes on counting, so its members keep their orders
+    uint32 stopNumber = 0;
     // WS17c: whether a present member, and an away one, has own work at its first stop (the hold's facts), the clocks
     // its job read
     bool presentWork = false;
@@ -167,6 +170,7 @@ struct QuestGroupBoard::State
         // The plan its newest job read: whether it held a share of it, whether the member was away in it and the
         // group's events then (Published::events); the event it wrote its rows up to
         bool shared = false;
+        uint32 askedStop = 0;  // that share's stop number (Published::stopNumber)
         bool askedAway = false;
         uint32 askedEvents = 0;
         uint32 heldEvents = 0;

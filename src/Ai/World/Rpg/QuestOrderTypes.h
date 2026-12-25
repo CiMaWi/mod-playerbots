@@ -361,8 +361,8 @@ constexpr std::uint8_t ORDER_KEPT_WORKING = 2;
 constexpr std::uint8_t ORDER_ROUTE_REPLACED = 4;
 
 // Consolidation-4 CN25b: why an order ended short of its own end, for its QuestOrder row alone (no rule reads it). A
-// newer plan replaced it (1-7), a group share that begins at another node than the order's did (8, 9: a visit first,
-// another stop; the group's own stop may stand) or another status took the bot (10, 11)
+// newer plan replaced it (1-7), its group's stop gives way to a visit or is over (8, 9) or another status took the bot
+// (10, 11). QuestGone is in old logs only: a newer plan ends no order for a quest it leaves out (CN.70)
 enum class QuestOrderWhy : std::uint8_t
 {
     None = 0,
