@@ -16,6 +16,7 @@
 #include "ArenaStart.h"
 #include "Battleground.h"
 #include "BattlegroundDS.h"
+#include "BotMotion.h"
 #include "BotTactics.h"
 #include "BotTravel.h"
 #include "CheckMountStateAction.h"
@@ -124,6 +125,33 @@ void OrderGroundPoint(MotionMaster& mm, Player const& bot, float x, float y, flo
     else
         mm.MovePoint(0, x, y, z, forced, 0.0f, 0.0f, true, false);
 }
+
+BotMotionRules::Order PlaceOrder(BotMotionRules::Word word, float x, float y, float z, MovementPriority priority)
+{
+    BotMotionRules::Order order;
+    order.word = word;
+    order.place = {x, y, z};
+    order.priority = priority;
+    return order;
+}
+
+BotMotionRules::Order UnitOrder(BotMotionRules::Word word, WorldObject const* target, float distance, float angle)
+{
+    BotMotionRules::Order order;
+    order.word = word;
+    order.target = target ? target->GetGUID().GetRawValue() : 0;
+    order.distance = distance;
+    order.angle = angle;
+    return order;
+}
+
+// Tells the door what a wrapper launched (BotMotion.h), after the launch: the order's number is then the new one
+void NoteLaunch(PlayerbotAI* botAI, MovementAction& action, Unit const& mover, BotMotionRules::Order order)
+{
+    order.owner = BotMotionRules::Owner::Action;
+    order.kind = action.WalkKind();
+    BotMotion::NoteLaunch(botAI, mover, order, action.getName());
+}
 }  // namespace
 
 MovementAction::MovementAction(PlayerbotAI* botAI, std::string const name) : Action(botAI, name)
@@ -165,6 +193,7 @@ bool MovementAction::JumpTo(uint32 mapId, float x, float y, float z, MovementPri
     MotionMaster& mm = *bot->GetMotionMaster();
     mm.Clear();
     mm.MoveJump(x, y, z, speed, speed, 1);
+    NoteLaunch(botAI, *this, *bot, PlaceOrder(BotMotionRules::Word::Jump, x, y, z, priority));
     AI_VALUE(LastMovement&, "last movement").Set(mapId, x, y, z, bot->GetOrientation(), 1000, priority);
     return true;
 }
@@ -377,9 +406,10 @@ void EndNaturalWalk(PlayerbotAI* botAI, Player* bot)
 
 // G2c: MoveTo's natural path where NaturalPathHere says so: a walked short leg out of combat, a hop along a run in a
 // fight (the chase or the kite repeats its move after the landing), or the wandering (and curved) path, sent through
-// MoveSplinePath; false sends the straight mmap path as before
+// MoveSplinePath; false sends the straight mmap path as before. A hop makes `order` the jump that it launched
 bool NaturalPathMove(PlayerbotAI* botAI, Player* bot, AiObjectContext* context, PathGenerator const& way, uint32 mapId,
-                     float x, float y, float z, float distance, MovementPriority priority, bool lessDelay)
+                     float x, float y, float z, float distance, MovementPriority priority, bool lessDelay,
+                     BotMotionRules::Order& order)
 {
     uint32 const nowMs = getMSTime();
     if (!NaturalPathHere(botAI, nowMs))
@@ -443,6 +473,7 @@ bool NaturalPathMove(PlayerbotAI* botAI, Player* bot, AiObjectContext* context, 
         {
             mm.Clear();
             mm.MoveJump(hop.Land.X, hop.Land.Y, hop.Land.Z, hop.SpeedXY, hop.SpeedZ);
+            order = PlaceOrder(BotMotionRules::Word::Jump, hop.Land.X, hop.Land.Y, hop.Land.Z, priority);
             lastMove.Set(mapId, hop.Land.X, hop.Land.Y, hop.Land.Z, bot->GetOrientation(),
                          static_cast<float>(hop.AirMs), priority);
             state.NextHopMs = PathNextDueMs(nowMs, state.Params.HopEveryMs, PathHash(guid, nowMs, 2));
@@ -649,6 +680,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         {
             Steering::NoteMade(botAI, WalkKind());
             DoMovePoint(vehicleBase, x, y, z, generatePath, backwards);
+            NoteLaunch(botAI, *this, *vehicleBase, PlaceOrder(BotMotionRules::Word::Move, x, y, z, priority));
             float speed = backwards ? vehicleBase->GetSpeed(MOVE_RUN_BACK) : vehicleBase->GetSpeed(MOVE_RUN);
             float delay = IN_MILLISECONDS * (distance / speed);
             if (lessDelay)
@@ -673,6 +705,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
 
             Steering::NoteMade(botAI, WalkKind());
             DoMovePoint(bot, x, y, z, generatePath, backwards, ownWay);
+            NoteLaunch(botAI, *this, *bot, PlaceOrder(BotMotionRules::Word::Move, x, y, z, priority));
             float delay = IN_MILLISECONDS * MoveDelay(distance, backwards);
             if (lessDelay)
             {
@@ -719,12 +752,18 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
             // bot->CastStop();
 
             Steering::NoteMade(botAI, WalkKind());
+            BotMotionRules::Order order = PlaceOrder(BotMotionRules::Word::Move, x, y, modifiedZ, priority);
             // G2c: the natural path (a walked leg, a hop or the wandering path) where NaturalPathHere says so
             if (!backwards && sPlayerbotAIConfig.NaturalPath.Enable &&
-                NaturalPathMove(botAI, bot, context, *way, mapId, x, y, modifiedZ, distance, priority, lessDelay))
+                NaturalPathMove(botAI, bot, context, *way, mapId, x, y, modifiedZ, distance, priority, lessDelay,
+                                order))
+            {
+                NoteLaunch(botAI, *this, *bot, order);
                 return true;
+            }
 
             DoMovePoint(bot, x, y, modifiedZ, generatePath, backwards, way);
+            NoteLaunch(botAI, *this, *bot, order);
             float delay = IN_MILLISECONDS * MoveDelay(distance, backwards);
             if (lessDelay)
             {
@@ -1381,6 +1420,7 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         bot->GetMotionMaster()->Clear();
 
     bot->GetMotionMaster()->MoveFollow(target, distance, angle);
+    NoteLaunch(botAI, *this, *bot, UnitOrder(BotMotionRules::Word::Follow, target, distance, angle));
     return true;
 }
 
@@ -1402,6 +1442,7 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance)
         Steering::NoteMade(botAI, WalkKind());
         // vehicle->GetMotionMaster()->Clear();
         vehicle->GetBase()->GetMotionMaster()->MoveChase((Unit*)obj, 30.0f);
+        NoteLaunch(botAI, *this, *vehicle->GetBase(), UnitOrder(BotMotionRules::Word::Chase, obj, 30.0f, 0.0f));
         return true;
     }
 
@@ -1415,6 +1456,7 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance)
 
     // bot->GetMotionMaster()->Clear();
     bot->GetMotionMaster()->MoveChase((Unit*)obj, distance);
+    NoteLaunch(botAI, *this, *bot, UnitOrder(BotMotionRules::Word::Chase, obj, distance, 0.0f));
 
     // TODO shouldnt this use "last movement" value?
     WaitForReach(bot->GetExactDist2d(obj) - distance);

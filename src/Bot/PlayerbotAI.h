@@ -173,6 +173,11 @@ namespace Steering
 struct Store;
 }
 
+namespace BotMotion
+{
+struct Store;
+}
+
 namespace EnemyPicture
 {
 struct Store;
@@ -960,6 +965,8 @@ public:
     std::unique_ptr<HiddenMemory::Store, HiddenMemory::Free> hidden;
     // The steering layer's list, clock and order (Steering.h), at its first entries; not saved
     std::unique_ptr<Steering::Store> steering;
+    // The record of the bot's last movement order (BotMotion.h), at its first launch; not saved
+    std::unique_ptr<BotMotion::Store> motion;
     // The group's claims (GroupClaims.h, CF.125): the bot's presses that claim a cast or a unit, made at its first such
     // press; a reader never makes it; not saved
     std::unique_ptr<GroupClaims::Store> groupClaims;

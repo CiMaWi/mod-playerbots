@@ -34,6 +34,7 @@
 #include "BotEvents.h"
 #include "BotKind.h"
 #include "BotKindRules.h"
+#include "BotMotion.h"
 #include "BotRpgState.h"
 #include "BotSkill.h"
 #include "BotStepRows.h"
@@ -603,6 +604,10 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         NoteReturn(this, "invalid_state");
         return;
     }
+
+    // How the bot's last movement order stands, before a step of this update gives a new one (BotMotion.h)
+    if (motion)
+        BotMotion::Update(*motion, *bot);
 
     // A slow update names its longest timed part (StallLog.h): the parts before the engine have rows of their own
     StallScope const updateScope("PlayerbotAI::UpdateAI", nullptr, bot);
