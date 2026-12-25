@@ -2773,6 +2773,22 @@ void RouteNoLoop()
           "ends the guard is for)");
 }
 
+// A far goal's step as StartFar gives it: its order taken at the first one
+RouteNext StepAlone(BotGoals& goals, std::uint32_t node, NodeMemory const& memory,
+                    std::function<bool(QuestOrder const&)> const& arrived, FailedAt const& at)
+{
+    if (!goals.route.trip.alone && !TakeFarOrder(goals, node, memory))
+        return {};
+    return NextFar(goals, memory, arrived(*goals.route.trip.order), at);
+}
+
+// A member's step to its group's far stop as StartFarStop gives it
+RouteNext StepToStop(BotGoals& goals, QuestOrder const& order, bool arrived)
+{
+    TakeFarStop(goals, order);
+    return NextFar(goals, {}, arrived, {});
+}
+
 // Questing-3 QT3b (PLAN 4 point 2, design 6): the far goal's walk (NextFar): a trip to its order's place first, the
 // order once on arrival and never from another map, then done; a trip that ended short is remembered and not given
 // again; newer plans leave its order alone; the near route passes over an order of another map; the keys, the goal
@@ -2812,7 +2828,7 @@ void FarRoute()
         return order.mapId == bot.map && dx * dx + dy * dy <= FAR_ARRIVED_YARDS * FAR_ARRIVED_YARDS;
     };
     auto const step = [&](BotGoals& goals, std::uint32_t node, NodeMemory const& memory)
-    { return NextFar(goals, node, memory, arrived, FailedWhen(LOG0, NOW)); };
+    { return StepAlone(goals, node, memory, arrived, FailedWhen(LOG0, NOW)); };
     auto const is = [](RouteNext const& next, RouteStep kind, QuestOrder const& order)
     { return next.step == kind && next.order && SameOrder(*next.order, order); };
     auto const shut = [](NodeMemory const& memory, std::uint32_t node)
@@ -2846,7 +2862,7 @@ void FarRoute()
         Active const& held = goals.slot.Query();
         bool const rekeyed = held.target == 0 && held.reason == Goals::ROUTE_REASON && !IsFarRoute(held) &&
                              RunsRoute(held) && goals.run.key == GoalKey(nearGoal, Executor::Route) &&
-                             !goals.route.farOrder && goals.route.state.AwaitsPlan() && !AwaitsPlan(goals);
+                             !goals.route.trip.alone && goals.route.state.AwaitsPlan() && !AwaitsPlan(goals);
         bool const again = is(NextOrderOnMap(goals, anyOpen, none, 1, true), RouteStep::Order, f);
         goals.slot.Set(GoalOf(Goals::GoalKind::Hearth, 6791, Source::Planner));  // the bind's interlude
         bool const resumed = goals.slot.End(NOW) && goals.slot.Query().target == 0 && RunsRoute(goals.slot.Query());
@@ -3003,7 +3019,7 @@ void FarRoute()
     {
         BotGoals goals;
         TakePlan(goals, RouteOf({a}), 1000);  // a plan without that far route
-        bool const noFar = step(goals, f.node, none).step == RouteStep::Done && !goals.route.farOrder;
+        bool const noFar = step(goals, f.node, none).step == RouteStep::Done && !goals.route.trip.alone;
         Check(noFar, "far (QT3b): a plan without the far node's route starts nothing");
     }
 
@@ -3028,7 +3044,7 @@ void FarRoute()
         bot = {0, 0.0f, 0.0f};
         step(underWay, f.node, none);
         PlanLook const farLook = TakePlan(underWay, RouteOf({f, a}), 2000);
-        bool const leftAlone = !OrderReplaced(underWay) && underWay.route.farOrder && !KeptMinutes(underWay, farLook);
+        bool const leftAlone = !OrderReplaced(underWay) && underWay.route.trip.alone && !KeptMinutes(underWay, farLook);
         Check(kept && sameFirst && otherFirst && leftAlone,
               "far (QT3b, QT5a): plans taken under way leave the far order alone; after arrival the order is the near "
               "route's, kept by a route that begins with it and replaced by one that does not (mutants: RefreshRoute "
@@ -3132,7 +3148,7 @@ void FarRoute()
 // survives a stop's end, a failed stop, a newer plan, a remembered stop and a stop whose start was refused; a stop the
 // bot was taken from is given again at most FAR_TRIPS times, so the stops end; the trip's count is the trip's alone
 // Groups and guilds WS18h (WS.66): a questing member's order at its group's far stop. NextOrderOnMap gives it on any
-// map; NextFarStop trips while not there, at most FAR_TRIPS when an interlude takes it, fails a trip that ended short
+// map; NextFar trips while not there, at most FAR_TRIPS when an interlude takes it, fails a trip that ended short
 // by itself, and gives the order on arrival with the arrival's row once; a new far stop counts anew
 void MemberFarStop()
 {
@@ -3164,39 +3180,39 @@ void MemberFarStop()
     {
         BotGoals goals;
         goals.run.running = true;
-        FarStopNext const first = NextFarStop(goals, far, false);
-        FarStopNext const shortEnd = NextFarStop(goals, far, false);  // the trip ended by itself short of the place
-        FarStopNext const fresh = NextFarStop(goals, far, false);     // the counts were dropped with the failure
-        Check(first.step == FarStopStep::Trip && first.trips == 1 && shortEnd.step == FarStopStep::Failed &&
-                  shortEnd.trips == 1 && fresh.step == FarStopStep::Trip && fresh.trips == 1,
+        RouteNext const first = StepToStop(goals, far, false);
+        RouteNext const shortEnd = StepToStop(goals, far, false);  // the trip ended by itself short of the place
+        RouteNext const fresh = StepToStop(goals, far, false);     // the counts were dropped with the failure
+        Check(first.step == RouteStep::Trip && first.trips == 1 && shortEnd.step == RouteStep::Failed &&
+                  shortEnd.trips == 1 && fresh.step == RouteStep::Trip && fresh.trips == 1,
               "far stop: a trip that ends short by itself fails the order (mutant: given again)");
     }
     {
         BotGoals goals;
         goals.run.running = true;
         std::size_t trips = 0;
-        FarStopNext next = NextFarStop(goals, far, false);
-        while (next.step == FarStopStep::Trip && trips < 10)
+        RouteNext next = StepToStop(goals, far, false);
+        while (next.step == RouteStep::Trip && trips < 10)
         {
             ++trips;
             goals.run.outside = true;  // an interlude took the member from each trip
-            next = NextFarStop(goals, far, false);
+            next = StepToStop(goals, far, false);
         }
-        Check(trips == FAR_TRIPS && next.step == FarStopStep::Failed,
+        Check(trips == FAR_TRIPS && next.step == RouteStep::Failed,
               "far stop: trips taken over by interludes are given again, at most FAR_TRIPS (mutant: no bound)");
     }
     {
         BotGoals goals;
         goals.run.running = true;
-        NextFarStop(goals, far, false);
-        FarStopTripNotStarted(goals);  // dead or in flight: not counted
-        FarStopNext const counted = NextFarStop(goals, far, false);
-        FarStopNext const arrived = NextFarStop(goals, far, true);
-        FarStopNext const again = NextFarStop(goals, far, true);  // given again after an interlude, there
-        FarStopNext const newStop = NextFarStop(goals, other, false);
-        Check(counted.step == FarStopStep::Trip && counted.trips == 1 && arrived.step == FarStopStep::Order &&
-                  arrived.arrivedNow && arrived.trips == 1 && again.step == FarStopStep::Order && !again.arrivedNow &&
-                  newStop.step == FarStopStep::Trip && newStop.trips == 1,
+        StepToStop(goals, far, false);
+        FarTripNotStarted(goals);  // dead or in flight: not counted
+        RouteNext const counted = StepToStop(goals, far, false);
+        RouteNext const arrived = StepToStop(goals, far, true);
+        RouteNext const again = StepToStop(goals, far, true);  // given again after an interlude, there
+        RouteNext const newStop = StepToStop(goals, other, false);
+        Check(counted.step == RouteStep::Trip && counted.trips == 1 && arrived.step == RouteStep::Order &&
+                  arrived.arrivedNow && arrived.trips == 1 && again.step == RouteStep::Order && !again.arrivedNow &&
+                  newStop.step == RouteStep::Trip && newStop.trips == 1,
               "far stop: a trip not started is not counted; there, the order with one arrival row; a new far stop "
               "counts anew");
     }
@@ -3215,13 +3231,13 @@ void FarStopArrival()
         goals.run.running = true;
         if (dangerBefore)
             NoteStatusEnd(goals, StatusEnd::Outcome::Danger, true);
-        NextFarStop(goals, far, false);
+        StepToStop(goals, far, false);
         endsArrived(goals);
-        FarStopNext const there = NextFarStop(goals, far, false);  // over FAR_ARRIVED_YARDS from the node
-        endsArrived(goals);                                        // a later near order's own end
-        FarStopNext const again = NextFarStop(goals, far, false);
-        Check(there.step == FarStopStep::Order && there.arrivedNow && there.trips == 1 &&
-                  again.step == FarStopStep::Trip && again.trips == 1,
+        RouteNext const there = StepToStop(goals, far, false);  // over FAR_ARRIVED_YARDS from the node
+        endsArrived(goals);                                     // a later near order's own end
+        RouteNext const again = StepToStop(goals, far, false);
+        Check(there.step == RouteStep::Order && there.arrivedNow && there.trips == 1 && again.step == RouteStep::Trip &&
+                  again.trips == 1,
               dangerBefore
                   ? "far stop (h-1): the same after an earlier danger end (mutant: the trip keeps the judged end)"
                   : "far stop (h-1, f-3): a trip that itself ended arrived is there, and a near order's end "
@@ -3230,18 +3246,18 @@ void FarStopArrival()
     {
         BotGoals goals;
         goals.run.running = true;
-        NextFarStop(goals, far, false);
+        StepToStop(goals, far, false);
         NoteStatusEnd(goals, StatusEnd::Outcome::Stuck, true);
-        Check(NextFarStop(goals, far, false).step == FarStopStep::Failed,
+        Check(StepToStop(goals, far, false).step == RouteStep::Failed,
               "far stop (h-1): a trip that got stuck still fails the order");
     }
     {
         BotGoals goals;
         goals.run.running = true;
-        NextFarStop(goals, far, false);
-        NextFarStop(goals, far, true);
-        FarStopNext const back = NextFarStop(goals, far, false);
-        Check(back.step == FarStopStep::Trip && back.trips == 1,
+        StepToStop(goals, far, false);
+        StepToStop(goals, far, true);
+        RouteNext const back = StepToStop(goals, far, false);
+        Check(back.step == RouteStep::Trip && back.trips == 1,
               "far stop (f-3): the same stop later in the goal begins with a trip (mutant: failed before any trip)");
     }
 }
@@ -3289,7 +3305,7 @@ void GroupTripEnds()
         TakePlan(goals, planOf({trip}), 1000);
         goals.run.running = true;
         NextOrderOnMap(goals, anyOpen, none, 0, true);
-        NextFarStop(goals, trip, false);
+        StepToStop(goals, trip, false);
         return goals;
     };
     OrderAtPlan share;
@@ -3432,8 +3448,8 @@ void GroupTripEnds()
     RouteNext const next = NextOrderOnMap(ended, anyOpen, none, 0, true);
     bool const follows = next.order && next.order->node == elsewhere.node;
     ContinueRun(ended);
-    FarStopNext const later = NextFarStop(ended, trip, false);
-    Check(!remembered && !ended.stallRow && !asks && follows && later.step == FarStopStep::Trip && later.trips == 1,
+    RouteNext const later = StepToStop(ended, trip, false);
+    Check(!remembered && !ended.stallRow && !asks && follows && later.step == RouteStep::Trip && later.trips == 1,
           "PX2c: a left trip's end remembers nothing and asks no plan, the new first order follows, and the old stop "
           "later is a first trip (mutant: the trips not forgotten, so it fails at once)");
     // The same where an interlude took the bot from the trip before the plan came
@@ -3443,7 +3459,7 @@ void GroupTripEnds()
     TakePlan(taken, planOf({elsewhere, trip}), 2000, errand);
     NextOrderOnMap(taken, anyOpen, none, 0, true);
     ContinueRun(taken);
-    Check(NextFarStop(taken, trip, false).step == FarStopStep::Trip,
+    Check(StepToStop(taken, trip, false).step == RouteStep::Trip,
           "PX2c: an order replaced while an interlude ran forgets its trips too");
 
     // Between two shares (a new roster) a member's plan is its own route: the trip goes on, and the next share decides
@@ -3494,7 +3510,7 @@ void FarStops()
     bool there = false;
     auto const arrived = [&there](QuestOrder const&) { return there; };
     auto const step = [&](BotGoals& goals, NodeMemory const& memory)
-    { return NextFar(goals, f.node, memory, arrived, FailedWhen(LOG0, NOW)); };
+    { return StepAlone(goals, f.node, memory, arrived, FailedWhen(LOG0, NOW)); };
     auto const is = [](RouteNext const& next, RouteStep kind, QuestOrder const& order)
     { return next.step == kind && next.order && SameOrder(*next.order, order); };
     Active farGoal = GoalOf(Goals::GoalKind::Quest, f.node, Source::Planner);
@@ -3512,19 +3528,19 @@ void FarStops()
     };
     auto const farHeld = [&f](BotGoals const& goals)
     {
-        return goals.route.farOrder && SameOrder(*goals.route.farOrder, f) && goals.slot.Query().target == f.node &&
+        return goals.route.trip.alone && SameOrder(*goals.route.trip.order, f) && goals.slot.Query().target == f.node &&
                IsFarRoute(goals.slot.Query());
     };
     {
         BotGoals goals = start({s1, s2});
         bool const first = is(step(goals, none), RouteStep::Stop, s1) && goals.route.running &&
-                           SameOrder(*goals.route.running, s1) && farHeld(goals) && goals.route.farTrips == 0;
+                           SameOrder(*goals.route.running, s1) && farHeld(goals) && goals.route.trip.trips == 0;
         bool const ends = EndRouteOrder(goals, s1, QuestOrderEnd::Done, FailedWhen(LOG0, NOW)) || !goals.route.running;
         TakePlan(goals, farPlan({}), 2000);  // the plan the stop's end asked for, without stops: the queue stays
-        bool const kept = farHeld(goals) && goals.route.farStops.size() == 2 && goals.route.farStop == 1;
+        bool const kept = farHeld(goals) && goals.route.trip.handIns.size() == 2 && goals.route.trip.nextHandIn == 1;
         bool const second = is(step(goals, none), RouteStep::Stop, s2) && farHeld(goals);
         FailRouteOrder(goals, s2, StatusEnd::Outcome::Abandoned, "no_walk", FailedWhen(LOG0, NOW));
-        bool const trip = is(step(goals, none), RouteStep::Trip, f) && goals.route.farTrips == 1 &&
+        bool const trip = is(step(goals, none), RouteStep::Trip, f) && goals.route.trip.trips == 1 &&
                           !goals.route.running && farHeld(goals);
         there = true;
         bool const order = is(step(goals, none), RouteStep::Order, f) && goals.route.state.AwaitsPlan();
@@ -3544,7 +3560,7 @@ void FarStops()
         }
         bool const again = given == FAR_TRIPS && is(next, RouteStep::Stop, s2) && farHeld(goals);
         DropOrder(goals);  // s2's start refused (StartFar): passed over
-        bool const refused = is(step(goals, none), RouteStep::Trip, f) && goals.route.farTrips == 1;
+        bool const refused = is(step(goals, none), RouteStep::Trip, f) && goals.route.trip.trips == 1;
         Check(again && refused,
               "far stops (PT4): a stop the bot was taken from is given again, at most FAR_TRIPS times, then the next; "
               "one whose start was refused is passed over for the trip: the stops end (mutant: given again forever)");
@@ -3585,7 +3601,7 @@ void FarTripHolds()
     bool there = false;
     auto const arrived = [&there](QuestOrder const&) { return there; };
     auto const step = [&](BotGoals& goals)
-    { return NextFar(goals, f.node, none, arrived, FailedWhen(LOG0, NOW)).step; };
+    { return StepAlone(goals, f.node, none, arrived, FailedWhen(LOG0, NOW)).step; };
     Active farGoal = GoalOf(Goals::GoalKind::Quest, f.node, Source::Planner);
     farGoal.targetType = Goals::TargetType::Route;
     farGoal.reason = Goals::ROUTE_FAR_REASON;

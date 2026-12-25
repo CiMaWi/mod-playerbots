@@ -338,7 +338,8 @@ struct Chain
                                     ? 20
                                     : 2))  // the service's tick, whatever the bot does
             TargetEnded(goals);
-        else if (goals.route.running && (goals.route.farOrder || goals.route.state.AwaitsPlan()) && random.Percent(10))
+        else if (goals.route.running && (goals.route.trip.alone || goals.route.state.AwaitsPlan()) &&
+                 random.Percent(10))
         {
             BreakOrder(goals);  // nobody told that the bot was taken away
             Lose();
@@ -388,7 +389,7 @@ struct Chain
     }
 
     // The group's trip under way is a status of its own: no order runs in it
-    bool GroupTrip() const { return runs && trip && goals.route.running && !goals.route.farOrder; }
+    bool GroupTrip() const { return runs && trip && goals.route.running && !goals.route.trip.alone; }
 
     // The running order works at its place or walks there
     bool Works() const { return runs && !trip && goals.route.running; }
@@ -402,7 +403,7 @@ struct Chain
             plan->route.orders.push_back(NearOrder(random.Below(PLACES)));
             plan->route.orders.back().pricedMinutes = static_cast<float>(1 + random.Below(9));
         }
-        if (goals.route.running && !goals.route.farOrder && random.Percent(40))  // plans often keep the order
+        if (goals.route.running && !goals.route.trip.alone && random.Percent(40))  // plans often keep the order
             plan->route.orders.insert(plan->route.orders.begin() + random.Below(stops + 1), *goals.route.running);
         Goals::RoutePlan away;
         away.orders = {OrderOf(FAR_PLACES, 1)};
@@ -487,9 +488,9 @@ struct Chain
         auto& route = goals.route;
         if (trip)
         {
-            if (route.tripLeft && route.running && random.Percent(70))  // EndLeftTrip
+            if (route.trip.left && route.running && random.Percent(70))  // EndLeftTrip
             {
-                route.tripLeft = 0;
+                route.trip.left = 0;
                 QuestOrder const order = *route.running;
                 EndRouteOrder(goals, order, QuestOrderEnd::Replaced, Now(), false);
             }
@@ -545,7 +546,7 @@ struct Chain
     // StartRoute
     void Start()
     {
-        if (goals.route.farOrder)
+        if (goals.route.trip.alone)
         {
             StartFar();
             return;
@@ -567,17 +568,18 @@ struct Chain
 
     void StartFarStop(QuestOrder const& order, std::optional<QuestOrder> const& before)
     {
-        auto const next = NextFarStop(goals, order, random.Percent(30));
-        if (next.step == FarStopStep::Failed)
+        TakeFarStop(goals, order);
+        auto const next = NextFar(goals, {}, random.Percent(30), Now());
+        if (next.step == RouteStep::Failed)
         {
             EndRouteOrder(goals, order, QuestOrderEnd::Time, Now(), false);
             return;
         }
-        bool const onTrip = next.step == FarStopStep::Trip;
+        bool const onTrip = next.step == RouteStep::Trip;
         if (random.Percent(15))
         {
             if (onTrip)
-                FarStopTripNotStarted(goals);
+                FarTripNotStarted(goals);
             OrderNotStarted(goals);
         }
         else
@@ -589,8 +591,10 @@ struct Chain
         while (true)
         {
             bool const there = random.Percent(10);
-            auto const next =
-                NextFar(goals, FAR_PLACES + 1, SomeMemory(), [there](QuestOrder const&) { return there; }, Now());
+            NodeMemory const memory = SomeMemory();
+            if (!goals.route.trip.alone && !TakeFarOrder(goals, FAR_PLACES + 1, memory))
+                return;
+            auto const next = NextFar(goals, memory, there, Now());
             if (next.step == RouteStep::Done)
                 return;
             bool const refused = random.Percent(20);
@@ -631,9 +635,9 @@ struct Chain
 bool Agrees(RouteGoal const& route)
 {
     OrderState const& state = route.state;
-    bool const onGroupTrip = route.running && route.running->stop == QuestStopKind::Far && route.farStopTrips > 0;
-    return state.HasOrder() == route.running.has_value() &&
-           (state.goal == Phase::FarTrip) == route.farOrder.has_value() &&
+    bool const onGroupTrip =
+        route.running && route.running->stop == QuestStopKind::Far && !route.trip.alone && route.trip.trips > 0;
+    return state.HasOrder() == route.running.has_value() && (state.goal == Phase::FarTrip) == route.trip.alone &&
            (state.HasOrder() || (state.leave == OrderLeave::Stays && !state.aside)) &&
            (state.order != Phase::FarTrip || onGroupTrip) && (!state.aside || route.left);
 }

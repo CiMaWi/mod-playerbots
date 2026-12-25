@@ -231,7 +231,7 @@ void EndLeftTrip(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals)
     bool const carried = bot->GetTransport() || bot->IsInFlight() || bot->IsBeingTeleported();
     if (!GoalApply::EndsLeftTrip(goals, GroupTripOf(botAI), carried))
         return;
-    goals.route.tripLeft = 0;
+    goals.route.trip.left = 0;
     if (std::optional<QuestOrder> const order = goals.route.running)
         GoalApply::EndRouteOrder(goals, *order, QuestOrderEnd::Replaced, FailedNow(bot), false);
     RpgStatus::End(botAI, StatusEnd::Outcome::Interrupted, {.word = STOP_LEFT_WORD});
@@ -554,7 +554,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     // only for a running order or the row that names the first order (LogFirstStop)
     at.mapId = bot->GetMapId();
     at.leaves = !bot->GetMap()->Instanceable();
-    if ((goals.route.running && !goals.route.farOrder) || WorldLog::Active())
+    if ((goals.route.running && !goals.route.trip.alone) || WorldLog::Active())
     {
         at.memory = NodesNow(bot, goals);
         at.alone = !bot->GetGroup();
@@ -890,7 +890,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
         if ((!doing || doing->held.targetGuid.IsEmpty()) && GoalApply::TargetEnded(*state.goals))
             NewRpgInternal::MarkOrderReplaced(botAI, *state.goals->route.running, true, state.goals->route.why);
     }
-    if (state.goals && state.goals->route.tripLeft)
+    if (state.goals && state.goals->route.trip.left)
         EndLeftTrip(botAI, bot, *state.goals);
     if (state.goals && !state.goals->unfitEvents.empty())
         LogUnfitEvents(bot, *state.goals);
