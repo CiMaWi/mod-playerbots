@@ -7,10 +7,13 @@
 #include "BotSkill.h"
 
 #include <algorithm>
+#include <array>
 #include <optional>
 
 #include "Action.h"
+#include "Awareness.h"
 #include "BotTraitMgr.h"
+#include "Map.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -32,6 +35,11 @@ std::optional<BotStyle> StyleOf(uint32 guid)
     return BotStyle{style(TraitRules::Trait::Aggression), style(TraitRules::Trait::Caution),
                     style(TraitRules::Trait::Patience)};
 }
+
+// Whoever is farther away does not count among the players the bot could follow
+constexpr float FOLLOW_REACH_YARDS = 60.0f;
+// The most of them that are weighed: both sides of the largest battle are never this near all at once
+constexpr std::size_t MOST_AROUND = 40;
 }  // namespace
 
 BotSkill::BotSkill(PlayerbotAI* botAI, Player* bot) : botAI(botAI), bot(bot) {}
@@ -53,6 +61,9 @@ void BotSkill::SetSkill(uint8 skill, uint8 firstRoll)
     hesitation = Pace::ComputeHesitation(own, speed, config.SkillGate.CurveExponent);
     pace = Pace::State();
     Pace::BeginFight(pace, getMSTime());
+    attention =
+        Attention::Begin(own, Attention::ComputeMind(skill == 0 ? 0 : profile.attributes.Get(BotAttribute::Focus),
+                                                     config.SkillGate.CurveExponent));
     // The lines stay: they are the role's and the test's (ReadOverlooks)
     Overlook::SetMind(overlook,
                       Overlook::ComputeMind(own, skill == 0 ? 0 : profile.attributes.Get(BotAttribute::Wisdom),
@@ -114,6 +125,56 @@ SkillReaction::Load BotSkill::ReadLoad() const
     load.LostControl = bot->HasUnitState(UNIT_STATE_LOST_CONTROL);
     load.OpenEvents = static_cast<uint8>(SkillReaction::OpenEvents(reactions.GetRing(), getMSTime()));
     return load;
+}
+
+uint32 BotSkill::NoticedMs(Unit const* unit, uint32 startMs, uint32 nowMs)
+{
+    // Always followed: the bot itself, whom it has as its target, and an enemy who has the bot as his
+    if (!unit || !unit->IsPlayer() || unit == bot || bot->GetTarget() == unit->GetGUID() ||
+        (unit->GetTarget() == bot->GetGUID() && bot->IsHostileTo(unit)))
+        return 0;
+
+    if (!Tune::Value(botAI, Tune::Key::Attention, true) || Full())
+        return 0;
+
+    if (Attention::HasToChoose(attention, nowMs))
+        ChooseFollowed(nowMs);
+
+    return Attention::NoticedMs(attention, unit->GetGUID().GetRawValue(), startMs);
+}
+
+// Once per look: a match's own list of its players (at most both teams), else the bot's picture of the open world
+void BotSkill::ChooseFollowed(uint32 nowMs)
+{
+    std::array<Attention::Candidate, MOST_AROUND> around;
+    std::size_t count = 0;
+    auto const add = [&](uint64 unit, float yards, bool isFriend)
+    {
+        if (count < around.size() && yards <= FOLLOW_REACH_YARDS)
+            around[count++] = {unit, yards, isFriend};
+    };
+
+    Map const* const map = bot->FindMap();
+    if (map && map->IsBattlegroundOrArena())
+    {
+        for (auto const& ref : map->GetPlayers())
+        {
+            Player const* const player = ref.GetSource();
+            if (player && player != bot && player->IsAlive() && bot->CanSeeOrDetect(player))
+                add(player->GetGUID().GetRawValue(), bot->GetDistance(player), !bot->IsHostileTo(player));
+        }
+    }
+    else if (AwarenessRules::Picture const* const picture = Awareness::OpenWorldPicture(botAI))
+    {
+        for (std::size_t i = 0; i < picture->count; ++i)
+        {
+            AwarenessRules::Seen const& seen = picture->units[i];
+            if (seen.type == AwarenessRules::UnitType::Player && seen.busy != AwarenessRules::Busy::Dead)
+                add(seen.guid, bot->GetExactDist(seen.x, seen.y, seen.z), seen.side == AwarenessRules::Side::Ally);
+        }
+    }
+
+    Attention::Choose(attention, std::span(around.data(), count), PlayerbotAI::IsHeal(bot, true), nowMs);
 }
 
 void BotSkill::ReadOverlooks()

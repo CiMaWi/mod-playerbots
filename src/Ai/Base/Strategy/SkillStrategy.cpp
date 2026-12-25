@@ -281,26 +281,32 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
     uint32 const dangerId = static_cast<uint32>(actionClass.Answer);
     uint32 const firstLookMs = reactions.FirstLook(nowMs);
     auto const open = [&](SkillReaction::Key const& key) { return &reactions.Open(key, nowMs); };
+    // What another player does or has on it: the bot has to notice it first. A friend's health it reads off its bar
+    auto const openOf = [&](Unit const* subject, SkillReaction::Key key)
+    {
+        key.NoticedMs = botAI->GetBotSkill().NoticedMs(subject, key.StartMs, nowMs);
+        return open(key);
+    };
     switch (actionClass.Answer)
     {
         case ReactionAnswer::Interrupt:
         {
             std::optional<SkillReaction::Key> const cast = ReactionKeys::OnCast(target, nowMs);
             if (!cast)
-                return open({Kind::Control, unit, 0, firstLookMs});
+                return openOf(target, {Kind::Control, unit, 0, firstLookMs});
 
-            SkillReaction::Event* const event = open(*cast);
+            SkillReaction::Event* const event = openOf(target, *cast);
             SkillReaction::Pick(*event, nowMs + ReactionKeys::BarLeftMs(target));
             return event;
         }
         case ReactionAnswer::Control:
-            return open({Kind::Control, unit, 0, firstLookMs});
+            return openOf(target, {Kind::Control, unit, 0, firstLookMs});
         case ReactionAnswer::Dispel:
         {
             uint32 const spellId = actionClass.SpellId ? actionClass.SpellId->Get() : 0;
             if (std::optional<SkillReaction::Key> const aura =
                     ReactionKeys::OnDispel(botAI, target, DispelMaskOf(spellId), nowMs))
-                return open(*aura);
+                return openOf(target, *aura);
 
             // Nothing (more) that counts: the bot's own dispel, or another's, has just taken it and the action is asked
             // once more
@@ -315,7 +321,7 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
             bool const movementOnly = actionClass.Answer == ReactionAnswer::BreakMovement;
             Unit* const held = target && bot->IsFriendlyTo(target) ? target : bot;
             if (std::optional<SkillReaction::Key> const hold = ReactionKeys::OnHold(held, movementOnly, nowMs))
-                return open(*hold);
+                return openOf(held, *hold);
 
             return open({Kind::Danger, 0, dangerId, firstLookMs});
         }
@@ -366,7 +372,7 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
 
             return open(ReactionKeys::OnHealth(target, firstLookMs));
         case ReactionAnswer::SwitchTarget:
-            return open({Kind::BetterTarget, unit, 0, firstLookMs});
+            return openOf(target, {Kind::BetterTarget, unit, 0, firstLookMs});
         default:
             return nullptr;
     }
@@ -438,15 +444,16 @@ void TraceEvent(char const* stage, PlayerbotAI* botAI, SkillNoticeCategory categ
                 ReactionBusyAnswer busy, uint32 ownMs, uint32 nowMs)
 {
     ReactionBusyState const& own = botAI->GetTactics().GetReactionBusy();
-    LOG_TRACE("playerbots.reaction",
-              "reaction {} bot {} cat {} skill {} kind {} unit {} id {} at {} due {} draw {} missed {} type {} "
-              "options {} load {} ease {} think {} cost {} behind {} switch {} busy {} own {} cast {} gcd {} now {}",
-              stage, botAI->GetBot()->GetGUID().GetCounter(), static_cast<uint32>(category), botAI->GetPvpSkill(),
-              static_cast<uint32>(event.What.Type), event.What.Unit, event.What.Id, event.AtMs, event.DueMs,
-              event.DrawMs, event.Missed ? 1 : 0, static_cast<uint32>(event.Type), static_cast<uint32>(event.Options),
-              static_cast<uint32>(event.Load), static_cast<uint32>(event.Ease), event.ThinkMs, event.CostMs,
-              event.Behind ? 1 : 0, event.Switched ? 1 : 0, static_cast<uint32>(busy), ownMs, own.CastEndMs,
-              own.GcdEndMs, nowMs);
+    LOG_TRACE(
+        "playerbots.reaction",
+        "reaction {} bot {} cat {} skill {} kind {} unit {} id {} at {} due {} draw {} missed {} type {} "
+        "options {} load {} ease {} think {} cost {} behind {} switch {} busy {} own {} cast {} gcd {} now {} began {}",
+        stage, botAI->GetBot()->GetGUID().GetCounter(), static_cast<uint32>(category), botAI->GetPvpSkill(),
+        static_cast<uint32>(event.What.Type), event.What.Unit, event.What.Id, event.AtMs, event.DueMs, event.DrawMs,
+        event.Missed ? 1 : 0, static_cast<uint32>(event.Type), static_cast<uint32>(event.Options),
+        static_cast<uint32>(event.Load), static_cast<uint32>(event.Ease), event.ThinkMs, event.CostMs,
+        event.Behind ? 1 : 0, event.Switched ? 1 : 0, static_cast<uint32>(busy), ownMs, own.CastEndMs, own.GcdEndMs,
+        nowMs, event.What.StartMs);
 }
 
 // The enemy's bar a kick must come in time for, its time left; 0 without one (a channel is worth cutting late)

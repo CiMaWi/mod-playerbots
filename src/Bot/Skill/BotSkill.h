@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "Attention.h"
 #include "BotReactions.h"
 #include "BotSkillProfile.h"
 #include "Define.h"
@@ -22,6 +23,7 @@
 class Action;
 class Player;
 class PlayerbotAI;
+class Unit;
 
 // The bot's hidden skill and what is derived from it (skill-reaction S1): attributes, reaction, notice, the tactic
 // gate. PlayerbotAI makes one in its constructor, beside BotTactics, and keeps it until logout.
@@ -45,6 +47,10 @@ public:
     void BeginFight(uint32 nowMs);
     // What weighs on the bot now (plan §3.5): only for a draw, it walks the bot's attackers
     SkillReaction::Load ReadLoad() const;
+
+    // When the bot notices what began at startMs with this unit (Attention.h): 0 at once, else the look at which it
+    // will or did. Its own map thread only
+    uint32 NoticedMs(Unit const* unit, uint32 startMs, uint32 nowMs);
 
     // What the bot overlooks in its spec table (Overlook.h). Its own map thread only.
     // Whether it overlooks this kind now: the cached answer, asked by every row in every check. Draws nothing. A bot
@@ -106,12 +112,16 @@ public:
     void SetAttributeTemplate(uint32 templateGuid) { attributeTemplate = templateGuid; }
 
 private:
+    // Whom the bot follows from its latest look on
+    void ChooseFollowed(uint32 nowMs);
+
     PlayerbotAI* const botAI;
     Player* const bot;
     BotSkillProfile profile;
     BotReactions reactions;
     Pace::State pace;
     Pace::Hesitation hesitation;
+    Attention::State attention;
     Overlook::State overlook;
     Overlook::Occasion keepOccasion;
     std::vector<std::pair<Overlook::Kind, Action*>> unseen;  // within one pass; the bot's context keeps its actions
