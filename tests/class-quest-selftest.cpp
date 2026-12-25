@@ -425,8 +425,8 @@ void JoinEquality()
           "the joined limits (class, race, level) equal the old table's for every row" +
               (firstDiff.empty() ? std::string() : ": " + firstDiff));
     Check(lost == 0, "every old predecessor is among the index's: " + std::to_string(lost) + " lost");
-    Check(unreached == 0 && counts.classQuests == 56 && refusedRows == 8,
-          "the chains walked from the index reach every old step row; 56 class quests, 8 refused on a side");
+    Check(unreached == 0 && counts.classQuests == 56 && refusedRows == 2,
+          "the chains walked from the index reach every old step row; 56 class quests, 2 refused on a side");
 }
 
 std::string DueList(std::vector<Due> const& due)
@@ -538,9 +538,18 @@ void NamedCases()
     };
     std::vector<std::pair<std::uint32_t, float>> bonus;
 
-    // 1: the bear chain's step 5930 is refused for a tauren druid: Bear Form's quest is automatic, due at level-up
-    std::vector<Due> due = Case("1 tauren druid 10, step 5930 refused", D(), Bot(DRUID, TAUREN, 10), {6002}, anyRoute);
-    Check(DueHas(due, 5487, 6002) && JudgeD(6002, Bot(DRUID, TAUREN, 10)).verdict == Verdict::NotDoable,
+    // 1: the bear chain's step 5930, refused by hand here (the index refuses no talk step now), for a tauren druid:
+    // Bear Form's quest is automatic, due at level-up
+    std::vector<DumpRow> dump = LoadDump("tests/class-quest-index-dump.tsv");
+    for (DumpRow& row : dump)
+        if (row.quest == 5930)
+            row.refused[0] = row.refused[1] = 1;
+    Planner::QuestIndex const bearIndex = DumpIndex(dump);
+    Rows const bear = Restored(bearIndex.classRows);
+    std::vector<Due> due = Case("1 tauren druid 10, step 5930 refused", bear, Bot(DRUID, TAUREN, 10), {6002}, anyRoute);
+    Row const* bearQuest = Find(bear, 6002);
+    Check(DueHas(due, 5487, 6002) && bearQuest &&
+              Judge(bear, *bearQuest, Bot(DRUID, TAUREN, 10), noTrainer, anyRoute).verdict == Verdict::NotDoable,
           "case 1: a refused step makes the class quest automatic: due at level-up");
 
     // WPC44a: a class quest refused only for its items stays automatic, whatever the bot holds
