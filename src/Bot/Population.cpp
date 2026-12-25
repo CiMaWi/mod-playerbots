@@ -13,6 +13,7 @@
 #include <deque>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -72,8 +73,9 @@ std::atomic<bool> s_followsTargets{false};
 // Population::ReloadRoster's count: the factory made characters; a roster loaded at a lower count loads again
 std::atomic<uint32> s_rosterReloads{0};
 
-// The characters on the roster accounts (stored account type 1) when a start first sizes the accounts, before the
-// factory makes any. Read once and kept (startup, world thread; synchronous, as the factory's own reads)
+// The characters on the roster accounts (stored account type 1, name with the running prefix) when a start first sizes
+// the accounts, before the factory makes any. Read once and kept (startup, world thread; synchronous, as the factory's
+// own reads)
 uint32 RosterCharactersFound()
 {
     static bool read = false;
@@ -82,6 +84,7 @@ uint32 RosterCharactersFound()
         return found;
 
     read = true;
+    std::set<uint32> const ownAccounts = RandomPlayerbotFactory::PrefixAccounts();
     std::string accounts;
     if (PreparedQueryResult result =
             PlayerbotsDatabase.Query(PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE)))
@@ -89,13 +92,14 @@ uint32 RosterCharactersFound()
         do
         {
             Field* fields = result->Fetch();
-            if (fields[1].Get<uint8>() != 1)
+            uint32 const accountId = fields[0].Get<uint32>();
+            if (fields[1].Get<uint8>() != 1 || !ownAccounts.contains(accountId))
                 continue;
 
             if (!accounts.empty())
                 accounts += ',';
 
-            accounts += std::to_string(fields[0].Get<uint32>());
+            accounts += std::to_string(accountId);
         } while (result->NextRow());
     }
 
