@@ -817,6 +817,18 @@ void Picks()
     Check(rank.rule && rank.rule->spellId == 21, "the known rank of a class spell");
     UsePick const unknown = pick(1, UseKind::UnitAlive, {}, {});
     Check(!unknown.rule && std::string(unknown.word) == NO_ITEM, "the completing item rule's absence is no_item");
+    // q7647: the first use at the focus calls the foes, the second gives the goal's item
+    std::vector<QuestUseRule> focus = {rule(0, 18746, 23204, UseKind::Focus), rule(0, 18749, 23254, UseKind::Focus)};
+    focus[1].credits = true;
+    auto const held = [&focus](std::vector<std::uint32_t> const& items)
+    {
+        return PickRule(
+            focus.begin(), focus.end(), 0, UseKind::Focus,
+            [&items](std::uint32_t item) { return std::find(items.begin(), items.end(), item) != items.end(); },
+            [](std::uint32_t) { return false; });
+    };
+    Check(held({18746}).rule == &focus[0], "the use that leads on is made while the crediting item is not held");
+    Check(held({18746, 18749}).rule == &focus[1], "the use that credits comes before one that only leads on");
     // Questing-coverage: two uses in order at one target
     std::vector<QuestUseRule> steps = {rule(0, 0, 2052, UseKind::UnitAlive), rule(0, 0, 1243, UseKind::UnitAlive)};
     steps[1].step = 1;
