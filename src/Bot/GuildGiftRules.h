@@ -8,6 +8,7 @@
 #define _PLAYERBOT_GUILDGIFTRULES_H
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <tuple>
 #include <vector>
@@ -21,6 +22,7 @@
 // - A gift is an order of the kind Gift (GuildOrderRules.h), which has its course, its caps and the receiver's pause.
 // - A sponsor is judged twice: when the gift is asked, by what it last told of its money, and by PayNow when it pays.
 // - `spare`: copper above what the bot's own needs keep.
+// - A person in the guild is given bags and armor alone, never gold, and only by one that knows it well.
 namespace GuildGiftRules
 {
 constexpr uint32_t LEVELS_ABOVE = 10;  // a sponsor's, above the receiver
@@ -55,6 +57,65 @@ inline Offer const* PickOffer(std::vector<Offer> const& offers, uint64_t spare)
         if (each.thing != Thing::Other && each.want > 0.0f && each.price > spare && (!best || rank(each) < rank(*best)))
             best = &each;
     return best;
+}
+
+// ---- For a person
+
+constexpr uint32_t WEAR_SLOTS = 19;  // the equipment slots, numbered as the game's
+// Those a gift of armor may fill: no shirt, tabard, weapon or off-hand
+constexpr uint32_t GIFT_SLOTS = ((1u << 15) - 1) & ~(1u << 3);
+
+// What a person wears, as far as a gift asks
+struct PersonFacts
+{
+    uint32_t level = 0;
+    uint32_t smallestBag = 0;                    // slots of its smallest bag; 0: a bag slot is empty
+    std::array<uint16_t, WEAR_SLOTS> worn = {};  // item level by equipment slot; 0: empty
+};
+
+// One lot a sponsor found at its auction house for a person. A thing other than a bag or armor is Thing::Other
+struct Candidate
+{
+    Offer offer;           // `want` is not read
+    uint32_t typical = 0;  // copper, what the thing usually goes for; 0: not known
+    uint32_t reqLevel = 0;
+    bool usable = false;     // by the person's class and race
+    uint32_t bagSlots = 0;   // of a bag that holds anything
+    uint32_t itemLevel = 0;  // of armor
+    uint32_t wearSlots = 0;  // of armor: a bit for each equipment slot it goes in
+};
+
+// What it adds to what the person wears: slots of a bag, item levels of armor; 0: nothing
+inline uint32_t Gain(PersonFacts const& person, Candidate const& thing)
+{
+    if (!thing.usable || thing.reqLevel > person.level)
+        return 0;
+    if (thing.offer.thing == Thing::Bag)
+        return thing.bagSlots > person.smallestBag ? thing.bagSlots - person.smallestBag : 0;
+    if (thing.offer.thing != Thing::Gear)
+        return 0;
+    uint32_t gain = 0;
+    for (uint32_t slot = 0; slot < WEAR_SLOTS; ++slot)
+        if ((thing.wearSlots & GIFT_SLOTS & (1u << slot)) && thing.itemLevel > person.worn[slot])
+            gain = std::max(gain, thing.itemLevel - person.worn[slot]);
+    return gain;
+}
+
+// The thing a sponsor buys for a person; null: none. A bag before armor, then the greater gain, then the cheaper.
+// None above its usual price, and none above `most`, the copper the sponsor may give
+inline Offer const* PickForPerson(PersonFacts const& person, std::vector<Candidate> const& things, uint64_t most)
+{
+    auto const rank = [&person](Candidate const& each)
+    {
+        return std::make_tuple(each.offer.thing == Thing::Bag, Gain(person, each), ~each.offer.price,
+                               ~each.offer.auction);
+    };
+    Candidate const* best = nullptr;
+    for (Candidate const& each : things)
+        if (each.offer.price && each.offer.price <= most && (!each.typical || each.offer.price <= each.typical) &&
+            Gain(person, each) && (!best || rank(each) > rank(*best)))
+            best = &each;
+    return best ? &best->offer : nullptr;
 }
 
 // The first riding rank with its mount, as the receiver's upkeep list has it
@@ -98,12 +159,13 @@ struct Sponsor
     uint32_t offlineFor = 0;   // 0 while online
     uint64_t spare = 0;        // as it last told
     uint64_t givenToday = 0;   // copper, with the postage
+    bool stranger = false;     // it knows the receiver too little: judged for a person alone
 };
 
 // Whether it may give `sum`, the price of an item or an amount of gold. The postage is a part of its share
 inline bool MayGive(Sponsor const& sponsor, uint32_t receiver, uint32_t receiverLevel, uint32_t sum)
 {
-    return sum && sponsor.guid != receiver && sponsor.level >= receiverLevel + LEVELS_ABOVE &&
+    return sum && !sponsor.stranger && sponsor.guid != receiver && sponsor.level >= receiverLevel + LEVELS_ABOVE &&
            sponsor.openGifts < GuildOrderRules::GIFTS_MOST_OPEN && sponsor.offlineFor < GuildRules::ACTIVE_WITHIN &&
            uint64_t{sum} + BankMail::POSTAGE_COPPER <= DayLeft(sponsor.spare, sponsor.givenToday, sponsor.generosity);
 }
@@ -119,6 +181,13 @@ inline uint32_t PickSponsor(std::vector<Sponsor> const& members, uint32_t receiv
         if (MayGive(each, receiver, receiverLevel, sum) && (!best || rank(each) > rank(*best)))
             best = &each;
     return best ? best->guid : 0;
+}
+
+// PickSponsor for a person: the thing it was picked for, never gold
+inline uint32_t PickPersonSponsor(std::vector<Sponsor> const& members, uint32_t person, uint32_t level,
+                                  Offer const& offer)
+{
+    return offer.item ? PickSponsor(members, person, level, offer.price) : 0;
 }
 
 // The copper the sponsor pays for the open gift now, postage aside; 0: it gives the order up. `due`: the buyout of the

@@ -14,7 +14,10 @@
 // - a thing is a bag or gear its receiver could not pay, and costs at most what the order says;
 // - gold is for the first mount alone, once, at the riding level, and never more than is missing, neither when it is
 //   asked nor when it is mailed;
-// - every gift ends within its deadline.
+// - every gift ends within its deadline;
+// - a person is never given gold, or a second gift within a day of the last one's end, whoever gives;
+// - none gives to a person it knows too little, and the thing is a bag or armor, better than what the person wears,
+//   at no more than its usual price.
 // The world walks in hours. A bot's gold, its reserve and its deeds are the world's; Setup says which are random and
 // which are the assumptions of the print.
 
@@ -75,6 +78,8 @@ struct Rules
     Offer const* (*pickOffer)(std::vector<Offer> const&, uint64_t) = PickOffer;
     uint32_t (*missing)(MountFacts const&) = [](MountFacts const& facts) { return MissingForMount(facts); };
     uint32_t (*pickSponsor)(std::vector<Sponsor> const&, uint32_t, uint32_t, uint32_t) = PickSponsor;
+    Offer const* (*pickForPerson)(PersonFacts const&, std::vector<Candidate> const&, uint64_t) = PickForPerson;
+    uint32_t (*pickPersonSponsor)(std::vector<Sponsor> const&, uint32_t, uint32_t, Offer const&) = PickPersonSponsor;
     uint32_t (*payNow)(Order const&, uint32_t, uint64_t, uint64_t, float) = PayNow;
     Lot (*pickLot)(Order const&, bool, std::vector<Lot> const&, uint64_t, uint64_t, float) = PickLot;
     Ask (*put)(Ledger&, Order const&, uint32_t) = [](Ledger& ledger, Order const& order, uint32_t now)
@@ -103,6 +108,71 @@ Order GiftOf(uint32_t item, uint32_t money)
     order.auction = item ? 900 : 0;
     order.money = money;
     return order;
+}
+
+// A level 20 with 6-slot bags, item level 20 on the chest, 25 and 15 on the fingers, nothing on the head
+PersonFacts Person()
+{
+    PersonFacts person{20, 6};
+    person.worn[4] = 20;
+    person.worn[10] = 25;
+    person.worn[11] = 15;
+    return person;
+}
+
+Candidate BagOf(uint32_t auction, uint32_t slots, uint32_t price)
+{
+    return {{auction, 100 + auction, 1, price, 0.0f, Thing::Bag}, 0, 0, true, slots};
+}
+
+Candidate ArmorOf(uint32_t auction, uint32_t wearSlots, uint32_t itemLevel, uint32_t price)
+{
+    return {{auction, 100 + auction, 1, price, 0.0f, Thing::Gear}, 0, 0, true, 0, itemLevel, wearSlots};
+}
+
+void PersonCases(Rules const& rules, std::vector<Case>& cases)
+{
+    auto const add = [&cases](std::string name, bool ok) { cases.push_back({std::move(name), ok}); };
+    auto const picked = [&rules](std::vector<Candidate> const& from, uint64_t most = 1000000)
+    {
+        Offer const* const offer = rules.pickForPerson(Person(), from, most);
+        return offer ? offer->auction : 0;
+    };
+    auto const chest = [](auto change)
+    {
+        Candidate thing = ArmorOf(1, 1u << 4, 30, 500);
+        change(thing);
+        return thing;
+    };
+    add("person: armor better than what it wears", picked({chest([](Candidate&) {})}) == 1);
+    add("person: none as good as what it wears", picked({chest([](Candidate& c) { c.itemLevel = 20; })}) == 0);
+    add("person: a bag with more slots", picked({BagOf(2, 8, 500)}) == 2);
+    add("person: no bag as small as the smallest", picked({BagOf(2, 6, 500)}) == 0);
+    add("person: a bag before armor", picked({chest([](Candidate&) {}), BagOf(2, 8, 900)}) == 2);
+    add("person: the greater gain", picked({chest([](Candidate&) {}), ArmorOf(3, 1u << 0, 30, 900)}) == 3);
+    add("person: of two alike the cheaper", picked({BagOf(2, 8, 500), BagOf(4, 8, 400)}) == 4);
+    add("person: the weaker finger counts", picked({ArmorOf(1, 3u << 10, 16, 500)}) == 1);
+    add("person: no weapon, shirt or off-hand",
+        picked({ArmorOf(1, 1u << 15, 90, 500), ArmorOf(2, 1u << 16, 90, 500), ArmorOf(3, 1u << 3, 90, 500)}) == 0);
+    add("person: neither bag nor armor", picked({chest([](Candidate& c) { c.offer.thing = Thing::Other; })}) == 0);
+    add("person: not what its class cannot use", picked({chest([](Candidate& c) { c.usable = false; })}) == 0);
+    add("person: not a level early", picked({chest([](Candidate& c) { c.reqLevel = 21; })}) == 0 &&
+                                         picked({chest([](Candidate& c) { c.reqLevel = 20; })}) == 1);
+    add("person: at its usual price", picked({chest([](Candidate& c) { c.typical = 500; })}) == 1);
+    add("person: not above its usual price", picked({chest([](Candidate& c) { c.typical = 499; })}) == 0);
+    add("person: nothing dearer than the sponsor gives",
+        picked({chest([](Candidate&) {})}, 499) == 0 && picked({chest([](Candidate&) {}), BagOf(2, 8, 900)}, 500) == 1);
+    add("person: a lot without a buyout is none", picked({BagOf(2, 8, 0)}) == 0);
+
+    Offer const thing{900, 100, 1, 970, 0.0f, Thing::Bag};
+    auto const gives = [&rules](Sponsor const& sponsor, Offer const& offer)
+    { return rules.pickPersonSponsor({sponsor}, 1, 20, offer) == sponsor.guid; };
+    Sponsor const known{2, 30, 0.0f, false, 0, 0, 20000, 0};
+    Sponsor stranger = known;
+    stranger.stranger = true;
+    add("person: from one that knows it well", gives(known, thing));
+    add("person: not from one that knows it too little", !gives(stranger, thing));
+    add("person: never gold", !gives(known, {0, 0, 0, 970}));
 }
 
 std::vector<Case> Cases(Rules const& rules)
@@ -204,6 +274,7 @@ std::vector<Case> Cases(Rules const& rules)
     add("lot: a cheaper one where the gold no longer reaches", lot(true, {{901, 500}}, 19999).auction == 901);
     add("lot: none that the gold reaches", !lot(true, {{901, 960}}, 10000).auction);
     add("lot: today's gifts count", !lot(true, {{901, 960}}, 20000, 500).auction);
+    PersonCases(rules, cases);
     return cases;
 }
 
@@ -707,6 +778,100 @@ std::set<std::string> Search(Rules const& rules, uint32_t worlds, Totals& totals
     return faults;
 }
 
+// One person and its guild over some days: at each sponsor's visit it looks for the person
+std::set<std::string> PersonWorld(Rules const& rules, uint64_t seed, uint32_t& given)
+{
+    std::mt19937_64 random(seed);
+    auto const below = [&random](uint32_t bound)
+    { return std::uniform_int_distribution<uint32_t>(0, bound - 1)(random); };
+    std::set<std::string> faults;
+    auto const expect = [&faults](bool holds, char const* fault)
+    {
+        if (!holds)
+            faults.insert(fault);
+    };
+    constexpr uint32_t PERSON = 1000;
+    Ledger ledger;
+    std::vector<Sponsor> members;
+    for (uint32_t left = 1 + below(6), guid = 1; left; --left, ++guid)
+        members.push_back({guid, 1 + below(80), static_cast<float>(static_cast<int>(below(5)) - 2) / 2.0f,
+                           below(3) == 0, 0, 0, 1000 + below(100000), 0, below(3) == 0});
+
+    uint32_t now = 1000000;
+    uint32_t ended = 0;  // game time the person's last gift ended; 0: never
+    uint32_t open = 0;   // the gift's sponsor
+    uint32_t id = 0;
+    for (uint32_t hour = 0; hour < 10 * 24; ++hour, now += HOUR)
+    {
+        if (open && below(12) == 0)
+        {
+            ledger.Tell(id, open, below(4) ? Event::ProductSent : Event::GaveUp, now);
+            ledger.TakeChanges();
+            open = 0;
+            ended = now;
+        }
+
+        PersonFacts person{1 + below(60), below(5) * 4};
+        for (uint16_t& level : person.worn)
+            level = static_cast<uint16_t>(below(3) * 20);
+        std::vector<Candidate> things;
+        for (uint32_t left = below(5); left; --left)
+        {
+            Candidate thing = below(2) ? BagOf(left, 4 + below(5) * 4, 1 + below(2000))
+                                       : ArmorOf(left, 1u << below(19), 1 + below(60), 1 + below(2000));
+            thing.offer.thing = below(5) ? thing.offer.thing : Thing::Other;
+            thing.typical = below(2000);
+            thing.reqLevel = below(60);
+            thing.usable = below(5) != 0;
+            things.push_back(thing);
+        }
+        uint64_t const most = below(3000);
+        Offer const* const found = rules.pickForPerson(person, things, most);
+        Offer const offer = found && below(10) ? *found : Offer{0, 0, 0, 1 + below(2000)};  // or a wish for gold
+        uint32_t const sponsor = rules.pickPersonSponsor(members, PERSON, person.level, offer);
+        if (!sponsor)
+            continue;
+
+        Order gift = GiftOf(offer.item, offer.price);
+        gift.asker = PERSON;
+        gift.crafter = sponsor;
+        gift.auction = offer.auction;
+        if (rules.put(ledger, gift, now) != Ask::Ask)
+            continue;
+
+        ++given;
+        expect(!open, "a person with two gifts open");
+        expect(!ended || now - ended >= DAY, "a person's second gift within a day");
+        expect(offer.item != 0, "gold for a person");
+        expect(!members[sponsor - 1].stranger, "a gift from one that does not know the person");
+        for (Candidate const& thing : things)
+        {
+            if (!offer.item || thing.offer.auction != offer.auction)
+                continue;
+            expect(thing.offer.thing != Thing::Other, "a person given neither bag nor gear");
+            bool better = thing.offer.thing == Thing::Bag && thing.bagSlots > person.smallestBag;
+            for (uint32_t slot = 0; slot < WEAR_SLOTS; ++slot)
+                if (thing.offer.thing == Thing::Gear && thing.wearSlots == 1u << slot && slot != 3 && slot < 15)
+                    better = thing.itemLevel > person.worn[slot];
+            expect(better && thing.usable && thing.reqLevel <= person.level, "a thing no better than what is worn");
+            expect(!thing.typical || offer.price <= thing.typical, "a thing above its usual price");
+        }
+        open = sponsor;
+        for (auto const& [asker, held] : ledger.View())
+            for (Order const& order : held.asked)
+                id = order.id;
+    }
+    return faults;
+}
+
+std::set<std::string> SearchPersons(Rules const& rules, uint32_t worlds, uint32_t& given)
+{
+    std::set<std::string> faults;
+    for (uint32_t seed = 1; seed <= worlds; ++seed)
+        faults.merge(PersonWorld(rules, seed, given));
+    return faults;
+}
+
 std::string Join(std::set<std::string> const& faults)
 {
     std::string text;
@@ -869,6 +1034,55 @@ constexpr Control CONTROLS[] = {
      "more gold asked than is missing"},
     {"nobody looks at the time", [](Rules& r) { r.look = [](Ledger&, uint32_t, Standing const&, uint32_t) {}; },
      "a gift that does not end"},
+    {"a stranger gives to a person",
+     [](Rules& r)
+     {
+         r.pickPersonSponsor =
+             [](std::vector<Sponsor> const& members, uint32_t person, uint32_t level, Offer const& offer)
+         {
+             std::vector<Sponsor> changed = members;
+             for (Sponsor& each : changed)
+                 each.stranger = false;
+             return PickPersonSponsor(changed, person, level, offer);
+         };
+     },
+     "a gift from one that does not know the person"},
+    {"a person is given gold",
+     [](Rules& r)
+     {
+         r.pickPersonSponsor = [](std::vector<Sponsor> const& members, uint32_t person, uint32_t level,
+                                  Offer const& offer) { return PickSponsor(members, person, level, offer.price); };
+     },
+     "gold for a person"},
+    {"what a person wears is not asked",
+     [](Rules& r)
+     {
+         r.pickForPerson = [](PersonFacts const& person, std::vector<Candidate> const& things,
+                              uint64_t most) -> Offer const*
+         {
+             static Offer picked;
+             Offer const* const offer = PickForPerson({person.level}, things, most);
+             picked = offer ? *offer : Offer{};
+             return offer ? &picked : nullptr;
+         };
+     },
+     "a thing no better than what is worn"},
+    {"the usual price is not asked",
+     [](Rules& r)
+     {
+         r.pickForPerson = [](PersonFacts const& person, std::vector<Candidate> const& things,
+                              uint64_t most) -> Offer const*
+         {
+             static Offer picked;
+             std::vector<Candidate> changed = things;
+             for (Candidate& each : changed)
+                 each.typical = 0;
+             Offer const* const offer = PickForPerson(person, changed, most);
+             picked = offer ? *offer : Offer{};
+             return offer ? &picked : nullptr;
+         };
+     },
+     "a thing above its usual price"},
 };
 
 void RunControls()
@@ -881,7 +1095,9 @@ void RunControls()
         std::vector<Case> const cases = Cases(rules);
         bool const refused = std::any_of(cases.begin(), cases.end(), [](Case const& each) { return !each.ok; });
         Totals totals;
-        std::set<std::string> const found = Search(rules, 80, totals);
+        std::set<std::string> found = Search(rules, 80, totals);
+        uint32_t persons = 0;
+        found.merge(SearchPersons(rules, 200, persons));
         std::cout << "  " << control.name << ": " << (refused ? "a case" : "no case")
                   << ", the world: " << (found.empty() ? "nothing" : Join(found)) << "\n";
         Check(control.seen ? found.contains(control.seen) : refused,
@@ -973,6 +1189,12 @@ int main()
                           End::CrafterDeleted})
         Check(totals.ends[end] > 0, "a gift ended by " + std::string(EndWord(end)));
     Check(totals.goldGiven > 0, "mount gold was given");
+
+    uint32_t persons = 0;
+    std::set<std::string> const personFaults = SearchPersons(Rules(), WORLDS, persons);
+    Check(personFaults.empty(), "the invariants hold for persons: " + Join(personFaults));
+    Check(persons > 0, "a person was given a thing");
+    std::cout << WORLDS << " guilds with a person, gifts to it: " << persons << "\n";
 
     RunControls();
 
