@@ -1371,6 +1371,19 @@ void Leads()
     w.state.lead = FS::Lead{};
     w.state.search = FS::Search{};
     Check(6, !Settle(w).began, "there is no third");
+    // AV.60: from the creature already left, a second lead only when the enemy stands within the call itself
+    currentCase = "left creature";
+    auto const again = [](float yards, std::uint8_t shifts)
+    {
+        World made = Base();
+        made.sims.push_back(Creature(2, yards, 0.0f, 3.0f));
+        made.state.shifts = shifts;
+        made.state.causes[0] = shifts ? 2 : 0;
+        return Settle(made).began;
+    };
+    Check(7, again(11.5f, 0), "the margin decides the first lead");
+    Check(7, !again(11.5f, 1), "a second lead from a left creature for the margin alone");
+    Check(7, again(8.5f, 1), "a left creature the call reaches is not stepped away from");
     // The cause's keep-out holds while a lead runs, whatever the fight source lifted
     currentCase = "lifted cause";
     w = Base();
@@ -1896,11 +1909,12 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 27> MUTANTS{{
+constexpr std::array<MutantRow, 28> MUTANTS{{
     {FS::Mutant::SightNotAsked, "does not ask whether the bot sees the ground", 5},
     {FS::Mutant::ViewNotAsked, "does not ask whether the picture vouches for the ground", 5},
     {FS::Mutant::BackPreferred, "prefers the way back", 5},
     {FS::Mutant::EarlierCauseForgotten, "forgets the earlier leads' causes", 7},
+    {FS::Mutant::LeftKeepsMargin, "steps away from a left creature for the margin alone", 7},
     {FS::Mutant::LeadsNoEnemy, "leads with nobody on the bot", 10},
     {FS::Mutant::TargetElsewhere, "leads while its target fights somebody else", 10},
     {FS::Mutant::AnswerNotAsked, "does not ask whether a creature answers the enemy", 2},

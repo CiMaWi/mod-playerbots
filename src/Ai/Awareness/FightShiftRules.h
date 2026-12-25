@@ -93,6 +93,7 @@ enum class Mutant : std::uint8_t
     ViewNotAsked,
     BackPreferred,
     EarlierCauseForgotten,
+    LeftKeepsMargin,
     LeadsNoEnemy,
     AnswerNotAsked,
     SightFromEnemy,
@@ -342,10 +343,11 @@ inline Point Projected(Unit const& enemy, Point to)
 }
 
 // The place part of "would assist" (P2): AwarenessRules::WouldAssistByPlace for the enemy standing at (at, z)
-inline bool InCall(Facts const& f, std::size_t creature, std::uint64_t enemyId, Point at, float z)
+inline bool InCall(Facts const& f, std::size_t creature, std::uint64_t enemyId, Point at, float z,
+                   float margin = CALL_MARGIN_YARDS)
 {
     Unit const& unit = f.units[creature];
-    float const radius = f.callRadius + CALL_MARGIN_YARDS;
+    float const radius = f.callRadius + margin;
     if (!IsOutside(f, creature) || Apart(At(unit), at) > radius)
         return false;
     AwarenessRules::Seen neighbour;
@@ -365,9 +367,9 @@ inline bool InCall(Facts const& f, std::size_t creature, std::uint64_t enemyId, 
 
 template <typename Asks>
 bool WouldAssist(Facts const& f, Asks const& asks, std::size_t creature, Unit const& enemy, Point at, float z,
-                 std::uint32_t& tests)
+                 std::uint32_t& tests, float margin = CALL_MARGIN_YARDS)
 {
-    if (!InCall(f, creature, enemy.id, at, z))
+    if (!InCall(f, creature, enemy.id, at, z, margin))
         return false;
     if (!Wrong(Mutant::AnswerNotAsked) && !asks.Answers(enemy.id, f.units[creature].id))
         return false;
@@ -428,10 +430,22 @@ inline bool Leadable(Facts const& f, Enemies& enemies)
     return !f.attackId || Wrong(Mutant::TargetElsewhere) || (attacked < f.unitCount && IsEnemy(f, attacked));
 }
 
+// What the call is widened by for a creature as a cause: nothing for one an earlier lead of this fight already left,
+// which is stepped away from again only when an enemy stands within the call itself (AV.60)
+inline float CauseMargin(Facts const& f, State const& state, std::size_t u)
+{
+    if (!Wrong(Mutant::LeftKeepsMargin))
+        for (std::size_t i = 0; i < std::min<std::size_t>(state.shifts, SHIFTS_PER_FIGHT); ++i)
+            if (state.causes[i] == f.units[u].id)
+                return 0.0f;
+    return CALL_MARGIN_YARDS;
+}
+
 // The cause of a lead: the creature whose keep-out covers the most, else the one nearest to the enemy that would call
 // it; f.unitCount for none
 template <typename Asks>
-std::size_t FindCause(Facts const& f, Asks const& asks, Enemies const& enemies, Cause& kind, std::uint32_t& tests)
+std::size_t FindCause(Facts const& f, Asks const& asks, State const& state, Enemies const& enemies, Cause& kind,
+                      std::uint32_t& tests)
 {
     Point const end = WayEnd(f);
     std::size_t cause = f.unitCount;
@@ -458,7 +472,8 @@ std::size_t FindCause(Facts const& f, Asks const& asks, Enemies const& enemies, 
         {
             float const yards = Apart(At(f.units[u]), At(enemy));
             bool const pathed = f.more[u].onPath && !Wrong(Mutant::PathIsCause);
-            if (!pathed && yards < least && WouldAssist(f, asks, u, enemy, At(enemy), enemy.z, tests))
+            if (!pathed && yards < least &&
+                WouldAssist(f, asks, u, enemy, At(enemy), enemy.z, tests, CauseMargin(f, state, u)))
             {
                 least = yards;
                 cause = u;
@@ -471,7 +486,7 @@ std::size_t FindCause(Facts const& f, Asks const& asks, Enemies const& enemies, 
     {
         Unit const& enemy = f.units[enemies.at[e]];
         for (std::size_t u = 0; stands && u < f.unitCount; ++u)
-            stands = !WouldAssist(f, asks, u, enemy, Projected(enemy, bot), enemy.z, tests);
+            stands = !WouldAssist(f, asks, u, enemy, Projected(enemy, bot), enemy.z, tests, CauseMargin(f, state, u));
     }
     kind = Cause::Assist;
     return stands ? f.unitCount : cause;
@@ -752,7 +767,7 @@ void Begin(Facts const& f, Asks const& asks, Result& r)
         return;
     Cause kind = Cause::None;
     std::uint32_t causeTests = 0;
-    std::size_t const cause = FindCause(f, asks, enemies, kind, causeTests);
+    std::size_t const cause = FindCause(f, asks, state, enemies, kind, causeTests);
     if (cause == f.unitCount)
     {
         r.tests = causeTests;

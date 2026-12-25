@@ -53,7 +53,8 @@ enum class Mutant : std::uint8_t
     ShootsForEver,
     NotAwaited,
     RimIsNotice,
-    RefusedIsFailed
+    RefusedIsFailed,
+    WaitedIsUntried
 };
 
 #ifdef PULL_ACT_MUTANTS
@@ -112,14 +113,6 @@ struct State
     bool Runs() const { return phase != Phase::None; }
 };
 
-// Whether the pull that was in this state and ended so refuses its creature. One that never had a way (its first
-// question was refused) has tried nothing: the call's own refusal stands (AV.59)
-inline bool Failed(State const& state, End end)
-{
-    bool const untried = end == End::Left && state.plan.way.count < 2 && !Wrong(Mutant::RefusedIsFailed);
-    return Failed(end) && !untried;
-}
-
 // Whether the bot stands at the end of a way that stops at the rim of the sight
 inline bool AtRim(State const& state, Spot const& bot)
 {
@@ -153,6 +146,16 @@ inline std::uint32_t WaitedMs(State const& state, std::uint32_t now)
 {
     std::uint32_t const before = Wrong(Mutant::EachWaitItsOwn) ? 0 : state.waitedMs;
     return before + (state.phase == Phase::Waits ? now - state.waitsMs : 0);
+}
+
+// Whether the pull that was in this state and ended so at `now` refuses its creature. One that never had a way (its
+// first question was refused) has tried nothing, unless its waits are used up: else the call's own refusal stands
+// (AV.59)
+inline bool Failed(State const& state, End end, std::uint32_t now)
+{
+    bool const waited = WaitedMs(state, now) >= WAIT_MS && !Wrong(Mutant::WaitedIsUntried);
+    bool const untried = end == End::Left && state.plan.way.count < 2 && !waited && !Wrong(Mutant::RefusedIsFailed);
+    return Failed(end) && !untried;
 }
 
 // What the pull has used of PULL_MS

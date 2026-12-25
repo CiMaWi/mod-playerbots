@@ -348,7 +348,23 @@ void Named()
                                  return true;
                              })
                             .end;
-        Check(1, end == End::Left && Failed(before, end) == hadWay, "a refused first question counts wrongly");
+        Check(1, end == End::Left && Failed(before, end, f.nowMs) == hadWay, "a refused first question counts wrongly");
+    }
+    // One without a way that waited its 30 s out has tried (AV.59)
+    {
+        PullRules::Plan none = plan;
+        none.way.count = 0;
+        State state;
+        Begin(state, 7, none, {}, 1000);
+        state.waitedMs = 20000;
+        state.phase = Phase::Waits;
+        state.waitsMs = 30000;
+        State const before = state;
+        Facts f;
+        f.nowMs = 41000;
+        f.bot = {-40.0f, 0.0f, 0.0f};
+        End const end = Step(state, f, [](PullRules::Plan&) { return false; }).end;
+        Check(1, end == End::Left && Failed(before, end, f.nowMs), "a wait in vain refuses nothing");
     }
 }
 
@@ -388,6 +404,7 @@ constexpr MutantRow MUTANTS[] = {
     {Mutant::NotAwaited, 4, "the creature is not waited for at the stand point"},
     {Mutant::RimIsNotice, 2, "the rim of the sight is the notice point"},
     {Mutant::RefusedIsFailed, 1, "a pull refused before its first step is failed"},
+    {Mutant::WaitedIsUntried, 1, "a pull without a way that waited in vain is not failed"},
 };
 }  // namespace
 

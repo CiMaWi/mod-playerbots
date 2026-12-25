@@ -98,6 +98,15 @@ bool StillAsks(NewRpgInfo::DoQuest const& data)
     return data.askMs && GetMSTimeDiffToNow(data.askMs) < PullBudgetRules::CALL_MS * AwarenessRules::PICK_CANDIDATES;
 }
 
+// Awareness-supervised AV8c: the asking is the look's, not one seek's. A look begins with none (BeginLook gives the
+// running one's stamp); one that held nothing and asked again goes on with it, 4 s from the first look that asked
+uint32 BeginLook(NewRpgInfo::DoQuest& data) { return std::exchange(data.askMs, 0); }
+void EndLook(NewRpgInfo::DoQuest& data, uint32 askedSince)
+{
+    if (data.askMs && askedSince)
+        data.askMs = askedSince;
+}
+
 bool SeekDue(PlayerbotAI const* botAI, NewRpgInfo::DoQuest const& data)
 {
     uint32 const since = GetMSTimeDiffToNow(data.lastScan);
@@ -329,8 +338,10 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
         if (SeekDue(botAI, data))
         {
             data.lastScan = getMSTime();
+            uint32 const askedSince = BeginLook(data);
             if (SeekHeld(data))
                 return true;
+            EndLook(data, askedSince);
             // A target a player covers is waited for: the look round of the place is held while one is in sight
             if (coveredSeen && AtWork(data))
                 data.lastEngage = getMSTime();
@@ -866,6 +877,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     if (look)
     {
         data.lastScan = getMSTime();
+        uint32 const askedSince = BeginLook(data);
         if (LookOrder(data))
         {
             // The picked need's seek can end the status (a use that really fails): the order is gone then, and the
@@ -879,6 +891,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             }
             return true;
         }
+        EndLook(data, askedSince);
     }
     // Awareness-supervised AV8: while the pick asks, the order neither walks on, waits aside nor counts the look empty
     if (StillAsks(data))

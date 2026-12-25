@@ -180,10 +180,8 @@ bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest& data, Creature* creat
 
 bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, uint32 only, bool switching)
 {
-    // AV8: only a look whose pick asks keeps the order standing, so every other one, also one without a candidate,
-    // ends the asking
-    uint32 const askedSince = data.askMs;
-    data.askMs = 0;
+    // AV8c: a seek beside a held target (a switch, an act's foes) neither begins nor ends a look's asking
+    bool const beside = !data.targetGuid.IsEmpty();
     Quest const* quest = data.quest;
     int32 const slot = data.objectiveIdx;
     // QuestExec::SeekCreatures: a loot objective: the creatures its item drops from (QuestIndex.h SeekEntries); a kill
@@ -263,8 +261,8 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
         for (Creature* creature : asked)
             offers.push_back(Awareness::TargetOffer{creature->GetGUID().GetRawValue(), tierOf(creature)});
         Awareness::TargetPick const pick = Awareness::PickTarget(botAI, offers.data(), offers.size(), false);
-        if (pick.answer.act == AwarenessRules::PickAct::Ask)
-            data.askMs = askedSince ? askedSince : std::max<uint32>(getMSTime(), 1);
+        if (pick.answer.act == AwarenessRules::PickAct::Ask && !beside && !data.askMs)
+            data.askMs = std::max<uint32>(getMSTime(), 1);
         if (pick.answer.act == AwarenessRules::PickAct::Take)
         {
             target = asked[pick.answer.index];
@@ -285,6 +283,9 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     data.targetPos =
         WorldPosition(bot->GetMapId(), target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
     data.targetPull = pulls;
+    // A target taken ends the asking here: the caller reads no data after it (the status may end)
+    if (!beside)
+        data.askMs = 0;
     data.engagedMs = 0;
     data.ticking = false;
     data.traced = static_cast<uint8>(data.traced & ~TRACED_ATTACK);

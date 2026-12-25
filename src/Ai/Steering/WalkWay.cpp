@@ -155,7 +155,10 @@ void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<
         WayRoundRules::Circle& circle = way.circles[way.circleCount++] = WayCircleRules::CircleOf(unit, petYards);
         WalkChoiceRules::MovesOn(circle, velocity.x, velocity.y, in);
     }
-    for (std::uint8_t i = 0; i < picture.count && way.circleCount < way.circles.size(); ++i)
+    // Awareness-supervised AV8c: creatures ignore an immune bot (a test's `nofight`; no bot outside a test is one),
+    // so none of them is in its way
+    bool const ignored = bot->IsImmuneToNPC();
+    for (std::uint8_t i = 0; !ignored && i < picture.count && way.circleCount < way.circles.size(); ++i)
     {
         AwarenessRules::Seen const& seen = picture.units[i];
         // The picture counts players too: theirs are made above
