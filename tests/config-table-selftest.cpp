@@ -824,7 +824,7 @@ void TestSkillFamilies()
     FakeReader empty;
     LoadConfigFamily(SkillFamily, skill, empty, warn);
     LoadConfigFamily(SkillGateFamily, gate, empty, warn);
-    Check(!skill.NoticeActive && !skill.DistributionUniform && skill.Distribution == "normal" && skill.Mean == 50.0f &&
+    Check(!skill.NoticeActive && skill.DistributionUniform && skill.Distribution == "uniform" && skill.Mean == 50.0f &&
               skill.Max == 99.0f && gate.KnowledgeSpread == 15 && gate.EffortAtSkill1 == 100,
           "skill: the defaults, nothing derived on");
     Check(std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(), "Playerbots.Skill.Mean") == 0 &&
@@ -834,7 +834,7 @@ void TestSkillFamilies()
           "skill: a missing listed key warns, Mean (unlisted) does not");
 
     FakeReader reader;
-    reader.values = {{"Playerbots.Skill.Distribution", "Uniform"},
+    reader.values = {{"Playerbots.Skill.Distribution", "Normal"},
                      {"Playerbots.Skill.Min", "30"},
                      {"Playerbots.Skill.Max", "20"},
                      {"Playerbots.Skill.Mean", "120"},
@@ -844,15 +844,15 @@ void TestSkillFamilies()
     uint32 const warned =
         LoadConfigFamily(SkillFamily, skill, reader, warn) + LoadConfigFamily(SkillGateFamily, gate, reader, warn);
     Check(warned == 3, "skill: Mean, KnowledgeSpread and CurveExponent outside their bounds warn");
-    Check(skill.Distribution == "uniform" && skill.DistributionUniform && skill.Min == 30.0f && skill.Max == 30.0f &&
+    Check(skill.Distribution == "normal" && !skill.DistributionUniform && skill.Min == 30.0f && skill.Max == 30.0f &&
               skill.Mean == 99.0f && skill.NoticeActive,
-          "skill: lower-case uniform, Max raised to Min, Mean clamped, the notice switch derived");
+          "skill: lower-case normal, Max raised to Min, Mean clamped, the notice switch derived");
     Check(gate.KnowledgeSpread == 50 && gate.CurveExponent == 0.1f, "gate: clamped as the old read");
 
     reader.values = {{"Playerbots.Skill.Distribution", "zipf"}};
-    Check(LoadConfigFamily(SkillFamily, skill, reader, warn) == 1 && skill.Distribution == "normal" &&
-              !skill.DistributionUniform && skill.Max == 99.0f,
-          "skill: an unknown distribution keeps normal with a warning");
+    Check(LoadConfigFamily(SkillFamily, skill, reader, warn) == 1 && skill.Distribution == "uniform" &&
+              skill.DistributionUniform && skill.Max == 99.0f,
+          "skill: an unknown distribution keeps uniform with a warning");
 }
 
 // CS22g: the natural facing, track, path and trace

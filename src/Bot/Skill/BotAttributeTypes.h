@@ -68,8 +68,11 @@ constexpr std::array<BotAttributeDefinition, BOT_ATTRIBUTE_COUNT> BOT_ATTRIBUTE_
 }};
 
 constexpr uint64 BOT_ATTRIBUTE_SALT = 0xC2B2AE3D27D4EB4FULL;
-// The skill's score is clamped where Playerbots.Skill.Distribution's percentiles are (1e-6 from either end)
-constexpr double BOT_ATTRIBUTE_MAX_SCORE = 4.753424308822899;
+// The abilities' own scale: a score of 0 is ability 50, a score of 1 is 15 points more. It does not follow
+// Playerbots.Skill.Distribution: how the skills of all bots are spread says nothing about how far one bot's abilities
+// lie from its skill.
+constexpr double BOT_ABILITY_SCORE_MEAN = 50.0;
+constexpr double BOT_ABILITY_SCORE_SD = 15.0;
 
 using AttributeMatrix = std::array<std::array<double, BOT_ATTRIBUTE_COUNT>, BOT_ATTRIBUTE_COUNT>;
 
@@ -83,16 +86,6 @@ inline AttributeMatrix IdentityAttributeMatrix()
 
     return matrix;
 }
-
-// Playerbots.Skill.Distribution and its parameters (SkillConfig::DistributionUniform, Mean, ...)
-struct SkillDistributionParams
-{
-    bool Uniform = false;
-    double Mean = 50.0;
-    double Sd = 15.0;
-    double Min = 1.0;
-    double Max = 99.0;
-};
 
 // The defaults: bots of one skill differ, and the mean ability stays the skill's (at skill 80 it is 77 to 79). What a
 // bot has learned lies near its skill, its hands and reactions vary the most. The traits have neither.

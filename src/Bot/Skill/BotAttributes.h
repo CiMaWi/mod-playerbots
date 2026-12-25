@@ -21,9 +21,9 @@
 // Attributes (Playerbots.Skill.Attributes.*): the hidden skill is a bot's latent general ability, and each bot draws
 // eight abilities and four personality traits from it. In normal scores an attribute is
 //     z_a = loading_a * z_skill + spread_a * sqrt(1 - loading_a^2) * e_a,
-// where z_skill is the skill's score through Playerbots.Skill.Distribution (its percentile through the probit) and the
+// where z_skill is the skill's score, (skill - 50) / 15 whatever the bots' distribution of skill is, and the
 // own parts e_a are standard normals from the guid hash, correlated by a small matrix (its Cholesky factor, made at
-// config load). An ability goes back onto the 1-99 scale through the same distribution, so every lerp that takes the
+// config load). An ability goes back onto the 1-99 scale the same way, so every lerp that takes the
 // skill takes an ability; a trait is 50 + 50 * clamp(z_a / 3, -1, 1) (0-100, 50 neutral; its spread is in z_a).
 // The defaults (DefaultAttributeWeight) spread bots of one skill round it; ability loadings 1 and trait spreads 0 give
 // the skill itself and neutral traits. A bot's own personality then takes the style traits' place (SetStyle). Pure
@@ -135,28 +135,14 @@ inline std::array<double, BOT_ATTRIBUTE_COUNT> ComputeAttributeScores(BotAttribu
     return scores;
 }
 
-// A skill's normal score through the distribution (as BotProfileMgr::PercentileFromSkill, then the probit)
-inline double SkillScore(SkillDistributionParams const& distribution, uint8 skill)
+// A skill's score on the abilities' scale
+inline double SkillScore(uint8 skill) { return (skill - BOT_ABILITY_SCORE_MEAN) / BOT_ABILITY_SCORE_SD; }
+
+// A score back onto the 1-99 scale
+inline uint8 SkillFromScore(double score)
 {
-    if (!distribution.Uniform)
-        return std::clamp((skill - distribution.Mean) / distribution.Sd, -BOT_ATTRIBUTE_MAX_SCORE,
-                          BOT_ATTRIBUTE_MAX_SCORE);
-
-    double percentile = 0.5;
-    if (distribution.Max > distribution.Min)
-        percentile = (skill - distribution.Min) / (distribution.Max - distribution.Min);
-
-    return Probit(std::clamp(percentile, 1e-6, 1.0 - 1e-6));
-}
-
-// A normal score back onto the 1-99 scale through the distribution (as BotProfileMgr::SkillFromPercentile)
-inline uint8 SkillFromScore(SkillDistributionParams const& distribution, double score)
-{
-    double value = distribution.Mean + distribution.Sd * score;
-    if (distribution.Uniform)
-        value = distribution.Min + 0.5 * std::erfc(-score / std::sqrt(2.0)) * (distribution.Max - distribution.Min);
-
-    return static_cast<uint8>(std::clamp<long>(std::lround(value), 1, 99));
+    return static_cast<uint8>(
+        std::clamp<long>(std::lround(BOT_ABILITY_SCORE_MEAN + BOT_ABILITY_SCORE_SD * score), 1, 99));
 }
 
 // A trait from its score: 50 + 50 * clamp(z / 3, -1, 1). The score holds the spread already (Spread x own part, as
@@ -171,10 +157,9 @@ inline uint8 PersonalityFromScore(float spread, double score)
 }
 
 // One bot's attributes. Skill 0 (the skill system off): abilities 0 and traits neutral, and every consumer takes its
-// full-ability branch. An ability at loading 1 is the skill itself (no round trip through the distribution).
-inline BotAttributeValues ComputeBotAttributes(BotAttributeParams const& params,
-                                               SkillDistributionParams const& distribution, uint8 skill,
-                                               uint8 skillFirstRoll, uint64 guid)
+// full-ability branch. An ability at loading 1 is the skill itself (no round trip through a score).
+inline BotAttributeValues ComputeBotAttributes(BotAttributeParams const& params, uint8 skill, uint8 skillFirstRoll,
+                                               uint64 guid)
 {
     BotAttributeValues values;
     if (skill == 0)
@@ -186,8 +171,8 @@ inline BotAttributeValues ComputeBotAttributes(BotAttributeParams const& params,
     }
 
     uint8 const firstRoll = skillFirstRoll ? skillFirstRoll : skill;
-    double const zSkill = SkillScore(distribution, skill);
-    double const zFirstRoll = firstRoll == skill ? zSkill : SkillScore(distribution, firstRoll);
+    double const zSkill = SkillScore(skill);
+    double const zFirstRoll = firstRoll == skill ? zSkill : SkillScore(firstRoll);
     std::array<double, BOT_ATTRIBUTE_COUNT> scores{};
     if (!AttributesArePlain(params))
         scores = ComputeAttributeScores(params, zSkill, zFirstRoll, guid);
@@ -198,13 +183,13 @@ inline BotAttributeValues ComputeBotAttributes(BotAttributeParams const& params,
         if (IsBotPersonality(index))
             values.Value[index] = PersonalityFromScore(params.Spread[index], scores[index]);
         else if (!AttributeIsPlain(params, index))
-            values.Value[index] = SkillFromScore(distribution, scores[index]);
+            values.Value[index] = SkillFromScore(scores[index]);
         else if (firstRoll == skill || learnable == AttributeLearnable::Full)
             values.Value[index] = skill;
         else if (learnable == AttributeLearnable::Fixed)
             values.Value[index] = firstRoll;
         else
-            values.Value[index] = SkillFromScore(distribution, AttributeSkillScore(learnable, zSkill, zFirstRoll));
+            values.Value[index] = SkillFromScore(AttributeSkillScore(learnable, zSkill, zFirstRoll));
     }
 
     return values;
