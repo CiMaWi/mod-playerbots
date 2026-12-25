@@ -3576,6 +3576,15 @@ void FarStops()
               "far stops (PT4): a remembered stop is passed over; without stops the far goal's trip comes first, as "
               "before");
     }
+    {
+        BotGoals goals = start({s1, s2});
+        step(goals, none);
+        EndRouteOrder(goals, s1, QuestOrderEnd::Replaced, FailedWhen(LOG0, NOW), false);
+        bool const held = farHeld(goals) && !goals.route.running;
+        Check(held && is(step(goals, none), RouteStep::Stop, s2),
+              "far stops (CN25e): a hand-in that ends as replaced leaves the bot's own trip, and the next hand-in "
+              "follows (mutant: ForgetFarStop drops a lone trip)");
+    }
 }
 
 // Groups-3 GC22 (GC.14): under way on its own far trip (OnFarTrip), read after each step of NextFar as StartFar drives
