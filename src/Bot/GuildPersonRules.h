@@ -11,12 +11,14 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <vector>
 
 #include "GuildRules.h"
 
-// How a bot answers a person who asks it into the person's guild, and whether a bots' guild takes a person who asks to
-// join. Game-free and without chance: joining is about knowing the person, on the groups' acquaintance scale. Reserved
-// and open bots answer alike, so the facts hold neither.
+// How a bot answers who asks it into a person's guild, whom that guild's bots invite, and whether a bots' guild takes a
+// person who asks to join. Game-free and without chance: joining is about knowing the person, on the groups'
+// acquaintance scale. Reserved and open bots answer alike, so the facts hold neither.
 namespace GuildRules
 {
 // Sociability (-1..+1) from which a guildless bot says yes to a complete stranger
@@ -85,6 +87,37 @@ inline bool TakesPerson(GuildFacts const& guild, uint32_t friendsInside)
     CandidateFacts person;
     person.friendsInside = friendsInside;
     return GuildWants(WorthToGuild(guild, person));
+}
+
+// ---- The bots' own inviting into a person's guild
+
+// They bring in nobody from this size on; the person can
+constexpr uint32_t PERSON_GUILD_MEMBERS = 60;
+
+inline bool BotsBringMore(uint32_t members, uint32_t limit = PERSON_GUILD_MEMBERS) { return members < limit; }
+
+// MayAsk for a member whose rank the person gave the right to invite: the ladder of the bots' guilds does not count,
+// and a reserved bot is asked like an open one
+inline AskVerdict MayAskForPerson(AskFacts facts)
+{
+    facts.inviter = Rank::Leader;
+    facts.open = true;
+    return MayAsk(facts);
+}
+
+// The index of the one to invite among those MayAskForPerson lets through. Such a guild has no aim to weigh a bot by:
+// any of the nearest source, by the caller's roll
+inline std::optional<std::size_t> PickForPerson(std::vector<InviteCandidate> const& candidates, uint32_t roll)
+{
+    std::vector<std::size_t> nearest;
+    for (std::size_t i = 0; i < candidates.size(); ++i)
+    {
+        if (!nearest.empty() && candidates[i].source < candidates[nearest.front()].source)
+            nearest.clear();
+        if (nearest.empty() || candidates[i].source == candidates[nearest.front()].source)
+            nearest.push_back(i);
+    }
+    return nearest.empty() ? std::nullopt : std::optional<std::size_t>(nearest[roll % nearest.size()]);
 }
 
 // What a person's ask in conversation for one guild with the bot comes to: the two are in one, the bot comes into the

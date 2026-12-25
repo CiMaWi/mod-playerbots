@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "Define.h"
+#include "GuildPersonRules.h"
 #include "GuildRules.h"
 #include "ObjectGuid.h"
 
@@ -41,6 +42,22 @@ struct BotMember
 };
 using BotMembers = std::unordered_map<uint32, BotMember>;  // by guid counter
 
+// A guild's search for new members through its bots. Memory only: a restart forgets it
+struct Recruiting
+{
+    uint32 nextSearch = 0;                          // game time, 0 = not set yet
+    uint32 invited = 0;                             // the bot (guid counter) whose answer is awaited, 0 = none
+    uint32 invitedAt = 0;                           // game time
+    std::unordered_map<uint32, uint32> refusals{};  // by the bot's guid counter: the game time of its no
+
+    void ForgetBot(uint32 bot)
+    {
+        refusals.erase(bot);
+        if (invited == bot)
+            invited = 0;
+    }
+};
+
 // By the account: IsRandomBot is false for a bot that is not streamed now
 bool OnBotAccount(ObjectGuid guid);
 // Without any bot account (the module is off or has none yet) nobody can be judged a person
@@ -66,22 +83,38 @@ bool MembersHelp(Player const* bot);
 }  // namespace Guilds
 
 // The guild book's part for the guilds that a person leads and a random bot is in. It knows only what their members can
-// do for each other: aim, ranks, message and meetings stay the person's. World thread and memory only: the load and the
-// book's sweep find these guilds again, and the members' recipes return as they are seen.
+// do for each other and whom they invited: aim, ranks, message and meetings stay the person's, and only a member whose
+// rank has the core's right to invite asks anybody in (GuildBook::Recruit). World thread and memory only: the load and
+// the book's sweep find these guilds again, and the members' recipes return as they are seen.
 // A guild changes books with its leader. The members go with it, so an open order finds its guild in one of the two.
 class GuildPersons
 {
 public:
-    // The members of a person's guild with a random bot in it, which is learned when it is new; else null
-    Guilds::BotMembers* Find(uint32 id);
+    struct Entry
+    {
+        Guilds::BotMembers members{};
+        Guilds::Recruiting recruiting{};
+        uint32 limit = GuildRules::PERSON_GUILD_MEMBERS;  // its bots invite nobody from this size on; a fixture's value
+        uint32 lastLook = 0;                              // game time, 0 = none yet
+    };
+
+    // What Look came to
+    struct Looked
+    {
+        uint32 id = 0;          // the guild, 0 = none or a forgotten one
+        bool ledByBot = false;  // a random bot leads it now
+    };
+
+    // A person's guild with a random bot in it, which is learned when it is new; else null
+    Entry* Find(uint32 id);
     bool Contains(uint32 id) const { return _guilds.contains(id); }
     // From the guild book, when a person leads the guild now
-    void Add(uint32 id, Guilds::BotMembers members);
+    void Add(uint32 id, Guilds::BotMembers members, Guilds::Recruiting recruiting);
     // For the guild book, when a random bot leads the guild now
-    Guilds::BotMembers Release(uint32 id);
-    // Once per tick, one guild: forgets one that is gone or has no random bot any more, else renews its members. The
-    // guild's id when a random bot leads it now, else 0
-    uint32 Look(uint32 now);
+    Entry Release(uint32 id);
+    // Once per tick, one guild: forgets one that is gone or has no random bot any more, else renews its members, unless
+    // a random bot leads it now
+    Looked Look(uint32 now);
     std::vector<uint32> LedByBots() const;
     // A deleted bot
     void ForgetBot(uint32 bot);
@@ -91,12 +124,6 @@ public:
     std::size_t Size() const { return _guilds.size(); }
 
 private:
-    struct Entry
-    {
-        Guilds::BotMembers members{};
-        uint32 lastLook = 0;  // game time, 0 = none yet
-    };
-
     std::map<uint32, Entry> _guilds;  // by guild id; ordered, so the pass can go on after the last one
     uint32 _cursor = 0;
     bool _viewStale = true;

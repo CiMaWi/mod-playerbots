@@ -4,9 +4,10 @@
  * or (at your option) any later version.
  */
 
-// Offline selftest of how a bot answers a person's guild (src/Bot/GuildPersonRules.h, guilds WGU6a): the cases, the
-// invariants over random facts, a control per term (a broken rule must fail a case), and the share of 10000
-// personalities that says yes by hours grouped with the person, which the first values are judged by.
+// Offline selftest of how a bot answers a person's guild and whom that guild's bots invite
+// (src/Bot/GuildPersonRules.h, guilds WGU6a and WGU6d): the cases, the invariants over random facts, a control per term
+// (a broken rule must fail a case), and the share of 10000 personalities that says yes by hours grouped with the
+// person, which the first values are judged by.
 //
 // The invariants: a higher score never turns a yes into a no; more loyalty or more friends there never turns a no into
 // a yes; a guildless bot's answer ignores loyalty, friends and rank; rank changes no answer.
@@ -16,6 +17,7 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -51,6 +53,9 @@ struct Rules
 {
     PersonAnswer (*answer)(PersonAsk const&) = AnswerPerson;
     bool (*takes)(GuildFacts const&, uint32_t) = TakesPerson;
+    bool (*more)(uint32_t, uint32_t) = BotsBringMore;
+    AskVerdict (*mayAsk)(AskFacts) = MayAskForPerson;
+    std::optional<std::size_t> (*pick)(std::vector<InviteCandidate> const&, uint32_t) = PickForPerson;
 };
 
 PersonAsk Ask(uint32_t score, bool guilded, float sociability = 0.0f, float loyalty = 0.0f, uint32_t friends = 0)
@@ -120,6 +125,36 @@ std::vector<std::string> CaseFails(Rules const& rules, int& cases)
     PersonAsk unfilled;
     unfilled.score = 100000;
     answers(unfilled, PersonAnswer::Stranger, "an unfilled scale knows nobody");
+
+    // The bots' own inviting
+    expect(rules.more(59, PERSON_GUILD_MEMBERS), "the bots bring in a 60th member");
+    expect(!rules.more(60, PERSON_GUILD_MEMBERS), "and no 61st");
+    expect(!rules.more(200, PERSON_GUILD_MEMBERS), "nor one more into a guild the person made larger");
+
+    AskFacts askable;
+    askable.sameFaction = true;  // by the lowest rank, and a reserved bot
+    auto asks = [&](AskVerdict want, void (*change)(AskFacts&), std::string const& what)
+    {
+        AskFacts facts = askable;
+        change(facts);
+        expect(rules.mayAsk(facts) == want, what);
+    };
+    asks(AskVerdict::Ask, [](AskFacts&) {}, "the right is the rank's, and a reserved bot is asked");
+    asks(AskVerdict::OtherFaction, [](AskFacts& facts) { facts.sameFaction = false; }, "nobody of the other side");
+    asks(AskVerdict::InGuild, [](AskFacts& facts) { facts.inGuild = true; }, "nobody out of a guild");
+    asks(AskVerdict::Promised, [](AskFacts& facts) { facts.promised = true; }, "nobody with a charter");
+    asks(
+        AskVerdict::RefusedLately, [](AskFacts& facts) { facts.sinceRefusal = REFUSAL_REMEMBERED - 1; },
+        "nobody that said no this week");
+    asks(AskVerdict::Ask, [](AskFacts& facts) { facts.sinceRefusal = REFUSAL_REMEMBERED; }, "again after a week");
+
+    using enum InviteSource;
+    std::vector<InviteCandidate> const mixed = {{1, Zone}, {2, GroupedWith}, {3, Friend}, {4, Zone}, {5, Friend}};
+    expect(!rules.pick({}, 7), "nobody to ask, nobody picked");
+    expect(rules.pick(mixed, 0) == 2u && rules.pick(mixed, 1) == 4u && rules.pick(mixed, 2) == 2u,
+           "a friend first, any of them");
+    expect(rules.pick({{1, Zone}, {2, GroupedWith}, {4, Zone}}, 5) == 1u, "then one it was grouped with");
+    expect(rules.pick({{1, Zone}, {4, Zone}}, 1) == 1u, "then any of its zone, whatever it is worth");
 
     // Reserved and open bots: the same personality and facts, the same answer
     uint32_t reserved = 1;
@@ -266,6 +301,15 @@ constexpr Control CONTROLS[] = {
              broken.friendsHere = 0;
              return AnswerPerson(broken);
          };
+     }},
+    {"the bots invite without a limit", [](Rules& r) { r.more = [](uint32_t, uint32_t) { return true; }; }},
+    {"the ladder of the bots' guilds and the reserve hold",
+     [](Rules& r) { r.mayAsk = [](AskFacts facts) { return MayAsk(facts); }; }},
+    {"the first one listed is invited",
+     [](Rules& r)
+     {
+         r.pick = [](std::vector<InviteCandidate> const& all, uint32_t)
+         { return all.empty() ? std::nullopt : std::optional<std::size_t>(0); };
      }},
     {"a guild takes anybody", [](Rules& r) { r.takes = [](GuildFacts const&, uint32_t) { return true; }; }},
 };

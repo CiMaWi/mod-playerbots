@@ -360,17 +360,19 @@ bool IsItsOwn(Player* bot)
     return botAI && !botAI->HasGameClientMaster();
 }
 
-// Any of the online members that may invite, null when there is none
+// Any of the online members that may invite, null when there is none. In a person's guild the right of the rank says
+// who may
 Player* PickInviter(Guild const& guild, Planner::WhoSnapshot const& who)
 {
+    bool const byRight = LedByPerson(guild);
     std::vector<Player*> inviters;
     for (auto const& [guid, member] : guild.GetUnorderedMembers())
     {
-        if (!GuildRules::MayInvite(static_cast<GuildRules::Rank>(member.GetRankId())) || !who.Find(guid))
+        if (!who.Find(guid) || (!byRight && !GuildRules::MayInvite(static_cast<GuildRules::Rank>(member.GetRankId()))))
             continue;
 
         Player* player = ObjectAccessor::FindPlayer(PlayerGuid(guid));
-        if (IsItsOwn(player))
+        if (IsItsOwn(player) && (!byRight || guild.HasRankRight(player, GR_RIGHT_INVITE)))
             inviters.push_back(player);
     }
     return inviters.empty() ? nullptr : inviters[urand(0, static_cast<uint32>(inviters.size() - 1))];
@@ -796,8 +798,10 @@ void GuildBook::Update()
         if (auto const entry = _entries.find(_cursor); entry != _entries.end())
             Guilds::LearnRecipes(entry->second.members, now);
     }
-    if (uint32 const back = _persons.Look(now))
-        TakeBack(back);
+    if (GuildPersons::Looked const looked = _persons.Look(now); looked.ledByBot)
+        TakeBack(looked.id);
+    else if (looked.id)
+        Recruit(looked.id, now);
 
     if (!_charters.empty())
     {
@@ -840,11 +844,9 @@ void GuildBook::ForgetBot(uint32 bot)
     PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::ForgetBot");
     for (auto& [id, entry] : _entries)
     {
-        entry.refusals.erase(bot);
+        entry.recruiting.ForgetBot(bot);
         entry.members.erase(bot);
         _dirtyMembers.erase({id, bot});
-        if (entry.invited == bot)
-            entry.invited = 0;
         if (entry.founder == bot)
         {
             entry.founder = 0;
@@ -863,8 +865,18 @@ void GuildBook::ForgetBot(uint32 bot)
 
 Guilds::BotMembers* GuildBook::BotsOf(uint32 guild)
 {
-    auto const entry = _entries.find(guild);
-    return entry != _entries.end() ? &entry->second.members : _persons.Find(guild);
+    if (auto const entry = _entries.find(guild); entry != _entries.end())
+        return &entry->second.members;
+    GuildPersons::Entry* persons = _persons.Find(guild);
+    return persons ? &persons->members : nullptr;
+}
+
+Guilds::Recruiting* GuildBook::RecruitingOf(uint32 guild)
+{
+    if (auto const entry = _entries.find(guild); entry != _entries.end())
+        return &entry->second.recruiting;
+    GuildPersons::Entry* persons = _persons.Find(guild);
+    return persons ? &persons->recruiting : nullptr;
 }
 
 bool GuildBook::StandsForOrders(uint32 guild) const
@@ -1474,12 +1486,13 @@ void GuildBook::AnswerOffer(Player* bot, ObjectGuid petitionGuid)
 
 namespace
 {
-// The facts of the rule both ways a person asks: an invitation and a charter
-GuildRules::PersonAsk AskOf(Player* bot, Player* person)
+// The facts of the rule for an invitation, by the person or by a bot of its guild, and for a charter. `person`: guid
+// counter, it may be offline
+GuildRules::PersonAsk AskOf(Player* bot, uint32 person)
 {
     uint32 const guid = bot->GetGUID().GetCounter();
     GuildRules::PersonAsk ask;
-    ask.score = FriendMgr::Knows(guid, person->GetGUID().GetCounter());
+    ask.score = FriendMgr::Knows(guid, person);
     ask.knowScore = CompanyConfigStorage().KnowingOf().knowScore;
     ask.knowWellScore = QuestGroupConfigStorage().CloseFriendScore;
     if (std::optional<TraitRules::BotTraits> const traits = BotTraitMgr::instance().Find(guid))
@@ -1524,6 +1537,33 @@ void WriteAsk(Player* bot, Guild const* guild, std::string_view reason, uint32 s
                         {"members", static_cast<float>(guild ? guild->GetMemberCount() : 0)}},
                        guild ? guild->GetId() : 0);
 }
+
+struct PersonReply
+{
+    GuildRules::PersonAnswer answer = GuildRules::PersonAnswer::Stranger;
+    bool joined = false;  // the core can refuse a yes
+};
+
+// The bot answers the invitation it holds into a guild by its acquaintance with the person (guid counter)
+PersonReply AnswerInvitation(Player* bot, Guild const& guild, uint32 person)
+{
+    GuildRules::PersonAsk const ask = AskOf(bot, person);
+    PersonReply reply{GuildRules::AnswerPerson(ask)};
+    bool const joins = reply.answer == GuildRules::PersonAnswer::Join;
+    if (joins)
+    {
+        WorldPackets::Guild::AcceptGuildInvite packet{WorldPacket(CMSG_GUILD_ACCEPT)};
+        bot->GetSession()->HandleGuildAcceptOpcode(packet);
+    }
+    reply.joined = joins && bot->GetGuildId() == guild.GetId();
+    if (!reply.joined)
+        SendGuildDecline(bot);
+
+    Emit(bot, reply.joined ? "join" : "decline", guild.GetId(), guild.GetMemberCount());
+    WriteAsk(bot, &guild, joins && !reply.joined ? "refused" : GuildRules::PersonAnswerWord(reply.answer), ask.score,
+             ask.friendsHere);
+    return reply;
+}
 }  // namespace
 
 void GuildBook::AnswerPersonInvite(Player* bot, Player* person)
@@ -1541,28 +1581,9 @@ void GuildBook::AnswerPersonInvite(Player* bot, Player* person)
         return;
     }
 
-    GuildRules::PersonAsk const ask = AskOf(bot, person);
-    GuildRules::PersonAnswer const answer = GuildRules::AnswerPerson(ask);
-    bool const joins = answer == GuildRules::PersonAnswer::Join;
-    if (joins)
-    {
-        WorldPackets::Guild::AcceptGuildInvite packet{WorldPacket(CMSG_GUILD_ACCEPT)};
-        bot->GetSession()->HandleGuildAcceptOpcode(packet);
-    }
-    // The core can refuse the join
-    bool const joined = joins && bot->GetGuildId() == id;
-    if (!joined)
-        SendGuildDecline(bot);
-
-    Emit(bot, joined ? "join" : "decline", id, guild->GetMemberCount());
-    WorldLog::Decision(
-        bot->GetGUID().GetCounter(), WorldLogFormat::DecisionKind::Guild, "join",
-        joins && !joined ? std::string_view("refused") : GuildRules::PersonAnswerWord(answer),
-        static_cast<float>(ask.score),
-        {{"friends", static_cast<float>(ask.friendsHere)}, {"members", static_cast<float>(guild->GetMemberCount())}},
-        id);
-    if (joins == joined)
-        TellPerson(bot, person, false, answer);
+    PersonReply const reply = AnswerInvitation(bot, *guild, person->GetGUID().GetCounter());
+    if (reply.joined == (reply.answer == GuildRules::PersonAnswer::Join))
+        TellPerson(bot, person, false, reply.answer);
 }
 
 void GuildBook::AnswerPersonCharter(Player* bot, Player* person, ObjectGuid petitionGuid)
@@ -1571,7 +1592,7 @@ void GuildBook::AnswerPersonCharter(Player* bot, Player* person, ObjectGuid peti
     if (!sPetitionMgr->GetPetition(petitionGuid))
         return;
 
-    GuildRules::PersonAsk const ask = AskOf(bot, person);
+    GuildRules::PersonAsk const ask = AskOf(bot, person->GetGUID().GetCounter());
     GuildRules::PersonAnswer const answer = GuildRules::AnswerPerson(ask);
     bool const signs = answer == GuildRules::PersonAnswer::Join;
     WorldPacket packet = signs ? PetitionPackets::Sign(petitionGuid) : PetitionPackets::Decline(petitionGuid);
@@ -1616,7 +1637,7 @@ GuildBook::PersonPlan GuildBook::PlanWithPerson(Player* bot, Player* person, uin
         return plan;
     }
 
-    GuildRules::PersonAsk const ask = AskOf(bot, person);
+    GuildRules::PersonAsk const ask = AskOf(bot, person->GetGUID().GetCounter());
     plan.score = ask.score;
     if (theirs)
     {
@@ -1702,31 +1723,31 @@ bool GuildBook::ActOnPersonAsk(Player* bot, Player* person)
 
 void GuildBook::Recruit(uint32 id, uint32 now)
 {
-    auto const found = _entries.find(id);
-    if (found == _entries.end())
+    Guilds::Recruiting* const recruiting = RecruitingOf(id);
+    if (!recruiting)
         return;
 
-    Entry& entry = found->second;
-    if (entry.invited && Since(entry.invitedAt, now) >= GuildRules::INVITE_ANSWERED_WITHIN)
+    if (recruiting->invited && Since(recruiting->invitedAt, now) >= GuildRules::INVITE_ANSWERED_WITHIN)
     {
-        Player* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(entry.invited));
+        Player* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(recruiting->invited));
         if (bot && bot->GetGuildIdInvited() == id)
         {
             // Counted as a no, else the next search would ask the same bot again
             SendGuildDecline(bot);
-            entry.refusals[entry.invited] = now;
+            recruiting->refusals[recruiting->invited] = now;
             Emit(bot, "decline", id, sGuildMgr->GetGuildById(id)->GetMemberCount());
-            WorldLog::Decision(entry.invited, WorldLogFormat::DecisionKind::Guild, "join", "no_answer", 0.0f, {}, id);
+            WorldLog::Decision(recruiting->invited, WorldLogFormat::DecisionKind::Guild, "join", "no_answer", 0.0f, {},
+                               id);
         }
-        entry.invited = 0;
+        recruiting->invited = 0;
     }
 
-    if (entry.nextSearch && now < entry.nextSearch)
+    if (recruiting->nextSearch && now < recruiting->nextSearch)
         return;
 
-    // A guild just made or loaded waits its first span
-    bool const due = entry.nextSearch != 0;
-    entry.nextSearch = now + GuildRules::INVITE_EVERY;
+    // A guild just made, learned or loaded waits its first span
+    bool const due = recruiting->nextSearch != 0;
+    recruiting->nextSearch = now + GuildRules::INVITE_EVERY;
     if (due)
         Invite(id, now);
 }
@@ -1734,10 +1755,19 @@ void GuildBook::Recruit(uint32 id, uint32 now)
 GuildBook::Search GuildBook::Invite(uint32 id, uint32 now)
 {
     using GuildRules::InviteSource;
-    Entry& entry = _entries.at(id);
     Search search;
+    auto const found = _entries.find(id);
+    Entry const* const entry = found == _entries.end() ? nullptr : &found->second;
+    GuildPersons::Entry* const persons = entry ? nullptr : _persons.Find(id);
     Guild* guild = sGuildMgr->GetGuildById(id);
-    std::shared_ptr<Planner::WhoSnapshot const> const who = Planner::Who();
+    if (persons && !GuildRules::BotsBringMore(guild->GetMemberCount(), persons->limit))
+    {
+        search.why = "its bots bring in no more members";
+        return search;
+    }
+
+    Guilds::Recruiting* const recruiting = RecruitingOf(id);
+    std::shared_ptr<Planner::WhoSnapshot const> const who = recruiting ? Planner::Who() : nullptr;
     Player* inviter = guild && who ? PickInviter(*guild, *who) : nullptr;
     if (!inviter)
     {
@@ -1745,17 +1775,22 @@ GuildBook::Search GuildBook::Invite(uint32 id, uint32 now)
         return search;
     }
 
-    if (entry.invited)
+    if (recruiting->invited)
     {
         search.why = "an invitation is pending";
         return search;
     }
 
-    std::erase_if(entry.refusals,
+    std::erase_if(recruiting->refusals,
                   [now](auto const& refusal) { return Since(refusal.second, now) >= GuildRules::REFUSAL_REMEMBERED; });
 
-    std::vector<uint32> const levels = LevelsOf(*guild);
-    Supply const supply(*guild, entry.aim, *who);
+    std::vector<uint32> levels;
+    std::optional<Supply> supply;
+    if (entry)
+    {
+        levels = LevelsOf(*guild);
+        supply.emplace(*guild, entry->aim, *who);
+    }
     std::unordered_set<uint32> seen = {inviter->GetGUID().GetCounter()};
     std::vector<GuildRules::InviteCandidate> candidates;
     auto const consider = [&](uint32 guid, InviteSource source)
@@ -1769,11 +1804,11 @@ GuildBook::Search GuildBook::Invite(uint32 id, uint32 now)
         ask.sameFaction = listed->team == inviter->GetTeamId();
         ask.open = IsOpen(guid);
         ask.inGuild = sCharacterCache->GetCharacterGuildIdByGuid(PlayerGuid(guid)) != 0;
-        ask.promised = ask.open && !ask.inGuild && IsPromised(guid);
-        auto const refusal = entry.refusals.find(guid);
-        if (refusal != entry.refusals.end())
+        ask.promised = (ask.open || !entry) && !ask.inGuild && IsPromised(guid);
+        auto const refusal = recruiting->refusals.find(guid);
+        if (refusal != recruiting->refusals.end())
             ask.sinceRefusal = Since(refusal->second, now);
-        if (GuildRules::MayAsk(ask) != GuildRules::AskVerdict::Ask)
+        if ((entry ? GuildRules::MayAsk(ask) : GuildRules::MayAskForPerson(ask)) != GuildRules::AskVerdict::Ask)
             return;
 
         // The snapshot is some seconds old. The core drops an ignored member's invitation without a word
@@ -1781,14 +1816,20 @@ GuildBook::Search GuildBook::Invite(uint32 id, uint32 now)
         if (!IsItsOwn(bot) || bot->GetGuildIdInvited() || bot->GetSocial()->HasIgnore(inviter->GetGUID()))
             return;
 
+        if (!entry)
+        {
+            candidates.push_back({guid, source});
+            return;
+        }
+
         GuildRules::GuildFacts const facts =
-            FactsFor(*guild, entry, levels, sCharacterCache->GetCharacterLevelByGuid(PlayerGuid(guid)));
+            FactsFor(*guild, *entry, levels, sCharacterCache->GetCharacterLevelByGuid(PlayerGuid(guid)));
         GuildRules::CandidateFacts candidate;
         candidate.friendsInside = FriendsInside(*guild, guid);
         if (std::optional<TraitRules::BotTraits> const traits = BotTraitMgr::instance().Find(guid))
             candidate.drive = TraitRules::Unit(*traits, TraitRules::Trait::Drive);
-        candidate.fillsRole = supply.LacksRoleOf(*listed);
-        candidate.bringsCraft = supply.LacksCraftOf(guid);
+        candidate.fillsRole = supply->LacksRoleOf(*listed);
+        candidate.bringsCraft = supply->LacksCraftOf(guid);
         candidates.push_back({guid, source, GuildRules::WorthToGuild(facts, candidate)});
     };
 
@@ -1801,7 +1842,8 @@ GuildBook::Search GuildBook::Invite(uint32 id, uint32 now)
         consider(who->entries[index].guid, InviteSource::Zone);
 
     search.candidates = candidates.size();
-    std::optional<size_t> const pick = GuildRules::PickInvite(candidates);
+    std::optional<size_t> const pick =
+        entry ? GuildRules::PickInvite(candidates) : GuildRules::PickForPerson(candidates, rand32());
     if (!pick)
     {
         search.why = candidates.empty() ? "nobody to ask" : "nobody is worth it to the guild";
@@ -1819,8 +1861,8 @@ GuildBook::Search GuildBook::Invite(uint32 id, uint32 now)
         return search;
     }
 
-    entry.invited = picked.guid;
-    entry.invitedAt = now;
+    recruiting->invited = picked.guid;
+    recruiting->invitedAt = now;
     search.bot = picked.guid;
     search.source = picked.source;
     search.worth = picked.worthToGuild;
@@ -1829,7 +1871,7 @@ GuildBook::Search GuildBook::Invite(uint32 id, uint32 now)
                        GuildRules::InviteSourceWord(picked.source), picked.worthToGuild,
                        {{"candidates", static_cast<float>(candidates.size())},
                         {"members", static_cast<float>(guild->GetMemberCount())},
-                        {"target", static_cast<float>(entry.target)}},
+                        {"target", static_cast<float>(entry ? entry->target : persons->limit)}},
                        picked.guid);
     return search;
 }
@@ -1844,6 +1886,11 @@ void GuildBook::AnswerInvite(Player* bot)
 
     auto const found = _entries.find(id);
     Guild* guild = sGuildMgr->GetGuildById(id);
+    if (found == _entries.end() && guild && LedByPerson(*guild))
+    {
+        AnswerForPerson(bot, *guild);
+        return;
+    }
     if (found == _entries.end() || !guild)
     {
         SendGuildDecline(bot);
@@ -1873,10 +1920,10 @@ void GuildBook::AnswerInvite(Player* bot)
     if (!joined)
     {
         SendGuildDecline(bot);
-        entry.refusals[guid] = Now();
+        entry.recruiting.refusals[guid] = Now();
     }
-    if (entry.invited == guid)
-        entry.invited = 0;
+    if (entry.recruiting.invited == guid)
+        entry.recruiting.invited = 0;
 
     uint32 const members = guild->GetMemberCount();
     Emit(bot, joined ? "join" : "decline", id, members);
@@ -1895,6 +1942,20 @@ void GuildBook::AnswerInvite(Player* bot)
         Judge(id);
         Flush();
     }
+}
+
+void GuildBook::AnswerForPerson(Player* bot, Guild& guild)
+{
+    uint32 const guid = bot->GetGUID().GetCounter();
+    bool const joined = AnswerInvitation(bot, guild, guild.GetLeaderGUID().GetCounter()).joined;
+    Guilds::Recruiting* const recruiting = RecruitingOf(guild.GetId());
+    if (!recruiting)
+        return;
+
+    if (!joined)
+        recruiting->refusals[guid] = Now();
+    if (recruiting->invited == guid)
+        recruiting->invited = 0;
 }
 
 void GuildBook::ActAtMaster(Player* bot, ObjectGuid master)
@@ -1969,7 +2030,9 @@ void GuildBook::TakeBack(uint32 id)
         return;
 
     Entry& entry = MakeEntry(*guild);
-    entry.members = _persons.Release(id);
+    GuildPersons::Entry kept = _persons.Release(id);
+    entry.members = std::move(kept.members);
+    entry.recruiting = std::move(kept.recruiting);
     for (auto const& [bot, member] : entry.members)
         _dirtyMembers.insert({id, bot});
     LOG_INFO("playerbots", "Guilds: guild {} ({}) has an entry again, {} leads it", id, guild->GetName(),
@@ -2009,7 +2072,7 @@ void GuildBook::Judge(uint32 id)
 
     if (LedByPerson(*guild))
     {
-        _persons.Add(id, std::move(entry.members));
+        _persons.Add(id, std::move(entry.members), std::move(entry.recruiting));
         Drop(id, "a person leads it");
         return;
     }
@@ -2986,10 +3049,11 @@ bool GuildBook::HandleRecruitCommand(ChatHandler* handler, char const* args)
     std::string_view const name = Span(words.front(), words.back());
     GuildBook& book = Instance();
     Subject const subject = book.Find(name);
-    if (!subject.entry || !GuildsConfigStorage().Enable)
+    bool const enabled = GuildsConfigStorage().Enable;
+    if (!enabled || !book.RecruitingOf(subject.id))
     {
         handler->SendErrorMessage("GUILDS recruit {}: refused, {}", name,
-                                  subject.entry ? "Playerbots.Guilds.Enable is 0" : "no bot guild");
+                                  enabled ? "no guild with a random bot" : "Playerbots.Guilds.Enable is 0");
         return false;
     }
 
@@ -3023,15 +3087,20 @@ bool GuildBook::HandleTargetCommand(ChatHandler* handler, char const* args)
     std::string_view const name = Span(words.front(), words[words.size() - 2]);
     GuildBook& book = Instance();
     Subject const subject = book.Find(name);
-    if (!subject.entry)
+    if (subject.entry)
     {
-        handler->SendErrorMessage("GUILDS target {}: refused, no bot guild", name);
+        book._entries.at(subject.id).fixedTarget = target;
+        book.Judge(subject.id);
+        book.Flush();
+    }
+    else if (GuildPersons::Entry* persons = book._persons.Find(subject.id))
+        persons->limit = target ? target : GuildRules::PERSON_GUILD_MEMBERS;
+    else
+    {
+        handler->SendErrorMessage("GUILDS target {}: refused, no guild with a random bot", name);
         return false;
     }
 
-    book._entries.at(subject.id).fixedTarget = target;
-    book.Judge(subject.id);
-    book.Flush();
     handler->PSendSysMessage("GUILDS target {}: ok, {}", name, book.Describe(book.Find(name)));
     return true;
 }

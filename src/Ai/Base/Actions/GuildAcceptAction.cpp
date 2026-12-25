@@ -8,6 +8,7 @@
 
 #include "Event.h"
 #include "GuildBook.h"
+#include "GuildPersons.h"
 #include "PlayerbotOperations.h"
 #include "PlayerbotSecurity.h"
 #include "PlayerbotTextMgr.h"
@@ -100,8 +101,10 @@ bool GuildAcceptAction::Execute(Event event)
     if (guildId && bot->GetGuildId() == guildId)
         return true;
 
-    // Between two bots the book decides; a person's invitation is answered here, also into a bots' guild
-    if (guildId && IsRandomBotAccount(inviter) && IsRandomBotAccount(bot) && Guilds::View()->contains(guildId))
+    // Between two bots the books decide, a person's guild's too; a person's invitation is answered here, also into a
+    // bots' guild
+    if (guildId && IsRandomBotAccount(inviter) && IsRandomBotAccount(bot) &&
+        (Guilds::View()->contains(guildId) || Guilds::PersonGuilds()->contains(guildId)))
         return PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
             std::make_unique<GuildInviteAnswerOperation>(bot->GetGUID()));
 

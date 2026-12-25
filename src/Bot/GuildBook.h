@@ -86,6 +86,8 @@ GuildRules::MasterTask MasterTaskOf(uint32 bot);
 // founder. That a charter was bought is read from the core's petitions, and a bought one is offered from here.
 // Each guild looks for a new member every GuildRules::INVITE_EVERY and invites one bot at a time; the invited bot's
 // answer is given here too. Searches, pending invitations and refusals are memory only: a restart forgets them.
+// In a person's guild a member invites only when its rank has the core's right to, up to
+// GuildRules::PERSON_GUILD_MEMBERS, and the invited bot answers by how well it knows the leader.
 // `playerbots_guild_member` holds what the core does not know of a member: when it joined. From it come the ranks, the
 // heir of a leader that is gone and the moment a member may weigh another guild (after played time, once at a time).
 // How long a member has been offline and a guild has had one member is counted while the server runs, not read from the
@@ -115,12 +117,9 @@ public:
         std::string name;                 // memory only: names a guild that is gone
         uint32 emblemFor = 0;             // memory only: the leader that has an emblem to buy, 0 once the guild has one
         // Memory only
-        uint32 lastLook = 0;                            // game time of the last TallyAbsence, 0 = none since the start
-        uint32 fixedTarget = 0;                         // the fixture's, 0 = none
-        uint32 nextSearch = 0;                          // game time, 0 = not set yet
-        uint32 invited = 0;                             // the bot (guid counter) whose answer is awaited, 0 = none
-        uint32 invitedAt = 0;                           // game time
-        std::unordered_map<uint32, uint32> refusals{};  // by the bot's guid counter: the game time of its no
+        uint32 lastLook = 0;     // game time of the last TallyAbsence, 0 = none since the start
+        uint32 fixedTarget = 0;  // the fixture's, 0 = none
+        Guilds::Recruiting recruiting{};
         std::set<uint32> arrived{};  // guid counters: who came to the current meeting, there now or not
         bool formed = false;         // the current meeting's parties were asked for, or there was none to ask for
     };
@@ -158,8 +157,8 @@ public:
     // updates
     void Load();
     // World thread, once per world tick: judges one guild (its end, leader and ranks, its next meeting, and lets it
-    // look for a member when that is due), one charter and a slice of the bots' wishes to found or change, writes what
-    // changed
+    // look for a member when that is due), one person's guild (its members, and the same search), one charter and a
+    // slice of the bots' wishes to found or change, writes what changed
     void Update();
     // World thread, server shutdown: queues the last write behind the earlier ones
     void Shutdown();
@@ -207,7 +206,8 @@ public:
     void TurnIn(Player* bot, ObjectGuid charter);
     // World thread. A random bot's guild charter was offered to the bot: it signs or declines
     void AnswerOffer(Player* bot, ObjectGuid petition);
-    // World thread. A random bot invited the bot into a guild of the book: it joins or declines
+    // World thread. A random bot invited the bot into a guild of either book: it joins or declines, into a person's
+    // guild as if its leader had asked
     void AnswerInvite(Player* bot);
     // World thread. A person invited the random bot into its guild, or offered it its guild charter: the bot answers by
     // GuildRules::AnswerPerson, joins (signs) or declines, and says why
@@ -245,7 +245,8 @@ public:
     // .playerbots guild recruit <member | guild name> [expect=<bot>|none]: the guild looks for a member now, and
     // invites whom it picks. A FIXTURE check of the pick
     static bool HandleRecruitCommand(ChatHandler* handler, char const* args);
-    // .playerbots guild target <member | guild name> <size>: its target size until the restart, 0 = its own again
+    // .playerbots guild target <member | guild name> <size>: its target size until the restart, 0 = its own again. Of
+    // a person's guild the size from which its bots invite nobody
     static bool HandleTargetCommand(ChatHandler* handler, char const* args);
     // .playerbots guild age <member> <days> [<played hours>]: it joined so much longer ago and its guild, if it has one
     // member, has been alone for so much longer; it joined and last weighed another guild so many played hours earlier
@@ -319,6 +320,8 @@ private:
     void TakeGiftWords();
     // The bots of a guild of either book, null when neither has it
     Guilds::BotMembers* BotsOf(uint32 guild);
+    // The search of a guild of either book, null when neither has it
+    Guilds::Recruiting* RecruitingOf(uint32 guild);
     // The guild of an order stands: a book has it, or a person leads it whom the memory-only book does not know yet
     bool StandsForOrders(uint32 guild) const;
     // The members that can cast the recipe, or have the skill to gather it: read from who is online, remembered of
@@ -381,10 +384,13 @@ private:
     void OfferCharter(uint32 owner, Charter& charter, uint32 now);
     // What the guild the charter would make is worth to the bot
     float WorthToSigner(uint32 bot, uint32 owner, uint32 petition) const;
-    // Takes back an invitation nobody answered, and searches when it is time
+    // Takes back an invitation nobody answered, and searches when it is time; a guild of either book
     void Recruit(uint32 id, uint32 now);
-    // The guild's search through an online member that may invite: its friends, the bots it was grouped with, its zone
+    // The guild's search through an online member that may invite: its friends, the bots it was grouped with, its zone.
+    // A book's guild weighs them, a person's takes any
     Search Invite(uint32 id, uint32 now);
+    // A bot of a person's guild invited the bot
+    void AnswerForPerson(Player* bot, Guild& guild);
     // An hourly row of the bot, for the readings of guildless bots, guild sizes and levels
     void WriteCensus(uint32 bot, uint32 team) const;
     void Lapse(uint32 owner, char const* why, uint32 signatures, uint32 now);

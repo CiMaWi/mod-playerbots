@@ -103,43 +103,45 @@ bool Guilds::MembersHelp(Player const* bot)
     return guild && (View()->contains(guild) || PersonGuilds()->contains(guild));
 }
 
-Guilds::BotMembers* GuildPersons::Find(uint32 id)
+GuildPersons::Entry* GuildPersons::Find(uint32 id)
 {
     if (auto const found = _guilds.find(id); found != _guilds.end())
-        return &found->second.members;
+        return &found->second;
 
     Guild const* guild = sGuildMgr->GetGuildById(id);
     if (!guild || !Guilds::LedByPerson(*guild) || !HasRandomBot(*guild))
         return nullptr;
 
-    Guilds::BotMembers& members = _guilds[id].members;
-    Guilds::SyncMembers(members, *guild, static_cast<uint32>(GameTime::GetGameTime().count()));
+    Entry& entry = _guilds[id];
+    Guilds::SyncMembers(entry.members, *guild, static_cast<uint32>(GameTime::GetGameTime().count()));
     _viewStale = true;
-    return &members;
+    return &entry;
 }
 
-void GuildPersons::Add(uint32 id, Guilds::BotMembers members)
+void GuildPersons::Add(uint32 id, Guilds::BotMembers members, Guilds::Recruiting recruiting)
 {
-    _guilds[id].members = std::move(members);
+    Entry& entry = _guilds[id];
+    entry.members = std::move(members);
+    entry.recruiting = std::move(recruiting);
     _viewStale = true;
 }
 
-Guilds::BotMembers GuildPersons::Release(uint32 id)
+GuildPersons::Entry GuildPersons::Release(uint32 id)
 {
     auto const found = _guilds.find(id);
     if (found == _guilds.end())
         return {};
 
-    Guilds::BotMembers members = std::move(found->second.members);
+    Entry entry = std::move(found->second);
     _guilds.erase(found);
     _viewStale = true;
-    return members;
+    return entry;
 }
 
-uint32 GuildPersons::Look(uint32 now)
+GuildPersons::Looked GuildPersons::Look(uint32 now)
 {
     if (_guilds.empty())
-        return 0;
+        return {};
 
     auto next = _guilds.upper_bound(_cursor);
     if (next == _guilds.end())
@@ -151,10 +153,10 @@ uint32 GuildPersons::Look(uint32 now)
     {
         _guilds.erase(next);
         _viewStale = true;
-        return 0;
+        return {};
     }
     if (Guilds::OnBotAccount(guild->GetLeaderGUID()))
-        return next->first;
+        return {next->first, true};
 
     Entry& entry = next->second;
     Guilds::SyncMembers(entry.members, *guild, now);
@@ -164,7 +166,7 @@ uint32 GuildPersons::Look(uint32 now)
         member.absent =
             GuildRules::CountSpan(member.absent, elapsed, !ObjectAccessor::FindConnectedPlayer(PlayerGuid(bot)));
     Guilds::LearnRecipes(entry.members, now);
-    return 0;
+    return {next->first, false};
 }
 
 std::vector<uint32> GuildPersons::LedByBots() const
@@ -179,7 +181,10 @@ std::vector<uint32> GuildPersons::LedByBots() const
 void GuildPersons::ForgetBot(uint32 bot)
 {
     for (auto& [id, entry] : _guilds)
+    {
         entry.members.erase(bot);
+        entry.recruiting.ForgetBot(bot);
+    }
 }
 
 void GuildPersons::PublishView(bool enabled)
