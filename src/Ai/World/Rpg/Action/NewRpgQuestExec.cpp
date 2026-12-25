@@ -1096,12 +1096,15 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         if (record && open.objective < Planner::QuestExec::ObjectiveCount(*record))
         {
             Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, open.objective);
-            Planner::QuestUseRule const* rule = Planner::QuestFields::Detail::UseRuleOf(*index, *record, open.objective);
+            Planner::QuestUseRule const* rule =
+                Planner::QuestFields::Detail::UseRuleOf(*index, *record, open.objective);
             Planner::UseSpell const* spell = rule && rule->spellId ? index->uses.Spell(rule->spellId) : nullptr;
             Planner::QuestExec::Work const work =
                 Planner::QuestExec::WorkOf(objective, static_cast<uint8>(bot->GetTeamId()));
+            // Both ways: the bot's standing with a faction counts only in the creature's own reaction
+            bool const hostile = bot->IsHostileTo(creature) || creature->IsHostileTo(bot);
             if (!Planner::QuestExec::JudgesFight(
-                    work, bot->IsHostileTo(creature),
+                    work, hostile,
                     Planner::QuestExec::Beaten(objective, rule, spell ? spell->weakPct : 0, creature->GetEntry())))
                 return Planner::TargetJudgement::Unasked;
         }
