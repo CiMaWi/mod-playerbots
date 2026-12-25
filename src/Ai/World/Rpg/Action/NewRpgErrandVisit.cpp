@@ -26,6 +26,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "GuildBankVisit.h"
+#include "GuildOrderBoard.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
@@ -71,6 +72,7 @@ UpkeepNeeds::VisitKey VisitKeyOf(PlayerbotAI* botAI, Planner::UpkeepIndex const*
     PetStable const* stable = bot->GetPetStable();
     UpkeepNeeds::VisitKey key;
     key.money = bot->GetMoney();
+    key.mountGold = Guilds::OrdersOf(bot->GetGUID().GetCounter())->mountGold;
     key.level = bot->GetLevel();
     key.spells = static_cast<uint32>(bot->GetSpellMap().size());
     key.pet = stable && stable->CurrentPet ? stable->CurrentPet->PetNumber : 0;

@@ -16,8 +16,9 @@
 //    (Questing at Ready, WS20a, WS.77), whose member is offered a seat like a lone bot;
 // 6. a failed request is not repeated inside its memory.
 // Groups-2 GR19a adds a seat offered to a person (PersonOffers, PersonSearch): only an elite request offers one, by the
-// bots' rules for its step; once per request; no step waits for it; its yes seats it while a seat of its role is open
-// and the request lives; and a request decides with persons in reach exactly as without them.
+// bots' rules for its step (the guild step: the asker's guild); once per request; no step waits for it; its yes seats
+// it while a seat of its role is open and the request lives; and a request decides with persons in reach exactly as
+// without them.
 
 #include <algorithm>
 #include <array>
@@ -1663,7 +1664,7 @@ void AskedRows()
 // side, not in a group, not held by a purpose (TruthHolds), not offered in this request, not the asker or a member;
 // an open slot takes it by its talents' roles (by its class's when it spent none) and level; and the step reaches it
 // as it reaches a bot (a whisper to one known at the friend score, a shout, the zone, the city: both; the guild step
-// none, WGU6's)
+// the asker's own guild)
 bool TruthPersonOffered(Request const& request, WhoEntry const& asker, WhoEntry const& person, uint32_t score,
                         Tuning const& tuning)
 {
@@ -1690,7 +1691,7 @@ bool TruthPersonOffered(Request const& request, WhoEntry const& asker, WhoEntry 
         case Step::Friends:
             return score >= tuning.friendScore;
         case Step::Guild:
-            return false;  // the guilds plan's (WGU6)
+            return asker.guildId && person.guildId == asker.guildId;
         case Step::Earshot:
             return shout;
         case Step::Zone:
@@ -1747,8 +1748,10 @@ void PersonOffers()
 
     WhoEntry known = Person(50, PRIEST, 20);  // far away, known at 80
     WhoEntry weak = Person(51, PRIEST, 20);   // known at 40, below the friend score
-    WhoEntry guild = Person(52, PRIEST, 20);  // in the asker's guild: the guild step is WGU6's
+    WhoEntry guild = Person(52, PRIEST, 20);  // in the asker's guild: offered at the guild step
     guild.guildId = 7;
+    WhoEntry otherGuild = Person(61, PRIEST, 20);  // another guild's: the guild step passes it by
+    otherGuild.guildId = 8;
     WhoEntry shout = Person(53, MAGE, 20);  // within a shout, in another zone, known at 70
     shout.mapId = 0;
     shout.zoneId = 98;
@@ -1775,7 +1778,7 @@ void PersonOffers()
     untalented.zoneId = 12;
     WhoSnapshot who = bots;
     for (WhoEntry const& entry :
-         {known, weak, guild, shout, zone, grouped, held, otherSide, tooHigh, healer, untalented})
+         {known, weak, guild, shout, zone, grouped, held, otherSide, tooHigh, healer, untalented, otherGuild})
         who.Add(entry);
     std::map<uint32_t, uint32_t> const scores = {{50, 80}, {51, 40}, {53, 70}};
     auto const knows = [&scores](uint32_t guid)
@@ -1785,19 +1788,19 @@ void PersonOffers()
     };
     auto const whoHeld = [](WhoEntry const& entry) { return WhoHeld(entry); };
 
-    Check(who.entries.size() == 2 && who.persons.size() == 11 && !who.Find(54) && who.InZone(12).size() == 2 &&
+    Check(who.entries.size() == 2 && who.persons.size() == 12 && !who.Find(54) && who.InZone(12).size() == 2 &&
               who.Find(14),
           "GR19a: a person goes to the persons list, never to entries, Find or InZone (the bots' paths)");
     WhoSnapshot again = who;
     again.Add(zone);
-    Check(again.persons.size() == 11, "GR19a: a person listed is not added again");
+    Check(again.persons.size() == 12, "GR19a: a person listed is not added again");
 
     Request elite = MakeRequest({Role::Tank, Role::Damage}, 15, 25,
                                 Steps({Step::Friends, Step::Guild, Step::Earshot, Step::Zone, Step::City}), now + 600);
     elite.kind = Kind::EliteQuest;
     Check(Begin(elite, memory, now, tuning) == Start::Ok, "GR19a: an elite request begins");
     std::map<Step, std::set<uint32_t>> const expected = {{Step::Friends, {50, 53}},
-                                                         {Step::Guild, {}},
+                                                         {Step::Guild, {52}},
                                                          {Step::Earshot, {53}},
                                                          {Step::Zone, {54, 60}},
                                                          {Step::City, {53, 54, 60}}};

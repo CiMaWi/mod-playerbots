@@ -596,6 +596,12 @@ void NoteGiverSkipped(PlayerbotAI* botAI, ObjectGuid const& giver)
     if (!bot)
         return;
     GoalApply::BotGoals& goals = GoalsOf(botAI, bot);
+    // The row names a skip of the held trip's own goal (pathing-3 PD.3: only the trip's end judges that giver)
+    HeldTrip const* const trip = botAI->GetTravel().Trip();
+    WorldObject const* const object = ObjectAccessor::GetWorldObject(*bot, giver);
+    float const yards = trip && object ? object->GetExactDist(trip->dest) : -1.0f;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "giver_skip",
+                       yards >= 0.0f && yards <= INTERACTION_DISTANCE ? "goal" : "passed", yards);
     FailureBook::Failure failure;
     failure.subject = {FailureBook::SubjectKind::Giver, giver.GetRawValue()};
     failure.cause = FailureBook::Cause::GiverSkipped;

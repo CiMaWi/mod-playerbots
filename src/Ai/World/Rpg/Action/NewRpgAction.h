@@ -361,6 +361,13 @@ class NewRpgTravelAction : public NewRpgBaseAction
 public:
     NewRpgTravelAction(PlayerbotAI* botAI) : NewRpgBaseAction(botAI, "new rpg travel") {}
     bool Execute(Event event) override;
+    // The held trip's step for an action that runs before the follower: it takes no giver on the way. A call of
+    // Execute there recurses without end (the giver search asks an approach that steps the trip again)
+    bool StepHeld()
+    {
+        takesGivers = false;
+        return Execute(Event());
+    }
     static bool ConsumeScheduledWork(PlayerbotAI* botAI);
     // World PvP WP67a, for the steering layer's walk past a player (the bot's map thread). WayOn: the held trip's way
     // on past its order, whose own end is (endX, endY): the stored points left of its link, the waypoint in hand and
@@ -370,6 +377,7 @@ public:
     static bool AtTransport(PlayerbotAI* botAI);
 
 private:
+    bool takesGivers{true};
     // The far walk of the follower's legs (NewRpgTravelWalk.cpp); a status walks by GoTo and cannot call it (WT64b).
     // ownEnd (AT61b): the walk's own end where dest is a point on the way to it (a link's stored point, a probed
     // point); empty: dest
@@ -394,6 +402,8 @@ private:
     // A route whose start reached no graph node (pathing PA160), or a walk with no polygon under the bot (PA199f): the
     // refusal at the bot's spot and its rescue on a floor nothing joined (joinsNone; FailedAttempts::Rules::RescueOf)
     bool StartRefused(HeldTrip& data, bool joinsNone);
+    // Drops the legs; the follower asks a new route from where the bot stands, REPLAN_DELAY_MS from now
+    void AskRouteAgain(HeldTrip& data);
     bool UsePortal(HeldTrip& data);
     bool UseStaticPortal(HeldTrip& data);
     bool TalkFlightMaster(HeldTrip& data);

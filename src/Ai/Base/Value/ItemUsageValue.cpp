@@ -93,10 +93,13 @@ ItemUsage ItemUsageValue::Calculate()
         return ITEM_USAGE_NONE;
 
     // What the bot holds for a guild order is neither used, worn, sold nor broken down (guilds WGU4c); the units beyond
-    // are as any other
-    if (uint32 const ordered = Guilds::HeldForOrders(bot->GetGUID().GetCounter(), itemId);
-        ordered && bot->GetItemCount(itemId, parsed.countBank) <= ordered)
-        return ITEM_USAGE_KEEP;
+    // are as any other. A worn copy is none of them: a sponsor may wear what it gives
+    if (uint32 const ordered = Guilds::HeldForOrders(bot->GetGUID().GetCounter(), itemId))
+    {
+        uint32 const worn = bot->GetItemCount(itemId, false) - GuildBankStore::InBags(bot, itemId);
+        if (bot->GetItemCount(itemId, parsed.countBank) - worn <= ordered)
+            return ITEM_USAGE_KEEP;
+    }
 
     bool const realMaster = IsRealPlayer(botAI->GetMaster());
     if (realMaster)

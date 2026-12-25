@@ -277,11 +277,17 @@ inline bool PastNode(LineFoot const& before, LineFoot const& next, float nodeYar
 
 // The verdict on one order's answer. Stored points: no path, no polygon at the point or one more than 7 yd off falls
 // back, and so do NO_PROGRESS_STRIKES orders without gain or ordered again. The far node: no path refuses the link,
-// near it or far (WT64g: no stepping stone is sampled; a refusal is the leg's typed end)
-inline Verdict Judge(LinkWalk& walk, EngineAnswer const& answer)
+// near it or far (WT64g: no stepping stone is sampled; a refusal is the leg's typed end). broken: a steering step, a
+// fight or another move since the last order (as StillSince): nothing to compare with, the strikes start anew (PD23)
+inline Verdict Judge(LinkWalk& walk, EngineAnswer const& answer, bool broken = false)
 {
     if (walk.mode == Mode::Refused)
         return Verdict::Refuse;
+    if (broken)
+    {
+        walk.strikes = 0;
+        walk.orderedOnce = false;
+    }
     bool const noPath = !answer.result || (answer.type & PATH_NOPATH);
     if (walk.mode == Mode::Stored)
     {

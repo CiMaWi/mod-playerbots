@@ -55,6 +55,9 @@ namespace PlayerbotBridge
 // WishHold and WishGo are the person's words on the run: the pause, the start and the going on.
 // SideOrder (side_order, battlegrounds VB20a) the person asks the bots of its side in a battleground to guard, take or
 // help a place, to come with it, or to go on as they like (SidePlan::Ask). The only act there, and there alone.
+// JoinGuild (join_guild, guilds WGU6c) the person asks for one guild with the bot (GuildBook::JudgePersonAsk): the bot
+// comes into the person's guild, out of its own in the same step, or its guild of bots invites the person.
+// GuildOrder (guild_order, guilds WGU6g) a guildmate asks the bot to make or gather an item for them, or cancels it.
 enum class Intent : uint8_t
 {
     Follow,
@@ -88,7 +91,9 @@ enum class Intent : uint8_t
     TakeSeat,
     GroupAim,
     SideOrder,
-    LeadWay
+    LeadWay,
+    JoinGuild,
+    GuildOrder
 };
 
 enum class Result : uint8_t
@@ -161,7 +166,26 @@ enum class Refusal : uint8_t
     WingsDireMaul,
     // LeadWay (groups-3 GC13):
     NoDungeon,  // the bot is in no dungeon party with the person.
-    NoTank      // no bot of the party tanks.
+    NoTank,     // no bot of the party tanks.
+    // JoinGuild (guilds WGU6c, GuildRules::PersonGuild); a stranger is Stranger:
+    NoGuild,       // neither has a guild the other could join.
+    NoRight,       // the person may not invite into its guild.
+    GuildStays,    // the bot is in another person's guild.
+    NotClose,      // the bot does not know the person well enough to leave its guild.
+    GuildLoyal,    // it is loyal to its guild.
+    GuildFriends,  // its friends are in its guild.
+    NotTaken,      // the bot's guild does not take the person.
+    AskOfficer,    // another member of the bot's guild would have to invite.
+    // GuildOrder (guilds WGU6g):
+    NoGuildmate,     // the person and the bot are not in one guild.
+    CannotMake,      // the bot neither makes nor gathers it.
+    ItemBound,       // it is bound to who makes it.
+    CrafterBusy,     // the bot has as many orders to work as it may.
+    TooManyOrders,   // the person has as many open orders as it may.
+    AlreadyOrdered,  // the person's order of it is open.
+    TooSoonAgain,    // one ended unfilled a moment ago.
+    NoOrder,         // no open order to cancel.
+    NoMail           // the materials cannot be mailed, or one cast of them does not fit a mail (WGU6h).
 };
 
 // Formation only: the wire shapes, mapped to playerbots formations (close -> near, spread -> far, line -> line).
@@ -245,6 +269,8 @@ constexpr bool EndsStay(Intent operation)
         case Intent::UseItem:
         case Intent::ShareQuest:
         case Intent::AcceptQuest:
+        case Intent::JoinGuild:
+        case Intent::GuildOrder:
             return false;
         case Intent::Follow:
         case Intent::Flee:
