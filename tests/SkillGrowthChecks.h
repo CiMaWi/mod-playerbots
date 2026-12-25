@@ -163,7 +163,6 @@ void RunSkillGrowthChecks(Check&& check)
     for (bool withModel : {false, true})
     {
         BotAttributeParams const used = withModel ? model : BotAttributeParams();
-        SkillDistributionParams const distribution;
         uint32 fixedChanged = 0;
         uint32 learnableFell = 0;
         std::array<double, BOT_ATTRIBUTE_COUNT> rise{};
@@ -172,8 +171,8 @@ void RunSkillGrowthChecks(Check&& check)
             uint64 const guid = FirstGuid + bot;
             uint8 const first = static_cast<uint8>(20 + bot % 50);
             uint8 const grown = SkillGrowthPotential(first, guid, params);
-            BotAttributeValues const before = ComputeBotAttributes(used, distribution, first, first, guid);
-            BotAttributeValues const after = ComputeBotAttributes(used, distribution, grown, first, guid);
+            BotAttributeValues const before = ComputeBotAttributes(used, first, first, guid);
+            BotAttributeValues const after = ComputeBotAttributes(used, grown, first, guid);
             for (uint32 index = 0; index < BOT_ATTRIBUTE_COUNT; ++index)
             {
                 int32 const delta = static_cast<int32>(after.Value[index]) - before.Value[index];

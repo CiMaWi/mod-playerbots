@@ -34,6 +34,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StatsWeightCalculator.h"
+#include "UpkeepGear.h"
 #include "WorldTravelConfig.h"
 
 static_assert(EnchantRules::PERMANENT_SLOT == PERM_ENCHANTMENT_SLOT &&
@@ -65,14 +66,13 @@ EnchantEffect EnchantEffectOf(SpellInfo const* info)
     return {};
 }
 
-// pick(tank, weapon, usable, wears) over the death knight's weapon in the slot (RuneRules); 0 without one
+// pick(tank, weapon, usable, wears) over the death knight's weapon for the slot (RuneRules); 0 without one
 template <typename Pick>
-uint32 RuneFor(Player* bot, uint8 slot, Pick const& pick)
+uint32 RuneFor(Player* bot, Item const* item, uint8 slot, Pick const& pick)
 {
     if (!bot || bot->getClass() != CLASS_DEATH_KNIGHT ||
         (slot != EQUIPMENT_SLOT_MAINHAND && slot != EQUIPMENT_SLOT_OFFHAND))
         return 0;
-    Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
     ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
     if (!proto || proto->Class != ITEM_CLASS_WEAPON)
         return 0;
@@ -94,8 +94,13 @@ uint32 RuneFor(Player* bot, uint8 slot, Pick const& pick)
 
 uint32 EnchantPieces::RuneOf(Player* bot, uint8 slot)
 {
-    return RuneFor(bot, slot, [](bool tank, RuneRules::Weapon const& weapon, auto const& usable, auto const&)
-                   { return RuneRules::Best(tank, weapon, usable); });
+    return bot ? RuneOf(bot, bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), slot) : 0;
+}
+
+uint32 EnchantPieces::RuneOf(Player* bot, Item const* weapon, uint8 slot)
+{
+    return RuneFor(bot, weapon, slot, [](bool tank, RuneRules::Weapon const& kind, auto const& usable, auto const&)
+                   { return RuneRules::Best(tank, kind, usable); });
 }
 
 std::vector<EnchantPieces::DueRune> EnchantPieces::DueRunes(Player* bot)
@@ -103,7 +108,8 @@ std::vector<EnchantPieces::DueRune> EnchantPieces::DueRunes(Player* bot)
     std::vector<DueRune> due;
     for (uint8 const slot : {EQUIPMENT_SLOT_MAINHAND, EQUIPMENT_SLOT_OFFHAND})
         if (uint32 const spell =
-                RuneFor(bot, slot, [](bool tank, RuneRules::Weapon const& weapon, auto const& usable, auto const& wears)
+                RuneFor(bot, bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), slot,
+                        [](bool tank, RuneRules::Weapon const& weapon, auto const& usable, auto const& wears)
                         { return RuneRules::Missing(tank, weapon, usable, wears); }))
             due.push_back({slot, spell});
     return due;
@@ -144,7 +150,8 @@ bool EnchantPieces::IsUpgrade(ItemTemplate const* proto)
 bool EnchantPieces::IsUpgrade(uint32 entry) { return IsUpgrade(sObjectMgr->GetItemTemplate(entry)); }
 
 EnchantPieces::Worn EnchantPieces::Read(Player* bot, SpellInfo const* info, uint32 enchantId,
-                                        StatsWeightCalculator* calculator, std::vector<GemRules::Gem> const* gems)
+                                        StatsWeightCalculator* calculator, std::vector<GemRules::Gem> const* gems,
+                                        UpkeepGear::Body gear)
 {
     Worn worn;
     if (!bot || !info || !enchantId)
@@ -153,10 +160,10 @@ EnchantPieces::Worn EnchantPieces::Read(Player* bot, SpellInfo const* info, uint
     std::unique_ptr<StatsWeightCalculator> compare;  // the cast's: made at the first compared piece
     for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
     {
-        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        Item* item = UpkeepGear::PieceAt(bot, gear, slot);
         if (!item || !item->IsFitToSpellRequirements(info))
             continue;
-        if (enchantSlot == EnchantRules::PERMANENT_SLOT && RuneOf(bot, slot))
+        if (enchantSlot == EnchantRules::PERMANENT_SLOT && RuneOf(bot, item, slot))
             continue;  // KD4b: a death knight's weapon carries its rune
         ItemTemplate const* proto = item->GetTemplate();
         ScrollWorth::Piece piece;
@@ -169,7 +176,7 @@ EnchantPieces::Worn EnchantPieces::Read(Player* bot, SpellInfo const* info, uint
         {
             // an added socket: no present one is compared (EnchantRules::Takes refuses it), its worth is a gem's
             if (calculator && gems && !piece.piece.present)
-                piece.piece.score = GemReader::SocketGainOf(bot, item, *gems, *calculator);
+                piece.piece.score = GemReader::SocketGainOf(bot, item, slot, *gems, *calculator, gear);
             worn.pieces.push_back(piece);
             worn.items.push_back(item);
             continue;
@@ -181,7 +188,7 @@ EnchantPieces::Worn EnchantPieces::Read(Player* bot, SpellInfo const* info, uint
             if (!compare)
             {
                 compare = std::make_unique<StatsWeightCalculator>(bot);
-                compare->SetUpForEquipCompare();
+                UpkeepGear::SetUp(*compare, bot, gear);
             }
             scorer = compare.get();
         }
@@ -189,8 +196,9 @@ EnchantPieces::Worn EnchantPieces::Read(Player* bot, SpellInfo const* info, uint
         {
             bool const ranged = proto->IsRangedWeapon();
             if (piece.piece.present)
-                piece.piece.presentScore = scorer->CalculateEnchant(piece.piece.present, proto->Delay, ranged);
-            piece.piece.score = scorer->CalculateEnchant(enchantId, proto->Delay, ranged);
+                piece.piece.presentScore =
+                    scorer->CalculateEnchantOver(piece.piece.present, piece.piece.present, proto->Delay, ranged);
+            piece.piece.score = scorer->CalculateEnchantOver(enchantId, piece.piece.present, proto->Delay, ranged);
         }
         worn.pieces.push_back(piece);
         worn.items.push_back(item);
@@ -210,29 +218,49 @@ uint64 SpendableByPlan(PlayerbotAI* botAI)
 }
 }  // namespace
 
-EnchantPieces::ScrollReader::ScrollReader(PlayerbotAI* botAI, std::optional<uint64> spendable)
-    : ai(botAI), bot(botAI->GetBot()), calculator(std::make_unique<StatsWeightCalculator>(botAI->GetBot()))
+EnchantPieces::ScrollReader::ScrollReader(PlayerbotAI* botAI, std::optional<uint64> purse)
+    : ai(botAI),
+      bot(botAI->GetBot()),
+      bodies(UpkeepGear::BodiesOf(bot)),
+      weight(Planner::CopperWeightOf(botAI)),
+      spendable(purse ? *purse : SpendableByPlan(botAI))
 {
-    // gear's inputs as GearWorth::InputReader reads them (GearWorthInput.cpp): the positive scores of what is worn
-    calculator->SetUpForEquipCompare();
-    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-        if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-            worthBot.summedScore += std::max(calculator->CalculatePiece(item), 0.0f);
-    WorldTravelConfig const& config = sPlayerbotAIConfig.WorldTravel;
-    WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
-        botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
-        config.SlotBands[WorldTravel::LevelBand(bot->GetLevel())]);
-    worthBot.level = bot->GetLevel();
-    worthBot.earnCopperPerMinute = rates.EarnCopperPerMinute;
-    worthBot.hoursPerLevel = GearWorth::HoursPerLevel(bot->GetLevel());
-    weight = Planner::CopperWeightOf(botAI);
-    worthBot.spendable = spendable ? *spendable : SpendableByPlan(botAI);
-    worthBot.priceShare = AuctionRules::PriceShare(weight);
 }
 
 EnchantPieces::ScrollReader::~ScrollReader() = default;
 
+EnchantPieces::ScrollReader::Gear& EnchantPieces::ScrollReader::GearOf(UpkeepGear::Body body) const
+{
+    std::unique_ptr<Gear>& gear = gears[static_cast<std::size_t>(body)];
+    if (gear)
+        return *gear;
+    gear = std::make_unique<Gear>();
+    gear->body = body;
+    gear->calculator = std::make_unique<StatsWeightCalculator>(bot);
+    // gear's inputs as GearWorth::InputReader reads them (GearWorthInput.cpp): the positive scores of what is worn
+    UpkeepGear::SetUp(*gear->calculator, bot, body);
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        if (Item* item = UpkeepGear::BesideAt(bot, body, slot))
+            gear->worthBot.summedScore += std::max(gear->calculator->CalculatePiece(item), 0.0f);
+    WorldTravelConfig const& config = sPlayerbotAIConfig.WorldTravel;
+    WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
+        ai->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
+        config.SlotBands[WorldTravel::LevelBand(bot->GetLevel())]);
+    gear->worthBot.level = bot->GetLevel();
+    gear->worthBot.earnCopperPerMinute = rates.EarnCopperPerMinute;
+    gear->worthBot.hoursPerLevel = GearWorth::HoursPerLevel(bot->GetLevel());
+    gear->worthBot.spendable = spendable;
+    gear->worthBot.priceShare = AuctionRules::PriceShare(weight);
+    return *gear;
+}
+
 EnchantPieces::ScrollReader::Target EnchantPieces::ScrollReader::TargetOf(uint32 spell, uint64 beside) const
+{
+    return ScrollTarget(GearOf(UpkeepGear::Body::Worn), spell, beside);
+}
+
+EnchantPieces::ScrollReader::Target EnchantPieces::ScrollReader::ScrollTarget(Gear& gear, uint32 spell,
+                                                                               uint64 beside) const
 {
     Target target;
     uint32 const enchantId = PermanentEnchantOf(spell);
@@ -241,8 +269,9 @@ EnchantPieces::ScrollReader::Target EnchantPieces::ScrollReader::TargetOf(uint32
         return target;
     EnchantRules::Enchant const enchant = EnchantOf(info, enchantId);
     bool const socket = enchant.slot == EnchantRules::PRISMATIC_SLOT;
-    Worn const worn = Read(bot, info, enchantId, calculator.get(), socket ? &SocketGems() : nullptr);
-    ScrollWorth::Bot wearer = worthBot;
+    Worn const worn =
+        Read(bot, info, enchantId, gear.calculator.get(), socket ? &SocketGems(gear) : nullptr, gear.body);
+    ScrollWorth::Bot wearer = gear.worthBot;
     wearer.spendable += beside;
     ScrollWorth::Target const best = ScrollWorth::Best(worn.pieces, enchant, wearer);
     if (best.piece == ScrollWorth::NO_PIECE)
@@ -251,21 +280,22 @@ EnchantPieces::ScrollReader::Target EnchantPieces::ScrollReader::TargetOf(uint32
     target.slot = worn.pieces[best.piece].piece.slot;
     target.worth = best.worth;
     target.bound = best.bound;
+    target.stored = gear.body == UpkeepGear::Body::PvpSet;
     return target;
 }
 
 // PLAN 3.18.4: an added socket is worth the gain of the best gem the bot holds or would buy for it. Would buy: a gem
 // listed at the auction house whose cheapest buyout the bot can pay now, one of each entry. A bot with neither leaves
 // the buckle in its bags (worth nothing) and so loses no buckle to a socket it cannot fill
-std::vector<GemRules::Gem> const& EnchantPieces::ScrollReader::SocketGems() const
+std::vector<GemRules::Gem> const& EnchantPieces::ScrollReader::SocketGems(Gear& gear) const
 {
-    if (socketGems)
-        return *socketGems;
+    if (gear.socketGems)
+        return *gear.socketGems;
     std::vector<Item*> bagGems;
     for (Item* item : ai->GetInventoryItems())
         if (item && item->GetTemplate()->Class == ITEM_CLASS_GEM)
             bagGems.push_back(item);
-    std::vector<GemRules::Gem> gems = GemReader::HeldOf(bot, bagGems, *calculator).candidates;
+    std::vector<GemRules::Gem> gems = GemReader::HeldOf(bot, bagGems, *gear.calculator).candidates;
     if (std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current())
     {
         uint64 const money = bot->GetMoney();
@@ -278,38 +308,49 @@ std::vector<GemRules::Gem> const& EnchantPieces::ScrollReader::SocketGems() cons
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
             if (!proto || proto->Class != ITEM_CLASS_GEM)
                 continue;
-            GemRules::Gem const gem = GemReader::CandidateOf(bot, proto, *calculator);
+            GemRules::Gem const gem = GemReader::CandidateOf(bot, proto, *gear.calculator);
             if (gem.entry)
                 gems.push_back(gem);
         }
     }
-    socketGems = std::move(gems);
-    return *socketGems;
+    gear.socketGems = std::move(gems);
+    return *gear.socketGems;
 }
 
-EnchantPieces::ScrollReader::Target EnchantPieces::ScrollReader::UpgradeOf(ItemTemplate const* proto) const
+std::vector<EnchantPieces::ScrollReader::Target> EnchantPieces::ScrollReader::UpgradesOf(
+    ItemTemplate const* proto, uint64 beside) const
 {
-    if (uint32 const spell = ScrollSpellOf(proto))
-        return TargetOf(spell);
-    Target target;
+    std::vector<Target> targets;
     if (!IsUpgrade(proto))
-        return target;
-    if (!gemWorn)
-        gemWorn = std::make_unique<GemReader::Worn>(GemReader::WornOf(bot, *calculator));
-    GemReader::Socketing const best = GemReader::GainOf(bot, *gemWorn, proto, *calculator);
+        return targets;
+    uint32 const spell = ScrollSpellOf(proto);
+    for (UpkeepGear::Body const body : bodies)
+        if (Target const target = spell ? ScrollTarget(GearOf(body), spell, beside) : GemTarget(GearOf(body), proto);
+            target.piece && target.worth)
+            targets.push_back(target);
+    return targets;
+}
+
+EnchantPieces::ScrollReader::Target EnchantPieces::ScrollReader::GemTarget(Gear& gear, ItemTemplate const* proto) const
+{
+    Target target;
+    if (!gear.gemWorn)
+        gear.gemWorn = std::make_unique<GemReader::Worn>(GemReader::WornOf(bot, *gear.calculator, gear.body));
+    GemReader::Socketing const best = GemReader::GainOf(bot, *gear.gemWorn, proto, *gear.calculator);
     if (!best.piece)
         return target;
     // gear's worth reads the piece's gain only: the piece now as 0, with the gem as the gem rule's gain on it
     GearWorth::WorthInput in;
     in.itemScore = best.gain;
-    in.summedScore = worthBot.summedScore + best.gain;
-    in.level = worthBot.level;
+    in.summedScore = gear.worthBot.summedScore + best.gain;
+    in.level = gear.worthBot.level;
     in.itemLevel = best.piece->GetTemplate()->ItemLevel;
-    in.earnCopperPerMinute = worthBot.earnCopperPerMinute;
-    in.hoursPerLevel = worthBot.hoursPerLevel;
+    in.earnCopperPerMinute = gear.worthBot.earnCopperPerMinute;
+    in.hoursPerLevel = gear.worthBot.hoursPerLevel;
     target.piece = best.piece;
     target.slot = best.slot;
     target.worth = GearWorth::Worth(in);
+    target.stored = gear.body == UpkeepGear::Body::PvpSet;
     return target;
 }
 
@@ -323,7 +364,8 @@ std::optional<AuctionRules::BuyLine> EnchantPieces::ScrollLineAt(PlayerbotAI* bo
     uint64 const ownGuid = bot->GetGUID().GetRawValue();
     int64 const now = static_cast<int64>(GameTime::GetGameTime().count());
     std::optional<ScrollReader> reader;  // set up at the first upgrade lot of this house
-    std::vector<GearWorth::Offer> offers;
+    std::vector<GearWorth::Offer> wornOffers;
+    std::vector<GearWorth::Offer> setOffers;  // for the stored PvP set (VL22)
     for (auto const& [item, entry] : snapshot.items)
     {
         if (!only.empty() && std::find(only.begin(), only.end(), item) == only.end())
@@ -332,32 +374,35 @@ std::optional<AuctionRules::BuyLine> EnchantPieces::ScrollLineAt(PlayerbotAI* bo
         if (!IsUpgrade(proto))
             continue;
 
-        std::optional<ScrollReader::Target> target;  // asked at the entry's first lot of this house
+        std::optional<std::vector<ScrollReader::Target>> targets;  // asked at the entry's first lot of this house
         for (AuctionIndex::OfferLine const& lot : entry.offers.cheapest)
         {
             if (lot.houseId != houseId || lot.endTime < now || lot.bidder == ownGuid)
                 continue;
-            if (!target)
+            if (!targets)
             {
                 if (bot->HasItemCount(item) || bot->CanUseItem(proto) != EQUIP_ERR_OK)
                     break;
                 if (!reader)
                     reader.emplace(botAI, spendable);
-                target = reader->UpgradeOf(proto);
+                targets = reader->UpgradesOf(proto);
             }
-            if (!target->worth)
+            if (targets->empty())
                 break;
             uint32 const price =
                 static_cast<uint32>(std::min<uint64>(AuctionRules::RankPrice(lot), std::numeric_limits<uint32>::max()));
-            offers.push_back(
-                ScrollWorth::OfferOf(item, target->slot, target->worth, price, reader->Weight(), target->bound));
+            for (ScrollReader::Target const& target : *targets)
+                (target.stored ? setOffers : wornOffers)
+                    .push_back(ScrollWorth::OfferOf(item, target.slot, target.worth, price, reader->Weight(),
+                                                    target.bound));
         }
     }
-    if (offers.empty())
+    if (wornOffers.empty() && setOffers.empty())
         return std::nullopt;
 
-    std::size_t const chosen = ScrollWorth::Choose(offers, spendable);
-    return GearWorth::GearLine(offers[chosen].item, offers[chosen].worth, offers[chosen].bound, reader->Weight());
+    ScrollWorth::Ordered const chosen = ScrollWorth::ChooseInOrder(wornOffers, setOffers, spendable);
+    GearWorth::Offer const& offer = (chosen.stored ? setOffers : wornOffers)[chosen.offer];
+    return GearWorth::GearLine(offer.item, offer.worth, offer.bound, reader->Weight());
 }
 
 namespace
@@ -419,9 +464,12 @@ std::optional<CraftedAsks::Ask> EnchantPieces::AskAt(PlayerbotAI* botAI, Auction
             return out;
         if (!reader)
             reader.emplace(botAI, spendable);
-        ScrollReader::Target const target = reader->UpgradeOf(proto);
-        if (target.worth)
-            out = {target.worth, target.slot, GearWorth::CheapestLotHere(snapshot, upgrade.item, houseId, ownGuid),
+        // The worn pieces first, then the stored set (VL22)
+        std::vector<ScrollReader::Target> const targets = reader->UpgradesOf(proto);
+        if (targets.empty())
+            return out;
+        ScrollReader::Target const& target = targets.front();
+        out = {target.worth, target.slot, GearWorth::CheapestLotHere(snapshot, upgrade.item, houseId, ownGuid),
                    target.bound};
         return out;
     };
@@ -450,19 +498,23 @@ std::vector<EnchantPieces::ScrollUse> EnchantPieces::ScrollUsesOf(PlayerbotAI* b
         use.scroll = scroll;
         AuctionIndex::ItemEntry const* market = index ? index->Find(entry) : nullptr;
         uint32 const typical = market ? market->typical.unitPrice : 0;
-        ScrollReader::Target const target = reader.TargetOf(ScrollSpellOf(scroll->GetTemplate()), typical);
-        use.slot = target.slot;
-        use.worth = target.worth;
-        if (!target.piece)
-            use.verdict = ScrollVerdict::NoPiece;
-        else if (!ScrollWorth::Applies(target.worth, typical, reader.Weight()))
-            use.verdict = ScrollVerdict::Stock;
-        else
+        // The worn pieces first, then the stored set: the first body the scroll pays on
+        for (ScrollReader::Target const& target : reader.UpgradesOf(scroll->GetTemplate(), typical))
         {
+            use.slot = target.slot;
+            use.storedPiece = target.stored ? target.piece->GetGUID().GetCounter() : 0;
+            use.worth = target.worth;
+            use.verdict = ScrollVerdict::Stock;
+            if (!ScrollWorth::Applies(target.worth, typical, reader.Weight()))
+                continue;
             use.verdict = ScrollVerdict::Later;
-            if (best == std::numeric_limits<std::size_t>::max() || use.worth > uses[best].worth)
-                best = uses.size();
+            break;
         }
+        // A worn piece's scroll is used before a stored one's, then the one of the most worth
+        if (use.verdict == ScrollVerdict::Later &&
+            (best == std::numeric_limits<std::size_t>::max() || (uses[best].storedPiece && !use.storedPiece) ||
+             (!uses[best].storedPiece == !use.storedPiece && use.worth > uses[best].worth)))
+            best = uses.size();
         uses.push_back(use);
     }
     if (best < uses.size())

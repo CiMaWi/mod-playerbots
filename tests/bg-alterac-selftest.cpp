@@ -35,6 +35,7 @@ constexpr PlaceId FIRST_TOWER = 11;
 Alterac::Field Opening()
 {
     Alterac::Field field;
+    field.Left = 600;
     field.Ours = {{OUR_TOWER, {0, 0}, true, false, Side::Us}, {OUR_GRAVEYARD, {200, 0}, false, false, Side::Us}};
     field.Middle = {MIDDLE, {600, 0}};
     for (PlaceId id = FIRST_TOWER; id < Alterac::NODES; ++id)
@@ -84,19 +85,7 @@ int Hands(std::vector<Task> const& tasks)
     return hands;
 }
 
-// Two goals at a time and nobody bound to a fresh capture: every kind of task shows
-Alterac::Rules Spread()
-{
-    Alterac::Rules rules;
-    rules.MiddleHands = 5;
-    rules.CaptainHands = 13;
-    rules.CaptainGuards = 0;
-    rules.Window = 2;
-    rules.FirmYards = 0.0f;
-    return rules;
-}
-
-std::vector<Task> Tasks(SideState const& state, Alterac::Field const& field, Alterac::Rules const& rules = Spread())
+std::vector<Task> Tasks(SideState const& state, Alterac::Field const& field, Alterac::Rules const& rules = {})
 {
     Alterac::Gathering gathering;
     return Alterac::Tasks(state, field, rules, gathering);
@@ -109,11 +98,11 @@ void TestOpening()
     Task const* const middle = Find(tasks, TaskKind::Take, MIDDLE);
     Check(middle, "the middle");
     Check(!Find(tasks, TaskKind::Take, Alterac::MINE), "nobody goes into a mine by default");
-    Alterac::Rules miners = Spread();
+    Alterac::Rules miners;
     miners.MineHands = 2;
     Check(Find(Tasks(Army(40, {0, 0}), Opening(), miners), TaskKind::Take, Alterac::MINE), "with hands, some do");
     Task const* const captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
-    Check(captain && captain->Wanted == 13 && captain->Fits.size() == 4, "a third goes for the captain, with healers");
+    Check(captain && captain->Wanted == 20 && captain->Fits.size() == 4, "half goes for the captain, with healers");
     Check(Find(tasks, TaskKind::Take, FIRST_TOWER) && Find(tasks, TaskKind::Take, FIRST_TOWER + 1) &&
               !Find(tasks, TaskKind::Take, FIRST_TOWER + 2),
           "two of their places at a time");
@@ -121,17 +110,9 @@ void TestOpening()
     Check(Hands(Tasks(Army(10, {0, 0}), Opening())) == 10, "a small side splits the same way");
     Check(Tasks(Army(0, {0, 0}), Opening()).empty(), "nobody, nothing");
 
-    std::vector<Task> const usual = Tasks(Army(40, {0, 0}), Opening(), {});
-    Check(Hands(usual) == 40, "by default too everybody has something to do");
-    Check(Find(usual, TaskKind::Take, FIRST_TOWER) && Find(usual, TaskKind::Take, FIRST_TOWER + 1),
-          "by default two of their places at a time");
     Alterac::Field graveyardFirst = Opening();
     graveyardFirst.Theirs[0].Tower = false;
-    Alterac::Rules towers;
-    Check(Find(Tasks(Army(40, {0, 0}), graveyardFirst, towers), TaskKind::Take, FIRST_TOWER),
-          "in the order of the way");
-    towers.TowersFirst = true;
-    Check(Find(Tasks(Army(40, {0, 0}), graveyardFirst, towers), TaskKind::Take, FIRST_TOWER + 1), "or a tower first");
+    Check(Find(Tasks(Army(40, {0, 0}), graveyardFirst), TaskKind::Take, FIRST_TOWER), "in the order of the way");
 }
 
 void TestTowers()
@@ -164,6 +145,70 @@ void TestTowers()
     Check(!Find(Tasks(state, field), TaskKind::Relieve, OUR_TOWER), "nor against seventeen");
     field.Left = 100;
     Check(Find(Tasks(state, field), TaskKind::Relieve, OUR_TOWER), "unless the match hangs on it");
+    state.Enemies = [](Point const&) { return Crowd{}; };
+    std::vector<Task> last = Tasks(state, field);
+    Task const* all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 20 && all->Least == 5, "then half goes at once, whoever was seen there");
+    SideState apart = state;
+    for (size_t i = 0; i < 28; ++i)
+        apart.Members[i].At = {5000, 0};
+    last = Tasks(apart, field);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 12, "and when half cannot be there in time, as many as can");
+    Alterac::Rules few;
+    few.LastAll = false;
+    last = Tasks(state, field, few);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 5, "without that rule five go");
+    for (Alterac::Node& node : field.Theirs)
+        node.Burnt = true;
+
+    last = Tasks(state, field);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Task const* const boss = Find(last, TaskKind::BossGroup, Alterac::BOSS);
+    Check(all && boss && all->Worth > boss->Worth, "and before their boss");
+    field.OurCaptain = Point{950, 0};
+    field.CaptainCalls = true;
+    last = Tasks(state, field);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Task const* const captain = Find(last, TaskKind::Relieve, Alterac::OUR_CAPTAIN);
+    Check(all && captain && all->Wanted == 10 && captain->Wanted == 10, "two in danger share that half");
+    field.OurCaptain.reset();
+    Alterac::Node const other = field.Ours[1];
+    field.Ours[1] = field.Ours[0];
+    field.Ours[1].Id = OUR_GRAVEYARD;
+    last = Tasks(state, field);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 10, "so do two towers");
+    field.Left = 213;
+    last = Tasks(state, field);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 10, "two attacked at once: the match hangs on them earlier");
+    field.Left = 300;
+    last = Tasks(state, field);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 5, "but not while enough would be left");
+    field.Left = 100;
+    field.Ours[1].TurnsAtMs = 20000;
+    last = Tasks(state, field);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 20 && !Find(last, TaskKind::Relieve, OUR_GRAVEYARD),
+          "one that burns before anybody is there takes nobody from the other");
+    field.Ours[1] = other;
+    field.Left = 200;
+    for (bool const calls : {false, true})
+    {
+        field.OurCaptain = Point{950, 0};
+        field.CaptainCalls = calls;
+        last = Tasks(state, field);
+        all = Find(last, TaskKind::Relieve, OUR_TOWER);
+        Check(all && all->Wanted == 5, "our captain's call does not bring the end nearer for a tower");
+        Check(static_cast<bool>(Find(last, TaskKind::Relieve, Alterac::OUR_CAPTAIN)) == calls, "but he gets help");
+    }
+    field.OurCaptain.reset();
+    field.CaptainCalls = false;
+    field.Left = 100;
+    field.Theirs[0].Burnt = field.Theirs[1].Burnt = false;
     field.Ours[0].Burnt = true;
     field.Ours[0].Assault = Side::Nobody;
     field.Ours[0].Owner = Side::Them;
@@ -180,35 +225,12 @@ void TestTowers()
     field.Ours[0].Assault = field.Ours[1].Assault = Side::Them;
     field.Ours[0].TurnsAtMs = 200000;
     field.Ours[1].TurnsAtMs = 100000;
-    Alterac::Rules rules = Spread();
+    Alterac::Rules rules;
     rules.RecallHands = 12;
     rules.RecallMost = 0.6f;
     tasks = Tasks(Army(40, {500, 0}), field, rules);
     Check(Find(tasks, TaskKind::Relieve, OUR_TOWER) && Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD),
           "two places, two groups");
-    rules.RecallsAsOne = true;
-    tasks = Tasks(Army(40, {500, 0}), field, rules);
-    Task const* const together = Find(tasks, TaskKind::Relieve, OUR_TOWER);
-    Check(together && together->Wanted == 12 && !Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD),
-          "as one: all of them for the tower first");
-    state = Army(40, {500, 0});
-    state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.X < 50 ? 20 : 0), 0, 0, 0}; };
-    tasks = Tasks(state, field, rules);
-    Check(Find(tasks, TaskKind::Relieve, OUR_TOWER) && Find(tasks, TaskKind::Relieve, OUR_TOWER)->Wanted == 21,
-          "as one: also against half their side");
-    field.Ours[0].Owner = Side::Them;
-    field.Ours[0].Assault = Side::Us;
-    tasks = Tasks(Army(40, {500, 0}), field, rules);
-    Check(Find(tasks, TaskKind::HoldAssault, OUR_TOWER) && Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD),
-          "as one: who holds a place on its way back to us stays");
-    field.Ours[0] = field.Ours[1];
-    field.Ours[0].Id = OUR_TOWER;
-    field.Ours[0].Assault = Side::Nobody;
-    field.Ours[0].Owner = Side::Them;
-    field.Ours[0].TurnsAtMs = 0;
-    tasks = Tasks(Army(40, {500, 0}), field, rules);
-    Check(Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD) && !Find(tasks, TaskKind::Relieve, OUR_TOWER),
-          "as one: before one that is lost already comes one that can still be reached");
 }
 
 void TestBoss()
@@ -217,9 +239,14 @@ void TestBoss()
     field.Middle.Owner = Side::Us;
     field.MineIsOurs = true;
     field.Theirs[0].Burnt = field.Theirs[1].Burnt = true;
+    Check(!Find(Tasks(Army(40, {1200, 0}), field), TaskKind::BossGroup, Alterac::BOSS),
+          "two of their towers still help him");
+    for (Alterac::Node& node : field.Theirs)
+        node.Burnt = true;
+
     std::vector<Task> tasks = Tasks(Army(40, {1200, 0}), field);
     Task const* boss = Find(tasks, TaskKind::BossGroup, Alterac::BOSS);
-    Check(boss && Straight(boss->At, field.Rally) < 1, "with two towers burnt the side gathers before him");
+    Check(boss && Straight(boss->At, field.Rally) < 1, "with their towers burnt the side gathers before him");
     Check(boss && boss->Wanted == 40 && !Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN), "all of it");
     field.Rally = {1969, 0};
     SideState half = Army(40, {1200, 0});
@@ -238,32 +265,16 @@ void TestBoss()
     field.Boss.reset();
     Check(!Find(Tasks(Army(40, {1200, 0}), field), TaskKind::BossGroup, Alterac::BOSS), "he is dead");
 }
-void TestFirm()
-{
-    Alterac::Field field = Opening();
-    field.Captain.reset();
-    field.Theirs[0].Assault = Side::Us;
-    field.Theirs[0].TurnsAtMs = 200000;
-    Alterac::Rules rules = Spread();
-    rules.Window = 1;
-    std::vector<Task> tasks = Tasks(Army(40, {1000, 0}), field, rules);
-    Check(Find(tasks, TaskKind::Take, FIRST_TOWER + 1), "without the rule they go on at once");
-    rules.FirmYards = 50.0f;
-    tasks = Tasks(Army(40, {1000, 0}), field, rules);
-    Task const* const held = Find(tasks, TaskKind::HoldAssault, FIRST_TOWER);
-    Check(!Find(tasks, TaskKind::Take, FIRST_TOWER + 1), "firm: nobody goes far on before the place has turned");
-    Check(held && held->Wanted > 30 && Hands(tasks) == 40, "firm: all who are free stay there");
-    rules.FirmYards = 150.0f;
-    tasks = Tasks(Army(40, {1000, 0}), field, rules);
-    Check(Find(tasks, TaskKind::Take, FIRST_TOWER + 1), "firm: a place close by is taken meanwhile");
-}
+
 void TestCaptain()
 {
     Alterac::Field field = Opening();
     field.CaptainRally = {1050, 150};
+    Alterac::Rules thirteen;
+    thirteen.CaptainHands = 13;
     auto const goal = [&](SideState const& state)
     {
-        std::vector<Task> const tasks = Tasks(state, field);
+        std::vector<Task> const tasks = Tasks(state, field, thirteen);
         Task const* const captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
         return captain ? std::optional<Point>(captain->At) : std::nullopt;
     };
@@ -308,7 +319,7 @@ void TestCaptain()
     auto const at = [&](uint32_t ms) -> std::optional<Point>
     {
         stuck.NowMs = ms;
-        std::vector<Task> const tasks = Alterac::Tasks(stuck, field, Spread(), gathering);
+        std::vector<Task> const tasks = Alterac::Tasks(stuck, field, {}, gathering);
         Task const* const captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
         return captain ? std::optional<Point>(captain->At) : std::nullopt;
     };
@@ -338,7 +349,7 @@ void TestCaptain()
     riding.Members[39].Human = true;
     riding.Members[39].At = field.CaptainRally;
     Alterac::Gathering alone;
-    Alterac::Tasks(riding, field, Spread(), alone);
+    Alterac::Tasks(riding, field, {}, alone);
     Check(!alone.FirstMs, "captain: a person there does not start their wait");
 
     SideState persons = Army(40, {0, 0});
@@ -348,6 +359,42 @@ void TestCaptain()
     Check(goal(persons).has_value(), "captain: thirteen beside the persons are a group");
     persons.Members[27].Human = true;
     Check(!goal(persons), "captain: with fewer nobody waits for persons");
+
+    Alterac::Gathering left;
+    left.WentIn = true;
+    Alterac::Tasks(Army(0, {0, 0}), field, {}, left);
+    Check(!left.WentIn, "captain: with nobody left the next group gathers again");
+}
+
+// Near the end half the side goes for one tower: only those who come in time, and of those who are free
+void TestLastTower()
+{
+    Alterac::Field field = Opening();
+    field.Left = 100;
+    field.Ours[0].Assault = Side::Them;
+    field.Ours[0].TurnsAtMs = 200000;
+    auto const hands = [&](SideState const& state)
+    {
+        std::vector<Task> const tasks = Tasks(state, field);
+        Task const* const task = Find(tasks, TaskKind::Relieve, OUR_TOWER);
+        return task ? static_cast<int>(task->Wanted) : 0;
+    };
+
+    SideState state = Army(40, {900, 0});
+    for (size_t i = 5; i < state.Members.size(); ++i)
+        state.Members[i].At = {3000, 0};
+
+    Check(hands(state) == 5, "the last tower: when half would come too late the five who are near enough go");
+    state.Members[4].At = {3000, 0};
+    Check(!hands(state), "the last tower: nobody when even those come too late");
+
+    state = Army(40, {900, 0});
+    for (size_t i = 0; i < 30; ++i)
+        state.Members[i].Led = true;
+
+    Check(hands(state) == 5, "the last tower: half of those who follow nobody");
+    Check(hands(Army(5, {900, 0})) == 2, "the last tower: two of five");
+    Check(hands(Army(1, {900, 0})) == 1, "the last tower: one alone goes too");
 }
 
 void TestOurCaptain()
@@ -364,15 +411,28 @@ void TestOurCaptain()
     Check(!saves({3000, 0}), "our captain: too far away to come in time");
     rules.CaptainGuards = 0;
     Check(!saves({200, 0}), "our captain: without the rule nobody goes");
+    field.Left = 100;
+    std::vector<Task> const tasks = Tasks(Army(40, {200, 0}), field, rules);
+    Task const* const last = Find(tasks, TaskKind::Relieve, Alterac::OUR_CAPTAIN);
+    Check(last && last->Wanted == 10, "our captain: with few reinforcements left a quarter goes to look");
+    SideState seen = Army(40, {200, 0});
+    seen.Enemies = [](Point const&) { return Crowd{1, 0, 0, 0}; };
+    std::vector<Task> const one = Tasks(seen, field, rules);
+    Check(Find(one, TaskKind::Relieve, Alterac::OUR_CAPTAIN)->Wanted == 5, "our captain: not for one enemy");
+    seen.Enemies = [](Point const&) { return Crowd{15, 0, 0, 0}; };
+    std::vector<Task> const many = Tasks(seen, field, rules);
+    Check(Find(many, TaskKind::Relieve, Alterac::OUR_CAPTAIN)->Wanted == 16, "our captain: one more than they are");
+    rules.LastAll = false;
+    Check(!saves({200, 0}), "our captain: also only by its rule");
 }
 }  // namespace
 
 int main()
 {
     TestOpening();
-    TestFirm();
     TestCaptain();
     TestOurCaptain();
+    TestLastTower();
     TestTowers();
     TestBoss();
     std::printf("bg-alterac selftest: %d passed, %d failed\n", passed, failed);

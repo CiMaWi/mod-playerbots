@@ -33,7 +33,6 @@
 #include "Playerbots.h"
 #include "PvpTestRecord.h"
 #include "ScriptMgr.h"
-#include "SkillStrategy.h"
 #include "StringFormat.h"
 
 namespace
@@ -220,7 +219,7 @@ PvpTestBotRecord MakeBot(Player* player, bool count)
         if (botAI->GetPvpSkill())
             bot.Skill = botAI->GetPvpSkill();
 
-        bot.CopyOf = botAI->GetTactics().GetAttributeTemplate();
+        bot.CopyOf = botAI->GetBotSkill().GetAttributeTemplate();
         if (count)
             botAI->SetPvpTestCounting(true);
     }
@@ -659,11 +658,11 @@ bool MatchLog::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
         writer.QueueSize(), writer.QueueHighWater(), writer.Written(), writer.Failed(),
         started ? StartMicroseconds.load() / started : 0, ended ? EndMicroseconds.load() / ended : 0);
 
-    // The counting: every executed action of a counting bot looks its name up (BeginExecutedCount)
+    // The counting: every executed action of a counting bot is asked what it answers (BeginExecutedCount)
     PlayerbotAI::CountingStats const counting = PlayerbotAI::GetCountingStats();
     uint64 const meanNs = counting.Samples ? counting.SampledNs / counting.Samples : 0;
     handler->PSendSysMessage(
-        "MATCHLOG: counting: {} actions went through the name lookup, {} lookups timed, mean {} ns (clock included), "
+        "MATCHLOG: counting: {} actions were asked what they answer, {} lookups timed, mean {} ns (clock included), "
         "estimated total {} ms",
         counting.Calls, counting.Samples, meanNs, counting.Calls * meanNs / 1000000);
     handler->PSendSysMessage("{}", MatchTrace::StatusText());
@@ -809,28 +808,6 @@ bool MatchLog::HandleSelftestCommand(ChatHandler* handler, char const* /*args*/)
         // Only the selftest's own hand-off key goes (a failed merge check could leave it)
         std::lock_guard<std::mutex> guard(RegistryLock);
         Handoffs.erase(instance);
-    }
-
-    // The counting: the name lookup of an executed action finds the categories, and what it costs
-    {
-        std::array<std::string, 8> const names = {"attack",    "dps assist",    "fire bolt", "check mount state",
-                                                  "polymorph", "silence on cc", "flee",      "spell reflection"};
-        check(SkillNoticeCategoryOf("dps assist") == SkillNoticeCategory::TargetSwitch &&
-                  SkillNoticeCategoryOf("polymorph") == SkillNoticeCategory::CrowdControl &&
-                  SkillNoticeCategoryOf("silence on cc") == SkillNoticeCategory::CrowdControl &&
-                  SkillNoticeCategoryOf("attack") == SkillNoticeCategory::None,
-              "the counting finds the categories by action name");
-
-        constexpr uint32 rounds = 250000;
-        uint32 found = 0;
-        Clock::time_point const begin = Clock::now();
-        for (uint32 i = 0; i < rounds; ++i)
-            found += SkillNoticeCategoryOf(names[i % names.size()]) != SkillNoticeCategory::None ? 1 : 0;
-
-        uint64 const nanoseconds = MicrosecondsSince(begin) * 1000 / rounds;
-        check(found > 0, "the lookup loop ran");
-        handler->PSendSysMessage("MATCHLOG selftest: name lookup of an executed action {} ns (mean of {} lookups)",
-                                 nanoseconds, rounds);
     }
 
     Counter = counter0;

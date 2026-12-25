@@ -27,6 +27,7 @@
 #include "EventLogFormat.h"
 #include "GemReader.h"
 #include "GemRules.h"
+#include "GlyphReader.h"
 #include "GuildMgr.h"
 #include "InventoryAction.h"
 #include "Item.h"
@@ -171,7 +172,8 @@ static bool TryApplyBeltBuckle(Player* bot, Item* waist)
     waist->SetEnchantment(PRISMATIC_ENCHANTMENT_SLOT, ENCHANT_SOCKET_BELT, 0, 0, bot->GetGUID());
     bot->ApplyEnchantment(waist, PRISMATIC_ENCHANTMENT_SLOT, true);
 
-    if (bot->HasItemCount(ITEM_ETERNAL_BELT_BUCKLE, 1))
+    // A stored set's belt is a grant's: only a worn belt uses up a held buckle
+    if (waist->IsEquipped() && bot->HasItemCount(ITEM_ETERNAL_BELT_BUCKLE, 1))
         bot->DestroyItemCount(ITEM_ETERNAL_BELT_BUCKLE, 1, true);
 
     return true;
@@ -1775,6 +1777,72 @@ uint32 PlayerbotFactory::PairedPvpSpecNo(uint32 cls, uint32 specNo, uint32 seed)
     return pairing.index < 0 ? 0 : uint32(pairing.index) + 1;
 }
 
+// The class's talents by tab page, row and column (a link step's first three numbers)
+static uint32 TalentKey(uint32 tab, uint32 row, uint32 col) { return (tab << 16) | (row << 8) | col; }
+
+static std::unordered_map<uint32, TalentEntry const*> TalentsByPlace(uint32 classMask)
+{
+    std::unordered_map<uint32, TalentEntry const*> talents;
+    for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
+    {
+        TalentEntry const* talentInfo = sTalentStore.LookupEntry(i);
+        TalentTabEntry const* tabInfo = talentInfo ? sTalentTabStore.LookupEntry(talentInfo->TalentTab) : nullptr;
+        if (tabInfo && (classMask & tabInfo->ClassMask))
+            talents[TalentKey(tabInfo->tabpage, talentInfo->Row, talentInfo->Col)] = talentInfo;
+    }
+    return talents;
+}
+
+static uint32 TalentRankOf(Player* bot, TalentEntry const* talentInfo, uint8 group)
+{
+    for (uint32 rank = MAX_TALENT_RANK; rank > 0; --rank)
+        if (talentInfo->RankID[rank - 1] && bot->HasTalent(talentInfo->RankID[rank - 1], group))
+            return rank;
+    return 0;
+}
+
+// A link's steps in order as far as the points go, raise(talent, rank) buying what it can of a talent. A bot that
+// learned its first talents in another order (VM29) can meet a step whose row is not open yet: such a step waits for
+// the next pass, so that no point is left for the fill-in while the link still has a place for it
+template <typename Points, typename Raise>
+static void LearnSteps(Player* bot, std::vector<std::vector<uint32>> const& link, Points const& points,
+                       Raise const& raise)
+{
+    std::unordered_map<uint32, TalentEntry const*> const talents = TalentsByPlace(bot->getClassMask());
+    for (uint32 before = points() + 1; points() && points() < before;)
+    {
+        before = points();
+        for (std::vector<uint32> const& p : link)
+        {
+            if (!points())
+                return;
+            if (p.size() < 4 || IsAboveTalentExpansionLimit(bot, p[1], p[2]))
+                continue;
+            auto const it = talents.find(TalentKey(p[0], p[1], p[2]));
+            if (it == talents.end())
+                continue;
+            if (it->second->DependsOn)
+                if (TalentEntry const* dependsOn = sTalentStore.LookupEntry(it->second->DependsOn))
+                    raise(dependsOn, it->second->DependsOnRank + 1);
+            raise(it->second, p[3]);
+        }
+    }
+}
+
+// Into the active group, by the core's own rules
+static void LearnStepsActive(Player* bot, std::vector<std::vector<uint32>> const& link)
+{
+    LearnSteps(
+        bot, link, [bot]() { return bot->GetFreeTalentPoints(); },
+        [bot](TalentEntry const* talentInfo, uint32 want)
+        {
+            uint32 const have = TalentRankOf(bot, talentInfo, bot->GetActiveSpec());
+            uint32 const to = std::min(want, have + bot->GetFreeTalentPoints());
+            if (to > have)
+                bot->LearnTalent(talentInfo->TalentID, to - 1);
+        });
+}
+
 // The cap's link in its order as far as the free points go; a talent the bot holds counts its ranks
 void PlayerbotFactory::LearnCapLink(Player* bot, uint32 specNo)
 {
@@ -1783,73 +1851,7 @@ void PlayerbotFactory::LearnCapLink(Player* bot, uint32 specNo)
         uint32 points[3] = {0, 0, 0};
         StampGroup(bot, bot->GetActiveSpec(), specNo, GroupTreePoints(bot, bot->GetActiveSpec(), points));
     }
-    if (!bot->GetFreeTalentPoints())
-        return;
-    uint32 classMask = bot->getClassMask();
-    std::unordered_map<uint32, std::vector<TalentEntry const*>> spells_row;
-    for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
-    {
-        TalentEntry const* talentInfo = sTalentStore.LookupEntry(i);
-        if (!talentInfo)
-            continue;
-
-        TalentTabEntry const* talentTabInfo = sTalentTabStore.LookupEntry(talentInfo->TalentTab);
-        if (!talentTabInfo)
-            continue;
-
-        if ((classMask & talentTabInfo->ClassMask) == 0)
-            continue;
-
-        spells_row[talentInfo->Row].push_back(talentInfo);
-    }
-    for (std::vector<uint32> const& p : CapLink(bot->getClass(), specNo, bot->GetLevel()))
-    {
-        uint32 tab = p[0], row = p[1], col = p[2], lvl = p[3];
-        if (IsAboveTalentExpansionLimit(bot, row, col))
-            continue;
-
-        uint32 talentID = 0;
-        uint32 learnLevel = 0;
-        std::vector<TalentEntry const*>& spells = spells_row[row];
-        if (spells.size() <= 0)
-        {
-            return;
-        }
-        for (TalentEntry const* talentInfo : spells)
-        {
-            if (talentInfo->Col != col)
-            {
-                continue;
-            }
-            TalentTabEntry const* talentTabInfo = sTalentTabStore.LookupEntry(talentInfo->TalentTab);
-            if (talentTabInfo->tabpage != tab)
-            {
-                continue;
-            }
-            if (talentInfo->DependsOn)
-            {
-                bot->LearnTalent(talentInfo->DependsOn,
-                                 std::min(talentInfo->DependsOnRank, bot->GetFreeTalentPoints() - 1));
-            }
-            talentID = talentInfo->TalentID;
-
-            uint32 currentTalentRank = 0;
-            for (uint8 rank = 0; rank < MAX_TALENT_RANK; ++rank)
-            {
-                if (talentInfo->RankID[rank] && bot->HasTalent(talentInfo->RankID[rank], bot->GetActiveSpec()))
-                {
-                    currentTalentRank = rank + 1;
-                    break;
-                }
-            }
-            learnLevel = std::min(lvl, bot->GetFreeTalentPoints() + currentTalentRank) - 1;
-        }
-        bot->LearnTalent(talentID, learnLevel);
-        if (bot->GetFreeTalentPoints() == 0)
-        {
-            break;
-        }
-    }
+    LearnStepsActive(bot, CapLink(bot->getClass(), specNo, bot->GetLevel()));
 }
 
 uint32 PlayerbotFactory::GroupSpecNo(Player* bot, uint8 group, bool store)
@@ -1903,46 +1905,29 @@ void PlayerbotFactory::LearnCapLinkInto(Player* bot, uint8 group, uint32 specNo)
         return;
     uint32 budget = total - spent;
     uint8 const mask = 1 << group;
-    uint32 const classMask = bot->getClassMask();
-    // the class's talents by tab page, row and column, the cap link's keys
-    std::unordered_map<uint32, TalentEntry const*> talents;
-    for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
+    // A talent raised to want ranks as far as the points go, by the core's rules (addTalent asks for none: the row's
+    // points and the prerequisite are checked here). The higher rank is added in one call with no old rank (an old
+    // rank would strip the active group's aura), then the lower rank's row loses the group's bit
+    auto const raise = [bot, group, mask, &budget, &points](TalentEntry const* talentInfo, uint32 want)
     {
-        TalentEntry const* talentInfo = sTalentStore.LookupEntry(i);
-        TalentTabEntry const* tabInfo = talentInfo ? sTalentTabStore.LookupEntry(talentInfo->TalentTab) : nullptr;
-        if (tabInfo && (classMask & tabInfo->ClassMask))
-            talents[(tabInfo->tabpage << 16) | (talentInfo->Row << 8) | talentInfo->Col] = talentInfo;
-    }
-    // A talent raised to want ranks as far as the points go: the higher rank is added in one call with no old rank
-    // (an old rank would strip the active group's aura), then the lower rank's row loses the group's bit
-    auto const raise = [bot, group, mask, &budget](TalentEntry const* talentInfo, uint32 want)
-    {
-        uint32 have = 0;
-        for (uint32 rank = MAX_TALENT_RANK; rank > 0 && !have; --rank)
-            if (talentInfo->RankID[rank - 1] && bot->HasTalent(talentInfo->RankID[rank - 1], group))
-                have = rank;
+        TalentTabEntry const* tabInfo = sTalentTabStore.LookupEntry(talentInfo->TalentTab);
+        if (!tabInfo || tabInfo->tabpage >= 3 || points[tabInfo->tabpage] < talentInfo->Row * MAX_TALENT_RANK)
+            return;
+        if (TalentEntry const* dependsOn =
+                talentInfo->DependsOn ? sTalentStore.LookupEntry(talentInfo->DependsOn) : nullptr)
+            if (TalentRankOf(bot, dependsOn, group) < talentInfo->DependsOnRank + 1)
+                return;
+        uint32 const have = TalentRankOf(bot, talentInfo, group);
         uint32 const to = std::min<uint32>(std::min<uint32>(want, MAX_TALENT_RANK), have + budget);
         if (to <= have || !talentInfo->RankID[to - 1] || !bot->addTalent(talentInfo->RankID[to - 1], mask, 0))
             return;
         if (have)
             bot->_removeTalent(talentInfo->RankID[have - 1], mask);
         budget -= to - have;
+        points[tabInfo->tabpage] += to - have;
     };
-    for (std::vector<uint32> const& p : CapLink(bot->getClass(), specNo, bot->GetLevel()))
-    {
-        if (p.size() < 4 || IsAboveTalentExpansionLimit(bot, p[1], p[2]))
-            continue;
-        auto const it = talents.find((p[0] << 16) | (p[1] << 8) | p[2]);
-        if (it == talents.end())
-            continue;
-        TalentEntry const* talentInfo = it->second;
-        if (talentInfo->DependsOn)
-            if (TalentEntry const* dependsOn = sTalentStore.LookupEntry(talentInfo->DependsOn))
-                raise(dependsOn, talentInfo->DependsOnRank + 1);
-        raise(talentInfo, p[3]);
-        if (!budget)
-            break;
-    }
+    LearnSteps(
+        bot, CapLink(bot->getClass(), specNo, bot->GetLevel()), [&budget]() { return budget; }, raise);
 }
 
 bool PlayerbotFactory::InitSecondTalentGroup(bool setup, bool fixture)
@@ -2141,60 +2126,7 @@ void PlayerbotFactory::InitTalentsByParsedSpecLink(Player* bot, std::vector<std:
     {
         bot->resetTalents(true);
     }
-    uint32 classMask = bot->getClassMask();
-    std::unordered_map<uint32, std::vector<TalentEntry const*>> spells_row;
-    for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
-    {
-        TalentEntry const* talentInfo = sTalentStore.LookupEntry(i);
-        if (!talentInfo)
-            continue;
-
-        TalentTabEntry const* talentTabInfo = sTalentTabStore.LookupEntry(talentInfo->TalentTab);
-        if (!talentTabInfo)
-            continue;
-
-        if ((classMask & talentTabInfo->ClassMask) == 0)
-            continue;
-
-        spells_row[talentInfo->Row].push_back(talentInfo);
-    }
-    for (std::vector<uint32>& p : parsedSpecLink)
-    {
-        uint32 tab = p[0], row = p[1], col = p[2], lvl = p[3];
-        if (IsAboveTalentExpansionLimit(bot, row, col))
-            continue;
-
-        uint32 talentID = -1;
-
-        std::vector<TalentEntry const*>& spells = spells_row[row];
-        if (spells.size() <= 0)
-        {
-            return;
-        }
-        for (TalentEntry const* talentInfo : spells)
-        {
-            if (talentInfo->Col != col)
-            {
-                continue;
-            }
-            TalentTabEntry const* talentTabInfo = sTalentTabStore.LookupEntry(talentInfo->TalentTab);
-            if (talentTabInfo->tabpage != tab)
-            {
-                continue;
-            }
-            if (talentInfo->DependsOn)
-            {
-                bot->LearnTalent(talentInfo->DependsOn,
-                                 std::min(talentInfo->DependsOnRank, bot->GetFreeTalentPoints() - 1));
-            }
-            talentID = talentInfo->TalentID;
-        }
-        bot->LearnTalent(talentID, std::min(lvl, bot->GetFreeTalentPoints()) - 1);
-        if (bot->GetFreeTalentPoints() == 0)
-        {
-            break;
-        }
-    }
+    LearnStepsActive(bot, parsedSpecLink);
     bot->SendTalentsInfoData(false);
 }
 
@@ -4810,6 +4742,26 @@ void PlayerbotFactory::InitGlyphs(bool increment, bool fixture)
     if (!maxSlot)
         return;
 
+    auto const put = [this](uint8 slot, uint32 glyph)
+    {
+        GlyphPropertiesEntry const* const properties = sGlyphPropertiesStore.LookupEntry(glyph);
+        if (!properties)
+            return;
+        bot->CastSpell(bot, properties->SpellId,
+                       TriggerCastFlags(TRIGGERED_FULL_MASK &
+                                        ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)));
+        bot->SetGlyph(slot, glyph, true);
+    };
+
+    // A random bot's groups have their premade written down (class matchups VM30); another bot's is guessed below
+    if (sRandomPlayerbotMgr.IsRandomBot(bot))
+    {
+        for (GlyphRules::Place const& place : GlyphReader::Granted(bot))
+            put(place.slot, place.glyph.glyph);
+        bot->SendTalentsInfoData(false);
+        return;
+    }
+
     uint8 cls = bot->getClass();
     uint8 tab = AiFactory::GetPlayerSpecTab(bot);
     /// @todo: fix cat druid hardcode
@@ -5043,11 +4995,7 @@ void PlayerbotFactory::InitGlyphs(bool increment, bool fixture)
             {
                 continue;
             }
-            GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyph);
-            bot->CastSpell(bot, glyphEntry->SpellId,
-                           TriggerCastFlags(TRIGGERED_FULL_MASK &
-                                            ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)));
-            bot->SetGlyph(realSlot, glyph, true);
+            put(realSlot, glyph);
             chosen.insert(glyph);
         }
         else
@@ -5082,12 +5030,7 @@ void PlayerbotFactory::InitGlyphs(bool increment, bool fixture)
                     continue;
 
                 chosen.insert(id);
-                GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(id);
-                bot->CastSpell(bot, glyphEntry->SpellId,
-                               TriggerCastFlags(TRIGGERED_FULL_MASK &
-                                                ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)));
-
-                bot->SetGlyph(realSlot, id, true);
+                put(realSlot, id);
                 //found = true; //not used, line marked for removal.
                 break;
             }
@@ -5412,28 +5355,11 @@ void PlayerbotFactory::ApplyEnchantTemplate(uint8 spec)
     // const SpellItemEnchantmentEntry* a = sSpellItemEnchantmentStore.LookupEntry(1);
 }
 
-static bool HasMetaSocket(ItemTemplate const* proto)
+// The picked gems into the piece, then the socket bonus as the socket handler sets it when the gems fit
+// (WorldSession::HandleSocketOpcode); returns the gems set. The core applies an enchant to a worn piece only
+static uint32 SocketPiece(Player* bot, Item* item, GemRules::Pick const& pick,
+                          std::vector<GemRules::Gem> const& candidates)
 {
-    for (uint8 i = 0; i < MAX_GEM_SOCKETS; ++i)
-        if (proto->Socket[i].Color == SOCKET_COLOR_META)
-            return true;
-    return false;
-}
-
-// Gem one piece by the gem rule, then set the socket bonus as the socket handler does when the gems fit
-// (WorldSession::HandleSocketOpcode); returns the gems set
-static uint32 GemPiece(Player* bot, Item* item, uint8 slot,
-                       std::vector<std::pair<GemRules::Gem, uint32>> const& availableGems,
-                       StatsWeightCalculator& calculator)
-{
-    uint32 const quality = item->GetTemplate()->Quality;
-    std::vector<GemRules::Gem> candidates;
-    for (auto const& [gem, gemQuality] : availableGems)
-        if (gemQuality <= quality)
-            candidates.push_back(gem);
-
-    GemRules::Pick const pick =
-        GemRules::Choose(GemReader::PieceOf(item, calculator), GemReader::BodyOf(bot, slot, &calculator), candidates);
     uint32 set = 0;
     for (uint8 i = 0; i < MAX_GEM_SOCKETS; ++i)
     {
@@ -5459,57 +5385,29 @@ static uint32 GemPiece(Player* bot, Item* item, uint8 slot,
 void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
 {
     StatsWeightCalculator calculator(bot);
-    // The gems the bot may get, with their quality (a piece takes none above its own); the gem rule picks among them
-    std::vector<std::pair<GemRules::Gem, uint32>> availableGems;
-    for (uint32 const& enchantGem : enchantGemIdCache)
-    {
-        ItemTemplate const* gemTemplate = sObjectMgr->GetItemTemplate(enchantGem);
-        if (!gemTemplate)
-            continue;
-
-        GemPropertiesEntry const* gemProperties = sGemPropertiesStore.LookupEntry(gemTemplate->GemProperties);
-        if (!gemProperties)
-            continue;
-
-        if (sPlayerbotAIConfig.LimitEnchantExpansion && bot->GetLevel() <= 70 && enchantGem >= 39900)
-            continue;
-
-        uint32 requiredLevel = gemTemplate->ItemLevel;
-
-        if (requiredLevel > bot->GetLevel())
-            continue;
-
-        uint32 enchant_id = gemProperties->spellitemenchantement;
-        if (!enchant_id)
-            continue;
-
-        SpellItemEnchantmentEntry const* enchant = sSpellItemEnchantmentStore.LookupEntry(enchant_id);
-        if (!enchant || (enchant->slot != PERM_ENCHANTMENT_SLOT && enchant->slot != TEMP_ENCHANTMENT_SLOT))
-            continue;
-
-        if (enchant->requiredSkill && bot->GetSkillValue(enchant->requiredSkill) < enchant->requiredSkillValue)
-            continue;
-
-        if (enchant->requiredLevel > bot->GetLevel())
-            continue;
-
-        availableGems.emplace_back(GemReader::GemOf(gemTemplate, enchant_id, &calculator), gemTemplate->Quality);
-    }
-    uint32 enchants = 0;  // profession coverage WPC36: the pass's permanent enchants and gems, for its honesty row
-    uint32 gems = 0;
-    std::vector<uint8> metaPieces;
+    Pieces worn{};
     for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
-    {
-        if (slot == EQUIPMENT_SLOT_TABARD || slot == EQUIPMENT_SLOT_BODY)
-            continue;
-        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        if (!item || !item->GetOwner())
-            continue;
+        worn[slot] = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
 
+    Upgrades const done = EnchantAndGem(bot, worn, calculator);
+    // Profession coverage WPC36 (DECISIONS WPC.25): a persistent bot's enchants come from a cast or a scroll; the
+    // factory's are counted, one row per pass that set any (amount the permanent enchants, id the gems)
+    if (done.enchants || done.gems)
+        EventLog::Honesty(bot, EventLog::HonestyKind::Item, "factory_enchant", done.gems, done.enchants);
+}
+
+PlayerbotFactory::Upgrades PlayerbotFactory::EnchantAndGem(Player* bot, Pieces const& pieces,
+                                                           StatsWeightCalculator& calculator)
+{
+    Upgrades done;
+    // The best permanent enchant on the piece; false: the piece gets neither enchant nor gems
+    auto const enchant = [&](uint8 slot)
+    {
+        Item* item = pieces[slot];
         // Class combat 2 KD4b: a death knight's weapon gets its rune, whatever its quality, and no other enchant
-        uint32 const rune = EnchantPieces::RuneOf(bot, slot);
-        if (!rune && item->GetTemplate() && item->GetTemplate()->Quality < ITEM_QUALITY_UNCOMMON)
-            continue;
+        uint32 const rune = EnchantPieces::RuneOf(bot, item, slot);
+        if (!rune && item->GetTemplate()->Quality < ITEM_QUALITY_UNCOMMON)
+            return false;
         int32 bestEnchantId = rune ? static_cast<int32>(EnchantPieces::PermanentEnchantOf(rune)) : -1;
         float bestScore = 0;
         for (uint32 const& enchantSpell : enchantSpellIdCache)
@@ -5556,8 +5454,9 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
                 if (enchant->requiredLevel > bot->GetLevel())
                     continue;
 
-                float score = calculator.CalculateEnchant(enchant_id, item->GetTemplate()->Delay,
-                                                          item->GetTemplate()->IsRangedWeapon());
+                float score =
+                    calculator.CalculateEnchantOver(enchant_id, item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT),
+                                                    item->GetTemplate()->Delay, item->GetTemplate()->IsRangedWeapon());
                 if (score > 0.0f && score >= bestScore)
                 {
                     bestScore = score;
@@ -5571,29 +5470,99 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
             bot->ApplyEnchantment(item, PERM_ENCHANTMENT_SLOT, false);
             item->SetEnchantment(PERM_ENCHANTMENT_SLOT, bestEnchantId, 0, 0, bot->GetGUID());
             bot->ApplyEnchantment(item, PERM_ENCHANTMENT_SLOT, true);
-            ++enchants;
+            ++done.enchants;
         }
+        return true;
+    };
+    // Arena ladder VL24: a caster's PvP cloak brings the largest part of its spell penetration, so it is enchanted
+    // before the gems, which fill up to the goal. Every other set goes slot by slot
+    calculator.CountPenetration(pieces);
+    std::size_t first = EQUIPMENT_SLOT_END;
+    if (Item const* cloak = pieces[EQUIPMENT_SLOT_BACK];
+        cloak && calculator.PenetrationGoal() > 0.0f && enchant(EQUIPMENT_SLOT_BACK))
+    {
+        first = EQUIPMENT_SLOT_BACK;
+        calculator.CountPenetration(pieces);
+    }
+
+    // The gems the bot may get, with their quality (a piece takes none above its own); the gem rule picks among them
+    std::vector<std::pair<GemRules::Gem, uint32>> availableGems;
+    for (uint32 const& enchantGem : enchantGemIdCache)
+    {
+        ItemTemplate const* gemTemplate = sObjectMgr->GetItemTemplate(enchantGem);
+        if (!gemTemplate)
+            continue;
+
+        GemPropertiesEntry const* gemProperties = sGemPropertiesStore.LookupEntry(gemTemplate->GemProperties);
+        if (!gemProperties)
+            continue;
+
+        if (sPlayerbotAIConfig.LimitEnchantExpansion && bot->GetLevel() <= 70 && enchantGem >= 39900)
+            continue;
+
+        uint32 requiredLevel = gemTemplate->ItemLevel;
+
+        if (requiredLevel > bot->GetLevel())
+            continue;
+
+        uint32 enchant_id = gemProperties->spellitemenchantement;
+        if (!enchant_id)
+            continue;
+
+        SpellItemEnchantmentEntry const* enchant = sSpellItemEnchantmentStore.LookupEntry(enchant_id);
+        if (!enchant || (enchant->slot != PERM_ENCHANTMENT_SLOT && enchant->slot != TEMP_ENCHANTMENT_SLOT))
+            continue;
+
+        if (enchant->requiredSkill && bot->GetSkillValue(enchant->requiredSkill) < enchant->requiredSkillValue)
+            continue;
+
+        if (enchant->requiredLevel > bot->GetLevel())
+            continue;
+
+        availableGems.emplace_back(GemReader::GemOf(gemTemplate, enchant_id, &calculator), gemTemplate->Quality);
+    }
+    // The set as it is, by slot: a gem in a piece whose turn is still to come counts already
+    std::vector<GemRules::SetPiece> set(EQUIPMENT_SLOT_END);
+    for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
+        if (Item const* item = pieces[slot]; item && item->HasSocket())
+        {
+            set[slot].piece = GemReader::PieceOf(item, calculator);
+            set[slot].counted = !item->IsBroken();
+        }
+
+    auto const prepare = [&](std::size_t slot)
+    {
+        if (slot == EQUIPMENT_SLOT_TABARD || slot == EQUIPMENT_SLOT_BODY)
+            return;
+        Item* item = pieces[slot];
+        if (!item || !item->GetOwner())
+            return;
+
+        if (slot != first && !enchant(static_cast<uint8>(slot)))
+            return;
         // Before gemming: on the belt, make sure the buckle socket is there.
         if (slot == EQUIPMENT_SLOT_WAIST)
             TryApplyBeltBuckle(bot, item);
 
         // HasSocket() covers both the template sockets and the one a buckle adds.
         if (!item->HasSocket())
-            continue;
+            return;
 
-        // A meta's condition counts the gems on every piece: pieces with a meta socket get theirs last
-        if (HasMetaSocket(item->GetTemplate()))
-            metaPieces.push_back(slot);
-        else
-            gems += GemPiece(bot, item, slot, availableGems, calculator);
-    }
-    for (uint8 slot : metaPieces)
-        if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-            gems += GemPiece(bot, item, slot, availableGems, calculator);
-    // Profession coverage WPC36 (DECISIONS WPC.25): a persistent bot's enchants come from a cast or a scroll; the
-    // factory's are counted, one row per pass that set any (amount the permanent enchants, id the gems)
-    if (enchants || gems)
-        EventLog::Honesty(bot, EventLog::HonestyKind::Item, "factory_enchant", gems, enchants);
+        GemRules::SetPiece& at = set[slot];
+        at.piece = GemReader::PieceOf(item, calculator);
+        at.counted = !item->IsBroken();
+        for (auto const& [gem, gemQuality] : availableGems)
+            if (gemQuality <= item->GetTemplate()->Quality)
+                at.candidates.push_back(gem);
+    };
+    auto const apply = [&](std::size_t slot, GemRules::Pick const& pick)
+    {
+        if (!set[slot].candidates.empty())
+            done.gems += SocketPiece(bot, pieces[slot], pick, set[slot].candidates);
+    };
+    GemRules::GemSet(set, prepare, apply);
+    done.inactive = GemRules::InactiveIn(set);
+    return done;
 }
 
 std::vector<InventoryType> PlayerbotFactory::GetPossibleInventoryTypeListBySlot(EquipmentSlots slot)

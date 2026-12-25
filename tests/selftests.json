@@ -456,6 +456,13 @@
             "success": "kept-team: \\d+ passed, 0 failed"
         },
         {
+            "file": "matchmaker-rules-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "matchmaker-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "partner-rules-selftest.cpp",
             "includes": [
                 "src/Bot/Factory"
@@ -475,6 +482,13 @@
                 "src/Mgr/Item"
             ],
             "success": "gem-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "upkeep-gear-selftest.cpp",
+            "includes": [
+                "src/Mgr/Item"
+            ],
+            "success": "upkeep-gear: \\d+ passed, 0 failed"
         },
         {
             "file": "loadout-fill-selftest.cpp",
@@ -606,10 +620,8 @@
                 "src/Bot/NaturalTraceConfig.cpp",
                 "src/Bot/Tactics/ArenaCcConfig.cpp",
                 "src/Bot/Tactics/ArenaFocusConfig.cpp",
-                "src/Bot/Tactics/ArenaInterruptConfig.cpp",
                 "src/Bot/Tactics/NaturalCastConfig.cpp",
                 "src/Bot/Tactics/NaturalMoveConfig.cpp",
-                "src/Bot/Skill/NaturalReactionConfig.cpp",
                 "src/Bot/Tactics/NaturalTurnConfig.cpp",
                 "src/Bot/Skill/SkillConfig.cpp",
                 "src/Bot/Tactics/TacticScope.cpp",
@@ -1188,6 +1200,28 @@
                 "src/Ai/Class/Rogue/Table"
             ],
             "success": "defensive-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "thrift-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine/Table",
+                "src/Ai/Awareness",
+                "src/Ai/Base/Survival",
+                "src/Ai/Base/Table",
+                "tests/stubs/table",
+                "src/Ai/Base/Value",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Shaman/Table"
+            ],
+            "success": "thrift-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "reshift-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Druid/Action"
+            ],
+            "success": "reshift-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "free-rules-selftest.cpp",
@@ -2330,13 +2364,17 @@
             "includes": [
                 "src/Mgr/Talent"
             ],
+            "flags": [
+                "/O2"
+            ],
             "args": [
                 "{repo}",
                 "{dbc}"
             ],
             "needs": [
                 "{dbc}/Talent.dbc",
-                "{dbc}/TalentTab.dbc"
+                "{dbc}/TalentTab.dbc",
+                "{dbc}/Spell.dbc"
             ],
             "success": "talent-link: \\d+ passed, 0 failed"
         },
@@ -2460,6 +2498,77 @@
                 "src/Ai/Class/Warrior/Table"
             ],
             "success": "spec-warrior: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "overlook-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "src/Bot/Engine",
+                "src/Util",
+                "{core}/src/common",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Ai/World/Rpg",
+                "src/Bot/Engine/Table",
+                "src/Ai/Base/Table",
+                "tests/stubs/table",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "overlook: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "attention-selftest.cpp",
+            "includes": [
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Bot/Engine",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "attention: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "judgement-selftest.cpp",
+            "includes": [
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Bot/Engine",
+                "src/Ai/Base/Table",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "judgement: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "skill-answer-selftest.cpp",
+            "includes": [
+                "src/Bot/Skill",
+                "src/Bot/Engine",
+                "src/Ai/Awareness",
+                "src/Bot/Engine/Table",
+                "src/Ai/Base/Table",
+                "tests/stubs/table",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "skill-answer: \\d+ passed, 0 failed"
         },
         {
             "file": "spec-table-selftest.cpp",
@@ -2845,6 +2954,13 @@
                 "src/Ai/Base/Team"
             ],
             "success": "team-read: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "team-words-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Team"
+            ],
+            "success": "team-words: \\d+ passed, 0 failed"
         },
         {
             "file": "live-rules-selftest.cpp",

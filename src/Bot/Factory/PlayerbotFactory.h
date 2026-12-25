@@ -16,6 +16,7 @@
 #include <utility>
 
 class Item;
+class StatsWeightCalculator;
 
 namespace Trainer
 {
@@ -149,7 +150,21 @@ public:
     // A persistent bot's hearthstone and, above level 1, the history a player of its level plausibly has (WT.3).
     // Idempotent by state; logs what it changed and returns true when it changed anything.
     bool ApplyStartingHistory();
+    // Every worn piece's best enchant and gems by the active spec's PvE weights (EnchantAndGem)
     void ApplyEnchantAndGemsNew(bool destroyOld = true);
+
+    using Pieces = std::array<Item*, EQUIPMENT_SLOT_END>;  // a set by the slot each piece is worn in, null: none
+    struct Upgrades
+    {
+        uint32 enchants = 0;  // the pieces that have the enchant picked for them
+        uint32 gems = 0;      // the gems set
+        uint32 inactive = 0;  // the set's gems whose condition does not hold (a meta gem)
+    };
+    // The one place that grants enchants and gems (arena ladder VL21): each piece of a set, worn or stored, gets the
+    // best enchant and gems by the calculator's weights. The gems' colours, caps and conditions count over the set.
+    // A piece that is not worn is only changed (Item::SetEnchantment queues it for its owner's save): the caller
+    // takes it from the queue and saves it. World thread, or the bot's own map thread
+    static Upgrades EnchantAndGem(Player* bot, Pieces const& pieces, StatsWeightCalculator& calculator);
     void InitInstanceQuests();
     void UnbindInstance();
     void InitKeyring();

@@ -13,6 +13,7 @@
 #include "Battleground.h"
 #include "CombatTarget.h"
 #include "EnemyPicture.h"
+#include "GroupIntentsBot.h"
 #include "Live.h"
 #include "MatchTrace.h"
 #include "ObjectAccessor.h"
@@ -35,8 +36,6 @@ namespace
 namespace Rules = TeamReadRules;
 
 constexpr float HEAL_YARDS = 40.0f;
-constexpr float CAST_YARDS = 35.0f;
-constexpr float STRIKE_YARDS = 8.0f;        // a melee player this near keeps at its victim
 constexpr int32 PLAYER_CONTROL_MS = 10000;  // no control holds a player longer
 constexpr float LOCKED_S = 1.0f;            // a school locked by an interrupt is so for at least about this long [E]
 constexpr uint32 PRICE_MS = 10000;          // a push that failed is paid for in this time
@@ -166,7 +165,6 @@ struct Reader
     std::size_t enemyCount = 0;
     std::array<bool, Rules::MEMBERS_MAX> ownHeals{};  // read once: a role costs a walk over talents or habits
     std::array<bool, Rules::MEMBERS_MAX> enemyHeals{};
-    Rules::Form form = Rules::Form::Race;
     std::uint64_t about = 0;  // the unit the last phase was about
     uint32 nowMs = 0;
 
@@ -175,23 +173,6 @@ struct Reader
         return mate ? PlayerbotAI::IsHeal(player)
                     : EnemyPicture::StyleOf(botAI, player) == EnemyPictureRules::Style::Healer ||
                           EnemyPicture::HealsSeen(botAI, player).friendSeen;
-    }
-
-    // The attacker has the victim as target and stands where it can hurt it
-    bool Reaches(Player const* attacker, Player const* victim, bool attackerIsMate) const
-    {
-        if (!attacker->IsAlive() || attacker->GetTarget() != victim->GetGUID() ||
-            attacker->HasUnitState(UNIT_STATE_CONTROLLED))
-            return false;
-        bool ranged = false;
-        if (attackerIsMate)
-            ranged = PlayerbotAI::IsRanged(const_cast<Player*>(attacker));
-        else
-        {
-            EnemyPictureRules::Style const style = EnemyPicture::StyleOf(botAI, const_cast<Player*>(attacker));
-            ranged = style == EnemyPictureRules::Style::Ranged || style == EnemyPictureRules::Style::Healer;
-        }
-        return attacker->IsWithinDistInMap(victim, ranged ? CAST_YARDS : STRIKE_YARDS);
     }
 
     void ReadRoles(Store& store)
@@ -253,13 +234,10 @@ struct Reader
                      : (EnemyPicture::LockedSchools(botAI, player) & HEALS) != 0)
                 member.heldS = std::max(member.heldS, LOCKED_S);
         }
-        bool const signs = form == Rules::Form::Signs;
         bool const danger = member.known && member.liveS < Rules::Numbers{}.horizonS;
         // The race asks for the defence of a unit in danger and of the one the phase is about
-        if (signs || danger || member.unit == about)
+        if (danger || member.unit == about)
             member.defended = Defended(player);
-        if (signs)
-            ReadSigns(player, mate, member);
         // Only a unit in danger is worth the look for its healer
         if (danger)
         {
@@ -278,26 +256,15 @@ struct Reader
         }
         return member;
     }
-
-    // What only the counted signs ask for
-    void ReadSigns(Player* player, bool mate, Rules::Member& member) const
-    {
-        member.bursting = EnemyPicture::ShownBurst(botAI, player);
-        if (!mate)
-            member.spent = EnemyPicture::KindsOf(botAI, player).spent &
-                           (EnemyPictureRules::BreakControl | EnemyPictureRules::Defence | EnemyPictureRules::Immunity);
-        auto const& others = mate ? enemy : own;
-        std::size_t const otherCount = mate ? enemyCount : ownCount;
-        for (std::size_t i = 0; i < otherCount; ++i)
-            if (others[i] && Reaches(others[i], player, !mate))
-                ++member.reachedBy;
-    }
 };
 
 // The enemies the bot is shown join the list and stay on it
 void NoteFoes(PlayerbotAI* botAI, Battleground* match, Store& store, Reader& reader)
 {
     Player* const bot = reader.bot;
+    // Who left the match is no longer among its players and counts as dead
+    for (std::size_t i = 0; i < store.foeCount; ++i)
+        store.foes[i].alive = false;
     for (auto const& [guid, player] : match->GetPlayers())
     {
         if (!player || !player->IsInWorld() || !player->IsInMap(bot) || player->GetBgTeamId() == bot->GetBgTeamId())
@@ -310,7 +277,7 @@ void NoteFoes(PlayerbotAI* botAI, Battleground* match, Store& store, Reader& rea
         {
             if (!shown || store.foeCount == store.foes.size())
                 continue;
-            *foe = Store::Foe{player->GetGUID(), player->getClass(), true};
+            *foe = Store::Foe{player->GetGUID(), true};
             ++store.foeCount;
         }
         // A death is told to everybody in an arena
@@ -318,6 +285,26 @@ void NoteFoes(PlayerbotAI* botAI, Battleground* match, Store& store, Reader& rea
         reader.enemy[foe - store.foes.begin()] = shown ? player : nullptr;
     }
     reader.enemyCount = store.foeCount;
+}
+
+// VA11: a person is in the team, a mate that is no healer could strike the enemy, and none does
+bool AloneOn(Reader const& reader, ObjectGuid enemy)
+{
+    bool person = false;
+    bool could = false;
+    for (std::size_t i = 0; i < reader.ownCount; ++i)
+    {
+        Player* const mate = reader.own[i];
+        if (mate == reader.bot || !mate->IsAlive())
+            continue;
+        person = person || IsPerson(mate);
+        if (reader.ownHeals[i])
+            continue;
+        if (GroupIntents::FoughtBy(reader.bot, mate) == enemy)
+            return false;
+        could = true;
+    }
+    return person && could;
 }
 
 void Read(PlayerbotAI* botAI, Battleground* match, Store& store, uint32 nowMs)
@@ -342,11 +329,9 @@ void Read(PlayerbotAI* botAI, Battleground* match, Store& store, uint32 nowMs)
     }
     for (std::size_t i = 0; i < reader.enemyCount; ++i)
     {
-        Rules::Member member;
-        if (reader.enemy[i])
-            member = reader.Read(store, i, false);
-        member.unit = store.foes[i].guid.GetRawValue();
-        member.alive = store.foes[i].alive;
+        Store::Foe const& foe = store.foes[i];
+        Rules::Member const member = reader.enemy[i] ? reader.Read(store, i, false)
+                                                     : Rules::Unseen(foe.guid.GetRawValue(), foe.alive, foe.heals);
         facts.enemy.Add(member);
         blows = blows || (reader.enemy[i] && member.alive && Live::Unhealed(botAI, reader.enemy[i]).loss.measured);
     }
@@ -360,6 +345,7 @@ void Read(PlayerbotAI* botAI, Battleground* match, Store& store, uint32 nowMs)
 
     Rules::State const last = store.state;
     store.race = Rules::RaceOf(facts);
+    facts.alone = store.race.enemy.known && AloneOn(reader, ObjectGuid(store.race.enemy.unit));
     store.state = Rules::PhaseOf(last, facts, nowMs);
     store.readMs = nowMs;
     store.read = true;
@@ -429,11 +415,9 @@ void CountAgreement(PlayerbotAI* botAI, Store const& store)
 }
 }  // namespace
 
-Rules::Phase PhaseOf(PlayerbotAI* botAI)
-{
-    Store const* const store = Current(botAI);
-    return store ? store->state.phase : Rules::Phase::Even;
-}
+Store* Of(PlayerbotAI* botAI) { return Current(botAI); }
+
+bool IsPerson(Player* player) { return IsRealPlayer(player) || IsSelfBot(player); }
 
 void Tick(PlayerbotAI* botAI)
 {

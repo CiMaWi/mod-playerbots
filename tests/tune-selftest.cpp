@@ -109,15 +109,15 @@ void Sides()
     Tune::TuneSet first;
     Tune::TuneSet second;
     bool const parsed =
-        Tune::Parse("flee:0+cc.lead:600", first, error) && Tune::Parse("cc.lead:100", second, error);
+        Tune::Parse("flee:0+chase.lag:600", first, error) && Tune::Parse("chase.lag:100", second, error);
     Bot sideA;
     Bot sideB;
     sideA.testConstraints = sideB.testConstraints = TestConstraints::TACTICS;
     sideA.testTune = std::make_shared<Tune::TuneSet const>(first);
     sideB.testTune = std::make_shared<Tune::TuneSet const>(second);
     Check(parsed && !Tune::Value(&sideA, Tune::Key::Flee, true) && Tune::Value(&sideB, Tune::Key::Flee, true) &&
-              Tune::Value(&sideA, Tune::Key::CcLead, 300u) == 600u &&
-              Tune::Value(&sideB, Tune::Key::CcLead, 300u) == 100u,
+              Tune::Value(&sideA, Tune::Key::ChaseLag, 300u) == 600u &&
+              Tune::Value(&sideB, Tune::Key::ChaseLag, 300u) == 100u,
           "sides: each reads its own values, a key it does not have gives the default");
 
     constexpr Tune::KeyInfo MANY[Tune::CAPACITY] = {};

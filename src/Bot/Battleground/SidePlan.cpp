@@ -14,6 +14,7 @@
 #include "BridgeNames.h"
 #include "Chat.h"
 #include "GameGraveyard.h"
+#include "Group.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Player.h"
@@ -27,7 +28,6 @@
 
 namespace
 {
-constexpr std::string_view NO_PLAN = "off";
 using namespace BgSide;
 
 constexpr uint32 PASS_MS = 5 * IN_MILLISECONDS;
@@ -37,6 +37,9 @@ constexpr uint16 RIDES = 75;                               // the riding skill
 constexpr uint16 RIDES_FAST = 150;
 constexpr float RIDE_SPEED = RUN_SPEED * 1.6f;
 constexpr float FAST_RIDE_SPEED = RUN_SPEED * 2.0f;
+constexpr float RUN_FORM_SPEED = RUN_SPEED * 1.4f;
+constexpr uint32 TRAVEL_FORM = 783;
+constexpr uint32 GHOST_WOLF = 2645;
 
 constexpr std::array<std::string_view, static_cast<size_t>(TaskKind::Count)> TASK_WORDS = {
     "guard",   "relieve", "take", "hold",   "carry",      "escort",     "recover",
@@ -94,9 +97,48 @@ uint16 ClassAbilities(uint8 playerClass)
     }
 }
 
+// What the class only learns later than a battleground takes it
+uint16 AbilitiesToCome(uint8 playerClass, uint8 level)
+{
+    constexpr uint8 shieldBash = 12;
+    constexpr uint8 kick = 12;
+    constexpr uint8 runForm = 16;
+    constexpr uint8 windShear = 16;
+    constexpr uint8 handOfFreedom = 18;
+    constexpr uint8 dispelMagic = 18;
+    constexpr uint8 freezingTrap = 20;
+    constexpr uint8 cripplingPoison = 20;
+    constexpr uint8 catForm = 20;
+    constexpr uint8 counterspell = 24;
+    constexpr uint8 curseOfExhaustion = 30;
+    switch (playerClass)
+    {
+        case CLASS_WARRIOR:
+            return level < shieldBash ? ABILITY_INTERRUPTS : 0;
+        case CLASS_PALADIN:
+            return level < handOfFreedom ? ABILITY_FREES : 0;
+        case CLASS_PRIEST:
+            return level < dispelMagic ? ABILITY_FREES : 0;
+        case CLASS_SHAMAN:
+            return (level < runForm ? ABILITY_QUICK : 0) | (level < windShear ? ABILITY_INTERRUPTS : 0);
+        case CLASS_HUNTER:
+            return level < freezingTrap ? ABILITY_CONTROLS : 0;
+        case CLASS_ROGUE:
+            return (level < kick ? ABILITY_INTERRUPTS : 0) | (level < cripplingPoison ? ABILITY_SLOWS : 0);
+        case CLASS_MAGE:
+            return level < counterspell ? ABILITY_INTERRUPTS : 0;
+        case CLASS_WARLOCK:
+            return level < curseOfExhaustion ? ABILITY_SLOWS : 0;
+        case CLASS_DRUID:
+            return (level < runForm ? ABILITY_QUICK : 0) | (level < catForm ? ABILITY_STEALTH : 0);
+        default:
+            return 0;
+    }
+}
+
 uint16 AbilitiesOf(Player* player)
 {
-    uint16 abilities = ClassAbilities(player->getClass());
+    uint16 abilities = ClassAbilities(player->getClass()) & ~AbilitiesToCome(player->getClass(), player->GetLevel());
     if (PlayerbotAI::IsHeal(player, true))
         abilities |= ABILITY_HEALER;
     else if (PlayerbotAI::IsTank(player, true))
@@ -111,27 +153,38 @@ uint16 AbilitiesOf(Player* player)
 float SpeedOf(Player const* player)
 {
     uint16 const riding = player->GetSkillValue(SKILL_RIDING);
+    if (riding < RIDES && (player->HasSpell(TRAVEL_FORM) || player->HasSpell(GHOST_WOLF)))
+        return RUN_FORM_SPEED;
     return riding >= RIDES_FAST ? FAST_RIDE_SPEED : riding >= RIDES ? RIDE_SPEED : RUN_SPEED;
 }
 
-// The person whose own bot this is, while both are in the match; nullptr for everyone else. Whoever leads the raid
-// becomes the master of every bot in it: a random bot is that person's only when they came as one group
+// The person whose own bot this is, while both are in the match; nullptr for everyone else. A random bot is that of the
+// person it came with in one group: its master says nothing here, that is the raid's leader if a person and else nobody
 Player* ItsPlayer(SideMatch const& match, Player* player)
 {
+    Battlefield* const war = match.Bg() ? nullptr : sBattlefieldMgr->GetBattlefieldByBattleId(BATTLEFIELD_BATTLEID_WG);
+    auto const isItsPerson = [&](Player* person)
+    {
+        if (!person || person == player || !IsPersonPlayer(person) || person->GetBgTeamId() != player->GetBgTeamId())
+            return false;
+
+        return match.Bg() ? person->GetBattlegroundId() == player->GetBattlegroundId()
+                          : war && war->IsPlayerInBattlefield(person->GetGUID());
+    };
+
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
-    Player* const master = botAI ? botAI->GetMaster() : nullptr;
-    if (!master || master == player || !IsPersonPlayer(master) || master->GetBgTeamId() != player->GetBgTeamId())
+    if (!botAI)
         return nullptr;
 
-    if (sRandomPlayerbotMgr.IsRandomBot(player) &&
-        (!player->GetOriginalGroup() || player->GetOriginalGroup() != master->GetOriginalGroup()))
-        return nullptr;
+    if (!sRandomPlayerbotMgr.IsRandomBot(player))
+        return isItsPerson(botAI->GetMaster()) ? botAI->GetMaster() : nullptr;
 
-    if (match.Bg())
-        return master->GetBattlegroundId() == player->GetBattlegroundId() ? master : nullptr;
+    if (Group* const group = player->GetOriginalGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (isItsPerson(ref->GetSource()))
+                return ref->GetSource();
 
-    Battlefield const* const war = sBattlefieldMgr->GetBattlefieldByBattleId(BATTLEFIELD_BATTLEID_WG);
-    return war && war->IsPlayerInBattlefield(master->GetGUID()) ? master : nullptr;
+    return nullptr;
 }
 
 MemberId IdOf(Player const* player) { return player->GetGUID().GetCounter(); }
@@ -241,8 +294,6 @@ void SidePlan::Update(SideMatch const& match)
         _nextPassMs = nowMs + PASS_MS;
     for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
     {
-        if (_sides[team].Off)
-            continue;
         if (passes)
             Pass(match, team, nowMs);
         if (_sides[team].TurnsBackTo || _sides[team].ShunsOnTheWay)
@@ -250,11 +301,7 @@ void SidePlan::Update(SideMatch const& match)
     }
 }
 
-bool SidePlan::Order(TeamId team, std::string const& order)
-{
-    _sides[team].Off = order == NO_PLAN;
-    return _sides[team].Off || _map->SetRules(team, order);
-}
+bool SidePlan::Order(TeamId team, std::string const& order) { return _map->SetRules(team, order); }
 
 bool SidePlan::TakeMembers(SideMatch const& match, uint32 nowMs)
 {
@@ -514,9 +561,8 @@ void SidePlan::Gather(OneSide& side, SideState const& state, MapRules const& rul
     for (Member const& member : state.Members)
         if (std::optional<Task> const& task = side.Holders[member.Id].Task; task && gathers(*task) && !member.Human)
             goers.push_back({member.Id, member.At, member.Alive, task->At});
-    std::vector<MemberId> const waiting =
-        side.Muster.Waiting(goers, *rules.MusterAt, rules.Muster, rules.MusterSeconds * IN_MILLISECONDS, state.NowMs,
-                            rules.MusterKeeps);
+    std::vector<MemberId> const waiting = side.Muster.Waiting(
+        goers, *rules.MusterAt, rules.Muster, rules.MusterSeconds * IN_MILLISECONDS, state.NowMs, rules.MusterKeeps);
     for (MemberId const id : waiting)
         side.Holders[id].Task->WaitsAt = rules.MusterAt;
 
@@ -633,9 +679,10 @@ void SidePlan::NoteArrivals(SideMatch const& match, uint32 nowMs)
         if (!holder.Task || holder.There || !holder.Alive || Straight(at, holder.Task->At) > AT_PLACE)
             continue;
         holder.There = true;
-        WorldLog::Decision(IdOf(player), DecisionKind::SideTask, "there", WordOf(holder.Task->Key.Kind),
-                           getMSTimeDiff(holder.SinceMs, nowMs) / SECOND_MS, {{"place", PlaceNumber(holder.Task->Key)}},
-                           _match);
+        WorldLog::Decision(
+            IdOf(player), DecisionKind::SideTask, "there", WordOf(holder.Task->Key.Kind),
+            getMSTimeDiff(holder.SinceMs, nowMs) / SECOND_MS,
+            {{"place", PlaceNumber(holder.Task->Key)}, {"side", static_cast<float>(player->GetBgTeamId())}}, _match);
     }
 }
 
@@ -675,6 +722,13 @@ void SidePlan::See(Player* member, GuidVector const& enemies)
     side.Sightings.See(it->first, seen, nowMs);
 }
 
+bool SidePlan::IsLookDue(Player const* member) const
+{
+    OneSide const& side = _sides[member->GetBgTeamId()];
+    auto const it = side.Holders.find(IdOf(member));
+    return it != side.Holders.end() && getMSTime() - it->second.SeenMs >= SEE_MS;
+}
+
 void SidePlan::Fell(Player const* killer, Player const* killed)
 {
     OneSide& side = _sides[killer->GetBgTeamId()];
@@ -689,6 +743,7 @@ SidePlan::Asked SidePlan::Ask(Player* person, OrderKind kind, std::string const&
     order.Kind = kind;
     order.Leads = person->GetGroup() && person->GetGroup()->IsLeader(person->GetGUID());
     order.At = {person->GetPositionX(), person->GetPositionY()};
+    order.Height = person->GetPositionZ();
     order.Number = number;
     if (!place.empty() && kind != OrderKind::Free && kind != OrderKind::WithMe)
     {
@@ -702,6 +757,7 @@ SidePlan::Asked SidePlan::Ask(Player* person, OrderKind kind, std::string const&
             return Asked::NoPlace;
 
         order.At = marks[match.Index].At;
+        order.Height.reset();
     }
 
     if (!_sides[person->GetBgTeamId()].Orders.Give(order, getMSTime()))
@@ -763,7 +819,7 @@ std::shared_ptr<SidePlan> Make(Battlefield& war)
 bool SidePlans::IsOrder(std::string const& order)
 {
     BgSide::MapRules rules;
-    return order == NO_PLAN || MapSide::SetRules(rules, order);
+    return MapSide::SetRules(rules, order);
 }
 
 bool SidePlans::Order(Battleground* bg, TeamId team, std::string const& order)

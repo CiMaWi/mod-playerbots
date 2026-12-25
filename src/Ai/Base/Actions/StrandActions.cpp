@@ -24,6 +24,8 @@ constexpr uint32 OPENS = 21651;       // the cast every banner takes
 constexpr uint32 OPENS_RELIC = 6247;  // its lock is of another kind: opened at a touch
 constexpr uint32 GUN_SHOT = 49872;
 constexpr uint32 BOMB = 39213;  // the item one carries
+constexpr uint32 LAID_BOMB = 190752;
+constexpr uint32 TAKES_FUSE_OUT = 1843;  // what a click on a laid one casts
 constexpr uint32 HURLS_BOULDER = 52338;
 constexpr float GUN_YARDS = 70.0f;
 constexpr float AT_SPOT = 12.0f;
@@ -77,8 +79,11 @@ bool StrandTaskAction::isUseful()
     if (!isRunning && (isAttacker || bg->GetStatus() == STATUS_WAIT_LEAVE))
         return false;
 
-    // On foot a fight comes first; whoever opens the relic goes on with it
-    return bot->GetVehicle() || !bot->IsInCombat() || isAttacker;
+    // Reading the task is also how the bot's side hears whom it sees, in a fight above all
+    AI_VALUE(std::optional<Task>, "side task");
+
+    // On foot a fight comes first; whoever opens the relic goes on with it, and a laid charge does not wait
+    return bot->GetVehicle() || !bot->IsInCombat() || isAttacker || LaidCharge(*strand);
 }
 
 bool StrandTaskAction::Execute(Event /*event*/)
@@ -87,12 +92,16 @@ bool StrandTaskAction::Execute(Event /*event*/)
     if (LeaveShip(strand))
         return true;
 
-    if (Spell const* const cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL); cast && cast->m_spellInfo->Id == OPENS)
+    if (Spell const* const cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        cast && (cast->m_spellInfo->Id == OPENS || cast->m_spellInfo->Id == TAKES_FUSE_OUT))
         return true;
 
     std::optional<Task> const task = AI_VALUE(std::optional<Task>, "side task");
     if (bot->GetVehicle())
         return Drive(strand, task ? &*task : nullptr);
+
+    if (GameObject* const charge = LaidCharge(strand))
+        return Click(charge, TAKES_FUSE_OUT) || GoTo(strand, At(*charge), CONTACT_DISTANCE);
 
     if (!task)
         return false;
@@ -174,7 +183,8 @@ bool StrandTaskAction::Drive(BattlegroundSA& strand, Task const* task)
         return true;
     }
 
-    if (!task || task->Key.Kind != TaskKind::Crew || !task->DriveTo || Strand::Burns(*base))
+    // It is driven to its end: the driver gets out of it alive, and a new one comes only for one that is destroyed
+    if (!task || task->Key.Kind != TaskKind::Crew || !task->DriveTo)
     {
         bot->ExitVehicle();
         return true;
@@ -226,7 +236,7 @@ bool StrandTaskAction::Man(BattlegroundSA& strand, uint32 first, uint32 last)
     for (uint32 number = first; number <= last; ++number)
     {
         Creature* const engine = strand.GetBgMap()->GetCreature(strand.BgCreatures[number]);
-        if (!IsEmpty(engine) || Strand::Burns(*engine) || bot->GetExactDist2d(engine) > least)
+        if (!IsEmpty(engine) || bot->GetExactDist2d(engine) > least)
             continue;
 
         least = bot->GetExactDist2d(engine);
@@ -296,6 +306,42 @@ bool StrandTaskAction::CarryBomb(BattlegroundSA& strand, Task const& task)
         return GoTo(strand, At(*nearest), CONTACT_DISTANCE);
 
     return Use(*nearest);
+}
+
+// One laid by the attackers that this bot should make harmless. A blow breaks off the cast, so who is attacked fights
+GameObject* StrandTaskAction::LaidCharge(BattlegroundSA& strand)
+{
+    if (strand.GetAttackers() == bot->GetBgTeamId() || !strand.IsRoundRunning() || bot->GetVehicle())
+        return nullptr;
+
+    constexpr float sees = 45.0f;
+    constexpr uint32 looksEveryMs = 500;
+    uint32 const now = getMSTime();
+    GameObject* charge = _charge ? bot->GetMap()->GetGameObject(_charge) : nullptr;
+    if (!charge && getMSTimeDiff(_lookedMs, now) >= looksEveryMs)
+    {
+        _lookedMs = now;
+        charge = bot->FindNearestGameObject(LAID_BOMB, sees);
+        if (charge && !bot->IsWithinLOSInMap(charge))
+            charge = nullptr;
+
+        _chargeSinceMs = now;
+    }
+
+    _charge = charge ? charge->GetGUID() : ObjectGuid::Empty;
+    if (!charge || charge->getLootState() == GO_JUST_DEACTIVATED || !bot->getAttackers().empty())
+        return nullptr;
+
+    float const yards = bot->GetExactDist2d(charge);
+    auto const isNearer = [&](auto const& entry)
+    {
+        Player const* const mate = entry.second;
+        return mate != bot && mate->GetBgTeamId() == bot->GetBgTeamId() && mate->IsAlive() && !mate->GetVehicle() &&
+               mate->getAttackers().empty() && mate->GetExactDist2d(charge) < yards;
+    };
+    int const nearer = static_cast<int>(std::ranges::count_if(strand.GetPlayers(), isNearer));
+    float const seenSeconds = static_cast<float>(getMSTimeDiff(_chargeSinceMs, now)) / IN_MILLISECONDS;
+    return Strand::TakesFuse(yards, seenSeconds, nearer) ? charge : nullptr;
 }
 
 // Nothing stops a bot at a closed gate: its way leads through a broken one of each line that lies between

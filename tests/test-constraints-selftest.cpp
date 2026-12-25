@@ -392,6 +392,11 @@ bool RowWorks(Row const& row)
         return untouched && WalksStraight(STRAIGHT) && WalksStraight(HOLD | STRAIGHT) && !WalksStraight(0) &&
                !WalksStraight(STATES & ~STRAIGHT) && !WalksStraight(HOLD) && !RidesFree(STRAIGHT) &&
                !WalksFree(STRAIGHT) && !(STRAIGHT & HOLD) && !EndsStatus(0, STRAIGHT);
+    // Only objectives forces an outdoor PvP area; nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "objectives")
+        return untouched && ObjectivesForced(OBJECTIVES) && ObjectivesForced(HOLD | OBJECTIVES) &&
+               !ObjectivesForced(0) && !ObjectivesForced(STATES & ~OBJECTIVES) && !ObjectivesForced(HOLD) &&
+               !JoinsForced(OBJECTIVES) && !(OBJECTIVES & HOLD) && !EndsStatus(0, OBJECTIVES);
     // Only freewalk ends a walk leg by a teleport; nothing on the bot changes, the hold never sets it, it ends no
     // status, the rides keep their price
     if (name == "freewalk")
@@ -700,7 +705,8 @@ void TestTable()
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
-              "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly, nofar, straight",
+              "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly, nofar, straight, "
+              "objectives",
           "names: every row for refusals");
     // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, an isolated bot its crew's
     Check(ReadsOffer(0, 0, 0) && ReadsOffer(HOLD, 0, 0), "offers: a free bot reads an offer with no crew");

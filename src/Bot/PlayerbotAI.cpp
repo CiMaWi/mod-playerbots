@@ -73,7 +73,6 @@
 #include "ExternalEventHelper.h"
 #include "FightEnthusiasm.h"
 #include "FleeRules.h"
-#include "FocusTargetState.h"
 #include "FoodActions.h"
 #include "GameObjectData.h"
 #include "GameTime.h"
@@ -155,6 +154,7 @@
 #include "SteeringStore.h"
 #include "TacticHooks.h"
 #include "TeamRead.h"
+#include "TeamWords.h"
 #include "TestCaster.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
@@ -568,11 +568,10 @@ void PlayerbotAI::LogPreGateMisses() const
 struct PlayerbotAI::UpdateFrame
 {
     LightweightPerf::AiScope& perf;
-    uint32 early;                 // the work mask's first load
-    uint32 late = 0;              // its second load (Observe)
-    uint32 nowMs = 0;             // the check's clock, once the gates let it through
-    bool busyModel = false;       // the natural reaction runs for this check
-    bool stoppedForKick = false;  // the own cast was stopped for a kick (CastWait)
+    uint32 early;            // the work mask's first load
+    uint32 late = 0;         // its second load (Observe)
+    uint32 nowMs = 0;        // the check's clock, once the gates let it through
+    bool busyModel = false;  // the natural reaction runs for this check
 };
 
 void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
@@ -677,9 +676,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (CastWait(frame))
         return;
 
-    if (frame.stoppedForKick)
-        Pace::EndGap(botSkill->GetPace(), frame.nowMs);
-    else if (SleepsOutGap(frame.nowMs))
+    if (SleepsOutGap(frame.nowMs))
         return;
 
     Step(elapsed, minimal, frame);
@@ -795,6 +792,10 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
     if (pvpTestCounting)
         PvpTestTick(this);
 
+    // Arena team play VA10: what the team is after, told to a person in it
+    if (bot->InBattleground() && bot->InArena())
+        TeamWords::Update(this, getMSTime());
+
     // casttrace: the combat record's sample rows once a second of an open fight, also through a cast (one relaxed
     // load while nothing is traced)
     if (CombatRecord::Any() && combatRecord && fightTally.IsOpen())
@@ -901,8 +902,6 @@ bool PlayerbotAI::Gates(uint32 elapsed, bool minimal, UpdateFrame& frame)
 bool PlayerbotAI::CastWait(UpdateFrame& frame)
 {
     uint32 const nowMs = frame.nowMs;
-    bool const busyModel = frame.busyModel;
-    bool& stoppedForKick = frame.stoppedForKick;
 
     // Handle a spell that is still in its preparing phase (including channeled spells).
     Spell* currentSpell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -967,29 +966,20 @@ bool PlayerbotAI::CastWait(UpdateFrame& frame)
                     (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT) && bot->CanSeeOrDetect(spellTarget))
                     Face(TurnGoal::At(spellTarget), TurnSnapSite::CastUpdate);
 
-                // The own cast as the bot sees it; stopped for a kick (user note 1) the engine runs in this check
                 uint32 const ownLeft = static_cast<uint32>(std::max(0, currentSpell->GetCastTimeRemaining()));
-                stoppedForKick = tactics->OnOwnCast(currentSpell, ownLeft, busyModel, nowMs);
+                tactics->NoteOwnCast(currentSpell, nowMs);
 
-                if (stoppedForKick)
-                {
-                    CombatRecord::StopOwnCast(bot, currentSpell, CastBreak::Reason::Interrupt);
-                    tactics->reactionBusy.CastEndMs = nowMs;
-                }
+                // Wait for spell cast: to its end (the scheduler's timer), an event looks at it before
+                if (currentSpell->GetCurrentContainer() == CURRENT_GENERIC_SPELL)
+                    SleepUntil(std::min(ownLeft, NextTimerMs()));  // CF.295: a watched heal's bound is the timer's
                 else
-                {
-                    // Wait for spell cast: to its end (the scheduler's timer), an event looks at it before
-                    if (currentSpell->GetCurrentContainer() == CURRENT_GENERIC_SPELL)
-                        SleepUntil(std::min(ownLeft, NextTimerMs()));  // CF.295: a watched heal's bound is the timer's
-                    else
-                        SleepUntil(ownLeft);
+                    SleepUntil(ownLeft);
 
-                    // casttrace: the cast wait's row of an open fight (one relaxed load while nothing is traced)
-                    if (CombatRecord::Any() && fightTally.IsOpen())
-                        CombatTrace::OffEngineCastWait(this, patient ? "watch" : "sleep", spellInfo->Id, spellTarget,
-                                                       ownLeft);
-                    return true;
-                }
+                // casttrace: the cast wait's row of an open fight (one relaxed load while nothing is traced)
+                if (CombatRecord::Any() && fightTally.IsOpen())
+                    CombatTrace::OffEngineCastWait(this, patient ? "watch" : "sleep", spellInfo->Id, spellTarget,
+                                                   ownLeft);
+                return true;
             }
         }
         // Tame Beast's channel (upkeep WU21b-2): the beast fights the hunter through it while the bot stands and
@@ -1051,7 +1041,6 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
 {
     uint32 const nowMs = frame.nowMs;
     bool const busyModel = frame.busyModel;
-    bool const stoppedForKick = frame.stoppedForKick;
 
     // Update the bot's group status (moved to helper function)
     UpdateAIGroupMaster();
@@ -1119,10 +1108,6 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
     if (Spell* const begun = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         begun && begun->getState() == SPELL_STATE_PREPARING)
         tactics->NoteOwnCast(begun, nowMs);
-
-    // A stop the engine's kick did not follow (its trigger or target picked another action): no stop for a while
-    if (stoppedForKick)
-        tactics->NoteUnfollowedStop(nowMs);
 
     // The GCD of the spell the bot cast last (its end noted once, when it begins): the busy bot's rules read it
     if (busyModel && nextAICheckDelay == 0 && tactics->reactionBusy.GcdLeftMs(nowMs) == 0)
@@ -2760,9 +2745,11 @@ bool PlayerbotAI::IsInNonRaidDungeon() const
     return mapEntry && mapEntry->IsNonRaidDungeon();
 }
 
-bool PlayerbotAI::HasTargetExclusions() const
+void PlayerbotAI::AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type)
 {
-    return engines[BOT_STATE_COMBAT] && engines[BOT_STATE_COMBAT]->HasTargetExclusions();
+    if (Engine const* const engine = engines[BOT_STATE_COMBAT])
+        for (Strategy* const strategy : engine->GetTargetExcluders())
+            strategy->AppendTargetExclusions(exclusions, type);
 }
 
 bool PlayerbotAI::DoSpecificAction(std::string const name, Event event, bool silent, std::string const qualifier)
@@ -3488,6 +3475,10 @@ bool IsRealAura(Player* bot, AuraEffect const* aurEff, Unit const* unit)
     if (!spellInfo)
         return false;
 
+    // An enemy's own talent of the name is no effect on it (Improved Scorch on another fire mage)
+    if (spellInfo->IsPassive())
+        return false;
+
     uint32 stacks = aurEff->GetBase()->GetStackAmount();
     if (stacks >= spellInfo->StackAmount)
         return true;
@@ -3771,23 +3762,19 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     }
 
     ObjectGuid oldSel = bot->GetSelectedUnit() ? bot->GetSelectedUnit()->GetGUID() : ObjectGuid();
-    // G4e: the own target before the cast (the focus act line, while the harness counts or the tactic is on here), and
-    // an action on the focus target, which gives the selection back after the cast, a failed one too
-    bool const notesFocus = target != bot && (pvpTestCounting || TacticHooks::NotesFocus(this));
-    bool const onFocus = TacticHooks::OnFocus(*tactics, target);
+    // The own target before the cast, while the harness counts
     ObjectGuid ownBefore;
-    if (notesFocus || onFocus)
+    if (pvpTestCounting)
     {
         Unit* const current = aiObjectContext->GetValue<Unit*>("current target")->Get();
         ownBefore = current ? current->GetGUID() : ObjectGuid::Empty;
     }
 
-    bool const focusAct = onFocus && TacticHooks::IsFocusAct(*tactics, target, ownBefore);
     // A refused cast gives back the selection it found: the steering layer keeps the walk to the target by it, so a bot
     // left with itself selected would stand. With none found the bot's own target stays selected
-    auto const refuse = [this, &oldSel, target, focusAct]()
+    auto const refuse = [this, &oldSel, target]()
     {
-        if (oldSel || focusAct || target != aiObjectContext->GetValue<Unit*>("current target")->Get())
+        if (oldSel || target != aiObjectContext->GetValue<Unit*>("current target")->Get())
             bot->SetSelection(oldSel);
         return false;
     };
@@ -3962,9 +3949,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     uint32 drGroup = 0;
     bool atImmune = false;
     InterruptHit interruptHit;
-    // G5c-c: the kick's cooldown and a heal it stops, while the Interrupt tactic follows the kick
-    bool const followsKick = TacticHooks::FollowsKick(this, bot, target);
-    if (counting || followsKick)
+    if (counting)
         interruptHit = ReadInterruptHit(bot, spellInfo, target);
     // FightActs (CFD1): an interrupt pressed in the open fight, vain when its target has no cast it can stop (read
     // before the cast, which stops it)
@@ -3992,6 +3977,14 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             : CombatRecord::Press{};
 
     DispelFacts::Seen const dispels = DispelFacts::See(this, spellInfo, target);
+    // The form a bot ran in ends with a cast it does not allow, as a player's does, if the cast goes without it
+    if (CheckMountStateAction::InRunForm(bot) && spellInfo->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK)
+    {
+        Spell probe(bot, spellInfo, TRIGGERED_IGNORE_SHAPESHIFT);
+        probe.m_targets = targets;
+        if (probe.CheckCast(true) == SPELL_CAST_OK)
+            RemoveShapeshift();
+    }
     SpellCastResult result = spell->prepare(&targets);
 
     if (result != SPELL_CAST_OK)
@@ -4082,9 +4075,8 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     aiObjectContext->GetValue<PositionMap&>("position")->Get()["random"].Reset();
 
-    if (oldSel || focusAct)
-        bot->SetSelection(
-            ObjectGuid(FocusSelectionAfterCast(oldSel.GetRawValue(), target->GetGUID().GetRawValue(), focusAct)));
+    if (oldSel)
+        bot->SetSelection(oldSel);
 
     if (HasStrategy("debug spell", BOT_STATE_NON_COMBAT))
     {
@@ -4121,14 +4113,11 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
                                  static_cast<uint32>(std::max(spellInfo->GetMaxDuration(), 0)));
 
     tactics->AfterCast(spellId, spellInfo, spell, target,
-                       {.oldSel = oldSel,
-                        .ownBefore = ownBefore,
+                       {.ownBefore = ownBefore,
                         .interruptHit = interruptHit,
                         .drGroup = drGroup,
                         .counting = counting,
-                        .followsKick = followsKick,
-                        .atImmune = atImmune,
-                        .notesFocus = notesFocus});
+                        .atImmune = atImmune});
 
     ++BotStepRows::tally.casts;
     return true;

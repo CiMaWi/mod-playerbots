@@ -142,6 +142,10 @@ struct FlagTurn
 // Whether the realm type sets a random bot's flag at its login and refresh (as before WP58)
 constexpr bool RealmSetsFlag(bool on, bool persistent) { return !on || !persistent; }
 
+// Whether that takes the saved wish too: a persistent bot's is ours, from when the switch was on. Left alone it would
+// keep the flag up once enemy ground has raised it
+constexpr bool RealmTakesWish(bool on, bool persistent) { return !on && persistent; }
+
 // While the switch is off no reason raises the flag
 inline bool RaiseReason(FlagState& state, FlagReason reason, bool on)
 {

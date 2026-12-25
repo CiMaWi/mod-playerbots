@@ -11,7 +11,6 @@
 
 #include "ArenaCcSpells.h"
 #include "ArenaInterrupt.h"
-#include "ObjectAccessor.h"
 #include "PvpTestCounters.h"
 #include "SharedDefines.h"
 #include "Spell.h"
@@ -19,8 +18,8 @@
 #include "SpellMgr.h"
 #include "Unit.h"
 
-// The game side of the Interrupt tactic (G5b): what a player sees of a cast (its bar and its spell's tooltip, DT.12)
-// as ArenaInterrupt's plain facts. Map thread only.
+// What a player sees of a cast (its bar and its spell's tooltip, DT.12) as ArenaInterrupt's plain facts. Map thread
+// only.
 
 // The spell's kind by its effects: a loss-of-control aura (a CC DR group, as the harness counts CC), a heal (a heal
 // effect, a heal over time, an absorb, or a periodic trigger of a helpful channel), damage (direct, periodic, a
@@ -160,39 +159,11 @@ inline bool ReadInterruptBar(Unit* unit, InterruptBar& bar)
     return false;
 }
 
-// The health of the cast's target (a heal's friend; the caster itself when it has none)
-inline uint8 InterruptBarTargetHpPct(Unit* caster, InterruptBar const& bar)
-{
-    Unit* target = bar.Cast ? ObjectAccessor::GetUnit(*caster, bar.Cast->m_targets.GetUnitTargetGUID()) : nullptr;
-    if (!target)
-        target = caster;
-
-    return static_cast<uint8>(std::clamp(static_cast<int32>(target->GetHealthPct() + 0.5f), 0, 100));
-}
-
 // A healer class the bot can tell by sight (DT.12)
 inline bool InterruptHealerClass(uint8 playerClass)
 {
     return playerClass == CLASS_PRIEST || playerClass == CLASS_DRUID || playerClass == CLASS_SHAMAN ||
            playerClass == CLASS_PALADIN;
-}
-
-// G5c-c: the cast time a bot expects of a healer class's next cast heal before it has seen one (the class's usual
-// heal: Flash Heal, Regrowth, Chain Heal, Flash of Light; 0: no healer class)
-constexpr uint32 InterruptHealerCastPriorMs(uint8 playerClass)
-{
-    switch (playerClass)
-    {
-        case CLASS_PRIEST:
-        case CLASS_PALADIN:
-            return 1500;
-        case CLASS_DRUID:
-            return 2000;
-        case CLASS_SHAMAN:
-            return 2500;
-        default:
-            return 0;
-    }
 }
 
 #endif

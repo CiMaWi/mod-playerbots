@@ -23,20 +23,11 @@
 constexpr uint32 CC_READY_REFRESH_MS = 250;     // the ready mask and the trigger's answer live this long
 constexpr uint32 CC_TABLE_REFRESH_MS = 60000;   // the table is also rebuilt this often (a respec at the same level)
 constexpr uint32 CC_TARGET_KEEP_MS = 3000;      // a CC target outside a moon is kept this long, so it does not flip
-constexpr uint32 CC_WORTH_MS = 1500;            // VC8: a chosen target is worth a CC that lasts this long
 constexpr uint32 CC_FAILED_BACKOFF_MS = 1500;   // a row whose cast failed waits this long
 constexpr uint32 CC_REFUSED_WAIT_MS = 700;      // a row that cannot be cast now waits this long
 constexpr uint32 CC_EXCLUDE_REFRESH_MS = 250;   // the OwnCc exclusion list lives this long (G4b-b)
 constexpr uint8 CC_KILL_WINDOW_PCT = 50;        // the bot's target at or below it opens the kill window (CcHolds)
-constexpr uint32 CC_CHAIN_WINDOW_MS = 3000;     // a team CC landing at most this long after the last one ended chains
-constexpr uint32 CC_CHAIN_LANDING_MS = 5000;    // G4c-d: the bot's team cc aura landing this soon after its cast is it
-constexpr uint32 CC_CHAIN_REACT_CAP_MS = 2000;  // G4c-d: a chain's delay from its moment to the cast: longer is stale
-constexpr uint32 CC_CHAIN_GUARD_KEEP_MS = 500;  // G4c-d: the busy guard lasts this long after cc ready's last look
-constexpr uint32 CC_CHAIN_AFTER_MIN_MS = 50;    // G4c-d: a chain onto the team's cyclone lands this long after its end
-constexpr uint32 CC_CHAIN_AFTER_SPREAD_MS = 100;  // plus up to this (noise per chain)
-constexpr uint32 CC_DISPEL_REFRESH_MS = 250;      // G5a: dispel cc on party's pick lives this long
-constexpr uint32 CC_DISPEL_MIN_LEFT_MS = 700;     // G5a: a CC with less left is not dispelled (DispelAuraDuration)
-constexpr uint32 CC_DISPEL_CONFIRM_MS = 1000;     // G5a review: a dispel's CC going this long after the cast counts
+constexpr uint32 CC_DISPEL_CONFIRM_MS = 1000;   // a CC that goes this long after a dispel's cast is its work
 
 struct CcBotState
 {
@@ -58,12 +49,12 @@ struct CcBotState
     // The CC target outside a moon (battleground, world, an arena without one): another than the own target
     ObjectGuid CcTarget;
     uint32 CcTargetUntilMs = 0;
-    // cc ready's answer until PickUntilMs: the row, the unit it goes on and the planned CC target (they differ on a
-    // wrong-target window)
+    // cc ready's answer until PickUntilMs: the row and the unit it goes on
     int8 PickRow = CC_NO_ROW;
-    bool PickIsChain = false;  // the pick is a chain (the team's CC on the target): only its landing counts as one
     ObjectGuid PickTarget;
-    ObjectGuid PickCcTarget;
+    // The bot's last freezing arrow: its target and when
+    ObjectGuid ArrowTarget;
+    uint32 ArrowMs = 0;
     uint32 PickUntilMs = 0;
     uint32 ReadySinceMs = 0;  // a CC ready with a target since (the patient hold); 0 = not ready
     uint32 Casts = 0;         // team cc casts started (tactics show)
@@ -74,50 +65,14 @@ struct CcBotState
     // cc.ownBreaks: the team CC aura the bot's damage last hit (one count per aura; compared, never dereferenced)
     void const* OwnBreakAura = nullptr;
     time_t OwnBreakApplyTime = 0;
-    // G4c chains: when the team's CC on each enemy ends (the aura hooks of the team's bots on the map), the bot's
-    // chained landings and the last one's signed gap (tactics show; the harness counts chainGapMs and chains)
-    CcChainClock Chain;
-    uint32 ChainsLanded = 0;
-    int32 LastChainGapMs = 0;
-    uint32 ChainWaits = 0;  // cc ready answers that waited for the chain's moment
-    // G4c-d chain timing: the bot's learned delay from a chain's moment to its cast (CcLearnChainReactMs; the
-    // reaction model's median until the first sample), the moment its chain pick became due, the moment cc ready
-    // waits for and how long the busy guard (cc chain guard) holds no cast that ends after it, the end of the team's
-    // cyclone (plus AfterMs) the pick lands after; whether a cast of its own delayed the chain or the cyclone held it
-    uint32 ChainReactMs = 0;
-    bool ChainReactLearned = false;
-    uint32 ChainDueSinceMs = 0;
-    uint32 ChainDueAtMs = 0;
-    uint32 ChainGuardUntilMs = 0;
-    uint32 ChainImmuneEndMs = 0;
-    bool ChainBusySeen = false;
-    bool ChainHeldImmune = false;
-    uint32 ChainGuardMutes = 0;  // action evaluations the busy guard muted (tactics show)
-    // G4c-d: the bot's last team cc cast (its aura spell, start, and whether it was a chain pick and was delayed by a
-    // cast of the bot's own): only its landing counts as a chain (tactics.chains); other landings are re-CCs
-    uint32 CastAuraSpell = 0;
-    uint32 CastAtMs = 0;
-    bool CastWasChain = false;
-    bool CastWasBusy = false;
     bool TeamCcCasting = false;  // G4d-c: inside team cc's CastSpell (the CC immune line names the tactic's casts)
-    uint32 ReCcsLanded = 0;
     // G4c-b: what the bot saw of each enemy's dispels and trinkets of the team's CC this match (the aura hooks of the
-    // team's bots on the map, Cc.OpponentMemoryEnable); the pets and guardians called off a kept-out enemy
+    // team's bots on the map, Cc.OpponentMemoryEnable)
     CcOpponentMemory Opponents;
-    uint32 PetCallOffs = 0;
-    // G5a Dispel: dispel cc on party's pick until DispelUntilMs: the party member (self first), the CC aura's spell,
-    // the spell that removes it; the bot's dispels of a partner's CC and the last one's CC age (tactics show)
-    ObjectGuid DispelTarget;
-    uint32 DispelAuraSpell = 0;
-    char const* DispelSpell = nullptr;
-    uint32 DispelUntilMs = 0;
-    uint32 Dispels = 0;
-    uint32 LastDispelAgeMs = 0;
-    // The last cast, until its CC goes by a dispel (CcNoteDispelRemoval logs it there) or a later cast
-    CcPendingDispel PendingDispel;
-    // CF.340, while the harness counts: the bot's last dispel at a party member, whoever decided it (AuraSpell 0: any
-    // loss of control or root; cc.partnerDispel), and the age of its worst CC at its last break cast (breakMs)
-    CcPendingDispel CountedDispel;
+    // CF.340, while the harness counts: the bot's last dispel at a party member, whoever decided it (cc.partnerDispel),
+    // and the age of its worst CC at its last break cast (breakMs)
+    ObjectGuid CountedDispelTarget;
+    uint32 CountedDispelMs = 0;
     uint32 CountedBreakAgeMs = 0;
 };
 
@@ -137,10 +92,5 @@ class Unit;
 // member waits for its CC to go (cc.partnerDispel), a break notes the age of the bot's worst CC (breakMs).
 // ControlHooks.cpp
 void CcNoteCountedCast(PlayerbotAI* botAI, Unit* target, SpellInfo const* spellInfo);
-
-// G4c-d review: whether the target is immune to the spell by anything besides its cyclone's immunities (a spell id,
-// dispel type, mechanic or aura state immunity: Berserker Rage, Lichborne, Icebound Fortitude); the chain through
-// the team's cyclone (PlayerbotAI::CanCastSpell) still refuses then. ControlStrategy.cpp
-bool CcImmuneBesidesCyclone(Unit const* target, SpellInfo const* spellInfo);
 
 #endif

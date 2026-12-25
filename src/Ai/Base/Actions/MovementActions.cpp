@@ -2310,7 +2310,12 @@ bool SetFacingTargetAction::isUseful()
 
     // The door turns nobody towards an enemy player the bot cannot see (VP24): the action would take every check for
     // nothing and keep the lower rows out
-    if (IsHiddenEnemyPlayer(bot, AI_VALUE(Unit*, "current target")))
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    if (IsHiddenEnemyPlayer(bot, target))
+        return false;
+
+    // A turn under way to the target goes on by itself (NaturalTurnRunsTo)
+    if (NaturalTurnRunsTo(botAI, target))
         return false;
 
     return !bot->isMoving() || !sPlayerbotAIConfig.NaturalFacing.Enable;

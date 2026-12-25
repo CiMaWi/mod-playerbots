@@ -1875,50 +1875,6 @@ Playerbots.Natural.Trace.MaxRowsPerUnit = 200000
 # .reload config switches new traces only. An unknown value is logged and jsonl is used. Default: jsonl
 Playerbots.Natural.Trace.Format = "jsonl"
 
-# Natural reaction times and attention. In every fight a bot with a skill answers what it sees (an enemy cast to
-# interrupt, a debuff to dispel, a crowd control to break, its own or a friend's danger, a better target) only after a
-# human reaction time. Each thing seen is one event with one due time: log-normal with the median and log-space sigma
-# lerped from skill 1 to skill 99 (along Playerbots.Skill.CurveExponent), at least MinMs, drawn once from a hash of the
-# bot and the event. It counts from what a player in the bot's seat sees: the start of the cast bar, of the aura or of
-# the ground effect, else from the bot's first look, as it does for a start more than 3 s old. The answer goes at the
-# bot's first AI check at or after the due time.
-# An event whose hostile target stands outside the bot's view cone (ConeDegrees wide) adds BehindPenaltyMin..MaxMs, and
-# an event of another category than the one the bot last answered (within FocusTimeoutMs) adds SwitchCostMin..MaxMs
-# (one focus at a time). With its Playerbots.Skill.NoticeMissPercent* chance a bot overlooks an event at first and
-# answers it a second, longer reaction later. Bots with a game-client master follow
-# Playerbots.Skill.ExemptRealMasterBots.
-# The medians follow the plan's estimate (about 220 ms at skill 99, about 850 ms at skill 20); sigma 0.25 is the
-# spread of a simple visual reaction (about 6 % of the draws at skill 99 are raised to the minimum), 0.45 that of a
-# choice under load. On a running server the options change after .reload config; changed medians and
-# sigmas reach a logged-in bot at its next skill load. .playerbots tactics show <bot> lists the bot's
-# values (GM only), tests/tactics-selftest (suite reaction) checks the maths. Medians 50-10000 ms, sigmas 0-2, penalties
-# and times 0-10000 ms, cone 10-360 degrees.
-Playerbots.Natural.Reaction.MedianMsAtSkill1 = 1000
-Playerbots.Natural.Reaction.MedianMsAtSkill99 = 220
-Playerbots.Natural.Reaction.SigmaAtSkill1 = 0.45
-Playerbots.Natural.Reaction.SigmaAtSkill99 = 0.25
-Playerbots.Natural.Reaction.MinMs = 150
-Playerbots.Natural.Reaction.BehindPenaltyMinMs = 150
-Playerbots.Natural.Reaction.BehindPenaltyMaxMs = 400
-Playerbots.Natural.Reaction.SwitchCostMinMs = 100
-Playerbots.Natural.Reaction.SwitchCostMaxMs = 300
-Playerbots.Natural.Reaction.ConeDegrees = 200
-Playerbots.Natural.Reaction.FocusTimeoutMs = 2000
-
-# On top of every reaction: PingMs is the modelled round trip (half to see the event, half for the answer to reach the
-# server), DisplayMs the client's frame and display. The playerbots.reaction trace lines show each event's key, start,
-# due time and pass. Range: 0-10000 ms. Default: PingMs 60, DisplayMs 30
-Playerbots.Natural.Reaction.PingMs = 60
-Playerbots.Natural.Reaction.DisplayMs = 30
-
-# Reaction types (G0h3): their prices (Choice, Load, Ease, Think, Anticipate, Reeval, Memory) are tuning
-# values without a line here; they are documented at ReactionParams (src/Bot/Skill/NaturalReactionConfig.h) and
-# `playerbots config Playerbots.Natural.Reaction` prints each with its default and bounds. Listed: FocusDexterity
-# (1-99: below it an action on the focus target costs a new target's price) and Reeval.Enable (an opt-in stand-in until
-# G5b's judgement, see Reeval at ReactionParams). Default: FocusDexterity 40, Reeval.Enable 0
-Playerbots.Natural.Reaction.Ease.FocusDexterity = 40
-Playerbots.Natural.Reaction.Reeval.Enable = 0
-
 # Natural facing and turning: a standing bot that turns to a target, a point or a direction (attack start, the facing
 # action, a cast's start and a cast in progress, a use) does not snap to it: a turn is a minimum-jerk flick
 # (angle(t) = from + d * (10u^3 - 15u^4 + 6u^5), u = t / duration), its duration from the angle and the bot's
@@ -2086,15 +2042,16 @@ Playerbots.WorldPvp.Enthusiasm.RecoveryPerHour = 15
 # at AggressionJoinFactor of its size (a factor, 0-1: the most peaceable bot still joins); + JoinGreen for a green
 # target; - JoinFactionAttacked when the target attacks a player of the bot's faction, and up to
 # JoinFactionHelpfulness more for the bot most zealous for its faction (none for the least); - JoinGroupAttacked
-# when it attacks a member of the bot's group; + JoinGraveyard within GraveyardYards of a graveyard or spirit healer; -
+# when it attacks a member of the bot's group; + JoinGraveyard within GraveyardYards of a graveyard or spirit healer,
+# unless the target attacks a town of the bot's side that the bot stands in; -
 # JoinGrudge for a player who killed the bot (itself or its pet) in the last four hours of the server's clock; -
 # JoinObjective at an outdoor PvP objective it wants to hold; from - JoinBalanceMax when the bot's side clearly leads
 # to + JoinBalanceMax when it is clearly behind. It also needs its enthusiasm above its flee threshold (below) by what
 # an even fight drains in 20 s (DepletionPerMinute / 3: 6.67), so a bot that left does not enter again within seconds
 # where its join threshold lies lower. An engaged bot (in PvP combat, or holding an enemy player as its target) leaves
 # the fight when its enthusiasm falls below its flee threshold: FleeBase + FleeCaution x caution (below 0 it never
-# flees), FleeGroupHold lower while a living member of its group within GroupHoldYards yd is in PvP combat (the hold
-# fades as members flee or die). Below it the bot leaves at once when nobody attacks it or when it has a real chance:
+# flees), FleeGroupHold lower while a living member of its group within GroupHoldYards yd is in PvP combat or has an
+# enemy player as its target (the hold fades as members flee or die). Below it the bot leaves at once when nobody attacks it or when it has a real chance:
 # it gets away from every enemy player and pet that attacks it (they cannot act, are out of reach, or are held or slowed,
 # and the bot itself can move), it has an instant spell ready that would carry it away, or more attack it than it has
 # allies near to match. Else it fights on until it has one, at most 30 s. Leaving, it drops its target and calls its pet
@@ -2111,13 +2068,16 @@ Playerbots.WorldPvp.Enthusiasm.RecoveryPerHour = 15
 # (Ranges: all points 0-1000; AggressionJoinFactor 0-1; GroupHoldYards 0-2000.) Defaults: 60, 40, 0.25, 20, 30, 15,
 # 50, 40, 20, 30, 15, 20, 15, 40
 
-# Enthusiasm's local balance: the living players of each faction within BalanceYards yd of the bot, the bot
-# included, each weighted by its level colour to the bot (Weight.*) times its health share; the balance is the bot's
-# side's share of the total, 0.5 when even. The bot's side clearly leads at a share of BalanceLead or more and is
-# clearly behind at BalanceBehind or less; the depletion factor goes linearly from DepletionFactorLead there through 1
-# at even to DepletionFactorBehind, and the join threshold's balance term likewise from - JoinBalanceMax through 0 to
-# + JoinBalanceMax. (Ranges: BalanceYards 1-2000; Weight.* 0-100; DepletionFactorLead 0.01-1; DepletionFactorBehind
-# 1-100; BalanceLead 0.51-1; BalanceBehind 0-0.49.) Defaults: 40, 0.25, 0.5, 1, 2, 4, 0.5, 3, 0.75, 0.25
+# Enthusiasm's local balance: the living players of each faction within BalanceYards yd of the bot, the bot included,
+# each worth its level colour to the bot (Weight.*) times its health share. Numbers count for more than their sum: a
+# side's strength is (sum of worth^(1/1.6))^1.6, so two equals are worth three. Weight.Red holds for a bot up to level
+# 19 and goes in a line to 2.25 at level 29, where it stays (a lower Weight.Red holds at every level). The balance is
+# the bot's side's share of both strengths, 0.5 when even. The bot's side clearly leads at a share of BalanceLead or
+# more and is clearly behind at BalanceBehind or less; the depletion factor goes linearly from DepletionFactorLead there
+# through 1 at even to DepletionFactorBehind, and the join threshold's balance term likewise from - JoinBalanceMax
+# through 0 to + JoinBalanceMax. (Ranges: BalanceYards 1-2000; Weight.* 0-100; DepletionFactorLead 0.01-1;
+# DepletionFactorBehind 1-100; BalanceLead 0.51-1; BalanceBehind 0-0.49.) Defaults: 40, 0.25, 0.5, 1, 2, 4, 0.5, 3,
+# 0.75, 0.25
 
 # Seconds a depart may wait (members queued, in a battleground or not yet logged out) before it is cancelled: the
 # members log in again and the move ends as failed (5-86400). Default: 600
@@ -2248,8 +2208,8 @@ Playerbots.PvpGear.Buy.CheckIntervalMinutes = 60
 # Default: 5
 Playerbots.PvpGear.Buy.BatchPerTick = 5
 
-# Hidden bot skill. Every bot gets a persistent skill 1-99 at its first login (normal distribution, mean 50,
-# sd 15, rounded and clamped, seeded from the bot's guid so a reset reproduces it), stored in the playerbots table
+# Hidden bot skill. Every bot gets a persistent skill 1-99 at its first login (see Playerbots.Skill.Distribution;
+# seeded from the bot's guid so a reset reproduces it), stored in the playerbots table
 # playerbots_bot_profile. All profiles are loaded with one query at startup; a bot login reads memory only, new rows
 # are written asynchronously. The skill is hidden: only the GM command
 # .playerbots skill [<bot> [set <1-99>]] and the PvP test harness records show it.
@@ -2259,7 +2219,7 @@ Playerbots.PvpGear.Buy.BatchPerTick = 5
 Playerbots.Skill.FullAbilityInPvE = 0
 
 # Skill knob 2, noticing. NoticeMissPercent: the chance that a bot overlooks an event at first (see
-# Playerbots.Natural.Reaction.*); it falls linearly from AtSkill1 (skill 1) to AtSkill99 (skill 99). NoticeWindowMs:
+# ReactionParams.h); it falls linearly from AtSkill1 (skill 1) to AtSkill99 (skill 99). NoticeWindowMs:
 # how long a tactic's decision to be used or not lasts (the skill gate).
 # Bots with a game-client master are not affected while Playerbots.Skill.ExemptRealMasterBots is 1. Miss chance 0-95,
 # window 100-60000 ms.
@@ -2271,12 +2231,13 @@ Playerbots.Skill.NoticeWindowMs = 1500
 # Skill distribution. Every bot keeps a fixed percentile (from its guid, stored in playerbots_bot_profile.percentile);
 # its skill is that percentile mapped through this distribution, rounded and clamped to 1-99. Changing the
 # distribution or its parameters only stretches or shrinks the spread at the next start: every bot keeps its rank.
-#    normal  = mean Mean, standard deviation Sd (default 50 and 15: exactly the skills rolled before; config table
-#              rows, documented at SkillConfig)
-#    uniform = evenly from Min to Max
+#    uniform = evenly from Min to Max (default): as many weak and strong bots as middling ones, so an arena ladder is
+#              lively over its whole range
+#    normal  = mean Mean, standard deviation Sd (50 and 15; config table rows, documented at SkillConfig): most bots
+#              in the middle, as among people
 # The GM command .playerbots skill <bot> set <1-99> sets the skill and the matching percentile. .playerbots skill
 # selftest checks the mapping.
-Playerbots.Skill.Distribution = normal
+Playerbots.Skill.Distribution = uniform
 Playerbots.Skill.Min = 1
 Playerbots.Skill.Max = 99
 
@@ -2296,6 +2257,8 @@ Playerbots.Skill.ExemptRealMasterBots = 1
 # Focus, Discipline, Grit, the traits) the first roll. The new skill is saved at once and reaches a logged-in bot
 # outside a fight. With 1 a start keeps a stored skill that lies above the first roll and at most at the potential;
 # with 0 every skill goes back to its first roll at the next start (as before), so turning growth off drops it.
+# A stored skill does not say whether it grew: after lowering Playerbots.Skill.Mean with growth on, a bot whose old
+# first roll lies above its new one keeps the old skill. Start once with 0 after such a change.
 # .playerbots skill <bot> shows the first roll and the potential,
 # .playerbots skill the growth counters, tests/tactics-selftest (suite growth) checks the curve.
 # GainPerMatch, RealPlayerFactor, PotentialMin and PotentialMax are config table rows, documented at
@@ -2329,30 +2292,28 @@ Playerbots.Skill.StyleSpread = 0
 # Attributes (G0j): the hidden skill is a bot's latent general ability, and each bot draws eight abilities and four
 # personality traits from it (hidden: only .playerbots skill <bot> and .playerbots tactics show <bot> list them). In
 # normal scores an attribute is z = Loading x z_skill + Spread x sqrt(1 - Loading^2) x e, where z_skill is the skill's
-# score through Playerbots.Skill.Distribution and e the attribute's own part: a standard normal from the guid hash,
-# drawn at each skill load (login, .playerbots skill set; no per-tick cost), correlated with the other own parts by the
-# Corr entries. An ability goes back onto the 1-99 scale through the same distribution; a trait is
+# score, (skill - 50) / 15 whatever the distribution above is, and e the attribute's own part: a standard normal from
+# the guid hash, drawn at each skill load (login, .playerbots skill set; no per-tick cost), correlated with the other
+# own parts by the Corr entries. An ability goes back onto the 1-99 scale the same way; a trait is
 # 50 + 50 x clamp(z / 3, -1, 1), its Spread inside z once (Spread 1: three standard deviations reach 0 or 100).
-#   Abilities (1-99) and what reads them: Speed the natural reaction's draw (Playerbots.Natural.Reaction); Focus the
+#   Abilities (1-99) and what reads them: Speed the natural reaction's draw (ReactionParams.h); Focus the
 #     notice miss chance (NoticeMissPercentAtSkill*); Knowledge the tactics' KnownFromSkill test (KnowledgeSpread's
 #     jitter stays on top); Discipline the tactics' use chance; Grit the effort (EffortAtSkill*; EffortSpread applies
 #     only while Grit's Loading is 1); Wisdom, Foresight and Dexterity are read by later tactics.
-#   Traits (0-100, 50 neutral): Aggression, Caution, Patience (the style traits: StyleSpread's uniform draw applies
-#     only while the trait's Spread is 0; a Spread above 0 replaces it with the normal draw above) and Teamwork
-#     (read by later tactics).
-#   Loading.<Name>: 0-1, the attribute's correlation with the skill when its Spread is 1. Default 1 for the abilities
-#     (the ability is the skill itself, exactly: its own part has weight 0, so the Corr entries do not touch it) and
-#     0 for the traits.
-#   Spread.<Name>: 0-3, the weight of the own part (1: the attribute spreads like the skill). Default 0: an ability
-#     with a Loading below 1 then only moves toward the mean (Loading x z_skill); a trait stays at 50.
+#   Traits (0-100, 50 neutral): Aggression, Caution and Patience are the bot's one personality (.playerbots traits),
+#     whatever StyleSpread and their Loading, Spread and Corr say; Teamwork (read by later tactics) is drawn here.
+#   Loading.<Name>: 0-1, the attribute's correlation with the skill when its Spread is 1. With 1 the ability is the
+#     skill itself, exactly: its own part has weight 0, so the Corr entries do not touch it.
+#   Spread.<Name>: 0-3, the weight of the own part (1: the attribute spreads like the skill). With 0 an ability with a
+#     Loading below 1 only moves toward the mean (Loading x z_skill), and a trait stays at 50.
+#   Defaults (Loading, Spread): Knowledge, Wisdom, Foresight 0.95, 1.3; Speed, Dexterity 0.9, 1.5; Focus, Discipline,
+#     Grit 0.93, 1.5; the traits 0, 0. Bots of one skill then differ by 6 to 10 points in each ability, and the mean
+#     ability stays within 3 points of the skill.
 #   Corr.<A>-<B>: the correlation of two own parts, -0.99 to 0.99, either order, any pair (default 0). The matrix is
 #     factorised (Cholesky) at load; a matrix that is not positive definite is refused with an error line and the own
-#     parts are drawn uncorrelated. The entries below are the proposed links; at the default Loadings and Spreads
-#     they change nothing.
+#     parts are drawn uncorrelated. The entries below are the links in use.
 #   Learnable (DT.14, for practice later, G6b): Knowledge, Wisdom, Foresight and Teamwork at the full rate,
 #     Dexterity at half; Speed, Focus, Discipline, Grit and the traits fixed. No growth yet.
-# Proposed starting values (not the defaults; G6a tunes them): Loading 0.8 for Knowledge, Wisdom and Foresight, 0.7
-# Teamwork, 0.6 Focus, Discipline and Grit, 0.5 Speed and Dexterity, 0 the traits; every Spread 1.
 # .reload config changes them (the Corr. keys need a restart); a logged-in bot draws again at its next skill load or
 # at .playerbots attributes reapply [<bot>|all]. tests/tactics-selftest (suite attributes) checks the model.
 # Lab copies (G0j-b, GM only, in memory, only where Playerbots.Ladder.ServerId is lab*): .playerbots attributes pin
@@ -2368,32 +2329,29 @@ Playerbots.Skill.Attributes.Corr.Speed-Dexterity = 0.3
 Playerbots.Skill.Attributes.Corr.Focus-Discipline = 0.3
 Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 
-# Bot tactics (CF.335). A tactic acts for a bot where its base scope makes it every bot's rule (in arenas Cc,
-# OwnCc, Stand, KeepOff, Far28 and Hide), or when the bot's tactic mask holds it and the bot's context is in the
-# tactic's scope. The mask is set per bot by the test constraint row tactics (.playerbots route constraint <bot>
-# tactics=<name>+<name> on|off; the PvP harness's tacticsA= / tacticsB= post it per side for a match); no key
-# switches a tactic on. The keys Playerbots.Tactics.Enable, Playerbots.Tactics.<Name>.Enable and
-# Playerbots.Tactics.<Name>.Scope are retired.
+# Bot tactics (CF.335). A tactic acts for a bot where its base scope makes it every bot's rule (Cc and OwnCc against
+# players everywhere but in dungeons and raids; Stand, KeepOff, Far28 and Hide in arenas), or when the bot's tactic
+# mask holds it and the bot's context is in the tactic's scope. The mask is set per bot by the test constraint row
+# tactics (.playerbots route constraint <bot> tactics=<name>+<name> on|off; the PvP harness's tacticsA= / tacticsB=
+# post it per side for a match); no key switches a tactic on. The keys Playerbots.Tactics.Enable,
+# Playerbots.Tactics.<Name>.Enable and Playerbots.Tactics.<Name>.Scope are retired.
 # GM commands: .playerbots tactics show <bot> | stats [reset] | selftest [<suite>]
 # Per tactic, the skill gate (KnownFromSkill, UseChanceAtSkill1/99) is config table rows, documented at
 # TacticSettings (src/Bot/Tactics/TacticIds.h); ".playerbots config Playerbots.Tactics.<Name>." prints them with
 # their defaults and bounds. The names and their scopes:
-#   Cc          Arena,Battleground,World   crowd control use and chains
+#   Cc          Arena,Battleground,World   crowd control use
 #   OwnCc       All                        own crowd control kept
-#   Dispel      All                        partner's crowd control dispelled first
-#   Interrupt   All                        interrupt choice and timing
 #   Fake        Arena,Battleground,World   fake casts
 #   Natural     All                        natural reaction and tracking (PvE: in sight of a real player)
-#   FocusTarget Arena,Battleground,World   kicks and crowd control on a focus target, the own target kept (G4e)
 
 # Crowd control and its avoidance: the numbers of the Cc and OwnCc tactics (all keys optional, the defaults
 # below; the Cc tactic reads them from G4b, OwnCc in later steps). The defaults are proposals, not tuned
 # yet. With the Cc tactic enabled and known at the bot's skill (arena, battleground, open-world PvP), the strategy
 # "tactic cc" casts the bot's longest-lasting usable CC (its highest known rank; a loss of control before a root, no
 # root on a rooted target or on the moon; a healer waits while a teammate is below CriticalHealth) on the team's CC
-# target: the moon in an arena, else the strongest enemy other than its own target and the skull; the class tables'
-# old hold actions (polymorph and the "* on cc" ones) are muted there ("pvp cc"); outside the scope, or below
-# Cc.KnownFromSkill, they act as before. An
+# target: the moon in an arena, else its own target for a stun or a horror, else a healer before a caster before the
+# others, the skull left out; the class tables' old hold actions (polymorph and the "* on cc" ones) are muted there
+# ("pvp cc"); outside the scope, or below Cc.KnownFromSkill, they act as before. An
 # ...AtSkill1 / ...AtSkill99 pair is lerped over one attribute of the bot along Playerbots.Skill.CurveExponent (with the
 # attribute defaults that is the skill; skill 0 takes the skill-99 value and passes every ...FromSkill threshold).
 # When a bot knows crowd control at all is Playerbots.Tactics.Cc.KnownFromSkill (the gate key above; 30 is the
@@ -2403,99 +2361,9 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # (src/Bot/Tactics/ArenaCcConfig.h); ".playerbots config Playerbots.Tactics." prints them with their defaults and bounds
 # (a value out of bounds is capped with a warning). Listed below are the keys a hub test sets.
 #
-# Chains (G4c): with ChainEnable = 1 a bot from ChainsFromSkill also casts on a target its team holds in a loss of
-# control: a CC of another DR group than the one on it (the memory says which still lands), started so that it lands
-# ChainLeadMs before the team's CC ends (the visible aura), never over a teammate's CC on his cast bar; a bot whose
-# memory says the rest lands immune waits. 0 keeps G4b's rule (no CC on a controlled target). With
-# OpponentMemoryEnable = 1 (G4c-b) a chaining bot also remembers per enemy how soon it dispels or trinkets the team's
-# CC this match and, after OpponentMinEvents of them, lands the next CC DispelMarginMs before the expected dispel.
-# Playerbots.Tactics.Cc.ChainEnable = 0
+# With OpponentMemoryEnable = 1 (G4c-b) a bot remembers per enemy the dispels and trinkets it saw this match (shown and
+# counted; no choice reads them).
 # Playerbots.Tactics.Cc.OpponentMemoryEnable = 0
-#
-# Dispel (G5a; the tactic in the bot's mask): a cleanser (priest, paladin, shaman) that knows the Dispel tactic frees a
-# party member (itself first) from a loss of control or a root its class removes ("dispel cc on party") before its
-# other cleanses.
-#
-# OwnCc's own-break guards (G4c-b; 1 = on, 0 = G4b's behaviour): AoeGuardEnable mutes an area, cone or chain spell
-# whose reach (its radius + AoeGuardMarginYards) covers an enemy the bot keeps out; DotGuardEnable casts no CC that
-# damage breaks on a target the team's periodic damage hits; PetCallOffEnable calls the bot's pet off a kept-out
-# enemy; ExcludeFightEnemies also keeps out the team's CC'd enemies of "fight enemies" (not only the bot's attackers,
-# its target and the skull). AoeGuardExemptClasses and DotGuardExemptClasses (G6d-a) are class masks (the sum of
-# 1 << (class - 1): warrior 1, paladin 2, hunter 4, rogue 8, priest 16, death knight 32, shaman 64, mage 128,
-# warlock 256, druid 1024) whose bots skip that guard, e.g. 272 (priest and warlock): their periodic damage is on every
-# enemy, so the DoT guard takes their fear away whenever they keep their team's CC; 0 = every bot keeps the guard.
-# Playerbots.Tactics.Avoid.AoeGuardEnable = 0
-# Playerbots.Tactics.Avoid.AoeGuardExemptClasses = 0
-# Playerbots.Tactics.Avoid.DotGuardEnable = 0
-# Playerbots.Tactics.Avoid.DotGuardExemptClasses = 0
-# Playerbots.Tactics.Avoid.PetCallOffEnable = 0
-# Playerbots.Tactics.Avoid.ExcludeFightEnemies = 0
-# (Ranges: the switches 0-1; larger values are capped. A class mask keeps bits 0-10, other bits are dropped.)
-#
-# Interrupt (G5b; the tactic in the bot's mask, scope All: PvE too). Off (not in the mask), every interrupt
-# trigger kicks the first interruptible cast it sees, and "X on enemy healer" the first helpful cast of an attacker
-# other than the target. On, a bot below Interrupt.KnownFromSkill, or one whose Wisdom takes the shortcut (G0h3's
-# think depth, Playerbots.Natural.Reaction.Think*), still does so; a bot that judges the cast kicks crowd control at
-# once (CcSharePct of the bar), a heal late (HealSharePct, lerped by skill; a heal on a friend at or below UrgentHpPct
-# % health as a CC), a damage cast at DamageSharePct but not while an enemy healer (a healer class seen healing) is in
-# reach and sight (HoldForHealer 1), and nothing else. The commit share gets a log-normal noise (SigmaPct, per cent of
-# sigma, lerped by skill), CancelSharePct times the caster's fake rate (cancels seen per cast, from CancelMinCasts
-# casts seen; the opponent memory, Playerbots.Natural.Reaction.Memory*) and, for heals and damage, PatienceSharePct
-# by the Patience trait (100: +, 0: -, 50: none); never above MaxSharePct. In a match the kick lands at the later of
-# the commit point and the reaction model's due time, both from the bar's start (a bar older than 3 s counts from the
-# first query); elsewhere the model counts from the first query, which is the commit point, and the kick lands at the
-# commit point plus the reaction time. "X on enemy healer" takes the best cast of the fight's enemies other than the
-# target (a heal on a low friend, a CC, a heal, damage), kept HealerCacheMs ms.
-# The numbers of the Interrupt tactic are config table rows, documented at InterruptConfig
-# (src/Bot/Tactics/ArenaInterruptConfig.h); ".playerbots config Playerbots.Tactics.Interrupt" prints them with their
-# defaults and bounds (a value out of bounds is capped with a warning). Listed below are the keys a hub test sets.
-#
-# The use draw (G5c-c): per cast, a bot notices it with UsePctAtSkill1..99 % (lerped by skill; the rest it lets go,
-# "unnoticed"), on the shortcut and the judging path alike. 100 and 100 (the defaults): every cast, as before.
-# Playerbots.Tactics.Interrupt.UsePctAtSkill1 = 100
-# The attention gap (G5c-c): once its kick is ready, a bot notices interruptible casts only after a gap, drawn per
-# ready window (exponential, at most 3 means) with the mean AttentionMsAtSkill1..99 ms, lerped by skill on a convex
-# curve (the gap shrinks fast with skill: at 30000 and 0 the mean is about 19 s at skill 20, 7.5 s at 50, 1.1 s at
-# 80). A cast it does not notice it lets go ("unnoticed"); this keeps weak bots from kicking at every cooldown.
-# 0 and 0 (the defaults): no gap, as before.
-# Playerbots.Tactics.Interrupt.AttentionMsAtSkill1 = 0
-#
-# The hold policy (G5c-c). HoldPolicy 0 (the default): the HoldForHealer rule above. HoldPolicy 1: a judging bot holds
-# its kick on a damage cast only while a cast heal of an enemy healer in reach and sight is likely and its window
-# reachable. Pressure decides the need for a cast heal: 0 with every enemy at or above HoldHpHighPct % health, full at
-# or below HoldHpLowPct, linear between. Seen within HoldRecentCastHealMs starting a cast heal the bot recognises, the
-# healer evidently uses them: HoldHpHighPct counts HoldRecentHpShiftPct points higher and its instants are no cover;
-# else instant heals or absorbs of the healer the bot recognises, seen within HoldInstantSeenMs, lower HoldHpHighPct
-# by HoldInstantCoverPct % of the way down to HoldHpLowPct (at or below HoldHpLowPct the need stays full: an instant
-# does not save a nearly dead friend). The window is reachable when the bot's reaction to the heal it waits for (the
-# reaction median, ping and display, the button and the deep check, shortened by Foresight) lands HoldWindowMarginMs
-# before the heal's end; the heal's cast time is the last one seen, else the class's usual one, else
-# HoldAssumedCastMs. A bot knows a spell (its cast time, that it heals, that it is instant) with
-# HoldKnowPctAtKnowledge1..99 % (one draw per bot and spell) and its motivation is scaled by
-# HoldMotivationPctAtKnowledge1..99 %; it holds with that motivation (one draw per cast) for at most
-# HoldMsAtPatience0..100 ms per episode (by the Patience trait), then kicks damage again; the episode ends HoldResetMs
-# after its last held cast (or after it ran out), and the bot may hold again. The trend: the need is read from the
-# health the bot expects when its kick is back, the lowest enemy's health minus its net loss per second over the last
-# 2 s times HoldTrendHorizonMs (about the kick's cooldown; a burst that takes the enemy into cast heal range within it
-# counts now, so the kick is not spent on a damage cast just before the heal), times HoldTrendPctAtKnowledge1..99 %
-# (a bot that knows less reads the trend less far ahead). 0: the current health only.
-# Playerbots.Tactics.Interrupt.HoldPolicy = 0
-# Playerbots.Tactics.Interrupt.HoldTrendHorizonMs = 10000
-#
-# With the Interrupt tactic in the bot's mask, the strategy "tactic interrupt" adds the class kicks the
-# specs' own strategies lack, all through the decision above: the mage's counterspell on the current target, a
-# priest's silence outside Shadow and a hunter's silencing shot outside Marksmanship, for every spec that knows the
-# spell (the death knight's and warrior's specs wire their own). Read when the bot's engine is built (login or
-# strategy reset), not on a config reload.
-# (Ranges: UsePctAtSkill1 0-100, HoldPolicy 0-1, AttentionMsAtSkill1 and
-# HoldTrendHorizonMs 0-60000; larger values are capped.)
-#
-# Focus target (G4e; the tactic in the bot's mask, scope Arena,Battleground,World). On, a bot from
-# Playerbots.Natural.Reaction.Ease.FocusDexterity keeps a focus target (in an arena the moon, taken over the enemy
-# healer with MoonPctAtTeamwork1..99 % by Teamwork; else the enemy healer or the CC target) and kicks or controls it
-# at the focus ease, its own target kept; an interrupt on the focus scores KickBonus over other casts of its kind.
-# Below the threshold the action is priced as a new target. Off (not in the mask): no focus target.
-# (MoonPctAtTeamwork1/99 and KickBonus are config table rows, documented at FocusConfig.)
 #
 # Fake casts (G5e; the tactic in the bot's mask, scope Arena,Battleground,World); the numbers are config table
 # rows, documented at FakeConfig.
@@ -3120,7 +2988,11 @@ Playerbots.MaxRandomBotTeleportInterval = 18000
 
 # Playerbots.PremadeSpecName.<class>.<specno> = <name>         #Name of the talent specialisation
 # Playerbots.PremadeSpecLink.<class>.<specno>.<level> = <link> #Wowhead style link the bot should work towards at given level.
+# The link names the end, not the way: a bot below that level learns the talents that teach a button first, the main tree's from the top
+# down, with only the points their rows ask for, then the rest of the link.
 # Playerbots.PremadeSpecGlyph.<class>.<specno> = <major 1>,<minor 1>,<major 2>,<minor 2>,<minor 3>,<major 3>   #ItemId of the glyphs
+# A random bot reads the list as a ranking per type: each open slot gets the next glyph the bot can use (its level, a spell the glyph changes),
+# so a longer list names what fills a slot while an earlier glyph is above the level.
 # e.g., formulate the link on https://www.wowhead.com/wotlk/talent-calc/warrior/3022032123335100202012013031251-32505010002
 # 0 <= specno < 20, 1 <= level <= 80
 
@@ -3148,12 +3020,12 @@ Playerbots.PremadeSpecLink.1.2.60 = --053351225000210521030113321
 Playerbots.PremadeSpecLink.1.2.70 = 350002--053351225000210521030113321
 Playerbots.PremadeSpecLink.1.2.80 = 3500030023-301-053351225000210521030113321
 Playerbots.PremadeSpecName.1.3 = arms pvp
-Playerbots.PremadeSpecGlyph.1.3 = 43417,43397,43423,43396,49084,43421
+Playerbots.PremadeSpecGlyph.1.3 = 43416,43397,43423,43396,49084,43421
 Playerbots.PremadeSpecLink.1.3.60 = 0320332023335100202212013221201
 Playerbots.PremadeSpecLink.1.3.70 = 0320332023335100202212013221201-30502
 Playerbots.PremadeSpecLink.1.3.80 = 0320332023335100232212013231251-3250001
 Playerbots.PremadeSpecName.1.4 = fury pvp
-Playerbots.PremadeSpecGlyph.1.4 = 43432,43397,43417,43395,43396,43418
+Playerbots.PremadeSpecGlyph.1.4 = 43432,43397,43412,43395,43396,43418
 Playerbots.PremadeSpecLink.1.4.60 = -325000131500212250122511331
 Playerbots.PremadeSpecLink.1.4.70 = 032203-325000131500212250122511331
 Playerbots.PremadeSpecLink.1.4.80 = 03220300233-325000131500212250122511351
@@ -3177,7 +3049,7 @@ Playerbots.PremadeSpecLink.2.0.60 = 50350151020013053100515221
 Playerbots.PremadeSpecLink.2.0.70 = 50350151020013053100515221-5032
 Playerbots.PremadeSpecLink.2.0.80 = 50350152100013053100515221-50320104203
 Playerbots.PremadeSpecName.2.1 = prot pve
-Playerbots.PremadeSpecGlyph.2.1 = 41100,43367,43869,43368,43369,45745
+Playerbots.PremadeSpecGlyph.2.1 = 41100,43367,43869,43368,43369,45745,41092
 Playerbots.PremadeSpecLink.2.1.60 = -05005135203102311333112321
 Playerbots.PremadeSpecLink.2.1.70 = -05005135203102311333312321-5021
 Playerbots.PremadeSpecLink.2.1.80 = -05005135203102311333312321-502302012003
@@ -3188,20 +3060,20 @@ Playerbots.PremadeSpecLink.2.2.65 = -05-05230051203331302133231131
 Playerbots.PremadeSpecLink.2.2.70 = 05-05-05230051203331302133231131
 Playerbots.PremadeSpecLink.2.2.80 = 050501-05-05232051203331302133231331
 Playerbots.PremadeSpecName.2.3 = holy pvp
-Playerbots.PremadeSpecGlyph.2.3 = 41110,43367,45746,43369,43365,45747
+Playerbots.PremadeSpecGlyph.2.3 = 41109,43367,45746,43369,43365,41105
 Playerbots.PremadeSpecLink.2.3.60 = 50352150300013053103511211
 Playerbots.PremadeSpecLink.2.3.70 = 50352150300013053103511211-5032
-Playerbots.PremadeSpecLink.2.3.80 = 50332150300013050133315221-5032013122
+Playerbots.PremadeSpecLink.2.3.80 = 50332150300013050133315221-5032010422
 Playerbots.PremadeSpecName.2.4 = prot pvp
 Playerbots.PremadeSpecGlyph.2.4 = 41092,43367,41101,43369,43365,45745
 Playerbots.PremadeSpecLink.2.4.60 = -15320130223122321333212301
 Playerbots.PremadeSpecLink.2.4.70 = -15320130223122321333212301-0523
 Playerbots.PremadeSpecLink.2.4.80 = -15320130223122321333312321-052300502
 Playerbots.PremadeSpecName.2.5 = ret pvp
-Playerbots.PremadeSpecGlyph.2.5 = 41095,43367,41102,43369,43365,45747
+Playerbots.PremadeSpecGlyph.2.5 = 41095,43367,41092,43369,43365,41103
 Playerbots.PremadeSpecLink.2.5.60 = --05232050203330322133201321
 Playerbots.PremadeSpecLink.2.5.70 = -0532-05232050203330322133201321
-Playerbots.PremadeSpecLink.2.5.80 = -1532013022-05230250203331322133201321
+Playerbots.PremadeSpecLink.2.5.80 = -1532010322-05230250203331322133201321
 
 #
 #
@@ -3228,7 +3100,7 @@ Playerbots.PremadeSpecLink.3.2.60 = --5000032500033330502135201311
 Playerbots.PremadeSpecLink.3.2.70 = -0053-5000032500033330502135301321
 Playerbots.PremadeSpecLink.3.2.80 = -005305101-5000032500033330532135301321
 Playerbots.PremadeSpecName.3.3 = bm pvp
-Playerbots.PremadeSpecGlyph.3.3 = 42897,42900,42902,43356,43338,42900
+Playerbots.PremadeSpecGlyph.3.3 = 42897,42900,42902,43356,43338,43351
 Playerbots.PremadeSpecLink.3.3.60 = 052032015050122331005-005005001
 Playerbots.PremadeSpecLink.3.3.70 = 0520320150501223310053133-005005001
 Playerbots.PremadeSpecLink.3.3.80 = 05203201505012233100531351-005305101-03
@@ -3283,12 +3155,12 @@ Playerbots.PremadeSpecName.4.3 = as pvp
 Playerbots.PremadeSpecGlyph.4.3 = 42974,43380,45768,43379,43376,42971
 Playerbots.PremadeSpecLink.4.3.60 = 005303103342102522100301--532
 Playerbots.PremadeSpecLink.4.3.70 = 005303103342102522100301--532023203
-Playerbots.PremadeSpecLink.4.3.80 = 005303103342102522103031-004-532023203000012
+Playerbots.PremadeSpecLink.4.3.80 = 005303103352102522103031-004-532023203000002
 Playerbots.PremadeSpecName.4.4 = combat pvp
 Playerbots.PremadeSpecGlyph.4.4 = 42972,43380,45762,43376,43378,42971
-Playerbots.PremadeSpecLink.4.4.60 = -3250002050235010223102521221
-Playerbots.PremadeSpecLink.4.4.70 = 30502-3250002050235010223102521221
-Playerbots.PremadeSpecLink.4.4.80 = 305120105-3250002050235010223102521251
+Playerbots.PremadeSpecLink.4.4.60 = -3250002050235010223100521241
+Playerbots.PremadeSpecLink.4.4.70 = 30502-3250002050235010223100521241
+Playerbots.PremadeSpecLink.4.4.80 = 305320105-3250002050235010223100521251
 Playerbots.PremadeSpecName.4.5 = subtlety pvp
 Playerbots.PremadeSpecGlyph.4.5 = 42968,43376,45764,43380,43379,42971
 Playerbots.PremadeSpecLink.4.5.60 = --5120212030320121350135231201
@@ -3321,7 +3193,7 @@ Playerbots.PremadeSpecLink.5.2.80 = 0503203--325023051223010323152301351
 Playerbots.PremadeSpecName.5.3 = disc pvp
 Playerbots.PremadeSpecGlyph.5.3 = 42408,43371,45760,43370,43374,45756
 Playerbots.PremadeSpecLink.5.3.60 = 0503203133322512331310121001
-Playerbots.PremadeSpecLink.5.3.70 = 0503203133322512331310121001-0352
+Playerbots.PremadeSpecLink.5.3.70 = 0503203130320512331013121051-0352
 Playerbots.PremadeSpecLink.5.3.80 = 5003203130322512331013231151-23050113
 Playerbots.PremadeSpecName.5.4 = holy pvp
 Playerbots.PremadeSpecGlyph.5.4 = 42411,43371,42408,43370,43374,45755
@@ -3376,7 +3248,7 @@ Playerbots.PremadeSpecName.6.6 = unholy pvp
 Playerbots.PremadeSpecGlyph.6.6 = 45804,43539,43549,43673,43672,45805
 Playerbots.PremadeSpecLink.6.6.60 = --2302323300202152230101003133121
 Playerbots.PremadeSpecLink.6.6.70 = -32005-2302323300202152230101003133121
-Playerbots.PremadeSpecLink.6.6.80 = -320050410002-2301323301002152230101203133151
+Playerbots.PremadeSpecLink.6.6.80 = -320050410002-2302323300002152230101203133151
 
 #
 #
@@ -3426,7 +3298,7 @@ Playerbots.PremadeSpecLink.7.5.80 = -023222301004-05032331331013501120331251
 #
 
 Playerbots.PremadeSpecName.8.0 = arcane pve
-Playerbots.PremadeSpecGlyph.8.0 = 42735,43339,44955,43364,43361,42751
+Playerbots.PremadeSpecGlyph.8.0 = 42735,43339,44955,43364,43361,42751,42736
 Playerbots.PremadeSpecLink.8.0.60 = 230005231100330150323102500321
 Playerbots.PremadeSpecLink.8.0.70 = 230005231100330150323102505321--203
 Playerbots.PremadeSpecLink.8.0.80 = 230005231100330150323102505321-03-203303001
@@ -3441,7 +3313,7 @@ Playerbots.PremadeSpecLink.8.2.60 = --0533030313203100030152231151
 Playerbots.PremadeSpecLink.8.2.70 = 230003--0533030313203100030152231351
 Playerbots.PremadeSpecLink.8.2.80 = 23002303110003--0533030313203100030152231351
 Playerbots.PremadeSpecName.8.3 = frostfire pve
-Playerbots.PremadeSpecGlyph.8.3 = 44684,44920,42751,43339,43364,45737
+Playerbots.PremadeSpecGlyph.8.3 = 44684,44920,42751,43339,43364,45737,42739
 Playerbots.PremadeSpecLink.8.3.60 = -2305032011303331053120301051
 Playerbots.PremadeSpecLink.8.3.70 = -2305032011303331053120301351-0232
 Playerbots.PremadeSpecLink.8.3.80 = -2305032012303331053120321351-023302031
@@ -3485,20 +3357,20 @@ Playerbots.PremadeSpecLink.9.2.60 = --05203215200231051305031151
 Playerbots.PremadeSpecLink.9.2.70 = --05203215220331051335231351
 Playerbots.PremadeSpecLink.9.2.80 = 23-0302-05203215220331051335231351
 Playerbots.PremadeSpecName.9.3 = affli pvp
-Playerbots.PremadeSpecGlyph.9.3 = 50077,43392,42455,43390,43389,45783
+Playerbots.PremadeSpecGlyph.9.3 = 50077,43392,42455,43390,43389,45789
 Playerbots.PremadeSpecLink.9.3.60 = 2350002231223111053502301121
 Playerbots.PremadeSpecLink.9.3.70 = 2350002231223111053502301121-2032003
 Playerbots.PremadeSpecLink.9.3.80 = 2350002231223111053502301151-2032003011302
 Playerbots.PremadeSpecName.9.4 = demo pvp
-Playerbots.PremadeSpecGlyph.9.4 = 42459,43392,45780,43390,43389,45783
+Playerbots.PremadeSpecGlyph.9.4 = 42459,43393,45780,43390,43389,45789
 Playerbots.PremadeSpecLink.9.4.60 = -003203301135202530135011331
 Playerbots.PremadeSpecLink.9.4.70 = -003203301135202530135011331-0523
 Playerbots.PremadeSpecLink.9.4.80 = -003203301135202530135011351-052300152
 Playerbots.PremadeSpecName.9.5 = destro pvp
-Playerbots.PremadeSpecGlyph.9.5 = 42471,43392,42454,43390,43389,45783
+Playerbots.PremadeSpecGlyph.9.5 = 42464,43393,42454,43390,43389,45789
 Playerbots.PremadeSpecLink.9.5.60 = --05230015220331351035031021
 Playerbots.PremadeSpecLink.9.5.70 = -2032003-05230015220331351035031021
-Playerbots.PremadeSpecLink.9.5.80 = -2032003311302-05230015220331351005031051
+Playerbots.PremadeSpecLink.9.5.80 = -2032003011302-05230015220331351305031051
 
 #
 #
@@ -3535,8 +3407,8 @@ Playerbots.PremadeSpecLink.11.4.70 = 5022203125331303213030211201--205003
 Playerbots.PremadeSpecLink.11.4.80 = 5022203125331003213035311231--230033012
 Playerbots.PremadeSpecName.11.5 = cat pvp
 Playerbots.PremadeSpecGlyph.11.5 = 40902,43331,45601,43674,43335,40901
-Playerbots.PremadeSpecLink.11.5.60 = -500232131322212350120333010001
-Playerbots.PremadeSpecLink.11.5.70 = -500232131322212350120333010001-205003
+Playerbots.PremadeSpecLink.11.5.60 = -503202132322010053100033310501
+Playerbots.PremadeSpecLink.11.5.70 = -503202132322010053120033310511-205
 Playerbots.PremadeSpecLink.11.5.80 = -513202132322010053103030310511-205503012
 Playerbots.PremadeSpecName.11.6 = resto pvp
 Playerbots.PremadeSpecGlyph.11.6 = 40913,43331,40906,43335,43674,45623

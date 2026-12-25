@@ -336,6 +336,9 @@ void TestSwitch()
     Check(RealmSetsFlag(false, true) && RealmSetsFlag(false, false) && RealmSetsFlag(true, false) &&
               !RealmSetsFlag(true, true),
           "the realm type sets the flag, but not a persistent bot's with the switch on");
+    Check(RealmTakesWish(false, true) && !RealmTakesWish(false, false) && !RealmTakesWish(true, true) &&
+              !RealmTakesWish(true, false),
+          "the saved wish goes with the switch off, a persistent bot's alone");
 }
 
 // A wish without a reason: from the last session, or set by something else later

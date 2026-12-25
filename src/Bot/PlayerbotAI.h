@@ -468,6 +468,8 @@ enum : uint32
 };
 }  // namespace BotWork
 
+enum class TargetValueExclusionType : uint8;
+
 class PlayerbotAI : public PlayerbotAIBase
 {
     // Consumes queued chat commands from FindReaction(); needs HandleCommands().
@@ -507,7 +509,8 @@ public:
     Strategy* GetStrategy(std::string const name, BotState type);
     void ApplyInstanceStrategies(uint32 mapId, bool tellMaster = false);
     bool IsInNonRaidDungeon() const;
-    bool HasTargetExclusions() const;
+    // Adds the units that the combat strategies keep out of the target picks
+    void AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type);
     void EvaluateHealerDpsStrategy();
     bool ContainsStrategy(StrategyType type);
     bool HasStrategy(std::string const name, BotState type);
@@ -778,7 +781,7 @@ public:
         if (pvpTestCounting)
             AddPvpTestOwnBreak();
     }
-    // G5a: the bot dispelled a partner's CC that had been on it ageMs (dispel cc on party)
+    // G5a: the bot dispelled a partner's CC that had been on it ageMs
     void CountPvpTestPartnerDispel(uint32 ageMs)
     {
         if (pvpTestCounting)
@@ -854,7 +857,7 @@ public:
     uint8 BeginExecutedCount(Action* action, ObjectGuid& previousTarget);
     void EndExecutedCount(uint8 category, ObjectGuid previousTarget);
     // What the counting cost since the start of the process, all bots: the actions that went through
-    // BeginExecutedCount (a multiple of 8 per thread) and the summed time of the sampled name lookups
+    // BeginExecutedCount (a multiple of 8 per thread) and the summed time of the sampled lookups
     struct CountingStats
     {
         uint64 Calls = 0;
@@ -968,6 +971,7 @@ public:
     std::unique_ptr<EnemyPicture::Store> enemyPicture;
     // How the bot reads its team's fight in an arena (TeamRead.h), made when first asked; not saved
     std::unique_ptr<TeamRead::Store> teamRead;
+    uint32 teamWordsMs{0};  // when it last looked whether a person in its arena team needs a word (TeamWords.h)
     std::unordered_set<uint32> countedQuestCompletions;
     void RecordQuestAccepted(uint32 questId);
     void RecordQuestCompleted(uint32 questId);

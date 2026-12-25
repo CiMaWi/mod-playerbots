@@ -599,6 +599,26 @@ Draw RandomDraw(std::mt19937& rng)
     for (Gem const& g : d.cands)
         if (g.unique && rng() % 4 == 0)
             d.body.uniques.push_back(g.entry);
+
+    // Every other draw has a stat with a goal over the set (arena ladder VL24)
+    if (rng() % 2)
+    {
+        float const room = static_cast<float>(rng() % 90);
+        d.body.goalPoints = static_cast<float>(rng() % 100);
+        auto const give = [room](Gem& g)
+        {
+            if (!g.entry || g.colour == META || g.entry % 3)
+                return;
+            g.goalPoints = static_cast<float>(5 + g.entry * 7 % 21);
+            g.goalWorth = 1.25f;
+            g.goalRoom = room;
+            g.score += g.goalPoints * g.goalWorth;
+        };
+        for (Gem& g : d.cands)
+            give(g);
+        for (Gem& g : d.piece.gem)
+            give(g);
+    }
     return d;
 }
 
@@ -639,6 +659,99 @@ int main(int argc, char** argv)
                 factorySame, factoryDiffer);
     for (auto const& [reason, n] : differReasons)
         std::printf("  differ %3d: %s\n", n, reason.c_str());
+
+    // (g) a stat with a goal over the set (arena ladder VL24): the gems fill what the gear lacks and stop there
+    for (float const room : {0.0f, 25.0f, 60.0f, 1000.0f})
+    {
+        Gem plain;
+        plain.entry = 1;
+        plain.colour = BLUE;
+        plain.score = 20.0f;
+        Gem goal = plain;
+        goal.entry = 2;
+        goal.goalPoints = 25.0f;
+        goal.goalWorth = 1.25f;
+        goal.goalRoom = room;
+        goal.score = goal.goalPoints * goal.goalWorth;
+        std::vector<GemRules::SetPiece> set(4);
+        for (GemRules::SetPiece& at : set)
+        {
+            at.piece.socket = {BLUE, BLUE, 0};
+            at.candidates = {plain, goal};
+        }
+        auto const nothing = [](std::size_t, GemRules::Pick const&) {};
+        GemRules::GemSet(set, [](std::size_t) {}, nothing);
+        int taken = 0;
+        for (GemRules::SetPiece const& at : set)
+            for (Gem const& g : at.piece.gem)
+                taken += g.entry == 2;
+        // 60: a third gem would add 10 of its 25 points, worth less than the plain one
+        int const want = room == 0.0f ? 0 : room == 25.0f ? 1 : room == 60.0f ? 2 : 8;
+        Check(taken == want, "goal gems with room " + std::to_string(room) + ": " + std::to_string(taken));
+        GemRules::GemSet(
+            set, [](std::size_t) {},
+            [](std::size_t, GemRules::Pick const& pick) { Check(!pick.Any(), "a set at its goal stays as it is"); });
+    }
+
+    // (f) a bare set gemmed as a whole (arena ladder VL21, a granted PvP set): every socket filled, the meta gem on,
+    // the caps kept over the set, and a second pass loses nothing
+    for (Spec const& spec : SPECS)
+    {
+        std::vector<Gem> const cands = CandidatesFor(spec);
+        std::vector<GemRules::SetPiece> set(pieces.size() + 1);  // the last has no socket, as a cloak
+        for (std::size_t p = 0; p < pieces.size(); ++p)
+        {
+            set[p].piece.socket = pieces[p].socket;
+            set[p].piece.prismatic = pieces[p].prismatic;
+            set[p].piece.stats = pieces[p].stats;
+            set[p].piece.bonus = Weigh(spec.weights, pieces[p].bonus);
+        }
+        std::vector<std::size_t> order;
+        auto const prepare = [&](std::size_t p)
+        {
+            if (p < pieces.size())
+                set[p].candidates = cands;
+        };
+        auto const apply = [&](std::size_t p, Pick const&) { order.push_back(p); };
+        GemRules::GemSet(set, prepare, apply);
+        std::string const who = std::string("(f) ") + spec.name + ": ";
+        std::size_t const head = 4;
+        Check(order.size() >= set.size() && order[set.size() - 1] == head, who + "the head is gemmed last");
+        Counts counts{};
+        std::map<std::uint32_t, int> worn;
+        int empty = 0;
+        int jewels = 0;
+        for (GemRules::SetPiece const& at : set)
+        {
+            Body so;
+            so.counts = counts;
+            counts = CoreCounts(so, at.piece.gem);
+            for (std::size_t i = 0; i < S; ++i)
+            {
+                bool const wanted = std::any_of(cands.begin(), cands.end(), [&](Gem const& g)
+                                                { return g.score > 0.0f && GemRules::Fits(at.piece, i, g); });
+                empty += wanted && !at.piece.gem[i].entry ? 1 : 0;
+                jewels += at.piece.gem[i].entry && at.piece.gem[i].limitCategory == JC_CATEGORY ? 1 : 0;
+                if (at.piece.gem[i].unique)
+                    ++worn[at.piece.gem[i].entry];
+            }
+        }
+        Check(!empty, who + "no empty socket");
+        Check(jewels <= static_cast<int>(JC_MAX), who + "the cap holds over the set");
+        Check(std::all_of(worn.begin(), worn.end(), [](auto const& w) { return w.second == 1; }),
+              who + "a unique gem is in the set once");
+        Gem const meta = set[head].piece.gem[0];
+        std::printf("set %s: %s, red %u yellow %u blue %u\n", spec.name, GemsText(set[head].piece.gem).c_str(),
+                    counts[1], counts[2], counts[3]);
+        bool const anyMeta =
+            std::any_of(cands.begin(), cands.end(), [](Gem const& g) { return g.colour == META && g.score > 0.0f; });
+        Check(!anyMeta || (meta.colour == META && CoreActive(meta, counts)), who + "the meta gem is on");
+        Check(GemRules::InactiveIn(set) == 0, who + "InactiveIn counts none");
+        float const value = GemRules::ValueOfSet(set);
+        GemRules::GemSet(set, prepare, apply);
+        Check(GemRules::ValueOfSet(set) >= value - 0.01f && GemRules::InactiveIn(set) == 0,
+              who + "a second pass loses nothing");
+    }
 
     // (c) edge cases
     {
