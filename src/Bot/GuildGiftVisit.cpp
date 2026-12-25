@@ -131,25 +131,29 @@ std::optional<Guilds::GiftBuyout> Guilds::NextGiftBuyout(Player* bot, BankMail::
         return std::nullopt;
 
     int64 const now = static_cast<int64>(GameTime::GetGameTime().count());
-    auto const stands = [&visit, &listed](uint32 auction)
-    { return !listed(visit.refusedAuctions, auction) && !AuctionIndex::Gone(auction); };
-    // A piece with a random suffix may be no upgrade with another one, and only its receiver's own thread can judge
-    // that: such a piece is the seen lot or none
+    // The seen lot stands while the index lists it for this item at its price: after a restart the core gives the ids
+    // of ended auctions out again, so the id alone may name another thing. The index lists an item's cheapest lots
+    // only: one pushed out of it since counts as gone
+    bool seenStands = false;
     std::vector<GuildGiftRules::Lot> others;
-    AuctionIndex::ItemEntry const* entry =
-        proto->RandomProperty || proto->RandomSuffix ? nullptr : index.Find(gift->item);
-    if (entry)
+    if (AuctionIndex::ItemEntry const* entry = index.Find(gift->item))
         for (AuctionIndex::OfferLine const& lot : entry->offers.cheapest)
-            if (lot.id != gift->auction && lot.houseId == houseId && lot.count == gift->units && lot.endTime >= now &&
-                stands(lot.id))
+        {
+            if (lot.houseId != houseId || lot.count != gift->units || lot.endTime < now ||
+                listed(visit.refusedAuctions, lot.id) || AuctionIndex::Gone(lot.id))
+                continue;
+            if (lot.id == gift->auction && lot.buyout == gift->money)
+                seenStands = true;
+            // A piece with a random suffix may be no upgrade with another one, and only its receiver's own thread can
+            // judge that: such a piece is the seen lot or none
+            else if (!proto->RandomProperty && !proto->RandomSuffix)
                 others.push_back({lot.id, lot.buyout});
+        }
 
-    // The seen lot is not looked up: the index lists an item's cheapest lots only. The core refuses one that is gone or
-    // in another house, and the next call goes on without it
-    GuildGiftRules::Lot const lot = GuildGiftRules::PickLot(
-        *gift, stands(gift->auction), others, AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0),
-        orders->given.Today(static_cast<uint32>(now)),
-        BotTraitMgr::instance().Trait(guid, TraitRules::Trait::Generosity));
+    GuildGiftRules::Lot const lot =
+        GuildGiftRules::PickLot(*gift, seenStands, others, AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0),
+                                orders->given.Today(static_cast<uint32>(now)),
+                                BotTraitMgr::instance().Trait(guid, TraitRules::Trait::Generosity));
     if (!lot.auction)
     {
         GuildBook::Instance().TellOrder(gift->id, guid, GuildOrderRules::Event::GaveUp);
