@@ -637,8 +637,8 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
         offeredTo.push_back(offer.guid);
         ++made;
     }
-    // Groups-2 GR19b: the asker asks each person (starter `ask`): a whisper, at the earshot step a yell; the request
-    // waits for a yes at its last step (PersonsAsked)
+    // Groups-2 GR19b: the asker asks each person (starter `ask`): a whisper, at the earshot step a yell, at the guild
+    // step one guild line for all of them; the request waits for a yes at its last step (PersonsAsked)
     if (!persons.empty())
     {
         PersonsAsked(request, now, tuning);
@@ -650,8 +650,18 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
             std::string const detail = entry != who->persons.end() ? AskDetail(request, *entry) : "";
             LOG_INFO("playerbots", "Assembly: {} asks {} to join ({})", NameOf(request.asker), NameOf(guid),
                      detail.empty() ? std::string("no detail") : detail);
-            StarterMgr::Instance().OnAsk(askerPlayer, ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid)),
-                                         request.step == Step::Earshot, detail);
+            Player* personPlayer = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid));
+            StarterRules::Scope const where = request.step == Step::Guild     ? StarterRules::Scope::Guild
+                                              : request.step == Step::Earshot ? StarterRules::Scope::Yell
+                                                                              : StarterRules::Scope::Whisper;
+            if (where == StarterRules::Scope::Guild)
+            {
+                // Queued for one person only: the line is heard by the whole guild
+                if (request.guildAsked || !askerPlayer || !personPlayer)
+                    continue;
+                request.guildAsked = true;
+            }
+            StarterMgr::Instance().OnAsk(askerPlayer, personPlayer, where, detail);
         }
     }
     OffersMade(request);

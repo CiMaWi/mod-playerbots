@@ -160,13 +160,12 @@ void StarterMgr::OnAnswer(Player* bot, Player* person, std::string_view reply)
           reply);
 }
 
-void StarterMgr::OnAsk(Player* bot, Player* person, bool yell, std::string_view detail)
+void StarterMgr::OnAsk(Player* bot, Player* person, StarterRules::Scope where, std::string_view detail)
 {
     if (!Online() || !bot || !person || IsPersonPlayer(bot) || !bot->IsInWorld())
         return;
 
-    Offer(bot, StarterRules::TABLE[static_cast<std::size_t>(Kind::Ask)], {}, person,
-          yell ? StarterRules::Scope::Yell : StarterRules::Scope::Whisper, detail);
+    Offer(bot, StarterRules::TABLE[static_cast<std::size_t>(Kind::Ask)], {}, person, where, detail);
 }
 
 void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRules::Facts const& facts, Player* to,
