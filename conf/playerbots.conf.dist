@@ -2071,8 +2071,8 @@ Playerbots.WorldPvp.Enthusiasm.RecoveryPerHour = 15
 # an even fight drains in 20 s (DepletionPerMinute / 3: 6.67), so a bot that left does not enter again within seconds
 # where its join threshold lies lower. An engaged bot (in PvP combat, or holding an enemy player as its target) leaves
 # the fight when its enthusiasm falls below its flee threshold: FleeBase + FleeCaution x caution (below 0 it never
-# flees), FleeGroupHold lower while a living member of its group within GroupHoldYards yd is in PvP combat (the hold
-# fades as members flee or die). Below it the bot leaves at once when nobody attacks it or when it has a real chance:
+# flees), FleeGroupHold lower while a living member of its group within GroupHoldYards yd is in PvP combat or has an
+# enemy player as its target (the hold fades as members flee or die). Below it the bot leaves at once when nobody attacks it or when it has a real chance:
 # it gets away from every enemy player and pet that attacks it (they cannot act, are out of reach, or are held or slowed,
 # and the bot itself can move), it has an instant spell ready that would carry it away, or more attack it than it has
 # allies near to match. Else it fights on until it has one, at most 30 s. Leaving, it drops its target and calls its pet

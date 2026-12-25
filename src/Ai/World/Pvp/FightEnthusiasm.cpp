@@ -164,6 +164,13 @@ bool InPvpFight(Player* player)
                        });
 }
 
+// Whether what the player holds as its attack target is an alive enemy player or its pet
+bool HoldsEnemy(Player const* player, Unit const* held)
+{
+    Player const* const enemy = held && held->IsAlive() ? held->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+    return enemy && enemy->IsAlive() && enemy->GetTeamId() != player->GetTeamId() && !Duels(player, enemy);
+}
+
 // In PvP combat or holding an alive enemy player (or its pet) as its attack target, on an open-world map
 // (battlegrounds, arenas, Wintergrasp's war and duels leave the value alone). The target is the victim, or what the AI
 // holds as its current target: a caster has no victim, and one whose casts do not reach a runner has no PvP combat
@@ -177,9 +184,7 @@ bool EngagedNow(PlayerbotAI* botAI, Player* bot)
     Unit* held = openWorld && !pvpCombat ? bot->GetVictim() : nullptr;
     if (openWorld && !pvpCombat && !held)
         held = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
-    Player* const enemy = held && held->IsAlive() ? held->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
-    return EngagedBy(openWorld, pvpCombat,
-                     enemy && enemy->IsAlive() && enemy->GetTeamId() != bot->GetTeamId() && !Duels(bot, enemy));
+    return EngagedBy(openWorld, pvpCombat, HoldsEnemy(bot, held));
 }
 
 // Whether `unit`, in PvP combat with `bot`, attacks it (FightLinkRules::Threatens): its victim is the bot or one of its
@@ -236,9 +241,9 @@ Attackers AttackersOf(Player* bot)
     return attackers;
 }
 
-// The group row: a member other than the bot, within reach (ReachRule), alive, within groupHoldYards and in PvP combat
-// (GroupMemberHolds), and whether one of them is a person; also whether a person is within reach at all and shows its
-// PvP flag (WP59). Engine state only, never a member's AI
+// The group row: a member other than the bot, within reach (ReachRule), alive, within groupHoldYards and engaged: in
+// PvP combat or with an enemy player as its victim (GroupMemberHolds). Whether one of them is a person; also whether a
+// person is within reach at all and shows its PvP flag (WP59). Engine state only, never a member's AI
 GroupHold GroupHoldAround(Player* bot, EnthusiasmValues const& values)
 {
     Group* const group = bot->GetGroup();
@@ -254,7 +259,9 @@ GroupHold GroupHoldAround(Player* bot, EnthusiasmValues const& values)
         GroupMember entry;
         entry.alive = member->IsAlive();
         entry.yards = bot->GetExactDist(member);
-        entry.engaged = !map->Instanceable() && InPvpFight(member);
+        // One that runs after its enemy lands no blow for a while, and the core ends its PvP combat after 5 s: the
+        // victim it still has keeps it in the fight, as with the bot itself (EngagedNow)
+        entry.engaged = !map->Instanceable() && (InPvpFight(member) || HoldsEnemy(member, member->GetVictim()));
         entry.person = IsPersonPlayer(member);
         entry.flagged = entry.person && member->IsPvP();
         entry.raid = group->isBGGroup() || group->isBFGroup();
