@@ -75,11 +75,14 @@ void Queue::PutBack(ActionNode* node, float relevance, float kept, uint32 create
                     Event const& event, uint8 marks)
 {
     std::size_t const before = actions.size();
+    int16 const keptRow = node->keptRow;
     Push(node, relevance, skipPrerequisites, event, kept <= 0.0f, marks);
     // Merged into a row of its name that was queued meanwhile: that one's age counts
     if (actions.size() == before)
         return;
 
+    // Push took the kept relevance for the pushed one; put back, it keeps its own row
+    node->keptRow = keptRow;
     actions.back()->setKept(kept);
     actions.back()->setCreated(created);
 }
