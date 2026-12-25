@@ -150,6 +150,46 @@ void Partners()
           "the log takes the partner alone");
 }
 
+// Quest 301's ender lies dead until item 9001 is used on it, which the repeatable 302 pays; 303 pays it for 304, whose
+// ender stands
+void RevivedEnders()
+{
+    QuestGather in;
+    for (std::uint32_t const id : {301u, 302u, 303u, 304u})
+    {
+        QuestRecord quest;
+        quest.id = id;
+        quest.level = 20;
+        quest.minLevel = 15;
+        if (id == 302 || id == 303)
+        {
+            quest.flags = QuestFlag::REPEATABLE;
+            quest.partnerOf = id == 302 ? 301 : 304;
+            quest.partnerItem = 9001;
+        }
+        in.quests.push_back(quest);
+    }
+    in.calls = {{304, 9001, 1105, false, true}, {301, 9001, 1106, false, true, true}};
+    QuestIndex const idx = QuestIndex::Build(in);
+    Check(idx.Find(302)->partnerOf == 301 && !idx.Find(303)->partnerOf,
+          "a quest that pays the reviving item stays the partner of the quest it is for");
+    auto const lacks = [&idx](std::uint32_t quest, bool held)
+    { return idx.LacksReviver(quest, [held](std::uint32_t item) { return held && item == 9001; }); };
+    Check(lacks(301, false) && !lacks(301, true), "the hand-in at a dead ender waits for the item alone");
+    Check(!lacks(304, false) && !lacks(302, false), "a quest whose ender stands, or is called, waits for none");
+    Check(idx.CallsEnder(301, 9001) && idx.CallsEnder(304, 9001) && !idx.CallsEnder(301, 9002) &&
+              !idx.CallsEnder(302, 9001),
+          "the item that brings an ender is the quest's own");
+    std::vector<std::uint32_t> const takeable{302};
+    std::vector<std::uint32_t> const log{301};
+    Take::Facts bot;
+    bot.level = 20;
+    bot.takeable = takeable;
+    Check(Take::May(*idx.Find(302), bot) == Take::Reason::Repeatable, "the paying quest is not taken by itself");
+    bot.inLog = log;
+    Check(!Take::May(*idx.Find(302), bot), "beside the quest that needs its item it is");
+}
+
 // Quest 20 asks for two items that creature 700 hands out in its talk; 801 drops the second too
 void HandedOut()
 {
@@ -223,6 +263,7 @@ int main()
 {
     Index();
     Partners();
+    RevivedEnders();
     HandedOut();
     Prices();
     Lacking();

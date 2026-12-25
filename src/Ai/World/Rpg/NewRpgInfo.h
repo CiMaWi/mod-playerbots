@@ -143,6 +143,8 @@ struct NewRpgInfo
         bool bringing{false};
         uint32 broughtAt{0};
         uint32 broughtHeld{0};
+        uint32 broughtQuest{0};  // the need that acted
+        uint32 broughtObjective{0};
         uint8 lastingPasses{0};  // questing-3 QT48 (LastingEnds): since the last use or closed need, over all needs
         uint8 useStep{0};        // the uses done at the held target (HandUse::step)
         bool useInFight{false};  // the held target is fought down until the use takes it (QuestExec::UseAct::Fight)

@@ -13,8 +13,10 @@
 //   quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] [--repeats N] [--seed S]
 //                              [--per-state <file>] [--switch <arm>]... [--tie <margin>] [--draw <margin>]...
 //                              [--firsts N]
-//                              [--bots N] [--groups N]
-// <graph> is a folder of graph update files (TravelGraphSql::Load). Without --fixture and --states: a generated gather,
+//                              [--bots N] [--groups N] [--index <file>]
+// --index writes the built index's objectives and use rules, one line each, sorted by quest id (two files compare
+// with a plain diff), and runs no state. <graph> is a folder of graph update files (TravelGraphSql::Load).
+// Without --fixture and --states: a generated gather,
 // node rows over the given graph's nodes and generated logs (the manifest's run). The checks: the fixture's serializer
 // lists every member of its structs and reads back what it wrote; the plan is the same with and without a meter; a
 // timer gets each part once per build; the leaf parts (needs, search, list, offers, choose) sum to the route's time
@@ -496,6 +498,94 @@ World Built(BenchFixture::Fixture fixture)
     QuestExec::MarkRefusals(world.index.quests);
     ClassQuests::JoinInto(world.index);
     return world;
+}
+
+// --- --index: the listing two builds of the index are compared by (questing-coverage WQC12a)
+
+std::string Numbers(std::vector<std::uint32_t> const& values)
+{
+    std::string text;
+    for (std::uint32_t const value : values)
+        text += (text.empty() ? "" : ",") + std::to_string(value);
+    return "[" + text + "]";
+}
+
+// Sorted: areas of equal size may change places between two gathers
+std::string Areas(std::vector<AreaPoint> const& areas)
+{
+    std::vector<std::string> parts;
+    for (AreaPoint const& area : areas)
+        parts.push_back(std::to_string(area.mapId) + ":" + std::to_string(std::lround(area.x)) + "," +
+                        std::to_string(std::lround(area.y)) + " r=" + std::to_string(std::lround(area.radius)) +
+                        " points=" + std::to_string(area.points) + " need=" + std::to_string(area.need) +
+                        " notTeams=" + std::to_string(area.notTeams) + " floors=" + std::to_string(area.floors.size()) +
+                        (area.rank ? " rank=" + std::to_string(area.rank) : ""));
+    std::sort(parts.begin(), parts.end());
+    std::string text;
+    for (std::string const& part : parts)
+        text += " {" + part + "}";
+    return std::to_string(areas.size()) + text;
+}
+
+void ObjectiveLine(std::ostream& out, QuestIndex const& index, std::uint32_t quest, std::string const& slot,
+                   QuestObjective const& objective)
+{
+    out << quest << ' ' << slot << ' ' << ObjectiveName(objective.kind) << " target=" << objective.target
+        << " count=" << objective.count << " given=" << objective.given
+        << " from=" << PlaceFromName(objective.placeFrom) << " polygon=" << objective.polygon
+        << " use=" << int(objective.use) << " useKind=" << int(objective.useKind) << " brings=" << int(objective.brings)
+        << " needs=" << objective.needs << " trade=" << objective.trade << " partner=" << objective.partner
+        << " bring=" << int(objective.bring.how) << Numbers(objective.bring.entries)
+        << " act=" << int(objective.act.how) << Numbers(objective.act.entries) << " talk=" << int(objective.talk.how)
+        << ':' << objective.talk.creature << " seek=" << Numbers(objective.seek)
+        << " seekObjects=" << Numbers(objective.seekObjects);
+    if (objective.kind == ObjectiveKind::Item)
+    {
+        std::uint32_t sources = 0;
+        std::uint64_t spawns = 0;
+        for (ItemSource const& source : index.SourcesOf(objective.target))
+            if (PlaceSource(source))
+            {
+                ++sources;
+                spawns += source.spawns;
+            }
+        out << " sourceKinds=" << int(objective.sourceKinds) << " sources=" << sources << " spawns=" << spawns;
+    }
+    out << " areas=" << Areas(objective.areas) << '\n';
+}
+
+// A new field of a quest, an objective or a rule goes at the end of its line's writer
+bool WriteIndex(std::filesystem::path const& path, QuestIndex const& index)
+{
+    std::ofstream out(path, std::ios::binary);
+    for (QuestRecord const& quest : index.quests)
+    {
+        out << quest.id << " quest refused=" << int(quest.refused[0]) << ',' << int(quest.refused[1])
+            << " impossible=" << quest.impossible << '\n';
+        for (std::size_t i = 0; i < quest.objectives.size(); ++i)
+            ObjectiveLine(out, index, quest.id, "obj" + std::to_string(i), quest.objectives[i]);
+        if (quest.eventUse.use != UseHow::None)
+            ObjectiveLine(out, index, quest.id, "event", quest.eventUse);
+        std::vector<std::string> rules;
+        for (auto [rule, last] = index.uses.RulesFor(quest.id); rule != last; ++rule)
+        {
+            UseSpell const* spell = index.uses.Spell(rule->spellId);
+            std::ostringstream line;
+            line << quest.id << " rule obj="
+                 << (rule->objective == USE_COMPLETES_QUEST ? std::string("quest") : std::to_string(rule->objective))
+                 << " step=" << int(rule->step) << " kind=" << UseKindName(rule->kind) << " item=" << rule->itemId
+                 << " spell=" << rule->spellId << " entries=" << Numbers(rule->entries) << " credits=" << rule->credits
+                 << " brings=" << int(rule->brings) << " mustBeDead=" << rule->mustBeDead << " focus=" << rule->focusId
+                 << " atFocus=" << rule->standAtFocus << " range=" << std::lround(rule->rangeYards)
+                 << " classSpell=" << rule->classSpell << " waitMs=" << rule->waitMs
+                 << " weakPct=" << int(spell ? spell->weakPct : 0) << " follows=" << rule->follows;
+            rules.push_back(line.str());
+        }
+        std::sort(rules.begin(), rules.end());
+        for (std::string const& line : rules)
+            out << line << '\n';
+    }
+    return static_cast<bool>(out.flush());
 }
 
 void Roundtrip(BenchFixture::Fixture const& fixture)
@@ -2719,7 +2809,7 @@ int main(int argc, char** argv)
         std::printf(
             "usage: quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] "
             "[--repeats N] [--seed S] [--per-state <file>] [--far N] [--gates <dir>] [--draw M]... [--bots N] "
-            "[--groups N]\n");
+            "[--groups N] [--index <file>]\n");
         return 2;
     }
     std::filesystem::path const root = argv[1];
@@ -2728,6 +2818,7 @@ int main(int argc, char** argv)
     std::filesystem::path fixturePath;
     std::filesystem::path statesPath;
     std::filesystem::path perStatePath;
+    std::filesystem::path indexPath;
     std::filesystem::path gatesDir;  // the portal links' gates (tests/PortalGateFiles.h); none: every portal open
     int repeats = 0;
     std::uint32_t seed = DEFAULT_SEED;
@@ -2749,6 +2840,8 @@ int main(int argc, char** argv)
             seed = static_cast<std::uint32_t>(std::strtoul(argv[i + 1], nullptr, 10));
         else if (option == "--per-state")
             perStatePath = argv[i + 1];
+        else if (option == "--index")
+            indexPath = argv[i + 1];
         else if (option == "--gates")
             gatesDir = argv[i + 1];
         else if (option == "--switch" && !switches.Add(argv[i + 1]))
@@ -2844,6 +2937,13 @@ int main(int argc, char** argv)
     World const world = Built(std::move(fixture));
     long long const buildMs =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - buildStart).count();
+    if (!indexPath.empty())
+    {
+        bool const written = WriteIndex(indexPath, world.index);
+        std::printf("quest-route-bench-selftest: index of %zu quests %s %s\n", world.index.quests.size(),
+                    written ? "written to" : "not written to", indexPath.string().c_str());
+        return written && !failed ? 0 : 1;
+    }
     std::string const refusal = world.nodes.Refusal(graph.NodeCount(), graph.RoundName(), [&graph](std::uint32_t id)
                                                     { return graph.IndexOfId(id) != TravelGraph::NO_NODE; });
     if (!refusal.empty())

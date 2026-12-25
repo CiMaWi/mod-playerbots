@@ -150,6 +150,7 @@ struct AreaPoint
     // one of them and not the area's own point)
     std::uint32_t trigger{0};
     std::vector<std::uint64_t> floors{};  // FloorKey per point
+    std::uint16_t rank{0};                // the value of the skill `need` that opens its objects; 0: any
 };
 
 // An objective floor's key (NodeTargetKind::Floor): the quest, its POI's id and the point's index in it
@@ -179,11 +180,13 @@ inline char const* PlaceFromName(PlaceFrom from) { return PLACE_FROM_NAMES[stati
 // fraction of a percent). A tuning value, read from the census (WT32b)
 constexpr float SOURCE_CHANCE_FLOOR = 0.02f;
 
-// Whether a bot of this team that has these skills can use the area. `hasSkill(id)` says whether it has the skill
+// Whether a bot of this team that has these skills can use the area. `hasSkill(id, rank)` says whether the bot has the
+// skill at the rank (1 or more)
 template <typename HasSkill>
 bool AreaUsable(AreaPoint const& area, std::uint8_t team, HasSkill hasSkill)
 {
-    return (!area.need || hasSkill(area.need)) && !(area.notTeams & (1u << (team & 1u)));
+    return (!area.need || hasSkill(area.need, std::max<std::uint16_t>(area.rank, 1))) &&
+           !(area.notTeams & (1u << (team & 1u)));
 }
 
 // WT35a: the source kinds of an item objective (a bit per SourceKind) and the creatures its seek looks for. Both
@@ -289,7 +292,7 @@ struct QuestObjective
     std::uint32_t target{0};  // creature, gameobject or item entry; the area trigger for Explore; 0 for Turnin
     std::uint32_t count{0};
     std::int32_t poiIndex{POI_NONE};
-    std::vector<AreaPoint> areas;  // largest first, at most MAX_OBJECTIVE_AREAS per requirement class (skill, side)
+    std::vector<AreaPoint> areas;  // largest first, at most MAX_OBJECTIVE_AREAS per class (skill, rank, side)
     PlaceFrom placeFrom{PlaceFrom::None};
     bool polygon{false};          // WT33b: its slot has a POI polygon, floored or not (the census, the poionly list)
     std::uint8_t sourceKinds{0};  // WT35a: an item objective's, SourceKindsOf
@@ -315,6 +318,21 @@ struct QuestObjective
     // Whether its item comes without any work on the objective itself
     bool ComesElsewhere() const { return trade || partner; }
 };
+
+// Whether the reward of an earlier quest covers an item objective: it pays all its items, and one of its choices
+inline bool RewardCovers(std::span<std::uint32_t const> items, std::span<std::uint32_t const> itemCounts,
+                         std::span<std::uint32_t const> choices, std::span<std::uint32_t const> choiceCounts,
+                         std::uint32_t item, std::uint32_t asked)
+{
+    std::uint32_t paid = 0;
+    for (std::size_t i = 0; i < items.size(); ++i)
+        paid += items[i] == item ? itemCounts[i] : 0;
+    std::uint32_t chosen = 0;
+    for (std::size_t i = 0; i < choices.size(); ++i)
+        if (choices[i] == item)
+            chosen = std::max(chosen, choiceCounts[i]);
+    return paid + chosen >= asked;
+}
 
 // Whether the objective waits for the slot's item: a use's item, or a part of what it makes
 inline bool NeedsSlot(QuestObjective const& objective, std::int32_t slot)
@@ -380,8 +398,8 @@ struct QuestRecord
     // one negative active opens it (Player::SatisfyQuestPreviousQuest); empty in synthetic records, which give prev
     std::vector<std::int32_t> prevAny;
     QuestEvent event{QuestEvent::None};
-    // The start item whose spell puts on the aura that a talk option, an object or an area trigger asks for (a
-    // disguise, a sight), and that aura; 0: none
+    // The start item to use first (GatherWears), and its spell; 0: none. A disguise or a sight: the spell puts on the
+    // aura that a talk option, an object or an area trigger asks for. A paper: the spell signs it into the talk's item
     std::uint32_t wearItem{0};
     std::uint32_t wearAura{0};
     // WT35b: a use rule that completes the quest (its event flag, POI_NONE), worked as an objective; use None: none
@@ -404,8 +422,9 @@ struct QuestRecord
     // and its rank (AwarenessRules::Rank's number, Awareness::RankOf); level 0: none, EliteQuest::FoeOf reads the quest
     std::uint8_t foeLevel{0};
     std::uint8_t foeRank{0};
-    // A repeatable quest open only while `partnerOf` is in the log, whose reward `partnerItem` that quest asks for:
-    // it is taken for that item alone and as often as it takes (PlannerQuestTrade.cpp ItemsInReach). 0: none
+    // A repeatable quest open only while `partnerOf` is in the log, whose reward `partnerItem` that quest asks for, or
+    // its dead ender (QuestCall::revives): it is taken for that item alone and as often as it takes
+    // (PlannerQuestTrade.cpp ItemsInReach). 0: none
     std::uint32_t partnerOf{0};
     std::uint32_t partnerItem{0};
     // A repeatable quest whose reward `startItem` starts the class quest `starts` (planner-7 PX8a): it is taken for
@@ -421,6 +440,26 @@ struct QuestRecord
     // database allows more; the one test of the take set (FillTakeable) and the accept (OfferOf)
     bool AllowsRaces(std::uint32_t botRaceMask) const { return !raceMask || (raceMask & botRaceMask); }
 };
+
+// Whether a skill the bot lacks keeps it from an item goal: every place its side may use asks one. `hasSkill(id, rank)`
+// as AreaUsable; `holds(item, count)` says whether the bot has the items already
+template <typename HasSkill, typename Holds>
+bool SkillBars(QuestRecord const& quest, std::uint8_t team, HasSkill hasSkill, Holds holds)
+{
+    auto const usable = [team](QuestObjective const& objective, auto const& skills)
+    {
+        return std::any_of(objective.areas.begin(), objective.areas.end(),
+                           [team, &skills](AreaPoint const& area) { return AreaUsable(area, team, skills); });
+    };
+    auto const anySkill = [](std::uint16_t, std::uint16_t) { return true; };
+    return std::any_of(quest.objectives.begin(), quest.objectives.end(),
+                       [&](QuestObjective const& objective)
+                       {
+                           return objective.kind == ObjectiveKind::Item && !objective.given &&
+                                  usable(objective, anySkill) && !usable(objective, hasSkill) &&
+                                  !holds(objective.target, objective.count);
+                       });
+}
 
 // Quest givers and enders standing together
 struct QuestCamp
@@ -486,7 +525,44 @@ struct QuestCall
     std::uint32_t person{0};
     bool isObject{false};
     bool ender{false};
+    // The ender has a spawn, but lies there without its quest flag until the item is used on it (RevivingSpells)
+    bool revives{false};
 };
+
+constexpr std::uint32_t QUESTGIVER_FLAG = 0x2;  // UNIT_NPC_FLAG_QUESTGIVER
+
+// What a creature's script does to its own npc flags, at its reset or when a spell hits it
+struct NpcFlagStep
+{
+    enum class Do : std::uint8_t
+    {
+        Set,  // to these alone
+        Add,
+        Remove
+    };
+
+    std::uint32_t spell{0};  // that hits it; 0: its reset
+    Do what{Do::Set};
+    std::uint32_t flags{0};
+
+    std::uint32_t On(std::uint32_t npcFlags) const
+    {
+        return what == Do::Set ? flags : what == Do::Add ? npcFlags | flags : npcFlags & ~flags;
+    }
+};
+
+// The spells whose hit gives a creature its quest flag, where it lacks the flag once its reset is over
+inline std::vector<std::uint32_t> RevivingSpells(std::uint32_t npcFlags, std::vector<NpcFlagStep> const& steps)
+{
+    for (NpcFlagStep const& step : steps)
+        if (!step.spell)
+            npcFlags = step.On(npcFlags);
+    std::vector<std::uint32_t> spells;
+    for (NpcFlagStep const& step : steps)
+        if (!(npcFlags & QUESTGIVER_FLAG) && step.spell && (step.On(npcFlags) & QUESTGIVER_FLAG))
+            spells.push_back(step.spell);
+    return spells;
+}
 
 struct QuestGather
 {
@@ -546,7 +622,8 @@ inline QuestLeftOut LeaveOutClosed(QuestGather& input, ContentLocks::LockSet con
     {
         auto const inArea =
             std::remove_if(input.pois.begin(), input.pois.end(),
-                           [&locks](PoiInput const& poi) {
+                           [&locks](PoiInput const& poi)
+                           {
                                return !poi.points.empty() && locks.InClosedArea(poi.mapId, poi.points.front().first,
                                                                                 poi.points.front().second);
                            });
@@ -678,12 +755,31 @@ inline bool AreaFirst(AreaPoint const& a, AreaPoint const& b)
     return std::tie(b.points, a.mapId, a.x, a.y) < std::tie(a.points, b.mapId, b.x, b.y);
 }
 
+// Whether two areas are the same place for the same bots. Creatures that share their spawns give the same place each
+inline bool SamePlace(AreaPoint const& a, AreaPoint const& b)
+{
+    return std::tie(a.mapId, a.x, a.y, a.z, a.need, a.rank, a.notTeams, a.ender, a.enderObject, a.trigger, a.floors) ==
+           std::tie(b.mapId, b.x, b.y, b.z, b.need, b.rank, b.notTeams, b.ender, b.enderObject, b.trigger, b.floors);
+}
+
+// The largest places, each once
 inline void KeepLargest(std::vector<AreaPoint>& areas)
 {
     std::sort(areas.begin(), areas.end(), AreaFirst);
-    if (areas.size() > MAX_OBJECTIVE_AREAS)
-        areas.resize(MAX_OBJECTIVE_AREAS);
-    areas.shrink_to_fit();
+    std::vector<AreaPoint> kept;
+    for (AreaPoint& area : areas)
+    {
+        auto const same =
+            std::find_if(kept.begin(), kept.end(), [&area](AreaPoint const& held) { return SamePlace(held, area); });
+        if (same != kept.end())
+            same->radius = std::max(same->radius, area.radius);
+        else if (kept.size() < MAX_OBJECTIVE_AREAS)
+            kept.push_back(std::move(area));
+        else
+            break;
+    }
+    kept.shrink_to_fit();
+    areas = std::move(kept);
 }
 
 // The acts of a quest among all of them, ascending by quest
@@ -813,6 +909,28 @@ public:
             std::lower_bound(quests.begin(), quests.end(), id,
                              [](QuestRecord const& quest, std::uint32_t value) { return quest.id < value; });
         return it != quests.end() && it->id == id ? &*it : nullptr;
+    }
+
+    // Whether the item brings an ender of the quest: it calls the ender or revives it
+    bool CallsEnder(std::uint32_t quest, std::uint32_t item) const
+    {
+        return std::any_of(calls.begin(), calls.end(), [quest, item](QuestCall const& call)
+                           { return call.ender && call.quest == quest && call.item == item; });
+    }
+
+    // Whether the quest's ender lies dead (QuestCall::revives) and the bot has no item to revive it: no hand-in yet
+    template <typename Holds>
+    bool LacksReviver(std::uint32_t quest, Holds const& holds) const
+    {
+        bool lies = false;
+        for (QuestCall const& call : calls)
+            if (call.revives && call.quest == quest)
+            {
+                if (holds(call.item))
+                    return false;
+                lies = true;
+            }
+        return lies;
     }
 
     // The creatures, skins and objects the item comes from, by kind and entry
@@ -1071,10 +1189,11 @@ private:
         };
 
         // WT32b: an item's places are the spawns of its sources above the chance floor, clustered per requirement
-        // class (skill, side) so a reader can drop the ones its bot cannot use. Friendly to both sides: no place
+        // class (skill, rank, side) so a reader can drop the ones its bot cannot use. Friendly to both sides: no place
         struct Spot
         {
             std::uint16_t need;
+            std::uint16_t rank;
             std::uint8_t notTeams;
             std::uint32_t mapId;
             float x;
@@ -1099,20 +1218,23 @@ private:
                     std::uint8_t const notTeams = isObject ? 0 : spawn->friendlyTo;
                     if (notTeams == TEAM_BOTH)
                         continue;
-                    spots.push_back({source.kind == SourceKind::Skin ? spawn->skill : std::uint16_t{0}, notTeams,
-                                     spawn->mapId, spawn->x, spawn->y, spawn->z});
+                    // A corpse gives its loot without the skill that skins it
+                    bool const asks = source.kind != SourceKind::Corpse && spawn->skill;
+                    spots.push_back({asks ? spawn->skill : std::uint16_t{0}, asks ? spawn->rank : std::uint16_t{0},
+                                     notTeams, spawn->mapId, spawn->x, spawn->y, spawn->z});
                 }
             }
             std::sort(spots.begin(), spots.end(),
                       [](Spot const& a, Spot const& b)
                       {
-                          return std::tie(a.need, a.notTeams, a.mapId, a.x, a.y, a.z) <
-                                 std::tie(b.need, b.notTeams, b.mapId, b.x, b.y, b.z);
+                          return std::tie(a.need, a.rank, a.notTeams, a.mapId, a.x, a.y, a.z) <
+                                 std::tie(b.need, b.rank, b.notTeams, b.mapId, b.x, b.y, b.z);
                       });
             for (std::size_t i = 0; i < spots.size();)
             {
                 std::size_t j = i;
-                while (j < spots.size() && spots[j].need == spots[i].need && spots[j].notTeams == spots[i].notTeams)
+                while (j < spots.size() && spots[j].need == spots[i].need && spots[j].rank == spots[i].rank &&
+                       spots[j].notTeams == spots[i].notTeams)
                     ++j;
                 std::vector<AreaPoint> klass;
                 for (std::vector<std::uint32_t> const& group :
@@ -1130,6 +1252,7 @@ private:
                                                         return std::make_tuple(t.x, t.y, t.z);
                                                     });
                     area.need = spots[i].need;
+                    area.rank = spots[i].rank;
                     area.notTeams = spots[i].notTeams;
                     klass.push_back(area);
                 }
@@ -1542,6 +1665,20 @@ private:
                 bool const brought = objective.bring.how != BringHow::None;
                 if (objective.use != UseHow::None || (brought && objective.bring.how != BringHow::Item))
                     return;
+                std::vector<AreaPoint> areas;
+                for (std::uint32_t const entry : rule.entries)
+                    for (AreaPoint const& area :
+                         areasOfTarget(entry, rule.kind == UseKind::Object || rule.kind == UseKind::Focus))
+                        areas.push_back(area);
+                Detail::KeepLargest(areas);
+                // A use that only leads to a goal the world holds is none where it has no place, where a chest holds
+                // the item, or where many are to be killed: what a use calls is one
+                bool const held = objective.placeFrom == PlaceFrom::Target || objective.placeFrom == PlaceFrom::Sources;
+                bool const chest = (objective.sourceKinds & SourceBit(SourceKind::Object)) != 0;
+                bool const many = objective.kind == ObjectiveKind::Kill && objective.count > 1;
+                if (rule.follows && !brought && rule.brings == UseBrings::Credit && held &&
+                    (areas.empty() || chest || many))
+                    return;
                 if (brought)
                     objective.bring.reach = rule.rangeYards;
                 objective.use = HowOf(rule);
@@ -1558,12 +1695,6 @@ private:
                     objective.seek = spell->summons;
                     objective.brings = UseBrings::Summon;
                 }
-                std::vector<AreaPoint> areas;
-                for (std::uint32_t const entry : rule.entries)
-                    for (AreaPoint const& area :
-                         areasOfTarget(entry, rule.kind == UseKind::Object || rule.kind == UseKind::Focus))
-                        areas.push_back(area);
-                Detail::KeepLargest(areas);
                 if (!areas.empty())
                     std::tie(objective.areas, objective.placeFrom) = std::make_pair(areas, PlaceFrom::UseRule);
             };
@@ -1750,8 +1881,8 @@ private:
         }
     }
 
-    // The items that a partner quest pays (QuestRecord::partnerOf), where nothing else gives them; a partner without
-    // such an item is an ordinary repeatable quest
+    // The items that a partner quest pays (QuestRecord::partnerOf), where nothing else gives them, or that revive its
+    // quest's ender; a partner without such an item is an ordinary repeatable quest
     void BuildPartners()
     {
         for (QuestRecord& partner : quests)
@@ -1761,7 +1892,9 @@ private:
             auto const quest =
                 std::lower_bound(quests.begin(), quests.end(), partner.partnerOf,
                                  [](QuestRecord const& record, std::uint32_t id) { return record.id < id; });
-            bool wanted = false;
+            bool wanted = std::any_of(
+                calls.begin(), calls.end(), [&partner](QuestCall const& call)
+                { return call.revives && call.quest == partner.partnerOf && call.item == partner.partnerItem; });
             if (quest != quests.end() && quest->id == partner.partnerOf)
                 for (QuestObjective& objective : quest->objectives)
                     if (objective.kind == ObjectiveKind::Item && objective.target == partner.partnerItem &&

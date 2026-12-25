@@ -137,9 +137,12 @@ bool TakenOut(std::unordered_map<uint32, std::vector<uint32>> const& packed, Que
 std::unordered_map<uint32, std::vector<uint32>> PackedItems()
 {
     std::unordered_map<uint32, std::vector<uint32>> packed;
-    if (QueryResult result = WorldDatabase.Query("SELECT Entry, Item FROM item_loot_template WHERE Reference = 0 AND "
-                                                 "GroupId = 0 AND Chance >= {} ORDER BY Entry, Item",
-                                                 PACKED_CHANCE))
+    // A group gives one of its rows: its only row is certain, with no chance written too
+    if (QueryResult result = WorldDatabase.Query(
+            "SELECT Entry, Item FROM item_loot_template l WHERE Reference = 0 AND ((GroupId = 0 AND Chance >= {}) OR "
+            "(GroupId > 0 AND (Chance = 0 OR Chance >= {}) AND NOT EXISTS (SELECT 1 FROM item_loot_template o WHERE "
+            "o.Entry = l.Entry AND o.GroupId = l.GroupId AND o.Item <> l.Item))) ORDER BY Entry, Item",
+            PACKED_CHANCE, PACKED_CHANCE))
         do
         {
             Field* fields = result->Fetch();

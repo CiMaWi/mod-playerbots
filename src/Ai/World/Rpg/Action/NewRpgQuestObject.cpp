@@ -293,7 +293,11 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
                    {"credit", CountOf(bot, data.questId, entry) > data.openCount ? 1.0f : 0.0f}});
         // The act that brings a quest item's source out: the look waits for what comes (QuestBringRules.h)
         if (data.bringing)
+        {
             data.broughtAt = std::max<uint32>(getMSTime(), 1);
+            data.broughtQuest = data.questId;
+            data.broughtObjective = Planner::QuestExec::ObjectiveOf(data.place);
+        }
         Planner::QuestExec::Remember(data.passed, data.passedNext, data.targetGuid);
         ClearTarget(data);
         return true;

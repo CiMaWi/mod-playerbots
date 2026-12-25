@@ -8,6 +8,7 @@
 #define PLAYERBOTS_NEWRPGINTERNAL_H
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -182,6 +183,11 @@ std::optional<bool> OrderArrived(PlayerbotAI* botAI, Planner::QuestOrder const& 
 void MarkOrderWaits(PlayerbotAI* botAI, Planner::QuestOrder const& order, float pricedMinutes);
 void MarkOrderKept(PlayerbotAI* botAI, Planner::QuestOrder const& order, bool working);
 void MarkOrderNeeds(PlayerbotAI* botAI, Planner::QuestOrder const& order);
+// QT32: an arrived field order names each open explore need it works (WorksTrigger), so a night counts those that end
+// without entering the trigger (config/wlog-checks/questing.sql)
+void NoteExploreNeeds(Player* bot, Planner::QuestOrderRun const& run, float yards);
+// The order's open need the executor works (PickNeed's quest and objective); open.size() when none is
+std::size_t WorkedNeed(NewRpgInfo::DoQuest const& data);
 // questing WQ18b part 4: whether a ready quest's ender stands elsewhere in the order's field than where the bot stands
 // (QuestFieldExec::EnderElsewhere over the quest index's enders): the test a no_ender end is named by
 std::function<bool(uint32)> OrderEnderElsewhere(Player* bot, Planner::QuestOrder const& order);
