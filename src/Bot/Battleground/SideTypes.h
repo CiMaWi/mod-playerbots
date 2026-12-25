@@ -158,7 +158,6 @@ struct Task
     bool Sticks = false;        // an escort leaves its own fight when its carrier goes on
     float Worth = 0.0f;
     bool Together = false;  // go in as a group
-    bool AtOneTime = false;  // it is filled with those who arrive at the same time, not with the nearest
     uint8_t RideOn = 0;     // on the way to the place 1: starts no fight, 2: joins none either
     bool Presses = false;   // who has no enemy on them captures while the others fight
     TaskEnd End = TaskEnd::Time;

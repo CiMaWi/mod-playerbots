@@ -72,7 +72,6 @@ constexpr std::array CHOICE_RULES = {ChoiceRule{"restescorts", &MapRules::RestEs
                                      ChoiceRule{"quietlane", &MapRules::QuietLane},
                                      ChoiceRule{"musterhome", &MapRules::MusterHome},
                                      ChoiceRule{"waitforrest", &MapRules::WaitForRest},
-                                     ChoiceRule{"atonetime", &MapRules::AtOneTime},
                                      ChoiceRule{"restforflag", &MapRules::RestForFlag},
                                      ChoiceRule{"trades", &MapRules::Trades},
                                      ChoiceRule{"carrierturns", &MapRules::CarrierTurns},
