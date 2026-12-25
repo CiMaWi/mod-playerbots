@@ -34,15 +34,16 @@ bool NewRpgDoQuestAction::AtWork(NewRpgInfo::DoQuest const& data)
 bool NewRpgDoQuestAction::LetGoCovered(NewRpgInfo::DoQuest& data)
 {
     // What the bot acted on already it brings to its end
-    if (bot->IsInCombat() || data.actedAt || data.usePending || data.selected ||
+    if (bot->IsInCombat() || data.held.actedAt || data.held.usePending || data.held.selected ||
         (HeldWorkOf(data) == HeldWork::Talk && !bot->IsPvP()))
         return false;
-    WorldObject const* const target = ObjectAccessor::GetWorldObject(*bot, data.targetGuid);
+    WorldObject const* const target = ObjectAccessor::GetWorldObject(*bot, data.held.targetGuid);
     if (!target || !WorldPvp::LetsGoCovered(botAI, target))
         return false;
     // Not remembered as passed over: once nobody covers it any more it is a target as before
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "pass_over", "covered", data.engagedMs / 1000.0f,
-                       {{"entry", static_cast<float>(data.targetGuid.GetEntry())}}, data.questId);
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "pass_over", "covered",
+                       data.held.engagedMs / 1000.0f, {{"entry", static_cast<float>(data.held.targetGuid.GetEntry())}},
+                       data.questId);
     botAI->ChainOn();
     ClearTarget(data);
     return true;

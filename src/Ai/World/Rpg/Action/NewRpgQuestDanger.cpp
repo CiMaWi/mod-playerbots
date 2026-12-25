@@ -52,7 +52,7 @@ bool NewRpgDoQuestAction::EndsInDanger(NewRpgInfo::DoQuest& data)
         }
         botAI->GetTravel().NoteBlocked(shut);
         // a held target's every walk is to it, the one its attack ordered too
-        bool const toTarget = !data.targetGuid.IsEmpty();
+        bool const toTarget = !data.held.targetGuid.IsEmpty();
         WorldPosition const aim =
             run.waitSpot ? WorldPosition(run.order.mapId, run.waitX, run.waitY, run.waitZ) : data.pos;
         float const pointYards =

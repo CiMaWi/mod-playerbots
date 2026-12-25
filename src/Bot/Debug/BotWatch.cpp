@@ -667,7 +667,7 @@ WatchWords::Names NamesOf(WatchWords::Row const& row, Player* bot)
                 // A walk's or a use's target is a creature or an object: the held target tells which
                 PlayerbotAI* const botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
                 auto const* doing = botAI ? std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data) : nullptr;
-                if (doing && doing->targetGuid.IsGameObject() && doing->targetGuid.GetEntry() == entry)
+                if (doing && doing->held.targetGuid.IsGameObject() && doing->held.targetGuid.GetEntry() == entry)
                     names.who = ObjectName(entry);
                 else
                 {

@@ -206,7 +206,7 @@ bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint
 bool TargetInHand(PlayerbotAI* botAI, GoalApply::BotGoals const& goals)
 {
     NewRpgInfo::DoQuest const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    return goals.route.running && doing && doing->order && !doing->targetGuid.IsEmpty() &&
+    return goals.route.running && doing && doing->order && !doing->held.targetGuid.IsEmpty() &&
            SameOrder(doing->order->order, *goals.route.running);
 }
 
@@ -887,7 +887,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
     if (state.goals && state.goals->route.state.leave == OrderLeave::AtTargetEnd)
     {
         NewRpgInfo::DoQuest const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-        if ((!doing || doing->targetGuid.IsEmpty()) && GoalApply::TargetEnded(*state.goals))
+        if ((!doing || doing->held.targetGuid.IsEmpty()) && GoalApply::TargetEnded(*state.goals))
             NewRpgInternal::MarkOrderReplaced(botAI, *state.goals->route.running, true, state.goals->route.why);
     }
     if (state.goals && state.goals->route.tripLeft)

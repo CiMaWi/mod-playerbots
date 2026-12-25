@@ -230,13 +230,13 @@ bool NewRpgDoQuestAction::SeekBring(NewRpgInfo::DoQuest& data, float maxYards, u
     }
     if (!nearest)
         return false;
-    data.targetGuid = nearest->GetGUID();
+    data.held.targetGuid = nearest->GetGUID();
     data.askMs = 0;  // a target taken ends the look's asking (AV8c)
-    data.targetPos =
+    data.held.targetPos =
         WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
-    data.engagedMs = 0;
-    data.ticking = false;
-    data.actedAt = 0;
+    data.held.engagedMs = 0;
+    data.held.ticking = false;
+    data.held.actedAt = 0;
     ResetWalk(data);
     Trace(bot, "hold", "bring", nearestYards, data.questId,
           {{"entry", static_cast<float>(nearest->GetEntry())}, {"candidates", static_cast<float>(creatures.size())}});
@@ -252,8 +252,8 @@ bool NewRpgDoQuestAction::EngageBring(NewRpgInfo::DoQuest& data)
     Planner::QuestObjective const* const objective = WorkedObjective(data, index);
     uint32 const sinceLast = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : 0;
     data.lastEngage = getMSTime();
-    uint32 const entry = data.targetGuid.GetEntry();
-    Unit* const unit = botAI->GetUnit(data.targetGuid);
+    uint32 const entry = data.held.targetGuid.GetEntry();
+    Unit* const unit = botAI->GetUnit(data.held.targetGuid);
     Creature* const creature = unit ? unit->ToCreature() : nullptr;
     if (!objective || !creature || !creature->IsAlive())
     {
@@ -268,23 +268,23 @@ bool NewRpgDoQuestAction::EngageBring(NewRpgInfo::DoQuest& data)
     float const reach = accepts ? BRING_ACCEPT_YARDS : BRING_NEAR_YARDS;
     float const yards = bot->GetDistance(creature);
     bool const there = yards <= reach && (!accepts || bot->IsWithinLOSInMap(creature));
-    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, there, sinceLast);
-    if (Planner::QuestExec::PursuitOver(data.engagedMs))
+    Planner::QuestExec::Pursue(data.held.engagedMs, data.held.ticking, false, there, sinceLast);
+    if (Planner::QuestExec::PursuitOver(data.held.engagedMs))
     {
         PassOver(data, "clock");
         return true;
     }
     if (!there)
     {
-        data.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
-                                       creature->GetPositionZ());
-        return WalkOn(data, data.targetPos, yards, true, entry, reach);
+        data.held.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
+                                            creature->GetPositionZ());
+        return WalkOn(data, data.held.targetPos, yards, true, entry, reach);
     }
     ResetWalk(data);
     if (!accepts)
     {
         // Beside it: the source comes, or the creature serves another quest's field
-        if (data.engagedMs >= BRING_NEAR_HOLD_MS)
+        if (data.held.engagedMs >= BRING_NEAR_HOLD_MS)
             PassOver(data, "nothing");
         return true;
     }
@@ -309,7 +309,7 @@ bool NewRpgDoQuestAction::EngageBring(NewRpgInfo::DoQuest& data)
         return true;
     }
     Quest const* const quest = sObjectMgr->GetQuestTemplate(data.questId);
-    if (!quest || !RestartQuest(quest, data.targetGuid))
+    if (!quest || !RestartQuest(quest, data.held.targetGuid))
     {
         PassOver(data, "refused");
         return true;
@@ -404,7 +404,7 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
         float const reach = bring.reach > 0.0f ? bring.reach : Planner::QuestFieldExec::POINT_YARDS;
         if (bring.how != BringHow::Make && yards > reach)
             return WalkOn(data, place, yards, false, data.place, reach);
-        if (data.useAskedAt && GetMSTimeDiffToNow(data.useAskedAt) < std::max(BRING_ASK_MS, data.useWaitMs))
+        if (data.held.useAskedAt && GetMSTimeDiffToNow(data.held.useAskedAt) < std::max(BRING_ASK_MS, data.useWaitMs))
             return false;
         if (bring.how == BringHow::Make && !HoldsParts(bot, data.questId, *index, *objective))
         {
@@ -415,7 +415,7 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
             LeavePlace(data);
             return true;
         }
-        data.useAskedAt = getMSTime();
+        data.held.useAskedAt = getMSTime();
         data.useWaitMs = 0;
         Item* const item = bot->GetItemByEntry(via);
         if (!item)

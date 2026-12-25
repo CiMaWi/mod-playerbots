@@ -86,7 +86,7 @@ void NewRpgDoQuestAction::TraceGoing(NewRpgInfo::DoQuest& data, bool there, floa
     BotTravel& travel = botAI->GetTravel();
     HeldTrip const* const trip = travel.Trip();
     bool const held = trip && travel.TripHolder() == static_cast<uint32>(botAI->rpgInfo.GetStatus());
-    WorldObject const* const object = botAI->GetWorldObject(data.targetGuid);
+    WorldObject const* const object = botAI->GetWorldObject(data.held.targetGuid);
     char const* branch = "local";
     if (there)
         branch = "there";
@@ -96,7 +96,7 @@ void NewRpgDoQuestAction::TraceGoing(NewRpgInfo::DoQuest& data, bool there, floa
         branch = "await";
     else if (walk.byTrip)
         branch = "trip";
-    bool const same = (walk.awaited.IsEmpty() ? walk.object : walk.awaited) == data.targetGuid;
+    bool const same = (walk.awaited.IsEmpty() ? walk.object : walk.awaited) == data.held.targetGuid;
     Trace(bot, "going", branch, yards, data.questId,
           {{"same", same ? 1.0f : 0.0f},
            {"held", held ? 1.0f : 0.0f},

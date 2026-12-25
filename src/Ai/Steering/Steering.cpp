@@ -1866,7 +1866,7 @@ Targets TargetsOf(PlayerbotAI* botAI, Player* bot)
             targets.beside = store->walkBeside;
     }
     if (auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data))
-        targets.id[0] = quest->targetGuid.GetRawValue();
+        targets.id[0] = quest->held.targetGuid.GetRawValue();
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&botAI->rpgInfo.data))
         targets.id[1] = gather->targetGuid.GetRawValue();
     targets.id[2] = bot->GetTarget().GetRawValue();

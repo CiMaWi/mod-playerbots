@@ -529,7 +529,7 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
     if (answer.take)
     {
         // Groups-guilds WS16d-1 (WS.40): the held target's fight begun alone, which a credit at the place makes held
-        if (data.order && creature->GetGUID() == data.targetGuid && !bot->GetGroup())
+        if (data.order && creature->GetGUID() == data.held.targetGuid && !bot->GetGroup())
             Planner::QuestFieldExec::NoteTaken(*data.order, answer.weight, bot->GetLevel());
         return Planner::TargetJudgement::Take;
     }
@@ -603,7 +603,7 @@ bool NewRpgDoQuestAction::EndAssist(NewRpgInfo::DoQuest& data, Creature* creatur
     // is off the order); one no longer in such a fight, or tapped by another group, is let go, not passed over
     if (SoughtTarget::Open(bot, creature) && AssistHolds(creature))
         return false;
-    Trace(bot, "assist_end", "over", data.engagedMs / 1000.0f, data.questId,
+    Trace(bot, "assist_end", "over", data.held.engagedMs / 1000.0f, data.questId,
           {{"entry", static_cast<float>(creature->GetEntry())}});
     ClearTarget(data);
     return true;
@@ -679,10 +679,10 @@ bool NewRpgDoQuestAction::TakeAssist(NewRpgInfo::DoQuest& data)
         // A held target of the order's own (the switch look, EngageTarget) is let go, not passed over
         ClearTarget(data);
         data.lastScan = getMSTime();
-        data.targetGuid = creature->GetGUID();
-        data.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
-                                       creature->GetPositionZ());
-        data.assist = true;
+        data.held.targetGuid = creature->GetGUID();
+        data.held.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
+                                            creature->GetPositionZ());
+        data.held.assist = true;
         // The look holds no target of the group's spot: no busy mark and no spot step while the fight is helped
         spotBusyMs = 0;
         spotWord = 0;

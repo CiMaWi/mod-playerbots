@@ -1220,11 +1220,11 @@ bool NewRpgInternal::YieldToOrder(PlayerbotAI* botAI, bool onFoot, bool walking,
     namespace Field = Planner::QuestFieldExec;
     auto const* data = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
     bool const ordered = data && data->order;
-    bool const held = ordered && !data->targetGuid.IsEmpty();
+    bool const held = ordered && !data->held.targetGuid.IsEmpty();
     Field::TripYield const yield =
         Field::YieldOf(botAI->GetTravel().TripHolder(), ordered, onFoot, walking,
                        ordered && Field::LookDue(data->lastScan, GetMSTimeDiffToNow(data->lastScan)), held,
-                       held && data->tripCarried == data->targetGuid);
+                       held && data->held.tripCarried == data->held.targetGuid);
     aside = yield == Field::TripYield::Target;
     return yield != Field::TripYield::Step;
 }
@@ -1397,7 +1397,7 @@ bool NewRpgInternal::OrderWorking(PlayerbotAI* botAI, Planner::QuestOrder const&
 {
     auto const* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
     return doing && doing->order && Planner::SameOrder(doing->order->order, order) &&
-           Planner::QuestFieldExec::Working(*doing->order, getMSTime(), !doing->targetGuid.IsEmpty());
+           Planner::QuestFieldExec::Working(*doing->order, getMSTime(), !doing->held.targetGuid.IsEmpty());
 }
 
 std::optional<bool> NewRpgInternal::OrderArrived(PlayerbotAI* botAI, Planner::QuestOrder const& order)

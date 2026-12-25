@@ -116,10 +116,11 @@ bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition
     float const yards = bot->GetDistance(centre);
     if (PutOn(data, yards))
         return true;
-    ExploreAct const act = trigger ? Planner::QuestExec::ExploreVerdict(
-                                         bot->IsInAreaTriggerRadius(trigger), data.actedAt != 0,
-                                         data.actedAt && GetMSTimeDiffToNow(data.actedAt) >= QUEST_TRIGGER_HOLD_MS)
-                                   : ExploreAct::Tried;
+    ExploreAct const act =
+        trigger ? Planner::QuestExec::ExploreVerdict(
+                      bot->IsInAreaTriggerRadius(trigger), data.held.actedAt != 0,
+                      data.held.actedAt && GetMSTimeDiffToNow(data.held.actedAt) >= QUEST_TRIGGER_HOLD_MS)
+                : ExploreAct::Tried;
     switch (act)
     {
         case ExploreAct::Walk:
@@ -182,7 +183,7 @@ bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition
     WorldPacket packet(CMSG_AREATRIGGER, 4);
     packet << triggerId;
     bot->GetSession()->HandleAreaTriggerOpcode(packet);
-    data.actedAt = getMSTime();
+    data.held.actedAt = getMSTime();
     LOG_DEBUG("playerbots", "[New RPG] {} enters area trigger {} for quest {}", bot->GetName(), triggerId,
               data.questId);
     Trace(bot, "explore_used", "trigger", yards, data.questId, {{"trigger", static_cast<float>(triggerId)}});
