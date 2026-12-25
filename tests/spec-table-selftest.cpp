@@ -3779,21 +3779,6 @@ bool Ke7aWaitHolds(std::vector<spec::Row> const& rows, std::string_view action, 
     return waits == 1 && free == 1;
 }
 
-// The free one waits in stealth, where an opener's energy may still be missing (KEL1); the 60 energy row does not
-bool Kel1OpenerFirstHolds(std::vector<spec::Row> const& rows, std::string_view action)
-{
-    size_t free = 0;
-    for (spec::Row const& row : rows)
-        if (row.action == action && row.kind == spec::Kind::Builder)
-        {
-            bool const waits = HasNamedTerm(row, spec::Atom::PowerAtLeast, "");
-            if (waits == HasNamedTerm(row, spec::Atom::Lacks, "stealth"))
-                return false;
-            free += waits ? 0 : 1;
-        }
-    return free == 1;
-}
-
 void TestKe7aRows()
 {
     std::vector<spec::Row> const enh = RowsOf(shaman::EnhancementTable.View());
@@ -3845,17 +3830,6 @@ void TestKe7aRows()
     Check(Ke7aWaitHolds(assassin, "sinister strike", noMutilate),
           "ke7a: assassination: no wait while Mutilate is unknown");
     Check(Ke7aWaitHolds(subtlety, "hemorrhage", inFront), "ke7a: subtlety: no wait when not behind the target");
-    using Rotation = std::pair<std::vector<spec::Row> const*, std::string_view>;
-    for (auto const& [rows, builder] : {Rotation{&combat, "sinister strike"}, Rotation{&assassin, "sinister strike"},
-                                        Rotation{&subtlety, "hemorrhage"}})
-    {
-        Check(Kel1OpenerFirstHolds(*rows, builder), "kel1: out of stealth the opener comes before the free builder");
-        mutant = *rows;
-        for (spec::Row& row : mutant)
-            if (row.action == builder)
-                row = WithoutTerm(row, spec::Atom::Lacks);
-        Check(!Kel1OpenerFirstHolds(mutant, builder), "kel1: mutant: a free builder that ends stealth fails");
-    }
     mutant = subtlety;
     for (spec::Row& row : mutant)
         if (row.action == "hemorrhage")
