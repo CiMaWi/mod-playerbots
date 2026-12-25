@@ -79,7 +79,7 @@ struct ShortSources
 };
 
 inline MarketSim::Market ShortGoodsMarket(ShortKind kind, ShortSources const& sources, double clockRate,
-                                          std::uint32_t seed, bool seesAsks, double hours = RUN_HOURS)
+                                          std::uint32_t seed, MarketSim::AskRule asks, double hours = RUN_HOURS)
 {
     Params params;
     params.supply = kind == ShortKind::Ample ? Supply::Glut : Supply::Scarce;
@@ -102,10 +102,11 @@ inline MarketSim::Market ShortGoodsMarket(ShortKind kind, ShortSources const& so
     if (kind == ShortKind::Unasked)
         for (MarketSim::BotSetup& bot : market.bots)
             bot.renewals.clear();
-    market.sellersSeeAsks = seesAsks;
-    if (seesAsks)
-        if (auto const crafter = std::dynamic_pointer_cast<SaleCrafter>(market.crafts))
-            crafter->SeeAsks();
+    market.asks = asks;
+    if (asks != MarketSim::AskRule::Off)
+        for (MarketSim::BotSetup const& bot : market.bots)
+            if (auto const crafter = std::dynamic_pointer_cast<SaleCrafter>(bot.crafts))
+                crafter->SeeAsks();
     return market;
 }
 }  // namespace MarketStates

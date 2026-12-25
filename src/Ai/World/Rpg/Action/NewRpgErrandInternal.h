@@ -155,7 +155,8 @@ bool QueuedCraftFindsRoom(PlayerbotAI* botAI, BankMail::CraftOrder const& order)
 // Economy EC15b: the lagging line of the skill path's chosen stretch and its next craft, with what the bags, the bank,
 // the mail, the house within the buy line's ceiling and the nearest supply vendors give for it (CraftLine, the town
 // run's inputs); the supply vendors and, for a station craft, the stations within reach join the stops. Before
-// AddBankMail and AddCraft
+// AddBankMail and AddCraft. Economy ED5a: the line is a part's of the next craft where the bot makes it itself and
+// nothing gives a cast of the next craft (RunCraftOf)
 void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
                   WorldTravel::ErrandSnapshot& snapshot);
 // Economy EC42 (EC.12): the town run's part of the trip planner's view as the errand start builds it (AddCraftLine,

@@ -801,6 +801,15 @@ void StockErrand(UpkeepIndex const& index)
     Check(Find(half, NeedOrder::Ammo) && !StockErrandDue(half) &&
               PayableKinds(half, false) == StockBit(UpkeepStock::Ammo),
           "half the target: a need that joins a trip, no errand of its own");
+    SetStock(hunter, UpkeepStock::Ammo, 50);
+    hunter.refusedStock = StockBit(UpkeepStock::Ammo);
+    NeedList const full = ComputeNeeds(hunter, index, Rates(30));
+    Need const* refused = Find(full, NeedOrder::Ammo);
+    Check(refused && !StockPayable(*refused) && !StockErrandDue(full) && !PayableKinds(full, true),
+          "a purchase refused with the bags full: the urgent need stays, no errand and no wanted kind (ED12)");
+    hunter.refusedStock = StockBit(UpkeepStock::Water);
+    NeedList const other = ComputeNeeds(hunter, index, Rates(30));
+    Check(PayableKinds(other, true) == StockBit(UpkeepStock::Ammo), "another kind refused: the ammo errand stays");
 }
 
 bool CopperWithinFunded(std::vector<ShopLine> const& lines)

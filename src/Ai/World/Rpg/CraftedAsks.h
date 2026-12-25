@@ -37,6 +37,9 @@ struct Buyer
     std::uint32_t level{0};
     std::uint64_t spendable{0};  // copper
     AuctionRules::CopperWeight weight;
+    // UpgradeAsk weighs a scroll's reference value against its limit, what the bot would pay, not against its worth
+    // (economy 2 ED2c). A gem's stays weighed against its worth; the bag and gear asks do not read this
+    bool asksByPrice{true};
 };
 
 // What the caller reads of one piece for the bot
@@ -45,6 +48,7 @@ struct Read
     std::uint32_t worth{0};        // BagWorth or GearWorth::Worth; 0: of no use to it, held, or it has as good
     std::uint8_t slot{0};          // gear: the slot it would replace
     std::uint64_t offerCopper{0};  // the cheapest standing offer of it in this house; 0: none
+    std::uint32_t bound{0};  // a scroll whose share decides (ScrollWorth::Value::bound): the most it pays; 0: none
 };
 
 struct Ask
@@ -55,6 +59,7 @@ struct Ask
     std::uint32_t worth{0};
     std::uint32_t reference{0};
     std::uint32_t limit{0};
+    std::uint32_t bound{0};  // the line's upper price (GearWorth::GearLine), which no draw passes; 0: none
 };
 
 // The ask of one kind of piece (`takes`: Piece -> bool), or none, also where an offer within its limit stands. `read`:
@@ -136,14 +141,15 @@ std::optional<Ask> GearAsk(std::vector<CraftedUses::Piece> const& pieces, Buyer 
 }
 
 // The scroll or gem asked for (profession coverage WPC48): none where the visit's upgrade line has an offer
-// (`offered`). Of the unlisted ones (`read`: Upgrade -> Read; a listed one is the upgrade line's) the most worth above
-// its reference value, of equals the cheaper to make, then the lower item. One the bot cannot pay is not read: its
-// weighing is the dear part
+// (`offered`). Of the unlisted ones (`read`: Upgrade -> Read; a listed one is the upgrade line's) the one the bot would
+// pay most for above its reference value (without Buyer::asksByPrice: the most worth above it), of equals the cheaper
+// to make, then the lower item. One the bot cannot pay is not read: its weighing is the dear part
 template <typename ReadUpgrade>
 std::optional<Ask> UpgradeAsk(std::vector<CraftedUses::Upgrade> const& upgrades, Buyer const& buyer, bool offered,
                               ReadUpgrade&& read)
 {
     std::optional<Ask> best;
+    std::uint32_t bestSurplus = 0;
     if (offered)
         return best;
     for (CraftedUses::Upgrade const& upgrade : upgrades)
@@ -151,16 +157,17 @@ std::optional<Ask> UpgradeAsk(std::vector<CraftedUses::Upgrade> const& upgrades,
         if (buyer.spendable < upgrade.copper)
             continue;
         Read const seen = read(upgrade);
-        if (seen.offerCopper || seen.worth <= upgrade.copper)
+        std::uint32_t const limit = GearWorth::CeilingOf(seen.worth, seen.bound, buyer.weight);
+        std::uint32_t const weighed = buyer.asksByPrice && Recipes::IsScrollKey(upgrade.spell) ? limit : seen.worth;
+        if (seen.offerCopper || !seen.worth || weighed <= upgrade.copper || limit < upgrade.copper)
             continue;
-        std::uint32_t const limit = GearWorth::CeilingOf(seen.worth, 0, buyer.weight);
-        if (limit < upgrade.copper)
-            continue;
-        std::uint32_t const surplus = seen.worth - upgrade.copper;
-        std::uint32_t const bestSurplus = best ? best->worth - best->reference : 0;
+        std::uint32_t const surplus = (buyer.asksByPrice ? limit : seen.worth) - upgrade.copper;
         // the pieces come by item, so among full equals the first stands
         if (!best || surplus > bestSurplus || (surplus == bestSurplus && upgrade.copper < best->reference))
-            best = Ask{upgrade.item, upgrade.spell, seen.slot, seen.worth, upgrade.copper, limit};
+        {
+            best = Ask{upgrade.item, upgrade.spell, seen.slot, seen.worth, upgrade.copper, limit, seen.bound};
+            bestSurplus = surplus;
+        }
     }
     return best;
 }

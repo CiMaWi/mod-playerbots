@@ -68,6 +68,16 @@ inline bool Plays(ZoneBracket const& zone, std::uint32_t level)
     return true;
 }
 
+// The zones a bot of this level plays in, lower ones too
+inline std::vector<std::uint32_t> PlayedZones(std::vector<ZoneBracket> const& zones, std::uint32_t level)
+{
+    std::vector<std::uint32_t> played;
+    for (ZoneBracket const& zone : zones)
+        if (Plays(zone, level))
+            played.push_back(zone.zone);
+    return played;
+}
+
 // Until a zone's danger is measured (WR13b) its bracket stands for it: the levels its low end lies above the bot
 inline Materials::PlaceRisk BracketRisk(ZoneBracket const& zone, std::uint32_t level)
 {
@@ -460,10 +470,12 @@ inline bool GathersBySkill(std::uint16_t skill)
 }
 
 // The tables of a published recipe index (logic cost LG21): what the weigher groups and the references read of the
-// index alone, and, with an item level function, the crafting recipes whose product has a level (FillReferences' rows).
+// index alone, and, with an item level function, the crafting recipes whose product has a level (FillReferences' rows),
+// marked when `requiresLevel` says their product has no required level.
 // Built once per index; immutable, so the planner's workers share it
 inline std::shared_ptr<SkillPath::Tables const> BuildTables(
-    Recipes::RecipeIndex const& index, std::function<std::uint32_t(std::uint32_t)> const& itemLevel)
+    Recipes::RecipeIndex const& index, std::function<std::uint32_t(std::uint32_t)> const& itemLevel,
+    std::function<bool(std::uint32_t)> const& requiresLevel = {})
 {
     auto tables = std::make_shared<SkillPath::Tables>(SkillPath::IndexTables(index));
     if (!itemLevel)
@@ -479,7 +491,8 @@ inline std::shared_ptr<SkillPath::Tables const> BuildTables(
         std::optional<std::uint32_t> const orange = SkillPath::FirstSkill(recipe);
         if (!orange)
             continue;
-        tables->products.push_back({recipe.skill, recipe.minRank, recipe.spell, level, *orange});
+        bool const unrequired = requiresLevel && !requiresLevel(recipe.product);
+        tables->products.push_back({recipe.skill, recipe.minRank, recipe.spell, level, *orange, unrequired});
     }
     return tables;
 }
@@ -490,7 +503,7 @@ inline std::uint32_t CraftReferenceOf(SkillPath::Tables const& tables, std::uint
     std::vector<SessionRules::Product> products;
     for (SkillPath::Tables::Product const& row : tables.products)
         if (row.skill == skill)
-            products.push_back({row.level, row.orange});
+            products.push_back({row.level, row.orange, row.unrequired});
     return SessionRules::CraftReference(products, level);
 }
 
@@ -519,10 +532,10 @@ inline std::vector<SessionRules::SkillState> FillReferences(SkillPath::PathBot& 
     std::sort(known.begin(), known.end());
     std::map<std::uint16_t, std::vector<SessionRules::Product>> products;
     std::map<std::uint16_t, std::uint32_t> gaps;
-    auto const take =
-        [&](std::uint16_t skill, std::uint32_t minRank, std::uint32_t spell, std::uint32_t level, std::uint32_t orange)
+    auto const take = [&](std::uint16_t skill, std::uint32_t minRank, std::uint32_t spell, std::uint32_t level,
+                          std::uint32_t orange, bool unrequired)
     {
-        products[skill].push_back({level, orange});
+        products[skill].push_back({level, orange, unrequired});
         auto const held = std::find_if(bot.skills.begin(), bot.skills.end(),
                                        [skill](SkillPath::SkillLevel const& s) { return s.skill == skill; });
         if (held == bot.skills.end() || held->value < minRank || !std::binary_search(known.begin(), known.end(), spell))
@@ -535,7 +548,7 @@ inline std::vector<SessionRules::SkillState> FillReferences(SkillPath::PathBot& 
     if (world.itemLevel && world.tables && world.tables->hasProducts)
         // LG21: the rows the index's tables hold, in the index's order (built with the item levels the world reads)
         for (SkillPath::Tables::Product const& row : world.tables->products)
-            take(row.skill, row.minRank, row.spell, row.level, row.orange);
+            take(row.skill, row.minRank, row.spell, row.level, row.orange, row.unrequired);
     else if (world.itemLevel)
         for (Recipes::Recipe const& recipe : world.index.Recipes())
         {
@@ -548,7 +561,8 @@ inline std::vector<SessionRules::SkillState> FillReferences(SkillPath::PathBot& 
             std::optional<std::uint32_t> const orange = SkillPath::FirstSkill(recipe);
             if (!orange)
                 continue;
-            take(recipe.skill, recipe.minRank, recipe.spell, level, *orange);
+            take(recipe.skill, recipe.minRank, recipe.spell, level, *orange,
+                 world.requiresLevel && !world.requiresLevel(recipe.product));
         }
     bot.references.clear();
     std::vector<SessionRules::SkillState> states;

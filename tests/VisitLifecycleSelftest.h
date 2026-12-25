@@ -133,6 +133,7 @@ struct Slot
     bool castPending = false;  // the craft visit waits for its cast's result
     uint32_t castStartMs = 0;
     uint32_t made = 0;  // casts that made their product
+    bool cut = false;   // a fight cut the awaited cast
 };
 
 class BotModel
@@ -316,6 +317,8 @@ private:
             if (RunsOf(kind) && _wiring.watchEveryUpdate && Wired(kind))
                 if (std::optional<VisitEnd> const end = WatchVisit(WatchIn(slot)))
                     End(kind, *end);
+            if (RunsOf(kind) && Wired(kind) && CutByFight(kind, slot.castPending, _combat))
+                slot.cut = true;
             if (!_wiring.oneStepper || !OnDriver(kind))
                 StepKind(kind, slot);
         }
@@ -362,13 +365,13 @@ private:
             if (_castCurrent)
             {
                 if (_nowMs - slot.castStartMs >= CAST_BOUND_MS)
-                    End(VisitKind::Craft, VisitEnd::Timeout);
+                    End(VisitKind::Craft, CutOr(slot.cut, VisitEnd::Timeout));
                 return;
             }
             slot.castPending = false;
             if (!_castMade)
             {
-                End(VisitKind::Craft, VisitEnd::NoMaterials);
+                End(VisitKind::Craft, CutOr(slot.cut, VisitEnd::NoMaterials));
                 return;
             }
             ++slot.made;
@@ -379,6 +382,7 @@ private:
             return;
         }
         slot.castPending = true;
+        slot.cut = false;
         slot.castStartMs = _nowMs;
         _castCurrent = true;
         _castMade = false;
@@ -867,6 +871,34 @@ inline void CheckWords(Checker& checker)
     checker.Check(
         endOf({Event::StartCraft, Event::ReachSpot, Event::Update, Event::Reset}, VisitKind::Craft, VisitEnd::Reset),
         "casting at a reset: reset, the cast cancelled");
+
+    // A cast a fight cut (ED10b) ends as combat, not as a failed recipe or a missing station
+    std::vector<Event> const casting = {Event::StartCraft, Event::ReachSpot, Event::Update};
+    auto const then = [&casting](std::vector<Event> const& more)
+    {
+        std::vector<Event> events = casting;
+        events.insert(events.end(), more.begin(), more.end());
+        return events;
+    };
+    checker.Check(endOf(then({Event::CombatEnter, Event::CastFails, Event::Update, Event::CombatLeave, Event::Update}),
+                        VisitKind::Craft, VisitEnd::Combat),
+                  "a cast a fight cut, nothing made: combat");
+    std::vector<Event> cutHangs = then({Event::CombatEnter, Event::Update, Event::CombatLeave});
+    for (uint32_t i = 0; i * UPDATE_MS < CAST_BOUND_MS; ++i)
+        cutHangs.push_back(Event::Update);
+    checker.Check(endOf(cutHangs, VisitKind::Craft, VisitEnd::Combat), "a cut cast past its bound: combat");
+    checker.Check(endOf(then({Event::CombatEnter, Event::Update, Event::CombatLeave, Event::CastEnds, Event::Update,
+                              Event::CastFails, Event::Update}),
+                        VisitKind::Craft, VisitEnd::NoMaterials),
+                  "a cast made in a fight counts, and the next cast starts without the mark");
+    checker.Check(endOf({Event::StartCraft, Event::CombatEnter, Event::Update, Event::CombatLeave, Event::ReachSpot,
+                         Event::Update, Event::CastFails, Event::Update},
+                        VisitKind::Craft, VisitEnd::NoMaterials),
+                  "a fight before the cast marks nothing");
+    checker.Check(!CutByFight(VisitKind::Mail, true, true) && CutByFight(VisitKind::Craft, true, true) &&
+                      CutOr(true, VisitEnd::NoStation) == VisitEnd::Combat &&
+                      CutOr(false, VisitEnd::NoStation) == VisitEnd::NoStation,
+                  "only a craft visit's cast is cut; a cut fire cast ends combat");
 
     checker.Check(WithinVisitReach(VISIT_COMMAND_REACH_YARDS - 1.0f) && WithinVisitReach(VISIT_COMMAND_REACH_YARDS) &&
                       !WithinVisitReach(VISIT_COMMAND_REACH_YARDS + 1.0f),

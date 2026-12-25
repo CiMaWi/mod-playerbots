@@ -74,11 +74,10 @@ void ReadMailUnits(Player* bot, MailKnowledge& known)
     }
 }
 
-// The copper of delivered auction house mail the bot has not taken (auction WA3b, WA4b): what the house's notices of
-// its sales and of bids given back told it, and the items a won auction or an unsold listing sent back, each counted
-// once at its typical price, else its vendor price (a stack is counted as one unit: the mail lists its items without
-// their counts). The trip planner sends the bot to a mailbox for them. Mail a visit saw and left is in the seen
-// worth and left out, as is a mail left for unique copies the bot still holds (needs NR.7)
+// The copper of delivered auction house mail the bot has not taken (auction WA3b, WA4b): the money of its sales and of
+// bids given back, and the items of won auctions and unsold listings, each unit at its typical price, else its vendor
+// price. The trip planner sends the bot to a mailbox for them. Mail a visit saw and left counts in the seen worth
+// instead, and a mail left for unique copies the bot still holds counts nowhere (needs NR.7)
 uint32 AuctionCopperWaiting(Player* bot, MailKnowledge const& known)
 {
     time_t const now = GameTime::GetGameTime().count();
@@ -91,14 +90,18 @@ uint32 AuctionCopperWaiting(Player* bot, MailKnowledge const& known)
             continue;
         if (Listed(known.uniqueMails, mail->messageID) && HoldsOnlyHeldCopies(bot, *mail))
             continue;
-        uint64 copper = mail->money;
+        std::vector<MailGoods> goods;
         for (MailItemInfo const& info : mail->items)
         {
             AuctionIndex::ItemEntry const* entry = index ? index->Find(info.item_template) : nullptr;
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(info.item_template);
-            copper += entry && entry->typical.unitPrice ? entry->typical.unitPrice : proto ? proto->SellPrice : 0;
+            uint32 const each = entry && entry->typical.unitPrice ? entry->typical.unitPrice
+                                : proto                           ? proto->SellPrice
+                                                                  : 0;
+            Item const* item = bot->GetMItem(info.item_guid);
+            goods.push_back({each, item ? item->GetCount() : 0});
         }
-        waiting.push_back({mail->messageID, copper});
+        waiting.push_back({mail->messageID, AuctionMailCopper(mail->money, goods)});
     }
     return UnseenCopper(waiting, known.seenMails);
 }
@@ -175,6 +178,9 @@ void WatchVisits(PlayerbotAI* botAI)
     in.reached = visit.kind != VisitKind::Auction || !auction.tried.empty() || auction.buying;
     if (std::optional<VisitEnd> const end = WatchVisit(in))
         EndVisit(botAI, *end);
+    // The watch runs before the engine, so it sees the fight before the engine stops the cast
+    else if (CutByFight(visit.kind, visit.phase == VisitPhase::Await, in.inCombat))
+        botAI->bankMail.craftData.cut = true;
     // The items a master asked for are put in where the bot stands; such a bot need not run the strategy that steps the
     // other visits
     else if (visit.kind == VisitKind::GuildBank && visit.inPlace)
