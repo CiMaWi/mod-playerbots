@@ -518,7 +518,8 @@ std::string Areas(std::vector<AreaPoint> const& areas)
         parts.push_back(std::to_string(area.mapId) + ":" + std::to_string(std::lround(area.x)) + "," +
                         std::to_string(std::lround(area.y)) + " r=" + std::to_string(std::lround(area.radius)) +
                         " points=" + std::to_string(area.points) + " need=" + std::to_string(area.need) +
-                        " notTeams=" + std::to_string(area.notTeams) + " floors=" + std::to_string(area.floors.size()));
+                        " notTeams=" + std::to_string(area.notTeams) + " floors=" + std::to_string(area.floors.size()) +
+                        (area.rank ? " rank=" + std::to_string(area.rank) : ""));
     std::sort(parts.begin(), parts.end());
     std::string text;
     for (std::string const& part : parts)

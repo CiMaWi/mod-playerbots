@@ -10,6 +10,7 @@
 // median, merge, the column text, the book's event rules and its use from several threads.
 // Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg tests/quest-index-selftest.cpp
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -932,7 +933,7 @@ constexpr std::uint16_t HERBALISM = 182;
 
 bool CanUse(AreaPoint const& area, std::uint8_t team, std::vector<std::uint16_t> const& skills)
 {
-    return AreaUsable(area, team, [&skills](std::uint16_t id)
+    return AreaUsable(area, team, [&skills](std::uint16_t id, std::uint16_t)
                       { return std::find(skills.begin(), skills.end(), id) != skills.end(); });
 }
 
@@ -1156,6 +1157,90 @@ void SameAreas()
     Check(areas.size() == 3, "one point for other bots or with an own floor is another area");
 }
 
+// Questing-coverage: an item goal at the places of herbs and ore, which a skill at the lock's rank opens
+void GatherLocks()
+{
+    constexpr std::uint16_t MINING = 186;
+    QuestGather in;
+    auto const item = [&in](std::uint32_t quest, std::uint32_t entry)
+    {
+        QuestRecord record = Quest(quest, 5, 1);
+        record.objectives.push_back(Objective(ObjectiveKind::Item, entry, 4, POI_FIRST_ITEM));
+        in.quests.push_back(record);
+    };
+    auto const source = [&in](SourceKind kind, std::uint32_t entry, std::uint32_t itemId, float x,
+                              std::uint16_t skill = 0, std::uint16_t rank = 0, std::uint8_t friendlyTo = 0)
+    {
+        LootRow row;
+        row.lootId = entry;
+        row.item = itemId;
+        row.chance = 100.0f;
+        in.sources.tables[static_cast<std::size_t>(kind)].push_back(row);
+        in.sources.owners.push_back({kind, entry, entry});
+        SourceSpawn spawn{entry, kind == SourceKind::Object, MAP_A, x, x, 20.0f};
+        spawn.skill = skill;
+        spawn.rank = rank;
+        spawn.friendlyTo = friendlyTo;
+        in.sources.spawns.push_back(spawn);
+    };
+    // 1: veins of two ranks side by side (q466)
+    item(1, 9101);
+    source(SourceKind::Object, 6101, 9101, 1000.0f, MINING, 65);
+    source(SourceKind::Object, 6102, 9101, 1000.0f, MINING, 125);
+    // 2: a vein, or a chest for everybody
+    item(2, 9102);
+    source(SourceKind::Object, 6103, 9102, 2000.0f, MINING, 65);
+    source(SourceKind::Object, 6104, 9102, 3000.0f);
+    // 3: a hide, or a kill that is open to the Horde alone
+    item(3, 9103);
+    source(SourceKind::Skin, 5101, 9103, 4000.0f, SKINNING);
+    source(SourceKind::Corpse, 5102, 9103, 5000.0f, 0, 0, 1u << ALLIANCE);
+    // 4: a vein, and the item comes with the quest. 5: a kill of a creature that skinning also opens
+    item(4, 9101);
+    item(5, 9105);
+    source(SourceKind::Corpse, 5103, 9105, 6000.0f, SKINNING);
+
+    QuestIndex idx = QuestIndex::Build(in);
+    for (QuestRecord& quest : idx.quests)
+        if (quest.id == 4)
+            quest.objectives[0].given = true;
+    std::vector<AreaPoint> const& veins = idx.Find(1)->objectives[0].areas;
+    Check(
+        veins.size() == 2 && veins[0].need == MINING && veins[1].need == MINING && veins[0].rank + veins[1].rank == 190,
+        "gather locks: the veins of each rank are an area with its skill and rank");
+    auto const usable = [&idx](std::uint32_t quest, std::uint16_t value)
+    {
+        std::vector<AreaPoint> const& areas = idx.Find(quest)->objectives[0].areas;
+        return std::count_if(areas.begin(), areas.end(),
+                             [value](AreaPoint const& area)
+                             {
+                                 return AreaUsable(area, ALLIANCE, [value](std::uint16_t id, std::uint16_t rank)
+                                                   { return id == MINING && value >= rank; });
+                             });
+    };
+    Check(usable(1, 0) == 0 && usable(1, 1) == 0 && usable(1, 64) == 0, "gather locks: a new miner opens no vein");
+    Check(usable(1, 65) == 1 && usable(1, 125) == 2, "gather locks: a miner opens the veins of its rank");
+    auto const bars =
+        [&idx](std::uint32_t quest, std::uint8_t team, std::uint16_t skill, std::uint16_t value, std::uint32_t held = 0)
+    {
+        return SkillBars(
+            *idx.Find(quest), team,
+            [skill, value](std::uint16_t id, std::uint16_t rank) { return id == skill && value >= rank; },
+            [held](std::uint32_t, std::uint32_t count) { return held >= count; });
+    };
+    Check(bars(1, ALLIANCE, MINING, 0) && bars(1, ALLIANCE, HERBALISM, 300),
+          "skill bars: a goal of ore keeps out a bot that does not mine");
+    Check(bars(1, ALLIANCE, MINING, 64) && !bars(1, ALLIANCE, MINING, 65),
+          "skill bars: the rank of the lowest vein opens the goal");
+    Check(bars(1, ALLIANCE, MINING, 0, 3) && !bars(1, ALLIANCE, MINING, 0, 4),
+          "skill bars: a bot that holds the items needs no skill");
+    Check(!bars(2, ALLIANCE, MINING, 0), "skill bars: a chest for everybody keeps the goal open");
+    Check(bars(3, ALLIANCE, SKINNING, 0) && !bars(3, ALLIANCE, SKINNING, 1) && !bars(3, HORDE, SKINNING, 0),
+          "skill bars: a kill counts only for the side that can attack");
+    Check(!bars(4, ALLIANCE, MINING, 0), "skill bars: an item that comes with the quest needs no skill");
+    Check(!bars(5, ALLIANCE, SKINNING, 0), "skill bars: a corpse gives its loot without a skill");
+}
+
 int main()
 {
     QuestGather const input = Synthetic();
@@ -1169,6 +1254,7 @@ int main()
     Objectives(idx);
     Gates();
     SourcePlaces();
+    GatherLocks();
     RewardCounts();
     SameAreas();
     Hubs(idx);

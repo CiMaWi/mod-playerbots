@@ -172,7 +172,7 @@ Step StepOf(QuestIndex const& index, std::uint32_t quest, std::uint8_t team = AL
 {
     return Next(
         *index.Find(quest), {true, false}, [](std::int32_t) { return true; }, MAP, 0.0f, 0.0f, team,
-        [](std::uint16_t) { return true; }, {}, {}, [](std::vector<Candidate> const&) { return -1; });
+        [](std::uint16_t, std::uint16_t) { return true; }, {}, {}, [](std::vector<Candidate> const&) { return -1; });
 }
 
 bool Brings(QuestIndex const& index, std::uint32_t quest, BringHow how, std::uint32_t via, float x)
@@ -339,8 +339,8 @@ void Items()
                                              : log(slot);
         };
         return Next(
-            made, {true, false}, open, MAP, 0.0f, 0.0f, ALLIANCE, [](std::uint16_t) { return true; }, {}, {},
-            [](std::vector<Candidate> const&) { return -1; });
+            made, {true, false}, open, MAP, 0.0f, 0.0f, ALLIANCE, [](std::uint16_t, std::uint16_t) { return true; }, {},
+            {}, [](std::vector<Candidate> const&) { return -1; });
     };
     Check(stepWith(false, false).work == Work::Loot && stepWith(true, false).work == Work::Loot &&
               stepWith(true, false).place->x == 900.0f && stepWith(false, true).place->x == 100.0f,

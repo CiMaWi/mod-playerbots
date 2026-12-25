@@ -441,7 +441,7 @@ inline bool AsksItemsOnly(QuestRecord const& quest)
 
 // The next step. `open(poiIndex)` says whether the objective in that quest-log slot still needs progress, and
 // open(POI_NONE) whether the quest's exploration or event has not happened yet (one flag in the log for both);
-// `hasSkill(id)` whether the bot has a skill; `prefer(candidates)` is a planner's pick among the candidates (nearest
+// `hasSkill(id, rank)` as AreaUsable; `prefer(candidates)` is a planner's pick among the candidates (nearest
 // first), -1 for the nearest. `skip` is the place a stay with progress left (WT33b), passed over while the objective
 // has another; `tried` the places tried in this run without a target
 template <typename Open, typename HasSkill, typename Prefer>
@@ -544,8 +544,8 @@ inline Step NextEnder(QuestRecord const& quest, std::uint32_t mapId, float x, fl
             float const yards = std::hypot(area.x - x, area.y - y);
             if (next.act == Act::NoPlace)
                 next.act = Act::NoEnder;
-            if (AreaUsable(area, team, [](std::uint16_t) { return true; }) && !WasTried(tried, Key(i, a)) &&
-                (!next.place || yards < best))
+            if (AreaUsable(area, team, [](std::uint16_t, std::uint16_t) { return true; }) &&
+                !WasTried(tried, Key(i, a)) && (!next.place || yards < best))
             {
                 next = {Act::TurnIn, Work::Count, i, a, &area};
                 best = yards;

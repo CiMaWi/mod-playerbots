@@ -77,7 +77,7 @@ int32 ObjectiveAt(Player* bot, Quest const* quest, WorldPosition const& dest)
         return item >= 0 && item < QUEST_ITEM_OBJECTIVES_COUNT && quest->RequiredItemId[item] != 0 &&
                progress.ItemCount[item] < quest->RequiredItemCount[item];
     };
-    auto const hasSkill = [bot](uint16 skill) { return bot->HasSkill(skill); };
+    auto const hasSkill = [bot](uint16 skill, uint16 rank) { return bot->GetSkillValue(skill) >= rank; };
     // Nearest first from the order's place
     for (Planner::QuestPlaces::Place const& place : Planner::QuestPlaces::OpenPlaces(
              *record, dest.GetMapId(), dest.GetPositionX(), dest.GetPositionY(), static_cast<uint8>(bot->GetTeamId()),

@@ -224,6 +224,12 @@ void Table()
     add("breadcrumb to a missing target", "yes", [](QuestRecord& q) { q.breadcrumbFor = MISSING; });
     // The order: the first rule that fails is the answer; the plan's own rules before the game's answer
     add("rewarded and daily", "done", [](QuestRecord& q) { q.flags = QuestFlag::DAILY; }, Done({QUEST}));
+    // F-3: the core keeps a holiday's quest among the rewarded ones when the holiday comes again, and allows it
+    auto const holiday = [](QuestRecord& q) { q.holidayRuns = true; };
+    add("rewarded at an earlier holiday, in the answer", "yes", holiday, Done({QUEST}));
+    add("rewarded at this holiday, left out of the answer", "done", holiday, Lists{{QUEST}, {}, {}, {}});
+    add("rewarded, in the answer without a holiday", "done", same, Lists{{QUEST}, {}, {}, {QUEST}});
+    add("rewarded holiday quest in the log", "in_log", holiday, Lists{{QUEST}, {QUEST}, {}, {QUEST}});
     add("in the log and rewarded", "done", same, Lists{{QUEST}, {QUEST}, {}, {QUEST}});
     add("given up and daily", "given_up", [](QuestRecord& q) { q.flags = QuestFlag::DAILY; }, GaveUp({QUEST}));
     add("daily left out of the answer", "repeatable", [](QuestRecord& q) { q.flags = QuestFlag::DAILY; }, Answered({}));
@@ -1061,6 +1067,35 @@ void CraftChoice()
     Check(!without && Take::Holds(bot.takeable, OTHER), "craft quest: the grey one is in the answer");
 }
 
+// Questing-coverage: a goal of standing (the core's RepObjective) the bot cannot meet keeps it from the quest
+void Standings()
+{
+    constexpr std::uint32_t FOE = 4647;       // its kill raises the standing
+    constexpr std::uint32_t STRANGER = 4632;  // its kill does not
+    constexpr std::int32_t FRIENDLY = 3000;
+    auto const inReach = [](QuestRecord const& quest, std::int32_t standing)
+    { return Take::StandingInReach(quest, standing, FRIENDLY, [](std::uint32_t entry) { return entry == FOE; }); };
+    auto const goal = [](ObjectiveKind kind, std::uint32_t target, std::vector<std::uint32_t> seek = {})
+    {
+        QuestRecord quest = Plain(QUEST);
+        quest.objectives.push_back({kind, target, 5, 0, {}});
+        quest.objectives.back().seek = std::move(seek);
+        return quest;
+    };
+    QuestRecord const alone = Plain(QUEST);
+    Check(!inReach(alone, FRIENDLY - 1) && inReach(alone, FRIENDLY),
+          "standing: a quest of standing alone is open only with the standing (q1367)");
+    Check(inReach(goal(ObjectiveKind::Kill, FOE), 0) && !inReach(goal(ObjectiveKind::Kill, STRANGER), 0),
+          "standing: the quest's own kills raise it, other kills do not");
+    Check(inReach(goal(ObjectiveKind::Item, 6083, {STRANGER, FOE}), 0) &&
+              !inReach(goal(ObjectiveKind::Item, 4392, {STRANGER}), 0) && !inReach(goal(ObjectiveKind::Item, FOE), 0),
+          "standing: the kills for an item raise it, an item's number is no creature");
+    QuestRecord given = goal(ObjectiveKind::Item, 6083, {FOE});
+    given.objectives[0].given = true;
+    Check(!inReach(given, 0) && !inReach(goal(ObjectiveKind::Object, FOE), 0),
+          "standing: an item that comes with the quest and an object need no kill");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -1070,6 +1105,7 @@ int main(int argc, char** argv)
     ObjectiveQuests();
     SuppliedQuests();
     CraftChoice();
+    Standings();
     GameAnswer();
     Colours();
     GeneratedCases(seed);

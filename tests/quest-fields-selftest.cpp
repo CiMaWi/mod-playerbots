@@ -626,7 +626,7 @@ void CraftQuest()
         auto const calling = [&](std::uint32_t craftQuest)
         {
             return QuestsNear(index, ready, 0, 20, craftQuest, ALONE, {}, {}, Planner::Place{MAP_A, 0.0f, 0.0f, 0.0f},
-                              50.0f, [](std::uint16_t) { return true; });
+                              50.0f, [](std::uint16_t, std::uint16_t) { return true; });
         };
         Check(calling(0) == (level >= 25 ? 0u : 2u) && calling(CHOSEN) == (level >= 25 ? 1u : 2u),
               what + "its hand-in calls the bot back");

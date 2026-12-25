@@ -223,8 +223,8 @@ Step StepOf(QuestRecord const& quest, Open open, std::vector<PlaceKey> const& tr
             std::uint32_t mapId = MAP)
 {
     return Next(
-        quest, LogState{true, false}, open, mapId, x, y, ALLIANCE, [](std::uint16_t) { return true; }, tried, NO_SKIP,
-        [](std::vector<Candidate> const&) { return -1; });
+        quest, LogState{true, false}, open, mapId, x, y, ALLIANCE, [](std::uint16_t, std::uint16_t) { return true; },
+        tried, NO_SKIP, [](std::vector<Candidate> const&) { return -1; });
 }
 
 using WorkFn = std::function<Work(QuestObjective const&)>;
@@ -262,7 +262,7 @@ struct Impl
 
 bool RealStall(QuestRecord const& quest, std::vector<PlaceKey> const& tried, PlaceKey key)
 {
-    return PlaceStallTries(quest, MAP, ALLIANCE, [](std::uint16_t) { return true; }, tried, key);
+    return PlaceStallTries(quest, MAP, ALLIANCE, [](std::uint16_t, std::uint16_t) { return true; }, tried, key);
 }
 
 Impl const REAL{[](QuestObjective const& objective) { return WorkOf(objective); },

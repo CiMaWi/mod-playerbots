@@ -764,5 +764,6 @@ bool NewRpgDoQuestAction::StallTriesPlace(NewRpgInfo::DoQuest const& data) const
     Player* const player = bot;
     return !record || Planner::QuestExec::PlaceStallTries(
                           *record, bot->GetMapId(), static_cast<uint8>(bot->GetTeamId()),
-                          [player](uint16 skill) { return player->HasSkill(skill); }, data.tried, data.place);
+                          [player](uint16 skill, uint16 rank) { return player->GetSkillValue(skill) >= rank; },
+                          data.tried, data.place);
 }

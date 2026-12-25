@@ -95,7 +95,7 @@ inline AreaPoint const* TurnInPlace(QuestRecord const& quest, std::uint32_t mapI
 {
     for (QuestObjective const& objective : quest.objectives)
         if (objective.kind == ObjectiveKind::Turnin)
-            return PlaceOf(objective, mapId, x, y, team, [](std::uint16_t) { return true; }, yardsOut);
+            return PlaceOf(objective, mapId, x, y, team, [](std::uint16_t, std::uint16_t) { return true; }, yardsOut);
     return nullptr;
 }
 

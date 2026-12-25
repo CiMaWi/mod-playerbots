@@ -652,8 +652,7 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
 // Needs-and-errands-4 NQ1 (plan 3.2): the quests of the log that call the bot back to a place: a usable hand-in, or a
 // usable open objective area, on the place's map within `reach` yards (2D). A quest counts once. The route's filters
 // hold (Needs): a given-up, red or refused quest, one whose hand-in only a group reaches, and a group quest of a lone
-// bot whose strength (`party`) does not hold against it call it nowhere. `hasSkill(id)` says whether the bot has the
-// skill an area needs (AreaUsable)
+// bot whose strength (`party`) does not hold against it call it nowhere. `hasSkill(id, rank)` as AreaUsable
 template <typename HasSkill>
 std::uint32_t QuestsNear(QuestIndex const& index, std::span<QuestSlot const> log, std::uint8_t team, std::uint8_t level,
                          std::uint32_t craftQuest, std::uint32_t groupSize, EliteQuest::Party const& party,

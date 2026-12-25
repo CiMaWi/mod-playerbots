@@ -150,6 +150,7 @@ struct AreaPoint
     // one of them and not the area's own point)
     std::uint32_t trigger{0};
     std::vector<std::uint64_t> floors{};  // FloorKey per point
+    std::uint16_t rank{0};                // the value of the skill `need` that opens its objects; 0: any
 };
 
 // An objective floor's key (NodeTargetKind::Floor): the quest, its POI's id and the point's index in it
@@ -179,11 +180,13 @@ inline char const* PlaceFromName(PlaceFrom from) { return PLACE_FROM_NAMES[stati
 // fraction of a percent). A tuning value, read from the census (WT32b)
 constexpr float SOURCE_CHANCE_FLOOR = 0.02f;
 
-// Whether a bot of this team that has these skills can use the area. `hasSkill(id)` says whether it has the skill
+// Whether a bot of this team that has these skills can use the area. `hasSkill(id, rank)` says whether the bot has the
+// skill at the rank (1 or more)
 template <typename HasSkill>
 bool AreaUsable(AreaPoint const& area, std::uint8_t team, HasSkill hasSkill)
 {
-    return (!area.need || hasSkill(area.need)) && !(area.notTeams & (1u << (team & 1u)));
+    return (!area.need || hasSkill(area.need, std::max<std::uint16_t>(area.rank, 1))) &&
+           !(area.notTeams & (1u << (team & 1u)));
 }
 
 // WT35a: the source kinds of an item objective (a bit per SourceKind) and the creatures its seek looks for. Both
@@ -289,7 +292,7 @@ struct QuestObjective
     std::uint32_t target{0};  // creature, gameobject or item entry; the area trigger for Explore; 0 for Turnin
     std::uint32_t count{0};
     std::int32_t poiIndex{POI_NONE};
-    std::vector<AreaPoint> areas;  // largest first, at most MAX_OBJECTIVE_AREAS per requirement class (skill, side)
+    std::vector<AreaPoint> areas;  // largest first, at most MAX_OBJECTIVE_AREAS per class (skill, rank, side)
     PlaceFrom placeFrom{PlaceFrom::None};
     bool polygon{false};          // WT33b: its slot has a POI polygon, floored or not (the census, the poionly list)
     std::uint8_t sourceKinds{0};  // WT35a: an item objective's, SourceKindsOf
@@ -436,6 +439,26 @@ struct QuestRecord
     // database allows more; the one test of the take set (FillTakeable) and the accept (OfferOf)
     bool AllowsRaces(std::uint32_t botRaceMask) const { return !raceMask || (raceMask & botRaceMask); }
 };
+
+// Whether a skill the bot lacks keeps it from an item goal: every place its side may use asks one. `hasSkill(id, rank)`
+// as AreaUsable; `holds(item, count)` says whether the bot has the items already
+template <typename HasSkill, typename Holds>
+bool SkillBars(QuestRecord const& quest, std::uint8_t team, HasSkill hasSkill, Holds holds)
+{
+    auto const usable = [team](QuestObjective const& objective, auto const& skills)
+    {
+        return std::any_of(objective.areas.begin(), objective.areas.end(),
+                           [team, &skills](AreaPoint const& area) { return AreaUsable(area, team, skills); });
+    };
+    auto const anySkill = [](std::uint16_t, std::uint16_t) { return true; };
+    return std::any_of(quest.objectives.begin(), quest.objectives.end(),
+                       [&](QuestObjective const& objective)
+                       {
+                           return objective.kind == ObjectiveKind::Item && !objective.given &&
+                                  usable(objective, anySkill) && !usable(objective, hasSkill) &&
+                                  !holds(objective.target, objective.count);
+                       });
+}
 
 // Quest givers and enders standing together
 struct QuestCamp
@@ -697,8 +720,8 @@ inline bool AreaFirst(AreaPoint const& a, AreaPoint const& b)
 // Whether two areas are the same place for the same bots. Creatures that share their spawns give the same place each
 inline bool SamePlace(AreaPoint const& a, AreaPoint const& b)
 {
-    return std::tie(a.mapId, a.x, a.y, a.z, a.need, a.notTeams, a.ender, a.enderObject, a.trigger, a.floors) ==
-           std::tie(b.mapId, b.x, b.y, b.z, b.need, b.notTeams, b.ender, b.enderObject, b.trigger, b.floors);
+    return std::tie(a.mapId, a.x, a.y, a.z, a.need, a.rank, a.notTeams, a.ender, a.enderObject, a.trigger, a.floors) ==
+           std::tie(b.mapId, b.x, b.y, b.z, b.need, b.rank, b.notTeams, b.ender, b.enderObject, b.trigger, b.floors);
 }
 
 // The largest places, each once
@@ -1106,10 +1129,11 @@ private:
         };
 
         // WT32b: an item's places are the spawns of its sources above the chance floor, clustered per requirement
-        // class (skill, side) so a reader can drop the ones its bot cannot use. Friendly to both sides: no place
+        // class (skill, rank, side) so a reader can drop the ones its bot cannot use. Friendly to both sides: no place
         struct Spot
         {
             std::uint16_t need;
+            std::uint16_t rank;
             std::uint8_t notTeams;
             std::uint32_t mapId;
             float x;
@@ -1134,20 +1158,23 @@ private:
                     std::uint8_t const notTeams = isObject ? 0 : spawn->friendlyTo;
                     if (notTeams == TEAM_BOTH)
                         continue;
-                    spots.push_back({source.kind == SourceKind::Skin ? spawn->skill : std::uint16_t{0}, notTeams,
-                                     spawn->mapId, spawn->x, spawn->y, spawn->z});
+                    // A corpse gives its loot without the skill that skins it
+                    bool const asks = source.kind != SourceKind::Corpse && spawn->skill;
+                    spots.push_back({asks ? spawn->skill : std::uint16_t{0}, asks ? spawn->rank : std::uint16_t{0},
+                                     notTeams, spawn->mapId, spawn->x, spawn->y, spawn->z});
                 }
             }
             std::sort(spots.begin(), spots.end(),
                       [](Spot const& a, Spot const& b)
                       {
-                          return std::tie(a.need, a.notTeams, a.mapId, a.x, a.y, a.z) <
-                                 std::tie(b.need, b.notTeams, b.mapId, b.x, b.y, b.z);
+                          return std::tie(a.need, a.rank, a.notTeams, a.mapId, a.x, a.y, a.z) <
+                                 std::tie(b.need, b.rank, b.notTeams, b.mapId, b.x, b.y, b.z);
                       });
             for (std::size_t i = 0; i < spots.size();)
             {
                 std::size_t j = i;
-                while (j < spots.size() && spots[j].need == spots[i].need && spots[j].notTeams == spots[i].notTeams)
+                while (j < spots.size() && spots[j].need == spots[i].need && spots[j].rank == spots[i].rank &&
+                       spots[j].notTeams == spots[i].notTeams)
                     ++j;
                 std::vector<AreaPoint> klass;
                 for (std::vector<std::uint32_t> const& group :
@@ -1165,6 +1192,7 @@ private:
                                                         return std::make_tuple(t.x, t.y, t.z);
                                                     });
                     area.need = spots[i].need;
+                    area.rank = spots[i].rank;
                     area.notTeams = spots[i].notTeams;
                     klass.push_back(area);
                 }

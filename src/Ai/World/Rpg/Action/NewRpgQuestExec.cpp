@@ -158,7 +158,7 @@ bool NextQuestStep(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest const& d
     Player* const player = bot;
     auto const open = [player, quest, progress](int32 slot)
     { return progress && Planner::LogSlotOpen(player, quest, *progress, slot); };
-    auto const hasSkill = [player](uint16 skill) { return player->HasSkill(skill); };
+    auto const hasSkill = [player](uint16 skill, uint16 rank) { return player->GetSkillValue(skill) >= rank; };
     Planner::QuestPlaces::Skip skip;
     if (data.left != WorldPosition())
         skip = {true, data.left.GetPositionX(), data.left.GetPositionY()};

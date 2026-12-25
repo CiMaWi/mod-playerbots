@@ -141,8 +141,8 @@ template <typename Open>
 Step RealStep(Situation const& s, Open open, std::vector<PlaceKey> const& tried)
 {
     return Next(
-        s.quest, Log(s), open, s.mapId, s.x, s.y, s.team, [](std::uint16_t) { return true; }, tried, s.skip,
-        [&s](std::vector<Candidate> const& candidates) { return PlanPick(s, candidates); });
+        s.quest, Log(s), open, s.mapId, s.x, s.y, s.team, [](std::uint16_t, std::uint16_t) { return true; }, tried,
+        s.skip, [&s](std::vector<Candidate> const& candidates) { return PlanPick(s, candidates); });
 }
 
 Step Real(Situation const& s)
@@ -199,7 +199,7 @@ Maker const STICKY = []
         {
             Step const step = Next(
                 s.quest, Log(s), [&s](std::int32_t slot) { return SlotOpen(s, slot); }, s.mapId, s.x, s.y, s.team,
-                [](std::uint16_t) { return true; }, s.tried, s.skip,
+                [](std::uint16_t, std::uint16_t) { return true; }, s.tried, s.skip,
                 [&s, last](std::vector<Candidate> const& candidates)
                 {
                     for (std::size_t i = 0; i < candidates.size(); ++i)

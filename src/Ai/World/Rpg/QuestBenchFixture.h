@@ -35,7 +35,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 19;          // 19: the class quest a repeatable quest's reward starts
+constexpr std::uint32_t FORMAT = 20;          // 20: the rank that a source's lock and an area ask
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -51,7 +51,8 @@ void Fields(Io& io, S& s)
 template <typename Io, Is<AreaPoint> S>
 void Fields(Io& io, S& s)
 {
-    io(s.mapId, s.x, s.y, s.z, s.radius, s.points, s.need, s.notTeams, s.ender, s.enderObject, s.trigger, s.floors);
+    io(s.mapId, s.x, s.y, s.z, s.radius, s.points, s.need, s.notTeams, s.ender, s.enderObject, s.trigger, s.floors,
+       s.rank);
 }
 
 template <typename Io, Is<TalkCredit> S>
@@ -244,7 +245,7 @@ void Fields(Io& io, S& s)
 template <typename Io, Is<SourceSpawn> S>
 void Fields(Io& io, S& s)
 {
-    io(s.entry, s.isObject, s.mapId, s.x, s.y, s.z, s.skill, s.friendlyTo);
+    io(s.entry, s.isObject, s.mapId, s.x, s.y, s.z, s.skill, s.friendlyTo, s.rank);
 }
 
 template <typename Io, Is<SourceGather> S>
