@@ -350,6 +350,38 @@ void GoldForTheMount()
     Check(later.TakeMountGold().empty() && later.View().empty(), "a deleted bot leaves no row behind");
 }
 
+// The sponsor's word of its mail comes after the order's end
+void GoldForAnOrderThatIsOver()
+{
+    uint32_t now = T0;
+    Ledger ledger(now);
+    ledger.Put(Gift(1, 2, 0), now);
+    uint32_t const id = OnlyId(ledger);
+    ledger.LowerGold(1, 0, now);
+    Check(!ledger.Tell(id, 2, Event::ProductSent, now) && ledger.MayBeGiven(1, true), "its own word comes too late");
+    ledger.TakeDeletes();
+    ledger.MailGold(1, 5000, now);
+    Check(ledger.HasWrites() && ledger.IsViewStale() && ledger.View().at(1).mountGold == 5000,
+          "the gold counts all the same");
+    std::vector<std::pair<uint32_t, uint32_t>> const rows = ledger.TakeMountGold();
+    Check(rows.size() == 1 && rows[0] == std::pair<uint32_t, uint32_t>{1, 5000}, "and is written");
+    now += 2 * DAY;
+    Check(!ledger.MayBeGiven(1, true) && ledger.Put(Gift(1, 3, 0), now) == Ask::TooMany, "so it is given once");
+
+    ledger.Put(Gift(4, 2, 0), now);
+    ledger.MailGold(4, 5000, now);
+    Check(!ledger.Size() && !ledger.MayBeGiven(4, true), "a second gift of gold asked since ends");
+
+    ledger.Put(Gift(5, 2, 0), now);
+    ledger.LowerGold(5, 3000, now);
+    ledger.Tell(OnlyId(ledger), 2, Event::ProductSent, now);
+    ledger.MailGold(5, 5000, now);
+    Check(ledger.View().at(5).mountGold == 5000, "the sum that was mailed counts, not a later lower one");
+    ledger.Put(Gift(6, 2, 100), now + DAY);
+    ledger.MailGold(6, 5000, now + DAY);
+    Check(ledger.Size() == 1, "a gift of a thing goes on");
+}
+
 void PayingForGifts()
 {
     Ledger ledger(T0);
@@ -662,6 +694,7 @@ int main()
     AskingAgain();
     Giving();
     GoldForTheMount();
+    GoldForAnOrderThatIsOver();
     PayingForGifts();
     Restarting();
     Servers();

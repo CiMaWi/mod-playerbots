@@ -125,10 +125,10 @@ uint32 GuildOrderBoard::Age(uint32 bot, uint32 seconds, uint32 now)
     return aged;
 }
 
-void GuildOrderBoard::Push(uint32 order, uint32 bot, GuildOrderRules::Event event)
+void GuildOrderBoard::Push(uint32 order, uint32 bot, GuildOrderRules::Event event, MountGold gold)
 {
     std::lock_guard<std::mutex> const lock(_wordsLock);
-    _words.push_back({order, bot, event});
+    _words.push_back({order, bot, event, gold});
     _wordsQueued.store(true, std::memory_order_relaxed);
 }
 
@@ -142,7 +142,13 @@ void GuildOrderBoard::TakeWords(uint32 now)
     }
 
     for (Word const& word : taken)
+    {
         _ledger.Tell(word.order, word.bot, word.event, now);
+        // A receiver deleted meanwhile leaves no row behind
+        if (word.gold.copper &&
+            sCharacterCache->HasCharacterCacheEntry(ObjectGuid::Create<HighGuid::Player>(word.gold.receiver)))
+            _ledger.MailGold(word.gold.receiver, word.gold.copper, now);
+    }
 }
 
 void GuildOrderBoard::Update(uint32 now, std::function<bool(uint32)> const& inBook)

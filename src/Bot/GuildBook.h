@@ -196,7 +196,10 @@ public:
     // World thread, a fixture: the bot's open orders have run `seconds` longer; the number of them
     uint32 AgeOrders(uint32 bot, uint32 seconds);
     // Any thread (the bot's own): GuildOrderBoard::Push
-    void TellOrder(uint32 order, uint32 bot, GuildOrderRules::Event event) { _orders.Push(order, bot, event); }
+    void TellOrder(uint32 order, uint32 bot, GuildOrderRules::Event event, GuildOrderBoard::MountGold gold = {})
+    {
+        _orders.Push(order, bot, event, gold);
+    }
 
     // World thread. The bot stands at a guild master: it does there what it has to do (Guilds::MasterTaskOf), through
     // the core's handlers and for its own money

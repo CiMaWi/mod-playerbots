@@ -56,7 +56,7 @@ struct GiftBuyout
 // buy list (Planner::BuyListOf): those draw the bot into a trip and claim its gold, and nobody travels for a gift
 std::optional<GiftBuyout> NextGiftBuyout(Player* bot, BankMail::AuctionVisitData const& visit,
                                          AuctionIndex::Snapshot const& index, uint8 houseId);
-// The core took the buyout
+// The core took the buyout, or the mail of gold; copper without the postage
 void NoteGiftPaid(Player const* bot, uint64 copper);
 }  // namespace Guilds
 

@@ -279,6 +279,14 @@ struct TownRun
 
 struct GuildBankState;  // GuildBankVisit.h
 
+// A guild order's mail that was queued without a clear answer of the core
+struct UnansweredSend
+{
+    MailSendOrder send;
+    uint32 moneyBefore{0};  // the bot's copper when it was queued
+    uint32 tick{0};         // the world tick (game time ms) it was queued in
+};
+
 struct BotBankMail
 {
     MailKnowledge mail;
@@ -286,8 +294,11 @@ struct BotBankMail
     VisitState visit;  // the one visit the driver runs (Visit.h), of any kind
     MailVisitData mailData;
     MailSendResult lastSend;  // None again when a visit with a new order begins; it outlives a reset
-    // Guilds WGU4c: a guild order's mail whose send ended unanswered, until the bags show whether it went
-    std::optional<MailSendOrder> unansweredOrder;
+    // Guilds WGU4c: until the bags or the purse show whether it went
+    std::optional<UnansweredSend> unansweredOrder;
+    // Guilds WGU5c: the gift of gold the bot mailed last. It has no item whose absence would stop a second mail while
+    // the published orders still show it
+    uint32 goldOrderSent{0};
     BankVisitData bankData;
     CraftVisitData craftData;
     AuctionVisitData auctionData;

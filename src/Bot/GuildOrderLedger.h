@@ -211,6 +211,16 @@ public:
         return true;
     }
 
+    // Gold for its first mount is on its way to the bot, after the word that filled its order. It counts also when the
+    // order had ended before, and another one asked since ends
+    void MailGold(uint32_t bot, uint32_t copper, uint32_t now)
+    {
+        LowerGold(bot, 0, now);
+        _mountGold[bot] = copper;
+        _mountGoldDirty.insert(bot);
+        _viewStale = true;
+    }
+
     // A sponsor paid for a gift. It counts whatever comes of the order
     void AddGiven(uint32_t sponsor, uint64_t copper, uint32_t now)
     {

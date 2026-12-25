@@ -41,7 +41,8 @@ struct OrderMail
     std::optional<SplitOff> split;
 };
 
-// The first mail owed that is not one of `tried`, and that the bags and the purse allow now
+// At the mailbox: the first mail owed that is not one of `tried`, and that the bags and the purse allow now. A sponsor
+// that may not pay its gift of gold any more gives it up here
 std::optional<OrderMail> NextOrderMail(PlayerbotAI* botAI, std::vector<uint32> const& tried);
 // The bot has something to do at a mailbox for an order: a mail owed, or an unopened one of an order in its box
 bool HasOrderMail(PlayerbotAI* botAI);

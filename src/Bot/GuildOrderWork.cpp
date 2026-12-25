@@ -7,17 +7,23 @@
 #include "GuildOrderWork.h"
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
 
+#include "AuctionBuyList.h"
+#include "AuctionVisit.h"
 #include "Bag.h"
 #include "BankMailState.h"
+#include "BotTraitMgr.h"
 #include "CraftRecord.h"
 #include "CraftRules.h"
 #include "GameTime.h"
 #include "GuildBankStore.h"
 #include "GuildBook.h"
+#include "GuildGiftRules.h"
+#include "GuildGiftVisit.h"
 #include "GuildOrderBoard.h"
 #include "InventorySlots.h"
 #include "Item.h"
@@ -152,14 +158,48 @@ void ForEachBagSlot(Player const* bot, Visitor&& visit)
         }
 }
 
-std::string SubjectOf(OrderMark const& mark)
+std::string SubjectOf(Order const& order, Leg leg)
 {
     PlayerbotTextMgr& texts = PlayerbotTextMgr::instance();
     std::string const text =
-        mark.leg == Leg::Materials ? texts.GetBotTextOrDefault("mail_order_materials", "Materials for you", {})
-        : mark.leg == Leg::Product ? texts.GetBotTextOrDefault("mail_order_product", "Made for you", {})
+        IsGoldGift(order)          ? texts.GetBotTextOrDefault("mail_order_mount", "For your first mount", {})
+        : order.kind == Kind::Gift ? texts.GetBotTextOrDefault("mail_order_gift", "A gift for you", {})
+        : leg == Leg::Materials    ? texts.GetBotTextOrDefault("mail_order_materials", "Materials for you", {})
+        : leg == Leg::Product      ? texts.GetBotTextOrDefault("mail_order_product", "Made for you", {})
                                    : texts.GetBotTextOrDefault("mail_order_back", "Your materials back", {});
-    return text + " " + WriteMark(mark);
+    return text + " " + WriteMark({order.id, leg});
+}
+
+// The mail of a gift of gold: what its receiver still misses. Away from the mailbox the purse alone is asked, as the
+// bot's own needs cost much to read; there the sponsor is judged again, and gives the order up when it may not pay
+std::optional<OrderMail> GoldMailOf(PlayerbotAI* botAI, Order const& order, BotOrders const& orders,
+                                    std::string const& mateName, bool atMailbox)
+{
+    Player const* bot = botAI->GetBot();
+    if (mateName.empty())
+        return std::nullopt;
+
+    OrderMail mail;
+    mail.order = order.id;
+    mail.send.receiver = order.asker;
+    mail.send.receiverName = mateName;
+    mail.send.money = order.money;
+    mail.send.subject = SubjectOf(order, Leg::Product);
+    mail.send.order = order.id;
+    if (!atMailbox)
+        return BankMail::SendCost(0, order.money) <= bot->GetMoney() ? std::optional(mail) : std::nullopt;
+
+    uint64 const kept = BankMail::MarketKeptNow(botAI);
+    // Its needs are not known yet
+    if (kept == std::numeric_limits<uint64>::max())
+        return std::nullopt;
+    mail.send.money = GuildGiftRules::PayNow(order, order.money, AuctionRules::Spendable(bot->GetMoney(), kept, 0),
+                                             orders.given.Today(static_cast<uint32>(GameTime::GetGameTime().count())),
+                                             BotTraitMgr::instance().Trait(GuidOf(bot), TraitRules::Trait::Generosity));
+    if (mail.send.money)
+        return mail;
+    GuildBook::Instance().TellOrder(order.id, GuidOf(bot), GuildOrderRules::Event::GaveUp);
+    return std::nullopt;
 }
 
 // The mail of a duty as the bags and the purse allow it now
@@ -194,23 +234,48 @@ std::optional<OrderMail> MailOf(Player const* bot, Order const& order, Work cons
     mail.send.receiver = work.mate;
     mail.send.receiverName = mateName;
     mail.send.items = parcel.items;
-    mail.send.subject = SubjectOf({order.id, leg});
+    mail.send.subject = SubjectOf(order, leg);
     mail.send.order = order.id;
     return mail;
 }
 
-// A send whose visit ended before the core's answer: the bags say now whether it went. A queued packet waits while the
-// bot teleports
+// The mail went. The gold counts even when its order ended meanwhile, so nobody is given it twice
+void TellSent(PlayerbotAI* botAI, BankMail::MailSendOrder const& sent)
+{
+    Player const* bot = botAI->GetBot();
+    GuildOrderRules::Event const event = EventOf(ReadMark(sent.subject).leg);
+    if (!sent.money)
+    {
+        GuildBook::Instance().TellOrder(sent.order, GuidOf(bot), event);
+        return;
+    }
+    botAI->bankMail.goldOrderSent = sent.order;
+    GuildBook::Instance().TellOrder(sent.order, GuidOf(bot), event, {sent.receiver, sent.money});
+    NoteGiftPaid(bot, sent.money);
+}
+
+// A send without the core's clear answer: the bags, or for gold the purse, say now whether it went. A queued packet
+// waits for the drain after its tick, and while the bot teleports
 void SettleUnanswered(PlayerbotAI* botAI, Player const* bot)
 {
-    std::optional<BankMail::MailSendOrder>& open = botAI->bankMail.unansweredOrder;
-    if (!open || bot->IsBeingTeleported())
+    std::optional<BankMail::UnansweredSend>& open = botAI->bankMail.unansweredOrder;
+    if (!open || bot->IsBeingTeleported() || open->tick == static_cast<uint32>(GameTime::GetGameTimeMS().count()))
         return;
-    bool const gone = std::none_of(open->items.begin(), open->items.end(), [bot](uint32 item)
-                                   { return bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(item)); });
-    if (gone)
-        GuildBook::Instance().TellOrder(open->order, GuidOf(bot), EventOf(ReadMark(open->subject).leg));
+    std::vector<uint32> const& items = open->send.items;
+    auto const gone = std::count_if(items.begin(), items.end(), [bot](uint32 item)
+                                    { return !bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(item)); });
+    if (BankMail::MayHaveGone(static_cast<uint32>(items.size()), static_cast<uint32>(gone), open->moneyBefore,
+                              bot->GetMoney()))
+        TellSent(botAI, open->send);
     open.reset();
+}
+
+// The order's gold is sent, or may be: the view may still show the order
+bool IsGoldOut(PlayerbotAI* botAI, Order const& order)
+{
+    BankMail::BotBankMail const& state = botAI->bankMail;
+    return IsGoldGift(order) && (state.goldOrderSent == order.id ||
+                                 (state.unansweredOrder && state.unansweredOrder->send.order == order.id));
 }
 
 // Each open order of the bot with its work, until `visit` says stop. One it cannot make is given up at any look, so
@@ -221,21 +286,41 @@ void ForEachWork(PlayerbotAI* botAI, Visitor&& visit)
     Player* bot = botAI ? botAI->GetBot() : nullptr;
     if (!bot || !botAI->KeepsPossessions())
         return;
+    SettleUnanswered(botAI, bot);
     std::shared_ptr<BotOrders const> const orders = OrdersOf(GuidOf(bot));
     if (orders->asked.empty() && orders->toMake.empty())
         return;
     std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
     if (!index)
         return;
-    SettleUnanswered(botAI, bot);
     for (OrderWork const& share : SharesOf(botAI, *orders, *index))
     {
+        if (IsGoldOut(botAI, *share.order))
+            continue;
         Work const work = WorkOn(botAI, bot, share, *index);
         if (work.duty.kind == Duty::Kind::GiveUp)
             GuildBook::Instance().TellOrder(share.order->id, GuidOf(bot), GuildOrderRules::Event::GaveUp);
         if (!visit(bot, *orders, *share.order, work))
             return;
     }
+}
+
+std::optional<OrderMail> FindOrderMail(PlayerbotAI* botAI, std::vector<uint32> const& tried, bool atMailbox)
+{
+    std::optional<OrderMail> next;
+    ForEachWork(
+        botAI,
+        [&](Player* bot, BotOrders const& orders, Order const& order, Work const& work)
+        {
+            if (work.duty.kind != Duty::Kind::Send || std::find(tried.begin(), tried.end(), order.id) != tried.end())
+                return true;
+            auto const found = orders.names.find(work.mate);
+            std::string const name = found != orders.names.end() ? found->second : std::string();
+            next =
+                IsGoldGift(order) ? GoldMailOf(botAI, order, orders, name, atMailbox) : MailOf(bot, order, work, name);
+            return !next;
+        });
+    return next;
 }
 }  // namespace
 
@@ -272,18 +357,7 @@ uint32 MailableInBags(Player const* bot, uint32 entry)
 
 std::optional<OrderMail> NextOrderMail(PlayerbotAI* botAI, std::vector<uint32> const& tried)
 {
-    std::optional<OrderMail> next;
-    ForEachWork(
-        botAI,
-        [&](Player* bot, BotOrders const& orders, Order const& order, Work const& work)
-        {
-            if (work.duty.kind != Duty::Kind::Send || std::find(tried.begin(), tried.end(), order.id) != tried.end())
-                return true;
-            auto const name = orders.names.find(work.mate);
-            next = MailOf(bot, order, work, name != orders.names.end() ? name->second : std::string());
-            return !next;
-        });
-    return next;
+    return FindOrderMail(botAI, tried, true);
 }
 
 bool HasOrderMail(PlayerbotAI* botAI)
@@ -291,6 +365,8 @@ bool HasOrderMail(PlayerbotAI* botAI)
     Player const* bot = botAI ? botAI->GetBot() : nullptr;
     if (!bot || !botAI->KeepsPossessions())
         return false;
+    // Also once the order is over: gold that went counts
+    SettleUnanswered(botAI, bot);
     std::shared_ptr<BotOrders const> const orders = OrdersOf(GuidOf(bot));
     if (orders->asked.empty() && orders->toMake.empty())
         return false;
@@ -306,7 +382,7 @@ bool HasOrderMail(PlayerbotAI* botAI)
             (FindOrder(orders->toMake, facts.mark.order) || FindOrder(orders->asked, facts.mark.order)))
             return true;
     }
-    return NextOrderMail(botAI, {}).has_value();
+    return FindOrderMail(botAI, {}, false).has_value();
 }
 
 void NoteOrderSend(PlayerbotAI* botAI, BankMail::MailSendOrder const& sent, BankMail::SendWord word)
@@ -314,9 +390,11 @@ void NoteOrderSend(PlayerbotAI* botAI, BankMail::MailSendOrder const& sent, Bank
     if (!sent.order)
         return;
     if (word == BankMail::SendWord::Sent)
-        GuildBook::Instance().TellOrder(sent.order, GuidOf(botAI->GetBot()), EventOf(ReadMark(sent.subject).leg));
-    else if (word == BankMail::SendWord::Unanswered)
-        botAI->bankMail.unansweredOrder = sent;
+        TellSent(botAI, sent);
+    // Gold that came in meanwhile makes a sent mail of gold look refused
+    else if (word == BankMail::SendWord::Unanswered || (word == BankMail::SendWord::Core && sent.money))
+        botAI->bankMail.unansweredOrder =
+            BankMail::UnansweredSend{sent, botAI->bankMail.mailData.moneyBefore, botAI->bankMail.mailData.stepTick};
 }
 
 MailRead ReadOrderMail(Player const* bot, Mail const* mail, uint32& order)

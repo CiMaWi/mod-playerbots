@@ -46,14 +46,22 @@ bool AllForOrders(Player const* bot, uint32 entry);
 class GuildOrderBoard
 {
 public:
+    // Copper mailed to a bot for its first mount
+    struct MountGold
+    {
+        uint32 receiver = 0;
+        uint32 copper = 0;
+    };
+
     // World thread, startup, after the book's entries: two synchronous queries
     void Load();
     // World thread. Ask::Ask: the order stands, else why not. The caller knows that both are members of a book guild
     GuildOrderRules::Ask Ask(GuildOrderRules::Order const& order, uint32 now);
     // World thread, a fixture: GuildOrderRules::Ledger::Age
     uint32 Age(uint32 bot, uint32 seconds, uint32 now);
-    // Any thread (the bot's own): what the bot did for an order; queue only. Both ends of a mail tell the same event
-    void Push(uint32 order, uint32 bot, GuildOrderRules::Event event);
+    // Any thread (the bot's own): what the bot did for an order; queue only. Both ends of a mail tell the same event;
+    // its sender adds the gold in it, which counts also when the order is over
+    void Push(uint32 order, uint32 bot, GuildOrderRules::Event event, MountGold gold = {});
     // World thread: GuildOrderRules::Ledger::MayBeGiven
     bool MayBeGiven(uint32 bot, bool gold) const { return _ledger.MayBeGiven(bot, gold); }
     // World thread: GuildOrderRules::Ledger::LowerGold, after the words told so far
@@ -81,6 +89,7 @@ private:
         uint32 order = 0;
         uint32 bot = 0;
         GuildOrderRules::Event event = GuildOrderRules::Event::GaveUp;
+        MountGold gold;
     };
 
     void TakeWords(uint32 now);
