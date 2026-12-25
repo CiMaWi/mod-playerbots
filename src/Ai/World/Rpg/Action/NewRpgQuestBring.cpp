@@ -131,6 +131,9 @@ ItemUse::Request NewRpgInternal::RequestAtSelf(Player* bot, Item* item)
 
 namespace
 {
+// The vendor's list lacks the item: no wait mends that, so it alone gives the quest up
+constexpr std::string_view NOT_SOLD = "not_sold";
+
 // Buys what the objective still lacks at the vendor the bot stands at; full bags are sold empty there first, as on any
 // visit to a vendor. The word that ends the need, null when bought
 char const* BuyLacking(PlayerbotAI* botAI, Player* bot, Creature* vendor, Planner::QuestObjective const& objective)
@@ -154,7 +157,7 @@ char const* BuyLacking(PlayerbotAI* botAI, Player* bot, Creature* vendor, Planne
             return nullptr;
         return bot->HasEnoughMoney(static_cast<int32>(item->BuyPrice)) ? "not_bought" : "no_money";
     }
-    return "not_sold";
+    return NOT_SOLD.data();
 }
 
 // Opens the container item; its loot comes through the bot's loot path, as of any opened item (OpenItemAction)
@@ -296,8 +299,10 @@ bool NewRpgDoQuestAction::EngageBring(NewRpgInfo::DoQuest& data)
         Trace(bot, word ? "not_bought" : "bought", word ? word : "vendor",
               static_cast<float>(bot->GetItemCount(objective->target)), data.questId,
               {{"entry", static_cast<float>(entry)}, {"item", static_cast<float>(objective->target)}});
+        // An empty shelf or an empty purse passes by itself: the need closes for this order, and the quest is not given
+        // up
         if (word)
-            return CloseWorked(data, word);
+            return CloseWorked(data, word, std::string_view(word) == NOT_SOLD);
         StandWorked(data);
         ClearTarget(data);
         return true;
