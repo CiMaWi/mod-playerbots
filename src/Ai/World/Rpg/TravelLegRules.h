@@ -977,6 +977,19 @@ inline bool DiedTooOften(Trip const& trip) { return trip.record.deaths >= LEG_DE
 // The trip's third death ends it (AfterFailure); a count past the third, from deaths between two ticks, is the same end
 inline bool EndsOnDeaths(Trip const& trip) { return trip.deaths >= TRIP_DEATHS; }
 
+// The bot lands after fly leg legIdx unless the next leg it starts (no-op walks skipped) flies too: a landing there
+// would read as a fall on that leg's first tick
+inline bool LandsAfter(Trip const& trip, std::uint32_t legIdx)
+{
+    std::size_t next = static_cast<std::size_t>(legIdx) + 1;
+    while (next < trip.legs.size() && IsNoOp(trip.legs[next]))
+        ++next;
+    return next >= trip.legs.size() || trip.legs[next].type != LegType::Fly;
+}
+
+// A walk's "blocked" stamp fails the leg it is read on, but not a fly leg: there it is one left by a walk before
+inline bool BlockedFailsLeg(LegType type) { return type != LegType::Fly; }
+
 // Starts leg index (no-op walks skipped); index past the last leg: the trip has arrived
 template <class NodeAt>
 void StartLeg(Trip& trip, std::uint32_t index, std::uint32_t nowMs, NodeAt const& nodeAt)

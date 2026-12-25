@@ -6030,6 +6030,24 @@ void CheckThroughNodes()
     Check(late.blame > 0, "mutant killed: a failure read before the pass names the link left");
 }
 
+// PD21a: a flight goes on into the next fly leg, and a walk's "blocked" stamp does not end it
+void CheckFlyLegHandOver()
+{
+    Leg const walk = MakeLeg(LegType::Walk, NODES[0], NODES[1], {0, 1}, 30.0f);
+    Leg const fly = MakeLeg(LegType::Fly, NODES[1], NODES[2], {1, 2}, 30.0f);
+    Leg const noOp = MakeLeg(LegType::Walk, NODES[2], NODES[2], {}, 0.0f);
+
+    Trip const two = StartedTrip({walk, fly, fly, walk});
+    Check(!TravelLegs::LandsAfter(two, 1), "a fly leg after a fly leg does not land");
+    Check(TravelLegs::LandsAfter(two, 2), "a fly leg before a walk leg lands");
+    Check(!TravelLegs::LandsAfter(StartedTrip({fly, noOp, fly}), 0), "a no-op walk between two fly legs is no landing");
+    Check(TravelLegs::LandsAfter(StartedTrip({walk, fly}), 1), "the last fly leg lands");
+    Check(TravelLegs::LandsAfter(StartedTrip({fly, noOp}), 0), "a fly leg before the trip's end walk lands");
+
+    Check(TravelLegs::BlockedFailsLeg(LegType::Walk), "a blocked stamp fails a walk leg");
+    Check(!TravelLegs::BlockedFailsLeg(LegType::Fly), "a blocked stamp does not fail a fly leg");
+}
+
 int main()
 {
     CheckFullRoute();
@@ -6056,6 +6074,7 @@ int main()
     CheckSkyLanding();
     CheckStartRows();
     CheckFlyLeg();
+    CheckFlyLegHandOver();
     CheckFlyLegMountOwner();
     CheckMountTries();
     CheckLanding();

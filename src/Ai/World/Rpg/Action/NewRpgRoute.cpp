@@ -848,11 +848,13 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     }
     // Awareness AS18c (AS.33, AS.55): the walk found no way round a creature (Steering::TakeBlocked): awareness's
     // `way_blocked` danger, and the leg fails as a stretch given up (the replan leaves it out; after MAX_REPLANS the
-    // trip ends `danger`). A trip held for an order fails its leg; the order is not ended by the event. Only a leg
-    // that walks takes it: while the replan's route is pending (no leg) the walk's hold keeps the bot at its spot and
-    // the stamp goes stale (lab10: a second stamp 0.5 s after a replan failed "leg 1/0" and spent a replan)
+    // trip ends `danger`). A trip held for an order fails its leg; the order is not ended by the event. Only a
+    // current leg takes it: while the replan's route is pending (no leg) the walk's hold keeps the bot at its spot and
+    // the stamp goes stale (lab10: a second stamp 0.5 s after a replan failed "leg 1/0" and spent a replan). A fly leg
+    // takes it too, which clears the stamp and the hold, and flies on
     std::vector<BlockedWay::Spot> shut;
-    if (data->CurrentLeg() && Steering::TakeBlocked(botAI, nullptr, &shut))
+    TravelRoute::Leg const* const leg = data->CurrentLeg();
+    if (leg && Steering::TakeBlocked(botAI, nullptr, &shut) && TravelLegs::BlockedFailsLeg(leg->type))
     {
         botAI->GetTravel().NoteBlocked(shut);
         Awareness::RaiseWalkDanger(botAI);
@@ -1004,7 +1006,8 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         {
             LogFlyLeg(bot, *data, i, recordBefore, seen.nowMs, seen.nowMs - legStartBefore, climbsBefore, peakBefore,
                       "done", true);
-            CheckMountStateAction::LandAndDismount(bot);
+            if (TravelLegs::LandsAfter(trip, i))
+                CheckMountStateAction::LandAndDismount(bot);
         }
     }
     // A test's flyfail or flyabort row: past the leg's middle and in the air the fly leg fails as its timeout would
