@@ -333,8 +333,8 @@ struct DrawnPrice
     AuctionWords::Reason way{AuctionWords::Reason::Join};
 };
 
-inline DrawnPrice PriceAtBelief(AskInput const& in, Seller const& seller, AuctionConfig const& config,
-                                QueueView const& view)
+inline DrawnPrice DrawPrice(AskInput const& in, Seller const& seller, AuctionConfig const& config,
+                            QueueView const& view)
 {
     using AuctionWords::Reason;
     bool const round = RoundSums(seller.bot);
@@ -386,25 +386,6 @@ inline DrawnPrice PriceAtBelief(AskInput const& in, Seller const& seller, Auctio
         }
     }
     return {round ? RoundSum(ask, ask < belief) : ask, way};
-}
-
-// The price a seller draws: at its own belief, raised by the asks left unbought (EC53) up to their price and no
-// further, whatever it draws above its belief (the margin on an empty shelf, speculation, a round sum)
-inline DrawnPrice DrawPrice(AskInput const& in, Seller const& seller, AuctionConfig const& config,
-                            QueueView const& view)
-{
-    DrawnPrice raised = PriceAtBelief(in, seller, config, view);
-    std::uint64_t const ownBelief = OwnBelief(in, config);
-    if (view.belief <= ownBelief)
-        return raised;
-    QueueView before = view;
-    before.belief = ownBelief;
-    DrawnPrice const own = PriceAtBelief(in, seller, config, before);
-    std::uint64_t const ask = RaisedByAsks(in, own.ask, raised.ask);
-    if (ask == own.ask)
-        return own;
-    raised.ask = ask;
-    return raised;
 }
 
 inline std::uint64_t DrawnAsk(AskInput const& in, Seller const& seller, AuctionConfig const& config,
