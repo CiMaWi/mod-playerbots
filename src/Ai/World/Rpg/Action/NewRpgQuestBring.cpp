@@ -340,7 +340,7 @@ bool NewRpgDoQuestAction::PutOn(NewRpgInfo::DoQuest& data, float yards)
     if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
     if (bot->IsMounted())
-        bot->Dismount();
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
     ItemUse::UseResult const result = ItemUse::Use(bot, ItemUse::OnSelf(item, ItemUse::Caller::Quest));
     bool const used = result.outcome == ItemUse::Outcome::Used || result.outcome == ItemUse::Outcome::Pending;
     Trace(bot, "wear", used ? "used" : ItemUse::CauseWord(result.cause), yards, data.questId,
@@ -426,7 +426,7 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
         if (bot->isMoving() && !Steering::Refuses(botAI))
             bot->StopMoving();
         if (bot->IsMounted())
-            bot->Dismount();
+            bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
         bool const opens = bring.how == BringHow::Make && bring.opens;
         // The core calls every item locked that no spell unlocked, one without a lock too
         bool const locked = opens && item->GetTemplate()->LockID && item->IsLocked();

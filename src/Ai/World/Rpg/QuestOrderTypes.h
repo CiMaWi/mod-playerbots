@@ -406,6 +406,7 @@ struct QuestOrderRun
     std::uint32_t satAt{0};
     std::uint32_t satQuiet{0};
     std::uint32_t stoodAt{0};
+    std::uint32_t waitedAt{0};  // questing-coverage WQC17: the executor last came to the wait
     std::uint64_t failsVersion{0};
     // Questing-2 QS25a: the current aim's arrival distance (QuestFieldExec::ArriveYards; 0: at the aim) and whether
     // it is an NPC (both set by AimOrder), and when the bot first stood at a node's point (QuestFieldExec::PointNow)

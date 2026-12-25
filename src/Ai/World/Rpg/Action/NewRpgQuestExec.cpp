@@ -948,6 +948,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     partRow("quest exec sit", BotStepRows::PartSit);
     if (data.walkDest != WorldPosition())
         ResetWalk(data);
+    run.waitedAt = Planner::QuestFieldExec::Stamp(now);  // WQC17: the mount policy keeps the waiting bot on foot
     // Planner-3 PV7 (PV.2): a bot waiting here for its target's respawn asks another waiting for it to group, so the
     // one kill credits both (the camp trigger's cause spawn), only at a look: its campLookMs is the Tap ask's too
     if (look && Planner::QuestFieldExec::AwaitsRespawn(run))

@@ -162,7 +162,7 @@ bool NewRpgBaseAction::CallQuestPerson()
         if (bot->isMoving() && !Steering::Refuses(botAI))
             bot->StopMoving();
         if (bot->IsMounted())
-            bot->Dismount();
+            bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
         ItemUse::UseResult const result = ItemUse::Use(bot, NewRpgInternal::RequestAtSelf(bot, item));
         if (result.outcome != ItemUse::Outcome::Used && result.outcome != ItemUse::Outcome::Pending)
         {

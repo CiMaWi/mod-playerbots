@@ -3883,6 +3883,13 @@ void SitOut()
     Check(!X::SitsDown(run, true, 50000) && X::SitsDown(run, true, 52000),
           "sit: stood by something else, again SIT_AFTER_MS later");
     Check(X::SIT_AFTER_MS < X::LOOK_MS, "sit: before the dry end");
+
+    // Questing-coverage WQC17: a bot that waits at its order's place is on foot
+    QuestOrderRun waits;
+    Check(!X::KeepsOnFoot(waits, 9000), "on foot: not a run that never waited");
+    waits.waitedAt = X::Stamp(10000);
+    Check(X::KeepsOnFoot(waits, 10000) && X::KeepsOnFoot(waits, 10000 + X::SIT_AFTER_MS - 1), "on foot: at the wait");
+    Check(!X::KeepsOnFoot(waits, 10000 + X::SIT_AFTER_MS), "on foot: free again after it");
 }
 
 // Planner PN44 (PN.50): the wait at places drawn among the sought entries' spawns, the sit at each and the move on
