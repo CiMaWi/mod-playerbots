@@ -84,10 +84,17 @@ struct UseSpell
     std::uint32_t completes{0};  // the quest its quest-complete effect completes
     std::uint32_t explores{0};   // the quest whose event its event script gives
     float nearYards{0.0f};       // the spell asks for a named creature this near its caster; 0: it does not
-    bool weakOnly{false};        // it takes a target below a fifth of its health only
+    std::uint8_t weakPct{0};     // it takes a target below this share of its health only, in percent; 0: any
     // The spell asks that none of these living creatures is this near its caster (entry, yards), ascending
     std::vector<std::pair<std::uint32_t, float>> blockers;
 };
+
+// The spell asks for a target below `pct` percent of its health: the lowest of all such limits holds
+inline void AskWeak(UseSpell& spell, std::uint32_t pct)
+{
+    auto const share = static_cast<std::uint8_t>(std::min<std::uint32_t>(pct, 100));
+    spell.weakPct = spell.weakPct ? std::min(spell.weakPct, share) : share;
+}
 
 // A quest's source item (StartItem, ItemDrop1-4) or required item with an on-use spell
 struct UseItem

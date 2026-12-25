@@ -35,7 +35,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 20;          // 20: the rank that a source's lock and an area ask
+constexpr std::uint32_t FORMAT = 21;          // 21: the share of health that a use's spell asks
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -179,7 +179,7 @@ void Fields(Io& io, S& s)
 {
     io(s.spellId, s.targets, s.requiresDead, s.classFamily, s.focusId, s.rangeYards, s.focusYards, s.named,
        s.focusObjects, s.summons, s.credits, s.creates, s.reagents, s.triggers, s.completes, s.explores, s.nearYards,
-       s.weakOnly, s.blockers, s.minYards);
+       s.weakPct, s.blockers, s.minYards);
 }
 
 template <typename Io, Is<UseItem> S>

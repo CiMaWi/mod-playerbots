@@ -348,12 +348,21 @@ inline std::vector<NeedSource> ItemSources(QuestIndex const& index, std::uint32_
     return sources;
 }
 
-// The use rule the index attached to the objective (QuestIndex's attach: the first rule that fits, in table order)
+// The use rule the index attached to the objective: a rule that credits first, else the first in table order, as
+// QuestIndex's attach goes. A rule that attach left off its goal (QuestUseRule::follows) is not of the attached kind
 inline QuestUseRule const* UseRuleOf(QuestIndex const& index, QuestRecord const& quest, std::uint32_t at)
 {
     std::size_t const size = quest.objectives.size();
+    QuestObjective const& attached = QuestExec::ObjectiveAt(quest, at);
+    auto const fits = [&attached](QuestUseRule const& rule)
+    { return HowOf(rule) == attached.use && rule.kind == attached.useKind; };
+    for (auto [rule, last] = index.uses.RulesFor(quest.id); rule != last; ++rule)
+        if (rule->credits && rule->objective < size && rule->objective == at && fits(*rule))
+            return &*rule;
     for (auto [rule, last] = index.uses.RulesFor(quest.id); rule != last; ++rule)
     {
+        if (!fits(*rule))
+            continue;
         if (rule->objective < size)
         {
             if (rule->objective == at)

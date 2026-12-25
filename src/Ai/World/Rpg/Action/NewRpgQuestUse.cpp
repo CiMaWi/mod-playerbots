@@ -208,7 +208,8 @@ UseSeen See(Player* bot, NewRpgInfo::DoQuest const& data, Planner::QuestUseRule 
     seen.wantDead = WantsDead(rule);
     seen.passed = Planner::QuestExec::Remembered(data.passed, creature->GetGUID()) ||
                   Planner::QuestExec::Remembered(data.sightLeft, creature->GetGUID());
-    seen.strong = spell && spell->weakOnly && !creature->HasAuraState(AURA_STATE_HEALTHLESS_20_PERCENT);
+    seen.strong =
+        spell && Planner::QuestExec::TooStrong(spell->weakPct, creature->GetHealth(), creature->GetMaxHealth());
     seen.foe = Planner::QuestExec::NeedsFight(seen) && SoughtTarget::Open(bot, creature);
     // WT35b: q9303's inoculation credits the caster whose aura ends first; a second bot's use on the same owlkin
     // read as used and never counted. A player does not use a quest item on a target another one is working on
@@ -523,8 +524,7 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
 
     ResetWalk(data);
     if (act == UseAct::Fight)
-        return FightBeforeUse(data, Planner::QuestExec::NeedsFight(seen) ? creature : blocker,
-                              spell && spell->weakOnly);
+        return FightBeforeUse(data, Planner::QuestExec::NeedsFight(seen) ? creature : blocker, spell && spell->weakPct);
     if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
     // Off the mount and on with the use in the same step, as at an object: the mount action would mount the bot again
@@ -696,14 +696,17 @@ bool NewRpgDoQuestAction::UseInFight(PlayerbotAI* botAI)
         return false;
     }
     Unit* const foe = botAI->GetUnit(data->targetGuid);
-    if (!foe || !foe->IsAlive() || (data->useWeak && !foe->HasAuraState(AURA_STATE_HEALTHLESS_20_PERCENT)))
+    if (!foe || !foe->IsAlive())
         return false;
     std::shared_ptr<Planner::QuestIndex const> index;
     char const* word = nullptr;
     Planner::QuestUseRule const* rule = RuleFor(bot, *data, index, word);
     Creature* const creature = foe->ToCreature();
+    Planner::UseSpell const* spell = rule ? SpellOf(index.get(), *rule) : nullptr;
+    if (data->useWeak && spell && Planner::QuestExec::TooStrong(spell->weakPct, foe->GetHealth(), foe->GetMaxHealth()))
+        return false;
     if (rule && creature && !data->useWeak)
-        if (UseSeen const seen = See(bot, *data, *rule, SpellOf(index.get(), *rule), creature);
+        if (UseSeen const seen = See(bot, *data, *rule, spell, creature);
             Planner::QuestExec::UseVerdict(seen) != UseAct::Use)
             return false;  // not from here: the fight goes on
     // No blow may kill it before the use

@@ -303,7 +303,7 @@ void AddState(UseSpell& spell, Condition const* condition, uint8 target)
         spell.requiresDead = true;
     else if (condition->ConditionType == CONDITION_HP_PCT && !condition->NegativeCondition &&
              (condition->ConditionValue2 == COMP_TYPE_LOW || condition->ConditionValue2 == COMP_TYPE_LOW_EQ))
-        spell.weakOnly = true;
+        AskWeak(spell, condition->ConditionValue1);
 }
 }  // namespace
 
@@ -374,7 +374,8 @@ void GatherUses(QuestGather& input)
             AddState(spell, condition, 1);
         }
         std::sort(spell.blockers.begin(), spell.blockers.end());
-        spell.weakOnly = spell.weakOnly || info->TargetAuraState == AURA_STATE_HEALTHLESS_20_PERCENT;
+        if (info->TargetAuraState == AURA_STATE_HEALTHLESS_20_PERCENT)
+            AskWeak(spell, 20);
         for (SpellEffectInfo const& effect : info->GetEffects())
             if (effect.ImplicitTargetConditions)
                 for (Condition const* condition : *effect.ImplicitTargetConditions)

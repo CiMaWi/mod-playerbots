@@ -113,6 +113,13 @@ enum class UseAct : std::uint8_t
     Use     // ask the framework
 };
 
+// Whether a target has too much health for a spell that asks for a weak one (UseSpell::weakPct). Counted as
+// Unit::HealthBelowPct counts, by which the game sets the aura state of 20 %
+inline bool TooStrong(std::uint8_t weakPct, std::uint32_t health, std::uint32_t maxHealth)
+{
+    return weakPct && health >= std::uint64_t{maxHealth} * weakPct / 100;
+}
+
 // Whether the target itself is still to be fought: alive where the use wants a corpse, or too strong for it
 inline bool NeedsFight(UseSeen const& seen) { return (seen.wantDead && !seen.dead) || seen.strong; }
 

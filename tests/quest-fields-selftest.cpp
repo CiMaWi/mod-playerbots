@@ -284,6 +284,7 @@ World Generate(Gen& gen)
         {
             quest.event = QuestEvent::Script;
             quest.eventUse.use = UseHow::Spell;
+            quest.eventUse.useKind = UseKind::Object;
             QuestUseRule rule;
             rule.questId = quest.id;
             rule.spellId = EVENT_SPELL;
@@ -542,6 +543,54 @@ void TwoSources()
     Check(needs.size() == 1 && needs[0].left == 10 && needs[0].sources.size() == 2 && Near(chance(STRONG), 0.6) &&
               Near(chance(WEAK), 0.1),
           "two sources at 60 % and 10 %: one need of ten items with both");
+}
+
+// WQC15: the need of a use goes to the targets of the rule that the index attached: one that credits comes first
+// (q10723: the totems, not the trap), and a rule that the index left off its goal (QuestUseRule::follows) gives none
+void AttachedRule()
+{
+    constexpr std::uint32_t TRAP = 185234;
+    constexpr std::uint32_t TOTEM = 185295;
+    constexpr std::uint32_t FOE = 22434;
+    auto const goal = [](UseHow use, UseKind kind)
+    {
+        QuestObjective objective = MakeObjective(ObjectiveKind::Kill, FOE, 3, 0);
+        objective.use = use;
+        objective.useKind = kind;
+        return objective;
+    };
+    auto const rule = [](std::uint32_t quest, std::uint32_t item, UseKind kind, std::uint32_t entry)
+    {
+        QuestUseRule made;
+        made.questId = quest;
+        made.objective = 0;
+        made.itemId = item;
+        made.spellId = item + 1;
+        made.kind = kind;
+        made.entries = {entry};
+        return made;
+    };
+    QuestIndex index = FixedIndex({MakeQuest(70, 100, {goal(UseHow::Item, UseKind::Focus)}),
+                                   MakeQuest(71, 100, {goal(UseHow::None, UseKind::UnitAlive)}),
+                                   MakeQuest(72, 100, {goal(UseHow::Item, UseKind::Object)})},
+                                  {});
+    index.uses.rules = {rule(70, 1, UseKind::Focus, TRAP), rule(70, 2, UseKind::Focus, TOTEM),
+                        rule(71, 1, UseKind::Focus, TRAP), rule(72, 1, UseKind::Focus, TRAP),
+                        rule(72, 2, UseKind::Object, TOTEM)};
+    index.uses.rules[1].credits = true;
+    index.uses.rules[2].follows = index.uses.rules[3].follows = true;
+    std::vector<QuestSlot> const log = {{70, 0, {}}, {71, 0, {}}, {72, 0, {}}};
+    std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, ALONE);
+    auto const goesTo = [&needs](std::uint32_t quest, std::uint32_t entry)
+    {
+        return std::any_of(
+            needs.begin(), needs.end(), [quest, entry](Need const& need)
+            { return need.quest == quest && need.sources.size() == 1 && need.sources[0].entry == entry; });
+    };
+    Check(goesTo(70, TOTEM), "a use rule that credits its goal comes before an earlier one that does not");
+    Check(!Planner::QuestFields::Detail::UseRuleOf(index, index.quests[1], 0) && goesTo(71, FOE),
+          "a goal the index attached no use to has no rule, though the table holds one for it");
+    Check(goesTo(72, TOTEM), "a rule the index left off its goal gives way to the attached one");
 }
 
 // questing-2 QS.6: a held quest by its colour for the bot: a red one gives no need, its hand-in neither; an orange
@@ -1947,6 +1996,7 @@ int main(int argc, char** argv)
         seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     MomentTen();
     TwoSources();
+    AttachedRule();
     Colours();
     CraftQuest();
     ChainWorth();

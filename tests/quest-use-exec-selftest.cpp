@@ -657,6 +657,15 @@ void Verdicts(Impl const& impl)
     Check(impl.verdict(strong) == UseAct::Fight, "a target too strong for the use is fought down");
     strong.strong = false;
     Check(impl.verdict(strong) == UseAct::Use, "a weak target is used, not fought");
+    // WQC15: the limit is the spell's own. q12049 asks for 80 %, q11590 for 25 %, q4743 for 10 %, q9383 for the aura
+    // state of 20 %
+    Check(!TooStrong(80, 7999, 10000) && TooStrong(80, 8000, 10000), "a spell that takes 80 % is used from there");
+    Check(!TooStrong(25, 2499, 10000) && TooStrong(25, 2500, 10000), "a spell that takes 25 % is used from there");
+    Check(!TooStrong(20, 1999, 10000) && TooStrong(20, 2000, 10000), "the aura state is a limit of 20 %");
+    Check(!TooStrong(10, 999, 10000) && TooStrong(10, 1500, 10000), "a spell that takes 10 % waits for 10 %");
+    Check(!TooStrong(0, 10000, 10000), "a spell without a limit takes a target at full health");
+    Check(TooStrong(20, 200, 1003) && !TooStrong(80, 3000000000u, 4000000000u),
+          "the limit is a whole number of health points, as the game counts it, without an overflow");
     UseSeen blocked = living;
     blocked.blocked = true;
     Check(impl.verdict(blocked) == UseAct::Fight, "a creature in the way of the use is fought first");

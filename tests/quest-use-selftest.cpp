@@ -522,6 +522,15 @@ void Credits()
     }
     quests.push_back(Quest(9586, {{UseGoalKind::Kill, 17551}}, 16));
 
+    // WQC15: the health limit of a spell, from its conditions and its aura state
+    UseSpell weak = Spell(47305, UseTarget::UNIT);
+    Check(weak.weakPct == 0, "a spell that asks for no weak target has no limit");
+    AskWeak(weak, 80);
+    Check(weak.weakPct == 80, "a spell keeps the share of health that its condition asks");
+    AskWeak(weak, 20);
+    AskWeak(weak, 25);
+    Check(weak.weakPct == 20, "of two limits the lower holds");
+
     QuestUseTable const table = QuestUseTable::Build(in, quests);
     for (std::string const& violation : table.Violations())
         Check(false, violation);
