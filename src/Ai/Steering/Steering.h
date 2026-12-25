@@ -15,6 +15,7 @@
 
 #include "BlockedWayTypes.h"
 #include "FightCoverRules.h"
+#include "MoveSplineInitArgs.h"
 #include "ObjectGuid.h"
 #include "Position.h"
 #include "SteeringRanks.h"
@@ -248,6 +249,10 @@ float KeepOutYards(Player const* bot);
 // INTERFACE.md §7), each piece asked with the ground. The spline's points, 2 for a straight one; 0: the engine refused
 // it
 std::size_t LaunchMove(Player* bot, float x, float y, float z, bool turns);
+
+// The corners of a way the layer does not hold (the follower's walk on the mesh search's points, AV9c) rounded by the
+// same planner (RoundCorners, INTERFACE.md §7), each piece asked with the ground; a running bot's first turn too
+Movement::PointsArray RoundedWay(Player* bot, Movement::PointsArray const& way);
 
 // The fight source (CF13c, PHASES-D-E.md FP1 to FP5): the rows an action switches on (FP2)
 enum class FightRow : std::uint8_t

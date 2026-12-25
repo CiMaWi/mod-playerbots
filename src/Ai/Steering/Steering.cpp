@@ -1711,6 +1711,42 @@ std::size_t LaunchMove(Player* bot, float x, float y, float z, bool turns)
         { return GroundAt(bot, from, angle, yards); }, [](TurnPath const&) { return true; });
 }
 
+Movement::PointsArray RoundedWay(Player* bot, Movement::PointsArray const& way)
+{
+    std::vector<PathVec> points;
+    points.reserve(way.size());
+    for (G3D::Vector3 const& point : way)
+        points.push_back({point.x, point.y, point.z});
+    std::optional<float> heading;
+    if (!bot->movespline->Finalized())
+        heading = bot->GetOrientation();
+    std::size_t rounded = 0;
+    std::vector<PathVec> const curved = RoundCorners(
+        points, heading,
+        [bot](PathVec const& a, PathVec& b)
+        {
+            float const yards = PathDistance2d(a, b);
+            SteeringRules::GroundAnswer const answer =
+                GroundAt(bot, G3D::Vector3(a.X, a.Y, a.Z), std::atan2(b.Y - a.Y, b.X - a.X), yards);
+            b.Z = answer.endZ;
+            return SteeringRules::Passes(answer, yards);
+        },
+        rounded);
+
+    // A count row, one per rounded corner
+    for (std::size_t i = 0; PerfMonitor::IsEnabled() && i < rounded; ++i)
+    {
+        static PerformanceData* const corners = sPerfMonitor.acquire(PERF_MON_VALUE, "steering walk corner");
+        PerfMonitorScope const scope(corners);
+    }
+
+    Movement::PointsArray result;
+    result.reserve(curved.size());
+    for (PathVec const& point : curved)
+        result.emplace_back(point.X, point.Y, point.Z);
+    return result;
+}
+
 // The same for the flight from enemy players: past the stops of the mesh's straight line that are no wall
 SteeringRules::GroundAnswer FlightGroundAt(Player* bot, G3D::Vector3 const& from, float angle, float yards)
 {

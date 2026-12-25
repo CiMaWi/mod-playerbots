@@ -10,6 +10,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <optional>
+#include <vector>
 
 #include "Define.h"
 
@@ -48,7 +50,9 @@ enum class TurnMutant : uint8
     LongWayRound,  // the turn is not wrapped
     KeepsRefused,  // a piece the check refused stays
     LastUnasked,   // the piece to the end is not asked
-    AnyFloor       // the ground may end on another floor than the order's end
+    AnyFloor,      // the ground may end on another floor than the order's end
+    NoCorners,     // a walked way's corners stay sharp
+    CornersFar     // a corner's turn takes its whole segment
 };
 
 inline TurnMutant turnMutant = TurnMutant::None;
@@ -116,6 +120,67 @@ TurnPath PlanTurn(PathVec const& from, float heading, PathVec const& end, Piece&
         return straight;
     path.Points.back() = end;
     return path;
+}
+
+// A walked way's corners (awareness INTERFACE.md §7, AV9c): the follower's way is the mesh search's points, sharp at
+// every corner. At each point where it turns, and at its first from `heading` (a bot that runs), the planner spreads
+// the turn over the first CORNER_YARDS of the next segment, on the outer side of the corner, which the obstacle that
+// made the corner is not on. A piece that fails leaves that corner sharp. `rounded` counts the corners curved
+constexpr float CORNER_YARDS = 3.5f;       // a turn's order, as long as the layer's
+constexpr float CORNER_REST_YARDS = 0.5f;  // a shorter rest of a segment is the turn's own
+
+template <typename Piece>
+std::vector<PathVec> RoundCorners(std::vector<PathVec> const& way, std::optional<float> heading, Piece&& piece,
+                                  std::size_t& rounded)
+{
+    rounded = 0;
+    if (way.size() < 2)
+        return way;
+
+    std::vector<PathVec> out;
+    out.reserve(way.size() * 2);
+    out.push_back(way.front());
+    for (std::size_t next = 1; next < way.size(); ++next)
+    {
+        PathVec const from = out.back();
+        PathVec const& to = way[next];
+        float const yards = PathDistance2d(from, to);
+        std::optional<float> incoming = heading;
+        if (out.size() > 1)
+        {
+            PathVec const& before = out[out.size() - 2];
+            incoming = std::atan2(from.Y - before.Y, from.X - before.X);
+        }
+#ifdef NATURAL_PATH_MUTANTS
+        if (turnMutant == TurnMutant::NoCorners)
+            incoming.reset();
+#endif
+        if (incoming)
+        {
+            float reach = CORNER_YARDS;
+#ifdef NATURAL_PATH_MUTANTS
+            if (turnMutant == TurnMutant::CornersFar)
+                reach = yards;
+#endif
+            PathVec end = to;
+            if (yards - reach >= CORNER_REST_YARDS)
+            {
+                float const share = reach / yards;
+                end = PathVec{from.X + (to.X - from.X) * share, from.Y + (to.Y - from.Y) * share,
+                              from.Z + (to.Z - from.Z) * share};
+            }
+            TurnPath const turn = PlanTurn(from, *incoming, end, piece);
+            if (turn.Curved())
+            {
+                ++rounded;
+                out.insert(out.end(), turn.Points.begin() + 1, turn.Points.begin() + turn.Count);
+                if (end.X == to.X && end.Y == to.Y)
+                    continue;
+            }
+        }
+        out.push_back(to);
+    }
+    return out;
 }
 
 #endif

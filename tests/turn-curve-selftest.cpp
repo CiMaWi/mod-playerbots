@@ -16,12 +16,14 @@
 #define NATURAL_PATH_MUTANTS
 #define STEERING_RULES_MUTANTS
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <random>
+#include <vector>
 
 #include "NaturalPath.h"
 #include "SteeringRules.h"
@@ -31,7 +33,7 @@ namespace
 constexpr std::uint32_t SEED = 20261225;
 constexpr int ORDERS = 20000;
 constexpr int PICTURES = 6000;
-constexpr int INVARIANTS_OF_CURVES = 4;
+constexpr int INVARIANTS_OF_CURVES = 5;
 constexpr float DEGREE = PATH_PI / 180.0f;
 
 std::array<long, INVARIANTS_OF_CURVES + 1> passed{};
@@ -222,12 +224,52 @@ void Pictures(int count)
     Check(4, refusals > 0 && deepPasses > 0, "the pictures hold a refused curve and one that passes inside a circle");
 }
 
+// A walked way's corners (AV9c): a right angle, a straight way, a short segment, a refused piece, a running start
+void Corners()
+{
+    auto const open = [](PathVec const&, PathVec&) { return true; };
+    auto const shut = [](PathVec const&, PathVec&) { return false; };
+    std::vector<PathVec> const corner{{0.0f, 0.0f, 0.0f}, {20.0f, 0.0f, 0.0f}, {20.0f, 30.0f, 0.0f}};
+    std::size_t rounded = 0;
+
+    std::vector<PathVec> const curved = RoundCorners(corner, std::nullopt, open, rounded);
+    bool beyond = false;
+    bool near = true;
+    for (PathVec const& point : curved)
+    {
+        beyond = beyond || point.X > 20.1f;
+        near = near && point.X < 20.0f + CORNER_YARDS;
+    }
+    Check(5, rounded == 1 && curved.size() == 6 && beyond && near && curved[1].X == 20.0f && curved.back().Y == 30.0f,
+          "a right angle is turned beyond the corner, within the corner's yards");
+    float bend = 0.0f;
+    for (std::size_t i = 2; i < curved.size(); ++i)
+        bend = std::max(bend,
+                        std::fabs(Wrapped(Heading(curved[i - 1], curved[i]) - Heading(curved[i - 2], curved[i - 1]))));
+    Check(5, bend < 0.6f * PATH_PI / 2.0f, "no bend of a right angle is sharp");
+
+    std::vector<PathVec> const sharp = RoundCorners(corner, std::nullopt, shut, rounded);
+    Check(5, rounded == 0 && sharp.size() == 3, "a refused corner stays sharp");
+
+    std::vector<PathVec> const straight{{0.0f, 0.0f, 0.0f}, {10.0f, 0.0f, 0.0f}, {20.0f, 0.5f, 0.0f}};
+    Check(5, RoundCorners(straight, std::nullopt, open, rounded).size() == 3 && rounded == 0, "a straight way");
+
+    std::vector<PathVec> const stub{{0.0f, 0.0f, 0.0f}, {10.0f, 0.0f, 0.0f}, {10.0f, 1.0f, 0.0f}};
+    Check(5, RoundCorners(stub, std::nullopt, open, rounded).size() == 3 && rounded == 0, "a segment too short");
+
+    std::vector<PathVec> const order{{0.0f, 0.0f, 0.0f}, {20.0f, 0.0f, 0.0f}};
+    std::vector<PathVec> const running = RoundCorners(order, PATH_PI / 2.0f, open, rounded);
+    Check(5, rounded == 1 && running.size() == 5 && running[1].Y > 0.1f, "a running bot's first turn is rounded");
+    Check(5, RoundCorners(order, std::nullopt, open, rounded).size() == 2 && rounded == 0, "a standing bot's is not");
+}
+
 void All(int orders, int pictures)
 {
     passed.fill(0);
     failed.fill(0);
     Orders(orders);
     Pictures(pictures);
+    Corners();
 }
 
 struct MutantRow
@@ -238,7 +280,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 8> MUTANTS{{
+constexpr std::array<MutantRow, 10> MUTANTS{{
     {TurnMutant::AtOnce, SteeringRules::Mutant::None, "the whole turn at once", 1},
     {TurnMutant::LongWayRound, SteeringRules::Mutant::None, "a turn that is not wrapped", 1},
     {TurnMutant::KeepsRefused, SteeringRules::Mutant::None, "a refused piece kept", 2},
@@ -247,6 +289,8 @@ constexpr std::array<MutantRow, 8> MUTANTS{{
     {TurnMutant::None, SteeringRules::Mutant::CurveUnasked, "no keep-out asked", 4},
     {TurnMutant::None, SteeringRules::Mutant::CurveAnchorsStand, "creatures that walk taken as standing", 4},
     {TurnMutant::None, SteeringRules::Mutant::CurveNeverInside, "no curve inside a circle", 4},
+    {TurnMutant::NoCorners, SteeringRules::Mutant::None, "a walk's corners left sharp", 5},
+    {TurnMutant::CornersFar, SteeringRules::Mutant::None, "a corner turned over its whole segment", 5},
 }};
 }  // namespace
 

@@ -108,9 +108,10 @@ void CountSearchProbe(Acore::CornerPath::Caller caller)
         data->Record(0);
 }
 
-// Orders the bot to a point over the ground: the way at hand is walked as it is when the corner search found it from
-// the bot's place to that point (pathing-cost PC4); else the point generator searches its own
-void OrderGroundPoint(MotionMaster& mm, Player const& bot, float x, float y, float z, ForcedMovement forced,
+// Orders the bot to a point over the ground: the way at hand is walked when the corner search found it from the bot's
+// place to that point (pathing-cost PC4), its corners rounded (awareness AV9c); else the point generator searches its
+// own
+void OrderGroundPoint(MotionMaster& mm, Player& bot, float x, float y, float z, ForcedMovement forced,
                       PathGenerator const* way)
 {
     constexpr float SAME_PLACE_SQ = 0.1f * 0.1f;
@@ -118,7 +119,7 @@ void OrderGroundPoint(MotionMaster& mm, Player const& bot, float x, float y, flo
         bot.GetExactDistSq(way->GetStartPosition().x, way->GetStartPosition().y, way->GetStartPosition().z) <
             SAME_PLACE_SQ &&
         (way->GetPath().back() - G3D::Vector3(x, y, z)).squaredLength() < SAME_PLACE_SQ)
-        mm.MoveCornerWay(0, *way, forced);
+        mm.MoveCornerWay(0, Steering::RoundedWay(&bot, way->GetPath()), forced);
     else
         mm.MovePoint(0, x, y, z, forced, 0.0f, 0.0f, true, false);
 }
