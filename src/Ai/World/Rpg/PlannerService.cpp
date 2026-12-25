@@ -1293,7 +1293,9 @@ GoalApply::BridgeAnswer DoOnlyQuest(PlayerbotAI* botAI, Player* bot, uint32 ques
     using GoalApply::BridgeAnswer;
     Planner::BotState& state = botAI->planner;
     GoalApply::BridgeFacts facts;
-    facts.inScope = (state.stateKey & STATE_SCOPE_BIT) && InScopeNow(botAI);
+    // Not the state key's bit: a bot busy since its login (a warlock making its stones) has made no planner step yet,
+    // and its first step sets the key before it takes the goal up
+    facts.inScope = InScopeNow(botAI);
     QuestStatus const status = quest ? bot->GetQuestStatus(quest) : QUEST_STATUS_NONE;
     facts.questInLog = status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE;
     facts.groupHolds = PurposeKey(state, bot) & STATE_PURPOSE_KIND_BIT;
