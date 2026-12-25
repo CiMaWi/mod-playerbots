@@ -25,8 +25,8 @@ struct Timed
 thread_local bool measuring = false;
 thread_local std::vector<Timed> rows;
 
-// The engine's follow-up pushes (prerequisite, alternative, again) lie at most this far above their row's relevance
-// (the window of spec::RowOfRelevance): the pressed row itself is not below the press
+// The combat engine's follow-up pushes (prerequisite, alternative, again) lie at most this far above their row's
+// relevance: the pressed row itself is not below the press
 constexpr float FOLLOW_UP = 0.005f;
 
 PerformanceData* Row(std::atomic<PerformanceData*>& slot, char const* name)

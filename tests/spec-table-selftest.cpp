@@ -905,19 +905,18 @@ void TestRoleNodes()
           "row checks list an extra role's and a table's flee trigger that no trigger is registered for");
 }
 
-// Executed relevances back to rows: the row's own value and the follow-up pushes inside its step name it
-void TestRelevanceToRow()
+// The row travels with the queued action: it is the row of the push that gave the relevance
+void TestRowWithPush()
 {
-    spec::TableView const view = ExampleTable.View();
-    Check(spec::RowOfRelevance(view, "lava burst", 9.84f) == 6 && spec::RowOfRelevance(view, "lava burst", 9.843f) == 6,
-          "an executed relevance and its follow-up pushes map to their row");
-    Check(spec::RowOfRelevance(view, "healing wave", 94.99f) == 0 &&
-              spec::RowOfRelevance(view, "lesser healing wave", 94.94f) == 1 &&
-              spec::RowOfRelevance(view, "melee", 5.99f) == 9,
-          "each band's rows map by position");
-    Check(spec::RowOfRelevance(view, "lava burst", 9.89f) == -1 && spec::RowOfRelevance(view, "melee", 5.0f) == -1 &&
-              spec::RowOfRelevance(view, "lava burst", 10.0f) == -1,
-          "another row's relevance, a default action or a hand-written node maps to no row");
+    spec::BasketRelevance basket = spec::PushOf(9.84f, true, 6);
+    spec::Merge(basket, spec::PushOf(9.83f, true, 7));
+    Check(basket.row == 6, "a lower push of the same action leaves the row");
+    spec::Merge(basket, spec::PushOf(9.85f, true, 3));
+    Check(basket.row == 3, "a push that raises the relevance brings its row");
+    basket = spec::PushOf(9.841f, false, 6);
+    spec::Merge(basket, spec::PushOf(9.9f, true, 2));
+    Check(basket.row == 2 && spec::EndOfTick(basket) && basket.row == 6,
+          "the tick's end brings back the row of the kept relevance");
 }
 
 // The startup row checks on fake resolvers
@@ -4624,7 +4623,7 @@ int main()
     TestLive();
     TestSharedTrigger();
     TestStaticChecks();
-    TestRelevanceToRow();
+    TestRowWithPush();
     TestRowChecks();
     TestFormBand();
     TestFormWait();
