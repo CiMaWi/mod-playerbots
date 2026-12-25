@@ -384,6 +384,36 @@ Player* PickInviter(Guild const& guild, Planner::WhoSnapshot const& who)
     return inviters.empty() ? nullptr : inviters[urand(0, static_cast<uint32>(inviters.size() - 1))];
 }
 
+// Nothing in the core stops this member from inviting the newcomer, once that has left its own guild. An invitation it
+// holds into this guild is as good as a new one
+bool CoreAdmits(Guild const& guild, Player* inviter, Player* newcomer)
+{
+    uint32 const limit = sWorld->getIntConfig(CONFIG_GUILD_MEMBER_LIMIT);
+    uint32 const invited = newcomer->GetGuildIdInvited();
+    return inviter->GetGuildId() == guild.GetId() && guild.HasRankRight(inviter, GR_RIGHT_INVITE) &&
+           (!invited || invited == guild.GetId()) && !newcomer->GetSocial()->HasIgnore(inviter->GetGUID()) &&
+           (!limit || guild.GetMemberCount() < limit) && inviter->GetTeamId(true) == newcomer->GetTeamId(true);
+}
+
+// A leader that cannot leave before it hands over
+bool LeadsOthers(Guild const& guild, Player const* bot)
+{
+    return guild.GetLeaderGUID() == bot->GetGUID() &&
+           GuildRules::MustHandOver(GuildRules::Rank::Leader, guild.GetMemberCount());
+}
+
+// False when the core refuses
+bool SendGuildInvite(Player* inviter, Player* newcomer, uint32 guild)
+{
+    if (newcomer->GetGuildIdInvited() != guild)
+    {
+        WorldPackets::Guild::GuildInviteByName invite{WorldPacket(CMSG_GUILD_INVITE)};
+        static_cast<std::string&>(invite.Name) = newcomer->GetName();
+        inviter->GetSession()->HandleGuildInviteOpcode(invite);
+    }
+    return newcomer->GetGuildIdInvited() == guild;
+}
+
 void SendGuildDecline(Player* bot)
 {
     WorldPackets::Guild::GuildDeclineInvitation packet{WorldPacket(CMSG_GUILD_DECLINE)};
@@ -1485,6 +1515,16 @@ void TellPerson(Player* bot, Player* person, bool charter, GuildRules::PersonAns
                                                                  "Sorry, I don't know you well enough for that.", {});
     bot->Whisper(line, LANG_UNIVERSAL, person);
 }
+
+// The row of a person's ask for one guild
+void WriteAsk(Player* bot, Guild const* guild, std::string_view reason, uint32 score, uint32 friends)
+{
+    WorldLog::Decision(bot->GetGUID().GetCounter(), WorldLogFormat::DecisionKind::Guild, "join", reason,
+                       static_cast<float>(score),
+                       {{"friends", static_cast<float>(friends)},
+                        {"members", static_cast<float>(guild ? guild->GetMemberCount() : 0)}},
+                       guild ? guild->GetId() : 0);
+}
 }  // namespace
 
 void GuildBook::AnswerPersonInvite(Player* bot, Player* person)
@@ -1552,6 +1592,113 @@ void GuildBook::AnswerPersonCharter(Player* bot, Player* person, ObjectGuid peti
                        person->GetGUID().GetCounter());
     if (signs == signedIt)
         TellPerson(bot, person, true, answer);
+}
+
+GuildBook::PersonPlan GuildBook::PlanWithPerson(Player* bot, Player* person, uint32 now) const
+{
+    using GuildRules::PersonGuild;
+    Guild* own = sGuildMgr->GetGuildById(bot->GetGuildId());
+    Guild* theirs = sGuildMgr->GetGuildById(person->GetGuildId());
+    PersonPlan plan;
+    plan.guild = theirs ? theirs : own;
+    if (!plan.guild)
+        return plan;
+
+    if (own == theirs)
+    {
+        plan.end = PersonGuild::Together;
+        return plan;
+    }
+
+    // Another person's own character is no bot that decides for itself
+    if (!sRandomPlayerbotMgr.IsRandomBot(bot))
+    {
+        plan.end = PersonGuild::CannotNow;
+        return plan;
+    }
+
+    GuildRules::PersonAsk const ask = AskOf(bot, person);
+    plan.score = ask.score;
+    if (theirs)
+    {
+        plan.inviter = person;
+        plan.friends = ask.friendsHere;
+        if (!theirs->HasRankRight(person, GR_RIGHT_INVITE))
+            plan.end = PersonGuild::NoRight;
+        else if (own && LedByPerson(*own))
+            plan.end = PersonGuild::Stays;
+        else
+            plan.end = GuildRules::PersonGuildOf(GuildRules::AnswerPerson(ask));
+        if (plan.end == PersonGuild::BotJoins && !MayMove(bot, person, *theirs, now).empty())
+            plan.end = PersonGuild::CannotNow;
+        return plan;
+    }
+
+    auto const found = _entries.find(own->GetId());
+    if (found == _entries.end() || LedByPerson(*own))
+        return plan;
+
+    for (auto const& [guid, member] : own->GetUnorderedMembers())
+        if (FriendMgr::Knows(guid, person->GetGUID().GetCounter()) >= ask.knowScore)
+            ++plan.friends;
+    if (!GuildRules::TakesPerson(FactsFor(*own, found->second, LevelsOf(*own), person->GetLevel()), plan.friends))
+    {
+        plan.end = PersonGuild::NotTaken;
+        return plan;
+    }
+
+    // The asked bot itself also while it is in the person's group
+    if (own->HasRankRight(bot, GR_RIGHT_INVITE))
+        plan.inviter = bot;
+    else if (std::shared_ptr<Planner::WhoSnapshot const> const who = Planner::Who())
+        plan.inviter = PickInviter(*own, *who);
+    if (!plan.inviter || !CoreAdmits(*own, plan.inviter, person))
+        plan.end = PersonGuild::CannotNow;
+    else
+        plan.end = plan.inviter == bot ? PersonGuild::PersonJoins : PersonGuild::AskOfficer;
+    return plan;
+}
+
+GuildRules::PersonGuild GuildBook::JudgePersonAsk(Player* bot, Player* person)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::JudgePersonAsk");
+    PersonPlan const plan = PlanWithPerson(bot, person, Now());
+    if (!GuildRules::Refuses(plan.end))
+        return plan.end;
+
+    WriteAsk(bot, plan.guild, GuildRules::PersonGuildWord(plan.end), plan.score, plan.friends);
+    // The refusal's sentence cannot name anybody
+    if (plan.end == GuildRules::PersonGuild::AskOfficer)
+        bot->Whisper(PlayerbotTextMgr::instance().GetBotTextOrDefault("guild_person_ask_officer",
+                                                                      "I can't invite anyone. Ask %name, they can.",
+                                                                      {{"%name", plan.inviter->GetName()}}),
+                     LANG_UNIVERSAL, person);
+    return plan.end;
+}
+
+bool GuildBook::ActOnPersonAsk(Player* bot, Player* person)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::ActOnPersonAsk");
+    uint32 const now = Now();
+    PersonPlan const plan = PlanWithPerson(bot, person, now);
+    if (plan.end == GuildRules::PersonGuild::Together)
+        return true;
+    if (GuildRules::Refuses(plan.end))
+        return false;
+
+    std::string_view failed;
+    if (plan.end == GuildRules::PersonGuild::BotJoins)
+    {
+        failed = MoveTo(bot, plan.inviter, *plan.guild, now);
+        Flush();
+    }
+    else if (SendGuildInvite(plan.inviter, person, plan.guild->GetId()))
+        Emit(plan.inviter, "invite", plan.guild->GetId(), plan.guild->GetMemberCount());
+    else
+        failed = "refused";
+    WriteAsk(bot, plan.guild, failed.empty() ? GuildRules::PersonGuildWord(plan.end) : failed, plan.score,
+             plan.friends);
+    return failed.empty();
 }
 
 void GuildBook::Recruit(uint32 id, uint32 now)
@@ -2200,7 +2347,7 @@ GuildBook::Review GuildBook::ReviewChange(Player* bot, uint32 now)
     for (auto const& [other, friends] : offers)
     {
         Entry const& entry = _entries.at(other);
-        Guild const& there = *sGuildMgr->GetGuildById(other);
+        Guild& there = *sGuildMgr->GetGuildById(other);
         GuildRules::GuildFacts const guildFacts = FactsFor(there, entry, LevelsOf(there), bot->GetLevel());
         Supply const supply(there, entry.aim, *who);
         GuildRules::CandidateFacts candidate;
@@ -2223,7 +2370,8 @@ GuildBook::Review GuildBook::ReviewChange(Player* bot, uint32 now)
             continue;
 
         // `here` may be gone after it
-        std::string_view const failed = MoveTo(bot, id, other, *who, now);
+        Player* inviter = PickInviter(there, *who);
+        std::string_view const failed = inviter ? MoveTo(bot, inviter, there, now) : "no_inviter";
         reason = failed.empty() ? GuildRules::ChangeWord(change) : failed;
         if (failed.empty())
         {
@@ -2245,49 +2393,55 @@ GuildBook::Review GuildBook::ReviewChange(Player* bot, uint32 now)
     return review;
 }
 
-std::string_view GuildBook::MoveTo(Player* bot, uint32 from, uint32 to, Planner::WhoSnapshot const& who, uint32 now)
+std::optional<uint32> GuildBook::HeirOf(Guild const& guild, uint32 now) const
 {
-    Guild* here = sGuildMgr->GetGuildById(from);
-    Guild* there = sGuildMgr->GetGuildById(to);
-    Player* inviter = PickInviter(*there, who);
-    if (!inviter)
-        return "no_inviter";
+    auto const found = _entries.find(guild.GetId());
+    if (found == _entries.end())
+        return std::nullopt;
 
-    // All that the core would refuse, before the leave
-    uint32 const limit = sWorld->getIntConfig(CONFIG_GUILD_MEMBER_LIMIT);
-    if (inviter->GetGuildId() != to || !there->HasRankRight(inviter, GR_RIGHT_INVITE) || bot->GetGuildIdInvited() ||
-        bot->GetSocial()->HasIgnore(inviter->GetGUID()) || (limit && there->GetMemberCount() >= limit) ||
-        inviter->GetTeamId(true) != bot->GetTeamId(true))
+    return GuildRules::PickSuccessor(MembersOf(found->second, guild, now), guild.GetLeaderGUID().GetCounter());
+}
+
+std::string_view GuildBook::MayMove(Player* bot, Player* inviter, Guild const& there, uint32 now) const
+{
+    if (!CoreAdmits(there, inviter, bot))
         return "refused";
 
-    uint32 const guid = bot->GetGUID().GetCounter();
-    if (here->GetLeaderGUID() == bot->GetGUID() &&
-        GuildRules::MustHandOver(GuildRules::Rank::Leader, here->GetMemberCount()))
+    Guild const* here = sGuildMgr->GetGuildById(bot->GetGuildId());
+    return here && LeadsOthers(*here, bot) && !HeirOf(*here, now) ? "no_heir" : "";
+}
+
+std::string_view GuildBook::MoveTo(Player* bot, Player* inviter, Guild& there, uint32 now)
+{
+    // All that the core would refuse, before the leave
+    if (std::string_view const kept = MayMove(bot, inviter, there, now); !kept.empty())
+        return kept;
+
+    uint32 const from = bot->GetGuildId();
+    uint32 const to = there.GetId();
+    if (Guild* here = sGuildMgr->GetGuildById(from))
     {
-        std::optional<uint32> const heir = GuildRules::PickSuccessor(MembersOf(_entries.at(from), *here, now), guid);
-        if (!heir || !HandOver(*here, *heir, bot))
+        if (LeadsOthers(*here, bot) && !HandOver(*here, *HeirOf(*here, now), bot))
             return "no_heir";
+
+        // The core disbands and frees a guild that its last member leaves: resolved anew
+        WorldPackets::Guild::GuildLeave leave{WorldPacket(CMSG_GUILD_LEAVE)};
+        bot->GetSession()->HandleGuildLeaveOpcode(leave);
+        if (bot->GetGuildId())
+            return "refused";
+
+        here = sGuildMgr->GetGuildById(from);
+        Emit(bot, "leave", from, here ? here->GetMemberCount() : 0);
+        if (!here)
+            Emit(bot, "dissolve", from, 0);
     }
 
-    // The core disbands and frees a guild that its last member leaves: resolved anew
-    WorldPackets::Guild::GuildLeave leave{WorldPacket(CMSG_GUILD_LEAVE)};
-    bot->GetSession()->HandleGuildLeaveOpcode(leave);
-    if (bot->GetGuildId())
-        return "refused";
-
-    here = sGuildMgr->GetGuildById(from);
-    Emit(bot, "leave", from, here ? here->GetMemberCount() : 0);
-    if (!here)
-        Emit(bot, "dissolve", from, 0);
-
-    WorldPackets::Guild::GuildInviteByName invite{WorldPacket(CMSG_GUILD_INVITE)};
-    static_cast<std::string&>(invite.Name) = bot->GetName();
-    inviter->GetSession()->HandleGuildInviteOpcode(invite);
+    SendGuildInvite(inviter, bot, to);
     WorldPackets::Guild::AcceptGuildInvite accept{WorldPacket(CMSG_GUILD_ACCEPT)};
     bot->GetSession()->HandleGuildAcceptOpcode(accept);
     bool const joined = bot->GetGuildId() == to;
     if (joined)
-        Emit(bot, "join", to, there->GetMemberCount());
+        Emit(bot, "join", to, there.GetMemberCount());
     else
     {
         LOG_ERROR("playerbots", "Guilds: {} left guild {} and the core did not let it join guild {}", bot->GetName(),

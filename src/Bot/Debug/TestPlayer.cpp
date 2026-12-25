@@ -390,6 +390,35 @@ bool TestPlayerMgr::HandleGuildInviteCommand(ChatHandler* handler, char const* a
     return character->GuildInvite(handler, target);
 }
 
+bool TestPlayerMgr::HandleJoinGuildCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string botName;
+    in >> botName;
+    if (botName.empty())
+        return Fail(handler, "Usage: .playerbots testplayer joinguild [as=<test player>] <bot>");
+
+    return character->JoinGuild(handler, botName);
+}
+
+bool TestPlayerMgr::HandleGuildAcceptCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    return character && character->GuildAccept(handler);
+}
+
 bool TestPlayerMgr::HandleLeaveCommand(ChatHandler* handler, char const* args)
 {
     if (!CheckEnabled(handler))
@@ -926,6 +955,51 @@ bool TestPlayerMgr::Character::GuildInvite(ChatHandler* handler, std::string con
     _session->HandleGuildInviteOpcode(packet);
     handler->PSendSysMessage("Test player {} invited {} into its guild", _name, member->GetName());
     LOG_INFO("playerbots", "TestPlayer: {} invited {} into its guild", _name, member->GetName());
+    return true;
+}
+
+// join_guild's stand-in (guilds WGU6c): a refusal is the verb's result, said with its word, not a fault
+bool TestPlayerMgr::Character::JoinGuild(ChatHandler* handler, std::string const& botName)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(botName);
+    if (!bot || bot == player || !GET_PLAYERBOT_AI(bot))
+        return Fail(handler, Acore::StringFormat("{} is no bot that is online", botName));
+
+    PlayerbotBridge::Refusal const why = PlayerbotBridge::PersonGuildWord(bot, player);
+    std::string end;
+    if (why != PlayerbotBridge::Refusal::None)
+        end = Acore::StringFormat("refused {}", PlayerbotBridge::RefusalWords(why).Word);
+    else if (PlayerbotBridge::PersonGuild(bot, player) != PlayerbotBridge::Result::Applied)
+        return Fail(handler, Acore::StringFormat("The core refused join_guild between {} and {}", _name, botName));
+    else
+        end = player->GetGuildId() ? "joined" : "invited";
+
+    handler->PSendSysMessage("Test player {} join_guild {}: {}", _name, botName, end);
+    LOG_INFO("playerbots", "TestPlayer: {} join_guild {}: {}", _name, botName, end);
+    return true;
+}
+
+bool TestPlayerMgr::Character::GuildAccept(ChatHandler* handler)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    uint32 const invited = player->GetGuildIdInvited();
+    if (!invited)
+        return Fail(handler, Acore::StringFormat("Test player {} holds no guild invitation", _name));
+
+    WorldPackets::Guild::AcceptGuildInvite accept{WorldPacket(CMSG_GUILD_ACCEPT)};
+    _session->HandleGuildAcceptOpcode(accept);
+    if (player->GetGuildId() != invited)
+        return Fail(handler, Acore::StringFormat("Test player {} could not join guild {}", _name, invited));
+
+    handler->PSendSysMessage("Test player {} joined guild {}", _name, invited);
+    LOG_INFO("playerbots", "TestPlayer: {} joined guild {}", _name, invited);
     return true;
 }
 

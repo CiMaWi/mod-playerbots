@@ -86,6 +86,54 @@ inline bool TakesPerson(GuildFacts const& guild, uint32_t friendsInside)
     person.friendsInside = friendsInside;
     return GuildWants(WorthToGuild(guild, person));
 }
+
+// What a person's ask in conversation for one guild with the bot comes to: the two are in one, the bot comes into the
+// person's, the bot's invites the person, or the one term that says no
+enum class PersonGuild : uint8_t
+{
+    Together,
+    BotJoins,
+    PersonJoins,
+    NoGuild,   // neither has a guild the other could join
+    NoRight,   // the person may not invite into its guild
+    Stays,     // the bot is in another person's guild
+    Stranger,  // AnswerPerson's terms
+    NotClose,
+    Loyal,
+    Friends,
+    NotTaken,    // TakesPerson says no
+    AskOfficer,  // another member would have to invite the person
+    CannotNow,   // the core would refuse
+    Count
+};
+constexpr std::array<char const*, static_cast<std::size_t>(PersonGuild::Count)> PERSON_GUILD_WORDS = {
+    "together",  "join",  "invite",  "no_guild",  "no_right",    "stays",     "stranger",
+    "not_close", "loyal", "friends", "not_taken", "ask_officer", "cannot_now"};
+
+constexpr char const* PersonGuildWord(PersonGuild end)
+{
+    std::size_t const index = static_cast<std::size_t>(end);
+    return index < PERSON_GUILD_WORDS.size() ? PERSON_GUILD_WORDS[index] : "cannot_now";
+}
+
+constexpr bool Refuses(PersonGuild end) { return end >= PersonGuild::NoGuild; }
+
+constexpr PersonGuild PersonGuildOf(PersonAnswer answer)
+{
+    switch (answer)
+    {
+        case PersonAnswer::Join:
+            return PersonGuild::BotJoins;
+        case PersonAnswer::NotClose:
+            return PersonGuild::NotClose;
+        case PersonAnswer::Loyal:
+            return PersonGuild::Loyal;
+        case PersonAnswer::Friends:
+            return PersonGuild::Friends;
+        default:
+            return PersonGuild::Stranger;
+    }
+}
 }  // namespace GuildRules
 
 #endif

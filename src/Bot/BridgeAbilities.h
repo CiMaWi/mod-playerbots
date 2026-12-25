@@ -174,7 +174,7 @@ std::span<AbilityRow const> AbilityRows();
 
 // The number of Intent values (BridgeAbilities.cpp checks that each has a row). A new verb is appended to Intent and
 // given its row.
-constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::LeadWay) + 1;
+constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::JoinGuild) + 1;
 
 // The refusals every row may give, in check order (Battleground, Travelling, Dead).
 std::span<Refusal const> CommonRefusals();
@@ -184,6 +184,10 @@ RefusalText const& RefusalWords(Refusal reason);
 // Groups-2 GR18: join_group's rule for a person into the bot's group of bots (CompanyRules::PersonJoins), its
 // refusing term's word; None when the bot has no group or the group takes the person. World thread
 Refusal PersonJoinWord(Player* bot, Player* person);
+// Guilds WGU6c: join_guild's rule (GuildBook::JudgePersonAsk), its refusing term's word, and its effect: afterwards the
+// bot is in the person's guild, or the person holds the invitation into the bot's. World thread
+Refusal PersonGuildWord(Player* bot, Player* person);
+Result PersonGuild(Player* bot, Player* person);
 // Groups-2 GR20: group_aim's rule (CompanyRules::AimAsked) for the person and a quest of the bot's log (0: questing) or
 // a dungeon's finder id (groups-3 GC10), its refusing term's word; None when the person may set that aim. World thread
 Refusal PersonAimWord(Player* bot, Player* person, uint32_t questId, uint32_t dungeonId = 0);

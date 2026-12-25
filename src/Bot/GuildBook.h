@@ -25,6 +25,7 @@
 #include "GuildGiftRules.h"
 #include "GuildOrderAsk.h"
 #include "GuildOrderBoard.h"
+#include "GuildPersonRules.h"
 #include "GuildRules.h"
 #include "ObjectGuid.h"
 
@@ -214,6 +215,13 @@ public:
     // GuildRules::AnswerPerson, joins (signs) or declines, and says why
     void AnswerPersonInvite(Player* bot, Player* person);
     void AnswerPersonCharter(Player* bot, Player* person, ObjectGuid petition);
+    // World thread. A person asks the bot in conversation for one guild (the bridge's join_guild): what it comes to. A
+    // refusal writes its decision row, and the bot names the member that may invite when it may not itself
+    GuildRules::PersonGuild JudgePersonAsk(Player* bot, Player* person);
+    // World thread. Does what JudgePersonAsk allows: the bot leaves its guild and joins the person's in this call, the
+    // person's word being the invitation, or its guild invites the person, who answers in the game's window. False when
+    // it is refused by now or the core refuses
+    bool ActOnPersonAsk(Player* bot, Player* person);
 
     // .playerbots guild list: the counters and every entry
     static bool HandleListCommand(ChatHandler* handler, char const* args);
@@ -283,6 +291,16 @@ private:
         std::string_view why = "";  // it stays
     };
 
+    // A person's ask for one guild, weighed
+    struct PersonPlan
+    {
+        GuildRules::PersonGuild end = GuildRules::PersonGuild::NoGuild;
+        Guild* guild = nullptr;     // the one both would be in, null when neither has one
+        Player* inviter = nullptr;  // who invites into it
+        uint32 score = 0;           // the bot's acquaintance with the person
+        uint32 friends = 0;  // BotJoins and its refusals: the bot's in its own guild; else the person's in the bot's
+    };
+
     GuildBook() = default;
 
     Subject Find(std::string_view text) const;
@@ -323,8 +341,14 @@ private:
     void Remove(uint32 bot, uint32 id);
     // An open member whose span is over weighs its friends' guilds and a raiding one, and goes to the first worth it
     Review ReviewChange(Player* bot, uint32 now);
-    // Leave, invitation and join in one go; empty when done, else the reason and the bot is where it was
-    std::string_view MoveTo(Player* bot, uint32 from, uint32 to, Planner::WhoSnapshot const& who, uint32 now);
+    // The heir of a guild whose leader wants to go; nothing for a guild that is not the book's
+    std::optional<uint32> HeirOf(Guild const& guild, uint32 now) const;
+    // Empty when nothing keeps the bot, guildless or not, from moving to the inviter's guild; else the reason
+    std::string_view MayMove(Player* bot, Player* inviter, Guild const& there, uint32 now) const;
+    // Leave (a guildless bot has none), invitation and join in one go; empty when done, else the reason and the bot is
+    // where it was
+    std::string_view MoveTo(Player* bot, Player* inviter, Guild& there, uint32 now);
+    PersonPlan PlanWithPerson(Player* bot, Player* person, uint32 now) const;
     void Drop(uint32 id, char const* why);
     // A guild the bot just made: its entry, and the veterans' right to invite
     void AddEntry(Player* founder, Guild& guild);

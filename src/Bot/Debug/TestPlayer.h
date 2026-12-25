@@ -73,6 +73,11 @@ public:
     static bool HandleInviteCommand(ChatHandler* handler, char const* args);
     // .playerbots testplayer guildinvite [as=<test player>] <character> (guilds WGU6b): the client's guild invite
     static bool HandleGuildInviteCommand(ChatHandler* handler, char const* args);
+    // .playerbots testplayer joinguild [as=<test player>] <bot> (guilds WGU6c): the bridge's join_guild, for cases with
+    // the bridge off (PlayerbotBridge::PersonGuildWord, then PersonGuild): refused with its word, joined or invited.
+    // `guildaccept [as=<test player>]`: the person accepts the invitation it holds in the game's window
+    static bool HandleJoinGuildCommand(ChatHandler* handler, char const* args);
+    static bool HandleGuildAcceptCommand(ChatHandler* handler, char const* args);
     // The person's other client actions, each through the test player's session (GR10): "leave" leaves its group
     // (CMSG_GROUP_DISBAND), "decline" declines the pending invitation (CMSG_GROUP_DECLINE), "walk <x> <y> <z>|<place>"
     // walks to a point of its map or to a .tele place of it (a motion, no teleport), "quest <id>" (also "accept quest
@@ -171,6 +176,8 @@ private:
         bool GroupWith(ChatHandler* handler, std::string const& target);
         bool Invite(ChatHandler* handler, std::string const& target);
         bool GuildInvite(ChatHandler* handler, std::string const& target);
+        bool JoinGuild(ChatHandler* handler, std::string const& botName);
+        bool GuildAccept(ChatHandler* handler);
         bool Leave(ChatHandler* handler);
         bool Decline(ChatHandler* handler);
         bool Wish(ChatHandler* handler, std::string const& botName, std::string const& word);

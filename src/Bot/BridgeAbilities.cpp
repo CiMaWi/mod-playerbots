@@ -44,6 +44,8 @@
 #include "GoalInterface.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBook.h"
+#include "GuildPersonRules.h"
 #include "InviteToGroupAction.h"
 #include "ItemUse.h"
 #include "Log.h"
@@ -846,6 +848,9 @@ Refusal LeadCheck(ActFacts const& act) { return PersonLeadWord(act.Bot, act.Requ
 
 Result LeadOnce(ActFacts const& act, Refusal& why) { return PersonLead(act.Bot, act.Request.Choice == LEAD_ME, why); }
 
+// join_guild (guilds WGU6c): PersonGuildWord and PersonGuild below (the test player's stand-in calls them too)
+Refusal GuildCheck(ActFacts const& act) { return PersonGuildWord(act.Bot, act.Partner); }
+
 // take_seat's own rule (groups-2 GR20, U3 review): a person in another group cannot be seated (the join would fail
 // after the seat was taken, and the seat would be lost, AssemblyMgr::TakeSeat); a second take finds its offer gone
 // (no_offer, AssemblyRules::TakeSeat erases it) and a full request answers full, so nothing seats twice
@@ -999,6 +1004,9 @@ constexpr Refusal PlanRefusals[] = {Refusal::NotPlanner, Refusal::GoalHeld};
 constexpr Refusal ReadyRefusals[] = {Refusal::CannotNow};
 constexpr Refusal JoinRefusals[] = {Refusal::CannotNow,  Refusal::GroupFull, Refusal::Busy,
                                     Refusal::LevelApart, Refusal::NoGain,    Refusal::Stranger};
+constexpr Refusal GuildRefusals[] = {Refusal::NoGuild,  Refusal::CannotNow, Refusal::NoRight,    Refusal::GuildStays,
+                                     Refusal::Stranger, Refusal::NotClose,  Refusal::GuildLoyal, Refusal::GuildFriends,
+                                     Refusal::NotTaken, Refusal::AskOfficer};
 constexpr Refusal QuestShareRefusals[] = {Refusal::NotInGroup, Refusal::UnknownName, Refusal::CannotNow};
 constexpr Refusal AcceptRefusals[] = {Refusal::NotInGroup,   Refusal::UnknownName,     Refusal::CannotNow,
                                       Refusal::QuestGrey,    Refusal::QuestRepeats,    Refusal::QuestHolidayOver,
@@ -1065,7 +1073,15 @@ constexpr RefusalText RefusalTexts[] = {
     {Refusal::WingsMaraudon, "which_wing", BridgeTexts::Refusals::WINGS_MARAUDON},
     {Refusal::WingsDireMaul, "which_wing", BridgeTexts::Refusals::WINGS_DIRE_MAUL},
     {Refusal::NoDungeon, "no_dungeon", BridgeTexts::Refusals::NO_DUNGEON},
-    {Refusal::NoTank, "no_tank", BridgeTexts::Refusals::NO_TANK}};
+    {Refusal::NoTank, "no_tank", BridgeTexts::Refusals::NO_TANK},
+    {Refusal::NoGuild, "no_guild", BridgeTexts::Refusals::NO_GUILD},
+    {Refusal::NoRight, "no_right", BridgeTexts::Refusals::NO_RIGHT},
+    {Refusal::GuildStays, "stays", BridgeTexts::Refusals::GUILD_STAYS},
+    {Refusal::NotClose, "not_close", BridgeTexts::Refusals::NOT_CLOSE},
+    {Refusal::GuildLoyal, "loyal", BridgeTexts::Refusals::GUILD_LOYAL},
+    {Refusal::GuildFriends, "friends", BridgeTexts::Refusals::GUILD_FRIENDS},
+    {Refusal::NotTaken, "not_taken", BridgeTexts::Refusals::NOT_TAKEN},
+    {Refusal::AskOfficer, "ask_officer", BridgeTexts::Refusals::ASK_OFFICER}};
 
 constexpr bool RefusalTextsInOrder()
 {
@@ -1073,9 +1089,57 @@ constexpr bool RefusalTextsInOrder()
         if (static_cast<std::size_t>(RefusalTexts[index].Code) != index)
             return false;
 
-    return static_cast<std::size_t>(Refusal::NoTank) + 1 == std::size(RefusalTexts);
+    return static_cast<std::size_t>(Refusal::AskOfficer) + 1 == std::size(RefusalTexts);
 }
 static_assert(RefusalTextsInOrder(), "one text per Refusal, in the enum's order");
+
+constexpr Refusal GuildRefusalOf(GuildRules::PersonGuild end)
+{
+    switch (end)
+    {
+        case GuildRules::PersonGuild::Together:
+        case GuildRules::PersonGuild::BotJoins:
+        case GuildRules::PersonGuild::PersonJoins:
+            return Refusal::None;
+        case GuildRules::PersonGuild::NoGuild:
+            return Refusal::NoGuild;
+        case GuildRules::PersonGuild::NoRight:
+            return Refusal::NoRight;
+        case GuildRules::PersonGuild::Stays:
+            return Refusal::GuildStays;
+        case GuildRules::PersonGuild::Stranger:
+            return Refusal::Stranger;
+        case GuildRules::PersonGuild::NotClose:
+            return Refusal::NotClose;
+        case GuildRules::PersonGuild::Loyal:
+            return Refusal::GuildLoyal;
+        case GuildRules::PersonGuild::Friends:
+            return Refusal::GuildFriends;
+        case GuildRules::PersonGuild::NotTaken:
+            return Refusal::NotTaken;
+        case GuildRules::PersonGuild::AskOfficer:
+            return Refusal::AskOfficer;
+        default:
+            return Refusal::CannotNow;
+    }
+}
+
+// The guild book writes its own word into the decision row, the bridge into the answer
+constexpr bool GuildWordsMatch()
+{
+    for (std::size_t index = 0; index < GuildRules::PERSON_GUILD_WORDS.size(); ++index)
+    {
+        GuildRules::PersonGuild const end = static_cast<GuildRules::PersonGuild>(index);
+        Refusal const reason = GuildRefusalOf(end);
+        if (GuildRules::Refuses(end) != (reason != Refusal::None) ||
+            (GuildRules::Refuses(end) &&
+             std::string_view(RefusalTexts[static_cast<std::size_t>(reason)].Word) != GuildRules::PersonGuildWord(end)))
+            return false;
+    }
+
+    return true;
+}
+static_assert(GuildWordsMatch(), "join_guild's refusals read alike in the decision row and on the wire");
 
 // The accept's sentences are the ones tests/quest-log-selftest.cpp checks (BridgeQuestRefusal.h).
 constexpr bool QuestTextsMatch()
@@ -1448,7 +1512,19 @@ constexpr AbilityRow Rows[] = {
      .Refusals = LeadRefusals,
      .Effect = LeadOnce,
      .Done = Completion::AtOnce,
-     .StatePhrase = BridgeTexts::Acts::LEAD_WAY_STATE}};
+     .StatePhrase = BridgeTexts::Acts::LEAD_WAY_STATE},
+    // Guilds WGU6c: one guild for the person and the bot, whichever of them has it
+    {.Operation = Intent::JoinGuild,
+     .Name = "join_guild",
+     .Sentence = BridgeTexts::Acts::JOIN_GUILD_SENTENCE,
+     .Params = {},
+     .Group = GroupRule::None,
+     .GroupRefusal = Refusal::None,
+     .Check = GuildCheck,
+     .Refusals = GuildRefusals,
+     .Effect = [](ActFacts const& act, Refusal&) { return PersonGuild(act.Bot, act.Partner); },
+     .Done = Completion::AtOnce,
+     .StatePhrase = BridgeTexts::Acts::JOIN_GUILD_STATE}};
 
 static_assert(std::size(Rows) == IntentCount, "every Intent has a row");
 
@@ -1461,6 +1537,16 @@ Refusal PersonJoinWord(Player* bot, Player* person)
 {
     Group* own = bot->GetGroup();
     return own && !own->IsMember(person->GetGUID()) ? PersonJoinRefusal(bot, person, own) : Refusal::None;
+}
+
+Refusal PersonGuildWord(Player* bot, Player* person)
+{
+    return GuildRefusalOf(GuildBook::Instance().JudgePersonAsk(bot, person));
+}
+
+Result PersonGuild(Player* bot, Player* person)
+{
+    return GuildBook::Instance().ActOnPersonAsk(bot, person) ? Result::Applied : Result::Failed;
 }
 
 // group_aim (groups-2 GR20): the person names what its company is for (CompanyRules::AimAsked): a company in the

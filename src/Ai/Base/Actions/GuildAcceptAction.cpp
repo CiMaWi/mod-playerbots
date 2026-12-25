@@ -96,6 +96,10 @@ bool GuildAcceptAction::Execute(Event event)
 
     bool accept = true;
     uint32 guildId = inviter->GetGuildId();
+    // The invitation of a join that is done already: the guild book's change, the bridge's join_guild
+    if (guildId && bot->GetGuildId() == guildId)
+        return true;
+
     // Between two bots the book decides; a person's invitation is answered here, also into a bots' guild
     if (guildId && IsRandomBotAccount(inviter) && IsRandomBotAccount(bot) && Guilds::View()->contains(guildId))
         return PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(

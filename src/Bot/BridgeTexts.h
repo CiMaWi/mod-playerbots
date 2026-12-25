@@ -667,6 +667,14 @@ inline constexpr char const* const LEAD_WAY_WORDS[] = {LEAD_WAY_ME, LEAD_WAY_YOU
 // How the act lead_way reads in the bot's state.
 inline constexpr char const* LEAD_WAY_STATE = "settling who goes first";
 
+// The catalogue's sentence of the act join_guild (guilds WGU6c). The person asks; no bot brings it up (WGU.19).
+inline constexpr char const* JOIN_GUILD_SENTENCE =
+    "When the person you are talking to asks for it: join their guild, leaving your own if you have one, or, if they "
+    "have none, invite them into yours.";
+
+// How the act join_guild reads in the bot's state.
+inline constexpr char const* JOIN_GUILD_STATE = "seeing to one guild for you both";
+
 // The catalogue's sentence of the act share_quest.
 inline constexpr char const* SHARE_QUEST_SENTENCE = "Share a quest of your log with your group.";
 
@@ -1029,6 +1037,18 @@ inline constexpr char const* WINGS_DIRE_MAUL =
 // What the model is told when the reason is no_dungeon or no_tank (lead_way, groups-3 GC13).
 inline constexpr char const* NO_DUNGEON = "You are in no dungeon together with them.";
 inline constexpr char const* NO_TANK = "No one but them could tank for you, so they have to go first.";
+
+// What the model is told when join_guild answers a person's ask (guilds WGU6c): no_guild, no_right, stays, not_close,
+// loyal, friends, not_taken, ask_officer (stranger is STRANGER).
+inline constexpr char const* NO_GUILD = "Neither of you has a guild the other could join.";
+inline constexpr char const* NO_RIGHT = "Their rank in their guild does not let them invite anyone.";
+inline constexpr char const* GUILD_STAYS = "You belong to someone else's guild, and you stay in it.";
+inline constexpr char const* NOT_CLOSE = "You do not know them well enough to leave your guild for theirs.";
+inline constexpr char const* GUILD_LOYAL = "You are loyal to your guild and do not leave it for them, not yet.";
+inline constexpr char const* GUILD_FRIENDS = "You have friends in your guild and do not leave them behind.";
+inline constexpr char const* NOT_TAKEN = "Your guild is not taking them in.";
+inline constexpr char const* ASK_OFFICER =
+    "Your rank in your guild does not let you invite anyone; you have told them whom to ask.";
 
 // What the model is told when the reason is quest_declined (accept_quest, LC33): why the bot takes no such quest.
 inline constexpr char const* QUEST_GREY = "That quest is beneath you by now.";
