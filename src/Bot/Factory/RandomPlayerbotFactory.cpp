@@ -48,6 +48,7 @@
 
 #include <cmath>
 #include <optional>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -533,6 +534,23 @@ std::string const RandomPlayerbotFactory::CreateRandomBotName(NameRaceAndGender 
     return botName;
 }
 
+// Other instances share the login database, and a scenario may have used a second prefix here. The database compares
+// the names without case.
+std::set<uint32> RandomPlayerbotFactory::PrefixAccounts()
+{
+    std::set<uint32> accounts;
+    if (QueryResult result = LoginDatabase.Query("SELECT id FROM account WHERE username LIKE '{}%%'",
+                                                 sPlayerbotAIConfig.RandomBotAccountPrefix))
+    {
+        do
+        {
+            accounts.insert(result->Fetch()[0].Get<uint32>());
+        } while (result->NextRow());
+    }
+
+    return accounts;
+}
+
 // Calculates the total number of required accounts, either using the specified randomBotAccountCount
 // or determining it dynamically based on MaxRandomBots and AddClassAccountPoolSize.
 // The system also factors in the types of existing account, as assigned by AssignAccountTypes().
@@ -572,17 +590,7 @@ uint32 RandomPlayerbotFactory::CalculateTotalAccountCount()
         }
     }
 
-    // The accounts of this instance: other instances share the login database, and a scenario may have used a second
-    // prefix here. The database compares the names without case.
-    std::unordered_set<uint32> ownAccounts;
-    if (QueryResult prefixAccounts = LoginDatabase.Query("SELECT id FROM account WHERE username LIKE '{}%%'",
-                                                         sPlayerbotAIConfig.RandomBotAccountPrefix.c_str()))
-    {
-        do
-        {
-            ownAccounts.insert(prefixAccounts->Fetch()[0].Get<uint32>());
-        } while (prefixAccounts->NextRow());
-    }
+    std::set<uint32> const ownAccounts = PrefixAccounts();
 
     std::unordered_set<uint32> realmAccounts;
     if (QueryResult characterAccounts = CharacterDatabase.Query("SELECT DISTINCT account FROM characters"))

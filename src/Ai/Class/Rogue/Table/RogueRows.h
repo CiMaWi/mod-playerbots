@@ -53,11 +53,10 @@ inline constexpr auto StealthMoveRows =
 // Move, after the spec openers: Sprint on the approach, the one gap closer (KC.208)
 inline constexpr auto SprintRow = spec::Rows(spec::MoveTool("sprint", spec::Purpose::Close));
 
-// Move, its last rows: the stealth set's openers by position, Garrote as Ambush's link
+// Move, its last rows: the stealth set's openers, Ambush and Garrote from behind, Cheap Shot from anywhere
 inline constexpr auto PositionalOpenerRows =
     spec::Rows(spec::Opener("ambush").When(spec::Trigger("behind target")),
-               spec::Opener("garrote").When(spec::Trigger("behind target")),
-               spec::Opener("cheap shot").When(spec::Trigger("not behind target")));
+               spec::Opener("garrote").When(spec::Trigger("behind target")), spec::Opener("cheap shot"));
 
 // The points on a player (PvP class matchups VM11): the stun it still holds first, and Slice and Dice only from few
 inline constexpr auto SliceRows =
