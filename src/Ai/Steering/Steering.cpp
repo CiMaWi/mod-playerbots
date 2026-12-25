@@ -64,6 +64,7 @@
 #include "MoveSplineInit.h"
 #include "MovementGenerator.h"
 #include "Multiplier.h"
+#include "NaturalPath.h"
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
@@ -1650,6 +1651,40 @@ SteeringRules::GroundAnswer GroundAt(Player* bot, G3D::Vector3 const& from, floa
 {
     PerfMonitorScope const scope(Row(ROW_GROUND));
     return GroundFrom(bot, from.x, from.y, from.z, angle, yards);
+}
+
+std::size_t LaunchMove(Player* bot, float x, float y, float z, bool turns)
+{
+    PathVec const from{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    PathVec const end{x, y, z};
+    TurnPath path;
+    path.Points[0] = from;
+    path.Points[1] = end;
+    // A standing bot has no way to bend: its turn is FaceTarget's (AV.18)
+    if (turns && !bot->movespline->Finalized())
+        path = PlanTurn(from, bot->GetOrientation(), end,
+                        [bot](PathVec const& a, PathVec& b)
+                        {
+                            float const yards = PathDistance2d(a, b);
+                            SteeringRules::GroundAnswer const answer =
+                                GroundAt(bot, G3D::Vector3(a.X, a.Y, a.Z), std::atan2(b.Y - a.Y, b.X - a.X), yards);
+                            b.Z = answer.endZ;
+                            return SteeringRules::Passes(answer, yards);
+                        });
+
+    // A generator still on the stack (chase, follow, point) would overwrite the spline at its next update
+    MotionMaster* motion = bot->GetMotionMaster();
+    if (motion->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
+        motion->Clear();
+    if (bot->IsSitState())
+        bot->SetStandState(UNIT_STAND_STATE_STAND);
+    Movement::PointsArray points;
+    points.reserve(path.Count);
+    for (std::size_t i = 0; i < path.Count; ++i)
+        points.emplace_back(path.Points[i].X, path.Points[i].Y, path.Points[i].Z);
+    Movement::MoveSplineInit init(bot);
+    init.MovebyPath(points);
+    return init.Launch() ? path.Count : 0;
 }
 
 // The same for the flight from enemy players: past the stops of the mesh's straight line that are no wall

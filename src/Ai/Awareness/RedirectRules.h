@@ -32,6 +32,11 @@ constexpr float ZIGZAG_TURN = PI / 4.0f;
 constexpr float TURN_MIN = 2.0f * PI / 180.0f;
 // An update in which the bot moved less stands
 constexpr float STOP_YD = 0.01f;
+// A step longer than the bot runs in its update and the one before it (the clock and the spline's time part by an
+// update where the server hitches) by this much is a jump
+constexpr float JUMP_YD = 1.0f;
+// A step this long shows its direction
+constexpr float BEND_STEP_YD = 0.05f;
 // The progress on the course is sought this far ahead of the last (never back)
 constexpr float PROGRESS_WINDOW_YD = 3.0f * LEAD_YD;
 
@@ -186,6 +191,12 @@ struct Readings
     // stops: runs of updates in which the bot stood while it should move
     std::uint32_t stops = 0;
     std::uint64_t stoodMs = 0;
+    // jumps (JUMP_YD), the most yards beyond the run of an update, and the largest turn from one step to the next
+    float speed = 0.0f;  // the bot's; 0: no jump is looked for
+    std::uint32_t jumps = 0, lastElapsed = 0;
+    float jumpMax = 0.0f;
+    float bendMax = 0.0f;
+    Point lastStep;
 
     bool ordered = false, pending = false, standing = false;
     std::uint32_t lastOrderMs = 0, pendingMs = 0;
@@ -228,6 +239,20 @@ struct Readings
         offSum += static_cast<double>(off) * elapsed;
         offMs += elapsed;
         offMax = std::max(offMax, off);
+
+        float const over = Length(step) - speed * static_cast<float>(elapsed) / 1000.0f;
+        if (speed > 0.0f && lastElapsed)
+        {
+            jumpMax = std::max(jumpMax, over);
+            jumps += over - speed * static_cast<float>(lastElapsed) / 1000.0f > JUMP_YD ? 1 : 0;
+        }
+        lastElapsed = elapsed;
+        if (Length(step) >= BEND_STEP_YD)
+        {
+            if (Length(lastStep) > 0.0f)
+                bendMax = std::max(bendMax, AngleBetween(lastStep, step));
+            lastStep = step;
+        }
 
         bool const stood = Length(step) < STOP_YD;
         if (moving && stood)

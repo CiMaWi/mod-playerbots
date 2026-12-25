@@ -1,0 +1,279 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// A running bot's turn into an order (awareness INTERFACE.md §7, AV9b): PlanTurn (src/Bot/Tactics/NaturalPath.h) and
+// the keep-outs of the curve, CurveKeeps (src/Ai/Steering/SteeringRules.h), over drawn orders and pictures; each wrong
+// rule must be caught by its invariant:
+//  C1 the curve starts at the bot and ends at the order's end, and never bends by more than half of the turn at once
+//  C2 a piece whose check fails, the last one included, gives the straight order, and so does another floor at the end
+//  C3 a turn below 20 degrees and an order too short for the pieces stay straight; every other turn is a curve
+//  C4 a curve passes exactly when it goes into no keep-out deeper than the straight order does, by a walk in small
+//  steps
+
+#define NATURAL_PATH_MUTANTS
+#define STEERING_RULES_MUTANTS
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <random>
+
+#include "NaturalPath.h"
+#include "SteeringRules.h"
+
+namespace
+{
+constexpr std::uint32_t SEED = 20261225;
+constexpr int ORDERS = 20000;
+constexpr int PICTURES = 6000;
+constexpr int INVARIANTS_OF_CURVES = 4;
+constexpr float DEGREE = PATH_PI / 180.0f;
+
+std::array<long, INVARIANTS_OF_CURVES + 1> passed{};
+std::array<long, INVARIANTS_OF_CURVES + 1> failed{};
+bool quiet = false;
+
+void Check(int invariant, bool good, char const* what)
+{
+    ++(good ? passed : failed)[invariant];
+    if (!good && !quiet && failed[invariant] <= 5)
+        std::printf("FAILED C%d: %s\n", invariant, what);
+}
+
+float Draw(std::mt19937& random, float from, float to)
+{
+    return std::uniform_real_distribution<float>(from, to)(random);
+}
+
+float Wrapped(float angle) { return std::remainder(angle, 2.0f * PATH_PI); }
+
+float Heading(PathVec const& a, PathVec const& b) { return std::atan2(b.Y - a.Y, b.X - a.X); }
+
+void Orders(int count)
+{
+    std::mt19937 random(SEED);
+    for (int i = 0; i < count; ++i)
+    {
+        PathVec const from{Draw(random, -9000.0f, 9000.0f), Draw(random, -9000.0f, 9000.0f), Draw(random, 0.0f, 90.0f)};
+        float const heading = Draw(random, -PATH_PI, PATH_PI);
+        float const turn = Draw(random, -PATH_PI, PATH_PI);
+        float const yards = Draw(random, 1.0f, 8.0f);
+        PathVec const end{from.X + yards * std::cos(heading + turn), from.Y + yards * std::sin(heading + turn),
+                          from.Z + Draw(random, -1.0f, 1.0f)};
+        int asked = 0;
+        float const grade = (end.Z - from.Z) / 3.0f;
+        auto const open = [&](PathVec const& a, PathVec& b)
+        {
+            ++asked;
+            b.Z = a.Z + grade;
+            return true;
+        };
+        TurnPath const path = PlanTurn(from, heading, end, open);
+
+        // the places are far from the origin, where a float holds a millimetre: no draw so near a limit is judged
+        bool const atLimit = std::fabs(yards * TURN_PIECE_SHARE - TURN_PIECE_MIN_YARDS) < 0.002f ||
+                             std::fabs(std::fabs(turn) - TURN_MIN) < 0.005f;
+        bool const curves = yards * TURN_PIECE_SHARE >= TURN_PIECE_MIN_YARDS && std::fabs(turn) >= TURN_MIN;
+        if (!atLimit)
+            Check(3, path.Curved() == curves && (curves || asked == 0), "curved or straight against the limits");
+
+        PathVec const& last = path.Points[path.Count - 1];
+        bool ends = path.Count >= 2 && path.Count <= TURN_POINTS && path.Points[0].X == from.X &&
+                    path.Points[0].Y == from.Y && last.X == end.X && last.Y == end.Y && last.Z == end.Z;
+        if (path.Curved())
+        {
+            float before = heading;
+            float bent = 0.0f;
+            float walk = 0.0f;
+            for (std::size_t p = 1; p < path.Count; ++p)
+            {
+                float const next = Heading(path.Points[p - 1], path.Points[p]);
+                bent = std::max(bent, std::fabs(Wrapped(next - before)));
+                before = next;
+                walk += PathDistance2d(path.Points[p - 1], path.Points[p]);
+            }
+            ends = ends && bent <= std::fabs(turn) * 0.52f + 1.0f * DEGREE && walk < yards * 1.5f;
+        }
+        Check(1, ends, "the curve's ends, its largest bend and its length");
+        if (!path.Curved())
+            continue;
+
+        for (int refused = 1; refused <= 3; ++refused)
+        {
+            int piece = 0;
+            TurnPath const without = PlanTurn(from, heading, end,
+                                              [&](PathVec const& a, PathVec& b)
+                                              {
+                                                  b.Z = a.Z + grade;
+                                                  return ++piece != refused;
+                                              });
+            Check(2, !without.Curved() && without.Points[1].X == end.X, "a refused piece leaves the straight order");
+        }
+        TurnPath const below = PlanTurn(from, heading, end,
+                                        [&](PathVec const& a, PathVec& b)
+                                        {
+                                            b.Z = a.Z - 2.0f;
+                                            return true;
+                                        });
+        Check(2, !below.Curved(), "a curve that ends on another floor leaves the straight order");
+    }
+}
+
+// Where the walk along the points is after `seconds`
+SteeringRules::Point After(SteeringRules::Point const* points, std::size_t count, float speed, float seconds)
+{
+    float yards = speed * seconds;
+    for (std::size_t i = 1; i < count; ++i)
+    {
+        SteeringRules::Point const leg = SteeringRules::Sub(points[i], points[i - 1]);
+        float const length = SteeringRules::Length(leg);
+        if (yards <= length)
+            return SteeringRules::Add(points[i - 1], SteeringRules::Scale(leg, yards / length));
+        yards -= length;
+    }
+    return points[count - 1];
+}
+
+float NearestInSteps(SteeringRules::Point const* points, std::size_t count, float speed, float seconds,
+                     SteeringRules::Unit const& unit)
+{
+    constexpr int STEPS = 400;
+    float nearest = 1.0e9f;
+    for (int step = 0; step <= STEPS; ++step)
+    {
+        float const time = seconds * static_cast<float>(step) / STEPS;
+        SteeringRules::Point const at = SteeringRules::Add(SteeringRules::Point{unit.x, unit.y},
+                                                           SteeringRules::Scale(SteeringRules::Velocity(unit), time));
+        nearest = std::min(nearest, SteeringRules::Length(SteeringRules::Sub(at, After(points, count, speed, time))));
+    }
+    return nearest;
+}
+
+void Pictures(int count)
+{
+    using namespace SteeringRules;
+    std::mt19937 random(SEED + 1);
+    long refusals = 0;
+    long deepPasses = 0;
+    auto const prepared = std::make_unique<Prepared>();
+    for (int i = 0; i < count; ++i)
+    {
+        Input in;
+        in.bot.speed = i % 3 ? 7.0f : 14.0f;
+        in.bot.facing = Draw(random, -PATH_PI, PATH_PI);
+        std::array<Unit, 1> units{};
+        Unit& unit = units[0];
+        unit.id = 7;
+        unit.x = Draw(random, -9.0f, 9.0f);
+        unit.y = Draw(random, -9.0f, 9.0f);
+        unit.moving = i % 2 == 0;
+        unit.moveAngle = Draw(random, -PATH_PI, PATH_PI);
+        unit.allowedSpeed = 7.0f;
+        in.units = units.data();
+        in.unitCount = units.size();
+        Entry entry;
+        entry.anchor = Anchor::Unit;
+        entry.unitId = unit.id;
+        entry.kind = Kind::FartherThan;
+        entry.range = Draw(random, 2.0f, 8.0f);
+        entry.whole = i % 5 == 0;
+        in.entries = &entry;
+        in.entryCount = 1;
+        *prepared = Prepared{};
+        Prepare(in, *prepared);
+
+        float const turn = Draw(random, -PATH_PI, PATH_PI);
+        float const yards = in.bot.speed * ORDER_SECONDS;
+        PathVec const end{yards * std::cos(in.bot.facing + turn), yards * std::sin(in.bot.facing + turn), 0.0f};
+        TurnPath const path = PlanTurn(PathVec{}, in.bot.facing, end, [](PathVec const&, PathVec&) { return true; });
+        if (!path.Curved())
+            continue;
+        std::array<Point, TURN_POINTS> points{};
+        float walk = 0.0f;
+        for (std::size_t p = 0; p < path.Count; ++p)
+        {
+            points[p] = {path.Points[p].X, path.Points[p].Y};
+            walk += p ? Length(Sub(points[p], points[p - 1])) : 0.0f;
+        }
+        std::array<Point, 2> const straight{points[0], points[path.Count - 1]};
+        float const seconds = walk / in.bot.speed;
+        float const curved = NearestInSteps(points.data(), path.Count, in.bot.speed, seconds, unit);
+        float const direct = NearestInSteps(straight.data(), 2, in.bot.speed, seconds, unit);
+        // what the steps cannot tell apart is not judged
+        if (std::fabs(curved - entry.range) < 0.05f || std::fabs(direct - entry.range) < 0.05f ||
+            (std::fabs(direct - curved) < 0.05f && direct != curved))
+            continue;
+        bool const inside = curved < entry.range;
+        bool const passes = !inside || (entry.whole ? direct < entry.range : direct - curved <= 0.0f);
+        bool const answer = CurveKeeps(*prepared, points.data(), path.Count);
+        refusals += passes ? 0 : 1;
+        deepPasses += passes && inside ? 1 : 0;
+        Check(4, answer == passes,
+              passes ? "a curve no deeper than the straight order was refused"
+                     : "a curve deeper in a keep-out than the straight order passed");
+    }
+    if (!quiet)
+        std::printf("pictures: %ld curves refused, %ld passed inside a circle\n", refusals, deepPasses);
+    Check(4, refusals > 0 && deepPasses > 0, "the pictures hold a refused curve and one that passes inside a circle");
+}
+
+void All(int orders, int pictures)
+{
+    passed.fill(0);
+    failed.fill(0);
+    Orders(orders);
+    Pictures(pictures);
+}
+
+struct MutantRow
+{
+    TurnMutant turn;
+    SteeringRules::Mutant keep;
+    char const* rule;
+    int invariant;
+};
+
+constexpr std::array<MutantRow, 8> MUTANTS{{
+    {TurnMutant::AtOnce, SteeringRules::Mutant::None, "the whole turn at once", 1},
+    {TurnMutant::LongWayRound, SteeringRules::Mutant::None, "a turn that is not wrapped", 1},
+    {TurnMutant::KeepsRefused, SteeringRules::Mutant::None, "a refused piece kept", 2},
+    {TurnMutant::LastUnasked, SteeringRules::Mutant::None, "the last piece not asked", 2},
+    {TurnMutant::AnyFloor, SteeringRules::Mutant::None, "another floor at the end", 2},
+    {TurnMutant::None, SteeringRules::Mutant::CurveUnasked, "no keep-out asked", 4},
+    {TurnMutant::None, SteeringRules::Mutant::CurveAnchorsStand, "creatures that walk taken as standing", 4},
+    {TurnMutant::None, SteeringRules::Mutant::CurveNeverInside, "no curve inside a circle", 4},
+}};
+}  // namespace
+
+int main()
+{
+    long good = 0;
+    long bad = 0;
+    All(ORDERS, PICTURES);
+    for (int i = 1; i <= INVARIANTS_OF_CURVES; ++i)
+    {
+        std::printf("C%d: %ld passed, %ld failed\n", i, passed[i], failed[i]);
+        good += passed[i];
+        bad += failed[i] + (passed[i] == 0);
+    }
+    quiet = true;
+    for (MutantRow const& row : MUTANTS)
+    {
+        turnMutant = row.turn;
+        SteeringRules::mutant = row.keep;
+        All(ORDERS / 10, PICTURES / 2);
+        turnMutant = TurnMutant::None;
+        SteeringRules::mutant = SteeringRules::Mutant::None;
+        bool const caught = failed[row.invariant] > 0;
+        std::printf("mutant \"%s\": %s by C%d (%ld)\n", row.rule, caught ? "caught" : "NOT caught", row.invariant,
+                    failed[row.invariant]);
+        ++(caught ? good : bad);
+    }
+    std::printf("turn-curve: %ld passed, %ld failed\n", good, bad);
+    return bad ? 1 : 0;
+}

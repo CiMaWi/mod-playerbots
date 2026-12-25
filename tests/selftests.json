@@ -2275,6 +2275,25 @@
             "success": "tune: \\d+ passed, 0 failed"
         },
         {
+            "file": "turn-curve-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Bot",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Util",
+                "{core}/src/common",
+                "{core}/src/common/Utilities",
+                "{core}/deps/fmt/include"
+            ],
+            "flags": [
+                "/O2",
+                "/utf-8",
+                "/DFMT_HEADER_ONLY"
+            ],
+            "success": "turn-curve: \\d+ passed, 0 failed"
+        },
+        {
             "file": "without-selftest.cpp",
             "includes": [
                 "src/Bot/Tactics",

@@ -243,6 +243,12 @@ bool HeldByThreat(PlayerbotAI* botAI, bool waits);
 // How far outside a unit's reach the bot's walk keeps: the margin and its pet's distance
 float KeepOutYards(Player const* bot);
 
+// A bare move of the bot along the mesh to a point the ground was asked for, any generator under it cleared and a
+// seated bot up: one straight spline, or with `turns` a running bot's turn spread over its first yards (PlanTurn,
+// INTERFACE.md §7), each piece asked with the ground. The spline's points, 2 for a straight one; 0: the engine refused
+// it
+std::size_t LaunchMove(Player* bot, float x, float y, float z, bool turns);
+
 // The fight source (CF13c, PHASES-D-E.md FP1 to FP5): the rows an action switches on (FP2)
 enum class FightRow : std::uint8_t
 {

@@ -8,7 +8,9 @@
 #define _PLAYERBOT_NATURALPATH_H
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -446,6 +448,96 @@ PathShape ShapeNaturalPath(std::vector<PathVec> const& path, PathParams const& p
         shape.Points.swap(out);
 
     return shape;
+}
+
+// A running bot's turn into an order (awareness INTERFACE.md §7, AV9b): the straight order from its place to `end`
+// becomes TURN_POINTS points, so that the turn from its present heading is spread over the first yards. The first two
+// pieces head a third and five sixths of the turn on, the last leads to the order's own end, a little beyond the whole
+// turn for the yards the first two went aside. At any turn the bot turns at once by half of it at most
+constexpr std::size_t TURN_POINTS = 4;
+constexpr float TURN_PIECE_SHARE = 0.23f;     // each of the first two pieces, of the order's length: 0.8 of 3.5 yd
+constexpr float TURN_PIECE_MIN_YARDS = 0.5f;  // shorter ones are lost in the move packet's grid of 0.25 yd
+constexpr float TURN_MIN = PATH_PI / 9.0f;    // 20 degrees: the layer's next direction, 15 off, is no turn
+constexpr float TURN_FIRST_SHARE = 1.0f / 3.0f;
+constexpr float TURN_SECOND_SHARE = 5.0f / 6.0f;
+
+#ifdef NATURAL_PATH_MUTANTS
+// The selftest's wrong rules (tests/turn-curve-selftest.cpp); none of it exists outside the test's build
+enum class TurnMutant : uint8
+{
+    None,
+    AtOnce,        // the first piece heads for the end
+    LongWayRound,  // the turn is not wrapped
+    KeepsRefused,  // a piece the check refused stays
+    LastUnasked,   // the piece to the end is not asked
+    AnyFloor       // the ground may end on another floor than the order's end
+};
+
+inline TurnMutant turnMutant = TurnMutant::None;
+#endif
+
+struct TurnPath
+{
+    std::array<PathVec, TURN_POINTS> Points{};  // the bot's place first, the order's end last
+    std::size_t Count = 2;
+
+    bool Curved() const { return Count > 2; }
+};
+
+// piece(from, to) is the game's check of one piece: the ground under it (it sets to.Z), and what else the straight
+// order was asked. A piece that fails, a turn below TURN_MIN or an order too short for it: the straight order
+template <typename Piece>
+TurnPath PlanTurn(PathVec const& from, float heading, PathVec const& end, Piece&& piece)
+{
+    TurnPath straight;
+    straight.Points[0] = from;
+    straight.Points[1] = end;
+
+    float const yards = PathDistance2d(from, end) * TURN_PIECE_SHARE;
+    float turn = std::remainder(std::atan2(end.Y - from.Y, end.X - from.X) - heading, 2.0f * PATH_PI);
+#ifdef NATURAL_PATH_MUTANTS
+    if (turnMutant == TurnMutant::LongWayRound)
+        turn = std::atan2(end.Y - from.Y, end.X - from.X) - heading;
+#endif
+    if (yards < TURN_PIECE_MIN_YARDS || std::fabs(turn) < TURN_MIN)
+        return straight;
+
+    TurnPath path;
+    path.Count = TURN_POINTS;
+    path.Points[0] = from;
+    std::array<float, 2> shares{TURN_FIRST_SHARE, TURN_SECOND_SHARE};
+#ifdef NATURAL_PATH_MUTANTS
+    if (turnMutant == TurnMutant::AtOnce)
+        shares[0] = 1.0f;
+#endif
+    for (std::size_t index = 1; index < TURN_POINTS; ++index)
+    {
+        PathVec const& last = path.Points[index - 1];
+        PathVec to = end;
+        if (index <= shares.size())
+        {
+            float const angle = heading + turn * shares[index - 1];
+            to = PathVec{last.X + yards * std::cos(angle), last.Y + yards * std::sin(angle), last.Z};
+        }
+        bool passes = piece(last, to);
+#ifdef NATURAL_PATH_MUTANTS
+        passes = passes || turnMutant == TurnMutant::KeepsRefused ||
+                 (turnMutant == TurnMutant::LastUnasked && index > shares.size());
+#endif
+        if (!passes)
+            return straight;
+        path.Points[index] = to;
+    }
+
+    // The pieces lead to the floor the straight order ends on
+    bool sameFloor = std::fabs(path.Points.back().Z - end.Z) <= PATH_MAX_DZ;
+#ifdef NATURAL_PATH_MUTANTS
+    sameFloor = sameFloor || turnMutant == TurnMutant::AnyFloor;
+#endif
+    if (!sameFloor)
+        return straight;
+    path.Points.back() = end;
+    return path;
 }
 
 // No edge round a point: height(x, y, zHint, z) gives the ground (false: none); every probe on rings rings of
