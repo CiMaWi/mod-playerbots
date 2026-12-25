@@ -202,7 +202,10 @@ bool AttackAnythingAction::Execute(Event event)
         if (Steering::BeginPull(botAI, picked->GetGUID().GetRawValue()))
             return true;
         float const sight = WayRoundRules::Numbers{}.sightYards;
-        return bot->GetExactDist(picked) > sight && MoveTo(picked, sight - 5.0f);
+        float const yards = bot->GetExactDist(picked);
+        // MoveTo counts between the two edges, the sight between the centres: a large creature would else be left
+        // out of sight
+        return yards > sight && MoveTo(picked, sight - 5.0f - (yards - bot->GetDistance(picked)));
     }
 
     bool result = AttackAction::Execute(event);
