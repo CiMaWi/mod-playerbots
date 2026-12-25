@@ -222,8 +222,8 @@ bool StartService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Q
         GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
         WriteRouteRow(bot, goals);
         Planner::BotState const& state = botAI->planner;
-        GoalApply::NoteOrderBegun(goals.route, before && SameOrder(*before, service),
-                                  state.snapshotDue || state.pending, moved);
+        GoalApply::NoteOrderBegun(goals, before && SameOrder(*before, service), state.snapshotDue || state.pending,
+                                  moved);
         WriteServiceRow(bot, service);
         return true;
     }
@@ -270,8 +270,9 @@ bool StartFarStop(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Q
         GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
         WriteRouteRow(bot, goals);
         Planner::BotState const& state = botAI->planner;
-        GoalApply::NoteOrderBegun(goals.route, before && SameOrder(*before, order), state.snapshotDue || state.pending,
+        GoalApply::NoteOrderBegun(goals, before && SameOrder(*before, order), state.snapshotDue || state.pending,
                                   moved);
+        GoalApply::TellOrder(goals, OrderEvent::TripStarted);
         return true;
     }
     if (!NewRpgInternal::StartRouteOrder(botAI, bot, order, word))
@@ -282,8 +283,7 @@ bool StartFarStop(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Q
     GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
     WriteRouteRow(bot, goals);
     Planner::BotState const& state = botAI->planner;
-    GoalApply::NoteOrderBegun(goals.route, before && SameOrder(*before, order), state.snapshotDue || state.pending,
-                              moved);
+    GoalApply::NoteOrderBegun(goals, before && SameOrder(*before, order), state.snapshotDue || state.pending, moved);
     if (next.arrivedNow)
     {
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "move", "arrived",
@@ -302,7 +302,7 @@ bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uin
     if (target)
         return StartFar(botAI, bot, goals, target, memory, log, word);
     std::function<bool(QuestOrderNeed const&)> const open = NewRpgInternal::OrderNeedOpen(botAI, bot);
-    std::optional<QuestOrder> const before = goals.route.replaced ? std::nullopt : goals.route.running;
+    std::optional<QuestOrder> const before = goals.route.state.LeavesNow() ? std::nullopt : goals.route.running;
     GoalApply::RouteNext const next =
         GoalApply::NextOrderOnMap(goals, open, memory, bot->GetMapId(), !bot->GetMap()->Instanceable());
     // Planner-4 PW1: a refusal names the step that refused (NoteNotStarted)
@@ -322,8 +322,8 @@ bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uin
         GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
         WriteRouteRow(bot, goals);
         Planner::BotState const& state = botAI->planner;
-        GoalApply::NoteOrderBegun(goals.route, before && SameOrder(*before, *next.order),
-                                  state.snapshotDue || state.pending, moved);
+        GoalApply::NoteOrderBegun(goals, before && SameOrder(*before, *next.order), state.snapshotDue || state.pending,
+                                  moved);
         if (next.order->stop == QuestStopKind::Service)  // WS18g: a member that waits at the stop
             WriteServiceRow(bot, *next.order);
         return true;
@@ -364,7 +364,7 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
             WriteRouteRow(bot, goals);
             return true;
         }
-        goals.route.running.reset();
+        GoalApply::DropOrder(goals);
         next = GoalApply::NextFar(goals, node, memory, arrived, at);
     }
     if (next.step == GoalApply::RouteStep::Trip)
@@ -387,7 +387,7 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
     }
     if (!NewRpgInternal::StartRouteOrder(botAI, bot, *next.order, word))
     {
-        goals.route.running.reset();
+        GoalApply::DropOrder(goals);
         goals.notStarted.path = GoalApply::Refusal::RouteOrder;
         return false;
     }

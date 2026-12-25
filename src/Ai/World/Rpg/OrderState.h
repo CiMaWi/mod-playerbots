@@ -41,6 +41,9 @@ struct OrderState
     bool aside{false};
 
     constexpr bool HasOrder() const { return order != OrderPhase::None; }
+    constexpr bool LeavesNow() const { return leave == OrderLeave::Now; }
+    // A far goal arrived: its order may run, and the held route gives nothing until a plan for the new area is taken
+    constexpr bool AwaitsPlan() const { return goal == OrderPhase::WaitingForPlan; }
 
     constexpr OrderPhase Phase() const
     {
@@ -65,18 +68,80 @@ enum class OrderEvent : std::uint8_t
     TripFailed,             // a far goal's; the group's failed trip ends its order (Ended)
     TakenAway,              // the bot was taken from the order; also a kept order whose new start was refused
     Broken,                 // a forced option or a pressing need started over the order
-    ComeBack,               // the same order is given again
+    ComeBack,               // the bot returns to an order that still ran, or to one it was to leave
     PlanKeeps,              // a plan was taken: the order goes on, or there is none
     PlanLeaves,             // the plan ends the order now
     PlanLeavesAtTargetEnd,  // the plan ends the order once the target in hand is finished
     TargetFinished,
-    Ended,        // the order's own end or its failure
-    Dropped,      // given up without an end: danger at its node, a refused start, another map, too many starts
-    GoalStarted,  // another goal starts: nothing is left of the route
+    Ended,    // the order's own end or its failure
+    Dropped,  // given up without an end: danger at its node, a refused start, another map, too many starts;
+              // also an order the near route gives again (Given)
     Count
 };
 
+// The words of a log line
+constexpr char const* OrderPhaseName(OrderPhase phase)
+{
+    switch (phase)
+    {
+        case OrderPhase::None:
+            return "none";
+        case OrderPhase::FarTrip:
+            return "far trip";
+        case OrderPhase::UnderWay:
+            return "under way";
+        case OrderPhase::SetAside:
+            return "set aside";
+        case OrderPhase::Leaving:
+            return "leaving";
+        case OrderPhase::WaitingForPlan:
+            return "waiting for a plan";
+    }
+    return "?";
+}
+
+constexpr char const* OrderEventName(OrderEvent event)
+{
+    switch (event)
+    {
+        case OrderEvent::Given:
+            return "given";
+        case OrderEvent::FarGiven:
+            return "far given";
+        case OrderEvent::StopGiven:
+            return "stop given";
+        case OrderEvent::TripStarted:
+            return "trip started";
+        case OrderEvent::TripArrived:
+            return "trip arrived";
+        case OrderEvent::TripFailed:
+            return "trip failed";
+        case OrderEvent::TakenAway:
+            return "taken away";
+        case OrderEvent::Broken:
+            return "broken";
+        case OrderEvent::ComeBack:
+            return "come back";
+        case OrderEvent::PlanKeeps:
+            return "plan keeps";
+        case OrderEvent::PlanLeaves:
+            return "plan leaves";
+        case OrderEvent::PlanLeavesAtTargetEnd:
+            return "plan leaves at target end";
+        case OrderEvent::TargetFinished:
+            return "target finished";
+        case OrderEvent::Ended:
+            return "ended";
+        case OrderEvent::Dropped:
+            return "dropped";
+        case OrderEvent::Count:
+            break;
+    }
+    return "?";
+}
+
 // Changes the state by the event. False: the event does not fit, and the state is as before; the caller logs it.
+// Another goal's start is no event: its route begins with a new state.
 //
 //   event                  from                                   to
 //   Given                  none                                   under way
@@ -96,46 +161,45 @@ enum class OrderEvent : std::uint8_t
 //   PlanLeavesAtTargetEnd  the same, neither aside nor on a trip  leaving, no wait for a plan any more
 //   TargetFinished         an order to leave at the target's end  leaving now
 //   Ended, Dropped         an order                               what is behind it, else none
-//   GoalStarted            any                                    none
 constexpr bool MoveOrder(OrderState& state, OrderEvent event)
 {
-    bool const far = state.goal == OrderPhase::FarTrip;
-    bool const near = state.goal == OrderPhase::None;
+    bool const farGoal = state.goal == OrderPhase::FarTrip;
+    bool const nearRoute = state.goal == OrderPhase::None;
     bool const atWork = state.HasOrder() && !state.aside;
     switch (event)
     {
         case OrderEvent::Given:
-            if (state.HasOrder() || !near)
+            if (state.HasOrder() || !nearRoute)
                 return false;
             state.order = OrderPhase::UnderWay;
             return true;
         case OrderEvent::FarGiven:
-            if (state.HasOrder() || !near)
+            if (state.HasOrder() || !nearRoute)
                 return false;
             state.goal = OrderPhase::FarTrip;
             return true;
         case OrderEvent::StopGiven:
-            if (state.HasOrder() || !far)
+            if (state.HasOrder() || !farGoal)
                 return false;
             state.order = OrderPhase::UnderWay;
             return true;
         case OrderEvent::TripStarted:
-            if (!atWork || !near)
+            if (!atWork || !nearRoute)
                 return false;
             state.order = OrderPhase::FarTrip;
             return true;
         case OrderEvent::TripArrived:
-            if (far)
+            if (farGoal)
             {
                 state = {OrderPhase::UnderWay, OrderPhase::WaitingForPlan};
                 return true;
             }
-            if (!atWork || !near)
+            if (!atWork || !nearRoute)
                 return false;
             state.order = OrderPhase::UnderWay;
             return true;
         case OrderEvent::TripFailed:
-            if (state.HasOrder() || !far)
+            if (state.HasOrder() || !farGoal)
                 return false;
             state = {};
             return true;
@@ -153,26 +217,26 @@ constexpr bool MoveOrder(OrderState& state, OrderEvent event)
         case OrderEvent::ComeBack:
             if (!state.HasOrder())
                 return false;
-            if (near && state.leave == OrderLeave::Now)
+            if (nearRoute && state.leave == OrderLeave::Now)
             {
                 state = {};
                 return true;
             }
             state.aside = false;
-            if (!near && !far)  // no route has another order for it until the plan
+            if (!nearRoute && !farGoal)  // no route has another order for it until the plan
                 state.leave = OrderLeave::Stays;
             return true;
         case OrderEvent::PlanKeeps:
         case OrderEvent::PlanLeaves:
         case OrderEvent::PlanLeavesAtTargetEnd:
-            if (event != OrderEvent::PlanKeeps && (!state.HasOrder() || far))
+            if (event != OrderEvent::PlanKeeps && (!state.HasOrder() || farGoal))
                 return false;
             if (event == OrderEvent::PlanLeavesAtTargetEnd && (!atWork || state.order == OrderPhase::FarTrip))
                 return false;  // only an order at work holds a target
             state.leave = event == OrderEvent::PlanKeeps    ? OrderLeave::Stays
                           : event == OrderEvent::PlanLeaves ? OrderLeave::Now
                                                             : OrderLeave::AtTargetEnd;
-            if (!far)
+            if (!farGoal)
                 state.goal = OrderPhase::None;
             return true;
         case OrderEvent::TargetFinished:
@@ -185,9 +249,6 @@ constexpr bool MoveOrder(OrderState& state, OrderEvent event)
             if (!state.HasOrder())
                 return false;
             state = {OrderPhase::None, state.goal};
-            return true;
-        case OrderEvent::GoalStarted:
-            state = {};
             return true;
         case OrderEvent::Count:
             break;

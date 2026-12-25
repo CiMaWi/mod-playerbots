@@ -228,7 +228,7 @@ GoalApply::StrengthRun* RunningEarn(PlayerbotAI* botAI);
 void LogStrengthEnd(PlayerbotAI* botAI, GoalApply::BotGoals const& goals, bool behind = false);
 void WriteRouteRow(Player* bot, GoalApply::BotGoals& goals);
 void LogDangerLeft(Player* bot, GoalApply::BotGoals& goals, Goals::GoalPlan const& plan);
-void LogRoute(Player* bot, GoalApply::RouteGoal const& held, Goals::GoalPlan const& plan, bool interlude);
+void LogRoute(Player* bot, GoalApply::PlanLook const& look, Goals::GoalPlan const& plan, bool interlude);
 bool GoalsDataReady();
 std::function<float(uint32)> WorkLeftOf(Player* bot);
 GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,

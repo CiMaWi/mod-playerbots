@@ -4,21 +4,14 @@
  * or (at your option) any later version.
  */
 
-// Consolidation-4 CN25c: where a route order stands (OrderState.h) against the notes of RouteGoal it is to replace.
+// Consolidation-4 CN25c: where a route order stands (OrderState.h).
 //
-// Random chains of plans, starts, ends, trips and interludes run on real goals (GoalApply::BotGoals) through the
-// functions the service calls. Each function's result is told to MoveOrder as an event.
+// The table. GRID holds the whole answer of MoveOrder: every state an order can be in, and where each event leads. Each
+// planted fault (Mutant) changes a cell.
 //
-// The invariant. After every step the state MoveOrder keeps equals the state read from the notes (StateOf), and every
-// event fits. Besides, after every fourth step each event is tried on a copy: one that does not fit changes nothing,
-// one that fits is a row of the table below, and the target's end fits exactly when TargetEnded ends the order.
-//
-// The notes the state leaves out, because they are inert there:
-//   - `replaced`, `toTargetEnd` and `left` without a running order, and `toTargetEnd` of an order that is not `held`
-//     (a break leaves it set)
-//   - `left` once a far goal started an order: that start does not clear it (StartFar has no NoteOrderBegun)
-//   - `tripLeft`: it can mark a trip that no order holds, so it says nothing of an order
-// Not played: a refused start of another goal, which restores the whole route (StartActive).
+// The chains. Random plans, starts, ends, trips and interludes run on real goals (GoalApply::BotGoals) through the
+// functions the service calls. Every event they tell fits, the state agrees with the order and the trip the route
+// holds, and the chains meet every state of the table.
 
 #include <algorithm>
 #include <array>
@@ -27,9 +20,8 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
-#include <tuple>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -56,118 +48,58 @@ struct Counts
     }
 };
 
-struct Random
-{
-    std::uint32_t state;
-
-    std::uint32_t Below(std::uint32_t bound)
-    {
-        state = state * 1664525 + 1013904223;
-        return (state >> 8) % bound;
-    }
-
-    bool OneIn(std::uint32_t bound) { return Below(bound) == 0; }
-    bool Percent(std::uint32_t share) { return Below(100) < share; }
-};
-
 constexpr std::size_t EVENTS = static_cast<std::size_t>(Event::Count);
-constexpr std::array<char const*, EVENTS> EVENT_NAMES = {
-    "given",       "far given", "stop given", "trip started", "trip arrived", "trip failed",
-    "taken away",  "broken",    "come back",  "plan keeps",   "plan leaves",  "plan leaves at target end",
-    "target done", "ended",     "dropped",    "goal started"};
-constexpr std::array<char const*, 6> PHASE_NAMES = {"none",      "far trip", "under way",
-                                                    "set aside", "leaving",  "waiting for a plan"};
 
-struct Row
+// A state in four letters. The goal: F far trip, W waits for a plan. The order: U under way, T on the group's trip.
+// L leaves now, l at the target's end. A set aside
+std::string CodeOf(OrderState const& state)
 {
-    Event event;
-    Phase from;
-    Phase to;
-
-    bool operator<(Row const& other) const
-    {
-        return std::tie(event, from, to) < std::tie(other.event, other.from, other.to);
-    }
-};
-
-// Every change of the phase there is
-constexpr auto TABLE = std::to_array<Row>({
-    {Event::Given, Phase::None, Phase::UnderWay},
-    {Event::FarGiven, Phase::None, Phase::FarTrip},
-    {Event::StopGiven, Phase::FarTrip, Phase::UnderWay},
-    {Event::TripStarted, Phase::UnderWay, Phase::FarTrip},
-    {Event::TripStarted, Phase::FarTrip, Phase::FarTrip},
-    {Event::TripStarted, Phase::Leaving, Phase::Leaving},
-    {Event::TripArrived, Phase::FarTrip, Phase::UnderWay},
-    {Event::TripArrived, Phase::UnderWay, Phase::UnderWay},
-    {Event::TripArrived, Phase::SetAside, Phase::UnderWay},
-    {Event::TripArrived, Phase::Leaving, Phase::UnderWay},
-    {Event::TripArrived, Phase::Leaving, Phase::Leaving},
-    {Event::TripFailed, Phase::FarTrip, Phase::None},
-    {Event::TakenAway, Phase::UnderWay, Phase::SetAside},
-    {Event::TakenAway, Phase::FarTrip, Phase::SetAside},
-    {Event::TakenAway, Phase::Leaving, Phase::SetAside},
-    {Event::TakenAway, Phase::SetAside, Phase::SetAside},
-    {Event::Broken, Phase::UnderWay, Phase::Leaving},
-    {Event::Broken, Phase::FarTrip, Phase::Leaving},
-    {Event::Broken, Phase::SetAside, Phase::SetAside},
-    {Event::Broken, Phase::Leaving, Phase::Leaving},
-    {Event::ComeBack, Phase::SetAside, Phase::UnderWay},
-    {Event::ComeBack, Phase::SetAside, Phase::Leaving},
-    {Event::ComeBack, Phase::SetAside, Phase::None},
-    {Event::ComeBack, Phase::Leaving, Phase::None},
-    {Event::ComeBack, Phase::Leaving, Phase::UnderWay},
-    {Event::ComeBack, Phase::Leaving, Phase::Leaving},
-    {Event::ComeBack, Phase::UnderWay, Phase::UnderWay},
-    {Event::ComeBack, Phase::FarTrip, Phase::FarTrip},
-    {Event::PlanKeeps, Phase::None, Phase::None},
-    {Event::PlanKeeps, Phase::FarTrip, Phase::FarTrip},
-    {Event::PlanKeeps, Phase::UnderWay, Phase::UnderWay},
-    {Event::PlanKeeps, Phase::SetAside, Phase::SetAside},
-    {Event::PlanKeeps, Phase::Leaving, Phase::UnderWay},
-    {Event::PlanKeeps, Phase::Leaving, Phase::FarTrip},
-    {Event::PlanKeeps, Phase::WaitingForPlan, Phase::None},
-    {Event::PlanLeaves, Phase::UnderWay, Phase::Leaving},
-    {Event::PlanLeaves, Phase::FarTrip, Phase::Leaving},
-    {Event::PlanLeaves, Phase::SetAside, Phase::SetAside},
-    {Event::PlanLeaves, Phase::Leaving, Phase::Leaving},
-    {Event::PlanLeavesAtTargetEnd, Phase::UnderWay, Phase::Leaving},
-    {Event::PlanLeavesAtTargetEnd, Phase::Leaving, Phase::Leaving},
-    {Event::TargetFinished, Phase::Leaving, Phase::Leaving},
-    {Event::TargetFinished, Phase::SetAside, Phase::SetAside},
-    {Event::Ended, Phase::UnderWay, Phase::None},
-    {Event::Ended, Phase::UnderWay, Phase::FarTrip},
-    {Event::Ended, Phase::UnderWay, Phase::WaitingForPlan},
-    {Event::Ended, Phase::FarTrip, Phase::None},
-    {Event::Ended, Phase::SetAside, Phase::None},
-    {Event::Ended, Phase::SetAside, Phase::FarTrip},
-    {Event::Ended, Phase::SetAside, Phase::WaitingForPlan},
-    {Event::Ended, Phase::Leaving, Phase::None},
-    {Event::Ended, Phase::Leaving, Phase::FarTrip},
-    {Event::Ended, Phase::Leaving, Phase::WaitingForPlan},
-    {Event::Dropped, Phase::UnderWay, Phase::None},
-    {Event::Dropped, Phase::UnderWay, Phase::FarTrip},
-    {Event::Dropped, Phase::UnderWay, Phase::WaitingForPlan},
-    {Event::Dropped, Phase::FarTrip, Phase::None},
-    {Event::Dropped, Phase::SetAside, Phase::None},
-    {Event::Dropped, Phase::SetAside, Phase::FarTrip},
-    {Event::Dropped, Phase::SetAside, Phase::WaitingForPlan},
-    {Event::Dropped, Phase::Leaving, Phase::None},
-    {Event::Dropped, Phase::Leaving, Phase::FarTrip},
-    {Event::Dropped, Phase::Leaving, Phase::WaitingForPlan},
-    {Event::GoalStarted, Phase::None, Phase::None},
-    {Event::GoalStarted, Phase::FarTrip, Phase::None},
-    {Event::GoalStarted, Phase::UnderWay, Phase::None},
-    {Event::GoalStarted, Phase::SetAside, Phase::None},
-    {Event::GoalStarted, Phase::Leaving, Phase::None},
-    {Event::GoalStarted, Phase::WaitingForPlan, Phase::None},
-});
-
-bool InTable(Row const& row)
-{
-    return std::any_of(TABLE.begin(), TABLE.end(),
-                       [&row](Row const& other) { return !(row < other) && !(other < row); });
+    std::string code = "....";
+    code[0] = state.goal == Phase::FarTrip ? 'F' : state.goal == Phase::WaitingForPlan ? 'W' : '.';
+    code[1] = state.order == Phase::UnderWay ? 'U' : state.order == Phase::FarTrip ? 'T' : '.';
+    code[2] = state.leave == OrderLeave::Now ? 'L' : state.leave == OrderLeave::AtTargetEnd ? 'l' : '.';
+    code[3] = state.aside ? 'A' : '.';
+    return code;
 }
+
+OrderState StateOf(std::string_view code)
+{
+    OrderState state;
+    state.goal = code[0] == 'F' ? Phase::FarTrip : code[0] == 'W' ? Phase::WaitingForPlan : Phase::None;
+    state.order = code[1] == 'U' ? Phase::UnderWay : code[1] == 'T' ? Phase::FarTrip : Phase::None;
+    state.leave = code[2] == 'L' ? OrderLeave::Now : code[2] == 'l' ? OrderLeave::AtTargetEnd : OrderLeave::Stays;
+    state.aside = code[3] == 'A';
+    return state;
+}
+
+// clang-format off
+// The state, then the state after each event in the order of OrderEvent; ----: the event does not fit
+constexpr auto GRID = std::to_array<std::string_view>({
+    //     given far  stop star arri fail away brok back keep leav targ done end  drop
+    "....: .U.. F... ---- ---- ---- ---- ---- ---- ---- .... ---- ---- ---- ---- ----",
+    ".U..: ---- ---- ---- .T.. .U.. ---- .U.A .UL. .U.. .U.. .UL. .Ul. ---- .... ....",
+    ".U.A: ---- ---- ---- ---- ---- ---- .U.A .ULA .U.. .U.A .ULA ---- ---- .... ....",
+    ".Ul.: ---- ---- ---- .Tl. .Ul. ---- .UlA .UL. .Ul. .U.. .UL. .Ul. .UL. .... ....",
+    ".UlA: ---- ---- ---- ---- ---- ---- .UlA .ULA .Ul. .U.A .ULA ---- .ULA .... ....",
+    ".UL.: ---- ---- ---- .TL. .UL. ---- .ULA .UL. .... .U.. .UL. .Ul. ---- .... ....",
+    ".ULA: ---- ---- ---- ---- ---- ---- .ULA .ULA .... .U.A .ULA ---- ---- .... ....",
+    ".T..: ---- ---- ---- .T.. .U.. ---- .U.A .TL. .T.. .T.. .TL. ---- ---- .... ....",
+    ".Tl.: ---- ---- ---- .Tl. .Ul. ---- .UlA .TL. .Tl. .T.. .TL. ---- .TL. .... ....",
+    ".TL.: ---- ---- ---- .TL. .UL. ---- .ULA .TL. .... .T.. .TL. ---- ---- .... ....",
+    "F...: ---- ---- FU.. ---- WU.. .... ---- ---- ---- F... ---- ---- ---- ---- ----",
+    "FU..: ---- ---- ---- ---- WU.. ---- FU.A FUL. FU.. FU.. ---- ---- ---- F... F...",
+    "FU.A: ---- ---- ---- ---- WU.. ---- FU.A FULA FU.. FU.A ---- ---- ---- F... F...",
+    "FUL.: ---- ---- ---- ---- WU.. ---- FULA FUL. FUL. FU.. ---- ---- ---- F... F...",
+    "FULA: ---- ---- ---- ---- WU.. ---- FULA FULA FUL. FU.A ---- ---- ---- F... F...",
+    "W...: ---- ---- ---- ---- ---- ---- ---- ---- ---- .... ---- ---- ---- ---- ----",
+    "WU..: ---- ---- ---- ---- ---- ---- WU.A WUL. WU.. .U.. .UL. .Ul. ---- W... W...",
+    "WU.A: ---- ---- ---- ---- ---- ---- WU.A WULA WU.. .U.A .ULA ---- ---- W... W...",
+    "WUL.: ---- ---- ---- ---- ---- ---- WULA WUL. WU.. .U.. .UL. .Ul. ---- W... W...",
+    "WULA: ---- ---- ---- ---- ---- ---- WULA WULA WU.. .U.A .ULA ---- ---- W... W...",
+});
+// clang-format on
+
+constexpr std::size_t CODE_STEP = 5;  // a code and its space
 
 enum class Mutant : std::uint8_t
 {
@@ -191,7 +123,6 @@ enum class Mutant : std::uint8_t
     BreakUnmarked,
     LeavingForgetsTrip,
     PlanEndsAside,
-    GoalKeepsOrder,
     Count
 };
 
@@ -215,8 +146,7 @@ constexpr std::array<char const*, static_cast<std::size_t>(Mutant::Count)> MUTAN
     "a dropped order stays",
     "a break leaves no mark",
     "leaving forgets the group's trip",
-    "a plan brings an order back",
-    "another goal keeps the order"};
+    "a plan brings an order back"};
 
 // MoveOrder with one planted fault
 bool Move(Mutant mutant, OrderState& state, Event event)
@@ -304,47 +234,31 @@ bool Move(Mutant mutant, OrderState& state, Event event)
             if (event == Event::PlanKeeps)
                 state.aside = false;
             break;
-        case Mutant::GoalKeepsOrder:
-            if (event == Event::GoalStarted)
-                state = before;
-            break;
         default:
             break;
     }
     return fits;
 }
 
-// The state as the notes hold it. `farStarted`: `left` is of an order before the one a far goal started
-OrderState StateOf(RouteGoal const& route, bool farStarted)
+// The cells of the grid the function answers otherwise
+std::size_t WrongCells(Mutant mutant)
 {
-    OrderState state;
-    state.goal = route.farOrder ? Phase::FarTrip : route.awaits ? Phase::WaitingForPlan : Phase::None;
-    if (!route.running)
-        return state;
-    state.aside = route.left && !farStarted;
-    bool const groupTrip = !state.aside && route.running->stop == QuestStopKind::Far && route.farStopTrips > 0 &&
-                           route.farStopNode == route.running->node;
-    state.order = groupTrip ? Phase::FarTrip : Phase::UnderWay;
-    state.leave = route.replaced                    ? OrderLeave::Now
-                  : route.toTargetEnd && route.held ? OrderLeave::AtTargetEnd
-                                                    : OrderLeave::Stays;
-    return state;
+    std::size_t wrong = 0;
+    for (std::string_view const row : GRID)
+        for (std::size_t event = 0; event < EVENTS; ++event)
+        {
+            OrderState state = StateOf(row);
+            bool const fits = Move(mutant, state, static_cast<Event>(event));
+            std::string const code = CodeOf(state);
+            std::string_view const expected = row.substr((event + 1) * CODE_STEP + 1, 4);
+            bool const right = expected == "----" ? !fits && code == row.substr(0, 4) : fits && code == expected;
+            wrong += right ? 0 : 1;
+            if (!right && mutant == Mutant::None)
+                std::printf("  %s, %s: %s %s\n", std::string(row.substr(0, 4)).c_str(),
+                            OrderEventName(static_cast<Event>(event)), fits ? "fits" : "does not fit", code.c_str());
+        }
+    return wrong;
 }
-
-struct Totals
-{
-    std::uint64_t events{0};
-    std::uint64_t probes{0};
-    std::uint64_t wrongState{0};
-    std::uint64_t unfit{0};
-    std::uint64_t wrongProbe{0};
-    std::uint64_t wrongHeld{0};  // `held` is not what the state and `next` say of it
-    std::array<std::uint64_t, TABLE.size()> rows{};
-    std::set<Row> unlisted;
-    std::string firstWrong;
-
-    std::uint64_t Wrong() const { return wrongState + unfit + wrongProbe; }
-};
 
 constexpr std::uint32_t QUESTS = 4;
 constexpr std::uint32_t PLACES = 10;
@@ -352,6 +266,20 @@ constexpr std::uint32_t OTHER_MAP = 8;  // the places from here on lie on map 1
 constexpr std::uint32_t FAR_STOPS = 3;  // the places below are the group's far stops
 constexpr std::uint32_t SERVICE = 3;
 constexpr std::uint32_t FAR_PLACES = 100;  // a far route's stop and its hand-ins: no near route has them
+
+struct Random
+{
+    std::uint32_t state;
+
+    std::uint32_t Below(std::uint32_t bound)
+    {
+        state = state * 1664525 + 1013904223;
+        return (state >> 8) % bound;
+    }
+
+    bool OneIn(std::uint32_t bound) { return Below(bound) == 0; }
+    bool Percent(std::uint32_t share) { return Below(100) < share; }
+};
 
 QuestOrder OrderOf(std::uint32_t place, std::uint32_t map)
 {
@@ -376,85 +304,22 @@ QuestOrder NearOrder(std::uint32_t place)
 }
 
 // One bot's chain
-struct Run
+struct Chain
 {
-    Run(std::uint32_t seed, Mutant planted, Totals& sums) : random{seed * 7919 + 17}, mutant(planted), totals(sums) {}
-
-    void Play(std::uint32_t steps)
+    explicit Chain(std::uint32_t seed) : random{seed * 7919 + 17}
     {
-        for (std::uint32_t step = 0; step < steps; ++step)
-        {
-            Step();
-            Compare();
-            if (step % 4 == 0)
-                Probe();
-        }
+        goals.slot.Set(RouteGoalOf(0));
+        goals.run.running = true;
     }
 
-    void Tell(Event event)
+    static Active RouteGoalOf(std::uint32_t target)
     {
-        Phase const from = state.Phase();
-        ++totals.events;
-        if (!Move(mutant, state, event))
-        {
-            ++totals.unfit;
-            Note("unfit", event, from);
-            return;
-        }
-        Row const row{event, from, state.Phase()};
-        for (std::size_t index = 0; index < TABLE.size(); ++index)
-            if (!(row < TABLE[index]) && !(TABLE[index] < row))
-                ++totals.rows[index];
-        if (!InTable(row))
-            totals.unlisted.insert(row);
-        last = event;
-    }
-
-    void Note(char const* what, Event event, Phase from)
-    {
-        if (totals.firstWrong.empty())
-            totals.firstWrong = std::string(what) + ": " + EVENT_NAMES[static_cast<std::size_t>(event)] + " from " +
-                                PHASE_NAMES[static_cast<std::size_t>(from)];
-    }
-
-    void Compare()
-    {
-        RouteGoal const& route = goals.route;
-        OrderState const old = StateOf(route, farStarted);
-        if (!(state == old))
-        {
-            ++totals.wrongState;
-            Note("state after", last, old.Phase());
-            state = old;  // the chain goes on, so a fault counts where it happens
-        }
-        bool const kept = old.HasOrder() && old.goal == Phase::None && old.leave != OrderLeave::Now && !route.next;
-        totals.wrongHeld += kept != route.held;
-    }
-
-    void Probe()
-    {
-        for (std::size_t index = 0; index < EVENTS; ++index)
-        {
-            Event const event = static_cast<Event>(index);
-            OrderState probed = state;
-            bool const fits = Move(mutant, probed, event);
-            ++totals.probes;
-            bool right = fits || probed == state;
-            if (event == Event::TargetFinished)
-            {
-                std::optional<RouteGoal> route;  // a copy only where the answer can be yes
-                if (goals.route.toTargetEnd)
-                    route = goals.route;
-                right = right && (route && TargetEnded(*route)) == fits;
-            }
-            if (!right)
-            {
-                ++totals.wrongProbe;
-                Note("probe", event, state.Phase());
-            }
-            if (Row const row{event, state.Phase(), probed.Phase()}; fits && !InTable(row))
-                totals.unlisted.insert(row);
-        }
+        Active goal;
+        goal.kind = Goals::GoalKind::Quest;
+        goal.target = target;
+        goal.targetType = Goals::TargetType::Route;
+        goal.reason = Goals::ROUTE_REASON;
+        return goal;
     }
 
     void Step()
@@ -463,28 +328,29 @@ struct Run
         if (random.OneIn(6))
             openQuests = random.Below(1U << QUESTS);
         // Rare in a chain without help: the trip back to a far stop whose order waits for its target's end
-        bool const leavesFar = goals.route.toTargetEnd && goals.route.running &&
+        bool const leavesFar = goals.route.state.leave == OrderLeave::AtTargetEnd &&
                                goals.route.running->stop == QuestStopKind::Far && !Works();
+        if (random.OneIn(40))
+            goals.routeDues.switchWaits = true;  // a plan deferred a switch
         if (leavesFar && random.Percent(60))
             runs ? WhileItRuns() : Start();
-        else if (goals.route.toTargetEnd && random.Percent(20))  // the service's tick, whatever the bot does
+        else if (random.Percent((goals.route.state.leave == OrderLeave::AtTargetEnd)
+                                    ? 20
+                                    : 2))  // the service's tick, whatever the bot does
+            TargetEnded(goals);
+        else if (goals.route.running && (goals.route.farOrder || goals.route.state.AwaitsPlan()) && random.Percent(10))
         {
-            if (TargetEnded(goals.route))
-                Tell(Event::TargetFinished);
-        }
-        else if (goals.route.running && StateOf(goals.route, farStarted).goal != Phase::None && random.Percent(10))
-        {
-            BreakUnderWay();
+            BreakOrder(goals);  // nobody told that the bot was taken away
             Lose();
         }
-        else if (goals.route.toTargetEnd && Works() && random.Percent(40))
+        else if (goals.route.state.leave == OrderLeave::AtTargetEnd && Works() && random.Percent(40))
             Lose();
         else if (pick < 22)
             TakeOne();
         else if (pick < 25)
             NewGoal();
         else if (pick < 28)
-            BreakUnderWay();
+            BreakOrder(goals);
         else if (pick < 33)
             EndEqualOrder();
         else if (runs)
@@ -492,8 +358,6 @@ struct Run
         else
             Start();
     }
-
-    bool Open(QuestOrderNeed const& need) const { return openQuests >> (need.quest - 1) & 1; }
 
     std::function<bool(QuestOrderNeed const&)> OpenNeeds() const
     {
@@ -534,7 +398,10 @@ struct Run
         auto plan = std::make_shared<Goals::GoalPlan>();
         std::uint32_t const stops = random.Below(5);
         for (std::uint32_t stop = 0; stop < stops; ++stop)
+        {
             plan->route.orders.push_back(NearOrder(random.Below(PLACES)));
+            plan->route.orders.back().pricedMinutes = static_cast<float>(1 + random.Below(9));
+        }
         if (goals.route.running && !goals.route.farOrder && random.Percent(40))  // plans often keep the order
             plan->route.orders.insert(plan->route.orders.begin() + random.Below(stops + 1), *goals.route.running);
         Goals::RoutePlan away;
@@ -558,19 +425,27 @@ struct Run
         { return (quests >> (quest - 1) & 1) != 0; };
         at.trip = GroupTrip() ? goals.route.running->node : 0;
         at.zone = [](std::uint32_t node) { return 1 + node / 2; };
+        bool const wasReplaced = OrderReplaced(goals);
         TakePlan(goals, std::move(plan), 1000, std::move(at));
-        RouteGoal const& route = goals.route;
-        Tell(route.running && route.replaced ? Event::PlanLeaves
-             : route.toTargetEnd             ? Event::PlanLeavesAtTargetEnd
-                                             : Event::PlanKeeps);
+        if (OrderReplaced(goals) && !wasReplaced)
+            goals.routeDues.rowDue = true;
     }
 
     void NewGoal()
     {
+        if (random.Percent(20))  // refused: the route goes on
+        {
+            StartFacts facts;
+            facts.key = 77;
+            facts.stallRule = false;
+            StartActive(goals, Goals::GoalKind::Quest, Executor::Route, facts, []() { return false; });
+            return;
+        }
         BeginRun(goals, 1, 1);
-        Tell(Event::GoalStarted);
-        farStarted = runs = trip = false;
-        if (random.Percent(50))
+        runs = trip = false;
+        bool const far = random.Percent(50);
+        goals.slot.Set(RouteGoalOf(far ? FAR_PLACES + 1 : 0));
+        if (far)
             StartFar();
         else
             Start();
@@ -585,15 +460,6 @@ struct Run
         runs = false;
     }
 
-    // Broken where nobody told that the bot was taken away
-    void BreakUnderWay()
-    {
-        if (!goals.route.running)
-            return;
-        BreakOrder(goals.route);
-        Tell(Event::Broken);
-    }
-
     // An order given by a test at the running order's place ends or is taken away: the route reads it as its own
     void EndEqualOrder()
     {
@@ -606,23 +472,18 @@ struct Run
             goals.run.outside = true;
         }
         else
-        {
             EndRouteOrder(goals, order, QuestOrderEnd::Done, Now());
-            Tell(Event::Ended);
-        }
         runs = trip = false;  // that order's status ended the route's
     }
 
     void Leave(QuestOrder const& order)
     {
         NoteOrderLeft(goals, order, StatusEnd::Outcome::Interrupted, {map, 0.0f, 0.0f});
-        farStarted = false;
-        Tell(Event::TakenAway);
     }
 
     void WhileItRuns()
     {
-        RouteGoal& route = goals.route;
+        auto& route = goals.route;
         if (trip)
         {
             if (route.tripLeft && route.running && random.Percent(70))  // EndLeftTrip
@@ -630,7 +491,6 @@ struct Run
                 route.tripLeft = 0;
                 QuestOrder const order = *route.running;
                 EndRouteOrder(goals, order, QuestOrderEnd::Replaced, Now(), false);
-                Tell(Event::Ended);
             }
             goals.run.outside = random.Percent(55);
             goals.run.judged = !goals.run.outside;
@@ -651,46 +511,30 @@ struct Run
             goals.run.outside = true;
             Leave(order);
             if (random.Percent(25))
-            {
-                BreakOrder(route);
-                Tell(Event::Broken);
-            }
+                BreakOrder(goals);
         }
         else if (pick < 70)  // as Lose
             goals.run.outside = true;
         else if (pick < 80)
-        {
             FailRouteOrder(goals, order, StatusEnd::Outcome::Stuck, nullptr, Now());
-            Tell(Event::Ended);
-        }
         else
         {
             constexpr std::array<QuestOrderEnd, 4> ENDS{QuestOrderEnd::Done, QuestOrderEnd::Time, QuestOrderEnd::Dry,
                                                         QuestOrderEnd::Danger};
-            QuestOrderEnd const end = route.replaced ? QuestOrderEnd::Replaced : ENDS[random.Below(ENDS.size())];
+            QuestOrderEnd const end = OrderReplaced(goals) ? QuestOrderEnd::Replaced : ENDS[random.Below(ENDS.size())];
             EndRouteOrder(goals, order, end, Now(), random.Percent(70));
-            Tell(Event::Ended);
         }
         runs = false;
     }
 
-    // The start NextOrderOnMap gave was refused (OrderNotStarted). A kept order stands as before it was given again
-    void Refused()
-    {
-        OrderNotStarted(goals);
-        if (!goals.route.running)
-            Tell(Event::Dropped);
-        else if (goals.route.left)
-        {
-            farStarted = false;
-            Tell(Event::TakenAway);
-        }
-    }
-
     void Begun(std::optional<QuestOrder> const& before, QuestOrder const& order, bool onTrip)
     {
-        NoteOrderBegun(goals.route, before && SameOrder(*before, order), random.Percent(30), random.Percent(30));
-        farStarted = false;
+        if (random.OneIn(20))  // the start itself ended a status of the order
+            Leave(order);
+        NoteOrderBegun(goals, before && SameOrder(*before, order), random.Percent(30), random.Percent(30));
+        if (onTrip)
+            TellOrder(goals, OrderEvent::TripStarted);
+        TakeRouteRow(goals);
         runs = true;
         trip = onTrip;
         goals.run.outside = false;
@@ -706,108 +550,48 @@ struct Run
         }
         if (random.OneIn(8))
             map = 1 - map;
-        RouteGoal const old = goals.route;
-        std::optional<QuestOrder> const before = old.replaced ? std::nullopt : old.running;
-        RouteNext const next = NextOrderOnMap(goals, OpenNeeds(), SomeMemory(), map, random.Percent(80));
-        RouteGoal const& route = goals.route;
-        bool given = next.step == RouteStep::Order;
-        if (old.running)
-        {
-            bool const again = given && SameOrder(*old.running, *route.running) && (!old.held || route.held);
-            if (old.awaits ? given : old.replaced || again)
-            {
-                Tell(Event::ComeBack);
-                given = given && !old.awaits && old.replaced;
-            }
-            else
-                Tell(Event::Dropped);
-        }
-        if (given)
-            Tell(Event::Given);
+        std::optional<QuestOrder> const before = OrderReplaced(goals) ? std::nullopt : goals.route.running;
+        auto const next = NextOrderOnMap(goals, OpenNeeds(), SomeMemory(), map, random.Percent(80));
         if (next.step != RouteStep::Order)
             return;
         QuestOrder const order = *next.order;
         if (order.stop == QuestStopKind::Far)
-        {
             StartFarStop(order, before);
-            return;
-        }
-        if (random.Percent(20))
-            Refused();
+        else if (random.Percent(20))
+            OrderNotStarted(goals);
         else
             Begun(before, order, false);
     }
 
     void StartFarStop(QuestOrder const& order, std::optional<QuestOrder> const& before)
     {
-        bool const counted = goals.route.farStopNode == order.node && goals.route.farStopTrips > 0;
-        FarStopNext const next = NextFarStop(goals, order, random.Percent(30));
+        auto const next = NextFarStop(goals, order, random.Percent(30));
         if (next.step == FarStopStep::Failed)
         {
             EndRouteOrder(goals, order, QuestOrderEnd::Time, Now(), false);
-            Tell(Event::Ended);
             return;
         }
-        bool const refused = random.Percent(15);
-        if (next.step == FarStopStep::Trip)
+        bool const onTrip = next.step == FarStopStep::Trip;
+        if (random.Percent(15))
         {
-            if (refused)
-            {
+            if (onTrip)
                 FarStopTripNotStarted(goals);
-                Refused();
-                return;
-            }
-            Tell(Event::TripStarted);
-            Begun(before, order, true);
-            return;
+            OrderNotStarted(goals);
         }
-        if (counted)
-            Tell(Event::TripArrived);
-        if (refused)
-            Refused();
         else
-            Begun(before, order, false);
+            Begun(before, order, onTrip);
     }
 
     void StartFar()
     {
         while (true)
         {
-            RouteGoal const old = goals.route;
             bool const there = random.Percent(10);
-            RouteNext const next =
+            auto const next =
                 NextFar(goals, FAR_PLACES + 1, SomeMemory(), [there](QuestOrder const&) { return there; }, Now());
-            RouteGoal const& route = goals.route;
-            if (!old.farOrder)
-            {
-                if (next.step == RouteStep::Done)
-                    return;
-                Tell(Event::FarGiven);
-            }
-            bool const refused = random.Percent(20);
-            if (next.step == RouteStep::Order)
-            {
-                Tell(Event::TripArrived);
-                if (refused)
-                {
-                    goals.route.running.reset();
-                    Tell(Event::Dropped);
-                    return;
-                }
-                farStarted = runs = true;
-                trip = false;
-                return;
-            }
-            bool const again = next.step == RouteStep::Stop && old.running && route.stopGiven == old.stopGiven + 1;
-            if (again)
-                Tell(Event::ComeBack);
-            else if (old.running)
-                Tell(Event::Dropped);
             if (next.step == RouteStep::Done)
-            {
-                Tell(Event::TripFailed);
                 return;
-            }
+            bool const refused = random.Percent(20);
             if (next.step == RouteStep::Trip)
             {
                 if (refused)
@@ -816,81 +600,82 @@ struct Run
                 goals.run.outside = false;
                 return;
             }
-            if (!again)
-                Tell(Event::StopGiven);
             if (!refused)
             {
-                farStarted = runs = true;
+                runs = true;
                 trip = false;
                 return;
             }
-            goals.route.running.reset();
-            Tell(Event::Dropped);
+            DropOrder(goals);
+            if (next.step == RouteStep::Order)
+                return;
         }
     }
 
     Random random;
-    Mutant mutant;
-    Totals& totals;
     BotGoals goals;
-    OrderState state;
-    Event last{Event::GoalStarted};
     std::uint32_t map{0};
     std::uint32_t openQuests{(1U << QUESTS) - 1};
     bool runs{false};  // a status holds the running order or the trip
     bool trip{false};  // that status is a far goal's or the group's trip
-    bool farStarted{false};
 };
 
-Totals PlayAll(std::uint32_t seeds, Mutant mutant)
+// The state says the same as the order and the trips the route holds
+bool Agrees(RouteGoal const& route)
 {
-    constexpr std::uint32_t STEPS = 500;
-    Totals totals;
-    for (std::uint32_t seed = 1; seed <= seeds; ++seed)
-        Run(seed, mutant, totals).Play(STEPS);
-    return totals;
+    OrderState const& state = route.state;
+    bool const onGroupTrip = route.running && route.running->stop == QuestStopKind::Far && route.farStopTrips > 0;
+    return state.HasOrder() == route.running.has_value() &&
+           (state.goal == Phase::FarTrip) == route.farOrder.has_value() &&
+           (state.HasOrder() || (state.leave == OrderLeave::Stays && !state.aside)) &&
+           (state.order != Phase::FarTrip || onGroupTrip) && (!state.aside || route.left);
 }
 }  // namespace
 
 int main()
 {
-    constexpr std::uint32_t SEEDS = 4000;
-    constexpr std::uint32_t MUTANT_SEEDS = 100;
-    constexpr std::uint64_t EXERCISED = 100;  // a row met less often is not tested
+    constexpr std::uint32_t SEEDS = 2000;
+    constexpr std::uint32_t STEPS = 500;
+    constexpr std::uint64_t EXERCISED = 100;  // a state met less often is not tested
     Counts counts;
-    Totals const totals = PlayAll(SEEDS, Mutant::None);
-    std::printf("%llu events, %llu probes\n", static_cast<unsigned long long>(totals.events),
-                static_cast<unsigned long long>(totals.probes));
-    if (!totals.firstWrong.empty())
-        std::printf("first wrong: %s\n", totals.firstWrong.c_str());
-    counts.Check(totals.wrongState == 0, "the state is what the notes say: " + std::to_string(totals.wrongState));
-    counts.Check(totals.unfit == 0, "every event told fits: " + std::to_string(totals.unfit));
-    counts.Check(totals.wrongProbe == 0,
-                 "an event that does not fit changes nothing, a target's end fits as "
-                 "TargetEnded: " +
-                     std::to_string(totals.wrongProbe));
-    counts.Check(totals.wrongHeld == 0,
-                 "`held` is a near order that is not to leave now, before the route's first "
-                 "place: " +
-                     std::to_string(totals.wrongHeld));
-    for (Row const& row : totals.unlisted)
-        std::printf("  not in the table: %s, %s -> %s\n", EVENT_NAMES[static_cast<std::size_t>(row.event)],
-                    PHASE_NAMES[static_cast<std::size_t>(row.from)], PHASE_NAMES[static_cast<std::size_t>(row.to)]);
-    counts.Check(totals.unlisted.empty(), "the table lists every change of the phase");
-    for (std::size_t index = 0; index < TABLE.size(); ++index)
-    {
-        Row const& row = TABLE[index];
-        std::string const name = std::string(EVENT_NAMES[static_cast<std::size_t>(row.event)]) + ", " +
-                                 PHASE_NAMES[static_cast<std::size_t>(row.from)] + " -> " +
-                                 PHASE_NAMES[static_cast<std::size_t>(row.to)];
-        std::printf("  %-58s %llu\n", name.c_str(), static_cast<unsigned long long>(totals.rows[index]));
-        counts.Check(totals.rows[index] >= EXERCISED, name + " is exercised");
-    }
+    std::size_t const wrongCells = WrongCells(Mutant::None);
+    counts.Check(wrongCells == 0, "every state and event as the grid says: " + std::to_string(wrongCells));
     for (std::size_t mutant = 1; mutant < static_cast<std::size_t>(Mutant::Count); ++mutant)
+        counts.Check(WrongCells(static_cast<Mutant>(mutant)) > 0,
+                     std::string("mutant caught: ") + MUTANT_NAMES[mutant]);
+
+    std::uint64_t unfit = 0;
+    std::uint64_t disagrees = 0;
+    std::uint64_t unlisted = 0;
+    std::array<std::uint64_t, GRID.size()> met{};
+    for (std::uint32_t seed = 1; seed <= SEEDS; ++seed)
     {
-        std::uint64_t const caught = PlayAll(MUTANT_SEEDS, static_cast<Mutant>(mutant)).Wrong();
-        counts.Check(caught > 0, std::string("mutant caught: ") + MUTANT_NAMES[mutant]);
-        std::printf("  mutant: %-70s %llu\n", MUTANT_NAMES[mutant], static_cast<unsigned long long>(caught));
+        Chain chain(seed);
+        for (std::uint32_t step = 0; step < STEPS; ++step)
+        {
+            chain.Step();
+            for (UnfitEvent const& event : chain.goals.unfitEvents)
+                if (!unfit++)
+                    std::printf("  first unfit: %s, %s\n", OrderPhaseName(event.phase), OrderEventName(event.event));
+            chain.goals.unfitEvents.clear();
+            disagrees += Agrees(chain.goals.route) ? 0 : 1;
+            std::string const code = CodeOf(chain.goals.route.state);
+            auto const row = std::find_if(GRID.begin(), GRID.end(),
+                                          [&code](std::string_view listed) { return listed.substr(0, 4) == code; });
+            if (row == GRID.end())
+                ++unlisted;
+            else
+                ++met[static_cast<std::size_t>(row - GRID.begin())];
+        }
+    }
+    counts.Check(unfit == 0, "every event the route goal tells fits: " + std::to_string(unfit));
+    counts.Check(disagrees == 0, "the state agrees with the order and the trips held: " + std::to_string(disagrees));
+    counts.Check(unlisted == 0, "the grid lists every state: " + std::to_string(unlisted));
+    for (std::size_t row = 0; row < GRID.size(); ++row)
+    {
+        std::string const code(GRID[row].substr(0, 4));
+        std::printf("  %s %llu\n", code.c_str(), static_cast<unsigned long long>(met[row]));
+        counts.Check(met[row] >= EXERCISED, "the chains meet " + code);
     }
     std::printf("order state selftest: %d passed, %d failed\n", counts.passed, counts.failed);
     return counts.failed ? 1 : 0;

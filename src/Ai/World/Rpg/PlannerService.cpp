@@ -237,6 +237,15 @@ void EndLeftTrip(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals)
     RpgStatus::End(botAI, StatusEnd::Outcome::Interrupted, {.word = STOP_LEFT_WORD});
 }
 
+// Consolidation-4 CN25c: an event that did not fit where the route order stood (GoalApply::TellOrder) is a fault here
+void LogUnfitEvents(Player* bot, GoalApply::BotGoals& goals)
+{
+    for (GoalApply::UnfitEvent const& unfit : goals.unfitEvents)
+        LOG_WARN("playerbots", "[Order] Bot {}: the event '{}' does not fit an order that is '{}'", bot->GetName(),
+                 OrderEventName(unfit.event), OrderPhaseName(unfit.phase));
+    goals.unfitEvents.clear();
+}
+
 // Groups-guilds WS20a2 (WS.78): the running status against the fresh plan (GoalApply::YieldAtPlan) with its inputs: the
 // way to its party's meeting place or its guild's meeting that leads, a transport under the bot, an errand at its stop
 // (its vendor or trainer in hand), the running quest order's target
@@ -552,7 +561,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
         at.open = NewRpgInternal::OrderNeedOpen(botAI, bot);
         at.inLog = [bot](uint32 quest) { return InLog(bot, quest); };
     }
-    GoalApply::TakePlan(goals, answer->plan, result.takenMs, std::move(at));
+    GoalApply::PlanLook const look = GoalApply::TakePlan(goals, answer->plan, result.takenMs, std::move(at));
     goals.planVersion = result.stateVersion;
     // NQ32: the repair's level, the needs list's wanted stock and training rise at the plan that first finds them: the
     // rise row, as the pressure trigger writes it for the bags (WorldTravel::LogLevelRose). The repair's here too: a
@@ -577,11 +586,11 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
         NewRpgInternal::MarkOrderReplaced(botAI, *goals.route.running, replaced, goals.route.why);
         NewRpgInternal::MarkOrderNeeds(botAI, *goals.route.running);  // questing-3 QT46
         // Questing-3 QT13: a plan that keeps it says how, once per order and way
-        if (GoalApply::OrderKept const kept = GoalApply::KeptBy(goals); kept != GoalApply::OrderKept::None)
+        if (GoalApply::OrderKept const kept = GoalApply::KeptBy(goals, look); kept != GoalApply::OrderKept::None)
             NewRpgInternal::MarkOrderKept(botAI, *goals.route.running, kept == GoalApply::OrderKept::Working);
         // Questing-3 QT30: a route that begins with the running order keeps it; where that order had reported its
         // node as seen empty, it waits there for the time this plan prices the stay at
-        if (std::optional<float> const minutes = GoalApply::KeptMinutes(goals))
+        if (std::optional<float> const minutes = GoalApply::KeptMinutes(goals, look))
             NewRpgInternal::MarkOrderWaits(botAI, *goals.route.running, *minutes);
     }
     // A wanted material only creatures too far above the bot give (professions WR20c): one skip row per change
@@ -636,7 +645,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
         for (GapRow const& row : RouteGapRows(answer->plan->routeGaps))
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::RouteGap, row.choice, row.reason, row.value);
         LogDangerLeft(bot, goals, *answer->plan);
-        LogRoute(bot, goals.route, *answer->plan, Goals::IsInterlude(goals.slot.Query().kind));
+        LogRoute(bot, look, *answer->plan, Goals::IsInterlude(goals.slot.Query().kind));
     }
     Goals::Ranked const& ranked = answer->plan->ranked;
     switch (GoalApply::NoteShort(goals, ranked.shortfallCopper, ranked.shortKind))
@@ -655,7 +664,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     ConsiderSwitch(botAI, bot, goals, now, TestsOf(bot, workable), replaced && !wasReplaced);
     goals.joinWaits = JoinWaits(botAI, bot, goals);
     if (GoalApply::RouteRowDue(replaced, wasReplaced, changesAtPlan, goals.slot))
-        goals.route.rowDue = true;  // planner-2 PT9: written when the new route's first order starts (WriteRouteRow)
+        goals.routeDues.rowDue = true;  // planner-2 PT9: written when the new route's first order starts
     // Guilds WGU3b: why the bot does not go to its guild's meeting; that it goes is written at the start (StartGoal),
     // and what ends its way or its wait by the status
     if (std::optional<Goals::MeetingAnswer> const& answered = ranked.meetingAnswer;
@@ -874,15 +883,17 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
                 SituationChanged(botAI);
         }
     // Groups and guilds WS17c (WS.48): a running order a share replaces once the executor's target ends
-    // (GoalApply::RefreshRoute's toTargetEnd) is replaced when the executor holds no target any more
-    if (state.goals && state.goals->route.toTargetEnd)
+    // (OrderLeave::AtTargetEnd) is replaced when the executor holds no target any more
+    if (state.goals && state.goals->route.state.leave == OrderLeave::AtTargetEnd)
     {
         NewRpgInfo::DoQuest const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-        if ((!doing || doing->targetGuid.IsEmpty()) && GoalApply::TargetEnded(state.goals->route))
+        if ((!doing || doing->targetGuid.IsEmpty()) && GoalApply::TargetEnded(*state.goals))
             NewRpgInternal::MarkOrderReplaced(botAI, *state.goals->route.running, true, state.goals->route.why);
     }
     if (state.goals && state.goals->route.tripLeft)
         EndLeftTrip(botAI, bot, *state.goals);
+    if (state.goals && !state.goals->unfitEvents.empty())
+        LogUnfitEvents(bot, *state.goals);
 
     uint32 const now = getMSTime();
     if (state.goals)
