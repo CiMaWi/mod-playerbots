@@ -1414,7 +1414,12 @@ bool NewRpgTravelAction::Arrive(HeldTrip& data, bool stuck)
         bool lost = stuck;
         if (keeper && !stuck)
         {
+            uint32 const tripId = data.tripId;
             ::GoTo::Answer const approach = Approach(keeper->GetGUID());
+            // The approach may step this very trip to its end (StepHeld): `data` is gone then
+            HeldTrip const* const held = botAI->GetTravel().Trip();
+            if (held != &data || held->tripId != tripId)
+                return true;
             if (approach == ::GoTo::Answer::Going && !GiverApproachByTrip())
                 return true;
             there = approach == ::GoTo::Answer::There;
