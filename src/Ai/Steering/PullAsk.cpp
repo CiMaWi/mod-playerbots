@@ -13,6 +13,7 @@
 #include "AmmoFit.h"
 #include "Awareness.h"
 #include "AwarenessInternal.h"
+#include "CombatTarget.h"
 #include "Creature.h"
 #include "GameTime.h"
 #include "Item.h"
@@ -463,8 +464,11 @@ PullActRules::Result StepAct(PlayerbotAI* botAI, Player* bot, Store& store)
     f.others = fighters.others;
     f.attacks = (bot->GetVictim() && bot->GetVictim()->GetGUID().GetRawValue() == act.id) ||
                 (store.pull->shotMs && now - store.pull->shotMs < SHOT_FLIES_MS);
+    // A marked creature is not pulled: the mark of one left as out of reach sleeps while the bot is elsewhere (KE2e)
+    // and may hold again on the pull's way
     f.gone = !creature || !creature->IsAlive() || creature->IsInEvadeMode() ||
-             (!f.noticed && creature->GetVictim() && bot->GetVictim() != creature);
+             (!f.noticed &&
+              ((creature->GetVictim() && bot->GetVictim() != creature) || CombatTarget::Marked(botAI, creature)));
     if (creature && !f.gone)
         f.target = {creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ()};
     if (!f.noticed)
