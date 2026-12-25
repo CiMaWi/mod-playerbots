@@ -299,7 +299,7 @@ bool FleeAttackersAction::Run(FleeRules::Flight& flight, std::vector<Unit*> cons
         FleeRules::Look const look = FleeRules::LookOut(
             {at.x, at.y, bot->GetPositionZ()}, FleeRules::AwayAngle(at, bot->GetOrientation(), foes.data(), foeCount),
             flight.way, [this](FleeRules::Place const& from, float angle, float yards)
-            { return Steering::FlightGroundFrom(bot, from.x, from.y, from.z, angle, yards); });
+            { return Steering::GroundFrom(bot, from.x, from.y, from.z, angle, yards); });
         flight.way = look.way;
         Steering::FlightWay round;
         if (canMove && !look.open && (!flight.searchMs || nowMs - *flight.searchMs >= FleeRules::SEARCH_AGAIN_MS))
