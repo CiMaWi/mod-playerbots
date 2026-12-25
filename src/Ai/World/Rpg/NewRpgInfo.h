@@ -81,9 +81,6 @@ struct NewRpgInfo
         uint32 questId{0};
         int32 objectiveIdx{0};
         WorldPosition pos{};
-        uint32 lastReachPOI{0};
-        float roam{0.0f};      // WT33b: how far the bot roams around pos once there (the area's spread)
-        WorldPosition left{};  // WT33b: the place a stay with progress left, which the next pick passes over
         // WT35a: the target the executor holds (resolved each tick), with what this hold's pursuit and act keep:
         // let go as one, by a new record (ClearTarget)
         struct HeldTarget
@@ -127,8 +124,6 @@ struct NewRpgInfo
             }
         };
         HeldTarget held{};
-        // The places this run tried without a target; else nothing is kept, the quest log is the state
-        // (QuestExecRules.h)
         uint32 lastScan{0};
         uint32 creditTrigger{0};  // planner-4 PW3: the trigger the last credit message went for, and when
         uint32 creditAt{0};
@@ -150,14 +145,8 @@ struct NewRpgInfo
         uint8 traced{0};              // the once-per-hold or -walk trace rows written (NewRpgQuest.cpp)
         uint32 askMs{0};              // the pick has asked for a pull since (AV8), 0: it does not
         bool ordered{false};          // started by an order (its first tick is traced)
-        std::vector<uint16> tried{};  // QuestExec::PlaceKey of the places tried without a target
         uint16 place{0};              // QuestExec::PlaceKey of the place being worked
         uint8 work{0};                // QuestExec::Work done there
-        // WT35c: the order clock's run stamp (PlayerbotAI::pursuitClocks; 0 until the first tick) and last tick
-        uint32 run{0};
-        uint32 pursuitTick{0};
-        // WT35e: this run passed over a container it could not open (its places running out end the order as locked)
-        bool lockedSeen{false};
         uint32 wearAskedAt{0};  // when the quest's disguise was last put on (QuestRecord::wearItem)
         // A hidden source (QuestExec::Work::Bring): the look or the hold is the act's, not its source's; the last
         // act's time (0: none) and how many of the objective's items the bot held at it
@@ -171,11 +160,10 @@ struct NewRpgInfo
         uint8 sightLeftNext{0};
         // Planner PN42: the listed unreached spawns a pick has left, their rows written (a kind bit above the spawn id)
         std::vector<uint64> listedSkipped{};
-        uint8 standRefusals{0};  // questing WQ33: a lone quest's refused stand points or walks (QuestFieldExec.h)
-        // questing WQ19a: set, the bot is on an order (QuestOrderTypes.h): the executor works each open need of the log
-        // it finds at the order's place, and the order's own end ends it (QuestFieldExec.h); questId, objectiveIdx,
-        // place and work above hold the need picked last
-        std::optional<Planner::QuestOrderRun> order{};
+        // questing WQ19a: the order (QuestOrderTypes.h). The executor works each open need of the log it finds at the
+        // order's place, and the order's own end ends it (QuestFieldExec.h); questId, objectiveIdx, place and work
+        // above hold the need picked last
+        Planner::QuestOrderRun order{};
     };
     // RPG_TRAVEL_FLIGHT
     struct TravelFlight

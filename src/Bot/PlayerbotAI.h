@@ -118,10 +118,6 @@ namespace Planner
 {
 struct BotState;  // PlannerBotState.h
 }
-namespace Pursuit
-{
-struct Clocks;  // PursuitTypes.h
-}
 
 struct CreatureData;
 struct GameObjectData;
@@ -929,9 +925,6 @@ public:
     RpgMemos& rpgMemos;
     // What the bot saw of the outdoor PvP areas and when it left them (ObjectiveMemory.h); a reset keeps it; not saved
     Objectives::Memory& objectiveMemory;
-    // The orders' give-up clocks (PursuitRules.h, questing WT35c): kept beside the status data, which an interlude
-    // replaces, so the order the bot goes back to resumes its clock; a reset keeps them; not saved
-    Pursuit::Clocks& pursuitClocks;
     NewRpgStatistic rpgStatistic;
     std::unique_ptr<WorldLog::BotLog> worldLog;  // the world log's state (WorldLogBotState.h), lazily
     // World PvP's enthusiasm and the bot's killers (FightEnthusiasm.h), lazily; saved by PvpKeep.h

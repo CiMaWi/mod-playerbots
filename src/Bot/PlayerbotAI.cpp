@@ -254,7 +254,7 @@ StepSnap SnapStep(Player* bot, NewRpgInfo& info)
         snap.questId = quest->questId;
         snap.objective = quest->objectiveIdx;
         snap.questTarget = quest->held.targetGuid.GetRawValue();
-        snap.orderStart = quest->order ? quest->order->startedAt + 1 : 0;
+        snap.orderStart = quest->order.startedAt + 1;
     }
     return snap;
 }
@@ -404,7 +404,6 @@ PlayerbotAI::PlayerbotAI()
       powerGate(rpgState->powerGate),
       rpgMemos(rpgState->rpgMemos),
       objectiveMemory(rpgState->objectiveMemory),
-      pursuitClocks(rpgState->pursuitClocks),
       bot(nullptr),
       master(nullptr),
       accountId(0),
@@ -436,7 +435,6 @@ PlayerbotAI::PlayerbotAI(Player* bot)
       powerGate(rpgState->powerGate),
       rpgMemos(rpgState->rpgMemos),
       objectiveMemory(rpgState->objectiveMemory),
-      pursuitClocks(rpgState->pursuitClocks),
       forceRebuff(bot),
       bot(bot),
       master(nullptr),

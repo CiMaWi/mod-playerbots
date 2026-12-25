@@ -958,15 +958,13 @@ void Causes(Counts& c)
         all = all && refused(word);
     c.Check(all, "causes: refused:<cause> keeps the cause and the outcome of every word");
     // A quest status's end is judged by the cause (NewRpgStatusEnd.cpp): the prefix is a refused use's as well, whose
-    // word is a give-up with a failure row, also on an order
+    // word is a give-up with a failure row
     auto const sameFailure = [](std::string_view cause, auto const& judged)
     {
         bool same = true;
-        for (bool const order : {false, true})
-            for (std::uint32_t o = 0; o < StatusEnd::OUTCOME_COUNT; ++o)
-                same =
-                    same && Pursuit::WritesFailure(order, static_cast<Outcome>(o), judged(GoTo::RefusedWord(cause))) ==
-                                Pursuit::WritesFailure(order, static_cast<Outcome>(o), cause.data());
+        for (std::uint32_t o = 0; o < StatusEnd::OUTCOME_COUNT; ++o)
+            same = same && Pursuit::WritesFailure(static_cast<Outcome>(o), judged(GoTo::RefusedWord(cause))) ==
+                               Pursuit::WritesFailure(static_cast<Outcome>(o), cause.data());
         return same;
     };
     bool quest = true;

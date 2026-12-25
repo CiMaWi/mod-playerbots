@@ -92,7 +92,6 @@ protected:
     const int32 statusWanderNpcDuration = 5 * MINUTE * IN_MILLISECONDS;
     const int32 statusWanderRandomDuration = 5 * MINUTE * IN_MILLISECONDS;
     const int32 statusRestDuration = 30 * IN_MILLISECONDS;
-    const int32 statusDoQuestDuration = 30 * MINUTE * IN_MILLISECONDS;
     const int32 statusDoGatherDuration = 15 * MINUTE * IN_MILLISECONDS;
 };
 
@@ -150,8 +149,6 @@ protected:
     };
     // The engagement the held target's work takes (EngageHeld's dispatch)
     HeldWork HeldWorkOf(NewRpgInfo::DoQuest& data);
-    bool DoIncompleteQuest(NewRpgInfo::DoQuest& data);
-    bool DoCompletedQuest(NewRpgInfo::DoQuest& data);
     // WT35a: the seek of a target among the objective's entries, its engagement, and the end of a hold. only (here and
     // in the other seeks): the kind an order's pick chose, sought alone when the entries list it (questing-2 QS25b)
     // switching: a look for a nearer target than the held one takes only a target in sight and in the height band
@@ -159,7 +156,7 @@ protected:
     bool SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0, bool switching = false);
     bool EngageTarget(NewRpgInfo::DoQuest& data);
     void TraceGoing(NewRpgInfo::DoQuest& data, bool there, float yards, uint32 entry);
-    // nodes: Planner::Nodes() on an order, taken once per seek or tick by the caller (questing-2 QS25a)
+    // nodes: Planner::Nodes(), taken once per seek or tick by the caller (questing-2 QS25a)
     bool ValidTarget(NewRpgInfo::DoQuest& data, Creature* creature, Planner::NodeTargets const* nodes) const;
     // Planner PN42: whether a pick leaves a listed unreached spawn at its spawn point, which the approach would refuse
     // (GoTo::ListedRefusal), with its `quest_exec skip_unreached` row once per status and spawn
@@ -172,17 +169,15 @@ protected:
     // awareness AW54d: an arrived order holds off after a look that left everything (NewRpgQuestWait.cpp)
     bool WaitAside(NewRpgInfo::DoQuest& data);
     // questing WQ33: a refused stand point or walk at a held target counts against its need, an act at one clears the
-    // count (QuestFieldExec::StandRefused): the third closes the need (an order's) or ends the status (a lone quest's)
+    // count (QuestFieldExec::StandRefused): the third closes the need
     void StandRefusal(NewRpgInfo::DoQuest& data);
-    // The need in work cannot be done (its use, its stand points, its trigger): on an order the need closes with the
-    // word and the order goes on (QuestFieldExec::CloseNeed), its quest given up unless givesUp is false; a lone quest
-    // has no other need, so its status ends. True when the status ended, and data with it
-    bool CloseWorked(NewRpgInfo::DoQuest& data, char const* word, bool givesUp = true);
+    // The need in work cannot be done (its use, its stand points, its trigger): it closes with the word and the order
+    // goes on (QuestFieldExec::CloseNeed), its quest given up unless givesUp is false
+    void CloseWorked(NewRpgInfo::DoQuest& data, char const* word, bool givesUp = true);
     void StandWorked(NewRpgInfo::DoQuest& data);
-    void LeavePlace(NewRpgInfo::DoQuest& data);
     // A walk toward a held target (id its entry) or a place (id its key); when its watch gives it up the target is
-    // passed over or the place tried (dest by value: travel may end the status, and data with it). The walk is
-    // judged (WT68, PLAN 3.20 (8)): a place by GoTo (Away) within reach, a target by its approach within reach;
+    // passed over or the walk to the place begun anew (dest by value: travel may end the status, and data with it). The
+    // walk is judged (WT68, PLAN 3.20 (8)): a place by GoTo (Away) within reach, a target by its approach within reach;
     // reach is at most the caller's own arrival distance, so the walk never stands while the caller still walks
     bool WalkOn(NewRpgInfo::DoQuest& data, WorldPosition dest, float yards, bool toTarget, uint32 id, float reach);
     void ResetWalk(NewRpgInfo::DoQuest& data);
@@ -208,8 +203,6 @@ protected:
     // and the same for the open needs of an arrived order
     bool SeekBring(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageBring(NewRpgInfo::DoQuest& data);
-    // Whether the item worked on can be made at once: that needs no place, only its parts in the bags
-    bool MakesHere(NewRpgInfo::DoQuest const& data);
     bool BringHere(NewRpgInfo::DoQuest& data, WorldPosition const& place);
     // Puts on what the quest's start item gives (a disguise) near the work; true while that takes the tick
     bool PutOn(NewRpgInfo::DoQuest& data, float yards);
@@ -219,7 +212,6 @@ protected:
     // The fight a use needs first: the target down or weak (useInFight: UseInFight then uses the item in the fight),
     // or the creature that stands in the way of the use
     bool FightBeforeUse(NewRpgInfo::DoQuest& data, Creature* foe, bool useInFight);
-    bool StallTriesPlace(NewRpgInfo::DoQuest const& data) const;  // WQL2b note 2: a stalled walk to a place
     // The held target's engagement and the seek of the objective being worked, by its work (WT35a-g)
     bool EngageHeld(NewRpgInfo::DoQuest& data);
     // covered: whether the look left a target out for a player

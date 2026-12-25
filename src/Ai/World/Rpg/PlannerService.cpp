@@ -206,8 +206,8 @@ bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint
 bool TargetInHand(PlayerbotAI* botAI, GoalApply::BotGoals const& goals)
 {
     NewRpgInfo::DoQuest const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    return goals.route.running && doing && doing->order && !doing->held.targetGuid.IsEmpty() &&
-           SameOrder(doing->order->order, *goals.route.running);
+    return goals.route.running && doing && !doing->held.targetGuid.IsEmpty() &&
+           SameOrder(doing->order.order, *goals.route.running);
 }
 
 // Planner-7 PX2c: the node of the group's far stop the bot's status travels to; 0: no such trip
@@ -815,7 +815,7 @@ void StepStallNet(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uin
     // QU35a: held where the bot does not work the goal: flight, a transport, a quest order's way or its respawn wait
     Planner::QuestOrderRun const* order = nullptr;
     if (NewRpgInfo::DoQuest const* quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data))
-        order = quest->order ? &*quest->order : nullptr;
+        order = &quest->order;
     bool const held = watched && GoalApply::StallHeld(status, bot->IsInFlight() || bot->GetTransport(),
                                                       order && !order->arrivedAt, order && order->wait.sitting);
     StallStep const step = StepStall(state.stallNet, watched, held, bot->IsInCombat(), now);

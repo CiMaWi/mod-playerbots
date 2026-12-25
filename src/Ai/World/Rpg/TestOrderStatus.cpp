@@ -28,7 +28,6 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "QuestDef.h"
-#include "QuestPlaceRules.h"
 #include "TestConstraintStates.h"
 #include "TestOrders.h"
 #include "TravelMgr.h"

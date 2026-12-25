@@ -106,11 +106,10 @@ bool PickOption(Player* bot, ObjectGuid const& object)
 }
 }  // namespace
 
-bool NewRpgBaseAction::AwaitsCalled(uint32 questId) const
+bool NewRpgBaseAction::AwaitsCalled() const
 {
     RpgMemos const& memo = botAI->rpgMemos;
-    return memo.calledAt && !memo.callRefused && (!questId || memo.calledQuest == questId) &&
-           GetMSTimeDiffToNow(memo.calledAt) < CALL_AGAIN_MS;
+    return memo.calledAt && !memo.callRefused && GetMSTimeDiffToNow(memo.calledAt) < CALL_AGAIN_MS;
 }
 
 bool NewRpgBaseAction::CallQuestPerson()

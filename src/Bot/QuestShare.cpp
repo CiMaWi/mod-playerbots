@@ -181,8 +181,7 @@ bool QuestGroupAssist::LookOwns(PlayerbotAI* botAI)
     Player* const bot = botAI->GetBot();
     if (botAI->GetState() != BOT_STATE_NON_COMBAT || bot->IsInCombat() || !bot->GetGroup())
         return false;
-    auto const* const quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    if (!quest || !quest->order || bot->GetMap()->Instanceable())
+    if (!std::holds_alternative<NewRpgInfo::DoQuest>(botAI->rpgInfo.data) || bot->GetMap()->Instanceable())
         return false;
     std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
     return purpose && GroupPurposeRules::MembersPlayFree(purpose->kind);

@@ -29,10 +29,7 @@ bool NewRpgDoQuestAction::LeavesCovered(WorldObject const* target, bool service)
     return true;
 }
 
-bool NewRpgDoQuestAction::AtWork(NewRpgInfo::DoQuest const& data)
-{
-    return data.order ? data.order->arrivedAt != 0 : data.lastReachPOI != 0;
-}
+bool NewRpgDoQuestAction::AtWork(NewRpgInfo::DoQuest const& data) { return data.order.arrivedAt != 0; }
 
 bool NewRpgDoQuestAction::LetGoCovered(NewRpgInfo::DoQuest& data)
 {

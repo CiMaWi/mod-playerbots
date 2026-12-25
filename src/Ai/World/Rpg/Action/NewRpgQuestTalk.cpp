@@ -223,7 +223,7 @@ bool NewRpgDoQuestAction::SeekTalk(NewRpgInfo::DoQuest& data, float maxYards)
     bot->GetCreatureListWithEntryInGrid(creatures, entry, range);
     Creature* nearest = nullptr;
     float nearestYards = range;
-    std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     for (Creature* creature : creatures)
     {
         if (SkipListed(data, creature) || !OnOrder(data, creature, nodes.get()))
@@ -415,7 +415,7 @@ bool NewRpgDoQuestAction::SeekBeat(NewRpgInfo::DoQuest& data, float maxYards)
     bot->GetCreatureListWithEntryInGrid(creatures, entry, range);
     Creature* nearest = nullptr;
     float nearestYards = range;
-    std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     for (Creature* creature : creatures)
     {
         if (SkipListed(data, creature) || !OnOrder(data, creature, nodes.get()) ||

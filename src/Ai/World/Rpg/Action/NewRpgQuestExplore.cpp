@@ -166,14 +166,8 @@ bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition
             // Inside and sent, the flag still unset: a script took the message, or the trigger was out of reach
             Trace(bot, "place_tried", "trigger", yards, data.questId,
                   {{"place", static_cast<float>(data.place)}, {"trigger", static_cast<float>(triggerId)}});
-            // On an order its need closes and the order goes on, its aim kept (questing-3 QT32)
-            if (data.order)
-            {
-                CloseWorked(data, "trigger", false);
-                return true;
-            }
-            data.tried.push_back(data.place);
-            LeavePlace(data);
+            // Its need closes and the order goes on, its aim kept (questing-3 QT32)
+            CloseWorked(data, "trigger", false);
             return true;
         default:
             break;

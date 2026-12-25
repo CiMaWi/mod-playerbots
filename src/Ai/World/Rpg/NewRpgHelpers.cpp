@@ -47,13 +47,7 @@
 
 namespace NewRpgHelpers
 {
-bool OnOrder(PlayerbotAI* botAI)
-{
-    if (!botAI)
-        return false;
-    auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    return doing && doing->order;
-}
+bool OnOrder(PlayerbotAI* botAI) { return botAI && std::holds_alternative<NewRpgInfo::DoQuest>(botAI->rpgInfo.data); }
 
 bool SitsInOrderWait(PlayerbotAI* botAI)
 {
@@ -61,16 +55,16 @@ bool SitsInOrderWait(PlayerbotAI* botAI)
         return false;
     auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
     Player* const bot = botAI->GetBot();
-    return doing && doing->order && doing->order->wait.sitting && bot && !bot->IsInCombat();
+    return doing && doing->order.wait.sitting && bot && !bot->IsInCombat();
 }
 
 void StandFromOrderWait(PlayerbotAI* botAI, char const* why)
 {
     auto* const doing = botAI ? std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data) : nullptr;
-    if (!doing || !doing->order || !doing->order->wait.sitting)
+    if (!doing || !doing->order.wait.sitting)
         return;
     Player* const bot = botAI->GetBot();
-    uint32 const sat = Planner::QuestFieldExec::StoodUp(*doing->order, getMSTime(), false);
+    uint32 const sat = Planner::QuestFieldExec::StoodUp(doing->order, getMSTime(), false);
     if (!bot->IsStandState())
         bot->SetStandState(UNIT_STAND_STATE_STAND);
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "stand_up", why, sat / 1000.0f, {},
@@ -87,8 +81,8 @@ std::shared_ptr<Planner::QuestLog::Record const> OrderRecord(Player* bot, Planne
 std::shared_ptr<Planner::QuestLog::Record const> OrderRecord(PlayerbotAI* botAI, Player* bot)
 {
     auto* const doing = botAI ? std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data) : nullptr;
-    if (doing && doing->order)
-        return OrderRecord(bot, *doing->order);
+    if (doing)
+        return OrderRecord(bot, doing->order);
     return std::make_shared<Planner::QuestLog::Record const>(
         Planner::QuestLog::Read(QuestFailRecord::RowsOf(bot->GetGUID().GetCounter())));
 }

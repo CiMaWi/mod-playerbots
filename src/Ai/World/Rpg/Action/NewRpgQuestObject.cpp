@@ -170,8 +170,7 @@ bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards, 
             entries = Planner::QuestExec::SeekContainers(
                 record->objectives[objective], static_cast<Planner::QuestExec::Work>(data.work), data.bringing);
     }
-    Planner::QuestFieldExec::Narrow(entries, only,
-                                    data.order && data.work == static_cast<uint8>(Planner::QuestExec::Work::Chest));
+    Planner::QuestFieldExec::Narrow(entries, only, data.work == static_cast<uint8>(Planner::QuestExec::Work::Chest));
     if (entries.empty())
         return false;
 
@@ -180,7 +179,7 @@ bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards, 
     bot->GetGameObjectListWithEntryInGrid(objects, entries, range);
     GameObject* nearest = nullptr;
     float nearestYards = range;
-    std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     for (GameObject* go : objects)
     {
         if (SkipListed(data, go) || !OnOrder(data, go, nodes.get()))
@@ -316,7 +315,6 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
     }
     if (act == ObjectAct::Locked)
     {
-        data.lockedSeen = true;
         PassOver(data, "locked");
         return true;
     }
@@ -375,7 +373,6 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
         switch (used.state)
         {
             case ObjectUse::State::Locked:
-                data.lockedSeen = true;
                 PassOver(data, "locked");
                 return true;
             case ObjectUse::State::Refused:

@@ -2444,7 +2444,7 @@ void SwitchRules()
         QuestOrderEnd const end = X::NameEnd(all, QuestOrderEnd::NoEnder, [](std::uint32_t) { return true; });
         Check(end == QuestOrderEnd::Bags && X::NoEnderQuests(all).empty() && all.open.back().left == 4 &&
                   X::OutcomeOf(end) == StatusEnd::Outcome::TimedOut &&
-                  !Pursuit::WritesFailure(true, X::OutcomeOf(end), QuestOrderEndName(end)) &&
+                  !Pursuit::WritesFailure(X::OutcomeOf(end), QuestOrderEndName(end)) &&
                   std::string(QuestOrderEndName(end)) == "bags" &&
                   std::string(X::RowSource(QuestOrderWord::Field, end)) == "field:bags" &&
                   std::string(X::RowSource(QuestOrderWord::HandIn, end)) == "hand_in:bags" &&
@@ -2455,7 +2455,7 @@ void SwitchRules()
         QuestOrderEnd const mixedEnd =
             X::NameEnd(mixed, QuestOrderEnd::NoEnder, [](std::uint32_t quest) { return quest == 61; });
         Check(mixedEnd == QuestOrderEnd::NoEnder && X::NoEnderQuests(mixed) == std::vector<std::uint32_t>{60, 62} &&
-                  Pursuit::WritesFailure(true, X::OutcomeOf(mixedEnd), QuestOrderEndName(mixedEnd)),
+                  Pursuit::WritesFailure(X::OutcomeOf(mixedEnd), QuestOrderEndName(mixedEnd)),
               "bags: with a hand-in its ender failed among them the end stays no_ender, and only that one's quests "
               "get a failure row");
         QuestOrderRun none = handIns();
@@ -2479,7 +2479,7 @@ void SwitchRules()
             X::NameEnd(allAway, QuestOrderEnd::NoEnder, never, never, [](std::uint32_t) { return true; });
         Check(awayEnd == QuestOrderEnd::EnderAway && X::NoEnderQuests(allAway).empty() &&
                   allAway.open.back().left == 4 && X::OutcomeOf(awayEnd) == StatusEnd::Outcome::TimedOut &&
-                  !Pursuit::WritesFailure(true, X::OutcomeOf(awayEnd), QuestOrderEndName(awayEnd)) &&
+                  !Pursuit::WritesFailure(X::OutcomeOf(awayEnd), QuestOrderEndName(awayEnd)) &&
                   !X::GivesUpTakes(awayEnd) && std::string(QuestOrderEndName(awayEnd)) == "ender_away" &&
                   std::string(X::RowSource(QuestOrderWord::HandIn, awayEnd)) == "hand_in:ender_away",
               "ender away: every hand-in left is one whose ender is away: the end is ender_away, no row, no give-up");

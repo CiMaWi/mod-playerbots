@@ -287,19 +287,12 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
     Planner::QuestUseRule const* rule = RuleFor(bot, data, index, word);
     if (!rule)
     {
-        // A chain's spent item: the place is kept while what the use brought forth comes (the scan finds it)
-        if (!word || AwaitsBroughtForth(data, word))
-            return false;
-        if (FetchesFirst(bot, data))
-        {
-            // An order's next count drops the use until the item is there; a lone quest takes its next step
-            if (data.order)
-                return false;
-            LeavePlace(data);
-            return true;
-        }
-        // Nothing to use it with: the need closes before any walk (no item is handed out, PLAN 4 WT35b)
-        return CloseWorked(data, word);
+        // A chain's spent item: the place is kept while what the use brought forth comes (the scan finds it). An item
+        // still to fetch: the order's next count drops the use until it is there. Else there is nothing to use: the
+        // need closes before any walk (no item is handed out, PLAN 4 WT35b)
+        if (word && !AwaitsBroughtForth(data, word) && !FetchesFirst(bot, data))
+            CloseWorked(data, word);
+        return false;
     }
 
     // The nearest target the verdict does not skip, of the picked kind when the rule lists it (questing-2 QS25b); a
@@ -313,7 +306,7 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
     float nearestYards = range;
     bool nearestFights = true;  // any target comes before none
     Planner::UseSpell const* spell = SpellOf(index.get(), *rule);
-    std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     auto const consider = [&](WorldObject* target, UseSeen seen)
     {
         if (SkipListed(data, target) || !OnOrder(data, target, nodes.get()))
@@ -765,14 +758,4 @@ bool NewRpgDoQuestAction::HoldUseChannel(PlayerbotAI* botAI)
     if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
         bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
     return true;
-}
-
-bool NewRpgDoQuestAction::StallTriesPlace(NewRpgInfo::DoQuest const& data) const
-{
-    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
-    Planner::QuestRecord const* record = index ? index->Find(data.questId) : nullptr;
-    Player* const player = bot;
-    return !record || Planner::QuestExec::PlaceStallTries(
-                          *record, bot->GetMapId(), static_cast<uint8>(bot->GetTeamId()),
-                          [player](uint16 skill) { return player->HasSkill(skill); }, data.tried, data.place);
 }

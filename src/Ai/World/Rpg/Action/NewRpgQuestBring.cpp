@@ -215,7 +215,7 @@ bool NewRpgDoQuestAction::SeekBring(NewRpgInfo::DoQuest& data, float maxYards, u
     float const range = std::min(maxYards, sPlayerbotAIConfig.SightDistance);
     std::list<Creature*> creatures;
     bot->GetCreatureListWithEntryInGrid(creatures, bring.entries, range);
-    std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     Creature* nearest = nullptr;
     float nearestYards = range;
     for (Creature* creature : creatures)
@@ -303,7 +303,10 @@ bool NewRpgDoQuestAction::EngageBring(NewRpgInfo::DoQuest& data)
         // An empty shelf or an empty purse passes by itself: the need closes for this order, and the quest is not given
         // up
         if (word)
-            return CloseWorked(data, word, std::string_view(word) == NOT_SOLD);
+        {
+            CloseWorked(data, word, std::string_view(word) == NOT_SOLD);
+            return false;
+        }
         StandWorked(data);
         ClearTarget(data);
         return true;
@@ -346,14 +349,6 @@ bool NewRpgDoQuestAction::PutOn(NewRpgInfo::DoQuest& data, float yards)
     Trace(bot, "wear", used ? "used" : ItemUse::CauseWord(result.cause), yards, data.questId,
           {{"item", static_cast<float>(record->wearItem)}});
     return used;
-}
-
-bool NewRpgDoQuestAction::MakesHere(NewRpgInfo::DoQuest const& data)
-{
-    std::shared_ptr<Planner::QuestIndex const> index;
-    Planner::QuestObjective const* const objective = WorkedObjective(data, index);
-    return objective && objective->bring.how == BringHow::Make && !objective->bring.entries.empty() &&
-           bot->GetItemCount(objective->bring.entries.front()) && HoldsParts(bot, data.questId, *index, *objective);
 }
 
 bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition const& place)
@@ -406,22 +401,18 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
             return WalkOn(data, place, yards, false, data.place, reach);
         if (data.held.useAskedAt && GetMSTimeDiffToNow(data.held.useAskedAt) < std::max(BRING_ASK_MS, data.useWaitMs))
             return false;
+        // The parts are used up and more items are wanted: the order's next count drops this
         if (bring.how == BringHow::Make && !HoldsParts(bot, data.questId, *index, *objective))
-        {
-            // The parts are used up and more items are wanted: an order's next count drops this, a lone quest takes its
-            // next step, the next parts
-            if (data.order)
-                return false;
-            LeavePlace(data);
-            return true;
-        }
+            return false;
         data.held.useAskedAt = getMSTime();
         data.useWaitMs = 0;
         Item* const item = bot->GetItemByEntry(via);
         if (!item)
         {
             // A spent item's source may still be there for a look
-            return first && CloseWorked(data, Planner::QuestExec::NO_ITEM);
+            if (first)
+                CloseWorked(data, Planner::QuestExec::NO_ITEM);
+            return false;
         }
         if (bot->isMoving() && !Steering::Refuses(botAI))
             bot->StopMoving();
@@ -435,7 +426,11 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
         if (opens && !key)
         {
             if (locked)
-                return first && CloseWorked(data, Planner::QuestExec::NO_ITEM);
+            {
+                if (first)
+                    CloseWorked(data, Planner::QuestExec::NO_ITEM);
+                return false;
+            }
             OpenContainer(botAI, bot, item);
             result.outcome = ItemUse::Outcome::Used;
         }
@@ -451,9 +446,9 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
             // The item's cooldown is waited out
             if (result.cause == ItemUse::Cause::NotReady)
                 data.useWaitMs = ItemUse::CooldownLeftMs(bot, result.spellId, via);
-            if (Planner::QuestExec::RefusalOf(result.cause) != Planner::QuestExec::Refusal::GiveUp)
-                return false;
-            return CloseWorked(data, Planner::QuestExec::GiveUpWord(result.cause));
+            if (Planner::QuestExec::RefusalOf(result.cause) == Planner::QuestExec::Refusal::GiveUp)
+                CloseWorked(data, Planner::QuestExec::GiveUpWord(result.cause));
+            return false;
         }
     }
     // The first act, and one after a source that gave its item, gives the place a new look round; the others do not, so
@@ -469,7 +464,7 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
 
 bool NewRpgDoQuestAction::WorkBring(NewRpgInfo::DoQuest& data)
 {
-    Planner::QuestOrderRun const& run = *data.order;
+    Planner::QuestOrderRun const& run = data.order;
     std::shared_ptr<Planner::QuestIndex const> const index = run.arrivedAt ? Planner::Quests() : nullptr;
     if (!index)
         return false;

@@ -22,6 +22,7 @@
 #include "QuestExecRules.h"
 #include "QuestFetchRules.h"
 #include "QuestFields.h"
+#include "QuestPlaceFixture.h"
 
 using namespace Planner;
 using namespace Planner::QuestExec;
@@ -168,20 +169,17 @@ QuestGather Gather()
 
 QuestObjective const& Of(QuestIndex const& index, std::uint32_t quest) { return index.Find(quest)->objectives[0]; }
 
-Step StepOf(QuestIndex const& index, std::uint32_t quest, std::uint8_t team = ALLIANCE)
+QuestPlaceFixture::Found StepOf(QuestIndex const& index, std::uint32_t quest, std::uint8_t team = ALLIANCE)
 {
-    return Next(
-        *index.Find(quest), {true, false}, [](std::int32_t) { return true; }, MAP, 0.0f, 0.0f, team,
-        [](std::uint16_t) { return true; }, {}, {}, [](std::vector<Candidate> const&) { return -1; });
+    return QuestPlaceFixture::Nearest(*index.Find(quest), [](std::int32_t) { return true; }, MAP, 0.0f, 0.0f, team);
 }
 
 bool Brings(QuestIndex const& index, std::uint32_t quest, BringHow how, std::uint32_t via, float x)
 {
     QuestObjective const& objective = Of(index, quest);
-    Step const step = StepOf(index, quest);
+    QuestPlaceFixture::Found const step = StepOf(index, quest);
     return objective.bring.how == how && objective.bring.entries == std::vector<std::uint32_t>{via} &&
-           WorkOf(objective) == Work::Bring && step.act == Act::Work && step.work == Work::Bring && step.place &&
-           step.place->x == x;
+           WorkOf(objective) == Work::Bring && step.works && step.work == Work::Bring && step.place->x == x;
 }
 
 void Acts(QuestIndex const& index)
@@ -190,7 +188,7 @@ void Acts(QuestIndex const& index)
     Check(
         Of(index, Q_KILL).seekObjects == std::vector<std::uint32_t>{HIDDEN + Q_KILL} && Of(index, Q_KILL).seek.empty(),
         "the container is what the look seeks first");
-    Check(StepOf(index, Q_KILL, HORDE).act == Act::NoPlace, "no place for the side that cannot attack the creature");
+    Check(!StepOf(index, Q_KILL, HORDE).works, "no place for the side that cannot attack the creature");
     Check(Brings(index, Q_CLICK, BringHow::Object, VIA + Q_CLICK, 200.0f), "a click goes before a kill");
     Check(Of(index, Q_CLICK).seek == std::vector<std::uint32_t>{HIDDEN + Q_CLICK}, "the creature it brings is sought");
     Check(Brings(index, Q_NEAR, BringHow::Near, VIA + Q_NEAR, 3010.0f) && Of(index, Q_NEAR).areas.size() == 1,
@@ -215,7 +213,7 @@ void Unchanged(QuestIndex const& index)
               Of(index, Q_SPAWNED).seek == std::vector<std::uint32_t>{HIDDEN},
           "an item with a spawned source is looted there");
     for (std::uint32_t const id : {Q_UNKNOWN, Q_OTHER, Q_NOPLACE})
-        Check(StepOf(index, id).act == Act::Refused && StepOf(index, id).work == Work::Item,
+        Check(StepOf(index, id).refused && StepOf(index, id).work == Work::Item,
               "no known act, another quest's or one without a place: refused as before, quest " + std::to_string(id));
 }
 
@@ -254,8 +252,6 @@ void Turns()
         Check(TurnOf(how, false, 0) == Turn::Act, name + ": the first act at once");
         Check(TurnOf(how, true, SETTLE_MS - 1) == Turn::Wait, name + ": what comes has its time");
         Check(TurnOf(how, true, SETTLE_MS) == (one ? Turn::Wait : Turn::Act), name + ": then the next target, if any");
-        Check(StayMs(how) >= SETTLE_MS && StayMs(how) <= AGAIN_MS,
-              name + ": the stay ends before the act is due again");
         Check(TurnOf(how, true, AGAIN_MS) == Turn::Again, name + ": nothing came: once more");
     }
     Check(!ActOver(false, false, AGAIN_MS) && ActOver(true, false, 0), "an act that a fight broke off is over at once");
@@ -338,9 +334,7 @@ void Items()
             return QuestFetch::IsFetch(slot) ? QuestFetch::ToFetch(made, slot, slot == FIRST ? first : second, log)
                                              : log(slot);
         };
-        return Next(
-            made, {true, false}, open, MAP, 0.0f, 0.0f, ALLIANCE, [](std::uint16_t) { return true; }, {}, {},
-            [](std::vector<Candidate> const&) { return -1; });
+        return QuestPlaceFixture::Nearest(made, open, MAP, 0.0f, 0.0f, ALLIANCE);
     };
     Check(stepWith(false, false).work == Work::Loot && stepWith(true, false).work == Work::Loot &&
               stepWith(true, false).place->x == 900.0f && stepWith(false, true).place->x == 100.0f,
@@ -359,7 +353,7 @@ void Items()
     Check(packed.bring.how == BringHow::Make && packed.bring.opens && packed.bring.parts.empty() &&
               StepOf(index, 3).place->x == 1000.0f,
           "a package the quest gives is opened where it is taken");
-    Check(StepOf(index, 4).act == Act::Refused && index.Find(4)->objectives.size() == 1,
+    Check(StepOf(index, 4).refused && index.Find(4)->objectives.size() == 1,
           "an item whose part has no place stays refused");
 }
 }  // namespace

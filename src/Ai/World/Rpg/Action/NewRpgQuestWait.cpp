@@ -51,7 +51,7 @@ void Trace(Player* bot, std::string_view choice, std::string_view reason, float 
 // False: nothing was left, the order goes on to its aim or sits out at its point as before
 bool NewRpgDoQuestAction::WaitAside(NewRpgInfo::DoQuest& data)
 {
-    Planner::QuestOrderRun const& run = *data.order;
+    Planner::QuestOrderRun const& run = data.order;
     bool const left = AwarenessRules::LeftInLatestLook(run.arrivedAt, run.lastLeft, data.lastScan);
     Position point;
     switch (Awareness::HoldOff(botAI, left, data.lastScan, run.startedAt, point))
@@ -103,12 +103,4 @@ void NewRpgDoQuestAction::TraceGoing(NewRpgInfo::DoQuest& data, bool there, floa
            {"end_yd", held ? bot->GetExactDist(trip->dest) : -1.0f},
            {"tgt_yd", held && object ? trip->dest.GetExactDist2d(object) : -1.0f},
            {"entry", static_cast<float>(entry)}});
-}
-
-void NewRpgDoQuestAction::LeavePlace(NewRpgInfo::DoQuest& data)
-{
-    ClearTarget(data);
-    data.lastReachPOI = 0;
-    data.pos = WorldPosition();
-    data.objectiveIdx = 0;
 }

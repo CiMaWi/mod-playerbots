@@ -4,16 +4,12 @@
  * or (at your option) any later version.
  */
 
-// Offline proof of the quest executor's step function (questing WT35a, QuestExecRules.h): dispatch by kind through
-// the capability table (kill, loot; object, explore, escort, a script's event and an item without a world source
-// refused by name), a loot objective's seek among its item's sources (QuestIndex.h SeekEntries), a met objective
-// never worked, a place without a target leading to the objective's next place, places running out as no_target (none
-// on the map: no_place), the place a stay left passed over, a planner's pick; and the resume invariant, searched over
-// generated quests and logs: at every point of a run (progress, an empty place, an interruption) a fresh start over the
-// same log and the same tried places returns the step the run itself takes next; the end at the order's start (an
-// escort refused before any work, no place, no target); the pursuit and walk clocks (a fight or a gap holds them, never
-// restarts them, and they still run out; a walk gives up before travel's 90 s) and the set of targets passed over; a
-// skipped quest giver coming back after its time and the nearest offering giver of both lists (questing-3 QT11).
+// Offline proof of the quest executor's rules (questing WT35a, QuestExecRules.h): dispatch by kind through the
+// capability table (kill, loot, object, explore, talk; an escort, a script's event and an item without a world source
+// refused by name), a loot objective's seek among its item's sources (QuestIndex.h SeekEntries); the pursuit and walk
+// clocks (a fight or a gap holds them, never restarts them, and they still run out; a walk gives up before travel's
+// 90 s) and the set of targets passed over; a skipped quest giver coming back after its time and the nearest offering
+// giver of both lists (questing-3 QT11).
 // Mutants that break each rule must fail. Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I
 // src/Ai/World/Rpg /I src/Bot
 //   tests/quest-exec-selftest.cpp
@@ -32,18 +28,18 @@
 
 #include "GoToRules.h"
 #include "GoalInterface.h"
-#include "PursuitRules.h"
 #include "QuestAside.h"
 #include "QuestAway.h"
 #include "QuestExecRules.h"
+#include "QuestPlaceFixture.h"
 
 using namespace Planner;
 using namespace Planner::QuestExec;
+using namespace QuestPlaceFixture;
 
 namespace
 {
 constexpr std::uint32_t MAP_A = 0;
-constexpr std::uint32_t MAP_B = 1;
 constexpr std::uint8_t ALLIANCE = 0;
 constexpr std::uint8_t HORDE = 1;
 constexpr std::size_t SLOTS = 10;  // 4 creature or object slots, 6 item slots
@@ -72,22 +68,16 @@ void Check(bool pass, std::string const& text)
     }
 }
 
-// The bot's quest and its log: the counts it has per quest-log slot, its position, the places tried in this run
+// The bot's quest and its log: the counts it has per quest-log slot, its position
 struct Situation
 {
     QuestRecord quest;
     std::array<std::uint32_t, SLOTS> have{};
-    bool inLog{true};
     std::uint32_t mapId{MAP_A};
     float x{0.0f};
     float y{0.0f};
     std::uint8_t team{ALLIANCE};
-    std::vector<PlaceKey> tried;
     bool explored{false};  // the log's one flag for the quest's exploration or event
-    QuestPlaces::Skip skip;
-    bool plan{false};  // a planner bot: it prefers the candidate nearest its plan's point
-    float planX{0.0f};
-    float planY{0.0f};
 };
 
 bool SlotOpen(Situation const& s, std::int32_t slot)
@@ -115,104 +105,19 @@ bool AnyOpen(Situation const& s)
     return SlotOpen(s, POI_NONE);
 }
 
-LogState Log(Situation const& s) { return {s.inLog, s.inLog && !AnyOpen(s)}; }
-
-using StepFn = std::function<Step(Situation const&)>;
-using Maker = std::function<StepFn()>;
-
-int PlanPick(Situation const& s, std::vector<Candidate> const& candidates)
+// What the rules make of the situation: nothing to work once the log is met
+Found Works(Situation const& s)
 {
-    if (!s.plan)
-        return -1;
-    int best = -1;
-    float bestYards = 0.0f;
-    for (std::size_t i = 0; i < candidates.size(); ++i)
-    {
-        float const yards = std::hypot(candidates[i].place->x - s.planX, candidates[i].place->y - s.planY);
-        if (best < 0 || yards < bestYards)
-        {
-            best = static_cast<int>(i);
-            bestYards = yards;
-        }
-    }
-    return best;
+    if (!AnyOpen(s))
+        return {};
+    return Nearest(s.quest, [&s](std::int32_t slot) { return SlotOpen(s, slot); }, s.mapId, s.x, s.y, s.team);
 }
 
-template <typename Open>
-Step RealStep(Situation const& s, Open open, std::vector<PlaceKey> const& tried)
+bool Nothing(Situation const& s)
 {
-    return Next(
-        s.quest, Log(s), open, s.mapId, s.x, s.y, s.team, [](std::uint16_t) { return true; }, tried, s.skip,
-        [&s](std::vector<Candidate> const& candidates) { return PlanPick(s, candidates); });
+    Found const found = Works(s);
+    return !found.works && !found.refused;
 }
-
-Step Real(Situation const& s)
-{
-    return RealStep(s, [&s](std::int32_t slot) { return SlotOpen(s, slot); }, s.tried);
-}
-
-Maker const REAL = [] { return StepFn(Real); };
-
-// Mutants: each breaks one rule the checks below must see
-Maker const WORKS_MET = []
-{
-    return StepFn([](Situation const& s) { return RealStep(s, [](std::int32_t slot) { return slot >= 0; }, s.tried); });
-};
-Maker const FORGETS_TRIED = []
-{
-    return StepFn([](Situation const& s)
-                  { return RealStep(s, [&s](std::int32_t slot) { return SlotOpen(s, slot); }, {}); });
-};
-Maker const GRINDS_UNSUPPORTED = []
-{
-    return StepFn(
-        [](Situation const& s)
-        {
-            auto const supported = [&s](std::int32_t slot)
-            {
-                if (slot == POI_NONE)
-                    return false;
-                for (QuestObjective const& objective : s.quest.objectives)
-                    if (objective.poiIndex == slot && Refuses(objective, WorkOf(objective, s.team)))
-                        return false;
-                return SlotOpen(s, slot);
-            };
-            return RealStep(s, supported, s.tried);
-        });
-};
-Maker const NO_PLACE_FOR_NO_TARGET = []
-{
-    return StepFn(
-        [](Situation const& s)
-        {
-            Step step = Real(s);
-            if (step.act == Act::NoTarget)
-                step.act = Act::NoPlace;
-            return step;
-        });
-};
-// Hidden state: keeps to the objective it worked last while it has a place, which a fresh start does not know
-Maker const STICKY = []
-{
-    auto last = std::make_shared<std::uint32_t>(UINT32_MAX);
-    return StepFn(
-        [last](Situation const& s)
-        {
-            Step const step = Next(
-                s.quest, Log(s), [&s](std::int32_t slot) { return SlotOpen(s, slot); }, s.mapId, s.x, s.y, s.team,
-                [](std::uint16_t) { return true; }, s.tried, s.skip,
-                [&s, last](std::vector<Candidate> const& candidates)
-                {
-                    for (std::size_t i = 0; i < candidates.size(); ++i)
-                        if (candidates[i].objective == *last)
-                            return static_cast<int>(i);
-                    return PlanPick(s, candidates);
-                });
-            if (step.act == Act::Work)
-                *last = step.objective;
-            return step;
-        });
-};
 
 AreaPoint Area(std::uint32_t mapId, float x, float y)
 {
@@ -246,36 +151,35 @@ Situation OneQuest(std::vector<QuestObjective> objectives)
     return s;
 }
 
-bool IsWork(Step const& step, Work work, std::uint32_t objective, std::uint32_t area)
+bool IsWork(Found const& found, Work work, std::uint32_t objective)
 {
-    return step.act == Act::Work && step.work == work && step.objective == objective && step.area == area;
+    return found.works && found.work == work && found.objective == objective;
 }
 
-void Dispatch(Maker const& make)
+void Dispatch()
 {
-    StepFn const step = make();
     Situation kill = OneQuest({Objective(ObjectiveKind::Kill, 0, 10, {Area(MAP_A, 50, 0)})});
-    Check(IsWork(step(kill), Work::Kill, 0, 0), "a kill objective is worked by kill");
+    Check(IsWork(Works(kill), Work::Kill, 0), "a kill objective is worked by kill");
 
     Situation loot = OneQuest({Objective(ObjectiveKind::Item, POI_FIRST_ITEM, 4, {Area(MAP_A, 50, 0)})});
-    Check(IsWork(step(loot), Work::Loot, 0, 0), "an item objective is worked by loot");
+    Check(IsWork(Works(loot), Work::Loot, 0), "an item objective is worked by loot");
 
     Situation object = OneQuest({Objective(ObjectiveKind::Kill, 0, 10, {Area(MAP_A, 5, 0)}),
                                  Objective(ObjectiveKind::Object, 1, 1, {Area(MAP_A, 500, 0)})});
-    Check(IsWork(step(object), Work::Kill, 0, 0), "an open object objective refuses nothing: the nearer kill first");
+    Check(IsWork(Works(object), Work::Kill, 0), "an open object objective refuses nothing: the nearer kill first");
     object.have[0] = 10;
-    Check(IsWork(step(object), Work::Object, 1, 0), "an object objective is worked by object (WT35e)");
+    Check(IsWork(Works(object), Work::Object, 1), "an object objective is worked by object (WT35e)");
     object.have[1] = 1;
-    Check(step(object).act == Act::TurnIn, "the object used and the kills made: the turn-in");
+    Check(Nothing(object), "the object used and the kills made: nothing left");
 
     // An area trigger's objective has no quest-log slot: the log's exploration flag says whether it is open (WT35f)
     Situation explore = OneQuest({Objective(ObjectiveKind::Kill, 0, 10, {Area(MAP_A, 5, 0)}),
                                   Objective(ObjectiveKind::Explore, POI_NONE, 1, {Area(MAP_A, 50, 0)})});
-    Check(IsWork(step(explore), Work::Kill, 0, 0), "an unexplored trigger refuses nothing: the nearer kill first");
+    Check(IsWork(Works(explore), Work::Kill, 0), "an unexplored trigger refuses nothing: the nearer kill first");
     explore.have[0] = 10;
-    Check(IsWork(step(explore), Work::Explore, 1, 0), "an unexplored trigger is worked by explore");
+    Check(IsWork(Works(explore), Work::Explore, 1), "an unexplored trigger is worked by explore");
     explore.explored = true;
-    Check(step(explore).act == Act::TurnIn, "explored and killed: the turn-in");
+    Check(Nothing(explore), "explored and killed: nothing left");
 
     // A kill objective's creature with a talk credit is talked to by the sides it is friendly to; one whose option
     // the gather could not tell is refused before any walk, as talk_option; a foe's stays a kill (WT35f)
@@ -283,45 +187,45 @@ void Dispatch(Maker const& make)
     std::uint8_t const horde = 1u << (ALLIANCE + 1);
     Situation talk = OneQuest({Objective(ObjectiveKind::Kill, 0, 1, {Area(MAP_A, 50, 0)})});
     talk.quest.objectives[0].talk = {TalkHow::Hello, 0, 0, alliance};
-    Check(IsWork(step(talk), Work::Talk, 0, 0), "a hello credit of a friendly creature is worked by talk");
+    Check(IsWork(Works(talk), Work::Talk, 0), "a hello credit of a friendly creature is worked by talk");
     talk.quest.objectives[0].talk = {TalkHow::Select, 2871, 0, alliance};
-    Check(IsWork(step(talk), Work::Talk, 0, 0), "a select credit too");
+    Check(IsWork(Works(talk), Work::Talk, 0), "a select credit too");
     talk.quest.objectives[0].talk.friendlyTo = horde;
-    Check(IsWork(step(talk), Work::Kill, 0, 0), "a talk creature hostile to the bot's side stays a kill");
+    Check(IsWork(Works(talk), Work::Kill, 0), "a talk creature hostile to the bot's side stays a kill");
     talk.quest.objectives[0].talk = {TalkHow::Unknown, 0, 0, alliance};
-    Step const optionStep = step(talk);
-    Check(optionStep.act == Act::Refused && optionStep.work == Work::Talk &&
-              std::string(EndWord(optionStep)) == "unsupported:talk_option",
+    Found const optionStep = Works(talk);
+    Check(optionStep.refused && optionStep.work == Work::Talk &&
+              std::string(CapabilityOf(optionStep.work).refusal) == "unsupported:talk_option",
           "a friendly gossip creature without a credit row is refused as unsupported:talk_option");
     talk.have[0] = 1;
-    Check(step(talk).act == Act::TurnIn, "a talk met refuses nothing: the turn-in");
+    Check(Nothing(talk), "a talk met refuses nothing: nothing left");
     talk.quest.objectives[0].talk.friendlyTo = horde;
     talk.have[0] = 0;
-    Check(IsWork(step(talk), Work::Kill, 0, 0), "an unknown credit of a foe's creature stays a kill");
+    Check(IsWork(Works(talk), Work::Kill, 0), "an unknown credit of a foe's creature stays a kill");
     // An item a creature hands out in its talk; one with a dropper too is looted
     Situation handed = OneQuest({Objective(ObjectiveKind::Item, 0, 1, {Area(MAP_A, 50, 0)})});
     handed.quest.objectives[0].sourceKinds = 0;
     handed.quest.objectives[0].talk = {TalkHow::Select, 9155, 0, alliance, 25342};
-    Check(IsWork(step(handed), Work::Talk, 0, 0), "an item handed out in a talk is asked for");
+    Check(IsWork(Works(handed), Work::Talk, 0), "an item handed out in a talk is asked for");
     handed.quest.objectives[0].talk.friendlyTo = horde;
-    Check(step(handed).act == Act::Refused, "not from a foe");
+    Check(Works(handed).refused, "not from a foe");
     handed.quest.objectives[0].sourceKinds = SourceBit(SourceKind::Corpse);
     handed.quest.objectives[0].talk.friendlyTo = alliance;
-    Check(IsWork(step(handed), Work::Loot, 0, 0), "nor one a creature drops");
+    Check(IsWork(Works(handed), Work::Loot, 0), "nor one a creature drops");
 
     // An escort or a script's event (the exploration flag without a trigger) is refused before any walk
     Situation escort = OneQuest({Objective(ObjectiveKind::Kill, 0, 10, {Area(MAP_A, 5, 0)})});
     escort.quest.event = QuestEvent::Escort;
-    Step const escortStep = step(escort);
-    Check(escortStep.act == Act::Refused && std::string(CapabilityOf(escortStep.work).refusal) == "unsupported:escort",
+    Found const escortStep = Works(escort);
+    Check(escortStep.refused && std::string(CapabilityOf(escortStep.work).refusal) == "unsupported:escort",
           "an escort is refused as unsupported:escort, though a kill is open");
     escort.quest.event = QuestEvent::Script;
-    Check(std::string(CapabilityOf(step(escort).work).refusal) == "unsupported:event", "a script's event by its name");
+    Check(std::string(CapabilityOf(Works(escort).work).refusal) == "unsupported:event", "a script's event by its name");
     escort.explored = true;
-    Check(IsWork(step(escort), Work::Kill, 0, 0), "a happened event refuses nothing");
+    Check(IsWork(Works(escort), Work::Kill, 0), "a happened event refuses nothing");
     Situation onlyEscort = OneQuest({});
     onlyEscort.quest.event = QuestEvent::Escort;
-    Check(step(onlyEscort).act == Act::Refused, "an escort without another objective is refused, not turned in");
+    Check(Works(onlyEscort).refused, "an escort without another objective is refused, not turned in");
 
     // Questing-4 QU25 (QU.10): an event beaten out of its giver (q1640) is worked at the giver's spawn; the same event
     // without the gather's mark stays refused, and a happened event closes the step
@@ -331,58 +235,59 @@ void Dispatch(Maker const& make)
     beat.quest.eventUse.seek = {6090};
     beat.quest.eventUse.areas = {Area(MAP_A, 20, 0)};
     Check(StartRefusal(beat.quest, ALLIANCE, [](std::int32_t) { return true; }).act == Act::Done &&
-              IsWork(step(beat), Work::Beat, 0, 0) &&
+              IsWork(Works(beat), Work::Beat, 0) &&
               KillEntries(beat.quest.eventUse) == std::vector<std::uint32_t>{6090},
           "a beaten giver's event is not refused: worked by beat at the giver, sought as its creature");
     Situation unmarked = beat;
     unmarked.quest.eventUse.talk = {};
-    Check(std::string(EndWord(step(unmarked))) == "unsupported:event", "the event without the mark stays refused");
+    Check(std::string(CapabilityOf(Works(unmarked).work).refusal) == "unsupported:event",
+          "the event without the mark stays refused");
 
     // Questing-coverage WQC1: an event of a scene its giver starts is worked at the giver
     Situation scene = beat;
     scene.quest.eventUse.talk.how = TalkHow::Guard;
-    Check(ObjectiveCount(scene.quest) == 1 && IsWork(step(scene), Work::Escort, 0, 0),
+    Check(ObjectiveCount(scene.quest) == 1 && IsWork(Works(scene), Work::Escort, 0),
           "a giver's scene is worked by escort at the giver");
     scene.quest.eventUse.talk.creature = 0;
-    Check(step(scene).act == Act::Refused, "a scene without its giver stays refused");
+    Check(Works(scene).refused, "a scene without its giver stays refused");
 
     // Questing-coverage WQC1: a creature to kill its giver brings out at the accept is the giver's scene too
     Situation brought = OneQuest({Objective(ObjectiveKind::Kill, 0, 1, {Area(MAP_A, 5, 0)})});
     brought.quest.objectives[0].talk = {TalkHow::Guard, 0, 0, 0, 6546};
-    Check(IsWork(step(brought), Work::Escort, 0, 0), "a creature the giver brings out is worked by escort");
+    Check(IsWork(Works(brought), Work::Escort, 0), "a creature the giver brings out is worked by escort");
 
     // Questing-coverage WQC1: an event a talk gives is worked by talk at the talker, for a side it is no foe of
     Situation told = OneQuest({Objective(ObjectiveKind::Kill, 0, 10, {Area(MAP_A, 50, 0)})});
     told.quest.event = QuestEvent::Script;
     told.quest.eventUse.talk = {TalkHow::Select, 1322, 0, alliance, 8479, {{1321, 0}}};
     told.quest.eventUse.areas = {Area(MAP_A, 20, 0)};
-    Check(ObjectiveCount(told.quest) == 2 && IsWork(step(told), Work::Talk, 1, 0),
+    Check(ObjectiveCount(told.quest) == 2 && IsWork(Works(told), Work::Talk, 1),
           "a talk's event is worked by talk, nearest first");
     Situation foe = told;
     foe.quest.eventUse.talk.friendlyTo = horde;
-    Check(step(foe).act == Act::Refused, "a foe's talk gives no event: refused");
+    Check(Works(foe).refused, "a foe's talk gives no event: refused");
     Situation untold = told;
     untold.quest.eventUse.talk.how = TalkHow::Unknown;
-    Check(ObjectiveCount(untold.quest) == 1 && step(untold).act == Act::Refused,
+    Check(ObjectiveCount(untold.quest) == 1 && Works(untold).refused,
           "an event whose option no page leads to stays refused");
     told.explored = true;
-    Check(IsWork(step(told), Work::Kill, 0, 0), "the event told: the kill is left");
+    Check(IsWork(Works(told), Work::Kill, 0), "the event told: the kill is left");
     beat.explored = true;
-    Check(step(beat).act == Act::TurnIn, "the beaten giver's event happened: the turn-in");
+    Check(Nothing(beat), "the beaten giver's event happened: nothing left");
 
     // An item's work follows its sources: a creature's corpse or skin is loot, an object's is object, none is item
     Situation skin = loot;
     skin.quest.objectives[0].sourceKinds = SourceBit(SourceKind::Skin);
-    Check(IsWork(step(skin), Work::Loot, 0, 0), "a skinned item is loot");
+    Check(IsWork(Works(skin), Work::Loot, 0), "a skinned item is loot");
     Situation chest = loot;
     chest.quest.objectives[0].sourceKinds = SourceBit(SourceKind::Object);
-    Check(IsWork(step(chest), Work::Chest, 0, 0), "an item only objects hold is worked by chest (WT35e)");
+    Check(IsWork(Works(chest), Work::Chest, 0), "an item only objects hold is worked by chest (WT35e)");
     chest.quest.objectives[0].sourceKinds |= SourceBit(SourceKind::Corpse);
-    Check(IsWork(step(chest), Work::Loot, 0, 0), "an item creatures drop too is loot");
+    Check(IsWork(Works(chest), Work::Loot, 0), "an item creatures drop too is loot");
     Situation vendor = loot;
     vendor.quest.objectives[0].sourceKinds = 0;
-    Step const vendorStep = step(vendor);
-    Check(vendorStep.act == Act::Refused && std::string(CapabilityOf(vendorStep.work).refusal) == "unsupported:item",
+    Found const vendorStep = Works(vendor);
+    Check(vendorStep.refused && std::string(CapabilityOf(vendorStep.work).refusal) == "unsupported:item",
           "an item without a world source is refused as item");
 
     Check(std::string(CapabilityOf(Work::Escort).name) == "escort" &&
@@ -406,10 +311,7 @@ void Dispatch(Maker const& make)
 
     Situation complete = kill;
     complete.have[0] = 10;
-    Check(step(complete).act == Act::TurnIn, "every objective met: the turn-in");
-    Situation gone = kill;
-    gone.inLog = false;
-    Check(step(gone).act == Act::Done, "not in the log: done");
+    Check(Nothing(complete), "every objective met: nothing left");
 }
 
 ItemSource Source(SourceKind kind, std::uint32_t entry, float chance, std::uint32_t spawns = 3)
@@ -543,13 +445,6 @@ void ObjectVerdicts()
     spent.needed = false;
     Check(ObjectVerdict(spent) == ObjectAct::Skip, "a container with nothing the bot needs leads to the next");
 
-    Step const noTarget{Act::NoTarget};
-    Check(std::string(EndWord(noTarget, true)) == "locked" && std::string(EndWord(noTarget)) == "no_target",
-          "places run out after a locked container: locked, else no_target");
-    Step const refused{Act::Refused, Work::Escort};
-    Check(std::string(EndWord(refused, true)) == "unsupported:escort", "a refusal keeps its word in a locked run");
-    Check(!EndWord(Step{Act::Work}, true) && !EndWord(Step{Act::TurnIn}, true), "a locked run goes on while it works");
-
     std::vector<ItemSource> const sources = {
         Source(SourceKind::Corpse, 11, 0.9f),    Source(SourceKind::Object, 12, 0.3f),
         Source(SourceKind::Object, 13, 0.8f),    Source(SourceKind::Object, 14, 0.01f),
@@ -557,186 +452,6 @@ void ObjectVerdicts()
     Check(SeekObjects(sources) == std::vector<std::uint32_t>{13, 12},
           "the container seek takes the object sources above the floor with spawns, the likeliest first, each once");
     Check(SeekObjects({Source(SourceKind::Corpse, 21, 0.9f)}).empty(), "no container to seek for a corpse's item");
-}
-
-void MetNeverWorked(Maker const& make)
-{
-    StepFn const step = make();
-    Situation s = OneQuest({Objective(ObjectiveKind::Kill, 0, 8, {Area(MAP_A, 10, 0)}),
-                            Objective(ObjectiveKind::Item, POI_FIRST_ITEM, 3, {Area(MAP_A, 300, 0)})});
-    Check(IsWork(step(s), Work::Kill, 0, 0), "the nearest open objective first");
-    s.have[0] = 8;
-    Check(IsWork(step(s), Work::Loot, 1, 0), "the met kill objective is passed over for the farther item");
-    s.have[0] = 7;
-    s.have[POI_FIRST_ITEM] = 3;
-    Check(IsWork(step(s), Work::Kill, 0, 0), "the met item objective is passed over");
-}
-
-void LostTargetNextPlace(Maker const& make)
-{
-    StepFn const step = make();
-    Situation s = OneQuest({Objective(ObjectiveKind::Kill, 0, 8, {Area(MAP_A, 10, 0), Area(MAP_A, 90, 0)}),
-                            Objective(ObjectiveKind::Kill, 1, 8, {Area(MAP_A, 60, 0)})});
-    Check(IsWork(step(s), Work::Kill, 0, 0), "the nearest place first");
-    s.tried.push_back(Key(0, 0));
-    Check(IsWork(step(s), Work::Kill, 1, 0), "a place without a target leads to the nearest untried place");
-    s.tried.push_back(Key(1, 0));
-    Check(IsWork(step(s), Work::Kill, 0, 1), "then the objective's next place");
-}
-
-void PlacesRunOut(Maker const& make)
-{
-    StepFn const step = make();
-    Situation s = OneQuest({Objective(ObjectiveKind::Kill, 0, 8, {Area(MAP_A, 10, 0), Area(MAP_A, 90, 0)}),
-                            Objective(ObjectiveKind::Item, POI_FIRST_ITEM, 2, {Area(MAP_B, 60, 0)})});
-    s.tried = {Key(0, 0), Key(0, 1)};
-    Check(step(s).act == Act::NoTarget, "every place tried: no_target");
-    s.have[0] = 8;
-    Check(step(s).act == Act::NoPlace, "the open objective has no place on this map: no_place");
-
-    Situation side = OneQuest({Objective(ObjectiveKind::Kill, 0, 8, {Area(MAP_A, 10, 0)})});
-    side.quest.objectives[0].areas[0].notTeams = 1u << ALLIANCE;
-    Check(step(side).act == Act::NoPlace, "an area the bot's side cannot use is no place");
-    side.team = HORDE;
-    Check(IsWork(step(side), Work::Kill, 0, 0), "the other side uses it");
-}
-
-// The start asks the step function once (EndWord): an escort ends before any work, a quest without a place or with
-// every place tried ends by that word, a workable quest and a turn-in go on
-void RefusalAtStart(Maker const& make)
-{
-    StepFn const step = make();
-    Situation escort = OneQuest({Objective(ObjectiveKind::Kill, 0, 10, {Area(MAP_A, 5, 0)})});
-    escort.quest.event = QuestEvent::Escort;
-    char const* const refused = EndWord(step(escort));
-    Check(refused && std::string(refused) == "unsupported:escort",
-          "an escort ends at the order's start as unsupported:escort, before its kill is worked");
-    Situation kill = OneQuest({Objective(ObjectiveKind::Kill, 0, 10, {Area(MAP_A, 5, 0)})});
-    Check(!EndWord(step(kill)), "a kill quest goes on at the start");
-    Situation away = OneQuest({Objective(ObjectiveKind::Kill, 0, 10, {Area(MAP_B, 5, 0)})});
-    char const* const noPlace = EndWord(step(away));
-    Check(noPlace && std::string(noPlace) == "no_place", "no place on the bot's map ends the start as no_place");
-    kill.tried = {Key(0, 0)};
-    char const* const noTarget = EndWord(step(kill));
-    Check(noTarget && std::string(noTarget) == "no_target", "every place tried ends as no_target");
-    kill.have[0] = 10;
-    Check(!EndWord(step(kill)), "a met quest's turn-in ends nothing");
-}
-
-void SkipAndPlan(Maker const& make)
-{
-    StepFn const step = make();
-    Situation s = OneQuest({Objective(ObjectiveKind::Kill, 0, 8, {Area(MAP_A, 10, 0), Area(MAP_A, 90, 0)})});
-    s.skip = {true, 10.0f, 0.0f};
-    Check(IsWork(step(s), Work::Kill, 0, 1), "the place a stay left is passed over while the objective has another");
-    s.tried.push_back(Key(0, 1));
-    Check(IsWork(step(s), Work::Kill, 0, 0), "and taken again when it is the only one left");
-
-    Situation p = OneQuest({Objective(ObjectiveKind::Kill, 0, 8, {Area(MAP_A, 10, 0), Area(MAP_A, 90, 0)})});
-    p.plan = true;
-    p.planX = 100.0f;
-    Check(IsWork(step(p), Work::Kill, 0, 1), "a planner bot takes the place its plan picks");
-}
-
-Situation Generate(std::mt19937& rng)
-{
-    auto const roll = [&rng](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
-    Situation s;
-    s.quest.id = 1;
-    int const objectives = 1 + roll(4);
-    std::int32_t creatureSlot = 0;
-    std::int32_t itemSlot = POI_FIRST_ITEM;
-    for (int i = 0; i < objectives; ++i)
-    {
-        int const kind = roll(12);
-        ObjectiveKind const k = kind < 5    ? ObjectiveKind::Kill
-                                : kind < 9  ? ObjectiveKind::Item
-                                : kind < 11 ? ObjectiveKind::Object
-                                            : ObjectiveKind::Explore;
-        std::int32_t const slot = k == ObjectiveKind::Explore ? POI_NONE
-                                  : k == ObjectiveKind::Item  ? itemSlot++
-                                                              : creatureSlot++;
-        std::vector<AreaPoint> areas;
-        int const count = roll(5);
-        for (int a = 0; a < count; ++a)
-        {
-            AreaPoint area = Area(roll(6) == 0 ? MAP_B : MAP_A, static_cast<float>(roll(800)) - 400.0f,
-                                  static_cast<float>(roll(800)) - 400.0f);
-            if (roll(8) == 0)
-                area.notTeams = static_cast<std::uint8_t>(1u << roll(2));
-            areas.push_back(area);
-        }
-        QuestObjective objective = Objective(k, slot, 1 + static_cast<std::uint32_t>(roll(6)), std::move(areas));
-        if (k == ObjectiveKind::Item && roll(8) == 0)
-            objective.sourceKinds = static_cast<std::uint8_t>(roll(2) ? SourceBit(SourceKind::Object) : 0);
-        s.quest.objectives.push_back(std::move(objective));
-        if (slot != POI_NONE)
-            s.have[static_cast<std::size_t>(slot)] = static_cast<std::uint32_t>(roll(3));
-    }
-    if (roll(12) == 0)
-        s.quest.event = roll(2) ? QuestEvent::Escort : QuestEvent::Script;
-    s.explored = roll(2) == 0;
-    s.team = static_cast<std::uint8_t>(roll(2));
-    s.x = static_cast<float>(roll(600)) - 300.0f;
-    s.y = static_cast<float>(roll(600)) - 300.0f;
-    s.plan = roll(3) == 0;
-    s.planX = static_cast<float>(roll(800)) - 400.0f;
-    s.planY = static_cast<float>(roll(800)) - 400.0f;
-    return s;
-}
-
-// A run as the executor does it: it takes a step and keeps it while it stands; progress, an empty place and an
-// interruption (nothing changes, as a fight) happen at random. After each event a fresh start must agree
-void Invariant(Maker const& make)
-{
-    std::mt19937 rng(20261120u);
-    int mismatches = 0;
-    int workedMet = 0;
-    int unended = 0;
-    int refusedLate = 0;
-    for (int run = 0; run < RUNS; ++run)
-    {
-        Situation s = Generate(rng);
-        StepFn const runner = make();
-        auto const open = [&s](std::int32_t slot) { return SlotOpen(s, slot); };
-        Step held = runner(s);
-        bool first = true;
-        int steps = 0;
-        for (; steps < RUN_STEPS && held.act == Act::Work; ++steps)
-        {
-            if (!open(s.quest.objectives[held.objective].poiIndex))
-                ++workedMet;
-            first = false;
-            switch (rng() % 3)
-            {
-                case 0:
-                    // Progress: a kill, an item or an object counts in its slot; an area trigger sets the log's flag
-                    if (s.quest.objectives[held.objective].poiIndex == POI_NONE)
-                        s.explored = true;
-                    else
-                        ++s.have[static_cast<std::size_t>(s.quest.objectives[held.objective].poiIndex)];
-                    break;
-                case 1:
-                    s.tried.push_back(KeyOf(held));
-                    break;
-                default:
-                    break;
-            }
-            if (!Stands(s.quest, held, open, s.tried))
-                held = runner(s);
-            if (!(make()(s) == held))
-                ++mismatches;
-        }
-        if (held.act == Act::Work)
-            ++unended;
-        if (held.act == Act::Refused && !first)
-            ++refusedLate;
-    }
-    Check(mismatches == 0, "resume invariant: a fresh start returns the run's next step (" +
-                               std::to_string(mismatches) + " mismatches)");
-    Check(workedMet == 0, "no run works a met objective (" + std::to_string(workedMet) + ")");
-    Check(unended == 0, "every run ends: turn-in, no_target, no_place or refused (" + std::to_string(unended) + ")");
-    Check(refusedLate == 0, "a refusal comes only at the order's start (" + std::to_string(refusedLate) + ")");
 }
 
 // The executor's clocks and its passed set, with rules a mutant may replace
@@ -755,12 +470,6 @@ struct ClockRules
     StalledFn stalled = [](float& nearest, float& best, std::uint32_t& stalledMs, bool first, std::uint32_t since,
                            float yards) { return WalkStalled(nearest, best, stalledMs, first, since, yards); };
     RememberFn remember = [](Ring& ring, std::uint8_t& next, std::uint64_t id) { Remember(ring, next, id); };
-    std::function<Step(QuestRecord const&, std::uint8_t, std::vector<PlaceKey> const&)> ender =
-        [](QuestRecord const& quest, std::uint8_t team, std::vector<PlaceKey> const& tried)
-    { return NextEnder(quest, MAP_A, 0.0f, 0.0f, team, tried); };
-    std::function<bool(QuestRecord const&, std::uint8_t, std::vector<PlaceKey> const&, PlaceKey)> stallTries =
-        [](QuestRecord const& quest, std::uint8_t team, std::vector<PlaceKey> const& tried, PlaceKey key)
-    { return StallTries(quest, MAP_A, 0.0f, 0.0f, team, tried, key); };
 };
 
 // AS18b: a walk the steering layer steers round a creature counts nothing toward its stall; after the detour the
@@ -877,91 +586,8 @@ void TargetReach()
           "mutant sight pass-over at any range is caught");
 }
 
-// WT35h: the turn-in's enders. Nearest usable first, an unusable or tried one passed over, every one tried no_ender
-// (none on the map no_place), a fresh start over the same tried set the same ender; a walk that gains nothing tries
-// its ender while another is left, the last one's walk starts again and the order's give-up clock ends it no_ender
-// (mutants: no walk watch, the tried enders forgotten, the last ender tried on a stall)
-void TurnIns(ClockRules const& rules)
-{
-    QuestRecord quest;
-    quest.objectives.resize(2);
-    quest.objectives[1].kind = ObjectiveKind::Turnin;
-    quest.objectives[1].areas = {
-        {MAP_A, 300.0f, 0.0f}, {MAP_A, 100.0f, 0.0f}, {MAP_B, 10.0f, 0.0f}, {MAP_A, 200.0f, 0.0f}};
-    quest.objectives[1].areas[1].notTeams = 1u << HORDE;
-    Check(rules.ender(quest, ALLIANCE, {}) == Step{Act::TurnIn, Work::Count, 1, 1}, "the nearest ender first");
-    Check(rules.ender(quest, HORDE, {}).area == 3, "an ender unusable for the side is passed over");
-    Check(rules.ender(quest, ALLIANCE, {Key(1, 1)}).area == 3, "a tried ender is passed over");
-    Check(rules.ender(quest, ALLIANCE, {Key(1, 1)}) == rules.ender(quest, ALLIANCE, {Key(1, 1)}),
-          "a fresh start over the same tried set takes the same ender");
-    Step const none = rules.ender(quest, ALLIANCE, {Key(1, 0), Key(1, 1), Key(1, 3)});
-    Check(none.act == Act::NoEnder && std::string(EndWord(none)) == "no_ender", "every ender tried: no_ender");
-    Check(std::string(EndWord(NextEnder(quest, 9, 0.0f, 0.0f, ALLIANCE, {}))) == "no_place",
-          "none on the map: no_place");
-    // WQ19b's entry (night lab5-20261122, quest 9476): an object ender at the bot's position is an ender, the nearest
-    // over a creature one; never no_ender
-    QuestRecord remains;
-    remains.objectives.resize(1);
-    remains.objectives[0].kind = ObjectiveKind::Turnin;
-    remains.objectives[0].areas = {{MAP_A, -369.67f, -3005.33f, 111.79f}, {MAP_A, -200.0f, -3005.33f, 92.0f}};
-    remains.objectives[0].areas[0].ender = 181643;
-    remains.objectives[0].areas[0].enderObject = true;
-    remains.objectives[0].areas[1].ender = 3391;
-    Step const object = NextEnder(remains, MAP_A, -369.67f, -3005.33f, ALLIANCE, {});
-    Check(object.act == Act::TurnIn && object.objective == 0 && object.area == 0 && !EndWord(object),
-          "an object ender at the bot's position is its ender, not no_ender");
-
-    Check(rules.stallTries(quest, ALLIANCE, {}, Key(1, 1)), "a stall tries the ender while others are left");
-    Check(!rules.stallTries(quest, ALLIANCE, {Key(1, 1), Key(1, 3)}, Key(1, 0)), "a stall keeps the last ender");
-    Check(!rules.stallTries(quest, HORDE, {Key(1, 3)}, Key(1, 0)),
-          "an ender unusable for the side does not count as left");
-
-    // Every walk gains nothing, 1 s ticks: the first two enders are tried at their stalls, the last one's walk starts
-    // again until the order's give-up clock (10 minutes without progress) ends the turn-in no_ender
-    std::vector<PlaceKey> tried;
-    Pursuit::Clock clock;
-    std::uint32_t const limit = Pursuit::LimitMs(10, false);
-    char const* cause = nullptr;
-    int ticks = 0;
-    int restarts = 0;
-    Step step = rules.ender(quest, ALLIANCE, tried);
-    float nearest = -1.0f;
-    float best = -1.0f;
-    std::uint32_t stalledMs = 0;
-    bool first = true;
-    for (; step.act == Act::TurnIn && !cause && ticks < 10000; ++ticks)
-    {
-        Pursuit::Tick(clock, true, 1, ticks ? 1000 : 0, 0);
-        cause = Pursuit::Decide(clock, limit, nullptr, Pursuit::NO_ENDER);
-        if (cause || !rules.stalled(nearest, best, stalledMs, first, first ? 0 : 1000, 90.0f))
-        {
-            first = false;
-            continue;
-        }
-        if (rules.stallTries(quest, ALLIANCE, tried, KeyOf(step)))
-        {
-            tried.push_back(KeyOf(step));
-            step = rules.ender(quest, ALLIANCE, tried);
-        }
-        else
-            ++restarts;
-        nearest = -1.0f;
-        stalledMs = 0;
-        first = true;
-    }
-    Check(cause && std::string(cause) == "no_ender" && step.act == Act::TurnIn && KeyOf(step) == Key(1, 0) &&
-              tried == std::vector<PlaceKey>{Key(1, 1), Key(1, 3)} && restarts >= 10 &&
-              ticks == static_cast<int>(limit / 1000) + 1,
-          "stalled turn-in walks try the enders nearest first, restart the last and end no_ender on the order clock (" +
-              std::to_string(ticks) + " ticks, " + std::to_string(restarts) + " restarts)");
-    // At the last ender a look without the hand-in still tries it: nothing is left
-    tried.push_back(KeyOf(step));
-    Check(rules.ender(quest, ALLIANCE, tried).act == Act::NoEnder, "the last ender looked at: no_ender");
-}
-
 void Clocks(ClockRules const& rules)
 {
-    TurnIns(rules);
     // Steady ticks of 1 s: the pursuit runs out at PURSUIT_MS of engage time
     std::uint32_t engaged = 0;
     bool ticking = false;
@@ -1392,9 +1018,9 @@ void Capabilities(Marker const& marked)
                                    (want == Work::Count ? "nothing" : CapabilityOf(want).name));
             Situation s = c.s;
             s.team = team;
-            Step const start = Real(s);
-            Check((start.act == Act::Refused) == (got != Work::Count) && (got == Work::Count || start.work == got),
-                  std::string("feed and order start agree: ") + c.name + side);
+            Found const start = Works(s);
+            Check(start.refused == (got != Work::Count) && (got == Work::Count || start.work == got),
+                  std::string("feed and refusal agree: ") + c.name + side);
         }
     Check(FirstRefusal(mixed.quest, ALLIANCE).objective == 1, "the mixed quest is refused at its item objective");
 }
@@ -1447,29 +1073,13 @@ void CapabilityMutant(char const* name, Marker const& marked)
     Check(local.failed > 0, std::string("mutant ") + name + " is caught");
 }
 
-void All(Maker const& make)
+void WorkRules()
 {
-    Dispatch(make);
-    RefusalAtStart(make);
+    Dispatch();
     SeekSources();
     ObjectOpenings();
     ObjectVerdicts();
     TalkVerdicts();
-    MetNeverWorked(make);
-    LostTargetNextPlace(make);
-    PlacesRunOut(make);
-    SkipAndPlan(make);
-    Invariant(make);
-}
-
-void Mutant(char const* name, Maker const& make)
-{
-    Tally local;
-    local.print = false;
-    tally = &local;
-    All(make);
-    tally = &total;
-    Check(local.failed > 0, std::string("mutant ") + name + " is caught");
 }
 
 void ExploreMutant()
@@ -1666,8 +1276,8 @@ void RelookMutant(char const* name, RelookRules const& rules)
 }
 }  // namespace
 
-// WT35g: the chain "use, then kill" is a kill objective's whose use brings its creature forth; the step function
-// works it as the use (the kill step is the action's, by the held creature), and a missing link ends as the use does
+// WT35g: the chain "use, then kill" is a kill objective's whose use brings its creature forth; the rules
+// work it as the use (the kill step is the action's, by the held creature), and a missing link ends as the use does
 void UseChains()
 {
     QuestObjective summon = Objective(ObjectiveKind::Kill, 0, 1, {Area(MAP_A, 10, 0)});
@@ -1686,12 +1296,10 @@ void UseChains()
     cast.use = UseHow::Spell;
     Check(KillsAfterUse(cast), "a class spell that transforms is followed by the kill");
     Situation s = OneQuest({summon});
-    Check(IsWork(REAL()(s), Work::Use, 0, 0), "the chain's step is the use at the anchor");
-    s.tried = {Key(0, 0)};
-    Check(REAL()(s).act == Act::NoTarget, "the anchor tried without the creature: no_target");
+    Check(IsWork(Works(s), Work::Use, 0), "the chain's step is the use at the anchor");
     Situation nowhere = OneQuest({summon});
     nowhere.quest.objectives[0].areas.clear();
-    Check(REAL()(nowhere).act == Act::NoPlace, "a summon without an anchor's place: no_place");
+    Check(Nothing(nowhere), "a summon without an anchor's place has no work");
 }
 
 // Questing-3 QT11: the giver the bot walks to stays its giver; the nearest giver that offers, over both lists
@@ -1977,12 +1585,7 @@ int main()
                          Work const work = Marked(quest, team);
                          return work == Work::Item ? Work::Count : work;
                      });
-    All(REAL);
-    Mutant("works a met objective", WORKS_MET);
-    Mutant("forgets the tried places", FORGETS_TRIED);
-    Mutant("grinds an unsupported objective", GRINDS_UNSUPPORTED);
-    Mutant("calls no_target no_place", NO_PLACE_FOR_NO_TARGET);
-    Mutant("keeps hidden state", STICKY);
+    WorkRules();
     Clocks(ClockRules{});
     ClockRules restartsAfterFight;
     restartsAfterFight.pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, bool reach, std::uint32_t since)
@@ -2039,15 +1642,7 @@ int main()
     ClockMutant("passes over only one target", holdsOne);
     ClockRules noWatch;
     noWatch.stalled = [](float&, float&, std::uint32_t&, bool, std::uint32_t, float) { return false; };
-    ClockMutant("walks to an ender without a watch (the q791 loop)", noWatch);
-    ClockRules forgetsEnders;
-    forgetsEnders.ender = [](QuestRecord const& quest, std::uint8_t team, std::vector<PlaceKey> const&)
-    { return NextEnder(quest, MAP_A, 0.0f, 0.0f, team, {}); };
-    ClockMutant("forgets the tried enders", forgetsEnders);
-    ClockRules triesLast;
-    triesLast.stallTries = [](QuestRecord const&, std::uint8_t, std::vector<PlaceKey> const&, PlaceKey)
-    { return true; };
-    ClockMutant("tries the last ender on a stall (WT35h's q791, q86)", triesLast);
+    ClockMutant("walks without a watch (the q791 loop)", noWatch);
     ExploreMutant();
     Relooks(RelookRules{});
     RelookRules outsideFlight;

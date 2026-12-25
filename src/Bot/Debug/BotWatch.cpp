@@ -1036,7 +1036,7 @@ WatchWords::Standing StandingOf(Player* bot, PlayerbotAI* botAI)
         bot->GetMaxPower(POWER_MANA) && bot->GetPowerPct(POWER_MANA) < float(sPlayerbotAIConfig.MediumMana);
     standing.lowHealth = bot->GetHealthPct() < float(sPlayerbotAIConfig.MediumHealth);
     auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    standing.respawn = doing && doing->order && doing->order->emptyAt;
+    standing.respawn = doing && doing->order.emptyAt;
     if (Quest const* const quest = doing ? sObjectMgr->GetQuestTemplate(doing->questId) : nullptr)
         standing.quest = quest->GetTitle();
     if (auto const awaited = walkWaits.find(bot->GetGUID().GetCounter()); awaited != walkWaits.end())
@@ -1467,16 +1467,16 @@ void SceneCommand(ChatHandler* handler, std::string const& args)
 std::string BotWatch::OrderText(PlayerbotAI* botAI)
 {
     NewRpgInfo::DoQuest const* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    Planner::QuestOrderRun const* const run = doing && doing->order ? &*doing->order : nullptr;
+    Planner::QuestOrderRun const* const run = doing ? &doing->order : nullptr;
     // The quest the executor picked last; before its first pick the order's first expected one
     uint32 questId = doing ? doing->questId : 0;
     if (!questId && run && !run->order.expected.empty())
         questId = run->order.expected.front().quest;
-    if (!run && !questId)
+    if (!run)
         return {};
 
     Quest const* const quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
-    return Acore::StringFormat("{}, quest {} {}", run ? Planner::QuestOrderWordName(run->order.word) : "none", questId,
+    return Acore::StringFormat("{}, quest {} {}", Planner::QuestOrderWordName(run->order.word), questId,
                                quest ? quest->GetTitle() : "(none)");
 }
 

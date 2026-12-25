@@ -201,8 +201,7 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     }
     if (entries.empty() && quest && slot >= 0 && slot < QUEST_OBJECTIVES_COUNT && quest->RequiredNpcOrGo[slot] > 0)
         entries.push_back(static_cast<uint32>(quest->RequiredNpcOrGo[slot]));
-    Planner::QuestFieldExec::Narrow(entries, only,
-                                    data.order && data.work == static_cast<uint8>(Planner::QuestExec::Work::Loot));
+    Planner::QuestFieldExec::Narrow(entries, only, data.work == static_cast<uint8>(Planner::QuestExec::Work::Loot));
     if (entries.empty())
         return false;
 
@@ -212,20 +211,20 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     // friendly, an idle critter) is taken as before when nothing nearer is asked; else awareness's pick over the asked
     // ones nearer than it, at most PICK_CANDIDATES, one class and no wait. When the pick takes none, Judge on each
     // keeps the left rows and the order's judgements, and the unasked one is taken
-    std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;  // QS25a: once
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();  // QS25a: once
     // Groups-guilds WS17f (WS.49): a look kept to the group's spot (LookOrder's Take) seeks within helpYards of it, and
     // so does the switch of a target taken at the spot (EngageHeld's look on its way; run 7: a member walking to a spot
     // target switched to one 63 yd from the spot)
-    bool const spotHeld = data.order && data.order->spotBusyMs && !data.held.targetGuid.IsEmpty() &&
-                          data.order->spotNode == data.order->order.node;
-    bool const atSpot = spotHeld || (data.order && data.order->spotWord ==
-                                                       1 + static_cast<uint8>(Planner::QuestFieldExec::SpotWord::Take));
+    bool const spotHeld =
+        data.order.spotBusyMs && !data.held.targetGuid.IsEmpty() && data.order.spotNode == data.order.order.node;
+    bool const atSpot =
+        spotHeld || (data.order.spotWord == 1 + static_cast<uint8>(Planner::QuestFieldExec::SpotWord::Take));
     auto const valid = [this, &data, &nodes, atSpot](Creature* creature)
     {
         return ValidTarget(data, creature, nodes.get()) &&
                (!atSpot ||
-                std::hypot(creature->GetPositionX() - data.order->spotX,
-                           creature->GetPositionY() - data.order->spotY) <= AwarenessRules::STRENGTH.helpYards) &&
+                std::hypot(creature->GetPositionX() - data.order.spotX, creature->GetPositionY() - data.order.spotY) <=
+                    AwarenessRules::STRENGTH.helpYards) &&
                !LeavesCovered(creature);
     };
     std::vector<Creature*> asked;
@@ -306,11 +305,9 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
         Planner::QuestExec::Remember(data.passed, data.passedNext, data.held.targetGuid);
         ClearTarget(data);
         data.lastScan = getMSTime();
-        // It counts against the need as the walk's refused stand point would (WQ33). A lone quest's last refusal ends
-        // the status and data with it: the look is over, and the caller returns at once
-        bool const ends = !data.order && data.standRefusals + 1 == Planner::QuestFieldExec::STAND_REFUSALS;
+        // It counts against the need as the walk's refused stand point would (WQ33)
         StandRefusal(data);
-        return ends;
+        return false;
     }
     bool const seen = bot->IsWithinLOSInMap(target);
     LOG_DEBUG("playerbots", "[New RPG] {} holds quest target {} ({} yd) for quest {} objective {}", bot->GetName(),
@@ -319,10 +316,7 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     // 9: `spot` (alternative 5) what kept the seek, 1 the group's spot (a Take, or the switch of a spot take), 2 none
     // with the spot to follow the take (Move), 0 none (no spot: not a group's held stop, or no look)
     uint8 const kept =
-        atSpot ? 1
-               : (data.order && data.order->spotWord == 1 + static_cast<uint8>(Planner::QuestFieldExec::SpotWord::Move)
-                      ? 2
-                      : 0);
+        atSpot ? 1 : (data.order.spotWord == 1 + static_cast<uint8>(Planner::QuestFieldExec::SpotWord::Move) ? 2 : 0);
     Trace(bot, "hold", seen ? "los" : "no_los", targetYards, data.questId,
           {{"entry", static_cast<float>(target->GetEntry())},
            {"candidates", static_cast<float>(candidates)},
@@ -368,7 +362,7 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         if (EndAssist(data, creature))
             return true;
     }
-    else if (!ValidTarget(data, creature, data.order ? Planner::Nodes().get() : nullptr))
+    else if (!ValidTarget(data, creature, Planner::Nodes().get()))
     {
         PassOver(data, "invalid");
         return true;
@@ -406,18 +400,18 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         }
     }
 
-    // A switch needs a target twice as close, so equally near creatures do not take turns; on an order only to one of
+    // A switch needs a target twice as close, so equally near creatures do not take turns, only to one of
     // the held kind, which its pick chose by worth (questing-2 QS25b). Groups-guilds WS18e: a mate's foe is not
     // switched from; a held target of the order's own gives way to a mate's fight beside the member (it comes first)
     if (yards > QUEST_ENGAGE_YARDS && !data.held.assist &&
         Planner::QuestFieldExec::LookDue(data.lastScan, GetMSTimeDiffToNow(data.lastScan)))
     {
         data.lastScan = getMSTime();
-        if (data.order && TakeAssist(data))
+        if (TakeAssist(data))
             return true;
         ObjectGuid const held = data.held.targetGuid;
         CoverRound const round(coverRound, WorldPvp::LookForCover(botAI));
-        if (SeekTarget(data, yards * 0.5f, data.order ? creature->GetEntry() : 0, true) && data.held.targetGuid != held)
+        if (SeekTarget(data, yards * 0.5f, creature->GetEntry(), true) && data.held.targetGuid != held)
             return true;
     }
 
