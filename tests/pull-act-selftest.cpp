@@ -237,6 +237,7 @@ struct World
                 Check(2, !r.strikes || shoots || Yards(bot, target) <= 5.0f, "attacked from afar");
                 Check(2, !r.strikes || !shoots || Yards(bot, state.plan.open) <= THERE_YARDS + 0.01f,
                       "shot from another place than the plan's", Yards(bot, state.plan.open));
+                Check(2, !r.strikes || !shoots || goes < 0.01f, "a shooter walks while it shoots", goes);
                 Check(2, !shoots || Yards(r.aim, target) > reach || goes < 0.01f, "a shooter goes into the circle",
                       Yards(r.aim, target));
                 bool const placed = shoots && fresh && !asked && Yards(bot, state.plan.open) <= THERE_YARDS;
@@ -401,6 +402,7 @@ constexpr MutantRow MUTANTS[] = {
     {Mutant::ShooterWaits, 2, "a shooter waits to be noticed"},
     {Mutant::ShooterGoesNearer, 2, "a shooter goes up to the creature"},
     {Mutant::ShootsForEver, 3, "a shot the door refuses is tried for ever"},
+    {Mutant::ShooterClosesUp, 2, "a shooter takes its last step while it shoots"},
     {Mutant::NotAwaited, 4, "the creature is not waited for at the stand point"},
     {Mutant::RimIsNotice, 2, "the rim of the sight is the notice point"},
     {Mutant::RefusedIsFailed, 1, "a pull refused before its first step is failed"},
