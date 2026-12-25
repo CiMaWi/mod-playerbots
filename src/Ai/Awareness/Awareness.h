@@ -68,6 +68,8 @@ bool Answers(Player const* bot, Creature const* caller, Creature const* callee);
 
 // What is around the bot now, both sides; rebuilt first when it is older than its age (AwarenessRules::IsFresh)
 AwarenessRules::Picture const& Look(PlayerbotAI* botAI);
+// The same made anew, whatever its age: for a bot that flies, which leaves a picture's place behind within its age
+AwarenessRules::Picture const& LookNow(PlayerbotAI* botAI);
 
 // The bot's stored picture on an open-world map while it is fresh by its own age, for the target searches (AU62b, VW3):
 // nullptr when there is none, it is stale or the map is an instance, and the caller's own search answers. In a fight
@@ -99,7 +101,16 @@ AwarenessRules::SidesAnswer JudgeSides(PlayerbotAI* botAI, std::uint64_t unitGui
 // pet). `joins` are slots of that picture, valid until the next Look. A unit not in the picture, or a bot that is not
 // in the world, is left as unknown. The threads as JudgeSides; no row, no side effect; safe per candidate in one tick.
 // AW55: in the careful stretch after a death (CareStretch) the judgement is careful
-AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targetGuid);
+// awareness-supervised AV7b (AV.53): whether a target left as `many` can be pulled out of its group. Kept: what is
+// known of it (Steering::AnswerPull; no plan is looked for). Now: a call for a plan is made when the bot's budget has
+// one, about 1 ms. Until it is answered the reason is unknown and `asks` is set. Then it is on the bot's map thread
+enum class PullAsk : std::uint8_t
+{
+    None,
+    Kept,
+    Now
+};
+AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targetGuid, PullAsk pull = PullAsk::None);
 
 // AW55 (INTERFACE.md §3.9 part 5): the bot is in the careful stretch now (AwarenessRules::InCareStretch of the store's
 // newest start, at the bot's place: a rise with the last death's place, or AS13's survived flight with its end and its
@@ -163,10 +174,13 @@ struct TargetPick
 };
 
 // `target`'s pick (AwarenessRules::PickTarget, INTERFACE.md §3.9 part 4) over the first PICK_CANDIDATES offers, judged
-// on one picture with the engine's joiners on it. `waits`: a `wait` at a clear point (FindSafePoint around where the
-// wait began, RISE_YARDS) under the store's clock; a caller that does not wait gets `take` or `crowded`, and its take
-// ends a wait the store holds (AW54d: the quest executor's seek is its take), else the clock stays as it is. A take
-// keeps its target's joiners for the FightEnemy rows. The threads as JudgeTarget; no row
+// on one picture with the engine's joiners on it. AV8: a candidate the bot can draw out of its group is taken as one it
+// can take (`answers[index].pull`: the caller pulls it, it never attacks it plainly), and the pick makes at most one
+// call for a pull; `ask` while a candidate not answered yet could be quicker. `waits`: a `wait` at a clear point
+// (FindSafePoint around where the wait began, RISE_YARDS) under the store's clock; a caller that does not wait gets
+// `take` or `crowded`, and its take ends a wait the store holds (AW54d: the quest executor's seek is its take), else
+// the clock stays as it is. A take keeps its target's joiners for the FightEnemy rows. The threads as JudgeTarget; no
+// row
 TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t count, bool waits);
 
 // The point of the wait the grind's last pick answered, while its clock runs on the bot's map (the grind's walk); a

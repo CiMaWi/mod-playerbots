@@ -15,6 +15,7 @@
 
 #include "BlockedWayTypes.h"
 #include "FightCoverRules.h"
+#include "MoveSplineInitArgs.h"
 #include "ObjectGuid.h"
 #include "Position.h"
 #include "SteeringRanks.h"
@@ -34,6 +35,10 @@ struct Position;
 namespace NamedPlaceRules
 {
 enum class Holding : std::uint8_t;
+}
+namespace TravelLegs
+{
+struct LandingCircle;
 }
 
 // The steering layer's game side (awareness-2 AS5b; INTERFACE.md §3, §5, §7, §10, §13). Sources add ranked entries
@@ -87,6 +92,16 @@ bool Walks(PlayerbotAI const* botAI);
 // AV6b (awareness-supervised INTERFACE.md §4): the creature the walk source runs past now, 0: none; `ahead` gets the
 // rest of the bot's route, its place first. O(the route)
 std::uint64_t RunsPast(PlayerbotAI* botAI, std::vector<WayRoundRules::Spot>& ahead);
+// AV7c (awareness-supervised INTERFACE.md §5): begins the pull of a creature whose plan holds now, under the walk
+// source: to where it notices the bot, and back to where it is fought. True also while the pull of it runs. The bot's
+// map thread
+bool BeginPull(PlayerbotAI* botAI, std::uint64_t target);
+// AV5c (awareness-supervised INTERFACE.md §6): the notice circles of the creatures around the bot now that it does not
+// take, for where a flight lands: the walk's own (ReadCircles, MarkCircles) without the players and the notes of a
+// blocked way. One picture made anew and its judgements. The bot's map thread
+std::vector<TravelLegs::LandingCircle> LandingCircles(PlayerbotAI* botAI);
+// Whether a pull runs: whoever would walk or attack leaves the bot to it. O(1)
+bool Pulls(PlayerbotAI const* botAI);
 // The creature the walk attacks (AS18c, §19.7): named only while the walk's attack call runs, which the quest
 // executor's attack action reads before its status's held target; 0 otherwise
 std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
@@ -228,6 +243,16 @@ void GuardRest(PlayerbotAI* botAI);
 bool HeldByThreat(PlayerbotAI* botAI, bool waits);
 // How far outside a unit's reach the bot's walk keeps: the margin and its pet's distance
 float KeepOutYards(Player const* bot);
+
+// A bare move of the bot along the mesh to a point the ground was asked for, any generator under it cleared and a
+// seated bot up: one straight spline, or with `turns` a running bot's turn spread over its first yards (PlanTurn,
+// INTERFACE.md §7), each piece asked with the ground. The spline's points, 2 for a straight one; 0: the engine refused
+// it
+std::size_t LaunchMove(Player* bot, float x, float y, float z, bool turns);
+
+// The corners of a way the layer does not hold (the follower's walk on the mesh search's points, AV9c) rounded by the
+// same planner (RoundCorners, INTERFACE.md §7), each piece asked with the ground; a running bot's first turn too
+Movement::PointsArray RoundedWay(Player* bot, Movement::PointsArray const& way);
 
 // The fight source (CF13c, PHASES-D-E.md FP1 to FP5): the rows an action switches on (FP2)
 enum class FightRow : std::uint8_t

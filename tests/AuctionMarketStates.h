@@ -911,17 +911,13 @@ public:
           _buysInputs(buysInputs)
     {
         if (_buysInputs)
-            for (Recipes::Recipe const& recipe : _index->Recipes())
-                if (recipe.effect == Recipes::Effect::Make && recipe.product && !recipe.reagents.empty() &&
-                    std::find(_bot.knownRecipes.begin(), _bot.knownRecipes.end(), recipe.spell) !=
-                        _bot.knownRecipes.end())
-                    _made.push_back(&recipe);
+            KnowRecipes();
     }
 
-    void SeeAsks() { _seesAsks = true; }  // economy EC53: its market view follows the open asks (sellersSeeAsks)
+    void BuyNoInputs() { _buysInputs = false; }
 
     std::vector<MarketSim::Made> Casts(AuctionIndex::Snapshot const& snapshot,
-                                       std::map<std::uint32_t, std::uint32_t>& spare) const override
+                                       std::map<std::uint32_t, std::uint32_t>& spare) override
     {
         ::Market::View const view = ViewOf(snapshot);
         SkillPath::PathWorld const world{*_index, {}, [this](std::uint32_t item) { return SellOf(item); }, {}, {}, {},
@@ -996,14 +992,16 @@ public:
                                                                input.limitEach, -1.0, 1.0f, 0),
                                           recipe->product});
         }
+        plan.committed = committed;
         return plan;
     }
 
-private:
+    std::uint32_t LotOf(std::uint32_t item) const override { return StackOf(item); }
+
+protected:
     ::Market::View ViewOf(AuctionIndex::Snapshot const& snapshot) const
     {
         ::Market::View view{std::make_shared<AuctionIndex::Snapshot const>(snapshot), _fees, _config, {}};
-        view.sellersSeeAsks = _seesAsks;
         if (!_stacks.empty())
             view.lotOf = [this](std::uint32_t item) { return StackOf(item); };
         return view;
@@ -1021,16 +1019,35 @@ private:
         return found == _sell.end() ? 0.0 : static_cast<double>(found->second);
     }
 
+    // The products the crafter buys inputs for, of the recipes it knows now
+    void KnowRecipes()
+    {
+        _made.clear();
+        for (Recipes::Recipe const& recipe : _index->Recipes())
+            if (recipe.effect == Recipes::Effect::Make && recipe.product && !recipe.reagents.empty() &&
+                std::find(_bot.knownRecipes.begin(), _bot.knownRecipes.end(), recipe.spell) != _bot.knownRecipes.end())
+                _made.push_back(&recipe);
+    }
+
     std::shared_ptr<Recipes::RecipeIndex const> _index;
     SkillPath::PathBot _bot;
     std::unordered_map<std::uint32_t, std::uint32_t> _sell;
+
+private:
     AuctionRules::Fees _fees;
     AuctionConfig _config;
     std::unordered_map<std::uint32_t, std::uint32_t> _stacks;  // the stack of an item listed (EC19); none: the whole
     bool _buysInputs{false};                                   // economy EC40a: Inputs answers
-    bool _seesAsks{false};
-    std::vector<Recipes::Recipe const*> _made;  // the known recipes that make a product from reagents
+    std::vector<Recipes::Recipe const*> _made;                 // the known recipes that make a product from reagents
 };
+
+// The one source for every bot that holds reagents or buys inputs
+inline void GiveCrafts(MarketSim::Market& market, std::shared_ptr<MarketSim::CraftSource> const& crafts)
+{
+    for (MarketSim::BotSetup& bot : market.bots)
+        if (bot.buysInputs || !bot.reagents.empty())
+            bot.crafts = crafts;
+}
 
 // A seller of a few bolts (`planted`) at the dear or the cheap price, flush buyers who use bolts, and a tailor who
 // holds linen and knows the bolt (every number [E])
@@ -1068,7 +1085,7 @@ inline MarketSim::Market CrafterMarket(std::shared_ptr<Recipes::RecipeIndex cons
     std::unordered_map<std::uint32_t, std::uint32_t> sell;
     for (MarketSim::Goods const& goods : market.goods)
         sell[goods.item] = goods.sellPrice;
-    market.crafts = std::make_shared<SaleCrafter>(std::move(index), tailor, sell, market.fees, market.config);
+    GiveCrafts(market, std::make_shared<SaleCrafter>(std::move(index), tailor, sell, market.fees, market.config));
     return market;
 }
 // ---- economy EC19: crafters make what buyers asked for (EC.13) ----
@@ -1145,9 +1162,9 @@ inline MarketSim::Market AskedBagMarket(std::shared_ptr<Recipes::RecipeIndex con
     std::unordered_map<std::uint32_t, std::uint32_t> sell;
     for (MarketSim::Goods const& goods : market.goods)
         sell[goods.item] = goods.sellPrice;
-    market.crafts = std::make_shared<SaleCrafter>(
-        std::move(index), tailor, sell, market.fees, market.config,
-        std::unordered_map<std::uint32_t, std::uint32_t>{{LINEN_BAG, 1}, {LINEN_PANTS, 1}}, inputs);
+    GiveCrafts(market, std::make_shared<SaleCrafter>(
+                           std::move(index), tailor, sell, market.fees, market.config,
+                           std::unordered_map<std::uint32_t, std::uint32_t>{{LINEN_BAG, 1}, {LINEN_PANTS, 1}}, inputs));
     return market;
 }
 
@@ -1162,16 +1179,6 @@ constexpr std::uint32_t SALE_SPELL = 3005001;
 constexpr std::uint32_t SALE_MATERIAL_UNITS = 2;  // material units a cast uses
 inline Good const SALE_GOOD = {{SALE_PRODUCT, 0, 1, 300, 1200, 5, 15}, 5, 5, 0.25, 1.5};
 constexpr std::uint32_t SALE_CRAFTERS = 2;
-
-// Economy EC47: how the product's buyers own it. Used up: each buyer's need of it renews and a unit leaves the world
-// at use (the consumed-use model, EC40a's product). Binds at use: each buyer wants one unit once and keeps it, never
-// resold (gear that binds; the closest the model has: a one-unit use line held from the start, never renewed, listed
-// one a lot as gear stacks one)
-enum class ProductKind : std::uint8_t
-{
-    UsedUp,
-    BindsAtUse
-};
 
 // The recipe index fixture with the product's recipe: tailoring, SALE_MATERIAL_UNITS units of the material a cast, one
 // product. The dump's declared record count rises by one
@@ -1191,24 +1198,17 @@ inline std::string ProductDump(std::string dump)
 }
 
 // A state's market (not the fresh world) with the product, its buyers and SALE_CRAFTERS crafters; `buys` off is the
-// paired run: the crafters hold nothing to make and buy nothing, so the asks stay unbought. `kind` how the buyers own
-// the product (EC47); the material stream is sized by the used-up product's demand for both kinds, so a state stays
-// the same market
+// paired run: the crafters hold nothing to make and buy nothing, so the asks stay unbought
 inline MarketSim::Market SaleInputMarket(Params const& params, std::shared_ptr<Recipes::RecipeIndex const> index,
-                                         std::uint32_t seed, bool buys, ProductKind kind = ProductKind::UsedUp)
+                                         std::uint32_t seed, bool buys)
 {
     MarketSim::Market market = StateMarket(params, seed);
     market.goods.push_back(SALE_GOOD.goods);
     double demand = 0.0;
-    auto const worth =
-        static_cast<std::uint32_t>(static_cast<double>(SALE_GOOD.goods.reference) * SALE_GOOD.worthShare);
     for (MarketSim::BotSetup& bot : market.bots)
         if (bot.type == MarketSim::BuyerType::Plain && bot.band == BUYER_BAND)
         {
-            if (kind == ProductKind::UsedUp)
-                bot.renewals.push_back(NeedOf(SALE_GOOD, SALE_GOOD.ratePerBuyer));
-            else
-                bot.lines.push_back(AuctionRules::UseLine(SALE_PRODUCT, 1, worth, 0, SALE_GOOD.goods.sellPrice, {}));
+            bot.renewals.push_back(NeedOf(SALE_GOOD, SALE_GOOD.ratePerBuyer));
             demand += SALE_GOOD.ratePerBuyer;
         }
     MarketSim::Band& band = market.bands[SELLER_BAND];
@@ -1232,11 +1232,9 @@ inline MarketSim::Market SaleInputMarket(Params const& params, std::shared_ptr<R
     std::unordered_map<std::uint32_t, std::uint32_t> sell;
     for (MarketSim::Goods const& goods : market.goods)
         sell[goods.item] = goods.sellPrice;
-    market.crafts =
-        std::make_shared<SaleCrafter>(std::move(index), tailor, sell, market.fees, market.config,
-                                      std::unordered_map<std::uint32_t, std::uint32_t>{
-                                          {SALE_PRODUCT, kind == ProductKind::UsedUp ? SALE_GOOD.lotUnits : 1}},
-                                      buys);
+    GiveCrafts(market, std::make_shared<SaleCrafter>(
+                           std::move(index), tailor, sell, market.fees, market.config,
+                           std::unordered_map<std::uint32_t, std::uint32_t>{{SALE_PRODUCT, SALE_GOOD.lotUnits}}, buys));
     return market;
 }
 

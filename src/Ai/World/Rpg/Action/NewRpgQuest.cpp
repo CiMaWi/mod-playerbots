@@ -19,6 +19,7 @@
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
+#include "CheckMountStateAction.h"
 #include "ClassQuestCompletion.h"
 #include "Creature.h"
 #include "EventLog.h"
@@ -342,7 +343,8 @@ void NoteOrderCredits(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest& data
         (run.arrivedAt ? run.placeCredits : run.wayCredits) += rise;
         run.lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
         // Groups-guilds WS16d-1 (WS.40): a credit at the place after a fight begun alone: a fight held there
-        if (run.arrivedAt && run.taken.strength && !bot->GetGroup() && Planner::NoteDangerHeld(botAI, run.taken))
+        if (run.arrivedAt &&
+            Planner::NoteCreditAt(botAI, run.order.node, bot->GetGroup() ? Planner::DangerNode{} : run.taken))
             run.left = {};  // WS16d-3: a fight left there after it writes the entry anew
     }
     // A quest taken on the order (questing WQ31, WQ18b): the place gave something, so the dry clock restarts; its
@@ -722,6 +724,8 @@ bool NewRpgBaseAction::InteractWithNpcOrGameObjectForQuest(ObjectGuid guid)
             {
                 AcceptQuest(quest, guid);
                 Planner::NoteBusiness(botAI);
+                if (bot->GetQuestStatus(questId) != QUEST_STATUS_NONE)
+                    Planner::NoteGiverDone(botAI, guid);
                 if (onOrder)
                     Planner::NotePickup(botAI, true, true);
                 if (botAI->GetMaster())
@@ -753,6 +757,7 @@ bool NewRpgBaseAction::HandInQuest(Quest const* quest, ObjectGuid guid)
     if (!TurnInQuest(quest, guid) || bot->GetQuestStatus(quest->GetQuestId()) == QUEST_STATUS_COMPLETE)
         return false;
     Planner::NoteBusiness(botAI);
+    Planner::NoteGiverDone(botAI, guid);
     if (botAI->GetMaster())
         botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
             "new_rpg_quest_rewarded", "Quest rewarded %quest", {{"%quest", ChatHelper::FormatQuest(quest)}}));
@@ -843,6 +848,7 @@ bool NewRpgBaseAction::RestartQuest(Quest const* quest, ObjectGuid giver)
 
 bool NewRpgBaseAction::AcceptQuest(Quest const* quest, ObjectGuid guid)
 {
+    CheckMountStateAction::LeaveTravelForm(bot);
     WorldPacket p(CMSG_QUESTGIVER_ACCEPT_QUEST);
     uint32 unk1 = 0;
     p << guid << quest->GetQuestId() << unk1;
@@ -989,7 +995,7 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
         if (TestProbe::On(botAI->testConstraints))
             LOG_INFO("playerbots", "[Probe] {} giver {} given up: interacts {} at {:.1f} yd", bot->GetName(),
                      object->GetEntry(), bot->CanInteractWithQuestGiver(object), bot->GetDistance(object));
-        memo.skippedQuestGivers[npcOrGo] = getMSTime();
+        Planner::NoteGiverSkipped(botAI, npcOrGo);
         memo.questGiver.Clear();
         return false;
     }
@@ -1021,20 +1027,9 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
     if (AwaitsCalled() && object->IsCreature() && !object->ToCreature()->GetSpawnId())
         return true;
     // Its stand point is not carried: skipped as a giver given up on
-    memo.skippedQuestGivers[npcOrGo] = getMSTime();
+    Planner::NoteGiverSkipped(botAI, npcOrGo);
     memo.questGiver.Clear();
     return false;
-}
-
-void NewRpgBaseAction::SkipApproachedGiver()
-{
-    // The next giver in reach (or none) answers on the next read, not the skipped one until the value's next turn
-    RpgMemos& memo = botAI->rpgMemos;
-    if (!memo.questGiver.IsEmpty())
-        memo.skippedQuestGivers[memo.questGiver] = getMSTime();
-    memo.questGiver.Clear();
-    approachWalk.reset();
-    context->GetValue<ObjectGuid>("new rpg quest giver")->Reset();
 }
 
 // WT33b: the places come from the quest index (spawn heights; a baked floor where only a POI gives one), by the rule
@@ -1422,9 +1417,9 @@ std::optional<Planner::QuestOrderEnd> QuestGiveUp::OrderEnded(PlayerbotAI* botAI
     Planner::QuestOrderEnd const end = own.value_or(Planner::QuestOrderEnd::Replaced);
     // WQ18c (WQ.44 item 2): the one writer of a refused take. A planned take the order's own end leaves open at its
     // giver is one give-up of the quest (cannot_take) when the take test, the game's answer with it (CanTakeQuest,
-    // WQ41), still allows it: the giver did not offer it. The second puts it out for the bot as any cause does. A take
-    // the game refuses is none: the plan read an answer that is old now, so the next snapshot asks the game again. A
-    // bot the test keeps from choosing quests refused nothing
+    // WQ41), still allows it: the giver did not offer it (a giver that is away: RefusedByGiver). The second puts it out
+    // for the bot as any cause does. A take the game refuses is none: the plan read an answer that is old now, so the
+    // next snapshot asks the game again. A bot the test keeps from choosing quests refused nothing
     bool const givesUp = own && Planner::QuestFieldExec::GivesUpTakes(*own) &&
                          TestConstraints::QuestChoicesAllowed(botAI->testConstraints);
     if (givesUp)
@@ -1440,7 +1435,8 @@ std::optional<Planner::QuestOrderEnd> QuestGiveUp::OrderEnded(PlayerbotAI* botAI
             Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
             return quest && take.Allows(quest) && bot->CanAddQuest(quest, false);
         };
-        for (uint32 const questId : Planner::QuestFieldExec::RefusedTakes(run, *own, atGiver, mayTake))
+        std::vector<uint32> const open = Planner::QuestFieldExec::RefusedTakes(run, *own, atGiver, mayTake);
+        for (uint32 const questId : NewRpgInternal::RefusedByGiver(botAI, open))
         {
             NewRpgInfo::DoQuest one;
             one.questId = questId;

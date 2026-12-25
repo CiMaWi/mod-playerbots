@@ -237,6 +237,11 @@ std::shared_ptr<GreenPriceMap const> GreenPrices(std::shared_ptr<AuctionIndex::S
 }
 }  // namespace
 
+std::vector<std::uint32_t> PlayedZonesOf(PlannerIndexes const* indexes, std::uint8_t team, std::uint32_t level)
+{
+    return SkillPathBridge::PlayedZones(BracketsOf(indexes, team), level);
+}
+
 Market::View MarketView()
 {
     AuctionRules::Fees const fees = AuctionReference::HouseFees(AuctionRules::HOUSE_NEUTRAL);
@@ -288,6 +293,14 @@ static std::uint32_t ProductLevel(std::uint32_t item)
     return proto ? (proto->RequiredLevel ? proto->RequiredLevel : proto->ItemLevel) : 0;
 }
 
+// Whether an item is worn or used from a level: a crafter's reference reads the other products only when its window
+// has no such one (SessionRules::CraftReference)
+static bool RequiresLevel(std::uint32_t item)
+{
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+    return proto && proto->RequiredLevel;
+}
+
 // The weigher's tables of the published recipe index (logic cost LG21), built by the first job that sees an index and
 // kept for it: a republished index (the drop rows) has another pointer and gets its own. They are immutable, so every
 // worker reads the same object; a job in flight keeps the one it took. ProductLevel reads the item store, as above
@@ -299,7 +312,7 @@ static std::shared_ptr<SkillPath::Tables const> TablesFor(std::shared_ptr<Recipe
     std::lock_guard<std::mutex> const guard(lock);
     if (builtFor != index || !built)
     {
-        built = SkillPathBridge::BuildTables(*index, ProductLevel);
+        built = SkillPathBridge::BuildTables(*index, ProductLevel, RequiresLevel);
         builtFor = index;
     }
     return built;
@@ -308,12 +321,12 @@ static std::shared_ptr<SkillPath::Tables const> TablesFor(std::shared_ptr<Recipe
 namespace
 {
 // Item use WI22e (WI.16, PLAN 3.18.5): each worn piece's best perk the bot knows, by the scroll chain's worth (the
-// gain over the present enchant times the hours the piece is worn, ScrollReader::TargetOf; an added socket's by the
-// best gem's gain), as a use of its own craft; none where the piece holds an enchant as good, so a perk cast drops
-// its want. The perks are the known enchant recipes, over a hundred for an enchanter at 450: one read of the worn gear
-// each (TargetOf: a CalculateEnchant per fitting piece), unmeasured (a PerfMonitor row would show it). A bot under
-// the test constraint `nouse` upgrades nothing of its own, so it wants no perk either (a seller's one scroll's
-// reagents stay for the sale, wpc-scroll)
+// gain over the present enchant times the hours the piece is worn, or a share of the spendable gold where that is more,
+// ScrollReader::TargetOf; an added socket's by the best gem's gain), as a use of its own craft; none where the piece
+// holds an enchant as good, so a perk cast drops its want. The perks are the known enchant recipes, over a hundred for
+// an enchanter at 450: one read of the worn gear each (TargetOf: a CalculateEnchant per fitting piece), unmeasured (a
+// PerfMonitor row would show it). A bot under the test constraint `nouse` upgrades nothing of its own, so it wants no
+// perk either (a seller's one scroll's reagents stay for the sale, wpc-scroll)
 void PerkUsesOf(PlayerbotAI* botAI, std::vector<std::uint32_t> const& perks, std::vector<SkillPath::UseWant>& uses)
 {
     if (perks.empty() || !TestConstraints::UsesItemsOnItsOwn(botAI->testConstraints))
@@ -592,7 +605,10 @@ std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, U
                                      SkillPath::ClimbWay::Shared,
                                      TablesFor(data.recipes),
                                      SkillPath::SecondWay::Subset,
-                                     std::move(questWork)};
+                                     std::move(questWork),
+                                     SkillPath::PartsWay::Learned,
+                                     SkillPath::WorthWay::Net,
+                                     RequiresLevel};
     SkillPathBridge::Computed computed =
         SkillPathBridge::Compute(snapshot, upkeep, rates, inputs, world, BracketsOf(data.indexes.get(), snapshot.team),
                                  CategoriesOf(snapshot.toolsHeld));

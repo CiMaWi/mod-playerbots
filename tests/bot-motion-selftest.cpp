@@ -1,0 +1,635 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// The door's rules (src/Mgr/Move/BotMotionRules.h) against a small copy of the core's motion master, which numbers each
+// order, reuses the memory of an ended one and launches new splines for a running one. Hand-made cases first, then
+// random streams of orders, stops, turns, foreign moves and fears, in which the copy knows how each order truly ended.
+// Then wrong rules, each caught.
+
+#define BOT_MOTION_RULES_MUTANTS
+
+#include <cstdint>
+#include <cstdio>
+#include <iterator>
+#include <random>
+#include <string_view>
+
+#include "BotMotionRules.h"
+#include "MovementPriority.h"
+#include "SteeringRanks.h"
+
+namespace
+{
+namespace BM = BotMotionRules;
+using BM::Answer;
+using BM::End;
+using BM::LayerHold;
+using BM::Order;
+using BM::Owner;
+using BM::Place;
+using BM::Word;
+using Steering::Raw;
+using Steering::Source;
+
+constexpr auto WANDER = MovementPriority::MOVEMENT_WANDER;
+constexpr auto NORMAL = MovementPriority::MOVEMENT_NORMAL;
+constexpr auto COMBAT = MovementPriority::MOVEMENT_COMBAT;
+constexpr auto FORCED = MovementPriority::MOVEMENT_FORCED;
+
+long passed = 0;
+long failed = 0;
+bool quiet = false;
+
+void Check(bool ok, char const* what)
+{
+    if (ok)
+    {
+        ++passed;
+        return;
+    }
+    if (!quiet && failed < 20)
+        std::printf("FAILED: %s\n", what);
+    ++failed;
+}
+
+// The core's motion master as the rules see it: one number for each order given, the idle movement's too
+struct Engine
+{
+    std::uint32_t lastNumber = 1;
+    std::uint32_t idle = 1;
+    std::uint32_t active = 0;
+    std::uint32_t controlled = 0;
+    std::uint32_t spline = 0;
+    bool splineRuns = false;
+    Place place;
+
+    void Spline()
+    {
+        ++spline;
+        splineRuns = true;
+    }
+
+    std::uint32_t Give()
+    {
+        active = ++lastNumber;
+        if (!controlled)
+            Spline();
+        return active;
+    }
+
+    std::uint32_t GiveControlled()
+    {
+        controlled = ++lastNumber;
+        Spline();
+        return controlled;
+    }
+
+    void EndActive()
+    {
+        active = 0;
+        splineRuns = false;
+    }
+
+    void EndControlled()
+    {
+        controlled = 0;
+        splineRuns = false;
+        if (active)
+            Spline();  // the order below goes on with a new spline
+    }
+};
+
+// The door as CN28b2 builds it: look, decide, do, note
+struct Door
+{
+    Engine engine;
+    BM::MoveRecord record;
+    BM::Hold hold;
+    LayerHold layer = LayerHold::None;
+    std::uint32_t nowMs = 1000;
+    bool watched = false;
+
+    BM::Look Look() const
+    {
+        BM::Look look;
+        look.running = engine.controlled ? engine.controlled : engine.active ? engine.active : engine.idle;
+        look.slot = record.asked.word == Word::Jump ? engine.controlled : engine.active;
+        look.controlled = engine.controlled;
+        look.spline = engine.spline;
+        look.splineRuns = engine.splineRuns;
+        look.place = engine.place;
+        look.layer = layer;
+        return look;
+    }
+
+    Answer Ask(Order const& order, std::string_view name = "test")
+    {
+        BM::Look const look = Look();
+        Answer const answer = BM::Decide(record, order, look, hold, nowMs);
+        BM::Launch launch{0, 0, nowMs};
+        if (order.word == Word::Stop)
+            BM::Note(record, order, name, answer, look, launch);
+        if (answer == Answer::Made)
+        {
+            if (order.word == Word::Stop)
+                engine.EndActive();
+            else if (order.owner == Owner::Glide)
+                engine.Spline();
+            else
+                launch.order = order.word == Word::Jump ? engine.GiveControlled() : engine.Give();
+            launch.spline = engine.spline;
+        }
+        if (order.word != Word::Stop)
+            BM::Note(record, order, name, answer, look, launch);
+        watched = watched || BM::ArmsWatch(order.word, answer);
+        return answer;
+    }
+
+    void Turn(Owner owner = Owner::Action)
+    {
+        Order order;
+        order.owner = owner;
+        order.word = Word::Turn;
+        BM::Note(record, order, "face", Answer::Made, Look(), BM::Launch{0, engine.spline, nowMs});
+        watched = watched || BM::ArmsWatch(Word::Turn, Answer::Made);
+    }
+
+    End Settle() { return record.end = BM::EndOf(record, Look()); }
+};
+
+Order Walk(float x, MovementPriority priority = NORMAL, Raw kind = Raw::Order)
+{
+    Order order;
+    order.owner = Owner::Action;
+    order.word = Word::Move;
+    order.kind = kind;
+    order.place = Place{x, 0.0f, 0.0f};
+    order.priority = priority;
+    return order;
+}
+
+Order Steers(Source source, float x)
+{
+    Order order = Walk(x);
+    order.owner = Owner::Layer;
+    order.source = Steering::SourceValue(source);
+    return order;
+}
+
+Order StopBy(Owner owner, Source source = Source::Test)
+{
+    Order order;
+    order.owner = owner;
+    order.source = owner == Owner::Layer ? Steering::SourceValue(source) : 0;
+    order.word = Word::Stop;
+    return order;
+}
+
+Order Unit(Word word, std::uint64_t target, float distance, float angle)
+{
+    Order order = Walk(0.0f, NORMAL, Raw::Own);
+    order.word = word;
+    order.target = target;
+    order.distance = distance;
+    order.angle = angle;
+    return order;
+}
+
+// ---- By hand ----
+
+void Identity()
+{
+    Door door;
+    Check(door.Settle() == End::None, "a bot without an order has no end");
+    Check(!BM::OwnRuns(door.record, door.Look()), "nothing recorded, nothing of its own runs");
+    Check(door.Ask(Walk(30.0f), "a name that is longer than the record's thirty-two letters") == Answer::Made, "made");
+    Check(std::string_view(door.record.name.data()) == "a name that is longer than the ", "the name is cut");
+    std::uint32_t const first = door.record.order;
+    Check(first == door.engine.active && !door.record.spline, "the record holds the slot's number, no spline id");
+
+    door.engine.Spline();
+    Check(BM::OwnRuns(door.record, door.Look()), "a new spline of the same order is the same order");
+    Check(door.Ask(Walk(30.0f)) == Answer::StillRuns, "the same order still runs after a new spline");
+    Check(door.Ask(Walk(31.0f)) == Answer::Made, "another place is another order");
+    Check(door.record.order == door.engine.active && door.record.order != first, "each order made renews the number");
+
+    door.engine.Give();  // foreign, in the memory of the last one
+    Check(!BM::OwnRuns(door.record, door.Look()), "a foreign order in the slot is not the bot's own");
+    Check(door.Settle() == End::Replaced, "a foreign order replaces");
+    Check(door.Ask(Walk(31.0f)) == Answer::Made, "the replaced order does not still run");
+
+    Door units;
+    units.Ask(Unit(Word::Follow, 7, 3.0f, 1.0f));
+    Check(units.Ask(Unit(Word::Follow, 7, 3.0f, 1.0f)) == Answer::StillRuns, "the same follow");
+    Check(units.Ask(Unit(Word::Follow, 7, 3.0f, 2.0f)) == Answer::Made, "another angle");
+    Check(units.Ask(Unit(Word::Follow, 7, 4.0f, 2.0f)) == Answer::Made, "another distance");
+    Check(units.Ask(Unit(Word::Follow, 8, 4.0f, 2.0f)) == Answer::Made, "another unit");
+    Check(units.Ask(Unit(Word::Chase, 8, 4.0f, 2.0f)) == Answer::Made, "a chase is not a follow");
+
+    Door glides;
+    Order glide = Walk(10.0f);
+    glide.owner = Owner::Glide;
+    glides.Ask(glide);
+    Check(!glides.record.order && glides.record.spline == glides.engine.spline, "a bare spline is known by its id");
+    Check(glides.Settle() == End::Runs && glides.Ask(glide) == Answer::StillRuns, "a bare spline runs");
+    glides.engine.splineRuns = false;
+    Check(glides.Settle() == End::EndedShort, "a bare spline that is over does not run");
+    glides.Ask(glide);
+    glides.engine.Spline();
+    glides.engine.place = glide.place;
+    Check(glides.Settle() == End::Arrived, "a bare spline ends with its id");
+}
+
+void Ends()
+{
+    {
+        Door door;
+        door.Ask(Walk(30.0f));
+        door.engine.place = Place{30.5f, 0.0f, 1.0f};
+        door.engine.EndActive();
+        Check(door.Settle() == End::Arrived, "ended at its target: arrived");
+        door.engine.place = Place{};
+        Check(door.Settle() == End::Arrived, "an end stays when the bot goes on");
+        door.engine.Give();
+        Check(door.Settle() == End::Arrived, "an end stays when another order comes");
+    }
+    {
+        Door door;
+        door.Ask(Walk(30.0f));
+        door.engine.place = Place{20.0f, 0.0f, 0.0f};
+        door.engine.EndActive();
+        Check(door.Settle() == End::EndedShort, "ended off its target: short, whoever ordered it");
+        Check(door.record.stopOwner == Owner::None, "an end by itself has no stopper");
+    }
+    {
+        Door door;
+        door.Ask(Walk(30.0f));
+        door.engine.place = Place{30.0f, 0.0f, 9.0f};
+        door.engine.EndActive();
+        Check(door.Settle() == End::EndedShort, "one floor above the target is not there");
+    }
+    {
+        Door door;
+        Order order = Walk(30.0f);
+        order.distance = 5.0f;
+        door.Ask(order);
+        door.engine.place = Place{26.0f, 0.0f, 0.0f};
+        door.engine.EndActive();
+        Check(door.Settle() == End::Arrived, "within the distance asked for: arrived");
+    }
+    {
+        Door door;
+        door.Ask(Walk(30.0f));
+        Check(door.Ask(StopBy(Owner::Layer, Source::Flight)) == Answer::Made, "the flight stops an action's walk");
+        Check(door.Settle() == End::Stopped, "a stop through the door ends the order");
+        Check(door.record.stopOwner == Owner::Layer &&
+                  door.record.stopSource == Steering::SourceValue(Source::Flight) &&
+                  door.record.asked.owner == Owner::Action,
+              "the stopper is noted beside the owner");
+        door.Ask(Walk(40.0f));
+        Check(door.record.stopOwner == Owner::None && door.Settle() == End::Runs, "a new order has no stopper");
+    }
+    {
+        Door door;
+        door.Ask(Walk(30.0f));
+        door.engine.EndActive();
+        door.Ask(StopBy(Owner::Action));
+        Check(door.Settle() == End::EndedShort, "a stop after the end did not end the order");
+    }
+    {
+        Door door;
+        door.Ask(Unit(Word::Follow, 7, 3.0f, 0.0f));
+        door.engine.EndActive();
+        Check(door.Settle() == End::EndedShort, "a follow has no place to arrive at");
+    }
+    {
+        Door door;
+        door.Ask(Walk(30.0f));
+        door.engine.GiveControlled();
+        Check(door.Settle() == End::Runs && !BM::OwnRuns(door.record, door.Look()),
+              "below a fear the order waits: not ended, not running");
+        door.engine.EndControlled();
+        Check(door.Settle() == End::Runs && BM::OwnRuns(door.record, door.Look()), "after the fear it runs on");
+    }
+}
+
+void TurnsAndRepeats()
+{
+    Door door;
+    door.Ask(Walk(30.0f));
+    BM::MoveRecord const before = door.record;
+    door.Turn(Owner::Layer);
+    Check(door.record.stopOwner == Owner::None && door.record.asked.owner == Owner::Action, "a turn stops nothing");
+    door.engine.EndActive();
+    Check(door.Settle() == End::EndedShort, "a walk that ends after a turn ended by itself");
+
+    auto const same = [&door, &before]
+    {
+        return door.record.order == before.order && door.record.atMs == before.atMs &&
+               door.record.asked.priority == before.asked.priority && door.record.asked.owner == before.asked.owner &&
+               door.record.asked.place.x == before.asked.place.x;
+    };
+    door = Door{};
+    door.Ask(Walk(30.0f));
+    door.nowMs += 500;
+    Order again = Walk(30.0f, COMBAT);
+    Check(door.Ask(again) == Answer::StillRuns && same(), "a repeated order does not stamp the record");
+    Check(door.Ask(Walk(50.0f, WANDER)) == Answer::Refused && same(), "a refused order does not stamp the record");
+    door.hold = BM::Hold{door.nowMs, 300, COMBAT};
+    Check(door.Ask(Walk(50.0f)) == Answer::Held && same(), "a held order does not stamp the record");
+}
+
+// Unit::StopMoving leaves the order in its slot until the motion master's next update
+void AfterAStop()
+{
+    Door door;
+    door.Ask(Walk(30.0f, FORCED));
+    std::uint32_t const first = door.engine.active;
+    door.Ask(StopBy(Owner::Action));
+    door.engine.active = first;
+    Check(door.Settle() == End::Runs, "a stopped order leaves its slot with the core's next update");
+    Door lower = door;
+    Check(door.Ask(Walk(30.0f, FORCED)) == Answer::Made && door.record.order != first,
+          "the same order after a stop is a new one");
+    Check(lower.Ask(Walk(9.0f, WANDER)) == Answer::Made, "a stopped order keeps nobody waiting");
+}
+
+void HigherRepeats()
+{
+    Door door;
+    door.Ask(Steers(Source::Fight, 30.0f));
+    Check(door.Ask(Walk(30.0f, WANDER)) == Answer::Made, "an action's order to the footwork's place is its own");
+    Check(door.Ask(Steers(Source::Fight, 9.0f)) == Answer::Refused, "... so the footwork waits for it");
+    Check(door.Ask(Steers(Source::Fight, 30.0f)) == Answer::StillRuns, "the footwork's repeat takes nothing over");
+    Check(door.record.asked.owner == Owner::Action, "... and the action keeps its order");
+    Check(door.Ask(Steers(Source::Flight, 30.0f)) == Answer::Made, "the flight to an action's place is its own");
+    Check(door.Ask(Walk(9.0f, FORCED)) == Answer::Refused, "... so no action replaces it");
+}
+
+void Precedence()
+{
+    struct Row
+    {
+        Order runs;
+        Order asks;
+        Answer answer;
+        char const* what;
+    };
+    Order test = Walk(9.0f);
+    test.owner = Owner::Test;
+    Row const rows[] = {
+        {Walk(1.0f, NORMAL), Walk(9.0f, WANDER), Answer::Refused, "a lower priority waits"},
+        {Walk(1.0f, FORCED), Walk(9.0f, COMBAT), Answer::Refused, "combat waits for a forced move"},
+        {Walk(1.0f, NORMAL), Walk(9.0f, NORMAL), Answer::Made, "an equal priority replaces"},
+        {Walk(1.0f, COMBAT), Walk(9.0f, FORCED), Answer::Made, "a higher priority replaces"},
+        {Walk(1.0f, FORCED), StopBy(Owner::Action), Answer::Made, "an action's stop has no priority"},
+        {Walk(1.0f, FORCED), Steers(Source::Flight, 9.0f), Answer::Made, "the flight goes before any action"},
+        {Walk(1.0f, FORCED), Steers(Source::Recover, 9.0f), Answer::Made, "the recovery goes before any action"},
+        {Walk(1.0f, FORCED), Steers(Source::Walk, 9.0f), Answer::Made, "the way round goes before any action"},
+        {Walk(1.0f, FORCED), Steers(Source::Test, 9.0f), Answer::Made, "the layer's test goes before any action"},
+        {Walk(1.0f, FORCED), test, Answer::Made, "a scenario's order goes before any action"},
+        {Walk(1.0f, WANDER), Steers(Source::Fight, 9.0f), Answer::Refused, "the fight's place waits for an action"},
+        {Walk(1.0f, WANDER), Steers(Source::Shift, 9.0f), Answer::Refused, "the shift waits for an action"},
+        {Walk(1.0f, WANDER), Steers(Source::Stand, 9.0f), Answer::Refused, "the stand waits for an action"},
+        {Walk(1.0f, WANDER), StopBy(Owner::Layer, Source::Fight), Answer::Refused, "so does the footwork's stop"},
+        {Steers(Source::Fight, 1.0f), Walk(9.0f, WANDER), Answer::Made, "any action replaces the footwork"},
+        {Steers(Source::Fight, 1.0f), Steers(Source::Stand, 9.0f), Answer::Made, "the footwork replaces its own"},
+        {Steers(Source::Flight, 1.0f), Walk(9.0f, FORCED), Answer::Refused, "no action replaces the flight"},
+        {Steers(Source::Flight, 1.0f), StopBy(Owner::Action), Answer::Refused, "no action stops the flight"},
+        {Steers(Source::Flight, 1.0f), Steers(Source::Fight, 9.0f), Answer::Refused, "nor does the footwork"},
+        {Steers(Source::Walk, 1.0f), Steers(Source::Flight, 9.0f), Answer::Made, "the layer settles its own"},
+    };
+    for (Row const& row : rows)
+    {
+        Door door;
+        door.Ask(row.runs);
+        Check(door.Ask(row.asks) == row.answer, row.what);
+
+        Door ended;
+        ended.Ask(row.runs);
+        ended.engine.EndActive();
+        Check(ended.Ask(row.asks) == Answer::Made, "an order that ended keeps nobody waiting");
+
+        Door feared;
+        feared.Ask(row.runs);
+        feared.engine.GiveControlled();
+        Check(feared.Ask(row.asks) == Answer::Refused, "nobody moves a bot under the engine's control");
+    }
+
+    Door jumps;
+    Order jump = Walk(20.0f, COMBAT);
+    jump.word = Word::Jump;
+    Check(jumps.Ask(jump) == Answer::Made && jumps.Settle() == End::Runs, "a jump runs in the controlled slot");
+    Check(jumps.Ask(jump) == Answer::StillRuns, "the bot's own jump is not the engine's control");
+    jumps.engine.GiveControlled();
+    Check(jumps.Ask(jump) == Answer::Refused && jumps.Settle() == End::Replaced, "a knockback replaces the jump");
+}
+
+void HoldsAndLayer()
+{
+    Door door;
+    door.nowMs = 0xFFFFFFF0u;  // the clock wraps within the hold
+    door.hold = BM::Hold{door.nowMs, 1000, COMBAT};
+    door.nowMs += 500;
+    Check(door.Ask(Walk(9.0f, NORMAL)) == Answer::Held, "a hold keeps a lower order");
+    Check(door.Ask(Walk(9.0f, COMBAT)) == Answer::Held, "a hold keeps an equal order");
+    Check(door.Ask(StopBy(Owner::Action)) == Answer::Made, "a hold keeps no stop");
+    Check(door.Ask(Steers(Source::Fight, 9.0f)) == Answer::Made, "a hold does not pause the footwork");
+    Check(door.Ask(Walk(8.0f, FORCED)) == Answer::Made, "a hold gives way to a higher order");
+    door.nowMs += 500;
+    door.engine.EndActive();
+    Check(door.Ask(Walk(9.0f, WANDER)) == Answer::Made, "a hold ends with its time");
+
+    Door layer;
+    layer.layer = LayerHold::Full;
+    Check(layer.Ask(Walk(9.0f, FORCED)) == Answer::Refused, "the layer holds a standing bot against an order");
+    Check(layer.Ask(StopBy(Owner::Action)) == Answer::Refused, "... and against a stop");
+    Check(layer.Ask(Steers(Source::Fight, 9.0f)) == Answer::Refused, "... and against the footwork");
+    Check(layer.Ask(Steers(Source::Recover, 9.0f)) == Answer::Made, "... and moves it itself");
+
+    Door hides;
+    hides.layer = LayerHold::Hide;
+    Check(hides.Ask(Walk(9.0f, FORCED, Raw::Own)) == Answer::Refused, "a hide refuses a walk of the AI's own");
+    Check(hides.Ask(StopBy(Owner::Action)) == Answer::Refused, "a hide refuses a stop");
+    Check(hides.Ask(Steers(Source::Stand, 8.0f)) == Answer::Made, "a hide takes its own steps");
+    Check(hides.Ask(Walk(9.0f, WANDER, Raw::Order)) == Answer::Made, "an order ends a hide");
+}
+
+void Watch()
+{
+    for (Word const word : {Word::Move, Word::Follow, Word::Chase, Word::Jump})
+    {
+        Door door;
+        Order order = Walk(9.0f);
+        order.word = word;
+        door.Ask(order);
+        Check(door.watched, "each launch arms the look at the walk");
+        door.watched = false;  // the bot paused, the look went to rest
+        Check(door.Ask(order) == Answer::StillRuns && door.watched, "each repeat of a running order arms it again");
+    }
+    Door door;
+    door.Ask(Walk(9.0f));
+    door.watched = false;
+    door.Turn();
+    door.Ask(Walk(20.0f, WANDER));
+    door.Ask(StopBy(Owner::Action));
+    Check(!door.watched, "a turn, a refused order and a stop arm nothing");
+}
+
+// ---- Random streams ----
+
+Order Draw(std::mt19937& random)
+{
+    auto const roll = [&random](std::uint32_t n) { return random() % n; };
+    float const x = 10.0f * static_cast<float>(1 + roll(3));
+    Order order = Walk(x, static_cast<MovementPriority>(roll(5)), roll(2) ? Raw::Own : Raw::Order);
+    std::uint32_t const kind = roll(8);
+    if (kind < 3)
+        return order;
+    if (kind == 3)
+        return Steers(static_cast<Source>(roll(static_cast<std::uint32_t>(Source::Count))), x);
+    if (kind == 4)
+        return Unit(roll(2) ? Word::Follow : Word::Chase, 1 + roll(2), 3.0f, 0.0f);
+    if (kind == 5)
+        order.owner = Owner::Test;
+    if (kind >= 6)
+        return StopBy(roll(2) ? Owner::Action : Owner::Layer, static_cast<Source>(roll(7)));
+    return order;
+}
+
+// The door is asked at each step, so the copy of the engine knows how the recorded order truly stands
+void Streams(int streams)
+{
+    std::mt19937 random(28);
+    for (int s = 0; s < streams; ++s)
+    {
+        Door door;
+        End truth = End::None;
+        std::uint32_t number = 0;
+        for (int step = 0; step < 60; ++step)
+        {
+            door.nowMs += random() % 400;
+            bool const runs = truth == End::Runs;
+            bool const has = HasPlace(door.record.asked.word);
+            float const x = door.record.asked.place.x;
+            switch (random() % 9)
+            {
+                case 0:  // a foreign order
+                    door.engine.Give();
+                    truth = runs ? End::Replaced : truth;
+                    break;
+                case 1:  // a foreign stop, off every target
+                    door.engine.place = Place{-50.0f, 0.0f, 0.0f};
+                    truth = runs ? End::EndedShort : truth;
+                    door.engine.EndActive();
+                    break;
+                case 2:  // the way is done
+                    if (!runs || !has || door.engine.controlled)
+                        break;
+                    door.engine.place = Place{x, 0.0f, 0.0f};
+                    door.engine.EndActive();
+                    truth = End::Arrived;
+                    break;
+                case 3:
+                    if (door.engine.controlled)
+                        door.engine.EndControlled();
+                    else
+                        door.engine.GiveControlled();
+                    break;
+                case 4:
+                    if (runs && !door.engine.controlled)
+                        door.engine.Spline();
+                    break;
+                case 5:
+                    door.Turn(Owner::Layer);
+                    break;
+                default:
+                {
+                    Order const order = Draw(random);
+                    door.engine.place = Place{-50.0f, 0.0f, 0.0f};
+                    bool const moved = runs && !door.engine.controlled;
+                    Answer const answer = door.Ask(order);
+                    if (door.engine.controlled)
+                        Check(answer == Answer::Refused, "stream: refused under the engine's control");
+                    if (answer == Answer::StillRuns)
+                        Check(moved, "stream: only a running order still runs");
+                    if (answer != Answer::Made)
+                        break;
+                    if (order.word == Word::Stop)
+                        truth = runs ? End::Stopped : truth;
+                    else
+                    {
+                        truth = End::Runs;
+                        number = door.engine.active;
+                    }
+                }
+            }
+            Check(door.Settle() == truth, "stream: the record tells how the order truly stands");
+            Check(door.record.order == number, "stream: the record holds the number of the last order made");
+            Check(BM::OwnRuns(door.record, door.Look()) == (truth == End::Runs && !door.engine.controlled),
+                  "stream: the bot's own order runs exactly while the engine runs it");
+        }
+    }
+}
+
+void Prove(int streams)
+{
+    Identity();
+    Ends();
+    TurnsAndRepeats();
+    AfterAStop();
+    HigherRepeats();
+    Precedence();
+    HoldsAndLayer();
+    Watch();
+    Streams(streams);
+}
+
+// One name for each wrong rule, in the enum's order
+constexpr char const* MUTANTS[] = {"identity by the spline id alone",
+                                   "a reused address is the same order",
+                                   "a turn counts as a stop",
+                                   "a refused or repeated order stamps the record",
+                                   "the number is not renewed",
+                                   "a natural end off the target is an arrival",
+                                   "a stop without an owner goes to the last owner",
+                                   "no look at the walk at a launch",
+                                   "no look at the walk at a repeat",
+                                   "a lower priority replaces a running order",
+                                   "an equal priority does not",
+                                   "a hold gives way to an equal order",
+                                   "the footwork replaces an action's order",
+                                   "an order goes through the engine's control",
+                                   "the idle movement replaces an ended order",
+                                   "a hide refuses an order",
+                                   "a stopped order still runs",
+                                   "a repeat by a higher owner leaves the lower one its order"};
+static_assert(std::size(MUTANTS) + 1 == static_cast<std::size_t>(BM::Mutant::Count), "a name for each wrong rule");
+}  // namespace
+
+int main()
+{
+    Prove(2000);
+    long const good = passed;
+    long const bad = failed;
+    quiet = true;
+    int missed = 0;
+    for (std::size_t m = 0; m < std::size(MUTANTS); ++m)
+    {
+        BM::mutant = static_cast<BM::Mutant>(m + 1);
+        failed = 0;
+        Prove(0);
+        long const hand = failed;
+        failed = 0;
+        Streams(50);
+        std::printf("mutant \"%s\": %s (%ld hand-made, %ld in the streams)\n", MUTANTS[m],
+                    hand ? "caught" : "NOT caught", hand, failed);
+        missed += !hand;
+    }
+    std::printf("mutants missed: %d\n", missed);
+    std::printf("bot-motion: %ld passed, %ld failed\n", good, bad);
+    return bad || missed ? 1 : 0;
+}

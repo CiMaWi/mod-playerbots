@@ -512,6 +512,20 @@ std::string_view IsPlaceRefused(Record const& record, SightPoint const& place, s
     return {};
 }
 
+// How long the live place entries within PLACE_YARDS of a goal still refuse it; none: no such entry
+template <typename R = Rules>
+std::optional<std::uint32_t> PlaceRefusedMs(Record const& record, SightPoint const& place, std::uint32_t nowMs)
+{
+    std::optional<std::uint32_t> leftMs;
+    for (std::size_t i = 0; i < record.count; ++i)
+    {
+        Entry const& entry = record.entries[i];
+        if (entry.key.kind == Kind::Place && R::Near(entry.key.from, place) && R::PhaseOf(entry, nowMs) == Phase::Live)
+            leftMs = std::max(leftMs.value_or(0), entry.lastMs + entry.liveMs - nowMs);
+    }
+    return leftMs;
+}
+
 // The cause of a live entry that keeps a pick from a place: one that refuses the place itself, or ground the bot gave
 // up around it (Kind::Area). A walk or a route the bot is on asks IsPlaceRefused: it may cross that ground
 template <typename R = Rules>

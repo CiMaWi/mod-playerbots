@@ -226,6 +226,33 @@ inline bool SessionHolds(SessionGoal const& goal, GoalKind kind, std::uint32_t t
     return goal.target == target || (kind == GoalKind::Gather && goal.skill && goal.skill == line && goal.zone == zone);
 }
 
+// The plan's gather laps from the place verdict's, one per first stop. A lap of the bot's own zone stands where the bot
+// does (zone 0), but for one of the line and zone of the session under way: it keeps that zone, so the session holds
+// it, and it wins over another lap from the same stop
+inline std::vector<GatherNode> SessionLaps(std::vector<GatherNode> laps, std::optional<SessionGoal> const& goal,
+                                           std::uint32_t ownZone)
+{
+    auto const ofSession = [&goal](GatherNode const& lap)
+    {
+        return goal && goal->kind == GoalKind::Gather && goal->zone && lap.zone == goal->zone &&
+               lap.skill == goal->skill;
+    };
+    std::vector<GatherNode> out;
+    for (GatherNode& lap : laps)
+    {
+        bool const session = ofSession(lap);
+        if (!session && lap.zone == ownZone)
+            lap.zone = 0;
+        auto const same =
+            std::find_if(out.begin(), out.end(), [&lap](GatherNode const& other) { return other.id == lap.id; });
+        if (same == out.end())
+            out.push_back(std::move(lap));
+        else if (session && !ofSession(*same))
+            *same = std::move(lap);
+    }
+    return out;
+}
+
 // Profession coverage WPC29 (WPC.22): a checkpoint's session: the verdict (SessionRules::Decide), its candidate and
 // the chosen skill's reference and value, for the session's rows and its run (GoalApply::StartSession)
 struct SessionPlan
@@ -394,8 +421,8 @@ struct Situation
     bool governed{false};                                     // the bot keeps its possessions (GoalInterface.h)
     std::vector<std::uint32_t> knownClassQuestSpells;         // sorted: the table's spells the bot knows
     std::vector<std::uint32_t> givenUpQuests;                 // sorted: QuestLog::Record::givenUp (WU21a, WQ34)
-    std::vector<std::uint32_t> setAsideQuests;                // sorted: the route's alone (QuestAside::Returns, QU36)
-    std::vector<std::uint32_t> awayQuests;                    // sorted: the route's alone (QuestAway::Held, PT5)
+    std::vector<std::uint32_t> setAsideQuests;                // sorted: the route's alone (FailureBook::QuestsRefused)
+    std::vector<std::uint32_t> awayQuests;                    // sorted: an ender or a giver away, targets dead
     std::vector<std::uint32_t> trainerTaught;                 // sorted: the table's spells the class trainer teaches
     std::vector<std::pair<std::uint32_t, float>> classBonus;  // PlanGoals fills: (quest, bonus in quests), sorted
     std::vector<ClassTrip> classTrips;                        // PlanGoals fills: to the next place of each bonus quest

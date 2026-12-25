@@ -634,14 +634,20 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
     }
 
     // Economy EC40b: inputs bought to make for sale: their mail, their crafts and the post of what those made belong to
-    // this stop whatever the trip planned here; once per trip
+    // this stop whatever the trip planned here; once per trip.
+    // Economy-2 ED4: a green bought to disenchant has its mail and its craft here too
     SaleInputs::Run& sale = botAI->bankMail.saleRun;
-    if (!sale.placed && SaleInputs::HasCrafts(sale))
+    bool const saleCrafts = !sale.placed && SaleInputs::HasCrafts(sale);
+    if (saleCrafts || run.greenDue)
     {
-        sale.placed = true;
-        stop.mail = stop.craft = run.postDue = true;
-        stop.craftsTried = 0;
-        run.began = false;
+        WorldTravel::StopParts const parts = WorldTravel::AfterPurchases(
+            {stop.mail, stop.craft, run.postDue, stop.craftsTried}, saleCrafts, run.greenDue);
+        stop.mail = parts.Mail;
+        stop.craft = parts.Craft;
+        stop.craftsTried = parts.Tried;
+        run.postDue = parts.PostDue;
+        sale.placed = sale.placed || saleCrafts;
+        run.greenDue = run.began = false;
     }
 
     // The mail errand: what waits, the purchases above among it (the core mails them at once)
@@ -786,8 +792,7 @@ std::optional<NewRpgInfo::ErrandStop> NewRpgInternal::OrderedSpot(PlayerbotAI* b
     }
     if (order.forge)
     {
-        // A plan taken before the runes were cast still names the forge: no trip for a weapon that has its rune
-        if (BankMail::RunesToCast(botAI, botAI->GetBot()).empty() || PlaceRefused(botAI, order.forgePlace))
+        if (PlaceRefused(botAI, order.forgePlace))
             return std::nullopt;
         stop.pos = order.forgePlace;
         stop.rune = true;

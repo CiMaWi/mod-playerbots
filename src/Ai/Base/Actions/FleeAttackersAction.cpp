@@ -254,7 +254,7 @@ void FleeAttackersAction::WayRound(FleeRules::Foe const* foes, std::size_t count
     if (!query || bot->GetTransport())
         return;
     dtQueryFilter floor;
-    floor.setIncludeFlags(NAV_GROUND | NAV_WATER);
+    floor.setIncludeFlags(NAV_GROUND | NAV_EVENT_FLOOR | NAV_WATER);
     floor.setExcludeFlags(TravelWalk::BOT_EXCLUDE_FLAGS);
     bool const found = FleeRules::FindWay(
         *query, floor, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, foes, count, way);

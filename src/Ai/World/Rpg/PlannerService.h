@@ -29,6 +29,7 @@
 enum NewRpgStatus : int;
 
 class ChatHandler;
+class ObjectGuid;
 class Player;
 struct CreatureTemplate;
 struct ItemTemplate;
@@ -197,9 +198,9 @@ void NotePickup(PlayerbotAI* botAI, bool accepted, bool giverStillOffers);
 // Questing WQ38: the bot's stall sums (QuestFailRows.h), kept with its goals so that they outlive an order (the goals
 // are made on first use, as for every reader of them). Map thread only. O(1)
 QuestFailRows::Sums& QuestStallsOf(PlayerbotAI* botAI, Player* bot);
-// The bot's thread, at a reset (RpgStatus::Reset): the planner's view as the reset list's planner entry says and the
-// skill path as its own: a kept path goes into the fresh goals, so its materials stay kept until the next plan, which
-// the fresh view's due snapshot asks for, replaces it. O(1)
+// The bot's thread, at a reset (RpgStatus::Reset): the planner's view as the reset list's planner entry says. Into a
+// fresh view go the book of failures and the skill path, so its materials stay kept until the next plan, which the
+// fresh view's due snapshot asks for, replaces it. O(1)
 void ResetPlanner(PlayerbotAI* botAI, StatusEnd::ResetList const& list);
 // The errand trigger's bag edge for a planner bot: a change of the bag capacity (a bag lost, sold, bought or put on)
 // changes what the bag offers are worth, so it is a changed situation (GoalApply::BagSlotsChanged). O(bag slots)
@@ -226,11 +227,11 @@ bool SafeWalkTo(Player* bot, PlannerIndexes const& indexes, Upkeep::SafeAreas co
 // visit buys that bag, whose worth and price the plan weighed (an order skips the worth rules, 3.19 (7)); once bought
 // (NoteBagBought) 0, so the trip's later stops buy no second one (WT63e). O(1)
 std::uint32_t OrderedBag(PlayerbotAI* botAI);
-// The errand's vendor visit bought the ordered bag: the order is done, and its trip's end clears the retry stamp
-// (GoalApply::NoteInterludeEnd: a bag trip that finished without its bag stamps it). O(1)
+// The errand's vendor visit bought the ordered bag: the order is done, and its trip's end is a success
+// (GoalApply::NoteInterludeEnd: a bag trip that finished without its bag failed). O(1)
 void NoteBagBought(PlayerbotAI* botAI);
 // NR14: a trip's trainer taught the spells or the riding rank, a vendor sold the mount, or the tame took: an errand to
-// a stop of its own got what it went for, and its trip's end clears the retry stamp (GoalApply::NoteInterludeEnd). O(1)
+// a stop of its own got what it went for, and its trip's end is a success (GoalApply::NoteInterludeEnd). O(1)
 void NoteOwnStopDone(PlayerbotAI* botAI);
 // NQ23: a vendor took something of the bot's: an errand for full bags that ends without it missed
 // (GoalApply::NoteInterludeEnd). O(1)
@@ -259,12 +260,12 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
 // The status core, right before OnStatusEnd, when the executor ended an order by its own end (questing WQ18b,
 // QuestFieldExec::OwnEnd): the route's running order ends (GoalApply::EndRouteOrder), so its next start gives the
 // next order. `reached`: the bot had arrived at the order's place. An end that says the order failed (dry, danger;
-// time before the arrival: GoalApply::FailOfEnd) remembers the order's node with that cause for the block time, with
-// one GoalStalled row. The third end in a row within 10 yd of where the first began and without progress (WQ42,
-// GoalApply::EndInPlace) fails the route's goal and blocks its key, with a second row (abandoned/in_place). Nothing
-// for a bot the planner does not own or for an order that is not its route's. O(1). Groups-guilds WS16d-1 (WS.40): a
-// danger end at a node with a danger entry (NoteDangerJudged) does not shut the node (GoalApply::RememberOrder); WS20e
-// (WS.83): nor one after a judgement at the order's place (`judged`, QuestOrderRun::judged: GoalApply::RemembersNode)
+// time before the arrival: GoalApply::FailOfEnd) puts the order's node into the book of failures with that cause, with
+// one GoalStalled row. The third end within 10 yd of where the first began, without progress and of orders the book
+// does not hold or holds as a dry node (WQ42, CN.69, GoalApply::EndInPlace), fails the route's goal and stalls its
+// key, with the row abandoned/in_place. Nothing for a bot the planner does not own or for an order that is not its
+// route's. O(1). Groups-guilds WS20e (WS.83): a danger end after a judgement at the order's place writes nothing here
+// (`judged`, QuestOrderRun::judged: GoalApply::RemembersNode); the judgement wrote its own entry (NoteDangerJudged)
 void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached, bool judged);
 // The same door, when an order's status ended by anything else (part 3). A failure of its walk or work
 // (GoalApply::FailsOrder: stuck, abandoned, timed out, danger; `note`: the end's word, a literal) ends the route's
@@ -285,10 +286,44 @@ void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool visited);
 // WS20e2: `own` is the strength of the side the entry was judged against (the bot unhurt, EliteQuest::Party::Ours,
 // thousandths), the row's alternative `own`
 void NoteDangerJudged(PlayerbotAI* botAI, QuestOrder const& order, DangerNode const& left, std::uint32_t own);
-// Groups-guilds WS16d-1 (WS.40): a credit at the place of an order whose strongest fight begun alone was `taken`
-// (QuestOrderRun::taken; the bot in no group): the node's danger entry is cleared when that fight was at least as
-// strong (GoalApply::ClearHeld; `quest_field danger_clear held`). The bot's map thread, O(1). True: cleared
-bool NoteDangerHeld(PlayerbotAI* botAI, DangerNode const& taken);
+// A credit at an order's node, the strongest fight begun alone there `taken` (QuestOrderRun::taken; in a group none):
+// what failed at the node is forgotten, a judged danger only by a fight as strong (GoalApply::NoteNodeSuccess, WS.40;
+// `quest_field danger_clear held`) or as the credit of a quest it is about (`credit`). The bot's map thread. True: no
+// judged danger holds there now, also when a read of the book found the credit first
+bool NoteCreditAt(PlayerbotAI* botAI, std::uint32_t node, DangerNode const& taken);
+namespace QuestFieldExec
+{
+struct Candidate;
+}
+// The judged danger that holds at the node for the bot, none: no such entry
+std::optional<DangerNode> DangerNow(PlayerbotAI* botAI, std::uint32_t node);
+// CN.24: living targets a look of `run` saw end the dry entries of the nodes they stand at and the holds of their
+// quests, whose rounds start anew (QuestAside::NoteAlive). The bot's map thread
+void NoteLiving(PlayerbotAI* botAI, QuestOrderRun const& run, std::vector<QuestFieldExec::Candidate> const& seen);
+// Planner PT5: the end of a look at `quest`'s ender (QuestAway::Judge, holdMs its argument). True: away, the quest is
+// held; `strikes`: away in a row
+bool NoteEnderLook(PlayerbotAI* botAI, std::uint32_t quest, std::optional<std::uint64_t> holdMs,
+                   std::uint32_t& strikes);
+// Consolidation-4 CN24e2: the end of a look at the giver of the planned takes `quests` (QuestAway::JudgeGiver, giver
+// its GiverId). True: away, the quests are held; `strikes`: away in a row, 0 when the book cannot name the giver
+bool NoteGiverLook(PlayerbotAI* botAI, std::uint64_t giver, std::vector<std::uint32_t> const& quests,
+                   std::optional<std::uint64_t> holdMs, std::uint32_t& strikes);
+// A quest giver given up on, or one whose stand point is not carried, joins the book of failures
+void NoteGiverSkipped(PlayerbotAI* botAI, ObjectGuid const& giver);
+// Whether the book keeps the bot from the giver
+bool GiverRefused(PlayerbotAI* botAI, ObjectGuid const& giver);
+// A talk with the giver took or handed in a quest: what failed there is forgotten (CN.25)
+void NoteGiverDone(PlayerbotAI* botAI, ObjectGuid const& giver);
+// An order sends the bot to the givers `match` names: their skips end. True: one still held
+bool EndGiverSkips(PlayerbotAI* botAI, std::function<bool(ObjectGuid const&)> const& match);
+// A gather status given up for danger: the zone joins the book of failures
+void NoteGatherDanger(PlayerbotAI* botAI, std::uint32_t zone);
+// The zones whose gathering the book refuses the bot, sorted
+std::vector<std::uint32_t> DangerZones(PlayerbotAI* botAI);
+// The quests held for an ender that is away or for dead targets, sorted
+std::vector<std::uint32_t> HeldQuests(PlayerbotAI* botAI);
+// A test's `playerbots route forget`: the book of failures and travel's record start empty
+void ForgetFailures(PlayerbotAI* botAI);
 // Questing-4 QU35: progress the bot's log does not show (an order's arrival) starts the stall net's window anew
 void NoteProgress(PlayerbotAI* botAI);
 // A test's memory (`playerbots route remember`, questing-3 QT25b): the bot remembers the travel-graph node as a
@@ -393,8 +428,11 @@ UpkeepNeeds::NeedRates BotNeedRates(PlayerbotAI* botAI, Snapshot const& snapshot
 // bag slot empty or holding a smaller bag, the generic bags the auction index knows, each by the slots it adds
 // (ItemWorthRules.h BagWorth), all at the bot's CopperWeightOf (AH.5). Empty for a bot that keeps no possessions
 // (WA.12). houseCopper: an item's cheapest unit in the house, given at the auctioneer alone (WA.4); without it the
-// index's typical price stands in, 0 where none is known. The caller includes AuctionBuyList.h
-std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper = {});
+// index's typical price stands in, 0 where none is known. runUnits (economy ED5c): the units a town run needs of an
+// item, which the path's lines cover too (AuctionRules::PathLines); only the run's own plan and visit give it. The
+// caller includes AuctionBuyList.h
+std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper = {},
+                                             std::function<uint32(uint32)> const& runUnits = {});
 // The bot's thread: what a bag is worth to the bot now (ItemWorthRules.h BagWorth over its smallest worn bag, at its
 // measured rates), copper; 0 for one no larger or one waiting in its mail (read before: BankMail::ReadMailUnits). Valid
 // while its bags stay as they are

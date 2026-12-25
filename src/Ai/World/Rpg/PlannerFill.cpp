@@ -1140,31 +1140,16 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     // planner-4 PW1: the job offers the stone home
     inputs.situation.bound = GoalApply::AtBound(goals, NoOptionBoundOf(botAI->testConstraints));
     // The nodes the bot's failed orders keep it from (questing-3 QT25): its route leaves them out by their cause; and
-    // its danger entries (groups-guilds WS16d-1), those a level-up or the block time cleared gone first
-    LapseDanger(bot, goals, now);
-    inputs.situation.remembered = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
+    // its danger entries (groups-guilds WS16d-1)
+    inputs.situation.remembered = NodesNow(bot, goals);
     // World PvP WP68: the quest route's nodes there give nothing (GoalBuilder::InLeftArea for every other option)
     WorldPvp::ShutAreaNodes(inputs.snapshot.leftAreas, inputs.situation.remembered.shut);
-    // Questing-4 QU36: the quests set aside, less those a level, a credit or the log's change brought back
-    inputs.situation.setAsideQuests = QuestAside::Returns(
-        goals.aside, bot->GetLevel(),
-        [bot](uint32 quest) -> std::optional<uint32>
-        {
-            if (!InLog(bot, quest))
-                return std::nullopt;
-            return NewRpgInternal::QuestProgress(bot, quest);
-        },
-        GameTime::GetGameTime().count() * 1000ULL);
-    // Planner PT5 and planner-3 PV6: the quests whose ender was away or whose targets are dead, held out of the route
-    // until the respawn time (game time, ms)
-    std::vector<uint32> const awayHeld = QuestAway::Held(goals.away, GameTime::GetGameTime().count() * 1000ULL,
-                                                         [bot](uint32 quest) { return InLog(bot, quest); });
-    std::vector<uint32> const spawnHeld =
-        QuestAside::Held(goals.aside, GameTime::GetGameTime().count() * 1000ULL,
-                         [bot](uint32 quest) { return NewRpgInternal::QuestProgress(bot, quest); });
-    inputs.situation.awayQuests.clear();
-    std::set_union(awayHeld.begin(), awayHeld.end(), spawnHeld.begin(), spawnHeld.end(),
-                   std::back_inserter(inputs.situation.awayQuests));
+    // Questing-4 QU36, planner PT5 and planner-3 PV6: the quests that give nothing, and those whose ender is away or
+    // whose targets are dead
+    FailureBook::RefusedQuests refused = QuestsNow(bot, goals);
+    inputs.situation.setAsideQuests = std::move(refused.aside);
+    inputs.situation.awayQuests = std::move(refused.held);
+    std::erase_if(goals.questRounds, [bot](QuestAside::Round const& round) { return !InLog(bot, round.quest); });
     // The stop the bot is walking to (questing-3 QT37, QT.25): the running order, while its executor has not arrived
     // and is not working; within the tie's margin the route goes on with it
     GoalApply::OrderWalk walk;
@@ -1288,7 +1273,16 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
                 {static_cast<uint16>(skill), value, static_cast<uint16>(bot->GetPureMaxSkillValue(skill))});
     FillGatherSight(bot, snapshot);
     if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+    {
         snapshot.leftAreas = WorldPvp::LeftAreas(botAI);
+        snapshot.refusedStock = BankMail::RefusedKinds(botAI->bankMail.unspent.shop, WorldTravel::FreeGeneralSlots(bot),
+                                                       [bot](uint32 item, uint32 units)
+                                                       {
+                                                           ItemPosCountVec room;
+                                                           return bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, room, item,
+                                                                                       units) == EQUIP_ERR_OK;
+                                                       });
+    }
     FillQuests(bot, snapshot);
     snapshot.hasHearthstone = bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     snapshot.hearth = {bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};

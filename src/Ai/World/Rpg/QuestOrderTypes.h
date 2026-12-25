@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_QUESTORDERTYPES_H
 #define _PLAYERBOT_QUESTORDERTYPES_H
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -111,8 +112,10 @@ enum class TargetJudgement : std::uint8_t
 {
     Unasked = 0,
     Take = 1,
-    Left = 2,    // strong or many: the bot starts no such fight; on an order it counts (QuestOrderRun::refused)
-    Unknown = 3  // the bot's picture does not hold it: skipped for now, never counted as left
+    Left = 2,     // strong or many: the bot starts no such fight; on an order it counts (QuestOrderRun::refused)
+    Unknown = 3,  // the bot's picture does not hold it: skipped for now, never counted as left
+    Asked = 4,    // too many as they stand, and awareness still looks for a pull (AV.53): as Unknown, ask again
+    Pull = 5      // too many as they stand, but it can be drawn out of its group: taken when no other can be
 };
 
 constexpr char const* QuestOrderWordName(QuestOrderWord word)
@@ -255,8 +258,9 @@ struct DangerNode
     bool operator==(DangerNode const& other) const = default;
 };
 
-// The nodes the bot's failed orders keep it from for the block time (questing-3 QT25, QT.11), each list sorted: a dry
-// node gives no field work, so a hand-in or a take there stays a stop; a shut node (danger, unreached) gives nothing.
+// The nodes the bot's failed orders keep it from (questing-3 QT25, QT.11; FailureBook.h), each list sorted: a dry
+// node gives no field work, so a hand-in or a take there stays a stop; a shut node (not reached) gives nothing; a
+// `lone` node (danger nobody judged, CN.40) is dry for a bot in no party and open to a party.
 // No node beside them is touched. The nodes it saw empty (QT30, sorted by node) keep it from nothing: the route
 // prices them by what has respawned since (NodeRoute::Ask::emptiedNodes). WS16b (WS.40): the danger entries, one per
 // node and sorted by node, give their fight needs only to a side that holds against them (NodeRoute::Ask::dangerNodes)
@@ -266,9 +270,21 @@ struct NodeMemory
     std::vector<std::uint32_t> shut;
     std::vector<EmptiedNode> emptied;
     std::vector<DangerNode> danger;
+    std::vector<std::uint32_t> lone{};
+    std::vector<std::uint64_t> places{};  // failed orders without a node (GoalApply::PlaceSubject), sorted
 
     bool operator==(NodeMemory const& other) const = default;
 };
+
+// The dry nodes of a bot in no party, sorted
+inline std::vector<std::uint32_t> DryAlone(NodeMemory const& memory)
+{
+    std::vector<std::uint32_t> dry = memory.dry;
+    dry.insert(dry.end(), memory.lone.begin(), memory.lone.end());
+    std::sort(dry.begin(), dry.end());
+    dry.erase(std::unique(dry.begin(), dry.end()), dry.end());
+    return dry;
+}
 
 // Questing-3 QT36b, QT37 (QT.25): the stop the bot is walking to, word and node (node 0: none): the running order while
 // its executor has not arrived and is not working (GoalApply::UnderWayOf). The route puts it after work at hand in the
@@ -427,7 +443,7 @@ struct QuestOrderRun
     // Groups-guilds WS16d-1 (WS.40): the lowest fight strength awareness left on the order, at the order's node and
     // the level judged at (QuestFieldExec::NoteLeft; strength 0: none), the node's danger entry from that judgement on
     // (WS16d-3: Planner::NoteDangerJudged, GoalApply::NoteDanger); and the strongest fight the bot began alone
-    // (QuestFieldExec::NoteTaken), which a credit at the place makes a fight held there (GoalApply::ClearHeld)
+    // (QuestFieldExec::NoteTaken), which a credit at the place makes a fight held there (Planner::NoteCreditAt)
     DangerNode left;
     DangerNode taken;
     // Groups-guilds WS20e (WS.83): awareness left a fight at the order's place (QuestFieldExec::NoteLeft), entry or

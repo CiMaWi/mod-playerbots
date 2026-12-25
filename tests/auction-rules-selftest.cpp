@@ -45,6 +45,7 @@
 #include "AuctionPricing.h"
 #include "AuctionRules.h"
 #include "AuctionSeller.h"
+#include "CraftLineTypes.h"
 #include "CraftedAsks.h"
 #include "GearWorthRules.h"
 #include "MarketRules.h"
@@ -1382,6 +1383,11 @@ void CheckPricingHand()
 {
     AuctionConfig const config;
     Check(OutBid(0) == 1 && OutBid(19) == 1 && OutBid(100) == 5 && OutBid(1501) == 75, "the outbid step");
+    Check(UnnamedRefusalOf(ERROR_HIGHER_BID, false) == AuctionWords::Reason::Outbid &&
+              UnnamedRefusalOf(ERROR_BID_INCREMENT, true) == AuctionWords::Reason::Outbid &&
+              UnnamedRefusalOf(0, true) == AuctionWords::Reason::Purse &&
+              UnnamedRefusalOf(0, false) == AuctionWords::Reason::Unanswered,
+          "a low bid is outbid, whatever the purse; another silent refusal as before");
     Check(Deposit(FACTION_FEES, 0, 20, SECONDS_24H) == 100 && Deposit(FACTION_FEES, 0, 1, SECONDS_48H) == 100,
           "no sell price: the minimum at any duration");
     Check(ExpirySeconds(FACTION_FEES, 24) == SECONDS_24H, "rate 1: a listing runs its nominal time");
@@ -2256,6 +2262,25 @@ void CheckBuyListHand()
               "an auction-only path line's ceiling is the typical price the path counted, at every need "
               "factor (" +
                   std::to_string(wrong) + " wrong)");
+        // Economy ED5a's review: a price whose share comes out whole (5 c at a greedy bot's 0.2 is 1 c). The need
+        // factor is a float, so the division back lost a copper and the line refused the very price the path counted
+        std::size_t under = 0;
+        std::size_t above = 0;
+        for (float const exchange : {0.25f, 0.6f, 0.75f, 1.0f, 1.3f})
+            for (float const share : {0.1f, 0.2f, 0.4f, 1.0f, 2.0f})
+                for (std::uint32_t typical = 5; typical <= 5000; typical += 5)
+                {
+                    CopperWeight const weight{exchange, exchange * share};
+                    auto const counted = static_cast<std::uint32_t>(
+                        std::ceil(static_cast<double>(typical) * weight.factor / static_cast<double>(weight.exchange)));
+                    std::uint64_t const ceiling = CeilingOf(PathLine(825, 4, counted, 0, weight, 4, 0));
+                    under += ceiling < typical ? 1 : 0;
+                    above += static_cast<double>(ceiling) > typical + 1.0 / share + 1.0 ? 1 : 0;
+                }
+        Check(!under && !above,
+              "an auction-only path line pays the price the path counted, whatever the need factor's "
+              "rounding (" +
+                  std::to_string(under) + " under, " + std::to_string(above) + " above)");
         BuyLine const beforeRule = LineOf(LineOwner::Path, 825, 4, 0.0, -1.0, 1.0f, 4);
         Check(BuyList({beforeRule}).empty(),
               "control: the rule before AH8 (an auction-only material has no worth) drops the line (caught)");
@@ -2805,9 +2830,104 @@ void CheckNamedLine()
           "decided: unnamed lines of one entry are one, each named auction its own");
 }
 
+// Economy ED5c: a town run's reagent at the visit, as AuctionVisit.cpp plays it: the path line raised to the run's
+// units, one lot chosen, held (by mail), and the line opened again while the run lacks units
+void CheckRunLines()
+{
+    struct Row
+    {
+        std::uint32_t item;
+        std::uint32_t used;
+        std::uint32_t wanted;
+        std::uint8_t source;
+        std::uint32_t otherCopperEach;
+        std::uint32_t copperEach;
+    };
+    struct Visit
+    {
+        std::uint32_t lots{0};
+        std::uint32_t held{0};
+        std::uint32_t casts{0};
+    };
+    constexpr std::uint8_t AUCTION = 7;  // Materials::Kind::Auction
+    constexpr std::uint32_t BAR = 2840;
+    constexpr std::uint32_t PER_CAST = 4;
+    constexpr std::uint32_t CASTS = 13;
+    auto const visit = [&](std::vector<std::uint32_t> const& lotCopper, std::uint32_t casts, std::uint32_t held,
+                           std::uint32_t wanted, std::uint64_t money)
+    {
+        std::vector<AuctionFacts> lots;
+        for (std::uint32_t const copper : lotCopper)
+        {
+            AuctionFacts& lot = lots.emplace_back();
+            lot.id = static_cast<std::uint32_t>(lots.size());
+            lot.item = BAR;
+            lot.count = 20;
+            lot.startBid = lot.buyout = copper;
+            lot.endTime = MARKET_NOW + 7200;
+            lot.houseId = BUYER_HOUSE;
+        }
+        AuctionIndex::Snapshot const snapshot = Publish(lots);
+        std::vector<Row> const path = {{BAR, 16, wanted, AUCTION, 0, 10}};
+        std::vector<std::uint32_t> bought;
+        Visit seen{0, held, casts};
+        for (bool open = true; open;)
+        {
+            std::vector<BuyLine> const lines = BuyList(PathLines(
+                path, AUCTION, {1.0f, 1.0f}, [&seen](std::uint32_t) { return seen.held; },
+                [](std::uint32_t) { return 0u; }, [](std::uint32_t) { return 0u; },
+                [&seen](std::uint32_t) { return WorldTravel::RunUnits(seen.casts, PER_CAST); }));
+            if (lines.empty())
+                break;
+            BuyInput buyer;
+            buyer.spendable = money;
+            buyer.now = MARKET_NOW;
+            buyer.ownGuid = BUYER_GUID;
+            BuyChoice const choice =
+                ChooseAtVisit(snapshot.Find(BAR)->offers, lines[0], BUYER_HOUSE, bought, buyer, CeilingOf(lines[0]));
+            if (choice.kind != BuyKind::Buyout)
+            {
+                seen.casts = RunCastsLeft(seen.casts, PER_CAST, seen.held, 0);
+                break;
+            }
+            ++seen.lots;
+            seen.held += 20;
+            money -= choice.price;
+            bought.push_back(choice.auctionId);
+            open = ReopensAfterBuyout(lines[0].owner, WorldTravel::RunUnits(seen.casts, PER_CAST) > seen.held);
+        }
+        return seen;
+    };
+    auto const words = [](Visit const& seen)
+    {
+        return " (" + std::to_string(seen.lots) + " lots, " + std::to_string(seen.held) + " held, " +
+               std::to_string(seen.casts) + " casts)";
+    };
+    std::vector<std::uint32_t> const cheap(4, 100);
+    Visit const run = visit(cheap, CASTS, 0, 16, 100000);
+    Check(run.lots == 3 && run.held == 60 && run.casts == CASTS,
+          "ED5c: a run that needs 52 units buys three lots of 20 past a path's want of 16, the fourth stays" +
+              words(run));
+    Visit const later = visit(cheap, CASTS, 20, 0, 100000);
+    Check(later.lots == 2 && later.casts == CASTS,
+          "ED5c: a run whose path wants no more units still buys what its casts lack" + words(later));
+    Visit const plain = visit(cheap, 0, 0, 16, 100000);
+    Check(plain.lots == 1, "ED5c control: a path line without a run takes one lot" + words(plain));
+    Visit const dear = visit({100, 100, 300, 300}, CASTS, 0, 16, 100000);
+    Visit const poor = visit(cheap, CASTS, 0, 16, 250);
+    Check(dear.lots == 2 && dear.casts == 10 && poor.lots == 2 && poor.casts == 10,
+          "ED5c: a third lot over the ceiling, or over the purse, leaves 40 units and 10 casts" + words(dear) +
+              words(poor));
+    Check(RunCastsLeft(CASTS, PER_CAST, 20, 32) == CASTS && RunCastsLeft(CASTS, PER_CAST, 3, 0) == 0 &&
+              ReopensAfterBuyout(LineOwner::Quest, false) && !ReopensAfterBuyout(LineOwner::Use, true) &&
+              !ReopensAfterBuyout(LineOwner::Gear, true),
+          "ED5c: units planned at a vendor keep the casts; a quest's line opens again, no other owner's does");
+}
+
 void SearchBuying()
 {
     CheckBuyListHand();
+    CheckRunLines();
     CheckPathLinesAnySource();
     CheckNamedLine();
     WidthTally width;
@@ -3912,6 +4032,16 @@ void CheckQueueRule()
     patient.line.endTime = 3600;
     Check(Consider(patient, buyer).price == 100 && Consider(patient, byWorth(LineOwner::Bag)).price == 570,
           "bid by worth: within two hours today bids the least raise (100), by worth 570");
+    // Economy-2 EDL1: a worth over the purse
+    auto const purseBid = [&](std::uint64_t spendable)
+    {
+        return Consider(patient,
+                        BidderBuyer(Wallet(600, spendable), BidderKind::Worth, LineOwner::Bag, FACTION_FEES, config));
+    };
+    Check(purseBid(300).kind == BuyKind::Bid && purseBid(300).price == 300 && purseBid(100).price == 100,
+          "bid by worth: a bot with less gold than its worth bids the gold it may spend");
+    Check(purseBid(99).kind == BuyKind::Skip && purseBid(99).reason == AuctionWords::Reason::Budget,
+          "bid by worth: control: without the gold for the least bid it skips for budget");
     BuyLine wanted;
     wanted.item = 2589;
     wanted.units = 8;
@@ -5652,101 +5782,6 @@ void CheckMadeLot()
               "asks");
 }
 
-// EC53 (EC.21): the asks left unbought raise any seller's ask, never over their price, and lower none. Random lots,
-// shelves and sellers, each with and without asks; a raised ask over the asks' price is only its own floor.
-// Controls: the same lots with the asks' price raised by a tenth pass the unraised one, and a lot without asks asks
-// what it asked before the rule. A few copper rise: a unit sold at 6 is asked at 9 where buyers offered 9
-void CheckAskedPrice()
-{
-    std::uint64_t lots = 0;
-    std::uint64_t raised = 0;
-    std::uint64_t lowered = 0;
-    std::uint64_t over = 0;
-    std::uint64_t controlOver = 0;
-    std::uint64_t awayLower = 0;
-    std::uint64_t beliefUnder = 0;
-    for (std::uint32_t const seed : SEEDS)
-    {
-        std::mt19937 rng(seed + 53);
-        Dice dice{rng};
-        for (int trial = 0; trial < 4000; ++trial)
-        {
-            AskInput blind = RandomAsk(dice);
-            AuctionConfig config;
-            blind.beliefFactor = dice.Real(0.5, 1.5);
-            std::uint64_t const own = std::max<std::uint64_t>(OwnBelief(blind, config) / Units(blind.count), 1);
-            AuctionIndex::CurrentOffers shelf;
-            for (std::uint32_t lot = dice.Pick(40) ? 0 : dice.Range(1, 6); lot; --lot)
-            {
-                AuctionIndex::OfferLine line;
-                line.id = lot;
-                line.houseId = 7;
-                line.count = blind.count;
-                line.buyout =
-                    static_cast<std::uint32_t>(std::max<double>(static_cast<double>(own) * dice.Real(0.4, 2.0), 1.0)) *
-                    blind.count;
-                shelf.cheapest.push_back(line);
-                ++shelf.auctions;
-                shelf.units += line.count;
-            }
-            blind.shelf = &shelf;
-            AskInput asked = blind;
-            asked.askedEach =
-                std::max<std::uint64_t>(static_cast<std::uint64_t>(static_cast<double>(own) * dice.Real(0.3, 4.0)), 1);
-            AskInput control = asked;
-            control.askedEach += control.askedEach / 10 + 1;
-            Seller seller;
-            seller.bot = rng();
-            seller.listing = rng();
-            seller.patience = dice.Real(-1.0, 1.0);
-            seller.thrift = dice.Real(-1.0, 1.0);
-            seller.thoroughness = dice.Real(-1.0, 1.0);
-            seller.weight = {1.0f, static_cast<float>(dice.Real(0.05, 5.0))};
-            std::uint64_t const most = asked.askedEach * Units(asked.count);
-            QueueView const view = ViewQueue(asked, config);
-            QueueView const ownView = ViewQueue(blind, config);
-            std::uint64_t const before = DrawPrice(blind, seller, config, ownView).ask;
-            std::uint64_t const after = DrawPrice(asked, seller, config, view).ask;
-            std::uint64_t const wrong = DrawPrice(control, seller, config, ViewQueue(control, config)).ask;
-            AskResult const terms = SellerAsk(asked, seller, config);
-            AskResult const ownTerms = SellerAsk(blind, seller, config);
-            ++lots;
-            raised += after > before ? 1 : 0;
-            lowered += after < before ? 1 : 0;
-            over += (after > before && after > most) ||
-                            (terms.ask > ownTerms.ask && terms.ask > most && terms.ask > terms.floor)
-                        ? 1
-                        : 0;
-            controlOver += wrong > before && wrong > most ? 1 : 0;
-            beliefUnder += BeliefAsk(asked, config) < std::min(most, MAX_LOT_PRICE) ? 1 : 0;
-            asked.shelf = nullptr;
-            blind.shelf = nullptr;
-            awayLower += StockWorth(asked, config) < StockWorth(blind, config) ? 1 : 0;
-        }
-    }
-    RuleShown(raised && !lowered && !over && !beliefUnder && !awayLower,
-              "asks (EC53): of " + std::to_string(lots) + " random lots the asks raise " + std::to_string(raised) +
-                  ", lower " + std::to_string(lowered) + ", put " + std::to_string(over) + " over their price, leave " +
-                  std::to_string(beliefUnder) + " beliefs under it and " + std::to_string(awayLower) +
-                  " lots worth less as stock");
-    RuleShown(controlOver > 0, "asks control (EC53): a price a tenth over the asks' passes it " +
-                                   std::to_string(controlOver) + " times (caught)");
-
-    AuctionConfig config;
-    AuctionIndex::CurrentOffers const empty;
-    AskInput ore = Lot(1, 5);
-    ore.typical = {6, 9, 9.0};
-    ore.itemRecord = ItemAtRate(1.0, config);
-    ore.shelf = &empty;
-    std::uint64_t const oreBefore = Ask(ore, config).ask;
-    ore.askedEach = 9;
-    AskResult const oreAsked = Ask(ore, config);
-    RuleShown(oreBefore == 6 && oreAsked.ask == 9 && oreAsked.kind == AskResult::Kind::List,
-              "asks (EC53): a unit that sold at 6 copper is asked at " + std::to_string(oreAsked.ask) +
-                  " where buyers left without one offered 9; before the rule at " + std::to_string(oreBefore) +
-                  ", 5 % of a few copper being none");
-}
-
 // A buyer check with its numbers in the output
 void BuyerShown(bool ok, std::string const& what)
 {
@@ -5805,10 +5840,13 @@ void CheckBuyer()
     BuyLine const bag = BagLine(2590, 1200, 0, {});
     std::uint32_t kept = 0;
     std::uint32_t redrawn = 0;
+    std::uint32_t bagDrawn = 0;
     for (std::uint64_t bot = 1; bot <= 200; ++bot)
     {
         std::uint64_t const limit = DemandLimit(use, REFERENCE, 1.0, bot, VISIT);
-        kept += DemandLimit(bag, REFERENCE, 1.0, bot, VISIT) == CeilingOf(bag) &&
+        std::uint64_t const bagLimit = DemandLimit(bag, REFERENCE, 1.0, bot, VISIT);
+        bagDrawn += bagLimit >= REFERENCE && bagLimit < CeilingOf(bag);
+        kept += DemandLimit(bag, 0, 1.0, bot, VISIT) == CeilingOf(bag) &&
                 DemandLimit(use, 0, 1.0, bot, VISIT) == CeilingOf(use) &&
                 limit == DemandLimit(use, REFERENCE, 1.0, bot, VISIT);
         BuyLine other = use;
@@ -5817,8 +5855,39 @@ void CheckBuyer()
                    limit != DemandLimit(other, REFERENCE, 1.0, bot, VISIT);
     }
     BuyerShown(kept == 200 && redrawn > 190,
-               "demand: the bag and an item without a reference value keep the ceiling, a visit's draw repeats; " +
+               "demand: an item without a reference value keeps the ceiling, a visit's draw repeats; " +
                    std::to_string(redrawn) + " of 200 bots draw anew at the next visit and for another item");
+    BuyerShown(bagDrawn > 190, "demand: a bag's limit lies between its reference value and its ceiling (ED.10) for " +
+                                   std::to_string(bagDrawn) + " of 200 bots");
+    // A path's and a guild order's line carry no draw: neither the ceiling nor the reference value moves with it. The
+    // ceiling of 1200 is far over the first reference value and near the second
+    for (LineOwner const owner : {LineOwner::Path, LineOwner::Order, LineOwner::Use})
+    {
+        BuyLine const own = LineOf(owner, 2589, 1, 1200.0, -1.0, 1.0f, 0);
+        std::uint32_t moved = 0;
+        std::uint32_t under = 0;
+        std::uint32_t unanswered = 0;
+        for (std::uint64_t const reference : {REFERENCE, std::uint64_t{1100}})
+            for (double const factor : {0.8, 1.2})
+            {
+                BuyLine const drawn = DrawnLine(own, factor);
+                unanswered += !AnswersPrice(drawn, reference, factor);
+                for (std::uint64_t bot = 1; bot <= 200; ++bot)
+                {
+                    std::uint64_t const limit = DemandLimit(drawn, reference, factor, bot, VISIT);
+                    moved += limit != DemandLimit(own, reference, 1.0, bot, VISIT);
+                    under += limit < reference;
+                }
+            }
+        std::string const numbers = std::to_string(moved) + " of 800 limits move with the draw, " +
+                                    std::to_string(under) + " fall under the reference value, " +
+                                    std::to_string(unanswered) + " of 4 lines answer no price";
+        if (owner == LineOwner::Use)
+            BuyerShown(moved > 700 && under > 0, "demand control: a use line carries its draw: " + numbers);
+        else
+            BuyerShown(!moved && !under && !unanswered,
+                       "demand: a line of owner " + std::string(OwnerWord(owner)) + " carries no draw: " + numbers);
+    }
     AuctionIndex::OfferLine unbought = StandingLot(62, 1, 0);
     unbought.startBid = 100;
     unbought.endTime = 3600;
@@ -5883,13 +5952,15 @@ void CheckBuyer()
         boughtWithin += limit >= 1000 && mid.kind == BuyKind::Buyout;
         controls += skipped(ChooseAtVisit(above, use, HOUSE_NEUTRAL, {}, purse, limit), Reason::OverCeiling) &&
                     skipped(ChooseAtVisit(above, bag, HOUSE_NEUTRAL, {}, purse, bagLimit), Reason::OverCeiling) &&
-                    ChooseAtVisit(within, bag, HOUSE_NEUTRAL, {}, purse, bagLimit).kind == BuyKind::Buyout &&
+                    (ChooseAtVisit(within, bag, HOUSE_NEUTRAL, {}, purse, bagLimit).kind == BuyKind::Buyout) ==
+                        (bagLimit >= 1000) &&
                     ChooseAtVisit(within, use, HOUSE_NEUTRAL, {}, purse, unreferenced).kind == BuyKind::Buyout;
     }
-    BuyerShown(overLimit > 0 && boughtWithin > 0 && overLimit + boughtWithin == 200 && controls == 200,
-               "demand: a lot of 1000 within the ceiling is skipped over_limit by " + std::to_string(overLimit) +
-                   " of 200 bots, bought by the others; controls: a lot over the ceiling stays over_ceiling, the bag "
-                   "and an item without a reference value buy it");
+    BuyerShown(
+        overLimit > 0 && boughtWithin > 0 && overLimit + boughtWithin == 200 && controls == 200,
+        "demand: a lot of 1000 within the ceiling is skipped over_limit by " + std::to_string(overLimit) +
+            " of 200 bots, bought by the others; controls: a lot over the ceiling stays over_ceiling, a bag follows "
+            "its own limit and an item without a reference value buys");
     std::uint32_t same = 0;
     std::uint32_t cases = 0;
     std::uint32_t renamed = 0;
@@ -6998,7 +7069,6 @@ int main(int argc, char** argv)
     ProbeLinenStock();
     CheckWorthShare();
     CheckMadeLot();
-    CheckAskedPrice();
     CheckBuyer();
     CheckFlipperRules();
     CheckRecipeMarket();

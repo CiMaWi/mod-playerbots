@@ -126,7 +126,7 @@ enum class TurnWay : uint8
     Instant,
 };
 
-// controlled: stunned, feared or confused; airborne: a jump or a charge carries the bot; here: NaturalFacingHere
+// controlled: stunned, feared or confused; airborne: a jump or a charge carries the bot; here: Natural.Facing.Enable
 struct TurnFacts
 {
     bool Controlled = false;
@@ -427,11 +427,9 @@ struct TurnBotState
     bool Written = false;
     float SentRad = 0.0f;  // the orientation the clients saw last
     uint32 SentMs = 0;
-    bool FinalPending = false;    // a leg's end not yet sent (the packet rate held it back)
-    uint32 CastWaitSinceMs = 0;   // a cast waits for the arc since (0: none)
-    uint64 CastWaitTarget = 0;    // ... at this target (raw guid)
-    uint32 InSightCheckedMs = 0;  // OutsidePvpInSight's cached answer
-    bool InSight = false;
+    bool FinalPending = false;   // a leg's end not yet sent (the packet rate held it back)
+    uint32 CastWaitSinceMs = 0;  // a cast waits for the arc since (0: none)
+    uint64 CastWaitTarget = 0;   // ... at this target (raw guid)
     // What the bot did (tactics show)
     uint32 Turns = 0;
     uint32 KeyboardTurns = 0;
@@ -1123,11 +1121,7 @@ void RunTurnChecks(Check&& check)
     RunTurnDoorChecks(check);
 }
 
-// The game side (NaturalTurn.cpp): whether the bot turns naturally now (the option, the Natural tactic here, a PvP
-// context of Natural.Facing.Contexts, or out of PvP and out of instances in a real player's sight with
-// OutsidePvpInSight, cached for InSightCacheMs). The bot's own update, or the world thread while the maps wait.
 class PlayerbotAI;
-bool NaturalFacingHere(PlayerbotAI* botAI, uint32 nowMs);
 
 // The door for a leap (PlayerbotAI::Face with the target's bearing plus offsetRad), as the class actions call it: true
 // when the cast may go now, false while the natural turn runs (the caller waits)

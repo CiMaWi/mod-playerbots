@@ -95,7 +95,7 @@ enum class Reason : std::uint8_t
     DetourTooLong,
     UnderCeiling,  // a buyout's row (WA4b): the line cost within the ceiling and in hand
     // A refused row's (AH19): the auction is gone, it is the bot's own (or its account's), the account may not bid,
-    // the purse lacks the price, or the core gave no answer (a price under the next bid, an auctioneer out of reach)
+    // the purse lacks the price, or the core gave no answer (an auctioneer out of reach); a low bid is `Outbid`
     Gone,
     Own,
     Restricted,
@@ -116,14 +116,15 @@ enum class Reason : std::uint8_t
     Same,
     Vendor,
     OverLimit,  // a skip's (AH11e): the lot lies within the line's ceiling but above the visit's drawn limit
-    Bank        // an unsold row's and a hold's (AH11f): a holder keeps the lot in its bank
+    Bank,       // an unsold row's and a hold's (AH11f): a holder keeps the lot in its bank
+    Outbid      // a refused row's (ED10b): the price is not above the standing bid and its increment
 };
-constexpr std::size_t REASON_COUNT = 26;
+constexpr std::size_t REASON_COUNT = 27;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "above_vendor",    "below_floor",   "expired", "no_offer",   "over_ceiling", "budget", "bid_cap",
     "detour_too_long", "under_ceiling", "gone",    "own",        "restricted",   "purse",  "unanswered",
     "undercut",        "join",          "above",   "unread",     "speculate",    "empty",  "rule",
-    "lower",           "same",          "vendor",  "over_limit", "bank"};
+    "lower",           "same",          "vendor",  "over_limit", "bank",         "outbid"};
 
 constexpr std::string_view ChoiceWord(Choice choice)
 {
@@ -138,7 +139,7 @@ constexpr std::string_view ReasonWord(Reason reason)
 }
 
 static_assert(static_cast<std::size_t>(Choice::Unsold) + 1 == CHOICE_COUNT, "a word for every auction choice");
-static_assert(static_cast<std::size_t>(Reason::Bank) + 1 == REASON_COUNT, "a word for every auction reason");
+static_assert(static_cast<std::size_t>(Reason::Outbid) + 1 == REASON_COUNT, "a word for every auction reason");
 }  // namespace AuctionWords
 
 #endif

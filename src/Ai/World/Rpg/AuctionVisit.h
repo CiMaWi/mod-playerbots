@@ -39,6 +39,8 @@ struct Table;
 // AuctionVisitRow.
 namespace BankMail
 {
+struct TownRun;
+
 using AuctioneerSpot = VisitSpot;
 // The nearest auctioneer serving the bot within yards of a place (an errand stop's own); distance is from the bot
 std::optional<AuctioneerSpot> AuctioneerSpotNear(Player* bot, uint32 mapId, float x, float y, float z, float yards);
@@ -50,6 +52,9 @@ bool BeginAuctionVisit(PlayerbotAI* botAI, AuctioneerSpot const& spot);
 // (none of them weapon or armour: no gear step). `far` (a test's start, AH3) starts the
 // visit at any distance the search finds, as an errand's visit starts wherever the stop's spot finds the bot
 bool HandleAuctionVisitCommand(ChatHandler* handler, char const* args);
+// The bot's map thread: the copper the market leaves in the purse, from the trip's needs list (ErrandNeeds, cached per
+// trip state); without a needs list nothing is spendable
+uint64 MarketKeptNow(PlayerbotAI* botAI);
 // World thread, the fixture's `grow` verb (a test seam, AH3): a bot under a test constraint whose next listing of the
 // item goes out finds its stack grown by the units right after the sell packet is queued
 void ArmAuctionGrow(Player* bot, uint32 entry, uint32 units);
@@ -59,6 +64,19 @@ void ArmAuctionGrow(Player* bot, uint32 entry, uint32 units);
 uint32 AwayWorth(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, uint32 vendorPayout, uint32 extraSteps,
                  AuctionRules::Fees const& fees, AuctionRules::Table const* reference,
                  AuctionIndex::Snapshot const* index);
+// The bot's map thread. Economy EC17: the units of an entry the trip's town run (BankMail::TownRun) claims, its casts
+// times the units a cast uses, while the run stands (the next trip's plan replaces it), and the herb it mills until it
+// is milled (ED5d); 0 for an entry the run does not use. The auction step bought them or the supply vendor sold them
+// for the run (EC42's run: a planned 20-cast run listed its vials and thread above the vendor's payout and made 2 to 7
+// casts). Kept after the run's first craft visit too: one that made fewer casts (the mail not yet taken: ec-start run
+// 3, 1 of 79) leaves the rest for the next; the post pass lists what the crafts made. Economy ED5a: a run that made a
+// part claims the units the path's next craft wants of it, also after the run while that craft stays the next
+// (WorldTravel::KeptPart). The visit lists only the units beyond them (ListUnits), and a vendor buys none of the entry
+// (ItemUsageValue: the kept path knows no made part until the next plan)
+uint32 TownRunUnits(TownRun const& run, uint32 entry);
+// Economy ED5c: the units the run buys of an entry for its casts, held ones included, until its craft: its own
+// reagents and the herb it mills (ED5d), not the part it claims for a later craft (TownRunUnits)
+uint32 RunBuyUnits(TownRun const& run, uint32 entry);
 }  // namespace BankMail
 
 // The sellers' expiry memories (AuctionMemory.h), one per character that listed since the server start

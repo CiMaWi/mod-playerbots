@@ -70,12 +70,14 @@ struct Worn
 Worn Read(Player* bot, SpellInfo const* info, uint32 enchantId, StatsWeightCalculator* calculator,
           std::vector<GemRules::Gem> const* gems = nullptr);
 
-// One bot's scroll reads: gear's inputs (the worn score, the band's earning rate, the hours per level) and its copper
-// weight, read once for all of its scrolls
+// One bot's scroll reads: gear's inputs (the worn score, the band's earning rate, the hours per level), its copper
+// weight and the gold it may spend, read once for all of its scrolls
 class ScrollReader
 {
 public:
-    explicit ScrollReader(PlayerbotAI* botAI);
+    // `spendable`: a visit's AuctionRules::Spendable; without it the purse above the kept plan's reserve, before the
+    // first plan above what a visit would keep
+    explicit ScrollReader(PlayerbotAI* botAI, std::optional<uint64> spendable = {});
     ~ScrollReader();
 
     // Where the scroll spell's enchant goes and its worth there (ScrollWorth::Best); piece null when on none
@@ -84,8 +86,10 @@ public:
         Item* piece = nullptr;
         uint8 slot = 0;
         uint32 worth = 0;
+        uint32 bound = 0;  // ScrollWorth::Value::bound: its line's upper price; a gem's is 0
     };
-    Target TargetOf(uint32 spell) const;
+    // `beside`: copper counted with the spendable gold
+    Target TargetOf(uint32 spell, uint64 beside = 0) const;
     // An upgrade item's target and worth: a scroll's (TargetOf), a gem's the gem rule's gain on the piece it gains most
     // on (GemReader::GainOf), worn as long as gear wears that piece (WI22d)
     Target UpgradeOf(ItemTemplate const* proto) const;
@@ -136,7 +140,9 @@ struct ScrollUse
     ScrollVerdict verdict = ScrollVerdict::NoPiece;
 };
 
-// The held scrolls, one per entry: at most one is used at a time, so the next read sees the enchant it put on
+// The held scrolls, one per entry: at most one is used at a time, so the next read sees the enchant it put on. Each is
+// weighed with its typical price beside the purse: a bought scroll lowered the purse it was worth its price to, and
+// would else read as stock
 std::vector<ScrollUse> ScrollUsesOf(PlayerbotAI* botAI, std::vector<Item*> const& scrolls);
 
 // Class combat 2 KD4b (KD.8): the rune a death knight wants on the weapon in the equipment slot, from RuneRules.h by

@@ -782,7 +782,8 @@ inline std::optional<std::size_t> Pick(std::span<Candidate const> candidates, st
 // Questing-2 QS16a: Pick, asking awareness of each creature the pick would return, in Pick's order (QS25b: the most
 // worth per second first), until one is taken (judge: a candidate to its answer; Unasked, a creature it does not ask
 // of, is a take). A left or unknown one keeps its answer for the look and the next by Pick is tried; an object is
-// never asked, nor a candidate twice, so every call ends after at most one answer per candidate
+// never asked, nor a candidate twice, so every call ends after at most one answer per candidate. With none taken, the
+// best of those that can be pulled out of their group is (awareness-supervised AV.53)
 template <typename Judge>
 std::optional<std::size_t> PickJudged(std::span<Candidate> candidates, std::span<QuestOrderOpen const> open,
                                       QuestOrder const& order, NodeView const& view, PickAsk const& ask,
@@ -798,7 +799,10 @@ std::optional<std::size_t> PickJudged(std::span<Candidate> candidates, std::span
         if (candidate.judged == TargetJudgement::Take)
             return at;
     }
-    return std::nullopt;
+    for (Candidate& candidate : candidates)
+        if (candidate.judged == TargetJudgement::Pull)
+            candidate.judged = TargetJudgement::Take;
+    return Pick(candidates, open, order, view, ask);
 }
 
 // Questing-2 QS25b: whether a seek's entries list the kind a pick chose (0: none chosen); a seek that does searches
@@ -1148,20 +1152,16 @@ inline std::vector<std::uint32_t> NoEnderQuests(QuestOrderRun const& run)
     return quests;
 }
 
-// questing-4 QU18: an order's arrival drops the giver skips (skips: giver -> when) of the enders of the hand-ins it
-// expects, so a skip of the trip's rule does not hide them from it; every other skip stays. isEnder(giver, quest):
-// whether the giver ends the quest. Returns how many it dropped
-template <class Skips, class IsEnder>
-std::size_t DropEnderSkips(Skips& skips, QuestOrder const& order, IsEnder&& isEnder)
+// questing-4 QU18: whether the giver ends a quest of a hand-in the order expects. The order's arrival ends that giver's
+// skip, so a skip of the trip's rule does not hide the ender from it; every other skip stays. isEnder(giver, quest):
+// whether the giver ends the quest
+template <class Giver, class IsEnder>
+bool ExpectedEnder(QuestOrder const& order, Giver const& giver, IsEnder&& isEnder)
 {
-    auto const expectedEnder = [&order, &isEnder](auto const& skip)
-    {
-        for (QuestOrderNeed const& need : order.expected)
-            if (need.objective == QuestFields::HAND_IN && isEnder(skip.first, need.quest))
-                return true;
-        return false;
-    };
-    return std::erase_if(skips, expectedEnder);
+    for (QuestOrderNeed const& need : order.expected)
+        if (need.objective == QuestFields::HAND_IN && isEnder(giver, need.quest))
+            return true;
+    return false;
 }
 
 // WQ18b: the takes an order expects are open needs while the bot can still take them (takeable(quest): not in its

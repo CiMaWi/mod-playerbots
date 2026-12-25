@@ -63,6 +63,8 @@ public:
     // A healer of the group is lower and can be given the tool
     virtual bool HealerFirst() { return false; }
     bool Runs();
+    // The bot knows the spell and it is not on cooldown: a rest stands a seated bot up only for a tool it can use
+    bool Ready();
 };
 
 // A knockback scatters what the tank is holding, so a bot in a dungeon or raid leaves it out of its rotation, unless

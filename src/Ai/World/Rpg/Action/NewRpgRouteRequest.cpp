@@ -69,9 +69,13 @@ void LogRouteDecision(Player* bot, HeldTrip const& data, TravelRoute::Result con
         alternatives.Add({"walk_direct", WorldLogFormat::WalkSeconds(yards, bot->GetSpeed(MOVE_RUN))});
     }
     alternatives.Add({"legs", static_cast<float>(legs)});
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Route, legs ? chain.View() : "here",
-                       data.trip.replans || data.trip.spotFails ? "replan" : "search", route.totalSeconds, alternatives,
-                       data.tripId);
+    if (route.roundabout > 0.0f)
+        alternatives.Add({"stone", route.roundabout});
+    char const* const reason = route.roundabout > 0.0f                    ? "no_roundabout"
+                               : data.trip.replans || data.trip.spotFails ? "replan"
+                                                                          : "search";
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Route, legs ? chain.View() : "here", reason,
+                       route.totalSeconds, alternatives, data.tripId);
 }
 
 // The Travel row of a start's rescue (PA160): the off-mesh recovery it took
@@ -88,37 +92,6 @@ char const* StartRescueSource(WorldTravel::OffMeshRecovery recovery)
         default:
             return "start_rescue:no_poly";
     }
-}
-// What the trip's start row says of its first stop (PW10): its area, and for an errand trip the stop's creature (the
-// one that takes a quest, else its vendor, else its trainer) and the quest handed in there. The watch words them
-// ("Going to {who} in {place} to hand in {quest}"); old readers ignore the alternatives
-WorldLogFormat::Alternatives StartStop(PlayerbotAI* botAI, WorldPosition const& dest, uint32 legs)
-{
-    WorldLogFormat::Alternatives fields{{"legs", static_cast<float>(legs)}};
-    WorldPosition at = dest;
-    if (auto const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
-        errands && errands->stop < errands->stops.size())
-    {
-        NewRpgInfo::ErrandStop const& stop = errands->stops[errands->stop];
-        at = stop.pos;
-        uint32 entry = 0;
-        if (!stop.turnIns.empty() && !stop.turnIns.front().enderIsObject)
-        {
-            entry = stop.turnIns.front().ender;
-            fields.Add({"quest", static_cast<float>(stop.turnIns.front().questId)});
-        }
-        else if (stop.vendorEntry)
-            entry = stop.vendorEntry;
-        else if (stop.trainerEntry)
-            entry = stop.trainerEntry;
-        if (entry)
-            fields.Add({"entry", static_cast<float>(entry)});
-    }
-    // By map id: the stop can lie on another map, whose own threads may be running
-    if (sMapMgr->FindMap(at.GetMapId(), 0))
-        if (uint32 const area = sMapMgr->GetAreaId(PHASEMASK_NORMAL, at.GetMapId(), at))
-            fields.Add({"area", static_cast<float>(area)});
-    return fields;
 }
 }  // namespace
 
@@ -350,11 +323,6 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
                   counts.goalNodes, route.expandedNodes, counts.refusedWalks, counts.refusedPlaces, counts.refusedLinks,
                   counts.refusedTakeoffs, counts.flyingRefused, counts.hearthRefused, counts.teleportRefused,
                   counts.noTakeoffHere);
-        // A trip refused at its first ask has its goal too (PA56): its start decision, 0 s and no legs
-        if (TravelLegs::TakeStartRows(data.trip, false).goal)
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "start",
-                               RpgStatus::TripGoal(botAI, data.bindInn), 0.0f, StartStop(botAI, data.dest, 0),
-                               data.tripId);
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Route, "none", TravelRoute::FailureWord(route.failure),
                            static_cast<float>(route.expandedNodes),
                            {{"start_nodes", static_cast<float>(counts.startNodes)},
@@ -370,8 +338,8 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
     TravelLegs::StartRows const startRows = TravelLegs::TakeStartRows(data.trip, true);
     if (startRows.goal)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "start", RpgStatus::TripGoal(botAI, data.bindInn),
-                           route.totalSeconds, StartStop(botAI, data.dest, static_cast<uint32>(route.legs.size())),
-                           data.tripId);
+                           route.totalSeconds,
+                           RpgStatus::StartStop(botAI, data.dest, static_cast<uint32>(route.legs.size())), data.tripId);
     if (startRows.event)
     {
         // The trip's clock starts at its start row, so the ends' seconds span the logged trip (the wait for the

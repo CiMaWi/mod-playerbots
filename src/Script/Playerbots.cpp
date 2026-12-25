@@ -75,6 +75,7 @@
 #include "Matchmaker.h"
 #include "NaturalCast.h"
 #include "NaturalTrace.h"
+#include "NewRpgDoFish.h"
 #include "ObjectiveBoard.h"
 #include "ObjectiveCatalog.h"
 #include "ObjectiveTokens.h"
@@ -245,8 +246,9 @@ void RecordCalculatePath(PathGenerator::PathCall const& call)
 // By the caller (PathGenerator::SetCaller; pathing PA158, the words of SearchBound.h): "CornerPath::FindPath cut
 // <caller>" (a search cut at the node limit), "CornerPath::FindPath bound <caller>" (a bounded caller's search that
 // found no way within the search bound) and "CornerPath::FindPath range <caller>" (a bounded caller over the range:
-// no search ran, and it counts in no other row). Every search also counts in "CornerPath::FindPath by <caller>"
-// (its time) and "CornerPath::FindPath nodes by <caller>".
+// no search ran, and it counts in no other row; a creature's first refused chase, which ends it, counts in
+// "CornerPath::FindPath range answer chase" instead, pathing-2 PB47a). Every search also counts in
+// "CornerPath::FindPath by <caller>" (its time) and "CornerPath::FindPath nodes by <caller>".
 void RecordCornerSearch(PathGenerator::CornerSearch const& search)
 {
     namespace CP = Acore::CornerPath;
@@ -294,7 +296,10 @@ void RecordCornerSearch(PathGenerator::CornerSearch const& search)
     std::size_t const caller = std::size_t(search.caller);
     if (search.refused)
     {
-        if (PerformanceData* data = KeptCallerRow(rangeRows[caller], "range", search.caller))
+        static std::atomic<PerformanceData*> answerRows[CP::CALLER_COUNT]{};
+        PerformanceData* const data = search.answer ? KeptCallerRow(answerRows[caller], "range answer", search.caller)
+                                                    : KeptCallerRow(rangeRows[caller], "range", search.caller);
+        if (data)
             data->Record(0);
 
         return;
@@ -563,9 +568,13 @@ public:
 
     void OnPlayerBeforeLogout(Player* player) override
     {
-        // A bot's mailbox or bank visit ends with its row while its AI is still there (any logout path)
+        // A bot's mailbox or bank visit and its fishing trip end with their row while its AI is still there (any logout
+        // path); the core saves the character after this hook, so the weapons are saved in hand
         if (PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player))
+        {
             BankMail::EndVisits(botAI, BankMail::VisitEnd::Logout);
+            NewRpgDoFishAction::OnLogout(botAI);
+        }
 
         WorldLog::WriteLogoutCarry(player);
 
@@ -831,8 +840,6 @@ public:
 
         if (playerbotMgr != nullptr && channel->GetFlags() & 0x18)
             playerbotMgr->HandleCommand(type, command);
-
-        sRandomPlayerbotMgr.HandleCommand(type, command, player);
 
         return true;
     }

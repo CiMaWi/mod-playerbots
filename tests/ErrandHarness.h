@@ -21,6 +21,7 @@
 #include "ErrandRules.h"
 #include "FailedAttemptRules.h"
 #include "RuneRules.h"
+#include "SessionRules.h"
 #include "UnspentRules.h"
 #include "UpkeepNeedRules.h"
 
@@ -2823,8 +2824,9 @@ constexpr uint32_t SUPPLY_VENDOR = 105;  // trade supplies, 70 yd off the square
 constexpr uint32_t TOWN_ROUTE_VENDOR = 106;  // a vendor on the bot's route, 50 yd out, far from the town
 constexpr uint32_t TOWN_POINTS_SMALL = 5;
 constexpr uint32_t TOWN_POINTS_LARGE = 40;
-constexpr uint32_t TOWN_HELD_CASTS = 2;    // the bags hold the reagents of this many casts
-constexpr uint32_t TOWN_HOUSE_CASTS = 50;  // the house lists this many casts' units within the buy lines' ceilings
+constexpr uint32_t TOWN_HELD_CASTS = 2;        // the bags hold the reagents of this many casts
+constexpr uint32_t TOWN_STEP_HOUSE_CASTS = 6;  // the step check's house: this many casts' units
+constexpr uint32_t TOWN_HOUSE_CASTS = 50;      // the house lists this many casts' units within the buy lines' ceilings
 
 // A crafter of the print: its line's next craft (harness values: orange, a point a cast), the station it needs and its
 // reagents: units a cast, a house unit's price within the ceiling, a vendor's (0: no vendor sells it), units banked
@@ -3118,14 +3120,17 @@ inline void TownTried(std::vector<Check>& checks)
     seller.Craft.Line.Reagents[0].VendorCopper = seller.Craft.Line.Reagents[0].VendorCopper ? 0 : 1;
     ErrandSnapshot station = tried;
     station.Craft.Line.Carried = !station.Craft.Line.Carried;
+    ErrandSnapshot rank = tried;  // the trainer of the next rank is on the trip, or it is learned (economy ED11a)
+    rank.Craft.Line.RankBy = 3101;
     bool const all = lifts("skill", skill) && lifts("unit", unit) && lifts("bank", bank) && lifts("lot", lot) &&
-                     lifts("offer", offer) && lifts("vendor", seller) && lifts("station", station);
+                     lifts("offer", offer) && lifts("vendor", seller) && lifts("station", station) &&
+                     lifts("rank", rank);
     ErrandSnapshot clock = tried;
     ++clock.Craft.Line.LagPoints;
     clock.Craft.Line.SpendCopper += 100;
     clock.FreeSlots += 1;
     Add(checks,
-        "town (EC61): a skill point, a new unit, a delivered lot, a changed offer and a station each lift it "
+        "town (EC61): a skill point, a new unit, a delivered lot, a changed offer, a station and a rank each lift it "
         "(control: a grown lag, more gold and, without bags_full, more room do not)",
         all && CraftTownOf(clock).Cause == CraftCause::Tried, "kept:" + kept);
 
@@ -3191,6 +3196,33 @@ inline void TownTried(std::vector<Check>& checks)
 }
 
 // The town run's rules (economy EC15a, PLAN 4 point 5), each with its control
+// Economy-2 ED4: a green bought at the stop's auction visit is taken from the mail and disenchanted there
+inline void TownPurchases(std::vector<Check>& checks)
+{
+    auto const is = [](StopParts const& parts, bool mail, bool craft, bool post, int tried)
+    { return parts.Mail == mail && parts.Craft == craft && parts.PostDue == post && parts.Tried == tried; };
+    auto const text = [](StopParts const& parts)
+    {
+        return "mail " + std::to_string(parts.Mail) + " craft " + std::to_string(parts.Craft) + " post " +
+               std::to_string(parts.PostDue) + " tried " + std::to_string(parts.Tried);
+    };
+    auto const check = [&](char const* name, StopParts const& got, bool mail, bool craft, bool post, int tried)
+    { Add(checks, name, is(got, mail, craft, post, tried), text(got)); };
+
+    check("town: a green bought at a stop with mail and no craft crafts there",
+          AfterPurchases({true, false, false, 0}, false, true), true, true, false, 0);
+    check("town: a green bought at a stop with neither mail nor craft takes both",
+          AfterPurchases({false, false, false, 0}, false, true), true, true, false, 0);
+    check("town: a green bought at the post visit takes the mail and crafts again, and posts no more",
+          AfterPurchases({false, false, false, 3}, false, true), true, true, false, 0);
+    check("town: a green bought before the crafts keeps their post",
+          AfterPurchases({false, true, true, 0}, false, true), true, true, true, 0);
+    check("town: nothing bought leaves the stop as planned", AfterPurchases({false, true, false, 2}, false, false),
+          false, true, false, 2);
+    check("town: sale inputs take the mail, the crafts and the post",
+          AfterPurchases({false, false, false, 2}, true, false), true, true, true, 0);
+}
+
 inline void TownVisit(std::vector<Check>& checks)
 {
     TownCrafter const& tailor = TownCrafters()[0];
@@ -3293,6 +3325,217 @@ inline void TownVisit(std::vector<Check>& checks)
         TripOpened(town) && PlanHasKind(town, ErrandKind::Craft) && !TripOpened(bareTrip) &&
             !PlanHasKind(bareTrip, ErrandKind::Craft),
         Describe(town) + "; nothing: " + Describe(bareTrip));
+
+    // ED5a: a cast gives the server's skill-up step. The bags and the house hold the bars of a few casts at a smith at
+    // skill 50 (yellow 70): at a step of 1 their points do not pay the run, at 2 they do
+    auto const stepped = [&smith](std::uint32_t step)
+    {
+        ErrandSnapshot bot = TownAfter(smith, TOWN_POINTS_LARGE);
+        bot.Craft.Line.PointsPerCast = SessionRules::CraftPoints(50, 150, 70, 90, 1, step);
+        bot.Craft.Line.Reagents[0].HouseUnits = TOWN_STEP_HOUSE_CASTS * smith.Reagents[0].PerCast;
+        return bot;
+    };
+    ErrandSnapshot const one = stepped(1);
+    ErrandSnapshot const two = stepped(2);
+    TripPlan const oneTrip = Plan(one, Request(one), TripProviders());
+    TripPlan const twoTrip = Plan(two, Request(two), TripProviders());
+    Add(checks, "town: a skill-up step of 2 makes a run pay that a step of 1 refuses (ED5a)",
+        !TripOpened(oneTrip) && TownCause(one, oneTrip) == "detour_not_worth" && TripOpened(twoTrip) &&
+            CraftAfterItsSupply(twoTrip),
+        "step 1: " + TownRow(one, TripProviders(), oneTrip, TownCause(one, oneTrip)) +
+            "; step 2: " + TownRow(two, TripProviders(), twoTrip, TownCause(two, twoTrip)));
+
+    // ED5c: the run buys for all its casts, not for the path's short stretch: a smith at 50 of 75 (2662 takes 4 bars,
+    // yellow 50, grey 90, a step of 2), 60 bars listed in lots of 20, a path line of 16
+    AuctionRules::BuyLine const stretch = AuctionRules::PathLine(2840, 16, 10, 0, {1.0f, 1.0f}, 0, 0);
+    auto const smithRun = [&buys, &stretch](std::uint32_t lag, std::uint32_t yellow, std::uint64_t gold,
+                                            std::vector<std::uint32_t> const& lotCopper)
+    {
+        ErrandSnapshot bot = buys;
+        CraftLine& line = bot.Craft.Line;
+        line.Recipe = 2662;
+        line.Skill = 50;
+        line.Cap = 75;
+        line.LagPoints = lag;
+        line.SpendCopper = gold;
+        SetPoints(line, yellow, yellow + 40, 2);
+        line.Reagents = {{2840, 4}};
+        AuctionIndex::CurrentOffers offers;
+        for (std::uint32_t const copper : lotCopper)
+        {
+            AuctionIndex::OfferLine& lot = offers.cheapest.emplace_back();
+            lot.count = 20;
+            lot.buyout = copper;
+            lot.houseId = 2;
+        }
+        FillHouse(line, line.Reagents[0], stretch, offers, 2);
+        return CraftTownOf(bot);
+    };
+    auto const runText = [](CraftTown const& run)
+    {
+        return std::to_string(run.Casts) + " casts, " + std::to_string(run.BuyCopper) + " c, " +
+               std::to_string(run.Points) + " points";
+    };
+    std::vector<std::uint32_t> const threeLots = {100, 100, 100};
+    CraftTown const allCasts = smithRun(25, 50, 100000, threeLots);
+    Add(checks, "town (ED5c): 60 bars listed and a stretch's want of 16 give the run's 13 casts, 52 bars at 5 c",
+        allCasts.Casts == 13 && allCasts.BuyCopper == 52 * 5, runText(allCasts));
+    CraftTown const orange = smithRun(25, 80, 100000, threeLots);
+    Add(checks, "town (ED5c): the run's points fade with the colour (control: an orange recipe gives 2 a cast)",
+        std::abs(allCasts.Points - 19.5f) < 0.3f && orange.Casts == 13 && orange.Points == 25.0f &&
+            smithRun(24, 80, 100000, {100, 100}).Points == 20.0f,
+        runText(allCasts) + "; orange " + runText(orange));
+    CraftTown const poorRun = smithRun(25, 50, 100, threeLots);
+    CraftTown const dearRun = smithRun(25, 50, 100000, {100, 100, 300});
+    CraftTown const smallRun = smithRun(3, 50, 100000, threeLots);
+    Add(checks,
+        "town (ED5c): gold for 20 bars gives 5 casts, a lot over the ceiling is not counted (10 casts), 3 "
+        "points of lag give 2 casts",
+        poorRun.Casts == 5 && dearRun.Casts == 10 && smallRun.Casts == 2 && smallRun.BuyCopper == 8 * 5,
+        runText(poorRun) + "; " + runText(dearRun) + "; " + runText(smallRun));
+
+    // ED5a: the next craft lacks a part the bot makes itself (a jeweller at skill 1: the ring takes 2 wires, a wire 2
+    // bars, 8 bars at the house, 2 rings on the path): the run makes the part. Controls: a part that gives no point and
+    // one whose material nobody sells leave the ring its cause; wires in the bags, or at the house, keep the ring
+    constexpr uint32_t RING = 25493;
+    constexpr uint32_t WIRE_CRAFT = 25255;
+    constexpr uint32_t WIRE = 20816;
+    constexpr uint32_t BAR = 2840;
+    constexpr uint32_t RING_CASTS = 2;
+    CraftLine ring = buys.Craft.Line;
+    ring.Recipe = RING;
+    ring.LagPoints = 29;
+    ring.PointsPerCast = 2.0f;
+    ring.Reagents = {{WIRE, 2}};
+    CraftLine wire = ring;
+    wire.Recipe = WIRE_CRAFT;
+    wire.Part.Item = WIRE;
+    wire.Reagents = {{BAR, 2, 0, 0, 0, 8, 5}};
+    auto const runs = [&buys](CraftLine const& line)
+    {
+        ErrandSnapshot bot = buys;
+        bot.Craft.Line = line;
+        return CraftTownOf(bot);
+    };
+    CraftLine const chosen = RunCraftOf(ring, RING_CASTS, {wire});
+    CraftTown const wireRun = runs(chosen);
+    CraftLine grey = wire;
+    grey.PointsPerCast = 0.0f;
+    CraftLine unsold = wire;
+    unsold.Reagents[0].HouseUnits = 0;
+    CraftLine ringHeld = ring;
+    ringHeld.Reagents[0].Bags = 2;
+    CraftLine ringListed = ring;
+    ringListed.Reagents[0].HouseUnits = 2;
+    CraftLine ringStone = ringHeld;  // the wire is there, another reagent is not: more wire brings no ring
+    ringStone.Reagents.push_back({2835, 1});
+    CraftLine const greyLine = RunCraftOf(ring, RING_CASTS, {grey});
+    CraftLine const unsoldLine = RunCraftOf(ring, RING_CASTS, {unsold});
+    auto const refusedRing = [&runs](CraftLine const& line)
+    { return line.Recipe == RING && !line.Part.For && runs(line).Cause == CraftCause::NothingBuyable; };
+    Add(checks, "town (ED5a): a run makes the part the next craft lacks and the bot makes itself",
+        runs(ring).Cause == CraftCause::NothingBuyable && chosen.Recipe == WIRE_CRAFT && wireRun.Casts == 4 &&
+            wireRun.Auction && RunCraftOf(ring, RING_CASTS, {grey, wire}).Recipe == WIRE_CRAFT,
+        "craft " + std::to_string(chosen.Recipe) + ", " + CraftCauseWord(wireRun.Cause) + ", " +
+            std::to_string(wireRun.Casts) + " casts");
+    Add(checks,
+        "town (ED5a): the next craft stays the run's: a part without a point, or whose material nobody sells "
+        "(nothing_buyable); the part held or listed; the part held and another reagent lacking",
+        refusedRing(greyLine) && refusedRing(unsoldLine) && RunCraftOf(ringHeld, RING_CASTS, {wire}).Recipe == RING &&
+            RunCraftOf(ringListed, RING_CASTS, {wire}).Recipe == RING &&
+            refusedRing(RunCraftOf(ringStone, RING_CASTS, {wire})),
+        std::string("no point: ") + CraftCauseWord(runs(greyLine).Cause) +
+            "; unsold: " + CraftCauseWord(runs(unsoldLine).Cause));
+
+    // ED5d: a pigment nobody offers is wanted as its herbs: Moonglow Ink takes 2 pigments, 5 herbs give 6, 35 points of
+    // lag at 2 a cast
+    constexpr uint32_t INK = 52843;
+    constexpr uint32_t PIGMENT = 39151;
+    constexpr uint32_t HERB = 2449;
+    CraftLine ink = ring;
+    ink.Recipe = INK;
+    ink.LagPoints = 35;
+    ink.Reagents = {{PIGMENT, 2}};
+    auto const herbs = [&ink](uint32_t bags, uint32_t listed)
+    {
+        CraftLine line = ink;
+        line.Reagents = {{HERB, 2, bags, 0, 0, listed, 5, 0, PIGMENT, 5, 6.0}};
+        return line;
+    };
+    auto const inkOf = [](CraftLine const& next, std::vector<CraftLine> const& milled)
+    {
+        std::size_t const at = MilledCraftOf(next, milled);
+        return at < milled.size() ? milled[at] : next;
+    };
+    auto const inkText = [&runText](CraftTown const& run) { return runText(run) + " " + CraftCauseWord(run.Cause); };
+    CraftLine const chosenInk = inkOf(ink, {herbs(0, 0), herbs(0, 40)});
+    CraftReagent const& herb = chosenInk.Reagents[0];
+    CraftTown const inkRun = runs(chosenInk);
+    Add(checks, "town (ED5d): an ink without a pigment and its herb are one run: 18 casts, 6 mills, 30 herbs at 5 c",
+        inkRun.Casts == 18 && inkRun.BuyCopper == 150 && inkRun.Auction && herb.Takes && MillCasts(herb, 18) == 6 &&
+            RunUnits(18, herb) == 30,
+        inkText(inkRun));
+    CraftTown const fewHerbs = runs(inkOf(ink, {herbs(0, 20)}));
+    CraftTown const heldHerbs = runs(inkOf(ink, {herbs(30, 0)}));
+    Add(checks, "town (ED5d): 20 listed herbs give 12 casts; 30 held ones give 18 and nothing is bought",
+        fewHerbs.Casts == 12 && fewHerbs.BuyCopper == 100 && heldHerbs.Casts == 18 && !heldHerbs.BuyCopper &&
+            !heldHerbs.Auction,
+        inkText(fewHerbs) + "; held " + inkText(heldHerbs));
+    CraftLine inkHeld = ink;
+    inkHeld.Reagents[0].Bags = 2;
+    CraftLine inkListed = ink;
+    inkListed.Reagents[0].HouseUnits = 2;
+    CraftLine inkVial = ink;  // another reagent lacks too: the herb brings no ink
+    inkVial.Reagents.push_back({3371, 1});
+    CraftLine vialHerbs = herbs(0, 40);
+    vialHerbs.Reagents.push_back({3371, 1});
+    Add(checks,
+        "town (ED5d): no herb, fewer than a cast mills or another reagent lacking: nothing_buyable; a pigment held or "
+        "listed: the ink's own run, no mill",
+        runs(inkOf(ink, {herbs(0, 0)})).Cause == CraftCause::NothingBuyable &&
+            runs(inkOf(ink, {herbs(4, 0)})).Cause == CraftCause::NothingBuyable &&
+            runs(inkOf(inkVial, {vialHerbs})).Cause == CraftCause::NothingBuyable &&
+            !inkOf(inkHeld, {herbs(0, 40)}).Reagents[0].Takes && !inkOf(inkListed, {herbs(0, 40)}).Reagents[0].Takes,
+        std::string("no herb: ") + CraftCauseWord(runs(inkOf(ink, {herbs(0, 0)})).Cause));
+    CraftLine dearHerbs = herbs(0, 60);
+    dearHerbs.Reagents[0].HouseCopper = 50;
+    dearHerbs.SpendCopper = 300;
+    CraftLine cheapHerbs = herbs(0, 20);
+    cheapHerbs.SpendCopper = 300;
+    CraftTown const mostCasts = runs(inkOf(ink, {herbs(5, 0), herbs(0, 60)}));
+    CraftTown const goldBound = runs(inkOf(ink, {dearHerbs, cheapHerbs}));
+    CraftTown const heldFirst = runs(inkOf(ink, {herbs(0, 60), herbs(30, 0)}));
+    Add(checks,
+        "town (ED5d): of two herbs the one with the most casts the gold allows is milled, at equal casts the cheaper: "
+        "60 listed before 5 held, 20 cheap before 60 dear, 30 held before 60 listed",
+        mostCasts.Casts == 18 && goldBound.Casts == 12 && heldFirst.Casts == 18 && !heldFirst.BuyCopper,
+        inkText(mostCasts) + "; " + inkText(goldBound) + "; " + inkText(heldFirst));
+    // The visit and the claim. The house has no pigment, so a line for it would cut the run's casts to none
+    CraftReagent const milled = herbs(0, 40).Reagents[0];
+    Add(checks,
+        "town (ED5d): the run claims 30 herbs and 36 pigments, the herbs until the mill, and buys herbs alone; 20 "
+        "herbs "
+        "held leave 12 casts",
+        RunKeeps(18, HERB, 2, milled, false) == 30 && RunKeeps(18, PIGMENT, 2, milled, false) == 36 &&
+            RunKeeps(18, HERB, 2, milled, true) == 0 && RunKeeps(18, PIGMENT, 2, milled, true) == 36 &&
+            RunBuys(18, HERB, 2, milled, false) == 30 && RunBuys(18, PIGMENT, 2, milled, false) == 0 &&
+            RunBuys(18, PIGMENT, 2, {}, false) == 36 && MillGives(milled, 20) / 2 == 12 && MillGives(milled, 4) == 0,
+        std::to_string(RunKeeps(18, HERB, 2, milled, false)) + " herbs kept, " +
+            std::to_string(RunBuys(18, PIGMENT, 2, milled, false)) + " pigments bought, " +
+            std::to_string(MillGives(milled, 20)) + " pigments of 20 herbs");
+
+    // ED5a: the parts stay claimed from the sale for the path's next craft: by the planned run, and after it while that
+    // craft is still the next (a trip without a run, a further part run refused); its own run claims them itself
+    CraftPart const made = KeptPart({}, chosen, true);
+    CraftLine other = ring;
+    other.Recipe = 26925;
+    auto const claims = [](CraftPart const& part)
+    { return part.For == RING && part.Item == WIRE && part.Units == 2 * RING_CASTS; };
+    Add(checks, "town (ED5a): a part is claimed for the next craft until that craft runs or is no longer the next",
+        claims(made) && claims(KeptPart(made, ring, false)) && claims(KeptPart(made, chosen, false)) &&
+            !KeptPart(made, ring, true).Item && !KeptPart(made, other, false).Item && !KeptPart(made, {}, false).Item &&
+            !KeptPart({}, chosen, false).Item,
+        std::to_string(made.Units) + " units of " + std::to_string(made.Item) + " for " + std::to_string(made.For));
 
     // The refusal's cause. Control: the full run has none and makes the lag's 40 casts; a station craft without a town
     // makes what its bags hold
@@ -3496,6 +3739,56 @@ inline void TownVisit(std::vector<Check>& checks)
         "taught:" + TownSteps(taughtTrip) + "; no learn: " + CraftCauseWord(CraftTownOf(noLearn).Cause) +
             TownSteps(noLearnTrip) + "; other learn:" + TownSteps(otherTrip) +
             "; no trainer:" + TownSteps(unreachedTrip));
+
+    // ED11a: a smith whose craft gives 2 points a cast, reference 100, bars for more than 25 casts at the house: the
+    // run makes no cast past the skill cap, the bot's own or that of the rank the trip learns first
+    constexpr uint32_t RANK = 2020;
+    constexpr uint32_t REFERENCE = 100;
+    auto const smithAt = [](uint32_t skill, uint32_t max, uint32_t rankCap)
+    {
+        ErrandSnapshot bot = TownAfter(TownCrafters()[1], SessionRules::Lag(REFERENCE, skill));
+        bot.Craft.Spell = 0;
+        CraftLine& line = bot.Craft.Line;
+        line.Skill = skill;
+        LimitToCap(line, max, rankCap ? TripRank{RANK, rankCap} : TripRank{});
+        line.PointsPerCast = SessionRules::CraftPoints(skill, line.Cap, 90, 130, 1, 2);
+        if (rankCap)
+            bot.Profession = {RANK, true};
+        return bot;
+    };
+    auto const withTrainer = [](ErrandSnapshot bot)
+    {
+        bot.Stops.push_back({PROFESSION_TRAINER, At(450.0f, 0.0f), SERVICE_PROFESSION_TRAINER});
+        return bot;
+    };
+    auto const ranksFirst = [](TripPlan const& plan)
+    {
+        std::size_t const rank = StepOfKind(plan, ErrandKind::Profession);
+        std::size_t const craft = StepOfKind(plan, ErrandKind::Craft);
+        return rank != none && craft != none && rank < craft;
+    };
+    ErrandSnapshot const ownCap = smithAt(50, 75, 0);
+    ErrandSnapshot const ranked = withTrainer(smithAt(50, 75, 150));
+    ErrandSnapshot const capped = withTrainer(smithAt(75, 75, 150));
+    ErrandSnapshot const farRank = smithAt(75, 75, 150);
+    CraftTown const plainRun = CraftTownOf(ownCap);
+    Add(checks, "town (ED11a): a smith at 50 of 75 makes the 13 casts that give a point, not the lag's 25",
+        plainRun.Casts == 13 && plainRun.Points == 25.0f && !ownCap.Craft.Line.RankBy,
+        std::to_string(plainRun.Casts) + " casts, " + std::to_string(plainRun.Points) + " points");
+    TripPlan const rankedTrip = Plan(ranked, Request(ranked), TripProviders());
+    Add(checks, "town (ED11a): with the next rank on the trip it makes 25, after the trainer",
+        CraftTownOf(ranked).Casts == 25 && ranksFirst(rankedTrip),
+        std::to_string(CraftTownOf(ranked).Casts) + " casts;" + TownSteps(rankedTrip));
+    TripPlan const cappedTrip = Plan(capped, Request(capped), TripProviders());
+    TripPlan const farTrip = Plan(farRank, Request(farRank), TripProviders());
+    Add(checks,
+        "town (ED11a): at 75 of 75 the trip's rank opens the run, after the trainer (controls: no trainer in reach, no "
+        "craft; no rank, no_recipe with its lag)",
+        CraftTownOf(capped).Casts == 13 && ranksFirst(cappedTrip) && !PlanHasKind(farTrip, ErrandKind::Craft) &&
+            CraftTownOf(smithAt(75, 75, 0)).Cause == CraftCause::NoRecipe &&
+            smithAt(75, 75, 0).Craft.Line.LagPoints == 25,
+        std::to_string(CraftTownOf(capped).Casts) + " casts, " + CraftCauseWord(CraftTownOf(capped).Cause) + ";" +
+            TownSteps(cappedTrip) + "; no trainer:" + TownSteps(farTrip));
 }
 
 // ---- The record of failed attempts at the trip start (NR9; NR8: stops planned where a trip had just died) ----
@@ -3881,6 +4174,7 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     TownVisitBefore(checks);
     TownVisitAfter(checks);
     TownVisit(checks);
+    TownPurchases(checks);
     TownTried(checks);
     TameTrip(checks);
     StableTrip(checks);

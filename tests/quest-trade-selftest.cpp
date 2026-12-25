@@ -197,6 +197,14 @@ void Prices()
     Check(total <= 999, "all units together never cost more than the quest is worth");
 }
 
+void Lacking()
+{
+    Check(UnitsLacking(4, 4, 4, 0) == 4, "an item held only for a guild order is lacking (ED11a)");
+    Check(UnitsLacking(4, 6, 4, 0) == 2 && UnitsLacking(4, 4, 0, 0) == 0 && UnitsLacking(4, 4, 4, 3) == 1,
+          "the units beyond the order's and those in the mail count");
+    Check(UnitsLacking(4, 2, 5, 1) == 3 && UnitsLacking(4, 0, 0, 9) == 0, "an order for more than the bags hold");
+}
+
 void Taking()
 {
     std::vector<Lack> const lacks{{1, 10, 50, 5}};
@@ -217,6 +225,7 @@ int main()
     Partners();
     HandedOut();
     Prices();
+    Lacking();
     Taking();
     std::printf("quest-trade: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

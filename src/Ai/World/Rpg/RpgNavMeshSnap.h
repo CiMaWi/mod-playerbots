@@ -34,9 +34,10 @@ enum class Result : uint8
     None      // no walkable poly within the box
 };
 
-// Searches `across` yd to each side and `vertical` yd up and down; `include` NAV_GROUND alone leaves water out
+// Searches `across` yd to each side and `vertical` yd up and down; `include` NAV_GROUND alone leaves water out, and a
+// liquid that hurts counts only where it is named
 inline Result Nearest(Map* map, float& x, float& y, float& z, float across, float vertical,
-                      uint16 include = NAV_GROUND | NAV_WATER)
+                      uint16 include = NAV_GROUND | NAV_EVENT_FLOOR | NAV_WATER)
 {
     if (!map)
         return Result::Unknown;
@@ -56,7 +57,7 @@ inline Result Nearest(Map* map, float& x, float& y, float& z, float across, floa
 
     dtQueryFilter filter;
     filter.setIncludeFlags(include);
-    filter.setExcludeFlags(TravelWalk::BOT_EXCLUDE_FLAGS);
+    filter.setExcludeFlags(static_cast<uint16>(TravelWalk::BOT_EXCLUDE_FLAGS & ~include));
     float const extents[3] = {across, vertical, across};
     dtPolyRef poly = 0;
     float nearest[3] = {0.0f, 0.0f, 0.0f};
@@ -126,7 +127,7 @@ inline std::vector<WorldTravel::FloorPlace> FloorsNear(Map* map, float x, float 
     float const point[3] = {y, z, x};
     float const extents[3] = {reach, reach, reach};
     dtQueryFilter filter;
-    filter.setIncludeFlags(NAV_GROUND | NAV_WATER);
+    filter.setIncludeFlags(NAV_GROUND | NAV_EVENT_FLOOR | NAV_WATER);
     filter.setExcludeFlags(TravelWalk::BOT_EXCLUDE_FLAGS);
     Pieces pieces(*query, *tables, point, reach);
     query->queryPolygons(point, extents, &filter, &pieces);
@@ -160,7 +161,7 @@ inline Miss ClassifyMiss(Map* map, float x, float y, float z, float reach, float
 
     float const point[3] = {y, z, x};
     dtQueryFilter steepOk;
-    steepOk.setIncludeFlags(NAV_GROUND | NAV_WATER | NAV_GROUND_STEEP);
+    steepOk.setIncludeFlags(NAV_GROUND | NAV_EVENT_FLOOR | NAV_WATER | NAV_GROUND_STEEP);
     steepOk.setExcludeFlags(static_cast<uint16>(TravelWalk::BOT_EXCLUDE_FLAGS & ~NAV_GROUND_STEEP));
     float const box[3] = {reach, reach, reach};
     dtPolyRef poly = 0;
@@ -174,7 +175,7 @@ inline Miss ClassifyMiss(Map* map, float x, float y, float z, float reach, float
         miss.steep = true;
 
     dtQueryFilter bots;
-    bots.setIncludeFlags(NAV_GROUND | NAV_WATER);
+    bots.setIncludeFlags(NAV_GROUND | NAV_EVENT_FLOOR | NAV_WATER);
     bots.setExcludeFlags(TravelWalk::BOT_EXCLUDE_FLAGS);
     float const tall[3] = {reach, tallVertical, reach};
     poly = 0;
@@ -201,7 +202,7 @@ inline bool HoldsFloor(Map* map, float x, float y, float z, float across, float 
     float const point[3] = {y, z, x};
     float const extents[3] = {across, vertical, across};
     dtQueryFilter filter;
-    filter.setIncludeFlags(NAV_GROUND | NAV_WATER);
+    filter.setIncludeFlags(NAV_GROUND | NAV_EVENT_FLOOR | NAV_WATER);
     filter.setExcludeFlags(TravelWalk::BOT_EXCLUDE_FLAGS);
     dtPolyRef poly = 0;
     int count = 0;
@@ -224,7 +225,7 @@ inline float ObjectLift(Map* map, StandRules::Target const& target)
     float const centre[3] = {target.y, target.z + half, target.x};
     float const extents[3] = {StandRules::OBJECT_FLOOR_ACROSS_YARDS, half, StandRules::OBJECT_FLOOR_ACROSS_YARDS};
     dtQueryFilter filter;
-    filter.setIncludeFlags(NAV_GROUND | NAV_WATER);
+    filter.setIncludeFlags(NAV_GROUND | NAV_EVENT_FLOOR | NAV_WATER);
     filter.setExcludeFlags(TravelWalk::BOT_EXCLUDE_FLAGS);
     constexpr int MOST = 16;
     dtPolyRef polys[MOST];
