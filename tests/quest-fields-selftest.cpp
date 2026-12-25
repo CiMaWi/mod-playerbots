@@ -944,6 +944,13 @@ void Steps()
           "steps: the take counts nothing itself at the giver");
 }
 
+// The take rule the generated logs are held to: a quest Take::May allows, with a giver the bot takes it at, gives one
+// need if it has a worth (TakeNeed gives none for a quest that counts for nothing)
+bool TakeRuled(bool refused, bool giver, float worth, std::size_t mine)
+{
+    return mine == (!refused && giver && worth > 0.0f ? 1u : 0u);
+}
+
 // WQ17b: an explore with a place in the index gives a need that carries it, one without a need without a place; the
 // takes are the quests given near the bot that the rules allow, at their givers
 void PlacesAndTakes()
@@ -1015,6 +1022,33 @@ void PlacesAndTakes()
     QuestIndex const row = QuestIndex::Build(wide);
     Check(TakeCandidates(row, MAP_A, Mid(0), Mid(0), 150.0f) == std::vector<std::uint32_t>{200},
           "take candidates: of givers a hundred yards apart only the one within the radius");
+
+    // WQC10, log 481 of seed 20261124 at module 40561370: a quest that pays money and no experience, its first giver
+    // hostile to the bot's side and its second usable
+    QuestRecord unpaid = MakeQuest(22, 0, {});
+    unpaid.minLevel = 25;
+    unpaid.level = 27;
+    unpaid.copperReward = 3538;
+    QuestGather money;
+    money.quests = {unpaid};
+    QuestPlace hostile = near;
+    hostile.entry = 703;
+    hostile.hostileTo = 2;
+    QuestPlace friendly = near;
+    friendly.entry = 706;
+    money.places = {hostile, friendly};
+    money.relations = {{22, 703, false, false}, {22, 706, false, false}};
+    QuestIndex const paid = QuestIndex::Build(money);
+    std::vector<std::uint32_t> const allowed = TakeFixture::Answer(paid, ORC, 1, 28, {}, {});
+    Take::Facts orc;
+    orc.race = ORC;
+    orc.level = 28;
+    orc.takeable = allowed;
+    std::array<std::uint32_t, 1> const only = {22};
+    bool const refused = Take::May(*paid.Find(22), orc).has_value();
+    std::size_t const given = TakeNeeds(paid, orc, MAP_A, only, Pricing{}).size();
+    Check(!refused && TakeRuled(refused, true, QuestWorth(*paid.Find(22), Pricing{}, paid), given),
+          "takes: a quest that pays no experience has no worth and gives no need");
 }
 
 // WQ17b: the generated worlds again (their own stream of the seed) with givers, the take rules' fields and objective
@@ -1090,8 +1124,8 @@ void GeneratedSteps(std::uint32_t seed)
     Invariant handIn{"a ready quest's hand-in counts at least one of its credits"};
     Invariant takeLog{"a quest in the log gives no take"};
     Invariant takeRule{
-        "a quest Take::May refuses gives no need, one it allows with a giver on the map it takes at (LT1a2) exactly "
-        "one"};
+        "a quest Take::May refuses gives no need, one it allows that has a worth, with a giver on the map it takes at "
+        "(LT1a2), exactly one"};
     std::size_t takeCount = 0;
     std::size_t refusedCount = 0;
     for (std::size_t logIndex = 0; logIndex < LOGS; ++logIndex)
@@ -1187,7 +1221,8 @@ void GeneratedSteps(std::uint32_t seed)
             }
             std::optional<Take::Reason> const why = Take::May(quest, strict);
             refusedCount += why ? 1 : 0;
-            takeRule.Note(why ? mine == 0 : mine == (giver ? 1u : 0u), logIndex, "quest " + std::to_string(quest.id));
+            takeRule.Note(TakeRuled(why.has_value(), giver, QuestWorth(quest, pricing, w.index), mine), logIndex,
+                          "quest " + std::to_string(quest.id));
             if (std::binary_search(inLog.begin(), inLog.end(), quest.id))
                 takeLog.Note(mine == 0, logIndex, "quest " + std::to_string(quest.id));
 
