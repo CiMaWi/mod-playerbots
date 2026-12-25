@@ -1075,40 +1075,6 @@ NewRpgBaseAction::PlaceAnswer NewRpgBaseAction::QuestPlaces(uint32 questId, std:
     return places.empty() ? PlaceAnswer::None : PlaceAnswer::Found;
 }
 
-bool NewRpgBaseAction::HasQuestPlace(uint32 questId)
-{
-    // A pick keeps to quests with a place within QUEST_PICK_YARDS, as the POI filter did; once ordered, the executor
-    // walks to its place at any distance on the map (a long walk is a trip, GoTo)
-    std::vector<QuestDestination> places;
-    return QuestPlaces(questId, places) == PlaceAnswer::Found &&
-           bot->GetDistance2d(places.front().pos.GetPositionX(), places.front().pos.GetPositionY()) < QUEST_PICK_YARDS;
-}
-
-bool NewRpgInternal::StartOrderedQuest(PlayerbotAI* botAI, Player* bot, uint32 questId)
-{
-    Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
-    QuestStatus const questStatus = bot->GetQuestStatus(questId);
-    if (!quest || (questStatus != QUEST_STATUS_INCOMPLETE && questStatus != QUEST_STATUS_COMPLETE))
-    {
-        LOG_INFO("playerbots", "[Route] {} quest {} not in the log", bot->GetName(), questId);
-        return false;
-    }
-    // What the bot was doing when the order came: the engine, its target, its move
-    AiObjectContext* const context = botAI->GetAiObjectContext();
-    Unit* const target = context->GetValue<Unit*>("current target")->Get();
-    LastMovement const& lastMove = context->GetValue<LastMovement&>("last movement")->Get();
-    LOG_INFO("playerbots", "[Route] {} quest {} ordered: engine {}, target {} {:.1f} yd, moving {}, move prio {}",
-             bot->GetName(), questId, botAI->GetState() == BOT_STATE_COMBAT ? "combat" : "noncombat",
-             target ? target->GetEntry() : 0, target ? bot->GetDistance(target) : 0.0f, bot->isMoving() ? 1 : 0,
-             static_cast<int>(lastMove.priority));
-    botAI->GetTravel().CancelLootInteraction("order");
-    NewRpgInfo::DoQuest order{quest, questId};
-    order.ordered = true;
-    RpgStatus::Start(botAI, std::move(order), "order", StatusEnd::Outcome::Ordered);
-    EndQuestAtStart(botAI, bot);
-    return true;
-}
-
 namespace
 {
 // How an order's status starts: the Status row's word, what a running status ends as, and whether the start is

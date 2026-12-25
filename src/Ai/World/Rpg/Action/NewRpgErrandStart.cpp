@@ -789,7 +789,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     // back. The order's place has no height: the bot's stands for it. No route, or a planner a test holds (its plan is
     // from before the hold): one-way
     Planner::GoalApply::BotGoals const* goals = botAI->planner.goals.get();
-    if (goals && TestConstraints::GateOf(botAI->testConstraints).planner)
+    if (goals && Planner::PlannerFree(botAI))
     {
         Planner::QuestOrder const* work = goals->route.running ? &*goals->route.running : nullptr;
         if (!work && goals->plan && goals->route.next < goals->plan->route.orders.size())

@@ -286,7 +286,6 @@ private:
 enum class Executor : std::uint8_t
 {
     None,
-    Deliver,  // DO_QUEST on the goal's complete quest: it walks to the ender
     Grind,
     Gather,
     Travel,
@@ -336,32 +335,24 @@ struct NotStarted
     Executor executor{Executor::None};
 };
 
-// What a quest goal names: a quest's delivery to its ender (an external goal's), a move to another place (a class
-// quest's lone trip to its next place), or the quest route (questing WQ18a)
+// What a quest goal names: a move to another place (a class quest's lone trip to its next place), or the quest route
+// (questing WQ18a)
 enum class QuestRole : std::uint8_t
 {
-    Delivery,
     Move,
     Route
 };
 
 inline QuestRole RoleOf(Goals::TargetType targetType)
 {
-    if (targetType == Goals::TargetType::Route)
-        return QuestRole::Route;
-    if (targetType == Goals::TargetType::Quest)
-        return QuestRole::Delivery;
-    return QuestRole::Move;
+    return targetType == Goals::TargetType::Route ? QuestRole::Route : QuestRole::Move;
 }
 
-// Where a goal's place and quest are for the bot, read on its map thread
+// Where a goal's place is for the bot, read on its map thread
 struct Reach
 {
-    bool deliverable{false};  // its quest is complete; on its map: the turn-in test (not low priority, a POI)
-    bool sameMap{false};      // its place is on the bot's map
-    bool there{false};        // its place is within GIVER_YARDS
-    bool workable{false};     // its quest is in the log and not complete yet
-    bool unplaced{false};     // no route can order its held step (UnplacedNeeds)
+    bool there{false};     // its place is on the bot's map within GIVER_YARDS
+    bool unplaced{false};  // no route can order its held step (UnplacedNeeds)
 };
 
 // Planner-7 PX8c: the needs of a held step's quest (Goals::TargetType::Step) that the plan's route names unreached: no
@@ -381,20 +372,12 @@ inline Executor ExecutorFor(Active const& goal, Reach const& reach)
     switch (goal.kind)
     {
         case Goals::GoalKind::Quest:
-            switch (RoleOf(goal.targetType))
-            {
-                case QuestRole::Route:
-                    return Executor::Route;
-                case QuestRole::Delivery:
-                    // An external quest goal also works its quest (DO_QUEST); the planner's deliveries only deliver
-                    if (!reach.deliverable)
-                        return IsExternal(goal.source) && reach.workable ? Executor::Deliver : Executor::None;
-                    return reach.sameMap ? Executor::Deliver : Executor::Travel;
-                default:  // the next plan there offers its route, but for a held step no node holds
-                    if (!reach.there)
-                        return Executor::Travel;
-                    return reach.unplaced ? Executor::Step : Executor::None;
-            }
+            if (RoleOf(goal.targetType) == QuestRole::Route)
+                return Executor::Route;
+            // The next plan there offers its route, but for a held step no node holds
+            if (!reach.there)
+                return Executor::Travel;
+            return reach.unplaced ? Executor::Step : Executor::None;
         case Goals::GoalKind::Grind:
             return Executor::Grind;
         case Goals::GoalKind::Money:
@@ -519,14 +502,14 @@ inline Fallback NotStartedReason(std::size_t options, bool anyStalled)
 // The idle pick's statuses (3.19 (5); (2) rows 8, 18, 19): a planner bot's fallback takes a short local status, never
 // a flight, outdoor PvP, a grind or camp walk, a quest or a gather; the weighted pick (a bot that keeps no
 // possessions, a bot whose planner a test holds) keeps upstream's list but outdoor PvP, which no chance starts
-// (outdoor-pvp-objectives WOP13). With none of them available the pick
-// rests (RandomChangeStatus)
+// (outdoor-pvp-objectives WOP13), and quests, which only the planner orders (CN.78). With none of them available the
+// pick rests (RandomChangeStatus)
 constexpr std::array<std::uint32_t, 3> FALLBACK_STATUSES = {StatusEnd::STATUS_WANDER_RANDOM,
                                                             StatusEnd::STATUS_WANDER_NPC, StatusEnd::STATUS_REST};
-constexpr std::array<std::uint32_t, 8> WEIGHTED_STATUSES = {
-    StatusEnd::STATUS_GO_CAMP,    StatusEnd::STATUS_GO_GRIND, StatusEnd::STATUS_WANDER_RANDOM,
-    StatusEnd::STATUS_WANDER_NPC, StatusEnd::STATUS_DO_QUEST, StatusEnd::STATUS_TRAVEL_FLIGHT,
-    StatusEnd::STATUS_REST,       StatusEnd::STATUS_DO_GATHER};
+constexpr std::array<std::uint32_t, 7> WEIGHTED_STATUSES = {
+    StatusEnd::STATUS_GO_CAMP,    StatusEnd::STATUS_GO_GRIND,      StatusEnd::STATUS_WANDER_RANDOM,
+    StatusEnd::STATUS_WANDER_NPC, StatusEnd::STATUS_TRAVEL_FLIGHT, StatusEnd::STATUS_REST,
+    StatusEnd::STATUS_DO_GATHER};
 
 // The fallback list; past the no-option bound (moving, WN4) without rest, so the bot walks on instead of resting at
 // the same spot again. With the questing test's setting (questing WQ37) a planner bot's fallback is a rest, past the
@@ -1087,6 +1070,10 @@ inline std::uint32_t OnlyQuestOf(BotGoals const& goals)
 // Whether the held plan is one for the goals as they are: its route holds the quest the bot was told to do and no
 // other, or the bot was told none and the route is its own. No order comes from a plan that does not fit (AdvanceRoute)
 inline bool PlanFits(BotGoals const& goals) { return (goals.plan ? goals.plan->onlyQuest : 0) == OnlyQuestOf(goals); }
+
+// CN.78: whether the planner leads the bot now: no test holds it, or the held bot was told to do a quest, which its
+// hold lets through until the goal ends
+inline bool PlannerFree(bool held, BotGoals const* goals) { return !held || (goals && OnlyQuestOf(*goals)); }
 
 // The one way the route's state changes: what happened to the order. An event that does not fit changes nothing and is
 // kept for the log
@@ -3001,6 +2988,16 @@ inline bool Release(BotGoals& goals)
     return true;
 }
 
+// A test's hold turning on ends the quest the bot was told to do with its status (CN.78): the hold keeps only an order
+// given under it. True when a goal ended
+inline bool HoldOnlyQuest(BotGoals& goals)
+{
+    if (!OnlyQuestOf(goals) || !goals.slot.Cancel(Source::Bridge))
+        return false;
+    goals.run = {};
+    return true;
+}
+
 // How a goal's start went (3.5); anything but Started changed nothing but a refused goal's stall (StartActive)
 enum class StartResult : std::uint8_t
 {
@@ -3309,7 +3306,6 @@ struct BridgeFacts
     bool there{false};                // the place is on the bot's map within GIVER_YARDS
     bool openWorld{true};             // the bot is not in an instance
     bool questInLog{false};           // the quest is in the log and has not failed
-    bool companyAim{false};           // the quest is the open aim of the bot's company (CompanyRules::HoldsQuestOrder)
     bool canGrind{true};              // the bot is not resting (a town or an inn)
     bool canGather{false};            // herbalism or mining
     std::function<bool()> route;      // a route from the bot to the place exists
@@ -3317,7 +3313,8 @@ struct BridgeFacts
     std::function<bool()> questWork;  // a route of the quest alone has something to go to (GoalRoute::WorksOnlyQuest)
 };
 
-// The plausibility gate's order: scope, the holder, then the order's own rule; Done lets the order through
+// The plausibility gate's order (a quest order has OnlyQuestCheck): scope, the holder, then the order's own rule; Done
+// lets the order through
 inline BridgeAnswer BridgeCheck(BridgeOrder order, BridgeFacts const& facts)
 {
     if (!facts.inScope)
@@ -3333,10 +3330,6 @@ inline BridgeAnswer BridgeCheck(BridgeOrder order, BridgeFacts const& facts)
             if (!facts.openWorld)
                 return BridgeAnswer::CannotNow;
             return facts.route && facts.route() ? BridgeAnswer::Done : BridgeAnswer::NoRoute;
-        case BridgeOrder::Quest:
-            if (facts.companyAim)
-                return BridgeAnswer::GoalHeld;
-            return facts.questInLog ? BridgeAnswer::Done : BridgeAnswer::NoSuchQuest;
         case BridgeOrder::GrindHere:
             if (!facts.openWorld)
                 return BridgeAnswer::CannotNow;
@@ -3350,9 +3343,9 @@ inline BridgeAnswer BridgeCheck(BridgeOrder order, BridgeFacts const& facts)
     }
 }
 
-// The goal an order sets (none for a pause or a resume): here is the bot's position, at a trip's resolved place
-inline Active BridgeGoalFor(BridgeOrder order, Place const& here, Place const& at, std::uint32_t quest,
-                            std::uint32_t nowMs)
+// The goal an order sets (none for a pause or a resume; a quest order's is OnlyQuestGoal): here is the bot's position,
+// at a trip's resolved place
+inline Active BridgeGoalFor(BridgeOrder order, Place const& here, Place const& at, std::uint32_t nowMs)
 {
     Active goal;
     goal.source = Source::Bridge;
@@ -3365,11 +3358,6 @@ inline Active BridgeGoalFor(BridgeOrder order, Place const& here, Place const& a
         case BridgeOrder::MeetAt:
             goal.kind = Goals::GoalKind::TravelElsewhere;
             goal.place = at;
-            break;
-        case BridgeOrder::Quest:
-            goal.kind = Goals::GoalKind::Quest;
-            goal.target = quest;
-            goal.targetType = Goals::TargetType::Quest;
             break;
         case BridgeOrder::Errands:
             goal.kind = Goals::GoalKind::Errand;
@@ -3412,7 +3400,7 @@ inline BridgeAnswer OnlyQuestCheck(BridgeFacts const& facts)
 {
     if (!facts.inScope)
         return BridgeAnswer::NotPlanner;
-    if (facts.companyAim || facts.groupHolds)
+    if (facts.groupHolds)
         return BridgeAnswer::GoalHeld;
     if (!facts.questInLog)
         return BridgeAnswer::NoSuchQuest;

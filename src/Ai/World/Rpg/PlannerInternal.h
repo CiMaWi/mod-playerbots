@@ -123,12 +123,6 @@ constexpr char const* RESUME_WORD = "resume";  // the Status row of the goal an 
 // The same once its interludes passed the bound (GoalApply::INTERLUDE_SHIFT_MAX_MS): the excess counted against it
 constexpr char const* RESUME_BOUND_WORD = "resume_bound";
 
-// The bot's log quests a delivery may start DO_QUEST on: complete ones to turn in
-struct QuestTests
-{
-    std::function<bool(uint32)> turnIn;
-};
-
 // Groups and guilds WS13b: a questing group's online members by guid (the board's roster order) and who of them is
 // away as the bot can judge it on its map thread: dead or a ghost, on an errand trip, or with an interlude goal
 // (QuestGroupRules::Classify). A member on another map or beyond the reach (ReachRule::InReach) is not judged here:
@@ -200,21 +194,19 @@ void Publish(Player* bot, GoalApply::BotGoals& goals);
 GoalApply::BotGoals& GoalsOf(PlayerbotAI* botAI, Player* bot);
 WorldPosition PositionOf(Place const& place);
 bool Placed(Player* bot, Place const& place, bool sameMap);
-QuestTests TestsOf(Player* bot, std::function<bool(uint32)> const& workable);
 uint64 LogNow(Player* bot);
 GoalApply::BotSpot SpotOf(Player* bot);
 bool StartRefusedHere(PlayerbotAI* botAI, Player* bot);
 uint64 XpNow(Player* bot);
 uint64 GainNow(Player* bot, Goals::GoalKind kind);
-GoalApply::Reach ReachOf(Player* bot, GoalApply::BotGoals const& goals, GoalApply::Active const& goal,
-                         QuestTests const& tests);
+GoalApply::Reach ReachOf(Player* bot, GoalApply::BotGoals const& goals, GoalApply::Active const& goal);
 void EndService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order, bool done);
 bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 target,
                 char const* word = WorldLog::STATUS_REASON_OTHER);
 void LogFarMove(Player* bot, Goals::RoutePlan const* route, uint32 node);
 void NoteEstimate(Player* bot, Professions::Reason way, GoalApply::Active const& goal);
 bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, GoalApply::Active const& goal,
-               GoalApply::Executor executor, QuestTests const& tests, char const* word = WorldLog::STATUS_REASON_OTHER);
+               GoalApply::Executor executor, char const* word = WorldLog::STATUS_REASON_OTHER);
 void LogGoal(Player* bot, Goals::Ranked const& ranked, Goals::RoutePlan const& route,
              Goals::Option const* variation = nullptr, uint32 seed = 0);
 void LogStrength(Player* bot, GoalApply::BotGoals const& goals);
@@ -233,8 +225,7 @@ bool GoalsDataReady();
 std::function<float(uint32)> WorkLeftOf(Player* bot);
 GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
                                    Goals::Option const& option, std::size_t index, uint32 now, uint64 log,
-                                   QuestTests const& tests, char const* word,
-                                   std::optional<uint32> variationSeed = std::nullopt);
+                                   char const* word, std::optional<uint32> variationSeed = std::nullopt);
 // Outdoor-pvp-objectives WOP14: the outdoor PvP areas of the bot's map with what the bot knows of them; none while
 // world PvP is off, and none for a bot that raises no flag. Another map is no pastime's trip (a quest's way there is
 // the quest route's). O(areas), and O(group) once

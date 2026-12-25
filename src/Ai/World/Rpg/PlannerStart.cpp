@@ -105,12 +105,6 @@ std::optional<WorldPosition> AskPlace(Player* bot, Place const& node, uint8 leve
 }
 }  // namespace
 
-QuestTests TestsOf(Player* bot, std::function<bool(uint32)> const& workable)
-{
-    return {[bot, &workable](uint32 quest)
-            { return bot->GetQuestStatus(quest) == QUEST_STATUS_COMPLETE && workable(quest); }};
-}
-
 // Planner-3 PV3 (PV.1): whether a live entry of the failed attempts refuses a start where the bot stands (GoTo's step
 // 2 and a trip's first ask read the same); a bounded scan of the bot's record
 bool StartRefusedHere(PlayerbotAI* botAI, Player* bot)
@@ -147,14 +141,9 @@ uint64 GainNow(Player* bot, Goals::GoalKind kind)
 
 // Where the goal's place and quest are for the bot (GoalApply::ExecutorFor). A delivery on the bot's map passes the
 // turn-in test: no reward POI here or a turn-in that failed there (low priority) does not start
-GoalApply::Reach ReachOf(Player* bot, GoalApply::BotGoals const& goals, GoalApply::Active const& goal,
-                         QuestTests const& tests)
+GoalApply::Reach ReachOf(Player* bot, GoalApply::BotGoals const& goals, GoalApply::Active const& goal)
 {
     GoalApply::Reach reach;
-    reach.sameMap = goal.place.map == bot->GetMapId();
-    if (goal.targetType == Goals::TargetType::Quest)
-        reach.deliverable =
-            reach.sameMap ? tests.turnIn(goal.target) : bot->GetQuestStatus(goal.target) == QUEST_STATUS_COMPLETE;
     reach.there =
         Placed(bot, goal.place, true) && bot->GetDistance2d(goal.place.x, goal.place.y) <= GoalApply::GIVER_YARDS;
     reach.unplaced = !GoalApply::UnplacedNeeds(goals.plan.get(), goal).empty();
@@ -439,7 +428,7 @@ bool AskObjectiveParty(PlayerbotAI* botAI, Player* bot, Objectives::AreaRow cons
 // Today's statuses are the executors (GoalApply::ExecutorFor). False when the goal cannot start here, having ended
 // nothing. `word` is the Status row's word; a running status ends as interrupted
 bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, GoalApply::Active const& goal,
-               GoalApply::Executor executor, QuestTests const& tests, char const* word)
+               GoalApply::Executor executor, char const* word)
 {
     NewRpgInfo& info = botAI->rpgInfo;
     switch (executor)
@@ -450,13 +439,6 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             return Placed(bot, goal.place, true) &&
                    NewRpgInternal::StartStepOrder(botAI, bot, PositionOf(goal.place),
                                                   GoalApply::UnplacedNeeds(goals.plan.get(), goal), word);
-        case GoalApply::Executor::Deliver:
-            if (Quest const* quest = sObjectMgr->GetQuestTemplate(goal.target))
-            {
-                RpgStatus::Start(botAI, NewRpgInfo::DoQuest{quest, goal.target}, word);
-                return true;
-            }
-            return false;
         case GoalApply::Executor::Grind:
             if (!Placed(bot, goal.place, true))
                 return false;
@@ -747,7 +729,7 @@ std::function<float(uint32)> WorkLeftOf(Player* bot)
 // signature at this plan). An interlude keeps the run and progress of the goal it interrupts
 GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
                                    Goals::Option const& option, std::size_t index, uint32 now, uint64 log,
-                                   QuestTests const& tests, char const* word, std::optional<uint32> variationSeed)
+                                   char const* word, std::optional<uint32> variationSeed)
 {
     GoalApply::Active goal = GoalApply::FromOption(option, GoalApply::Source::Planner, now);
     if (!GoalApply::MayReplace(goals.slot.Query(), goal.source))
@@ -764,7 +746,7 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     // need row below
     bool const overOrder = option.level >= Goals::NeedLevel::Pressing && GoalApply::OrderUnderWay(goals);
     float const workLeft = overOrder ? GoalApply::MostWorkLeft(*goals.route.running, WorkLeftOf(bot)) : 0.0f;
-    GoalApply::Executor const executor = GoalApply::ExecutorFor(goal, ReachOf(bot, goals, goal, tests));
+    GoalApply::Executor const executor = GoalApply::ExecutorFor(goal, ReachOf(bot, goals, goal));
     uint64 const key = GoalApply::GoalKey(goal, executor);
     goals.notStarted = {GoalApply::Refusal::Start, executor};  // planner-4 PW1: StartGoal's steps narrow the path
     // NQ5: an errand or bind that cannot start this second is no refusal: nothing is waited for or blocked
@@ -788,7 +770,7 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     GoalApply::StartResult const result =
         GoalApply::StartActive(goals, goal.kind, executor,
                                {key, log, XpNow(bot), true, GameMs(), bot->GetLevel(), GainNow(bot, goal.kind), notYet},
-                               [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
+                               [&] { return StartGoal(botAI, bot, goals, goal, executor, word); });
     GoalApply::NoteStoneStart(goals, goal.errand, result, goals.notStarted.path);
     if (result != GoalApply::StartResult::Started && aside)
         goals.strengthRun = std::move(aside);

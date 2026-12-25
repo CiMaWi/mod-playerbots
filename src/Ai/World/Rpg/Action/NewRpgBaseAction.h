@@ -182,9 +182,6 @@ protected:
     // The places of the quest's open objectives on the bot's map, nearest first, or its turn-in once complete.
     // `left`: the place a stay just left, passed over where its objective has another area (QuestPlaces::Skip)
     PlaceAnswer QuestPlaces(uint32 questId, std::vector<QuestDestination>& places, WorldPosition const* left = nullptr);
-    // Whether a pick may choose the quest now: it has a place within QUEST_PICK_YARDS (the old POI filter's bound)
-    bool HasQuestPlace(uint32 questId);
-    static constexpr float QUEST_PICK_YARDS = 1500.0f;
     static WorldPosition SelectRandomGrindPos(Player* bot);
     static WorldPosition SelectRandomCampPos(Player* bot);
     bool SelectRandomFlightTaxiNode(uint32& flightMasterEntry, WorldPosition& flightMasterPos,

@@ -35,7 +35,7 @@ enum class BridgeAnswer : std::uint8_t
 {
     Done,          // the goal is the bot's (source bridge) and its executor runs; a pause or a resume took effect
     NotPlanner,    // the planner does not run the bot: a real master, or not persistent
-    GoalHeld,      // a quest order for the open aim of the bot's company: its person leads there (groups-3 GC4)
+    GoalHeld,      // a quest order to a member of a questing group or a company: the group's plan is its route
     UnknownPlace,  // neither a known place's name nor x,y,z,map
     NoRoute,       // no route from the bot to the place, or the travel graph is not ready
     NoSuchQuest,   // the quest is not in the bot's log, or it failed
@@ -50,7 +50,7 @@ namespace Planner
 {
 // PlannerService.cpp. The world thread after the map join, while the bot's map thread is idle: one order through the
 // plausibility gate (GoalApply::BridgeCheck); a refusal changes nothing. place: a trip's place name or x,y,z,map;
-// quest: a quest order's quest
+// quest: a quest order's quest, which DoOnlyQuest takes
 GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BridgeOrder order,
                                    std::string const& place, std::uint32_t quest);
 

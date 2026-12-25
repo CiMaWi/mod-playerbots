@@ -330,8 +330,9 @@ inline std::vector<QuestFields::Need> OnlyQuestNeeds(Listing const& listing, Que
 }
 
 // CN.78: whether a route of `quest` alone has something to go to on the bot's map: a need of it (OnlyQuestNeeds; a sick
-// bot's safe visits) that is not wide and that a node there holds. Read before the order is taken, so that a refusal is
-// told at once; no search, so a node no way leads to shows at the plan
+// bot's safe visits) that is not wide, counts something (a grey quest's does not, and no route goes to one:
+// NodeRoute::Offers) and that a node there holds. Read before the order is taken, so that a refusal is told at once; no
+// search, so a node no way leads to shows at the plan
 inline bool WorksOnlyQuest(TravelGraph const& graph, NodeTargets const& targets, Snapshot const& bot,
                            RouteContext const& context, Goals::Situation const& situation, std::uint32_t quest)
 {
@@ -350,7 +351,7 @@ inline bool WorksOnlyQuest(TravelGraph const& graph, NodeTargets const& targets,
     return std::any_of(needs.begin(), needs.end(),
                        [&targets, &here](QuestFields::Need const& need)
                        {
-                           if (need.wide)
+                           if (need.wide || !(need.worthPerCredit > 0.0f))
                                return false;
                            std::vector<std::uint32_t> const nodes = NodeRoute::NodesOfNeed(targets, need).nodes;
                            return std::any_of(nodes.begin(), nodes.end(), here);

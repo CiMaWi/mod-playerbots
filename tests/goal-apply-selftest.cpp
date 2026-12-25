@@ -7,7 +7,7 @@
 // Offline proof of applying the planner's goals (travel plan WT16, GoalInterface.h): who the planner leads (the pinned
 // table, questing WQ6e), source precedence, the ticket match, the idle step's fallback reasons and bounded wait, the
 // interlude's return, the executors (each quest option to what it names), the one stall rule of every goal the planner
-// starts (keys, the log signature without XP, the loops of a stalled goal and a delivery it ends), the ends from
+// starts (keys, the log signature without XP, the loops of a stalled goal and a move it ends), the ends from
 // outside it does not judge (change 2, CS14e), the planned point of interest, and that every block ends (questing WQ6b:
 // a search over every state of the blocks, with its mutants). Build (Git Bash, module root): clang-cl /std:c++20 /EHsc
 // /W4 /WX /I src/Ai/World/Rpg tests/goal-apply-selftest.cpp
@@ -79,7 +79,7 @@ Active GoalOf(Goals::GoalKind kind, std::uint32_t target, Source source)
     return goal;
 }
 
-// A planner goal as GoalModel makes it: the route (target type route), a delivery (target type quest), a move
+// A planner goal as GoalModel makes it: the route (target type route), a move
 Active Typed(Goals::GoalKind kind, Goals::TargetType targetType, char const* reason, std::uint32_t target = 1)
 {
     Active goal = GoalOf(kind, target, Source::Planner);
@@ -336,7 +336,7 @@ void RouteRules()
     {
         Reach const nowhere;
         Reach everywhere;
-        everywhere.deliverable = everywhere.sameMap = everywhere.there = everywhere.workable = true;
+        everywhere.there = true;
         Check(ExecutorFor(routeGoal, nowhere) == Executor::Route &&
                   ExecutorFor(routeGoal, everywhere) == Executor::Route && RunsRoute(routeGoal) &&
                   !RunsRoute(Typed(Goals::GoalKind::Quest, Goals::TargetType::Default, Goals::ROUTE_REASON)) &&
@@ -531,7 +531,7 @@ void RouteRules()
         StartFacts hub = facts;
         hub.key = HUB_KEY;
         BotGoals refusedHub;
-        StartActive(refusedHub, Goals::GoalKind::Quest, Executor::Deliver, hub, []() { return false; });
+        StartActive(refusedHub, Goals::GoalKind::Quest, Executor::Travel, hub, []() { return false; });
         Check(result == StartResult::Refused && !Stalls(refused) && !refused.stallRow && Stalls(refusedHub),
               "route: a refused start of the route blocks nothing either; another goal's still blocks its key");
     }
@@ -2484,8 +2484,7 @@ void GrindRules()
     Active const moneyNode = Typed(Goals::GoalKind::Money, Goals::TargetType::Node, "money");
     Active const classTrip = Typed(Goals::GoalKind::Quest, Goals::TargetType::Camp, "class_quest");
     Active const route = Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, "route", 0);
-    Active const delivery = Typed(Goals::GoalKind::Quest, Goals::TargetType::Quest, "deliver");
-    std::vector<Active> others = {none, moneyNode, classTrip, route, delivery};
+    std::vector<Active> others = {none, moneyNode, classTrip, route};
     for (Goals::GoalKind const kind :
          {Goals::GoalKind::MoveZone, Goals::GoalKind::Errand, Goals::GoalKind::BuyBag, Goals::GoalKind::SickWait,
           Goals::GoalKind::Gather, Goals::GoalKind::Hearth, Goals::GoalKind::TravelElsewhere, Goals::GoalKind::Fish,
@@ -5415,8 +5414,8 @@ void OnlyQuest()
         {"its executor", [](BotGoals& goals) { goals.slot.End(0); }},
         {"a pause", [](BotGoals& goals) { BridgePause(goals, true, NOW); }},
         {"a resume", [](BotGoals& goals) { BridgePause(goals, false, NOW); }},
-        {"another order", [&here](BotGoals& goals)
-         { TakeBridgeGoal(goals, BridgeGoalFor(BridgeOrder::GrindHere, here, here, 0, NOW)); }},
+        {"another order",
+         [&here](BotGoals& goals) { TakeBridgeGoal(goals, BridgeGoalFor(BridgeOrder::GrindHere, here, here, NOW)); }},
         {"another quest's order",
          [&here](BotGoals& goals)
          {
@@ -5439,7 +5438,7 @@ void OnlyQuest()
     BotGoals errand = told();
     TakePlan(errand, planFor(TOLD, TOLD), 2);
     bool const refused = !errand.slot.Set(GoalOf(Goals::GoalKind::Errand, 1, Source::Planner));
-    TakeBridgeGoal(errand, BridgeGoalFor(BridgeOrder::Errands, here, here, 0, NOW));
+    TakeBridgeGoal(errand, BridgeGoalFor(BridgeOrder::Errands, here, here, NOW));
     bool const held = OnlyQuestOf(errand) == TOLD && PlanFits(errand);
     errand.slot.End(0);
     Check(refused && held && OnlyQuestOf(errand) == TOLD && gives(errand) == TOLD,
@@ -5449,6 +5448,22 @@ void OnlyQuest()
     StallGoal(stalled, stalled.run.key, 0, 0);
     Check(!MayStart(stalled, key) && MayStart(stalled, ownKey),
           "only quest: its stall leaves the bot's own route free to start");
+
+    // CN.78: a test's hold lets the told quest through and nothing else; a hold that comes later ends it
+    BotGoals const idle;
+    BotGoals under = told();
+    TakePlan(under, planFor(TOLD, TOLD), 2);
+    BotGoals released = under;
+    BotGoals ownHeld = under;
+    ownHeld.slot = {};
+    ownHeld.slot.Set(own);
+    Check(PlannerFree(false, nullptr) && !PlannerFree(true, nullptr) && !PlannerFree(true, &idle) &&
+              !PlannerFree(true, &ownHeld) && PlannerFree(true, &under) && !Release(released) &&
+              OnlyQuestOf(released) == TOLD && gives(released) == TOLD,
+          "only quest: a held planner is free for it alone, and a release leaves it (mutant: the hold ignores it)");
+    Check(HoldOnlyQuest(under) && !under.slot.Query().Is() && !under.run.running && !PlannerFree(true, &under) &&
+              !HoldOnlyQuest(under) && !HoldOnlyQuest(ownHeld) && ownHeld.slot.Query().Is(),
+          "only quest: a hold turning on ends it and no other goal (mutant: the held bot goes on)");
 
     BridgeFacts facts;
     facts.inScope = facts.questInLog = true;
@@ -5464,7 +5479,6 @@ void OnlyQuest()
     Check(answer([](BridgeFacts&) {}) == BridgeAnswer::Done && read == 1 &&
               answer([](BridgeFacts& f) { f.inScope = false; }) == BridgeAnswer::NotPlanner && !read &&
               answer([](BridgeFacts& f) { f.groupHolds = true; }) == BridgeAnswer::GoalHeld && !read &&
-              answer([](BridgeFacts& f) { f.companyAim = true; }) == BridgeAnswer::GoalHeld && !read &&
               answer([](BridgeFacts& f) { f.questInLog = false; }) == BridgeAnswer::NoSuchQuest && !read &&
               answer([](BridgeFacts& f) { f.questWork = [] { return false; }; }) == BridgeAnswer::Failed &&
               answer([](BridgeFacts& f) { f.questWork = nullptr; }) == BridgeAnswer::Failed,
@@ -5740,11 +5754,11 @@ int main()
                                      STATUS_DO_QUEST, STATUS_DO_GATHER, STATUS_TRAVEL, STATUS_ERRANDS})
             never = never && !has(narrow, status) && !FallbackStatus(status);
         Check(never, "the fallback never flies, takes outdoor PvP, a grind or camp walk, a quest or a gather");
-        Check(full.size() == 8 && has(full, STATUS_TRAVEL_FLIGHT) && !has(full, STATUS_OUTDOOR_PVP) &&
-                  has(full, STATUS_GO_GRIND) && has(full, STATUS_GO_CAMP) && has(full, STATUS_DO_QUEST) &&
+        Check(full.size() == 7 && has(full, STATUS_TRAVEL_FLIGHT) && !has(full, STATUS_OUTDOOR_PVP) &&
+                  has(full, STATUS_GO_GRIND) && has(full, STATUS_GO_CAMP) && !has(full, STATUS_DO_QUEST) &&
                   has(full, STATUS_DO_GATHER) && has(full, STATUS_REST),
               "the weighted pick (a bot that keeps no possessions, a held planner) keeps upstream's list but outdoor "
-              "PvP");
+              "PvP and quests");
         bool same = true;
         for (std::uint32_t status = 0; status < STATUS_COUNT; ++status)
             same = same && FallbackStatus(status) == has(narrow, status);
@@ -5860,14 +5874,14 @@ int main()
         bool movingList = !moving.empty();
         for (std::uint32_t const status : moving)
             movingList = movingList && status != STATUS_REST && FallbackStatus(status);
-        Check(movingList && moving.size() == 2 && IdleList(false, true).size() == 8,
+        Check(movingList && moving.size() == 2 && IdleList(false, true).size() == 7,
               "past the bound the fallback list leaves out rest, keeps wander random and npc (each ends at the "
               "fallback's length); the weighted list is unchanged");
         // The questing test's setting (questing WQ37): a planner bot's fallback is a rest, past the bound too; the
         // weighted pick (a bot whose planner a test holds, or that keeps no possessions) is unchanged
         std::vector<std::uint32_t> const restOnly = {STATUS_REST};
         Check(IdleList(true, false, true) == restOnly && IdleList(true, true, true) == restOnly &&
-                  IdleList(false, true, true).size() == 8 && IdleList(false, false, true).size() == 8,
+                  IdleList(false, true, true).size() == 7 && IdleList(false, false, true).size() == 7,
               "questing only: the fallback list is rest alone, also past the bound; the weighted list is unchanged");
         // A live group purpose (groups and guilds WS12d): the bot waits for its party, rest alone in either list
         Check(IdleList(true, false, false, true) == restOnly && IdleList(true, true, false, true) == restOnly &&
@@ -6005,45 +6019,12 @@ int main()
     }
     // The executors: each quest option goes to what it names
     Reach const away;
-    Reach onMap;
-    onMap.deliverable = true;
-    onMap.sameMap = true;
-    Reach otherMap;
-    otherMap.deliverable = true;
     Reach there;
-    there.sameMap = true;
     there.there = true;
-    Active const delivery = Typed(Goals::GoalKind::Quest, Goals::TargetType::Quest, "delivery", 102);
     Active const campMove = Typed(Goals::GoalKind::Quest, Goals::TargetType::Camp, "class_quest", 9);
     Active const route = Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0);
     Check(ExecutorFor(route, away) == Executor::Route && ExecutorFor(route, there) == Executor::Route,
           "the plan's own route runs the route executor");
-    Check(ExecutorFor(delivery, onMap) == Executor::Deliver,
-          "a delivery on the bot's map: DO_QUEST on the carried quest, which walks to its ender");
-    Check(ExecutorFor(delivery, otherMap) == Executor::Travel, "a delivery on another map travels to the ender");
-    Check(ExecutorFor(delivery, away) == Executor::None, "a delivery without a complete quest has nothing to do");
-    {
-        // WT35h: a turn-in given up (no_ender, QuestGiveUp::Noted) GIVE_UP_LIMIT times is not delivered again. A pin of
-        // the chain: the record's feed (QuestFail::GivenUp) in the turn-in test the hook passes (PlannerService
-        // TestsOf: complete and the picker's workable, !IsGivenUp) gives the delivery no executor on its map
-        std::uint32_t constexpr BOT = 7;
-        QuestFail::Book record;
-        auto const reach = [&record, &delivery]()
-        {
-            Reach complete;
-            complete.sameMap = true;
-            complete.deliverable = !QuestFail::IsGivenUp(
-                QuestFail::GivenUp(record.RowsOf(BOT), ClassQuests::GIVE_UP_LIMIT), delivery.target);
-            return complete;
-        };
-        Check(ExecutorFor(delivery, reach()) == Executor::Deliver, "a complete quest never given up is delivered");
-        record.Note(BOT, delivery.target, "no_ender", 4, 1);
-        Check(ExecutorFor(delivery, reach()) == Executor::Deliver,
-              "given up once (no_ender), it is delivered once more");
-        record.Note(BOT, delivery.target, "no_ender", 3, 2);
-        Check(ExecutorFor(delivery, reach()) == Executor::None,
-              "given up twice, the delivery is not started again (mutant: the feed without its limit)");
-    }
     Check(ExecutorFor(campMove, away) == Executor::Travel, "a move to a camp (a class quest's giver) travels there");
     Check(ExecutorFor(campMove, there) == Executor::None,
           "a move that is there already does not start: the next plan's route stands for that place");
@@ -6063,19 +6044,12 @@ int main()
                   needs[1] == QuestOrderNeed{1689, ORDER_HAND_IN} && UnplacedNeeds(nullptr, step).empty(),
               "a held step's unplaced needs are its own quest's, a hand-in too (mutant: every quest's)");
         Check(at(step, there) == Executor::Step, "a held step no node holds is worked at its place (mutant: None)");
-        Check(at(step, away) == Executor::Travel && at(step, onMap) == Executor::Travel,
+        Check(at(step, away) == Executor::Travel,
               "away from its place it travels there first (mutant: the order from anywhere)");
-        Check(at(camp, there) == Executor::None && at(delivery, onMap) == Executor::Deliver,
-              "a move to a giver's camp and a delivery are as before (mutant: the flag without the target type)");
+        Check(at(camp, there) == Executor::None,
+              "a move to a giver's camp is as before (mutant: the flag without the target type)");
         plan.route.unreached = {{1513, 0, 1}};
         Check(at(step, there) == Executor::None, "a step a node holds is the route's (mutant: every step there)");
-    }
-    {
-        int routes = 0;
-        for (Active const& goal : {delivery, campMove})
-            for (Reach const& reach : {away, onMap, otherMap, there})
-                routes += ExecutorFor(goal, reach) == Executor::Route ? 1 : 0;
-        Check(routes == 0, "no delivery or move runs the route (mutant: every quest option runs it)");
     }
     Check(ExecutorFor(Typed(Goals::GoalKind::Money, Goals::TargetType::Node, "gold"), away) == Executor::Gather &&
               ExecutorFor(Typed(Goals::GoalKind::Money, Goals::TargetType::Spot, "gold"), away) == Executor::Grind,
@@ -6260,38 +6234,32 @@ int main()
 
     // Keys: one per goal and executor
     {
-        std::uint64_t const deliverKey = GoalKey(delivery, Executor::Deliver);
-        std::uint64_t const tripKey = GoalKey(delivery, Executor::Travel);
-        Check(deliverKey != tripKey,
-              "a delivery's trip to the ender's map and its turn-in there stall apart (mutant: key without executor)");
-        Active const otherQuest = Typed(Goals::GoalKind::Quest, Goals::TargetType::Quest, "delivery", 103);
+        Active const step = Typed(Goals::GoalKind::Quest, Goals::TargetType::Step, "class_quest", 102);
+        Active const otherStep = Typed(Goals::GoalKind::Quest, Goals::TargetType::Step, "class_quest", 103);
         Active const sameTargetMove = Typed(Goals::GoalKind::Quest, Goals::TargetType::Camp, "class_quest", 102);
         Active const grind = Typed(Goals::GoalKind::Grind, Goals::TargetType::Spot, "grind", 102);
-        std::uint64_t const keys[] = {deliverKey,
-                                      tripKey,
-                                      GoalKey(otherQuest, Executor::Deliver),
-                                      GoalKey(sameTargetMove, Executor::Travel),
-                                      GoalKey(grind, Executor::Grind),
-                                      GoalKey(route, Executor::Route)};
+        std::uint64_t const keys[] = {GoalKey(step, Executor::Step),      GoalKey(step, Executor::Travel),
+                                      GoalKey(otherStep, Executor::Step), GoalKey(sameTargetMove, Executor::Travel),
+                                      GoalKey(grind, Executor::Grind),    GoalKey(route, Executor::Route)};
         bool distinct = true;
         for (std::size_t i = 0; i < std::size(keys); ++i)
             for (std::size_t j = i + 1; j < std::size(keys); ++j)
                 distinct = distinct && keys[i] != keys[j];
-        Check(distinct,
-              "deliveries, moves, grinds and routes never share a key (a move and a grind with the "
-              "delivery's target: not its key)");
+        Check(
+            distinct,
+            "a step's trip, its work there, moves, grinds and routes never share a key (mutant: key without executor; "
+            "a move and a grind with the step's target: not its key)");
     }
 
     // Review 2's and 3's loops, one rule: at each idle the bot starts the first option that may start (its key not
     // stalled), else the counted fallback runs; every run here ends with the log unchanged (a grind without a kill,
-    // a delivery that fails at the ender)
+    // a held step's trip that aborts)
     {
         auto const plan = std::make_shared<Goals::GoalPlan>();
         Active const grind = Typed(Goals::GoalKind::Grind, Goals::TargetType::Spot, "grind", 21);
         struct Tally
         {
             int runs = 0;
-            int deliveries = 0;
             int trips = 0;
             int fallbacks = 0;
         };
@@ -6317,7 +6285,6 @@ int main()
                     if (tracked)
                         BeginRun(goals, key, log);
                     tally.runs += executor == Executor::Grind ? 1 : 0;
-                    tally.deliveries += executor == Executor::Deliver ? 1 : 0;
                     tally.trips += executor == Executor::Travel ? 1 : 0;
                     EndRun(goals, log);
                     started = true;
@@ -6327,23 +6294,23 @@ int main()
             }
             return tally;
         };
-        std::vector<Active> const ranked = {grind, delivery};
-        Tally const one = simulate(ranked, onMap, 77, 6, false);
-        Check(one.runs == 1 && one.deliveries == 1 && one.fallbacks == 4,
-              "the stalled grind runs once, the failing delivery once, then the counted fallback");
-        Tally const old = simulate(ranked, onMap, 77, 6, true);
-        Check(old.runs == 1 && old.deliveries == 5 && old.fallbacks == 0,
-              "(mutant: only grinds stall) the failing delivery starts at every idle and never falls back");
-        // A delivery on another map without a route: the trip aborts at once, stalls, the fallback runs
-        Tally const trip = simulate({delivery}, otherMap, 77, 4, false);
-        Check(trip.trips == 1 && trip.fallbacks == 3, "a trip that aborts stalls (mutant: travel, abort, again)");
-        // A trip that arrived (on the ender's map now, the log unchanged): the turn-in there still starts
+        Active const step = Typed(Goals::GoalKind::Quest, Goals::TargetType::Step, "class_quest", 102);
+        std::vector<Active> const ranked = {grind, step};
+        Tally const one = simulate(ranked, away, 77, 6, false);
+        Check(one.runs == 1 && one.trips == 1 && one.fallbacks == 4,
+              "the stalled grind runs once, the trip that aborts once, then the counted fallback");
+        Tally const old = simulate(ranked, away, 77, 6, true);
+        Check(old.runs == 1 && old.trips == 5 && old.fallbacks == 0,
+              "(mutant: only grinds stall) the aborted trip starts at every idle and never falls back");
+        // A trip that arrived (at the step's place now, the log unchanged): the work there still starts
+        Reach arrived = there;
+        arrived.unplaced = true;
         BotGoals goals;
         TakePlan(goals, plan, 1000);
-        BeginRun(goals, GoalKey(delivery, ExecutorFor(delivery, otherMap)), 77);
+        BeginRun(goals, GoalKey(step, ExecutorFor(step, away)), 77);
         EndRun(goals, 77);
-        Check(MayStart(goals, GoalKey(delivery, ExecutorFor(delivery, onMap))),
-              "after the trip the turn-in at the ender starts (mutant: one key per goal blocks it)");
+        Check(MayStart(goals, GoalKey(step, ExecutorFor(step, arrived))),
+              "after the trip the step at its place starts (mutant: one key per goal blocks it)");
         // Interludes have no run: a rest during a run keeps it, so the run ends (and is judged) once
         Reach const restReach;
         Check(ExecutorFor(Typed(Goals::GoalKind::SickWait, Goals::TargetType::Default, "rest"), restReach) ==
@@ -6398,16 +6365,15 @@ int main()
 
     // WT18a: the bridge's goal orders through the plausibility gate
     {
-        std::array<BridgeOrder, 9> const orders = {
-            BridgeOrder::GoTo,      BridgeOrder::Quest,     BridgeOrder::Errands,
-            BridgeOrder::SetHearth, BridgeOrder::GrindHere, BridgeOrder::GatherHere,
-            BridgeOrder::MeetAt,    BridgeOrder::Pause,     BridgeOrder::Resume};
+        // Every order but a quest's (OnlyQuestCheck)
+        std::array<BridgeOrder, 8> const orders = {
+            BridgeOrder::GoTo,       BridgeOrder::Errands, BridgeOrder::SetHearth, BridgeOrder::GrindHere,
+            BridgeOrder::GatherHere, BridgeOrder::MeetAt,  BridgeOrder::Pause,     BridgeOrder::Resume};
         int searches = 0;
         bool found = true;
         BridgeFacts open;
         open.inScope = true;
         open.placeKnown = true;
-        open.questInLog = true;
         open.canGather = true;
         open.route = [&searches, &found]
         {
@@ -6453,14 +6419,6 @@ int main()
             Check(answer(trip, [](BridgeFacts& f) { f.route = nullptr; }) == BridgeAnswer::NoRoute,
                   "without a route search no trip passes");
         }
-        Check(answer(BridgeOrder::Quest, [](BridgeFacts& f) { f.questInLog = false; }) == BridgeAnswer::NoSuchQuest,
-              "a quest not in the log is no_such_quest (mutant: no no_such_quest)");
-        Check(answer(BridgeOrder::Quest, [](BridgeFacts& f) { f.companyAim = true; }) == BridgeAnswer::GoalHeld &&
-                  answer(BridgeOrder::GoTo, [](BridgeFacts& f) { f.companyAim = true; }) == BridgeAnswer::Done,
-              "a quest order for the company's own aim is goal_held, another order is not (mutant: no goal_held)");
-        Check(answer(BridgeOrder::GoTo, [](BridgeFacts& f) { f.questInLog = false; }) == BridgeAnswer::Done &&
-                  answer(BridgeOrder::Quest, [](BridgeFacts& f) { f.placeKnown = false; }) == BridgeAnswer::Done,
-              "each order checks only its own facts");
         Check(answer(BridgeOrder::GrindHere, [](BridgeFacts& f) { f.canGrind = false; }) == BridgeAnswer::NothingHere &&
                   answer(BridgeOrder::GatherHere, [](BridgeFacts& f) { f.canGather = false; }) ==
                       BridgeAnswer::NothingHere,
@@ -6472,40 +6430,24 @@ int main()
 
         Place const here{0, 1.0f, 2.0f, 3.0f};
         Place const at{1, 10.0f, 20.0f, 30.0f};
-        Active const go = BridgeGoalFor(BridgeOrder::GoTo, here, at, 0, 500);
-        Active const meet = BridgeGoalFor(BridgeOrder::MeetAt, here, at, 0, 500);
+        Active const go = BridgeGoalFor(BridgeOrder::GoTo, here, at, 500);
+        Active const meet = BridgeGoalFor(BridgeOrder::MeetAt, here, at, 500);
         Check(go.kind == Goals::GoalKind::TravelElsewhere && go.source == Source::Bridge && go.place.map == 1 &&
                   go.place.x == 10.0f && go.reason == "go_to" && go.startedMs == 500 &&
                   ExecutorFor(go, Reach{}) == Executor::Travel,
               "go_to: a bridge trip to the place (mutant: planner source)");
         Check(meet.kind == Goals::GoalKind::TravelElsewhere && meet.reason == "meet_at" && meet.place.map == 1,
               "meet_at: the same trip with the meeting as its reason");
-        Active const quest = BridgeGoalFor(BridgeOrder::Quest, here, at, 77, 500);
-        Reach working;
-        working.workable = true;
-        working.sameMap = true;
-        Reach done;
-        done.deliverable = true;
-        done.sameMap = true;
-        Reach stuck;
-        stuck.sameMap = true;
-        Active plannerQuest = quest;
-        plannerQuest.source = Source::Planner;
-        Check(quest.kind == Goals::GoalKind::Quest && quest.target == 77 &&
-                  quest.targetType == Goals::TargetType::Quest && quest.place.map == 0 &&
-                  ExecutorFor(quest, working) == Executor::Deliver && ExecutorFor(quest, done) == Executor::Deliver &&
-                  ExecutorFor(plannerQuest, working) == Executor::None && ExecutorFor(quest, stuck) == Executor::None,
-              "quest: an external quest goal works or turns in its quest; a planner delivery only delivers");
-        Active const grind = BridgeGoalFor(BridgeOrder::GrindHere, here, at, 0, 500);
-        Active const gather = BridgeGoalFor(BridgeOrder::GatherHere, here, at, 0, 500);
+        Active const grind = BridgeGoalFor(BridgeOrder::GrindHere, here, at, 500);
+        Active const gather = BridgeGoalFor(BridgeOrder::GatherHere, here, at, 500);
         Check(grind.kind == Goals::GoalKind::Grind && grind.place.map == 0 && grind.place.x == 1.0f &&
                   ExecutorFor(grind, Reach{}) == Executor::Grind && gather.kind == Goals::GoalKind::Gather &&
                   ExecutorFor(gather, Reach{}) == Executor::Gather && grind.reason == "grind_here",
               "grind_here and gather_here: around the bot's own position");
-        Check(Goals::IsInterlude(BridgeGoalFor(BridgeOrder::Errands, here, at, 0, 0).kind) &&
-                  BridgeGoalFor(BridgeOrder::SetHearth, here, at, 0, 0).kind == Goals::GoalKind::Hearth &&
-                  !BridgeGoalFor(BridgeOrder::Pause, here, at, 0, 0).Is() &&
-                  !BridgeGoalFor(BridgeOrder::Resume, here, at, 0, 0).Is(),
+        Check(Goals::IsInterlude(BridgeGoalFor(BridgeOrder::Errands, here, at, 0).kind) &&
+                  BridgeGoalFor(BridgeOrder::SetHearth, here, at, 0).kind == Goals::GoalKind::Hearth &&
+                  !BridgeGoalFor(BridgeOrder::Pause, here, at, 0).Is() &&
+                  !BridgeGoalFor(BridgeOrder::Resume, here, at, 0).Is(),
               "errands and set_hearth are interludes; a pause and a resume set no goal");
 
         BotGoals goals;
@@ -6518,7 +6460,7 @@ int main()
               "a new bridge goal replaces the bridge's");
         BotGoals errand;
         errand.slot.Set(GoalOf(Goals::GoalKind::Quest, 1, Source::Planner));
-        Check(TakeBridgeGoal(errand, BridgeGoalFor(BridgeOrder::Errands, here, at, 0, 0)) && errand.slot.End(0) &&
+        Check(TakeBridgeGoal(errand, BridgeGoalFor(BridgeOrder::Errands, here, at, 0)) && errand.slot.End(0) &&
                   errand.slot.Query().source == Source::Planner,
               "an errand trip interrupts the planner's goal, which goes on after it");
 
@@ -6606,7 +6548,7 @@ int main()
         Check(BridgePause(resumed, false, 0) && ViewStale(resumed), "a resume's cancel of the bridge goal shows");
         BotGoals interlude;
         interlude.slot.Set(GoalOf(Goals::GoalKind::Quest, 1, Source::Planner));
-        TakeBridgeGoal(interlude, BridgeGoalFor(BridgeOrder::Errands, here, at, 0, 0));
+        TakeBridgeGoal(interlude, BridgeGoalFor(BridgeOrder::Errands, here, at, 0));
         MarkPublished(interlude);
         Check(interlude.slot.End(0) && ViewStale(interlude), "an interlude's end, its goal going on, shows");
         BotGoals resuming;
@@ -6691,8 +6633,8 @@ int main()
         };
 
         BotGoals refused = running();
-        bool const refusedOnce = StartActive(refused, Goals::GoalKind::Quest, Executor::Deliver,
-                                             {NEW_KEY, LOG, 0, true}, refuses) == StartResult::Refused;
+        bool const refusedOnce = StartActive(refused, Goals::GoalKind::Quest, Executor::Travel, {NEW_KEY, LOG, 0, true},
+                                             refuses) == StartResult::Refused;
         bool const refusedBlocked = Stalls(refused) == 1 && !MayStart(refused, NEW_KEY) && refused.stallRow &&
                                     refused.stallRow->refused && refused.stallRow->kind == Goals::GoalKind::Quest;
         refused.failures = {};
@@ -6774,7 +6716,7 @@ int main()
 
         // The bridge's errand goal starts through the entry, as an interlude
         Place const here{0, 1.0f, 2.0f, 3.0f};
-        Active const bridged = BridgeGoalFor(BridgeOrder::Errands, here, here, 0, 0);
+        Active const bridged = BridgeGoalFor(BridgeOrder::Errands, here, here, 0);
         BotGoals bridge = running();
         ends = 0;
         bool const bridgeStarted = ExecutorFor(bridged, Reach{}) == Executor::Errand &&
@@ -6808,7 +6750,7 @@ int main()
 
         // The bridge's set-hearth starts through the same bind entry; the goal is taken only when it started, a refusal
         // finds nothing to do here
-        Active const setHearth = BridgeGoalFor(BridgeOrder::SetHearth, here, here, 0, 0);
+        Active const setHearth = BridgeGoalFor(BridgeOrder::SetHearth, here, here, 0);
         BotGoals bridgeBind = running();
         ends = 0;
         bool const setStarted = ExecutorFor(setHearth, Reach{}) == Executor::Bind && setHearth.target == 0 &&
@@ -6851,7 +6793,7 @@ int main()
         BotGoals goals;
         Active const quest = GoalOf(Goals::GoalKind::Quest, 7, Source::Planner);
         bool const questStarted =
-            StartActive(goals, quest.kind, Executor::Deliver, {QUEST_KEY, LOG}, starts) == StartResult::Started;
+            StartActive(goals, quest.kind, Executor::Travel, {QUEST_KEY, LOG}, starts) == StartResult::Started;
         goals.slot.Set(quest);
         Active const errand = GoalOf(Goals::GoalKind::Errand, 77, Source::Planner);
         bool const errandStarted =
@@ -6925,7 +6867,7 @@ int main()
         // resumes without a stall; a bind set (arrived) forgets it
         BotGoals hearth;
         Active const quest2 = GoalOf(Goals::GoalKind::Quest, 7, Source::Planner);
-        StartActive(hearth, quest2.kind, Executor::Deliver, {QUEST_KEY, LOG}, starts);
+        StartActive(hearth, quest2.kind, Executor::Travel, {QUEST_KEY, LOG}, starts);
         hearth.slot.Set(quest2);
         Active const bind = GoalOf(Goals::GoalKind::Hearth, 1405, Source::Planner);
         bool const bindStarted =
@@ -7309,7 +7251,7 @@ int main()
             for (std::uint32_t status = STATUS_IDLE; status < STATUS_COUNT; ++status)
                 none = none && !PlannedEnd(order(kind), facts(status, OVER)).planned;
         Check(none,
-              "quest, route, delivery, move, travel, errand, buy_bag and hearth keep their executors' ends "
+              "quest, route, move, travel, errand, buy_bag and hearth keep their executors' ends "
               "and timers (mutant: PlannedEnd answers them)");
         // not planned: a bot the planner does not lead, a bridge goal, a fallback status, an order without minutes
         PlannedFacts notLed = facts(STATUS_WANDER_RANDOM, OVER);

@@ -130,6 +130,8 @@ struct RepairPrice
 };
 // Map thread only: one pass over the items DurabilityRepairAll repairs
 RepairPrice PriceRepair(Player* bot);
+// Whether no test holds the bot's planner, or the held bot does the quest it was told to do (CN.78). O(1)
+bool PlannerFree(PlayerbotAI* botAI);
 // A planner bot (GoalApply::Owns): it keeps its possessions and no test holds its planner. Only the planner starts
 // what such a bot does; a bot that keeps none or whose planner a test holds keeps upstream's paths. O(1)
 bool Owns(PlayerbotAI* botAI);
@@ -244,8 +246,8 @@ void NoteBusiness(PlayerbotAI* botAI);
 bool StatusOver(PlayerbotAI* botAI, std::uint32_t status, bool timerOver, bool sick = false);
 // The bot's map thread, first in its new rpg status update, for persistent bots without a real master: takes and
 // rechecks its result, tracks its state version and submits a job when one is due; a taken plan may start its goal
-// at once (a switch, ConsiderSwitch). `workable` as for OnIdle. O(1) unless a snapshot is built or a plan is taken
-void PlannerHook(PlayerbotAI* botAI, Player* bot, bool sick, std::function<bool(std::uint32_t)> const& workable);
+// at once (a switch, ConsiderSwitch). O(1) unless a snapshot is built or a plan is taken
+void PlannerHook(PlayerbotAI* botAI, Player* bot, bool sick);
 // Groups-2 GR14 (GR.8, plan 3.4): a person (a player without a bot AI) in a company writes its inputs to the board
 // (QuestGroupBoard::Write as a person): level, class, place and quest log, a snapshot of its own character on its own
 // map thread (C3), on a change and at most every few seconds. One pointer check while the person is in no group
@@ -333,8 +335,7 @@ bool RememberNode(PlayerbotAI* botAI, std::uint32_t node, std::string_view cause
 
 // The planner's goals applied (WT16, GoalInterface.h's rules). The bot's map thread, when its status is idle: the
 // current goal goes on, a fresh plan starts its best goal that can start, the bot waits briefly for a coming plan, or
-// it falls back to the narrow pick with the reason word for its rpg_status row. `workable` is today's test that a
-// log quest has an objective to go to (its points of interest)
+// it falls back to the narrow pick with the reason word for its rpg_status row
 struct IdleStep
 {
     bool started{false};
@@ -345,7 +346,7 @@ struct IdleStep
     bool moving{false};     // past the no-option bound (WN4): the narrow list without rest
     bool purpose{false};    // a live group purpose (groups and guilds WS12d): rest alone (GoalApply::IdleList)
 };
-IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(std::uint32_t)> const& workable);
+IdleStep OnIdle(PlayerbotAI* botAI, Player* bot);
 // The idle pick's candidates (3.19 (5)): a planner bot's fallback the narrow list, the weighted pick the full one
 std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step, PlayerbotAI const* botAI);
 // Any thread: the bot (raw guid) pursues an external goal (bridge or group) or its plan is paused: the manager leaves

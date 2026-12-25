@@ -728,10 +728,12 @@ bool RememberNode(PlayerbotAI* botAI, std::uint32_t node, std::string_view cause
     return true;
 }
 
-bool Owns(PlayerbotAI* botAI)
+bool PlannerFree(PlayerbotAI* botAI)
 {
-    return GoalApply::Owns(botAI->KeepsPossessions(), TestConstraints::GateOf(botAI->testConstraints).planner);
+    return GoalApply::PlannerFree(!TestConstraints::GateOf(botAI->testConstraints).planner, botAI->planner.goals.get());
 }
+
+bool Owns(PlayerbotAI* botAI) { return GoalApply::Owns(botAI->KeepsPossessions(), PlannerFree(botAI)); }
 
 PlanPlaces PlacesWithin(PlayerbotAI* botAI, std::vector<WorldTravel::SightPoint> const& areas)
 {

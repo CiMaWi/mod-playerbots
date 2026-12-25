@@ -5976,6 +5976,26 @@ void GoalOnlyQuest()
     apart.position.map = MAP_A + 100;
     Check(!GoalRoute::WorksOnlyQuest(f.world.graph, targets, apart, context, {}, 92),
           "only quest: work on another map only is refused (mutant: any node will do)");
+    // 90 is complete, 92 open; both of level 10, so grey at 80: the route goes to neither
+    for (QuestRecord& quest : gather.quests)
+        quest.level = 10;
+    QuestIndex const levelled = QuestIndex::Build(gather);
+    context.quests = &levelled;
+    Snapshot grown = bot;
+    grown.level = 80;
+    for (std::uint32_t const quest : {90u, 92u})
+    {
+        Goals::Situation only;
+        only.onlyQuest = quest;
+        Check(GoalRoute::Build(f.world.graph, targets, NodeSearch(f.world.graph, grown.route, {}), grown, context, only,
+                               {}, nullptr, deep)
+                      .orders.empty() &&
+                  !GoalRoute::WorksOnlyQuest(f.world.graph, targets, grown, context, only, quest),
+              "only quest: a grey quest has no route, and the order is refused (mutant: any need will do)");
+        Check(GoalRoute::WorksOnlyQuest(f.world.graph, targets, bot, context, only, quest),
+              "only quest: the same quest is worked at its own level");
+    }
+    context.quests = &f.index;
 
     // CN.78: a group's plan is no route of one quest
     Goals::Situation shared;

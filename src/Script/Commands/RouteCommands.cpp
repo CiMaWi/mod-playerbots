@@ -839,8 +839,8 @@ public:
         return true;
     }
 
-    // `playerbots route quest <bot> <id>` (tests): starts the executor's DoQuest for a quest in the bot's log, as
-    // the chat command does; the world-log rows are Status order 5 0, then QuestReady when its objectives are met
+    // `playerbots route quest <bot> <id>` (tests): the bot does this quest of its log alone, as the chat command
+    // `rpg do quest` orders it, a held planner too; its first order comes with the plan asked here
     static bool HandleRouteQuestCommand(ChatHandler* handler, PlayerIdentifier target, uint32 questId)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);

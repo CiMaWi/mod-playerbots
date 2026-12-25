@@ -141,8 +141,6 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& maste
 // A quest item used at the bot, or on the ground before it where the item's spell wants a spot (NewRpgQuestBring.cpp)
 ItemUse::Request RequestAtSelf(Player* bot, Item* item);
 
-// The quest executor, called by the test orders (`route quest`): DoQuest for a quest in the bot's log, else false
-bool StartOrderedQuest(PlayerbotAI* botAI, Player* bot, uint32 questId);
 // The executor on a field order (questing WQ19a, `route field`): DoQuest in order mode at the node nearest x, y of the
 // bot's map that holds an open need (none: at x, y, z) for `minutes`, expecting the needs worked there, taking on the
 // walk what the log needs within `allowance` yards of the way (planner PN48; 0: the place only); false while the
@@ -202,16 +200,10 @@ void SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 questId, float yard
 void DrawWaitPlace(Player* bot, NewRpgInfo::DoQuest& data, bool move);
 // Awareness AV5b: the walk to the order's field spot found no way round: passed over, another drawn; false: none left
 bool PassWaitPlace(Player* bot, NewRpgInfo::DoQuest& data);
-// Right after a DoQuest start (an order, a pick): ends it at once when the step function refuses the quest or finds
-// no place (QuestExec::EndWord), before any walk or fight; true when it ended
-bool EndQuestAtStart(PlayerbotAI* botAI, Player* bot);
 // Planner PN48 (PN.56): whether the follower of a held trip yields its tick to the quest order's executor
 // (QuestFieldExec::YieldOf, NewRpgTravelAction::Execute); aside: the executor holds a target its engage reaches
 // without the trip (DoQuest::tripCarried), the trip's clocks pause
 bool YieldToOrder(PlayerbotAI* botAI, bool onFoot, bool walking, bool& aside);
-// The quests the bot has given up (QuestLog::Record::givenUp, a failed hand-in too) and those held for an ender that is
-// away or for dead targets (Planner::HeldQuests), sorted: the picker skips them
-std::vector<uint32> GivenUpQuests(Player* bot);
 // Questing-2 QS25b (QS.25): the bot's kill values (PlayerbotAI::planner.killValues) built anew from its open needs
 // (LogNeeds' needs, the wide ones included); the order's count calls it at the start and at every recount; bot's thread
 void KeepKillValues(PlayerbotAI* botAI, std::vector<Planner::QuestFields::Need> const& needs);

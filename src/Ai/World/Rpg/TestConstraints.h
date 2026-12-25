@@ -460,7 +460,7 @@ inline bool Releases(Set before, Set after) { return (before & ~after & CHOICES)
 // The gates. What an idle bot's status update may do on its own
 struct IdleGate
 {
-    bool planner{true};  // planner job submits and goals (PlannerHook, OnIdle)
+    bool planner{true};  // planner job submits and goals (Planner::PlannerFree: but for a quest it is told to do)
     bool status{true};   // the weighted status pick
 };
 

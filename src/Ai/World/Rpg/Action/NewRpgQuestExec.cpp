@@ -1465,19 +1465,3 @@ void NewRpgDoQuestAction::StandWorked(NewRpgInfo::DoQuest& data)
     if (need < data.order->open.size())
         Planner::QuestFieldExec::StandWorked(data.order->open[need].refusals);
 }
-
-bool NewRpgInternal::EndQuestAtStart(PlayerbotAI* botAI, Player* bot)
-{
-    auto const* data = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    if (!data || bot->GetQuestStatus(data->questId) != QUEST_STATUS_INCOMPLETE)
-        return false;
-    Planner::QuestExec::Step step;
-    QuestDestination place{WorldPosition(), 0, 0.0f};
-    if (!NextQuestStep(botAI, bot, *data, step, place))
-        return false;  // the index is still building: the first tick decides
-    char const* const word = Planner::QuestExec::EndWord(step);
-    if (!word)
-        return false;
-    RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = word});
-    return true;
-}

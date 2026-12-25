@@ -228,6 +228,8 @@ void TravelOrders::ApplyConstraints(PlayerbotAI* botAI, Player* bot, TravelOrder
         return;
     // An ordered end: a trip writes its abort rows with the source abort:held (the status core's trip arm)
     RpgStatus::End(botAI, StatusEnd::Outcome::Ordered, {.word = "hold", .source = "abort:held"});
+    if (botAI->planner.goals)
+        Planner::GoalApply::HoldOnlyQuest(*botAI->planner.goals);
 }
 
 void TravelOrders::KeepConstraints(Player* bot, TestConstraints::Set constraints)
