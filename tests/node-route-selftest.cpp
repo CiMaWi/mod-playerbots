@@ -5223,6 +5223,78 @@ void DrawSplits()
     }
 }
 
+// Planner-8 PQ11: while the first stop is own-area work, the draw takes only own-area work: a kill of the boars worth
+// 0.8 of the wolves (inside the draw's margin) outside the bot's area never replaces them, for any guid. Where the
+// boars are in the bot's area too, or neither field is, the draw moves the bot as before
+void DrawStaysInArea()
+{
+    std::uint64_t boars = 0;
+    for (std::uint64_t guid = DRAW_FIRST_GUID; guid < 1000 && !boars; ++guid)
+        if (!NodeRoute::InDrawControl(guid) && NodeRoute::DrawOf(guid, 102) > NodeRoute::DrawOf(guid, 101))
+            boars = guid;
+    Check(boars != 0, "draw: a drawing guid draws the boars");
+    Fixed f;
+    f.p.Node(1, 0.0f, 0.0f);
+    f.p.Node(2, -300.0f, 0.0f);
+    f.p.Node(3, 300.0f, 0.0f);
+    f.p.Link(1, 2);
+    f.p.Link(1, 3);
+    f.p.Spawns(2, WOLF, 8);
+    f.p.Spawns(3, BOAR, 8);
+    std::uint32_t const mark = f.p.Spawn(1, FieldKind::Object, DRAW_MARK);
+    PlantFixed(f, "the draw's areas");
+    f.index = FixedIndex({MakeQuest(101, 100, {}), MakeQuest(102, 100, {})});
+    f.needs = {KillNeed(101, WOLF, 8, 10.0f), KillNeed(102, BOAR, 8, 8.0f)};
+    f.ask = RouteAsk(f.p.PlaceOf(1));
+    QuestIndex zoneIndex;
+    QuestPlace place;
+    place.isObject = true;
+    place.spawn = mark;
+    place.zoneId = 10;
+    zoneIndex.places.push_back(place);
+    NodeZones const zones = NodeZones::Build(f.world.graph, *f.world.targets, zoneIndex);
+    Check(Near(ValueAt(f, 3), 0.8f * ValueAt(f, 2)), "draw: the boars are worth 0.8 of the wolves");
+    struct
+    {
+        std::uint32_t wolves;
+        std::uint32_t boars;
+        bool stays;
+        char const* what;
+    } const cases[] = {{OWN_AREA, OTHER_AREA, true, "the wolves in the bot's area"},
+                       {OWN_AREA, OWN_AREA, false, "both fields in the bot's area"},
+                       {OTHER_AREA, OTHER_AREA, false, "no field in the bot's area"}};
+    for (auto const& c : cases)
+    {
+        NodeZones const areas = AreasOf(f, {{2, c.wolves}, {3, c.boars}});
+        NodeRoute::Ask ask = f.ask;
+        ask.area = OWN_AREA;
+        ask.areas = &areas;
+        auto const drawn = [&f, &zones, &ask](std::uint64_t guid)
+        {
+            NodeRoute::Draw const draw{guid, 10, &zones};
+            NodeRoute::Ask with = ask;
+            with.draw = &draw;
+            return RouteOf(f.world, f.index, f.needs, with);
+        };
+        std::string const what = std::string("draw: ") + c.what + ": ";
+        NodeRoute::Plan const plain = RouteOf(f.world, f.index, f.needs, ask);
+        Check(FirstNode(plain) == 2, what + "without a draw the wolves are the first stop: " + TieText(plain));
+        if (c.stays)
+        {
+            std::uint64_t moved = 0;
+            for (std::uint64_t guid = 1; guid < 1000; ++guid)
+                moved += FirstNode(drawn(guid)) != 2;
+            Check(moved == 0, what + "no guid is drawn away: " + std::to_string(moved) + " moved");
+        }
+        else
+        {
+            NodeRoute::Plan const toBoars = drawn(boars);
+            Check(FirstNode(toBoars) == 3 && toBoars.tie == NodeRoute::TieWord::Draw,
+                  what + "the draw moves to the boars: " + TieText(toBoars));
+        }
+    }
+}
+
 // The generated routes' worlds by their zones: map B zone 3, map A zone 1 west of x 0 and zone 2 east of it, by the
 // spawns the nodes hold (NodeZones); the bot's by its point
 std::uint32_t ZoneRule(std::uint32_t map, float x) { return map == MAP_B ? 3 : x < 0.0f ? 1 : 2; }
@@ -6860,6 +6932,7 @@ int main(int argc, char** argv)
     TestOrderNode();
     GeneratedRoutes(seed);
     DrawSplits();
+    DrawStaysInArea();
     HearthWalks();
     GeneratedDraws(seed);
     GoalRouteTakes();
