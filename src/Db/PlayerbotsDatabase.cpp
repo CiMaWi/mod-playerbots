@@ -243,12 +243,12 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
     PrepareStatement(PLAYERBOTS_DEL_GUILD_MEMBERS, "DELETE FROM playerbots_guild_member WHERE guild_id = ?",
                      CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_SEL_GUILD_ORDER_ALL,
-                     "SELECT id, guild_id, kind, asker, crafter, item, units, spell, materials, state, seconds "
-                     "FROM playerbots_guild_order",
+                     "SELECT id, guild_id, kind, asker, crafter, item, units, spell, materials, state, seconds, auction, "
+                     "money FROM playerbots_guild_order",
                      CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_REP_GUILD_ORDER,
                      "REPLACE INTO playerbots_guild_order (id, guild_id, kind, asker, crafter, item, units, spell, "
-                     "materials, state, seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     "materials, state, seconds, auction, money) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                      CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_DEL_GUILD_ORDER, "DELETE FROM playerbots_guild_order WHERE id = ?", CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_SEL_LADDER_ROSTER_ALL, "SELECT guid, team_id, state FROM playerbots_ladder_roster",

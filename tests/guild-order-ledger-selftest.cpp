@@ -70,6 +70,16 @@ Order Gather(uint32_t asker, uint32_t crafter, uint32_t item)
     return order;
 }
 
+Order Gift(uint32_t asker, uint32_t sponsor, uint32_t item)
+{
+    Order order = Gather(asker, sponsor, item);
+    order.kind = Kind::Gift;
+    order.units = item ? 1 : 0;
+    order.auction = item ? 900 : 0;
+    order.money = 5000;
+    return order;
+}
+
 constexpr Standing BOTH_IN = {true, true, true, GUILD, GUILD};
 
 uint32_t OnlyId(Ledger& ledger) { return ledger.Next() ? ledger.Next()->id : 0; }
@@ -237,6 +247,63 @@ void AskingAgain()
     Check(ledger.View().empty(), "a deleted bot leaves nothing in the view");
 }
 
+void Giving()
+{
+    Ledger ledger(T0);
+    for (uint32_t const item : {100, 101})
+        ledger.Put(Craft(1, 2, item), T0);
+    ledger.Put(Gather(5, 2, 100), T0);
+    ledger.TakeChanges();
+    Check(ledger.Put(Gift(1, 2, 102), T0) == Ask::Ask, "other orders do not count as gifts, of either end");
+    uint32_t const id = ledger.TakeChanges()[0].order.id;
+    std::optional<Row> stored;
+    for (Row const& row : ledger.TakeWrites())
+        if (row.id == id)
+            stored = row;
+    Check(stored && stored->kind == 2 && stored->auction == 900 && stored->money == 5000,
+          "its auction and sum are written");
+    Check(ledger.Put(Gift(1, 3, 103), T0) == Ask::TooMany, "one gift open for a member");
+    Check(ledger.Put(Gift(4, 2, 103), T0) == Ask::Nobody, "one gift open of a sponsor");
+    Check(ledger.Put(Gift(2, 1, 103), T0) == Ask::Ask, "a sponsor may be given one itself");
+    Check(ledger.Put(Gift(5, 3, 100), T0) == Ask::AlreadyOpen, "no gift of what is ordered already");
+    Check(!ledger.Tell(id, 1, Event::MaterialsSent, T0), "a gift takes no materials");
+
+    Check(ledger.Tell(id, 2, Event::ProductSent, T0 + 5), "the sponsor mails it");
+    Check(ledger.Put(Gift(1, 3, 103), T0 + 5 + DAY - 1) == Ask::TooSoon, "a filled gift too is followed by a pause");
+    OrderView const view = ledger.View();
+    AskFacts facts;
+    facts.kind = Kind::Gift;
+    AddOwnOrders(facts, view.at(1), 103, T0 + 15);
+    Check(facts.sinceUnfilled == 10 && !facts.openOfAsker, "the view tells the asker so");
+    Check(ledger.Put(Gift(4, 2, 103), T0 + 6) == Ask::Ask, "the sponsor gives on at once");
+    Check(ledger.Put(Gift(1, 3, 103), T0 + 5 + DAY) == Ask::Ask, "and after a day the member is given another");
+
+    Ledger other(T0);
+    other.Put(Gift(1, 2, 100), T0);
+    other.Tell(OnlyId(other), 2, Event::GaveUp, T0 + 5);
+    Check(other.Put(Gift(1, 3, 101), T0 + 6) == Ask::TooSoon, "a gift that failed is followed by a pause");
+    Check(other.Put(Craft(1, 3, 100), T0 + 6) == Ask::Ask, "but the item may be ordered");
+    other.Tell(OnlyId(other), 3, Event::GaveUp, T0 + 7);
+    Check(other.Put(Gift(1, 3, 100), T0 + 5 + DAY) == Ask::Ask, "an unfilled craft order holds no gift back");
+    other.Forget(1, T0 + 5 + DAY);
+    Check(other.View().empty(), "a deleted bot's gifts leave nothing in the view");
+
+    Ledger gold(T0);
+    Check(gold.Put(Gift(1, 2, 0), T0) == Ask::Ask, "a gift of gold has no item");
+    Row const row = gold.TakeWrites()[0];
+    Ledger later(T0 + 60);
+    Check(later.Load(row) && later.Next()->money == 5000 && !later.Next()->item, "and is read back");
+    Check(later.Put(Gift(1, 3, 100), T0 + 60) == Ask::TooMany, "it stays the one open after a restart");
+    Order none = Gift(3, 2, 0);
+    none.money = 0;
+    Check(later.Put(none, T0 + 60) == Ask::NoMaterials, "a gift of nothing");
+    Order unseen = Gift(3, 4, 100);
+    unseen.auction = 0;
+    Check(later.Put(unseen, T0 + 60) == Ask::NoMaterials, "a gift of an item names its auction");
+    Order bare = Gather(3, 4, 0);
+    Check(later.Put(bare, T0 + 60) == Ask::NoMaterials, "only a gift does without an item");
+}
+
 void Restarting()
 {
     Ledger ledger(T0);
@@ -281,6 +348,14 @@ struct Server
             uint32_t const id = change.order.id;
             if (!change.event && !asks.insert(id).second)
                 Say("an id was used twice");
+            if (change.order.kind == Kind::Gift)
+            {
+                auto const last = giftEnds.find(change.order.asker);
+                if (!change.event && last != giftEnds.end() && now - last->second < DAY)
+                    Say("a gift without a pause");
+                if (!IsOpen(change.order))
+                    giftEnds[change.order.asker] = now;
+            }
             if (!asks.contains(id))
                 Say("a row before the ask");
             if (ended.contains(id))
@@ -313,14 +388,17 @@ struct Server
         {
             asked += orders.asked.size();
             toMake += orders.toMake.size();
-            if (orders.asked.size() > ASKER_MOST_OPEN || orders.toMake.size() > CRAFTER_MOST_OPEN)
-                Say("over a cap");
+            for (Kind const kind : {Kind::Craft, Kind::Gift})
+                if (OpenOf(orders.asked, kind) > AskerMostOpen(kind) ||
+                    OpenOf(orders.toMake, kind) > CrafterMostOpen(kind))
+                    Say("over a cap");
             for (Order const& order : orders.asked)
             {
                 auto const row = table.find(order.id);
                 if (order.asker != bot)
                     Say("another's order in the view");
-                if (row == table.end() || row->second.state != static_cast<uint8_t>(order.state))
+                if (row == table.end() || row->second.state != static_cast<uint8_t>(order.state) ||
+                    row->second.money != order.money || row->second.auction != order.auction)
                     Say("an open order is not in the table");
             }
         }
@@ -340,6 +418,7 @@ struct Server
             if (!table.contains(id) && !settled.contains(id))
                 lost.insert(id);
         ended = settled;  // an end whose write was lost comes again
+        giftEnds.clear();
         for (auto const& [id, row] : table)
             if (!ledger.Load(row))
                 Say("a written row does not load");
@@ -356,7 +435,10 @@ struct Server
             case 1:
             case 2:
                 if (!deleted.contains(bot) && !deleted.contains(other))
-                    ledger.Put(Roll(4) ? Craft(bot, other, 100 + Roll(3)) : Gather(bot, other, 100 + Roll(3)), now);
+                    ledger.Put(Roll(4)   ? Craft(bot, other, 100 + Roll(3))
+                               : Roll(2) ? Gather(bot, other, 100 + Roll(3))
+                                         : Gift(bot, other, Roll(3) ? 100 + Roll(3) : 0),
+                               now);
                 break;
             case 3:
             case 4:
@@ -435,6 +517,7 @@ struct Server
     std::set<uint32_t> deleted;
     std::string fault;
     std::set<uint32_t> everEnded;
+    std::map<uint32_t, uint32_t> giftEnds;  // by asker, since the start
     uint32_t endedAgain = 0;
     uint32_t crashes = 0;
 };
@@ -486,6 +569,7 @@ int main()
     Looking();
     Ageing();
     AskingAgain();
+    Giving();
     Restarting();
     Servers();
 

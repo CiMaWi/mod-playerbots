@@ -86,6 +86,8 @@ void GuildOrderBoard::Load()
         row.materials = fields[8].Get<std::string>();
         row.state = fields[9].Get<uint8>();
         row.seconds = fields[10].Get<uint32>();
+        row.auction = fields[11].Get<uint32>();
+        row.money = fields[12].Get<uint32>();
         if (!_ledger.Load(row))
             LOG_ERROR("playerbots", "Guilds: the row of guild order {} is no open order, it is deleted", row.id);
     } while (result->NextRow());
@@ -170,6 +172,8 @@ void GuildOrderBoard::Write(PlayerbotsDatabaseTransaction const& transaction)
         stmt->SetData(8, row.materials);
         stmt->SetData(9, row.state);
         stmt->SetData(10, row.seconds);
+        stmt->SetData(11, row.auction);
+        stmt->SetData(12, row.money);
         transaction->Append(stmt);
     }
 }
@@ -203,13 +207,15 @@ void GuildOrderBoard::LogChanges()
             choice = IsOpen(order) ? StateWord(order.state) : "end";
             reason = IsOpen(order) ? EventWord(*change.event) : EndWord(order.end);
         }
+        // The row has room for five; a gift has no recipe
+        bool const gift = order.kind == Kind::Gift;
         WorldLog::Decision(order.asker, WorldLogFormat::DecisionKind::GuildOrder, choice, reason,
                            static_cast<float>(change.lasted),
                            {{"guild", static_cast<float>(order.guild)},
                             {"crafter", static_cast<float>(order.crafter)},
                             {"item", static_cast<float>(order.item)},
                             {"units", static_cast<float>(order.units)},
-                            {"spell", static_cast<float>(order.spell)}},
+                            {gift ? "money" : "spell", static_cast<float>(gift ? order.money : order.spell)}},
                            order.id);
     }
 }

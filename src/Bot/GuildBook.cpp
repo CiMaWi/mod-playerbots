@@ -896,7 +896,7 @@ std::vector<GuildOrderRules::Crafter> GuildBook::CraftersOf(Entry const& entry,
         uint32 const offline = away != _away.end() ? away->second
                                : bot               ? 0
                                                    : std::max<uint32>(member.absent.seconds, 1);
-        crafters.push_back({guid, offline, static_cast<uint32>(Guilds::OrdersOf(guid)->toMake.size())});
+        crafters.push_back({guid, offline, GuildOrderRules::OpenOf(Guilds::OrdersOf(guid)->toMake, recipe.kind)});
     }
     return crafters;
 }

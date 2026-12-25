@@ -37,18 +37,33 @@ struct BotOrders
     std::vector<Order> toMake;       // open, for it to fill or to return
     std::vector<Unfilled> unfilled;  // asked by it and ended unfilled since the start, not older than ASK_AGAIN_AFTER
     std::map<uint32_t, std::string> names;  // of the other ends, for the mails: the guild book's to fill
+    std::optional<uint32_t> giftAt;         // game time its last gift ended, filled or not; none since the start
 };
 using OrderView = std::unordered_map<uint32_t, BotOrders>;  // by guid counter
 
-// The order's facts that the asker's own orders answer
+// The orders that count against the same cap as one of the kind: gifts for a gift, all others for another
+inline uint32_t OpenOf(std::vector<Order> const& orders, Kind kind)
+{
+    return static_cast<uint32_t>(std::count_if(orders.begin(), orders.end(), [kind](Order const& each)
+                                               { return (each.kind == Kind::Gift) == (kind == Kind::Gift); }));
+}
+
+// The order's facts that the asker's own orders answer. facts.kind is set
 inline void AddOwnOrders(AskFacts& facts, BotOrders const& asker, uint32_t item, uint32_t now)
 {
-    facts.openOfAsker = static_cast<uint32_t>(asker.asked.size());
+    facts.openOfAsker = OpenOf(asker.asked, facts.kind);
     facts.openForItem =
         std::any_of(asker.asked.begin(), asker.asked.end(), [item](Order const& each) { return each.item == item; });
+    auto const since = [now](uint32_t at) { return now > at ? now - at : 0; };
+    if (facts.kind == Kind::Gift)
+    {
+        if (asker.giftAt)
+            facts.sinceUnfilled = since(*asker.giftAt);
+        return;
+    }
     for (Unfilled const& each : asker.unfilled)
         if (each.item == item)
-            facts.sinceUnfilled = std::min(facts.sinceUnfilled, now > each.at ? now - each.at : 0);
+            facts.sinceUnfilled = std::min(facts.sinceUnfilled, since(each.at));
 }
 
 // Where the two of an order are now
@@ -109,7 +124,7 @@ public:
         order.id = _nextId;
         order.end = End::None;
         MoveTo(order, State::Asked);
-        if (!ReadRow(WriteRow(order)) || !order.item || !order.units)
+        if (!ReadRow(WriteRow(order)))
             return Ask::NoMaterials;
 
         AskFacts facts;
@@ -117,7 +132,7 @@ public:
         facts.mailable = true;
         facts.supplied = true;
         facts.crafter =
-            PickCrafter({{order.crafter, 0, static_cast<uint32_t>(Of(order.crafter).toMake.size())}}, order.asker);
+            PickCrafter({{order.crafter, 0, OpenOf(Of(order.crafter).toMake, order.kind)}}, order.asker, order.kind);
         AddOwnOrders(facts, Of(order.asker), order.item, now);
         Ask const answer = JudgeAsk(facts);
         if (answer != Ask::Ask)
@@ -214,6 +229,7 @@ public:
                 Commit(current, Event::CrafterDeleted, now);
         }
         std::erase_if(_unfilled, [bot](auto const& each) { return each.first.first == bot; });
+        _gifts.erase(bot);
     }
 
     // Before the last write: the time counted since each row's last one
@@ -259,6 +275,8 @@ public:
         }
         for (auto const& [key, at] : _unfilled)
             view[key.first].unfilled.push_back({key.second, at});
+        for (auto const& [asker, at] : _gifts)
+            view[asker].giftAt = at;
         return view;
     }
 
@@ -282,6 +300,8 @@ private:
                 orders.toMake.push_back(held.order);
         for (auto each = _unfilled.lower_bound({bot, 0}); each != _unfilled.end() && each->first.first == bot; ++each)
             orders.unfilled.push_back({each->first.second, each->second});
+        if (auto const gift = _gifts.find(bot); gift != _gifts.end())
+            orders.giftAt = gift->second;
         return orders;
     }
 
@@ -308,10 +328,16 @@ private:
             return;
         }
 
-        if (held.order.end != End::Filled)
+        auto const isOver = [now](auto const& each)
+        { return now > each.second && now - each.second >= ASK_AGAIN_AFTER; };
+        if (held.order.kind == Kind::Gift)
         {
-            std::erase_if(_unfilled, [now](auto const& each)
-                          { return now > each.second && now - each.second >= ASK_AGAIN_AFTER; });
+            std::erase_if(_gifts, isOver);
+            _gifts[held.order.asker] = now;
+        }
+        else if (held.order.end != End::Filled)
+        {
+            std::erase_if(_unfilled, isOver);
             _unfilled[{held.order.asker, held.order.item}] = now;
         }
         _dirty.erase(id);
@@ -323,6 +349,7 @@ private:
     uint32_t _cursor = 0;
     Orders _orders;
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> _unfilled;  // by asker and item: the game time of the end
+    std::map<uint32_t, uint32_t> _gifts;                          // by asker: the game time its last gift ended
     std::set<uint32_t> _dirty;                                    // ids in _orders
     std::set<uint32_t> _deletes;                                  // ids not in _orders
     std::vector<Change> _changes;

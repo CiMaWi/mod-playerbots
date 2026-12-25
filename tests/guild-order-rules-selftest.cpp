@@ -13,9 +13,11 @@
 // - at most one product is delivered for an order, and none is called filled without one;
 // - no material (or product made of it) lies with a crafter that no order holds to it, unless the order ended by its
 //   last deadline or by the asker's deletion; and what the end says of the materials is where they are;
-// - an order is asked only of an active guildmate, within both caps, once per item, and below the offer.
+// - an order is asked only of an active guildmate, within both caps, once per item, and below the offer;
+// - no member is the asker of two open gifts or the sponsor of two, a day passes after one, and a gift keeps its item,
+//   auction and sum over every restart.
 // The bots act on the view of the last tick, their words wait in a queue for the next one, and a crash loses the queue
-// but no mail. Only then may a gatherer deliver twice: it cannot know that its word was lost.
+// but no mail. Only then may a gatherer or a sponsor deliver twice: it cannot know that its word was lost.
 
 #include <algorithm>
 #include <array>
@@ -25,6 +27,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -53,7 +56,7 @@ void Check(bool ok, std::string const& what)
 struct Rules
 {
     Ask (*ask)(AskFacts const&) = JudgeAsk;
-    uint32_t (*pick)(std::vector<Crafter> const&, uint32_t) = PickCrafter;
+    uint32_t (*pick)(std::vector<Crafter> const&, uint32_t, Kind) = PickCrafter;
     bool (*apply)(Order&, Event) = Apply;
     bool (*pass)(Order&, uint32_t) = PassTime;
     std::optional<Event> (*guilds)(Order const&, bool, uint32_t, uint32_t) = JudgeGuilds;
@@ -92,6 +95,23 @@ Order GatherOrder()
     order.spell = 0;
     order.materials.clear();
     MoveTo(order, State::Asked);
+    return order;
+}
+
+Order GiftOrder()
+{
+    Order order = GatherOrder();
+    order.kind = Kind::Gift;
+    order.units = 1;
+    order.auction = 900;
+    order.money = 5000;
+    return order;
+}
+
+Order GoldGift()
+{
+    Order order = GiftOrder();
+    order.item = order.units = order.auction = 0;
     return order;
 }
 
@@ -138,15 +158,36 @@ std::vector<Case> Cases(Rules const& r)
             f.offer = 1;
         });
 
-    add("pick: nobody", r.pick({}, 1) == 0);
-    add("pick: never the asker", r.pick({{1, 0, 0}, {2, 0, 2}}, 1) == 2);
-    add("pick: online first", r.pick({{2, 60, 0}, {3, 0, 2}}, 1) == 3);
-    add("pick: fewest open", r.pick({{2, 0, 1}, {3, 0, 0}}, 1) == 3);
-    add("pick: lowest guid", r.pick({{3, 0, 1}, {2, 0, 1}}, 1) == 2);
-    add("pick: offline time does not rank", r.pick({{3, 60, 0}, {2, 600, 0}}, 1) == 2);
-    add("pick: recently active", r.pick({{2, GuildRules::ACTIVE_WITHIN - 1, 0}}, 1) == 2);
-    add("pick: long gone", r.pick({{2, GuildRules::ACTIVE_WITHIN, 0}}, 1) == 0);
-    add("pick: at its cap", r.pick({{2, 0, CRAFTER_MOST_OPEN}}, 1) == 0);
+    auto const gift = [&ask](std::string const& name, Ask expected, auto change)
+    {
+        ask("a gift " + name, expected,
+            [&change](AskFacts& f)
+            {
+                f.kind = Kind::Gift;
+                f.supplied = false;
+                f.offer = 1;
+                change(f);
+            });
+    };
+    gift("needs no materials", Ask::Ask, [](AskFacts&) {});
+    gift("while one is open", Ask::TooMany, [](AskFacts& f) { f.openOfAsker = 1; });
+    gift("for an item ordered already", Ask::AlreadyOpen, [](AskFacts& f) { f.openForItem = true; });
+    gift("within a day of one", Ask::TooSoon, [](AskFacts& f) { f.sinceUnfilled = DAY - 1; });
+    gift("a day after one", Ask::Ask, [](AskFacts& f) { f.sinceUnfilled = DAY; });
+    gift("from nobody", Ask::Nobody, [](AskFacts& f) { f.crafter = 0; });
+
+    auto const pick = [&r](std::vector<Crafter> const& crafters, uint32_t asker, Kind kind = Kind::Craft)
+    { return r.pick(crafters, asker, kind); };
+    add("pick: a sponsor without a gift open", pick({{2, 0, 1}, {3, 60, 0}}, 1, Kind::Gift) == 3);
+    add("pick: nobody", pick({}, 1) == 0);
+    add("pick: never the asker", pick({{1, 0, 0}, {2, 0, 2}}, 1) == 2);
+    add("pick: online first", pick({{2, 60, 0}, {3, 0, 2}}, 1) == 3);
+    add("pick: fewest open", pick({{2, 0, 1}, {3, 0, 0}}, 1) == 3);
+    add("pick: lowest guid", pick({{3, 0, 1}, {2, 0, 1}}, 1) == 2);
+    add("pick: offline time does not rank", pick({{3, 60, 0}, {2, 600, 0}}, 1) == 2);
+    add("pick: recently active", pick({{2, GuildRules::ACTIVE_WITHIN - 1, 0}}, 1) == 2);
+    add("pick: long gone", pick({{2, GuildRules::ACTIVE_WITHIN, 0}}, 1) == 0);
+    add("pick: at its cap", pick({{2, 0, CRAFTER_MOST_OPEN}}, 1) == 0);
 
     // Each event in each open state: the state, the end and the holder after it. Ended: End and Holder are read
     struct Step
@@ -207,16 +248,22 @@ std::vector<Case> Cases(Rules const& r)
                 !r.apply(order, static_cast<Event>(event)) && order.end == step.end && order.holder == step.holder);
     }
 
-    for (std::size_t each = 0; each < EVENT_WORDS.size(); ++each)
-    {
-        Event const event = static_cast<Event>(each);
-        Order order = GatherOrder();
-        order.inState.seconds = Deadline(order.kind, order.state);
-        r.apply(order, event);
-        bool const ignored = event == Event::MaterialsSent || event == Event::MaterialsReturned;
-        add("gather + " + std::string(EventWord(event)),
-            IsOpen(order) == ignored && order.holder == Holder::None && (order.end == End::None) == ignored);
-    }
+    for (Order const& bare : {GatherOrder(), GiftOrder(), GoldGift()})
+        for (std::size_t each = 0; each < EVENT_WORDS.size(); ++each)
+        {
+            Event const event = static_cast<Event>(each);
+            Order order = bare;
+            order.inState.seconds = Deadline(order.kind, order.state);
+            r.apply(order, event);
+            bool const ignored = event == Event::MaterialsSent || event == Event::MaterialsReturned;
+            std::string const name = std::string(KindWord(order.kind)) + " + " + std::string(EventWord(event));
+            add(name, IsOpen(order) == ignored && order.holder == Holder::None && (order.end == End::None) == ignored);
+            add(name + ": what the end says",
+                ignored || order.end == (event == Event::ProductSent      ? End::Filled
+                                         : event == Event::AskerDeleted   ? End::AskerDeleted
+                                         : event == Event::CrafterDeleted ? End::CrafterDeleted
+                                                                          : EndBeforeSend(event)));
+        }
 
     for (State const state : {Asked, Sent, Returning})
     {
@@ -230,9 +277,9 @@ std::vector<Case> Cases(Rules const& r)
                           : state == Returning ? End::MaterialsKept
                                                : End::None));
     }
-    Order gather = GatherOrder();
-    add("a gather order waits longer",
-        !r.pass(gather, SEND_WITHIN) && r.pass(gather, GATHER_WITHIN - SEND_WITHIN) && gather.end == End::Lapsed);
+    for (Order bare : {GatherOrder(), GiftOrder(), GoldGift()})
+        add(std::string(KindWord(bare.kind)) + ": waits longer",
+            !r.pass(bare, SEND_WITHIN) && r.pass(bare, GATHER_WITHIN - SEND_WITHIN) && bare.end == End::Lapsed);
 
     Order const order = CraftOrder();
     add("guilds: both in", !r.guilds(order, true, 1, 1));
@@ -247,7 +294,8 @@ std::vector<Case> Cases(Rules const& r)
     add("mail: owed back", r.mail(&returning) == MailStep::SendBack);
     add("mail: no order", r.mail(nullptr) == MailStep::SendBack);
 
-    for (Order each : {CraftOrder(Asked), CraftOrder(Sent), CraftOrder(Returning), GatherOrder()})
+    for (Order each :
+         {CraftOrder(Asked), CraftOrder(Sent), CraftOrder(Returning), GatherOrder(), GiftOrder(), GoldGift()})
     {
         each.inState.seconds = 4000;
         std::optional<Order> const back = r.read(r.write(each));
@@ -256,7 +304,8 @@ std::vector<Case> Cases(Rules const& r)
                 back->asker == each.asker && back->crafter == each.crafter && back->item == each.item &&
                 back->units == each.units && back->spell == each.spell && back->materials == each.materials &&
                 back->state == each.state && back->holder == each.holder && back->end == End::None &&
-                back->inState.seconds == 4000 && back->inState.stored == 4000);
+                back->auction == each.auction && back->money == each.money && back->inState.seconds == 4000 &&
+                back->inState.stored == 4000);
     }
     auto const damaged = [&](std::string const& name, auto change)
     {
@@ -266,10 +315,27 @@ std::vector<Case> Cases(Rules const& r)
     };
     damaged("an ended order", [](Row& row) { row.state = static_cast<uint8_t>(Ended); });
     damaged("an unknown state", [](Row& row) { row.state = 9; });
-    damaged("an unknown kind", [](Row& row) { row.kind = 2; });
+    damaged("an unknown kind", [](Row& row) { row.kind = 3; });
     damaged("no id", [](Row& row) { row.id = 0; });
     damaged("one bot for both", [](Row& row) { row.asker = row.crafter; });
     damaged("a craft without materials", [](Row& row) { row.materials = "x"; });
+    damaged("a craft of nothing", [](Row& row) { row.item = 0; });
+    damaged("a craft with a sum", [](Row& row) { row.money = 1; });
+    damaged("a craft with an auction", [](Row& row) { row.auction = 1; });
+    auto const damagedGift = [&](std::string const& name, Order const& sound, auto change)
+    {
+        Row row = WriteRow(sound);
+        change(row);
+        add("row refused: a gift " + name, !r.read(row));
+    };
+    damagedGift("without a sum", GiftOrder(), [](Row& row) { row.money = 0; });
+    damagedGift("of an item without its auction", GiftOrder(), [](Row& row) { row.auction = 0; });
+    damagedGift("of no units", GiftOrder(), [](Row& row) { row.units = 0; });
+    damagedGift("with materials", GiftOrder(), [](Row& row) { row.materials = "300:4"; });
+    damagedGift("past asked", GiftOrder(), [](Row& row) { row.state = static_cast<uint8_t>(Sent); });
+    damagedGift("of gold without a sum", GoldGift(), [](Row& row) { row.money = 0; });
+    damagedGift("of gold with units", GoldGift(), [](Row& row) { row.units = 1; });
+    damagedGift("of gold with an auction", GoldGift(), [](Row& row) { row.auction = 1; });
     damaged("a gather with materials", [](Row& row) { row.kind = static_cast<uint8_t>(Kind::Gather); });
     return cases;
 }
@@ -309,7 +375,7 @@ struct Truth
     Thing product;
     bool cameBack = false;  // the materials' mail went back once: the core returns none twice
     bool wordLost = false;
-    uint32_t actedAt = 0;  // the tick a gatherer last mailed in
+    uint32_t actedAt = 0;  // the tick a gatherer or sponsor last mailed in
     uint32_t delivered = 0;
     uint32_t ends = 0;
     End end = End::None;
@@ -320,6 +386,7 @@ struct Totals
 {
     std::array<uint32_t, END_WORDS.size()> ends{};
     uint32_t asked = 0;
+    uint32_t gifts = 0;
     uint32_t returning = 0;
     uint32_t crashes = 0;
     uint32_t sentBack = 0;
@@ -344,7 +411,9 @@ public:
         for (uint32_t step = 0; step < steps && _violation.empty(); ++step)
         {
             if (Roll(4) == 0)
-                TryAsk();
+                TryAsk(Roll(4) ? Kind::Craft : Kind::Gather);
+            if (Roll(20) == 0)
+                TryAsk(Kind::Gift);
             for (uint32_t acts = Roll(6); acts; --acts)
                 Act();
             if (Roll(12) == 0)
@@ -417,7 +486,9 @@ private:
                 truth.end = order.end;
                 truth.holder = order.holder;
                 ++_totals.ends[static_cast<std::size_t>(order.end)];
-                if (order.end != End::Filled)
+                if (order.kind == Kind::Gift)
+                    _gifts[order.asker] = _now;
+                else if (order.end != End::Filled)
                     _unfilled[{order.asker, order.item}] = _now;
             }
             _ended[id] = order;
@@ -495,7 +566,7 @@ private:
         _view = _orders;
     }
 
-    void TryAsk()
+    void TryAsk(Kind kind)
     {
         uint32_t const asker = 1 + Roll(static_cast<uint32_t>(_bots.size()) - 1);
         uint32_t const guild = _bots[asker].guild;
@@ -503,27 +574,31 @@ private:
             return;
 
         AskFacts facts;
-        facts.kind = Roll(4) ? Kind::Craft : Kind::Gather;
-        uint32_t const item = 1 + Roll(ITEMS);
+        facts.kind = kind;
+        bool const gift = kind == Kind::Gift;
+        uint32_t const item = gift && !Roll(3) ? 0 : 1 + Roll(ITEMS);
         std::map<uint32_t, uint32_t> load;
         for (auto const& [id, order] : _orders)
         {
-            facts.openOfAsker += order.asker == asker;
+            bool const counts = (order.kind == Kind::Gift) == gift;
+            facts.openOfAsker += counts && order.asker == asker;
             facts.openForItem |= order.asker == asker && order.item == item;
-            ++load[order.crafter];
+            load[order.crafter] += counts;
         }
         std::vector<Crafter> crafters;
         std::map<uint32_t, uint32_t> offline;
         for (uint32_t bot = 1; bot < _bots.size(); ++bot)
             if (_bots[bot].guild == guild && Roll(2))
                 crafters.push_back({bot, offline[bot] = Roll(2) ? 0 : Roll(5 * DAY), load[bot]});
-        facts.crafter = _rules.pick(crafters, asker);
+        facts.crafter = _rules.pick(crafters, asker, facts.kind);
         facts.mailable = Roll(10) > 0;
         facts.supplied = Roll(10) > 0;
         facts.materials = Roll(200);
         facts.postage = 30;
         facts.offer = Roll(3) ? Roll(400) : 0;
-        if (auto const last = _unfilled.find({asker, item}); last != _unfilled.end())
+        if (gift && _gifts.contains(asker))
+            facts.sinceUnfilled = _now - _gifts[asker];
+        else if (auto const last = _unfilled.find({asker, item}); !gift && last != _unfilled.end())
             facts.sinceUnfilled = _now - last->second;
         if (_rules.ask(facts) != GuildOrderRules::Ask::Ask)
             return;
@@ -535,7 +610,13 @@ private:
         order.asker = asker;
         order.crafter = facts.crafter;
         order.item = item;
-        order.units = 1 + Roll(5);
+        order.units = item ? 1 + Roll(5) : 0;
+        if (gift)
+        {
+            order.auction = item ? 1 + Roll(1000) : 0;
+            order.money = 1 + Roll(100000);
+            ++_totals.gifts;
+        }
         if (order.kind == Kind::Craft)
         {
             order.spell = 1000 + item;
@@ -552,6 +633,10 @@ private:
             Violate("an order to no guildmate", order.id);
         else if (offline[order.crafter] >= 3 * DAY)
             Violate("an order to one long gone", order.id);
+        else if (gift && (facts.openOfAsker || load[order.crafter]))
+            Violate("two gifts open", order.id);
+        else if (gift && facts.sinceUnfilled < DAY)
+            Violate("a gift without a pause", order.id);
         else if (load[order.crafter] >= 3)
             Violate("too many orders for a crafter", order.id);
         else if (facts.openOfAsker >= 2 || facts.openForItem)
@@ -699,8 +784,8 @@ private:
         uint32_t const asker = truth.asked.asker;
         if (!order || !_bots[crafter].alive || !_bots[asker].alive)
             return;
-        bool const gathered = order->kind == Kind::Gather && truth.actedAt != _tick;
-        if (gathered || Has(truth.product, crafter))
+        bool const gotten = order->kind != Kind::Craft && truth.actedAt != _tick;  // gathered, or bought
+        if (gotten || Has(truth.product, crafter))
         {
             truth.actedAt = _tick;
             truth.product = {Place::Mail, asker};
@@ -760,10 +845,15 @@ private:
     {
         if (truth.ends > 1)
             Violate("an order ended twice", id);
-        if (truth.delivered > (truth.asked.kind == Kind::Gather && truth.wordLost ? 2u : 1u))
+        if (truth.delivered > (truth.asked.kind != Kind::Craft && truth.wordLost ? 2u : 1u))
             Violate("an order filled twice", id);
         if (truth.end == End::Filled && !truth.delivered)
             Violate("filled with nothing", id);
+        if (auto const open = _orders.find(id);
+            open != _orders.end() &&
+            std::tie(open->second.item, open->second.units, open->second.auction, open->second.money) !=
+                std::tie(truth.asked.item, truth.asked.units, truth.asked.auction, truth.asked.money))
+            Violate("an order is not what was asked", id);
         bool const crafterHas = Has(truth.materials, truth.asked.crafter) || Has(truth.product, truth.asked.crafter);
         if (crafterHas && !_orders.contains(id) && truth.end != End::MaterialsKept && truth.end != End::AskerDeleted &&
             !(truth.cameBack && !_bots[truth.asked.asker].alive))
@@ -813,6 +903,7 @@ private:
     std::map<uint32_t, Row> _rows;
     std::map<uint32_t, Truth> _truths;
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> _unfilled;
+    std::map<uint32_t, uint32_t> _gifts;  // by asker: when its last one ended
     std::vector<std::pair<uint32_t, Event>> _queue;
     uint32_t _lastId = 0;
     uint32_t _tick = 0;
@@ -853,11 +944,11 @@ Ask AskBut(AskFacts facts)
 }
 
 template <auto Change>
-uint32_t PickBut(std::vector<Crafter> crafters, uint32_t asker)
+uint32_t PickBut(std::vector<Crafter> crafters, uint32_t asker, Kind kind)
 {
     for (Crafter& each : crafters)
         Change(each);
-    return PickCrafter(crafters, asker);
+    return PickCrafter(crafters, asker, kind);
 }
 
 template <auto Change>
@@ -869,7 +960,8 @@ void BreakAsk(Rules& r)
 template <auto Change>
 void BreakPick(Rules& r)
 {
-    r.pick = [](std::vector<Crafter> const& crafters, uint32_t asker) { return PickBut<Change>(crafters, asker); };
+    r.pick = [](std::vector<Crafter> const& crafters, uint32_t asker, Kind kind)
+    { return PickBut<Change>(crafters, asker, kind); };
 }
 
 template <State state>
@@ -881,8 +973,23 @@ bool PassBut(Order& order, uint32_t elapsed)
 Control const CONTROLS[] = {
     {"a bound item is ordered", BreakAsk<[](AskFacts& f) { f.mailable = true; }>, "an order that cannot be filled"},
     {"an item is ordered twice", BreakAsk<[](AskFacts& f) { f.openForItem = false; }>, "too many orders of an asker"},
-    {"no cap for an asker", BreakAsk<[](AskFacts& f) { f.openOfAsker = 0; }>, "too many orders of an asker"},
-    {"asked again at once", BreakAsk<[](AskFacts& f) { f.sinceUnfilled = GuildRules::NEVER; }>, "asked again at once"},
+    {"no cap for an asker", BreakAsk<[](AskFacts& f) { f.openOfAsker = f.kind == Kind::Gift ? f.openOfAsker : 0; }>,
+     "too many orders of an asker"},
+    {"an asker has two gifts", BreakAsk<[](AskFacts& f) { f.openOfAsker = f.kind == Kind::Gift ? 0 : f.openOfAsker; }>,
+     "two gifts open"},
+    {"a sponsor has two gifts",
+     [](Rules& r)
+     {
+         r.pick = [](std::vector<Crafter> const& crafters, uint32_t asker, Kind)
+         { return PickCrafter(crafters, asker, Kind::Craft); };
+     },
+     "two gifts open"},
+    {"asked again at once",
+     BreakAsk<[](AskFacts& f) { f.sinceUnfilled = f.kind == Kind::Gift ? f.sinceUnfilled : GuildRules::NEVER; }>,
+     "asked again at once"},
+    {"no pause after a gift",
+     BreakAsk<[](AskFacts& f) { f.sinceUnfilled = f.kind == Kind::Gift ? GuildRules::NEVER : f.sinceUnfilled; }>,
+     "a gift without a pause"},
     {"materials that are nowhere", BreakAsk<[](AskFacts& f) { f.supplied = true; }>, "an order that cannot be filled"},
     {"the postage is forgotten", BreakAsk<[](AskFacts& f) { f.postage = 0; }>, "an order dearer than the offer"},
     {"asked of nobody",
@@ -896,7 +1003,11 @@ Control const CONTROLS[] = {
      },
      "an order to no guildmate"},
     {"the asker makes it itself",
-     [](Rules& r) { r.pick = [](std::vector<Crafter> const& crafters, uint32_t) { return PickCrafter(crafters, 0); }; },
+     [](Rules& r)
+     {
+         r.pick = [](std::vector<Crafter> const& crafters, uint32_t, Kind kind)
+         { return PickCrafter(crafters, 0, kind); };
+     },
      "an order to no guildmate"},
     {"asked of one long gone", BreakPick<[](Crafter& c) { c.offlineFor = std::min(c.offlineFor, DAY); }>,
      "an order to one long gone"},
@@ -1016,6 +1127,28 @@ Control const CONTROLS[] = {
          };
      },
      "an order lost at the restart"},
+    {"a restart forgets a gift's sum",
+     [](Rules& r)
+     {
+         r.write = [](Order const& order)
+         {
+             Row row = WriteRow(order);
+             row.money = 0;
+             return row;
+         };
+     },
+     "an order lost at the restart"},
+    {"a restart raises a gift's sum",
+     [](Rules& r)
+     {
+         r.write = [](Order const& order)
+         {
+             Row row = WriteRow(order);
+             row.money *= 2;
+             return row;
+         };
+     },
+     "an order is not what was asked"},
     {"a restart starts the deadline anew",
      [](Rules& r)
      {
@@ -1062,9 +1195,9 @@ int main()
     Totals totals;
     std::string const seen = Search(Rules{}, WORLDS, 300, totals);
     Check(seen.empty(), "the world: " + seen);
-    std::cout << WORLDS << " worlds, " << totals.asked << " orders, " << totals.returning << " owed back, "
-              << totals.crashes << " crashes, " << totals.told << " mails before their word, " << totals.sentBack
-              << " mails sent back unopened\nEnds:";
+    std::cout << WORLDS << " worlds, " << totals.asked << " orders, " << totals.gifts << " of them gifts, "
+              << totals.returning << " owed back, " << totals.crashes << " crashes, " << totals.told
+              << " mails before their word, " << totals.sentBack << " mails sent back unopened\nEnds:";
     for (std::size_t end = 1; end < END_WORDS.size(); ++end)
     {
         std::cout << " " << END_WORDS[end] << " " << totals.ends[end];

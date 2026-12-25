@@ -42,7 +42,7 @@ inline uint32_t UnitsIn(std::vector<Material> const& materials, uint32_t entry)
 inline uint32_t UnitsFor(Order const& order, uint32_t bot, uint32_t entry)
 {
     uint32_t const product = entry == order.item ? order.units : 0;
-    if (order.kind == Kind::Gather)
+    if (!TakesMaterials(order.kind))
         return order.state == State::Asked && bot == order.crafter ? product : 0;
     if (order.state == State::Asked)
         return bot == order.asker ? UnitsIn(order.materials, entry) : 0;
@@ -67,12 +67,13 @@ inline uint32_t HeldUnits(BotOrders const& orders, uint32_t entry)
 }
 
 // Of them, what the bot's own crafts leave alone and its own need does not count. A gatherer's goods are its own until
-// they are mailed: were they not, its skill path would go and gather its herbs a second time, for the order
+// they are mailed: were they not, its skill path would go and gather its herbs a second time, for the order. What a
+// sponsor bought is the asker's
 inline uint32_t HeldForCrafts(BotOrders const& orders, uint32_t entry)
 {
     uint32_t units = AskedUnits(orders, entry);
     for (Order const& order : orders.toMake)
-        if (order.kind == Kind::Craft)
+        if (order.kind != Kind::Gather)
             units += UnitsFor(order, order.crafter, entry);
     return units;
 }
@@ -244,7 +245,7 @@ Chosen ChooseWish(Wish const& wish, BotOrders const& own, MakersOf const& makers
             AskFacts facts;
             facts.kind = recipe.kind;
             facts.mailable = line.mailable;
-            facts.crafter = PickCrafter(makersOf(recipe), wish.asker);
+            facts.crafter = PickCrafter(makersOf(recipe), wish.asker, recipe.kind);
             facts.supplied = recipe.weighed.supplied;
             facts.materials = recipe.weighed.worth;
             facts.postage = recipe.postage;

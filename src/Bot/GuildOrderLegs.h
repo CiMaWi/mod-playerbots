@@ -190,8 +190,9 @@ struct OrderWork
 
 // Shares the bags out to the bot's orders: fills `materials` and `product` of each, from its other facts. Every unit
 // goes to one order at most, so two orders of one item neither block nor rob each other: first what the bot makes for
-// others, then the materials it owes, then what it gathered beyond its own use; the older order first. An order whose
-// materials still lie in the mailbox waits and takes nothing. `carried(entry)`, `ownUse(entry)`: units
+// others, then the materials it owes, then what it gathered beyond its own use and what it bought as a gift; the older
+// order first. An order whose materials still lie in the mailbox waits and takes nothing. `carried(entry)`,
+// `ownUse(entry)`: units
 template <typename Carried, typename OwnUse>
 void ShareBags(std::vector<OrderWork>& works, uint32_t bot, Carried const& carried, OwnUse const& ownUse)
 {
@@ -244,17 +245,18 @@ void ShareBags(std::vector<OrderWork>& works, uint32_t bot, Carried const& carri
             for (std::size_t i = 0; i < work.order->materials.size(); ++i)
                 work.facts.materials[i] = take(work.order->materials[i].entry, work.order->materials[i].units, 0);
     for (OrderWork& work : works)
-        if (work.order->kind == Kind::Gather && work.order->state == State::Asked && work.order->crafter == bot)
-            work.facts.product = take(work.order->item, work.order->units, ownUse(work.order->item));
+        if (!TakesMaterials(work.order->kind) && work.order->state == State::Asked && work.order->crafter == bot)
+            work.facts.product = take(work.order->item, work.order->units,
+                                      work.order->kind == Kind::Gather ? ownUse(work.order->item) : 0);
 }
 
-// The units of a leg's mail
+// The units of a leg's mail; none in a gift of gold
 inline std::vector<Material> LoadOf(Order const& order, Leg leg, WorkFacts const& facts)
 {
     if (leg == Leg::Materials)
         return order.materials;
     if (leg == Leg::Product)
-        return {{order.item, order.units}};
+        return order.item ? std::vector<Material>{{order.item, order.units}} : std::vector<Material>{};
     // Whole casts only: what its casts made and the materials of the others, the crafter's own units stay its own
     uint32_t const all = CastsFor(order.units, facts.perCast);
     uint32_t const done = CastsDone(order, facts);
@@ -271,8 +273,8 @@ inline std::vector<Material> LoadOf(Order const& order, Leg leg, WorkFacts const
 inline Duty DutyOf(Order const& order, uint32_t bot, WorkFacts const& facts)
 {
     using Kind = Duty::Kind;
-    bool const made = facts.product >= order.units;
-    if (order.kind == GuildOrderRules::Kind::Gather)
+    bool const made = facts.product >= order.units;  // a gift of gold has nothing to wait for
+    if (!TakesMaterials(order.kind))
         return bot == order.crafter && order.state == State::Asked && made ? Duty{Kind::Send, Leg::Product} : Duty{};
     if (order.state == State::Asked)
         return bot == order.asker && !order.materials.empty() &&

@@ -121,6 +121,14 @@ std::vector<Case> Cases(Rules const& r)
     add("held: a gatherer's goods from a sale, not from its own crafts",
         HeldUnits(both, 100) == 4 && HeldForCrafts(both, 100) == 2 && HeldForCrafts(both, 300) == 12);
 
+    Order gift = gather;
+    gift.kind = Kind::Gift;
+    add("held: the sponsor what it gives", r.unitsFor(gift, MATE, 100) == 2 && !r.unitsFor(gift, BOT, 100));
+    both.toMake.push_back(gift);
+    add("held: a gift is not the sponsor's own", HeldUnits(both, 100) == 6 && HeldForCrafts(both, 100) == 4);
+    gift.item = gift.units = 0;
+    add("held: gold holds no item", !r.unitsFor(gift, MATE, 0) && !r.unitsFor(gift, MATE, 100));
+
     add("lots: cheapest first", CostOf({{9, 5}, {3, 4}}, 6) == 30u);
     add("lots: too few", !CostOf({{9, 5}}, 6) && CostOf({}, 0) == 0u);
     add("limit: the offer", r.limit(500, 300, 2) == 500);

@@ -25,6 +25,8 @@
 //
 // - A craft order: the asker mails the materials, the crafter makes the item and mails it back for free, or mails the
 //   materials back. A gather order has no materials: the guildmate mails what it gathered, or nothing.
+// - A gift takes a gather order's course: the sponsor buys the item for the asker with its own money and mails it, or
+//   mails gold. Its limits are its own: gifts do not count among the other orders, nor these among gifts.
 // - The guild book judges orders on the world thread, while the bots mail on map threads by a view that may be a tick
 //   old. So a mail can arrive after its order ended: what the crafter may do with it is JudgeMaterialMail's.
 // - A crash can lose the word of a mail but not the mail. So both ends of a mail tell the same event, and telling it
@@ -38,13 +40,17 @@ using GuildRules::RunningSpan;
 enum class Kind : uint8_t
 {
     Craft,
-    Gather
+    Gather,
+    Gift
 };
-constexpr std::array<std::string_view, 2> KIND_WORDS = {"craft", "gather"};
+constexpr std::array<std::string_view, 3> KIND_WORDS = {"craft", "gather", "gift"};
+
+// The others have no materials: they are asked, then filled or over
+constexpr bool TakesMaterials(Kind kind) { return kind == Kind::Craft; }
 
 enum class State : uint8_t
 {
-    Asked,      // the asker has yet to mail the materials, or the gatherer the goods
+    Asked,      // the asker has yet to mail the materials, or the gatherer or sponsor the goods
     Sent,       // the materials are the crafter's to work
     Returning,  // the crafter owes a mail: the materials, or the item where it is made already
     Ended
@@ -56,7 +62,7 @@ enum class End : uint8_t
     None,
     Filled,
     Returned,
-    GaveUp,  // this and the next five: before the materials were sent, or a gather order
+    GaveUp,  // this and the next five: before the materials were sent, or a kind without any
     Lapsed,
     AskerLeft,
     CrafterLeft,
@@ -89,7 +95,7 @@ constexpr std::array<std::string_view, 10> EVENT_WORDS = {
 // Whose the materials are; at the end of an order, whose they stay
 enum class Holder : uint8_t
 {
-    None,  // a gather order
+    None,  // a kind without materials
     Asker,
     Crafter,
     Used,
@@ -117,11 +123,13 @@ struct Order
     uint32_t guild = 0;
     Kind kind = Kind::Craft;
     uint32_t asker = 0;
-    uint32_t crafter = 0;  // or the gatherer
-    uint32_t item = 0;
+    uint32_t crafter = 0;  // or the gatherer, or the sponsor
+    uint32_t item = 0;     // 0: a gift of gold
     uint32_t units = 0;
     uint32_t spell = 0;  // the recipe
     std::vector<Material> materials;
+    uint32_t auction = 0;  // a gift: where the item was seen; another lot of it does as well
+    uint32_t money = 0;    // copper. A gift: the most the item may cost, or without an item the gold to mail
     State state = State::Asked;
     End end = End::None;
     Holder holder = Holder::Asker;
@@ -132,7 +140,7 @@ inline bool IsOpen(Order const& order) { return order.state != State::Ended; }
 
 constexpr Holder HolderWhileOpen(Kind kind, State state)
 {
-    if (kind == Kind::Gather)
+    if (!TakesMaterials(kind))
         return Holder::None;
     return state == State::Asked ? Holder::Asker : Holder::Crafter;
 }
@@ -141,7 +149,11 @@ constexpr Holder HolderWhileOpen(Kind kind, State state)
 
 constexpr uint32_t ASKER_MOST_OPEN = 2;
 constexpr uint32_t CRAFTER_MOST_OPEN = 3;
+constexpr uint32_t GIFTS_MOST_OPEN = 1;  // of the asker, and of the sponsor
 constexpr uint32_t ASK_AGAIN_AFTER = DAY;
+
+constexpr uint32_t AskerMostOpen(Kind kind) { return kind == Kind::Gift ? GIFTS_MOST_OPEN : ASKER_MOST_OPEN; }
+constexpr uint32_t CrafterMostOpen(Kind kind) { return kind == Kind::Gift ? GIFTS_MOST_OPEN : CRAFTER_MOST_OPEN; }
 
 // The casts that make at least the wanted units
 constexpr uint32_t CastsFor(uint32_t units, uint32_t perCast)
@@ -160,9 +172,10 @@ struct AskFacts
 {
     Kind kind = Kind::Craft;
     bool mailable = false;                       // the item is not bound to who makes it
-    bool openForItem = false;                    // the asker has an open order for it
-    uint32_t openOfAsker = 0;                    // the asker's open orders
-    uint32_t sinceUnfilled = GuildRules::NEVER;  // since its last order for the item ended unfilled
+    bool openForItem = false;                    // the asker has an open order for it, of any kind
+    uint32_t openOfAsker = 0;                    // the asker's open orders; for a gift: its open gifts
+    uint32_t sinceUnfilled = GuildRules::NEVER;  // since its last order for the item ended unfilled; for a gift: since
+                                                 // its last gift ended, filled or not
     uint32_t crafter = 0;                        // PickCrafter's
     bool supplied = false;                       // each material is at hand, in the guild bank or on offer
     uint64_t materials = 0;                      // copper: their market value, those at hand too
@@ -192,13 +205,13 @@ inline Ask JudgeAsk(AskFacts const& facts)
         return Ask::NotMailable;
     if (facts.openForItem)
         return Ask::AlreadyOpen;
-    if (facts.openOfAsker >= ASKER_MOST_OPEN)
+    if (facts.openOfAsker >= AskerMostOpen(facts.kind))
         return Ask::TooMany;
     if (facts.sinceUnfilled < ASK_AGAIN_AFTER)
         return Ask::TooSoon;
     if (!facts.crafter)
         return Ask::Nobody;
-    if (facts.kind == Kind::Gather)
+    if (!TakesMaterials(facts.kind))
         return Ask::Ask;
     if (!facts.supplied)
         return Ask::NoMaterials;
@@ -214,16 +227,16 @@ struct Crafter
 {
     uint32_t guid = 0;
     uint32_t offlineFor = 0;  // 0 while online
-    uint32_t open = 0;        // the open orders it has to fill or return
+    uint32_t open = 0;        // the open orders it has to fill or return; for a gift: the gifts
 };
 
 // 0: nobody. Online first, then the fewest open orders, then the lowest guid
-inline uint32_t PickCrafter(std::vector<Crafter> const& crafters, uint32_t asker)
+inline uint32_t PickCrafter(std::vector<Crafter> const& crafters, uint32_t asker, Kind kind)
 {
     auto const rank = [](Crafter const& each) { return std::make_tuple(each.offlineFor > 0, each.open, each.guid); };
     Crafter const* best = nullptr;
     for (Crafter const& each : crafters)
-        if (each.guid != asker && each.offlineFor < GuildRules::ACTIVE_WITHIN && each.open < CRAFTER_MOST_OPEN &&
+        if (each.guid != asker && each.offlineFor < GuildRules::ACTIVE_WITHIN && each.open < CrafterMostOpen(kind) &&
             (!best || rank(each) < rank(*best)))
             best = &each;
     return best ? best->guid : 0;
@@ -233,7 +246,7 @@ inline uint32_t PickCrafter(std::vector<Crafter> const& crafters, uint32_t asker
 
 // Running time a state may last. Together they bound every order
 constexpr uint32_t SEND_WITHIN = DAY;
-constexpr uint32_t GATHER_WITHIN = 3 * DAY;
+constexpr uint32_t GATHER_WITHIN = 3 * DAY;  // a gift too
 constexpr uint32_t CRAFT_WITHIN = 3 * DAY;
 constexpr uint32_t RETURN_WITHIN = 3 * DAY;
 
@@ -242,7 +255,7 @@ constexpr uint32_t Deadline(Kind kind, State state)
     switch (state)
     {
         case State::Asked:
-            return kind == Kind::Gather ? GATHER_WITHIN : SEND_WITHIN;
+            return TakesMaterials(kind) ? SEND_WITHIN : GATHER_WITHIN;
         case State::Sent:
             return CRAFT_WITHIN;
         case State::Returning:
@@ -268,7 +281,7 @@ inline void EndOrder(Order& order, End end, Holder holder)
 {
     order.state = State::Ended;
     order.end = end;
-    order.holder = order.kind == Kind::Gather ? Holder::None : holder;
+    order.holder = TakesMaterials(order.kind) ? holder : Holder::None;
     order.inState = {};
 }
 
@@ -303,7 +316,7 @@ inline bool Apply(Order& order, Event event)
     switch (event)
     {
         case Event::MaterialsSent:
-            if (!asked || order.kind == Kind::Gather)
+            if (!asked || !TakesMaterials(order.kind))
                 return false;
             MoveTo(order, State::Sent);
             return true;
@@ -411,6 +424,8 @@ struct Row
     std::string materials;
     uint8_t state = 0;
     uint32_t seconds = 0;  // in the state
+    uint32_t auction = 0;
+    uint32_t money = 0;
 };
 
 inline Row WriteRow(Order const& order)
@@ -425,7 +440,18 @@ inline Row WriteRow(Order const& order)
             order.spell,
             WriteMaterials(order.materials),
             static_cast<uint8_t>(order.state),
-            order.inState.seconds};
+            order.inState.seconds,
+            order.auction,
+            order.money};
+}
+
+// Whether the order wants what its kind can give: an item, or a gift of gold; only a gift names a sum, and the auction
+// of its item
+constexpr bool IsWantSound(Order const& order)
+{
+    if (order.kind != Kind::Gift)
+        return order.item && order.units && !order.auction && !order.money;
+    return order.money && !order.item == !order.units && !order.item == !order.auction;
 }
 
 // None: no row of an open order
@@ -444,13 +470,15 @@ inline std::optional<Order> ReadRow(Row const& row)
     order.units = row.units;
     order.spell = row.spell;
     order.materials = ReadMaterials(row.materials);
+    order.auction = row.auction;
+    order.money = row.money;
     order.state = static_cast<State>(row.state);
     order.holder = HolderWhileOpen(order.kind, order.state);
     order.inState = {row.seconds, row.seconds};
 
-    bool const gather = order.kind == Kind::Gather;
-    if (!order.id || !order.asker || !order.crafter || order.asker == order.crafter ||
-        gather != order.materials.empty() || (gather && order.state != State::Asked))
+    bool const bare = !TakesMaterials(order.kind);
+    if (!order.id || !order.asker || !order.crafter || order.asker == order.crafter || !IsWantSound(order) ||
+        bare != order.materials.empty() || (bare && order.state != State::Asked))
         return std::nullopt;
     return order;
 }

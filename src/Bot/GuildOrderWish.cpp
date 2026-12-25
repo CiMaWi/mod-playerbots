@@ -252,7 +252,7 @@ void LookForOrder(PlayerbotAI* botAI, std::vector<AuctionRules::BuyLine> const& 
 {
     Player* bot = botAI->GetBot();
     if (lines.empty() || !bot->GetGuildId() || !View()->contains(bot->GetGuildId()) ||
-        OrdersOf(bot->GetGUID().GetCounter())->asked.size() >= ASKER_MOST_OPEN)
+        OpenOf(OrdersOf(bot->GetGUID().GetCounter())->asked, Kind::Craft) >= ASKER_MOST_OPEN)
         return;
 
     Wish wish = WishOf(botAI, lines, purse);
