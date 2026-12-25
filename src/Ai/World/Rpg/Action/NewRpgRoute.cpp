@@ -873,7 +873,15 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     if (data->trip.descending)
         return FlyDown(*data, TravelLegs::StepDescent(data->trip, BotPoint(bot), OnFlyingMount(bot), getMSTime()));
     if (data->route.waiting)
-        return TakeRoute(*data);
+    {
+        uint32 const tripId = data->tripId;
+        bool const taken = TakeRoute(*data);
+        // PD23: a route taken is walked in this same check, or the bot goes on by its old order until the next one.
+        // TakeRoute may have ended the trip, failed the leg or asked again
+        HeldTrip const* const held = botAI->GetTravel().Trip();
+        if (held != data || held->tripId != tripId || held->route.waiting || held->trip.legs.empty())
+            return taken;
+    }
     if (data->trip.legs.empty())
     {
         // The trip's start, or a new route once the failed leg's stuck report has reached the published book; none
