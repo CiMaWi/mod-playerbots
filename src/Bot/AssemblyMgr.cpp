@@ -290,8 +290,13 @@ Tuning AssemblyMgr::TuningNow()
 {
     AssemblyConfig const& config = sPlayerbotAIConfig.Assembly;
     Tuning tuning;
-    tuning.stepSeconds = {
-        0, config.FriendsSeconds, config.GuildSeconds, config.EarshotSeconds, config.ZoneSeconds, config.CitySeconds};
+    tuning.stepSeconds = {0,
+                          config.FriendsSeconds,
+                          config.GuildSeconds,
+                          config.EarshotSeconds,
+                          config.ZoneSeconds,
+                          config.CitySeconds,
+                          config.ZoneSeconds};
     tuning.friendScore = sPlayerbotAIConfig.Friends.FriendScore;
     tuning.yellRange = sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_YELL);
     tuning.memorySeconds = config.MemorySeconds;
@@ -676,6 +681,9 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
     WorldLogFormat::Alternatives asked;
     if (!persons.empty())
         asked.Add({"persons", static_cast<float>(persons.size())});
+    // Dungeons-4 WJ30: at the last call, the bots of the scarcest open role (below Tuning::scarceBots it opened)
+    if (request.step == Step::Who)
+        asked.Add({"scarce", static_cast<float>(ScarceCount(request, *asker, *who))});
     WorldLog::Decision(request.asker, WorldLogFormat::DecisionKind::Assemble, StepWord(request.step),
                        KindWord(request.kind), static_cast<float>(made), asked, request.serial);
     LOG_DEBUG("playerbots", "Assembly: {} step {} offered to {} bots", NameOf(request.asker), StepWord(request.step),

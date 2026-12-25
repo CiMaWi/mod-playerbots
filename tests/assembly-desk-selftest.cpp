@@ -47,7 +47,7 @@ using namespace AssemblyRules;
 Tuning ShortTuning(uint32_t stepSeconds)
 {
     Tuning tuning;
-    tuning.stepSeconds = {0, stepSeconds, stepSeconds, stepSeconds, stepSeconds, stepSeconds};
+    tuning.stepSeconds = {0, stepSeconds, stepSeconds, stepSeconds, stepSeconds, stepSeconds, stepSeconds};
     tuning.memorySeconds = 100;
     return tuning;
 }
@@ -569,6 +569,23 @@ void CityWaitsForArrival()
     }
     Check(!desk.Find(8) && hooks.how[8] == EndReason::Deadline && hooks.finishedAt[8] <= now + 120,
           "city: no arrival ends by the deadline");
+}
+
+// Dungeons-4 WJ30: the last call passed over (the hooks have no candidate there) ends the request in the same look
+void LastCallPassedOver()
+{
+    Tuning const tuning = ShortTuning(10);
+    FailedMemory memory;
+    Desk desk;
+    SimHooks hooks(desk, memory, tuning);
+    uint32_t const now = 1000;
+    Start start = Start::Invalid;
+    desk.Add(MakeRequest(7, "6 d10-20", now, 120, memory, tuning, start), now);
+    hooks.now = now;
+    LookAt(desk, 7, now, tuning, 2, hooks);
+    Check(start == Start::Ok && !desk.Find(7) && hooks.how[7] == EndReason::Failed &&
+              hooks.failedStep[7] == static_cast<uint8_t>(Step::Who),
+          "who: a passed-over last call ends the request at once");
 }
 
 // A filled request on its own desk: asker 7, two damage slots taken by 100000 and 100001 at now + 1
@@ -1301,6 +1318,7 @@ int main()
     Takes();
     HoldRestarts();
     CityWaitsForArrival();
+    LastCallPassedOver();
     Gathering();
     Search();
     GatherSearch();

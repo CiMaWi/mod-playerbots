@@ -64,11 +64,12 @@ enum class Step : uint8_t
     Guild = 2,    // guild chat reaches every online member
     Earshot = 3,  // a shout: the bots within yell range of the asker
     Zone = 4,     // the who-list of the asker's zone
-    City = 5      // the asker walks to its capital, then earshot and zone there
+    City = 5,     // the asker walks to its capital, then earshot and zone there
+    Who = 6       // the last call: the whole who-list, only where bots are scarce (ScarceCount)
 };
-constexpr std::array<std::string_view, 6> STEP_WORDS = {"", "friends", "guild", "earshot", "zone", "city"};
-constexpr uint8_t LAST_STEP = 5;
-constexpr uint8_t STEP_MASK = 0x3E;  // the bits of Friends to City
+constexpr std::array<std::string_view, 7> STEP_WORDS = {"", "friends", "guild", "earshot", "zone", "city", "who"};
+constexpr uint8_t LAST_STEP = 6;
+constexpr uint8_t STEP_MASK = 0x7E;  // the bits of Friends to Who
 
 // The needs column is VARCHAR(255); the longest request (every step, every slot filled, 3-digit levels, 10-digit
 // guids) must fit
@@ -120,7 +121,9 @@ struct Tuning
 {
     // Per step (index Step): how long it waits for answers. City's starts when the asker stands in the capital; its
     // walk there is bounded by the request's deadline
-    std::array<uint32_t, LAST_STEP + 1> stepSeconds = {0, 20, 20, 15, 20, 600};
+    std::array<uint32_t, LAST_STEP + 1> stepSeconds = {0, 20, 20, 15, 20, 600, 20};
+    // Dungeons-4 WJ30: the step `who` opens while an open slot's role has fewer bots that fit it on the server
+    uint32_t scarceBots = 8;
     uint32_t friendScore = 60;                // FriendRules' threshold
     float yellRange = 300.0f;                 // the core's ListenRange.Yell
     uint32_t memorySeconds = 1800;            // a failed request is not asked again for so long
@@ -353,7 +356,7 @@ inline std::string Validate(Request const& request, uint32_t now)
             slot.member)
             return "each slot an open role with a level band low-high";
     if (!(request.steps & STEP_MASK) || (request.steps & ~STEP_MASK))
-        return "at least one step of friends, guild, earshot, zone, city";
+        return "at least one step of friends, guild, earshot, zone, city, who";
     if (request.deadline <= now)
         return "the deadline must lie after now";
 
@@ -507,13 +510,6 @@ inline Start Begin(Request& request, FailedMemory const& memory, uint32_t now, T
 // group. A questing group that asks for itself (its purpose reopened as an elite request, not at Ready) holds them
 inline bool PurposeHolds(Kind kind, State state) { return kind != Kind::Questing || state != State::Ready; }
 
-// The who entry's reading of a hold: its purpose at the refresh, if that holds the bot. A step's offers do not go by
-// it (HeldAtOffer)
-inline bool WhoHeld(Planner::WhoEntry const& entry)
-{
-    return entry.purpose && PurposeHolds(static_cast<Kind>(entry.purposeKind), static_cast<State>(entry.purposeState));
-}
-
 // The `held` of a step's offers. `fresh` is the look at the bot itself now (PurposeHolds of the purpose its own group
 // or it has), which decides alone: a bot that just left a group is askable at once, whatever the who list still says.
 // No look (the bot is not to be found) holds it: it could not answer
@@ -546,19 +542,46 @@ inline bool StepReaches(Step step, Planner::WhoEntry const& asker, Planner::WhoE
         case Step::City:
             return InEarshot(asker, entry, tuning) || entry.zoneId == asker.zoneId;
         case Step::Guild:
+        case Step::Who:  // dungeons-4 WJ30: never a person
         case Step::None:
             break;
     }
     return false;
 }
 
+// Dungeons-4 WJ30: how scarce bots are for the request: over the roles of its open slots, the fewest bots of the
+// asker's side that an open slot of the role takes by role and level. The asker is not counted; a bot a purpose holds
+// or in a dungeon is
+inline uint32_t ScarceCount(Request const& request, Planner::WhoEntry const& asker, Planner::WhoSnapshot const& who)
+{
+    uint32_t fewest = std::numeric_limits<uint32_t>::max();
+    for (Slot const& wanted : request.slots)
+    {
+        if (wanted.member)
+            continue;
+
+        auto const fits = [&](Planner::WhoEntry const& entry)
+        {
+            return entry.team == asker.team && entry.guid != asker.guid &&
+                   std::any_of(request.slots.begin(), request.slots.end(),
+                               [&](Slot const& slot)
+                               {
+                                   return !slot.member && slot.role == wanted.role &&
+                                          SlotTakes(slot, OfferedRoles(entry), entry.level);
+                               });
+        };
+        fewest = std::min(fewest, static_cast<uint32_t>(std::count_if(who.entries.begin(), who.entries.end(), fits)));
+    }
+    return fewest;
+}
+
 // The bots the current step may offer to: the asker's side, offerable, not held by a purpose, and fitting an open
-// slot by the role its spec fills (OfferedRoles) and level. `held(WhoEntry const&)` says whether a purpose holds the
-// entry against an offer (the desk: HeldAtOffer). Guild and earshot read the
-// whole snapshot, once per step start. Groups-2 GR19a: then, for a kind that OffersPersons, the persons the step
-// reaches by the same rules, by their roles (OfferedRoles), not in a group and not held; `knows(guid)` is the asker's
-// acquaintance score with the person (FriendMgr::Knows), its friendship from the friend score. The bots' offers come
-// first and are those without persons
+// slot by the role its spec fills (OfferedRoles) and level. The step `who` reaches all of them while bots are scarce
+// (ScarceCount below Tuning::scarceBots, else nobody) and no person. `held(WhoEntry const&)` says whether a purpose
+// holds the entry against an offer (the desk: HeldAtOffer). Guild and earshot read the whole snapshot, once per step
+// start. Groups-2 GR19a: then, for a kind that OffersPersons, the persons the step reaches by the same rules, by their
+// roles (OfferedRoles), not in a group and not held; `knows(guid)` is the asker's acquaintance score with the person
+// (FriendMgr::Knows), its friendship from the friend score. The bots' offers come first and are those without persons
 template <typename Held, typename Knows>
 std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& asker, Planner::WhoSnapshot const& who,
                               FriendList const& friends, Held const& held, Knows const& knows, Tuning const& tuning)
@@ -575,8 +598,8 @@ std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& a
     std::unordered_set<uint32_t> seen;
     auto const consider = [&](Planner::WhoEntry const& entry)
     {
-        if (entry.team != asker.team || !Offerable(request, entry.guid) || held(entry) ||
-            !OpenSlotTakes(request, OfferedRoles(entry), entry.level) || !seen.insert(entry.guid).second)
+        if (entry.team != asker.team || !Offerable(request, entry.guid) ||
+            !OpenSlotTakes(request, OfferedRoles(entry), entry.level) || held(entry) || !seen.insert(entry.guid).second)
             return;
 
         auto const it = friendship.find(entry.guid);
@@ -618,11 +641,16 @@ std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& a
             earshot();
             zone();
             break;
+        case Step::Who:
+            if (ScarceCount(request, asker, who) < tuning.scarceBots)
+                for (Planner::WhoEntry const& entry : who.entries)
+                    consider(entry);
+            break;
         case Step::None:
             break;
     }
 
-    if (!OffersPersons(request.kind))
+    if (!OffersPersons(request.kind) || request.step == Step::Who)
         return offers;
     for (Planner::WhoEntry const& entry : who.persons)
     {

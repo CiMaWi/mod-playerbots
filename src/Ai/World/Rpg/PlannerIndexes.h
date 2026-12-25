@@ -970,13 +970,10 @@ struct WhoEntry
     // The role its spec fills, one AssemblyRules::RoleBit (DungeonAsk::SpecRoles); 0: unknown, the offers then go by
     // the class (AssemblyRules::ClassRoles)
     std::uint8_t roles{0};
-    // A live purpose held the bot at the refresh (its group's, its leader's as a lone asker, or its own), with its kind
-    // and state (GroupPurposeRules' numbers; groups-guilds WS20a: a questing group that plays holds nobody against an
-    // offer, AssemblyRules::WhoHeld). The purpose view has its own update, so they may be one refresh old: a step that
-    // acts on them rechecks the purpose
+    // A live purpose held the bot at the refresh (its group's, its leader's as a lone asker, or its own). The purpose
+    // view has its own update, so it may be one refresh old; an offer looks at the bot itself
+    // (AssemblyRules::HeldAtOffer)
     bool purpose{false};
-    std::uint8_t purposeKind{0};
-    std::uint8_t purposeState{0};
     // Groups-2 GR19a: a person (IsPersonPlayer: a client's player or the test player), never a bot: no planner answers
     // for it. Its `roles` by its spec like a bot's, 0 (its class's) while it has no talent spent; whether it is in a
     // group at all; a bot's entry leaves both flags false

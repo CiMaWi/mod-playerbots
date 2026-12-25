@@ -1624,9 +1624,11 @@ Playerbots.Friends.FadeSeconds = 1209600
 # A request is a purpose in the state assembling (playerbots_group_purpose: its needs and current step). Its steps
 # run in order: friends (online friends), guild (online guild members), earshot (bots within yell range of the
 # asker), zone (the asker's zone), city (the asker walks to its side's nearest capital and offers there as earshot and
-# zone do); each offers the open slots to the random bots of the asker's side that fit and that no purpose holds,
-# waits its seconds for answers, and passes the open slots on. The deadline, or no step left, ends the request
-# failed; its asker does not ask for the same kind and target again for MemorySeconds (kept in memory only). The step
+# zone do), who (the last call: every fitting bot on the server, only while fewer than 8 bots fit an open role of the
+# request, never a person; else passed over; it waits ZoneSeconds); each offers the open slots to the random bots of
+# the asker's side that fit and that no purpose holds, waits its seconds for answers, and passes the open slots on.
+# The deadline, or no step left, ends the request failed; its asker does not ask for the same kind and target again
+# for MemorySeconds (kept in memory only). The step
 # seconds are 1..3600 (CitySeconds 1..7200, from the asker's arrival in the capital; the deadline bounds its walk),
 # the deadline when the console names none and the memory 1..604800.
 # A meet ends done when all stand at the meeting place (ready). A dungeon (dungeons WD5c) goes on there: the request
@@ -1654,7 +1656,7 @@ Playerbots.Friends.FadeSeconds = 1209600
 # yards of the meeting place and takes them, and a member holding a shareable one shares it; the party waits for these
 # takes as for provisions, at most the wait (also without a provisions place). A giver farther away is not walked to.
 # Console: .playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds> [<target>]] (GM;
-# kinds meet, dungeon, elite; slots as <role><min>-<max>,.. with roles a t h d, steps as digits 12345) | assembly
+# kinds meet, dungeon, elite; slots as <role><min>-<max>,.. with roles a t h d, steps as digits 123456) | assembly
 # list (any player).
 # Console: .playerbots dungeon want <bot> <catalogue id> (GM): the bot's own dungeon request, as its goal makes it.
 #
