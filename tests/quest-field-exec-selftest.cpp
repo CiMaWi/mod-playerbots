@@ -3345,6 +3345,18 @@ bool StandCases(StandBound const& bound, bool report)
 
 void StandBounds()
 {
+    {
+        std::vector<QuestOrderOpen> before(1);
+        before[0].quest = 1;
+        before[0].left = 2;
+        before[0].askedAt = 5000;
+        before[0].waitMs = 60000;
+        std::vector<QuestOrderOpen> after(1);
+        after[0].quest = 1;
+        after[0].left = 1;
+        X::CarryRefusals(before, after);
+        Check(after[0].askedAt == 5000 && after[0].waitMs == 60000, "WQC20: a recount keeps an item's wait");
+    }
     StandCases(StandBound{}, true);
     StandBound none;  // today's code before WQ33: a refusal only passes the target over
     none.refuse = [](std::span<QuestOrderOpen>, std::size_t) { return false; };

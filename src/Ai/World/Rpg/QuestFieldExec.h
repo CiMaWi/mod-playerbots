@@ -1075,13 +1075,17 @@ inline std::vector<QuestOrderOpen> Open(std::span<QuestFields::Need const> needs
 }
 
 // WQ33: a recount of the needs keeps each need's refusals from the count before while it gained no credit (its credits
-// left the same); a credit clears them
+// left the same); a credit clears them. The last ask of its item stays either way
 inline void CarryRefusals(std::span<QuestOrderOpen const> before, std::span<QuestOrderOpen> after)
 {
     for (QuestOrderOpen& need : after)
         for (QuestOrderOpen const& was : before)
             if (was.quest == need.quest && was.objective == need.objective)
+            {
                 need.refusals = was.left == need.left ? was.refusals : 0;
+                need.askedAt = was.askedAt;
+                need.waitMs = was.waitMs;
+            }
 }
 
 // Questing-2 QS25a: whether the need is worked at the node as the route finds its nodes (NodeRoute::NodesOfNeed: the

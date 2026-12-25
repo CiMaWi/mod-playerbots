@@ -11,6 +11,7 @@
 #include <optional>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "BotTravel.h"
@@ -529,13 +530,14 @@ bool NewRpgDoQuestAction::WorkBring(NewRpgInfo::DoQuest& data)
         uint32 const askedAt = std::exchange(data.useAskedAt, open.askedAt);
         uint32 const waitMs = std::exchange(data.useWaitMs, open.waitMs);
         bool const worked = BringHere(data, WorldPosition(nearest->mapId, nearest->x, nearest->y, nearest->z));
-        open.askedAt = data.useAskedAt;
-        open.waitMs = data.useWaitMs;
+        // A failed walk ends the status: data and the need are gone
+        if (!std::holds_alternative<NewRpgInfo::DoQuest>(botAI->rpgInfo.data))
+            return true;
+        open.askedAt = std::exchange(data.useAskedAt, askedAt);
+        open.waitMs = std::exchange(data.useWaitMs, waitMs);
         if (worked)
             return true;
         // A need that cannot act passes its turn on
-        data.useAskedAt = askedAt;
-        data.useWaitMs = waitMs;
         if (broughtByOther && !data.broughtAt)
             data.broughtAt = broughtByOther;
     }
