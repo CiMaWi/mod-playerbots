@@ -7,6 +7,8 @@
 #ifndef PLAYERBOTS_STATSWEIGHTCALCULATOR_H
 #define PLAYERBOTS_STATSWEIGHTCALCULATOR_H
 
+#include <span>
+
 #include "Item.h"
 #include "Player.h"
 #include "StatsCollector.h"
