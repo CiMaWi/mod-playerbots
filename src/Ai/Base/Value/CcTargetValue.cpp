@@ -150,7 +150,18 @@ public:
         drGroup = GetDiminishingReturnsGroupForSpell(tool, false);
         toolBreaks = GroupClaims::BreaksByDamage(tool);
         trapReach = GroupClaims::TrapSpellOf(tool).reach;
+        if (std::uint64_t const guid = Awareness::PromisedHold(botAI, spellId))
+            promised = botAI->GetUnit(ObjectGuid(guid));
         return true;
+    }
+
+    // The fighters, and the promised creature also when it does not fight yet
+    GuidVector Units() const
+    {
+        GuidVector units = FightListValue::Fighters(botAI);
+        if (promised && std::find(units.begin(), units.end(), promised->GetGUID()) == units.end())
+            units.push_back(promised->GetGUID());
+        return units;
     }
 
     void CheckAttacker(Unit* unit, ThreatManager* /*threatMgr*/) override
@@ -241,11 +252,14 @@ private:
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatHold, "pick", spell, danger, alternatives, judged);
     }
 
+    // The master's mark, or the creature the bot promised to hold first (awareness-5 AX7d1)
+    bool Ordered(Unit const* unit) const { return unit == mark || unit == promised; }
+
     // HoldDue after each group of inputs: a field not read yet passes, so the answer is the first failing test read
     Word Judge(Unit* unit)
     {
         ControlRules::HoldInput in;
-        in.marked = unit == mark;
+        in.marked = Ordered(unit);
         in.isTarget = unit == target;
         in.danger = danger;
         in.healthBar = sPlayerbotAIConfig.MediumHealth;
@@ -355,7 +369,7 @@ private:
     ControlRules::Due DueOf(Unit* unit)
     {
         ControlRules::Due d;
-        d.marked = unit == mark;
+        d.marked = Ordered(unit);
         d.own = own;
         if (!grouped || d.marked)
             return d;
@@ -387,6 +401,7 @@ private:
     bool ended = false;
     bool ownRunsOut = false;  // the own control on a unit is due for its renewal
     Unit* mark = nullptr;
+    Unit* promised = nullptr;
     Unit* target = nullptr;
     float danger = 0.0f;
     uint32 castMs = 0;
@@ -416,7 +431,7 @@ Unit* CcTargetValue::Calculate()
     FindTargetForCcStrategy strategy(botAI, qualifier);
     if (!strategy.Begin())
         return nullptr;
-    FindTargetAmong(FightListValue::Fighters(botAI), &strategy);
+    FindTargetAmong(strategy.Units(), &strategy);
     return strategy.Finish();
 }
 

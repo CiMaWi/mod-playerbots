@@ -18,6 +18,7 @@
 #include "AwarenessRules.h"
 #include "DangerRules.h"
 #include "EncounterHelpers.h"
+#include "HoldFirstRules.h"
 #include "RestClock.h"
 
 namespace Awareness
@@ -323,6 +324,12 @@ struct Store
     std::array<std::uint64_t, NAMED_KEPT> namedJoiners{};
     std::uint8_t namedCount = 0;
     bool fightNamed = false;
+    // AX7d1: the hold the last answer named (HoldFirstRules::Answered), the promise the bot's attack made of it, and
+    // the state its last row names
+    HoldFirstRules::Promise answeredHold;
+    HoldFirstRules::Promise promise;
+    HoldFirstRules::State promiseState = HoldFirstRules::State::Pending;
+    bool promiseWritten = false;
 };
 }  // namespace Awareness
 

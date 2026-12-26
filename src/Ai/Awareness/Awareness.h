@@ -101,8 +101,9 @@ AwarenessRules::SidesAnswer JudgeSides(PlayerbotAI* botAI, std::uint64_t unitGui
 // `target` (AwarenessRules::JudgeTarget, INTERFACE.md §3.8): whether the bot takes the unit of this guid, on a picture
 // at most FRESH_IN_FIGHT_MS old with the engine's joiners on that same picture (JoinersIn: none for a player or a
 // pet). `joins` are slots of that picture, valid until the next Look. A unit not in the picture, or a bot that is not
-// in the world, is left as unknown. The threads as JudgeSides; no row, no side effect; safe per candidate in one tick.
-// AW55: in the careful stretch after a death (CareStretch) the judgement is careful
+// in the world, is left as unknown. The threads as JudgeSides; no row; safe per candidate in one tick. A hold the
+// answer names is kept for PromiseHold (AX7d1).
+// AW55: in the careful stretch after a death (CareStretch) the judgement is careful.
 // awareness-supervised AV7b (AV.53): whether a target left as `many` can be pulled out of its group. Kept: what is
 // known of it (Steering::AnswerPull; no plan is looked for). Now: a call for a plan is made when the bot's budget has
 // one, about 1 ms. Until it is answered the reason is unknown and `asks` is set. Then it is on the bot's map thread
@@ -380,6 +381,16 @@ bool HandleTermCommand(ChatHandler* handler, std::string_view rest);
 // The record (AW5): world log rows FightScene, FightEnemy and DeathScene, read off the picture; bots only, while the
 // world log wants the type. The bot's own attack on a target it picked (AttackAction::Attack, the action's name)
 void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view action);
+// AX7d1 (HoldFirstRules.h): the bot's own attack on a target makes the hold its last answer about it named a promise,
+// and ends the promise for any other target. Whether or not a row is wanted
+void PromiseHold(PlayerbotAI* botAI, std::uint64_t targetGuid);
+// The promised hold is still to come and no fight has begun: nothing else of the bot starts the fight
+bool HoldPending(PlayerbotAI* botAI);
+// The creature this spell is promised to hold, before and in the fight; 0 for none
+std::uint64_t PromisedHold(PlayerbotAI* botAI, std::uint32_t spell);
+// The promise's step, once per AI update before the engine: its row at each change, the pet called off the held one,
+// and a promise refused before the fight: the target is judged without it and left when the bot does not take it so
+void StepPromise(PlayerbotAI* botAI);
 // The walk's attack names its joiners (AU5a): the take's target and the joiners the engine would call on the current
 // picture, kept as the pick keeps them for the fight that opens on the target. Called before the attack; no row
 void NoteNamed(PlayerbotAI* botAI, std::uint64_t targetGuid);

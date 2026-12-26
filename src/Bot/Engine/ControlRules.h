@@ -56,7 +56,7 @@ enum class DrStep : std::uint8_t
 // What the wiring reads for one unit and one tool. A field a test does not reach need not be read.
 struct HoldInput
 {
-    bool marked = false;    // the master's mark (`rti cc target`) is on the unit
+    bool marked = false;    // the master's mark (`rti cc target`) or the bot's own promise (HoldFirstRules::Stands)
     bool isTarget = false;  // the unit is the bot's target
     float danger = 0.0f;    // the fight's, the highest of the bot's, the group's and the expected
     bool lands = true;      // the tool's control effects are not immune on the unit (a trap: true)

@@ -112,6 +112,10 @@ AwarenessRules::UnitList JoinersIn(Player* bot, Picture const& picture, std::int
                                    AwarenessRules::CallReach reach = AwarenessRules::CallReach::OneHop);
 AwarenessRules::HoldSet HoldsFor(PlayerbotAI* botAI, Picture const& picture, std::int16_t slot,
                                  AwarenessRules::UnitList const& joins);
+// AX7d1: `target` without a hold and without a pull, for the bot now (JudgeTarget's plain answer)
+AwarenessRules::TargetAnswer JudgePlain(PlayerbotAI* botAI, std::uint64_t targetGuid);
+// The bot's own state lets it cast the spell: paid, not silenced, pacified or held; no cooldown, no range, no sight
+bool StateLetsCast(Player* bot, SpellInfo const* info);
 std::uint32_t EndBlindIn(Player* bot, Picture const& picture, std::int16_t slot, AwarenessRules::UnitList const& joins);
 void EndWait(Store& store, Player* bot, AwarenessRules::ClockEvent event);
 void KeepNamed(Store& store, Picture const& picture, std::uint64_t target, AwarenessRules::UnitList const& joins);

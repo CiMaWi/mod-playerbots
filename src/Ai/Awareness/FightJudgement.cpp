@@ -86,7 +86,7 @@ AwarenessRules::SidesAnswer JudgeSides(PlayerbotAI* botAI, std::uint64_t unitGui
     return answer;
 }
 
-AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targetGuid, PullAsk pull)
+AwarenessRules::TargetAnswer JudgePlain(PlayerbotAI* botAI, std::uint64_t targetGuid)
 {
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness target", nullptr) : nullptr;
@@ -103,8 +103,17 @@ AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targe
     }
     if (pmo)
         pmo->finish();
+    return answer;
+}
+
+AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targetGuid, PullAsk pull)
+{
+    AwarenessRules::TargetAnswer answer = JudgePlain(botAI, targetGuid);
     if (pull != PullAsk::None && !answer.take && answer.reason == AwarenessRules::TargetReason::Many)
         Steering::AnswerPull(botAI, targetGuid, answer, pull == PullAsk::Now);
+    Store& store = OwnStore(botAI);
+    store.answeredHold =
+        HoldFirstRules::Answered(store.answeredHold, targetGuid, answer.take ? answer.holds : 0, answer.holdSpell);
     return answer;
 }
 
@@ -315,6 +324,14 @@ AwarenessRules::FlightSelf BotFlightSelf(Player* bot)
     return self;
 }
 
+bool StateLetsCast(Player* bot, SpellInfo const* info)
+{
+    return !bot->HasUnitState(UNIT_STATE_CONTROLLED) && !AuraBarsCast(bot, info) &&
+           !(info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE && bot->HasUnitFlag(UNIT_FLAG_SILENCED)) &&
+           !(info->PreventionType == SPELL_PREVENTION_TYPE_PACIFY && bot->HasUnitFlag(UNIT_FLAG_PACIFIED)) &&
+           CanPayNow(bot, info);
+}
+
 namespace
 {
 // The spell a table row casts for the bot now, null for none
@@ -325,14 +342,10 @@ SpellInfo const* SpellOfRow(AiObjectContext* context, spec::Row const& row)
     return id ? sSpellMgr->GetSpellInfo(id) : nullptr;
 }
 
-// The bot's own state lets it cast the row's spell: known, paid, not silenced, pacified or held; no cooldown, no range
+// StateLetsCast for a table row's spell, which the bot also knows
 bool CastableNow(Player* bot, SpecTableStrategy* strategy, std::size_t row, SpellInfo const* info, uint32 now)
 {
-    return strategy->StandingAt(row, now) == spec::Standing::Known && !bot->HasUnitState(UNIT_STATE_CONTROLLED) &&
-           !AuraBarsCast(bot, info) &&
-           !(info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE && bot->HasUnitFlag(UNIT_FLAG_SILENCED)) &&
-           !(info->PreventionType == SPELL_PREVENTION_TYPE_PACIFY && bot->HasUnitFlag(UNIT_FLAG_PACIFIED)) &&
-           CanPayNow(bot, info);
+    return strategy->StandingAt(row, now) == spec::Standing::Known && StateLetsCast(bot, info);
 }
 
 // AU22b (§3.9): the table's big Damage rows (an Instead row's own trigger decides it), each spell once, as the leave
