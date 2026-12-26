@@ -7,6 +7,7 @@
 #include "BattleGroundJoinAction.h"
 
 #include <algorithm>
+#include <atomic>
 
 #include "ArenaJoins.h"
 #include "ArenaOnlyConfig.h"
@@ -31,7 +32,8 @@
 
 namespace
 {
-// Of the bot and the group it leads into the queue
+// Of the bot and the group it leads into the queue. A member on another map belongs to another thread: its talents
+// are not read, the next check of the queue counts it
 uint32 HealersToCome(Player& bot)
 {
     Group* const group = bot.GetGroup();
@@ -42,12 +44,15 @@ uint32 HealersToCome(Player& bot)
     for (Group::MemberSlot const& slot : group->GetMemberSlots())
     {
         Player* const member = ObjectAccessor::FindConnectedPlayer(slot.guid);
-        if (member && PlayerbotAI::IsHeal(member))
+        if (member && GET_PLAYERBOT_AI(member) && member->FindMap() == bot.FindMap() && PlayerbotAI::IsHeal(member))
             ++healers;
     }
 
     return healers;
 }
+
+// The bots of several maps count themselves at the same time
+void AddTo(uint32& count, uint32 bots) { std::atomic_ref<uint32>(count).fetch_add(bots, std::memory_order_relaxed); }
 
 constexpr uint32 BG_JOIN_LOGIN_DELAY_MS = 120 * IN_MILLISECONDS;
 
@@ -295,7 +300,7 @@ bool BGJoinAction::shouldJoinBg(BattlegroundQueueTypeId queueTypeId, Battlegroun
         {
             if (sArenaTeamMgr->GetArenaTeamByCaptain(bot->GetGUID(), type))
             {
-                sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].ratedArenaBotCount += TeamSize;
+                AddTo(sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].ratedArenaBotCount, TeamSize);
                 ratedList.push_back(queueTypeId);
                 return true;
             }
@@ -355,8 +360,9 @@ bool BGJoinAction::isUseful()
 
     if (Group* group = bot->GetGroup(); group && group->GetLeaderGUID() == bot->GetGUID())
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            // Nor does a bot take a person into a queue
             if (Player* member = ref->GetSource();
-                member && member != bot && TeamActivity::Instance().IsQueueBlocked(member))
+                member && member != bot && (IsRealPlayer(member) || TeamActivity::Instance().IsQueueBlocked(member)))
                 return false;
 
     // do not try right after login
@@ -472,7 +478,7 @@ bool BGJoinAction::JoinQueue(uint32 type)
     // Map thread: the world thread queues the arena group and counts the core's answer
     if (isArena)
     {
-        sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].skirmishArenaBotCount++;
+        AddTo(sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].skirmishArenaBotCount, 1);
 
         botAI->GetAiObjectContext()->GetValue<uint32>("bg type")->Set(0);
         return PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<ArenaJoinOperation>(
@@ -509,24 +515,10 @@ bool BGJoinAction::JoinQueue(uint32 type)
     LOG_INFO("playerbots", "Bot {} {}:{} <{}> queued {}", bot->GetGUID().ToString().c_str(),
              bot->GetTeamId() == TEAM_ALLIANCE ? "A" : "H", bot->GetLevel(), bot->GetName().c_str(), _bgType.c_str());
 
-    sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].BgHealers[teamId] += HealersToCome(*bot);
-
-    if (!joinAsGroup)
-    {
-        if (teamId == TEAM_ALLIANCE)
-            sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].bgAllianceBotCount++;
-        else
-            sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].bgHordeBotCount++;
-    }
-    else if (!isArena)
-    {
-        if (teamId == TEAM_ALLIANCE)
-            sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].bgAllianceBotCount +=
-                bot->GetGroup()->GetMembersCount();
-        else
-            sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].bgHordeBotCount +=
-                bot->GetGroup()->GetMembersCount();
-    }
+    BattlegroundInfo& info = sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId];
+    AddTo(info.BgHealers[teamId], HealersToCome(*bot));
+    AddTo(teamId == TEAM_ALLIANCE ? info.bgAllianceBotCount : info.bgHordeBotCount,
+          joinAsGroup ? bot->GetGroup()->GetMembersCount() : 1);
 
     botAI->GetAiObjectContext()->GetValue<uint32>("bg type")->Set(0);
 
@@ -579,7 +571,6 @@ bool BGLeaveAction::Execute(Event /*event*/)
 
     botAI->ResetStrategies(!IsRandomBot);
     botAI->GetAiObjectContext()->GetValue<uint32>("bg type")->Set(0);
-    botAI->GetAiObjectContext()->GetValue<uint32>("bg role")->Set(0);
 
     return true;
 }
@@ -667,7 +658,6 @@ bool LeaveBGNow(PlayerbotAI* botAI)
 
     botAI->ResetStrategies(!isRandomBot);
     botAI->GetAiObjectContext()->GetValue<uint32>("bg type")->Set(0);
-    botAI->GetAiObjectContext()->GetValue<uint32>("bg role")->Set(0);
     PositionMap& posMap = botAI->GetAiObjectContext()->GetValue<PositionMap&>("position")->Get();
     PositionInfo pos = botAI->GetAiObjectContext()->GetValue<PositionMap&>("position")->Get()["bg objective"];
     pos.Reset();
@@ -854,7 +844,6 @@ bool BGStatusAction::Execute(Event event)
                         // properly, set bg for "bg strategy check" to fix that
                         botAI->ChangeStrategy("+bg", BOT_STATE_NON_COMBAT);
                     }
-                    context->GetValue<uint32>("bg role")->Set(urand(0, 9));
                     PositionMap& posMap = context->GetValue<PositionMap&>("position")->Get();
                     PositionInfo pos = context->GetValue<PositionMap&>("position")->Get()["bg objective"];
                     pos.Reset();
@@ -903,7 +892,6 @@ bool BGStatusAction::Execute(Event event)
 
             botAI->ResetStrategies(!IsRandomBot);
             botAI->GetAiObjectContext()->GetValue<uint32>("bg type")->Set(0);
-            botAI->GetAiObjectContext()->GetValue<uint32>("bg role")->Set(0);
 
             return true;
         }
@@ -974,7 +962,6 @@ bool BGStatusAction::Execute(Event event)
             // set bg for "bg strategy check" to fix that
             botAI->ChangeStrategy("+bg", BOT_STATE_NON_COMBAT);
         }
-        context->GetValue<uint32>("bg role")->Set(urand(0, 9));
         PositionMap& posMap = context->GetValue<PositionMap&>("position")->Get();
         PositionInfo pos = context->GetValue<PositionMap&>("position")->Get()["bg objective"];
         PositionInfo pos2 = context->GetValue<PositionMap&>("position")->Get()["bg siege"];
@@ -1032,7 +1019,6 @@ bool AcceptArenaOnlyInvite(PlayerbotAI* botAI, Player* bot)
             botAI->ChangeStrategy("+bg", BOT_STATE_NON_COMBAT);
 
         AiObjectContext* context = botAI->GetAiObjectContext();
-        context->GetValue<uint32>("bg role")->Set(urand(0, 9));
         PositionMap& posMap = context->GetValue<PositionMap&>("position")->Get();
         PositionInfo pos = posMap["bg objective"];
         pos.Reset();

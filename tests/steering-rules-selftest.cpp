@@ -64,7 +64,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 65;
+constexpr int INVARIANTS = 66;
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
 constexpr std::uint32_t FLEE_SEED = 20261213;
@@ -189,7 +189,8 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "way-far",
                                                            "way-gap",
                                                            "way-corner",
-                                                           "commitment"};
+                                                           "commitment",
+                                                           "chased-late"};
 
 struct Tally
 {
@@ -2075,6 +2076,52 @@ void CaseCloseWay()
     }
 }
 
+// VP28: the unit the bot chases as it was a moment ago serves the entry marked late alone
+void CaseChasedLate()
+{
+    currentCase = "chased-late";
+    Unit runner;
+    runner.id = 7;
+    runner.x = 20.0f;
+    Unit seen = runner;
+    seen.x = 0.0f;
+    seen.y = 20.0f;
+    Entry reach = UnitEntry(7, Kind::Within, 5.0f, Rank::TestBand);
+    reach.source = SOURCE_WALK;
+    reach.endsAtMs = 5000;
+    Input in;
+    in.bot.speed = 7.0f;
+    in.units = &runner;
+    in.unitCount = 1;
+    in.entries = &reach;
+    in.entryCount = 1;
+    in.defaultRank = RankOf(Rank::DefaultKeepOut);
+    in.nowMs = 1000;
+    World const world(SEED);
+    auto const ground = [&](float angle, float yards) { return GroundOf(world, {}, angle, yards); };
+    auto const heads = [&](float x, float y)
+    {
+        Decision const go = Decide(in, ground).decision;
+        return go.move == Move::Go && std::cos(go.angle) * x + std::sin(go.angle) * y > 0.9f;
+    };
+    Check(66, heads(1.0f, 0.0f), "chased-late: with no late place the bot runs to the unit");
+    in.chased = &seen;
+    Check(66, heads(1.0f, 0.0f), "chased-late: an entry not marked keeps the unit where it is");
+    reach.late = true;
+    Check(66, heads(0.0f, 1.0f), "chased-late: a marked one runs to where it was");
+    seen.id = 8;
+    Check(66, heads(1.0f, 0.0f), "chased-late: another unit's late place counts for nothing");
+    seen.id = 7;
+    // A keep-out of the same unit, now beside the bot: it leaves the true place, not the seen one
+    reach = UnitEntry(7, Kind::FartherThan, 30.0f, Rank::TestKeepOut);
+    reach.source = SOURCE_WALK;
+    reach.endsAtMs = 5000;
+    runner.x = 3.0f;
+    seen.x = -3.0f;
+    seen.y = 0.0f;
+    Check(66, heads(-1.0f, 0.0f), "chased-late: a keep-out holds from where the unit is");
+}
+
 // A walk that goes nowhere from an edge two polygons share is asked again (GroundAgain). The floor here: open to the
 // west, and its answer comes from the wrong polygon, whose edge the place lies on, while `wrong` says so
 void CaseGroundAgain()
@@ -3540,6 +3587,7 @@ void HandMade()
     CaseBreaksIn();
     CaseCloseWay();
     CaseGroundAgain();
+    CaseChasedLate();
     CaseStandRanks();
     CaseStandWhenHeld();
     CaseBetweenDirections();
@@ -4611,7 +4659,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 68> MUTANTS{{
+constexpr std::array<MutantRow, 69> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -4680,6 +4728,7 @@ constexpr std::array<MutantRow, 68> MUTANTS{{
     {Mutant::CloseWayFirst, "walks to a close point whatever a higher rank wants", 58},
     {Mutant::GroundAskedOnce, "takes a walk begun on a polygon's edge for a blocked one", 61},
     {Mutant::GroundNotWalkedBack, "walks on from beyond a real edge", 61},
+    {Mutant::EveryEntryLate, "takes the chased unit late for a keep-out too", 66},
 }};
 
 void Mutants()

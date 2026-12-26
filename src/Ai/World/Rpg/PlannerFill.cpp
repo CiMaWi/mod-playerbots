@@ -364,10 +364,10 @@ Goals::Favours FavoursNear(PlayerbotAI* botAI)
     return favours;
 }
 
-bool FavourStays(PlayerbotAI* botAI, std::string_view reason)
+bool FavourStays(PlayerbotAI* botAI, Goals::ErrandPurpose purpose)
 {
-    return (reason == Goals::ORDER_MAIL_REASON && Guilds::HasOrderMail(botAI)) ||
-           (reason == Goals::GUILD_BANK_REASON && BankMail::GuildBankOffers(botAI, true));
+    return (purpose == Goals::ErrandPurpose::OrderMail && Guilds::HasOrderMail(botAI)) ||
+           (purpose == Goals::ErrandPurpose::GuildBank && BankMail::GuildBankOffers(botAI, true));
 }
 
 bool Usable(Player const* bot, uint32 factionTemplate, uint32 zoneId)
@@ -1044,6 +1044,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     situation.meeting = GuildMeetingOf(botAI, bot);
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
+    situation.objectivesForced = TestConstraints::ObjectivesForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
     situation.noZoneDraw = TestConstraints::ZoneDrawHeld(botAI->testConstraints);
     situation.noFar = TestConstraints::FarHeld(botAI->testConstraints);
@@ -1138,6 +1139,10 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
                 CompanyWishes::Board::Instance().Going(bot->GetGUID().GetRawValue(), group->GetGUID().GetCounter());
             going.kind)
             inputs.situation.wishGoing = {static_cast<Goals::GoalKind>(going.kind), std::move(going.reason)};
+    inputs.situation.onlyQuest = GoalApply::OnlyQuestOf(goals);  // CN.74
+    inputs.situation.triedQuest = GoalApply::TriedQuestOf(goals);
+    if (inputs.situation.onlyQuest)
+        inputs.situation.questsHeld = false;  // noquest holds the bot's own choice, not a quest it is told to do
     // planner-4 PW1: the job offers the stone home
     inputs.situation.bound = GoalApply::AtBound(goals, NoOptionBoundOf(botAI->testConstraints));
     // The nodes the bot's failed orders keep it from (questing-3 QT25): its route leaves them out by their cause; and

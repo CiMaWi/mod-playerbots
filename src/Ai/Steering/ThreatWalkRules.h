@@ -82,15 +82,16 @@ inline bool HoldsUp(ThreatStop& stop, bool ownFlag, std::uint32_t nowMs, bool sh
 }
 
 // Whether the bot goes past the threats: from HoldsUp until a flag that was down goes up (now it can be attacked: it
-// waits anew) or none was near for THREAT_FREE_MS
+// waits anew), until a look shows nobody and the last near one is THREAT_FREE_MS ago, or until nobody asked for
+// THREAT_PATIENCE_MS. The age is tested before a near one renews it: else an old pass would last beside the next threat
 inline bool GoesPast(ThreatStop& stop, bool ownFlag, bool anyNear, std::uint32_t nowMs)
 {
     if (!stop.passes)
         return false;
-    if (anyNear)
-        stop.nearMs = nowMs;
-    if ((ownFlag && !stop.flagged) || nowMs - stop.nearMs >= THREAT_FREE_MS)
+    if ((ownFlag && !stop.flagged) || nowMs - stop.nearMs >= (anyNear ? THREAT_PATIENCE_MS : THREAT_FREE_MS))
         stop = ThreatStop{};
+    else if (anyNear)
+        stop.nearMs = nowMs;
     return stop.passes;
 }
 

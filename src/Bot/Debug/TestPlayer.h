@@ -13,12 +13,14 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include "Common.h"
 #include "ObjectGuid.h"
 
+class ArenaTeam;
 class ChatHandler;
 class LoginQueryHolder;
 class Player;
@@ -60,6 +62,9 @@ public:
     static bool HandleStatusCommand(ChatHandler* handler, char const* args);
     // Whispers a character through the chat opcode handler, as a client would (the chat hooks run)
     static bool HandleWhisperCommand(ChatHandler* handler, char const* args);
+    // `testplayer gm [as=<test player>] on|off`: the session gets a game master's rights until it logs out, for
+    // commands a bot takes from nobody else; the account is not changed
+    static bool HandleGameMasterCommand(ChatHandler* handler, char const* args);
     // Sends party chat through the chat opcode handler so the normal group chat hooks run
     static bool HandlePartyCommand(ChatHandler* handler, char const* args);
     // Guild chat, and a line on a channel the test player is on ("<channel name>: <text>"), the same way
@@ -135,6 +140,9 @@ public:
     // <word>
     static bool HandleAimCommand(ChatHandler* handler, char const* args);
     static bool HandleFollowCommand(ChatHandler* handler, char const* args);
+    // Battlegrounds VB35, the bridge row side_order with the bridge off: `order [as=<test player>]
+    // guard|take|help|come|free [number] [place]` asks the bots of its side, without a place for where it stands
+    static bool HandleOrderCommand(ChatHandler* handler, char const* args);
     static bool HandleWalkCommand(ChatHandler* handler, char const* args);
     static bool HandleQuestCommand(ChatHandler* handler, char const* args);
     static bool HandleAcceptCommand(ChatHandler* handler, char const* args);
@@ -151,6 +159,9 @@ public:
     // that size with them, founded if missing); "leave" leaves the queue. The test player accepts every battleground
     // invite
     static bool HandleArenaQueueCommand(ChatHandler* handler, char const* args);
+    // ".playerbots testplayer arenainvite": into its own team of that size, by the client's packet
+    static bool HandleArenaInviteCommand(ChatHandler* handler, char const* args);
+    // Queues for a battleground, alone or with "group" as the leader of its group: the others come along
     static bool HandleBattlegroundQueueCommand(ChatHandler* handler, char const* args);
     // .playerbots testplayer charter [as=<test player>] <bot> guild|arena [check] (guilds WGU1c): the person's charter
     // offered to a bot through the test player's session. The charter is put into the core's store without the vendor
@@ -178,6 +189,7 @@ private:
         bool SetRoute(ChatHandler* handler, std::string const& route);
         void Status(ChatHandler* handler);
         bool Whisper(ChatHandler* handler, std::string const& target, std::string const& text);
+        bool SetGameMaster(ChatHandler* handler, bool on);
         bool Party(ChatHandler* handler, std::string const& text);
         bool GuildChat(ChatHandler* handler, std::string const& text);
         bool BattlegroundChat(ChatHandler* handler, std::string const& text);
@@ -213,9 +225,13 @@ private:
         bool TradeOffer(ChatHandler* handler, uint32 copper);
         bool Loot(ChatHandler* handler, std::string const& word);
         bool ArenaQueue(ChatHandler* handler, std::string const& partnerNames, bool rated);
-        bool BattlegroundQueue(ChatHandler* handler, uint32 type);
+        bool ArenaInvite(ChatHandler* handler, std::string const& botName, uint32 size);
+        // Its arena team of that size, founded when it has none; null after a reply why not
+        ArenaTeam* OwnArenaTeam(ChatHandler* handler, Player* player, uint32 size);
+        bool BattlegroundQueue(ChatHandler* handler, uint32 type, bool asGroup);
         bool Charter(ChatHandler* handler, std::string const& botName, uint8 type, bool check);
         bool OpenReadyCheck(ChatHandler* handler, std::string const& target);
+        bool OrderSide(ChatHandler* handler, std::istringstream& words);
         void Update(uint32 diff);
         void Reset();
 

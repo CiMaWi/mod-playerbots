@@ -38,8 +38,7 @@ namespace
 // wait begun before the order held the bot up to 30 s into it)
 bool GrindWaitPoint(PlayerbotAI* botAI, Position& point)
 {
-    NewRpgInfo::DoQuest const* const quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    return !(quest && quest->order) && Awareness::WaitPoint(botAI, point);
+    return !std::holds_alternative<NewRpgInfo::DoQuest>(botAI->rpgInfo.data) && Awareness::WaitPoint(botAI, point);
 }
 }  // namespace
 
@@ -131,12 +130,9 @@ bool DropTargetAction::Execute(Event /*event*/)
     bot->SetTarget(ObjectGuid::Empty);
     bot->SetSelection(ObjectGuid());
     botAI->ChangeEngine(BOT_STATE_NON_COMBAT);
-    if (bot->getClass() == CLASS_HUNTER) // Check for Hunter Class
-    {
-        Spell const* spell = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL); // Get the current spell being cast by the bot
-        if (spell && spell->m_spellInfo->Id == 75) //Check spell is not nullptr before accessing m_spellInfo
-            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL); // Interrupt Auto Shot
-    }
+    // A shot or a wand that repeats on at the dropped target would count as a cast wherever one is asked about
+    if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+        bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
     bot->AttackStop();
 
     // A kill with no enemy left: the bot lets its last swing play out before it turns to the loot (QT39)

@@ -116,11 +116,11 @@ bool TalksToObject(Player* bot, NewRpgInfo::DoQuest const& data)
         return false;
     Planner::TalkCredit const& talk = objective->talk;
     GossipMenu const& menu = bot->PlayerTalkClass->GetGossipMenu();
-    if (menu.GetSenderGUID() != data.targetGuid || menu.GetMenuId() != talk.menu || !menu.GetItem(talk.option))
+    if (menu.GetSenderGUID() != data.held.targetGuid || menu.GetMenuId() != talk.menu || !menu.GetItem(talk.option))
         return false;
-    NewRpgInternal::SelectOption(bot, data.targetGuid, talk.menu, talk.option);
+    NewRpgInternal::SelectOption(bot, data.held.targetGuid, talk.menu, talk.option);
     Trace(bot, "object_talk", "select", 0.0f, data.questId,
-          {{"entry", static_cast<float>(data.targetGuid.GetEntry())},
+          {{"entry", static_cast<float>(data.held.targetGuid.GetEntry())},
            {"menu", static_cast<float>(talk.menu)},
            {"option", static_cast<float>(talk.option)}});
     return true;
@@ -170,8 +170,7 @@ bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards, 
             entries = Planner::QuestExec::SeekContainers(
                 record->objectives[objective], static_cast<Planner::QuestExec::Work>(data.work), data.bringing);
     }
-    Planner::QuestFieldExec::Narrow(entries, only,
-                                    data.order && data.work == static_cast<uint8>(Planner::QuestExec::Work::Chest));
+    Planner::QuestFieldExec::Narrow(entries, only, data.work == static_cast<uint8>(Planner::QuestExec::Work::Chest));
     if (entries.empty())
         return false;
 
@@ -180,7 +179,7 @@ bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards, 
     bot->GetGameObjectListWithEntryInGrid(objects, entries, range);
     GameObject* nearest = nullptr;
     float nearestYards = range;
-    std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     for (GameObject* go : objects)
     {
         if (SkipListed(data, go) || !OnOrder(data, go, nodes.get()))
@@ -201,17 +200,17 @@ bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards, 
     if (!nearest)
         return false;
 
-    data.targetGuid = nearest->GetGUID();
+    data.held.targetGuid = nearest->GetGUID();
     data.askMs = 0;  // a target taken ends the look's asking (AV8c)
-    data.targetPos =
+    data.held.targetPos =
         WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
-    data.engagedMs = 0;
-    data.ticking = false;
-    data.actedAt = 0;
-    data.selected = false;
+    data.held.engagedMs = 0;
+    data.held.ticking = false;
+    data.held.actedAt = 0;
+    data.held.selected = false;
     ResetWalk(data);
     LOG_DEBUG("playerbots", "[New RPG] {} holds quest object {} ({} yd) for quest {} objective {}", bot->GetName(),
-              data.targetGuid.ToString(), nearestYards, data.questId, data.objectiveIdx);
+              data.held.targetGuid.ToString(), nearestYards, data.questId, data.objectiveIdx);
     Trace(bot, "hold", "object", nearestYards, data.questId,
           {{"entry", static_cast<float>(nearest->GetEntry())}, {"candidates", static_cast<float>(objects.size())}});
     return true;
@@ -226,9 +225,9 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
     {
         // A container opened as the fight began still holds its loot: it is opened again after it
         GameObject const* const opened =
-            data.actedAt && !data.bringing ? botAI->GetGameObject(data.targetGuid) : nullptr;
-        if (opened && opened->GetGoType() == GAMEOBJECT_TYPE_CHEST && !LootObject(bot, data.targetGuid).IsEmpty())
-            data.actedAt = 0;
+            data.held.actedAt && !data.bringing ? botAI->GetGameObject(data.held.targetGuid) : nullptr;
+        if (opened && opened->GetGoType() == GAMEOBJECT_TYPE_CHEST && !LootObject(bot, data.held.targetGuid).IsEmpty())
+            data.held.actedAt = 0;
         return false;
     }
     uint32 const sinceLast = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : 0;
@@ -236,36 +235,37 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
 
     // PY23: an opening that takes time: the hold after the use starts at its end, a broken one is asked again within
     // the pursuit clock
-    if (data.openSpell || data.usePending)
+    if (data.held.openSpell || data.held.usePending)
     {
-        Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, true, sinceLast);
+        Planner::QuestExec::Pursue(data.held.engagedMs, data.held.ticking, false, true, sinceLast);
         Spell const* const running = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-        if (data.usePending ? ItemUse::Pending(bot) : running && running->GetSpellInfo()->Id == data.openSpell)
+        if (data.held.usePending ? ItemUse::Pending(bot)
+                                 : running && running->GetSpellInfo()->Id == data.held.openSpell)
             return true;
-        bool const broken = data.openSpell || ItemUse::LastInterrupted(bot);
-        data.openSpell = 0;
-        data.usePending = false;
+        bool const broken = data.held.openSpell || ItemUse::LastInterrupted(bot);
+        data.held.openSpell = 0;
+        data.held.usePending = false;
         if (broken)
-            data.useAskedAt = getMSTime();
+            data.held.useAskedAt = getMSTime();
         else
-            data.actedAt = getMSTime();
+            data.held.actedAt = getMSTime();
         return true;
     }
 
-    GameObject* go = botAI->GetGameObject(data.targetGuid);
-    if (data.actedAt)
+    GameObject* go = botAI->GetGameObject(data.held.targetGuid);
+    if (data.held.actedAt)
     {
         // Acted once: a container stays held while the loot path loots it (it still holds a needed item), bounded;
         // a used object for the handler's credit. Then it is written off and the log says whether it counted
         bool const chest = go && go->GetGoType() == GAMEOBJECT_TYPE_CHEST && !data.bringing;
-        uint32 const since = GetMSTimeDiffToNow(data.actedAt);
-        if (chest ? since < QUEST_OBJECT_LOOT_HOLD_MS && !LootObject(bot, data.targetGuid).IsEmpty()
+        uint32 const since = GetMSTimeDiffToNow(data.held.actedAt);
+        if (chest ? since < QUEST_OBJECT_LOOT_HOLD_MS && !LootObject(bot, data.held.targetGuid).IsEmpty()
                   : since < QUEST_OBJECT_USE_HOLD_MS)
             return true;
-        if (!data.selected && TalksToObject(bot, data))
+        if (!data.held.selected && TalksToObject(bot, data))
         {
-            data.selected = true;
-            data.actedAt = getMSTime();
+            data.held.selected = true;
+            data.held.actedAt = getMSTime();
             return true;
         }
         // What a script's click brings out is fought when it comes, and the object is not clicked again before that
@@ -274,23 +274,23 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
             if (GetMSTimeDiffToNow(data.lastScan) < IN_MILLISECONDS)
                 return true;
             data.lastScan = getMSTime();
-            ObjectGuid const clicked = data.targetGuid;
-            bool const sought = SeekTarget(data, sPlayerbotAIConfig.SightDistance);
+            ObjectGuid const clicked = data.held.targetGuid;
+            bool const sought = SeekFoes(data);
             // The look may have ended the status, and data with it
             if (auto* const still = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data); sought && still)
             {
                 Planner::QuestExec::Remember(still->passed, still->passedNext, clicked);
-                still->actedAt = 0;
+                still->held.actedAt = 0;
             }
             return true;
         }
-        uint32 const entry = data.targetGuid.GetEntry();
+        uint32 const entry = data.held.targetGuid.GetEntry();
         if (chest)
             Trace(bot, "object_done", "loot", since / 1000.0f, data.questId, {{"entry", static_cast<float>(entry)}});
         else
             Trace(bot, "object_done", "use", since / 1000.0f, data.questId,
                   {{"entry", static_cast<float>(entry)},
-                   {"credit", CountOf(bot, data.questId, entry) > data.openCount ? 1.0f : 0.0f}});
+                   {"credit", CountOf(bot, data.questId, entry) > data.held.openCount ? 1.0f : 0.0f}});
         // The act that brings a quest item's source out: the look waits for what comes (QuestBringRules.h)
         if (data.bringing)
         {
@@ -298,7 +298,7 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
             data.broughtQuest = data.questId;
             data.broughtObjective = Planner::QuestExec::ObjectiveOf(data.place);
         }
-        Planner::QuestExec::Remember(data.passed, data.passedNext, data.targetGuid);
+        Planner::QuestExec::Remember(data.passed, data.passedNext, data.held.targetGuid);
         ClearTarget(data);
         return true;
     }
@@ -308,22 +308,21 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
     // Questing-2 QS.28: out of the core's own reach (a container's spell also asks sight) the walk
     bool const walks = act == ObjectAct::Walk &&
                        (bot->GetDistance(go) > INTERACTION_DISTANCE || (seen.chest && !bot->IsWithinLOSInMap(go)));
-    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, !walks, sinceLast);
+    Planner::QuestExec::Pursue(data.held.engagedMs, data.held.ticking, false, !walks, sinceLast);
     if (act == ObjectAct::Skip || act == ObjectAct::Wait)
     {
         // Gone or in use: not remembered, so the seek takes it again once it is back or ready
-        Trace(bot, "pass_over", act == ObjectAct::Wait ? "in_use" : "gone", data.engagedMs / 1000.0f, data.questId,
-              {{"entry", static_cast<float>(data.targetGuid.GetEntry())}});
+        Trace(bot, "pass_over", act == ObjectAct::Wait ? "in_use" : "gone", data.held.engagedMs / 1000.0f, data.questId,
+              {{"entry", static_cast<float>(data.held.targetGuid.GetEntry())}});
         ClearTarget(data);
         return true;
     }
     if (act == ObjectAct::Locked)
     {
-        data.lockedSeen = true;
         PassOver(data, "locked");
         return true;
     }
-    if (Planner::QuestExec::PursuitOver(data.engagedMs))
+    if (Planner::QuestExec::PursuitOver(data.held.engagedMs))
     {
         PassOver(data, "clock");
         return true;
@@ -331,12 +330,12 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
     float const yards = bot->GetDistance(go);
     // A failed approach out of reach passes the object over (WalkOn)
     if (walks)
-        return WalkOn(data, data.targetPos, yards, true, go->GetEntry(), QUEST_OBJECT_REACH_YARDS);
+        return WalkOn(data, data.held.targetPos, yards, true, go->GetEntry(), QUEST_OBJECT_REACH_YARDS);
     // In reach: the use or the loot waits for the approach's There on its stand point (pathing G352, as the visits
     // do); an approach that cannot end there (Failed) leaves the act to the reach, which the core's own check allows,
     // also short of the bot's own reach (QS.28: a floor the mesh does not join). The pursuit clock bounds the last
     // yards
-    ::GoTo::Answer const approach = Approach(data.targetGuid, QUEST_OBJECT_REACH_YARDS);
+    ::GoTo::Answer const approach = Approach(data.held.targetGuid, QUEST_OBJECT_REACH_YARDS);
     seen.approached = approach != ::GoTo::Answer::Going;
     seen.shortReach = !seen.inReach && approach == ::GoTo::Answer::Failed;
     act = Planner::QuestExec::ObjectVerdict(seen);
@@ -359,48 +358,47 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
         return true;
     }
 
-    if (data.useAskedAt && GetMSTimeDiffToNow(data.useAskedAt) < QUEST_OBJECT_RETRY_MS)
+    if (data.held.useAskedAt && GetMSTimeDiffToNow(data.held.useAskedAt) < QUEST_OBJECT_RETRY_MS)
         return true;
     char const* way = "loot";
     if (act == ObjectAct::Loot)
     {
-        data.actedAt = getMSTime();
+        data.held.actedAt = getMSTime();
         // The core grants a container's items through its loot: the loot path opens it (its lock's spell) and loots
-        context->GetValue<LootObject>("loot target")->Set(LootObject(bot, data.targetGuid));
-        AI_VALUE(LootObjectStack*, "available loot")->Add(data.targetGuid);
+        context->GetValue<LootObject>("loot target")->Set(LootObject(bot, data.held.targetGuid));
+        AI_VALUE(LootObjectStack*, "available loot")->Add(data.held.targetGuid);
     }
     else
     {
         uint32 const entry = go->GetEntry();
-        data.openCount = CountOf(bot, data.questId, entry);
+        data.held.openCount = CountOf(bot, data.questId, entry);
         ObjectUse::Result const used = ObjectUse::Use(bot, go, ItemUse::Caller::Quest);
         way = WordOf(used.way);
         switch (used.state)
         {
             case ObjectUse::State::Locked:
-                data.lockedSeen = true;
                 PassOver(data, "locked");
                 return true;
             case ObjectUse::State::Refused:
                 // The first refusal of a hold writes its row; the pursuit clock bounds the next ones
-                if (!data.useAskedAt)
+                if (!data.held.useAskedAt)
                     Trace(bot, "object_refused", way, yards, data.questId,
                           {{"entry", static_cast<float>(entry)}, {"cause", static_cast<float>(used.cause)}});
-                data.useAskedAt = getMSTime();
+                data.held.useAskedAt = getMSTime();
                 return true;
             case ObjectUse::State::Casting:
-                data.openSpell = used.id;
+                data.held.openSpell = used.id;
                 break;
             case ObjectUse::State::Pending:
-                data.usePending = true;
+                data.held.usePending = true;
                 break;
             case ObjectUse::State::Done:
-                data.actedAt = getMSTime();
+                data.held.actedAt = getMSTime();
                 break;
         }
     }
     StandWorked(data);
-    uint32 const entry = data.targetGuid.GetEntry();
+    uint32 const entry = data.held.targetGuid.GetEntry();
     LOG_DEBUG("playerbots", "[New RPG] {} opens quest object {} for quest {} ({})", bot->GetName(), entry, data.questId,
               way);
     Trace(bot, "object_used", way, yards, data.questId, {{"entry", static_cast<float>(entry)}});
@@ -413,8 +411,9 @@ void NewRpgDoQuestAction::NoteOpened(Spell const* spell, Unit* caster)
     Player* const bot = target && caster ? caster->ToPlayer() : nullptr;
     PlayerbotAI* const botAI = bot ? PlayerbotsMgr::instance().GetPlayerbotAI(bot) : nullptr;
     auto* const data = botAI ? std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data) : nullptr;
-    if (!data || !data->openSpell || data->openSpell != spell->GetSpellInfo()->Id || data->targetGuid != target)
+    if (!data || !data->held.openSpell || data->held.openSpell != spell->GetSpellInfo()->Id ||
+        data->held.targetGuid != target)
         return;
-    data->openSpell = 0;
-    data->actedAt = getMSTime();
+    data->held.openSpell = 0;
+    data->held.actedAt = getMSTime();
 }

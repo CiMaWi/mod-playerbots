@@ -1100,6 +1100,96 @@ void Leaps()
           "from beyond its own reach none that leads farther off");
 }
 
+// VP28: the runner turns a corner; the chaser sees it there `lag` later, and at once without a lag
+void ChaseLate()
+{
+    currentCase = "chase-late";
+    Check(0,
+          FP::ChaseLagMs(300.0f, 0.0f) == 450 && FP::ChaseLagMs(300.0f, 50.0f) == 300 &&
+              FP::ChaseLagMs(300.0f, 100.0f) == 150 && !FP::ChaseLagMs(0.0f, 1.0f),
+          "the lag by skill");
+    for (std::uint32_t const lag : {0u, 150u, 300u, 450u, 900u})
+    {
+        FP::ChaseView view;
+        auto const runner = [](std::uint32_t ms)
+        {
+            float const yards = 0.007f * static_cast<float>(ms);
+            SR::Unit unit;
+            unit.id = 7;
+            unit.moving = true;
+            unit.x = std::min(yards, 14.0f);
+            unit.y = std::max(0.0f, yards - 14.0f);
+            unit.moveAngle = yards < 14.0f ? 0.0f : 1.57f;
+            return unit;
+        };
+        bool late = true, begins = true, twice = true, heading = true;
+        for (std::uint32_t ms = 0; ms <= 6000; ms += 200)
+        {
+            SR::Unit const seen = FP::SeenLate(view, runner(ms), 1000 + ms, lag);
+            SR::Unit const again = FP::SeenLate(view, runner(ms), 1000 + ms, lag);
+            SR::Unit const was = runner(ms > lag ? ms - lag : 0);
+            // Between two samples the older one's way holds, so a step round the corner is left out
+            heading = heading && (std::fabs(static_cast<float>(ms) - static_cast<float>(lag) - 2000.0f) <= 200.0f ||
+                                  seen.moveAngle == was.moveAngle);
+            late = late && std::hypot(seen.x - was.x, seen.y - was.y) < 0.01f;
+            begins = begins && (ms || (seen.x == 0.0f && seen.y == 0.0f));
+            twice = twice && again.x == seen.x && again.y == seen.y;
+        }
+        Check(0, late && begins && twice, "an enemy is seen where it was a lag ago");
+        Check(0, heading, "and on the way it had then");
+        SR::Unit other = runner(0);
+        other.id = 8;
+        other.x = 50.0f;
+        Check(0, FP::SeenLate(view, other, 7100, lag).x == 50.0f, "another enemy is seen where it is at first");
+        Check(0, FP::SeenLate(view, runner(0), 90000, lag).x == 0.0f, "the first enemy is new again after another");
+        Check(0, FP::SeenLate(view, runner(1000), 99000, lag).x == 7.0f, "an old chase of the same enemy is forgotten");
+    }
+    // Steps as close as they may come still hold the longest lag, and the clock may wrap on the way
+    FP::ChaseView dense;
+    SR::Unit runs;
+    runs.id = 7;
+    float seenAt = 0.0f;
+    for (std::uint32_t step = 0; step < 60; ++step)
+    {
+        runs.x = static_cast<float>(step);
+        seenAt = FP::SeenLate(dense, runs, 0u - 3000u + step * 100, 1500).x;
+    }
+    Check(0, std::fabs(seenAt - 44.0f) < 0.01f, "the samples span the longest lag, across the clock's wrap");
+    // The nearer to the reach the less late: a runner out of reach never looks caught, and nothing jumps
+    float last = 0.0f;
+    for (float yards = 5.0f; yards <= 30.0f; yards += 0.1f)
+    {
+        FP::ChaseView view;
+        SR::Unit unit;
+        unit.id = 7;
+        unit.moving = true;
+        unit.x = yards - 3.15f;
+        FP::SeenLate(view, unit, 1000, 450);
+        unit.x = yards;
+        unit.moveAngle = 1.0f;
+        SR::Unit const seen = FP::ChasedAt(view, unit, {0.0f, 0.0f}, 5.0f, 1450, 450);
+        Check(0, seen.x >= 5.0f && (yards < 5.05f || seen.x > 5.0f), "a runner out of reach is not seen in it");
+        Check(0, yards < 5.05f || std::fabs(seen.x - last) < 0.2f, "the seen place does not jump");
+        Check(0, yards < 11.1f || std::fabs(seen.x - unit.x + 3.15f) < 0.01f, "farther off the lag is whole");
+        Check(0, seen.moveAngle == (yards < 7.99f ? 1.0f : 0.0f) || std::fabs(yards - 8.0f) < 0.05f,
+              "its way is the true one near the reach");
+        last = seen.x;
+    }
+    // Only the reach and the place behind the target are marked
+    Fight w = Base(FP::Role::Melee, 5.0f, 12.0f, 0.0f);
+    w.f.allowReach = w.f.allowPlace = w.f.placeWanted = true;
+    StepOut s;
+    Step(w, s, false);
+    std::size_t marked = 0;
+    for (std::size_t i = 0; i < s.r.count; ++i)
+    {
+        SR::Entry const& entry = s.entries[i];
+        marked += entry.late;
+        Check(0, !entry.late || entry.kind == SR::Kind::Within, "no keep-out is late");
+    }
+    Check(0, marked == 2, "the reach and the place are late");
+}
+
 // I-FP13 (VP4): a fight with an enemy player that can hurt the bot is hard, whatever is judged; and both rules at once:
 // the slowed player that chases the bot while it fights another one
 void HardFights()
@@ -2960,6 +3050,7 @@ void HandMade()
     PlaceBackFacts();
     BackPicks();
     Leaps();
+    ChaseLate();
     HardFights();
     ReachKinds();
     WalkFirst();

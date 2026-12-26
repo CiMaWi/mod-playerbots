@@ -169,17 +169,17 @@ std::vector<TokenWant> const& WantsOf(PlayerbotAI* botAI)
                            { return piece.invType == proto->InventoryType && piece.itemLevel >= proto->ItemLevel; });
     };
     PvpCatalogue& gear = PvpCatalogue::Instance();
-    for (std::size_t tier = 0; gear.IsLoaded() && tier < gear.TierCount(); ++tier)
-        for (PvpCatalogue::CatalogueItem const& item : gear.TierItems(tier))
-        {
-            if (!item.Honor || item.ArenaPoints || item.TokenCost || item.Rating || !gear.CanWear(bot, item))
-                continue;
-            ItemTemplate const* const proto = sObjectMgr->GetItemTemplate(item.Entry);
-            if (!proto || covered(proto))
-                continue;
-            if (float const worth = WorthMinutes(bot, reader, proto); worth > 0.0f)
-                memory.wants.push_back({item.Entry, {.honor = item.Honor}, worth});
-        }
+    gear.ForLevel(bot->GetLevel(),
+                  [&](PvpCatalogue::CatalogueItem const& item)
+                  {
+                      if (!item.Honor || item.ArenaPoints || item.TokenCost || item.Rating || !gear.CanWear(bot, item))
+                          return;
+                      ItemTemplate const* const proto = sObjectMgr->GetItemTemplate(item.Entry);
+                      if (!proto || covered(proto))
+                          return;
+                      if (float const worth = WorthMinutes(bot, reader, proto); worth > 0.0f)
+                          memory.wants.push_back({item.Entry, {.honor = item.Honor}, worth});
+                  });
     return memory.wants;
 }
 

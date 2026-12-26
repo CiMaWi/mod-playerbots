@@ -4,10 +4,11 @@
  * or (at your option) any later version.
  */
 
-// Arena team play VA2 (TeamReadRules.h): the race, the phase in both forms and the leans. Random fights prove what must
+// Arena team play VA2 (TeamReadRules.h): the race, the phase and who is left alone. Random fights prove what must
 // always hold (exchanged sides give exchanged phases, no change within keepMs without a death or a full defence, no
 // push without a known time to live), written fights prove the phases the plan names.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -33,8 +34,6 @@ void Check(bool ok, std::string const& what)
         std::cout << "FAIL: " << what << "\n";
     }
 }
-
-constexpr Form FORMS[] = {Form::Race, Form::Signs};
 
 Member Unit(std::uint64_t id, float liveS, float health = 1.0f)
 {
@@ -89,7 +88,7 @@ State Running(Facts const& facts, Phase phase = Phase::Even, std::uint64_t unit 
 
 constexpr std::uint32_t LATER = 100000;
 
-Phase Of(Facts const& facts, Form form = Form::Race) { return PhaseOf(Running(facts), facts, LATER, form).phase; }
+Phase Of(Facts const& facts) { return PhaseOf(Running(facts), facts, LATER).phase; }
 
 void RaceCases()
 {
@@ -110,6 +109,13 @@ void RaceCases()
     Check(NextDeath(side, n).unit == 2, "race: the dead lose no race");
     side.members[1].known = false;
     Check(!NextDeath(side, n).known, "race: nothing known, no next death");
+
+    Side unseen;
+    unseen.Add(Unit(1, 4));
+    unseen.Add(Unseen(2, true, true));
+    Check(std::fabs(NextDeath(unseen, n).inS - 12.0f) < 0.01f, "race: a healer out of view still helps");
+    unseen.members[1] = Unseen(2, false, true);
+    Check(std::fabs(NextDeath(unseen, n).inS - 4.0f) < 0.01f && Dead(unseen) == 1, "race: who left counts as dead");
 }
 
 void PhaseCases()
@@ -137,8 +143,7 @@ void PhaseCases()
     Facts unknown = held;
     for (std::size_t i = 0; i < unknown.enemy.count; ++i)
         unknown.enemy.members[i].known = false;
-    for (Form form : FORMS)
-        Check(Of(unknown, form) != Phase::Push, "phase: unknown times to live start no push");
+    Check(Of(unknown) != Phase::Push, "phase: unknown times to live start no push");
 
     Facts const lone = Fight({Unit(1, 30)}, {Unit(3, 5, 0.9f), Unit(4, 30, 0.9f)});
     Check(Of(lone) != Phase::Push, "phase: the last one does not push into two healthy enemies");
@@ -163,19 +168,6 @@ void PhaseCases()
     first.contactAgeMs = 100;
     first.enemy.members[0].alive = false;
     Check(PhaseOf(state, first, 62000).phase != Phase::Opening, "opening: a death ends it");
-
-    // the signs: three of the four
-    Facts signs = Fight({Unit(1, 30), Unit(2, 30)}, {Unit(3, 20, 0.8f), Healer(4, 30, 3)});
-    signs.enemy.members[0].reachedBy = 2;
-    Check(Of(signs, Form::Signs) == Phase::Even, "signs: two of four are no push");
-    signs.enemy.members[0].spent = true;
-    Check(Of(signs, Form::Signs) == Phase::Push, "signs: three are");
-    signs.enemy.members[0].defended = true;
-    Check(Of(signs, Form::Signs) == Phase::Even, "signs: not into a defence");
-    signs.enemy.members[0].defended = false;
-    signs.own.members[1].health = 0.2f;
-    signs.own.members[1].spent = true;
-    Check(Of(signs, Form::Signs) == Phase::Even, "signs: not with an own member open");
 }
 
 // The written fights of team-compositions.md 5.3
@@ -234,9 +226,6 @@ Side RandomSide(Draw& random, std::uint64_t firstUnit, std::size_t count)
         member.heldS = random.Below(3) == 0 ? static_cast<float>(random.Below(9)) : 0.0f;
         member.cutOff = random.Below(5) == 0;
         member.defended = random.Below(7) == 0;
-        member.spent = random.Below(2) == 0;
-        member.bursting = random.Below(3) == 0;
-        member.reachedBy = static_cast<std::uint8_t>(random.Below(4));
         side.Add(member);
     }
     return side;
@@ -252,45 +241,43 @@ void RandomFights()
     bool lone = true;
     bool shelled = true;
     int seen[4] = {};
-    for (Form form : FORMS)
-        for (int fight = 0; fight < 20000; ++fight)
+    for (int fight = 0; fight < 20000; ++fight)
+    {
+        State ours;
+        State theirs;
+        std::size_t const size = 2 + random.Below(4);
+        std::uint32_t now = 4294960000u + random.Below(20000);  // over the clock's wrap in part
+        for (int step = 0; step < 12; ++step, now += 500)
         {
-            State ours;
-            State theirs;
-            std::size_t const size = 2 + random.Below(4);
-            std::uint32_t now = 4294960000u + random.Below(20000);  // over the clock's wrap in part
-            for (int step = 0; step < 12; ++step, now += 500)
-            {
-                Facts facts;
-                facts.own = RandomSide(random, 10, size);
-                facts.enemy = RandomSide(random, 20, size);
-                facts.contact = step > 1;
-                facts.contactAgeMs = step > 1 ? (step - 2) * 1000 : 0;
-                State const last = ours;
-                ours = PhaseOf(ours, facts, now, form, n);
-                theirs = PhaseOf(theirs, Mirrored(facts), now, form, n);
-                ++seen[static_cast<int>(ours.phase)];
-                mirrored = mirrored && theirs.phase == Mirrored(ours.phase);
+            Facts facts;
+            facts.own = RandomSide(random, 10, size);
+            facts.enemy = RandomSide(random, 20, size);
+            facts.contact = step > 1;
+            facts.contactAgeMs = step > 1 ? (step - 2) * 1000 : 0;
+            State const last = ours;
+            ours = PhaseOf(ours, facts, now, n);
+            theirs = PhaseOf(theirs, Mirrored(facts), now, n);
+            ++seen[static_cast<int>(ours.phase)];
+            mirrored = mirrored && theirs.phase == Mirrored(ours.phase);
 
-                bool const changed = last.any && ours.phase != last.phase;
-                bool const death =
-                    last.any && (facts.own.Alive() != last.ownAlive || Dead(facts.enemy) != last.enemyDead);
-                bool shell = false;
-                for (Member const& m : last.phase == Phase::Push ? facts.enemy : facts.own)
-                    shell = shell || (m.unit == last.unit && m.alive && m.defended && !last.defended);
-                if (changed && !death && !shell && last.phase != Phase::Opening)
-                    kept = kept && now - last.sinceMs >= n.keepMs;
-                bool const entered = ours.phase == Phase::Push && changed;
-                if (last.phase == Phase::Push && shell)
-                    shelled = shelled && ours.phase != Phase::Push;
-                if (entered)
-                {
-                    blind = blind && std::any_of(facts.enemy.begin(), facts.enemy.end(),
-                                                 [](Member const& m) { return m.alive && m.known; });
-                    lone = lone && !Outnumbered(facts.own, facts.enemy, n);
-                }
+            bool const changed = last.any && ours.phase != last.phase;
+            bool const death = last.any && (facts.own.Alive() != last.ownAlive || Dead(facts.enemy) != last.enemyDead);
+            bool shell = false;
+            for (Member const& m : last.phase == Phase::Push ? facts.enemy : facts.own)
+                shell = shell || (m.unit == last.unit && m.alive && m.defended && !last.defended);
+            if (changed && !death && !shell && last.phase != Phase::Opening)
+                kept = kept && now - last.sinceMs >= n.keepMs;
+            bool const entered = ours.phase == Phase::Push && changed;
+            if (last.phase == Phase::Push && shell)
+                shelled = shelled && ours.phase != Phase::Push;
+            if (entered)
+            {
+                blind = blind && std::any_of(facts.enemy.begin(), facts.enemy.end(),
+                                             [](Member const& m) { return m.alive && m.known; });
+                lone = lone && !Outnumbered(facts.own, facts.enemy, n);
             }
         }
+    }
     Check(mirrored, "random: exchanged sides give exchanged phases");
     Check(kept, "random: no change within the keeping without a death or a full defence");
     Check(blind, "random: no push starts on unknown times to live");
@@ -299,35 +286,55 @@ void RandomFights()
     Check(seen[0] > 1000 && seen[1] > 1000 && seen[2] > 1000 && seen[3] > 1000, "random: every phase occurs");
 }
 
-void Leans()
+// VA11: a push without the mate it counts on
+void Alone()
 {
-    Check(LeanOf(Phase::Even) == Lean{}, "lean: even asks for nothing");
-    Lean const push = LeanOf(Phase::Push);
-    Lean const hold = LeanOf(Phase::Hold);
-    Check(push.together > 0 && push.freeze > 0 && push.forward > 0 && push.peel == 0 && push.back == 0,
-          "lean: a push goes forward");
-    Check(hold.peel > 0 && hold.back > 0 && hold.spare > 0 && hold.together == 0 && hold.forward == 0,
-          "lean: a hold goes back");
-    Check(LeanOf(Phase::Opening).together > 0, "lean: the opening is one");
-}
+    Numbers const n;
+    Facts facts = Fight({Unit(1, 30), Healer(2, 30)}, {Unit(3, 6), Healer(4, 30, 6)});
+    facts.alone = true;
+    std::uint32_t const start = 4294960000u;  // over the clock's wrap
+    State state;
+    // The readings come at least 750 ms apart, in a match that only the words ask for up to 1.2 s
+    for (std::uint32_t const apart : {750u, 1000u, 1040u, 1200u})
+    {
+        state = Running(facts);
+        state.sinceMs = start - 60000;
+        std::uint32_t longest = 0;
+        std::uint32_t pushedMs = 0;
+        int pushes = 0;
+        for (std::uint32_t ms = 0; ms < 60000; ms += apart)
+        {
+            bool const before = state.phase == Phase::Push;
+            state = PhaseOf(state, facts, start + ms, n);
+            if (state.phase == Phase::Push && !before)
+            {
+                ++pushes;
+                pushedMs = ms;
+            }
+            if (before)
+                longest = std::max(longest, ms - pushedMs);
+        }
+        Check(longest <= 5000, "alone: a push nobody follows ends within 5 s");
+        Check(pushes >= 3 && pushes <= 4, "alone: and is tried again after a while only");
+    }
 
-void Ways()
-{
-    WayCount none;
-    Check(none.Of(3).known == 0.0f, "way: nothing seen says nothing");
-    WayCount setUp;
-    setUp.Add(4, false);
-    setUp.Add(8, false);
-    setUp.Add(5, true);
-    WayCount rough;
-    rough.Add(1, false);
-    rough.Add(6, false);
-    rough.Add(2, true);
-    Check(setUp.Of(3).control > rough.Of(3).control && setUp.Of(3).lasting < rough.Of(3).lasting,
-          "way: a team of set-ups controls more and lasts less");
-    WayCount one;
-    one.Add(4, false);
-    Check(std::fabs(one.Of(2).known - 0.5f) < 0.01f, "way: half of a side seen");
+    state = Running(facts);
+    state.sinceMs = start - 60000;
+    for (std::uint32_t ms = 0; ms < 3000; ms += 750)
+        state = PhaseOf(state, facts, start + ms, n);
+    facts.alone = false;
+    for (std::uint32_t ms = 3000; ms < 9000; ms += 750)
+        state = PhaseOf(state, facts, start + ms, n);
+    Check(state.phase == Phase::Push, "alone: a mate who comes keeps the push");
+    facts.alone = true;
+    state = PhaseOf(state, facts, start + 9000, n);
+    Check(state.phase == Phase::Push, "alone: his leaving does not end it at once");
+    for (std::uint32_t ms = 9750; ms < 15000; ms += 750)
+        state = PhaseOf(state, facts, start + ms, n);
+    Check(state.phase == Phase::Even, "alone: but soon");
+    facts.alone = false;
+    state = PhaseOf(state, facts, start + 18000, n);
+    Check(state.phase == Phase::Push, "alone: his return brings it back");
 }
 }  // namespace
 
@@ -337,8 +344,7 @@ int main()
     PhaseCases();
     WrittenFights();
     RandomFights();
-    Leans();
-    Ways();
+    Alone();
     std::cout << "team-read: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

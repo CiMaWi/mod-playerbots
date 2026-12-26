@@ -181,8 +181,8 @@ inline bool ActOver(bool interrupted, bool gained, std::uint32_t sinceMs)
     return interrupted || (gained && sinceMs >= SETTLE_MS);
 }
 
-// How long the bot stays where it did the act before it walks on to a place. A creature that a walk up to another one
-// or an accept brings out may wait there until the bot is ready for it, and a walk would lead past it
+// How long an order's act at a target keeps the turn before another need is asked. A creature that a walk up to another
+// one or an accept brings out may wait until the bot is ready for it
 inline std::uint32_t StayMs(BringHow how)
 {
     return how == BringHow::Near || how == BringHow::Accept ? AGAIN_MS : SETTLE_MS;

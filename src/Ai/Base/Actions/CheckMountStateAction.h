@@ -107,6 +107,8 @@ public:
     static std::pair<float, float> FloorBelow(Player* bot);
     // Orders a bot on its flying mount in a straight line to a point in the air or below it, past the mesh
     static void OrderAirLine(Player* bot, float x, float y, float z);
+    // Whether the bot is in a form that RunForm gave it
+    static bool InRunForm(Player const* bot);
     static void LoadPreferredMounts();
     // A deleted bot's entry (BotStores::Delete); world thread
     static void ForgetBot(uint32 guid);
@@ -119,6 +121,11 @@ private:
     ShapeshiftForm botInShapeshiftForm = FORM_NONE;
     uint32 failedAt = 0;  // the last mount try that failed (MountRules::RetryDue)
     static std::unordered_map<uint32, PreferredMountCache> mountCache;
+    // The spell a bot that cannot ride now runs a long way in a battleground with (Travel Form, Ghost Wolf), 0 for
+    // none: below the riding level, or with the flag. Its next cast ends the form (PlayerbotAI::CastSpell)
+    uint32 RunForm() const;
+    // It is there, or has to drink
+    bool RunFormEnds() const;
     float CalculateDismountDistance() const;
     float CalculateMountDistance() const;
     bool ShouldFollowMasterMountState(Player* master, bool noAttackers, bool shouldMount) const;

@@ -81,23 +81,54 @@ struct NewRpgInfo
         uint32 questId{0};
         int32 objectiveIdx{0};
         WorldPosition pos{};
-        uint32 lastReachPOI{0};
-        float roam{0.0f};      // WT33b: how far the bot roams around pos once there (the area's spread)
-        WorldPosition left{};  // WT33b: the place a stay with progress left, which the next pick passes over
-        // WT35a: the target the executor holds (resolved each tick) and the places it tried in this run without a
-        // target; nothing else is kept, the quest log is the state (QuestExecRules.h)
-        ObjectGuid targetGuid{};
-        WorldPosition targetPos{};
-        ObjectGuid tripCarried{};  // Planner PN48 fix: the held target whose approach waits on a trip (YieldOf)
-        // Groups-guilds WS18e (WS.56): the held target is a mate's foe the look took (TakeAssist), off the order
-        bool assist{false};
+        // WT35a: the target the executor holds (resolved each tick), with what this hold's pursuit and act keep:
+        // let go as one, by a new record (ClearTarget)
+        struct HeldTarget
+        {
+            ObjectGuid targetGuid{};
+            WorldPosition targetPos{};
+            ObjectGuid tripCarried{};  // Planner PN48 fix: the held target whose approach waits on a trip (YieldOf)
+            // Groups-guilds WS18e (WS.56): the held target is a mate's foe the look took (TakeAssist), off the order
+            bool assist{false};
+            uint32 engagedMs{0};  // the held target's pursuit clock (QuestExec::Pursue)
+            bool ticking{false};  // the engage tick before counted
+            // Questing-2 QS28: the held target's attack calls (the first ATTACK_ROWS write a row) and the first one's
+            // time (0: none yet), which bounds the critter exception (SoughtTarget::Engaging)
+            uint8 attackCalls{0};
+            uint32 attackedAt{0};
+            bool targetPull{false};  // the held target is to be pulled out of its group (awareness-supervised AV7c)
+            uint32 actedAt{0};       // WT35e: when the held object was used or handed to the loot path (0: not yet)
+            // Planner-5 PY23: the opening spell cast at the held object until it ends (0: none; NoteOpened turns it
+            // into actedAt), and the need's count before the use
+            uint32 openSpell{0};
+            uint16 openCount{0};
+            bool selected{false};  // WT35f: the held talk creature's option was picked (after its hello, actedAt)
+            uint8 useTries{0};     // WT35b: the framework's retriable refusals at the held use target, the last ask
+            uint32 useAskedAt{0};  // and whether a timed use at it runs (its row ends it)
+            bool usePending{false};
+            uint8 useStep{0};        // the uses done at the held target (HandUse::step)
+            bool useInFight{false};  // the held target is fought down until the use takes it (QuestExec::UseAct::Fight)
+            bool useWeak{false};     // that use takes a weak target only
+            bool useOthers{false};   // the use had several targets in sight when it took this one (PassOver)
+            uint32 useHoldMs{0};     // how long the last use is held for its credit (QuestExec::HoldMs)
+            // Questing-2 QS29 (QuestExec::AfterUseRefusal): the stand points where the held object's use was refused
+            // for sight and the walk to the next one (its start, 0: none)
+            std::array<std::array<float, 3>, 3> sightRefused{};  // QuestExec::SIGHT_POINTS
+            uint8 sightPoints{0};
+            uint32 repointAt{0};
+            // The held object's refused points, which its approach avoids (empty for every other target)
+            std::vector<std::array<float, 3>> SightAvoid() const
+            {
+                std::size_t const count = sightPoints < sightRefused.size() ? sightPoints : sightRefused.size();
+                return {sightRefused.begin(), sightRefused.begin() + static_cast<std::ptrdiff_t>(count)};
+            }
+        };
+        HeldTarget held{};
         uint32 lastScan{0};
         uint32 creditTrigger{0};  // planner-4 PW3: the trigger the last credit message went for, and when
         uint32 creditAt{0};
         uint32 lastEngage{0};  // the last engage tick out of a fight
         Planner::ChainUse chainUse{};
-        uint32 engagedMs{0};       // the held target's pursuit clock (QuestExec::Pursue)
-        bool ticking{false};       // the engage tick before counted
         WorldPosition walkDest{};  // the executor's walk and its watch (QuestExec::WalkStalled)
         // Groups GR26a: the end of the last walk to the group's spot; its trips use no stone (RequestRoute)
         WorldPosition spotWalk{};
@@ -111,34 +142,13 @@ struct NewRpgInfo
         // AS13 (AS.38): of them, those to look at again after a flight, and the newest one's time (QuestExec::Relook)
         std::array<ObjectGuid, 4> relook{};
         uint32 relookAt{0};
-        uint8 traced{0};  // the once-per-hold or -walk trace rows written (NewRpgQuest.cpp)
-        // Questing-2 QS28: the held target's attack calls (the first ATTACK_ROWS write a row) and the first one's
-        // time (0: none yet), which bounds the critter exception (SoughtTarget::Engaging)
-        uint8 attackCalls{0};
-        uint32 attackedAt{0};
-        bool targetPull{false};       // the held target is to be pulled out of its group (awareness-supervised AV7c)
+        uint8 traced{0};              // the once-per-hold or -walk trace rows written (NewRpgQuest.cpp)
         uint32 askMs{0};              // the pick has asked for a pull since (AV8), 0: it does not
         ObjectGuid askedLook{};       // AX4: the attack's new look found a pull still asked for: no second new look
         bool ordered{false};          // started by an order (its first tick is traced)
-        std::vector<uint16> tried{};  // QuestExec::PlaceKey of the places tried without a target
         uint16 place{0};              // QuestExec::PlaceKey of the place being worked
         uint8 work{0};                // QuestExec::Work done there
-        // WT35c: the order clock's run stamp (PlayerbotAI::pursuitClocks; 0 until the first tick) and last tick
-        uint32 run{0};
-        uint32 pursuitTick{0};
-        // WT35e: when the held object was used or handed to the loot path (0: not yet), and whether this run passed
-        // over a container it could not open (its places running out end the order as locked)
-        uint32 actedAt{0};
-        bool lockedSeen{false};
-        // Planner-5 PY23: the opening spell cast at the held object until it ends (0: none; NoteOpened turns it into
-        // actedAt), and the need's count before the use
-        uint32 openSpell{0};
-        uint16 openCount{0};
-        bool selected{false};   // WT35f: the held talk creature's option was picked (after its hello, actedAt)
-        uint8 useTries{0};      // WT35b: the framework's retriable refusals at the held use target, the last ask
         uint32 wearAskedAt{0};  // when the quest's disguise was last put on (QuestRecord::wearItem)
-        uint32 useAskedAt{0};   // and whether a timed use at it runs (its row ends it)
-        bool usePending{false};
         // A hidden source (QuestExec::Work::Bring): the look or the hold is the act's, not its source's; the last
         // act's time (0: none) and how many of the objective's items the bot held at it
         bool bringing{false};
@@ -147,33 +157,16 @@ struct NewRpgInfo
         uint32 broughtQuest{0};  // the need that acted
         uint32 broughtObjective{0};
         uint8 lastingPasses{0};  // questing-3 QT48 (LastingEnds): since the last use or closed need, over all needs
-        uint8 useStep{0};        // the uses done at the held target (HandUse::step)
-        bool useInFight{false};  // the held target is fought down until the use takes it (QuestExec::UseAct::Fight)
-        bool useWeak{false};     // that use takes a weak target only
-        bool useOthers{false};   // the use had several targets in sight when it took this one (PassOver)
         ObjectGuid useFoe{};     // while the attack is asked: the creature fought before the use at the held target
-        uint32 useHoldMs{0};     // how long the last use is held for its credit (QuestExec::HoldMs)
         uint32 useWaitMs{0};     // questing-3 QT9: the cooldown left at a not_ready refusal, waited out from useAskedAt
-        // Questing-2 QS29 (QuestExec::AfterUseRefusal): the stand points where the held object's use was refused for
-        // sight, the walk to the next one (its start, 0: none) and the objects left for sight in this status
-        std::array<std::array<float, 3>, 3> sightRefused{};  // QuestExec::SIGHT_POINTS
-        uint8 sightPoints{0};
-        uint32 repointAt{0};
-        std::array<ObjectGuid, 32> sightLeft{};  // QuestExec::LEFT_TARGETS
+        std::array<ObjectGuid, 32> sightLeft{};  // QS29: the objects left for sight in this status (LEFT_TARGETS)
         uint8 sightLeftNext{0};
         // Planner PN42: the listed unreached spawns a pick has left, their rows written (a kind bit above the spawn id)
         std::vector<uint64> listedSkipped{};
-        // The held object's refused points, which its approach avoids (empty for every other target)
-        std::vector<std::array<float, 3>> SightAvoid() const
-        {
-            std::size_t const count = sightPoints < sightRefused.size() ? sightPoints : sightRefused.size();
-            return {sightRefused.begin(), sightRefused.begin() + static_cast<std::ptrdiff_t>(count)};
-        }
-        uint8 standRefusals{0};  // questing WQ33: a lone quest's refused stand points or walks (QuestFieldExec.h)
-        // questing WQ19a: set, the bot is on an order (QuestOrderTypes.h): the executor works each open need of the log
-        // it finds at the order's place, and the order's own end ends it (QuestFieldExec.h); questId, objectiveIdx,
-        // place and work above hold the need picked last
-        std::optional<Planner::QuestOrderRun> order{};
+        // questing WQ19a: the order (QuestOrderTypes.h). The executor works each open need of the log it finds at the
+        // order's place, and the order's own end ends it (QuestFieldExec.h); questId, objectiveIdx, place and work
+        // above hold the need picked last
+        Planner::QuestOrderRun order{};
     };
     // RPG_TRAVEL_FLIGHT
     struct TravelFlight
@@ -231,11 +224,12 @@ struct NewRpgInfo
         ObjectGuid load;                     // the load in sight it goes to
         std::array<ObjectGuid, 4> passed{};  // the last loads it could not reach or take since the last delivery
         uint8 passedNext{0};
-        uint8 tries{0};           // clicks on `load` that brought nothing
-        uint32 looked{0};         // a bit per source looked at since the last delivery
-        uint32 actedMs{0};        // it last clicked a load or handed one in
-        uint8 source{NO_SOURCE};  // the source it walks to
-        bool carrying{false};     // at the last tick
+        uint8 tries{0};              // clicks on `load` that brought nothing
+        uint32 looked{0};            // a bit per source looked at since the last delivery
+        uint32 actedMs{0};           // it last clicked a load or handed one in
+        uint32 triedMs{0};           // its last click there was given up as one that brought nothing
+        uint8 source{NO_SOURCE};     // the source it walks to
+        bool carrying{false};        // at the last tick
         // Plant (WOP21); `carrying`, `load`, `passed`, `actedMs` and `tries` serve the standard and its banner too
         uint8 standard{0};     // the StandardStep of the last tick
         uint32 standardMs{0};  // the last look at whether the standard is due

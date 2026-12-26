@@ -112,32 +112,52 @@ void RunAttributesChecks(Check&& check, Say&& say)
     check(worstPair < 0.03, std::format("an own parts' correlation is off by {:.4f}", worstPair));
     check(worstLoading < 0.03, std::format("a correlation with the skill is off by {:.4f}", worstLoading));
 
-    // Defaults: every ability is the skill, exactly, and every trait 50, over 1-99 and at the ends of four
-    // distributions (normal, wide normal, uniform, narrow uniform)
-    BotAttributeParams const defaults;
-    std::array<SkillDistributionParams, 4> const distributions = {{{false, 50.0, 15.0, 1.0, 99.0},
-                                                                   {false, 20.0, 40.0, 1.0, 99.0},
-                                                                   {true, 50.0, 15.0, 1.0, 99.0},
-                                                                   {true, 50.0, 15.0, 30.0, 70.0}}};
-    uint32 defaultMismatches = 0;
-    for (SkillDistributionParams const& distribution : distributions)
+    // The defaults: the mean ability stays near the skill, and bots of one skill differ in each
+    for (uint8 const skill : {20, 50, 80})
     {
-        for (uint32 skill = 1; skill <= 99; ++skill)
+        std::array<double, BOT_ABILITY_COUNT> sum{};
+        std::array<double, BOT_ABILITY_COUNT> squares{};
+        for (uint64 guid = FirstGuid; guid < FirstGuid + Guids; ++guid)
         {
-            BotAttributeValues const values = ComputeBotAttributes(defaults, distribution, static_cast<uint8>(skill),
-                                                                   static_cast<uint8>(skill), FirstGuid + skill);
-            for (uint32 index = 0; index < BOT_ATTRIBUTE_COUNT; ++index)
+            BotAttributeValues const values = ComputeBotAttributes(BotAttributeParams(), skill, skill, guid);
+            for (uint32 index = 0; index < BOT_ABILITY_COUNT; ++index)
             {
-                if (values.Value[index] != (IsBotPersonality(index) ? SKILL_STYLE_NEUTRAL : skill))
-                    ++defaultMismatches;
+                sum[index] += values.Value[index];
+                squares[index] += static_cast<double>(values.Value[index]) * values.Value[index];
             }
+        }
+
+        for (uint32 index = 0; index < BOT_ABILITY_COUNT; ++index)
+        {
+            double const mean = sum[index] / Guids;
+            double const deviation = std::sqrt(squares[index] / Guids - mean * mean);
+            check(std::fabs(mean - skill) < 3.5 && deviation > 5.0 && deviation < 11.0,
+                  std::format("defaults: {} at skill {} has mean {:.1f} and deviation {:.1f}",
+                              BOT_ATTRIBUTE_DEFINITIONS[index].Label, skill, mean, deviation));
+        }
+    }
+
+    // Loading 1 without a spread: every ability is the skill, exactly, and every trait 50, over 1-99
+    BotAttributeParams plain;
+    plain.Loading.fill(1.0f);
+    std::fill(plain.Loading.begin() + BOT_ABILITY_COUNT, plain.Loading.end(), 0.0f);
+    plain.Spread.fill(0.0f);
+    uint32 defaultMismatches = 0;
+    for (uint32 skill = 1; skill <= 99; ++skill)
+    {
+        BotAttributeValues const values =
+            ComputeBotAttributes(plain, static_cast<uint8>(skill), static_cast<uint8>(skill), FirstGuid + skill);
+        for (uint32 index = 0; index < BOT_ATTRIBUTE_COUNT; ++index)
+        {
+            if (values.Value[index] != (IsBotPersonality(index) ? SKILL_STYLE_NEUTRAL : skill))
+                ++defaultMismatches;
         }
     }
 
     check(defaultMismatches == 0,
-          std::format("{} attributes differ from the skill (or 50) at the defaults", defaultMismatches));
+          std::format("{} attributes differ from the skill (or 50) without a spread", defaultMismatches));
 
-    // At the defaults the gate and the reaction state are the skill's, bit for bit, G0g's jitters included
+    // Without a spread the gate and the reaction state are the skill's, bit for bit, G0g's jitters included
     TacticGateParams gateParams;
     gateParams.EffortAtSkill1 = 20;
     gateParams.EffortAtSkill99 = 90;
@@ -160,9 +180,9 @@ void RunAttributesChecks(Check&& check, Say&& say)
         {
             uint64 const guid = FirstGuid + 31 * n;
             uint8 const value = static_cast<uint8>(skill);
-            BotAttributeValues const values = ComputeBotAttributes(defaults, distributions[0], value, value, guid);
+            BotAttributeValues const values = ComputeBotAttributes(plain, value, value, guid);
             TacticGateState const fromAttributes =
-                ComputeTacticGate(gateParams, tactics, AttributeGateInputs(defaults, values, value), guid);
+                ComputeTacticGate(gateParams, tactics, AttributeGateInputs(plain, values, value), guid);
             TacticGateState const fromSkill = ComputeTacticGate(gateParams, tactics, value, guid);
             if (fromAttributes.KnownFrom != fromSkill.KnownFrom || fromAttributes.UseChance != fromSkill.UseChance ||
                 fromAttributes.KnownMask != fromSkill.KnownMask || fromAttributes.Effort != fromSkill.Effort ||
@@ -181,7 +201,7 @@ void RunAttributesChecks(Check&& check, Say&& say)
           std::format("{} reaction states differ from G0h's at the defaults", reactionMismatches));
 
     // Skill 0 (the skill system off): abilities 0 and traits 50, also with the model on
-    BotAttributeValues const off = ComputeBotAttributes(model, distributions[0], 0, 0, FirstGuid);
+    BotAttributeValues const off = ComputeBotAttributes(model, 0, 0, FirstGuid);
     bool offNeutral = true;
     for (uint32 index = 0; index < BOT_ATTRIBUTE_COUNT; ++index)
         offNeutral = offNeutral && off.Value[index] == (IsBotPersonality(index) ? SKILL_STYLE_NEUTRAL : 0);
@@ -193,8 +213,8 @@ void RunAttributesChecks(Check&& check, Say&& say)
     for (uint32 n = 0; n < 100; ++n)
     {
         uint8 const skill = static_cast<uint8>(1 + n % 99);
-        if (ComputeBotAttributes(model, distributions[0], skill, skill, FirstGuid + n).Value !=
-            ComputeBotAttributes(model, distributions[0], skill, skill, FirstGuid + n).Value)
+        if (ComputeBotAttributes(model, skill, skill, FirstGuid + n).Value !=
+            ComputeBotAttributes(model, skill, skill, FirstGuid + n).Value)
             ++repeatMismatches;
     }
 
@@ -205,7 +225,7 @@ void RunAttributesChecks(Check&& check, Say&& say)
     bool inRange = true;
     for (uint32 n = 0; n < 1000; ++n)
     {
-        BotAttributeValues const values = ComputeBotAttributes(model, distributions[0], 50, 50, FirstGuid + n);
+        BotAttributeValues const values = ComputeBotAttributes(model, 50, 50, FirstGuid + n);
         bool differs = false;
         for (uint32 index = 0; index < BOT_ATTRIBUTE_COUNT; ++index)
         {
@@ -237,27 +257,24 @@ void RunAttributesChecks(Check&& check, Say&& say)
     {
         double const own = AttributeOwnParts(IdentityAttributeMatrix(), guid)[at(BotAttribute::Aggression)];
         long const expected = std::lround(50.0 + 50.0 * std::clamp(2.0 * own / 3.0, -1.0, 1.0));
-        if (ComputeBotAttributes(wideTraits, distributions[0], 50, 50, guid).Get(BotAttribute::Aggression) != expected)
+        if (ComputeBotAttributes(wideTraits, 50, 50, guid).Get(BotAttribute::Aggression) != expected)
             ++spreadOff;
     }
 
     check(spreadOff == 0, std::format("{} of 1000 traits at spread 2 do not weight the own part once", spreadOff));
 
-    // The map back to 1-99 inverts the skill's score (normal and uniform)
+    // The map back to 1-99 inverts the skill's score
     uint32 roundTrips = 0;
-    for (SkillDistributionParams const& distribution : {distributions[0], distributions[2]})
+    for (uint32 skill = 1; skill <= 99; ++skill)
     {
-        for (uint32 skill = 1; skill <= 99; ++skill)
-        {
-            if (SkillFromScore(distribution, SkillScore(distribution, static_cast<uint8>(skill))) != skill)
-                ++roundTrips;
-        }
+        if (SkillFromScore(SkillScore(static_cast<uint8>(skill))) != skill)
+            ++roundTrips;
     }
 
     check(roundTrips == 0, std::format("{} skills do not survive the map to a score and back", roundTrips));
 
     // Spread 0 with a loading below 1: no own part, the score is loading * z_skill
-    BotAttributeParams shrink;
+    BotAttributeParams shrink = plain;
     shrink.Loading[at(BotAttribute::Speed)] = 0.5f;
     check(std::fabs(ComputeAttributeScores(shrink, 2.0, 2.0, FirstGuid)[at(BotAttribute::Speed)] - 1.0) < 1e-12,
           "spread 0 at loading 0.5 is not half the skill's score");
@@ -265,7 +282,7 @@ void RunAttributesChecks(Check&& check, Say&& say)
     // Model on: effort from grit without EffortSpread's jitter, use chance from discipline, the style traits from
     // the personality
     uint64 const drawnGuid = FirstGuid + 3;
-    BotAttributeValues const drawn = ComputeBotAttributes(model, distributions[0], 50, 50, drawnGuid);
+    BotAttributeValues const drawn = ComputeBotAttributes(model, 50, 50, drawnGuid);
     TacticGateInputs const inputs = AttributeGateInputs(model, drawn, 50);
     TacticGateState const gate = ComputeTacticGate(gateParams, tactics, inputs, drawnGuid);
     check(!inputs.EffortJitter && inputs.StyleMask == 7 &&
@@ -281,7 +298,7 @@ void RunAttributesChecks(Check&& check, Say&& say)
     BotAttributeParams whole;
     whole.Loading.fill(1.0f);
     std::array<double, BOT_ATTRIBUTE_COUNT> const grown = ComputeAttributeScores(whole, 1.0, 0.0, FirstGuid);
-    BotAttributeValues const split = ComputeBotAttributes(defaults, distributions[0], 65, 35, FirstGuid);
+    BotAttributeValues const split = ComputeBotAttributes(plain, 65, 35, FirstGuid);
     check(grown[at(BotAttribute::Knowledge)] == 1.0 && grown[at(BotAttribute::Wisdom)] == 1.0 &&
               grown[at(BotAttribute::Foresight)] == 1.0 && grown[at(BotAttribute::Teamwork)] == 1.0 &&
               grown[at(BotAttribute::Dexterity)] == 0.5 && grown[at(BotAttribute::Speed)] == 0.0 &&

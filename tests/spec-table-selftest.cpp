@@ -905,19 +905,18 @@ void TestRoleNodes()
           "row checks list an extra role's and a table's flee trigger that no trigger is registered for");
 }
 
-// Executed relevances back to rows: the row's own value and the follow-up pushes inside its step name it
-void TestRelevanceToRow()
+// The row travels with the queued action: it is the row of the push that gave the relevance
+void TestRowWithPush()
 {
-    spec::TableView const view = ExampleTable.View();
-    Check(spec::RowOfRelevance(view, "lava burst", 9.84f) == 6 && spec::RowOfRelevance(view, "lava burst", 9.843f) == 6,
-          "an executed relevance and its follow-up pushes map to their row");
-    Check(spec::RowOfRelevance(view, "healing wave", 94.99f) == 0 &&
-              spec::RowOfRelevance(view, "lesser healing wave", 94.94f) == 1 &&
-              spec::RowOfRelevance(view, "melee", 5.99f) == 9,
-          "each band's rows map by position");
-    Check(spec::RowOfRelevance(view, "lava burst", 9.89f) == -1 && spec::RowOfRelevance(view, "melee", 5.0f) == -1 &&
-              spec::RowOfRelevance(view, "lava burst", 10.0f) == -1,
-          "another row's relevance, a default action or a hand-written node maps to no row");
+    spec::BasketRelevance basket = spec::PushOf(9.84f, true, 6);
+    spec::Merge(basket, spec::PushOf(9.83f, true, 7));
+    Check(basket.row == 6, "a lower push of the same action leaves the row");
+    spec::Merge(basket, spec::PushOf(9.85f, true, 3));
+    Check(basket.row == 3, "a push that raises the relevance brings its row");
+    basket = spec::PushOf(9.841f, false, 6);
+    spec::Merge(basket, spec::PushOf(9.9f, true, 2));
+    Check(basket.row == 2 && spec::EndOfTick(basket) && basket.row == 6,
+          "the tick's end brings back the row of the kept relevance");
 }
 
 // The startup row checks on fake resolvers
@@ -2658,7 +2657,7 @@ void TestSurvivalTools()
         {{"stoneclaw totem", self}});
     all({shaman::EnhancementTable.View()}, {{"shamanistic rage", self}});
     all({warlock::AfflictionTable.View(), warlock::DemonologyTable.View(), warlock::DestructionTable.View()},
-        {{"death coil", self}, {"howl of terror", self}});
+        {{"death coil", self}, {"sacrifice", self}, {"howl of terror", self}});
     all({warrior::ArmsTable.View(), warrior::FuryTable.View()}, {{"retaliation", self}});
     all({warrior::ProtectionTable.View()}, {{"shield wall", self}, {"last stand", self}});
     for (Tool const& tool : tools)
@@ -3996,6 +3995,40 @@ bool ShamanRecallHolds(Recall recall)
            !recall({far, near, none, none}) && !recall({near, none, none, none}) && !recall({far, kept, none, none});
 }
 
+// The code review's small table gaps (class matchups VM21): a shaman without Mana Spring Totem sets Healing Stream
+// under the same option; the paladin's instant self-heal asks for the proc by its trigger, since the talent has its
+// name
+void TestReviewTableGaps()
+{
+    for (spec::TableView const& view :
+         {shaman::ElementalTable.View(), shaman::EnhancementTable.View(), shaman::RestoTable.View()})
+    {
+        bool stands = false;
+        bool below = false;
+        for (std::size_t i = 0; i < view.count; ++i)
+        {
+            spec::Row const& row = view.rows[i];
+            if (row.option != "mana spring" || row.instead != "no water totem")
+                continue;
+            below = below || (stands && row.action == "healing stream totem" && row.needCount == 1);
+            stands = stands || row.action == "mana spring totem";
+        }
+        Check(below, std::string(view.name) + ": Healing Stream stands in for the unknown Mana Spring Totem");
+    }
+    for (spec::TableView const& view : {paladin::ProtectionTable.View(), paladin::RetributionTable.View()})
+    {
+        bool proc = false;
+        bool talent = false;
+        for (std::size_t i = 0; i < view.count; ++i)
+        {
+            proc = proc || (view.rows[i].action == "flash of light" &&
+                            HasNamedTerm(view.rows[i], spec::Atom::Trigger, "the art of war"));
+            talent = talent || HasNamedTerm(view.rows[i], spec::Atom::Has, "the art of war");
+        }
+        Check(proc && !talent, std::string(view.name) + ": the instant self-heal waits for the proc");
+    }
+}
+
 void TestShamanTotemRecall()
 {
     Check(ShamanRecallHolds(&shaman::RecallTotems),
@@ -4598,7 +4631,7 @@ int main()
     TestLive();
     TestSharedTrigger();
     TestStaticChecks();
-    TestRelevanceToRow();
+    TestRowWithPush();
     TestRowChecks();
     TestFormBand();
     TestFormWait();
@@ -4655,6 +4688,7 @@ int main()
     TestKe7aRows();
     TestShamanFireTotem();
     TestShamanTotemRecall();
+    TestReviewTableGaps();
     TestShamanEmergency();
     TestSavers();
     TestHunterPet();

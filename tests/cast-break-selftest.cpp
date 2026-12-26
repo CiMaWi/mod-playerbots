@@ -7,7 +7,7 @@
 // Offline proof of what may break the bot's own cast (combat-foundation CF11, CF.81, CF.87 P3):
 //  1. The table "what may break which cast": the own cast (preparing or channelled, its time left, the global cooldown
 //     running), the asker's kind (Defensive, Interrupt, the area rule), the enemy cast's time and time left, the
-//     answer on the GCD or off it, the natural busy stop on or off: whether the cast breaks, why, and whether the GCD
+//     answer on the GCD or off it: whether the cast breaks, why, and whether the GCD
 //     ends (a break while preparing ends it, a channel's does not).
 //  2. I-C6: every break names a reason of the list (never None); the stopped row's reason for a named stop, an own
 //     stop without a name (`other`) and a stop by someone else (none); the list's words are distinct.
@@ -72,14 +72,13 @@ CastBreak::Ask Defensive(bool onGcd)
     return ask;
 }
 
-CastBreak::Ask Interrupt(bool onGcd, std::uint32_t castMs, std::uint32_t leftMs, bool natural = false)
+CastBreak::Ask Interrupt(bool onGcd, std::uint32_t castMs, std::uint32_t leftMs)
 {
     CastBreak::Ask ask;
     ask.asker = Asker::Interrupt;
     ask.answerOnGcd = onGcd;
     ask.enemyCastMs = castMs;
     ask.enemyLeftMs = leftMs;
-    ask.naturalBusyStop = natural;
     return ask;
 }
 
@@ -119,8 +118,6 @@ void TestTable()
          false},
         {"interrupt, enemy cast not important", HardEarly, Interrupt(false, 1000, 900), false, Reason::None, false},
         {"interrupt, own cast nearly done", HardEnding, Interrupt(false, 2000, 100), false, Reason::None, false},
-        {"interrupt, natural busy stop owns it", HardEarly, Interrupt(false, 2000, 1000, true), false, Reason::None,
-         false},
         {"interrupt on GCD, hard cast, GCD running", HardEarly, Interrupt(true, 2000, 1000), true, Reason::Interrupt,
          true},
         {"interrupt on GCD, channel, GCD running", ChannelEarly, Interrupt(true, 3000, 2500), false, Reason::None,
@@ -153,36 +150,32 @@ void TestInvariant()
         for (bool channel : {false, true})
             for (bool gcd : {false, true})
                 for (bool onGcd : {false, true})
-                    for (bool natural : {false, true})
-                        for (bool holds : {false, true})
-                            for (std::uint32_t own : times)
-                                for (std::uint32_t cast : times)
-                                    for (std::uint32_t left : times)
-                                    {
-                                        CastBreak::Ask ask;
-                                        ask.asker = asker;
-                                        ask.answerOnGcd = onGcd;
-                                        ask.enemyCastMs = cast;
-                                        ask.enemyLeftMs = left;
-                                        ask.naturalBusyStop = natural;
-                                        ask.areaRowHolds = holds;
-                                        CastBreak::Verdict const v = CastBreak::Decide({channel, own, gcd}, ask);
-                                        Reason const expect = asker == Asker::Defensive   ? Reason::Defensive
-                                                              : asker == Asker::Interrupt ? Reason::Interrupt
-                                                                                          : Reason::AreaEmpty;
-                                        ++combos;
-                                        if (v.breaks ? v.why != expect : v.why != Reason::None)
-                                            ++bad;
-                                        if (v.gcdEnds != (v.breaks && !channel))
-                                            ++bad;
-                                        // a channel's GCD never ends; an answer on a running channel GCD never breaks
-                                        if (channel && gcd && onGcd && asker != Asker::Area && v.breaks)
-                                            ++bad;
-                                        if (asker == Asker::Interrupt && natural && v.breaks)
-                                            ++bad;
-                                        if (asker == Asker::Area && !channel && v.breaks)
-                                            ++bad;
-                                    }
+                    for (bool holds : {false, true})
+                        for (std::uint32_t own : times)
+                            for (std::uint32_t cast : times)
+                                for (std::uint32_t left : times)
+                                {
+                                    CastBreak::Ask ask;
+                                    ask.asker = asker;
+                                    ask.answerOnGcd = onGcd;
+                                    ask.enemyCastMs = cast;
+                                    ask.enemyLeftMs = left;
+                                    ask.areaRowHolds = holds;
+                                    CastBreak::Verdict const v = CastBreak::Decide({channel, own, gcd}, ask);
+                                    Reason const expect = asker == Asker::Defensive   ? Reason::Defensive
+                                                          : asker == Asker::Interrupt ? Reason::Interrupt
+                                                                                      : Reason::AreaEmpty;
+                                    ++combos;
+                                    if (v.breaks ? v.why != expect : v.why != Reason::None)
+                                        ++bad;
+                                    if (v.gcdEnds != (v.breaks && !channel))
+                                        ++bad;
+                                    // a channel's GCD never ends; an answer on a running channel GCD never breaks
+                                    if (channel && gcd && onGcd && asker != Asker::Area && v.breaks)
+                                        ++bad;
+                                    if (asker == Asker::Area && !channel && v.breaks)
+                                        ++bad;
+                                }
     Check(combos > 0 && bad == 0,
           "I-C6 over " + std::to_string(combos) + " combinations: " + std::to_string(bad) + " wrong");
 
@@ -202,15 +195,14 @@ void TestInvariant()
 // Note 1 reused: the same answers as StopOwnCastForKick with the base's parameters
 void TestNoteOne()
 {
-    ReactionReevalParams const params = CastBreak::KickParams();
-    Check(params.Enable && params.ImportantCastMs == 1500 && params.MinOwnRemainingMs == 300 &&
-              params.BusyMarginMs == 100,
-          "base parameters: note 1's defaults, on");
+    ReactionReevalParams const& params = REACTION_PARAMS.Reeval;
+    Check(params.ImportantCastMs == 1500 && params.MinOwnRemainingMs == 300 && params.BusyMarginMs == 100,
+          "base parameters: note 1's numbers");
     int bad = 0;
     for (std::uint32_t cast = 0; cast <= 3000; cast += 250)
         for (std::uint32_t left = 0; left <= cast; left += 125)
             for (std::uint32_t own = 0; own <= 3000; own += 125)
-                if (CastBreak::InterruptBreaks(false, cast, left, own) != StopOwnCastForKick(params, cast, left, own))
+                if (CastBreak::InterruptBreaks(cast, left, own) != StopOwnCastForKick(params, cast, left, own))
                     ++bad;
     Check(bad == 0, "InterruptBreaks follows StopOwnCastForKick");
 }
@@ -227,24 +219,22 @@ void TestPet()
         for (bool channel : {false, true})
             for (bool gcd : {false, true})
                 for (bool onGcd : {false, true})
-                    for (bool natural : {false, true})
-                        for (std::uint32_t own : owns)
-                            for (std::uint32_t left : lefts)
-                            {
-                                CastBreak::Ask ask =
-                                    asker == Asker::Defensive
-                                        ? Defensive(onGcd)
-                                        : Interrupt(onGcd, std::max<std::uint32_t>(left, 2000), left, natural);
-                                CastBreak::OwnCast const cast{channel, own, gcd};
-                                CastBreak::Verdict const before = CastBreak::Decide(cast, ask);
-                                ask.byPet = true;
-                                CastBreak::Verdict const v = CastBreak::Decide(cast, ask);
-                                ++combos;
-                                if (v.breaks || v.why != Reason::None || v.gcdEnds)
-                                    ++petBreaks;
-                                if (before.breaks)
-                                    ++ownBreaks;
-                            }
+                    for (std::uint32_t own : owns)
+                        for (std::uint32_t left : lefts)
+                        {
+                            CastBreak::Ask ask = asker == Asker::Defensive
+                                                     ? Defensive(onGcd)
+                                                     : Interrupt(onGcd, std::max<std::uint32_t>(left, 2000), left);
+                            CastBreak::OwnCast const cast{channel, own, gcd};
+                            CastBreak::Verdict const before = CastBreak::Decide(cast, ask);
+                            ask.byPet = true;
+                            CastBreak::Verdict const v = CastBreak::Decide(cast, ask);
+                            ++combos;
+                            if (v.breaks || v.why != Reason::None || v.gcdEnds)
+                                ++petBreaks;
+                            if (before.breaks)
+                                ++ownBreaks;
+                        }
     Check(combos > 0 && petBreaks == 0,
           "pet's answer over " + std::to_string(combos) + " asks: " + std::to_string(petBreaks) + " breaks");
     Check(ownBreaks > 0, "the same asks without byPet still break (" + std::to_string(ownBreaks) + ")");

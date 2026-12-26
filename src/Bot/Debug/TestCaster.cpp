@@ -255,7 +255,8 @@ bool StepCast(Bench& bench, Player* bot, Order& order, uint32 nowMs)
     return true;
 }
 
-// The bot's attackers are those with threat on it; a passive creature gives none by itself
+// The bot's attackers are those with threat on it, and only with a victim (EngineRules); a passive creature gives
+// neither by itself. It aims at the bot and strikes nobody
 void Engage(Creature* creature, Player* bot)
 {
     if (!creature->IsInCombatWith(bot))
@@ -263,6 +264,10 @@ void Engage(Creature* creature, Player* bot)
 
     if (!creature->GetThreatMgr().IsThreatenedBy(bot))
         creature->GetThreatMgr().AddThreat(bot, 1.0f, nullptr, true, true);
+
+    creature->SetUnitFlag(UNIT_FLAG_PACIFIED);
+    if (creature->GetVictim() != bot)
+        creature->Attack(bot, false);
 }
 
 // False once the last one is dead

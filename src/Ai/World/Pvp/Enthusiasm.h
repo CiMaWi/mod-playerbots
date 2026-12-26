@@ -277,17 +277,42 @@ struct BalanceEntry
     float healthShare = 1.0f;
 };
 
-// The bot's side's share of the weighted total, 0.5 when even or when nobody counts
-inline float LocalBalance(std::span<BalanceEntry const> entries, EnthusiasmValues const& values)
+// Numbers count for more than their sum (WP69): a side of n equals is as strong as n^HEADS_EXPONENT of them. The lower
+// end of what fights measured (1.6 to 1.9)
+constexpr double HEADS_EXPONENT = 1.6;
+
+// Weight.Red fits a bot of RED_LOW_LEVEL, where five levels are worth most: from there the weight goes in a line to
+// RED_WEIGHT_HIGH at RED_HIGH_LEVEL and stays there
+constexpr uint32_t RED_LOW_LEVEL = 19;
+constexpr uint32_t RED_HIGH_LEVEL = 29;
+constexpr float RED_WEIGHT_HIGH = 2.25f;
+
+// What a player of this level colour counts for a bot of `level`
+inline float WeightOf(Colour colour, uint32_t level, EnthusiasmValues const& values)
+{
+    float const weight = values.weights[static_cast<size_t>(colour)];
+    if (colour != Colour::Red || weight <= RED_WEIGHT_HIGH)
+        return weight;
+    float const share = (static_cast<float>(std::clamp(level, RED_LOW_LEVEL, RED_HIGH_LEVEL)) - RED_LOW_LEVEL) /
+                        (RED_HIGH_LEVEL - RED_LOW_LEVEL);
+    return weight + (RED_WEIGHT_HIGH - weight) * share;
+}
+
+// The bot's side's share of both sides' strength, 0.5 when even or when nobody counts. A side's strength is
+// (sum of q^(1/HEADS_EXPONENT))^HEADS_EXPONENT, q a player's weight times its health share: so one who is grey or
+// nearly dead does not count as a head. `level`: the bot's
+inline float LocalBalance(std::span<BalanceEntry const> entries, uint32_t level, EnthusiasmValues const& values)
 {
     double own = 0.0;
     double other = 0.0;
     for (BalanceEntry const& entry : entries)
     {
-        double const weight = static_cast<double>(values.weights[static_cast<size_t>(entry.colour)]) *
-                              std::clamp(entry.healthShare, 0.0f, 1.0f);
-        (entry.ownSide ? own : other) += weight;
+        double const worth =
+            static_cast<double>(WeightOf(entry.colour, level, values)) * std::clamp(entry.healthShare, 0.0f, 1.0f);
+        (entry.ownSide ? own : other) += std::pow(worth, 1.0 / HEADS_EXPONENT);
     }
+    own = std::pow(own, HEADS_EXPONENT);
+    other = std::pow(other, HEADS_EXPONENT);
     double const total = own + other;
     return total > 0.0 ? static_cast<float>(own / total) : EVEN_BALANCE;
 }
@@ -327,6 +352,7 @@ struct JoinFacts
     bool targetAttacksFaction = false;  // attacks a player of the bot's faction, its group's members included
     bool targetAttacksGroup = false;    // attacks a member of the bot's group
     bool nearGraveyard = false;         // the bot is within graveyardYards of a graveyard or spirit healer
+    bool defendsTown = false;           // the target attacks a town of the bot's side, the bot in it (WP.36)
     float balance = EVEN_BALANCE;       // LocalBalance, cached at the scan's cadence
     bool atObjective = false;           // at an outdoor PvP objective the bot wants to hold (WP66)
     bool killedBot = false;             // the target killed the bot lately, itself or its pet (WP62)
@@ -334,6 +360,17 @@ struct JoinFacts
 
 // Whether the target already fights the bot's side: it attacks a player of the bot's faction or a group member
 inline bool FightOngoing(JoinFacts const& facts) { return facts.targetAttacksFaction || facts.targetAttacksGroup; }
+
+// Whether the graveyard row applies: it keeps bots from camping a graveyard, not from defending a town beside one
+inline bool GraveyardCounts(JoinFacts const& facts) { return facts.nearGraveyard && !facts.defendsTown; }
+
+// Whether a creature defends the places of the bot's side against the enemy's: by the masks of its faction template,
+// not by the bot's reputation, for a side's defenders are neutral to many of its players (an orc in Tarren Mill). A
+// neutral town's guards have no side in their masks
+constexpr bool DefendsSide(uint32_t friendlyMask, uint32_t hostileMask, uint32_t ownMask, uint32_t enemyMask)
+{
+    return (friendlyMask & ownMask) && !(hostileMask & ownMask) && (hostileMask & enemyMask);
+}
 
 // The threshold before the other rows: joinBase - joinAggression x aggression. When the fight is already ongoing the
 // Aggression term counts at joinAggressionFactor of its size
@@ -363,7 +400,7 @@ inline float JoinThreshold(JoinFacts const& facts, EnthusiasmValues const& value
     }
     if (facts.targetAttacksGroup)
         threshold -= values.joinGroupAttacked;
-    if (facts.nearGraveyard)
+    if (GraveyardCounts(facts))
         threshold += values.joinGraveyard;
     if (facts.killedBot)
         threshold -= values.joinGrudge;
@@ -668,7 +705,8 @@ inline std::array<ModifierRow, MODIFIER_COUNT> ModifierTable(EnthusiasmValues co
         {"target attacks a player of the bot's faction", C::JoinThreshold, F::Shift, -v.joinFactionAttacked},
         {"the same, most helpful bot (Helpfulness)", C::JoinThreshold, F::Shift, -v.joinFactionHelpfulness},
         {"target attacks a group member", C::JoinThreshold, F::Shift, -v.joinGroupAttacked},
-        {"near a graveyard or spirit healer", C::JoinThreshold, F::Shift, v.joinGraveyard},
+        {"near a graveyard or spirit healer, unless it defends a town of its side", C::JoinThreshold, F::Shift,
+         v.joinGraveyard},
         {"a remembered killer", C::JoinThreshold, F::Shift, -v.joinGrudge},
         {"at an objective it wants to hold", C::JoinThreshold, F::Shift, -v.joinObjective},
         {"local balance, clearly behind", C::JoinThreshold, F::Shift, v.joinBalanceMax},

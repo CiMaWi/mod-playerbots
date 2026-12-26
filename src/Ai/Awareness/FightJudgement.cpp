@@ -16,6 +16,7 @@
 #include "Awareness.h"
 #include "AwarenessInternal.h"
 #include "BotEvents.h"
+#include "BotSkill.h"
 #include "BotTravel.h"
 #include "BotWatch.h"
 #include "CastPayNow.h"
@@ -317,8 +318,8 @@ namespace
 // AU22b (§3.9): the table's big Damage rows (an Instead row's own trigger decides it), each spell once, as the leave
 // counts them: ready (off its cooldown; a school lockout is one), castable by the bot's own state (known, paid, not
 // silenced, pacified or held; range and facing are not asked, the fight brings the target in reach), running (its aura
-// on the bot) and presses (item use's answer on its knowledge as it stands, asked only for an entry that could count).
-// Per judgement, O(rows)
+// on the bot) and presses (item use's answer on its knowledge as it stands, asked only for an entry that could count;
+// a bot that overlooks its big cooldowns for the moment, Overlook.h, presses none). Per judgement, O(rows)
 void FillCooldowns(Player* bot, Unit* target, AwarenessRules::FightInput& fight)
 {
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
@@ -329,6 +330,7 @@ void FillCooldowns(Player* bot, Unit* target, AwarenessRules::FightInput& fight)
     spec::TableView const& view = strategy->Table();
     uint32 const now = getMSTime();
     bool const held = bot->HasUnitState(UNIT_STATE_CONTROLLED);
+    bool const overlooked = botAI->GetBotSkill().Overlooks(Overlook::Kind::Cooldown);
     std::array<uint32, AwarenessRules::FIGHT_COOLDOWNS_MAX> ids{};
     for (std::size_t i = 0; i < view.count && fight.cooldownCount < AwarenessRules::FIGHT_COOLDOWNS_MAX; ++i)
     {
@@ -350,8 +352,8 @@ void FillCooldowns(Player* bot, Unit* target, AwarenessRules::FightInput& fight)
             !(info->PreventionType == SPELL_PREVENTION_TYPE_PACIFY && bot->HasUnitFlag(UNIT_FLAG_PACIFIED)) &&
             CanPayNow(bot, info);
         cooldown.running = bot->HasAura(id);
-        cooldown.presses =
-            cooldown.ready && cooldown.castable && !cooldown.running && ItemUse::PressesForLeave(botAI, target, id);
+        cooldown.presses = cooldown.ready && cooldown.castable && !cooldown.running && !overlooked &&
+                           ItemUse::PressesForLeave(botAI, target, id);
         ids[fight.cooldownCount++] = id;
     }
 }

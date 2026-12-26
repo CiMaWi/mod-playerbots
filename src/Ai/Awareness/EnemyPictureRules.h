@@ -264,6 +264,7 @@ constexpr std::uint8_t ToolOf(std::uint32_t firstRank)
 constexpr std::uint32_t MS = 1000;
 constexpr std::uint32_t FORGET_MS = 600 * MS;     // an enemy not seen for longer is a new one
 constexpr std::uint32_t KEEP_USE_MS = 1200 * MS;  // the longest clock of the table
+constexpr std::uint32_t KEEP_UNIT_MS = 10 * MS;
 constexpr std::size_t USES_MAX = 16;
 constexpr std::size_t RECORDS_MAX = 16;
 constexpr std::size_t SCHOOLS = 7;              // the core's schools, physical first
@@ -275,6 +276,7 @@ enum class UseState : std::uint8_t
     Running,     // its clock says when the tool is back
     Reset,       // the enemy cleared the tool's clock: it is back
     MayBeReset,  // it cleared it if it has a glyph for that: back now, or by its clock
+    Vague,       // a practised eye had no room for its clock: back now, or by its clock (EnemyForesightRules.h)
     Forgotten    // more than the bot can keep in mind (EnemyForesightRules.h)
 };
 
@@ -284,7 +286,15 @@ struct Use
     UseState state = UseState::Running;
     std::int8_t offPct = 0;  // how wrong the bot has its clock, in percent (EnemyForesightRules.h); above 0: it is
                              // expected back too early
+    std::uint8_t keep = 0;   // for how long the bot keeps it in mind, in KEEP_UNIT_MS; 0: as long as any
     std::uint32_t atMs = 0;
+};
+
+// How a bot has one use in mind
+struct Kept
+{
+    std::int8_t offPct = 0;
+    std::uint8_t keep = 0;
 };
 
 // What everybody sees of an enemy at a glance
@@ -470,7 +480,7 @@ constexpr bool Clears(ToolRow const& reset, ToolRow const& tool)
 // Preparation clears these two only with a glyph, which nobody sees
 constexpr bool ClearsByGlyph(ToolRow const& tool) { return tool.spell == 1766 || tool.spell == 51722; }
 
-inline void NoteTool(Record& record, std::uint8_t tool, std::uint32_t nowMs, std::int8_t offPct = 0)
+inline void NoteTool(Record& record, std::uint8_t tool, std::uint32_t nowMs, Kept const& kept = {})
 {
     if (tool >= TOOLS.size())
         return;
@@ -485,7 +495,7 @@ inline void NoteTool(Record& record, std::uint8_t tool, std::uint32_t nowMs, std
         if (place->tool != NO_TOOL && (use.tool == NO_TOOL || Since(use.atMs, nowMs) > Since(place->atMs, nowMs)))
             place = &use;
     }
-    *place = Use{tool, UseState::Running, offPct, nowMs};
+    *place = Use{tool, UseState::Running, kept.offPct, kept.keep, nowMs};
     record.known.set(tool);
     if (TOOLS[tool].kinds & Reset)
         for (Use& use : record.uses)
@@ -521,7 +531,7 @@ constexpr bool StartsAtEnd(std::uint32_t firstRank)
 inline void NoteEnd(Record& record, std::uint8_t tool, std::uint32_t nowMs)
 {
     for (Use& use : record.uses)
-        if (use.tool == tool && use.state == UseState::Running)
+        if (use.tool == tool && (use.state == UseState::Running || use.state == UseState::Vague))
             use.atMs = nowMs;
 }
 
@@ -641,7 +651,7 @@ struct Left
 
     constexpr void Add(Use const& use, std::uint16_t shortestS, std::uint16_t longestS, std::uint32_t nowMs)
     {
-        if (use.state != UseState::Running && use.state != UseState::MayBeReset)
+        if (use.state == UseState::Reset || use.state == UseState::Forgotten)
             return;
         std::uint32_t const since = Since(use.atMs, nowMs);
         std::uint32_t const shortest = use.state == UseState::Running ? ClockMs(shortestS, use) : 0;

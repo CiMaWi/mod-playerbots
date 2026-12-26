@@ -23,7 +23,7 @@ inline constexpr auto BloodRows = spec::Rows(
     spec::Defensive("vampiric blood", HealthTier::Low).When(spec::Lacks("icebound fortitude")),
     spec::Defensive("vampiric blood", HealthTier::Critical), SurviveHeadRows,
     spec::Defensive("rune tap", HealthTier::Low), spec::Defensive("mark of blood", HealthTier::Medium),
-    spec::Defensive("death strike", HealthTier::Medium).When(spec::TargetHas("frost fever", spec::Mine)),
+    spec::Defensive("death strike", HealthTier::Medium).AtOnce().When(spec::TargetHas("frost fever", spec::Mine)),
     // Interrupt: Dark Command and the old chain behind it, then the interrupt
     spec::Taunt("dark command"), spec::Taunt("death grip"), spec::Taunt("icy touch"), InterruptRows,
     // Move: Frost Presence, before level 57 Blood Presence

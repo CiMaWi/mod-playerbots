@@ -43,6 +43,14 @@ enum class TownStep : std::uint8_t
     End
 };
 
+// Whether the roost shows what the bot of `side` clicked it for. A town that changes hands at that moment shows
+// ruins of the new holder's enemy, which nobody burnt
+constexpr bool ClickDidIt(TownStep step, Roost sign, std::uint8_t side)
+{
+    return (step == TownStep::Build && sign == ReadyRoost(side)) ||
+           (step == TownStep::Burn && sign == RuinedRoost(1 - side));
+}
+
 struct TownVerdict
 {
     TownStep step{TownStep::None};

@@ -8,201 +8,29 @@
 
 #include <algorithm>
 #include <string>
-#include <unordered_set>
 
-#include "ArenaFocusTarget.h"
-#include "ArenaInterrupt.h"
+#include "AnswerRowRules.h"
 #include "BotTactics.h"
 #include "CastPayNow.h"
+#include "CombatRecord.h"
 #include "GameTime.h"
 #include "GenericSpellActions.h"
 #include "InterruptReserve.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "ReactionKeys.h"
+#include "ReactionParams.h"
 #include "SkillConfig.h"
+#include "SpecTableStrategy.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "TacticHooks.h"
 #include "Timer.h"
 
 namespace
 {
-// The busy path's stop for a kick (G0h3-b) belongs to a kick query within this long
-constexpr uint32 KickStopWindowMs = 500;
-
 static_assert(static_cast<size_t>(SkillNoticeCategory::TargetSwitch) == SkillNoticeCounters::Categories,
               "SkillNoticeCounters needs one slot per notice category");
-
-// Built once, read only afterwards (C++11 guarantees a thread-safe initialisation). The table also lists the
-// alternatives of its actions (ActionNode /*A*/), so a blocked action does not fall through to a twin under another
-// name: kick -> kidney shot, hibernate -> entangling roots, survival instincts -> barkskin, last stand -> intimidating
-// shout, divine shield -> divine protection, repentance -> hammer of justice, the cure/purify fallbacks
-// of the dispels.
-std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
-{
-    using C = SkillNoticeCategory;
-    static std::unordered_map<std::string, SkillNoticeCategory> const table = {
-        // Interrupts (bash and kidney shot are the druid's and the combat rogue's interrupt stand-ins)
-        {"kick", C::Interrupt},
-        {"kick on enemy healer", C::Interrupt},
-        {"kidney shot", C::Interrupt},
-        {"pummel", C::Interrupt},
-        {"pummel on enemy healer", C::Interrupt},
-        {"pummel swap", C::Interrupt},
-        {"pummel swap on enemy healer", C::Interrupt},
-        {"shield bash", C::Interrupt},
-        {"shield bash on enemy healer", C::Interrupt},
-        {"wind shear", C::Interrupt},
-        {"wind shear on enemy healer", C::Interrupt},
-        {"mind freeze", C::Interrupt},
-        {"mind freeze on enemy healer", C::Interrupt},
-        {"strangulate", C::Interrupt},
-        {"strangulate on enemy healer", C::Interrupt},
-        {"spell lock", C::Interrupt},
-        {"spell lock on enemy healer", C::Interrupt},
-        {"silence", C::Interrupt},
-        {"silence on enemy healer", C::Interrupt},
-        {"silencing shot", C::Interrupt},
-        {"silencing shot on enemy healer", C::Interrupt},
-        {"counterspell", C::Interrupt},
-        {"counterspell on enemy healer", C::Interrupt},
-        {"bash", C::Interrupt},
-        {"bash on enemy healer", C::Interrupt},
-        // Defensive cooldowns
-        {"ice block", C::Defensive},
-        {"divine shield", C::Defensive},
-        {"divine protection", C::Defensive},
-        {"divine protection on party", C::Defensive},
-        {"evasion", C::Defensive},
-        {"cloak of shadows", C::Defensive},
-        {"vanish", C::Defensive},
-        // the threat drops beside vanish (CF.256): a bot under full skill notices its threat late
-        {"cower", C::Defensive},
-        {"feint", C::Defensive},
-        {"dismantle", C::Defensive},
-        {"feign death", C::Defensive},
-        {"fade", C::Defensive},
-        {"invisibility", C::Defensive},
-        {"soulshatter", C::Defensive},
-        {"barkskin", C::Defensive},
-        {"survival instincts", C::Defensive},
-        {"shield wall", C::Defensive},
-        {"last stand", C::Defensive},
-        {"intimidating shout", C::Defensive},
-        {"spell reflection", C::Defensive},
-        {"icebound fortitude", C::Defensive},
-        {"deterrence", C::Defensive},
-        {"pain suppression", C::Defensive},
-        {"pain suppression on party", C::Defensive},
-        {"guardian spirit on party", C::Defensive},
-        {"hand of freedom on party", C::Defensive},
-        {"master's call on party", C::Defensive},
-        {"dispersion", C::Defensive},
-        {"blink back", C::Defensive},
-        {"stoneform", C::Defensive},
-        {"set grounding totem", C::Defensive},
-        {"set tremor totem", C::Defensive},
-        {"tremor totem", C::Defensive},
-        // Dispels
-        {"dispel magic", C::Dispel},
-        {"dispel magic on party", C::Dispel},
-        {"dispel magic on target", C::Dispel},
-        {"mass dispel", C::Dispel},
-        {"purge", C::Dispel},
-        {"devour magic purge", C::Dispel},
-        {"devour magic on party", C::Dispel},
-        {"tranquilizing shot", C::Dispel},
-        {"cleanse magic", C::Dispel},
-        {"cleanse magic on party", C::Dispel},
-        {"cleanse poison", C::Dispel},
-        {"cleanse poison on party", C::Dispel},
-        {"cleanse disease", C::Dispel},
-        {"cleanse disease on party", C::Dispel},
-        {"purify poison", C::Dispel},
-        {"purify poison on party", C::Dispel},
-        {"purify disease", C::Dispel},
-        {"purify disease on party", C::Dispel},
-        {"cleanse spirit", C::Dispel},
-        {"cleanse spirit curse on party", C::Dispel},
-        {"cleanse spirit poison on party", C::Dispel},
-        {"cleanse spirit disease on party", C::Dispel},
-        {"cure toxins", C::Dispel},
-        {"cure toxins poison on party", C::Dispel},
-        {"cure toxins disease on party", C::Dispel},
-        {"cleansing totem", C::Dispel},
-        {"set cleansing totem", C::Dispel},
-        {"remove curse", C::Dispel},
-        {"remove curse on party", C::Dispel},
-        {"cure disease", C::Dispel},
-        {"cure disease on party", C::Dispel},
-        {"cure poison", C::Dispel},
-        {"cure poison on party", C::Dispel},
-        {"abolish disease", C::Dispel},
-        {"abolish disease on party", C::Dispel},
-        {"abolish poison", C::Dispel},
-        {"abolish poison on party", C::Dispel},
-        // Crowd control (every name ending " on cc" too, see LookupCategory)
-        {"polymorph", C::CrowdControl},
-        {"hex", C::CrowdControl},
-        {"sap", C::CrowdControl},
-        {"shackle undead", C::CrowdControl},
-        {"blind", C::CrowdControl},
-        {"kidney shot on snare target", C::CrowdControl},
-        {"gouge", C::CrowdControl},
-        {"fear", C::CrowdControl},
-        {"cyclone", C::CrowdControl},
-        {"hibernate", C::CrowdControl},
-        {"entangling roots", C::CrowdControl},
-        {"wyvern sting", C::CrowdControl},
-        {"repentance", C::CrowdControl},
-        {"repentance on enemy healer", C::CrowdControl},
-        {"repentance on snare target", C::CrowdControl},
-        {"hammer of justice", C::CrowdControl},
-        {"hammer of justice on enemy healer", C::CrowdControl},
-        {"hammer of justice on snare target", C::CrowdControl},
-        {"shockwave on snare target", C::CrowdControl},
-        {"team cc", C::CrowdControl},  // the Cc tactic's (G4b)
-        // Breaking crowd control (G5a: the PvP trinket's "pvp trinket" and the racials; "use item fight" never
-        // takes the PvP trinket)
-        {"pvp trinket", C::CrowdControlBreak},
-        {"every man for himself", C::CrowdControlBreak},
-        {"will of the forsaken", C::CrowdControlBreak},
-        {"escape artist", C::CrowdControlBreak},
-        // CF.199: the class freeing tools, noticed as the racials are (a hold on the bot is their event)
-        {"berserker rage", C::CrowdControlBreak},
-        {"heroic fury", C::CrowdControlBreak},
-        {"lichborne", C::CrowdControlBreak},
-        {"hand of freedom", C::CrowdControlBreak},
-        {"master's call", C::CrowdControlBreak},
-        // Freeing a party member from crowd control (G5a's Dispel tactic)
-        {"dispel cc on party", C::Dispel},
-        // Target switches ("attack my target" is a command from the master and is not delayed)
-        {"dps assist", C::TargetSwitch},
-        {"tank assist", C::TargetSwitch},
-        {"attack enemy player", C::TargetSwitch},
-        {"cc retarget", C::TargetSwitch},  // OwnCc drops a target its team holds in CC (G4b)
-        {"attack enemy flag carrier", C::TargetSwitch},
-        // Out of a ground effect (G0h3-b; a reaction only)
-        {"avoid aoe", C::Movement},
-    };
-    return table;
-}
-
-SkillNoticeCategory LookupCategory(std::string const& name)
-{
-    std::unordered_map<std::string, SkillNoticeCategory> const& table = CategoryTable();
-    auto const it = table.find(name);
-    if (it != table.end())
-        return it->second;
-
-    static std::string const ccSuffix = " on cc";
-    if (name.size() > ccSuffix.size() && name.compare(name.size() - ccSuffix.size(), ccSuffix.size(), ccSuffix) == 0)
-        return SkillNoticeCategory::CrowdControl;
-
-    return SkillNoticeCategory::None;
-}
 
 // The ease of an action's button (G0h3): by its category (defensive cooldowns and crowd-control breaks are rare
 // buttons, a target switch acts on a new target), with the long-cooldown exceptions by name
@@ -229,36 +57,6 @@ ReactionEase LookupEase(std::string const& name, SkillNoticeCategory category)
     }
 }
 
-ReactionAnswer LookupAnswer(std::string const& name, SkillNoticeCategory category)
-{
-    // What only helps the feet
-    static std::unordered_set<std::string> const movement = {"hand of freedom", "hand of freedom on party",
-                                                             "escape artist", "heroic fury",
-                                                             "master's call", "master's call on party"};
-    if (movement.count(name))
-        return ReactionAnswer::BreakMovement;
-
-    switch (category)
-    {
-        case SkillNoticeCategory::Interrupt:
-            return ReactionAnswer::Interrupt;
-        case SkillNoticeCategory::Defensive:
-            return ReactionAnswer::Defend;
-        case SkillNoticeCategory::Dispel:
-            return ReactionAnswer::Dispel;
-        case SkillNoticeCategory::CrowdControl:
-            return ReactionAnswer::Control;
-        case SkillNoticeCategory::CrowdControlBreak:
-            return ReactionAnswer::Break;
-        case SkillNoticeCategory::TargetSwitch:
-            return ReactionAnswer::SwitchTarget;
-        case SkillNoticeCategory::Movement:
-            return ReactionAnswer::LeaveGround;
-        default:
-            return ReactionAnswer::None;
-    }
-}
-
 // The types of aura a spell removes, 0 for one that does not say (a totem, a tactic's own action)
 uint32 RemovedTypes(uint32 spellId)
 {
@@ -266,7 +64,7 @@ uint32 RemovedTypes(uint32 spellId)
     uint32 mask = 0;
     if (info)
         for (SpellEffectInfo const& effect : info->GetEffects())
-            if (effect.Effect == SPELL_EFFECT_DISPEL)
+            if (effect.Effect == SPELL_EFFECT_DISPEL || effect.Effect == SPELL_EFFECT_STEAL_BENEFICIAL_BUFF)
                 mask |= SpellInfo::GetDispelMask(DispelType(effect.MiscValue));
 
     return mask;
@@ -278,12 +76,24 @@ bool RemovesFromOne(uint32 spellId)
     return RemovedTypes(spellId) && !sSpellMgr->GetSpellInfo(spellId)->IsTargetingArea();
 }
 
+// The types of aura a spell ends on its caster by making it immune to them (Stoneform)
+uint32 CleanedTypes(SpellInfo const* info)
+{
+    uint32 mask = 0;
+    if (info)
+        for (SpellEffectInfo const& effect : info->GetEffects())
+            if (effect.IsAura(SPELL_AURA_DISPEL_IMMUNITY))
+                mask |= SpellInfo::GetDispelMask(DispelType(effect.MiscValue));
+
+    return mask;
+}
+
 // The types; every type the bot can remove for one that does not say
 uint32 DispelMaskOf(uint32 spellId)
 {
     constexpr uint32 AnyType = (1u << DISPEL_MAGIC) | (1u << DISPEL_CURSE) | (1u << DISPEL_DISEASE) |
                                (1u << DISPEL_POISON) | (1u << DISPEL_ENRAGE);
-    uint32 const mask = RemovedTypes(spellId);
+    uint32 const mask = RemovedTypes(spellId) | CleanedTypes(spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr);
     return mask ? mask : AnyType;
 }
 
@@ -339,15 +149,51 @@ char const* SkillNoticeCategoryName(SkillNoticeCategory category)
     }
 }
 
-SkillNoticeCategory SkillNoticeCategoryOf(std::string const& actionName) { return LookupCategory(actionName); }
+ActionAnswer SkillAnswers::Of(PlayerbotAI* botAI, Action* action)
+{
+    KeptAnswer& kept = action->keptAnswer;
+    uint32 const build = botAI->GetCombatEngineBuild() + 1;
+    if (kept.Build == build && (kept.RetryMs == 0 || static_cast<int32>(getMSTime() - kept.RetryMs) < 0))
+        return kept.Answer;
+
+    kept.Build = build;
+    kept.RetryMs = 0;
+    std::string const name = action->registeredName.empty() ? action->getName() : action->registeredName;
+    AnswerRowRules::RowAnswer row;
+    if (SpecTableStrategy const* const strategy = SpecTableStrategy::Of(botAI))
+        row = AnswerRowRules::OfTable(strategy->Table(), name);
+
+    CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(action);
+    if (row.Named)
+        kept.Answer = row.Answer;
+    else if (cast)
+    {
+        uint32 const spellId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", cast->getSpell())->Get();
+        SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+        kept.Answer =
+            AnswerRowRules::OfSpell(info ? CombatRecord::KnownOf(botAI->GetBot(), info).kinds : 0,
+                                    dynamic_cast<CastHealingSpellAction*>(action) != nullptr, CleanedTypes(info) != 0);
+        // Learned later, it says what it is
+        if (!info)
+            kept.RetryMs = std::max(getMSTime() + spec::SPELL_ID_REFRESH_MS, 1u);
+    }
+    else
+        kept.Answer = AnswerRowRules::OfName(name);
+
+    return kept.Answer;
+}
 
 float SkillMultiplier::GetValue(Action* action)
 {
-    // Cheap exits first: most bots' actions end at the cached category lookup
+    // Cheap exits first: most bots' actions end at the answer the action keeps
     if (action == nullptr || botAI->GetPvpSkill() == 0)
         return 1.0f;
 
-    ActionClass const& actionClass = GetClass(action);
+    ActionAnswer const answer = SkillAnswers::Of(botAI, action);
+    if (answer.Category == SkillNoticeCategory::None && reserveSpellId == 0)
+        return 1.0f;
+
+    ActionClass const& actionClass = GetClass(action, answer);
     return Notice(actionClass, action) > 0.0f && !SpendsReserve(actionClass) ? 1.0f : 0.0f;
 }
 
@@ -386,28 +232,21 @@ float SkillMultiplier::Notice(ActionClass const& actionClass, Action* action)
     return 0.0f;
 }
 
-SkillMultiplier::ActionClass const& SkillMultiplier::GetClass(Action* action)
+SkillMultiplier::ActionClass const& SkillMultiplier::GetClass(Action* action, ActionAnswer answer)
 {
-    auto const it = categories.find(action);
-    if (it != categories.end())
-        return it->second;
+    // The other engine's multiplier outlives a change of the table
+    auto const [it, added] = categories.try_emplace(action);
+    ActionClass& actionClass = it->second;
+    if (!added && actionClass.Category == answer.Category && actionClass.Answer == answer.Answer)
+        return actionClass;
 
-    // getName() builds a string; resolved once per action and bot
-    std::string const name = action->getName();
-    ActionClass actionClass;
-    actionClass.Category = LookupCategory(name);
-    actionClass.Answer = LookupAnswer(name, actionClass.Category);
-    if (actionClass.Category == SkillNoticeCategory::None && dynamic_cast<CastHealingSpellAction*>(action))
-    {
-        actionClass.Category = SkillNoticeCategory::Heal;
-        actionClass.Answer = ReactionAnswer::Heal;
-    }
-
-    actionClass.Ease = LookupEase(name, actionClass.Category);
+    actionClass.Category = answer.Category;
+    actionClass.Answer = answer.Answer;
+    actionClass.Ease = LookupEase(action->getName(), answer.Category);
     if (CastSpellAction* const spellAction = dynamic_cast<CastSpellAction*>(action))
         actionClass.SpellId = context->GetValue<uint32>("spell id", spellAction->getSpell());
 
-    return categories.emplace(action, actionClass).first->second;
+    return actionClass;
 }
 
 bool SkillMultiplier::AnswersFight(ActionClass const& actionClass, Action* action)
@@ -415,7 +254,7 @@ bool SkillMultiplier::AnswersFight(ActionClass const& actionClass, Action* actio
     if (botAI->GetState() == BOT_STATE_COMBAT)
         return true;
 
-    if (actionClass.Answer != ReactionAnswer::Heal && actionClass.Answer != ReactionAnswer::Dispel &&
+    if (actionClass.Category != SkillNoticeCategory::Heal && actionClass.Answer != ReactionAnswer::Dispel &&
         actionClass.Answer != ReactionAnswer::Defend)
         return false;
 
@@ -442,26 +281,32 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
     uint32 const dangerId = static_cast<uint32>(actionClass.Answer);
     uint32 const firstLookMs = reactions.FirstLook(nowMs);
     auto const open = [&](SkillReaction::Key const& key) { return &reactions.Open(key, nowMs); };
+    // What another player does or has on it: the bot has to notice it first. A friend's health it reads off its bar
+    auto const openOf = [&](Unit const* subject, SkillReaction::Key key)
+    {
+        key.NoticedMs = botAI->GetBotSkill().NoticedMs(subject, key.StartMs, nowMs);
+        return open(key);
+    };
     switch (actionClass.Answer)
     {
         case ReactionAnswer::Interrupt:
         {
             std::optional<SkillReaction::Key> const cast = ReactionKeys::OnCast(target, nowMs);
             if (!cast)
-                return open({Kind::Control, unit, 0, firstLookMs});
+                return openOf(target, {Kind::Control, unit, 0, firstLookMs});
 
-            SkillReaction::Event* const event = open(*cast);
+            SkillReaction::Event* const event = openOf(target, *cast);
             SkillReaction::Pick(*event, nowMs + ReactionKeys::BarLeftMs(target));
             return event;
         }
         case ReactionAnswer::Control:
-            return open({Kind::Control, unit, 0, firstLookMs});
+            return openOf(target, {Kind::Control, unit, 0, firstLookMs});
         case ReactionAnswer::Dispel:
         {
             uint32 const spellId = actionClass.SpellId ? actionClass.SpellId->Get() : 0;
             if (std::optional<SkillReaction::Key> const aura =
                     ReactionKeys::OnDispel(botAI, target, DispelMaskOf(spellId), nowMs))
-                return open(*aura);
+                return openOf(target, *aura);
 
             // Nothing (more) that counts: the bot's own dispel, or another's, has just taken it and the action is asked
             // once more
@@ -476,7 +321,7 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
             bool const movementOnly = actionClass.Answer == ReactionAnswer::BreakMovement;
             Unit* const held = target && bot->IsFriendlyTo(target) ? target : bot;
             if (std::optional<SkillReaction::Key> const hold = ReactionKeys::OnHold(held, movementOnly, nowMs))
-                return open(*hold);
+                return openOf(held, *hold);
 
             return open({Kind::Danger, 0, dangerId, firstLookMs});
         }
@@ -500,19 +345,34 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
 
             return open({Kind::Danger, 0, dangerId, firstLookMs});
         }
+        case ReactionAnswer::CastAtMe:
+            if (std::optional<SkillReaction::Key> const cast =
+                    ReactionKeys::OnCast(AI_VALUE(Unit*, "current target"), nowMs))
+                return open(*cast);
+
+            return open({Kind::Danger, 0, dangerId, firstLookMs});
         case ReactionAnswer::Defend:
             if (!target || target == bot || bot->IsHostileTo(target))
                 return open({Kind::Danger, target == bot ? 0 : unit, dangerId, firstLookMs});
 
             [[fallthrough]];
         case ReactionAnswer::Heal:
+        case ReactionAnswer::HealGroup:
+            if (actionClass.Answer == ReactionAnswer::HealGroup && target == bot)
+                if (Unit* const patient = AI_VALUE(Unit*, "party member to heal"))
+                    target = patient;
+
+            // Drain Life strikes an enemy to heal the bot
+            if (target && bot->IsHostileTo(target))
+                target = bot;
+
             // A spell put on a healthy friend in advance answers nothing
             if (!target || target->IsFullHealth())
                 return nullptr;
 
             return open(ReactionKeys::OnHealth(target, firstLookMs));
         case ReactionAnswer::SwitchTarget:
-            return open({Kind::BetterTarget, unit, 0, firstLookMs});
+            return openOf(target, {Kind::BetterTarget, unit, 0, firstLookMs});
         default:
             return nullptr;
     }
@@ -521,7 +381,7 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
 SkillReaction::Additions SkillMultiplier::PriceOf(ActionClass const& actionClass, SkillReaction::Event const& event,
                                                   Unit* target, uint32 nowMs)
 {
-    ReactionParams const& params = sPlayerbotAIConfig.NaturalReaction;
+    ReactionParams const& params = REACTION_PARAMS;
     SkillNoticeCategory const category = actionClass.Category;
     SkillReaction::Additions price;
     // A healer watches its friends' health all the time: healing turns its focus from nothing, nor other things from it
@@ -541,25 +401,17 @@ SkillReaction::Additions SkillMultiplier::PriceOf(ActionClass const& actionClass
     price.Behind = target && target != bot && bot->IsHostileTo(target) &&
                    !bot->HasInArc(params.ConeDegrees * static_cast<float>(M_PI) / 180.0f, target);
     price.Ease = actionClass.Ease;
-    // An action on an enemy that is not the bot's target acts on a new target, on its focus target (G4e) at the focus
-    // ease; on a friend the button's ease stays
+    // An action on an enemy that is not the bot's target acts on a new target; on a friend the button's ease stays
     if (price.Ease != ReactionEase::NewTarget && target && target != bot && bot->IsHostileTo(target) &&
         AI_VALUE(Unit*, "current target") != target)
-        price.Ease = FocusActionEase(price.Ease, true, TacticHooks::OnFocus(botAI->GetTactics(), target));
+        price.Ease = ReactionEase::NewTarget;
 
     if (category != SkillNoticeCategory::Interrupt)
         return price;
 
-    // Without the Interrupt tactic a kick goes at the first cast the bot sees, without judging the spell: the shortcut.
-    // With it (G5b) a bot that judged the cast pays the deep check and, with several enemies casting, the choice.
+    // A kick goes at the cast the bot sees, without judging the spell: the shortcut
     price.Thinks = true;
     price.Depth = ReactionThinkDepth::Shortcut;
-    InterruptCastSlot const* const decided = target ? TacticHooks::DecidedCast(botAI, target) : nullptr;
-    if (decided && decided->Deep)
-    {
-        price.Depth = ReactionThinkDepth::Deep;
-        price.Options = std::max<uint32>(1, decided->Casting);
-    }
 
     if (target)
     {
@@ -577,7 +429,7 @@ SkillReaction::Additions SkillMultiplier::PriceOf(ActionClass const& actionClass
             uint32 const endMs = slot && slot->ViewEndMs != 0 && slot->SpellId == spellId
                                      ? slot->ViewEndMs
                                      : nowMs + static_cast<uint32>(std::max(0, spell->GetCastTimeRemaining()));
-            price.Predicted = memory.Predicts(guid, spellId, endMs, params.Memory.EndToleranceMs);
+            price.Expects = memory.Expects(guid, spellId, endMs, params.Memory.EndToleranceMs);
         }
     }
 
@@ -592,15 +444,16 @@ void TraceEvent(char const* stage, PlayerbotAI* botAI, SkillNoticeCategory categ
                 ReactionBusyAnswer busy, uint32 ownMs, uint32 nowMs)
 {
     ReactionBusyState const& own = botAI->GetTactics().GetReactionBusy();
-    LOG_TRACE("playerbots.reaction",
-              "reaction {} bot {} cat {} skill {} kind {} unit {} id {} at {} due {} draw {} missed {} type {} "
-              "options {} load {} ease {} think {} cost {} behind {} switch {} busy {} own {} cast {} gcd {} now {}",
-              stage, botAI->GetBot()->GetGUID().GetCounter(), static_cast<uint32>(category), botAI->GetPvpSkill(),
-              static_cast<uint32>(event.What.Type), event.What.Unit, event.What.Id, event.AtMs, event.DueMs,
-              event.DrawMs, event.Missed ? 1 : 0, static_cast<uint32>(event.Type), static_cast<uint32>(event.Options),
-              static_cast<uint32>(event.Load), static_cast<uint32>(event.Ease), event.ThinkMs, event.CostMs,
-              event.Behind ? 1 : 0, event.Switched ? 1 : 0, static_cast<uint32>(busy), ownMs, own.CastEndMs,
-              own.GcdEndMs, nowMs);
+    LOG_TRACE(
+        "playerbots.reaction",
+        "reaction {} bot {} cat {} skill {} kind {} unit {} id {} at {} due {} draw {} missed {} type {} "
+        "options {} load {} ease {} think {} cost {} behind {} switch {} busy {} own {} cast {} gcd {} now {} began {}",
+        stage, botAI->GetBot()->GetGUID().GetCounter(), static_cast<uint32>(category), botAI->GetPvpSkill(),
+        static_cast<uint32>(event.What.Type), event.What.Unit, event.What.Id, event.AtMs, event.DueMs, event.DrawMs,
+        event.Missed ? 1 : 0, static_cast<uint32>(event.Type), static_cast<uint32>(event.Options),
+        static_cast<uint32>(event.Load), static_cast<uint32>(event.Ease), event.ThinkMs, event.CostMs,
+        event.Behind ? 1 : 0, event.Switched ? 1 : 0, static_cast<uint32>(busy), ownMs, own.CastEndMs, own.GcdEndMs,
+        nowMs, event.What.StartMs);
 }
 
 // The enemy's bar a kick must come in time for, its time left; 0 without one (a channel is worth cutting late)
@@ -637,6 +490,12 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
             return passes;
         }
 
+    // A defence that cools down answers nothing. Asked for all the same (a shield that is down, a tool of an earlier
+    // health line), it would keep the bot's one event of danger answered, and the next tool would need no reaction
+    if (actionClass.Answer == ReactionAnswer::Defend && actionClass.SpellId)
+        if (uint32 const spellId = actionClass.SpellId->Get(); spellId && bot->GetSpellHistory()->HasCooldown(spellId))
+            return true;
+
     SkillReaction::Event* const event = OpenEvent(actionClass, target, now);
     // Nothing seen, so no event: one would occupy the bot (its load) and wake it for nothing. A dispel waits for
     // something to remove; whatever else has no event goes at once
@@ -662,9 +521,7 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
     bool tooLate = false;
     if (interrupt && !event->Answered)
     {
-        if (MeetKickStop(*event, target, now))
-            busyAnswer = ReactionBusyAnswer::StoppedOwnCast;
-        else if (starting && MeetOwnCast(*event, target, ownMs, now))
+        if (starting && MeetOwnCast(*event, target, ownMs, now))
             busyAnswer = ReactionBusyAnswer::Skipped;
         else if (ButtonTooLate(actionClass, *event, target, now))
         {
@@ -681,7 +538,7 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
 
     // No heal leaves during the global cooldown. The event stays unanswered until it ends, so a patient that falls
     // further meanwhile is the same trouble and not a new one with a reaction of its own
-    if (actionClass.Answer == ReactionAnswer::Heal && !event->Answered && SkillReaction::Ready(*event, now) &&
+    if (actionClass.Category == SkillNoticeCategory::Heal && !event->Answered && SkillReaction::Ready(*event, now) &&
         OnGlobalCooldown(actionClass))
         return true;
 
@@ -732,33 +589,14 @@ bool SkillMultiplier::SpendsReserve(ActionClass const& actionClass)
     return interrupt && cast && InterruptReserve::Holds(true, CastCostOf(bot, interrupt), CastCostOf(bot, cast));
 }
 
-bool SkillMultiplier::MeetKickStop(SkillReaction::Event& event, Unit* target, uint32 nowMs)
-{
-    // User note 1: the busy path stopped the own cast for this kick; that was the reaction, so the pass is due now
-    ReactionBusyState& busy = botAI->GetTactics().GetReactionBusy();
-    if (busy.KickStopMs == 0)
-        return false;
-
-    bool const recent = nowMs - busy.KickStopMs <= KickStopWindowMs;
-    bool const forThis = recent && target && target->GetGUID().GetCounter() == busy.KickTargetGuid;
-    if (forThis || !recent)
-        busy.KickStopMs = 0;
-
-    if (forThis)
-        SkillReaction::MakeDue(event, nowMs);
-
-    return forThis;
-}
-
 // User note 2: no kick that a busy bot reaches only at the cast's end or after it, when being busy is what makes it
 // late; one late from its reaction alone is tried. The own cast is over for every button, so the event is
 bool SkillMultiplier::MeetOwnCast(SkillReaction::Event& event, Unit* target, uint32 ownMs, uint32 nowMs)
 {
     uint32 const enemyLeft = BarLeftMs(target);
     int32 const dueInMs = static_cast<int32>(event.DueMs - nowMs);
-    if (enemyLeft == 0 ||
-        !InterruptOutOfReach(sPlayerbotAIConfig.NaturalReaction.Reeval, static_cast<uint32>(std::max(0, dueInMs)),
-                             BusyFreeDueMs(dueInMs, ownMs), enemyLeft))
+    if (enemyLeft == 0 || !InterruptOutOfReach(REACTION_PARAMS.Reeval, static_cast<uint32>(std::max(0, dueInMs)),
+                                               BusyFreeDueMs(dueInMs, ownMs), enemyLeft))
         return false;
 
     SkillReaction::Skip(event);
@@ -784,14 +622,14 @@ bool SkillMultiplier::ButtonTooLate(ActionClass const& actionClass, SkillReactio
 
     ReactionBusyState const& busy = botAI->GetTactics().GetReactionBusy();
     uint32 waitMs = bot->GetSpellHistory()->GetRemainingCooldown(spellId);
-    if (info->StartRecoveryCategory != 0 && static_cast<int32>(busy.GcdEndMs - nowMs) > 0 &&
-        bot->GetSpellHistory()->HasGlobalCooldown(info))
-        waitMs = std::max(waitMs, busy.GcdEndMs - nowMs);
+    uint32 const gcdLeftMs = busy.GcdLeftMs(nowMs);
+    if (info->StartRecoveryCategory != 0 && gcdLeftMs != 0 && bot->GetSpellHistory()->HasGlobalCooldown(info))
+        waitMs = std::max(waitMs, gcdLeftMs);
 
     int32 const dueInMs = static_cast<int32>(event.DueMs - nowMs);
     return waitMs != 0 &&
-           InterruptOutOfReach(sPlayerbotAIConfig.NaturalReaction.Reeval,
-                               std::max(static_cast<uint32>(std::max(0, dueInMs)), waitMs), dueInMs, enemyLeft);
+           InterruptOutOfReach(REACTION_PARAMS.Reeval, std::max(static_cast<uint32>(std::max(0, dueInMs)), waitMs),
+                               dueInMs, enemyLeft);
 }
 
 void SkillStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)

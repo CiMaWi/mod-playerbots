@@ -318,6 +318,7 @@ struct Unpacked
     std::uint32_t minutes{0};
     std::int32_t cellX{0};
     std::int32_t cellY{0};
+    std::uint32_t why{0};
 };
 
 std::int32_t SignedTen(std::int64_t bits)
@@ -334,6 +335,7 @@ Unpacked Unpack(std::int64_t amount)
     u.minutes = static_cast<std::uint32_t>((amount >> 24) & 0xFFF);
     u.cellX = SignedTen(amount >> 36);
     u.cellY = SignedTen(amount >> 46);
+    u.why = static_cast<std::uint32_t>((amount >> 59) & 0xF);
     return u;
 }
 
@@ -1822,6 +1824,44 @@ void ServiceWait()
           "service wait: the same way at a quest stop ends dry after the look time (the mutant's control)");
 }
 
+// The order's own waits (NoteWait) are no find, and the quiet, the emptiness and the working order read them as one
+void OwnWaits()
+{
+    for (OrderWaitKind const kind : {OrderWaitKind::Group, OrderWaitKind::StandBack})
+    {
+        std::string const name = kind == OrderWaitKind::Group ? "wait for the group: " : "wait back: ";
+        QuestOrderRun run;
+        run.order.word = QuestOrderWord::Field;
+        run.order.node = 5;
+        run.order.minutes = 10.0f;
+        run.startedAt = run.arrivedAt = run.pointAt = 1000;
+        X::ReportEmpty(run, 2000);
+        run.respawnMs = 43000;
+        X::BeginPaidWait(run, 3000, 0.1f);
+        bool const paid = X::PaidWait(run) && run.wait.kind == OrderWaitKind::Respawn && run.wait.since == 3000;
+        X::NoteWait(run, kind, 2000);
+        bool const tie = X::PaidWait(run);
+        X::NoteWait(run, kind, 30000);
+        Check(paid && tie && !X::PaidWait(run) && !X::EmptyHolds(run) && !X::AwaitsRespawn(run),
+              name + "ends the emptiness and its paid wait (mutant: only a find does), not one reported at that time");
+        X::NoteWait(run, kind, 40000);
+        Check(X::QuietMs(run, 41000) == 1000 && !X::End(run, 40000 + X::LOOK_MS - 1, false).has_value() &&
+                  X::End(run, 40000 + X::LOOK_MS, false) == QuestOrderEnd::Dry,
+              name + "the quiet starts anew at its last tick (mutant: the quiet runs through it)");
+        Check(X::Working(run, 40000 + X::LOOK_MS - 1, false) && !X::Working(run, 40000 + X::LOOK_MS, false),
+              name + "the order works for the look time after it");
+        bool const kept = run.wait.since == 2000 && run.lastFound == 0;
+        run.lastFound = 42000;
+        X::NoteWait(run, kind, 43000);
+        Check(kept && run.wait.since == 43000 && run.wait.at == 43000 && run.lastFound == 42000,
+              name + "it lasts while renewed, a find ends it, and it is no find");
+        run.lastFound = 0;
+        run.arrivedAt = 50000;
+        run.pointAt = 0;
+        Check(X::QuietMs(run, 60000) == 0, name + "one before the arrival starts no quiet at a node's place");
+    }
+}
+
 // planner-3 PV6 (PV.2): a wait for a known respawn lasts until it, over a shorter price and over the order's stay
 void RespawnWait()
 {
@@ -1834,7 +1874,7 @@ void RespawnWait()
     run.pointAt = 1000;
     X::ReportEmpty(run, 2000);
     run.respawnMs = 43000;
-    Check(X::BeginPaidWait(run, 3000, 0.1f) && run.paidMs == 43000,
+    Check(X::BeginPaidWait(run, 3000, 0.1f) && run.wait.paidMs == 43000,
           "respawn wait: lasts to the respawn though the plan priced less (mutant: the price alone)");
     Check(!X::End(run, 45000, false).has_value(),
           "respawn wait: outlasts the order's stay until the respawn (mutant: the stay ends it dry)");
@@ -1873,7 +1913,7 @@ void QuickOrder()
     Check(X::End(run, 1000 + X::LOOK_MS / X::QUICK_DIVISOR, false) == QuestOrderEnd::Dry,
           "quick: a quick field order's look time is a quarter");
     run.emptyAt = 2000;
-    Check(X::BeginPaidWait(run, 3000, 4.0f) && run.paidMs == X::MinutesMs(4.0f) / X::QUICK_DIVISOR,
+    Check(X::BeginPaidWait(run, 3000, 4.0f) && run.wait.paidMs == X::MinutesMs(4.0f) / X::QUICK_DIVISOR,
           "quick: a quick field order's paid wait is a quarter of its price");
     QuestOrderRun npc = run;
     npc.order.word = QuestOrderWord::HandIn;
@@ -2229,6 +2269,29 @@ void Bounds()
     Check((kept >> 56) == 6 && (kept & ((std::int64_t{1} << 56) - 1)) == plain && (all >> 56) == 7 && all > 0,
           "row: the plans' bits at 56 (kept first 1, kept working 2, replaced by the route 4), the fields below "
           "unchanged, never negative (mutant: the bits over the cell)");
+
+    // Consolidation-4 CN25b: the reason at bits 59-62, and the endings the row tells apart
+    std::int64_t const why = X::RowAmount(5000, 3, 12, FieldCellKey(MAP_A, -112, 8), 0, QuestOrderWhy::WalkFailed);
+    Check(Unpack(why).why == 11 && (why & ((std::int64_t{1} << 59) - 1)) == plain && why > 0 && Unpack(all).why == 0,
+          "row: the reason at 59, the fields below unchanged, never negative");
+    auto const is = [](X::RowEnding row, char const* source, QuestOrderWhy reason)
+    { return std::string(row.source) == source && row.why == reason; };
+    QuestOrderEnd const replaced = QuestOrderEnd::Replaced;
+    QuestOrderWord const field = QuestOrderWord::Field;
+    Check(is(X::RowEndingOf(field, replaced, true, QuestOrderWhy::QuestGone, true), "field:replaced",
+             QuestOrderWhy::QuestGone) &&
+              is(X::RowEndingOf(field, replaced, true, QuestOrderWhy::Visit, false), "field:stop_over",
+                 QuestOrderWhy::Visit) &&
+              is(X::RowEndingOf(QuestOrderWord::HandIn, replaced, true, QuestOrderWhy::StopMoved, true),
+                 "hand_in:stop_over", QuestOrderWhy::StopMoved) &&
+              is(X::RowEndingOf(QuestOrderWord::Way, replaced, false, QuestOrderWhy::StopMoved, true), "way:taken",
+                 QuestOrderWhy::Switch) &&
+              is(X::RowEndingOf(field, replaced, false, QuestOrderWhy::None, false), "field:taken",
+                 QuestOrderWhy::WalkFailed) &&
+              is(X::RowEndingOf(field, QuestOrderEnd::Done, true, QuestOrderWhy::Died, false), "field:done",
+                 QuestOrderWhy::None),
+          "row (CN25b): a newer plan, the group's stop over and a taken order each with their word and reason; an own "
+          "end keeps its word and has no reason");
 }
 }  // namespace
 
@@ -2381,7 +2444,7 @@ void SwitchRules()
         QuestOrderEnd const end = X::NameEnd(all, QuestOrderEnd::NoEnder, [](std::uint32_t) { return true; });
         Check(end == QuestOrderEnd::Bags && X::NoEnderQuests(all).empty() && all.open.back().left == 4 &&
                   X::OutcomeOf(end) == StatusEnd::Outcome::TimedOut &&
-                  !Pursuit::WritesFailure(true, X::OutcomeOf(end), QuestOrderEndName(end)) &&
+                  !Pursuit::WritesFailure(X::OutcomeOf(end), QuestOrderEndName(end)) &&
                   std::string(QuestOrderEndName(end)) == "bags" &&
                   std::string(X::RowSource(QuestOrderWord::Field, end)) == "field:bags" &&
                   std::string(X::RowSource(QuestOrderWord::HandIn, end)) == "hand_in:bags" &&
@@ -2392,7 +2455,7 @@ void SwitchRules()
         QuestOrderEnd const mixedEnd =
             X::NameEnd(mixed, QuestOrderEnd::NoEnder, [](std::uint32_t quest) { return quest == 61; });
         Check(mixedEnd == QuestOrderEnd::NoEnder && X::NoEnderQuests(mixed) == std::vector<std::uint32_t>{60, 62} &&
-                  Pursuit::WritesFailure(true, X::OutcomeOf(mixedEnd), QuestOrderEndName(mixedEnd)),
+                  Pursuit::WritesFailure(X::OutcomeOf(mixedEnd), QuestOrderEndName(mixedEnd)),
               "bags: with a hand-in its ender failed among them the end stays no_ender, and only that one's quests "
               "get a failure row");
         QuestOrderRun none = handIns();
@@ -2416,7 +2479,7 @@ void SwitchRules()
             X::NameEnd(allAway, QuestOrderEnd::NoEnder, never, never, [](std::uint32_t) { return true; });
         Check(awayEnd == QuestOrderEnd::EnderAway && X::NoEnderQuests(allAway).empty() &&
                   allAway.open.back().left == 4 && X::OutcomeOf(awayEnd) == StatusEnd::Outcome::TimedOut &&
-                  !Pursuit::WritesFailure(true, X::OutcomeOf(awayEnd), QuestOrderEndName(awayEnd)) &&
+                  !Pursuit::WritesFailure(X::OutcomeOf(awayEnd), QuestOrderEndName(awayEnd)) &&
                   !X::GivesUpTakes(awayEnd) && std::string(QuestOrderEndName(awayEnd)) == "ender_away" &&
                   std::string(X::RowSource(QuestOrderWord::HandIn, awayEnd)) == "hand_in:ender_away",
               "ender away: every hand-in left is one whose ender is away: the end is ender_away, no row, no give-up");
@@ -3885,8 +3948,8 @@ void SitOut()
     Check(!X::SitsDown(run, false, 7000), "sit: not while it moves, fights or rides");
     Check(X::SitsDown(run, true, 7000), "sit: still, SIT_AFTER_MS into the quiet");
     X::SatDown(run, 7000);
-    Check(run.sitting && !X::SitsDown(run, true, 8000), "sit: once, not again while seated");
-    Check(X::StoodUp(run, 10000, false) == 3000 && !run.sitting, "sit: the way out stands it up after 3 s");
+    Check(run.wait.sitting && !X::SitsDown(run, true, 8000), "sit: once, not again while seated");
+    Check(X::StoodUp(run, 10000, false) == 3000 && !run.wait.sitting, "sit: the way out stands it up after 3 s");
     Check(!X::SitsDown(run, true, 40000), "sit: the quiet it stood up from is spent");
     run.lastFound = 41000;
     Check(!X::SitsDown(run, true, 44000) && X::SitsDown(run, true, 46000), "sit: a find starts a new quiet");
@@ -3899,7 +3962,7 @@ void SitOut()
     // Questing-coverage WQC17: a bot that waits at its order's place is on foot
     QuestOrderRun waits;
     Check(!X::KeepsOnFoot(waits, 9000), "on foot: not a run that never waited");
-    waits.waitedAt = X::Stamp(10000);
+    waits.wait.waitedAt = X::Stamp(10000);
     Check(X::KeepsOnFoot(waits, 10000) && X::KeepsOnFoot(waits, 10000 + X::SIT_AFTER_MS - 1), "on foot: at the wait");
     Check(!X::KeepsOnFoot(waits, 10000 + X::SIT_AFTER_MS), "on foot: free again after it");
 }
@@ -4217,7 +4280,7 @@ EmptyRun EmptyTicks(QuestOrderRun& run, EmptyScript const& script, std::uint32_t
         if (std::optional<QuestOrderEnd> const end = X::End(run, now, false))
         {
             if (*end == QuestOrderEnd::Dry)
-                out.sound = out.sound && (X::PaidWait(run) ? now - run.paidSince >= run.paidMs ||
+                out.sound = out.sound && (X::PaidWait(run) ? now - run.wait.paidSince >= run.wait.paidMs ||
                                                                  now - run.arrivedAt >= X::MinutesMs(run.order.minutes)
                                                            : X::QuietMs(run, now) >= X::LOOK_MS);
             out.end = end;
@@ -5516,6 +5579,7 @@ void SpotNext(std::uint32_t seed)
 int main(int argc, char** argv)
 {
     RespawnWait();
+    OwnWaits();
     std::uint32_t seed = DEFAULT_SEED;
     std::size_t show = NO_ORDER;
     if (argc > 1)

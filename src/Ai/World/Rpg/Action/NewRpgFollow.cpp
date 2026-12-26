@@ -407,7 +407,7 @@ std::optional<uint32> FollowAboardPaceMs(PlayerbotAI* botAI, Player* bot, Travel
     auto const* const travel = masterAI ? masterAI->GetTravel().Trip() : nullptr;
     std::optional<uint32> masterMs;
     if (travel && TravelLegs::PacesFollowers(travel->trip))
-        masterMs = TransportLegPaceMs(*master, travel->trip, botAI->GetTactics().GetCheckStaggerMs());
+        masterMs = TransportLegPaceMs(*master, travel->trip, botAI->GetBotSkill().GetCheckStaggerMs());
     TravelLegs::FollowView view;
     FollowVessel(bot, master, follow, view);
     return TravelLegs::FollowPaceMs(follow, view, masterMs);

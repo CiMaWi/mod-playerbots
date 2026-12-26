@@ -45,14 +45,6 @@ public:
     bool Calculate() override;
 };
 
-class GroupBoolCountValue : public Uint32CalculatedValue, public Qualified
-{
-public:
-    GroupBoolCountValue(PlayerbotAI* botAI) : Uint32CalculatedValue(botAI, "group count") {}
-
-    uint32 Calculate() override;
-};
-
 class GroupBoolANDValue : public BoolCalculatedValue, public Qualified
 {
 public:

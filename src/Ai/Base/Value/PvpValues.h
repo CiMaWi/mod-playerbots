@@ -7,15 +7,17 @@
 #ifndef PLAYERBOTS_PVPVALUES_H
 #define PLAYERBOTS_PVPVALUES_H
 
+#include <map>
+#include <optional>
+#include <vector>
+
 #include "NamedObjectContext.h"
 #include "SharedDefines.h"
 #include "Value.h"
-#include <map>
-#include <vector>
 
 namespace BgSide
 {
-struct Task;
+struct TaskKey;
 }
 
 class Player;
@@ -30,6 +32,14 @@ bool CanRespondToWsgCarrier(PlayerbotAI* botAI, Unit* carrier);
 bool IsWsgEscortTargetAllowed(PlayerbotAI* botAI, Unit const* target);
 bool ShouldRegroupWsgEscort(PlayerbotAI* botAI);
 bool IsWsgSupportTarget(PlayerbotAI* botAI, Unit const* target);
+// What the side gives this bot to do in a running match of Warsong Gulch; nothing while it is dead, or elsewhere
+std::optional<BgSide::TaskKey> WsgTaskOf(PlayerbotAI* botAI);
+// It goes with the carrier of the flag, not with a person who asked for company
+bool IsWsgEscort(PlayerbotAI* botAI);
+// How many of its side, by their ids, come before this one
+uint32 WsgRank(Player const* bot);
+// The same among the living who escort the carrier: each follows at its own angle
+uint32 WsgEscortRank(Player const* bot);
 
 class BgTypeValue : public ManualSetValue<uint32>
 {
@@ -37,48 +47,11 @@ public:
     BgTypeValue(PlayerbotAI* botAI) : ManualSetValue<uint32>(botAI, 0, "bg type") {}
 };
 
-struct WsgTeamAssignment
-{
-    uint32 Role = 0;
-    uint8 Defenders = 0;
-    uint8 Escorts = 0;
-    uint8 EscortIndex = 0;
-    bool Escort = false;
-    bool BaseDefender = false;
-    bool Defender = false;
-    bool Attacker = false;
-    bool Returner = false;
-    bool CommittedAttack = false;
-    bool Valid = false;
-};
-
-class WsgTeamAssignmentValue : public CalculatedValue<WsgTeamAssignment>
-{
-public:
-    WsgTeamAssignmentValue(PlayerbotAI* botAI)
-        : CalculatedValue<WsgTeamAssignment>(botAI, "wsg team assignment", 2 * IN_MILLISECONDS)
-    {
-    }
-
-    WsgTeamAssignment Calculate() override;
-
-private:
-    WsgTeamAssignment FromTask(BgSide::Task const& task) const;
-
-    std::vector<ObjectGuid> _escortGuids;
-};
-
 class WsgSupportTargetValue : public CalculatedValue<ObjectGuid>
 {
 public:
     WsgSupportTargetValue(PlayerbotAI* botAI) : CalculatedValue<ObjectGuid>(botAI, "wsg support target", 250) {}
     ObjectGuid Calculate() override;
-};
-
-class BgRoleValue : public ManualSetValue<uint32>
-{
-public:
-    BgRoleValue(PlayerbotAI* botAI) : ManualSetValue<uint32>(botAI, 0, "bg role") {}
 };
 
 class BgMastersValue : public SingleCalculatedValue<std::vector<CreatureData const*>>, public Qualified

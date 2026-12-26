@@ -95,18 +95,18 @@ Planner::QuestExec::TalkSeen See(Player* bot, NewRpgInfo::DoQuest const& data, C
     bool const wordless = work.act.how == Planner::ActHow::Near || work.act.how == Planner::ActHow::Emote;
     Planner::QuestExec::TalkSeen seen;
     seen.select = talk.how == Planner::TalkHow::Select;
-    seen.helloSent = data.actedAt != 0;
-    seen.selected = data.selected;
-    seen.holdOver = data.actedAt && GetMSTimeDiffToNow(data.actedAt) >= Planner::QuestActs::HoldMs(work.act);
+    seen.helloSent = data.held.actedAt != 0;
+    seen.selected = data.held.selected;
+    seen.holdOver = data.held.actedAt && GetMSTimeDiffToNow(data.held.actedAt) >= Planner::QuestActs::HoldMs(work.act);
     if (seen.helloSent && seen.select)
     {
         // The menu the hello opened: a condition (the quest taken, an item) may hide the option
         GossipMenu const& menu = bot->PlayerTalkClass->GetGossipMenu();
         seen.optionShown =
-            menu.GetSenderGUID() == data.targetGuid && menu.GetMenuId() == talk.menu && menu.GetItem(talk.option);
-        seen.wayShown = NextPage(bot, data.targetGuid, talk).has_value();
-        seen.pages = data.useTries;
-        seen.pageRead = GetMSTimeDiffToNow(data.actedAt) >= QUEST_TALK_PAGE_MS;
+            menu.GetSenderGUID() == data.held.targetGuid && menu.GetMenuId() == talk.menu && menu.GetItem(talk.option);
+        seen.wayShown = NextPage(bot, data.held.targetGuid, talk).has_value();
+        seen.pages = data.held.useTries;
+        seen.pageRead = GetMSTimeDiffToNow(data.held.actedAt) >= QUEST_TALK_PAGE_MS;
     }
     if (!creature || !creature->IsInWorld() || !creature->IsAlive())
         return seen;
@@ -177,9 +177,9 @@ Planner::QuestExec::BeatSeen SeeBeat(Player* bot, NewRpgInfo::DoQuest const& dat
 {
     Planner::QuestExec::BeatSeen seen;
     seen.inCombat = bot->IsInCombat();
-    seen.restarts = data.useTries;
-    seen.settling = data.actedAt && GetMSTimeDiffToNow(data.actedAt) <
-                                        std::max(Planner::QuestExec::BEAT_SETTLE_MS, WorkOfPlace(data).act.holdMs);
+    seen.restarts = data.held.useTries;
+    seen.settling = data.held.actedAt && GetMSTimeDiffToNow(data.held.actedAt) <
+                                             std::max(Planner::QuestExec::BEAT_SETTLE_MS, WorkOfPlace(data).act.holdMs);
     if (!creature || !creature->IsInWorld() || !creature->IsAlive())
         return seen;
     seen.present = true;
@@ -215,15 +215,15 @@ bool NewRpgDoQuestAction::SeekTalk(NewRpgInfo::DoQuest& data, float maxYards)
     if (!entry)
         return false;
     // No talker is held yet: an area trigger's message (EngageTrigger) is no hello
-    data.actedAt = 0;
-    data.selected = false;
+    data.held.actedAt = 0;
+    data.held.selected = false;
 
     float const range = std::min(maxYards, sPlayerbotAIConfig.SightDistance);
     std::list<Creature*> creatures;
     bot->GetCreatureListWithEntryInGrid(creatures, entry, range);
     Creature* nearest = nullptr;
     float nearestYards = range;
-    std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     for (Creature* creature : creatures)
     {
         if (SkipListed(data, creature) || !OnOrder(data, creature, nodes.get()))
@@ -247,22 +247,22 @@ bool NewRpgDoQuestAction::SeekTalk(NewRpgInfo::DoQuest& data, float maxYards)
     if (!nearest)
         return false;
 
-    data.targetGuid = nearest->GetGUID();
+    data.held.targetGuid = nearest->GetGUID();
     data.askMs = 0;  // a target taken ends the look's asking (AV8c)
     ResetWalk(data);
-    data.targetPos =
+    data.held.targetPos =
         WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
-    data.engagedMs = 0;
-    data.ticking = false;
-    data.actedAt = 0;
-    data.selected = false;
-    data.useTries = 0;
+    data.held.engagedMs = 0;
+    data.held.ticking = false;
+    data.held.actedAt = 0;
+    data.held.selected = false;
+    data.held.useTries = 0;
     LOG_DEBUG("playerbots", "[New RPG] {} holds talk creature {} ({} yd) for quest {} objective {}", bot->GetName(),
-              data.targetGuid.ToString(), nearestYards, data.questId, data.objectiveIdx);
+              data.held.targetGuid.ToString(), nearestYards, data.questId, data.objectiveIdx);
     Trace(bot, "hold", "talk", nearestYards, data.questId,
           {{"entry", static_cast<float>(nearest->GetEntry())},
            {"candidates", static_cast<float>(creatures.size())},
-           {"guid", static_cast<float>(data.targetGuid.GetCounter())}});
+           {"guid", static_cast<float>(data.held.targetGuid.GetCounter())}});
     return true;
 }
 
@@ -277,46 +277,46 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
     data.lastEngage = getMSTime();
     data.chainUse.Engaged(data.questId, Planner::QuestExec::ObjectiveOf(data.place), data.lastEngage);
 
-    Unit* unit = botAI->GetUnit(data.targetGuid);
+    Unit* unit = botAI->GetUnit(data.held.targetGuid);
     Creature* creature = unit ? unit->ToCreature() : nullptr;
     TalkWork const work = WorkOfPlace(data);
     Planner::TalkCredit const& talk = work.talk;
     Planner::QuestExec::TalkSeen seen = See(bot, data, creature, work);
     TalkAct const act = Planner::QuestExec::TalkVerdict(seen);
     bool const walks = act == TalkAct::Walk && bot->GetDistance(creature) > INTERACTION_DISTANCE;
-    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, !walks, sinceLast);
-    float const entry = static_cast<float>(data.targetGuid.GetEntry());
+    Planner::QuestExec::Pursue(data.held.engagedMs, data.held.ticking, false, !walks, sinceLast);
+    float const entry = static_cast<float>(data.held.targetGuid.GetEntry());
     switch (act)
     {
         case TalkAct::Hold:
             // The act is done and its foes come: the first one there is fought, without a mark on the act's creature
-            if (data.actedAt && !work.act.foes.empty() && GetMSTimeDiffToNow(data.lastScan) >= QUEST_FOES_LOOK_MS)
+            if (data.held.actedAt && !work.act.foes.empty() && GetMSTimeDiffToNow(data.lastScan) >= QUEST_FOES_LOOK_MS)
             {
                 data.lastScan = getMSTime();
-                bool const sought = SeekTarget(data, sPlayerbotAIConfig.SightDistance);
+                bool const sought = SeekFoes(data);
                 // The look may have ended the status, and data with it
                 if (auto* const still = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data); sought && still)
                 {
-                    still->actedAt = 0;
-                    still->selected = false;
+                    still->held.actedAt = 0;
+                    still->held.selected = false;
                 }
             }
             return true;
         case TalkAct::Done:
-            if (work.act.how == Planner::ActHow::Emote && data.useTries + 1 < Planner::QuestActs::EMOTE_TRIES &&
+            if (work.act.how == Planner::ActHow::Emote && data.held.useTries + 1 < Planner::QuestActs::EMOTE_TRIES &&
                 bot->GetQuestStatus(data.questId) == QUEST_STATUS_INCOMPLETE)
             {
-                ++data.useTries;
-                data.actedAt = 0;
+                ++data.held.useTries;
+                data.held.actedAt = 0;
                 return true;
             }
-            Trace(bot, "talk_done", data.selected ? "select" : WordOf(work.act),
-                  GetMSTimeDiffToNow(data.actedAt) / 1000.0f, data.questId,
+            Trace(bot, "talk_done", data.held.selected ? "select" : WordOf(work.act),
+                  GetMSTimeDiffToNow(data.held.actedAt) / 1000.0f, data.questId,
                   {{"entry", entry},
                    {"explored", ExploredOf(bot, data.questId)},
                    {"status", static_cast<float>(bot->GetQuestStatus(data.questId))}});
             bot->PlayerTalkClass->SendCloseGossip();
-            Planner::QuestExec::Remember(data.passed, data.passedNext, data.targetGuid);
+            Planner::QuestExec::Remember(data.passed, data.passedNext, data.held.targetGuid);
             ClearTarget(data);
             return true;
         case TalkAct::NoOption:
@@ -326,10 +326,10 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
         case TalkAct::Page:
         {
             uint32 const menu = bot->PlayerTalkClass->GetGossipMenu().GetMenuId();
-            uint32 const option = NextPage(bot, data.targetGuid, talk).value_or(0);
-            NewRpgInternal::SelectOption(bot, data.targetGuid, menu, option);
-            ++data.useTries;
-            data.actedAt = getMSTime();
+            uint32 const option = NextPage(bot, data.held.targetGuid, talk).value_or(0);
+            NewRpgInternal::SelectOption(bot, data.held.targetGuid, menu, option);
+            ++data.held.useTries;
+            data.held.actedAt = getMSTime();
             Trace(bot, "talk_used", "page", creature ? bot->GetDistance(creature) : 0.0f, data.questId,
                   {{"entry", entry}, {"menu", static_cast<float>(menu)}, {"option", static_cast<float>(option)}});
             return true;
@@ -337,17 +337,17 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
         case TalkAct::Select:
         {
             // WQ6d trace: the handler's return for this select, then the log's event flag right after it
-            std::string_view const check = SelectCheck(bot, data.targetGuid, talk.option);
+            std::string_view const check = SelectCheck(bot, data.held.targetGuid, talk.option);
             float const exact = creature ? bot->GetExactDist(creature) : -1.0f;
-            NewRpgInternal::SelectOption(bot, data.targetGuid, talk.menu, talk.option);
-            data.selected = true;
-            data.actedAt = getMSTime();
+            NewRpgInternal::SelectOption(bot, data.held.targetGuid, talk.menu, talk.option);
+            data.held.selected = true;
+            data.held.actedAt = getMSTime();
             Trace(bot, "talk_used", "select", creature ? bot->GetDistance(creature) : 0.0f, data.questId,
                   {{"entry", entry},
                    {"menu", static_cast<float>(talk.menu)},
                    {"option", static_cast<float>(talk.option)}});
             Trace(bot, "talk_check", check, exact, data.questId,
-                  {{"guid", static_cast<float>(data.targetGuid.GetCounter())},
+                  {{"guid", static_cast<float>(data.held.targetGuid.GetCounter())},
                    {"alive", creature && creature->IsInWorld() && creature->IsAlive() ? 1.0f : 0.0f},
                    {"explored", ExploredOf(bot, data.questId)}});
             return true;
@@ -355,14 +355,14 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
         case TalkAct::Skip:
         case TalkAct::NoInteract:
             // Gone or busy: not remembered, so the seek takes it again once it is back or free
-            Trace(bot, "pass_over", act == TalkAct::Skip ? "gone" : "no_interact", data.engagedMs / 1000.0f,
+            Trace(bot, "pass_over", act == TalkAct::Skip ? "gone" : "no_interact", data.held.engagedMs / 1000.0f,
                   data.questId, {{"entry", entry}});
             ClearTarget(data);
             return true;
         default:
             break;
     }
-    if (Planner::QuestExec::PursuitOver(data.engagedMs))
+    if (Planner::QuestExec::PursuitOver(data.held.engagedMs))
     {
         PassOver(data, "clock");
         return true;
@@ -371,14 +371,14 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
     if (act == TalkAct::Walk)
     {
         float const reach = Planner::QuestExec::ActReach(work.act, QUEST_TALK_REACH_YARDS);
-        data.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
-                                       creature->GetPositionZ());
+        data.held.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
+                                            creature->GetPositionZ());
         // Questing-2 QS.28: within the core's own reach (the hello asks no sight) an approach that cannot end nearer
         // (a floor the mesh does not join) or ends beside it without a sight (a bird in a cage, q11460) leaves the
         // hello to that reach; farther, a failed approach passes the creature over (WalkOn)
         if (yards > INTERACTION_DISTANCE)
-            return WalkOn(data, data.targetPos, yards, true, creature->GetEntry(), reach);
-        seen.shortReach = Approach(data.targetGuid, reach) != ::GoTo::Answer::Going;
+            return WalkOn(data, data.held.targetPos, yards, true, creature->GetEntry(), reach);
+        seen.shortReach = Approach(data.held.targetGuid, reach) != ::GoTo::Answer::Going;
         if (Planner::QuestExec::TalkVerdict(seen) == TalkAct::Walk)
             return true;
     }
@@ -390,18 +390,18 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
     if (!Steering::Refuses(botAI, Steering::Raw::Turn))
         bot->SetFacingToObject(creature);
     if (work.act.how == Planner::ActHow::Emote)
-        SendTextEmote(bot, data.targetGuid, work.act.emote);
+        SendTextEmote(bot, data.held.targetGuid, work.act.emote);
     else if (work.act.how != Planner::ActHow::Near)
     {
         WorldPacket packet(CMSG_GOSSIP_HELLO, 8);
-        packet << data.targetGuid;
+        packet << data.held.targetGuid;
         bot->GetSession()->HandleGossipHelloOpcode(packet);
     }
-    data.actedAt = getMSTime();
+    data.held.actedAt = getMSTime();
     LOG_DEBUG("playerbots", "[New RPG] {} talks to {} for quest {}", bot->GetName(), creature->GetEntry(),
               data.questId);
     Trace(bot, "talk_used", WordOf(work.act), yards, data.questId,
-          {{"entry", entry}, {"guid", static_cast<float>(data.targetGuid.GetCounter())}});
+          {{"entry", entry}, {"guid", static_cast<float>(data.held.targetGuid.GetCounter())}});
     return true;
 }
 
@@ -415,7 +415,7 @@ bool NewRpgDoQuestAction::SeekBeat(NewRpgInfo::DoQuest& data, float maxYards)
     bot->GetCreatureListWithEntryInGrid(creatures, entry, range);
     Creature* nearest = nullptr;
     float nearestYards = range;
-    std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     for (Creature* creature : creatures)
     {
         if (SkipListed(data, creature) || !OnOrder(data, creature, nodes.get()) ||
@@ -431,18 +431,18 @@ bool NewRpgDoQuestAction::SeekBeat(NewRpgInfo::DoQuest& data, float maxYards)
     if (!nearest)
         return false;
 
-    data.targetGuid = nearest->GetGUID();
+    data.held.targetGuid = nearest->GetGUID();
     data.askMs = 0;  // a target taken ends the look's asking (AV8c)
     ResetWalk(data);
-    data.targetPos =
+    data.held.targetPos =
         WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
-    data.engagedMs = 0;
-    data.ticking = false;
-    data.useTries = 0;
-    data.actedAt = getMSTime();
+    data.held.engagedMs = 0;
+    data.held.ticking = false;
+    data.held.useTries = 0;
+    data.held.actedAt = getMSTime();
     Trace(bot, "hold", "beat", nearestYards, data.questId,
           {{"entry", static_cast<float>(nearest->GetEntry())},
-           {"guid", static_cast<float>(data.targetGuid.GetCounter())}});
+           {"guid", static_cast<float>(data.held.targetGuid.GetCounter())}});
     return true;
 }
 
@@ -453,21 +453,21 @@ bool NewRpgDoQuestAction::EngageBeat(NewRpgInfo::DoQuest& data)
     // until it evades) and the pursuit clock holds
     if (bot->IsInCombat())
     {
-        data.actedAt = getMSTime();  // the script's answer to the fight counts from its end
+        data.held.actedAt = getMSTime();  // the script's answer to the fight counts from its end
         return false;
     }
     uint32 const sinceLast = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : 0;
     data.lastEngage = getMSTime();
 
-    Unit* unit = botAI->GetUnit(data.targetGuid);
+    Unit* unit = botAI->GetUnit(data.held.targetGuid);
     Creature* creature = unit ? unit->ToCreature() : nullptr;
     Planner::QuestExec::BeatSeen const seen = SeeBeat(bot, data, creature);
     BeatAct const act = Planner::QuestExec::BeatVerdict(seen);
-    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, act != BeatAct::Walk, sinceLast);
-    float const entry = static_cast<float>(data.targetGuid.GetEntry());
+    Planner::QuestExec::Pursue(data.held.engagedMs, data.held.ticking, false, act != BeatAct::Walk, sinceLast);
+    float const entry = static_cast<float>(data.held.targetGuid.GetEntry());
     if (act == BeatAct::Skip)
     {
-        Trace(bot, "pass_over", "gone", data.engagedMs / 1000.0f, data.questId, {{"entry", entry}});
+        Trace(bot, "pass_over", "gone", data.held.engagedMs / 1000.0f, data.questId, {{"entry", entry}});
         ClearTarget(data);
         return true;
     }
@@ -478,7 +478,7 @@ bool NewRpgDoQuestAction::EngageBeat(NewRpgInfo::DoQuest& data)
     }
     // Its tries bound the take, which a long wait at the giver leaves its turn
     if (act != BeatAct::Restart &&
-        Planner::QuestExec::PursuitOver(data.engagedMs,
+        Planner::QuestExec::PursuitOver(data.held.engagedMs,
                                         seen.away ? Planner::QuestExec::BEAT_AWAY_MS : Planner::QuestExec::PURSUIT_MS))
     {
         PassOver(data, "clock");
@@ -489,9 +489,9 @@ bool NewRpgDoQuestAction::EngageBeat(NewRpgInfo::DoQuest& data)
     float const yards = bot->GetDistance(creature);
     if (act == BeatAct::Walk)
     {
-        data.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
-                                       creature->GetPositionZ());
-        return WalkOn(data, data.targetPos, yards, true, creature->GetEntry(), QUEST_TALK_REACH_YARDS);
+        data.held.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
+                                            creature->GetPositionZ());
+        return WalkOn(data, data.held.targetPos, yards, true, creature->GetEntry(), QUEST_TALK_REACH_YARDS);
     }
 
     // Friendly and idle in reach: the quest taken again, which turns the giver on the bot (QU.10)
@@ -501,13 +501,13 @@ bool NewRpgDoQuestAction::EngageBeat(NewRpgInfo::DoQuest& data)
     if (!Steering::Refuses(botAI, Steering::Raw::Turn))
         bot->SetFacingToObject(creature);
     Quest const* quest = sObjectMgr->GetQuestTemplate(data.questId);
-    char const* const refusal = quest ? RestartRefusal(quest, data.targetGuid) : nullptr;
-    bool const taken = quest && !refusal && RestartQuest(quest, data.targetGuid);
-    ++data.useTries;
-    data.actedAt = getMSTime();
+    char const* const refusal = quest ? RestartRefusal(quest, data.held.targetGuid) : nullptr;
+    bool const taken = quest && !refusal && RestartQuest(quest, data.held.targetGuid);
+    ++data.held.useTries;
+    data.held.actedAt = getMSTime();
     bool const held = bot->GetQuestStatus(data.questId) != QUEST_STATUS_NONE;
     Trace(bot, "beat", taken ? "restart" : (!held ? "lost" : (refusal ? refusal : "refused")), yards, data.questId,
-          {{"entry", entry}, {"restarts", static_cast<float>(data.useTries)}});
+          {{"entry", entry}, {"restarts", static_cast<float>(data.held.useTries)}});
     return true;
 }
 

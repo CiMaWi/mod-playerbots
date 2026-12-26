@@ -410,6 +410,11 @@ struct Situation
     // keeps to the safe area it stands in, the errands' test (Planner SafeWalk). The map thread sets it with the bot's
     // facts copied in; the route's build calls it (GoalRoute::Build), a sick bot's route then holds only such visits
     std::function<bool(std::uint32_t, float, float, std::uint32_t, std::uint32_t)> sickSafePlace;
+    // CN.74: the quest the bot was told to do (GoalApply::OnlyQuestOf): the plan's route holds that quest alone, by the
+    // rules of every quest (GoalRoute::ListNeeds); 0: none
+    std::uint32_t onlyQuest{0};
+    // CN.79 (GoalApply::TriedQuestOf): the quest a test ordered, worked although listed as impossible; 0: none
+    std::uint32_t triedQuest{0};
     std::uint64_t reserveCopper{0};  // upkeep's reserve (NeedGoalBridge, WU16), unscaled: the model scales it by thrift
     std::uint64_t shortfallCopper{0};  // upkeep's shortfall against its reserve; 0 = none
     // PN32: what a stop's bag purchase keeps back (NeedGoalBridge, UpkeepNeeds::MarketKept), thrift already in it
@@ -443,6 +448,7 @@ struct Situation
     std::uint8_t specRoles{0};
     bool dead{false};
     bool joinsForced{false};
+    bool objectivesForced{false};  // a test's objectives: an area no rule refuses is chosen before any other goal
     // Strength SG7 (SG.5): the plan is asked at a checkpoint whose strength choice no plan has made yet
     // (GoalApply::BotGoals::strengthDue); strength is chosen only then
     bool strengthAsked{false};

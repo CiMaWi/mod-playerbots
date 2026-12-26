@@ -8,6 +8,7 @@
 
 #include <algorithm>
 
+#include "BotSkill.h"
 #include "ComboFinishRules.h"
 #include "EstimatedLifetimeValue.h"
 #include "GenericTriggers.h"
@@ -27,7 +28,8 @@ constexpr int32 HUNGER_FOR_BLOOD_RENEW_MS = 5 * IN_MILLISECONDS;
 
 bool RuptureForHungerTrigger::IsActive()
 {
-    if (!bot->HasSpell(SPELL_HUNGER_FOR_BLOOD))
+    // Nobody bleeds a target for a buff that is overlooked (VS18a)
+    if (!bot->HasSpell(SPELL_HUNGER_FOR_BLOOD) || botAI->GetBotSkill().Overlooks(Overlook::Kind::Upkeep))
         return false;
 
     Aura const* hunger = bot->GetAura(SPELL_HUNGER_FOR_BLOOD_AURA, bot->GetGUID());
@@ -89,6 +91,9 @@ bool KnivesNotDueTrigger::IsActive() { return !botAI->HasStrategy("aoe", BOT_STA
 bool SlicePointsTrigger::IsActive()
 {
     Unit* const target = AI_VALUE(Unit*, "current target");
+    // Stealthed before a player, the energy is the opener's
+    if (target && target->IsPlayer() && bot->HasStealthAura())
+        return false;
     ComboFinishRules::SliceFacts facts;
     facts.hasTarget = target != nullptr;
     if (target)

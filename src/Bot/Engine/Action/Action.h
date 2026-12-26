@@ -10,6 +10,7 @@
 #include "AiObject.h"
 #include "Event.h"
 #include "NameIds.h"
+#include "ReactionAnswerTypes.h"
 #include "Value.h"
 
 class PlayerbotAI;
@@ -20,8 +21,9 @@ class NextAction
 {
 public:
     // fresh: a spec table row's push, kept only for the tick it was pushed in (Queue::RemoveExpired)
-    NextAction(std::string const name, float relevance = 0.0f, bool fresh = false)
-        : relevance(relevance), name(name), fresh(fresh)  // name after relevance - whipowill
+    // row: the spec table row that pushes it (its place in the table), -1 for every other push
+    NextAction(std::string const name, float relevance = 0.0f, bool fresh = false, int16 row = -1)
+        : relevance(relevance), name(name), fresh(fresh), row(row)  // name after relevance - whipowill
     {
     }
 
@@ -35,6 +37,7 @@ public:
     }
     float getRelevance() { return relevance; }
     bool isFresh() const { return fresh; }
+    int16 getRow() const { return row; }
 
     static std::vector<NextAction> merge(std::vector<NextAction> const& what, std::vector<NextAction> const& with)
     {
@@ -57,6 +60,7 @@ private:
     float relevance;
     std::string name;
     bool fresh;
+    int16 row;
     mutable uint32 id = 0;
 };
 
@@ -123,6 +127,13 @@ public:
     PerformanceData* perfRow = nullptr;
     PerformanceData const* perfRowParent = nullptr;
 
+    // The name the context made the action under, as the table rows and the nodes say it; getName() can be another one
+    // ("hamstring" calls itself "hamstring on snare target"). Empty for an action no context made
+    std::string registeredName;
+
+    // Skill-reaction VS14: what the action answers, kept by SkillAnswers::Of
+    KeptAnswer keptAnswer;
+
 protected:
     void SetDuration(uint32 inDuration) { duration = inDuration; }
     bool verbose;
@@ -166,11 +177,18 @@ public:
     {
         name = from.name;
         id = from.id;
+        row = -1;
+        keptRow = -1;
         action = nullptr;
         continuers = from.continuers;
         alternatives = from.alternatives;
         prerequisites = from.prerequisites;
     }
+
+    // The spec table row whose push gave the queued action its relevance, and the one of its kept relevance (the
+    // queue merges them with the relevances, spec::Merge); -1 for no row. The node carries them from push to press
+    int16 row = -1;
+    int16 keptRow = -1;
 
     // The node's own lists, without the action's (the names check reads them with no action set)
     std::vector<NextAction> const& ownContinuers() const { return continuers; }

@@ -32,6 +32,7 @@ struct Order
     PlaceId Place = NO_PLACE;
     Point At;
     int Number = 1;
+    std::optional<float> Height = std::nullopt;  // of At; none for a spot of the map's
 };
 
 class OrderBook
@@ -239,6 +240,7 @@ private:
         task.Key = key;
         Member const* const person = PersonOf(state, order.From);
         task.At = order.Kind == OrderKind::WithMe && person ? person->At : order.At;
+        task.Height = order.Kind == OrderKind::WithMe ? std::nullopt : order.Height;
         task.End = TaskEnd::PlaceLost;
         tasks.push_back(std::move(task));
         return tasks.back();

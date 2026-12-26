@@ -101,9 +101,9 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked, 
     // the distance to its aim as the executor measures it), while its executor runs (the bot's rpg strategy); grind
     // keeps what attacks the bot (above)
     NewRpgInfo::DoQuest const* const quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    bool const onOrder = quest && quest->order;
+    bool const onOrder = quest != nullptr;
     if (onOrder &&
-        Planner::QuestFieldExec::ChoosesFights(*quest->order, bot->GetMapId(), bot->GetDistance(quest->pos)) &&
+        Planner::QuestFieldExec::ChoosesFights(quest->order, bot->GetMapId(), bot->GetDistance(quest->pos)) &&
         botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
         return nullptr;
 

@@ -20,8 +20,6 @@ CURE_PARTY_TRIGGER(DispelMagicPartyMemberTrigger, "dispel magic", DISPEL_MAGIC);
 CURE_TRIGGER(CureDiseaseTrigger, "cure disease", DISPEL_DISEASE);
 CURE_PARTY_TRIGGER(PartyMemberCureDiseaseTrigger, "cure disease", DISPEL_DISEASE);
 BUFF_TRIGGER_A(InnerFireTrigger, "inner fire");
-INTERRUPT_TRIGGER(SilenceTrigger, "silence");
-INTERRUPT_HEALER_TRIGGER(SilenceEnemyHealerTrigger, "silence");
 
 // KC.56: the solo tables' damage rows are due at or above the medium-mana line or in Shadowform
 // (priest::SpendsOnDamage); one aura check and one power read

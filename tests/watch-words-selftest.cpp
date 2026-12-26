@@ -13,6 +13,7 @@
 
 #include "AwarenessRules.h"
 #include "FightShiftRules.h"
+#include "GoalTypes.h"
 #include "QuestOrderTypes.h"
 #include "SteeringRules.h"
 #include "TravelLegRules.h"
@@ -472,6 +473,11 @@ int main()
     }
     std::set<std::string> const classQuest = GoalReasons("src/Ai/World/Rpg/ClassQuestRules.h");
     reasons.insert(classQuest.begin(), classQuest.end());
+    // The errand's words come from its purpose list
+    using Planner::Goals::ErrandPurpose;
+    for (int value = static_cast<int>(ErrandPurpose::None) + 1; value < static_cast<int>(ErrandPurpose::Count); ++value)
+        reasons.insert(Planner::Goals::PurposeWord(static_cast<ErrandPurpose>(value)));
+    reasons.insert(Planner::Goals::PurposeWord(ErrandPurpose::BagsFull, true));
     Check(reasons.size() >= 25, "the goal reasons are read: " + std::to_string(reasons.size()));
     Check(reasons.count("class_quest") && reasons.count("income") && reasons.count("bags_full"),
           "constants, locals and conditions are read");

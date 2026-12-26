@@ -17,6 +17,7 @@
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
+#include "ArenaTeamScript.h"
 #include "BotArenaTeams.h"
 #include "BotProfileMgr.h"
 #include "CharacterCache.h"
@@ -151,6 +152,14 @@ char const* ArenaRecruit::ResultName(RecruitResult result)
     }
 
     return "?";
+}
+
+bool ArenaRecruit::MayInvite(Player* inviter, Player* target, uint32 targetTeamId)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("ArenaRecruit::MayInvite");
+    return sPlayerbotAIConfig.ArenaRecruitOptions.Enable && IsRealPlayer(inviter) &&
+           sRandomPlayerbotMgr.IsRandomBot(target) &&
+           BotArenaTeams::Instance().PurposeOf(targetTeamId) != ArenaTeamPurpose::None;
 }
 
 void ArenaRecruit::ProcessInvite(ObjectGuid botGuid, ObjectGuid inviterGuid)
@@ -357,3 +366,16 @@ bool ArenaRecruit::HandleRecruitCommand(ChatHandler* handler, char const* args)
         input.loyal ? "yes" : "no", ResultName(result));
     return true;
 }
+
+class ArenaRecruitScript : public ArenaTeamScript
+{
+public:
+    ArenaRecruitScript() : ArenaTeamScript("ArenaRecruitScript", {ARENATEAMHOOK_CAN_INVITE_TEAM_MEMBER}) {}
+
+    bool CanInviteTeamMember(Player* inviter, Player* target, uint32 targetTeamId) override
+    {
+        return ArenaRecruit::MayInvite(inviter, target, targetTeamId);
+    }
+};
+
+void AddSC_arena_recruit() { new ArenaRecruitScript(); }

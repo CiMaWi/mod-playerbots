@@ -26,7 +26,7 @@ namespace QuestFailRows
 constexpr std::uint32_t MINUTE_MS = 60 * 1000;
 constexpr std::uint32_t LIMIT_MS = 10 * MINUTE_MS;       // ordered work without a credit before the first row
 constexpr std::uint32_t SHORT_LIMIT_MS = 2 * MINUTE_MS;  // under the test constraint shortgiveup
-// A pause between two ticks of the quest counts this much at most (as Pursuit::CLOCK_GAP_MS): a fight, a rest, a trip
+// A pause between two ticks of the quest counts this much at most (as QuestExec::CLOCK_GAP_MS): a fight, a rest, a trip
 // or time off the orders adds at most this, never its length
 constexpr std::uint32_t GAP_MS = 5000;
 constexpr std::int64_t SHARE_STEP = 1000;  // the QuestAbandon amount: (share + 1) x 1000 + the quest's level

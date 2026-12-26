@@ -32,12 +32,17 @@ struct Reaction
         duration = 0U;
         breakWhy = CastBreak::Reason::None;
         byPet = false;
+        row = -1;
     }
 
     bool Update(uint32 elapsed);
 
     void SetAction(Action* inAction);
     Action* GetAction() const { return action; }
+
+    // The spec table row whose push this is (ActionNode::row)
+    void SetRow(int16 tableRow) { row = tableRow; }
+    int16 Row() const { return row; }
 
     void SetEvent(Event const& inEvent) { event = Event(inEvent); }
     Event& GetEvent() { return event; }
@@ -66,6 +71,7 @@ private:
     Event event;
     Action* action = nullptr;
     uint32 duration = 0U;
+    int16 row = -1;
     CastBreak::Reason breakWhy = CastBreak::Reason::None;
     bool byPet = false;  // the pet casts the answer: traced as a cast reaction, breaks nothing (CF.90)
 };

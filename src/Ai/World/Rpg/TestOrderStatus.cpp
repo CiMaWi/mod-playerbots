@@ -28,7 +28,6 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "QuestDef.h"
-#include "QuestPlaceRules.h"
 #include "TestConstraintStates.h"
 #include "TestOrders.h"
 #include "TravelMgr.h"
@@ -36,55 +35,13 @@
 namespace
 {
 // `route start` (tests, WT64e): a status started at the order's place with what its own pick would give it. grind,
-// camp: the spot; quest: the quest in the bot's log, its first open objective at the place; gather: the node's spawn;
-// pvp: the capture point's object entry, or a load's source object for one delivery (0: the area of the place's zone);
-// flight: the bot's nearest flight master, which must be the order's (the case starts the bot at that master's town),
-// and one of its flights; vendor, trainer, banker, mail, auction, guildbank: an errand trip of one stop; wander_npc,
-// roam: no place (the status picks around the bot's start); fish: a fishing trip at the place, the entry its minutes
-// (0: Fish::TRIP_MINUTES)
-constexpr char const* STATUS_WORDS[] = {"grind",   "camp",      "quest",      "gather", "pvp",
-                                        "flight",  "vendor",    "trainer",    "banker", "mail",
-                                        "auction", "guildbank", "wander_npc", "roam",   "fish"};
-
-int32 FirstOpenObjective(Player* bot, Quest const* quest)
-{
-    QuestStatusData const& status = bot->getQuestStatusMap().at(quest->GetQuestId());
-    for (int32 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)
-        if (status.CreatureOrGOCount[i] < quest->RequiredNpcOrGoCount[i])
-            return i;
-    for (int32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
-        if (status.ItemCount[i] < quest->RequiredItemCount[i])
-            return QUEST_OBJECTIVES_COUNT + i;
-    return 0;
-}
-
-// The quest-log slot of the open objective whose place lies nearest the order's place (WT64b: the destination's
-// objective, where the first open one sent the status to a place it then replaced); the first open one where the
-// quest index knows no place for the quest
-int32 ObjectiveAt(Player* bot, Quest const* quest, WorldPosition const& dest)
-{
-    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
-    Planner::QuestRecord const* const record = index ? index->Find(quest->GetQuestId()) : nullptr;
-    if (!record || bot->GetQuestStatus(quest->GetQuestId()) != QUEST_STATUS_INCOMPLETE)
-        return FirstOpenObjective(bot, quest);
-    QuestStatusData const& progress = bot->getQuestStatusMap().at(quest->GetQuestId());
-    auto const open = [quest, &progress](int32 slot)
-    {
-        if (slot >= 0 && slot < QUEST_OBJECTIVES_COUNT)
-            return quest->RequiredNpcOrGo[slot] != 0 &&
-                   progress.CreatureOrGOCount[slot] < quest->RequiredNpcOrGoCount[slot];
-        int32 const item = slot - QUEST_OBJECTIVES_COUNT;
-        return item >= 0 && item < QUEST_ITEM_OBJECTIVES_COUNT && quest->RequiredItemId[item] != 0 &&
-               progress.ItemCount[item] < quest->RequiredItemCount[item];
-    };
-    auto const hasSkill = [bot](uint16 skill, uint16 rank) { return bot->GetSkillValue(skill) >= rank; };
-    // Nearest first from the order's place
-    for (Planner::QuestPlaces::Place const& place : Planner::QuestPlaces::OpenPlaces(
-             *record, dest.GetMapId(), dest.GetPositionX(), dest.GetPositionY(), static_cast<uint8>(bot->GetTeamId()),
-             open, hasSkill, Planner::QuestPlaces::Skip{}))
-        return record->objectives[place.objective].poiIndex;
-    return FirstOpenObjective(bot, quest);
-}
+// camp: the spot; gather: the node's spawn; pvp: the capture point's object entry, or a load's source object for one
+// delivery (0: the area of the place's zone); flight: the bot's nearest flight master, which must be the order's (the
+// case starts the bot at that master's town), and one of its flights; vendor, trainer, banker, mail, auction,
+// guildbank: an errand trip of one stop; wander_npc, roam: no place (the status picks around the bot's start); fish: a
+// fishing trip at the place, the entry its minutes (0: Fish::TRIP_MINUTES)
+constexpr char const* STATUS_WORDS[] = {"grind",  "camp", "gather",  "pvp",       "flight",     "vendor", "trainer",
+                                        "banker", "mail", "auction", "guildbank", "wander_npc", "roam",   "fish"};
 
 std::optional<NewRpgInfo::RpgData> OrderedStatus(Player* bot, TravelOrder const& order, char const*& refusal)
 {
@@ -120,20 +77,6 @@ std::optional<NewRpgInfo::RpgData> OrderedStatus(Player* bot, TravelOrder const&
     }
     if (word == "fish")
         return NewRpgInfo::DoFish{.shore = order.dest, .planMs = order.entry * MINUTE * IN_MILLISECONDS};
-    if (word == "quest")
-    {
-        Quest const* quest = sObjectMgr->GetQuestTemplate(order.entry);
-        QuestStatus const questStatus = bot->GetQuestStatus(order.entry);
-        if (!quest || (questStatus != QUEST_STATUS_INCOMPLETE && questStatus != QUEST_STATUS_COMPLETE))
-        {
-            refusal = "the quest is not in the log";
-            return std::nullopt;
-        }
-        return NewRpgInfo::DoQuest{.quest = quest,
-                                   .questId = order.entry,
-                                   .objectiveIdx = ObjectiveAt(bot, quest, order.dest),
-                                   .pos = order.dest};
-    }
     if (word == "flight")
     {
         auto const* info = sTravelMgr.GetNearestFlightMasterInfo(bot);

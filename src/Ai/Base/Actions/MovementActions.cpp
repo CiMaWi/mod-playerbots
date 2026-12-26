@@ -16,6 +16,7 @@
 #include "ArenaStart.h"
 #include "Battleground.h"
 #include "BattlegroundDS.h"
+#include "BotMotion.h"
 #include "BotTactics.h"
 #include "BotTravel.h"
 #include "CheckMountStateAction.h"
@@ -125,6 +126,33 @@ void OrderGroundPoint(MotionMaster& mm, Player& bot, float x, float y, float z, 
     else
         mm.MovePoint(0, x, y, z, forced, 0.0f, 0.0f, true, false);
 }
+
+BotMotionRules::Order PlaceOrder(BotMotionRules::Word word, float x, float y, float z, MovementPriority priority)
+{
+    BotMotionRules::Order order;
+    order.word = word;
+    order.place = {x, y, z};
+    order.priority = priority;
+    return order;
+}
+
+BotMotionRules::Order UnitOrder(BotMotionRules::Word word, WorldObject const* target, float distance, float angle)
+{
+    BotMotionRules::Order order;
+    order.word = word;
+    order.target = target ? target->GetGUID().GetRawValue() : 0;
+    order.distance = distance;
+    order.angle = angle;
+    return order;
+}
+
+// Tells the door what a wrapper launched (BotMotion.h), after the launch: the order's number is then the new one
+void NoteLaunch(PlayerbotAI* botAI, MovementAction& action, Unit const& mover, BotMotionRules::Order order)
+{
+    order.owner = BotMotionRules::Owner::Action;
+    order.kind = action.WalkKind();
+    BotMotion::NoteLaunch(botAI, mover, order, action.getName());
+}
 }  // namespace
 
 MovementAction::MovementAction(PlayerbotAI* botAI, std::string const name) : Action(botAI, name)
@@ -166,6 +194,7 @@ bool MovementAction::JumpTo(uint32 mapId, float x, float y, float z, MovementPri
     MotionMaster& mm = *bot->GetMotionMaster();
     mm.Clear();
     mm.MoveJump(x, y, z, speed, speed, 1);
+    NoteLaunch(botAI, *this, *bot, PlaceOrder(BotMotionRules::Word::Jump, x, y, z, priority));
     AI_VALUE(LastMovement&, "last movement").Set(mapId, x, y, z, bot->GetOrientation(), 1000, priority);
     return true;
 }
@@ -353,6 +382,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         {
             Steering::NoteMade(botAI, WalkKind());
             DoMovePoint(vehicleBase, x, y, z, generatePath, backwards);
+            NoteLaunch(botAI, *this, *vehicleBase, PlaceOrder(BotMotionRules::Word::Move, x, y, z, priority));
             float speed = backwards ? vehicleBase->GetSpeed(MOVE_RUN_BACK) : vehicleBase->GetSpeed(MOVE_RUN);
             float delay = IN_MILLISECONDS * (distance / speed);
             if (lessDelay)
@@ -377,6 +407,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
 
             Steering::NoteMade(botAI, WalkKind());
             DoMovePoint(bot, x, y, z, generatePath, backwards, ownWay);
+            NoteLaunch(botAI, *this, *bot, PlaceOrder(BotMotionRules::Word::Move, x, y, z, priority));
             float delay = IN_MILLISECONDS * MoveDelay(distance, backwards);
             if (lessDelay)
             {
@@ -424,6 +455,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
 
             Steering::NoteMade(botAI, WalkKind());
             DoMovePoint(bot, x, y, modifiedZ, generatePath, backwards, way);
+            NoteLaunch(botAI, *this, *bot, PlaceOrder(BotMotionRules::Word::Move, x, y, modifiedZ, priority));
             float delay = IN_MILLISECONDS * MoveDelay(distance, backwards);
             if (lessDelay)
             {
@@ -1088,6 +1120,7 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         bot->GetMotionMaster()->Clear();
 
     bot->GetMotionMaster()->MoveFollow(target, distance, angle);
+    NoteLaunch(botAI, *this, *bot, UnitOrder(BotMotionRules::Word::Follow, target, distance, angle));
     return true;
 }
 
@@ -1109,6 +1142,7 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance)
         Steering::NoteMade(botAI, WalkKind());
         // vehicle->GetMotionMaster()->Clear();
         vehicle->GetBase()->GetMotionMaster()->MoveChase((Unit*)obj, 30.0f);
+        NoteLaunch(botAI, *this, *vehicle->GetBase(), UnitOrder(BotMotionRules::Word::Chase, obj, 30.0f, 0.0f));
         return true;
     }
 
@@ -1122,6 +1156,7 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance)
 
     // bot->GetMotionMaster()->Clear();
     bot->GetMotionMaster()->MoveChase((Unit*)obj, distance);
+    NoteLaunch(botAI, *this, *bot, UnitOrder(BotMotionRules::Word::Chase, obj, distance, 0.0f));
 
     // TODO shouldnt this use "last movement" value?
     WaitForReach(bot->GetExactDist2d(obj) - distance);
@@ -2276,7 +2311,12 @@ bool SetFacingTargetAction::isUseful()
 
     // The door turns nobody towards an enemy player the bot cannot see (VP24): the action would take every check for
     // nothing and keep the lower rows out
-    if (IsHiddenEnemyPlayer(bot, AI_VALUE(Unit*, "current target")))
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    if (IsHiddenEnemyPlayer(bot, target))
+        return false;
+
+    // A turn under way to the target goes on by itself (NaturalTurnRunsTo)
+    if (NaturalTurnRunsTo(botAI, target))
         return false;
 
     return !bot->isMoving() || !sPlayerbotAIConfig.NaturalFacing.Enable;

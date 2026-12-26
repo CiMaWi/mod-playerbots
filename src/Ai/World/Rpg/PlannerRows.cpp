@@ -691,16 +691,16 @@ namespace
 // plan writes reason `no_nodes`: no route is built and no field order given
 constexpr std::size_t ROUTE_ROW_QUESTS = 2;
 
-void LogFirstStop(Player* bot, GoalApply::RouteGoal const& held, Goals::RoutePlan const& route, bool interlude)
+void LogFirstStop(Player* bot, GoalApply::PlanLook const& look, Goals::RoutePlan const& route, bool interlude)
 {
     // An errand holds the slot (PW10): the plan is only the quest goal's candidate and the order is planned again at
     // the errand's end, so its first stop is no route taken
-    // Planner-5 PY17a: the first order the route gives (RouteGoal::given), which is not its front when the memory or
-    // the log passes the front over
-    if (interlude || !held.given || held.given > route.orders.size() || held.farOrder)
+    // Planner-5 PY17a: the first order the route gives (PlanLook::given), which is not its front when the memory or
+    // the log passes the front over; none while a far goal goes on
+    if (interlude || !look.given)
         return;
-    QuestOrder const& first = route.orders[held.given - 1];
-    if (first.word == QuestOrderWord::Way || first.expected.empty() || held.goesOn)
+    QuestOrder const& first = route.orders[look.given - 1];
+    if (first.word == QuestOrderWord::Way || first.expected.empty() || look.goesOn)
         return;
     QuestOrderNeed need = first.expected.front();
     char const* choice = need.objective == ORDER_HAND_IN ? "first_hand_in" : "first_take";
@@ -714,7 +714,7 @@ void LogFirstStop(Player* bot, GoalApply::RouteGoal const& held, Goals::RoutePla
                 break;
             }
     }
-    std::uint8_t const tie = held.given == 1 ? route.tie : 0;  // the tie is the front's
+    std::uint8_t const tie = look.given == 1 ? route.tie : 0;  // the tie is the front's
     std::string reason = NodeRoute::TIE_WORDS[tie];
     if (tie && route.tieService)
         reason = std::string("need_") + WorldTravel::ErrandKindName(route.tieService->Kind);
@@ -723,7 +723,7 @@ void LogFirstStop(Player* bot, GoalApply::RouteGoal const& held, Goals::RoutePla
 }
 }  // namespace
 
-void LogRoute(Player* bot, GoalApply::RouteGoal const& held, Goals::GoalPlan const& plan, bool interlude)
+void LogRoute(Player* bot, GoalApply::PlanLook const& look, Goals::GoalPlan const& plan, bool interlude)
 {
     Goals::RoutePlan const& route = plan.route;
     if (!route.walkCalls)
@@ -756,6 +756,6 @@ void LogRoute(Player* bot, GoalApply::RouteGoal const& held, Goals::GoalPlan con
                            WorldTravel::ErrandKindName(route.tieService->Kind), route.tieServiceYards,
                            {{"entry", static_cast<float>(route.tieService->Entry)},
                             {"node", route.orders.empty() ? 0.0f : static_cast<float>(route.orders.front().node)}});
-    LogFirstStop(bot, held, route, interlude);
+    LogFirstStop(bot, look, route, interlude);
 }
 }  // namespace Planner

@@ -14,7 +14,6 @@
 #include "NewRpgInfo.h"
 #include "ObjectiveMemory.h"
 #include "PlannerBotState.h"
-#include "PursuitTypes.h"
 #include "RpgMemos.h"
 
 // The feature state of one bot. PlayerbotAI owns it and hands out references to its parts (ai->rpgInfo, ai->bankMail
@@ -36,7 +35,6 @@ struct BotRpgState
     CombatTally::PowerGate powerGate;
     RpgMemos rpgMemos;
     Objectives::Memory objectiveMemory;
-    Pursuit::Clocks pursuitClocks;
     EngineRules::Memory engineMemory;
     EngineRules::DropMarks engineDropMarks;
 };

@@ -33,13 +33,13 @@ bool NewRpgDoQuestAction::EndsInDanger(NewRpgInfo::DoQuest& data)
 {
     if (bot->IsInCombat())
         return false;
-    Planner::QuestOrderRun& run = *data.order;
+    Planner::QuestOrderRun& run = data.order;
     // Awareness AS18c (AS.33, AS.55, AV.41): the walk found no way round a creature: the order's own walk
     // (QuestFieldExec::OwnsGiveUp, Steering::TakeBlocked), or the end of the order's trip, which replanned by itself
     // first (RpgStatus::TakeTripBlocked); the order ends `danger`, awareness's `way_blocked`
     std::vector<BlockedWay::Spot> shut;
     HeldTrip const* const trip = botAI->GetTravel().Trip();
-    bool const walksToTarget = !data.targetGuid.IsEmpty() && data.walkToTarget && data.walkDest != WorldPosition();
+    bool const walksToTarget = !data.held.targetGuid.IsEmpty() && data.walkToTarget && data.walkDest != WorldPosition();
     bool const blocked = (Planner::QuestFieldExec::OwnsGiveUp(trip, trip && trip->aside, walksToTarget) &&
                           Steering::TakeBlocked(botAI, nullptr, &shut)) ||
                          (!trip && RpgStatus::TakeTripBlocked(botAI));
@@ -55,7 +55,7 @@ bool NewRpgDoQuestAction::EndsInDanger(NewRpgInfo::DoQuest& data)
         }
         botAI->GetTravel().NoteBlocked(shut);
         // a held target's every walk is to it, the one its attack ordered too
-        bool const toTarget = !data.targetGuid.IsEmpty();
+        bool const toTarget = !data.held.targetGuid.IsEmpty();
         WorldPosition const aim =
             run.waitSpot ? WorldPosition(run.order.mapId, run.waitX, run.waitY, run.waitZ) : data.pos;
         float const pointYards =

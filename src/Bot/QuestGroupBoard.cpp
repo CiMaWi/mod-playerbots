@@ -374,6 +374,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                     share.route = published->shares[i];
                     share.version = published->version;
                     own.shared = true;
+                    own.askedStop = published->stopNumber;
                     own.askedAway = (published->away >> i) & 1;
                 }
         }
@@ -642,7 +643,11 @@ void QuestGroupBoard::Publish(uint32 group, uint64 job, uint64 token, bool movin
     // or the wait or the bound is over, and its own first stop is held when none is; an end that holds no new stop (the
     // plan leads to the stop just left: its job was asked before that end) asks the next plan
     // WS18g: a service stop in front is a visit on the way; the hold reads the stop behind it
+    // CN.71: with a visit in front for a lesson alone, no stop is held until a later plan has none
     Planner::QuestOrder const* first = nullptr;
+    bool const lesson = published->route && !published->route->orders.empty() &&
+                        published->route->orders.front().stop == Planner::QuestStopKind::Service &&
+                        !published->route->orders.front().urgent;
     if (published->route)
         if (size_t const at = FirstStop(published->route->orders); at < published->route->orders.size())
             first = &published->route->orders[at];
@@ -651,8 +656,11 @@ void QuestGroupBoard::Publish(uint32 group, uint64 job, uint64 token, bool movin
         ++entry.gaveWay;
     Planner::QuestGroupRules::Hold::Change const change =
         entry.stop.hold.Plan(first, published->presentWork, published->awayWork, std::max<uint32>(getMSTime(), 1),
-                             published->tuning, !moving);
-    State::EndStop(entry, change, !change.taken);
+                             published->tuning, !moving, lesson);
+    // A lesson visit that ends the stop is the next plan itself
+    State::EndStop(entry, change,
+                   !change.taken && !(lesson && change.ended == Planner::QuestGroupRules::StopEnd::Done));
+    entry.stopTurns += change.turned ? 1 : 0;
     if (change.taken)
     {
         if (first && first->stop == Planner::QuestStopKind::Far)
@@ -660,6 +668,9 @@ void QuestGroupBoard::Publish(uint32 group, uint64 job, uint64 token, bool movin
         else
             entry.stop.heldFar.reset();
     }
+    // A plan asked before its stop was over leads to the stop just left: that one's number
+    bool const late = first && !lesson && !entry.stop.hold.Held().node;
+    published->stopNumber = entry.stopEnds + entry.stopTurns + (late ? 0 : 1);
     if (change.reopened)
         ++entry.inputSeq;  // the stop left is open again: the next plan may lead there
     if (moving)
@@ -1053,19 +1064,21 @@ void QuestGroupBoard::NoteServiceFailed(uint64 member, uint32 entry)
     ++group->inputSeq;
 }
 
-bool QuestGroupBoard::ReadShare(uint64 member) const
+uint64 QuestGroupBoard::ReadShare(uint64 member) const
 {
     if (!_members.load(std::memory_order_relaxed))
-        return false;
+        return 0;
     std::lock_guard<std::mutex> lock(_state->mutex);
     auto const group = _state->memberGroup.find(member);
     if (group == _state->memberGroup.end())
-        return false;
+        return 0;
     auto const found = _state->groups.find(group->second);
     if (found == _state->groups.end())
-        return false;
+        return 0;
     auto const own = found->second.members.find(member);
-    return own != found->second.members.end() && own->second.shared;
+    if (own == found->second.members.end() || !own->second.shared)
+        return 0;
+    return uint64(group->second) << 32 | own->second.askedStop;
 }
 
 void QuestGroupBoard::Forget(uint32 group, uint32 code)

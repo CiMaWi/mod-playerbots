@@ -34,20 +34,6 @@ bool IsOneOf(uint32 const (&ids)[N], uint32 id)
 {
     return std::find(std::begin(ids), std::end(ids), id) != std::end(ids);
 }
-
-// The totem items a spell names, as the core's Spell::CheckItems asks for them (a relic serves a totem category)
-bool HasTotemItems(Player* bot, SpellInfo const& spellInfo)
-{
-    for (uint32 const item : spellInfo.Totem)
-        if (item && !bot->HasItemCount(item))
-            return false;
-
-    for (uint32 const category : spellInfo.TotemCategory)
-        if (category && !bot->HasItemTotemCategory(category))
-            return false;
-
-    return true;
-}
 }  // namespace
 
 bool MainHandWeaponNoImbueTrigger::IsActive()
@@ -156,34 +142,52 @@ bool SpiritWalkTrigger::IsActive()
     return false;
 }
 
+// The tools a totem spell needs (the core's Spell::CheckItems): the class quests' items, or a relic that serves as them
+static bool HasTotemTools(Player const* bot, SpellInfo const& spell)
+{
+    return std::ranges::all_of(spell.Totem, [bot](uint32 item) { return !item || bot->HasItemCount(item); }) &&
+           std::ranges::all_of(spell.TotemCategory,
+                               [bot](uint32 category) { return !category || bot->HasItemTotemCategory(category); });
+}
+
 // Call of the Elements casts every learned totem on its four bar buttons that is off cooldown, a standing one too, each
 // paid in button order (the core's EffectCastButtons). Due when at least two of them would fill a slot that is empty or
-// whose totem is more than 30 yards away, and the bot's mana pays them all. The core refuses a totem whose item the bot
-// lacks, so that one does not count
+// whose totem is more than 30 yards away and can be set, and the bot's mana pays them all
 bool CallOfTheElementsTrigger::IsActive()
 {
     static constexpr std::pair<uint8, uint8> BUTTONS[] = {{TOTEM_BAR_SLOT_FIRE, SUMMON_SLOT_TOTEM_FIRE},
                                                           {TOTEM_BAR_SLOT_EARTH, SUMMON_SLOT_TOTEM_EARTH},
                                                           {TOTEM_BAR_SLOT_WATER, SUMMON_SLOT_TOTEM_WATER},
                                                           {TOTEM_BAR_SLOT_AIR, SUMMON_SLOT_TOTEM_AIR}};
-    uint32 missing = 0;
-    uint32 cost = 0;
+    std::array<SpellInfo const*, std::size(BUTTONS)> absent{};
+    std::size_t missing = 0;
+    int32 cost = 0;
     for (auto const& [buttonId, slot] : BUTTONS)
     {
         ActionButton const* const button = bot->GetActionButton(buttonId);
         uint32 const spellId = button && button->GetType() == ACTION_BUTTON_SPELL ? button->GetAction() : 0;
         SpellInfo const* const spellInfo = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
         if (!spellInfo || !bot->HasSpell(spellId) || bot->GetSpellHistory()->HasCooldown(spellId) ||
-            !spellInfo->HasAttribute(SPELL_ATTR7_CAN_BE_MULTI_CAST) || !HasTotemItems(bot, *spellInfo))
+            !spellInfo->HasAttribute(SPELL_ATTR7_CAN_BE_MULTI_CAST))
             continue;
-        cost += spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
         ObjectGuid const guid = bot->m_SummonSlot[slot];
         Creature* const totem = guid ? bot->GetMap()->GetCreature(guid) : nullptr;
         if (!totem || totem->GetDistance(bot) > 30.0f)
-            ++missing;
+            absent[missing++] = spellInfo;
+        else
+            cost += spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
     }
-    return missing >= 2 && bot->GetPower(POWER_MANA) >= cost &&
-           botAI->CanCastSpell(SPELL_CALL_OF_THE_ELEMENTS, bot, true);
+    if (missing < 2 || !botAI->CanCastSpell(SPELL_CALL_OF_THE_ELEMENTS, bot, true))
+        return false;
+    // The bags last: a totem whose tool the bot does not carry is neither set nor paid
+    uint32 due = 0;
+    for (std::size_t i = 0; i < missing; ++i)
+        if (HasTotemTools(bot, *absent[i]))
+        {
+            ++due;
+            cost += absent[i]->CalcPowerCost(bot, absent[i]->GetSchoolMask());
+        }
+    return due >= 2 && static_cast<int32>(bot->GetPower(POWER_MANA)) >= cost;
 }
 
 // Totemic Recall (KC.69): the bot knows it (level 30), no boss encounter is in progress, no group member or their pet

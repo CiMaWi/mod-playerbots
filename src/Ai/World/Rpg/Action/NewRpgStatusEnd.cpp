@@ -247,26 +247,24 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
     if (auto const* const visit = std::get_if<NewRpgInfo::OutdoorPvP>(&info.data);
         visit && StatusEnd::CleansUp(oldStatus, outcome))
         NewRpgOutdoorPvpAction::EndVisit(botAI, *visit, outcome, word);
-    // A quest given up, by its executor or by whatever ended it: its failure row and record (questing WT35c). A free
-    // quest status writes it when abandoned or ended by a give-up word (GoTo's walk deadline too); an order for its
-    // failed hand-ins (WQ19b, Pursuit::WritesFailure) and, at its own end below, for the planned takes it leaves open
-    // at their giver (WQ18c, QuestGiveUp::OrderEnded)
+    // An order's give-ups: its failed hand-ins (questing WQ19b) and a use that failed (Pursuit::WritesFailure); at its
+    // own end below, the planned takes it leaves open at their giver (WQ18c, QuestGiveUp::OrderEnded)
     if (auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&info.data);
-        quest && Pursuit::WritesFailure(quest->order.has_value(), outcome, ::GoTo::WithoutRefusal(word)))
+        quest && Pursuit::WritesFailure(outcome, ::GoTo::WithoutRefusal(word)))
         QuestGiveUp::Noted(botAI, *quest, word);
     // An order's one QuestOrder row, whatever ended it (questing WQ19a); its own end goes on to the route it belongs
     // to (WQ18b: the route's next order follows; an end that says the place gave nothing or was not reached remembers
     // its node, QT25). Any other end goes there too (part 3): a failed walk remembers the node, a take-over gives the
     // order again
-    if (auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&info.data); quest && quest->order)
+    if (auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&info.data))
     {
-        bool const reached = quest->order->arrivedAt != 0;
+        bool const reached = quest->order.arrivedAt != 0;
         if (std::optional<Planner::QuestOrderEnd> const own =
                 QuestGiveUp::OrderEnded(botAI, *quest, outcome, note.word))
-            Planner::OnOrderEnd(botAI, quest->order->order, *own, reached, quest->order->judged);
+            Planner::OnOrderEnd(botAI, quest->order.order, *own, reached, quest->order.judged);
         else
-            Planner::OnOrderFailed(botAI, quest->order->order, outcome, note.source ? note.source : note.word,
-                                   quest->order->judged);
+            Planner::OnOrderFailed(botAI, quest->order.order, outcome, note.source ? note.source : note.word,
+                                   quest->order.judged);
     }
     // Groups-guilds WS18g: an errand trip that was a member's share of its group's service stop ends that route order
     if (auto const* const errands = std::get_if<NewRpgInfo::Errands>(&info.data))

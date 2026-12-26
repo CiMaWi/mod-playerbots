@@ -228,6 +228,18 @@ void TestCompany()
     Check(!waits(0, 3, 1, 500, 0), "it runs from whoever is after it");
     Check(!waits(0, 3, 0, 100, 0) && !waits(0, 3, 0, 500, most), "not when nearly there, not for ever");
     Check(!WaitsForCompany({0, 3, 0, 500, 0}, 0), "the rule is off");
+
+    WaitClock clock;
+    clock.Wait(1000);
+    Check(clock.WaitedMs(5000) == 4000, "four seconds at the first stop");
+    clock.Wait(5000);
+    clock.GoOn();
+    Check(clock.WaitedMs(9000) == 4000, "a fight does not count");
+    clock.Wait(20000);
+    Check(clock.WaitedMs(23000) == 7000, "a second stop on the same trip adds up");
+    clock.Wait(23000);
+    clock.Start();
+    Check(clock.WaitedMs(90000) == 0, "the next trip starts at nought");
 }
 
 void TestMeeting()

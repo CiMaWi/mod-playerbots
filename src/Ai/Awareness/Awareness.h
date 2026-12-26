@@ -86,7 +86,7 @@ std::uint64_t FightsWhom(Player* bot, Unit* unit);
 // picture), through the same visit, reach, band and sight as Look, but never the subject's own store, its age or its
 // counters, so a watched bot knows nothing more than an unwatched one. botAI may be null (a player, AT3b): the self's
 // item level and worth keep their defaults. On the subject's map thread; an empty picture outside the world
-void Snapshot(PlayerbotAI* botAI, Player* subject, Store& into);
+void Snapshot(PlayerbotAI const* botAI, Player* subject, Store& into);
 
 // Who reaches this point of the bot's map (AwarenessRules::JudgePoint, INTERFACE.md §3.2) on a picture at most
 // FRESH_IN_FIGHT_MS old whoever asks. No row, no side effect; a bot that is not in the world answers not in view
@@ -146,7 +146,7 @@ AwarenessRules::DangerCause RaiseOrderDanger(PlayerbotAI* botAI, AwarenessRules:
 // (AwarenessRules::SpendOrderDanger). O(1)
 void SpendOrderDanger(PlayerbotAI* botAI);
 
-// AS18c (AS.33): the walk's danger outside an order (a trip's leg, the gather walk, a quest status without an order):
+// AS18c (AS.33): the walk's danger outside an order (a trip's leg, the gather walk):
 // its `Retreat danger` row, id `way_blocked`, at every walk that takes it (Steering::TakeBlocked). O(1)
 void RaiseWalkDanger(PlayerbotAI* botAI);
 

@@ -24,7 +24,6 @@
 #include "CreatureTargets.h"
 #include "CurrentCcTargetValue.h"
 #include "CurrentTargetValue.h"
-#include "DispelStrategy.h"
 #include "DispelledValue.h"
 #include "DistanceValue.h"
 #include "DpsTargetValue.h"
@@ -61,7 +60,6 @@
 #include "LineTargetValue.h"
 #include "LogLevelValue.h"
 #include "LootStrategyValue.h"
-#include "LootValues.h"
 #include "MaintenanceValues.h"
 #include "NearestCorpsesValue.h"
 #include "NearestFriendlyPlayersValue.h"
@@ -81,8 +79,8 @@
 #include "PartyMemberWithoutItemValue.h"
 #include "PetRules.h"
 #include "PetTargetValue.h"
-#include "PositionValue.h"
 #include "PlaceHoldValue.h"
+#include "PositionValue.h"
 #include "PossibleRpgTargetsValue.h"
 #include "PossibleTargetsValue.h"
 #include "PvpValues.h"
@@ -182,7 +180,6 @@ public:
         creators["rti cc target"] = &ValueContext::rti_cc_target;
         creators["duel target"] = &ValueContext::duel_target;
         creators["party member to dispel"] = &ValueContext::party_member_to_dispel;
-        creators["party member cc to dispel"] = &ValueContext::party_member_cc_to_dispel;
         creators["party member to protect"] = &ValueContext::party_member_to_protect;
         creators["party member snared target"] = &ValueContext::party_member_snared_target;
         creators["health"] = &ValueContext::health;
@@ -259,7 +256,6 @@ public:
         creators["train cost"] = &ValueContext::train_cost;
         creators["enemy healer target"] = &ValueContext::enemy_healer_target;
         creators["interrupt pick"] = &ValueContext::interrupt_pick;
-        creators["focus target"] = &ValueContext::focus_target;
         creators["snare target"] = &ValueContext::snare_target;
         creators["relieve target"] = &ValueContext::relieve_target;
         creators["uses time"] = &ValueContext::uses_time;
@@ -285,6 +281,7 @@ public:
         creators["next rpg action"] = &ValueContext::next_rpg_action;
         creators["talk target"] = &ValueContext::talk_target;
         creators["pull target"] = &ValueContext::pull_target;
+        creators["ordered vehicle"] = &ValueContext::ordered_vehicle;
         creators["pull strategy target"] = &ValueContext::pull_strategy_target;
         creators["focus heal targets"] = &ValueContext::focus_heal_targets;
         creators["group"] = &ValueContext::group;
@@ -297,8 +294,6 @@ public:
 
         creators["bg type"] = &ValueContext::bg_type;
         creators["rpg bg type"] = &ValueContext::rpg_bg_type;
-        creators["bg role"] = &ValueContext::bg_role;
-        creators["wsg team assignment"] = &ValueContext::wsg_team_assignment;
         creators["wsg support target"] = &ValueContext::wsg_support_target;
         creators["wsg follow carrier"] = &ValueContext::wsg_follow_carrier;
         creators["wsg route"] = &ValueContext::wsg_route;
@@ -339,15 +334,12 @@ public:
         creators["near leader"] = &ValueContext::near_leader;
 
         creators["and"] = &ValueContext::and_value;
-        creators["group count"] = &ValueContext::group_count;
         creators["group and"] = &ValueContext::group_and;
         creators["group or"] = &ValueContext::group_or;
         creators["group ready"] = &ValueContext::group_ready;
 
         creators["experience"] = &ValueContext::experience;
 
-        creators["entry loot usage"] = &ValueContext::entry_loot_usage;
-        creators["has upgrade"] = &ValueContext::has_upgrade;
         creators["items useful to give"] = &ValueContext::items_useful_to_give;
 
         creators["see spell location"] = &ValueContext::see_spell_location;
@@ -507,7 +499,6 @@ private:
     static UntypedValue* party_member_to_heal_reach(PlayerbotAI* botAI) { return new PartyMemberToHealReach(botAI); }
     static UntypedValue* party_member_to_resurrect(PlayerbotAI* botAI) { return new PartyMemberToResurrect(botAI); }
     static UntypedValue* party_member_to_dispel(PlayerbotAI* botAI) { return new PartyMemberToDispel(botAI); }
-    static UntypedValue* party_member_cc_to_dispel(PlayerbotAI* botAI) { return new PartyMemberCcToDispelValue(botAI); }
     static UntypedValue* party_member_to_protect(PlayerbotAI* botAI) { return new PartyMemberToProtect(botAI); }
     static UntypedValue* party_member_snared_target(PlayerbotAI* botAI) { return new PartyMemberSnaredTargetValue(botAI); }
     static UntypedValue* current_target(PlayerbotAI* botAI) { return new CurrentTargetValue(botAI); }
@@ -552,7 +543,6 @@ private:
     static UntypedValue* train_cost(PlayerbotAI* botAI) { return new TrainCostValue(botAI); }
     static UntypedValue* enemy_healer_target(PlayerbotAI* botAI) { return new EnemyHealerTargetValue(botAI); }
     static UntypedValue* interrupt_pick(PlayerbotAI* botAI) { return new InterruptPickValue(botAI); }
-    static UntypedValue* focus_target(PlayerbotAI* botAI) { return new FocusTargetValue(botAI); }
     static UntypedValue* snare_target(PlayerbotAI* botAI) { return new SnareTargetValue(botAI); }
     static UntypedValue* relieve_target(PlayerbotAI* botAI) { return new RelieveTargetValue(botAI); }
     static UntypedValue* uses_time(PlayerbotAI* botAI) { return new UsesTimeValue(botAI); }
@@ -572,16 +562,19 @@ private:
     static UntypedValue* talk_target(PlayerbotAI* botAI) { return new TalkTargetValue(botAI); }
     static UntypedValue* next_rpg_action(PlayerbotAI* botAI) { return new NextRpgActionValue(botAI); }
     static UntypedValue* pull_target(PlayerbotAI* botAI) { return new PullTargetValue(botAI); }
+    // The vehicle that it boarded at its player's word
+    static UntypedValue* ordered_vehicle(PlayerbotAI* botAI)
+    {
+        return new ManualSetValue<ObjectGuid>(botAI, ObjectGuid::Empty, "ordered vehicle");
+    }
     static UntypedValue* pull_strategy_target(PlayerbotAI* botAI) { return new PullStrategyTargetValue(botAI); }
     static UntypedValue* focus_heal_targets(PlayerbotAI* botAI) { return new FocusHealTargetValue(botAI); }
 
     static UntypedValue* bg_master(PlayerbotAI* botAI) { return new BgMasterValue(botAI); }
-    static UntypedValue* bg_role(PlayerbotAI* botAI) { return new BgRoleValue(botAI); }
     static UntypedValue* wsg_route(PlayerbotAI* botAI) { return new WsgRouteStateValue(botAI); }
     static UntypedValue* place_hold(PlayerbotAI* botAI) { return new PlaceHoldValue(botAI); }
     static UntypedValue* carrier_turns(PlayerbotAI* botAI);  // CarrierTurnValue.cpp
-    static UntypedValue* side_task(PlayerbotAI* botAI);  // SideTaskValue.cpp
-    static UntypedValue* wsg_team_assignment(PlayerbotAI* botAI) { return new WsgTeamAssignmentValue(botAI); }
+    static UntypedValue* side_task(PlayerbotAI* botAI);      // SideTaskValue.cpp
     static UntypedValue* wsg_support_target(PlayerbotAI* botAI) { return new WsgSupportTargetValue(botAI); }
     static UntypedValue* wsg_follow_carrier(PlayerbotAI* botAI)
     {
@@ -626,15 +619,12 @@ private:
     static UntypedValue* following_party(PlayerbotAI* botAI) { return new IsFollowingPartyValue(botAI); }
     static UntypedValue* near_leader(PlayerbotAI* botAI) { return new IsNearLeaderValue(botAI); }
     static UntypedValue* and_value(PlayerbotAI* botAI) { return new BoolANDValue(botAI); }
-    static UntypedValue* group_count(PlayerbotAI* botAI) { return new GroupBoolCountValue(botAI); }
     static UntypedValue* group_and(PlayerbotAI* botAI) { return new GroupBoolANDValue(botAI); }
     static UntypedValue* group_or(PlayerbotAI* botAI) { return new GroupBoolORValue(botAI); }
     static UntypedValue* group_ready(PlayerbotAI* botAI) { return new GroupReadyValue(botAI); }
 
     static UntypedValue* experience(PlayerbotAI* botAI) { return new ExperienceValue(botAI); }
 
-    static UntypedValue* entry_loot_usage(PlayerbotAI* botAI) { return new EntryLootUsageValue(botAI); }
-    static UntypedValue* has_upgrade(PlayerbotAI* botAI) { return new HasUpgradeValue(botAI); }
     static UntypedValue* items_useful_to_give(PlayerbotAI* botAI) { return new ItemsUsefulToGiveValue(botAI); }
 
     static UntypedValue* see_spell_location(PlayerbotAI* botAI) { return new SeeSpellLocationValue(botAI); }
