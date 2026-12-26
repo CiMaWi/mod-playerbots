@@ -1902,43 +1902,17 @@ bool TameSpawnOpen(Planner::TameableSpawn const& spawn, ContentLocks::LockSet co
 constexpr bool TameSpawnStands(std::uint8_t movementType) { return movementType != MOVEMENT_WAYPOINT; }
 
 // The tame's site (WU.23): before the 20 s channel the hunter looks at the creatures that would join its fight. A
-// creature is a threat when it is hostile and its aggro reach covers the hunter's spot, or when it answers the beast's
-// call for help (the core's assistance: free, of the beast's faction, within the assistance radius of the beast,
-// which calls again as it runs from its place to the hunter: the segment between them), or when it fights the hunter
-// already (WU21e run 1: a cast amid a clear's fight lost its beast to that fight). TAME_SITE_MARGIN_YARDS covers
-// where the hunter stands at the cast; TAME_SITE_YARDS is the search around it (the widest aggro reach and the margin)
+// creature is a threat when it answers the beast's call for help (Awareness::JoinersIn: the engine's calls and the
+// beast's formation, CN23b; or beside the beast's run to the hunter), when it is hostile and its aggro reach covers the
+// hunter's spot, or when it fights the hunter already (WU21e run 1: a cast amid a clear's fight lost its beast to that
+// fight). TAME_SITE_MARGIN_YARDS covers where the hunter stands at the cast; TAME_SITE_YARDS is the search around it
+// (the widest aggro reach and the margin)
 constexpr float TAME_SITE_MARGIN_YARDS = 5.0f;
 constexpr float TAME_SITE_YARDS = 50.0f;
 
-struct TameSiteUnit
-{
-    float x{0.0f};
-    float y{0.0f};
-    float aggroYards{0.0f};  // its aggro reach against the hunter (Creature::GetAggroRange)
-    bool hostile{false};     // it attacks the hunter on sight
-    bool assists{false};     // it answers the beast's call for help (Creature::CanAssistTo)
-    bool attacking{false};   // it fights the hunter now
-};
-
-// The distance in the plane from a point to the segment a-b
-inline float SegmentYards(float px, float py, float ax, float ay, float bx, float by)
-{
-    float const dx = bx - ax;
-    float const dy = by - ay;
-    float const length2 = dx * dx + dy * dy;
-    float const t = length2 > 0.0f ? std::clamp(((px - ax) * dx + (py - ay) * dy) / length2, 0.0f, 1.0f) : 0.0f;
-    return std::hypot(ax + t * dx - px, ay + t * dy - py);
-}
-
-inline bool TameThreat(TameSiteUnit const& unit, float beastX, float beastY, float spotX, float spotY,
-                       float assistYards)
-{
-    if (unit.attacking ||
-        (unit.hostile && std::hypot(unit.x - spotX, unit.y - spotY) <= unit.aggroYards + TAME_SITE_MARGIN_YARDS))
-        return true;
-    return unit.assists &&
-           SegmentYards(unit.x, unit.y, beastX, beastY, spotX, spotY) <= assistYards + TAME_SITE_MARGIN_YARDS;
-}
+// The threats of a site the hunter's picture does not show whole: the pick takes such a beast last, and the site is
+// read again before the cast
+constexpr std::uint32_t TAME_SITE_UNSEEN = std::numeric_limits<std::uint32_t>::max();
 
 // The stop's pick among the beasts it may tame (WU.23): the fewest threats first (an edge member of a pack, a beast
 // away from hostiles: the hunter goes where nothing joins, and a second hunter at the pack takes another member), then
