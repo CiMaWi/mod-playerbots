@@ -266,7 +266,7 @@ void ForEachBankSlot(Player const* bot, Visit visit)
 class ItemReader
 {
 public:
-    // leaveOut: claims of the item answer that do not count (RefreshCarriedKeeps)
+    // leaveOut: claims of the item answer that do not count (ReadCarriedKeeps)
     explicit ItemReader(PlayerbotAI* botAI, uint32 leaveOut = 0)
         : _botAI(botAI),
           _sellMultiplier(static_cast<float>(sRandomPlayerbotMgr.GetSellMultiplier(botAI->GetBot()))),
@@ -841,7 +841,7 @@ void RefreshBankKnowledge(PlayerbotAI* botAI)
     known.stockLots = read.stockLots;
     known.freeSlots = static_cast<uint16>(in.bankSpace.freeSlots);
     known.slots = static_cast<uint16>(in.bankSlots);
-    RefreshCarriedKeeps(botAI);
+    ReadCarriedKeeps(botAI);
 }
 
 // A consumable demand keeps (Use or Keep) of which the bags hold more than its kept units: the rest is stock a stack
@@ -861,17 +861,17 @@ static bool HeldBeyondKeep(PlayerbotAI* botAI, uint32 entry, ItemUse::DemandVerd
     return held > kept;
 }
 
-void RefreshCarriedKeeps(PlayerbotAI* botAI, std::uint32_t leaveOut)
+CarriedKeeps const& ReadCarriedKeeps(PlayerbotAI* botAI, std::uint32_t leaveOut)
 {
-    Player* bot = botAI ? botAI->GetBot() : nullptr;
+    Player* bot = botAI->GetBot();
+    CarriedKeeps& carried = botAI->bankMail.bank.carried;
     if (!bot)
-        return;
+        return carried;
 
     GuildBankStore::Shrink(bot);  // every sale reads the marks after this
-    CarriedKeeps& carried = botAI->bankMail.bank.carried;
     carried = CarriedKeeps();
     if (!BotKind::KeepsPossessions(bot))
-        return;
+        return carried;
 
     BankIn in;
     in.bot = BuildKeepBot(bot);
@@ -940,6 +940,7 @@ void RefreshCarriedKeeps(PlayerbotAI* botAI, std::uint32_t leaveOut)
         JudgeStock(in.bags, bank, *reader);
     }
     carried = KeptInBags(in);
+    return carried;
 }
 
 uint32_t CarriedWorthEach(PlayerbotAI* botAI, uint32_t entry)

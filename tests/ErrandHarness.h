@@ -1067,7 +1067,6 @@ inline BankMail::UnspentNow UnspentNowOf(uint32_t freeSlots, uint32_t waiting, u
     now.level = level;
     now.freeSlots = freeSlots;
     now.waiting = waiting;
-    now.gainKnown = true;
     now.stockGain = stockGain;
     now.wantedWorth = wantedWorth;
     now.spendable = spendable;

@@ -145,11 +145,11 @@ bool Refused(Item const* item, ItemTemplate const* proto)
 std::vector<OwnedItem> ItemsOf(Member const& member, std::vector<Mate> const& guild)
 {
     PlayerbotAI* botAI = member.botAI;
-    BankMail::CarriedKeeps const& carried = botAI->bankMail.bank.carried;
+    // The economy's answers without the marks (JudgeBags)
+    BankMail::CarriedKeeps const& carried =
+        BankMail::ReadCarriedKeeps(botAI, ItemAnswer::MaskOf(ItemAnswer::Claim::GuildBank));
     auto const listed = [&carried](Item const* item)
     { return BankMail::ListsStack(carried, item->GetGUID().GetCounter()); };
-    // The economy's answers without the marks (JudgeBags)
-    BankMail::RefreshCarriedKeeps(botAI, ItemAnswer::MaskOf(ItemAnswer::Claim::GuildBank));
     std::vector<std::pair<Item*, uint32>> const sale = SellAction(botAI).ReadVendorUnits(listed);
 
     std::map<uint32, OwnedItem> items;
@@ -164,7 +164,7 @@ std::vector<OwnedItem> ItemsOf(Member const& member, std::vector<Mate> const& gu
         if (auction || vendor)
             sold.insert(proto->ItemId);
     }
-    BankMail::RefreshCarriedKeeps(botAI);
+    BankMail::ReadCarriedKeeps(botAI);
 
     std::vector<OwnedItem> result;
     for (uint32 const entry : sold)

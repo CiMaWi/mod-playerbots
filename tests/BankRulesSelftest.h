@@ -1520,7 +1520,7 @@ inline void CheckAuctionStock(Checker& checker)
                   "3. control: judged by the full sell price, a worn belt that should be stock is sold "
                   "(caught)");
 
-    // 5. A bot with a master sells as before: RefreshCarriedKeeps returns before reading for a bot that keeps no
+    // 5. A bot with a master sells as before: ReadCarriedKeeps returns before reading for a bot that keeps no
     // possessions (BotKind), so its memo stays empty
     std::vector<KeepItemIn> const bags = {Stock(LINEN, LINEN_LOT, CASE_VENDOR_EXIT, CaseWorth(3, 4)), Belt(equal),
                                           Gear(1101, 23)};
@@ -2434,7 +2434,7 @@ inline void CheckWhiteGear(Checker& checker)
 }
 
 // WPC32, a First Aid bot's bandages (wa-sell bandage-A/H): three stacks of 20 of a consumable demand keeps, 8 units
-// carried and one stack for later (AssignStock, as RefreshCarriedKeeps marks them before JudgeStock). The item usage
+// carried and one stack for later (AssignStock, as ReadCarriedKeeps marks them before JudgeStock). The item usage
 // keeps the entry (keepsEntry), so the stacks demand claims stay its own and the third is auction stock: listed at the
 // visit, never left to a vendor
 inline void CheckDemandSurplusStock(Checker& checker)

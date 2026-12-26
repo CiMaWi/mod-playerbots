@@ -181,7 +181,7 @@ bool SellAction::Execute(Event event)
     ObjectGuid const at = text.empty() ? event.getObject() : ObjectGuid::Empty;
     if (text == "vendor" || at)
     {
-        BankMail::RefreshCarriedKeeps(botAI);  // gear kept for a later level is not sold (ITEM_USAGE_BANK)
+        BankMail::ReadCarriedKeeps(botAI);  // gear kept for a later level is not sold (ITEM_USAGE_BANK)
         sellAt = at;
         SellVendorItemsVisitor visitor(this, context);
         IterateItems(&visitor);
@@ -317,7 +317,7 @@ void SellAction::ForgetKeeps()
 
 VendorSale SellAction::ReadSale()
 {
-    BankMail::RefreshCarriedKeeps(botAI);  // as the sale does before it reads the usages
+    BankMail::ReadCarriedKeeps(botAI);  // as the sale does before it reads the usages
     ForgetKeeps();
     CarriedItemsVisitor carried;
     IterateItems(&carried);  // the sale's own order: which stack stays partly sold depends on it

@@ -591,7 +591,7 @@ bool Tried(std::vector<uint32> const& tried, Item const* item)
 }
 
 // The next bag stack of the bot's auction stock not looked at on this visit: a stack whose own carried keep is auction
-// stock (AuctionStock, refreshed at the visit's first step; ListsStack). A stack another provider keeps is never
+// stock (AuctionStock, read at the visit's first step; ListsStack). A stack another provider keeps is never
 // listed, whatever its entry's other stacks are
 Item* NextStock(PlayerbotAI* botAI, Player* bot, std::vector<uint32> const& tried)
 {
@@ -1974,7 +1974,7 @@ VisitTurn ListNext(PlayerbotAI* botAI, Player* bot)
     // The bags may have changed since the trip was planned (or no trip planned it: the GM command); once per visit
     if (visit.tried.empty() && !visit.buying)
     {
-        RefreshCarriedKeeps(botAI);
+        ReadCarriedKeeps(botAI);
         if (std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current())
             BuildSaleOrders(botAI, bot, *index, static_cast<uint8>(house->houseId),
                             BuyListHere(botAI, bot, *index, static_cast<uint8>(house->houseId)), true);

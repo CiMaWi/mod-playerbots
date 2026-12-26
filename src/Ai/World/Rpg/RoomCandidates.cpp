@@ -137,8 +137,8 @@ WorldTravel::RoomCandidates WorldTravel::CarriedCandidates(PlayerbotAI* botAI, I
             for (uint32 j = 0; j < bag->GetBagSize(); ++j)
                 add(bag->GetItemByPos(j));
 
-    // Gear kept for a later level counts at its later worth, from what the bags hold now
-    BankMail::RefreshCarriedKeeps(botAI);
+    // For the item usage alone: full bags are where what it remembers is oldest. No worth below reads it
+    BankMail::ReadCarriedKeeps(botAI);
     if (!botAI->KeepsPossessions())
         WeighByUsage(botAI, carried);
     else if (reader)

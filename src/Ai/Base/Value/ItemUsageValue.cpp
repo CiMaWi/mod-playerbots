@@ -228,7 +228,7 @@ ItemUsage ItemUsageValue::Calculate()
     if (!realMaster && Planner::WeaponToLearn(bot, proto))
         return ITEM_USAGE_KEEP;
 
-    // Gear the bank rule keeps for a later level, read from what the bot remembers (BankMail::RefreshCarriedKeeps):
+    // Gear the bank rule keeps for a later level, read from what the bot remembers (BankMail::ReadCarriedKeeps):
     // the only source of ITEM_USAGE_BANK, and no keep decision here. Never for a bot with a real master
     bool const keptForLater = !realMaster && BankMail::CarriedWorthEach(botAI, itemId);
 
