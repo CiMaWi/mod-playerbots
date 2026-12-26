@@ -125,9 +125,6 @@ bool Same(WalkOut const& a, WalkOut const& b)
 struct Witness
 {
     int cutShort = 0;
-    bool stood = false;
-    Spot standsAt;
-    std::uint32_t standMs = 0;
     std::uint32_t standAllMs = 0;
 };
 
@@ -145,8 +142,7 @@ void CheckTable(WalkIn const& in, WalkState const& state, WalkOut const& out, Wa
     bool mover = false;
     for (std::size_t c = 0; c < in.way.circleCount; ++c)
         mover = mover || (said.shuts & in.moves & (1u << c));
-    bool const samePlace = witness.stood && Yards(witness.standsAt, in.way.bot) <= WAIT_PLACE_YARDS;
-    bool const waitedOut = (samePlace && witness.standMs >= WAIT_PLACE_MS) || witness.standAllMs >= WAIT_ALL_MS;
+    bool const waitedOut = witness.standAllMs >= WAIT_ALL_MS;
 
     bool named = false;
     for (std::size_t c = 0; c < in.way.circleCount; ++c)
@@ -169,13 +165,12 @@ void CheckTable(WalkIn const& in, WalkState const& state, WalkOut const& out, Wa
         case Answer::Wait:
             Check(1, (out.why == Why::CutShort) != (out.why == Why::Moves && named), "a wait without its reason");
             Check(3, cutShort || mover, "a wait and nothing that shuts the way moves");
-            Check(3, cutShort || !waitedOut, "a wait beyond its time", static_cast<float>(witness.standMs),
-                  static_cast<float>(witness.standAllMs));
+            Check(3, cutShort || !waitedOut, "a wait beyond its time", static_cast<float>(witness.standAllMs));
             break;
         case Answer::RunPast:
             Check(5, !Found(said) || (struck & Bit(Answer::Round)), "a run past a way");
             Check(5, !cutShort && (!mover || waitedOut), "a run past before the wait",
-                  static_cast<float>(witness.standMs));
+                  static_cast<float>(witness.standAllMs));
             break;
         case Answer::GiveUp:
             Check(4, !Found(said) || (struck & Bit(Answer::Round)), "given up while there is a way");
@@ -183,12 +178,6 @@ void CheckTable(WalkIn const& in, WalkState const& state, WalkOut const& out, Wa
             Check(4, !mover || waitedOut, "given up while a wait could open a way");
             Check(4, out.noPast != NoPast::None && out.noPast != NoPast::Unasked, "given up while a run past holds");
             break;
-    }
-    if (out.answer == Answer::Wait && !samePlace)
-    {
-        witness.stood = true;
-        witness.standsAt = in.way.bot;
-        witness.standMs = 0;
     }
 }
 
@@ -911,7 +900,7 @@ void ByHand()
     }
     ++world;
     {
-        // A creature that stays put shuts the way: no wait. One that moves: 10 s, then run past, else give up
+        // A creature that stays put shuts the way: no wait. One that moves: 30 s, then run past, else give up
         Hand still(Entry::Shut, false);
         still.told.result = Result::None;
         still.told.shuts = 1;
@@ -924,15 +913,32 @@ void ByHand()
         hand.in.moves = 1;
         hand.Step();
         std::uint32_t const stood = hand.While(Answer::Wait);
-        Check(3, stood == WAIT_PLACE_MS, "not 10 s at one place", static_cast<float>(stood));
+        Check(3, stood == WAIT_ALL_MS, "not 30 s before the run past", static_cast<float>(stood));
         Check(5, hand.out.answer == Answer::RunPast && stood > 0, "no run past after the wait");
         hand.told.past = NoPast::Off;
         hand.While(Answer::RunPast);
-        Check(4, hand.out.answer == Answer::GiveUp && hand.out.why == Why::WaitedHere, "no end after the wait");
+        Check(4, hand.out.answer == Answer::GiveUp && hand.out.why == Why::WaitedAll, "no end after the wait");
     }
     ++world;
     {
-        // A new place each time: 30 s in all, counted anew 25 yd on
+        // One that leaves after 20 s at one place: the walk goes on
+        Hand hand(Entry::Shut, false);
+        hand.told.result = Result::None;
+        hand.told.shuts = 1;
+        hand.told.past = NoPast::None;
+        hand.in.moves = 1;
+        hand.Step();
+        std::uint32_t stood = 0;
+        for (; hand.out.answer == Answer::Wait && stood < 20000; stood += TICK_MS)
+            hand.Step();
+        hand.told.result = Result::Round;
+        hand.While(Answer::Wait);
+        Check(3, stood == 20000 && hand.out.answer == Answer::Round, "a wait ends before one that leaves is gone",
+              static_cast<float>(stood));
+    }
+    ++world;
+    {
+        // Driven on: 30 s in all, counted anew 25 yd on
         Hand hand(Entry::Shut, false);
         hand.told.cost = 100.0f;
         hand.in.moves = 1;
@@ -956,21 +962,6 @@ void ByHand()
         hand.route[0].x += 20.0f;
         hand.While(Answer::Round);
         Check(4, hand.out.answer == Answer::Wait, "the waits do not count anew 25 yd on");
-    }
-    ++world;
-    {
-        // Driven off between two questions: the new place's 10 s begin at once
-        Hand hand(Entry::Shut, false);
-        hand.told.result = Result::None;
-        hand.told.shuts = 1;
-        hand.in.moves = 1;
-        for (int i = 0; i < 3; ++i)
-            hand.Step();
-        hand.route[0].x -= WAIT_PLACE_YARDS + 1.0f;
-        hand.Step();
-        std::uint32_t const stood = TICK_MS + hand.While(Answer::Wait);
-        Check(3, stood == WAIT_PLACE_MS, "the 10 s of a new place begin at the next question",
-              static_cast<float>(stood));
     }
     ++world;
     {
@@ -1028,7 +1019,7 @@ void ByHand()
     }
     ++world;
     {
-        // A follower without a way: 10 s for the creature that moves, then for the unit as long as it takes
+        // A follower without a way: 30 s for the creature that moves, then for the unit as long as it takes
         Hand hand(Entry::Shut, false);
         hand.in.unit = 5;
         hand.told.result = Result::None;
@@ -1038,15 +1029,16 @@ void ByHand()
         std::uint32_t moves = 0;
         for (; hand.out.why == Why::Moves && moves < 60000; moves += TICK_MS)
             hand.Step();
-        Check(3, moves == WAIT_PLACE_MS, "a follower waits longer than 10 s for a creature", static_cast<float>(moves));
+        Check(3, moves == WAIT_ALL_MS, "a follower waits longer than 30 s for a creature", static_cast<float>(moves));
         WalkState const before = hand.state;
+        int const asked = hand.told.searches;
         std::uint32_t const stood = hand.While(Answer::Wait);
         Check(4, stood == 120000 && hand.out.why == Why::UnitShut, "a follower gives up without a way",
               static_cast<float>(stood));
         Check(4, hand.state.triedMs == before.triedMs && hand.state.waitAllMs == before.waitAllMs,
               "a clock runs while a follower waits for its unit");
-        Check(1, hand.told.searches <= 8 + static_cast<int>(stood / WayRoundRules::ASK_MS),
-              "a follower that waits asks more often than every 2 s", static_cast<float>(hand.told.searches));
+        Check(1, hand.told.searches - asked <= 1 + static_cast<int>(stood / WayRoundRules::ASK_MS),
+              "a follower that waits asks more often than every 2 s", static_cast<float>(hand.told.searches - asked));
         hand.told.result = Result::Round;
         std::uint32_t const goes = hand.While(Answer::Wait);
         Check(4, goes <= WayRoundRules::ASK_MS && hand.out.answer == Answer::Round, "a follower waits on beside a way",
@@ -1874,7 +1866,6 @@ Walked Walk(Dice& dice, Kind const& kind, int worlds)
             {
                 if (!witness.standAllMs || anewCost == NO_WAY)
                     anewCost = trip.state.leastCost;
-                witness.standMs += TICK_MS;
                 witness.standAllMs += TICK_MS;
                 walked.stood += TICK_MS / 1000.0;
             }
@@ -2775,8 +2766,8 @@ struct Met : Hand
         {
             Step();
             same = same && out.answer == answer && out.why == Why::Threat && out.creature == 7 && !out.straight &&
-                   out.triedMs == before.triedMs && out.waitPlaceMs == before.waitPlaceMs &&
-                   out.waitAllMs == before.waitAllMs && out.pastMs == before.pastMs && out.struck == before.struck;
+                   out.triedMs == before.triedMs && out.waitAllMs == before.waitAllMs && out.pastMs == before.pastMs &&
+                   out.struck == before.struck;
         }
         Check(K2, same, what, static_cast<float>(out.answer), static_cast<float>(out.why));
     }
@@ -2819,7 +2810,7 @@ void PlayersByHand()
         Check(K2, met.out.answer == Answer::Wait && met.out.why == Why::Moves && met.out.creature == 8,
               "no wait for the creature once the player is gone", static_cast<float>(met.out.why));
         std::uint32_t const stood = met.While(Answer::Wait);
-        Check(K2, stood == WAIT_PLACE_MS, "the creature's 10 s do not begin once the player is gone",
+        Check(K2, stood == WAIT_ALL_MS, "the creature's 30 s do not begin once the player is gone",
               static_cast<float>(stood));
 
         Met passes({ReachAt(70.0f, 0.0f, 15.0f)});
@@ -3322,8 +3313,8 @@ void PlayerWalks(Dice& dice, PlayerKind const& kind, int worlds)
             // One set back by the yards the bot got on does not run
             if (holds && wasLed && before.held)
                 Check(K2,
-                      trip.state.triedMs <= before.triedMs && trip.state.waitPlaceMs == before.waitPlaceMs &&
-                          trip.state.waitAllMs == before.waitAllMs && trip.state.pastMs <= before.pastMs,
+                      trip.state.triedMs <= before.triedMs && trip.state.waitAllMs == before.waitAllMs &&
+                          trip.state.pastMs <= before.pastMs,
                       "a clock runs while a player shuts the route");
             if (holds && searched)
             {
@@ -3914,13 +3905,13 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 42> MUTANTS{{
+constexpr std::array<MutantRow, 41> MUTANTS{{
     {Mutant::SearchesTwice, "searches twice in one look", 1},
     {Mutant::NothingStruck, "strikes no answer", 2},
     {Mutant::StruckLeastRises, "forgets the least cost with a strike", 2},
     {Mutant::ForgottenGivenBack, "begins anew with the walk source", 2},
     {Mutant::WaitsForStayer, "waits for one that stays put", 3},
-    {Mutant::NoPlaceClock, "waits longer than 10 s at one place", 3},
+    {Mutant::NoWaitClock, "waits longer than 30 s in one walk", 3},
     {Mutant::GivesUpCutShort, "takes a search cut short for no way", 4},
     {Mutant::StruckForever, "strikes for the whole walk", 4},
     {Mutant::RunsBeforeWait, "runs past before it waited", 5},
@@ -3931,7 +3922,6 @@ constexpr std::array<MutantRow, 42> MUTANTS{{
     {Mutant::RouteThroughShut, "fights on a route that a shut circle lies on or beside", 1},
     {Mutant::RouteNoClock, "keeps no clock of a fight on the route without a way", 2},
     {Mutant::RouteOpensAll, "opens the second one's circle before the fight with the first", 7},
-    {Mutant::PlaceAtTheQuestion, "begins a new place at the next question", 3},
     {Mutant::EntersAtTheEdge, "goes round inside the yard the layer keeps", 1},
     {Mutant::NextInThePlane, "goes on from the piece above the bot", 7},
     {Mutant::FollowsAPlace, "takes a follower's walk for one to a place", 2},
@@ -3942,7 +3932,7 @@ constexpr std::array<MutantRow, 42> MUTANTS{{
     {Mutant::RouteNotAsked, "fights on the route through a wall", 7},
     {Mutant::RouteNotCut, "asks a follower's whole route when its unit stands in a reach", 2},
     {Mutant::CutYardsLeftOut, "leaves the yards cut off out of the cost", 2},
-    {Mutant::UnitWaitEnds, "ends the wait for the unit after 10 s", 4},
+    {Mutant::UnitWaitEnds, "ends the wait for the unit after 30 s", 4},
     {Mutant::AnyWalkIsCut, "waits for a goal in a reach without a unit", 2},
     {Mutant::RouteNamesTheSecond, "fights the second of two out of the first one's circle", 7},
     {Mutant::PastBesideAnother, "runs past with a second circle on the way", 9},

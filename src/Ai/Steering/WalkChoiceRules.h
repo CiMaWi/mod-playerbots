@@ -22,9 +22,8 @@
 namespace WalkChoiceRules
 {
 constexpr std::uint32_t WATCH_MS = 500;  // between two looks
-constexpr std::uint32_t WAIT_PLACE_MS = 10000;
 constexpr std::uint32_t WAIT_ALL_MS = 30000;
-constexpr float WAIT_PLACE_YARDS = 10.0f;  // one place reaches this far from where the wait began
+constexpr float WAIT_PLACE_YARDS = 10.0f;  // a follower this near to the last open place stands at it
 constexpr float WAIT_ANEW_YARDS = 25.0f;   // all waits count anew once the least cost left fell by this
 constexpr float WAIT_KEEP_YARDS = 5.0f;    // a waiting bot stands this far outside every circle; the layer keeps it
 constexpr float UNIT_PLACE_YARDS = 3.0f;   // this near to the last open place before its unit a follower waits
@@ -49,7 +48,7 @@ enum class Mutant : std::uint8_t
     StruckLeastRises,
     ForgottenGivenBack,
     WaitsForStayer,
-    NoPlaceClock,
+    NoWaitClock,
     GivesUpCutShort,
     StruckForever,
     RunsBeforeWait,
@@ -60,7 +59,6 @@ enum class Mutant : std::uint8_t
     RouteThroughShut,
     RouteNoClock,
     RouteOpensAll,
-    PlaceAtTheQuestion,
     EntersAtTheEdge,
     NextInThePlane,
     FollowsAPlace,
@@ -121,20 +119,19 @@ enum class Answer : std::uint8_t
 
 enum class Why : std::uint8_t
 {
-    Clear,       // nothing: no circle near the route
-    Busy,        // the bot fights or eats
-    Free,        // round: the cheapest way enters no circle
-    Enters,      // fight: it enters this creature's circle first
-    CutShort,    // wait: the search ran out of its limits
-    Moves,       // wait: this creature shuts the route and moves
-    Passes,      // run past: the caller's conditions hold
-    WaitedHere,  // give up: the wait at this place is over
-    WaitedAll,   // give up: the waits of this walk are over
-    StaysPut,    // give up: nothing that shuts the route moves
-    UnitShut,    // wait: no way to the unit the bot follows, or it stands at the last open place before it
-    Struck,      // give up: the way there is was tried without getting on
-    Threat,      // round, fight, wait: a player the bot keeps away from shuts the route (INTERFACE.md §9)
-    Pull         // wait, the caller's: the plan to pull this creature is begun and not answered (§5, AV.53)
+    Clear,      // nothing: no circle near the route
+    Busy,       // the bot fights or eats
+    Free,       // round: the cheapest way enters no circle
+    Enters,     // fight: it enters this creature's circle first
+    CutShort,   // wait: the search ran out of its limits
+    Moves,      // wait: this creature shuts the route and moves
+    Passes,     // run past: the caller's conditions hold
+    WaitedAll,  // give up: the waits of this walk are over
+    StaysPut,   // give up: nothing that shuts the route moves
+    UnitShut,   // wait: no way to the unit the bot follows, or it stands at the last open place before it
+    Struck,     // give up: the way there is was tried without getting on
+    Threat,     // round, fight, wait: a player the bot keeps away from shuts the route (INTERFACE.md §9)
+    Pull        // wait, the caller's: the plan to pull this creature is begun and not answered (§5, AV.53)
 };
 
 // Why the bot does not run past: the first condition that fails, in this order. A give-up's row holds the number
@@ -226,9 +223,6 @@ struct WalkState
     float routeMark = WayRoundRules::NO_WAY;  // the yards when its clock began
     std::uint32_t routeMs = 0;
 
-    bool waited = false;
-    WayRoundRules::Spot waitAt;
-    std::uint32_t waitPlaceMs = 0;
     std::uint32_t waitAllMs = 0;
     float waitCost = WayRoundRules::NO_WAY;  // the least at the first of the waits that count
 
@@ -255,7 +249,6 @@ struct WalkOut
     float cost = WayRoundRules::NO_WAY;
     float leastCost = WayRoundRules::NO_WAY;
     std::uint32_t triedMs = 0;
-    std::uint32_t waitPlaceMs = 0;
     std::uint32_t waitAllMs = 0;
     std::uint8_t cutShort = 0;
     std::uint8_t struck = 0;
@@ -277,9 +270,9 @@ inline char const* WordOf(Answer answer)
 
 inline char const* WordOf(Why why)
 {
-    constexpr std::array<char const*, 14> WORDS{"clear",     "busy",   "free",        "enters",     "cut_short",
-                                                "moves",     "passes", "waited_here", "waited_all", "stays_put",
-                                                "unit_shut", "struck", "threat",      "pull"};
+    constexpr std::array<char const*, 13> WORDS{"clear",  "busy",   "free",       "enters",    "cut_short",
+                                                "moves",  "passes", "waited_all", "stays_put", "unit_shut",
+                                                "struck", "threat", "pull"};
     return WORDS[static_cast<std::size_t>(why)];
 }
 
@@ -600,11 +593,6 @@ private:
             return;
         if (_s.answer == Answer::Wait)
         {
-#ifdef WALK_CHOICE_RULES_MUTANTS
-            if (!Is(Mutant::PlaceAtTheQuestion))
-#endif
-                NewPlace();
-            _s.waitPlaceMs += passed;
             _s.waitAllMs += passed;
         }
         else if (_s.answer == Answer::RunPast)
@@ -829,7 +817,6 @@ private:
     {
         float const left = RouteLeft();
         PastGoes(left);
-        std::uint8_t strikes = RouteGoes(left);
         _s.noPast = NoPast::Unasked;
         float const cut = CutRoute();
         if (cut < 0.0f)
@@ -849,6 +836,8 @@ private:
             GoStraight(false);
             return;
         }
+        // Below the return: a look that asks nothing keeps the strike for the next one
+        std::uint8_t strikes = RouteGoes(left);
         _s.found = _asks.Way(_in, _s.walk);
 #ifdef WALK_CHOICE_RULES_MUTANTS
         if (Is(Mutant::SearchesTwice) && _s.found.result == WayRoundRules::Result::Bounds)
@@ -874,7 +863,7 @@ private:
         if (strikes || _s.why == Why::CutShort)
             _s.askMs = WATCH_MS;
         else if (_s.answer == Answer::Wait && !WaitsForUnit() && !_s.held)
-            _s.askMs = std::min({_s.askMs, PlaceLeft(), WAIT_ALL_MS - _s.waitAllMs});
+            _s.askMs = std::min(_s.askMs, WAIT_ALL_MS - _s.waitAllMs);
         if ((_s.answer == Answer::Round || _s.answer == Answer::Fight) && !FightsWithoutWay())
             _s.tried = _s.answer;
         if (_s.answer == Answer::RunPast && !_s.pastMs)
@@ -1052,9 +1041,9 @@ private:
 #ifdef WALK_CHOICE_RULES_MUTANTS
         if (Is(Mutant::UnitWaitEnds))
         {
-            _s.waitPlaceMs += WaitsForUnit() ? WayRoundRules::ASK_MS : 0;
-            if (!PlaceLeft())
-                return Take(Answer::GiveUp, Why::WaitedHere, _atUnit);
+            _s.waitAllMs += WaitsForUnit() ? WayRoundRules::ASK_MS : 0;
+            if (_s.waitAllMs >= WAIT_ALL_MS)
+                return Take(Answer::GiveUp, Why::WaitedAll, _atUnit);
         }
 #endif
         Take(Answer::Wait, Why::UnitShut, _atUnit);
@@ -1220,14 +1209,15 @@ private:
                 return Take(Answer::Fight, Why::Enters, fight);
         std::uint64_t const mover = Mover();
         if ((cutShort || mover) && !held)
-            Place();
+            CountAnew();
         if (cutShort)
             return Take(Answer::Wait, Why::CutShort, 0);
         if (held)
             return Take(Answer::Wait, Why::Threat, _leader);
-        bool const here = PlaceLeft() > 0;
-        bool const all = _s.waitAllMs < WAIT_ALL_MS;
-        bool const waits = mover && here && all;
+        bool waits = mover && _s.waitAllMs < WAIT_ALL_MS;
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        waits = waits || (mover && Is(Mutant::NoWaitClock));
+#endif
 #ifdef WALK_CHOICE_RULES_MUTANTS
         if (Is(Mutant::RunsBeforeWait))
             if (std::uint64_t const past = RoutePast())
@@ -1239,7 +1229,7 @@ private:
             return Take(Answer::RunPast, Why::Passes, past);
         if (_given.unit && !found)
             return WaitForUnit();
-        Why const why = !mover ? (found ? Why::Struck : Why::StaysPut) : here ? Why::WaitedAll : Why::WaitedHere;
+        Why const why = mover ? Why::WaitedAll : found ? Why::Struck : Why::StaysPut;
         Take(Answer::GiveUp, why, mover);
     }
 
@@ -1458,28 +1448,9 @@ private:
         return 0;
     }
 
-    std::uint32_t PlaceLeft() const
+    // Before a wait begins or goes on: the waits of the walk count anew once it got so far on
+    void CountAnew()
     {
-#ifdef WALK_CHOICE_RULES_MUTANTS
-        if (Is(Mutant::NoPlaceClock))
-            return WAIT_PLACE_MS;
-#endif
-        return WAIT_PLACE_MS - std::min(_s.waitPlaceMs, WAIT_PLACE_MS);
-    }
-
-    void NewPlace()
-    {
-        if (_s.waited && WayRoundRules::Yards(_s.waitAt, _in.bot) <= WAIT_PLACE_YARDS)
-            return;
-        _s.waited = true;
-        _s.waitAt = _in.bot;
-        _s.waitPlaceMs = 0;
-    }
-
-    // The place and the time of a wait that would begin or go on here
-    void Place()
-    {
-        NewPlace();
         if (_s.leastCost <= _s.waitCost - WAIT_ANEW_YARDS && _s.waitCost < WayRoundRules::NO_WAY)
             _s.waitAllMs = 0;
         // Before the first way there is no cost to count from
@@ -1503,7 +1474,6 @@ private:
         out.cost = _s.found.cost;
         out.leastCost = _s.leastCost;
         out.triedMs = _s.triedMs;
-        out.waitPlaceMs = _s.waitPlaceMs;
         out.waitAllMs = _s.waitAllMs;
         out.cutShort = _s.cutShort;
         out.struck = _s.struck;

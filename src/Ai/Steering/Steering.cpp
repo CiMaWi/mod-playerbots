@@ -2235,8 +2235,8 @@ void AnswerRow(Player* bot, Store const& store, WalkChoiceRules::WalkOut const& 
     // The search's way, which a run past does not take
     if (std::isfinite(out.cost) && !past)
         alternatives.Add({"cost", out.cost});
-    if (out.waitPlaceMs && !struck)
-        alternatives.Add({"waited", static_cast<float>(out.waitPlaceMs) / 1000.0f});
+    if (out.waitAllMs && !struck)
+        alternatives.Add({"waited", static_cast<float>(out.waitAllMs) / 1000.0f});
     if (out.struck && !struck)
         alternatives.Add({"struck", static_cast<float>(out.struck)});
     if (struck)
