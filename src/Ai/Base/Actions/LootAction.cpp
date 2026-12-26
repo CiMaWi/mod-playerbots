@@ -292,7 +292,7 @@ bool LeavesKeys(PlayerbotAI* botAI, Group* group)
                                            HasPersonMember(group));
 }
 
-// A dungeon key that a player with a game client in the bot's group can still take.
+// A dungeon key that a player with a game client in the bot's group can still take on this map.
 bool IsKeyForHuman(uint32 itemId, PlayerbotAI* botAI)
 {
     Player* bot = botAI->GetBot();
@@ -304,7 +304,9 @@ bool IsKeyForHuman(uint32 itemId, PlayerbotAI* botAI)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (member && (IsRealPlayer(member) || IsSelfBot(member)) && CanTakeKey(member, itemId))
+        // The map test comes first: CanTakeKey reads the member's bags, and a member elsewhere cannot reach the key
+        if (member && member->FindMap() == bot->GetMap() && (IsRealPlayer(member) || IsSelfBot(member)) &&
+            CanTakeKey(member, itemId))
             return true;
     }
 
