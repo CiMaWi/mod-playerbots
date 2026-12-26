@@ -34,6 +34,7 @@
 #include "BotEvents.h"
 #include "BotKind.h"
 #include "BotKindRules.h"
+#include "BotMotion.h"
 #include "BotRpgState.h"
 #include "BotSkill.h"
 #include "BotStepRows.h"
@@ -56,6 +57,7 @@
 #include "ClassQuestCompletion.h"
 #include "CombatNames.h"
 #include "CombatRecord.h"
+#include "CombatStepRows.h"
 #include "CombatTrace.h"
 #include "Common.h"
 #include "CreatureData.h"
@@ -251,8 +253,8 @@ StepSnap SnapStep(Player* bot, NewRpgInfo& info)
     {
         snap.questId = quest->questId;
         snap.objective = quest->objectiveIdx;
-        snap.questTarget = quest->targetGuid.GetRawValue();
-        snap.orderStart = quest->order ? quest->order->startedAt + 1 : 0;
+        snap.questTarget = quest->held.targetGuid.GetRawValue();
+        snap.orderStart = quest->order.startedAt + 1;
     }
     return snap;
 }
@@ -330,11 +332,7 @@ PerformanceData* EmptyEventRow(std::uint32_t bit, std::uint32_t status)
 }  // namespace
 
 std::vector<std::string> PlayerbotAI::dispel_whitelist = {
-    "mutating injection",
-    "frostbolt",
-    "dreamless sleep",
-    "greater dreamless sleep",
-    "major dreamless sleep",
+    "mutating injection",  "frostbolt", "dreamless sleep", "greater dreamless sleep", "major dreamless sleep",
     "unstable affliction",  // its backlash would hit the remover (CF.280 (3))
 };
 
@@ -406,7 +404,6 @@ PlayerbotAI::PlayerbotAI()
       powerGate(rpgState->powerGate),
       rpgMemos(rpgState->rpgMemos),
       objectiveMemory(rpgState->objectiveMemory),
-      pursuitClocks(rpgState->pursuitClocks),
       bot(nullptr),
       master(nullptr),
       accountId(0),
@@ -438,7 +435,6 @@ PlayerbotAI::PlayerbotAI(Player* bot)
       powerGate(rpgState->powerGate),
       rpgMemos(rpgState->rpgMemos),
       objectiveMemory(rpgState->objectiveMemory),
-      pursuitClocks(rpgState->pursuitClocks),
       forceRebuff(bot),
       bot(bot),
       master(nullptr),
@@ -601,6 +597,10 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         NoteReturn(this, "invalid_state");
         return;
     }
+
+    // How the bot's last movement order stands, before a step of this update gives a new one (BotMotion.h)
+    if (motion)
+        BotMotion::Update(*motion, *bot);
 
     // A slow update names its longest timed part (StallLog.h): the parts before the engine have rows of their own
     StallScope const updateScope("PlayerbotAI::UpdateAI", nullptr, bot);
@@ -1110,7 +1110,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         tactics->NoteOwnCast(begun, nowMs);
 
     // The GCD of the spell the bot cast last (its end noted once, when it begins): the busy bot's rules read it
-    if (busyModel && nextAICheckDelay == 0 && static_cast<int32>(tactics->reactionBusy.GcdEndMs - nowMs) <= 0)
+    if (busyModel && nextAICheckDelay == 0 && tactics->reactionBusy.GcdLeftMs(nowMs) == 0)
     {
         LastSpellCast const& last = aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get();
         SpellInfo const* const info = last.id ? sSpellMgr->GetSpellInfo(last.id) : nullptr;
@@ -1207,11 +1207,10 @@ void PlayerbotAI::UpdateAIGroupMaster()
                 botAI->ChangeStrategy("+follow", BOT_STATE_NON_COMBAT);
 
                 if (botAI->GetMaster() == ReachRule::GroupLeaderAnyReach(botAI))
-                    botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                        "hello_follow", "Hello, I follow you!", {}));
+                    botAI->TellMaster(
+                        PlayerbotTextMgr::instance().GetBotTextOrDefault("hello_follow", "Hello, I follow you!", {}));
                 else
-                    botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                        "hello", "Hello!", {}));
+                    botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault("hello", "Hello!", {}));
             }
             else
             {
@@ -1332,8 +1331,7 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
 
         if (master && master->IsInWorld() &&
             (master->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING) || master->HasUnitState(UNIT_STATE_IN_FLIGHT) ||
-             (master->GetSession() &&
-              master->GetSession()->HasPermission(rbac::RBAC_PERM_INSTANT_LOGOUT))))
+             (master->GetSession() && master->GetSession()->HasPermission(rbac::RBAC_PERM_INSTANT_LOGOUT))))
         {
             logout = true;
         }
@@ -1483,8 +1481,8 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fr
 
     // Security gate for all commands, including "debug" (same rule as the Player* overload).
     if (!IsAllowedCommand(filtered) &&
-        !GetSecurity()->CheckLevelFor(PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL,
-                                      type != CHAT_MSG_WHISPER, &fromPlayer))
+        !GetSecurity()->CheckLevelFor(PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, type != CHAT_MSG_WHISPER,
+                                      &fromPlayer))
         return;
 
     if (filtered.substr(0, 6) == "debug ")
@@ -1709,8 +1707,7 @@ void PlayerbotAI::Reset(bool full, bool farTeleport)
     {
         WorldPackets::Character::LogoutCancel data = WorldPacket(CMSG_LOGOUT_CANCEL);
         bot->GetSession()->HandleLogoutCancelOpcode(data);
-        TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-            "logout_cancel", "Logout cancelled!", {}));
+        TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault("logout_cancel", "Logout cancelled!", {}));
     }
 
     currentEngine = engines[BOT_STATE_NON_COMBAT];
@@ -1903,8 +1900,8 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
         {
             if (type == CHAT_MSG_WHISPER)
             {
-                std::string message = PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                    "bot_not_your_master", "You are not my master!", {});
+                std::string message = PlayerbotTextMgr::instance().GetBotTextOrDefault("bot_not_your_master",
+                                                                                       "You are not my master!", {});
                 bot->Whisper(message, LANG_UNIVERSAL, fromPlayer);
             }
             return;
@@ -1919,8 +1916,8 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
         {
             if (type == CHAT_MSG_WHISPER)
             {
-                std::string message = PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                    "logout_start", "I'm logging out!", {});
+                std::string message =
+                    PlayerbotTextMgr::instance().GetBotTextOrDefault("logout_start", "I'm logging out!", {});
                 TellMaster(message);
             }
 
@@ -1942,8 +1939,8 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
 
         if (type == CHAT_MSG_WHISPER)
         {
-            std::string message = PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                "logout_cancel", "Logout cancelled!", {});
+            std::string message =
+                PlayerbotTextMgr::instance().GetBotTextOrDefault("logout_cancel", "Logout cancelled!", {});
             TellMaster(message);
         }
 
@@ -2035,8 +2032,8 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
 
             return;
         }
-        case SMSG_FORCE_MOVE_ROOT:      // CMSG_FORCE_MOVE_ROOT_ACK
-        case SMSG_FORCE_MOVE_UNROOT:    // CMSG_FORCE_MOVE_UNROOT_ACK
+        case SMSG_FORCE_MOVE_ROOT:    // CMSG_FORCE_MOVE_ROOT_ACK
+        case SMSG_FORCE_MOVE_UNROOT:  // CMSG_FORCE_MOVE_UNROOT_ACK
         {
             // Quick fix for CMSG_FORCE_MOVE_ROOT_ACK and CMSG_FORCE_MOVE_UNROOT_ACK:
             // this should resolve issues with MOVEMENTFLAG_ROOT being permanently set
@@ -2054,7 +2051,7 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
 
             return;
         }
-        case SMSG_MOVE_KNOCK_BACK:      // CMSG_MOVE_KNOCK_BACK_ACK
+        case SMSG_MOVE_KNOCK_BACK:  // CMSG_MOVE_KNOCK_BACK_ACK
         {
             WorldPacket p(packet);
             p.rpos(0);
@@ -2523,10 +2520,7 @@ void PlayerbotAI::DoNextAction(bool min)
     }
 }
 
-void PlayerbotAI::ReInitCurrentEngine()
-{
-    currentEngine->Init();
-}
+void PlayerbotAI::ReInitCurrentEngine() { currentEngine->Init(); }
 
 void PlayerbotAI::ChangeStrategy(std::string const names, BotState type)
 {
@@ -2578,15 +2572,13 @@ std::vector<std::string> PlayerbotAI::GetStrategies(BotState type)
 
 void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
 {
-    static const std::vector<std::string> allInstanceStrategies =
-    {
-        "aq20", "aq40", "blacktemple", "bwl", "gruulslair", "hyjal", "icc", "karazhan", "magtheridon",
-        "maraudon", "moltencore", "naxx", "onyxia", "rs", "ssc", "sunwell", "tbc-ac", "tbc-mech", "tbc-mgt",
-        "tbc-ramp", "tbc-seth", "tbc-ub", "tempestkeep", "ulduar", "voa", "wotlk-an", "wotlk-cos",
-        "wotlk-dtk", "wotlk-eoe", "wotlk-fos", "wotlk-gd", "wotlk-hol", "wotlk-hos", "wotlk-nex",
-        "wotlk-occ", "wotlk-ok", "wotlk-os", "wotlk-pos", "wotlk-toc", "wotlk-uk", "wotlk-up",
-        "wotlk-vh", "zulaman", "zulgurub"
-    };
+    static const std::vector<std::string> allInstanceStrategies = {
+        "aq20",        "aq40",      "blacktemple", "bwl",       "gruulslair", "hyjal",     "icc",         "karazhan",
+        "magtheridon", "maraudon",  "moltencore",  "naxx",      "onyxia",     "rs",        "ssc",         "sunwell",
+        "tbc-ac",      "tbc-mech",  "tbc-mgt",     "tbc-ramp",  "tbc-seth",   "tbc-ub",    "tempestkeep", "ulduar",
+        "voa",         "wotlk-an",  "wotlk-cos",   "wotlk-dtk", "wotlk-eoe",  "wotlk-fos", "wotlk-gd",    "wotlk-hol",
+        "wotlk-hos",   "wotlk-nex", "wotlk-occ",   "wotlk-ok",  "wotlk-os",   "wotlk-pos", "wotlk-toc",   "wotlk-uk",
+        "wotlk-up",    "wotlk-vh",  "zulaman",     "zulgurub"};
 
     for (std::string const& strat : allInstanceStrategies)
     {
@@ -2828,9 +2820,10 @@ bool PlayerbotAI::PlayEmote(uint32 emote)
     WorldPacket data(SMSG_TEXT_EMOTE);
     data << (TextEmotes)emote;
     data << EmoteAction::GetNumberOfEmoteVariants((TextEmotes)emote, bot->getRace(), bot->getGender());
-    data << ((master && (ServerFacade::instance().GetDistance2d(bot, master) < 30.0f) && urand(0, 1)) ? master->GetGUID()
-             : (bot->GetTarget() && urand(0, 1))                                            ? bot->GetTarget()
-                                                                                            : ObjectGuid::Empty);
+    data << ((master && (ServerFacade::instance().GetDistance2d(bot, master) < 30.0f) && urand(0, 1))
+                 ? master->GetGUID()
+             : (bot->GetTarget() && urand(0, 1)) ? bot->GetTarget()
+                                                 : ObjectGuid::Empty);
     bot->GetSession()->HandleTextEmoteOpcode(data);
 
     return false;
@@ -2924,10 +2917,7 @@ bool PlayerbotAI::IsCombo(Player* player)
            (player->getClass() == CLASS_DRUID && player->HasAura(768));  // cat druid
 }
 
-bool PlayerbotAI::IsRangedDps(Player* player, bool bySpec)
-{
-    return IsRanged(player, bySpec) && IsDps(player, bySpec);
-}
+bool PlayerbotAI::IsRangedDps(Player* player, bool bySpec) { return IsRanged(player, bySpec) && IsDps(player, bySpec); }
 
 bool PlayerbotAI::HasAggro(Unit* unit)
 {
@@ -3503,6 +3493,7 @@ bool IsRealAura(Player* bot, AuraEffect const* aurEff, Unit const* unit)
 bool PlayerbotAI::HasAura(std::string const name, Unit* unit, bool maxStack, bool checkIsOwner, int maxAuraAmount,
                           bool checkDuration)
 {
+    PerfMonitorScope const scope(CombatStepRows::AuraRow());
     if (!IsValidUnit(unit))
         return false;
 
@@ -3589,6 +3580,7 @@ bool PlayerbotAI::HasSpell(std::string const spellName) const
 
 Aura* PlayerbotAI::GetAura(std::string const name, Unit* unit, bool checkIsOwner, bool checkDuration, int checkStack)
 {
+    PerfMonitorScope const scope(CombatStepRows::AuraRow());
     if (!IsValidUnit(unit))
         return nullptr;
 
@@ -4757,12 +4749,16 @@ bool IsAlliance(uint8 race)
     return Player::TeamIdForRace(race) == TEAM_ALLIANCE;
 }
 
-// An altbot is a bot whose master is client-based (a regular player or a SelfBot), and is not a randombot, and is not a SelfBot.
-// For the purpose of this bool, all addclassbots return true for IsAltBot, but not all altbots return true for IsAddClassBot, since
-// IsAddClassBot requires the bot to come from a type 2 account in playerbots_account_type.
-bool PlayerbotAI::IsAltBot() { return HasGameClientMaster() && !sRandomPlayerbotMgr.IsRandomBot(bot) && !IsSelfBot(bot); }
+// An altbot is a bot whose master is client-based (a regular player or a SelfBot), and is not a randombot, and is not a
+// SelfBot. For the purpose of this bool, all addclassbots return true for IsAltBot, but not all altbots return true for
+// IsAddClassBot, since IsAddClassBot requires the bot to come from a type 2 account in playerbots_account_type.
+bool PlayerbotAI::IsAltBot()
+{
+    return HasGameClientMaster() && !sRandomPlayerbotMgr.IsRandomBot(bot) && !IsSelfBot(bot);
+}
 
-// True when the bot's master is driven by a player with a game client: a regular player (no bot AI) or a SelfBot player.
+// True when the bot's master is driven by a player with a game client: a regular player (no bot AI) or a SelfBot
+// player.
 bool PlayerbotAI::HasGameClientMaster() { return IsRealPlayer(master) || IsSelfBot(master); }
 
 bool PlayerbotAI::IsSkillExempt() { return sPlayerbotAIConfig.Skill.ExemptRealMasterBots && HasGameClientMaster(); }

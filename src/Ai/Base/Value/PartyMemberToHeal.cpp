@@ -269,7 +269,8 @@ Unit* PartyMemberToHeal::Calculate()
     Unit* best = nullptr;
     // casttrace only (CF.322): a member skipped by the bounds or the probe that would have come first, one row each,
     // at most one pick a second
-    bool const traceSkips = CombatRecord::Any() && botAI->combatRecord && nowMs >= _skipTraceMs;
+    bool const traceDue = _skipTraceMs == 0 || getMSTimeDiff(_skipTraceMs, nowMs) >= 1000;
+    bool const traceSkips = CombatRecord::Any() && botAI->combatRecord && traceDue;
     bool skipped = false;
     // CF.324: the most urgent member skipped by sight alone who may draw. Every unseen member who comes before the
     // final patient is tested, so no ray is added
@@ -328,7 +329,7 @@ Unit* PartyMemberToHeal::Calculate()
     auto const finish = [&]()
     {
         if (skipped)
-            _skipTraceMs = nowMs + 1000;
+            _skipTraceMs = nowMs;
         if (_facts.found && !formerDraw.IsEmpty() && _facts.guid == formerDraw.GetRawValue())
             formerEnd = DRAW_SEEN;
         bool const draws = _reach && HealRules::Draws(fighting, unseen, _facts, sPlayerbotAIConfig.ContactDistance);

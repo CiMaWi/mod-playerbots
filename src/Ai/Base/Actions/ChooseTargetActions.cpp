@@ -38,8 +38,7 @@ namespace
 // wait begun before the order held the bot up to 30 s into it)
 bool GrindWaitPoint(PlayerbotAI* botAI, Position& point)
 {
-    NewRpgInfo::DoQuest const* const quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    return !(quest && quest->order) && Awareness::WaitPoint(botAI, point);
+    return !std::holds_alternative<NewRpgInfo::DoQuest>(botAI->rpgInfo.data) && Awareness::WaitPoint(botAI, point);
 }
 }  // namespace
 

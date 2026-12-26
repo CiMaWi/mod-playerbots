@@ -218,8 +218,6 @@ private:
     };
 
     void Prepare();
-    // void InitSecondEquipmentSet();
-    // void InitEquipmentNew(bool incremental);
     bool CanEquipItem(ItemTemplate const* proto);
     bool CanEquipUnseenItem(uint8 slot, uint16& dest, uint32 item);
     bool EquipHistoryBag(uint8 slot, uint32 itemId);

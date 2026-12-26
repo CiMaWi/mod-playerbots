@@ -24,7 +24,8 @@ namespace PlayerbotBridge
 // goal is never replaced. Each refuses before any change with a reason:
 //   GoTo (go_to), PlaceName: a trip to a known place or x,y,z,map (RPG_TRAVEL); UnknownPlace, AlreadyThere,
 //     NoRoute (one route search), CannotNow inside an instance.
-//   Quest (quest), QuestId: work or turn in a log quest (DO_QUEST); NoSuchQuest when it is not in the log or failed.
+//   Quest (quest), QuestId: do this log quest alone, by the rules of every quest (Planner::DoOnlyQuest); NoSuchQuest
+//     when it is not in the log or failed, GoalHeld for a member of a questing group or a company.
 //   Errands (errands): an errand trip near the bot (RPG_ERRANDS); SetHearth (set_hearth): a trip to the nearest
 //     fitting inn on its map and a bind there; NothingHere when no stop or inn is in reach.
 //   GrindHere (grind_here), GatherHere (gather_here): around the bot (RPG_GO_GRIND, RPG_DO_GATHER); NothingHere in a

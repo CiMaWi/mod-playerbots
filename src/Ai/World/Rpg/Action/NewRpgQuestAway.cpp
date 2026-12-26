@@ -218,18 +218,3 @@ void NewRpgBaseAction::SkipApproachedGiver()
     approachWalk.reset();
     context->GetValue<ObjectGuid>("new rpg quest giver")->Reset();
 }
-
-std::vector<uint32> NewRpgInternal::GivenUpQuests(Player* bot)
-{
-    std::vector<uint32> quests = Planner::QuestLog::Read(QuestFailRecord::RowsOf(bot->GetGUID().GetCounter())).givenUp;
-    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
-    if (!botAI || !botAI->planner.goals)
-        return quests;
-    // Planner PT5 and planner-3 PV6: the quests held for an ender or giver that is away or a dead target
-    std::vector<uint32> const held = Planner::HeldQuests(botAI);
-    if (held.empty())
-        return quests;
-    std::vector<uint32> merged;
-    std::set_union(quests.begin(), quests.end(), held.begin(), held.end(), std::back_inserter(merged));
-    return merged;
-}

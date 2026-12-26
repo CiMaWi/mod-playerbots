@@ -159,10 +159,11 @@ bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition
     float const yards = bot->GetDistance(centre);
     if (PutOn(data, yards))
         return true;
-    ExploreAct const act = trigger ? Planner::QuestExec::ExploreVerdict(
-                                         bot->IsInAreaTriggerRadius(trigger), data.actedAt != 0,
-                                         data.actedAt && GetMSTimeDiffToNow(data.actedAt) >= QUEST_TRIGGER_HOLD_MS)
-                                   : ExploreAct::Tried;
+    ExploreAct const act =
+        trigger ? Planner::QuestExec::ExploreVerdict(
+                      bot->IsInAreaTriggerRadius(trigger), data.held.actedAt != 0,
+                      data.held.actedAt && GetMSTimeDiffToNow(data.held.actedAt) >= QUEST_TRIGGER_HOLD_MS)
+                : ExploreAct::Tried;
     switch (act)
     {
         case ExploreAct::Walk:
@@ -208,14 +209,8 @@ bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition
             // Inside and sent, the flag still unset: a script took the message, or the trigger was out of reach
             Trace(bot, "place_tried", "trigger", yards, data.questId,
                   {{"place", static_cast<float>(data.place)}, {"trigger", static_cast<float>(triggerId)}});
-            // On an order its need closes and the order goes on, its aim kept (questing-3 QT32)
-            if (data.order)
-            {
-                CloseWorked(data, "trigger", false);
-                return true;
-            }
-            data.tried.push_back(data.place);
-            LeavePlace(data);
+            // Its need closes and the order goes on, its aim kept (questing-3 QT32)
+            CloseWorked(data, "trigger", false);
             return true;
         default:
             break;
@@ -225,7 +220,7 @@ bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition
     WorldPacket packet(CMSG_AREATRIGGER, 4);
     packet << triggerId;
     bot->GetSession()->HandleAreaTriggerOpcode(packet);
-    data.actedAt = getMSTime();
+    data.held.actedAt = getMSTime();
     LOG_DEBUG("playerbots", "[New RPG] {} enters area trigger {} for quest {}", bot->GetName(), triggerId,
               data.questId);
     Trace(bot, "explore_used", "trigger", yards, data.questId, {{"trigger", static_cast<float>(triggerId)}});
@@ -244,7 +239,7 @@ void NewRpgInternal::NoteExploreNeeds(Player* bot, Planner::QuestOrderRun const&
 
 bool NewRpgDoQuestAction::WorkTrigger(NewRpgInfo::DoQuest& data, bool const look)
 {
-    Planner::QuestOrderRun& run = *data.order;
+    Planner::QuestOrderRun& run = data.order;
     if (!run.arrivedAt)
         return false;
     // Between looks only the trigger in work goes on (one need's check); a look picks anew
@@ -267,7 +262,7 @@ bool NewRpgDoQuestAction::WorkTrigger(NewRpgInfo::DoQuest& data, bool const look
         if (!PickNeed(data, spot.need))
             return false;
         // A message sent at another trigger, or another work's act, is not this trigger's hold
-        data.actedAt = 0;
+        data.held.actedAt = 0;
     }
     AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(spot.trigger);
     if (!trigger)

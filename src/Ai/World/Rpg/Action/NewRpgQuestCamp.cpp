@@ -177,9 +177,9 @@ void SpawnTrigger(PlayerbotAI* botAI, Player* bot, Planner::QuestOrderRun const&
     {
         PlayerbotAI* const ai = GET_PLAYERBOT_AI(other);
         auto const* doing = ai ? std::get_if<NewRpgInfo::DoQuest>(&ai->rpgInfo.data) : nullptr;
-        if (!doing || !doing->order || !Planner::QuestFieldExec::AwaitsRespawn(*doing->order))
+        if (!doing || !Planner::QuestFieldExec::AwaitsRespawn(doing->order))
             return false;
-        for (Planner::QuestOrderSeek const& theirs : doing->order->seeks)
+        for (Planner::QuestOrderSeek const& theirs : doing->order.seeks)
             for (Planner::QuestOrderSeek const& ours : run.seeks)
                 if (!theirs.object && !ours.object && theirs.entry == ours.entry)
                     return true;
@@ -444,12 +444,12 @@ void MoveSpot(Player* bot, Planner::QuestOrderRun const& run, float x, float y, 
 
 bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
 {
-    Planner::QuestOrderRun const& run = *data.order;
+    Planner::QuestOrderRun& run = data.order;
     // Pathing-2 PB16a: on another map than the order's (the tram's) no spot answer holds the member or ends its trip
-    if (!spotWord || spotNode != run.order.node || run.order.mapId != bot->GetMapId())
+    if (!run.spotWord || run.spotNode != run.order.node || run.order.mapId != bot->GetMapId())
         return false;
     using Planner::QuestFieldExec::SpotWord;
-    auto const word = static_cast<SpotWord>(spotWord - 1);
+    auto const word = static_cast<SpotWord>(run.spotWord - 1);
     if (word != SpotWord::Stay && word != SpotWord::Walk)
         return false;
     float const reach = AwarenessRules::STRENGTH.helpYards / 2.0f;
@@ -460,9 +460,9 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
     bool const tripHeld = trip && travel.TripHolder() == static_cast<uint32>(botAI->rpgInfo.GetStatus());
     // GR26a: only a trip that is a walk to the spot goes on by nearing it; any other ends unless it ends at the spot
     bool const toSpot = tripHeld && trip->dest == data.spotWalk && trip->dest.GetMapId() == bot->GetMapId();
-    float const memberToSpot = toSpot ? bot->GetExactDist2d(spotX, spotY) : 0.0f;
+    float const memberToSpot = toSpot ? bot->GetExactDist2d(run.spotX, run.spotY) : 0.0f;
     bool const tripEnds = Planner::QuestFieldExec::SpotEndsTrip(
-        word, tripHeld, tripHeld ? trip->dest.GetExactDist2d(spotX, spotY) : 0.0f, memberToSpot,
+        word, tripHeld, tripHeld ? trip->dest.GetExactDist2d(run.spotX, run.spotY) : 0.0f, memberToSpot,
         toSpot ? bot->GetExactDist2d(trip->dest.GetPositionX(), trip->dest.GetPositionY()) : 0.0f, reach);
     if (tripEnds)
     {
@@ -485,32 +485,34 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
     }
     if (tripEnds)
         ResetWalk(data);
-    if (bot->GetExactDist2d(spotX, spotY) <= reach)
+    if (bot->GetExactDist2d(run.spotX, run.spotY) <= reach)
     {
-        spotWord = 0;  // there: the next look answers anew
+        run.spotWord = 0;  // there: the next look answers anew
         return false;
     }
     // WS19a (WS.71): a member on its way to the group's spot is not quiet: the spot is where the group works, and a
     // spot moved on to the place's next node may stand a longer walk off than the look time (WS19a run 2: the quick
     // quiet ended the order dry on a 195 yd walk, and with it the group's stop). The quiet counts from the arrival
-    data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+    Planner::QuestFieldExec::NoteWait(data.order, Planner::OrderWaitKind::Group, getMSTime());
     // One aim per spot: the walk is begun once (one `to_spot` row), not anew each tick
-    bool const walking = data.walkDest != WorldPosition() && !data.walkToTarget && data.walkDest == data.spotWalk &&
-                         data.walkDest.GetMapId() == bot->GetMapId() &&
-                         Planner::QuestFieldExec::SpotWalkServes(
-                             data.walkDest.GetExactDist2d(spotX, spotY), bot->GetExactDist2d(spotX, spotY),
-                             bot->GetExactDist2d(data.walkDest.GetPositionX(), data.walkDest.GetPositionY()), reach);
+    bool const walking =
+        data.walkDest != WorldPosition() && !data.walkToTarget && data.walkDest == data.spotWalk &&
+        data.walkDest.GetMapId() == bot->GetMapId() &&
+        Planner::QuestFieldExec::SpotWalkServes(
+            data.walkDest.GetExactDist2d(run.spotX, run.spotY), bot->GetExactDist2d(run.spotX, run.spotY),
+            bot->GetExactDist2d(data.walkDest.GetPositionX(), data.walkDest.GetPositionY()), reach);
     WorldPosition dest = data.walkDest;
     if (!walking)
     {
         // round 10: the spot's own height, which AskSpot put on the run's group place (run 9: a height read from the
         // member's own put the spot 10 yd under the ground and the walk was refused, `fragment:none`)
         bool const placed = run.waitSpot == NewRpgInternal::GROUP_SPOT_PLACE &&
-                            std::hypot(run.waitX - spotX, run.waitY - spotY) <= 1.0f;
-        float const ground = placed ? run.waitZ : bot->GetMapHeight(spotX, spotY, bot->GetPositionZ());
-        dest = WorldPosition(run.order.mapId, spotX, spotY, ground > INVALID_HEIGHT ? ground : bot->GetPositionZ());
-        Trace(bot, "to_spot", run.order.party ? "party" : "group", bot->GetExactDist2d(spotX, spotY), data.questId,
-              {{"x", spotX}, {"y", spotY}, {"node", static_cast<float>(run.order.node)}});
+                            std::hypot(run.waitX - run.spotX, run.waitY - run.spotY) <= 1.0f;
+        float const ground = placed ? run.waitZ : bot->GetMapHeight(run.spotX, run.spotY, bot->GetPositionZ());
+        dest = WorldPosition(run.order.mapId, run.spotX, run.spotY,
+                             ground > INVALID_HEIGHT ? ground : bot->GetPositionZ());
+        Trace(bot, "to_spot", run.order.party ? "party" : "group", bot->GetExactDist2d(run.spotX, run.spotY),
+              data.questId, {{"x", run.spotX}, {"y", run.spotY}, {"node", static_cast<float>(run.order.node)}});
         data.spotWalk = dest;
     }
     return WalkOn(data, dest, bot->GetDistance(dest), false, 0, reach);
@@ -529,8 +531,8 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
     if (answer.take)
     {
         // Groups-guilds WS16d-1 (WS.40): the held target's fight begun alone, which a credit at the place makes held
-        if (data.order && creature->GetGUID() == data.targetGuid && !bot->GetGroup())
-            Planner::QuestFieldExec::NoteTaken(*data.order, answer.weight, bot->GetLevel());
+        if (creature->GetGUID() == data.held.targetGuid && !bot->GetGroup())
+            Planner::QuestFieldExec::NoteTaken(data.order, answer.weight, bot->GetLevel());
         return Planner::TargetJudgement::Take;
     }
     if (answer.asks)
@@ -539,33 +541,30 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
         return Planner::TargetJudgement::Pull;
     if (answer.reason == AwarenessRules::TargetReason::Unknown)
         return Planner::TargetJudgement::Unknown;
-    if (data.order)
+    Planner::QuestFieldExec::NoteJudged(data.order, Planner::TargetJudgement::Left, getMSTime());
+    // Groups-guilds WS16d-3 (WS.40, PLAN 3.10 point 1): the danger entry is written at the judgement, the order's
+    // lowest fight left at the bot's level, before the camp trigger's ask below reads the bot's memory. Only a
+    // field order at its place works its node: a hand-in's or a walk's look judges creatures elsewhere, whose
+    // entry would keep the bot from a node it never fought at (WSL3c review: entries at hand-in nodes hundreds
+    // of yards from the fight)
+    // WS20e (WS.83): only a fight the route refuses for the bot unhurt and not careful is an entry: the bot alone
+    // at full health, as the route reads a lone bot (EliteQuest::LoneParty)
+    Planner::QuestOrderRun& run = data.order;
+    std::array<Planner::EliteQuest::Fighter, 1> const unhurt{
+        Planner::EliteQuest::Fighter{Awareness::WorthHundredths(botAI), 100, bot->GetLevel()}};
+    Planner::EliteQuest::Party const side = Planner::EliteQuest::FightStrength(unhurt);
+    if (run.order.word == Planner::QuestOrderWord::Field && run.arrivedAt &&
+        Planner::QuestFieldExec::NoteLeft(run, answer.weight, bot->GetLevel(), side))
     {
-        Planner::QuestFieldExec::NoteJudged(*data.order, Planner::TargetJudgement::Left, getMSTime());
-        // Groups-guilds WS16d-3 (WS.40, PLAN 3.10 point 1): the danger entry is written at the judgement, the order's
-        // lowest fight left at the bot's level, before the camp trigger's ask below reads the bot's memory. Only a
-        // field order at its place works its node: a hand-in's or a walk's look judges creatures elsewhere, whose
-        // entry would keep the bot from a node it never fought at (WSL3c review: entries at hand-in nodes hundreds
-        // of yards from the fight)
-        // WS20e (WS.83): only a fight the route refuses for the bot unhurt and not careful is an entry: the bot alone
-        // at full health, as the route reads a lone bot (EliteQuest::LoneParty)
-        Planner::QuestOrderRun& run = *data.order;
-        std::array<Planner::EliteQuest::Fighter, 1> const unhurt{
-            Planner::EliteQuest::Fighter{Awareness::WorthHundredths(botAI), 100, bot->GetLevel()}};
-        Planner::EliteQuest::Party const side = Planner::EliteQuest::FightStrength(unhurt);
-        if (run.order.word == Planner::QuestOrderWord::Field && run.arrivedAt &&
-            Planner::QuestFieldExec::NoteLeft(run, answer.weight, bot->GetLevel(), side))
-        {
-            // WS20e2: the row carries the unhurt side's strength beside the fight's (`danger_mark` alternative `own`)
-            Planner::NoteDangerJudged(botAI, data.order->order, data.order->left, side.Ours());
-            // Groups and guilds WS18d (WS.63): a new `left` judgement (a new lowest fight left) forgets the bot's
-            // refusals, before the ask below: the camp the pair was refused at is no longer what it was
-            QuestGroupBoard::Instance().ClearAsked(bot);
-        }
-        // Groups and guilds WS16d-2, WS18d: the sight trigger's cause left (WS.41), at every judgement (not only its
-        // row), one look a QUEST_SCAN_MS
-        AskBotsSeen(botAI, bot, nullptr, QuestGroupBoard::Trigger::Left, campLookMs);
+        // WS20e2: the row carries the unhurt side's strength beside the fight's (`danger_mark` alternative `own`)
+        Planner::NoteDangerJudged(botAI, data.order.order, data.order.left, side.Ours());
+        // Groups and guilds WS18d (WS.63): a new `left` judgement (a new lowest fight left) forgets the bot's
+        // refusals, before the ask below: the camp the pair was refused at is no longer what it was
+        QuestGroupBoard::Instance().ClearAsked(bot);
     }
+    // Groups and guilds WS16d-2, WS18d: the sight trigger's cause left (WS.41), at every judgement (not only its
+    // row), one look a QUEST_SCAN_MS
+    AskBotsSeen(botAI, bot, nullptr, QuestGroupBoard::Trigger::Left, data.order.campLookMs);
     NoteLeftRow(bot, leftRows, creature, answer);
     return Planner::TargetJudgement::Left;
 }
@@ -603,7 +602,7 @@ bool NewRpgDoQuestAction::EndAssist(NewRpgInfo::DoQuest& data, Creature* creatur
     // is off the order); one no longer in such a fight, or tapped by another group, is let go, not passed over
     if (SoughtTarget::Open(bot, creature) && AssistHolds(creature))
         return false;
-    Trace(bot, "assist_end", "over", data.engagedMs / 1000.0f, data.questId,
+    Trace(bot, "assist_end", "over", data.held.engagedMs / 1000.0f, data.questId,
           {{"entry", static_cast<float>(creature->GetEntry())}});
     ClearTarget(data);
     return true;
@@ -617,17 +616,17 @@ void NewRpgDoQuestAction::AskSpotAgain(NewRpgInfo::DoQuest& data,
     // member (QuestGroupRules::PartyStop): the party wait comes first, before awareness's wait aside ends the order
     // `danger` (party-away-lead: the lead's own order took the stop before the group's plan marked it)
     using Planner::QuestFieldExec::SpotWord;
-    Planner::QuestOrderRun& run = *data.order;
+    Planner::QuestOrderRun& run = data.order;
     if (!AwarenessRules::LeftInLatestLook(run.arrivedAt, run.lastLeft, data.lastScan))
         return;
     std::optional<Planner::QuestFieldExec::SpotChoice> const again =
         NewRpgInternal::AskSpot(bot, run, candidates, data.questId);
     if (!again || (again->word != SpotWord::Walk && again->word != SpotWord::Stay))
         return;
-    spotWord = static_cast<uint8>(1 + static_cast<uint8>(again->word));
-    spotX = again->x;
-    spotY = again->y;
-    run.lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+    run.spotWord = static_cast<uint8>(1 + static_cast<uint8>(again->word));
+    run.spotX = again->x;
+    run.spotY = again->y;
+    Planner::QuestFieldExec::NoteWait(run, Planner::OrderWaitKind::Group, getMSTime());
 }
 
 bool NewRpgDoQuestAction::TakeAssist(NewRpgInfo::DoQuest& data)
@@ -679,13 +678,13 @@ bool NewRpgDoQuestAction::TakeAssist(NewRpgInfo::DoQuest& data)
         // A held target of the order's own (the switch look, EngageTarget) is let go, not passed over
         ClearTarget(data);
         data.lastScan = getMSTime();
-        data.targetGuid = creature->GetGUID();
-        data.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
-                                       creature->GetPositionZ());
-        data.assist = true;
+        data.held.targetGuid = creature->GetGUID();
+        data.held.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
+                                            creature->GetPositionZ());
+        data.held.assist = true;
         // The look holds no target of the group's spot: no busy mark and no spot step while the fight is helped
-        spotBusyMs = 0;
-        spotWord = 0;
+        data.order.spotBusyMs = 0;
+        data.order.spotWord = 0;
         Trace(bot, "assist", "mate", foes[*at].foeYards, data.questId,
               {{"entry", static_cast<float>(creature->GetEntry())},
                {"mate_yards", foes[*at].mateYards},

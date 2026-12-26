@@ -107,7 +107,7 @@ std::string NewRpgInfo::ToString(HeldTrip const* trip)
             out << "\nobjectiveIdx: " << arg.objectiveIdx;
             out << "\npoiPos: " << arg.pos.GetMapId() << " " << arg.pos.GetPositionX() << " "
                 << arg.pos.GetPositionY() << " " << arg.pos.GetPositionZ();
-            out << "\nlastReachPOI: " << (arg.lastReachPOI ? GetMSTimeDiffToNow(arg.lastReachPOI) : 0);
+            out << "\narrivedAt: " << (arg.order.arrivedAt ? GetMSTimeDiffToNow(arg.order.arrivedAt) : 0);
         }
         else if constexpr (std::is_same_v<T, TravelFlight>)
         {

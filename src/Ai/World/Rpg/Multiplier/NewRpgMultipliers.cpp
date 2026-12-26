@@ -39,7 +39,7 @@ float NewRpgGrindMultiplier::GetValue(Action* action)
 
     // Upstream's bots: the quest executor's target is the one it attacks, not whatever stands near
     auto const* doQuest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    if (doQuest && !doQuest->targetGuid.IsEmpty())
+    if (doQuest && !doQuest->held.targetGuid.IsEmpty())
         return 0.0f;
 
     switch (status)

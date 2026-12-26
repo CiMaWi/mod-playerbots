@@ -1698,11 +1698,6 @@ void AimRules()
     Check(StaysFor(false, 52, true), "stay: the aim's quest still open keeps the member");
     Check(!StaysFor(false, 52, false), "stay: the aim's quest done or dropped: the review decides");
 
-    Check(HoldsQuestOrder(52, 52, true), "order: the company's open aim takes no member off the company's plan");
-    Check(!HoldsQuestOrder(52, 52, false), "order: the aim's quest done, its hand-in is ordered as ever");
-    Check(!HoldsQuestOrder(52, 60, true), "order: another quest is ordered as ever");
-    Check(!HoldsQuestOrder(0, 52, true) && !HoldsQuestOrder(0, 0, true), "order: a company without an elite aim");
-
     Check(!PersonInviteOpen(0, false, false), "invite: GroupInvitationPermission 0 declines a person's invitation");
     Check(PersonInviteOpen(1, false, false) && PersonInviteOpen(2, false, false), "invite: permission 1 or 2 opens");
     Check(!PersonInviteOpen(2, true, false), "invite: a battleground queue declines");

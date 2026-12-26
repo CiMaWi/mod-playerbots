@@ -377,7 +377,11 @@ private:
     void GoForCaptain()
     {
         bool const wentIn = std::exchange(_gathering.WentIn, false);
-        if (!_field.Captain || _state.NowMs < _gathering.NotBeforeMs)
+        // The match's clock starts again at 0 after 49.7 days: the wait is on while its end is no further ahead than
+        // it is long
+        uint32_t const waitMs = _gathering.NotBeforeMs - _state.NowMs;
+        bool const waits = _gathering.NotBeforeMs != 0 && waitMs != 0 && waitMs <= 2 * _rules.CaptainWaitsMs;
+        if (!_field.Captain || waits)
             return;
 
         int const hands = Share(_rules.CaptainHands);

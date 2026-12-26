@@ -199,13 +199,6 @@ inline bool StaysFor(bool reviewStays, uint32_t aimQuest, bool aimQuestOpen)
     return reviewStays || (aimQuest && aimQuestOpen);
 }
 
-// Groups-3 GC4 (GR.6): an order to do the quest the company aims at, still open, takes no member off the company's
-// plan: the person leads there. Another quest, or the aim's once it is done (its hand-in), is ordered as ever
-inline bool HoldsQuestOrder(uint32_t aimQuest, uint32_t quest, bool questOpen)
-{
-    return aimQuest && quest == aimQuest && questOpen;
-}
-
 // Groups-2 GR20 (follow in a company): the reach its plan pins the members within around the person while the person
 // asked them to follow (QuestGroupBoard::FollowReach), instead of QuestGroup PersonReachYards. A tuning value the
 // nights read: above the key's floor of 10 yards, so the pin still finds a node

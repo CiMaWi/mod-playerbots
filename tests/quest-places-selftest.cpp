@@ -4,7 +4,7 @@
  * or (at your option) any later version.
  */
 
-// Offline proof of where the quest executor walks (questing WT33b, QuestPlaceRules.h): the order of PLAN 3.1's places
+// Offline proof of where the index places a quest (questing WT33b, QuestIndex.h): the order of PLAN 3.1's places
 // (target spawns, item sources, area trigger, a POI only with a baked floor, else none), an absent and an invalid
 // floor (QuestPoiZStore: not baked, off the mesh, another map), a turn-in at the nearest ender spawn and the floored
 // turn-in POI only for a quest no spawn ends (questing-3 QT6b: the invariant against the circuit's Locate went with
@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-#include "QuestPlaceRules.h"
+#include "QuestPlaceFixture.h"
 #include "QuestPlanTypes.h"
 #include "QuestPoiZStore.h"
 
@@ -307,7 +307,7 @@ QuestIndex Designed(QuestPoiZStore const& store)
 AreaPoint const* PlaceOf(QuestIndex const& idx, std::uint32_t quest, std::uint32_t map, float x, float y,
                          std::uint8_t team = ALLIANCE)
 {
-    return QuestPlaces::PlaceOf(idx.Find(quest)->objectives[0], map, x, y, team, noSkill);
+    return QuestPlaceFixture::PlaceOf(idx.Find(quest)->objectives[0], map, x, y, team, noSkill);
 }
 
 void Order(QuestIndex const& idx)
@@ -320,11 +320,8 @@ void Order(QuestIndex const& idx)
     Check(idx.Find(2)->objectives[0].placeFrom == PlaceFrom::Sources && source && Near(source->z, 20.0f),
           "2. item sources beat a floored POI");
     AreaPoint const* trigger = PlaceOf(idx, 3, MAP_A, 100.0f, 100.0f);
-    Check(idx.Find(3)->objectives[0].placeFrom == PlaceFrom::Trigger && trigger && Near(trigger->z, 12.0f) &&
-              QuestPlaces::OpenPlaces(
-                  *idx.Find(3), MAP_A, 100.0f, 100.0f, ALLIANCE, [](std::int32_t) { return true; }, noSkill)
-                  .empty(),
-          "3. an area trigger is its objective's place, but the executor does not walk to it");
+    Check(idx.Find(3)->objectives[0].placeFrom == PlaceFrom::Trigger && trigger && Near(trigger->z, 12.0f),
+          "3. an area trigger is its objective's place");
     AreaPoint const* floor = PlaceOf(idx, 4, MAP_A, 100.0f, 100.0f);
     Check(idx.Find(4)->objectives[0].placeFrom == PlaceFrom::Poi && floor && Near(floor->z, 64.0f) &&
               Near(floor->x, 520.0f) && Near(floor->y, 500.0f),
@@ -332,10 +329,7 @@ void Order(QuestIndex const& idx)
           "roof)");
     for (std::uint32_t q = 5; q <= 6; ++q)
         Check(idx.Find(q)->objectives[0].placeFrom == PlaceFrom::None && idx.Find(q)->objectives[0].areas.empty() &&
-                  idx.Find(q)->objectives[0].polygon && !PlaceOf(idx, q, MAP_A, 600.0f, 600.0f) &&
-                  QuestPlaces::OpenPlaces(
-                      *idx.Find(q), MAP_A, 600.0f, 600.0f, ALLIANCE, [](std::int32_t) { return true; }, noSkill)
-                      .empty(),
+                  idx.Find(q)->objectives[0].polygon && !PlaceOf(idx, q, MAP_A, 600.0f, 600.0f),
               "6. quest " + std::to_string(q) + ": a POI without a floor is no place (the executor ends no_place)");
     AreaPoint const* partial = PlaceOf(idx, 7, MAP_A, 600.0f, 600.0f);
     Check(partial && partial->points == 1 && Near(partial->x, 620.0f) && Near(partial->z, 40.0f),
@@ -357,8 +351,8 @@ void Usable(QuestIndex const& idx)
     QuestObjective const& objective = idx.Find(12)->objectives[0];
     auto const at = [&objective](std::uint8_t team, bool skinner)
     {
-        AreaPoint const* area = skinner ? QuestPlaces::PlaceOf(objective, MAP_A, 650.0f, 0.0f, team, anySkill)
-                                        : QuestPlaces::PlaceOf(objective, MAP_A, 650.0f, 0.0f, team, noSkill);
+        AreaPoint const* area = skinner ? QuestPlaceFixture::PlaceOf(objective, MAP_A, 650.0f, 0.0f, team, anySkill)
+                                        : QuestPlaceFixture::PlaceOf(objective, MAP_A, 650.0f, 0.0f, team, noSkill);
         return area ? area->x : -1.0f;
     };
     Check(Near(at(ALLIANCE, true), 700.0f), "a skinner takes the skinning source");
@@ -372,87 +366,36 @@ void TurnIns(QuestIndex const& idx)
     QuestObjective const& turnin = inn.objectives.back();
     Check(turnin.kind == ObjectiveKind::Turnin && turnin.placeFrom == PlaceFrom::Target && turnin.areas.size() == 3,
           "a quest with ender spawns: its turn-in is at them, one area each");
-    AreaPoint const* nearInn = QuestPlaces::TurnInPlace(inn, MAP_A, 200.0f, 200.0f, ALLIANCE);
+    AreaPoint const* nearInn = QuestPlaceFixture::TurnInPlace(inn, MAP_A, 200.0f, 200.0f, ALLIANCE);
     Check(nearInn && Near(nearInn->x, 150.0f) && Near(nearInn->z, 57.0f),
           "the turn-in at the nearest ender spawn, at its height (the inn's floor, not the roof POI)");
-    AreaPoint const* farInn = QuestPlaces::TurnInPlace(inn, MAP_A, 2900.0f, 2900.0f, ALLIANCE);
+    AreaPoint const* farInn = QuestPlaceFixture::TurnInPlace(inn, MAP_A, 2900.0f, 2900.0f, ALLIANCE);
     Check(farInn && Near(farInn->x, 3000.0f) && Near(farInn->z, 10.0f), "from far out the other spawn is nearer");
-    AreaPoint const* otherMap = QuestPlaces::TurnInPlace(inn, MAP_B, 2900.0f, 2900.0f, ALLIANCE);
+    AreaPoint const* otherMap = QuestPlaceFixture::TurnInPlace(inn, MAP_B, 2900.0f, 2900.0f, ALLIANCE);
     Check(otherMap && Near(otherMap->x, 50.0f) && Near(otherMap->z, 5.0f), "on another map, the spawn there");
-    AreaPoint const* poi = QuestPlaces::TurnInPlace(*idx.Find(10), MAP_A, 100.0f, 100.0f, ALLIANCE);
+    AreaPoint const* poi = QuestPlaceFixture::TurnInPlace(*idx.Find(10), MAP_A, 100.0f, 100.0f, ALLIANCE);
     Check(poi && idx.Find(10)->objectives.back().placeFrom == PlaceFrom::Poi && Near(poi->z, 33.0f),
           "without an ender spawn, the floored turn-in POI");
-    Check(!QuestPlaces::TurnInPlace(*idx.Find(11), MAP_A, 100.0f, 100.0f, ALLIANCE) &&
+    Check(!QuestPlaceFixture::TurnInPlace(*idx.Find(11), MAP_A, 100.0f, 100.0f, ALLIANCE) &&
               idx.Find(11)->objectives.back().kind != ObjectiveKind::Turnin,
           "without an ender spawn and a floor, no turn-in place (the executor ends no_place)");
-    Check(!QuestPlaces::TurnInPlace(*idx.Find(1), MAP_A, 100.0f, 100.0f, ALLIANCE),
+    Check(!QuestPlaceFixture::TurnInPlace(*idx.Find(1), MAP_A, 100.0f, 100.0f, ALLIANCE),
           "a quest without enders and POI has none");
 
     // WT35h: the ender facts of the gather
     QuestRecord const& mixed = *idx.Find(17);
     Check(mixed.objectives.back().kind == ObjectiveKind::Turnin && mixed.objectives.back().areas.size() == 2,
           "a spawn outside the default phase is no ender: two areas of three spawns");
-    AreaPoint const* alliance = QuestPlaces::TurnInPlace(mixed, MAP_A, 6000.0f, 0.0f, ALLIANCE);
+    AreaPoint const* alliance = QuestPlaceFixture::TurnInPlace(mixed, MAP_A, 6000.0f, 0.0f, ALLIANCE);
     Check(alliance && alliance->ender == SENTRY && !alliance->enderObject && alliance->notTeams == (1u << HORDE),
           "an area knows its ender and the side it is hostile to; the Alliance takes the nearest, the sentry");
-    AreaPoint const* horde = QuestPlaces::TurnInPlace(mixed, MAP_A, 6000.0f, 0.0f, HORDE);
+    AreaPoint const* horde = QuestPlaceFixture::TurnInPlace(mixed, MAP_A, 6000.0f, 0.0f, HORDE);
     Check(horde && horde->ender == CRATE && horde->enderObject && Near(horde->x, 6400.0f),
           "the Horde passes over the sentry hostile to it to the crate, an object ender (mutant: team 0 for all)");
-    AreaPoint const* phased = QuestPlaces::TurnInPlace(*idx.Find(18), MAP_A, 6000.0f, 0.0f, HORDE);
+    AreaPoint const* phased = QuestPlaceFixture::TurnInPlace(*idx.Find(18), MAP_A, 6000.0f, 0.0f, HORDE);
     Check(phased && idx.Find(18)->objectives.back().placeFrom == PlaceFrom::Poi && Near(phased->z, 12.0f) &&
               !phased->ender,
           "a quest ended only from another phase falls back to its floored turn-in POI");
-}
-
-void Open(QuestIndex const& idx)
-{
-    QuestRecord const& quest = *idx.Find(13);
-    auto const slots = [&quest](bool kill, bool item)
-    {
-        std::vector<QuestPlaces::Place> const places = QuestPlaces::OpenPlaces(
-            quest, MAP_A, 100.0f, 100.0f, ALLIANCE, [kill, item](std::int32_t slot)
-            { return slot == 0 ? kill : (slot == POI_FIRST_ITEM ? item : false); }, noSkill);
-        std::string text;
-        for (QuestPlaces::Place const& place : places)
-            text += std::to_string(place.objective) + "@" + std::to_string(static_cast<int>(place.area->x)) + " ";
-        return text;
-    };
-    Check(slots(true, true) == "0@1010 1@2000 ", "both open: the nearer first (" + slots(true, true) + ")");
-    Check(slots(false, true) == "1@2000 ", "the kill done: only the item's place");
-    Check(slots(false, false).empty(), "all done: no objective place (the turn-in follows)");
-    QuestRecord traded = quest;
-    traded.objectives[1].trade = true;
-    std::vector<QuestPlaces::Place> const left =
-        QuestPlaces::OpenPlaces(traded, MAP_A, 100.0f, 100.0f, ALLIANCE, [](std::int32_t) { return true; }, noSkill);
-    Check(left.size() == 1 && left[0].objective == 0, "OpenPlaces leaves out the area of an item that comes elsewhere");
-}
-
-// After a stay with progress the executor picks again and leaves the place it stayed at for the objective's next
-// area (the targets there are thinned out); at a place it roams inside the area, not 8 yd around itself
-void Repick(QuestIndex const& idx)
-{
-    QuestObjective const& groups = idx.Find(14)->objectives[0];
-    AreaPoint const* first = QuestPlaces::PlaceOf(groups, MAP_A, 100.0f, 100.0f, ALLIANCE, noSkill);
-    QuestPlaces::Skip const left{true, first ? first->x : 0.0f, first ? first->y : 0.0f};
-    AreaPoint const* next = QuestPlaces::PlaceOf(groups, MAP_A, 100.0f, 100.0f, ALLIANCE, noSkill, nullptr, left);
-    Check(first && next && Near(first->x, 200.0f) && Near(next->x, 2000.0f) && Near(next->y, 2010.0f),
-          "a re-pick leaves the place just stayed at for the objective's next area");
-    QuestPlaces::Skip const back{true, next ? next->x : 0.0f, next ? next->y : 0.0f};
-    AreaPoint const* again = QuestPlaces::PlaceOf(groups, MAP_A, 100.0f, 100.0f, ALLIANCE, noSkill, nullptr, back);
-    Check(again == first, "from the second area the next re-pick goes back to the first");
-    QuestObjective const& wolves = idx.Find(1)->objectives[0];
-    AreaPoint const* only = QuestPlaces::PlaceOf(wolves, MAP_A, 100.0f, 100.0f, ALLIANCE, noSkill);
-    QuestPlaces::Skip const same{true, only ? only->x : 0.0f, only ? only->y : 0.0f};
-    Check(only && QuestPlaces::PlaceOf(wolves, MAP_A, 100.0f, 100.0f, ALLIANCE, noSkill, nullptr, same) == only,
-          "an objective with one area keeps it on a re-pick");
-    std::vector<QuestPlaces::Place> const open = QuestPlaces::OpenPlaces(
-        *idx.Find(14), MAP_A, 100.0f, 100.0f, ALLIANCE, [](std::int32_t) { return true; }, noSkill, left);
-    Check(open.size() == 1 && Near(open[0].area->x, 2000.0f), "OpenPlaces passes the place left to the objectives");
-    Check(next && Near(QuestPlaces::Roam(*next), 10.0f) && first && Near(QuestPlaces::Roam(*first), 8.0f),
-          "the roam is the area's radius, at least 8 yd");
-    AreaPoint wide;
-    wide.radius = 300.0f;
-    Check(Near(QuestPlaces::Roam(wide), QuestPlaces::ROAM_MAX_YARDS), "a wide area's roam is capped");
 }
 
 // WT34 fix: an area's place is a member (a spawn or a floored point) with its own height, never the mean point
@@ -463,20 +406,19 @@ void Members(QuestIndex const& idx)
         cave && ((Near(cave->z, 90.0f) && Near(cave->y, 1000.0f)) || (Near(cave->z, 50.0f) && Near(cave->y, 1004.0f)));
     Check(cave && cave->points == 8 && caveMember && !Near(cave->z, 70.0f),
           "a camp over a cave: the place is a spawn at its own floor, not the mean height inside the rock");
-    std::vector<QuestPlaces::Place> const ring = QuestPlaces::OpenPlaces(
-        *idx.Find(16), MAP_A, 4800.0f, 1000.0f, ALLIANCE, [](std::int32_t) { return true; }, noSkill);
+    AreaPoint const* ring = PlaceOf(idx, 16, MAP_A, 4800.0f, 1000.0f);
     bool ringMember = false;
-    if (ring.size() == 1)
+    if (ring)
         for (int i = 0; i < 8; ++i)
         {
             float const angle = static_cast<float>(i) * 0.785398f;
-            ringMember = ringMember || (Near(ring[0].area->x, 5000.0f + 60.0f * std::cos(angle)) &&
-                                        Near(ring[0].area->y, 1000.0f + 60.0f * std::sin(angle)) &&
-                                        Near(ring[0].area->z, 20.0f + static_cast<float>(i)));
+            ringMember = ringMember || (Near(ring->x, 5000.0f + 60.0f * std::cos(angle)) &&
+                                        Near(ring->y, 1000.0f + 60.0f * std::sin(angle)) &&
+                                        Near(ring->z, 20.0f + static_cast<float>(i)));
         }
-    Check(ringMember && std::hypot(ring[0].area->x - 5000.0f, ring[0].area->y - 1000.0f) > 59.0f,
+    Check(ringMember && std::hypot(ring->x - 5000.0f, ring->y - 1000.0f) > 59.0f,
           "spawns around a lake: the executor walks to one of them, not to the lake's middle");
-    Check(ring.size() == 1 && ring[0].area->radius > 119.0f && ring[0].area->radius < 121.0f,
+    Check(ring && ring->radius > 119.0f && ring->radius < 121.0f,
           "the radius is the farthest member's distance from the place");
 }
 
@@ -490,8 +432,6 @@ int main()
     Order(idx);
     Usable(idx);
     TurnIns(idx);
-    Open(idx);
-    Repick(idx);
     Members(idx);
     std::printf("QUEST places selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

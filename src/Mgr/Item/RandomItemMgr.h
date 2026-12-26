@@ -12,7 +12,6 @@
 #include "Player.h"
 #include <array>
 #include <atomic>
-#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -29,68 +28,6 @@ enum RandomItemType
     RANDOM_ITEM_GUILD_TASK_REWARD_TRADE,
     RANDOM_ITEM_GUILD_TASK_REWARD_TRADE_RARE
 };
-
-#define MAX_STAT_SCALES 32
-
-enum ItemSource
-{
-    ITEM_SOURCE_NONE,
-    ITEM_SOURCE_DROP,
-    ITEM_SOURCE_VENDOR,
-    ITEM_SOURCE_QUEST,
-    ITEM_SOURCE_CRAFT,
-    ITEM_SOURCE_PVP
-};
-
-struct WeightScaleInfo
-{
-    uint32 id;
-    std::string name;
-};
-
-struct WeightScaleStat
-{
-    std::string stat;
-    uint32 weight;
-};
-
-struct StatWeight
-{
-    uint32 id;
-    uint32 weight;
-};
-
-struct ItemInfoEntry
-{
-    ItemInfoEntry()
-        : minLevel(0), source(0), sourceId(0), team(0), repRank(0), repFaction(0), quality(0), slot(0), itemId(0)
-    {
-        for (uint8 i = 1; i <= MAX_STAT_SCALES; ++i)
-            weights[i] = 0;
-    }
-
-    std::map<uint32, uint32> weights;
-    uint32 minLevel;
-    uint32 source;
-    uint32 sourceId;
-    uint32 team;
-    uint32 repRank;
-    uint32 repFaction;
-    uint32 quality;
-    uint32 slot;
-    uint32 itemId;
-};
-
-typedef std::vector<WeightScaleStat> WeightScaleStats;
-// typedef std::map<WeightScaleInfo, WeightScaleStats> WeightScaleList;
-
-struct WeightScale
-{
-    WeightScaleInfo info;
-    WeightScaleStats stats;
-};
-
-// typedef map<uint32, WeightScale> WeightScales;
 
 class RandomItemPredicate
 {
@@ -178,18 +115,6 @@ public:
 
     [[nodiscard]] RandomItemList Query(uint32 level, RandomItemType type, RandomItemPredicate* predicate) const;
 
-    [[nodiscard]] uint32 GetUpgrade(Player* player, std::string spec, uint8 slot, uint32 quality, uint32 itemId);
-    [[nodiscard]] std::vector<uint32> GetUpgradeList(Player* player, std::string spec, uint8 slot, uint32 quality,
-                                                     uint32 itemId, uint32 amount = 1);
-
-    [[nodiscard]] bool HasStatWeight(uint32 itemId);
-    [[nodiscard]] uint32 CalculateStatWeight(ItemTemplate const* proto, uint8 playerclass, uint8 spec);
-    [[nodiscard]] uint32 CalculateSingleStatWeight(uint8 playerclass, uint8 spec, std::string stat, uint32 value);
-    [[nodiscard]] uint32 GetStatWeight(Player* player, uint32 itemId);
-    [[nodiscard]] uint32 GetLiveStatWeight(Player* player, uint32 itemId);
-
-    [[nodiscard]] uint32 GetMinLevelFromCache(uint32 itemId) const;
-
     [[nodiscard]] RandomItemList const& GetEquipment(uint32 level, uint8 clazz, uint8 slot, uint32 quality) const;
     [[nodiscard]] RandomItemList const& GetEquipmentNew(uint32 level, InventoryType invType) const;
     [[nodiscard]] uint32 GetRandomItem(uint32 level, RandomItemType type, RandomItemPredicate* predicate = nullptr) const;
@@ -204,11 +129,8 @@ public:
     // CanEquipArmor without its class stat table: the armour kind, shield and relic checks only
     [[nodiscard]] bool CanEquipArmorKind(ItemTemplate const* proto, uint8 clazz, uint32 level) const;
     [[nodiscard]] bool CanEquipWeapon(ItemTemplate const* proto, uint8 clazz) const;
-    [[nodiscard]] bool ShouldEquipArmorForSpec(ItemTemplate const* proto, uint8 clazz, uint8 spec) const;
-    [[nodiscard]] bool ShouldEquipWeaponForSpec(ItemTemplate const* proto, uint8 clazz, uint8 spec) const;
 
     [[nodiscard]] uint32 GetQuestIdForItem(uint32 itemId) const;
-    [[nodiscard]] std::vector<uint32> GetQuestIdsForItem(uint32 itemId) const;
 
     [[nodiscard]] static bool IsInternalItem(ItemTemplate const* proto);
     [[nodiscard]] static bool IsValidItem(ItemTemplate const* proto);
@@ -218,7 +140,6 @@ private:
     void InitWeaponProficiency();
     void InitPredicates();
     void InitViableSlots();
-    void InitWeightLinks();
 
     [[nodiscard]] bool LoadCacheEquip();
     [[nodiscard]] bool LoadCacheRandomItem();
@@ -228,7 +149,6 @@ private:
     void BuildCacheRandomItem();
     void BuildCacheEquip();
     void BuildCacheEquipNew();
-    void BuildCacheItemInfo();
     void BuildCacheAmmo();
     void BuildCacheFood();
     void BuildCachePotion();
@@ -269,10 +189,6 @@ private:
     std::unordered_map<uint32, std::unordered_map<uint32, RandomItemList>> foodCache;
     std::unordered_map<uint32, RandomItemList> tradeCache;
     std::unordered_map<uint32, float> rarityCache;
-    std::unordered_map<uint8, WeightScale> m_weightScales[MAX_CLASSES];
-    std::unordered_map<std::string, uint32> weightStatLink;
-    std::unordered_map<std::string, uint32> weightRatingLink;
-    std::unordered_map<uint32, ItemInfoEntry> itemInfoCache;
 
     // enchPoolCache[item_enchantment_template.entry] -> list of enchantment ids
     std::unordered_map<uint32, std::vector<uint32>> enchPoolCache;

@@ -75,7 +75,7 @@ private:
     bool _reach = false;
     uint32 _drawStartMs = 0;
     uint32 _drawLastMs = 0;  // the last pick (KC32: where a draw ends that the fight's end cut)
-    // casttrace only (CF.322): the next time a pick may write its skipped members' rows, at most one pick a second
+    // casttrace only (CF.322): when a pick last wrote its skipped members' rows (0: never), at most one pick a second
     uint32 _skipTraceMs = 0;
 };
 

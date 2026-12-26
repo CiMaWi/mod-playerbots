@@ -328,6 +328,16 @@ void RunReactionChecks(Check&& check, Say&& say, ReactionParams const& params, f
                   BusyFreeDueMs(-350, 0) == 0,
               "the kick's due without the busy time is not the due time from the own cast's start on");
 
+        // getMSTime() starts again at 0 after 49.7 days, and from half of that a signed difference to a stamp of 0
+        // turns over: no GCD is still none, and one that runs across the step still ends on time
+        ReactionBusyState wrapped;
+        uint32 const before = 0xFFFFFFFFu - 499;
+        bool const none = wrapped.GcdLeftMs(0x90000000u) == 0;
+        wrapped.GcdEndMs = before + 1500;
+        check(none && wrapped.GcdLeftMs(before) == 1500 && wrapped.GcdLeftMs(200) == 800 &&
+                  wrapped.GcdLeftMs(1000) == 0,
+              "the GCD across the clock's step back to 0");
+
         say(
             std::format("types at attribute 50: choice {:.0f} ms per doubling, load {} ms / {} %, ease "
                         "{}/{}/{}/{} ms, think {}/{} ms (deep {} %), anticipate {:.2f}",

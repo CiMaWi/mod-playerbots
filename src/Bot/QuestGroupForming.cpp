@@ -132,7 +132,7 @@ bool Questing(Player* bot, bool logToo)
 {
     PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
     auto const* doing = ai ? std::get_if<NewRpgInfo::DoQuest>(&ai->rpgInfo.data) : nullptr;
-    if (doing && doing->order)
+    if (doing)
         return true;
     if (!logToo)
         return false;
@@ -263,7 +263,7 @@ bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInpu
     {
         PlayerbotAI* const ai = GET_PLAYERBOT_AI(player);
         auto const* doing = ai ? std::get_if<NewRpgInfo::DoQuest>(&ai->rpgInfo.data) : nullptr;
-        return doing && doing->order && Planner::QuestFieldExec::EmptyHolds(*doing->order);
+        return doing && Planner::QuestFieldExec::EmptyHolds(doing->order);
     };
     bool const sight = cause == Trigger::Sight;
     if (sight && awaitsRespawn(bot))

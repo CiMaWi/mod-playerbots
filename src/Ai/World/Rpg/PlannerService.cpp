@@ -38,6 +38,7 @@
 #include "FriendMgr.h"
 #include "GatherRules.h"
 #include "GoalInterface.h"
+#include "GoalRoute.h"
 #include "GoalsJobInputs.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
@@ -169,7 +170,7 @@ bool AtGuildMeeting(PlayerbotAI* botAI)
 }
 
 // The plan's best option that can start; a plan starts at most one new goal
-bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now, QuestTests const& tests,
+bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now,
                char const* word = WorldLog::STATUS_REASON_OTHER, FirstRefusal* first = nullptr)
 {
     if (!goals.plan)
@@ -183,8 +184,7 @@ bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint
         first->options = ranked.options.size();
     for (std::size_t i = 0; i < ranked.options.size(); ++i)
     {
-        GoalApply::StartResult const result =
-            StartOption(botAI, bot, goals, ranked.options[i], i, now, log, tests, word);
+        GoalApply::StartResult const result = StartOption(botAI, bot, goals, ranked.options[i], i, now, log, word);
         if (result == GoalApply::StartResult::Started)
         {
             return true;
@@ -206,8 +206,8 @@ bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint
 bool TargetInHand(PlayerbotAI* botAI, GoalApply::BotGoals const& goals)
 {
     NewRpgInfo::DoQuest const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    return goals.route.running && doing && doing->order && !doing->targetGuid.IsEmpty() &&
-           SameOrder(doing->order->order, *goals.route.running);
+    return goals.route.running && doing && !doing->held.targetGuid.IsEmpty() &&
+           SameOrder(doing->order.order, *goals.route.running);
 }
 
 // Planner-7 PX2c: the node of the group's far stop the bot's status travels to; 0: no such trip
@@ -231,10 +231,19 @@ void EndLeftTrip(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals)
     bool const carried = bot->GetTransport() || bot->IsInFlight() || bot->IsBeingTeleported();
     if (!GoalApply::EndsLeftTrip(goals, GroupTripOf(botAI), carried))
         return;
-    goals.route.tripLeft = 0;
+    goals.route.trip.left = 0;
     if (std::optional<QuestOrder> const order = goals.route.running)
         GoalApply::EndRouteOrder(goals, *order, QuestOrderEnd::Replaced, FailedNow(bot), false);
     RpgStatus::End(botAI, StatusEnd::Outcome::Interrupted, {.word = STOP_LEFT_WORD});
+}
+
+// Consolidation-4 CN25c: an event that did not fit where the route order stood (GoalApply::TellOrder) is a fault here
+void LogUnfitEvents(Player* bot, GoalApply::BotGoals& goals)
+{
+    for (GoalApply::UnfitEvent const& unfit : goals.unfitEvents)
+        LOG_WARN("playerbots", "[Order] Bot {}: the event '{}' does not fit an order that is '{}'", bot->GetName(),
+                 OrderEventName(unfit.event), OrderPhaseName(unfit.phase));
+    goals.unfitEvents.clear();
 }
 
 // Groups-guilds WS20a2 (WS.78): the running status against the fresh plan (GoalApply::YieldAtPlan) with its inputs: the
@@ -244,6 +253,7 @@ GoalApply::StatusYield YieldOf(PlayerbotAI* botAI, Player* bot, GoalApply::BotGo
 {
     GoalApply::StatusAtPlan at;
     at.status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
+    at.waits = at.status == StatusEnd::STATUS_IDLE && GoalApply::RouteWaits(goals);
     at.meets = AtGuildMeeting(botAI);
     at.joinLeads = goals.plan && goals.plan->ranked.ok && Goals::AwaitedLeads(goals.plan->ranked, at.meets);
     at.aboard = bot->GetTransport() != nullptr;
@@ -313,15 +323,15 @@ Goals::ReplanInput ReplanInputOf(PlayerbotAI* botAI, Player* bot, GoalApply::Bot
 
 // A switch's chosen option starts (ConsiderSwitch, StartHeldVariation): a plan starts at most one new goal
 GoalApply::StartResult StartReplan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
-                                   Goals::Replan const& replan, uint32 now, QuestTests const& tests)
+                                   Goals::Replan const& replan, uint32 now)
 {
     Goals::Ranked const& ranked = goals.plan->ranked;
     std::size_t index = 0;
     while (index < ranked.options.size() && !Goals::SameTarget(ranked.options[index], *replan.chosen))
         ++index;
-    GoalApply::StartResult const result = StartOption(botAI, bot, goals, *replan.chosen, index, now, LogNow(bot), tests,
-                                                      SWITCH_WORD, replan.variationSeed);
-    GoalApply::NoteReplan(goals, replan, result == GoalApply::StartResult::Started);
+    GoalApply::StartResult const result =
+        StartOption(botAI, bot, goals, *replan.chosen, index, now, LogNow(bot), SWITCH_WORD, replan.variationSeed);
+    GoalApply::NoteReplan(goals, replan);
     if (result != GoalApply::StartResult::Started)
     {
         NoteNotStarted(bot, result, replan.chosen->kind, goals.notStarted);
@@ -336,15 +346,13 @@ GoalApply::StartResult StartReplan(PlayerbotAI* botAI, Player* bot, GoalApply::B
 // Planner PN24 (PN.32): a checkpoint whose ask the route held reads the held plan: its variation draw (Goals::
 // HeldVariation), before the route's next order. True: the variation started. The moments stay for the next plan,
 // which draws the same at the same checkpoint
-bool StartHeldVariation(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now,
-                        QuestTests const& tests)
+bool StartHeldVariation(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now)
 {
     if (!goals.plan)
         return false;
     std::optional<Goals::Replan> const replan =
         Goals::HeldVariation(ReplanInputOf(botAI, bot, goals, GoalApply::MomentsOf(goals)));
-    return replan && replan->chosen &&
-           StartReplan(botAI, bot, goals, *replan, now, tests) == GoalApply::StartResult::Started;
+    return replan && replan->chosen && StartReplan(botAI, bot, goals, *replan, now) == GoalApply::StartResult::Started;
 }
 
 // Planner-4 PW4: a sickness rest's fresh plan, one row per plan while the bot's own status rests it out (upkeep
@@ -378,8 +386,7 @@ void WriteSickAnswer(Player* bot, GoalApply::BotGoals const& goals, std::string_
 // started nothing else (planner-4 PW4: a first option that cannot start, a replan that stays over the goal the sickness
 // interrupted). `orderReplacedNow`: this plan replaced the running order (planner PN7: the walk goes on, no stop for an
 // errand)
-void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now, QuestTests const& tests,
-                    bool orderReplacedNow)
+void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now, bool orderReplacedNow)
 {
     // A plan the bridge paused starts nothing, a sick bot's neither (OnIdle holds the idle bot the same way)
     if (!goals.slot.Query().Is() &&
@@ -393,8 +400,10 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     bool const breaks = YieldOf(botAI, bot, goals) == GoalApply::StatusYield::Breaks;
     // WS20a2 (WS.78): a trip or an errand's walk breaks only for the way to its party's meeting place or its guild's
     // meeting (Goals::AwaitedLeads), the meeting's own status only for the party's. It starts now whoever started the
-    // trip (the planner, a fallback, an order); the status ends `replaced`
-    bool const joinEnds = breaks && GoalApply::STATUS_BREAKS[status] != GoalApply::StatusBreak::Any;
+    // trip (the planner, a fallback, an order); the status ends `replaced`. A route goal that waits idle for this plan
+    // (CN.72) weighs every switch
+    bool const waits = status == RPG_IDLE && GoalApply::RouteWaits(goals);
+    bool const joinEnds = breaks && !waits && GoalApply::STATUS_BREAKS[status] != GoalApply::StatusBreak::Any;
     GoalApply::FreshPlan const fresh = GoalApply::OnFreshPlan(goals, breaks, sickRest);
     char const* const before = goals.slot.Query().Is() ? Goals::KindWord(goals.slot.Query().kind) : "none";
     // Planner-4 PW4: the sickness rest becomes the plan's SickWait goal (GoalApply::AdoptSickRest) with its goal row
@@ -424,7 +433,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         LogStrength(bot, goals);
         goals.planUsed = true;
         GoalApply::StartResult const result =
-            StartOption(botAI, bot, goals, join, 0, now, LogNow(bot), tests, JOIN_REPLACES_WORD);
+            StartOption(botAI, bot, goals, join, 0, now, LogNow(bot), JOIN_REPLACES_WORD);
         SpendPlanMoments(botAI, goals);
         if (result == GoalApply::StartResult::Started)
             goalSwitches.fetch_add(1, std::memory_order_relaxed);
@@ -437,7 +446,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     {
         FirstRefusal first;
         LogStrength(bot, goals);
-        bool const started = ApplyPlan(botAI, bot, goals, now, tests, SWITCH_WORD, &first);
+        bool const started = ApplyPlan(botAI, bot, goals, now, SWITCH_WORD, &first);
         SpendPlanMoments(botAI, goals);
         if (started)
             goalsApplied.fetch_add(1, std::memory_order_relaxed);
@@ -486,14 +495,14 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     SpendPlanMoments(botAI, goals);
     if (replan.verdict == Goals::ReplanVerdict::Stay || !replan.chosen)
     {
-        GoalApply::NoteReplan(goals, replan, false);
+        GoalApply::NoteReplan(goals, replan);
         bool const adopted = adoptRest(false);
         if (sickRest)
             WriteSickAnswer(bot, goals, "replan", before, replan.reason, static_cast<int>(replan.verdict), adopted);
         probe(static_cast<int>(replan.verdict), replan.reason, replan.chosen ? &*replan.chosen : nullptr, -1);
         return;
     }
-    GoalApply::StartResult const result = StartReplan(botAI, bot, goals, replan, now, tests);
+    GoalApply::StartResult const result = StartReplan(botAI, bot, goals, replan, now);
     bool const adopted = adoptRest(result == GoalApply::StartResult::Started);
     if (sickRest)
         WriteSickAnswer(bot, goals, "replan", before, replan.reason, static_cast<int>(replan.verdict), adopted);
@@ -501,8 +510,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
 }
 
 // A checked answer of the job the bot waited for: kept as its plan (in scope only)
-void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Result const& result, uint32 now,
-               std::function<bool(uint32)> const& workable)
+void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Result const& result, uint32 now)
 {
     GoalsAnswer const* answer = std::get_if<GoalsAnswer>(&result.payload);
     // A test's noplan row (WT63e) drops the answer as failed: the bot falls back
@@ -520,6 +528,14 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
         goals.lastFailed = false;
         return;
     }
+    // CN.74: the bot was told to do a quest, or that goal ended, since the job was asked: its route is not this bot's
+    if (answer->plan->onlyQuest != GoalApply::OnlyQuestOf(goals))
+    {
+        goals.lastRejected = true;
+        goals.lastFailed = false;
+        botAI->planner.AskPlan(ASK_OTHER);
+        return;
+    }
     bool const wasReplaced = GoalApply::OrderReplaced(goals);
     std::shared_ptr<Goals::GoalPlan const> const lastPlan = goals.plan;
     // Questing-4 QU34: the breaking moments since the last plan taken. A plan taken answers the bot's state version, so
@@ -531,13 +547,12 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     at.died = std::exchange(botAI->planner.died, false);
     at.stalled = std::exchange(botAI->planner.stalled, false);
     goals.stall = goals.stall || at.stalled;
-    // Groups and guilds WS17c (WS.48): a questing group's share replaces a running order at another stop at once, or
-    // at the end of the target the executor holds for it (RefreshRoute; TargetEnded in the planner's tick); an order
-    // at the share's first stop goes on. A help order is no exception any more: it too finishes its target first
+    // CN.70: a questing group's share ends an order given for another stop. An order this plan ends waits for the
+    // target the executor holds (RefreshRoute; TargetEnded in the planner's tick)
     bool const questing = botAI->planner.purposeBits & STATE_PURPOSE_KIND_BIT;
-    at.share = questing && QuestGroupBoard::Instance().ReadShare(bot->GetGUID().GetRawValue());
-    if (at.share)
-        at.targetInHand = TargetInHand(botAI, goals);
+    at.stopNumber = questing ? QuestGroupBoard::Instance().ReadShare(bot->GetGUID().GetRawValue()) : 0;
+    at.share = at.stopNumber != 0;
+    at.targetInHand = TargetInHand(botAI, goals);
     // A member's plan without a share (a new roster's plan is still being made) says nothing about the group's stop
     at.trip = questing && !at.share ? 0 : GroupTripOf(botAI);
     at.zone = ZoneOfNode;
@@ -545,14 +560,14 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     // only for a running order or the row that names the first order (LogFirstStop)
     at.mapId = bot->GetMapId();
     at.leaves = !bot->GetMap()->Instanceable();
-    if ((goals.route.running && !goals.route.farOrder) || WorldLog::Active())
+    if ((goals.route.running && !goals.route.trip.alone) || WorldLog::Active())
     {
         at.memory = NodesNow(bot, goals);
         at.alone = !bot->GetGroup();
         at.open = NewRpgInternal::OrderNeedOpen(botAI, bot);
         at.inLog = [bot](uint32 quest) { return InLog(bot, quest); };
     }
-    GoalApply::TakePlan(goals, answer->plan, result.takenMs, std::move(at));
+    GoalApply::PlanLook const look = GoalApply::TakePlan(goals, answer->plan, result.takenMs, std::move(at));
     goals.planVersion = result.stateVersion;
     // NQ32: the repair's level, the needs list's wanted stock and training rise at the plan that first finds them: the
     // rise row, as the pressure trigger writes it for the bags (WorldTravel::LogLevelRose). The repair's here too: a
@@ -574,14 +589,14 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     std::uint32_t const changesAtPlan = goals.slot.Changes();
     if (goals.route.running)
     {
-        NewRpgInternal::MarkOrderReplaced(botAI, *goals.route.running, replaced);
+        NewRpgInternal::MarkOrderReplaced(botAI, *goals.route.running, replaced, goals.route.why);
         NewRpgInternal::MarkOrderNeeds(botAI, *goals.route.running);  // questing-3 QT46
         // Questing-3 QT13: a plan that keeps it says how, once per order and way
-        if (GoalApply::OrderKept const kept = GoalApply::KeptBy(goals); kept != GoalApply::OrderKept::None)
+        if (GoalApply::OrderKept const kept = GoalApply::KeptBy(goals, look); kept != GoalApply::OrderKept::None)
             NewRpgInternal::MarkOrderKept(botAI, *goals.route.running, kept == GoalApply::OrderKept::Working);
         // Questing-3 QT30: a route that begins with the running order keeps it; where that order had reported its
         // node as seen empty, it waits there for the time this plan prices the stay at
-        if (std::optional<float> const minutes = GoalApply::KeptMinutes(goals))
+        if (std::optional<float> const minutes = GoalApply::KeptMinutes(goals, look))
             NewRpgInternal::MarkOrderWaits(botAI, *goals.route.running, *minutes);
     }
     // A wanted material only creatures too far above the bot give (professions WR20c): one skip row per change
@@ -636,7 +651,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
         for (GapRow const& row : RouteGapRows(answer->plan->routeGaps))
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::RouteGap, row.choice, row.reason, row.value);
         LogDangerLeft(bot, goals, *answer->plan);
-        LogRoute(bot, goals.route, *answer->plan, Goals::IsInterlude(goals.slot.Query().kind));
+        LogRoute(bot, look, *answer->plan, Goals::IsInterlude(goals.slot.Query().kind));
     }
     Goals::Ranked const& ranked = answer->plan->ranked;
     switch (GoalApply::NoteShort(goals, ranked.shortfallCopper, ranked.shortKind))
@@ -652,10 +667,10 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
             break;
     }
     AnswerOffers(botAI, bot, goals, ranked);
-    ConsiderSwitch(botAI, bot, goals, now, TestsOf(bot, workable), replaced && !wasReplaced);
+    ConsiderSwitch(botAI, bot, goals, now, replaced && !wasReplaced);
     goals.joinWaits = JoinWaits(botAI, bot, goals);
     if (GoalApply::RouteRowDue(replaced, wasReplaced, changesAtPlan, goals.slot))
-        goals.route.rowDue = true;  // planner-2 PT9: written when the new route's first order starts (WriteRouteRow)
+        goals.routeDues.rowDue = true;  // planner-2 PT9: written when the new route's first order starts
     // Guilds WGU3b: why the bot does not go to its guild's meeting; that it goes is written at the start (StartGoal),
     // and what ends its way or its wait by the status
     if (std::optional<Goals::MeetingAnswer> const& answered = ranked.meetingAnswer;
@@ -794,14 +809,15 @@ void StepStallNet(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uin
     GoalApply::BotGoals const& goals = *state.goals;
     GoalApply::Active const& goal = goals.slot.Query();
     uint32 const status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
-    bool const watched = goal.source == GoalApply::Source::Planner && goals.run.running && bot->IsAlive() &&
-                         GoalApply::StallWatched(goal.kind, status);
+    // CN.74: a route of one quest is worked by the rules of every quest
+    bool const planned = goal.source == GoalApply::Source::Planner || goal.onlyQuest;
+    bool const watched = planned && goals.run.running && bot->IsAlive() && GoalApply::StallWatched(goal.kind, status);
     // QU35a: held where the bot does not work the goal: flight, a transport, a quest order's way or its respawn wait
     Planner::QuestOrderRun const* order = nullptr;
     if (NewRpgInfo::DoQuest const* quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data))
-        order = quest->order ? &*quest->order : nullptr;
+        order = &quest->order;
     bool const held = watched && GoalApply::StallHeld(status, bot->IsInFlight() || bot->GetTransport(),
-                                                      order && !order->arrivedAt, order && order->sitting);
+                                                      order && !order->arrivedAt, order && order->wait.sitting);
     StallStep const step = StepStall(state.stallNet, watched, held, bot->IsInCombat(), now);
     if (step == StallStep::None)
         return;
@@ -820,7 +836,7 @@ void StepStallNet(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uin
 }
 }  // namespace
 
-void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function<bool(uint32)> const& workable)
+void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick)
 {
     RowTimer const timer("planner hook");
     // The scope (KeepsPossessions: two flags and the master) is compared on every update, beside the state key, so a
@@ -847,8 +863,8 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
             AnswerPersonInvite(bot, *late, nullptr, nullptr);
     if (!(state.stateKey & STATE_SCOPE_BIT))
         return;
-    // A test's hold on the planner (TestConstraints): no jobs, no goals taken
-    if (!TestConstraints::GateOf(botAI->testConstraints).planner)
+    // A test's hold on the planner (TestConstraints): no jobs, no goals taken but for a quest it is told to do
+    if (!PlannerFree(botAI))
         return;
     // A change of the bot's assembly offers plans again (groups and guilds WS12c); looked at only while the planner
     // runs, so a hold's release still sees the change
@@ -873,16 +889,18 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
             if (asks)
                 SituationChanged(botAI);
         }
-    // Groups and guilds WS17c (WS.48): a running order a share replaces once the executor's target ends
-    // (GoalApply::RefreshRoute's toTargetEnd) is replaced when the executor holds no target any more
-    if (state.goals && state.goals->route.toTargetEnd)
+    // A running order a plan replaces once the executor's target ends
+    // (OrderLeave::AtTargetEnd) is replaced when the executor holds no target any more
+    if (state.goals && state.goals->route.state.leave == OrderLeave::AtTargetEnd)
     {
         NewRpgInfo::DoQuest const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-        if ((!doing || doing->targetGuid.IsEmpty()) && GoalApply::TargetEnded(state.goals->route))
-            NewRpgInternal::MarkOrderReplaced(botAI, *state.goals->route.running, true);
+        if ((!doing || doing->held.targetGuid.IsEmpty()) && GoalApply::TargetEnded(*state.goals))
+            NewRpgInternal::MarkOrderReplaced(botAI, *state.goals->route.running, true, state.goals->route.why);
     }
-    if (state.goals && state.goals->route.tripLeft)
+    if (state.goals && state.goals->route.trip.left)
         EndLeftTrip(botAI, bot, *state.goals);
+    if (state.goals && !state.goals->unfitEvents.empty())
+        LogUnfitEvents(bot, *state.goals);
 
     uint32 const now = getMSTime();
     if (state.goals)
@@ -904,7 +922,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
             goals.joinWaits && goals.planVersion == state.stateVersion && !JoinWaits(botAI, bot, goals))
         {
             goals.joinWaits = false;
-            ConsiderSwitch(botAI, bot, goals, now, TestsOf(bot, workable), false);
+            ConsiderSwitch(botAI, bot, goals, now, false);
         }
     }
 
@@ -926,7 +944,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
                 goals->jobOut = false;
                 if (verdict == Verdict::Use)
                 {
-                    TakeGoals(botAI, bot, *goals, *result, now, workable);
+                    TakeGoals(botAI, bot, *goals, *result, now);
                     NoteShareTaken(bot, *goals);
                     NoteCompanyWish(bot, *goals);
                 }
@@ -988,14 +1006,26 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
     }
 }
 
-IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> const& workable)
+namespace
+{
+// CN.72: the idle bot's route goal waits for the plan that is being made (GoalApply::WaitsForPlan); a wait counts once
+bool HoldsForPlan(Planner::BotState const& state, GoalApply::BotGoals& goals, uint32 now)
+{
+    if (!GoalApply::WaitsForPlan(goals, state.pending || state.snapshotDue, now))
+        return false;
+    if (!std::exchange(goals.waitCounted, true))
+        planWaits.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+}  // namespace
+
+IdleStep OnIdle(PlayerbotAI* botAI, Player* bot)
 {
     Planner::BotState& state = botAI->planner;
     if (!(state.stateKey & STATE_SCOPE_BIT))
         return {};
     uint32 const now = getMSTime();
     GoalApply::BotGoals& goals = GoalsOf(botAI, bot);
-    QuestTests const tests = TestsOf(bot, workable);
 
     // A plan the bridge paused: the bot stands idle until resumed, or while it stays (GoalApply::StillPaused)
     if (GoalApply::StillPaused(goals, now, botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT)))
@@ -1004,6 +1034,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     // goes on, or the ask is made below (OwesAsk)
     std::optional<QuestOrderEnd> const heldAsk = std::exchange(goals.heldAsk, std::nullopt);
 
+    uint32 const onlyQuest = GoalApply::OnlyQuestOf(goals);
     // The current goal goes on: the route's next order (questing WQ18b: StartRoute
     // gives the order again when its executor did not end it), or the goal an interlude interrupted. A goal whose
     // executor ended ends its run (GoalApply::EndRun): its key stalls when it made
@@ -1015,15 +1046,21 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
         bool const routeRuns = goals.run.running && GoalApply::RunsRoute(current);
         // Planner PN24 (PN.32): the checkpoint of a held ask reads the held plan: its variation, before the next order.
         // A job out or due draws it from the fresh plan instead (ConsiderSwitch)
-        if (routeRuns && heldAsk == QuestOrderEnd::Done && !state.pending && !state.snapshotDue &&
-            StartHeldVariation(botAI, bot, goals, now, tests))
+        // No plan's trip replaces an external goal
+        if (routeRuns && !goals.slot.HasExternal() && heldAsk == QuestOrderEnd::Done && !state.pending &&
+            !state.snapshotDue && StartHeldVariation(botAI, bot, goals, now))
         {
             Publish(bot, goals);
             return {true, false, nullptr};
         }
-        bool const goesOn = routeRuns && StartRoute(botAI, bot, goals, current.target);
+        if (HoldsForPlan(state, goals, now))
+            return {false, true, "plan_wait"};
+        char const* const resumeWord = goals.route.resumeWord;  // an interlude's end found the start waiting
+        bool const goesOn = routeRuns && StartRoute(botAI, bot, goals, current.target,
+                                                    resumeWord ? resumeWord : WorldLog::STATUS_REASON_OTHER);
         if (goesOn)
         {
+            GoalApply::EndPlanWait(goals);
             // The bot holds its next order, and an order's own end the route went on from alone asked for a plan
             // (PN24: the guard of AsksAtStatusEnd; a failure end asks, and is not counted): once a job
             AskClass const asked = state.pending       ? state.jobClass
@@ -1035,7 +1072,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
                 CountRow("planner ask spare");
             }
             GoalApply::ContinueRun(goals);
-            goalsContinued.fetch_add(1, std::memory_order_relaxed);
+            (resumeWord ? goalsResumed : goalsContinued).fetch_add(1, std::memory_order_relaxed);
             Publish(bot, goals);
             return {true, false, nullptr};
         }
@@ -1045,6 +1082,8 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
         if (goals.run.running && GoalApply::RunsRoute(current) && GoalApply::AwaitsPlan(goals) &&
             (state.pending || state.snapshotDue))
             return {false, true, "awaits_plan"};
+        if (std::exchange(goals.route.resumeWord, nullptr))
+            NoteResumeNotStarted(bot, current, GoalApply::Executor::Route);
         if (goals.run.running && !Goals::IsInterlude(current.kind))
             GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), GameMs(), bot->GetLevel(), GainNow(bot, goals.run.kind));
         NoteStalled(bot, goals);
@@ -1057,10 +1096,17 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
                 LOG_INFO("playerbots", "[Probe] {} resumes kind {}: its order counts {:.1f} of {:.1f} min{}",
                          bot->GetName(), static_cast<int>(resumed.kind), goals.slot.MinutesSince(now), resumed.minutes,
                          goals.slot.Bounded() ? " (interludes over the bound)" : "");
-            GoalApply::Executor const executor = GoalApply::ExecutorFor(resumed, ReachOf(bot, goals, resumed, tests));
-            if (StartGoal(botAI, bot, goals, resumed, executor, tests,
-                          goals.slot.Bounded() ? RESUME_BOUND_WORD : RESUME_WORD))
+            char const* const word = goals.slot.Bounded() ? RESUME_BOUND_WORD : RESUME_WORD;
+            if (HoldsForPlan(state, goals, now))
             {
+                goals.route.resumeWord = word;
+                Publish(bot, goals);
+                return {false, true, "plan_wait"};
+            }
+            GoalApply::Executor const executor = GoalApply::ExecutorFor(resumed, ReachOf(bot, goals, resumed));
+            if (StartGoal(botAI, bot, goals, resumed, executor, word))
+            {
+                GoalApply::EndPlanWait(goals);
                 GoalApply::ContinueRun(goals);
                 goalsResumed.fetch_add(1, std::memory_order_relaxed);
                 Publish(bot, goals);
@@ -1082,9 +1128,16 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
         }
     }
 
+    // CN.74: the quest the bot was told to do is over: the held plan is that quest's (PlanFits), so its own is asked
+    if (onlyQuest && !GoalApply::OnlyQuestOf(goals) && !state.pending && !state.snapshotDue)
+        state.AskPlan(ASK_OTHER);
+
     // A goal's or a pause's end above shows now: a bot that waits below publishes nothing until its job's answer
     if (GoalApply::ViewStale(goals))
         Publish(bot, goals);
+    // The quest a held bot was told to do is over: the hold keeps the bot from goals of its own again
+    if (!PlannerFree(botAI))
+        return {};
     // Planner PN24: a held ask whose route gave no order (a remembered or refused order, none on the map, the goal
     // ended) is asked now, unless a job is out or due: no bot stays without an order and without a plan coming
     if (GoalApply::OwesAsk(heldAsk.has_value(), state.pending || state.snapshotDue))
@@ -1094,7 +1147,8 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     in.ready = GoalsDataReady();
     // An unused plan is the bot's next step whatever its age; one from before a change of its situation is not (as
     // Recheck refuses a result), and the plan asked for at the change is waited for
-    in.freshPlan = goals.plan && !goals.planUsed && goals.planVersion == state.stateVersion;
+    in.freshPlan =
+        goals.plan && !goals.planUsed && goals.planVersion == state.stateVersion && GoalApply::PlanFits(goals);
     in.jobComing = state.pending || state.snapshotDue;
     if (!goals.idleSinceMs)
         goals.idleSinceMs = std::max<uint32>(now, 1);
@@ -1118,7 +1172,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     {
         LogStrength(bot, goals);
         SpendPlanMoments(botAI, goals);  // questing-4 QU35: the idle step's full choice decides
-        if (ApplyPlan(botAI, bot, goals, now, tests, WorldLog::STATUS_REASON_OTHER, &first))
+        if (ApplyPlan(botAI, bot, goals, now, WorldLog::STATUS_REASON_OTHER, &first))
         {
             goalsApplied.fetch_add(1, std::memory_order_relaxed);
             Publish(bot, goals);
@@ -1177,6 +1231,8 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
 {
     using GoalApply::BridgeAnswer;
     using GoalApply::BridgeOrder;
+    if (order == BridgeOrder::Quest)
+        return DoOnlyQuest(botAI, bot, quest);
     Planner::BotState& state = botAI->planner;
     GoalApply::BridgeFacts facts;
     // The planner's scope as OnIdle sees it: only there does the goal go on and end
@@ -1188,16 +1244,6 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
     facts.placeKnown = at.has_value();
     facts.there = at && at->mapId == bot->GetMapId() && bot->GetDistance2d(at->x, at->y) <= GoalApply::GIVER_YARDS;
     facts.openWorld = !bot->GetMap()->Instanceable();
-    QuestStatus const status = quest ? bot->GetQuestStatus(quest) : QUEST_STATUS_NONE;
-    facts.questInLog = status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE;
-    if (Group* group = quest ? bot->GetGroup() : nullptr)
-    {
-        // The book itself: a group_aim of the same command has just set the aim
-        GroupPurposeRules::Purpose const* company =
-            GroupPurposeMgr::Instance().ByGroupNow(group->GetGUID().GetCounter());
-        facts.companyAim = company && company->kind == GroupPurposeRules::Kind::Company &&
-                           CompanyRules::HoldsQuestOrder(company->target, quest, status == QUEST_STATUS_INCOMPLETE);
-    }
     facts.canGrind = !bot->HasPlayerFlag(PLAYER_FLAGS_RESTING);
     facts.canGather = botAI->HasSkill(SKILL_HERBALISM) || botAI->HasSkill(SKILL_MINING);
     // One search on this thread, as the route topic runs it
@@ -1221,16 +1267,11 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
 
     Place const here = PlaceOf(bot);
     GoalApply::Active goal =
-        GoalApply::BridgeGoalFor(order, here, at ? Place{at->mapId, at->x, at->y, at->z} : here, quest, now);
+        GoalApply::BridgeGoalFor(order, here, at ? Place{at->mapId, at->x, at->y, at->z} : here, now);
     // The bridge's order is the partner's wish: no stall check (GoalApply::MayStart), but its run is judged at its end.
     // Its errands and its set-hearth go through their entries as an order, an interlude that keeps the interrupted
     // goal's run; one the entry refuses finds nothing to do here
-    QuestTests const tests{[](uint32) { return false; }};
-    GoalApply::Reach reach;
-    reach.sameMap = true;
-    reach.deliverable = status == QUEST_STATUS_COMPLETE;
-    reach.workable = status == QUEST_STATUS_INCOMPLETE;
-    GoalApply::Executor const executor = GoalApply::ExecutorFor(goal, reach);
+    GoalApply::Executor const executor = GoalApply::ExecutorFor(goal, GoalApply::Reach{});
     char const* const word = order == BridgeOrder::Errands     ? "errand"
                              : order == BridgeOrder::SetHearth ? "inn"
                                                                : WorldLog::STATUS_REASON_OTHER;
@@ -1238,11 +1279,58 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
         GoalApply::StartActive(goals, goal.kind, executor,
                                {GoalApply::GoalKey(goal, executor), LogNow(bot), XpNow(bot), false, GameMs(),
                                 bot->GetLevel(), GainNow(bot, goal.kind)},
-                               [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
+                               [&] { return StartGoal(botAI, bot, goals, goal, executor, word); });
     NoteStalled(bot, goals);
     if (result != GoalApply::StartResult::Started)
         return GoalApply::BridgeRefused(order);
     GoalApply::TakeBridgeGoal(goals, std::move(goal));
+    Publish(bot, goals);
+    return BridgeAnswer::Done;
+}
+
+GoalApply::BridgeAnswer DoOnlyQuest(PlayerbotAI* botAI, Player* bot, uint32 quest, bool tryListed)
+{
+    using GoalApply::BridgeAnswer;
+    Planner::BotState& state = botAI->planner;
+    GoalApply::BridgeFacts facts;
+    // Not the state key's bit: a bot busy since its login (a warlock making its stones) has made no planner step yet,
+    // and its first step sets the key before it takes the goal up
+    facts.inScope = InScopeNow(botAI);
+    QuestStatus const status = quest ? bot->GetQuestStatus(quest) : QUEST_STATUS_NONE;
+    facts.questInLog = status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE;
+    facts.groupHolds = PurposeKey(state, bot) & STATE_PURPOSE_KIND_BIT;
+    uint32 const now = getMSTime();
+    // The inputs a job would get now, for this quest's part of the route's listing alone; no search
+    facts.questWork = [&]
+    {
+        QuestJobData const data = QuestJobDataNow();
+        if (!data.quests || !data.nodes || !TravelGraph::Instance().IsReady())
+            return false;
+        GoalsInputs inputs = GoalsInputsOf(botAI, bot, state.stateVersion, now);
+        inputs.situation.triedQuest = tryListed ? quest : 0;  // the goal is not in the slot yet
+        return GoalRoute::WorksOnlyQuest(TravelGraph::Instance(), *data.nodes, inputs.snapshot, data.Context(),
+                                         inputs.situation, quest);
+    };
+    BridgeAnswer const answer = GoalApply::OnlyQuestCheck(facts);
+    if (answer != BridgeAnswer::Done)
+        return answer;
+
+    GoalApply::BotGoals& goals = GoalsOf(botAI, bot);
+    // As at any goal's start the running status ends first, which marks the run it belongs to (StartActive)
+    RpgStatus::End(botAI, StatusEnd::Outcome::Ordered);
+    GoalApply::Active goal = GoalApply::OnlyQuestGoal(quest, PlaceOf(bot), now);
+    goal.onlyQuestTried = tryListed;
+    GoalApply::StartFacts const start{GoalApply::GoalKey(goal, GoalApply::Executor::Route),
+                                      LogNow(bot),
+                                      XpNow(bot),
+                                      false,
+                                      GameMs(),
+                                      bot->GetLevel(),
+                                      GainNow(bot, goal.kind)};
+    GoalApply::StartOnlyQuest(goals, std::move(goal), start);
+    NoteStalled(bot, goals);
+    ++state.stateVersion;  // a job out from before the order plans for other goals
+    state.AskPlan(ASK_OTHER);
     Publish(bot, goals);
     return BridgeAnswer::Done;
 }

@@ -268,6 +268,22 @@ bool TestPlayerMgr::HandleWhisperCommand(ChatHandler* handler, char const* args)
     return character->Whisper(handler, target, text);
 }
 
+bool TestPlayerMgr::HandleGameMasterCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string word(args ? args : "");
+    Character* character = Instance().Pick(handler, word);
+    if (!character)
+        return false;
+
+    if (word != "on" && word != "off")
+        return Fail(handler, "Usage: .playerbots testplayer gm [as=<test player>] on|off");
+
+    return character->SetGameMaster(handler, word == "on");
+}
+
 bool TestPlayerMgr::HandlePartyCommand(ChatHandler* handler, char const* args)
 {
     if (!CheckEnabled(handler))
@@ -803,6 +819,17 @@ bool TestPlayerMgr::IsTestPlayer(Player const* player) const
 {
     return std::any_of(_characters.begin(), _characters.end(),
                        [player](std::unique_ptr<Character> const& character) { return character->Owns(player); });
+}
+
+bool TestPlayerMgr::Character::SetGameMaster(ChatHandler* handler, bool on)
+{
+    if (!OnlinePlayer())
+        return Fail(handler, "No test player is online");
+
+    _session->SetSecurity(on ? SEC_GAMEMASTER : SEC_PLAYER);
+    _session->InvalidateRBACData();
+    handler->PSendSysMessage("Test player {} game master: {}", _name, on ? "on" : "off");
+    return true;
 }
 
 bool TestPlayerMgr::Character::Whisper(ChatHandler* handler, std::string const& target, std::string const& text)

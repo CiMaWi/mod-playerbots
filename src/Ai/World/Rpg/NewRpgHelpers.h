@@ -42,7 +42,7 @@ namespace NewRpgHelpers
 // Radius within which a quest giver with something to accept or reward pulls the bot over.
 constexpr float QUEST_GIVER_SEARCH_DISTANCE = 80.0f;
 
-// Questing WQ31: the bot's quest executor runs an order (NewRpgInfo::DoQuest::order). O(1)
+// Questing WQ31: the bot is on a quest order: its status is DO_QUEST. O(1)
 bool OnOrder(PlayerbotAI* botAI);
 // Questing-2 QS7a: the bot sits out its order's quiet wait (QuestFieldExec::SitsDown) and is not in combat; the
 // stand-up after a check (PlayerbotAI::DoNextAction) leaves it seated then. O(1)

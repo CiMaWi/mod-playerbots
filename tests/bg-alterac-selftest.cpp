@@ -335,6 +335,16 @@ void TestCaptain()
     Check(!at(191000) && !at(300000), "captain: with two the task goes for a while");
     Check(at(400000).has_value(), "captain: later they try again");
 
+    // The match's clock starts again at 0 after 49.7 days: a wait set just before still holds, and ends on time
+    stuck.Members[0].At = stuck.Members[1].At = {0, 0};
+    gathering = {};
+    uint32_t const before = 0xFFFFFFFFu - 100000;
+    at(before - 91000);
+    Check(!at(before), "captain: with two the task goes before the step too");
+    stuck.Members[0].At = stuck.Members[1].At = field.CaptainRally;
+    Check(!at(before + 91000) && !at(before + 120000), "captain: the task stays away across the clock's step");
+    Check(at(before + 200000).has_value(), "captain: and comes back after it");
+
     SideState riding = Army(40, {0, 0});
     riding.Members[39].Human = true;
     riding.Members[39].At = field.CaptainRally;

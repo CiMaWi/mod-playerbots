@@ -4,11 +4,11 @@
  * or (at your option) any later version.
  */
 
-#include <exception>
 #include <string>
 #include <vector>
 
 #include "BotTravel.h"
+#include "BridgeGoals.h"
 #include "NewRpgAction.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectMgr.h"
@@ -18,6 +18,43 @@
 #include "QuestDef.h"
 #include "SharedDefines.h"
 #include "WorldSession.h"
+
+namespace
+{
+// A command that changes what the bot does is its master's or a game master's; the bot's own is a game master's at the
+// console (`playerbots exec`)
+bool MayOrder(PlayerbotAI* botAI, Player* from)
+{
+    Player* const master = botAI->GetMaster();
+    return from == botAI->GetBot() || (master && master->GetGUID() == from->GetGUID()) ||
+           (from->GetSession() && from->GetSession()->GetSecurity() >= SEC_GAMEMASTER);
+}
+
+struct Reply
+{
+    char const* key;
+    char const* text;
+};
+
+// CN.78: what the bot says to "do this quest"
+Reply ReplyOf(Planner::GoalApply::BridgeAnswer answer)
+{
+    using Planner::GoalApply::BridgeAnswer;
+    switch (answer)
+    {
+        case BridgeAnswer::Done:
+            return {"rpg_do_quest_started", "I'm on it: %quest."};
+        case BridgeAnswer::NotPlanner:
+            return {"rpg_do_quest_not_led", "I don't go questing on my own, so I can't do %quest for you."};
+        case BridgeAnswer::GoalHeld:
+            return {"rpg_do_quest_group", "My group decides what we do next, so %quest has to wait."};
+        case BridgeAnswer::NoSuchQuest:
+            return {"rpg_do_quest_not_taken", "I don't have %quest in my quest log."};
+        default:
+            return {"rpg_do_quest_refused", "I can't do anything for %quest right now."};
+    }
+}
+}  // namespace
 
 void TellRpgStatusAction::WhisperStatusChange(Player* owner, std::string const& statusName)
 {
@@ -41,10 +78,7 @@ bool TellRpgStatusAction::Execute(Event event)
         return true;
     }
 
-    Player* master = botAI->GetMaster();
-    bool isMaster = master && master->GetGUID() == owner->GetGUID();
-    bool isGM = owner->GetSession() && owner->GetSession()->GetSecurity() >= SEC_GAMEMASTER;
-    if (!isMaster && !isGM)
+    if (!MayOrder(botAI, owner))
     {
         std::string msg = PlayerbotTextMgr::instance().GetBotTextOrDefault(
             "rpg_debug_permission_error",
@@ -53,25 +87,7 @@ bool TellRpgStatusAction::Execute(Event event)
         return false;
     }
 
-    std::string name = text;
-    uint32 questId = 0;
-    static std::string const doQuestPrefix = "do quest ";
-    size_t doQuestPos = text.find(doQuestPrefix);
-    if (doQuestPos != std::string::npos)
-    {
-        name = "do quest";
-        std::string idStr = text.substr(doQuestPos + doQuestPrefix.length());
-        try
-        {
-            questId = static_cast<uint32>(std::stoul(idStr));
-        }
-        catch (std::exception const&)
-        {
-            questId = 0;
-        }
-    }
-
-    NewRpgStatus status = NewRpgInfo::StatusFromString(name);
+    NewRpgStatus status = NewRpgInfo::StatusFromString(text);
     auto const start = [this](NewRpgInfo::RpgData next)
     { RpgStatus::Start(botAI, std::move(next), "order", StatusEnd::Outcome::Ordered); };
 
@@ -164,48 +180,11 @@ bool TellRpgStatusAction::Execute(Event event)
         WhisperStatusChange(owner, "DO_GATHER");
         return true;
     }
-    else if (status == RPG_DO_QUEST)
-    {
-        if (!questId)
-        {
-            for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
-            {
-                uint32 qid = bot->GetQuestSlotQuestId(slot);
-                if (!qid)
-                    continue;
-                if (HasQuestPlace(qid))
-                {
-                    questId = qid;
-                    break;
-                }
-            }
-        }
-        if (!questId)
-        {
-            std::string msg = PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                "rpg_no_quest_error", "No quest available; use 'do quest <id>'.", {});
-            bot->Whisper(msg, LANG_UNIVERSAL, owner);
-            return false;
-        }
-        Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
-        QuestStatus questStatus = bot->GetQuestStatus(questId);
-        if (!quest || (questStatus != QUEST_STATUS_INCOMPLETE && questStatus != QUEST_STATUS_COMPLETE))
-        {
-            std::string msg = PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                "rpg_invalid_quest_error", "Invalid quest %quest_id",
-                {{"%quest_id", std::to_string(questId)}});
-            bot->Whisper(msg, LANG_UNIVERSAL, owner);
-            return false;
-        }
-        start(NewRpgInfo::DoQuest{quest, questId});
-        WhisperStatusChange(owner, "DO_QUEST " + std::to_string(questId));
-        return true;
-    }
 
     std::string msg = PlayerbotTextMgr::instance().GetBotTextOrDefault(
         "rpg_unknown_status_error",
         "Unknown rpg status. Options: idle, rest, wander random, wander npc, "
-        "go grind, go camp, do quest [<id>], travel flight, outdoor pvp, do gather.", {});
+        "go grind, go camp, travel flight, outdoor pvp, do gather.", {});
     bot->Whisper(msg, LANG_UNIVERSAL, owner);
     return false;
 }
@@ -216,16 +195,29 @@ bool StartRpgDoQuestAction::Execute(Event event)
     if (!owner)
         return false;
 
+    PlayerbotTextMgr& texts = PlayerbotTextMgr::instance();
+    if (!MayOrder(botAI, owner))
+    {
+        bot->Whisper(texts.GetBotTextOrDefault("rpg_debug_permission_error",
+                                               "Only your master or a GM can change my rpg status.", {}),
+                     LANG_UNIVERSAL, owner);
+        return false;
+    }
+
     std::string const text = event.getParam();
     PlayerbotChatHandler ch(owner);
-    uint32 questId = ch.extractQuestId(text);
-    Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
-    if (quest)
+    uint32 const questId = ch.extractQuestId(text);
+    Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
+    if (!quest)
     {
-        RpgStatus::Start(botAI, NewRpgInfo::DoQuest{quest, questId}, "order", StatusEnd::Outcome::Ordered);
-        bot->Whisper("Start to do quest " + std::to_string(questId), LANG_UNIVERSAL, owner);
-        return true;
+        bot->Whisper(
+            texts.GetBotTextOrDefault("rpg_invalid_quest_error", "Invalid quest %quest_id", {{"%quest_id", text}}),
+            LANG_UNIVERSAL, owner);
+        return false;
     }
-    bot->Whisper("Invalid quest " + text, LANG_UNIVERSAL, owner);
-    return false;
+    Planner::GoalApply::BridgeAnswer const answer = Planner::DoOnlyQuest(botAI, bot, questId);
+    Reply const reply = ReplyOf(answer);
+    bot->Whisper(texts.GetBotTextOrDefault(reply.key, reply.text, {{"%quest", quest->GetTitle()}}), LANG_UNIVERSAL,
+                 owner);
+    return answer == Planner::GoalApply::BridgeAnswer::Done;
 }

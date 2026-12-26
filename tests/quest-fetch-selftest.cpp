@@ -17,6 +17,7 @@
 #include "QuestFetchRules.h"
 #include "QuestFields.h"
 #include "QuestIndex.h"
+#include "QuestPlaceFixture.h"
 
 using namespace Planner;
 
@@ -77,14 +78,12 @@ QuestIndex Build(std::int32_t slot, bool dropped, bool required = false)
     return QuestIndex::Build(std::move(in));
 }
 
-QuestExec::Step Next(QuestRecord const& quest, bool holds, bool met)
+QuestPlaceFixture::Found Next(QuestRecord const& quest, bool holds, bool met)
 {
     auto const log = [met](std::int32_t slot) { return slot == 0 && !met; };
     auto const open = [&](std::int32_t slot)
     { return QuestFetch::IsFetch(slot) ? QuestFetch::ToFetch(quest, slot, holds, log) : log(slot); };
-    return QuestExec::Next(
-        quest, {true, false}, open, MAP, 100.0f, 100.0f, ALLIANCE, [](std::uint16_t, std::uint16_t) { return true; },
-        {}, {}, [](std::vector<QuestExec::Candidate> const&) { return -1; });
+    return QuestPlaceFixture::Nearest(quest, open, MAP, 100.0f, 100.0f, ALLIANCE);
 }
 
 void Dropped()
@@ -96,13 +95,12 @@ void Dropped()
               !quest.objectives[1].areas.empty() && quest.objectives[0].needs == FETCH,
           "a dropped use item is an own objective and the use needs it");
     Check(QuestFetch::HasFetch(quest), "the quest has a fetch");
-    QuestExec::Step const first = Next(quest, false, false);
-    Check(first.act == QuestExec::Act::Work && first.work == QuestExec::Work::Loot && first.objective == 1,
+    QuestPlaceFixture::Found const first = Next(quest, false, false);
+    Check(first.works && first.work == QuestExec::Work::Loot && first.objective == 1,
           "without the item the drop is the step, though the target is nearer");
-    QuestExec::Step const then = Next(quest, true, false);
-    Check(then.act == QuestExec::Act::Work && then.work == QuestExec::Work::Use && then.objective == 0,
-          "with the item the use is the step");
-    Check(Next(quest, false, true).act != QuestExec::Act::Work, "a met use fetches nothing more");
+    QuestPlaceFixture::Found const then = Next(quest, true, false);
+    Check(then.works && then.work == QuestExec::Work::Use && then.objective == 0, "with the item the use is the step");
+    Check(!Next(quest, false, true).works, "a met use fetches nothing more");
     Check(QuestExec::FirstRefusal(quest, ALLIANCE).act != QuestExec::Act::Refused, "the feed may offer the quest");
 
     QuestSlot slot;

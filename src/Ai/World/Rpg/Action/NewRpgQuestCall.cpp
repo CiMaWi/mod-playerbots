@@ -119,9 +119,9 @@ ItemUse::Request RequestFor(Player* bot, Item* item, Creature* lying)
 }
 }  // namespace
 
-bool NewRpgBaseAction::AwaitsCalled(uint32 questId) const
+bool NewRpgBaseAction::AwaitsCalled() const
 {
-    return Planner::QuestCalls::Awaits(botAI->rpgMemos.calls, questId, getMSTime());
+    return Planner::QuestCalls::Awaits(botAI->rpgMemos.calls, 0, getMSTime());
 }
 
 bool NewRpgBaseAction::CallQuestPerson()

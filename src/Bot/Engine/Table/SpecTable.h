@@ -1256,25 +1256,6 @@ inline std::vector<Node> Nodes(TableView const& table)
     return nodes;
 }
 
-// The row an executed action at this relevance came from, or -1. The engine's follow-up pushes add at most 0.003 to
-// a row's relevance and rows of a band lie ROW_STEP hundredths apart, so a window of half a hundredth names one row
-constexpr float ROW_MATCH_BELOW = 0.25f;  // hundredths: float rounding under the row's own value
-constexpr float ROW_MATCH_ABOVE = 0.5f;   // hundredths: the follow-up pushes above it
-
-inline int RowOfRelevance(TableView const& table, std::string_view action, float relevance)
-{
-    float const hundredths = relevance * 100.0f;
-    std::array<uint32_t, BAND_COUNT> above{};
-    for (size_t i = 0; i < table.count; ++i)
-    {
-        Band const band = BandOf(table.rows[i].kind);
-        float const row = static_cast<float>(RowHundredths(band, above[static_cast<size_t>(band)]++));
-        if (hundredths >= row - ROW_MATCH_BELOW && hundredths < row + ROW_MATCH_ABOVE && table.rows[i].action == action)
-            return static_cast<int>(i);
-    }
-    return -1;
-}
-
 // The startup checks of a table (CF4's name check runs them once per class): every name a row gives resolves, the
 // table is in a sibling group, and no hand-written node of the class sits on a row's relevance. The resolvers are
 // callbacks, so the selftest runs them on fakes
@@ -1485,16 +1466,27 @@ struct BasketRelevance
 {
     float relevance = 0.0f;
     float kept = 0.0f;
+    int16_t row = -1;      // the table row whose push gave `relevance`, -1 for none
+    int16_t keptRow = -1;  // and the one that gave `kept`
 };
 
-constexpr BasketRelevance PushOf(float relevance, bool fresh) { return {relevance, fresh ? 0.0f : relevance}; }
+constexpr BasketRelevance PushOf(float relevance, bool fresh, int16_t row = -1)
+{
+    return {relevance, fresh ? 0.0f : relevance, row, static_cast<int16_t>(fresh ? -1 : row)};
+}
 
 constexpr void Merge(BasketRelevance& basket, BasketRelevance const& push)
 {
     if (basket.kept < push.kept)
+    {
         basket.kept = push.kept;
+        basket.keptRow = push.keptRow;
+    }
     if (basket.relevance < push.relevance)
+    {
         basket.relevance = push.relevance;
+        basket.row = push.row;
+    }
 }
 
 // false: the basket goes
@@ -1503,6 +1495,7 @@ constexpr bool EndOfTick(BasketRelevance& basket)
     if (basket.kept <= 0.0f)
         return false;
     basket.relevance = basket.kept;
+    basket.row = basket.keptRow;
     return true;
 }
 }  // namespace spec

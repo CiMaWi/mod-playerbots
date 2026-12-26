@@ -12,6 +12,7 @@
 #include "EventLog.h"
 #include "Formations.h"
 #include "GossipDef.h"
+#include "ItemUsageValue.h"
 #include "LastMovementValue.h"
 #include "MovementActions.h"
 #include "PlayerbotTextMgr.h"

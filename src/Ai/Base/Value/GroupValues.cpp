@@ -56,27 +56,6 @@ bool BoolANDValue::Calculate()
     return true;
 }
 
-uint32 GroupBoolCountValue::Calculate()
-{
-    uint32 count = 0;
-
-    for (ObjectGuid guid : AI_VALUE(GuidVector, "group members"))
-    {
-        Player* player = ObjectAccessor::FindPlayer(guid);
-
-        if (!player || !ReachRule::InReach(bot, player))
-            continue;
-
-        if (!GET_PLAYERBOT_AI(player))
-            continue;
-
-        if (PAI_VALUE2(bool, "and", getQualifier()))
-            return count++;
-    }
-
-    return count;
-};
-
 bool GroupBoolANDValue::Calculate()
 {
     for (ObjectGuid guid : AI_VALUE(GuidVector, "group members"))

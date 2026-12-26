@@ -430,7 +430,7 @@ uint32 SpellOf(PlayerbotAI* botAI, Action* action)
     return context ? context->GetValue<uint32>("spell id", cast->getSpell())->Get() : 0;
 }
 
-void Executed(PlayerbotAI* botAI, Action* action, float relevance)
+void Executed(PlayerbotAI* botAI, Action* action, float relevance, int16 row)
 {
     if (!botAI || !action || !WorldLog::Active())
         return;
@@ -466,8 +466,12 @@ void Executed(PlayerbotAI* botAI, Action* action, float relevance)
     numbers.Add({"power", static_cast<float>(CombatRecord::PowerOf(bot))});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatAction, name, reason, relevance, numbers, spellId);
 
+    // The row that pushed the press; the name guards against a row of a table the bot no longer has
+    if (row < 0)
+        return;
+
     if (SpecTableStrategy* const table = SpecTableStrategy::Of(botAI))
-        if (int const row = spec::RowOfRelevance(table->Table(), name, relevance); row >= 0)
+        if (static_cast<std::size_t>(row) < table->Table().count && table->Table().rows[row].action == name)
             table->CountExecuted(static_cast<std::size_t>(row));
 }
 

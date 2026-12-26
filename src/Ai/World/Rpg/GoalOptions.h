@@ -39,6 +39,9 @@ struct Goal
     float minutes{0.0f};  // travel and action
     float valuePerMinute{0.0f};
     std::string reason;
+    // An errand's or a bag trip's purpose; SetErrand sets it with its word, so the two cannot disagree
+    ErrandPurpose errand{ErrandPurpose::None};
+    bool vendorNear{false};  // full bags: the vendor is near
     float takes{0.0f};  // a gather circuit's or fishing trip's estimate (GatherNode): the row WR25a writes at its start
     float units{0.0f};  // dungeons WD5e-ii: a Dungeon goal's quests in takes, its worth in units (its request's row)
     float fightMinutes{0.0f};
@@ -60,6 +63,13 @@ struct Goal
     // Profession coverage WPC45b (WPC.44): the trip to the next place of the skill path's quest (AddCraftQuest): it
     // ranks after a profession session, before the next quest order
     bool craftQuest{false};
+
+    void SetErrand(ErrandPurpose purpose, bool nearVendor = false)
+    {
+        errand = purpose;
+        vendorNear = nearVendor;
+        reason = PurposeWord(purpose, nearVendor);
+    }
 };
 
 // A goal with the numbers that rank it
