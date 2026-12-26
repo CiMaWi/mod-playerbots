@@ -776,7 +776,8 @@ bool StoreLootAction::Execute(Event event)
         // Skip loot that isn't useful when bags are nearly full.
         else if (!IsRealPlayer(botAI->GetMaster()) && AI_VALUE(uint8, "bag space") > 80)
         {
-            ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", itemid);
+            // As in WorthOf: one more unit than the bot carries
+            ItemUsage const usage = ItemUsageValue::WithoutAnswer(botAI, std::to_string(itemid));
             bool const isUsefulItem =
                 proto->StartQuest || (usage != ITEM_USAGE_NONE && usage != ITEM_USAGE_VENDOR && usage != ITEM_USAGE_AH);
 
@@ -922,7 +923,7 @@ bool StoreLootAction::IsLootAllowed(uint32 itemid, PlayerbotAI* botAI)
     if (IsKeyForHuman(itemid, botAI))
         return false;
 
-    bool canLoot = lootStrategy->CanLoot(proto, context);
+    bool canLoot = lootStrategy->CanLoot(proto, botAI);
     // if (canLoot && proto->Bonding == BIND_WHEN_PICKED_UP && IsRealPlayer(botAI->GetMaster()))
     // canLoot = sPlayerbotAIConfig.IsInRandomAccountList(botAI->GetBot()->GetSession()->GetAccountId());
 

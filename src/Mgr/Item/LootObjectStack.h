@@ -17,6 +17,7 @@
 
 class AiObjectContext;
 class Player;
+class PlayerbotAI;
 class Quest;
 class Spell;
 class WorldObject;
@@ -28,7 +29,7 @@ class LootStrategy
 public:
     LootStrategy() {}
     virtual ~LootStrategy() {};
-    virtual bool CanLoot(ItemTemplate const* proto, AiObjectContext* context) = 0;
+    virtual bool CanLoot(ItemTemplate const* proto, PlayerbotAI* botAI) = 0;
     virtual std::string const GetName() = 0;
 };
 
