@@ -51,6 +51,9 @@ inline constexpr auto CureRows =
                spec::Dispel("abolish disease on party", DispelOn::Party, DispelType::Disease).Option("cure"),
                spec::Dispel("cure disease on party", DispelOn::Party, DispelType::Disease).Option("cure"));
 
+// Move, at its head: a neighbour of the target is held before the fight begins (awareness-5 AX7d2, AX7d3)
+inline constexpr auto HoldFirstRows = spec::Rows(spec::ReachHold(), spec::HoldFirst("shackle undead"));
+
 // Rotation: the new pet's stance and spells (once per new pet, KC.19), then the cooldowns and the fear ward
 inline constexpr auto RotationRows =
     spec::Rows(spec::Pet("set pet stance", spec::PetUse::Order), spec::Pet("toggle pet spell", spec::PetUse::Order),

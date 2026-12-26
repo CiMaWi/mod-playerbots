@@ -42,6 +42,9 @@ inline constexpr auto InterruptRows = spec::Rows(spec::Interrupt("kick"), spec::
 // Move, at its head: Stealth on the approach to a target out of melee
 inline constexpr auto FormRows = spec::Rows(spec::Form("stealth").When(spec::Trigger("enemy out of melee")));
 
+// Move, at its head: a neighbour of the target is held before the fight begins (awareness-5 AX7d2, AX7d3)
+inline constexpr auto HoldFirstRows = spec::Rows(spec::ReachHold(), spec::HoldFirst("sap"));
+
 // Move: the stealth set's Sprint at an enemy flag carrier, Cheap Shot on a player it still stuns (VM11) and on a cast
 // to interrupt
 inline constexpr auto StealthMoveRows =
