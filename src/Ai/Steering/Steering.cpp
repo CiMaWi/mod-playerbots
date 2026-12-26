@@ -5826,6 +5826,25 @@ bool FightRowPoint(PlayerbotAI* botAI, FightRow row,
         [&](SteeringRules::Point at) { return reachable(at, f.targetId); }, out);
 }
 
+bool FightWayWakes(PlayerbotAI* botAI, Movement::PointsArray const& path)
+{
+    Player* const bot = botAI->GetBot();
+    Store const& store = StoreOf(botAI);
+    FightPlaceRules::Facts f;
+    f.petYards = BotOf(bot).petYards;
+    f.targetId = FightAnchor(bot, store);
+    if (Unit const* const enemy = BackEnemy(botAI))
+        f.enemyId = enemy->GetGUID().GetRawValue();
+    f.units = store.units.data();
+    f.unitCount = store.unitCount;
+    f.fightsUs = store.fightsUs.data();
+    std::vector<SteeringRules::Point> way;
+    way.reserve(path.size());
+    for (G3D::Vector3 const& point : path)
+        way.push_back({point.x, point.y});
+    return FightPlaceRules::WayWakes(f, way.data(), way.size());
+}
+
 void FightPathOrdering(PlayerbotAI* botAI, bool on, bool moved, bool forRow)
 {
     Store* store = botAI->steering.get();

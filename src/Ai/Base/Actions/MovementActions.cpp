@@ -1588,8 +1588,9 @@ bool MovementAction::PathForFightRow(Steering::FightRow row)
         path.emplace(bot);
         AskBoundedPath(*path, botAI->GetTravel(), bot->GetTarget(), Acore::CornerPath::Caller::FightApproach, at.x,
                        at.y, z);
-        // The whole way, and no long one round
-        return path->GetPathType() == PATHFIND_NORMAL && path->getPathLength() <= FightPlaceRules::FAR_YARDS;
+        // The whole way, no long one round, and none into the reach of a creature that is not in the fight
+        return path->GetPathType() == PATHFIND_NORMAL && path->getPathLength() <= FightPlaceRules::FAR_YARDS &&
+               !Steering::FightWayWakes(botAI, path->GetPath());
     };
     SteeringRules::Point at;
     if (!Steering::FightRowPoint(botAI, row, reachable, at))

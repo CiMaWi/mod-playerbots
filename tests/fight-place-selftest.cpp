@@ -3137,6 +3137,31 @@ void RingPicks()
           "no reachable point: none found");
 }
 
+// AX16: the path to a row's point keeps out of a creature that is not in the fight
+void RowWays()
+{
+    currentCase = "row-ways";
+    Fight w = Base(FP::Role::Ranged, 30.0f, 3.0f, 0.0f);
+    Put(w, Creature(2, 15.0f, 0.0f, 6.0f), false);
+    w.f.units = w.units.data();
+    w.f.unitCount = w.unitCount;
+    w.f.fightsUs = w.fightsUs.data();
+    std::array<SR::Point, 2> const into{SR::Point{3.0f, 0.0f}, SR::Point{12.0f, 0.0f}};
+    std::array<SR::Point, 3> const past{SR::Point{3.0f, 0.0f}, SR::Point{15.0f, 1.0f}, SR::Point{27.0f, 0.0f}};
+    std::array<SR::Point, 2> const off{SR::Point{3.0f, 0.0f}, SR::Point{-12.0f, 0.0f}};
+    std::array<SR::Point, 2> const out{SR::Point{12.0f, 0.0f}, SR::Point{-12.0f, 0.0f}};
+    Check(0, FP::WayWakes(w.f, into.data(), into.size()), "a path that ends in an idle creature's reach is refused");
+    Check(0, FP::WayWakes(w.f, past.data(), past.size()), "... and one that leads through it");
+    Check(0, !FP::WayWakes(w.f, off.data(), off.size()), "a path away from it, past the target, is taken");
+    Check(0, !FP::WayWakes(w.f, out.data(), out.size()), "... and one that leads out of its reach");
+    Fight fought = Base(FP::Role::Ranged, 30.0f, 3.0f, 0.0f);
+    Put(fought, Creature(2, 15.0f, 0.0f, 6.0f), true);
+    fought.f.units = fought.units.data();
+    fought.f.unitCount = fought.unitCount;
+    fought.f.fightsUs = fought.fightsUs.data();
+    Check(0, !FP::WayWakes(fought.f, into.data(), into.size()), "a creature in the fight shuts no path");
+}
+
 void FlatReaches()
 {
     currentCase = "flat-reach";
@@ -3149,6 +3174,7 @@ void HandMade()
 {
     GrantServed();
     RingPicks();
+    RowWays();
     FlatReaches();
     ForeignMoves();
     KeepLow();
@@ -3191,7 +3217,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 64> MUTANTS{{
+constexpr std::array<MutantRow, 65> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -3256,6 +3282,7 @@ constexpr std::array<MutantRow, 64> MUTANTS{{
     {FP::Mutant::PlaceAsksEachStep, "asks for the healer's sight in each step", 0},
     {FP::Mutant::AlwaysServed, "counts every grant as served", 0},
     {FP::Mutant::RingIgnoresReach, "leaves the enemy's reach out of its own", 0},
+    {FP::Mutant::RowWayWakes, "leads a row's path into an idle creature's reach", 0},
 }};
 
 void Mutants()

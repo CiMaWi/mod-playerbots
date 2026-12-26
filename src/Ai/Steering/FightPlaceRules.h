@@ -209,7 +209,8 @@ enum class Mutant : std::uint8_t
     HoldsWhileHidden,        // VP17: ... and a cast refused on the way there stops it in the caster's sight
     StepOutStaysStruck,      // VP18b: a bot that steps out for a control begins no step back
     AlwaysServed,            // AX16: every grant counts as served
-    RingIgnoresReach         // AX16: the way out of an enemy's reach may end outside the bot's own
+    RingIgnoresReach,        // AX16: the way out of an enemy's reach may end outside the bot's own
+    RowWayWakes              // AX16: a path to a row's point leads through the keep-outs
 };
 
 inline Mutant mutant = Mutant::None;
@@ -473,6 +474,32 @@ bool RingPick(Point bot, Point enemy, float enemyReach, Point target, float reac
             continue;
         out = at;
         return true;
+    }
+    return false;
+}
+
+// AX16: a path to a row's point has the bot in place of the layer's keep-outs, so it must keep them itself: whether
+// `way` (the bot's place first) comes nearer a creature that is not in the fight than its keep-out and than the bot now
+inline bool WayWakes(Facts const& f, Point const* way, std::size_t count)
+{
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::RowWayWakes)
+        return false;
+#endif
+    for (std::size_t u = 0; count && f.units && u < std::min(f.unitCount, SteeringRules::UNITS_MAX); ++u)
+    {
+        Unit const& unit = f.units[u];
+        Point centre;
+        float range = 0.0f;
+        if ((f.fightsUs && f.fightsUs[u]) || unit.id == f.targetId || unit.id == f.enemyId ||
+            !SteeringRules::KeepOutOf(unit, f.petYards, centre, range))
+            continue;
+        float const now = SteeringRules::Length(SteeringRules::Sub(way[0], centre));
+        float const least = std::min(range, now) - SteeringRules::KEPT_YARDS;
+        for (std::size_t i = 1; i < count; ++i)
+            if (SteeringRules::SegmentMin(SteeringRules::Sub(way[i - 1], centre), SteeringRules::Sub(way[i], centre)) <
+                least)
+                return true;
     }
     return false;
 }

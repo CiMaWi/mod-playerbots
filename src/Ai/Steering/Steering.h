@@ -294,6 +294,9 @@ bool FightWantsPath(PlayerbotAI* botAI, std::uint64_t anchorId);
 bool FightRowPoint(PlayerbotAI* botAI, FightRow row,
                    std::function<bool(SteeringRules::Point at, std::uint64_t target)> const& reachable,
                    SteeringRules::Point& out);
+// AX16: a path to such a point would come into the reach of a creature that is not in the fight (WayWakes). O(units x
+// points)
+bool FightWayWakes(PlayerbotAI* botAI, Movement::PointsArray const& path);
 // FP4 (CF13f): the action orders that path now (`on`: its move stamps no foreign stop), or has ordered it (`moved`):
 // the move it started is Fight's own while it runs to its end, so the step does not count it as another code's (FP3)
 // `forRow`: it leads to a point of FightRowPoint, so the layer's rows wait until it ends
