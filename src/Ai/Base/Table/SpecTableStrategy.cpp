@@ -111,8 +111,11 @@ void SpecTableStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
                                         : std::string(spec::ROLE_TRIGGER) + "::" + spec::RowQualifier(table.name, k);
         triggers.push_back(new TriggerNode(trigger, {RoleNodeAction(roleNodes[k].node)}));
     }
-    for (spec::Node const& node : spec::Nodes(table))
-        triggers.push_back(new TriggerNode(node.trigger, {NextAction(std::string(node.action), node.relevance, true)}));
+    std::vector<spec::Node> const nodes = spec::Nodes(table);
+    for (size_t i = 0; i < nodes.size(); ++i)
+        triggers.push_back(new TriggerNode(
+            nodes[i].trigger,
+            {NextAction(std::string(nodes[i].action), nodes[i].relevance, true, static_cast<int16>(i))}));
 
     // Only a mark: CF4's name check runs this on a throwaway context with the bot's real PlayerbotAI
     rebuilt = true;
@@ -123,8 +126,9 @@ void SpecTableStrategy::InitReactionTriggers(std::vector<TriggerNode*>& triggers
     std::vector<spec::Node> const nodes = spec::Nodes(table);
     for (size_t i = 0; i < nodes.size(); ++i)
         if (spec::IsCastReaction(table.rows[i].kind))
-            triggers.push_back(new TriggerNode(nodes[i].trigger,
-                                               {NextAction(std::string(nodes[i].action), nodes[i].relevance, true)}));
+            triggers.push_back(new TriggerNode(
+                nodes[i].trigger,
+                {NextAction(std::string(nodes[i].action), nodes[i].relevance, true, static_cast<int16>(i))}));
 }
 
 spec::Standing SpecTableStrategy::StandingAt(size_t index, uint32 now)

@@ -118,10 +118,6 @@ namespace Planner
 {
 struct BotState;  // PlannerBotState.h
 }
-namespace Pursuit
-{
-struct Clocks;  // PursuitTypes.h
-}
 
 struct CreatureData;
 struct GameObjectData;
@@ -169,6 +165,11 @@ struct Free
 }  // namespace HiddenMemory
 
 namespace Steering
+{
+struct Store;
+}
+
+namespace BotMotion
 {
 struct Store;
 }
@@ -927,9 +928,6 @@ public:
     RpgMemos& rpgMemos;
     // What the bot saw of the outdoor PvP areas and when it left them (ObjectiveMemory.h); a reset keeps it; not saved
     Objectives::Memory& objectiveMemory;
-    // The orders' give-up clocks (PursuitRules.h, questing WT35c): kept beside the status data, which an interlude
-    // replaces, so the order the bot goes back to resumes its clock; a reset keeps them; not saved
-    Pursuit::Clocks& pursuitClocks;
     NewRpgStatistic rpgStatistic;
     std::unique_ptr<WorldLog::BotLog> worldLog;  // the world log's state (WorldLogBotState.h), lazily
     // World PvP's enthusiasm and the bot's killers (FightEnthusiasm.h), lazily; saved by PvpKeep.h
@@ -963,6 +961,8 @@ public:
     std::unique_ptr<HiddenMemory::Store, HiddenMemory::Free> hidden;
     // The steering layer's list, clock and order (Steering.h), at its first entries; not saved
     std::unique_ptr<Steering::Store> steering;
+    // The record of the bot's last movement order (BotMotion.h), at its first launch; not saved
+    std::unique_ptr<BotMotion::Store> motion;
     // The group's claims (GroupClaims.h, CF.125): the bot's presses that claim a cast or a unit, made at its first such
     // press; a reader never makes it; not saved
     std::unique_ptr<GroupClaims::Store> groupClaims;

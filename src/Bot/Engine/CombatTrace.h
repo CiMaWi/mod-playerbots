@@ -105,7 +105,7 @@ std::string FailedCause(PlayerbotAI* botAI, float& value);
 uint32 SpellOf(PlayerbotAI* botAI, Action* action);
 // combat_action: an executed action, its target's kind after the execute; a cast at another unit names the unit the
 // press cast at (`last spell cast`, CF.150 (1)), not a new read of the action's value
-void Executed(PlayerbotAI* botAI, Action* action, float relevance);
+void Executed(PlayerbotAI* botAI, Action* action, float relevance, int16 row);
 // The tick's unmet table power gate as a power_gate reject (before the candidates)
 void AddPowerGate(PlayerbotAI* botAI, Rejects& rejects);
 // combat_reject: the first limit rejects of a tick, each pair of action and reason the first time in a fight and then

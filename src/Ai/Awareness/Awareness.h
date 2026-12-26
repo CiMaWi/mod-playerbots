@@ -144,7 +144,7 @@ AwarenessRules::DangerCause RaiseOrderDanger(PlayerbotAI* botAI, AwarenessRules:
 // (AwarenessRules::SpendOrderDanger). O(1)
 void SpendOrderDanger(PlayerbotAI* botAI);
 
-// AS18c (AS.33): the walk's danger outside an order (a trip's leg, the gather walk, a quest status without an order):
+// AS18c (AS.33): the walk's danger outside an order (a trip's leg, the gather walk):
 // its `Retreat danger` row, id `way_blocked`, at every walk that takes it (Steering::TakeBlocked). O(1)
 void RaiseWalkDanger(PlayerbotAI* botAI);
 

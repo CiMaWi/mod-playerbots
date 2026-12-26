@@ -62,6 +62,9 @@ public:
     static bool HandleStatusCommand(ChatHandler* handler, char const* args);
     // Whispers a character through the chat opcode handler, as a client would (the chat hooks run)
     static bool HandleWhisperCommand(ChatHandler* handler, char const* args);
+    // `testplayer gm [as=<test player>] on|off`: the session gets a game master's rights until it logs out, for
+    // commands a bot takes from nobody else; the account is not changed
+    static bool HandleGameMasterCommand(ChatHandler* handler, char const* args);
     // Sends party chat through the chat opcode handler so the normal group chat hooks run
     static bool HandlePartyCommand(ChatHandler* handler, char const* args);
     // Guild chat, and a line on a channel the test player is on ("<channel name>: <text>"), the same way
@@ -186,6 +189,7 @@ private:
         bool SetRoute(ChatHandler* handler, std::string const& route);
         void Status(ChatHandler* handler);
         bool Whisper(ChatHandler* handler, std::string const& target, std::string const& text);
+        bool SetGameMaster(ChatHandler* handler, bool on);
         bool Party(ChatHandler* handler, std::string const& text);
         bool GuildChat(ChatHandler* handler, std::string const& text);
         bool BattlegroundChat(ChatHandler* handler, std::string const& text);

@@ -129,7 +129,7 @@ protected:
     void ProcessTriggers(bool minimal) { ProcessTriggers(triggers, triggerLists, minimal); }
     // One list of trigger nodes with the walks kept for it (the reaction engine also asks its cast reactions, CF.81)
     void ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::Lists& lists, bool minimal);
-    void PushAgain(ActionNode* actionNode, float relevance, Event event, uint8 marks);
+    void PushAgain(ActionNode* actionNode, float relevance, Event event, uint8 marks, int16 row);
     virtual Action* InitializeAction(ActionNode* actionNode);
     virtual bool ListenAndExecute(Action* action, Event event);
 

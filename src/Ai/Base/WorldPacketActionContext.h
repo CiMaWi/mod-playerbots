@@ -7,7 +7,6 @@
 #ifndef PLAYERBOTS_WORLDPACKETACTIONCONTEXT_H
 #define PLAYERBOTS_WORLDPACKETACTIONCONTEXT_H
 
-#include "AcceptBattlegroundInvitationAction.h"
 #include "AcceptDuelAction.h"
 #include "AcceptInvitationAction.h"
 #include "AcceptQuestAction.h"

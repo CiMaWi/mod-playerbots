@@ -99,6 +99,7 @@ inline std::uint64_t InputsKey(Snapshot const& snapshot, Goals::Situation const&
     // stop the member alone does not hold becomes a party stop)
     MixDanger(mix, situation);
     mix(situation.sickSafePlace ? 1 : 0);
+    mix(situation.onlyQuest);  // CN.74: its needs are that quest's alone while set
     // Groups-guilds WS18g (WS.65): the errands due (Goals::GroupErrandsOf's bits), not the free slots: a due errand
     // asks the group's service stop and its end lets the plan go on; every loot would replan by the counts
     mix(Goals::GroupErrandsOf(snapshot, situation).due);

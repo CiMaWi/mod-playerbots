@@ -12,16 +12,15 @@
 
 class PlayerbotAI;
 
-// A quest given up (questing WT35c). A free quest status ends through RpgStatus::End(Abandoned, cause); the status core
-// calls Noted for a DoQuest status ending so, whoever ended it, before the Status row. An order whose need closes for a
-// use that fails goes on: CloseWorked calls Noted there
+// A quest given up (questing WT35c). An order's end that gives quests up (Pursuit::WritesFailure) goes through the
+// status core, which calls Noted before the Status row. An order whose need closes for a use that fails goes on:
+// CloseWorked calls Noted there
 namespace QuestGiveUp
 {
-// The give-up's report, once per order run (Pursuit::Report): one QuestFail row (the cause, the quest, the whole
-// minutes pursued), the bot's failure record (QuestFailRecord::Note) and the quest stat (RecordQuestAbandoned).
-// Map thread, O(1), no database access
+// The give-up's report: for each quest given up one QuestFail row (the cause, the quest), the bot's failure record
+// (QuestFailRecord::Note) and the quest stat (RecordQuestAbandoned). Map thread, O(1), no database access
 void Noted(PlayerbotAI* botAI, NewRpgInfo::DoQuest const& data, char const* cause);
-// questing WQ19a: an order's end (DoQuest::order set), whoever ended it: its one QuestOrder row. The order's own ends
+// questing WQ19a: an order's end (DoQuest::order), whoever ended it: its one QuestOrder row. The order's own ends
 // come with their word (done, arrived, time, dry); any other end of the status counts as replaced. The one writer of
 // a refused take (WQ18c): an own end gives up the planned takes it leaves open at their giver
 // (QuestFieldExec::RefusedTakes), one Noted with cannot_take each, unless the giver is away

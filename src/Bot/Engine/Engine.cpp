@@ -20,9 +20,11 @@
 #include "BotStepRows.h"
 #include "BotTravel.h"
 #include "ByteBuffer.h"
+#include "CandidateRules.h"
 #include "CastSource.h"
 #include "CombatNames.h"
 #include "CombatRecord.h"
+#include "CombatStepRows.h"
 #include "CombatTally.h"
 #include "CombatTrace.h"
 #include "Event.h"
@@ -313,6 +315,19 @@ PerformanceData* PushPartRow(bool triggers)
     }
     return data;
 }
+
+// The loop's two questions to a candidate, timed in a combat step (CombatStepRows.h)
+bool AskUseful(Action* action)
+{
+    PerfMonitorScope const scope(CombatStepRows::UsefulRow());
+    return action->isUseful();
+}
+
+bool AskPossible(Action* action)
+{
+    PerfMonitorScope const scope(CombatStepRows::PossibleRow());
+    return action->isPossible();
+}
 }  // namespace
 
 bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
@@ -321,6 +336,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     StallScope const tickScope("Engine tick",
                                PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Engine tick") : nullptr,
                                botAI->GetBot());
+    CombatStepRows::Step combatStep(state == BOT_STATE_COMBAT);
     StepCountRows const stepCounts;
     LogAction("--- AI Tick ---");
 
@@ -485,93 +501,114 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             // VT17: a test's side plays without this action; its alternatives stand in as for an impossible one, so
             // only where the action was useful
             LogAction("A:%s - LEFT OUT", action->getName().c_str());
-            if (action->isUseful())
+            if (AskUseful(action))
                 MultiplyAndPush(actionNode->getAlternatives(), relevance + 0.003f, false, event, "alt");
         }
-        else if (bool const follower = idleTrip && action->getName() == "new rpg travel";
-                 ClearRefusal(botAI, castRead) && action->isUseful())
+        else
         {
+            bool const follower = idleTrip && action->getName() == "new rpg travel";
             Multiplier* vetoing = nullptr;
             float vetoValue = 0.0f;
-            botAI->GetBotSkill().Reactions().NoteAnswer(false);
-            // Apply multipliers early to avoid unnecessary iterations
-            for (Multiplier* multiplier : multipliers)
-            {
-                float value;
-                {
-                    PerfMonitorScope scope(multiplier->GetPerfData());
-                    value = multiplier->GetValue(action);
-                }
-
-                relevance *= value;
-                action->setRelevance(relevance);
-
-                if (relevance <= 0)
-                {
-                    if (value <= 0)
-                        multiplier->NoteBlock();
-
-                    vetoing = multiplier;
-                    vetoValue = value;
-
-                    LogAction("Multiplier %s made action %s useless", multiplier->getName().c_str(), action->getName().c_str());
-                    break;
-                }
-            }
-
             PacePass::Row row;
-            if (relevance > 0 && pass.On())
+            // The questions in their order (CandidateRules::Try), with what this loop does at each
+            auto const useful = [&] { return ClearRefusal(botAI, castRead) && AskUseful(action); };
+            auto const weigh = [&]
             {
-                row = pace.RowOf(action, rank, marks);
-                if (!pace.Goes(pass, row, action))
+                botAI->GetBotSkill().Reactions().NoteAnswer(false);
+                // Apply multipliers early to avoid unnecessary iterations
+                for (Multiplier* multiplier : multipliers)
                 {
-                    LogAction("A:%s - HELD", action->getName().c_str());
-                    if (rejects)
-                        rejects->Add(botAI, action, action->getName(), CombatTrace::RejectReason::Vetoed, relevance,
-                                     "hesitation", 0.0f);
-                    // No alternative: the bot still means this button
-                    if (pass.Keeps() && action->isPossible())
-                        pass.Keep(row.Id, {actionNode, event, rank, skipPrerequisites, marks});
-                    else
-                        queue.FreeNode(actionNode);
-
-                    continue;
-                }
-            }
-
-            // The "Veto test" row (CF.198, N7): what isPossible costs when a multiplier has taken the relevance to 0;
-            // it is still called first and every time
-            PerfMonitorOperation* const vetoPmo = relevance <= 0 && PerfMonitor::IsEnabled()
-                                                      ? sPerfMonitor.start(PERF_MON_TOTAL, "Veto test", nullptr)
-                                                      : nullptr;
-            bool const possible = action->isPossible();
-            if (vetoPmo)
-                vetoPmo->finish();
-            if (possible && relevance > 0)
-            {
-                MovementAction* const move = pass.HasKept() ? dynamic_cast<MovementAction*>(action) : nullptr;
-                if (pass.GoesBefore(row, move && move->MayGrant()))
-                {
-                    // It would end the pass without a press: a button that stepped back goes first
-                    LogAction("A:%s - AFTER THE HELD ONE", action->getName().c_str());
-                    QueueHeld(pass, rank);
-                    queue.PutBack(actionNode, rank, kept, created, skipPrerequisites, event, marks);
-                    iterationsPerTick += 2;
-                    continue;
-                }
-
-                if (!skipPrerequisites)
-                {
-                    LogAction("A:%s - PREREQ", action->getName().c_str());
-
-                    if (MultiplyAndPush(actionNode->getPrerequisites(), relevance + 0.002f, false, event, "prereq",
-                                        PacePass::MARK_PREREQUISITE))
+                    float value;
                     {
-                        PushAgain(actionNode, relevance + 0.001f, event, marks);
-                        continue;
+                        PerfMonitorScope scope(multiplier->GetPerfData());
+                        value = multiplier->GetValue(action);
+                    }
+
+                    relevance *= value;
+                    action->setRelevance(relevance);
+
+                    if (relevance <= 0)
+                    {
+                        if (value <= 0)
+                            multiplier->NoteBlock();
+
+                        vetoing = multiplier;
+                        vetoValue = value;
+
+                        LogAction("Multiplier %s made action %s useless", multiplier->getName().c_str(),
+                                  action->getName().c_str());
+                        break;
                     }
                 }
+                return relevance;
+            };
+            auto const held = [&]
+            {
+                if (!pass.On())
+                    return false;
 
+                row = pace.RowOf(action, rank, marks);
+                if (pace.Goes(pass, row, action))
+                    return false;
+
+                LogAction("A:%s - HELD", action->getName().c_str());
+                if (rejects)
+                    rejects->Add(botAI, action, action->getName(), CombatTrace::RejectReason::Vetoed, relevance,
+                                 "hesitation", 0.0f);
+                // No alternative: the bot still means this button
+                if (pass.Keeps() && AskPossible(action))
+                    pass.Keep(row.Id, {actionNode, event, rank, skipPrerequisites, marks});
+                else
+                    queue.FreeNode(actionNode);
+                return true;
+            };
+            auto const possible = [&]
+            {
+                // The "Veto test" row (CF.198, N7): what isPossible costs when a multiplier has taken the relevance
+                // to 0; it is still called first and every time
+                PerfMonitorOperation* const vetoPmo = relevance <= 0 && PerfMonitor::IsEnabled()
+                                                          ? sPerfMonitor.start(PERF_MON_TOTAL, "Veto test", nullptr)
+                                                          : nullptr;
+                bool const answer = AskPossible(action);
+                if (vetoPmo)
+                    vetoPmo->finish();
+                return answer;
+            };
+            auto const deferred = [&]
+            {
+                MovementAction* const move = pass.HasKept() ? dynamic_cast<MovementAction*>(action) : nullptr;
+                if (!pass.GoesBefore(row, move && move->MayGrant()))
+                    return false;
+
+                // It would end the pass without a press: a button that stepped back goes first
+                LogAction("A:%s - AFTER THE HELD ONE", action->getName().c_str());
+                QueueHeld(pass, rank);
+                queue.PutBack(actionNode, rank, kept, created, skipPrerequisites, event, marks);
+                iterationsPerTick += 2;
+                return true;
+            };
+            auto const prerequisites = [&]
+            {
+                if (skipPrerequisites)
+                    return false;
+
+                LogAction("A:%s - PREREQ", action->getName().c_str());
+                if (!MultiplyAndPush(actionNode->getPrerequisites(), relevance + 0.002f, false, event, "prereq",
+                                     PacePass::MARK_PREREQUISITE))
+                    return false;
+
+                PushAgain(actionNode, relevance + 0.001f, event, marks, actionNode->row);
+                return true;
+            };
+
+            CandidateRules::Outcome const outcome =
+                CandidateRules::Try(relevance, useful, weigh, held, possible, deferred, prerequisites);
+            if (outcome == CandidateRules::Outcome::Held || outcome == CandidateRules::Outcome::Deferred ||
+                outcome == CandidateRules::Outcome::Prerequisites)
+                continue;  // the node is kept, queued again or freed
+
+            if (outcome == CandidateRules::Outcome::Ready)
+            {
                 PerfMonitorOperation* pmo =
                     PerfMonitor::IsEnabled()
                         ? sPerfMonitor.start(PERF_MON_ACTION, action->getName(), &aiObjectContext->performanceStack,
@@ -603,19 +640,13 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                         if (follower)
                             followerFate = "executed";
                     }
-                    // PA39b trace (debug log only): what runs instead of the status while a trip-less get-off is
-                    // under way
-                    if (botAI->GetTravel().VesselOff().trip.offFirst.sinceMs &&
-                        sLog->ShouldLog("playerbots", LOG_LEVEL_DEBUG) && action->getName() != "new rpg status update")
-                        LOG_DEBUG("playerbots", "[Route] pa39b_act bot={} action={} relevance={:.1f}",
-                                  botAI->GetBot()->GetName(), action->getName(), relevance);
                     if (watched)
                     {
                         executedCast = CombatTally::IsCast(action);
                         executedMove = !executedCast && CombatTally::IsMove(action);
                     }
                     if (traced)
-                        CombatTrace::Executed(botAI, action, relevance);
+                        CombatTrace::Executed(botAI, action, relevance, actionNode->row);
                     if (offTraced)
                         CombatTrace::OffEngineRan(botAI, action, relevance);
                     if (restTraced && CombatTally::IsCast(action))
@@ -646,6 +677,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                         iterationsPerTick += 2;
                         continue;
                     }
+                    combatStep.Pressed(rank);
                     break;
                 }
                 else
@@ -677,7 +709,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                     MultiplyAndPush(actionNode->getAlternatives(), relevance + 0.003f, false, event, "alt");
                 }
             }
-            else
+            else if (outcome == CandidateRules::Outcome::Impossible)
             {
                 LogAction("A:%s - IMPOSSIBLE", action->getName().c_str());
                 if (follower)
@@ -695,18 +727,18 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                                                    vetoing ? vetoing->getName() : std::string(), vetoValue);
                 MultiplyAndPush(actionNode->getAlternatives(), relevance + 0.003f, false, event, "alt");
             }
-        }
-        else
-        {
-            LogAction("A:%s - USELESS", action->getName().c_str());
-            if (follower)
-                followerFate = "useless";
-            lastRelevance = relevance;
-            if (rejects)
-                rejects->Add(botAI, action, action->getName(), CombatTrace::RejectReason::Useless, relevance);
-            if (offTraced)
-                CombatTrace::OffEngineRejected(botAI, action, action->getName(), CombatTrace::RejectReason::Useless,
-                                               relevance);
+            else
+            {
+                LogAction("A:%s - USELESS", action->getName().c_str());
+                if (follower)
+                    followerFate = "useless";
+                lastRelevance = relevance;
+                if (rejects)
+                    rejects->Add(botAI, action, action->getName(), CombatTrace::RejectReason::Useless, relevance);
+                if (offTraced)
+                    CombatTrace::OffEngineRejected(botAI, action, action->getName(), CombatTrace::RejectReason::Useless,
+                                                   relevance);
+            }
         }
 
         queue.FreeNode(actionNode);  // Always free after processing the action node
@@ -898,6 +930,7 @@ bool Engine::MultiplyAndPush(std::vector<NextAction> const& actions, float force
         // Logic cost LG12b: a pooled copy of the name's node template; the event is copied only into a basket that
         // is added (Queue::Push)
         ActionNode* action = queue.NewNode(NodeTemplate(nextAction));
+        action->row = nextAction.getRow();
 
         // Every push initializes the action, a merged one too (SetReaction and ResetDuration on the shared action)
         this->InitializeAction(action);
@@ -1110,7 +1143,10 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
                                                                  trigger->perfRow, trigger->perfRowParent)
                                             : nullptr;
             ++BotStepRows::tally.triggers;
-            event = trigger->Check();
+            {
+                CombatStepRows::TableRow const row(nodes[index]->getFirstRelevance(), true);
+                event = trigger->Check();
+            }
             if (pmo)
                 pmo->finish();
 
@@ -1126,6 +1162,7 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
 
         void Push(std::size_t index, Event const& event) const
         {
+            CombatStepRows::TableRow const row(nodes[index]->getFirstRelevance(), false);
             Trigger* const trigger = nodes[index]->getTrigger();
             uint8 const marks = trigger && trigger->IsCheckedSeldom() ? PacePass::MARK_SELDOM : PacePass::MARK_NONE;
             // Logic cost LG12b: the engine's own nodes push their kept handler lists; other lists (the reaction
@@ -1209,9 +1246,9 @@ std::vector<std::string> Engine::GetStrategies()
     return result;
 }
 
-void Engine::PushAgain(ActionNode* actionNode, float relevance, Event event, uint8 marks)
+void Engine::PushAgain(ActionNode* actionNode, float relevance, Event event, uint8 marks, int16 row)
 {
-    std::vector<NextAction> nextAction = { NextAction(actionNode->getName(), relevance) };
+    std::vector<NextAction> nextAction = { NextAction(actionNode->getName(), relevance, false, row) };
 
     MultiplyAndPush(nextAction, relevance, true, event, "again", marks);
 

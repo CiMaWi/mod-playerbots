@@ -88,7 +88,7 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
             ++state.stateVersion;
         bool const stillDue = kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished &&
                               (WorldTravel::RepairLevelOf(botAI->GetBot()) >= WorldTravel::NeedLevel::Pressing ||
-                               FavourStays(botAI, state.goals->slot.Query().reason));
+                               FavourStays(botAI, state.goals->slot.Query().errand));
         GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, ErrandNow(botAI->GetBot()), stillDue);
         LogStrengthEnd(botAI, *state.goals);       // strength SG7: a buy trip's end row
         GoalApply::NoteStrengthEnd(*state.goals);  // strength SG6: a strength goal's end, however it ends
@@ -734,10 +734,12 @@ bool RememberNode(PlayerbotAI* botAI, std::uint32_t node, std::string_view cause
     return true;
 }
 
-bool Owns(PlayerbotAI* botAI)
+bool PlannerFree(PlayerbotAI* botAI)
 {
-    return GoalApply::Owns(botAI->KeepsPossessions(), TestConstraints::GateOf(botAI->testConstraints).planner);
+    return GoalApply::PlannerFree(!TestConstraints::GateOf(botAI->testConstraints).planner, botAI->planner.goals.get());
 }
+
+bool Owns(PlayerbotAI* botAI) { return GoalApply::Owns(botAI->KeepsPossessions(), PlannerFree(botAI)); }
 
 PlanPlaces PlacesWithin(PlayerbotAI* botAI, std::vector<WorldTravel::SightPoint> const& areas)
 {

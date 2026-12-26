@@ -314,6 +314,9 @@ inline bool InterruptOutOfReach(ReactionReevalParams const& params, uint32 ready
 // ownMs: the due time stays at the bar's start, so it is the same one, but no earlier than the own cast's start
 inline int32 BusyFreeDueMs(int32 dueInMs, uint32 ownMs) { return std::max(dueInMs, -static_cast<int32>(ownMs)); }
 
+// Longer than any GCD: an end further ahead of the clock than this is an old one the clock has come round to
+constexpr uint32 REACTION_GCD_MAX_MS = 60000;
+
 // Per bot (G0h3-b, its own update only): the bot's own cast and GCD as it last saw them, and the kicks it let go
 // because being busy made them late
 struct ReactionBusyState
@@ -322,6 +325,14 @@ struct ReactionBusyState
     uint32 CastEndMs = 0;
     uint32 GcdEndMs = 0;
     uint32 SkippedBusy = 0;
+
+    // The GCD still to run, 0 when it is over or none was seen. An end and nowMs are getMSTime(), which starts again
+    // at 0 after 49.7 days, so only the distance between the two counts
+    uint32 GcdLeftMs(uint32 nowMs) const
+    {
+        uint32 const left = GcdEndMs - nowMs;
+        return GcdEndMs != 0 && left <= REACTION_GCD_MAX_MS ? left : 0;
+    }
 };
 
 // The opponent memory (G0h3-b; DT.12): per bot and match, what the bot saw each enemy cast, bounded to

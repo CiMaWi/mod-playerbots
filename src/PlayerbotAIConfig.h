@@ -469,7 +469,7 @@ public:
     ProfessionConfig& Professions;
     // Playerbots.Auction.*: persistent bots' auction house trade (prices, posting, bidding)
     AuctionConfig& Auction;
-    // Playerbots.Questing.*: the quest executor's tuning (the give-up limit)
+    // Playerbots.Questing.*: questing's tuning (QuestingConfig.h)
     QuestingConfig& Questing;
     // Playerbots.ItemUse.*: the item use framework's tuning (control cohort share, timed use grace)
     ItemUseConfig& ItemUse;

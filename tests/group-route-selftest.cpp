@@ -994,6 +994,75 @@ void ServiceStops()
           "service stop (PX1): the next plan has no stop at the place reported: " + OrdersText(next.route));
 }
 
+// CN.71: the wolves' stop (node 2) stands and member 2's lesson is due. The trainer at node 3 is no stop while the
+// group's route begins at the held stop, and the first one when it does not; a due sale lists its vendor either way.
+// While the lesson waits it does not weigh in the choice of the place, and rides on a stop that serves it too
+void LessonsWaitForStop()
+{
+    World world;
+    world.Node(1, 0.0f);
+    world.Node(2, 300.0f);
+    world.Node(3, 600.0f);
+    world.Link(1, 2);
+    world.Link(2, 3);
+    world.Spawn(2, FIRST_CREATURE, 8);
+    world.Npc(3, FIRST_NPC);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 6}}, FIRST_NPC, FIRST_NPC);
+    Check(world.Plant(), "lesson: the graph plants");
+    using WorldTravel::ErrandKind;
+    constexpr std::uint16_t TRAIN = Goals::ErrandBit(ErrandKind::Train);
+    constexpr std::uint32_t TRAINER = VENDOR + 1;
+    Place const town = world.PlaceOf(3);
+    Place const stall{MAP, 20.0f, 0.0f, 0.0f};
+    std::vector<Bot> bare;
+    for (std::uint64_t guid = 11; guid <= 13; ++guid)
+        bare.push_back(MakeBot(world, guid, 10, 1, {Slot(FIRST_QUEST)}));
+    auto const build = [&world](std::vector<Bot> const& group, UnderWay const& held)
+    {
+        return GroupRoute::Build(world.graph, *world.targets, MembersOf(world, group), {}, nullptr, true, held)
+            .route.orders;
+    };
+    auto const visits = [](std::vector<QuestOrder> const& orders, std::uint32_t entry, bool urgent)
+    {
+        return orders.size() > 1 && orders.front().stop == QuestStopKind::Service &&
+               orders.front().serviceEntry == entry && orders.front().urgent == urgent;
+    };
+    UnderWay const wolves{QuestOrderWord::Field, 2};
+    UnderWay const over{QuestOrderWord::Field, 3};
+    std::vector<QuestOrder> const plain = build(bare, wolves);
+    std::vector<Bot> lesson = bare;
+    lesson[2].situation.training.due = true;
+    for (Bot& bot : lesson)
+        bot.situation.servicePlaces = {ServiceAt(ErrandKind::Train, TRAINER, town),
+                                       ServiceAt(ErrandKind::Sell, VENDOR, stall)};
+    std::vector<QuestOrder> const waits = build(lesson, wolves);
+    Check(!plain.empty() && plain.front().node == 2 && SameOrders(waits, plain),
+          "lesson (CN.71): the group's stop stands, so a due lesson lists no visit (mutant: it is due always)");
+    Check(visits(build(lesson, {}), TRAINER, false) && visits(build(lesson, over), TRAINER, false),
+          "lesson (CN.71): with no stop held, or one the route does not begin with, the visit is first and not urgent");
+    std::vector<Bot> both = lesson;
+    both[1].situation.training.due = true;
+    FullBags(both[0]);
+    Check(visits(build(both, wolves), VENDOR, true) && visits(build(both, {}), TRAINER, false),
+          "lesson (CN.71): the due sale's vendor is the stop's visit, urgent, though the trainer serves two (mutant: "
+          "the lessons weigh in the choice)");
+    std::vector<Bot> atVendor = both;
+    for (Bot& bot : atVendor)
+        bot.situation.servicePlaces.push_back(ServiceAt(ErrandKind::Train, VENDOR, stall));
+    GroupRoute::Plan const rides =
+        GroupRoute::Build(world.graph, *world.targets, MembersOf(world, atVendor), {}, nullptr, true, wolves);
+    Check(visits(rides.route.orders, VENDOR, true) && rides.members[0].route.orders.front().services == SELL &&
+              rides.members[2].route.orders.front().services == TRAIN && rides.members[2].route.orders.front().urgent,
+          "lesson (CN.71): a waiting lesson rides on an urgent visit that serves it too");
+    // A wanted sale that rides on a lesson's visit makes it no urgent one
+    std::vector<Bot> wanted = lesson;
+    wanted[0].situation.stockWanted = 1;
+    wanted[0].situation.servicePlaces.push_back(ServiceAt(ErrandKind::Shop, TRAINER, town));
+    GroupRoute::Plan const along = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, wanted));
+    Check(visits(along.route.orders, TRAINER, false) && along.members[0].route.orders.front().services == SHOP,
+          "lesson (CN.71): a wanted errand that rides on a lesson's visit does not make it urgent");
+}
+
 // The far stop: the members at node 1 hold a quest whose wolves are far east (node 2, beyond each step's bound), its
 // giver there; nothing near. With the far lane the area is spent and the best move is the plan's route, its first
 // order the far stop at the slow member's walk from the start (as its own far lane prices it); no far route stays
@@ -2110,8 +2179,10 @@ void HelpFree(GroupRoute::Plan const& plan, HelpCounts& counts)
 struct ServiceCounts
 {
     std::size_t groups{0};
-    std::size_t due{0};     // groups with a member's errand due
-    std::size_t listed{0};  // groups with a service stop
+    std::size_t due{0};          // groups with a member's errand due
+    std::size_t listed{0};       // groups with a service stop
+    std::size_t standing{0};     // groups built again with their first stop held
+    std::size_t lessonsWait{0};  // of them, those whose service stop is then left out
     std::size_t off{0};
     std::string first;
 };
@@ -2203,6 +2274,26 @@ void ServiceAcross(World const& world, std::vector<Bot> bots, Gen& gen, std::siz
         if (!ok)
             why = "the stop at (" + std::to_string(stop.x) + ", " + std::to_string(stop.y) + ") serves " +
                   std::to_string(best) + " due errands at best; " + OrdersText(plan.route);
+    }
+    // CN.71: with the route's first stop held, a stop is listed iff a known place serves a due sale or repair, and it
+    // is urgent
+    if (ok && !without.route.orders.empty() && without.route.orders.front().node)
+    {
+        bool presses = false;
+        for (Bot const& bot : bots)
+            for (WorldTravel::WantedService const& known : bot.situation.servicePlaces)
+                for (std::size_t m = 0; m < bots.size(); ++m)
+                    presses = presses || (servedTo(m, known) & errands[m].due & (SELL | REPAIR));
+        UnderWay const held{without.route.orders.front().word, without.route.orders.front().node};
+        GroupRoute::Plan const standing =
+            GroupRoute::Build(world.graph, *world.targets, MembersOf(world, bots), {}, nullptr, true, held);
+        QuestOrder const* const front = standing.route.orders.empty() ? nullptr : &standing.route.orders.front();
+        bool const visit = front && front->stop == QuestStopKind::Service;
+        ok = visit == presses && (!visit || front->urgent);
+        ++counts.standing;
+        counts.lessonsWait += listed && !visit ? 1 : 0;
+        if (!ok)
+            why = "with its first stop held: " + OrdersText(standing.route);
     }
     if (ok)
         return;
@@ -2577,6 +2668,8 @@ void GeneratedWorlds(std::uint32_t seed)
               std::to_string(help.broken) + " off" + (help.first.empty() ? "" : "; first: " + help.first));
     std::printf("info: service stop (WS18f): %zu groups, %zu with an errand due, %zu with a stop\n", service.groups,
                 service.due, service.listed);
+    Check(service.lessonsWait > 0 && service.lessonsWait < service.standing,
+          "generated (CN.71): the search holds groups whose lesson waits for their stop");
     Check(service.off == 0 && service.listed > 0 && service.listed < service.due,
           "generated (WS18f): a service stop is listed iff a member's due errand has a place, serves the most due "
           "errands one place can, each member's own, and moves no figure; " +
@@ -3595,6 +3688,7 @@ int main(int argc, char** argv)
     HelpNothing();
     HeldStops();
     ServiceStops();
+    LessonsWaitForStop();
     FarStop();
     FarRule();
     FarWeigh();

@@ -32,7 +32,6 @@
 #include "SearchTacticStrategy.h"
 #include "SpecRowTrigger.h"
 #include "StrikeTotemAction.h"
-#include "StuckTriggers.h"
 #include "Thrift.h"
 #include "TravelTriggers.h"
 #include "UseBuffsStrategy.h"
@@ -247,10 +246,6 @@ public:
         creators["need world buff"] = &TriggerContext::need_world_buff;
         creators["falling"] = &TriggerContext::falling;
         creators["falling far"] = &TriggerContext::falling_far;
-        creators["move stuck"] = &TriggerContext::move_stuck;
-        creators["move long stuck"] = &TriggerContext::move_long_stuck;
-        creators["combat stuck"] = &TriggerContext::combat_stuck;
-        creators["combat long stuck"] = &TriggerContext::combat_long_stuck;
 
         creators["rpg"] = &TriggerContext::rpg;
         creators["rpg taxi"] = &TriggerContext::rpg_taxi;
@@ -478,10 +473,6 @@ private:
     static Trigger* need_world_buff(PlayerbotAI* botAI) { return new NeedWorldBuffTrigger(botAI); }
     static Trigger* falling(PlayerbotAI* botAI) { return new IsFallingTrigger(botAI); }
     static Trigger* falling_far(PlayerbotAI* botAI) { return new IsFallingFarTrigger(botAI); }
-    static Trigger* move_stuck(PlayerbotAI* botAI) { return new MoveStuckTrigger(botAI); }
-    static Trigger* move_long_stuck(PlayerbotAI* botAI) { return new MoveLongStuckTrigger(botAI); }
-    static Trigger* combat_stuck(PlayerbotAI* botAI) { return new CombatStuckTrigger(botAI); }
-    static Trigger* combat_long_stuck(PlayerbotAI* botAI) { return new CombatLongStuckTrigger(botAI); }
     static Trigger* player_wants_in_bg(PlayerbotAI* botAI) { return new PlayerWantsInBattlegroundTrigger(botAI); }
     static Trigger* rpg(PlayerbotAI* botAI) { return new RpgTrigger(botAI); }
     static Trigger* rpg_taxi(PlayerbotAI* botAI) { return new RpgTaxiTrigger(botAI); }
