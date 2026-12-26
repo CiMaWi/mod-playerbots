@@ -199,6 +199,7 @@ struct Store
     std::uint32_t kiteFromMs = 0;
     bool kiteWalks = false;
     bool kiteChannel = false;
+    FightPlaceRules::SlowFlight slowFlight;  // AX20
     // VP4: the enemy the bot keeps out of (0: none) and whether an enemy player that can hurt it is in the fight, as
     // last asked for the target then selected (BackEnemy)
     struct BackAnswer

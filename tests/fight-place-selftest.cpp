@@ -951,6 +951,37 @@ void BackGains()
     }
 }
 
+// AX19 (AX.3): a creature far from its home gets the step too. AX20: the old slow runs out before the walk and the
+// next cast are over, a bolt of the bot's in flight counts until it lands, 2 s long
+void BackSlows()
+{
+    currentCase = "back-slows";
+    StepOut s;
+    auto const steps = [&](float home, float slowSeconds)
+    {
+        Fight w = Base(FP::Role::Ranged, 30.0f, 4.0f, 0.0f);
+        w.f.enemyId = 1;
+        w.f.enemyReach = 5.0f;
+        SR::Unit& enemy = UnitOf(w, 1);
+        enemy.targetsBot = true;
+        enemy.allowedSpeed = 4.0f;
+        enemy.homeX = enemy.x + (enemy.x > w.f.x ? home : -home);
+        w.f.enemySpeed = 4.0f;
+        w.f.nextCastSeconds = 1.7f;
+        w.f.slowLeftSeconds = slowSeconds;
+        w.f.hardFight = true;
+        Step(w, s, false);
+        return Find(s, Rank::FightBack, SR::Kind::FartherThan) >= 0;
+    };
+    Check(10, steps(40.0f, FP::NO_END_SECONDS), "a creature 40 yd from its home gets a back step");
+    Check(10, !steps(0.0f, 3.3f), "a slow that ends before the walk and the cast gives no step");
+    FP::SlowFlight const bolt{1, 116, 5000, 3300, 0};
+    Check(10, steps(0.0f, FP::SlowLeftSeconds(3.3f, bolt, 1, 3300, 0)), "with a slow in flight it gives one");
+    Check(10, !steps(0.0f, FP::SlowLeftSeconds(3.3f, bolt, 2, 3300, 0)), "... not for another enemy's");
+    Check(10, !steps(0.0f, FP::SlowLeftSeconds(1.3f, bolt, 1, 1300, FP::SLOW_FLIGHT_MS)), "none 2 s after a miss");
+    Check(10, FP::SlowLeftSeconds(4.5f, bolt, 1, 4500, 800) == 4.5f, "once it landed the aura counts");
+}
+
 // AU60a: FightBack gains also while its enemy casts (a caster that casts stands, F7) or while a row of the bot's table
 // needs a distance it does not have; an equal chaser that does neither still gets none, a place role none at all
 void BackCounts()
@@ -2287,11 +2318,7 @@ Kite KiteOf(Fight const& w, SR::Unit const& target, SR::Unit const& enemy, doubl
         double const drawn = target.id == enemy.id ? follows * walk : 0.0;
         double const reach =
             std::hypot(f.x + ux * bot * walk - target.x - ux * drawn, f.y + uy * bot * walk - target.y - uy * drawn);
-        double const way = follows * walk + returns * cast;
-        double const home = std::hypot(enemy.x + ux * way - enemy.homeX, enemy.y + uy * way - enemy.homeY);
-        double const homeNow = std::hypot(enemy.x - enemy.homeX, enemy.y - enemy.homeY);
-        return yards - apart <= 15.0 + slack && walk <= 3.0 + slack && reach <= f.reach + slack &&
-               home <= std::max(25.0, homeNow) + slack;
+        return yards - apart <= 15.0 + slack && walk <= 3.0 + slack && reach <= f.reach + slack;
     };
     double const full = least + returns * cast;
     double const most = apart + std::min(15.0, 3.0 * (bot - follows));
@@ -3045,6 +3072,7 @@ void HandMade()
     Hidden();
     PlaceYields();
     BackGains();
+    BackSlows();
     BackCounts();
     BackBlind();
     PlaceBackFacts();
@@ -3110,8 +3138,8 @@ constexpr std::array<MutantRow, 62> MUTANTS{{
     {FP::Mutant::BackIgnoresStep, "does not bound the yards of a step", 10},
     {FP::Mutant::BackIgnoresReach, "steps out of its own reach", 10},
     {FP::Mutant::BackIgnoresWait, "walks longer than the casts wait", 10},
-    {FP::Mutant::BackIgnoresHome, "draws the enemy too far from its home", 10},
     {FP::Mutant::BackIgnoresSlowEnd, "does not ask when the slow ends", 10},
+    {FP::Mutant::BackSlowNeverLands, "an in-flight slow never ends", 10},
     {FP::Mutant::BackShortensMoving, "shortens a step from an enemy that follows", 10},
     {FP::Mutant::BackOutlivesArrival, "leaves the row on once the step arrived", 10},
     {FP::Mutant::BackStandsInGlobal, "ends a step while the global cooldown lets no cast begin", 10},

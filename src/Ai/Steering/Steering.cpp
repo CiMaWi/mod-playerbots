@@ -2957,6 +2957,18 @@ void FillEnemyPace(FightPlaceRules::Facts& f, Unit const* enemy)
         f.slowLeftSeconds = static_cast<float>(leftMs) / 1000.0f;
 }
 
+// AX20: a slow of the bot's still in flight lasts at least as long as the one it brings
+void FillSlowInFlight(FightPlaceRules::Facts& f, Player const* bot, Unit const* enemy, Store const& store)
+{
+    FightPlaceRules::SlowFlight const& flight = store.slowFlight;
+    if (!flight.spell || flight.target != enemy->GetGUID().GetRawValue())
+        return;
+    Aura const* const aura = enemy->GetAura(flight.spell, bot->GetGUID());
+    f.slowLeftSeconds =
+        FightPlaceRules::SlowLeftSeconds(f.slowLeftSeconds, flight, flight.target, aura ? aura->GetDuration() : 0,
+                                         getMSTimeDiff(flight.atMs, getMSTime()));
+}
+
 // VP4: how the unit fights, as a player sees it: a player by its class and form, a creature by the engine's range mode,
 // a player's pet by its power (one with mana may fight either way)
 FightPlaceRules::Style StyleOf(Unit const* unit)
@@ -3363,6 +3375,7 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
             f.enemyCasts = EnemyCasts(enemy);
             f.enemyIsPlayers = enemy->IsControlledByPlayer();
             FillEnemyPace(f, enemy);
+            FillSlowInFlight(f, bot, enemy, store);
             if (store.fightCastMs)
                 f.nextCastSeconds = static_cast<float>(store.fightCastMs) / 1000.0f;
             f.globalSeconds = GlobalLeft(bot);
@@ -3438,6 +3451,7 @@ void EnemyShut(Player* bot, Store const& store, float speed, Unit const* enemy,
     pace.speed = speed;
     pace.enemyReach = enemy->GetMeleeRange(bot);
     FillEnemyPace(pace, enemy);
+    FillSlowInFlight(pace, bot, enemy, store);
     if (store.fightCastMs)
         pace.nextCastSeconds = static_cast<float>(store.fightCastMs) / 1000.0f;
     if (auto const ground = FightCoverRules::EnemyGround(pace, PointOf(enemy), AfterBot(bot, enemy)))
@@ -5835,8 +5849,25 @@ void NoteTooClose(PlayerbotAI* botAI)
     store.fightTooCloseMs = getMSTime();
 }
 
+// AX20: the cast that slows its target is off, the slow not yet on it
+void NoteSlowFlight(Player* caster, Spell* spell)
+{
+    SpellInfo const* const info = spell->GetSpellInfo();
+    if (info->IsChanneled() || !info->HasAura(SPELL_AURA_MOD_DECREASE_SPEED) || info->GetDuration() <= 0)
+        return;
+    Unit const* const target = spell->m_targets.GetUnitTarget();
+    PlayerbotAI* const botAI = target && target != caster ? GET_PLAYERBOT_AI(caster) : nullptr;
+    Store* const store = botAI ? botAI->steering.get() : nullptr;
+    if (!store)
+        return;
+    Aura const* const aura = target->GetAura(info->Id, caster->GetGUID());
+    store->slowFlight = {target->GetGUID().GetRawValue(), info->Id, info->GetDuration(), aura ? aura->GetDuration() : 0,
+                         getMSTime()};
+}
+
 void NoteCastDone(Player* caster, Spell* spell)
 {
+    NoteSlowFlight(caster, spell);
     bool const channel = spell->GetSpellInfo()->IsChanneled();
     if (!channel && spell->GetCastTime() <= 0)
         return;
