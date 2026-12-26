@@ -25,7 +25,6 @@ struct ParsedItemUsage
 {
     uint32 itemId = 0;
     int32 randomPropertyId = 0;
-    bool countBank = false;  // the qualifier ends in BANK_COUNT_QUALIFIER
 };
 enum ItemUsage : uint32
 {
@@ -62,9 +61,10 @@ public:
     // EquipUpgradeThreshold; a worn score at or below 0 counts as an empty slot
     static bool BeatsWornScore(float score, float wornScore);
 
-    // "<entry>,<random property>,bank": the units the needed-by-count branch compares are the bags' and the bank's
-    // (the bank rule's question, needs and errands NR12a); sellers and buyers ask without it
-    static constexpr char const* BANK_COUNT_QUALIFIER = ",bank";
+    // The bank rule's question about a lot of its sale stock (needs and errands NR12a): what kind of thing it is, over
+    // the bags and the bank. It leaves out the item answer, the units kept by count (the reader takes those from the
+    // answer itself, BankRulesInput.cpp) and the units of sale crafts and the town run, which the listing leaves
+    static ItemUsage StockWord(PlayerbotAI* botAI, std::string const& qualifier);
     // The stacks the needed-by-count branch keeps carried (KeepsByCount)
     static constexpr uint32 KEPT_STACKS = 2;
     // The needed-by-count branch applies to the item (a bot without a real master; path: its kept skill path, null
@@ -81,7 +81,8 @@ protected:
     ParsedItemUsage GetItemIdFromQualifier();
 
 private:
-    bool asksAnswer = true;  // false: WithoutAnswer
+    bool asksAnswer = true;  // false: WithoutAnswer, StockWord
+    bool forStock = false;   // StockWord
 
     bool IsItemUsefulForQuest(Player* player, ItemTemplate const* proto);
     bool IsStartQuestItemUsefulFor(Player* player, ItemTemplate const* proto);

@@ -22,6 +22,7 @@
 #include "GuildBankStore.h"
 #include "GuildOrderAsk.h"
 #include "GuildOrderBoard.h"
+#include "ItemAnswerRules.h"
 #include "ItemDemand.h"
 #include "ItemDemandRules.h"
 #include "ItemUsageValue.h"
@@ -147,7 +148,8 @@ std::vector<OwnedItem> ItemsOf(Member const& member, std::vector<Mate> const& gu
     BankMail::CarriedKeeps const& carried = botAI->bankMail.bank.carried;
     auto const listed = [&carried](Item const* item)
     { return BankMail::ListsStack(carried, item->GetGUID().GetCounter()); };
-    BankMail::RefreshCarriedKeeps(botAI, true);  // the economy's answers without the marks (JudgeBags)
+    // The economy's answers without the marks (JudgeBags)
+    BankMail::RefreshCarriedKeeps(botAI, ItemAnswer::MaskOf(ItemAnswer::Claim::GuildBank));
     std::vector<std::pair<Item*, uint32>> const sale = SellAction(botAI).ReadVendorUnits(listed);
 
     std::map<uint32, OwnedItem> items;

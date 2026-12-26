@@ -98,7 +98,7 @@ ItemUsage ItemUsageValue::Calculate()
     if (uint32 const ordered = Guilds::HeldForOrders(bot->GetGUID().GetCounter(), itemId))
     {
         uint32 const worn = bot->GetItemCount(itemId, false) - GuildBankStore::InBags(bot, itemId);
-        if (bot->GetItemCount(itemId, parsed.countBank) - worn <= ordered)
+        if (bot->GetItemCount(itemId, forStock) - worn <= ordered)
             return ITEM_USAGE_KEEP;
     }
 
@@ -124,10 +124,10 @@ ItemUsage ItemUsageValue::Calculate()
             return bot->GetItemCount(itemId, false) < material->used ? ITEM_USAGE_SKILL : ITEM_USAGE_KEEP;
 
         // The inputs of its queued crafts for sale and research casts are kept until those are made (economy EC63): an
-        // errand's vendor before its craft bought the ink. The auction label (",bank") does not ask: the post pass
-        // lists the units beyond them (AuctionVisit.cpp ListUnits). So are a town run's units and the parts it made
-        // for the path's next craft (ED5a)
-        if (!parsed.countBank &&
+        // errand's vendor before its craft bought the ink. The bank's sale stock (StockWord) does not ask: the post
+        // pass lists the units beyond them (AuctionVisit.cpp ListUnits). So are a town run's units and the parts it
+        // made for the path's next craft (ED5a)
+        if (!forStock &&
             (Planner::SaleCraftUnits(path, itemId) || BankMail::TownRunUnits(botAI->bankMail.townRun, itemId)))
             return ITEM_USAGE_KEEP;
 
@@ -138,12 +138,9 @@ ItemUsage ItemUsageValue::Calculate()
                         [itemId](SkillPath::Purchase const& need) { return need.item == itemId; }))
             return ITEM_USAGE_KEEP;
 
-        if (KeepsByCount(proto, path))
+        if (!forStock && KeepsByCount(proto, path))
         {
-            // The bank asks with its own units counted too, so its moves never change the answer (",bank", NR12a)
-            float stacks = parsed.countBank ? static_cast<float>(bot->GetItemCount(itemId, true)) /
-                                                  static_cast<float>(proto->GetMaxStackSize())
-                                            : CurrentStacks(proto);
+            float stacks = CurrentStacks(proto);
             if (stacks < 1)
                 return ITEM_USAGE_SKILL;  // Buy more.
             if (stacks <= KEPT_STACKS)
@@ -240,9 +237,9 @@ ItemUsage ItemUsageValue::Calculate()
     bool isSoulbound = item && item->IsSoulBound();
 
     // What the item answer keeps is neither sold nor broken down (consolidation 4 CN20c): asked before each such word,
-    // about the carried units. A bot without possessions or with a real master keeps by the rules above; the bank's
-    // form of the question (",bank") counts by its own rule. Of an entry it does not carry nothing is kept
-    bool const asks = item && asksAnswer && !realMaster && !parsed.countBank && botAI->KeepsPossessions();
+    // about the carried units. A bot without possessions or with a real master keeps by the rules above. Of an entry it
+    // does not carry nothing is kept
+    bool const asks = item && asksAnswer && !realMaster && botAI->KeepsPossessions();
     std::optional<ItemUsage> answered;
     auto const keptByAnswer = [&]()
     {
@@ -376,6 +373,15 @@ ItemUsage ItemUsageValue::WithoutAnswer(PlayerbotAI* botAI, std::string const& q
     ItemUsageValue value(botAI);
     value.Qualify(qualifier);
     value.asksAnswer = false;
+    return value.Calculate();
+}
+
+ItemUsage ItemUsageValue::StockWord(PlayerbotAI* botAI, std::string const& qualifier)
+{
+    ItemUsageValue value(botAI);
+    value.Qualify(qualifier);
+    value.asksAnswer = false;
+    value.forStock = true;
     return value.Calculate();
 }
 
@@ -721,7 +727,6 @@ bool ItemUsageValue::KeepsByCount(ItemTemplate const* proto, SkillPath::Path con
 ParsedItemUsage ItemUsageValue::GetItemIdFromQualifier()
 {
     ParsedItemUsage parsed;
-    parsed.countBank = qualifier.ends_with(BANK_COUNT_QUALIFIER);
 
     size_t const pos = qualifier.find(",");
     if (pos != std::string::npos)

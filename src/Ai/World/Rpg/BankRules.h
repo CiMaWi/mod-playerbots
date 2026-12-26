@@ -158,11 +158,11 @@ struct KeepItemIn
     std::optional<BankReason> depositBlock;
     // Needs and errands NR12a: its random property (an entry's lot is of one), whether the reader may count it as
     // auction stock (MaybeAuctionStock, a reference table; JudgeStock then fills auctionable and auctionWorth), its
-    // units within those its item usage keeps carried by count (a stack holding any is no stock: it stays with the
-    // bot's use), and that usage's number (0: not read)
+    // units within those the item answer holds for the bot's own use (a stack holding any is no stock: it stays with
+    // that use), and the item usage's number (0: not read)
     int32_t randomPropertyId = 0;
     bool stockCandidate = false;
-    uint32_t countUsed = 0;
+    uint32_t heldUnits = 0;
     uint8_t stockUsage = 0;
     // NR.8's margin: its lot pays now but would not after one more failed auction (one relist step), so a bag stack of
     // it is not deposited; a banked one stays kept while its lot pays now
@@ -294,7 +294,7 @@ inline KeepAnswer ProfessionMaterials(KeepItemIn const& item, KeepBotIn const& b
 // first those the path uses, so the larger of the two claims stays. A quest's units are none (CN.21)
 inline uint32_t StockUnits(KeepItemIn const& item)
 {
-    if (item.countUsed || item.stockCarried || item.stockLater)
+    if (item.heldUnits || item.stockCarried || item.stockLater)
         return 0;
     uint32_t const count = std::max<uint32_t>(item.count, 1);
     uint32_t const kept = std::max({item.materialUsed, item.marked, item.ordered, item.questUsed});
@@ -970,13 +970,11 @@ inline void ClaimMarkedUnits(std::vector<BankItemIn>& bags, std::vector<BankItem
     ClaimUnits(&KeepItemIn::marked, bags, bank, tried);
 }
 
-// Needs and errands NR12a: what the reader answers for an entry's sale stock. auctionable: the item usage sells it at
-// the auction house, asked with the bank's units counted (ItemUsageValue::BANK_COUNT_QUALIFIER); countKeep: the units
-// its needed-by-count branch keeps carried (2 stacks, 0: the branch does not apply); usage: its number, for the rows
-struct StockUsage
+// Needs and errands NR12a: what the item usage says of an entry's sale stock (ItemUsageValue::StockWord). auctionable:
+// it is a thing the auction house sells; usage: its number, for the rows
+struct StockLabel
 {
     bool auctionable = false;
-    uint32_t countKeep = 0;
     uint8_t usage = 0;
 };
 
@@ -993,14 +991,15 @@ inline uint32_t ShareOfWorth(uint32_t worth, uint32_t payout, uint32_t units, ui
 }
 
 // Sale stock is judged per lot, an entry's stacks of one random property in the bags and the bank together (NR11 A
-// and F1), so no move of a visit changes an entry's split and a merge's remainder stays with its entry: the units its
-// item usage keeps carried by count are taken by its stacks in carried order (the units, so the split is the same
-// wherever the stacks lie), and a stack holding any is no stock; the stacks beyond are read as one lot whose worth
+// and F1), so no move of a visit changes an entry's split and a merge's remainder stays with its entry: the units the
+// item answer holds for the bot's use (market.HeldUnits(first), consolidation 4 CN20f2) are taken by its stacks in
+// carried order (the units, so the split is the same wherever the stacks lie), each beyond what an order or a quest
+// takes of it (CN.21), and a stack holding any is no stock; the stacks beyond are read as one lot whose worth
 // they share (ShareOfWorth). market.Worth(first, units, payout, steps): the lot's listing worth after `steps` more
-// failed auctions (0: not worth listing; 1 step is NR.8's margin, thinMargin); market.Usage(first): the item usage's
-// StockUsage, the dearest read, asked only for a lot that pays (a smaller lot is taken to pay no better); a skill
-// path's material asks none (WA7b), nor does a consumable demand keeps (WPC32): the item usage keeps such an entry
-// whatever its units, while demand claims its units by stack (AssignStock, before this), so the stacks beyond are
+// failed auctions (0: not worth listing; 1 step is NR.8's margin, thinMargin); market.Label(first): the item usage's
+// StockLabel; it and HeldUnits are the dearest reads, asked only for a lot that pays (a smaller lot is taken to pay no
+// better); a skill path's material asks neither (WA7b), nor does a consumable demand keeps (WPC32): the usage keeps
+// such whatever its units, while demand claims its units by stack (AssignStock, before this), so the stacks beyond are
 // stock. market.StockRuleKeeps(first): the stock rule (upkeep WU28: ammo, reagents, pet food) keeps the entry, which
 // the item usage asks before demand; then the item usage answers for demand's entry too. market.Rides(first): the lot
 // rides to the auctioneer at RidingWorth where its worth does not pay (RidesToAuction, WPC33)
@@ -1050,19 +1049,23 @@ inline void JudgeStock(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& b
         bool const rides = worth <= payout && market.Rides(first);
         if (rides)
             worth = RidingWorth(payout);
-        StockUsage answer;
+        StockLabel answer;
+        uint64_t held = 0;
         if (worth > payout)
-            answer = material || (demandKeeps && !market.StockRuleKeeps(first)) ? StockUsage{true, 0, 0}
-                                                                                : market.Usage(first);
-        if (answer.auctionable && answer.countKeep)
         {
-            uint64_t kept = 0;
+            if (material || (demandKeeps && !market.StockRuleKeeps(first)))
+                answer.auctionable = true;
+            else if (answer = market.Label(first); answer.auctionable)
+                held = market.HeldUnits(first);
+        }
+        if (held)
+        {
             for (EntryStack const& stack : stacks)
             {
                 KeepItemIn& item = stack.item->item;
-                item.countUsed = capped(
-                    std::min<uint64_t>(item.count, answer.countKeep - std::min<uint64_t>(kept, answer.countKeep)));
-                kept += item.countUsed;
+                uint32_t const owed = std::min(item.count, std::max(item.ordered, item.questUsed));
+                item.heldUnits = capped(std::min<uint64_t>(item.count - owed, held));
+                held -= item.heldUnits;
             }
             std::tie(units, payout) = lot();
             worth = units ? market.Worth(first, units, payout, 0) : 0;

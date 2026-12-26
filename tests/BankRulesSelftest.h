@@ -1886,15 +1886,15 @@ inline KeepItemIn SaleLot(uint32_t guid, uint32_t entry, uint32_t count, uint32_
 }
 
 // The reader's market in the harness: a lot is worth worthEach a unit, nothing below minUnits units; the item usage
-// sells the entry while the units it counts are above countKeep (its needed-by-count branch; 0: none), the bags' and
-// the bank's (BANK_COUNT_QUALIFIER); a failed auction lowers the worth by stepDrop a unit. bagsOnly: the reader before
-// NR12a, the bags' units alone and no units kept by count
+// sells the entry's kind, and the item answer holds heldByCount units of it (two stacks by count; 0: none), over the
+// bags and the bank; a failed auction lowers the worth by stepDrop a unit. bagsOnly: the reader before NR12a, which
+// sold by the bags' units alone and held none
 struct CaseMarket
 {
     BankIn const* in = nullptr;
     uint32_t worthEach = 0;
     uint32_t minUnits = 1;
-    uint32_t countKeep = 0;
+    uint32_t heldByCount = 0;
     bool bagsOnly = false;
     // The item usage keeps the entry whatever its units: a consumable demand uses or keeps is ITEM_USAGE_USE or KEEP
     // (ItemUsageValue, demand's verdict before the AH label), an answer per entry and not per stack
@@ -1924,27 +1924,19 @@ struct CaseMarket
         return !before && RidesToAuction(recipeInput, expiredSteps, bagsPressed);
     }
 
-    StockUsage Usage(KeepItemIn const& first) const
+    StockLabel Label(KeepItemIn const& first) const
     {
+        if (keepsEntry)
+            return {false, USAGE_KEEP};
         uint32_t units = 0;
         for (BankItemIn const& item : in->bags)
             if (item.item.entry == first.entry)
                 units += item.item.count;
-        if (!bagsOnly)
-            for (BankItemIn const& item : in->bank)
-                if (item.item.entry == first.entry)
-                    units += item.item.count;
-        StockUsage answer;
-        if (keepsEntry)
-        {
-            answer.usage = USAGE_KEEP;
-            return answer;
-        }
-        answer.auctionable = !countKeep || units > countKeep;
-        answer.usage = answer.auctionable ? USAGE_AH : USAGE_KEEP;
-        answer.countKeep = bagsOnly ? 0 : countKeep;
-        return answer;
+        bool const sold = !bagsOnly || !heldByCount || units > heldByCount;
+        return {sold, sold ? USAGE_AH : USAGE_KEEP};
     }
+
+    uint32_t HeldUnits(KeepItemIn const& /*first*/) const { return bagsOnly ? 0 : heldByCount; }
 };
 
 // The reader's pass over the bags and the bank as they lie now: the judged fields from nothing, then JudgeStock
@@ -1955,7 +1947,7 @@ inline BankIn ReadLots(BankIn in, CaseMarket market)
         {
             item.item.auctionable = false;
             item.item.auctionWorth = 0;
-            item.item.countUsed = 0;
+            item.item.heldUnits = 0;
             item.item.stockUsage = 0;
         }
     market.in = &in;
@@ -2018,7 +2010,7 @@ inline void CheckCountSplit(Checker& checker)
         {SaleLot(4, KIT, 1, 1, KIT_PAYOUT)}, 10, 10);
     CaseMarket market;
     market.worthEach = KIT_WORTH;
-    market.countKeep = KIT_COUNT_KEEP;
+    market.heldByCount = KIT_COUNT_KEEP;
     CaseMarket old = market;
     old.bagsOnly = true;
 
@@ -2036,6 +2028,27 @@ inline void CheckCountSplit(Checker& checker)
                   "NR12a A: after the deposit no plan of the visit or the next releases a kit");
     checker.Check(WithdrawsReleased(control.second),
                   "NR12a A: control: the usage by the bags' count releases the bank's kit (caught)");
+}
+
+// CN20f2: what is held by count comes after what a guild order takes (CN.21): with one kit ordered and two held, the
+// fourth alone is sale stock
+inline void CheckHeldAfterOrder(Checker& checker)
+{
+    KeepItemIn ordered = SaleLot(1, KIT, 1, 1, KIT_PAYOUT);
+    ordered.ordered = 1;
+    CaseMarket market;
+    market.worthEach = KIT_WORTH;
+    market.heldByCount = KIT_COUNT_KEEP;
+    BankIn const read = ReadLots(MakeIn(20,
+                                        {ordered, SaleLot(2, KIT, 1, 1, KIT_PAYOUT), SaleLot(3, KIT, 1, 1, KIT_PAYOUT),
+                                         SaleLot(4, KIT, 1, 1, KIT_PAYOUT)},
+                                        {}, 10, 10),
+                                 market);
+    uint32_t stock = 0;
+    for (BankItemIn const& item : read.bags)
+        if (item.item.auctionable)
+            stock = stock * 10 + item.item.itemGuid;
+    checker.Check(stock == 4, "CN20f2: an ordered kit and two held by count leave the fourth alone for sale");
 }
 
 // A seeded search over one entry's stacks in the bags and the bank (a tool of 1 or a stackable of 20; the usage keeps
@@ -2068,9 +2081,9 @@ inline uint32_t SplitViolations(uint32_t seed, bool bagsOnly, uint32_t& deposits
         BankIn in = MakeIn(20, bags, bank, 16, 16);
         CaseMarket market;
         market.worthEach = KIT_WORTH;
-        market.countKeep = keep;
+        market.heldByCount = keep;
         market.bagsOnly = bagsOnly;
-        uint32_t const kept = total > keep ? keep : 0;
+        uint32_t const kept = std::min(total, keep);
 
         std::vector<uint32_t> moved;
         std::vector<uint32_t> deposited;
@@ -2080,7 +2093,7 @@ inline uint32_t SplitViolations(uint32_t seed, bool bagsOnly, uint32_t& deposits
             uint32_t used = 0;
             for (std::vector<BankItemIn> const* side : {&read.bags, &read.bank})
                 for (BankItemIn const& item : *side)
-                    used += item.item.countUsed;
+                    used += item.item.heldUnits;
             if (!bagsOnly && used != kept)
                 ++violations;
             BankPlan const plan = PlanNextMove(read, moved, {});
@@ -2429,7 +2442,7 @@ inline void CheckDemandSurplusStock(Checker& checker)
         checker.Note("  WPC32 stack " + std::to_string(item.item.itemGuid) + ": stockCandidate=" +
                      std::to_string(item.item.stockCandidate) + " carried=" + std::to_string(item.item.stockCarried) +
                      " later=" + std::to_string(item.item.stockLater) + " auctionable=" +
-                     std::to_string(item.item.auctionable) + " countUsed=" + std::to_string(item.item.countUsed) +
+                     std::to_string(item.item.auctionable) + " heldUnits=" + std::to_string(item.item.heldUnits) +
                      " stockUnits=" + std::to_string(StockUnits(item.item)) +
                      " auctionWorth=" + std::to_string(item.item.auctionWorth) +
                      " vendorPayout=" + std::to_string(item.item.vendorPayout));
@@ -2834,6 +2847,7 @@ inline BankSelftestDetail::Result RunBankRulesSelftest(std::vector<std::string>&
     CheckAuctionStock(checker);
     CheckStockSearch(checker, STOCK_SEARCH_SEED);
     CheckCountSplit(checker);
+    CheckHeldAfterOrder(checker);
     CheckSplitSearch(checker, SPLIT_SEARCH_SEED);
     CheckQuestMaterial(checker);
     CheckClaimSearch(checker, CLAIM_SEARCH_SEED);
