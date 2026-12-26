@@ -25,6 +25,7 @@
 #include "NewRpgDoFish.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgOutdoorPvP.h"
+#include "NewRpgStatusEnd.h"
 #include "PartyMemberToHeal.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
