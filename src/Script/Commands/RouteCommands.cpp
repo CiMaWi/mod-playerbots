@@ -34,6 +34,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotMgr.h"
 #include "RandomPlayerbotMgr.h"
+#include "RouteArc.h"
 #include "RouteCheck.h"
 #include "RouteCheckOutdoor.h"
 #include "RouteCheckStops.h"
@@ -108,6 +109,7 @@ public:
             {"sight", HandleRouteSightCommand, SEC_GAMEMASTER, Console::Yes},
             {"links", HandleRouteLinksCommand, SEC_PLAYER, Console::Yes},
             {"query", RouteQuery::HandleCommand, SEC_PLAYER, Console::Yes},
+            {"arc", RouteArc::HandleCommand, SEC_PLAYER, Console::Yes},
             {"check", playerbotsRouteCheckCommandTable},
         };
 
