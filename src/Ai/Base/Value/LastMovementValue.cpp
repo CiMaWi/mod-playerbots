@@ -8,6 +8,7 @@
 
 #include <algorithm>
 
+#include "BotMotionRules.h"
 #include "BotStepRows.h"
 #include "Timer.h"
 

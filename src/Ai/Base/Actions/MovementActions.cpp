@@ -1073,6 +1073,7 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
     if (BotMotion::FollowGoesOn(botAI, order, bot->GetDistance(target) <= distance + CONTACT_DISTANCE))
         return true;
 
+    BotMotion::HoldForWalk(botAI, AI_VALUE(LastMovement&, "last movement"));
     if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
         bot->GetMotionMaster()->Clear();
 
@@ -1096,6 +1097,7 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance)
         if (!seat || !seat->CanControl())
             return false;
 
+        BotMotion::HoldForWalk(botAI, AI_VALUE(LastMovement&, "last movement"));
         // vehicle->GetMotionMaster()->Clear();
         vehicle->GetBase()->GetMotionMaster()->MoveChase((Unit*)obj, 30.0f);
         NoteLaunch(botAI, *this, *vehicle->GetBase(), UnitOrder(BotMotionRules::Word::Chase, obj, 30.0f, 0.0f));
@@ -1109,6 +1111,7 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance)
 
     bot->CastStop();
 
+    BotMotion::HoldForWalk(botAI, AI_VALUE(LastMovement&, "last movement"));
     // bot->GetMotionMaster()->Clear();
     bot->GetMotionMaster()->MoveChase((Unit*)obj, distance);
     NoteLaunch(botAI, *this, *bot, UnitOrder(BotMotionRules::Word::Chase, obj, distance, 0.0f));

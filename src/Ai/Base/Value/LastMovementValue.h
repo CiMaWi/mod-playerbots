@@ -7,7 +7,7 @@
 #ifndef PLAYERBOTS_LASTMOVEMENTVALUE_H
 #define PLAYERBOTS_LASTMOVEMENTVALUE_H
 
-#include "BotMotionRules.h"
+#include "BotMotionHold.h"
 #include "MovementPriority.h"
 #include "ObjectGuid.h"
 #include "Value.h"

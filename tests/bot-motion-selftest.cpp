@@ -687,6 +687,43 @@ void FollowsOn()
     }
 }
 
+// A follow takes the place of a walk: who waited for the walk waits for what it had left, not for a moment only, so a
+// walk and a follow that one action orders in turn do not alternate at each check
+void FollowsAfterAWalk()
+{
+    for (std::uint32_t const at : {std::uint32_t{1000}, std::uint32_t{0xFFFFFF00}})
+    {
+        Door door;
+        door.nowMs = at;
+        auto const follows = [&door](std::uint32_t leftMs)
+        {
+            door.engine.leftMs = leftMs;
+            // The hold is for the others: the follow itself does not wait
+            BM::Hold const hold = BM::HoldForWalk(door.record, door.hold, door.Look(), door.nowMs, BOUND_MS);
+            door.Ask(Unit(Word::Follow, 7, 3.0f, 1.0f));
+            door.hold = hold;
+        };
+        follows(0);
+        Check(!Waits(door, NORMAL), "a follow after no walk keeps nobody waiting");
+        door.Ask(Walk(20.0f));
+        door.nowMs = at + 200;
+        follows(1500);
+        int walks = 0;
+        for (int tick = 0; tick < 15; ++tick, door.nowMs += 100)
+            walks += !LaunchWaits(door, NORMAL);
+        Check(!walks && !LaunchWaits(door, NORMAL), "a follow leaves the walk's time to who waited for it");
+        Check(!LaunchWaits(door, COMBAT), "... and a higher order passes");
+
+        door.Ask(Walk(200.0f));
+        door.nowMs += 4000;
+        follows(30000);
+        door.nowMs += 999;
+        Check(LaunchWaits(door, NORMAL), "a long walk's rest counts");
+        door.nowMs += 1;
+        Check(!LaunchWaits(door, NORMAL), "... within the bound of a launch");
+    }
+}
+
 void Repeats()
 {
     for (std::uint32_t const at : {std::uint32_t{1000}, std::uint32_t{0xFFFFFF00}})
@@ -1162,6 +1199,7 @@ void Prove(int streams)
     WaitsByHand();
     FollowsOnce();
     FollowsOn();
+    FollowsAfterAWalk();
     Repeats();
     Streams(streams);
     WaitStreams(streams);
@@ -1221,7 +1259,9 @@ constexpr char const* MUTANTS[] = {"identity by the spline id alone",
                                    "a follow that stands off its place is never renewed",
                                    "a follow at its place is renewed",
                                    "a follow is renewed before its first step",
-                                   "the renewal of a follow is due at an absolute time"};
+                                   "the renewal of a follow is due at an absolute time",
+                                   "a follow frees who waited for the walk it replaces",
+                                   "a follow keeps them waiting for a long walk's whole rest"};
 static_assert(std::size(MUTANTS) + 1 == static_cast<std::size_t>(BM::Mutant::Count), "a name for each wrong rule");
 }  // namespace
 

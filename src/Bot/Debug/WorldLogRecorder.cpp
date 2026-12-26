@@ -9,6 +9,7 @@
 #include <shared_mutex>
 
 #include "Action.h"
+#include "BotMotionRules.h"
 #include "BotTravel.h"
 #include "BotWatch.h"
 #include "Chat.h"

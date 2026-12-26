@@ -11,6 +11,7 @@
 #include <sstream>
 #include <string>
 
+#include "BotMotionRules.h"
 #include "BotTravel.h"
 #include "CornerSearchTally.h"
 #include "G3D/Vector3.h"

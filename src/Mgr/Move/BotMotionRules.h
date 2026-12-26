@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <string_view>
 
+#include "BotMotionHold.h"
 #include "MovementPriority.h"
 #include "SteeringRanks.h"
 #include "SteeringRaw.h"
@@ -93,6 +94,8 @@ enum class Mutant : std::uint8_t
     ArrivedFollowRenewed,
     FreshFollowRenewed,
     FollowClockIsAbsolute,
+    FollowFreesWaiters,
+    FollowHoldsWholeWalk,
     Count
 };
 
@@ -197,8 +200,8 @@ struct Look
     std::uint32_t spline = 0;
     bool splineRuns = false;
     std::uint32_t leftMs = 0;  // ... for this long
-    bool walks = false;     // ... and leads on from where the unit stands; a turn's does not
-    bool otherMap = false;  // the bot left the map of the order: its place there says nothing
+    bool walks = false;        // ... and leads on from where the unit stands; a turn's does not
+    bool otherMap = false;     // the bot left the map of the order: its place there says nothing
     Place place;
     LayerHold layer = LayerHold::None;
 };
@@ -210,14 +213,6 @@ struct Launch
     std::uint32_t spline = 0;
     std::uint32_t atMs = 0;
     Place wayEnd{};
-};
-
-// A wait that an action asked for; ms 0: none
-struct Hold
-{
-    std::uint32_t atMs = 0;
-    std::uint32_t ms = 0;
-    MovementPriority priority = MovementPriority::MOVEMENT_IDLE;
 };
 
 // ---- Who may interrupt whom, highest first ----
@@ -484,6 +479,20 @@ inline bool LaunchWaits(MoveRecord const& record, Hold const& hold, MovementPrio
     bool const within =
         Wrong(Mutant::LaunchBoundIsAbsolute) ? record.atMs + boundMs > nowMs : nowMs - record.atMs < boundMs;
     return !renews && (within || Wrong(Mutant::LaunchWaitsOn));
+}
+
+// The hold once a follow or a chase takes the place of a walk that keeps others waiting: they wait on for what the walk
+// had left, within the bound of a launch. Without it an action that walks to a point, and follows while that is
+// refused, would give the two orders in turn at each check
+inline Hold HoldForWalk(MoveRecord const& record, Hold const& hold, Look const& look, std::uint32_t nowMs,
+                        std::uint32_t boundMs)
+{
+    std::uint32_t const passedMs = nowMs - record.atMs;
+    if (!WalkKeeps(record, record.asked.priority, look) || passedMs >= boundMs || Wrong(Mutant::FollowFreesWaiters))
+        return hold;
+    std::uint32_t const leftMs =
+        Wrong(Mutant::FollowHoldsWholeWalk) ? look.leftMs : std::min(look.leftMs, boundMs - passedMs);
+    return SetHold(hold, leftMs, record.asked.priority, nowMs);
 }
 
 // Whether a move at `atMs` (0: none) is recent enough that the same place again is a repeat (IsDuplicateMove)

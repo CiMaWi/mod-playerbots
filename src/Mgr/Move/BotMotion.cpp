@@ -169,6 +169,13 @@ bool LaunchWaits(PlayerbotAI* botAI, LastMovement const& last, MovementPriority 
                                        sPlayerbotAIConfig.MaxWaitForMove, renews);
 }
 
+void HoldForWalk(PlayerbotAI* botAI, LastMovement& last)
+{
+    Settled const now = SettledWalk(botAI, last);
+    last.hold =
+        BotMotionRules::HoldForWalk(now.record, last.hold, now.look, getMSTime(), sPlayerbotAIConfig.MaxWaitForMove);
+}
+
 bool FollowGoesOn(PlayerbotAI* botAI, BotMotionRules::Order const& order, bool atPlace)
 {
     Settled const now = SettledNow(botAI);

@@ -58,6 +58,9 @@ bool WaitsForLast(PlayerbotAI* botAI, LastMovement const& last, MovementPriority
 // The same at the launch of a move to another place (BotMotionRules::LaunchWaits)
 bool LaunchWaits(PlayerbotAI* botAI, LastMovement const& last, MovementPriority priority, bool renews);
 
+// Called before a follow or a chase is ordered: who waits for the walk under way waits on (BotMotionRules::HoldForWalk)
+void HoldForWalk(PlayerbotAI* botAI, LastMovement& last);
+
 // Whether this follow goes on as it is, so that it need not be ordered again (BotMotionRules::FollowGoesOn)
 bool FollowGoesOn(PlayerbotAI* botAI, BotMotionRules::Order const& order, bool atPlace);
 
