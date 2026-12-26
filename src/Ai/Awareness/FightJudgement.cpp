@@ -465,7 +465,8 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
         unweighed = !named[i];
     fight.helped = unweighed;
     Unit const* victim = bot->GetVictim();
-    fight.target = victim ? victim->GetGUID().GetRawValue() : bot->GetTarget().GetRawValue();
+    fight.target = AwarenessRules::FightTargetOf(victim ? victim->GetGUID().GetRawValue() : 0,
+                                                 bot->GetTarget().GetRawValue(), fight);
     fight.waitTarget = store.finishWait.target;
     fight.waitedMs = getMSTime() - store.finishWait.sinceMs;
     Unit* const target = fight.target ? ObjectAccessor::GetUnit(*bot, ObjectGuid(fight.target)) : nullptr;

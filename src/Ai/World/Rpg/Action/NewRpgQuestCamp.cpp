@@ -518,6 +518,7 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
 
 Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, Creature* creature)
 {
+    judgedJoins = 0;
     // Questing-2 QS28: nor is a critter nobody fights, which cannot fight back (awareness's picture leaves it out, so
     // its answer would be unknown and the critter of a quest never held). The same for a trigger and an unattackable
     // unit, which a quest's item, spell or talk is meant for
@@ -526,6 +527,7 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
         return Planner::TargetJudgement::Unasked;
     uint64 const guid = creature->GetGUID().GetRawValue();
     AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, guid, Awareness::PullAsk::Now);
+    judgedJoins = answer.joins.size;
     if (answer.take)
     {
         // Groups-guilds WS16d-1 (WS.40): the held target's fight begun alone, which a credit at the place makes held
@@ -574,9 +576,11 @@ Planner::TargetJudgement NewRpgDoQuestAction::JudgeAssist(Creature* creature)
 {
     // As Judge, without what an order's judgement writes: a mate's foe is not a target of the order's node, so one
     // awareness leaves neither counts toward the order's danger end nor writes a danger entry (WS18e)
+    judgedJoins = 0;
     if (bot->IsFriendlyTo(creature))
         return Planner::TargetJudgement::Unasked;
     AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, creature->GetGUID().GetRawValue());
+    judgedJoins = answer.joins.size;
     if (answer.take)
         return Planner::TargetJudgement::Take;
     if (answer.reason == AwarenessRules::TargetReason::Unknown)

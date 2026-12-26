@@ -273,6 +273,8 @@ public:
 
 private:
     std::unordered_map<uint64, std::time_t> leftRows;
+    // AX4: the joiners the last Judge or JudgeAssist foresaw, for the attack's row
+    uint8 judgedJoins = 0;
     // World PvP WP67b, for one seek: the players near, whether it leaves out what they cover, and whether it did
     WorldPvp::Cover cover;
     bool leavesCovered = false;

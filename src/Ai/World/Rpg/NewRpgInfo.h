@@ -118,6 +118,7 @@ struct NewRpgInfo
         uint32 attackedAt{0};
         bool targetPull{false};       // the held target is to be pulled out of its group (awareness-supervised AV7c)
         uint32 askMs{0};              // the pick has asked for a pull since (AV8), 0: it does not
+        ObjectGuid askedLook{};       // AX4: the attack's new look found a pull still asked for: no second new look
         bool ordered{false};          // started by an order (its first tick is traced)
         std::vector<uint16> tried{};  // QuestExec::PlaceKey of the places tried without a target
         uint16 place{0};              // QuestExec::PlaceKey of the place being worked

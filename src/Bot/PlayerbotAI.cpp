@@ -1615,6 +1615,7 @@ void PlayerbotAI::HandleTeleportAck()
     if (IsSelfBot(bot))
         return;
     Steering::Teleported(this);  // a teleport empties the steering list (awareness-2 AS5b)
+    Awareness::Teleported(this);
 
     // FAR TELEPORT (worldport / map change), handled first: the player may NOT be in world or grid here
     if (bot->IsBeingTeleportedFar())

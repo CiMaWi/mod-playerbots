@@ -16905,6 +16905,47 @@ Seen Camp(std::uint64_t guid, float x, float y, float reach)
 }
 
 // AX23 (AX.8): a creature's raised health counts in its strength and in the fight's length, never in the flight's cost
+void TestAx4FightTarget()
+{
+    FightInput fight;
+    fight.count = 2;
+    fight.units[0].guid = 11;
+    fight.units[1].guid = 12;
+    fight.units[2].guid = 13;  // beyond count: not of the fight
+    constexpr std::uint64_t self = 1;
+    struct Case
+    {
+        std::uint64_t victim;
+        std::uint64_t selection;
+        std::uint64_t target;
+    };
+    std::array<Case, 6> const cases{{{0, self, 0}, {0, 12, 12}, {11, 12, 11}, {99, self, 99}, {0, 0, 0}, {0, 13, 0}}};
+    int wrong = 0;
+    int mutantMisses = 0;
+    for (Case const& one : cases)
+    {
+        wrong += FightTargetOf(one.victim, one.selection, fight) != one.target;
+        mutantMisses += (one.victim ? one.victim : one.selection) != one.target;
+    }
+    Check(!wrong, "ax4: the victim, else a selection that is one of the fight's units, else none");
+    Check(mutantMisses > 0, "ax4: the mutant that takes any selection is caught");
+
+    Picture picture;
+    picture.count = 6;
+    for (std::size_t i = 0; i < picture.count; ++i)
+    {
+        picture.units[i].side = Side::Enemy;
+        picture.units[i].type = UnitType::Creature;
+        picture.units[i].x = 5.0f * static_cast<float>(i);
+    }
+    picture.units[2].side = Side::Ally;
+    picture.units[3].busy = Busy::Dead;
+    picture.units[5].x = 100.0f;
+    Check(EnemiesNear(picture, 0, COMPANY_YARDS) == 2 && EnemiesNear(picture, 5, COMPANY_YARDS) == 0 &&
+              EnemiesNear(picture, NOT_IN_PICTURE, COMPANY_YARDS) == 0,
+          "ax4: the company is the living enemy creatures near the unit, itself not counted");
+}
+
 void TestAx23Raise()
 {
     Check(HealthRaise(Rank::Normal, false, 200.0f) == 100.0f && HealthRaise(Rank::Elite, true, 200.0f) == 50.0f &&
@@ -18313,6 +18354,7 @@ int main(int argc, char** argv)
     TestLt1bTrail();
     TestAt61FightTime();
     TestAx23Raise();
+    TestAx4FightTarget();
     TestAv4aPrice();
     TestAu22aCooldowns();
     TestAu22bLeave();

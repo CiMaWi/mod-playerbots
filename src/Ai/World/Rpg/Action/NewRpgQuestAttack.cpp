@@ -431,7 +431,12 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     // awareness leaves is passed over as a stalled one; an unknown answer keeps the hold's. A mate's foe is asked
     // without the order's counts and danger entry (WS18e, JudgeAssist)
     // Awareness-supervised AV7b: one it still looks for a pull for is held without an attack
+    // AX4 (AX.9): the bot looks around anew as it attacks. While the pull is still looked for it keeps that look for
+    // its normal age, so the search does not rebuild the picture at every check
+    if (data.askedLook != data.targetGuid)
+        Awareness::LookNow(botAI);
     Planner::TargetJudgement const judged = data.assist ? JudgeAssist(creature) : Judge(data, creature);
+    data.askedLook = judged == Planner::TargetJudgement::Asked ? data.targetGuid : ObjectGuid::Empty;
     if (judged == Planner::TargetJudgement::Asked)
         return true;
     if (judged == Planner::TargetJudgement::Pull)
@@ -455,6 +460,10 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         return true;
     }
     ResetWalk(data);
+    // The company of the target on the picture just judged, before the attack can move anyone
+    AwarenessRules::Picture const& picture = Awareness::Look(botAI);
+    uint32 const company = AwarenessRules::EnemiesNear(
+        picture, AwarenessRules::SlotOf(picture, creature->GetGUID().GetRawValue()), AwarenessRules::COMPANY_YARDS);
     bool const mounted = bot->IsMounted();
     bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
     if (mounted && !bot->IsMounted())
@@ -470,7 +479,11 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         // Not Trace: an attack hands the bot to the combat engine, no step of the executor follows in this check
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "attack",
                            creature->IsCritter() ? "critter" : "creature", static_cast<float>(data.attackCalls),
-                           {{"entry", static_cast<float>(creature->GetEntry())}}, data.questId);
+                           {{"entry", static_cast<float>(creature->GetEntry())},
+                            {"judged", static_cast<float>(judged)},
+                            {"joins", static_cast<float>(judgedJoins)},
+                            {"near", static_cast<float>(company)}},
+                           data.questId);
     }
     if (!attacked && !(data.traced & TRACED_ATTACK))
     {

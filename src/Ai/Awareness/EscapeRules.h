@@ -206,7 +206,7 @@ struct FightInput
     std::uint32_t slowMs = 0;
     float x = 0.0f;  // AS28: the bot's place, from which a caster's reach is measured
     float y = 0.0f;
-    std::uint64_t target = 0;  // AT5a: the bot's target (its victim, else its selection), 0 none
+    std::uint64_t target = 0;  // AT5a: the bot's target (FightTargetOf), 0 none
     // AT5a: the finishing wait this fight has had (KeptWait): the unit it began on (0: none) and the time since then
     std::uint64_t waitTarget = 0;
     std::uint32_t waitedMs = 0;
@@ -250,6 +250,19 @@ inline std::uint8_t ChasersOf(FightInput const& fight, std::array<std::uint64_t,
         out[i] = fight.units[i].guid;
     std::sort(out.begin(), out.begin() + count);
     return count;
+}
+
+// AX4: the bot's target in its fight: its victim, else its selection when that is one of the fight's units, else 0
+// (a caster with itself or a friend selected aims at none, and no cooldown is held for a target it has not)
+inline std::uint64_t FightTargetOf(std::uint64_t victim, std::uint64_t selection, FightInput const& fight)
+{
+    if (victim)
+        return victim;
+    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
+    for (std::size_t i = 0; i < count; ++i)
+        if (fight.units[i].guid == selection)
+            return selection;
+    return 0;
 }
 
 // T: the highest leash timer among the fight's units, each at the bot's level plus its difference

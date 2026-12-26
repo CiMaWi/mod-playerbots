@@ -449,6 +449,26 @@ inline bool Within(Seen const& a, Seen const& b, float radius)
     return std::max(0.0f, gap) <= radius;
 }
 
+// AX4: how near an enemy creature stands to count as the company of an attacked one
+constexpr float COMPANY_YARDS = 20.0f;
+
+// The living enemy creatures of the picture within `yards` of the unit in this slot, that unit not counted; 0 for a
+// slot that names none
+inline std::uint32_t EnemiesNear(Picture const& picture, std::int16_t slot, float yards)
+{
+    if (slot < 0 || static_cast<std::size_t>(slot) >= picture.count)
+        return 0;
+    Seen const& unit = picture.units[slot];
+    std::uint32_t company = 0;
+    for (std::size_t i = 0; i < picture.count; ++i)
+    {
+        Seen const& other = picture.units[i];
+        bool const enemy = other.side == Side::Enemy && other.type == UnitType::Creature && other.busy != Busy::Dead;
+        company += enemy && i != static_cast<std::size_t>(slot) && Within(other, unit, yards);
+    }
+    return company;
+}
+
 // Who would join a target, the place part (PLAN §3.1 Joining): when a creature enters a fight, the engine calls
 // every creature within its assist radius that would assist it (CallAssistance, CanAssistTo), measured as the engine
 // measures: the straight distance between centres in three dimensions, without the units' sizes (AW12). The discs of

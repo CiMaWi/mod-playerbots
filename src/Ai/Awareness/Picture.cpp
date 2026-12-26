@@ -590,6 +590,12 @@ Picture const* OpenWorldPicture(PlayerbotAI* botAI)
 
 Picture const& Look(PlayerbotAI* botAI) { return Read(botAI, false); }
 
+void Teleported(PlayerbotAI* botAI)
+{
+    if (botAI->awareness)
+        botAI->awareness->built = false;
+}
+
 Picture const& LookNow(PlayerbotAI* botAI)
 {
     if (botAI->awareness)
