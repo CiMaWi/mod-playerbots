@@ -440,6 +440,26 @@ void Cases()
         Check(!marks.Holds(1, 20 * SEC) && marks.Holds(2, 20 * SEC), "mark: ended for its unit alone");
     }
 
+    // End leaves the bot's own out-of-reach mark, which still sleeps when either moves; a LeaveAlone mark that
+    // replaced it ends
+    {
+        DropMarks marks;
+        Places const then{{100.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}};
+        Now now{then};
+        auto const read = [&]() { return now; };
+        marks.AddUnreached(1, 10 * SEC, then);
+        marks.End(1);
+        Check(marks.Holds(1, 20 * SEC, read), "unreached: outlives End");
+        now.at.unit.x += 11.0f;
+        Check(!marks.Holds(1, 20 * SEC, read), "unreached: after End it sleeps when the unit moved");
+        now.at = then;
+        now.at.bot.x += 11.0f;
+        Check(!marks.Holds(1, 20 * SEC, read), "unreached: after End it sleeps when the bot moved");
+        marks.Add(1, 20 * SEC, 3 * SEC);
+        marks.End(1);
+        Check(marks.Empty(), "unreached: a LeaveAlone mark that replaced it ends");
+    }
+
     // A unit left as out of reach (KE2e): left while both stand; not once either has moved, it reaches the bot or it
     // is in melee range; left again back at the places, until its time ends
     {

@@ -204,10 +204,11 @@ public:
         Put({guid, nowMs + DROP_MARK_MS, true, places, places}, nowMs);
     }
 
-    // The unit's mark ends now
+    // The unit's mark ends now. An unreached one stays: it sleeps and wakes by itself, by where the two stand
     void End(std::uint64_t guid)
     {
-        marks.erase(std::remove_if(marks.begin(), marks.end(), [guid](Mark const& mark) { return mark.guid == guid; }),
+        marks.erase(std::remove_if(marks.begin(), marks.end(),
+                                   [guid](Mark const& mark) { return mark.guid == guid && !mark.unreached; }),
                     marks.end());
     }
 

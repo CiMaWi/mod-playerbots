@@ -108,7 +108,7 @@ void NoteClockEnd(PlayerbotAI* botAI);
 // The bot leaves the unit alone for lastMs (EngineRules::DropMarks): every pick, the attack door and `invalid target`
 // refuse it until then. For a module that knows the unit is no fight (mod-dungeon-clear: a creature nobody can reach)
 void LeaveAlone(PlayerbotAI* botAI, Unit* unit, std::uint32_t lastMs);
-// The unit is a fight again before that time
+// The unit is a fight again before that time. The bot's own out-of-reach mark (LeaveUnreached) is not ended
 void EndLeaveAlone(PlayerbotAI* botAI, Unit* unit);
 // The master's order exempts the unit (CF.88: the "ordered target" value)
 bool Ordered(PlayerbotAI* botAI, Unit* unit);
