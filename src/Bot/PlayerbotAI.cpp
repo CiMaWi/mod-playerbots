@@ -2337,6 +2337,9 @@ void PlayerbotAI::ChangeEngineOnCombat()
     NewRpgDoFishAction::OnCombat(this);
     // The steering layer's fight source steps while the fight lasts (CF13c, PHASES-D-E.md FP1)
     Steering::BeginFight(this);
+    // The time a chosen fight has to begin starts anew (EngineRules::ChosenNotBegun)
+    engineReadyMs = getMSTime();
+    chosenNotBegun.Clear();
     // A respawned creature keeps its GUID
     aiObjectContext->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
 

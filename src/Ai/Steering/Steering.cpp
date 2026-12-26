@@ -2031,11 +2031,11 @@ bool AttackWalk(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t lea
     bool const executor = opener == SteeringRules::Opener::Executor;
     auto const open = [botAI, &store, lead, executor]()
     {
+        // The walk's attack, the executor's too, names the joiners it foresees, as the pick does (AU5a)
+        Awareness::NoteNamed(botAI, lead);
         if (executor)
             return NewRpgDoQuestAction::EngageOnWay(botAI);
         store.walkAttack = lead;
-        // The walk's own attack names the joiners it foresees, as the pick does (AU5a)
-        Awareness::NoteNamed(botAI, lead);
         bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
         store.walkAttack = 0;
         return attacked;
@@ -4384,8 +4384,10 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
     SteeringRules::Bot const me = BotOf(bot);
     FightStandRules::Facts f;
     f.nowMs = now;
-    // A test's passive bot does nothing of its own, and its entries own the bot (as KeepShift)
-    f.steers = !Flees(botAI, store) && !CannotOrder(bot) && TestConstraints::ActsOnItsOwn(botAI->testConstraints) &&
+    // A test's passive bot does nothing of its own, and its entries own the bot (as KeepShift). A bot that walks up to
+    // begin its chosen fight (AX.4) takes no stance and no lead before it
+    f.steers = !Flees(botAI, store) && !CannotOrder(bot) && !botAI->ChosenNotBegun() &&
+               TestConstraints::ActsOnItsOwn(botAI->testConstraints) &&
                !SteeringRules::Holds(store.list, SourceValue(Source::Test));
     f.enemyPlayer = store.fightArmed && BackNow(botAI, bot, store, now).playerCanHurt;
     // A detour of the AI's walk is the layer's own order, but the walk's
@@ -4751,7 +4753,7 @@ void KeepShift(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
     f.inFight = true;
     f.flees = Flees(botAI, store);
     // A test's passive bot does nothing of its own, so no lead moves it either
-    f.canOrder = !CannotOrder(bot) && TestConstraints::ActsOnItsOwn(botAI->testConstraints);
+    f.canOrder = !CannotOrder(bot) && !botAI->ChosenNotBegun() && TestConstraints::ActsOnItsOwn(botAI->testConstraints);
     f.foreignHas = ForeignHas(bot, store, now);
     f.casting = CastingNow(bot);
     f.castEnded = store.fightCastEnded;

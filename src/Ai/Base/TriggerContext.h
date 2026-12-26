@@ -168,6 +168,7 @@ public:
         creators["no pet"] = &TriggerContext::no_pet;
         creators["has pet"] = &TriggerContext::has_pet;
         creators["totem to strike"] = &TriggerContext::totem_to_strike;
+        creators[ChosenNotBegunTrigger::NAME] = &TriggerContext::chosen_not_begun;
         creators["pet should attack"] = &TriggerContext::pet_attack;
         creators["pet autocast"] = &TriggerContext::pet_autocast;
 
@@ -450,6 +451,7 @@ private:
     static Trigger* no_pet(PlayerbotAI* botAI) { return new NoPetTrigger(botAI); }
     static Trigger* has_pet(PlayerbotAI* botAI) { return new HasPetTrigger(botAI); }
     static Trigger* totem_to_strike(PlayerbotAI* botAI) { return new TotemToStrikeTrigger(botAI); }
+    static Trigger* chosen_not_begun(PlayerbotAI* botAI) { return new ChosenNotBegunTrigger(botAI); }
     static Trigger* pet_attack(PlayerbotAI* botAI) { return new PetAttackTrigger(botAI); }
     static Trigger* pet_autocast(PlayerbotAI* botAI) { return new PetAutocastTrigger(botAI); }
     static Trigger* has_attackers(PlayerbotAI* botAI) { return new HasAttackersTrigger(botAI); }

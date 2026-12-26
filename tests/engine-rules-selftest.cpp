@@ -168,6 +168,37 @@ void ControlCases()
     }
 }
 
+// AX.4: a chosen fight begins within BEGIN_MS, or the bot walks up and strikes
+void TestChosenNotBegun()
+{
+    Facts chosen;
+    chosen.engineInCombat = true;
+    chosen.victim = true;
+    chosen.victimCreature = true;
+    chosen.victimStillMs = 5000;
+    chosen.readyMs = 60000;
+    auto const with = [&chosen](auto change)
+    {
+        Facts facts = chosen;
+        change(facts);
+        return ChosenNotBegun(facts);
+    };
+    Check(!with([](Facts& f) { f.victimStillMs = 4999; }), "chosen: 4,999 ms no");
+    Check(ChosenNotBegun(chosen), "chosen: 5,000 ms yes");
+    Check(with([](Facts& f) { f.instanced = true; }), "chosen: in an instance too");
+    Check(!with([](Facts& f) { f.flag = true; }), "chosen: a healer that waits in its group's fight no");
+    Check(!with([](Facts& f) { f.victimCreature = false; }), "chosen: a player no");
+    Check(!with([](Facts& f) { f.pulls = true; }), "chosen: a pull no");
+    Check(!with([](Facts& f) { f.stealthed = true; }), "chosen: a stealthed bot no");
+    Check(!with([](Facts& f) { f.victim = false; }), "chosen: nothing chosen no");
+    Check(!with([](Facts& f) { f.engineInCombat = false; }), "chosen: out of the combat engine no");
+    Check(!with([](Facts& f) { f.held = Held::Leaving; }), "chosen: a bot that leaves no");
+    Check(!with([](Facts& f) { f.cast.state = CastState::Preparing; }), "chosen: a cast under way no");
+    Check(!with([](Facts& f) { f.cast.state = CastState::Running; }), "chosen: a channel under way no");
+    Check(!with([](Facts& f) { f.readyMs = 4999; }), "chosen: on its long way up or told to wait no");
+    Check(with([](Facts& f) { f.readyMs = 5000; }), "chosen: 5 s within its reach yes");
+}
+
 void Cases()
 {
     // Judge: the predicate first, then the reach mark on the victim (CF.101), then the rule's own tests
@@ -1500,6 +1531,7 @@ void Alternation()
 int main()
 {
     Cases();
+    TestChosenNotBegun();
     ControlCases();
     Search();
     Alternation();

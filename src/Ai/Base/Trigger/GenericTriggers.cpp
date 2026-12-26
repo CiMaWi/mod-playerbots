@@ -44,6 +44,15 @@
 #include "Timer.h"
 #include "Upkeep.h"
 
+bool ChosenNotBegunTrigger::IsActive()
+{
+    // The kept answer first: it is almost always no
+    if (!botAI->ChosenNotBegun())
+        return false;
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    return target && botAI->ChosenNotBegun(target->GetGUID());
+}
+
 bool LowManaTrigger::IsActive()
 {
     return AI_VALUE2(bool, "has mana", "self target") &&

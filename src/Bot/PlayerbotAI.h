@@ -816,6 +816,10 @@ public:
     void HoldAfterKill(ObjectGuid killed);
     // The units the engine rule dropped while their marks last (EngineRules::DropMarks, CF9d): CombatTarget's refusal
     EngineRules::DropMarks const& EngineDropMarks() const { return engineDropMarks; }
+    // The bot chose a creature and its fight did not begin (EngineRules::ChosenNotBegun, AX.4), until combat begins; of
+    // this unit
+    bool ChosenNotBegun() const;
+    bool ChosenNotBegun(ObjectGuid unit) const { return chosenNotBegun == unit && ChosenNotBegun(); }
     // The watch's idle line (BotWatch): the wait to the next check, the part of it an action asked for, the action
     // the engine ran last and when, and what brought the last check (its events for an event's)
     uint32 CheckDelayMs() const { return nextAICheckDelay; }
@@ -1080,6 +1084,9 @@ protected:
     ObjectGuid engineVictim;
     uint32 engineVictimHealth = 0;
     uint32 engineVictimFallMs = 0;
+    // Since when the bot could begin its chosen fight, and the last ask's unit whose fight did not begin (empty: none)
+    uint32 engineReadyMs = 0;
+    ObjectGuid chosenNotBegun;
     // The units step 6 dropped, each marked for EngineRules::DROP_MARK_MS from its drop; only time ends a mark (CF.76)
     EngineRules::DropMarks& engineDropMarks;
     // An event makes the ask due in inMs (an earlier due time stays)

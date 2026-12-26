@@ -28,6 +28,7 @@
 #include "Event.h"
 #include "EventLog.h"
 #include "GenericSpellActions.h"
+#include "GenericTriggers.h"
 #include "MoveSpline.h"
 #include "MovementActions.h"
 #include "PerfMonitor.h"
@@ -417,8 +418,8 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                     vetoed = true;
                     break;
                 }
-            // CF.120: a reach an extra role's node granted lasts while that node is due; then reach and anchor
-            // return to the role's (the row stays on)
+            // CF.120: a reach an extra role's node or "chosen not begun" granted lasts while that node is due; then
+            // reach and anchor return to the role's (the row stays on)
             if (!vetoed && fightRow == Steering::FightRow::Reach && permittedBy[row] && !permittedBy[row]->IsActive())
             {
                 SpecRoleTrigger const* const node = dynamic_cast<SpecRoleTrigger const*>(permittedBy[row]);
@@ -628,11 +629,13 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                         permissionRan = true;
                         std::size_t const grantedRow = static_cast<std::size_t>(move->GrantedRow());
                         permitted[grantedRow] = action;
-                        // CF.120: an extra role's node ("spec role") granted it: the engine ends its reach with
-                        // the node
+                        // CF.120: an extra role's node ("spec role") or "chosen not begun" granted it: the engine
+                        // ends its reach with the node
                         std::string const source = event.GetSource();
                         permittedBy[grantedRow] =
-                            source.starts_with(spec::ROLE_TRIGGER) ? aiObjectContext->GetTrigger(source) : nullptr;
+                            source.starts_with(spec::ROLE_TRIGGER) || source == ChosenNotBegunTrigger::NAME
+                                ? aiObjectContext->GetTrigger(source)
+                                : nullptr;
                         continue;
                     }
                     // The layer gave no permission after all and the action moved the bot itself: a button that stepped

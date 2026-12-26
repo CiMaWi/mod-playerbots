@@ -83,6 +83,9 @@ void CombatStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     );
     // PvP targets VG24: an enemy's totem, while the bot can do nothing to its own target
     triggers.push_back(new TriggerNode("totem to strike", {NextAction("strike totem", ACTION_HIGH + 9)}));
+    // AX.4: a chosen fight that did not begin. Above the rotation and the reach of the role, below heals and flight
+    triggers.push_back(new TriggerNode(
+        "chosen not begun", {NextAction("reach melee", ACTION_HIGH + 3), NextAction("melee", ACTION_HIGH + 2)}));
     // CF.306: the pet follows the bot's attack, never against a stay, a passive stance or a follow on its way
     // (PetRules::Orders); CF.307 (3): its autocasts follow the rule's inputs. Above the rotation, or it never runs.
     // Not "pet attack": the chat command's trigger and action of that name replace these in the shared tables
