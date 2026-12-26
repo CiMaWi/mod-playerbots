@@ -35,6 +35,16 @@ constexpr std::uint32_t GIVER_HELD_MS = 15 * 1000;
 // ramp led the bot out of the search's distance, so its trip took it back, and the giver was in reach again
 inline bool GiverHeld(std::uint32_t lastTryMs, std::uint32_t nowMs) { return nowMs - lastTryMs <= GIVER_HELD_MS; }
 
+// The time on the bot's giver at this try, its give-up's clock: the sum of the stretches between the tries, a pause
+// past the hold starting it over. A stretch in which the bot opened loot adds nothing (planner PQ1): loot outranks the
+// walk and the talk, so a bot that loots all along would be given up on a giver it never got a turn for
+inline std::uint32_t GiverSpent(std::uint32_t spentMs, std::uint32_t lastTryMs, std::uint32_t nowMs, bool openedLoot)
+{
+    if (!GiverHeld(lastTryMs, nowMs))
+        return 0;
+    return openedLoot ? spentMs : spentMs + (nowMs - lastTryMs);
+}
+
 // Takes into best (giver, yards) the nearest of the list's givers that offers something, over what best already holds
 // (questing-3 QT11). yardsTo answers none for a giver out of the question; offers, the dear check, is asked right after
 // it and only for a giver nearer than the best so far
@@ -175,10 +185,10 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
 }
 
 // Whether awareness judges the target of a work as a foe: not one the work only talks to or uses something on,
-// unless it is hostile or the work ends in a fight with it
-inline bool JudgesFight(Work work, bool hostile, bool beaten)
+// unless it is hostile, already fights the bot or the work ends in a fight with it
+inline bool JudgesFight(Work work, bool hostile, bool fighting, bool beaten)
 {
-    return hostile || beaten || (work != Work::Talk && work != Work::Use && work != Work::Cast);
+    return hostile || fighting || beaten || (work != Work::Talk && work != Work::Use && work != Work::Cast);
 }
 
 // Whether the work ends in a fight with the creature of this entry: a use that wants it dead or weakened (`weakPct`,

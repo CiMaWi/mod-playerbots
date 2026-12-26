@@ -18,6 +18,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -71,6 +72,7 @@ constexpr float GIVER_YARDS = 40.0f;  // nearer than this to a goal's place the 
 // rest; a trip the bot was taken from is given again, at most this many trips in all; the remembered node's row word
 constexpr float FAR_ARRIVED_YARDS = 100.0f;
 constexpr std::uint8_t FAR_TRIPS = 3;
+constexpr char const* WAY_BLOCKED_WORD = "way_blocked";  // an order whose walk was given up at a creature (PQ14b)
 constexpr char const* FAR_TRIP_WORD = "far_trip";
 
 // A planner bot (3.19): it keeps its possessions (the master term is the caller's, PlayerbotAI::KeepsPossessions)
@@ -410,6 +412,22 @@ inline Executor ExecutorFor(Active const& goal, Reach const& reach)
             return Executor::Meet;
         default:
             return Executor::None;
+    }
+}
+
+// Planner-8 PQ14 (PQ.10): whether the goal waits while the bot's spot is shut in: its executor goes somewhere. A rest,
+// a request to the world thread and the stone's own cast need no way out
+inline bool WaitsForWayOut(Executor executor, Goals::ErrandPurpose purpose)
+{
+    switch (executor)
+    {
+        case Executor::None:
+        case Executor::Wait:
+        case Executor::Ask:
+        case Executor::Dungeon:
+            return false;
+        default:
+            return !Goals::HearthErrand(purpose);
     }
 }
 
@@ -1030,6 +1048,9 @@ struct BotGoals
     // NR14: the planner's errand to a stop of its own (Goals::OwnStopErrand) got what it went for there (the spells,
     // the rank or its mount, the tame); a goal's start clears it
     bool ownStopDone{false};
+    // PQ15: the times of the last class lesson and riding skill taken (Goals::CarryDues; 0: none)
+    std::uint32_t trainedMs{0};
+    std::uint32_t riddenMs{0};
     bool sold{false};  // NQ23: a vendor took something since the goal started (Planner::NoteSold)
     // NQ1: the town the bot did something in during its visit (Planner::NoteBusiness, Goals::BusinessHere): its inns
     // are weighed for a bind then; NO_HUB: none
@@ -1851,7 +1872,21 @@ struct FailedAt
     std::uint64_t gameMs{0};
     std::uint8_t level{0};
     std::optional<std::uint64_t> endsMs{};  // FailureBook::Failure::endsMs
+    // Planner-8 PQ14b (PQ.10): the walk was given up at a creature: endsMs is the end of travel's entry for that way
+    bool wayBlocked{false};
 };
+
+// A status's or a trip's end word that says its walk was given up at a creature (planner-8 PQ14b): way_blocked, a
+// trip's source or a refusal with it
+constexpr bool SaysWayBlocked(char const* word) { return word && std::string_view(word).ends_with(WAY_BLOCKED_WORD); }
+
+// Planner-8 PQ14: a status's walk was given up where every way out is refused (`shutIn`): the spot failed, neither the
+// goal nor the errand
+constexpr bool SpotFailed(StatusEnd::Outcome outcome, char const* note, bool shutIn)
+{
+    return shutIn && (outcome == StatusEnd::Outcome::Abandoned ||
+                      (outcome == StatusEnd::Outcome::Danger && SaysWayBlocked(note)));
+}
 
 // Groups-guilds WS16d-1 (WS.40): awareness left a fight while `order` worked its node; its lowest fight left is `left`
 // (QuestOrderRun::left), written at the judgement (WS16d-3, Planner::NoteDangerJudged). True: written
@@ -1961,13 +1996,14 @@ inline std::uint32_t FieldOrderNode(BotGoals const& goals)
 // What an order's own end says of its place (questing WQ18b part 3, which revises WQ.43 point 6 narrowly; questing-3
 // QT25): dry, the place gave nothing; danger (questing-2 QS16a), its targets were all ones awareness leaves, so the
 // same order would only return; unreached, `time` before the arrival (the walk's bound passed). A stay that passed at
-// the place, a done, a replaced, a no_ender and a bags end are no failure
-constexpr OrderFail FailOfEnd(QuestOrderEnd end, bool reached)
+// the place, a done, a replaced, a no_ender and a bags end are no failure. A danger end whose walk was given up at a
+// creature (`wayBlocked`, planner-8 PQ14b) says nothing of the place: it was not reached
+constexpr OrderFail FailOfEnd(QuestOrderEnd end, bool reached, bool wayBlocked = false)
 {
     if (end == QuestOrderEnd::Dry)
         return OrderFail::Dry;
     if (end == QuestOrderEnd::Danger)
-        return OrderFail::Danger;
+        return wayBlocked ? OrderFail::Unreached : OrderFail::Danger;
     if (end == QuestOrderEnd::Stall)  // questing-4 QU35: the stall net
         return reached ? OrderFail::Dry : OrderFail::Unreached;
     return end == QuestOrderEnd::Time && !reached ? OrderFail::Unreached : OrderFail::None;
@@ -1976,11 +2012,11 @@ constexpr OrderFail FailOfEnd(QuestOrderEnd end, bool reached)
 // The same for a status end that is not the order's own: a judged failure of the order's walk or work (stuck,
 // abandoned by the walk's word, timed out by a walk or by the order's backstop, after the arrival too) is a place not
 // reached, and one given up for danger (AW38b: a risen bot left it) is danger. Any other end took the bot over (an
-// interlude, a switch, a hold, sickness), and the order is given again (NextOrder)
-constexpr OrderFail FailOfOutcome(StatusEnd::Outcome outcome)
+// interlude, a switch, a hold, sickness), and the order is given again (NextOrder). `wayBlocked`: as FailOfEnd
+constexpr OrderFail FailOfOutcome(StatusEnd::Outcome outcome, bool wayBlocked = false)
 {
     if (outcome == StatusEnd::Outcome::Danger)
-        return OrderFail::Danger;
+        return wayBlocked ? OrderFail::Unreached : OrderFail::Danger;
     bool const unreached = outcome == StatusEnd::Outcome::Stuck || outcome == StatusEnd::Outcome::Abandoned ||
                            outcome == StatusEnd::Outcome::TimedOut;
     return unreached ? OrderFail::Unreached : OrderFail::None;
@@ -2014,6 +2050,7 @@ inline bool RememberOrder(BotGoals& goals, QuestOrder const& order, OrderFail ca
     failure.quests = QuestsOf(order);
     failure.level = at.level;
     failure.endsMs = at.endsMs;
+    failure.given = at.wayBlocked;
     failure.writtenMs = at.nowMs;
     FailureBook::Added const added = NoteFailure(goals, failure, at.gameMs);
     if (!added.written || added.renewed)
@@ -2033,10 +2070,11 @@ inline bool EndOrder(BotGoals& goals, QuestOrderEnd end, FailedAt const& at, boo
         TellOrder(goals, OrderEvent::Ended);
     if (end == QuestOrderEnd::Replaced)
         ForgetFarStop(goals.route);
-    OrderFail const cause = FailOfEnd(end, reached);
+    OrderFail const cause = FailOfEnd(end, reached, at.wayBlocked);
     if (!order || cause == OrderFail::None || !remember)
         return false;
-    return RememberOrder(goals, *order, cause, StatusEnd::Outcome::TimedOut, QuestOrderEndName(end), at);
+    return RememberOrder(goals, *order, cause, StatusEnd::Outcome::TimedOut,
+                         at.wayBlocked ? WAY_BLOCKED_WORD : QuestOrderEndName(end), at);
 }
 
 // The running order's status ended by a failure that is not the order's own end (FailOfOutcome; `note`: a literal,
@@ -2048,7 +2086,7 @@ inline bool FailOrder(BotGoals& goals, StatusEnd::Outcome outcome, char const* n
     std::optional<QuestOrder> const order = std::exchange(goals.route.running, std::nullopt);
     if (order)
         TellOrder(goals, OrderEvent::Ended);
-    OrderFail const cause = FailOfOutcome(outcome);
+    OrderFail const cause = FailOfOutcome(outcome, at.wayBlocked);
     if (!order || cause == OrderFail::None || !remember)
         return false;
     return RememberOrder(goals, *order, cause, outcome, note ? note : StatusEnd::Word(outcome), at);
@@ -2190,7 +2228,8 @@ inline bool EndInPlace(BotGoals& goals, QuestOrder const& ended, NodeMemory cons
 enum class SpotEnd : std::uint8_t
 {
     Counted,    // the end of an order that ran: its node by its cause; ends in place count (EndInPlace)
-    Refused,    // its start was refused where it began (a live entry of the failed attempts): no node and no count;
+    Refused,    // its start was refused where it began, or every way out of where it ended is refused (planner-8
+                // PQ14): a live entry of the failed attempts. No node and no count;
                 // the run ends with its key free (EndRunHere), and the route starts once the refusal lapsed
     Danger,     // awareness gave the order up (its targets, or a way it judged too dangerous): its node, no count
     SameDanger  // a danger end within IN_PLACE_YD of the last one at this log: the same danger. Its node as a first
@@ -2217,10 +2256,11 @@ inline bool SameCamp(SpotEnds const& ends, std::uint32_t node, BotSpot const& at
 }
 
 // The route's running order at `node` (0: none) ended with this cause (FailOfEnd, FailOfOutcome), the bot at `at` with
-// this log; `refusedHere`: a live entry of the failed attempts refuses a start where the bot stands. A danger end is
-// the next one's reference
+// this log; `refusedHere`: a live entry of the failed attempts refuses a start where the bot stands; `shutIn`: that
+// entry is a spot shut in (planner-8 PQ14), which fails no place, wherever the order began. A danger end is the next
+// one's reference
 inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, std::uint32_t node, BotSpot const& at,
-                         std::uint64_t log, std::uint64_t nowMs)
+                         std::uint64_t log, std::uint64_t nowMs, bool shutIn = false)
 {
     SpotEnds& ends = goals.spotEnds;
     if (cause == OrderFail::Danger)
@@ -2233,8 +2273,8 @@ inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, std
         ends.dangerMs = nowMs;
         return same ? SpotEnd::SameDanger : SpotEnd::Danger;
     }
-    bool const refused = cause == OrderFail::Unreached && refusedHere && ends.begun && NearSpot(*ends.begun, at);
-    return refused ? SpotEnd::Refused : SpotEnd::Counted;
+    bool const begunHere = refusedHere && ends.begun && NearSpot(*ends.begun, at);
+    return cause == OrderFail::Unreached && (shutIn || begunHere) ? SpotEnd::Refused : SpotEnd::Counted;
 }
 
 constexpr bool CountsInPlace(SpotEnd end) { return end == SpotEnd::Counted; }
@@ -2721,8 +2761,11 @@ inline void BeginRun(BotGoals& goals, std::uint64_t key, std::uint64_t log, std:
 // ends a wait for a plan: a wait that another action ended (an errand, an inn, an order) leaves no stale start behind.
 // Any end ends a fallback status. A judged end of the running goal's executor (not an interlude's) is the run's last
 // outcome, with its note (`note`: a literal; null: the outcome's word): a stall's row carries it (EndRun). Danger
-// (AW38b: the bot gave the goal up and left) marks the run, and no later end replaces that outcome
-inline void NoteStatusEnd(BotGoals& goals, StatusEnd::Outcome outcome, bool toIdle, char const* note = nullptr)
+// (AW38b: the bot gave the goal up and left) marks the run, and no later end replaces that outcome. `shutIn`: a walk
+// given up where every way out is refused (planner-8 PQ14) is an end from outside: the spot failed, not the goal; also
+// where the search came after a way given up at a creature, which ends the trip as danger
+inline void NoteStatusEnd(BotGoals& goals, StatusEnd::Outcome outcome, bool toIdle, char const* note = nullptr,
+                          bool shutIn = false)
 {
     goals.inFallback = false;
     if (toIdle)
@@ -2730,7 +2773,7 @@ inline void NoteStatusEnd(BotGoals& goals, StatusEnd::Outcome outcome, bool toId
         goals.idleSinceMs = 0;
         goals.waitCounted = false;
     }
-    if (goals.run.running && !StatusEnd::Judged(outcome))
+    if (goals.run.running && (!StatusEnd::Judged(outcome) || SpotFailed(outcome, note, shutIn)))
         goals.run.outside = true;
     else if (goals.run.running && !goals.run.danger && !Goals::IsInterlude(goals.slot.Query().kind))
     {
@@ -2831,9 +2874,10 @@ inline void NoteServiceErrand(BotGoals& goals, QuestOrder const& order, bool don
 // unset, NR14: the due stop ranks first as the repair does), an errand for full bags that sold nothing (sold unset,
 // NQ23: the same bags would start the same trip again). Only the end of the status the goal started is judged (NQ20,
 // TakeEnd): the walk away from the danger that ended an errand arrives while the errand still holds the slot, and says
-// nothing about it
+// nothing about it. `spotFailed` (SpotFailed): the way out of the bot's spot was refused, which says nothing about the
+// interlude either
 inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::Outcome outcome, ErrandAt const& at,
-                             bool stillDue = false)
+                             bool stillDue = false, bool spotFailed = false)
 {
     if (!Goals::IsInterlude(kind) || kind == Goals::GoalKind::SickWait || !goals.slot.TakeEnd())
         return;
@@ -2845,7 +2889,7 @@ inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::O
                                      (kind == Goals::GoalKind::Errand && (stillDue || ownStop || unsold)));
     if (!missed && (outcome == StatusEnd::Outcome::Arrived || finished))
         FailureBook::Success(goals.failures, ErrandSubject(goal));
-    else if (StatusEnd::Judged(outcome))
+    else if (StatusEnd::Judged(outcome) && !spotFailed)
         NoteErrandFailed(goals, goal, at);
 }
 

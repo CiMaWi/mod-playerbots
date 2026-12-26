@@ -114,6 +114,22 @@ bool StartRefusedHere(PlayerbotAI* botAI, Player* bot)
         getMSTime());
 }
 
+// Planner-8 PQ14b: the last trip of the running goal (a far stop's) was given up at a creature
+bool TripWayBlocked(GoalApply::BotGoals const& goals)
+{
+    return goals.run.judged && goals.run.lastOutcome == StatusEnd::Outcome::Danger &&
+           GoalApply::SaysWayBlocked(goals.run.lastNote);
+}
+
+// Planner-8 PQ14: that entry is a spot whose ways out are all refused (FailedAttempts::NoteShutIn)
+bool ShutInHere(PlayerbotAI* botAI, Player* bot)
+{
+    return ::FailedAttempts::StartRefusedBy(
+               botAI->GetTravel().Failures(),
+               {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
+               getMSTime()) == ::FailedAttempts::SHUT_IN_WORD;
+}
+
 // The level and XP as one number that grows with every XP gained (GoalApply::EndRun's grind and gather progress)
 uint64 XpNow(Player* bot) { return (static_cast<uint64>(bot->GetLevel()) << 32) | bot->GetUInt32Value(PLAYER_XP); }
 
@@ -264,6 +280,7 @@ bool StartFarStop(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Q
     GoalApply::RouteNext const next = GoalApply::NextFar(goals, {}, AtFarOrder(bot, order), at);
     if (next.step == GoalApply::RouteStep::Failed)
     {
+        at.wayBlocked = TripWayBlocked(goals);
         TravelsEnd(botAI, order, at);
         SettleFailures(bot, goals);
         if (GoalApply::EndRouteOrder(goals, order, QuestOrderEnd::Time, at, false))
@@ -348,7 +365,10 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
     bool const fresh = !goals.route.trip.alone;
     GoalApply::FailedAt at = FailedNow(bot);
     if (!fresh)
+    {
+        at.wayBlocked = TripWayBlocked(goals);
         TravelsEnd(botAI, *goals.route.trip.order, at);
+    }
     auto const step = [&] { return GoalApply::NextFar(goals, memory, AtFarOrder(bot, *goals.route.trip.order), at); };
     GoalApply::RouteNext next;
     if (!fresh || GoalApply::TakeFarOrder(goals, node, memory))
@@ -757,8 +777,10 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "not_yet", blocked,
                            static_cast<float>(goal.kind));
     // Planner-3 PV3 (PV.1): the route cannot start while a live entry refuses a start where the bot stands (its
-    // order's walk would be refused at once, SpotEnd::Refused): no failure and no block, the next plan tries again
-    bool const startRefused = executor == GoalApply::Executor::Route && StartRefusedHere(botAI, bot);
+    // order's walk would be refused at once, SpotEnd::Refused): no failure and no block, the next plan tries again.
+    // Planner-8 PQ14: at a spot shut in, nor can any other goal that goes somewhere
+    bool const startRefused = (executor == GoalApply::Executor::Route && StartRefusedHere(botAI, bot)) ||
+                              (GoalApply::WaitsForWayOut(executor, goal.errand) && ShutInHere(botAI, bot));
     // Planner-7 PX2b: while its take of an offer is open the bot asks for no party of its own (its purpose would refuse
     // the seat); the next plan tries again
     bool const asksParty = executor == GoalApply::Executor::Ask || executor == GoalApply::Executor::Dungeon ||

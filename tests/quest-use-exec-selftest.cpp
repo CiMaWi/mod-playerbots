@@ -898,11 +898,16 @@ void Lasting(Impl const& impl)
     targets = 0;  // a use between
     Check(!impl.lasting(ItemUse::Cause::Handler, targets), "a use between starts the count again");
 
+    targets = 0;
+    for (int target = 1; target < LASTING_TARGETS; ++target)
+        Check(!impl.lasting(ItemUse::Cause::Focus, targets), "a missing focus passes a target over");
+    Check(impl.lasting(ItemUse::Cause::Focus, targets), "a focus missing at the last target ends the order");
+
     bool others = true;
     for (std::size_t i = 0; i < ItemUse::CAUSE_COUNT; ++i)
     {
         ItemUse::Cause const cause = static_cast<ItemUse::Cause>(i);
-        if (cause == ItemUse::Cause::Engine || cause == ItemUse::Cause::Handler)
+        if (cause == ItemUse::Cause::Engine || cause == ItemUse::Cause::Handler || cause == ItemUse::Cause::Focus)
             continue;
         std::uint8_t count = 0;
         for (int target = 0; target < 10; ++target)

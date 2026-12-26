@@ -74,8 +74,10 @@ bool NewRpgDoQuestAction::EndsInDanger(NewRpgInfo::DoQuest& data)
             }
         }
     }
-    if (blocked)
-        Awareness::RaiseOrderDanger(botAI, AwarenessRules::DangerCause::WayBlocked, run.startedAt);
+    // Planner-8 PQ14b: a flight's danger of the order's time takes the event (RaiseForOrder), and the place is
+    // dangerous
+    run.wayBlocked = blocked && Awareness::RaiseOrderDanger(botAI, AwarenessRules::DangerCause::WayBlocked,
+                                                            run.startedAt) == AwarenessRules::DangerCause::WayBlocked;
     Awareness::AfterFlight const after = Awareness::ReadAfterFlight(botAI);
     if (blocked || AwarenessRules::DangerEndsOrder(after.danger, GetMSTimeDiffToNow(after.dangerMs),
                                                    GetMSTimeDiffToNow(run.startedAt), false))

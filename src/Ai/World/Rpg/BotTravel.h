@@ -129,6 +129,9 @@ public:
     // word that writes nothing
     std::optional<FailedAttempts::Noted> NoteFailure(std::string_view word, FailedAttempts::Failure const& failure,
                                                      uint32 tripId);
+    // Planner-8 PQ14: every way out of the spot is refused until opensMs (FailedAttempts::NoteShutIn). True: a new
+    // entry
+    bool NoteShutIn(WorldTravel::SightPoint const& spot, uint32 opensMs);
     // The ground bound's memory (pathing PA31, GroundRules.h): its way down under way, its last floor read and its
     // last `none` spot
     Ground::Memo& GroundMemo() { return ground; }

@@ -269,6 +269,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"gather_no_walk", StatusEnd::Outcome::Abandoned},  // a walk a gather stop's entry refuses (professions WPC9)
     {"no_route", StatusEnd::Outcome::Abandoned},
     {"no_start", StatusEnd::Outcome::Abandoned},  // a trip asked where no route starts (pathing PA160)
+    {"shut_in", StatusEnd::Outcome::Abandoned},   // a trip asked where every way out is refused (planner-8 PQ14)
     {"unreachable_poi", StatusEnd::Outcome::Abandoned},
     {"no_answer", StatusEnd::Outcome::Abandoned},
     {"no_service", StatusEnd::Outcome::Abandoned},

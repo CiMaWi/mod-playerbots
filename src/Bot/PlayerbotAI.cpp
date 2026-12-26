@@ -6668,6 +6668,7 @@ void PlayerbotAI::RecordQuestRewarded(uint32 questId)
 {
     RecordQuestCompleted(questId);
     countedQuestCompletions.erase(questId);
+    questCompleteMs.erase(questId);
     ++rpgStatistic.questRewarded;
     if (sPlayerbotAIConfig.CollectDetailedQuestStats)
         ++rpgStatistic.byQuest[questId].rewarded;
@@ -6677,6 +6678,7 @@ void PlayerbotAI::RecordQuestRewarded(uint32 questId)
 void PlayerbotAI::RecordQuestDropped(uint32 questId, QuestDropReason reason)
 {
     countedQuestCompletions.erase(questId);
+    questCompleteMs.erase(questId);
     ++rpgStatistic.questDropped;
     if (sPlayerbotAIConfig.CollectDetailedQuestStats)
         ++rpgStatistic.byQuest[questId].dropped[static_cast<size_t>(reason)];

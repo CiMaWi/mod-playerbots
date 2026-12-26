@@ -973,6 +973,8 @@ public:
     std::unique_ptr<TeamRead::Store> teamRead;
     uint32 teamWordsMs{0};  // when it last looked whether a person in its arena team needs a word (TeamWords.h)
     std::unordered_set<uint32> countedQuestCompletions;
+    // Planner PQ9: when each quest of the log turned complete (getMSTime), until its QuestReady row takes it
+    std::unordered_map<uint32, uint32> questCompleteMs;
     void RecordQuestAccepted(uint32 questId);
     void RecordQuestCompleted(uint32 questId);
     void RecordQuestRewarded(uint32 questId);

@@ -274,6 +274,18 @@ bool NewRpgTravelAction::StartRefused(HeldTrip& data, bool joinsNone)
     return LegFailed(data, TravelLegs::FailReason::NoRoute, FailedAttempts::NO_START_WORD.data());
 }
 
+// Planner-8 PQ14 (PQ.10): the links around the bot's spot are refused, so the search failed before it could try the
+// goal. The spot gets the one entry, until the first of those links opens again, and the goal none: no trip is asked
+// from here meanwhile, and what the bot does on the spot goes on. No rescue: the bot stands well
+bool NewRpgTravelAction::SpotShutIn(HeldTrip& data, uint32 opensMs)
+{
+    WorldTravel::SightPoint const spot{bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    if (botAI->GetTravel().NoteShutIn(spot, opensMs))
+        EventLog::Emit(bot, EventLog::EventType::Travel, FailedAttempts::SHUT_IN_WORD.data(), data.tripId,
+                       FailedAttempts::Rules::ShutInMs(opensMs, getMSTime()) / IN_MILLISECONDS);
+    return LegFailed(data, TravelLegs::FailReason::NoRoute, FailedAttempts::SHUT_IN_WORD.data());
+}
+
 bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
 {
     uint32 const now = getMSTime();
@@ -330,15 +342,23 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
                   counts.goalNodes, route.expandedNodes, counts.refusedWalks, counts.refusedPlaces, counts.refusedLinks,
                   counts.refusedTakeoffs, counts.flyingRefused, counts.hearthRefused, counts.teleportRefused,
                   counts.noTakeoffHere);
+        // Seconds until the first of the refused links the search met opens; 0: it met none (planner-8 PQ14)
+        float const opensS =
+            route.linkOpensMs
+                ? static_cast<float>(FailedAttempts::Rules::ShutInMs(*route.linkOpensMs, now)) / IN_MILLISECONDS
+                : 0.0f;
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Route, "none", TravelRoute::FailureWord(route.failure),
                            static_cast<float>(route.expandedNodes),
                            {{"start_nodes", static_cast<float>(counts.startNodes)},
                             {"goal_nodes", static_cast<float>(counts.goalNodes)},
-                            {"refused", static_cast<float>(TravelRoute::RefusedCount(counts))}},
+                            {"refused", static_cast<float>(TravelRoute::RefusedCount(counts))},
+                            {"opens_s", opensS}},
                            data.tripId);
         // AV5a: where creatures shut the way, a start without a walk is theirs, not a spot the bot is stuck at
         if (route.failure == TravelRoute::Failure::NoStartNode && !data.trip.wayBlocked)
             return StartRefused(data, data.startJoinsNone);
+        if (TravelRoute::ShutIn(route))
+            return SpotShutIn(data, *route.linkOpensMs);
         return LegFailed(data, TravelLegs::FailReason::NoRoute);
     }
     // Each start row once per trip (PA56: a first route of 0 s no longer writes them again at the replan)
