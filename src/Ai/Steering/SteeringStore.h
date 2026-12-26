@@ -137,6 +137,9 @@ struct Store
     std::uint32_t holdLookMs = 0;
     std::uint32_t blockedMs = 0;
     WayRoundRules::Spot blockedEnd;  // where the walk that gave up went (TakeBlocked's `end`)
+    // Planner PQ9: when the walk last attacked a creature for its way (0: never) and where that walk went (WayHeldOf)
+    std::uint32_t foughtMs = 0;
+    WayRoundRules::Spot foughtEnd;
     SteeringRules::WalkChosen chosen;
     std::uint64_t walkAttack = 0;
     SteeringRules::RefusedRows walkRefused;  // AT2a: the refused attacks' rows written

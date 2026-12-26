@@ -337,6 +337,7 @@ public:
                                                 PLAYERHOOK_ON_AFTER_TAKE_ITEM_FROM_MAIL,
                                                 PLAYERHOOK_CAN_SELL_ITEM,
                                                 PLAYERHOOK_ON_PLAYER_COMPLETE_QUEST,
+                                                PLAYERHOOK_ON_BEFORE_QUEST_COMPLETE,
                                                 PLAYERHOOK_ON_PVP_KILL,
                                                 PLAYERHOOK_ON_PLAYER_KILLED_BY_CREATURE})
     {
@@ -669,6 +670,14 @@ public:
                      creature->GetPositionZ(), player->GetPositionX(), player->GetPositionY(), player->GetPositionZ(),
                      player->GetExactDist(creature));
 
+        return true;
+    }
+
+    // The last credit came (OnPlayerCompleteQuest is the hand-in): the QuestReady row reads how long ago
+    bool OnPlayerBeforeQuestComplete(Player* player, uint32 questId) override
+    {
+        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player))
+            botAI->questCompleteMs[questId] = getMSTime();
         return true;
     }
 

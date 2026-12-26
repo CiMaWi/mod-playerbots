@@ -387,7 +387,10 @@ void NoteOrderCredits(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest& data
         if (Quest const* quest = sObjectMgr->GetQuestTemplate(questId))
             BroadcastHelper::BroadcastQuestUpdateComplete(botAI, bot, quest);
         botAI->RecordQuestCompleted(questId);
-        EventLog::Emit(bot, EventLog::EventType::QuestReady, "executor", questId, 0);
+        // PQ9: the ms since the quest's last credit, at least 1
+        auto const done = botAI->questCompleteMs.extract(questId);
+        EventLog::Emit(bot, EventLog::EventType::QuestReady, "executor", questId,
+                       done ? std::max<int64>(getMSTimeDiff(done.mapped(), getMSTime()), 1) : 0);
     }
     if (!ready.empty())
         Planner::QuestTurnedReady(botAI);

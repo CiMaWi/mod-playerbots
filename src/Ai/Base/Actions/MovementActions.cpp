@@ -2116,13 +2116,26 @@ bool DisperseSetAction::Execute(Event event)
 
 bool MoveToLootAction::TakeGiveUp()
 {
-    if (!walkLoot || !Steering::TakeBlocked(botAI, nullptr, nullptr, &walkPoint))
+    if (!walkLoot)
         return false;
+    char const* why = "way_blocked";
+    if (!Steering::TakeBlocked(botAI, nullptr, nullptr, &walkPoint))
+    {
+        Steering::WayHeld const held = Steering::WayHeldOf(botAI, walkPoint, walkMs);
+        if (!MoveToLootRules::GivesWay(!walkLoot.IsGameObject(), held.waits, held.fought))
+            return false;
+        why = held.waits ? "way_waits" : "way_fought";
+        Steering::LeaveWalk(botAI, walkPoint);
+    }
 
+    // The layer stopped the walk: its order runs no more, so the next one need not wait for it
+    LastMovement& order = AI_VALUE(LastMovement&, "last movement");
+    order.lastdelayTime = 0.0f;
+    order.msTime = 0;
     lootWatch = MoveToLootRules::Watch{};
     AI_VALUE(LootObjectStack*, "available loot")->DeferLoot(walkLoot, "walk");
     if (WorldLog::Active())
-        EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, "way_blocked", 0,
+        EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, why, 0,
                        static_cast<int64>(walkLoot.GetRawValue()));
     if (AI_VALUE(LootObject, "loot target").guid == walkLoot)
         context->GetValue<LootObject>("loot target")->Set(LootObject());
@@ -2207,6 +2220,8 @@ bool MoveToLootAction::Execute(Event /*event*/)
         if (moved)
         {
             LastMovement const& order = AI_VALUE(LastMovement&, "last movement");
+            if (walkLoot != loot.guid)
+                walkMs = getMSTime();
             walkLoot = loot.guid;
             walkPoint.Relocate(order.lastMoveToX, order.lastMoveToY, order.lastMoveToZ);
             return MoveToLootRules::Order::Moved;

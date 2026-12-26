@@ -2068,6 +2068,13 @@ bool AttackWalk(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t lea
     return true;
 }
 
+// Planner PQ9: the walk to `end` attacked for its way (WayHeldOf)
+void NoteFought(Store& store, WayRoundRules::Spot const& end, std::uint32_t now)
+{
+    store.foughtMs = std::max<std::uint32_t>(now, 1);
+    store.foughtEnd = end;
+}
+
 // The unit a bot under the core's follow or chase generator walks to, 0: none
 std::uint64_t FollowedBy(Player* bot)
 {
@@ -2525,7 +2532,10 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
             mark != way.marks.end() && mark->pull)
         {
             if (BeginPull(botAI, out.creature))
+            {
+                NoteFought(store, in.way.goal, now);
                 return true;
+            }
             // Its plan no longer holds: it is judged anew at the next step, and the bot stands till then
             mark->id = 0;
             pullOpen = out.creature;
@@ -2628,7 +2638,10 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
     }
     if (look && out.answer == Answer::Fight &&
         AttackWalk(botAI, bot, store, out.creature, WalkChoiceRules::WordOf(out.why), false, now))
+    {
+        NoteFought(store, in.way.goal, now);
         return LeaveForFight(botAI, bot, store, held, now);
+    }
     SetWalk(botAI, bot, store, out, wanted, now);
     return true;
 }
@@ -6141,6 +6154,22 @@ void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why)
     WalkRow(bot, *store, "refused", why, bot->GetExactDist2d(target), guid);
 }
 
+// The caller of the walk the layer holds ends it: the bot stops and is the AI's again
+static void EndTakenWalk(PlayerbotAI* botAI, Store& store, std::uint32_t now)
+{
+    WalkRow(botAI->GetBot(), store, "back", "taken", static_cast<float>(getMSTimeDiff(store.walkBeginMs, now)), 0);
+    // The walk's own order still runs when the caller takes the give-up before the layer's first step under the hold
+    // stopped it: left running, it walks at the creature until the next look gives up a second time (AV.38)
+    if (Player* bot = botAI->GetBot(); !Carried(bot))
+    {
+        bot->StopMoving();
+        ++store.stops;
+    }
+    store.hold = SteeringRules::WalkHold::None;
+    store.walkWord = nullptr;
+    Clear(botAI, Source::Walk);
+}
+
 bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by, std::vector<BlockedWay::Spot>* shut,
                  Position const* end)
 {
@@ -6162,21 +6191,34 @@ bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by, std::vector<Bl
     if (fresh || store->hold == SteeringRules::WalkHold::Blocked)
         store->way.reset();
     if (store->hold == SteeringRules::WalkHold::Blocked && SteeringRules::Holds(store->list, SourceValue(Source::Walk)))
-    {
-        WalkRow(botAI->GetBot(), *store, "back", "taken", static_cast<float>(getMSTimeDiff(store->walkBeginMs, now)),
-                0);
-        // The walk's own order still runs when the caller takes the give-up before the layer's first step under the
-        // hold stopped it: left running, it walks at the creature until the next look gives up a second time (AV.38)
-        if (Player* bot = botAI->GetBot(); !Carried(bot))
-        {
-            bot->StopMoving();
-            ++store->stops;
-        }
-        store->hold = SteeringRules::WalkHold::None;
-        store->walkWord = nullptr;
-        Clear(botAI, Source::Walk);
-    }
+        EndTakenWalk(botAI, *store, now);
     return fresh;
+}
+
+WayHeld WayHeldOf(PlayerbotAI const* botAI, Position const& end, std::uint32_t sinceMs)
+{
+    Store const* const store = botAI ? botAI->steering.get() : nullptr;
+    // A pull it began for the way runs on to its fight
+    if (!store || PullRuns(*store))
+        return {};
+    WayRoundRules::Spot const place{end.GetPositionX(), end.GetPositionY(), end.GetPositionZ()};
+    WayHeld held;
+    held.waits = store->hold == SteeringRules::WalkHold::Wait && store->way && Walks(botAI) &&
+                 WayRouteRules::SameEnd(store->way->route.goal, place, nullptr);
+    held.fought = store->foughtMs && getMSTimeDiff(sinceMs, store->foughtMs) <= getMSTimeDiff(sinceMs, getMSTime()) &&
+                  WayRouteRules::SameEnd(store->foughtEnd, place, nullptr);
+    return held;
+}
+
+void LeaveWalk(PlayerbotAI* botAI, Position const& end)
+{
+    Store* const store = botAI ? botAI->steering.get() : nullptr;
+    if (!store || !store->way || !Walks(botAI) ||
+        !WayRouteRules::SameEnd(store->way->route.goal, {end.GetPositionX(), end.GetPositionY(), end.GetPositionZ()},
+                                nullptr))
+        return;
+    store->way.reset();
+    EndTakenWalk(botAI, *store, getMSTime());
 }
 
 SteeringRules::AttentionList const* Attention(PlayerbotAI const* botAI)

@@ -298,7 +298,8 @@ public:
     bool Execute(Event event) override;
     // AV5b (AV.39): the walk to a loot target found no way round: that target is deferred (a chest left for the stay).
     // True once, and only for the walk this action ordered. The status update, which runs before the walk to the loot,
-    // asks it first (AVL1): the give-up of a walk to a corpse ends no status
+    // asks it first (AVL1): the give-up of a walk to a corpse ends no status. PQ9: a walk to a chest or a node ends the
+    // same way when the layer waits or attacked for it
     bool TakeGiveUp();
 
 private:
@@ -307,6 +308,7 @@ private:
     // AV5b (AV.39): the target of this action's last ordered walk and the order's point, whose give-up is its own
     ObjectGuid walkLoot;
     Position walkPoint;
+    uint32 walkMs{0};  // when the walk to that target was first ordered
 };
 
 class MoveOutOfEnemyContactAction : public MovementAction

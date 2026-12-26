@@ -172,6 +172,14 @@ int main()
               "of two others the nearer one, the first at a tie");
     }
 
+    // A chest or a node gives way to a wait or a fight for the way (PQ9); a corpse never does (PX4)
+    {
+        Check(GivesWay(false, true, false), "a chest: the layer waits for the way: given up");
+        Check(GivesWay(false, false, true), "a chest: the layer attacked for the way: given up");
+        Check(!GivesWay(false, false, false), "a chest: a free way, or one round a creature, is walked");
+        Check(!GivesWay(true, true, false) && !GivesWay(true, false, true), "a corpse is fetched through both");
+    }
+
     // The bound (PN41): beyond max(loot distance, reach) a target is dropped before any path search
     {
         constexpr float LOOT = 15.0f;    // Playerbots.LootDistance's default
