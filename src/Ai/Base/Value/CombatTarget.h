@@ -35,7 +35,8 @@ enum class Clause : std::uint8_t
     NoFight,      // a test bot under nofight and a creature the core refuses it (TestConstraints)
     LeftAlone,    // world PvP (WP24): a player or a player's pet the bot leaves alone
     Range,        // over the search bound's range, and it fights neither the bot nor a mate (pathing-2 PB47b); or left
-                  // behind: beyond the bot's sight distance, out of any fight with them, not ordered (LeftBehind)
+                  // behind: beyond the bot's sight distance, its victim neither the bot nor a mate, the bot in no
+                  // combat with it, not ordered (LeftBehind)
     Predicate
 };
 
@@ -68,9 +69,9 @@ struct Cause
     }
 };
 
-// Whether the bot has left the unit behind (dungeons-4 WJ5b): beyond its sight distance, and in no fight with the bot
-// or a mate. A bot teleported off its target, or carried off, would else run back to it in its combat engine. A unit
-// behind a corner is near and stays (CF.110), as does one the master ordered
+// Whether the bot has left the unit behind (dungeons-4 WJ5b): beyond its sight distance, its victim neither the bot nor
+// a mate, and the bot in no combat with it. A bot teleported off its target, or carried off, would else run back to it
+// in its combat engine. A unit behind a corner is near and stays (CF.110), as does one the master ordered
 constexpr bool LeftBehind(bool beyondSight, bool fightsUs, bool ordered)
 {
     return beyondSight && !fightsUs && !ordered;
