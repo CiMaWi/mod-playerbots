@@ -544,12 +544,15 @@ namespace
 {
 // Whether a ready quest's hand-in fails for the bags alone (questing WQ18b): the game would reward it but for the room
 // its reward needs (CanRewardQuest with a reward). Since WQ43 the turn-in makes room first (MakeRoomForHandIn), so at
-// the order's end this holds only when the stacks the bot may destroy could not cover the reward
+// the order's end this holds only when the stacks the bot may destroy could not cover the reward. A reward refused for
+// more than room (a once-only item the bot owns) is a failed hand-in like any other (planner PQ8)
 bool BagsRefuseHandIn(Player* bot, uint32 questId)
 {
     Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
-    return quest && bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE && bot->CanRewardQuest(quest, false) &&
-           !bot->CanRewardQuest(quest, NewRpgHelpers::AskedChoice(bot, quest), false);
+    if (!quest || bot->GetQuestStatus(questId) != QUEST_STATUS_COMPLETE || !bot->CanRewardQuest(quest, false))
+        return false;
+    uint32 const choice = NewRpgHelpers::AskedChoice(bot, quest);
+    return !bot->CanRewardQuest(quest, choice, false) && NewRpgHelpers::RoomRefusesReward(bot, quest, choice);
 }
 
 // questing WQ20: the order's ask of the bot: where it stands, its level, and whether it walks to the place (before the
