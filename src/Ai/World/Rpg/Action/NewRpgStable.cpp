@@ -494,9 +494,11 @@ TameStep TameAtBeast(PlayerbotAI* botAI, NewRpgInfo::ErrandStop& stop)
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
         return TameStep::Busy;
     }
-    if (bot->isMoving() && !Steering::Refuses(botAI))
+    if (bot->isMoving())
     {
-        bot->StopMoving();
+        // Steering's own walk is waited out: the core refuses a cast on the move, and a refusal ends the stop
+        if (!Steering::Refuses(botAI))
+            bot->StopMoving();
         return TameStep::Busy;
     }
 
