@@ -18263,6 +18263,21 @@ void TestGhostBesidePlayers()
     Check(rises > INVARIANT_CASES / 100, "P25: the generated facts give rises to judge");
     ReportDead("P25 no-rise-beside-a-player", INVARIANT_CASES, counterexamples, SEED);
 }
+
+// AX15 (AX.7): a sick bot counts a quarter of its worth, so the judgement leaves a creature of its level it took well,
+// and still takes one far below it
+void TestAx15Sick()
+{
+    auto const take = [](bool sick, int levelDiff)
+    {
+        Picture picture = Linked({Foe(101, levelDiff)});
+        picture.self.worth =
+            WORTH_START * GearLevelRules::ConditionFactor(GearLevelRules::Worn{}, GearLevelRules::SLOT_END, sick);
+        return TargetAt(picture, 101).take;
+    };
+    Check(take(false, 0) && !take(true, 0), "ax15: a creature of the bot's level is taken well and left sick");
+    Check(take(false, -10) && take(true, -10), "ax15: one far below is taken sick too");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -18406,6 +18421,7 @@ int main(int argc, char** argv)
     TestAs65();
     TestAu62aCandidates();
     TestAu62aMutants();
+    TestAx15Sick();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

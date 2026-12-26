@@ -362,7 +362,7 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
     fight.why = why;
     fight.healthPct = bot->GetHealthPct();
     fight.worth = AwarenessRules::WorthOf(store.worth);
-    fight.gear = GearFactorOf(bot, WornBy(bot));
+    fight.gear = ConditionFactorOf(bot, WornBy(bot));
     FillSide(bot, &store, fight.petShare, fight.petPct);
     fight.playerClass = bot->getClass();
     fight.level = static_cast<std::uint8_t>(bot->GetLevel());
@@ -611,7 +611,7 @@ void OnFightOpen(PlayerbotAI* botAI)
     store.fightStartPct =
         AwarenessRules::SidePct(store.fightOwnStartPct, store.fightPetShare, pet ? pet->GetHealthPct() : 0.0f);
     store.fightLowestPct = store.fightStartPct;
-    store.fightGear = GearFactorOf(bot, WornBy(bot));
+    store.fightGear = ConditionFactorOf(bot, WornBy(bot));
     EndWait(store, bot, AwarenessRules::ClockEvent::FightOpen);
 
     // The units in the fight now, judged against the picture before it (Look rebuilds it below)

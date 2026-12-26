@@ -18,6 +18,8 @@
 //   9. never below GEAR_FACTOR_FLOOR, which everything broken reaches in a role with a weapon;
 //  10. the broken weapon costs a role that fights with it more than any other item of its item level or less (a ring);
 //      in a role that does not, it counts as any item of its item level.
+// AX15 (AX.7), the condition factor (ConditionFactor), over the same random sets:
+//  11. not sick: the gear's factor; sick and whole: exactly 0.25; sick and broken: the product of the two.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/Awareness tests/gear-level-selftest.cpp
 
@@ -241,6 +243,23 @@ void Monotone()
               "monotone: breaking one item after another never raises the value, 2H " + std::to_string(twoHand));
     }
 }
+
+void Condition()
+{
+    Check(ConditionFactor(Worn{}, SLOT_MAINHAND, true) == 0.25 && ConditionFactor(Worn{}, SLOT_END, false) == 1.0,
+          "condition: whole and sick 0.25, whole and well 1");
+    int well = 0;
+    int sick = 0;
+    for (int i = 0; i < 10000; ++i)
+    {
+        Worn const w = RandomWorn(false);
+        uint8_t const slot = i % 2 ? SLOT_MAINHAND : SLOT_RANGED;
+        well += ConditionFactor(w, slot, false) != GearFactor(w, slot);
+        sick += std::fabs(ConditionFactor(w, slot, true) - GearFactor(w, slot) * 0.25) > 1e-12;
+    }
+    Check(!well, "condition: a well bot has its gear's factor, violations " + std::to_string(well));
+    Check(!sick, "condition: broken and sick, the product, violations " + std::to_string(sick));
+}
 }  // namespace
 
 int main()
@@ -250,6 +269,7 @@ int main()
     Divisor();
     Monotone();
     Factor();
+    Condition();
     std::printf("gear-level: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

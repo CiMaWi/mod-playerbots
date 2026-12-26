@@ -186,7 +186,7 @@ struct FightInput
     FightWhy why = FightWhy::Open;
     float healthPct = 100.0f;    // the bot's
     double worth = WORTH_START;  // W, the store's (WorthOf)
-    double gear = 1.0;           // AU23b: GearLevelRules::GearFactor now
+    double gear = 1.0;           // AU23b, AX15: GearLevelRules::ConditionFactor now
     // AS.59: the side's pet as in Self (the open fight's pet): its share of the side's maximum health and its health
     float petShare = 0.0f;
     float petPct = 0.0f;

@@ -203,7 +203,7 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
                                 Position& point);
 
 // The worth the bot fights with in hundredths (the `target` rows' ref): learned (its start before the store exists),
-// times its gear's factor (AU23b). The map thread of the bot
+// times its condition factor (gear, AU23b; sickness, AX15). The map thread of the bot
 std::uint32_t WorthHundredths(PlayerbotAI* botAI);
 
 // AT61 (§3.13 rule 2): the bot's own seconds for a fight against one creature (AwarenessRules::FightSecondsOf); their

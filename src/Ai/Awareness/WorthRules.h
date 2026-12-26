@@ -232,7 +232,7 @@ struct FightLesson
     // counts those that fought)
     std::array<FightMember, FIGHT_MEMBERS_MAX> members{};
     std::uint8_t memberCount = 0;
-    double gear = 1.0;   // AU23b: GearLevelRules::GearFactor as the fight began
+    double gear = 1.0;   // AU23b, AX15: ConditionFactor as the fight began
     float raise = 1.0f;  // AX23: the healthRaise of the enemy that entered last; read for a fight against one
 };
 

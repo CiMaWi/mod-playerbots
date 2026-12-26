@@ -205,7 +205,7 @@ struct Store
     float fightPetShare = 0.0f;
     float fightOwnStartPct = 100.0f;
     float fightOwnLowestPct = 100.0f;
-    // AU23b: the gear's factor at the open; the durability a death takes must not reach the fight's lesson
+    // AU23b, AX15: the condition factor at the open; the durability a death takes must not reach the fight's lesson
     double fightGear = 1.0;
     // AW57 (§3.10 part 1): the fight judgement's last answer (stay at the open, before the first), the bot's health it
     // was judged at, and the combat references counted at the last tick (a join past the kept enemies raises it)

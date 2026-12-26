@@ -91,7 +91,7 @@ float PetShareOf(Player* bot, Pet const* pet);
 float FightPetPct(Player* bot, Store const& store);
 void FillSide(Player* bot, Store const* store, float& petShare, float& petPct);
 GearLevelRules::Worn WornBy(Player* bot);
-double GearFactorOf(Player* bot, GearLevelRules::Worn const& worn);
+double ConditionFactorOf(Player* bot, GearLevelRules::Worn const& worn);
 double GearedWorth(Store const* store, double gear);
 double WorthNow(PlayerbotAI* botAI);
 void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs,
