@@ -787,6 +787,8 @@ struct LootAdapter
     uint32_t HoldMs = LootInteraction::HoldMinMs;
     uint32_t StandMs = 0;  // the drawn stand after a release; 0: none
     uint32_t Stay = 1;     // the status the bot is in (rpgInfo.startT)
+    bool Corpse = false;   // the target is a corpse, as Look tells it
+    LootInteraction::CorpseLook Look;
     std::string_view CloseDetail;
 
     void Response(uint32_t gold, uint32_t stored, bool gameObject, bool leftForRoom = false, bool nothing = false)
@@ -801,7 +803,10 @@ struct LootAdapter
             [&]
             {
                 LeftGuid = Window;
-                Left.LeaveEmpty(Stay);
+                if (Corpse)
+                    Left.LeaveCorpse(Look);
+                else
+                    Left.LeaveEmpty(Stay);
             },
             [&] { ++Removes; }, [&] { ++Releases; });
     }
@@ -831,7 +836,8 @@ struct LootAdapter
 
     bool Admit()
     {
-        return Valid && Deferred != Selected && !(LeftGuid == Selected && Left.Blocks(FreeSlots, Stay)) &&
+        return Valid && Deferred != Selected &&
+               !(LeftGuid == Selected && Left.Blocks(FreeSlots, Stay) && Left.StandsOn(Look)) &&
                State.Prepare(Selected, Now);
     }
     bool PrepareMotion()
@@ -1230,6 +1236,63 @@ void CheckLootHold()
     Check(stuck.State.Expired && LootInteraction::ConsumeExpiry(stuck.State, stuck) && stuck.Releases == 2 &&
               !stuck.State.Guid,
           "PhaseMs still ends a window that never closes");
+}
+
+// Dungeons-4 WJ7b: a corpse with nothing for the bot is opened once; again only when a roll or another member's turn on
+// it ended, once it can be skinned, or as the corpse of a later death (a respawn keeps the guid)
+void CheckLootNothingOnCorpse()
+{
+    using LootInteraction::Attempt;
+    using LootInteraction::Execute;
+    using LootInteraction::NothingFor;
+
+    Check(NothingFor(false, true, false, 0, 0), "a corpse's empty window holds nothing for the bot");
+    Check(NothingFor(false, true, false, 2, 2), "so does one of which it refuses every slot");
+    Check(!NothingFor(false, true, false, 2, 1), "a slot it did not refuse is something");
+    Check(!NothingFor(false, true, true, 1, 1), "a corpse with a key left for a person is looked at again");
+    Check(NothingFor(true, false, true, 1, 1), "an object's mark ends with the status, a key in it or not");
+    Check(!NothingFor(false, false, false, 0, 0), "the bot's own item, a hide or a pocket is never marked");
+
+    auto const look = [](LootAdapter& loot, uint32_t gold = 0, uint32_t stored = 0)
+    {
+        loot.Moving = false;
+        loot.Mounted = false;
+        loot.Corpse = true;
+        loot.Selected = 12;
+        loot.Now += 5000;
+        if (Execute(loot) != Attempt::Requested)
+            return false;
+        loot.Window = loot.State.Guid;
+        loot.State.Open(loot.Window, loot.Now);
+        loot.Response(gold, stored, false, false, !stored);
+        loot.ReleaseAfterHold();
+        loot.Window = 0;
+        loot.ObserveClose();
+        return true;
+    };
+
+    LootAdapter plain;
+    plain.Look = {500, false, false};
+    Check(look(plain) && plain.CloseDetail == "empty" && !plain.Removes, "a corpse with nothing is marked");
+    plain.Stay = 2;
+    plain.FreeSlots = 16;
+    Check(!look(plain), "no new status and no freed slot opens it again");
+    plain.Look.Skinnable = true;
+    Check(look(plain), "emptied by the others, it is open to a skinner");
+    plain.Look = {900, false, false};
+    Check(look(plain) && !look(plain), "the corpse of a later death is looked at once");
+
+    LootAdapter roll;
+    roll.Look = {500, true, false};
+    Check(look(roll) && !look(roll), "no second look while a roll or another's turn runs");
+    roll.Look.Waits = false;
+    Check(look(roll), "one more look when it ended");
+    Check(!look(roll), "and no third");
+
+    LootAdapter paid;
+    paid.Look = {500, false, false};
+    Check(look(paid, 7) && paid.Removes == 1 && !paid.Left.Left, "a corpse that gave gold is done, not marked");
+    Check(look(paid) && !look(paid), "what it still holds is looked at once more");
 }
 
 void CheckLootScheduler()
@@ -2241,6 +2304,7 @@ int main()
     CheckLootLeftForRoom();
     CheckLootRoom();
     CheckLootHold();
+    CheckLootNothingOnCorpse();
     CheckProgressScheduler();
     CheckSuccessorAndPartialPaths();
     CheckGeometricDetoursAndBounds();

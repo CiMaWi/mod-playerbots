@@ -180,6 +180,15 @@ Attempt Execute(Adapter& adapter)
     return Attempt::Requested;
 }
 
+// What a marked corpse is asked for (dungeons-4 WJ7b). A creature keeps its guid over a respawn: Death (its respawn
+// time, set at each death) tells the corpses apart
+struct CorpseLook
+{
+    int64_t Death = 0;
+    bool Waits = false;      // a group roll runs on it, or its items are another member's to take first
+    bool Skinnable = false;  // emptied: open to a skinner
+};
+
 // A loot target the bot opened and left an item in for lack of room (upkeep WU36): it stays in the bot's loot list as
 // left and is not attempted again until the bot's free bag slots rise above their count at the leave (a slot freed,
 // a bag added or an item destroyed for space); it leaves the list when its object is gone. The count is read only
@@ -189,22 +198,39 @@ struct LeftForRoom
     bool Left = false;
     bool Empty = false;  // the object held nothing for the bot: no freed slot changes that
     uint32_t FreeAtLeave = 0;
-    uint32_t Stay = 0;  // of an empty one: the status it was marked in
+    uint32_t Stay = 0;    // of an empty one: the status it was marked in
+    bool Corpse = false;  // an empty one that is a corpse: marked as long as it stays what Look saw, in any status
+    CorpseLook Look;
 
     void Leave(uint32_t freeSlots)
     {
         Left = true;
         Empty = false;
+        Corpse = false;
         FreeAtLeave = freeSlots;
     }
     void LeaveEmpty(uint32_t stay)
     {
         Left = true;
         Empty = true;
+        Corpse = false;
         Stay = stay;
     }
-    // The mark still stands: one for room until its object goes, an empty one until the status ends too
-    bool Holds(uint32_t stay) const { return Left && (!Empty || Stay == stay); }
+    void LeaveCorpse(CorpseLook const& look)
+    {
+        Left = true;
+        Empty = true;
+        Corpse = true;
+        Look = look;
+    }
+    // The mark still stands: one for room and a corpse's until the object goes, an empty object's until the status ends
+    bool Holds(uint32_t stay) const { return Left && (!Empty || Corpse || Stay == stay); }
+    // A corpse's mark ends when the roll or the other member's turn it was made under ends, when the corpse can be
+    // skinned, and with that death
+    bool StandsOn(CorpseLook const& now) const
+    {
+        return !Corpse || (now.Death == Look.Death && !now.Skinnable && (!Look.Waits || now.Waits));
+    }
     bool Blocks(uint32_t freeSlots, uint32_t stay = 0) const
     {
         return Holds(stay) && (Empty || freeSlots <= FreeAtLeave);
@@ -228,9 +254,16 @@ inline bool FitsAfterQueued(uint32_t liveFree, uint32_t reserved, uint32_t newSl
     return newSlots == 0 || reserved == 0 || liveFree >= reserved + newSlots;
 }
 
+// A window with nothing the bot takes: every slot it could take was refused, or there was none. A corpse with a dungeon
+// key left for a person is looked at again (the person may go); any other loot (an item's, a hide) is never marked
+inline bool NothingFor(bool object, bool corpse, bool keyLeft, uint32_t offered, uint32_t refused)
+{
+    return refused == offered && (object || (corpse && !keyLeft));
+}
+
 // The response disposition and matching core close share this seam with the offline adapter. A target left for room
-// stays as left; a game object with items of which the bot takes none and no gold (nothing, planner-5 PY5) is marked
-// done for it; another game object with nothing stored keeps its time backoff; anything else is done and removed. The
+// stays as left; one with nothing the bot takes and no gold (nothing: NothingFor, planner-5 PY5) is marked done
+// for it; another game object with nothing stored keeps its time backoff; anything else is done and removed. The
 // transaction's own window is held open holdMs (ReleaseWhenDue releases it); a stale or unsolicited response's window
 // is released at once, as nothing else would close it
 template <class Defer, class Leave, class LeaveEmpty, class Remove, class Release>
@@ -238,7 +271,7 @@ void CompleteResponse(Transaction& state, uint64_t guid, uint32_t gold, uint32_t
                       bool leftForRoom, bool nothing, uint32_t now, uint32_t holdMs, Defer&& defer, Leave&& leave,
                       LeaveEmpty&& leaveEmpty, Remove&& remove, Release&& release)
 {
-    bool const empty = nothing && gameObject && !leftForRoom && !stored && !gold;
+    bool const empty = nothing && !leftForRoom && !stored && !gold;
     bool const deferred = !empty && !leftForRoom && !stored && gameObject;
     bool const own = state.Guid == guid && state.Current == Phase::AwaitingRelease;
     if (own)

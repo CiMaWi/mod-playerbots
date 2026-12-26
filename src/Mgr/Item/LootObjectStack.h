@@ -142,9 +142,10 @@ public:
     bool OwnsCast(Spell const* spell) const;
     bool LootOpened(ObjectGuid guid);
     // keepsEmpty: a corpse with nothing stored waits like a game object (a dungeon key left for a human, #3102)
-    // nothing: a game object with items of which the bot takes none
+    // nothing: a game object or a corpse of which the bot takes nothing (LootInteraction::NothingFor)
+    // rolling: the window showed a slot under a group roll
     void CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored, bool leftForRoom, bool keepsEmpty = false,
-                          bool nothing = false);
+                          bool nothing = false, bool rolling = false);
     // The bot still stands after its last release (PY6): the time left, 0 if it may open a window
     uint32 StandLeft(uint32 now) const { return _interaction.StandLeft(now); }
     bool AcceptUnsolicitedLoot(ObjectGuid guid);
@@ -178,7 +179,9 @@ private:
     // The status an empty target's mark is tied to
     uint32 StatusStay() const;
     void LeaveLoot(ObjectGuid guid, uint32 stored);
-    void LeaveEmptyLoot(ObjectGuid guid);
+    void LeaveEmptyLoot(ObjectGuid guid, bool rolling);
+    // The target's mark stands; a corpse's is asked against the corpse
+    bool Marked(LootTarget const& target) const;
     void Finish();
     void ClearSelection(ObjectGuid guid);
     void Unreach(ObjectGuid guid);

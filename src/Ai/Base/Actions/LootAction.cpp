@@ -698,6 +698,7 @@ bool StoreLootAction::Execute(Event event)
     bool keyLeft = false;  // a dungeon key stays for a human (IsKeyForHuman)
     uint32 offered = 0;    // the slots the bot could take
     uint32 refused = 0;    // of those, the ones it never will: unwanted, or a unique item it already has
+    bool rolling = false;  // a slot under a group roll: it may open to the bot later
     for (uint8 i = 0; i < items; ++i)
     {
         uint32 itemid;
@@ -713,6 +714,7 @@ bool StoreLootAction::Execute(Event event)
         p.read_skip<uint32>();  // randomPropertyId
         p >> lootslot_type;     // 0 = can get, 1 = look only, 2 = master get
 
+        rolling = rolling || lootslot_type == LOOT_SLOT_TYPE_ROLL_ONGOING;
         if (lootslot_type != LOOT_SLOT_TYPE_ALLOW_LOOT && lootslot_type != LOOT_SLOT_TYPE_OWNER)
             continue;
 
@@ -844,8 +846,9 @@ bool StoreLootAction::Execute(Event event)
         EventLog::Emit(bot, EventLog::EventType::Inventory, "loot_left", leftItem, leftCopper);
 
     // An empty window (0 offered) has nothing to take either (planner PX3)
-    bool const nothing = guid.IsGameObject() && refused == offered;
-    availableLoot->CompleteResponse(guid, gold, autostored, leftItem != 0, keyLeft, nothing);
+    bool const nothing = LootInteraction::NothingFor(
+        guid.IsGameObject(), guid.IsCreatureOrVehicle() && loot_type == LOOT_CORPSE, keyLeft, offered, refused);
+    availableLoot->CompleteResponse(guid, gold, autostored, leftItem != 0, keyLeft, nothing, rolling);
     // The trace's end row: the disposition by CompleteResponse's own predicate (LootInteraction.h), value the stores
     // queued; free_end the free slots after the destroys, before the queued stores run
     if (traced)
