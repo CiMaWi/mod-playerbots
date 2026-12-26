@@ -16731,6 +16731,86 @@ void TestFlightClosedMutants()
     flightMutant = FlightMutant::None;
 }
 
+// PLAN AX2: a fight of F 1.5 begun at 100 %, its flights (the side's health at the take, the flight's end) and its
+// close
+struct FlightStep
+{
+    float takePct = 100.0f;
+    FlightOutcome end = FlightOutcome::On;
+};
+
+FightLesson LessonAfter(std::initializer_list<FlightStep> flights, bool died)
+{
+    FightLesson lesson = Lesson(1500, 100.0f, died ? 0.0f : 30.0f, died);
+    LastFlight last;
+    for (FlightStep const& flight : flights)
+    {
+        NoteTake(last, flight.takePct, 500);
+        last.end = flight.end;
+    }
+    SetFlight(lesson, last);
+    return lesson;
+}
+
+bool SameLesson(FightLesson const& a, FightLesson const& b)
+{
+    Worth const login;
+    return SameWorth(Learned(login, a), Learned(login, b)) &&
+           !std::strcmp(LessonWord(a, false, false, false), LessonWord(b, false, false, false));
+}
+
+bool LastFlightCosts()
+{
+    FightLesson const twice = LessonAfter({{98.0f, FlightOutcome::Reset}, {40.0f, FlightOutcome::Reset}}, false);
+    return std::fabs(LossCost(twice) - 0.6) < 1e-6 && !std::strcmp(LessonWord(twice, false, false, false), "lost");
+}
+
+void TestLessonLastFlight()
+{
+    using enum FlightOutcome;
+    FightLesson const death = LessonAfter({}, true);
+    FightLesson const win = LessonAfter({}, false);
+    Check(!death.fled && LossCost(death) == 1.0 && !std::strcmp(LessonWord(win, false, false, false), "learned"),
+          "last flight: a fight without one is lost by its death, else won");
+    Check(SameLesson(LessonAfter({{97.0f, Reset}}, true), death) &&
+              SameLesson(LessonAfter({{97.0f, Ground}}, true), death) &&
+              SameLesson(LessonAfter({{97.0f, Turned}}, true), death) &&
+              SameLesson(LessonAfter({{97.0f, Bound}}, true), death),
+          "last flight: a death when no flight runs teaches a death's cost, whatever a flight before it cost");
+    Check(SameLesson(LessonAfter({{60.0f, Turned}}, false), win) &&
+              SameLesson(LessonAfter({{60.0f, Ground}}, false), win) &&
+              SameLesson(LessonAfter({{90.0f, Reset}, {60.0f, Turned}}, false), win),
+          "last flight: a bot that turned, or whose flight found no ground, and lives has won");
+    bool lost = true;
+    for (FlightOutcome const end : {On, Reset, Bound})
+        lost = lost && std::fabs(LossCost(LessonAfter({{40.0f, end}}, false)) - 0.6) < 1e-6 &&
+               LessonAfter({{40.0f, end}}, false).fled;
+    for (FlightOutcome const end : {On, Died})
+        lost = lost && std::fabs(LossCost(LessonAfter({{98.0f, Reset}, {40.0f, end}}, true)) - 0.6) < 1e-6;
+    Check(lost,
+          "last flight: one under way, reset or bound, or that ran until the death, costs the health to its take");
+    Check(LastFlightCosts(), "last flight: of two takes the later one is the cost");
+    flightMutant = FlightMutant::FirstTakeKept;
+    Check(!LastFlightCosts(), "mutant: the first take kept fails its case");
+    flightMutant = FlightMutant::None;
+}
+
+// PLAN AX2: a member's fall or flight is a moment of the judgement; the bits are the members who stand
+void TestMemberFell()
+{
+    using enum FightWhy;
+    Check(MemberFell(Count, 0b11, 0b01) == Mate && MemberFell(Count, 0b1, 0) == Mate &&
+              MemberFell(Count, 0b10000000, 0) == Mate && !std::strcmp(Word(Mate), "mate"),
+          "member fell: fewer members stand than at the last tick asks with the word mate");
+    Check(MemberFell(Count, 0b01, 0b10) == Mate, "member fell: one falls in the tick another comes");
+    Check(MemberFell(Count, 0, 0) == Count && MemberFell(Count, 0b01, 0b01) == Count &&
+              MemberFell(Count, 0b01, 0b11) == Count,
+          "member fell: nobody asks while all stand or one more comes");
+    Check(
+        MemberFell(Joined, 0b1, 0) == Joined && MemberFell(Fewer, 0b1, 0) == Fewer && MemberFell(Acts, 0b1, 0) == Acts,
+        "member fell: another moment of the tick keeps its word");
+}
+
 // AS34 (AS.59): the bot's side in the worth, the bot and its pet
 void CheckAs34(bool ok, char const* what)
 {
@@ -18533,6 +18613,8 @@ int main(int argc, char** argv)
     TestAs29bMutants();
     TestFlightClosed();
     TestFlightClosedMutants();
+    TestLessonLastFlight();
+    TestMemberFell();
     TestAs65();
     TestAu62aCandidates();
     TestAu62aMutants();

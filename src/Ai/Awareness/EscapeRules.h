@@ -54,7 +54,8 @@ enum class FightVerdict : std::uint8_t
 };
 
 // The moment that asked: the fight's open, a join, a fall of health, a drop of the units fighting the bot (AW17), an
-// enemy that could not act at the last judgement acts again (AT5a)
+// enemy that could not act at the last judgement acts again (AT5a), a member who fought beside the bot fell or fled
+// (AX2)
 enum class FightWhy : std::uint8_t
 {
     Open,
@@ -62,6 +63,7 @@ enum class FightWhy : std::uint8_t
     Hurt,
     Fewer,
     Acts,
+    Mate,
     Count
 };
 
@@ -103,6 +105,8 @@ constexpr char const* Word(FightWhy why)
             return "fewer";
         case FightWhy::Acts:
             return "acts";
+        case FightWhy::Mate:
+            return "mate";
         default:
             return "?";
     }
@@ -116,6 +120,14 @@ constexpr FightWhy UnitsChanged(std::uint32_t lastRefs, std::uint32_t refs, bool
     if (entered || refs > lastRefs)
         return FightWhy::Joined;
     return refs < lastRefs ? FightWhy::Fewer : FightWhy::Count;
+}
+
+// AX2: a member who stood at the last tick (bit i: the fight's member i lives, is in reach and does not flee) stands no
+// more; another moment of the same tick keeps its word. The bits, not their count: one may fall as another comes
+static_assert(FIGHT_MEMBERS_MAX <= 8);
+constexpr FightWhy MemberFell(FightWhy why, std::uint8_t stood, std::uint8_t stand)
+{
+    return why == FightWhy::Count && (stood & ~stand) != 0 ? FightWhy::Mate : why;
 }
 
 constexpr char const* Word(FightScope scope)
@@ -362,6 +374,7 @@ enum class FlightMutant : std::uint8_t
     // AX2's wrong rules of a fight's next flight (FlightClosed)
     AgainAnywhere,  // the distance from the takes not asked
     BoundAsReset,   // a flight that ran its full time forbids no other
+    FirstTakeKept,  // the lesson reads the fight's first take (NoteTake)
 };
 inline FlightMutant flightMutant = FlightMutant::None;
 #endif
@@ -1448,6 +1461,51 @@ inline float YardsFromTakes(std::span<TakePlace const> takes, TakePlace const& a
 constexpr FlightOutcome KeptEnd(FlightOutcome kept, FlightOutcome end)
 {
     return kept == FlightOutcome::Bound ? kept : end;
+}
+
+// AX2: the fight's last flight, what its lesson reads: the side's health at the take, the leave's `theirs` there and
+// the flight's own end (On while it runs)
+struct LastFlight
+{
+    bool taken = false;
+    float takePct = -1.0f;
+    std::uint32_t still = 0;
+    FlightOutcome end = FlightOutcome::On;
+};
+
+constexpr void NoteTake(LastFlight& last, float takePct, std::uint32_t still)
+{
+    bool keeps = false;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    keeps = last.taken && flightMutant == FlightMutant::FirstTakeKept;
+#endif
+    if (!keeps)
+    {
+        last.takePct = takePct;
+        last.still = still;
+    }
+    last.taken = true;
+    last.end = FlightOutcome::On;
+}
+
+// Whether the fight, now closed, was lost at that flight's take. A death: only when the flight ran until it. Alive: not
+// after `ground` (nothing happened) or `turned` (the bot fought on and won); `reset`, `bound` and a flight still under
+// way stay a loss
+constexpr bool LostAtTake(LastFlight const& last, bool died)
+{
+    if (!last.taken)
+        return false;
+    if (last.end == FlightOutcome::On || last.end == FlightOutcome::Died)
+        return true;
+    return !died && (last.end == FlightOutcome::Reset || last.end == FlightOutcome::Bound);
+}
+
+// The lesson's flight, once its `died` is set
+constexpr void SetFlight(FightLesson& lesson, LastFlight const& last)
+{
+    lesson.fled = LostAtTake(last, lesson.died);
+    lesson.takePct = last.takePct;
+    lesson.still = last.still;
 }
 
 // AX2 (AX.5): whether the fight's last end (On: no flight ended in it) forbids another flight here. After `bound` the

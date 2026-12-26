@@ -216,10 +216,10 @@ struct FightLesson
 {
     bool closed = false;      // it ended alive or died: not split by running or a logout
     bool died = false;        // it ended in the bot's death
-    bool fled = false;        // AU3c: it had a flight (Store::fightTakes), a loss taught at the flight's take
+    bool fled = false;        // AU3c: lost at its last flight's take (LostAtTake), a loss taught there
     float startPct = 100.0f;  // the side's health as the fight began
     float lowestPct = -1.0f;  // its lowest health in the fight; below 0 when not known
-    float takePct = -1.0f;    // AU3c: the side's health at the flight's take; below 0 when not known
+    float takePct = -1.0f;    // AU3c: the side's health at that take; below 0 when not known
     // An ally beside the bot whose strength is not known (AU51a, AU51b: a striker the picture does not weigh at any
     // judgement of the fight; a group member or another player is a member)
     bool beside = false;
@@ -238,7 +238,7 @@ struct FightLesson
 
 // What the worth learns from (§3.9 part 1, AU.8): a fight closed alive or died, with no ally of unknown strength
 // beside the bot (AU51a: members beside it share the credit, LessonShare), outside an instance (AU.11) and with only
-// creatures among its enemies. A won fight (alive, no flight) also begun at LEARN_FROM_PCT or more, with its lowest
+// creatures among its enemies. A won fight (alive, not `fled`) also begun at LEARN_FROM_PCT or more, with its lowest
 // health known; a lost one (a death or a flight) from any start, when it cost LOSS_COST_MIN of the side's health or
 // more (PLAN's C_MIN, tuning: a leave that cost almost nothing teaches nothing)
 constexpr float LEARN_FROM_PCT = 90.0f;

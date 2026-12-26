@@ -574,6 +574,7 @@ void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::Fl
     store.stances.clear();
     store.fleeing = false;
     store.fightFlightEnd = AwarenessRules::KeptEnd(store.fightFlightEnd, end);
+    store.lastFlight.end = end;
     // AS13 (AS.29): every end the bot survives where the layer found ground opens the careful stretch at the take's
     // place; a flight taken in it raises danger once (the `Retreat danger` row: id the cause, amount the seconds from
     // the stretch's start to this take). No order ends here: callers read the danger (ReadAfterFlight)
@@ -800,13 +801,10 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     store->flightUnfightable = cause == FlightCause::Unfightable;
     store->flightTurnAskMs = nowMs;
     store->flightTurn = AwarenessRules::TargetAnswer{};
-    // AU3c: the fight's first take is what its lesson reads, the side's health and the leave's price of what stood
-    if (store->fightTakes.empty())
-    {
-        store->fightTakePct =
-            AwarenessRules::SidePct(bot->GetHealthPct(), store->fightPetShare, FightPetPct(bot, *store));
-        store->fightStill = store->fightAnswer.theirs;
-    }
+    // AU3c: what the fight's lesson reads, the side's health and the leave's price of what stood
+    AwarenessRules::NoteTake(
+        store->lastFlight, AwarenessRules::SidePct(bot->GetHealthPct(), store->fightPetShare, FightPetPct(bot, *store)),
+        store->fightAnswer.theirs);
     store->fleeing = true;
     store->fleeMapId = bot->GetMapId();
     store->fleeLastX = bot->GetPositionX();

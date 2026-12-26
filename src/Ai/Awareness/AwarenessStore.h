@@ -197,6 +197,7 @@ struct Store
     std::array<AwarenessRules::FightMember, AwarenessRules::FIGHT_MEMBERS_MAX> fightMembers{};
     std::array<std::uint64_t, AwarenessRules::FIGHT_MEMBERS_MAX> fightMemberGuids{};
     std::uint8_t fightMemberCount = 0;
+    std::uint8_t fightMembersStood = 0;  // AX2: who of them stood at the last tick (MemberFell)
     // AS.59: the side's health (the bot and the fight's pet) at the start and its lowest; the fight's pet, fixed at the
     // open (0: none), and its share of the side's maximum health then; the bot's own start and lowest, for the row
     float fightStartPct = 100.0f;
@@ -216,15 +217,14 @@ struct Store
     // AW17 (§3.10 parts 4, 5): the flight under way (its take to its end; the step runs while it holds, on the bot's
     // map thread), its clock, the two moments for AW58 (cleared at the end), the pets and guardians it holds passive,
     // and what the end row reads: the map, the yards walked from the last place, the health at the take and the lowest
-    // since. AU3c: the fight's first take, what its lesson reads: the side's health then and the leave's `theirs`
-    // (reset at an open that is not a flight's)
+    // since
     bool fleeing = false;
     // AX2: the places of this fight's takes (a fight that opens during a flight has that flight's) and the end it
     // remembers (KeptEnd; On: none ended yet); FlightClosed reads both
     std::vector<AwarenessRules::TakePlace> fightTakes;
     AwarenessRules::FlightOutcome fightFlightEnd = AwarenessRules::FlightOutcome::On;
-    float fightTakePct = -1.0f;
-    std::uint32_t fightStill = 0;
+    // AU3c, AX2: the fight's last flight, what its lesson reads (reset at an open that is not a flight's)
+    AwarenessRules::LastFlight lastFlight;
     AwarenessRules::FlightClock flight;
     AwarenessRules::FleeMoments moments;
     std::vector<EncounterHelpers::SavedMinionStance> stances;
