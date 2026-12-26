@@ -307,7 +307,6 @@ constexpr bool WalkFailed(DeadFacts const& facts)
     return facts.corpseWalkFailed || (facts.atBest && !facts.reclaimHere);
 }
 
-// The facts a walk of the dead that could not start or stalled is asked again with (Awareness::NextOfDeadWalkFailed).
 // Line 8's walk to look from the corpse
 constexpr bool IsLookWalk(DeadStep const& step)
 {
@@ -325,6 +324,7 @@ inline std::uint32_t HealerGrave(std::uint32_t kept, bool keptOnMap, std::uint32
     return kept && keptOnMap ? kept : nearest;
 }
 
+// The facts a walk of the dead that could not start or stalled is asked again with (Awareness::NextOfDeadWalkFailed).
 // AW50, Addendum 3: line 8's walk to look from the corpse is the look (the ghost looked from as near as it got): the
 // death has looked around and the walk has not failed; every other walk has
 inline DeadFacts AfterWalkFailed(DeadFacts facts, DeadStep const& last)
