@@ -5,11 +5,8 @@
  */
 
 // Standalone check of the room before a hand-in (src/Ai/World/Rpg/HandInRoomRules.h, questing WQ43): the slots a
-// reward takes, and over generated bags the invariant: afterwards the free slots cover the need, or nothing is
-// destroyed when the stacks that may go cannot cover it; no kept stack is chosen; the cheapest go first; nothing is
-// destroyed when room suffices. Since planner PN49 the kept stock (ItemWorthRules.h, KeptUnits and TakeKeptStack, the
-// marking the loot's space destroy reads too) is a kept stack: water within the stock target stays, cheap as it is.
-#include <algorithm>
+// reward takes, and over bags of what the item answer says of each stack (ItemAnswerRules.h) what the hand-in gives up:
+// as many stacks as slots are short or none, the cheapest first, never one loot could not push out too (CN.39).
 #include <cstdint>
 #include <iostream>
 #include <random>
@@ -17,6 +14,7 @@
 #include <vector>
 
 #include "HandInRoomRules.h"
+#include "ItemAnswerRules.h"
 #include "ItemWorthRules.h"
 
 namespace Room = Planner::HandInRoom;
@@ -53,160 +51,120 @@ void CheckSlots()
           "the slots short are those the free slots do not cover");
 }
 
-void CheckExamples()
+// One item in the bags: its stacks and what the answer knows of it
+struct Thing
 {
-    std::vector<Room::Stack> const bags = {{28, false}, {500, false}, {0, true}, {10, false}, {10, false}};
-    Check(Room::Victims(bags, 0).empty(), "nothing short: nothing destroyed");
-    std::vector<std::size_t> const one = Room::Victims(bags, 1);
-    Check(one == std::vector<std::size_t>{3}, "one short: the cheapest stack, of equal ones the earlier");
-    std::vector<std::size_t> const three = Room::Victims(bags, 3);
-    Check(three == std::vector<std::size_t>{3, 4, 0}, "three short: the three cheapest, cheapest first");
-    Check(Room::Victims(bags, 5).empty(), "more short than stacks that may go: nothing destroyed");
-    std::vector<Room::Stack> const kept = {{0, true}, {0, true}};
-    Check(Room::Victims(kept, 1).empty(), "kept stacks only: nothing destroyed (mutant: kept ignored)");
+    std::vector<std::uint32_t> stacks{};
+    std::vector<ItemAnswer::Claimed> claims{};
+    std::uint32_t vendor = 0;
+    bool untouchable = false;
+};
+
+using Candidates = std::vector<WorldTravel::SpaceCandidate>;
+using Victims = std::vector<std::size_t>;
+
+// The bags as RoomCandidates.cpp weighs a persistent bot's
+Candidates BagsOf(std::vector<Thing> const& things)
+{
+    Candidates bags;
+    for (Thing const& thing : things)
+    {
+        ItemAnswer::Input in;
+        for (std::uint32_t const stack : thing.stacks)
+            in.held.bags += stack;
+        in.claims = thing.claims;
+        in.offers[0] = {ItemAnswer::Outlet::Vendor, thing.vendor};
+        in.room.untouchable = thing.untouchable;
+        for (ItemAnswer::SlotWorth const& slot : ItemAnswer::WorthOfSlots(ItemAnswer::Decide(in), thing.stacks))
+            bags.push_back({slot.untouchable ? 0 : static_cast<std::uint32_t>(slot.copper), slot.untouchable});
+    }
+    return bags;
 }
 
-// The kept stock at a hand-in (planner PN49): the bags in their order, each stack kept when the room's own rule keeps
-// it or the kept units not yet met reach into it (ItemUse::KeptStacks on the game side)
-void CheckKeptStock()
+// As MakeRoomForHandIn picks
+Victims Given(Candidates const& bags, std::uint32_t slotsShort)
 {
-    WorldTravel::KeptStockFacts water;
-    water.Provision = true;
-    struct Slot
-    {
-        bool water;
-        std::uint32_t count;
-        std::uint64_t value;  // sell price times count: water sells 1 c each
-    };
-    auto const mark = [&water](std::vector<Slot> const& slots, std::uint32_t stockKeep)
-    {
-        std::uint32_t held = 0;
-        for (Slot const& slot : slots)
-            held += slot.water ? slot.count : 0;
-        std::uint32_t left = WorldTravel::KeptUnits(water, stockKeep, held);
-        std::vector<Room::Stack> stacks;
-        for (Slot const& slot : slots)
-            stacks.push_back({slot.value, slot.water && WorldTravel::TakeKeptStack(left, slot.count)});
-        return stacks;
-    };
-
-    // The live case hand-in-keeps-water: 2 water (2 c) within a stock of 40, one Okra (6 c), the rest kept
-    std::vector<Room::Stack> const live = mark({{true, 2, 2}, {false, 1, 6}}, 40);
-    Check(Room::Victims(live, 1) == std::vector<std::size_t>{1},
-          "kept stock: the junk goes, not the cheaper water within the stock (mutant: kept stock ignored)");
-    Check(Room::Victims(mark({{true, 2, 2}}, 40), 1).empty(),
-          "kept stock: water within the stock alone frees nothing, the hand-in ends as for other kept stacks");
-    // 55 water against a stock of 40: the stacks the 40 reach into stay, the third (15 c) goes before the junk
-    std::vector<Room::Stack> const surplus = mark({{true, 20, 20}, {true, 20, 20}, {true, 15, 15}, {false, 1, 30}}, 40);
-    Check(Room::Victims(surplus, 1) == std::vector<std::size_t>{2}, "kept stock: the water beyond the stock may go");
-    Check(Room::Victims(surplus, 2) == std::vector<std::size_t>{2, 3}, "kept stock: then the junk, never the stock");
-    Check(Room::Victims(mark({{true, 20, 20}, {true, 20, 20}, {false, 1, 30}}, 30), 1) == std::vector<std::size_t>{2},
-          "kept stock: a stack the kept units reach into stays whole");
+    std::vector<ItemAnswer::SlotWorth> stacks;
+    for (WorldTravel::SpaceCandidate const& candidate : bags)
+        stacks.push_back({.copper = candidate.Worth, .untouchable = WorldTravel::Stays(candidate)});
+    return ItemAnswer::SlotsToGive(stacks, slotsShort);
 }
 
-// What a hand-in may destroy, by what each stack is (ItemWorthRules.h, StaysInBags and StaysAtHandIn; the game side is
-// RoomCandidates.cpp): the reward takes the slot of junk, never of an upgrade, however little a vendor pays for it
-void CheckWhatStays()
+void CheckWhatGoes()
 {
-    using WorldTravel::RoomFacts;
-    using WorldTravel::SpaceCandidate;
-    using WorldTravel::StaysAtHandIn;
-    using WorldTravel::StaysInBags;
-    RoomFacts sold;
-    sold.Usable = true;
-    sold.VendorPrice = true;
-    auto const with = [&sold](bool RoomFacts::*fact)
-    {
-        RoomFacts facts = sold;
-        facts.*fact = true;
-        return facts;
-    };
-    Check(!StaysInBags(sold), "a thing a vendor buys may go");
-    Check(StaysInBags(with(&RoomFacts::OwnedQuestItem)), "an owned quest item stays");
-    Check(!StaysInBags(with(&RoomFacts::QuestItem)), "a quest item the bot does not own may go");
-    Check(StaysInBags(with(&RoomFacts::Tool)), "a profession's tool stays");
-    Check(StaysInBags(with(&RoomFacts::Bag)), "a bag stays");
-    Check(StaysInBags(with(&RoomFacts::Key)), "a key stays");
-    Check(StaysInBags(with(&RoomFacts::Hearthstone)), "the hearthstone stays");
-    Check(StaysInBags(with(&RoomFacts::Charter)), "a guild charter stays");
-    Check(StaysInBags(with(&RoomFacts::Conjured)), "a conjured thing the bot uses stays");
-    RoomFacts priceless = sold;
-    priceless.VendorPrice = false;
-    Check(StaysInBags(priceless), "a thing no vendor buys stays");
-    priceless.QuestItem = true;
-    Check(!StaysInBags(priceless), "an unowned quest item without a price may go");
-    RoomFacts conjured;
-    conjured.Conjured = true;
-    Check(!StaysInBags(conjured), "a conjured thing the bot cannot use may go, though no vendor buys it");
+    using ItemAnswer::Claim;
+    Thing const junk{.stacks = {1}, .vendor = 6};
 
-    // An upgrade a vendor pays 10 c for, gear for a later level worth 300, grey junk worth 500, in this order
-    SpaceCandidate const upgrade{WorldTravel::WORTH_PRICELESS, false, false};
-    SpaceCandidate const later{300, false, true};
-    SpaceCandidate const junk{500, false, false};
-    std::vector<Room::Stack> stacks;
-    for (SpaceCandidate const& candidate : {upgrade, later, junk})
-        stacks.push_back({candidate.Worth, StaysAtHandIn(candidate)});
-    Check(Room::Victims(stacks, 1) == std::vector<std::size_t>{2}, "the junk goes, not the upgrade or the later gear");
-    Check(Room::Victims(stacks, 2).empty(), "an upgrade and later gear alone make no room");
-    Check(StaysAtHandIn({0, true, false}), "a protected stack stays at a hand-in too");
+    // The live cases hand-in-keeps-water and hand-in-surplus-water
+    Thing const drink{.stacks = {2}, .claims = {{Claim::Provision, 40, 1}}, .vendor = 1};
+    Check(Given(BagsOf({drink, junk}), 1) == Victims{1}, "the junk goes, not the cheaper water within the stock");
+    Check(Given(BagsOf({drink}), 1).empty(), "water within the stock alone frees nothing");
+    Thing const surplus{.stacks = {20, 20, 15}, .claims = {{Claim::Provision, 40, 1}}, .vendor = 1};
+    Thing const dearer{.stacks = {1}, .vendor = 30};
+    Check(Given(BagsOf({surplus, dearer}), 1) == Victims{2}, "the water beyond the stock goes");
+    Check(Given(BagsOf({surplus, dearer}), 2) == Victims{2, 3}, "then the junk, never the stock");
+    Check(Given(BagsOf({surplus}), 2).empty(), "one spare stack makes no room for two slots: nothing goes");
+
+    // CN.39: gear for a later level has its price; a piece about to be worn has none
+    Thing const later{.stacks = {1}, .claims = {{Claim::GearLater, 1, 6000}}, .vendor = 200};
+    Thing const upgrade{.stacks = {1}, .claims = {{Claim::Gear, 1, 100}}, .vendor = 10};
+    Thing const ore{.stacks = {20}, .vendor = 400};
+    Thing const cloth{.stacks = {20}, .vendor = 250};
+    Check(Given(BagsOf({upgrade, later, ore}), 1) == Victims{1}, "the later piece goes before a stack worth more");
+    Check(Given(BagsOf({upgrade, later, cloth}), 1) == Victims{2}, "and outlasts a stack worth less");
+    Check(Given(BagsOf({later, junk}), 1) == Victims{1}, "junk goes before the later piece");
+    Check(Given(BagsOf({upgrade}), 1).empty(), "a piece to wear never goes");
+
+    Thing const quest{.stacks = {10}, .claims = {{Claim::Quest, 10}}};
+    Thing const stone{.stacks = {1}, .untouchable = true};
+    Check(Given(BagsOf({quest, stone, ore}), 1) == Victims{2} && Given(BagsOf({quest, stone, ore}), 2).empty(),
+          "a quest's units and an untouchable thing never go");
+
+    // A bot without possessions: its rule by usage prices an upgrade as priceless
+    Check(Given({{WorldTravel::WORTH_PRICELESS, false}, {500, false}, {0, true}}, 1) == Victims{1},
+          "nothing priceless and nothing protected goes");
 }
 
-// The invariant over generated bags
+// Over generated bags: what goes covers the need or is nothing, and the first to go is what loot would push out
 void CheckGenerated()
 {
     std::mt19937 rng(43);
     int bad = 0;
+    int loot = 0;
+    int gave = 0;
     for (int round = 0; round < 20000; ++round)
     {
-        std::size_t const n = rng() % 40;
-        std::vector<Room::Stack> bags(n);
+        Candidates bags(rng() % 40);
         std::size_t mayGo = 0;
-        for (Room::Stack& stack : bags)
+        for (WorldTravel::SpaceCandidate& stack : bags)
         {
-            stack.value = rng() % 6 == 0 ? 0 : rng() % 1000;
-            stack.kept = rng() % 4 == 0;
-            mayGo += stack.kept ? 0 : 1;
+            stack.Worth = rng() % 6 == 0 ? 0 : rng() % 7 == 0 ? WorldTravel::WORTH_PRICELESS : rng() % 1000;
+            stack.Protected = rng() % 4 == 0;
+            mayGo += stack.Protected || stack.Worth == WorldTravel::WORTH_PRICELESS ? 0 : 1;
         }
         std::uint32_t const needed = rng() % 6;
         std::uint32_t const free = rng() % 4;
         std::uint32_t const slotsShort = Room::SlotsShort(needed, free);
-        std::vector<std::size_t> const victims = Room::Victims(bags, slotsShort);
-        bool ok = true;
-        if (!slotsShort)
-            ok = victims.empty();
-        else if (mayGo < slotsShort)
-            ok = victims.empty();
-        else
-            ok = victims.size() == slotsShort && free + victims.size() >= needed;
-        std::vector<bool> chosen(n, false);
-        for (std::size_t i = 0; i < victims.size(); ++i)
-        {
-            ok = ok && victims[i] < n && !bags[victims[i]].kept && !chosen[victims[i]];
-            if (victims[i] < n)
-                chosen[victims[i]] = true;
-            ok = ok && (i == 0 || bags[victims[i - 1]].value <= bags[victims[i]].value);
-        }
-        if (!victims.empty())
-        {
-            std::uint64_t const dearest = bags[victims.back()].value;
-            for (std::size_t i = 0; i < n; ++i)
-                ok = ok && (chosen[i] || bags[i].kept || bags[i].value >= dearest);
-        }
+        Victims const victims = Given(bags, slotsShort);
+        bool ok = victims.size() == (mayGo < slotsShort ? 0 : slotsShort);
+        ok = ok && (victims.empty() || free + victims.size() >= needed);
+        for (std::size_t const at : victims)
+            ok = ok && !bags[at].Protected && bags[at].Worth != WorldTravel::WORTH_PRICELESS;
         bad += ok ? 0 : 1;
+        gave += victims.empty() ? 0 : 1;
+        loot += !victims.empty() && static_cast<std::int32_t>(victims[0]) != WorldTravel::LowestWorthVictim(bags);
     }
-    Check(bad == 0,
-          "generated bags: the victims cover the need or are none when they cannot, no kept stack, the "
-          "cheapest first, none when room suffices (" +
-              std::to_string(bad) + " of 20000 broke it)");
+    Check(bad == 0 && gave > 1000, "generated bags: the need is covered or nothing goes, and no kept stack (" +
+                                       std::to_string(bad) + " of 20000 broke it)");
+    Check(loot == 0,
+          "generated bags: the first to go is the one loot would push out (" + std::to_string(loot) + " differ)");
 }
 }  // namespace
 
 int main()
 {
     CheckSlots();
-    CheckExamples();
-    CheckKeptStock();
-    CheckWhatStays();
+    CheckWhatGoes();
     CheckGenerated();
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

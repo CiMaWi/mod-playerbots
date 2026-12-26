@@ -11,9 +11,10 @@ class ChatHandler;
 
 namespace ItemAnswer
 {
-// playerbots item answer <bot>: the new item answer beside what the old code answers for every item of the bot's bags
-// and bank (consolidation 4, CN20b): one TSV row per difference with its cause, in item-answer-<start>.tsv under the
-// logs folder. The old side refreshes its memos; the new reader writes nothing
+// playerbots item answer <bot>: the item answer beside the item usage for every item of the bot's bags and bank
+// (consolidation 4, CN20b): one TSV row per spare thing the usage sends to another outlet, with its cause, in
+// item-answer-<start>.tsv under the logs folder. What full bags give up left it with CN20e2: both destroys ask the
+// answer. The sale refreshes its memos; the reader writes nothing
 bool HandleAnswerCommand(ChatHandler* handler, char const* args);
 }  // namespace ItemAnswer
 

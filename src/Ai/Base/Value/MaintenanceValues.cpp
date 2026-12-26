@@ -9,6 +9,7 @@
 #include "BudgetValues.h"
 #include "ItemUsageValue.h"
 #include "Playerbots.h"
+#include "SellAction.h"
 
 bool CanMoveAroundValue::Calculate()
 {
@@ -41,7 +42,11 @@ bool ShouldSellValue::Calculate() { return AI_VALUE(uint8, "bag space") > 80; }
 
 bool CanSellValue::Calculate()
 {
-    // only what a vendor pays for counts (EC27): the bags are walked behind this value's 4 s cache
+    // only units the sale would sell count, and a vendor pays for them (EC27): the bags are walked behind this value's
+    // 4 s cache
+    if (botAI->KeepsPossessions())
+        return AuctionRules::SellTripWorthIt(SellAction(botAI).ReadSale().units);
+
     uint32 count = 0;
     for (ItemUsage usage : {ITEM_USAGE_VENDOR, ITEM_USAGE_AH})
         for (Item* item : AI_VALUE2(std::vector<Item*>, "inventory items", "usage " + std::to_string(usage)))

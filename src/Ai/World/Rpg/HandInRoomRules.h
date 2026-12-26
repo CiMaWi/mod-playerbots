@@ -7,27 +7,16 @@
 #ifndef _PLAYERBOT_HANDINROOMRULES_H
 #define _PLAYERBOT_HANDINROOMRULES_H
 
-#include <algorithm>
-#include <cstddef>
 #include <cstdint>
-#include <span>
-#include <vector>
 
 // questing WQ43 (WQ.49): room before a hand-in. When the rewards of a quest to hand in need more free slots than the
-// bot has, it destroys stacks until they fit, the stack worth least first, and never a kept one (ItemWorthRules.h,
-// StaysAtHandIn: what no destroy for room takes, an upgrade, gear for a later level). Pure: the bags as a list of
-// stacks and the slots the rewards take; no game object. tests/hand-in-room-selftest.cpp checks it
+// bot has, it destroys as many stacks as slots are short, those worth least of the ones loot may push out too
+// (RoomCandidates.h, ItemAnswer::SlotsToGive). Pure: the slots the rewards take; no game object.
+// tests/hand-in-room-selftest.cpp checks it
 namespace Planner
 {
 namespace HandInRoom
 {
-// One carried stack: its worth when given up (LootRoom::WorthOf) and whether it is kept
-struct Stack
-{
-    std::uint64_t value{0};
-    bool kept{false};
-};
-
 // The new slots one reward item takes: its units less what a stack the bot carries still holds (the carried units
 // are taken as packed in full stacks), in stacks of at most maxStack
 constexpr std::uint32_t SlotsFor(std::uint32_t count, std::uint32_t maxStack, std::uint32_t carried)
@@ -42,24 +31,6 @@ constexpr std::uint32_t SlotsFor(std::uint32_t count, std::uint32_t maxStack, st
 constexpr std::uint32_t SlotsShort(std::uint32_t needed, std::uint32_t free)
 {
     return needed > free ? needed - free : 0;
-}
-
-// The stacks to destroy for `slotsShort` slots, cheapest first (of equal value the earlier): none when nothing is
-// short, and none when the stacks that may go cannot cover it (the hand-in could not happen anyway). O(n log n)
-inline std::vector<std::size_t> Victims(std::span<Stack const> stacks, std::uint32_t slotsShort)
-{
-    std::vector<std::size_t> free;
-    if (!slotsShort)
-        return free;
-    for (std::size_t i = 0; i < stacks.size(); ++i)
-        if (!stacks[i].kept)
-            free.push_back(i);
-    if (free.size() < slotsShort)
-        return {};
-    std::stable_sort(free.begin(), free.end(),
-                     [&stacks](std::size_t a, std::size_t b) { return stacks[a].value < stacks[b].value; });
-    free.resize(slotsShort);
-    return free;
 }
 }  // namespace HandInRoom
 }  // namespace Planner

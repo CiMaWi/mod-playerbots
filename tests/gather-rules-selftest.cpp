@@ -2892,8 +2892,8 @@ void RoomCases()
     Gatherer const capped = BotWith(1, 1, 300);
     Gatherer learner = BotWith(1, 1, 1);
     learner.skills[2].max = 75;
-    double const cappedWorth = Gather::HideWorth(hide, capped);
-    double const learnerWorth = Gather::HideWorth(hide, learner);
+    double const cappedWorth = Gather::HideCopper(hide, capped);
+    double const learnerWorth = Gather::HideCopper(hide, learner);
     auto const lowest = static_cast<std::uint32_t>(std::ceil(cappedWorth)) + 1;
     Check(learnerWorth * 100.0 > lowest * 150.0,
           "room: the learner's skill point lifts the hide by half above the capped hide (" +
@@ -2909,21 +2909,110 @@ void RoomCases()
     stack.stacks = true;
     Check(Gather::JudgeHide(hide, capped, false, stack).take, "room: a hide that stacks onto a held one is skinned");
 
-    // A node's take: its material and its skill point, as the pass-by gate reads it (GatherPassBy::TakeWorth)
+    // A node's take: its material and its skill point, as the pass-by gate reads it (GatherPassBy::TakeCopper)
     Node herb;
     herb.skill = HERBALISM;
     herb.required = 1;
     herb.yields = {{2447, 1.0, 0, 10, 0}};
     Gatherer herbalist = BotWith(1, 1, 1);
     herbalist.skills[0].max = 75;
-    double const capWorth = Gather::NodeWorth(herb, BotWith(300, 1, 1));
-    double const herbWorth = Gather::NodeWorth(herb, herbalist);
+    double const capWorth = Gather::NodeCopper(herb, BotWith(300, 1, 1));
+    double const herbWorth = Gather::NodeCopper(herb, herbalist);
     auto const junk = static_cast<std::uint32_t>(std::floor(capWorth / 2.0));
     Check(Gather::TakeRoom(FullBags(junk, 50), capWorth) == RoomFor::PushOut,
           "room: a node's take pushes out junk worth a third of it");
     auto const worthier = static_cast<std::uint32_t>(std::ceil(herbWorth)) + 1;
     Check(Gather::TakeRoom(FullBags(worthier, 50), herbWorth) == RoomFor::None,
           "room: a node's take, skill point and all, pushes out nothing worth more");
+}
+
+// CN20e1: full bags weigh a take as the loot step weighs its loot, copper against copper, whatever the bot's need of
+// copper makes a value unit worth
+using CopperOf = double (*)(std::vector<Yield> const&, Gatherer const&);
+
+double HideTake(std::vector<Yield> const& yields, Gatherer const& bot)
+{
+    return Gather::HideCopper({10, yields, {}}, bot);
+}
+double NodeTake(std::vector<Yield> const& yields, Gatherer const& bot)
+{
+    Node node = NodeAt(1, MINING, 1, 0.0f, 0.0f, 300, 1.0f, 0);
+    node.yields = yields;
+    return Gather::NodeCopper(node, bot);
+}
+double WayTake(std::vector<Yield> const& yields, Gatherer const& bot)
+{
+    std::vector<Yield> wanted = yields;
+    for (Yield& yield : wanted)
+        yield.pathCopper = 1;  // the path lacks it, a vendor pays more
+    return Gather::WayKillCopper(CreatureAt(1, 0, 0, 10, 10, 300, wanted, wanted), bot);
+}
+// Negative control: the value units of before
+double ValueTake(std::vector<Yield> const& yields, Gatherer const& bot)
+{
+    return Gather::HideWorth({10, yields, {}}, bot);
+}
+
+// A bot at its skills' cap, so a take is worth its units alone
+Gatherer BotAtRates(float factor, float exchange)
+{
+    Gatherer bot = BotWith(300, 300, 300);
+    bot.rates.factor = factor;
+    bot.rates.exchange = exchange;
+    return bot;
+}
+
+bool VerdictIsTheLootSteps(CopperOf take, std::uint32_t times)
+{
+    std::mt19937 rng(SEED + 9);
+    std::uniform_int_distribution<std::uint32_t> units(1, 6);
+    std::uniform_int_distribution<std::uint32_t> price(2, 400);
+    std::uniform_int_distribution<std::uint32_t> victim(1, 2000);
+    int pushes = 0;
+    int refusals = 0;
+    for (int at = 0; at < 4000; ++at)
+    {
+        std::uint32_t const count = units(rng);
+        std::uint32_t const each = price(rng);
+        Gather::Room const room = FullBags(victim(rng), 50, at % 4 == 0);
+        WorldTravel::DestroyForSpaceInput loot;
+        loot.InInstance = room.pushOut.inInstance;
+        loot.LootWorth = count * each * times;
+        loot.VictimWorth = room.pushOut.victimWorth;
+        loot.MarginPercent = room.pushOut.marginPercent;
+        bool const takes = WorldTravel::ShouldDestroyFor(loot);
+        ++(takes ? pushes : refusals);
+        std::vector<Yield> const yields = {{2318, static_cast<double>(count), 0, each, 0}};
+        for (Gatherer const& bot : {BotAtRates(6.0f, 2.0f), BotAtRates(0.05f, 0.3f), BotAtRates(1.0f, 0.0f)})
+            if ((Gather::TakeRoom(room, take(yields, bot)) == RoomFor::PushOut) != takes)
+                return false;
+    }
+    return pushes > 0 && refusals > 0;
+}
+
+void RoomInCopperCases()
+{
+    Check(VerdictIsTheLootSteps(&HideTake, 1), "room: a hide gets the loot step's verdict, poor bot or rich");
+    Check(VerdictIsTheLootSteps(&NodeTake, 1), "room: a node gets the loot step's verdict, poor bot or rich");
+    Check(VerdictIsTheLootSteps(&WayTake, 2), "room: a kill's loot and hide get the loot step's verdict");
+    Check(!VerdictIsTheLootSteps(&ValueTake, 1), "room: control: value units give another verdict");
+
+    // A take worth only its skill point counts it, by the exchange; at an exchange of 0 it is worth nothing
+    Hide grey;
+    grey.creatureLevel = 10;
+    grey.yields = {{2318, 1.0, 0, 0, 0}};
+    Gatherer learner = BotWith(1, 1, 1);
+    learner.skills[2].max = 75;
+    double const atOne = Gather::HideCopper(grey, learner);
+    Check(atOne > 0.0 && Near(atOne, Gather::HideWorth(grey, learner)), "room: a skill point alone has a copper worth");
+    Check(Gather::TakeRoom(FullBags(static_cast<std::uint32_t>(atOne / 2.0), 50), atOne) == RoomFor::PushOut,
+          "room: and pushes out what is worth less");
+    learner.rates.exchange = 4.0f;
+    Check(Near(Gather::HideCopper(grey, learner), atOne / 4.0), "room: the exchange turns its value units into copper");
+    learner.rates.exchange = 0.0f;
+    Check(Gather::HideCopper(grey, learner) == 0.0, "room: no exchange, no copper for the skill point");
+    Node high = NodeAt(1, MINING, 200, 0.0f, 0.0f, 300, 1.0f, 500);
+    Check(Gather::NodeCopper(high, learner) == 0.0, "room: a node above the skill is no take");
 }
 
 // ---- Economy EC6a: the catch-up trip (CatchUpRules.h) ----
@@ -3924,6 +4013,7 @@ int main(int argc, char** argv)
     }
     HandCases();
     RoomCases();
+    RoomInCopperCases();
     PassCases();
     HeightAndRefusalCases();
     DownCases();

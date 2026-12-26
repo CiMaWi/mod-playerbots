@@ -13,8 +13,9 @@
 class NormalLootStrategy : public LootStrategy
 {
 public:
-    bool CanLoot(ItemTemplate const* proto, AiObjectContext* context) override
+    bool CanLoot(ItemTemplate const* proto, PlayerbotAI* botAI) override
     {
+        AiObjectContext* const context = botAI->GetAiObjectContext();
         // Identify the source of loot, loot it if the source is an item in the bots inventory
         LootObject lootObject = AI_VALUE(LootObject, "loot target");
         ObjectGuid lootGuid = lootObject.guid;
@@ -24,9 +25,8 @@ public:
         }
 
         // Otherwise, continue with the normal loot logic
-        std::ostringstream out;
-        out << proto->ItemId;
-        ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", out.str());
+        // One more unit than the bot carries: not the item answer's word, which is about the carried ones
+        ItemUsage const usage = ItemUsageValue::WithoutAnswer(botAI, std::to_string(proto->ItemId));
         return usage != ITEM_USAGE_NONE;
     }
 
@@ -36,9 +36,9 @@ public:
 class GrayLootStrategy : public NormalLootStrategy
 {
 public:
-    bool CanLoot(ItemTemplate const* proto, AiObjectContext* context) override
+    bool CanLoot(ItemTemplate const* proto, PlayerbotAI* botAI) override
     {
-        return NormalLootStrategy::CanLoot(proto, context) || proto->Quality == ITEM_QUALITY_POOR;
+        return NormalLootStrategy::CanLoot(proto, botAI) || proto->Quality == ITEM_QUALITY_POOR;
     }
 
     std::string const GetName() override { return "gray"; }
@@ -47,9 +47,9 @@ public:
 class DisenchantLootStrategy : public NormalLootStrategy
 {
 public:
-    bool CanLoot(ItemTemplate const* proto, AiObjectContext* context) override
+    bool CanLoot(ItemTemplate const* proto, PlayerbotAI* botAI) override
     {
-        return NormalLootStrategy::CanLoot(proto, context) ||
+        return NormalLootStrategy::CanLoot(proto, botAI) ||
                (proto->Quality >= ITEM_QUALITY_UNCOMMON && proto->Bonding != BIND_WHEN_PICKED_UP &&
                 (proto->Class == ITEM_CLASS_ARMOR || proto->Class == ITEM_CLASS_WEAPON));
     }
@@ -60,7 +60,7 @@ public:
 class AllLootStrategy : public LootStrategy
 {
 public:
-    bool CanLoot(ItemTemplate const* /*proto*/, AiObjectContext* /*context*/) override { return true; }
+    bool CanLoot(ItemTemplate const* /*proto*/, PlayerbotAI* /*botAI*/) override { return true; }
 
     std::string const GetName() override { return "all"; }
 };

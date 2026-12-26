@@ -75,8 +75,10 @@ std::vector<uint32_t> ListedOf(std::vector<uint32_t> const& counts, uint32_t use
         stack.item.materialUsed = used;
         stack.item.marked = marked;
     }
-    BankMail::ClaimPathUnits(bags, bank);
-    BankMail::ClaimMarkedUnits(bags, bank);
+    std::vector<BankMail::EntryStack> stacks =
+        BankMail::StacksOf(bags, bank, [](BankMail::KeepItemIn const&) { return true; });
+    BankMail::ShareOut(stacks, &BankMail::KeepItemIn::materialUsed, used);
+    BankMail::ShareOut(stacks, &BankMail::KeepItemIn::marked, marked);
     std::vector<uint32_t> listed;
     for (BankMail::BankItemIn const& stack : bags)
         listed.push_back(BankMail::StockUnits(stack.item));

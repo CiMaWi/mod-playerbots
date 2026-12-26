@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <unordered_set>
 #include <utility>
 
@@ -24,8 +25,8 @@
 #include "GlyphReader.h"
 #include "GuildBankStore.h"
 #include "GuildOrderBoard.h"
-#include "GuildTaskMgr.h"
 #include "Item.h"
+#include "ItemAnswerLive.h"
 #include "ItemDemand.h"
 #include "ItemUseIndex.h"
 #include "ItemUseKinds.h"
@@ -97,7 +98,7 @@ ItemUsage ItemUsageValue::Calculate()
     if (uint32 const ordered = Guilds::HeldForOrders(bot->GetGUID().GetCounter(), itemId))
     {
         uint32 const worn = bot->GetItemCount(itemId, false) - GuildBankStore::InBags(bot, itemId);
-        if (bot->GetItemCount(itemId, parsed.countBank) - worn <= ordered)
+        if (bot->GetItemCount(itemId, forStock) - worn <= ordered)
             return ITEM_USAGE_KEEP;
     }
 
@@ -123,10 +124,10 @@ ItemUsage ItemUsageValue::Calculate()
             return bot->GetItemCount(itemId, false) < material->used ? ITEM_USAGE_SKILL : ITEM_USAGE_KEEP;
 
         // The inputs of its queued crafts for sale and research casts are kept until those are made (economy EC63): an
-        // errand's vendor before its craft bought the ink. The auction label (",bank") does not ask: the post pass
-        // lists the units beyond them (AuctionVisit.cpp ListUnits). So are a town run's units and the parts it made
-        // for the path's next craft (ED5a)
-        if (!parsed.countBank &&
+        // errand's vendor before its craft bought the ink. The bank's sale stock (StockWord) does not ask: the post
+        // pass lists the units beyond them (AuctionVisit.cpp ListUnits). So are a town run's units and the parts it
+        // made for the path's next craft (ED5a)
+        if (!forStock &&
             (Planner::SaleCraftUnits(path, itemId) || BankMail::TownRunUnits(botAI->bankMail.townRun, itemId)))
             return ITEM_USAGE_KEEP;
 
@@ -137,12 +138,9 @@ ItemUsage ItemUsageValue::Calculate()
                         [itemId](SkillPath::Purchase const& need) { return need.item == itemId; }))
             return ITEM_USAGE_KEEP;
 
-        if (KeepsByCount(proto, path))
+        if (!forStock && KeepsByCount(proto, path))
         {
-            // The bank asks with its own units counted too, so its moves never change the answer (",bank", NR12a)
-            float stacks = parsed.countBank ? static_cast<float>(bot->GetItemCount(itemId, true)) /
-                                                  static_cast<float>(proto->GetMaxStackSize())
-                                            : CurrentStacks(proto);
+            float stacks = CurrentStacks(proto);
             if (stacks < 1)
                 return ITEM_USAGE_SKILL;  // Buy more.
             if (stacks <= KEPT_STACKS)
@@ -195,9 +193,6 @@ ItemUsage ItemUsageValue::Calculate()
         }
     }
 
-    if (bot->GetGuildId() && GuildTaskMgr::instance().IsGuildTaskItem(itemId, bot->GetGuildId()))
-        return ITEM_USAGE_GUILD_TASK;
-
     // Starters the bot can take stay in the bags and are used from there; the core deletes the
     // starting item on accept unless the quest also requires it, so they are never equipped.
     if (IsStartQuestItemUsefulFor(bot, proto))
@@ -233,13 +228,37 @@ ItemUsage ItemUsageValue::Calculate()
     if (!realMaster && Planner::WeaponToLearn(bot, proto))
         return ITEM_USAGE_KEEP;
 
-    // Gear the bank rule keeps for a later level, read from what the bot remembers (BankMail::RefreshCarriedKeeps):
+    // Gear the bank rule keeps for a later level, read from what the bot remembers (BankMail::ReadCarriedKeeps):
     // the only source of ITEM_USAGE_BANK, and no keep decision here. Never for a bot with a real master
     bool const keptForLater = !realMaster && BankMail::CarriedWorthEach(botAI, itemId);
 
     // Get item instance to check if it's soulbound
     Item* item = bot->GetItemByEntry(proto->ItemId);
     bool isSoulbound = item && item->IsSoulBound();
+
+    // What the item answer keeps is neither sold nor broken down (consolidation 4 CN20c): asked before each such word,
+    // about the carried units. A bot without possessions or with a real master keeps by the rules above. Of an entry it
+    // does not carry nothing is kept
+    bool const asks = item && asksAnswer && !realMaster && botAI->KeepsPossessions();
+    std::optional<ItemUsage> answered;
+    auto const keptByAnswer = [&]()
+    {
+        if (!asks)
+            return ITEM_USAGE_NONE;
+        if (!answered)
+            switch (ItemAnswer::LiveWordOf(botAI, itemId, static_cast<int32>(randomPropertyId)))
+            {
+                case ItemAnswer::Word::Keep:
+                    answered = ITEM_USAGE_KEEP;
+                    break;
+                case ItemAnswer::Word::KeepForLater:
+                    answered = ITEM_USAGE_BANK;
+                    break;
+                default:
+                    answered = ITEM_USAGE_NONE;
+            }
+        return *answered;
+    };
 
     if (!keptForLater && (proto->Class == ITEM_CLASS_ARMOR || proto->Class == ITEM_CLASS_WEAPON) &&
         botAI->HasSkill(SKILL_ENCHANTING) && proto->Quality >= ITEM_QUALITY_UNCOMMON && breaksDown())
@@ -255,7 +274,8 @@ ItemUsage ItemUsageValue::Calculate()
             (persistent || proto->Bonding == BIND_WHEN_PICKED_UP ||
              (proto->Bonding == BIND_WHEN_EQUIPPED && isSoulbound)) &&
             (!persistent || WorldTravel::DisenchantPays(DisenchantOutletOf(botAI, proto).worthEach,
-                                                        ItemWorth(proto, ITEM_USAGE_VENDOR, 1, 1.0f))))
+                                                        ItemWorth(proto, ITEM_USAGE_VENDOR, 1))) &&
+            keptByAnswer() == ITEM_USAGE_NONE)
             return ITEM_USAGE_DISENCHANT;
     }
 
@@ -323,6 +343,9 @@ ItemUsage ItemUsageValue::Calculate()
         }
     }
 
+    if (ItemUsage const kept = keptByAnswer(); kept != ITEM_USAGE_NONE)
+        return kept;
+
     // What is left is sold: at the auction house when it may be stock, else to a vendor that pays for it. An item no
     // vendor pays for may still be stock when the reference table values it (a made good such as a vellum, profession
     // coverage WPC32); the table is read only for those
@@ -343,6 +366,23 @@ ItemUsage ItemUsageValue::Calculate()
         return ITEM_USAGE_VENDOR;
 
     return ITEM_USAGE_NONE;
+}
+
+ItemUsage ItemUsageValue::WithoutAnswer(PlayerbotAI* botAI, std::string const& qualifier)
+{
+    ItemUsageValue value(botAI);
+    value.Qualify(qualifier);
+    value.asksAnswer = false;
+    return value.Calculate();
+}
+
+ItemUsage ItemUsageValue::StockWord(PlayerbotAI* botAI, std::string const& qualifier)
+{
+    ItemUsageValue value(botAI);
+    value.Qualify(qualifier);
+    value.asksAnswer = false;
+    value.forStock = true;
+    return value.Calculate();
 }
 
 bool ItemUsageValue::BeatsWornScore(float score, float wornScore)
@@ -376,7 +416,37 @@ InventoryResult ItemUsageValue::CanUseKnowing(Player const* bot, Item* item, uin
     return EQUIP_ERR_OK;
 }
 
-ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, int32 randomPropertyId, uint32 asKnown)
+namespace
+{
+// The other place on the body that takes an equal piece: a second ring, trinket or weapon. A two-hander in the main
+// hand does not count against a pair of one-handers, since the first of them replaces it
+std::optional<uint8> TwinSlot(Player const* bot, ItemTemplate const* proto, uint8 slot)
+{
+    switch (slot)
+    {
+        case EQUIPMENT_SLOT_FINGER1:
+            return EQUIPMENT_SLOT_FINGER2;
+        case EQUIPMENT_SLOT_FINGER2:
+            return EQUIPMENT_SLOT_FINGER1;
+        case EQUIPMENT_SLOT_TRINKET1:
+            return EQUIPMENT_SLOT_TRINKET2;
+        case EQUIPMENT_SLOT_TRINKET2:
+            return EQUIPMENT_SLOT_TRINKET1;
+        case EQUIPMENT_SLOT_MAINHAND:
+        case EQUIPMENT_SLOT_OFFHAND:
+            // Of the two-handers only those a Titan Grip wields get here
+            if (!bot->CanDualWield() || !(proto->InventoryType == INVTYPE_WEAPON ||
+                                          (proto->InventoryType == INVTYPE_2HWEAPON && bot->CanTitanGrip())))
+                return std::nullopt;
+            return slot == EQUIPMENT_SLOT_MAINHAND ? EQUIPMENT_SLOT_OFFHAND : EQUIPMENT_SLOT_MAINHAND;
+        default:
+            return std::nullopt;
+    }
+}
+}  // namespace
+
+ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, int32 randomPropertyId, uint32 asKnown,
+                                                 uint32* copies)
 {
     if (CanUseKnowing(bot, itemProto, asKnown) != EQUIP_ERR_OK)
         return ITEM_USAGE_NONE;
@@ -492,9 +562,10 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
         }
     }
 
-    for (uint8 i = 0; i < possibleSlots; i++)
+    // What the piece is for one place on the body
+    auto const usageAt = [&](uint16 place) -> ItemUsage
     {
-        Item* oldItem = bot->GetItemByPos(dest + i);
+        Item* oldItem = bot->GetItemByPos(place);
 
         // No item equipped: an unfit item fills the slot only for a stat that serves the spec, or when no stat
         // carries a weight (a white chest piece on a naked bot); one of only foreign stats stays in the bag
@@ -551,6 +622,23 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
         // Item is not better but current item is broken and new one is not: a broken worn item counts as none.
         if (shouldEquip && oldItemIsBroken && !itemIsBroken)
             return ITEM_USAGE_EQUIP;
+        return ITEM_USAGE_NONE;
+    };
+
+    for (uint8 i = 0; i < possibleSlots; i++)
+    {
+        uint16 const place = dest + i;
+        ItemUsage const usage = usageAt(place);
+        if (usage == ITEM_USAGE_NONE)
+            continue;
+        if (copies)
+        {
+            bool const oneOnly = needToCheckUnique || itemProto->ItemLimitCategory || itemProto->MaxCount == 1;
+            std::optional<uint8> const twin =
+                oneOnly ? std::nullopt : TwinSlot(bot, itemProto, static_cast<uint8>(place & 0xFF));
+            *copies = twin && usageAt((INVENTORY_SLOT_BAG_0 << 8) | *twin) != ITEM_USAGE_NONE ? 2 : 1;
+        }
+        return usage;
     }
     return ITEM_USAGE_NONE;
 }
@@ -639,7 +727,6 @@ bool ItemUsageValue::KeepsByCount(ItemTemplate const* proto, SkillPath::Path con
 ParsedItemUsage ItemUsageValue::GetItemIdFromQualifier()
 {
     ParsedItemUsage parsed;
-    parsed.countBank = qualifier.ends_with(BANK_COUNT_QUALIFIER);
 
     size_t const pos = qualifier.find(",");
     if (pos != std::string::npos)
@@ -775,8 +862,8 @@ uint32 ItemUsageValue::DisenchantSaleWorthEach(ItemTemplate const* proto)
     return yields.listed ? yields.outlet.worthEach : 0;
 }
 
-uint32 ItemUsageValue::ItemWorth(ItemTemplate const* proto, ItemUsage usage, uint32 count, float sellMultiplier,
-                                 uint32 keptWorthEach, uint32 useWorthEach, uint32 outletWorthEach)
+uint32 ItemUsageValue::ItemWorth(ItemTemplate const* proto, ItemUsage usage, uint32 count, uint32 keptWorthEach,
+                                 uint32 useWorthEach, uint32 outletWorthEach)
 {
     if (!proto)
         return 0;
@@ -785,7 +872,6 @@ uint32 ItemUsageValue::ItemWorth(ItemTemplate const* proto, ItemUsage usage, uin
     switch (usage)
     {
         case ITEM_USAGE_QUEST:
-        case ITEM_USAGE_GUILD_TASK:
             facts.Quest = true;
             break;
         case ITEM_USAGE_KEEP:
@@ -813,8 +899,8 @@ uint32 ItemUsageValue::ItemWorth(ItemTemplate const* proto, ItemUsage usage, uin
     // A starter is priceless only by its usage: one the bot does not own is an ordinary item (questing QU14)
     facts.Hearthstone = proto->ItemId == ITEM_HEARTHSTONE;
     return WorldTravel::ItemWorth(WorldTravel::ClassifyForSpace(facts), proto->SellPrice,
-                                  static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0)), count, sellMultiplier,
-                                  facts.LaterWorthEach, useWorthEach, outletWorthEach);
+                                  static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0)), count, facts.LaterWorthEach,
+                                  useWorthEach, outletWorthEach);
 }
 
 bool ItemUsageValue::IsItemUsefulForQuest(Player* player, ItemTemplate const* proto)
@@ -1412,4 +1498,11 @@ ItemUsage ItemUpgradeValue::Calculate()
         return QueryItemUsageForAmmo(proto);
 
     return ITEM_USAGE_NONE;
+}
+
+uint32 ItemUpgradeValue::WearableCopies(ItemTemplate const* proto, int32 randomPropertyId)
+{
+    uint32 copies = 1;
+    QueryItemUsageForEquip(proto, randomPropertyId, 0, &copies);
+    return copies;
 }

@@ -56,6 +56,7 @@
 #include "GuildOrderAsk.h"
 #include "GuildOrderBoard.h"
 #include "Item.h"
+#include "ItemAnswerLive.h"
 #include "ItemUsageValue.h"
 #include "Log.h"
 #include "MailVisit.h"
@@ -590,7 +591,7 @@ bool Tried(std::vector<uint32> const& tried, Item const* item)
 }
 
 // The next bag stack of the bot's auction stock not looked at on this visit: a stack whose own carried keep is auction
-// stock (AuctionStock, refreshed at the visit's first step; ListsStack). A stack another provider keeps is never
+// stock (AuctionStock, read at the visit's first step; ListsStack). A stack another provider keeps is never
 // listed, whatever its entry's other stacks are
 Item* NextStock(PlayerbotAI* botAI, Player* bot, std::vector<uint32> const& tried)
 {
@@ -670,49 +671,36 @@ bool CutRunCasts(PlayerbotAI* botAI, Player* bot, uint32 entry)
     return true;
 }
 
-// The units of a bag stack the visit lists (StockUnits): those beyond its claim of the kept skill path's use, claimed
-// over the entry's plain bag stacks as the keeps claim them (ClaimPathUnits), the stacks the visit already tried first;
-// the whole stack of an entry the path does not use (auction house WA7b). Read now, so a stack a craft used since the
-// keeps' refresh never gives up the path's units. The town run's units (TownRunUnits) are claimed the same way, the
-// larger of the two claims; the units the queued sale crafts take come on top (SaleCraftUnits), and those the visit's
-// sale orders would take beside the inputs they buy (EC40b, SaleInputs::HeldUnits). What came from the guild bank is
-// claimed beside them (guilds WGU2b, StockUnits); what is held for a guild order comes on top of all of them (WGU4c)
+// The units of a bag stack the visit lists: those beyond what the item answer keeps in the bags (KeptInBags), the
+// stacks the visit already tried holding the kept ones first (ListableUnits). Only the plain containers' stacks count.
+// The bank's units count for a material that waits for its skill (ServeFromBank). Read now, so a stack a craft used
+// since the keeps' refresh never gives up a kept unit
 uint32 ListUnits(PlayerbotAI* botAI, Item const* item, std::vector<uint32> const& tried)
 {
+    Player* const bot = botAI->GetBot();
+    uint32 const entry = item->GetEntry();
+    std::vector<ItemAnswer::ListedStack> bags;
+    uint32 inBags = 0;
+    FirstBagItem(
+        bot,
+        [&](Item* other)
+        {
+            Bag const* const held = other->GetContainer();
+            if (other->GetEntry() != entry || other->GetItemRandomPropertyId() != item->GetItemRandomPropertyId() ||
+                (held && held->GetTemplate()->SubClass != ITEM_SUBCLASS_CONTAINER))
+                return false;
+            bags.push_back({other->GetGUID().GetCounter(), other->GetCount(), other->GetBagSlot(), other->GetSlot()});
+            inBags += other->GetCount();
+            return false;
+        });
+    ItemAnswer::LiveReader reader(botAI, entry);
+    ItemAnswer::Reading reading = reader.ReadClaims({entry, item->GetItemRandomPropertyId()});
     SkillPath::Path const* const path = Planner::KeptPath(botAI);
-    SkillPath::Material const* const material = path ? SkillPath::MaterialOf(*path, item->GetEntry()) : nullptr;
-    uint32 const used =
-        std::max<uint32>(material ? material->used : 0, TownRunUnits(botAI->bankMail.townRun, item->GetEntry())) +
-        Planner::SaleCraftUnits(path, item->GetEntry()) +
-        SaleInputs::HeldUnits(botAI->bankMail.saleRun, item->GetEntry());
-    uint32 const guid = botAI->GetBot()->GetGUID().GetCounter();
-    uint32 const marked = std::max(GuildBankStore::Marked(guid, item->GetEntry()),
-                                   GuildOrderRules::OrderKeep(Guilds::HeldForOrders(guid, item->GetEntry()), used));
-    std::vector<BankItemIn> bags;
-    std::vector<BankItemIn> bank;
-    FirstBagItem(botAI->GetBot(),
-                 [&](Item* other)
-                 {
-                     Bag const* const held = other->GetContainer();
-                     if (other->GetEntry() != item->GetEntry() ||
-                         (held && held->GetTemplate()->SubClass != ITEM_SUBCLASS_CONTAINER))
-                         return false;
-                     BankItemIn& stack = bags.emplace_back();
-                     stack.bag = other->GetBagSlot();
-                     stack.slot = other->GetSlot();
-                     stack.item.itemGuid = other->GetGUID().GetCounter();
-                     stack.item.entry = other->GetEntry();
-                     stack.item.count = other->GetCount();
-                     stack.item.materialUsed = used;
-                     stack.item.marked = marked;
-                     return false;
-                 });
-    ClaimPathUnits(bags, bank, tried);
-    ClaimMarkedUnits(bags, bank, tried);
-    for (BankItemIn const& stack : bags)
-        if (stack.item.itemGuid == item->GetGUID().GetCounter())
-            return StockUnits(stack.item);
-    return 0;
+    SkillPath::Material const* const material = path ? SkillPath::MaterialOf(*path, entry) : nullptr;
+    if (material && bot->GetSkillValue(material->skill) < material->dueSkill)
+        ItemAnswer::ServeFromBank(reading.claims, reading.held, TownRunUnits(botAI->bankMail.townRun, entry));
+    uint32 const kept = ItemAnswer::KeptInBags(ItemAnswer::Decide(reading.AsInput()), inBags);
+    return ItemAnswer::ListableUnits(kept, std::move(bags), tried, item->GetGUID().GetCounter());
 }
 
 // A live listing's input and seller as the market simulation's AskOf and SellerOf build them (tests/
@@ -1702,6 +1690,7 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
     if (run.placed)
         return;
     run.orders.clear();
+    run.ownCasts.clear();
     std::shared_ptr<Recipes::RecipeIndex const> const recipes = Planner::CurrentRecipeIndex();
     if (!recipes || !visit.only.empty() || !botAI->KeepsPossessions() || botAI->bankMail.strengthTrip.on)
         return;
@@ -1754,7 +1743,7 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
             SkillPath::Material const* const material = path ? SkillPath::MaterialOf(*path, reagent.item) : nullptr;
             uint32 const claimed =
                 std::max<uint32>(material ? material->used : 0, TownRunUnits(botAI->bankMail.townRun, reagent.item)) +
-                Planner::SaleCraftUnits(path, reagent.item, recipe.spell);
+                Planner::SaleCraftUnits(path, reagent.item, recipe.spell) + SaleInputs::OwnCastUnits(run, reagent.item);
             uint32 const held = Guilds::OwnInBags(bot, reagent.item);
             reagents.push_back({reagent.item, reagent.count, held > claimed ? held - claimed : 0,
                                 CheapestUnitHere(index.Find(reagent.item), houseId, memory, now),
@@ -1772,9 +1761,17 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
             own.standing += lot != entry->offers.cheapest.end() ? AuctionRules::LotUnits(*lot) : 1;
         }
         uint32 const each = std::max<uint32>(recipe.productCount, 1);
-        own.held = bot->GetItemCount(recipe.product, true) +
-                   BankMail::UnitsOf(botAI->bankMail.mail.units, recipe.product) +
-                   SaleInputs::HeldCasts(reagents) * each;
+        own.held =
+            bot->GetItemCount(recipe.product, true) + BankMail::UnitsOf(botAI->bankMail.mail.units, recipe.product);
+        // M8-16: the inputs of the casts its spare units make for the asks stay too, whatever becomes of an order
+        std::vector<uint32> queued;
+        for (SaleInputs::Reagent const& reagent : reagents)
+            queued.push_back(Planner::SaleCraftUnits(path, reagent.item) -
+                             Planner::SaleCraftUnits(path, reagent.item, recipe.spell));
+        SaleInputs::HoldOwnCasts(run, reagents, queued,
+                                 SaleInputs::OwnCastsWanted(SaleInputs::HeldCasts(reagents),
+                                                            SaleInputs::OpenUnits(*entry, own), each, wait != 0));
+        own.held += SaleInputs::HeldCasts(reagents) * each;
         if (wait && SaleInputs::HeldCasts(reagents))
             continue;  // the bags hold the inputs of its one cast
 
@@ -1977,7 +1974,7 @@ VisitTurn ListNext(PlayerbotAI* botAI, Player* bot)
     // The bags may have changed since the trip was planned (or no trip planned it: the GM command); once per visit
     if (visit.tried.empty() && !visit.buying)
     {
-        RefreshCarriedKeeps(botAI);
+        ReadCarriedKeeps(botAI);
         if (std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current())
             BuildSaleOrders(botAI, bot, *index, static_cast<uint8>(house->houseId),
                             BuyListHere(botAI, bot, *index, static_cast<uint8>(house->houseId)), true);
@@ -2020,8 +2017,13 @@ VisitTurn ListNext(PlayerbotAI* botAI, Player* bot)
         {
             ++visit.held;
             ++visit.heldInBags;
-            MarkEntryTried(bot, item->GetEntry(), visit.tried);
-            AuctionMemory::Held(bot->GetGUID().GetCounter(), item->GetEntry());
+            // A reserved stack was never offered (consolidation 4 CN20g): no unsold step, and its sister stacks are
+            // still looked at (it is tried already)
+            if (listable)
+            {
+                MarkEntryTried(bot, item->GetEntry(), visit.tried);
+                AuctionMemory::Held(bot->GetGUID().GetCounter(), item->GetEntry());
+            }
             AuctionWords::Reason const reason = lists ? AuctionWords::Reason::Budget : ask.reason;
             WriteRow(bot, AuctionWords::Choice::Hold, reason, ask.ask, ask.floor, deposit, item->GetEntry(), 0,
                      notes.disenchant);
@@ -2084,6 +2086,7 @@ bool WriteAuctionEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, V
     if (end == VisitEnd::Done)
         botAI->bankMail.unspent.auction =
             AuctionLeft(bot->GetLevel(), visit.heldInBags > 0, !visit.posted && !purchases && visit.only.empty());
+    SaleInputs::EndVisit(botAI->bankMail.saleRun);
     visit = AuctionVisitData{};
     return false;
 }

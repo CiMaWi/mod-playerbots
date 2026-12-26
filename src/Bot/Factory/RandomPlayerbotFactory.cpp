@@ -732,7 +732,7 @@ void RandomPlayerbotFactory::CreateRandomBots()
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));    // Extra 100ms fixed delay for safety.
 
-        // Orphaned rows of every per-bot playerbots table (BotStores.h's list; guild tasks and the db store among them)
+        // Orphaned rows of every per-bot playerbots table (BotStores.h's list; the db store among them)
         BotStores::SweepPlayerbotsRows(characterDBName, botAccountIds);
 
         // Clean up orphaned records in character-related tables

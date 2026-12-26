@@ -283,11 +283,48 @@ inline bool HasCrafts(Run const& run)
                        [](Order const& order) { return !order.crafted && CastsOf(order) > 0; });
 }
 
-// The units of an item in the bags the orders' casts take, which a visit does not list before it buys the rest; none
-// once the stop crafted
+// M8-16: of the casts the spare units make, those the asks still want. openWithout: OpenUnits before these casts'
+// products count as held. waits: a craft cast once per wait
+inline std::uint32_t OwnCastsWanted(std::uint32_t ownCasts, std::uint32_t openWithout, std::uint32_t productsPerCast,
+                                    bool waits)
+{
+    std::uint32_t const each = std::max<std::uint32_t>(productsPerCast, 1);
+    std::uint32_t const casts = std::min<std::uint32_t>(ownCasts, openWithout / each + (openWithout % each ? 1u : 0u));
+    return waits ? std::min<std::uint32_t>(casts, 1) : casts;
+}
+
+// The inputs of those casts stay, less what the path's queue already claims of each for this recipe (queued, by
+// reagent)
+inline void HoldOwnCasts(Run& run, std::vector<Reagent> const& reagents, std::vector<std::uint32_t> const& queued,
+                         std::uint32_t casts)
+{
+    for (std::size_t i = 0; i < reagents.size(); ++i)
+    {
+        std::uint64_t const need = static_cast<std::uint64_t>(casts) * reagents[i].perCast;
+        std::uint64_t const claimed = i < queued.size() ? queued[i] : 0;
+        if (need > claimed)
+            run.ownCasts.push_back({reagents[i].item, static_cast<std::uint32_t>(need - claimed)});
+    }
+}
+
+// The own casts' claim ends with the visit: nobody crafts them before the path queues them. The orders' inputs stay
+// until the stop crafted
+inline void EndVisit(Run& run) { run.ownCasts.clear(); }
+
+inline std::uint32_t OwnCastUnits(Run const& run, std::uint32_t item)
+{
+    std::uint32_t units = 0;
+    for (HeldInput const& input : run.ownCasts)
+        if (input.item == item)
+            units += input.units;
+    return units;
+}
+
+// The units of an item in the bags the orders' casts and the crafter's own take, which a visit does not list before it
+// buys the rest; none once the stop crafted
 inline std::uint32_t HeldUnits(Run const& run, std::uint32_t item)
 {
-    std::uint64_t units = 0;
+    std::uint64_t units = run.placed ? 0 : OwnCastUnits(run, item);
     for (Order const& order : run.orders)
         for (OrderInput const& input : order.inputs)
             if (input.item == item && !run.placed)

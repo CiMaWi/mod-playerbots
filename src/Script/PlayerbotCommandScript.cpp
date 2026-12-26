@@ -37,7 +37,6 @@
 #include "FriendMgr.h"
 #include "GearSweep.h"
 #include "GroupPurposeMgr.h"
-#include "GuildTaskMgr.h"
 #include "ItemAnswerCommands.h"
 #include "ItemFightCommands.h"
 #include "ItemUseCommands.h"
@@ -307,7 +306,6 @@ public:
             {"exec", HandleExecCommand, SEC_GAMEMASTER, Console::Yes},
             {"do", HandleDoCommand, SEC_CONSOLE, Console::Yes},
             {"inspect", HandleInspectCommand, SEC_GAMEMASTER, Console::Yes},
-            {"gtask", HandleGuildTaskCommand, SEC_GAMEMASTER, Console::Yes},
             {"config", HandleConfigCommand, SEC_GAMEMASTER, Console::Yes},
             {"pmon", HandlePerfMonCommand, SEC_GAMEMASTER, Console::Yes},
             {"tickperf", HandleTickPerfCommand, SEC_PLAYER, Console::Yes},
@@ -491,11 +489,6 @@ public:
     static bool HandleRandomPlayerbotCommand(ChatHandler* handler, char const* args)
     {
         return RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(handler, args);
-    }
-
-    static bool HandleGuildTaskCommand(ChatHandler* handler, char const* args)
-    {
-        return GuildTaskMgr::HandleConsoleCommand(handler, args);
     }
 
     static bool HandlePerfMonCommand(ChatHandler* /*handler*/, char const* args)

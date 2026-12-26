@@ -10,7 +10,6 @@
 #include "CraftValue.h"
 #include "Event.h"
 #include "GuildBankStore.h"
-#include "GuildTaskMgr.h"
 #include "ItemUsageValue.h"
 #include "ItemVisitors.h"
 #include "PlayerbotMgr.h"
@@ -124,8 +123,6 @@ bool TradeStatusAction::Execute(Event event)
                 CraftData& craftData = AI_VALUE(CraftData&, "craft");
                 if (!craftData.IsEmpty() && craftData.IsRequired(itemId))
                     craftData.AddObtained(itemId, count);
-
-                GuildTaskMgr::instance().CheckItemTask(itemId, count, trader, bot);
             }
 
             for (std::map<uint32, uint32>::iterator i = takenItemIds.begin(); i != takenItemIds.end(); ++i)
@@ -308,9 +305,8 @@ bool TradeStatusAction::CheckTrade()
         item = trader->GetTradeData()->GetItem((TradeSlots)slot);
         if (item)
         {
-            std::ostringstream out;
-            out << item->GetTemplate()->ItemId;
-            ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", out.str());
+            // The word without the answer: the bot does not carry this unit yet
+            ItemUsage usage = ItemUsageValue::WithoutAnswer(botAI, std::to_string(item->GetTemplate()->ItemId));
             if ((botMoney && !item->GetTemplate()->BuyPrice) || usage == ITEM_USAGE_NONE)
             {
                 std::ostringstream out;

@@ -21,8 +21,8 @@
 #include "GatherRules.h"
 #include "Group.h"
 #include "GuildMgr.h"
-#include "GuildTaskMgr.h"
 #include "InventorySlots.h"
+#include "ItemAnswerLive.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
@@ -53,15 +53,13 @@ uint32 LootRoom::WorthOf(PlayerbotAI* botAI, Market::View const& market, ItemTem
                          bool soulbound)
 {
     Player* bot = botAI->GetBot();
-    AiObjectContext* context = botAI->GetAiObjectContext();
-    ItemUsage const usage = AI_VALUE2(ItemUsage, "item usage", proto->ItemId);
+    // Not the item answer's word: that a carried unit is kept does not make one more of it priceless
+    ItemUsage const usage = ItemUsageValue::WithoutAnswer(botAI, std::to_string(proto->ItemId));
     // The best buyer besides the vendor: the disenchanting, or a listing (dungeons WF12a)
     uint32 const disenchant =
         usage == ITEM_USAGE_DISENCHANT ? ItemUsageValue::DisenchantOutletOf(botAI, proto).worthEach : 0;
     uint32 const listing = soulbound ? 0 : Planner::MarketProceeds(market, proto->ItemId);
-    return ItemUsageValue::ItemWorth(proto, usage, count,
-                                     static_cast<float>(sRandomPlayerbotMgr.GetSellMultiplier(bot)),
-                                     BankMail::CarriedWorthEach(botAI, proto->ItemId),
+    return ItemUsageValue::ItemWorth(proto, usage, count, BankMail::CarriedWorthEach(botAI, proto->ItemId),
                                      ItemUse::DemandWorthEach(botAI, proto->ItemId), std::max(disenchant, listing));
 }
 
@@ -82,15 +80,16 @@ float NewSlotsFor(Player* bot, ItemPosCountVec const& dest)
 }
 
 // Full bags of a persistent bot: the lowest-worth item in a general slot it may give up (an index into items) and the
-// make-room rule's input for it, the loot's worth not yet set; NO_VICTIM when it keeps every item or destroys nothing
+// make-room rule's input for it, the loot's worth not yet set; NO_VICTIM when it keeps every item or destroys nothing.
+// reader: CarriedCandidates'
 int32 FindVictim(PlayerbotAI* botAI, AiObjectContext* context, std::vector<Item*>& items,
-                 WorldTravel::DestroyForSpaceInput& input)
+                 WorldTravel::DestroyForSpaceInput& input, ItemAnswer::LiveReader* reader = nullptr)
 {
     if (!TestConstraints::DestroysForSpace(botAI->testConstraints))
         return WorldTravel::NO_VICTIM;
 
     Player* bot = botAI->GetBot();
-    WorldTravel::RoomCandidates carried = WorldTravel::CarriedCandidates(botAI);
+    WorldTravel::RoomCandidates carried = WorldTravel::CarriedCandidates(botAI, reader);
     int32 const victim = WorldTravel::LowestWorthVictim(carried.stacks);
     if (victim == WorldTravel::NO_VICTIM)
         return victim;
@@ -137,11 +136,11 @@ void DestroyVictim(PlayerbotAI* botAI, AiObjectContext* context, Item* item, uin
 
 // Full bags of a persistent bot: destroys the lowest-worth item in a general slot when loot worth lootWorth beats it
 // (WorldTravel::ShouldDestroyFor) and records an Inventory event; true when a slot was freed
-bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWorth)
+bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWorth, ItemAnswer::LiveReader& reader)
 {
     std::vector<Item*> items;
     WorldTravel::DestroyForSpaceInput input;
-    int32 const victim = FindVictim(botAI, context, items, input);
+    int32 const victim = FindVictim(botAI, context, items, input, &reader);
     if (victim == WorldTravel::NO_VICTIM)
         return false;
     input.LootWorth = lootWorth;
@@ -177,9 +176,14 @@ bool MakeRoomForLoot(Player* bot, AiObjectContext* context, ItemTemplate const* 
     if (result != EQUIP_ERR_OK && result != EQUIP_ERR_INVENTORY_FULL)
         return false;
 
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+    ItemAnswer::LiveReader reader(botAI);
+    std::optional<uint32> const answered = WorldTravel::WorthOfLoot(reader, proto->ItemId, count);
+    // Loot no full bag would destroy again has no price in the answer: the item usage says what it is worth (CN.80)
     bool const soulbound = proto->Bonding == BIND_WHEN_PICKED_UP || proto->Bonding == BIND_QUEST_ITEM;
-    uint32 const worth = LootRoom::WorthOf(GET_PLAYERBOT_AI(bot), Planner::MarketView(), proto, count, soulbound);
-    if (DestroyForLoot(GET_PLAYERBOT_AI(bot), context, worth))
+    uint32 const worth =
+        answered ? *answered : LootRoom::WorthOf(botAI, Planner::MarketView(), proto, count, soulbound);
+    if (DestroyForLoot(botAI, context, worth, reader))
     {
         dest.clear();
         if (bot->CanStoreNewItem(INVENTORY_SLOT_BAG_0, NULL_SLOT, dest, proto->ItemId, count) == EQUIP_ERR_OK)
@@ -770,7 +774,8 @@ bool StoreLootAction::Execute(Event event)
         // Skip loot that isn't useful when bags are nearly full.
         else if (!IsRealPlayer(botAI->GetMaster()) && AI_VALUE(uint8, "bag space") > 80)
         {
-            ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", itemid);
+            // As in WorthOf: one more unit than the bot carries
+            ItemUsage const usage = ItemUsageValue::WithoutAnswer(botAI, std::to_string(itemid));
             bool const isUsefulItem =
                 proto->StartQuest || (usage != ITEM_USAGE_NONE && usage != ITEM_USAGE_VENDOR && usage != ITEM_USAGE_AH);
 
@@ -808,11 +813,6 @@ bool StoreLootAction::Execute(Event event)
             uint32 price = itemcount * proto->BuyPrice * sRandomPlayerbotMgr.GetBuyMultiplier(bot) + gold;
             if (price)
                 sRandomPlayerbotMgr.AddTradeDiscount(bot, master, price);
-
-            if (Group* group = bot->GetGroup())
-                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-                    if (ref->GetSource() != bot)
-                        GuildTaskMgr::instance().CheckItemTask(itemid, itemcount, ref->GetSource(), bot);
         }
 
         WorldPacket* packet = new WorldPacket(CMSG_AUTOSTORE_LOOT_ITEM, 1);
@@ -921,7 +921,7 @@ bool StoreLootAction::IsLootAllowed(uint32 itemid, PlayerbotAI* botAI)
     if (IsKeyForHuman(itemid, botAI))
         return false;
 
-    bool canLoot = lootStrategy->CanLoot(proto, context);
+    bool canLoot = lootStrategy->CanLoot(proto, botAI);
     // if (canLoot && proto->Bonding == BIND_WHEN_PICKED_UP && IsRealPlayer(botAI->GetMaster()))
     // canLoot = sPlayerbotAIConfig.IsInRandomAccountList(botAI->GetBot()->GetSession()->GetAccountId());
 

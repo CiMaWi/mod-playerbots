@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -769,13 +770,17 @@ struct RewardChoice
     std::uint32_t index{0};
     float score{0.0f};
     std::uint32_t price{0};
+    // What the item answer makes it worth; 0 where an upgrade is among the choices, so the score leads
+    std::uint64_t worth{0};
 };
 
-// The reward to take: the highest score, among equal ones the highest price, then the first; 0 with none admitted
+// The reward to take: the highest worth, among equal ones the highest score, then the highest price, then the first; 0
+// with none admitted
 inline std::uint32_t PickReward(std::vector<RewardChoice> const& choices)
 {
-    auto const best = std::max_element(choices.begin(), choices.end(), [](RewardChoice const& a, RewardChoice const& b)
-                                       { return a.score != b.score ? a.score < b.score : a.price < b.price; });
+    auto const best =
+        std::max_element(choices.begin(), choices.end(), [](RewardChoice const& a, RewardChoice const& b)
+                         { return std::tie(a.worth, a.score, a.price) < std::tie(b.worth, b.score, b.price); });
     return best == choices.end() ? 0 : best->index;
 }
 

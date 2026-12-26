@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,6 +32,7 @@
 #include "GoalModelLog.h"
 #include "GroupPurposeMgr.h"
 #include "InventorySlots.h"
+#include "ItemAnswerLive.h"
 #include "ItemUsageValue.h"
 #include "Log.h"
 #include "NewRpgInternal.h"
@@ -539,13 +541,19 @@ double EarnMinutes(GoalApply::StrengthRun const& run)
 
 // The earning's progress now (PLAN 3.6): the purse its part pays from, and what the goods the bot would sell fetch
 // (its item usage: an auction good at the better of a vendor's price and a listing's proceeds, a vendor good at the
-// vendor's price). Map thread; one pass over the bags, no query: at a lap's end and the earning's end only
+// vendor's price). Of a bot that keeps its possessions, only the units the item answer lets a seller take
+// (KeptInBags). Map thread; a pass over the bags and bank, no query: at a lap's end and the earning's end only
 double EarnProgress(PlayerbotAI* botAI, GoalApply::EarnRun const& earn)
 {
     Player* bot = botAI->GetBot();
     AiObjectContext* context = botAI->GetAiObjectContext();
     Market::View const market = MarketView();
     double goods = 0.0;
+    std::optional<ItemAnswer::LiveReader> reader;
+    if (botAI->KeepsPossessions())
+        reader.emplace(botAI);
+    // Of each item, the units a seller may still take
+    std::map<ItemAnswer::ItemKey, uint32> open;
     for (ItemUsage const usage : {ITEM_USAGE_VENDOR, ITEM_USAGE_AH})
         for (Item* item :
              AI_VALUE2(std::vector<Item*>, "inventory items", "usage " + std::to_string(static_cast<uint32>(usage))))
@@ -555,7 +563,20 @@ double EarnProgress(PlayerbotAI* botAI, GoalApply::EarnRun const& earn)
                 continue;
             double const each = usage == ITEM_USAGE_AH ? market.SaleOf(proto->ItemId, proto->SellPrice)
                                                        : static_cast<double>(proto->SellPrice);
-            goods += each * item->GetCount();
+            uint32 units = item->GetCount();
+            if (reader)
+            {
+                auto const [found, first] = open.try_emplace({proto->ItemId, item->GetItemRandomPropertyId()});
+                if (first)
+                {
+                    ItemAnswer::Reading const reading = reader->Read(found->first);
+                    ItemAnswer::Answer const answer = ItemAnswer::Decide(reading.AsInput());
+                    found->second = reading.held.bags - ItemAnswer::KeptInBags(answer, reading.held.bags);
+                }
+                units = std::min(units, found->second);
+                found->second -= units;
+            }
+            goods += each * units;
         }
     return Strength::Progress(Strength::EarnPurse(earn.scope, bot->GetMoney(), earn.reserve), goods);
 }
