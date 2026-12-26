@@ -24,7 +24,6 @@
 #include "GlyphReader.h"
 #include "GuildBankStore.h"
 #include "GuildOrderBoard.h"
-#include "GuildTaskMgr.h"
 #include "Item.h"
 #include "ItemDemand.h"
 #include "ItemUseIndex.h"
@@ -194,9 +193,6 @@ ItemUsage ItemUsageValue::Calculate()
             }
         }
     }
-
-    if (bot->GetGuildId() && GuildTaskMgr::instance().IsGuildTaskItem(itemId, bot->GetGuildId()))
-        return ITEM_USAGE_GUILD_TASK;
 
     // Starters the bot can take stay in the bags and are used from there; the core deletes the
     // starting item on accept unless the quest also requires it, so they are never equipped.
@@ -785,7 +781,6 @@ uint32 ItemUsageValue::ItemWorth(ItemTemplate const* proto, ItemUsage usage, uin
     switch (usage)
     {
         case ITEM_USAGE_QUEST:
-        case ITEM_USAGE_GUILD_TASK:
             facts.Quest = true;
             break;
         case ITEM_USAGE_KEEP:

@@ -50,12 +50,12 @@ enum class SpaceClass : uint8_t
     Sell,      // worth what a vendor pays now (later the auction or disenchant value)
     Use,       // an upgrade, consumable, reagent or ammo the bot uses: worth what it saves the bot
     Kept,      // gear the bank rule keeps for a later level (BankRules.h): worth its later worth
-    Priceless  // quest, guild task and kept items, upgrades, the hearthstone: never destroyed
+    Priceless  // quest and kept items, upgrades, the hearthstone: never destroyed
 };
 
 struct ItemFacts
 {
-    bool Quest = false;  // a quest item, a quest starter or a guild task item
+    bool Quest = false;  // a quest item or a quest starter
     bool Kept = false;   // kept on purpose (exact quest amount, stock to keep), or banked with its later worth unknown
     bool Hearthstone = false;
     bool Upgrade = false;         // an equipment upgrade

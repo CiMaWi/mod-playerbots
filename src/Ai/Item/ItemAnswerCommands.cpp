@@ -47,9 +47,9 @@ constexpr char const* HEADER =
     "bot\tclass\tlevel\tpath\tentry\tprop\tname\tbags\tbank\tmail\tusage\tsaleKeep\tbankKeep\tkeptStock\tclaims\t"
     "dim\told\tnew\tcause\n";
 
-constexpr std::array<std::string_view, 15> USAGE_WORDS = {"none",  "equip", "replace", "bad_equip",  "broken_equip",
-                                                          "quest", "skill", "use",     "guild_task", "disenchant",
-                                                          "ah",    "keep",  "vendor",  "ammo",       "bank"};
+constexpr std::array<std::string_view, 15> USAGE_WORDS = {"none",  "equip", "replace", "bad_equip", "broken_equip",
+                                                          "quest", "skill", "use",     "unknown",   "disenchant",
+                                                          "ah",    "keep",  "vendor",  "ammo",      "bank"};
 
 constexpr std::array<std::string_view, CLAIM_KINDS> CLAIM_WORDS = {
     "quest",  "provision", "ammo",  "reagent", "pet_food", "potion", "gear",       "gear_later", "recipe",
