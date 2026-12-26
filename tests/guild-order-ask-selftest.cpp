@@ -288,9 +288,15 @@ std::vector<BankMail::BankItemIn> Claimed(Rules const& r, World const& world, bo
         stack.item.marked = reader ? world.marks.at(entry) : std::max(world.marks.at(entry), keep);
         stack.item.ordered = reader ? keep : 0;
     }
-    BankMail::ClaimPathUnits(bags, bank);
-    BankMail::ClaimMarkedUnits(bags, bank);
-    BankMail::ClaimUnits(&BankMail::KeepItemIn::ordered, bags, bank, {});
+    for (uint32_t const entry : ENTRIES)
+    {
+        std::vector<BankMail::EntryStack> stacks =
+            BankMail::StacksOf(bags, bank, [entry](BankMail::KeepItemIn const& item) { return item.entry == entry; });
+        for (auto const units :
+             {&BankMail::KeepItemIn::materialUsed, &BankMail::KeepItemIn::marked, &BankMail::KeepItemIn::ordered})
+            if (!stacks.empty())
+                BankMail::ShareOut(stacks, units, stacks.front().item->item.*units);
+    }
     return bags;
 }
 

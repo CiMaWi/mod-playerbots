@@ -25,7 +25,6 @@ struct ParsedItemUsage
 {
     uint32 itemId = 0;
     int32 randomPropertyId = 0;
-    bool countBank = false;  // the qualifier ends in BANK_COUNT_QUALIFIER
 };
 enum ItemUsage : uint32
 {
@@ -37,7 +36,6 @@ enum ItemUsage : uint32
     ITEM_USAGE_QUEST = 5,
     ITEM_USAGE_SKILL = 6,
     ITEM_USAGE_USE = 7,
-    ITEM_USAGE_GUILD_TASK = 8,
     ITEM_USAGE_DISENCHANT = 9,
     ITEM_USAGE_AH = 10,
     ITEM_USAGE_KEEP = 11,
@@ -55,13 +53,18 @@ public:
 
     ItemUsage Calculate() override;
 
+    // The word by the usage's own rules, without the item answer, which speaks of the carried units only: for one more
+    // unit than the bot carries, for the answer's own reader, and for the compare command
+    static ItemUsage WithoutAnswer(PlayerbotAI* botAI, std::string const& qualifier);
+
     // The upgrade rule's comparison: a score replaces a worn item's when it is above that score times
     // EquipUpgradeThreshold; a worn score at or below 0 counts as an empty slot
     static bool BeatsWornScore(float score, float wornScore);
 
-    // "<entry>,<random property>,bank": the units the needed-by-count branch compares are the bags' and the bank's
-    // (the bank rule's question, needs and errands NR12a); sellers and buyers ask without it
-    static constexpr char const* BANK_COUNT_QUALIFIER = ",bank";
+    // The bank rule's question about a lot of its sale stock (needs and errands NR12a): what kind of thing it is, over
+    // the bags and the bank. It leaves out the item answer, the units kept by count (the reader takes those from the
+    // answer itself, BankRulesInput.cpp) and the units of sale crafts and the town run, which the listing leaves
+    static ItemUsage StockWord(PlayerbotAI* botAI, std::string const& qualifier);
     // The stacks the needed-by-count branch keeps carried (KeepsByCount)
     static constexpr uint32 KEPT_STACKS = 2;
     // The needed-by-count branch applies to the item (a bot without a real master; path: its kept skill path, null
@@ -69,13 +72,18 @@ public:
     bool KeepsByCount(ItemTemplate const* proto, SkillPath::Path const* path);
 
 protected:
-    // asKnown: a spell the bot is taken to know (CanUseKnowing)
-    ItemUsage QueryItemUsageForEquip(ItemTemplate const* proto, int32 randomPropertyId = 0, uint32 asKnown = 0);
+    // asKnown: a spell the bot is taken to know (CanUseKnowing). copies: set, when the piece is to be worn, to how many
+    // equal ones the bot would wear at once
+    ItemUsage QueryItemUsageForEquip(ItemTemplate const* proto, int32 randomPropertyId = 0, uint32 asKnown = 0,
+                                     uint32* copies = nullptr);
     ItemUsage QueryItemUsageForAmmo(ItemTemplate const* proto);
     ItemUsage QueryItemUsageForQuiver(ItemTemplate const* proto);
     ParsedItemUsage GetItemIdFromQualifier();
 
 private:
+    bool asksAnswer = true;  // false: WithoutAnswer, StockWord
+    bool forStock = false;   // StockWord
+
     bool IsItemUsefulForQuest(Player* player, ItemTemplate const* proto);
     bool IsStartQuestItemUsefulFor(Player* player, ItemTemplate const* proto);
     bool IsItemNeededForSkill(ItemTemplate const* proto);
@@ -108,14 +116,13 @@ public:
 
     // Slots of the smallest equipped bag; 0 while a bag slot is empty
     static uint32 SmallestBagSize(Player* bot);
-    // Worth in copper of count items with this usage (ItemWorthRules.h); sellMultiplier: what a vendor pays the bot
-    // per copper of sell price. Quest and kept items, upgrades and the hearthstone are priceless. A bank item
-    // (ITEM_USAGE_BANK) is worth keptWorthEach per item (BankMail::CarriedWorthEach), priceless while that is 0. A
-    // used item is worth useWorthEach per item (ItemUse::DemandWorthEach, WI9a), the old buy-or-sell worth while 0.
-    // A disenchant item (ITEM_USAGE_DISENCHANT) is worth outletWorthEach per item when that beats the vendor
-    // (DisenchantOutletOf).
-    static uint32 ItemWorth(ItemTemplate const* proto, ItemUsage usage, uint32 count, float sellMultiplier,
-                            uint32 keptWorthEach = 0, uint32 useWorthEach = 0, uint32 outletWorthEach = 0);
+    // Worth in copper of count items with this usage (ItemWorthRules.h). Quest and kept items, upgrades and the
+    // hearthstone are priceless. A bank item (ITEM_USAGE_BANK) is worth keptWorthEach per item
+    // (BankMail::CarriedWorthEach), priceless while that is 0. A used item is worth useWorthEach per item
+    // (ItemUse::DemandWorthEach, WI9a), the old buy-or-sell worth while 0. A disenchant item (ITEM_USAGE_DISENCHANT) is
+    // worth outletWorthEach per item when that beats the vendor (DisenchantOutletOf).
+    static uint32 ItemWorth(ItemTemplate const* proto, ItemUsage usage, uint32 count, uint32 keptWorthEach = 0,
+                            uint32 useWorthEach = 0, uint32 outletWorthEach = 0);
 
     // What an enchanter's disenchant of the item brings the bot (professions WR12): its expected yields at their
     // worth to the bot (what the skill path would pay for them, or a vendor's price); usedByPath: a yield is a
@@ -139,6 +146,8 @@ public:
     }
 
     ItemUsage Calculate() override;
+    // Of a piece this value answers to wear: how many equal ones the bot would wear at once, 1 or 2
+    uint32 WearableCopies(ItemTemplate const* proto, int32 randomPropertyId);
 
     uint32 asKnown = 0;  // the piece is judged as if the bot knew this spell (CanUseKnowing)
 };
