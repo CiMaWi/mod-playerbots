@@ -296,9 +296,24 @@ bool ReachHoldTargetAction::isUseful()
 
 bool ReachHoldTargetAction::Execute(Event event)
 {
-    // While its walk runs the turn stays here: an instant spell of a lower row would begin the fight
-    return ReachTargetAction::Execute(event) ||
-           ((refusal == Refusal::Duplicate || refusal == Refusal::Waiting) && bot->isMoving());
+    // The turn stays here also when no move was ordered: any lower row would begin the fight without the hold
+    if (ReachTargetAction::Execute(event))
+        return true;
+    switch (refusal)
+    {
+        case Refusal::Map:
+        case Refusal::Range:
+        case Refusal::Mesh:
+        case Refusal::NoLos:
+        case Refusal::Passenger:
+        case Refusal::NoHeight:
+        case Refusal::Here:
+            Awareness::HoldFoundNoWay(botAI);
+            break;
+        default:  // a passing one: the bot cannot move now, or its last move still runs
+            break;
+    }
+    return true;
 }
 
 ReachPartyMemberToHealAction::ReachPartyMemberToHealAction(PlayerbotAI* botAI)

@@ -129,6 +129,20 @@ FirstHold HoldToCome(PlayerbotAI* botAI)
     return hold;
 }
 
+void HoldFoundNoWay(PlayerbotAI* botAI)
+{
+    if (botAI && botAI->awareness)
+        botAI->awareness->promise.noWay = true;
+}
+
+Unit* PromisedTarget(PlayerbotAI* botAI)
+{
+    Store const* const store = botAI ? botAI->awareness.get() : nullptr;
+    if (!store || !store->promise || !HoldFirstRules::Stands(StateNow(botAI, store->promise)))
+        return nullptr;
+    return ObjectAccessor::GetUnit(*botAI->GetBot(), ObjectGuid(store->promise.target));
+}
+
 std::uint64_t PromisedHold(PlayerbotAI* botAI, std::uint32_t spell)
 {
     Store const* const store = botAI ? botAI->awareness.get() : nullptr;
@@ -165,7 +179,14 @@ void StepPromise(PlayerbotAI* botAI)
         return;
     // Without the hold the fight is none the bot takes
     if (Unit* const target = ObjectAccessor::GetUnit(*bot, ObjectGuid(promise.target)))
-        CombatTarget::LeaveAlone(botAI, target, REFUSED_LEAVE_MS);
+    {
+        // Without a way the next pick from here would promise the same again: left until the bot or the target has
+        // moved
+        if (promise.noWay)
+            CombatTarget::LeaveUnreached(botAI, target, "hold");
+        else
+            CombatTarget::LeaveAlone(botAI, target, REFUSED_LEAVE_MS);
+    }
     DropTargetAction drop(botAI);
     drop.Execute(Event());
 }

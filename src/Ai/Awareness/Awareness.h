@@ -395,6 +395,10 @@ struct FirstHold
     bool within = false;
 };
 FirstHold HoldToCome(PlayerbotAI* botAI);
+// The walk to the held one found no way: the promise is refused at the next step (StepPromise)
+void HoldFoundNoWay(PlayerbotAI* botAI);
+// The target of the promise while it stands, before and in the fight; null for none
+Unit* PromisedTarget(PlayerbotAI* botAI);
 // The creature this spell is promised to hold, before and in the fight; 0 for none
 std::uint64_t PromisedHold(PlayerbotAI* botAI, std::uint32_t spell);
 // The promise's step, once per AI update before the engine: its row at each change, the pet called off the held one,

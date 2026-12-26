@@ -11,6 +11,7 @@
 #include <iostream>
 #include <string>
 
+#include "EngineRules.h"
 #include "HoldFirstRules.h"
 
 namespace
@@ -66,6 +67,13 @@ void States()
     Check(With([](Facts& f) { f.heldTaken = true; }) == State::Refused, "another holds or fights it: refused");
     Check(With([](Facts& f) { f.castable = false; }) == State::Refused, "the spell cannot be cast: refused");
     Check(With([](Facts& f) { f.targetStands = false; }) == State::Over, "the target dead or changed: over");
+    Promise noWay = PROMISE;
+    noWay.noWay = true;
+    Check(StateOf(noWay, Before()) == State::Refused, "no way to the held one: refused");
+    Facts begun = Before();
+    begun.fights = true;
+    Check(StateOf(noWay, begun) == State::Kept, "no way to the held one, the fight begun: kept");
+    Check(!Made(noWay, Promise{TARGET, HELD, SPELL}, TARGET, false).noWay, "a new promise asks for the way anew");
     Check(With([](Facts&) {}, true) == State::Over, "the fight ended, the target alive: over");
     Check(With([](Facts& f) { f.holdOn = true; }, true) == State::Over, "the fight ended, the hold still on: over");
     // What would refuse it before the fight refuses nothing in it
@@ -146,6 +154,18 @@ void WhichAnswer()
     Check(!Made(Promise{}, Promise{}, TARGET, false), "a target taken without a hold: no promise");
 }
 
+// Until the neighbours come the scan lists the held one alone, and the bot must not turn on it
+void TheHeldOneIsLeft()
+{
+    using EngineRules::RefusedForControl;
+    Check(RefusedForControl(true, false, FreeEnemy(false, true, true), false),
+          "the promise stands, its target free and not yet in the scan: the held one is refused");
+    Check(!RefusedForControl(true, false, FreeEnemy(false, false, true), false),
+          "the promise over: the held one is the next target");
+    Check(!FreeEnemy(false, true, false), "the promise's target held too: no free enemy");
+    Check(FreeEnemy(true, false, false), "a free enemy in the scan: as before");
+}
+
 void Words()
 {
     Check(std::string(Word(State::Pending)) == "pending" && std::string(Word(State::Kept)) == "kept" &&
@@ -162,6 +182,7 @@ int main()
     EveryFact();
     Life();
     WhichAnswer();
+    TheHeldOneIsLeft();
     Words();
     std::cout << "hold-first: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

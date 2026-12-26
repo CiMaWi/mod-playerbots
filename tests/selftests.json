@@ -1157,7 +1157,8 @@
         {
             "file": "hold-first-selftest.cpp",
             "includes": [
-                "src/Ai/Awareness"
+                "src/Ai/Awareness",
+                "src/Bot/Engine"
             ],
             "success": "hold-first: \\d+ passed, 0 failed"
         },

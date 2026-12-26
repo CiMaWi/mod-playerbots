@@ -20,6 +20,7 @@ struct Promise
     std::uint64_t held = 0;
     std::uint32_t spell = 0;
     bool begun = false;  // the fight has begun since the promise was made
+    bool noWay = false;  // the walk to the held one found no way there
 
     constexpr explicit operator bool() const { return held != 0; }
 };
@@ -60,14 +61,15 @@ struct Facts
     bool castable = false;      // the bot can cast the spell, its range and sight aside, or has cast it at the held one
 };
 
-// No clock: a walk to the held one that gets nowhere ends by the engine's own drop (EngineRules::VICTIM_MS)
+// No clock: a walk to the held one that finds no way refuses the promise, one that gets nowhere ends by the engine's
+// own drop (EngineRules::VICTIM_MS)
 constexpr State StateOf(Promise const& promise, Facts const& facts)
 {
     if (!facts.targetStands || (promise.begun && !facts.fights))
         return State::Over;
     if (facts.holdOn || facts.fights)
         return State::Kept;
-    if (!facts.heldStands || facts.heldTaken || !facts.castable)
+    if (!facts.heldStands || facts.heldTaken || !facts.castable || promise.noWay)
         return State::Refused;
     return State::Pending;
 }
@@ -75,6 +77,10 @@ constexpr State StateOf(Promise const& promise, Facts const& facts)
 // While the promise stands, the held one is judged as a marked unit by the hold's rule (ControlRules::HoldDue), also
 // before it fights, and the bot's pet leaves it alone
 constexpr bool Stands(State state) { return state == State::Pending || state == State::Kept; }
+
+// The fight has a free enemy (EngineRules::RefusedForControl) also while the promise stands and its target is free: the
+// neighbours come about 2 s after the hold, and until then the attackers scan lists the held one alone
+constexpr bool FreeEnemy(bool scanned, bool stands, bool targetFree) { return scanned || (stands && targetFree); }
 
 constexpr char const* Word(State state)
 {
