@@ -18,6 +18,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Item.h"
+#include "LootObjectStack.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -126,12 +127,22 @@ bool SceneOpen(Player* bot, uint32 questId, bool eventOnly)
     return open;
 }
 
-// How a scene that is not open any more ended: `played`, its part done and the rest of the quest not
-char const* EndWord(QuestStatus status)
+// Whether the bot may turn to this loot now; no loot named: whether it may look for one (planner PQ18)
+bool LootsBesideScene(PlayerbotAI* botAI, ObjectGuid loot)
 {
-    if (status == QUEST_STATUS_COMPLETE)
-        return "ready";
-    return status == QUEST_STATUS_INCOMPLETE ? "played" : "failed";
+    Player* const bot = botAI->GetBot();
+    Creature* const giver = ObjectAccessor::GetCreature(*bot, botAI->rpgMemos.scene.giver);
+    Planner::QuestGuard::LootSeen seen;
+    seen.object = loot.IsGameObject();
+    seen.present = giver && giver->IsInWorld() && giver->IsAlive();
+    if (seen.present)
+    {
+        seen.attacked = !giver->getAttackers().empty();
+        seen.yards = bot->GetDistance(giver);
+        WorldObject const* const target = loot ? ObjectAccessor::GetWorldObject(*bot, loot) : nullptr;
+        seen.lootYards = target ? giver->GetDistance(target) : 0.0f;
+    }
+    return Planner::QuestGuard::MayLoot(seen);
 }
 }  // namespace
 
@@ -160,6 +171,12 @@ void QuestGuard::Begin(PlayerbotAI* botAI, Quest const* quest, ObjectGuid giver)
     QuestSceneMemo& scene = botAI->rpgMemos.scene;
     scene = {quest->GetQuestId(),   giver,          std::move(foes), EndOf(bot, *record, giver.GetEntry()),
              quest->GetSrcItemId(), {now, now, now}};
+    // A chest, vein or herb picked before is let go: the stack offers none while the scene runs
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    if (Value<LootObject>* const loot = context->GetValue<LootObject>("loot target");
+        loot->Get().guid.IsGameObject() &&
+        !context->GetValue<LootObjectStack*>("available loot")->Get()->HasInteraction())
+        loot->Set(LootObject());
     Trace(bot, "scene", "begin", 0.0f, scene.quest, {{"entry", static_cast<float>(giver.GetEntry())}});
 }
 
@@ -170,7 +187,18 @@ float QuestSceneMultiplier::GetValue(Action* action)
     if (!action || !botAI->rpgMemos.scene.quest)
         return 1.0f;
     std::string const name = action->getName();
-    return name.starts_with("new rpg ") || name == "attack anything" ? 0.0f : 1.0f;
+    if (name.starts_with("new rpg ") || name == "attack anything" || name == "add loot" || name == "add chest loot" ||
+        name == "add gathering loot")
+        return 0.0f;
+    // The loot stands above the guard (6 to 8 against 5.5): held, it leaves the turn to it
+    ObjectGuid loot;
+    if (name == "loot")
+        loot = AI_VALUE(LootObject, "nearest loot").guid;
+    else if (name == "move to loot" || name == "open loot")
+        loot = AI_VALUE(LootObject, "loot target").guid;
+    else if (name != "add all loot")
+        return 1.0f;
+    return LootsBesideScene(botAI, loot) ? 1.0f : 0.0f;
 }
 
 Unit* GuardQuestSceneAction::FoeOf(Creature* giver) const
@@ -272,15 +300,21 @@ bool GuardQuestSceneAction::Execute(Event /*event*/)
         seen.follows = scene.end != WorldPosition() && Follows(giver, bot);
         scene.x = giver->GetPositionX();
         scene.y = giver->GetPositionY();
+        scene.yards = seen.yards;
     }
+    bool const died = giver && !giver->IsAlive();
     Act const act = Planner::QuestGuard::Verdict(scene.run, seen, now);
     if (scene.run.movedAt == now)
         Planner::NoteProgress(botAI);
     switch (act)
     {
         case Act::Done:
-            End(EndWord(bot->GetQuestStatus(scene.quest)), seen.yards);
+        {
+            QuestStatus const status = bot->GetQuestStatus(scene.quest);
+            End(Planner::QuestGuard::EndWord(status == QUEST_STATUS_COMPLETE, status == QUEST_STATUS_INCOMPLETE, died),
+                scene.yards);
             return true;
+        }
         case Act::Lost:
         {
             // Lost as often as any give-up, the quest is left (QuestLogRules.h GIVE_UP_LIMIT); not once its event came
@@ -288,7 +322,7 @@ bool GuardQuestSceneAction::Execute(Event /*event*/)
             if (!quest || !quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT) ||
                 SceneOpen(bot, scene.quest, true))
                 QuestFailRecord::Note(bot, scene.quest, SCENE_LOST, 0);
-            End(giver && !giver->IsAlive() ? "died" : "lost", seen.yards);
+            End(died ? "died" : "lost", scene.yards);
             return true;
         }
         case Act::Defend:

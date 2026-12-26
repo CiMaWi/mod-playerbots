@@ -24,6 +24,7 @@
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "PvpCover.h"
+#include "RpgMemos.h"
 #include "Spell.h"
 #include "Steering.h"
 #include "Timer.h"
@@ -909,12 +910,15 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
     bool nearestOwnKill = false;
     std::optional<uint32> freeSlots;       // read once, and only when a target was left for room
     std::optional<WorldPvp::Cover> cover;  // World PvP WP67b: read once, for the first target the bot would walk to
+    // While the bot guards a quest's giver it takes no chest, vein or herb (planner PQ18); their marks stay
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    bool const guards = botAI && botAI->rpgMemos.scene.quest;
 
     for (LootTargetList::iterator i = availableLoot.begin(); i != availableLoot.end();)
     {
         ObjectGuid guid = i->guid;
 
-        if (!i->IsReady())
+        if (!i->IsReady() || (guards && guid.IsGameObject()))
         {
             ++i;
             continue;
@@ -956,7 +960,6 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
         // Loot beside a player the bot keeps away from stays there, unless the bot stands at it
         if (distance > INTERACTION_DISTANCE)
         {
-            PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
             if (!cover)
                 cover = WorldPvp::LookForCover(botAI);
             if (WorldPvp::Covers(*cover, bot, worldObj) && !Steering::HeldByThreat(botAI, false))

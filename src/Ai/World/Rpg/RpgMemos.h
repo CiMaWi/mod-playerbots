@@ -29,6 +29,7 @@ struct QuestSceneMemo
     Planner::QuestGuard::Run run;
     float x{0.0f};  // where the giver stood at the last look
     float y{0.0f};
+    float yards{0.0f};  // the bot to the giver at the last look
     uint32 rousedAt{0};
 };
 

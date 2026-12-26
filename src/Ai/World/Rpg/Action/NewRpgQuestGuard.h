@@ -45,7 +45,7 @@ private:
     void End(char const* reason, float yards);
 };
 
-// While a scene runs the RPG's own actions and the grind's pick wait
+// While a scene runs the RPG's own actions and the grind's pick wait, and the loot as QuestGuard::MayLoot says
 class QuestSceneMultiplier : public Multiplier
 {
 public:
