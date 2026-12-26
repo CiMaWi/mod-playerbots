@@ -2256,6 +2256,16 @@
             "success": "counterexamples: 0[\\s\\S]*steering-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "steering-room-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "counterexamples: 0[\\s\\S]*steering-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "fight-cover-selftest.cpp",
             "includes": [
                 "src/Ai/Steering"

@@ -31,10 +31,16 @@ constexpr std::size_t UNITS_MAX = 32;                      // the near picture's
 constexpr std::size_t LIST_MAX = 32;                       // the sources' entries
 constexpr std::size_t ENTRIES_MAX = LIST_MAX + UNITS_MAX;  // with one default per unit
 constexpr std::size_t RANKS_MAX = 24;                      // CF13b (FP5): 16 ranks, room for awareness-3's rows
-constexpr std::size_t DIRECTIONS = 24;
-constexpr std::size_t CANDIDATES = DIRECTIONS + 1;
-constexpr std::size_t STANDING = DIRECTIONS;          // the candidate index of standing
-constexpr std::size_t GROUND_TESTS_MAX = DIRECTIONS;  // all: invariant 2 then holds over every candidate
+constexpr std::size_t DIRECTIONS = 24;                     // the angles in the plane
+// A candidate is an entry of a step's list of moves (Input::candidates of them), on land one per direction. The arrays
+// have room for CANDIDATES_MAX; standing has the index after the last. The selftest builds it with a larger one too
+#ifndef STEERING_CANDIDATES_MAX
+#define STEERING_CANDIDATES_MAX 24
+#endif
+constexpr std::size_t CANDIDATES_MAX = STEERING_CANDIDATES_MAX;
+constexpr std::size_t STANDING = CANDIDATES_MAX;
+constexpr std::size_t CANDIDATES = CANDIDATES_MAX + 1;
+static_assert(CANDIDATES_MAX >= DIRECTIONS, "every direction is a candidate on land");
 constexpr std::size_t INTERVALS = 6;
 constexpr float HORIZON_SECONDS = 3.0f;
 constexpr float INTERVAL_SECONDS = HORIZON_SECONDS / INTERVALS;
@@ -58,9 +64,10 @@ constexpr std::uint32_t SIGHT_RECHECK_MS = 500;  // AT1b: the engine's sight of 
 constexpr float RANK_TOLERANCE_YARDS = 0.25f;
 constexpr float HOLD_YARDS = 1.0f;  // §6.5: how much worse the held last direction may be at a rank broken anyway
 // The commitment (AV.13): a heading is kept this long against a turn of more than COMMIT_FREE_STEPS directions (30
-// degrees), times 0.7 to 1.4 by the bot's number (CommitMs); beyond 1.5 s the ranges break. It ends at once by what the
-// heading meets within COMMIT_LOOK_SECONDS
-constexpr std::uint32_t COMMIT_MS = 800;
+// degrees), by the bot's skill (CommitMs); beyond 1.5 s the ranges break. It ends at once by what the heading meets
+// within COMMIT_LOOK_SECONDS
+constexpr std::uint32_t COMMIT_WORST_MS = 1200;
+constexpr std::uint32_t COMMIT_BEST_MS = 500;
 constexpr std::size_t COMMIT_FREE_STEPS = 2;
 constexpr float COMMIT_LOOK_SECONDS = 0.6f;
 constexpr float KEPT_YARDS = 0.001f;  // a break this small is float noise: the entry is kept
@@ -76,6 +83,7 @@ static_assert(FLEE_INTERVALS >= 1 && FLEE_INTERVALS <= INTERVALS, "the look-ahea
 
 constexpr float TWO_PI = 6.28318531f;
 constexpr std::uint8_t NO_DIRECTION = 0xFF;
+static_assert(CANDIDATES_MAX < 0xFE, "a candidate is held in a byte, beside NO_DIRECTION and NO_MOVE_YET");
 constexpr std::int8_t NO_UNIT = -1;
 constexpr std::uint8_t DEFAULT_SOURCE = 0xFF;  // the source value of the layer's own entries
 constexpr std::uint8_t NO_RANK = 0xFF;
@@ -145,6 +153,7 @@ enum class Mutant : std::uint8_t
     CommitIntoFresh,
     CommitOverStanding,
     CommitInFlight,
+    CommitSkillSwapped,
     FleeIntoWall,
     OrderRefused,    // SteeringSourceRules.h: a hide refuses an order
     OrderIsNoWalk,   // SteeringSourceRules.h: only Raw::Move counts as a walk
@@ -191,14 +200,47 @@ constexpr float DirectionCos(std::size_t k)
     return COS_15[24 - k];
 }
 
-inline Point Direction(std::size_t candidate)
+inline Point Direction(std::size_t direction)
 {
-    if (candidate >= DIRECTIONS)
+    if (direction >= DIRECTIONS)
         return {};
-    return {DirectionCos(candidate), DirectionCos(candidate + 18)};
+    return {DirectionCos(direction), DirectionCos(direction + 18)};
 }
 
-inline float DirectionAngle(std::size_t candidate) { return static_cast<float>(candidate) * (TWO_PI / DIRECTIONS); }
+inline float DirectionAngle(std::size_t direction) { return static_cast<float>(direction) * (TWO_PI / DIRECTIONS); }
+
+inline std::size_t NearestDirection(float angle)
+{
+    return static_cast<std::size_t>(std::lround(angle / (TWO_PI / DIRECTIONS))) % DIRECTIONS;
+}
+
+// The direction a candidate moves along: on land its own index; standing has none (Direction gives no way for it)
+inline std::size_t DirectionOf(std::size_t candidate) { return candidate; }
+
+inline float AngleOf(std::size_t candidate) { return DirectionAngle(DirectionOf(candidate)); }
+
+// A set of directions, or of candidates
+class DirectionSet
+{
+public:
+    void Add(std::size_t k) { words[k / 32] |= 1u << (k % 32); }
+    bool Has(std::size_t k) const { return words[k / 32] & (1u << (k % 32)); }
+    bool Any() const
+    {
+        return std::any_of(words.begin(), words.end(), [](std::uint32_t word) { return word != 0; });
+    }
+    DirectionSet Without(DirectionSet const& other) const
+    {
+        DirectionSet left = *this;
+        for (std::size_t i = 0; i < words.size(); ++i)
+            left.words[i] &= ~other.words[i];
+        return left;
+    }
+    bool operator==(DirectionSet const&) const = default;
+
+private:
+    std::array<std::uint32_t, (CANDIDATES_MAX + 31) / 32> words{};
+};
 
 enum class Side : std::uint8_t
 {
@@ -588,7 +630,7 @@ struct Bot
 struct Memory
 {
     bool started = false;
-    std::uint8_t lastDirection = NO_DIRECTION;
+    std::uint8_t lastDirection = NO_DIRECTION;  // the candidate last ordered
     bool broken = false;  // the no-progress clock: the highest broken rank, its depth, when it last improved
     std::uint8_t worstRank = 0;
     float refDepth = 0.0f;
@@ -605,9 +647,10 @@ struct Input
     Unit const* chased = nullptr;    // VP28: one of the units as a late entry has it; every other entry has it as it is
     Entry const* entries = nullptr;  // the list, lapsed by the caller
     std::size_t entryCount = 0;
-    std::uint8_t defaultRank = 0;       // set it to Steering::Rank::DefaultKeepOut: 0 is the top rank
-    std::uint8_t dangerRank = NO_RANK;  // Steering::Rank::FightDanger: harmful ground ends a commitment
-    std::uint32_t commitMs = 0;         // how long a heading is kept (CommitMs); 0: no commitment
+    std::uint8_t defaultRank = 0;         // set it to Steering::Rank::DefaultKeepOut: 0 is the top rank
+    std::uint8_t dangerRank = NO_RANK;    // Steering::Rank::FightDanger: harmful ground ends a commitment
+    std::uint32_t commitMs = 0;           // how long a heading is kept (CommitMs); 0: no commitment
+    std::size_t candidates = DIRECTIONS;  // the moves to choose from, beside standing; at most CANDIDATES_MAX
     Memory memory;
     std::uint32_t nowMs = 0;
 };
@@ -704,7 +747,9 @@ struct Prepared
     float moveSeconds = HORIZON_SECONDS;  // the longest move: to the way's point
     bool flees = false;                   // a source states that the bot flees: an AwayFrom entry (AS.39)
     Point away;  // the filter (AS.40): the sum of the unit vectors from the points it flees from to the bot
-    std::array<bool, DIRECTIONS> gains{};  // the directions along which the sum of the distances from the homes grows
+    std::size_t candidates = DIRECTIONS;  // Input::candidates
+    // The candidates along which the sum of the distances from the homes grows
+    std::array<bool, CANDIDATES_MAX> gains{};
     std::array<bool, ENTRIES_MAX> neutral{};  // a fleeing bot's within whose point lies on no gaining heading (AS.47)
 };
 
@@ -749,8 +794,8 @@ inline void PrepareFilter(Prepared& p)
         if (yards >= HOME_NEAR_YARDS)
             p.away = Add(p.away, Scale(from, 1.0f / yards));
     }
-    for (std::size_t c = 0; c < DIRECTIONS; ++c)
-        p.gains[c] = p.flees && Dot(Direction(c), p.away) > GAIN_TOLERANCE;
+    for (std::size_t c = 0; c < p.candidates; ++c)
+        p.gains[c] = p.flees && Dot(Direction(DirectionOf(c)), p.away) > GAIN_TOLERANCE;
 }
 
 // The move of a bot on a way ends at the way's point at the latest
@@ -780,6 +825,7 @@ inline void Prepare(Input const& in, Prepared& p)
     p.units = in.units;
     p.unitCount = in.units ? std::min(in.unitCount, UNITS_MAX) : 0;
     p.chased = in.chased;
+    p.candidates = std::min(in.candidates, CANDIDATES_MAX);
     p.listCount = in.entries ? std::min(in.entryCount, LIST_MAX) : 0;
     std::copy_n(in.entries, p.listCount, p.entries.begin());
     PrepareFilter(p);
@@ -853,21 +899,31 @@ inline void Prepare(Input const& in, Prepared& p)
             p.byRank[fill[p.entries[e].rank]++] = static_cast<std::uint8_t>(e);
 }
 
-// A direction's stops (§6.3 as built): the bot moves along it for k of the horizon's intervals, then stands. Every
-// (direction, stop) and standing is one option of the narrowing, so a direction is worth its best stop.
+// A candidate's stops (§6.3 as built): the bot moves along it for k of the horizon's intervals, then stands. Every
+// (candidate, stop) and standing is one option of the narrowing, so a candidate is worth its best stop. Only these
+// three functions know how an option is laid out; stops count from 0, and standing has the one
+using Option = std::uint16_t;
 constexpr std::size_t STOPS = INTERVALS;
-constexpr std::size_t OPTIONS = DIRECTIONS * STOPS + 1;
-constexpr std::size_t STANDING_OPTION = OPTIONS - 1;
-static_assert(OPTIONS <= 256, "an option is held in a byte");
 
-inline std::size_t CandidateOf(std::size_t option) { return option == STANDING_OPTION ? STANDING : option / STOPS; }
+constexpr Option OptionOf(std::size_t candidate, std::size_t stop)
+{
+    return static_cast<Option>(candidate * STOPS + stop);
+}
+
+constexpr std::size_t CandidateOf(Option option) { return option / STOPS; }
+constexpr std::size_t StopOf(Option option) { return option % STOPS; }
+
+constexpr Option STANDING_OPTION = OptionOf(STANDING, 0);
+constexpr std::size_t OPTIONS = STANDING_OPTION + 1u;
+static_assert(OPTIONS <= std::numeric_limits<Option>::max(), "an option has room in its type");
+using OptionSet = std::array<Option, OPTIONS>;
 
 // The bot's places at the ends of the horizon's intervals: along a candidate for `stop` intervals and `most` seconds,
 // then standing
 inline void BotTrack(Bot const& bot, std::size_t candidate, Point* track, std::size_t stop = INTERVALS,
                      float most = HORIZON_SECONDS)
 {
-    Point const velocity = Scale(Direction(candidate), bot.speed);
+    Point const velocity = Scale(Direction(DirectionOf(candidate)), bot.speed);
     for (std::size_t k = 0; k <= INTERVALS; ++k)
         track[k] = Add(Point{bot.x, bot.y},
                        Scale(velocity, std::min(static_cast<float>(std::min(k, stop)) * INTERVAL_SECONDS, most)));
@@ -1150,7 +1206,7 @@ struct Output
     bool committed = false;       // the commitment kept the heading against the ranks' turn
     bool looked = false;          // ... or asked the ground ahead for it: one ground test more
     std::uint32_t fleeLooks = 0;  // a fleeing bot's asks for the ground a second ahead: as many ground tests more
-    std::uint32_t endsSoon = 0;   // the directions, as bits, whose ground ends within that second
+    DirectionSet endsSoon;        // the candidates whose ground ends within that second
 };
 
 // The breaks two candidates may differ by and be equal at a rank: the tolerance, but no more than the best break
@@ -1159,7 +1215,7 @@ inline float Tolerance(float best) { return std::max(KEPT_YARDS, std::min(RANK_T
 
 // Keeps the candidates equal to the best at this rank
 template <typename Value>
-std::size_t Keep(std::array<std::uint8_t, OPTIONS>& set, std::size_t count, Value&& value)
+std::size_t Keep(OptionSet& set, std::size_t count, Value&& value)
 {
     float best = std::numeric_limits<float>::max();
     for (std::size_t i = 0; i < count; ++i)
@@ -1174,13 +1230,12 @@ std::size_t Keep(std::array<std::uint8_t, OPTIONS>& set, std::size_t count, Valu
 
 // §6.4: rank by rank from the highest, by filtering (a tolerance is not transitive, so no sort)
 template <typename BreakAt>
-std::size_t Narrow(Prepared const& p, std::array<std::uint8_t, OPTIONS>& set, std::size_t count, BreakAt& breakAt,
-                   bool& pushed)
+std::size_t Narrow(Prepared const& p, OptionSet& set, std::size_t count, BreakAt& breakAt, bool& pushed)
 {
 #ifdef STEERING_RULES_MUTANTS
     if (mutant == Mutant::RanksSummed)
         return Keep(set, count,
-                    [&](std::size_t c)
+                    [&](Option c)
                     {
                         float sum = 0.0f;
                         for (std::size_t i = 0; i < p.rankCount; ++i)
@@ -1198,7 +1253,7 @@ std::size_t Narrow(Prepared const& p, std::array<std::uint8_t, OPTIONS>& set, st
         if (p.keepOutRank[rank])
             for (std::size_t j = 0; j < count && !pushed; ++j)
                 pushed = breakAt(set[j], rank) > KEPT_YARDS;
-        count = Keep(set, count, [&](std::size_t c) { return breakAt(c, rank); });
+        count = Keep(set, count, [&](Option c) { return breakAt(c, rank); });
     }
     return count;
 }
@@ -1206,7 +1261,7 @@ std::size_t Narrow(Prepared const& p, std::array<std::uint8_t, OPTIONS>& set, st
 // §6.5 among the options left: standing if it is one of them; else the smallest turn from the last direction (none
 // for the last direction itself; from the facing when the bot stood); else the lowest index. A direction is one of
 // them when any of its stops is. The hold (`Holds`) is asked first.
-inline std::size_t Tie(std::array<std::uint8_t, OPTIONS> const& set, std::size_t count, std::uint8_t last, float facing)
+inline std::size_t Tie(OptionSet const& set, std::size_t count, std::uint8_t last, float facing)
 {
     bool standing = false;
     bool lastIn = false;
@@ -1225,13 +1280,13 @@ inline std::size_t Tie(std::array<std::uint8_t, OPTIONS> const& set, std::size_t
         return STANDING;
     if (lastIn)
         return last;
-    float const from = last != NO_DIRECTION ? DirectionAngle(last) : facing;
+    float const from = last != NO_DIRECTION ? AngleOf(last) : facing;
     std::size_t best = CandidateOf(set[0]);
     float bestTurn = std::numeric_limits<float>::max();
     for (std::size_t i = 0; i < count; ++i)
     {
         std::size_t const candidate = CandidateOf(set[i]);
-        float const turn = std::fabs(std::remainder(DirectionAngle(candidate) - from, TWO_PI));
+        float const turn = std::fabs(std::remainder(AngleOf(candidate) - from, TWO_PI));
         if (turn < bestTurn - 1e-5f)
         {
             bestTurn = turn;
@@ -1245,10 +1300,9 @@ inline std::size_t Tie(std::array<std::uint8_t, OPTIONS> const& set, std::size_t
 // the best keeps and is no more than HOLD_YARDS worse than the best at each rank broken anyway. The best at a rank is
 // that of the ordinary narrowing down to it.
 template <typename BreakAt>
-bool Holds(Prepared const& p, std::array<std::uint8_t, OPTIONS> set, std::size_t count, std::size_t last,
-           BreakAt& breakAt)
+bool Holds(Prepared const& p, OptionSet set, std::size_t count, std::size_t last, BreakAt& breakAt)
 {
-    std::array<std::uint8_t, STOPS> held{};
+    std::array<Option, STOPS> held{};
     std::size_t heldCount = 0;
     for (std::size_t i = 0; i < count; ++i)
         if (CandidateOf(set[i]) == last)
@@ -1269,16 +1323,21 @@ bool Holds(Prepared const& p, std::array<std::uint8_t, OPTIONS> set, std::size_t
             if (breakAt(held[j], rank) <= best + margin)
                 held[kept++] = held[j];
         heldCount = kept;
-        count = Keep(set, count, [&](std::size_t c) { return breakAt(c, rank); });
+        count = Keep(set, count, [&](Option c) { return breakAt(c, rank); });
     }
     return heldCount > 0;
 }
 
-// How long this bot keeps a heading: COMMIT_MS times 0.7 to 1.4 by its number
-inline std::uint32_t CommitMs(std::uint64_t number)
+// How long a bot keeps a heading, by its place between the worst (0) and the best (1)
+inline std::uint32_t CommitMs(float position)
 {
-    std::uint32_t const spread = static_cast<std::uint32_t>(number * 2654435761u) >> 16;  // 0 to 65535
-    return COMMIT_MS * 7 / 10 + COMMIT_MS * 7 / 10 * spread / 65535;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::CommitSkillSwapped)
+        position = 1.0f - position;
+#endif
+    return COMMIT_WORST_MS -
+           static_cast<std::uint32_t>(
+               std::lround(static_cast<float>(COMMIT_WORST_MS - COMMIT_BEST_MS) * std::clamp(position, 0.0f, 1.0f)));
 }
 
 // The directions between two of them, the short way round
@@ -1292,7 +1351,8 @@ inline std::size_t StepsApart(std::size_t a, std::size_t b)
 // layer default, without its margin), within COMMIT_LOOK_SECONDS. The wall is the ground test's
 inline bool HeadingMeets(Prepared const& p, std::size_t heading, std::uint8_t dangerRank)
 {
-    Point const bot = Scale(Direction(heading), p.bot.speed * std::min(COMMIT_LOOK_SECONDS, p.moveSeconds));
+    Point const bot =
+        Scale(Direction(DirectionOf(heading)), p.bot.speed * std::min(COMMIT_LOOK_SECONDS, p.moveSeconds));
     for (std::size_t e = 0; e < p.entryCount; ++e)
     {
         Entry const& entry = p.entries[e];
@@ -1456,9 +1516,9 @@ std::int8_t CloseWay(Prepared const& p, std::size_t pick, BreakAt& breakAt)
     {
         if (p.rankStart[r] == p.rankStart[r + 1])
             continue;
-        float best = breakAt(pick == STANDING ? STANDING_OPTION : pick * STOPS, r);
+        float best = breakAt(OptionOf(pick, 0), r);
         for (std::size_t s = 1; s < STOPS && pick != STANDING; ++s)
-            best = std::min(best, breakAt(pick * STOPS + s, r));
+            best = std::min(best, breakAt(OptionOf(pick, s), r));
         float own = 0.0f;
         for (std::size_t i = p.rankStart[r]; i < p.rankStart[r + 1]; ++i)
         {
@@ -1531,7 +1591,7 @@ Output Decide(Input const& in, GroundTest&& ground)
     std::array<std::array<std::array<float, STOPS>, RANKS_MAX>, CANDIDATES> cache;
     static_assert(RANKS_MAX <= 32, "a computed rank is a bit of its candidate's word");
     std::array<std::uint32_t, CANDIDATES> cached{};
-    auto breakAt = [&](std::size_t option, std::size_t rank)
+    auto breakAt = [&](Option option, std::size_t rank)
     {
         std::size_t const candidate = CandidateOf(option);
         std::uint32_t const bit = 1u << rank;
@@ -1541,7 +1601,7 @@ Output Decide(Input const& in, GroundTest&& ground)
             cached[candidate] |= bit;
             ++out.measured;
         }
-        return cache[candidate][rank][option == STANDING_OPTION ? 0 : option % STOPS];
+        return cache[candidate][rank][StopOf(option)];
     };
 
     std::array<bool, CANDIDATES> refused{};
@@ -1549,9 +1609,9 @@ Output Decide(Input const& in, GroundTest&& ground)
     std::array<GroundAnswer, CANDIDATES> answers{};
 #ifdef STEERING_RULES_MUTANTS
     if (mutant == Mutant::GroundPerCandidate && p.canMove)
-        for (std::size_t c = 0; c < DIRECTIONS; ++c)
+        for (std::size_t c = 0; c < p.candidates; ++c)
         {
-            answers[c] = ground(DirectionAngle(c), p.yards);
+            answers[c] = ground(AngleOf(c), p.yards);
             ++out.groundTests;
             passed[c] = Passes(answers[c], p.yards);
             refused[c] = !passed[c];
@@ -1561,7 +1621,7 @@ Output Decide(Input const& in, GroundTest&& ground)
     bool pushed = false;
     bool noGround = false;
     bool noWay = false;
-    std::array<std::uint8_t, OPTIONS> set{};
+    OptionSet set{};
     // A fleeing bot's keep-outs are judged over a second of the move, the ground only over the order's stretch: a
     // heading into a wall looks like a way past a creature, and the bot runs into the pocket between the two, from
     // which every way that leads away enters the creature (AV6a). So while some heading enters a fresh creature, the
@@ -1569,8 +1629,8 @@ Output Decide(Input const& in, GroundTest&& ground)
     float const fleeSecond = p.bot.speed * static_cast<float>(FLEE_INTERVALS) * INTERVAL_SECONDS;
     std::size_t const fresh = std::min<std::size_t>(in.defaultRank, RANKS_MAX - 1);
     bool fleeLook = false;
-    for (std::size_t c = 0; c < DIRECTIONS && !fleeLook && p.flees && p.canMove && p.keepOutRank[fresh]; ++c)
-        fleeLook = breakAt(c * STOPS, fresh) > KEPT_YARDS;
+    for (std::size_t c = 0; c < p.candidates && !fleeLook && p.flees && p.canMove && p.keepOutRank[fresh]; ++c)
+        fleeLook = breakAt(OptionOf(c, 0), fresh) > KEPT_YARDS;
 #ifdef STEERING_RULES_MUTANTS
     fleeLook = fleeLook && mutant != Mutant::FleeIntoWall;
 #endif
@@ -1587,20 +1647,21 @@ Output Decide(Input const& in, GroundTest&& ground)
         std::size_t count = 0;
         if (p.canMove)
         {
-            // A fleeing bot (AS.40): the directions that gain on the filter, or every one where the ground left none
+            // A fleeing bot (AS.40): the candidates that gain on the filter, or every one where the ground left none
             bool gaining = false;
-            for (std::size_t c = 0; c < DIRECTIONS && !gaining; ++c)
+            for (std::size_t c = 0; c < p.candidates && !gaining; ++c)
                 gaining = p.gains[c] && !refused[c];
-            std::uint32_t open = 0;
-            for (std::size_t c = 0; c < DIRECTIONS; ++c)
+            DirectionSet open;
+            for (std::size_t c = 0; c < p.candidates; ++c)
                 if (!refused[c] && (!gaining || p.gains[c]))
-                    open |= 1u << c;
-            if (open & ~out.endsSoon)
-                open &= ~out.endsSoon;
-            for (std::size_t c = 0; c < DIRECTIONS; ++c)
-                if (open & (1u << c))
+                    open.Add(c);
+            DirectionSet const lasting = open.Without(out.endsSoon);
+            if (lasting.Any())
+                open = lasting;
+            for (std::size_t c = 0; c < p.candidates; ++c)
+                if (open.Has(c))
                     for (std::size_t s = 0; s < STOPS; ++s)
-                        set[count++] = static_cast<std::uint8_t>(c * STOPS + s);
+                        set[count++] = OptionOf(c, s);
         }
         // Standing is no option for a fleeing bot (AS.39)
         bool standing = !p.flees;
@@ -1608,7 +1669,7 @@ Output Decide(Input const& in, GroundTest&& ground)
         standing = standing || mutant == Mutant::StandingWinsTie;
 #endif
         if (standing)
-            set[count++] = static_cast<std::uint8_t>(STANDING_OPTION);
+            set[count++] = STANDING_OPTION;
         if (!count)
         {
             noWay = p.canMove;
@@ -1617,10 +1678,11 @@ Output Decide(Input const& in, GroundTest&& ground)
         }
 #ifdef STEERING_RULES_MUTANTS
         if (mutant == Mutant::AwayAboveKeepOuts && p.flees)
-            count = Keep(set, count, [&](std::size_t o)
-                         { return -Dot(Direction(CandidateOf(o)), p.away) * p.bot.speed * HORIZON_SECONDS; });
+            count =
+                Keep(set, count, [&](Option o)
+                     { return -Dot(Direction(DirectionOf(CandidateOf(o))), p.away) * p.bot.speed * HORIZON_SECONDS; });
 #endif
-        std::array<std::uint8_t, OPTIONS> const start = set;
+        OptionSet const start = set;
         std::size_t const startCount = count;
         count = Narrow(p, set, count, breakAt, pushed);
         std::uint8_t const last = in.memory.lastDirection;
@@ -1635,14 +1697,15 @@ Output Decide(Input const& in, GroundTest&& ground)
 #ifdef STEERING_RULES_MUTANTS
         turns = turns || mutant == Mutant::CommitOverStanding;
 #endif
-        if (commit && turns && !refused[last] && (pick == STANDING || StepsApart(pick, last) > COMMIT_FREE_STEPS))
+        if (commit && turns && !refused[last] &&
+            (pick == STANDING || StepsApart(DirectionOf(pick), DirectionOf(last)) > COMMIT_FREE_STEPS))
         {
             // Asked once a step: what ends it ends it for every turn of the step
             commit = !HeadingMeets(p, last, in.dangerRank);
             if (commit)
             {
                 float const ahead = p.bot.speed * std::min(COMMIT_LOOK_SECONDS, p.moveSeconds);
-                commit = Passes(ground(DirectionAngle(last), ahead), ahead);
+                commit = Passes(ground(AngleOf(last), ahead), ahead);
                 out.looked = true;
                 ++out.groundTests;
 #ifdef STEERING_RULES_MUTANTS
@@ -1667,28 +1730,28 @@ Output Decide(Input const& in, GroundTest&& ground)
 #ifdef STEERING_RULES_MUTANTS
         if (mutant == Mutant::NoGround)
         {
-            Point const end = Add(Point{p.bot.x, p.bot.y}, Scale(Direction(pick), p.yards));
+            Point const end = Add(Point{p.bot.x, p.bot.y}, Scale(Direction(DirectionOf(pick)), p.yards));
             answers[pick] = GroundAnswer{Ground::Floor, p.yards, end.x, end.y, 0.0f};
             break;
         }
 #endif
-        if (out.groundTests >= GROUND_TESTS_MAX + (out.looked ? 1 : 0) + out.fleeLooks)
+        if (out.groundTests >= p.candidates + (out.looked ? 1 : 0) + out.fleeLooks)
         {
             noWay = p.flees;
             pick = STANDING;
             break;
         }
-        if (fleeLook && !(out.endsSoon & (1u << pick)))
+        if (fleeLook && !out.endsSoon.Has(pick))
         {
             ++out.fleeLooks;
             ++out.groundTests;
-            if (!Passes(ground(DirectionAngle(pick), fleeSecond), fleeSecond))
+            if (!Passes(ground(AngleOf(pick), fleeSecond), fleeSecond))
             {
-                out.endsSoon |= 1u << pick;
+                out.endsSoon.Add(pick);
                 continue;
             }
         }
-        answers[pick] = ground(DirectionAngle(pick), p.yards);
+        answers[pick] = ground(AngleOf(pick), p.yards);
         ++out.groundTests;
         if (answers[pick].status == Ground::NoFloor)
         {
@@ -1706,7 +1769,7 @@ Output Decide(Input const& in, GroundTest&& ground)
     std::int8_t close = NO_UNIT;
     // A fleeing bot goes it too (WP63: the next point of its way round), also where no direction has its whole stretch:
     // one test more. The look along a kept heading is none of the directions' tests
-    if (p.canMove && !noGround && (p.flees || out.groundTests < GROUND_TESTS_MAX + (out.looked ? 1 : 0)))
+    if (p.canMove && !noGround && (p.flees || out.groundTests < p.candidates + (out.looked ? 1 : 0)))
         close = CloseWay(p, pick, breakAt);
     if (close != NO_UNIT)
     {
@@ -1720,7 +1783,7 @@ Output Decide(Input const& in, GroundTest&& ground)
         if (Passes(answer, last ? yards - RANK_TOLERANCE_YARDS : yards) && answer.reached > REACH_SLACK_YARDS)
         {
             d.move = Move::Go;
-            d.candidate = static_cast<std::uint8_t>(std::lround(angle / (TWO_PI / DIRECTIONS)) % DIRECTIONS);
+            d.candidate = static_cast<std::uint8_t>(NearestDirection(angle));
             d.angle = angle;
             d.yards = std::min(yards, answer.reached);
             d.endX = answer.endX;
@@ -1740,7 +1803,7 @@ Output Decide(Input const& in, GroundTest&& ground)
     {
         d.move = Move::Go;
         d.candidate = static_cast<std::uint8_t>(pick);
-        d.angle = DirectionAngle(pick);
+        d.angle = AngleOf(pick);
         d.yards = p.yards;
         d.endX = answers[pick].endX;
         d.endY = answers[pick].endY;
@@ -1857,8 +1920,8 @@ Output Decide(Input const& in, GroundTest&& ground)
     if (mutant == Mutant::NoClock)
         m.improvedAtMs = now;
 #endif
-    if (d.move == Move::Go &&
-        (m.lastDirection == NO_DIRECTION || StepsApart(m.lastDirection, d.candidate) > COMMIT_FREE_STEPS))
+    if (d.move == Move::Go && (m.lastDirection == NO_DIRECTION ||
+                               StepsApart(DirectionOf(m.lastDirection), DirectionOf(d.candidate)) > COMMIT_FREE_STEPS))
         m.headedAtMs = now;
     m.lastDirection = d.move == Move::Go ? d.candidate : NO_DIRECTION;
 
@@ -1892,7 +1955,7 @@ Output Decide(Input const& in, GroundTest&& ground)
 }
 
 // The wobble row (AS.23; invariant 4's measure, which the selftest checks against its own): the move of a step as one
-// value, a direction, STANDING, or NO_DIRECTION for no order; NO_MOVE_YET before the first step
+// value, a candidate, STANDING, or NO_DIRECTION for no order; NO_MOVE_YET before the first step
 constexpr std::uint8_t NO_MOVE_YET = 0xFE;
 static_assert(TWO_PI / DIRECTIONS > 7.5f * TWO_PI / 360.0f, "two directions are more than 7.5 degrees apart");
 
@@ -1908,13 +1971,14 @@ inline std::uint8_t MoveOf(Decision const& decision)
 inline bool MovesApart(std::uint8_t a, std::uint8_t b) { return a != b; }
 
 // The moves went A, B, then back to A, and the ground did not force the return: it refused B at this step, or A at the
-// step before (the bits of the directions whose ground test did not pass)
-inline bool Wobbles(std::uint8_t a, std::uint8_t b, std::uint8_t c, std::uint32_t refusedBefore,
-                    std::uint32_t refusedNow)
+// step before (the directions whose ground test did not pass)
+inline bool Wobbles(std::uint8_t a, std::uint8_t b, std::uint8_t c, DirectionSet const& refusedBefore,
+                    DirectionSet const& refusedNow)
 {
     if (a == NO_MOVE_YET || b == NO_MOVE_YET || !MovesApart(a, b) || MovesApart(a, c))
         return false;
-    bool const forced = (b < DIRECTIONS && (refusedNow & (1u << b))) || (c < DIRECTIONS && (refusedBefore & (1u << c)));
+    bool const forced = (b < CANDIDATES_MAX && refusedNow.Has(DirectionOf(b))) ||
+                        (c < CANDIDATES_MAX && refusedBefore.Has(DirectionOf(c)));
     return !forced;
 }
 
@@ -1934,15 +1998,15 @@ struct QuickTurns
     {
         bool away = false;
         bool back = false;
-        bool const turned = move < DIRECTIONS && taken && moves[(taken - 1) % KEPT] != move;
+        bool const turned = move < CANDIDATES_MAX && taken && moves[(taken - 1) % KEPT] != move;
         for (std::size_t j = 1; turned && !back && j <= std::min<std::size_t>(taken, KEPT); ++j)
         {
             std::size_t const i = (taken - j) % KEPT;
             if (nowMs - atMs[i] > WITHIN_MS)
                 break;
-            if (moves[i] >= DIRECTIONS)
+            if (moves[i] >= CANDIDATES_MAX)
                 continue;
-            std::size_t const apart = StepsApart(moves[i], move);
+            std::size_t const apart = StepsApart(DirectionOf(moves[i]), DirectionOf(move));
             back = away && apart <= 1;
             away = away || apart > COMMIT_FREE_STEPS;
         }
@@ -1969,7 +2033,7 @@ struct WobbleCut
 // anchor's place from the bot's, a moving unit's ` v<x>/<y>` (yards a second) and ` c` when it chases the bot. What
 // does not fit is cut by rank, lowest first, and ends the text as ` +<count>`. No comma: it is the row's separator
 inline WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uint8_t b, std::uint8_t c,
-                            Prepared const& p, std::uint32_t refused, float const* reached)
+                            Prepared const& p, DirectionSet const& refused, float const* reached)
 {
     constexpr std::size_t END_ROOM = 8;  // " +<count>"
     WobbleCut made;
@@ -1978,8 +2042,9 @@ inline WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uin
     out[0] = '\0';
     auto move = [](char* text, std::size_t size, std::uint8_t value)
     {
-        if (value < DIRECTIONS)
-            std::snprintf(text, size, "%u", static_cast<unsigned>(value) * 360u / static_cast<unsigned>(DIRECTIONS));
+        if (value < CANDIDATES_MAX)
+            std::snprintf(text, size, "%u",
+                          static_cast<unsigned>(DirectionOf(value)) * 360u / static_cast<unsigned>(DIRECTIONS));
         else
             std::snprintf(text, size, "%s", value == STANDING ? "s" : "-");
     };
@@ -2002,7 +2067,7 @@ inline WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uin
                   facing < 0.0f ? facing + 360.0f : facing);
     add(part.data());
     for (std::size_t k = 0; k < DIRECTIONS; ++k)
-        if (refused & (1u << k))
+        if (refused.Has(k))
         {
             std::snprintf(part.data(), part.size(), " w%u:%.1f",
                           static_cast<unsigned>(k) * 360u / static_cast<unsigned>(DIRECTIONS),

@@ -417,7 +417,7 @@ bool Walkable(World const& world, Point from, std::size_t candidate, float yards
 
 // The directions the decision under check had refused by its ground; invariant 2 compares it with the candidates the
 // ground left it (a candidate it never asked stays one, since the ground is asked lazily in order of preference)
-std::uint32_t refusedNow = 0;
+DirectionSet refusedNow;
 
 struct GroundLog
 {
@@ -487,15 +487,15 @@ struct Run
     std::uint32_t now = 1000;
     ProgressOracle oracle;
     std::array<int, 2> previous{{-2, -2}};
-    std::uint32_t previousRefused = 0;  // the directions the last step's ground refused
-    bool previousForcedOff = false;     // the last step's last direction would break a rank that can be kept
-    bool previousInside = false;        // the last step: every option broke some rank
-    bool insideWobbled = false;         // this stay inside has had its one exempt wobble (AS.23)
-    std::uint32_t headedAt = 0;         // invariant 65: the start, or the last turn of more than 30 degrees
-    bool endedBefore = false;           // ... whether the world ended the last step's commitment
-    int reasoned = 0;                   // invariant 4: the alternations a commitment's reasons excused so far
-    int turnFrom = -1;                  // invariant 18: the held direction of the last turn of more than 90 degrees
-    int turnLeft = 0;                   // the steps left in which coming back counts as its return
+    DirectionSet previousRefused;    // the directions the last step's ground refused
+    bool previousForcedOff = false;  // the last step's last direction would break a rank that can be kept
+    bool previousInside = false;     // the last step: every option broke some rank
+    bool insideWobbled = false;      // this stay inside has had its one exempt wobble (AS.23)
+    std::uint32_t headedAt = 0;      // invariant 65: the start, or the last turn of more than 30 degrees
+    bool endedBefore = false;        // ... whether the world ended the last step's commitment
+    int reasoned = 0;                // invariant 4: the alternations a commitment's reasons excused so far
+    int turnFrom = -1;               // invariant 18: the held direction of the last turn of more than 90 degrees
+    int turnLeft = 0;                // the steps left in which coming back counts as its return
     std::size_t turnCause = TURN_NONE;
     bool reached = false;
     int topBroken = 0;
@@ -639,19 +639,20 @@ bool Within90(std::size_t a, std::size_t b)
 
 // The directions a fleeing bot's rule narrows, by the test's own measure: the open ones that gain, or every open one
 // where none does; of these without the ones it found to end `soon`, unless it found that of all (AV6a)
-std::uint32_t FilterSet(Prepared const& p, std::uint32_t refused, std::uint32_t soon)
+DirectionSet FilterSet(Prepared const& p, DirectionSet const& refused, DirectionSet const& soon)
 {
-    std::uint32_t open = 0;
-    std::uint32_t gaining = 0;
+    DirectionSet open;
+    DirectionSet gaining;
     for (std::size_t c = 0; c < DIRECTIONS; ++c)
-        if (!(refused & (1u << c)))
+        if (!refused.Has(c))
         {
-            open |= 1u << c;
+            open.Add(c);
             if (GainsOn(p, c))
-                gaining |= 1u << c;
+                gaining.Add(c);
         }
-    std::uint32_t const set = gaining ? gaining : open;
-    return set & ~soon ? set & ~soon : set;
+    DirectionSet const set = gaining.Any() ? gaining : open;
+    DirectionSet const lasting = set.Without(soon);
+    return lasting.Any() ? lasting : set;
 }
 
 // The nearest a segment comes to the origin (relative places)
@@ -712,15 +713,16 @@ void CheckRanks(World const& world, Output const& out, std::size_t last)
     std::array<bool, OPTIONS> walkable{};
     std::array<std::array<float, RANKS_MAX>, OPTIONS> breaks{};
     bool same = true;
-    std::uint32_t const filtered = p.flees ? FilterSet(p, refusedNow, out.endsSoon) : 0;
+    DirectionSet const filtered = p.flees ? FilterSet(p, refusedNow, out.endsSoon) : DirectionSet{};
     for (std::size_t c = 0; c < CANDIDATES; ++c)
     {
-        bool const open =
-            c == STANDING ? !p.flees : p.canMove && !(refusedNow & (1u << c)) && (!p.flees || (filtered & (1u << c)));
+        if (c != STANDING && c >= p.candidates)
+            continue;
+        bool const open = c == STANDING ? !p.flees : p.canMove && !refusedNow.Has(c) && (!p.flees || filtered.Has(c));
         // The ground's truth: a refusal the fake ground would not give is a fault of the decision
-        if (c != STANDING && (refusedNow & (1u << c)))
+        if (c != STANDING && refusedNow.Has(c))
             Check(2, !Walkable(world, from, c, p.yards), "a walkable direction was refused");
-        if (c != STANDING && (out.endsSoon & (1u << c)))
+        if (c != STANDING && out.endsSoon.Has(c))
             Check(2, p.flees && !Walkable(world, from, c, p.bot.speed * FLEE_SECONDS),
                   "a direction with ground for a second was left out");
         for (std::size_t i = 0; i < p.rankCount; ++i)
@@ -730,7 +732,7 @@ void CheckRanks(World const& world, Output const& out, std::size_t last)
             StopBreaks(p, c, r, atOnce.data());
             for (std::size_t s = 1; s <= (c == STANDING ? 1 : STOPS); ++s)
             {
-                std::size_t const o = c == STANDING ? STANDING_OPTION : c * STOPS + s - 1;
+                Option const o = OptionOf(c, s - 1);
                 walkable[o] = open;
                 // Each option on its own, track by track: the rule's shared computation must give the same number
                 breaks[o][r] = RankBreak(p, c, r, c == STANDING ? INTERVALS : s);
@@ -742,7 +744,7 @@ void CheckRanks(World const& world, Output const& out, std::size_t last)
     for (std::size_t i = 0; i < p.rankCount; ++i)
     {
         float least = std::numeric_limits<float>::max();
-        for (std::size_t o = 0; o < OPTIONS; ++o)
+        for (Option o = 0; o < OPTIONS; ++o)
             if (walkable[o])
                 least = std::min(least, breaks[o][p.ranks[i]]);
         insideNow = insideNow || least > KEPT_YARDS;
@@ -759,14 +761,14 @@ void CheckRanks(World const& world, Output const& out, std::size_t last)
     {
         std::size_t const r = p.ranks[i];
         float best = std::numeric_limits<float>::max();
-        for (std::size_t o = 0; o < OPTIONS; ++o)
+        for (Option o = 0; o < OPTIONS; ++o)
             if (equal[o])
                 best = std::min(best, breaks[o][r]);
         float const limit = best + Tolerance(best);
         float const holdLimit = best > KEPT_YARDS ? best + HOLD_YARDS : limit;
         bool lastBefore = false;
         bool lastAfter = false;
-        for (std::size_t o = 0; o < OPTIONS; ++o)
+        for (Option o = 0; o < OPTIONS; ++o)
         {
             equal[o] = equal[o] && breaks[o][r] <= limit;
             if (CandidateOf(o) == last)
@@ -778,14 +780,14 @@ void CheckRanks(World const& world, Output const& out, std::size_t last)
         }
         lastForcedOff = lastForcedOff || (best <= KEPT_YARDS && lastBefore && !lastAfter);
         bool left = false;
-        for (std::size_t o = 0; o < OPTIONS; ++o)
+        for (Option o = 0; o < OPTIONS; ++o)
             left = left || ((equal[o] || (d == last && held[o])) && CandidateOf(o) == d);
         if (ordered && !left && !tally.quiet && !out.committed)
         {
             std::printf("  rank %zu: decision %zu has no option within %.4f of the best;", r, d,
                         best + Tolerance(best));
             for (std::size_t s = 0; s < (d == STANDING ? 1 : STOPS); ++s)
-                std::printf(" s%zu=%.4f", s + 1, breaks[d == STANDING ? STANDING_OPTION : d * STOPS + s][r]);
+                std::printf(" s%zu=%.4f", s + 1, breaks[OptionOf(d, s)][r]);
             std::printf(" | refused %u tests %u\n", out.refused, out.groundTests);
         }
         ordered = ordered && left;
@@ -815,45 +817,45 @@ std::size_t RankCause(Prepared const& p, std::size_t rank)
 // Invariant 18 (b): the first cause of a fleeing bot's turn away from `held`, by the rule's own measures and tolerance:
 // the ground refused it, or ends within the second; the filter removed it; else, narrowing the filter's options rank by
 // rank as the rule does, the first rank after which no option of a direction within 90 degrees of it is left
-std::size_t TurnCauseOf(Prepared const& p, std::size_t held, std::uint32_t soon)
+std::size_t TurnCauseOf(Prepared const& p, std::size_t held, DirectionSet const& soon)
 {
-    if (refusedNow & (1u << held))
+    if (refusedNow.Has(held))
         return TURN_GROUND;
-    std::uint32_t open = 0;
-    std::uint32_t gaining = 0;
+    DirectionSet open;
+    DirectionSet gaining;
     for (std::size_t c = 0; c < DIRECTIONS; ++c)
-        if (!(refusedNow & (1u << c)))
+        if (!refusedNow.Has(c))
         {
-            open |= 1u << c;
+            open.Add(c);
             if (p.gains[c])
-                gaining |= 1u << c;
+                gaining.Add(c);
         }
-    std::uint32_t set = gaining ? gaining : open;
-    if (!(set & (1u << held)))
+    DirectionSet set = gaining.Any() ? gaining : open;
+    if (!set.Has(held))
         return TURN_FILTER;
-    if (set & ~soon)
-        set &= ~soon;
-    if (!(set & (1u << held)))
+    if (set.Without(soon).Any())
+        set = set.Without(soon);
+    if (!set.Has(held))
         return TURN_GROUND;
     std::array<bool, OPTIONS> equal{};
-    for (std::size_t o = 0; o < STANDING_OPTION; ++o)
-        equal[o] = (set >> CandidateOf(o)) & 1u;
-    std::array<std::array<float, STOPS>, DIRECTIONS> breaks{};
+    for (Option o = 0; o < STANDING_OPTION; ++o)
+        equal[o] = set.Has(CandidateOf(o));
+    std::array<std::array<float, STOPS>, CANDIDATES_MAX> breaks{};
     for (std::size_t i = 0; i < p.rankCount; ++i)
     {
         std::size_t const r = p.ranks[i];
         for (std::size_t c = 0; c < DIRECTIONS; ++c)
-            if (set & (1u << c))
+            if (set.Has(c))
                 StopBreaks(p, c, r, breaks[c].data());
         float best = std::numeric_limits<float>::max();
-        for (std::size_t o = 0; o < STANDING_OPTION; ++o)
+        for (Option o = 0; o < STANDING_OPTION; ++o)
             if (equal[o])
-                best = std::min(best, breaks[o / STOPS][o % STOPS]);
+                best = std::min(best, breaks[CandidateOf(o)][StopOf(o)]);
         float const limit = best + Tolerance(best);
         bool near = false;
-        for (std::size_t o = 0; o < STANDING_OPTION; ++o)
+        for (Option o = 0; o < STANDING_OPTION; ++o)
         {
-            equal[o] = equal[o] && breaks[o / STOPS][o % STOPS] <= limit;
+            equal[o] = equal[o] && breaks[CandidateOf(o)][StopOf(o)] <= limit;
             near = near || (equal[o] && Within90(CandidateOf(o), held));
         }
         if (!near)
@@ -903,7 +905,9 @@ void CheckFlee(Output const& out, Run& run)
 {
     Prepared const& p = out.prepared;
     Decision const& d = out.decision;
-    std::uint32_t const all = (1u << DIRECTIONS) - 1;
+    DirectionSet all;
+    for (std::size_t c = 0; c < DIRECTIONS; ++c)
+        all.Add(c);
     State const state = out.report.state;
     int const previous = run.previous[1];
     // 18 (b): whether the last turn came back within 90 degrees of the direction it left, inside RETURN_STEPS steps
@@ -926,11 +930,11 @@ void CheckFlee(Output const& out, Run& run)
           "no way said while the ground left a direction");
     if (d.move != Move::Go)
         return;
-    std::uint32_t const options = FilterSet(p, refusedNow, out.endsSoon);
+    DirectionSet const options = FilterSet(p, refusedNow, out.endsSoon);
     bool clear = false;
     bool clip = false;
     for (std::size_t c = 0; c < DIRECTIONS; ++c)
-        if (options & (1u << c))
+        if (options.Has(c))
         {
             Depths const depths = DepthsOf(p, c);
             clear = clear || depths.entered == 0;
@@ -943,7 +947,7 @@ void CheckFlee(Output const& out, Run& run)
         Check(16, decided.caster <= ENTERED_YARDS, "a fleeing bot clipped a caster where a melee creature would do");
     bool gains = false;
     for (std::size_t c = 0; c < DIRECTIONS; ++c)
-        gains = gains || (!(refusedNow & (1u << c)) && GainsOn(p, c));
+        gains = gains || (!refusedNow.Has(c) && GainsOn(p, c));
     if (gains)
     {
         Point const end = Add(Point{p.bot.x, p.bot.y}, Scale(Direction(d.candidate), p.bot.speed * HORIZON_SECONDS));
@@ -1228,19 +1232,17 @@ Output PlayStep(World& world, Run& run, bool isStatic)
         log.answer = answer;
         // A commitment looks farther than the order's stretch: its answer refuses no direction
         if (!Passes(answer, yards) && yards <= world.bot.speed * ORDER_SECONDS)
-        {
-            long const index = std::lround(angle / (TWO_PI / static_cast<float>(DIRECTIONS)));
-            refusedNow |=
-                1u << static_cast<std::uint32_t>((index % static_cast<long>(DIRECTIONS) + DIRECTIONS) % DIRECTIONS);
-        }
+            refusedNow.Add(NearestDirection(angle));
         return answer;
     };
-    refusedNow = 0;
+    refusedNow = {};
     std::size_t const before = allocations;
     Output const out = Decide(in, ground);
     std::size_t const allocated = allocations - before;
     if (fingerprinting && !out.prepared.flees)
-        Fold(static_cast<std::uint64_t>(MoveValue(out.decision) + 2) |
+        // Standing folds as it did with 24 candidates, whatever CANDIDATES_MAX is
+        Fold(static_cast<std::uint64_t>(
+                 (out.decision.move == Move::Stand ? static_cast<int>(DIRECTIONS) : MoveValue(out.decision)) + 2) |
              static_cast<std::uint64_t>(out.report.state) << 8 | static_cast<std::uint64_t>(out.groundTests) << 16 |
              static_cast<std::uint64_t>(out.refused) << 24 | static_cast<std::uint64_t>(out.report.noProgress) << 32);
     GroundLog again;
@@ -1283,8 +1285,9 @@ Output PlayStep(World& world, Run& run, bool isStatic)
         run.insideWobbled = false;
     bool const alternates =
         run.previous[0] != -2 && Apart(run.previous[0], run.previous[1]) && !Apart(run.previous[0], value);
-    bool const forced = alternates && ((IsDirection(run.previous[1]) && (refusedNow & (1u << run.previous[1]))) ||
-                                       (IsDirection(value) && (run.previousRefused & (1u << value))));
+    bool const forced =
+        alternates && ((IsDirection(run.previous[1]) && refusedNow.Has(static_cast<std::size_t>(run.previous[1]))) ||
+                       (IsDirection(value) && run.previousRefused.Has(static_cast<std::size_t>(value))));
     // AT.8: a carried step is no move of the layer; the history stays as it was before it
     if (!carriedStep)
     {
@@ -1348,8 +1351,7 @@ Output PlayStep(World& world, Run& run, bool isStatic)
     // 10
     Check(10,
           allocated == 0 && log.calls == out.groundTests &&
-              out.groundTests <= GROUND_TESTS_MAX + (out.looked ? 1 : 0) + out.fleeLooks &&
-              out.fleeLooks <= DIRECTIONS &&
+              out.groundTests <= p.candidates + (out.looked ? 1 : 0) + out.fleeLooks && out.fleeLooks <= DIRECTIONS &&
               out.groundTests <= out.refused + 1 + (out.looked ? 1 : 0) + out.fleeLooks && p.unitCount <= UNITS_MAX &&
               p.listCount <= LIST_MAX && p.entryCount <= ENTRIES_MAX,
           "a step allocated, or tested more ground than it ordered on");
@@ -2378,10 +2380,16 @@ void CaseWobbleRow()
     }
     Output out;
     Play(world, script, 1, [&](int, Output const& o, Run const&) { out = o; });
+    auto only = [](std::size_t direction)
+    {
+        DirectionSet set;
+        set.Add(direction);
+        return set;
+    };
     std::array<float, DIRECTIONS> reached{};
     reached[3] = 1.5f;
     std::array<char, WOBBLE_TEXT_MAX> full{};
-    WobbleCut const all = WobbleText(full.data(), full.size(), 2, STANDING, 2, out.prepared, 1u << 3, reached.data());
+    WobbleCut const all = WobbleText(full.data(), full.size(), 2, STANDING, 2, out.prepared, only(3), reached.data());
     std::size_t const measured = out.prepared.rankStart[RANKS_MAX];
     Check(4, all.cut == 0 && all.written == measured && measured > 6, "wobble-row: the whole step fits a row");
     Check(4, std::strncmp(full.data(), "wobble 30 s 30 f", 16) == 0 && std::strstr(full.data(), " w45:1.5;"),
@@ -2389,7 +2397,7 @@ void CaseWobbleRow()
     Check(4, !std::strchr(full.data(), ','), "wobble-row: a comma would split the row");
     std::array<char, 96> shortText{};
     WobbleCut const cut =
-        WobbleText(shortText.data(), shortText.size(), 2, STANDING, 2, out.prepared, 1u << 3, reached.data());
+        WobbleText(shortText.data(), shortText.size(), 2, STANDING, 2, out.prepared, only(3), reached.data());
     char const* const plus = std::strstr(shortText.data(), " +");
     Check(4, cut.written > 0 && cut.cut > 0 && cut.written + cut.cut == measured && cut.length < shortText.size(),
           "wobble-row: a short room cuts entries and counts them");
@@ -2397,8 +2405,8 @@ void CaseWobbleRow()
           plus && std::strncmp(full.data(), shortText.data(), static_cast<std::size_t>(plus - shortText.data())) == 0,
           "wobble-row: the cut keeps the highest ranks (the full text's head)");
     Check(4,
-          Wobbles(2, 5, 2, 0, 0) && !Wobbles(2, 5, 2, 0, 1u << 5) && !Wobbles(2, 5, 2, 1u << 2, 0) &&
-              Wobbles(2, STANDING, 2, 0, 0) && !Wobbles(NO_MOVE_YET, 5, 2, 0, 0) && !Wobbles(2, 2, 2, 0, 0),
+          Wobbles(2, 5, 2, {}, {}) && !Wobbles(2, 5, 2, {}, only(5)) && !Wobbles(2, 5, 2, only(2), {}) &&
+              Wobbles(2, STANDING, 2, {}, {}) && !Wobbles(NO_MOVE_YET, 5, 2, {}, {}) && !Wobbles(2, 2, 2, {}, {}),
           "wobble-row: A, B, A wobbles unless the ground forced the return");
 }
 
@@ -2454,7 +2462,8 @@ void CaseFleeStates()
         script.stunTo = 3;
         bool none = true;
         Play(world, script, 3,
-             [&](int, Output const& out, Run const&) {
+             [&](int, Output const& out, Run const&)
+             {
                  none = none && out.decision.move == Move::None && out.report.state == State::CannotMove &&
                         out.groundTests == 0;
              });
@@ -2507,7 +2516,7 @@ void CaseFleeReport()
               report.entered[0].yards <= 2.0f + 1e-3f && !report.entered[0].casts,
           "flee-report: the step out of a radius the bot stands in names that creature, nearest at most 2 yd");
     std::array<char, WOBBLE_TEXT_MAX> text{};
-    WobbleCut const made = WobbleText(text.data(), text.size(), 0, 12, 0, out.prepared, 0, nullptr);
+    WobbleCut const made = WobbleText(text.data(), text.size(), 0, 12, 0, out.prepared, {}, nullptr);
     Check(0,
           std::strstr(text.data(), "; h -5.0/0.0") && made.cut == 0 &&
               made.written == out.prepared.rankStart[RANKS_MAX] + 1,
@@ -4540,7 +4549,7 @@ void SearchThreat(int worlds, bool record)
 }
 
 // Invariant 65 by hand: a bot that ran east for 0.4 s (or `headed` ms) and has its place in the north; the ways its
-// heading ends, the way back and forth is counted, and the time by the bot's number
+// heading ends, the way back and forth is counted, and the time by the bot's skill
 void CaseCommitment()
 {
     currentCase = "commitment";
@@ -4598,14 +4607,15 @@ void CaseCommitment()
     Entry const home = PointEntry({5.0f, 0.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome);
     Check(65, turns(decide(open, {home}, 400, north)), "a fleeing bot was held");
 
-    std::uint32_t least = COMMIT_MS * 10;
-    std::uint32_t most = 0;
-    for (std::uint64_t number = 1; number <= 2000; ++number)
+    Check(65, CommitMs(0.0f) == 1200 && CommitMs(0.5f) == 850 && CommitMs(1.0f) == 500,
+          "the worst bot keeps no 1.2 s, the middle no 0.85 s or the best no 0.5 s");
+    bool shorter = true;
+    for (int i = 1; i <= 98; ++i)
     {
-        least = std::min(least, CommitMs(number));
-        most = std::max(most, CommitMs(number));
+        std::uint32_t const ms = CommitMs(static_cast<float>(i) / 98.0f);
+        shorter = shorter && ms <= CommitMs(static_cast<float>(i - 1) / 98.0f) && ms < 1500;
     }
-    Check(65, least >= 560 && least < 580 && most <= 1120 && most > 1100, "a bot's time is not 0.7 to 1.4 times 0.8 s");
+    Check(65, shorter, "more skill keeps a heading longer, or some skill beyond 1.5 s");
 
     auto quick = [](std::vector<std::pair<std::uint8_t, std::uint32_t>> const& moves)
     {
@@ -4659,7 +4669,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 69> MUTANTS{{
+constexpr std::array<MutantRow, 70> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -4720,6 +4730,7 @@ constexpr std::array<MutantRow, 69> MUTANTS{{
     {Mutant::CommitIntoFresh, "keeps a heading into a fresh creature's circle", 65},
     {Mutant::CommitOverStanding, "keeps a heading over standing", 65},
     {Mutant::CommitInFlight, "keeps a fleeing bot's heading", 65},
+    {Mutant::CommitSkillSwapped, "lets the best bot keep a heading longest", 65},
     {Mutant::FleeIntoWall, "takes a heading into a wall for a fleeing bot's way out", 16},
     {Mutant::OrderRefused, "keeps an order from a bot behind cover", 20},
     {Mutant::OrderIsNoWalk, "takes only a plain move for a walk", 20},
@@ -5012,6 +5023,11 @@ int main(int argc, char** argv)
 {
     if (argc == 4 && std::strncmp(argv[1], "corridor", 8) == 0)
         return Corridors(argv);
+    if (argc == 2 && std::strcmp(argv[1], "timing") == 0)
+    {
+        Timing();
+        return 0;
+    }
     if (argc >= 4 && std::strcmp(argv[1], "seeds") == 0)
         return Seeds(static_cast<std::uint32_t>(std::strtoul(argv[2], nullptr, 10)), std::atoi(argv[3]),
                      argc > 4 ? static_cast<std::uint32_t>(std::strtoul(argv[4], nullptr, 10)) : 0);
@@ -5081,6 +5097,12 @@ int main(int argc, char** argv)
     currentCase = "fingerprint";
     Check(19, fingerprint == NON_FLEEING_FINGERPRINT, "a bot that does not flee got other decisions than before AS27a");
     SearchFlee(FLEE_WORLDS, true);
+    if constexpr (CANDIDATES_MAX != DIRECTIONS)  // steering-room-selftest.cpp: the rest asks nothing of the room
+    {
+        std::printf("counterexamples: %d\n", counterexamples);
+        std::printf("steering-rules: %ld passed, %ld failed\n", tally.passed, tally.failed);
+        return tally.failed ? 1 : 0;
+    }
     SearchWatch(WATCH_WORLDS, true);
     SearchWalk(WALK_WORLDS, true);
     ThreatCases();

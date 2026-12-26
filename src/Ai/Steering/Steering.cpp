@@ -29,6 +29,7 @@
 #include "Awareness.h"
 #include "AwarenessStore.h"
 #include "BotEvents.h"
+#include "BotSkill.h"
 #include "BotTactics.h"
 #include "CastBreakRules.h"
 #include "CcState.h"
@@ -316,7 +317,7 @@ struct Post
     bool withAi = false;  // the bot's own AI goes on beside the entries (no passive): its raw orders meet the refusal
     bool once = false;
     std::uint32_t lapseMs = 0;
-    std::optional<std::uint32_t> commitMs;  // how long the bot keeps a heading; none: its own time
+    std::optional<std::uint32_t> commitMs;  // how long the bot keeps a heading; none: its skill's (KeepsMs)
     std::vector<Item> items;
     bool leaves = false;  // named off: LeavePlace
     std::optional<NamedPlace> named;
@@ -330,11 +331,15 @@ std::atomic<std::uint32_t> postCount{0};
 Store& StoreOf(PlayerbotAI* botAI)
 {
     if (!botAI->steering)
-    {
         botAI->steering = std::make_unique<Store>();
-        botAI->steering->commitMs = SteeringRules::CommitMs(botAI->GetBot()->GetGUID().GetCounter());
-    }
     return *botAI->steering;
+}
+
+// How long the bot keeps a heading (AX36): by its focus. Asked at every step, since a skill may be set at any time
+std::uint32_t KeepsMs(PlayerbotAI* botAI)
+{
+    BotSkill const& skill = botAI->GetBotSkill();
+    return SteeringRules::CommitMs(skill.Full() ? 1.0f : SkillPosition(skill.GetAttribute(BotAttribute::Focus)));
 }
 
 // The list and the test source's entries go, with the rule's memory and the last step's state
@@ -355,7 +360,7 @@ void Empty(Store& store)
     store.cleared = false;
     store.moveA = SteeringRules::NO_MOVE_YET;
     store.moveB = SteeringRules::NO_MOVE_YET;
-    store.refusedBefore = 0;
+    store.refusedBefore = {};
 }
 
 // How the layer's time with the bot ended (§10): its entries were cleared or lapsed (the step), the bot died or left
@@ -5011,13 +5016,13 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     in.entryCount = store.list.count;
     in.defaultRank = RankValue(Rank::DefaultKeepOut);
     in.dangerRank = RankValue(Rank::FightDanger);
-    in.commitMs = store.commitMs;
+    in.commitMs = store.commitMs ? *store.commitMs : KeepsMs(botAI);
     in.memory = store.memory;
     in.nowMs = now;
 
     G3D::Vector3 const from(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
     // The ground's refusals, for the wobble row: the directions that did not pass, with the yards the floor reached
-    store.refusedNow = 0;
+    store.refusedNow = {};
     // A step under a way takes the test the way's question took: else the bot stands at a corner of the mesh
     bool const way = std::any_of(in.entries, in.entries + in.entryCount, [](Entry const& e) { return e.way; });
     // The commitment and a fleeing bot's look ask farther than the order's stretch: their answers refuse no direction
@@ -5029,9 +5034,8 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         SteeringRules::GroundAnswer const answer = ask(from, angle, yards);
         if (yards <= stretch && !SteeringRules::Passes(answer, yards))
         {
-            long const index = std::lround(angle / (SteeringRules::TWO_PI / SteeringRules::DIRECTIONS));
-            std::size_t const k = static_cast<std::size_t>(index) % SteeringRules::DIRECTIONS;
-            store.refusedNow |= 1u << k;
+            std::size_t const k = SteeringRules::NearestDirection(angle);
+            store.refusedNow.Add(k);
             store.reached[k] = answer.reached;
         }
         return answer;
@@ -5226,7 +5230,7 @@ void TakePosts(PlayerbotAI* botAI, Player* bot, std::uint32_t now)
             {
                 botAI->steering->testCount = 0;
                 botAI->steering->testRenew = false;
-                botAI->steering->commitMs = SteeringRules::CommitMs(bot->GetGUID().GetCounter());
+                botAI->steering->commitMs.reset();
                 Clear(botAI, Source::Test);
             }
             continue;
@@ -5287,7 +5291,7 @@ void TakePosts(PlayerbotAI* botAI, Player* bot, std::uint32_t now)
             continue;
         Set(botAI, Source::Test, entries.data(), count, post.once ? post.lapseMs : RENEW_LAPSE_MS);
         Store& store = *botAI->steering;
-        store.commitMs = post.commitMs.value_or(SteeringRules::CommitMs(bot->GetGUID().GetCounter()));
+        store.commitMs = post.commitMs;
         std::copy_n(entries.begin(), count, store.testEntries.begin());
         store.testCount = post.once ? 0 : count;
         store.testRenew = !post.once;
@@ -5438,7 +5442,7 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
     // that word in a reply as a failed command) and the pet the default keep-outs make room for
     std::string shortOn;
     for (std::size_t k = 0; k < SteeringRules::DIRECTIONS; ++k)
-        if (store->refusedNow & (1u << k))
+        if (store->refusedNow.Has(k))
             shortOn +=
                 Acore::StringFormat(" {:.0f}:{:.1f}", SteeringRules::DirectionAngle(k) / DEGREE, store->reached[k]);
     Pet const* pet = bot->GetPet();
@@ -5454,9 +5458,10 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
         if (store->testBrokenMs[rank])
             brokenBy +=
                 Acore::StringFormat(" {}:{}", RankName(static_cast<std::uint8_t>(rank)), store->testBrokenMs[rank]);
-    lines.push_back(Acore::StringFormat(
-        "[AW] {} steer keep: {} ms, quick {} in {} ms, broken ms{}", name, store->commitMs, store->quick.count,
-        getMSTimeDiff(store->beginMs, store->lastStepMs), brokenBy.empty() ? std::string(" none") : brokenBy));
+    lines.push_back(Acore::StringFormat("[AW] {} steer keep: {} ms, quick {} in {} ms, broken ms{}", name,
+                                        store->commitMs ? *store->commitMs : KeepsMs(botAI), store->quick.count,
+                                        getMSTimeDiff(store->beginMs, store->lastStepMs),
+                                        brokenBy.empty() ? std::string(" none") : brokenBy));
     // The watch (AS16): armed or not, the creatures with attention at its last step, its counters; the server's
     lines.push_back(Acore::StringFormat(
         "[AW] {} steer watch: armed {} attention {} arms {} steps {} armed {} ms wakes {}; server: watch steps {} "

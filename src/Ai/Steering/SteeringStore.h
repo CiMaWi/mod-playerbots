@@ -86,15 +86,16 @@ struct Store
     // this one with the yards it reached; wobbles seen and their rows (at most one a WOBBLE_ROW_GAP_MS)
     std::uint8_t moveA = SteeringRules::NO_MOVE_YET;
     std::uint8_t moveB = SteeringRules::NO_MOVE_YET;
-    std::uint32_t refusedBefore = 0;
-    std::uint32_t refusedNow = 0;
+    SteeringRules::DirectionSet refusedBefore;
+    SteeringRules::DirectionSet refusedNow;
     std::array<float, SteeringRules::DIRECTIONS> reached{};
     std::uint32_t wobbles = 0;
     std::uint32_t wobbleRows = 0;
     std::uint32_t wobbleRowMs = 0;
-    // The commitment (AV.13): how long this bot keeps a heading (SteeringRules::CommitMs); its quick back and forth
-    // since `begin`, the `end` row's id; how long a within of the test source was broken, by its rank
-    std::uint32_t commitMs = 0;
+    // The commitment (AV.13): how long `steer ... keep` has the bot keep a heading (none: its skill's time, KeepsMs in
+    // Steering.cpp); its quick back and forth since `begin`, the `end` row's id; how long a within of the test source
+    // was broken, by its rank
+    std::optional<std::uint32_t> commitMs;
     SteeringRules::QuickTurns quick;
     std::array<std::uint32_t, SteeringRules::RANKS_MAX> testBrokenMs{};
     float walkedYards = 0.0f;  // the test print's reading: the way walked between steps, and the time spent moving
