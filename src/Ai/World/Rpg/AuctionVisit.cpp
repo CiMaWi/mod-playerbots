@@ -2086,6 +2086,7 @@ bool WriteAuctionEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, V
     if (end == VisitEnd::Done)
         botAI->bankMail.unspent.auction =
             AuctionLeft(bot->GetLevel(), visit.heldInBags > 0, !visit.posted && !purchases && visit.only.empty());
+    SaleInputs::EndVisit(botAI->bankMail.saleRun);
     visit = AuctionVisitData{};
     return false;
 }

@@ -307,6 +307,10 @@ inline void HoldOwnCasts(Run& run, std::vector<Reagent> const& reagents, std::ve
     }
 }
 
+// The own casts' claim ends with the visit: nobody crafts them before the path queues them. The orders' inputs stay
+// until the stop crafted
+inline void EndVisit(Run& run) { run.ownCasts.clear(); }
+
 inline std::uint32_t OwnCastUnits(Run const& run, std::uint32_t item)
 {
     std::uint32_t units = 0;

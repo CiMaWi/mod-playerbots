@@ -5373,6 +5373,11 @@ void CheckListedUnits()
     order.inputs.push_back({100, 5, 15, 0, 0, 0, 0});
     run.orders.push_back(order);
     Check(SaleInputs::HeldUnits(run, 100) == 25, "own casts: with an order both stay");
+    SaleInputs::Run ended = run;
+    SaleInputs::EndVisit(ended);
+    Check(SaleInputs::HeldUnits(ended, 100) == 10, "own casts: the visit's end frees them, the order's inputs stay");
+    ended.orders.clear();
+    Check(!SaleInputs::HeldUnits(ended, 100), "own casts: without an order nothing stays after the visit");
     run.placed = true;
     Check(!SaleInputs::HeldUnits(run, 100), "own casts: none once the stop crafted");
     Check(SaleInputs::OwnCastsWanted(6, 0, 1, false) == 0 && SaleInputs::OwnCastsWanted(6, 9, 2, false) == 5 &&
