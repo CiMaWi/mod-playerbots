@@ -87,7 +87,8 @@
             "file": "bank-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
-                "src/Bot"
+                "src/Bot",
+                "src/Ai/Item"
             ],
             "success": "BANK selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },

@@ -127,8 +127,8 @@ struct KeepItemIn
     bool stockLater = false;
     bool stockKept = false;
     // Professions WR12: a material the bot's skill path uses (SkillPath::Material): the units of this stack the path
-    // keeps (the readers fill in the whole use, ClaimPathUnits shares it out), one unit's worth, the profession and the
-    // skill of the first step that uses it (0: now)
+    // keeps (ShareEntry; the listing's reader fills in the whole use and ClaimPathUnits shares it out), one unit's
+    // worth, the profession and the skill of the first step that uses it (0: now); a quest's units among them
     uint32_t materialUsed = 0;
     uint32_t materialCopperEach = 0;
     uint16_t materialSkill = 0;
@@ -140,6 +140,9 @@ struct KeepItemIn
     // shared out as materialUsed). The stack is no stock and stays in the bags; one in the bank is due when the bags
     // lack units for the bot's own order
     uint32_t ordered = 0;
+    // Consolidation 4 CN20f1: the units of this stack a quest in the log takes (ShareEntry). They are no sale stock,
+    // and the stack is due now, whatever keeps it. Only a carried stack has any: no quest fetches a banked one
+    uint32_t questUsed = 0;
     // A recipe item: the profession it teaches (0: none), the skill it needs, and whether the bot knows its recipe
     uint16_t recipeSkill = 0;
     uint16_t recipeRank = 0;
@@ -201,6 +204,7 @@ struct KeepAnswer
     // Professions WR12: due only once the bot's value of skill reaches dueSkill (0: no skill condition)
     uint16_t skill = 0;
     uint16_t dueSkill = 0;
+    bool forQuest = false;  // due now only for the units a quest takes; the rest waits
 };
 
 using KeepProvider = KeepAnswer (*)(KeepItemIn const& item, KeepBotIn const& bot);
@@ -287,13 +291,13 @@ inline KeepAnswer ProfessionMaterials(KeepItemIn const& item, KeepBotIn const& b
 // of an entry claim the path's units once between them (ClaimPathUnits), so after a listing the bags hold at least what
 // the path uses (WA3-4 review B1). A stack demand claims as use stock, carried or for later (AssignStock), holds none
 // either: demand keeps its units first (profession coverage WPC32). Units from the guild bank are none either; they are
-// first those the path uses, so the larger of the two claims stays
+// first those the path uses, so the larger of the two claims stays. A quest's units are none (CN.21)
 inline uint32_t StockUnits(KeepItemIn const& item)
 {
     if (item.countUsed || item.stockCarried || item.stockLater)
         return 0;
     uint32_t const count = std::max<uint32_t>(item.count, 1);
-    uint32_t const kept = std::max({item.materialUsed, item.marked, item.ordered});
+    uint32_t const kept = std::max({item.materialUsed, item.marked, item.ordered, item.questUsed});
     return count > kept ? count - kept : 0;
 }
 
@@ -348,8 +352,13 @@ inline bool Keeps(KeepAnswer const& answer, uint32_t sellNow)
     return answer.keeps && (answer.unsold || answer.laterWorth > sellNow);
 }
 
+inline bool IsDue(KeepAnswer const& answer, KeepBotIn const& bot)
+{
+    return answer.keeps && answer.dueLevel <= bot.level && SkillOf(bot, answer.skill) >= answer.dueSkill;
+}
+
 // The best answer that passes the rule: the highest later worth, the first provider on a tie; else the default. A stack
-// held for a guild order is due now, whatever the providers would do with it
+// held for a guild order is due now, whatever the providers would do with it; so is a kept one a quest takes units of
 inline KeepAnswer DecideKeep(KeepItemIn const& item, KeepBotIn const& bot, std::span<KeepProvider const> providers)
 {
     if (item.ordered)
@@ -361,17 +370,19 @@ inline KeepAnswer DecideKeep(KeepItemIn const& item, KeepBotIn const& bot, std::
         if (Keeps(answer, item.sellNow) && (!best.keeps || answer.laterWorth > best.laterWorth))
             best = answer;
     }
+    if (best.keeps && item.questUsed && !IsDue(best, bot))
+    {
+        best.forQuest = true;
+        best.dueLevel = std::max(bot.level, uint8_t{1});
+        best.skill = 0;
+        best.dueSkill = 0;
+    }
     return best;
 }
 
 inline KeepAnswer DecideKeep(KeepItemIn const& item, KeepBotIn const& bot)
 {
     return DecideKeep(item, bot, KEEP_PROVIDERS);
-}
-
-inline bool IsDue(KeepAnswer const& answer, KeepBotIn const& bot)
-{
-    return answer.keeps && answer.dueLevel <= bot.level && SkillOf(bot, answer.skill) >= answer.dueSkill;
 }
 
 // An item where it lies now: bag is the core's bag id (INVENTORY_SLOT_BAG_0 for the backpack and the bank's item
@@ -671,6 +682,14 @@ inline BankPlan PlanBankVisit(BankIn const& in, std::vector<uint32_t> const& set
     BagSpace bagSpace = in.bagSpace;
     BagSpace bankSpace = in.bankSpace;
 
+    // An entry goes one way on a visit. A stack that moved takes over claims of the entry's others (ShareEntry) or
+    // makes room for them, and none of them may go the other way for that: the entries whose stack was put in to wait,
+    // and those whose stack was taken out because the bot needs it now
+    std::vector<uint32_t> putIn;
+    std::vector<uint32_t> takenOut;
+    auto const holds = [](std::vector<uint32_t> const& entries, BankItemIn const& item)
+    { return std::find(entries.begin(), entries.end(), item.item.entry) != entries.end(); };
+
     std::vector<Decided> due;
     std::vector<Decided> forAuction;
     std::vector<Decided> released;
@@ -685,7 +704,11 @@ inline BankPlan PlanBankVisit(BankIn const& in, std::vector<uint32_t> const& set
         else if (DueForAuction(answer, in.bot) && !item.item.holderKeeps)
             forAuction.push_back({&item, answer});
         else
+        {
             waiting.push_back({&item, answer});
+            if (IsSettled(settled, item))
+                putIn.push_back(item.item.entry);
+        }
     }
     SortByLaterWorth(due);
     SortByLaterWorth(forAuction);
@@ -694,7 +717,7 @@ inline BankPlan PlanBankVisit(BankIn const& in, std::vector<uint32_t> const& set
 
     auto withdraw = [&](Decided const& decided, BankReason reason, uint32_t& counter)
     {
-        if (IsSettled(settled, *decided.item))
+        if (IsSettled(settled, *decided.item) || (decided.answer.keeps && holds(putIn, *decided.item)))
         {
             plan.verdicts.push_back(
                 MakeVerdict(*decided.item, decided.answer, true, BankChoice::Leave, BankReason::Settled));
@@ -734,9 +757,13 @@ inline BankPlan PlanBankVisit(BankIn const& in, std::vector<uint32_t> const& set
         KeepAnswer const answer = DecideKeep(item.item, in.bot);
         if (!answer.keeps)
             continue;
-        if (IsDue(answer, in.bot))
+        bool const due = IsDue(answer, in.bot);
+        bool const forAuction = !due && DueForAuction(answer, in.bot) && !item.item.holderKeeps;
+        if ((due || forAuction) && IsSettled(settled, item))
+            takenOut.push_back(item.item.entry);
+        if (due)
             dueInBags.push_back({&item, answer});
-        else if (DueForAuction(answer, in.bot) && !item.item.holderKeeps)
+        else if (forAuction)
             forAuctionInBags.push_back({&item, answer});
         else
             deposit.push_back({&item, answer});
@@ -746,8 +773,9 @@ inline BankPlan PlanBankVisit(BankIn const& in, std::vector<uint32_t> const& set
     SortByLaterWorth(forAuctionInBags);
     for (Decided const& decided : deposit)
     {
-        std::optional<BankReason> stays =
-            IsSettled(settled, *decided.item) ? BankReason::Settled : decided.item->item.depositBlock;
+        std::optional<BankReason> stays = IsSettled(settled, *decided.item) || holds(takenOut, *decided.item)
+                                              ? BankReason::Settled
+                                              : decided.item->item.depositBlock;
         if (!stays && KeptByMargin(decided.item->item, decided.answer))
             stays = BankReason::ThinMargin;
         if (stays)
@@ -816,6 +844,14 @@ inline bool CarriedBefore(EntryStack const& a, EntryStack const& b)
     return a.item->item.itemGuid < b.item->item.itemGuid;
 }
 
+// The larger first, wherever they lie: a stack that moves keeps its place in this order
+inline bool LargerFirst(EntryStack const& a, EntryStack const& b)
+{
+    if (a.item->item.count != b.item->item.count)
+        return a.item->item.count > b.item->item.count;
+    return a.item->item.itemGuid < b.item->item.itemGuid;
+}
+
 template <typename Same>
 inline std::vector<EntryStack> StacksOf(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank, Same same)
 {
@@ -830,10 +866,77 @@ inline std::vector<EntryStack> StacksOf(std::vector<BankItemIn>& bags, std::vect
     return stacks;
 }
 
-// A skill path's units are kept once per entry (NR19). Every stack of a material comes in with the path's whole use in
-// `units` and leaves with its claim: in the order the stacks are carried in, min(count, use - claimed so far).
-// tried: the stacks an auction visit already looked at claim first, in that order, so a partly listed stack keeps the
-// units it was left with although it now sorts behind a larger one
+// Consolidation 4 CN20f1: what takes units of an entry, over the bags and the bank, from the item answer's claims
+// (ItemAnswerLive.h, OwedOf) and the skill path
+struct EntryUse
+{
+    uint32_t order = 0;  // held for guild orders
+    uint32_t quest = 0;
+    uint32_t path = 0;       // the path's whole use, the quest's units among them
+    bool pathWaits = false;  // the bot's skill is short of the first step that uses it
+    uint32_t marked = 0;     // from the guild bank: a floor under the others
+    bool bankLends = false;  // the bags lack units of the bot's own guild order
+};
+
+// Gives each stack its part of `whole` units, in the stacks' order; the first `before` units are another claim's
+inline void ShareOut(std::span<EntryStack const> stacks, uint32_t KeepItemIn::* units, uint64_t whole,
+                     uint64_t before = 0)
+{
+    uint64_t from = 0;
+    for (EntryStack const& stack : stacks)
+    {
+        uint64_t const until = from + std::max<uint32_t>(stack.item->item.count, 1);
+        uint64_t const first = std::max(from, before);
+        uint64_t const last = std::min(until, before + whole);
+        stack.item->item.*units = last > first ? static_cast<uint32_t>(last - first) : 0;
+        from = until;
+    }
+}
+
+// Shares an entry's claims out over its stacks, each unit once. What is due now lies in the bags first (CarriedBefore).
+// The units of a material that waits for its skill go to the larger stacks wherever they lie (LargerFirst): served from
+// the bags first, a visit put one stack in the bank and took another of the same item out, and the next visit did so
+// again. A stack of the order keeps the path's units with it; a quest's come after the order's
+inline void ShareEntry(EntryUse const& use, uint32_t entry, std::vector<BankItemIn>& bags,
+                       std::vector<BankItemIn>& bank)
+{
+    std::vector<EntryStack> stacks =
+        StacksOf(bags, bank, [entry](KeepItemIn const& item) { return item.entry == entry; });
+    ShareOut(stacks, &KeepItemIn::marked, use.marked);
+    ShareOut(stacks, &KeepItemIn::ordered, use.order ? uint64_t{use.order} + use.path : 0);
+    ShareOut(stacks, &KeepItemIn::questUsed, use.quest, use.order);
+    for (EntryStack const& stack : stacks)
+        if (stack.inBank)
+        {
+            stack.item->item.questUsed = 0;
+            if (!use.bankLends)
+                stack.item->item.ordered = 0;
+        }
+    if (!use.pathWaits || use.order)
+        return ShareOut(stacks, &KeepItemIn::materialUsed, use.path);
+
+    // The quest's part first, where the quest has it
+    uint32_t left = use.path;
+    for (EntryStack const& stack : stacks)
+    {
+        KeepItemIn& item = stack.item->item;
+        item.materialUsed = std::min(item.questUsed, left);
+        left -= item.materialUsed;
+    }
+    std::sort(stacks.begin(), stacks.end(), LargerFirst);
+    for (EntryStack const& stack : stacks)
+    {
+        KeepItemIn& item = stack.item->item;
+        uint32_t const more = std::min(item.count - std::min(item.questUsed, item.count), left);
+        item.materialUsed += more;
+        left -= more;
+    }
+}
+
+// The auction visit's own sharing (ListUnits). A skill path's units are kept once per entry (NR19). Every stack of a
+// material comes in with the path's whole use in `units` and leaves with its claim: in the order the stacks are carried
+// in, min(count, use - claimed so far). tried: the stacks an auction visit already looked at claim first, in that
+// order, so a partly listed stack keeps the units it was left with although it now sorts behind a larger one
 inline void ClaimUnits(uint32_t KeepItemIn::* units, std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank,
                        std::span<uint32_t const> tried)
 {
@@ -850,13 +953,7 @@ inline void ClaimUnits(uint32_t KeepItemIn::* units, std::vector<BankItemIn>& ba
             StacksOf(bags, bank, [entry, units](KeepItemIn const& item) { return item.entry == entry && item.*units; });
         std::stable_sort(stacks.begin(), stacks.end(),
                          [&rank](EntryStack const& a, EntryStack const& b) { return rank(a) < rank(b); });
-        uint32_t left = stacks.front().item->item.*units;
-        for (EntryStack const& stack : stacks)
-        {
-            KeepItemIn& item = stack.item->item;
-            item.*units = std::min(std::max<uint32_t>(item.count, 1), left);
-            left -= item.*units;
-        }
+        ShareOut(stacks, units, stacks.front().item->item.*units);
     }
 }
 
@@ -1120,7 +1217,8 @@ inline KnownBank ReadKnownBank(BankIn& in, std::span<StockEntry const> entries, 
 
 // Kept and not due yet: a due item is gear the bot may wear now, which the item usage labels as an upgrade first.
 // Auction stock due or not: a stack beyond its path's use whose path units are due stays in the bags, and the auction
-// visit lists its units beyond use (WA7b; NewRpgErrandStart counts only the entries not due as deposits)
+// visit lists its units beyond use (WA7b; NewRpgErrandStart counts only the entries not due as deposits). A stack due
+// only for a quest counts too: its other units are kept for later, and the item usage reads that here
 inline CarriedKeeps KeptInBags(BankIn const& in, std::span<KeepProvider const> providers = KEEP_PROVIDERS)
 {
     using namespace BankRulesDetail;
@@ -1128,7 +1226,8 @@ inline CarriedKeeps KeptInBags(BankIn const& in, std::span<KeepProvider const> p
     for (BankItemIn const& item : in.bags)
     {
         KeepAnswer const answer = DecideKeep(item.item, in.bot, providers);
-        if (answer.keeps && (!IsDue(answer, in.bot) || std::string_view(answer.provider) == AUCTION_STOCK_PROVIDER))
+        if (answer.keeps &&
+            (!IsDue(answer, in.bot) || answer.forQuest || std::string_view(answer.provider) == AUCTION_STOCK_PROVIDER))
             kept.push_back({&item, answer});
     }
     SortByLaterWorth(kept);

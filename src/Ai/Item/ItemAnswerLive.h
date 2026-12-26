@@ -59,6 +59,10 @@ public:
     // The same without the offers and the room rules: what is held and what claims it. It never asks the item usage
     Reading ReadClaims(ItemKey const& key, std::uint32_t extra = 0);
 
+    // Of an entry: the units a quest and the guild orders take, and those from the guild bank. No pass over the bags,
+    // and no question to the bank rule, whose reader asks this
+    static std::vector<Claimed> OwedOf(PlayerbotAI* botAI, uint32 entry);
+
 private:
     struct State;
     std::unique_ptr<State> state;

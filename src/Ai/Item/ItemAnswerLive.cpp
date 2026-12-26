@@ -163,7 +163,7 @@ struct LiveReader::State
         return static_cast<std::uint32_t>(std::max<int32>(proto->BuyPrice, 0)) / std::max<uint32>(proto->BuyCount, 1);
     }
 
-    std::uint32_t QuestUnits(uint32 entry) const
+    static std::uint32_t QuestUnits(PlayerbotAI* botAI, uint32 entry)
     {
         std::uint32_t units = 0;
         for (auto const& [quest, unused] : botAI->GetCurrentQuestsRequiringItemId(entry))
@@ -174,10 +174,10 @@ struct LiveReader::State
     }
 
     // Units held for a guild order, and those from the guild bank. Both know entries only
-    void ReadGuild(ItemTemplate const* proto, std::vector<Claimed>& claims) const
+    static void ReadGuild(Player const* bot, ItemTemplate const* proto, std::uint32_t again,
+                          std::vector<Claimed>& claims)
     {
         uint32 const guid = bot->GetGUID().GetCounter();
-        std::uint32_t const again = AgainEach(proto);
         claims.push_back({Claim::Order, Guilds::HeldForOrders(guid, proto->ItemId), again});
         claims.push_back({Claim::GuildBank, GuildBankStore::Marked(guid, proto->ItemId), again});
     }
@@ -439,9 +439,9 @@ Reading LiveReader::ReadClaims(ItemKey const& key, std::uint32_t extra)
     std::uint32_t const total = units + reading.held.mail + extra;
 
     WorldTravel::RoomFacts const facts = WorldTravel::RoomFactsOf(s.bot, *proto);
-    std::uint32_t const quest = s.QuestUnits(key.first);
+    std::uint32_t const quest = State::QuestUnits(s.botAI, key.first);
     reading.claims.push_back({Claim::Quest, quest});
-    s.ReadGuild(proto, reading.claims);
+    State::ReadGuild(s.bot, proto, s.AgainEach(proto), reading.claims);
     s.ReadCrafts(proto, quest, facts.Tool, reading.claims);
     s.ReadStock(proto, reading.claims);
     s.ReadOwn(proto, key, total, reading.stacks, reading.claims);
@@ -450,6 +450,18 @@ Reading LiveReader::ReadClaims(ItemKey const& key, std::uint32_t extra)
         reading.claims.push_back({Claim::Tool, 1, s.AgainEach(proto)});
     std::erase_if(reading.claims, [](Claimed const& claim) { return !claim.units; });
     return reading;
+}
+
+std::vector<Claimed> LiveReader::OwedOf(PlayerbotAI* botAI, uint32 entry)
+{
+    std::vector<Claimed> claims;
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+    if (!proto)
+        return claims;
+    claims.push_back({Claim::Quest, State::QuestUnits(botAI, entry)});
+    State::ReadGuild(botAI->GetBot(), proto, 0, claims);
+    std::erase_if(claims, [](Claimed const& claim) { return !claim.units; });
+    return claims;
 }
 
 Reading LiveReader::Read(ItemKey const& key, std::uint32_t extra)
