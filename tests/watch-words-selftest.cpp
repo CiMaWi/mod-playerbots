@@ -208,7 +208,7 @@ void Numbers()
           "Running past Young Forest Bear, 18 yd away");
     Reads(Numbered(Kind::Fight, "pass", "passing", 17.0f, {{"health", 55.0f}, {"chasers", 1.0f}}), bear,
           "Running on: Young Forest Bear noticed me");
-    Reads(Numbered(Kind::Walk, "give_up", "waited_here", 18.0f), bear,
+    Reads(Numbered(Kind::Walk, "give_up", "waited_all", 18.0f), bear,
           "Giving this way up: waited long enough for Young Forest Bear");
     Reads(Numbered(Kind::Walk, "give_up", "stays_put", 18.0f), bear,
           "Giving this way up: Young Forest Bear is in it, 18 yd away, and no way leads round");

@@ -592,9 +592,7 @@ private:
         if (held || WaitsForUnit())
             return;
         if (_s.answer == Answer::Wait)
-        {
             _s.waitAllMs += passed;
-        }
         else if (_s.answer == Answer::RunPast)
         {
             _s.pastMs += passed;
@@ -1217,8 +1215,6 @@ private:
         bool waits = mover && _s.waitAllMs < WAIT_ALL_MS;
 #ifdef WALK_CHOICE_RULES_MUTANTS
         waits = waits || (mover && Is(Mutant::NoWaitClock));
-#endif
-#ifdef WALK_CHOICE_RULES_MUTANTS
         if (Is(Mutant::RunsBeforeWait))
             if (std::uint64_t const past = RoutePast())
                 return Take(Answer::RunPast, Why::Passes, past);
