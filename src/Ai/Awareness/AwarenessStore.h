@@ -190,6 +190,7 @@ struct Store
     bool fightOpen = false;
     std::array<AwarenessRules::PricedUnit, FIGHT_ENEMIES_KEPT> fightPriced{};
     bool fightCreaturesOnly = true;
+    float fightRaise = 1.0f;  // AX23: the last entered enemy's healthRaise (FightLesson::raise)
     bool fightBeside = false;
     // AU51b (§3.9): the units that fought beside the bot (FightInputOf's members with `fights`), each at its worth and
     // health as it first fought, the first fightMemberCount, and their guids; what the lesson credits (LessonShare)

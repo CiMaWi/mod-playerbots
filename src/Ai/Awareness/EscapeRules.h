@@ -153,13 +153,16 @@ struct FightUnit
     float reachYards = 0.0f;
     float pace = 0.0f;
     Acting acting = Acting::Acts;  // AT4a: one that cannot act is priced for its own kill alone
+    float healthRaise = 1.0f;      // AX23: Seen::healthRaise
 };
 
 constexpr std::size_t FIGHT_UNITS_MAX = PICTURE_SIZE;
 
 inline PricedUnit PricedOf(FightUnit const& unit)
 {
-    double const base = STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)];
+    // AX23: as BaseOf(Seen), or the open fight would be judged easier than its take
+    double const base = STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)] *
+                        std::sqrt(static_cast<double>(unit.healthRaise));
     return PricedOf(base, unit.levelDiff, unit.healthPct, unit.acting == Acting::Acts);
 }
 

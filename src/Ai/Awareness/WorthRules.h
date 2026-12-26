@@ -113,13 +113,25 @@ inline Weighed WeighMember(std::uint32_t worthHundredths, int levelDiff, double 
     return Weigh(MemberWorth(worthHundredths), levelDiff, share);
 }
 
-// A unit's base: a creature by its rank, a pet's, a group member's worth (MemberWorth), another player's
+// AX23 (AX.8): by how much a creature's health modifier is raised above the usual for its kind, at least 1. The
+// spread within the usual (2, 4 for an elite or rare elite) is what the rank numbers and the learned worth were fitted
+// on; a boss's rank number holds its health already
+inline float HealthRaise(Rank rank, bool elite, float healthModifier)
+{
+    if (rank == Rank::Boss)
+        return 1.0f;
+    return std::max(1.0f, healthModifier / (elite ? 4.0f : 2.0f));
+}
+
+// A unit's base: a creature by its rank and the root of its healthRaise (AX23), a pet's, a group member's worth
+// (MemberWorth), another player's
 inline double BaseOf(Seen const& unit)
 {
     if (unit.type == UnitType::Pet)
         return STRENGTH.pet;
     if (unit.type == UnitType::Creature)
-        return STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)];
+        return STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)] *
+               std::sqrt(static_cast<double>(unit.healthRaise));
     return unit.kind == Kind::Group ? MemberWorth(unit.worthHundredths) : STRENGTH.otherPlayer;
 }
 
@@ -220,7 +232,8 @@ struct FightLesson
     // counts those that fought)
     std::array<FightMember, FIGHT_MEMBERS_MAX> members{};
     std::uint8_t memberCount = 0;
-    double gear = 1.0;  // AU23b: GearLevelRules::GearFactor as the fight began
+    double gear = 1.0;   // AU23b: GearLevelRules::GearFactor as the fight began
+    float raise = 1.0f;  // AX23: the healthRaise of the enemy that entered last; read for a fight against one
 };
 
 // What the worth learns from (§3.9 part 1, AU.8): a fight closed alive or died, with no ally of unknown strength
@@ -294,7 +307,8 @@ inline FightTime Timed(FightTime time, FightLesson const& fight, std::uint32_t m
 {
     if (TimesFight(fight))
     {
-        time.seconds += static_cast<double>(ms) / 1000.0;
+        // AX23: an enemy of raised health takes that much longer; the mean is that of a usual one
+        time.seconds += static_cast<double>(ms) / 1000.0 / std::max(1.0f, fight.raise);
         ++time.fights;
     }
     return time;

@@ -313,7 +313,7 @@ inline float PickSeconds(Picture const& picture, std::int16_t slot, TargetAnswer
         healthLost = points.healthLost;
     }
     float const seconds = self.speed > 0.0f ? way / self.speed : 0.0f;
-    return seconds + FightPriceOf(costs.fightSeconds, healthLost, costs.pace);
+    return seconds + FightPriceOf(costs.fightSeconds * answer.raise, healthLost, costs.pace);
 }
 
 // The pick's choice over judged candidates (`answer.answers`, `answer.judged` of them): among those the bot can take,

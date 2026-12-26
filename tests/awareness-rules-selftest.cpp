@@ -16904,6 +16904,87 @@ Seen Camp(std::uint64_t guid, float x, float y, float reach)
     return unit;
 }
 
+// AX23 (AX.8): a creature's raised health counts in its strength and in the fight's length, never in the flight's cost
+void TestAx23Raise()
+{
+    Check(HealthRaise(Rank::Normal, false, 200.0f) == 100.0f && HealthRaise(Rank::Elite, true, 200.0f) == 50.0f &&
+              HealthRaise(Rank::Rare, true, 8.0f) == 2.0f && HealthRaise(Rank::Rare, false, 8.0f) == 4.0f &&
+              HealthRaise(Rank::Boss, true, 500.0f) == 1.0f,
+          "ax23: the raise is the modifier over the usual, a boss's always 1");
+    Check(HealthRaise(Rank::Normal, false, 2.0f) == 1.0f && HealthRaise(Rank::Elite, true, 4.0f) == 1.0f &&
+              HealthRaise(Rank::Normal, false, 0.5f) == 1.0f,
+          "ax23: a usual modifier raises nothing");
+
+    // The guard of the row: level 65, rank normal, modifier 200, against a level 70 bot of the best worth
+    Seen guard = Foe(1, -5);
+    Picture const plain = Worthy({guard}, WORTH_TOP);
+    guard.healthRaise = HealthRaise(Rank::Normal, false, 200.0f);
+    Picture const raised = Worthy({guard}, WORTH_TOP);
+    TargetAnswer const taken = JudgeTarget(plain, THE_BOT, 0, UnitList{}, false);
+    TargetAnswer const left = JudgeTarget(raised, THE_BOT, 0, UnitList{}, false);
+    Check(taken.take && taken.raise == 1.0f, "ax23: without the raise the guard is taken");
+    Check(!left.take && left.reason == TargetReason::Strong && left.raise == 100.0f,
+          "ax23: 18192 is left as strong, and the answer holds the raise");
+    Check(StrengthAt(raised, 0) == 4019 && left.ours == 3266, "ax23: strength 4.02 against 3.27");
+
+    // Over ranks, levels and healths: a usual modifier leaves every strength as it was, more health is never weaker,
+    // and the open fight's unit is priced as the picture's
+    bool same = true;
+    bool monotone = true;
+    bool twin = true;
+    for (int rank = 0; rank < static_cast<int>(Rank::Count); ++rank)
+        for (int levelDiff = -20; levelDiff <= 20; levelDiff += 5)
+        {
+            Seen unit = Foe(1, levelDiff, 0, static_cast<Rank>(rank));
+            unit.healthPct = 60.0f;
+            std::uint32_t const before = StrengthOf(unit);
+            bool const elite = unit.rank == Rank::Elite;
+            unit.healthRaise = HealthRaise(unit.rank, elite, elite ? 4.0f : 2.0f);
+            same = same && StrengthOf(unit) == before;
+            std::uint32_t last = 0;
+            for (float modifier = 0.5f; modifier < 600.0f; modifier *= 1.5f)
+            {
+                unit.healthRaise = HealthRaise(unit.rank, elite, modifier);
+                monotone = monotone && StrengthOf(unit) >= last;
+                last = StrengthOf(unit);
+                FightUnit fought;
+                fought.levelDiff = unit.levelDiff;
+                fought.rank = unit.rank;
+                fought.healthPct = unit.healthPct;
+                fought.healthRaise = unit.healthRaise;
+                twin = twin && PricedOf(fought).full == PricedOf(unit).full &&
+                       PricedOf(fought).strength == PricedOf(unit).strength;
+            }
+        }
+    Check(same, "ax23: a modifier of 2 (normal) and 4 (elite) leaves every strength exactly as before");
+    Check(monotone, "ax23: never weaker with more health");
+    Check(twin, "ax23: the open fight prices a unit as the picture does");
+
+    // The flight's cost reads the rank alone
+    FightInput fight;
+    fight.count = 1;
+    fight.units[0].levelDiff = -5;
+    auto const cost = JudgedChasers(fight).units[0].costPerSecond;
+    fight.units[0].healthRaise = 100.0f;
+    Check(cost > 0.0f && JudgedChasers(fight).units[0].costPerSecond == cost, "ax23: a chaser's blows are no harder");
+
+    // The fight's length: a walk and a pick price a raise of 100 at 100 times the bot's seconds
+    TargetAnswer usual = taken;
+    usual.healthLost = 0.0f;
+    TargetAnswer longer = usual;
+    longer.raise = 100.0f;
+    PickCosts const costs{10.0f, MEAL_PACE_LEAST};
+    Check(std::abs(PickSeconds(raised, 0, longer, costs) - PickSeconds(raised, 0, usual, costs) - 990.0f) < 0.01f,
+          "ax23: the price at raise 100 is 100 times the seconds");
+    // and the bot's own time learns a usual enemy's seconds from it
+    FightLesson lesson;
+    lesson.closed = true;
+    lesson.enemies = 1;
+    lesson.raise = 100.0f;
+    Check(std::abs(FightSecondsOf(Timed(FightTime{}, lesson, 1000000)) - 10.0f) < 0.001f,
+          "ax23: a fight's seconds are divided by its enemy's raise");
+}
+
 void TestAs65()
 {
     // The bot at 0 0, the target 30 yd away; a camp of two 14 yd beyond it (outside the 10 yd call), reach 12
@@ -18231,6 +18312,7 @@ int main(int argc, char** argv)
     TestAt4aPrice();
     TestLt1bTrail();
     TestAt61FightTime();
+    TestAx23Raise();
     TestAv4aPrice();
     TestAu22aCooldowns();
     TestAu22bLeave();

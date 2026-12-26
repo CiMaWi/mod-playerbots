@@ -245,6 +245,14 @@ struct Worker
         seen.levelDiff = static_cast<std::int16_t>(int(unit->GetLevel()) - int(bot->GetLevel()));
         seen.rank = creature && !pet ? RankOf(creature) : Rank::Normal;
         seen.guard = creature && !pet && creature->IsGuard();
+        // AX23: from the template's modifier, not the maximum health, which auras and test fixtures move
+        if (creature && !pet)
+        {
+            CreatureTemplate const* kind = creature->GetCreatureTemplate();
+            seen.healthRaise = AwarenessRules::HealthRaise(
+                seen.rank, kind->rank == CREATURE_ELITE_ELITE || kind->rank == CREATURE_ELITE_RAREELITE,
+                kind->ModHealth);
+        }
         // AS28 (S1): a creature by the engine's range mode, learned once per kind; a player by class, a pet by its mana
         seen.casts = player             ? CastsByClass(seen.playerClass)
                      : creature && !pet ? CastingOf(creature).casts

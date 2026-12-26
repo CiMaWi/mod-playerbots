@@ -247,6 +247,7 @@ bool Enter(Player* bot, Store& store, Unit* unit, bool chosen, bool struckFirst,
     Seen const* pictured = slot >= 0 ? &store.picture.units[slot] : nullptr;
     // AW54, AT4a: F, the enemies' price as each entered; a player or a pet among them leaves the fight unlearned
     store.fightPriced[store.fightEnemyCount] = AwarenessRules::PricedOf(now);
+    store.fightRaise = now.healthRaise;
     store.fightEnemies[store.fightEnemyCount++] = now.guid;
     store.fightCreaturesOnly = store.fightCreaturesOnly && now.type == UnitType::Creature;
     AwarenessRules::EnemyRow row;
@@ -418,6 +419,7 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
             fight.player = fight.player || seen.type != UnitType::Creature;
             fight.units[fight.count++] = AwarenessRules::FightUnit{
                 seen.guid, seen.levelDiff, seen.rank, seen.healthPct, seen.homeX, seen.homeY, seen.x, seen.y};
+            fight.units[fight.count - 1].healthRaise = seen.healthRaise;
             // AS28 (AS.43): a creature's casting, strike reach and pace for the forecast; a player and a pet as melee
             if (creature && !unit->IsControlledByPlayer())
             {
@@ -761,6 +763,7 @@ void OnFightClose(PlayerbotAI* botAI)
     lesson.gear = store.fightGear;
     lesson.enemies = store.fightEnemyCount;
     lesson.creaturesOnly = store.fightCreaturesOnly;
+    lesson.raise = store.fightRaise;
     lesson.strength = AwarenessRules::Price(store.fightPriced.data(), store.fightEnemyCount);
     AwarenessRules::Worth const next = many ? store.worth : AwarenessRules::Learned(store.worth, lesson);
     // AS.59: a row for every closed fight, its word the first gate that kept the worth from learning

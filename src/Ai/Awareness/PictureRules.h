@@ -359,6 +359,8 @@ struct Seen
     // Groups-guilds WS16c (WS.43): a member of the bot's group, its learned worth in hundredths as the fill reads it
     // (Awareness::WorthHundredths); 0 for every other unit and for a member whose worth is not known (MemberWorth)
     std::uint32_t worthHundredths = 0;
+    // AX23: a creature's health above the usual for its kind (HealthRaise), 1 for every other unit
+    float healthRaise = 1.0f;
 };
 
 // AW53 (INTERFACE.md §3.9 part 1): the bot's worth at login, before it has learned from a fight of its own; the

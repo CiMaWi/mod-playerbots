@@ -112,6 +112,7 @@ struct TargetAnswer
     // AV4a (AV.25): the share of its health the bot's side loses in this fight, at most 1: (`weight` / the side's
     // strength at full health) squared, the worth's own equation (WorthOf). 0 for an unknown target
     float healthLost = 0.0f;
+    float raise = 1.0f;      // AX23: the target's healthRaise, the fight's length times this
     std::uint8_t mates = 0;  // the units beside the asking one that would fight with it, its own pet not counted
     // AV7b (AV.53), set by Awareness::JudgeTarget for a caller that asks for a pull: the target is left as `many`, but
     // can be drawn out of its group. `take` stays false. Without `planned` it is too far off to look for the points
@@ -535,6 +536,7 @@ inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::
     if (!selfLiving || target < 0 || target >= picture.count || target == self ||
         picture.units[target].busy == Busy::Dead)
         return answer;
+    answer.raise = picture.units[target].healthRaise;
     std::array<JoinClause, PICTURE_SIZE> clauses{};
     Picture const taken = AsTaken(picture, self, target, joins, answer.joins, endBlind, clauses.data(), pull);
     for (std::size_t i = 0; i < answer.joins.size && i < JOINERS_NAMED; ++i)
