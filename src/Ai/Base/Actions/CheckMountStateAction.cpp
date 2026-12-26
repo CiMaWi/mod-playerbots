@@ -31,6 +31,7 @@
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
+#include "ReachRule.h"
 #include "RpgNavMeshSnap.h"
 #include "ServerFacade.h"
 #include "Spell.h"
@@ -127,6 +128,16 @@ bool CheckMountStateAction::RidesForm(Player const* bot)
 {
     ShapeshiftForm const form = bot->GetShapeshiftForm();
     return form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC || (form == FORM_TRAVEL && RidesTravelForm(bot));
+}
+
+bool CheckMountStateAction::RidesWith(Player const* bot, PlayerbotAI* botAI, Player const* master)
+{
+    MountRules::LeadFacts facts;
+    facts.other = master && master != bot;
+    facts.inReach = facts.other && ReachRule::InReach(bot, master);
+    BotTravel const& travel = botAI->GetTravel();
+    facts.followTrip = travel.Trip() && travel.TripHolder() == RpgStatus::FOLLOW_HOLDER;
+    return MountRules::RidesWith(facts);
 }
 
 bool CheckMountStateAction::Execute(Event event)
@@ -269,9 +280,10 @@ bool CheckMountStateAction::Execute(Event event)
         return false;
     }
 
-    // No real master (random bot or SelfBot) OR bot in BG
-    if ((noRealMaster || inBattleground) && !bot->IsMounted() &&
-        noAttackers && shouldMount && !bot->IsInCombat())
+    // No real master beside it (random bot, SelfBot, a far trip after the master) OR bot in BG. A form it rides stays:
+    // a druid that flew beside its master would fall as it left the form for a mount
+    if ((noRealMaster || inBattleground) && !bot->IsMounted() && !ridesForm && noAttackers && shouldMount &&
+        !bot->IsInCombat())
         return tryMount();
 
     if (shouldDismount && bot->IsMounted() && (enemy || dps || fighting))
@@ -322,7 +334,11 @@ bool CheckMountStateAction::isUseful()
         return false;
     }
 
+    // AX3b: a master the bot does not ride with is none to this action; nothing of it is read (its map's thread may be
+    // changing it). A SelfBot's master is the bot itself
     master = GetMaster();
+    if (master != bot && !RidesWith(bot, botAI, master))
+        master = nullptr;
 
     // The bot's form counts beside a master's or where it is its mount: any other (one it runs from a fight in) is not
     // this action's to end

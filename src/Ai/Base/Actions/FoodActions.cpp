@@ -374,7 +374,7 @@ bool RestToFullAction::MealKeepsFeet(PlayerbotAI* botAI, Player* bot)
         char const* const state = DisallowedFoodWhy(botAI, bot);
         facts.blocked = state && !(std::string_view(state) == "form" && CheckMountStateAction::RidesForm(bot));
         Player* const master = botAI->GetMaster();
-        if (master && master != bot && botAI->HasGameClientMaster())
+        if (botAI->HasGameClientMaster() && CheckMountStateAction::RidesWith(bot, botAI, master))
         {
             ShapeshiftForm const form = master->GetShapeshiftForm();
             facts.riderLeads =

@@ -14,6 +14,7 @@
 
 #include "LootInteraction.h"
 #include "MountRules.h"
+#include "ReachRule.h"
 #include "RestClock.h"
 #include "StatusEndRules.h"
 #include "TravelLegRules.h"
@@ -913,6 +914,27 @@ void CheckFeet()
     Check(!MountRules::NeedsFeet(Facts{}) && !LeavesSaddle(Facts{}, true, false), "nothing due: rides on");
 }
 
+// AX3b: the master counts for the mount only where the bot rides with it
+void CheckRidesWith()
+{
+    using MountRules::LeadFacts;
+    using MountRules::RidesWith;
+    // ReachRule::Decide(in the world, the same map object, in a chunk task, beyond the reach)
+    bool const here = ReachRule::Decide(true, true, true, false);
+    LeadFacts const near{.other = true, .inReach = here};
+    Check(RidesWith(near), "a master beside the bot, or far with no trip yet: its mount is copied");
+    LeadFacts far = near;
+    far.followTrip = true;
+    Check(!RidesWith(far), "a follow trip after the master: the bot rides by its own rule");
+    bool const elsewhere = ReachRule::Decide(true, false, false, false);
+    Check(!RidesWith({.other = true, .inReach = elsewhere}),
+          "a master on another map or in another instance: not read");
+    Check(!RidesWith({.other = true, .inReach = elsewhere, .followTrip = true}), "nor behind a follow trip to there");
+    bool const chunk = ReachRule::Decide(true, true, true, true);
+    Check(!RidesWith({.other = true, .inReach = chunk}), "a master another thread of the map updates: not read");
+    Check(!RidesWith({.inReach = here}), "no master, or the bot itself: nobody to copy");
+}
+
 // The one mount owner (WT44): each rule against both mount paths, the mount action's ground request
 // (CheckMountStateAction::Execute) and a fly leg's request (MountToFly)
 void CheckMountPolicy()
@@ -976,6 +998,7 @@ void CheckMountPolicy()
     }
     Check(!Policy(Facts{}, Kind::None).allowed, "no kind asked: nothing to mount");
     CheckFeet();
+    CheckRidesWith();
     using MountRules::PatientWaits;
     Check(PatientWaits(true, true, 50.0f, 65.0f, 5.0f, 38.0f), "a grouped healer with a member at 50 %: heals first");
     Check(!PatientWaits(false, true, 50.0f, 65.0f, 5.0f, 38.0f), "no grouped healer: mounts");

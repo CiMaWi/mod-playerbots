@@ -206,6 +206,9 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
         snapshot.knownTaxi.fill(0);
     if (!TestConstraints::OwnFlyingAllowed(botAI->testConstraints))  // nofly: a taxi is the bot's only flying
         snapshot.flyOutland = snapshot.flyNorthrend = false;
+    // PA.53: a follower goes after a flying master below, as one that cannot fly
+    if (botAI->GetTravel().TripHolder() == RpgStatus::FOLLOW_HOLDER)
+        snapshot.flyOutland = snapshot.flyNorthrend = false;
     if (botAI->GetTravel().HoldsGhostTrip())
         snapshot.AsGhost();
     // With the plain copy of what the record of failed attempts refuses now (TravelLegs::NextRequest, CONTRACT C3)

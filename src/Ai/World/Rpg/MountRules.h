@@ -73,8 +73,19 @@ struct MealFacts
     bool rests = false;       // its rest to full runs
     bool piece = false;       // a meal runs, or it has a piece for what it lacks
     bool blocked = false;     // a state stops the meal (a hidden enemy, lost control, a crossing, a form)
-    bool riderLeads = false;  // a person who rides leads it
+    bool riderLeads = false;  // a person who rides leads it (one it rides with, RidesWith)
 };
+
+struct LeadFacts
+{
+    bool other = false;       // it has a master, not itself
+    bool inReach = false;     // the bot may read it now (ReachRule::InReach: the same map and instance)
+    bool followTrip = false;  // the follow code holds a trip to the master: the far state
+};
+
+// AX3b: whose mount the bot copies: a master beside it. Behind a follow trip, or from another map, the bot rides by its
+// own rule, as one alone. The trip is what far means, so there is no distance here
+inline bool RidesWith(LeadFacts const& facts) { return facts.other && facts.inReach && !facts.followTrip; }
 
 // AX3 (AX.6): a meal is due. Without food nothing is due, and a bot a riding person leads stays mounted, else it loses
 // its player
