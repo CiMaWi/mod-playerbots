@@ -52,15 +52,6 @@ constexpr std::array<std::string_view, CLAIM_KINDS> CLAIM_WORDS = {
 
 constexpr std::array<std::string_view, 4> OUTLET_WORDS = {"none", "vendor", "listing", "disenchant"};
 
-// The usage's word without the item answer, for the compare
-ItemUsage OldUsageOf(PlayerbotAI* botAI, std::string const& qualifier)
-{
-    ItemUsageValue value(botAI);
-    value.Qualify(qualifier);
-    value.asksAnswer = false;
-    return value.Calculate();
-}
-
 std::string_view UsageWord(ItemUsage usage)
 {
     return usage < USAGE_WORDS.size() ? USAGE_WORDS[usage] : std::string_view("unknown");
@@ -168,7 +159,7 @@ bool HandleAnswerCommand(ChatHandler* handler, char const* args)
 
         // The usage's word (CN20c): by the old rules alone against the word with the answer; the cause is the claim
         // that keeps the carried units
-        if (ItemUsage const old = OldUsageOf(botAI, qualifier); old != usage)
+        if (ItemUsage const old = ItemUsageValue::WithoutAnswer(botAI, qualifier); old != usage)
         {
             std::optional<Claim> why;
             LiveWordOf(botAI, key.first, key.second, &why);

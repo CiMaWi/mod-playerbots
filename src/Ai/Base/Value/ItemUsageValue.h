@@ -54,7 +54,9 @@ public:
 
     ItemUsage Calculate() override;
 
-    bool asksAnswer = true;  // false: the word without the item answer (`item answer` compares the two)
+    // The word by the usage's own rules, without the item answer, which speaks of the carried units only: for one more
+    // unit than the bot carries, for the answer's own reader, and for the compare command
+    static ItemUsage WithoutAnswer(PlayerbotAI* botAI, std::string const& qualifier);
 
     // The upgrade rule's comparison: a score replaces a worn item's when it is above that score times
     // EquipUpgradeThreshold; a worn score at or below 0 counts as an empty slot
@@ -79,6 +81,8 @@ protected:
     ParsedItemUsage GetItemIdFromQualifier();
 
 private:
+    bool asksAnswer = true;  // false: WithoutAnswer
+
     bool IsItemUsefulForQuest(Player* player, ItemTemplate const* proto);
     bool IsStartQuestItemUsefulFor(Player* player, ItemTemplate const* proto);
     bool IsItemNeededForSkill(ItemTemplate const* proto);

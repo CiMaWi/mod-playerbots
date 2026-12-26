@@ -53,8 +53,8 @@ uint32 LootRoom::WorthOf(PlayerbotAI* botAI, Market::View const& market, ItemTem
                          bool soulbound)
 {
     Player* bot = botAI->GetBot();
-    AiObjectContext* context = botAI->GetAiObjectContext();
-    ItemUsage const usage = AI_VALUE2(ItemUsage, "item usage", proto->ItemId);
+    // Not the item answer's word: that a carried unit is kept does not make one more of it priceless
+    ItemUsage const usage = ItemUsageValue::WithoutAnswer(botAI, std::to_string(proto->ItemId));
     // The best buyer besides the vendor: the disenchanting, or a listing (dungeons WF12a)
     uint32 const disenchant =
         usage == ITEM_USAGE_DISENCHANT ? ItemUsageValue::DisenchantOutletOf(botAI, proto).worthEach : 0;

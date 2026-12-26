@@ -235,10 +235,14 @@ ItemUsage ItemUsageValue::Calculate()
     // the only source of ITEM_USAGE_BANK, and no keep decision here. Never for a bot with a real master
     bool const keptForLater = !realMaster && BankMail::CarriedWorthEach(botAI, itemId);
 
+    // Get item instance to check if it's soulbound
+    Item* item = bot->GetItemByEntry(proto->ItemId);
+    bool isSoulbound = item && item->IsSoulBound();
+
     // What the item answer keeps is neither sold nor broken down (consolidation 4 CN20c): asked before each such word,
     // about the carried units. A bot without possessions or with a real master keeps by the rules above; the bank's
-    // form of the question (",bank") counts by its own rule
-    bool const asks = asksAnswer && !realMaster && !parsed.countBank && botAI->KeepsPossessions();
+    // form of the question (",bank") counts by its own rule. Of an entry it does not carry nothing is kept
+    bool const asks = item && asksAnswer && !realMaster && !parsed.countBank && botAI->KeepsPossessions();
     std::optional<ItemUsage> answered;
     auto const keptByAnswer = [&]()
     {
@@ -258,10 +262,6 @@ ItemUsage ItemUsageValue::Calculate()
             }
         return *answered;
     };
-
-    // Get item instance to check if it's soulbound
-    Item* item = bot->GetItemByEntry(proto->ItemId);
-    bool isSoulbound = item && item->IsSoulBound();
 
     if (!keptForLater && (proto->Class == ITEM_CLASS_ARMOR || proto->Class == ITEM_CLASS_WEAPON) &&
         botAI->HasSkill(SKILL_ENCHANTING) && proto->Quality >= ITEM_QUALITY_UNCOMMON && breaksDown())
@@ -369,6 +369,14 @@ ItemUsage ItemUsageValue::Calculate()
         return ITEM_USAGE_VENDOR;
 
     return ITEM_USAGE_NONE;
+}
+
+ItemUsage ItemUsageValue::WithoutAnswer(PlayerbotAI* botAI, std::string const& qualifier)
+{
+    ItemUsageValue value(botAI);
+    value.Qualify(qualifier);
+    value.asksAnswer = false;
+    return value.Calculate();
 }
 
 bool ItemUsageValue::BeatsWornScore(float score, float wornScore)

@@ -101,14 +101,34 @@ struct LiveReader::State
     Player* bot;
     uint32 onlyEntry;             // 0: all
     SkillPath::Path const* path;  // null without a kept path
+    // Read at the first question that needs them: most questions about one item need none (ReadMarket, KeepBot)
+    bool marketRead = false;
     std::shared_ptr<AuctionRules::Table const> reference;
     std::shared_ptr<AuctionIndex::Snapshot const> index;
     AuctionRules::Fees fees;
-    BankMail::KeepBotIn keepBot;
+    std::optional<BankMail::KeepBotIn> keepBot;
     std::optional<BankMail::KeepReader> keepReader;  // built at the first gear for a later level
     std::map<ItemKey, std::vector<Item*>> stacks;    // the bags' first, then the bank's
     std::map<ItemKey, std::uint32_t> inBags;
     std::map<uint32, Planner::StockDecision> stock;  // one bag walk per ask
+
+    void ReadMarket()
+    {
+        if (marketRead)
+            return;
+        marketRead = true;
+        reference = botAI->KeepsPossessions() ? AuctionReference::Current() : nullptr;
+        index = reference ? AuctionIndex::Current() : nullptr;
+        fees = AuctionReference::HouseFees(bot->GetTeamId() == TEAM_ALLIANCE ? AuctionRules::HOUSE_ALLIANCE
+                                                                             : AuctionRules::HOUSE_HORDE);
+    }
+
+    BankMail::KeepBotIn const& KeepBot()
+    {
+        if (!keepBot)
+            keepBot = BankMail::BuildKeepBot(bot);
+        return *keepBot;
+    }
 
     void Add(Item* item, bool inBank)
     {
@@ -235,13 +255,14 @@ struct LiveReader::State
         claims.push_back({why, decision->second.keep, conjured ? MADE_AGAIN_WORTH : AgainEach(proto)});
     }
 
-    // A quest starter the bot can take, as the item usage answers it
+    // A quest starter the bot can take, as the item usage answers it by its own rules: its word for "kept" asks this
+    // reader
     bool StartsQuest(ItemKey const& key) const
     {
         std::string qualifier = std::to_string(key.first);
         if (key.second)
             qualifier += "," + std::to_string(key.second);
-        return botAI->GetAiObjectContext()->GetValue<ItemUsage>("item usage", qualifier)->Get() == ITEM_USAGE_QUEST;
+        return ItemUsageValue::WithoutAnswer(botAI, qualifier) == ITEM_USAGE_QUEST;
     }
 
     // CN.37: a stone or gem the bot can use and no rule names is worth the cast that makes it again. Conjured food
@@ -295,14 +316,14 @@ struct LiveReader::State
                 if (!keepReader)
                     keepReader.emplace(botAI);
                 BankMail::KeepItemIn const keep = keepReader->Read(held.front());
-                later = BankMail::GearForLaterLevel(keep, keepBot).keeps;
+                later = BankMail::GearForLaterLevel(keep, KeepBot()).keeps;
                 if (later)
                 {
                     worth = gearWorth();
                     worth = worth ? worth : keep.useWorth;
                 }
             }
-            else if (BankMail::WearableLater(bot, proto) && proto->RequiredLevel - bot->GetLevel() <= keepBot.horizon)
+            else if (BankMail::WearableLater(bot, proto) && proto->RequiredLevel - bot->GetLevel() <= KeepBot().horizon)
             {
                 worth = gearWorth();
                 later = worth != 0;
@@ -322,7 +343,7 @@ struct LiveReader::State
             bool const pathLearns =
                 path && std::any_of(path->needs.begin(), path->needs.end(),
                                     [entry](SkillPath::Purchase const& need) { return need.item == entry; });
-            BankMail::KeepAnswer const answer = BankMail::RecipeForLater(recipe, keepBot);
+            BankMail::KeepAnswer const answer = BankMail::RecipeForLater(recipe, KeepBot());
             if (pathLearns || answer.keeps)
                 claims.push_back({Claim::RecipeLater, 1, again, 0, answer.dueSkill});
         }
@@ -341,6 +362,7 @@ struct LiveReader::State
     // The plain vendor price, the bot's own belief of a listing, a disenchant; each for one unit
     std::array<Offer, 3> OffersOf(ItemTemplate const* proto, std::uint32_t total, std::vector<Item*> const& held)
     {
+        ReadMarket();
         std::array<Offer, 3> offers;
         Item* const first = held.empty() ? nullptr : held.front();
         std::uint32_t const vendor =
@@ -374,13 +396,7 @@ LiveReader::LiveReader(PlayerbotAI* botAI, uint32 onlyEntry) : state(std::make_u
     s.botAI = botAI;
     s.bot = bot;
     s.onlyEntry = onlyEntry;
-    bool const persistent = botAI->KeepsPossessions();
-    s.path = persistent ? Planner::KeptPath(botAI) : nullptr;
-    s.reference = persistent ? AuctionReference::Current() : nullptr;
-    s.index = s.reference ? AuctionIndex::Current() : nullptr;
-    s.fees = AuctionReference::HouseFees(bot->GetTeamId() == TEAM_ALLIANCE ? AuctionRules::HOUSE_ALLIANCE
-                                                                           : AuctionRules::HOUSE_HORDE);
-    s.keepBot = BankMail::BuildKeepBot(bot);
+    s.path = botAI->KeepsPossessions() ? Planner::KeptPath(botAI) : nullptr;
 
     s.AddSlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, false);
     s.AddSlots(KEYRING_SLOT_START, KEYRING_SLOT_END, false);

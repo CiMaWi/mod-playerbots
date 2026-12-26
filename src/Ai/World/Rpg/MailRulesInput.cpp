@@ -62,7 +62,8 @@ MailItemIn ReadMailItem(PlayerbotAI* botAI, ObjectGuid::LowType itemGuid, Item* 
     in.entry = proto->ItemId;
     in.count = std::max<uint32>(item->GetCount(), 1);
     in.stackMax = std::max<uint32>(proto->GetMaxStackSize(), 1);
-    ItemUsage const usage = botAI->GetAiObjectContext()->GetValue<ItemUsage>("item usage", proto->ItemId)->Get();
+    // Not the item answer's word: that a carried unit is kept does not make one more of it priceless
+    ItemUsage const usage = ItemUsageValue::WithoutAnswer(botAI, std::to_string(proto->ItemId));
     in.worth = ItemUsageValue::ItemWorth(proto, usage, in.count, sellMultiplier);
     // R6: the core's own test (MaxCount, item limit category); the Item* overload excludes the item itself
     in.untakeable = bot->CanTakeMoreSimilarItems(item) != EQUIP_ERR_OK;
