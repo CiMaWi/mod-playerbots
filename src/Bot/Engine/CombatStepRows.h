@@ -9,12 +9,15 @@
 
 #include <chrono>
 #include <cstddef>
+#include <optional>
 
 #include "PerfMonitor.h"
+#include "StallLog.h"
 
 // What a step of the combat engine pays (CN45a), as monitor rows. Counters only: nothing here changes what a bot
 // decides, and with the PerfMonitor off no clock is read.
-//  - `Engine tick: combat`: the combat engine's steps, a part of `Engine tick`;
+//  - `Engine tick: combat`: the combat engine's steps, a part of `Engine tick`. A stall scope, as it holds other rows:
+//    as an operation it would name every stall in it;
 //  - `Combat step: rows below press`: per step that pressed an action, the check and the push of every trigger whose
 //    first handler ranks under it; `... count` holds how many were checked (the count is the row's time field). An
 //    upper bound of what a walk that stops at the press saves: a later row may read a value a skipped one computed;
@@ -42,7 +45,7 @@ private:
     bool const _on;
     bool const _outer;
     std::size_t const _first;
-    PerfMonitorScope const _scope;
+    std::optional<StallScope> _scope;  // empty unless measured
 };
 
 // One trigger's check, or its push, in a measured combat step

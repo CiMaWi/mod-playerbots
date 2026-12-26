@@ -613,7 +613,7 @@ public:
     virtual bool CanCastSpell(std::string const name, Unit* target, Item* itemTarget = nullptr);
     virtual bool CastSpell(std::string const name, Unit* target, Item* itemTarget = nullptr);
     virtual bool HasSpell(std::string const spellName) const;
-    virtual bool HasAura(std::string const spellName, Unit* player, bool maxStack = false, bool checkIsOwner = false,
+    virtual bool HasAura(std::string const& spellName, Unit* player, bool maxStack = false, bool checkIsOwner = false,
                          int maxAmount = -1, bool checkDuration = false);
     virtual bool HasAnyAuraOf(Unit* player, ...);
 
@@ -625,7 +625,7 @@ public:
     bool CanCastSpell(uint32 spellid, float x, float y, float z, bool checkHasSpell = true,
                       Item* itemTarget = nullptr);
 
-    Aura* GetAura(std::string const spellName, Unit* unit, bool checkIsOwner = false, bool checkDuration = false,
+    Aura* GetAura(std::string const& spellName, Unit* unit, bool checkIsOwner = false, bool checkDuration = false,
                   int checkStack = -1);
     bool CastSpell(uint32 spellId, Unit* target, Item* itemTarget = nullptr);
     // The core's SpellCastResult when the last CastSpell(spellId, target) failed in Spell::prepare(), else -1 (upkeep
@@ -820,6 +820,10 @@ public:
     void HoldAfterKill(ObjectGuid killed);
     // The units the engine rule dropped while their marks last (EngineRules::DropMarks, CF9d): CombatTarget's refusal
     EngineRules::DropMarks const& EngineDropMarks() const { return engineDropMarks; }
+    // The bot chose a creature and its fight did not begin (EngineRules::ChosenNotBegun, AX.4), until combat begins; of
+    // this unit
+    bool ChosenNotBegun() const;
+    bool ChosenNotBegun(ObjectGuid unit) const { return chosenNotBegun == unit && ChosenNotBegun(); }
     // The watch's idle line (BotWatch): the wait to the next check, the part of it an action asked for, the action
     // the engine ran last and when, and what brought the last check (its events for an event's)
     uint32 CheckDelayMs() const { return nextAICheckDelay; }
@@ -973,6 +977,8 @@ public:
     std::unique_ptr<TeamRead::Store> teamRead;
     uint32 teamWordsMs{0};  // when it last looked whether a person in its arena team needs a word (TeamWords.h)
     std::unordered_set<uint32> countedQuestCompletions;
+    // Planner PQ9: when each quest of the log turned complete (getMSTime), until its QuestReady row takes it
+    std::unordered_map<uint32, uint32> questCompleteMs;
     void RecordQuestAccepted(uint32 questId);
     void RecordQuestCompleted(uint32 questId);
     void RecordQuestRewarded(uint32 questId);
@@ -1084,6 +1090,9 @@ protected:
     ObjectGuid engineVictim;
     uint32 engineVictimHealth = 0;
     uint32 engineVictimFallMs = 0;
+    // Since when the bot could begin its chosen fight, and the last ask's unit whose fight did not begin (empty: none)
+    uint32 engineReadyMs = 0;
+    ObjectGuid chosenNotBegun;
     // The units step 6 dropped, each marked for EngineRules::DROP_MARK_MS from its drop; only time ends a mark (CF.76)
     EngineRules::DropMarks& engineDropMarks;
     // An event makes the ask due in inMs (an earlier due time stays)

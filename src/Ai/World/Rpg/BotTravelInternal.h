@@ -38,7 +38,6 @@ void LogTravelGate(Player const& player, TravelTraceIdentity const& trace, uint3
 char const* ContactName(TravelLifecycle::Contact contact);
 char const* MotionStateName(TravelLifecycle::MotionState state);
 char const* PassengerOutcomeName(TravelLifecycle::Outcome outcome);
-std::string_view MountPathWord(BotTravel::MountPath path);
 // The held trip's progress, observed in PreGate (BotTravelProgress.cpp)
 void ObserveTravelProgress(BotTravel& block, Player& bot, HeldTrip& travel, uint32 nowMs, bool revalidate,
                            bool canMove);

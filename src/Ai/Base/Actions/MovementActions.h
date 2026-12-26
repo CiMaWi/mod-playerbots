@@ -54,9 +54,12 @@ public:
     virtual Steering::Raw WalkKind() const { return Steering::Raw::Order; }
 
 protected:
-    // FP2: in a fight, switches the row on (anchor 0 keeps the reach's) instead of a move; false outside a fight and
-    // where the layer orders nothing (Steering's cannot-order facts), and the caller moves as before
-    bool GrantFightRow(Steering::FightRow row, std::uint64_t anchorId);
+    // FP2: in a fight, switches the row on (anchor 0 keeps the reach's) instead of a move; nothing outside a fight and
+    // where the layer orders nothing (Steering's cannot-order facts), and the caller moves as before. Else the action's
+    // answer (AX16): false when the last step moved nothing for the row and no path to its point begins
+    std::optional<bool> GrantFightRow(Steering::FightRow row, std::uint64_t anchorId);
+    // AX16: a path to a point that satisfies the place or the back row
+    bool PathForFightRow(Steering::FightRow row);
     // The layer runs the bot's fight and can order it
     bool FightLayerOrders() const;
     bool granted = false;
@@ -298,7 +301,8 @@ public:
     bool Execute(Event event) override;
     // AV5b (AV.39): the walk to a loot target found no way round: that target is deferred (a chest left for the stay).
     // True once, and only for the walk this action ordered. The status update, which runs before the walk to the loot,
-    // asks it first (AVL1): the give-up of a walk to a corpse ends no status
+    // asks it first (AVL1): the give-up of a walk to a corpse ends no status. PQ9: a walk to a chest or a node ends the
+    // same way when the layer waits or attacked for it
     bool TakeGiveUp();
 
 private:
@@ -307,6 +311,7 @@ private:
     // AV5b (AV.39): the target of this action's last ordered walk and the order's point, whose give-up is its own
     ObjectGuid walkLoot;
     Position walkPoint;
+    uint32 walkMs{0};  // when the walk to that target was first ordered
 };
 
 class MoveOutOfEnemyContactAction : public MovementAction
@@ -328,6 +333,9 @@ public:
     bool isUseful() override;
     bool isPossible() override;
 };
+
+// Whether the bot can step behind `target` now (SetBehindRules.h): the trigger "can go behind target" and "set behind"
+bool CanGoBehindTarget(Player* bot, Unit* target);
 
 class SetBehindTargetAction : public CombatFormationMoveAction
 {

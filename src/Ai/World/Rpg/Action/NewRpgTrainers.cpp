@@ -105,6 +105,7 @@ void TrainAtTrainer(PlayerbotAI* botAI, Creature* creature)
     if (learned)
     {
         Planner::NoteOwnStopDone(botAI);
+        Planner::NoteLessonTaken(botAI, false);
         char const* const reason = need.funded < need.copper ? "short" : (need.due ? "due" : "joined");
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "train", reason, static_cast<float>(paid),
                            {{"spells", static_cast<float>(learned)},
@@ -186,6 +187,7 @@ void RideAtTrainer(PlayerbotAI* botAI, Creature* creature)
     if (!refusal)
     {
         Planner::NoteOwnStopDone(botAI);
+        Planner::NoteLessonTaken(botAI, true);
         EventLog::Emit(bot, EventLog::EventType::RidingBought, "rank", spell->SpellId, int64(paid));
         WorldLog::Decision(
             bot, WorldLogFormat::DecisionKind::Upkeep, "buy",

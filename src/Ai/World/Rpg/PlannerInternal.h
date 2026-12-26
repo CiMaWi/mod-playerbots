@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -181,7 +182,9 @@ NodeMemory NodesNow(Player* bot, GoalApply::BotGoals& goals);
 FailureBook::RefusedQuests QuestsNow(Player* bot, GoalApply::BotGoals& goals);
 GoalApply::FailedAt FailedNow(Player* bot);
 GoalApply::ErrandAt ErrandNow(Player* bot);
-void TravelsEnd(PlayerbotAI* botAI, QuestOrder const& order, GoalApply::FailedAt& at);
+void TravelsEnd(PlayerbotAI* botAI, QuestOrder const& order, GoalApply::FailedAt& at,
+                uint32 ranMs = std::numeric_limits<uint32>::max());
+bool TripWayBlocked(GoalApply::BotGoals const& goals);
 Place PlaceOf(Player* bot);
 uint32 BagSlots(Player* bot);
 bool InScopeNow(PlayerbotAI* botAI);
@@ -197,6 +200,7 @@ bool Placed(Player* bot, Place const& place, bool sameMap);
 uint64 LogNow(Player* bot);
 GoalApply::BotSpot SpotOf(Player* bot);
 bool StartRefusedHere(PlayerbotAI* botAI, Player* bot);
+bool ShutInHere(PlayerbotAI* botAI, Player* bot);
 uint64 XpNow(Player* bot);
 uint64 GainNow(Player* bot, Goals::GoalKind kind);
 GoalApply::Reach ReachOf(Player* bot, GoalApply::BotGoals const& goals, GoalApply::Active const& goal);
@@ -243,7 +247,8 @@ void AnswerTakes(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
 void AnswerUpgrades(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
 void WriteSickArea(PlayerbotAI* botAI, Snapshot const& snapshot);
 AwayView AwayViewOf(Player* bot, Group* group);
-std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inputs, bool atBreak, bool reviews);
+std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalApply::BotGoals const& goals, GoalsInputs& inputs,
+                                                   bool atBreak, bool reviews);
 void NoteShareTaken(Player* bot, GoalApply::BotGoals const& goals);
 void NoteCompanyWish(Player* bot, GoalApply::BotGoals const& goals);
 bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::BotGoals const* goals, bool& asks);

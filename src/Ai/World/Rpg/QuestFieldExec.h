@@ -663,6 +663,10 @@ constexpr TripYield YieldOf(std::uint32_t holder, bool ordered, bool onFoot, boo
     return lookDue ? TripYield::Look : TripYield::Step;
 }
 
+// Awareness-5 AX40: whether a walk that gave up (Steering::TakeBlocked) is the order's own: with no trip under it, or
+// to its held target while the trip stands aside for it (TripYield::Target). Any other is the trip's leg's
+constexpr bool OwnsGiveUp(bool trip, bool aside, bool walksToTarget) { return !trip || (aside && walksToTarget); }
+
 // Planner-3 PV5: what the held target keeps of the approach's memory (GoTo's approach walk). A trip first (its byTrip)
 // is the target's it was taken for: a held target that is not that one drops the memory, so its approach searches its
 // own region, and a trip it then takes is its own, which YieldOf's carried steps. Kept, the approach drove the let-go
@@ -697,17 +701,20 @@ inline void StandWorked(std::uint8_t& refusals)
 
 // Closes a need for its order, which goes on with its other needs: one whose targets give no stand point
 // (StandRefused), whose use cannot be done (no item, refused) or whose trigger gave nothing
-// (QuestExec::ExploreAct::Tried). True when no other need of its quest closed before (a quest given up for it has one
-// failure row per order). A closed need is worked no more, so the finds stop and every order still ends (End)
+// (QuestExec::ExploreAct::Tried). True once per need, when no other need of its quest closed before (a quest given
+// up for it has one failure row per order). A closed need is worked no more, so the finds stop and every order
+// still ends (End)
 inline bool CloseNeed(std::span<QuestOrderOpen> open, std::size_t need)
 {
     if (need >= open.size())
         return false;
+    bool const again = open[need].givenUp;
     open[need].refusals = STAND_REFUSALS;
+    open[need].givenUp = true;
     for (std::size_t at = 0; at < open.size(); ++at)
-        if (at != need && open[at].quest == open[need].quest && StandClosed(open[at].refusals))
+        if (at != need && open[at].quest == open[need].quest && (StandClosed(open[at].refusals) || open[at].givenUp))
             return false;
-    return true;
+    return !again;
 }
 
 // Questing-3 QT32 (QT.20): an open explore need of an order at its area trigger, the trigger's map and centre. The
@@ -1103,6 +1110,7 @@ inline void CarryRefusals(std::span<QuestOrderOpen const> before, std::span<Ques
             if (was.quest == need.quest && was.objective == need.objective)
             {
                 need.refusals = was.left == need.left ? was.refusals : 0;
+                need.givenUp = was.givenUp;
                 need.askedAt = was.askedAt;
                 need.waitMs = was.waitMs;
             }

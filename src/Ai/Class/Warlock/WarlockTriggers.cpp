@@ -6,6 +6,7 @@
 
 #include "WarlockTriggers.h"
 
+#include "FoodActions.h"
 #include "GenericTriggers.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -90,11 +91,13 @@ bool DecimationTrigger::IsActive()
     return aura && aura->GetDuration() > 3000;
 }
 
-// Checks if the bot's mana is below 85% and health is above the tap's bound (KC.33)
+// Checks if the bot's mana is below 85% and health is above the tap's bound (KC.33); no rest with a drink (AX18)
 bool LifeTapTrigger::IsActive()
 {
+    bool const rests = RestToFullAction::Rests(botAI);
     return WarlockTap::UpkeepDue(AI_VALUE2(uint8, "health", "self target"), sPlayerbotAIConfig.MediumHealth,
-                                 AI_VALUE2(bool, "has mana", "self target"), AI_VALUE2(uint8, "mana", "self target"));
+                                 AI_VALUE2(bool, "has mana", "self target"), AI_VALUE2(uint8, "mana", "self target"),
+                                 rests, rests && RestToFullAction::CanDrink(botAI, bot));
 }
 
 struct WarlockPetDef

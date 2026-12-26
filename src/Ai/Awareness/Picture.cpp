@@ -5,6 +5,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -47,6 +48,7 @@
 #include "SpellMgr.h"
 #include "Steering.h"
 #include "Timer.h"
+#include "UpkeepRules.h"
 #include "WaypointMgr.h"
 #include "WaypointMovementGenerator.h"
 
@@ -443,17 +445,20 @@ GearLevelRules::Worn WornBy(Player* bot)
     return worn;
 }
 
-double GearFactorOf(Player* bot, GearLevelRules::Worn const& worn)
+// AU23b, AX15: the gear's factor and the sickness's. A real player's (no worn set) is the sickness's alone
+double ConditionFactorOf(Player* bot, GearLevelRules::Worn const& worn)
 {
-    if (!GearLevelRules::AnyBroken(worn))
-        return 1.0;
-    Role const role = RoleOf(bot);
-    return GearLevelRules::GearFactor(
-        worn, GearLevelRules::WeaponSlotOf(role == Role::Tank || role == Role::Melee, bot->getClass()));
+    std::uint8_t weaponSlot = GearLevelRules::SLOT_END;
+    if (GearLevelRules::AnyBroken(worn))
+    {
+        Role const role = RoleOf(bot);
+        weaponSlot = GearLevelRules::WeaponSlotOf(role == Role::Tank || role == Role::Melee, bot->getClass());
+    }
+    return GearLevelRules::ConditionFactor(worn, weaponSlot, bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS));
 }
 
 // AU23b (AU.25): the worth the bot fights with (Self::worth): the learned one, its start before the store exists, times
-// its gear's factor
+// its condition factor
 double GearedWorth(Store const* store, double gear)
 {
     return (store ? AwarenessRules::WorthOf(store->worth) : AwarenessRules::WORTH_START) * gear;
@@ -462,7 +467,7 @@ double GearedWorth(Store const* store, double gear)
 double WorthNow(PlayerbotAI* botAI)
 {
     Player* const bot = botAI ? botAI->GetBot() : nullptr;
-    return bot ? GearedWorth(botAI->awareness.get(), GearFactorOf(bot, WornBy(bot))) : AwarenessRules::WORTH_START;
+    return bot ? GearedWorth(botAI->awareness.get(), ConditionFactorOf(bot, WornBy(bot))) : AwarenessRules::WORTH_START;
 }
 
 namespace
@@ -484,7 +489,7 @@ void FillSelf(PlayerbotAI const* botAI, Player* bot, AwarenessRules::Self& self)
     self.speed = bot->GetSpeed(MOVE_RUN);  // AT1b: a bot runs to its target, mounted or not
     self.fightsGuid = FightsGuidOf(bot, bot);
     Store const* const own = botAI ? botAI->awareness.get() : nullptr;
-    self.worth = GearedWorth(own, GearFactorOf(bot, worn));
+    self.worth = GearedWorth(own, ConditionFactorOf(bot, worn));
     FillSide(bot, own, self.petShare, self.petPct);
 }
 
@@ -514,6 +519,12 @@ void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs, st
 {
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "surroundings", nullptr) : nullptr;
+    // Logic cost LH11: the rebuild by who asked, in Asker's order
+    static constexpr std::array<char const*, 3> ASKER_ROWS{"awareness picture: engine", "awareness picture: walk",
+                                                           "awareness picture: marking"};
+    PerfMonitorScope const byAsker(
+        PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, ASKER_ROWS[static_cast<std::size_t>(asker)])
+                                 : nullptr);
     auto const started = std::chrono::steady_clock::now();
 
     Build(botAI, bot, store, nowMs, dead);
@@ -585,6 +596,20 @@ Picture const* OpenWorldPicture(PlayerbotAI* botAI)
 }
 
 Picture const& Look(PlayerbotAI* botAI) { return Read(botAI, false); }
+
+void Teleported(PlayerbotAI* botAI)
+{
+    if (!botAI->awareness)
+        return;
+    Store& store = *botAI->awareness;
+    store.built = false;
+    // Before the ack: the bot still stands where it was
+    Player* const bot = botAI->GetBot();
+    bool const elsewhere = bot->IsBeingTeleportedFar();
+    float const yards = elsewhere ? 0.0f : bot->GetExactDist(&bot->GetTeleportDest());
+    AwarenessRules::TrailAtTeleport(store.trail, elsewhere, yards);
+    AwarenessRules::TrailAtTeleport(store.flightTrail, elsewhere, yards);
+}
 
 Picture const& LookNow(PlayerbotAI* botAI)
 {

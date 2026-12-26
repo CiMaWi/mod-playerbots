@@ -47,9 +47,10 @@ PerformanceData* StepRow()
 }
 }  // namespace
 
-Step::Step(bool combat)
-    : _on(combat && PerfMonitor::IsEnabled()), _outer(measuring), _first(rows.size()), _scope(_on ? StepRow() : nullptr)
+Step::Step(bool combat) : _on(combat && PerfMonitor::IsEnabled()), _outer(measuring), _first(rows.size())
 {
+    if (_on)
+        _scope.emplace("Engine tick", StepRow());
     measuring = _on;
 }
 

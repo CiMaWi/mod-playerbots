@@ -181,6 +181,7 @@ struct Plan
     // A search failed: at the first step the plan is empty, at a later one the route ends with the stops before it
     TravelRoute::Failure failure{TravelRoute::Failure::None};
     TieWord tie{TieWord::None};  // what the tie decided of the first stop (Build)
+    bool ownArea{false};         // the first stop is work in the bot's own area (TieKey::ownArea), tied or not
     // The wanted need's service the tie counted and its largest yards from the NPCs of the stop's order; set when tie
     // is Need
     std::optional<WorldTravel::WantedService> tieService;
@@ -609,8 +610,10 @@ inline float ChoiceDraw(Choice const& choice, std::span<Need const> needs, std::
 // Questing-4 QU48 (QU.36, PLAN 3.7 rule 2): the second pick after the first stop is settled. It runs only when that
 // stop starts something new and lies in the bot's zone; the candidates are the choices that start something new, lie
 // in the bot's zone and are valued at least (1 - margin) of the best, and the highest draw wins (an equal draw keeps
-// the first stop). The draw is no factor on a quest's worth, decides nothing about leaving the zone and never moves
-// work at hand, the stop under way, a begun quest or a hand-in. Returns the winner's index, else the choices' count
+// the first stop). Planner-8 PQ11: where the first stop is own-area work, only own-area work is a candidate, so the
+// draw does not take the bot out of an area that has work. The draw is no factor on a quest's worth, decides nothing
+// about leaving the zone and never moves work at hand, the stop under way, a begun quest or a hand-in. Returns the
+// winner's index, else the choices' count
 inline std::size_t DrawPick(std::vector<Choice> const& choices, Choice const& first, std::span<Need const> needs,
                             QuestIndex const& index, Ask const& ask)
 {
@@ -622,6 +625,7 @@ inline std::size_t DrawPick(std::vector<Choice> const& choices, Choice const& fi
     { return draw->zones->ZoneOf(choice.candidate.index) == draw->zone; };
     if (!inZone(first) || !StartsNew(first, needs, index, ask))
         return choices.size();
+    bool const ownOnly = TieKeyOf(first, needs, index, ask).ownArea;
     float best = 0.0f;
     for (Choice const& choice : choices)
         best = std::max(best, choice.value);
@@ -631,7 +635,8 @@ inline std::size_t DrawPick(std::vector<Choice> const& choices, Choice const& fi
     for (std::size_t i = 0; i < choices.size(); ++i)
     {
         Choice const& choice = choices[i];
-        if (&choice == &first || choice.value < floor || !inZone(choice) || !StartsNew(choice, needs, index, ask))
+        if (&choice == &first || choice.value < floor || !inZone(choice) || !StartsNew(choice, needs, index, ask) ||
+            (ownOnly && !TieKeyOf(choice, needs, index, ask).ownArea))
             continue;
         float const drawn = ChoiceDraw(choice, needs, draw->guid);
         if (drawn > most)
@@ -1506,6 +1511,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
     std::optional<Detail::Walk> drawnWalk;  // questing-4 QU48: the draw's route from a stop none was begun at
     Detail::Walk* taken = &base;
     TieWord tie = TieWord::None;
+    bool ownArea = false;
     std::optional<WorldTravel::WantedService> tieService;
     float tieServiceYards = 0.0f;
     std::vector<Plan> farRoutes;
@@ -1674,6 +1680,8 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
                     tieServiceYards = key.serviceYards;
                 }
             }
+            // Before Take, which relists the offers the choices point into
+            ownArea = TieKeyOf(*first, base.log.needs, index, ask).ownArea;
             if (ask.meter && ask.meter->choices)
                 *ask.meter->choices = ListChoices(choices, *first, base.log.needs, index, ask, base.ahead.needs);
             if (firsts == 1)
@@ -1694,6 +1702,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
     }
     Plan plan = std::move(taken->plan);
     plan.tie = tie;
+    plan.ownArea = ownArea;
     plan.tieService = tieService;
     plan.tieServiceYards = tieServiceYards;
     plan.farRoutes = std::move(farRoutes);

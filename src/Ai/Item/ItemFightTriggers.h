@@ -88,8 +88,8 @@ private:
 };
 
 // WI21e: a member out of a fight with a repair bot near (ItemUse::RepairBotNear: its own or a mate's, within
-// GROUP_OBJECT_WALK_YARDS) whose gear wants a repair, every 2 s. Gate O(1) first (the fight, life, the cached "nearest
-// npcs"); the wear (O(19)) only beside a repair bot. Grouped or not: a summoner alone repairs at its own
+// GROUP_OBJECT_WALK_YARDS) whose gear wants a repair, every 2 s. Gate O(1) first (the fight, life), then the wear
+// (O(19)); the grid visit for a repair bot only with worn gear. Grouped or not: a summoner alone repairs at its own
 class RepairAtSummonedTrigger : public Trigger
 {
 public:

@@ -85,8 +85,8 @@ Item* FeastItemOf(Player* bot);
 // WI21d: the highest rank the member knows of the kind's ritual (PLACE_RITUALS) with its reagent in the bags, 0: none
 std::uint32_t RitualSpellOf(Player* bot, GroupObjectKind kind);
 // WI21e: the nearest living repair bot not hostile to the bot (SUMMON_ROLES' repair role: the field repair bots,
-// Jeeves, the Scrapbot; its own or another's) within GROUP_OBJECT_WALK_YARDS, from the cached "nearest npcs" (made at
-// most once a second); nullptr: none. Map thread
+// Jeeves, the Scrapbot; its own or another's) within GROUP_OBJECT_WALK_YARDS, from "nearest npcs" (computed at every
+// read); nullptr: none. Map thread
 Creature* RepairBotNear(PlayerbotAI* botAI, Player* bot);
 }  // namespace ItemUse
 

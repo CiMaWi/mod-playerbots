@@ -122,6 +122,14 @@ bool TargetBeyondReach(Player const* bot, StandRules::Target const& target)
     return ChunkGrid::Default::Far(static_cast<int>(from.x_coord), static_cast<int>(from.y_coord),
                                    static_cast<int>(to.x_coord), static_cast<int>(to.y_coord));
 }
+
+// Logic cost LH11: standClaimLock, with the wait for it timed (not the section under it)
+std::unique_lock<std::mutex> LockStandClaims()
+{
+    PerfMonitorScope const wait(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "stand claims wait")
+                                                         : nullptr);
+    return std::unique_lock<std::mutex>(standClaimLock);
+}
 }  // namespace
 
 namespace NewRpgInternal
@@ -141,7 +149,7 @@ std::vector<std::array<float, 3>> StandOccupants(Player* bot, StandRules::Target
     for (Player const* const player : players)
         if (player != bot)
             occupants.push_back({player->GetPositionX(), player->GetPositionY(), player->GetPositionZ()});
-    std::lock_guard<std::mutex> lock(standClaimLock);
+    std::unique_lock<std::mutex> const lock = LockStandClaims();
     std::erase_if(standClaims, [&](StandClaim const& claim)
                   { return claim.bot == bot->GetGUID() || StandRules::ClaimExpired(claim.atMs, now, STAND_CLAIM_MS); });
     for (StandClaim const& claim : standClaims)
@@ -153,7 +161,7 @@ std::vector<std::array<float, 3>> StandOccupants(Player* bot, StandRules::Target
 
 void ClaimStand(Player* bot, float x, float y, float z, uint32 now)
 {
-    std::lock_guard<std::mutex> lock(standClaimLock);
+    std::unique_lock<std::mutex> const lock = LockStandClaims();
     standClaims.push_back({bot->GetGUID(), bot->GetMapId(), bot->GetInstanceId(), {x, y, z}, now});
 }
 
@@ -161,6 +169,9 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
                     std::vector<std::array<float, 3>> const& occupants, float draw,
                     std::vector<PathRegion::Point> const& points, float bound)
 {
+    // Logic cost LH11: all callers' region searches
+    PerfMonitorScope const regionRow(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "travel region")
+                                                              : nullptr);
     PathRegion region = NavMeshSnap::RegionOf(target, StandRules::DrawRing(target, draw), occupants);
     region.points = points;
     bool const listed = !points.empty();

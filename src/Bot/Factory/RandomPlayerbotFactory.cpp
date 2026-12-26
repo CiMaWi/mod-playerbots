@@ -556,40 +556,6 @@ std::set<uint32> RandomPlayerbotFactory::PrefixAccounts()
 // The system also factors in the types of existing account, as assigned by AssignAccountTypes().
 uint32 RandomPlayerbotFactory::CalculateTotalAccountCount()
 {
-    // Reset account types if features are disabled
-    // Reset is done here to precede needed accounts calculations
-    if (sPlayerbotAIConfig.MaxRandomBots == 0 || sPlayerbotAIConfig.AddClassAccountPoolSize == 0)
-    {
-        if (sPlayerbotAIConfig.MaxRandomBots == 0)
-        {
-            PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_UPD_ACCOUNT_TYPE_UNASSIGN);
-            stmt->SetData(0, uint8(1));
-            PlayerbotsDatabase.DirectExecute(stmt);
-            LOG_INFO("playerbots", "MaxRandomBots set to 0, any RNDbot accounts (type 1) will be unassigned (type 0)");
-        }
-        if (sPlayerbotAIConfig.AddClassAccountPoolSize == 0)
-        {
-            PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_UPD_ACCOUNT_TYPE_UNASSIGN);
-            stmt->SetData(0, uint8(2));
-            PlayerbotsDatabase.DirectExecute(stmt);
-            LOG_INFO("playerbots", "AddClassAccountPoolSize set to 0, any AddClass accounts (type 2) will be unassigned (type 0)");
-        }
-
-        // Wait for DB to reflect the change, up to 1 second max. This is needed to make sure other logs don't show wrong info
-        for (int waited = 0; waited < 1000; waited += 50)
-        {
-            PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE_COUNT_BY_TYPES);
-            stmt->SetData(0, int32(sPlayerbotAIConfig.MaxRandomBots == 0 ? 1 : -1));
-            stmt->SetData(1, int32(sPlayerbotAIConfig.AddClassAccountPoolSize == 0 ? 2 : -1));
-            PreparedQueryResult res = PlayerbotsDatabase.Query(stmt);
-
-            if (!res || res->Fetch()[0].Get<uint64>() == 0)
-                break;
-
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));     // Extra 50ms fixed delay for safety.
-        }
-    }
-
     std::set<uint32> const ownAccounts = PrefixAccounts();
 
     std::unordered_set<uint32> realmAccounts;
@@ -601,6 +567,12 @@ uint32 RandomPlayerbotFactory::CalculateTotalAccountCount()
         } while (characterAccounts->NextRow());
     }
 
+    // An own account of a kind that is switched off is unassigned here, before the count below
+    bool const randomBots = sPlayerbotAIConfig.MaxRandomBots > 0;
+    bool const addClassPool = sPlayerbotAIConfig.AddClassAccountPoolSize > 0;
+    uint32 clearedRndBot = 0;
+    uint32 clearedAddClass = 0;
+
     std::vector<PopulationPolicy::AccountRow> accountRows;
     if (PreparedQueryResult typeRows =
             PlayerbotsDatabase.Query(PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE)))
@@ -609,10 +581,29 @@ uint32 RandomPlayerbotFactory::CalculateTotalAccountCount()
         {
             Field* fields = typeRows->Fetch();
             uint32 const accountId = fields[0].Get<uint32>();
-            accountRows.push_back(
-                {fields[1].Get<uint8>(), realmAccounts.contains(accountId), ownAccounts.contains(accountId)});
+            PopulationPolicy::AccountRow row{fields[1].Get<uint8>(), realmAccounts.contains(accountId),
+                                             ownAccounts.contains(accountId)};
+            uint8 const type = PopulationPolicy::AccountTypeAtStart(row, randomBots, addClassPool);
+            if (type != row.type)
+            {
+                PlayerbotsDatabasePreparedStatement* stmt =
+                    PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_UPD_ACCOUNT_TYPE);
+                stmt->SetData(0, type);
+                stmt->SetData(1, accountId);
+                PlayerbotsDatabase.DirectExecute(stmt);
+                ++(row.type == 1 ? clearedRndBot : clearedAddClass);
+                row.type = type;
+            }
+
+            accountRows.push_back(row);
         } while (typeRows->NextRow());
     }
+
+    if (clearedRndBot)
+        LOG_INFO("playerbots", "MaxRandomBots is 0: {} RNDbot accounts (type 1) unassigned (type 0)", clearedRndBot);
+    if (clearedAddClass)
+        LOG_INFO("playerbots", "AddClassAccountPoolSize is 0: {} AddClass accounts (type 2) unassigned (type 0)",
+                 clearedAddClass);
 
     // Determine divisor based on Death Knight availability and requested A&H faction ratio
     int divisor = CalculateAvailableCharsPerAccount();

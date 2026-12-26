@@ -362,7 +362,13 @@ inline Point RefusedPoint(WorldTravel::SightPoint const& at) { return {at.MapId,
 // A request's refused entries as the search reads them, built once per search (GraphSearch)
 struct Refusals
 {
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> links;  // graph links, either way
+    struct Link
+    {
+        std::uint32_t from{0};
+        std::uint32_t to{0};
+        std::optional<std::uint32_t> opensMs;  // when the record's entry ends; none: the search's own closure
+    };
+    std::vector<Link> links;  // graph links, either way
     // Walks off the graph: no walk with both ends within SAME_WALK_YARDS of a pair's, in its direction
     std::vector<std::pair<Point, Point>> walks;
     // Spots where the bot could not take off (cause takeoff): no fly edge and no air link starts within
@@ -404,13 +410,14 @@ struct Refusals
     bool hearth{false};    // a hearth leg failed: no hearthstone edge
     bool teleport{false};  // a class teleport leg failed: no class teleport edge
 
-    bool AvoidsEdge(std::uint32_t from, std::uint32_t to) const
+    Link const* RefusedLink(std::uint32_t from, std::uint32_t to) const
     {
-        for (auto const& [a, b] : links)
-            if ((a == from && b == to) || (a == to && b == from))
-                return true;
-        return false;
+        for (Link const& link : links)
+            if ((link.from == from && link.to == to) || (link.from == to && link.to == from))
+                return &link;
+        return nullptr;
     }
+    bool AvoidsEdge(std::uint32_t from, std::uint32_t to) const { return RefusedLink(from, to) != nullptr; }
     bool AvoidsWalk(Point const& from, Point const& to) const
     {
         for (auto const& [a, b] : walks)
@@ -444,7 +451,9 @@ inline Refusals RefusalsOf(Request const& request)
         switch (key.kind)
         {
             case FailedAttempts::Kind::Link:
-                refusals.links.emplace_back(key.fromNode, key.toNode);
+                refusals.links.push_back(
+                    {key.fromNode, key.toNode,
+                     entry.cause.empty() ? std::nullopt : std::optional(entry.lastMs + entry.liveMs)});
                 break;
             case FailedAttempts::Kind::Walk:
                 refusals.walks.emplace_back(RefusedPoint(key.from), RefusedPoint(key.to));
@@ -543,10 +552,32 @@ struct Result
     float totalSeconds{0.0f};
     SearchCounts counts;  // the last search's ends and refusals (PA56)
     std::uint32_t expandedNodes{0};
+    // The getMSTime() at which the first of the refused links the searches met opens again; none: they met none
+    std::optional<std::uint32_t> linkOpensMs;
     std::uint32_t flightSearches{0};  // the fly legs' FlightRules::Search calls and their time (Search)
     float flightMicros{0.0f};
     float roundabout{0.0f};  // SearchWithoutRoundabout: the dropped stone way's seconds; 0 = Search's own answer
 };
+
+// The earlier of two times of getMSTime(), wrap-safe; none counts for nothing
+constexpr std::optional<std::uint32_t> Earlier(std::optional<std::uint32_t> const& a,
+                                               std::optional<std::uint32_t> const& b)
+{
+    if (!a || !b)
+        return a ? a : b;
+    return static_cast<std::int32_t>(*a - *b) <= 0 ? a : b;
+}
+
+// Planner-8 PQ14: a search without a route that ended within this many nodes, all its tries together, never left the
+// bot's surroundings; one whose goal is the trouble visits thousands
+constexpr std::uint32_t SHUT_IN_NODES = 20;
+
+// Planner-8 PQ14 (PQ.10): no way leads out of where the bot stands, because the record refuses links there: the spot's
+// failure (FailedAttempts::NoteShutIn), not the goal's. The stone home is an edge of the same search
+inline bool ShutIn(Result const& route, std::uint32_t nodes = SHUT_IN_NODES)
+{
+    return !route.ok && route.failure == Failure::NoRoute && route.expandedNodes <= nodes && route.linkOpensMs;
+}
 
 // The search without a goal (CostsFrom): its bound and what it found
 struct NodeCosts
@@ -1379,8 +1410,11 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
             if (link.type == TravelLinkType::Air &&
                 (refusals.flying || noTakeoffAt(pointOf(vertex)) || indoors(vertex) || indoors(link.to)))
                 continue;
-            if (!refusals.links.empty() && refusals.AvoidsEdge(link.from, link.to))
+            if (Refusals::Link const* const refused = refusals.RefusedLink(link.from, link.to))
+            {
+                result.linkOpensMs = Earlier(result.linkOpensMs, refused->opensMs);
                 continue;
+            }
             if (refusals.ShutsLink(graph, link))
                 continue;
             if (fare && static_cast<std::uint64_t>(space.spent[vertex]) + fare > bot.money)
@@ -1441,6 +1475,7 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
         {
             Result retried = GraphSearch<Ends>(graph, request, stuck, params, closed, false);
             retried.expandedNodes += result.expandedNodes;
+            retried.linkOpensMs = Earlier(retried.linkOpensMs, result.linkOpensMs);
             return retried;
         }
         result.failure = Failure::NoRoute;
@@ -1666,6 +1701,7 @@ inline Result Search(TravelGraph const& graph, Request const& request, StuckEdge
         Request const& current = changed ? *changed : request;
         Result route = GraphSearch(graph, current, stuck, params, closed);
         route.expandedNodes += spent.expandedNodes;
+        route.linkOpensMs = Earlier(route.linkOpensMs, spent.linkOpensMs);
         route.flightSearches += spent.flightSearches;
         route.flightMicros += spent.flightMicros;
         if (!route.ok || !params.flightMaps)
@@ -1678,6 +1714,7 @@ inline Result Search(TravelGraph const& graph, Request const& request, StuckEdge
         if (!failed)
             return route;
         spent.expandedNodes = route.expandedNodes;
+        spent.linkOpensMs = route.linkOpensMs;
         spent.flightSearches = route.flightSearches;
         spent.flightMicros = route.flightMicros;
         Leg const& leg = route.legs[*failed];

@@ -951,6 +951,37 @@ void BackGains()
     }
 }
 
+// AX19 (AX.3): a creature far from its home gets the step too. AX20: the old slow runs out before the walk and the
+// next cast are over, a bolt of the bot's in flight counts until it lands, 2 s long
+void BackSlows()
+{
+    currentCase = "back-slows";
+    StepOut s;
+    auto const steps = [&](float home, float slowSeconds)
+    {
+        Fight w = Base(FP::Role::Ranged, 30.0f, 4.0f, 0.0f);
+        w.f.enemyId = 1;
+        w.f.enemyReach = 5.0f;
+        SR::Unit& enemy = UnitOf(w, 1);
+        enemy.targetsBot = true;
+        enemy.allowedSpeed = 4.0f;
+        enemy.homeX = enemy.x + (enemy.x > w.f.x ? home : -home);
+        w.f.enemySpeed = 4.0f;
+        w.f.nextCastSeconds = 1.7f;
+        w.f.slowLeftSeconds = slowSeconds;
+        w.f.hardFight = true;
+        Step(w, s, false);
+        return Find(s, Rank::FightBack, SR::Kind::FartherThan) >= 0;
+    };
+    Check(10, steps(40.0f, FP::NO_END_SECONDS), "a creature 40 yd from its home gets a back step");
+    Check(10, !steps(0.0f, 3.3f), "a slow that ends before the walk and the cast gives no step");
+    FP::SlowFlight const bolt{1, 116, 5000, 3300, 0};
+    Check(10, steps(0.0f, FP::SlowLeftSeconds(3.3f, bolt, 1, 3300, 0)), "with a slow in flight it gives one");
+    Check(10, !steps(0.0f, FP::SlowLeftSeconds(3.3f, bolt, 2, 3300, 0)), "... not for another enemy's");
+    Check(10, !steps(0.0f, FP::SlowLeftSeconds(1.3f, bolt, 1, 1300, FP::SLOW_FLIGHT_MS)), "none 2 s after a miss");
+    Check(10, FP::SlowLeftSeconds(4.5f, bolt, 1, 4500, 800) == 4.5f, "once it landed the aura counts");
+}
+
 // AU60a: FightBack gains also while its enemy casts (a caster that casts stands, F7) or while a row of the bot's table
 // needs a distance it does not have; an equal chaser that does neither still gets none, a place role none at all
 void BackCounts()
@@ -2287,11 +2318,7 @@ Kite KiteOf(Fight const& w, SR::Unit const& target, SR::Unit const& enemy, doubl
         double const drawn = target.id == enemy.id ? follows * walk : 0.0;
         double const reach =
             std::hypot(f.x + ux * bot * walk - target.x - ux * drawn, f.y + uy * bot * walk - target.y - uy * drawn);
-        double const way = follows * walk + returns * cast;
-        double const home = std::hypot(enemy.x + ux * way - enemy.homeX, enemy.y + uy * way - enemy.homeY);
-        double const homeNow = std::hypot(enemy.x - enemy.homeX, enemy.y - enemy.homeY);
-        return yards - apart <= 15.0 + slack && walk <= 3.0 + slack && reach <= f.reach + slack &&
-               home <= std::max(25.0, homeNow) + slack;
+        return yards - apart <= 15.0 + slack && walk <= 3.0 + slack && reach <= f.reach + slack;
     };
     double const full = least + returns * cast;
     double const most = apart + std::min(15.0, 3.0 * (bot - follows));
@@ -3031,8 +3058,124 @@ void PathTrips()
     Check(11, steps > 5 && steps < 20, "a crossing that gets nowhere ends, and the bot leaves the area");
 }
 
+// AX16: who moves the bot for a row, for each why and for a way that is closed
+void GrantServed()
+{
+    currentCase = "grant-served";
+    FP::RowStep step;
+    Check(0, FP::MoverOf(false, step) == FP::Mover::Layer, "the first grant waits for a step");
+    step.ran = true;
+    step.held = true;
+    step.why = FP::Why::Entries;
+    Check(0, FP::MoverOf(false, step) == FP::Mover::Layer, "a row the step holds is served");
+    step.closed = true;
+    Check(0, FP::MoverOf(false, step) == FP::Mover::Path, "a held row without progress asks for a path");
+    Check(0, FP::MoverOf(true, step) == FP::Mover::Layer, "a reach whose way is closed gets no path through keep-outs");
+    step.casting = true;
+    Check(0, FP::MoverOf(false, step) == FP::Mover::Layer, "no path breaks a cast");
+    step = FP::RowStep{};
+    step.ran = true;
+    for (FP::Why const why : {FP::Why::Entries, FP::Why::Ended, FP::Why::CannotOrder, FP::Why::Path,
+                              FP::Why::ForeignMove, FP::Why::ForeignStop})
+    {
+        step.why = why;
+        Check(0, FP::MoverOf(false, step) == FP::Mover::Nobody, "a row the step has no entry for is not served");
+        bool const path = why == FP::Why::Path || why == FP::Why::CannotOrder;
+        Check(0, (FP::MoverOf(true, step) == FP::Mover::Path) == path, "the reach action orders the approach's path");
+    }
+
+    // The path to a row's point runs: the step leaves the bot to it, and an area still goes first
+    Fight w = Base(FP::Role::Ranged, 30.0f, 3.0f, 0.0f);
+    w.f.enemyId = 1;
+    w.f.enemyReach = 10.0f;
+    w.f.enemyCasts = true;
+    StepOut s;
+    Step(w, s, false);
+    Check(0, s.r.why == FP::Why::Entries && Find(s, Rank::FightBack, SR::Kind::FartherThan) >= 0, "the back row is on");
+    w.f.rowPath = true;
+    Step(w, s, false);
+    Check(0, s.r.why == FP::Why::Path && s.r.count == 0, "a row's path has the bot while it runs");
+    PutArea(w, 3.0f, 0.0f, 5.0f, 100.0f);
+    Step(w, s, false);
+    Check(0, s.r.pathYields && Find(s, Rank::FightDanger, SR::Kind::FartherThan) >= 0, "a harmful area goes first");
+}
+
+// AX16: the point round the enemy, with a wall on one side
+void RingPicks()
+{
+    currentCase = "ring-picks";
+    Fight w = Base(FP::Role::Ranged, 30.0f, 3.0f, 0.0f);
+    w.wall = true;
+    w.wallA = {5.0f, -20.0f};
+    w.wallB = {5.0f, 2.5f};
+    SR::Point const bot{w.f.x, w.f.y};
+    int asked = 0;
+    auto const walks = [&](SR::Point at)
+    {
+        ++asked;
+        SR::Point const way = SR::Sub(at, bot);
+        float const yards = SR::Length(way);
+        return SR::Passes(GroundOf(w, std::atan2(way.y, way.x), yards), yards);
+    };
+    float const half = 12.0f * std::sqrt(0.5f);
+    SR::Point at;
+    Check(0,
+          FP::RingPick(bot, {0.0f, 0.0f}, 10.0f, {0.0f, 0.0f}, 30.0f, walks, at) && std::fabs(at.x - half) < 0.01f &&
+              std::fabs(at.y - half) < 0.01f && asked == 2,
+          "the nearest point the wall leaves open");
+    // Its target stands to the south, so the point to the north is out of its own reach
+    Check(0,
+          FP::RingPick(bot, {0.0f, 0.0f}, 10.0f, {0.0f, -10.0f}, 18.0f, walks, at) && std::fabs(at.x) < 0.01f &&
+              std::fabs(at.y + 12.0f) < 0.01f,
+          "the point lies within the bot's own reach");
+    asked = 0;
+    Check(0, !FP::RingPick(bot, {0.0f, 0.0f}, 10.0f, {0.0f, 0.0f}, 11.0f, walks, at) && !asked,
+          "no point in its own reach: no path search, and none found");
+    Check(0,
+          !FP::RingPick(
+              bot, {0.0f, 0.0f}, 10.0f, {0.0f, 0.0f}, 30.0f, [](SR::Point) { return false; }, at),
+          "no reachable point: none found");
+}
+
+// AX16: the path to a row's point keeps out of a creature that is not in the fight
+void RowWays()
+{
+    currentCase = "row-ways";
+    Fight w = Base(FP::Role::Ranged, 30.0f, 3.0f, 0.0f);
+    Put(w, Creature(2, 15.0f, 0.0f, 6.0f), false);
+    w.f.units = w.units.data();
+    w.f.unitCount = w.unitCount;
+    w.f.fightsUs = w.fightsUs.data();
+    std::array<SR::Point, 2> const into{SR::Point{3.0f, 0.0f}, SR::Point{12.0f, 0.0f}};
+    std::array<SR::Point, 3> const past{SR::Point{3.0f, 0.0f}, SR::Point{15.0f, 1.0f}, SR::Point{27.0f, 0.0f}};
+    std::array<SR::Point, 2> const off{SR::Point{3.0f, 0.0f}, SR::Point{-12.0f, 0.0f}};
+    std::array<SR::Point, 2> const out{SR::Point{12.0f, 0.0f}, SR::Point{-12.0f, 0.0f}};
+    Check(0, FP::WayWakes(w.f, into.data(), into.size()), "a path that ends in an idle creature's reach is refused");
+    Check(0, FP::WayWakes(w.f, past.data(), past.size()), "... and one that leads through it");
+    Check(0, !FP::WayWakes(w.f, off.data(), off.size()), "a path away from it, past the target, is taken");
+    Check(0, !FP::WayWakes(w.f, out.data(), out.size()), "... and one that leads out of its reach");
+    Fight fought = Base(FP::Role::Ranged, 30.0f, 3.0f, 0.0f);
+    Put(fought, Creature(2, 15.0f, 0.0f, 6.0f), true);
+    fought.f.units = fought.units.data();
+    fought.f.unitCount = fought.unitCount;
+    fought.f.fightsUs = fought.fightsUs.data();
+    Check(0, !FP::WayWakes(fought.f, into.data(), into.size()), "a creature in the fight shuts no path");
+}
+
+void FlatReaches()
+{
+    currentCase = "flat-reach";
+    Check(0, std::fabs(FP::FlatReach(28.5f, 19.0f, 0.0f, 0.45f) - 47.05f) < 0.001f, "a reach adds both bodies");
+    Check(0, std::fabs(FP::FlatReach(4.0f, 1.0f, 3.0f, 0.5f) - 3.5f) < 0.001f, "a height shortens it");
+    Check(0, FP::FlatReach(4.0f, 1.0f, 6.0f, 0.5f) == 0.5f, "a height it cannot bridge leaves the margin");
+}
+
 void HandMade()
 {
+    GrantServed();
+    RingPicks();
+    RowWays();
+    FlatReaches();
     ForeignMoves();
     KeepLow();
     CastHolds();
@@ -3045,6 +3188,7 @@ void HandMade()
     Hidden();
     PlaceYields();
     BackGains();
+    BackSlows();
     BackCounts();
     BackBlind();
     PlaceBackFacts();
@@ -3073,7 +3217,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 62> MUTANTS{{
+constexpr std::array<MutantRow, 65> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -3110,8 +3254,8 @@ constexpr std::array<MutantRow, 62> MUTANTS{{
     {FP::Mutant::BackIgnoresStep, "does not bound the yards of a step", 10},
     {FP::Mutant::BackIgnoresReach, "steps out of its own reach", 10},
     {FP::Mutant::BackIgnoresWait, "walks longer than the casts wait", 10},
-    {FP::Mutant::BackIgnoresHome, "draws the enemy too far from its home", 10},
     {FP::Mutant::BackIgnoresSlowEnd, "does not ask when the slow ends", 10},
+    {FP::Mutant::BackSlowNeverLands, "an in-flight slow never ends", 10},
     {FP::Mutant::BackShortensMoving, "shortens a step from an enemy that follows", 10},
     {FP::Mutant::BackOutlivesArrival, "leaves the row on once the step arrived", 10},
     {FP::Mutant::BackStandsInGlobal, "ends a step while the global cooldown lets no cast begin", 10},
@@ -3136,6 +3280,9 @@ constexpr std::array<MutantRow, 62> MUTANTS{{
     {FP::Mutant::PlaceForgetsHealer, "goes behind the target out of its healer's sight", 0},
     {FP::Mutant::PlaceNeedsHealer, "leaves the place though the healer does not see it anyway", 0},
     {FP::Mutant::PlaceAsksEachStep, "asks for the healer's sight in each step", 0},
+    {FP::Mutant::AlwaysServed, "counts every grant as served", 0},
+    {FP::Mutant::RingIgnoresReach, "leaves the enemy's reach out of its own", 0},
+    {FP::Mutant::RowWayWakes, "leads a row's path into an idle creature's reach", 0},
 }};
 
 void Mutants()
