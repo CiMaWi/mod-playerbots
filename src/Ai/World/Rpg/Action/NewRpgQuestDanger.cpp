@@ -34,12 +34,15 @@ bool NewRpgDoQuestAction::EndsInDanger(NewRpgInfo::DoQuest& data)
     if (bot->IsInCombat())
         return false;
     Planner::QuestOrderRun& run = *data.order;
-    // Awareness AS18c (AS.33, AS.55, AV.41): the walk found no way round a creature: with no trip under it
-    // (Steering::TakeBlocked), or as the end of the order's trip, which replanned by itself first
-    // (RpgStatus::TakeTripBlocked); the order ends `danger`, awareness's `way_blocked`
+    // Awareness AS18c (AS.33, AS.55, AV.41): the walk found no way round a creature: the order's own walk
+    // (QuestFieldExec::OwnsGiveUp, Steering::TakeBlocked), or the end of the order's trip, which replanned by itself
+    // first (RpgStatus::TakeTripBlocked); the order ends `danger`, awareness's `way_blocked`
     std::vector<BlockedWay::Spot> shut;
-    bool const blocked = !botAI->GetTravel().Trip() &&
-                         (Steering::TakeBlocked(botAI, nullptr, &shut) || RpgStatus::TakeTripBlocked(botAI));
+    HeldTrip const* const trip = botAI->GetTravel().Trip();
+    bool const walksToTarget = !data.targetGuid.IsEmpty() && data.walkToTarget && data.walkDest != WorldPosition();
+    bool const blocked = (Planner::QuestFieldExec::OwnsGiveUp(trip, trip && trip->aside, walksToTarget) &&
+                          Steering::TakeBlocked(botAI, nullptr, &shut)) ||
+                         (!trip && RpgStatus::TakeTripBlocked(botAI));
     // AS.65, AV.27: a walk to a held target or to a field spot passes it over and another is picked; the order ends
     // only at the third in one order (AwarenessRules::PassesBlocked), with no spot left, or on a walk to another
     // place of its own

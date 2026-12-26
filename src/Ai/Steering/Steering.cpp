@@ -6147,8 +6147,8 @@ bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by, std::vector<Bl
     Store* store = botAI ? botAI->steering.get() : nullptr;
     if (!store || !store->blockedMs)
         return false;
-    if (end && !WayRouteRules::SameEnd(store->blockedEnd,
-                                       {end->GetPositionX(), end->GetPositionY(), end->GetPositionZ()}, nullptr))
+    if (end &&
+        !WayRouteRules::GoalOf(store->blockedEnd, {end->GetPositionX(), end->GetPositionY(), end->GetPositionZ()}))
         return false;
     std::uint32_t const now = getMSTime();
     bool const fresh = getMSTimeDiff(store->blockedMs, now) <= SteeringRules::BLOCKED_HOLD_MS;

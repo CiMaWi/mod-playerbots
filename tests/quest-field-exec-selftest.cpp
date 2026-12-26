@@ -4669,6 +4669,12 @@ void TripYields()
               X::YieldOf(quest, true, true, true, true, true, true) == TripYield::Step,
           "trip yield (PN48 fix): a held target whose approach waits on the trip steps the trip, the look due or not "
           "(mutant: the hold yields always, and neither the trip nor the approach moves)");
+    Check(X::OwnsGiveUp(false, false, false) && X::OwnsGiveUp(false, false, true) && X::OwnsGiveUp(true, true, true),
+          "give-up (AX40): the order takes it with no trip, and at its held target while the trip stands aside "
+          "(mutant: only without a trip, and nobody takes it)");
+    Check(!X::OwnsGiveUp(true, false, true) && !X::OwnsGiveUp(true, false, false) && !X::OwnsGiveUp(true, true, false),
+          "give-up (AX40): a trip that steps, or stands aside with no walk to a target, keeps its leg's give-up "
+          "(mutant: the order takes every give-up)");
     bool none = true;
     for (bool const look : {false, true})
         for (bool const held : {false, true})

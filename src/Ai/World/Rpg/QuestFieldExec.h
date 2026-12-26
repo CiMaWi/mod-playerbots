@@ -648,6 +648,10 @@ constexpr TripYield YieldOf(std::uint32_t holder, bool ordered, bool onFoot, boo
     return lookDue ? TripYield::Look : TripYield::Step;
 }
 
+// Awareness-5 AX40: whether a walk that gave up (Steering::TakeBlocked) is the order's own: with no trip under it, or
+// to its held target while the trip stands aside for it (TripYield::Target). Any other is the trip's leg's
+constexpr bool OwnsGiveUp(bool trip, bool aside, bool walksToTarget) { return !trip || (aside && walksToTarget); }
+
 // Planner-3 PV5: what the held target keeps of the approach's memory (GoTo's approach walk). A trip first (its byTrip)
 // is the target's it was taken for: a held target that is not that one drops the memory, so its approach searches its
 // own region, and a trip it then takes is its own, which YieldOf's carried steps. Kept, the approach drove the let-go
