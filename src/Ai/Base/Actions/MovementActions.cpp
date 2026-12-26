@@ -2200,11 +2200,15 @@ bool MoveToLootAction::TakeGiveUp()
     if (!walkLoot)
         return false;
     char const* why = "way_blocked";
+    // After a fight for the way the chest is tried again (PQ.2): the creature no longer shuts it. One whose way is
+    // waited for or shut is left for the stay
+    bool comesBack = false;
     if (!Steering::TakeBlocked(botAI, nullptr, nullptr, &walkPoint))
     {
         Steering::WayHeld const held = Steering::WayHeldOf(botAI, walkPoint, walkMs);
         if (!MoveToLootRules::GivesWay(!walkLoot.IsGameObject(), held.waits, held.fought))
             return false;
+        comesBack = !held.waits;
         why = held.waits ? "way_waits" : "way_fought";
         Steering::LeaveWalk(botAI, walkPoint);
     }
@@ -2214,7 +2218,7 @@ bool MoveToLootAction::TakeGiveUp()
     order.lastdelayTime = 0.0f;
     order.msTime = 0;
     lootWatch = MoveToLootRules::Watch{};
-    AI_VALUE(LootObjectStack*, "available loot")->DeferLoot(walkLoot, "walk");
+    AI_VALUE(LootObjectStack*, "available loot")->DeferLoot(walkLoot, comesBack ? std::string_view() : "walk");
     if (WorldLog::Active())
         EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, why, 0,
                        static_cast<int64>(walkLoot.GetRawValue()));
