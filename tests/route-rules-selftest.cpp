@@ -2197,8 +2197,8 @@ std::uint32_t PortalGateSelftest(std::vector<std::string>& failures)
 
 // s) Planner-8 PQ14: a bot shut in. A hand-made chain of 100 nodes, 200 yd apart; the bot stands between C10 and C11,
 //    the goal is C99. With the links C8-C9 and C12-C13 refused the search ends after a few nodes, knows when the first
-//    of them opens and is a shut-in one; with one link halfway to the goal refused it visits the chain and is not; a link
-//    the search closed itself (RefuseLink) tells no time
+//    of them opens and is a shut-in one; with one link halfway to the goal refused it visits the chain and is not; a
+//    link the search closed itself (RefuseLink) tells no time
 std::uint32_t ShutInSelftest(std::vector<std::string>& failures)
 {
     constexpr std::uint32_t NODES = 100;
