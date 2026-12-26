@@ -309,6 +309,23 @@ int main()
                  "an approach by a trip of its own skips the giver (mutant: the trip yields and stands still)");
     counts.Check(StatusEnd::FollowerGiver(false, true) == StatusEnd::TripGiver::Step,
                  "trip givers: a stale far-round walk", "no giver holds the bot: the trip steps");
+    // PD.3: the trip's own goal is judged by the trip's end only (mutant: the goal is Other, as any giver)
+    using StatusEnd::GiverWalk;
+    using StatusEnd::GoalGiver;
+    using StatusEnd::TripGoalGiver;
+    counts.Check(TripGoalGiver(true, false, GiverWalk::Unasked) == GoalGiver::Step, "goal giver: far",
+                 "the trip steps, and no approach can skip the giver");
+    counts.Check(TripGoalGiver(true, true, GiverWalk::Unasked) == GoalGiver::Ask, "goal giver: near",
+                 "the approach is asked before the trip ends");
+    counts.Check(TripGoalGiver(true, true, GiverWalk::Feet) == GoalGiver::Arrive, "goal giver: near and walkable",
+                 "the trip ends as arrived");
+    counts.Check(TripGoalGiver(true, true, GiverWalk::ByTrip) == GoalGiver::Step, "goal giver: a floor away",
+                 "a way that needs a trip: the held trip goes on to its end");
+    counts.Check(TripGoalGiver(true, true, GiverWalk::Failed) == GoalGiver::Step, "goal giver: no way from here",
+                 "the trip goes on to its end");
+    for (GiverWalk const walk : {GiverWalk::Unasked, GiverWalk::Feet, GiverWalk::ByTrip, GiverWalk::Failed})
+        counts.Check(TripGoalGiver(false, true, walk) == GoalGiver::Other, "goal giver: another giver on the way",
+                     "not the goal: Aside or Skip as any giver");
 
     std::printf("status end selftest: %d passed, %d failed\n", counts.passed, counts.failed);
     return counts.failed ? 1 : 0;

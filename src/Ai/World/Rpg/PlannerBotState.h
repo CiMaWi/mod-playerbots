@@ -28,6 +28,7 @@ class KillValues;  // KillValues.h
 
 namespace Planner
 {
+struct SubmitKept;  // PlannerSubmitKept.h
 // The planner's view of the bot (PlayerbotAI::planner; Planner::PlannerHook, PlannerService.cpp). A reset starts it
 // fresh with the status, and keeps it where a held trip keeps the status over a map change (StatusEnd::ResetOf)
 // Why a job is asked for (BotState::AskPlan). The planner counts its jobs by it (`planner status`, the PerfMonitor
@@ -122,6 +123,7 @@ struct BotState
     // Questing-2 QS25b: what a kill or use of each kind is worth to the bot's open needs, built from them on its thread
     // (NewRpgInternal::KeepKillValues); null: none built yet
     std::shared_ptr<Planner::QuestFields::KillValues const> killValues;
+    SubmitKept* submit{nullptr};  // logic cost LH13: the goals submit's kept answers, set only while GoalsInputsOf runs
 
     void AskPlan(uint8 why)
     {

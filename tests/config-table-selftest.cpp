@@ -23,7 +23,6 @@
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
 #include "ArenaFocusConfig.h"
-#include "ArenaInterruptConfig.h"
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
@@ -38,7 +37,6 @@
 #include "MatchLogConfig.h"
 #include "NaturalCastConfig.h"
 #include "NaturalMoveConfig.h"
-#include "NaturalReactionConfig.h"
 #include "NaturalTraceConfig.h"
 #include "NaturalTurnConfig.h"
 #include "PopulationConfig.h"
@@ -515,10 +513,11 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(RetiredHoldFamily, 18, "Hold, retired");
         visit(RetiredPlanFamily, 5, "Plan, retired");
         visit(RetiredFocusFamily, 22, "Focus, retired");
-        visit(FocusTargetFamily, 3, "FocusTarget");
-        visit(CcFamily, 15, "Cc");
+        visit(RetiredDispelFamily, 5, "Dispel, retired");
+        visit(RetiredInterruptFamily, 41, "Interrupt, retired");
+        visit(RetiredFocusTargetFamily, 8, "FocusTarget, retired");
+        visit(CcFamily, 14, "Cc");
         visit(AvoidFamily, 10, "Avoid");
-        visit(InterruptFamily, 36, "Interrupt");
         visit(FakeFamily, 20, "Fake");
         for (uint32 index = 0; index < TACTIC_COUNT; ++index)
             visit(TacticSettingsFamily(index), 5, TACTIC_DEFINITIONS[index].ConfigName);
@@ -527,14 +526,6 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(SkillGrowthFamily, 5, "Skill growth");
         visit(SkillAttributeLoadingFamily, 12, "Skill attribute loadings");
         visit(SkillAttributeSpreadFamily, 12, "Skill attribute spreads");
-        visit(ReactionFamily, 13, "Reaction");
-        visit(ReactionChoiceFamily, 3, "Reaction choice");
-        visit(ReactionLoadFamily, 7, "Reaction load");
-        visit(ReactionEaseFamily, 9, "Reaction ease");
-        visit(ReactionThinkFamily, 8, "Reaction think");
-        visit(ReactionAnticipateFamily, 2, "Reaction anticipate");
-        visit(ReactionReevalFamily, 4, "Reaction reeval");
-        visit(ReactionMemoryFamily, 2, "Reaction memory");
         visit(NaturalFacingFamily, 18, "Natural facing");
         visit(NaturalTrackFamily, 24, "Natural track");
         visit(NaturalTraceFamily, 8, "Natural trace");
@@ -587,12 +578,6 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
             Check(found.empty() && family.Rows.size() == rows,
                   std::string(name) + ": rows, defaults and conf.dist agree");
         });
-    CcConfig masked;
-    masked.AvoidAoeGuardExemptClasses = 0xFFFFFFFFu;
-    masked.AvoidDotGuardExemptClasses = 272;
-    AvoidFamily.Finish(masked);
-    Check(masked.AvoidAoeGuardExemptClasses == 0x7FFu && masked.AvoidDotGuardExemptClasses == 272,
-          "Avoid: the class masks keep bits 0-10 (the 11 classes), as the old read did");
     Check(dist.count("Playerbots.Population.Persistent") == 0,
           "retired: Playerbots.Population.Persistent has no dist line");
     for (char const* key :
@@ -799,19 +784,23 @@ void TestTacticFamilies()
               fake.Rows[1].Kind == ConfigKind::Retired && fake.Rows[2].Kind == ConfigKind::Tuning,
           "tactics: Enable and Scope are retired rows, the gate values tuning values");
 
-    // The keys of the removed tactics Hold and Plan: known, so an old config that sets one gets no warning; not read
-    std::vector<std::string> const old = {"Playerbots.Tactics.Hold.KnownFromSkill", "Playerbots.Tactics.Hold.LosLostMs",
-                                          "Playerbots.Tactics.Plan.KnownFromSkill",
-                                          "Playerbots.Tactics.Focus.MoonMode"};
+    // The keys of the removed tactics Hold, Plan, Interrupt, FocusTarget and Dispel: known, so an old config that sets
+    // one gets no warning; not read
+    std::vector<std::string> const old = {
+        "Playerbots.Tactics.Hold.KnownFromSkill",      "Playerbots.Tactics.Hold.LosLostMs",
+        "Playerbots.Tactics.Plan.KnownFromSkill",      "Playerbots.Tactics.Focus.MoonMode",
+        "Playerbots.Tactics.Interrupt.KnownFromSkill", "Playerbots.Tactics.Interrupt.HoldPolicy",
+        "Playerbots.Tactics.FocusTarget.KickBonus"};
     FocusConfig focus;
-    reader.values = {{old[0], "150"}, {old[1], "999999"}, {old[2], "150"}, {old[3], "7"}};
-    Check(UnknownConfigKeys(RetiredHoldFamily, old).empty() && UnknownConfigKeys(RetiredPlanFamily, old).empty() &&
-              UnknownConfigKeys(RetiredFocusFamily, old).empty() &&
-              LoadConfigFamily(RetiredHoldFamily, focus, reader, warn) +
-                      LoadConfigFamily(RetiredPlanFamily, focus, reader, warn) +
-                      LoadConfigFamily(RetiredFocusFamily, focus, reader, warn) ==
-                  0,
-          "tactics: the keys of the removed tactics Hold and Plan are known and ignored");
+    reader.values = {{old[0], "150"}, {old[1], "999999"}, {old[2], "150"}, {old[3], "7"},
+                     {old[4], "150"}, {old[5], "9"},      {old[6], "999"}};
+    bool ignored = true;
+    for (ConfigFamily<FocusConfig> const* const family :
+         {&RetiredHoldFamily, &RetiredPlanFamily, &RetiredFocusFamily, &RetiredDispelFamily, &RetiredInterruptFamily,
+          &RetiredFocusTargetFamily})
+        ignored =
+            ignored && UnknownConfigKeys(*family, old).empty() && LoadConfigFamily(*family, focus, reader, warn) == 0;
+    Check(ignored, "tactics: the keys of the removed tactics are known and ignored");
 
     uint8 scope = 0;
     std::string error;
@@ -833,7 +822,7 @@ void TestSkillFamilies()
     FakeReader empty;
     LoadConfigFamily(SkillFamily, skill, empty, warn);
     LoadConfigFamily(SkillGateFamily, gate, empty, warn);
-    Check(!skill.NoticeActive && !skill.DistributionUniform && skill.Distribution == "normal" && skill.Mean == 50.0f &&
+    Check(!skill.NoticeActive && skill.DistributionUniform && skill.Distribution == "uniform" && skill.Mean == 50.0f &&
               skill.Max == 99.0f && gate.KnowledgeSpread == 15 && gate.EffortAtSkill1 == 100,
           "skill: the defaults, nothing derived on");
     Check(std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(), "Playerbots.Skill.Mean") == 0 &&
@@ -843,7 +832,7 @@ void TestSkillFamilies()
           "skill: a missing listed key warns, Mean (unlisted) does not");
 
     FakeReader reader;
-    reader.values = {{"Playerbots.Skill.Distribution", "Uniform"},
+    reader.values = {{"Playerbots.Skill.Distribution", "Normal"},
                      {"Playerbots.Skill.Min", "30"},
                      {"Playerbots.Skill.Max", "20"},
                      {"Playerbots.Skill.Mean", "120"},
@@ -853,54 +842,15 @@ void TestSkillFamilies()
     uint32 const warned =
         LoadConfigFamily(SkillFamily, skill, reader, warn) + LoadConfigFamily(SkillGateFamily, gate, reader, warn);
     Check(warned == 3, "skill: Mean, KnowledgeSpread and CurveExponent outside their bounds warn");
-    Check(skill.Distribution == "uniform" && skill.DistributionUniform && skill.Min == 30.0f && skill.Max == 30.0f &&
+    Check(skill.Distribution == "normal" && !skill.DistributionUniform && skill.Min == 30.0f && skill.Max == 30.0f &&
               skill.Mean == 99.0f && skill.NoticeActive,
-          "skill: lower-case uniform, Max raised to Min, Mean clamped, the notice switch derived");
+          "skill: lower-case normal, Max raised to Min, Mean clamped, the notice switch derived");
     Check(gate.KnowledgeSpread == 50 && gate.CurveExponent == 0.1f, "gate: clamped as the old read");
 
     reader.values = {{"Playerbots.Skill.Distribution", "zipf"}};
-    Check(LoadConfigFamily(SkillFamily, skill, reader, warn) == 1 && skill.Distribution == "normal" &&
-              !skill.DistributionUniform && skill.Max == 99.0f,
-          "skill: an unknown distribution keeps normal with a warning");
-}
-
-// CS22f: the natural reaction (Max at least Min, the ease prices strictly rising, the contexts text into a mask)
-void TestReactionFamilies()
-{
-    ReactionParams reaction;
-    ReactionEaseParams ease;
-    std::vector<std::string> warnings;
-    auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
-
-    FakeReader empty;
-    LoadConfigFamily(ReactionFamily, reaction, empty, warn);
-    LoadConfigFamily(ReactionEaseFamily, ease, empty, warn);
-    Check(reaction.MedianMsAtSkill1 == 1000.0f && reaction.DisplayMs == 30 && reaction.BehindMaxMs == 400,
-          "reaction: the defaults");
-    Check(ease.MsAt1[3] == 450 && ease.MsAt99[1] == 80 && ease.FocusDexterity == 40, "reaction: the ease defaults");
-    Check(std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(), "Playerbots.Natural.Reaction.MinMs") ==
-                  1 &&
-              std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(),
-                         "Playerbots.Natural.Reaction.Ease.RareMsAtSkill1") == 0,
-          "reaction: a missing listed key warns, an unlisted price does not");
-
-    FakeReader reader;
-    reader.values = {{"Playerbots.Natural.Reaction.BehindPenaltyMinMs", "500"},
-                     {"Playerbots.Natural.Reaction.BehindPenaltyMaxMs", "300"},
-                     {"Playerbots.Natural.Reaction.ConeDegrees", "5"},
-                     {"Playerbots.Natural.Reaction.MinMs", "20000"}};
-    uint32 const warned = LoadConfigFamily(ReactionFamily, reaction, reader, warn);
-    Check(warned == 2 && reaction.BehindMinMs == 500 && reaction.BehindMaxMs == 500 && reaction.ConeDegrees == 10.0f &&
-              reaction.MinMs == 10000,
-          "reaction: Max raised to Min, two values clamped with a warning");
-
-    reader.values = {{"Playerbots.Natural.Reaction.Ease.CommonMsAtSkill1", "500"},
-                     {"Playerbots.Natural.Reaction.Ease.RareMsAtSkill99", "5"},
-                     {"Playerbots.Natural.Reaction.Ease.FocusDexterity", "120"}};
-    LoadConfigFamily(ReactionEaseFamily, ease, reader, warn);
-    Check(ease.MsAt1[0] == 500 && ease.MsAt1[1] == 501 && ease.MsAt1[2] == 502 && ease.MsAt1[3] == 503 &&
-              ease.MsAt99[0] == 0 && ease.MsAt99[1] == 5 && ease.MsAt99[2] == 120 && ease.FocusDexterity == 99,
-          "reaction: each ease price raised to 1 ms above the one before, the dexterity clamped");
+    Check(LoadConfigFamily(SkillFamily, skill, reader, warn) == 1 && skill.Distribution == "uniform" &&
+              skill.DistributionUniform && skill.Max == 99.0f,
+          "skill: an unknown distribution keeps uniform with a warning");
 }
 
 // CS22g: the natural facing, track, path and trace
@@ -1132,6 +1082,7 @@ void TestAttributeFamilies()
 {
     BotAttributeParams attributes;
     attributes.Loading.fill(0.5f);
+    attributes.Spread.fill(0.5f);
     std::vector<std::string> warnings;
     auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
     FakeReader reader;
@@ -1151,11 +1102,11 @@ void TestAttributeFamilies()
         defaults = defaults && loading == std::string("Playerbots.Skill.Attributes.Loading.") +
                                               BOT_ATTRIBUTE_DEFINITIONS[index].Name;
         if (index != focus)
-            defaults = defaults && attributes.Loading[index] == (IsBotPersonality(index) ? 0.0f : 1.0f);
+            defaults = defaults && attributes.Loading[index] == DefaultAttributeWeight(index).Loading;
         if (index != grit && index != teamwork)
-            defaults = defaults && attributes.Spread[index] == 0.0f;
+            defaults = defaults && attributes.Spread[index] == DefaultAttributeWeight(index).Spread;
     }
-    Check(defaults, "attributes: rows keyed by name, defaults 1 (abilities), 0 (traits) and spread 0");
+    Check(defaults, "attributes: rows keyed by name, each with its own default");
     Check(warned == 1 && attributes.Loading[focus] == 0.6f && attributes.Spread[grit] == 3.0f &&
               attributes.Spread[teamwork] == 1.0f,
           "attributes: a loading and a spread read, a spread above 3 clamped with a warning");
@@ -1246,7 +1197,6 @@ int main(int argc, char** argv)
     TestSkillFamilies();
     TestAttributeFamilies();
     TestGrowthFamily();
-    TestReactionFamilies();
     TestNaturalMoveFamilies();
     TestWorldFamilies();
     TestDistChecks(dist);

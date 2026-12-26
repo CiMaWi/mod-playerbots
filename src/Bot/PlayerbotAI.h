@@ -118,10 +118,6 @@ namespace Planner
 {
 struct BotState;  // PlannerBotState.h
 }
-namespace Pursuit
-{
-struct Clocks;  // PursuitTypes.h
-}
 
 struct CreatureData;
 struct GameObjectData;
@@ -169,6 +165,11 @@ struct Free
 }  // namespace HiddenMemory
 
 namespace Steering
+{
+struct Store;
+}
+
+namespace BotMotion
 {
 struct Store;
 }
@@ -467,6 +468,8 @@ enum : uint32
 };
 }  // namespace BotWork
 
+enum class TargetValueExclusionType : uint8;
+
 class PlayerbotAI : public PlayerbotAIBase
 {
     // Consumes queued chat commands from FindReaction(); needs HandleCommands().
@@ -506,7 +509,8 @@ public:
     Strategy* GetStrategy(std::string const name, BotState type);
     void ApplyInstanceStrategies(uint32 mapId, bool tellMaster = false);
     bool IsInNonRaidDungeon() const;
-    bool HasTargetExclusions() const;
+    // Adds the units that the combat strategies keep out of the target picks
+    void AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type);
     void EvaluateHealerDpsStrategy();
     bool ContainsStrategy(StrategyType type);
     bool HasStrategy(std::string const name, BotState type);
@@ -609,7 +613,7 @@ public:
     virtual bool CanCastSpell(std::string const name, Unit* target, Item* itemTarget = nullptr);
     virtual bool CastSpell(std::string const name, Unit* target, Item* itemTarget = nullptr);
     virtual bool HasSpell(std::string const spellName) const;
-    virtual bool HasAura(std::string const spellName, Unit* player, bool maxStack = false, bool checkIsOwner = false,
+    virtual bool HasAura(std::string const& spellName, Unit* player, bool maxStack = false, bool checkIsOwner = false,
                          int maxAmount = -1, bool checkDuration = false);
     virtual bool HasAnyAuraOf(Unit* player, ...);
 
@@ -621,7 +625,7 @@ public:
     bool CanCastSpell(uint32 spellid, float x, float y, float z, bool checkHasSpell = true,
                       Item* itemTarget = nullptr);
 
-    Aura* GetAura(std::string const spellName, Unit* unit, bool checkIsOwner = false, bool checkDuration = false,
+    Aura* GetAura(std::string const& spellName, Unit* unit, bool checkIsOwner = false, bool checkDuration = false,
                   int checkStack = -1);
     bool CastSpell(uint32 spellId, Unit* target, Item* itemTarget = nullptr);
     // The core's SpellCastResult when the last CastSpell(spellId, target) failed in Spell::prepare(), else -1 (upkeep
@@ -777,7 +781,7 @@ public:
         if (pvpTestCounting)
             AddPvpTestOwnBreak();
     }
-    // G5a: the bot dispelled a partner's CC that had been on it ageMs (dispel cc on party)
+    // G5a: the bot dispelled a partner's CC that had been on it ageMs
     void CountPvpTestPartnerDispel(uint32 ageMs)
     {
         if (pvpTestCounting)
@@ -816,6 +820,10 @@ public:
     void HoldAfterKill(ObjectGuid killed);
     // The units the engine rule dropped while their marks last (EngineRules::DropMarks, CF9d): CombatTarget's refusal
     EngineRules::DropMarks const& EngineDropMarks() const { return engineDropMarks; }
+    // The bot chose a creature and its fight did not begin (EngineRules::ChosenNotBegun, AX.4), until combat begins; of
+    // this unit
+    bool ChosenNotBegun() const;
+    bool ChosenNotBegun(ObjectGuid unit) const { return chosenNotBegun == unit && ChosenNotBegun(); }
     // The watch's idle line (BotWatch): the wait to the next check, the part of it an action asked for, the action
     // the engine ran last and when, and what brought the last check (its events for an event's)
     uint32 CheckDelayMs() const { return nextAICheckDelay; }
@@ -853,7 +861,7 @@ public:
     uint8 BeginExecutedCount(Action* action, ObjectGuid& previousTarget);
     void EndExecutedCount(uint8 category, ObjectGuid previousTarget);
     // What the counting cost since the start of the process, all bots: the actions that went through
-    // BeginExecutedCount (a multiple of 8 per thread) and the summed time of the sampled name lookups
+    // BeginExecutedCount (a multiple of 8 per thread) and the summed time of the sampled lookups
     struct CountingStats
     {
         uint64 Calls = 0;
@@ -902,8 +910,8 @@ public:
     std::shared_ptr<Without::Set const> testWithout;
     // Whether the spell is of a kind a test leaves out (the cast gate of CanCastSpell and CastSpell)
     bool LeftOutSpell(uint32 spellId) const;
-    // A stealthed rogue at an enemy player: what would end its stealth waits while an opener can still land
-    // (RogueOpeningRules.h)
+    // A stealthed rogue: what would end its stealth waits while an opener can still land. Against a creature only a
+    // melee strike waits (RogueOpeningRules.h)
     bool OpenerFirst(uint32 spellId);
     // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
     // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
@@ -924,9 +932,6 @@ public:
     RpgMemos& rpgMemos;
     // What the bot saw of the outdoor PvP areas and when it left them (ObjectiveMemory.h); a reset keeps it; not saved
     Objectives::Memory& objectiveMemory;
-    // The orders' give-up clocks (PursuitRules.h, questing WT35c): kept beside the status data, which an interlude
-    // replaces, so the order the bot goes back to resumes its clock; a reset keeps them; not saved
-    Pursuit::Clocks& pursuitClocks;
     NewRpgStatistic rpgStatistic;
     std::unique_ptr<WorldLog::BotLog> worldLog;  // the world log's state (WorldLogBotState.h), lazily
     // World PvP's enthusiasm and the bot's killers (FightEnthusiasm.h), lazily; saved by PvpKeep.h
@@ -960,6 +965,8 @@ public:
     std::unique_ptr<HiddenMemory::Store, HiddenMemory::Free> hidden;
     // The steering layer's list, clock and order (Steering.h), at its first entries; not saved
     std::unique_ptr<Steering::Store> steering;
+    // The record of the bot's last movement order (BotMotion.h), at its first launch; not saved
+    std::unique_ptr<BotMotion::Store> motion;
     // The group's claims (GroupClaims.h, CF.125): the bot's presses that claim a cast or a unit, made at its first such
     // press; a reader never makes it; not saved
     std::unique_ptr<GroupClaims::Store> groupClaims;
@@ -968,7 +975,10 @@ public:
     std::unique_ptr<EnemyPicture::Store> enemyPicture;
     // How the bot reads its team's fight in an arena (TeamRead.h), made when first asked; not saved
     std::unique_ptr<TeamRead::Store> teamRead;
+    uint32 teamWordsMs{0};  // when it last looked whether a person in its arena team needs a word (TeamWords.h)
     std::unordered_set<uint32> countedQuestCompletions;
+    // Planner PQ9: when each quest of the log turned complete (getMSTime), until its QuestReady row takes it
+    std::unordered_map<uint32, uint32> questCompleteMs;
     void RecordQuestAccepted(uint32 questId);
     void RecordQuestCompleted(uint32 questId);
     void RecordQuestRewarded(uint32 questId);
@@ -1080,6 +1090,9 @@ protected:
     ObjectGuid engineVictim;
     uint32 engineVictimHealth = 0;
     uint32 engineVictimFallMs = 0;
+    // Since when the bot could begin its chosen fight, and the last ask's unit whose fight did not begin (empty: none)
+    uint32 engineReadyMs = 0;
+    ObjectGuid chosenNotBegun;
     // The units step 6 dropped, each marked for EngineRules::DROP_MARK_MS from its drop; only time ends a mark (CF.76)
     EngineRules::DropMarks& engineDropMarks;
     // An event makes the ask due in inMs (an earlier due time stays)

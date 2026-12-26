@@ -33,13 +33,16 @@ bool NewRpgDoQuestAction::EndsInDanger(NewRpgInfo::DoQuest& data)
 {
     if (bot->IsInCombat())
         return false;
-    Planner::QuestOrderRun& run = *data.order;
-    // Awareness AS18c (AS.33, AS.55, AV.41): the walk found no way round a creature: with no trip under it
-    // (Steering::TakeBlocked), or as the end of the order's trip, which replanned by itself first
-    // (RpgStatus::TakeTripBlocked); the order ends `danger`, awareness's `way_blocked`
+    Planner::QuestOrderRun& run = data.order;
+    // Awareness AS18c (AS.33, AS.55, AV.41): the walk found no way round a creature: the order's own walk
+    // (QuestFieldExec::OwnsGiveUp, Steering::TakeBlocked), or the end of the order's trip, which replanned by itself
+    // first (RpgStatus::TakeTripBlocked); the order ends `danger`, awareness's `way_blocked`
     std::vector<BlockedWay::Spot> shut;
-    bool const blocked = !botAI->GetTravel().Trip() &&
-                         (Steering::TakeBlocked(botAI, nullptr, &shut) || RpgStatus::TakeTripBlocked(botAI));
+    HeldTrip const* const trip = botAI->GetTravel().Trip();
+    bool const walksToTarget = !data.held.targetGuid.IsEmpty() && data.walkToTarget && data.walkDest != WorldPosition();
+    bool const blocked = (Planner::QuestFieldExec::OwnsGiveUp(trip, trip && trip->aside, walksToTarget) &&
+                          Steering::TakeBlocked(botAI, nullptr, &shut)) ||
+                         (!trip && RpgStatus::TakeTripBlocked(botAI));
     // AS.65, AV.27: a walk to a held target or to a field spot passes it over and another is picked; the order ends
     // only at the third in one order (AwarenessRules::PassesBlocked), with no spot left, or on a walk to another
     // place of its own
@@ -52,7 +55,7 @@ bool NewRpgDoQuestAction::EndsInDanger(NewRpgInfo::DoQuest& data)
         }
         botAI->GetTravel().NoteBlocked(shut);
         // a held target's every walk is to it, the one its attack ordered too
-        bool const toTarget = !data.targetGuid.IsEmpty();
+        bool const toTarget = !data.held.targetGuid.IsEmpty();
         WorldPosition const aim =
             run.waitSpot ? WorldPosition(run.order.mapId, run.waitX, run.waitY, run.waitZ) : data.pos;
         float const pointYards =
@@ -74,8 +77,10 @@ bool NewRpgDoQuestAction::EndsInDanger(NewRpgInfo::DoQuest& data)
             }
         }
     }
-    if (blocked)
-        Awareness::RaiseOrderDanger(botAI, AwarenessRules::DangerCause::WayBlocked, run.startedAt);
+    // Planner-8 PQ14b: a flight's danger of the order's time takes the event (RaiseForOrder), and the place is
+    // dangerous
+    run.wayBlocked = blocked && Awareness::RaiseOrderDanger(botAI, AwarenessRules::DangerCause::WayBlocked,
+                                                            run.startedAt) == AwarenessRules::DangerCause::WayBlocked;
     Awareness::AfterFlight const after = Awareness::ReadAfterFlight(botAI);
     if (blocked || AwarenessRules::DangerEndsOrder(after.danger, GetMSTimeDiffToNow(after.dangerMs),
                                                    GetMSTimeDiffToNow(run.startedAt), false))

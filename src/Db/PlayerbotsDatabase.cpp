@@ -31,14 +31,6 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
     PrepareStatement(PLAYERBOTS_SEL_EQUIP_CACHE, "SELECT clazz, lvl, slot, quality, item FROM playerbots_equip_cache", CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_INS_EQUIP_CACHE, "INSERT INTO playerbots_equip_cache (clazz, lvl, slot, quality, item) VALUES (?, ?, ?, ?, ?)", CONNECTION_BOTH);
 
-    PrepareStatement(PLAYERBOTS_SEL_GUILD_TASKS_BY_VALUE, "SELECT `value`, `time`, validIn FROM playerbots_guild_tasks WHERE `value` = ? AND guildid = ? AND `type` = ?", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_SEL_GUILD_TASKS_BY_OWNER, "SELECT `value`, `time`, validIn, guildid FROM playerbots_guild_tasks WHERE owner = ? AND `type` = ?", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_SEL_GUILD_TASKS_BY_OWNER_AND_TYPE, "SELECT `value`, `time`, validIn FROM playerbots_guild_tasks WHERE owner = ? AND guildid = ? AND `type` = ?", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_SEL_GUILD_TASKS_BY_OWNER_DISTINCT, "SELECT DISTINCT guildid FROM playerbots_guild_tasks WHERE owner = ?", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_SEL_GUILD_TASKS_BY_OWNER_ORDERED, "SELECT `value`, `time`, validIn, guildid FROM playerbots_guild_tasks WHERE owner = ? AND type = ? ORDER BY guildid", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_DEL_GUILD_TASKS, "DELETE FROM playerbots_guild_tasks WHERE owner = ? AND guildid = ? AND `type` = ?", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_INS_GUILD_TASKS, "INSERT INTO playerbots_guild_tasks (owner, guildid, `time`, validIn, `type`, `value`) VALUES (?, ?, ?, ?, ?, ?)", CONNECTION_SYNCH);
-
     PrepareStatement(PLAYERBOTS_SEL_RANDOM_BOTS_VALUE, "SELECT value FROM playerbots_random_bots WHERE event = ?", CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_SEL_RANDOM_BOTS_BOT, "SELECT `bot` FROM playerbots_random_bots WHERE event = ?", CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_SEL_RANDOM_BOTS_BY_OWNER_AND_EVENT, "SELECT bot FROM playerbots_random_bots WHERE owner = ? AND event = ?", CONNECTION_SYNCH);
@@ -52,9 +44,6 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
 
     PrepareStatement(PLAYERBOTS_SEL_RARITY_CACHE, "SELECT item, rarity FROM playerbots_rarity_cache", CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_INS_RARITY_CACHE, "INSERT INTO playerbots_rarity_cache (item, rarity) VALUES (?, ?)", CONNECTION_BOTH);
-
-    PrepareStatement(PLAYERBOTS_SEL_RNDITEM_CACHE, "SELECT lvl, type, item FROM playerbots_rnditem_cache", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_INS_RNDITEM_CACHE, "INSERT INTO playerbots_rnditem_cache (lvl, type, item) VALUES (?, ?, ?)", CONNECTION_BOTH);
 
     PrepareStatement(PLAYERBOTS_SEL_TELE_CACHE, "SELECT map_id, x, y, z, level FROM playerbots_tele_cache", CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_INS_TELE_CACHE, "INSERT INTO playerbots_tele_cache (level, map_id, x, y, z) VALUES (?, ?, ?, ?, ?)", CONNECTION_SYNCH);
@@ -78,15 +67,6 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
         CONNECTION_SYNCH
     );
 
-    PrepareStatement(PLAYERBOTS_SEL_WEIGHTSCALES, "SELECT id, name, class FROM playerbots_weightscales", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_SEL_WEIGHTSCALE_DATA, "SELECT id, field, val FROM playerbots_weightscale_data", CONNECTION_SYNCH);
-
-    PrepareStatement(PLAYERBOTS_INS_EQUIP_CACHE_NEW, "INSERT INTO playerbots_item_info_cache (id, quality, slot, source, sourceId, team, faction, factionRepRank, minLevel, "
-            "scale_1, scale_2, scale_3, scale_4, scale_5, scale_6, scale_7, scale_8, scale_9, scale_10, scale_11, scale_12, scale_13, scale_14, scale_15, "
-            "scale_16, scale_17, scale_18, scale_19, scale_20, scale_21, scale_22, scale_23, scale_24, scale_25, scale_26, scale_27, scale_28, scale_29, scale_30, scale_31, scale_32) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_DEL_EQUIP_CACHE_NEW, "DELETE FROM playerbots_item_info_cache WHERE id = ?", CONNECTION_SYNCH);
-
     PrepareStatement(PLAYERBOTS_SEL_ACCOUNT_KEY, "SELECT security_key FROM playerbots_account_keys WHERE account_id = ?", CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_REP_ACCOUNT_KEY, "REPLACE INTO playerbots_account_keys (account_id, security_key) VALUES (?, ?)", CONNECTION_BOTH);
 
@@ -98,15 +78,11 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
     PrepareStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE, "SELECT account_id, account_type FROM playerbots_account_type", CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE_BY_ACCOUNT_AND_TYPE, "SELECT 1 FROM playerbots_account_type WHERE account_id = ? AND account_type = ?", CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE_COUNT_BY_TYPE, "SELECT account_type, COUNT(*) FROM playerbots_account_type GROUP BY account_type", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE_COUNT_BY_TYPES, "SELECT COUNT(*) FROM playerbots_account_type WHERE account_type IN (?, ?)", CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_INS_ACCOUNT_TYPE, "INSERT INTO playerbots_account_type (account_id, account_type) VALUES (?, ?) ON DUPLICATE KEY UPDATE account_type = account_type", CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_UPD_ACCOUNT_TYPE, "UPDATE playerbots_account_type SET account_type = ?, assignment_date = NOW() WHERE account_id = ?", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_UPD_ACCOUNT_TYPE_UNASSIGN, "UPDATE playerbots_account_type SET account_type = 0 WHERE account_type = ?", CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_DEL_ACCOUNT_TYPE, "DELETE FROM playerbots_account_type", CONNECTION_SYNCH);
 
     PrepareStatement(PLAYERBOTS_SEL_BIS_GEAR, "SELECT class, tab, slot, faction, auto_gear_score_limit, item_id FROM playerbots_bis_gear", CONNECTION_SYNCH);
-
-    PrepareStatement(PLAYERBOTS_DEL_GUILD_TASKS_ALL, "DELETE FROM playerbots_guild_tasks", CONNECTION_SYNCH);
 
     PrepareStatement(PLAYERBOTS_SEL_PREFERRED_MOUNTS, "SELECT guid, spellid, type FROM playerbots_preferred_mounts", CONNECTION_SYNCH);
 
@@ -243,14 +219,19 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
     PrepareStatement(PLAYERBOTS_DEL_GUILD_MEMBERS, "DELETE FROM playerbots_guild_member WHERE guild_id = ?",
                      CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_SEL_GUILD_ORDER_ALL,
-                     "SELECT id, guild_id, kind, asker, crafter, item, units, spell, materials, state, seconds "
-                     "FROM playerbots_guild_order",
+                     "SELECT id, guild_id, kind, asker, crafter, item, units, spell, materials, state, seconds, auction, "
+                     "money, person, after_mail, mail, extra FROM playerbots_guild_order",
                      CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_REP_GUILD_ORDER,
                      "REPLACE INTO playerbots_guild_order (id, guild_id, kind, asker, crafter, item, units, spell, "
-                     "materials, state, seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     "materials, state, seconds, auction, money, person, after_mail, mail, extra) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                      CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_DEL_GUILD_ORDER, "DELETE FROM playerbots_guild_order WHERE id = ?", CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_SEL_GUILD_MOUNT_GIFT_ALL, "SELECT guid, copper FROM playerbots_guild_mount_gift",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_REP_GUILD_MOUNT_GIFT,
+                     "REPLACE INTO playerbots_guild_mount_gift (guid, copper) VALUES (?, ?)", CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_SEL_LADDER_ROSTER_ALL, "SELECT guid, team_id, state FROM playerbots_ladder_roster",
                      CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_REP_LADDER_ROSTER,

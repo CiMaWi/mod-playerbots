@@ -4,7 +4,8 @@
  * or (at your option) any later version.
  */
 
-// Selftest of src/Ai/Class/Rogue/RogueOpeningRules.h: a rogue's opening on a player (PvP class matchups VM11)
+// Selftest of src/Ai/Class/Rogue/RogueOpeningRules.h: a rogue's opening on a player (PvP class
+// matchups VM11) or a creature
 
 #include <cstdio>
 
@@ -61,6 +62,16 @@ void TestHold()
     Check(zero.Waits(true, 100, 900), "0.9 s after clock zero: waits");
 }
 
+void TestOpenerHolds()
+{
+    Check(rogue::HoldsForOpener(true, true, true) && rogue::HoldsForOpener(true, true, false) &&
+              rogue::HoldsForOpener(true, false, true) && rogue::HoldsForOpener(true, false, false),
+          "player: held, whatever the spell and the openers");
+    Check(rogue::HoldsForOpener(false, true, true), "creature: a melee spell is held");
+    Check(!rogue::HoldsForOpener(false, false, true), "creature: a ranged spell is not held");
+    Check(!rogue::HoldsForOpener(false, true, false), "creature: nothing is held without a known opener");
+}
+
 void TestSecondOpening()
 {
     Check(rogue::OpensAgain(60.0f, true), "60 % under attack: opens again");
@@ -73,6 +84,7 @@ void TestSecondOpening()
 int main()
 {
     TestHold();
+    TestOpenerHolds();
     TestSecondOpening();
     std::printf("rogue-opening: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

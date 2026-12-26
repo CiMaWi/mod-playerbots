@@ -905,19 +905,18 @@ void TestRoleNodes()
           "row checks list an extra role's and a table's flee trigger that no trigger is registered for");
 }
 
-// Executed relevances back to rows: the row's own value and the follow-up pushes inside its step name it
-void TestRelevanceToRow()
+// The row travels with the queued action: it is the row of the push that gave the relevance
+void TestRowWithPush()
 {
-    spec::TableView const view = ExampleTable.View();
-    Check(spec::RowOfRelevance(view, "lava burst", 9.84f) == 6 && spec::RowOfRelevance(view, "lava burst", 9.843f) == 6,
-          "an executed relevance and its follow-up pushes map to their row");
-    Check(spec::RowOfRelevance(view, "healing wave", 94.99f) == 0 &&
-              spec::RowOfRelevance(view, "lesser healing wave", 94.94f) == 1 &&
-              spec::RowOfRelevance(view, "melee", 5.99f) == 9,
-          "each band's rows map by position");
-    Check(spec::RowOfRelevance(view, "lava burst", 9.89f) == -1 && spec::RowOfRelevance(view, "melee", 5.0f) == -1 &&
-              spec::RowOfRelevance(view, "lava burst", 10.0f) == -1,
-          "another row's relevance, a default action or a hand-written node maps to no row");
+    spec::BasketRelevance basket = spec::PushOf(9.84f, true, 6);
+    spec::Merge(basket, spec::PushOf(9.83f, true, 7));
+    Check(basket.row == 6, "a lower push of the same action leaves the row");
+    spec::Merge(basket, spec::PushOf(9.85f, true, 3));
+    Check(basket.row == 3, "a push that raises the relevance brings its row");
+    basket = spec::PushOf(9.841f, false, 6);
+    spec::Merge(basket, spec::PushOf(9.9f, true, 2));
+    Check(basket.row == 2 && spec::EndOfTick(basket) && basket.row == 6,
+          "the tick's end brings back the row of the kept relevance");
 }
 
 // The startup row checks on fake resolvers
@@ -2173,7 +2172,7 @@ void TestRestoLadder()
     {
         spec::Row const& row = table.rows[i];
         std::string const action(row.action);
-        if (!row.instead.empty())
+        if (!row.instead.empty() && !spec::IsHoldFirst(row) && action != "reach hold target")
             ++instead;
         if (row.kind == spec::Kind::Form && action == "tree form")
         {
@@ -2658,7 +2657,7 @@ void TestSurvivalTools()
         {{"stoneclaw totem", self}});
     all({shaman::EnhancementTable.View()}, {{"shamanistic rage", self}});
     all({warlock::AfflictionTable.View(), warlock::DemonologyTable.View(), warlock::DestructionTable.View()},
-        {{"death coil", self}, {"howl of terror", self}});
+        {{"death coil", self}, {"sacrifice", self}, {"howl of terror", self}});
     all({warrior::ArmsTable.View(), warrior::FuryTable.View()}, {{"retaliation", self}});
     all({warrior::ProtectionTable.View()}, {{"shield wall", self}, {"last stand", self}});
     for (Tool const& tool : tools)
@@ -2670,6 +2669,8 @@ void TestSurvivalTools()
 // reaction to a cast, stays above it); its pick is a creature the bot may attack out of combat, of a sappable type, not
 // held, not the target, within the assistance radius of the target; the row is due only while the target does not fight
 // the bot. Mutants (the pick without the combat or the radius term, the Sap below Garrote) are caught
+bool HoldsFirst(spec::TableView const& table, std::vector<std::string_view> const& tools);
+
 void TestRogueSap()
 {
     using rogue::SapRules::Joins;
@@ -2695,6 +2696,9 @@ void TestRogueSap()
     Check(sapFirst(rogue::AssassinationTable.View()) && sapFirst(rogue::CombatTable.View()) &&
               sapFirst(rogue::SubtletyTable.View()),
           "sap: the first opener of the assassin, combat and subtlety tables");
+    Check(HoldsFirst(rogue::AssassinationTable.View(), {"sap"}) && HoldsFirst(rogue::CombatTable.View(), {"sap"}) &&
+              HoldsFirst(rogue::SubtletyTable.View(), {"sap"}),
+          "sap: the promised one is sapped above every strike");
     // class matchups VM11: on a player the stun takes the points before Slice and Dice, and a cat stuns before it bites
     auto const before =
         [](spec::TableView const& view, std::string_view first, std::string_view trigger, std::string_view second)
@@ -2966,6 +2970,113 @@ void TestMageEscapeAttackers()
     Check(rows == 3 + 5 + 2 + 5, "escape: the mage tables hold 15 escape rows (Nova, Cone, Blink, Breath, Wave)");
     Check(bare == 0, "escape: every mage escape row reads the attackers on the bot");
     Check(faulty == 0, "escape: every mage escape row passes the row check inside three terms");
+}
+
+// awareness-5 AX7d2, AX7d3: the hold comes before the fight. In every table of the list below the walk to the
+// neighbour, then each of its tools at it, stand above every row that strikes an enemy; the rows ask the promise's own
+// triggers and nothing else (an Opener row with a trigger asks no stealth). A taunt or an interrupt answers a fight
+// that runs already, so it may stand above (its band does). No other table has such rows, and no tool is a fear.
+// Mutants: the rows after the filler, the cast above the walk, the cast without its trigger, a Fear row
+struct HoldTools
+{
+    spec::TableView table;
+    std::vector<std::string_view> tools;
+};
+
+std::vector<HoldTools> HoldFirstTables()
+{
+    std::vector<HoldTools> list;
+    for (spec::TableView const& table :
+         {mage::ArcaneTable.View(), mage::FireTable.View(), mage::FrostTable.View(), mage::FrostfireTable.View()})
+        list.push_back({table, {"polymorph"}});
+    for (spec::TableView const& table :
+         {druid::BalanceTable.View(), druid::BearTable.View(), druid::CatTable.View(), druid::RestoTable.View()})
+        list.push_back({table, {"hibernate on cc", "entangling roots on cc"}});
+    for (spec::TableView const& table :
+         {warlock::AfflictionTable.View(), warlock::DemonologyTable.View(), warlock::DestructionTable.View()})
+        list.push_back({table, {"banish on cc"}});
+    for (spec::TableView const& table : {priest::DiscTable.View(), priest::HolyDpsTable.View(),
+                                         priest::HolyHealTable.View(), priest::ShadowTable.View()})
+        list.push_back({table, {"shackle undead"}});
+    list.push_back({paladin::RetributionTable.View(), {"repentance"}});
+    list.push_back({hunter::SurvivalTable.View(), {"wyvern sting"}});
+    list.push_back({shaman::ElementalTable.View(), {"hex"}});
+    list.push_back({shaman::EnhancementTable.View(), {"hex"}});
+    for (spec::TableView const& table :
+         {rogue::AssassinationTable.View(), rogue::CombatTable.View(), rogue::SubtletyTable.View()})
+        list.push_back({table, {"sap"}});
+    return list;
+}
+
+bool HoldsFirst(spec::TableView const& table, std::vector<std::string_view> const& tools)
+{
+    size_t walk = table.count;
+    size_t first = table.count;
+    size_t last = 0;
+    size_t strike = table.count;
+    std::vector<std::string_view> casts;
+    for (size_t i = 0; i < table.count; ++i)
+    {
+        spec::Row const& row = table.rows[i];
+        bool const bare = !row.whenCount && !row.needCount && row.option.empty();
+        if (row.kind == spec::Kind::Opener && row.action == "reach hold target" && row.instead == "hold out of reach" &&
+            bare)
+            walk = std::min(walk, i);
+        else if (spec::IsHoldFirst(row))
+        {
+            if (!bare)
+                return false;
+            casts.push_back(row.action);
+            first = std::min(first, i);
+            last = std::max(last, i);
+        }
+        else if (ThreatRules::Holds(row.kind, row.subject, row.use) || row.kind == spec::Kind::Control ||
+                 (row.kind == spec::Kind::MoveTool && row.purpose != spec::Purpose::Free))
+            strike = std::min(strike, i);
+    }
+    return casts == tools && walk < first && last < strike;
+}
+
+void TestHoldFirst()
+{
+    std::vector<HoldTools> const list = HoldFirstTables();
+    std::string wrong;
+    for (HoldTools const& entry : list)
+        if (!HoldsFirst(entry.table, entry.tools))
+            wrong += " " + std::string(entry.table.name);
+    Check(wrong.empty(),
+          "hold first: each table walks to the neighbour and casts its tools above every strike:" + wrong);
+    int others = 0;
+    for (spec::TableView const& table : RealTables())
+    {
+        bool const listed = std::any_of(list.begin(), list.end(),
+                                        [&](HoldTools const& entry) { return entry.table.rows == table.rows; });
+        for (size_t i = 0; i < table.count; ++i)
+            others += !listed && spec::IsHoldFirst(table.rows[i]) ? 1 : 0;
+    }
+    Check(others == 0, "hold first: no other table");
+    Check(spec::GateOf(spec::HoldFirst("x")) == spec::Gate::None, "hold first: no stealth is asked");
+
+    auto const caught = [](auto const& rows)
+    {
+        return !HoldsFirst(spec::TableView{"mutant", spec::Role::Ranged, 0, rows.rows.data(), rows.rows.size()},
+                           {"polymorph"});
+    };
+    static constexpr auto fear = spec::Rows(spec::ReachHold(), spec::HoldFirst("banish on cc"),
+                                            spec::HoldFirst("fear on cc"), spec::Filler("shoot"));
+    Check(!HoldsFirst(spec::TableView{"mutant", spec::Role::Ranged, 0, fear.rows.data(), fear.rows.size()},
+                      {"banish on cc"}),
+          "mutant: a Fear row among the hold tools is caught");
+    static constexpr auto good =
+        spec::Rows(spec::ReachHold(), spec::HoldFirst("polymorph"), spec::Control("polymorph"), spec::Filler("shoot"));
+    static constexpr auto afterFiller =
+        spec::Rows(spec::Control("polymorph"), spec::Filler("shoot"), spec::ReachHold(), spec::HoldFirst("polymorph"));
+    static constexpr auto castAbove =
+        spec::Rows(spec::HoldFirst("polymorph"), spec::ReachHold(), spec::Filler("shoot"));
+    static constexpr auto bareOpener = spec::Rows(spec::ReachHold(), spec::Opener("polymorph"), spec::Filler("shoot"));
+    Check(!caught(good), "hold first: the rows in their order pass");
+    Check(caught(afterFiller) && caught(castAbove) && caught(bareOpener),
+          "mutants: the rows after the filler, the cast above the walk, a stealth opener are caught");
 }
 
 // KC12f-fix (KC.54, KC.55): the survival rows in the real mage tables. A model reads a row as SpecRowTrigger does: its
@@ -3607,7 +3718,8 @@ bool ShamanHexHolds(std::vector<spec::Row> const& rows)
 {
     for (spec::Row const& row : rows)
     {
-        if (row.action == "hex")
+        // the hold before the fight (AX7d3) is TestHoldFirst's
+        if (row.action == "hex" && !spec::IsHoldFirst(row))
             return row.kind == spec::Kind::Control && row.controlUse == spec::ControlUse::Cc && row.instead.empty() &&
                    spec::CheckRow(row) == spec::Fault::None;
         if (row.kind == spec::Kind::Pet || row.kind == spec::Kind::Renewal || row.kind == spec::Kind::Cooldown ||
@@ -3622,7 +3734,7 @@ void TestShamanHex()
     std::vector<spec::Row> const ele = RowsOf(shaman::ElementalTable.View());
     std::vector<spec::Row> const enh = RowsOf(shaman::EnhancementTable.View());
     std::vector<spec::Row> const resto = RowsOf(shaman::RestoTable.View());
-    auto const isHex = [](spec::Row const& row) { return row.action == "hex"; };
+    auto const isHex = [](spec::Row const& row) { return row.action == "hex" && !spec::IsHoldFirst(row); };
     Check(ShamanHexHolds(ele) && ShamanHexHolds(enh), "ele and enh: the hold on Hex heads the Rotation band");
     Check(std::none_of(resto.begin(), resto.end(), isHex), "resto: no Hex row");
 
@@ -3779,21 +3891,6 @@ bool Ke7aWaitHolds(std::vector<spec::Row> const& rows, std::string_view action, 
     return waits == 1 && free == 1;
 }
 
-// The free one waits in stealth, where an opener's energy may still be missing (KEL1); the 60 energy row does not
-bool Kel1OpenerFirstHolds(std::vector<spec::Row> const& rows, std::string_view action)
-{
-    size_t free = 0;
-    for (spec::Row const& row : rows)
-        if (row.action == action && row.kind == spec::Kind::Builder)
-        {
-            bool const waits = HasNamedTerm(row, spec::Atom::PowerAtLeast, "");
-            if (waits == HasNamedTerm(row, spec::Atom::Lacks, "stealth"))
-                return false;
-            free += waits ? 0 : 1;
-        }
-    return free == 1;
-}
-
 void TestKe7aRows()
 {
     std::vector<spec::Row> const enh = RowsOf(shaman::EnhancementTable.View());
@@ -3845,17 +3942,6 @@ void TestKe7aRows()
     Check(Ke7aWaitHolds(assassin, "sinister strike", noMutilate),
           "ke7a: assassination: no wait while Mutilate is unknown");
     Check(Ke7aWaitHolds(subtlety, "hemorrhage", inFront), "ke7a: subtlety: no wait when not behind the target");
-    using Rotation = std::pair<std::vector<spec::Row> const*, std::string_view>;
-    for (auto const& [rows, builder] : {Rotation{&combat, "sinister strike"}, Rotation{&assassin, "sinister strike"},
-                                        Rotation{&subtlety, "hemorrhage"}})
-    {
-        Check(Kel1OpenerFirstHolds(*rows, builder), "kel1: out of stealth the opener comes before the free builder");
-        mutant = *rows;
-        for (spec::Row& row : mutant)
-            if (row.action == builder)
-                row = WithoutTerm(row, spec::Atom::Lacks);
-        Check(!Kel1OpenerFirstHolds(mutant, builder), "kel1: mutant: a free builder that ends stealth fails");
-    }
     mutant = subtlety;
     for (spec::Row& row : mutant)
         if (row.action == "hemorrhage")
@@ -4020,6 +4106,40 @@ bool ShamanRecallHolds(Recall recall)
     shaman::TotemStand const kept{true, true, 80.0f};
     return !recall({none, none, none, none}) && recall({none, far, none, none}) && recall({far, far, far, far}) &&
            !recall({far, near, none, none}) && !recall({near, none, none, none}) && !recall({far, kept, none, none});
+}
+
+// The code review's small table gaps (class matchups VM21): a shaman without Mana Spring Totem sets Healing Stream
+// under the same option; the paladin's instant self-heal asks for the proc by its trigger, since the talent has its
+// name
+void TestReviewTableGaps()
+{
+    for (spec::TableView const& view :
+         {shaman::ElementalTable.View(), shaman::EnhancementTable.View(), shaman::RestoTable.View()})
+    {
+        bool stands = false;
+        bool below = false;
+        for (std::size_t i = 0; i < view.count; ++i)
+        {
+            spec::Row const& row = view.rows[i];
+            if (row.option != "mana spring" || row.instead != "no water totem")
+                continue;
+            below = below || (stands && row.action == "healing stream totem" && row.needCount == 1);
+            stands = stands || row.action == "mana spring totem";
+        }
+        Check(below, std::string(view.name) + ": Healing Stream stands in for the unknown Mana Spring Totem");
+    }
+    for (spec::TableView const& view : {paladin::ProtectionTable.View(), paladin::RetributionTable.View()})
+    {
+        bool proc = false;
+        bool talent = false;
+        for (std::size_t i = 0; i < view.count; ++i)
+        {
+            proc = proc || (view.rows[i].action == "flash of light" &&
+                            HasNamedTerm(view.rows[i], spec::Atom::Trigger, "the art of war"));
+            talent = talent || HasNamedTerm(view.rows[i], spec::Atom::Has, "the art of war");
+        }
+        Check(proc && !talent, std::string(view.name) + ": the instant self-heal waits for the proc");
+    }
 }
 
 void TestShamanTotemRecall()
@@ -4533,7 +4653,7 @@ bool HunterOwnHolds(std::vector<spec::Row> const& rows, bool beastMastery)
     size_t intimidations = 0, readiness = 0, instead = 0;
     for (spec::Row const& row : rows)
     {
-        if (!row.instead.empty())
+        if (!row.instead.empty() && !spec::IsHoldFirst(row) && row.action != "reach hold target")
         {
             bool const call = row.action == "master's call on party" && row.instead == row.action;
             if (!call && (row.instead != "fleeing in reach" || row.kind != spec::Kind::Control))
@@ -4563,7 +4683,10 @@ bool HunterOwnHolds(std::vector<spec::Row> const& rows, bool beastMastery)
 bool HunterControlHolds(std::vector<spec::Row> const& rows)
 {
     auto const at = [&](std::string_view action)
-    { return std::find_if(rows.begin(), rows.end(), [&](spec::Row const& row) { return row.action == action; }); };
+    {
+        return std::find_if(rows.begin(), rows.end(),
+                            [&](spec::Row const& row) { return row.action == action && !spec::IsHoldFirst(row); });
+    };
     auto const sting = at("wyvern sting");
     auto const trap = at("freezing trap on cc");
     return sting != rows.end() && trap != rows.end() && sting < trap && sting->kind == spec::Kind::Control;
@@ -4576,7 +4699,8 @@ void TestHunterControl()
     {
         std::string const name(table.name);
         std::vector<spec::Row> const rows = RowsOf(table);
-        auto const isSting = [](spec::Row const& row) { return row.action == "wyvern sting"; };
+        auto const isSting = [](spec::Row const& row)
+        { return row.action == "wyvern sting" && !spec::IsHoldFirst(row); };
         if (name != "surv")
         {
             Check(std::none_of(rows.begin(), rows.end(), isSting), name + ": no Wyvern Sting row");
@@ -4624,7 +4748,7 @@ int main()
     TestLive();
     TestSharedTrigger();
     TestStaticChecks();
-    TestRelevanceToRow();
+    TestRowWithPush();
     TestRowChecks();
     TestFormBand();
     TestFormWait();
@@ -4668,6 +4792,7 @@ int main()
     TestShortSpellsAtPlayers();
     TestArcaneBlastPhase();
     TestMageEscapeAttackers();
+    TestHoldFirst();
     TestMageSurvivalRows();
     TestPriestManaLine();
     TestPriestSurvival();
@@ -4681,6 +4806,7 @@ int main()
     TestKe7aRows();
     TestShamanFireTotem();
     TestShamanTotemRecall();
+    TestReviewTableGaps();
     TestShamanEmergency();
     TestSavers();
     TestHunterPet();

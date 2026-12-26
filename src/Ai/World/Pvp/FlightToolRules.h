@@ -75,11 +75,21 @@ struct Runner
     bool underSky;  // outdoors
 };
 
-// Whether the tool can carry off such a bot at all, now or in a moment (what `moves` and `slowed` say changes as it
-// runs)
+// Above this run rate a bot is sped up; below it a dash that a slow eats up counts for nothing
+constexpr float SPED_UP_RATE = 1.25f;
+
+// Whether a sprint, a dash or a faster form is on. `carried`: by a faster form or a mount; `gain`: the
+// largest speed aura on the bot that is not passive (a talent's rate, as Feral Swiftness in cat form, is no reason to
+// keep Dash)
+constexpr bool SpedUp(bool carried, float runRate, int gain) { return carried || (gain > 0 && runRate > SPED_UP_RATE); }
+
+// Whether the tool can carry off such a bot at all, now or in a moment (yards, `moves` and `slowed` change as it runs).
+// The leave check asks this, the press asks Fits
 constexpr bool Serves(Tool const& tool, Runner const& runner)
 {
     if (tool.playerClass != runner.playerClass)
+        return false;
+    if (runner.faster && (tool.way == Way::Run || tool.way == Way::Shape))
         return false;
     if (tool.way == Way::Shape)
         return runner.underSky;
@@ -94,10 +104,9 @@ constexpr bool Fits(Tool const& tool, Runner const& runner)
     switch (tool.way)
     {
         case Way::Hide:
-            return true;
         case Way::Run:
         case Way::Shape:
-            return !runner.faster;
+            return true;
         case Way::Leap:
             return runner.moves;
         case Way::Free:

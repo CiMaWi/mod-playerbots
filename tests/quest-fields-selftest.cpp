@@ -284,6 +284,7 @@ World Generate(Gen& gen)
         {
             quest.event = QuestEvent::Script;
             quest.eventUse.use = UseHow::Spell;
+            quest.eventUse.useKind = UseKind::Object;
             QuestUseRule rule;
             rule.questId = quest.id;
             rule.spellId = EVENT_SPELL;
@@ -544,6 +545,54 @@ void TwoSources()
           "two sources at 60 % and 10 %: one need of ten items with both");
 }
 
+// WQC15: the need of a use goes to the targets of the rule that the index attached: one that credits comes first
+// (q10723: the totems, not the trap), and a rule that the index left off its goal (QuestUseRule::follows) gives none
+void AttachedRule()
+{
+    constexpr std::uint32_t TRAP = 185234;
+    constexpr std::uint32_t TOTEM = 185295;
+    constexpr std::uint32_t FOE = 22434;
+    auto const goal = [](UseHow use, UseKind kind)
+    {
+        QuestObjective objective = MakeObjective(ObjectiveKind::Kill, FOE, 3, 0);
+        objective.use = use;
+        objective.useKind = kind;
+        return objective;
+    };
+    auto const rule = [](std::uint32_t quest, std::uint32_t item, UseKind kind, std::uint32_t entry)
+    {
+        QuestUseRule made;
+        made.questId = quest;
+        made.objective = 0;
+        made.itemId = item;
+        made.spellId = item + 1;
+        made.kind = kind;
+        made.entries = {entry};
+        return made;
+    };
+    QuestIndex index = FixedIndex({MakeQuest(70, 100, {goal(UseHow::Item, UseKind::Focus)}),
+                                   MakeQuest(71, 100, {goal(UseHow::None, UseKind::UnitAlive)}),
+                                   MakeQuest(72, 100, {goal(UseHow::Item, UseKind::Object)})},
+                                  {});
+    index.uses.rules = {rule(70, 1, UseKind::Focus, TRAP), rule(70, 2, UseKind::Focus, TOTEM),
+                        rule(71, 1, UseKind::Focus, TRAP), rule(72, 1, UseKind::Focus, TRAP),
+                        rule(72, 2, UseKind::Object, TOTEM)};
+    index.uses.rules[1].credits = true;
+    index.uses.rules[2].follows = index.uses.rules[3].follows = true;
+    std::vector<QuestSlot> const log = {{70, 0, {}}, {71, 0, {}}, {72, 0, {}}};
+    std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, ALONE);
+    auto const goesTo = [&needs](std::uint32_t quest, std::uint32_t entry)
+    {
+        return std::any_of(
+            needs.begin(), needs.end(), [quest, entry](Need const& need)
+            { return need.quest == quest && need.sources.size() == 1 && need.sources[0].entry == entry; });
+    };
+    Check(goesTo(70, TOTEM), "a use rule that credits its goal comes before an earlier one that does not");
+    Check(!Planner::QuestFields::Detail::UseRuleOf(index, index.quests[1], 0) && goesTo(71, FOE),
+          "a goal the index attached no use to has no rule, though the table holds one for it");
+    Check(goesTo(72, TOTEM), "a rule the index left off its goal gives way to the attached one");
+}
+
 // questing-2 QS.6: a held quest by its colour for the bot: a red one gives no need, its hand-in neither; an orange
 // and a green one count a share of their worth; without a bot level no colour is asked
 void Colours()
@@ -626,7 +675,7 @@ void CraftQuest()
         auto const calling = [&](std::uint32_t craftQuest)
         {
             return QuestsNear(index, ready, 0, 20, craftQuest, ALONE, {}, {}, Planner::Place{MAP_A, 0.0f, 0.0f, 0.0f},
-                              50.0f, [](std::uint16_t) { return true; });
+                              50.0f, [](std::uint16_t, std::uint16_t) { return true; });
         };
         Check(calling(0) == (level >= 25 ? 0u : 2u) && calling(CHOSEN) == (level >= 25 ? 1u : 2u),
               what + "its hand-in calls the bot back");
@@ -895,6 +944,13 @@ void Steps()
           "steps: the take counts nothing itself at the giver");
 }
 
+// The take rule the generated logs are held to: a quest Take::May allows, with a giver the bot takes it at, gives one
+// need if it has a worth (TakeNeed gives none for a quest that counts for nothing)
+bool TakeRuled(bool refused, bool giver, float worth, std::size_t mine)
+{
+    return mine == (!refused && giver && worth > 0.0f ? 1u : 0u);
+}
+
 // WQ17b: an explore with a place in the index gives a need that carries it, one without a need without a place; the
 // takes are the quests given near the bot that the rules allow, at their givers
 void PlacesAndTakes()
@@ -966,6 +1022,33 @@ void PlacesAndTakes()
     QuestIndex const row = QuestIndex::Build(wide);
     Check(TakeCandidates(row, MAP_A, Mid(0), Mid(0), 150.0f) == std::vector<std::uint32_t>{200},
           "take candidates: of givers a hundred yards apart only the one within the radius");
+
+    // WQC10, log 481 of seed 20261124 at module 40561370: a quest that pays money and no experience, its first giver
+    // hostile to the bot's side and its second usable
+    QuestRecord unpaid = MakeQuest(22, 0, {});
+    unpaid.minLevel = 25;
+    unpaid.level = 27;
+    unpaid.copperReward = 3538;
+    QuestGather money;
+    money.quests = {unpaid};
+    QuestPlace hostile = near;
+    hostile.entry = 703;
+    hostile.hostileTo = 2;
+    QuestPlace friendly = near;
+    friendly.entry = 706;
+    money.places = {hostile, friendly};
+    money.relations = {{22, 703, false, false}, {22, 706, false, false}};
+    QuestIndex const paid = QuestIndex::Build(money);
+    std::vector<std::uint32_t> const allowed = TakeFixture::Answer(paid, ORC, 1, 28, {}, {});
+    Take::Facts orc;
+    orc.race = ORC;
+    orc.level = 28;
+    orc.takeable = allowed;
+    std::array<std::uint32_t, 1> const only = {22};
+    bool const refused = Take::May(*paid.Find(22), orc).has_value();
+    std::size_t const given = TakeNeeds(paid, orc, MAP_A, only, Pricing{}).size();
+    Check(!refused && TakeRuled(refused, true, QuestWorth(*paid.Find(22), Pricing{}, paid), given),
+          "takes: a quest that pays no experience has no worth and gives no need");
 }
 
 // WQ17b: the generated worlds again (their own stream of the seed) with givers, the take rules' fields and objective
@@ -1041,8 +1124,8 @@ void GeneratedSteps(std::uint32_t seed)
     Invariant handIn{"a ready quest's hand-in counts at least one of its credits"};
     Invariant takeLog{"a quest in the log gives no take"};
     Invariant takeRule{
-        "a quest Take::May refuses gives no need, one it allows with a giver on the map it takes at (LT1a2) exactly "
-        "one"};
+        "a quest Take::May refuses gives no need, one it allows that has a worth, with a giver on the map it takes at "
+        "(LT1a2), exactly one"};
     std::size_t takeCount = 0;
     std::size_t refusedCount = 0;
     for (std::size_t logIndex = 0; logIndex < LOGS; ++logIndex)
@@ -1138,7 +1221,8 @@ void GeneratedSteps(std::uint32_t seed)
             }
             std::optional<Take::Reason> const why = Take::May(quest, strict);
             refusedCount += why ? 1 : 0;
-            takeRule.Note(why ? mine == 0 : mine == (giver ? 1u : 0u), logIndex, "quest " + std::to_string(quest.id));
+            takeRule.Note(TakeRuled(why.has_value(), giver, QuestWorth(quest, pricing, w.index), mine), logIndex,
+                          "quest " + std::to_string(quest.id));
             if (std::binary_search(inLog.begin(), inLog.end(), quest.id))
                 takeLog.Note(mine == 0, logIndex, "quest " + std::to_string(quest.id));
 
@@ -1947,6 +2031,7 @@ int main(int argc, char** argv)
         seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     MomentTen();
     TwoSources();
+    AttachedRule();
     Colours();
     CraftQuest();
     ChainWorth();

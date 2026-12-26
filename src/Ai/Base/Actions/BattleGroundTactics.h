@@ -27,52 +27,6 @@ class PositionInfo;
 
 #define SPELL_CAPTURE_BANNER 21651
 
-enum WSBotStrategy : uint8
-{
-    WS_STRATEGY_BALANCED      = 0,
-    WS_STRATEGY_OFFENSIVE     = 1,
-    WS_STRATEGY_DEFENSIVE     = 2,
-    WS_STRATEGY_MAX           = 3,
-};
-
-constexpr uint8 WSG_DEFENDER_ROLES_BALANCED = 3;
-constexpr uint8 WSG_DEFENDER_ROLES_OFFENSIVE = 2;
-constexpr uint8 WSG_DEFENDER_ROLES_DEFENSIVE = 5;
-constexpr uint8 WSG_ATTACKER_ROLES_BALANCED = 3;
-constexpr uint8 WSG_ATTACKER_ROLES_OFFENSIVE = 5;
-constexpr uint8 WSG_ATTACKER_ROLES_DEFENSIVE = 2;
-
-enum ABBotStrategy : uint8
-{
-    AB_STRATEGY_BALANCED      = 0,
-    AB_STRATEGY_OFFENSIVE     = 1,
-    AB_STRATEGY_DEFENSIVE     = 2,
-    AB_STRATEGY_MAX           = 3,
-};
-
-enum AVBotStrategy : uint8
-{
-    AV_STRATEGY_BALANCED      = 0,
-    AV_STRATEGY_OFFENSIVE     = 1,
-    AV_STRATEGY_DEFENSIVE     = 2,
-    AV_STRATEGY_MAX           = 3,
-};
-
-enum EYBotStrategy : uint8
-{
-    EY_STRATEGY_BALANCED      = 0,
-    EY_STRATEGY_FRONT_FOCUS   = 1,
-    EY_STRATEGY_BACK_FOCUS    = 2,
-    EY_STRATEGY_FLAG_FOCUS    = 3,
-    EY_STRATEGY_MAX           = 4
-};
-
-struct BGStrategyData
-{
-    uint8 allianceStrategy = 0;
-    uint8 hordeStrategy = 0;
-};
-
 struct AVNodePositionData
 {
     Position pos;
@@ -108,11 +62,6 @@ class BGTactics : public MovementAction
 {
 public:
     static bool HandleConsoleCommand(ChatHandler* handler, char const* args);
-    // The strategy the bot's own side drew; the enemy's is not for it to know
-    static uint8 OwnStrategy(Player const* bot);
-    static void SetBotStrategies(uint32 instanceId, BGStrategyData const& data);
-    static void ClearBotStrategies(uint32 instanceId);
-    static uint8 GetWsgDefenderCount(Player const* bot);
     static bool ShouldYieldWsgTactics(PlayerbotAI* botAI);
 
     BGTactics(PlayerbotAI* botAI, std::string const name = "bg tactics")
@@ -156,7 +105,8 @@ protected:
     void SuspendWsgRouteProgress();
     bool HangsInWsgJump();   // in the air below a graveyard's ledge
     bool FinishWsgJump();
-    bool IsNearWsgMuster();  // of the point its side gathers at, when it is to wait there
+    // Near the point its side gathers at, the person who asks for it or the spot of an order, and on that floor
+    bool WalksWsgStraight();
     void ClearWsgRoute();
 
 private:
@@ -173,9 +123,11 @@ private:
     std::optional<Position> WsgTaskGoal(BgSide::Task const& task);
     // Where the side's task leads in Arathi Basin
     std::optional<Position> ArathiTaskGoal();
-    // Sets the objective from the side's task in Alterac Valley; false without one
+    // Set the objective from the side's task; false without one
     bool TakeIsleTask(BattlegroundIC* isle, WorldObject*& objective);
     bool TakeAlteracTask(BattlegroundAV* av, WorldObject*& objective);
+    // Who drives an engine in Isle of Conquest goes for the enemy keep's gate
+    bool DriveToGate(BattlegroundIC* isle);
     // Where it leads in Eye of the Storm; the carrier has its own way
     std::optional<Position> EyeTaskGoal();
     // Whether a better carrier stands beside it
@@ -210,12 +162,13 @@ private:
     bool atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<uint32> const& vFlagIds);
     bool StopCapture();
     bool ReturnToPlace();
-    bool SeesEnemyNear(Position const& point, float range);
     bool flagTaken();
     bool teamFlagTaken();
     bool useBuff();
-    uint32 getPlayersInArea(TeamId teamId, Position point, float range, bool combat = true);
     bool DefendsOwnKeep();
+    bool IsInsideKeep();
+    bool EntersOwnKeep();
+    bool TakePortal(GameObject* portal);
     bool IsLockedInsideKeep();
 
 protected:
@@ -263,8 +216,8 @@ public:
     bool Execute(Event event) override;
 
 private:
-    uint8 _escortIndex = 0;
-    bool _hasEscortIndex = false;
+    uint32 _escortRank = 0;
+    bool _hasEscortRank = false;
 };
 
 class WsgObjectiveRouteAction : public BGTactics

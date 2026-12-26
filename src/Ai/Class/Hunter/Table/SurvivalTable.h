@@ -17,8 +17,8 @@
 namespace hunter
 {
 inline constexpr auto SurvivalRows = spec::Rows(
-    // Survive, Dispel, Move
-    DefenceRows, EscapeRows,
+    // Survive, Dispel, Move; at its head a neighbour of the target is held before the fight (awareness-5 AX7d3)
+    DefenceRows, spec::ReachHold(), spec::HoldFirst("wyvern sting"), EscapeRows,
     // Flight (awareness AS12b): the move tools, the racials, the hinders; between them the Heal band's Mend Pet (KC.19)
     race::RaceRows, PetRows, FleeHinderRows,
     // Rotation

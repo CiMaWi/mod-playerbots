@@ -223,8 +223,19 @@ void ReadBotRecipes(Player* bot, std::vector<BotRecipe>& recipes)
             if (spell->Effects[i].Effect != SPELL_EFFECT_CREATE_ITEM)
                 continue;
             ItemTemplate const* item = sObjectMgr->GetItemTemplate(spell->Effects[i].ItemType);
-            if (item && !item->Name1.empty())
-                recipes.push_back({std::string(craft->Name), item->Name1, item->Class, item->SubClass, required});
+            if (!item || item->Name1.empty())
+                continue;
+            std::string materials;
+            for (uint8 reagent = 0; reagent < MAX_SPELL_REAGENTS; ++reagent)
+            {
+                ItemTemplate const* needed =
+                    spell->Reagent[reagent] > 0 ? sObjectMgr->GetItemTemplate(spell->Reagent[reagent]) : nullptr;
+                if (needed)
+                    materials += (materials.empty() ? "" : ", ") + std::to_string(spell->ReagentCount[reagent]) + ' ' +
+                                 needed->Name1;
+            }
+            recipes.push_back(
+                {std::string(craft->Name), item->Name1, item->Class, item->SubClass, required, std::move(materials)});
         }
     }
 }

@@ -16,6 +16,7 @@
 #include "CombatTarget.h"
 #include "CombatTrace.h"
 #include "ControlRules.h"
+#include "ControlStrategy.h"
 #include "FightListValue.h"
 #include "GameTime.h"
 #include "Group.h"
@@ -138,21 +139,34 @@ public:
         if (!bot || !tool)
             return false;
 
+        creaturesOnly = (CcOldActionName(spell, true) || CcOldActionName(spell, false)) && CcTacticActs(botAI);
         grouped = bot->GetGroup() != nullptr;
         mark = context->GetValue<Unit*>("rti cc target")->Get();
         target = context->GetValue<Unit*>("current target")->Get();
         ItemUse::FightDanger const& fight = ItemUse::GetFightDanger(botAI);
-        danger = std::max(fight.danger, fight.groupDanger);
+        // expected too: a fighter just come counts before he has taken any health (awareness-5 AX7a)
+        danger = std::max({fight.danger, fight.groupDanger, fight.expected});
         castMs = tool->CalcCastTime(bot);
         drGroup = GetDiminishingReturnsGroupForSpell(tool, false);
         toolBreaks = GroupClaims::BreaksByDamage(tool);
         trapReach = GroupClaims::TrapSpellOf(tool).reach;
+        if (std::uint64_t const guid = Awareness::PromisedHold(botAI, spellId))
+            promised = botAI->GetUnit(ObjectGuid(guid));
         return true;
+    }
+
+    // The fighters, and the promised creature also when it does not fight yet
+    GuidVector Units() const
+    {
+        GuidVector units = FightListValue::Fighters(botAI);
+        if (promised && std::find(units.begin(), units.end(), promised->GetGUID()) == units.end())
+            units.push_back(promised->GetGUID());
+        return units;
     }
 
     void CheckAttacker(Unit* unit, ThreatManager* /*threatMgr*/) override
     {
-        if (ended)
+        if (ended || (creaturesOnly && unit->GetCharmerOrOwnerPlayerOrPlayerItself()))
             return;
         ++judged;
         // Read apart from the judging, which may refuse the unit before it comes to the own control
@@ -238,11 +252,14 @@ private:
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatHold, "pick", spell, danger, alternatives, judged);
     }
 
+    // The master's mark, or the creature the bot promised to hold first (awareness-5 AX7d1)
+    bool Ordered(Unit const* unit) const { return unit == mark || unit == promised; }
+
     // HoldDue after each group of inputs: a field not read yet passes, so the answer is the first failing test read
     Word Judge(Unit* unit)
     {
         ControlRules::HoldInput in;
-        in.marked = unit == mark;
+        in.marked = Ordered(unit);
         in.isTarget = unit == target;
         in.danger = danger;
         in.healthBar = sPlayerbotAIConfig.MediumHealth;
@@ -352,7 +369,7 @@ private:
     ControlRules::Due DueOf(Unit* unit)
     {
         ControlRules::Due d;
-        d.marked = unit == mark;
+        d.marked = Ordered(unit);
         d.own = own;
         if (!grouped || d.marked)
             return d;
@@ -379,10 +396,12 @@ private:
     Player* bot = nullptr;
     uint32 spellId = 0;
     SpellInfo const* tool = nullptr;
+    bool creaturesOnly = false;  // the Cc tactic acts and this tool is its own at players and their pets
     bool grouped = false;
     bool ended = false;
     bool ownRunsOut = false;  // the own control on a unit is due for its renewal
     Unit* mark = nullptr;
+    Unit* promised = nullptr;
     Unit* target = nullptr;
     float danger = 0.0f;
     uint32 castMs = 0;
@@ -407,12 +426,14 @@ private:
     std::size_t count = 0;
 };
 
+Unit* HoldTargetValue::Calculate() { return Awareness::HoldToCome(botAI).unit; }
+
 Unit* CcTargetValue::Calculate()
 {
     FindTargetForCcStrategy strategy(botAI, qualifier);
     if (!strategy.Begin())
         return nullptr;
-    FindTargetAmong(FightListValue::Fighters(botAI), &strategy);
+    FindTargetAmong(strategy.Units(), &strategy);
     return strategy.Finish();
 }
 

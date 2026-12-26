@@ -37,6 +37,7 @@
 #include "PursuitRules.h"
 #include "QuestUseExecRules.h"
 #include "StandRules.h"
+#include "StatusEndRules.h"
 #include "TravelLegRules.h"
 #include "WorldTravelRules.h"
 
@@ -267,6 +268,13 @@ void Refusals(Counts& c)
     c.Check(GoTo::ArrivedAtGiver(true, GoTo::ARRIVED_YARDS), "giver: the bot by it, the trip arrived");
     c.Check(!GoTo::ArrivedAtGiver(true, 76.0f), "giver: seen from another floor, the trip goes on");
     c.Check(!GoTo::ArrivedAtGiver(false, 2.0f), "giver: the trip leads elsewhere");
+    // PD.3: in sight and height reach, but the way there is far round (ApproachBound): the trip does not end here
+    float const floorAway = 6.0f;
+    bool const farRound = 500.0f > GoTo::ApproachBound(floorAway);
+    StatusEnd::GiverWalk const walk = farRound ? StatusEnd::GiverWalk::ByTrip : StatusEnd::GiverWalk::Feet;
+    c.Check(farRound && StatusEnd::TripGoalGiver(true, GoTo::ArrivedAtGiver(true, floorAway), walk) ==
+                            StatusEnd::GoalGiver::Step,
+            "giver: a floor away with a long way round, the trip goes on");
 }
 
 // Pathing PA199e: a listed unreached spawn at its spawn point is refused before the search (unreachable_poi, its rows
@@ -906,6 +914,7 @@ void Causes(Counts& c)
         {"no_path", Outcome::Abandoned},
         {"no_walk", Outcome::Abandoned},
         {"no_route", Outcome::Abandoned},
+        {"shut_in", Outcome::Abandoned},
         {"unreachable_poi", Outcome::Abandoned},
         {"no_answer", Outcome::Abandoned},
         {"no_service", Outcome::Abandoned},
@@ -958,15 +967,13 @@ void Causes(Counts& c)
         all = all && refused(word);
     c.Check(all, "causes: refused:<cause> keeps the cause and the outcome of every word");
     // A quest status's end is judged by the cause (NewRpgStatusEnd.cpp): the prefix is a refused use's as well, whose
-    // word is a give-up with a failure row, also on an order
+    // word is a give-up with a failure row
     auto const sameFailure = [](std::string_view cause, auto const& judged)
     {
         bool same = true;
-        for (bool const order : {false, true})
-            for (std::uint32_t o = 0; o < StatusEnd::OUTCOME_COUNT; ++o)
-                same =
-                    same && Pursuit::WritesFailure(order, static_cast<Outcome>(o), judged(GoTo::RefusedWord(cause))) ==
-                                Pursuit::WritesFailure(order, static_cast<Outcome>(o), cause.data());
+        for (std::uint32_t o = 0; o < StatusEnd::OUTCOME_COUNT; ++o)
+            same = same && Pursuit::WritesFailure(static_cast<Outcome>(o), judged(GoTo::RefusedWord(cause))) ==
+                               Pursuit::WritesFailure(static_cast<Outcome>(o), cause.data());
         return same;
     };
     bool quest = true;

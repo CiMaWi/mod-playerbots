@@ -17,6 +17,7 @@
 
 #include "AuctionPricing.h"
 #include "BankRules.h"
+#include "ItemAnswerRules.h"
 #include "ItemWorthRules.h"
 
 // The scenarios of the bank rules (BankRules.h), run by tests/bank-rules-selftest.cpp.
@@ -138,6 +139,23 @@ inline bool Is(BankPlan const& plan, uint32_t entry, BankChoice choice, BankReas
 {
     BankVerdict const* verdict = VerdictFor(plan, entry);
     return verdict && verdict->choice == choice && verdict->reason == reason;
+}
+
+// Fixtures name the path's use on every stack of a material; ShareEntry gives each stack its part, as the bank does
+inline void SharePath(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank)
+{
+    std::vector<std::pair<uint32_t, uint32_t>> uses;
+    for (std::vector<BankItemIn> const* side : {&bags, &bank})
+        for (BankItemIn const& stack : *side)
+            if (stack.item.materialUsed && std::none_of(uses.begin(), uses.end(), [&stack](auto const& use)
+                                                        { return use.first == stack.item.entry; }))
+                uses.push_back({stack.item.entry, stack.item.materialUsed});
+    for (auto const& [entry, units] : uses)
+    {
+        EntryUse use;
+        use.path = units;
+        ShareEntry(use, entry, bags, bank);
+    }
 }
 
 inline void CheckHorizon(Checker& checker)
@@ -585,7 +603,7 @@ inline uint32_t SpaceWorth(CarriedView const& view, KeepItemIn const& item)
 {
     WorldTravel::ItemFacts facts;
     facts.LaterWorthEach = KeptWorthEach(view.carried, item.entry, view.in.bot.level);
-    return WorldTravel::ItemWorth(WorldTravel::ClassifyForSpace(facts), item.sellNow, 0, item.count, 1.0f,
+    return WorldTravel::ItemWorth(WorldTravel::ClassifyForSpace(facts), item.sellNow, 0, item.count,
                                   facts.LaterWorthEach);
 }
 
@@ -1121,7 +1139,7 @@ inline uint32_t MaterialViolations(uint32_t seed, bool skillBlind, uint32_t& kep
             (next(2) ? bags : bank).push_back(item);
         }
         BankIn in = MakeIn(level, bags, bank, 2 + next(6), next(10));
-        ClaimPathUnits(in.bags, in.bank);
+        SharePath(in.bags, in.bank);
         if (skill)
             in.bot.skills = {{SMITHING, skill}};
         auto check = [&](KeepItemIn const& item)
@@ -1470,8 +1488,8 @@ inline void CheckAuctionStock(Checker& checker)
     KeepItemIn dear = Stock(LINEN, LINEN_LOT, CASE_VENDOR_EXIT, CaseWorth(3, 4));
     dear.sellNow = CASE_VENDOR_EXIT * 5 / 2;
     KeepAnswer const multiplied = DecideKeep(dear, Bot(20));
-    checker.Show("the linen at p 3/4 for a bot whose sell multiplier is 250 % (sell worth 650)", multiplied);
-    checker.Check(IsStock(multiplied), "stock is unsold: V decided it, the bots' sell multiplier does not veto it");
+    checker.Show("the linen at p 3/4 with a sell worth of 650, above its listing", multiplied);
+    checker.Check(IsStock(multiplied), "stock is unsold: the payout decided it, a higher sell worth does not veto it");
 
     // 3. A worn item is judged by its own payout: the same ask lists against 0 or 1 copper, not against 6
     uint32_t const fresh = AuctionRules::VendorPayout(BELT_SELL, 1, 0, BELT_MULTIPLIER, BELT_QUALITY_MOD);
@@ -1502,7 +1520,7 @@ inline void CheckAuctionStock(Checker& checker)
                   "3. control: judged by the full sell price, a worn belt that should be stock is sold "
                   "(caught)");
 
-    // 5. A bot with a master sells as before: RefreshCarriedKeeps returns before reading for a bot that keeps no
+    // 5. A bot with a master sells as before: ReadCarriedKeeps returns before reading for a bot that keeps no
     // possessions (BotKind), so its memo stays empty
     std::vector<KeepItemIn> const bags = {Stock(LINEN, LINEN_LOT, CASE_VENDOR_EXIT, CaseWorth(3, 4)), Belt(equal),
                                           Gear(1101, 23)};
@@ -1572,7 +1590,7 @@ inline void CheckAuctionStock(Checker& checker)
         linen.push_back(stack);
     }
     BankIn linenBags = SmithIn(SMITH_SKILL, linen, {});
-    ClaimPathUnits(linenBags.bags, linenBags.bank);
+    SharePath(linenBags.bags, linenBags.bank);
     bool claimedOnce = true;
     for (BankItemIn& item : linenBags.bags)
     {
@@ -1610,7 +1628,7 @@ inline void CheckAuctionStock(Checker& checker)
         pair.push_back(stack);
     }
     BankIn pairBags = SmithIn(SMITH_SKILL, pair, {});
-    ClaimPathUnits(pairBags.bags, pairBags.bank);
+    SharePath(pairBags.bags, pairBags.bank);
     for (BankItemIn& item : pairBags.bags)
     {
         item.item.auctionable = true;
@@ -1632,20 +1650,10 @@ inline void CheckAuctionStock(Checker& checker)
     auto const liveUnits =
         [&pair](std::vector<uint32_t> const& counts, uint32_t guid, std::vector<uint32_t> const& tried)
     {
-        std::vector<BankItemIn> bags;
-        std::vector<BankItemIn> bank;
+        std::vector<ItemAnswer::ListedStack> bags;
         for (size_t i = 0; i < counts.size(); ++i)
-        {
-            BankItemIn& stack = bags.emplace_back();
-            stack.item = pair[i];
-            stack.item.count = counts[i];
-            stack.slot = static_cast<uint8_t>(i);
-        }
-        ClaimPathUnits(bags, bank, tried);
-        for (BankItemIn const& stack : bags)
-            if (stack.item.itemGuid == guid)
-                return StockUnits(stack.item);
-        return uint32_t{0};
+            bags.push_back({pair[i].itemGuid, counts[i], 0, static_cast<uint8_t>(i)});
+        return ItemAnswer::ListableUnits(PAIR_USE, bags, tried, guid);
     };
     uint32_t const firstListed = liveUnits({STACK_20, STACK_20}, 120, {});
     std::vector<uint32_t> const after{STACK_20 - firstListed, STACK_20};
@@ -1765,7 +1773,7 @@ inline StockTally StockSearch(uint32_t seed, KeepProvider stock, bool pathBlind)
             bags.push_back(item);
         }
         BankIn in = MakeIn(level, bags, {}, 4, BANK_ITEM_SLOTS);
-        ClaimPathUnits(in.bags, in.bank);
+        SharePath(in.bags, in.bank);
         for (BankItemIn& stack : in.bags)
         {
             KeepItemIn& item = stack.item;
@@ -1885,15 +1893,15 @@ inline KeepItemIn SaleLot(uint32_t guid, uint32_t entry, uint32_t count, uint32_
 }
 
 // The reader's market in the harness: a lot is worth worthEach a unit, nothing below minUnits units; the item usage
-// sells the entry while the units it counts are above countKeep (its needed-by-count branch; 0: none), the bags' and
-// the bank's (BANK_COUNT_QUALIFIER); a failed auction lowers the worth by stepDrop a unit. bagsOnly: the reader before
-// NR12a, the bags' units alone and no units kept by count
+// sells the entry's kind, and the item answer holds heldByCount units of it (two stacks by count; 0: none), over the
+// bags and the bank; a failed auction lowers the worth by stepDrop a unit. bagsOnly: the reader before NR12a, which
+// sold by the bags' units alone and held none
 struct CaseMarket
 {
     BankIn const* in = nullptr;
     uint32_t worthEach = 0;
     uint32_t minUnits = 1;
-    uint32_t countKeep = 0;
+    uint32_t heldByCount = 0;
     bool bagsOnly = false;
     // The item usage keeps the entry whatever its units: a consumable demand uses or keeps is ITEM_USAGE_USE or KEEP
     // (ItemUsageValue, demand's verdict before the AH label), an answer per entry and not per stack
@@ -1923,27 +1931,19 @@ struct CaseMarket
         return !before && RidesToAuction(recipeInput, expiredSteps, bagsPressed);
     }
 
-    StockUsage Usage(KeepItemIn const& first) const
+    StockLabel Label(KeepItemIn const& first) const
     {
+        if (keepsEntry)
+            return {false, USAGE_KEEP};
         uint32_t units = 0;
         for (BankItemIn const& item : in->bags)
             if (item.item.entry == first.entry)
                 units += item.item.count;
-        if (!bagsOnly)
-            for (BankItemIn const& item : in->bank)
-                if (item.item.entry == first.entry)
-                    units += item.item.count;
-        StockUsage answer;
-        if (keepsEntry)
-        {
-            answer.usage = USAGE_KEEP;
-            return answer;
-        }
-        answer.auctionable = !countKeep || units > countKeep;
-        answer.usage = answer.auctionable ? USAGE_AH : USAGE_KEEP;
-        answer.countKeep = bagsOnly ? 0 : countKeep;
-        return answer;
+        bool const sold = !bagsOnly || !heldByCount || units > heldByCount;
+        return {sold, sold ? USAGE_AH : USAGE_KEEP};
     }
+
+    uint32_t HeldUnits(KeepItemIn const& /*first*/) const { return bagsOnly ? 0 : heldByCount; }
 };
 
 // The reader's pass over the bags and the bank as they lie now: the judged fields from nothing, then JudgeStock
@@ -1954,7 +1954,7 @@ inline BankIn ReadLots(BankIn in, CaseMarket market)
         {
             item.item.auctionable = false;
             item.item.auctionWorth = 0;
-            item.item.countUsed = 0;
+            item.item.heldUnits = 0;
             item.item.stockUsage = 0;
         }
     market.in = &in;
@@ -2017,7 +2017,7 @@ inline void CheckCountSplit(Checker& checker)
         {SaleLot(4, KIT, 1, 1, KIT_PAYOUT)}, 10, 10);
     CaseMarket market;
     market.worthEach = KIT_WORTH;
-    market.countKeep = KIT_COUNT_KEEP;
+    market.heldByCount = KIT_COUNT_KEEP;
     CaseMarket old = market;
     old.bagsOnly = true;
 
@@ -2035,6 +2035,27 @@ inline void CheckCountSplit(Checker& checker)
                   "NR12a A: after the deposit no plan of the visit or the next releases a kit");
     checker.Check(WithdrawsReleased(control.second),
                   "NR12a A: control: the usage by the bags' count releases the bank's kit (caught)");
+}
+
+// CN20f2: what is held by count comes after what a guild order takes (CN.21): with one kit ordered and two held, the
+// fourth alone is sale stock
+inline void CheckHeldAfterOrder(Checker& checker)
+{
+    KeepItemIn ordered = SaleLot(1, KIT, 1, 1, KIT_PAYOUT);
+    ordered.ordered = 1;
+    CaseMarket market;
+    market.worthEach = KIT_WORTH;
+    market.heldByCount = KIT_COUNT_KEEP;
+    BankIn const read = ReadLots(MakeIn(20,
+                                        {ordered, SaleLot(2, KIT, 1, 1, KIT_PAYOUT), SaleLot(3, KIT, 1, 1, KIT_PAYOUT),
+                                         SaleLot(4, KIT, 1, 1, KIT_PAYOUT)},
+                                        {}, 10, 10),
+                                 market);
+    uint32_t stock = 0;
+    for (BankItemIn const& item : read.bags)
+        if (item.item.auctionable)
+            stock = stock * 10 + item.item.itemGuid;
+    checker.Check(stock == 4, "CN20f2: an ordered kit and two held by count leave the fourth alone for sale");
 }
 
 // A seeded search over one entry's stacks in the bags and the bank (a tool of 1 or a stackable of 20; the usage keeps
@@ -2067,9 +2088,9 @@ inline uint32_t SplitViolations(uint32_t seed, bool bagsOnly, uint32_t& deposits
         BankIn in = MakeIn(20, bags, bank, 16, 16);
         CaseMarket market;
         market.worthEach = KIT_WORTH;
-        market.countKeep = keep;
+        market.heldByCount = keep;
         market.bagsOnly = bagsOnly;
-        uint32_t const kept = total > keep ? keep : 0;
+        uint32_t const kept = std::min(total, keep);
 
         std::vector<uint32_t> moved;
         std::vector<uint32_t> deposited;
@@ -2079,7 +2100,7 @@ inline uint32_t SplitViolations(uint32_t seed, bool bagsOnly, uint32_t& deposits
             uint32_t used = 0;
             for (std::vector<BankItemIn> const* side : {&read.bags, &read.bank})
                 for (BankItemIn const& item : *side)
-                    used += item.item.countUsed;
+                    used += item.item.heldUnits;
             if (!bagsOnly && used != kept)
                 ++violations;
             BankPlan const plan = PlanNextMove(read, moved, {});
@@ -2413,7 +2434,7 @@ inline void CheckWhiteGear(Checker& checker)
 }
 
 // WPC32, a First Aid bot's bandages (wa-sell bandage-A/H): three stacks of 20 of a consumable demand keeps, 8 units
-// carried and one stack for later (AssignStock, as RefreshCarriedKeeps marks them before JudgeStock). The item usage
+// carried and one stack for later (AssignStock, as ReadCarriedKeeps marks them before JudgeStock). The item usage
 // keeps the entry (keepsEntry), so the stacks demand claims stay its own and the third is auction stock: listed at the
 // visit, never left to a vendor
 inline void CheckDemandSurplusStock(Checker& checker)
@@ -2428,7 +2449,7 @@ inline void CheckDemandSurplusStock(Checker& checker)
         checker.Note("  WPC32 stack " + std::to_string(item.item.itemGuid) + ": stockCandidate=" +
                      std::to_string(item.item.stockCandidate) + " carried=" + std::to_string(item.item.stockCarried) +
                      " later=" + std::to_string(item.item.stockLater) + " auctionable=" +
-                     std::to_string(item.item.auctionable) + " countUsed=" + std::to_string(item.item.countUsed) +
+                     std::to_string(item.item.auctionable) + " heldUnits=" + std::to_string(item.item.heldUnits) +
                      " stockUnits=" + std::to_string(StockUnits(item.item)) +
                      " auctionWorth=" + std::to_string(item.item.auctionWorth) +
                      " vendorPayout=" + std::to_string(item.item.vendorPayout));
@@ -2571,6 +2592,285 @@ inline void CheckRecipeMaterialRides(Checker& checker)
                   "WPC33: a lot that pays keeps its own worth");
     checker.Check(sold(before) == 3, "WPC33: control: the judgement before WPC33 sends the lot to a vendor (caught)");
 }
+// Consolidation 4 CN20f1: one entry's stacks in the bags and the bank, claimed by guild orders, a quest, the skill path
+// and the guild bank's mark at random, played as visits: the reader shares the claims out and judges the stock again
+// before each move. Counted: a visit that puts units in and takes units out that something claims (a stack nothing
+// claims may leave while a claimed one comes); a deposit that leaves the bags fewer units than the order and the quest
+// want; a move that changes how many units are claimed; claimed units that are not the item answer's kept ones; a next
+// visit that undoes the last
+constexpr uint32_t CLAIM_SEARCH_SEED = 20261226;
+constexpr uint32_t CLAIM_SEARCH_RUNS = 20000;
+
+struct ClaimTally
+{
+    uint32_t bothWays = 0;
+    uint32_t questLost = 0;
+    uint32_t claimChanged = 0;
+    uint32_t answerDiffers = 0;
+    uint32_t undone = 0;
+    uint32_t unlisted = 0;  // stock in the bags of which the auction visit would list nothing
+    uint32_t oversold = 0;  // listings that leave fewer units than the path uses
+    uint32_t deposits = 0;
+    uint32_t withdrawals = 0;
+    std::string first;  // the first violation's input
+};
+
+// The reader before CN20f1: no quest, everything served from the bags first
+inline void ShareAsBefore(EntryUse const& now, uint32_t entry, std::vector<BankItemIn>& bags,
+                          std::vector<BankItemIn>& bank)
+{
+    EntryUse use = now;
+    use.quest = 0;
+    use.pathWaits = false;
+    ShareEntry(use, entry, bags, bank);
+}
+
+// The auction visit's units of each bag stack (ListUnits), by the item answer. bankCounts: ServeFromBank; false, the
+// control: the path's whole use of the bags
+inline std::vector<uint32_t> ListedOf(EntryUse const& use, BankIn const& now, bool bankCounts)
+{
+    std::vector<ItemAnswer::ListedStack> bags;
+    ItemAnswer::Held held;
+    for (BankItemIn const& item : now.bags)
+    {
+        bags.push_back({item.item.itemGuid, item.item.count, item.bag, item.slot});
+        held.bags += item.item.count;
+    }
+    for (BankItemIn const& item : now.bank)
+        held.bank += item.item.count;
+    std::vector<ItemAnswer::Claimed> claims = {{ItemAnswer::Claim::Order, use.order},
+                                               {ItemAnswer::Claim::Quest, use.quest},
+                                               {ItemAnswer::Claim::Path, use.path - std::min(use.quest, use.path)},
+                                               {ItemAnswer::Claim::GuildBank, use.marked}};
+    if (bankCounts && use.pathWaits)
+        ItemAnswer::ServeFromBank(claims, held, 0);
+    ItemAnswer::Input in;
+    in.held = held;
+    in.claims = claims;
+    uint32_t const kept = ItemAnswer::KeptInBags(ItemAnswer::Decide(in), held.bags);
+    std::vector<uint32_t> listed;
+    for (ItemAnswer::ListedStack const& stack : bags)
+        listed.push_back(ItemAnswer::ListableUnits(kept, bags, {}, stack.guid));
+    return listed;
+}
+
+inline ClaimTally ClaimSearch(uint32_t seed, bool before, bool bankCounts = true)
+{
+    constexpr uint32_t MATERIAL = 2840;
+    uint32_t state = seed;
+    auto const next = [&state](uint32_t bound)
+    {
+        state = state * 1664525u + 1013904223u;
+        return (state >> 8) % bound;
+    };
+    ClaimTally tally;
+    for (uint32_t run = 0; run < CLAIM_SEARCH_RUNS; ++run)
+    {
+        EntryUse use;
+        use.quest = next(3) ? next(30) : 0;
+        use.path = next(4) ? next(70) : 0;
+        use.order = next(6) ? 0 : 1 + next(25);
+        use.marked = next(6) ? 0 : 1 + next(25);
+        uint16_t const dueSkill = static_cast<uint16_t>(next(3) ? SMITH_SKILL + 25 : 0);
+        use.pathWaits = dueSkill > SMITH_SKILL;
+        uint32_t const asked = use.order ? next(use.order + 1) : 0;
+        bool const stock = next(2) != 0;
+        CaseMarket market;
+        market.worthEach = LINEN_WORTH;
+
+        std::vector<KeepItemIn> bags;
+        std::vector<KeepItemIn> bank;
+        uint32_t guid = 1;
+        for (std::vector<KeepItemIn>* side : {&bags, &bank})
+            for (uint32_t n = next(4); n; --n)
+            {
+                KeepItemIn stack = UsedMaterial(MATERIAL, 1 + next(STACK_20), use.path, dueSkill);
+                stack.itemGuid = guid++;
+                side->push_back(stack);
+            }
+        BankIn in = SmithIn(SMITH_SKILL, bags, bank);
+        in.bagSpace = Space(next(8));
+        in.bankSpace = Space(next(8));
+        in.bot.auctionNext = next(4) == 0;
+
+        auto const unitsIn = [](std::vector<BankItemIn> const& side)
+        {
+            uint32_t units = 0;
+            for (BankItemIn const& item : side)
+                units += item.item.count;
+            return units;
+        };
+        auto const read = [&](BankIn now)
+        {
+            use.bankLends = use.order && unitsIn(now.bags) < asked;
+            (before ? ShareAsBefore : ShareEntry)(use, MATERIAL, now.bags, now.bank);
+            for (std::vector<BankItemIn>* side : {&now.bags, &now.bank})
+                for (BankItemIn& item : *side)
+                {
+                    item.item.stockCandidate = stock && !item.item.ordered && StockUnits(item.item);
+                    item.item.vendorPayout = LINEN_PAYOUT * StockUnits(item.item);
+                }
+            return ReadLots(now, market);
+        };
+        std::string const drawn = "order " + std::to_string(use.order) + " (asked " + std::to_string(asked) +
+                                  "), quest " + std::to_string(use.quest) + ", path " + std::to_string(use.path) +
+                                  (use.pathWaits ? " waits" : " due") + ", marked " + std::to_string(use.marked) +
+                                  (stock ? ", stock" : "") + (in.bot.auctionNext ? ", auction next" : "") + "; " +
+                                  DescribePlan(PlanBankVisit(read(in)));
+        auto const claimed = [](BankIn const& now)
+        {
+            uint32_t units = 0;
+            for (std::vector<BankItemIn> const* side : {&now.bags, &now.bank})
+                for (BankItemIn const& item : *side)
+                    units += item.item.materialUsed;
+            return units;
+        };
+        auto const count = [&tally, &drawn](uint32_t& kind, char const* word)
+        {
+            ++kind;
+            if (tally.first.empty())
+                tally.first = std::string(word) + ": " + drawn;
+        };
+
+        // An order's stacks and the guild bank's floor count otherwise than unit by unit, and a banked stack has no
+        // quest's units: only the path keeps them there
+        uint32_t const total = unitsIn(in.bags) + unitsIn(in.bank);
+        if (!use.order && !use.marked && total && (use.quest <= unitsIn(in.bags) || use.quest <= use.path))
+        {
+            std::vector<ItemAnswer::Claimed> const claims = {
+                {ItemAnswer::Claim::Quest, use.quest},
+                {ItemAnswer::Claim::Path, use.path - std::min(use.quest, use.path)}};
+            ItemAnswer::Input answer;
+            answer.held = {unitsIn(in.bags), unitsIn(in.bank), 0};
+            answer.claims = claims;
+            BankIn const now = read(in);
+            uint32_t kept = 0;
+            for (std::vector<BankItemIn> const* side : {&now.bags, &now.bank})
+                for (BankItemIn const& item : *side)
+                    kept += item.item.count - StockUnits(item.item);
+            if (kept != ItemAnswer::Decide(answer).kept)
+                count(tally.answerDiffers, "not the answer's units");
+        }
+
+        {
+            BankIn const now = read(in);
+            std::vector<uint32_t> const listed = ListedOf(use, now, bankCounts);
+            uint32_t sold = 0;
+            for (std::size_t i = 0; i < listed.size(); ++i)
+            {
+                KeepAnswer const answer = DecideKeep(now.bags[i].item, now.bot);
+                if (!answer.keeps || std::string_view(answer.provider) != AUCTION_STOCK_PROVIDER)
+                    continue;
+                sold += listed[i];
+                if (!listed[i])
+                    count(tally.unlisted, "stock not listed");
+            }
+            if (sold && total - sold < use.path)
+                count(tally.oversold, "the path's units listed");
+        }
+
+        uint32_t const wantedInBags = std::min(unitsIn(in.bags), use.order + use.quest);
+        std::vector<uint32_t> lastIn;
+        std::vector<uint32_t> lastOut;
+        for (uint32_t visit = 0; visit < 2; ++visit)
+        {
+            std::vector<uint32_t> moved;
+            std::vector<uint32_t> putIn;
+            std::vector<uint32_t> takenOut;
+            uint32_t claimedOut = 0;
+            uint32_t const claims = claimed(read(in));
+            for (uint32_t move = 0; move < SPLIT_VISIT_MOVES; ++move)
+            {
+                BankIn const now = read(in);
+                BankPlan const plan = PlanNextMove(now, moved, {});
+                if (plan.steps.empty())
+                    break;
+                BankStep const step = plan.steps.front();
+                for (BankItemIn const& item : now.bank)
+                    if (item.item.itemGuid == step.itemGuid)
+                        claimedOut += item.item.materialUsed + item.item.ordered;
+                Apply(in, step);
+                moved.push_back(step.itemGuid);
+                (step.kind == BankChoice::Deposit ? putIn : takenOut).push_back(step.itemGuid);
+                if (claimed(read(in)) != claims)
+                    count(tally.claimChanged, "claims changed");
+            }
+            tally.deposits += static_cast<uint32_t>(putIn.size());
+            tally.withdrawals += static_cast<uint32_t>(takenOut.size());
+            if (!putIn.empty() && claimedOut)
+                count(tally.bothWays, "both ways");
+            if (unitsIn(in.bags) < wantedInBags)
+                count(tally.questLost, "the quest's units put in");
+            auto const again = [](std::vector<uint32_t> const& now, std::vector<uint32_t> const& last)
+            {
+                return std::any_of(now.begin(), now.end(), [&last](uint32_t moved)
+                                   { return std::find(last.begin(), last.end(), moved) != last.end(); });
+            };
+            if (visit && !in.bot.auctionNext && (again(takenOut, lastIn) || again(putIn, lastOut)))
+                count(tally.undone, "undone");
+            lastIn = putIn;
+            lastOut = takenOut;
+        }
+    }
+    return tally;
+}
+
+inline std::string DescribeTally(ClaimTally const& tally)
+{
+    return std::to_string(tally.deposits) + " deposits, " + std::to_string(tally.withdrawals) + " withdrawals; " +
+           std::to_string(tally.bothWays) + " visits both ways, " + std::to_string(tally.questLost) +
+           " with wanted units put in, " + std::to_string(tally.claimChanged) + " claims changed, " +
+           std::to_string(tally.answerDiffers) + " unlike the answer, " + std::to_string(tally.undone) +
+           " undone by the next, " + std::to_string(tally.unlisted) + " stock stacks not listed, " +
+           std::to_string(tally.oversold) + " listings into the path's units" +
+           (tally.first.empty() ? "" : "; first: " + tally.first);
+}
+
+// Thirty bars of a material that waits for its skill, in one bag stack of 20 and one of 10, a quest that wants 12: the
+// stack the quest takes its units from stays, the other goes to the bank, and the item usage still reads both as kept
+inline void CheckQuestMaterial(Checker& checker)
+{
+    constexpr uint32_t BAR = 2840;
+    KeepItemIn big = UsedMaterial(BAR, STACK_20, 30, SMITH_SKILL + 25);
+    KeepItemIn small = UsedMaterial(BAR, 10, 30, SMITH_SKILL + 25);
+    big.itemGuid = 1;
+    small.itemGuid = 2;
+    BankIn in = SmithIn(SMITH_SKILL, {big, small}, {});
+    EntryUse use;
+    use.quest = 12;
+    use.path = 30;
+    use.pathWaits = true;
+    ShareEntry(use, BAR, in.bags, in.bank);
+    BankPlan const plan = PlanBankVisit(in);
+    checker.Show("CN20f1: 20 + 10 bars for a later step, a quest wants 12", plan);
+    checker.Check(plan.steps.size() == 1 && GuidIs(plan, 2, BankChoice::Deposit, BankReason::KeptForSkill) &&
+                      GuidIs(plan, 1, BankChoice::Keep, BankReason::Due) && KeptInBags(in).items.size() == 2,
+                  "CN20f1: a quest's units stay carried, the rest waits in the bank, the usage reads both as kept");
+
+    ShareAsBefore(use, BAR, in.bags, in.bank);
+    checker.Check(PlanBankVisit(in).steps.size() == 2, "CN20f1: control: the reader before puts both in the bank");
+}
+
+inline void CheckClaimSearch(Checker& checker, uint32_t seed)
+{
+    ClaimTally const tally = ClaimSearch(seed, false);
+    ClaimTally const control = ClaimSearch(seed, true);
+    checker.Note("CN20f1 search, seed " + std::to_string(seed) + ": " + DescribeTally(tally));
+    checker.Note("  the reader before: " + DescribeTally(control));
+    checker.Check(tally.deposits > 0 && tally.withdrawals > 0 && !tally.bothWays && !tally.undone,
+                  "CN20f1 search: no visit puts units in and takes claimed units out, nor undoes the last");
+    checker.Check(
+        !tally.answerDiffers && control.answerDiffers,
+        "CN20f1 search: the stacks' kept units are the item answer's; control: without the quest they are not");
+    checker.Check(!tally.questLost && !tally.claimChanged,
+                  "CN20f1 search: what an order or a quest wants stays carried; no move changes the claims");
+    checker.Check(control.bothWays && control.questLost && control.undone,
+                  "CN20f1 search: control: the reader before does all three (caught)");
+    checker.Check(!tally.unlisted && !tally.oversold,
+                  "CN20f1 search: the visit lists units of every stock stack in the bags, none the path uses");
+    checker.Check(ClaimSearch(seed, false, false).unlisted > 0,
+                  "CN20f1 search: control: a listing blind to the bank's units holds such stock back (caught)");
+}
 }  // namespace BankSelftestDetail
 
 // Runs every scenario; returns the checks run and failed
@@ -2608,7 +2908,10 @@ inline BankSelftestDetail::Result RunBankRulesSelftest(std::vector<std::string>&
     CheckAuctionStock(checker);
     CheckStockSearch(checker, STOCK_SEARCH_SEED);
     CheckCountSplit(checker);
+    CheckHeldAfterOrder(checker);
     CheckSplitSearch(checker, SPLIT_SEARCH_SEED);
+    CheckQuestMaterial(checker);
+    CheckClaimSearch(checker, CLAIM_SEARCH_SEED);
     CheckLotRemainder(checker);
     CheckMaterialKeepAcrossRecompute(checker);
     CheckMargin(checker);

@@ -16,6 +16,7 @@
 #include "BridgeAuctionTopic.h"
 #include "BridgeBotTopics.h"
 #include "BridgeGroupTopic.h"
+#include "BridgeGuildTopic.h"
 #include "BridgeItemsTopic.h"
 #include "BridgeNeedsTopic.h"
 #include "BridgeProfessionsTopic.h"
@@ -1082,7 +1083,59 @@ int main()
         mutant.wants[0].name = "Bandage 2";
         AuctionItems(mutant, rows);
         Check(digitsOutsideMoney(rows, {"90c"}), "auction: mutant, a digit outside the money, is seen by the guard");
-        static_assert(static_cast<std::size_t>(BotStateTopic::Group) + 1 == std::size(TopicTable));
+        static_assert(static_cast<std::size_t>(BotStateTopic::Guild) + 1 == std::size(TopicTable));
+    }
+
+    // Guilds WGU6c: the guild topic
+    {
+        std::vector<BotStateItem> items;
+        GuildInput guild;
+        GuildItems(guild, items);
+        Check(items.size() == 1 && items[0].code == static_cast<std::uint8_t>(GuildRow::None) &&
+                  items[0].word == "none" && !items[0].text.empty(),
+              "guild: a bot without a guild reads one none row");
+
+        guild.name = "Night Watch";
+        guild.members = 12;
+        guild.leader = "Botb";
+        guild.friends = {"Bota", "Botb", "Botc", "Botd"};
+        GuildItems(guild, items);
+        Check(items.size() == 3 && items[0].name == "Night Watch" && items[0].value == 12 && items[1].value == 4 &&
+                  items[1].text.find("Botd") == std::string::npos &&
+                  items[2].text.find("Botb leads") != std::string::npos,
+              "guild: a person's guild: name, members, friends (three named) and leader only");
+
+        guild.aim = "raiding";
+        guild.rank = "officer";
+        guild.inFor = 10 * GUILD_DAY;
+        guild.leads = true;
+        guild.meeting = "dungeon_run";
+        guild.place = "Goldshire";
+        guild.meetingIn = 30 * 60;
+        using Stage = GuildOrderLine::Stage;
+        guild.orders = {{"Linen Bag", "Ann", 4, Stage::Materials},
+                        {"Peacebloom", "Ann", 3, Stage::Gathering},
+                        {"Copper Bar", "Ben", 1, Stage::Owing},
+                        {"Silk Bag", "Ben", 1, Stage::Making}};
+        GuildItems(guild, items);
+        bool numberless = true;
+        bool worded = true;
+        for (BotStateItem const& item : items)
+        {
+            numberless = numberless && item.text.find_first_of("0123456789") == std::string::npos;
+            worded = worded && item.word == RowWord(static_cast<GuildRow>(item.code));
+        }
+        Check(GUILD_SHOWN == Limit(BotStateTopic::Guild) && items.size() == GUILD_SHOWN && worded && numberless,
+              "guild: a booked guild fills the limit, every row with its word, no number in a text");
+        Check(items.size() == GUILD_SHOWN && items[2].value == 10 * GUILD_DAY &&
+                  items[2].text.find("weeks") != std::string::npos && items[4].text == "I lead the guild." &&
+                  items[5].text == "Our next meeting: dungeon run in Goldshire, very soon." && items[5].value == 1800,
+              "guild: time in it, the bot leading and the meeting, worded");
+        Check(items.size() == GUILD_SHOWN && items[6].name == "Linen Bag" && items[6].value == 4 &&
+                  items[6].text == "I wait for the materials by mail for Linen Bag for Ann." &&
+                  items[7].text == "I am gathering Peacebloom for Ann." &&
+                  items[8].text == "I still owe a mail about Copper Bar for Ben.",
+              "guild: at most three persons' orders, worded by how far they are");
     }
 
     // Groups-2 GR20: the group topic and its open keys

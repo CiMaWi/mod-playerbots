@@ -23,7 +23,7 @@ inline constexpr auto DiscRows = spec::Rows(
     // Survive
     spec::Defensive("pain suppression", HealthTier::Critical), SurviveRows,
     // Dispel
-    CureRows,
+    CureRows, HoldFirstRows,
     // Flight (awareness AS12b): the move tools and the racials
     race::RaceRows,
     // Heal: a dying member the tool saves first (KE.3), then the instant group heals and the tiers

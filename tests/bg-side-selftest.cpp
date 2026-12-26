@@ -513,6 +513,78 @@ void TestFlags()
         CheckState(board, "Carry flag 1, Escort flag 2, Guard ST 2, Guard BS 2, Take flag 8",
                    "ours is on its way: they wait for the next");
     }
+    {
+        Board board;
+        eye(board);
+        board.Rules.PlacesForFlag = 4;
+        board.Rules.Groups = 2;
+        board.Own({ST, BS, LM}).Put(15, AT[BS]);
+        std::string const asReserve = Text(board.Tasks());
+        board.Rules.RestForFlag = true;
+        std::string const forFlag = Text(board.Tasks());
+        Check(asReserve.find("Reserve") != std::string::npos, "three towers: some have nothing to do: " + asReserve);
+        Check(forFlag.find("Take flag") != std::string::npos && forFlag.find("Reserve") == std::string::npos,
+              "with the rule they go for the flag: " + forFlag);
+        board.State.Flags[0] = {Side::Nobody, FlagState::Carried, AT[FA], Side::Them};
+        Check(Text(board.Tasks()).find("Recover flag") != std::string::npos, "or after its carrier");
+        board.State.Flags[0] = {Side::Nobody, FlagState::Carried, AT[ST], Side::Us, 1};
+        Check(Text(board.Tasks()).find("Reserve") == std::string::npos, "or beside ours");
+    }
+    {
+        Board board;
+        eye(board);
+        board.Rules.PlacesForFlag = 4;
+        board.Rules.QuietGuards = 1;
+        board.Rules.GoesOn = true;
+        board.Rules.RestForFlag = true;
+        board.Own({ST, BS, FA, LM}).Put(15, AT[BS]);
+        board.State.Flags[0] = {Side::Nobody, FlagState::Carried, EYE_FLAG, Side::Them};
+        CheckState(board, "Guard ST 1, Guard BS 1, Guard FA 1, Guard LM 1, Recover flag 11", "all four are held: the others go after it");
+    }
+    {
+        // Eleven bots and four persons who stand idle at the base
+        Board board;
+        eye(board);
+        board.Rules.PlacesForFlag = 4;
+        board.Rules.QuietGuards = 1;
+        board.Rules.GoesOn = true;
+        board.Own({ST, BS, FA}).Put(1, AT[ST]).Put(9, AT[BS]).Put(1, AT[FA]).Put(4, BASE);
+        for (size_t i = 11; i < 15; ++i)
+            board.State.Members[i].Human = true;
+        auto const sentToTower = [&](bool restForFlag)
+        {
+            board.Rules.RestForFlag = restForFlag;
+            std::vector<Task> const tasks = board.Tasks();
+            std::vector<int> const given = AssignTasks(board.State, tasks);
+            return std::count_if(given.begin(), given.end(),
+                                 [&](int task) { return task != NO_TASK && tasks[task].Key.Place == LM; });
+        };
+        for (Flag const& flag : {Flag{Side::Nobody, FlagState::Home, EYE_FLAG},
+                                 Flag{Side::Nobody, FlagState::Dropped, EYE_FLAG},
+                                 Flag{Side::Nobody, FlagState::Carried, AT[ST], Side::Us, 4}})
+        {
+            board.State.Flags[0] = flag;
+            auto const without = sentToTower(false);
+            auto const with = sentToTower(true);
+            Check(without > 0 && with == without, "idle persons take no bot from the tower for the flag: " +
+                                                      std::to_string(with) + " of " + std::to_string(without));
+        }
+    }
+    {
+        auto const guardOf = [&](bool headsCount)
+        {
+            Board board;
+            if (headsCount)
+                eye(board);
+            board.Own({ST}).Put(3, AT[ST]).Put(12, AT[BS]);
+            std::vector<Task> const tasks = board.Tasks();
+            auto const guard =
+                std::ranges::find(tasks, TaskKind::Guard, [](Task const& task) { return task.Key.Kind; });
+            return guard == tasks.end() || guard->Fits.empty() ? Fit() : guard->Fits.front();
+        };
+        Check(guardOf(true).Wanted == ABILITY_STURDY, "Eye: who hides does not count at a tower");
+        Check(guardOf(false).Wanted & ABILITY_STEALTH, "where a place is captured a hidden guard is good");
+    }
 }
 
 // ---------------------------------------------------------------- assignment
@@ -553,6 +625,62 @@ void Walk(Board& board, std::vector<Task> const& tasks, std::vector<int> const& 
         }
     }
     board.State.NowMs += static_cast<uint32_t>(seconds * SECOND);
+}
+
+// Eye: four persons stand idle; the tasks stay as they are from pass to pass, wherever that is
+void TestIdlePersons()
+{
+    for (Point const& at : {BASE, AT[ST], AT[BS], AT[FA], EYE_FLAG})
+        for (int const middle : {9, 11})
+        {
+            Board board;
+            board.State.Places.pop_back();
+            board.State.Flags = {{Side::Nobody, FlagState::Dropped, EYE_FLAG}};
+            board.Rules.AssaultSeconds = 0.0f;
+            board.Rules.PlacesForFlag = 4;
+            board.Rules.QuietGuards = 1;
+            board.Rules.GoesOn = true;
+            board.Rules.RestForFlag = true;
+            board.Own({ST, BS, FA}).Put(4, at).Put(1, AT[ST]).Put(middle, AT[BS]).Put(1, AT[FA]);
+            for (size_t i = 0; i < 4; ++i)
+                board.State.Members[i].Human = true;
+
+            std::string first;
+            for (int pass = 0; pass < 4; ++pass)
+            {
+                std::vector<Task> tasks;
+                Pass(board, tasks);
+                std::string const text = Text(tasks) + "; to the tower " + std::to_string(CountAt(board, LM, true));
+                if (!pass)
+                    first = text;
+                Check(text == first, "idle persons change no task: " + text + ", first " + first);
+            }
+            Check(CountAt(board, LM, true) >= 4, "and cost the tower's group none of its bots: " + first);
+        }
+
+    // Who carries the flag has a task, also as a person on the way: as many go along as with a bot
+    for (int const middle : {9, 11, 13})
+    {
+        std::string texts[2];
+        for (bool const person : {false, true})
+        {
+            Board board;
+            board.State.Places.pop_back();
+            board.State.Flags = {{Side::Nobody, FlagState::Carried, {EYE_FLAG.X, EYE_FLAG.Y + 60.0f}, Side::Us, 1}};
+            board.Rules.AssaultSeconds = 0.0f;
+            board.Rules.PlacesForFlag = 4;
+            board.Rules.QuietGuards = 1;
+            board.Rules.GoesOn = true;
+            board.Rules.RestForFlag = true;
+            board.Own({ST, BS, FA}).Put(1, board.State.Flags[0].At);
+            board.Put(1, AT[ST]).Put(middle, AT[BS]).Put(1, AT[FA]);
+            board.State.Members[0].Human = board.State.Members[0].Passing = person;
+            std::vector<Task> tasks;
+            Pass(board, tasks);
+            texts[person] = Text(tasks);
+        }
+        Check(texts[0] == texts[1], "a person who carries: " + texts[1] + ", a bot: " + texts[0]);
+    }
 }
 
 void TestSequence()
@@ -1026,6 +1154,32 @@ void TestCalls()
         board.State.NowMs += 20 * SECOND;
         Check(book.Listen(board.State, {std::nullopt}).empty(), "not twice in half a minute");
     }
+    {
+        // Two met five 90 yd before our flag: nobody is at the stand
+        TaskKey const ours = {TaskKind::Guard, NO_PLACE, Side::Us, true};
+        Point const before = {BASE.X + 90.0f, BASE.Y};
+        Board board(false);
+        board.Put(2, before).Foe(5, before);
+        board.State.Flags[0] = {Side::Us, FlagState::Home, BASE};
+        CallBook book;
+        Check(Said(book.Listen(board.State, {std::nullopt, std::nullopt})) == "help 5 by 1",
+              "who meets them before our flag calls, whatever its task");
+        board.Put(1, BASE);
+        board.State.Members[0].Alive = board.State.Members[1].Alive = false;
+        std::vector<std::optional<TaskKey>> const next = {ours, ours, ours};
+        board.State.NowMs += 20 * SECOND;
+        Check(book.Listen(board.State, next).empty(), "not clear while they stand where the dead met them");
+        board.Foes.clear();
+        board.State.NowMs += 20 * SECOND;
+        Check(Said(book.Listen(board.State, next)) == "clear 0 by 3", "clear once they are gone");
+        board.State.Members[0].Alive = board.State.Members[1].Alive = true;
+        CallBook far;
+        for (Member& member : board.State.Members)
+            member.At.X = BASE.X + 120.0f;
+        board.Foes.clear();
+        board.Foe(5, board.State.Members[0].At);
+        Check(far.Listen(board.State, next).empty(), "but not from the middle of the field");
+    }
 }
 
 // ---------------------------------------------------------------- a person's track
@@ -1244,6 +1398,26 @@ void TestOrderHands()
     {
         Board board;
         fill(board);
+        Member const& person = board.State.Members[12];
+        auto const height = [&](OrderKind kind)
+        {
+            OrderBook book;
+            Order order{person.Id, kind, false, NO_PLACE, {-500.0f, -500.0f}, 1};
+            order.Height = 352.0f;
+            book.Give(order, board.State.NowMs);
+            std::vector<Task> tasks = ListTasks(board.State, board.Rules, board.Goal);
+            book.Write(board.State, tasks);
+            Check(tasks.front().Asker == person.Id, "the order stands first");
+            return tasks.front().Height;
+        };
+        Check(height(OrderKind::Guard) == 352.0f, "a spot is meant at the height it was named at");
+        Check(!height(OrderKind::WithMe), "who comes along goes by where the person is now");
+        for (Task const& task : ListTasks(board.State, board.Rules, board.Goal))
+            Check(!task.Height, "the plan's own tasks have no height");
+    }
+    {
+        Board board;
+        fill(board);
         OrderBook book;
         MemberId const person = board.State.Members[12].Id;
         book.Give({person, OrderKind::Take, false, ST, AT[ST], 3}, board.State.NowMs);
@@ -1263,6 +1437,7 @@ int main()
     TestPlaces();
     TestLosses();
     TestFlags();
+    TestIdlePersons();
     TestSequence();
     TestStill();
     TestPeople();

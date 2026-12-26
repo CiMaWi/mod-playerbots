@@ -324,6 +324,30 @@ void TestGathering()
     state.Enemies = [](Point const&) { return Crowd{8, 0, 0, 0}; };
     Check(holds(100000) && !holds(160000), "and anew at the next attack");
 }
+
+void TestParks()
+{
+    Point const first = {1500, 0};
+    Point const second = {1500, 78};
+    std::vector<Strand::Engine> engines = {{first, first}, {second, second}};
+    Strand::Park park = Strand::ParkOf(first, engines);
+    Check(park.Waiting == 2 && park.At.Y == first.Y, "both engines of a park wait, 78 yd from each other");
+    engines.erase(engines.begin());
+    park = Strand::ParkOf(first, engines);
+    Check(park.Waiting == 1 && park.At.Y == second.Y, "with the first gone the crew goes to the second");
+    engines[0].At = {1400, 78};
+    park = Strand::ParkOf(first, engines);
+    Check(!park.Waiting && park.At.Y == first.Y, "one left on the way is not waited for");
+}
+
+void TestFuse()
+{
+    Check(!Strand::TakesFuse(5, 0, 0), "nobody knows of a charge the moment it is laid");
+    Check(Strand::TakesFuse(5, 1, 0) && Strand::TakesFuse(5, 1, 1), "two of those who see it go");
+    Check(!Strand::TakesFuse(5, 1, 2), "the others go on with their own work");
+    Check(Strand::TakesFuse(45, 1, 0) && !Strand::TakesFuse(60, 1, 0), "who is too far away would be too late");
+    Check(Strand::TakesFuse(3, 7.5f, 0) && !Strand::TakesFuse(3, 8, 0), "nobody begins when it is about to go off");
+}
 }  // namespace
 
 int main()
@@ -331,6 +355,8 @@ int main()
     TestAttack();
     TestDefence();
     TestGathering();
+    TestFuse();
+    TestParks();
     std::printf("bg-strand selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

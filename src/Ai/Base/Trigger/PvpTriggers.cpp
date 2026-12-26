@@ -155,8 +155,12 @@ bool PlayerHasFlag::Stays(PlayerbotAI* botAI) { return Stay(botAI) != CarrierSta
 
 CarrierStay PlayerHasFlag::Stay(PlayerbotAI* botAI)
 {
-    return Carries(botAI->GetBot()) ? botAI->GetAiObjectContext()->GetValue<CarrierStay>("carrier turns")->Get()
-                                    : CarrierStay::GoesOn;
+    Battleground const* const battleground = botAI->GetBot()->GetBattleground();
+    if (!battleground || battleground->GetBgTypeID(true) != BATTLEGROUND_WS)
+        return CarrierStay::GoesOn;
+
+    // Also for who carries nothing: that is how it learns that a trip is over
+    return botAI->GetAiObjectContext()->GetValue<CarrierStay>("carrier turns")->Get();
 }
 
 bool PlayerHasFlag::IsUnderWay(PlayerbotAI* botAI)
@@ -353,19 +357,15 @@ bool WsgFlagStateChanged::IsActive()
     ObjectGuid hordePicker = warsong->GetFlagPickerGUID(TEAM_HORDE);
     ObjectGuid allianceDropped = warsong->GetDroppedFlagGUID(TEAM_ALLIANCE);
     ObjectGuid hordeDropped = warsong->GetDroppedFlagGUID(TEAM_HORDE);
-    WsgTeamAssignment assignment = context->GetValue<WsgTeamAssignment>("wsg team assignment")->Get();
+    bool const isEscort = IsWsgEscort(botAI);
+    uint32 const escortRank = isEscort ? WsgEscortRank(bot) : 0;
 
-    bool changed =
-        !_initialized || _instanceId != bg->GetInstanceID() || _allianceFlagState != allianceFlagState ||
-        _hordeFlagState != hordeFlagState || _alliancePicker != alliancePicker || _hordePicker != hordePicker ||
-        _allianceDropped != allianceDropped || _hordeDropped != hordeDropped ||
-        _allianceBaseReady != allianceBaseReady || _hordeBaseReady != hordeBaseReady || _role != assignment.Role ||
-        _defenders != assignment.Defenders || _escorts != assignment.Escorts || _escort != assignment.Escort ||
-        _escortIndex != assignment.EscortIndex || _baseDefender != assignment.BaseDefender ||
-        _defender != assignment.Defender || _attacker != assignment.Attacker || _returner != assignment.Returner ||
-        _committedAttack != assignment.CommittedAttack || _assignmentValid != assignment.Valid;
+    bool changed = !_initialized || _instanceId != bg->GetInstanceID() || _allianceFlagState != allianceFlagState ||
+                   _hordeFlagState != hordeFlagState || _alliancePicker != alliancePicker ||
+                   _hordePicker != hordePicker || _allianceDropped != allianceDropped ||
+                   _hordeDropped != hordeDropped || _allianceBaseReady != allianceBaseReady ||
+                   _hordeBaseReady != hordeBaseReady || _escort != isEscort || _escortRank != escortRank;
 
-    // The old assignment says neither where a carrier goes nor who is in reserve
     std::optional<BgSide::Task> const task = context->GetValue<std::optional<BgSide::Task>>("side task")->Get();
     BgSide::TaskKind const kind = task ? task->Key.Kind : BgSide::TaskKind::Reserve;
     BgSide::Point goal;
@@ -385,7 +385,7 @@ bool WsgFlagStateChanged::IsActive()
     TeamId team = bot->GetTeamId();
     uint8 ownFlagState = team == TEAM_ALLIANCE ? allianceFlagState : hordeFlagState;
     ObjectGuid ownPicker = team == TEAM_ALLIANCE ? alliancePicker : hordePicker;
-    bool returner = assignment.Valid && assignment.Returner &&
+    bool returner = task && kind == BgSide::TaskKind::Recover &&
                     warsong->GetFlagPickerGUID(bg->GetOtherTeamId(team)) != bot->GetGUID();
     bool markerChanged = false;
     if (ownFlagState != BG_WS_FLAG_STATE_ON_PLAYER || !returner || ownPicker != _markerGuid)
@@ -431,17 +431,8 @@ bool WsgFlagStateChanged::IsActive()
     _hordeDropped = hordeDropped;
     _allianceBaseReady = allianceBaseReady;
     _hordeBaseReady = hordeBaseReady;
-    _role = assignment.Role;
-    _defenders = assignment.Defenders;
-    _escorts = assignment.Escorts;
-    _escort = assignment.Escort;
-    _escortIndex = assignment.EscortIndex;
-    _baseDefender = assignment.BaseDefender;
-    _defender = assignment.Defender;
-    _attacker = assignment.Attacker;
-    _returner = assignment.Returner;
-    _committedAttack = assignment.CommittedAttack;
-    _assignmentValid = assignment.Valid;
+    _escort = isEscort;
+    _escortRank = escortRank;
     if (changed)
     {
         _taskKind = static_cast<uint8>(kind);

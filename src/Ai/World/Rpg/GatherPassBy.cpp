@@ -238,9 +238,9 @@ std::pair<uint32, uint32> GatherLock(GameObject const* go)
     return {0, 0};
 }
 
-// A take's worth to the bot (EC.11): the node's or the hide's material and the skill point it can give; 0 for a
-// target of no herb, ore or hide yields
-double TakeWorth(PlayerbotAI* botAI, Player* bot, BotGoals const& goals, ObjectGuid guid)
+// What full bags weigh a take by (EC.11), in copper: the node's or the hide's material and the skill point it can give;
+// 0 for a target of no herb, ore or hide yields
+double TakeCopper(PlayerbotAI* botAI, Player* bot, BotGoals const& goals, ObjectGuid guid)
 {
     Gather::Gatherer const gatherer = GathererOf(bot, *goals.gatherRates);
     if (guid.IsGameObject())
@@ -253,13 +253,13 @@ double TakeWorth(PlayerbotAI* botAI, Player* bot, BotGoals const& goals, ObjectG
         node.skill = static_cast<uint16>(skill);
         node.required = required;
         node.yields = YieldsOf(sGatherNodeMgr.NodeYields(go->GetEntry()), goals.path.get());
-        return Gather::NodeWorth(node, gatherer);
+        return Gather::NodeCopper(node, gatherer);
     }
     Creature* creature = botAI->GetCreature(guid);
     if (!creature)
         return 0.0;
     uint16 hostiles = 0;
-    return Gather::HideWorth(HideOf(botAI, bot, goals, creature, hostiles), gatherer);
+    return Gather::HideCopper(HideOf(botAI, bot, goals, creature, hostiles), gatherer);
 }
 }  // namespace
 
@@ -287,9 +287,9 @@ bool HasRoom(PlayerbotAI* botAI, ObjectGuid guid)
     else if (Creature* creature = botAI->GetCreature(guid))
         yields = sGatherNodeMgr.HideYields(creature->GetCreatureTemplate()->SkinLootId);
     Gather::Room const room = RoomOf(botAI, goals, yields);
-    // the worth only where it decides: full bags that may push out
-    double const worth = room.pushOut.may ? TakeWorth(botAI, botAI->GetBot(), *goals, guid) : 0.0;
-    return Gather::TakeRoom(room, worth) != Gather::RoomFor::None;
+    // The copper only where it decides: full bags that may push out
+    double const copper = room.pushOut.may ? TakeCopper(botAI, botAI->GetBot(), *goals, guid) : 0.0;
+    return Gather::TakeRoom(room, copper) != Gather::RoomFor::None;
 }
 
 namespace
@@ -426,7 +426,7 @@ bool CountRefused(PlayerbotAI* botAI, BotGoals& goals, ObjectGuid guid, uint16 s
     std::size_t const line = Gather::PassLine(skill);
     bool const first = line < Gather::PASS_LINES && goals.passes.counted.lines[line].noRoomFree < 0;
     JudgeSeen(botAI, goals, guid, {false, Gather::PassCause::NoRoom, 0.0}, 0.0f, skill,
-              first ? bot->GetFreeInventorySpace() : 0);
+              first ? WorldTravel::FreeGeneralSlots(bot) : 0);
     return true;
 }
 

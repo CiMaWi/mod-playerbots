@@ -202,6 +202,15 @@ public:
     CastSpellLockAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "spell lock") {}
 };
 
+// The voidwalker's Sacrifice: its life for a shield on the warlock
+class CastSacrificeAction : public CastSpellAction
+{
+public:
+    CastSacrificeAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "sacrifice") {}
+
+    std::string const GetTargetName() override { return "self target"; }
+};
+
 class CastDevourMagicPurgeAction : public CastSpellAction
 {
 public:

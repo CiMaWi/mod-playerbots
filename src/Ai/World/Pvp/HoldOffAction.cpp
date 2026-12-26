@@ -6,11 +6,16 @@
 
 #include "HoldOffAction.h"
 
+#include <algorithm>
+#include <vector>
+
 #include "CombatManager.h"
+#include "EnemyPicture.h"
 #include "Event.h"
 #include "HinderPress.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "ReachRule.h"
 #include "Steering.h"
 #include "Timer.h"
 #include "Tune.h"
@@ -43,14 +48,25 @@ Player* AtHand(Player* bot)
     }
     return nearest;
 }
+
+// Whether anybody in the match heals, as far as the bot knows: its own team by the group, the enemies by what it saw
+bool SomebodyHeals(PlayerbotAI* botAI, Player* bot)
+{
+    std::vector<Player*> const team = ReachRule::MembersInReach(bot);
+    return std::any_of(team.begin(), team.end(), [](Player* member) { return PlayerbotAI::IsHeal(member, true); }) ||
+           EnemyPicture::HealerMet(botAI);
+}
 }  // namespace
 
 bool AttackerAtHandTrigger::IsActive()
 {
+    bool const arena = bot->InArena();
     return bot->GetCombatManager().HasPvPCombat() &&
-           Tune::Value(botAI, Tune::Key::HoldOff, !bot->InBattleground()) &&
+           Tune::Value(botAI, Tune::Key::HoldOff, arena || !bot->InBattleground()) &&
            WorldPvp::SinceHeldOff(botAI, getMSTime()) >= HinderRules::AGAIN_MS && AtHand(bot) &&
-           PlayerbotAI::IsRanged(bot, true);
+           PlayerbotAI::IsRanged(bot, true) &&
+           // In arenas it wins where nobody heals and gains nothing beside healers (positioning's and matchups' trials)
+           (!arena || Tune::Value(botAI, Tune::Key::HoldOff, !SomebodyHeals(botAI, bot)));
 }
 
 bool HoldOffAction::Execute(Event /*event*/)

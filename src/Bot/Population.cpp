@@ -13,6 +13,7 @@
 #include <deque>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -33,6 +34,7 @@
 #include "Group.h"
 #include "GroupPurposeMgr.h"
 #include "GuildBook.h"
+#include "GuildOrderBoard.h"
 #include "KeptTeams.h"
 #include "LFGMgr.h"
 #include "LadderMgr.h"
@@ -72,8 +74,9 @@ std::atomic<bool> s_followsTargets{false};
 // Population::ReloadRoster's count: the factory made characters; a roster loaded at a lower count loads again
 std::atomic<uint32> s_rosterReloads{0};
 
-// The characters on the roster accounts (stored account type 1) when a start first sizes the accounts, before the
-// factory makes any. Read once and kept (startup, world thread; synchronous, as the factory's own reads)
+// The characters on the roster accounts (stored account type 1, name with the running prefix) when a start first sizes
+// the accounts, before the factory makes any. Read once and kept (startup, world thread; synchronous, as the factory's
+// own reads)
 uint32 RosterCharactersFound()
 {
     static bool read = false;
@@ -82,6 +85,7 @@ uint32 RosterCharactersFound()
         return found;
 
     read = true;
+    std::set<uint32> const ownAccounts = RandomPlayerbotFactory::PrefixAccounts();
     std::string accounts;
     if (PreparedQueryResult result =
             PlayerbotsDatabase.Query(PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE)))
@@ -89,13 +93,14 @@ uint32 RosterCharactersFound()
         do
         {
             Field* fields = result->Fetch();
-            if (fields[1].Get<uint8>() != 1)
+            uint32 const accountId = fields[0].Get<uint32>();
+            if (fields[1].Get<uint8>() != 1 || !ownAccounts.contains(accountId))
                 continue;
 
             if (!accounts.empty())
                 accounts += ',';
 
-            accounts += std::to_string(fields[0].Get<uint32>());
+            accounts += std::to_string(accountId);
         } while (result->NextRow());
     }
 
@@ -396,7 +401,8 @@ bool InArenaTeam(CharacterCacheEntry const& entry) { return LoadoutGrantRules::I
 
 // The protections the world thread knows without a query: online, away, a clone account, a circle whose shared past
 // tells of the bot, the character cache's arena teams and group (the pass's query checks those again in the DB) and a
-// raiding bot guild's membership (the guild book's view; guilds WGU.6, also for global progression's replacement GP52)
+// raiding bot guild's membership (the guild book's view; guilds WGU.6, also for global progression's replacement GP52),
+// and an open guild order of a person
 uint32 MemoryProtect(Retire const& retire, uint32 guid)
 {
     ObjectGuid const playerGuid = ObjectGuid::Create<HighGuid::Player>(guid);
@@ -425,6 +431,11 @@ uint32 MemoryProtect(Retire const& retire, uint32 guid)
         if (guild != view->end() && GuildRules::KeptFromReplacement(guild->second.aim, GuildRules::Rank::Member))
             protect |= PopulationPolicy::RetireRaidGuild;
     }
+
+    std::shared_ptr<GuildOrderRules::BotOrders const> const orders = Guilds::OrdersOf(guid);
+    if (std::any_of(orders->toMake.begin(), orders->toMake.end(),
+                    [](GuildOrderRules::Order const& each) { return each.byPerson; }))
+        protect |= PopulationPolicy::RetirePersonOrder;
 
     return protect | BotCircleMgr::Instance().RetireProtect(guid);
 }

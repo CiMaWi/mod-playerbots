@@ -14,13 +14,16 @@
 #include "AiFactory.h"
 #include "Awareness.h"
 #include "Battleground.h"
+#include "BotSkill.h"
 #include "CombatManager.h"
 #include "CombatRecord.h"
 #include "CombatTarget.h"
+#include "EnemyPicture.h"
 #include "FightListRules.h"
 #include "Group.h"
 #include "GroupClaimsBot.h"
 #include "GroupIntentsBot.h"
+#include "Judgement.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -417,6 +420,18 @@ bool HumanFights(Sight& sight, bool fights, uint32 nowMs)
     return getMSTimeDiff(sight.humanMs, nowMs) >= TargetPick::HUMAN_DWELL_MS;
 }
 
+// How far the bot misjudges this enemy (Judgement.h), in the unit of the kind
+float Misjudged(PlayerbotAI* botAI, Unit const* unit, Judgement::Kind kind, Tune::Key times, uint32 nowMs)
+{
+    BotSkill const& skill = botAI->GetBotSkill();
+    if (skill.Full())
+        return 0.0f;
+    float const spread =
+        Judgement::SpreadOf(kind, skill.GetAttribute(BotAttribute::Wisdom)) * Tune::Value(botAI, times, 1.0f);
+    return Judgement::ErrorOf(botAI->GetBot()->GetGUID().GetRawValue(), unit->GetGUID().GetRawValue(), kind, spread,
+                              nowMs);
+}
+
 Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen const& mates, Sides const& sides,
               std::span<Unit* const> enemies, bool seen, uint32 nowMs)
 {
@@ -448,11 +463,15 @@ Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen c
     }
     Player const* const player = unit->ToPlayer();
     facts.healer = player && LooksLikeHealer(player, sight);
+    facts.immune = facts.healer && (EnemyPicture::KindsOf(botAI, unit).may & EnemyPictureRules::Immunity) != 0;
     facts.tough = TargetRules::ToughShare(static_cast<float>(unit->GetHealth()), sides.averageHealth,
                                           player ? ArmourSeen(player) : 0.0f, sides.physical);
     if (Group* const group = bot->GetGroup())
         facts.moon = group->GetTargetIcon(RtiTargetValue::moonIndex) == unit->GetGUID();
     facts.onBot = AttacksBot(bot, unit);
+    // What a person asks for is not weighed by the bot's own opinion
+    if (player && !facts.human)
+        facts.extra += Misjudged(botAI, unit, Judgement::Kind::Enemy, Tune::Key::Judge, nowMs);
     return facts;
 }
 
@@ -784,8 +803,12 @@ TargetPick::Press TargetPick::PressOn(PlayerbotAI* botAI, Unit* unit)
     state.pressMs = nowMs;
     state.press.passes = facts.passes;
     state.press.reachS = facts.reachS;
-    state.press.reaches = TargetRules::Seen(facts) && facts.reachS <= TargetRules::NEAR_S &&
-                          (TargetRules::InReach(facts) || !facts.stuck);
+    // An enemy in the bot's own reach is there for everyone to see; how far away another is, is the bot's own guess
+    bool const inReach = TargetRules::InReach(facts);
+    bool const isNear =
+        inReach || facts.reachS + Misjudged(botAI, unit, Judgement::Kind::Reach, Tune::Key::JudgeBig, nowMs) <=
+                       TargetRules::NEAR_S;
+    state.press.reaches = TargetRules::Seen(facts) && isNear && (inReach || !facts.stuck);
     return state.press;
 }
 

@@ -286,7 +286,7 @@ float Judged(PlayerbotAI* botAI, HeldBy::Seen const& held)
 {
     if (botAI->IsSkillExempt())
         return 1.0f;
-    float const error = static_cast<float>(botAI->GetTactics().GetSkillNoticeMissPercent()) / 100.0f;
+    float const error = static_cast<float>(botAI->GetBotSkill().GetSkillNoticeMissPercent()) / 100.0f;
     uint64 const seed = SplitMix64((static_cast<uint64>(botAI->GetBot()->GetGUID().GetCounter()) << 32) ^
                                    (static_cast<uint64>(held.appliedS) << 20) ^ held.spellId);
     float const draw = static_cast<float>(seed >> 11) / static_cast<float>(uint64{1} << 53);

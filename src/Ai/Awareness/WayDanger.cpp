@@ -46,12 +46,20 @@ namespace Awareness
 {
 namespace
 {
-// Whether the candidate's floor at height `ground` is one the bot walks to from the centre
-bool FloorWalkable(Player* bot, Position const& centre, AwarenessRules::Spot const& spot, float ground)
+// Whether the candidate's floor at height `ground` is one the bot walks to from `from`: the centre, or with `corpse`
+// the ghost's place (AX25)
+bool FloorWalkable(Player* bot, Position const& from, Position const* corpse, AwarenessRules::Spot const& spot,
+                   float ground)
 {
     Map* map = bot->GetMap();
-    float const centreZ = centre.GetPositionZ();
-    if (ground <= INVALID_HEIGHT || std::fabs(ground - centreZ) > AwarenessRules::WALK_Z_YARDS)
+    float const fromZ = from.GetPositionZ();
+    if (ground <= INVALID_HEIGHT)
+        return false;
+    bool const nearHeight = std::fabs(ground - fromZ) <= AwarenessRules::WALK_Z_YARDS;
+    if (!corpse && !nearHeight)
+        return false;
+    if (corpse &&
+        !AwarenessRules::ReclaimReaches(corpse->GetExactDist2d(spot.x, spot.y), ground - corpse->GetPositionZ()))
         return false;
     // AS9: refuse water a bot would swim in (or lava and slime), not the shallows it wades
     LiquidData const liquid =
@@ -60,11 +68,11 @@ bool FloorWalkable(Player* bot, Position const& centre, AwarenessRules::Spot con
         ((liquid.Flags & (MAP_LIQUID_TYPE_MAGMA | MAP_LIQUID_TYPE_SLIME)) ||
          !AwarenessRules::WadeOk(liquid.Level, ground)))
         return false;
-    float const straight = AwarenessRules::PlanarDistance(centre.GetPositionX(), centre.GetPositionY(), spot.x, spot.y);
-    if (straight < 1.0f)
+    float const straight = AwarenessRules::PlanarDistance(from.GetPositionX(), from.GetPositionY(), spot.x, spot.y);
+    if (straight < 1.0f && nearHeight)
         return true;
     PathGenerator path(bot);
-    path.CalculatePath(centre.GetPositionX(), centre.GetPositionY(), centreZ, spot.x, spot.y, ground, false);
+    path.CalculatePath(from.GetPositionX(), from.GetPositionY(), fromZ, spot.x, spot.y, ground, false);
     // A complete path on the mesh: no shortcut, no partial or cut path, no end off the mesh
     PathType const type = path.GetPathType();
     if (!(type & PATHFIND_NORMAL) || (type & (PATHFIND_SHORTCUT | PATHFIND_INCOMPLETE | PATHFIND_NOPATH |
@@ -77,24 +85,31 @@ bool FloorWalkable(Player* bot, Position const& centre, AwarenessRules::Spot con
     return length <= AwarenessRules::WALK_DETOUR * straight + AwarenessRules::WALK_DETOUR_YARDS;
 }
 
-// The search's walkable test of one candidate from the centre; `ground` gets the map's height there. PB15b: in a
+// The search's walkable test of one candidate from `from`; `ground` gets the map's height there. PB15b: in a
 // building the highest floor within WALK_Z_YARDS is the storey above or the roof, which no walk reaches: the floor at
-// the centre's own height comes first, the highest one (a rising slope's) only where that is no way
-bool WalkableFrom(Player* bot, Position const& centre, AwarenessRules::Spot const& spot, float& ground)
+// the start's own height comes first, the highest one (a rising slope's) only where that is no way. AX25: for a ghost
+// both searches go down to the lowest floor in the reclaim's reach, and the second starts above the corpse too
+bool WalkableFrom(Player* bot, Position const& from, Position const* corpse, AwarenessRules::Spot const& spot,
+                  float& ground)
 {
     constexpr float FLOOR_ABOVE_YARDS = 2.0f;
     constexpr float SAME_FLOOR_YARDS = 0.05f;
-    auto const floorBelow = [bot, &centre, &spot](float aboveYards)
+    float const fromZ = from.GetPositionZ();
+    float highest = fromZ;
+    float lowest = fromZ - AwarenessRules::WALK_Z_YARDS;
+    if (corpse)
     {
-        return bot->GetMap()->GetHeight(bot->GetPhaseMask(), spot.x, spot.y, centre.GetPositionZ() + aboveYards, true,
-                                        AwarenessRules::WALK_Z_YARDS + aboveYards);
-    };
-    ground = floorBelow(FLOOR_ABOVE_YARDS);
-    if (FloorWalkable(bot, centre, spot, ground))
+        highest = std::max(highest, corpse->GetPositionZ());
+        lowest = std::min(lowest, corpse->GetPositionZ() - AwarenessRules::RECLAIM_YARDS);
+    }
+    auto const floorBelow = [bot, &spot, lowest](float top)
+    { return bot->GetMap()->GetHeight(bot->GetPhaseMask(), spot.x, spot.y, top, true, top - lowest); };
+    ground = floorBelow(fromZ + FLOOR_ABOVE_YARDS);
+    if (FloorWalkable(bot, from, corpse, spot, ground))
         return true;
     float const nearest = ground;
-    ground = floorBelow(AwarenessRules::WALK_Z_YARDS);
-    return std::fabs(ground - nearest) >= SAME_FLOOR_YARDS && FloorWalkable(bot, centre, spot, ground);
+    ground = floorBelow(highest + AwarenessRules::WALK_Z_YARDS);
+    return std::fabs(ground - nearest) >= SAME_FLOOR_YARDS && FloorWalkable(bot, from, corpse, spot, ground);
 }
 }  // namespace
 
@@ -134,7 +149,7 @@ void RaiseWalkDanger(PlayerbotAI* botAI)
                        static_cast<uint32>(AwarenessRules::DangerCause::WayBlocked), 0);
 }
 
-AwarenessRules::SafePoint FindSafePoint(PlayerbotAI* botAI, Position const& centre, float radius)
+AwarenessRules::SafePoint FindSafePoint(PlayerbotAI* botAI, Position const& centre, float radius, Position const* ghost)
 {
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness safe", nullptr) : nullptr;
@@ -151,13 +166,16 @@ AwarenessRules::SafePoint FindSafePoint(PlayerbotAI* botAI, Position const& cent
     std::size_t const count =
         AwarenessRules::RingSpots(centre.GetPositionX(), centre.GetPositionY(), radius, spots.data(), spots.size());
 
-    // The kept tests while the centre stays: the same map and instance, place and radius
+    // The kept tests while the centre stays: the same map and instance, place and radius, and the same ghost's place
+    Position const& from = ghost ? *ghost : centre;
+    Position const* const corpse = ghost ? &centre : nullptr;
     std::unique_ptr<WalkCache>& cache = botAI->awareness->walks;
     if (!cache)
         cache = std::make_unique<WalkCache>();
     if (cache->mapId != bot->GetMapId() || cache->instanceId != bot->GetInstanceId() ||
         cache->x != centre.GetPositionX() || cache->y != centre.GetPositionY() || cache->z != centre.GetPositionZ() ||
-        cache->radius != radius)
+        cache->radius != radius || cache->dead != (ghost != nullptr) || cache->fromX != from.GetPositionX() ||
+        cache->fromY != from.GetPositionY() || cache->fromZ != from.GetPositionZ())
     {
         *cache = WalkCache{};
         cache->mapId = bot->GetMapId();
@@ -166,16 +184,20 @@ AwarenessRules::SafePoint FindSafePoint(PlayerbotAI* botAI, Position const& cent
         cache->y = centre.GetPositionY();
         cache->z = centre.GetPositionZ();
         cache->radius = radius;
+        cache->dead = ghost != nullptr;
+        cache->fromX = from.GetPositionX();
+        cache->fromY = from.GetPositionY();
+        cache->fromZ = from.GetPositionZ();
     }
     WalkCache& kept = *cache;
-    auto walkable = [bot, &centre, &spots, &kept](std::size_t index, bool mayTest)
+    auto walkable = [bot, &centre, &from, corpse, &spots, &kept](std::size_t index, bool mayTest)
     {
         if (kept.walk[index] != AwarenessRules::Walk::Unknown)
             return AwarenessRules::WalkAnswer{kept.walk[index], false, kept.ground[index]};
         if (!mayTest)
             return AwarenessRules::WalkAnswer{};
         float ground = centre.GetPositionZ();
-        bool const ok = WalkableFrom(bot, centre, spots[index], ground);
+        bool const ok = WalkableFrom(bot, from, corpse, spots[index], ground);
         kept.walk[index] = ok ? AwarenessRules::Walk::Yes : AwarenessRules::Walk::No;
         kept.ground[index] = ground;
         return AwarenessRules::WalkAnswer{kept.walk[index], true, ground};

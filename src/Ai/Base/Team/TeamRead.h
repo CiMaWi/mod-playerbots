@@ -12,7 +12,9 @@
 #include "Define.h"
 #include "ObjectGuid.h"
 #include "TeamReadRules.h"
+#include "TeamWordsRules.h"
 
+class Player;
 class PlayerbotAI;
 
 // Arena team play (VA3): what a bot reads of its team's fight in an arena (TeamReadRules.h holds the rules). The only
@@ -29,7 +31,6 @@ struct Store
     struct Foe
     {
         ObjectGuid guid;
-        uint8 playerClass = 0;
         bool alive = true;
         // What moves slowly, looked up every KNOWN_MS
         uint32 knownMs = 0;
@@ -54,6 +55,7 @@ struct Store
     uint32 contactMs = 0;
     TeamReadRules::State state;
     TeamReadRules::Race race;
+    TeamWordsRules::Notes words;  // VA10: what the bot told its team
     // A counted match: the last push that ended without a death, until its price was counted; 0: none
     uint32 failedMs = 0;
     bool pushPaid = false;
@@ -68,8 +70,11 @@ struct Store
     Counted counted;
 };
 
-// The phase of the bot's team as the bot reads it; Even outside a running arena
-TeamReadRules::Phase PhaseOf(PlayerbotAI* botAI);
+// How the bot reads its team's fight now; nullptr outside a running arena
+Store* Of(PlayerbotAI* botAI);
+
+// A person plays it: a client, the test player, or a player whose own AI helps
+bool IsPerson(Player* player);
 
 // A counted match: reads, and counts how the phases go and whether the mates read the same
 void Tick(PlayerbotAI* botAI);

@@ -5,6 +5,7 @@
  */
 
 #include "ReachTargetActions.h"
+#include "Awareness.h"
 #include "CombatRecord.h"
 #include "Event.h"
 #include "HealRules.h"
@@ -29,11 +30,8 @@ namespace
 // margin alone, which the step's height test sends to the path (FP4)
 float FlatReach(Player* bot, Unit* anchor, float distance)
 {
-    float const reach = distance + bot->GetCombatReach() + anchor->GetCombatReach();
-    float const dz = bot->GetPositionZ() - anchor->GetPositionZ();
-    float const flat2 = reach * reach - dz * dz;
-    float const flat = flat2 > 0.0f ? std::sqrt(flat2) : 0.0f;
-    return std::max(flat - sPlayerbotAIConfig.ContactDistance, sPlayerbotAIConfig.ContactDistance);
+    return FightPlaceRules::FlatReach(distance, bot->GetCombatReach() + anchor->GetCombatReach(),
+                                      bot->GetPositionZ() - anchor->GetPositionZ(), sPlayerbotAIConfig.ContactDistance);
 }
 
 // CF.326 (casttrace): PlayerbotAI::CanMove's first refusal, in its order
@@ -68,22 +66,7 @@ std::string_view LayerWhyOf(PlayerbotAI* botAI, std::uint64_t anchor)
         return "unarmed";
     if (store->fightWhyAnchor != anchor)
         return "elsewhere";
-    switch (store->fightWhy)
-    {
-        case FightPlaceRules::Why::Entries:
-            return "entries";
-        case FightPlaceRules::Why::Ended:
-            return "ended";
-        case FightPlaceRules::Why::CannotOrder:
-            return "cannotorder";
-        case FightPlaceRules::Why::Path:
-            return "path";
-        case FightPlaceRules::Why::ForeignMove:
-            return "foreignmove";
-        case FightPlaceRules::Why::ForeignStop:
-            return "foreignstop";
-    }
-    return "?";
+    return FightPlaceRules::WhyWord(store->fightWhy);
 }
 
 // The layer's last sight of the anchor (AnchorInSight): 1 seen, 0 unseen, -1 not asked for this anchor
@@ -295,6 +278,42 @@ bool CastReachTargetSpellAction::isUseful()
 ReachSpellAction::ReachSpellAction(PlayerbotAI* botAI)
     : ReachTargetAction(botAI, "reach spell", botAI->GetRange("spell"))
 {
+}
+
+ReachHoldTargetAction::ReachHoldTargetAction(PlayerbotAI* botAI)
+    : ReachTargetAction(botAI, "reach hold target", botAI->GetRange("spell"))
+{
+    permission = false;
+}
+
+bool ReachHoldTargetAction::isUseful()
+{
+    // The bot stops inside the range, not on its rim
+    constexpr float marginYards = 2.0f;
+    distance = std::max(Awareness::HoldToCome(botAI).reach - marginYards, 0.0f);
+    return ReachTargetAction::isUseful();
+}
+
+bool ReachHoldTargetAction::Execute(Event event)
+{
+    // The turn stays here also when no move was ordered: any lower row would begin the fight without the hold
+    if (ReachTargetAction::Execute(event))
+        return true;
+    switch (refusal)
+    {
+        case Refusal::Map:
+        case Refusal::Range:
+        case Refusal::Mesh:
+        case Refusal::NoLos:
+        case Refusal::Passenger:
+        case Refusal::NoHeight:
+        case Refusal::Here:
+            Awareness::HoldFoundNoWay(botAI);
+            break;
+        default:  // a passing one: the bot cannot move now, or its last move still runs
+            break;
+    }
+    return true;
 }
 
 ReachPartyMemberToHealAction::ReachPartyMemberToHealAction(PlayerbotAI* botAI)

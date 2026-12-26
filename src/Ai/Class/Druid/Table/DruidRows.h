@@ -79,6 +79,10 @@ inline constexpr auto BearReshiftRows =
                    .When(spec::PowerBelow(RESHIFT_POWER_BELOW)));
 inline constexpr auto MoonkinReshiftRow = spec::Rows(Reshift("reshift moonkin form"));
 
+// Move, at its head: a neighbour of the target is held before the fight begins (awareness-5 AX7d2, AX7d3)
+inline constexpr auto HoldFirstRows =
+    spec::Rows(spec::ReachHold(), spec::HoldFirst("hibernate on cc"), spec::HoldFirst("entangling roots on cc"));
+
 // Rotation, at its head, the hold: Cyclone, Hibernate, Entangling Roots on the hold's target
 inline constexpr auto CcRows = spec::Rows(spec::Control("cyclone on cc"), spec::Control("hibernate on cc"),
                                           spec::Control("entangling roots on cc"));

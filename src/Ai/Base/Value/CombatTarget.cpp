@@ -340,16 +340,15 @@ void AddControl(CombatTarget::ControlOn& on, Aura const* aura)
     else if (on.leftMs >= 0 && (left < 0 || left > on.leftMs))
         on.leftMs = left;
 }
+}  // namespace
 
-// Hex on the unit (KC.74), null for none; a unit without a transform aura costs one empty list
-Aura const* CappedHoldOn(Unit const* unit)
+Aura const* CombatTarget::CappedHoldOn(Unit const* unit)
 {
     for (AuraEffect const* effect : unit->GetAuraEffectsByType(SPELL_AURA_TRANSFORM))
         if (GroupClaims::CappedHold(effect->GetSpellInfo()))
             return effect->GetBase();
     return nullptr;
 }
-}  // namespace
 
 CombatTarget::ControlOn CombatTarget::ReadControl(Unit* unit)
 {

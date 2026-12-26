@@ -195,7 +195,7 @@ inline float JudgeBound(float searchBound, float targetYards, float straightYard
 
 // Whether a failed end writes its marks (WT64i): the Stuck row and the place refused for a while (step 2). A quiet
 // order (an errand's sight step: a step toward an object out of sight, whose failure its caller passes over) writes
-// neither, so that its failure refuses no other work at that place
+// none of its own marks; a trip that it takes marks as any trip
 inline bool MarksFailure(bool quiet) { return !quiet; }
 
 // Pathing PA199e: a spawn on the list of unreached spawns (UnreachedSpawns::CauseOf: PA199d's cause word) whose unit
@@ -269,6 +269,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"gather_no_walk", StatusEnd::Outcome::Abandoned},  // a walk a gather stop's entry refuses (professions WPC9)
     {"no_route", StatusEnd::Outcome::Abandoned},
     {"no_start", StatusEnd::Outcome::Abandoned},  // a trip asked where no route starts (pathing PA160)
+    {"shut_in", StatusEnd::Outcome::Abandoned},   // a trip asked where every way out is refused (planner-8 PQ14)
     {"unreachable_poi", StatusEnd::Outcome::Abandoned},
     {"no_answer", StatusEnd::Outcome::Abandoned},
     {"no_service", StatusEnd::Outcome::Abandoned},

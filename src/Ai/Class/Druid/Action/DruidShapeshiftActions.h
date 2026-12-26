@@ -86,8 +86,8 @@ public:
 };
 
 // The bot's form cancelled and cast again (KC.222): every shapeshift frees the bot of its roots and snares that are not
-// crowd control (the core's RemoveAurasByShapeShift). Useful in that form while the mana pays for it; the table's Free
-// row asks when a hold is long and costs the fight
+// crowd control (the core's RemoveAurasByShapeShift). Useful in that form while the mana pays for it and ReshiftRules.h
+// agrees; the table's Free row asks when a hold is long and costs the fight
 class CastReshiftAction : public CastBuffSpellAction
 {
 public:
@@ -103,6 +103,7 @@ public:
 private:
     std::string const actionName;
     uint32 const formAura;
+    uint32 shiftedMs = 0;  // the last one, in getMSTime(); 0: none yet
 };
 
 class CastReshiftCatFormAction : public CastReshiftAction

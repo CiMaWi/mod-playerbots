@@ -14,6 +14,8 @@
 #include "CompanyRules.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "Guild.h"
+#include "GuildMgr.h"
 #include "LadderConfig.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -107,6 +109,19 @@ bool BotKind::RefusesCommand(Player* bot, Player* from)
     std::optional<CompanyRules::Level> const level =
         CompanyRules::CommandLevel(GroupPurposeMgr::WhoIs(bot), from->CanBeGameMaster());
     return level && *level < CompanyRules::Level::Invite;
+}
+
+bool BotKind::LeaderAsksLeave(Player* bot, Player* from, uint32_t type, std::string_view text)
+{
+    if (type != CHAT_MSG_WHISPER || !bot || !from || !bot->GetGuildId() || !sRandomPlayerbotMgr.IsRandomBot(bot))
+        return false;
+
+    std::string_view const prefix = sPlayerbotAIConfig.CommandPrefix;
+    if (!text.starts_with(prefix) || text.substr(prefix.size()) != "guild leave")
+        return false;
+
+    Guild const* guild = sGuildMgr->GetGuildById(bot->GetGuildId());
+    return guild && guild->GetLeaderGUID() == from->GetGUID();
 }
 
 // Who a bot in a group follows as its master (moved here from PlayerbotAI.cpp with groups-2's random-bot rule, GRL1)

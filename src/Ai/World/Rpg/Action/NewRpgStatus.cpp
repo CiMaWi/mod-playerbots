@@ -42,7 +42,6 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "Position.h"
-#include "PursuitRules.h"
 #include "PvpCover.h"
 #include "QuestDef.h"
 #include "QuestFailRecord.h"
@@ -123,17 +122,10 @@ void ProbeIdle(PlayerbotAI* botAI, char const* exit, char const* answer, char co
 bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
 {
     NewRpgInfo& info = botAI->rpgInfo;
-    std::optional<std::vector<uint32>> givenUp;  // read on the first ask
-    std::function<bool(uint32)> const workable = [this, &givenUp](uint32 questId)
-    {
-        if (!givenUp)
-            givenUp = NewRpgInternal::GivenUpQuests(bot);
-        return !QuestFail::IsGivenUp(*givenUp, questId) && HasQuestPlace(questId);
-    };
     // One read of the sickness for the planner hook and the status below: nothing in between casts, applies or removes
     // an aura (logic cost LG9)
     bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
-    Planner::PlannerHook(botAI, bot, sick, workable);
+    Planner::PlannerHook(botAI, bot, sick);
     // Planner PN54: an idle test bot's pass is traced to its exit (ProbeIdle); one compare for any other bot
     bool const probeIdle = TestProbe::On(botAI->testConstraints) && info.GetStatus() == RPG_IDLE;
     // GM orders were taken before the engine ran (TravelOrders::TakeAndApply in PlayerbotAI::UpdateAI)
@@ -190,8 +182,10 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
     {
         case RPG_IDLE:
         {
-            // A test's hold (TestConstraints): a held choice is not made; an order was taken all the same
-            TestConstraints::IdleGate const gate = TestConstraints::GateOf(botAI->testConstraints);
+            // A test's hold (TestConstraints): a held choice is not made; an order was taken all the same, and the
+            // quest it told a held bot to do goes on (Planner::PlannerFree)
+            TestConstraints::IdleGate gate = TestConstraints::GateOf(botAI->testConstraints);
+            gate.planner = Planner::PlannerFree(botAI);
             if (!gate.planner && !gate.status)
             {
                 if (probeIdle)
@@ -210,7 +204,7 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
             // pick lets it only rest
             Planner::IdleStep step;
             if (gate.planner)
-                step = Planner::OnIdle(botAI, bot, workable);
+                step = Planner::OnIdle(botAI, bot);
             char const* const answer = !gate.planner   ? "held"
                                        : step.started  ? "started"
                                        : step.wait     ? "wait"
@@ -277,17 +271,6 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
         {
             if (Planner::StatusOver(botAI, status, info.HasStatusPersisted(statusWanderNpcDuration)))
                 return true;
-            break;
-        }
-        case RPG_DO_QUEST:
-        {
-            // DO_QUEST -> IDLE: a backstop beside the order's give-up clock (PursuitRules.h), a give-up like it
-            // (questing WT35c: its failure row and record). An order is bounded by its own minutes (questing WQ19a)
-            if (!std::get<NewRpgInfo::DoQuest>(info.data).order && info.HasStatusPersisted(statusDoQuestDuration))
-            {
-                RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = Pursuit::TIMEOUT});
-                return true;
-            }
             break;
         }
         case RPG_TRAVEL_FLIGHT:
@@ -742,34 +725,6 @@ bool NewRpgBaseAction::RandomChangeStatus(std::vector<NewRpgStatus> candidateSta
                 }
                 return false;
             }
-            case RPG_DO_QUEST:
-            {
-                std::vector<uint32> availableQuests;
-                std::vector<uint32> const givenUp = NewRpgInternal::GivenUpQuests(bot);
-                for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
-                {
-                    uint32 questId = bot->GetQuestSlotQuestId(slot);
-                    if (QuestFail::IsGivenUp(givenUp, questId))
-                        continue;
-
-                    if (HasQuestPlace(questId))
-                    {
-                        availableQuests.push_back(questId);
-                    }
-                }
-                if (availableQuests.size())
-                {
-                    uint32 questId = availableQuests[urand(0, availableQuests.size() - 1)];
-                    Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
-                    if (quest)
-                    {
-                        RpgStatus::Start(botAI, NewRpgInfo::DoQuest{quest, questId}, "pick");
-                        NewRpgInternal::EndQuestAtStart(botAI, bot);
-                        return true;
-                    }
-                }
-                return false;
-            }
             case RPG_TRAVEL_FLIGHT:
             {
                 uint32 flightMasterEntry = 0;
@@ -867,22 +822,6 @@ bool NewRpgBaseAction::CheckRpgStatusAvailable(NewRpgStatus status)
             return FailedAttempts::NpcWalkCanStart(
                 AI_VALUE(GuidVector, "possible new rpg targets").size(), [this] { return OfferedNpcTargets(); },
                 [this] { return OfferedNpcGiver(); });
-        case RPG_DO_QUEST:
-        {
-            std::vector<uint32> const givenUp = NewRpgInternal::GivenUpQuests(bot);
-            for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
-            {
-                uint32 questId = bot->GetQuestSlotQuestId(slot);
-                if (QuestFail::IsGivenUp(givenUp, questId))
-                    continue;
-
-                if (HasQuestPlace(questId))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
         case RPG_DO_GATHER:
         {
             if (!botAI->HasSkill(SKILL_HERBALISM) && !botAI->HasSkill(SKILL_MINING))

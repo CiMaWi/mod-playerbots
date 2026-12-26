@@ -26,6 +26,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "GuildBankVisit.h"
+#include "GuildOrderBoard.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
@@ -43,9 +44,11 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "ObjectiveTokens.h"
+#include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
+#include "PlannerSubmitKept.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -71,6 +74,7 @@ UpkeepNeeds::VisitKey VisitKeyOf(PlayerbotAI* botAI, Planner::UpkeepIndex const*
     PetStable const* stable = bot->GetPetStable();
     UpkeepNeeds::VisitKey key;
     key.money = bot->GetMoney();
+    key.mountGold = Guilds::OrdersOf(bot->GetGUID().GetCounter())->mountGold;
     key.level = bot->GetLevel();
     key.spells = static_cast<uint32>(bot->GetSpellMap().size());
     key.pet = stable && stable->CurrentPet ? stable->CurrentPet->PetNumber : 0;
@@ -242,7 +246,13 @@ std::shared_ptr<UpkeepNeeds::VisitNeeds const> ErrandNeeds(PlayerbotAI* botAI,
                                       [botAI, &index](UpkeepNeeds::VisitNeeds& fresh)
                                       {
                                           fresh.index = index;
-                                          fresh.snapshot = Planner::FillSnapshot(botAI->GetBot(), 0);
+                                          // Inside a goals submit its snapshot (PlannerSubmitKept.h), read this same
+                                          // call. Its own fields beside FillSnapshot's (the takes, the current goal, a
+                                          // test's hearth) no reader of the needs takes. Its bits must be this index's
+                                          Planner::SubmitKept const* const submit = botAI->planner.submit;
+                                          bool const kept = submit && submit->snapshot.upkeepVersion == index->version;
+                                          fresh.snapshot =
+                                              kept ? submit->snapshot : Planner::FillSnapshot(botAI->GetBot(), 0);
                                           fresh.needs = Planner::ComputeErrandNeeds(botAI, fresh.snapshot, *index);
                                       });
 }

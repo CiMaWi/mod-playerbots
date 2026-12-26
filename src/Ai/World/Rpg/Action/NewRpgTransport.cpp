@@ -1133,9 +1133,9 @@ std::optional<uint32> TravelScanPaceMs(PlayerbotAI* botAI, Player* bot, TravelLe
     HeldTrip const& vesselOff = botAI->GetTravel().VesselOff();
     std::optional<uint32> paceMs;
     if (travel && (travel->trip.offFirst.sinceMs || TravelLegs::PacesFollowers(travel->trip)))
-        paceMs = TransportLegPaceMs(*bot, travel->trip, botAI->GetTactics().GetCheckStaggerMs());
+        paceMs = TransportLegPaceMs(*bot, travel->trip, botAI->GetBotSkill().GetCheckStaggerMs());
     else if (vesselOff.trip.offFirst.sinceMs)
-        paceMs = TransportLegPaceMs(*bot, vesselOff.trip, botAI->GetTactics().GetCheckStaggerMs());
+        paceMs = TransportLegPaceMs(*bot, vesselOff.trip, botAI->GetBotSkill().GetCheckStaggerMs());
     else if (std::optional<uint32> const followMs = FollowAboardPaceMs(botAI, bot, follow))
         paceMs = followMs;
     else if (TravelKeepsOnFoot(botAI))

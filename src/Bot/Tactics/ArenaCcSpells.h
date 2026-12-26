@@ -32,9 +32,10 @@
 
 // G4d: a CC whose aura on the target is another spell's, cast by a script, not an effect of the spell: the cast, its
 // aura (the row's aura, duration and the cc.cast group)
-constexpr std::array<std::pair<uint32, uint32>, 2> CC_SCRIPTED_AURAS = {{
+constexpr std::array<std::pair<uint32, uint32>, 3> CC_SCRIPTED_AURAS = {{
     {49203, 51209},  // hungering cold: a dummy at the death knight, the script casts the freeze (10 s, 10 yd)
     {5246, 20511},   // intimidating shout: spell_warr_intimidating_shout leaves its target only 20511 (8 s, fear)
+    {60192, 60210},  // freezing arrow: a missile that sets the trap object where it lands
 }};
 
 // The DR group a cast counts under (as PvpTestCounters.cpp's GetPvpTestCastGroup). A trap is cast as a summon spell
@@ -148,8 +149,8 @@ inline Aura const* CcTeamBreakableAura(Unit const* unit, Player const* bot)
     return CcTeamBreakableAuras(unit, bot, auras, 1) ? auras[0] : nullptr;
 }
 
-// G4c-b DotGuard: the team's periodic damage (a DoT, a ground effect's ticks) is on the unit, as a player sees its
-// debuffs; once per cc ready refresh, only on the target
+// The team's periodic damage (a DoT, a ground effect's ticks) is on the unit, as a player sees its
+// debuffs; once per choice, for every enemy of the fight
 inline bool CcTeamDotOn(Unit const* unit, Player const* bot)
 {
     static constexpr std::array<AuraType, 3> Types = {SPELL_AURA_PERIODIC_DAMAGE, SPELL_AURA_PERIODIC_DAMAGE_PERCENT,
@@ -246,9 +247,9 @@ inline float ChainJumpYards(SpellInfo const* info)
 }
 }  // namespace CcAreaDetail
 
-// G4c-b AoE guard: the area of a damage spell (an area, cone or chain effect that damages; a channel or ground effect
-// through the spell it triggers, one level): the first such effect's centre with its largest radius. Static data: the
-// caller caches it per action; the radius is the spell's base (talents add a little: the guard's margin).
+// The area of a damage spell (an area, cone or chain effect that damages; a channel or ground effect
+// through the spell it triggers, one level): the first such effect's centre with its largest radius. The radius
+// is the spell's base (talents add a little)
 inline CcSpellArea CcResolveSpellArea(SpellInfo const* info, bool followTrigger = true)
 {
     CcSpellArea area;
@@ -284,34 +285,6 @@ inline CcSpellArea CcResolveSpellArea(SpellInfo const* info, bool followTrigger 
     }
 
     return area;
-}
-
-// The team's loss-of-control CC on the unit as a player sees it (G4c chains: the visible auras, by spell): the one
-// that ends last, its remaining ms, how long it is up (G4c-b: the opponent memory's dispel timing) and DR group; false
-// when none of the team's (an enemy's or a neutral stun, or no CC). A walk over the unit's auras: cc ready calls it
-// once per refresh, only on a controlled CC target.
-inline bool CcTeamControlAura(Unit const* unit, Player const* bot, uint32& remainingMs, uint32& elapsedMs, uint8& group)
-{
-    bool found = false;
-    remainingMs = 0;
-    elapsedMs = 0;
-    group = 0;
-    for (auto const& [spellId, application] : unit->GetAppliedAuras())
-    {
-        Aura const* const aura = application->GetBase();
-        uint8 const auraGroup = static_cast<uint8>(CcAuraGroup(aura));
-        int32 const leftMs = aura->GetDuration();
-        if (!CcGroupLosesControl(auraGroup) || leftMs <= 0 || (found && static_cast<uint32>(leftMs) <= remainingMs) ||
-            !CcTeamCaster(aura->GetCaster(), bot))
-            continue;
-
-        found = true;
-        remainingMs = static_cast<uint32>(leftMs);
-        elapsedMs = static_cast<uint32>(std::max<int32>(aura->GetMaxDuration() - leftMs, 0));
-        group = auraGroup;
-    }
-
-    return found;
 }
 
 // A teammate's cast bar shows a CC (a CC DR group) aimed at the target: pending, so nobody casts over it (DT.1).
@@ -387,8 +360,7 @@ inline CcRowMask BuildCcBotTable(uint8 playerClass, Knows const& knows, std::arr
 }
 
 // The unit is controlled as a player sees it (stunned, incapacitated, asleep, cyclone, banished, feared,
-// polymorphed): no CC of the team goes on top of it unless the team's own CC and the bot chains (G4c), and the moon
-// counts as held (G1b-c)
+// polymorphed): no CC of the team goes on top of it, and the moon counts as held (G1b-c)
 inline bool CcUnitControlled(Unit const* unit) { return unit->HasUnitState(UNIT_STATE_CONTROLLED); }
 
 #endif

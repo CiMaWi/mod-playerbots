@@ -35,13 +35,11 @@ inline constexpr auto ProtSurviveRows = spec::Rows(
     spec::Defensive("divine shield", HealthTier::Critical).When(spec::Solo()));
 
 // Heal (KC.228, PAL-13): the bot's own heal at low health: the instant Flash of Light on The Art of War, Holy Light,
-// Flash of Light where Holy Light cannot be paid
-inline constexpr auto SelfHealRows =
-    // The proc is asked by trigger (a timed aura): Has("the art of war") also finds the passive talent
-    spec::Rows(
-        spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self).When(spec::Trigger("the art of war")),
-        spec::Heal("holy light", HealthTier::Low, spec::HealScope::Self),
-        spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self));
+// Flash of Light where Holy Light cannot be paid. The trigger passes over the talent's passive aura of the same name
+inline constexpr auto SelfHealRows = spec::Rows(
+    spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self).When(spec::Trigger("the art of war")),
+    spec::Heal("holy light", HealthTier::Low, spec::HealScope::Self),
+    spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self));
 
 // Protection's self-heal: the same, only solo (a grouped tank has a healer and does not stand in a 2.5 s cast)
 inline constexpr auto SoloSelfHealRows =
@@ -66,8 +64,10 @@ inline constexpr auto CureRows =
 
 // Dispel, after the cures: Hand of Freedom on a party member whose movement is impaired; the trigger picks the target,
 // since the dispel pick reads Magic only and many roots are not magic (KC.235). The bot's own root is FleeMoveRows'
-inline constexpr auto FreedomRows = spec::Rows(
-    spec::Dispel("hand of freedom on party", DispelOn::Party, DispelType::Magic).Instead("hand of freedom on party"));
+inline constexpr auto FreedomRows =
+    spec::Rows(spec::Dispel("hand of freedom on party", DispelOn::Party, DispelType::Magic)
+                   .Instead("hand of freedom on party")
+                   .Frees(spec::MechanicMask(spec::Mechanic::Root, spec::Mechanic::Snare)));
 
 // Interrupt: Hammer of Justice on a cast and on an enemy healer
 inline constexpr auto InterruptRows = spec::Rows(
@@ -86,6 +86,9 @@ inline constexpr auto SnareRows =
 
 // Option "bthreat": Righteous Fury
 inline constexpr auto ThreatRows = spec::Rows(spec::Renewal("righteous fury", Subject::Self).Option("bthreat"));
+
+// Move, at its head: a neighbour of the target is held before the fight begins (awareness-5 AX7d2, AX7d3)
+inline constexpr auto HoldFirstRows = spec::Rows(spec::ReachHold(), spec::HoldFirst("repentance"));
 
 // The hold (KC.229): Repentance, then Turn Evil, on the hold's target (`cc target`); Repentance first, it holds
 // without a flight, and a paladin without the talent plays Turn Evil. Then Divine Plea while mana is not high. Holy
@@ -148,7 +151,9 @@ inline constexpr spec::Row HealerDpsJudgementOfLight =
 inline constexpr spec::Row HealerDpsConsecration =
     spec::Spender("consecration").When(spec::Trigger("healer should attack"), DamageManaLine).Option("healer dps");
 inline constexpr spec::Row HealerDpsExorcism =
-    spec::Spender("exorcism").When(spec::Trigger("healer should attack"), DamageManaLine).Option("healer dps");
+    spec::Spender("exorcism")
+        .When(spec::Trigger("healer should attack"), DamageManaLine, spec::Trigger("mana to spare"))
+        .Option("healer dps");
 
 // Flight (awareness AS12b, AS.28): Hand of Freedom frees the bot itself from a root or slow (CF.192); Hammer of Justice
 // on a chaser

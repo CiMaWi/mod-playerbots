@@ -63,6 +63,7 @@ Facts AnyFacts(Random& random)
     facts.healed = Chance(random, 0.5f) ? 0.0f : Between(random, 0.0f, 1.0f);
     facts.mates = Chance(random, 0.5f) ? 0 : Whole(random, 9);
     facts.healer = Chance(random, 0.3f);
+    facts.immune = facts.healer && Chance(random, 0.3f);
     facts.tough = facts.health * Between(random, 0.5f, 3.0f);
     facts.burst = Chance(random, 0.3f);
     facts.human = Chance(random, 0.1f);
@@ -163,6 +164,7 @@ bool NoWayAcross(Weights const& weights)
         far.human = Chance(random, 0.5f);
         far.healer = Chance(random, 0.5f);
         near.healer = far.healer;
+        near.immune = far.immune = far.healer && Chance(random, 0.5f);
         for (int current : {NONE, 0, 1})
             if (PickOf({near, far}, current, weights) != 0)
                 return false;
@@ -339,6 +341,18 @@ void Examples()
     wished[1].tough = 2.4f;
     WishBeforeTaste(wished);
     Check(Pick(wished, 0, true, LONG_HELD).index == 1, "the human's wish before the bot's own taste");
+    wished[1].healer = wished[1].immune = true;
+    WishBeforeTaste(wished);
+    Check(Pick(wished, 0, true, LONG_HELD).index == 1, "also at a healer who has an immunity");
+    std::array<Facts, 2> alone{};
+    alone[0].unit = 1;
+    alone[0].healer = alone[0].immune = true;
+    alone[1].unit = 2;
+    alone[1].human = true;
+    alone[1].reachS = REACH_TOP_S;
+    WishBeforeTaste(alone);
+    Check(!alone[1].healer && Pick(alone, 0, true, LONG_HELD).index == 0,
+          "beside no other healer the wish does not lead across the field either");
     wished[1].reachS = REACH_TOP_S;
     Check(Pick(wished, 0, true, LONG_HELD).index == 0, "but not across the field");
     facts = {};
@@ -347,6 +361,8 @@ void Examples()
     facts = {};
     facts.healer = true;
     wins(facts, plain, "the healer");
+    facts.immune = true;
+    wins(plain, facts, "another one before a healer who has an immunity");
     facts = {};
     facts.tough = 0.8f;
     wins(facts, plain, "the one with less health and armour to get through");

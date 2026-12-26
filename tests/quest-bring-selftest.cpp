@@ -19,9 +19,11 @@
 #include <string>
 #include <vector>
 
+#include "QuestCallRules.h"
 #include "QuestExecRules.h"
 #include "QuestFetchRules.h"
 #include "QuestFields.h"
+#include "QuestPlaceFixture.h"
 
 using namespace Planner;
 using namespace Planner::QuestExec;
@@ -168,20 +170,17 @@ QuestGather Gather()
 
 QuestObjective const& Of(QuestIndex const& index, std::uint32_t quest) { return index.Find(quest)->objectives[0]; }
 
-Step StepOf(QuestIndex const& index, std::uint32_t quest, std::uint8_t team = ALLIANCE)
+QuestPlaceFixture::Found StepOf(QuestIndex const& index, std::uint32_t quest, std::uint8_t team = ALLIANCE)
 {
-    return Next(
-        *index.Find(quest), {true, false}, [](std::int32_t) { return true; }, MAP, 0.0f, 0.0f, team,
-        [](std::uint16_t) { return true; }, {}, {}, [](std::vector<Candidate> const&) { return -1; });
+    return QuestPlaceFixture::Nearest(*index.Find(quest), [](std::int32_t) { return true; }, MAP, 0.0f, 0.0f, team);
 }
 
 bool Brings(QuestIndex const& index, std::uint32_t quest, BringHow how, std::uint32_t via, float x)
 {
     QuestObjective const& objective = Of(index, quest);
-    Step const step = StepOf(index, quest);
+    QuestPlaceFixture::Found const step = StepOf(index, quest);
     return objective.bring.how == how && objective.bring.entries == std::vector<std::uint32_t>{via} &&
-           WorkOf(objective) == Work::Bring && step.act == Act::Work && step.work == Work::Bring && step.place &&
-           step.place->x == x;
+           WorkOf(objective) == Work::Bring && step.works && step.work == Work::Bring && step.place->x == x;
 }
 
 void Acts(QuestIndex const& index)
@@ -190,7 +189,7 @@ void Acts(QuestIndex const& index)
     Check(
         Of(index, Q_KILL).seekObjects == std::vector<std::uint32_t>{HIDDEN + Q_KILL} && Of(index, Q_KILL).seek.empty(),
         "the container is what the look seeks first");
-    Check(StepOf(index, Q_KILL, HORDE).act == Act::NoPlace, "no place for the side that cannot attack the creature");
+    Check(!StepOf(index, Q_KILL, HORDE).works, "no place for the side that cannot attack the creature");
     Check(Brings(index, Q_CLICK, BringHow::Object, VIA + Q_CLICK, 200.0f), "a click goes before a kill");
     Check(Of(index, Q_CLICK).seek == std::vector<std::uint32_t>{HIDDEN + Q_CLICK}, "the creature it brings is sought");
     Check(Brings(index, Q_NEAR, BringHow::Near, VIA + Q_NEAR, 3010.0f) && Of(index, Q_NEAR).areas.size() == 1,
@@ -215,7 +214,7 @@ void Unchanged(QuestIndex const& index)
               Of(index, Q_SPAWNED).seek == std::vector<std::uint32_t>{HIDDEN},
           "an item with a spawned source is looted there");
     for (std::uint32_t const id : {Q_UNKNOWN, Q_OTHER, Q_NOPLACE})
-        Check(StepOf(index, id).act == Act::Refused && StepOf(index, id).work == Work::Item,
+        Check(StepOf(index, id).refused && StepOf(index, id).work == Work::Item,
               "no known act, another quest's or one without a place: refused as before, quest " + std::to_string(id));
 }
 
@@ -338,9 +337,7 @@ void Items()
             return QuestFetch::IsFetch(slot) ? QuestFetch::ToFetch(made, slot, slot == FIRST ? first : second, log)
                                              : log(slot);
         };
-        return Next(
-            made, {true, false}, open, MAP, 0.0f, 0.0f, ALLIANCE, [](std::uint16_t) { return true; }, {}, {},
-            [](std::vector<Candidate> const&) { return -1; });
+        return QuestPlaceFixture::Nearest(made, open, MAP, 0.0f, 0.0f, ALLIANCE);
     };
     Check(stepWith(false, false).work == Work::Loot && stepWith(true, false).work == Work::Loot &&
               stepWith(true, false).place->x == 900.0f && stepWith(false, true).place->x == 100.0f,
@@ -359,8 +356,30 @@ void Items()
     Check(packed.bring.how == BringHow::Make && packed.bring.opens && packed.bring.parts.empty() &&
               StepOf(index, 3).place->x == 1000.0f,
           "a package the quest gives is opened where it is taken");
-    Check(StepOf(index, 4).act == Act::Refused && index.Find(4)->objectives.size() == 1,
+    Check(StepOf(index, 4).refused && index.Find(4)->objectives.size() == 1,
           "an item whose part has no place stays refused");
+}
+// Questing-coverage: each called quest keeps its own time and refusal
+void Calls()
+{
+    namespace QC = Planner::QuestCalls;
+    QC::Memo calls;
+    std::uint32_t const at = 100000;
+    QC::Note(calls, 1, at, true);
+    QC::Note(calls, 2, at + 3000, true);
+    Check(!QC::Due(calls, 1, at + 6000) && !QC::Due(calls, 2, at + 6000),
+          "two refused calls are not due again at once");
+    Check(!QC::Due(calls, 1, at + QC::AGAIN_MS - 1) && QC::Due(calls, 1, at + QC::AGAIN_MS),
+          "the first is due again after 60 s");
+    Check(!QC::Due(calls, 2, at + QC::AGAIN_MS + 2999) && QC::Due(calls, 2, at + QC::AGAIN_MS + 3000),
+          "the second is due again after its own 60 s");
+    QC::Note(calls, 3, at, false);
+    QC::Note(calls, 4, at + 1000, false);
+    Check(QC::Awaits(calls, 3, at + 2000) && QC::Awaits(calls, 4, at + 2000),
+          "a call awaited for one quest survives the call for a second");
+    Check(QC::Awaits(calls, 0, at + 2000) && !QC::Awaits(calls, 1, at + 2000),
+          "any call awaited; a refused one is not");
+    Check(!QC::Awaits(calls, 4, at + 1000 + QC::AGAIN_MS), "a call is awaited for 60 s");
 }
 }  // namespace
 
@@ -372,6 +391,7 @@ int main()
     Unchanged(index);
     Seeks(index);
     Turns();
+    Calls();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

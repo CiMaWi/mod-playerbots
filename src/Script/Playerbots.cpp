@@ -16,7 +16,6 @@
 #include "AuctionReference.h"
 #include "Awareness.h"
 #include "BankMailState.h"
-#include "BattleGroundTactics.h"
 #include "BattlefieldScript.h"
 #include "BotArenaTeams.h"
 #include "BotCircleMgr.h"
@@ -59,7 +58,6 @@
 #include "GroupPurposeMgr.h"
 #include "GuildBankStore.h"
 #include "GuildBook.h"
-#include "GuildTaskMgr.h"
 #include "HiddenMemory.h"
 #include "ItemUseIndex.h"
 #include "KeptTeams.h"
@@ -609,7 +607,6 @@ public:
 
     void OnPlayerCreatureKillCredit(Player* player, Creature* killed) override
     {
-        GuildTaskMgr::instance().CheckKillTask(player, killed);
         StoreLootAction::HandOffKeyClaim(killed);
         // The bot's own kill (its pet's, its totem's, a tapped one: the hook fires for the loot recipient) enters its
         // loot list at once (WT44): found only by the "often" scan, the corpse lay out of reach when a trip or the
@@ -1296,41 +1293,6 @@ class PlayerBotsBGScript : public BGScript
 public:
     PlayerBotsBGScript() : BGScript("PlayerBotsBGScript") {}
 
-    void OnBattlegroundStart(Battleground* bg) override
-    {
-        BGStrategyData data;
-        BattlegroundTypeId bgType = bg->GetBgTypeID();
-        if (bgType == BATTLEGROUND_RB)  // a random-queue game: the rolled map
-            bgType = bg->GetBgTypeID(true);
-
-        switch (bgType)
-        {
-            case BATTLEGROUND_WS:
-                data.allianceStrategy = urand(0, WS_STRATEGY_MAX - 1);
-                data.hordeStrategy = urand(0, WS_STRATEGY_MAX - 1);
-                break;
-            case BATTLEGROUND_AB:
-                data.allianceStrategy = urand(0, AB_STRATEGY_MAX - 1);
-                data.hordeStrategy = urand(0, AB_STRATEGY_MAX - 1);
-                break;
-            case BATTLEGROUND_AV:
-                data.allianceStrategy = urand(0, AV_STRATEGY_MAX - 1);
-                data.hordeStrategy = urand(0, AV_STRATEGY_MAX - 1);
-                break;
-            case BATTLEGROUND_EY:
-                data.allianceStrategy = urand(0, EY_STRATEGY_MAX - 1);
-                data.hordeStrategy = urand(0, EY_STRATEGY_MAX - 1);
-                break;
-            default:
-                break;
-        }
-
-        BGTactics::SetBotStrategies(bg->GetInstanceID(), data);
-        // Rounds against the old play spread by these draws
-        LOG_INFO("playerbots", "Battleground {} instance {}: old play's strategy alliance {}, horde {}", uint32(bgType),
-                 bg->GetInstanceID(), data.allianceStrategy, data.hordeStrategy);
-    }
-
     // World thread, after all maps
     void OnBattlegroundUpdate(Battleground* bg, uint32 /*diff*/) override { SidePlans::Update(bg); }
 
@@ -1354,10 +1316,9 @@ public:
     void OnBattlegroundEnd(Battleground* bg, TeamId winnerTeam) override
     {
         SidePlans::End(bg->GetInstanceID());
-        BGTactics::ClearBotStrategies(bg->GetInstanceID());
-        MatchLog::OnEnd(bg, winnerTeam);   // Map thread: an arena's record
+        MatchLog::OnEnd(bg, winnerTeam);               // Map thread: an arena's record
         BotArenaTeams::QueueMatchEnd(bg, winnerTeam);  // Map thread: the bots' losses in their arena teams
-        PvpTestShop::QueueMatchEnd(bg);     // Map thread: a rated arena's players get a buy check on the world thread
+        PvpTestShop::QueueMatchEnd(bg);    // Map thread: a rated arena's players get a buy check on the world thread
         BotProfileMgr::QueueMatchEnd(bg);  // Map thread: the bots' skill growth (Playerbots.Skill.Growth.Enable)
     }
 
@@ -1405,6 +1366,7 @@ void AddSC_acquaintance();
 void AddSC_match_log();
 void AddSC_match_trace();
 void AddSC_combat_record();
+void AddSC_arena_recruit();
 void AddSC_matchmaker();
 void AddSC_natural_trace();
 void AddSC_population();
@@ -1455,6 +1417,7 @@ void AddPlayerbotsScripts()
     AddSC_match_log();
     AddSC_match_trace();
     AddSC_combat_record();
+    AddSC_arena_recruit();
     AddSC_matchmaker();
     AddSC_natural_trace();
     AddSC_population();

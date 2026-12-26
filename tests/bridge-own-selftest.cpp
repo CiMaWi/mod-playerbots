@@ -142,6 +142,14 @@ void RecipeChecks()
     RecipeItems(NameKey("Heavy Linen Bandage"), Crafts(false, true, false), Bandages(), items);
     Check(items.size() == 1 && IsRow(items[0], L::ROW_OWN_RECIPE) && items[0].name == "Heavy Linen Bandage",
           "an item asked by its whole name: its recipe only, not the shorter item it holds");
+    std::vector<BotRecipe> stocked = Bandages();
+    for (BotRecipe& recipe : stocked)
+        recipe.materials = "2 Linen Cloth";
+    RecipeItems(NameKey("Heavy Linen Bandage"), Crafts(false, true, false), stocked, items);
+    bool const told = items.size() == 1 && Holds(items[0].text, "one cast takes 2 Linen Cloth");
+    RecipeItems(NameKey("first aid"), Crafts(false, true, false), stocked, items);
+    Check(told && items.size() == 3 && !Holds(items[1].text, "one cast takes"),
+          "materials: told of a thing asked by name, not of a craft's list");
     RecipeItems(NameKey("Heavy Linen Bandage"), Crafts(false, true, false), {Bandages()[0]}, items);
     Check(items.size() == 1 && IsRow(items[0], L::ROW_OWN_NONE),
           "an item not known by its name: none, though a shorter item of the name is known");

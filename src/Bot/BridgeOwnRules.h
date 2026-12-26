@@ -118,8 +118,11 @@ inline void RecipeItems(std::string const& key, std::vector<CraftFact> const& cr
         if (!wanted || !room() || std::find(seen.begin(), seen.end(), recipe.itemName) != seen.end())
             continue;
         seen.push_back(recipe.itemName);
-        items.push_back(OwnLine(L::ROW_OWN_RECIPE, recipe.itemName,
-                                recipe.itemName + L::LOOKUP_SEP + L::OWN_MADE_WITH + recipe.craft + L::LOOKUP_END));
+        std::string text = recipe.itemName + L::LOOKUP_SEP + L::OWN_MADE_WITH + recipe.craft;
+        // Guilds WGU6g: a thing asked by name is told with its materials
+        if (!all && !asked && !recipe.materials.empty())
+            text += L::OWN_CAST_TAKES + recipe.materials;
+        items.push_back(OwnLine(L::ROW_OWN_RECIPE, recipe.itemName, text + L::LOOKUP_END));
     }
     if (items.empty())
         items.push_back(OwnLine(L::ROW_OWN_NONE, L::ROW_OWN_NONE, L::OWN_NO_RECIPE));

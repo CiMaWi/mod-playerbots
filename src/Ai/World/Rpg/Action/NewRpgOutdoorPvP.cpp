@@ -230,6 +230,17 @@ bool StandardIsDue(PlayerbotAI* botAI, Visit const& data, Objectives::AreaRow co
     return row.work == Objectives::Work::Plant && !data.single && !data.noStandard &&
            Objectives::StandardDue(Seen(botAI, row), static_cast<uint8>(botAI->GetBot()->GetTeamId()));
 }
+
+// The visit's point has become the side's. One that was so before the bot worked there is no result of its own
+void CountPoint(PlayerbotAI* botAI, Visit& data, Objectives::AreaRow const& row)
+{
+    if (data.point >= row.points.size() || !data.workedMs)
+        return;
+    data.workedMs = 0;
+    ++data.taken;
+    ++botAI->objectiveMemory.results;
+    Note(botAI->GetBot(), data, "taken", row.points[data.point].word, data.taken);
+}
 }  // namespace
 
 bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
@@ -282,6 +293,7 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
             RpgStatus::End(botAI, verdict.outcome, {.word = verdict.word});
             return true;
         case Objectives::Step::Next:
+            CountPoint(botAI, data, row);
             // The bar is read live, whether both points are held only from the board: a visit that went on by the old
             // board would leave without the standard
             if (row.work == Objectives::Work::Plant)
@@ -290,13 +302,6 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
                 if (getMSTimeDiff(data.settleMs, now) < SETTLE_MS)
                     return ForceToWait(LOOK_MS);
                 data.settleMs = data.standardMs = 0;
-            }
-            // A point that was the side's before the bot worked there is no result of its own
-            if (data.workedMs)
-            {
-                ++data.taken;
-                ++botAI->objectiveMemory.results;
-                Note(bot, data, "taken", row.points[data.point].word, data.taken);
             }
             data.tried |= static_cast<uint8>(1u << data.point);
             data.lostWays = 0;
@@ -680,6 +685,7 @@ bool NewRpgOutdoorPvpAction::Take(Visit& data, uint32 now)
         if (bot->IsNonMeleeSpellCast(false, false, true) || getMSTimeDiff(data.actedMs, now) < ACT_AGAIN_MS)
             return true;
         data.actedMs = 0;
+        data.triedMs = now;
         return ++data.tries < TAKE_TRIES || passOver();
     }
     switch (Approach(data.load, LOAD_REACH_YARDS))
@@ -793,6 +799,9 @@ Objectives::StandardVerdict NewRpgOutdoorPvpAction::WatchStandard(PlayerbotAI* b
     Objectives::StandardVerdict const verdict = Objectives::JudgeStandard(facts);
     if (static_cast<uint8>(verdict.step) != data.standard)
     {
+        // Due means that both points are held: the board may say so before the visit has read the bar of its own
+        if (verdict.step == Objectives::StandardStep::Fetch)
+            CountPoint(botAI, data, row);
         data.standard = static_cast<uint8>(verdict.step);
         data.setOutMs = now;
         data.giverMs = 0;
@@ -899,14 +908,17 @@ Objectives::TownVerdict NewRpgOutdoorPvpAction::WatchTown(PlayerbotAI* botAI, Vi
     Objectives::TownFacts facts;
     facts.side = static_cast<uint8>(bot->GetTeamId());
     facts.state = Seen(botAI, row);
-    // What the last click did, by the zone's signs
-    if (data.site < facts.state.roosts.size() && data.actedMs)
+    // What the last click did, by the zone's signs. They may change just after Take has given it up; later than that
+    // somebody else did it
+    bool const clicked = data.actedMs || (data.triedMs && getMSTimeDiff(data.triedMs, now) < ACT_AGAIN_MS);
+    if (data.site < facts.state.roosts.size() && clicked)
     {
         Objectives::Roost const sign = facts.state.roosts[data.site];
         TownStep const step = static_cast<TownStep>(data.town);
-        if (step == TownStep::Build && sign == Objectives::ReadyRoost(facts.side))
+        bool const did = Objectives::ClickDidIt(step, sign, facts.side);
+        if (did && step == TownStep::Build)
             Note(bot, data, "built", "roost", data.site);
-        else if (step == TownStep::Burn && sign != Objectives::ReadyRoost(1 - facts.side))
+        else if (did)
         {
             ++data.taken;
             ++botAI->objectiveMemory.results;
@@ -949,7 +961,7 @@ Objectives::TownVerdict NewRpgOutdoorPvpAction::WatchTown(PlayerbotAI* botAI, Vi
         data.setOutMs = now;
         data.load.Clear();
         data.passed = {};
-        data.actedMs = data.settleMs = 0;
+        data.actedMs = data.triedMs = data.settleMs = 0;
         data.tries = 0;
         data.point = Visit::NO_POINT;
         data.inside = false;
@@ -1012,7 +1024,7 @@ std::optional<bool> NewRpgOutdoorPvpAction::WorkTown(Visit& data, Objectives::Ar
         auto const object = std::find_if(objects.begin(), objects.end(), usable);
         if (object == objects.end())
         {
-            // The signs may be a moment behind the objects
+            // The signs and the objects may be a moment apart
             data.settleMs = data.settleMs ? data.settleMs : now;
             if (getMSTimeDiff(data.settleMs, now) < SETTLE_MS)
                 return ForceToWait(LOOK_MS);
@@ -1200,7 +1212,11 @@ void NewRpgOutdoorPvpAction::OnDeath(Player* player)
 {
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
     Visit* const data = botAI ? VisitOf(botAI) : nullptr;
-    if (!data || !data->arrivedMs || data->deaths == std::numeric_limits<uint8>::max())
+    if (!data)
+        return;
+    // A click the death broke off: what changes there from now on is somebody else's doing
+    data->actedMs = data->triedMs = 0;
+    if (!data->arrivedMs || data->deaths == std::numeric_limits<uint8>::max())
         return;
     // A carrier's place is its whole zone: it can be met anywhere on its way
     Objectives::AreaRow const& row = Objectives::RowOf(data->area);
@@ -1213,6 +1229,23 @@ void NewRpgOutdoorPvpAction::OnDeath(Player* player)
 bool NewRpgOutdoorPvpAction::KeepsOnFoot(PlayerbotAI* botAI)
 {
     Visit const* const data = VisitOf(botAI);
-    return data && data->area < Objectives::Area::Count &&
-           Inside(botAI->GetBot(), Objectives::RowOf(data->area), data->point, INSIDE_SHARE);
+    if (!data || data->area >= Objectives::Area::Count)
+        return false;
+    Player* const bot = botAI->GetBot();
+    Objectives::AreaRow const& row = Objectives::RowOf(data->area);
+    // At a giver and at what it opens the bot is on foot: mounting again each time it got off, it would never come to
+    // ask or to open. Only there: after a death the way back is ridden
+    if (data->giverMs && Fetches(*data))
+    {
+        if (bot->GetMapId() == data->giver.GetMapId() && bot->GetExactDist(data->giver) <= GIVER_SEARCH_YARDS)
+            return true;
+    }
+    else if (data->giverMs && data->standard == static_cast<uint8>(Objectives::StandardStep::Fetch))
+    {
+        Objectives::Standard const& own = row.standards[bot->GetTeamId()];
+        if (bot->GetMapId() == row.map && bot->GetExactDist(own.x, own.y, own.z) <= GIVER_SEARCH_YARDS)
+            return true;
+    }
+    GameObject* const load = data->load ? botAI->GetGameObject(data->load) : nullptr;
+    return (load && bot->GetExactDist(load) <= SITE_SEARCH_YARDS) || Inside(bot, row, data->point, INSIDE_SHARE);
 }

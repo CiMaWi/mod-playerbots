@@ -13,11 +13,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "QuestIndex.h"
-#include "QuestPlaceRules.h"
 
 // What the quest executor does next (questing WT35a, PLAN 3.2): one step function over the bot's quest log, the
 // index's places, the capability table and the places tried in this run. The log is the state: the function keeps
@@ -34,6 +34,16 @@ constexpr std::uint32_t GIVER_HELD_MS = 15 * 1000;
 // Whether the giver last tried is still the bot's giver, however far its way leads (pathing-2 PB13d): the way round a
 // ramp led the bot out of the search's distance, so its trip took it back, and the giver was in reach again
 inline bool GiverHeld(std::uint32_t lastTryMs, std::uint32_t nowMs) { return nowMs - lastTryMs <= GIVER_HELD_MS; }
+
+// The time on the bot's giver at this try, its give-up's clock: the sum of the stretches between the tries, a pause
+// past the hold starting it over. A stretch in which the bot opened loot adds nothing (planner PQ1): loot outranks the
+// walk and the talk, so a bot that loots all along would be given up on a giver it never got a turn for
+inline std::uint32_t GiverSpent(std::uint32_t spentMs, std::uint32_t lastTryMs, std::uint32_t nowMs, bool openedLoot)
+{
+    if (!GiverHeld(lastTryMs, nowMs))
+        return 0;
+    return openedLoot ? spentMs : spentMs + (nowMs - lastTryMs);
+}
 
 // Takes into best (giver, yards) the nearest of the list's givers that offers something, over what best already holds
 // (questing-3 QT11). yardsTo answers none for a giver out of the question; offers, the dear check, is asked right after
@@ -174,6 +184,24 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
     }
 }
 
+// Whether awareness judges the target of a work as a foe: not one the work only talks to or uses something on,
+// unless it is hostile, already fights the bot or the work ends in a fight with it
+inline bool JudgesFight(Work work, bool hostile, bool fighting, bool beaten)
+{
+    return hostile || fighting || beaten || (work != Work::Talk && work != Work::Use && work != Work::Cast);
+}
+
+// Whether the work ends in a fight with the creature of this entry: a use that wants it dead or weakened (`weakPct`,
+// UseSpell's), or a foe of a script's act
+inline bool Beaten(QuestObjective const& objective, QuestUseRule const* rule, std::uint8_t weakPct, std::uint32_t entry)
+{
+    return weakPct || (rule && (rule->kind == UseKind::UnitDead || rule->mustBeDead)) ||
+           std::find(objective.act.foes.begin(), objective.act.foes.end(), entry) != objective.act.foes.end();
+}
+
+// Whether a look that holds no target counts as an empty one: not when it left one by judgment
+inline bool EmptyLookCounts(bool look, bool held) { return look && !held; }
+
 // Whether the executor refuses an objective of this work: a row it does not do, or a talk whose option the gather
 // could not tell (WT35f)
 inline bool Refuses(QuestObjective const& objective, Work work)
@@ -300,15 +328,11 @@ inline QuestObjective const& ObjectiveAt(QuestRecord const& quest, std::uint32_t
     return i < quest.objectives.size() ? quest.objectives[i] : quest.eventUse;
 }
 
+// Whether the executor refuses a quest
 enum class Act : std::uint8_t
 {
-    Work,      // work this objective at this place
-    TurnIn,    // every objective is met
-    Refused,   // an open objective has no capability row: the order ends with its refusal word
-    NoPlace,   // no open objective has a usable place on this map
-    NoTarget,  // every place of the open objectives was tried in this run without a target
-    Done,      // the quest is not in the log
-    NoEnder    // WT35h: complete, and every ender on this map the bot can use was tried in this run
+    Refused,  // an open objective has no capability row
+    Done      // it refuses nothing
 };
 
 struct Step
@@ -316,48 +340,22 @@ struct Step
     Act act{Act::Done};
     Work work{Work::Count};
     std::uint32_t objective{0};  // index in QuestRecord::objectives
-    std::uint32_t area{0};       // index in that objective's areas
-    AreaPoint const* place{nullptr};
-
-    bool operator==(Step const& other) const
-    {
-        return act == other.act && work == other.work && objective == other.objective && area == other.area;
-    }
 };
 
-// A place of the run, by its objective and area; the places tried are kept only while the run lasts
+// An objective of a quest as one key: the need the executor works (area 0: an order's place is the field, not one of
+// the objective's areas)
 using PlaceKey = std::uint16_t;
 constexpr PlaceKey Key(std::uint32_t objective, std::uint32_t area)
 {
     return static_cast<PlaceKey>((objective << 8) | (area & 0xFFu));
 }
-constexpr PlaceKey KeyOf(Step const& step) { return Key(step.objective, step.area); }
 constexpr std::uint32_t ObjectiveOf(PlaceKey key) { return static_cast<std::uint32_t>(key >> 8); }
 
-inline bool WasTried(std::vector<PlaceKey> const& tried, PlaceKey key)
-{
-    return std::find(tried.begin(), tried.end(), key) != tried.end();
-}
-
-// What the log says of the quest as a whole
-struct LogState
-{
-    bool inLog{false};
-    bool complete{false};
-};
-
-// A place the run may go to next
-struct Candidate
-{
-    std::uint32_t objective{0};
-    std::uint32_t area{0};
-    AreaPoint const* place{nullptr};
-    float yards{0.0f};  // from the bot, in the plane
-};
-
-// The refusal at an order's start, before any walk: an event or an open objective the executor has no interaction
-// for (Act::Refused with its work and objective), else Act::Done. `open` as Next's. WT36a: the quest feed asks it
-// with every objective open (MarkRefusals), so a quest the executor would refuse is never offered
+// The refusal of a quest: an event or an open objective the executor has no interaction for (Act::Refused with its
+// work and objective), else Act::Done. `open(poiIndex)`: whether the objective in that quest-log slot still needs
+// progress; open(POI_NONE): whether the quest's exploration or event has not happened yet (one flag in the log for
+// both). WT36a: the quest feed asks it with every objective open (MarkRefusals), so a quest the executor would refuse
+// is never offered
 template <typename Open>
 Step StartRefusal(QuestRecord const& quest, std::uint8_t team, Open open)
 {
@@ -378,7 +376,7 @@ Step StartRefusal(QuestRecord const& quest, std::uint8_t team, Open open)
 }
 
 // WT36a: the first refusal of a quest for a side, every objective open but the items the quest's taking gives
-// (QuestObjective::given): what the order's start would end it with
+// (QuestObjective::given)
 inline Step FirstRefusal(QuestRecord const& quest, std::uint8_t team)
 {
     return StartRefusal(quest, team,
@@ -421,131 +419,6 @@ inline bool AsksItemsOnly(QuestRecord const& quest)
     return (refused || quest.impossible == ITEMS_CAUSE) && quest.event == QuestEvent::None &&
            std::all_of(quest.objectives.begin(), quest.objectives.end(), [](QuestObjective const& objective)
                        { return objective.kind == ObjectiveKind::Item || objective.kind == ObjectiveKind::Turnin; });
-}
-
-// The next step. `open(poiIndex)` says whether the objective in that quest-log slot still needs progress, and
-// open(POI_NONE) whether the quest's exploration or event has not happened yet (one flag in the log for both);
-// `hasSkill(id)` whether the bot has a skill; `prefer(candidates)` is a planner's pick among the candidates (nearest
-// first), -1 for the nearest. `skip` is the place a stay with progress left (WT33b), passed over while the objective
-// has another; `tried` the places tried in this run without a target
-template <typename Open, typename HasSkill, typename Prefer>
-Step Next(QuestRecord const& quest, LogState log, Open open, std::uint32_t mapId, float x, float y, std::uint8_t team,
-          HasSkill hasSkill, std::vector<PlaceKey> const& tried, QuestPlaces::Skip const& skip, Prefer prefer)
-{
-    if (!log.inLog)
-        return {Act::Done};
-    if (log.complete)
-        return {Act::TurnIn};
-
-    // Refused at the order's start, before any walk: an event or an open objective the executor has no interaction for
-    if (Step const refused = StartRefusal(quest, team, open); refused.act == Act::Refused)
-        return refused;
-
-    std::vector<Candidate> candidates;
-    bool placed = false;  // an open objective has a usable place on this map, tried or not
-    for (std::uint32_t i = 0; i < ObjectiveCount(quest); ++i)
-    {
-        QuestObjective const& objective = ObjectiveAt(quest, i);
-        if (WorkOf(objective, team) == Work::Count || !open(objective.poiIndex))
-            continue;
-        // Questing-coverage: a use waits for the item its own objective fetches (QuestFetchRules.h)
-        if (WaitsForSlot(objective, open))
-            continue;
-        std::size_t const first = candidates.size();
-        std::size_t left = SIZE_MAX;
-        for (std::uint32_t a = 0; a < objective.areas.size(); ++a)
-        {
-            AreaPoint const& area = objective.areas[a];
-            if (area.mapId != mapId || !AreaUsable(area, team, hasSkill))
-                continue;
-            placed = true;
-            if (WasTried(tried, Key(i, a)))
-                continue;
-            if (skip.on && std::fabs(area.x - skip.x) < 1.0f && std::fabs(area.y - skip.y) < 1.0f)
-                left = candidates.size();
-            candidates.push_back({i, a, &area, std::hypot(area.x - x, area.y - y)});
-        }
-        // The place a stay left is passed over while the objective has another (QuestPlaces::PlaceOf)
-        if (left != SIZE_MAX && candidates.size() - first > 1)
-            candidates.erase(candidates.begin() + static_cast<std::ptrdiff_t>(left));
-    }
-    if (candidates.empty())
-        return {placed ? Act::NoTarget : Act::NoPlace};
-
-    std::stable_sort(candidates.begin(), candidates.end(),
-                     [](Candidate const& a, Candidate const& b) { return a.yards < b.yards; });
-    int const preferred = prefer(static_cast<std::vector<Candidate> const&>(candidates));
-    Candidate const& chosen = candidates[preferred >= 0 && static_cast<std::size_t>(preferred) < candidates.size()
-                                             ? static_cast<std::size_t>(preferred)
-                                             : 0];
-    return {Act::Work, WorkOf(ObjectiveAt(quest, chosen.objective), team), chosen.objective, chosen.area, chosen.place};
-}
-
-// Whether a step being worked still stands: its objective is open and its place not tried. A step that does not
-// stand is taken again by Next
-template <typename Open>
-bool Stands(QuestRecord const& quest, Step const& step, Open open, std::vector<PlaceKey> const& tried)
-{
-    return step.act == Act::Work && step.objective < ObjectiveCount(quest) &&
-           open(ObjectiveAt(quest, step.objective).poiIndex) && !WasTried(tried, KeyOf(step));
-}
-
-// The word a step ends the order with (refused, no place, no target), nullptr for a step that does not end it. The
-// order's start and a status pick ask it right after the start, so a refusal comes before any walk or fight.
-// `locked`: the run passed over a container it could not open (WT35e), so places that ran out end as locked
-constexpr char const* LOCKED = "locked";
-inline char const* EndWord(Step const& step, bool locked = false)
-{
-    switch (step.act)
-    {
-        case Act::Refused:
-            return CapabilityOf(step.work).refusal;
-        case Act::NoPlace:
-            return "no_place";
-        case Act::NoTarget:
-            return locked ? LOCKED : "no_target";
-        case Act::NoEnder:
-            return "no_ender";
-        default:
-            return nullptr;
-    }
-}
-
-// WT35h: the turn-in's ender, nearest first: a Turnin area on the map the bot can use, not tried in this run (TurnIn
-// with its key); every one tried or unusable is NoEnder, none on the map NoPlace
-inline Step NextEnder(QuestRecord const& quest, std::uint32_t mapId, float x, float y, std::uint8_t team,
-                      std::vector<PlaceKey> const& tried)
-{
-    Step next{Act::NoPlace};
-    float best = 0.0f;
-    for (std::uint32_t i = 0; i < quest.objectives.size(); ++i)
-        for (std::uint32_t a = 0;
-             quest.objectives[i].kind == ObjectiveKind::Turnin && a < quest.objectives[i].areas.size(); ++a)
-        {
-            AreaPoint const& area = quest.objectives[i].areas[a];
-            if (area.mapId != mapId)
-                continue;
-            float const yards = std::hypot(area.x - x, area.y - y);
-            if (next.act == Act::NoPlace)
-                next.act = Act::NoEnder;
-            if (AreaUsable(area, team, [](std::uint16_t) { return true; }) && !WasTried(tried, Key(i, a)) &&
-                (!next.place || yards < best))
-            {
-                next = {Act::TurnIn, Work::Count, i, a, &area};
-                best = yards;
-            }
-        }
-    return next;
-}
-
-// WT35h: whether a walk to the ender `key` that gained nothing tries that ender: only while another usable ender on the
-// map is left untried. The last one's walk starts again instead (travel's refusals mid-route pass: WT35h's matrix,
-// q791 and q86), bounded by the order's give-up clock (Pursuit NO_ENDER); a look at the ender still tries it for good
-inline bool StallTries(QuestRecord const& quest, std::uint32_t mapId, float x, float y, std::uint8_t team,
-                       std::vector<PlaceKey> tried, PlaceKey key)
-{
-    tried.push_back(key);
-    return NextEnder(quest, mapId, x, y, team, tried).act == Act::TurnIn;
 }
 
 // What a seek or an engagement sees of an object (WT35e): spawned and ready (not in use, selectable, active for the
@@ -907,13 +780,17 @@ struct RewardChoice
     std::uint32_t index{0};
     float score{0.0f};
     std::uint32_t price{0};
+    // What the item answer makes it worth; 0 where an upgrade is among the choices, so the score leads
+    std::uint64_t worth{0};
 };
 
-// The reward to take: the highest score, among equal ones the highest price, then the first; 0 with none admitted
+// The reward to take: the highest worth, among equal ones the highest score, then the highest price, then the first; 0
+// with none admitted
 inline std::uint32_t PickReward(std::vector<RewardChoice> const& choices)
 {
-    auto const best = std::max_element(choices.begin(), choices.end(), [](RewardChoice const& a, RewardChoice const& b)
-                                       { return a.score != b.score ? a.score < b.score : a.price < b.price; });
+    auto const best =
+        std::max_element(choices.begin(), choices.end(), [](RewardChoice const& a, RewardChoice const& b)
+                         { return std::tie(a.worth, a.score, a.price) < std::tie(b.worth, b.score, b.price); });
     return best == choices.end() ? 0 : best->index;
 }
 

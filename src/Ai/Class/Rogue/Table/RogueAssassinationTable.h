@@ -22,7 +22,7 @@ inline constexpr auto AssassinationRows = spec::Rows(
     SurviveRows, InterruptRows,
     // Move: Stealth first, then the stealth set's Sprint and Cheap Shot, the Sap on a creature that would join
     // (KC.209), the openers at high energy, Sprint on the approach, the openers by position
-    FormRows, StealthMoveRows, spec::Opener("sap"), spec::Opener("garrote").When(spec::PowerAtLeast(60)),
+    FormRows, HoldFirstRows, StealthMoveRows, spec::Opener("sap"), spec::Opener("garrote").When(spec::PowerAtLeast(60)),
     spec::Opener("ambush"), SprintRow, PositionalOpenerRows,
     // Flight (awareness AS12b): the move tools, the racials, the hold rows (Blind, Gouge: KC.203), the hinders
     FleeMoveRows, race::RaceRows, HoldRows, FleeHinderRows,
@@ -44,8 +44,8 @@ inline constexpr auto AssassinationRows = spec::Rows(
     spec::Spender("eviscerate").When(spec::Combo(4)), FlurryAoeRow, FlurryBoostRow, RushRow, KnivesRow,
     // Mutilate and Backstab when the bot can pay (the cast gate), Sinister Strike at high energy as their link
     spec::Builder("mutilate"), spec::Builder("backstab"),
-    // without Mutilate, Sinister Strike is the builder and waits for energy only in stealth, for the opener
-    spec::Builder("sinister strike").Requires(spec::NotKnows("mutilate")).When(spec::Lacks("stealth")),
+    // without Mutilate, Sinister Strike is the builder and never waits for energy
+    spec::Builder("sinister strike").Requires(spec::NotKnows("mutilate")),
     spec::Builder("sinister strike").When(spec::PowerAtLeast(60)),
     // Filler
     FillerRows);

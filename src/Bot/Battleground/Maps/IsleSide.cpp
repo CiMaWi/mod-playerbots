@@ -47,7 +47,7 @@ constexpr std::array<std::array<uint32, 3>, PVP_TEAMS_COUNT> GATES = {
 
 // Two groups of guns look at each side's front gate
 constexpr std::array<std::array<Point, 2>, PVP_TEAMS_COUNT> WALLS = {
-    {{Point{428.4f, -780.8f}, Point{426.7f, -884.9f}}, {Point{1137.7f, -688.5f}, Point{1138.9f, -836.4f}}}};
+    {{Point{425.3f, -779.2f}, Point{423.6f, -886.4f}}, {Point{1140.1f, -686.0f}, Point{1140.9f, -839.2f}}}};
 
 MapRules IsleRules()
 {
@@ -102,11 +102,19 @@ public:
         for (uint32 const number : GATES[other])
             field.TheirsIsOpen |= IsBroken(bg, number);
 
+        if (!field.TheirsIsOpen)
+            _openSinceMs[team] = 0;
+        else if (!_openSinceMs[team])
+            _openSinceMs[team] = state.NowMs;
+        else
+            field.TheirsOpenForMs = state.NowMs - _openSinceMs[team];
+
         for (uint32 const number : GATES[team])
             field.OursIsOpen |= IsBroken(bg, number);
 
         field.Lead = LeadEngine(bg, team);
         field.Guns = GunsWanted(bg, team);
+        field.TheirLead = LeadEngine(bg, other);
         state.Extra = Isle::Tasks(state, field, NumbersOf(_rules[team].Variant));
         return {};
     }
@@ -159,6 +167,10 @@ private:
             rules.SecondHands = 6;
             rules.SecondFoes = 1.0f;
         }
+        else if (variant == 3)
+            rules.PlaceOnTheWay = false;
+        else if (variant == 4)
+            rules.Hunters = 0;
 
         return rules;
     }
@@ -247,6 +259,7 @@ private:
     }
 
     std::array<PlaceWatch, MAX_NODE_TYPES> _nodes;
+    mutable std::array<uint32, PVP_TEAMS_COUNT> _openSinceMs = {};  // by whose way in it is
 };
 }  // namespace
 

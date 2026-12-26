@@ -129,7 +129,8 @@ void SendQuestStats(ChatHandler* handler, uint32 questId);
 // thread, in GatherQuests after the sources and the uses; friendlyTo: the sides that cannot attack a creature template
 // World thread, after the gather's relations: the givers and enders that no spawn holds and something calls. An item's
 // call goes into input.calls; the object whose click or talk calls one becomes the quest's giver or ender itself, so
-// the planner knows the place, and the bot calls the person there (NewRpgQuestCall.cpp)
+// the planner knows the place, and the bot calls the person there (NewRpgQuestCall.cpp). So too the enders that lie
+// without their quest flag until an item revives them, and the repeatable quests that pay such an item (partnerOf)
 void GatherCalls(QuestGather& input);
 void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const& friendlyTo);
 // PlannerQuestActs.cpp: adds the acts that a script credits (QuestGather::acts). World thread, in GatherQuests
@@ -144,8 +145,8 @@ void GatherQuestItems(QuestGather& input, std::function<std::uint8_t(uint32)> co
 void LogCapabilityCensus(QuestIndex const& quests);
 
 // WQ13, PlannerFields.cpp: a continent's creature or object spawn for the node targets (world thread, in the gather);
-// none off the continents or without a template
-std::optional<FieldSpawn> FieldCreature(ObjectGuid::LowType guid, CreatureData const& data);
+// none off the continents or without a template. `one`: which of the spawn's creatures
+std::optional<FieldSpawn> FieldCreature(ObjectGuid::LowType guid, CreatureData const& data, SpawnEntry const& one);
 std::optional<FieldSpawn> FieldObject(ObjectGuid::LowType guid, GameObjectData const& data);
 // Posts the node targets' build of the gathered spawns (BuildNodeTargets) to the planner pool
 void PostNodeTargetsBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns);

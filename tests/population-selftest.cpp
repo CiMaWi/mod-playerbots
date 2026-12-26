@@ -124,6 +124,18 @@ uint32_t AccountCountSelftest(std::vector<std::string>& failures)
     AccountRow const ownPlain{0, true, true};
     AccountRow const ownEmpty{0, false, true};
     AccountRow const otherRnd{1, true, false};
+    AccountRow const otherAddClass{2, true, false};
+
+    // The types at a start: a kind that is switched off clears its own rows, never another prefix's
+    check(AccountTypeAtStart(ownRnd, true, true), 1, "random bots on: an own RNDbot account stays one");
+    check(AccountTypeAtStart(ownAddClass, true, true), 2, "pool on: an own AddClass account stays one");
+    check(AccountTypeAtStart(ownRnd, false, true), 0, "no random bots: an own RNDbot account is unassigned");
+    check(AccountTypeAtStart(ownAddClass, false, true), 2, "no random bots: an own AddClass account stays one");
+    check(AccountTypeAtStart(ownRnd, true, false), 1, "no pool: an own RNDbot account stays one");
+    check(AccountTypeAtStart(ownAddClass, true, false), 0, "no pool: an own AddClass account is unassigned");
+    check(AccountTypeAtStart(ownPlain, false, false), 0, "both off: an own unassigned account stays unassigned");
+    check(AccountTypeAtStart(otherRnd, false, false), 1, "no random bots: another prefix's RNDbot account stays one");
+    check(AccountTypeAtStart(otherAddClass, false, false), 2, "no pool: another prefix's AddClass account stays one");
 
     // lab1 on 2026-12-24: 600 accounts of a second prefix are type 1
     AccountNeeds const lab{10, 50, 0};

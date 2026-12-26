@@ -31,6 +31,7 @@
 #include "GoalInterface.h"
 #include "GroupPurposeMgr.h"
 #include "GuildBankVisit.h"
+#include "GuildGiftVisit.h"
 #include "GuildOrderWish.h"
 #include "GuildOrderWork.h"
 #include "InterludeInputs.h"
@@ -151,25 +152,29 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     BankMail::BotBankMail& known = botAI->bankMail;
     BankMail::RefreshMailKnowledge(bot, known.mail);
     BankMail::DueTotal const due = BankMail::DueAt(known.bank.kept, bot->GetLevel());
-    uint32 const carried = BankMail::DepositStacks(known.bank.carried.items, bot->GetLevel());
+    // Read here, whatever sale was read before: the deposits and the bag stock's gain over a vendor (WA3b)
+    BankMail::CarriedKeeps const& keeps = BankMail::ReadCarriedKeeps(botAI);
+    uint32 const carried = BankMail::DepositStacks(keeps.items, bot->GetLevel());
     snapshot.Orderliness = BotTraitMgr::instance().Trait(bot->GetGUID().GetCounter(), TraitRules::Trait::Orderliness);
     snapshot.MailWaiting = known.mail.waiting;
     snapshot.MailDefaultWorth = sPlayerbotAIConfig.BankMail.MailDefaultWorthCopper;
     snapshot.MailExpectedCopper = known.mail.expectedCopper;
     snapshot.OrderMail = Guilds::HasOrderMail(botAI);
-    // The bag stock's gain over a vendor, as SellableSlots' refresh just decided it at this level (WA3b)
-    bool const gainKnown = known.bank.carried.level == bot->GetLevel();
     WantedRead const wanted = WantedWorthOf(botAI, bot);
     Guilds::LookForOrder(botAI, wanted.lines, wanted.spendable);
     // PW12: a visit that left worth unspent (mail for want of room, lots held back, wanted lines no lot satisfied)
     // leaves that worth out of the offers until the record changes
-    BankMail::UnspentNow const now{bot->GetLevel(),    WorldTravel::FreeGeneralSlots(bot),
-                                   known.mail.waiting, known.mail.expectedCopper,
-                                   gainKnown,          gainKnown ? known.bank.carried.auctionGain : 0,
-                                   wanted.worth,       wanted.spendable,
-                                   due.count,          std::min<uint32>(carried, known.bank.freeSlots)};
-    BankMail::UnspentOffer const counts = BankMail::CountedOffer(
-        known.unspent, now, {known.mail.seenCopper, gainKnown ? known.bank.carried.auctionGain : 0, wanted.worth});
+    BankMail::UnspentNow const now{bot->GetLevel(),
+                                   WorldTravel::FreeGeneralSlots(bot),
+                                   known.mail.waiting,
+                                   known.mail.expectedCopper,
+                                   keeps.auctionGain,
+                                   wanted.worth,
+                                   wanted.spendable,
+                                   due.count,
+                                   std::min<uint32>(carried, known.bank.freeSlots)};
+    BankMail::UnspentOffer const counts =
+        BankMail::CountedOffer(known.unspent, now, {known.mail.seenCopper, keeps.auctionGain, wanted.worth});
     snapshot.MailSeenCopper = counts.seenCopper;
     snapshot.AuctionStockWorth = counts.stockGain;
     snapshot.AuctionWantedWorth = counts.wantedWorth;
@@ -789,7 +794,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     // back. The order's place has no height: the bot's stands for it. No route, or a planner a test holds (its plan is
     // from before the hold): one-way
     Planner::GoalApply::BotGoals const* goals = botAI->planner.goals.get();
-    if (goals && TestConstraints::GateOf(botAI->testConstraints).planner)
+    if (goals && Planner::PlannerFree(botAI))
     {
         Planner::QuestOrder const* work = goals->route.running ? &*goals->route.running : nullptr;
         if (!work && goals->plan && goals->route.next < goals->plan->route.orders.size())
@@ -1039,6 +1044,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                                : order.reason                                   ? order.reason
                                                                                 : "worth_it";
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, tripWord, reason, tripMinutes * MINUTE, weighed);
+    if (visit)
+        Guilds::TellMountGold(bot, needs);
     // The trip start's riding row (PV10), for a bot whose lowest missing rank it may learn: the reason of the start's
     // funded list, ref the rank's spell; kept: what the list the trip keeps for a first stop in reach funds the riding
     // need; replaced: the start came inside a running errand trip

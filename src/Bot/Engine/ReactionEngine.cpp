@@ -13,6 +13,7 @@
 #include "Action.h"
 #include "BotSkill.h"
 #include "BotTactics.h"
+#include "CandidateRules.h"
 #include "CastSource.h"
 #include "CombatRecord.h"
 #include "CombatTrace.h"
@@ -63,12 +64,13 @@ void ReactionEngine::Init()
     ++buildCount;
 
     uint32 typeMask = 0;
-    hasTargetExclusions = false;
+    targetExcluders.clear();
     for (auto& pair : strategies)
     {
         Strategy* strategy = pair.second;
         typeMask |= strategy->GetType();
-        hasTargetExclusions |= strategy->HasTargetExclusions();
+        if (strategy->HasTargetExclusions())
+            targetExcluders.push_back(strategy);
         strategy->builtFor = state;
         strategy->InitReactionMultipliers(multipliers);
         strategy->InitReactionTriggers(triggers);
@@ -172,55 +174,76 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                     {
                         reaction->setRelevance(reactionRelevance);
 
-                        if (reaction->isUseful() && (canControlSelf || reaction->isUsefulWithoutControl()))
+                        PacePass::Row row;
+                        // The questions in their order (CandidateRules::Try), with what this loop does at each
+                        auto const useful = [&]
+                        { return reaction->isUseful() && (canControlSelf || reaction->isUsefulWithoutControl()); };
+                        auto const weigh = [&]
                         {
                             botAI->GetBotSkill().Reactions().NoteAnswer(false);
+                            float weighed = reactionRelevance;
                             for (Multiplier* multiplier : multipliers)
                             {
-                                reactionRelevance *= multiplier->GetValue(reaction);
-                                reaction->setRelevance(reactionRelevance);
-                                if (reactionRelevance <= 0.0f)
+                                weighed *= multiplier->GetValue(reaction);
+                                reaction->setRelevance(weighed);
+                                if (weighed <= 0.0f)
                                     break;
                             }
 
-                            if (reactionRelevance > 0.0f)
-                                reactionRelevance = ApplyMainEngineMultipliers(reaction, reactionRelevance);
+                            if (weighed > 0.0f)
+                                weighed = ApplyMainEngineMultipliers(reaction, weighed);
+                            return weighed;
+                        };
+                        auto const held = [&]
+                        {
+                            if (!pass.On())
+                                return false;
 
-                            PacePass::Row row;
-                            bool held = false;
-                            if (reactionRelevance > 0.0f && pass.On())
-                            {
-                                row = pace.RowOf(reaction, reactionRank, reactionMarks);
-                                held = !pace.Goes(pass, row, reaction);
-                            }
+                            row = pace.RowOf(reaction, reactionRank, reactionMarks);
+                            if (pace.Goes(pass, row, reaction))
+                                return false;
 
-                            if (held)
-                                LogAction("R:%s - HELD", reaction->getName().c_str());
-                            else if ((reactionRelevance > 0.0f) && reaction->isPossible())
-                            {
-                                if (!skipReactionPrerequisites &&
-                                    MultiplyAndPush(reactionNode->getPrerequisites(), reactionRelevance + 0.02f, false,
-                                                    reactionEvent, "prereq", PacePass::MARK_PREREQUISITE))
-                                {
-                                    PushAgain(reactionNode, reactionRelevance + 0.01f, reactionEvent, reactionMarks);
-                                    asksToBreak = false;
-                                    continue;
-                                }
+                            LogAction("R:%s - HELD", reaction->getName().c_str());
+                            return true;
+                        };
+                        // A vetoed reaction is not asked whether it is possible
+                        auto const possible = [&] { return reactionRelevance > 0.0f && reaction->isPossible(); };
+                        auto const deferred = [] { return false; };
+                        auto const prerequisites = [&]
+                        {
+                            if (skipReactionPrerequisites ||
+                                !MultiplyAndPush(reactionNode->getPrerequisites(), reactionRelevance + 0.02f, false,
+                                                 reactionEvent, "prereq", PacePass::MARK_PREREQUISITE))
+                                return false;
 
-                                incomingReaction.SetAction(reaction);
-                                incomingRow = row;
-                                incomingReaction.SetEvent(reactionEvent);
-                                incomingReaction.SetBreak(breakWhy, byPet);
-                                asksToBreak = false;
-                                queue.FreeNode(reactionNode);
-                                break;
-                            }
-                            else
-                            {
-                                MultiplyAndPush(reactionNode->getAlternatives(), reactionRelevance + 0.03f,
-                                                false, reactionEvent, "alt");
-                            }
+                            // No row: the trace never counted a reaction row that needed a prerequisite first
+                            PushAgain(reactionNode, reactionRelevance + 0.01f, reactionEvent, reactionMarks, -1);
+                            return true;
+                        };
+
+                        CandidateRules::Outcome const outcome = CandidateRules::Try(
+                            reactionRelevance, useful, weigh, held, possible, deferred, prerequisites);
+                        if (outcome == CandidateRules::Outcome::Prerequisites)
+                        {
+                            asksToBreak = false;
+                            continue;
                         }
+
+                        if (outcome == CandidateRules::Outcome::Ready)
+                        {
+                            incomingReaction.SetAction(reaction);
+                            incomingRow = row;
+                            incomingReaction.SetRow(reactionNode->row);
+                            incomingReaction.SetEvent(reactionEvent);
+                            incomingReaction.SetBreak(breakWhy, byPet);
+                            asksToBreak = false;
+                            queue.FreeNode(reactionNode);
+                            break;
+                        }
+
+                        if (outcome == CandidateRules::Outcome::Impossible)
+                            MultiplyAndPush(reactionNode->getAlternatives(), reactionRelevance + 0.03f, false,
+                                            reactionEvent, "alt");
                     }
 
                     asksToBreak = false;
@@ -276,7 +299,7 @@ bool ReactionEngine::StartReaction()
         {
             // a cast reaction answers for a combat table row (CF.81): traced as the combat engine traces its rows
             if (incomingReaction.IsCastReaction() && TestConstraints::CombatTraced(botAI->testConstraints))
-                CombatTrace::Executed(botAI, action, action->getRelevance());
+                CombatTrace::Executed(botAI, action, action->getRelevance(), incomingReaction.Row());
             ongoingReaction = incomingReaction;
             pace.Went(incomingRow);
         }
@@ -508,9 +531,7 @@ bool ReactionEngine::InterruptBreaksNow(Action* reaction, uint32 ownLeftMs) cons
 
     uint32 const castMs = static_cast<uint32>(cast->GetCastTime());
     uint32 const enemyLeft = static_cast<uint32>(std::clamp(cast->GetCastTimeRemaining(), 0, cast->GetCastTime()));
-    bool const naturalBusyStop =
-        sPlayerbotAIConfig.NaturalReaction.Reeval.Enable && botAI->GetTactics().BusyModel(botAI->GetPvpSkill());
-    return CastBreak::InterruptBreaks(naturalBusyStop, castMs, enemyLeft, ownLeftMs);
+    return CastBreak::InterruptBreaks(castMs, enemyLeft, ownLeftMs);
 }
 
 // The base's area rule: the channel is an AoE row's spell (any rank) and no such row's count holds

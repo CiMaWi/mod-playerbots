@@ -112,6 +112,7 @@ struct TargetAnswer
     // AV4a (AV.25): the share of its health the bot's side loses in this fight, at most 1: (`weight` / the side's
     // strength at full health) squared, the worth's own equation (WorthOf). 0 for an unknown target
     float healthLost = 0.0f;
+    float raise = 1.0f;      // AX23: the target's healthRaise, the fight's length times this
     std::uint8_t mates = 0;  // the units beside the asking one that would fight with it, its own pet not counted
     // AV7b (AV.53), set by Awareness::JudgeTarget for a caller that asks for a pull: the target is left as `many`, but
     // can be drawn out of its group. `take` stays false. Without `planned` it is too far off to look for the points
@@ -119,6 +120,10 @@ struct TargetAnswer
     bool planned = false;
     PullPoints points;
     bool asks = false;  // Unknown only because the pull is not looked for yet: ask again
+    // AX7c: the fight is taken only with this joiner held first (its guid, 0: none), and the spell that holds it.
+    // `weight`, `healthLost` and `joins` are then that fight's
+    std::uint64_t holds = 0;
+    std::uint32_t holdSpell = 0;
 };
 
 constexpr char const* Word(TargetAnswer const& answer) { return answer.take ? "take" : answer.pull ? "pull" : "leave"; }
@@ -337,6 +342,24 @@ struct PullWay
 static_assert(PICTURE_SIZE <= 32, "a unit's bit must fit in 32 bits");
 constexpr std::uint32_t UnitBit(std::size_t slot) { return std::uint32_t(1) << slot; }
 
+// AX7c: a joiner the bot can hold before the fight (HoldRules.h): its slot, the spell, and the units (UnitBit) its own
+// call and formation bring as it wakes; of these, `formation` those of its formation
+struct Hold
+{
+    std::int16_t slot = NOT_IN_PICTURE;
+    std::uint32_t spell = 0;
+    std::uint32_t brings = 0;
+    std::uint32_t formation = 0;
+};
+
+struct HoldSet
+{
+    std::array<Hold, PICTURE_SIZE> list{};
+    std::size_t count = 0;
+};
+
+inline constexpr HoldSet NO_HOLDS{};
+
 // AT6a (AT.9): the engine's formation rule, two bits of the formation row's groupAI (core CreatureGroups.h,
 // GroupAIFlags)
 constexpr std::uint16_t FORMATION_MEMBERS_ASSIST_LEADER = 0x001;
@@ -525,9 +548,11 @@ constexpr bool Takes(std::uint32_t ours, std::uint32_t weight) { return ours >= 
 // with the target alone: one enemy on the picture as it would be. `reason` is Strong when the target's own strength is
 // above `ours`, else Many; Unknown (leave) when the target is not a living unit of the picture other than `self`.
 // `joins` are slots of this picture; `endBlind` the units the approach's end does not see (AsTaken). `pull`: the fight
-// judged where the bot draws the target to
-inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::int16_t target, UnitList const& joins,
-                                bool careful = false, std::uint32_t endBlind = 0, PullWay const& pull = {})
+// judged where the bot draws the target to. AX7c: `held`, a joiner that does not act, NOT_IN_PICTURE for none;
+// `clauses` gets the clause of each unit of the answer's `joins`
+inline TargetAnswer JudgeFightOn(Picture const& picture, std::int16_t self, std::int16_t target, UnitList const& joins,
+                                 bool careful, std::uint32_t endBlind, PullWay const& pull, std::int16_t held,
+                                 std::array<JoinClause, PICTURE_SIZE>& clauses)
 {
     TargetAnswer answer;
     bool const selfLiving =
@@ -535,7 +560,7 @@ inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::
     if (!selfLiving || target < 0 || target >= picture.count || target == self ||
         picture.units[target].busy == Busy::Dead)
         return answer;
-    std::array<JoinClause, PICTURE_SIZE> clauses{};
+    answer.raise = picture.units[target].healthRaise;
     Picture const taken = AsTaken(picture, self, target, joins, answer.joins, endBlind, clauses.data(), pull);
     for (std::size_t i = 0; i < answer.joins.size && i < JOINERS_NAMED; ++i)
         answer.named[i] = {picture.units[answer.joins.refs[i]].entry, clauses[i]};
@@ -549,7 +574,7 @@ inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::
         answer.mates += ref == THE_BOT || !selfGuid || picture.units[ref].ownerGuid != selfGuid;
     }
     answer.ours = StrengthKeptAt(taken, self, careful ? CARE_RESERVE : RESERVE) + StrengthOf(taken, sides.beside);
-    answer.weight = PriceOf(taken, sides.against);
+    answer.weight = PriceOf(taken, sides.against, held);
     double full = StrengthWholeAt(taken, self);
     for (std::uint8_t i = 0; i < sides.beside.size; ++i)
         full += StrengthWholeAt(taken, sides.beside.refs[i]);
@@ -561,6 +586,65 @@ inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::
     else
         answer.reason = TargetReason::None;
     return answer;
+}
+
+// AX7c: `joins` with whom the held one brings as it wakes; one already named keeps its mark
+inline UnitList WithBrought(UnitList joins, Hold const& hold, std::size_t count)
+{
+    std::uint32_t named = 0;
+    for (std::uint8_t i = 0; i < joins.size; ++i)
+        if (joins.refs[i] >= 0)
+            named |= UnitBit(static_cast<std::size_t>(joins.refs[i]));
+    for (std::size_t i = 0; i < count && joins.size < PICTURE_SIZE; ++i)
+        if (hold.brings & ~named & UnitBit(i))
+        {
+            joins.refs[joins.size++] = static_cast<std::int16_t>(i);
+            joins.formation |= hold.formation & UnitBit(i);
+        }
+    return joins;
+}
+
+// `target` as every caller asks it (JudgeFightOn). AX7c: a fight the bot alone leaves as `many` is judged again with
+// one joiner held first, for each of `holds` that joins by the call or its formation: one that joins by its reach or on
+// its way comes before the bot can hold it. The cheapest such fight the bot takes is the answer, on a tie the one whose
+// held unit stands nearest to the bot. Never careful, never with a mate beside the bot, never for a player's or a
+// pet's fight. Without a hold that turns the answer it is the plain one, unchanged
+inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::int16_t target, UnitList const& joins,
+                                bool careful = false, std::uint32_t endBlind = 0, PullWay const& pull = {},
+                                HoldSet const& holds = NO_HOLDS)
+{
+    std::array<JoinClause, PICTURE_SIZE> clauses{};
+    TargetAnswer const plain =
+        JudgeFightOn(picture, self, target, joins, careful, endBlind, pull, NOT_IN_PICTURE, clauses);
+    if (!holds.count || plain.reason != TargetReason::Many || self != THE_BOT || careful || plain.mates ||
+        picture.units[target].type != UnitType::Creature)
+        return plain;
+    TargetAnswer best = plain;
+    float bestYards = 0.0f;
+    for (std::size_t h = 0; h < holds.count && h < holds.list.size(); ++h)
+    {
+        Hold const& hold = holds.list[h];
+        bool holdable = false;
+        for (std::uint8_t i = 0; i < plain.joins.size && !holdable; ++i)
+            holdable = plain.joins.refs[i] == hold.slot &&
+                       (clauses[i] == JoinClause::Call || clauses[i] == JoinClause::Formation);
+        if (!hold.spell || !holdable)
+            continue;
+        std::array<JoinClause, PICTURE_SIZE> heldClauses{};
+        TargetAnswer answer = JudgeFightOn(picture, self, target, WithBrought(joins, hold, picture.count), careful,
+                                           endBlind, pull, hold.slot, heldClauses);
+        if (!answer.take || answer.mates)
+            continue;
+        Seen const& unit = picture.units[hold.slot];
+        float const yards = PlanarDistance(picture.self.x, picture.self.y, unit.x, unit.y);
+        if (best.take && (answer.weight > best.weight || (answer.weight == best.weight && yards >= bestYards)))
+            continue;
+        answer.holds = unit.guid;
+        answer.holdSpell = hold.spell;
+        best = answer;
+        bestYards = yards;
+    }
+    return best;
 }
 }  // namespace AwarenessRules
 

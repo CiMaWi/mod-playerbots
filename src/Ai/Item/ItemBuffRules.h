@@ -108,6 +108,10 @@ constexpr std::uint32_t BUFF_RENEW_MS = 180000;
 // A buff food gives its buff after 10 s of sitting (NQ.5): the wait the picker asks for after such a meal
 constexpr std::uint32_t BUFF_MEAL_MS = 11000;
 
+// AX12: whether a queued use refused at Check is asked again: a cause that may pass, but not once the bot got off its
+// mount for that use (one dismount, one try; the picker offers the item again at its next read)
+constexpr bool StaysQueued(bool causePasses, bool gotOffForIt) { return causePasses && !gotOffForIt; }
+
 // A sitting bot stands up once what its meal restores is full (the user, 2026-11-28). A buff meal is held until the
 // buff is there (NQ.5): its health and mana are usually full already
 inline bool MealStandsUp(bool eats, bool fullHealth, bool drinks, bool fullMana, bool buffMeal)

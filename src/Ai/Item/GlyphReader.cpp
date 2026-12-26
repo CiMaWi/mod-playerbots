@@ -110,9 +110,12 @@ std::vector<SpellMask> ClassSpells(std::uint32_t classMask)
     return spells;
 }
 
-// The glyph of an item, item 0 when it has none; read once per item (world thread)
+// The glyph of an item, item 0 when it has none; read once per item (any thread: a factory pass grants glyphs on the
+// bot's map thread)
 GlyphRules::Glyph const& GlyphOf(std::uint32_t item)
 {
+    static std::mutex readLock;
+    std::lock_guard<std::mutex> const lock(readLock);
     static std::unordered_map<std::uint32_t, GlyphRules::Glyph> glyphs;
     static std::unordered_map<std::uint32_t, std::vector<SpellMask>> classSpells;
     auto const [known, added] = glyphs.try_emplace(item);
@@ -166,6 +169,20 @@ std::vector<SpellMask> SpellsOf(Player* bot, std::uint8_t group)
         if (talent->State != PLAYERSPELL_REMOVED && talent->IsInSpec(group))
             AddSpell(spells, spellId);
     return spells;
+}
+
+// What one group lacks of its spec's list (GlyphRules::Missing)
+std::vector<GlyphRules::Place> MissingIn(Player* bot, std::uint8_t group, GlyphRules::Slots const& slots)
+{
+    std::uint32_t const specNo = PlayerbotFactory::GroupSpecNo(bot, group, false);
+    if (specNo >= MAX_SPECNO)
+        return {};
+    std::vector<GlyphRules::Glyph> list;
+    for (std::uint32_t const item : sPlayerbotAIConfig.ParsedSpecGlyph[bot->getClass()][specNo])
+        if (GlyphRules::Glyph const& glyph = GlyphOf(item); glyph.item)
+            list.push_back(glyph);
+    std::vector<SpellMask> const spells = SpellsOf(bot, group);
+    return GlyphRules::Missing({list, slots, spells}, {bot->GetLevel(), bot->getClassMask()});
 }
 
 class GlyphRefreshOperation : public PlayerbotOperation
@@ -230,25 +247,25 @@ void Refresh(Player* bot)
         return;
 
     auto missing = std::make_shared<Missing>();
-    GlyphRules::Bot const state{bot->GetLevel(), bot->getClassMask()};
-    if (GlyphRules::IsOpen(0, state.level))
+    if (GlyphRules::IsOpen(0, bot->GetLevel()))
     {
         std::vector<GlyphRules::Slots> const slots = SlotsOf(bot);
         for (std::uint8_t group = 0; group < std::min(slots.size(), GROUPS); ++group)
-        {
-            std::uint32_t const specNo = PlayerbotFactory::GroupSpecNo(bot, group, false);
-            if (specNo >= MAX_SPECNO)
-                continue;
-            std::vector<GlyphRules::Glyph> list;
-            for (std::uint32_t const item : sPlayerbotAIConfig.ParsedSpecGlyph[bot->getClass()][specNo])
-                if (GlyphRules::Glyph const& glyph = GlyphOf(item); glyph.item)
-                    list.push_back(glyph);
-            std::vector<SpellMask> const spells = SpellsOf(bot, group);
-            (*missing)[group] = GlyphRules::Missing({list, slots[group], spells}, state);
-        }
+            (*missing)[group] = MissingIn(bot, group, slots[group]);
     }
     std::lock_guard<std::mutex> const lock(answersLock);
     answers[bot->GetGUID().GetCounter()] = std::move(missing);
+}
+
+std::vector<GlyphRules::Place> Granted(Player* bot)
+{
+    std::vector<GlyphRules::Slots> const slots = SlotsOf(bot);
+    std::uint8_t const group = bot->GetActiveSpec();
+    if (group >= std::min(slots.size(), GROUPS))
+        return {};
+    std::vector<GlyphRules::Place> places = MissingIn(bot, group, slots[group]);
+    std::erase_if(places, [bot](GlyphRules::Place const& place) { return bot->GetGlyph(place.slot) != 0; });
+    return places;
 }
 
 void RefreshSoon(Player* bot)

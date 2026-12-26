@@ -192,14 +192,14 @@ struct CorpseLook
 // A loot target the bot opened and left an item in for lack of room (upkeep WU36): it stays in the bot's loot list as
 // left and is not attempted again until the bot's free bag slots rise above their count at the leave (a slot freed,
 // a bag added or an item destroyed for space); it leaves the list when its object is gone. The count is read only
-// for a left target, so a target that was never left costs nothing more.
+// for a left target, so a target that was never left costs nothing more. An object with nothing the bot takes is
+// marked empty (planner PQ16): done for it until the object is gone or spawned anew, a corpse as StandsOn says.
 struct LeftForRoom
 {
     bool Left = false;
     bool Empty = false;  // the object held nothing for the bot: no freed slot changes that
     uint32_t FreeAtLeave = 0;
-    uint32_t Stay = 0;    // of an empty one: the status it was marked in
-    bool Corpse = false;  // an empty one that is a corpse: marked as long as it stays what Look saw, in any status
+    bool Corpse = false;  // an empty one that is a corpse: marked as long as it stays what Look saw
     CorpseLook Look;
 
     void Leave(uint32_t freeSlots)
@@ -209,12 +209,11 @@ struct LeftForRoom
         Corpse = false;
         FreeAtLeave = freeSlots;
     }
-    void LeaveEmpty(uint32_t stay)
+    void LeaveEmpty()
     {
         Left = true;
         Empty = true;
         Corpse = false;
-        Stay = stay;
     }
     void LeaveCorpse(CorpseLook const& look)
     {
@@ -223,18 +222,15 @@ struct LeftForRoom
         Corpse = true;
         Look = look;
     }
-    // The mark still stands: one for room and a corpse's until the object goes, an empty object's until the status ends
-    bool Holds(uint32_t stay) const { return Left && (!Empty || Corpse || Stay == stay); }
     // A corpse's mark ends when the roll or the other member's turn it was made under ends, when the corpse can be
     // skinned, and with that death
     bool StandsOn(CorpseLook const& now) const
     {
         return !Corpse || (now.Death == Look.Death && !now.Skinnable && (!Look.Waits || now.Waits));
     }
-    bool Blocks(uint32_t freeSlots, uint32_t stay = 0) const
-    {
-        return Holds(stay) && (Empty || freeSlots <= FreeAtLeave);
-    }
+    // An empty game object's mark ends once it is seen not spawned: the next spawn is a new one
+    bool EmptyEnds(bool spawned) const { return Left && Empty && !Corpse && !spawned; }
+    bool Blocks(uint32_t freeSlots) const { return Left && (Empty || freeSlots <= FreeAtLeave); }
 };
 
 // The free slots a response leaves: the items it stored are still queued packets when it ends, and each may take a
@@ -262,16 +258,17 @@ inline bool NothingFor(bool object, bool corpse, bool keyLeft, uint32_t offered,
 }
 
 // The response disposition and matching core close share this seam with the offline adapter. A target left for room
-// stays as left; one with nothing the bot takes and no gold (nothing: NothingFor, planner-5 PY5) is marked done
-// for it; another game object with nothing stored keeps its time backoff; anything else is done and removed. The
-// transaction's own window is held open holdMs (ReleaseWhenDue releases it); a stale or unsolicited response's window
-// is released at once, as nothing else would close it
+// stays as left; one with nothing the bot takes and no gold (nothing: NothingFor, planner-5 PY5) is marked done for it,
+// and so is a game object that gave something and keeps items the bot refuses (refused, planner PQ16), unless it is
+// worked several times (again: a vein, a herb, a fishing pool); another game object with nothing stored keeps its time
+// backoff; anything else is done and removed. The transaction's own window is held open holdMs (ReleaseWhenDue releases
+// it); a stale or unsolicited response's window is released at once, as nothing else would close it
 template <class Defer, class Leave, class LeaveEmpty, class Remove, class Release>
 void CompleteResponse(Transaction& state, uint64_t guid, uint32_t gold, uint32_t stored, bool gameObject,
-                      bool leftForRoom, bool nothing, uint32_t now, uint32_t holdMs, Defer&& defer, Leave&& leave,
-                      LeaveEmpty&& leaveEmpty, Remove&& remove, Release&& release)
+                      bool leftForRoom, bool nothing, bool refused, bool again, uint32_t now, uint32_t holdMs,
+                      Defer&& defer, Leave&& leave, LeaveEmpty&& leaveEmpty, Remove&& remove, Release&& release)
 {
-    bool const empty = nothing && !leftForRoom && !stored && !gold;
+    bool const empty = !leftForRoom && ((gameObject && refused && !again) || (nothing && !stored && !gold));
     bool const deferred = !empty && !leftForRoom && !stored && gameObject;
     bool const own = state.Guid == guid && state.Current == Phase::AwaitingRelease;
     if (own)

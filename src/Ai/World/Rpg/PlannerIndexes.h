@@ -597,8 +597,6 @@ public:
                     for (std::uint32_t const index : cell->second)
                     {
                         Service const& s = services[index];
-                        if (!keep(s))
-                            continue;
                         float const d = Detail::Distance(x, y, z, s.x, s.y, s.z);
                         if ((maxYards > 0.0f && d > maxYards) || !keep(s))
                             continue;

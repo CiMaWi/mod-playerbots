@@ -49,20 +49,10 @@ enum class Asker : std::uint8_t
     Area
 };
 
-// The user's note 1 with the base's own parameters (ReactionReevalParams' defaults), always on: one rule, not restated
-inline ReactionReevalParams KickParams()
+// An Interrupt breaks the own cast when the user's note 1 says finishing it would leave the kick too late
+inline bool InterruptBreaks(std::uint32_t enemyCastMs, std::uint32_t enemyLeftMs, std::uint32_t ownLeftMs)
 {
-    ReactionReevalParams params;
-    params.Enable = true;
-    return params;
-}
-
-// An Interrupt breaks the own cast when note 1 says finishing it would leave the kick too late. Where the natural busy
-// stop is on (BotTactics::OnOwnCast), its own-cast hook keeps that decision and the reaction does not (one owner)
-inline bool InterruptBreaks(bool naturalBusyStop, std::uint32_t enemyCastMs, std::uint32_t enemyLeftMs,
-                            std::uint32_t ownLeftMs)
-{
-    return !naturalBusyStop && StopOwnCastForKick(KickParams(), enemyCastMs, enemyLeftMs, ownLeftMs);
+    return StopOwnCastForKick(REACTION_PARAMS.Reeval, enemyCastMs, enemyLeftMs, ownLeftMs);
 }
 
 // A break while the cast prepares ends its global cooldown (core Spell::cancel); a channel's runs on
@@ -90,7 +80,6 @@ struct Ask
     bool answerOnGcd = false;
     std::uint32_t enemyCastMs = 0;  // an Interrupt's enemy cast, its whole time and its time left
     std::uint32_t enemyLeftMs = 0;
-    bool naturalBusyStop = false;
     bool areaRowHolds = true;
     bool byPet = false;  // the answer is a spell the bot's pet casts: the pet's cast, beside the own (CF.90)
 };
@@ -117,7 +106,7 @@ inline Verdict Decide(OwnCast const& own, Ask const& ask)
             break;
         case Asker::Interrupt:
             verdict.breaks = AnswerCastable(own.channel, ask.answerOnGcd, own.gcdRunning) &&
-                             InterruptBreaks(ask.naturalBusyStop, ask.enemyCastMs, ask.enemyLeftMs, own.leftMs);
+                             InterruptBreaks(ask.enemyCastMs, ask.enemyLeftMs, own.leftMs);
             verdict.why = Reason::Interrupt;
             break;
         case Asker::Area:

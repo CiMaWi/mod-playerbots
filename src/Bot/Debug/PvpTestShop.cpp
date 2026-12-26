@@ -446,9 +446,10 @@ bool PvpTestShop::GrantLadderSet(Player* bot, char const* reason)
     // A grant that changes nothing (each match entry of a bot whose set is current) writes nothing
     if (grant.Changed())
         LOG_INFO("playerbots",
-                 "Loadout grant (test-only): {} ladder {}: set 1 kept {} added {} replaced {} discarded {} held {}{}",
+                 "Loadout grant (test-only): {} ladder {}: set 1 kept {} added {} replaced {} discarded {} held {} "
+                 "enchants {} gems {} inactive {}{}",
                  bot->GetName(), reason, grant.kept, grant.added, grant.replaced, grant.discarded, grant.held,
-                 grant.refused.empty() ? "" : " refused=" + grant.refused);
+                 grant.enchants, grant.gems, grant.inactive, grant.refused.empty() ? "" : " refused=" + grant.refused);
 
     return true;
 }

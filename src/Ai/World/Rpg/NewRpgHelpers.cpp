@@ -19,6 +19,8 @@
 #include "GameObject.h"
 #include "GoalInterface.h"
 #include "GossipDef.h"
+#include "ItemAnswerLive.h"
+#include "ItemUsageValue.h"
 #include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -39,7 +41,9 @@
 #include "QuestFields.h"
 #include "QuestLevelRules.h"
 #include "QuestLogRules.h"
+#include "RoomCandidates.h"
 #include "RpgMemos.h"
+#include "StatsWeightCalculator.h"
 #include "TestConstraints.h"
 #include "World.h"
 #include "WorldLog.h"
@@ -47,13 +51,7 @@
 
 namespace NewRpgHelpers
 {
-bool OnOrder(PlayerbotAI* botAI)
-{
-    if (!botAI)
-        return false;
-    auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    return doing && doing->order;
-}
+bool OnOrder(PlayerbotAI* botAI) { return botAI && std::holds_alternative<NewRpgInfo::DoQuest>(botAI->rpgInfo.data); }
 
 bool SitsInOrderWait(PlayerbotAI* botAI)
 {
@@ -61,16 +59,27 @@ bool SitsInOrderWait(PlayerbotAI* botAI)
         return false;
     auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
     Player* const bot = botAI->GetBot();
-    return doing && doing->order && doing->order->sitting && bot && !bot->IsInCombat();
+    return doing && doing->order.wait.sitting && bot && !bot->IsInCombat();
+}
+
+bool QuestKeepsOnFoot(PlayerbotAI* botAI)
+{
+    if (!botAI)
+        return false;
+    QuestSceneMemo const& scene = botAI->rpgMemos.scene;
+    if (scene.quest && scene.end != WorldPosition())
+        return true;
+    auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    return doing && Planner::QuestFieldExec::KeepsOnFoot(doing->order, getMSTime());
 }
 
 void StandFromOrderWait(PlayerbotAI* botAI, char const* why)
 {
     auto* const doing = botAI ? std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data) : nullptr;
-    if (!doing || !doing->order || !doing->order->sitting)
+    if (!doing || !doing->order.wait.sitting)
         return;
     Player* const bot = botAI->GetBot();
-    uint32 const sat = Planner::QuestFieldExec::StoodUp(*doing->order, getMSTime(), false);
+    uint32 const sat = Planner::QuestFieldExec::StoodUp(doing->order, getMSTime(), false);
     if (!bot->IsStandState())
         bot->SetStandState(UNIT_STAND_STATE_STAND);
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "stand_up", why, sat / 1000.0f, {},
@@ -87,8 +96,8 @@ std::shared_ptr<Planner::QuestLog::Record const> OrderRecord(Player* bot, Planne
 std::shared_ptr<Planner::QuestLog::Record const> OrderRecord(PlayerbotAI* botAI, Player* bot)
 {
     auto* const doing = botAI ? std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data) : nullptr;
-    if (doing && doing->order)
-        return OrderRecord(bot, *doing->order);
+    if (doing)
+        return OrderRecord(bot, doing->order);
     return std::make_shared<Planner::QuestLog::Record const>(
         Planner::QuestLog::Read(QuestFailRecord::RowsOf(bot->GetGUID().GetCounter())));
 }
@@ -190,8 +199,10 @@ Planner::QuestLog::Offer OfferOf(Player* bot, Quest const* quest, Planner::Quest
             .starts = record ? record->starts : 0,
             .holidayEnded = HolidayEnded(quest),
             // questing-4 QU5: and the index's race mask, which keeps a class quest version for its home's races
-            .gameAllows = bot->CanTakeQuest(quest, false) && (!record || (record->AllowsRaces(bot->getRaceMask()) &&
-                                                                          Planner::ItemsInReach(bot, *record, *quest))),
+            .gameAllows = bot->CanTakeQuest(quest, false) &&
+                          (!record ||
+                           (record->AllowsRaces(bot->getRaceMask()) && Planner::StandingInReach(bot, *record, *quest) &&
+                            Planner::SkillsInReach(bot, *record) && Planner::ItemsInReach(bot, *record, *quest))),
             .listed = record && Planner::ListedFor(*record, supplied),
             .greenWork = greenWork,
             .specialises = record && record->Has(Planner::QuestFlag::SPECIALISATION)};
@@ -363,6 +374,44 @@ uint32 AskedChoice(Player* bot, Quest const* quest)
         if (CarriesChoice(bot, quest, i))
             return i;
     return 0;
+}
+
+std::optional<uint32> OutletChoice(PlayerbotAI* botAI, Quest const* quest)
+{
+    if (!botAI->KeepsPossessions())
+        return std::nullopt;
+
+    Player* bot = botAI->GetBot();
+    AiObjectContext* context = botAI->GetAiObjectContext();
+    std::vector<uint8> carried;
+    for (uint8 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
+    {
+        if (!CarriesChoice(bot, quest, i))
+            continue;
+
+        ItemUsage const usage = AI_VALUE2(ItemUsage, "item usage", quest->RewardChoiceItemId[i]);
+        if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE || usage == ITEM_USAGE_BAD_EQUIP)
+            return std::nullopt;
+        carried.push_back(i);
+    }
+    if (carried.empty())
+        return std::nullopt;
+
+    ItemAnswer::LiveReader reader(botAI);
+    StatsWeightCalculator calc(bot);
+    std::vector<Planner::QuestExec::RewardChoice> choices;
+    for (uint8 const i : carried)
+    {
+        uint32 const itemId = quest->RewardChoiceItemId[i];
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
+        if (!proto)
+            continue;
+
+        uint32 const worth = WorldTravel::WorthOfUnits(reader, itemId, 0, quest->RewardChoiceItemCount[i], false);
+        choices.push_back(
+            {i, calc.CalculateItem(itemId, 0, botAI->FindEquipSlot(proto, NULL_SLOT, true)), proto->SellPrice, worth});
+    }
+    return Planner::QuestExec::PickReward(choices);
 }
 
 bool HandInRewardable(Player* bot, Quest const* quest, uint32 choice, TestConstraints::Set constraints)

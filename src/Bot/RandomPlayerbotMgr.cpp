@@ -661,28 +661,16 @@ void RandomPlayerbotMgr::AssignAccountTypes()
     rndBotTypeAccounts.clear();
     addClassTypeAccounts.clear();
 
-    // First, get ALL randombot accounts from the database
-    std::vector<uint32> allRandomBotAccounts;
-    QueryResult allAccounts = LoginDatabase.Query(
-        "SELECT id FROM account WHERE username LIKE '{}%%' ORDER BY id",
-        sPlayerbotAIConfig.RandomBotAccountPrefix.c_str());
-
-    if (allAccounts)
-    {
-        do
-        {
-            Field* fields = allAccounts->Fetch();
-            uint32 accountId = fields[0].Get<uint32>();
-            allRandomBotAccounts.push_back(accountId);
-        } while (allAccounts->NextRow());
-    }
+    // Ordered by id: the assignments below take the lowest or the highest free account
+    std::set<uint32> const allRandomBotAccounts = RandomPlayerbotFactory::PrefixAccounts();
 
     LOG_INFO("playerbots", "Found {} total randombot accounts in database", allRandomBotAccounts.size());
 
-    // Check existing assignments
+    // Check existing assignments. An account of another prefix keeps its row, but it is no bot account of this realm
     PlayerbotsDatabasePreparedStatement* assignmentsStmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE);
     PreparedQueryResult existingAssignments = PlayerbotsDatabase.Query(assignmentsStmt);
     std::map<uint32, uint8> currentAssignments;
+    uint32 otherPrefix = 0;
 
     if (existingAssignments)
     {
@@ -691,9 +679,16 @@ void RandomPlayerbotMgr::AssignAccountTypes()
             Field* fields = existingAssignments->Fetch();
             uint32 accountId = fields[0].Get<uint32>();
             uint8 accountType = fields[1].Get<uint8>();
-            currentAssignments[accountId] = accountType;
+            if (allRandomBotAccounts.contains(accountId))
+                currentAssignments[accountId] = accountType;
+            else
+                ++otherPrefix;
         } while (existingAssignments->NextRow());
     }
+
+    if (otherPrefix)
+        LOG_INFO("playerbots", "Skipping {} typed accounts whose name does not start with '{}'", otherPrefix,
+                 sPlayerbotAIConfig.RandomBotAccountPrefix);
 
     // Mark ALL randombot accounts as unassigned if not already assigned
     for (uint32 accountId : allRandomBotAccounts)
@@ -1972,27 +1967,6 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
         uint32 randomize = GetEventValue(botId, "randomize");
         if (!randomize && !LadderMgr::Instance().IsHostedOnly())
         {
-            // bool randomiser = true;
-            // if (player->GetGuildId())
-            // {
-            //     if (Guild* guild = sGuildMgr->GetGuildById(player->GetGuildId()))
-            //     {
-            //         if (guild->GetLeaderGUID() == player->GetGUID())
-            //         {
-            //             for (std::vector<Player*>::iterator i = players.begin(); i != players.end(); ++i)
-            //                 GuildTaskMgr::instance().Update(*i, player);
-            //         }
-
-            //         uint32 accountId = sCharacterCache->GetCharacterAccountIdByGuid(guild->GetLeaderGUID());
-            //         if (!sPlayerbotAIConfig.IsInRandomAccountList(accountId))
-            //         {
-            //             uint8 rank = player->GetRank();
-            //             randomiser = rank < 4 ? false : true;
-            //         }
-            //     }
-            // }
-            // if (randomiser)
-            // {
             Randomize(bot);
             LOG_DEBUG("playerbots", "Bot #{} {}:{} <{}>: randomized", botId,
                       bot->GetTeamId() == TEAM_ALLIANCE ? "A" : "H", bot->GetLevel(), bot->GetName());

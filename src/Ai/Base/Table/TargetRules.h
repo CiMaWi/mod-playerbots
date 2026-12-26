@@ -58,6 +58,7 @@ struct Weights
     float human = 22.0f;     // for a human's wish, instead of the mates
     float moon = 10.0f;      // the cost of an enemy marked for control
     float healer = 25.0f;    // for an enemy that heals
+    float immune = 50.0f;    // the cost of a healer who has an immunity
     float tough = 66.0f;     // the cost of an average health bar the team must get through (ToughShare)
 };
 
@@ -71,6 +72,7 @@ struct Facts
     float passes = 1.0f;      // the share of the bot's damage its shown auras let through, above 1 when it takes more
     float tough = 1.0f;       // what the team must get through to kill it (ToughShare)
     bool healer = false;      // it looks like a healer (IsHealer)
+    bool immune = false;      // a healer whose kind has an immunity, spent or not
     float healed = 0.0f;      // the share of the last seconds in which it was being healed (HealedShare)
     std::uint32_t mates = 0;  // members of the group fighting it, a human whose wish counts left out
     bool burst = false;       // one of them bursts on it, and this bot has a big cooldown ready
@@ -137,25 +139,29 @@ constexpr float FinishTerm(Facts const& facts, Weights const& weights)
 
 constexpr float KindTerm(Facts const& facts, Weights const& weights)
 {
-    return (facts.healer ? weights.healer : 0.0f) - weights.tough * std::clamp(facts.tough, 0.0f, TOUGH_TOP);
+    float const healer = facts.healer ? weights.healer - (facts.immune ? weights.immune : 0.0f) : 0.0f;
+    return healer - weights.tough * std::clamp(facts.tough, 0.0f, TOUGH_TOP);
 }
 
-// A human's wish goes before the bot's own taste: the wished enemy counts as soft as the softest of them, and as a
-// healer when one of them is
+// A human's wish goes before the bot's own taste: the wished enemy counts as soft as the softest of them, and as the
+// kind of the best of them: a healer without an immunity, then one who does not heal
 constexpr void WishBeforeTaste(std::span<Facts> enemies)
 {
     float softest = TOUGH_TOP;
     bool healer = false;
+    bool other = false;
     for (Facts const& facts : enemies)
     {
         softest = std::min(softest, facts.tough);
-        healer = healer || facts.healer;
+        healer = healer || (facts.healer && !facts.immune);
+        other = other || !facts.healer;
     }
     for (Facts& facts : enemies)
         if (facts.human)
         {
             facts.tough = softest;
-            facts.healer = healer;
+            facts.healer = healer || (facts.healer && !other);
+            facts.immune = facts.healer && !healer;
         }
 }
 

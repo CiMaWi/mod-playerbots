@@ -212,7 +212,7 @@ inline bool IsOwnFarRoute(Goals::Goal const& goal)
 inline std::optional<std::uint32_t> OwnTripMap(Goals::Goal const& goal)
 {
     if (IsClassQuest(goal) || goal.craftQuest || IsOwnFarRoute(goal) ||
-        (goal.kind == Goals::GoalKind::Errand && Goals::HearthErrandReason(goal.reason)))
+        (goal.kind == Goals::GoalKind::Errand && Goals::HearthErrand(goal.errand)))
         return goal.place.map;
     return std::nullopt;
 }
@@ -867,6 +867,8 @@ public:
         // An empty plan (no first order, or one at no node) while nothing is held opened the stop left again: the
         // group's remaining work may lie there, so the board asks the next plan with nothing shut
         bool reopened{false};
+        // The next stop is another one than the plans of a lesson visit led to (Plan, `lesson`)
+        bool turned{false};
     };
 
     Stop const& Held() const { return _stop; }
@@ -885,9 +887,12 @@ public:
     // one left (a job asked before that stop was over) takes nothing; any other first stop is taken when none is held.
     // An empty plan built while the stop left was shut reopens it (it holds nothing next, so nothing else would);
     // not one that left away members out (`mayReopen` false: the plan after a wait, whose emptiness says nothing of
-    // their work; reopening would wait for them again at once)
+    // their work; reopening would wait for them again at once). CN.71, `lesson`: the plan begins with a visit for a
+    // lesson, made between two stops. It ends the held stop as any plan does and takes and reopens none: a held stop
+    // would hide the visit from the next plan while the members walk to it. The stop behind the visit is not held, so
+    // a later plan can lead elsewhere (`turned`)
     Change Plan(QuestOrder const* first, bool presentWork, bool awayWork, std::uint32_t nowMs, Tuning const& tuning,
-                bool mayReopen = true)
+                bool mayReopen = true, bool lesson = false)
     {
         Change change;
         if (_stop.Held())
@@ -897,6 +902,11 @@ public:
             change = Check(nowMs, tuning);
             if (_stop.Held())
                 return change;
+        }
+        if (lesson)
+        {
+            LeadsTo(first, change);
+            return change;
         }
         if ((!first || !first->node) && _left && mayReopen && change.ended == StopEnd::None)
         {
@@ -911,6 +921,8 @@ public:
             _facts = {};
             _waitFromMs = 0;
             Renew(presentWork, awayWork, nowMs);
+            LeadsTo(first, change);
+            _ahead = 0;
             change.taken = true;
         }
         return change;
@@ -931,6 +943,14 @@ public:
     void Reset() { *this = Hold{}; }
 
 private:
+    void LeadsTo(QuestOrder const* first, Change& change)
+    {
+        if (!first || !first->node)
+            return;
+        change.turned = _ahead && _ahead != first->node;
+        _ahead = first->node;
+    }
+
     void Renew(bool presentWork, bool awayWork, std::uint32_t nowMs)
     {
         _facts.presentWork = presentWork;
@@ -961,6 +981,7 @@ private:
     StopFacts _facts;
     std::uint32_t _waitFromMs{0};
     std::uint32_t _left{0};
+    std::uint32_t _ahead{0};  // the stop behind the newest lesson visit, not held yet; 0: none
 };
 
 // Groups and guilds WS18d (WS.63): the pairs of bots asked, whoever asks (plan 3.12 point 3). A pair whose ask is in

@@ -41,8 +41,11 @@ void Queue::Push(ActionNode* node, float relevance, bool skipPrerequisites, Even
     {
         // The push's relevance merges into the queued basket (spec::Merge); the pushed node is not kept
         ActionBasket* existing = *same;
-        spec::BasketRelevance merged{existing->getRelevance(), existing->getKept()};
-        spec::Merge(merged, spec::PushOf(relevance, fresh));
+        ActionNode* const held = existing->getAction();
+        spec::BasketRelevance merged{existing->getRelevance(), existing->getKept(), held->row, held->keptRow};
+        spec::Merge(merged, spec::PushOf(relevance, fresh, node->row));
+        held->row = merged.row;
+        held->keptRow = merged.keptRow;
         existing->setRelevance(merged.relevance);
         existing->setKept(merged.kept);
         existing->setMarks(PacePass::MergeMarks(existing->getMarks(), marks));
@@ -62,6 +65,7 @@ void Queue::Push(ActionNode* node, float relevance, bool skipPrerequisites, Even
         basket->Reset(node, relevance, skipPrerequisites, event, fresh);
     }
 
+    node->keptRow = fresh ? -1 : node->row;
     basket->setMarks(marks);
     again.Added(skipPrerequisites);
     actions.push_back(basket);
@@ -71,11 +75,14 @@ void Queue::PutBack(ActionNode* node, float relevance, float kept, uint32 create
                     Event const& event, uint8 marks)
 {
     std::size_t const before = actions.size();
+    int16 const keptRow = node->keptRow;
     Push(node, relevance, skipPrerequisites, event, kept <= 0.0f, marks);
     // Merged into a row of its name that was queued meanwhile: that one's age counts
     if (actions.size() == before)
         return;
 
+    // Push took the kept relevance for the pushed one; put back, it keeps its own row
+    node->keptRow = keptRow;
     actions.back()->setKept(kept);
     actions.back()->setCreated(created);
 }
@@ -151,9 +158,11 @@ void Queue::RemoveExpired()
     for (std::list<ActionBasket*>::iterator i = actions.begin(); i != actions.end();)
     {
         ActionBasket* basket = *i;
-        spec::BasketRelevance relevance{basket->getRelevance(), basket->getKept()};
+        ActionNode* const node = basket->getAction();
+        spec::BasketRelevance relevance{basket->getRelevance(), basket->getKept(), node->row, node->keptRow};
         if (spec::EndOfTick(relevance) && !(expiryTime && basket->isExpired(expiryTime)))
         {
+            node->row = relevance.row;
             basket->setRelevance(relevance.relevance);
             ++i;
             continue;

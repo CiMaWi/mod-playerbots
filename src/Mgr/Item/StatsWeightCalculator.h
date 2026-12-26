@@ -7,6 +7,8 @@
 #ifndef PLAYERBOTS_STATSWEIGHTCALCULATOR_H
 #define PLAYERBOTS_STATSWEIGHTCALCULATOR_H
 
+#include <span>
+
 #include "Item.h"
 #include "Player.h"
 #include "StatsCollector.h"
@@ -53,11 +55,25 @@ public:
     float CalculatePiece(Item const* item, int32 slot = -1);
     float CalculatePiece(uint32 itemId, int32 randomPropertyId, PieceEnchants const& on, int32 slot = -1);
     float CalculateEnchant(uint32 enchantId, uint32 weaponDelay = 0, bool isRanged = false);
+    // The same for a permanent enchant in the place of `replaced` (0: none): what the rest of the counted gear has of
+    // the penetration goal already is worth nothing more
+    float CalculateEnchantOver(uint32 enchantId, uint32 replaced, uint32 weaponDelay = 0, bool isRanged = false);
     int32 PickBestRandomPropertyId(uint32 itemId);
 
     void SetOverflowPenalty(bool apply) { enable_overflow_penalty_ = apply; }
     void SetItemSetBonus(bool apply) { enable_item_set_bonus_ = apply; }
     void SetPvpSpec(bool isPvp) { pvpSpec_ = isPvp; }
+    // Arena ladder VL24: the spell penetration a caster's PvP set should reach, the largest resistance buffs of its
+    // level together; above it the stat is worth nothing. 0 for every other spec and without PvP weights
+    float PenetrationGoal() const;
+    // What each point is worth up to the goal
+    float PenetrationWorth() const;
+    // The gear whose enchants and gems are picked: its penetration counts towards the goal. Nothing counted (the
+    // default): one item or enchant alone against the goal
+    void CountPenetration(std::span<Item* const> pieces);
+    // What the gems of the counted gear may add to its items and permanent enchants
+    float GemPenetrationRoom() const { return std::max(PenetrationGoal() - gearPenetration_, 0.0f); }
+    float PenetrationOf(uint32 enchantId);
     void SetExcludeResilience(bool exclude) { exclude_resilience_ = exclude; }
     // The setup for comparing an item with the worn one (the item usage and the bank's prediction): no set bonus, no
     // overflow penalty, PvP weights for a bot specced for PvP
@@ -90,10 +106,12 @@ public:
 
     void ApplyOverflowPenalty(Player* player);
     void ApplyWeightFinetune(Player* player);
+    void LimitPenetration();
     void ApplyRacialWeaponBonus(ItemTemplate const* proto);
 
 private:
     Player* player_;
+    bool roleBySpec_;  // no role strategy to read: the role comes from the talents
     CollectorType type_;
     CollectorType hitOverflowType_;
     std::unique_ptr<StatsCollector> collector_;
@@ -110,6 +128,9 @@ private:
     bool usefulStat_ = false;
     float stats_weights_[STATS_TYPE_MAX];
     bool pvpSpec_ = false;
+    float gearPenetration_ = 0.0f;  // CountPenetration: items and permanent enchants
+    float gemPenetration_ = 0.0f;
+    float heldPenetration_ = 0.0f;  // what the enchant being scored adds to
     bool exclude_resilience_ = false;
 };
 

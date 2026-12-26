@@ -32,7 +32,14 @@ constexpr float PLACE_YARDS = 10.0f;  // a place, and each end of a walk off the
 constexpr float AREA_YARDS = 150.0f;  // the ground a bot gave up because of a player (world PvP WP68) [E]
 constexpr std::string_view ABORT_PREFIX = "abort:";
 constexpr std::string_view NO_START_WORD = "no_start";  // a route's start refused at the bot's spot (pathing PA160)
-constexpr std::string_view AREA_CAUSE = "player_near";  // a place given up because of a player (world PvP WP68)
+// Planner-8 PQ14 (PQ.10): the bot's spot, whose ways out are refused (TravelRoute::ShutIn). Kind::Start's entry with a
+// given life (NoteShutIn): until the first of those ways opens, SHUT_IN_MAX_MS at most and SHUT_IN_MIN_MS at least, so
+// that the trip's end is read while it lives
+constexpr std::string_view SHUT_IN_WORD = "shut_in";
+constexpr std::uint32_t SHUT_IN_MAX_MS = 10 * 60 * 1000;
+constexpr std::uint32_t SHUT_IN_MIN_MS = 5 * 1000;
+constexpr std::string_view WAY_BLOCKED_WORD = "way_blocked";  // a walk given up at a creature (awareness AS18c)
+constexpr std::string_view AREA_CAUSE = "player_near";        // a place given up because of a player (world PvP WP68)
 
 enum class Kind : std::uint8_t
 {
@@ -40,7 +47,8 @@ enum class Kind : std::uint8_t
     Link,  // a link of the travel graph, either way
     Walk,  // a walk off the graph, from its first point to its second
     Way,
-    Start,  // a spot where no route starts (no_start, pathing PA160): it refuses there a start that asks a route
+    Start,  // a spot where no route starts (no_start, pathing PA160; shut_in): it refuses there a start that asks a
+            // route
     Area    // ground the bot gave up (world PvP WP68): no pick takes a place in it; starts, walks and routes stay
 };
 
@@ -71,6 +79,7 @@ struct Entry
     std::uint32_t lastMs{0};  // getMSTime() of the last failure
     std::uint32_t liveMs{0};  // the expiry after lastMs, fixed when written
     std::uint32_t repeats{0};
+    bool given{false};  // its life was given (shut_in, way_blocked): a failure after it starts afresh, never doubles
 };
 
 struct Record
@@ -133,7 +142,8 @@ struct CauseRow
 {
     std::string_view word;
     Target target;
-    bool stuckBook;  // a report for the global stuck book (on a graph link, of a bot on the mesh)
+    bool stuckBook;        // a report for the global stuck book (on a graph link, of a bot on the mesh)
+    bool sameLife{false};  // the entry's life never doubles (Rules::GivenMs)
 };
 
 // One row per word of the leg's reasons (TravelLegs::FailWord), the local Stuck causes (WorldTravel::StuckCauseWord),
@@ -148,7 +158,8 @@ inline constexpr CauseRow CAUSES[] = {
     {"unreachable_poi", Target::Goal, false},
     {"no_route", Target::Goal, false},
     {"off_mesh", Target::Spot, false},
-    {"no_start", Target::Start, false},  // a route whose start reached no graph node (PA160): the bot's spot
+    {"no_start", Target::Start, false},    // a route whose start reached no graph node (PA160): the bot's spot
+    {SHUT_IN_WORD, Target::Start, false},  // every way out of the bot's spot is refused (planner-8 PQ14)
     {"death", Target::Walk, false},
     {"timeout", Target::Ride, false},
     {"transport_lost", Target::Leg, false},
@@ -156,8 +167,9 @@ inline constexpr CauseRow CAUSES[] = {
     {"no_crossing", Target::Leg, false},
     {"crossing_failed", Target::Leg, false},
     {"portal", Target::Leg, false},
-    {"no_arrival", Target::Leg, false},       // a portal leg that did not put the bot at its arrival: its link (PA164)
-    {"way_blocked", Target::Leg, false},      // awareness AS18c: no way round a creature: the link or the piece on
+    {"no_arrival", Target::Leg, false},  // a portal leg that did not put the bot at its arrival: its link (PA164)
+    // awareness AS18c: no way round a creature: the link or the piece on
+    {WAY_BLOCKED_WORD, Target::Leg, false, true},
     {"portal_refused", Target::None, false},  // dungeons-4 WJ16b: the door refused the bot, no link is at fault
     {"taxi", Target::Leg, false},
     {"fare", Target::Leg, false},
@@ -254,7 +266,7 @@ struct Rules
         std::uint32_t const age = nowMs - entry.lastMs;
         if (age < entry.liveMs)
             return Phase::Live;
-        if (static_cast<std::uint64_t>(age) < 2ull * entry.liveMs)
+        if (!entry.given && static_cast<std::uint64_t>(age) < 2ull * entry.liveMs)
             return Phase::Repeat;
         return Phase::Gone;
     }
@@ -265,6 +277,21 @@ struct Rules
     static std::uint32_t NextRepeats(Phase phase, std::uint32_t repeats)
     {
         return phase == Phase::Repeat ? std::min(repeats + 1, WorldTravel::STUCK_REPEAT_MAX) : 0;
+    }
+
+    // The life of an entry that counts no repeat: a creature that shut a way says nothing of the link, and the next
+    // give-up there holds as long as the first (planner-8 PQ14b, PQ.10)
+    static std::optional<std::uint32_t> GivenMs(CauseRow const& row, std::uint32_t baseMs)
+    {
+        return row.sameLife ? std::optional(baseMs) : std::nullopt;
+    }
+
+    // The life of a shut_in entry whose first way out opens at opensMs (planner-8 PQ14); wrap-safe
+    static std::uint32_t ShutInMs(std::uint32_t opensMs, std::uint32_t nowMs)
+    {
+        std::int32_t const leftMs = static_cast<std::int32_t>(opensMs - nowMs);
+        return leftMs <= 0 ? SHUT_IN_MIN_MS
+                           : std::clamp(static_cast<std::uint32_t>(leftMs), SHUT_IN_MIN_MS, SHUT_IN_MAX_MS);
     }
 
     static bool Near(SightPoint const& a, SightPoint const& b) { return WorldTravel::WithinSight(a, b, PLACE_YARDS); }
@@ -431,9 +458,11 @@ struct Rules
 };
 
 // A failure of key at nowMs. The matching entry with the latest failure decides: live, it stays as it was; in its
-// repeat window, the repeat count rises; else, and for a new key, the entry starts afresh
+// repeat window, the repeat count rises; else, and for a new key, the entry starts afresh. `givenMs`: the entry's life,
+// where the writer knows it: it counts no repeat
 template <typename R = Rules>
-Noted Note(Record& record, Key const& key, std::string_view cause, std::uint32_t nowMs, std::uint32_t baseMs)
+Noted Note(Record& record, Key const& key, std::string_view cause, std::uint32_t nowMs, std::uint32_t baseMs,
+           std::optional<std::uint32_t> givenMs = std::nullopt)
 {
     Entry* match = nullptr;
     for (std::size_t i = 0; i < record.count; ++i)
@@ -452,6 +481,11 @@ Noted Note(Record& record, Key const& key, std::string_view cause, std::uint32_t
             ++record.count;
         match = &record.entries[slot];
     }
+    if (givenMs)
+    {
+        *match = Entry{key, cause, nowMs, *givenMs, 0, true};
+        return Noted::Added;
+    }
     std::uint32_t const repeats = R::NextRepeats(phase, match->repeats);
     *match = Entry{key, cause, nowMs, R::LiveMs(baseMs, repeats), repeats};
     return phase == Phase::Repeat ? Noted::Repeated : Noted::Added;
@@ -468,7 +502,20 @@ std::optional<Noted> NoteFailure(Record& record, std::string_view word, Failure 
     std::optional<Key> const key = R::KeyFor(row->target, failure);
     if (!key)
         return std::nullopt;
-    return Note<R>(record, *key, row->word, nowMs, baseMs);
+    return Note<R>(record, *key, row->word, nowMs, baseMs, R::GivenMs(*row, baseMs));
+}
+
+// Planner-8 PQ14: the bot's spot is shut in until opensMs (TravelRoute::Result::linkOpensMs): one entry however many
+// goals are asked from there, and none at a goal
+template <typename R = Rules>
+Noted NoteShutIn(Record& record, SightPoint const& spot, std::uint32_t opensMs, std::uint32_t nowMs)
+{
+    Key key;
+    key.kind = Kind::Start;
+    key.from = spot;
+    key.spot = true;
+    std::uint32_t const liveMs = R::ShutInMs(opensMs, nowMs);
+    return Note<R>(record, key, SHUT_IN_WORD, nowMs, liveMs, liveMs);
 }
 
 // The start entries at a spot go when a rescue moved the bot from it onto joined floor (pathing-2 PB13b): the floor it
@@ -527,6 +574,22 @@ std::optional<std::uint32_t> PlaceRefusedMs(Record const& record, SightPoint con
     return leftMs;
 }
 
+// How long the way last given up at a creature (way_blocked: its link, or its walk off the graph) is still refused: the
+// newest live entry whose failure is at most withinMs old; none: no such entry (planner-8 PQ14b)
+template <typename R = Rules>
+std::optional<std::uint32_t> WayBlockedMs(Record const& record, std::uint32_t nowMs, std::uint32_t withinMs)
+{
+    Entry const* newest = nullptr;
+    for (std::size_t i = 0; i < record.count; ++i)
+    {
+        Entry const& entry = record.entries[i];
+        if (entry.cause == WAY_BLOCKED_WORD && R::PhaseOf(entry, nowMs) == Phase::Live &&
+            nowMs - entry.lastMs <= withinMs && (!newest || nowMs - entry.lastMs < nowMs - newest->lastMs))
+            newest = &entry;
+    }
+    return newest ? std::optional(newest->lastMs + newest->liveMs - nowMs) : std::nullopt;
+}
+
 // The cause of a live entry that keeps a pick from a place: one that refuses the place itself, or ground the bot gave
 // up around it (Kind::Area). A walk or a route the bot is on asks IsPlaceRefused: it may cross that ground
 template <typename R = Rules>
@@ -557,8 +620,8 @@ inline bool InAnyArea(std::vector<SightPoint> const& areas, SightPoint const& pl
 
 // The cause of a live entry that refuses a start within PLACE_YARDS of spot: a spot the bot stood at (off_mesh,
 // takeoff) or a walk refused where it began at the bot's spot (no_walk, PA56), and for a start that asks a route a
-// spot where none starts (no_start, PA160; Rules::RefusesStart); empty when none does. No trip starts there, so the
-// bot's next act is one that leaves the spot without a trip, or the entry's expiry
+// spot where none starts (no_start, PA160; shut_in; Rules::RefusesStart); empty when none does. No trip starts there,
+// so the bot's next act is one that leaves the spot without a trip, or the entry's expiry
 template <typename R = Rules>
 std::string_view StartRefusedBy(Record const& record, SightPoint const& spot, std::uint32_t nowMs,
                                 bool asksRoute = true)
@@ -574,11 +637,13 @@ std::string_view StartRefusedBy(Record const& record, SightPoint const& spot, st
 }
 
 // The abort source of a trip that a live entry refusing a start (StartRefusedBy) ends before its first ask (pathing
-// G547): the entry's word, of the four words whose entry refuses a start
+// G547): the entry's word, of the five words whose entry refuses a start
 inline char const* RefusedBeginSource(std::string_view cause)
 {
     if (cause == NO_START_WORD)
         return "abort:no_start";
+    if (cause == SHUT_IN_WORD)
+        return "abort:shut_in";
     if (cause == "off_mesh")
         return "abort:off_mesh";
     return cause == "takeoff" ? "abort:takeoff" : "abort:no_walk";

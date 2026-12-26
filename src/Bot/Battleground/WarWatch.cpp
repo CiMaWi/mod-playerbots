@@ -107,10 +107,9 @@ void Release(Battlefield const& war)
                           return false;
 
                       if (PlayerbotAI* const botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
-                      {
                           botAI->ResetStrategies();
-                          changing[guid] = 0;
-                      }
+
+                      changing[guid] = 0;
 
                       return true;
                   });
@@ -119,12 +118,25 @@ void Release(Battlefield const& war)
 // Nobody changes while dead or in a fight
 void ChangeLoadouts()
 {
+    // Of both sides, each time: a whole war that changes at once would hold up the world
+    constexpr uint32 most = 20;
+    uint32 changed = 0;
     std::erase_if(changing,
-                  [](auto const& entry)
+                  [&](auto const& entry)
                   {
-                      // One that is gone changes at its next login
+                      if (changed >= most)
+                          return false;
+
+                      // One that is gone changes back at its next login, or here when it is dead by then
                       Player* const player = ObjectAccessor::FindConnectedPlayer(entry.first);
-                      return !player || Loadout::ConvergeWhenAble(player, entry.second);
+                      if (!player)
+                          return entry.second != 0;
+
+                      if (!Loadout::ConvergeWhenAble(player, entry.second))
+                          return false;
+
+                      ++changed;
+                      return true;
                   });
 }
 }  // namespace

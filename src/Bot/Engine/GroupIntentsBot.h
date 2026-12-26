@@ -30,6 +30,9 @@ Unit* EnemyPlayerOf(Player* reader, Player* player);
 // one that holds it on its threat list. One that is only selected is none
 Unit* CreatureFoughtBy(Player* reader, Player* person);
 
+// The enemy player that a member fights as the bot sees it: a mate bot's goal, a person's frame; empty: none
+ObjectGuid FoughtBy(Player* reader, Player* member);
+
 // The bot fights this enemy player: begun or confirmed; nullptr: it fights none any more
 void WriteTarget(PlayerbotAI* botAI, Unit* enemy);
 // The bot spent a big damage cooldown on it, which shows for so long

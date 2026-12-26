@@ -63,7 +63,8 @@ uint32 KeyOf(uint32 tab, uint32 row, uint32 col) { return (tab << 16) | (row << 
 SpecShape ShapeOf(uint32 cls, uint32 specNo, uint32 level)
 {
     SpecShape shape;
-    std::vector<std::vector<uint32>> const& link = PlayerbotFactory::CapLink(cls, specNo, level);
+    std::vector<std::vector<uint32>> const link =
+        LoadoutRules::LinkBuild(PlayerbotFactory::CapLink(cls, specNo, level));
     for (std::vector<uint32> const& p : link)
         if (p.size() >= 4 && p[0] < 3)
         {

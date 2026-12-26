@@ -85,7 +85,6 @@ public:
         static ChatCommandTable playerbotsLadderMatchmakerCommandTable = {
             {"status", Matchmaker::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
             {"candidates", Matchmaker::HandleCandidatesCommand, SEC_GAMEMASTER, Console::Yes},
-            {"selftest", Matchmaker::HandleSelftestCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsLadderCommandTable = {

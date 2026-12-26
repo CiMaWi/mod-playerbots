@@ -143,7 +143,7 @@ bool PlayerbotAI::Face(TurnGoal const& goal, TurnSnapSite site)
     uint64 const key = DirectionKeyOf(goal, site);
     if (isObject)
     {
-        if ((state.Turning() && state.TargetGuid == key) || TurnDirectionHolds(state, nowMs))
+        if (state.TurningTo(key) || TurnDirectionHolds(state, nowMs))
             return bot->HasInArc(static_cast<float>(M_PI), goal.Target);
     }
     else
@@ -190,4 +190,10 @@ bool NaturalDirectionTurnHolds(PlayerbotAI* botAI)
 {
     return sPlayerbotAIConfig.NaturalFacing.Enable &&
            TurnDirectionHolds(botAI->GetTactics().GetTurnState(), getMSTime());
+}
+
+bool NaturalTurnRunsTo(PlayerbotAI* botAI, Unit const* target)
+{
+    return target && sPlayerbotAIConfig.NaturalFacing.Enable &&
+           botAI->GetTactics().GetTurnState().TurningTo(target->GetGUID().GetRawValue());
 }

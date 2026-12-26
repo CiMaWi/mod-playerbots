@@ -27,7 +27,7 @@ using spec::Subject;
 // Invisibility on threat
 inline constexpr auto SurviveRows = spec::Rows(
     spec::Defensive("ice block", HealthTier::Critical).When(spec::Lacks("hypothermia")),
-    spec::Defensive("drop mana shield", HealthTier::Low).Instead("mana for ice block"),
+    spec::Defensive("drop mana shield", HealthTier::Low).AtOnce().Instead("mana for ice block"),
     spec::Defensive("mana shield", HealthTier::Low).When(spec::Lacks("mana shield")), spec::Shed("invisibility"));
 
 // Rotation, at its head: the wards against a spell of their school the target casts at the bot (KC.25)
@@ -49,6 +49,10 @@ inline constexpr auto InterruptRows = spec::Rows(
 // The escape rows (Frost Nova, Cone of Cold, Blink, Dragon's Breath, Blast Wave) answer a creature on the bot (KC.44):
 // a target in the dead zone that fights the tank is not the mage's to flee, so each row also needs an attacker on the
 // bot
+
+// Move, at its head: a neighbour of the target is held before the fight begins (awareness-5 AX7d2), so above every row
+// that could begin it
+inline constexpr auto HoldFirstRows = spec::Rows(spec::ReachHold(), spec::HoldFirst("polymorph"));
 
 // Move: Frost Nova as an enemy closes in, unless the bot walks in under "firestarter"
 inline constexpr auto NovaRow = spec::Rows(spec::MoveTool("frost nova", spec::Purpose::Escape)
@@ -85,15 +89,12 @@ inline constexpr auto CcRow = spec::Rows(spec::Control("polymorph"));
 // Rotation, after the hold: Slow on a melee player that comes for the bot (class matchups VM7)
 inline constexpr auto SlowRow = spec::Rows(spec::Renewal("slow", Subject::Target).When(spec::TargetToSnare()));
 
-// Option "aoe" (KC.49, KC.55): Arcane Explosion on a pack around the bot with an attacker on it, then Blizzard on a
-// pack inside the bot's own Flamestrike, then Flamestrike and Blizzard on a pack; Blizzard only with no attacker on the
-// bot (a pack on the bot is Arcane Explosion's, and a hit pushes the channel back; a pack the tank holds is the
-// channel's and Flamestrike's from range, cheaper than Arcane Explosion's presses)
+// Option "aoe" (KC.49, KC.55): Arcane Explosion on a pack around the bot with an attacker on it, then Flamestrike
+// and Blizzard on a pack; Blizzard only with no attacker on the bot (a pack on the bot is Arcane Explosion's, and a hit
+// pushes the channel back; a pack the tank holds is the channel's and Flamestrike's from range, cheaper than Arcane
+// Explosion's presses)
 inline constexpr auto AoeRows =
     spec::Rows(spec::Aoe("arcane explosion", spec::Centre::Self, 3).When(spec::Attackers(1)).Option("aoe"),
-               spec::Aoe("blizzard", spec::Centre::Ground, 3)
-                   .When(spec::Trigger("flamestrike nearby"), spec::Unattacked())
-                   .Option("aoe"),
                spec::Aoe("flamestrike", spec::Centre::Ground, 3).Option("aoe"),
                spec::Aoe("blizzard", spec::Centre::Ground, 3).When(spec::Unattacked()).Option("aoe"));
 

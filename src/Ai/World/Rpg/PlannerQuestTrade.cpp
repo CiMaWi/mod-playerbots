@@ -93,6 +93,9 @@ bool PartnersInReach(Player* bot, QuestRecord const& record)
     if (record.partnerOf)
     {
         QuestRecord const* const served = index->Find(record.partnerOf);
+        // It pays for the hand-in at a dead ender: the quest itself is complete
+        if (served && index->LacksReviver(served->id, [bot](uint32 item) { return bot->HasItemCount(item); }))
+            return bot->GetQuestStatus(served->id) == QUEST_STATUS_COMPLETE;
         return served && bot->GetQuestStatus(served->id) == QUEST_STATUS_INCOMPLETE &&
                std::any_of(served->objectives.begin(), served->objectives.end(),
                            [bot, &record](QuestObjective const& objective)

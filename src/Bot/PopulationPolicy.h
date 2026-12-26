@@ -491,9 +491,10 @@ enum RetireProtect : uint32_t
     RetireClone = 1u << 8,          // on a lab-bots clone account, or no account known
     RetireCircle = 1u << 9,         // another bot of its circle holds a shared statement (BotCircleRules.h)
     RetireRaidGuild = 1u << 10,     // in a raiding bot guild of the guild book (guilds WGU.6)
+    RetirePersonOrder = 1u << 11,   // has an open guild order of a person, and may hold its materials
 };
 
-constexpr uint32_t RetireProtectBits = 11;
+constexpr uint32_t RetireProtectBits = 12;
 
 // One bot the pass looks at: its level, its highest acquaintance score with a real player and its protections
 struct RetireCandidate
@@ -613,7 +614,7 @@ inline std::vector<uint32_t> SelectRetirees(std::vector<RetireCandidate> const& 
 inline std::string RetireReasons(uint32_t protect, uint32_t score, uint32_t maxScore)
 {
     static char const* const names[RetireProtectBits] = {"online", "away",  "guild", "friend", "arena", "leader",
-                                                         "ladder", "group", "clone", "circle", "raid"};
+                                                         "ladder", "group", "clone", "circle", "raid",  "order"};
     std::string text;
     for (uint32_t bit = 0; bit < RetireProtectBits; ++bit)
         if (protect & (1u << bit))
@@ -916,6 +917,14 @@ struct AccountRow
     bool hasCharacters = false;  // in this realm
     bool ownPrefix = false;      // the account's name has this instance's prefix
 };
+
+// The type a row has at this start: a kind that is switched off (no random bots, no AddClass pool) gives its accounts
+// back. Rows of another prefix belong to another instance or roster and keep theirs.
+inline uint8_t AccountTypeAtStart(AccountRow const& row, bool randomBots, bool addClassPool)
+{
+    bool const switchedOff = (row.type == 1 && !randomBots) || (row.type == 2 && !addClassPool);
+    return row.ownPrefix && switchedOff ? 0 : row.type;
+}
 
 struct AccountNeeds
 {

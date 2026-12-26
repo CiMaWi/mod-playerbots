@@ -8,11 +8,13 @@
 
 #include "Event.h"
 #include "GuildBook.h"
+#include "GuildPersons.h"
 #include "PlayerbotOperations.h"
 #include "PlayerbotSecurity.h"
 #include "PlayerbotTextMgr.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 
 namespace
 {
@@ -44,6 +46,35 @@ private:
     ObjectGuid _botGuid;
 };
 
+// A person's invitation: the bot's own answer (GuildBook::AnswerPersonInvite)
+class GuildPersonInviteOperation : public PlayerbotOperation
+{
+public:
+    GuildPersonInviteOperation(ObjectGuid botGuid, ObjectGuid person) : _botGuid(botGuid), _person(person) {}
+
+    bool Execute() override
+    {
+        Player* bot = ObjectAccessor::FindPlayer(_botGuid);
+        if (!bot)
+            return false;
+
+        GuildBook::Instance().AnswerPersonInvite(bot, ObjectAccessor::FindPlayer(_person));
+        return true;
+    }
+
+    ObjectGuid GetBotGuid() const override { return _botGuid; }
+
+    uint32 GetPriority() const override { return 50; }
+
+    std::string GetName() const override { return "GuildPersonInvite"; }
+
+    bool IsValid() const override { return ObjectAccessor::FindPlayer(_botGuid) != nullptr; }
+
+private:
+    ObjectGuid _botGuid;
+    ObjectGuid _person;
+};
+
 bool IsRandomBotAccount(Player const* player)
 {
     return sPlayerbotAIConfig.IsInRandomAccountList(player->GetSession()->GetAccountId());
@@ -66,8 +97,14 @@ bool GuildAcceptAction::Execute(Event event)
 
     bool accept = true;
     uint32 guildId = inviter->GetGuildId();
-    // Between two bots the book decides; a person's invitation is answered here, also into a bots' guild
-    if (guildId && IsRandomBotAccount(inviter) && IsRandomBotAccount(bot) && Guilds::View()->contains(guildId))
+    // The invitation of a join that is done already: the guild book's change, the bridge's join_guild
+    if (guildId && bot->GetGuildId() == guildId)
+        return true;
+
+    // Between two bots the books decide, a person's guild's too; a person's invitation is answered here, also into a
+    // bots' guild
+    if (guildId && IsRandomBotAccount(inviter) && IsRandomBotAccount(bot) &&
+        (Guilds::View()->contains(guildId) || Guilds::PersonGuilds()->contains(guildId)))
         return PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
             std::make_unique<GuildInviteAnswerOperation>(bot->GetGUID()));
 
@@ -83,6 +120,9 @@ bool GuildAcceptAction::Execute(Event event)
                                                                           "Sorry, I am in a guild already", {}));
         accept = false;
     }
+    else if (sRandomPlayerbotMgr.IsRandomBot(bot) && IsPersonPlayer(inviter))
+        return PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+            std::make_unique<GuildPersonInviteOperation>(bot->GetGUID(), inviter->GetGUID()));
     else if (!botAI->GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, false, inviter, true))
     {
         botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(

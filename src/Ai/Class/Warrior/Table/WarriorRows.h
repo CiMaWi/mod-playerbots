@@ -23,6 +23,7 @@ inline constexpr spec::Row BerserkerRage =
 // Survive (KC.242): Enraged Regeneration needs an Enrage effect on the warrior, so Berserker Rage is pressed for it
 // when nothing else gives one
 inline constexpr spec::Row BerserkerRageEnrage = spec::Defensive("berserker rage", spec::HealthTier::Low)
+                                                     .AtOnce()
                                                      .When(spec::Trigger("enrage wanted"))
                                                      .Requires(spec::Knows("enraged regeneration"));
 // Heal (KC.242): the self-heal at the low line

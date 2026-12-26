@@ -33,7 +33,8 @@ enum class FieldKind : std::uint8_t
     Object = 1
 };
 
-// One spawn as the world thread gathered it: its point, its respawn and its pool share
+// One creature or object of a spawn as the world thread gathered it: its point, its respawn and its share. A spawn that
+// several creatures share (SpawnEntries) gives one of these for each
 struct FieldSpawn
 {
     FieldKind kind{FieldKind::Creature};
@@ -43,9 +44,46 @@ struct FieldSpawn
     float y{0.0f};
     float z{0.0f};
     std::uint32_t respawnSecs{0};  // 0 = no respawn time
-    float share{1.0f};             // the share of the time the spawn stands (pools); 1 outside a pool
+    float share{1.0f};             // the share of the time the entry stands there (pools, shared spawns)
     std::uint32_t guid{0};         // the spawn's id: the node targets join their rows by it (QS23)
 };
+
+// A creature that a spawn may stand as, and how often it does
+struct SpawnEntry
+{
+    std::uint32_t entry{0};
+    float chance{1.0f};
+};
+
+// The creatures of one spawn (creature_multispawn), each once
+struct SpawnEntries
+{
+    std::array<SpawnEntry, 3> slots{};
+    std::size_t count{0};
+
+    SpawnEntry const* begin() const { return slots.data(); }
+    SpawnEntry const* end() const { return slots.data() + count; }
+};
+
+// At each respawn the core rolls evenly among the slots that are set. Two slots may name the same creature
+inline SpawnEntries EntriesOfSpawn(std::uint32_t id, std::uint32_t id2, std::uint32_t id3)
+{
+    float const chance = 1.0f / (1.0f + (id2 ? 1.0f : 0.0f) + (id3 ? 1.0f : 0.0f));
+    SpawnEntries found;
+    for (std::uint32_t const entry : {id, id2, id3})
+    {
+        if (!entry)
+            continue;
+        auto const last = found.slots.begin() + static_cast<std::ptrdiff_t>(found.count);
+        auto const same =
+            std::find_if(found.slots.begin(), last, [entry](SpawnEntry const& held) { return held.entry == entry; });
+        if (same != last)
+            same->chance += chance;
+        else
+            found.slots[found.count++] = {entry, chance};
+    }
+    return found;
+}
 
 // Creature and Object equal FieldKind's values
 enum class NodeTargetKind : std::uint8_t
@@ -145,7 +183,7 @@ struct NodeTargetsStats
     std::uint32_t members{0};
     std::array<std::uint32_t, NODE_TARGET_KINDS> membersByKind{};
     std::uint32_t supplies{0};
-    std::uint32_t spawnsWithoutNode{0};  // gathered spawns no row names
+    std::uint32_t spawnsWithoutNode{0};  // gathered FieldSpawns no row names
     std::uint32_t rowsWithoutSpawn{0};   // spawn rows naming no gathered spawn: not members
     std::uint32_t unknownKindRows{0};
     std::uint32_t listedLeftOut{0};  // LeaveOutListed's count: the caller's
@@ -209,9 +247,15 @@ public:
                     ++targets._stats.rowsWithoutSpawn;
                     continue;
                 }
-                std::uint32_t const spawn = std::get<2>(*it);
-                named[spawn] = true;
-                member.entry = spawns[spawn].entry;
+                for (auto one = it; one != byGuid.end() && std::get<0>(*one) == kind && std::get<1>(*one) == row.key;
+                     ++one)
+                {
+                    std::uint32_t const spawn = std::get<2>(*one);
+                    named[spawn] = true;
+                    member.entry = spawns[spawn].entry;
+                    targets._members.push_back(member);
+                }
+                continue;
             }
             targets._members.push_back(member);
         }
@@ -220,7 +264,7 @@ public:
                                 targets._rowNodes.end());
         targets._rowNodes.shrink_to_fit();
 
-        auto const memberOrder = [](NodeMember const& m) { return std::make_tuple(m.node, m.kind, m.key); };
+        auto const memberOrder = [](NodeMember const& m) { return std::make_tuple(m.node, m.kind, m.key, m.entry); };
         std::sort(targets._members.begin(), targets._members.end(),
                   [&memberOrder](NodeMember const& a, NodeMember const& b) { return memberOrder(a) < memberOrder(b); });
         targets._members.erase(std::unique(targets._members.begin(), targets._members.end(),
@@ -238,9 +282,10 @@ public:
             if (m.kind != NodeTargetKind::Creature && m.kind != NodeTargetKind::Object)
                 continue;
             FieldKind const kind = static_cast<FieldKind>(m.kind);
-            auto const it =
-                std::lower_bound(byGuid.begin(), byGuid.end(),
-                                 std::make_tuple(kind, static_cast<std::uint32_t>(m.key), std::uint32_t{0}));
+            auto it = std::lower_bound(byGuid.begin(), byGuid.end(),
+                                       std::make_tuple(kind, static_cast<std::uint32_t>(m.key), std::uint32_t{0}));
+            while (spawns[std::get<2>(*it)].entry != m.entry)
+                ++it;
             joined.emplace_back(m.node, kind, m.entry, static_cast<std::uint32_t>(m.key), std::get<2>(*it));
         }
         std::sort(joined.begin(), joined.end());
@@ -282,7 +327,10 @@ public:
         for (std::uint32_t at = 0; at < targets._members.size(); ++at)
         {
             NodeMember const& m = targets._members[at];
-            targets._byKey.push_back({m.key, m.node, at, m.kind});
+            // The creatures of a shared spawn are neighbours here; the place counts once
+            NodeMember const* const before = at ? &targets._members[at - 1] : nullptr;
+            if (!before || before->node != m.node || before->kind != m.kind || before->key != m.key)
+                targets._byKey.push_back({m.key, m.node, at, m.kind});
             ++targets._stats.membersByKind[static_cast<std::size_t>(m.kind)];
             if (at == 0 || targets._members[at - 1].node != m.node)
                 ++targets._stats.nodes;
@@ -326,7 +374,7 @@ public:
         return {};
     }
 
-    // The node's members, by kind then key
+    // The node's members, by kind, key and entry: a spawn that several creatures share gives one for each
     std::span<NodeMember const> MembersOf(std::uint32_t node) const
     {
         auto const first = std::lower_bound(_members.begin(), _members.end(), node,
@@ -403,7 +451,8 @@ public:
         return nodes;
     }
 
-    // The members that are this place, one per node holding it, sorted by node id (node and walked yards)
+    // The members that are this place, one per node holding it, sorted by node id (node and walked yards;
+    // of a shared spawn the lowest entry)
     std::vector<NodeMember> NodesOf(NodeTargetKind kind, std::uint64_t key) const
     {
         auto const first = std::lower_bound(_byKey.begin(), _byKey.end(), KeyRef{key, 0, 0, kind}, KeyLess);
@@ -465,7 +514,7 @@ private:
         return std::tie(a.kind, a.entry, a.node) < std::tie(b.kind, b.entry, b.node);
     }
 
-    std::vector<NodeMember> _members;      // by (node, kind, key)
+    std::vector<NodeMember> _members;      // by (node, kind, key, entry)
     std::vector<NodeSupply> _supply;       // by (node, kind, entry)
     std::vector<Spot> _spots;              // the member spawns' points, in the supplies' order
     std::vector<KeyRef> _byKey;            // by (kind, key, node)

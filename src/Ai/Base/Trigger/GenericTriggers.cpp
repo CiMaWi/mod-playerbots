@@ -18,9 +18,11 @@
 #include "CreatureAI.h"
 #include "EstimatedLifetimeValue.h"
 #include "GenericBuffUtils.h"
+#include "InventorySlots.h"
 #include "ItemUsable.h"
 #include "ItemVisitors.h"
 #include "LastSpellCastValue.h"
+#include "MovementActions.h"
 #include "NewRpgTriggers.h"
 #include "ObjectGuid.h"
 #include "PartyMemberWithoutItemValue.h"
@@ -34,13 +36,21 @@
 #include "PvpPlace.h"
 #include "QuestGroupBoard.h"
 #include "SharedDefines.h"
-#include "TacticHooks.h"
 #include "TargetValue.h"
 #include "TemporarySummon.h"
 #include "TestConstraints.h"
 #include "ThreatManager.h"
 #include "Timer.h"
 #include "Upkeep.h"
+
+bool ChosenNotBegunTrigger::IsActive()
+{
+    // The kept answer first: it is almost always no
+    if (!botAI->ChosenNotBegun())
+        return false;
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    return target && botAI->ChosenNotBegun(target->GetGUID());
+}
 
 bool LowManaTrigger::IsActive()
 {
@@ -106,12 +116,24 @@ bool PetAttackTrigger::IsActive()
         facts.weakUntouched = untouched && PetRules::Weak(static_cast<float>(target->GetHealth()), swing);
         return PetRules::Orders(facts);
     };
-    // The units' own state first: the control reading (an aura, then the group's claims) only when it decides
+    // The units' own state first: the promise and the control reading (an aura, then the group's claims) only when they
+    // decide
     if (std::none_of(bot->m_Controlled.begin(), bot->m_Controlled.end(), due))
+        return false;
+    facts.holdPending = Awareness::HoldPending(botAI);
+    if (!PetRules::Orders(facts))
         return false;
     bool const held = CombatTarget::BreakableControl(botAI, target);
     sent = PetRules::StillSent(sent, targetGuid, petGuid, held);
     return !held && !sent.target;
+}
+
+bool HoldFirstTrigger::IsActive() { return Awareness::HoldToCome(botAI).within; }
+
+bool HoldOutOfReachTrigger::IsActive()
+{
+    Awareness::FirstHold const hold = Awareness::HoldToCome(botAI);
+    return hold.unit && !hold.within;
 }
 
 bool PetAutocastTrigger::IsActive()
@@ -230,7 +252,7 @@ bool AoeTrigger::IsActive()
 static bool ConjureActive(PlayerbotAI* botAI, Planner::UpkeepStock kind)
 {
     uint32 const stacks = static_cast<uint32>(Handout::Stacks(botAI, kind).size());
-    bool const freeSlot = botAI->GetBot()->GetFreeInventorySpace() > 0;
+    bool const freeSlot = WorldTravel::FreeGeneralSlots(botAI->GetBot()) > 0;
     bool const cheat = Upkeep::FoodCheat(botAI);
     // The group is asked only where the answer hangs on it
     bool const own = UpkeepNeeds::ConjureWanted(stacks, freeSlot, cheat, false);
@@ -391,10 +413,6 @@ bool InterruptSpellTrigger::IsActive()
         return false;
 
     Unit* const target = GetTarget();
-    // CF.129: with the Interrupt tactic on here, its own path (TacticHooks)
-    if (TacticHooks::OwnsInterrupt(botAI))
-        return TacticHooks::InterruptDue(botAI, target, getName());
-
     // CF.125 (4): due when the tool's one pick is the bot's target (the EnemyHealer row takes another unit), or when a
     // press on the target's cast that is gone still goes out
     return target && (context->GetValue<Unit*>("interrupt pick", getName())->Get() == target ||
@@ -524,6 +542,15 @@ bool IsNotBehindTargetTrigger::IsActive()
 
     Unit* target = AI_VALUE(Unit*, "current target");
     return target && !AI_VALUE2(bool, "behind", "current target");
+}
+
+bool CanGoBehindTargetTrigger::IsActive()
+{
+    if (botAI->HasStrategy("stay", botAI->GetState()))
+        return false;
+
+    Unit* target = AI_VALUE(Unit*, "current target");
+    return target && CanGoBehindTarget(bot, target);
 }
 
 bool IsNotFacingTargetTrigger::IsActive()

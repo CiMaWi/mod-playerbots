@@ -10,7 +10,6 @@
 #include <string>
 
 #include "NamedObjectContext.h"
-#include "ObjectGuid.h"
 #include "Value.h"
 
 class PlayerbotAI;
@@ -27,30 +26,11 @@ protected:
     Unit* Calculate() override;
 };
 
-// The EnemyHealer row's unit: the tool's pick when it is not the bot's target; where the Interrupt tactic is on, the
-// tactic's own choice (CF.129)
+// The EnemyHealer row's unit: the tool's pick when it is not the bot's target
 class EnemyHealerTargetValue : public UnitCalculatedValue, public Qualified
 {
 public:
     EnemyHealerTargetValue(PlayerbotAI* botAI) : UnitCalculatedValue(botAI, "enemy healer target") {}
-
-protected:
-    Unit* Calculate() override;
-
-private:
-    // G5b: the best interrupt target of the fight's enemies (ArenaInterrupt::Score), kept Interrupt.HealerCacheMs
-    Unit* BestInterruptTarget(std::string const& spell);
-
-    ObjectGuid bestGuid;
-    uint32 bestUntilMs = 0;
-};
-
-// G4e: the bot's focus target (BotTactics::GetFocusTarget, picked at its checks), resolved from its guid at every read;
-// none while the FocusTarget tactic is off
-class FocusTargetValue : public UnitCalculatedValue
-{
-public:
-    FocusTargetValue(PlayerbotAI* botAI) : UnitCalculatedValue(botAI, "focus target") {}
 
 protected:
     Unit* Calculate() override;

@@ -71,6 +71,13 @@ public:
     // The one mount owner's answer for this bot now (MountRules::Policy over its loot, test constraint and trip):
     // the mount action asks for Kind::Ground, a travel fly leg's MountToFly for Kind::Flying
     static MountRules::Verdict AskMountPolicy(Player* bot, PlayerbotAI* botAI, MountRules::Kind wanted);
+    // On a flying mount (or in a flight form) and in the air by the real height, flag or not
+    static bool FlyerInTheAir(Player* bot);
+    // In a form it rides as a mount: a flight form, or a low druid's Travel Form (pathing PB19b)
+    static bool RidesForm(Player const* bot);
+    // Whether the bot copies this master's mount (MountRules::RidesWith). Asked before anything of the master's mount
+    // or form is read: false for a master on another map or behind a follow trip
+    static bool RidesWith(Player const* bot, PlayerbotAI* botAI, Player const* master);
     // Every travel and mount-action request to come off a mount (the mount action, a transport leg's boarding, a loot
     // motion, the flight master, a fly leg's takeoff, a hearth leg's cast): stop, then the client's cancel request.
     // Not the air landing (LandAndDismount, CompleteDismount). Named exceptions (WT44): upkeep's tame and stable
@@ -100,17 +107,25 @@ public:
     static std::pair<float, float> FloorBelow(Player* bot);
     // Orders a bot on its flying mount in a straight line to a point in the air or below it, past the mesh
     static void OrderAirLine(Player* bot, float x, float y, float z);
+    // Whether the bot is in a form that RunForm gave it
+    static bool InRunForm(Player const* bot);
     static void LoadPreferredMounts();
     // A deleted bot's entry (BotStores::Delete); world thread
     static void ForgetBot(uint32 guid);
 
 private:
     Player* master = nullptr;
-    // FORM_NONE without a master, the bot's own field too: a bot alone keeps the form it chose
+    // FORM_NONE without a master it rides with (RidesWith), the bot's own field too: a bot alone keeps the form it
+    // chose
     ShapeshiftForm masterInShapeshiftForm = FORM_NONE;
     ShapeshiftForm botInShapeshiftForm = FORM_NONE;
     uint32 failedAt = 0;  // the last mount try that failed (MountRules::RetryDue)
     static std::unordered_map<uint32, PreferredMountCache> mountCache;
+    // The spell a bot that cannot ride now runs a long way in a battleground with (Travel Form, Ghost Wolf), 0 for
+    // none: below the riding level, or with the flag. Its next cast ends the form (PlayerbotAI::CastSpell)
+    uint32 RunForm() const;
+    // It is there, or has to drink
+    bool RunFormEnds() const;
     float CalculateDismountDistance() const;
     float CalculateMountDistance() const;
     bool ShouldFollowMasterMountState(Player* master, bool noAttackers, bool shouldMount) const;

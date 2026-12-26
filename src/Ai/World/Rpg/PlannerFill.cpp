@@ -50,6 +50,7 @@
 #include "GroupPurposeMgr.h"
 #include "GuildBankVisit.h"
 #include "GuildBook.h"
+#include "GuildOrderBoard.h"
 #include "GuildOrderWork.h"
 #include "InterludeInputs.h"
 #include "InventorySlots.h"
@@ -69,6 +70,7 @@
 #include "PlannerPool.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
+#include "PlannerSubmitKept.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -363,10 +365,10 @@ Goals::Favours FavoursNear(PlayerbotAI* botAI)
     return favours;
 }
 
-bool FavourStays(PlayerbotAI* botAI, std::string_view reason)
+bool FavourStays(PlayerbotAI* botAI, Goals::ErrandPurpose purpose)
 {
-    return (reason == Goals::ORDER_MAIL_REASON && Guilds::HasOrderMail(botAI)) ||
-           (reason == Goals::GUILD_BANK_REASON && BankMail::GuildBankOffers(botAI, true));
+    return (purpose == Goals::ErrandPurpose::OrderMail && Guilds::HasOrderMail(botAI)) ||
+           (purpose == Goals::ErrandPurpose::GuildBank && BankMail::GuildBankOffers(botAI, true));
 }
 
 bool Usable(Player const* bot, uint32 factionTemplate, uint32 zoneId)
@@ -1043,6 +1045,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     situation.meeting = GuildMeetingOf(botAI, bot);
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
+    situation.objectivesForced = TestConstraints::ObjectivesForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
     situation.noZoneDraw = TestConstraints::ZoneDrawHeld(botAI->testConstraints);
     situation.noFar = TestConstraints::FarHeld(botAI->testConstraints);
@@ -1076,9 +1079,15 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
                                           uint32_t mapId, float x, float y, uint32_t zoneId, uint32_t areaId)
             { return SafeWalk(facts, *indexes, here, mapId, x, y, zoneId, areaId); };
         }
-        FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr, questing);
+        {
+            RowTimer const errandTimer("planner errand seen");  // logic cost LH11
+            FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr, questing);
+        }
         GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
-        FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);
+        {
+            RowTimer const stopsTimer("planner stops seen");
+            FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);
+        }
         if (!sick)
             FillRuneStop(botAI, bot, *indexes, situation);
         if (situation.governed)
@@ -1117,6 +1126,7 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
         inputs.snapshot.hasHearthstone = false;
     GoalApply::Active const& current = goals.slot.Query();
     inputs.snapshot.currentGoal = {static_cast<uint32>(current.kind), current.target, current.startedMs};
+    SubmitScope const submit(botAI->planner.submit, inputs.snapshot);  // BuyListOf and ErrandNeeds read it below
     // The needs rates read the bot's slot measure here; the job computes the needs list from them (upkeep WU16)
     // Item use's answer is a map-thread cache: the path's share of it is copied into the job here (WR11)
     {
@@ -1137,6 +1147,10 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
                 CompanyWishes::Board::Instance().Going(bot->GetGUID().GetRawValue(), group->GetGUID().GetCounter());
             going.kind)
             inputs.situation.wishGoing = {static_cast<Goals::GoalKind>(going.kind), std::move(going.reason)};
+    inputs.situation.onlyQuest = GoalApply::OnlyQuestOf(goals);  // CN.74
+    inputs.situation.triedQuest = GoalApply::TriedQuestOf(goals);
+    if (inputs.situation.onlyQuest)
+        inputs.situation.questsHeld = false;  // noquest holds the bot's own choice, not a quest it is told to do
     // planner-4 PW1: the job offers the stone home
     inputs.situation.bound = GoalApply::AtBound(goals, NoOptionBoundOf(botAI->testConstraints));
     // The nodes the bot's failed orders keep it from (questing-3 QT25): its route leaves them out by their cause; and
@@ -1265,6 +1279,7 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
     snapshot.zone = bot->GetZoneId();
     snapshot.area = bot->GetAreaId();
     snapshot.money = bot->GetMoney();
+    snapshot.mountGold = Guilds::OrdersOf(bot->GetGUID().GetCounter())->mountGold;
     FillBags(bot, snapshot);
     FillBankMail(bot, snapshot);
     for (std::uint16_t const skill : SNAPSHOT_SKILLS)

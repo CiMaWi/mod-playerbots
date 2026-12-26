@@ -13,12 +13,14 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include "Common.h"
 #include "ObjectGuid.h"
 
+class ArenaTeam;
 class ChatHandler;
 class LoginQueryHolder;
 class Player;
@@ -60,6 +62,9 @@ public:
     static bool HandleStatusCommand(ChatHandler* handler, char const* args);
     // Whispers a character through the chat opcode handler, as a client would (the chat hooks run)
     static bool HandleWhisperCommand(ChatHandler* handler, char const* args);
+    // `testplayer gm [as=<test player>] on|off`: the session gets a game master's rights until it logs out, for
+    // commands a bot takes from nobody else; the account is not changed
+    static bool HandleGameMasterCommand(ChatHandler* handler, char const* args);
     // Sends party chat through the chat opcode handler so the normal group chat hooks run
     static bool HandlePartyCommand(ChatHandler* handler, char const* args);
     // Guild chat, and a line on a channel the test player is on ("<channel name>: <text>"), the same way
@@ -71,6 +76,22 @@ public:
     // Invites a character as a client would (CMSG_GROUP_INVITE through the test player's session): the character's
     // answer decides; a bot's own trigger answers at once
     static bool HandleInviteCommand(ChatHandler* handler, char const* args);
+    // .playerbots testplayer guildinvite [as=<test player>] <character> (guilds WGU6b): the client's guild invite
+    static bool HandleGuildInviteCommand(ChatHandler* handler, char const* args);
+    // .playerbots testplayer joinguild [as=<test player>] <bot> (guilds WGU6c): the bridge's join_guild, for cases with
+    // the bridge off (PlayerbotBridge::PersonGuildWord, then PersonGuild): refused with its word, joined or invited.
+    // `guildaccept [as=<test player>]`: the person accepts the invitation it holds in the game's window
+    static bool HandleJoinGuildCommand(ChatHandler* handler, char const* args);
+    // .playerbots testplayer guildorder [as=<test player>] <bot> make|cancel <units> <item name> (guilds WGU6g): the
+    // bridge's guild_order, for cases with no bridge
+    static bool HandleGuildOrderCommand(ChatHandler* handler, char const* args);
+    static bool HandleGuildAcceptCommand(ChatHandler* handler, char const* args);
+    // TestPlayerMail.cpp (guilds WGU6g). `mail [as=<test player>] <character> [item=<entry>:<units> ..] [money=N]
+    // [cod=N]`: the client's CMSG_SEND_MAIL at the mailbox it stands at, from its backpack, a stack split as by hand.
+    // `mailbox [as=<test player>] <bot> [mails=N] [returned=N] [money=N] [cod=N] [<entry>=N ..]`: the mails in its box
+    // that the bot sent or returned, on their way too; answers FIXTURE check <bot>
+    static bool HandleMailCommand(ChatHandler* handler, char const* args);
+    static bool HandleMailboxCommand(ChatHandler* handler, char const* args);
     // The person's other client actions, each through the test player's session (GR10): "leave" leaves its group
     // (CMSG_GROUP_DISBAND), "decline" declines the pending invitation (CMSG_GROUP_DECLINE), "walk <x> <y> <z>|<place>"
     // walks to a point of its map or to a .tele place of it (a motion, no teleport), "quest <id>" (also "accept quest
@@ -119,6 +140,9 @@ public:
     // <word>
     static bool HandleAimCommand(ChatHandler* handler, char const* args);
     static bool HandleFollowCommand(ChatHandler* handler, char const* args);
+    // Battlegrounds VB35, the bridge row side_order with the bridge off: `order [as=<test player>]
+    // guard|take|help|come|free [number] [place]` asks the bots of its side, without a place for where it stands
+    static bool HandleOrderCommand(ChatHandler* handler, char const* args);
     static bool HandleWalkCommand(ChatHandler* handler, char const* args);
     static bool HandleQuestCommand(ChatHandler* handler, char const* args);
     static bool HandleAcceptCommand(ChatHandler* handler, char const* args);
@@ -135,6 +159,9 @@ public:
     // that size with them, founded if missing); "leave" leaves the queue. The test player accepts every battleground
     // invite
     static bool HandleArenaQueueCommand(ChatHandler* handler, char const* args);
+    // ".playerbots testplayer arenainvite": into its own team of that size, by the client's packet
+    static bool HandleArenaInviteCommand(ChatHandler* handler, char const* args);
+    // Queues for a battleground, alone or with "group" as the leader of its group: the others come along
     static bool HandleBattlegroundQueueCommand(ChatHandler* handler, char const* args);
     // .playerbots testplayer charter [as=<test player>] <bot> guild|arena [check] (guilds WGU1c): the person's charter
     // offered to a bot through the test player's session. The charter is put into the core's store without the vendor
@@ -162,12 +189,20 @@ private:
         bool SetRoute(ChatHandler* handler, std::string const& route);
         void Status(ChatHandler* handler);
         bool Whisper(ChatHandler* handler, std::string const& target, std::string const& text);
+        bool SetGameMaster(ChatHandler* handler, bool on);
         bool Party(ChatHandler* handler, std::string const& text);
         bool GuildChat(ChatHandler* handler, std::string const& text);
         bool BattlegroundChat(ChatHandler* handler, std::string const& text);
         bool ChannelChat(ChatHandler* handler, std::string const& channel, std::string const& text);
         bool GroupWith(ChatHandler* handler, std::string const& target);
         bool Invite(ChatHandler* handler, std::string const& target);
+        bool GuildInvite(ChatHandler* handler, std::string const& target);
+        bool JoinGuild(ChatHandler* handler, std::string const& botName);
+        bool GuildOrder(ChatHandler* handler, std::string const& botName, bool cancel, uint32 units,
+                        std::string const& item);
+        bool GuildAccept(ChatHandler* handler);
+        bool SendMail(ChatHandler* handler, std::string const& args);
+        bool CheckMailbox(ChatHandler* handler, std::string const& args);
         bool Leave(ChatHandler* handler);
         bool Decline(ChatHandler* handler);
         bool Wish(ChatHandler* handler, std::string const& botName, std::string const& word);
@@ -190,9 +225,13 @@ private:
         bool TradeOffer(ChatHandler* handler, uint32 copper);
         bool Loot(ChatHandler* handler, std::string const& word);
         bool ArenaQueue(ChatHandler* handler, std::string const& partnerNames, bool rated);
-        bool BattlegroundQueue(ChatHandler* handler, uint32 type);
+        bool ArenaInvite(ChatHandler* handler, std::string const& botName, uint32 size);
+        // Its arena team of that size, founded when it has none; null after a reply why not
+        ArenaTeam* OwnArenaTeam(ChatHandler* handler, Player* player, uint32 size);
+        bool BattlegroundQueue(ChatHandler* handler, uint32 type, bool asGroup);
         bool Charter(ChatHandler* handler, std::string const& botName, uint8 type, bool check);
         bool OpenReadyCheck(ChatHandler* handler, std::string const& target);
+        bool OrderSide(ChatHandler* handler, std::istringstream& words);
         void Update(uint32 diff);
         void Reset();
 

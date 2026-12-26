@@ -29,6 +29,7 @@
 #include "PlayerbotAI.h"
 #include "QuestGroupBoard.h"
 #include "ReactionEngine.h"
+#include "ReactionParams.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -77,7 +78,7 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         if (inCombat)
         {
             aiObjectContext->GetValue<GuidVector>("attackers")->Reset();
-            Pace::BeginFight(botSkill->GetPace(), getMSTime());
+            botSkill->BeginFight(getMSTime());
         }
 
         seen |= inCombat ? BotEvents::CombatBegin : BotEvents::CombatEnd;
@@ -184,7 +185,7 @@ uint32 PlayerbotAI::EventReactMs()
     if (HasGameClientMaster())
         return 0;
 
-    ReactionParams const& params = sPlayerbotAIConfig.NaturalReaction;
+    ReactionParams const& params = REACTION_PARAMS;
     return params.MinMs + SkillReaction::TransitMs(params);
 }
 
@@ -356,6 +357,8 @@ void PlayerbotAI::WakeForDue()
         Pace::State& pace = botSkill->GetPace();
         Pace::NoteBusy(pace, BusyMs(), nowMs);
         dueMs = std::min(dueMs, Pace::NextLook(pace, nowMs));
+        if (botSkill->TakeNoticed())
+            dueMs = std::min(dueMs, Pace::MashGapMs);
     }
     else if (uint32 left = 0; tactics->BusyModel(pvpSkill) && GcdRunning(&left))
         // A skilled bot the pace leaves alone (an exempt master's): no other timer names its global cooldown

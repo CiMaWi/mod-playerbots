@@ -10,7 +10,8 @@
 #include <cstdint>
 
 // How a rogue opens on an enemy player (PvP class matchups VM11): from stealth, with an opener, and a second time
-// after a Vanish. Player-free for the selftest (tests/rogue-opening-selftest.cpp)
+// after a Vanish. A creature gets the same wait for the opener before a melee strike. Player-free for the selftest
+// (tests/rogue-opening-selftest.cpp)
 namespace rogue
 {
 // How long an opener may take in reach before the bot goes on without one (wrong position, immune)
@@ -27,6 +28,13 @@ inline constexpr float SECOND_OPENING_HEALTH = 60.0f;
 // The points on a player: at this many the stun, from this many on no Slice and Dice
 inline constexpr std::uint8_t STUN_POINTS = 4;
 inline constexpr std::uint8_t FINISH_POINTS = 3;
+
+// Whether a stealthed rogue's spell that does not open from stealth is held for an opener. Against a creature only a
+// melee strike, and only when the rogue knows an opener
+constexpr bool HoldsForOpener(bool onPlayer, bool meleeSpell, bool openerKnown)
+{
+    return onPlayer || (meleeSpell && openerKnown);
+}
 
 struct OpeningHold
 {

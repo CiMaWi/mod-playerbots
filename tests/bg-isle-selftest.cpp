@@ -165,6 +165,70 @@ void TestCrews()
     Check(!Find(Isle::Tasks(state, field), TaskKind::Crew, WORKSHOP), "with their gate open nobody needs them");
 }
 
+// Before the open gate the dead must not come back from our own keep for ever
+void TestPlaceOnTheWay()
+{
+    Isle::Field field = Opening();
+    field.TheirsIsOpen = true;
+    SideState state = Army(36, {0, 0});
+    state.Enemies = [](Point const& at) {
+        return Crowd{static_cast<uint8_t>(at.Y > 1 ? 12 : at.Y < -1 ? 3 : 8), 0, 0, 0};
+    };
+    std::vector<Task> tasks = Isle::Tasks(state, field);
+    Check(Find(tasks, TaskKind::Take, AIR)->Worth < Find(tasks, TaskKind::BossGroup, Isle::GATE)->Worth,
+          "right after the gate falls all go for it together");
+    field.TheirsOpenForMs = 200 * 1000;
+    tasks = Isle::Tasks(state, field);
+    Task const* const group = Find(tasks, TaskKind::BossGroup, Isle::GATE);
+    Task const* place = Find(tasks, TaskKind::Take, AIR);
+    Check(group && place && place->Worth > group->Worth && place->Wanted == 9,
+          "some take the place with the fewest foes");
+    Check(Find(tasks, TaskKind::Take, WORKSHOP)->Worth < group->Worth, "and only that one");
+
+    // The group on its way sees the first enemy there, and nobody sees the other places
+    int seen = 1;
+    SideState going = Army(36, {0, 0});
+    for (size_t i = 0; i < 9; ++i)
+        going.Members[i].Holds = {.Kind = TaskKind::Take, .Place = DOCKS};
+
+    going.Enemies = [&](Point const& at) { return Crowd{static_cast<uint8_t>(at.Y > 1 ? seen : 0), 0, 0, 0}; };
+    tasks = Isle::Tasks(going, field);
+    Check(Find(tasks, TaskKind::Take, DOCKS)->Worth > Find(tasks, TaskKind::Take, AIR)->Worth,
+          "one enemy at the place they go for does not turn them back");
+    seen = 12;
+    tasks = Isle::Tasks(going, field);
+    Check(Find(tasks, TaskKind::Take, AIR)->Worth > Find(tasks, TaskKind::Take, DOCKS)->Worth, "many do");
+
+    for (int const count : {1, 3})
+    {
+        tasks = Isle::Tasks(Army(count, {0, 0}), field);
+        bool const isRight = std::ranges::all_of(
+            tasks, [&](Task const& task) { return task.Least && task.Least <= task.Wanted && task.Wanted <= count; });
+        Check(!tasks.empty() && isRight, "a very small side gets tasks it can fill");
+    }
+
+    field.Engines[1].Assault = Side::Us;
+    tasks = Isle::Tasks(state, field);
+    place = Find(tasks, TaskKind::HoldAssault, DOCKS);
+    Check(place && place->Worth > Find(tasks, TaskKind::BossGroup, Isle::GATE)->Worth, "one that turns to us is held");
+    Check(Find(tasks, TaskKind::Take, AIR)->Worth < place->Worth, "and no second one is wanted");
+
+    field.Engines[1] = {DOCKS, {500, 400}, Side::Us};
+    tasks = Isle::Tasks(state, field);
+    Check(Find(tasks, TaskKind::Take, AIR)->Worth < Find(tasks, TaskKind::BossGroup, Isle::GATE)->Worth,
+          "with a place of ours all go for the commander");
+    field.Engines[1].Owner = Side::Them;
+    tasks = Isle::Tasks(Army(36, {850, 0}), field);
+    Task const* const inside = Find(tasks, TaskKind::BossGroup, THEIR_KEEP);
+    Check(inside && Find(tasks, TaskKind::Take, WORKSHOP)->Worth < inside->Worth,
+          "enough before the gate go in at once");
+    Isle::Rules former;
+    former.PlaceOnTheWay = false;
+    tasks = Isle::Tasks(Army(36, {0, 0}), field, former);
+    Check(Find(tasks, TaskKind::Take, WORKSHOP)->Worth < Find(tasks, TaskKind::BossGroup, Isle::GATE)->Worth,
+          "the rule can be left out");
+}
+
 // Who drives keeps the engine, whatever others with the same task do near where the engines wait
 void TestDriversKeep()
 {
@@ -209,12 +273,30 @@ void TestGunners()
     tasks = Isle::Tasks(state, field);
     Check(!Find(tasks, TaskKind::Guard, Isle::OUR_WALL), "a broken gate is defended below");
 }
+
+void TestHunters()
+{
+    Isle::Field field = Opening();
+    field.TheirLead = Point{-10, 30};
+    SideState const state = Army(40, {0, 0});
+    std::vector<Task> tasks = Isle::Tasks(state, field);
+    Task const* const hunt = Find(tasks, TaskKind::HuntEngine, Isle::THEIR_ENGINE);
+    Check(hunt && hunt->Wanted == 6, "six go for their first engine");
+    SideState guarded = state;
+    guarded.Enemies = [](Point const&) { return Crowd{7, 0, 0, 0}; };
+    Check(!Find(Isle::Tasks(guarded, field), TaskKind::HuntEngine, Isle::THEIR_ENGINE),
+          "not against more than they are");
+    field.OursIsOpen = true;
+    Check(!Find(Isle::Tasks(state, field), TaskKind::HuntEngine, Isle::THEIR_ENGINE), "not once our gate fell");
+}
 }  // namespace
 
 int main()
 {
+    TestHunters();
     TestGunners();
     TestDriversKeep();
+    TestPlaceOnTheWay();
     TestCrews();
     TestOpening();
     TestEngines();

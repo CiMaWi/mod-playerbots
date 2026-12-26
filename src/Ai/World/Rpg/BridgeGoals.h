@@ -35,7 +35,7 @@ enum class BridgeAnswer : std::uint8_t
 {
     Done,          // the goal is the bot's (source bridge) and its executor runs; a pause or a resume took effect
     NotPlanner,    // the planner does not run the bot: a real master, or not persistent
-    GoalHeld,      // a quest order for the open aim of the bot's company: its person leads there (groups-3 GC4)
+    GoalHeld,      // a quest order to a member of a questing group or a company: the group's plan is its route
     UnknownPlace,  // neither a known place's name nor x,y,z,map
     NoRoute,       // no route from the bot to the place, or the travel graph is not ready
     NoSuchQuest,   // the quest is not in the bot's log, or it failed
@@ -50,9 +50,16 @@ namespace Planner
 {
 // PlannerService.cpp. The world thread after the map join, while the bot's map thread is idle: one order through the
 // plausibility gate (GoalApply::BridgeCheck); a refusal changes nothing. place: a trip's place name or x,y,z,map;
-// quest: a quest order's quest
+// quest: a quest order's quest, which DoOnlyQuest takes
 GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BridgeOrder order,
                                    std::string const& place, std::uint32_t quest);
+
+// PlannerService.cpp, on the threads of BridgeGoal. CN.74: the bot does this quest of its log alone, by the rules of
+// every quest: a route goal that holds only it (GoalApply::OnlyQuestGoal). Its first order comes from the plan asked
+// here; once the quest is handed in or gives nothing more, the goal ends and the bot returns to its own plan. A refusal
+// (GoalApply::OnlyQuestCheck) changes nothing. tryListed: tests only (CN.79), the quest is worked although listed as
+// impossible, so that a case can show that it may leave the list
+GoalApply::BridgeAnswer DoOnlyQuest(PlayerbotAI* botAI, Player* bot, std::uint32_t quest, bool tryListed = false);
 }  // namespace Planner
 
 #endif

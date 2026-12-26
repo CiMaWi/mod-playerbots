@@ -269,8 +269,10 @@ public:
     };
     RestHold NoteRestWait(uint64 member, uint32 node, bool mateRests);
     // WS17c, the member's map thread: whether the member's newest job read a share of its group's plan (the plan the
-    // pool answers is that job's): its route is then the group's (GoalApply::OrderAtPlan::share)
-    bool ReadShare(uint64 member) const;
+    // pool answers is that job's): its route is then the group's (GoalApply::OrderAtPlan::share). The answer names the
+    // stop that plan was made for: the group's id above the stop's number (Published::stopNumber), so no other group's
+    // stop has it; 0: no share
+    uint64 ReadShare(uint64 member) const;
     // The member's map thread, the plan of its newest job taken (the pool answers only the newest job)
     Took Taken(uint64 member, uint32 firstNode);
     // World thread: the group's questing purpose ended; its entry goes, and a job out finds none to publish to. WS13c:

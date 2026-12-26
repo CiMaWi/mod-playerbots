@@ -44,10 +44,11 @@ struct SwapItem  // one item, the facts the plan needs (empty: guid 0)
 {
     uint64_t guid = 0;
     uint32_t entry = 0;
-    uint8_t invType = 0;  // InventoryType of the template, only the weapon group reads it
-    float score = 0.0f;   // by the PvP weights of the bot's PvP spec, resilience counted
-    bool usable = true;   // the bot can wear it now (level, skill, class, armour proficiency)
-    bool unique = false;  // unique-equipped: not two of one entry on a pair
+    uint8_t invType = 0;   // InventoryType of the template, only the weapon group reads it
+    float score = 0.0f;    // by the PvP weights of the bot's PvP spec, resilience counted
+    bool usable = true;    // the bot can wear it now (level, skill, class, armour proficiency)
+    bool unique = false;   // unique-equipped: not two of one entry on a pair
+    bool ccBreak = false;  // the trinket that frees from control
 };
 
 struct SwapState  // per slot: what is worn (PvE) and what the PvP set holds under that slot's key
@@ -114,7 +115,9 @@ inline void AddMove(SwapPlan& plan, uint8_t wear, uint8_t from, SwapItem const& 
 }
 
 // Rings and trinkets: the PvP items (0-2, keyed a/b) are assigned to the pair's two wear slots; the assignment with
-// the most slots that pass wins, then the higher sum of the resulting scores, then the straight one
+// the most slots that pass wins, then the higher sum of the resulting scores, then the straight one. Whatever the
+// scores, the PvP set's trinket that frees from control goes on: over the weaker of the two that would be worn when
+// neither is one. A worn one gives way only to its own kind
 inline void PlanPair(SwapState const& state, uint8_t a, uint8_t b, float margin, SwapPlan& plan)
 {
     bool const hasA = state.pvp[a].guid != 0;
@@ -135,6 +138,7 @@ inline void PlanPair(SwapState const& state, uint8_t a, uint8_t b, float margin,
     }
 
     std::array<uint8_t, 2> const wear = {a, b};
+    auto const frees = [](SwapItem const& item) { return item.guid && item.ccBreak; };
     int bestPasses = -1;
     float bestSum = 0.0f;
     std::array<uint8_t, 2> best = {SWAP_NONE, SWAP_NONE};
@@ -147,7 +151,8 @@ inline void PlanPair(SwapState const& state, uint8_t a, uint8_t b, float margin,
         {
             SwapItem const& worn = state.worn[wear[i]];
             result[i] = worn;
-            if (candidate[i] != SWAP_NONE && SwapGoesOn(state.pvp[candidate[i]], worn, margin))
+            bool const keeps = candidate[i] != SWAP_NONE && frees(worn) && !frees(state.pvp[candidate[i]]);
+            if (candidate[i] != SWAP_NONE && !keeps && SwapGoesOn(state.pvp[candidate[i]], worn, margin))
             {
                 on[i] = true;
                 result[i] = state.pvp[candidate[i]];
@@ -166,6 +171,20 @@ inline void PlanPair(SwapState const& state, uint8_t a, uint8_t b, float margin,
             bestSum = sum;
             best = {on[0] ? candidate[0] : SWAP_NONE, on[1] ? candidate[1] : SWAP_NONE};
         }
+    }
+
+    auto const inSlot = [&](int i) -> SwapItem const&
+    { return best[i] != SWAP_NONE ? state.pvp[best[i]] : state.worn[wear[i]]; };
+    if (!frees(inSlot(0)) && !frees(inSlot(1)))
+    {
+        uint8_t breaker = SWAP_NONE;
+        for (uint8_t key : wear)
+            if (frees(state.pvp[key]) && state.pvp[key].usable &&
+                (breaker == SWAP_NONE || state.pvp[key].score > state.pvp[breaker].score))
+                breaker = key;
+
+        if (breaker != SWAP_NONE)
+            best[ScoreOf(inSlot(1)) < ScoreOf(inSlot(0)) ? 1 : 0] = breaker;
     }
 
     for (int i = 0; i < 2; ++i)

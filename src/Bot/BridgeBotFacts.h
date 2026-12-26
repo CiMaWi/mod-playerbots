@@ -39,6 +39,7 @@ struct BotRecipe
     std::uint32_t itemClass = 0;
     std::uint32_t itemSubclass = 0;
     std::uint32_t requiredSkill = 0;
+    std::string materials = {};  // one cast's, "2 Linen Cloth, 1 Coarse Thread"
 };
 
 // LC18f: what a craft makes that is useful on the road: the craft's name and the item names, best first

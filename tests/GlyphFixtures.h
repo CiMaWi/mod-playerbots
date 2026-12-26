@@ -45,8 +45,8 @@ struct Data
     std::map<std::uint32_t, Item> items;
     GlyphRules::Slots slots{};
     std::map<std::uint32_t, std::vector<Learned>> classSpells;
-    std::map<Spec, std::vector<Learned>> talents;
-    std::map<Spec, std::vector<std::uint32_t>> lists;  // item ids
+    std::map<std::uint32_t, std::map<Spec, std::vector<Learned>>> talents;  // by level cap: the cap's premade link
+    std::map<Spec, std::vector<std::uint32_t>> lists;                       // item ids
     std::map<Spec, std::string> names;
 
     [[nodiscard]] std::vector<GlyphRules::Glyph> ListOf(Spec const& spec) const
@@ -58,7 +58,8 @@ struct Data
         return list;
     }
 
-    [[nodiscard]] std::vector<GlyphRules::SpellMask> SpellsOf(Spec const& spec, std::uint32_t level) const
+    [[nodiscard]] std::vector<GlyphRules::SpellMask> SpellsOf(Spec const& spec, std::uint32_t level,
+                                                              std::uint32_t cap = 80) const
     {
         std::vector<GlyphRules::SpellMask> spells;
         auto const add = [&spells, level](std::vector<Learned> const& rows)
@@ -69,7 +70,7 @@ struct Data
         };
         if (auto const found = classSpells.find(spec.first); found != classSpells.end())
             add(found->second);
-        if (auto const found = talents.find(spec); found != talents.end())
+        if (auto const found = talents.at(cap).find(spec); found != talents.at(cap).end())
             add(found->second);
         return spells;
     }
@@ -115,7 +116,8 @@ inline Data Load(std::string const& repo)
             all[Number(f.at(1))].push_back(maskOf(f, 3));
         }
         else if (f[0] == "T")
-            data.talents[{Number(f.at(1)), Number(f.at(2))}].push_back({Number(f.at(3)), maskOf(f, 4)});
+            data.talents[Number(f.at(3))][{Number(f.at(1)), Number(f.at(2))}].push_back(
+                {Number(f.at(4)), maskOf(f, 5)});
         else if (f[0] == "K")
             all[Number(f.at(1))].push_back(maskOf(f, 2));
         else if (f[0] == "G")

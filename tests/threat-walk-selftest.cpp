@@ -1118,6 +1118,8 @@ void Clock()
                     ++times;
                     firstMs = firstMs ? firstMs : ms;
                 }
+                else
+                    GoesPast(stop, flag, true, ms);
             std::uint32_t const patienceMs = shortened ? (flag ? 30000 : 10000) : (flag ? 180000 : 60000);
             Check(times == 1 && firstMs == 1000 + patienceMs, "clock: past once, after the patience");
             Check(GoesPast(stop, flag, true, 200000), "clock: it goes past while they are near");
@@ -1129,6 +1131,22 @@ void Clock()
             Check(flag || (!stop.on && !stop.passes), "clock: ... and the next one counts anew");
             Check(!flag || GoesPast(stop, false, true, 200000), "clock: one that goes down does not");
         }
+    // Asked once a second beside them the pass holds; one left standing is over when the next threat comes, an hour
+    // later
+    for (bool flag : {false, true})
+    {
+        ThreatStop stop;
+        std::uint32_t ms = 1000;
+        while (!HoldsUp(stop, flag, ms) && ms < 400000)
+            ms += 200;
+        bool holds = stop.passes;
+        for (std::uint32_t second = 0; second < 300; ++second)
+            holds = GoesPast(stop, flag, true, ms += 1000) && holds;
+        Check(holds, "clock: beside them the pass holds for 5 minutes");
+        ms += 3600000;
+        Check(!GoesPast(stop, flag, true, ms) && !HoldsUp(stop, flag, ms) && stop.on,
+              "clock: the first near one an hour later is waited for again");
+    }
     // At the contested place it came for: a look of a few seconds, whatever its flag and the test
     for (bool flag : {false, true})
     {

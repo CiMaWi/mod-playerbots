@@ -95,6 +95,19 @@ inline std::vector<Check> ObjectiveChecks()
             ObjectiveOf(peacefully) && leads(nothingElse, GoalKind::Objective),
         Summary(plainly) + " / " + Summary(peacefully) + " / " + Summary(nothingElse));
 
+    // A test's objectives: the area leads whatever else there is, but one the wish refuses stays refused
+    Situation tested = ObjectiveSituation(Towers(), true);
+    RoutePlan const beside = NearRoute(plain, tested, 300.0f, 50.0f, 15.0f);
+    tested.route = &beside;
+    Ranked const freely = Rank(plain, tested);
+    tested.objectivesForced = true;
+    Ranked const forced = Rank(plain, tested);
+    Ranked const young = Rank(ObjectiveBot(0, 0, 20), tested);
+    Add(checks, "objectives: a test's row puts the area before quests and trades, one above the bot's level never",
+        !leads(freely, GoalKind::Objective) && leads(forced, GoalKind::Objective) && Top(forced)->forced &&
+            !ObjectiveOf(young),
+        Summary(freely) + " / " + Summary(forced) + " / " + Summary(young));
+
     // Quests at hand: no pastime leads, an eager bot keeps the area as a checkpoint's variation
     Situation questing = ObjectiveSituation(Towers());
     RoutePlan const route = NearRoute(eager, questing, 300.0f, 50.0f, 15.0f);

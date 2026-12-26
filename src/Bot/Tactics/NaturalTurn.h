@@ -446,6 +446,7 @@ struct TurnBotState
 
     bool Active() const { return Phase != TurnPhase::Idle || FinalPending; }
     bool Turning() const { return Phase == TurnPhase::Flick || Phase == TurnPhase::Correction; }
+    bool TurningTo(uint64 targetGuid) const { return Turning() && TargetGuid == targetGuid; }
 
     // A cast waits for the arc at this target: starts the span, or starts it again when the old one is another
     // target's or too old to be this cast's (the bot gave the cast up)
@@ -1033,6 +1034,34 @@ void RunTurnChecks(Check&& check)
         check(first && waits && otherTurns && ready && farOff && stale && facing && cleared,
               "a direction turn waits for its flick, then the cast goes; another, far-off or stale turn turns anew");
     }
+    // The checks "set facing" takes for a half turn at skill 1 (one check every 100 ms, the stepper every 20 ms): the
+    // first only, for the turn goes on by itself
+    {
+        TurnBotState state;
+        state.Params = p1;
+        state.Params.KeyboardPct = 0;
+        float orientation = TURN_PI;
+        uint32 taken = 0;
+        uint32 skipped = 0;
+        for (uint32 nowMs = 1000; nowMs <= 3000; nowMs += 20)
+        {
+            TurnStepOut const out = StepTurn(state, nowMs, orientation, true, 0.0f);
+            if (out.Write)
+                orientation = out.Orientation;
+            if (nowMs % 100 != 0 || std::fabs(TurnDelta(orientation, 0.0f)) <= TURN_PI / 4.0f)
+                continue;
+            if (state.TurningTo(5))
+            {
+                ++skipped;
+                continue;
+            }
+            ++taken;
+            state.Begin(PlanTurn(state.Params, orientation, 0.0f, nowMs, TurnHash(1, nowMs, state.Turns)), 5, nowMs);
+        }
+        bool const otherTarget = state.TurningTo(6);
+        check(taken == 1 && skipped >= 1 && !otherTarget && !state.TurningTo(5),
+              "a turn under way to the target takes one check of set facing, not one after the other");
+    }
     // Blink back against "set facing" (the AI's checks every 100 ms, the stepper every 20 ms, the target 5 at 0
     // degrees, the bot facing it): "set facing" (relevance 37 over blink back's 35) turns to the target while it is
     // outside +-45 degrees, unless a direction turn holds (hold); else blink back's direction turn (the back to the
@@ -1131,5 +1160,8 @@ bool NaturalTurnForCast(PlayerbotAI* botAI, Unit* target, float offsetRad);
 // Whether a direction turn holds the bot's facing now (TurnDirectionHolds; false while Natural.Facing.Enable is 0):
 // "set facing" is no use then
 bool NaturalDirectionTurnHolds(PlayerbotAI* botAI);
+// Whether a natural turn to this target is under way: "set facing" is no use then either. It would take every check
+// until the flick ends, and the actions below it that need no facing would wait
+bool NaturalTurnRunsTo(PlayerbotAI* botAI, Unit const* target);
 
 #endif

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "Define.h"
+#include "MatchmakerRules.h"
 #include "ObjectGuid.h"
 
 class ArenaTeam;
@@ -22,31 +23,6 @@ class ChatHandler;
 class Group;
 class Player;
 struct PvPDifficultyEntry;
-
-// One resident team the pick may draw
-struct MatchmakerCandidate
-{
-    uint32 TeamId = 0;
-    uint32 Mmr = 0;
-    bool Busy = false;  // a member is offline, in a battleground or its queue, a dungeon or raid, the LFG or a move
-    bool Pinned = false;
-    bool World = false;  // no ladder team: drawn only when no ladder team can be
-};
-
-struct MatchmakerSettings
-{
-    uint32 MmrWidth = 150;
-    uint32 Window = 200;
-    uint32 WindowGrowth = 5;  // per second of wait
-};
-
-struct MatchmakerPick
-{
-    int32 Index = -1;      // into the candidates; -1: none could be drawn
-    uint32 Window = 0;     // the MMR window drawn from (0: unrated, no window)
-    uint32 Eligible = 0;   // candidates inside the window
-    bool Widened = false;  // the window doubled: the nearest team is farther than the wait allows
-};
 
 // Main (Playerbots.Ladder.Role = 1, DM.6): answers each arena queue of a real player's group, of
 // every size, with one resident ladder team, else a team of the world, queued a few seconds later, drawn around the
@@ -64,14 +40,6 @@ public:
         return instance;
     }
 
-    // Draws one candidate, a ladder team if one can be: never a busy, pinned or recent one (oldest first; when only
-    // recent ones are left, all but the newest may be drawn), rated inside an MMR window that grows with the wait (an
-    // empty window doubles until it holds a candidate), weighted by 1 / (1 + (distance / MmrWidth)^2); unrated
-    // uniformly. roll is in [0, 1). Pure
-    static MatchmakerPick Pick(uint32 mmr, bool rated, uint32 waitSeconds,
-                               std::vector<MatchmakerCandidate> const& candidates, std::vector<uint32> const& recent,
-                               MatchmakerSettings const& settings, float roll);
-
     // AllBattlegroundScript::OnAddGroup: records a real player's group queue; never touches the queue
     void OnAddGroup(Player* leader, Group* group, uint8 arenaType, bool rated, uint32 matchmakerRating);
     // World thread; returns at once while no request is pending
@@ -79,8 +47,6 @@ public:
 
     static bool HandleStatusCommand(ChatHandler* handler, char const* args);
     static bool HandleCandidatesCommand(ChatHandler* handler, char const* args);
-    // Checks Pick on made-up candidates (no game state)
-    static bool HandleSelftestCommand(ChatHandler* handler, char const* args);
 
 private:
     enum class Phase : uint8
@@ -157,10 +123,6 @@ private:
     static MatchmakerSettings Settings();
     static char const* PhaseName(Phase phase);
     // The bots' teams of a size with their state; reasons (optional) says why a team is busy or pinned
-    static MatchmakerPick PickAmong(uint32 mmr, bool rated, uint32 waitSeconds,
-                                    std::vector<MatchmakerCandidate> const& candidates,
-                                    std::vector<uint32> const& recent, MatchmakerSettings const& settings, float roll,
-                                    bool world);
     // bracket (optional): the members' level bracket; ungrouped: only members in no group
     static void BuildCandidates(PvPDifficultyEntry const* bracket, bool ungrouped, uint8 arenaType,
                                 std::vector<MatchmakerCandidate>& candidates, std::vector<CandidateTeam>& teams,

@@ -136,6 +136,13 @@ inline uint32 BestArmourSubclass(uint8 cls)
     }
 }
 
+// The armour type a class wears at a level: plate and mail are learned at 40
+inline uint32 ArmourSubclassAt(uint8 cls, uint32 level)
+{
+    uint32 const best = BestArmourSubclass(cls);
+    return level < 40 && best >= ITEM_SUBCLASS_ARMOR_MAIL ? best - 1 : best;
+}
+
 // A body armour piece of the cloth, leather, mail or plate kind (cloaks and misc armour are for every class)
 inline bool IsTypedArmour(ItemTemplate const* proto)
 {

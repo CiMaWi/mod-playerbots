@@ -183,11 +183,6 @@ void BotTravel::TraceTravelInteraction(std::string_view event, std::string_view 
               travel ? travel->route.requestId : 0, yards);
 }
 
-std::string_view MountPathWord(BotTravel::MountPath path)
-{
-    return path == BotTravel::MountPath::Packet ? "packet" : "timer";
-}
-
 void BotTravel::TraceTravelMount(MountPath path, char const* veto)
 {
     bool const accepted = !veto;
@@ -197,7 +192,7 @@ void BotTravel::TraceTravelMount(MountPath path, char const* veto)
     ObjectGuid const loot = activeLootInteraction ? activeLootInteraction->InteractionGuid() : bot->GetLootGUID();
     uint32 const generation = activeLootInteraction ? activeLootInteraction->InteractionGeneration() : 0;
     TraceTravelInteraction(accepted ? "mount_accept" : "mount_veto", accepted ? "issued" : veto, loot, generation,
-                           MountPathWord(path));
+                           "timer");
     if (accepted)
     {
         tracedMount = path;
@@ -388,7 +383,7 @@ void BotTravel::PreGate(uint32 maintenanceMs, HeldTrip* travel, std::optional<Tr
     {
         if (bot->IsMounted())
         {
-            TraceTravelInteraction("mount_state", "mounted", ObjectGuid::Empty, 0, MountPathWord(tracedMount));
+            TraceTravelInteraction("mount_state", "mounted", ObjectGuid::Empty, 0, "timer");
             ForgetMountTrace();
         }
         else if (maintenanceMs - tracedMountAt >= LootInteraction::PhaseMs)
@@ -422,6 +417,11 @@ std::vector<BlockedWay::Spot> BotTravel::BlockedSpots() const
     if (HoldsGhostTrip())
         return {};
     return BlockedWay::Live(blocked, getMSTime());
+}
+
+bool BotTravel::NoteShutIn(WorldTravel::SightPoint const& spot, uint32 opensMs)
+{
+    return FailedAttempts::NoteShutIn(failures, spot, opensMs, getMSTime()) != FailedAttempts::Noted::AlreadyLive;
 }
 
 std::optional<FailedAttempts::Noted> BotTravel::NoteFailure(std::string_view word,

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -78,38 +79,98 @@ inline std::uint8_t WeightFor(ToolRow const& row, Record const& record, Watcher 
 
 constexpr std::uint8_t WEIGHT_LOGGED = 65;  // from the resets on: what decides fights
 
-// What a bot of an ability (0 to 99; 0: full ability) keeps in mind
+// What a bot of an ability (0 to 99; 0: full ability) keeps in mind. The numbers are of people's memory for times and
+// for things that change (the hub's research/pvp-refinement/cooldowns-and-prediction.md, section 4); which skill has
+// which is our guess
 struct Mind
 {
-    std::size_t clocks = 1000;               // of all its enemies together
-    std::uint32_t rememberMs = KEEP_USE_MS;  // then a use is forgotten
-    std::uint8_t errorPct = 0;               // how wrong it has a clock at most, early or late
+    std::size_t clocks = 1000;     // of all its enemies together
+    std::uint32_t halfLifeS = 0;   // after so long half of the uses are forgotten; 0: none
+    std::uint8_t errorPct = 0;     // the error of one use, one standard deviation of its clock
+    std::uint8_t lastingPct = 0;   // the bot's own, the same for all it sees: some always wait too long
+    std::uint8_t lateS = 0;        // it notes a use so much late
+    std::uint8_t lateLoadedS = 0;  // with other things on its mind
+    bool vague = false;            // of a use whose clock had no room it still knows that there was one
 };
 
-constexpr std::size_t CLOCKS_BEST = 14;  // [E]
-constexpr std::uint32_t REMEMBER_WORST_MS = 30 * MS;
-constexpr std::uint32_t REMEMBER_BEST_MS = 600 * MS;
-constexpr std::uint32_t ERROR_WORST_PCT = 30;
-constexpr std::uint32_t ERROR_BEST_PCT = 3;
+// At the abilities 1, 25, 50, 75 and 99, a straight line between them
+constexpr std::uint32_t ByAbility(std::uint8_t ability, std::array<std::uint16_t, 5> const& at)
+{
+    constexpr std::array<std::uint32_t, 5> ABILITIES = {1, 25, 50, 75, 99};
+    std::uint32_t const of = std::clamp<std::uint32_t>(ability, 1, 99);
+    std::size_t i = 1;
+    while (of > ABILITIES[i])
+        ++i;
+    std::uint32_t const span = ABILITIES[i] - ABILITIES[i - 1];
+    std::uint32_t const past = of - ABILITIES[i - 1];
+    return (at[i - 1] * (span - past) + at[i] * past + span / 2) / span;
+}
+
+constexpr std::uint8_t VAGUE_FROM = 75;
 
 constexpr Mind MindOf(std::uint8_t ability)
 {
     if (!ability)
         return {};
-    std::uint32_t const of = std::min<std::uint32_t>(ability, 99);
-    std::uint32_t const square = of * of;  // of 9801: the last steps bring the most
     Mind mind;
-    mind.clocks = 1 + ((CLOCKS_BEST - 1) * square + 4900) / 9801;
-    mind.rememberMs = REMEMBER_WORST_MS + (REMEMBER_BEST_MS - REMEMBER_WORST_MS) / 9801 * square;
-    mind.errorPct = static_cast<std::uint8_t>(ERROR_WORST_PCT - (ERROR_WORST_PCT - ERROR_BEST_PCT) * of / 99);
+    mind.clocks = ByAbility(ability, {1, 2, 3, 4, 6});
+    mind.halfLifeS = ByAbility(ability, {300, 450, 720, 1200, 2700});
+    mind.errorPct = static_cast<std::uint8_t>(ByAbility(ability, {20, 19, 18, 15, 12}));
+    mind.lastingPct = static_cast<std::uint8_t>(ByAbility(ability, {25, 18, 10, 0, 0}));
+    mind.lateS = static_cast<std::uint8_t>(ByAbility(ability, {3, 3, 2, 0, 0}));
+    mind.lateLoadedS = static_cast<std::uint8_t>(ByAbility(ability, {10, 9, 7, 4, 2}));
+    mind.vague = ability >= VAGUE_FROM;
     return mind;
 }
 
-// The error of one use, from an even draw: -errorPct to +errorPct
-constexpr std::int8_t OffPct(Mind const& mind, std::uint32_t draw)
+// From an even draw a bell of hundredths of a standard deviation, cut at two and a half
+constexpr std::int32_t Bell(std::uint32_t draw)
 {
-    return static_cast<std::int8_t>(static_cast<std::int32_t>(draw % (2u * mind.errorPct + 1)) - mind.errorPct);
+    std::int32_t const sum = (draw & 255) + (draw >> 8 & 255) + (draw >> 16 & 255) + (draw >> 24);  // 510 +-148
+    return std::clamp((sum - 510) * 100 / 148, -250, 250);
 }
+
+// Even draws of 32 bits each
+struct Draws
+{
+    std::uint32_t use = 0;
+    std::uint32_t bot = 0;  // the same for every use the bot sees
+    std::uint32_t keep = 0;
+};
+
+constexpr std::int32_t EARLY_MOST_PCT = 80;
+constexpr std::int32_t LATE_MOST_PCT = 100;
+constexpr std::uint32_t LATE_SHARE_MOST = 4;  // [E] a short clock is noted late by a quarter of it at most
+
+// How wrong the bot has the clock of one use: below 0 it expects the tool back too late
+constexpr std::int8_t OffPct(Mind const& mind, ToolRow const& row, Draws const& draws, bool loaded)
+{
+    if (!row.longestS)
+        return 0;
+    std::uint32_t const lateS =
+        std::min<std::uint32_t>(loaded ? mind.lateLoadedS : mind.lateS, row.longestS / LATE_SHARE_MOST);
+    std::int32_t const off = (mind.errorPct * Bell(draws.use) + mind.lastingPct * Bell(draws.bot)) / 100 -
+                             static_cast<std::int32_t>((lateS * 100 + row.longestS / 2) / row.longestS);
+    return static_cast<std::int8_t>(std::clamp(off, -LATE_MOST_PCT, EARLY_MOST_PCT));
+}
+
+// For how long it keeps the use in mind, in KEEP_UNIT_MS: each moment it may slip, whatever its age
+inline std::uint8_t KeepOf(Mind const& mind, std::uint32_t draw)
+{
+    constexpr std::uint32_t MOST = KEEP_USE_MS / KEEP_UNIT_MS;
+    if (!mind.halfLifeS)
+        return 0;
+    double const halves = 32.0 - std::log2(draw + 1.0);
+    double const units = halves * mind.halfLifeS * MS / KEEP_UNIT_MS;
+    return static_cast<std::uint8_t>(std::clamp(units, 1.0, static_cast<double>(MOST)));
+}
+
+inline Kept KeptOf(Mind const& mind, ToolRow const& row, Draws const& draws, bool loaded)
+{
+    return {OffPct(mind, row, draws, loaded), KeepOf(mind, draws.keep)};
+}
+
+constexpr std::uint32_t KeepMs(Use const& use) { return use.keep ? use.keep * KEEP_UNIT_MS : KEEP_USE_MS; }
 
 // Whether the clock of this use still runs in the bot's mind
 constexpr bool Watched(Use const& use, std::uint32_t nowMs)
@@ -127,7 +188,7 @@ inline void Forget(Memory& memory, Mind const& mind, std::uint32_t nowMs, Watche
     for (Record& record : memory.records)
         for (Use& use : record.uses)
         {
-            if (use.state != UseState::Reset && Since(use.atMs, nowMs) >= mind.rememberMs)
+            if (use.state != UseState::Reset && Since(use.atMs, nowMs) >= KeepMs(use))
                 use.state = UseState::Forgotten;
             watched += Watched(use, nowMs);
         }
@@ -151,7 +212,7 @@ inline void Forget(Memory& memory, Mind const& mind, std::uint32_t nowMs, Watche
                     leastLeftMs = leftMs;
                 }
             }
-        least->state = UseState::Forgotten;
+        least->state = mind.vague ? UseState::Vague : UseState::Forgotten;
     }
 }
 

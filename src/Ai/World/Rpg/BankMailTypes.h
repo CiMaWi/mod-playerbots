@@ -156,6 +156,7 @@ struct MailSendOrder
     uint32_t money = 0;           // copper, the postage not included
     std::string subject;          // empty: the bot's default text
     uint32_t order = 0;           // guilds WGU4c: the guild order it is for; then only that order's units may go
+    std::vector<WaitingUnits> orderRest;  // what of a person's order had no room in this mail and is still owed
 };
 
 // How a send order ended, the reason of its decision row (world log kind `mail`, choice `send`)

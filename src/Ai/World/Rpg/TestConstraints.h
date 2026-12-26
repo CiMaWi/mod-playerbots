@@ -62,7 +62,7 @@ constexpr Set NOPLAN = Bit(19);
 // every ride of a transport link costs the route no time, so a test's case rides (travel WT70c, WT.55;
 // 2097152 since travel landing 7: 262144 is questing's noquest)
 constexpr Set FREERIDE = Bit(21);
-// a quest order without progress is given up after PursuitRules.h's SHORT_LIMIT_MS (questing WT35c; 2097152 is
+// a quest without progress writes its stall row after QuestFailRows.h's SHORT_LIMIT_MS (questing WQ38; 2097152 is
 // travel's freeride on the main line, so the next bit)
 constexpr Set SHORTGIVEUP = Bit(22);
 // its MeshMiss rows are written where a walk is ordered and where it ends, so a walk's rows are its own (travel
@@ -209,6 +209,9 @@ constexpr Set NOFAR = Bit(67);
 // an ordered trip walks to its goal by the mesh's own way however far it is, where the graph's roads would lead it
 // round (world PvP WP67a: a case's bot must pass the player its case puts on the way; bit 68)
 constexpr Set STRAIGHT = Bit(68);
+// an outdoor PvP area the bot may choose is its forced choice, so a case about that choice does not hang on what else
+// the bot could do (outdoor-pvp-objectives WOP16; bit 69)
+constexpr Set OBJECTIVES = Bit(69);
 // at assembly's join the bot counts as between two maps, as the asker or as a taker, until it is taken off (dungeons-4
 // WJ3: that moment lasts one update, too short for a case to hit; bit 72: 69 to 71 are another branch's)
 constexpr Set JOINWAIT = Bit(72);
@@ -260,7 +263,7 @@ constexpr Row ROWS[] = {
     {"noplan", Kind::Other, NOPLAN, "planner job answer: dropped as failed, the bot falls back (planning WT63e)"},
     {"freeride", Kind::Other, FREERIDE, "route request: every ride of a transport link costs no time"},
     {"shortgiveup", Kind::Other, SHORTGIVEUP,
-     "quest executor: the give-up limit and the stall row's limit are two minutes without progress; a walk or a rest "
+     "quest executor: the stall row's limit is two minutes without progress; a walk or a rest "
      "held up by a player it keeps away from: goes past after a sixth of its wait; its place given up for a "
      "player and the way off: a twelfth of their times"},
     {"walkflush", Kind::Other, WALKFLUSH,
@@ -369,6 +372,9 @@ constexpr Row ROWS[] = {
     {"nofar", Kind::Other, NOFAR,
      "planner's ranking (AddFarRoute): no option moves the lone bot to a far place's quests; nothing to apply"},
     {"straight", Kind::Other, STRAIGHT, "route request: a goal the mesh reaches is walked to directly at any distance"},
+    {"objectives", Kind::Other, OBJECTIVES,
+     "planner situation (AddObjectives): an outdoor PvP area no rule refuses the bot is a forced option; nothing to "
+     "apply"},
     {"joinwait", Kind::Other, JOINWAIT,
      "assembly's join (AssemblyMgr LeadFactsOf, TakerFactsOf): the bot counts as between two maps; nothing to apply"},
 };
@@ -465,7 +471,7 @@ inline bool Releases(Set before, Set after) { return (before & ~after & CHOICES)
 // The gates. What an idle bot's status update may do on its own
 struct IdleGate
 {
-    bool planner{true};  // planner job submits and goals (PlannerHook, OnIdle)
+    bool planner{true};  // planner job submits and goals (Planner::PlannerFree: but for a quest it is told to do)
     bool status{true};   // the weighted status pick
 };
 
@@ -592,9 +598,8 @@ inline bool VendorStops(Set set) { return !(set & NOVENDOR); }
 // noplan, read where the bot takes its planner job's answer (PlannerService.cpp TakeGoals; nothing to apply or undo):
 // every answer counts as failed, so the idle step falls back (fallback_failed); route release keeps it
 inline bool PlansTaken(Set set) { return !(set & NOPLAN); }
-// shortgiveup, read by the quest executor's give-up clock (PursuitRules.h LimitMs; nothing to apply or undo): a test
-// sees a give-up for want of progress in minutes, without a server-wide limit that would cut its other cases; and by
-// the stall sum (QuestFailRows.h LimitMs, questing WQ38): an order's QuestStall row after two minutes, not ten; by the
+// shortgiveup (nothing to apply or undo), read by the stall sum (QuestFailRows.h LimitMs, questing WQ38): an order's
+// QuestStall row after two minutes, not ten, without a server-wide limit that would cut a test's other cases; by the
 // recovery's net (Awareness.cpp RecoveryTick); by the wait for a player the bot keeps away from (world PvP WP67a,
 // SteeringRules::HoldsUp); and by a place given up for a player and the way off (WP68, PvpThreatRules.h PlaceFacts,
 // AwarenessRules.h LeavePlayerStep)
@@ -624,6 +629,9 @@ inline bool OrdersQuickened(Set set) { return (set & QUICKORDER) != 0; }
 inline bool PlansSlowed(Set set) { return (set & SLOWPLAN) != 0; }
 // joins, read where the planner's situation is built (Goals::Situation::joinsForced; nothing to apply or undo)
 inline bool JoinsForced(Set set) { return (set & JOINS) != 0; }
+// objectives, read where the planner's situation is built (Goals::Situation::objectivesForced; nothing to apply or
+// undo)
+inline bool ObjectivesForced(Set set) { return (set & OBJECTIVES) != 0; }
 // nomeet, read where a member would walk to its party's meeting place (NewRpgDoJoin.cpp; nothing to apply or undo)
 inline bool MeetRefused(Set set) { return (set & NOMEET) != 0; }
 // passive, read by PlayerbotAI::DoNextAction before the engine's call (nothing to apply or undo): no combat, non-combat

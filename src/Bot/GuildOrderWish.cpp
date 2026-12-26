@@ -23,6 +23,7 @@
 #include "GuildBankVisit.h"
 #include "GuildBook.h"
 #include "GuildOrderBoard.h"
+#include "GuildPersons.h"
 #include "ItemTemplate.h"
 #include "Log.h"
 #include "MailRules.h"
@@ -50,13 +51,6 @@ using namespace GuildOrderRules;
 namespace
 {
 static_assert(ORDER_STACKS == BankMail::SEND_ITEMS_MAX);
-
-// What a new item of the kind lets the core mail (WorldSession::HandleSendMail)
-bool Mailable(ItemTemplate const* proto)
-{
-    return proto->Bonding != BIND_WHEN_PICKED_UP && proto->Bonding != BIND_QUEST_ITEM && !proto->Duration &&
-           !proto->HasFlag(ITEM_FLAG_CONJURED);
-}
 
 // The market as the bot may use it: the lots of its side's house, none of its own
 struct Market
@@ -191,13 +185,6 @@ bool WantedNow(Player const* bot, SkillPath::Path const* path, AuctionRules::Buy
     return !material || bot->GetSkillValue(material->skill) >= material->dueSkill;
 }
 
-std::string Describe(Order const& order)
-{
-    return Acore::StringFormat("order {} {}, item {} x{}, spell {}, asker {}, crafter {}, materials {}", order.id,
-                               StateWord(order.state), order.item, order.units, order.spell, order.asker, order.crafter,
-                               WriteMaterials(order.materials));
-}
-
 Player* OnlineBot(ChatHandler* handler, char const* verb, std::vector<std::string_view> const& words)
 {
     Player* bot = words.empty() ? nullptr : ObjectAccessor::FindPlayerByName(std::string(words[0]));
@@ -207,6 +194,19 @@ Player* OnlineBot(ChatHandler* handler, char const* verb, std::vector<std::strin
     return nullptr;
 }
 }  // namespace
+
+bool Mailable(ItemTemplate const* proto)
+{
+    return proto->Bonding != BIND_WHEN_PICKED_UP && proto->Bonding != BIND_QUEST_ITEM && !proto->Duration &&
+           !proto->HasFlag(ITEM_FLAG_CONJURED);
+}
+
+std::string DescribeOrder(Order const& order)
+{
+    return Acore::StringFormat("order {} {}, item {} x{}, spell {}, asker {}, crafter {}, materials {}", order.id,
+                               StateWord(order.state), order.item, order.units, order.spell, order.asker, order.crafter,
+                               WriteMaterials(order.materials));
+}
 
 Wish WishOf(PlayerbotAI* botAI, std::vector<AuctionRules::BuyLine> const& lines, uint64 purse)
 {
@@ -251,8 +251,8 @@ Wish WishOf(PlayerbotAI* botAI, std::vector<AuctionRules::BuyLine> const& lines,
 void LookForOrder(PlayerbotAI* botAI, std::vector<AuctionRules::BuyLine> const& lines, uint64 purse)
 {
     Player* bot = botAI->GetBot();
-    if (lines.empty() || !bot->GetGuildId() || !View()->contains(bot->GetGuildId()) ||
-        OrdersOf(bot->GetGUID().GetCounter())->asked.size() >= ASKER_MOST_OPEN)
+    if (lines.empty() || !MembersHelp(bot) ||
+        OpenOf(OrdersOf(bot->GetGUID().GetCounter())->asked, Kind::Craft) >= ASKER_MOST_OPEN)
         return;
 
     Wish wish = WishOf(botAI, lines, purse);
@@ -338,9 +338,9 @@ bool HandleOrderAskCommand(ChatHandler* handler, char const* args)
     {
         Chosen const chosen = GuildBook::Instance().AskFor(wish);
         reply = chosen.answer == Ask::Ask
-                    ? Acore::StringFormat("FIXTURE order {}: ok, {}", bot->GetName(), Describe(chosen.order))
+                    ? Acore::StringFormat("FIXTURE order {}: ok, {}", bot->GetName(), DescribeOrder(chosen.order))
                     : Acore::StringFormat("FIXTURE order {}: gap, {}; {}", bot->GetName(), AskWord(chosen.answer),
-                                          Describe(chosen.order));
+                                          DescribeOrder(chosen.order));
     }
     LOG_INFO("playerbots", "{}", reply);
     handler->SendSysMessage(reply);
@@ -382,7 +382,7 @@ bool HandleOrderListCommand(ChatHandler* handler, char const* args)
                              orders->toMake.size());
     for (std::vector<Order> const* side : {&orders->asked, &orders->toMake})
         for (Order const& order : *side)
-            handler->PSendSysMessage("  {}", Describe(order));
+            handler->PSendSysMessage("  {}", DescribeOrder(order));
     return true;
 }
 }  // namespace Guilds

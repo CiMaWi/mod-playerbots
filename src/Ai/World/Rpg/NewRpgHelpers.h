@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -42,11 +43,14 @@ namespace NewRpgHelpers
 // Radius within which a quest giver with something to accept or reward pulls the bot over.
 constexpr float QUEST_GIVER_SEARCH_DISTANCE = 80.0f;
 
-// Questing WQ31: the bot's quest executor runs an order (NewRpgInfo::DoQuest::order). O(1)
+// Questing WQ31: the bot is on a quest order: its status is DO_QUEST. O(1)
 bool OnOrder(PlayerbotAI* botAI);
 // Questing-2 QS7a: the bot sits out its order's quiet wait (QuestFieldExec::SitsDown) and is not in combat; the
 // stand-up after a check (PlayerbotAI::DoNextAction) leaves it seated then. O(1)
 bool SitsInOrderWait(PlayerbotAI* botAI);
+// Questing-coverage WQC9, WQC17: a quest step keeps the bot off its mount: a giver follows it, or it waits at its
+// order's place (QuestFieldExec::KeepsOnFoot). O(1)
+bool QuestKeepsOnFoot(PlayerbotAI* botAI);
 // A bot seated by its order's wait stands up, with a quest_exec `stand_up` row (reason `why`, value the seconds sat);
 // any other bot is left as it is. O(1)
 void StandFromOrderWait(PlayerbotAI* botAI, char const* why);
@@ -147,6 +151,9 @@ bool CarriesChoice(Player* bot, Quest const* quest, uint32 choice);
 // The first choice the bot may own, 0 without one: what the search for an ender and the order's end ask the room for.
 // The hand-in itself takes the best of the choices it may own (NewRpgBaseAction::BestRewardIndex)
 uint32 AskedChoice(Player* bot, Quest const* quest);
+// With no upgrade among the choices the bot may own, the one the item answer makes worth most: its index. Nothing with
+// an upgrade among them (the score picks), and for a bot that keeps no possessions
+std::optional<uint32> OutletChoice(PlayerbotAI* botAI, Quest const* quest);
 // questing WQ43: whether a ready quest's reward can be had: the game takes it now, or a bot of the living world (on an
 // order or planner-owned, KeepsLogRule) may make the room for it (HandInRoomRules.h; constraints: nodestroy). No bag
 // scan: the room is made at the hand-in itself (NewRpgBaseAction::MakeRoomForHandIn)

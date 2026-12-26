@@ -68,6 +68,7 @@ struct MapRules
     uint8_t RideOn = 0;            // Task::RideOn of the tasks at a place
     bool Presses = false;          // Task::Presses of the tasks at a place
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
+    bool RestForFlag = false;      // who has nothing else to do goes for a flag of nobody, also before that
     // So many keep the stand of a flag that belongs to nobody, also while it is away: who stands there when it comes
     // back takes it. 0: they go once it is there
     uint8_t MiddleHands = 0;
@@ -100,9 +101,11 @@ constexpr uint8_t HOLD_LEAST = 2;
 constexpr int LEAST_TO_GUARD = 3;
 constexpr int MOST_HEADS = 5;  // more enemies than this turn a place no faster
 
-inline std::vector<Fit> FitsFor(TaskKey const& key)
+inline std::vector<Fit> FitsFor(TaskKey const& key, bool headsCount)
 {
     constexpr Fit guard = {ABILITY_STEALTH | ABILITY_RANGED | ABILITY_INTERRUPTS, 0};
+    // Where heads turn a place, who hides does not count, and who lives longest holds it longest
+    constexpr Fit holder = {ABILITY_STURDY, ABILITY_HEALER};
     constexpr Fit healer = {ABILITY_HEALER, 0};
     constexpr Fit helper = {ABILITY_FREES | ABILITY_CONTROLS, ABILITY_HEALER};
     constexpr Fit carrier = {ABILITY_STURDY | ABILITY_QUICK, ABILITY_HEALER};
@@ -110,7 +113,8 @@ inline std::vector<Fit> FitsFor(TaskKey const& key)
     switch (key.Kind)
     {
         case TaskKind::Guard:
-            return {guard, guard};
+            return headsCount && key.Place != NO_PLACE ? std::vector<Fit>{holder, holder}
+                                                       : std::vector<Fit>{guard, guard};
         case TaskKind::Take:
             return key.AboutFlag ? std::vector<Fit>{carrier, healer, helper} : std::vector<Fit>{healer};
         case TaskKind::Escort:
@@ -129,8 +133,7 @@ public:
     {
         // Who carries is busy with that, led or not
         for (Member const& member : state.Members)
-            _hands += !member.Led || std::any_of(state.Flags.begin(), state.Flags.end(), [&](Flag const& flag)
-                                                 { return flag.CarriedBy == Side::Us && flag.Carrier == member.Id; });
+            _hands += !member.Led || IsCarrier(member);
         _small = _hands < rules.SmallSide;
         for (Place const& place : state.Places)
             _held += place.Owner == Side::Us && place.Assault != Side::Them;
@@ -182,6 +185,12 @@ private:
     {
         return static_cast<int>(std::count_if(_state.Members.begin(), _state.Members.end(),
                                               [&](Member const& member) { return member.Holds == relief; }));
+    }
+
+    bool IsCarrier(Member const& member) const
+    {
+        return std::any_of(_state.Flags.begin(), _state.Flags.end(), [&](Flag const& flag)
+                           { return flag.CarriedBy == Side::Us && flag.Carrier == member.Id; });
     }
 
     // Bound to a held place: its guards do not count as help for another
@@ -522,9 +531,77 @@ private:
             // Too few for a place of their own: they strengthen the middle
             if (_rules.MiddleHands && (GiveRest(TaskKind::Recover, left) || GiveRest(TaskKind::Take, left, true)))
                 return;
+            // A person who has no task cannot be sent: counted for the flag it would cost a place its bots
+            int const bots = std::max(left - IdlePersons(), 0);
+            // Too few would only fall one by one
+            if (_rules.RestForFlag && (bots >= _rules.GroupLeast || _small) && SendForFlag(bots))
+            {
+                if (left > bots)
+                    AddReserve(Centre(), left - bots);
+                return;
+            }
 
             AddReserve(Centre(), left);
         }
+    }
+
+    // Persons who fill none of the tasks so far and do not stand by the flag. Counted from where they are, not from
+    // what they hold: that comes from the last pass, and the tasks would change with every one
+    int IdlePersons() const
+    {
+        std::vector<int> open;
+        for (Task const& task : _tasks)
+            open.push_back(task.Key.Kind == TaskKind::Carry ? 0 : task.Wanted);  // the carrier's alone
+
+        int idle = 0;
+        for (Member const& member : _state.Members)
+            if (member.Human && !member.Led && !IsCarrier(member) && !(member.Alive && FillsOne(member, open)))
+                ++idle;
+        return idle;
+    }
+
+    bool FillsOne(Member const& person, std::vector<int>& open) const
+    {
+        for (size_t t = 0; t < _tasks.size(); ++t)
+        {
+            bool const there = !person.Passing && Straight(person.At, _tasks[t].At) <= AT_PLACE;
+            bool const onTheWay = person.Heading != NO_PLACE && person.Heading == _tasks[t].Key.Place;
+            if (open[t] > 0 && (there || onTheWay))
+            {
+                --open[t];
+                return true;
+            }
+        }
+        return std::any_of(_state.Flags.begin(), _state.Flags.end(),
+                           [&](Flag const& flag) {
+                               return flag.Owner == Side::Nobody && !person.Passing &&
+                                      Straight(person.At, flag.At) <= AT_PLACE;
+                           });
+    }
+
+    // With a place to bring it to
+    bool SendForFlag(int hands)
+    {
+        if (!_held || hands < 1)
+            return false;
+
+        for (Flag const& flag : _state.Flags)
+        {
+            if (flag.Owner != Side::Nobody)
+                continue;
+            if (flag.CarriedBy == Side::Us)
+                return GiveRest(TaskKind::Escort, hands);
+            bool const theyHaveIt = flag.State == FlagState::Carried;
+            if (GiveRest(theyHaveIt ? TaskKind::Recover : TaskKind::Take, hands, true))
+                return true;
+
+            Task& task = Add(theyHaveIt ? TaskKind::Recover : TaskKind::Take, flag.At, hands, 1, WORTH_RESERVE,
+                             theyHaveIt ? TaskEnd::FlagHome : TaskEnd::FlagTaken);
+            MarkFlag(task, flag);
+            task.Together = true;
+            return true;
+        }
+        return false;
     }
 
     bool GiveRest(TaskKind kind, int free, bool ofFlag = false)
@@ -661,7 +738,7 @@ private:
                 continue;
             _tasks[i].Wanted = static_cast<uint8_t>(given[i]);
             if (_tasks[i].Fits.empty())
-                _tasks[i].Fits = FitsFor(_tasks[i].Key);
+                _tasks[i].Fits = FitsFor(_tasks[i].Key, _rules.AssaultSeconds <= 0.0f);
             filled.push_back(std::move(_tasks[i]));
         }
         _tasks = std::move(filled);

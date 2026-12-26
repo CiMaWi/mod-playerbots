@@ -56,16 +56,17 @@ inline constexpr char const* REASON_WORDS[] = {"cooldown", "unperceived", "below
 
 // Where a started line would be said: in the party the bot shares with the listener, else aloud beside it; a whisper
 // to one person (groups-2 GR18: the answer to its invitation, wherever it stands); a yell to those within earshot
-// (groups-2 GR19b: the earshot step's ask, WS.10)
+// (groups-2 GR19b: the earshot step's ask, WS.10); in guild chat (guilds WGU6e: the guild step's ask)
 enum class Scope : uint8_t
 {
     Say,
     Party,
     Whisper,
-    Yell
+    Yell,
+    Guild
 };
 
-inline constexpr char const* SCOPE_WORDS[] = {"say", "party", "whisper", "yell"};
+inline constexpr char const* SCOPE_WORDS[] = {"say", "party", "whisper", "yell", "guild"};
 
 inline char const* Word(Kind kind)
 {

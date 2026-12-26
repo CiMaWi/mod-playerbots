@@ -32,6 +32,10 @@ std::vector<GlyphRules::Slots> SlotsOf(Player* bot);
 // World thread: the bot's answer worked out now and kept. Called at the login, a swap of the talent group, and for
 // every online random bot once per 300 s (Loadout::UpdateBuyPicks). Not for a bot that is no random bot
 void Refresh(Player* bot);
+// The bot's map thread, or the world thread while the map threads wait: what a factory pass puts into the empty slots
+// of the random bot's active group: the same ranking a bot buys by, so a listed glyph above its level or without its
+// spell gives its slot to the next one of the list
+std::vector<GlyphRules::Place> Granted(Player* bot);
 // Any thread: Refresh now on the world thread, else at its next update (a glyph went in, a level, a new spec)
 void RefreshSoon(Player* bot);
 // The bot's logout: its answer dropped

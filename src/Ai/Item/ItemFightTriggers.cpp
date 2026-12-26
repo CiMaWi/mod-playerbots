@@ -8,12 +8,16 @@
 
 #include "AiObjectContext.h"
 #include "Awareness.h"
+#include "CellImpl.h"
 #include "FleeRules.h"
 #include "GameObject.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "ItemBotFacts.h"
 #include "ItemFightActions.h"
 #include "ItemUsable.h"
+#include "ItemUseKinds.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "ReachRule.h"
@@ -33,6 +37,30 @@ bool BodyInGroup(Player* bot)
             return true;
     }
     return false;
+}
+
+// WI21e: a repair bot as ItemUse::RepairBotNear takes it: its kind, alive, not hostile, within the walk, in sight
+struct SummonedRepairCheck
+{
+    Player* bot;
+    bool operator()(Creature* creature) const
+    {
+        return ItemUse::KindDetail::SummonSub(static_cast<std::int32_t>(creature->GetEntry())) ==
+                   ItemUse::Sub::Repair &&
+               creature->IsAlive() && !bot->IsHostileTo(creature) &&
+               bot->GetExactDist(creature) <= ItemUse::GROUP_OBJECT_WALK_YARDS && bot->IsWithinLOSInMap(creature);
+    }
+};
+
+// Whether there is one: a grid visit of the walk's radius that stops at the first. "nearest npcs" is computed at every
+// read, at sight range and with a sight ray per creature
+bool SummonedRepairNear(Player* bot)
+{
+    Creature* found = nullptr;
+    SummonedRepairCheck check{bot};
+    Acore::CreatureSearcher<SummonedRepairCheck> searcher(bot, found, check);
+    Cell::VisitObjects(bot, searcher, ItemUse::GROUP_OBJECT_WALK_YARDS);
+    return found != nullptr;
 }
 }  // namespace
 
@@ -80,7 +108,7 @@ bool RepairAtSummonedTrigger::IsActive()
 {
     if (bot->IsInCombat() || !bot->IsAlive() || bot->IsInFlight())
         return false;
-    return ItemUse::RepairBotNear(botAI, bot) && ItemUse::GearWantsRepair(bot);
+    return ItemUse::GearWantsRepair(bot) && SummonedRepairNear(bot);
 }
 
 bool GroupPlaceTrigger::IsActive()

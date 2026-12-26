@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_ENCHANTPIECES_H
 #define _PLAYERBOT_ENCHANTPIECES_H
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -18,6 +19,7 @@
 #include "EnchantRules.h"
 #include "GemRules.h"
 #include "ScrollWorthRules.h"
+#include "UpkeepGearRules.h"
 
 class Item;
 class Player;
@@ -67,17 +69,18 @@ struct Worn
 // different present enchant is compared (the cast's choice, EnchantRules::PieceFor), on a calculator made at the
 // first such piece. The present enchant is the one in the slot the spell writes; an added socket is scored, with a
 // calculator and gems, by what the best of the gems gains in it (GemReader::SocketGainOf), never by a stat of its own
+// The gear is what the bot wears, or its stored PvP set (VL22), whose pieces take a scroll's enchant and no cast
 Worn Read(Player* bot, SpellInfo const* info, uint32 enchantId, StatsWeightCalculator* calculator,
-          std::vector<GemRules::Gem> const* gems = nullptr);
+          std::vector<GemRules::Gem> const* gems = nullptr, UpkeepGear::Body gear = UpkeepGear::Body::Worn);
 
 // One bot's scroll reads: gear's inputs (the worn score, the band's earning rate, the hours per level), its copper
 // weight and the gold it may spend, read once for all of its scrolls
 class ScrollReader
 {
 public:
-    // `spendable`: a visit's AuctionRules::Spendable; without it the purse above the kept plan's reserve, before the
+    // `purse`: a visit's AuctionRules::Spendable; without it the purse above the kept plan's reserve, before the
     // first plan above what a visit would keep
-    explicit ScrollReader(PlayerbotAI* botAI, std::optional<uint64> spendable = {});
+    explicit ScrollReader(PlayerbotAI* botAI, std::optional<uint64> purse = {});
     ~ScrollReader();
 
     // Where the scroll spell's enchant goes and its worth there (ScrollWorth::Best); piece null when on none
@@ -86,26 +89,39 @@ public:
         Item* piece = nullptr;
         uint8 slot = 0;
         uint32 worth = 0;
-        uint32 bound = 0;  // ScrollWorth::Value::bound: its line's upper price; a gem's is 0
+        uint32 bound = 0;     // ScrollWorth::Value::bound: its line's upper price; a gem's is 0
+        bool stored = false;  // the piece lies in the loadout store (the PvP set, VL22)
     };
-    // `beside`: copper counted with the spendable gold
+    // Of the worn pieces: a cast's target too. `beside`: copper counted with the spendable gold
     Target TargetOf(uint32 spell, uint64 beside = 0) const;
     // An upgrade item's target and worth: a scroll's (TargetOf), a gem's the gem rule's gain on the piece it gains most
     // on (GemReader::GainOf), worn as long as gear wears that piece (WI22d)
-    Target UpgradeOf(ItemTemplate const* proto) const;
+    // Per body the bot keeps up (UpkeepGear::InOrder, the worn pieces first), those with no target left out
+    std::vector<Target> UpgradesOf(ItemTemplate const* proto, uint64 beside = 0) const;
     AuctionRules::CopperWeight Weight() const { return weight; }
 
 private:
+    // One body's inputs, read at its first question
+    struct Gear
+    {
+        UpkeepGear::Body body = UpkeepGear::Body::Worn;
+        std::unique_ptr<StatsWeightCalculator> calculator;
+        std::unique_ptr<GemReader::Worn> gemWorn;              // read at the first gem
+        std::optional<std::vector<GemRules::Gem>> socketGems;  // read at the first added socket
+        ScrollWorth::Bot worthBot;
+    };
+    Gear& GearOf(UpkeepGear::Body body) const;
     // The gems an added socket is worth by: those the bot holds and the listed gems it would buy (WI22e)
-    std::vector<GemRules::Gem> const& SocketGems() const;
+    std::vector<GemRules::Gem> const& SocketGems(Gear& gear) const;
+    Target ScrollTarget(Gear& gear, uint32 spell, uint64 beside) const;
+    Target GemTarget(Gear& gear, ItemTemplate const* proto) const;
 
     PlayerbotAI* ai;
     Player* bot;
-    std::unique_ptr<StatsWeightCalculator> calculator;
-    mutable std::unique_ptr<GemReader::Worn> gemWorn;              // read at the first gem
-    mutable std::optional<std::vector<GemRules::Gem>> socketGems;  // read at the first added socket
-    ScrollWorth::Bot worthBot;
+    UpkeepGear::Bodies bodies;
+    mutable std::array<std::unique_ptr<Gear>, 2> gears;  // by UpkeepGear::Body
     AuctionRules::CopperWeight weight;
+    uint64 spendable;  // copper, for the worth beyond time (ScrollWorth::ValueOf)
 };
 
 // The visit's one upgrade line (WPC36, PLAN 3.3, 3.18): of this house's listed scrolls and gems (`only` limits them, a
@@ -129,13 +145,14 @@ enum class ScrollVerdict : uint8
     Use,      // put on now (the best of those that apply)
     Later,    // applies, after the one used now
     Stock,    // its worth to the bot is below what the market pays (ScrollWorth::Applies): kept as stock
-    NoPiece,  // no worn piece takes it (outgrown, a better enchant, nothing fits)
+    NoPiece,  // no worn or stored piece takes it (outgrown, a better enchant, nothing fits)
 };
 
 struct ScrollUse
 {
     Item* scroll = nullptr;
     uint8 slot = 0;  // the piece's equipment slot
+    uint32 storedPiece = 0;  // the low guid of a stored set's piece (VL22), 0: a worn piece
     uint32 worth = 0;
     ScrollVerdict verdict = ScrollVerdict::NoPiece;
 };
@@ -149,6 +166,8 @@ std::vector<ScrollUse> ScrollUsesOf(PlayerbotAI* botAI, std::vector<Item*> const
 // its role (the Blood tree tanks), the runes it knows and what the weapon takes; 0 for any other bot, slot or weapon.
 // Such a weapon takes no other permanent enchant (Read leaves it out)
 uint32 RuneOf(Player* bot, uint8 slot);
+// The same for a weapon that is not worn (a stored set's), as if it were in that slot
+uint32 RuneOf(Player* bot, Item const* weapon, uint8 slot);
 struct DueRune
 {
     uint8 slot = 0;  // the weapon's equipment slot

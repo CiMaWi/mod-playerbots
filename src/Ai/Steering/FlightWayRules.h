@@ -28,37 +28,6 @@ constexpr std::size_t FLIGHT_POINTS_AHEAD = 3;
 // A bot that came no nearer to its point for so long lost its way
 constexpr std::uint32_t FLIGHT_LOST_MS = 800;
 
-// The mesh's straight line stops at some openings: where two edges of a polygon lie in one line, Detour's raycast may
-// leave it over the wrong one and find no polygon behind it. So a flight asks once more from just behind the stop: at a
-// wall or an edge the second line leads nowhere, for its start is placed back on the near side
-constexpr float FALSE_WALL_YARDS = 0.06f;
-constexpr int FALSE_WALLS_MAX = 3;
-constexpr float FALSE_WALL_BACK = 0.99f;  // the line ends this share of the way to its stop (Straight::WALK_BACK)
-
-// `ground(x, y, z, angle, yards)`: the straight line on the mesh from a place
-template <typename Ground>
-SteeringRules::GroundAnswer GroundPast(float x, float y, float z, float angle, float yards, Ground const& ground)
-{
-    SteeringRules::GroundAnswer whole = ground(x, y, z, angle, yards);
-    float const dx = std::cos(angle);
-    float const dy = std::sin(angle);
-    float done = whole.reached;
-    float stop = done / FALSE_WALL_BACK + FALSE_WALL_YARDS;
-    for (int i = 0; i < FALSE_WALLS_MAX; ++i)
-    {
-        if (whole.status != SteeringRules::Ground::Floor || SteeringRules::Passes(whole, yards) || stop >= yards)
-            break;
-        SteeringRules::GroundAnswer const next = ground(x + stop * dx, y + stop * dy, whole.endZ, angle, yards - stop);
-        if (next.status != SteeringRules::Ground::Floor || next.reached <= FALSE_WALL_YARDS)
-            break;
-        done = stop + next.reached;
-        whole = next;
-        whole.reached = done;
-        stop += next.reached / FALSE_WALL_BACK + FALSE_WALL_YARDS;
-    }
-    return whole;
-}
-
 struct FlightWay
 {
     std::array<SteeringRules::Point, FLIGHT_WAY_POINTS> points{};
@@ -72,21 +41,27 @@ struct FlightWay
     bool Runs() const { return next < count; }
 };
 
-// Takes the points passed off the way: those reached, and those before one the ground leads straight to. False when
-// none is left, or when the bot got no nearer to the next one for a while (it was thrown off its way). `ground(angle,
-// yards)`: the layer's test from the bot's place
+// Takes the points passed off the way: those reached whose next leg the ground passes, and those before one the ground
+// leads straight to. False when none is left, or when the bot got no nearer to the next one for a while (it was thrown
+// off its way). `ground(angle, yards)`: the layer's test from the bot's place
 template <typename Ground>
 bool FollowWay(FlightWay& way, SteeringRules::Point at, std::uint32_t nowMs, Ground const& ground)
 {
     auto const yardsTo = [&](std::size_t i) { return SteeringRules::Length(SteeringRules::Sub(way.points[i], at)); };
-    std::size_t const before = way.next;
-    while (way.Runs() && yardsTo(way.next) < FLIGHT_POINT_YARDS)
-        ++way.next;
-    for (std::size_t i = std::min(way.next + FLIGHT_POINTS_AHEAD, way.count); i-- > way.next + 1;)
+    auto const leadsTo = [&](std::size_t i)
     {
         SteeringRules::Point const to = SteeringRules::Sub(way.points[i], at);
         float const yards = SteeringRules::Length(to);
-        if (!SteeringRules::Passes(ground(std::atan2(to.y, to.x), yards), yards - SteeringRules::RANK_TOLERANCE_YARDS))
+        return SteeringRules::Passes(ground(std::atan2(to.y, to.x), yards),
+                                     yards - SteeringRules::RANK_TOLERANCE_YARDS);
+    };
+    std::size_t const before = way.next;
+    // A point reached short of its corner is kept until the leg after it is free; the last one is passed
+    while (way.Runs() && yardsTo(way.next) < FLIGHT_POINT_YARDS && (way.next + 1 == way.count || leadsTo(way.next + 1)))
+        ++way.next;
+    for (std::size_t i = std::min(way.next + FLIGHT_POINTS_AHEAD, way.count); i-- > way.next + 1;)
+    {
+        if (!leadsTo(i))
             continue;
         way.next = i;
         break;

@@ -215,6 +215,8 @@ struct Snapshot
     // skill or better (WU14). The travel shares are no snapshot fields: the needs read them from the slot measure
     std::uint16_t groundMountSkill{0};
     std::uint16_t flyingMountSkill{0};
+    // Copper guildmates gave the bot for its first riding rank and mount (GuildOrderRules::BotOrders)
+    std::uint32_t mountGold{0};
     // The gear part of the bot's lag (strength SG3, StrengthRules.h), from the 19 equipment slots: level and gearLag
     // set, training and riding 0 (StrengthRead.h CompleteParts fills them from the needs list); the slots counted
     Strength::Parts strength;

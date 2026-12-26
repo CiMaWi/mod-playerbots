@@ -26,6 +26,7 @@
 //                            float orderlinessWeight);
 //   SendWord JudgeSend(bool receiverKnown, std::vector<SendItemIn> const& items, uint32_t money, uint32_t purse);
 //   SendWord JudgeSent(uint32_t attached, uint32_t gone, uint32_t purseBefore, uint32_t purseNow, uint64_t due);
+//   bool MayHaveGone(uint32_t attached, uint32_t gone, uint32_t purseBefore, uint32_t purseNow);
 // MailRulesInput.h turns the live mail list into these inputs (BuildMailIn, BuildBagSpace, BuildMailOptions). The
 // plan is recomputed from the live list after each answer of the server, so a changed list never leaves a stale plan;
 // a take the server refuses goes into MailOptions so the next plan leaves that item or money in the mail.
@@ -213,6 +214,13 @@ inline SendWord JudgeSent(uint32_t attached, uint32_t gone, uint32_t purseBefore
 {
     bool const sent = attached ? gone == attached : purseBefore >= purseNow && purseBefore - purseNow >= due;
     return sent ? SendWord::Sent : SendWord::Core;
+}
+
+// A send without a clear answer, judged later. Any fall of the purse counts for a mail with money only, as other
+// money may have come in since: gold taken for sent costs one gift, gold sent again costs its sender twice.
+inline bool MayHaveGone(uint32_t attached, uint32_t gone, uint32_t purseBefore, uint32_t purseNow)
+{
+    return attached ? gone == attached : purseNow < purseBefore;
 }
 
 namespace MailRulesDetail

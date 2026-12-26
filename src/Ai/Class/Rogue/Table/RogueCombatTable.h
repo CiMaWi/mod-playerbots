@@ -22,7 +22,7 @@ inline constexpr auto CombatRows = spec::Rows(
     SurviveRows, InterruptRows,
     // Move: Stealth first, then the stealth set's Sprint and Cheap Shot, the Sap on a creature that would join
     // (KC.209), the openers at high energy, Sprint on the approach, the openers by position
-    FormRows, StealthMoveRows, spec::Opener("sap"), spec::Opener("garrote").When(spec::PowerAtLeast(60)),
+    FormRows, HoldFirstRows, StealthMoveRows, spec::Opener("sap"), spec::Opener("garrote").When(spec::PowerAtLeast(60)),
     spec::Opener("ambush"), SprintRow, PositionalOpenerRows,
     // Flight (awareness AS12b): the move tools, the racials, the hold rows (Blind, Gouge: KC.203), the hinders
     FleeMoveRows, race::RaceRows, HoldRows, FleeHinderRows,
@@ -41,10 +41,9 @@ inline constexpr auto CombatRows = spec::Rows(
     // Rupture at five combo points, Eviscerate as its link
     spec::Spender("rupture").When(spec::Combo(5), spec::Trigger("target lives for rupture")),
     spec::Spender("eviscerate").When(spec::Combo(5)), KnivesRow,
-    // Sinister Strike waits for high energy only while Fan of Knives can be due (its energy, 50), and in stealth, so
-    // that an opener short of energy is not spoiled
+    // Sinister Strike waits for high energy only while Fan of Knives can be due (its energy, 50)
     spec::Builder("sinister strike").When(spec::PowerAtLeast(60)),
-    spec::Builder("sinister strike").When(spec::Trigger("knives not due"), spec::Lacks("stealth")),
+    spec::Builder("sinister strike").When(spec::Trigger("knives not due")),
     // Filler
     FillerRows);
 

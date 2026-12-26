@@ -189,6 +189,23 @@ inline std::uint32_t DeathMs(std::uint32_t stamp, std::uint32_t now, std::uint32
     return ago < elapsedMs ? elapsedMs - ago : 0;
 }
 
+// A bot out of the world in a running fight: a loading screen passes, so only more checks than this in a row count
+constexpr std::uint32_t ABSENT_CHECKS_MAX = 2;
+
+enum class Presence : std::uint8_t
+{
+    There,
+    Away,  // nothing is judged on this check: its side is not beaten
+    Gone   // the fight has failed
+};
+
+// One check of a bot; checks counts those in a row that found it out of the world
+inline Presence CheckPresence(bool inWorld, std::uint32_t& checks)
+{
+    checks = inWorld ? 0 : checks + 1;
+    return inWorld ? Presence::There : checks > ABSENT_CHECKS_MAX ? Presence::Gone : Presence::Away;
+}
+
 // The mean length of a world tick of the fight; 0 = no tick was counted
 inline std::uint32_t MeanTickMs(std::uint32_t sumMs, std::uint32_t ticks)
 {
@@ -196,7 +213,8 @@ inline std::uint32_t MeanTickMs(std::uint32_t sumMs, std::uint32_t ticks)
 }
 
 // The margin of side ('A' or 'B'): the winners' health left over their full health, negative for the losers and 0 for
-// a draw. winners holds the end states of the winning side. No value: the fight has no result, or no health was read
+// a draw. winners holds the end states of the winning side. No value: the fight has no result, or a winner's health was
+// not read
 inline std::optional<double> Margin(char side, std::string const& winnerSide, bool draw,
                                     std::vector<EndState> const& winners)
 {
@@ -208,7 +226,7 @@ inline std::optional<double> Margin(char side, std::string const& winnerSide, bo
     for (EndState const& end : winners)
     {
         if (!end.Read)
-            continue;
+            return std::nullopt;
 
         health += end.Health;
         full += end.MaxHealth;

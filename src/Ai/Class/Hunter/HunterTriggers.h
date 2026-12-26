@@ -107,12 +107,6 @@ public:
 
 // CC Triggers
 
-class SilencingShotTrigger : public InterruptSpellTrigger
-{
-public:
-    SilencingShotTrigger(PlayerbotAI* botAI) : InterruptSpellTrigger(botAI, "silencing shot") {}
-};
-
 // DoT/Debuff Triggers
 
 // Damage/Combat Triggers

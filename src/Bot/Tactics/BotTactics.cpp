@@ -8,12 +8,10 @@
 
 #include <algorithm>
 
-#include "ArenaInterrupt.h"
 #include "Battleground.h"
 #include "BotTacticsInternal.h"
 #include "CcState.h"
 #include "FocusBasics.h"
-#include "FocusTargetState.h"
 #include "Group.h"
 #include "LoneKeys.h"
 #include "MapMgr.h"
@@ -41,10 +39,10 @@ namespace
 {
 // A tactic state's numbers from the skill, the attributes and the gate's effort (G1b, G4b, G5e, G2a, G2b, G2c):
 // SetSkill for the states that exist, an accessor for a state it makes (CS16f: the states are made at first use)
-void FillParams(CcBotState& state, uint8 skill, BotAttributeValues const& attributes, uint8 effort)
+void FillParams(CcBotState& state, uint8 skill, BotAttributeValues const& attributes, uint8 /*effort*/)
 {
     PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-    state.Params = ComputeCcParams(skill, attributes, effort, config.SkillGate.CurveExponent, config.TacticCc);
+    state.Params = ComputeCcParams(skill, attributes, config.SkillGate.CurveExponent, config.TacticCc);
 }
 
 void FillParams(FakeBotState& state, uint8 skill, BotAttributeValues const& attributes, uint8 /*effort*/)
@@ -99,14 +97,6 @@ void BotTactics::SetSkill(uint8 skill)
         FillParams(*trackState, skill, attributes, effort);
 }
 
-FocusTargetState& BotTactics::GetFocusTarget()
-{
-    if (!focusTarget)
-        focusTarget = std::make_unique<FocusTargetState>();
-
-    return *focusTarget;
-}
-
 CcBotState& BotTactics::GetCcState()
 {
     if (!ccState)
@@ -116,14 +106,6 @@ CcBotState& BotTactics::GetCcState()
     }
 
     return *ccState;
-}
-
-InterruptBotState& BotTactics::GetInterruptState()
-{
-    if (!interruptState)
-        interruptState = std::make_unique<InterruptBotState>();
-
-    return *interruptState;
 }
 
 FakeBotState& BotTactics::GetFakeState()
@@ -209,7 +191,7 @@ bool BotTactics::OnCheck(uint32 nowMs, bool busyModel, TacticContext probed)
     PlayerbotAIConfig const& config = sPlayerbotAIConfig;
     TacticCheckInputs inputs;
     inputs.Counting = botAI->IsPvpTestCounting();
-    inputs.Leftover = opponentMemory.MatchId != 0 || (focusTarget && focusTarget->Pick.Guid != 0);
+    inputs.Leftover = opponentMemory.MatchId != 0;
     inputs.Mask = botAI->GetTacticMask();
     inputs.Stored = botAI->GetTacticContext();
     inputs.Probed = probed;
@@ -237,14 +219,6 @@ bool BotTactics::OnCheck(uint32 nowMs, bool busyModel, TacticContext probed)
         FeedNaturalTrack(botAI, bot, nowMs);
     }
 
-    // G5c-c: the Interrupt tactic's match and the enemies' health trend, only while it follows the kick
-    if (InterruptFollows(sPlayerbotAIConfig.TacticInterrupt))
-        FollowInterruptFight(botAI, bot, nowMs);
-
-    // G4e: the focus target, while the FocusTarget tactic is on here or a focus is left to clear
-    if (botAI->TacticEnabledHere(TacticId::FocusTarget) || (focusTarget && focusTarget->Pick.Guid != 0))
-        FollowFocusTarget(botAI, bot, nowMs);
-
     return true;
 }
 
@@ -262,8 +236,9 @@ void BotTactics::SampleFocus(uint32 nowMs)
         !focusSample.Due(bg->GetInstanceID(), nowMs))
         return;
 
-    focusSample.NextMs = nowMs + FocusSampleIntervalMs(botAI->GetPvpSkill(), GetAttribute(BotAttribute::Wisdom),
-                                                       sPlayerbotAIConfig.SkillGate.CurveExponent);
+    focusSample.NextMs =
+        nowMs + FocusSampleIntervalMs(botAI->GetPvpSkill(), botSkill.GetAttribute(BotAttribute::Wisdom),
+                                      sPlayerbotAIConfig.SkillGate.CurveExponent);
     Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     if (!current || !current->IsAlive())
         return;
@@ -304,22 +279,13 @@ void BotTactics::LogLiveMiss() const
     if (match || opponentMemory.MatchId != 0)
         LOG_INFO("playerbots", "Live miss: ObserveOpponents {}", bot->GetName());
 
-    std::array<bool, TACTIC_FOLLOWER_COUNT> const passes = {
-        config.NaturalTrack.Enable && botAI->TacticEnabledHere(TacticId::Natural),
-        InterruptFollows(config.TacticInterrupt) && botAI->TacticEnabledHere(TacticId::Interrupt),
-        botAI->TacticEnabledHere(TacticId::FocusTarget) || (focusTarget && focusTarget->Pick.Guid != 0)};
-    for (uint32 index = 0; index < TACTIC_FOLLOWER_COUNT; ++index)
-    {
-        if (passes[index])
-            LOG_INFO("playerbots", "Live miss: {} {}", TACTIC_FOLLOWER_NAMES[index], bot->GetName());
-    }
+    if (config.NaturalTrack.Enable && botAI->TacticEnabledHere(TacticId::Natural))
+        LOG_INFO("playerbots", "Live miss: FeedNaturalTrack {}", bot->GetName());
 }
 
 // CastSpell calls AfterCast once the cast is prepared (the hooks before it: TacticHooks.h)
 void BotTactics::AfterCast(uint32 spellId, SpellInfo const* spellInfo, Spell* spell, Unit* target, CastNote const& note)
 {
-    TacticHooks::NoteKick(botAI, bot, target, spellInfo, note);
-
     if (note.counting)
     {
         botAI->CountPvpTestCast(spellId, note.drGroup, note.atImmune);
@@ -346,7 +312,7 @@ void BotTactics::AfterCast(uint32 spellId, SpellInfo const* spellInfo, Spell* sp
                       ccState ? ccState->Params.DrMissPct : 0, static_cast<uint32>(DIMINISHING_LEVEL_IMMUNE), nowMs);
         }
 
-        CountInterruptHit(botAI, target, note.interruptHit, getMSTime());
+        CountInterruptHit(botAI, target, note.interruptHit, note.ownBefore);
         // tactics.ccOnTarget (G4b): the planned CC target is the group's moon in an arena, else the bot's kept one
         if (IsPvpTestCcGroup(note.drGroup) && target != bot)
         {
@@ -362,10 +328,6 @@ void BotTactics::AfterCast(uint32 spellId, SpellInfo const* spellInfo, Spell* sp
         }
     }
 
-    // G4e: focus and switch actions (the harness's counters, tactics show, the trace line)
-    if (note.notesFocus)
-        NoteFocusAct(botAI, bot, spellInfo, target, note.oldSel, note.ownBefore, note.counting, note.drGroup);
-
     TacticHooks::DecideFake(botAI, bot, spellId);
 
     // G0e: a cast with a cast time begins (an instant one was cast inside prepare: its finish row is enough)
@@ -378,40 +340,6 @@ void BotTactics::NoteOwnCast(Spell* spell, uint32 nowMs)
     int32 const leftMs = std::max(0, spell->GetCastTimeRemaining());
     reactionBusy.CastStartMs = nowMs - static_cast<uint32>(std::max(0, spell->GetCastTime() - leftMs));
     reactionBusy.CastEndMs = nowMs + static_cast<uint32>(leftMs);
-}
-
-// The own cast at a check (UpdateAI, a spell still preparing): its window as the bot sees it, and the busy stop
-// for a kick; true when the bot stops the cast
-bool BotTactics::OnOwnCast(Spell* currentSpell, uint32 ownLeft, bool busyModel, uint32 nowMs)
-{
-    ReactionParams const& reaction = sPlayerbotAIConfig.NaturalReaction;
-    bool stoppedForKick = false;
-    NoteOwnCast(currentSpell, nowMs);
-    if (busyModel && reaction.Reeval.Enable)
-    {
-        if (PerfMonitor::IsEnabled())
-        {
-            PerfMonitorScope scope(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalReaction::BusyStop"));
-            stoppedForKick = StopOwnCastForKickDue(botAI, bot, ownLeft, nowMs);
-        }
-        else
-            stoppedForKick = StopOwnCastForKickDue(botAI, bot, ownLeft, nowMs);
-    }
-
-    return stoppedForKick;
-}
-
-// After the engines ran (UpdateAI): a busy stop the bot's kick did not follow
-void BotTactics::NoteUnfollowedStop(uint32 nowMs)
-{
-    if (!bot->GetSpellHistory()->HasCooldown(reactionBusy.KickSpellId))
-    {
-        reactionBusy.NoteStopUnfollowed(nowMs);
-        LOG_TRACE("playerbots.reaction", "busy stop unfollowed skill {} kick {} at {}", botAI->GetPvpSkill(),
-                  reactionBusy.KickSpellId, nowMs);
-        if (PerfMonitor::IsEnabled())
-            PerfMonitor::CountBlock(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalReaction::UnfollowedStop"));
-    }
 }
 
 bool BotTactics::TacticActive(TacticId id)

@@ -452,7 +452,6 @@ inline void CheckUnspentAuction(Checker& checker)
     UnspentRecord record;
     record.auction = AuctionLeft(20, true, false);
     UnspentNow now = NowAt(0);
-    now.gainKnown = true;
     now.stockGain = 4000;
     checker.Check(CountedOffer(record, now, {0, 4000, 0}).stockGain == 0 && record.auction.heldSettled,
                   "a held lot: the first check after the visit reads the stock and offers none of it");
@@ -474,7 +473,6 @@ inline void CheckUnspentAuction(Checker& checker)
     UnspentRecord leveled = record;
     UnspentNow up = NowAt(0);
     up.level = 21;
-    up.gainKnown = true;
     up.stockGain = 4000;
     checker.Check(CountedOffer(leveled, up, {0, 4000, 0}).stockGain == 4000 && !leveled.auction.held,
                   "another level: the stock is offered and the record ends");
@@ -576,6 +574,10 @@ inline void CheckSend(Checker& checker)
                       JudgeSent(0, 0, GOLD, GOLD - 129, 130) == SendWord::Core &&
                       JudgeSent(0, 0, GOLD, GOLD + 1, 130) == SendWord::Core,
                   "gold only: the purse fell by the sum and the postage");
+    checker.Check(MayHaveGone(2, 2, GOLD, GOLD + 500) && !MayHaveGone(2, 0, GOLD, 0) && !MayHaveGone(2, 1, GOLD, 0),
+                  "judged later: the items decide");
+    checker.Check(MayHaveGone(0, 0, GOLD, GOLD - 1) && !MayHaveGone(0, 0, GOLD, GOLD),
+                  "judged later, gold only: any fall of the purse, as other gold may have come in");
     checker.Check(std::string(SendWordOf(SendWord::Sent)) == "sent" &&
                       std::string(SendWordOf(SendWord::UnknownReceiver)) == "unknown_receiver" &&
                       std::string(SendWordOf(SendWord::Bound)) == "bound" &&

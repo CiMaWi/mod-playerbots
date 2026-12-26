@@ -222,16 +222,7 @@ static std::optional<WorldTravel::FloorPlace> JoinedFloorNear(Player* bot, float
     return joined ? std::optional<WorldTravel::FloorPlace>(floors[*joined]) : std::nullopt;
 }
 
-WorldPosition NewRpgBaseAction::OnJoinedFloor(WorldPosition const& place)
-{
-    if (place.GetMapId() != bot->GetMapId())
-        return place;
-    std::optional<WorldTravel::FloorPlace> const floor =
-        JoinedFloorNear(bot, place.GetPositionX(), place.GetPositionY(), place.GetPositionZ());
-    return floor ? WorldPosition(place.GetMapId(), floor->x, floor->y, floor->z) : place;
-}
-
-WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly)
+WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly, TravelLegs::RescueMove* move)
 {
     auto const* travel = botAI->GetTravel().Trip();
     uint32 const tripId = travel ? travel->tripId : 0;
@@ -298,6 +289,8 @@ WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly)
     EventLog::Honesty(bot, EventLog::HonestyKind::Teleport, "off_mesh_snap", bot->GetMapId());
     if (moved && joined)
         botAI->GetTravel().ForgetStart(spot);
+    if (move)
+        *move = {moved, joined};
     return recovery;
 }
 

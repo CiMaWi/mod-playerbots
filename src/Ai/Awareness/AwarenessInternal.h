@@ -91,7 +91,7 @@ float PetShareOf(Player* bot, Pet const* pet);
 float FightPetPct(Player* bot, Store const& store);
 void FillSide(Player* bot, Store const* store, float& petShare, float& petPct);
 GearLevelRules::Worn WornBy(Player* bot);
-double GearFactorOf(Player* bot, GearLevelRules::Worn const& worn);
+double ConditionFactorOf(Player* bot, GearLevelRules::Worn const& worn);
 double GearedWorth(Store const* store, double gear);
 double WorthNow(PlayerbotAI* botAI);
 void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs,
@@ -102,12 +102,24 @@ Seen DescribeOne(Player* bot, Store& store, Unit* unit);
 std::uint32_t RoseSeconds(Store const& store, std::uint32_t nowMs);
 std::uint32_t Rounded(float value);
 AwarenessRules::FlightSelf BotFlightSelf(Player* bot);
+// AX2: how far the bot stands from the nearest take of its open fight
+float YardsFromTakes(Player const* bot, Store const& store);
 void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why);
 float AssistRadius();
 bool AnswersUnsighted(Creature const* caller, Creature const* callee, Player const* bot, bool hidden);
 bool Hidden(Player const* bot);
 AwarenessRules::UnitList JoinersIn(Player* bot, Picture const& picture, std::int16_t slot,
                                    AwarenessRules::CallReach reach = AwarenessRules::CallReach::OneHop);
+AwarenessRules::HoldSet HoldsFor(PlayerbotAI* botAI, Picture const& picture, std::int16_t slot,
+                                 AwarenessRules::UnitList const& joins);
+// AX7d2: what is known of a target left as `many`: a pull, else a hold
+void AnswerCompany(PlayerbotAI* botAI, std::uint64_t targetGuid, AwarenessRules::TargetAnswer& answer, bool mayCall);
+// AX7d1: the hold this answer about the target names, for PromiseHold (HoldFirstRules::Answered)
+void KeepHold(PlayerbotAI* botAI, std::uint64_t targetGuid, AwarenessRules::TargetAnswer const& answer);
+// AX7d1: `target` without a hold and without a pull, for the bot now (JudgeTarget's plain answer)
+AwarenessRules::TargetAnswer JudgePlain(PlayerbotAI* botAI, std::uint64_t targetGuid);
+// The bot's own state lets it cast the spell: paid, not silenced, pacified or held; no cooldown, no range, no sight
+bool StateLetsCast(Player* bot, SpellInfo const* info);
 std::uint32_t EndBlindIn(Player* bot, Picture const& picture, std::int16_t slot, AwarenessRules::UnitList const& joins);
 void EndWait(Store& store, Player* bot, AwarenessRules::ClockEvent event);
 void KeepNamed(Store& store, Picture const& picture, std::uint64_t target, AwarenessRules::UnitList const& joins);
@@ -245,6 +257,14 @@ struct Worker
         seen.levelDiff = static_cast<std::int16_t>(int(unit->GetLevel()) - int(bot->GetLevel()));
         seen.rank = creature && !pet ? RankOf(creature) : Rank::Normal;
         seen.guard = creature && !pet && creature->IsGuard();
+        // AX23: from the template's modifier, not the maximum health, which auras and test fixtures move
+        if (creature && !pet)
+        {
+            CreatureTemplate const* kind = creature->GetCreatureTemplate();
+            seen.healthRaise = AwarenessRules::HealthRaise(
+                seen.rank, kind->rank == CREATURE_ELITE_ELITE || kind->rank == CREATURE_ELITE_RAREELITE,
+                kind->ModHealth);
+        }
         // AS28 (S1): a creature by the engine's range mode, learned once per kind; a player by class, a pet by its mana
         seen.casts = player             ? CastsByClass(seen.playerClass)
                      : creature && !pet ? CastingOf(creature).casts

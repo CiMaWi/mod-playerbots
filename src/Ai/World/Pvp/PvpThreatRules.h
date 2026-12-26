@@ -159,8 +159,9 @@ struct SidePlayer
 
 // The local balance if the bot fought `foe` (an index): its own side near it against the enemies near it, as a start
 // counts them, or near a foe that stands farther off. A foe's friends count before the bot is among them: else it
-// would walk out of their reach, take them for even and come back
-inline float BalanceAgainst(std::span<SidePlayer const> players, std::size_t foe, EnthusiasmValues const& values)
+// would walk out of their reach, take them for even and come back. `level`: the bot's
+inline float BalanceAgainst(std::span<SidePlayer const> players, std::size_t foe, uint32_t level,
+                            EnthusiasmValues const& values)
 {
     std::array<BalanceEntry, THREATS_MAX + 1> entries{};
     std::size_t count = 0;
@@ -171,7 +172,7 @@ inline float BalanceAgainst(std::span<SidePlayer const> players, std::size_t foe
     for (SidePlayer const& player : players)
         if (count < entries.size() && within(player, player.ownSide ? bot : centre))
             entries[count++] = {player.ownSide, player.colour, player.healthShare};
-    return LocalBalance(std::span<BalanceEntry const>(entries.data(), count), values);
+    return LocalBalance(std::span<BalanceEntry const>(entries.data(), count), level, values);
 }
 
 // --- The hold ---
