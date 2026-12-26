@@ -38,7 +38,8 @@ constexpr std::string_view NO_START_WORD = "no_start";  // a route's start refus
 constexpr std::string_view SHUT_IN_WORD = "shut_in";
 constexpr std::uint32_t SHUT_IN_MAX_MS = 10 * 60 * 1000;
 constexpr std::uint32_t SHUT_IN_MIN_MS = 5 * 1000;
-constexpr std::string_view AREA_CAUSE = "player_near";  // a place given up because of a player (world PvP WP68)
+constexpr std::string_view WAY_BLOCKED_WORD = "way_blocked";  // a walk given up at a creature (awareness AS18c)
+constexpr std::string_view AREA_CAUSE = "player_near";        // a place given up because of a player (world PvP WP68)
 
 enum class Kind : std::uint8_t
 {
@@ -78,7 +79,7 @@ struct Entry
     std::uint32_t lastMs{0};  // getMSTime() of the last failure
     std::uint32_t liveMs{0};  // the expiry after lastMs, fixed when written
     std::uint32_t repeats{0};
-    bool given{false};  // its life was given (shut_in): a failure after it starts afresh and never doubles
+    bool given{false};  // its life was given (shut_in, way_blocked): a failure after it starts afresh, never doubles
 };
 
 struct Record
@@ -141,7 +142,8 @@ struct CauseRow
 {
     std::string_view word;
     Target target;
-    bool stuckBook;  // a report for the global stuck book (on a graph link, of a bot on the mesh)
+    bool stuckBook;        // a report for the global stuck book (on a graph link, of a bot on the mesh)
+    bool sameLife{false};  // the entry's life never doubles (Rules::GivenMs)
 };
 
 // One row per word of the leg's reasons (TravelLegs::FailWord), the local Stuck causes (WorldTravel::StuckCauseWord),
@@ -165,8 +167,9 @@ inline constexpr CauseRow CAUSES[] = {
     {"no_crossing", Target::Leg, false},
     {"crossing_failed", Target::Leg, false},
     {"portal", Target::Leg, false},
-    {"no_arrival", Target::Leg, false},   // a portal leg that did not put the bot at its arrival: its link (PA164)
-    {"way_blocked", Target::Leg, false},  // awareness AS18c: no way round a creature: the link or the piece on
+    {"no_arrival", Target::Leg, false},  // a portal leg that did not put the bot at its arrival: its link (PA164)
+    // awareness AS18c: no way round a creature: the link or the piece on
+    {WAY_BLOCKED_WORD, Target::Leg, false, true},
     {"taxi", Target::Leg, false},
     {"fare", Target::Leg, false},
     {"landing", Target::Leg, false},
@@ -273,6 +276,13 @@ struct Rules
     static std::uint32_t NextRepeats(Phase phase, std::uint32_t repeats)
     {
         return phase == Phase::Repeat ? std::min(repeats + 1, WorldTravel::STUCK_REPEAT_MAX) : 0;
+    }
+
+    // The life of an entry that counts no repeat: a creature that shut a way says nothing of the link, and the next
+    // give-up there holds as long as the first (planner-8 PQ14b, PQ.10)
+    static std::optional<std::uint32_t> GivenMs(CauseRow const& row, std::uint32_t baseMs)
+    {
+        return row.sameLife ? std::optional(baseMs) : std::nullopt;
     }
 
     // The life of a shut_in entry whose first way out opens at opensMs (planner-8 PQ14); wrap-safe
@@ -491,7 +501,7 @@ std::optional<Noted> NoteFailure(Record& record, std::string_view word, Failure 
     std::optional<Key> const key = R::KeyFor(row->target, failure);
     if (!key)
         return std::nullopt;
-    return Note<R>(record, *key, row->word, nowMs, baseMs);
+    return Note<R>(record, *key, row->word, nowMs, baseMs, R::GivenMs(*row, baseMs));
 }
 
 // Planner-8 PQ14: the bot's spot is shut in until opensMs (TravelRoute::Result::linkOpensMs): one entry however many
@@ -561,6 +571,22 @@ std::optional<std::uint32_t> PlaceRefusedMs(Record const& record, SightPoint con
             leftMs = std::max(leftMs.value_or(0), entry.lastMs + entry.liveMs - nowMs);
     }
     return leftMs;
+}
+
+// How long the way last given up at a creature (way_blocked: its link, or its walk off the graph) is still refused: the
+// newest live entry whose failure is at most withinMs old; none: no such entry (planner-8 PQ14b)
+template <typename R = Rules>
+std::optional<std::uint32_t> WayBlockedMs(Record const& record, std::uint32_t nowMs, std::uint32_t withinMs)
+{
+    Entry const* newest = nullptr;
+    for (std::size_t i = 0; i < record.count; ++i)
+    {
+        Entry const& entry = record.entries[i];
+        if (entry.cause == WAY_BLOCKED_WORD && R::PhaseOf(entry, nowMs) == Phase::Live &&
+            nowMs - entry.lastMs <= withinMs && (!newest || nowMs - entry.lastMs < nowMs - newest->lastMs))
+            newest = &entry;
+    }
+    return newest ? std::optional(newest->lastMs + newest->liveMs - nowMs) : std::nullopt;
 }
 
 // The cause of a live entry that keeps a pick from a place: one that refuses the place itself, or ground the bot gave

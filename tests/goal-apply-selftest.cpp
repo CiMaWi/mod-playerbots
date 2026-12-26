@@ -7565,6 +7565,75 @@ int main()
                   !GoalApply::WaitsForWayOut(Executor::Errand, Goals::BOUND_HEARTH_REASON),
               "PQ14: a goal that goes somewhere waits for the way out; a rest, a request and the stone home do not");
 
+        // Planner-8 PQ14b (PQ.10): an order whose walk was given up at a creature. Its place was not reached until
+        // travel's entry for that way ends, the same wait however often it is given up; no danger at the place, and
+        // no end in place. As Planner::OnOrderEnd: the order's own end (danger) or a trip's word (OnOrderFailed)
+        {
+            constexpr std::uint32_t LINK_MS = 4 * 60 * 1000;
+            constexpr FailureBook::Cause NOT_REACHED = FailureBook::Cause::NotReached;
+            QuestOrder nodeless = orders[0];
+            nodeless.node = 0;
+            nodeless.word = QuestOrderWord::HandIn;
+            auto const waits = [&onRoute](QuestOrder const& order, bool ownEnd)
+            {
+                BotGoals goals = onRoute();
+                std::uint32_t nowMs = NOW;
+                for (int round = 0; round < 3; ++round)
+                {
+                    TakePlan(goals, RouteOf({order}), 1000 + round);
+                    auto const offered = [&goals](std::uint32_t at)
+                    {
+                        BotGoals probe = goals;
+                        NodeMemory const memory = AloneAt(probe, at);
+                        return NextOrder(
+                                   probe, [](QuestOrderNeed const&) { return true; }, memory)
+                                   .step == RouteStep::Order;
+                    };
+                    if (!offered(nowMs))
+                        return false;
+                    NextOrder(goals, [](QuestOrderNeed const&) { return true; }, AloneAt(goals, nowMs));
+                    FailedAt at = FailedWhen(LOG, nowMs);
+                    at.wayBlocked = true;
+                    at.endsMs = at.gameMs + LINK_MS;
+                    bool const row = ownEnd ? EndRouteOrder(goals, order, QuestOrderEnd::Danger, at, true)
+                                            : FailRouteOrder(goals, order, Outcome::Danger, "abort:way_blocked", at);
+                    TakePlan(goals, RouteOf({order}), 2000 + round);
+                    if (!row || !SaysWayBlocked(goals.stallRow->note) || offered(nowMs + LINK_MS - 1) ||
+                        !offered(nowMs + LINK_MS) || goals.failures.entries.size() != 1 ||
+                        (order.node && goals.failures.entries[0].cause != NOT_REACHED))
+                        return false;
+                    nowMs += LINK_MS + 1000;
+                }
+                // A failure of another kind after it is a first one
+                NextOrder(goals, [](QuestOrderNeed const&) { return true; }, AloneAt(goals, nowMs));
+                EndRouteOrder(goals, order, QuestOrderEnd::Time, FailedWhen(LOG, nowMs), false);
+                return goals.failures.entries.size() == 1 && goals.failures.entries[0].untilMs == nowMs + BLOCK;
+            };
+            Check(waits(orders[0], true) && waits(orders[0], false) && waits(nodeless, true),
+                  "PQ14b: an order given up at a creature is offered again at the end of travel's entry for that way, "
+                  "three times in a row with the same wait, one at no node too (mutant: RememberOrder without given)");
+            SpotEnd const blocked =
+                SpotEndOf(shutIn, FailOfEnd(QuestOrderEnd::Danger, true, true), false, 7, rise, LOG, clockMs);
+            BotGoals goal;
+            goal.slot.Set(GoalOf(GoalKind::MoveZone, 5, Source::Planner));
+            BeginRun(goal, moveKey, LOG);
+            BotGoals fought = goal;
+            NoteStatusEnd(goal, Outcome::Danger, true, "abort:way_blocked", true);
+            NoteStatusEnd(fought, Outcome::Danger, true, "abort:danger", true);
+            EndRun(goal, LOG);
+            EndRun(fought, LOG);
+            Check(blocked == SpotEnd::Counted && RemembersNode(blocked, true) &&
+                      FailOfEnd(QuestOrderEnd::Danger, true) == OrderFail::Danger &&
+                      FailOfEnd(QuestOrderEnd::Dry, true, true) == OrderFail::Dry &&
+                      FailOfOutcome(Outcome::Danger) == OrderFail::Danger && !Stalls(goal) && Stalls(fought),
+                  "PQ14b: a way given up is a place not reached, a fight's danger stays danger, and a shut-in search "
+                  "after a way given up stalls no goal (mutants: FailOfEnd or NoteStatusEnd ignores the word)");
+            Check(SaysWayBlocked("way_blocked") && SaysWayBlocked("abort:way_blocked") &&
+                      SaysWayBlocked("refused:way_blocked") && !SaysWayBlocked("abort:danger") &&
+                      !SaysWayBlocked(nullptr),
+                  "PQ14b: the words of a walk given up at a creature");
+        }
+
         // Planner-3 PV3 (PV.1): a fallback status asks a plan every FALLBACK_ASK_MS, and a blocked key that lapsed
         // can start at the next one
         BotGoals idle = onRoute();

@@ -260,13 +260,11 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
     // order again
     if (auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&info.data); quest && quest->order)
     {
-        bool const reached = quest->order->arrivedAt != 0;
         if (std::optional<Planner::QuestOrderEnd> const own =
                 QuestGiveUp::OrderEnded(botAI, *quest, outcome, note.word))
-            Planner::OnOrderEnd(botAI, quest->order->order, *own, reached, quest->order->judged);
+            Planner::OnOrderEnd(botAI, *quest->order, *own);
         else
-            Planner::OnOrderFailed(botAI, quest->order->order, outcome, note.source ? note.source : note.word,
-                                   quest->order->judged);
+            Planner::OnOrderFailed(botAI, *quest->order, outcome, note.source ? note.source : note.word);
     }
     // Groups-guilds WS18g: an errand trip that was a member's share of its group's service stop ends that route order
     if (auto const* const errands = std::get_if<NewRpgInfo::Errands>(&info.data))

@@ -158,6 +158,7 @@ struct Failure
     bool heldUnhurt{false};             // Danger: the unhurt bot holds the judged fight; nothing is written (WS.83)
     // The end somebody else knows: the respawn, or for NotReached the end of travel's own entry for the place
     std::optional<std::uint64_t> endsMs;
+    bool given{false};           // endsMs holds for any cause, and a failure after it is no repeat (planner-8 PQ14b)
     std::uint64_t price{0};      // ErrandFailed: the price the purse did not reach; 0: gold was not the reason
     std::uint32_t writtenMs{0};  // getMSTime() now, to compare with a held plan's snapshot
 };
@@ -176,7 +177,8 @@ struct Entry
     std::uint32_t repeats{0};   // failures in a row before this one
     bool travelDecides{false};  // the end is travel's: a credit does not end it, travel would still refuse the walk
     std::uint32_t writtenMs{0};
-    bool told{false};  // Danger: its end was given out (TakeEnded)
+    bool given{false};  // Failure::given
+    bool told{false};   // Danger: its end was given out (TakeEnded)
 };
 
 struct Book
@@ -199,6 +201,8 @@ inline Phase PhaseOf(Entry const& entry, std::uint8_t level, std::uint64_t nowMs
         return Phase::Gone;
     if (nowMs < entry.untilMs)
         return Phase::Live;
+    if (entry.given)
+        return Phase::Gone;
     if (RowOf(entry.cause).pause == Pause::InRow || nowMs < entry.sinceMs + 2 * entry.pauseMs)
         return Phase::Repeat;
     return Phase::Gone;
@@ -221,7 +225,7 @@ inline std::uint64_t EndOf(Failure const& failure, std::uint32_t repeats, std::u
     bool const known = failure.endsMs && *failure.endsMs > nowMs;  // a past end says nothing of this failure
     if (RowOf(failure.cause).pause != Pause::Doubles)
         return known ? std::min(*failure.endsMs, nowMs + FIRST_PAUSE_MS) : nowMs + FIRST_PAUSE_MS;
-    if (known && failure.cause == Cause::NotReached)
+    if (known && (failure.cause == Cause::NotReached || failure.given))
         return *failure.endsMs;
     return nowMs + WorldTravel::StuckAvoidMs(FIRST_PAUSE_MS, repeats);
 }
@@ -302,6 +306,7 @@ inline Added Add(Book& book, Failure failure, std::uint64_t nowMs)
     entry.untilMs = Detail::EndOf(failure, added.repeats, nowMs);
     entry.pauseMs = entry.untilMs - nowMs;
     entry.repeats = added.repeats;
+    entry.given = failure.given;
     entry.travelDecides = failure.cause == Cause::NotReached && failure.endsMs && *failure.endsMs > nowMs;
     book.entries.push_back(entry);
 

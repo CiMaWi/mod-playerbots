@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -187,7 +188,9 @@ NodeMemory NodesNow(Player* bot, GoalApply::BotGoals& goals);
 FailureBook::RefusedQuests QuestsNow(Player* bot, GoalApply::BotGoals& goals);
 GoalApply::FailedAt FailedNow(Player* bot);
 GoalApply::ErrandAt ErrandNow(Player* bot);
-void TravelsEnd(PlayerbotAI* botAI, QuestOrder const& order, GoalApply::FailedAt& at);
+void TravelsEnd(PlayerbotAI* botAI, QuestOrder const& order, GoalApply::FailedAt& at,
+                uint32 ranMs = std::numeric_limits<uint32>::max());
+bool TripWayBlocked(GoalApply::BotGoals const& goals);
 Place PlaceOf(Player* bot);
 uint32 BagSlots(Player* bot);
 bool InScopeNow(PlayerbotAI* botAI);

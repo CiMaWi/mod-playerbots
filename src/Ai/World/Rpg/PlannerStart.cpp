@@ -120,6 +120,13 @@ bool StartRefusedHere(PlayerbotAI* botAI, Player* bot)
         getMSTime());
 }
 
+// Planner-8 PQ14b: the last trip of the running goal (a far stop's) was given up at a creature
+bool TripWayBlocked(GoalApply::BotGoals const& goals)
+{
+    return goals.run.judged && goals.run.lastOutcome == StatusEnd::Outcome::Danger &&
+           GoalApply::SaysWayBlocked(goals.run.lastNote);
+}
+
 // Planner-8 PQ14: that entry is a spot whose ways out are all refused (FailedAttempts::NoteShutIn)
 bool ShutInHere(PlayerbotAI* botAI, Player* bot)
 {
@@ -255,6 +262,7 @@ bool StartFarStop(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Q
     if (next.step == GoalApply::FarStopStep::Failed)
     {
         GoalApply::FailedAt at = FailedNow(bot);
+        at.wayBlocked = TripWayBlocked(goals);
         TravelsEnd(botAI, order, at);
         SettleFailures(bot, goals);
         if (GoalApply::EndRouteOrder(goals, order, QuestOrderEnd::Time, at, false))
@@ -359,7 +367,10 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
     uint8 const trips = goals.route.farTrips;  // NextFar clears the count at the arrival
     GoalApply::FailedAt at = FailedNow(bot);
     if (goals.route.farOrder)
+    {
+        at.wayBlocked = TripWayBlocked(goals);
         TravelsEnd(botAI, *goals.route.farOrder, at);
+    }
     GoalApply::RouteNext next = GoalApply::NextFar(goals, node, memory, arrived, at);
     if (fresh && goals.route.farOrder)
         LogFarMove(bot, GoalApply::FarRouteOf(goals.plan.get(), node), node);

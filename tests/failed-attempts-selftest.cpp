@@ -521,6 +521,35 @@ void ShutInSpots(Counts& counts)
                  "shut in: a search of 7,000 nodes, or one that met no refused link, books its goal as before");
 }
 
+// Planner-8 PQ14b (PQ.10): a way given up at a creature is refused as long each time, a refused link longer at each
+// repeat; the planner reads the newest of them (WayBlockedMs)
+template <typename R>
+void WaysGivenUp(Counts& counts)
+{
+    auto const fails = [](Record& record, std::string_view word, std::uint32_t to, std::uint32_t nowMs)
+    {
+        Failure failure = On(Leg::GraphWalk);
+        failure.toNode = to;
+        return FailedAttempts::NoteFailure<R>(record, word, failure, nowMs, BASE);
+    };
+    auto const left = [](Record const& record, std::uint32_t nowMs, std::uint32_t withinMs = 0xFFFFFFFFu)
+    { return FailedAttempts::WayBlockedMs<R>(record, nowMs, withinMs); };
+    Record record;
+    bool same = true;
+    for (std::uint32_t nowMs = MINUTE; nowMs < 40 * MINUTE; nowMs += BASE + 1000)
+        same = same && fails(record, "way_blocked", 77, nowMs) == Noted::Added && left(record, nowMs) == BASE &&
+               left(record, nowMs + BASE - 1) == 1u && !left(record, nowMs + BASE);
+    counts.Check(same && record.count == 1, "way blocked: the same link given up again is refused as long as before");
+
+    Record two;
+    fails(two, "way_blocked", 77, MINUTE);
+    fails(two, "way_blocked", 78, 5 * MINUTE);
+    fails(two, "no_path", 79, 6 * MINUTE);
+    counts.Check(left(two, 7 * MINUTE) == BASE - 2 * MINUTE, "way blocked: the way given up last tells the end");
+    counts.Check(left(two, 7 * MINUTE, 2 * MINUTE) == BASE - 2 * MINUTE && !left(two, 7 * MINUTE, MINUTE),
+                 "way blocked: an entry older than the order is not its way");
+}
+
 // PA198b's invariant, searched for a counterexample over random refusals (pathing PA199f): a refused end is asked
 // again only after its entry expired, after it was evicted (the 16 entries took 16 other spots since), or as another
 // key (another spot). The asker asks a spot only where no live entry refuses a start, and books each refusal
@@ -1079,6 +1108,7 @@ void Suite(Counts& counts)
     Spots<R>(counts);
     StartRefusals<R>(counts);
     ShutInSpots<R>(counts);
+    WaysGivenUp<R>(counts);
     AskedAgain<R>(counts);
     BeginSources(counts);
     Capacity<R>(counts);
@@ -1108,6 +1138,12 @@ struct ShutInDoubles : TestRules
     {
         return Rules::ShutInMs(opensMs, nowMs) << (nowMs > 4 * MINUTE ? 1 : 0);
     }
+};
+
+// Planner-8 PQ14b: a way given up at a creature doubles as a refused link does
+struct WayBlockedDoubles : TestRules
+{
+    static std::optional<std::uint32_t> GivenMs(FailedAttempts::CauseRow const&, std::uint32_t) { return std::nullopt; }
 };
 
 struct ShutInRepeats : TestRules
@@ -1471,6 +1507,7 @@ int main()
         {"mutant killed: a shut-in search books its goal", Suite<ShutInNever>},
         {"mutant killed: a shut-in entry doubled", Suite<ShutInDoubles>},
         {"mutant killed: a failure after a shut-in entry is a repeat", Suite<ShutInRepeats>},
+        {"mutant killed: a way given up at a creature doubles", Suite<WayBlockedDoubles>},
     };
     for (Mutant const& mutant : mutants)
     {

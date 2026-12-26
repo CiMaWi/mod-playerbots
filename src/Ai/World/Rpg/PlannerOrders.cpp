@@ -260,12 +260,16 @@ std::vector<uint32> NodesSeenByLook(Player* bot, QuestOrder const& order)
 }
 
 // What the failed order's memory needs to know now (GoalApply::RememberOrder): a dry node holds until its first spawn
-// is back (CN.24), a place not reached as long as travel refuses it
-GoalApply::FailedAt FailedAtOrder(PlayerbotAI* botAI, Player* bot, QuestOrder const& order, GoalApply::OrderFail cause)
+// is back (CN.24), a place not reached as long as travel refuses it, or the way to it that was given up at a creature
+// (`wayBlocked`, planner-8 PQ14b)
+GoalApply::FailedAt FailedAtOrder(PlayerbotAI* botAI, Player* bot, QuestOrderRun const& run, GoalApply::OrderFail cause,
+                                  bool wayBlocked)
 {
+    QuestOrder const& order = run.order;
     GoalApply::FailedAt at = FailedNow(bot);
+    at.wayBlocked = wayBlocked;
     if (cause == GoalApply::OrderFail::Unreached)
-        TravelsEnd(botAI, order, at);
+        TravelsEnd(botAI, order, at, getMSTimeDiff(run.startedAt, at.nowMs));
     if (cause == GoalApply::OrderFail::Dry && order.node)
         for (uint32 const quest : FieldQuests(order))
             if (std::optional<QuestAside::Respawn> const back = ListedRespawn(bot, quest, {order.node}))
@@ -295,7 +299,8 @@ void NoteAside(Player* bot, GoalApply::BotGoals& goals, std::optional<QuestAside
 }
 
 // Planner-3 PV3 (PV.1): how the route's running order's end at the bot's spot is answered (GoalApply::SpotEnd), read
-// before its node's memory: a refused start leaves the node alone
+// before its node's memory: a refused start leaves the node alone. A walk given up at a creature (at.wayBlocked,
+// planner-8 PQ14b) leaves its place, also where the search after it found the spot shut in
 struct SpotAnswer
 {
     GoalApply::SpotEnd end{GoalApply::SpotEnd::Counted};
@@ -304,14 +309,15 @@ struct SpotAnswer
 };
 
 SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order,
-                      GoalApply::OrderFail cause, uint64 log, bool judged)
+                      GoalApply::OrderFail cause, GoalApply::FailedAt const& failed, bool judged)
 {
-    bool const refused = cause == GoalApply::OrderFail::Unreached && StartRefusedHere(botAI, bot);
+    bool const refused = cause == GoalApply::OrderFail::Unreached && !failed.wayBlocked && StartRefusedHere(botAI, bot);
     bool const shutIn = refused && ShutInHere(botAI, bot);
     GoalApply::BotSpot const at = SpotOf(bot);
     uint64 const gameMs = GameMs();
-    bool const sameCamp = GoalApply::SameCamp(goals.spotEnds, order.node, at, log, gameMs);
-    GoalApply::SpotEnd const end = GoalApply::SpotEndOf(goals, cause, refused, order.node, at, log, gameMs, shutIn);
+    bool const sameCamp = GoalApply::SameCamp(goals.spotEnds, order.node, at, failed.log, gameMs);
+    GoalApply::SpotEnd const end =
+        GoalApply::SpotEndOf(goals, cause, refused, order.node, at, failed.log, gameMs, shutIn);
     return {end, GoalApply::RemembersNode(end, judged), GoalApply::HealsFirst(cause, sameCamp, bot->GetHealthPct())};
 }
 
@@ -370,8 +376,11 @@ uint32 StopPlace(Player* bot, QuestOrderRun const& run, uint32 left, std::vector
     return getMSTime() + static_cast<uint32>(std::min(noteMs, MAX_NOTE_MS));
 }
 
-void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached, bool judged)
+void OnOrderEnd(PlayerbotAI* botAI, QuestOrderRun const& run, QuestOrderEnd end)
 {
+    QuestOrder const& order = run.order;
+    bool const reached = run.arrivedAt != 0;
+    bool const wayBlocked = end == QuestOrderEnd::Danger && run.wayBlocked;
     Planner::BotState& state = botAI->planner;
     Player* const bot = botAI->GetBot();
     if (!state.goals || !bot)
@@ -381,9 +390,9 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
     if (bot->GetGroup())
         QuestGroupBoard::Instance().NoteSpotRelease(bot->GetGUID().GetRawValue());
     bool const route = GoalApply::IsRouteOrder(goals, order);
-    GoalApply::OrderFail const cause = GoalApply::FailOfEnd(end, reached);
-    GoalApply::FailedAt const at = route ? FailedAtOrder(botAI, bot, order, cause) : FailedNow(bot);
-    SpotAnswer const spot = route ? AnswerSpot(botAI, bot, goals, order, cause, at.log, judged) : SpotAnswer{};
+    GoalApply::OrderFail const cause = GoalApply::FailOfEnd(end, reached, wayBlocked);
+    GoalApply::FailedAt const at = route ? FailedAtOrder(botAI, bot, run, cause, wayBlocked) : FailedNow(bot);
+    SpotAnswer const spot = route ? AnswerSpot(botAI, bot, goals, order, cause, at, run.judged) : SpotAnswer{};
     SettleFailures(bot, goals);
     if (GoalApply::EndRouteOrder(goals, order, end, at, reached, spot.remember))
         NoteStalled(bot, goals);  // the remembered node's row
@@ -436,9 +445,10 @@ void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool visited)
         GoalApply::NoteOrderLeft(goals, order, outcome, SpotOf(bot));  // a take-over: the trip is given again
 }
 
-void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note,
-                   bool judged)
+void OnOrderFailed(PlayerbotAI* botAI, QuestOrderRun const& run, StatusEnd::Outcome outcome, char const* note)
 {
+    QuestOrder const& order = run.order;
+    bool const wayBlocked = outcome == StatusEnd::Outcome::Danger && GoalApply::SaysWayBlocked(note);
     Planner::BotState& state = botAI->planner;
     Player* const bot = botAI->GetBot();
     if (!state.goals || !bot)
@@ -450,9 +460,9 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
     if (!GoalApply::FailsOrder(outcome))
         return;
     bool const route = GoalApply::IsRouteOrder(goals, order);
-    GoalApply::OrderFail const cause = GoalApply::FailOfOutcome(outcome);
-    GoalApply::FailedAt const at = route ? FailedAtOrder(botAI, bot, order, cause) : FailedNow(bot);
-    SpotAnswer const spot = route ? AnswerSpot(botAI, bot, goals, order, cause, at.log, judged) : SpotAnswer{};
+    GoalApply::OrderFail const cause = GoalApply::FailOfOutcome(outcome, wayBlocked);
+    GoalApply::FailedAt const at = route ? FailedAtOrder(botAI, bot, run, cause, wayBlocked) : FailedNow(bot);
+    SpotAnswer const spot = route ? AnswerSpot(botAI, bot, goals, order, cause, at, run.judged) : SpotAnswer{};
     SettleFailures(bot, goals);
     if (GoalApply::FailRouteOrder(goals, order, outcome, note, at, spot.remember))
         NoteStalled(bot, goals);  // the remembered node's row

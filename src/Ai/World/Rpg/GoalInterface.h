@@ -18,6 +18,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -70,6 +71,7 @@ constexpr float GIVER_YARDS = 40.0f;  // nearer than this to a goal's place the 
 // rest; a trip the bot was taken from is given again, at most this many trips in all; the remembered node's row word
 constexpr float FAR_ARRIVED_YARDS = 100.0f;
 constexpr std::uint8_t FAR_TRIPS = 3;
+constexpr char const* WAY_BLOCKED_WORD = "way_blocked";  // an order whose walk was given up at a creature (PQ14b)
 constexpr char const* FAR_TRIP_WORD = "far_trip";
 
 // A planner bot (3.19): it keeps its possessions (the master term is the caller's, PlayerbotAI::KeepsPossessions)
@@ -1821,7 +1823,13 @@ struct FailedAt
     std::uint64_t gameMs{0};
     std::uint8_t level{0};
     std::optional<std::uint64_t> endsMs{};  // FailureBook::Failure::endsMs
+    // Planner-8 PQ14b (PQ.10): the walk was given up at a creature: endsMs is the end of travel's entry for that way
+    bool wayBlocked{false};
 };
+
+// A status's or a trip's end word that says its walk was given up at a creature (planner-8 PQ14b): way_blocked, a
+// trip's source or a refusal with it
+constexpr bool SaysWayBlocked(char const* word) { return word && std::string_view(word).ends_with(WAY_BLOCKED_WORD); }
 
 // Groups-guilds WS16d-1 (WS.40): awareness left a fight while `order` worked its node; its lowest fight left is `left`
 // (QuestOrderRun::left), written at the judgement (WS16d-3, Planner::NoteDangerJudged). True: written
@@ -1931,13 +1939,14 @@ inline std::uint32_t FieldOrderNode(BotGoals const& goals)
 // What an order's own end says of its place (questing WQ18b part 3, which revises WQ.43 point 6 narrowly; questing-3
 // QT25): dry, the place gave nothing; danger (questing-2 QS16a), its targets were all ones awareness leaves, so the
 // same order would only return; unreached, `time` before the arrival (the walk's bound passed). A stay that passed at
-// the place, a done, a replaced, a no_ender and a bags end are no failure
-constexpr OrderFail FailOfEnd(QuestOrderEnd end, bool reached)
+// the place, a done, a replaced, a no_ender and a bags end are no failure. A danger end whose walk was given up at a
+// creature (`wayBlocked`, planner-8 PQ14b) says nothing of the place: it was not reached
+constexpr OrderFail FailOfEnd(QuestOrderEnd end, bool reached, bool wayBlocked = false)
 {
     if (end == QuestOrderEnd::Dry)
         return OrderFail::Dry;
     if (end == QuestOrderEnd::Danger)
-        return OrderFail::Danger;
+        return wayBlocked ? OrderFail::Unreached : OrderFail::Danger;
     if (end == QuestOrderEnd::Stall)  // questing-4 QU35: the stall net
         return reached ? OrderFail::Dry : OrderFail::Unreached;
     return end == QuestOrderEnd::Time && !reached ? OrderFail::Unreached : OrderFail::None;
@@ -1946,11 +1955,11 @@ constexpr OrderFail FailOfEnd(QuestOrderEnd end, bool reached)
 // The same for a status end that is not the order's own: a judged failure of the order's walk or work (stuck,
 // abandoned by the walk's word, timed out by a walk or by the order's backstop, after the arrival too) is a place not
 // reached, and one given up for danger (AW38b: a risen bot left it) is danger. Any other end took the bot over (an
-// interlude, a switch, a hold, sickness), and the order is given again (NextOrder)
-constexpr OrderFail FailOfOutcome(StatusEnd::Outcome outcome)
+// interlude, a switch, a hold, sickness), and the order is given again (NextOrder). `wayBlocked`: as FailOfEnd
+constexpr OrderFail FailOfOutcome(StatusEnd::Outcome outcome, bool wayBlocked = false)
 {
     if (outcome == StatusEnd::Outcome::Danger)
-        return OrderFail::Danger;
+        return wayBlocked ? OrderFail::Unreached : OrderFail::Danger;
     bool const unreached = outcome == StatusEnd::Outcome::Stuck || outcome == StatusEnd::Outcome::Abandoned ||
                            outcome == StatusEnd::Outcome::TimedOut;
     return unreached ? OrderFail::Unreached : OrderFail::None;
@@ -1984,6 +1993,7 @@ inline bool RememberOrder(BotGoals& goals, QuestOrder const& order, OrderFail ca
     failure.quests = QuestsOf(order);
     failure.level = at.level;
     failure.endsMs = at.endsMs;
+    failure.given = at.wayBlocked;
     failure.writtenMs = at.nowMs;
     FailureBook::Added const added = NoteFailure(goals, failure, at.gameMs);
     if (!added.written || added.renewed)
@@ -2003,10 +2013,11 @@ inline bool EndOrder(BotGoals& goals, QuestOrderEnd end, FailedAt const& at, boo
     goals.route.held = false;
     if (end == QuestOrderEnd::Replaced)
         ForgetFarStop(goals.route);
-    OrderFail const cause = FailOfEnd(end, reached);
+    OrderFail const cause = FailOfEnd(end, reached, at.wayBlocked);
     if (!order || cause == OrderFail::None || !remember)
         return false;
-    return RememberOrder(goals, *order, cause, StatusEnd::Outcome::TimedOut, QuestOrderEndName(end), at);
+    return RememberOrder(goals, *order, cause, StatusEnd::Outcome::TimedOut,
+                         at.wayBlocked ? WAY_BLOCKED_WORD : QuestOrderEndName(end), at);
 }
 
 // The running order's status ended by a failure that is not the order's own end (FailOfOutcome; `note`: a literal,
@@ -2018,7 +2029,7 @@ inline bool FailOrder(BotGoals& goals, StatusEnd::Outcome outcome, char const* n
     std::optional<QuestOrder> const order = std::exchange(goals.route.running, std::nullopt);
     goals.route.replaced = false;
     goals.route.held = false;
-    OrderFail const cause = FailOfOutcome(outcome);
+    OrderFail const cause = FailOfOutcome(outcome, at.wayBlocked);
     if (!order || cause == OrderFail::None || !remember)
         return false;
     return RememberOrder(goals, *order, cause, outcome, note ? note : StatusEnd::Word(outcome), at);
@@ -2645,7 +2656,8 @@ inline void BeginRun(BotGoals& goals, std::uint64_t key, std::uint64_t log, std:
 // Any end ends a fallback status. A judged end of the running goal's executor (not an interlude's) is the run's last
 // outcome, with its note (`note`: a literal; null: the outcome's word): a stall's row carries it (EndRun). Danger
 // (AW38b: the bot gave the goal up and left) marks the run, and no later end replaces that outcome. `shutIn`: a walk
-// given up where every way out is refused (planner-8 PQ14) is an end from outside: the spot failed, not the goal
+// given up where every way out is refused (planner-8 PQ14) is an end from outside: the spot failed, not the goal; also
+// where the search came after a way given up at a creature, which ends the trip as danger
 inline void NoteStatusEnd(BotGoals& goals, StatusEnd::Outcome outcome, bool toIdle, char const* note = nullptr,
                           bool shutIn = false)
 {
@@ -2655,7 +2667,9 @@ inline void NoteStatusEnd(BotGoals& goals, StatusEnd::Outcome outcome, bool toId
         goals.idleSinceMs = 0;
         goals.waitCounted = false;
     }
-    if (goals.run.running && (!StatusEnd::Judged(outcome) || (shutIn && outcome == StatusEnd::Outcome::Abandoned)))
+    bool const spotFailed = shutIn && (outcome == StatusEnd::Outcome::Abandoned ||
+                                       (outcome == StatusEnd::Outcome::Danger && SaysWayBlocked(note)));
+    if (goals.run.running && (!StatusEnd::Judged(outcome) || spotFailed))
         goals.run.outside = true;
     else if (goals.run.running && !goals.run.danger && !Goals::IsInterlude(goals.slot.Query().kind))
     {

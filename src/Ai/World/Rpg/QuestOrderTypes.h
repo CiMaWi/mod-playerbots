@@ -453,6 +453,8 @@ struct QuestOrderRun
     // Groups-guilds WS20e (WS.83): awareness left a fight at the order's place (QuestFieldExec::NoteLeft), entry or
     // none: the order's danger end leaves the node to the danger memory (GoalApply::RemembersNode)
     bool judged{false};
+    // Planner-8 PQ14b (PQ.10): the order ends `danger` because its walk was given up at a creature, no fight raised it
+    bool wayBlocked{false};
     // Groups-guilds WS20e2: the order's party take wrote its row (`quest_exec party_take`, one an order)
     bool partyTaken{false};
 };

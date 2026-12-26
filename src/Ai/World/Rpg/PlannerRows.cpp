@@ -19,6 +19,7 @@
 
 #include "AiObjectContext.h"
 #include "BankMailState.h"
+#include "BlockedWayRules.h"
 #include "BotTravel.h"
 #include "ClassQuestRules.h"
 #include "CompanyWishes.h"
@@ -174,11 +175,18 @@ GoalApply::FailedAt FailedNow(Player* bot) { return {LogNow(bot), getMSTime(), G
 
 GoalApply::ErrandAt ErrandNow(Player* bot) { return {GameMs(), bot->GetLevel(), bot->GetMoney()}; }
 
-// CN.40: a place not reached is left as long as travel refuses it, when travel has an entry for it
-void TravelsEnd(PlayerbotAI* botAI, QuestOrder const& order, GoalApply::FailedAt& at)
+// CN.40: a place not reached is left as long as travel refuses it, when travel has an entry for it. Planner-8 PQ14b
+// (PQ.10): one whose walk was given up at a creature (at.wayBlocked) also until travel's entry for that way ends, one
+// written within the last `ranMs` (the order's time); a walk without a trip wrote none, only the creature's note
+void TravelsEnd(PlayerbotAI* botAI, QuestOrder const& order, GoalApply::FailedAt& at, uint32 ranMs)
 {
-    if (std::optional<uint32> const leftMs = ::FailedAttempts::PlaceRefusedMs(
-            botAI->GetTravel().Failures(), {order.mapId, order.x, order.y, order.z}, at.nowMs))
+    ::FailedAttempts::Record const& record = botAI->GetTravel().Failures();
+    std::optional<uint32> leftMs =
+        ::FailedAttempts::PlaceRefusedMs(record, {order.mapId, order.x, order.y, order.z}, at.nowMs);
+    if (at.wayBlocked)
+        leftMs = std::max(leftMs.value_or(0),
+                          ::FailedAttempts::WayBlockedMs(record, at.nowMs, ranMs).value_or(BlockedWay::NOTE_MS));
+    if (leftMs)
         at.endsMs = at.gameMs + *leftMs;
 }
 
