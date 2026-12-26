@@ -91,7 +91,7 @@ float PetShareOf(Player* bot, Pet const* pet);
 float FightPetPct(Player* bot, Store const& store);
 void FillSide(Player* bot, Store const* store, float& petShare, float& petPct);
 GearLevelRules::Worn WornBy(Player* bot);
-double GearFactorOf(Player* bot, GearLevelRules::Worn const& worn);
+double ConditionFactorOf(Player* bot, GearLevelRules::Worn const& worn);
 double GearedWorth(Store const* store, double gear);
 double WorthNow(PlayerbotAI* botAI);
 void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs,
@@ -102,6 +102,8 @@ Seen DescribeOne(Player* bot, Store& store, Unit* unit);
 std::uint32_t RoseSeconds(Store const& store, std::uint32_t nowMs);
 std::uint32_t Rounded(float value);
 AwarenessRules::FlightSelf BotFlightSelf(Player* bot);
+// AX2: how far the bot stands from the nearest take of its open fight
+float YardsFromTakes(Player const* bot, Store const& store);
 void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why);
 float AssistRadius();
 bool AnswersUnsighted(Creature const* caller, Creature const* callee, Player const* bot, bool hidden);
@@ -245,6 +247,14 @@ struct Worker
         seen.levelDiff = static_cast<std::int16_t>(int(unit->GetLevel()) - int(bot->GetLevel()));
         seen.rank = creature && !pet ? RankOf(creature) : Rank::Normal;
         seen.guard = creature && !pet && creature->IsGuard();
+        // AX23: from the template's modifier, not the maximum health, which auras and test fixtures move
+        if (creature && !pet)
+        {
+            CreatureTemplate const* kind = creature->GetCreatureTemplate();
+            seen.healthRaise = AwarenessRules::HealthRaise(
+                seen.rank, kind->rank == CREATURE_ELITE_ELITE || kind->rank == CREATURE_ELITE_RAREELITE,
+                kind->ModHealth);
+        }
         // AS28 (S1): a creature by the engine's range mode, learned once per kind; a player by class, a pet by its mana
         seen.casts = player             ? CastsByClass(seen.playerClass)
                      : creature && !pet ? CastingOf(creature).casts

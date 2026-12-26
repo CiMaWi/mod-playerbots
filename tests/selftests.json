@@ -59,6 +59,13 @@
             "success": "auction-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "set-behind-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Actions"
+            ],
+            "success": "set-behind: \\d+ passed, 0 failed"
+        },
+        {
             "file": "gear-level-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness"
@@ -2243,6 +2250,16 @@
         },
         {
             "file": "steering-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "counterexamples: 0[\\s\\S]*steering-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "steering-room-selftest.cpp",
             "includes": [
                 "src/Ai/Steering"
             ],

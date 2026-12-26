@@ -99,6 +99,12 @@ void All()
     Spot const creature{80.0f, 30.0f, 11.0f};
     Check(SameEnd(place, {72.0f, 30.0f, 11.0f}, &creature), "a place 8 yd from the creature is the same end");
     Check(!SameEnd(place, {92.0f, 30.0f, 11.0f}, &creature), "a place 12 yd from the creature is another end");
+    // AX40: a path that ends 4 yd short of the ordered point: the route's goal is the path's end, and the walk's own
+    std::vector<Spot> const nearly{{40.0f, 0.0f, 9.0f}, {56.0f, 30.0f, 11.0f}};
+    Route const ends = RouteOf(bot, nearly.data(), nearly.size(), true, &place);
+    Check(At(ends.goal, 56.0f, 30.0f, 11.0f) && GoalOf(ends.goal, place) && !SameEnd(ends.goal, place, nullptr),
+          "the give-up of a walk whose path ends 4 yd short of its point is that walk's");
+    Check(!GoalOf(ends.goal, {62.0f, 30.0f, 11.0f}), "a point 6 yd from the route's goal is another walk's");
     // GoTo's order is cut 6 yd short of its place on the bot's side: it wanders 12 yd, the place does not
     Route held = RouteOf(bot, path.data(), path.size(), true, &far);
     held.noted = true;

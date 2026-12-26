@@ -262,7 +262,7 @@ void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& 
                 if (pace <= 0.0f)
                     pace = Awareness::MealPace(botAI);
                 mark.fightSeconds = AwarenessRules::FightPriceOf(
-                    fightSeconds, mark.pull ? answer.points.healthLost : answer.healthLost, pace);
+                    fightSeconds * answer.raise, mark.pull ? answer.points.healthLost : answer.healthLost, pace);
                 // From where it is noticed to where it fights, and back to its way
                 if (mark.pull)
                     mark.fightSeconds +=

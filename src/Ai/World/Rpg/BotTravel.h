@@ -41,8 +41,7 @@ public:
     enum class MountPath : uint8
     {
         None,
-        Timer,
-        Packet
+        Timer
     };
 
     BotTravel(PlayerbotAI* botAI, Player* bot);

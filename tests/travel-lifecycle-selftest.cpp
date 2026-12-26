@@ -14,6 +14,7 @@
 
 #include "LootInteraction.h"
 #include "MountRules.h"
+#include "ReachRule.h"
 #include "RestClock.h"
 #include "StatusEndRules.h"
 #include "TravelLegRules.h"
@@ -880,6 +881,61 @@ struct LootAdapter
     }
 };
 
+// awareness-5 AX3 (AX.6): a meal due or a patient keeps the bot off its mount, asked before a mount and of a rider
+void CheckFeet()
+{
+    using MountRules::Facts;
+    using MountRules::LeavesSaddle;
+    using MountRules::MealDue;
+    using MountRules::MealFacts;
+    MealFacts const due{.rests = true, .piece = true};
+    Check(MealDue(due), "a rest to full with a piece: a meal is due");
+    Check(!MealDue({.rests = true}), "a rest without food or water: the rider rides on");
+    Check(!MealDue({.piece = true}), "food in the bags and no rest: no meal due");
+    Check(MealDue({.healsFirst = true}), "a bot that heals first stays on foot, food or not (CN24h)");
+    Check(!MealDue({.rests = true, .piece = true, .blocked = true}), "a state that stops the meal: no meal due");
+    Check(!MealDue({.rests = true, .piece = true, .riderLeads = true}), "led by a riding person: stays mounted");
+
+    Facts meal;
+    meal.meal = true;
+    Facts patient;
+    patient.patient = true;
+    Facts both = meal;
+    both.patient = true;
+    for (Facts const& facts : {meal, patient, both})
+    {
+        MountRules::Verdict const verdict = MountRules::Policy(facts, MountRules::Kind::Ground);
+        Check(MountRules::NeedsFeet(facts) && !verdict.allowed && verdict.waits &&
+                  std::string_view(verdict.why) == (facts.patient ? "patient" : "meal"),
+              "a meal due or a patient: no mount, waits");
+        Check(LeavesSaddle(facts, true, false), "a rider on the ground gets off");
+        Check(!LeavesSaddle(facts, true, true), "a rider in the air does not");
+        Check(!LeavesSaddle(facts, false, false), "a bot on foot has nothing to leave");
+    }
+    Check(!MountRules::NeedsFeet(Facts{}) && !LeavesSaddle(Facts{}, true, false), "nothing due: rides on");
+}
+
+// AX3b: the master counts for the mount only where the bot rides with it
+void CheckRidesWith()
+{
+    using MountRules::LeadFacts;
+    using MountRules::RidesWith;
+    // ReachRule::Decide(in the world, the same map object, in a chunk task, beyond the reach)
+    bool const here = ReachRule::Decide(true, true, true, false);
+    LeadFacts const near{.other = true, .inReach = here};
+    Check(RidesWith(near), "a master beside the bot, or far with no trip yet: its mount is copied");
+    LeadFacts far = near;
+    far.followTrip = true;
+    Check(!RidesWith(far), "a follow trip after the master: the bot rides by its own rule");
+    bool const elsewhere = ReachRule::Decide(true, false, false, false);
+    Check(!RidesWith({.other = true, .inReach = elsewhere}),
+          "a master on another map or in another instance: not read");
+    Check(!RidesWith({.other = true, .inReach = elsewhere, .followTrip = true}), "nor behind a follow trip to there");
+    bool const chunk = ReachRule::Decide(true, true, true, true);
+    Check(!RidesWith({.other = true, .inReach = chunk}), "a master another thread of the map updates: not read");
+    Check(!RidesWith({.inReach = here}), "no master, or the bot itself: nobody to copy");
+}
+
 // The one mount owner (WT44): each rule against both mount paths, the mount action's ground request
 // (CheckMountStateAction::Execute) and a fly leg's request (MountToFly)
 void CheckMountPolicy()
@@ -942,6 +998,8 @@ void CheckMountPolicy()
         Check(std::string_view(Policy(all, path).why) == "loot", name + ": loot first: the bot loots, then rides");
     }
     Check(!Policy(Facts{}, Kind::None).allowed, "no kind asked: nothing to mount");
+    CheckFeet();
+    CheckRidesWith();
     using MountRules::PatientWaits;
     Check(PatientWaits(true, true, 50.0f, 65.0f, 5.0f, 38.0f), "a grouped healer with a member at 50 %: heals first");
     Check(!PatientWaits(false, true, 50.0f, 65.0f, 5.0f, 38.0f), "no grouped healer: mounts");
@@ -1279,7 +1337,7 @@ void CheckLootScheduler()
     LootAdapter loot;
     Check(Execute(loot) == Attempt::Prepared && !loot.Moving && loot.Mounted && !loot.State.Pending(),
           "moving mounted preparation consumes one cycle without a request");
-    Check(!loot.MayMount(), "speed packet before the next action observes preparation ownership");
+    Check(!loot.MayMount(), "a mount asked before the next action observes preparation ownership");
     loot.Now += 100;
     Check(Execute(loot) == Attempt::Prepared && !loot.Mounted && !loot.State.Pending() && !loot.MayMount(),
           "ground dismount consumes the next cycle without freeing the timer mount path");
@@ -1292,7 +1350,7 @@ void CheckLootScheduler()
     ++loot.Now;
     loot.State.Observe(loot.Now, false);
     Check(loot.State.Expired && Execute(loot) == Attempt::Failed && !loot.MayMount(),
-          "pre-gate sample latches expiry and prevents action/packet attempts before cleanup");
+          "pre-gate sample latches expiry and prevents mount attempts before cleanup");
     Check(ConsumeExpiry(loot.State, loot) && loot.Deferred == 12 && !loot.CacheValid && !loot.Selected &&
               loot.MayMount() && !loot.Releases && !loot.Requests && !ConsumeExpiry(loot.State, loot),
           "scheduled timeout consumes once, without fabricated loot packets");

@@ -583,6 +583,17 @@ public:
     virtual bool IsActive() override;
 };
 
+// AX.4: the current target's fight did not begin (PlayerbotAI::ChosenNotBegun): the bot walks up and strikes
+class ChosenNotBegunTrigger : public Trigger
+{
+public:
+    static constexpr char const* NAME = "chosen not begun";
+
+    ChosenNotBegunTrigger(PlayerbotAI* botAI) : Trigger(botAI, NAME) {}
+
+    bool IsActive() override;
+};
+
 // CF.307 (3): the pet's autocast rule's inputs (PetRules::Inputs) differ from the ones last applied
 class PetAutocastTrigger : public Trigger
 {
@@ -693,6 +704,14 @@ class IsNotBehindTargetTrigger : public Trigger
 {
 public:
     IsNotBehindTargetTrigger(PlayerbotAI* botAI) : Trigger(botAI, "is not behind target") {}
+
+    bool IsActive() override;
+};
+
+class CanGoBehindTargetTrigger : public Trigger
+{
+public:
+    CanGoBehindTargetTrigger(PlayerbotAI* botAI) : Trigger(botAI, "can go behind target") {}
 
     bool IsActive() override;
 };

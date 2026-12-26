@@ -67,6 +67,15 @@ public:
     // At a death: the dead engine polls no rest, so the trigger could not end it itself
     static void EndHealFirst(PlayerbotAI* botAI);
 
+    // AX3: the meal that keeps the bot off its mount (MountRules::MealDue)
+    static bool MealKeepsFeet(PlayerbotAI* botAI, Player* bot);
+    // AX18: a rest runs, the rest to full or awareness's `recover`
+    static bool Rests(PlayerbotAI* botAI);
+    // A drink runs or the bags hold one (a food cheat's conjured one is not counted)
+    static bool CanDrink(PlayerbotAI* botAI, Player* bot);
+    // A meal runs or the bot has a piece for what it lacks (a food cheat needs none)
+    static bool NeedMeal(PlayerbotAI* botAI, Player* bot);
+
     // NQ31, AS15 (AS.57): the rest's meal step, one for the rest to full and awareness's `recover`: the class's mana
     // tool before a drink (KE5a), a drink when mana is short and none runs, else food when health is short and none
     // runs; true while a meal started or runs. AT2a: `caller` is who eats (Rest or Recover), the word of the uses' rows
