@@ -936,7 +936,6 @@ bool PlayerbotAIConfig::Initialize()
     LadderMgr::Instance().LoadRoster();  // Ladder role: drops the teams not hosted here
     sRandomPlayerbotMgr.InitArenaTeams();
     sRandomItemMgr.Init();
-    sRandomItemMgr.InitAfterAhBot();
     sBisListMgr->LoadAll();
     PlayerbotTextMgr::instance().LoadBotTexts();
     PlayerbotTextMgr::instance().LoadBotTextChance();

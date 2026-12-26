@@ -13,89 +13,10 @@
 
 std::unordered_set<uint32> RandomItemMgr::itemCache;
 
-class RandomItemGuildTaskPredicate : public RandomItemPredicate
-{
-public:
-    bool Apply(ItemTemplate const* proto) override
-    {
-        if (!proto)
-            return false;
-
-        if (proto->Bonding == BIND_WHEN_PICKED_UP || proto->Bonding == BIND_WHEN_USE ||
-            proto->Bonding == BIND_QUEST_ITEM)
-            return false;
-
-        if (proto->Quality < ITEM_QUALITY_NORMAL)
-            return false;
-
-        if ((proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR) &&
-            proto->Quality >= ITEM_QUALITY_RARE)
-            return true;
-
-        if (proto->Class == ITEM_CLASS_CONSUMABLE || proto->Class == ITEM_CLASS_TRADE_GOODS)
-            return true;
-
-        return false;
-    }
-};
-
-class RandomItemGuildTaskRewardPredicate : public RandomItemPredicate
-{
-public:
-    RandomItemGuildTaskRewardPredicate(bool equip, bool rare) : equip(equip), rare(rare) {}
-
-    bool Apply(ItemTemplate const* proto) override
-    {
-        if (!proto)
-            return false;
-
-        if (proto->Bonding == BIND_WHEN_PICKED_UP || proto->Bonding == BIND_WHEN_USE ||
-            proto->Bonding == BIND_QUEST_ITEM)
-            return false;
-
-        if (proto->Class == ITEM_CLASS_QUEST)
-            return false;
-
-        if (equip)
-        {
-            uint32 desiredQuality = rare ? ITEM_QUALITY_RARE : ITEM_QUALITY_UNCOMMON;
-            if (proto->Quality < desiredQuality || proto->Quality >= ITEM_QUALITY_EPIC)
-                return false;
-
-            if (proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR)
-                return true;
-        }
-        else
-        {
-            uint32 desiredQuality = rare ? ITEM_QUALITY_UNCOMMON : ITEM_QUALITY_NORMAL;
-            if (proto->Quality < desiredQuality || proto->Quality >= ITEM_QUALITY_RARE)
-                return false;
-
-            if (proto->Class == ITEM_CLASS_CONSUMABLE || proto->Class == ITEM_CLASS_TRADE_GOODS)
-                return true;
-        }
-
-        return false;
-    }
-
-private:
-    bool equip;
-    bool rare;
-};
-
 RandomItemMgr::RandomItemMgr()
 {
     InitWeaponProficiency();
-    InitPredicates();
     InitViableSlots();
-}
-
-RandomItemMgr::~RandomItemMgr()
-{
-    for (auto& pair : predicates)
-        delete pair.second;
-
-    predicates.clear();
 }
 
 void RandomItemMgr::Init()
@@ -119,15 +40,6 @@ void RandomItemMgr::Init()
     LoadEnchantmentPool();
 }
 
-void RandomItemMgr::InitAfterAhBot()
-{
-    if (!LoadCacheRandomItem())
-        BuildCacheRandomItem();
-    DebugCacheRandomItem();
-    // if (!LoadCacheRarity())
-    //     BuildCacheRarity();
-}
-
 bool RandomItemMgr::HandleConsoleCommand(ChatHandler* /*handler*/, char const* args)
 {
     if (!args || !*args)
@@ -137,32 +49,6 @@ bool RandomItemMgr::HandleConsoleCommand(ChatHandler* /*handler*/, char const* a
     }
 
     return false;
-}
-
-RandomItemList RandomItemMgr::Query(uint32 level, RandomItemType type, RandomItemPredicate* predicate) const
-{
-    auto const levelItr = randomItemCache.find((level - 1) / 10);
-    if (levelItr == randomItemCache.end())
-        return {};
-
-    auto const typeItr = levelItr->second.find(type);
-    if (typeItr == levelItr->second.end())
-        return {};
-
-    RandomItemList result;
-    for (uint32 const itemId : typeItr->second)
-    {
-        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
-        if (!proto)
-            continue;
-
-        if (predicate && !predicate->Apply(proto))
-            continue;
-
-        result.push_back(itemId);
-    }
-
-    return result;
 }
 
 RandomItemList const& RandomItemMgr::GetEquipment(uint32 level, uint8 clazz, uint8 slot, uint32 quality) const
@@ -194,17 +80,6 @@ RandomItemList const& RandomItemMgr::GetEquipmentNew(uint32 level, InventoryType
         return empty;
 
     return typeItr->second;
-}
-
-uint32 RandomItemMgr::GetRandomItem(uint32 level, RandomItemType type, RandomItemPredicate* predicate) const
-{
-    level = NormalizeLevel(level);
-
-    RandomItemList const list = Query(level, type, predicate);
-    if (list.empty())
-        return 0;
-
-    return Acore::Containers::SelectRandomContainerElement(list);
 }
 
 uint32 RandomItemMgr::GetAmmo(uint32 level, uint32 subClass) const
@@ -678,15 +553,6 @@ void RandomItemMgr::InitWeaponProficiency()
     }
 }
 
-void RandomItemMgr::InitPredicates()
-{
-    predicates[RANDOM_ITEM_GUILD_TASK] = new RandomItemGuildTaskPredicate();
-    predicates[RANDOM_ITEM_GUILD_TASK_REWARD_EQUIP_GREEN] = new RandomItemGuildTaskRewardPredicate(true, false);
-    predicates[RANDOM_ITEM_GUILD_TASK_REWARD_EQUIP_BLUE] = new RandomItemGuildTaskRewardPredicate(true, true);
-    predicates[RANDOM_ITEM_GUILD_TASK_REWARD_TRADE] = new RandomItemGuildTaskRewardPredicate(false, false);
-    predicates[RANDOM_ITEM_GUILD_TASK_REWARD_TRADE_RARE] = new RandomItemGuildTaskRewardPredicate(false, true);
-}
-
 void RandomItemMgr::InitViableSlots()
 {
     auto addEquipmentSlot = [&](InventoryType invType, EquipmentSlots slot)
@@ -766,43 +632,6 @@ bool RandomItemMgr::LoadCacheEquip()
     return true;
 }
 
-bool RandomItemMgr::LoadCacheRandomItem()
-{
-    uint32 const oldMSTime = getMSTime();
-
-    LOG_INFO("server.loading", "Loading random item cache...");
-
-    PreparedQueryResult result =
-        PlayerbotsDatabase.Query(PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_RNDITEM_CACHE));
-
-    if (!result)
-    {
-        LOG_WARN("server.loading", ">> Loaded 0 random items. DB table `playerbots_rnditem_cache` is empty!");
-        LOG_INFO("server.loading", " ");
-        return false;
-    }
-
-    uint32 count = 0;
-    do
-    {
-        Field* fields = result->Fetch();
-        uint32 bucket = fields[0].Get<uint32>();
-        uint32 type   = fields[1].Get<uint32>();
-        uint32 itemId = fields[2].Get<uint32>();
-
-        RandomItemType const rit = static_cast<RandomItemType>(type);
-
-        randomItemCache[bucket][rit].push_back(itemId);
-
-        ++count;
-    } while (result->NextRow());
-
-    LOG_INFO("server.loading", ">> Loaded {} random item records in {} ms", count, GetMSTimeDiffToNow(oldMSTime));
-    LOG_INFO("server.loading", " ");
-
-    return true;
-}
-
 bool RandomItemMgr::LoadCacheRarity()
 {
     uint32 const oldMSTime = getMSTime();
@@ -857,55 +686,6 @@ void RandomItemMgr::LoadEnchantmentPool()
     } while (result->NextRow());
 
     LOG_INFO("playerbots", "Loaded {} item enchantment pool rows for bot autogear", count);
-}
-
-void RandomItemMgr::BuildCacheRandomItem()
-{
-    uint32 const oldMSTime = getMSTime();
-
-    ItemTemplateContainer const* itemTemplates = sObjectMgr->GetItemTemplateStore();
-    LOG_INFO("server.loading", "Building random item cache from {} items", itemTemplates->size());
-
-    PlayerbotsDatabaseTransaction trans = PlayerbotsDatabase.BeginTransaction();
-
-    uint32 count = 0;
-    for (auto const& itr : *itemTemplates)
-    {
-        ItemTemplate const* proto = &itr.second;
-
-        // skip items that fail basic validatoin (level, duration, flags, etc.)
-        if (!IsValidItem(proto))
-            continue;
-
-        // skip items with no sell price
-        if (proto->SellPrice == 0)
-            continue;
-
-        uint32 const level = proto->ItemLevel;
-        uint32 const bucket = (level - 1) / 10;
-
-        for (uint8 type = RANDOM_ITEM_GUILD_TASK; type <= RANDOM_ITEM_GUILD_TASK_REWARD_TRADE_RARE; ++type)
-        {
-            RandomItemType const rit = static_cast<RandomItemType>(type);
-            if (predicates[rit] && !predicates[rit]->Apply(proto))
-                continue;
-
-            randomItemCache[bucket][rit].push_back(itr.first);
-            ++count;
-
-            PlayerbotsDatabasePreparedStatement* stmt =
-                PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_INS_RNDITEM_CACHE);
-            stmt->SetData(0, bucket);
-            stmt->SetData(1, type);
-            stmt->SetData(2, itr.first);
-            trans->Append(stmt);
-        }
-    }
-
-    PlayerbotsDatabase.CommitTransaction(trans);
-
-    LOG_INFO("server.loading", ">> Cached total {} random items in {} ms", count, GetMSTimeDiffToNow(oldMSTime));
-    LOG_INFO("server.loading", " ");
 }
 
 void RandomItemMgr::BuildCacheEquip()
@@ -1511,43 +1291,6 @@ void RandomItemMgr::BuildCacheRarity()
     LOG_INFO("server.loading", ">> Cached total {} rarity entries in {} ms", rarityCache.size(),
              GetMSTimeDiffToNow(oldMSTime));
     LOG_INFO("server.loading", " ");
-}
-
-void RandomItemMgr::DebugCacheRandomItem()
-{
-    // NOTE: Not sure if anyone ever used this data, because it produces a huge
-    //       amount of output to the file/console. It might be better to create
-    //       separate command that shows the cache contents on demand.
-
-    if (!sLog->ShouldLog("playerbots", LogLevel::LOG_LEVEL_DEBUG))
-        return;
-
-    uint32 const maxBucket = (DEFAULT_MAX_LEVEL - 1) / 10;
-
-    for (uint32 bucket = 0; bucket <= maxBucket; ++bucket)
-    {
-        auto const bucketItr = randomItemCache.find(bucket);
-        if (bucketItr == randomItemCache.end())
-            continue;
-
-        uint32 const minLevel = bucket * 10 + 1;
-        uint32 const maxBucketLevel = std::min(minLevel + 9, static_cast<uint32>(DEFAULT_MAX_LEVEL));
-
-        for (auto const& [type, items] : bucketItr->second)
-        {
-            LOG_DEBUG("playerbots", "    Bucket {} (levels {}..{}) Type {} - {} random items cached",
-                      bucket, minLevel, maxBucketLevel, type, items.size());
-
-            for (uint32 const itemId : items)
-            {
-                ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
-                if (!proto)
-                    continue;
-
-                LOG_DEBUG("playerbots", "        [{}] {}", itemId, proto->Name1.c_str());
-            }
-        }
-    }
 }
 
 void RandomItemMgr::AddItemStats(uint32 mod, uint8& sp, uint8& ap, uint8& tank)
