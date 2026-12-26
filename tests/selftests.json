@@ -929,6 +929,13 @@
             "success": "chest-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "loot-table-selftest.cpp",
+            "includes": [
+                "src/Mgr/Item"
+            ],
+            "success": "loot-table: \\d+ passed, 0 failed"
+        },
+        {
             "file": "move-to-loot-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Actions"

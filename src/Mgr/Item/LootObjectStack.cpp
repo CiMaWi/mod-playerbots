@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <set>
 
 #include "BotKind.h"
 #include "BotTravel.h"
@@ -16,6 +17,7 @@
 #include "GatherRules.h"
 #include "InventorySlots.h"
 #include "LootMgr.h"
+#include "LootTableRules.h"
 #include "Map.h"
 #include "MoveToLootRules.h"
 #include "NewRpgInfo.h"
@@ -43,6 +45,33 @@ bool IsGatheringSkill(uint32 skillId)
 {
     return skillId == SKILL_SKINNING || skillId == SKILL_HERBALISM || skillId == SKILL_MINING ||
            skillId == SKILL_ENGINEERING;
+}
+
+// Whether the gameobject loot table, its reference tables included, can give an item that is no quest item. False
+// for a loot id without a template
+bool CanGiveOrdinaryItem(uint32 lootId)
+{
+    static LootTableRules::OrdinaryFlags flags;
+    return flags.Get(lootId,
+                     [lootId]
+                     {
+                         LootTemplate const* lootTemplate = LootTemplates_Gameobject.GetLootFor(lootId);
+                         if (!lootTemplate)
+                             return false;
+
+                         std::set<uint32> itemIds;
+                         lootTemplate->CollectItemIds(itemIds);
+                         return LootTableRules::HasOrdinaryItem(
+                             itemIds,
+                             [](uint32 itemId) -> std::optional<uint32>
+                             {
+                                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
+                                 if (!proto)
+                                     return std::nullopt;
+                                 return proto->Class;
+                             },
+                             ITEM_CLASS_QUEST);
+                     });
 }
 
 // The statuses of a bot at work in a place, where the chest rule runs (QT41): a quest, a grind (its walk there and its
@@ -116,7 +145,6 @@ void LootObject::Refresh(Player* bot, ObjectGuid lootGUID)
     _lockRequirementCount = 0;
     _lockType = 0;
     _hasUnsupportedLockRequirement = false;
-    _rolled = false;
     guid.Clear();
 
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
@@ -190,58 +218,10 @@ void LootObject::Refresh(Player* bot, ObjectGuid lootGUID)
         if (lootEntry == 0)
             return;
 
-        // Check the main loot template. The roll can only clear onlyHasQuestItems, which decides nothing once a quest
-        // item is needed, the object lists none, or one listed is no quest item: then it is not rolled (LG8)
-        LootTemplate const* lootTemplate = !neededQuestItem && hasAnyQuestItems && onlyHasQuestItems
-                                               ? LootTemplates_Gameobject.GetLootFor(lootEntry)
-                                               : nullptr;
-        if (lootTemplate)
-        {
-            _rolled = true;
-            Loot loot;
-            lootTemplate->Process(loot, LootTemplates_Gameobject, 1, bot);
-
-            for (LootItem const& item : loot.items)
-            {
-                uint32 itemId = item.itemid;
-                if (!itemId)
-                    continue;
-
-                ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
-                if (!proto)
-                    continue;
-
-                if (proto->Class != ITEM_CLASS_QUEST)
-                {
-                    onlyHasQuestItems = false;
-                    break;
-                }
-
-                // If this item references another loot table, process it
-                if (LootTemplate const* refLootTemplate = LootTemplates_Reference.GetLootFor(itemId))
-                {
-                    Loot refLoot;
-                    refLootTemplate->Process(refLoot, LootTemplates_Reference, 1, bot);
-
-                    for (LootItem const& refItem : refLoot.items)
-                    {
-                        uint32 refItemId = refItem.itemid;
-                        if (!refItemId)
-                            continue;
-
-                        ItemTemplate const* refProto = sObjectMgr->GetItemTemplate(refItemId);
-                        if (!refProto)
-                            continue;
-
-                        if (refProto->Class != ITEM_CLASS_QUEST)
-                        {
-                            onlyHasQuestItems = false;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+        // The loot table decides what the quest item list leaves open: nothing once a quest item is needed, the object
+        // lists none, or one listed is no quest item (mod-playerbots PR #3158, head 9711994978c8)
+        if (!neededQuestItem && hasAnyQuestItems && onlyHasQuestItems)
+            onlyHasQuestItems = !CanGiveOrdinaryItem(lootEntry);
 
         // If gameobject has only quest items that bot doesn’t need, skip it.
         if (!neededQuestItem && hasAnyQuestItems && onlyHasQuestItems)
@@ -400,8 +380,8 @@ bool LootObject::IsLootPossible(Player* bot, bool refreshed)
     if (IsEmpty() || !bot)
         return false;
 
-    // A refresh of the same state without a roll sets every member as it stands (LG8)
-    WorldObject* worldObj = refreshed && !_rolled ? FindWorldObject(bot) : GetWorldObject(bot);
+    // A refresh of the same state sets every member as it stands (LG8)
+    WorldObject* worldObj = refreshed ? FindWorldObject(bot) : GetWorldObject(bot);
     if (!worldObj)
         return false;
 
