@@ -7,12 +7,14 @@
 #include "MailRulesInput.h"
 
 #include <algorithm>
+#include <optional>
 
 #include "AiObjectContext.h"
 #include "BankMailConfig.h"
 #include "GameTime.h"
 #include "GuildBankStore.h"
 #include "GuildOrderWork.h"
+#include "ItemAnswerLive.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
@@ -21,6 +23,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "RandomPlayerbotMgr.h"
+#include "RoomCandidates.h"
 
 namespace BankMail
 {
@@ -53,7 +56,10 @@ void AddStackRoom(BagSpace& space, Item const* item)
         stack->room += stackMax - item->GetCount();
 }
 
-MailItemIn ReadMailItem(PlayerbotAI* botAI, ObjectGuid::LowType itemGuid, Item* item, float sellMultiplier)
+// reader: of a bot that keeps its possessions; its items' worth is the item answer's. The others keep the worth by
+// usage
+MailItemIn ReadMailItem(PlayerbotAI* botAI, ObjectGuid::LowType itemGuid, Item* item, float sellMultiplier,
+                        std::optional<ItemAnswer::LiveReader>& reader)
 {
     Player* bot = botAI->GetBot();
     ItemTemplate const* proto = item->GetTemplate();
@@ -62,15 +68,19 @@ MailItemIn ReadMailItem(PlayerbotAI* botAI, ObjectGuid::LowType itemGuid, Item* 
     in.entry = proto->ItemId;
     in.count = std::max<uint32>(item->GetCount(), 1);
     in.stackMax = std::max<uint32>(proto->GetMaxStackSize(), 1);
-    // Not the item answer's word: that a carried unit is kept does not make one more of it priceless
+    // Which items go first is still the usage's word. Not the item answer's: that a carried unit is kept does not make
+    // one more of it priceless
     ItemUsage const usage = ItemUsageValue::WithoutAnswer(botAI, std::to_string(proto->ItemId));
     in.worth = ItemUsageValue::ItemWorth(proto, usage, in.count, sellMultiplier);
     // R6: the core's own test (MaxCount, item limit category); the Item* overload excludes the item itself
     in.untakeable = bot->CanTakeMoreSimilarItems(item) != EQUIP_ERR_OK;
-    if (in.worth == WorldTravel::WORTH_PRICELESS)
+    // Upgrades, quest and kept items go first
+    in.priority = in.worth == WorldTravel::WORTH_PRICELESS;
+    if (reader)
+        in.worth = WorldTravel::WorthOfUnits(*reader, proto->ItemId, item->GetItemRandomPropertyId(), in.count, true);
+    else if (in.priority)
     {
-        // Upgrades, quest and kept items go first; their worth stays finite so the seen worth stays a real number
-        in.priority = true;
+        // Their worth stays finite so the seen worth stays a real number
         // A consumable demand lists is worth demand's worth per unit to the bot (item use WI9b)
         uint32 const demandEach =
             proto->Class == ITEM_CLASS_CONSUMABLE ? ItemUse::DemandWorthEach(botAI, proto->ItemId) : 0;
@@ -92,6 +102,8 @@ std::vector<MailIn> BuildMailIn(PlayerbotAI* botAI)
 
     time_t const now = GameTime::GetGameTime().count();
     float const sellMultiplier = static_cast<float>(sRandomPlayerbotMgr.GetSellMultiplier(bot));
+    // One pass over the bags and bank for the whole list, made for its first item
+    std::optional<ItemAnswer::LiveReader> reader;
     for (Mail const* mail : bot->GetMails())
     {
         if (mail->state == MAIL_STATE_DELETED || now > mail->expire_time)
@@ -117,7 +129,9 @@ std::vector<MailIn> BuildMailIn(PlayerbotAI* botAI)
                 unresolved = true;
                 break;
             }
-            in.items.push_back(ReadMailItem(botAI, info.item_guid, item, sellMultiplier));
+            if (!reader && botAI->KeepsPossessions())
+                reader.emplace(botAI);
+            in.items.push_back(ReadMailItem(botAI, info.item_guid, item, sellMultiplier, reader));
         }
         // A mail whose item the core did not load would look empty and be deleted with it: the bot does not see it
         if (!unresolved)

@@ -161,6 +161,8 @@ uint32 NewRpgBaseAction::BestRewardIndex(Quest const* quest)
     ItemUsage bestUsage = ITEM_USAGE_NONE;
     if (quest->GetRewChoiceItemsCount() <= 1)
         return 0;
+    else if (std::optional<uint32> const outlet = NewRpgHelpers::OutletChoice(botAI, quest))
+        return *outlet;
     else
     {
         for (uint8 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)

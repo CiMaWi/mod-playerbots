@@ -37,6 +37,11 @@ RoomCandidates CarriedCandidates(PlayerbotAI* botAI, ItemAnswer::LiveReader* rea
 // What count of the loot is worth to a persistent bot, in copper as its own stacks are weighed; none for loot that no
 // full bag would destroy again (a tool, a piece to wear, a unit a quest wants)
 std::optional<uint32> WorthOfLoot(ItemAnswer::LiveReader& reader, uint32 itemId, uint32 count);
+
+// What so many units the bot does not have yet are worth to it by the item answer, a finite value also for what it
+// would never destroy: kept units at what getting one again costs, the others at their best outlet. mailed: the units
+// lie in its mail, so the answer's mail units are not counted with them a second time
+uint32 WorthOfUnits(ItemAnswer::LiveReader& reader, uint32 itemId, int32 property, uint32 count, bool mailed);
 // What the item is, for whether full bags may give it up at all
 RoomFacts RoomFactsOf(Player* bot, ItemTemplate const& proto);
 }  // namespace WorldTravel

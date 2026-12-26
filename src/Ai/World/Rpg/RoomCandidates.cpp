@@ -158,3 +158,14 @@ std::optional<uint32> WorldTravel::WorthOfLoot(ItemAnswer::LiveReader& reader, u
                                                                CountsOf(reading.stacks), reading.held.mail, count);
     return loot.untouchable ? std::nullopt : std::optional<uint32>(PriceOf(loot));
 }
+
+uint32 WorldTravel::WorthOfUnits(ItemAnswer::LiveReader& reader, uint32 itemId, int32 property, uint32 count,
+                                 bool mailed)
+{
+    ItemAnswer::Reading const reading = reader.Read({itemId, property});
+    ItemAnswer::Input in = reading.AsInput();
+    if (mailed)
+        in.held.mail -= std::min(in.held.mail, count);
+    in.extra = count;
+    return PriceOf(ItemAnswer::WorthOfLoot(ItemAnswer::Decide(in), CountsOf(reading.stacks), in.held.mail, count));
+}

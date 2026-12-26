@@ -19,6 +19,8 @@
 #include "GameObject.h"
 #include "GoalInterface.h"
 #include "GossipDef.h"
+#include "ItemAnswerLive.h"
+#include "ItemUsageValue.h"
 #include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -39,7 +41,9 @@
 #include "QuestFields.h"
 #include "QuestLevelRules.h"
 #include "QuestLogRules.h"
+#include "RoomCandidates.h"
 #include "RpgMemos.h"
+#include "StatsWeightCalculator.h"
 #include "TestConstraints.h"
 #include "World.h"
 #include "WorldLog.h"
@@ -370,6 +374,44 @@ uint32 AskedChoice(Player* bot, Quest const* quest)
         if (CarriesChoice(bot, quest, i))
             return i;
     return 0;
+}
+
+std::optional<uint32> OutletChoice(PlayerbotAI* botAI, Quest const* quest)
+{
+    if (!botAI->KeepsPossessions())
+        return std::nullopt;
+
+    Player* bot = botAI->GetBot();
+    AiObjectContext* context = botAI->GetAiObjectContext();
+    std::vector<uint8> carried;
+    for (uint8 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
+    {
+        if (!CarriesChoice(bot, quest, i))
+            continue;
+
+        ItemUsage const usage = AI_VALUE2(ItemUsage, "item usage", quest->RewardChoiceItemId[i]);
+        if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE || usage == ITEM_USAGE_BAD_EQUIP)
+            return std::nullopt;
+        carried.push_back(i);
+    }
+    if (carried.empty())
+        return std::nullopt;
+
+    ItemAnswer::LiveReader reader(botAI);
+    StatsWeightCalculator calc(bot);
+    std::vector<Planner::QuestExec::RewardChoice> choices;
+    for (uint8 const i : carried)
+    {
+        uint32 const itemId = quest->RewardChoiceItemId[i];
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
+        if (!proto)
+            continue;
+
+        uint32 const worth = WorldTravel::WorthOfUnits(reader, itemId, 0, quest->RewardChoiceItemCount[i], false);
+        choices.push_back(
+            {i, calc.CalculateItem(itemId, 0, botAI->FindEquipSlot(proto, NULL_SLOT, true)), proto->SellPrice, worth});
+    }
+    return Planner::QuestExec::PickReward(choices);
 }
 
 bool HandInRewardable(Player* bot, Quest const* quest, uint32 choice, TestConstraints::Set constraints)
