@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <iterator>
 #include <limits>
 #include <list>
 #include <memory>
@@ -25,6 +27,7 @@
 #include "EventLog.h"
 #include "Formulas.h"
 #include "G3D/Vector2.h"
+#include "GameEventMgr.h"
 #include "GameObject.h"
 #include "GameTime.h"
 #include "GoalInterface.h"
@@ -66,11 +69,13 @@
 #include "QuestFieldExec.h"
 #include "QuestFields.h"
 #include "QuestGiveUp.h"
+#include "QuestLogKept.h"
 #include "QuestLogRules.h"
 #include "QuestPackets.h"
 #include "QuestPlaceGate.h"
 #include "QuestRoute.h"
 #include "Random.h"
+#include "RpgMemos.h"
 #include "Steering.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
@@ -541,13 +546,71 @@ void DropQuestSlot(Player* bot, uint16 slot, char const* reason)
     bot->GetSession()->HandleQuestLogRemoveQuest(removeQuest);
 }
 
+// The bot's log as the kept upkeep asks it (QuestLogKept.h): the reads of NewRpgHelpers::LogHeld, those that are the
+// same for every quest made once
+class KeptLogView
+{
+public:
+    explicit KeptLogView(Player* bot)
+        : _bot(bot), _yellowTakes(NewRpgHelpers::YellowTakes(bot)), _craftQuest(Planner::CraftQuestOf(bot))
+    {
+    }
+
+    uint8 Level() const { return _bot->GetLevel(); }
+    uint32 YellowTakes() const { return _yellowTakes; }
+    uint32 CraftQuest() const { return _craftQuest; }
+    std::size_t Size() const { return _bot->GetQuestLogSize(); }
+    uint32 QuestAt(std::size_t slot) const { return _bot->GetQuestSlotQuestId(static_cast<uint16>(slot)); }
+    bool EventRuns(uint16 event) const { return sGameEventMgr->IsActiveEvent(event); }
+
+    uint16 EventOf(uint32 questId) const
+    {
+        Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
+        return quest ? quest->GetEventIdForQuest() : 0;
+    }
+
+    Planner::QuestLog::Mark MarkOf(uint32 questId) const
+    {
+        QuestStatus const status = _bot->GetQuestStatus(questId);
+        return status == QUEST_STATUS_COMPLETE ? Planner::QuestLog::Mark::Ready
+               : status == QUEST_STATUS_FAILED ? Planner::QuestLog::Mark::Failed
+                                               : Planner::QuestLog::Mark::Open;
+    }
+
+    // As Planner::FillSlots reads the slot, without the fetches
+    Planner::QuestLog::KeptWork WorkAt(std::size_t slot, uint32 questId) const
+    {
+        uint16 const at = static_cast<uint16>(slot);
+        Planner::QuestLog::KeptWork work{.state = _bot->GetQuestSlotState(at)};
+        for (uint8 counter = 0; counter < QUEST_OBJECTIVES_COUNT; ++counter)
+            work.counters[counter] = _bot->GetQuestSlotCounter(at, counter);
+        QuestStatusMap const& statuses = _bot->getQuestStatusMap();
+        if (auto const it = statuses.find(questId); it != statuses.end())
+        {
+            std::copy(std::begin(it->second.ItemCount), std::end(it->second.ItemCount), work.items.begin());
+            work.explored = it->second.Explored;
+        }
+        return work;
+    }
+
+private:
+    Player* _bot;
+    uint32 _yellowTakes;
+    uint32 _craftQuest;
+};
+
 // A bot the log's rule covers (NewRpgHelpers::KeepsLogRule) abandons only what QuestLogRules' Abandon says: a quest
 // that is not complete and grey by the game's line, whose holiday has ended, that the game marks failed or that is
 // green beside yellow (planner PN22); never for a give-up, for what the executor cannot do, for a failed hand-in or for
 // room (questing WQ34, WQ.46 item 4). A failed quest's drop notes a give-up (QuestLogRules' GiveUpWord). Runs at every
-// tick of the giver search: one pass over the log, no database
+// tick of the giver search: a pass over the log only when an input of the last one that dropped nothing has changed
+// (QuestLogKept.h, logic-cost LH19), no database
 bool OrganizeLogByRule(PlayerbotAI* botAI, Player* bot)
 {
+    Planner::QuestLog::KeptLog& keptLog = botAI->rpgMemos.keptLog;
+    KeptLogView const view(bot);
+    if (Planner::QuestLog::Stays(keptLog, view))
+        return false;
     int32 const grayLevel = Acore::XP::GetGrayLevel(bot->GetLevel());
     bool dropped = false;
     bool gaveUp = false;  // a drop the log rule counts as a give-up (failed)
@@ -579,6 +642,9 @@ bool OrganizeLogByRule(PlayerbotAI* botAI, Player* bot)
     // As QuestGiveUp::Noted: given up twice, a doable class quest or a step of its chain is failed and completed now
     if (gaveUp)
         Planner::ClassQuestCompletion::Request(bot, Planner::ClassQuests::When::Check);
+    // A drop leaves the older verdict: it still answers for the log it was made of
+    if (!dropped)
+        Planner::QuestLog::Keep(keptLog, view, Planner::Quests().get());
     return dropped;
 }
 }  // namespace

@@ -68,6 +68,9 @@ bool HolidayEnded(Quest const* quest);
 // A holiday's quest whose holiday the event calendar runs now: it does so until the next server start (a command
 // aside), so what the quest index says of it holds for the session. O(log events)
 bool HolidayRuns(Quest const* quest);
+// PN22: the yellow takes the bot's last plan counted (GoalRoute::ListNeeds); 0 without a plan, so the green rule
+// holds nothing. Map thread
+std::uint32_t YellowTakes(Player* bot);
 // The quest of the bot's log as the one drop reads it (QuestLogRules' Abandon). Map thread
 Planner::QuestLog::Held LogHeld(Player* bot, Quest const* quest);
 // The log's slots one pass over the log reads for its green quests (logic-cost LG7): filled at the first quest that
