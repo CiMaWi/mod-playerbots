@@ -329,6 +329,9 @@ public:
     bool isPossible() override;
 };
 
+// Whether the bot can step behind `target` now (SetBehindRules.h): the trigger "can go behind target" and "set behind"
+bool CanGoBehindTarget(Player* bot, Unit* target);
+
 class SetBehindTargetAction : public CombatFormationMoveAction
 {
 public:

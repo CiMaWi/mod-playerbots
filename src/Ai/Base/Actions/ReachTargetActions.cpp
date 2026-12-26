@@ -68,22 +68,7 @@ std::string_view LayerWhyOf(PlayerbotAI* botAI, std::uint64_t anchor)
         return "unarmed";
     if (store->fightWhyAnchor != anchor)
         return "elsewhere";
-    switch (store->fightWhy)
-    {
-        case FightPlaceRules::Why::Entries:
-            return "entries";
-        case FightPlaceRules::Why::Ended:
-            return "ended";
-        case FightPlaceRules::Why::CannotOrder:
-            return "cannotorder";
-        case FightPlaceRules::Why::Path:
-            return "path";
-        case FightPlaceRules::Why::ForeignMove:
-            return "foreignmove";
-        case FightPlaceRules::Why::ForeignStop:
-            return "foreignstop";
-    }
-    return "?";
+    return FightPlaceRules::WhyWord(store->fightWhy);
 }
 
 // The layer's last sight of the anchor (AnchorInSight): 1 seen, 0 unseen, -1 not asked for this anchor

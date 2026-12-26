@@ -697,6 +697,14 @@ public:
     bool IsActive() override;
 };
 
+class CanGoBehindTargetTrigger : public Trigger
+{
+public:
+    CanGoBehindTargetTrigger(PlayerbotAI* botAI) : Trigger(botAI, "can go behind target") {}
+
+    bool IsActive() override;
+};
+
 class IsNotFacingTargetTrigger : public Trigger
 {
 public:

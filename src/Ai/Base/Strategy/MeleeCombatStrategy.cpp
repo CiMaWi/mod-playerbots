@@ -19,6 +19,6 @@ void SetBehindCombatStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     CombatStrategy::InitTriggers(triggers);
 
-    triggers.push_back(new TriggerNode("not behind target",
+    triggers.push_back(new TriggerNode("can go behind target",
                                        { NextAction("set behind", ACTION_MOVE + 7) }));
 }

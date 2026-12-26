@@ -56,6 +56,7 @@
 #include "Random.h"
 #include "ReachRule.h"
 #include "ServerFacade.h"
+#include "SetBehindRules.h"
 #include "SharedDefines.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
@@ -2293,26 +2294,18 @@ bool SetFacingTargetAction::isPossible()
 
 // FP2 (CF13g): in a fight the place row puts the bot behind the target (FightPlaceRules: FightPlace); outside one,
 // and where the layer orders nothing, the bot moves as before
+bool CanGoBehindTarget(Player* bot, Unit* target)
+{
+    float const facing = Position::NormalizeOrientation(target->GetOrientation() - target->GetAngle(bot));
+    return SetBehindRules::CanGoBehind(target->GetVictim() == bot, bot->IsWithinMeleeRange(target), target->isMoving(),
+                                       facing);
+}
+
 bool SetBehindTargetAction::Execute(Event /*event*/)
 {
     granted = false;
     Unit* target = AI_VALUE(Unit*, "current target");
-    if (!target)
-        return false;
-
-    if (target->GetVictim() == bot)
-        return false;
-
-    if (!bot->IsWithinMeleeRange(target) || target->isMoving())
-        return false;
-
-    float deltaAngle = Position::NormalizeOrientation(target->GetOrientation() - target->GetAngle(bot));
-    if (deltaAngle > M_PI)
-        deltaAngle -= 2.0f * M_PI;  // -PI..PI
-
-    float tolerable = M_PI_2;
-
-    if (fabs(deltaAngle) > tolerable)
+    if (!target || !CanGoBehindTarget(bot, target))
         return false;
 
     if (GrantFightRow(Steering::FightRow::Place, target->GetGUID().GetRawValue()))

@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 #include "BlockedWayTypes.h"
 #include "FightPlaceRules.h"
@@ -220,6 +221,8 @@ struct Store
     std::uint32_t fightSightMs = 0;
     FightPlaceRules::Why fightWhy = FightPlaceRules::Why::Ended;
     std::uint64_t fightWhyAnchor = 0;
+    // AX5: the why last written as a `Steer fight` row (none since the source armed)
+    std::optional<FightPlaceRules::Why> fightToldWhy;
     // AU60a: when the cast check last refused an interrupt of the bot's because the bot stood closer than the spell's
     // least range (FightBack's needsDistance, TOO_CLOSE_MS)
     bool fightTooClose = false;

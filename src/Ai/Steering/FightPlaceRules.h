@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <string_view>
 
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
@@ -385,6 +386,29 @@ enum class Why : std::uint8_t
     ForeignMove,  // FP3: a movement that is not the layer's has the bot
     ForeignStop   // FP3: so has a foreign stop, for FOREIGN_STOP_MS
 };
+
+// The `Steer` row of a step that had a latched row on and no entries (awareness-5 AX5): "fight " and the why's word
+constexpr char const* WhyRowSource(Why why)
+{
+    switch (why)
+    {
+        case Why::Entries:
+            return "fight entries";
+        case Why::Ended:
+            return "fight ended";
+        case Why::CannotOrder:
+            return "fight cannotorder";
+        case Why::Path:
+            return "fight path";
+        case Why::ForeignMove:
+            return "fight foreignmove";
+        case Why::ForeignStop:
+            return "fight foreignstop";
+    }
+    return "fight ?";
+}
+
+constexpr std::string_view WhyWord(Why why) { return std::string_view(WhyRowSource(why)).substr(6); }
 
 struct Result
 {

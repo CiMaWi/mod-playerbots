@@ -1607,6 +1607,7 @@ void ForgetFight(Player* bot, Store& store)
     store.fightRaw = false;
     store.fightSightId = 0;
     store.fightWhyAnchor = 0;
+    store.fightToldWhy.reset();
     store.fightBack = Store::BackAnswer{};
     store.ownHealer = 0;
     store.ownHealerMs = 0;
@@ -3401,6 +3402,13 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
     }
     SteeringRules::Clear(store.list, fight);
     FightLeft(bot, store);
+    // AX5: an action's row is on and the step holds nothing for it; the action was told "granted", so the row says why
+    if ((store.fightAllow & FIGHT_LATCHED) && store.fightToldWhy != result.why &&
+        EventLog::Wanted(EventLog::EventType::Steer))
+    {
+        store.fightToldWhy = result.why;
+        EventLog::Emit(bot, EventLog::EventType::Steer, FightPlaceRules::WhyRowSource(result.why), store.fightAllow, 0);
+    }
     return result.why;
 }
 

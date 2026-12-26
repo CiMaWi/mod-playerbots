@@ -58,6 +58,13 @@
             "success": "auction-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "set-behind-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Actions"
+            ],
+            "success": "set-behind: \\d+ passed, 0 failed"
+        },
+        {
             "file": "gear-level-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness"
