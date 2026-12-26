@@ -1211,6 +1211,11 @@ void CheckLootHold()
     looted(vein, 1, false, true, true);
     Check(!vein.Left.Left && vein.Removes == 1 && Execute(vein) == Attempt::Requested,
           "a vein with a second charge is offered again");
+    LootAdapter spent;
+    open(spent);
+    spent.Response(0, 0, true, false, true, false, true);
+    spent.ReleaseAfterHold();
+    Check(spent.Left.Empty && !spent.Deferred, "a vein whose window holds nothing for the bot is marked, not retried");
 
     LootAdapter roomLeft;
     roomLeft.FreeSlots = 0;

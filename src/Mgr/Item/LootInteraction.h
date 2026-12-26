@@ -225,18 +225,17 @@ inline bool FitsAfterQueued(uint32_t liveFree, uint32_t reserved, uint32_t newSl
 }
 
 // The response disposition and matching core close share this seam with the offline adapter. A target left for room
-// stays as left; a game object with items of which the bot takes none and no gold (nothing, planner-5 PY5), or one
-// that keeps items the bot refuses (refused, planner PQ16), is marked done for it, unless it is worked several times
-// (again: a vein, a herb, a fishing pool); another game object with nothing stored keeps its time backoff; anything
-// else is done and removed. The
-// transaction's own window is held open holdMs (ReleaseWhenDue releases it); a stale or unsolicited response's window
-// is released at once, as nothing else would close it
+// stays as left; a game object with items of which the bot takes none and no gold (nothing, planner-5 PY5) is marked
+// done for it, and so is one that gave something and keeps items the bot refuses (refused, planner PQ16), unless it is
+// worked several times (again: a vein, a herb, a fishing pool); another game object with nothing stored keeps its time
+// backoff; anything else is done and removed. The transaction's own window is held open holdMs (ReleaseWhenDue releases
+// it); a stale or unsolicited response's window is released at once, as nothing else would close it
 template <class Defer, class Leave, class LeaveEmpty, class Remove, class Release>
 void CompleteResponse(Transaction& state, uint64_t guid, uint32_t gold, uint32_t stored, bool gameObject,
                       bool leftForRoom, bool nothing, bool refused, bool again, uint32_t now, uint32_t holdMs,
                       Defer&& defer, Leave&& leave, LeaveEmpty&& leaveEmpty, Remove&& remove, Release&& release)
 {
-    bool const empty = gameObject && !again && !leftForRoom && (refused || (nothing && !stored && !gold));
+    bool const empty = gameObject && !leftForRoom && ((refused && !again) || (nothing && !stored && !gold));
     bool const deferred = !empty && !leftForRoom && !stored && gameObject;
     bool const own = state.Guid == guid && state.Current == Phase::AwaitingRelease;
     if (own)

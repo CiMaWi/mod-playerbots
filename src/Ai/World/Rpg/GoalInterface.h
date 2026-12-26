@@ -1831,6 +1831,14 @@ struct FailedAt
 // trip's source or a refusal with it
 constexpr bool SaysWayBlocked(char const* word) { return word && std::string_view(word).ends_with(WAY_BLOCKED_WORD); }
 
+// Planner-8 PQ14: a status's walk was given up where every way out is refused (`shutIn`): the spot failed, neither the
+// goal nor the errand
+constexpr bool SpotFailed(StatusEnd::Outcome outcome, char const* note, bool shutIn)
+{
+    return shutIn && (outcome == StatusEnd::Outcome::Abandoned ||
+                      (outcome == StatusEnd::Outcome::Danger && SaysWayBlocked(note)));
+}
+
 // Groups-guilds WS16d-1 (WS.40): awareness left a fight while `order` worked its node; its lowest fight left is `left`
 // (QuestOrderRun::left), written at the judgement (WS16d-3, Planner::NoteDangerJudged). True: written
 inline bool NoteDanger(BotGoals& goals, QuestOrder const& order, DangerNode const& left, FailedAt const& at)
@@ -2667,9 +2675,7 @@ inline void NoteStatusEnd(BotGoals& goals, StatusEnd::Outcome outcome, bool toId
         goals.idleSinceMs = 0;
         goals.waitCounted = false;
     }
-    bool const spotFailed = shutIn && (outcome == StatusEnd::Outcome::Abandoned ||
-                                       (outcome == StatusEnd::Outcome::Danger && SaysWayBlocked(note)));
-    if (goals.run.running && (!StatusEnd::Judged(outcome) || spotFailed))
+    if (goals.run.running && (!StatusEnd::Judged(outcome) || SpotFailed(outcome, note, shutIn)))
         goals.run.outside = true;
     else if (goals.run.running && !goals.run.danger && !Goals::IsInterlude(goals.slot.Query().kind))
     {
@@ -2768,9 +2774,10 @@ inline void NoteServiceErrand(BotGoals& goals, QuestOrder const& order, bool don
 // unset, NR14: the due stop ranks first as the repair does), an errand for full bags that sold nothing (sold unset,
 // NQ23: the same bags would start the same trip again). Only the end of the status the goal started is judged (NQ20,
 // TakeEnd): the walk away from the danger that ended an errand arrives while the errand still holds the slot, and says
-// nothing about it
+// nothing about it. `spotFailed` (SpotFailed): the way out of the bot's spot was refused, which says nothing about the
+// interlude either
 inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::Outcome outcome, ErrandAt const& at,
-                             bool stillDue = false)
+                             bool stillDue = false, bool spotFailed = false)
 {
     if (!Goals::IsInterlude(kind) || kind == Goals::GoalKind::SickWait || !goals.slot.TakeEnd())
         return;
@@ -2782,7 +2789,7 @@ inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::O
                                      (kind == Goals::GoalKind::Errand && (stillDue || ownStop || unsold)));
     if (!missed && (outcome == StatusEnd::Outcome::Arrived || finished))
         FailureBook::Success(goals.failures, ErrandSubject(goal));
-    else if (StatusEnd::Judged(outcome))
+    else if (StatusEnd::Judged(outcome) && !spotFailed)
         NoteErrandFailed(goals, goal, at);
 }
 

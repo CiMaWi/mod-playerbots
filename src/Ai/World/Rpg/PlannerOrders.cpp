@@ -79,7 +79,8 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
     }
     if (state.goals)
     {
-        GoalApply::NoteStatusEnd(*state.goals, outcome, toIdle, note, ShutInHere(botAI, botAI->GetBot()));
+        bool const shutIn = ShutInHere(botAI, botAI->GetBot());
+        GoalApply::NoteStatusEnd(*state.goals, outcome, toIdle, note, shutIn);
         // The interlude that holds the slot ended: a failure goes to the book (3.19 (6)); an errand that
         // finished reads whether its repair, or the favour it went for, is still due (once, only at that end)
         Goals::GoalKind const kind = state.goals->slot.Query().kind;
@@ -89,7 +90,8 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
         bool const stillDue = kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished &&
                               (WorldTravel::RepairLevelOf(botAI->GetBot()) >= WorldTravel::NeedLevel::Pressing ||
                                FavourStays(botAI, state.goals->slot.Query().reason));
-        GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, ErrandNow(botAI->GetBot()), stillDue);
+        GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, ErrandNow(botAI->GetBot()), stillDue,
+                                    GoalApply::SpotFailed(outcome, note, shutIn));
         LogStrengthEnd(botAI, *state.goals);       // strength SG7: a buy trip's end row
         GoalApply::NoteStrengthEnd(*state.goals);  // strength SG6: a strength goal's end, however it ends
         // WPC29: the session's goal ended by its executor; the next plan, without its mark, goes on with the quests

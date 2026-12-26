@@ -7559,6 +7559,22 @@ int main()
                   shutDanger == SpotEnd::Danger && !movesAndFails(true) && movesAndFails(false),
               "PQ14: a walk that ends where every way out is refused books no node and no goal, wherever it began "
               "(mutant: SpotEndOf or NoteStatusEnd ignores shutIn)");
+        // An errand asked from there is not booked either; one that ends so elsewhere is
+        auto const errandBooked = [clockMs](Outcome outcome, char const* note, bool shut)
+        {
+            BotGoals goals;
+            goals.slot.Set(GoalOf(GoalKind::Errand, 77, Source::Planner));
+            NoteInterludeEnd(goals, GoalKind::Errand, outcome, {clockMs}, false,
+                             GoalApply::SpotFailed(outcome, note, shut));
+            return !goals.failures.entries.empty();
+        };
+        Check(!errandBooked(Outcome::Abandoned, "abort:no_route", true) &&
+                  !errandBooked(Outcome::Danger, "abort:way_blocked", true) &&
+                  errandBooked(Outcome::Abandoned, "abort:no_route", false) &&
+                  errandBooked(Outcome::Danger, "abort:danger", true) &&
+                  errandBooked(Outcome::TimedOut, "timeout", true),
+              "PQ14: an errand whose walk ends where every way out is refused is not booked (mutant: NoteInterludeEnd "
+              "ignores spotFailed)");
         Check(GoalApply::WaitsForWayOut(Executor::Route, "") && GoalApply::WaitsForWayOut(Executor::Travel, "") &&
                   GoalApply::WaitsForWayOut(Executor::Grind, "") && GoalApply::WaitsForWayOut(Executor::Errand, "") &&
                   !GoalApply::WaitsForWayOut(Executor::Wait, "") && !GoalApply::WaitsForWayOut(Executor::Ask, "") &&

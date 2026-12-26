@@ -876,7 +876,7 @@ bool StoreLootAction::Execute(Event event)
     if (traced)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "loot_response",
                            leftItem                                              ? "leave"
-                           : !again && (unwanted || (nothing && !gold))          ? "empty"
+                           : (unwanted && !again) || (nothing && !gold)          ? "empty"
                            : autostored == 0 && (guid.IsGameObject() || keyLeft) ? "defer"
                                                                                  : "remove",
                            static_cast<float>(autostored),
