@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <unordered_set>
 #include <utility>
 
@@ -372,7 +373,37 @@ InventoryResult ItemUsageValue::CanUseKnowing(Player const* bot, Item* item, uin
     return EQUIP_ERR_OK;
 }
 
-ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, int32 randomPropertyId, uint32 asKnown)
+namespace
+{
+// The other place on the body that takes an equal piece: a second ring, trinket or weapon. A two-hander in the main
+// hand does not count against a pair of one-handers, since the first of them replaces it
+std::optional<uint8> TwinSlot(Player const* bot, ItemTemplate const* proto, uint8 slot)
+{
+    switch (slot)
+    {
+        case EQUIPMENT_SLOT_FINGER1:
+            return EQUIPMENT_SLOT_FINGER2;
+        case EQUIPMENT_SLOT_FINGER2:
+            return EQUIPMENT_SLOT_FINGER1;
+        case EQUIPMENT_SLOT_TRINKET1:
+            return EQUIPMENT_SLOT_TRINKET2;
+        case EQUIPMENT_SLOT_TRINKET2:
+            return EQUIPMENT_SLOT_TRINKET1;
+        case EQUIPMENT_SLOT_MAINHAND:
+        case EQUIPMENT_SLOT_OFFHAND:
+            // Of the two-handers only those a Titan Grip wields get here
+            if (!bot->CanDualWield() || !(proto->InventoryType == INVTYPE_WEAPON ||
+                                          (proto->InventoryType == INVTYPE_2HWEAPON && bot->CanTitanGrip())))
+                return std::nullopt;
+            return slot == EQUIPMENT_SLOT_MAINHAND ? EQUIPMENT_SLOT_OFFHAND : EQUIPMENT_SLOT_MAINHAND;
+        default:
+            return std::nullopt;
+    }
+}
+}  // namespace
+
+ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, int32 randomPropertyId, uint32 asKnown,
+                                                 uint32* copies)
 {
     if (CanUseKnowing(bot, itemProto, asKnown) != EQUIP_ERR_OK)
         return ITEM_USAGE_NONE;
@@ -488,9 +519,10 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
         }
     }
 
-    for (uint8 i = 0; i < possibleSlots; i++)
+    // What the piece is for one place on the body
+    auto const usageAt = [&](uint16 place) -> ItemUsage
     {
-        Item* oldItem = bot->GetItemByPos(dest + i);
+        Item* oldItem = bot->GetItemByPos(place);
 
         // No item equipped: an unfit item fills the slot only for a stat that serves the spec, or when no stat
         // carries a weight (a white chest piece on a naked bot); one of only foreign stats stays in the bag
@@ -547,6 +579,23 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
         // Item is not better but current item is broken and new one is not: a broken worn item counts as none.
         if (shouldEquip && oldItemIsBroken && !itemIsBroken)
             return ITEM_USAGE_EQUIP;
+        return ITEM_USAGE_NONE;
+    };
+
+    for (uint8 i = 0; i < possibleSlots; i++)
+    {
+        uint16 const place = dest + i;
+        ItemUsage const usage = usageAt(place);
+        if (usage == ITEM_USAGE_NONE)
+            continue;
+        if (copies)
+        {
+            bool const oneOnly = needToCheckUnique || itemProto->ItemLimitCategory || itemProto->MaxCount == 1;
+            std::optional<uint8> const twin =
+                oneOnly ? std::nullopt : TwinSlot(bot, itemProto, static_cast<uint8>(place & 0xFF));
+            *copies = twin && usageAt((INVENTORY_SLOT_BAG_0 << 8) | *twin) != ITEM_USAGE_NONE ? 2 : 1;
+        }
+        return usage;
     }
     return ITEM_USAGE_NONE;
 }
@@ -1407,4 +1456,11 @@ ItemUsage ItemUpgradeValue::Calculate()
         return QueryItemUsageForAmmo(proto);
 
     return ITEM_USAGE_NONE;
+}
+
+uint32 ItemUpgradeValue::WearableCopies(ItemTemplate const* proto, int32 randomPropertyId)
+{
+    uint32 copies = 1;
+    QueryItemUsageForEquip(proto, randomPropertyId, 0, &copies);
+    return copies;
 }

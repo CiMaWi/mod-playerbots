@@ -20,23 +20,28 @@
 // reader hands in what the bot holds and what claims it; no game object, no clock, the same input gives the same
 // answer. tests/item-answer-selftest.cpp checks it
 //
-// How claims combine (CN.21). A claim is one of two sorts:
-//   used up: a quest, the profession path and the crafts take the unit away, each its own, so they add up;
-//   held: a stock, a piece to wear, a token. One unit serves all of these at once, so only the largest counts.
-// kept = the used-up units together + the largest held claim, at most what the bot has. A held claim comes on top of
-// the used-up ones, because a unit handed in or crafted away is gone from the stock.
-// With too few units the quest is served first, then the held claims, then the plan and the crafts: water is a cooking
-// material too, and the bot's last drink must stay a protected one (CN.20).
+// How claims combine (CN.21). A claim is one of three sorts:
+//   used up: a guild order, a quest, the profession path and the crafts take the unit away, each its own, so they add
+//   up;
+//   held: a stock, a piece to wear, a token. One unit serves all of these at once, so only the largest counts;
+//   a floor: what came from the guild bank. The bot keeps at least so many, whatever the other claims are.
+// kept = the larger of the floor and (the used-up units together + the largest held claim), at most what the bot has.
+// A held claim comes on top of the used-up ones, because a unit handed in or crafted away is gone from the stock.
+// With too few units the guild order is served first, since its units are not the bot's own, then the quest, then the
+// held claims, then the plan and the crafts: water is a cooking material too, and the bot's last drink must stay a
+// protected one (CN.20).
 //
 // What the reader owes the claims:
 //   one claim per kind: several quests, two rings or two sockets are one claim with their units together (a second
 //   held claim of a kind counts as a second use of the same units, not as more);
 //   Path comes without the units Quest already holds, TownRun as its part beyond the path;
 //   NoPlanStacks only for a bot without a profession plan (CN.22); with one, what the plan does not name is spare;
+//   Tool one unit for each tool (CN.54), none while the bot wears a copy;
 //   held units count wherever they are, bank and mail too.
 //
 // What a unit is worth, in copper (CN.20, CN.23):
-//   spare: its best outlet, wherever the bot stands; nothing without one, so it goes first;
+//   spare: its best outlet, wherever the bot stands, or what RoomRulesOf gives it for full bags; nothing without
+//   both, so it goes first;
 //   kept: what getting it again costs, the claim's worthEach; the largest where it serves several held claims, and
 //   never less than a spare unit brings, since the bot could sell it too.
 // Quality is no part of it, and there is no random factor per bot. Full bags compare whole slots by the sum of their
@@ -44,25 +49,22 @@
 // stack they reach into, and every stack of an untouchable item.
 //
 // What the reader owes the worths:
-//   untouchable: tools, the hearthstone, keys, bags in use, a guild charter, quest items no quest counts (one that
-//   starts a quest), what neither money nor work brings back (CN.37). No vendor price alone is no such reason: a soul
-//   shard has none, and the shards beyond the six kept must go first (CN.41);
+//   what RoomRulesOf says of the thing: untouchable or not, and the worth of a spare unit without an outlet;
 //   a Token claim over every token held (CN.37): a unit beyond the claim is spare and may go;
 //   a worthEach for every claim that is not protected; without one the unit counts as its best outlet;
 //   a piece for a later level its worth as an upgrade to come (CN.39);
 //   conjured food and water what demand gives a unit, other work of the bot's own MADE_AGAIN_WORTH.
 //
-// What a seller owes: untouchable speaks of destroying only, and an untouchable item without a claim counts as spare
-// (a tool). Who sells or lists by spare asks untouchable as well.
-//
-// Not here yet: the two claims of the guild (the reader's first step after guilds WGUL2 adds them). Units held for a
-// guild order come on top of everything, units from the guild bank are a floor: the larger of them and all the rest
+// What a seller owes: untouchable speaks of destroying only, and an untouchable item without a claim counts as spare.
+// Who sells or lists asks KeptInBags, not spare alone
 namespace ItemAnswer
 {
 // The purpose of a kept unit. The order is the order the claims are served in when the bot has too few
 enum class Claim : std::uint8_t
 {
-    Quest,  // used up
+    // Used up
+    Order,  // held for a guild order: not the bot's own
+    Quest,
 
     // Held
     Provision,  // food and water only
@@ -77,34 +79,143 @@ enum class Claim : std::uint8_t
     Socket,
     Glyph,
     Token,  // battleground and quest tokens, the tokens saved up for a piece
+    Tool,   // a profession's tool
     NoPlanStacks,
 
     // Used up
     Path,       // the profession plan's materials
     SaleCraft,  // reagents of the queued crafts for sale
     SaleInput,  // what the sale orders use beside the inputs they buy
-    TownRun
+    TownRun,
+
+    GuildBank  // a floor
 };
 
-inline constexpr std::uint32_t CLAIM_KINDS = static_cast<std::uint32_t>(Claim::TownRun) + 1;
+inline constexpr std::uint32_t CLAIM_KINDS = static_cast<std::uint32_t>(Claim::GuildBank) + 1;
 static_assert(CLAIM_KINDS <= 32, "the claims to leave out are a 32 bit mask");
 
-inline constexpr bool IsUsedUp(Claim claim) { return claim == Claim::Quest || claim >= Claim::Path; }
+inline constexpr bool IsFloor(Claim claim) { return claim == Claim::GuildBank; }
+// Used up and served before the held claims
+inline constexpr bool IsServedFirst(Claim claim) { return claim <= Claim::Quest; }
+inline constexpr bool IsUsedUp(Claim claim)
+{
+    return IsServedFirst(claim) || (claim >= Claim::Path && !IsFloor(claim));
+}
+inline constexpr bool IsHeld(Claim claim) { return !IsUsedUp(claim) && !IsFloor(claim); }
 
 // The bit of a claim in Decide's leaveOut
 inline constexpr std::uint32_t MaskOf(Claim claim) { return 1u << static_cast<std::uint32_t>(claim); }
 
-// The kept units no full bag destroys (CN.20, CN.37): what a quest wants, food, water, ammunition, a piece about to be
-// worn, tokens. All other kept units have a price and may go
+// The kept units no full bag destroys (CN.20, CN.37): what a guild order or a quest wants, food, water, ammunition, a
+// piece about to be worn, tokens, one of each tool. All other kept units have a price and may go
 inline constexpr bool IsProtected(Claim claim)
 {
-    return claim == Claim::Quest || claim == Claim::Provision || claim == Claim::Ammo || claim == Claim::Gear ||
-           claim == Claim::Token;
+    return claim == Claim::Order || claim == Claim::Quest || claim == Claim::Provision || claim == Claim::Ammo ||
+           claim == Claim::Gear || claim == Claim::Token || claim == Claim::Tool;
 }
 
 // One kept unit that only the bot's own work brings back and no market prices: a soul shard, a healthstone, a mana gem.
 // A nominal of one gold, above plain junk (a grey misc item sells for less, but for the dearest few)
 inline constexpr std::uint32_t MADE_AGAIN_WORTH = 10000;
+
+// A spare unit of conjured food or water (CN.56): a stack of 20 is worth a silver, above plain junk
+inline constexpr std::uint32_t CONJURED_FOOD_WORTH = 5;
+
+// What an item is by its kind, for full bags
+struct Thing
+{
+    bool hearthstone = false;
+    bool key = false;
+    bool charter = false;         // a guild charter
+    bool bag = false;             // a bag or a quiver the bot does not wear
+    bool ownedQuestItem = false;  // the bot owns it as a quest item
+    bool startsQuest = false;     // a quest the bot can take
+    bool questWants = false;      // the Quest claim has units: the units beyond them may go
+    bool questItem = false;       // by its template
+    bool bookOrQuest = false;     // of the recipe or the quest class
+    bool priced = false;          // a vendor sells it or pays for it
+    bool bound = false;           // it binds
+    bool shard = false;           // a soul shard: those beyond the claim go first (CN.41)
+    bool conjured = false;
+    bool usable = false;
+    bool food = false;             // food or water
+    std::uint32_t potionEach = 0;  // a potion: what a vendor pays for an ordinary one of its strength
+};
+
+struct RoomRules
+{
+    bool untouchable = false;      // no unit of it is ever destroyed
+    bool sellable = false;         // untouchable, but a seller may take the spare units
+    std::uint32_t spareWorth = 0;  // copper a spare unit counts as in full bags; no offer
+
+    bool operator==(RoomRules const&) const = default;
+};
+
+// Full bags take nothing that neither money nor work brings back (CN.20, CN.37). A quest item the bot does not own is
+// an ordinary item, but not a book or a quest item that no vendor prices and that does not bind (CN.57). Any other
+// thing without a price that does not bind stays too, but a buyer may have it; such a potion counts as an ordinary one
+inline constexpr RoomRules RoomRulesOf(Thing const& thing)
+{
+    constexpr RoomRules STAYS{.untouchable = true};
+    constexpr RoomRules STAYS_UNLESS_SOLD{.untouchable = true, .sellable = true};
+
+    if (thing.hearthstone || thing.key || thing.charter)
+        return STAYS;
+    if ((thing.ownedQuestItem || thing.startsQuest) && !thing.questWants)
+        return STAYS;
+    if (thing.bag)
+        return STAYS_UNLESS_SOLD;
+    if (thing.conjured)
+        return {.spareWorth = thing.food && thing.usable ? CONJURED_FOOD_WORTH : 0};
+    if (thing.priced || thing.shard)
+        return {};
+    if (thing.bound)
+        return thing.questItem ? RoomRules{} : STAYS;
+    if (thing.bookOrQuest)
+        return STAYS;
+    if (thing.questItem)
+        return {};
+    return thing.potionEach ? RoomRules{.spareWorth = thing.potionEach} : STAYS_UNLESS_SOLD;
+}
+
+// An ordinary potion: tradable, and a vendor pays for it
+struct PotionPrice
+{
+    std::uint32_t item = 0;
+    std::uint16_t kind = 0;  // what it does
+    std::uint8_t sub = 0;
+    std::int64_t strength = 0;
+    std::uint32_t sellEach = 0;
+    std::uint32_t buyEach = 0;  // what getting one costs
+
+    bool operator==(PotionPrice const&) const = default;
+};
+
+// The ordinary potion that does the same and comes nearest in strength. Of equally near ones the one in the middle of
+// their prices: some vendors' goods cost a trifle, and an engineer's injector a fortune. Null: none does it
+inline PotionPrice const* OrdinaryPotion(std::span<PotionPrice const> potions, std::uint16_t kind, std::uint8_t sub,
+                                         std::int64_t strength)
+{
+    auto const gapOf = [strength](PotionPrice const& potion)
+    { return potion.strength < strength ? strength - potion.strength : potion.strength - strength; };
+
+    std::vector<PotionPrice const*> nearest;
+    for (PotionPrice const& potion : potions)
+    {
+        if (potion.kind != kind || potion.sub != sub)
+            continue;
+        if (!nearest.empty() && gapOf(potion) < gapOf(*nearest.front()))
+            nearest.clear();
+        if (nearest.empty() || gapOf(potion) == gapOf(*nearest.front()))
+            nearest.push_back(&potion);
+    }
+    if (nearest.empty())
+        return nullptr;
+
+    std::sort(nearest.begin(), nearest.end(), [](PotionPrice const* a, PotionPrice const* b)
+              { return std::tuple(a->sellEach, a->item) < std::tuple(b->sellEach, b->item); });
+    return nearest[nearest.size() / 2];
+}
 
 struct Claimed
 {
@@ -146,7 +257,7 @@ struct Input
     std::uint32_t extra = 0;  // units the bot does not have yet: loot, a reward, a lot
     std::span<Claimed const> claims;
     std::array<Offer, 3> offers;  // the plain vendor price, the bot's own belief of a listing, a disenchant
-    bool untouchable = false;     // no unit of it is ever destroyed
+    RoomRules room;
 };
 
 // Kept units with one worth
@@ -168,9 +279,11 @@ struct Answer
     // units, so their parts may add up to more than kept
     std::vector<Claimed> parts;
 
-    Offer best;                 // what a spare unit brings; Outlet::None: nothing
-    std::vector<KeptRun> runs;  // the kept units, each once, in the order the stacks hold them
+    Offer best;                    // what a spare unit brings; Outlet::None: nothing
+    std::uint32_t spareWorth = 0;  // what it counts as in full bags, at least that
+    std::vector<KeptRun> runs;     // the kept units, each once, in the order the stacks hold them
     bool untouchable = false;
+    bool sellable = false;  // untouchable, but the spare units may be sold
 };
 
 // The highest offer, the first of equal ones; an offer of nothing is none
@@ -192,7 +305,9 @@ inline Answer Decide(Input const& in, std::uint32_t leaveOut = 0)
 
     Answer answer;
     answer.best = BestOf(in.offers);
-    answer.untouchable = in.untouchable;
+    answer.spareWorth = std::max(answer.best.copperEach, in.room.spareWorth);
+    answer.untouchable = in.room.untouchable;
+    answer.sellable = in.room.sellable;
     for (Claimed const& claim : in.claims)
         if (claim.units && !(leaveOut & MaskOf(claim.why)))
             answer.parts.push_back(claim);
@@ -210,16 +325,15 @@ inline Answer Decide(Input const& in, std::uint32_t leaveOut = 0)
         part.units = std::min(part.units, left);
         left -= part.units;
         if (part.units)
-            answer.runs.push_back(
-                {part.units, std::max(part.worthEach, answer.best.copperEach), IsProtected(part.why)});
+            answer.runs.push_back({part.units, std::max(part.worthEach, answer.spareWorth), IsProtected(part.why)});
     };
 
-    // The quest's sort first; the held ones share what is left; the other used-up ones follow below
+    // The order's and the quest's first; the held ones share what is left; the other used-up ones follow below
     std::uint32_t largestHeld = 0;
     for (Claimed& part : answer.parts)
-        if (part.why == Claim::Quest)
+        if (IsServedFirst(part.why))
             useUp(part);
-        else if (!IsUsedUp(part.why))
+        else if (IsHeld(part.why))
         {
             part.units = std::min(part.units, left);
             largestHeld = std::max(largestHeld, part.units);
@@ -229,10 +343,10 @@ inline Answer Decide(Input const& in, std::uint32_t leaveOut = 0)
     for (std::uint32_t from = 0; from < largestHeld;)
     {
         std::uint32_t until = largestHeld;
-        KeptRun run{.worthEach = answer.best.copperEach};
+        KeptRun run{.worthEach = answer.spareWorth};
         for (Claimed const& part : answer.parts)
         {
-            if (IsUsedUp(part.why) || part.units <= from)
+            if (!IsHeld(part.why) || part.units <= from)
                 continue;
             until = std::min(until, part.units);
             run.worthEach = std::max(run.worthEach, part.worthEach);
@@ -246,12 +360,28 @@ inline Answer Decide(Input const& in, std::uint32_t leaveOut = 0)
     left -= largestHeld;
 
     for (Claimed& part : answer.parts)
-        if (IsUsedUp(part.why) && part.why != Claim::Quest)
+        if (IsUsedUp(part.why) && !IsServedFirst(part.why))
             useUp(part);
+
+    // A floor adds only what the other claims leave short of it
+    for (Claimed& part : answer.parts)
+        if (IsFloor(part.why))
+        {
+            part.units = std::min(part.units, total);
+            Claimed rest = part;
+            rest.units -= std::min(rest.units, total - left);
+            useUp(rest);
+        }
 
     answer.spare = left;
     answer.kept = total - answer.spare;
     return answer;
+}
+
+// Of so many units in the bags, those a seller or a lister leaves there
+inline std::uint32_t KeptInBags(Answer const& answer, std::uint32_t inBags)
+{
+    return answer.untouchable && !answer.sellable ? inBags : std::min(answer.kept, inBags);
 }
 
 // The kept units over the entry's stacks, in the order they are carried in (bags before bank): the first stacks hold
@@ -299,7 +429,7 @@ inline std::vector<SlotWorth> WorthOfSlots(Answer const& answer, std::span<std::
             if (!runLeft && ++run < answer.runs.size())
                 runLeft = answer.runs[run].units;
         }
-        slot.copper += std::uint64_t{stack - slot.kept} * answer.best.copperEach;
+        slot.copper += std::uint64_t{stack - slot.kept} * answer.spareWorth;
         slots.push_back(slot);
     }
     return slots;

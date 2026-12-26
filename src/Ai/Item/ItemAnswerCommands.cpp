@@ -52,8 +52,9 @@ constexpr std::array<std::string_view, 15> USAGE_WORDS = {"none",  "equip", "rep
                                                           "ah",    "keep",  "vendor",  "ammo",      "bank"};
 
 constexpr std::array<std::string_view, CLAIM_KINDS> CLAIM_WORDS = {
-    "quest",  "provision", "ammo",  "reagent", "pet_food", "potion", "gear",       "gear_later", "recipe",
-    "weapon", "socket",    "glyph", "token",   "no_plan",  "path",   "sale_craft", "sale_input", "town_run"};
+    "order", "quest",      "provision", "ammo",       "reagent",    "pet_food", "potion",
+    "gear",  "gear_later", "recipe",    "weapon",     "socket",     "glyph",    "token",
+    "tool",  "no_plan",    "path",      "sale_craft", "sale_input", "town_run", "guild_bank"};
 
 constexpr std::array<std::string_view, 4> OUTLET_WORDS = {"none", "vendor", "listing", "disenchant"};
 
@@ -66,8 +67,7 @@ std::string_view UsageWord(ItemUsage usage)
 constexpr std::uint32_t FOOD_CATEGORY = 11;
 constexpr std::uint32_t DRINK_CATEGORY = 59;
 
-// What one item's two sides say, for naming a difference. A cause that starts with ask_ is one no decision names: the
-// user's to decide
+// What one item's two sides say, for naming a difference. A difference no decision names is "unknown"
 struct Sides
 {
     ItemTemplate const* proto;
@@ -99,14 +99,21 @@ struct Sides
                (proto->Spells[0].SpellCategory == FOOD_CATEGORY ||
                 (drinks && proto->Spells[0].SpellCategory == DRINK_CATEGORY));
     }
+    bool PricelessPotion() const
+    {
+        return proto->Class == ITEM_CLASS_CONSUMABLE && proto->SubClass == ITEM_SUBCLASS_POTION && !proto->SellPrice &&
+               !proto->BuyPrice;
+    }
 };
 
 // The new side keeps more units than the old
 char const* MoreCause(Sides const& sides)
 {
-    // A tool the old sale sells as a second one: untouchable speaks of destroying, and a seller asks it too
-    if (sides.answer.untouchable && !sides.ClaimsAny())
-        return "ask_duplicate_tool";
+    // The old sale sells every tool the bot's professions do not name
+    if (sides.Claims(Claim::Tool))
+        return "one_tool_CN54";
+    if (sides.Claims(Claim::Order))
+        return "guild_order_CN80";
     if (sides.Claims(Claim::Quest))
         return std::count_if(sides.answer.parts.begin(), sides.answer.parts.end(),
                              [](Claimed const& part) { return part.units != 0; }) > 1
@@ -131,6 +138,8 @@ char const* FewerCause(Sides const& sides, std::string_view bankKeep)
     ItemTemplate const* proto = sides.proto;
     if (proto->ItemId == WarlockShards::ITEM)
         return "shard_CN41";
+    if (sides.facts.Tool)
+        return "one_tool_CN54";
     bool const stocked = sides.Claims(Claim::Provision) || sides.Claims(Claim::Potion) || sides.Claims(Claim::Ammo) ||
                          sides.Claims(Claim::Reagent) || sides.Claims(Claim::PetFood);
     if (stocked)
@@ -139,21 +148,19 @@ char const* FewerCause(Sides const& sides, std::string_view bankKeep)
     if ((bankKeep == "gear_for_level" && sides.usage != ITEM_USAGE_BAD_EQUIP && !sides.Claims(Claim::GearLater)) ||
         (bankKeep == "materials" && proto->Class == ITEM_CLASS_RECIPE && !sides.Claims(Claim::RecipeLater)))
         return "unknown";
+    // A second copy of it: one is claimed
     if (sides.usage == ITEM_USAGE_BAD_EQUIP)
-        return "ask_empty_slot_piece";
+        return sides.Claims(Claim::Gear) ? "empty_slot_piece_CN55" : "unknown";
     // The old side holds it for the auctioneer or the enchanter: a spare unit with that outlet
     if (sides.usage == ITEM_USAGE_AH || sides.usage == ITEM_USAGE_BANK || sides.usage == ITEM_USAGE_DISENCHANT)
         return "spare_for_outlet_CN23";
     if (sides.Claims(Claim::Path) || sides.Claims(Claim::Quest) || sides.Claims(Claim::NoPlanStacks) ||
         (sides.Material() && sides.hasPath))
         return "not_in_plan_CN22";
-    // CN.37 values a conjured thing at the cast; the new side gives food and water no worth
     if (sides.ConjuredProvision())
-        return "ask_conjured_provision";
+        return "conjured_food_CN56";
     if (proto->IsConjuredConsumable())
         return "conjured_no_use_CN37";
-    if (!proto->SellPrice && !proto->BuyPrice && !sides.ClaimsAny())
-        return "ask_no_vendor_price";
     if (sides.usage == ITEM_USAGE_NONE && !sides.ClaimsAny())
         return "no_use_is_spare_CN20";
     return "unknown";
@@ -167,19 +174,24 @@ char const* UntouchableCause(Sides const& sides, bool oldStays)
     if (oldStays)
     {
         if (sides.ConjuredProvision())
-            return "ask_conjured_provision";
+            return "conjured_food_CN56";
         if (sides.facts.Conjured)
             return "conjured_CN37";
+        if (sides.facts.Tool)
+            return "one_tool_CN54";
         if (sides.usage == ITEM_USAGE_BAD_EQUIP)
-            return "ask_empty_slot_piece";
+            return "unknown";
+        if (sides.PricelessPotion())
+            return "priceless_potion_CN57";
         // The old code keeps all no vendor pays for; CN.37 only what neither money nor work brings back
         if (!sides.proto->SellPrice)
-            return sides.proto->BuyPrice ? "money_brings_back_CN37" : "ask_no_vendor_price";
+            return sides.proto->BuyPrice ? "money_brings_back_CN37" : "unknown";
         return "price_not_priceless_CN20";
     }
     if (sides.answer.untouchable)
-        return "short_list_CN37";
-    for (Claim why : {Claim::Quest, Claim::Provision, Claim::Ammo, Claim::Gear, Claim::Token})
+        return sides.proto->Class == ITEM_CLASS_QUEST || sides.proto->Class == ITEM_CLASS_RECIPE ? "priceless_CN57"
+                                                                                                 : "short_list_CN37";
+    for (Claim why : {Claim::Order, Claim::Quest, Claim::Provision, Claim::Ammo, Claim::Gear, Claim::Token})
         if (sides.Claims(why))
             return "protected_claim_CN20";
     return "unknown";
@@ -293,8 +305,7 @@ bool HandleAnswerCommand(ChatHandler* handler, char const* args)
         std::vector<std::uint32_t> counts;
         for (Item const* item : reading.stacks)
             counts.push_back(item->GetCount());
-        // An untouchable item counts as spare without a claim (a tool): a seller asks untouchable too
-        std::uint32_t const newKept = answer.untouchable ? reading.held.bags : std::min(answer.kept, reading.held.bags);
+        std::uint32_t const newKept = KeptInBags(answer, reading.held.bags);
         std::uint32_t oldSold = 0;
         for (Item const* item : reading.stacks)
             if (auto const found = sold.find(item); found != sold.end())

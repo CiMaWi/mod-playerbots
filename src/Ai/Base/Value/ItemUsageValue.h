@@ -68,8 +68,10 @@ public:
     bool KeepsByCount(ItemTemplate const* proto, SkillPath::Path const* path);
 
 protected:
-    // asKnown: a spell the bot is taken to know (CanUseKnowing)
-    ItemUsage QueryItemUsageForEquip(ItemTemplate const* proto, int32 randomPropertyId = 0, uint32 asKnown = 0);
+    // asKnown: a spell the bot is taken to know (CanUseKnowing). copies: set, when the piece is to be worn, to how many
+    // equal ones the bot would wear at once
+    ItemUsage QueryItemUsageForEquip(ItemTemplate const* proto, int32 randomPropertyId = 0, uint32 asKnown = 0,
+                                     uint32* copies = nullptr);
     ItemUsage QueryItemUsageForAmmo(ItemTemplate const* proto);
     ItemUsage QueryItemUsageForQuiver(ItemTemplate const* proto);
     ParsedItemUsage GetItemIdFromQualifier();
@@ -138,6 +140,8 @@ public:
     }
 
     ItemUsage Calculate() override;
+    // Of a piece this value answers to wear: how many equal ones the bot would wear at once, 1 or 2
+    uint32 WearableCopies(ItemTemplate const* proto, int32 randomPropertyId);
 
     uint32 asKnown = 0;  // the piece is judged as if the bot knew this spell (CanUseKnowing)
 };
