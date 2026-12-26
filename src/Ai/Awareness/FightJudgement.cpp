@@ -682,6 +682,8 @@ void OnFightOpen(PlayerbotAI* botAI)
         store.lastFlight = AwarenessRules::LastFlight{};
         store.fightMemberCount = 0;
     }
+    else
+        AwarenessRules::OpenInFlight(store.lastFlight, store.fightStartPct);
     store.fightMembersStood = 0;
     // TT25: a fight the bot did not choose has no decision row; the watch gets the fact the scene's word carries,
     // ahead of the judgement's row, so "it attacked me" is said before a "Leaving the fight". A run past says its own

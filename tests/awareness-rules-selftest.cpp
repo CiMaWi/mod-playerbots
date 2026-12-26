@@ -16847,6 +16847,64 @@ void TestLessonLastFlight()
     flightMutant = FlightMutant::None;
 }
 
+// PLAN AX28a: a flight taken at 40 % runs on; the bot heals to `startPct` and the next fight opens in it
+FightLesson LessonOpenedInFlight(float startPct, FlightOutcome end, bool died)
+{
+    LastFlight last;
+    NoteTake(last, 40.0f, 500);
+    OpenInFlight(last, startPct);
+    last.end = end;
+    FightLesson lesson = Lesson(1500, startPct, died ? 0.0f : 35.0f, died);
+    SetFlight(lesson, last);
+    return lesson;
+}
+
+bool HealInFlightCase()
+{
+    bool kept = true;
+    for (FlightOutcome const end : {FlightOutcome::On, FlightOutcome::Reset, FlightOutcome::Bound})
+        for (float const start : {41.0f, 70.0f, 95.0f})
+        {
+            Worth const login;
+            FightLesson const lesson = LessonOpenedInFlight(start, end, false);
+            kept = kept && std::fabs(WorthOf(login) - 2.0) < 1e-9 && SameWorth(Learned(login, lesson), login) &&
+                   !std::strcmp(LessonWord(lesson, false, false, false), "fled");
+        }
+    return kept;
+}
+
+bool TeleportTrailCase()
+{
+    auto const left = [](bool elsewhere, float yards)
+    {
+        Trail trail;
+        for (int i = 0; i < 4; ++i)
+            KeepOnTrail(trail, 0, 10.0f * static_cast<float>(i), 0.0f, static_cast<std::uint32_t>(i));
+        TrailAtTeleport(trail, elsewhere, yards);
+        return static_cast<int>(trail.count);
+    };
+    return left(true, 0.0f) == 0 && left(false, 900.0f) == 0 && left(false, 31.0f) == 0 && left(false, 20.0f) == 4;
+}
+
+void TestAx28aFlight()
+{
+    Check(HealInFlightCase(), "opened in a flight: a heal between the two fights is no loss, the worth stays 2.00");
+    FightLesson retaken = LessonOpenedInFlight(95.0f, FlightOutcome::Turned, false);
+    LastFlight again;
+    NoteTake(again, 40.0f, 500);
+    OpenInFlight(again, 95.0f);
+    NoteTake(again, 55.0f, 500);
+    again.end = FlightOutcome::Reset;
+    SetFlight(retaken, again);
+    Check(std::fabs(LossCost(retaken) - 0.4) < 1e-6, "opened in a flight: a later take of its own is its cost");
+    Check(TeleportTrailCase(), "trail: a far and a near teleport empty it, a leap of 20 yd keeps it");
+    flightMutant = FlightMutant::OpenKeepsTake;
+    Check(!HealInFlightCase(), "mutant: the take of the fight before fails its case");
+    flightMutant = FlightMutant::TeleportKeepsTrail;
+    Check(!TeleportTrailCase(), "mutant: a trail kept over a teleport fails its case");
+    flightMutant = FlightMutant::None;
+}
+
 // PLAN AX28b: the ghost keeps its grave, the look's walk begins anew, a rise's begin row waits for the first step
 bool KeptGraveCase()
 {
@@ -18745,6 +18803,7 @@ int main(int argc, char** argv)
     TestFlightClosed();
     TestFlightClosedMutants();
     TestLessonLastFlight();
+    TestAx28aFlight();
     TestMemberFell();
     TestAx28b();
     TestAs65();

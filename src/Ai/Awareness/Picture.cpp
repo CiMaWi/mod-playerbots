@@ -596,8 +596,16 @@ Picture const& Look(PlayerbotAI* botAI) { return Read(botAI, false); }
 
 void Teleported(PlayerbotAI* botAI)
 {
-    if (botAI->awareness)
-        botAI->awareness->built = false;
+    if (!botAI->awareness)
+        return;
+    Store& store = *botAI->awareness;
+    store.built = false;
+    // Before the ack: the bot still stands where it was
+    Player* const bot = botAI->GetBot();
+    bool const elsewhere = bot->IsBeingTeleportedFar();
+    float const yards = elsewhere ? 0.0f : bot->GetExactDist(&bot->GetTeleportDest());
+    AwarenessRules::TrailAtTeleport(store.trail, elsewhere, yards);
+    AwarenessRules::TrailAtTeleport(store.flightTrail, elsewhere, yards);
 }
 
 Picture const& LookNow(PlayerbotAI* botAI)

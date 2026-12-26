@@ -378,9 +378,26 @@ enum class FlightMutant : std::uint8_t
     AgainAnywhere,  // the distance from the takes not asked
     BoundAsReset,   // a flight that ran its full time forbids no other
     FirstTakeKept,  // the lesson reads the fight's first take (NoteTake)
+    // AX28a's wrong rules of a flight's own moment
+    OpenKeepsTake,       // a fight that opens in a flight keeps the take of the fight before (OpenInFlight)
+    TeleportKeepsTrail,  // the trail outlives a teleport on one map (TrailAtTeleport)
 };
 inline FlightMutant flightMutant = FlightMutant::None;
 #endif
+
+// AX28a: a near teleport of at most this many yards is a leap (Blink, 20 yd): the way back still leads on from it
+constexpr float LEAP_YARDS = 30.0f;
+
+// A teleport of the bot, `yards` far on its map or to another place (`elsewhere`): beyond a leap it empties the trail
+inline void TrailAtTeleport(Trail& trail, bool elsewhere, float yards)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::TeleportKeepsTrail)
+        return;
+#endif
+    if (elsewhere || yards > LEAP_YARDS)
+        trail = Trail{};
+}
 
 // AU5b (AU.15): how far a take follows the engine's calls (CallChain): the target's own call at its place (the flight's
 // turn), or every creature the calls can reach (the take)
@@ -1489,6 +1506,17 @@ constexpr void NoteTake(LastFlight& last, float takePct, std::uint32_t still)
     }
     last.taken = true;
     last.end = FlightOutcome::On;
+}
+
+// AX28a: a fight that opens while the flight still runs is fled from its open on: its lesson counts no health lost
+// before it, and none gained between the two fights
+inline void OpenInFlight(LastFlight& last, float startPct)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::OpenKeepsTake)
+        return;
+#endif
+    last.takePct = startPct;
 }
 
 // Whether the fight, now closed, was lost at that flight's take. A death: only when the flight ran until it. Alive: not
