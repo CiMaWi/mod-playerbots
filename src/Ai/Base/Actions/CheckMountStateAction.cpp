@@ -137,11 +137,7 @@ bool CheckMountStateAction::Execute(Event event)
 
     auto const tryMount = [&]
     {
-        auto path = BotTravel::MountPath::None;
-        if (event.getPacket().GetOpcode() == SMSG_FORCE_RUN_SPEED_CHANGE)
-            path = BotTravel::MountPath::Packet;
-        else if (event.GetSource() == "timer")
-            path = BotTravel::MountPath::Timer;
+        auto const path = event.GetSource() == "timer" ? BotTravel::MountPath::Timer : BotTravel::MountPath::None;
         MountRules::Verdict const verdict = AskMountPolicy(bot, botAI, MountRules::Kind::Ground);
         if (!verdict.allowed)
         {
@@ -277,8 +273,8 @@ bool CheckMountStateAction::isUseful()
         return false;
 
     // A mount's cast takes the place of the bot's running cast or channel (a hearthstone, a craft): no mount until it
-    // ends (needs-and-errands-3 NR3c: a sick bot's stone ended interrupted:other in the update it began, when the
-    // speed packet of its dismount ran this action)
+    // ends (needs-and-errands-3 NR3c: a sick bot's stone ended interrupted:other in the update it began, when this
+    // action ran after its dismount)
     if (bot->IsNonMeleeSpellCast(false, false, true))
     {
         if (TestProbe::On(botAI->testConstraints))

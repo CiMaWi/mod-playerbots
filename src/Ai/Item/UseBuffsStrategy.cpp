@@ -537,10 +537,13 @@ bool UseNext(Player* bot, ItemUse::BuffState& state, std::uint32_t nowMs)
         ItemUse::Cause cause = ItemUse::Check(bot, request, &engine);
         // WPC36b: the core casts no item mounted; a player's client leaves a ground mount for the use (the hearth's
         // rule, UseHearthStone), in the air that would be a fall. Asked again at once, before a trip mounts again
+        bool gotOff = false;
         if (cause == ItemUse::Cause::Engine && engine == SPELL_FAILED_NOT_MOUNTED && !bot->IsFlying() &&
             !bot->IsInFlight())
         {
             CheckMountStateAction::Dismount(bot, MountRules::How::Item);
+            gotOff = true;
+            engine = 0;
             cause = ItemUse::Check(bot, request, &engine);
         }
         state.triedMs = nowMs;
@@ -557,11 +560,14 @@ bool UseNext(Player* bot, ItemUse::BuffState& state, std::uint32_t nowMs)
                 state.mealMs = nowMs;
             return true;
         }
-        if (Retries(cause))
+        if (ItemUse::StaysQueued(Retries(cause), gotOff))
             return false;
-        // a refusal at Check writes no row: the debug log names the dropped use
-        LOG_DEBUG("playerbots", "[ItemBuff] {} queued use of item {} dropped at check: {}", bot->GetName(), next.entry,
-                  ItemUse::CauseWord(cause));
+        // a refusal at Check writes no row: the debug log names the dropped use and the engine's result
+        LOG_DEBUG("playerbots", "[ItemBuff] {} queued use of item {} dropped at check: {} (engine {}, got off {})",
+                  bot->GetName(), next.entry, ItemUse::CauseWord(cause), engine, gotOff);
+        // the item stays in the bags: a changed signature has the next read pick it again
+        if (gotOff)
+            state.signature = 0;
         state.queue.erase(state.queue.begin());
     }
     return false;

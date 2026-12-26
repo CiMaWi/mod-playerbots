@@ -1243,7 +1243,7 @@ void CheckLootScheduler()
     LootAdapter loot;
     Check(Execute(loot) == Attempt::Prepared && !loot.Moving && loot.Mounted && !loot.State.Pending(),
           "moving mounted preparation consumes one cycle without a request");
-    Check(!loot.MayMount(), "speed packet before the next action observes preparation ownership");
+    Check(!loot.MayMount(), "a mount asked before the next action observes preparation ownership");
     loot.Now += 100;
     Check(Execute(loot) == Attempt::Prepared && !loot.Mounted && !loot.State.Pending() && !loot.MayMount(),
           "ground dismount consumes the next cycle without freeing the timer mount path");
@@ -1256,7 +1256,7 @@ void CheckLootScheduler()
     ++loot.Now;
     loot.State.Observe(loot.Now, false);
     Check(loot.State.Expired && Execute(loot) == Attempt::Failed && !loot.MayMount(),
-          "pre-gate sample latches expiry and prevents action/packet attempts before cleanup");
+          "pre-gate sample latches expiry and prevents mount attempts before cleanup");
     Check(ConsumeExpiry(loot.State, loot) && loot.Deferred == 12 && !loot.CacheValid && !loot.Selected &&
               loot.MayMount() && !loot.Releases && !loot.Requests && !ConsumeExpiry(loot.State, loot),
           "scheduled timeout consumes once, without fabricated loot packets");

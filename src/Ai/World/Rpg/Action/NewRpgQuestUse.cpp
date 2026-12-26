@@ -561,7 +561,7 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
         return FightBeforeUse(data, Planner::QuestExec::NeedsFight(seen) ? creature : blocker, spell && spell->weakPct);
     if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
-    // Off the mount and on with the use in the same step, as at an object: the mount action would mount the bot again
+    // Off the mount and on with the use in the same step, as at an object: the mount action could mount the bot again
     // before the next one
     if (bot->IsMounted())
     {

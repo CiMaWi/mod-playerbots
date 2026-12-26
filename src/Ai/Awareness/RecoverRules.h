@@ -33,7 +33,7 @@ constexpr bool RecoveryOver(RecoverFacts const& facts) { return !facts.resting; 
 constexpr bool Recovering(RecoverFacts const& facts) { return facts.sick || facts.resting; }
 
 // A bot the recovery holds keeps on foot (the mount policy's on-foot fact): mounted it can neither eat nor drink, and
-// the rise's speed change asks for a mount at once (AWL2: every risen bot with a mount rode the recovery's minute out
+// an idle bot mounts again at once after its rise (AWL2: every risen bot with a mount rode the recovery's minute out
 // unfed). A sick bot is not held (upkeep's rest), so the sickness alone keeps none on foot
 constexpr bool KeepsOnFoot(RecoverFacts const& facts) { return !facts.sick && facts.resting; }
 
