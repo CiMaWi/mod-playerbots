@@ -105,11 +105,14 @@ struct PullAsks
     }
 };
 
-PullRules::Input InputOf(PlayerbotAI* botAI, Player* bot, Picture const& picture, std::int16_t slot)
+PullRules::Input InputOf(PlayerbotAI* botAI, Player* bot, Picture const& picture, std::int16_t slot,
+                         Creature const* target)
 {
     PullRules::Input in;
     in.picture = &picture;
     in.target = slot;
+    Position const leash = Awareness::LeashPoint(target);
+    in.leash = {leash.GetPositionX(), leash.GetPositionY(), leash.GetPositionZ()};
     in.way.bot = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
     in.way.speed = std::max(bot->GetSpeed(MOVE_RUN), 1.0f);
     in.callRadius = Awareness::AssistRadius();
@@ -217,7 +220,7 @@ PullRules::Plan Call(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_
         pull.floor = store.way->floor;
     FloorAt(bot, way.bot, pull.floor);
 
-    PullRules::Input in = InputOf(botAI, bot, picture, slot);
+    PullRules::Input in = InputOf(botAI, bot, picture, slot, creature);
     in.way.circles = way.circles;
     in.way.circleCount = way.circleCount;
     in.way.players = way.players;
@@ -354,7 +357,7 @@ void AnswerPull(PlayerbotAI* botAI, std::uint64_t target, AwarenessRules::Target
         Seen const& seen = picture.units[slot];
         if (Tell(bot, picture, seen, botAI->steering ? botAI->steering->pull.get() : nullptr, answer))
             return;
-        PullRules::Input const in = InputOf(botAI, bot, picture, slot);
+        PullRules::Input const in = InputOf(botAI, bot, picture, slot, creature);
         PullAsks const asks{bot, picture, creature, nullptr, Awareness::Hidden(bot)};
         if (!PullRules::Ahead(in, asks).Found())
             return;

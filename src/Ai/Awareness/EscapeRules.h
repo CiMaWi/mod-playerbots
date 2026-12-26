@@ -143,7 +143,7 @@ struct FightUnit
     std::int16_t levelDiff = 0;
     Rank rank = Rank::Normal;
     float healthPct = 100.0f;
-    float homeX = 0.0f;  // its home, the centre of its leash
+    float homeX = 0.0f;  // the centre of its leash (Awareness::LeashPoint)
     float homeY = 0.0f;
     float x = 0.0f;  // its place (AS11b: the forecast's lead from its home)
     float y = 0.0f;

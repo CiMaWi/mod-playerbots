@@ -40,6 +40,7 @@
 #include "CombatTarget.h"
 #include "ControlStrategy.h"
 #include "Creature.h"
+#include "CreatureFacts.h"
 #include "EnemyPicture.h"
 #include "EngineRules.h"
 #include "EventLog.h"
@@ -660,12 +661,6 @@ float AllowedSpeed(Unit const* unit, bool bySpline)
     return SteeringRules::AllowedSpeed(in);
 }
 
-bool CastsByClass(std::uint8_t playerClass)
-{
-    return playerClass == CLASS_HUNTER || playerClass == CLASS_MAGE || playerClass == CLASS_PRIEST ||
-           playerClass == CLASS_WARLOCK || playerClass == CLASS_DRUID || playerClass == CLASS_SHAMAN;
-}
-
 // One grid visit of the near radius: enemies, and the units an entry names (§3); the nearest UNITS_MAX are kept
 struct NearWorker
 {
@@ -821,8 +816,10 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit, SteeringRules::WayHeights 
     bool const npc = creature && !pet;
     seen.player = player != nullptr;
     seen.id = unit->GetGUID().GetRawValue();
-    seen.side =
-        !unit->IsHostileTo(bot) && unit->IsFriendlyTo(bot) ? SteeringRules::Side::Ally : SteeringRules::Side::Enemy;
+    bool const hostile = unit->IsHostileTo(bot);
+    // A neutral unit is here because it fights the bot's side or an entry names it: an enemy to this layer
+    seen.side = Awareness::SideOf(bot, unit, hostile) == AwarenessRules::Side::Ally ? SteeringRules::Side::Ally
+                                                                                    : SteeringRules::Side::Enemy;
     seen.x = unit->GetPositionX();
     seen.y = unit->GetPositionY();
     seen.z = unit->GetPositionZ();
@@ -863,35 +860,22 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit, SteeringRules::WayHeights 
     else if (unit->IsInCombat() && victim)
         seen.state = victim == bot ? SteeringRules::UnitState::FightsBot : SteeringRules::UnitState::FightsOther;
 
-    // The engine's proximity aggro (Creature::CanStartAttack), as the first plan reads it (AwarenessInternal.h, Worker)
-    if (npc && !bot->IsImmuneToNPC() && unit->IsHostileTo(bot) && creature->HasReactState(REACT_AGGRESSIVE) &&
-        !creature->IsCivilian() && !creature->IsImmuneToPC())
-        seen.aggroReach = creature->GetAggroRange(bot) + creature->m_CombatDistance;
+    // None for a neutral creature, whatever it fights: it attacks nobody on sight
+    if (npc && hostile && !bot->IsImmuneToNPC())
+        seen.aggroReach = Awareness::AggroReach(creature, bot);
     // Where its chase ends (ChaseMovementGenerator: both hitboxes plus contact), inside its strike reach
     seen.closesTo = unit->GetCombatReach() + bot->GetCombatReach() + CONTACT_DISTANCE;
-    // AS28 (S1): a creature by the engine's range mode (Awareness::CastingOf), a player by class, a pet by its mana
-    seen.attacksFromRange = player ? CastsByClass(player->getClass())
-                            : npc  ? Awareness::CastingOf(creature).casts
-                                   : unit->GetMaxPower(POWER_MANA) > 0;
+    seen.attacksFromRange = player ? Awareness::AttacksFromRangeByClass(player->getClass())
+                                   : Awareness::FightsFromRange(unit, npc ? creature : nullptr);
 
-    // Home (§4): the idle generator's reset point (a patroller: where it left its path), else the home position
-    seen.homeX = seen.x;
-    seen.homeY = seen.y;
+    // Home (§4): where it runs when it gives up
+    Position const leash = Awareness::LeashPoint(unit);
+    seen.homeX = leash.GetPositionX();
+    seen.homeY = leash.GetPositionY();
+    // The band, and the height to the keep-out's anchor where the bot stands or will within the keep-out's radius
+    // (AT2a3)
     if (npc)
-    {
-        float x = 0.0f, y = 0.0f, z = 0.0f, o = 0.0f;
-        MovementGenerator* idle = creature->GetMotionMaster()->GetMotionSlot(MOTION_SLOT_IDLE);
-        if (!idle || !idle->GetResetPosition(x, y, z))
-            creature->GetHomePosition(x, y, z, o);
-        seen.homeX = x;
-        seen.homeY = y;
-    }
-    // AT1b (AT.5): the engine's height band (Creature::CanStartAttack: 3 yd and the combat distance between the two
-    // bodies' edges, WorldObject::GetDistanceZ), none for a flyer, and the height to the keep-out's anchor where the
-    // bot stands or will within the keep-out's radius (AT2a3)
-    if (npc && !creature->CanFly())
-        seen.bandYards =
-            CREATURE_Z_ATTACK_RANGE + creature->m_CombatDistance + creature->GetObjectSize() + bot->GetObjectSize();
+        seen.bandYards = Awareness::HeightBand(creature, bot);
     // WP67a: the bot fights nobody while a player has a reach (ThreatsNow), so one that has it selected fights it not
     if (threatReach > 0.0f)
     {
@@ -6569,5 +6553,4 @@ bool HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view re
                              std::string(rest), bot->GetName());
     return true;
 }
-SteeringRules::Unit DescribedForFacts(Player* bot, Unit* unit) { return Describe(bot, unit, HeightsNow(bot), 0.0f); }
 }  // namespace Steering

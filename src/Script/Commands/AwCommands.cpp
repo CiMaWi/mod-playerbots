@@ -29,7 +29,6 @@ public:
         // what stands around any bot, players of the other faction too, so they are for game masters
         static ChatCommandTable playerbotsAwCommandTable = {
             {"look", HandleAwLookCommand, SEC_GAMEMASTER, Console::Yes},
-            {"facts", HandleAwFactsCommand, SEC_GAMEMASTER, Console::Yes},
             {"check", HandleAwCheckCommand, SEC_GAMEMASTER, Console::Yes},
             {"stats", HandleAwStatsCommand, SEC_PLAYER, Console::Yes},
             {"judge", HandleAwJudgeCommand, SEC_GAMEMASTER, Console::Yes},
@@ -60,13 +59,6 @@ public:
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         return botAI && Awareness::HandleLookCommand(handler, botAI, std::string_view(rest));
-    }
-
-    // CN23a, until its last commit: the picture's and the steering layer's facts of the bot's zone compared
-    static bool HandleAwFactsCommand(ChatHandler* handler, PlayerIdentifier target)
-    {
-        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
-        return botAI && Awareness::HandleFactsCommand(handler, botAI);
     }
 
     // `playerbots aw check <bot> <wants>`: a test's verdict on the picture (FIXTURE check line), the listing to the log

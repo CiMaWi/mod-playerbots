@@ -297,9 +297,6 @@ bool HandleJudgeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vi
 // `playerbots aw safe <bot> <radius> [expect=<word,..>]`: the safe-point search around the bot; the words found, none,
 // clear, reached
 bool HandleSafeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest);
-// CN23a, until its last commit: `playerbots aw facts <bot>`: every creature and player of the bot's zone described by
-// the picture and by the steering layer, the differences counted by cause, to the log
-bool HandleFactsCommand(ChatHandler* handler, PlayerbotAI* botAI);
 // `playerbots aw stats`: the counters since the server started
 bool HandleStatsCommand(ChatHandler* handler);
 // Known danger (AW36b, INTERFACE.md §4.3): the ground at a place for a bot of this level and side, by the world data

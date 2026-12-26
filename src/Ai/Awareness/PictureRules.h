@@ -319,7 +319,7 @@ struct Seen
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
-    float homeX = 0.0f;  // a creature's home
+    float homeX = 0.0f;  // a creature's spawn: where it will be (its leash: Awareness::LeashPoint)
     float homeY = 0.0f;
     float homeZ = 0.0f;
     // A creature's aggro reach against this bot, 0 when it would not attack. World PvP WP66: the reach of an enemy
