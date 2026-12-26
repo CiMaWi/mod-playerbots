@@ -4548,93 +4548,34 @@ bool BGTactics::IsLockedInsideKeep()
     if (!IsInsideKeep())
         return false;
 
-    GuidVector closeObjects;
-    closeObjects = *context->GetValue<GuidVector>("nearest game objects no los");
-    if (closeObjects.empty())
-        return moveToStart(true);
-
-    GameObject* closestPortal = nullptr;
-    float closestDistance = 100.0f;
-    bool gateLock = false;
-
-    // check inner gates status
-    // ALLIANCE
-    if (bot->GetTeamId() == TEAM_ALLIANCE)
-    {
-        if (GameObject* go = bg->GetBGObject(BG_IC_GO_DOODAD_PORTCULLISACTIVE02))
-        {
-            if (go->isSpawned())
-            {
-                gateLock = go->getLootState() != GO_ACTIVATED;
-            }
-            else
-            {
-                gateLock = false;
-            }
-        }
-    }
-    // HORDE
-    if (bot->GetTeamId() == TEAM_HORDE)
-    {
-        if (GameObject* go = bg->GetBGObject(BG_IC_GO_HORDE_KEEP_PORTCULLIS))
-        {
-            if (go->isSpawned())
-            {
-                gateLock = go->getLootState() != GO_ACTIVATED;
-            }
-            else
-            {
-                gateLock = false;
-            }
-        }
-    }
-
-    for (ObjectGuid const& guid : closeObjects)
-    {
-        GameObject* go = botAI->GetGameObject(guid);
-        if (!go)
-            continue;
-
-        // ALLIANCE
-        // get closest portal
-        if (bot->GetTeamId() == TEAM_ALLIANCE && go->GetEntry() == GO_TELEPORTER_4)
-        {
-            float tempDist = ServerFacade::instance().GetDistance2d(bot, go->GetPositionX(), go->GetPositionY());
-
-            if (ServerFacade::instance().IsDistanceLessThan(tempDist, closestDistance))
-            {
-                closestDistance = tempDist;
-                closestPortal = go;
-            }
-        }
-
-        // HORDE
-        // get closest portal
-        if (bot->GetTeamId() == TEAM_HORDE && go->GetEntry() == GO_TELEPORTER_2)
-        {
-            float tempDist = ServerFacade::instance().GetDistance2d(bot, go->GetPositionX(), go->GetPositionY());
-
-            if (ServerFacade::instance().IsDistanceLessThan(tempDist, closestDistance))
-            {
-                closestDistance = tempDist;
-                closestPortal = go;
-            }
-        }
-    }
-
-    // portal not found, move closer
-    if (gateLock && !closestPortal)
-        return moveToStart(true);
-
-    // portal not found, move closer
-    if (!gateLock && !closestPortal)
-        return moveToStart(true);
-
-    // nothing found, allow move through
-    if (!gateLock || !closestPortal)
+    bool const isAlliance = bot->GetTeamId() == TEAM_ALLIANCE;
+    GameObject const* const inner =
+        bg->GetBGObject(isAlliance ? BG_IC_GO_DOODAD_PORTCULLISACTIVE02 : BG_IC_GO_HORDE_KEEP_PORTCULLIS);
+    if (!inner || !inner->isSpawned() || inner->getLootState() == GO_ACTIVATED)
         return false;
 
-    return TakePortal(closestPortal);
+    PositionInfo const goal = AI_VALUE(PositionMap&, "position")["bg objective"];
+    if (!goal.isSet())
+        return false;
+
+    // The Alliance's third portal is left out: none of the fixed ways begins where it leads
+    using BgSide::Isle::WayOut;
+    constexpr std::array<uint32, 2> alliancePortals = {BG_IC_GO_TELEPORTER_4_1, BG_IC_GO_TELEPORTER_4_2};
+    constexpr std::array<WayOut, 2> allianceWays = {{{{397.1f, -859.4f}, {1053, 496, 652, 647, 361}},
+                                                     {{323.5f, -888.4f}, {1194, 432, 758, 653, 491}}}};
+    constexpr std::array<uint32, 3> hordePortals = {BG_IC_GO_TELEPORTER_2_1, BG_IC_GO_TELEPORTER_2_2,
+                                                    BG_IC_GO_TELEPORTER_2_3};
+    constexpr std::array<WayOut, 3> hordeWays = {{{{1233.3f, -844.5f}, {484, 1307, 773, 670, 517}},
+                                                  {{1235.5f, -683.9f}, {293, 1315, 692, 806, 503}},
+                                                  {{1158.8f, -746.2f}, {429, 1180, 654, 658, 370}}}};
+    std::span<uint32 const> const portals =
+        isAlliance ? std::span<uint32 const>(alliancePortals) : std::span<uint32 const>(hordePortals);
+    std::span<WayOut const> const ways =
+        isAlliance ? std::span<WayOut const>(allianceWays) : std::span<WayOut const>(hordeWays);
+    size_t const best =
+        BgSide::Isle::BestWayOut(ways, {bot->GetPositionX(), bot->GetPositionY()}, {goal.x, goal.y});
+    GameObject* const portal = bg->GetBGObject(portals[best]);
+    return portal ? TakePortal(portal) : moveToStart(true);
 }
 
 bool ArenaTactics::Execute(Event /*event*/)
