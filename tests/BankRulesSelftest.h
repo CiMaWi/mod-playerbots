@@ -2601,6 +2601,8 @@ struct ClaimTally
     uint32_t claimChanged = 0;
     uint32_t answerDiffers = 0;
     uint32_t undone = 0;
+    uint32_t unlisted = 0;  // stock in the bags of which the auction visit would list nothing
+    uint32_t oversold = 0;  // listings that leave fewer units than the path uses
     uint32_t deposits = 0;
     uint32_t withdrawals = 0;
     std::string first;  // the first violation's input
@@ -2616,7 +2618,34 @@ inline void ShareAsBefore(EntryUse const& now, uint32_t entry, std::vector<BankI
     ShareEntry(use, entry, bags, bank);
 }
 
-inline ClaimTally ClaimSearch(uint32_t seed, bool before)
+// The auction visit's units of each bag stack (ListUnits), over the bags alone. bankCounts: PathUnitsInBags; false, the
+// control: the path's whole use of the bags
+inline std::vector<BankItemIn> ListedOf(EntryUse const& use, BankIn const& now, bool bankCounts)
+{
+    uint32_t inBank = 0;
+    for (BankItemIn const& item : now.bank)
+        inBank += item.item.count;
+    uint32_t const used = bankCounts ? PathUnitsInBags(use, inBank) : use.path;
+    std::vector<BankItemIn> bags = now.bags;
+    std::vector<BankItemIn> none;
+    for (BankItemIn& item : bags)
+    {
+        uint32_t const count = item.item.count;
+        uint32_t const guid = item.item.itemGuid;
+        uint32_t const entry = item.item.entry;
+        item.item = KeepItemIn();
+        item.item.count = count;
+        item.item.itemGuid = guid;
+        item.item.entry = entry;
+        item.item.materialUsed = used;
+        item.item.marked = std::max(use.marked, use.order ? use.order + used : 0);
+    }
+    ClaimPathUnits(bags, none);
+    ClaimMarkedUnits(bags, none);
+    return bags;
+}
+
+inline ClaimTally ClaimSearch(uint32_t seed, bool before, bool bankCounts = true)
 {
     constexpr uint32_t MATERIAL = 2840;
     uint32_t state = seed;
@@ -2714,6 +2743,23 @@ inline ClaimTally ClaimSearch(uint32_t seed, bool before)
                 count(tally.answerDiffers, "not the answer's units");
         }
 
+        {
+            BankIn const now = read(in);
+            std::vector<BankItemIn> const listed = ListedOf(use, now, bankCounts);
+            uint32_t sold = 0;
+            for (std::size_t i = 0; i < listed.size(); ++i)
+            {
+                KeepAnswer const answer = DecideKeep(now.bags[i].item, now.bot);
+                if (!answer.keeps || std::string_view(answer.provider) != AUCTION_STOCK_PROVIDER)
+                    continue;
+                sold += StockUnits(listed[i].item);
+                if (!StockUnits(listed[i].item))
+                    count(tally.unlisted, "stock not listed");
+            }
+            if (sold && total - sold < use.path)
+                count(tally.oversold, "the path's units listed");
+        }
+
         uint32_t const wantedInBags = std::min(unitsIn(in.bags), use.order + use.quest);
         std::vector<uint32_t> lastIn;
         std::vector<uint32_t> lastOut;
@@ -2766,7 +2812,9 @@ inline std::string DescribeTally(ClaimTally const& tally)
            std::to_string(tally.bothWays) + " visits both ways, " + std::to_string(tally.questLost) +
            " with wanted units put in, " + std::to_string(tally.claimChanged) + " claims changed, " +
            std::to_string(tally.answerDiffers) + " unlike the answer, " + std::to_string(tally.undone) +
-           " undone by the next" + (tally.first.empty() ? "" : "; first: " + tally.first);
+           " undone by the next, " + std::to_string(tally.unlisted) + " stock stacks not listed, " +
+           std::to_string(tally.oversold) + " listings into the path's units" +
+           (tally.first.empty() ? "" : "; first: " + tally.first);
 }
 
 // Thirty bars of a material that waits for its skill, in one bag stack of 20 and one of 10, a quest that wants 12: the
@@ -2809,6 +2857,10 @@ inline void CheckClaimSearch(Checker& checker, uint32_t seed)
                   "CN20f1 search: what an order or a quest wants stays carried; no move changes the claims");
     checker.Check(control.bothWays && control.questLost && control.undone,
                   "CN20f1 search: control: the reader before does all three (caught)");
+    checker.Check(!tally.unlisted && !tally.oversold,
+                  "CN20f1 search: the visit lists units of every stock stack in the bags, none the path uses");
+    checker.Check(ClaimSearch(seed, false, false).unlisted > 0,
+                  "CN20f1 search: control: a listing blind to the bank's units holds such stock back (caught)");
 }
 }  // namespace BankSelftestDetail
 

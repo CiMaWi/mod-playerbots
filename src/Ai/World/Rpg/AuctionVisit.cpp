@@ -56,6 +56,7 @@
 #include "GuildOrderAsk.h"
 #include "GuildOrderBoard.h"
 #include "Item.h"
+#include "ItemAnswerLive.h"
 #include "ItemUsageValue.h"
 #include "Log.h"
 #include "MailVisit.h"
@@ -672,7 +673,8 @@ bool CutRunCasts(PlayerbotAI* botAI, Player* bot, uint32 entry)
 
 // The units of a bag stack the visit lists (StockUnits): those beyond its claim of the kept skill path's use, claimed
 // over the entry's plain bag stacks as the keeps claim them (ClaimPathUnits), the stacks the visit already tried first;
-// the whole stack of an entry the path does not use (auction house WA7b). Read now, so a stack a craft used since the
+// the whole stack of an entry the path does not use (auction house WA7b). The bank's units count for a material that
+// waits for its skill, as the bank rule shares it out (PathUnitsInBags). Read now, so a stack a craft used since the
 // keeps' refresh never gives up the path's units. The town run's units (TownRunUnits) are claimed the same way, the
 // larger of the two claims; the units the queued sale crafts take come on top (SaleCraftUnits), and those the visit's
 // sale orders would take beside the inputs they buy (EC40b, SaleInputs::HeldUnits). What came from the guild bank is
@@ -681,13 +683,25 @@ uint32 ListUnits(PlayerbotAI* botAI, Item const* item, std::vector<uint32> const
 {
     SkillPath::Path const* const path = Planner::KeptPath(botAI);
     SkillPath::Material const* const material = path ? SkillPath::MaterialOf(*path, item->GetEntry()) : nullptr;
+    Player const* const bot = botAI->GetBot();
+    uint32 const guid = bot->GetGUID().GetCounter();
+    EntryUse use;
+    use.order = Guilds::HeldForOrders(guid, item->GetEntry());
+    if (material)
+    {
+        use.path = material->used;
+        use.pathWaits = bot->GetSkillValue(material->skill) < material->dueSkill;
+        for (ItemAnswer::Claimed const& claim : ItemAnswer::LiveReader::OwedOf(botAI, item->GetEntry()))
+            if (claim.why == ItemAnswer::Claim::Quest)
+                use.quest = claim.units;
+    }
+    uint32 const inBank = bot->GetItemCount(item->GetEntry(), true) - bot->GetItemCount(item->GetEntry(), false);
     uint32 const used =
-        std::max<uint32>(material ? material->used : 0, TownRunUnits(botAI->bankMail.townRun, item->GetEntry())) +
+        std::max<uint32>(PathUnitsInBags(use, inBank), TownRunUnits(botAI->bankMail.townRun, item->GetEntry())) +
         Planner::SaleCraftUnits(path, item->GetEntry()) +
         SaleInputs::HeldUnits(botAI->bankMail.saleRun, item->GetEntry());
-    uint32 const guid = botAI->GetBot()->GetGUID().GetCounter();
-    uint32 const marked = std::max(GuildBankStore::Marked(guid, item->GetEntry()),
-                                   GuildOrderRules::OrderKeep(Guilds::HeldForOrders(guid, item->GetEntry()), used));
+    uint32 const marked =
+        std::max(GuildBankStore::Marked(guid, item->GetEntry()), GuildOrderRules::OrderKeep(use.order, used));
     std::vector<BankItemIn> bags;
     std::vector<BankItemIn> bank;
     FirstBagItem(botAI->GetBot(),

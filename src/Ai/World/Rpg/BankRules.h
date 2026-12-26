@@ -933,6 +933,15 @@ inline void ShareEntry(EntryUse const& use, uint32_t entry, std::vector<BankItem
     }
 }
 
+// Of the path's units, those the bags must hold beside the bank's, for whoever takes units out of the bags alone (the
+// listing). What waits for its skill may lie in the bank (ShareEntry claims it there), but for a quest's part
+inline uint32_t PathUnitsInBags(EntryUse const& use, uint32_t inBank)
+{
+    if (!use.pathWaits || use.order)
+        return use.path;
+    return std::max(use.path - std::min(use.path, inBank), std::min(use.quest, use.path));
+}
+
 // The auction visit's own sharing (ListUnits). A skill path's units are kept once per entry (NR19). Every stack of a
 // material comes in with the path's whole use in `units` and leaves with its claim: in the order the stacks are carried
 // in, min(count, use - claimed so far). tried: the stacks an auction visit already looked at claim first, in that
