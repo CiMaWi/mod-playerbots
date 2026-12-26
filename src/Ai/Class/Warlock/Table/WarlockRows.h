@@ -72,6 +72,9 @@ inline constexpr auto ShardRows = spec::Rows(spec::Recover("create soul shard", 
 // Rotation, at its head: Howl of Terror as soon as a melee player stands on the bot (class matchups VM5)
 inline constexpr auto DuelRows = spec::Rows(spec::Spender("howl of terror").When(spec::FearableOnMe(Style::Melee)));
 
+// Move, at its head: a neighbour of the target is held before the fight begins (awareness-5 AX7d2, AX7d3)
+inline constexpr auto HoldFirstRows = spec::Rows(spec::ReachHold(), spec::HoldFirst("banish on cc"));
+
 // The hold: Banish, then Fear on the hold's target
 inline constexpr auto CcRows = spec::Rows(spec::Control("banish on cc"), spec::Control("fear on cc"));
 

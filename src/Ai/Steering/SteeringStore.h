@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 #include "BlockedWayTypes.h"
 #include "FightPlaceRules.h"
@@ -85,15 +86,16 @@ struct Store
     // this one with the yards it reached; wobbles seen and their rows (at most one a WOBBLE_ROW_GAP_MS)
     std::uint8_t moveA = SteeringRules::NO_MOVE_YET;
     std::uint8_t moveB = SteeringRules::NO_MOVE_YET;
-    std::uint32_t refusedBefore = 0;
-    std::uint32_t refusedNow = 0;
+    SteeringRules::DirectionSet refusedBefore;
+    SteeringRules::DirectionSet refusedNow;
     std::array<float, SteeringRules::DIRECTIONS> reached{};
     std::uint32_t wobbles = 0;
     std::uint32_t wobbleRows = 0;
     std::uint32_t wobbleRowMs = 0;
-    // The commitment (AV.13): how long this bot keeps a heading (SteeringRules::CommitMs); its quick back and forth
-    // since `begin`, the `end` row's id; how long a within of the test source was broken, by its rank
-    std::uint32_t commitMs = 0;
+    // The commitment (AV.13): how long `steer ... keep` has the bot keep a heading (none: its skill's time, KeepsMs in
+    // Steering.cpp); its quick back and forth since `begin`, the `end` row's id; how long a within of the test source
+    // was broken, by its rank
+    std::optional<std::uint32_t> commitMs;
     SteeringRules::QuickTurns quick;
     std::array<std::uint32_t, SteeringRules::RANKS_MAX> testBrokenMs{};
     float walkedYards = 0.0f;  // the test print's reading: the way walked between steps, and the time spent moving
@@ -137,6 +139,9 @@ struct Store
     std::uint32_t holdLookMs = 0;
     std::uint32_t blockedMs = 0;
     WayRoundRules::Spot blockedEnd;  // where the walk that gave up went (TakeBlocked's `end`)
+    // Planner PQ9: when the walk last attacked a creature for its way (0: never) and where that walk went (WayHeldOf)
+    std::uint32_t foughtMs = 0;
+    WayRoundRules::Spot foughtEnd;
     SteeringRules::WalkChosen chosen;
     std::uint64_t walkAttack = 0;
     SteeringRules::RefusedRows walkRefused;  // AT2a: the refused attacks' rows written
@@ -198,6 +203,7 @@ struct Store
     std::uint32_t kiteFromMs = 0;
     bool kiteWalks = false;
     bool kiteChannel = false;
+    FightPlaceRules::SlowFlight slowFlight;  // AX20
     // VP4: the enemy the bot keeps out of (0: none) and whether an enemy player that can hurt it is in the fight, as
     // last asked for the target then selected (BackEnemy)
     struct BackAnswer
@@ -223,6 +229,11 @@ struct Store
     std::uint32_t fightSightMs = 0;
     FightPlaceRules::Why fightWhy = FightPlaceRules::Why::Ended;
     std::uint64_t fightWhyAnchor = 0;
+    // AX16: the rows' bits: on at the last step and since, and held by an entry of that step
+    std::uint8_t fightStepped = 0;
+    std::uint8_t fightHeld = 0;
+    // AX5: the why last written as a `Steer fight` row (none since the source armed)
+    std::optional<FightPlaceRules::Why> fightToldWhy;
     // AU60a: when the cast check last refused an interrupt of the bot's because the bot stood closer than the spell's
     // least range (FightBack's needsDistance, TOO_CLOSE_MS)
     bool fightTooClose = false;
@@ -233,6 +244,9 @@ struct Store
     // stop of the layer's was stopped by other code)
     bool fightPath = false;
     bool fightPathing = false;
+    // AX16: the path leads to the place's or the back row's point; when such a point was last sought (0: never)
+    bool fightRowPath = false;
+    std::uint32_t fightRowWayMs = 0;
     float fightPathX = 0.0f;
     float fightPathY = 0.0f;
     std::uint8_t fightForeignType = 0;

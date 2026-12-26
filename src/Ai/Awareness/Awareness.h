@@ -48,6 +48,28 @@ struct DeadMemo;
 struct Store;
 struct WalkStart;
 
+// Logic cost LH11: who asks for the picture, for the row of a rebuild (Picture.cpp Fill). The walk's own functions set
+// it while they run; every other read is the engine's
+enum class Asker : std::uint8_t
+{
+    Engine,
+    Walk,
+    Marking
+};
+inline thread_local Asker asker = Asker::Engine;
+
+class AskedBy
+{
+public:
+    explicit AskedBy(Asker who) : _before(asker) { asker = who; }
+    ~AskedBy() { asker = _before; }
+    AskedBy(AskedBy const&) = delete;
+    AskedBy& operator=(AskedBy const&) = delete;
+
+private:
+    Asker _before;
+};
+
 // AS28 (S1, AS.43): how a creature fights, as a player who knows the zone has learned it: whether the engine keeps it
 // at a spell's range (its SmartAI script's main or combat-move spell, else a combat distance; a C++-scripted creature
 // by its mana) and that range as its strike reach. Learned once per kind (LoadCasting, before any map runs); a lookup
@@ -70,6 +92,8 @@ bool Answers(Player const* bot, Creature const* caller, Creature const* callee);
 AwarenessRules::Picture const& Look(PlayerbotAI* botAI);
 // The same made anew, whatever its age: for a bot that flies, which leaves a picture's place behind within its age
 AwarenessRules::Picture const& LookNow(PlayerbotAI* botAI);
+// The bot teleports: its stored picture is of the old place, so the next read makes it anew
+void Teleported(PlayerbotAI* botAI);
 
 // The bot's stored picture on an open-world map while it is fresh by its own age, for the target searches (AU62b, VW3):
 // nullptr when there is none, it is stale or the map is an instance, and the caller's own search answers. In a fight
@@ -99,8 +123,9 @@ AwarenessRules::SidesAnswer JudgeSides(PlayerbotAI* botAI, std::uint64_t unitGui
 // `target` (AwarenessRules::JudgeTarget, INTERFACE.md §3.8): whether the bot takes the unit of this guid, on a picture
 // at most FRESH_IN_FIGHT_MS old with the engine's joiners on that same picture (JoinersIn: none for a player or a
 // pet). `joins` are slots of that picture, valid until the next Look. A unit not in the picture, or a bot that is not
-// in the world, is left as unknown. The threads as JudgeSides; no row, no side effect; safe per candidate in one tick.
-// AW55: in the careful stretch after a death (CareStretch) the judgement is careful
+// in the world, is left as unknown. The threads as JudgeSides; no row; safe per candidate in one tick. A hold the
+// answer names is kept for PromiseHold (AX7d1).
+// AW55: in the careful stretch after a death (CareStretch) the judgement is careful.
 // awareness-supervised AV7b (AV.53): whether a target left as `many` can be pulled out of its group. Kept: what is
 // known of it (Steering::AnswerPull; no plan is looked for). Now: a call for a plan is made when the bot's budget has
 // one, about 1 ms. Until it is answered the reason is unknown and `asks` is set. Then it is on the bot's map thread
@@ -151,8 +176,11 @@ void RaiseWalkDanger(PlayerbotAI* botAI);
 // Where within `radius` of `centre` nobody reaches, at a place the bot can walk to (AwarenessRules::FindSafePoint,
 // INTERFACE.md §3.3): the candidates on their rings, the walkable test from the centre (ground within WALK_Z_YARDS of
 // the centre's height, no water, a complete path at most WALK_DETOUR times the straight line plus WALK_DETOUR_YARDS),
-// its results kept while the centre stays; `from` is the bot's place. No row, no side effect
-AwarenessRules::SafePoint FindSafePoint(PlayerbotAI* botAI, Position const& centre, float radius);
+// its results kept while the centre stays; `from` is the bot's place. No row, no side effect.
+// AX25: `ghost` is a dead bot's own place, `centre` its corpse: the path leads from the ghost, and the ground lies
+// within the reclaim's reach of the corpse (AwarenessRules::ReclaimReaches) instead of WALK_Z_YARDS of its height
+AwarenessRules::SafePoint FindSafePoint(PlayerbotAI* botAI, Position const& centre, float radius,
+                                        Position const* ghost = nullptr);
 
 // A candidate of a pick (AW54): the unit's guid and the caller's class for it (0 best)
 struct TargetOffer
@@ -201,7 +229,7 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
                                 Position& point);
 
 // The worth the bot fights with in hundredths (the `target` rows' ref): learned (its start before the store exists),
-// times its gear's factor (AU23b). The map thread of the bot
+// times its condition factor (gear, AU23b; sickness, AX15). The map thread of the bot
 std::uint32_t WorthHundredths(PlayerbotAI* botAI);
 
 // AT61 (§3.13 rule 2): the bot's own seconds for a fight against one creature (AwarenessRules::FightSecondsOf); their
@@ -375,6 +403,29 @@ bool HandleTermCommand(ChatHandler* handler, std::string_view rest);
 // The record (AW5): world log rows FightScene, FightEnemy and DeathScene, read off the picture; bots only, while the
 // world log wants the type. The bot's own attack on a target it picked (AttackAction::Attack, the action's name)
 void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view action);
+// AX7d1 (HoldFirstRules.h): the bot's own attack on a target makes the hold its last answer about it named a promise,
+// and ends the promise for any other target. Whether or not a row is wanted
+void PromiseHold(PlayerbotAI* botAI, std::uint64_t targetGuid);
+// The promised hold is still to come and no fight has begun: nothing else of the bot starts the fight
+bool HoldPending(PlayerbotAI* botAI);
+// AX7d2: whom that hold is for while it is still to come (null: none), how far its spell reaches in yards, and whether
+// the bot stands in that reach and sight
+struct FirstHold
+{
+    Unit* unit = nullptr;
+    float reach = 0.0f;
+    bool within = false;
+};
+FirstHold HoldToCome(PlayerbotAI* botAI);
+// The walk to the held one found no way: the promise is refused at the next step (StepPromise)
+void HoldFoundNoWay(PlayerbotAI* botAI);
+// The target of the promise while it stands, before and in the fight; null for none
+Unit* PromisedTarget(PlayerbotAI* botAI);
+// The creature this spell is promised to hold, before and in the fight; 0 for none
+std::uint64_t PromisedHold(PlayerbotAI* botAI, std::uint32_t spell);
+// The promise's step, once per AI update before the engine: its row at each change, the pet called off the held one,
+// and a promise refused before the fight: the target is judged without it and left when the bot does not take it so
+void StepPromise(PlayerbotAI* botAI);
 // The walk's attack names its joiners (AU5a): the take's target and the joiners the engine would call on the current
 // picture, kept as the pick keeps them for the fight that opens on the target. Called before the attack; no row
 void NoteNamed(PlayerbotAI* botAI, std::uint64_t targetGuid);
@@ -412,13 +463,14 @@ bool Fleeing(PlayerbotAI const* botAI);
 // AS12a: the flight's two moments of its last step (the triggers `fleeing` and `fleeing in reach`); all false outside
 // a flight. O(1)
 AwarenessRules::FleeMoments Moments(PlayerbotAI const* botAI);
-// AW17, AS11b, the take (the action `retreat`, once per fight): the chasers read and the forecast asked (AS.27); a
+// AW17, AS11b, the take (the action `retreat`): the chasers read and the forecast asked (AS.27); a
 // flight the bot would not live through is not taken (the answer turns stay; a `Retreat refused` row). Taken: the bot
 // stops its attack and its casts; its target is the nearest chaser in strike reach while there is one, set without an
 // attack (AS12b, AS.36 tentative), else none; its pets and guardians with pet controls are held passive, the flight's
-// entries go onto the steering layer (Source::Flight) and the fight is marked fled and judged again (`stay`, scope
-// Fled); a `Retreat take` row. False: no open fight, or one fled. Cause Unfightable (the engine rule's leave, CF9e:
-// attackers the bot cannot fight) is not held back by a flight this fight had, nor by the forecast. Cause Passing
+// entries go onto the steering layer (Source::Flight) and the fight is judged again (`stay`, scope Fled); a
+// `Retreat take` row. False: no open fight, or none may be taken here (AwarenessRules::MayTakeFlight). Cause
+// Unfightable (the engine rule's leave, CF9e: attackers the bot cannot fight) is held back neither by a flight that ran
+// its full time nor by the forecast. Cause Passing
 // (AV6b) asks the forecast only whether the bot lives, heads on along the route (Store::passAhead) and writes a
 // `decision fight pass` row, `passing` or `refused`; a refused one is an ordinary fight, its answer untouched
 enum class FlightCause : std::uint8_t

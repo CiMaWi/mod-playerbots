@@ -50,7 +50,7 @@ bool AutoMaintenanceOnLevelupAction::Execute(Event /*event*/)
     NoteHearthstoneLoss(bot, had, "spells");
     AutoTeleportForLevel();
     NoteHearthstoneLoss(bot, had, "teleport");
-    BankMail::RefreshCarriedKeeps(botAI);  // the kept gear is decided again at the new level
+    BankMail::ReadCarriedKeeps(botAI);  // the kept gear is decided again at the new level
 
     // Persistent bots keep their hearthstone (WT.3)
     if (keepsPossessions && !HasHearthstone(bot) && bot->StoreNewItemInBestSlots(StartingHistory::ITEM_HEARTHSTONE, 1))

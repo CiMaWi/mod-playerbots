@@ -22,6 +22,7 @@
 #include "ItemUsable.h"
 #include "ItemVisitors.h"
 #include "LastSpellCastValue.h"
+#include "MovementActions.h"
 #include "NewRpgTriggers.h"
 #include "ObjectGuid.h"
 #include "PartyMemberWithoutItemValue.h"
@@ -41,6 +42,15 @@
 #include "ThreatManager.h"
 #include "Timer.h"
 #include "Upkeep.h"
+
+bool ChosenNotBegunTrigger::IsActive()
+{
+    // The kept answer first: it is almost always no
+    if (!botAI->ChosenNotBegun())
+        return false;
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    return target && botAI->ChosenNotBegun(target->GetGUID());
+}
 
 bool LowManaTrigger::IsActive()
 {
@@ -106,12 +116,24 @@ bool PetAttackTrigger::IsActive()
         facts.weakUntouched = untouched && PetRules::Weak(static_cast<float>(target->GetHealth()), swing);
         return PetRules::Orders(facts);
     };
-    // The units' own state first: the control reading (an aura, then the group's claims) only when it decides
+    // The units' own state first: the promise and the control reading (an aura, then the group's claims) only when they
+    // decide
     if (std::none_of(bot->m_Controlled.begin(), bot->m_Controlled.end(), due))
+        return false;
+    facts.holdPending = Awareness::HoldPending(botAI);
+    if (!PetRules::Orders(facts))
         return false;
     bool const held = CombatTarget::BreakableControl(botAI, target);
     sent = PetRules::StillSent(sent, targetGuid, petGuid, held);
     return !held && !sent.target;
+}
+
+bool HoldFirstTrigger::IsActive() { return Awareness::HoldToCome(botAI).within; }
+
+bool HoldOutOfReachTrigger::IsActive()
+{
+    Awareness::FirstHold const hold = Awareness::HoldToCome(botAI);
+    return hold.unit && !hold.within;
 }
 
 bool PetAutocastTrigger::IsActive()
@@ -520,6 +542,15 @@ bool IsNotBehindTargetTrigger::IsActive()
 
     Unit* target = AI_VALUE(Unit*, "current target");
     return target && !AI_VALUE2(bool, "behind", "current target");
+}
+
+bool CanGoBehindTargetTrigger::IsActive()
+{
+    if (botAI->HasStrategy("stay", botAI->GetState()))
+        return false;
+
+    Unit* target = AI_VALUE(Unit*, "current target");
+    return target && CanGoBehindTarget(bot, target);
 }
 
 bool IsNotFacingTargetTrigger::IsActive()

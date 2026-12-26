@@ -22,7 +22,7 @@ inline constexpr auto HolyDpsRows = spec::Rows(
     // Survive
     SurviveRows,
     // Dispel
-    CureRows, PurgeRows,
+    CureRows, PurgeRows, HoldFirstRows,
     // Flight (awareness AS12b): the move tools and the racials
     race::RaceRows,
     // Heal: below Flash Heal its old alternatives (Greater Heal, then Heal, then Lesser Heal) as the next rows, tried

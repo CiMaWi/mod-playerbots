@@ -25,6 +25,7 @@
 #include "AmmoFit.h"
 #include "AoeValues.h"
 #include "AuctionHouseMgr.h"
+#include "AuraNameRules.h"
 #include "Awareness.h"
 #include "AwarenessRedirect.h"
 #include "AwarenessStore.h"
@@ -490,7 +491,6 @@ PlayerbotAI::PlayerbotAI(Player* bot)
     botOutgoingPacketHandlers.AddHandler(BUY_ERR_NOT_ENOUGHT_MONEY, "not enough money");
     botOutgoingPacketHandlers.AddHandler(BUY_ERR_REPUTATION_REQUIRE, "not enough reputation");
     botOutgoingPacketHandlers.AddHandler(SMSG_GROUP_SET_LEADER, "group set leader");
-    botOutgoingPacketHandlers.AddHandler(SMSG_FORCE_RUN_SPEED_CHANGE, "check mount state");
     botOutgoingPacketHandlers.AddHandler(SMSG_RESURRECT_REQUEST, "resurrect request");
     botOutgoingPacketHandlers.AddHandler(SMSG_INVENTORY_CHANGE_FAILURE, "cannot equip");
     botOutgoingPacketHandlers.AddHandler(SMSG_TRADE_STATUS, "trade status");
@@ -634,7 +634,14 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
         // The steering layer's step on its own clock (Steering.h, awareness-2 AS5b); it does not take the update
         if (frame.early & BotWork::Steer)
+        {
+            // Logic cost LH11: its row, and the name of a stall in it. At the call: Update's other callers can run
+            // inside `Engine tick`
+            StallScope const walkingScope(
+                "walking layer",
+                PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "walking layer") : nullptr, bot);
             Steering::Update(this, bot);
+        }
 
         // A bank, mail or craft visit ends at its deadline, at death or on another map even while the engine that steps
         // it does not run (in combat, dead); its bit goes when no visit runs
@@ -1363,6 +1370,8 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     // test's passive bot (no engine runs) records its joiners too; AW57: on awareness's own fight, with the log off too
     if (awareness && awareness->fightOpen)
         Awareness::OnFightTick(this);
+    // awareness-5 AX7d1: the promise to hold a neighbour first, before the engine reads it
+    Awareness::StepPromise(this);
     // LT1b: the way the bot came, a flight's fallback point and a lead's way back (not while it flees)
     Awareness::KeepTrail(this);
 
@@ -1598,6 +1607,7 @@ void PlayerbotAI::HandleTeleportAck()
     if (IsSelfBot(bot))
         return;
     Steering::Teleported(this);  // a teleport empties the steering list (awareness-2 AS5b)
+    Awareness::Teleported(this);
 
     // FAR TELEPORT (worldport / map change), handled first: the player may NOT be in world or grid here
     if (bot->IsBeingTeleportedFar())
@@ -2318,6 +2328,9 @@ void PlayerbotAI::ChangeEngineOnCombat()
     NewRpgDoFishAction::OnCombat(this);
     // The steering layer's fight source steps while the fight lasts (CF13c, PHASES-D-E.md FP1)
     Steering::BeginFight(this);
+    // The time a chosen fight has to begin starts anew (EngineRules::ChosenNotBegun)
+    engineReadyMs = getMSTime();
+    chosenNotBegun.Clear();
     // A respawned creature keeps its GUID
     aiObjectContext->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
 
@@ -3490,18 +3503,50 @@ bool IsRealAura(Player* bot, AuraEffect const* aurEff, Unit const* unit)
     return false;
 }
 
-bool PlayerbotAI::HasAura(std::string const name, Unit* unit, bool maxStack, bool checkIsOwner, int maxAuraAmount,
+namespace
+{
+// AuraNameRules::Table's source: the spell store, which never changes after the load, and the core's string functions
+struct SpellStoreNames
+{
+    static std::vector<AuraNameRules::Spell> Spells()
+    {
+        std::vector<AuraNameRules::Spell> spells;
+        for (uint32 id = 0; id < sSpellMgr->GetSpellInfoStoreSize(); ++id)
+        {
+            SpellInfo const* const info = sSpellMgr->GetSpellInfo(id);
+            if (info && info->SpellName[0] && *info->SpellName[0])
+                spells.push_back({info->SpellName[0], id});
+        }
+        return spells;
+    }
+
+    static bool Lower(std::string_view name, std::wstring& lower)
+    {
+        if (!Utf8toWStr(name, lower))
+            return false;
+        wstrToLower(lower);
+        return true;
+    }
+
+    static bool Matches(std::string_view spellName, std::wstring_view asked)
+    {
+        return AuraNameRules::Matches(spellName, asked, Utf8FitTo);
+    }
+};
+
+AuraNameRules::Table<SpellStoreNames> auraNames;
+}  // namespace
+
+bool PlayerbotAI::HasAura(std::string const& name, Unit* unit, bool maxStack, bool checkIsOwner, int maxAuraAmount,
                           bool checkDuration)
 {
     PerfMonitorScope const scope(CombatStepRows::AuraRow());
     if (!IsValidUnit(unit))
         return false;
 
-    std::wstring wnamepart;
-    if (!Utf8toWStr(name, wnamepart))
+    AuraNameRules::Entry const& named = auraNames.Of(name);
+    if (!named.readable)
         return false;
-
-    wstrToLower(wnamepart);
 
     int auraAmount = 0;
 
@@ -3523,8 +3568,7 @@ bool PlayerbotAI::HasAura(std::string const name, Unit* unit, bool maxStack, boo
                 continue;
 
             // Check if the aura name matches
-            std::string_view const auraName = spellInfo->SpellName[0];
-            if (auraName.empty() || auraName.length() != wnamepart.length() || !Utf8FitTo(auraName, wnamepart))
+            if (!named.Holds(spellInfo->Id))
                 continue;
 
             // Check if this is a valid aura for the bot
@@ -3578,17 +3622,15 @@ bool PlayerbotAI::HasSpell(std::string const spellName) const
     return spellId && bot->HasSpell(spellId);
 }
 
-Aura* PlayerbotAI::GetAura(std::string const name, Unit* unit, bool checkIsOwner, bool checkDuration, int checkStack)
+Aura* PlayerbotAI::GetAura(std::string const& name, Unit* unit, bool checkIsOwner, bool checkDuration, int checkStack)
 {
     PerfMonitorScope const scope(CombatStepRows::AuraRow());
     if (!IsValidUnit(unit))
         return nullptr;
 
-    std::wstring wnamepart;
-    if (!Utf8toWStr(name, wnamepart))
+    AuraNameRules::Entry const& named = auraNames.Of(name);
+    if (!named.readable)
         return nullptr;
-
-    wstrToLower(wnamepart);
 
     for (uint32 auraType = SPELL_AURA_BIND_SIGHT; auraType < TOTAL_AURAS; ++auraType)
     {
@@ -3602,10 +3644,8 @@ Aura* PlayerbotAI::GetAura(std::string const name, Unit* unit, bool checkIsOwner
             if (!spellInfo)
                 continue;
 
-            std::string const& auraName = spellInfo->SpellName[0];
-
-            // Directly skip if name mismatch (both length and content)
-            if (auraName.empty() || auraName.length() != wnamepart.length() || !Utf8FitTo(auraName, wnamepart))
+            // Check if the aura name matches
+            if (!named.Holds(spellInfo->Id))
                 continue;
 
             if (!IsRealAura(bot, aurEff, unit))
@@ -6668,6 +6708,7 @@ void PlayerbotAI::RecordQuestRewarded(uint32 questId)
 {
     RecordQuestCompleted(questId);
     countedQuestCompletions.erase(questId);
+    questCompleteMs.erase(questId);
     ++rpgStatistic.questRewarded;
     if (sPlayerbotAIConfig.CollectDetailedQuestStats)
         ++rpgStatistic.byQuest[questId].rewarded;
@@ -6677,6 +6718,7 @@ void PlayerbotAI::RecordQuestRewarded(uint32 questId)
 void PlayerbotAI::RecordQuestDropped(uint32 questId, QuestDropReason reason)
 {
     countedQuestCompletions.erase(questId);
+    questCompleteMs.erase(questId);
     ++rpgStatistic.questDropped;
     if (sPlayerbotAIConfig.CollectDetailedQuestStats)
         ++rpgStatistic.byQuest[questId].dropped[static_cast<size_t>(reason)];

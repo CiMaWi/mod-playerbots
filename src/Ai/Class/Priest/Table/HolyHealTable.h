@@ -25,7 +25,7 @@ inline constexpr auto HolyHealRows = spec::Rows(
     // Survive
     SurviveRows,
     // Dispel
-    CureRows,
+    CureRows, HoldFirstRows,
     // Flight (awareness AS12b): the move tools and the racials
     race::RaceRows,
     // Heal

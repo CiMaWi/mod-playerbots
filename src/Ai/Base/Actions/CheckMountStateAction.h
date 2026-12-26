@@ -71,6 +71,13 @@ public:
     // The one mount owner's answer for this bot now (MountRules::Policy over its loot, test constraint and trip):
     // the mount action asks for Kind::Ground, a travel fly leg's MountToFly for Kind::Flying
     static MountRules::Verdict AskMountPolicy(Player* bot, PlayerbotAI* botAI, MountRules::Kind wanted);
+    // On a flying mount (or in a flight form) and in the air by the real height, flag or not
+    static bool FlyerInTheAir(Player* bot);
+    // In a form it rides as a mount: a flight form, or a low druid's Travel Form (pathing PB19b)
+    static bool RidesForm(Player const* bot);
+    // Whether the bot copies this master's mount (MountRules::RidesWith). Asked before anything of the master's mount
+    // or form is read: false for a master on another map or behind a follow trip
+    static bool RidesWith(Player const* bot, PlayerbotAI* botAI, Player const* master);
     // Every travel and mount-action request to come off a mount (the mount action, a transport leg's boarding, a loot
     // motion, the flight master, a fly leg's takeoff, a hearth leg's cast): stop, then the client's cancel request.
     // Not the air landing (LandAndDismount, CompleteDismount). Named exceptions (WT44): upkeep's tame and stable
@@ -108,7 +115,8 @@ public:
 
 private:
     Player* master = nullptr;
-    // FORM_NONE without a master, the bot's own field too: a bot alone keeps the form it chose
+    // FORM_NONE without a master it rides with (RidesWith), the bot's own field too: a bot alone keeps the form it
+    // chose
     ShapeshiftForm masterInShapeshiftForm = FORM_NONE;
     ShapeshiftForm botInShapeshiftForm = FORM_NONE;
     uint32 failedAt = 0;  // the last mount try that failed (MountRules::RetryDue)

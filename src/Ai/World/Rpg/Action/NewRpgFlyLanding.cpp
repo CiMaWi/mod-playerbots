@@ -10,10 +10,13 @@
 #include <utility>
 #include <vector>
 
+#include "CheckMountStateAction.h"
 #include "Log.h"
 #include "Map.h"
+#include "NewRpgAction.h"
 #include "NewRpgInternal.h"
 #include "Player.h"
+#include "Timer.h"
 #include "TravelGraph.h"
 #include "TravelLegRules.h"
 #include "TravelWalkRules.h"
@@ -179,3 +182,47 @@ TravelLegs::LandingCheck CheckLanding(Player* bot, TravelLegs::Trip& trip, uint3
     return check;
 }
 }  // namespace NewRpgInternal
+
+bool NewRpgTravelAction::FlyDown(HeldTrip& data, TravelLegs::Decision const& down)
+{
+    TravelLegs::Trip& trip = data.trip;
+    uint32 const now = getMSTime();
+    trip.lastAct = down.act;
+    trip.lastTarget = down.target;
+    trip.lastActMs = now;
+    // An aborting trip ends once the descent is over, whatever ended it (down, fell, gave up)
+    bool const endsTrip = TravelLegs::EndsAfterDescent(trip, down);
+    TravelLegs::FailReason const endReason = trip.endReason;
+    switch (down.act)
+    {
+        case TravelLegs::Act::Descend:
+            // Straight down on the flying mount, as the fly leg's follower moves (no path generation in the air)
+            FlyTo(down.target.mapId, down.target.x, down.target.y, down.target.z);
+            return true;
+        case TravelLegs::Act::Done:
+            LOG_INFO("playerbots", "[Route] {} flew down to the floor in {} s, area {} at ({:.0f}, {:.0f}, {:.0f})",
+                     bot->GetName(), getMSTimeDiff(trip.descentStartMs, now) / IN_MILLISECONDS, bot->GetAreaId(),
+                     bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+            CheckMountStateAction::LandAndDismount(bot);
+            break;
+        case TravelLegs::Act::Fall:
+            // As a player falls (the fall's damage too): the mount's aura and the flying flags go first
+            LOG_INFO("playerbots", "[Route] {} falls {:.0f} yd without a flying mount in area {} at ({:.0f}, {:.0f})",
+                     bot->GetName(), bot->GetPositionZ() - down.target.z, bot->GetAreaId(), bot->GetPositionX(),
+                     bot->GetPositionY());
+            CheckMountStateAction::LandAndDismount(bot);
+            break;
+        case TravelLegs::Act::Fail:
+            // The replan starts where the bot is
+            LOG_INFO("playerbots", "[Route] {} gives the flight down up ({}) at z {:.0f}, floor {:.0f}, in area {}",
+                     bot->GetName(), TravelLegs::FailWord(down.reason), bot->GetPositionZ(), trip.descentTo.z,
+                     bot->GetAreaId());
+            break;
+        default:
+            break;
+    }
+    if (endsTrip)
+        EndTrip(data, TravelLegs::FailOutcome(endReason), TravelLegs::FailWord(endReason),
+                TravelLegs::AbortSource(endReason), true);
+    return true;
+}

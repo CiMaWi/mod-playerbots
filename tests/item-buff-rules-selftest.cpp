@@ -705,6 +705,13 @@ std::uint32_t CoatEntry(CoatPick const& pick, Holding const& holding)
     return pick.index < 0 ? 0 : holding.list[static_cast<std::size_t>(pick.index)].item.entry;
 }
 
+void QueueCases()
+{
+    Check(StaysQueued(true, false), "a passing refusal stays queued");
+    Check(!StaysQueued(false, false), "a lasting refusal leaves the queue");
+    Check(!StaysQueued(true, true), "refused after the dismount leaves the queue");
+}
+
 void CoatCases()
 {
     std::cout << std::fixed << std::setprecision(1);
@@ -1044,6 +1051,7 @@ int main(int argc, char** argv)
         GateCases();
         MealCases();
         Search();
+        QueueCases();
         CoatCases();
         CoatSearch();
     }

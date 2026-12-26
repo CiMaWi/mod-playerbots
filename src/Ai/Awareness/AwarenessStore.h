@@ -18,6 +18,7 @@
 #include "AwarenessRules.h"
 #include "DangerRules.h"
 #include "EncounterHelpers.h"
+#include "HoldFirstRules.h"
 #include "RestClock.h"
 
 namespace Awareness
@@ -27,8 +28,8 @@ constexpr std::size_t FIGHT_ENEMIES_KEPT = 32;
 // The joiners a taken pick keeps for its target (AW54, the FightEnemy row's "named at the pull"); more go unmarked
 constexpr std::size_t NAMED_KEPT = 16;
 
-// The safe-point search's walkable tests, kept while the centre stays (AW7): the centre, the radius and per candidate
-// the result and the ground's height
+// The safe-point search's walkable tests, kept while the centre stays (AW7), and for a dead bot the ghost's place
+// (AX25): these, the radius and per candidate the result and the ground's height
 struct WalkCache
 {
     std::uint32_t mapId = 0;
@@ -36,6 +37,10 @@ struct WalkCache
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
+    bool dead = false;
+    float fromX = 0.0f;
+    float fromY = 0.0f;
+    float fromZ = 0.0f;
     float radius = -1.0f;
     std::array<AwarenessRules::Walk, AwarenessRules::CANDIDATES_MAX> walk{};
     std::array<float, AwarenessRules::CANDIDATES_MAX> ground{};
@@ -54,6 +59,7 @@ struct DeadMemo
     bool healerChosen = false;
     AwarenessRules::DeadReason healerReason = AwarenessRules::DeadReason::None;
     bool graveWithoutHealer = false;  // a search at the grave found no healer (GraveFacts::searched)
+    std::uint32_t healerGrave = 0;    // AX28: the grave the healer's way keeps (0: none yet)
     AwarenessRules::DeadStep last;
     std::uint32_t lastMs = 0;  // 0: no step yet
     AwarenessRules::DeadFacts facts;
@@ -87,6 +93,9 @@ struct DeadMemo
     std::uint32_t pointMs = 0;
     bool boundTaken = false;
     bool lookedAround = false;
+    // AX25: the place the ghost's search tests its candidates from (AwarenessRules::LooksAnew)
+    bool lookPlaceKept = false;
+    AwarenessRules::WayPoint lookPlace;
 };
 
 // AW50a: a walk-start row is due (AwarenessRules::WalkStartDue) and the death's walked yards with it
@@ -190,12 +199,14 @@ struct Store
     bool fightOpen = false;
     std::array<AwarenessRules::PricedUnit, FIGHT_ENEMIES_KEPT> fightPriced{};
     bool fightCreaturesOnly = true;
+    float fightRaise = 1.0f;  // AX23: the last entered enemy's healthRaise (FightLesson::raise)
     bool fightBeside = false;
     // AU51b (§3.9): the units that fought beside the bot (FightInputOf's members with `fights`), each at its worth and
     // health as it first fought, the first fightMemberCount, and their guids; what the lesson credits (LessonShare)
     std::array<AwarenessRules::FightMember, AwarenessRules::FIGHT_MEMBERS_MAX> fightMembers{};
     std::array<std::uint64_t, AwarenessRules::FIGHT_MEMBERS_MAX> fightMemberGuids{};
     std::uint8_t fightMemberCount = 0;
+    std::uint8_t fightMembersStood = 0;  // AX2: who of them stood at the last tick (MemberFell)
     // AS.59: the side's health (the bot and the fight's pet) at the start and its lowest; the fight's pet, fixed at the
     // open (0: none), and its share of the side's maximum health then; the bot's own start and lowest, for the row
     float fightStartPct = 100.0f;
@@ -204,7 +215,7 @@ struct Store
     float fightPetShare = 0.0f;
     float fightOwnStartPct = 100.0f;
     float fightOwnLowestPct = 100.0f;
-    // AU23b: the gear's factor at the open; the durability a death takes must not reach the fight's lesson
+    // AU23b, AX15: the condition factor at the open; the durability a death takes must not reach the fight's lesson
     double fightGear = 1.0;
     // AW57 (§3.10 part 1): the fight judgement's last answer (stay at the open, before the first), the bot's health it
     // was judged at, and the combat references counted at the last tick (a join past the kept enemies raises it)
@@ -213,15 +224,16 @@ struct Store
     float fightJudgedPct = 100.0f;
     std::uint32_t fightRefs = 0;
     // AW17 (§3.10 parts 4, 5): the flight under way (its take to its end; the step runs while it holds, on the bot's
-    // map thread), whether this fight had one (FightInput::fled: set at the take, from `fleeing` at the next open), its
-    // clock, the two moments for AW58 (cleared at the end), the pets and guardians it holds passive, and what the end
-    // row reads: the map, the yards walked from the last place, the health at the take and the lowest since. AU3c: the
-    // fight's first take, what its lesson reads: the side's health then and the leave's `theirs` (reset at an open that
-    // is not a flight's)
+    // map thread), its clock, the two moments for AW58 (cleared at the end), the pets and guardians it holds passive,
+    // and what the end row reads: the map, the yards walked from the last place, the health at the take and the lowest
+    // since
     bool fleeing = false;
-    bool fled = false;
-    float fightTakePct = -1.0f;
-    std::uint32_t fightStill = 0;
+    // AX2: the places of this fight's takes (a fight that opens during a flight has that flight's) and the end it
+    // remembers (KeptEnd; On: none ended yet); FlightClosed reads both
+    std::vector<AwarenessRules::TakePlace> fightTakes;
+    AwarenessRules::FlightOutcome fightFlightEnd = AwarenessRules::FlightOutcome::On;
+    // AU3c, AX2: the fight's last flight, what its lesson reads (reset at an open that is not a flight's)
+    AwarenessRules::LastFlight lastFlight;
     AwarenessRules::FlightClock flight;
     AwarenessRules::FleeMoments moments;
     std::vector<EncounterHelpers::SavedMinionStance> stances;
@@ -312,6 +324,12 @@ struct Store
     std::array<std::uint64_t, NAMED_KEPT> namedJoiners{};
     std::uint8_t namedCount = 0;
     bool fightNamed = false;
+    // AX7d1: the hold the last answer named (HoldFirstRules::Answered), the promise the bot's attack made of it, and
+    // the state its last row names
+    HoldFirstRules::Promise answeredHold;
+    HoldFirstRules::Promise promise;
+    HoldFirstRules::State promiseState = HoldFirstRules::State::Pending;
+    bool promiseWritten = false;
 };
 }  // namespace Awareness
 

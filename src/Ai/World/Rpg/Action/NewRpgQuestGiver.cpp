@@ -8,6 +8,7 @@
 #include "Creature.h"
 #include "GoToRules.h"
 #include "Log.h"
+#include "LootObjectStack.h"
 #include "NewRpgBaseAction.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
@@ -15,6 +16,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
+#include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -28,7 +30,12 @@
 // The giver in reach: the search on the way, the walk to it, and what the trip's own giver may answer
 bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
 {
-    OrganizeQuestLog();
+    {
+        // Logic cost LH11
+        PerfMonitorScope const upkeep(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "giver upkeep")
+                                                               : nullptr);
+        OrganizeQuestLog();
+    }
     ObjectGuid npcOrGo = AI_VALUE(ObjectGuid, "new rpg quest giver");
     // A bot on an order: its pickups' plan is due once no giver in reach offers more (questing WQ31)
     if (NewRpgHelpers::OnOrder(botAI))
@@ -57,15 +64,21 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
                                                GetMSTimeDiffToNow(memo.goalGiverRefusedMs) < GOAL_GIVER_ASK_MS))
         return false;
 
-    if (memo.questGiver != npcOrGo || !Planner::QuestExec::GiverHeld(memo.questGiverLastTry, getMSTime()))
+    uint32 const now = getMSTime();
+    uint32 const opens = AI_VALUE(LootObjectStack*, "available loot")->Opens();
+    if (memo.questGiver != npcOrGo)
     {
         memo.questGiver = npcOrGo;
-        memo.questGiverSince = getMSTime();
+        memo.questGiverSpentMs = 0;
     }
-    memo.questGiverLastTry = getMSTime();
+    else
+        memo.questGiverSpentMs = Planner::QuestExec::GiverSpent(memo.questGiverSpentMs, memo.questGiverLastTry, now,
+                                                                opens != memo.questGiverLootOpens);
+    memo.questGiverLastTry = now;
+    memo.questGiverLootOpens = opens;
 
     // Unreachable, or an offer the interaction never clears: let the status action and grinding resume.
-    if (GetMSTimeDiffToNow(memo.questGiverSince) > questGiverGiveUpTime)
+    if (memo.questGiverSpentMs > questGiverGiveUpTime)
     {
         LOG_DEBUG("playerbots", "[New RPG] {} gives up on quest giver {}", bot->GetName(), npcOrGo.ToString());
         if (TestProbe::On(botAI->testConstraints))
@@ -78,7 +91,12 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
 
     // Quiet: a giver seen in passing is skipped below, and no way from here does not refuse its place, which the
     // status's own trip may still reach from another side (pathing PA199c)
-    ::GoTo::Answer const approach = Approach(npcOrGo, INTERACTION_DISTANCE, false, true);
+    ::GoTo::Answer const approach = [&]
+    {
+        PerfMonitorScope const approachRow(
+            PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "giver approach") : nullptr);
+        return Approach(npcOrGo, INTERACTION_DISTANCE, false, true);
+    }();
     if (goal == StatusEnd::GoalGiver::Ask)
     {
         StatusEnd::GiverWalk const walk = approach == ::GoTo::Answer::Failed ? StatusEnd::GiverWalk::Failed

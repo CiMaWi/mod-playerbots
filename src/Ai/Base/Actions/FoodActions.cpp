@@ -5,6 +5,8 @@
  */
 
 #include "FoodActions.h"
+#include "Awareness.h"
+#include "CheckMountStateAction.h"
 #include "Engine.h"
 #include "Event.h"
 #include "EventLog.h"
@@ -13,6 +15,7 @@
 #include "HealthTriggers.h"
 #include "HiddenMemory.h"
 #include "ItemBuffRules.h"
+#include "MountRules.h"
 #include "NewRpgAction.h"
 #include "Playerbots.h"
 #include "SpellAuraEffects.h"
@@ -349,10 +352,57 @@ void RestToFullAction::EndHealFirst(PlayerbotAI* botAI)
         trigger->EndHealFirst();
 }
 
+bool RestToFullAction::Rests(PlayerbotAI* botAI)
+{
+    RestToFullTrigger const* const trigger = RestTriggerOf(botAI);
+    AwarenessRules::RecoverFacts recover;
+    return (trigger && trigger->Rests()) || (Awareness::RecoverFactsOf(botAI, recover) && recover.resting);
+}
+
+bool RestToFullAction::CanDrink(PlayerbotAI* botAI, Player* bot)
+{
+    return Drinking(bot) || botAI->GetAiObjectContext()->GetValue<uint32>("item count", "drink")->Get() > 0;
+}
+
+bool RestToFullAction::NeedMeal(PlayerbotAI* botAI, Player* bot)
+{
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    bool const needHealth = !bot->IsFullHealth();
+    bool const needMana = bot->GetMaxPower(POWER_MANA) && !IsFullMana(bot);
+    return (needHealth && (Eating(bot) || context->GetValue<uint32>("item count", "food")->Get() > 0)) ||
+           (needMana && CanDrink(botAI, bot)) || ((needHealth || needMana) && Upkeep::FoodCheat(botAI));
+}
+
+bool RestToFullAction::MealKeepsFeet(PlayerbotAI* botAI, Player* bot)
+{
+    // The trigger holds the rest back while the bot walks away from a player (WP68): it gets away on its mount
+    if (Awareness::WalksFromPlayer(botAI))
+        return false;
+    MountRules::MealFacts facts;
+    facts.healsFirst = HealsFirst(botAI, bot);
+    RestToFullTrigger const* const trigger = RestTriggerOf(botAI);
+    facts.rests = trigger && trigger->Rests();
+    if (!facts.healsFirst && facts.rests)
+    {
+        facts.piece = NeedMeal(botAI, bot);
+        // A form ridden as a mount is no block: the mount action takes it off
+        char const* const state = DisallowedFoodWhy(botAI, bot);
+        facts.blocked = state && !(std::string_view(state) == "form" && CheckMountStateAction::RidesForm(bot));
+        Player* const master = botAI->GetMaster();
+        if (botAI->HasGameClientMaster() && CheckMountStateAction::RidesWith(bot, botAI, master))
+        {
+            ShapeshiftForm const form = master->GetShapeshiftForm();
+            facts.riderLeads =
+                master->IsMounted() || form == FORM_TRAVEL || form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC;
+        }
+    }
+    return MountRules::MealDue(facts);
+}
+
 bool RestToFullAction::Execute(Event event)
 {
     bool const healsFirst = HealsFirst(botAI, bot);
-    if (healsFirst && bot->IsMounted())  // isPossible lets it through on the ground only; as RecoverAction
+    if (bot->IsMounted())  // isPossible lets it through on the ground only, for a meal due; as RecoverAction
     {
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
         SetDuration(REST_STEP_MS);
@@ -365,9 +415,7 @@ bool RestToFullAction::Execute(Event event)
     bool const needMana = bot->GetMaxPower(POWER_MANA) && !IsFullMana(bot);
     // a meal is needed only when one runs or the bot has a piece for it: with nothing to eat or drink the rest gives
     // the tick up as before, so a walk goes on
-    bool const needMeal = (needHealth && (Eating(bot) || AI_VALUE2(uint32, "item count", "food") > 0)) ||
-                          (needMana && (Drinking(bot) || AI_VALUE2(uint32, "item count", "drink") > 0)) ||
-                          ((needHealth || needMana) && Upkeep::FoodCheat(botAI));
+    bool const needMeal = NeedMeal(botAI, bot);
     // WP67a: a player the bot keeps away from came near: the steering layer leads it off first
     if (needMeal)
         Steering::GuardRest(botAI);
@@ -401,7 +449,11 @@ bool RestToFullAction::isPossible()
     // CN24h: a mount on the ground and a druid's form are no reason to go back hurt (Execute takes them off). Under
     // water the form stays: `aquatic form` would take it again at once, and break the meal
     bool const form = state && std::string_view(state) == "form" && bot->getClass() == CLASS_DRUID;
-    if ((!state || (form && !bot->IsUnderWater())) && !bot->IsFlying() && HealsFirst(botAI, bot))
+    bool const inAir = bot->IsFlying() || CheckMountStateAction::FlyerInTheAir(bot);
+    if ((!state || (form && !bot->IsUnderWater())) && !inAir && HealsFirst(botAI, bot))
+        return true;
+    // AX3: nor is a mount on the ground a reason to leave a meal
+    if (bot->IsMounted() && !state && !inAir && MealKeepsFeet(botAI, bot))
         return true;
     NoteHold(botAI, bot, "disallowed:", why);
     return false;

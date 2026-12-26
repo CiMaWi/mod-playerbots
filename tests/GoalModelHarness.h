@@ -784,6 +784,32 @@ inline void Errands(std::vector<Check>& checks)
             !Has(short_, GoalKind::BuyBag) && Has(paid, GoalKind::BuyBag), Summary(short_) + " | " + Summary(paid));
     }
 
+    // Planner-8 PQ7: a bag waits while the near route's first stop is work in the bot's own area; the vendor stop's
+    // errand does not change (mutant: AddBagOffers without the condition)
+    {
+        Snapshot buyer = Bot(10, FLUSH);
+        buyer.bagFree = 2;
+        Situation offer = Base();
+        offer.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
+        offer.bags.sellableSlots = 10;
+        offer.bags.vendor = {77, WorldTravel::WalkMinutes(20.0f, buyer.runSpeed), true};  // at hand (NQ29)
+        RoutePlan route = NearRoute(buyer, offer, 1500.0f, 200.0f, 20.0f);
+        offer.route = &route;
+        Ranked const away = Rank(buyer, offer);
+        route.ownArea = true;
+        Ranked const own = Rank(buyer, offer);
+        Add(checks, "bag (PQ7): the bag is offered while the first stop is not own-area work",
+            Has(away, GoalKind::BuyBag), Summary(away));
+        Add(checks, "bag (PQ7): the quest wins over the bag while the first stop is own-area work",
+            !Has(own, GoalKind::BuyBag) && Has(own, GoalKind::Quest), Summary(own));
+        Option const* const sale = Find(away, GoalKind::Errand, 77);
+        Option const* const kept = Find(own, GoalKind::Errand, 77);
+        Add(checks, "bag (PQ7): the vendor errand with that bag is unchanged",
+            sale && kept && sale->reason == kept->reason && sale->level == kept->level &&
+                sale->minutes == kept->minutes && sale->expected == kept->expected,
+            Summary(away) + " | " + Summary(own));
+    }
+
     // The live Situation's inputs (WT63c, InterludeInputs.h): the nearest vendor, the nearest repairer behind it, and
     // the bags larger than the smallest one carried within the walk limit
     constexpr float RUN_YARDS_PER_SECOND = 7.0f;

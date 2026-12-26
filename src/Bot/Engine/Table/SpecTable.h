@@ -573,6 +573,14 @@ constexpr Row MoveTool(std::string_view action, Purpose purpose)
 
 constexpr Row Opener(std::string_view action) { return MakeRow(Kind::Opener, action); }
 
+// awareness-5 AX7d2: a tool cast before the fight at the neighbour the bot promised to hold first
+// (HoldFirstRules::State::Pending). A class's take counts a neighbour as held only by the tools of such rows
+inline constexpr std::string_view HOLD_FIRST = "hold first";
+constexpr Row HoldFirst(std::string_view action) { return Opener(action).Instead(HOLD_FIRST); }
+// The walk into that tool's range, above the tool's own row
+constexpr Row ReachHold() { return Opener("reach hold target").Instead("hold out of reach"); }
+constexpr bool IsHoldFirst(Row const& row) { return row.kind == Kind::Opener && row.instead == HOLD_FIRST; }
+
 constexpr Row Heal(std::string_view action, HealthTier tier, HealScope scope = HealScope::One)
 {
     Row row = MakeRow(Kind::Heal, action);

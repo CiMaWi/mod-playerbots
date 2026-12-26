@@ -17,6 +17,7 @@
 
 #include "ControlRules.h"
 #include "HealRules.h"
+#include "HoldFirstRules.h"
 
 namespace
 {
@@ -35,6 +36,30 @@ void Check(bool ok, std::string const& what)
 }
 
 using namespace ControlRules;
+
+// AX7d1: the creature the bot promised to hold first is judged as a marked one while the promise stands
+void Promised()
+{
+    HoldFirstRules::Promise promise{1, 2, 118};
+    HoldFirstRules::Facts facts;
+    facts.targetStands = facts.heldStands = facts.castable = true;
+    auto const word = [&]
+    {
+        HoldInput in;
+        in.marked = HoldFirstRules::Stands(HoldFirstRules::StateOf(promise, facts));
+        in.danger = 0.1f;
+        in.healthPct = 40.0f;
+        in.healthBar = 60.0f;
+        in.dr = DrStep::Half;
+        return HoldDue(in);
+    };
+    Check(word() == Word::None, "promised, before the fight, under the bar: due");
+    facts.fights = true;
+    Check(word() == Word::None, "promised, resisted, under the bar: due again");
+    promise.begun = true;
+    facts.fights = false;
+    Check(word() == Word::Danger, "the promise over: under the bar, not due");
+}
 
 // The oracle: the failing tests as a list in the design's order, written apart from HoldDue
 Word Oracle(HoldInput const& in)
@@ -601,6 +626,7 @@ void Capped()
 
 int main()
 {
+    Promised();
     Grid();
     Order();
     Parts();

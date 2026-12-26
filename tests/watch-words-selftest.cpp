@@ -116,9 +116,6 @@ void EveryWordHasASentence()
     Reads(Numbered(Kind::Walk, "fight", "enters", 22.0f, {{"guid", 7.0f}, {"price", 14.0f}}),
           Names{"Young Forest Bear", "", "", ""},
           "Young Forest Bear is in my way, 22 yd away: fighting it, it takes about 14 s");
-    Reads(Numbered(Kind::Walk, "fight", "one_by_one", 22.0f, {{"guid", 7.0f}, {"price", 14.0f}}),
-          Names{"Kobold Miner", "", "", ""},
-          "Kobold Miner and another are in my way, 22 yd away: fighting it first, it takes about 14 s");
     Reads(Numbered(Kind::Walk, "give_up", "struck", 0.0f), {}, "Giving this way up: I get no farther");
     // The attack door's line of sight (CombatTarget::InvalidCause, EngineRules::Refusal) says why, as `sight` does
     Reads(Numbered(Kind::Walk, "refused", "los", 40.0f), Names{"Young Forest Bear", "", "", ""},
@@ -212,7 +209,7 @@ void Numbers()
           "Running past Young Forest Bear, 18 yd away");
     Reads(Numbered(Kind::Fight, "pass", "passing", 17.0f, {{"health", 55.0f}, {"chasers", 1.0f}}), bear,
           "Running on: Young Forest Bear noticed me");
-    Reads(Numbered(Kind::Walk, "give_up", "waited_here", 18.0f), bear,
+    Reads(Numbered(Kind::Walk, "give_up", "waited_all", 18.0f), bear,
           "Giving this way up: waited long enough for Young Forest Bear");
     Reads(Numbered(Kind::Walk, "give_up", "stays_put", 18.0f), bear,
           "Giving this way up: Young Forest Bear is in it, 18 yd away, and no way leads round");

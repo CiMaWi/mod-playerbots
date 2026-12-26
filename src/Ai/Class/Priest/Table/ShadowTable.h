@@ -28,7 +28,7 @@ inline constexpr auto ShadowRows = spec::Rows(
     // Interrupt
     spec::Interrupt("silence"), spec::Interrupt("silence on enemy healer", spec::Who::EnemyHealer),
     // Move: the shield needs no step out of Shadowform, which the spell allows (15.4)
-    spec::Form("shadowform"),
+    spec::Form("shadowform"), HoldFirstRows,
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows,
     // Heal before the form (KC.60): Shadowform forbids these spells, so each row waits for it to be off

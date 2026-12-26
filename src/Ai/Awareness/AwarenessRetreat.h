@@ -34,7 +34,7 @@ public:
 
 // The open fight's stored answer is `leave` and no flight is under way (O(1): Awareness::FightJudgement, Fleeing); not
 // for a bot whose master is a game client, nor with the test constraint `noretreat`. The answer reads `stay` (scope
-// Fled) once the fight had its flight, so the trigger fires once per fight at most
+// Fled) where the fight may have no flight (AwarenessRules::FlightClosed), so the trigger fires only for one to take
 class FightLostTrigger : public Trigger
 {
 public:

@@ -367,13 +367,6 @@ public:
     bool RandomBotPreQuests;
     bool BotSendMailEnabled;
 
-    bool GuildTaskEnabled;
-    uint32 MinGuildTaskChangeTime, MaxGuildTaskChangeTime;
-    uint32 MinGuildTaskAdvertisementTime, MaxGuildTaskAdvertisementTime;
-    uint32 MinGuildTaskRewardTime, MaxGuildTaskRewardTime;
-    uint32 GuildTaskAdvertCleanupTime;
-    uint32 GuildTaskKillTaskDistance;
-
     uint32 IterationsPerTick;
 
     std::mutex LogMutex;

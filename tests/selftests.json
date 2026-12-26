@@ -46,7 +46,8 @@
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
-                "src/Ai/Awareness"
+                "src/Ai/Awareness",
+                "src/Ai/Item"
             ],
             "args": [
                 "{repo}"
@@ -56,6 +57,13 @@
                 "{repo}/tests/fixtures/auction-reference-inputs.txt"
             ],
             "success": "auction-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "set-behind-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Actions"
+            ],
+            "success": "set-behind: \\d+ passed, 0 failed"
         },
         {
             "file": "gear-level-selftest.cpp",
@@ -78,6 +86,7 @@
                 "src/Ai/Base/Table",
                 "src/Ai/World/Rpg",
                 "src/Bot",
+                "src/Bot/Engine",
                 "src/Bot/Engine/Table",
                 "src/Mgr/Travel"
             ],
@@ -87,7 +96,8 @@
             "file": "bank-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
-                "src/Bot"
+                "src/Bot",
+                "src/Ai/Item"
             ],
             "success": "BANK selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },
@@ -1145,6 +1155,14 @@
             "success": "pet-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "hold-first-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness",
+                "src/Bot/Engine"
+            ],
+            "success": "hold-first: \\d+ passed, 0 failed"
+        },
+        {
             "file": "control-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival",
@@ -1564,6 +1582,7 @@
         {
             "file": "hand-in-room-selftest.cpp",
             "includes": [
+                "src/Ai/Item",
                 "src/Ai/World/Rpg"
             ],
             "success": "\\d+ passed, 0 failed"
@@ -2249,6 +2268,16 @@
             "success": "counterexamples: 0[\\s\\S]*steering-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "steering-room-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "counterexamples: 0[\\s\\S]*steering-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "fight-cover-selftest.cpp",
             "includes": [
                 "src/Ai/Steering"
@@ -2358,6 +2387,29 @@
                 "/DFMT_HEADER_ONLY"
             ],
             "success": "TACTICS standalone: \\d+ suites, 0 failed \\(PASS\\)"
+        },
+        {
+            "file": "aura-name-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "{core}/src/common",
+                "{core}/src/common/Debugging",
+                "{core}/src/common/Utilities",
+                "{core}/deps/fmt/include",
+                "{core}/deps/utf8cpp"
+            ],
+            "flags": [
+                "/O2",
+                "/DFMT_HEADER_ONLY"
+            ],
+            "args": [
+                "{repo}",
+                "{dbc}"
+            ],
+            "needs": [
+                "{dbc}/Spell.dbc"
+            ],
+            "success": "aura-name: \\d+ passed, 0 failed"
         },
         {
             "file": "talent-link-selftest.cpp",

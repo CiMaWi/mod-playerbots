@@ -4697,6 +4697,17 @@ void ClosedNeeds()
     Check(X::End(run, found + X::LOOK_MS, false) == QuestOrderEnd::Dry,
           "closed: and the order ends dry the look time after its last find");
 
+    // PQ17: one need is given up once, however often it closes, also after a recount that brought a credit
+    std::vector<Planner::QuestOrderOpen> twice = {{71, 0, 3}, {71, 1, 2}};
+    Check(X::CloseNeed(twice, 0) && !X::CloseNeed(twice, 0), "once: a need closed twice answers true once");
+    std::vector<Planner::QuestOrderOpen> recounted = {{71, 0, 2}, {71, 1, 2}};
+    X::CarryRefusals(twice, recounted);
+    Check(!X::CloseNeed(recounted, 0), "once: a recounted need stays given up");
+    Check(!X::CloseNeed(recounted, 1), "once: nor does the quest's other need give it up again");
+    std::vector<Planner::QuestOrderOpen> stood = {{72, 0, 1}};
+    stood[0].refusals = X::STAND_REFUSALS;
+    Check(X::CloseNeed(stood, 0), "once: a no_stand close still writes its row");
+
     ChainUse use;
     use.Engaged(71, 0, 500);
     Check(!use.Of(71, 0), "chain: an engagement before any use starts no wait");
@@ -4732,6 +4743,12 @@ void TripYields()
               X::YieldOf(quest, true, true, true, true, true, true) == TripYield::Step,
           "trip yield (PN48 fix): a held target whose approach waits on the trip steps the trip, the look due or not "
           "(mutant: the hold yields always, and neither the trip nor the approach moves)");
+    Check(X::OwnsGiveUp(false, false, false) && X::OwnsGiveUp(false, false, true) && X::OwnsGiveUp(true, true, true),
+          "give-up (AX40): the order takes it with no trip, and at its held target while the trip stands aside "
+          "(mutant: only without a trip, and nobody takes it)");
+    Check(!X::OwnsGiveUp(true, false, true) && !X::OwnsGiveUp(true, false, false) && !X::OwnsGiveUp(true, true, false),
+          "give-up (AX40): a trip that steps, or stands aside with no walk to a target, keeps its leg's give-up "
+          "(mutant: the order takes every give-up)");
     bool none = true;
     for (bool const look : {false, true})
         for (bool const held : {false, true})

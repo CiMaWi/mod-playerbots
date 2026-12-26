@@ -25,7 +25,7 @@ inline constexpr auto RestoRows = spec::Rows(
     // Survive, Dispel
     BarkskinRow, CureRows,
     // Move, at its head: Tree of Life while grouped
-    spec::Form("tree form").Instead("tree form").When(spec::Grouped()),
+    spec::Form("tree form").Instead("tree form").When(spec::Grouped()), HoldFirstRows,
     // Flight (awareness AS12b): the move tools and the racials
     race::RaceRows,
     // Heal: Nature's Swiftness at critical health, the Healing Touch it makes instant right under it; that one on any

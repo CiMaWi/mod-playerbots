@@ -144,6 +144,7 @@ struct NewRpgInfo
         uint32 relookAt{0};
         uint8 traced{0};              // the once-per-hold or -walk trace rows written (NewRpgQuest.cpp)
         uint32 askMs{0};              // the pick has asked for a pull since (AV8), 0: it does not
+        ObjectGuid askedLook{};       // AX4: the attack's new look found a pull still asked for: no second new look
         bool ordered{false};          // started by an order (its first tick is traced)
         uint16 place{0};              // QuestExec::PlaceKey of the place being worked
         uint8 work{0};                // QuestExec::Work done there

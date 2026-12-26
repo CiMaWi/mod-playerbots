@@ -143,12 +143,23 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     // corpse within GHOST_LOOK_YARDS of it
     if (facts.released && facts.corpseYards <= AwarenessRules::GHOST_LOOK_YARDS)
     {
+        static_assert(AwarenessRules::RECLAIM_YARDS == CORPSE_RECLAIM_RADIUS, "the rule reads the core's reach");
         facts.own = JudgePoint(botAI, *bot);
+        // AX25: the search tests its points from where the ghost stands; a leader's walk leads to no point of it
+        bool const walksToPoint = bot->isMoving() && memo.last.act == AwarenessRules::DeadAct::WalkPoint &&
+                                  memo.last.reason != AwarenessRules::DeadReason::Leader;
+        float const moved = bot->GetExactDist(memo.lookPlace.x, memo.lookPlace.y, memo.lookPlace.z);
+        if (AwarenessRules::LooksAnew(memo.lookPlaceKept, moved, walksToPoint, memo.point.outOfTests))
+        {
+            memo.lookPlaceKept = true;
+            memo.lookPlace = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+        }
+        Position const ghost(memo.lookPlace.x, memo.lookPlace.y, memo.lookPlace.z);
         AwarenessRules::SafePoint const searched = [&]
         {
             PerfMonitorScope safeScope(
                 PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "find corpse safe point") : nullptr);
-            return FindSafePoint(botAI, *corpse, AwarenessRules::RISE_YARDS - AwarenessRules::ARRIVE_YARDS);
+            return FindSafePoint(botAI, *corpse, AwarenessRules::RISE_YARDS - AwarenessRules::ARRIVE_YARDS, &ghost);
         }();
         // AW50, Addendum 3: the wait as the clock stands before this look
         bool const afterWait = memo.unclearStartMs &&
@@ -156,7 +167,8 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
         // AW55: the rise's one line reads the bot's own worth (AW.41), on every way
         facts.worth = WorthNow(botAI);
         // AW50: line 8 looks from the corpse once a death; the bot keeps that it looked, not what it saw
-        memo.lookedAround = AwarenessRules::LooksAround(memo.lookedAround, searched, facts.corpseYards);
+        memo.lookedAround =
+            AwarenessRules::LooksAround(memo.lookedAround, searched, memo.point.found, facts.corpseYards);
         facts.lookedAround = memo.lookedAround;
         // AW50: the point the ghost waits at is kept for the death and judged again at each look; the search's winner
         // replaces it only as MovesOn allows. Addendum 3: the clock reads that point, the one lines 7 and 8 read
@@ -197,6 +209,7 @@ DeadMemo const& NextOfDeadWalkFailed(PlayerbotAI* botAI)
     memo.facts.healerChosen = memo.healerChosen;
     memo.facts.dangerHealer = DangerHealer(memo);
     memo.facts.graveWithoutHealer = memo.graveWithoutHealer;
+    memo.walk = AwarenessRules::WatchAfterFailed(memo.walk, memo.last);
     return AskAndKeep(memo);
 }
 
@@ -324,18 +337,24 @@ std::uint32_t SurvivableGrave(Player* bot)
 GraveyardStruct const* GraveOf(PlayerbotAI* botAI)
 {
     Player* bot = botAI->GetBot();
-    GraveyardStruct const* game = sGraveyard->GetClosestGraveyard(bot, bot->GetTeamId());
+    GraveyardStruct const* grave = sGraveyard->GetClosestGraveyard(bot, bot->GetTeamId());
     DeadMemo& memo = OwnStore(botAI).dead;
+    // AX28: on the healer's way the ghost keeps its grave, whoever chose that way
+    GraveyardStruct const* kept = memo.healerGrave ? sGraveyard->GetGraveyard(memo.healerGrave) : nullptr;
+    if (kept && AwarenessRules::HealerGrave(kept->ID, kept->Map == bot->GetMapId(), grave ? grave->ID : 0) == kept->ID)
+        grave = kept;
+    if (memo.healerChosen)
+        memo.healerGrave = grave ? grave->ID : 0;
     // AW50: the bound's grave also for the bound's steps taken before it where no way was left
     if (memo.facts.ghostSeconds < AwarenessRules::GHOST_BOUND_SECONDS && !memo.boundTaken)
-        return game;
+        return grave;
     if (!memo.boundGraveChosen)
     {
         memo.boundGraveChosen = true;
         memo.boundGrave = SurvivableGrave(bot);
     }
     GraveyardStruct const* bound = memo.boundGrave ? sGraveyard->GetGraveyard(memo.boundGrave) : nullptr;
-    return bound ? bound : game;
+    return bound ? bound : grave;
 }
 
 AwarenessRules::Ground GraveGround(PlayerbotAI* botAI, GraveyardStruct const* grave)
@@ -476,7 +495,6 @@ void OnRise(Player* bot, std::string_view how)
     {
         AwarenessRules::RecoveryAtRise(store.recovery, getMSTime());
         store.recoverArm = true;
-        RecoveryRow(bot, "begin", AwarenessRules::RecoverFrom::Rise, 0);
     }
     store.roseMs = getMSTime();
     store.roseMap = bot->GetMapId();

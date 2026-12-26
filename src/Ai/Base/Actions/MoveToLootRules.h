@@ -82,6 +82,11 @@ inline bool Sooner(bool ownKill, float distance, bool otherOwnKill, float otherD
     return ownKill != otherOwnKill ? ownKill : distance < otherDistance;
 }
 
+// Whether the walk to a chest or a node ends here (planner PQ9): the layer makes the bot wait for the way (`waits`) or
+// attacked for it (`fought`). The walk held the bot's rest and its order through one wait and fight after another. A
+// corpse is fetched through both (PX4)
+inline bool GivesWay(bool corpse, bool waits, bool fought) { return !corpse && (waits || fought); }
+
 // How an order to move ended: NoWay the mesh has no way within the approach's bound; Walking the last move still runs
 // or is repeated, or the steering walks the bot to its kill; Held no answer about the way (another refusal of the
 // steering's, a passenger, no point in sight)

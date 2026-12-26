@@ -168,6 +168,84 @@ void ControlCases()
     }
 }
 
+// AX.4: a chosen fight begins within BEGIN_MS, or the bot walks up and strikes
+void TestChosenNotBegun()
+{
+    Facts chosen;
+    chosen.engineInCombat = true;
+    chosen.victim = true;
+    chosen.victimCreature = true;
+    chosen.victimStillMs = 5000;
+    chosen.readyMs = 60000;
+    auto const with = [&chosen](auto change)
+    {
+        Facts facts = chosen;
+        change(facts);
+        return ChosenNotBegun(facts);
+    };
+    Check(!with([](Facts& f) { f.victimStillMs = 4999; }), "chosen: 4,999 ms no");
+    Check(ChosenNotBegun(chosen), "chosen: 5,000 ms yes");
+    Check(with([](Facts& f) { f.instanced = true; }), "chosen: in an instance too");
+    Check(!with([](Facts& f) { f.flag = true; }), "chosen: a healer that waits in its group's fight no");
+    Check(!with([](Facts& f) { f.victimCreature = false; }), "chosen: a player no");
+    Check(!with([](Facts& f) { f.pulls = true; }), "chosen: a pull no");
+    Check(!with([](Facts& f) { f.stealthed = true; }), "chosen: a stealthed bot no");
+    Check(!with([](Facts& f) { f.victim = false; }), "chosen: nothing chosen no");
+    Check(!with([](Facts& f) { f.engineInCombat = false; }), "chosen: out of the combat engine no");
+    Check(!with([](Facts& f) { f.held = Held::Leaving; }), "chosen: a bot that leaves no");
+    Check(!with([](Facts& f) { f.cast.state = CastState::Preparing; }), "chosen: a cast under way no");
+    Check(!with([](Facts& f) { f.cast.state = CastState::Running; }), "chosen: a channel under way no");
+    Check(!with([](Facts& f) { f.readyMs = 4999; }), "chosen: on its long way up or told to wait no");
+    Check(with([](Facts& f) { f.readyMs = 5000; }), "chosen: 5 s within its reach yes");
+
+    // AX7d1: the bot stands within its reach and holds a neighbour first until 5,000 ms; asked every second
+    std::uint32_t readySince = 0;
+    std::uint32_t firstYes = 0;
+    for (std::uint32_t now = 1000; now <= 20000 && !firstYes; now += 1000)
+    {
+        readySince = ReadySince(readySince, now, false, true, now <= 5000);
+        if (with([&](Facts& f) { f.victimStillMs = now, f.readyMs = now - readySince; }))
+            firstYes = now;
+        if (now == 5000)
+            Check(!firstYes, "chosen: a hold pending for 5,000 ms no");
+    }
+    Check(firstYes == 10000, "chosen: 5 s after the hold is no more pending yes");
+    Check(ReadySince(7, 9, false, true, false) == 7 && ReadySince(7, 9, true, true, false) == 9 &&
+              ReadySince(7, 9, false, false, false) == 9,
+          "ready: not while told to wait nor out of its reach");
+}
+
+// AX.4: a creature nobody fights yet is let go when its way is still closed at BEGIN_MS
+void TestChosenOutOfWay()
+{
+    Facts chosen;
+    chosen.engineInCombat = true;
+    chosen.victim = true;
+    chosen.victimCreature = true;
+    chosen.wayClosed = true;
+    chosen.victimStillMs = 5000;
+    auto const drops = [&chosen](auto change)
+    {
+        Memory memory;
+        Facts facts = chosen;
+        change(facts);
+        Decision const d = Next(facts, memory, 0);
+        return d.act == Act::Drop && d.unit == VICTIM && d.row && d.wayClosed;
+    };
+    Check(drops([](Facts&) {}), "way closed: let go at 5,000 ms");
+    Check(drops([](Facts& f) { f.flag = true; }), "way closed: in combat with another too");
+    Check(drops([](Facts& f) { f.victimStillMs = VICTIM_MS; }), "way closed: past 30 s the reason stays");
+    Check(!drops([](Facts& f) { f.victimStillMs = 4999; }), "way closed: 4,999 ms no");
+    Check(!drops([](Facts& f) { f.wayClosed = false; }), "way closed: a free way no");
+    Check(!drops([](Facts& f) { f.victimFought = true; }), "way closed: a creature somebody fights no");
+    Check(!drops([](Facts& f) { f.victimCreature = false; }), "way closed: a player no");
+    Check(!drops([](Facts& f) { f.pulls = true; }), "way closed: a pull no");
+    Check(!drops([](Facts& f) { f.cast.state = CastState::Preparing; }), "way closed: a cast under way no");
+    Check(!drops([](Facts& f) { f.engineInCombat = false; }), "way closed: out of the combat engine no");
+    Check(!drops([](Facts& f) { f.instanced = true; }), "way closed: open world only");
+    Check(!drops([](Facts& f) { f.held = Held::Order; }), "way closed: a held bot no");
+}
+
 void Cases()
 {
     // Judge: the predicate first, then the reach mark on the victim (CF.101), then the rule's own tests
@@ -1500,6 +1578,8 @@ void Alternation()
 int main()
 {
     Cases();
+    TestChosenNotBegun();
+    TestChosenOutOfWay();
     ControlCases();
     Search();
     Alternation();

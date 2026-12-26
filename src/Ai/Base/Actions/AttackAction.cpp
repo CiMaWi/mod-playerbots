@@ -186,6 +186,8 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
     bot->SetSelection(target->GetGUID());
     // awareness AW5: the bot's own attack on a target it picked; the fight's enter edge reads the note
     Awareness::NoteAttack(botAI, guid.GetRawValue(), getName());
+    // awareness-5 AX7d1: a take that counted a neighbour as held promises that hold
+    Awareness::PromiseHold(botAI, guid.GetRawValue());
 
     context->GetValue<Unit*>("old target")->Set(oldTarget);
     context->GetValue<Unit*>("current target")->Set(target);
@@ -264,7 +266,7 @@ bool AttackAction::ShouldMelee(Unit* target) const
     // The first swing would end the stealth before an opener; the "melee" filler starts it after
     if (bot->HasStealthAura())
         return false;
-    return bot->IsWithinMeleeRange(target) || PlayerbotAI::IsMelee(bot);
+    return bot->IsWithinMeleeRange(target) || PlayerbotAI::IsMelee(bot) || botAI->ChosenNotBegun(target->GetGUID());
 }
 
 bool AttackAction::AlreadyAttacking(Unit* target, Unit* currentTarget, bool shouldMelee) const
