@@ -1755,6 +1755,21 @@ void Givers()
     Check(GiverHeld(0xFFFFFF00u, 500), "held across the clock's wrap");
     Check(GIVER_HELD_MS > 8000, "a full server's 8 s between two acts lose no giver (PB13d)");
 
+    // PQ1: the give-up's clock over tries every step up to the time, loot opened between each two or never
+    auto const spentBy = [](std::uint32_t step, std::uint32_t until, bool opened)
+    {
+        std::uint32_t spent = 0;
+        for (std::uint32_t now = step; now <= until; now += step)
+            spent = GiverSpent(spent, now - step, now, opened);
+        return spent;
+    };
+    Check(spentBy(3000, 120000, true) == 0, "120 s of tries with loot opened between each two leave the sum at 0");
+    Check(spentBy(1000, 60000, false) == 60000 && spentBy(1000, 61000, false) == 61000,
+          "without loot a try every second sums the time since the first");
+    Check(spentBy(7000, 56000, false) == 56000 && spentBy(7000, 63000, false) == 63000,
+          "without loot a try every 7 s sums the time since the first");
+    Check(GiverSpent(30000, 0, GIVER_HELD_MS + 1, false) == 0, "a pause past the hold starts the sum over");
+
     std::unordered_map<int, float> const places{{1, 30.0f}, {2, 10.0f}, {3, 5.0f}, {4, 20.0f}, {5, 40.0f}};
     std::vector<int> asked;
     auto yardsTo = [&](int giver) -> std::optional<float>

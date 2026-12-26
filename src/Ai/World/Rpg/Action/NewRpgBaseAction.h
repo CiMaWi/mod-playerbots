@@ -304,7 +304,8 @@ private:
 protected:
     /* FOR QUEST GIVER */
     // Time on one giver, walking and interacting, after which it is skipped until the next IDLE.
-    // A pause longer than QuestExec::GIVER_HELD_MS (combat, eating) starts the timer over.
+    // A pause longer than QuestExec::GIVER_HELD_MS (combat, eating) starts the timer over; a stretch in which the bot
+    // opened loot adds nothing (QuestExec::GiverSpent).
     const uint32 questGiverGiveUpTime = 60 * IN_MILLISECONDS;
     static constexpr uint32 GOAL_GIVER_ASK_MS = 2 * IN_MILLISECONDS;
 };

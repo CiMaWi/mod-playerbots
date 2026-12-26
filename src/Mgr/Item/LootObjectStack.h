@@ -137,6 +137,9 @@ public:
     bool InteractionExpired() const { return _interaction.Expired; }
     ObjectGuid InteractionGuid() const { return ObjectGuid(_interaction.Guid); }
     uint32 InteractionGeneration() const { return _interaction.Generation; }
+    // The loot responses the bot took so far: a reader that keeps the count sees whether it opened loot since
+    uint32 Opens() const { return _opens; }
+    void NoteOpened() { ++_opens; }
     bool PrepareLoot(ObjectGuid guid, bool encounter, uint32 now);
     void BeginLoot(ObjectGuid guid, uint32 now);
     bool OwnsCast(Spell const* spell) const;
@@ -190,6 +193,7 @@ private:
     uint32 _interactionMap = 0;
     uint32 _interactionInstance = 0;
     uint32 _castSpellId = 0;
+    uint32 _opens = 0;
     bool _encounterInteraction = false;
     ChestRules::Ledger _chests;
 };

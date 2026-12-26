@@ -48,10 +48,11 @@ struct RpgMemos
     uint32 loginMs{getMSTime()};
 
     // QUEST GIVER
-    ObjectGuid questGiver;  // giver the bot is walking to or talking with
-    uint32 questGiverSince{0};
+    ObjectGuid questGiver;        // giver the bot is walking to or talking with
+    uint32 questGiverSpentMs{0};  // the time on it so far (QuestExec::GiverSpent)
     uint32 questGiverLastTry{0};
-    ObjectGuid goalGiverRefused;  // the trip's own giver that the approach could not walk to (PD.3)
+    uint32 questGiverLootOpens{0};  // LootObjectStack::Opens at the last try
+    ObjectGuid goalGiverRefused;    // the trip's own giver that the approach could not walk to (PD.3)
     uint32 goalGiverRefusedMs{0};
     // The last look for a giver or an ender to call (NewRpgQuestCall.cpp), the last call the bot stands for, and
     // each called quest's own time

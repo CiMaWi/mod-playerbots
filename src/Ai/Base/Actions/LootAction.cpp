@@ -667,6 +667,7 @@ bool StoreLootAction::Execute(Event event)
 
     if (!availableLoot->LootOpened(guid) && !availableLoot->AcceptUnsolicitedLoot(guid))
         return false;
+    availableLoot->NoteOpened();
 
     if (gold > 0)
     {
