@@ -77,7 +77,6 @@ void WorldPacketHandlerStrategy::InitTriggers(std::vector<TriggerNode*>& trigger
 WorldPacketHandlerStrategy::WorldPacketHandlerStrategy(PlayerbotAI* botAI) : PassThroughStrategy(botAI)
 {
     supported.push_back("loot roll");
-    supported.push_back("check mount state");
     supported.push_back("party command");
     supported.push_back("ready check");
     supported.push_back("uninvite");

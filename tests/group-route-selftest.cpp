@@ -1067,6 +1067,39 @@ void LessonsWaitForStop()
 // giver there; nothing near. With the far lane the area is spent and the best move is the plan's route, its first
 // order the far stop at the slow member's walk from the start (as its own far lane prices it); no far route stays
 // beside it. A quest worked near (node 3) keeps the group there; a group of one keeps its own far routes
+// PQ15: the board is written before the member's job finds its needs, so it reads the dues of the member's last plan,
+// until the lesson is taken
+void LastPlanDues()
+{
+    using WorldTravel::ErrandKind;
+    Goals::GoalPlan plan;
+    plan.trainingDue = true;
+    plan.ridingDue = true;
+    plan.trainingWanted = true;
+    plan.stockWanted = 1;
+    std::uint16_t const train = Goals::ErrandBit(ErrandKind::Train);
+    std::uint16_t const ride = Goals::ErrandBit(ErrandKind::Ride);
+    auto const errands = [](Goals::GoalPlan const* last, std::uint32_t trainedMs, std::uint32_t riddenMs)
+    {
+        Goals::Situation situation;
+        Goals::CarryDues(last, 1000, trainedMs, riddenMs, situation);
+        return Goals::GroupErrandsOf(Snapshot{}, situation);
+    };
+    Goals::GroupErrands const last = errands(&plan, 0, 0);
+    Check((last.due & (train | ride)) == (train | ride) && (last.wanted & Goals::ErrandBit(ErrandKind::Shop)),
+          "dues: the last plan's training, riding and stock reach the board");
+    Goals::GroupErrands const trained = errands(&plan, 1500, 0);
+    Check(!((trained.due | trained.wanted) & train) && (trained.due & ride),
+          "dues: a lesson taken since the plan's snapshot is due no more, the riding still is");
+    Check(!(errands(&plan, 0, 1500).due & ride), "dues: a riding skill learnt is due no more");
+    Check((errands(&plan, 500, 0).due & train),
+          "dues: a lesson before the plan's snapshot does not hide the plan's due");
+    plan.trainingDue = false;
+    plan.ridingDue = false;
+    Check(!(errands(&plan, 0, 0).due & (train | ride)) && !(errands(nullptr, 0, 0).due & (train | ride)),
+          "dues: nothing due without a plan that found it");
+}
+
 void FarStop()
 {
     World world;
@@ -3689,6 +3722,7 @@ int main(int argc, char** argv)
     HeldStops();
     ServiceStops();
     LessonsWaitForStop();
+    LastPlanDues();
     FarStop();
     FarRule();
     FarWeigh();

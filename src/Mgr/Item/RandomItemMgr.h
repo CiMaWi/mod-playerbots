@@ -20,25 +20,7 @@ class ChatHandler;
 
 struct ItemTemplate;
 
-enum RandomItemType
-{
-    RANDOM_ITEM_GUILD_TASK,
-    RANDOM_ITEM_GUILD_TASK_REWARD_EQUIP_BLUE,
-    RANDOM_ITEM_GUILD_TASK_REWARD_EQUIP_GREEN,
-    RANDOM_ITEM_GUILD_TASK_REWARD_TRADE,
-    RANDOM_ITEM_GUILD_TASK_REWARD_TRADE_RARE
-};
-
-class RandomItemPredicate
-{
-public:
-    virtual ~RandomItemPredicate() {};
-
-    virtual bool Apply(ItemTemplate const* proto) = 0;
-};
-
 typedef std::vector<uint32> RandomItemList;
-typedef std::unordered_map<RandomItemType, RandomItemList> RandomItemCache;
 
 class BotEquipKey
 {
@@ -109,15 +91,11 @@ public:
 
 public:
     void Init();
-    void InitAfterAhBot();
 
     [[nodiscard]] static bool HandleConsoleCommand(ChatHandler* handler, char const* args);
 
-    [[nodiscard]] RandomItemList Query(uint32 level, RandomItemType type, RandomItemPredicate* predicate) const;
-
     [[nodiscard]] RandomItemList const& GetEquipment(uint32 level, uint8 clazz, uint8 slot, uint32 quality) const;
     [[nodiscard]] RandomItemList const& GetEquipmentNew(uint32 level, InventoryType invType) const;
-    [[nodiscard]] uint32 GetRandomItem(uint32 level, RandomItemType type, RandomItemPredicate* predicate = nullptr) const;
     [[nodiscard]] uint32 GetAmmo(uint32 level, uint32 subClass) const;
     [[nodiscard]] uint32 GetRandomPotion(uint32 level, uint32 effect) const;
     [[nodiscard]] uint32 GetRandomFood(uint32 level, uint32 category) const;
@@ -138,15 +116,12 @@ public:
 
 private:
     void InitWeaponProficiency();
-    void InitPredicates();
     void InitViableSlots();
 
     [[nodiscard]] bool LoadCacheEquip();
-    [[nodiscard]] bool LoadCacheRandomItem();
     [[nodiscard]] bool LoadCacheRarity();
     void LoadEnchantmentPool();
 
-    void BuildCacheRandomItem();
     void BuildCacheEquip();
     void BuildCacheEquipNew();
     void BuildCacheAmmo();
@@ -154,8 +129,6 @@ private:
     void BuildCachePotion();
     void BuildCacheTrade();
     void BuildCacheRarity();
-
-    void DebugCacheRandomItem();
 
     static void AddItemStats(uint32 mod, uint8& sp, uint8& ap, uint8& tank);
     [[nodiscard]] static bool CanUseItemStats(uint8 clazz, uint8 sp, uint8 ap, uint8 tank);
@@ -165,7 +138,7 @@ private:
 
 private:
     RandomItemMgr();
-    ~RandomItemMgr();
+    ~RandomItemMgr() = default;
 
     RandomItemMgr(RandomItemMgr const&) = delete;
     RandomItemMgr& operator=(RandomItemMgr const&) = delete;
@@ -181,8 +154,6 @@ private:
     BotEquipCache equipCache;
     BotEquipCacheNew equipCacheNew;
 
-    std::unordered_map<uint32, RandomItemCache> randomItemCache;
-    std::unordered_map<RandomItemType, RandomItemPredicate*> predicates;
     std::unordered_map<InventoryType, std::vector<EquipmentSlots>> viableSlots;
     std::unordered_map<uint32, std::unordered_map<uint32, RandomItemList>> ammoCache;
     std::unordered_map<uint32, std::unordered_map<uint32, RandomItemList>> potionCache;

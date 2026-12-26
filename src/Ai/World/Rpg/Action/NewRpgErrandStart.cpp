@@ -152,25 +152,29 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     BankMail::BotBankMail& known = botAI->bankMail;
     BankMail::RefreshMailKnowledge(bot, known.mail);
     BankMail::DueTotal const due = BankMail::DueAt(known.bank.kept, bot->GetLevel());
-    uint32 const carried = BankMail::DepositStacks(known.bank.carried.items, bot->GetLevel());
+    // Read here, whatever sale was read before: the deposits and the bag stock's gain over a vendor (WA3b)
+    BankMail::CarriedKeeps const& keeps = BankMail::ReadCarriedKeeps(botAI);
+    uint32 const carried = BankMail::DepositStacks(keeps.items, bot->GetLevel());
     snapshot.Orderliness = BotTraitMgr::instance().Trait(bot->GetGUID().GetCounter(), TraitRules::Trait::Orderliness);
     snapshot.MailWaiting = known.mail.waiting;
     snapshot.MailDefaultWorth = sPlayerbotAIConfig.BankMail.MailDefaultWorthCopper;
     snapshot.MailExpectedCopper = known.mail.expectedCopper;
     snapshot.OrderMail = Guilds::HasOrderMail(botAI);
-    // The bag stock's gain over a vendor, as SellableSlots' refresh just decided it at this level (WA3b)
-    bool const gainKnown = known.bank.carried.level == bot->GetLevel();
     WantedRead const wanted = WantedWorthOf(botAI, bot);
     Guilds::LookForOrder(botAI, wanted.lines, wanted.spendable);
     // PW12: a visit that left worth unspent (mail for want of room, lots held back, wanted lines no lot satisfied)
     // leaves that worth out of the offers until the record changes
-    BankMail::UnspentNow const now{bot->GetLevel(),    WorldTravel::FreeGeneralSlots(bot),
-                                   known.mail.waiting, known.mail.expectedCopper,
-                                   gainKnown,          gainKnown ? known.bank.carried.auctionGain : 0,
-                                   wanted.worth,       wanted.spendable,
-                                   due.count,          std::min<uint32>(carried, known.bank.freeSlots)};
-    BankMail::UnspentOffer const counts = BankMail::CountedOffer(
-        known.unspent, now, {known.mail.seenCopper, gainKnown ? known.bank.carried.auctionGain : 0, wanted.worth});
+    BankMail::UnspentNow const now{bot->GetLevel(),
+                                   WorldTravel::FreeGeneralSlots(bot),
+                                   known.mail.waiting,
+                                   known.mail.expectedCopper,
+                                   keeps.auctionGain,
+                                   wanted.worth,
+                                   wanted.spendable,
+                                   due.count,
+                                   std::min<uint32>(carried, known.bank.freeSlots)};
+    BankMail::UnspentOffer const counts =
+        BankMail::CountedOffer(known.unspent, now, {known.mail.seenCopper, keeps.auctionGain, wanted.worth});
     snapshot.MailSeenCopper = counts.seenCopper;
     snapshot.AuctionStockWorth = counts.stockGain;
     snapshot.AuctionWantedWorth = counts.wantedWorth;

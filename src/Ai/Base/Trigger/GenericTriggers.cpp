@@ -22,6 +22,7 @@
 #include "ItemUsable.h"
 #include "ItemVisitors.h"
 #include "LastSpellCastValue.h"
+#include "MovementActions.h"
 #include "NewRpgTriggers.h"
 #include "ObjectGuid.h"
 #include "PartyMemberWithoutItemValue.h"
@@ -41,6 +42,15 @@
 #include "ThreatManager.h"
 #include "Timer.h"
 #include "Upkeep.h"
+
+bool ChosenNotBegunTrigger::IsActive()
+{
+    // The kept answer first: it is almost always no
+    if (!botAI->ChosenNotBegun())
+        return false;
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    return target && botAI->ChosenNotBegun(target->GetGUID());
+}
 
 bool LowManaTrigger::IsActive()
 {
@@ -520,6 +530,15 @@ bool IsNotBehindTargetTrigger::IsActive()
 
     Unit* target = AI_VALUE(Unit*, "current target");
     return target && !AI_VALUE2(bool, "behind", "current target");
+}
+
+bool CanGoBehindTargetTrigger::IsActive()
+{
+    if (botAI->HasStrategy("stay", botAI->GetState()))
+        return false;
+
+    Unit* target = AI_VALUE(Unit*, "current target");
+    return target && CanGoBehindTarget(bot, target);
 }
 
 bool IsNotFacingTargetTrigger::IsActive()

@@ -148,6 +148,10 @@ inline bool SameEnd(Spot const& noted, Spot const& place, Spot const* creature)
     return WayRoundRules::Yards(noted, place) <= WayRoundRules::SAME_GOAL_YARDS ||
            (creature && WayRoundRules::Yards(*creature, place) <= END_AT_UNIT_YARDS);
 }
+
+// Whether a route to `goal` is that of the walk ordered to `place` (awareness-5 AX40): its goal is where the path ends,
+// up to PIECE_END_YARDS short of the ordered point (RouteOf)
+inline bool GoalOf(Spot const& goal, Spot const& place) { return WayRoundRules::Yards(goal, place) < PIECE_END_YARDS; }
 }  // namespace WayRouteRules
 
 #endif

@@ -167,6 +167,7 @@ public:
         creators["no pet"] = &TriggerContext::no_pet;
         creators["has pet"] = &TriggerContext::has_pet;
         creators["totem to strike"] = &TriggerContext::totem_to_strike;
+        creators[ChosenNotBegunTrigger::NAME] = &TriggerContext::chosen_not_begun;
         creators["pet should attack"] = &TriggerContext::pet_attack;
         creators["pet autocast"] = &TriggerContext::pet_autocast;
 
@@ -182,6 +183,7 @@ public:
 
         creators["behind target"] = &TriggerContext::behind_target;
         creators["not behind target"] = &TriggerContext::not_behind_target;
+        creators["can go behind target"] = &TriggerContext::can_go_behind_target;
         creators["not facing target"] = &TriggerContext::not_facing_target;
         creators["far from master"] = &TriggerContext::far_from_master;
         creators["far from loot target"] = &TriggerContext::far_from_loot_target;
@@ -344,6 +346,7 @@ private:
     static Trigger* far_from_master(PlayerbotAI* botAI) { return new FarFromMasterTrigger(botAI); }
     static Trigger* behind_target(PlayerbotAI* botAI) { return new IsBehindTargetTrigger(botAI); }
     static Trigger* not_behind_target(PlayerbotAI* botAI) { return new IsNotBehindTargetTrigger(botAI); }
+    static Trigger* can_go_behind_target(PlayerbotAI* botAI) { return new CanGoBehindTargetTrigger(botAI); }
     static Trigger* not_facing_target(PlayerbotAI* botAI) { return new IsNotFacingTargetTrigger(botAI); }
     static Trigger* no_drink(PlayerbotAI* botAI) { return new NoDrinkTrigger(botAI); }
     static Trigger* no_food(PlayerbotAI* botAI) { return new NoFoodTrigger(botAI); }
@@ -443,6 +446,7 @@ private:
     static Trigger* no_pet(PlayerbotAI* botAI) { return new NoPetTrigger(botAI); }
     static Trigger* has_pet(PlayerbotAI* botAI) { return new HasPetTrigger(botAI); }
     static Trigger* totem_to_strike(PlayerbotAI* botAI) { return new TotemToStrikeTrigger(botAI); }
+    static Trigger* chosen_not_begun(PlayerbotAI* botAI) { return new ChosenNotBegunTrigger(botAI); }
     static Trigger* pet_attack(PlayerbotAI* botAI) { return new PetAttackTrigger(botAI); }
     static Trigger* pet_autocast(PlayerbotAI* botAI) { return new PetAutocastTrigger(botAI); }
     static Trigger* has_attackers(PlayerbotAI* botAI) { return new HasAttackersTrigger(botAI); }

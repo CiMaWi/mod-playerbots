@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -19,6 +20,7 @@
 
 #include "AiObjectContext.h"
 #include "BankMailState.h"
+#include "BlockedWayRules.h"
 #include "BotTravel.h"
 #include "ClassQuestRules.h"
 #include "CompanyWishes.h"
@@ -31,6 +33,7 @@
 #include "GoalModelLog.h"
 #include "GroupPurposeMgr.h"
 #include "InventorySlots.h"
+#include "ItemAnswerLive.h"
 #include "ItemUsageValue.h"
 #include "Log.h"
 #include "NewRpgInternal.h"
@@ -174,11 +177,18 @@ GoalApply::FailedAt FailedNow(Player* bot) { return {LogNow(bot), getMSTime(), G
 
 GoalApply::ErrandAt ErrandNow(Player* bot) { return {GameMs(), bot->GetLevel(), bot->GetMoney()}; }
 
-// CN.40: a place not reached is left as long as travel refuses it, when travel has an entry for it
-void TravelsEnd(PlayerbotAI* botAI, QuestOrder const& order, GoalApply::FailedAt& at)
+// CN.40: a place not reached is left as long as travel refuses it, when travel has an entry for it. Planner-8 PQ14b
+// (PQ.10): one whose walk was given up at a creature (at.wayBlocked) also until travel's entry for that way ends, one
+// written within the last `ranMs` (the order's time); a walk without a trip wrote none, only the creature's note
+void TravelsEnd(PlayerbotAI* botAI, QuestOrder const& order, GoalApply::FailedAt& at, uint32 ranMs)
 {
-    if (std::optional<uint32> const leftMs = ::FailedAttempts::PlaceRefusedMs(
-            botAI->GetTravel().Failures(), {order.mapId, order.x, order.y, order.z}, at.nowMs))
+    ::FailedAttempts::Record const& record = botAI->GetTravel().Failures();
+    std::optional<uint32> leftMs =
+        ::FailedAttempts::PlaceRefusedMs(record, {order.mapId, order.x, order.y, order.z}, at.nowMs);
+    if (at.wayBlocked)
+        leftMs = std::max(leftMs.value_or(0),
+                          ::FailedAttempts::WayBlockedMs(record, at.nowMs, ranMs).value_or(BlockedWay::NOTE_MS));
+    if (leftMs)
         at.endsMs = at.gameMs + *leftMs;
 }
 
@@ -539,13 +549,19 @@ double EarnMinutes(GoalApply::StrengthRun const& run)
 
 // The earning's progress now (PLAN 3.6): the purse its part pays from, and what the goods the bot would sell fetch
 // (its item usage: an auction good at the better of a vendor's price and a listing's proceeds, a vendor good at the
-// vendor's price). Map thread; one pass over the bags, no query: at a lap's end and the earning's end only
+// vendor's price). Of a bot that keeps its possessions, only the units the item answer lets a seller take
+// (KeptInBags). Map thread; a pass over the bags and bank, no query: at a lap's end and the earning's end only
 double EarnProgress(PlayerbotAI* botAI, GoalApply::EarnRun const& earn)
 {
     Player* bot = botAI->GetBot();
     AiObjectContext* context = botAI->GetAiObjectContext();
     Market::View const market = MarketView();
     double goods = 0.0;
+    std::optional<ItemAnswer::LiveReader> reader;
+    if (botAI->KeepsPossessions())
+        reader.emplace(botAI);
+    // Of each item, the units a seller may still take
+    std::map<ItemAnswer::ItemKey, uint32> open;
     for (ItemUsage const usage : {ITEM_USAGE_VENDOR, ITEM_USAGE_AH})
         for (Item* item :
              AI_VALUE2(std::vector<Item*>, "inventory items", "usage " + std::to_string(static_cast<uint32>(usage))))
@@ -555,7 +571,20 @@ double EarnProgress(PlayerbotAI* botAI, GoalApply::EarnRun const& earn)
                 continue;
             double const each = usage == ITEM_USAGE_AH ? market.SaleOf(proto->ItemId, proto->SellPrice)
                                                        : static_cast<double>(proto->SellPrice);
-            goods += each * item->GetCount();
+            uint32 units = item->GetCount();
+            if (reader)
+            {
+                auto const [found, first] = open.try_emplace({proto->ItemId, item->GetItemRandomPropertyId()});
+                if (first)
+                {
+                    ItemAnswer::Reading const reading = reader->Read(found->first);
+                    ItemAnswer::Answer const answer = ItemAnswer::Decide(reading.AsInput());
+                    found->second = reading.held.bags - ItemAnswer::KeptInBags(answer, reading.held.bags);
+                }
+                units = std::min(units, found->second);
+                found->second -= units;
+            }
+            goods += each * units;
         }
     return Strength::Progress(Strength::EarnPurse(earn.scope, bot->GetMoney(), earn.reserve), goods);
 }
@@ -740,6 +769,7 @@ void LogRoute(Player* bot, GoalApply::PlanLook const& look, Goals::GoalPlan cons
             quests.push_back(need.quest);
     for (std::uint32_t const quest : quests)
         alternatives.Add({"quest", static_cast<float>(quest)});
+    alternatives.Add({"own_area", route.ownArea ? 1.0f : 0.0f});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "route", Goals::RouteWord(route),
                        static_cast<float>(route.unreached.size()), alternatives, route.tie);
     for (Goals::RouteCompared const& compared : route.compared)

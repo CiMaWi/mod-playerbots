@@ -499,6 +499,22 @@ void HandCases()
     Expect(CheapCheck(bandage, Ask(bandage, TargetKind::Self), ready, selfBlind), Cause::None,
            "the bot itself needs no range or sight");
 
+    // PQ.12: an object is seen when the line to any of the three heights above its origin is free
+    std::vector<float> asked;
+    auto const free = [&asked](float open)
+    {
+        return [&asked, open](float height)
+        {
+            asked.push_back(height);
+            return height == open;
+        };
+    };
+    Check(SeesObject(free(0.0f)) && asked.size() == 1, "the origin in sight asks no other height");
+    Check(SeesObject(free(0.5f)), "an origin in the floor is seen 0.5 yd above it");
+    Check(SeesObject(free(2.0f)), "an object behind a low edge is seen 2 yd above its origin");
+    asked.clear();
+    Check(!SeesObject(free(-1.0f)) && asked == std::vector<float>({0.0f, 0.5f, 2.0f}), "a wall at all three refuses");
+
     // order: the first cause that holds wins
     bot = ready;
     bot.held = 0;

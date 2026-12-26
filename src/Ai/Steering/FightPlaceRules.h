@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <string_view>
 
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
@@ -105,7 +106,7 @@ constexpr float PLACE_CENTRE_SHARE = 0.75f;       // the place's disc: its centr
 constexpr float PLACE_RADIUS_SHARE = 0.25f;       // ... and its radius this share
 constexpr float BACK_MARGIN_YARDS = 1.0f;         // FightBack: this much beyond the enemy's reach
 constexpr float BACK_STEP_YARDS = 15.0f;          // AU60c: a step from a slower enemy opens at most this much ...
-constexpr float BACK_HOME_YARDS = 25.0f;          // ... and draws it no farther from its home (the leash less 5 yd)
+constexpr std::uint32_t SLOW_FLIGHT_MS = 2000;    // AX20: a slow that has not landed by then missed
 constexpr std::uint32_t BACK_BLIND_MS = 10000;    // VP14a: ... and once it cost the target's sight, rests this long
 // ... for the sight is up to SIGHT_RECHECK_MS old, so the loss shows a few steps after the one that led out of it
 constexpr std::uint32_t BACK_SIGHT_MS = SteeringRules::SIGHT_RECHECK_MS + 300;
@@ -120,8 +121,11 @@ constexpr std::size_t REACH_SAMPLES = 1 + 6 + 12 + 18;
 constexpr float GLOBAL_SECONDS = 1.5f;          // the longest global cooldown: a step goes on so much longer at most
 constexpr std::uint32_t KITE_WATCH_MS = 10000;  // AU60d: a step's outcome is watched this long after it began
 constexpr std::uint32_t NEVER_MS = std::numeric_limits<std::uint32_t>::max();  // a "since" of what never happened
-constexpr float NO_END_SECONDS = 1.0e6f;  // AU60c: what remains of a slow without end
-constexpr float RUN_SPEED = 7.0f;         // yd/s
+constexpr float NO_END_SECONDS = 1.0e6f;    // AU60c: what remains of a slow without end
+constexpr float RUN_SPEED = 7.0f;           // yd/s
+constexpr std::size_t RING_POINTS = 8;      // AX16: the points round an enemy that a way out of its reach is sought to
+constexpr float RING_YARDS = 2.0f;          // ... this far beyond that reach
+constexpr std::uint32_t ROW_WAY_MS = 3000;  // ... sought at most this often
 constexpr float PI = 3.14159265f;
 
 // VP2: harmful areas on a path. The wait: players' ground spells mostly last 8 s, so most are over by then; what lasts
@@ -178,8 +182,8 @@ enum class Mutant : std::uint8_t
     BackIgnoresStep,         // I-FP10: no limit to the yards a step opens
     BackIgnoresReach,        // I-FP10: ... to the bot's own reach
     BackIgnoresWait,         // I-FP10: ... to the time the casts wait
-    BackIgnoresHome,         // I-FP10: ... to the enemy's way from its home
     BackIgnoresSlowEnd,      // I-FP10: a slow that ends before the cast does
+    BackSlowNeverLands,      // I-FP10 (AX20): a slow in flight counts for good
     BackShortensMoving,      // I-FP10: a shorter step from an enemy that follows
     BackOutlivesArrival,     // I-FP10: the row stays on once the step arrived
     BackStandsInGlobal,      // I-FP10: a step ends though the global cooldown lets no cast begin yet
@@ -203,7 +207,10 @@ enum class Mutant : std::uint8_t
     PlaceAsksEachStep,       // VP16: the healer's sight of it is asked in each step
     ReachWhileHidden,        // VP17: behind cover the reach, the place or the path calls the bot out
     HoldsWhileHidden,        // VP17: ... and a cast refused on the way there stops it in the caster's sight
-    StepOutStaysStruck       // VP18b: a bot that steps out for a control begins no step back
+    StepOutStaysStruck,      // VP18b: a bot that steps out for a control begins no step back
+    AlwaysServed,            // AX16: every grant counts as served
+    RingIgnoresReach,        // AX16: the way out of an enemy's reach may end outside the bot's own
+    RowWayWakes              // AX16: a path to a row's point leads through the keep-outs
 };
 
 inline Mutant mutant = Mutant::None;
@@ -253,6 +260,8 @@ struct Facts
     bool targetInSight = true;
     bool heightOutOfReach = false;
     bool straightHasNoFloor = false;
+    // AX16: a path to the place's or the back row's point runs: it has the bot as an approach's path does
+    bool rowPath = false;
     // VP2: the next WAY_SECONDS of the path that runs for Fight, the bot's own point first; none while none runs
     std::array<Point, WAY_MAX> way{};
     std::size_t wayCount = 0;
@@ -382,6 +391,128 @@ enum class Why : std::uint8_t
     ForeignMove,  // FP3: a movement that is not the layer's has the bot
     ForeignStop   // FP3: so has a foreign stop, for FOREIGN_STOP_MS
 };
+
+// The `Steer` row of a step that had a latched row on and no entries (awareness-5 AX5): "fight " and the why's word
+constexpr char const* WhyRowSource(Why why)
+{
+    switch (why)
+    {
+        case Why::Entries:
+            return "fight entries";
+        case Why::Ended:
+            return "fight ended";
+        case Why::CannotOrder:
+            return "fight cannotorder";
+        case Why::Path:
+            return "fight path";
+        case Why::ForeignMove:
+            return "fight foreignmove";
+        case Why::ForeignStop:
+            return "fight foreignstop";
+    }
+    return "fight ?";
+}
+
+constexpr std::string_view WhyWord(Why why) { return std::string_view(WhyRowSource(why)).substr(6); }
+
+// AX16: who moves the bot for a row an action switched on
+enum class Mover : std::uint8_t
+{
+    Layer,  // the row is served, or no step has judged it yet
+    Path,   // the action orders a path
+    Nobody  // the row moves nothing: other rows of the action's engine go on
+};
+
+// What the last step did with a row
+struct RowStep
+{
+    bool ran = false;      // a step ran since the row went on
+    Why why = Why::Ended;  // that step's
+    bool held = false;     // it had an entry for the row
+    bool closed = false;   // ... which is broken, without progress for SteeringRules::NO_PROGRESS_MS
+    bool casting = false;  // the bot's own cast holds it
+};
+
+// The reach row (`approach`) gives far and hidden targets to its action's path (FP4). The place and the back row leave
+// those to it, and ask for a path of their own only where the ground refuses every direction that gains. A reach the
+// layer walks to and does not get to stays its own: a path would lead through the keep-outs that close the way
+inline Mover MoverOf(bool approach, RowStep const& step)
+{
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::AlwaysServed)
+        return Mover::Layer;
+#endif
+    if (!step.ran)
+        return Mover::Layer;
+    if (approach)
+        return step.why == Why::Path || step.why == Why::CannotOrder ? Mover::Path : Mover::Layer;
+    if (step.why != Why::Entries || !step.held)
+        return Mover::Nobody;
+    return step.closed && !step.casting ? Mover::Path : Mover::Layer;
+}
+
+// AX16: the back row's point where the layer finds no way: the nearest reachable of RING_POINTS round the enemy, beyond
+// its strike reach and within the bot's own of its target. The first lies on the bot's side, the others follow by turns
+// to its left and right, so they come nearest first. `reachable`: bool(Point), a path search
+template <class Reachable>
+bool RingPick(Point bot, Point enemy, float enemyReach, Point target, float reach, Reachable const& reachable,
+              Point& out)
+{
+    Point const side = SteeringRules::Sub(bot, enemy);
+    float const first = std::atan2(side.y, side.x);
+    float const yards = enemyReach + RING_YARDS;
+    for (std::size_t i = 0; i < RING_POINTS; ++i)
+    {
+        float const turn = SteeringRules::TWO_PI / static_cast<float>(RING_POINTS) * static_cast<float>((i + 1) / 2);
+        float const angle = first + (i % 2 ? turn : -turn);
+        Point const at{enemy.x + yards * std::cos(angle), enemy.y + yards * std::sin(angle)};
+        bool inReach = SteeringRules::Length(SteeringRules::Sub(at, target)) <= reach;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+        inReach = inReach || mutant == Mutant::RingIgnoresReach;
+#endif
+        if (!inReach || !reachable(at))
+            continue;
+        out = at;
+        return true;
+    }
+    return false;
+}
+
+// AX16: a path to a row's point has the bot in place of the layer's keep-outs, so it must keep them itself: whether
+// `way` (the bot's place first) comes nearer a creature that is not in the fight than its keep-out and than the bot now
+inline bool WayWakes(Facts const& f, Point const* way, std::size_t count)
+{
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::RowWayWakes)
+        return false;
+#endif
+    for (std::size_t u = 0; count && f.units && u < std::min(f.unitCount, SteeringRules::UNITS_MAX); ++u)
+    {
+        Unit const& unit = f.units[u];
+        Point centre;
+        float range = 0.0f;
+        if ((f.fightsUs && f.fightsUs[u]) || unit.id == f.targetId || unit.id == f.enemyId ||
+            !SteeringRules::KeepOutOf(unit, f.petYards, centre, range))
+            continue;
+        float const now = SteeringRules::Length(SteeringRules::Sub(way[0], centre));
+        float const least = std::min(range, now) - SteeringRules::KEPT_YARDS;
+        for (std::size_t i = 1; i < count; ++i)
+            if (SteeringRules::SegmentMin(SteeringRules::Sub(way[i - 1], centre), SteeringRules::Sub(way[i], centre)) <
+                least)
+                return true;
+    }
+    return false;
+}
+
+// The flat yards between the centres that give `distance` between the bodies in 3D at a height difference of `dz`, less
+// a margin: the engine tests with a strict bound. A height the distance cannot bridge gives the margin alone, which the
+// step's height test sends to the path (FP4)
+inline float FlatReach(float distance, float bodies, float dz, float margin)
+{
+    float const reach = distance + bodies;
+    float const flat2 = reach * reach - dz * dz;
+    return std::max((flat2 > 0.0f ? std::sqrt(flat2) : 0.0f) - margin, margin);
+}
 
 struct Result
 {
@@ -518,6 +649,15 @@ inline void PlaceDisc(float reach, float& out, float& radius)
 #endif
 }
 
+// The disc's centre
+inline Point PlaceCentre(Facts const& f, Unit const& target, float& radius)
+{
+    float const angle = PlaceAngle(f, target);
+    float out = 0.0f;
+    PlaceDisc(f.reach, out, radius);
+    return {target.x + out * std::cos(angle), target.y + out * std::sin(angle)};
+}
+
 // The last look at whether the healer would lose the bot at its place (positioning VP16)
 struct HealerLook
 {
@@ -535,10 +675,8 @@ bool PlaceLosesHealer(Facts const& f, Unit const& target, HealerLook& look, Asks
 {
     if (f.role != Role::Melee)
         return false;
-    float const angle = PlaceAngle(f, target);
-    float out = 0.0f, radius = 0.0f;
-    PlaceDisc(f.reach, out, radius);
-    Point const centre{target.x + out * std::cos(angle), target.y + out * std::sin(angle)};
+    float radius = 0.0f;
+    Point const centre = PlaceCentre(f, target, radius);
     if (SteeringRules::Length(SteeringRules::Sub(Point{f.x, f.y}, centre)) <= radius + PLACE_SLACK_YARDS)
         return false;
     bool due = look.targetId != target.id || f.nowMs - look.atMs >= SteeringRules::SIGHT_RECHECK_MS;
@@ -565,9 +703,8 @@ inline bool PlaceOn(Facts const& f, Unit const& target, Memory& m)
         return false;
     m.resting = false;
     float const angle = PlaceAngle(f, target);
-    float out = 0.0f, radius = 0.0f;
-    PlaceDisc(f.reach, out, radius);
-    Point const centre{target.x + out * std::cos(angle), target.y + out * std::sin(angle)};
+    float radius = 0.0f;
+    Point const centre = PlaceCentre(f, target, radius);
     if (SteeringRules::Length(SteeringRules::Sub(Point{f.x, f.y}, centre)) <= radius + PLACE_SLACK_YARDS)
     {
         m.trying = false;
@@ -731,19 +868,31 @@ inline float ReturnSpeed(Facts const& f)
     return f.enemyHoldEnds ? f.enemyFreeSpeed : 0.0f;
 }
 
-// Whether the enemy, drawn `yards` along `away`, stays near its home (AU.20's bound). Whether kiting keeps it at all is
-// AU.28: without it, this returns true
-inline bool StaysNearHome(Unit const& enemy, Point away, float yards)
+// AX20: a slow of the bot's still in flight, noted where its cast ended
+struct SlowFlight
 {
-    Point const at{enemy.x, enemy.y};
-    Point const home{enemy.homeX, enemy.homeY};
-    float const now = SteeringRules::Length(SteeringRules::Sub(at, home));
-    float const then =
-        SteeringRules::Length(SteeringRules::Sub(SteeringRules::Add(at, SteeringRules::Scale(away, yards)), home));
-    return then <= std::max(BACK_HOME_YARDS, now);
+    std::uint64_t target = 0;
+    std::uint32_t spell = 0;
+    std::int32_t durationMs = 0;
+    std::int32_t leftMs = 0;  // of the bot's own aura of that spell on the target then
+    std::uint32_t atMs = 0;
+};
+
+// The slow left a step counts on: `auraSeconds` of the slow in force on `enemy` (NO_END_SECONDS: none that ends), or
+// the whole new one until it landed (the bot's own aura then lasts longer than at the cast, `auraMs`) or missed
+inline float SlowLeftSeconds(float auraSeconds, SlowFlight const& flight, std::uint64_t enemy, std::int32_t auraMs,
+                             std::uint32_t sinceMs)
+{
+    bool ends = sinceMs >= SLOW_FLIGHT_MS;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    ends = ends && mutant != Mutant::BackSlowNeverLands;
+#endif
+    if (flight.target != enemy || ends || auraMs > flight.leftMs)
+        return auraSeconds;
+    return std::max(auraSeconds, static_cast<float>(flight.durationMs) / 1000.0f);
 }
 
-// The direction away from the enemy; on top of it, away from its home, where the home's bound is tightest
+// The direction away from the enemy; on top of it, away from its home
 inline Point AwayFrom(Facts const& f, Unit const& enemy, float apart)
 {
     Point away = SteeringRules::Sub(Point{f.x, f.y}, Point{enemy.x, enemy.y});
@@ -779,12 +928,11 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
     Point const at{target.x, target.y};
     Point const away = AwayFrom(f, enemy, apart);
 
-    // What fits: the yards a step opens, the time the casts wait for it, the bot's own reach, the enemy's home
+    // What fits: the yards a step opens, the time the casts wait for it, the bot's own reach
     float opens = BACK_STEP_YARDS;
     float seconds = static_cast<float>(STEP_FIRST_MS) / 1000.0f;
     float reach = f.reach;
     float walkSpeed = gain;
-    bool home = true;
     bool all = false;
     bool pays = false;
     bool hard = f.hardFight;
@@ -798,7 +946,6 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
     seconds = mutant == Mutant::BackIgnoresWait ? NO_LIMIT : seconds;
     reach = mutant == Mutant::BackIgnoresReach ? NO_LIMIT : reach;
     walkSpeed = mutant == Mutant::BackWalksAlone ? f.speed : walkSpeed;
-    home = mutant != Mutant::BackIgnoresHome;
     all = mutant == Mutant::BackHardSkipsLimits && hard;
     pays = mutant == Mutant::BackIgnoresPays;
     hard = hard && mutant != Mutant::BackIgnoresHard;
@@ -811,8 +958,7 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
     auto const fits = [&](float yards)
     {
         float const walk = (yards - apart) / walkSpeed;
-        return all || (yards <= most && TargetYardsAfter(f, target, enemy, away, walk) <= reach &&
-                       (!home || StaysNearHome(enemy, away, follows * walk + back)));
+        return all || (yards <= most && TargetYardsAfter(f, target, enemy, away, walk) <= reach);
     };
     // A hard fight takes all a step from a player can open, whether or not it covers the next cast: the yards are a
     // runner's head start and room for instants (one against one, 2026-12-23: +2.2 +- 2.4 points of health; beside the
@@ -861,8 +1007,7 @@ inline float GlobalYards(Facts const& f, Unit const& target, Unit const& enemy, 
         return 0.0f;
     Point const away = AwayFrom(f, enemy, apart);
     float const walk = (yards - apart) / (f.speed - follows);
-    bool const fits =
-        TargetYardsAfter(f, target, enemy, away, walk) <= f.reach && StaysNearHome(enemy, away, follows * walk + back);
+    bool const fits = TargetYardsAfter(f, target, enemy, away, walk) <= f.reach;
     return fits || !limits ? yards : 0.0f;
 }
 
@@ -1385,8 +1530,8 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     {
         // FP4: the far approach stays a path
         float const yards = target ? Length(Sub(Point{target->x, target->y}, bot)) : 0.0f;
-        path =
-            !hides && (!target || yards > FAR_YARDS || !f.targetInSight || f.heightOutOfReach || f.straightHasNoFloor);
+        path = !hides && (f.rowPath || !target || yards > FAR_YARDS || !f.targetInSight || f.heightOutOfReach ||
+                          f.straightHasNoFloor);
         r.inReach = target && !path && yards <= f.reach;
     }
 #ifdef FIGHT_PLACE_RULES_MUTANTS

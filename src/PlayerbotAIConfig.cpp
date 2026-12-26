@@ -681,15 +681,6 @@ bool PlayerbotAIConfig::Initialize()
 
     BotSendMailEnabled = sConfigMgr->GetOption<bool>("Playerbots.BotSendMailEnabled", true);
 
-    GuildTaskEnabled = sConfigMgr->GetOption<bool>("Playerbots.EnableGuildTasks", false);
-    MinGuildTaskChangeTime = sConfigMgr->GetOption<int32>("Playerbots.MinGuildTaskChangeTime", 3 * 24 * 3600);
-    MaxGuildTaskChangeTime = sConfigMgr->GetOption<int32>("Playerbots.MaxGuildTaskChangeTime", 4 * 24 * 3600);
-    MinGuildTaskAdvertisementTime = sConfigMgr->GetOption<int32>("Playerbots.MinGuildTaskAdvertisementTime", 300);
-    MaxGuildTaskAdvertisementTime = sConfigMgr->GetOption<int32>("Playerbots.MaxGuildTaskAdvertisementTime", 12 * 3600);
-    MinGuildTaskRewardTime = sConfigMgr->GetOption<int32>("Playerbots.MinGuildTaskRewardTime", 300);
-    MaxGuildTaskRewardTime = sConfigMgr->GetOption<int32>("Playerbots.MaxGuildTaskRewardTime", 3600);
-    GuildTaskAdvertCleanupTime = sConfigMgr->GetOption<int32>("Playerbots.GuildTaskAdvertCleanupTime", 300);
-    GuildTaskKillTaskDistance = sConfigMgr->GetOption<int32>("Playerbots.GuildTaskKillTaskDistance", 2000);
     TargetPosRecalcDistance = sConfigMgr->GetOption<float>("Playerbots.TargetPosRecalcDistance", 0.1f);
 
     //cosmetics
@@ -945,7 +936,6 @@ bool PlayerbotAIConfig::Initialize()
     LadderMgr::Instance().LoadRoster();  // Ladder role: drops the teams not hosted here
     sRandomPlayerbotMgr.InitArenaTeams();
     sRandomItemMgr.Init();
-    sRandomItemMgr.InitAfterAhBot();
     sBisListMgr->LoadAll();
     PlayerbotTextMgr::instance().LoadBotTexts();
     PlayerbotTextMgr::instance().LoadBotTextChance();

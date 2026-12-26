@@ -96,12 +96,37 @@ void Scenes()
     Run run{0xFFFFF000u, 0xFFFFF000u, 0xFFFFF000u};
     Check(Verdict(run, {.moving = true}, 200) == Act::Stay, "the millisecond clock's wrap ends nothing");
 }
+
+// Planner PQ18: what the bot loots beside the scene, and the scene's last word
+void Loots()
+{
+    Check(MayLoot({.yards = 6.0f, .lootYards = 8.0f}), "a corpse beside a giver at peace is looted");
+    Check(MayLoot({.yards = FAR_YARDS, .lootYards = FAR_YARDS}), "up to the distance the bot closes up from");
+    Check(!MayLoot({.object = true, .yards = 6.0f}), "no chest, vein or herb, however near");
+    Check(!MayLoot({.attacked = true, .yards = 6.0f}), "no corpse while the giver is attacked");
+    Check(!MayLoot({.yards = FAR_YARDS + 1.0f}), "no corpse while the giver walks away");
+    Check(!MayLoot({.yards = 6.0f, .lootYards = FAR_YARDS + 1.0f}), "no corpse far from the giver");
+    Check(!MayLoot({.present = false}), "no corpse while the giver is out of sight");
+    // A bot that may not loot has the guard's verdict to follow: the giver walks off or is attacked
+    Check(Once({.yards = FAR_YARDS + 1.0f, .moving = true}) == Act::CloseUp && !MayLoot({.yards = FAR_YARDS + 1.0f}),
+          "a loot is held where the bot closes up");
+}
+
+void Ends()
+{
+    Check(EndWord(true, false, true) == std::string("ready"), "a ready quest is ready whatever became of the giver");
+    Check(EndWord(false, true, false) == std::string("played"), "the scene is done, the quest not");
+    Check(EndWord(false, false, true) == std::string("died"), "a quest failed by its giver's death says so");
+    Check(EndWord(false, false, false) == std::string("failed"), "a quest failed with its giver alive");
+}
 }  // namespace
 
 int main()
 {
     Verdicts();
     Scenes();
+    Loots();
+    Ends();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

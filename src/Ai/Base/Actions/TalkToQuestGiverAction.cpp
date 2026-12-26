@@ -12,6 +12,7 @@
 #include "ChatHelper.h"
 #include "Event.h"
 #include "ItemUsageValue.h"
+#include "NewRpgHelpers.h"
 #include "Object.h"
 #include "Playerbots.h"
 #include "QuestDef.h"
@@ -203,6 +204,8 @@ void TalkToQuestGiverAction::RewardMultipleItem(Quest const* quest, Object* ques
                     best = id;
                 }
             }
+            // No upgrade among them: the item answer's worth picks, as at the bot's own hand-in
+            best = NewRpgHelpers::OutletChoice(botAI, quest).value_or(best);
             ItemTemplate const* item = sObjectMgr->GetItemTemplate(quest->RewardChoiceItemId[best]);
             if (bot->CanRewardQuest(quest, false))
             {

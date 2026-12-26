@@ -58,7 +58,6 @@
 #include "GroupPurposeMgr.h"
 #include "GuildBankStore.h"
 #include "GuildBook.h"
-#include "GuildTaskMgr.h"
 #include "HiddenMemory.h"
 #include "ItemUseIndex.h"
 #include "KeptTeams.h"
@@ -608,7 +607,6 @@ public:
 
     void OnPlayerCreatureKillCredit(Player* player, Creature* killed) override
     {
-        GuildTaskMgr::instance().CheckKillTask(player, killed);
         StoreLootAction::HandOffKeyClaim(killed);
         // The bot's own kill (its pet's, its totem's, a tapped one: the hook fires for the loot recipient) enters its
         // loot list at once (WT44): found only by the "often" scan, the corpse lay out of reach when a trip or the

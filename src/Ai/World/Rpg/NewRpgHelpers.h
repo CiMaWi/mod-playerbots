@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -150,6 +151,9 @@ bool CarriesChoice(Player* bot, Quest const* quest, uint32 choice);
 // The first choice the bot may own, 0 without one: what the search for an ender and the order's end ask the room for.
 // The hand-in itself takes the best of the choices it may own (NewRpgBaseAction::BestRewardIndex)
 uint32 AskedChoice(Player* bot, Quest const* quest);
+// With no upgrade among the choices the bot may own, the one the item answer makes worth most: its index. Nothing with
+// an upgrade among them (the score picks), and for a bot that keeps no possessions
+std::optional<uint32> OutletChoice(PlayerbotAI* botAI, Quest const* quest);
 // questing WQ43: whether a ready quest's reward can be had: the game takes it now, or a bot of the living world (on an
 // order or planner-owned, KeepsLogRule) may make the room for it (HandInRoomRules.h; constraints: nodestroy). No bag
 // scan: the room is made at the hand-in itself (NewRpgBaseAction::MakeRoomForHandIn)

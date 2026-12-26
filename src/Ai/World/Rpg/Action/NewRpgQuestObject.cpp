@@ -345,8 +345,8 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
     ResetWalk(data);
     if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
-    // Off the mount and on with the use in the same step: the mount action answers the dismount's speed change and
-    // would mount the bot again before the next one, as long as no cast runs
+    // Off the mount and on with the use in the same step: an idle bot's mount action could mount it again before the
+    // next one, as long as no cast runs
     if (bot->IsMounted())
     {
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
@@ -366,7 +366,9 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
         data.held.actedAt = getMSTime();
         // The core grants a container's items through its loot: the loot path opens it (its lock's spell) and loots
         context->GetValue<LootObject>("loot target")->Set(LootObject(bot, data.held.targetGuid));
-        AI_VALUE(LootObjectStack*, "available loot")->Add(data.held.targetGuid);
+        LootObjectStack* const loot = AI_VALUE(LootObjectStack*, "available loot");
+        loot->ForgetEmpty(data.held.targetGuid);
+        loot->Add(data.held.targetGuid);
     }
     else
     {

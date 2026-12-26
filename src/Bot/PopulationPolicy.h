@@ -918,6 +918,14 @@ struct AccountRow
     bool ownPrefix = false;      // the account's name has this instance's prefix
 };
 
+// The type a row has at this start: a kind that is switched off (no random bots, no AddClass pool) gives its accounts
+// back. Rows of another prefix belong to another instance or roster and keep theirs.
+inline uint8_t AccountTypeAtStart(AccountRow const& row, bool randomBots, bool addClassPool)
+{
+    bool const switchedOff = (row.type == 1 && !randomBots) || (row.type == 2 && !addClassPool);
+    return row.ownPrefix && switchedOff ? 0 : row.type;
+}
+
 struct AccountNeeds
 {
     uint32_t rndBot = 0;

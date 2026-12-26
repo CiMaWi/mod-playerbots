@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -102,6 +103,9 @@ bool BeginPull(PlayerbotAI* botAI, std::uint64_t target);
 std::vector<TravelLegs::LandingCircle> LandingCircles(PlayerbotAI* botAI);
 // Whether a pull runs: whoever would walk or attack leaves the bot to it. O(1)
 bool Pulls(PlayerbotAI const* botAI);
+// Whether the fight's way to this unit's reach is closed: the last step stood outside that reach, without progress for
+// SteeringRules::NO_PROGRESS_MS. False when the fight's reach is another unit's (a healer's patient). O(entries)
+bool WayClosed(PlayerbotAI const* botAI, std::uint64_t unit);
 // The creature the walk attacks (AS18c, §19.7): named only while the walk's attack call runs, which the quest
 // executor's attack action reads before its status's held target; 0 otherwise
 std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
@@ -112,6 +116,16 @@ std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
 // a walk that ends there is taken, else it is left for the walk it is
 bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by = nullptr,
                  std::vector<BlockedWay::Spot>* shut = nullptr, Position const* end = nullptr);
+// Planner PQ9: how the layer holds up the walk that ends at `end`: it waits for the way now, or attacked a creature for
+// it since `sinceMs` (getMSTime). O(list)
+struct WayHeld
+{
+    bool waits = false;
+    bool fought = false;
+};
+WayHeld WayHeldOf(PlayerbotAI const* botAI, Position const& end, std::uint32_t sinceMs);
+// The caller of the walk that ends at `end` gives it up: the layer stops the bot and lets it go. Another walk goes on
+void LeaveWalk(PlayerbotAI* botAI, Position const& end);
 // Awareness AT2a: the walk's attack found its creature refused (`decision walk refused <word>`, once per creature, word
 // and minute); `why` is a literal. AT62: a creature out of sight (`los`, `sight`) stays chosen instead (`walk chosen
 // no_sight`)
@@ -279,12 +293,24 @@ void EndFight(PlayerbotAI* botAI);
 // breaks at once (FightWalkFirst)
 bool FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorId = 0, float reach = 0.0f,
                 bool melee = false, bool beyond = false);
-// FP4: the last step with the reach row on for `anchorId` left the approach to the action's path (Why Path or
-// CannotOrder). False before such a step ran: the action waits one step
+// AX16 (FP4): who moves the bot for this row by the last step (FightPlaceRules::MoverOf); the layer before a step ran.
+// `anchorId`: the reach row's. O(entries)
+FightPlaceRules::Mover FightMover(PlayerbotAI* botAI, FightRow row, std::uint64_t anchorId = 0);
+// FP4: the last step with the reach row on for `anchorId` left the approach to the action's path
 bool FightWantsPath(PlayerbotAI* botAI, std::uint64_t anchorId);
+// AX16: a point that satisfies the place or the back row, for a path: the place's centre, or a point beyond the enemy's
+// reach (RingPick). `reachable`: a path leads there and it sees `target`, 0 for any. False: none, or sought less than
+// ROW_WAY_MS ago
+bool FightRowPoint(PlayerbotAI* botAI, FightRow row,
+                   std::function<bool(SteeringRules::Point at, std::uint64_t target)> const& reachable,
+                   SteeringRules::Point& out);
+// AX16: a path to such a point would come into the reach of a creature that is not in the fight (WayWakes). O(units x
+// points)
+bool FightWayWakes(PlayerbotAI* botAI, Movement::PointsArray const& path);
 // FP4 (CF13f): the action orders that path now (`on`: its move stamps no foreign stop), or has ordered it (`moved`):
 // the move it started is Fight's own while it runs to its end, so the step does not count it as another code's (FP3)
-void FightPathOrdering(PlayerbotAI* botAI, bool on, bool moved = false);
+// `forRow`: it leads to a point of FightRowPoint, so the layer's rows wait until it ends
+void FightPathOrdering(PlayerbotAI* botAI, bool on, bool moved = false, bool forRow = false);
 // FP4 (CF13f): SeesToAct with a memo: asked of the engine at most every SIGHT_RECHECK_MS for each of the last two
 // units asked (the reach triggers and actions: an enemy, a patient). True with no layer
 bool Sees(PlayerbotAI* botAI, Unit* unit);

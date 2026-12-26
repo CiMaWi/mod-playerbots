@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <optional>
 
 #include "AuctionIndex.h"
@@ -27,6 +28,7 @@
 #include "GuildBankStore.h"
 #include "GuildOrderAsk.h"
 #include "GuildOrderBoard.h"
+#include "ItemAnswerLive.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
@@ -41,7 +43,7 @@
 #include "Playerbots.h"
 #include "ProfessionRules.h"
 #include "RandomItemMgr.h"
-#include "RandomPlayerbotMgr.h"
+#include "RoomCandidates.h"
 #include "SkillPathLive.h"
 #include "StatsWeightCalculator.h"
 #include "Upkeep.h"
@@ -263,17 +265,15 @@ void ForEachBankSlot(Player const* bot, Visit visit)
 class ItemReader
 {
 public:
-    explicit ItemReader(PlayerbotAI* botAI, bool asUnmarked = false)
+    // leaveOut: claims of the item answer that do not count (ReadCarriedKeeps)
+    explicit ItemReader(PlayerbotAI* botAI, uint32 leaveOut = 0)
         : _botAI(botAI),
-          _sellMultiplier(static_cast<float>(sRandomPlayerbotMgr.GetSellMultiplier(botAI->GetBot()))),
           _path(botAI->KeepsPossessions() ? Planner::KeptPath(botAI) : nullptr),
           _reference(botAI->KeepsPossessions() ? AuctionReference::Current() : nullptr),
           _index(_reference ? AuctionIndex::Current() : nullptr),
           _fees(AuctionReference::HouseFees(botAI->GetBot()->GetTeamId() == TEAM_ALLIANCE ? AuctionRules::HOUSE_ALLIANCE
                                                                                           : AuctionRules::HOUSE_HORDE)),
-          _marks(asUnmarked ? std::vector<GuildBankRules::Mark>()
-                            : GuildBankStore::Marks(botAI->GetBot()->GetGUID().GetCounter())),
-          _orders(Guilds::OrdersOf(botAI->GetBot()->GetGUID().GetCounter()))
+          _leaveOut(leaveOut)
     {
     }
 
@@ -291,19 +291,16 @@ public:
         keep.count = std::max<uint32>(item->GetCount(), 1);
         keep.stackMax = std::max<uint32>(proto->GetMaxStackSize(), 1);
         keep.requiredLevel = ClampLevel(proto->RequiredLevel);
-        keep.sellNow = ItemUsageValue::ItemWorth(proto, ITEM_USAGE_VENDOR, keep.count, _sellMultiplier);
+        keep.sellNow = ItemUsageValue::ItemWorth(proto, ITEM_USAGE_VENDOR, keep.count);
         // A consumable demand lists is worth demand's worth per unit to the bot (item use WI9b)
         uint32 const demandEach =
             proto->Class == ITEM_CLASS_CONSUMABLE ? ItemUse::DemandWorthEach(_botAI, proto->ItemId) : 0;
-        keep.useWorth = WorldTravel::ItemWorth(WorldTravel::SpaceClass::Use, proto->SellPrice,
-                                               static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0)), keep.count,
-                                               _sellMultiplier, 0, demandEach);
+        keep.useWorth =
+            WorldTravel::ItemWorth(WorldTravel::SpaceClass::Use, proto->SellPrice,
+                                   static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0)), keep.count, 0, demandEach);
         Player* bot = _botAI->GetBot();
+        ReadClaims(keep);
         ReadProfession(proto, keep);
-        if (GuildBankRules::MarkedUnits(_marks, proto->ItemId))
-            keep.marked = ClaimOf(_markClaims, &KeepItemIn::marked, keep.itemGuid,
-                                  [this](uint32 entry) { return GuildBankRules::MarkedUnits(_marks, entry); });
-        ReadOrdered(proto->ItemId, keep, Player::IsBankPos(bag, slot));
         ReadAuction(item, proto, keep, Player::IsBankPos(bag, slot));
         uint32 const dueLevel = std::max<uint32>(proto->RequiredLevel, bot->GetLevel());
         WornSlots const slots = SlotsFor(bot, proto, dueLevel);
@@ -364,22 +361,38 @@ public:
         return AwayWorth(_botAI, proto, units, payout, extraSteps, _fees, _reference.get(), _index.get());
     }
 
-    // The item usage's AH label with the bank's units counted, so the visit's own moves never flip it (NR11 A), and
-    // the units its needed-by-count branch keeps carried. It answers without the keep inside RefreshCarriedKeeps,
-    // whose bags' memo is empty then, and at a bank read it labels stock kept already ITEM_USAGE_BANK
-    StockUsage Usage(KeepItemIn const& first) const
+    // The item usage's AH label over the bags and the bank, so the visit's own moves never flip it (NR11 A). At a bank
+    // read it labels stock kept already ITEM_USAGE_BANK
+    StockLabel Label(KeepItemIn const& first) const
     {
-        std::string const qualifier = std::to_string(first.entry) + "," + std::to_string(first.randomPropertyId) +
-                                      ItemUsageValue::BANK_COUNT_QUALIFIER;
-        ItemUsage const usage = _botAI->GetAiObjectContext()->GetValue<ItemUsage>("item usage", qualifier)->Get();
-        StockUsage answer;
-        answer.usage = static_cast<uint8_t>(usage);
-        answer.auctionable = usage == ITEM_USAGE_AH || usage == ITEM_USAGE_BANK;
+        std::string const qualifier = std::to_string(first.entry) + "," + std::to_string(first.randomPropertyId);
+        ItemUsage const usage = ItemUsageValue::StockWord(_botAI, qualifier);
+        return {usage == ITEM_USAGE_AH || usage == ITEM_USAGE_BANK, static_cast<uint8_t>(usage)};
+    }
+
+    // The units of the entry the item answer holds for the bot's use (CN20f2). Not those of orders, quests, the path
+    // and the guild bank, which the stacks carry already (SharedStacks), of sale crafts, sale orders and the town run,
+    // which the listing leaves, nor of demand, which marks its stacks (AssignStock). A bot with a real master holds
+    // none
+    uint32_t HeldUnits(KeepItemIn const& first) const
+    {
+        using ItemAnswer::Claim;
+        using ItemAnswer::MaskOf;
         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(first.entry);
-        if (answer.auctionable && proto && !IsRealPlayer(_botAI->GetMaster()) &&
+        if (!proto || IsRealPlayer(_botAI->GetMaster()))
+            return 0;
+
+        ItemAnswer::LiveReader reader(_botAI, first.entry);
+        ItemAnswer::Reading const reading = reader.ReadClaims({first.entry, first.randomPropertyId});
+        uint32 const elsewhere = MaskOf(Claim::Order) | MaskOf(Claim::Quest) | MaskOf(Claim::Path) |
+                                 MaskOf(Claim::GuildBank) | MaskOf(Claim::SaleCraft) | MaskOf(Claim::SaleInput) |
+                                 MaskOf(Claim::TownRun) | MaskOf(Claim::Provision) | MaskOf(Claim::Potion);
+        uint32 held = ItemAnswer::Decide(reading.AsInput(), elsewhere).kept;
+        // The answer's claim by count is for materials alone: a recipe the bot may learn still stays twice
+        if (!WorldTravel::RoomFactsOf(_botAI->GetBot(), *proto).Tool &&
             ItemUsageValue(_botAI).KeepsByCount(proto, _path))
-            answer.countKeep = ItemUsageValue::KEPT_STACKS * std::max<uint32>(proto->GetMaxStackSize(), 1);
-        return answer;
+            held = std::max(held, ItemUsageValue::KEPT_STACKS * std::max<uint32>(proto->GetMaxStackSize(), 1));
+        return held;
     }
 
     // WPC33: a material some recipe uses rides to the auctioneer until the bot's first unsold step of it (a hold or an
@@ -410,63 +423,68 @@ public:
     }
 
 private:
-    // NR19: the units of a stack the bot keeps of its entry (a material the path uses; what came from the guild bank),
-    // claimed over every stack of such entries in the bags and the bank (ClaimUnits), whichever of them this reader
-    // reads; once per reader, at the first of them. kept(entry): the units kept of the entry, 0 none
-    template <typename Kept>
-    uint32 ClaimOf(std::optional<std::vector<BankItemIn>>& claims, uint32_t KeepItemIn::* units, uint32 itemGuid,
-                   Kept const& kept)
+    // The entry's stacks in the bags and the bank with their parts of what the item answer and the path claim of it
+    // (ShareEntry), whichever of them this reader reads; once per reader and entry
+    std::vector<BankItemIn> const& SharedStacks(uint32 entry)
     {
-        if (!claims)
+        auto const [found, first] = _shared.try_emplace(entry);
+        if (!first)
+            return found->second;
+
+        Player const* bot = _botAI->GetBot();
+        EntryUse use;
+        for (ItemAnswer::Claimed const& claim : ItemAnswer::LiveReader::OwedOf(_botAI, entry))
+            if (claim.why == ItemAnswer::Claim::Order)
+                use.order = claim.units;
+            else if (claim.why == ItemAnswer::Claim::Quest)
+                use.quest = claim.units;
+            else if (claim.why == ItemAnswer::Claim::GuildBank && !(_leaveOut & ItemAnswer::MaskOf(claim.why)))
+                use.marked = claim.units;
+        if (SkillPath::Material const* used = _path ? SkillPath::MaterialOf(*_path, entry) : nullptr)
         {
-            std::vector<BankItemIn> bags;
-            std::vector<BankItemIn> bank;
-            auto const add = [&kept, units](std::vector<BankItemIn>& side, Item const* item, uint8 bag, uint8 slot)
-            {
-                uint32 const whole = kept(item->GetEntry());
-                if (!whole)
-                    return;
-                BankItemIn& stack = side.emplace_back();
-                stack.bag = bag;
-                stack.slot = slot;
-                stack.item.itemGuid = item->GetGUID().GetCounter();
-                stack.item.entry = item->GetEntry();
-                stack.item.count = item->GetCount();
-                stack.item.*units = whole;
-            };
-            Player const* bot = _botAI->GetBot();
-            ForEachBagItem(bot, [&](Item const* item, uint8 bag, uint8 slot) { add(bags, item, bag, slot); });
-            ForEachBankSlot(bot,
-                            [&](Item const* item, uint8 bag, uint8 slot, bool /*plain*/)
-                            {
-                                if (item)
-                                    add(bank, item, bag, slot);
-                            });
-            ClaimUnits(units, bags, bank, {});
-            bags.insert(bags.end(), bank.begin(), bank.end());
-            claims = std::move(bags);
+            use.path = used->used;
+            use.pathWaits = bot->GetSkillValue(used->skill) < used->dueSkill;
         }
-        for (BankItemIn const& stack : *claims)
-            if (stack.item.itemGuid == itemGuid)
-                return stack.item.*units;
-        return 0;
+        if (!use.order && !use.quest && !use.marked && !use.path)
+            return found->second;
+        // Guilds WGU4c: the bank lends only what the bags lack for the bot's own order
+        use.bankLends =
+            use.order && bot->GetItemCount(entry, false) <
+                             GuildOrderRules::AskedUnits(*Guilds::OrdersOf(bot->GetGUID().GetCounter()), entry);
+
+        std::vector<BankItemIn> bags;
+        std::vector<BankItemIn> bank;
+        auto const add = [entry](std::vector<BankItemIn>& side, Item const* item, uint8 bag, uint8 slot)
+        {
+            if (!item || item->GetEntry() != entry)
+                return;
+            BankItemIn& stack = side.emplace_back();
+            stack.bag = bag;
+            stack.slot = slot;
+            stack.item.itemGuid = item->GetGUID().GetCounter();
+            stack.item.entry = entry;
+            stack.item.count = item->GetCount();
+        };
+        ForEachBagItem(bot, [&](Item const* item, uint8 bag, uint8 slot) { add(bags, item, bag, slot); });
+        ForEachBankSlot(bot,
+                        [&](Item const* item, uint8 bag, uint8 slot, bool /*plain*/) { add(bank, item, bag, slot); });
+        ShareEntry(use, entry, bags, bank);
+        bags.insert(bags.end(), bank.begin(), bank.end());
+        found->second = std::move(bags);
+        return found->second;
     }
 
-    // Guilds WGU4c: what the stack holds for the guild orders
-    void ReadOrdered(uint32 entry, KeepItemIn& keep, bool inBank)
+    void ReadClaims(KeepItemIn& keep)
     {
-        if (!GuildOrderRules::HeldUnits(*_orders, entry))
-            return;
-        // The bank lends only what the bags lack for the bot's own order
-        if (inBank && _botAI->GetBot()->GetItemCount(entry, false) >= GuildOrderRules::AskedUnits(*_orders, entry))
-            return;
-        keep.ordered = ClaimOf(
-            _orderClaims, &KeepItemIn::ordered, keep.itemGuid,
-            [this](uint32 each)
+        for (BankItemIn const& stack : SharedStacks(keep.entry))
+            if (stack.item.itemGuid == keep.itemGuid)
             {
-                SkillPath::Material const* used = _path ? SkillPath::MaterialOf(*_path, each) : nullptr;
-                return GuildOrderRules::OrderKeep(GuildOrderRules::HeldUnits(*_orders, each), used ? used->used : 0);
-            });
+                keep.materialUsed = stack.item.materialUsed;
+                keep.marked = stack.item.marked;
+                keep.ordered = stack.item.ordered;
+                keep.questUsed = stack.item.questUsed;
+                return;
+            }
     }
 
     // Professions WR12: the path's material of the item, and a recipe item's profession, rank and whether it is known
@@ -474,12 +492,6 @@ private:
     {
         if (SkillPath::Material const* material = _path ? SkillPath::MaterialOf(*_path, proto->ItemId) : nullptr)
         {
-            keep.materialUsed = ClaimOf(_pathClaims, &KeepItemIn::materialUsed, keep.itemGuid,
-                                        [this](uint32 entry)
-                                        {
-                                            SkillPath::Material const* used = SkillPath::MaterialOf(*_path, entry);
-                                            return used ? used->used : 0;
-                                        });
             keep.materialCopperEach = material->copperEach;
             keep.materialSkill = material->skill;
             keep.materialDueSkill = material->dueSkill;
@@ -494,8 +506,8 @@ private:
     }
 
     // Auction house WA3a: a stack auction stock may hold and what a vendor pays for its stock units now; its entry's
-    // lot is judged by JudgeStock (needs and errands NR12a), with Worth and Usage below; whether a holder keeps it in
-    // its bank (AH11f)
+    // lot is judged by JudgeStock (needs and errands NR12a), with Worth, Label and HeldUnits below; whether a holder
+    // keeps it in its bank (AH11f)
     void ReadAuction(Item const* item, ItemTemplate const* proto, KeepItemIn& keep, bool inBank) const
     {
         uint32 const units = StockUnits(keep);
@@ -529,7 +541,6 @@ private:
     }
 
     PlayerbotAI* _botAI;
-    float _sellMultiplier;
     SkillPath::Path const* _path;  // the path the bot keeps, null for a bot without one
     // Auction house WA3a: the reference table (null until built, or for a bot that keeps no possessions: no stock),
     // the index's snapshot and the fees of the bot's faction house, taken once per read
@@ -537,11 +548,8 @@ private:
     std::shared_ptr<AuctionIndex::Snapshot const> _index;
     AuctionRules::Fees _fees;
     std::optional<StatsWeightCalculator> _calculator;
-    std::vector<GuildBankRules::Mark> _marks;            // what came from the guild bank (guilds WGU2b)
-    std::optional<std::vector<BankItemIn>> _pathClaims;  // the materials' stacks with their claims (ClaimOf)
-    std::optional<std::vector<BankItemIn>> _markClaims;  // the marked entries' stacks with theirs
-    std::shared_ptr<GuildOrderRules::BotOrders const> _orders;
-    std::optional<std::vector<BankItemIn>> _orderClaims;  // the stacks of what the orders hold with theirs
+    uint32 _leaveOut;
+    std::map<uint32, std::vector<BankItemIn>> _shared;  // by entry (SharedStacks); empty: nothing claims it
 };
 
 // The bank's item slots and its bags (professions WR17: the bank bags count; a deposit fills them, CanBankItem)
@@ -830,7 +838,7 @@ void RefreshBankKnowledge(PlayerbotAI* botAI)
     known.stockLots = read.stockLots;
     known.freeSlots = static_cast<uint16>(in.bankSpace.freeSlots);
     known.slots = static_cast<uint16>(in.bankSlots);
-    RefreshCarriedKeeps(botAI);
+    ReadCarriedKeeps(botAI);
 }
 
 // A consumable demand keeps (Use or Keep) of which the bags hold more than its kept units: the rest is stock a stack
@@ -850,17 +858,17 @@ static bool HeldBeyondKeep(PlayerbotAI* botAI, uint32 entry, ItemUse::DemandVerd
     return held > kept;
 }
 
-void RefreshCarriedKeeps(PlayerbotAI* botAI, bool asUnmarked)
+CarriedKeeps const& ReadCarriedKeeps(PlayerbotAI* botAI, std::uint32_t leaveOut)
 {
-    Player* bot = botAI ? botAI->GetBot() : nullptr;
+    Player* bot = botAI->GetBot();
+    CarriedKeeps& carried = botAI->bankMail.bank.carried;
     if (!bot)
-        return;
+        return carried;
 
     GuildBankStore::Shrink(bot);  // every sale reads the marks after this
-    CarriedKeeps& carried = botAI->bankMail.bank.carried;
     carried = CarriedKeeps();
     if (!BotKind::KeepsPossessions(bot))
-        return;
+        return carried;
 
     BankIn in;
     in.bot = BuildKeepBot(bot);
@@ -870,7 +878,7 @@ void RefreshCarriedKeeps(PlayerbotAI* botAI, bool asUnmarked)
     std::shared_ptr<AuctionRules::Table const> const reference = AuctionReference::Current();
     bool surplus = false;
     ForEachBagItem(bot,
-                   [&in, &reader, &surplus, asUnmarked, botAI, bot, level, path, table = reference.get()](
+                   [&in, &reader, &surplus, leaveOut, botAI, bot, level, path, table = reference.get()](
                        Item const* item, uint8 bag, uint8 slot)
                    {
                        ItemTemplate const* proto = item->GetTemplate();
@@ -892,7 +900,7 @@ void RefreshCarriedKeeps(PlayerbotAI* botAI, bool asUnmarked)
                        if (!MaybeKeptForLater(proto, level, path, table))
                            return;
                        if (!reader)
-                           reader.emplace(botAI, asUnmarked);
+                           reader.emplace(botAI, leaveOut);
                        in.bags.push_back(reader->Read(item, bag, slot));
                        in.bags.back().item.depositBlock = DepositBlockOf(bot, bag, slot);
                    });
@@ -903,7 +911,7 @@ void RefreshCarriedKeeps(PlayerbotAI* botAI, bool asUnmarked)
     if (surplus)
     {
         if (!reader)
-            reader.emplace(botAI, asUnmarked);
+            reader.emplace(botAI, leaveOut);
         ForEachBagItem(bot,
                        [&in, &reader](Item const* item, uint8 bag, uint8 slot)
                        {
@@ -929,6 +937,7 @@ void RefreshCarriedKeeps(PlayerbotAI* botAI, bool asUnmarked)
         JudgeStock(in.bags, bank, *reader);
     }
     carried = KeptInBags(in);
+    return carried;
 }
 
 uint32_t CarriedWorthEach(PlayerbotAI* botAI, uint32_t entry)

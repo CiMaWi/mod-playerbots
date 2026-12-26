@@ -264,7 +264,7 @@ bool AttackAction::ShouldMelee(Unit* target) const
     // The first swing would end the stealth before an opener; the "melee" filler starts it after
     if (bot->HasStealthAura())
         return false;
-    return bot->IsWithinMeleeRange(target) || PlayerbotAI::IsMelee(bot);
+    return bot->IsWithinMeleeRange(target) || PlayerbotAI::IsMelee(bot) || botAI->ChosenNotBegun(target->GetGUID());
 }
 
 bool AttackAction::AlreadyAttacking(Unit* target, Unit* currentTarget, bool shouldMelee) const

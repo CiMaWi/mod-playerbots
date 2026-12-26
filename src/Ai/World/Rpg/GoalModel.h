@@ -1773,6 +1773,13 @@ private:
                                 _situation.bags.minutesToNextStop / WorldTravel::MINUTES_PER_HOUR;
             option.expected = saved * _model.need.exchange;
             option.SetErrand(ErrandPurpose::Bag);
+            // Planner-8 PQ7 (PQ.1): a bag makes no trip while the kept route starts with work in the bot's own area
+            if (_routed && _situation.route->ownArea)
+            {
+                ++_ranked.considered;
+                Drop(option, "bag_after_own_area");
+                continue;
+            }
             Add(std::move(option), {});
         }
     }
@@ -2103,6 +2110,9 @@ struct GoalPlan
     // next snapshot seeks for Situation::wantedServices: the needs list is the job's, the places the map thread's
     StockMask stockWanted{0};
     bool trainingWanted{false};
+    // PQ15: the due class training and riding apart (trainersWanted joins them), for the group's board (CarryDues)
+    bool trainingDue{false};
+    bool ridingDue{false};
     // NQ32: the repair's level the plan's snapshot found (UpkeepNeeds::RepairLevel), whose rise the map thread writes
     // at the plan that first finds it (the trigger's look every LOOK_MS came after a repair picked up at hand)
     NeedLevel repairLevel{NeedLevel::None};
@@ -2113,6 +2123,23 @@ struct GoalPlan
     // deciding it spends the checkpoint's session flag (GoalApply::SpendSession)
     bool sessionAsked{false};
 };
+
+// PQ15: what the bot's last plan (null: none; planMs its snapshot's time) found due or wanted, as its group's board
+// reads it: the snapshot carries none of it, the job finds it after the board is written. A lesson or riding skill
+// taken since that snapshot (trainedMs, riddenMs; 0: none) is done
+inline void CarryDues(GoalPlan const* plan, std::uint32_t planMs, std::uint32_t trainedMs, std::uint32_t riddenMs,
+                      Situation& situation)
+{
+    if (!plan)
+        return;
+    auto const since = [planMs](std::uint32_t takenMs)
+    { return takenMs && static_cast<std::int32_t>(takenMs - planMs) >= 0; };
+    bool const trained = since(trainedMs);
+    situation.training.due = plan->trainingDue && !trained;
+    situation.trainingWanted = plan->trainingWanted && !trained;
+    situation.riding.due = plan->ridingDue && !since(riddenMs);
+    situation.stockWanted = plan->stockWanted;
+}
 
 // The next places of a class quest (planner-6 PZ1a), as trips without a way yet. Not in the log: its indexed givers in
 // a camp. Held: the usable areas of its open objectives (QuestFields::Needs' reading), or the usable enders of a
@@ -2611,6 +2638,8 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
                            (plan.mountVendorsWanted && situation.mountVendorsSkipped);
     plan.stockWanted = situation.stockWanted;
     plan.trainingWanted = situation.trainingWanted;
+    plan.trainingDue = situation.training.due;
+    plan.ridingDue = situation.riding.due;
     plan.repairLevel =
         UpkeepNeeds::RepairLevel(bot.brokenItems, bot.lowestDurabilityPercent, bot.repairCheapest, bot.money);
     return plan;

@@ -107,6 +107,16 @@ inline double GearFactor(Worn const& worn, uint8_t weaponSlot)
         factor *= BROKEN_WEAPON_KEEPS;
     return factor;
 }
+
+// AX15 (AX.7): what resurrection sickness leaves of the bot's worth, in every judgement
+constexpr double SICK_WORTH = 0.25;
+
+// The bot's condition factor on its learned worth: its gear's factor, times SICK_WORTH while it is sick. The product
+// may lie below GEAR_FACTOR_FLOOR, which bounds the gear's part alone
+inline double ConditionFactor(Worn const& worn, uint8_t weaponSlot, bool sick)
+{
+    return GearFactor(worn, weaponSlot) * (sick ? SICK_WORTH : 1.0);
+}
 }  // namespace GearLevelRules
 
 #endif

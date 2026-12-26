@@ -25,12 +25,14 @@
 #include "NewRpgDoFish.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgOutdoorPvP.h"
+#include "NewRpgStatusEnd.h"
 #include "PartyMemberToHeal.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
+#include "ReachRule.h"
 #include "RpgNavMeshSnap.h"
 #include "ServerFacade.h"
 #include "SideTypes.h"
@@ -46,9 +48,9 @@ static constexpr uint32 SPELL_COLD_WEATHER_FLYING = 54197;
 static constexpr float PARACHUTE_LAND_THRESHOLD = 15.0f;
 static constexpr uint32 SPELL_GHOST_WOLF = 2645;
 
-// On a flying mount (or in a flight form) and in the air by the real height (TravelLegs::InTheAir), flag or not
-// (WU11c: a flight aura applied in the air sets CAN_FLY only, so Meldel flew without the flying flag)
-static bool FlyerInTheAir(Player* bot)
+// TravelLegs::InTheAir; WU11c: a flight aura applied in the air sets CAN_FLY only, so Meldel flew without the flying
+// flag
+bool CheckMountStateAction::FlyerInTheAir(Player* bot)
 {
     if (!bot->HasIncreaseMountedFlightSpeedAura() && !bot->HasFlyAura())
         return false;
@@ -110,6 +112,38 @@ MountData CollectMountData(Player const* bot)
     return data;
 }
 
+// KC31: the pick the heal rows read, its facts of this step
+static bool PatientWaitsFor(Player* bot, PlayerbotAI* botAI)
+{
+    if (!bot->GetGroup() || !PlayerbotAI::IsHeal(bot))
+        return false;
+    PartyMemberToHeal* const heal =
+        dynamic_cast<PartyMemberToHeal*>(botAI->GetAiObjectContext()->GetValue<Unit*>("party member to heal"));
+    if (!heal)
+        return false;
+    heal->Get();
+    HealRules::Patient const& patient = heal->Facts();
+    return MountRules::PatientWaits(true, patient.found, patient.urgency,
+                                    static_cast<float>(sPlayerbotAIConfig.MediumHealth), patient.distance,
+                                    botAI->GetRange("heal"));
+}
+
+bool CheckMountStateAction::RidesForm(Player const* bot)
+{
+    ShapeshiftForm const form = bot->GetShapeshiftForm();
+    return form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC || (form == FORM_TRAVEL && RidesTravelForm(bot));
+}
+
+bool CheckMountStateAction::RidesWith(Player const* bot, PlayerbotAI* botAI, Player const* master)
+{
+    MountRules::LeadFacts facts;
+    facts.other = master && master != bot;
+    facts.inReach = facts.other && ReachRule::InReach(bot, master);
+    BotTravel const& travel = botAI->GetTravel();
+    facts.followTrip = travel.Trip() && travel.TripHolder() == RpgStatus::FOLLOW_HOLDER;
+    return MountRules::RidesWith(facts);
+}
+
 bool CheckMountStateAction::Execute(Event event)
 {
     // Forced flight dismount:
@@ -145,11 +179,7 @@ bool CheckMountStateAction::Execute(Event event)
 
     auto const tryMount = [&]
     {
-        auto path = BotTravel::MountPath::None;
-        if (event.getPacket().GetOpcode() == SMSG_FORCE_RUN_SPEED_CHANGE)
-            path = BotTravel::MountPath::Packet;
-        else if (event.GetSource() == "timer")
-            path = BotTravel::MountPath::Timer;
+        auto const path = event.GetSource() == "timer" ? BotTravel::MountPath::Timer : BotTravel::MountPath::None;
         MountRules::Verdict const verdict = AskMountPolicy(bot, botAI, MountRules::Kind::Ground);
         if (!verdict.allowed)
         {
@@ -185,6 +215,23 @@ bool CheckMountStateAction::Execute(Event event)
     bool const fighting = !noAttackers && bot->IsInCombat();
     bool shouldDismount = false;
     bool shouldMount = false;
+
+    // AX3 (AX.6): what keeps a bot on foot also takes it off, ahead of the target's and the master's rules
+    bool const ridesForm = RidesForm(bot);
+    if (bot->IsMounted() || ridesForm)
+    {
+        MountRules::Facts feet;
+        feet.patient = PatientWaitsFor(bot, botAI);
+        feet.meal = RestToFullAction::MealKeepsFeet(botAI, bot);
+        if (MountRules::LeavesSaddle(feet, true, FlyerInTheAir(bot)))
+        {
+            if (ridesForm)
+                botAI->RemoveShapeshift();
+            if (bot->IsMounted())
+                Dismount(bot, MountRules::How::Plain);
+            return true;
+        }
+    }
 
     Unit* currentTarget = AI_VALUE(Unit*, "current target");
     if (currentTarget)
@@ -242,9 +289,11 @@ bool CheckMountStateAction::Execute(Event event)
         return false;
     }
 
-    // No real master (random bot or SelfBot) OR bot in BG
-    if ((noRealMaster || inBattleground) && !bot->IsMounted() &&
-        noAttackers && shouldMount && !bot->IsInCombat())
+    // No real master beside it (random bot, SelfBot, a far trip after the master) OR bot in BG. A flight form stays in
+    // the air: a druid that flew beside its master would fall as it left the form for a mount. On the ground it leaves
+    // it: out of combat a flight form casts nothing (CanCastSpell)
+    if ((noRealMaster || inBattleground) && !bot->IsMounted() && !(ridesForm && FlyerInTheAir(bot)) && noAttackers &&
+        shouldMount && !bot->IsInCombat())
         return tryMount();
 
     if (shouldDismount && bot->IsMounted() && (enemy || dps || fighting))
@@ -285,8 +334,8 @@ bool CheckMountStateAction::isUseful()
         return false;
 
     // A mount's cast takes the place of the bot's running cast or channel (a hearthstone, a craft): no mount until it
-    // ends (needs-and-errands-3 NR3c: a sick bot's stone ended interrupted:other in the update it began, when the
-    // speed packet of its dismount ran this action)
+    // ends (needs-and-errands-3 NR3c: a sick bot's stone ended interrupted:other in the update it began, when this
+    // action ran after its dismount)
     if (bot->IsNonMeleeSpellCast(false, false, true))
     {
         if (TestProbe::On(botAI->testConstraints))
@@ -295,7 +344,11 @@ bool CheckMountStateAction::isUseful()
         return false;
     }
 
+    // AX3b: a master the bot does not ride with is none to this action; nothing of it is read (its map's thread may be
+    // changing it). A SelfBot's master is the bot itself
     master = GetMaster();
+    if (master != bot && !RidesWith(bot, botAI, master))
+        master = nullptr;
 
     // The bot's form counts beside a master's or where it is its mount: any other (one it runs from a fight in) is not
     // this action's to end
@@ -502,22 +555,6 @@ bool CheckMountStateAction::CastMount(uint32 spellId) const
     return true;
 }
 
-// KC31: the pick the heal rows read, its facts of this step
-static bool PatientWaitsFor(Player* bot, PlayerbotAI* botAI)
-{
-    if (!bot->GetGroup() || !PlayerbotAI::IsHeal(bot))
-        return false;
-    PartyMemberToHeal* const heal =
-        dynamic_cast<PartyMemberToHeal*>(botAI->GetAiObjectContext()->GetValue<Unit*>("party member to heal"));
-    if (!heal)
-        return false;
-    heal->Get();
-    HealRules::Patient const& patient = heal->Facts();
-    return MountRules::PatientWaits(true, patient.found, patient.urgency,
-                                    static_cast<float>(sPlayerbotAIConfig.MediumHealth), patient.distance,
-                                    botAI->GetRange("heal"));
-}
-
 MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, PlayerbotAI* botAI, MountRules::Kind wanted)
 {
     MountRules::Facts facts;
@@ -530,6 +567,7 @@ MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, Playerbot
     facts.noMount = !TestConstraints::MountsOnItsOwn(botAI->testConstraints);
     facts.carrying = NewRpgOutdoorPvpAction::Carries(bot);
     facts.patient = PatientWaitsFor(bot, botAI);
+    facts.meal = RestToFullAction::MealKeepsFeet(botAI, bot);  // AX3, the heal first of CN24h with it
     // A transport leg (waiting at the dock, boarding, aboard), a tame, a craft visit (a recipe is not cast mounted;
     // professions WR8), a fishing trip near its stand (WR16b), an objective's radius (WOP13b) or the recovery (AW9,
     // AS15: after a rise or a flight's end; a mounted bot can neither eat nor drink) keeps the bot on foot, as does a
@@ -539,8 +577,7 @@ MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, Playerbot
                    BankMail::VisitRunsOf(botAI->bankMail.visit, BankMail::VisitKind::Craft) ||
                    NewRpgDoFishAction::KeepsOnFoot(botAI, bot) || NewRpgOutdoorPvpAction::KeepsOnFoot(botAI) ||
                    (Awareness::RecoverFactsOf(botAI, recover) && AwarenessRules::KeepsOnFoot(recover)) ||
-                   NewRpgHelpers::QuestKeepsOnFoot(botAI) ||
-                   RestToFullAction::HealsFirst(botAI, bot);  // CN24h: or a bot that heals first
+                   NewRpgHelpers::QuestKeepsOnFoot(botAI);
     return MountRules::Policy(facts, wanted);
 }
 

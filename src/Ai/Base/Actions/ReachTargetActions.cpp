@@ -29,11 +29,8 @@ namespace
 // margin alone, which the step's height test sends to the path (FP4)
 float FlatReach(Player* bot, Unit* anchor, float distance)
 {
-    float const reach = distance + bot->GetCombatReach() + anchor->GetCombatReach();
-    float const dz = bot->GetPositionZ() - anchor->GetPositionZ();
-    float const flat2 = reach * reach - dz * dz;
-    float const flat = flat2 > 0.0f ? std::sqrt(flat2) : 0.0f;
-    return std::max(flat - sPlayerbotAIConfig.ContactDistance, sPlayerbotAIConfig.ContactDistance);
+    return FightPlaceRules::FlatReach(distance, bot->GetCombatReach() + anchor->GetCombatReach(),
+                                      bot->GetPositionZ() - anchor->GetPositionZ(), sPlayerbotAIConfig.ContactDistance);
 }
 
 // CF.326 (casttrace): PlayerbotAI::CanMove's first refusal, in its order
@@ -68,22 +65,7 @@ std::string_view LayerWhyOf(PlayerbotAI* botAI, std::uint64_t anchor)
         return "unarmed";
     if (store->fightWhyAnchor != anchor)
         return "elsewhere";
-    switch (store->fightWhy)
-    {
-        case FightPlaceRules::Why::Entries:
-            return "entries";
-        case FightPlaceRules::Why::Ended:
-            return "ended";
-        case FightPlaceRules::Why::CannotOrder:
-            return "cannotorder";
-        case FightPlaceRules::Why::Path:
-            return "path";
-        case FightPlaceRules::Why::ForeignMove:
-            return "foreignmove";
-        case FightPlaceRules::Why::ForeignStop:
-            return "foreignstop";
-    }
-    return "?";
+    return FightPlaceRules::WhyWord(store->fightWhy);
 }
 
 // The layer's last sight of the anchor (AnchorInSight): 1 seen, 0 unseen, -1 not asked for this anchor

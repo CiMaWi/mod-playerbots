@@ -379,9 +379,9 @@ std::string_view RoleWordOf(Role role)
 
 std::string_view UsageWord(ItemUsage usage)
 {
-    static constexpr std::array<std::string_view, 15> WORDS = {
-        "none",       "equip",      "replace", "bad_equip", "broken_equip", "quest", "skill", "use",
-        "guild_task", "disenchant", "ah",      "keep",      "vendor",       "ammo",  "bank"};
+    static constexpr std::array<std::string_view, 15> WORDS = {"none",  "equip", "replace", "bad_equip", "broken_equip",
+                                                               "quest", "skill", "use",     "unknown",   "disenchant",
+                                                               "ah",    "keep",  "vendor",  "ammo",      "bank"};
     return usage < WORDS.size() ? WORDS[usage] : std::string_view("unknown");
 }
 
