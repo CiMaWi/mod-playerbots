@@ -1640,7 +1640,7 @@ namespace
 void PruneFleeInfo(std::list<FleeInfo>& infoList)
 {
     uint32 const curTS = getMSTime();
-    while (!infoList.empty() && (infoList.size() > 10 || infoList.front().timestamp + 5000 < curTS))
+    while (!infoList.empty() && (infoList.size() > 10 || FleeRules::Forgotten(infoList.front().timestamp, curTS)))
         infoList.pop_front();
 }
 }  // namespace
@@ -1784,7 +1784,7 @@ bool MovementAction::FleePosition(Position pos, float radius, uint32 minInterval
 {
     std::list<FleeInfo>& infoList = AI_VALUE(std::list<FleeInfo>&, "recently flee info");
 
-    if (!infoList.empty() && infoList.back().timestamp + minInterval > getMSTime())
+    if (!infoList.empty() && FleeRules::TooSoon(infoList.back().timestamp, minInterval, getMSTime()))
         return false;
 
     Position bestPos;
@@ -1822,8 +1822,7 @@ bool MovementAction::CheckLastFlee(float curAngle, std::list<FleeInfo>& infoList
     PruneFleeInfo(infoList);
     for (FleeInfo& info : infoList)
     {
-        // more than 5 sec
-        if (info.timestamp + 5000 < curTS)
+        if (FleeRules::Forgotten(info.timestamp, curTS))
         {
             continue;
         }
