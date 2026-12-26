@@ -77,7 +77,7 @@ enum class EventType : uint8_t
     MapChange,
     Mark,  // a test's console mark (combat-foundation CFM3b)
     MeshMiss,
-    Motion,  // consolidation 4 CN28c: the door's record and the layer's guess differ, or a question was refused
+    Motion,  // consolidation 4: a question was refused for the steering layer
     NeedShort,
     PetTamed,
     Prelude,  // global progression GP49: the prelude switched

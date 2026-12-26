@@ -11,15 +11,14 @@
 #include <string_view>
 
 #include "BotMotionRules.h"
-#include "MotionCompare.h"
 
 class Player;
 class PlayerbotAI;
 class Unit;
 
 // The one door for a bot's movement (rules: BotMotionRules.h). It stands at every launch of the movement wrappers, and
-// at every launch and stop of the steering layer, and records them. It decides nothing yet: the wrappers and the layer
-// ask their own questions first, and only the comparison (MotionCompare.h) reads the record.
+// at every launch and stop of the steering layer, and records them. The layer goes by the record; the wrappers still
+// ask their own questions first.
 namespace BotMotion
 {
 // Made at the bot's first launch (PlayerbotAI::motion). Only the bot's map thread touches it; not saved
@@ -31,7 +30,6 @@ struct Store
     // Where the order was given: a place of another map is never reached here
     std::uint32_t mapId = 0;
     std::uint32_t instanceId = 0;
-    MotionCompare::Store compare;
 };
 
 // Records an order of an action right after its launch. `mover` is the unit that got the order. `wrapper` names the
@@ -46,6 +44,16 @@ void NoteStop(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Owner owner
 
 // The engine as it stands for the recorded order
 BotMotionRules::Look LookAt(Store const& store, Player const& bot);
+
+// What moves the bot now. The record is settled in the copy: it is written at the bot's update only, and an action can
+// have ended an order since. Without a record nothing of the bot's own runs
+BotMotionRules::Moves Read(PlayerbotAI* botAI);
+
+// Whether an order of the steering layer moves the bot now
+bool LayerMoves(PlayerbotAI* botAI);
+
+// Whether the unit's spline leads on from where it stands; a turn's does not
+bool Walks(Unit const& unit);
 
 // Writes how the last order stands into the record, at each update of the bot
 void Update(Store& store, Player const& bot);

@@ -14,6 +14,7 @@
 #include <optional>
 
 #include "BlockedWayTypes.h"
+#include "BotMotionRules.h"
 #include "FightPlaceRules.h"
 #include "FlightWayRules.h"
 #include "NamedPlaceRules.h"
@@ -58,12 +59,8 @@ struct Store
     bool due = true;  // a source changed its entries: a step at the next update
     std::uint32_t mapId = 0;
     std::uint32_t instanceId = 0;
-    // The order under way: the layer's own spline, known by its end
-    bool ordered = false;
+    // The heading of the layer's last order; whether it still runs the door's record says (BotMotion::LayerMoves)
     std::uint8_t orderedCandidate = SteeringRules::NO_DIRECTION;
-    float orderX = 0.0f;
-    float orderY = 0.0f;
-    float orderZ = 0.0f;
     bool stopped = false;  // the decision to stand stopped the bot once
     // The bot's counters (§13)
     std::uint32_t steps = 0;
@@ -220,10 +217,8 @@ struct Store
     std::uint64_t ownHealer = 0;
     std::uint32_t ownHealerMs = 0;
     FightPlaceRules::HealerLook placeHealer;
-    bool fightForeign = false;
-    std::uint32_t fightForeignMs = 0;
-    bool fightRaw = false;
-    std::uint32_t fightRawMs = 0;
+    // FP3: whose move has the bot as the fight's step, or a named place's, last looked
+    BotMotionRules::FightLook moves;
     std::uint64_t fightSightId = 0;
     bool fightSight = true;
     std::uint32_t fightSightMs = 0;
@@ -238,18 +233,11 @@ struct Store
     // least range (FightBack's needsDistance, TOO_CLOSE_MS)
     bool fightTooClose = false;
     std::uint32_t fightTooCloseMs = 0;
-    // FP3/FP4 (CF13f): the path the action ordered for Fight, known by its end while it runs (`fightPathing`: the
-    // action orders it now, so its move stamps no foreign stop); the foreign move's generator when the step last
-    // looked (a chase after a point gets its own 5 s); the layer's stops then (an own move that ended short with no
-    // stop of the layer's was stopped by other code)
-    bool fightPath = false;
+    // FP4 (CF13f): the action orders Fight's path now, so its move is no other code's
     bool fightPathing = false;
     // AX16: the path leads to the place's or the back row's point; when such a point was last sought (0: never)
     bool fightRowPath = false;
     std::uint32_t fightRowWayMs = 0;
-    float fightPathX = 0.0f;
-    float fightPathY = 0.0f;
-    std::uint8_t fightForeignType = 0;
     // The last refused question's caller, and how often it was refused since its row (CN28c)
     struct HeldBack
     {
@@ -259,7 +247,6 @@ struct Store
         std::uint32_t count = 0;
     };
     HeldBack heldBack;
-    std::uint32_t fightStopsSeen = 0;
     // FP4 (CF13f): the reach triggers' and actions' sight of a unit, one ray per unit per SIGHT_RECHECK_MS (Sees)
     struct Seen
     {

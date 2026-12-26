@@ -7,7 +7,9 @@
 // The door's rules (src/Mgr/Move/BotMotionRules.h) against a small copy of the core's motion master, which numbers each
 // order, reuses the memory of an ended one and launches new splines for a running one. Hand-made cases first, then
 // random streams of orders, stops, turns, foreign moves and fears, in which the copy knows how each order truly ended.
-// Then wrong rules, each caught.
+// Then the fight's step over the record. Its invariant: while no other code moves or stops the bot, an order of the
+// layer or the fight's path is never another's and nothing pauses; an action's move that starts and each stop by other
+// code pause once, from their time; nothing from before the fight pauses. Then wrong rules, each caught.
 
 #define BOT_MOTION_RULES_MUTANTS
 
@@ -605,8 +607,273 @@ void Streams(int streams)
     }
 }
 
+// ---- The fight's step ----
+
+struct Fight
+{
+    Door door;
+    BM::FightLook kept;
+
+    BM::Moves Now() const
+    {
+        BM::Look look = door.Look();
+        look.walks = look.splineRuns;
+        BM::Moves now;
+        now.record = door.record;
+        BM::Settle(now.record, look);
+        now.runs = BM::Runs(now.record, look);
+        now.own = true;
+        now.generator = door.engine.controlled || door.engine.active;
+        now.generatorType = door.engine.controlled ? 9 : door.engine.active ? 8 : 0;
+        now.spline = now.walks = look.splineRuns;
+        return now;
+    }
+
+    void Launch(Order const& order, std::uint32_t number, float wayEnd)
+    {
+        BM::Note(door.record, order, "test", Answer::Made, BM::Look{},
+                 BM::Launch{number, door.engine.spline, door.nowMs, Place{wayEnd, 0.0f, 0.0f}});
+    }
+
+    void Layer(float x, float wayEnd)
+    {
+        LayerStop();
+        door.engine.Spline();
+        Launch(Steers(Source::Fight, x), 0, wayEnd);
+    }
+
+    void Action(float x, float wayEnd)
+    {
+        std::uint32_t const number = door.engine.Give();
+        Launch(Walk(x), number, wayEnd);
+    }
+
+    void Path(float x, float wayEnd)
+    {
+        BM::TakeLaunch(kept, Now());
+        Action(x, wayEnd);
+        BM::TakePath(kept, Now());
+    }
+
+    void LayerStop()
+    {
+        BM::Note(door.record, StopBy(Owner::Layer, Source::Fight), {}, Answer::Made, door.Look(), BM::Launch{});
+        door.engine.EndActive();
+    }
+
+    void OtherStop()
+    {
+        BM::TakeAsked(kept, door.engine.splineRuns, door.nowMs);
+        door.engine.EndActive();
+    }
+
+    void Arrive()
+    {
+        door.engine.place = door.record.wayEnd;
+        door.engine.EndActive();
+    }
+
+    void Step()
+    {
+        door.nowMs += 100;
+        door.Settle();
+        BM::TakeMoves(kept, Now(), door.nowMs);
+    }
+};
+
+void FightByHand()
+{
+    {
+        Fight fight;
+        fight.Layer(30.0f, 30.0f);
+        fight.Step();
+        Check(BM::LayerMoves(fight.Now()) && !fight.kept.other, "the layer's order is not another's");
+        fight.LayerStop();
+        fight.Step();
+        Check(!BM::LayerMoves(fight.Now()) && !fight.kept.pauseMs, "the layer's own stop pauses nothing");
+        fight.Layer(30.0f, 30.0f);
+        fight.door.engine.EndActive();
+        fight.Step();
+        std::uint32_t const stopped = fight.kept.pauseMs;
+        Check(stopped == fight.door.nowMs, "the layer's order that a cast ended pauses");
+        fight.Step();
+        Check(fight.kept.pauseMs == stopped, "... once");
+    }
+    {
+        Fight fight;
+        fight.Path(30.0f, 22.0f);
+        fight.Step();
+        Check(fight.kept.path && !fight.kept.other && !fight.kept.pauseMs, "the fight's path is its own");
+        fight.door.engine.GiveControlled();
+        fight.Step();
+        Check(!fight.kept.path && fight.kept.other, "a fear is another's move");
+        fight.door.engine.EndControlled();
+        fight.Step();
+        Check(fight.kept.path && !fight.kept.other, "after the fear the path is the fight's again");
+        fight.Arrive();
+        fight.Step();
+        Check(fight.door.record.end == End::EndedShort && !fight.kept.pauseMs,
+              "a path that found only a part of the way ends there by itself");
+    }
+    {
+        Fight fight;
+        fight.Path(30.0f, 30.0f);
+        fight.Step();
+        fight.OtherStop();
+        std::uint32_t const at = fight.door.nowMs;
+        Check(fight.kept.pauseMs == at, "an action's stop of a bot that moves pauses");
+        fight.Step();
+        fight.Step();
+        fight.OtherStop();
+        fight.Step();
+        Check(fight.kept.pauseMs == at + 100, "a stop of a bot that stands does not");
+        fight.OtherStop();
+        std::uint32_t const asked = fight.door.nowMs;
+        fight.door.engine.Give();
+        fight.Step();
+        Check(fight.kept.other && fight.kept.pauseMs == asked, "a move the door does not record pauses when it begins");
+    }
+    {
+        Fight fight;
+        fight.Action(30.0f, 30.0f);
+        std::uint32_t const at = fight.door.nowMs;
+        fight.Step();
+        Check(fight.kept.other && fight.kept.pauseMs == at, "an action's move that starts pauses from its launch");
+        std::uint32_t const since = fight.kept.otherSinceMs;
+        fight.door.Turn();
+        fight.door.Ask(Walk(9.0f, WANDER));
+        fight.Step();
+        Check(fight.kept.pauseMs == at, "a turn and a refused order pause nothing");
+        fight.Action(31.0f, 31.0f);
+        fight.Step();
+        Check(fight.kept.otherSinceMs == since, "a walk given anew has had the bot since its first");
+        fight.door.engine.GiveControlled();
+        fight.Step();
+        Check(fight.kept.otherSinceMs == fight.door.nowMs, "another kind of move has a clock of its own");
+    }
+    {
+        Fight fight;
+        fight.Action(30.0f, 30.0f);
+        fight.door.nowMs += 50;
+        fight.OtherStop();
+        std::uint32_t const at = fight.door.nowMs;
+        fight.Step();
+        Check(fight.kept.pauseMs == at, "a launch before a stop does not take the pause back");
+    }
+    {
+        Fight fight;
+        fight.Layer(30.0f, 30.0f);
+        fight.door.engine.EndActive();
+        BM::Begin(fight.kept, fight.Now());
+        fight.Step();
+        Check(!fight.kept.pauseMs, "a walk that was stopped before the fight pauses nothing");
+        fight.Action(30.0f, 30.0f);
+        BM::Begin(fight.kept, fight.Now());
+        fight.Step();
+        Check(fight.kept.other && !fight.kept.pauseMs, "a walk from before the fight has the bot, but pauses nothing");
+        fight.Layer(30.0f, 30.0f);
+        BM::Begin(fight.kept, fight.Now());
+        fight.Step();
+        fight.door.engine.EndActive();
+        fight.Step();
+        Check(fight.kept.pauseMs == fight.door.nowMs, "an order that ran as the fight began is watched on");
+    }
+    {
+        Fight fight;
+        BM::Moves aboard = fight.Now();
+        Order order = Walk(30.0f);
+        BM::Note(aboard.record, order, "test", Answer::Made, BM::Look{}, BM::Launch{7, 0, 1000});
+        aboard.runs = true;
+        aboard.own = false;
+        BM::TakePath(fight.kept, aboard);
+        Check(!fight.kept.path && !BM::PathMoves(fight.kept, aboard), "an order of the bot's vehicle is no path");
+    }
+}
+
+void FightStreams(int streams, bool others)
+{
+    std::mt19937 random(others ? 29 : 30);
+    for (int s = 0; s < streams; ++s)
+    {
+        Fight fight;
+        bool ours = false;    // the last order is the layer's, or the fight's path
+        bool action = false;  // the last order is an action's, no path
+        bool runs = false;
+        std::uint32_t pause = 0;
+        for (int step = 0; step < 60; ++step)
+        {
+            float const x = 10.0f * static_cast<float>(1 + random() % 3);
+            float const wayEnd = random() % 2 ? x : x - 5.0f;
+            fight.door.engine.place = Place{-50.0f, 0.0f, 0.0f};
+            bool unseen = false;
+            switch (random() % (others ? 9 : 5))
+            {
+                case 0:
+                    fight.Layer(x, wayEnd);
+                    ours = runs = true;
+                    action = false;
+                    break;
+                case 1:
+                    fight.Path(x, wayEnd);
+                    ours = runs = true;
+                    action = false;
+                    break;
+                case 2:
+                    fight.LayerStop();
+                    runs = false;
+                    break;
+                case 3:
+                    if (runs)
+                        fight.Arrive();
+                    runs = false;
+                    break;
+                case 4:
+                    break;
+                case 5:
+                    fight.Action(x, wayEnd);
+                    pause = fight.door.nowMs;
+                    ours = false;
+                    action = runs = true;
+                    break;
+                case 6:  // a stop that nobody told of
+                    fight.door.engine.EndActive();
+                    unseen = runs && ours;
+                    runs = false;
+                    break;
+                case 7:  // one that asked; the end it causes is seen at the step
+                    if (runs)
+                        pause = fight.door.nowMs;
+                    fight.OtherStop();
+                    unseen = runs && ours;
+                    runs = false;
+                    break;
+                default:  // a new fight; the path of the last one is another's
+                    if (fight.kept.pathLaunch == fight.door.record.launch && fight.kept.pathLaunch)
+                    {
+                        ours = false;
+                        action = true;
+                    }
+                    BM::Begin(fight.kept, fight.Now());
+                    pause = 0;
+                    break;
+            }
+            fight.Step();
+            if (unseen)
+                pause = fight.door.nowMs;
+            Check(fight.kept.other == (runs && action), "fight: only another's move is another's");
+            Check(fight.kept.pauseMs == pause, "fight: each move and stop of other code pauses once, from its time");
+            if (!others)
+                Check(!fight.kept.other && !fight.kept.pauseMs,
+                      "fight: alone, nothing is another's and nothing pauses");
+        }
+    }
+}
+
 void Prove(int streams)
 {
+    FightByHand();
+    FightStreams(streams, false);
+    FightStreams(streams, true);
     Identity();
     Ends();
     TurnsAndRepeats();
@@ -639,7 +906,18 @@ constexpr char const* MUTANTS[] = {"identity by the spline id alone",
                                    "a repeat by a higher owner leaves the lower one its order",
                                    "a bare spline is never replaced",
                                    "a place of another map is the target",
-                                   "an order that walks again stays stopped"};
+                                   "an order that walks again stays stopped",
+                                   "the fight's path is another's move",
+                                   "the layer's own stop pauses the footwork",
+                                   "an end pauses at each look",
+                                   "a stop from before the fight pauses",
+                                   "a launch from before the fight pauses",
+                                   "a way that ends short of the place was stopped",
+                                   "the launch of the fight's path pauses",
+                                   "an action's launch pauses nothing",
+                                   "a stop of a standing bot pauses",
+                                   "an older launch takes a pause back",
+                                   "each look starts another's clock anew"};
 static_assert(std::size(MUTANTS) + 1 == static_cast<std::size_t>(BM::Mutant::Count), "a name for each wrong rule");
 }  // namespace
 
@@ -658,6 +936,8 @@ int main()
         long const hand = failed;
         failed = 0;
         Streams(50);
+        FightStreams(50, false);
+        FightStreams(50, true);
         std::printf("mutant \"%s\": %s (%ld hand-made, %ld in the streams)\n", MUTANTS[m],
                     hand ? "caught" : "NOT caught", hand, failed);
         missed += !hand;

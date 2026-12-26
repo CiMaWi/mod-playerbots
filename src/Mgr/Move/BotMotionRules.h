@@ -60,6 +60,17 @@ enum class Mutant : std::uint8_t
     BareNeverReplaced,
     MapIgnored,
     StopLasts,
+    PathIsAnother,
+    LayerStopPauses,
+    EndPausesAgain,
+    OldEndPauses,
+    OldLaunchPauses,
+    ShortWayPauses,
+    PathLaunchPauses,
+    LaunchPausesNot,
+    StandingStopPauses,
+    PauseGoesBack,
+    ClockPerOrder,
     Count
 };
 
@@ -140,6 +151,9 @@ struct MoveRecord
     Owner stopOwner = Owner::None;
     std::uint8_t stopSource = 0;
     End end = End::None;
+    std::uint32_t launch = 0;  // counts the bot's launches: a chase over a chase keeps the core's number
+    Place wayEnd;              // where the way that was found ends: short of the place when no way leads there
+    bool wayDone = false;      // the order ended there, wherever its place is
 };
 
 // What the steering layer's entries say, also while the bot stands
@@ -170,6 +184,7 @@ struct Launch
     std::uint32_t order = 0;
     std::uint32_t spline = 0;
     std::uint32_t atMs = 0;
+    Place wayEnd{};
 };
 
 // A wait that an action asked for; ms 0: none
@@ -271,11 +286,21 @@ inline bool WasStopped(MoveRecord const& record)
     return record.stopOwner != Owner::None && !Wrong(Mutant::StoppedStillRuns);
 }
 
+// Writes how the order stands. Where its way ended is asked here alone: the bot may go on at once
+inline void Close(MoveRecord& record, Look const& look)
+{
+    bool const ran = record.end == End::Runs;
+    record.end = EndOf(record, look);
+    record.wayDone =
+        record.wayDone || (ran && record.end != End::Runs && HasPlace(record.asked.word) && !look.otherMap &&
+                           std::hypot(look.place.x - record.wayEnd.x, look.place.y - record.wayEnd.y) <= ARRIVED_YARDS);
+}
+
 // The door's look at each update: how the order stands. A stop ends the spline alone and the core's point movement
 // starts a new one, so an order that walks again is not stopped any more
 inline void Settle(MoveRecord& record, Look const& look)
 {
-    record.end = EndOf(record, look);
+    Close(record, look);
     if (record.end != End::Runs || !record.order || !look.walks || !OwnRuns(record, look) || Wrong(Mutant::StopLasts))
         return;
     record.stopOwner = Owner::None;
@@ -343,7 +368,7 @@ inline void Note(MoveRecord& record, Order const& order, std::string_view name, 
     {
         if (order.word == Word::Turn && !Wrong(Mutant::TurnStops))
             return;
-        record.end = EndOf(record, look);
+        Close(record, look);
         // A stop with nothing left to end belongs to no order
         if (record.end != End::Runs)
             return;
@@ -352,7 +377,10 @@ inline void Note(MoveRecord& record, Order const& order, std::string_view name, 
         return;
     }
     std::uint32_t const number = Wrong(Mutant::NumberKept) && record.order ? record.order : launch.order;
+    std::uint32_t const launches = record.launch + 1;
     record = MoveRecord{};
+    record.launch = launches;
+    record.wayEnd = launch.wayEnd;
     record.asked = order;
     std::copy_n(name.begin(), std::min(name.size(), NAME_SIZE - 1), record.name.begin());
     record.order = number;
@@ -369,6 +397,134 @@ inline bool ArmsWatch(Word word, Answer answer)
 {
     return (answer == Answer::Made && IsLaunch(word) && !Wrong(Mutant::LaunchUnwatched)) ||
            (answer == Answer::StillRuns && !Wrong(Mutant::RepeatUnwatched));
+}
+
+// ---- What the fight's step knows of the bot's moves ----
+
+// What moves the bot now: the record, settled, beside the engine of the bot itself (the recorded order may be its
+// vehicle's)
+struct Moves
+{
+    MoveRecord record;
+    bool runs = false;       // the recorded order moves its unit
+    bool own = false;        // ... and that unit is the bot, not its vehicle
+    bool generator = false;  // an order of the core runs, whoever gave it
+    std::uint8_t generatorType = 0;
+    bool spline = false;
+    bool walks = false;  // the spline leads on from where the bot stands; a turn's does not
+};
+
+inline bool Runs(MoveRecord const& record, Look const& look)
+{
+    return record.end == End::Runs && OwnRuns(record, look) && !WasStopped(record);
+}
+
+// What the step keeps between two looks. Another's move has the bot until its end; a launch of an action and a stop by
+// anybody else keep the footwork waiting for a second (`pauseMs`, 0: none)
+struct FightLook
+{
+    std::uint32_t seenLaunch = 0;  // the last launch and the last ended one that were taken in
+    std::uint32_t seenEnd = 0;
+    std::uint32_t pathLaunch = 0;  // the path that an action ordered for the fight (0: none)
+    bool path = false;             // ... and it moved the bot at the last look
+    bool other = false;            // so did another's move, of this generator and since then
+    std::uint8_t otherGenerator = 0;
+    std::uint32_t otherSinceMs = 0;
+    std::uint32_t askedMs = 0;  // an action asked while the bot stood: a move, or a stop with nothing to stop
+    std::uint32_t pauseMs = 0;
+};
+
+inline bool LayerMoves(Moves const& now) { return now.runs && now.own && now.record.asked.owner == Owner::Layer; }
+
+inline bool PathMoves(FightLook const& kept, Moves const& now)
+{
+    return now.runs && now.own && now.record.asked.owner == Owner::Action && kept.pathLaunch &&
+           now.record.launch == kept.pathLaunch && !Wrong(Mutant::PathIsAnother);
+}
+
+inline bool OtherMoves(FightLook const& kept, Moves const& now)
+{
+    return (now.generator || (now.spline && !LayerMoves(now))) && !PathMoves(kept, now);
+}
+
+// A pause runs from the latest move or stop
+inline void Pause(FightLook& kept, std::uint32_t atMs)
+{
+    atMs = std::max<std::uint32_t>(atMs, 1);
+    if (!kept.pauseMs || static_cast<std::int32_t>(atMs - kept.pauseMs) > 0 || Wrong(Mutant::PauseGoesBack))
+        kept.pauseMs = atMs;
+}
+
+// The fight begins or ends, or a place is named: what was before pauses nothing. An order that runs is watched on
+inline void Begin(FightLook& kept, Moves const& now)
+{
+    kept = FightLook{};
+    if (!Wrong(Mutant::OldLaunchPauses))
+        kept.seenLaunch = now.record.launch;
+    if (now.record.end != End::Runs && !Wrong(Mutant::OldEndPauses))
+        kept.seenEnd = now.record.launch;
+}
+
+// An action's launch that the engine took is a real move
+inline void TakeLaunch(FightLook& kept, Moves const& now)
+{
+    if (now.record.launch == kept.seenLaunch)
+        return;
+    kept.seenLaunch = now.record.launch;
+    if (now.record.asked.owner == Owner::Action && !Wrong(Mutant::LaunchPausesNot))
+        Pause(kept, now.record.atMs);
+}
+
+// The path was ordered: its launch is the fight's own
+inline void TakePath(FightLook& kept, Moves const& now)
+{
+    if (!Wrong(Mutant::PathLaunchPauses))
+        kept.seenLaunch = now.record.launch;
+    if (!now.runs || !now.own || now.record.asked.owner != Owner::Action)
+        return;
+    kept.pathLaunch = now.record.launch;
+    kept.path = true;
+}
+
+// Other code asked for a move or a stop that the door does not record, and may do it now. A bot that moves is stopped
+// or led away; for one that stands the next look tells whether a move began
+inline void TakeAsked(FightLook& kept, bool walks, std::uint32_t nowMs)
+{
+    if (walks || Wrong(Mutant::StandingStopPauses))
+        Pause(kept, nowMs);
+    else
+        kept.askedMs = std::max<std::uint32_t>(nowMs, 1);
+}
+
+// The step's look at the bot's moves
+inline void TakeMoves(FightLook& kept, Moves const& now, std::uint32_t nowMs)
+{
+    TakeLaunch(kept, now);
+
+    // An end is taken once: the layer's order, or the path, that somebody else stopped
+    MoveRecord const& r = now.record;
+    if ((r.end == End::Stopped || r.end == End::EndedShort) &&
+        (r.launch != kept.seenEnd || Wrong(Mutant::EndPausesAgain)))
+    {
+        kept.seenEnd = r.launch;
+        bool const ours = r.asked.owner == Owner::Layer || (kept.pathLaunch && r.launch == kept.pathLaunch);
+        bool const byOther = r.end == End::Stopped ? r.stopOwner != Owner::Layer || Wrong(Mutant::LayerStopPauses)
+                                                   : !r.wayDone || Wrong(Mutant::ShortWayPauses);
+        if (ours && byOther)
+            Pause(kept, nowMs);
+    }
+
+    kept.path = PathMoves(kept, now);
+    bool const other = OtherMoves(kept, now);
+    if (other && kept.askedMs && (now.generator || now.walks))
+        Pause(kept, kept.askedMs);
+    kept.askedMs = 0;
+    // The clock goes by the kind of move, not by the order: a walk that is given anew each moment has had the bot since
+    // its first
+    if (other && (!kept.other || now.generatorType != kept.otherGenerator || Wrong(Mutant::ClockPerOrder)))
+        kept.otherSinceMs = nowMs;
+    kept.other = other;
+    kept.otherGenerator = now.generatorType;
 }
 }  // namespace BotMotionRules
 

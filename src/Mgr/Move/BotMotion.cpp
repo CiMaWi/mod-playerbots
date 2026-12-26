@@ -46,6 +46,16 @@ Unit const* FindMover(Store const& store, Player const& bot)
     return base && store.mover == base->GetGUID().GetRawValue() ? base : nullptr;
 }
 
+// Where the way that the launch found ends. A vessel's points are its own
+BotMotionRules::Place WayEnd(Unit const& mover, BotMotionRules::Order const& order)
+{
+    if (mover.movespline->Finalized() || mover.movespline->onTransport)
+        return order.place;
+
+    G3D::Vector3 const end = mover.movespline->FinalDestination();
+    return {end.x, end.y, end.z};
+}
+
 Store& Made(PlayerbotAI* botAI, Unit const& mover)
 {
     if (!botAI->motion)
@@ -76,13 +86,44 @@ BotMotionRules::Look LookAt(Store const& store, Player const& bot)
     look.controlled = motion.GetOrderNumber(MOTION_SLOT_CONTROLLED);
     look.spline = mover->movespline->GetId();
     look.splineRuns = !mover->movespline->Finalized();
-    if (look.splineRuns)
-    {
-        G3D::Vector3 const end = mover->movespline->FinalDestination();
-        look.walks = mover->GetExactDist2d(end.x, end.y) > CONTACT_DISTANCE;
-    }
+    look.walks = Walks(*mover);
     return look;
 }
+
+bool Walks(Unit const& unit)
+{
+    if (unit.movespline->Finalized())
+        return false;
+
+    G3D::Vector3 const end = unit.movespline->FinalDestination();
+    return unit.GetExactDist2d(end.x, end.y) > CONTACT_DISTANCE;
+}
+
+BotMotionRules::Moves Read(PlayerbotAI* botAI)
+{
+    BotMotionRules::Moves now;
+    if (!botAI)
+        return now;
+
+    Player const& bot = *botAI->GetBot();
+    MovementGeneratorType const generator = bot.GetMotionMaster()->GetCurrentMovementGeneratorType();
+    now.generator = generator != IDLE_MOTION_TYPE;
+    now.generatorType = static_cast<std::uint8_t>(generator);
+    now.spline = !bot.movespline->Finalized();
+    now.walks = Walks(bot);
+    if (!botAI->motion)
+        return now;
+
+    Store const& store = *botAI->motion;
+    BotMotionRules::Look const look = LookAt(store, bot);
+    now.record = store.record;
+    BotMotionRules::Settle(now.record, look);
+    now.runs = BotMotionRules::Runs(now.record, look);
+    now.own = store.mover == bot.GetGUID().GetRawValue();
+    return now;
+}
+
+bool LayerMoves(PlayerbotAI* botAI) { return BotMotionRules::LayerMoves(Read(botAI)); }
 
 void NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::Order const& order, std::string_view wrapper)
 {
@@ -96,6 +137,7 @@ void NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::Order con
 
     launch.spline = mover.movespline->GetId();
     launch.atMs = getMSTime();
+    launch.wayEnd = WayEnd(mover, order);
 
     Store& store = Made(botAI, mover);
     // The innermost action that runs; the record copies its name, since the action can be gone at the reading
@@ -103,7 +145,6 @@ void NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::Order con
     // Note reads the look for a stop alone
     BotMotionRules::Note(store.record, order, running ? std::string_view(running->getName()) : wrapper,
                          BotMotionRules::Answer::Made, BotMotionRules::Look{}, launch);
-    MotionCompare::Launched(botAI);
 }
 
 void NoteGlide(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Order const& order)
@@ -111,7 +152,7 @@ void NoteGlide(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Order cons
     if (!botAI)
         return;
 
-    BotMotionRules::Launch const launch{0, bot.movespline->GetId(), getMSTime()};
+    BotMotionRules::Launch const launch{0, bot.movespline->GetId(), getMSTime(), WayEnd(bot, order)};
     BotMotionRules::Note(Made(botAI, bot).record, order, {}, BotMotionRules::Answer::Made, BotMotionRules::Look{},
                          launch);
 }

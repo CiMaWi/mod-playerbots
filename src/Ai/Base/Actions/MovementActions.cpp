@@ -189,7 +189,6 @@ bool MovementAction::JumpTo(uint32 mapId, float x, float y, float z, MovementPri
 
     if (IsWaitingForLastMove(priority))
         return false;
-    Steering::NoteMade(botAI, WalkKind());
 
     float speed = bot->GetSpeed(MOVE_RUN);
     MotionMaster& mm = *bot->GetMotionMaster();
@@ -352,13 +351,11 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
     }
     if (IsDuplicateMove(x, y, z))
     {
-        NoteHeldPlace(x, y);
         refusal = Refusal::Duplicate;
         return false;
     }
     if (IsWaitingForLastMove(priority))
     {
-        NoteHeldPlace(x, y);
         refusal = Refusal::Waiting;
         return false;
     }
@@ -381,7 +378,6 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         float distance = vehicleBase->GetExactDist(x, y, z);  // use vehicle distance, not bot
         if (distance > 0.01f)
         {
-            Steering::NoteMade(botAI, WalkKind());
             DoMovePoint(vehicleBase, x, y, z, generatePath, backwards);
             NoteLaunch(botAI, *this, *vehicleBase, PlaceOrder(BotMotionRules::Word::Move, x, y, z, priority));
             float speed = backwards ? vehicleBase->GetSpeed(MOVE_RUN_BACK) : vehicleBase->GetSpeed(MOVE_RUN);
@@ -406,7 +402,6 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
 
             // bot->CastStop();
 
-            Steering::NoteMade(botAI, WalkKind());
             DoMovePoint(bot, x, y, z, generatePath, backwards, ownWay);
             NoteLaunch(botAI, *this, *bot, PlaceOrder(BotMotionRules::Word::Move, x, y, z, priority));
             float delay = IN_MILLISECONDS * MoveDelay(distance, backwards);
@@ -454,7 +449,6 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
 
             // bot->CastStop();
 
-            Steering::NoteMade(botAI, WalkKind());
             DoMovePoint(bot, x, y, modifiedZ, generatePath, backwards, way);
             NoteLaunch(botAI, *this, *bot, PlaceOrder(BotMotionRules::Word::Move, x, y, modifiedZ, priority));
             float delay = IN_MILLISECONDS * MoveDelay(distance, backwards);
@@ -797,17 +791,6 @@ bool MovementAction::IsMovingAllowed(WorldObject* target)
     return IsMovingAllowed();
 }
 
-void MovementAction::NoteHeldPlace(float x, float y)
-{
-    LastMovement const& lastMove = AI_VALUE(LastMovement&, "last movement");
-    bool const held =
-        lastMove.lastMoveShort.GetExactDist2d(x, y) <= CONTACT_DISTANCE && bot->GetExactDist2d(x, y) > CONTACT_DISTANCE;
-    if (EventLog::Wanted(EventLog::EventType::Motion))
-        MotionCompare::HeldPlace(botAI, *bot, x, y, held);
-    if (held)
-        Steering::NoteMade(botAI, WalkKind());
-}
-
 bool MovementAction::IsDuplicateMove(float x, float y, float z)
 {
     LastMovement& lastMove = *context->GetValue<LastMovement&>("last movement");
@@ -1022,7 +1005,7 @@ void MovementAction::UpdateMovementState()
 
 bool MovementAction::Follow(Unit* target, float distance, float angle)
 {
-    if (Steering::Refuses(botAI, WalkKind(), getName()))
+    if (Steering::RefusesOrder(botAI, WalkKind(), getName()))
         return false;
     UpdateMovementState();
 
@@ -1144,14 +1127,12 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance)
         if (!seat || !seat->CanControl())
             return false;
 
-        Steering::NoteMade(botAI, WalkKind());
         // vehicle->GetMotionMaster()->Clear();
         vehicle->GetBase()->GetMotionMaster()->MoveChase((Unit*)obj, 30.0f);
         NoteLaunch(botAI, *this, *vehicle->GetBase(), UnitOrder(BotMotionRules::Word::Chase, obj, 30.0f, 0.0f));
         return true;
     }
 
-    Steering::NoteMade(botAI, WalkKind());
     UpdateMovementState();
 
     if (!bot->IsStandState())
@@ -1601,7 +1582,7 @@ bool MovementAction::PathForFightRow(Steering::FightRow row)
     if (!Steering::FightRowPoint(botAI, row, reachable, at))
         return false;
     G3D::Vector3 const end = path->GetPath().back();
-    Steering::FightPathOrdering(botAI, true);
+    Steering::FightPathMoving(botAI, true);
     bool const skipWas = meshSkip;
     meshSkip = true;
     ownWay = &*path;
@@ -1609,7 +1590,7 @@ bool MovementAction::PathForFightRow(Steering::FightRow row)
                               MovementPriority::MOVEMENT_COMBAT, true);
     ownWay = nullptr;
     meshSkip = skipWas;
-    Steering::FightPathOrdering(botAI, false, moved, true);
+    Steering::FightPathMoving(botAI, false, moved, true);
     if (moved)
         botAI->GetTravel().NoteMeshMove(meshKind == MeshMove::Kind::Other ? MeshMove::Kind::Follow : meshKind,
                                         path->GetPathType());
