@@ -275,6 +275,19 @@ constexpr bool Heals(Record const& record)
 }
 }  // namespace Detail
 
+// The heights above an object's origin a line of sight is drawn to, one free line sees it (PQ.12): the origin often
+// lies in the floor or behind a low edge. `sees(height)` draws one line
+inline constexpr std::array<float, 3> OBJECT_SIGHT_HEIGHTS = {0.0f, 0.5f, 2.0f};
+
+template <typename Sees>
+bool SeesObject(Sees const& sees)
+{
+    for (float const height : OBJECT_SIGHT_HEIGHTS)
+        if (sees(height))
+            return true;
+    return false;
+}
+
 // Causes 1 to 25 in their order (INTERFACE.md 1.4): the first that holds, Cause::None when none does. Pure
 inline Cause CheapCheck(Record const& record, Request const& request, BotView const& bot, TargetView const& target)
 {
