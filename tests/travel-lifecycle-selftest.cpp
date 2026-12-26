@@ -879,6 +879,40 @@ struct LootAdapter
     }
 };
 
+// awareness-5 AX3 (AX.6): a meal due or a patient keeps the bot off its mount, asked before a mount and of a rider
+void CheckFeet()
+{
+    using MountRules::Facts;
+    using MountRules::LeavesSaddle;
+    using MountRules::MealDue;
+    using MountRules::MealFacts;
+    MealFacts const due{.rests = true, .piece = true};
+    Check(MealDue(due), "a rest to full with a piece: a meal is due");
+    Check(!MealDue({.rests = true}), "a rest without food or water: the rider rides on");
+    Check(!MealDue({.piece = true}), "food in the bags and no rest: no meal due");
+    Check(MealDue({.healsFirst = true}), "a bot that heals first stays on foot, food or not (CN24h)");
+    Check(!MealDue({.rests = true, .piece = true, .blocked = true}), "a state that stops the meal: no meal due");
+    Check(!MealDue({.rests = true, .piece = true, .riderLeads = true}), "led by a riding person: stays mounted");
+
+    Facts meal;
+    meal.meal = true;
+    Facts patient;
+    patient.patient = true;
+    Facts both = meal;
+    both.patient = true;
+    for (Facts const& facts : {meal, patient, both})
+    {
+        MountRules::Verdict const verdict = MountRules::Policy(facts, MountRules::Kind::Ground);
+        Check(MountRules::NeedsFeet(facts) && !verdict.allowed && verdict.waits &&
+                  std::string_view(verdict.why) == (facts.patient ? "patient" : "meal"),
+              "a meal due or a patient: no mount, waits");
+        Check(LeavesSaddle(facts, true, false), "a rider on the ground gets off");
+        Check(!LeavesSaddle(facts, true, true), "a rider in the air does not");
+        Check(!LeavesSaddle(facts, false, false), "a bot on foot has nothing to leave");
+    }
+    Check(!MountRules::NeedsFeet(Facts{}) && !LeavesSaddle(Facts{}, true, false), "nothing due: rides on");
+}
+
 // The one mount owner (WT44): each rule against both mount paths, the mount action's ground request
 // (CheckMountStateAction::Execute) and a fly leg's request (MountToFly)
 void CheckMountPolicy()
@@ -941,6 +975,7 @@ void CheckMountPolicy()
         Check(std::string_view(Policy(all, path).why) == "loot", name + ": loot first: the bot loots, then rides");
     }
     Check(!Policy(Facts{}, Kind::None).allowed, "no kind asked: nothing to mount");
+    CheckFeet();
     using MountRules::PatientWaits;
     Check(PatientWaits(true, true, 50.0f, 65.0f, 5.0f, 38.0f), "a grouped healer with a member at 50 %: heals first");
     Check(!PatientWaits(false, true, 50.0f, 65.0f, 5.0f, 38.0f), "no grouped healer: mounts");

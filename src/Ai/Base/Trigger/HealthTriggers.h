@@ -85,6 +85,7 @@ public:
     void HealFirst() { _healFirst = true; }
     void EndHealFirst() { _healFirst = false; }
     bool HealsFirst() const { return _healFirst; }
+    bool Rests() const { return _resting || _healFirst; }
 
 private:
     bool _resting{false};

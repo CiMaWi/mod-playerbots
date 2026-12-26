@@ -44,9 +44,9 @@
 static constexpr uint32 SPELL_COLD_WEATHER_FLYING = 54197;
 static constexpr float PARACHUTE_LAND_THRESHOLD = 15.0f;
 
-// On a flying mount (or in a flight form) and in the air by the real height (TravelLegs::InTheAir), flag or not
-// (WU11c: a flight aura applied in the air sets CAN_FLY only, so Meldel flew without the flying flag)
-static bool FlyerInTheAir(Player* bot)
+// TravelLegs::InTheAir; WU11c: a flight aura applied in the air sets CAN_FLY only, so Meldel flew without the flying
+// flag
+bool CheckMountStateAction::FlyerInTheAir(Player* bot)
 {
     if (!bot->HasIncreaseMountedFlightSpeedAura() && !bot->HasFlyAura())
         return false;
@@ -105,6 +105,28 @@ MountData CollectMountData(Player const* bot)
         data.allSpells[index][speed].push_back(spellId);
     }
     return data;
+}
+
+// KC31: the pick the heal rows read, its facts of this step
+static bool PatientWaitsFor(Player* bot, PlayerbotAI* botAI)
+{
+    if (!bot->GetGroup() || !PlayerbotAI::IsHeal(bot))
+        return false;
+    PartyMemberToHeal* const heal =
+        dynamic_cast<PartyMemberToHeal*>(botAI->GetAiObjectContext()->GetValue<Unit*>("party member to heal"));
+    if (!heal)
+        return false;
+    heal->Get();
+    HealRules::Patient const& patient = heal->Facts();
+    return MountRules::PatientWaits(true, patient.found, patient.urgency,
+                                    static_cast<float>(sPlayerbotAIConfig.MediumHealth), patient.distance,
+                                    botAI->GetRange("heal"));
+}
+
+bool CheckMountStateAction::RidesForm(Player const* bot)
+{
+    ShapeshiftForm const form = bot->GetShapeshiftForm();
+    return form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC || (form == FORM_TRAVEL && RidesTravelForm(bot));
 }
 
 bool CheckMountStateAction::Execute(Event event)
@@ -173,6 +195,23 @@ bool CheckMountStateAction::Execute(Event event)
     bool const fighting = !noAttackers && bot->IsInCombat();
     bool shouldDismount = false;
     bool shouldMount = false;
+
+    // AX3 (AX.6): what keeps a bot on foot also takes it off, ahead of the target's and the master's rules
+    bool const ridesForm = RidesForm(bot);
+    if (bot->IsMounted() || ridesForm)
+    {
+        MountRules::Facts feet;
+        feet.patient = PatientWaitsFor(bot, botAI);
+        feet.meal = RestToFullAction::MealKeepsFeet(botAI, bot);
+        if (MountRules::LeavesSaddle(feet, true, FlyerInTheAir(bot)))
+        {
+            if (ridesForm)
+                botAI->RemoveShapeshift();
+            if (bot->IsMounted())
+                Dismount(bot, MountRules::How::Plain);
+            return true;
+        }
+    }
 
     Unit* currentTarget = AI_VALUE(Unit*, "current target");
     if (currentTarget)
@@ -430,22 +469,6 @@ bool CheckMountStateAction::CastMount(uint32 spellId) const
     return true;
 }
 
-// KC31: the pick the heal rows read, its facts of this step
-static bool PatientWaitsFor(Player* bot, PlayerbotAI* botAI)
-{
-    if (!bot->GetGroup() || !PlayerbotAI::IsHeal(bot))
-        return false;
-    PartyMemberToHeal* const heal =
-        dynamic_cast<PartyMemberToHeal*>(botAI->GetAiObjectContext()->GetValue<Unit*>("party member to heal"));
-    if (!heal)
-        return false;
-    heal->Get();
-    HealRules::Patient const& patient = heal->Facts();
-    return MountRules::PatientWaits(true, patient.found, patient.urgency,
-                                    static_cast<float>(sPlayerbotAIConfig.MediumHealth), patient.distance,
-                                    botAI->GetRange("heal"));
-}
-
 MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, PlayerbotAI* botAI, MountRules::Kind wanted)
 {
     MountRules::Facts facts;
@@ -458,6 +481,7 @@ MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, Playerbot
     facts.noMount = !TestConstraints::MountsOnItsOwn(botAI->testConstraints);
     facts.carrying = NewRpgOutdoorPvpAction::Carries(bot);
     facts.patient = PatientWaitsFor(bot, botAI);
+    facts.meal = RestToFullAction::MealKeepsFeet(botAI, bot);  // AX3, the heal first of CN24h with it
     // A transport leg (waiting at the dock, boarding, aboard), a tame, a craft visit (a recipe is not cast mounted;
     // professions WR8), a fishing trip near its stand (WR16b), an objective's radius (WOP13b) or the recovery (AW9,
     // AS15: after a rise or a flight's end; a mounted bot can neither eat nor drink) keeps the bot on foot, as does a
@@ -467,8 +491,7 @@ MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, Playerbot
                    BankMail::VisitRunsOf(botAI->bankMail.visit, BankMail::VisitKind::Craft) ||
                    NewRpgDoFishAction::KeepsOnFoot(botAI, bot) || NewRpgOutdoorPvpAction::KeepsOnFoot(botAI) ||
                    (Awareness::RecoverFactsOf(botAI, recover) && AwarenessRules::KeepsOnFoot(recover)) ||
-                   NewRpgHelpers::QuestKeepsOnFoot(botAI) ||
-                   RestToFullAction::HealsFirst(botAI, bot);  // CN24h: or a bot that heals first
+                   NewRpgHelpers::QuestKeepsOnFoot(botAI);
     return MountRules::Policy(facts, wanted);
 }
 

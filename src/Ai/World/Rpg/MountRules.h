@@ -48,6 +48,7 @@ struct Facts
     bool noMount = false;          // the test constraint nomount (TestConstraints::MountsOnItsOwn)
     bool carrying = false;         // the bot carries an objective's load, which a mount would drop (WOP17)
     bool patient = false;          // a grouped healer has a hurt member in heal range (PatientWaits, KC31)
+    bool meal = false;             // a meal is due (MealDue, awareness-5 AX3)
     bool onFoot = false;           // the trip keeps the bot on foot (TravelKeepsOnFoot: a transport leg, a tame)
 };
 
@@ -56,7 +57,7 @@ struct Verdict
     bool allowed;
     bool waits;  // refused for now: the loot or the heal ends soon, so a fly leg's try does not count
     Kind kind;
-    char const* why;  // allowed, none, loot, nomount, carrying, patient, on_foot (no string is built: a literal)
+    char const* why;  // allowed, none, loot, nomount, carrying, patient, meal, on_foot (no string is built: a literal)
 };
 
 // KC31: the healer heals before it mounts: the pick's patient is hurt (predicted below the Medium bar; a topping up
@@ -66,11 +67,35 @@ inline bool PatientWaits(bool groupedHealer, bool found, float urgency, float me
     return groupedHealer && found && urgency < mediumPct && yards <= rangeYards;
 }
 
+struct MealFacts
+{
+    bool healsFirst = false;  // the bot heals to full before its order goes on (CN24h), food or not
+    bool rests = false;       // its rest to full runs
+    bool piece = false;       // a meal runs, or it has a piece for what it lacks
+    bool blocked = false;     // a state stops the meal (a hidden enemy, lost control, a crossing, a form)
+    bool riderLeads = false;  // a person who rides leads it
+};
+
+// AX3 (AX.6): a meal is due. Without food nothing is due, and a bot a riding person leads stays mounted, else it loses
+// its player
+inline bool MealDue(MealFacts const& facts)
+{
+    return facts.healsFirst || (facts.rests && facts.piece && !facts.blocked && !facts.riderLeads);
+}
+
+// AX3: the one rule read before a mount (Policy) and of a bot that rides (LeavesSaddle): it stays on foot, or gets
+// off, while a meal is due or a hurt friend waits for its heal
+inline bool NeedsFeet(Facts const& facts) { return facts.meal || facts.patient; }
+
+// Not in the air: the bot would fall
+inline bool LeavesSaddle(Facts const& facts, bool rides, bool inAir) { return rides && !inAir && NeedsFeet(facts); }
+
 // The rules in order: loot first (a running interaction, an open window or a corpse in reach: a mounted bot cannot
 // open a corpse and rides out of reach before it looks for one, so it loots before it rides on: WT44), then the test
 // constraint, then a carried load, then a healer's hurt member (KC31: a mounted bot casts no heal, and the mount is
-// cast while the cooldown all spells share holds the heal back), then the trip's on-foot rule. A fly leg asks with
-// Kind::Flying: nomount stops it too (one rule, judgment call WT.40; a test that needs a flight sets no nomount)
+// cast while the cooldown all spells share holds the heal back) or a meal (NeedsFeet), then the trip's on-foot rule. A
+// fly leg asks with Kind::Flying: nomount stops it too (one rule, judgment call WT.40; a test that needs a flight sets
+// no nomount)
 inline Verdict Policy(Facts const& facts, Kind wanted)
 {
     if (wanted == Kind::None)
@@ -81,8 +106,8 @@ inline Verdict Policy(Facts const& facts, Kind wanted)
         return {false, false, Kind::None, "nomount"};
     if (facts.carrying)
         return {false, false, Kind::None, "carrying"};
-    if (facts.patient)
-        return {false, true, Kind::None, "patient"};
+    if (NeedsFeet(facts))
+        return {false, true, Kind::None, facts.patient ? "patient" : "meal"};
     if (facts.onFoot)
         return {false, false, Kind::None, "on_foot"};
     return {true, false, wanted, "allowed"};
