@@ -86,6 +86,7 @@
                 "src/Ai/Base/Table",
                 "src/Ai/World/Rpg",
                 "src/Bot",
+                "src/Bot/Engine",
                 "src/Bot/Engine/Table",
                 "src/Mgr/Travel"
             ],

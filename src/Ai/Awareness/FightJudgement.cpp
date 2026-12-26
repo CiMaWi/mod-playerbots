@@ -28,8 +28,10 @@
 #include "EventWanted.h"
 #include "GenericSpellActions.h"
 #include "Group.h"
+#include "GroupClaimsBot.h"
 #include "HeldTrip.h"
 #include "HiddenMemory.h"
+#include "HoldRules.h"
 #include "ItemUsable.h"
 #include "MotionMaster.h"
 #include "PerfMonitor.h"
@@ -315,6 +317,24 @@ AwarenessRules::FlightSelf BotFlightSelf(Player* bot)
 
 namespace
 {
+// The spell a table row casts for the bot now, null for none
+SpellInfo const* SpellOfRow(AiObjectContext* context, spec::Row const& row)
+{
+    CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row.action)));
+    uint32 const id = cast ? context->GetValue<uint32>("spell id", cast->getSpell())->Get() : 0;
+    return id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+}
+
+// The bot's own state lets it cast the row's spell: known, paid, not silenced, pacified or held; no cooldown, no range
+bool CastableNow(Player* bot, SpecTableStrategy* strategy, std::size_t row, SpellInfo const* info, uint32 now)
+{
+    return strategy->StandingAt(row, now) == spec::Standing::Known && !bot->HasUnitState(UNIT_STATE_CONTROLLED) &&
+           !AuraBarsCast(bot, info) &&
+           !(info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE && bot->HasUnitFlag(UNIT_FLAG_SILENCED)) &&
+           !(info->PreventionType == SPELL_PREVENTION_TYPE_PACIFY && bot->HasUnitFlag(UNIT_FLAG_PACIFIED)) &&
+           CanPayNow(bot, info);
+}
+
 // AU22b (§3.9): the table's big Damage rows (an Instead row's own trigger decides it), each spell once, as the leave
 // counts them: ready (off its cooldown; a school lockout is one), castable by the bot's own state (known, paid, not
 // silenced, pacified or held; range and facing are not asked, the fight brings the target in reach), running (its aura
@@ -329,7 +349,6 @@ void FillCooldowns(Player* bot, Unit* target, AwarenessRules::FightInput& fight)
     AiObjectContext* const context = botAI->GetAiObjectContext();
     spec::TableView const& view = strategy->Table();
     uint32 const now = getMSTime();
-    bool const held = bot->HasUnitState(UNIT_STATE_CONTROLLED);
     bool const overlooked = botAI->GetBotSkill().Overlooks(Overlook::Kind::Cooldown);
     std::array<uint32, AwarenessRules::FIGHT_COOLDOWNS_MAX> ids{};
     for (std::size_t i = 0; i < view.count && fight.cooldownCount < AwarenessRules::FIGHT_COOLDOWNS_MAX; ++i)
@@ -337,25 +356,78 @@ void FillCooldowns(Player* bot, Unit* target, AwarenessRules::FightInput& fight)
         spec::Row const& row = view.rows[i];
         if (row.kind != spec::Kind::Cooldown || row.use != spec::CooldownUse::Damage || !row.instead.empty())
             continue;
-        CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row.action)));
-        uint32 const id = cast ? context->GetValue<uint32>("spell id", cast->getSpell())->Get() : 0;
-        SpellInfo const* const info = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+        SpellInfo const* const info = SpellOfRow(context, row);
+        uint32 const id = info ? info->Id : 0;
         if (!CombatRecord::BigCooldown(info) ||
             std::find(ids.begin(), ids.begin() + fight.cooldownCount, id) != ids.begin() + fight.cooldownCount)
             continue;
         AwarenessRules::FightCooldown& cooldown = fight.cooldowns[fight.cooldownCount];
         cooldown.use = static_cast<std::uint8_t>(row.use);
         cooldown.ready = !bot->GetSpellHistory()->HasCooldown(id);
-        cooldown.castable =
-            strategy->StandingAt(i, now) == spec::Standing::Known && !held && !AuraBarsCast(bot, info) &&
-            !(info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE && bot->HasUnitFlag(UNIT_FLAG_SILENCED)) &&
-            !(info->PreventionType == SPELL_PREVENTION_TYPE_PACIFY && bot->HasUnitFlag(UNIT_FLAG_PACIFIED)) &&
-            CanPayNow(bot, info);
+        cooldown.castable = CastableNow(bot, strategy, i, info, now);
         cooldown.running = bot->HasAura(id);
         cooldown.presses = cooldown.ready && cooldown.castable && !cooldown.running && !overlooked &&
                            ItemUse::PressesForLeave(botAI, target, id);
         ids[fight.cooldownCount++] = id;
     }
+}
+
+// AX7c: whether the spell holds a creature by its effects: a stun, a confusion, a root or Hex. No fear (the feared one
+// runs for its neighbours) and no trap (it lies in the way of whoever comes first). `roots`: it holds by a root alone
+bool HoldsCreature(SpellInfo const* info, bool& roots)
+{
+    bool stops = GroupClaims::CappedHold(info);
+    roots = false;
+    for (SpellEffectInfo const& effect : info->Effects)
+    {
+        if (effect.Effect != SPELL_EFFECT_APPLY_AURA)
+            continue;
+        if (effect.ApplyAuraName == SPELL_AURA_MOD_FEAR)
+            return false;
+        stops = stops || effect.ApplyAuraName == SPELL_AURA_MOD_STUN || effect.ApplyAuraName == SPELL_AURA_MOD_CONFUSE;
+        roots = roots || effect.ApplyAuraName == SPELL_AURA_MOD_ROOT;
+    }
+    roots = roots && !stops;
+    return stops || roots;
+}
+
+// AX7c: the bot's tools that hold one creature through its usual fight and are ready now: the table's Cc rows without
+// a trigger of their own (those are for a flight) and the rogue's Sap. O(rows)
+constexpr std::size_t HOLD_TOOLS_MAX = 6;
+
+std::size_t ToolsOf(PlayerbotAI* botAI, Player* bot, float fightSeconds,
+                    std::array<HoldRules::Tool, HOLD_TOOLS_MAX>& tools)
+{
+    SpecTableStrategy* const strategy = SpecTableStrategy::Of(botAI);
+    if (!strategy)
+        return 0;
+    spec::TableView const& view = strategy->Table();
+    uint32 const now = getMSTime();
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < view.count && count < tools.size(); ++i)
+    {
+        spec::Row const& row = view.rows[i];
+        bool const control =
+            row.kind == spec::Kind::Control && row.controlUse == spec::ControlUse::Cc && row.instead.empty();
+        if (!control && !(row.kind == spec::Kind::Opener && row.action == "sap"))
+            continue;
+        SpellInfo const* const info = SpellOfRow(botAI->GetAiObjectContext(), row);
+        HoldRules::Tool tool;
+        if (!info || !HoldsCreature(info, tool.roots))
+            continue;
+        tool.spell = info->Id;
+        tool.holdMs = bot->CalcSpellDuration(info);
+        tool.castMs = info->CalcCastTime(bot);
+        tool.cooldownMs = std::max(info->RecoveryTime, info->CategoryRecoveryTime);
+        tool.stealthOnly = info->HasAttribute(SPELL_ATTR0_ONLY_STEALTHED);
+        // In combat the bot cannot go into stealth for it
+        tool.ready = HoldRules::Lasts(tool, fightSeconds) && !bot->GetSpellHistory()->HasCooldown(tool.spell) &&
+                     !(tool.stealthOnly && bot->IsInCombat() && !bot->HasStealthAura()) &&
+                     CastableNow(bot, strategy, i, info, now);
+        if (tool.ready)
+            tools[count++] = tool;
+    }
+    return count;
 }
 
 // AX2: it lives and does not flee, as the bot may read it now (the picture may be older)
@@ -365,6 +437,46 @@ bool MemberStands(Player* bot, ObjectGuid guid)
     return member && ReachRule::InReach(bot, member) && member->IsAlive() && !Fleeing(GET_PLAYERBOT_AI(member));
 }
 
+}  // namespace
+
+// AX7c: what JudgeTarget needs to count one neighbour as held: for each of `joins` (the engine's joiners on `slot`,
+// JoinersIn) the first of the bot's tools, in its table's order, that fits it and lands on it, with whom the held one's
+// own call and formation bring. Slots of `picture`, the bot's current picture. Empty without a ready tool, before any
+// creature is looked up. On the bot's map thread
+AwarenessRules::HoldSet HoldsFor(PlayerbotAI* botAI, Picture const& picture, std::int16_t slot,
+                                 AwarenessRules::UnitList const& joins)
+{
+    AwarenessRules::HoldSet holds;
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !bot->IsInWorld() || !joins.size || slot < 0 || slot >= picture.count)
+        return holds;
+    float const fightSeconds = FightSeconds(botAI);
+    std::array<HoldRules::Tool, HOLD_TOOLS_MAX> tools{};
+    std::size_t const count = ToolsOf(botAI, bot, fightSeconds, tools);
+    for (std::uint8_t i = 0; count && i < joins.size; ++i)
+    {
+        std::int16_t const ref = joins.refs[i];
+        if (ref < 0 || ref >= picture.count || ref == slot)
+            continue;
+        Seen const& unit = picture.units[ref];
+        Creature* const creature = ObjectAccessor::GetCreature(*bot, ObjectGuid(unit.guid));
+        if (!creature || !creature->IsAlive())
+            continue;
+        for (std::size_t t = 0; t < count; ++t)
+        {
+            SpellInfo const* const info = sSpellMgr->GetSpellInfo(tools[t].spell);
+            if (!HoldRules::Fits(tools[t], unit, fightSeconds) || !info->CheckTargetCreatureType(creature) ||
+                creature->IsImmunedToSpell(info) || !GroupClaims::ControlLands(info, creature, bot))
+                continue;
+            HoldRules::Add(holds, ref, tools[t].spell, JoinersIn(bot, picture, ref));
+            break;
+        }
+    }
+    return holds;
+}
+
+namespace
+{
 AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRules::FightWhy why,
                                         std::array<std::uint64_t, AwarenessRules::FIGHT_MEMBERS_MAX>& memberGuids)
 {

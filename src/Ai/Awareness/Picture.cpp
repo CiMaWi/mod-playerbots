@@ -19,6 +19,7 @@
 #include "CellImpl.h"
 #include "CombatManager.h"
 #include "CombatRecord.h"
+#include "CombatTarget.h"
 #include "Creature.h"
 #include "FightLinkRules.h"
 #include "GearLevelRules.h"
@@ -197,6 +198,9 @@ std::uint16_t StatesOf(Player* bot, Unit* unit)
         (unit->HasUnitState(UNIT_STATE_ROOT) || unit->HasAuraType(SPELL_AURA_MOD_ROOT)) &&
         !unit->IsWithinMeleeRange(bot) && !CastingOf(creature).casts)
         states |= StateBit(EnemyState::RootedAway);
+    // AX7c: Hex, by the one test of a held enemy (CombatTarget::ReadControl)
+    if (CombatTarget::CappedHoldOn(unit))
+        states |= StateBit(EnemyState::Hexed);
     return states;
 }
 

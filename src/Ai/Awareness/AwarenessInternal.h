@@ -110,6 +110,8 @@ bool AnswersUnsighted(Creature const* caller, Creature const* callee, Player con
 bool Hidden(Player const* bot);
 AwarenessRules::UnitList JoinersIn(Player* bot, Picture const& picture, std::int16_t slot,
                                    AwarenessRules::CallReach reach = AwarenessRules::CallReach::OneHop);
+AwarenessRules::HoldSet HoldsFor(PlayerbotAI* botAI, Picture const& picture, std::int16_t slot,
+                                 AwarenessRules::UnitList const& joins);
 std::uint32_t EndBlindIn(Player* bot, Picture const& picture, std::int16_t slot, AwarenessRules::UnitList const& joins);
 void EndWait(Store& store, Player* bot, AwarenessRules::ClockEvent event);
 void KeepNamed(Store& store, Picture const& picture, std::uint64_t target, AwarenessRules::UnitList const& joins);
