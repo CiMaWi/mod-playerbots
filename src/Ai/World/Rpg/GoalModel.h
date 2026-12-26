@@ -2110,6 +2110,8 @@ struct GoalPlan
     // next snapshot seeks for Situation::wantedServices: the needs list is the job's, the places the map thread's
     StockMask stockWanted{0};
     bool trainingWanted{false};
+    // Planner-9 PR2: the plan's lesson (Situation::lesson), whose trainers the next snapshot lists as places
+    UpkeepNeeds::Lesson lesson;
     // PQ15: the due class training and riding apart (trainersWanted joins them), for the group's board (CarryDues)
     bool trainingDue{false};
     bool ridingDue{false};
@@ -2638,6 +2640,7 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
                            (plan.mountVendorsWanted && situation.mountVendorsSkipped);
     plan.stockWanted = situation.stockWanted;
     plan.trainingWanted = situation.trainingWanted;
+    plan.lesson = situation.lesson;
     plan.trainingDue = situation.training.due;
     plan.ridingDue = situation.riding.due;
     plan.repairLevel =

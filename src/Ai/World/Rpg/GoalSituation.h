@@ -353,6 +353,9 @@ struct Situation
     // (TrainingLevel wanted), NeedBridge's; the vendors and trainers at hand serve them
     StockMask stockWanted{0};
     bool trainingWanted{false};
+    // Planner-9 PR2: the training need's lesson (NeedBridge), due or wanted; which trainers serve it
+    // (UpkeepNeeds::Serves)
+    UpkeepNeeds::Lesson lesson;
     std::vector<GrindSpot> spots;
     std::vector<GatherNode> nodes;
     std::vector<ObjectiveCandidate> objectives;

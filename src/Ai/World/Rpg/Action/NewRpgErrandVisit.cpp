@@ -739,15 +739,8 @@ bool NewRpgInternal::PlaceForgeStop(PlayerbotAI* botAI, Planner::PlannerIndexes 
         auto const teaches = [&](Planner::Service const& spawn)
         {
             return Planner::Usable(bot, spawn.factionTemplate, spawn.zoneId) && !SpawnRefused(botAI, spawn) &&
-                   std::any_of(index->trainers.begin(), index->trainers.end(),
-                               [&](Planner::UpkeepTrainer const& trainer)
-                               {
-                                   return trainer.kind == Planner::TrainerKind::Class &&
-                                          trainer.requirement == bot->getClass() &&
-                                          std::binary_search(trainer.entries.begin(), trainer.entries.end(),
-                                                             spawn.entry) &&
-                                          UpkeepNeeds::Teaches(*index, trainer, training->lastSpell);
-                               });
+                   UpkeepNeeds::EntryServes(*index, spawn.entry, bot->getClass(),
+                                            {training->trainer, training->lastSpell});
         };
         if (index && training)
             for (Planner::Nearby const& found : indexes.NearestWhere(

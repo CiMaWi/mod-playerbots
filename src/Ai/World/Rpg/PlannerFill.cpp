@@ -57,6 +57,7 @@
 #include "ItemUsageValue.h"
 #include "Log.h"
 #include "LoneKeys.h"
+#include "NeedGoalBridge.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInternal.h"
 #include "NewRpgTriggers.h"
@@ -856,13 +857,20 @@ void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPla
         if (trainersWanted)
             seen(ServiceKind::Trainer, taughtBy(riding), situation.trainersSeen);
         auto const classTrainer = taughtBy(classTrainers);
+        // Planner-9 PR2: wanted training's places are sought among the sellers of the last plan's lesson only, so
+        // others nearer do not crowd them out
+        auto const seller = [&](Service const& spawn)
+        {
+            return Usable(bot, spawn.factionTemplate, spawn.zoneId) &&
+                   UpkeepNeeds::EntryServes(*index, spawn.entry, bot->getClass(), lastPlan->lesson);
+        };
         auto const keep = [&](Service const& spawn)
         { return classTrainer(spawn.entry) && Usable(bot, spawn.factionTemplate, spawn.zoneId); };
         uint32 const here = bot->GetMapId();
         if (trainingWanted)
             for (Nearby const& found :
                  indexes.NearestWhere(ServiceKind::Trainer, here, bot->GetPositionX(), bot->GetPositionY(),
-                                      bot->GetPositionZ(), STOPS_SEEN, keep, reach))
+                                      bot->GetPositionZ(), STOPS_SEEN, seller, reach))
             {
                 Service const& spawn = indexes.services[found.index];
                 situation.wantedServices.push_back(
@@ -1107,6 +1115,11 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
                     serve(WorldTravel::ErrandKind::Train, seen);
             for (Goals::StopSeen const& seen : situation.trainersSeen)
                 serve(WorldTravel::ErrandKind::Ride, seen);
+            // PR2: the group goes only to a trainer that sells the last plan's lesson; before the first plan none is
+            // known, and no lesson is due for the board either (Goals::CarryDues)
+            if (std::shared_ptr<UpkeepIndex const> const index = UpkeepIndexReady() ? CurrentUpkeepIndex() : nullptr)
+                NeedBridge::DropUnsoldLessons(situation, *index, bot->getClass(),
+                                              goals && goals->plan ? goals->plan->lesson : UpkeepNeeds::Lesson{});
         }
         FillInnSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr);
     }

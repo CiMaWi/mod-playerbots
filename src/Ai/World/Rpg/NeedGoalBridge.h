@@ -47,6 +47,7 @@ struct NeedInputs
     OwnNeed pet;                  // PetErrandDue
     StockMask stockWanted{0};     // NQ32: Goals::Situation::stockWanted
     bool trainingWanted{false};   // NQ32: TrainingLevel wanted
+    UpkeepNeeds::Lesson lesson;   // planner-9 PR2: Goals::Situation::lesson
 };
 
 struct ReservePart
@@ -107,6 +108,8 @@ inline NeedInputs InputsOf(UpkeepNeeds::NeedList const& list)
         // NQ32: wanted training rides on a trainer at hand (Goals::Situation::trainingWanted)
         if (need.kind == UpkeepKind::TrainerSpell && UpkeepNeeds::TrainingLevel(need) == WorldTravel::NeedLevel::Wanted)
             inputs.trainingWanted = true;
+        if (need.kind == UpkeepKind::TrainerSpell && !inputs.lesson.trainer)
+            inputs.lesson = {need.trainer, need.lastSpell};
     }
     // NQ32: the wanted stock kinds the gold pays (a stock need's due is its level wanted); the mount is riding's
     inputs.stockWanted = UpkeepNeeds::PayableKinds(list, true) & ~StockBit(UpkeepStock::Mount);
@@ -146,6 +149,19 @@ inline void DropUncoveredShops(Goals::Situation& situation,
     std::erase_if(situation.servicePlaces, uncovered);
 }
 
+// Planner-9 PR2: a lesson's places are only the trainers that sell it (UpkeepNeeds::Serves); the other services stay
+inline void DropUnsoldLessons(Goals::Situation& situation, UpkeepIndex const& index, std::uint8_t cls,
+                              UpkeepNeeds::Lesson const& lesson)
+{
+    auto const unsold = [&](WorldTravel::WantedService const& service)
+    {
+        return service.Kind == WorldTravel::ErrandKind::Train &&
+               !UpkeepNeeds::EntryServes(index, service.Entry, cls, lesson);
+    };
+    std::erase_if(situation.wantedServices, unsold);
+    std::erase_if(situation.servicePlaces, unsold);
+}
+
 inline void Fill(Goals::Situation& situation, NeedInputs const& inputs)
 {
     situation.reserveCopper = inputs.reserveCopper;
@@ -155,6 +171,7 @@ inline void Fill(Goals::Situation& situation, NeedInputs const& inputs)
     situation.shortText = inputs.shortText;
     situation.stockWanted = inputs.stockWanted;
     situation.trainingWanted = inputs.trainingWanted;
+    situation.lesson = inputs.lesson;
     // The walk and its safety are the map thread's (OwnStop)
     auto const own = [](Goals::OwnStop& stop, OwnNeed const& need)
     {
@@ -256,15 +273,7 @@ inline void PlaceOwnStops(Goals::Situation& situation, UpkeepNeeds::NeedList con
     if (training && situation.training.due)
     {
         auto const serves = [&](std::uint32_t entry)
-        {
-            return taughtBy(entry,
-                            [&](UpkeepTrainer const& trainer)
-                            {
-                                return trainer.kind == TrainerKind::Class && trainer.requirement == cls &&
-                                       (trainer.key == training->trainer ||
-                                        UpkeepNeeds::Teaches(index, trainer, training->lastSpell));
-                            });
-        };
+        { return UpkeepNeeds::EntryServes(index, entry, cls, {training->trainer, training->lastSpell}); };
         // Each map's pick: its first serving trainer, a sick bot's first safe one before it
         std::vector<Goals::StopSeen const*> picks;
         for (Goals::StopSeen const& candidate : situation.classTrainersSeen)

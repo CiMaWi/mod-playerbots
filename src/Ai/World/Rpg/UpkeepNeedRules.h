@@ -1124,6 +1124,34 @@ inline bool NeedsWaitingSpell(TrainerList const& trainer, std::vector<std::size_
     return false;
 }
 
+// The lesson a class training need waits for: its trainer (Need::trainer) and its waiting spell of the highest level
+// (Need::lastSpell); both 0: none known
+struct Lesson
+{
+    std::uint32_t trainer{0};
+    std::uint32_t lastSpell{0};
+};
+
+// Whether a trainer sells the class's lesson: a class trainer of the class that is the need's own, or one that teaches
+// its last spell. The one rule of the solo trip, the group's service and the planner's places (planner-9 PR2)
+inline bool Serves(UpkeepIndex const& index, Planner::UpkeepTrainer const& trainer, std::uint8_t cls,
+                   Lesson const& lesson)
+{
+    return trainer.kind == Planner::TrainerKind::Class && trainer.requirement == cls &&
+           (trainer.key == lesson.trainer || Teaches(index, trainer, lesson.lastSpell));
+}
+
+// Whether the creature of this entry sells the class's lesson (Serves)
+inline bool EntryServes(UpkeepIndex const& index, std::uint32_t entry, std::uint8_t cls, Lesson const& lesson)
+{
+    return std::any_of(index.trainers.begin(), index.trainers.end(),
+                       [&](Planner::UpkeepTrainer const& trainer)
+                       {
+                           return Serves(index, trainer, cls, lesson) &&
+                                  std::binary_search(trainer.entries.begin(), trainer.entries.end(), entry);
+                       });
+}
+
 // The class trainer that teaches the most of the spells waiting at this level, the first on a tie; none when no
 // trainer teaches one. A starter trainer teaches only the first levels and a mage's portal trainer a teleport or two,
 // so neither is the trip's trainer while the class trainer teaches more

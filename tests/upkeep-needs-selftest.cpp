@@ -409,6 +409,13 @@ void TrainingPlaces(UpkeepIndex const& index)
     Need const* portal = Find(teleport, NeedOrder::Training);
     Check(portal && portal->trainer == TRAINER_PORTAL && portal->lastSpell == 3565 && portal->units == 1,
           "after the class trainer's visit the teleport alone is a need at the portal trainer");
+    Lesson const lesson{portal ? portal->trainer : 0, portal ? portal->lastSpell : 0};
+    Check(EntryServes(portals, TRAINER_PORTAL, CLASS_MAGE, lesson) &&
+              !EntryServes(portals, TRAINER_MAGE, CLASS_MAGE, lesson) &&
+              !EntryServes(portals, TRAINER_RIDING, CLASS_MAGE, lesson) &&
+              !EntryServes(portals, TRAINER_PORTAL, CLASS_WARRIOR, lesson) &&
+              !EntryServes(portals, TRAINER_PORTAL, CLASS_MAGE, {}),
+          "lesson (PR2): only the trainer that sells the waiting spell serves it (mutant: every trainer of the class)");
 }
 
 void FlyingRiding(UpkeepIndex const& index)

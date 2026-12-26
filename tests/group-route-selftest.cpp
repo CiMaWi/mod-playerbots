@@ -50,6 +50,7 @@
 #include "GoalInterface.h"
 #include "GoalRoute.h"
 #include "GroupRoute.h"
+#include "NeedGoalBridge.h"
 #include "NodeTargets.h"
 #include "NodeZones.h"
 #include "PlannerIndexes.h"
@@ -1054,6 +1055,35 @@ void LessonsWaitForStop()
     Check(visits(rides.route.orders, VENDOR, true) && rides.members[0].route.orders.front().services == SELL &&
               rides.members[2].route.orders.front().services == TRAIN && rides.members[2].route.orders.front().urgent,
           "lesson (CN.71): a waiting lesson rides on an urgent visit that serves it too");
+    // PR2: the places are only the trainers that sell the lesson (NeedBridge::DropUnsoldLessons)
+    constexpr std::uint8_t CLS = 8;
+    constexpr std::uint32_t OTHER_TRAINER = TRAINER + 1000;
+    UpkeepIndex index;
+    Planner::UpkeepTrainer seller;
+    seller.key = 1;
+    seller.kind = Planner::TrainerKind::Class;
+    seller.requirement = CLS;
+    seller.entries = {TRAINER};
+    Planner::UpkeepTrainer other = seller;
+    other.key = 2;
+    other.entries = {OTHER_TRAINER};
+    index.trainers = {other, seller};
+    auto const sold = [&](std::vector<WorldTravel::WantedService> const& places)
+    {
+        std::vector<Bot> members = lesson;
+        for (Bot& bot : members)
+        {
+            bot.situation.servicePlaces = places;
+            NeedBridge::DropUnsoldLessons(bot.situation, index, CLS, {seller.key, 0});
+        }
+        return build(members, {});
+    };
+    Check(
+        visits(sold({ServiceAt(ErrandKind::Train, OTHER_TRAINER, stall), ServiceAt(ErrandKind::Train, TRAINER, town)}),
+               TRAINER, false),
+        "lesson (PR2): of two trainers of the class the group goes to the one that sells the lesson");
+    Check(SameOrders(sold({ServiceAt(ErrandKind::Train, OTHER_TRAINER, stall)}), build(bare, {})),
+          "lesson (PR2): none near sells it, so no visit (mutant: any trainer of the class)");
     // A wanted sale that rides on a lesson's visit makes it no urgent one
     std::vector<Bot> wanted = lesson;
     wanted[0].situation.stockWanted = 1;
