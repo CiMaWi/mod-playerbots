@@ -361,6 +361,8 @@ void Teleported(PlayerbotAI* botAI);
 // test source's entries (free: without passive, the bot's own AI goes on beside them); a print (also with no verb) of
 // the list, the report and the counters
 bool HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest);
+// CN23a, until its last commit: this layer's description of any unit, for `playerbots aw facts`
+SteeringRules::Unit DescribedForFacts(Player* bot, Unit* unit);
 }  // namespace Steering
 
 #endif

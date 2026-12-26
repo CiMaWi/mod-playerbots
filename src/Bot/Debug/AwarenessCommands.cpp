@@ -884,6 +884,86 @@ bool HandleSafeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vie
     return true;
 }
 
+bool HandleFactsCommand(ChatHandler* handler, PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    if (!bot->IsInWorld())
+        return false;
+    enum Cause : std::size_t
+    {
+        CASTS_CREATURE,
+        CASTS_PLAYER,
+        HOME_PATH,
+        HOME_WANDER,
+        HOME_OTHER,
+        REACH_NEUTRAL,  // a creature not hostile that fights the bot's side
+        REACH_IMMUNE,   // a bot immune to creatures
+        REACH_OTHER,
+        BAND,
+        SIDE_NEITHER,  // the picture's third side, an enemy to the steering layer
+        SIDE_OTHER,
+        CAUSES
+    };
+    constexpr std::array<char const*, CAUSES> NAMES = {"casts_creature", "casts_player",  "home_path",    "home_wander",
+                                                       "home_other",     "reach_neutral", "reach_immune", "reach_other",
+                                                       "band",           "side_neither",  "side_other"};
+    std::array<std::uint32_t, CAUSES> counts{};
+    std::array<std::string, CAUSES> examples;
+    std::array<float, CAUSES> most{};
+    std::uint32_t units = 0;
+    auto compare = [&](Unit* unit)
+    {
+        if (unit == bot || !unit->IsInWorld() || !unit->IsAlive() || unit->GetZoneId() != bot->GetZoneId() ||
+            !unit->InSamePhase(bot))
+            return;
+        ++units;
+        Seen const seen = DescribeOne(bot, OwnStore(botAI), unit);
+        SteeringRules::Unit const steer = Steering::DescribedForFacts(bot, unit);
+        Creature const* const creature = unit->ToCreature();
+        auto differ = [&](Cause cause, float ours, float theirs)
+        {
+            ++counts[cause];
+            most[cause] = std::max(most[cause], std::fabs(ours - theirs));
+            if (std::count(examples[cause].begin(), examples[cause].end(), ';') < 3)
+                examples[cause] += Acore::StringFormat(" {}/{} {:.1f}:{:.1f};", unit->GetEntry(),
+                                                       unit->GetGUID().GetCounter(), ours, theirs);
+        };
+        if (seen.casts != steer.attacksFromRange)
+            differ(creature ? CASTS_CREATURE : CASTS_PLAYER, seen.casts, steer.attacksFromRange);
+        float const home = std::hypot(seen.homeX - steer.homeX, seen.homeY - steer.homeY);
+        if (home > 0.1f)
+            differ(creature && creature->GetDefaultMovementType() == WAYPOINT_MOTION_TYPE ? HOME_PATH
+                   : creature && creature->GetDefaultMovementType() == RANDOM_MOTION_TYPE ? HOME_WANDER
+                                                                                          : HOME_OTHER,
+                   home, 0.0f);
+        if (std::fabs(seen.reachYards - steer.aggroReach) > 0.01f)
+            differ(!unit->IsHostileTo(bot) ? REACH_NEUTRAL
+                   : bot->IsImmuneToNPC()  ? REACH_IMMUNE
+                                           : REACH_OTHER,
+                   seen.reachYards, steer.aggroReach);
+        if (std::fabs(seen.bandYards - steer.bandYards) > 0.01f)
+            differ(BAND, seen.bandYards, steer.bandYards);
+        if ((seen.side == Side::Ally) != (steer.side == SteeringRules::Side::Ally))
+            differ(SIDE_OTHER, static_cast<float>(seen.side), static_cast<float>(steer.side));
+        else if (seen.side == Side::Neither)
+            differ(SIDE_NEITHER, static_cast<float>(seen.side), static_cast<float>(steer.side));
+    };
+    for (auto const& [spawn, creature] : bot->GetMap()->GetCreatureBySpawnIdStore())
+        compare(creature);
+    for (auto const& ref : bot->GetMap()->GetPlayers())
+        if (Player* const player = ref.GetSource())
+            compare(player);
+    std::string line = Acore::StringFormat("AW facts {} zone {} units {}", bot->GetName(), bot->GetZoneId(), units);
+    for (std::size_t i = 0; i < CAUSES; ++i)
+        line += Acore::StringFormat(" {}={}", NAMES[i], counts[i]);
+    for (std::size_t i = 0; i < CAUSES; ++i)
+        if (counts[i])
+            line += Acore::StringFormat(" | {} most {:.1f}:{}", NAMES[i], most[i], examples[i]);
+    LOG_INFO("playerbots", "{}", line);
+    handler->SendSysMessage(line);
+    return true;
+}
+
 bool HandleLookCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest)
 {
     std::string_view const text = Trimmed(rest);

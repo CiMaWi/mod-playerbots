@@ -6569,4 +6569,5 @@ bool HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view re
                              std::string(rest), bot->GetName());
     return true;
 }
+SteeringRules::Unit DescribedForFacts(Player* bot, Unit* unit) { return Describe(bot, unit, HeightsNow(bot), 0.0f); }
 }  // namespace Steering
