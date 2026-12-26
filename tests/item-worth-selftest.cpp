@@ -801,8 +801,42 @@ void CheckKeptStock()
     Check(WorldTravel::LowestWorthVictim(bags) == 1, "kept stock: a full bag's destroy takes the junk, not the water");
 }
 
+// What no full bag of a bot without possessions gives up, by what the item is
+void CheckWhatStays()
+{
+    using WorldTravel::RoomFacts;
+    using WorldTravel::StaysInBags;
+    RoomFacts sold;
+    sold.Usable = true;
+    sold.VendorPrice = true;
+    auto const with = [&sold](bool RoomFacts::*fact)
+    {
+        RoomFacts facts = sold;
+        facts.*fact = true;
+        return facts;
+    };
+    Check(!StaysInBags(sold), "a thing a vendor buys may go");
+    Check(StaysInBags(with(&RoomFacts::OwnedQuestItem)), "an owned quest item stays");
+    Check(!StaysInBags(with(&RoomFacts::QuestItem)), "a quest item the bot does not own may go");
+    Check(StaysInBags(with(&RoomFacts::Tool)), "a profession's tool stays");
+    Check(StaysInBags(with(&RoomFacts::Bag)), "a bag stays");
+    Check(StaysInBags(with(&RoomFacts::Key)), "a key stays");
+    Check(StaysInBags(with(&RoomFacts::Hearthstone)), "the hearthstone stays");
+    Check(StaysInBags(with(&RoomFacts::Charter)), "a guild charter stays");
+    Check(StaysInBags(with(&RoomFacts::Conjured)), "a conjured thing the bot uses stays");
+    RoomFacts priceless = sold;
+    priceless.VendorPrice = false;
+    Check(StaysInBags(priceless), "a thing no vendor buys stays");
+    priceless.QuestItem = true;
+    Check(!StaysInBags(priceless), "an unowned quest item without a price may go");
+    RoomFacts conjured;
+    conjured.Conjured = true;
+    Check(!StaysInBags(conjured), "a conjured thing the bot cannot use may go, though no vendor buys it");
+}
+
 int main()
 {
+    CheckWhatStays();
     CheckBands();
     CheckEarnBounds();
     CheckItemWorth();

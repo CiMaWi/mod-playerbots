@@ -184,13 +184,12 @@ struct SpaceCandidate
 {
     uint32_t Worth = 0;
     bool Protected = false;  // an item that stays (StaysInBags, the kept stock) or a slot that cannot take the loot
-    bool ForLater = false;   // gear the bank rule keeps for a later level: its worth is its later worth
 };
 
-// A quest's reward pushes out no upgrade and no gear for a later level; better loot may push out the latter
-constexpr bool StaysAtHandIn(SpaceCandidate const& candidate)
+// What no full bag gives up, for loot and for a quest's reward alike (CN.39)
+constexpr bool Stays(SpaceCandidate const& candidate)
 {
-    return candidate.Protected || candidate.ForLater || candidate.Worth == WORTH_PRICELESS;
+    return candidate.Protected || candidate.Worth == WORTH_PRICELESS;
 }
 
 constexpr int32_t NO_VICTIM = -1;
@@ -208,7 +207,7 @@ inline int32_t LowestWorthVictim(std::vector<SpaceCandidate> const& candidates)
     for (size_t index = 0; index < candidates.size(); ++index)
     {
         SpaceCandidate const& candidate = candidates[index];
-        if (candidate.Protected || candidate.Worth == WORTH_PRICELESS)
+        if (Stays(candidate))
             continue;
 
         if (victim == NO_VICTIM || candidate.Worth < candidates[victim].Worth)

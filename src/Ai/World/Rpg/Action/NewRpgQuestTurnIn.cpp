@@ -15,6 +15,7 @@
 #include "EventLog.h"
 #include "HandInRoomRules.h"
 #include "InventorySlots.h"
+#include "ItemAnswerRules.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
@@ -75,9 +76,9 @@ bool NewRpgBaseAction::TurnInQuest(Quest const* quest, ObjectGuid guid)
 
 // questing WQ43 (WQ.49): room before a hand-in (HandInRoomRules.h). Run only at a hand-in the game refuses; a bot of
 // the living world (KeepsLogRule) whose bags alone refuse the reward destroys the stacks worth least of those it may
-// lose (RoomCandidates.h, StaysAtHandIn) until the reward's items fit, one Inventory destroyed_for_hand_in row each (id
-// the item, amount the stack's worth). Nothing goes when the stacks that may go cannot make the room: the order then
-// ends `bags`
+// lose (RoomCandidates.h, as for loot: CN.39) until the reward's items fit, one Inventory destroyed_for_hand_in row
+// each (id the item, amount the stack's worth). Nothing goes when the stacks that may go cannot make the room: the
+// order then ends `bags`
 bool NewRpgBaseAction::MakeRoomForHandIn(Quest const* quest)
 {
     uint32 const choice = quest->GetRewChoiceItemsCount() > 1 ? BestRewardIndex(quest) : 0;
@@ -123,16 +124,16 @@ bool NewRpgBaseAction::MakeRoomForHandIn(Quest const* quest)
         std::max<uint32>(1, Planner::HandInRoom::SlotsShort(needed, WorldTravel::FreeGeneralSlots(bot)));
 
     WorldTravel::RoomCandidates const carried = WorldTravel::CarriedCandidates(botAI);
-    std::vector<Planner::HandInRoom::Stack> stacks;
+    std::vector<ItemAnswer::SlotWorth> stacks;
     stacks.reserve(carried.stacks.size());
     for (WorldTravel::SpaceCandidate const& candidate : carried.stacks)
-        stacks.push_back({candidate.Worth, WorldTravel::StaysAtHandIn(candidate)});
+        stacks.push_back({.copper = candidate.Worth, .untouchable = WorldTravel::Stays(candidate)});
 
-    std::vector<std::size_t> const victims = Planner::HandInRoom::Victims(stacks, slotsShort);
+    std::vector<std::size_t> const victims = ItemAnswer::SlotsToGive(stacks, slotsShort);
     if (TestProbe::On(botAI->testConstraints))
     {
         std::size_t const kept =
-            std::count_if(stacks.begin(), stacks.end(), [](Planner::HandInRoom::Stack const& s) { return s.kept; });
+            std::count_if(stacks.begin(), stacks.end(), [](ItemAnswer::SlotWorth const& s) { return s.untouchable; });
         LOG_INFO("playerbots", "[Probe] {} hand-in room needed {} short {} stacks {} kept {} victims {}",
                  bot->GetName(), needed, slotsShort, stacks.size(), kept, victims.size());
     }
@@ -146,7 +147,7 @@ bool NewRpgBaseAction::MakeRoomForHandIn(Quest const* quest)
         bot->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
         Planner::NoteNonUse(botAI, nonUse, units);
         EventLog::Emit(bot, EventLog::EventType::Inventory, "destroyed_for_hand_in", itemId,
-                       static_cast<int64>(stacks[at].value));
+                       static_cast<int64>(stacks[at].copper));
     }
     if (!victims.empty())
         LOG_DEBUG("playerbots", "[Quest] {} destroyed {} stacks for the reward of quest {}", bot->GetName(),

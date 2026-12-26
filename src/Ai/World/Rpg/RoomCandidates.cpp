@@ -14,7 +14,6 @@
 #include "InventorySlots.h"
 #include "ItemAnswerLive.h"
 #include "ItemDemand.h"
-#include "ItemUsageValue.h"
 #include "LootAction.h"
 #include "MarketRules.h"
 #include "Playerbots.h"
@@ -28,12 +27,6 @@ namespace
 // carry no conjured flag
 constexpr uint32 MANA_GEM_LIMIT_CATEGORY = 4;
 constexpr uint32 ITEM_HEARTHSTONE_ENTRY = 6948;
-
-// Gear the bank rule keeps for a later level (SpaceCandidate::ForLater), of an item that is not protected
-bool KeptForLater(ItemTemplate const* proto, ItemUsage usage)
-{
-    return usage == ITEM_USAGE_BANK && (proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR);
-}
 
 // A slot's copper as a price: below what counts as priceless
 uint32 PriceOf(ItemAnswer::SlotWorth const& slot)
@@ -54,7 +47,6 @@ std::vector<std::uint32_t> CountsOf(std::vector<Item*> const& stacks)
 void WeighByUsage(PlayerbotAI* botAI, WorldTravel::RoomCandidates& carried)
 {
     Player* bot = botAI->GetBot();
-    AiObjectContext* context = botAI->GetAiObjectContext();
     Market::View const market = Planner::MarketView();
     // The kept stock (planner PN49): a stack the kept units not yet met reach into stays whole
     ItemUse::KeptStacks keptStock(botAI);
@@ -67,10 +59,7 @@ void WeighByUsage(PlayerbotAI* botAI, WorldTravel::RoomCandidates& carried)
         candidate.Protected = inKeptStock || !WorldTravel::InGeneralSlot(bot, item) ||
                               WorldTravel::StaysInBags(WorldTravel::RoomFactsOf(bot, *proto));
         if (!candidate.Protected)
-        {
-            candidate.ForLater = KeptForLater(proto, AI_VALUE2(ItemUsage, "item usage", item->GetEntry()));
             candidate.Worth = LootRoom::WorthOf(botAI, market, proto, item->GetCount(), item->IsSoulBound());
-        }
         carried.stacks.push_back(candidate);
     }
 }
@@ -80,7 +69,6 @@ void WeighByUsage(PlayerbotAI* botAI, WorldTravel::RoomCandidates& carried)
 void WeighByAnswer(PlayerbotAI* botAI, ItemAnswer::LiveReader& reader, WorldTravel::RoomCandidates& carried)
 {
     Player* bot = botAI->GetBot();
-    AiObjectContext* context = botAI->GetAiObjectContext();
     std::map<Item const*, ItemAnswer::SlotWorth> worths;
     carried.stacks.reserve(carried.items.size());
     for (Item* item : carried.items)
@@ -103,8 +91,6 @@ void WeighByAnswer(PlayerbotAI* botAI, ItemAnswer::LiveReader& reader, WorldTrav
             {
                 candidate.Protected = false;
                 candidate.Worth = PriceOf(found->second);
-                candidate.ForLater =
-                    KeptForLater(item->GetTemplate(), AI_VALUE2(ItemUsage, "item usage", item->GetEntry()));
             }
         }
         carried.stacks.push_back(candidate);

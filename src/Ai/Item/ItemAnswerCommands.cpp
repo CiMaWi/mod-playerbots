@@ -6,12 +6,10 @@
 
 #include "ItemAnswerCommands.h"
 
-#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
 #include <map>
-#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,22 +18,17 @@
 #include "Chat.h"
 #include "GameTime.h"
 #include "ItemAnswerLive.h"
-#include "ItemDemand.h"
 #include "ItemUsageValue.h"
-#include "ItemWorthRules.h"
 #include "Log.h"
-#include "LootAction.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
-#include "RoomCandidates.h"
 #include "SellAction.h"
 #include "SkillPathLive.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
-#include "WarlockShards.h"
 
 namespace ItemAnswer
 {
@@ -44,7 +37,7 @@ namespace
 std::string answerFile;  // one per server start, the first call's
 
 constexpr char const* HEADER =
-    "bot\tclass\tlevel\tpath\tentry\tprop\tname\tbags\tbank\tmail\tusage\tbankKeep\tkeptStock\tclaims\t"
+    "bot\tclass\tlevel\tpath\tentry\tprop\tname\tbags\tbank\tmail\tusage\tbankKeep\tclaims\t"
     "dim\told\tnew\tcause\n";
 
 constexpr std::array<std::string_view, 15> USAGE_WORDS = {"none",  "equip", "replace", "bad_equip", "broken_equip",
@@ -61,101 +54,6 @@ constexpr std::array<std::string_view, 4> OUTLET_WORDS = {"none", "vendor", "lis
 std::string_view UsageWord(ItemUsage usage)
 {
     return usage < USAGE_WORDS.size() ? USAGE_WORDS[usage] : std::string_view("unknown");
-}
-
-// The spell categories of eating and drinking
-constexpr std::uint32_t FOOD_CATEGORY = 11;
-constexpr std::uint32_t DRINK_CATEGORY = 59;
-
-// What one item's two sides say, for naming a difference. A difference no decision names is "unknown"
-struct Sides
-{
-    ItemTemplate const* proto;
-    ItemUsage usage;
-    Answer const& answer;
-    bool hasPath;
-    WorldTravel::RoomFacts facts;
-    bool drinks;  // it has mana
-
-    bool Claims(Claim why) const
-    {
-        return std::any_of(answer.parts.begin(), answer.parts.end(),
-                           [why](Claimed const& part) { return part.why == why && part.units; });
-    }
-    bool ClaimsAny() const
-    {
-        return std::any_of(answer.parts.begin(), answer.parts.end(),
-                           [](Claimed const& part) { return part.units != 0; });
-    }
-    bool Material() const
-    {
-        return proto->Class == ITEM_CLASS_TRADE_GOODS || proto->Class == ITEM_CLASS_MISC ||
-               proto->Class == ITEM_CLASS_REAGENT;
-    }
-    // Conjured food or water the bot itself can eat or drink
-    bool ConjuredProvision() const
-    {
-        return facts.Conjured && facts.Usable &&
-               (proto->Spells[0].SpellCategory == FOOD_CATEGORY ||
-                (drinks && proto->Spells[0].SpellCategory == DRINK_CATEGORY));
-    }
-    bool PricelessPotion() const
-    {
-        return proto->Class == ITEM_CLASS_CONSUMABLE && proto->SubClass == ITEM_SUBCLASS_POTION && !proto->SellPrice &&
-               !proto->BuyPrice;
-    }
-};
-
-// Only one side lets no full bag take the item
-char const* UntouchableCause(Sides const& sides, bool oldStays)
-{
-    if (sides.proto->ItemId == WarlockShards::ITEM)
-        return "shard_CN41";
-    if (oldStays)
-    {
-        if (sides.ConjuredProvision())
-            return "conjured_food_CN56";
-        if (sides.facts.Conjured)
-            return "conjured_CN37";
-        if (sides.facts.Tool)
-            return "one_tool_CN54";
-        if (sides.usage == ITEM_USAGE_BAD_EQUIP)
-            return "unknown";
-        if (sides.PricelessPotion())
-            return "priceless_potion_CN57";
-        // The old code keeps all no vendor pays for; CN.37 only what neither money nor work brings back
-        if (!sides.proto->SellPrice)
-            return sides.proto->BuyPrice ? "money_brings_back_CN37" : "unknown";
-        return "price_not_priceless_CN20";
-    }
-    if (sides.answer.untouchable)
-        return sides.proto->Class == ITEM_CLASS_QUEST || sides.proto->Class == ITEM_CLASS_RECIPE ? "priceless_CN57"
-                                                                                                 : "short_list_CN37";
-    for (Claim why : {Claim::Order, Claim::Quest, Claim::Provision, Claim::Ammo, Claim::Gear, Claim::Token})
-        if (sides.Claims(why))
-            return "protected_claim_CN20";
-    return "unknown";
-}
-
-// Both sides price it, differently
-char const* WorthCause(Sides const& sides, std::uint32_t kept)
-{
-    if (kept)
-    {
-        if (sides.Claims(Claim::GearLater))
-            return "later_piece_CN39";
-        return "kept_again_cost_CN23";
-    }
-    if (sides.answer.best.outlet == Outlet::None)
-        return "no_outlet_CN23";
-    if (sides.answer.best.outlet == Outlet::Vendor)
-        return "no_random_factor_PLAN31";
-    return "best_outlet_CN23";
-}
-
-std::string Cell(std::uint64_t value)
-{
-    return value == WorldTravel::WORTH_PRICELESS ? std::string("priceless") : std::to_string(value);
 }
 }  // namespace
 
@@ -200,7 +98,7 @@ bool HandleAnswerCommand(ChatHandler* handler, char const* args)
     AiObjectContext* context = botAI->GetAiObjectContext();
     bool const hasPath = botAI->KeepsPossessions() && Planner::KeptPath(botAI);
 
-    // The new side first: the old one refreshes memos
+    // The answers first: the sale refreshes memos
     LiveReader reader(botAI);
     std::vector<std::pair<ItemKey, Reading>> readings;
     std::vector<Answer> answers;
@@ -210,24 +108,14 @@ bool HandleAnswerCommand(ChatHandler* handler, char const* args)
         answers.push_back(Decide(readings.back().second.AsInput()));
     }
 
-    // The old side: the bank rule, the loot's worth. The vendor sale asks the answer; its units say what it sells
+    // What the vendor sale takes: it asks the answer how many units stay, and the usage which entries go
     SellAction action(botAI);
     std::map<Item const*, std::uint32_t> sold;
     for (auto const& [item, units] : action.ReadVendorUnits([](Item const*) { return false; }))
         sold[item] = units;
-    // What a full bag never gives up by the rule bots without possessions still have (WorldTravel::CarriedCandidates):
-    // the kept stock's stacks and what stays by its kind
-    std::set<Item const*> stays;
-    ItemUse::KeptStacks keptStock(botAI);
-    for (Item const* item : WorldTravel::CarriedCandidates(botAI).items)
-        if (bool const inKeptStock = keptStock.Take(item);
-            inKeptStock || WorldTravel::StaysInBags(WorldTravel::RoomFactsOf(bot, *item->GetTemplate())))
-            stays.insert(item);
     BankMail::BankIn const bankIn = BankMail::BuildBankIn(botAI);
-    Market::View const market = Planner::MarketView();
 
     std::uint32_t differences = 0;
-    std::uint32_t unknown = 0;
     for (std::size_t i = 0; i < readings.size(); ++i)
     {
         auto const& [key, reading] = readings[i];
@@ -241,9 +129,6 @@ bool HandleAnswerCommand(ChatHandler* handler, char const* args)
             qualifier += "," + std::to_string(key.second);
         ItemUsage const usage = context->GetValue<ItemUsage>("item usage", qualifier)->Get();
 
-        std::vector<std::uint32_t> counts;
-        for (Item const* item : reading.stacks)
-            counts.push_back(item->GetCount());
         std::uint32_t oldSold = 0;
         for (Item const* item : reading.stacks)
             if (auto const found = sold.find(item); found != sold.end())
@@ -260,32 +145,15 @@ bool HandleAnswerCommand(ChatHandler* handler, char const* args)
             claims += std::string(claims.empty() ? "" : ",") +
                       std::string(CLAIM_WORDS[static_cast<std::size_t>(part.why)]) + ":" + std::to_string(part.units);
 
-        Sides const sides{
-            proto, usage, answer, hasPath, WorldTravel::RoomFactsOf(bot, *proto), bot->GetMaxPower(POWER_MANA) > 0};
         auto const row = [&](char const* dim, std::string const& oldSide, std::string const& newSide, char const* cause)
         {
             ++differences;
-            unknown += std::string_view(cause) == "unknown";
             file << bot->GetName() << '\t' << uint32(bot->getClass()) << '\t' << uint32(bot->GetLevel()) << '\t'
                  << (hasPath ? "yes" : "no") << '\t' << key.first << '\t' << key.second << '\t' << proto->Name1 << '\t'
                  << reading.held.bags << '\t' << reading.held.bank << '\t' << reading.held.mail << '\t'
-                 << UsageWord(usage) << '\t' << bankKeep << '\t'
-                 << ItemUse::KeptUnitsOf(botAI, key.first) << '\t' << (claims.empty() ? "-" : claims) << '\t' << dim
+                 << UsageWord(usage) << '\t' << bankKeep << '\t' << (claims.empty() ? "-" : claims) << '\t' << dim
                  << '\t' << oldSide << '\t' << newSide << '\t' << cause << '\n';
         };
-
-        // The first stack: what a full bag weighs
-        std::uint32_t const count = counts.front();
-        SlotWorth const slot = WorthOfSlots(answer, counts).front();
-        std::uint32_t const oldWorth =
-            LootRoom::WorthOf(botAI, market, proto, count, reading.stacks.front()->IsSoulBound());
-        bool const staysByKind = stays.contains(reading.stacks.front());
-        bool const oldStays = staysByKind || oldWorth == WorldTravel::WORTH_PRICELESS;
-        std::string const newWorth = slot.untouchable ? std::string("priceless") : Cell(slot.copper);
-        if (oldStays != slot.untouchable)
-            row("untouchable", staysByKind ? "stays" : Cell(oldWorth), newWorth, UntouchableCause(sides, oldStays));
-        else if (!oldStays && oldWorth != slot.copper)
-            row("worth", Cell(oldWorth), newWorth, WorthCause(sides, slot.kept));
 
         // Where a spare unit goes: the old usage's word against the new best offer
         if (answer.spare && oldSold)
@@ -299,10 +167,10 @@ bool HandleAnswerCommand(ChatHandler* handler, char const* args)
         }
     }
 
-    LOG_INFO("playerbots", "[Route] {} item answer done: {} entries, {} differences, {} unknown, path {}",
-             bot->GetName(), readings.size(), differences, unknown, hasPath ? "yes" : "no");
-    handler->PSendSysMessage("ITEM answer {}: {} entries, {} differences, {} unknown, path {}, file {}", bot->GetName(),
-                             readings.size(), differences, unknown, hasPath ? "yes" : "no", answerFile);
+    LOG_INFO("playerbots", "[Route] {} item answer done: {} entries, {} differences, path {}", bot->GetName(),
+             readings.size(), differences, hasPath ? "yes" : "no");
+    handler->PSendSysMessage("ITEM answer {}: {} entries, {} differences, path {}, file {}", bot->GetName(),
+                             readings.size(), differences, hasPath ? "yes" : "no", answerFile);
     return true;
 }
 }  // namespace ItemAnswer

@@ -1564,6 +1564,7 @@
         {
             "file": "hand-in-room-selftest.cpp",
             "includes": [
+                "src/Ai/Item",
                 "src/Ai/World/Rpg"
             ],
             "success": "\\d+ passed, 0 failed"
