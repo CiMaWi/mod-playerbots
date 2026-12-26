@@ -147,6 +147,11 @@ TravelLegs::LinkRowOf<std::span<TravelGraphPoint const>> WalkLinkRow(std::uint32
 
 namespace
 {
+// Logic cost LG4: the row of a part of the travel step (a literal name, found when PerfMonitor is on)
+PerformanceData* TravelRow(std::string_view name)
+{
+    return PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, name) : nullptr;
+}
 
 // WT58: the graph link a walk leg walks now, between waypoints[next - 1] and waypoints[next]; none on the walks
 // between the bot, the graph and the goal, and on every other leg
@@ -244,6 +249,7 @@ bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelR
         {
             // The same occupants and claims as an approach's (NewRpgInternal::StandOccupants, by place)
             StandRules::Target const place = StandRules::ForPlace(to.at.x, to.at.y, to.at.z, goalReach);
+            PerfMonitorScope const regionRow(TravelRow("travel walk region"));
             region = NewRpgInternal::AskRegion(bot, {at.x, at.y, at.z}, place,
                                                NewRpgInternal::StandOccupants(bot, place, now),
                                                static_cast<float>(rand_norm()));
@@ -427,11 +433,6 @@ void NoteTravelShares(PlayerbotAI* botAI, Player* bot, TravelRoute::LegType type
     WorldTravel::NoteTravelLeg(measure, shares, legMs, nowMs);
 }
 
-// Logic cost LG4: the row of a part of the travel step (a literal name, found when PerfMonitor is on)
-PerformanceData* TravelRow(std::string_view name)
-{
-    return PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, name) : nullptr;
-}
 }  // namespace
 
 namespace NewRpgInternal
@@ -875,7 +876,11 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     if (data->route.waiting)
     {
         uint32 const tripId = data->tripId;
-        bool const taken = TakeRoute(*data);
+        bool taken = false;
+        {
+            PerfMonitorScope const takeRow(TravelRow("travel take route"));
+            taken = TakeRoute(*data);
+        }
         // PD23: a route taken is walked in this same check, or the bot goes on by its old order until the next one.
         // TakeRoute may have ended the trip, failed the leg or asked again
         HeldTrip const* const held = botAI->GetTravel().Trip();
@@ -927,10 +932,16 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     seen.membershipAvailable = membership.Available;
     seen.boardMotion = ownsBoard;
     seen.passengerOutcome = TakePassengerOutcome(*bot, *data);
-    FillCrossings(*bot, trip, seen);
+    {
+        PerfMonitorScope const transportRow(TravelRow("travel transport"));
+        FillCrossings(*bot, trip, seen);
+    }
     FillFollowers(bot, trip, seen);
     KeepOnFootAtTransport(bot, trip);
-    WatchDeckMove(bot, *data);
+    {
+        PerfMonitorScope const transportRow(TravelRow("travel transport"));
+        WatchDeckMove(bot, *data);
+    }
     // The transport scan (WT19): at the scan's pace while a transport leg is past its approach (ScanPaceMs: fast only
     // around a docking, WT70e; ScanDue: also at the check aimed at the docking, WT70e-d), on the bot's map only, and on
     // the tick a crossing's outcome is taken (a cancelled crossing's verdict is read from a scan at or after it). The
@@ -943,6 +954,7 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         data->transportScanMs = seen.nowMs;
         seen.transport.scanned = true;
         uint64 const expected = data->passengerMotion ? data->passengerMotion->Transport : trip.sight.guid;
+        PerfMonitorScope const transportRow(TravelRow("travel transport"));
         transport = FindLegTransport(bot, trip.legs[trip.legIdx], expected);
         if (transport)
             SeeTransport(bot, transport, seen.transport);
@@ -1157,6 +1169,8 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
             ContinueCrossMapTaxi();
             return false;
         case TravelLegs::Act::Board:
+        {
+            PerfMonitorScope const transportRow(TravelRow("travel transport"));
             // Onto the vessel by the current boarding row (between scans the vessel is looked up by its guid)
             if (!transport)
                 transport = FindLegTransport(bot, trip.legs[trip.legIdx], trip.sight.guid);
@@ -1164,20 +1178,30 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
                 CrossByRow(bot, *data, *transport, seen);
             SendTransportNotes(bot, data->trip);
             return true;
+        }
         case TravelLegs::Act::Stand:
+        {
+            PerfMonitorScope const transportRow(TravelRow("travel transport"));
             TakePlace(botAI, bot, *data, seen);
             SendTransportNotes(bot, data->trip);
             return true;
+        }
         case TravelLegs::Act::Deck:
+        {
+            PerfMonitorScope const transportRow(TravelRow("travel transport"));
             WalkDeckToRow(botAI, bot, *data, seen);
             SendTransportNotes(bot, data->trip);
             return true;
+        }
         case TravelLegs::Act::Disembark:
+        {
+            PerfMonitorScope const transportRow(TravelRow("travel transport"));
             // Off the vessel by the current leaving row (the far stop's, or after a no_exit the from-stop's)
             if (ridden)
                 CrossByRow(bot, *data, *ridden, seen);
             SendTransportNotes(bot, data->trip);
             return true;
+        }
         case TravelLegs::Act::Fail:
             return LegFailed(*data, next.reason);
         case TravelLegs::Act::Descend:  // StartDescent's and StepDescent's only (FlyDown)

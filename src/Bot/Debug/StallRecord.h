@@ -34,6 +34,7 @@ struct Record
     Record* outer = nullptr;
     uint64_t openedUs = 0;
     uint64_t cpuStartNs = 0;
+    uint32_t faultsStart = 0;  // StallLog's page fault count at the opening; it wraps
     bool innerWrote = false;
     std::array<Longest, KINDS> longest{};
 };

@@ -1078,9 +1078,15 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
                                           uint32_t mapId, float x, float y, uint32_t zoneId, uint32_t areaId)
             { return SafeWalk(facts, *indexes, here, mapId, x, y, zoneId, areaId); };
         }
-        FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr, questing);
+        {
+            RowTimer const errandTimer("planner errand seen");  // logic cost LH11
+            FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr, questing);
+        }
         GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
-        FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);
+        {
+            RowTimer const stopsTimer("planner stops seen");
+            FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);
+        }
         if (!sick)
             FillRuneStop(botAI, bot, *indexes, situation);
         if (situation.governed)

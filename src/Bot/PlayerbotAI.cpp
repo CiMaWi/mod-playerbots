@@ -634,7 +634,14 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
         // The steering layer's step on its own clock (Steering.h, awareness-2 AS5b); it does not take the update
         if (frame.early & BotWork::Steer)
+        {
+            // Logic cost LH11: its row, and the name of a stall in it. At the call: Update's other callers can run
+            // inside `Engine tick`
+            StallScope const walkingScope(
+                "walking layer",
+                PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "walking layer") : nullptr, bot);
             Steering::Update(this, bot);
+        }
 
         // A bank, mail or craft visit ends at its deadline, at death or on another map even while the engine that steps
         // it does not run (in combat, dead); its bit goes when no visit runs
