@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <tuple>
 #include <vector>
@@ -382,6 +383,24 @@ inline Answer Decide(Input const& in, std::uint32_t leaveOut = 0)
 inline std::uint32_t KeptInBags(Answer const& answer, std::uint32_t inBags)
 {
     return answer.untouchable && !answer.sellable ? inBags : std::min(answer.kept, inBags);
+}
+
+// The claim that says why units stay in the bags: a guild order's, else the one with the most units (of equals the
+// first served). None: more stays than the claims hold, by what the item is
+inline std::optional<Claim> KeptFor(Answer const& answer, std::uint32_t keptInBags)
+{
+    if (keptInBags > answer.kept)
+        return std::nullopt;
+
+    Claimed const* most = nullptr;
+    for (Claimed const& part : answer.parts)
+    {
+        if (part.why == Claim::Order && part.units)
+            return Claim::Order;
+        if (part.units && (!most || part.units > most->units))
+            most = &part;
+    }
+    return most ? std::optional<Claim>(most->why) : std::nullopt;
 }
 
 // The kept units over the entry's stacks, in the order they are carried in (bags before bank): the first stacks hold

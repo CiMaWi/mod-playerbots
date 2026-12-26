@@ -742,8 +742,22 @@ void CheckRandom()
 }
 }  // namespace
 
+// What a seller reads (CN20d): the kept units of those in the bags and the claim that names them
+void CheckSeller()
+{
+    Answer const both = Ask(130, {{Claim::Quest, 60}, {Claim::Path, 40}});
+    Check(KeptInBags(both, 130) == 100, "a quest for 60 and a path for 40 keep 100");
+    Check(KeptInBags(both, 70) == 70, "no more stays than the bags hold");
+    Check(KeptFor(both, 100) == Claim::Quest, "the claim with the most units names them");
+    Check(KeptFor(Ask(130, {{Claim::Quest, 60}, {Claim::Order, 5}}), 65) == Claim::Order, "an order names them");
+    Check(KeptFor(Ask(20, {{Claim::Path, 10}, {Claim::Provision, 10}}), 20) == Claim::Provision,
+          "of equals the first served");
+    Check(!KeptFor(Ask(3, {}), 3), "units no claim holds stay by what the item is");
+}
+
 int main()
 {
+    CheckSeller();
     CheckContradictions();
     CheckCombined();
     CheckParts();

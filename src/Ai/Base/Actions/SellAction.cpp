@@ -45,6 +45,49 @@ public:
 
     std::vector<Item*> items;
 };
+
+// The sale's word for what the item answer keeps
+WorldTravel::SaleKeep WordOf(std::optional<ItemAnswer::Claim> why)
+{
+    using ItemAnswer::Claim;
+    using WorldTravel::SaleKeep;
+    if (!why)
+        return SaleKeep::Untouchable;
+
+    switch (*why)
+    {
+        case Claim::Order:
+            return SaleKeep::Ordered;
+        case Claim::Quest:
+            return SaleKeep::Quest;
+        case Claim::Reagent:
+            return SaleKeep::Reagent;
+        case Claim::Provision:
+        case Claim::Ammo:
+        case Claim::PetFood:
+        case Claim::Potion:
+        case Claim::NoPlanStacks:
+            return SaleKeep::Stock;
+        case Claim::GuildBank:
+            return SaleKeep::Marked;
+        case Claim::Path:
+        case Claim::SaleCraft:
+        case Claim::SaleInput:
+        case Claim::TownRun:
+            return SaleKeep::Plan;
+        case Claim::GearLater:
+        case Claim::RecipeLater:
+        case Claim::WeaponToLearn:
+            return SaleKeep::Later;
+        case Claim::Gear:
+        case Claim::Socket:
+        case Claim::Glyph:
+        case Claim::Token:
+        case Claim::Tool:
+            return SaleKeep::Own;
+    }
+    return SaleKeep::Untouchable;
+}
 }  // namespace
 
 class SellItemsVisitor : public IterateItemsVisitor
@@ -124,6 +167,7 @@ public:
 
 bool SellAction::Execute(Event event)
 {
+    ForgetKeeps();
     std::string const text = event.getParam();
     if (text == "gray" || text == "*")
     {
@@ -180,6 +224,7 @@ bool SellAction::Execute(Event event)
 
 void SellAction::Sell(FindItemVisitor* visitor)
 {
+    ForgetKeeps();
     IterateItems(visitor);
     std::vector<Item*> items = visitor->GetResult();
     for (Item* item : items)
@@ -208,9 +253,29 @@ uint32 SellAction::GetQuestItemRequirement(uint32 itemId)
     return maxRequirement;
 }
 
-WorldTravel::SaleKeeps SellAction::KeepsOf(ItemTemplate const* proto)
+WorldTravel::SaleKeeps SellAction::KeepsOf(Item const* item, bool forGuildBank, uint32 gone)
 {
-    WorldTravel::SaleKeeps keeps;
+    ItemAnswer::ItemKey const key = KeyOf(item);
+    auto [found, first] = asked.try_emplace(key);
+    WorldTravel::SaleKeeps& keeps = found->second;
+    if (!first)
+        return keeps;
+
+    if (botAI->KeepsPossessions())
+    {
+        if (!reader)
+            reader = std::make_unique<ItemAnswer::LiveReader>(botAI);
+        ItemAnswer::Reading const reading = reader->Read(key);
+        ItemAnswer::Input in = reading.AsInput();
+        in.held.bags -= std::min(gone, in.held.bags);
+        ItemAnswer::Answer const answer =
+            ItemAnswer::Decide(in, forGuildBank ? ItemAnswer::MaskOf(ItemAnswer::Claim::GuildBank) : 0);
+        keeps.Answered = ItemAnswer::KeptInBags(answer, in.held.bags);
+        keeps.AnsweredWhy = WordOf(ItemAnswer::KeptFor(answer, keeps.Answered));
+        return keeps;
+    }
+
+    ItemTemplate const* proto = item->GetTemplate();
     keeps.Quest = GetQuestItemRequirement(proto->ItemId);
 
     if (proto->Class == ITEM_CLASS_TRADE_GOODS || proto->Class == ITEM_CLASS_MISC || proto->Class == ITEM_CLASS_REAGENT)
@@ -221,41 +286,56 @@ WorldTravel::SaleKeeps SellAction::KeepsOf(ItemTemplate const* proto)
         if (ItemUsageValue(botAI).IsItemNeededForUsefullSpell(proto, lowBagSpace))
             keeps.Reagent = 2u * proto->GetMaxStackSize();
     }
-    // A persistent bot's stock (WU28): the share the stock rule keeps
-    if (Planner::StockDecision const stock = Planner::StockFor(bot, botAI, proto); stock.decided)
-        keeps.Stock = stock.keep;
-    keeps.Marked = GuildBankStore::Marked(bot->GetGUID().GetCounter(), proto->ItemId);
+    if (!forGuildBank)
+        keeps.Marked = GuildBankStore::Marked(bot->GetGUID().GetCounter(), proto->ItemId);
     keeps.Ordered = Guilds::HeldForOrders(bot->GetGUID().GetCounter(), proto->ItemId);
 
     return keeps;
 }
 
-uint32 SellAction::CarriedCount(uint32 itemId)
+ItemAnswer::ItemKey SellAction::KeyOf(Item const* item) const
 {
-    QueryItemCountVisitor visitor(itemId);
-    IterateItems(&visitor, ITERATE_ITEMS_IN_BAGS);
-    return visitor.GetCount();
+    return {item->GetEntry(), botAI->KeepsPossessions() ? item->GetItemRandomPropertyId() : 0};
+}
+
+uint32 SellAction::CarriedCount(ItemAnswer::ItemKey const& key)
+{
+    CarriedItemsVisitor carried;
+    IterateItems(&carried, ITERATE_ITEMS_IN_BAGS);
+    uint32 count = 0;
+    for (Item const* item : carried.items)
+        if (KeyOf(item) == key)
+            count += item->GetCount();
+    return count;
+}
+
+void SellAction::ForgetKeeps()
+{
+    reader.reset();
+    asked.clear();
 }
 
 VendorSale SellAction::ReadSale()
 {
     BankMail::RefreshCarriedKeeps(botAI);  // as the sale does before it reads the usages
+    ForgetKeeps();
     CarriedItemsVisitor carried;
     IterateItems(&carried);  // the sale's own order: which stack stays partly sold depends on it
 
     VendorSale sale;
-    std::map<uint32, WorldTravel::SaleWalk> walks;  // the keeps are asked once per item
+    std::map<ItemAnswer::ItemKey, WorldTravel::SaleWalk> walks;
     for (Item* item : carried.items)
     {
         ItemTemplate const* proto = item->GetTemplate();
         if (!MarkedForSale(context->GetValue<ItemUsage>("item usage", proto->ItemId)->Get(), proto))
             continue;
 
-        auto [walk, first] = walks.try_emplace(proto->ItemId);
+        auto [walk, first] = walks.try_emplace(KeyOf(item));
         if (first)
-            walk->second = {KeepsOf(proto), CarriedCount(proto->ItemId)};
+            walk->second = {KeepsOf(item), CarriedCount(walk->first)};
 
         WorldTravel::SaleAnswer const answer = walk->second.Take(item->GetCount());
+        sale.units += answer.Sell;
         if (answer.Why == WorldTravel::SaleKeep::None)
         {
             if (WorldTravel::InGeneralSlot(bot, item) &&
@@ -275,27 +355,28 @@ VendorSale SellAction::ReadSale()
 
 std::vector<std::pair<Item*, uint32>> SellAction::ReadVendorUnits(std::function<bool(Item const*)> const& listed)
 {
+    ForgetKeeps();
     CarriedItemsVisitor carried;
     IterateItems(&carried);
 
-    std::map<uint32, uint32> gone;  // by entry: the listed units
+    std::map<ItemAnswer::ItemKey, uint32> gone;  // the listed units
     for (Item* item : carried.items)
         if (listed(item))
-            gone[item->GetEntry()] += item->GetCount();
+            gone[KeyOf(item)] += item->GetCount();
 
     std::vector<std::pair<Item*, uint32>> units;
-    std::map<uint32, WorldTravel::SaleWalk> walks;
+    std::map<ItemAnswer::ItemKey, WorldTravel::SaleWalk> walks;
     for (Item* item : carried.items)
     {
         ItemTemplate const* proto = item->GetTemplate();
         uint32 sell = 0;
         if (!listed(item) && MarkedForSale(context->GetValue<ItemUsage>("item usage", proto->ItemId)->Get(), proto))
         {
-            auto [walk, first] = walks.try_emplace(proto->ItemId);
+            auto [walk, first] = walks.try_emplace(KeyOf(item));
             if (first)
             {
-                walk->second = {KeepsOf(proto), CarriedCount(proto->ItemId) - gone[proto->ItemId]};
-                walk->second.Keeps.Marked = 0;
+                uint32 const listedUnits = gone[walk->first];
+                walk->second = {KeepsOf(item, true, listedUnits), CarriedCount(walk->first) - listedUnits};
             }
             sell = walk->second.Take(item->GetCount()).Sell;
         }
@@ -314,9 +395,9 @@ void SellAction::Sell(Item* item, bool force)
     ItemTemplate const* proto = item->GetTemplate();
 
     // A forced sale (a chat order) skips the keeps
-    WorldTravel::SaleKeeps const keeps = force ? WorldTravel::SaleKeeps{} : KeepsOf(proto);
+    WorldTravel::SaleKeeps const keeps = force ? WorldTravel::SaleKeeps{} : KeepsOf(item);
 
-    uint32 const countToSell = WorldTravel::SaleOf(keeps, item->GetCount(), CarriedCount(itemId)).Sell;
+    uint32 const countToSell = WorldTravel::SaleOf(keeps, item->GetCount(), CarriedCount(KeyOf(item))).Sell;
     if (!countToSell)
         return;
 

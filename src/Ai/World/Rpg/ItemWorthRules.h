@@ -687,7 +687,12 @@ enum class SaleKeep : uint8_t
     Reagent,
     Stock,
     Marked,
-    Ordered
+    Ordered,
+    // The item answer's claims the words above do not name (ItemAnswerRules.h)
+    Plan,        // the profession path, the crafts for sale, a town run
+    Later,       // a piece, a recipe or a weapon for later
+    Own,         // about to be worn or socketed, a glyph, a token, a tool
+    Untouchable  // by what the item is, whatever claims it
 };
 
 // What the bot keeps of an item: the most of the units its quests ask for, its spells' reagents, its stock and
@@ -700,8 +705,11 @@ struct SaleKeeps
     uint32_t Stock = 0;
     uint32_t Marked = 0;   // units taken from the guild bank (GuildBankRules.h), never sold
     uint32_t Ordered = 0;  // units held for guild orders (GuildOrderAsk.h HeldUnits)
+    // A persistent bot's keep comes whole from the item answer, with its word; the counts above then stay 0
+    uint32_t Answered = 0;
+    SaleKeep AnsweredWhy = SaleKeep::None;
 
-    uint32_t Most() const { return std::max(std::max({Quest, Reagent, Stock}) + Ordered, Marked); }
+    uint32_t Most() const { return std::max({std::max({Quest, Reagent, Stock}) + Ordered, Marked, Answered}); }
 };
 
 struct SaleAnswer
@@ -718,6 +726,8 @@ inline SaleAnswer SaleOf(SaleKeeps const& keeps, uint32_t stack, uint32_t carrie
     if (sell == stack)
         return {sell, SaleKeep::None};
 
+    if (keeps.Answered)
+        return {sell, keeps.AnsweredWhy};
     if (keeps.Ordered && keep > keeps.Marked)
         return {sell, SaleKeep::Ordered};
     return {sell, keep == keeps.Quest     ? SaleKeep::Quest
@@ -755,6 +765,14 @@ inline char const* SaleKeepWord(SaleKeep keep)
             return "kept_guild_bank";
         case SaleKeep::Ordered:
             return "kept_order";
+        case SaleKeep::Plan:
+            return "kept_plan";
+        case SaleKeep::Later:
+            return "kept_later";
+        case SaleKeep::Own:
+            return "kept_own";
+        case SaleKeep::Untouchable:
+            return "kept_untouchable";
         default:
             return "";
     }
