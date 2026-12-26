@@ -204,6 +204,7 @@ QuestTests TestsOf(Player* bot, std::function<bool(uint32)> const& workable);
 uint64 LogNow(Player* bot);
 GoalApply::BotSpot SpotOf(Player* bot);
 bool StartRefusedHere(PlayerbotAI* botAI, Player* bot);
+bool ShutInHere(PlayerbotAI* botAI, Player* bot);
 uint64 XpNow(Player* bot);
 uint64 GainNow(Player* bot, Goals::GoalKind kind);
 GoalApply::Reach ReachOf(Player* bot, GoalApply::BotGoals const& goals, GoalApply::Active const& goal,

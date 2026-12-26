@@ -79,7 +79,7 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
     }
     if (state.goals)
     {
-        GoalApply::NoteStatusEnd(*state.goals, outcome, toIdle, note);
+        GoalApply::NoteStatusEnd(*state.goals, outcome, toIdle, note, ShutInHere(botAI, botAI->GetBot()));
         // The interlude that holds the slot ended: a failure goes to the book (3.19 (6)); an errand that
         // finished reads whether its repair, or the favour it went for, is still due (once, only at that end)
         Goals::GoalKind const kind = state.goals->slot.Query().kind;
@@ -307,10 +307,11 @@ SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goal
                       GoalApply::OrderFail cause, uint64 log, bool judged)
 {
     bool const refused = cause == GoalApply::OrderFail::Unreached && StartRefusedHere(botAI, bot);
+    bool const shutIn = refused && ShutInHere(botAI, bot);
     GoalApply::BotSpot const at = SpotOf(bot);
     uint64 const gameMs = GameMs();
     bool const sameCamp = GoalApply::SameCamp(goals.spotEnds, order.node, at, log, gameMs);
-    GoalApply::SpotEnd const end = GoalApply::SpotEndOf(goals, cause, refused, order.node, at, log, gameMs);
+    GoalApply::SpotEnd const end = GoalApply::SpotEndOf(goals, cause, refused, order.node, at, log, gameMs, shutIn);
     return {end, GoalApply::RemembersNode(end, judged), GoalApply::HealsFirst(cause, sameCamp, bot->GetHealthPct())};
 }
 

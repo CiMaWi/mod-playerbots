@@ -127,7 +127,10 @@ constexpr Act Decide(View const& v)
 
 // A follow trip's end that says no trip reaches the master (rule (a) step 4): the trip is asked at once and its route
 // searched later, so its failure comes back as the trip's end word (TripEnd::word, bare)
-constexpr bool NoTripReaches(std::string_view word) { return word == "no_route" || word == "no_start"; }
+constexpr bool NoTripReaches(std::string_view word)
+{
+    return word == "no_route" || word == "no_start" || word == "shut_in";
+}
 
 // The near search's answer: a way hands the bot to the generator (a held trip is dropped), none asks or keeps the trip
 constexpr Act AfterSearch(bool held, bool way) { return way ? Act::Near : (held ? Act::Step : Act::Begin); }
@@ -282,8 +285,8 @@ static_assert(Decide(Proof::Refused(Proof::Far())) == Act::Wait, "a refused goal
 static_assert(Decide(Proof::Refused(Proof::StandingApart(false))) == Act::Wait &&
                   Decide(Proof::Refused(View{})) == Act::Near,
               "within the bound a refused goal the generator stops short of is waited for (PA170b only-drop)");
-static_assert(NoTripReaches("no_route") && NoTripReaches("no_start") && !NoTripReaches("near") &&
-                  !NoTripReaches("moved") && !NoTripReaches("arrived"),
+static_assert(NoTripReaches("no_route") && NoTripReaches("no_start") && NoTripReaches("shut_in") &&
+                  !NoTripReaches("near") && !NoTripReaches("moved") && !NoTripReaches("arrived"),
               "a follow trip whose route is not found begins the wait; one dropped or ended otherwise does not");
 static_assert(CauseOf(true, true) == WaitCause::OffFloor && CauseOf(false, true) == WaitCause::Apart &&
                   CauseOf(false, false) == WaitCause::NoRoute,

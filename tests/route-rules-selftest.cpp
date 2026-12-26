@@ -485,9 +485,8 @@ std::uint32_t WaitPointSelftest(std::vector<std::string>& failures)
         Failed(record, trip, TravelLegs::FailReason::Timeout, request.goal, request.snapshot.position);
         TravelRoute::Request const again = Copied(record, request);
         TravelRoute::Refusals const refused = TravelRoute::RefusalsOf(again);
-        check(refused.links.size() == 1 &&
-                  refused.links.front() ==
-                      std::pair<std::uint32_t, std::uint32_t>{waits.IndexOfId(S1), waits.IndexOfId(S2)},
+        check(refused.links.size() == 1 && refused.links.front().from == waits.IndexOfId(S1) &&
+                  refused.links.front().to == waits.IndexOfId(S2),
               "a timed-out crossing leaves its ride out");
         check(TravelRoute::Search(waits, again, TravelRoute::StuckEdges{}, {}).failure == TravelRoute::Failure::NoRoute,
               "without the ride no route");
@@ -531,9 +530,8 @@ std::uint32_t WaitPointSelftest(std::vector<std::string>& failures)
         FailedAttempts::Record record;
         Failed(record, trip, TravelLegs::FailReason::Timeout, request.goal, request.snapshot.position);
         TravelRoute::Refusals const refused = TravelRoute::RefusalsOf(Copied(record, request));
-        check(refused.links.size() == 1 &&
-                  refused.links.front() ==
-                      std::pair<std::uint32_t, std::uint32_t>{half.IndexOfId(S1), half.IndexOfId(S2)},
+        check(refused.links.size() == 1 && refused.links.front().from == half.IndexOfId(S1) &&
+                  refused.links.front().to == half.IndexOfId(S2),
               side + ": a timed-out crossing leaves its ride out");
     }
 
@@ -2197,6 +2195,91 @@ std::uint32_t PortalGateSelftest(std::vector<std::string>& failures)
     return checks;
 }
 
+// s) Planner-8 PQ14: a bot shut in. A hand-made chain of 100 nodes, 200 yd apart; the bot stands between C10 and C11,
+//    the goal is C99. With the links C8-C9 and C12-C13 refused the search ends after a few nodes, knows when the first
+//    of them opens and is a shut-in one; with one link halfway to the goal refused it visits the chain and is not; a link
+//    the search closed itself (RefuseLink) tells no time
+std::uint32_t ShutInSelftest(std::vector<std::string>& failures)
+{
+    constexpr std::uint32_t NODES = 100;
+    constexpr float STEP = 200.0f;
+    constexpr std::uint32_t FIRST_MS = 90000;
+    constexpr std::uint32_t LAST_MS = 400000;
+    std::uint32_t checks = 0;
+    auto const check = [&](bool ok, std::string const& what)
+    {
+        ++checks;
+        if (!ok)
+            failures.push_back("s) " + what);
+    };
+    TravelGraph graph;
+    TravelGraphBuilder builder;
+    for (std::uint32_t i = 0; i < NODES; ++i)
+        builder.AddNode(i, "C" + std::to_string(i), 0, STEP * static_cast<float>(i), 0.0f, 0.0f);
+    for (std::uint32_t i = 0; i + 1 < NODES; ++i)
+        for (auto const& [from, to] : {std::pair{i, i + 1}, std::pair{i + 1, i}})
+        {
+            TravelGraphBuilder::LinkRow row;
+            row.fromId = from;
+            row.toId = to;
+            row.type = 1;
+            row.distance = STEP;
+            builder.AddLink(row);
+        }
+    std::string error;
+    builder.EndLinks(error);
+    builder.AddPoint(0, 1, 0, 0, 0.0f, 0.0f, 0.0f);
+    builder.Finish(graph, error);
+    graph.Publish(0, 0);
+    if (!error.empty() || !graph.IsReady())
+    {
+        check(false, "the chain builds: " + error);
+        return checks;
+    }
+    auto const refused = [&graph](std::uint32_t from, std::uint32_t to, std::uint32_t opensMs)
+    {
+        FailedAttempts::Entry entry;
+        entry.key.kind = FailedAttempts::Kind::Link;
+        entry.key.fromNode = graph.IndexOfId(from);
+        entry.key.toNode = graph.IndexOfId(to);
+        entry.cause = "way_blocked";
+        entry.lastMs = 30000;
+        entry.liveMs = opensMs - entry.lastMs;
+        return entry;
+    };
+    TravelRoute::Request request;
+    request.snapshot.position = {0, STEP * 10.5f, 0.0f, 0.0f};
+    request.goal = {0, STEP * static_cast<float>(NODES - 1), 0.0f, 0.0f};
+    request.startEnd.known = true;
+    request.startEnd.nodes = {{graph.IndexOfId(10), STEP / 2.0f}, {graph.IndexOfId(11), STEP / 2.0f}};
+    auto const search = [&graph](TravelRoute::Request const& asked)
+    { return TravelRoute::SearchWithoutRoundabout(graph, asked, TravelRoute::StuckEdges{}, TravelRoute::Params{}); };
+
+    TravelRoute::Result const open = search(request);
+    check(open.ok && !open.linkOpensMs && !TravelRoute::ShutIn(open), "nothing refused: a route");
+
+    TravelRoute::Request shut = request;
+    shut.refused = {refused(8, 9, LAST_MS), refused(13, 12, FIRST_MS), refused(50, 51, 40000)};
+    TravelRoute::Result const inside = search(shut);
+    check(!inside.ok && TravelRoute::ShutIn(inside) && inside.linkOpensMs == FIRST_MS,
+          "both ways out refused: shut in, until the first of the links it met opens (" +
+              std::to_string(inside.expandedNodes) + " nodes)");
+
+    TravelRoute::Request atGoal = request;
+    atGoal.refused = {refused(60, 61, FIRST_MS)};
+    TravelRoute::Result const far = search(atGoal);
+    check(!far.ok && far.linkOpensMs == FIRST_MS && far.expandedNodes > TravelRoute::SHUT_IN_NODES &&
+              !TravelRoute::ShutIn(far),
+          "the way refused halfway to the goal: the goal's failure (" + std::to_string(far.expandedNodes) + " nodes)");
+
+    TravelRoute::Request closed = request;
+    TravelRoute::RefuseLink(closed, graph.IndexOfId(8), graph.IndexOfId(9));
+    TravelRoute::RefuseLink(closed, graph.IndexOfId(12), graph.IndexOfId(13));
+    TravelRoute::Result const own = search(closed);
+    check(!own.ok && !own.linkOpensMs && !TravelRoute::ShutIn(own), "the search's own closures are no refused link");
+    return checks;
+}
+
 // road) The road's price (PA117j): a walk link between two road nodes counts ROAD_PRICE of its walk seconds in the
 //    route's choice. A hand-made graph on one map: a straight off-road chain O (a node every 25 yd, so an end's
 //    END_NODES nearest are all its own) and beside it, ROAD_OFFSET yd away, a road chain R (a node every 50 yd) that
@@ -3582,6 +3665,7 @@ int main(int argc, char** argv)
     checks += timed("joined", JoinedEndSelftest(failures));
     checks += timed("none", NoneCountSelftest(failures));
     checks += timed("portal", PortalGateSelftest(failures));
+    checks += timed("shutin", ShutInSelftest(failures));
     checks += timed("road", RoadPriceSelftest(failures));
     checks += timed("roundabout", RoundaboutSelftest(failures));
     checks += timed("costs", CostsSelftest(graph, everyNode, failures, notes));

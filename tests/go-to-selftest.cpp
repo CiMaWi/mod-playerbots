@@ -914,6 +914,7 @@ void Causes(Counts& c)
         {"no_path", Outcome::Abandoned},
         {"no_walk", Outcome::Abandoned},
         {"no_route", Outcome::Abandoned},
+        {"shut_in", Outcome::Abandoned},
         {"unreachable_poi", Outcome::Abandoned},
         {"no_answer", Outcome::Abandoned},
         {"no_service", Outcome::Abandoned},

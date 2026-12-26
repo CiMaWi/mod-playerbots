@@ -424,6 +424,22 @@ inline Executor ExecutorFor(Active const& goal, Reach const& reach)
     }
 }
 
+// Planner-8 PQ14 (PQ.10): whether the goal waits while the bot's spot is shut in: its executor goes somewhere. A rest,
+// a request to the world thread and the stone's own cast need no way out
+inline bool WaitsForWayOut(Executor executor, std::string_view reason)
+{
+    switch (executor)
+    {
+        case Executor::None:
+        case Executor::Wait:
+        case Executor::Ask:
+        case Executor::Dungeon:
+            return false;
+        default:
+            return !Goals::HearthErrandReason(reason);
+    }
+}
+
 // The goal runs the quest route (Executor::Route wherever the bot is)
 inline bool RunsRoute(Active const& goal)
 {
@@ -2143,7 +2159,8 @@ inline bool EndInPlace(BotGoals& goals, QuestOrder const& ended, NodeMemory cons
 enum class SpotEnd : std::uint8_t
 {
     Counted,    // the end of an order that ran: its node by its cause; ends in place count (EndInPlace)
-    Refused,    // its start was refused where it began (a live entry of the failed attempts): no node and no count;
+    Refused,    // its start was refused where it began, or every way out of where it ended is refused (planner-8
+                // PQ14): a live entry of the failed attempts. No node and no count;
                 // the run ends with its key free (EndRunHere), and the route starts once the refusal lapsed
     Danger,     // awareness gave the order up (its targets, or a way it judged too dangerous): its node, no count
     SameDanger  // a danger end within IN_PLACE_YD of the last one at this log: the same danger. Its node as a first
@@ -2170,10 +2187,11 @@ inline bool SameCamp(SpotEnds const& ends, std::uint32_t node, BotSpot const& at
 }
 
 // The route's running order at `node` (0: none) ended with this cause (FailOfEnd, FailOfOutcome), the bot at `at` with
-// this log; `refusedHere`: a live entry of the failed attempts refuses a start where the bot stands. A danger end is
-// the next one's reference
+// this log; `refusedHere`: a live entry of the failed attempts refuses a start where the bot stands; `shutIn`: that
+// entry is a spot shut in (planner-8 PQ14), which fails no place, wherever the order began. A danger end is the next
+// one's reference
 inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, std::uint32_t node, BotSpot const& at,
-                         std::uint64_t log, std::uint64_t nowMs)
+                         std::uint64_t log, std::uint64_t nowMs, bool shutIn = false)
 {
     SpotEnds& ends = goals.spotEnds;
     if (cause == OrderFail::Danger)
@@ -2186,8 +2204,8 @@ inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, std
         ends.dangerMs = nowMs;
         return same ? SpotEnd::SameDanger : SpotEnd::Danger;
     }
-    bool const refused = cause == OrderFail::Unreached && refusedHere && ends.begun && NearSpot(*ends.begun, at);
-    return refused ? SpotEnd::Refused : SpotEnd::Counted;
+    bool const begunHere = refusedHere && ends.begun && NearSpot(*ends.begun, at);
+    return cause == OrderFail::Unreached && (shutIn || begunHere) ? SpotEnd::Refused : SpotEnd::Counted;
 }
 
 constexpr bool CountsInPlace(SpotEnd end) { return end == SpotEnd::Counted; }
@@ -2626,8 +2644,10 @@ inline void BeginRun(BotGoals& goals, std::uint64_t key, std::uint64_t log, std:
 // ends a wait for a plan: a wait that another action ended (an errand, an inn, an order) leaves no stale start behind.
 // Any end ends a fallback status. A judged end of the running goal's executor (not an interlude's) is the run's last
 // outcome, with its note (`note`: a literal; null: the outcome's word): a stall's row carries it (EndRun). Danger
-// (AW38b: the bot gave the goal up and left) marks the run, and no later end replaces that outcome
-inline void NoteStatusEnd(BotGoals& goals, StatusEnd::Outcome outcome, bool toIdle, char const* note = nullptr)
+// (AW38b: the bot gave the goal up and left) marks the run, and no later end replaces that outcome. `shutIn`: a walk
+// given up where every way out is refused (planner-8 PQ14) is an end from outside: the spot failed, not the goal
+inline void NoteStatusEnd(BotGoals& goals, StatusEnd::Outcome outcome, bool toIdle, char const* note = nullptr,
+                          bool shutIn = false)
 {
     goals.inFallback = false;
     if (toIdle)
@@ -2635,7 +2655,7 @@ inline void NoteStatusEnd(BotGoals& goals, StatusEnd::Outcome outcome, bool toId
         goals.idleSinceMs = 0;
         goals.waitCounted = false;
     }
-    if (goals.run.running && !StatusEnd::Judged(outcome))
+    if (goals.run.running && (!StatusEnd::Judged(outcome) || (shutIn && outcome == StatusEnd::Outcome::Abandoned)))
         goals.run.outside = true;
     else if (goals.run.running && !goals.run.danger && !Goals::IsInterlude(goals.slot.Query().kind))
     {

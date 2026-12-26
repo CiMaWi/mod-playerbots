@@ -2627,7 +2627,7 @@ void RouteNoLoop()
         QuestOrder order;
         QuestOrderEnd end;
         bool reached;
-        bool booked;  // the book keeps the bot from the same order
+        bool booked;      // the book keeps the bot from the same order
         bool dry{false};  // as a dry node, which still counts
     };
     auto const field = [](std::int32_t cell) { return OrderAt(cell * 3, 0, Word::Field, {{1, 0, 3}}); };
@@ -7537,6 +7537,33 @@ int main()
               "PV3: three refused starts in a row block no node and not the route (the route is startable), three "
               "failed walks that ran block three nodes and not the route, and a failed walk 30 yd "
               "from its start is counted (mutant: SpotEndOf ignores refusedHere)");
+
+        // Planner-8 PQ14 (PQ.10): the walk ended where every way out is refused. The order began 30 yd away, so PV3's
+        // rule would count it; the spot failed, so no node is remembered, the route may start again and a goal of
+        // another executor closes without a stall. Nothing that goes somewhere starts there meanwhile
+        BotGoals shutIn = onRoute();
+        shutIn.spotEnds.begun = elsewhere;
+        SpotEnd const shutEnd = SpotEndOf(shutIn, OrderFail::Unreached, true, 7, rise, LOG, clockMs, true);
+        SpotEnd const shutDanger = SpotEndOf(shutIn, OrderFail::Danger, true, 7, rise, LOG, clockMs, true);
+        std::uint64_t const moveKey = GoalKey(GoalOf(GoalKind::MoveZone, 5, Source::Planner), Executor::Travel);
+        auto const movesAndFails = [moveKey](bool shut)
+        {
+            BotGoals goals;
+            goals.slot.Set(GoalOf(GoalKind::MoveZone, 5, Source::Planner));
+            BeginRun(goals, moveKey, LOG);
+            NoteStatusEnd(goals, Outcome::Abandoned, true, "abort:no_route", shut);
+            EndRun(goals, LOG);
+            return Stalls(goals);
+        };
+        Check(shutEnd == SpotEnd::Refused && !RemembersNode(shutEnd, false) && EndsRunHere(shutEnd) &&
+                  shutDanger == SpotEnd::Danger && !movesAndFails(true) && movesAndFails(false),
+              "PQ14: a walk that ends where every way out is refused books no node and no goal, wherever it began "
+              "(mutant: SpotEndOf or NoteStatusEnd ignores shutIn)");
+        Check(GoalApply::WaitsForWayOut(Executor::Route, "") && GoalApply::WaitsForWayOut(Executor::Travel, "") &&
+                  GoalApply::WaitsForWayOut(Executor::Grind, "") && GoalApply::WaitsForWayOut(Executor::Errand, "") &&
+                  !GoalApply::WaitsForWayOut(Executor::Wait, "") && !GoalApply::WaitsForWayOut(Executor::Ask, "") &&
+                  !GoalApply::WaitsForWayOut(Executor::Errand, Goals::BOUND_HEARTH_REASON),
+              "PQ14: a goal that goes somewhere waits for the way out; a rest, a request and the stone home do not");
 
         // Planner-3 PV3 (PV.1): a fallback status asks a plan every FALLBACK_ASK_MS, and a blocked key that lapsed
         // can start at the next one

@@ -47,6 +47,12 @@ using FailedAttempts::Target;
 using FailedAttempts::Way;
 using WorldTravel::SightPoint;
 
+// The record's rules and the one of the route's answer (TakeRoute), for the mutants to break
+struct TestRules : Rules
+{
+    static bool BooksSpot(TravelRoute::Result const& route) { return TravelRoute::ShutIn(route); }
+};
+
 constexpr std::uint32_t MINUTE = 60 * 1000;
 constexpr std::uint32_t BASE = 10 * MINUTE;  // StuckAvoidSeconds 600
 
@@ -195,6 +201,7 @@ constexpr Case CASES[] = {
     {"off_mesh", Leg::LocalPiece, false, Expect::Spot},
     {"off_mesh", Leg::Fly, false, Expect::Spot},
     {"no_start", Leg::None, false, Expect::Start},  // PA160: a route's start that reached no node: the bot's spot
+    {"shut_in", Leg::None, false, Expect::Start},   // planner-8 PQ14: every way out refused: the bot's spot
     {"death", Leg::GraphWalk, false, Expect::Link},
     {"death", Leg::OffGraphWalk, false, Expect::Walk},
     {"death", Leg::Ride, false, Expect::None},
@@ -441,6 +448,79 @@ void StartRefusals(Counts& counts)
                  "start rescued: a trip starts beside the spot at once");
 }
 
+// Planner-8 PQ14 (PQ.10): a search that ended within SHUT_IN_NODES nodes at refused links is the bot's spot's failure:
+// four goals asked in a row leave one entry there and none at a goal, it ends when the first of the links does, and a
+// second one there waits by its links again, never doubled. A search of thousands of nodes books its goal as ever
+template <typename R>
+void ShutInSpots(Counts& counts)
+{
+    // A trip's answer without a route, as TakeRoute books it
+    auto const ask = [](Record& record, TravelRoute::Result const& route, SightPoint const& goal, std::uint32_t nowMs)
+    {
+        if (R::BooksSpot(route))
+            return FailedAttempts::NoteShutIn<R>(record, SPOT, *route.linkOpensMs, nowMs);
+        Failure failure = On(Leg::None);
+        failure.goal = goal;
+        return FailedAttempts::NoteFailure<R>(record, "no_route", failure, nowMs, BASE).value_or(Noted::AlreadyLive);
+    };
+    auto const none = [](std::uint32_t nodes, std::optional<std::uint32_t> opensMs)
+    {
+        TravelRoute::Result route;
+        route.failure = TravelRoute::Failure::NoRoute;
+        route.expandedNodes = nodes;
+        route.linkOpensMs = opensMs;
+        return route;
+    };
+    SightPoint const goals[] = {GOAL, At(2000.0f, 0.0f), At(3000.0f, 0.0f), At(4000.0f, 0.0f)};
+
+    // The two links' entries end at 4 and 7 min
+    Record record;
+    int added = 0;
+    for (std::uint32_t i = 0; i < 4; ++i)
+        added += ask(record, none(4, 4 * MINUTE), goals[i], MINUTE + i * 5000) == Noted::Added;
+    bool goalsFree = true;
+    for (SightPoint const& goal : goals)
+        goalsFree = goalsFree && FailedAttempts::IsPlaceRefused<R>(record, goal, 2 * MINUTE).empty();
+    counts.Check(added == 1 && record.count == 1 && goalsFree &&
+                     FailedAttempts::StartRefusedBy<R>(record, SPOT, 2 * MINUTE) == "shut_in",
+                 "shut in: four asks in a row leave one entry, at the spot, and no goal is booked");
+    counts.Check(FailedAttempts::StartRefusedBy<R>(record, SPOT, 2 * MINUTE, false).empty(),
+                 "shut in: what the local mesh carries on the spot goes on");
+    counts.Check(FailedAttempts::RefusesStartAt<R>(record, SPOT, 4 * MINUTE - 1) &&
+                     !FailedAttempts::RefusesStartAt<R>(record, SPOT, 4 * MINUTE),
+                 "shut in: the entry ends with the first link");
+    bool const again = ask(record, none(8, 7 * MINUTE), GOAL, 4 * MINUTE + 1000) == Noted::Added;
+    counts.Check(again && record.count == 1 && FailedAttempts::RefusesStartAt<R>(record, SPOT, 7 * MINUTE - 1) &&
+                     !FailedAttempts::RefusesStartAt<R>(record, SPOT, 7 * MINUTE),
+                 "shut in: the next one there ends with its own first link, not doubled");
+    std::optional<Noted> const start =
+        FailedAttempts::NoteFailure<R>(record, "no_start", On(Leg::None), 8 * MINUTE, BASE);
+    counts.Check(start == Noted::Added && record.entries[0].repeats == 0,
+                 "shut in: a no_start there after it is a first one (no hearthstone rescue)");
+
+    Record bounds;
+    ask(bounds, none(20, 80 * MINUTE), GOAL, 0);
+    counts.Check(FailedAttempts::RefusesStartAt<R>(bounds, SPOT, 10 * MINUTE - 1) &&
+                     !FailedAttempts::RefusesStartAt<R>(bounds, SPOT, 10 * MINUTE),
+                 "shut in: 10 minutes at most");
+    std::uint32_t const late = 0xFFFFFFFFu - MINUTE;  // getMSTime() wraps between the ask and the link's end
+    Record wrapped;
+    ask(wrapped, none(4, late + 3 * MINUTE), GOAL, late);
+    counts.Check(FailedAttempts::RefusesStartAt<R>(wrapped, SPOT, late + 3 * MINUTE - 1) &&
+                     !FailedAttempts::RefusesStartAt<R>(wrapped, SPOT, late + 3 * MINUTE),
+                 "shut in: the end of the first link, over the clock's wrap");
+    counts.Check(R::ShutInMs(0, 1000) == FailedAttempts::SHUT_IN_MIN_MS,
+                 "shut in: a link that opened during the search still leaves the entry its trip's end reads");
+
+    Record far;
+    ask(far, none(7000, 4 * MINUTE), GOAL, 0);
+    ask(far, none(4, std::nullopt), goals[1], 0);
+    counts.Check(far.count == 2 && FailedAttempts::IsPlaceRefused<R>(far, GOAL, MINUTE) == "no_route" &&
+                     FailedAttempts::IsPlaceRefused<R>(far, goals[1], MINUTE) == "no_route" &&
+                     !FailedAttempts::RefusesStartAt<R>(far, SPOT, MINUTE),
+                 "shut in: a search of 7,000 nodes, or one that met no refused link, books its goal as before");
+}
+
 // PA198b's invariant, searched for a counterexample over random refusals (pathing PA199f): a refused end is asked
 // again only after its entry expired, after it was evicted (the 16 entries took 16 other spots since), or as another
 // key (another spot). The asker asks a spot only where no live entry refuses a start, and books each refusal
@@ -494,7 +574,7 @@ void AskedAgain(Counts& counts)
 void BeginSources(Counts& counts)
 {
     bool named = true;
-    for (std::string_view word : {"no_start", "off_mesh", "takeoff", "no_walk"})
+    for (std::string_view word : {"no_start", "shut_in", "off_mesh", "takeoff", "no_walk"})
     {
         std::string_view const source = FailedAttempts::RefusedBeginSource(word);
         named = named && source.substr(0, 6) == "abort:" && source.substr(6) == word;
@@ -998,6 +1078,7 @@ void Suite(Counts& counts)
     Repeats<R>(counts);
     Spots<R>(counts);
     StartRefusals<R>(counts);
+    ShutInSpots<R>(counts);
     AskedAgain<R>(counts);
     BeginSources(counts);
     Capacity<R>(counts);
@@ -1010,7 +1091,36 @@ void Suite(Counts& counts)
 }
 
 // The mutants: each breaks one rule
-struct UncappedExpiry : Rules
+// Planner-8 PQ14: without the node bound, with today's booking at the goal, and an entry that doubles
+struct ShutInAnySearch : TestRules
+{
+    static bool BooksSpot(TravelRoute::Result const& route) { return TravelRoute::ShutIn(route, 1000000); }
+};
+
+struct ShutInNever : TestRules
+{
+    static bool BooksSpot(TravelRoute::Result const&) { return false; }
+};
+
+struct ShutInDoubles : TestRules
+{
+    static std::uint32_t ShutInMs(std::uint32_t opensMs, std::uint32_t nowMs)
+    {
+        return Rules::ShutInMs(opensMs, nowMs) << (nowMs > 4 * MINUTE ? 1 : 0);
+    }
+};
+
+struct ShutInRepeats : TestRules
+{
+    static Phase PhaseOf(Entry const& entry, std::uint32_t nowMs)
+    {
+        Entry plain = entry;
+        plain.given = false;
+        return Rules::PhaseOf(plain, nowMs);
+    }
+};
+
+struct UncappedExpiry : TestRules
 {
     static std::uint32_t LiveMs(std::uint32_t baseMs, std::uint32_t repeats)
     {
@@ -1018,7 +1128,7 @@ struct UncappedExpiry : Rules
     }
 };
 
-struct UncappedRepeats : Rules
+struct UncappedRepeats : TestRules
 {
     static std::uint32_t NextRepeats(Phase phase, std::uint32_t repeats)
     {
@@ -1026,7 +1136,7 @@ struct UncappedRepeats : Rules
     }
 };
 
-struct NoRepeatWindow : Rules
+struct NoRepeatWindow : TestRules
 {
     static Phase PhaseOf(Entry const& entry, std::uint32_t nowMs)
     {
@@ -1034,7 +1144,7 @@ struct NoRepeatWindow : Rules
     }
 };
 
-struct EndlessRepeatWindow : Rules
+struct EndlessRepeatWindow : TestRules
 {
     static Phase PhaseOf(Entry const& entry, std::uint32_t nowMs)
     {
@@ -1042,7 +1152,7 @@ struct EndlessRepeatWindow : Rules
     }
 };
 
-struct WrappingTimes : Rules
+struct WrappingTimes : TestRules
 {
     static Phase PhaseOf(Entry const& entry, std::uint32_t nowMs)
     {
@@ -1052,12 +1162,12 @@ struct WrappingTimes : Rules
     }
 };
 
-struct LiveRewritten : Rules
+struct LiveRewritten : TestRules
 {
     static bool TakesFailure(Phase) { return true; }
 };
 
-struct WidePlace : Rules
+struct WidePlace : TestRules
 {
     static bool Near(SightPoint const& a, SightPoint const& b) { return WorldTravel::WithinSight(a, b, 20.0f); }
     static bool SameKey(Key const& stored, Key const& asked)
@@ -1068,7 +1178,7 @@ struct WidePlace : Rules
     }
 };
 
-struct NarrowArea : Rules
+struct NarrowArea : TestRules
 {
     static bool InArea(Key const& key, SightPoint const& place)
     {
@@ -1076,7 +1186,7 @@ struct NarrowArea : Rules
     }
 };
 
-struct AreaAsPlace : Rules
+struct AreaAsPlace : TestRules
 {
     static bool SameKey(Key const& stored, Key const& asked)
     {
@@ -1084,7 +1194,7 @@ struct AreaAsPlace : Rules
     }
 };
 
-struct OneWayLink : Rules
+struct OneWayLink : TestRules
 {
     static bool SameKey(Key const& stored, Key const& asked)
     {
@@ -1094,7 +1204,7 @@ struct OneWayLink : Rules
     }
 };
 
-struct OneEndWalk : Rules
+struct OneEndWalk : TestRules
 {
     static bool SameKey(Key const& stored, Key const& asked)
     {
@@ -1104,7 +1214,7 @@ struct OneEndWalk : Rules
     }
 };
 
-struct AnyWay : Rules
+struct AnyWay : TestRules
 {
     static bool SameKey(Key const& stored, Key const& asked)
     {
@@ -1114,7 +1224,7 @@ struct AnyWay : Rules
     }
 };
 
-struct FirstSlotOut : Rules
+struct FirstSlotOut : TestRules
 {
     static std::size_t SlotFor(Record const& record, std::uint32_t)
     {
@@ -1122,7 +1232,7 @@ struct FirstSlotOut : Rules
     }
 };
 
-struct OldestOnly : Rules
+struct OldestOnly : TestRules
 {
     static std::size_t SlotFor(Record const& record, std::uint32_t nowMs)
     {
@@ -1136,7 +1246,7 @@ struct OldestOnly : Rules
     }
 };
 
-struct NoFlyWay : Rules
+struct NoFlyWay : TestRules
 {
     static std::optional<Key> KeyFor(Target target, Failure const& failure)
     {
@@ -1148,7 +1258,7 @@ struct NoFlyWay : Rules
     }
 };
 
-struct TimeoutAnyLeg : Rules
+struct TimeoutAnyLeg : TestRules
 {
     static std::optional<Key> KeyFor(Target target, Failure const& failure)
     {
@@ -1156,7 +1266,7 @@ struct TimeoutAnyLeg : Rules
     }
 };
 
-struct TakeoffAlwaysSpot : Rules
+struct TakeoffAlwaysSpot : TestRules
 {
     static std::optional<Key> KeyFor(Target target, Failure const& failure)
     {
@@ -1166,7 +1276,7 @@ struct TakeoffAlwaysSpot : Rules
     }
 };
 
-struct BookAnyLeg : Rules
+struct BookAnyLeg : TestRules
 {
     static bool ReachesStuckBook(CauseRow const& row, Failure const& failure)
     {
@@ -1174,7 +1284,7 @@ struct BookAnyLeg : Rules
     }
 };
 
-struct BookOffMesh : Rules
+struct BookOffMesh : TestRules
 {
     static bool ReachesStuckBook(CauseRow const& row, Failure const& failure)
     {
@@ -1182,7 +1292,7 @@ struct BookOffMesh : Rules
     }
 };
 
-struct AnyPlaceRefusesStart : Rules
+struct AnyPlaceRefusesStart : TestRules
 {
     static bool RefusesStart(Key const&, bool) { return true; }
 };
@@ -1190,12 +1300,12 @@ struct AnyPlaceRefusesStart : Rules
 // The PA160 fix round's mutants: a no_start entry refusing every start (the visit in reach ended unreached), one that
 // is a place (a goal near the spot refused), a spot entry refusing only a route's start, and a no_start entry that
 // refuses no pick
-struct NoStartRefusesEveryStart : Rules
+struct NoStartRefusesEveryStart : TestRules
 {
     static bool RefusesStart(Key const& key, bool) { return key.spot; }
 };
 
-struct NoStartIsPlace : Rules
+struct NoStartIsPlace : TestRules
 {
     static std::optional<Key> KeyFor(Target target, Failure const& failure)
     {
@@ -1203,34 +1313,34 @@ struct NoStartIsPlace : Rules
     }
 };
 
-struct SpotRefusesOnlyRoutes : Rules
+struct SpotRefusesOnlyRoutes : TestRules
 {
     static bool RefusesStart(Key const& key, bool asksRoute) { return key.spot && asksRoute; }
 };
 
-struct NoStartRefusesNoPick : Rules
+struct NoStartRefusesNoPick : TestRules
 {
     static bool RefusesStart(Key const& key, bool) { return key.spot && key.kind != Kind::Start; }
 };
 
-struct ResetKeeps : Rules
+struct ResetKeeps : TestRules
 {
     static void Reset(Record&) {}
 };
 
 // The pick's mutants (PA32). "The pick returns the first candidate" is the same broken rule as PickIgnoresRecord here:
 // the pick keeps the offered candidates and the picker draws from them
-struct PickIgnoresRecord : Rules
+struct PickIgnoresRecord : TestRules
 {
     static bool Offers(bool, bool) { return true; }
 };
 
-struct PickIgnoresSpot : Rules
+struct PickIgnoresSpot : TestRules
 {
     static bool Offers(bool placeRefused, bool) { return !placeRefused; }
 };
 
-struct LocalPieceLink : Rules
+struct LocalPieceLink : TestRules
 {
     static std::optional<Key> KeyFor(Target target, Failure const& failure)
     {
@@ -1240,7 +1350,7 @@ struct LocalPieceLink : Rules
     }
 };
 
-struct NoneRowWritesPlace : Rules
+struct NoneRowWritesPlace : TestRules
 {
     static std::optional<Key> KeyFor(Target target, Failure const& failure)
     {
@@ -1250,7 +1360,7 @@ struct NoneRowWritesPlace : Rules
 
 // PA56's mutants: today's rule (the refused walk at the start keys only the walk), and every refused walk refusing the
 // spot it began at
-struct WalkStartKeysWalkOnly : Rules
+struct WalkStartKeysWalkOnly : TestRules
 {
     static std::optional<Key> KeyFor(Target target, Failure const& failure)
     {
@@ -1261,7 +1371,7 @@ struct WalkStartKeysWalkOnly : Rules
     }
 };
 
-struct AnyRefusedWalkRefusesStart : Rules
+struct AnyRefusedWalkRefusesStart : TestRules
 {
     static std::optional<Key> KeyFor(Target target, Failure const& failure)
     {
@@ -1272,11 +1382,11 @@ struct AnyRefusedWalkRefusesStart : Rules
     }
 };
 
-struct RefusedForever : Rules
+struct RefusedForever : TestRules
 {
     static Phase PhaseOf(Entry const&, std::uint32_t) { return Phase::Live; }
 };
-struct HearthAtFirst : Rules
+struct HearthAtFirst : TestRules
 {
     static Rescue RescueOf(Noted noted, bool joinsNone, bool rider, bool standsSolid)
     {
@@ -1284,21 +1394,21 @@ struct HearthAtFirst : Rules
         return rescue == Rescue::Snap ? Rescue::Full : rescue;
     }
 };
-struct RescueInMotion : Rules
+struct RescueInMotion : TestRules
 {
     static Rescue RescueOf(Noted noted, bool joinsNone, bool rider, bool)
     {
         return Rules::RescueOf(noted, joinsNone, rider, true);
     }
 };
-struct RescueAboard : Rules
+struct RescueAboard : TestRules
 {
     static Rescue RescueOf(Noted noted, bool joinsNone, bool, bool standsSolid)
     {
         return Rules::RescueOf(noted, joinsNone, false, standsSolid);
     }
 };
-struct RescueAnyStart : Rules
+struct RescueAnyStart : TestRules
 {
     static Rescue RescueOf(Noted noted, bool, bool rider, bool standsSolid)
     {
@@ -1318,7 +1428,7 @@ struct Mutant
 int main()
 {
     Counts counts;
-    Suite<Rules>(counts);
+    Suite<TestRules>(counts);
 
     Mutant const mutants[] = {
         {"mutant killed: the expiry without its cap", Suite<UncappedExpiry>},
@@ -1357,6 +1467,10 @@ int main()
         {"mutant killed: a first rescue of a bot in motion", Suite<RescueInMotion>},
         {"mutant killed: a rider rescued", Suite<RescueAboard>},
         {"mutant killed: a start the mesh was not asked of rescued", Suite<RescueAnyStart>},
+        {"mutant killed: a shut-in search without its node bound", Suite<ShutInAnySearch>},
+        {"mutant killed: a shut-in search books its goal", Suite<ShutInNever>},
+        {"mutant killed: a shut-in entry doubled", Suite<ShutInDoubles>},
+        {"mutant killed: a failure after a shut-in entry is a repeat", Suite<ShutInRepeats>},
     };
     for (Mutant const& mutant : mutants)
     {
