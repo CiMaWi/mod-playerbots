@@ -70,6 +70,8 @@ struct Engine
     std::uint32_t controlled = 0;
     std::uint32_t spline = 0;
     bool splineRuns = false;
+    std::uint32_t leftMs = 0;
+    bool walks = false;
     Place place;
 
     void Spline()
@@ -126,6 +128,8 @@ struct Door
         look.controlled = engine.controlled;
         look.spline = engine.spline;
         look.splineRuns = engine.splineRuns;
+        look.leftMs = engine.leftMs;
+        look.walks = engine.walks;
         look.place = engine.place;
         look.layer = layer;
         return look;
@@ -547,6 +551,8 @@ void SetsHold()
         Check(BM::Holds(equal, at + 1499) && !BM::Holds(equal, at + 1500), "an equal wait replaces the hold");
         Check(!BM::Holds(BM::SetHold(high, 0, COMBAT, at), at), "an equal wait of 0 ends it");
         Check(BM::SetHold(high, 500, FORCED, at).priority == FORCED, "a higher wait replaces it");
+        Check(BM::HoldLeftMs(high, at + 1000) == 2000 && BM::HoldLeftMs(high, at + 3000) == 0,
+              "what is left of a hold");
         Check(BM::SetHold(high, 500, NORMAL, at + 3000).priority == NORMAL, "a hold that is over leaves nothing");
     }
     Check(!BM::HoldKeeps(BM::Hold{}, MovementPriority::MOVEMENT_IDLE, 0), "no hold keeps nobody");
@@ -594,6 +600,16 @@ void WaitsByHand()
     higher.Ask(Walk(30.0f, COMBAT));
     Check(LaunchWaits(higher, NORMAL, true), "a renewal does not pass a higher order");
 
+    Door steps;
+    Order step = Walk(30.0f);
+    step.leadMs = 100;
+    steps.Ask(step);
+    steps.engine.leftMs = 100;
+    Check(Waits(steps, NORMAL), "a walk that leads to the next one keeps an equal order waiting");
+    steps.engine.leftMs = 99;
+    Check(!Waits(steps, NORMAL) && !LaunchWaits(steps, NORMAL), "... until just before its end");
+    Check(Waits(steps, WANDER), "... and a lower one to its end");
+
     Door held;
     held.hold = BM::SetHold(held.hold, 1000, COMBAT, held.nowMs);
     Check(Waits(held, NORMAL) && Waits(held, COMBAT) && !Waits(held, FORCED), "a hold keeps equal and lower orders");
@@ -638,6 +654,37 @@ void FollowsOnce()
     Check(runs && door.engine.lastNumber == number, "a standing leader's follower has one order, watched at each tick");
     Check(door.Ask(Unit(Word::Follow, 7, 3.0f, 2.0f)) == Answer::Made, "another angle is another order");
     Check(door.Ask(Unit(Word::Follow, 8, 3.0f, 2.0f)) == Answer::Made, "another leader too");
+}
+
+// The live question before a follow: a follower that walks or stands at its place has its order; one that was stopped
+// off its place without a word to the door gets it anew, not at each tick
+void FollowsOn()
+{
+    for (std::uint32_t const at : {std::uint32_t{1000}, std::uint32_t{0xFFFFFF00}})
+    {
+        Door door;
+        door.nowMs = at;
+        Order const follow = Unit(Word::Follow, 7, 3.0f, 1.0f);
+        auto const goesOn = [&door](Order const& order, bool atPlace, std::uint32_t nowMs)
+        { return BM::FollowGoesOn(door.record, order, door.Look(), atPlace, nowMs); };
+        Check(!goesOn(follow, true, at), "without an order there is no follow to go on");
+        door.Ask(follow);
+        Check(goesOn(follow, false, at + 10) && goesOn(follow, false, at + BM::FOLLOW_RENEW_MS - 1),
+              "a follow just ordered goes on before its first step");
+        Check(!goesOn(follow, false, at + BM::FOLLOW_RENEW_MS), "one that stands off its place is ordered anew");
+        Check(goesOn(follow, true, at + 60000), "one that stands at its place is not");
+        Check(BM::FollowsAgain(door.record, follow, at + 10) &&
+                  !BM::FollowsAgain(door.record, follow, at + BM::FOLLOW_RENEW_MS) &&
+                  !BM::FollowsAgain(door.record, Unit(Word::Follow, 8, 3.0f, 1.0f), at + 10),
+              "a second order for the same leader within a second is told");
+        door.engine.walks = true;
+        Check(goesOn(follow, false, at + 60000), "nor is one that walks");
+        Check(!goesOn(Unit(Word::Follow, 7, 3.0f, 2.0f), true, at + 10), "another place is another order");
+        door.engine.walks = false;
+        door.Ask(StopBy(Owner::Layer, Source::Fight));
+        door.record.stopOwner = Owner::Layer;
+        Check(!goesOn(follow, true, at + 10), "a follow that was stopped is ordered anew");
+    }
 }
 
 void Repeats()
@@ -1114,6 +1161,7 @@ void Prove(int streams)
     SetsHold();
     WaitsByHand();
     FollowsOnce();
+    FollowsOn();
     Repeats();
     Streams(streams);
     WaitStreams(streams);
@@ -1167,7 +1215,13 @@ constexpr char const* MUTANTS[] = {"identity by the spline id alone",
                                    "a renewal passes a higher order",
                                    "a repeat's window ends at an absolute time",
                                    "a repeat without a move",
-                                   "a walk that was given up keeps others waiting"};
+                                   "a walk that was given up keeps others waiting",
+                                   "a walk keeps an equal order waiting to its very end",
+                                   "just before a walk's end a lower order passes too",
+                                   "a follow that stands off its place is never renewed",
+                                   "a follow at its place is renewed",
+                                   "a follow is renewed before its first step",
+                                   "the renewal of a follow is due at an absolute time"};
 static_assert(std::size(MUTANTS) + 1 == static_cast<std::size_t>(BM::Mutant::Count), "a name for each wrong rule");
 }  // namespace
 

@@ -72,7 +72,7 @@ void AppendPathText(std::ostringstream& out, char const* name, Player* bot, floa
 // spline id, init, fin, dur, passed (ms), segs, idx, final; auras <count> [<spell ids, at most 16>]; veh, trans, mount,
 // fly, swim, taxi, fall, tele; ground_dz (z above the engine's ground, 999 none), poly_dz (the nearest walkable polygon
 // within 8 yd across and 60 up or down minus z: 999 none, -999 tile not loaded); last (the last movement's point),
-// last_age_ms, last_delay_ms; trip <world log id, 0 none> leg
+// last_age_ms, last_hold_ms (left); trip <world log id, 0 none> leg
 // <index>/<count> walk_mode (TravelWalk::Mode) walk_to, order_at, moved_yd (from order_at, -1 no order), still, wr (the
 // walk's refusal reason); the plain path (pathing PA115b: the wide one went with the pools) to x,y,z (else to walk_to,
 // on the bot's map only); action (the engine's last action, may hold spaces)
@@ -142,7 +142,8 @@ std::string WalkStateText(Player* bot, BotTravel const& travel, LastMovement con
                                                  : -999.0f);
 
     out << " last " << PointText(last.lastMoveToX, last.lastMoveToY, last.lastMoveToZ) << " last_age_ms "
-        << (last.msTime ? getMSTimeDiff(last.msTime, getMSTime()) : 0) << " last_delay_ms " << last.lastdelayTime;
+        << (last.msTime ? getMSTimeDiff(last.msTime, getMSTime()) : 0) << " last_hold_ms "
+        << BotMotionRules::HoldLeftMs(last.hold, getMSTime());
 
     HeldTrip const* trip = travel.Trip();
     bool target = false;

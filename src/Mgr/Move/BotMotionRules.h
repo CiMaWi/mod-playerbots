@@ -87,6 +87,12 @@ enum class Mutant : std::uint8_t
     RepeatIsAbsolute,
     RepeatWithoutMove,
     ReleasedWaits,
+    LeadIgnored,
+    LeadFreesLower,
+    StoppedFollowKept,
+    ArrivedFollowRenewed,
+    FreshFollowRenewed,
+    FollowClockIsAbsolute,
     Count
 };
 
@@ -154,6 +160,7 @@ struct Order
     float distance = 0.0f;     // near enough to the place or the unit
     float angle = 0.0f;
     MovementPriority priority = MovementPriority::MOVEMENT_NORMAL;
+    std::uint32_t leadMs = 0;  // the next order of its priority may come this long before the walk's end
 };
 
 // The bot's last order through the door; its map thread owns it
@@ -189,6 +196,7 @@ struct Look
     std::uint32_t controlled = 0;  // the number in the controlled slot
     std::uint32_t spline = 0;
     bool splineRuns = false;
+    std::uint32_t leftMs = 0;  // ... for this long
     bool walks = false;     // ... and leads on from where the unit stands; a turn's does not
     bool otherMap = false;  // the bot left the map of the order: its place there says nothing
     Place place;
@@ -335,6 +343,31 @@ inline bool StillRuns(MoveRecord const& record, Order const& order, Look const& 
     return IsLaunch(order.word) && SameOrder(record.asked, order) && OwnRuns(record, look) && !WasStopped(record);
 }
 
+// A follow that was stopped without a word to the door keeps its number, and the core walks it on only once its target
+// moves
+constexpr std::uint32_t FOLLOW_RENEW_MS = 1000;
+
+// Whether a follow that is asked for again goes on as it is. It is ordered anew only for a bot that stands off its
+// place (`atPlace`: near enough to its target), and once in FOLLOW_RENEW_MS at the most
+inline bool FollowGoesOn(MoveRecord const& record, Order const& order, Look const& look, bool atPlace,
+                         std::uint32_t nowMs)
+{
+    if (!StillRuns(record, order, look))
+        return false;
+    if (look.walks || (atPlace && !Wrong(Mutant::ArrivedFollowRenewed)) || Wrong(Mutant::StoppedFollowKept))
+        return true;
+    if (Wrong(Mutant::FollowClockIsAbsolute))
+        return record.atMs + FOLLOW_RENEW_MS > nowMs;
+    return nowMs - record.atMs < FOLLOW_RENEW_MS && !Wrong(Mutant::FreshFollowRenewed);
+}
+
+// Whether a follow of this target was ordered just before this one
+inline bool FollowsAgain(MoveRecord const& record, Order const& order, std::uint32_t nowMs)
+{
+    return record.asked.word == Word::Follow && order.word == Word::Follow && record.asked.target == order.target &&
+           nowMs - record.atMs < FOLLOW_RENEW_MS;
+}
+
 // ---- The answer ----
 
 // Times are compared as differences: the millisecond clock wraps after 49.7 days
@@ -352,14 +385,19 @@ inline bool HoldKeeps(Hold const& hold, MovementPriority priority, std::uint32_t
            (priority < hold.priority || (priority == hold.priority && !Wrong(Mutant::HoldYieldsToEqual)));
 }
 
+// What is left of a hold, 0 once it is over
+inline std::uint32_t HoldLeftMs(Hold const& hold, std::uint32_t nowMs)
+{
+    return Holds(hold, nowMs) ? hold.ms - (nowMs - hold.atMs) : 0;
+}
+
 // The hold after an action asked for a wait of `ms`. A higher one that runs keeps its priority and lasts at least as
 // long as the new one; any other is replaced, so a wait of 0 ends it
 inline Hold SetHold(Hold const& kept, std::uint32_t ms, MovementPriority priority, std::uint32_t nowMs)
 {
     if (!Holds(kept, nowMs) || kept.priority <= priority || Wrong(Mutant::LowerHoldWeakens))
         return Hold{nowMs, ms, priority};
-    std::uint32_t const leftMs = kept.ms - (nowMs - kept.atMs);
-    return Hold{nowMs, Wrong(Mutant::LowerHoldShortens) ? ms : std::max(leftMs, ms), kept.priority};
+    return Hold{nowMs, Wrong(Mutant::LowerHoldShortens) ? ms : std::max(HoldLeftMs(kept, nowMs), ms), kept.priority};
 }
 
 // The answer to a move or a stop; a turn is PlayerbotAI::Face's. Made: the door may do it. A stop has no priority: it
@@ -407,7 +445,8 @@ inline Answer Decide(MoveRecord const& record, Order const& order, Look const& l
 inline void Release(MoveRecord& record) { record.released = true; }
 
 // Whether an action's walk keeps an action's order of this priority waiting. A lower one waits while the order runs; an
-// equal one only while the bot moves, so that who asks anew each moment does not order the walk anew each moment.
+// equal one only while the bot moves, so that who asks anew each moment does not order the walk anew each moment, and
+// Order::leadMs less.
 // A follow and a chase have no end of their own and keep nobody waiting; the layer's moves are asked of the layer
 inline bool WalkKeeps(MoveRecord const& record, MovementPriority priority, Look const& look)
 {
@@ -416,9 +455,10 @@ inline bool WalkKeeps(MoveRecord const& record, MovementPriority priority, Look 
         return false;
     if (record.released && !Wrong(Mutant::ReleasedWaits))
         return false;
+    bool const ends = look.splineRuns && look.leftMs < record.asked.leadMs && !Wrong(Mutant::LeadIgnored);
     if (priority < record.asked.priority)
-        return look.splineRuns || !Wrong(Mutant::LowerPassesStanding);
-    return priority == record.asked.priority && (look.splineRuns || Wrong(Mutant::StandingWaits)) &&
+        return (look.splineRuns || !Wrong(Mutant::LowerPassesStanding)) && !(ends && Wrong(Mutant::LeadFreesLower));
+    return priority == record.asked.priority && (look.splineRuns || Wrong(Mutant::StandingWaits)) && !ends &&
            !Wrong(Mutant::EqualWaitsNot);
 }
 

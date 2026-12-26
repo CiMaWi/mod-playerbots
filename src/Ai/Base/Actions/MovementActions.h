@@ -122,7 +122,11 @@ protected:
     void SetNextMovementDelay(float delayMillis);
     bool IsMovingAllowed(WorldObject* target);
     bool IsDuplicateMove(float x, float y, float z);
+    // Whether the last walk is still under way, or a wait lasts: for an action that orders nothing until then
     bool IsWaitingForLastMove(MovementPriority priority);
+    // Whether a move to another place would be refused now: a walk of the same priority holds it back for
+    // MaxWaitForMove at the most
+    bool LaunchWaits(MovementPriority priority);
     bool IsMovingAllowed();
     void ClearIdleState();
     void UpdateMovementState();
@@ -163,12 +167,15 @@ private:
     // floor under a target on water (FP8)
     PathGenerator const* ownWay = nullptr;
     bool airLine = false;  // set around FlyTo's MoveTo alone
+    // The walk after a moving target is due for a new point: MoveTo passes it (ReachCombatTo, set around that call)
+    bool renewsWalk = false;
     // PB15a: where set, MoveTo writes the path it searched for the order it gives (MoveKeepingPath)
     Movement::PointsArray* keptPath = nullptr;
     bool wasMovementRestricted = false;
     // way: a search the caller has at hand; walked as it is where it leads the bot from its place to the point
     void DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards,
                      PathGenerator const* way = nullptr);
+    void NoteWalk(Unit const& mover, uint32 mapId, float x, float y, float z, MovementPriority priority, uint32 leadMs);
 
 protected:
     // Who SearchForBestPath's searches count for (SearchBound.h): an action of its own walk sets its word

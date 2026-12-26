@@ -125,7 +125,7 @@ bool FollowAboardAction::Execute(Event /*event*/)
         if (!IsMovingAllowed() || bot->GetVehicle())
             return false;
         lastMove.msTime = 0;
-        lastMove.lastdelayTime = 0;
+        lastMove.Release();
         if (MoveTo(bot->GetMapId(), dock.GetPositionX(), dock.GetPositionY(), dock.GetPositionZ()))
         {
             TravelLegs::FollowWalkIssued(state, yards, lastMove.msTime);

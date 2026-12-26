@@ -148,11 +148,11 @@ BotMotionRules::Order UnitOrder(BotMotionRules::Word word, WorldObject const* ta
 }
 
 // Tells the door what a wrapper launched (BotMotion.h), after the launch: the order's number is then the new one
-void NoteLaunch(PlayerbotAI* botAI, MovementAction& action, Unit const& mover, BotMotionRules::Order order)
+std::uint32_t NoteLaunch(PlayerbotAI* botAI, MovementAction& action, Unit const& mover, BotMotionRules::Order order)
 {
     order.owner = BotMotionRules::Owner::Action;
     order.kind = action.WalkKind();
-    BotMotion::NoteLaunch(botAI, mover, order, action.getName());
+    return BotMotion::NoteLaunch(botAI, mover, order, action.getName());
 }
 }  // namespace
 
@@ -187,15 +187,18 @@ bool MovementAction::JumpTo(uint32 mapId, float x, float y, float z, MovementPri
     if (IsDuplicateMove(x, y, z))
         return false;
 
-    if (IsWaitingForLastMove(priority))
+    if (LaunchWaits(priority))
         return false;
 
     float speed = bot->GetSpeed(MOVE_RUN);
     MotionMaster& mm = *bot->GetMotionMaster();
     mm.Clear();
     mm.MoveJump(x, y, z, speed, speed, 1);
-    NoteLaunch(botAI, *this, *bot, PlaceOrder(BotMotionRules::Word::Jump, x, y, z, priority));
-    AI_VALUE(LastMovement&, "last movement").Set(mapId, x, y, z, bot->GetOrientation(), 1000, priority);
+    std::uint32_t const launch =
+        NoteLaunch(botAI, *this, *bot, PlaceOrder(BotMotionRules::Word::Jump, x, y, z, priority));
+    LastMovement& last = AI_VALUE(LastMovement&, "last movement");
+    last.Set(mapId, x, y, z, bot->GetOrientation(), 0.0f, priority);
+    last.walk = launch;
     return true;
 }
 
@@ -354,12 +357,14 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         refusal = Refusal::Duplicate;
         return false;
     }
-    if (IsWaitingForLastMove(priority))
+    if (LaunchWaits(priority))
     {
         refusal = Refusal::Waiting;
         return false;
     }
 
+    // An action that goes on from walk to walk gives the next order a moment before the walk's end, so it does not stop
+    uint32 const leadMs = lessDelay ? botAI->GetReactDelay() : 0;
     bool generatePath = !bot->IsFlying() && !bot->isSwimming();
     bool disableMoveSplinePath =
         sPlayerbotAIConfig.DisableMoveSplinePath >= 2 ||
@@ -379,16 +384,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         if (distance > 0.01f)
         {
             DoMovePoint(vehicleBase, x, y, z, generatePath, backwards);
-            NoteLaunch(botAI, *this, *vehicleBase, PlaceOrder(BotMotionRules::Word::Move, x, y, z, priority));
-            float speed = backwards ? vehicleBase->GetSpeed(MOVE_RUN_BACK) : vehicleBase->GetSpeed(MOVE_RUN);
-            float delay = IN_MILLISECONDS * (distance / speed);
-            if (lessDelay)
-            {
-                delay -= botAI->GetReactDelay();
-            }
-            delay = std::max(.0f, delay);
-            delay = std::min((float)sPlayerbotAIConfig.MaxWaitForMove, delay);
-            AI_VALUE(LastMovement&, "last movement").Set(mapId, x, y, z, bot->GetOrientation(), delay, priority);
+            NoteWalk(*vehicleBase, mapId, x, y, z, priority, leadMs);
             return true;
         }
     }
@@ -403,15 +399,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
             // bot->CastStop();
 
             DoMovePoint(bot, x, y, z, generatePath, backwards, ownWay);
-            NoteLaunch(botAI, *this, *bot, PlaceOrder(BotMotionRules::Word::Move, x, y, z, priority));
-            float delay = IN_MILLISECONDS * MoveDelay(distance, backwards);
-            if (lessDelay)
-            {
-                delay -= botAI->GetReactDelay();
-            }
-            delay = std::max(.0f, delay);
-            delay = std::min((float)sPlayerbotAIConfig.MaxWaitForMove, delay);
-            AI_VALUE(LastMovement&, "last movement").Set(mapId, x, y, z, bot->GetOrientation(), delay, priority);
+            NoteWalk(*bot, mapId, x, y, z, priority, leadMs);
             return true;
         }
     }
@@ -450,22 +438,25 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
             // bot->CastStop();
 
             DoMovePoint(bot, x, y, modifiedZ, generatePath, backwards, way);
-            NoteLaunch(botAI, *this, *bot, PlaceOrder(BotMotionRules::Word::Move, x, y, modifiedZ, priority));
-            float delay = IN_MILLISECONDS * MoveDelay(distance, backwards);
-            if (lessDelay)
-            {
-                delay -= botAI->GetReactDelay();
-            }
-            delay = std::max(.0f, delay);
-            delay = std::min((float)sPlayerbotAIConfig.MaxWaitForMove, delay);
-            AI_VALUE(LastMovement&, "last movement")
-                .Set(mapId, x, y, modifiedZ, bot->GetOrientation(), delay, priority);
+            NoteWalk(*bot, mapId, x, y, modifiedZ, priority, leadMs);
             return true;
         }
     }
 
     refusal = Refusal::Here;
     return false;
+}
+
+// Tells the door and the "last movement" what MoveTo launched
+void MovementAction::NoteWalk(Unit const& mover, uint32 mapId, float x, float y, float z, MovementPriority priority,
+                              uint32 leadMs)
+{
+    BotMotionRules::Order order = PlaceOrder(BotMotionRules::Word::Move, x, y, z, priority);
+    order.leadMs = leadMs;
+    std::uint32_t const launch = NoteLaunch(botAI, *this, mover, order);
+    LastMovement& last = AI_VALUE(LastMovement&, "last movement");
+    last.Set(mapId, x, y, z, bot->GetOrientation(), 0.0f, priority);
+    last.walk = launch;
 }
 
 bool MovementAction::MoveKeepingPath(uint32 mapId, float x, float y, float z, Movement::PointsArray& path)
@@ -676,40 +667,29 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
     path.ShortenPathUntilDist(G3D::Vector3(reachX, reachY, reachZ), shortenTo);
     G3D::Vector3 endPos = path.GetPath().back();
     // G2b (13e-decide, Natural.Track.RefreshMs): a tracked chase may set a new point while the bot still waits for its
-    // last tracked move (the destination hold, IsWaitingForLastMove) once that move is RefreshMs old and the point
-    // moved more than TRACK_REFRESH_YARDS; every other move keeps the hold
-    bool refreshed = false;
-    float heldDelay = 0.0f;
+    // last tracked move (IsWaitingForLastMove) once that move is RefreshMs old and the point moved more than
+    // TRACK_REFRESH_YARDS; every other move waits for the walk
     if (tracked && IsWaitingForLastMove(MovementPriority::MOVEMENT_COMBAT))
     {
-        LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
-        if (lastMove.msTime == botAI->GetTactics().GetTrackState().IssueMs &&
+        LastMovement const& lastMove = AI_VALUE(LastMovement&, "last movement");
+        renewsWalk =
+            lastMove.msTime == botAI->GetTactics().GetTrackState().IssueMs &&
             lastMove.priority == MovementPriority::MOVEMENT_COMBAT &&
             TrackRefreshDue(nowMs, lastMove.msTime, lastMove.lastMoveShort.GetExactDist(endPos.x, endPos.y, endPos.z),
-                            sPlayerbotAIConfig.NaturalTrack.RefreshMs))
-        {
-            heldDelay = lastMove.lastdelayTime;
-            lastMove.lastdelayTime = 0.0f;
-            refreshed = true;
-        }
+                            sPlayerbotAIConfig.NaturalTrack.RefreshMs);
     }
+    bool const refreshed = renewsWalk;
 
     bool const skipWas = meshSkip;
     meshSkip = true;
     ownWay = &path;
     bool const moved = MoveTo(target->GetMapId(), endPos.x, endPos.y, endPos.z, false, false, false, false,
                               MovementPriority::MOVEMENT_COMBAT, true);
+    renewsWalk = false;
     ownWay = nullptr;
     meshSkip = skipWas;
     if (moved)
         botAI->GetTravel().NoteMeshMove(meshKind == MeshMove::Kind::Other ? MeshMove::Kind::Follow : meshKind, meshType);
-    // The refresh issued nothing: the old tracked move keeps its hold (the last movement is still that move)
-    if (refreshed && !moved)
-    {
-        LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
-        if (lastMove.msTime == botAI->GetTactics().GetTrackState().IssueMs)
-            lastMove.lastdelayTime = heldDelay;
-    }
 
     if (moved && tracked)
     {
@@ -793,28 +773,19 @@ bool MovementAction::IsMovingAllowed(WorldObject* target)
 
 bool MovementAction::IsDuplicateMove(float x, float y, float z)
 {
-    LastMovement& lastMove = *context->GetValue<LastMovement&>("last movement");
-
-    // heuristic 5s
-    if (lastMove.msTime + sPlayerbotAIConfig.MaxWaitForMove < getMSTime() ||
-        lastMove.lastMoveShort.GetExactDist(x, y, z) > 0.01f)
-        return false;
-
-    return true;
+    LastMovement const& lastMove = *context->GetValue<LastMovement&>("last movement");
+    return BotMotionRules::RepeatsWithin(lastMove.msTime, sPlayerbotAIConfig.MaxWaitForMove, getMSTime()) &&
+           lastMove.lastMoveShort.GetExactDist(x, y, z) <= 0.01f;
 }
 
 bool MovementAction::IsWaitingForLastMove(MovementPriority priority)
 {
-    LastMovement& lastMove = *context->GetValue<LastMovement&>("last movement");
+    return BotMotion::WaitsForLast(botAI, *context->GetValue<LastMovement&>("last movement"), priority);
+}
 
-    if (priority > lastMove.priority)
-        return false;
-
-    // heuristic 5s
-    if (lastMove.lastdelayTime + lastMove.msTime > getMSTime())
-        return true;
-
-    return false;
+bool MovementAction::LaunchWaits(MovementPriority priority)
+{
+    return BotMotion::LaunchWaits(botAI, *context->GetValue<LastMovement&>("last movement"), priority, renewsWalk);
 }
 
 bool MovementAction::IsMovingAllowed()
@@ -1097,18 +1068,16 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
     // AI_VALUE(LastMovement&, "last movement").Set(target);
     ClearIdleState();
 
-    if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
-    {
-        Unit* currentTarget = ServerFacade::instance().GetChaseTarget(bot);
-        if (currentTarget && currentTarget->GetGUID() == target->GetGUID())
-            return false;
-    }
+    // The follow under way goes on: ordered anew at each check, it would search its way anew each time
+    BotMotionRules::Order const order = UnitOrder(BotMotionRules::Word::Follow, target, distance, angle);
+    if (BotMotion::FollowGoesOn(botAI, order, bot->GetDistance(target) <= distance + CONTACT_DISTANCE))
+        return true;
 
     if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
         bot->GetMotionMaster()->Clear();
 
     bot->GetMotionMaster()->MoveFollow(target, distance, angle);
-    NoteLaunch(botAI, *this, *bot, UnitOrder(BotMotionRules::Word::Follow, target, distance, angle));
+    NoteLaunch(botAI, *this, *bot, order);
     return true;
 }
 
@@ -1193,8 +1162,7 @@ void MovementAction::WaitForReach(float distance)
 void MovementAction::SetNextMovementDelay(float delayMillis)
 {
     AI_VALUE(LastMovement&, "last movement")
-        .Set(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetOrientation(),
-             delayMillis, MovementPriority::MOVEMENT_FORCED);
+        .Wait(WorldPosition(bot), static_cast<uint32>(std::max(delayMillis, 0.0f)), MovementPriority::MOVEMENT_FORCED);
 }
 
 void MovementAction::ClearIdleState()
@@ -2200,7 +2168,7 @@ bool MoveToLootAction::TakeGiveUp()
 
     // The layer stopped the walk: its order runs no more, so the next one need not wait for it
     LastMovement& order = AI_VALUE(LastMovement&, "last movement");
-    order.lastdelayTime = 0.0f;
+    order.Release();
     order.msTime = 0;
     lootWatch = MoveToLootRules::Watch{};
     AI_VALUE(LootObjectStack*, "available loot")->DeferLoot(walkLoot, comesBack ? std::string_view() : "walk");

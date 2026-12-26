@@ -384,8 +384,6 @@ bool NewRpgBaseAction::OrderRoamSample(float x, float y, float z, MovementPriori
 
 bool NewRpgBaseAction::ForceToWait(uint32 duration, MovementPriority priority)
 {
-    AI_VALUE(LastMovement&, "last movement")
-        .Set(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetOrientation(),
-             duration, priority);
+    AI_VALUE(LastMovement&, "last movement").Wait(WorldPosition(bot), duration, priority);
     return true;
 }

@@ -4360,7 +4360,8 @@ bool BGTactics::protectFC()
         return false;
 
     LastMovement const& lastMove = AI_VALUE(LastMovement&, "last movement");
-    if (IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL) ||
+    // The carrier moves on, so a long walk of the bot's own does not hold the escort back to its end
+    if (LaunchWaits(MovementPriority::MOVEMENT_NORMAL) ||
         (bot->isMoving() && lastMove.priority > MovementPriority::MOVEMENT_NORMAL) ||
         IsUnsafeWsgCliffApproach(teamFC->GetPositionX(), teamFC->GetPositionY(), teamFC->GetPositionZ()))
         return false;

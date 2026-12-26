@@ -537,13 +537,8 @@ void CheckMountStateAction::HoldForCast(uint32 spellId) const
     uint32 const holdMs = MountRules::HoldMs(spellInfo ? spellInfo->CalcCastTime(bot) : 0);
     if (!holdMs)
         return;
-    // A stronger move's hold keeps its priority and lasts at least as long as the cast
-    LastMovement& last = AI_VALUE(LastMovement&, "last movement");
-    uint32 const leftMs = MountRules::HoldLeftMs(last.msTime, last.lastdelayTime, getMSTime());
-    MovementPriority const priority =
-        leftMs ? std::max(last.priority, MovementPriority::MOVEMENT_NORMAL) : MovementPriority::MOVEMENT_NORMAL;
-    last.Set(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetOrientation(),
-             std::max(holdMs, priority > MovementPriority::MOVEMENT_NORMAL ? leftMs : 0), priority);
+    // A stronger hold keeps its priority and lasts at least as long as the cast (BotMotionRules::SetHold)
+    AI_VALUE(LastMovement&, "last movement").Wait(WorldPosition(bot), holdMs, MovementPriority::MOVEMENT_NORMAL);
 }
 
 bool CheckMountStateAction::CastMount(uint32 spellId) const

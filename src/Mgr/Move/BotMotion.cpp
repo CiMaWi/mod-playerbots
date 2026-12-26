@@ -6,15 +6,19 @@
 
 #include "BotMotion.h"
 
+#include <algorithm>
 #include <memory>
 
 #include "Action.h"
 #include "EventLog.h"
+#include "EventWanted.h"
+#include "LastMovementValue.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
 #include "ObjectDefines.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "Timer.h"
 
 namespace BotMotion
@@ -67,6 +71,33 @@ Store& Made(PlayerbotAI* botAI, Unit const& mover)
     store.instanceId = mover.GetInstanceId();
     return store;
 }
+
+// The record and the engine as they stand now
+struct Settled
+{
+    BotMotionRules::MoveRecord record;
+    BotMotionRules::Look look;
+};
+
+Settled SettledNow(PlayerbotAI* botAI)
+{
+    Settled now;
+    if (!botAI->motion)
+        return now;
+    now.look = LookAt(*botAI->motion, *botAI->GetBot());
+    now.record = botAI->motion->record;
+    BotMotionRules::Settle(now.record, now.look);
+    return now;
+}
+
+// ... without a walk that an action gave up since (LastMovement::Release)
+Settled SettledWalk(PlayerbotAI* botAI, LastMovement const& last)
+{
+    Settled now = SettledNow(botAI);
+    if (last.walk != now.record.launch)
+        BotMotionRules::Release(now.record);
+    return now;
+}
 }  // namespace
 
 BotMotionRules::Look LookAt(Store const& store, Player const& bot)
@@ -86,6 +117,8 @@ BotMotionRules::Look LookAt(Store const& store, Player const& bot)
     look.controlled = motion.GetOrderNumber(MOTION_SLOT_CONTROLLED);
     look.spline = mover->movespline->GetId();
     look.splineRuns = !mover->movespline->Finalized();
+    // The core's name says the opposite: this is the time that is left
+    look.leftMs = look.splineRuns ? static_cast<std::uint32_t>(std::max(mover->movespline->timeElapsed(), 0)) : 0;
     look.walks = Walks(*mover);
     return look;
 }
@@ -123,28 +156,54 @@ BotMotionRules::Moves Read(PlayerbotAI* botAI)
     return now;
 }
 
+bool WaitsForLast(PlayerbotAI* botAI, LastMovement const& last, MovementPriority priority)
+{
+    Settled const now = SettledWalk(botAI, last);
+    return BotMotionRules::WaitsForLast(now.record, last.hold, priority, now.look, getMSTime());
+}
+
+bool LaunchWaits(PlayerbotAI* botAI, LastMovement const& last, MovementPriority priority, bool renews)
+{
+    Settled const now = SettledWalk(botAI, last);
+    return BotMotionRules::LaunchWaits(now.record, last.hold, priority, now.look, getMSTime(),
+                                       sPlayerbotAIConfig.MaxWaitForMove, renews);
+}
+
+bool FollowGoesOn(PlayerbotAI* botAI, BotMotionRules::Order const& order, bool atPlace)
+{
+    Settled const now = SettledNow(botAI);
+    return BotMotionRules::FollowGoesOn(now.record, order, now.look, atPlace, getMSTime());
+}
+
 bool LayerMoves(PlayerbotAI* botAI) { return BotMotionRules::LayerMoves(Read(botAI)); }
 
-void NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::Order const& order, std::string_view wrapper)
+std::uint32_t NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::Order const& order,
+                         std::string_view wrapper)
 {
     if (!Taken(mover, order))
-        return;
+        return 0;
 
     BotMotionRules::Launch launch;
     launch.order = mover.GetMotionMaster()->GetOrderNumber(SlotOf(order.word));
     if (!launch.order)
-        return;
+        return 0;
 
     launch.spline = mover.movespline->GetId();
     launch.atMs = getMSTime();
     launch.wayEnd = WayEnd(mover, order);
 
     Store& store = Made(botAI, mover);
+    // One order serves a follower until its place changes; "again" is one that did not (scenario follow-walk)
+    if (order.word == BotMotionRules::Word::Follow && EventLog::Wanted(EventLog::EventType::Motion))
+        EventLog::Emit(botAI->GetBot(), EventLog::EventType::Motion,
+                       BotMotionRules::FollowsAgain(store.record, order, launch.atMs) ? "follow again" : "follow", 0,
+                       static_cast<std::int64_t>(launch.order));
     // The innermost action that runs; the record copies its name, since the action can be gone at the reading
     Action* const running = EventLog::currentSourceState.action;
     // Note reads the look for a stop alone
     BotMotionRules::Note(store.record, order, running ? std::string_view(running->getName()) : wrapper,
                          BotMotionRules::Answer::Made, BotMotionRules::Look{}, launch);
+    return store.record.launch;
 }
 
 void NoteGlide(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Order const& order)

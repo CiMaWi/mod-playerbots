@@ -5,6 +5,9 @@
  */
 
 #include "LastMovementValue.h"
+
+#include <algorithm>
+
 #include "BotStepRows.h"
 #include "Timer.h"
 
@@ -37,8 +40,8 @@ void LastMovement::clear()
     lastAreaTrigger = 0;
     nextTeleport = 0;
     msTime = 0;
-    lastdelayTime = 0;
     priority = MovementPriority::MOVEMENT_NORMAL;
+    Release();
 }
 
 void LastMovement::Set(Unit* follow)
@@ -51,7 +54,7 @@ void LastMovement::Set(Unit* follow)
         --BotStepRows::tally.moves;
 }
 
-void LastMovement::Set(uint32 mapId, float x, float y, float z, float ori, float delayTime, MovementPriority pri)
+void LastMovement::Set(uint32 mapId, float x, float y, float z, float ori, float holdMs, MovementPriority pri)
 {
     lastMoveToMapId = mapId;
     lastMoveToX = x;
@@ -62,8 +65,26 @@ void LastMovement::Set(uint32 mapId, float x, float y, float z, float ori, float
     lastMoveShort = WorldPosition(mapId, x, y, z, ori);
     msTime = getMSTime();
     ++BotStepRows::tally.moves;
-    lastdelayTime = delayTime;
+    hold = {msTime, static_cast<uint32>(std::max(holdMs, 0.0f)), pri};
+    walk = 0;
     priority = pri;
+}
+
+void LastMovement::Wait(WorldPosition const& here, uint32 ms, MovementPriority pri)
+{
+    BotMotionRules::Hold const kept = BotMotionRules::SetHold(hold, ms, pri, getMSTime());
+    uint32 const launch = walk;
+    // The place goes too: the last move's would count as a repeat after the wait
+    Set(here.GetMapId(), here.GetPositionX(), here.GetPositionY(), here.GetPositionZ(), here.GetOrientation(), 0.0f,
+        kept.priority);
+    hold = kept;
+    walk = launch;
+}
+
+void LastMovement::Release()
+{
+    hold = {};
+    walk = 0;
 }
 
 void LastMovement::setShort(WorldPosition point)

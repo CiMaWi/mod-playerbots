@@ -12,6 +12,7 @@
 
 #include "BotMotionRules.h"
 
+class LastMovement;
 class Player;
 class PlayerbotAI;
 class Unit;
@@ -33,8 +34,10 @@ struct Store
 };
 
 // Records an order of an action right after its launch. `mover` is the unit that got the order. `wrapper` names the
-// order when no action runs. An order that the engine did not take leaves no record
-void NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::Order const& order, std::string_view wrapper);
+// order when no action runs. An order that the engine did not take leaves no record. Returns the launch in the record
+// (MoveRecord::launch), 0 without one
+std::uint32_t NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::Order const& order,
+                         std::string_view wrapper);
 
 // Records a bare spline of the steering layer (or of a scenario's order) right after its launch
 void NoteGlide(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Order const& order);
@@ -48,6 +51,15 @@ BotMotionRules::Look LookAt(Store const& store, Player const& bot);
 // What moves the bot now. The record is settled in the copy: it is written at the bot's update only, and an action can
 // have ended an order since. Without a record nothing of the bot's own runs
 BotMotionRules::Moves Read(PlayerbotAI* botAI);
+
+// Whether the bot's last move, or a wait, keeps an order of this priority waiting (BotMotionRules::WaitsForLast)
+bool WaitsForLast(PlayerbotAI* botAI, LastMovement const& last, MovementPriority priority);
+
+// The same at the launch of a move to another place (BotMotionRules::LaunchWaits)
+bool LaunchWaits(PlayerbotAI* botAI, LastMovement const& last, MovementPriority priority, bool renews);
+
+// Whether this follow goes on as it is, so that it need not be ordered again (BotMotionRules::FollowGoesOn)
+bool FollowGoesOn(PlayerbotAI* botAI, BotMotionRules::Order const& order, bool atPlace);
 
 // Whether an order of the steering layer moves the bot now
 bool LayerMoves(PlayerbotAI* botAI);
