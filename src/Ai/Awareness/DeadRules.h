@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <span>
 
+#include "EscapeRules.h"
 #include "PictureRules.h"
 #include "PlaceRules.h"
 #include "WorthRules.h"
@@ -307,11 +308,28 @@ constexpr bool WalkFailed(DeadFacts const& facts)
 }
 
 // The facts a walk of the dead that could not start or stalled is asked again with (Awareness::NextOfDeadWalkFailed).
+// Line 8's walk to look from the corpse
+constexpr bool IsLookWalk(DeadStep const& step)
+{
+    return step == DeadStep{DeadAct::WalkCorpse, DeadReason::NoClearPoint};
+}
+
+// AX28: the grave a ghost on the healer's way goes to (0: none): the kept one while it lies on the ghost's map, else
+// the nearest now
+inline std::uint32_t HealerGrave(std::uint32_t kept, bool keptOnMap, std::uint32_t nearest)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::GraveNearestNow)
+        return nearest;
+#endif
+    return kept && keptOnMap ? kept : nearest;
+}
+
 // AW50, Addendum 3: line 8's walk to look from the corpse is the look (the ghost looked from as near as it got): the
 // death has looked around and the walk has not failed; every other walk has
 inline DeadFacts AfterWalkFailed(DeadFacts facts, DeadStep const& last)
 {
-    if (last == DeadStep{DeadAct::WalkCorpse, DeadReason::NoClearPoint})
+    if (IsLookWalk(last))
         facts.lookedAround = true;
     else
         facts.corpseWalkFailed = true;
@@ -629,6 +647,16 @@ constexpr bool WalkStalled(WalkWatch const& watch, std::uint32_t nowMs)
 constexpr WalkWatch WatchPause(WalkWatch const& watch, std::uint32_t nowMs)
 {
     return WalkStalled(watch, nowMs) ? watch : WalkWatch{};
+}
+
+// AX28: the walk watch after a failed walk: the walk that becomes the look begins with a new clock
+inline WalkWatch WatchAfterFailed(WalkWatch const& watch, DeadStep const& last)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::LookKeepsClock)
+        return watch;
+#endif
+    return IsLookWalk(last) ? WalkWatch{} : watch;
 }
 
 // AW33b: a body that holds a self-resurrection (a soulstone, Reincarnation) before its release. It rises by itself

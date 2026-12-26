@@ -58,6 +58,7 @@ struct DeadMemo
     bool healerChosen = false;
     AwarenessRules::DeadReason healerReason = AwarenessRules::DeadReason::None;
     bool graveWithoutHealer = false;  // a search at the grave found no healer (GraveFacts::searched)
+    std::uint32_t healerGrave = 0;    // AX28: the grave the healer's way keeps (0: none yet)
     AwarenessRules::DeadStep last;
     std::uint32_t lastMs = 0;  // 0: no step yet
     AwarenessRules::DeadFacts facts;

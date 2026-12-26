@@ -417,12 +417,14 @@ constexpr Line TABLE[] = {
     {Kind::Fight, "leave", "hurt", "Leaving the fight: hurt"},
     {Kind::Fight, "leave", "fewer", "Leaving the fight: still too much for me"},
     {Kind::Fight, "leave", "acts", "Leaving the fight: an enemy is back in it"},
+    {Kind::Fight, "leave", "mate", "Leaving the fight: one of us is out of it"},
     // A stay after a leave; the take's own stay row, scope fled, says nothing
     {Kind::Fight, "stay", "open", "Staying in the fight after all"},
     {Kind::Fight, "stay", "joined", "Staying in the fight after all"},
     {Kind::Fight, "stay", "hurt", "Staying in the fight after all"},
     {Kind::Fight, "stay", "fewer", "Staying in the fight: fewer enemies now"},
     {Kind::Fight, "stay", "acts", "Staying in the fight after all"},
+    {Kind::Fight, "stay", "mate", "Staying in the fight after all"},
     // AT5a: a leave that waits for the kill of the bot's target
     {Kind::Fight, "stay", "finishing", "Staying in the fight: this one is about to fall"},
     {Kind::Fight, "stay", "helped", "Staying in the fight: I am not alone"},

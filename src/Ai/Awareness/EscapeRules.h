@@ -371,6 +371,9 @@ enum class FlightMutant : std::uint8_t
     PassPointsReached,  // a point is passed only within FLIGHT_TRAIL_YARDS of it
     PassLivesOnly,      // it begins when the bot lives, whatever health is left
     PassOpensStretch,   // one that shook the creature off counts as a lost fight
+    // AX28's wrong rules of the dead
+    GraveNearestNow,  // the healer's grave is the nearest to where the ghost stands now
+    LookKeepsClock,   // the walk that becomes the look keeps the failed walk's clock
     // AX2's wrong rules of a fight's next flight (FlightClosed)
     AgainAnywhere,  // the distance from the takes not asked
     BoundAsReset,   // a flight that ran its full time forbids no other

@@ -75,6 +75,7 @@ struct Recovery
     bool flagFell = false;  // the combat flag was down since the begin: the reset's gap is over
     bool stretch = false;   // the end opened the careful stretch (AfterFlight): its clock moves to recovery's end
     std::uint32_t beginMs = 0;
+    bool riseUntold = false;  // AX28: the rise's begin row waits for the first step
 };
 
 // The facts of a step: the time and the net (a test may shorten it), the bot dead, the core's combat flag, a unit
@@ -94,6 +95,7 @@ struct RecoverNow
 struct RecoverStepOut
 {
     bool begun = false;
+    bool riseBegun = false;  // AX28: a rise's begin, told at its first step
     RecoverEnd end = RecoverEnd::None;
     RecoverFrom from = RecoverFrom::None;
     bool stretch = false;
@@ -175,6 +177,7 @@ inline void RecoveryAtRise(Recovery& recovery, std::uint32_t nowMs)
     recovery.from = RecoverFrom::Rise;
     recovery.on = true;
     recovery.beginMs = nowMs;
+    recovery.riseUntold = true;
 }
 
 // Whether the recovery is due or runs: the bot's update steps it (RecoveryStep)
@@ -189,6 +192,8 @@ inline RecoverStepOut RecoveryStep(Recovery& recovery, RecoverNow const& now)
         return out;
     out.from = recovery.from;
     out.stretch = recovery.stretch;
+    out.riseBegun = recovery.riseUntold;
+    recovery.riseUntold = false;
     if (now.dead)
     {
         if (recovery.on)

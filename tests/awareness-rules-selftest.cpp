@@ -16825,6 +16825,48 @@ void TestLessonLastFlight()
     flightMutant = FlightMutant::None;
 }
 
+// PLAN AX28b: the ghost keeps its grave, the look's walk begins anew, a rise's begin row waits for the first step
+bool KeptGraveCase()
+{
+    return HealerGrave(7, true, 9) == 7 && HealerGrave(7, false, 9) == 9 && HealerGrave(0, false, 9) == 9 &&
+           HealerGrave(7, true, 0) == 7;
+}
+
+bool LookClockCase()
+{
+    WalkWatch const stalled = WatchWalk(WalkWatch{}, WalkKind::Corpse, 100.0f, 0.0f, 50.0f, 1000);
+    std::uint32_t const later = 1000 + WALK_PROGRESS_SECONDS * 1000;
+    WalkWatch const look = WatchAfterFailed(stalled, {DeadAct::WalkCorpse, DeadReason::NoClearPoint});
+    return WalkStalled(stalled, later) &&
+           !WalkStalled(WatchWalk(look, WalkKind::Corpse, 100.0f, 0.0f, 50.0f, later), later) &&
+           WalkStalled(WatchAfterFailed(stalled, {DeadAct::WalkGrave, DeadReason::NoPath}), later);
+}
+
+void TestAx28b()
+{
+    Check(KeptGraveCase(), "healer grave: the kept one while on the ghost's map, else the nearest now");
+    Check(LookClockCase(), "look walk: its clock starts at 0 after a stall");
+    flightMutant = FlightMutant::GraveNearestNow;
+    Check(!KeptGraveCase(), "mutant: the nearest grave now fails its case");
+    flightMutant = FlightMutant::LookKeepsClock;
+    Check(!LookClockCase(), "mutant: the kept clock fails its case");
+    flightMutant = FlightMutant::None;
+
+    Recovery rise;
+    RecoveryAtRise(rise, 1000);
+    RecoverStepOut const first = As15Step(rise, 2000, false);
+    Check(first.riseBegun && first.from == RecoverFrom::Rise && !As15Step(rise, 2500, false).riseBegun,
+          "recovery: a rise's begin is told at its first step, once");
+    Recovery full;
+    RecoveryAtRise(full, 1000);
+    RecoverStepOut const atOnce = As15Step(full, 2000, false, false, true);
+    Check(atOnce.riseBegun && atOnce.end == RecoverEnd::Rested && atOnce.seconds == 1,
+          "recovery: a rise at full tells its begin with its end");
+    Recovery reset;
+    RecoveryAtEnd(reset, FlightOutcome::Reset, true, 1000);
+    Check(!As15Step(reset, 2000, false).riseBegun, "recovery: a flight's end tells no rise");
+}
+
 // PLAN AX2: a member's fall or flight is a moment of the judgement; the bits are the members who stand
 void TestMemberFell()
 {
@@ -18645,6 +18687,7 @@ int main(int argc, char** argv)
     TestFlightClosedMutants();
     TestLessonLastFlight();
     TestMemberFell();
+    TestAx28b();
     TestAs65();
     TestAu62aCandidates();
     TestAu62aMutants();

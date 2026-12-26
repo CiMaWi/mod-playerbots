@@ -492,7 +492,7 @@ namespace
 // AS15 (AS.30, AS.58; INTERFACE.md §19.5): the recovery's step at every update of a bot whose recovery is due or runs
 // (PlayerbotAI's flight line; OnFlightTick while it does not flee): a due one begins at the combat flag's fall, a
 // running one ends at death, a fight, rested (Upkeep::RestFull) or the net. A begin arms the layer's watch (a rise's
-// begin waits for this first update alive), an end moves the careful stretch's clock (StretchAtRecoveryEnd)
+// begin and its row wait for this first update alive), an end moves the careful stretch's clock (StretchAtRecoveryEnd)
 void RecoveryTick(PlayerbotAI* botAI, Player* bot, Store& store)
 {
     if (!AwarenessRules::RecoveryLive(store.recovery))
@@ -510,7 +510,7 @@ void RecoveryTick(PlayerbotAI* botAI, Player* bot, Store& store)
                                                                    static_cast<float>(maxMana)
                                                              : -1.0f);
     AwarenessRules::RecoverStepOut const out = AwarenessRules::RecoveryStep(store.recovery, now);
-    if (out.begun)
+    if (out.begun || out.riseBegun)
         RecoveryRow(bot, "begin", out.from, 0);
     if (out.end != AwarenessRules::RecoverEnd::None)
     {
