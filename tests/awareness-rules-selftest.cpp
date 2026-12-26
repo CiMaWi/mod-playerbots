@@ -1959,6 +1959,11 @@ void TestPointFixed()
     safe = FindSafePoint(Pictured({}), 0.0f, 0.0f, spots.data(), n, keptLast, 0);
     Check(!safe.found && safe.outOfTests && safe.tests == 0,
           "safe: out of tests the call stops at the first untested candidate, not at a later kept one");
+    Check(safe.untestedClear, "safe: out of tests with a clear candidate not tested says so");
+    // The camp's centre alone, which the camp reaches
+    auto untestable = [](std::size_t, bool) { return WalkAnswer{}; };
+    safe = FindSafePoint(Pictured({camp}), 0.0f, 0.0f, spots.data(), 1, untestable, 0);
+    Check(safe.outOfTests && !safe.untestedClear, "safe: out of tests with every candidate reached says no clear one");
 }
 
 // The units, the point and what one change makes of the answer
@@ -7349,7 +7354,7 @@ void TestAw53Named()
     candidates[1].tier = 1;
     candidates[2].slot = 2;
     candidates[2].tier = 0;
-    auto noPoint = [](float, float) { return SafePoint{}; };
+    auto noPoint = [](float, float, float) { return SafePoint{}; };
     PickAnswer const best = PickTarget(field, candidates.data(), candidates.size(), false, WaitClock{}, 100, noPoint);
     candidates[0].tier = 1;
     PickAnswer const smaller =
@@ -7418,7 +7423,7 @@ void TestAw53Named()
     Picture const bosses = Worthy({Foe(101, 0, 0, Rank::Boss)}, 2.5);
     PickCandidate boss;
     boss.slot = 0;
-    auto clearAt = [](float x, float y)
+    auto clearAt = [](float x, float y, float)
     {
         SafePoint point;
         point.found = true;
@@ -8643,7 +8648,7 @@ void TestAt1bEndRays()
         std::sort(refs.begin(), refs.end());
         return refs;
     };
-    auto noPoint = [](float, float) { return SafePoint{}; };
+    auto noPoint = [](float, float, float) { return SafePoint{}; };
     for (int i = 0; i < cases; ++i)
     {
         std::vector<Seen> units;
@@ -8812,7 +8817,7 @@ void TestAw53Pick()
         bool const found = generator.Next() % 4 != 0;
         bool const clear = generator.Next() % 4 != 0;
         float const yards = generator.Range(0.0f, 45.0f);
-        auto point = [found, clear, yards](float x, float y)
+        auto point = [found, clear, yards](float x, float y, float)
         {
             SafePoint safe;
             safe.found = found;
@@ -8917,7 +8922,7 @@ void TestAw53Pick()
             candidate.slot = static_cast<std::int16_t>(k);
             candidates.push_back(candidate);
         }
-        auto point = [&generator](float x, float y)
+        auto point = [&generator](float x, float y, float)
         {
             SafePoint safe;
             safe.found = true;
@@ -8974,7 +8979,7 @@ struct HoldPoint
     float angle = 0.0f;
     int* calls = nullptr;
 
-    SafePoint operator()(float x, float y) const
+    SafePoint operator()(float x, float y, float) const
     {
         if (calls)
             ++*calls;
@@ -9024,7 +9029,7 @@ void TestAw54dHold()
         HoldPoint point = RandomHoldPoint(generator);
         point.calls = &calls;
         HoldStep const hold = HoldAnswer(false, waiting, clock, now, generator.Range(-90.0f, 90.0f),
-                                         generator.Range(-90.0f, 90.0f), point);
+                                         generator.Range(-90.0f, 90.0f), 0.0f, point);
         bool ok = hold.act == HoldAct::None && calls == 0;
         ok = ok && (waiting ? !hold.clock.set
                             : hold.clock.set == clock.set && hold.clock.since == clock.since &&
@@ -9045,8 +9050,8 @@ void TestAw54dHold()
         float const selfX = generator.Range(-90.0f, 90.0f);
         float const selfY = generator.Range(-90.0f, 90.0f);
         HoldPoint const search = RandomHoldPoint(generator);
-        HoldStep const hold = HoldAnswer(true, generator.Next() % 2, clock, now, selfX, selfY, search);
-        WaitStep const tail = WaitAnswer(clock, now, selfX, selfY, search);
+        HoldStep const hold = HoldAnswer(true, generator.Next() % 2, clock, now, selfX, selfY, 0.0f, search);
+        WaitStep const tail = WaitAnswer(clock, now, selfX, selfY, 0.0f, search);
         if (hold.act == HoldAct::Wait)
         {
             float const yards = PlanarDistance(hold.clock.x, hold.clock.y, hold.x, hold.y);
@@ -9086,7 +9091,7 @@ void TestAw54dHold()
             search.found = generator.Next() % 20 != 0;
             search.yards = generator.Range(0.0f, RISE_YARDS);
             search.angle = generator.Range(0.0f, 6.28f);
-            HoldStep const hold = HoldAnswer(true, waiting, clock, now, selfX, selfY, search);
+            HoldStep const hold = HoldAnswer(true, waiting, clock, now, selfX, selfY, 0.0f, search);
             if (hold.act == HoldAct::Wait)
             {
                 if (since < 0)
@@ -9112,7 +9117,7 @@ void TestAw54dHold()
                 reached = true;
                 if (since >= 0 && now - since >= TARGET_WAIT_SECONDS)
                 {
-                    HoldStep const again = HoldAnswer(true, false, hold.clock, now + 1, selfX, selfY, search);
+                    HoldStep const again = HoldAnswer(true, false, hold.clock, now + 1, selfX, selfY, 0.0f, search);
                     ok = ok && again.act == HoldAct::Crowded;
                 }
             }
@@ -9160,19 +9165,25 @@ struct Au2Store
     std::uint32_t owner = GRIND_WAIT;
 };
 
+// The clock an owner asks on, as Awareness takes it for the grind's pick and for an order's hold
+WaitClock ClockOf(Au2Store const& store, std::uint32_t owner, std::int64_t now, bool inherit)
+{
+    return inherit ? store.clock : ClockForOwner(store.clock, owner, store.owner, now);
+}
+
 HoldAct Au2Look(Au2Store& store, std::uint32_t owner, std::int64_t now, float x, float y, HoldPoint const& search,
                 bool inherit)
 {
     if (owner == GRIND_WAIT)
     {
-        WaitStep const step = WaitAnswer(store.clock, now, x, y, search);
+        WaitStep const step = WaitAnswer(ClockOf(store, GRIND_WAIT, now, inherit), now, x, y, 0.0f, search);
         store.clock = step.clock;
         store.waiting = step.wait;
         store.owner = owner;
         return step.wait ? HoldAct::Wait : HoldAct::Crowded;
     }
-    WaitClock const clock = inherit ? store.clock : ClockForOwner(store.clock, owner, store.owner, now);
-    HoldStep const hold = HoldAnswer(true, store.waiting, clock, now, x, y, search);
+    WaitClock const clock = ClockOf(store, owner, now, inherit);
+    HoldStep const hold = HoldAnswer(true, store.waiting, clock, now, x, y, 0.0f, search);
     store.clock = hold.clock;
     store.waiting = hold.act == HoldAct::Wait;
     store.owner = owner;
@@ -9195,10 +9206,10 @@ int Au2Sequences(Generator& generator, bool inherit, int cases)
         for (int order = 0; order < 6; ++order)
         {
             HoldPoint search;
-            search.yards = generator.Range(0.0f, RISE_YARDS);
+            search.yards = generator.Range(0.0f, RISE_YARDS - 0.01f);
             search.angle = generator.Range(0.0f, 6.28f);
             std::uint32_t const owner = generator.Next() % 4 == 0 ? GRIND_WAIT : next++;
-            bool first = owner != GRIND_WAIT && owner != store.owner;
+            bool first = owner != store.owner;
             for (int look = 0; look < 40; ++look)
             {
                 HoldAct const act = Au2Look(store, owner, now, x, y, search, inherit);
@@ -9258,6 +9269,17 @@ void TestAu2RanOut()
     HoldAct const order = Au2Look(grind, 31, 3001 + TARGET_WAIT_SECONDS, 2.0f, 2.0f, clear, false);
     CheckAw53(out == HoldAct::Crowded && order == HoldAct::Wait && grind.clock.since == 3001 + TARGET_WAIT_SECONDS,
               "au2: a grind's ran-out wait is not an order's clock");
+
+    // AX28a: a grind after an order's ran-out wait waits on its own clock
+    Au2Store after;
+    Au2Look(after, 41, 4000, 1.0f, 1.0f, clear, false);
+    HoldAct const ended = Au2Look(after, 41, 4000 + TARGET_WAIT_SECONDS, 1.0f, 1.0f, clear, false);
+    Au2Store inherited = after;
+    CheckAw53(
+        ended == HoldAct::Crowded &&
+            Au2Look(after, GRIND_WAIT, 4001 + TARGET_WAIT_SECONDS, 2.0f, 2.0f, clear, false) == HoldAct::Wait &&
+            Au2Look(inherited, GRIND_WAIT, 4001 + TARGET_WAIT_SECONDS, 2.0f, 2.0f, clear, true) == HoldAct::Crowded,
+        "ax28a: a grind after an order's ran-out wait waits (inheriting that clock is the fault)");
 
     // (d) generated sequences: no order is ended in the tick it began; the old rule is caught
     int const bad = Au2Sequences(generator, false, INVARIANT_CASES);
@@ -18545,6 +18567,42 @@ void TestAx15Sick()
 }
 }  // namespace
 
+// AX28a: a wait is judged from its own moment: the centre's height, and a clear candidate not tested yet
+void TestAx28aWaits()
+{
+    // A slope of 25 degrees: the search finds its point only when it asks at the ground's height of the centre
+    constexpr float RISE = 0.4663f;
+    auto slope = [](float x, float y, float z)
+    {
+        SafePoint point;
+        point.found = point.clear = std::fabs(z - RISE * x) < 1.0f;
+        point.x = x + 20.0f;
+        point.y = y;
+        point.z = RISE * point.x;
+        return point;
+    };
+    WaitStep const first = WaitAnswer(WaitClock{}, 1000, 0.0f, 0.0f, 0.0f, slope);
+    WaitStep const later = WaitAnswer(first.clock, 1010, first.x, first.y, first.z, slope);
+    CheckAw53(first.wait && later.wait && later.clock.since == 1000 && later.clock.z == 0.0f,
+              "ax28a: a wait on a slope lasts as on the flat (the clock keeps the centre's height)");
+
+    bool clearLeft = true;
+    auto untested = [&clearLeft](float, float, float)
+    {
+        SafePoint point;
+        point.outOfTests = true;
+        point.untestedClear = clearLeft;
+        return point;
+    };
+    WaitStep const held = WaitAnswer(WaitClock{}, 1000, 3.0f, 4.0f, 5.0f, untested);
+    WaitStep const bound = WaitAnswer(held.clock, 1000 + TARGET_WAIT_SECONDS, 3.0f, 4.0f, 5.0f, untested);
+    clearLeft = false;
+    WaitStep const none = WaitAnswer(WaitClock{}, 1000, 3.0f, 4.0f, 5.0f, untested);
+    CheckAw53(
+        held.wait && held.x == 3.0f && held.y == 4.0f && held.z == 5.0f && held.clock.set && !bound.wait && !none.wait,
+        "ax28a: tests used up with a clear candidate untested waits where the bot stands, within the bound");
+}
+
 int main(int argc, char** argv)
 {
     TestGhostBesidePlayers();
@@ -18600,6 +18658,7 @@ int main(int argc, char** argv)
     TestAw53Pick();
     TestAw54dHold();
     TestAu2RanOut();
+    TestAx28aWaits();
     TestAw54dOwner();
     std::string const fixture = argc > 2 ? argv[2] : "tests/data/aw-fights.tsv";
     std::string const fledFixture = fixture.substr(0, fixture.rfind(".tsv")) + "-fled.tsv";

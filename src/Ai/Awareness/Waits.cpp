@@ -257,9 +257,13 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
         candidates[i] =
             AwarenessRules::PickCandidate{slot, offers[i].tier, joins, EndBlindIn(bot, picture, slot, joins)};
     }
+    std::int64_t const now = static_cast<std::int64_t>(GetEpochTime().count());
+    // AU2, AX28a: a clock that ran out is its last owner's: the grind's pick begins a clock of its own
+    if (waits && store.waitClock.set &&
+        !AwarenessRules::ClockForOwner(store.waitClock, AwarenessRules::GRIND_WAIT, store.waitOwner, now).set)
+        EndWait(store, bot, AwarenessRules::ClockEvent::RanOut);
     // FindSafePoint reads the picture again: the rules ask it after every judgement, and no slot is read after it
-    float const z = bot->GetPositionZ();
-    auto const clearPoint = [botAI, waits, z](float x, float y)
+    auto const clearPoint = [botAI, waits](float x, float y, float z)
     {
         return waits ? FindSafePoint(botAI, Position(x, y, z), AwarenessRules::RISE_YARDS)
                      : AwarenessRules::SafePoint{};
@@ -267,7 +271,6 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
     AwarenessRules::WaitClock const before = waits ? store.waitClock : AwarenessRules::WaitClock{};
     // AW55: careful in the stretch after a death (CareStretch), for every caller
     pick.careful = CareStretch(botAI);
-    std::int64_t const now = static_cast<std::int64_t>(GetEpochTime().count());
     // AV8 (AV.53): a candidate left as `many` may be drawn out of its group: what is kept of that, no call
     auto const pulls = [botAI, offers](std::size_t i, AwarenessRules::TargetAnswer& answer)
     { Steering::AnswerPull(botAI, offers[i].guid, answer, false); };
@@ -380,11 +383,11 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
     // AU2: a clock that ran out is its last owner's: another order's first look begins a clock of its own
     if (store.waitClock.set && !AwarenessRules::ClockForOwner(store.waitClock, owner, store.waitOwner, now).set)
         EndWait(store, bot, AwarenessRules::ClockEvent::RanOut);
-    float const z = bot->GetPositionZ();
-    auto const clearPoint = [botAI, z](float x, float y)
+    auto const clearPoint = [botAI](float x, float y, float z)
     { return FindSafePoint(botAI, Position(x, y, z), AwarenessRules::RISE_YARDS); };
-    AwarenessRules::HoldStep const hold = AwarenessRules::HoldAnswer(
-        left, store.waiting, store.waitClock, now, bot->GetPositionX(), bot->GetPositionY(), clearPoint);
+    AwarenessRules::HoldStep const hold =
+        AwarenessRules::HoldAnswer(left, store.waiting, store.waitClock, now, bot->GetPositionX(), bot->GetPositionY(),
+                                   bot->GetPositionZ(), clearPoint);
     bool const due = KeepWait(store, bot, owner, hold.clock, hold.act == AwarenessRules::HoldAct::Wait,
                               hold.act == AwarenessRules::HoldAct::Crowded, hold.x, hold.y, hold.z);
     store.holdLook = look;

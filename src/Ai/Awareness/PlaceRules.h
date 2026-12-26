@@ -265,9 +265,10 @@ struct SafePoint
     float z = 0.0f;           // from the walkable test
     std::int16_t index = -1;  // the winner's candidate index
     PointAnswer answer;
-    std::uint32_t unseen = 0;  // candidates not in view
-    std::uint32_t tests = 0;   // new walkable tests this call made
-    bool outOfTests = false;   // the call stopped at a candidate it could not test; the next call goes on
+    std::uint32_t unseen = 0;    // candidates not in view
+    std::uint32_t tests = 0;     // new walkable tests this call made
+    bool outOfTests = false;     // the call stopped at a candidate it could not test; the next call goes on
+    bool untestedClear = false;  // and that candidate is a clear one
     // World PvP WP61, of the candidates in view: a player the bot keeps away from reaches one; and such players alone
     // keep one from being clear
     bool playerReaches = false;
@@ -345,6 +346,7 @@ SafePoint FindSafePoint(Picture const& picture, float fromX, float fromY, Spot c
         if (walk.walk == Walk::Unknown)
         {
             safe.outOfTests = true;
+            safe.untestedClear = answers[i].clear;
             break;
         }
         if (walk.walk == Walk::No)

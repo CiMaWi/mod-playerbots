@@ -78,6 +78,7 @@ struct WaitClock
     std::int64_t since = 0;  // seconds
     float x = 0.0f;          // where the wait began
     float y = 0.0f;
+    float z = 0.0f;
 };
 
 enum class ClockEvent : std::uint8_t
@@ -137,11 +138,13 @@ struct WaitStep
     WaitClock clock;
 };
 
-// `wait` when the clock (after ClockAt) is under its bound and `clearPoint(x, y)` finds a clear point within RISE_YARDS
-// of where the wait began (the bot's place at the first wait); the clock is set at the first wait. Else `crowded`, the
-// clock as it was
+// `wait` when the clock (after ClockAt) is under its bound and `clearPoint(x, y, z)` finds a clear point within
+// RISE_YARDS of where the wait began (the bot's place at the first wait); the clock is set at the first wait. A search
+// out of tests with a clear point not tested yet waits where the bot stands and looks again. Else `crowded`, the clock
+// as it was
 template <typename ClearPoint>
-WaitStep WaitAnswer(WaitClock const& clock, std::int64_t now, float selfX, float selfY, ClearPoint&& clearPoint)
+WaitStep WaitAnswer(WaitClock const& clock, std::int64_t now, float selfX, float selfY, float selfZ,
+                    ClearPoint&& clearPoint)
 {
     WaitStep step;
     step.clock = ClockAt(clock, selfX, selfY);
@@ -149,15 +152,17 @@ WaitStep WaitAnswer(WaitClock const& clock, std::int64_t now, float selfX, float
         return step;
     float const centreX = step.clock.set ? step.clock.x : selfX;
     float const centreY = step.clock.set ? step.clock.y : selfY;
-    SafePoint const point = clearPoint(centreX, centreY);
-    if (!point.found || !point.clear || PlanarDistance(centreX, centreY, point.x, point.y) > RISE_YARDS)
+    float const centreZ = step.clock.set ? step.clock.z : selfZ;
+    SafePoint const point = clearPoint(centreX, centreY, centreZ);
+    bool const untested = !point.found && point.outOfTests && point.untestedClear;
+    if (!untested && (!point.found || !point.clear || PlanarDistance(centreX, centreY, point.x, point.y) > RISE_YARDS))
         return step;
     step.wait = true;
-    step.x = point.x;
-    step.y = point.y;
-    step.z = point.z;
+    step.x = untested ? selfX : point.x;
+    step.y = untested ? selfY : point.y;
+    step.z = untested ? selfZ : point.z;
     if (!step.clock.set)
-        step.clock = WaitClock{true, now, centreX, centreY};
+        step.clock = WaitClock{true, now, centreX, centreY, centreZ};
     return step;
 }
 
@@ -206,7 +211,7 @@ constexpr bool LeftInLatestLook(std::uint32_t arrivedAt, std::uint32_t lastLeft,
 // wait), else the clock as it is; `left` true is WaitAnswer's `wait` or `crowded`
 template <typename ClearPoint>
 HoldStep HoldAnswer(bool left, bool waiting, WaitClock const& clock, std::int64_t now, float selfX, float selfY,
-                    ClearPoint&& clearPoint)
+                    float selfZ, ClearPoint&& clearPoint)
 {
     HoldStep hold;
     if (!left)
@@ -214,7 +219,7 @@ HoldStep HoldAnswer(bool left, bool waiting, WaitClock const& clock, std::int64_
         hold.clock = waiting ? ClockAfter(clock, ClockEvent::NoneLeft) : clock;
         return hold;
     }
-    WaitStep const step = WaitAnswer(clock, now, selfX, selfY, clearPoint);
+    WaitStep const step = WaitAnswer(clock, now, selfX, selfY, selfZ, clearPoint);
     hold.act = step.wait ? HoldAct::Wait : HoldAct::Crowded;
     hold.x = step.x;
     hold.y = step.y;
@@ -319,9 +324,9 @@ inline float PickSeconds(Picture const& picture, std::int16_t slot, TargetAnswer
 // The pick's choice over judged candidates (`answer.answers`, `answer.judged` of them): among those the bot can take,
 // by itself or by a pull, of the best class (lowest tier) the one that takes the least time, ties in the caller's
 // order; the clock clears. AV8: but `ask` while a candidate not answered yet could come before it. Else `wait` when the
-// clock (after ClockAt) is under its bound and `clearPoint(x, y)` (Awareness: FindSafePoint around where the wait
-// began, the bot's place at the first wait) finds a clear point within RISE_YARDS of it; the clock is set at the first
-// wait. Else `crowded`, the clock as it was
+// clock (after ClockAt) is under its bound and `clearPoint(x, y, z)` (Awareness: FindSafePoint around where the wait
+// began, the bot's place at the first wait) finds a clear point within RISE_YARDS of it, or has a clear one left to
+// test (WaitAnswer); the clock is set at the first wait. Else `crowded`, the clock as it was
 template <typename ClearPoint>
 void ChoosePick(Picture const& picture, PickCandidate const* candidates, std::int64_t now, ClearPoint&& clearPoint,
                 PickCosts const& costs, PickAnswer& answer)
@@ -359,7 +364,7 @@ void ChoosePick(Picture const& picture, PickCandidate const* candidates, std::in
         return;
     }
     // The wait's tail (WaitAnswer; ClockAt again changes nothing)
-    WaitStep const step = WaitAnswer(answer.clock, now, picture.self.x, picture.self.y, clearPoint);
+    WaitStep const step = WaitAnswer(answer.clock, now, picture.self.x, picture.self.y, picture.self.z, clearPoint);
     answer.act = step.wait ? PickAct::Wait : PickAct::Crowded;
     answer.x = step.x;
     answer.y = step.y;
