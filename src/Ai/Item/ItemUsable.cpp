@@ -450,7 +450,7 @@ struct RepairVendorCheck
 };
 
 // A grid search that stops at the first vendor, with no sight test (lab12 WI18b: the town vendors stand indoors, out
-// of the bot's sight, so the cached "nearest npcs" missed them); asked only with broken gear out of a fight and a
+// of the bot's sight, so "nearest npcs" missed them); asked only with broken gear out of a fight and a
 // ready repair gadget, at most once a second (the offer's sample)
 bool VendorNear(Player* bot)
 {
@@ -500,7 +500,7 @@ float AimReachOf(std::vector<UsableEntry> const& fight)
 
 // WI17: the units near the bot within reach that are not friendly and not listed yet, nearest first while the list has
 // room (the fight's units are listed first): a spot holding one that is not in the fight is forbidden, so nothing new
-// is pulled. Source: the cached "nearest npcs" (players excluded, sight checked there, once a second); a critter, a
+// is pulled. Source: "nearest npcs" (players excluded, sight checked there, computed at every read); a critter, a
 // totem or a unit the bot cannot attack is not pulled by a blast. Such a unit is in the fight only when its victim is
 // the bot or a member of its group: a creature in another party's fight is a bystander here
 void AddBystanders(Situation& situation, PlayerbotAI* botAI, Player* bot, float reach)
