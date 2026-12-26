@@ -250,6 +250,15 @@ struct Store
     float fightPathX = 0.0f;
     float fightPathY = 0.0f;
     std::uint8_t fightForeignType = 0;
+    // The last refused question's caller, and how often it was refused since its row (CN28c)
+    struct HeldBack
+    {
+        char const* file = nullptr;
+        std::uint32_t line = 0;
+        std::uint32_t rowMs = 0;
+        std::uint32_t count = 0;
+    };
+    HeldBack heldBack;
     std::uint32_t fightStopsSeen = 0;
     // FP4 (CF13f): the reach triggers' and actions' sight of a unit, one ray per unit per SIGHT_RECHECK_MS (Sees)
     struct Seen

@@ -157,7 +157,11 @@ struct Door
         watched = watched || BM::ArmsWatch(Word::Turn, Answer::Made);
     }
 
-    End Settle() { return record.end = BM::EndOf(record, Look()); }
+    End Settle()
+    {
+        BM::Settle(record, Look());
+        return record.end;
+    }
 };
 
 Order Walk(float x, MovementPriority priority = NORMAL, Raw kind = Raw::Order)
@@ -241,6 +245,23 @@ void Identity()
     glides.engine.Spline();
     glides.engine.place = glide.place;
     Check(glides.Settle() == End::Arrived, "a bare spline ends with its id");
+
+    glides.engine.place = Place{};
+    glides.Ask(glide);
+    glides.engine.Spline();
+    Check(glides.Settle() == End::Replaced, "another spline that runs took the bare spline's place");
+    glides.engine.EndActive();
+    glides.Ask(glide);
+    glides.engine.Give();
+    glides.engine.splineRuns = false;
+    Check(glides.Settle() == End::Replaced, "an order in the slot took the bare spline's place");
+
+    BM::MoveRecord walked;
+    BM::Note(walked, Walk(30.0f), "walk", Answer::Made, BM::Look{}, BM::Launch{7, 0, 1000});
+    BM::Look there;
+    there.place = Place{30.0f, 0.0f, 0.0f};
+    there.otherMap = true;
+    Check(BM::EndOf(walked, there) == End::EndedShort, "the target's place on another map is not the target");
 }
 
 void Ends()
@@ -354,6 +375,15 @@ void AfterAStop()
     Door lower = door;
     Check(door.Ask(Walk(30.0f, FORCED)) == Answer::Made && door.record.order != first,
           "the same order after a stop is a new one");
+    lower.engine.splineRuns = true;
+    BM::Look look = lower.Look();
+    BM::Settle(lower.record, look);
+    Check(BM::WasStopped(lower.record), "a turn after the stop does not make the order go on");
+    Door again = lower;
+    look.walks = true;
+    BM::Settle(again.record, look);
+    Check(!BM::WasStopped(again.record) && BM::StillRuns(again.record, Walk(30.0f, FORCED), look),
+          "an order that walks again after a stop runs");
     Check(lower.Ask(Walk(9.0f, WANDER)) == Answer::Made, "a stopped order keeps nobody waiting");
 }
 
@@ -606,7 +636,10 @@ constexpr char const* MUTANTS[] = {"identity by the spline id alone",
                                    "the idle movement replaces an ended order",
                                    "a hide refuses an order",
                                    "a stopped order still runs",
-                                   "a repeat by a higher owner leaves the lower one its order"};
+                                   "a repeat by a higher owner leaves the lower one its order",
+                                   "a bare spline is never replaced",
+                                   "a place of another map is the target",
+                                   "an order that walks again stays stopped"};
 static_assert(std::size(MUTANTS) + 1 == static_cast<std::size_t>(BM::Mutant::Count), "a name for each wrong rule");
 }  // namespace
 

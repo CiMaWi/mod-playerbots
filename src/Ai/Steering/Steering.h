@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <source_location>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -163,14 +164,17 @@ void ForgetWalkBeside(PlayerbotAI* botAI);
 // skipped. Movement the engine forces (knockback, charge, fear, root, a fall) and teleports never ask. Without entries
 // it arms the watch (AS16) on a move outside a fight, alive and afoot, and says false; armed, its cost is one flag test
 // `name`: the action that walks (Raw::Order's is in the stance's `end order` row)
-bool Refuses(PlayerbotAI* botAI, Raw raw = Raw::Move, std::string_view name = {});
+// `caller`: never given; it names the asking file in the log
+bool Refuses(PlayerbotAI* botAI, Raw raw = Raw::Move, std::string_view name = {},
+             std::source_location caller = std::source_location::current());
 // The two halves of it, for a move that may still come to nothing (one already under way, a wait for the last one):
 // RefusesOrder asks and notes the order, NoteMade says that it is given, or that its place is still held
 // (MovementAction::NoteHeldPlace). Only then has it the bot for the fight's step (FP3)
-bool RefusesOrder(PlayerbotAI* botAI, Raw raw, std::string_view name = {});
-void NoteMade(PlayerbotAI* botAI, Raw raw);
+bool RefusesOrder(PlayerbotAI* botAI, Raw raw, std::string_view name = {},
+                  std::source_location caller = std::source_location::current());
+void NoteMade(PlayerbotAI* botAI, Raw raw, std::source_location caller = std::source_location::current());
 // The same where only the player is at hand; a player no bot AI drives is never refused
-bool Refuses(Player* bot, Raw raw = Raw::Move);
+bool Refuses(Player* bot, Raw raw = Raw::Move, std::source_location caller = std::source_location::current());
 // Positioning §1.8: a person, an objective or a task wants something else of the bot: its stance against enemy players
 // ends at the next step. Refuses notes each Raw::Order it lets through; an order that does not walk (attack, cast) is
 // noted by its action. Without a stance's store nothing is noted

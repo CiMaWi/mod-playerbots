@@ -29,6 +29,7 @@
 #include "Awareness.h"
 #include "AwarenessStore.h"
 #include "BotEvents.h"
+#include "BotMotion.h"
 #include "BotSkill.h"
 #include "BotTactics.h"
 #include "CastBreakRules.h"
@@ -60,6 +61,7 @@
 #include "LastMovementValue.h"
 #include "Log.h"
 #include "Map.h"
+#include "MotionCompare.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
 #include "MoveSplineInit.h"
@@ -1288,6 +1290,25 @@ std::size_t PathAhead(Player* bot, std::array<SteeringRules::Point, FightPlaceRu
     return count;
 }
 
+// Whose order the layer gives now: a source of safety goes before the fight's (BotMotionRules::StandingOf)
+std::uint8_t LayerSource(Store const& store)
+{
+    std::uint8_t source = SourceValue(Source::Fight);
+    for (std::size_t i = 0; i < store.list.count; ++i)
+    {
+        source = store.list.entries[i].source;
+        if (!(FIGHT_SOURCES & 1u << source))
+            break;
+    }
+    return source;
+}
+
+// The layer's stop, noted at the door before anything ends the move
+void NoteLayerStop(PlayerbotAI* botAI, Player* bot, Store const& store)
+{
+    BotMotion::NoteStop(botAI, *bot, BotMotionRules::Owner::Layer, LayerSource(store));
+}
+
 // VP2: the areas break Fight's path off. "last movement" is cleared, so the time the path would have taken does not
 // hold back the next one. At the edge the bot stops here, its generator with it; out of an area the order replaces it
 void BreakPath(PlayerbotAI* botAI, Player* bot, Store& store, bool stop)
@@ -1296,6 +1317,7 @@ void BreakPath(PlayerbotAI* botAI, Player* bot, Store& store, bool stop)
     // The engine's own move (a fear, a knockback) is no path of the bot's: clearing it would end what carries the bot
     if (!stop || Carried(bot))
         return;
+    NoteLayerStop(botAI, bot, store);
     MotionMaster* const motion = bot->GetMotionMaster();
     if (motion->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
         motion->Clear();
@@ -1314,8 +1336,8 @@ bool StoppedShort(Player* bot, float x, float y)
 
 // FP3 (CF13f): what became of the layer's own moves (its order, Fight's path) since the last step. One another spline
 // replaced is no longer the layer's; one that ended well short of its end with no stop of the layer's was stopped by
-// other code (a direct stop asks nothing), which counts as a foreign stop
-void WatchOwnMoves(Player* bot, Store& store, std::uint32_t now)
+// other code (a direct stop asks nothing), which counts as a foreign stop: the answer
+bool WatchOwnMoves(Player* bot, Store& store, std::uint32_t now)
 {
     bool const finalized = bot->movespline->Finalized();
     bool const layerStopped = store.stops != store.fightStopsSeen;
@@ -1332,9 +1354,10 @@ void WatchOwnMoves(Player* bot, Store& store, std::uint32_t now)
         store.ordered = false;
     }
     if (!stopped)
-        return;
+        return false;
     store.fightRaw = true;
     store.fightRawMs = now;
+    return true;
 }
 
 // LaunchMove (Steering.h) with the caller's own questions: ground(from, angle, yards) for a piece of the turn,
@@ -1382,13 +1405,14 @@ std::size_t LaunchTurn(Player* bot, PathVec const& end, bool turns, Ground&& gro
 // ground gave, a running bot's turn into it as a curve (AV9b) whose pieces ask `ground` as the decision asked it; a
 // decision to stand stops a moving bot once
 template <typename Ground>
-void Order(Player* bot, Store& store, SteeringRules::Decision const& decision, Ground&& ground)
+void Order(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::Decision const& decision, Ground&& ground)
 {
     PerfMonitorScope const scope(Row(ROW_ORDER));
     if (decision.move == SteeringRules::Move::Stand)
     {
         if (!bot->movespline->Finalized() && !store.stopped)
         {
+            NoteLayerStop(botAI, bot, store);
             bot->StopMoving();
             store.stopped = true;
             ++store.stops;
@@ -1402,6 +1426,9 @@ void Order(Player* bot, Store& store, SteeringRules::Decision const& decision, G
         bot->movespline->Duration() - bot->movespline->timePassed() > static_cast<std::int32_t>(RENEW_MS))
         return;
 
+    // LaunchTurn clears a generator first, also when its own launch then fails
+    if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
+        NoteLayerStop(botAI, bot, store);
     std::size_t const points = LaunchTurn(
         bot, PathVec{decision.endX, decision.endY, decision.endZ}, true,
         [&store, &ground](G3D::Vector3 const& from, float angle, float yards)
@@ -1425,6 +1452,11 @@ void Order(Player* bot, Store& store, SteeringRules::Decision const& decision, G
     }
     if (points > 2)
         ++store.curves;
+    BotMotionRules::Order order;
+    order.owner = BotMotionRules::Owner::Layer;
+    order.source = LayerSource(store);
+    order.place = {decision.endX, decision.endY, decision.endZ};
+    BotMotion::NoteGlide(botAI, *bot, order);
     store.ordered = true;
     store.stopped = false;
     store.orderedCandidate = decision.candidate;
@@ -1562,6 +1594,7 @@ void ForgetPlace(Player* bot, Store& store)
     ForgetStand(bot, store, FightStandRules::End::Order);
     if (!SteeringRules::Active(store.list) && OwnOrderRuns(bot, store) && !Carried(bot))
     {
+        NoteLayerStop(GET_PLAYERBOT_AI(bot), bot, store);
         bot->StopMoving();
         ++store.stops;
         store.ordered = false;
@@ -1588,6 +1621,7 @@ void ForgetFight(Player* bot, Store& store)
 {
     ForgetShift(bot, store, FightShiftRules::End::FightOver);
     ForgetFightStand(bot, store);
+    MotionCompare::ForgetPath(GET_PLAYERBOT_AI(bot));
     if (store.kiteEnemy)
         KiteEndRow(bot, store, FightPlaceRules::KiteEnd::Left, 0.0f);
     SteeringRules::Clear(store.list, SourceValue(Source::Fight));
@@ -1635,6 +1669,7 @@ void End(PlayerbotAI* botAI, Player* bot, Store& store, EndWhy why)
 {
     if ((why == EndWhy::Cleared || why == EndWhy::Lapsed) && OwnOrderRuns(bot, store) && !Carried(bot))
     {
+        NoteLayerStop(botAI, bot, store);
         bot->StopMoving();
         ++store.stops;
     }
@@ -1713,9 +1748,17 @@ SteeringRules::GroundAnswer GroundAt(Player* bot, G3D::Vector3 const& from, floa
 
 std::size_t LaunchMove(Player* bot, float x, float y, float z, bool turns)
 {
-    return LaunchTurn(
+    std::size_t const points = LaunchTurn(
         bot, PathVec{x, y, z}, turns, [bot](G3D::Vector3 const& from, float angle, float yards)
         { return GroundAt(bot, from, angle, yards); }, [](TurnPath const&) { return true; });
+    if (points)
+    {
+        BotMotionRules::Order order;
+        order.owner = BotMotionRules::Owner::Test;  // the redirect test alone launches here
+        order.place = {x, y, z};
+        BotMotion::NoteGlide(GET_PLAYERBOT_AI(bot), *bot, order);
+    }
+    return points;
 }
 
 Movement::PointsArray RoundedWay(Player* bot, Movement::PointsArray const& way)
@@ -3161,6 +3204,7 @@ void StopLeft(Player* bot, Store& store, bool fight, bool other, FightPlaceRules
         return;
     if (OwnOrderRuns(bot, store) && !Carried(bot))
     {
+        NoteLayerStop(GET_PLAYERBOT_AI(bot), bot, store);
         bot->StopMoving();
         ++store.stops;
     }
@@ -3260,6 +3304,7 @@ void DropLeftMove(Player* bot, Store& store)
     if ((generator != CHASE_MOTION_TYPE && generator != FOLLOW_MOTION_TYPE) || Carried(bot) || CannotOrder(bot) ||
         (store.stand && (store.stand->orders.fresh || store.stand->orders.runs)))
         return;
+    NoteLayerStop(GET_PLAYERBOT_AI(bot), bot, store);
     motion->Clear();
     bot->StopMoving();
     ++store.stops;
@@ -3268,9 +3313,13 @@ void DropLeftMove(Player* bot, Store& store)
 // FP3: a movement that is not the layer's own (a generator on the stack, or a spline the layer did not give; Fight's
 // path is its own while it runs), and since when it has the bot: a new generator starts its own clock (CF13f: a chase
 // given over a point move gets its 5 s)
-void WatchMoves(Player* bot, Store& store, std::uint32_t now)
+void WatchMoves(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
-    WatchOwnMoves(bot, store, now);
+    MotionCompare::Guesses guesses;
+    guesses.path = store.fightPath;
+    guesses.ordered = store.ordered;
+    guesses.layerStopped = store.stops != store.fightStopsSeen;
+    guesses.stopped = WatchOwnMoves(bot, store, now);
     MovementGeneratorType const generator = bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
     bool const foreign = !store.fightPath && (generator != IDLE_MOTION_TYPE ||
                                               (!bot->movespline->Finalized() && !OwnOrderRuns(bot, store)));
@@ -3278,6 +3327,10 @@ void WatchMoves(Player* bot, Store& store, std::uint32_t now)
         store.fightForeignMs = now;
     store.fightForeign = foreign;
     store.fightForeignType = static_cast<std::uint8_t>(generator);
+    guesses.foreign = foreign;
+    guesses.foreignMs = foreign ? getMSTimeDiff(store.fightForeignMs, now) : 0;
+    if (EventLog::Wanted(EventLog::EventType::Motion))
+        MotionCompare::AtFight(botAI, *bot, guesses);
 }
 
 // The fight's step (CF13c, PHASES-D-E.md FP1): Fight's entries anew from the facts, under the source Fight. The near
@@ -3299,7 +3352,7 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
     FightPlaceRules::Latch latch = LatchOf(store);
     FightPlaceRules::Select(latch, selected);
     SetLatch(store, latch);
-    WatchMoves(bot, store, now);
+    WatchMoves(botAI, bot, store, now);
     bool const foreign = store.fightForeign;
     MovementGeneratorType const generator = static_cast<MovementGeneratorType>(store.fightForeignType);
     bool const casting = CastingNow(bot);
@@ -4922,6 +4975,8 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
     store.due = false;
     store.nextStepMs = now + STEP_MS;
+    if (EventLog::Wanted(EventLog::EventType::Motion))
+        MotionCompare::AtStep(botAI, *bot, OwnOrderRuns(bot, store), OwnPathRuns(bot, store));
     if (store.testRenew && store.testCount && TestConstraints::Steers(botAI->testConstraints))
         SteeringRules::Replace(store.list, SourceValue(Source::Test), store.testEntries.data(), store.testCount, now,
                                RENEW_LAPSE_MS);
@@ -4945,7 +5000,7 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         else
         {
             DropLeftMove(bot, store);
-            WatchMoves(bot, store, now);
+            WatchMoves(botAI, bot, store, now);
         }
         if (store.fightArmed || store.place)
         {
@@ -5060,7 +5115,7 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     if (danger && store.last.decision.move == SteeringRules::Move::Go && CastingNow(bot))
         CombatRecord::StopOwnCasts(bot, CastBreak::Reason::AreaDanger);
     DangerRows(bot, store, danger, now);
-    Order(bot, store, store.last.decision, ask);
+    Order(botAI, bot, store, store.last.decision, ask);
     // The wake (§9): a change of the state, or a rank at or above the mark that breaks where none that high was broken
     if (store.last.report.state != before || brokenHigh < store.brokenHigh)
         WakeAI(botAI, store);
@@ -5848,6 +5903,8 @@ void FightPathOrdering(PlayerbotAI* botAI, bool on, bool moved, bool forRow)
     if (!store || !store->fightArmed)
         return;
     store->fightPathing = on;
+    if (!on && moved)
+        MotionCompare::PathOrdered(botAI);
     Movement::MoveSpline const* spline = botAI->GetBot()->movespline;
     if (on || !moved || spline->Finalized())
         return;
@@ -6322,6 +6379,7 @@ static void EndTakenWalk(PlayerbotAI* botAI, Store& store, std::uint32_t now)
     // stopped it: left running, it walks at the creature until the next look gives up a second time (AV.38)
     if (Player* bot = botAI->GetBot(); !Carried(bot))
     {
+        NoteLayerStop(botAI, bot, store);
         bot->StopMoving();
         ++store.stops;
     }
@@ -6387,25 +6445,50 @@ SteeringRules::AttentionList const* Attention(PlayerbotAI const* botAI)
     return store && store->watching && !SteeringRules::Active(store->list) ? &store->attention : nullptr;
 }
 
-bool Refuses(PlayerbotAI* botAI, Raw raw, std::string_view name)
+// A refused question, by the file that asked (consolidation 4 CN28c; the row goes with the encounter files' questions
+// in CN28h). A caller that asks again within a second is counted into its next row
+static void HeldBackRow(Player* bot, Store& store, Raw raw, std::source_location const& caller)
 {
-    if (RefusesOrder(botAI, raw, name))
+    constexpr std::uint32_t ROW_MS = 1000;
+    std::uint32_t const now = getMSTime();
+    Store::HeldBack& held = store.heldBack;
+    bool const same = held.file == caller.file_name() && held.line == caller.line();
+    ++held.count;
+    if (same && getMSTimeDiff(held.rowMs, now) < ROW_MS)
+        return;
+    std::string_view const path = caller.file_name();
+    std::size_t const slash = path.find_last_of("/\\");
+    bool const encounter =
+        path.find("Dungeon") != std::string_view::npos || path.find("Raid") != std::string_view::npos;
+    std::string const text =
+        Acore::StringFormat("held {} {}:{}", encounter ? "encounter" : "other",
+                            path.substr(slash == std::string_view::npos ? 0 : slash + 1), caller.line());
+    EventLog::Emit(bot, EventLog::EventType::Motion, text.c_str(), static_cast<std::uint32_t>(raw), held.count);
+    held = {caller.file_name(), caller.line(), now, 0};
+}
+
+bool Refuses(PlayerbotAI* botAI, Raw raw, std::string_view name, std::source_location caller)
+{
+    if (RefusesOrder(botAI, raw, name, caller))
         return true;
-    NoteMade(botAI, raw);
+    NoteMade(botAI, raw, caller);
     return false;
 }
 
-void NoteMade(PlayerbotAI* botAI, Raw raw)
+void NoteMade(PlayerbotAI* botAI, Raw raw, std::source_location caller)
 {
     // FP3: the AI's move or stop goes through; the fight's step leaves the bot to it (a stop for FOREIGN_STOP_MS)
     Store* const store = botAI ? botAI->steering.get() : nullptr;
+    if (IsWalk(raw))
+        MotionCompare::Asked(botAI, caller);
     if (!store || (!store->fightArmed && !store->place) || !IsWalk(raw) || store->fightPathing)
         return;
     store->fightRaw = true;
     store->fightRawMs = getMSTime();
+    MotionCompare::Stamped(botAI, caller);
 }
 
-bool RefusesOrder(PlayerbotAI* botAI, Raw raw, std::string_view name)
+bool RefusesOrder(PlayerbotAI* botAI, Raw raw, std::string_view name, std::source_location caller)
 {
     if (!botAI)
         return false;
@@ -6425,10 +6508,15 @@ bool RefusesOrder(PlayerbotAI* botAI, Raw raw, std::string_view name)
         return false;
     ++botAI->steering->refusedRaw;
     refusedRawAll.fetch_add(1, std::memory_order_relaxed);
+    if (EventLog::Wanted(EventLog::EventType::Motion))
+        HeldBackRow(botAI->GetBot(), *store, raw, caller);
     return true;
 }
 
-bool Refuses(Player* bot, Raw raw) { return bot && Refuses(GET_PLAYERBOT_AI(bot), raw); }
+bool Refuses(Player* bot, Raw raw, std::source_location caller)
+{
+    return bot && Refuses(GET_PLAYERBOT_AI(bot), raw, {}, caller);
+}
 
 void NoteOrder(PlayerbotAI* botAI, std::string_view name)
 {

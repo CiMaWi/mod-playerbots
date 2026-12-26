@@ -23,6 +23,7 @@
 #include "Corpse.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "EventWanted.h"
 #include "FleeRules.h"
 #include "G3D/Vector3.h"
 #include "GameObject.h"
@@ -799,7 +800,11 @@ bool MovementAction::IsMovingAllowed(WorldObject* target)
 void MovementAction::NoteHeldPlace(float x, float y)
 {
     LastMovement const& lastMove = AI_VALUE(LastMovement&, "last movement");
-    if (lastMove.lastMoveShort.GetExactDist2d(x, y) <= CONTACT_DISTANCE && bot->GetExactDist2d(x, y) > CONTACT_DISTANCE)
+    bool const held =
+        lastMove.lastMoveShort.GetExactDist2d(x, y) <= CONTACT_DISTANCE && bot->GetExactDist2d(x, y) > CONTACT_DISTANCE;
+    if (EventLog::Wanted(EventLog::EventType::Motion))
+        MotionCompare::HeldPlace(botAI, *bot, x, y, held);
+    if (held)
         Steering::NoteMade(botAI, WalkKind());
 }
 

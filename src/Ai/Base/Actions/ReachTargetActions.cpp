@@ -6,6 +6,7 @@
 
 #include "ReachTargetActions.h"
 #include "CombatRecord.h"
+#include "BotMotion.h"
 #include "Event.h"
 #include "HealRules.h"
 #include "LastMovementValue.h"
@@ -89,6 +90,7 @@ void StopReachPath(PlayerbotAI* botAI)
     if (std::hypot(end.x - store->fightPathX, end.y - store->fightPathY) >= sameEndYards)
         return;
     botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get().clear();
+    BotMotion::NoteStop(botAI, *bot, BotMotionRules::Owner::Layer, Steering::SourceValue(Steering::Source::Fight));
     bot->GetMotionMaster()->Clear(false);
     bot->StopMoving();
     // The layer's own stop: a foreign one would switch its rows off, the harmful areas' with them (FP3)

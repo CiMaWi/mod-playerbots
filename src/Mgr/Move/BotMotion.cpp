@@ -12,6 +12,7 @@
 #include "EventLog.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
+#include "ObjectDefines.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Timer.h"
@@ -45,12 +46,26 @@ Unit const* FindMover(Store const& store, Player const& bot)
     return base && store.mover == base->GetGUID().GetRawValue() ? base : nullptr;
 }
 
-BotMotionRules::Look TakeLook(Store const& store, Player const& bot)
+Store& Made(PlayerbotAI* botAI, Unit const& mover)
+{
+    if (!botAI->motion)
+        botAI->motion = std::make_unique<Store>();
+
+    Store& store = *botAI->motion;
+    store.mover = mover.GetGUID().GetRawValue();
+    store.mapId = mover.GetMapId();
+    store.instanceId = mover.GetInstanceId();
+    return store;
+}
+}  // namespace
+
+BotMotionRules::Look LookAt(Store const& store, Player const& bot)
 {
     BotMotionRules::Look look;
     Unit const* const mover = FindMover(store, bot);
     Unit const& stands = mover ? *mover : bot;
     look.place = {stands.GetPositionX(), stands.GetPositionY(), stands.GetPositionZ()};
+    look.otherMap = bot.GetMapId() != store.mapId || bot.GetInstanceId() != store.instanceId;
     // The bot left the vehicle: the numbers of another unit say nothing about the order
     if (!mover)
         return look;
@@ -61,9 +76,13 @@ BotMotionRules::Look TakeLook(Store const& store, Player const& bot)
     look.controlled = motion.GetOrderNumber(MOTION_SLOT_CONTROLLED);
     look.spline = mover->movespline->GetId();
     look.splineRuns = !mover->movespline->Finalized();
+    if (look.splineRuns)
+    {
+        G3D::Vector3 const end = mover->movespline->FinalDestination();
+        look.walks = mover->GetExactDist2d(end.x, end.y) > CONTACT_DISTANCE;
+    }
     return look;
 }
-}  // namespace
 
 void NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::Order const& order, std::string_view wrapper)
 {
@@ -78,21 +97,43 @@ void NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::Order con
     launch.spline = mover.movespline->GetId();
     launch.atMs = getMSTime();
 
-    if (!botAI->motion)
-        botAI->motion = std::make_unique<Store>();
-
-    Store& store = *botAI->motion;
-    store.mover = mover.GetGUID().GetRawValue();
+    Store& store = Made(botAI, mover);
     // The innermost action that runs; the record copies its name, since the action can be gone at the reading
     Action* const running = EventLog::currentSourceState.action;
     // Note reads the look for a stop alone
     BotMotionRules::Note(store.record, order, running ? std::string_view(running->getName()) : wrapper,
                          BotMotionRules::Answer::Made, BotMotionRules::Look{}, launch);
+    MotionCompare::Launched(botAI);
+}
+
+void NoteGlide(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Order const& order)
+{
+    if (!botAI)
+        return;
+
+    BotMotionRules::Launch const launch{0, bot.movespline->GetId(), getMSTime()};
+    BotMotionRules::Note(Made(botAI, bot).record, order, {}, BotMotionRules::Answer::Made, BotMotionRules::Look{},
+                         launch);
+}
+
+void NoteStop(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Owner owner, std::uint8_t source)
+{
+    // The stop is the bot's own: an order of its vehicle goes on
+    if (!botAI || !botAI->motion || botAI->motion->mover != bot.GetGUID().GetRawValue())
+        return;
+
+    Store& store = *botAI->motion;
+    BotMotionRules::Order stop;
+    stop.word = BotMotionRules::Word::Stop;
+    stop.owner = owner;
+    stop.source = source;
+    BotMotionRules::Note(store.record, stop, {}, BotMotionRules::Answer::Made, LookAt(store, bot),
+                         BotMotionRules::Launch{});
 }
 
 void Update(Store& store, Player const& bot)
 {
     if (store.record.end == BotMotionRules::End::Runs)
-        store.record.end = BotMotionRules::EndOf(store.record, TakeLook(store, bot));
+        BotMotionRules::Settle(store.record, LookAt(store, bot));
 }
 }  // namespace BotMotion

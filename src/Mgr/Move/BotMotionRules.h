@@ -57,6 +57,9 @@ enum class Mutant : std::uint8_t
     HideHoldsOrder,
     StoppedStillRuns,
     RepeatKeepsLowerOwner,
+    BareNeverReplaced,
+    MapIgnored,
+    StopLasts,
     Count
 };
 
@@ -155,6 +158,8 @@ struct Look
     std::uint32_t controlled = 0;  // the number in the controlled slot
     std::uint32_t spline = 0;
     bool splineRuns = false;
+    bool walks = false;     // ... and leads on from where the unit stands; a turn's does not
+    bool otherMap = false;  // the bot left the map of the order: its place there says nothing
     Place place;
     LayerHold layer = LayerHold::None;
 };
@@ -240,8 +245,12 @@ inline End EndOf(MoveRecord const& record, Look const& look)
         return End::Runs;
     if (record.order && holder)
         return End::Replaced;
-    if (AtTarget(record.asked, look.place) || Wrong(Mutant::EndIsArrival))
+    if ((AtTarget(record.asked, look.place) && (!look.otherMap || Wrong(Mutant::MapIgnored))) ||
+        Wrong(Mutant::EndIsArrival))
         return End::Arrived;
+    // A bare spline has no slot of its own: any order or spline that moves the bot after it took its place
+    if (!record.order && (look.slot || look.splineRuns) && !Wrong(Mutant::BareNeverReplaced))
+        return End::Replaced;
     if (record.stopOwner != Owner::None || Wrong(Mutant::StopToLastOwner))
         return End::Stopped;
     return End::EndedShort;
@@ -260,6 +269,17 @@ inline bool SameOrder(Order const& one, Order const& other)
 inline bool WasStopped(MoveRecord const& record)
 {
     return record.stopOwner != Owner::None && !Wrong(Mutant::StoppedStillRuns);
+}
+
+// The door's look at each update: how the order stands. A stop ends the spline alone and the core's point movement
+// starts a new one, so an order that walks again is not stopped any more
+inline void Settle(MoveRecord& record, Look const& look)
+{
+    record.end = EndOf(record, look);
+    if (record.end != End::Runs || !record.order || !look.walks || !OwnRuns(record, look) || Wrong(Mutant::StopLasts))
+        return;
+    record.stopOwner = Owner::None;
+    record.stopSource = 0;
 }
 
 inline bool StillRuns(MoveRecord const& record, Order const& order, Look const& look)
