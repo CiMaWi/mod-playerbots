@@ -434,7 +434,8 @@ void CheckRoomRules()
           STAYS);
     rules("an owned one its quest counts, the units beyond too",
           {.ownedQuestItem = true, .questWants = true, .questItem = true, .bookOrQuest = true, .bound = true}, STAYS);
-    rules("a material a quest counts", {.ownedQuestItem = true, .questWants = true, .priced = true}, ORDINARY);
+    rules("a material a quest counts: sold beyond its count, never destroyed",
+          {.ownedQuestItem = true, .questWants = true, .priced = true}, SOLD_ONLY);
     rules("a quest starter", {.startsQuest = true, .questItem = true, .priced = true}, STAYS);
     rules("a quest-bound item of no quest (Gnoll Paw)", {.questItem = true, .bookOrQuest = true, .bound = true},
           ORDINARY);
@@ -449,6 +450,12 @@ void CheckRoomRules()
     rules("a potion of a strength vendors know", {.usable = true, .potionEach = 5000}, {.spareWorth = 5000});
     rules("a bound one", {.bound = true, .usable = true, .potionEach = 5000}, STAYS);
     rules("a potion no ordinary one matches", {.usable = true}, SOLD_ONLY);
+    rules("what a vendor sells and never buys back (arrows, spices)", {.vendorSells = true}, SOLD_ONLY);
+    rules("a mount a vendor sells", {.vendorSells = true, .bound = true}, SOLD_ONLY);
+    rules("a looted mount no vendor has", {.bound = true}, STAYS);
+    rules("what a vendor sells and buys back", {.priced = true, .vendorSells = true}, ORDINARY);
+    rules("a quest item of no quest a vendor sells", {.questItem = true, .bookOrQuest = true, .vendorSells = true},
+          ORDINARY);
     rules("a priced potion", {.priced = true, .usable = true, .potionEach = 5000}, ORDINARY);
 
     // Conjured things (CN.37, CN.56)
