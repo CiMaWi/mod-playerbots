@@ -162,7 +162,11 @@ std::optional<uint32> WorldTravel::WorthOfLoot(ItemAnswer::LiveReader& reader, u
 uint32 WorldTravel::WorthOfUnits(ItemAnswer::LiveReader& reader, uint32 itemId, int32 property, uint32 count,
                                  bool mailed)
 {
-    ItemAnswer::Reading const reading = reader.Read({itemId, property});
+    // Read with the units it would then hold: no listing is offered for a thing it holds none of. A mailed unit is held
+    // already, unless the mail's counts miss it (a suffixed item)
+    ItemAnswer::Reading reading = reader.Read({itemId, property}, mailed ? 0 : count);
+    if (mailed && reading.held.mail < count)
+        reading = reader.Read({itemId, property}, count - reading.held.mail);
     ItemAnswer::Input in = reading.AsInput();
     if (mailed)
         in.held.mail -= std::min(in.held.mail, count);
