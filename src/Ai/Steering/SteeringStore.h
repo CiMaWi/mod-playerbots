@@ -225,6 +225,9 @@ struct Store
     std::uint32_t fightSightMs = 0;
     FightPlaceRules::Why fightWhy = FightPlaceRules::Why::Ended;
     std::uint64_t fightWhyAnchor = 0;
+    // AX16: the rows' bits: on at the last step and since, and held by an entry of that step
+    std::uint8_t fightStepped = 0;
+    std::uint8_t fightHeld = 0;
     // AX5: the why last written as a `Steer fight` row (none since the source armed)
     std::optional<FightPlaceRules::Why> fightToldWhy;
     // AU60a: when the cast check last refused an interrupt of the bot's because the bot stood closer than the spell's
@@ -237,6 +240,9 @@ struct Store
     // stop of the layer's was stopped by other code)
     bool fightPath = false;
     bool fightPathing = false;
+    // AX16: the path leads to the place's or the back row's point; when such a point was last sought (0: never)
+    bool fightRowPath = false;
+    std::uint32_t fightRowWayMs = 0;
     float fightPathX = 0.0f;
     float fightPathY = 0.0f;
     std::uint8_t fightForeignType = 0;

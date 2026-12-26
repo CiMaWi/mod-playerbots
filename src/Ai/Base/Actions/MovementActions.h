@@ -54,9 +54,12 @@ public:
     virtual Steering::Raw WalkKind() const { return Steering::Raw::Order; }
 
 protected:
-    // FP2: in a fight, switches the row on (anchor 0 keeps the reach's) instead of a move; false outside a fight and
-    // where the layer orders nothing (Steering's cannot-order facts), and the caller moves as before
-    bool GrantFightRow(Steering::FightRow row, std::uint64_t anchorId);
+    // FP2: in a fight, switches the row on (anchor 0 keeps the reach's) instead of a move; nothing outside a fight and
+    // where the layer orders nothing (Steering's cannot-order facts), and the caller moves as before. Else the action's
+    // answer (AX16): false when the last step moved nothing for the row and no path to its point begins
+    std::optional<bool> GrantFightRow(Steering::FightRow row, std::uint64_t anchorId);
+    // AX16: a path to a point that satisfies the place or the back row
+    bool PathForFightRow(Steering::FightRow row);
     // The layer runs the bot's fight and can order it
     bool FightLayerOrders() const;
     bool granted = false;

@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -282,12 +283,21 @@ void EndFight(PlayerbotAI* botAI);
 // breaks at once (FightWalkFirst)
 bool FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorId = 0, float reach = 0.0f,
                 bool melee = false, bool beyond = false);
-// FP4: the last step with the reach row on for `anchorId` left the approach to the action's path (Why Path or
-// CannotOrder). False before such a step ran: the action waits one step
+// AX16 (FP4): who moves the bot for this row by the last step (FightPlaceRules::MoverOf); the layer before a step ran.
+// `anchorId`: the reach row's. O(entries)
+FightPlaceRules::Mover FightMover(PlayerbotAI* botAI, FightRow row, std::uint64_t anchorId = 0);
+// FP4: the last step with the reach row on for `anchorId` left the approach to the action's path
 bool FightWantsPath(PlayerbotAI* botAI, std::uint64_t anchorId);
+// AX16: a point that satisfies the place or the back row, for a path: the place's centre, or a point beyond the enemy's
+// reach (RingPick). `reachable`: a path leads there and it sees `target`, 0 for any. False: none, or sought less than
+// ROW_WAY_MS ago
+bool FightRowPoint(PlayerbotAI* botAI, FightRow row,
+                   std::function<bool(SteeringRules::Point at, std::uint64_t target)> const& reachable,
+                   SteeringRules::Point& out);
 // FP4 (CF13f): the action orders that path now (`on`: its move stamps no foreign stop), or has ordered it (`moved`):
 // the move it started is Fight's own while it runs to its end, so the step does not count it as another code's (FP3)
-void FightPathOrdering(PlayerbotAI* botAI, bool on, bool moved = false);
+// `forRow`: it leads to a point of FightRowPoint, so the layer's rows wait until it ends
+void FightPathOrdering(PlayerbotAI* botAI, bool on, bool moved = false, bool forRow = false);
 // FP4 (CF13f): SeesToAct with a memo: asked of the engine at most every SIGHT_RECHECK_MS for each of the last two
 // units asked (the reach triggers and actions: an enemy, a patient). True with no layer
 bool Sees(PlayerbotAI* botAI, Unit* unit);

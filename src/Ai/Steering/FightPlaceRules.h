@@ -121,8 +121,11 @@ constexpr std::size_t REACH_SAMPLES = 1 + 6 + 12 + 18;
 constexpr float GLOBAL_SECONDS = 1.5f;          // the longest global cooldown: a step goes on so much longer at most
 constexpr std::uint32_t KITE_WATCH_MS = 10000;  // AU60d: a step's outcome is watched this long after it began
 constexpr std::uint32_t NEVER_MS = std::numeric_limits<std::uint32_t>::max();  // a "since" of what never happened
-constexpr float NO_END_SECONDS = 1.0e6f;  // AU60c: what remains of a slow without end
-constexpr float RUN_SPEED = 7.0f;         // yd/s
+constexpr float NO_END_SECONDS = 1.0e6f;    // AU60c: what remains of a slow without end
+constexpr float RUN_SPEED = 7.0f;           // yd/s
+constexpr std::size_t RING_POINTS = 8;      // AX16: the points round an enemy that a way out of its reach is sought to
+constexpr float RING_YARDS = 2.0f;          // ... this far beyond that reach
+constexpr std::uint32_t ROW_WAY_MS = 3000;  // ... sought at most this often
 constexpr float PI = 3.14159265f;
 
 // VP2: harmful areas on a path. The wait: players' ground spells mostly last 8 s, so most are over by then; what lasts
@@ -204,7 +207,9 @@ enum class Mutant : std::uint8_t
     PlaceAsksEachStep,       // VP16: the healer's sight of it is asked in each step
     ReachWhileHidden,        // VP17: behind cover the reach, the place or the path calls the bot out
     HoldsWhileHidden,        // VP17: ... and a cast refused on the way there stops it in the caster's sight
-    StepOutStaysStruck       // VP18b: a bot that steps out for a control begins no step back
+    StepOutStaysStruck,      // VP18b: a bot that steps out for a control begins no step back
+    AlwaysServed,            // AX16: every grant counts as served
+    RingIgnoresReach         // AX16: the way out of an enemy's reach may end outside the bot's own
 };
 
 inline Mutant mutant = Mutant::None;
@@ -254,6 +259,8 @@ struct Facts
     bool targetInSight = true;
     bool heightOutOfReach = false;
     bool straightHasNoFloor = false;
+    // AX16: a path to the place's or the back row's point runs: it has the bot as an approach's path does
+    bool rowPath = false;
     // VP2: the next WAY_SECONDS of the path that runs for Fight, the bot's own point first; none while none runs
     std::array<Point, WAY_MAX> way{};
     std::size_t wayCount = 0;
@@ -407,6 +414,79 @@ constexpr char const* WhyRowSource(Why why)
 
 constexpr std::string_view WhyWord(Why why) { return std::string_view(WhyRowSource(why)).substr(6); }
 
+// AX16: who moves the bot for a row an action switched on
+enum class Mover : std::uint8_t
+{
+    Layer,  // the row is served, or no step has judged it yet
+    Path,   // the action orders a path
+    Nobody  // the row moves nothing: other rows of the action's engine go on
+};
+
+// What the last step did with a row
+struct RowStep
+{
+    bool ran = false;      // a step ran since the row went on
+    Why why = Why::Ended;  // that step's
+    bool held = false;     // it had an entry for the row
+    bool closed = false;   // ... which is broken, without progress for SteeringRules::NO_PROGRESS_MS
+    bool casting = false;  // the bot's own cast holds it
+};
+
+// The reach row (`approach`) gives far and hidden targets to its action's path (FP4). The place and the back row leave
+// those to it, and ask for a path of their own only where the ground refuses every direction that gains. A reach the
+// layer walks to and does not get to stays its own: a path would lead through the keep-outs that close the way
+inline Mover MoverOf(bool approach, RowStep const& step)
+{
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::AlwaysServed)
+        return Mover::Layer;
+#endif
+    if (!step.ran)
+        return Mover::Layer;
+    if (approach)
+        return step.why == Why::Path || step.why == Why::CannotOrder ? Mover::Path : Mover::Layer;
+    if (step.why != Why::Entries || !step.held)
+        return Mover::Nobody;
+    return step.closed && !step.casting ? Mover::Path : Mover::Layer;
+}
+
+// AX16: the back row's point where the layer finds no way: the nearest reachable of RING_POINTS round the enemy, beyond
+// its strike reach and within the bot's own of its target. The first lies on the bot's side, the others follow by turns
+// to its left and right, so they come nearest first. `reachable`: bool(Point), a path search
+template <class Reachable>
+bool RingPick(Point bot, Point enemy, float enemyReach, Point target, float reach, Reachable const& reachable,
+              Point& out)
+{
+    Point const side = SteeringRules::Sub(bot, enemy);
+    float const first = std::atan2(side.y, side.x);
+    float const yards = enemyReach + RING_YARDS;
+    for (std::size_t i = 0; i < RING_POINTS; ++i)
+    {
+        float const turn = SteeringRules::TWO_PI / static_cast<float>(RING_POINTS) * static_cast<float>((i + 1) / 2);
+        float const angle = first + (i % 2 ? turn : -turn);
+        Point const at{enemy.x + yards * std::cos(angle), enemy.y + yards * std::sin(angle)};
+        bool inReach = SteeringRules::Length(SteeringRules::Sub(at, target)) <= reach;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+        inReach = inReach || mutant == Mutant::RingIgnoresReach;
+#endif
+        if (!inReach || !reachable(at))
+            continue;
+        out = at;
+        return true;
+    }
+    return false;
+}
+
+// The flat yards between the centres that give `distance` between the bodies in 3D at a height difference of `dz`, less
+// a margin: the engine tests with a strict bound. A height the distance cannot bridge gives the margin alone, which the
+// step's height test sends to the path (FP4)
+inline float FlatReach(float distance, float bodies, float dz, float margin)
+{
+    float const reach = distance + bodies;
+    float const flat2 = reach * reach - dz * dz;
+    return std::max((flat2 > 0.0f ? std::sqrt(flat2) : 0.0f) - margin, margin);
+}
+
 struct Result
 {
     Why why = Why::Ended;
@@ -542,6 +622,15 @@ inline void PlaceDisc(float reach, float& out, float& radius)
 #endif
 }
 
+// The disc's centre
+inline Point PlaceCentre(Facts const& f, Unit const& target, float& radius)
+{
+    float const angle = PlaceAngle(f, target);
+    float out = 0.0f;
+    PlaceDisc(f.reach, out, radius);
+    return {target.x + out * std::cos(angle), target.y + out * std::sin(angle)};
+}
+
 // The last look at whether the healer would lose the bot at its place (positioning VP16)
 struct HealerLook
 {
@@ -559,10 +648,8 @@ bool PlaceLosesHealer(Facts const& f, Unit const& target, HealerLook& look, Asks
 {
     if (f.role != Role::Melee)
         return false;
-    float const angle = PlaceAngle(f, target);
-    float out = 0.0f, radius = 0.0f;
-    PlaceDisc(f.reach, out, radius);
-    Point const centre{target.x + out * std::cos(angle), target.y + out * std::sin(angle)};
+    float radius = 0.0f;
+    Point const centre = PlaceCentre(f, target, radius);
     if (SteeringRules::Length(SteeringRules::Sub(Point{f.x, f.y}, centre)) <= radius + PLACE_SLACK_YARDS)
         return false;
     bool due = look.targetId != target.id || f.nowMs - look.atMs >= SteeringRules::SIGHT_RECHECK_MS;
@@ -589,9 +676,8 @@ inline bool PlaceOn(Facts const& f, Unit const& target, Memory& m)
         return false;
     m.resting = false;
     float const angle = PlaceAngle(f, target);
-    float out = 0.0f, radius = 0.0f;
-    PlaceDisc(f.reach, out, radius);
-    Point const centre{target.x + out * std::cos(angle), target.y + out * std::sin(angle)};
+    float radius = 0.0f;
+    Point const centre = PlaceCentre(f, target, radius);
     if (SteeringRules::Length(SteeringRules::Sub(Point{f.x, f.y}, centre)) <= radius + PLACE_SLACK_YARDS)
     {
         m.trying = false;
@@ -1417,8 +1503,8 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     {
         // FP4: the far approach stays a path
         float const yards = target ? Length(Sub(Point{target->x, target->y}, bot)) : 0.0f;
-        path =
-            !hides && (!target || yards > FAR_YARDS || !f.targetInSight || f.heightOutOfReach || f.straightHasNoFloor);
+        path = !hides && (f.rowPath || !target || yards > FAR_YARDS || !f.targetInSight || f.heightOutOfReach ||
+                          f.straightHasNoFloor);
         r.inReach = target && !path && yards <= f.reach;
     }
 #ifdef FIGHT_PLACE_RULES_MUTANTS

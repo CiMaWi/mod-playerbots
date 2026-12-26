@@ -3058,8 +3058,98 @@ void PathTrips()
     Check(11, steps > 5 && steps < 20, "a crossing that gets nowhere ends, and the bot leaves the area");
 }
 
+// AX16: who moves the bot for a row, for each why and for a way that is closed
+void GrantServed()
+{
+    currentCase = "grant-served";
+    FP::RowStep step;
+    Check(0, FP::MoverOf(false, step) == FP::Mover::Layer, "the first grant waits for a step");
+    step.ran = true;
+    step.held = true;
+    step.why = FP::Why::Entries;
+    Check(0, FP::MoverOf(false, step) == FP::Mover::Layer, "a row the step holds is served");
+    step.closed = true;
+    Check(0, FP::MoverOf(false, step) == FP::Mover::Path, "a held row without progress asks for a path");
+    Check(0, FP::MoverOf(true, step) == FP::Mover::Layer, "a reach whose way is closed gets no path through keep-outs");
+    step.casting = true;
+    Check(0, FP::MoverOf(false, step) == FP::Mover::Layer, "no path breaks a cast");
+    step = FP::RowStep{};
+    step.ran = true;
+    for (FP::Why const why : {FP::Why::Entries, FP::Why::Ended, FP::Why::CannotOrder, FP::Why::Path,
+                              FP::Why::ForeignMove, FP::Why::ForeignStop})
+    {
+        step.why = why;
+        Check(0, FP::MoverOf(false, step) == FP::Mover::Nobody, "a row the step has no entry for is not served");
+        bool const path = why == FP::Why::Path || why == FP::Why::CannotOrder;
+        Check(0, (FP::MoverOf(true, step) == FP::Mover::Path) == path, "the reach action orders the approach's path");
+    }
+
+    // The path to a row's point runs: the step leaves the bot to it, and an area still goes first
+    Fight w = Base(FP::Role::Ranged, 30.0f, 3.0f, 0.0f);
+    w.f.enemyId = 1;
+    w.f.enemyReach = 10.0f;
+    w.f.enemyCasts = true;
+    StepOut s;
+    Step(w, s, false);
+    Check(0, s.r.why == FP::Why::Entries && Find(s, Rank::FightBack, SR::Kind::FartherThan) >= 0, "the back row is on");
+    w.f.rowPath = true;
+    Step(w, s, false);
+    Check(0, s.r.why == FP::Why::Path && s.r.count == 0, "a row's path has the bot while it runs");
+    PutArea(w, 3.0f, 0.0f, 5.0f, 100.0f);
+    Step(w, s, false);
+    Check(0, s.r.pathYields && Find(s, Rank::FightDanger, SR::Kind::FartherThan) >= 0, "a harmful area goes first");
+}
+
+// AX16: the point round the enemy, with a wall on one side
+void RingPicks()
+{
+    currentCase = "ring-picks";
+    Fight w = Base(FP::Role::Ranged, 30.0f, 3.0f, 0.0f);
+    w.wall = true;
+    w.wallA = {5.0f, -20.0f};
+    w.wallB = {5.0f, 2.5f};
+    SR::Point const bot{w.f.x, w.f.y};
+    int asked = 0;
+    auto const walks = [&](SR::Point at)
+    {
+        ++asked;
+        SR::Point const way = SR::Sub(at, bot);
+        float const yards = SR::Length(way);
+        return SR::Passes(GroundOf(w, std::atan2(way.y, way.x), yards), yards);
+    };
+    float const half = 12.0f * std::sqrt(0.5f);
+    SR::Point at;
+    Check(0,
+          FP::RingPick(bot, {0.0f, 0.0f}, 10.0f, {0.0f, 0.0f}, 30.0f, walks, at) && std::fabs(at.x - half) < 0.01f &&
+              std::fabs(at.y - half) < 0.01f && asked == 2,
+          "the nearest point the wall leaves open");
+    // Its target stands to the south, so the point to the north is out of its own reach
+    Check(0,
+          FP::RingPick(bot, {0.0f, 0.0f}, 10.0f, {0.0f, -10.0f}, 18.0f, walks, at) && std::fabs(at.x) < 0.01f &&
+              std::fabs(at.y + 12.0f) < 0.01f,
+          "the point lies within the bot's own reach");
+    asked = 0;
+    Check(0, !FP::RingPick(bot, {0.0f, 0.0f}, 10.0f, {0.0f, 0.0f}, 11.0f, walks, at) && !asked,
+          "no point in its own reach: no path search, and none found");
+    Check(0,
+          !FP::RingPick(
+              bot, {0.0f, 0.0f}, 10.0f, {0.0f, 0.0f}, 30.0f, [](SR::Point) { return false; }, at),
+          "no reachable point: none found");
+}
+
+void FlatReaches()
+{
+    currentCase = "flat-reach";
+    Check(0, std::fabs(FP::FlatReach(28.5f, 19.0f, 0.0f, 0.45f) - 47.05f) < 0.001f, "a reach adds both bodies");
+    Check(0, std::fabs(FP::FlatReach(4.0f, 1.0f, 3.0f, 0.5f) - 3.5f) < 0.001f, "a height shortens it");
+    Check(0, FP::FlatReach(4.0f, 1.0f, 6.0f, 0.5f) == 0.5f, "a height it cannot bridge leaves the margin");
+}
+
 void HandMade()
 {
+    GrantServed();
+    RingPicks();
+    FlatReaches();
     ForeignMoves();
     KeepLow();
     CastHolds();
@@ -3101,7 +3191,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 62> MUTANTS{{
+constexpr std::array<MutantRow, 64> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -3164,6 +3254,8 @@ constexpr std::array<MutantRow, 62> MUTANTS{{
     {FP::Mutant::PlaceForgetsHealer, "goes behind the target out of its healer's sight", 0},
     {FP::Mutant::PlaceNeedsHealer, "leaves the place though the healer does not see it anyway", 0},
     {FP::Mutant::PlaceAsksEachStep, "asks for the healer's sight in each step", 0},
+    {FP::Mutant::AlwaysServed, "counts every grant as served", 0},
+    {FP::Mutant::RingIgnoresReach, "leaves the enemy's reach out of its own", 0},
 }};
 
 void Mutants()

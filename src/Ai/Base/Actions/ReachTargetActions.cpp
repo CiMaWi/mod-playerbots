@@ -29,11 +29,8 @@ namespace
 // margin alone, which the step's height test sends to the path (FP4)
 float FlatReach(Player* bot, Unit* anchor, float distance)
 {
-    float const reach = distance + bot->GetCombatReach() + anchor->GetCombatReach();
-    float const dz = bot->GetPositionZ() - anchor->GetPositionZ();
-    float const flat2 = reach * reach - dz * dz;
-    float const flat = flat2 > 0.0f ? std::sqrt(flat2) : 0.0f;
-    return std::max(flat - sPlayerbotAIConfig.ContactDistance, sPlayerbotAIConfig.ContactDistance);
+    return FightPlaceRules::FlatReach(distance, bot->GetCombatReach() + anchor->GetCombatReach(),
+                                      bot->GetPositionZ() - anchor->GetPositionZ(), sPlayerbotAIConfig.ContactDistance);
 }
 
 // CF.326 (casttrace): PlayerbotAI::CanMove's first refusal, in its order
