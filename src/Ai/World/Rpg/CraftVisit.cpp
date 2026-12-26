@@ -480,6 +480,15 @@ VisitTurn StartCast(PlayerbotAI* botAI, Player* bot, CraftVisitData& visit)
     Item* target = nullptr;
     if (std::optional<VisitEnd> const end = CheckCast(bot, visit, target))
         return VisitTurn{VisitNext::End, *end};
+    // The real spell, as a player casts it; a nocast test bot starts none (TestConstraints::CastsOnItsOwn). An own
+    // fire is lit first (WR15), once the recipe's own checks pass; a scroll's recipe casts its enchant spell (WPC35b)
+    uint32 const spell = visit.fire ? visit.fire : Recipes::CastSpell(visit.spell);
+    // The global cooldown of the bot's cast just before (a buff, a travel form) is waited out: the core refuses the
+    // craft during it (SPELL_FAILED_NOT_READY). Not on the settle's clock, since a bot may have several buffs to renew;
+    // the visit's own deadline bounds it
+    if (SpellInfo const* const info = sSpellMgr->GetSpellInfo(spell);
+        info && bot->GetSpellHistory()->HasGlobalCooldown(info))
+        return VisitTurn{VisitNext::Pending};
     if (!SettledForCast(botAI, bot))
     {
         // The settle runs on the cast's clock (castBoundMs 0: none runs) for one step at most; then the cast goes
@@ -498,9 +507,6 @@ VisitTurn StartCast(PlayerbotAI* botAI, Player* bot, CraftVisitData& visit)
                  static_cast<uint32>(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()));
     }
 
-    // The real spell, as a player casts it; a nocast test bot starts none (TestConstraints::CastsOnItsOwn). An own
-    // fire is lit first (WR15), once the recipe's own checks pass; a scroll's recipe casts its enchant spell (WPC35b)
-    uint32 const spell = visit.fire ? visit.fire : Recipes::CastSpell(visit.spell);
     if (!botAI->CastSpell(spell, bot, visit.fire ? nullptr : target))
     {
         ++visit.refused;
