@@ -508,6 +508,14 @@ void DungeonRunMgr::NoteStartRefused(uint32 asker, std::string_view word, uint32
     EmitRow(asker, DungeonMap(asker), "start_refused " + std::string(word), 0, waited);
 }
 
+bool DungeonRunMgr::AwaitsRestore(uint32 asker) const
+{
+    if (!_started)
+        return true;
+    Book::Run const* run = _book.Find(asker);
+    return run && run->state == State::Restoring;
+}
+
 void DungeonRunMgr::NotePurposeEnded(uint32 asker)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("DungeonRunMgr::NotePurposeEnded");

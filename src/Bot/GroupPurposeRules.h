@@ -597,6 +597,26 @@ inline uint32_t RunSeconds(Kind kind, uint32_t dungeonSeconds)
     return kind == Kind::Dungeon ? dungeonSeconds : kind == Kind::Objective ? OBJECTIVE_RUN_SECONDS : 0;
 }
 
+// Dungeons-4 WJ25: the deadline of a purpose whose run resumed after a server stop. The stop does not count: what the
+// run had left at the stop starts again now, at least RESUMED_LEAST_SECONDS
+constexpr uint32_t RESUMED_LEAST_SECONDS = 60;
+inline uint32_t ResumedDeadline(uint32_t now, uint32_t runSeconds, uint32_t elapsedSeconds)
+{
+    uint32_t const left = elapsedSeconds < runSeconds ? runSeconds - elapsedSeconds : 0;
+    return now + std::max(left, RESUMED_LEAST_SECONDS);
+}
+
+// Dungeons-4 WJ25: a due purpose ends now, unless its saved run is still to be restored (a deadline is wall clock and
+// passes during a stop) or a person's party makes it wait
+inline bool EndsAtDeadline(bool awaitsRestore, bool personWaits) { return !awaitsRestore && !personWaits; }
+
+// Dungeons-4 WJ25: the deadline of a purpose held until its members are out (leaveSeconds, the hold's bound): one
+// that has passed would end it under them in the next pass
+inline uint32_t HeldDeadline(uint32_t now, uint32_t deadline, uint32_t leaveSeconds)
+{
+    return deadline > now ? deadline : now + leaveSeconds;
+}
+
 // The members a party still needs to go on: more than half of what it set out with
 constexpr uint32_t LeastMembers(uint32_t party) { return party / 2 + 1; }
 
@@ -910,6 +930,17 @@ public:
     // Dungeons-4 WJ1b: a member of the all-in party is outside again before the run began: back to SET_OUT_STEP, the
     // one step that takes it in (GoesIn). The deadline stays. False when the asker has none or its party is not all in
     bool StepOut(uint32_t asker) { return Advance(asker, ALL_IN_STEP, SET_OUT_STEP); }
+
+    // Dungeons-4 WJ25: a new deadline for a live purpose (a resumed run, a held end). False for a purpose without one
+    bool SetDeadline(uint32_t asker, uint32_t deadline)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || !HasDeadline(it->second.kind) || !deadline)
+            return false;
+
+        it->second.deadline = deadline;
+        return true;
+    }
 
     // Dungeons WD6b: the driver started the all-in party's run, RUN_STEP; once per purpose. False when the asker has
     // none or its party is not all in. Dungeons-2 WE5: the run's own deadline counts from here (the start row), not

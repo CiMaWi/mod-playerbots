@@ -593,7 +593,9 @@ void GroupPurposeMgr::Update(uint32 diff)
     for (uint32 const asker : _book.Due(Now()))
     {
         auto const party = _personParties.find(_book.ByAsker(asker)->group);
-        if (party == _personParties.end() || !DungeonCompanyRules::DeadlineWaits(party->second.watch))
+        bool const personWaits =
+            party != _personParties.end() && DungeonCompanyRules::DeadlineWaits(party->second.watch);
+        if (GroupPurposeRules::EndsAtDeadline(DungeonRunMgr::Instance().AwaitsRestore(asker), personWaits))
             EndPurpose(asker, EndReason::Deadline, 0, true);
     }
 }
@@ -1986,6 +1988,25 @@ bool GroupPurposeMgr::NoteRunStarted(uint32 asker)
     return true;
 }
 
+void GroupPurposeMgr::NoteRunResumed(uint32 asker, uint32 elapsedSeconds)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::NoteRunResumed");
+    Purpose const* purpose = _book.ByAsker(asker);
+    if (!purpose)
+        return;
+
+    uint32 const now = Now();
+    uint32 const runSeconds =
+        GroupPurposeRules::RunSeconds(purpose->kind, sPlayerbotAIConfig.Assembly.DungeonRunSeconds);
+    if (!_book.SetDeadline(asker, GroupPurposeRules::ResumedDeadline(now, runSeconds, elapsedSeconds)))
+        return;
+
+    Save(*purpose);
+    Publish();
+    LOG_INFO("playerbots", "Group purpose: the run of {} (group {}) goes on after a stop, {} s to its deadline",
+             NameOf(asker), purpose->group, GroupPurposeRules::SecondsLeft(*purpose, now));
+}
+
 bool GroupPurposeMgr::NoteStartRefused(uint32 asker, GroupPurposeRules::StartWord word)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::NoteStartRefused");
@@ -2016,6 +2037,15 @@ bool GroupPurposeMgr::HoldRunEnd(uint32 asker, EndReason reason)
     Purpose const* purpose = _book.ByAsker(asker);
     if (!purpose || reason == EndReason::None || !_heldEnds.emplace(asker, HeldEnd{reason, Now()}).second)
         return false;
+    // Dungeons-4 WJ25: a deadline passed over a stop must not end the purpose under the members walking out
+    uint32 const now = Now();
+    uint32 const deadline =
+        GroupPurposeRules::HeldDeadline(now, purpose->deadline, sPlayerbotAIConfig.Assembly.DungeonLeaveSeconds);
+    if (deadline != purpose->deadline && _book.SetDeadline(asker, deadline))
+    {
+        Save(*purpose);
+        Publish();
+    }
     LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) has no run left, ends {}, held until all are out",
              KindWord(purpose->kind), NameOf(asker), purpose->group, EndWord(reason));
     if (_personParties.count(purpose->group))

@@ -148,6 +148,9 @@ public:
     // (step GroupPurposeRules::ALL_IN_STEP, which the once-a-second pass sets); RUN_STEP, saved and published, once.
     // False when the asker's party is not all in
     bool NoteRunStarted(uint32 asker);
+    // World thread (mod-dungeon-clear, dungeons-4 WJ25): the driver resumed the asker's run after a server stop,
+    // `elapsedSeconds` into it: the deadline is what the run had left (ResumedDeadline), saved and published
+    void NoteRunResumed(uint32 asker, uint32 elapsedSeconds);
     // World thread (groups-3 GC14, mod-dungeon-clear): the driver of the dungeon party of `group` cannot go on by
     // itself (a refused start, a door it cannot open): the party's speaker says so to its person. The caller calls it
     // once per occasion; nothing without a person

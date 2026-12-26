@@ -174,6 +174,7 @@ void BookRules()
     // Questing (WS13a): a Ready party with no deadline, never due; nothing else is admitted for it
     Purpose quest = Make(30, 40, 0);
     quest.kind = Kind::Questing;
+    quest.state = State::Ready;
     quest.state = InitialState(40, Kind::Questing);
     Purpose lone = quest;
     lone.asker = 31;
@@ -935,6 +936,61 @@ void HeldEndOrders()
           "held: alive outside, or dead with the corpse outside, is out");
 }
 
+// Dungeons-4 WJ25: a deadline that passed during a stop. The saved run's purpose waits for the restore and then has the
+// time it had left; one without a saved run ends once the runs are read; a failed restore ends it by its held end
+void ResumeRules()
+{
+    uint32_t const run = 3600;
+    uint32_t const leave = 900;
+    uint32_t const later = 100000;
+    Check(ResumedDeadline(later, run, 600) == later + 3000, "resume: the time that was left");
+    Check(ResumedDeadline(later, run, 3590) == later + 60 && ResumedDeadline(later, run, run) == later + 60 &&
+              ResumedDeadline(later, run, 9000) == later + 60,
+          "resume: at least 60 s");
+    Check(EndsAtDeadline(false, false) && !EndsAtDeadline(true, false) && !EndsAtDeadline(false, true),
+          "resume: a due purpose ends unless its restore or its person holds it");
+    Check(HeldDeadline(later, later - 1, leave) == later + leave &&
+              HeldDeadline(later, later, leave) == later + leave && HeldDeadline(later, later + 1, leave) == later + 1,
+          "resume: a held end moves a passed deadline only");
+
+    for (bool const saved : {true, false})
+    {
+        Book book;
+        Purpose party = Make(2, 20, 5000);
+        party.kind = Kind::Dungeon;
+        party.state = State::Ready;
+        party.step = RUN_STEP;
+        Check(book.Admit(party) == Book::Result::Ok, "resume: the stored party of a run");
+        auto const ends = [&](bool read, bool restoring)
+        {
+            std::vector<uint32_t> due;
+            for (uint32_t const asker : book.Due(later))
+                if (EndsAtDeadline(!read || restoring, false))
+                    due.push_back(asker);
+            return due.size();
+        };
+        Check(ends(false, false) == 0, "resume: nothing ends before the saved runs are read");
+        Check(ends(true, saved) == (saved ? 0 : 1), "resume: only a saved run holds its purpose");
+        if (!saved)
+            continue;
+        Check(book.SetDeadline(2, ResumedDeadline(later, run, 1200)) && ends(true, false) == 0 &&
+                  book.ByAsker(2)->deadline == later + 2400 && book.Holds(),
+              "resume: the resumed run has the time that was left");
+        // A restore that fails instead: the held end's deadline
+        Check(book.SetDeadline(2, HeldDeadline(later, 5000, leave)) && ends(true, false) == 0 &&
+                  book.ByAsker(2)->deadline == later + leave,
+              "resume: a failed restore walks out under its held end");
+    }
+
+    Book book;
+    Purpose quest = Make(1, 10, 0);
+    quest.kind = Kind::Questing;
+    quest.state = State::Ready;
+    Check(book.Admit(quest) == Book::Result::Ok && !book.SetDeadline(1, later) && !book.SetDeadline(9, later) &&
+              book.Holds(),
+          "resume: no deadline for a kind without one or for no purpose");
+}
+
 // Dungeons-4 WJ16b: every answer at the door is passing or lasting, and a lasting one ends the purpose once
 void DoorRules()
 {
@@ -1296,6 +1352,7 @@ int main()
     EntryBoundRules();
     EntryOrders();
     StartRefusalOrders();
+    ResumeRules();
     DoorRules();
     RunEndRules();
     HeldEndOrders();

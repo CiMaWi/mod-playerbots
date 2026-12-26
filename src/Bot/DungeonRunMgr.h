@@ -78,6 +78,9 @@ public:
     void WalkOut(uint32 asker);
     // World thread (GroupPurposeMgr, dungeons-4 WJ23b): the asker's `start_refused <word>` row, value = seconds waited
     void NoteStartRefused(uint32 asker, std::string_view word, uint32 waited) const;
+    // World thread (GroupPurposeMgr's deadlines, dungeons-4 WJ25): the saved runs are not read yet, or the asker's is
+    // being restored
+    bool AwaitsRestore(uint32 asker) const;
     // World thread (GroupPurposeMgr::EndPurpose, every end, ForgetBot too): the run goes, and its row
     void NotePurposeEnded(uint32 asker);
 
