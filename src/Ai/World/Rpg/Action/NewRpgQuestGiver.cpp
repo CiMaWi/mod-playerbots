@@ -16,6 +16,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
+#include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -29,7 +30,12 @@
 // The giver in reach: the search on the way, the walk to it, and what the trip's own giver may answer
 bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
 {
-    OrganizeQuestLog();
+    {
+        // Logic cost LH11
+        PerfMonitorScope const upkeep(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "giver upkeep")
+                                                               : nullptr);
+        OrganizeQuestLog();
+    }
     ObjectGuid npcOrGo = AI_VALUE(ObjectGuid, "new rpg quest giver");
     // A bot on an order: its pickups' plan is due once no giver in reach offers more (questing WQ31)
     if (NewRpgHelpers::OnOrder(botAI))
@@ -85,7 +91,12 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
 
     // Quiet: a giver seen in passing is skipped below, and no way from here does not refuse its place, which the
     // status's own trip may still reach from another side (pathing PA199c)
-    ::GoTo::Answer const approach = Approach(npcOrGo, INTERACTION_DISTANCE, false, true);
+    ::GoTo::Answer const approach = [&]
+    {
+        PerfMonitorScope const approachRow(
+            PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "giver approach") : nullptr);
+        return Approach(npcOrGo, INTERACTION_DISTANCE, false, true);
+    }();
     if (goal == StatusEnd::GoalGiver::Ask)
     {
         StatusEnd::GiverWalk const walk = approach == ::GoTo::Answer::Failed ? StatusEnd::GiverWalk::Failed

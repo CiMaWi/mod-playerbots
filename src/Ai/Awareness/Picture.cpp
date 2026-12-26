@@ -5,6 +5,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -528,6 +529,12 @@ void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs, st
 {
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "surroundings", nullptr) : nullptr;
+    // Logic cost LH11: the rebuild by who asked, in Asker's order
+    static constexpr std::array<char const*, 3> ASKER_ROWS{"awareness picture: engine", "awareness picture: walk",
+                                                           "awareness picture: marking"};
+    PerfMonitorScope const byAsker(
+        PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, ASKER_ROWS[static_cast<std::size_t>(asker)])
+                                 : nullptr);
     auto const started = std::chrono::steady_clock::now();
 
     Build(botAI, bot, store, nowMs, dead);

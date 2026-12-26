@@ -31,6 +31,7 @@
 #include "EventLog.h"
 #include "GenericSpellActions.h"
 #include "GenericTriggers.h"
+#include "Map.h"
 #include "MoveSpline.h"
 #include "MovementActions.h"
 #include "PerfMonitor.h"
@@ -237,7 +238,7 @@ void Engine::Init()
         strategy->builtFor = state;
         strategy->InitMultipliers(multipliers);
         strategy->InitTriggers(triggers);
-        for (auto &iter : strategy->actionNodeFactories.creators)
+        for (auto& iter : strategy->actionNodeFactories.creators)
         {
             actionNodeFactories.creators[iter.first] = iter.second;
         }
@@ -337,6 +338,13 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     StallScope const tickScope("Engine tick",
                                PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Engine tick") : nullptr,
                                botAI->GetBot());
+    // Logic cost LH11: the step of a bot on a dungeon or raid map, a part of `Engine tick`. A stall scope, as it holds
+    // other rows: as an operation it would name every stall in it
+    std::optional<StallScope> dungeonScope;
+    Map const* const botMap = botAI->GetBot()->FindMap();
+    if (PerfMonitor::IsEnabled() && botMap && botMap->IsDungeon())
+        dungeonScope.emplace("Engine tick", sPerfMonitor.acquire(PERF_MON_TOTAL, "Engine tick: dungeon"),
+                             botAI->GetBot());
     CombatStepRows::Step combatStep(state == BOT_STATE_COMBAT);
     StepCountRows const stepCounts;
     LogAction("--- AI Tick ---");
@@ -1251,7 +1259,7 @@ std::vector<std::string> Engine::GetStrategies()
 
 void Engine::PushAgain(ActionNode* actionNode, float relevance, Event event, uint8 marks, int16 row)
 {
-    std::vector<NextAction> nextAction = { NextAction(actionNode->getName(), relevance, false, row) };
+    std::vector<NextAction> nextAction = {NextAction(actionNode->getName(), relevance, false, row)};
 
     MultiplyAndPush(nextAction, relevance, true, event, "again", marks);
 
