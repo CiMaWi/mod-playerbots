@@ -42,6 +42,7 @@ enum RowOf : std::uint8_t
     ROW_LOOK,      // a step of the choice without its questions, and the test whether the walk source starts
     ROW_MARKING,   // the judgements of one look
     ROW_QUESTION,  // the search, its ground questions included
+    ROW_CELLS,     // the floor's cells, inside ROW_FLOOR
     ROWS
 };
 
@@ -50,7 +51,8 @@ PerformanceData* Row(RowOf which)
     static std::array<PerformanceData*, ROWS> const rows{sPerfMonitor.acquire(PERF_MON_VALUE, "steering way floor"),
                                                          sPerfMonitor.acquire(PERF_MON_VALUE, "steering way look"),
                                                          sPerfMonitor.acquire(PERF_MON_VALUE, "steering way marking"),
-                                                         sPerfMonitor.acquire(PERF_MON_VALUE, "steering way question")};
+                                                         sPerfMonitor.acquire(PERF_MON_VALUE, "steering way question"),
+                                                         sPerfMonitor.acquire(PERF_MON_TOTAL, "steering floor cells")};
     if (!PerfMonitor::IsEnabled())
         return nullptr;
     return rows[which];
@@ -77,7 +79,10 @@ void ReadFloor(Player* bot, Spot const& at, WayRoundRules::Floor& floor)
     points.reserve(found.size());
     for (PathRegion::Point const& point : found)
         points.push_back({{point.at.x, point.at.y, point.at.z}, pieces.Of(point.ref)});
-    floor.Build(at, points.data(), points.size());
+    {
+        PerfMonitorScope const cells(Row(ROW_CELLS));
+        floor.Build(at, points.data(), points.size());
+    }
 }
 
 // What WalkChoiceRules::Step asks for
@@ -136,6 +141,7 @@ WayRoundRules::Scratch& SearchScratch()
 void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<std::uint64_t const> wanted,
                  WayStore& way, WayRoundRules::Input const& in, std::uint32_t now)
 {
+    Awareness::AskedBy const asked(Awareness::Asker::Walk);
     AwarenessRules::Picture const& picture = Awareness::Look(botAI);
     float const age = static_cast<float>(getMSTimeDiff(picture.builtMs, now)) / 1000.0f;
     float const petYards = PetYards(bot);
@@ -208,6 +214,7 @@ void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<
 void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& way, WayRoundRules::Input const& in,
                  std::uint32_t now)
 {
+    Awareness::AskedBy const asked(Awareness::Asker::Marking);
     way.pullNext = 0;
     if (!way.circleCount)
     {

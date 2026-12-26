@@ -70,6 +70,7 @@
 #include "PlannerPool.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
+#include "PlannerSubmitKept.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -1078,9 +1079,15 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
                                           uint32_t mapId, float x, float y, uint32_t zoneId, uint32_t areaId)
             { return SafeWalk(facts, *indexes, here, mapId, x, y, zoneId, areaId); };
         }
-        FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr, questing);
+        {
+            RowTimer const errandTimer("planner errand seen");  // logic cost LH11
+            FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr, questing);
+        }
         GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
-        FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);
+        {
+            RowTimer const stopsTimer("planner stops seen");
+            FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);
+        }
         if (!sick)
             FillRuneStop(botAI, bot, *indexes, situation);
         if (situation.governed)
@@ -1119,6 +1126,7 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
         inputs.snapshot.hasHearthstone = false;
     GoalApply::Active const& current = goals.slot.Query();
     inputs.snapshot.currentGoal = {static_cast<uint32>(current.kind), current.target, current.startedMs};
+    SubmitScope const submit(botAI->planner.submit, inputs.snapshot);  // BuyListOf and ErrandNeeds read it below
     // The needs rates read the bot's slot measure here; the job computes the needs list from them (upkeep WU16)
     // Item use's answer is a map-thread cache: the path's share of it is copied into the job here (WR11)
     {

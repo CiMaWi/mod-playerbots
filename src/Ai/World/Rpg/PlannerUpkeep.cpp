@@ -42,9 +42,11 @@
 #include "GuildOrderBoard.h"
 #include "GuildOrderWish.h"
 #include "InventorySlots.h"
+#include "ItemBotFacts.h"
 #include "ItemDemand.h"
 #include "ItemMarketRules.h"
 #include "ItemUsageValue.h"
+#include "ItemUse.h"
 #include "ItemUseIndex.h"
 #include "ItemWorthRules.h"
 #include "LabCopies.h"
@@ -67,6 +69,7 @@
 #include "PlannerQuestTrade.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
+#include "PlannerSubmitKept.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -1104,6 +1107,27 @@ std::function<uint32(ItemTemplate const*)> BagWorthOf(PlayerbotAI* botAI)
     };
 }
 
+namespace
+{
+uint32 DemandBuiltMs(PlayerbotAI* botAI)
+{
+    std::shared_ptr<ItemUse::DemandCache> const& demand = ItemUse::ItemsOf(botAI).demand;
+    return demand ? demand->builtMs : 0;
+}
+
+// The submit's market answer still is what a new one would be: the same share and published values, and demand's cache
+// not built again since. That cache is asked first, as a new answer asks it: it is refreshed when it is due
+bool MarketHolds(PlayerbotAI* botAI, SubmitKept::Market const& market, float share,
+                 std::shared_ptr<AuctionIndex::Snapshot const> const& index,
+                 std::shared_ptr<AuctionRules::Table const> const& reference)
+{
+    if (!market.known || market.share != share || market.index != index || market.reference != reference)
+        return false;
+    ItemUse::DemandOf(botAI);
+    return market.demandMs == DemandBuiltMs(botAI);
+}
+}  // namespace
+
 std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper,
                                              std::function<uint32(uint32)> const& runUnits)
 {
@@ -1143,9 +1167,22 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
             return entry ? entry->typical.unitPrice : 0u;
         };
         std::function<uint32(uint32)> const house = houseCopper ? houseCopper : typical;
-        std::vector<GlyphRules::Want> glyphs;
-        for (ItemUse::MarketWant const& want :
-             ItemUse::MarketWantsOf(botAI, AuctionRules::WorthShare(weight), house, stockedCopper, glyphs))
+        // At the typical prices a goals submit asks once and keeps the answer (PlannerSubmitKept.h)
+        SubmitKept* const submit = houseCopper ? nullptr : botAI->planner.submit;
+        SubmitKept::Market own;
+        SubmitKept::Market& market = submit ? submit->market : own;
+        float const share = AuctionRules::WorthShare(weight);
+        if (!submit || !MarketHolds(botAI, market, share, index, reference))
+        {
+            market = {};
+            market.wants = ItemUse::MarketWantsOf(botAI, share, house, stockedCopper, market.glyphs);
+            market.known = true;
+            market.share = share;
+            market.demandMs = DemandBuiltMs(botAI);
+            market.index = index;
+            market.reference = reference;
+        }
+        for (ItemUse::MarketWant const& want : market.wants)
         {
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(want.entry);
             uint32 const vendorEach = proto->BuyPrice / std::max<uint32>(proto->BuyCount, 1);
@@ -1158,7 +1195,7 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
             lines.push_back(line);
         }
         // The glyphs a talent group lacks (economy EC62c, EC.27), one unit each, paid before the buffs
-        for (GlyphRules::Want const& want : glyphs)
+        for (GlyphRules::Want const& want : market.glyphs)
             if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(want.item))
                 lines.push_back(GlyphRules::LineOf(want, proto->SellPrice, weight));
     }

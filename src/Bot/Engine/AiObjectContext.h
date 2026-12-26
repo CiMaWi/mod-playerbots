@@ -49,8 +49,10 @@ struct ValueSlot
     void* typed = nullptr;       // dynamic_cast<Value<T>*>(value)
 };
 
+// Only its address is used, as a type's key: not constexpr, as a linker may fold equal constants, and two value types
+// would share a key
 template <class T>
-inline constexpr char valueSlotType = 0;
+inline char valueSlotType = 0;
 
 class AiObjectContext : public PlayerbotAIAware
 {

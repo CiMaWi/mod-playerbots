@@ -48,6 +48,28 @@ struct DeadMemo;
 struct Store;
 struct WalkStart;
 
+// Logic cost LH11: who asks for the picture, for the row of a rebuild (Picture.cpp Fill). The walk's own functions set
+// it while they run; every other read is the engine's
+enum class Asker : std::uint8_t
+{
+    Engine,
+    Walk,
+    Marking
+};
+inline thread_local Asker asker = Asker::Engine;
+
+class AskedBy
+{
+public:
+    explicit AskedBy(Asker who) : _before(asker) { asker = who; }
+    ~AskedBy() { asker = _before; }
+    AskedBy(AskedBy const&) = delete;
+    AskedBy& operator=(AskedBy const&) = delete;
+
+private:
+    Asker _before;
+};
+
 // AS28 (S1, AS.43): how a creature fights, as a player who knows the zone has learned it: whether the engine keeps it
 // at a spell's range (its SmartAI script's main or combat-move spell, else a combat distance; a C++-scripted creature
 // by its mana) and that range as its strike reach. Learned once per kind (LoadCasting, before any map runs); a lookup
