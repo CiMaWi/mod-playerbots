@@ -93,8 +93,6 @@ constexpr std::uint32_t FLIGHT_RENEW_MS = 1000;
 // AS27b: the flight's step runs on this clock at the bot's update, not at the AI's checks, which in a flight can come
 // later than the lapse (the scheduler's fallback, a hold); the slow watch's ring is spaced alike
 constexpr std::uint32_t FLIGHT_TICK_MS = 250;
-// AS27b: a bot this near the take of its fight's flight that found no ground stands on the same ground
-constexpr float FLIGHT_SAME_SPOT_YARDS = 2.0f;
 
 // AS11b: the chasers now (AS.27), read again at each step: the creatures on the bot's PvE combat references, alive and
 // not evading, each at its place with its home, its strike reach (its melee reach, or the distance it keeps to attack
@@ -533,8 +531,8 @@ void RecoveryTick(PlayerbotAI* botAI, Player* bot, Store& store)
 // `pressed` for a flight the layer was pressed in, the held stances back, the moments cleared, the end as a
 // `decision fight` row (choice the end's word, reason flight, value the seconds since the take, ref the chasers left).
 // `ground` and `bound` (AS29): the bot turns, its target back (else the nearest chaser that fights it), and the fight
-// is judged again with the chasers left (one flight per fight: scope Fled, stay). The fight's answer stays `stay`
-// until it closes; no engine changes. `turned` (AS29b, AS.46) does the same with the turn's aim as the target; its
+// is judged again with the chasers left: `stay` (scope Fled) where FlightClosed forbids another flight, else as any
+// moment of the fight. No engine changes. `turned` (AS29b, AS.46) does the same with the turn's aim as the target; its
 // decision row's alternatives are the turn's ours and weight, and it opens no careful stretch (AfterFlight)
 void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::FlightOutcome end)
 {
@@ -575,6 +573,7 @@ void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::Fl
     EncounterHelpers::SetMinionStancesForHold(bot, false, store.stances);
     store.stances.clear();
     store.fleeing = false;
+    store.fightFlightEnd = AwarenessRules::KeptEnd(store.fightFlightEnd, end);
     // AS13 (AS.29): every end the bot survives where the layer found ground opens the careful stretch at the take's
     // place; a flight taken in it raises danger once (the `Retreat danger` row: id the cause, amount the seconds from
     // the stretch's start to this take). No order ends here: callers read the danger (ReadAfterFlight)
@@ -732,16 +731,17 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
 {
     Player* bot = botAI ? botAI->GetBot() : nullptr;
     Store* store = botAI ? botAI->awareness.get() : nullptr;
-    if (!bot || !store || !store->fightOpen || store->fleeing ||
-        !AwarenessRules::MayTakeFlight(store->fled, cause == FlightCause::Unfightable, Steering::Carried(bot)) ||
-        !bot->IsInWorld() || !bot->IsAlive())
+    if (!bot || !store || !store->fightOpen || store->fleeing || !bot->IsInWorld() || !bot->IsAlive())
         return false;
-    // AS27b (AS.39): the engine rule's leave asks again while the bot is unfightable; a flight of this fight that found
-    // no ground under the bot is not taken again from the same spot (it would end `ground` at once, its stop costing
-    // the bot its fight each time)
-    if (store->fled && store->flightNoGround &&
-        std::hypot(bot->GetPositionX() - store->takeX, bot->GetPositionY() - store->takeY) < FLIGHT_SAME_SPOT_YARDS)
+    bool const carried = Steering::Carried(bot);
+    if (!AwarenessRules::MayTakeFlight(store->fightFlightEnd, YardsFromTakes(bot, *store),
+                                       cause == FlightCause::Unfightable, carried))
+    {
+        // The bot moved near a take since the answer: judged here it is `stay`, so LeaveWaits holds no engine rule
+        if (cause == FlightCause::Lost && !carried)
+            JudgeOpenFight(bot, *store, store->fightAnswer.why);
         return false;
+    }
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness retreat", nullptr) : nullptr;
     std::uint32_t const nowMs = getMSTime();
@@ -801,19 +801,19 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     store->flightTurnAskMs = nowMs;
     store->flightTurn = AwarenessRules::TargetAnswer{};
     // AU3c: the fight's first take is what its lesson reads, the side's health and the leave's price of what stood
-    if (!store->fled)
+    if (store->fightTakes.empty())
     {
         store->fightTakePct =
             AwarenessRules::SidePct(bot->GetHealthPct(), store->fightPetShare, FightPetPct(bot, *store));
         store->fightStill = store->fightAnswer.theirs;
     }
     store->fleeing = true;
-    store->fled = true;
     store->fleeMapId = bot->GetMapId();
     store->fleeLastX = bot->GetPositionX();
     store->fleeLastY = bot->GetPositionY();
     store->takeX = store->fleeLastX;
     store->takeY = store->fleeLastY;
+    store->fightTakes.push_back({store->fleeMapId, store->takeX, store->takeY});
     store->fleeWalked = 0.0f;
     store->fleeStartHealth = bot->GetHealth();
     store->fleeLowestHealth = store->fleeStartHealth;
@@ -846,7 +846,7 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
                    static_cast<int64>(std::lround(pulled.lastResetMs / 1000.0)));
     if (passes)
         PassRow(bot, passed, "passing", pulled);
-    // The fight is marked fled: judged once more it answers stay (scope Fled), so the trigger reads only the answer
+    // Judged once more under the flight it answers stay (scope Fled), so the trigger reads only the answer
     JudgeOpenFight(bot, *store, store->fightAnswer.why);
     store->moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach});
     // AS.39: no way on the ground, and the flight ends `ground` at once. AT.7: the forecast with the first step's pulls

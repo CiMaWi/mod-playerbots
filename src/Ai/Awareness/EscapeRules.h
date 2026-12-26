@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 
 #include "PictureRules.h"
 #include "TakeRules.h"
@@ -71,7 +72,7 @@ enum class FightScope : std::uint8_t
     Player,    // a player or a player's pet among the enemies: world PvP's flee
     Helped,    // anyone fighting beside the bot: a group's retreat is the dungeon plan's (AW.50)
     Instance,  // an instanced map: no flight there
-    Fled,      // this fight had its flight
+    Fled,      // a flight runs, or this fight may have none here (FlightClosed)
     Count
 };
 
@@ -199,7 +200,7 @@ struct FightInput
     // striker the picture does not weigh; a group member or another player is a member)
     bool helped = false;
     bool instanced = false;  // dungeon, raid, battleground or arena
-    bool fled = false;       // this fight had a flight
+    bool fled = false;       // a flight runs, or none may be taken here (FlightClosed)
     // AS11b: the bot's pace for the forecast (FlightSelf): its speed on foot without a slow, and a slow on it now
     float speed = FLIGHT_RUN_YARDS;
     float slowShare = 0.0f;
@@ -358,6 +359,9 @@ enum class FlightMutant : std::uint8_t
     PassPointsReached,  // a point is passed only within FLIGHT_TRAIL_YARDS of it
     PassLivesOnly,      // it begins when the bot lives, whatever health is left
     PassOpensStretch,   // one that shook the creature off counts as a lost fight
+    // AX2's wrong rules of a fight's next flight (FlightClosed)
+    AgainAnywhere,  // the distance from the takes not asked
+    BoundAsReset,   // a flight that ran its full time forbids no other
 };
 inline FlightMutant flightMutant = FlightMutant::None;
 #endif
@@ -1406,7 +1410,7 @@ constexpr bool TurnAsked(bool chasersChanged, std::uint32_t askedMs, std::uint32
 // the fight. Never for a flight of the engine rule's leave (`unfightable`: it fled from creatures the bot cannot fight,
 // and a turn would loop with the engine's retry), on an aim that is not a living unit fighting the bot, or while the
 // picture holds fewer units against the bot than `fighting`, the chasers that fight it now (one the picture misses
-// would weigh nothing). A turned fight takes no second flight (MayTakeFlight): it is judged as after `ground`
+// would weigh nothing). After a turn the bot may leave again, away from the fight's takes (FlightClosed)
 inline TargetAnswer JudgeTurn(Picture const& picture, std::int16_t aim, UnitList const& joins, std::uint8_t fighting,
                               bool careful, bool unfightable)
 {
@@ -1419,9 +1423,53 @@ inline TargetAnswer JudgeTurn(Picture const& picture, std::int16_t aim, UnitList
     return JudgeTarget(picture, THE_BOT, aim, joins, careful);
 }
 
-// The take's guard (AS.27, S3): one flight per fight; only the engine rule's leave (unfightable) is taken in a fight
-// that had one. None while a spell's movement carries the bot (AT.8): the next tick judges it landed
-constexpr bool MayTakeFlight(bool fled, bool unfightable, bool carried) { return !carried && (!fled || unfightable); }
+// AX2: a fight's next flight begins at least this far from each of its takes, so no fight loops on one spot
+constexpr float FLIGHT_AGAIN_YARDS = 10.0f;
+
+// Where a flight of the fight was taken
+struct TakePlace
+{
+    std::uint32_t mapId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+// The distance to the nearest take on this map; infinite with none
+inline float YardsFromTakes(std::span<TakePlace const> takes, TakePlace const& at)
+{
+    float nearest = std::numeric_limits<float>::infinity();
+    for (TakePlace const& take : takes)
+        if (take.mapId == at.mapId)
+            nearest = std::min(nearest, std::hypot(at.x - take.x, at.y - take.y));
+    return nearest;
+}
+
+// The end the fight remembers: `bound` stays, also after a later flight of the engine rule's leave
+constexpr FlightOutcome KeptEnd(FlightOutcome kept, FlightOutcome end)
+{
+    return kept == FlightOutcome::Bound ? kept : end;
+}
+
+// AX2 (AX.5): whether the fight's last end (On: no flight ended in it) forbids another flight here. After `bound` the
+// bot fights to the end; after each other end it may leave again, away from the fight's takes
+inline bool FlightClosed(FlightOutcome lastEnd, float yardsFromTake)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::AgainAnywhere)
+        return lastEnd == FlightOutcome::Bound;
+    if (flightMutant == FlightMutant::BoundAsReset && lastEnd == FlightOutcome::Bound)
+        lastEnd = FlightOutcome::Reset;
+#endif
+    return lastEnd == FlightOutcome::Bound || (lastEnd != FlightOutcome::On && yardsFromTake < FLIGHT_AGAIN_YARDS);
+}
+
+// The take's guard: FlightClosed; the engine rule's leave (unfightable) passes after `bound` and keeps the distance.
+// None while a spell's movement carries the bot (AT.8): the next tick judges it landed
+inline bool MayTakeFlight(FlightOutcome lastEnd, float yardsFromTake, bool unfightable, bool carried)
+{
+    bool const passesBound = unfightable && lastEnd == FlightOutcome::Bound;
+    return !carried && !FlightClosed(passesBound ? FlightOutcome::Reset : lastEnd, yardsFromTake);
+}
 
 // What the moments of active fleeing read (§3.10 part 5)
 struct FleeFacts

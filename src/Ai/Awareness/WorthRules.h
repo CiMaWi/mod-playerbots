@@ -216,7 +216,7 @@ struct FightLesson
 {
     bool closed = false;      // it ended alive or died: not split by running or a logout
     bool died = false;        // it ended in the bot's death
-    bool fled = false;        // AU3c: it had a flight (Store::fled), a loss taught at the flight's take
+    bool fled = false;        // AU3c: it had a flight (Store::fightTakes), a loss taught at the flight's take
     float startPct = 100.0f;  // the side's health as the fight began
     float lowestPct = -1.0f;  // its lowest health in the fight; below 0 when not known
     float takePct = -1.0f;    // AU3c: the side's health at the flight's take; below 0 when not known

@@ -367,7 +367,7 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
     fight.playerClass = bot->getClass();
     fight.level = static_cast<std::uint8_t>(bot->GetLevel());
     fight.instanced = bot->GetMap() && bot->GetMap()->Instanceable();
-    fight.fled = store.fled;
+    fight.fled = store.fleeing || AwarenessRules::FlightClosed(store.fightFlightEnd, YardsFromTakes(bot, store));
     AwarenessRules::FlightSelf const self = BotFlightSelf(bot);
     fight.speed = self.speed;
     fight.slowShare = self.slowShare;
@@ -490,6 +490,12 @@ bool ActsAgain(Player* bot, Store const& store)
     return false;
 }
 }  // namespace
+
+float YardsFromTakes(Player const* bot, Store const& store)
+{
+    return AwarenessRules::YardsFromTakes(store.fightTakes,
+                                          {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY()});
+}
 
 // Asks the fight judgement and keeps its answer; a `decision fight` row when the verdict changed (the open's start
 // value is stay; AU22b: or the stay's debt to the cooldowns changed): choice the verdict, reason the moment (open,
@@ -640,7 +646,10 @@ void OnFightOpen(PlayerbotAI* botAI)
     store.fightAnswer = AwarenessRules::FightAnswer{};
     store.finishWait = AwarenessRules::FinishWait{};
     store.fightRefs = CombatRefs(bot);
-    store.fled = store.fleeing;
+    store.fightFlightEnd = AwarenessRules::FlightOutcome::On;
+    store.fightTakes.clear();
+    if (store.fleeing)
+        store.fightTakes.push_back({store.fleeMapId, store.takeX, store.takeY});
     // AV6b: a fight the bot did not begin under a run past, whoever noticed it: the flight's next tick heads on
     store.passCreature = 0;
     std::vector<WayRoundRules::Spot> ahead;
@@ -751,7 +760,7 @@ void OnFightClose(PlayerbotAI* botAI)
     AwarenessRules::FightLesson lesson;
     lesson.closed = !split && !logout;
     lesson.died = !bot->IsAlive();
-    lesson.fled = store.fled;
+    lesson.fled = !store.fightTakes.empty();
     lesson.startPct = store.fightStartPct;
     lesson.lowestPct = std::min(store.fightLowestPct, sideNow);
     lesson.takePct = store.fightTakePct;

@@ -102,6 +102,8 @@ Seen DescribeOne(Player* bot, Store& store, Unit* unit);
 std::uint32_t RoseSeconds(Store const& store, std::uint32_t nowMs);
 std::uint32_t Rounded(float value);
 AwarenessRules::FlightSelf BotFlightSelf(Player* bot);
+// AX2: how far the bot stands from the nearest take of its open fight
+float YardsFromTakes(Player const* bot, Store const& store);
 void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why);
 float AssistRadius();
 bool AnswersUnsighted(Creature const* caller, Creature const* callee, Player const* bot, bool hidden);

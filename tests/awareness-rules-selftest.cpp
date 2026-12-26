@@ -16309,8 +16309,9 @@ void TestAv6aNamed()
     turns.boundMs = 30000;
     turns.turns = As29bTurn(lone, 101, 1).take;
     Check(FlightNext(turns) == FlightOutcome::Turned && !As29bTurn(group, 101, 1).take &&
-              !MayTakeFlight(true, false, false),
-          "run past: once past it fights the creature it can take, not beside its group, and flees no second time");
+              !MayTakeFlight(FlightOutcome::Turned, 9.0f, false, false),
+          "run past: once past it fights the creature it can take, not beside its group, and flees no second time "
+          "there");
 }
 
 void TestAv6aMutants()
@@ -16353,11 +16354,6 @@ void TestAs29bNamed()
     Check(TurnAsked(true, 5000, 5001) && !TurnAsked(false, 5000, 5000 + FLIGHT_TURN_ASK_MS - 1) &&
               TurnAsked(false, 5000, 5000 + FLIGHT_TURN_ASK_MS) && FLIGHT_TURN_ASK_MS == 1000,
           "turn: asked on a change of the chasers, else once a second");
-    Check(MayTakeFlight(false, false, false) && !MayTakeFlight(true, false, false) &&
-              MayTakeFlight(true, true, false) && MayTakeFlight(false, true, false),
-          "turn: one flight per fight; only the engine rule's leave is taken in a fight that had one");
-    Check(!MayTakeFlight(false, false, true) && !MayTakeFlight(false, true, true) && !MayTakeFlight(true, true, true),
-          "carried (AT.8): no flight is taken while a spell's movement carries the bot, whatever the cause");
     // The end: turned before ground that leaves no step, after a death and the quiet second
     FlightNow on{false, 1, false, 1000, 30000, 2000, 2000};
     FlightNow turns = on;
@@ -16526,8 +16522,8 @@ void TestAs29bGenerated()
     Check(!missed && !unsteady,
           "turn: generated, it turns exactly when the take rule holds; asked twice or on the units in another order "
           "it answers the same");
-    // After a turn no leave in that fight: a fled fight answers stay at every edge (units join, health falls), and
-    // only the engine rule's leave passes the take's guard; unfled, the same inputs do leave
+    // Where no flight may be taken the fight answers stay at every edge (units join, health falls); elsewhere the same
+    // inputs do leave
     Generator fights;
     fights.state = SEED ^ 0x29C;
     int leftFled = 0;
@@ -16559,9 +16555,8 @@ void TestAs29bGenerated()
         leftFled += JudgeFight(fled).verdict == FightVerdict::Leave ? 1 : 0;
         leftFresh += JudgeFight(fight).verdict == FightVerdict::Leave ? 1 : 0;
     }
-    Check(!leftFled && leftFresh > 50 && !MayTakeFlight(true, false, false) && MayTakeFlight(true, true, false),
-          "turn: 1000 generated fights after a turn answer stay (the same unfled leave in many); the take's guard "
-          "lets only the engine rule's leave through");
+    Check(!leftFled && leftFresh > 50,
+          "turn: 1000 generated fights closed for a flight answer stay (the same open leave in many)");
     // Every flight still ends: a step that turns ends it at once, and none goes past its bound and the quiet second
     Generator steps;
     steps.state = SEED ^ 0x29D;
@@ -16616,6 +16611,124 @@ void TestAs29bMutants()
                 insideReach);
     Check(oneGone > 0, "mutant: turning as soon as one chaser is gone fails its cases");
     Check(insideReach > 0, "mutant: turning inside the others' reach (the chasers alone judged) fails its cases");
+}
+
+// PLAN AX2: which end of a flight forbids the fight another
+bool FlightClosedCase()
+{
+    bool ok = !FlightClosed(FlightOutcome::On, 0.0f) && FlightClosed(FlightOutcome::Bound, 9.0f) &&
+              FlightClosed(FlightOutcome::Bound, 10.0f) && FlightClosed(FlightOutcome::Bound, 1000.0f);
+    for (FlightOutcome const end : {FlightOutcome::Ground, FlightOutcome::Reset, FlightOutcome::Turned})
+        ok = ok && FlightClosed(end, 9.0f) && !FlightClosed(end, 10.0f);
+    return ok;
+}
+
+struct DrivenFights
+{
+    int takes = 0;
+    int again = 0;        // fights with two takes or more
+    int near = 0;         // two takes of one fight under 10 yd apart
+    int afterBound = 0;   // a take of the judgement's leave after `bound`
+    int engineAfter = 0;  // one of the engine rule's leave after it
+    int unanswered = 0;   // a leave answered where the take's guard refuses it
+    int runs = 0;         // moments a take was refused or not asked
+};
+
+// 1,000 fights as Flight.cpp drives them: the bot walks between two spots and beside them, a flight carries it on and
+// ends at random; the judgement's leave (lost at every moment) and the engine rule's ask at random
+DrivenFights DriveFlights()
+{
+    Generator generator;
+    generator.state = SEED ^ 0xA2;
+    std::uint64_t guid = 1000;
+    FightInput lost = RandomFightInput(generator, guid, 1);
+    while (lost.fled || JudgeFight(lost).verdict != FightVerdict::Leave)
+        lost = RandomFightInput(generator, guid, 1);
+    DrivenFights seen;
+    for (int i = 0; i < 1000; ++i)
+    {
+        std::vector<TakePlace> takes;
+        FlightOutcome kept = FlightOutcome::On;
+        bool bound = false;
+        TakePlace at{1, generator.Range(-5.0f, 5.0f), generator.Range(-5.0f, 5.0f)};
+        for (int moment = 0; moment < 40; ++moment)
+        {
+            // Back to its partner at the first spot, or a few yards on
+            bool const back = generator.Next() % 4 == 0;
+            at.x = (back ? 0.0f : at.x) + generator.Range(-4.0f, 4.0f);
+            at.y = (back ? 0.0f : at.y) + generator.Range(-4.0f, 4.0f);
+            float const yards = YardsFromTakes(takes, at);
+            bool const engine = generator.Next() % 5 == 0;
+            FightInput fight = lost;
+            fight.fled = FlightClosed(kept, yards);
+            bool const leaves = JudgeFight(fight).verdict == FightVerdict::Leave;
+            bool const may = MayTakeFlight(kept, yards, engine, false);
+            seen.unanswered += !engine && leaves != may;
+            if (!may || (!engine && !leaves))
+            {
+                ++seen.runs;
+                continue;
+            }
+            for (TakePlace const& take : takes)
+                seen.near += std::hypot(at.x - take.x, at.y - take.y) < 10.0f;
+            seen.afterBound += bound && !engine;
+            seen.engineAfter += bound && engine;
+            takes.push_back(at);
+            at.x += generator.Range(-20.0f, 20.0f);
+            at.y += generator.Range(-20.0f, 20.0f);
+            constexpr std::array<FlightOutcome, 4> ENDS{FlightOutcome::Ground, FlightOutcome::Reset,
+                                                        FlightOutcome::Turned, FlightOutcome::Bound};
+            FlightOutcome const end = ENDS[generator.Next() % 8 == 0 ? 3 : generator.Next() % 3];
+            bound = bound || end == FlightOutcome::Bound;
+            kept = KeptEnd(kept, end);
+        }
+        seen.takes += static_cast<int>(takes.size());
+        seen.again += takes.size() > 1;
+    }
+    return seen;
+}
+
+void TestFlightClosed()
+{
+    Check(
+        FlightClosedCase(),
+        "flight closed: after ground, reset and turned at 9 yd, not at 10; after bound everywhere; not before an end");
+    Check(MayTakeFlight(FlightOutcome::On, 0.0f, false, false) && MayTakeFlight(FlightOutcome::On, 0.0f, true, false) &&
+              !MayTakeFlight(FlightOutcome::Bound, 10.0f, false, false) &&
+              MayTakeFlight(FlightOutcome::Bound, 10.0f, true, false) &&
+              !MayTakeFlight(FlightOutcome::Bound, 9.0f, true, false) &&
+              !MayTakeFlight(FlightOutcome::Ground, 9.0f, true, false) &&
+              MayTakeFlight(FlightOutcome::Ground, 10.0f, true, false),
+          "flight closed: the engine rule's leave passes after bound and keeps the distance");
+    Check(!MayTakeFlight(FlightOutcome::On, 100.0f, false, true) &&
+              !MayTakeFlight(FlightOutcome::On, 100.0f, true, true) &&
+              !MayTakeFlight(FlightOutcome::Reset, 100.0f, false, true) &&
+              !MayTakeFlight(FlightOutcome::Bound, 100.0f, true, true),
+          "carried (AT.8): no flight is taken while a spell's movement carries the bot, whatever the cause");
+    Check(KeptEnd(FlightOutcome::Bound, FlightOutcome::Reset) == FlightOutcome::Bound &&
+              KeptEnd(FlightOutcome::Ground, FlightOutcome::Reset) == FlightOutcome::Reset &&
+              KeptEnd(FlightOutcome::On, FlightOutcome::Bound) == FlightOutcome::Bound,
+          "flight closed: a later flight of the engine rule's leave does not lift bound");
+    std::array<TakePlace, 3> const takes{{{1, 0.0f, 0.0f}, {1, 30.0f, 0.0f}, {2, 12.0f, 0.0f}}};
+    Check(YardsFromTakes(takes, {1, 12.0f, 0.0f}) == 12.0f && YardsFromTakes(takes, {1, 25.0f, 0.0f}) == 5.0f &&
+              std::isinf(YardsFromTakes(takes, {3, 0.0f, 0.0f})) && std::isinf(YardsFromTakes({}, {1, 0.0f, 0.0f})),
+          "flight closed: the distance is to the nearest take of the fight on this map");
+    DrivenFights const seen = DriveFlights();
+    std::printf("AX2 driven: %d takes in 1000 fights, %d fights with more than one, %d by the engine after bound\n",
+                seen.takes, seen.again, seen.engineAfter);
+    Check(!seen.near && !seen.afterBound && !seen.unanswered && seen.again > 500 && seen.engineAfter > 50 &&
+              seen.runs > 1000,
+          "flight closed: 1000 driven fights take none within 10 yd of another, none after bound but the engine's, "
+          "and answer leave only where it can be taken");
+}
+
+void TestFlightClosedMutants()
+{
+    flightMutant = FlightMutant::AgainAnywhere;
+    Check(!FlightClosedCase() && DriveFlights().near > 0, "mutant: a next flight without the distance fails its case");
+    flightMutant = FlightMutant::BoundAsReset;
+    Check(!FlightClosedCase() && DriveFlights().afterBound > 0, "mutant: bound treated as reset fails its case");
+    flightMutant = FlightMutant::None;
 }
 
 // AS34 (AS.59): the bot's side in the worth, the bot and its pet
@@ -18418,6 +18531,8 @@ int main(int argc, char** argv)
     TestAv6aMutants();
     TestAs29bGenerated();
     TestAs29bMutants();
+    TestFlightClosed();
+    TestFlightClosedMutants();
     TestAs65();
     TestAu62aCandidates();
     TestAu62aMutants();

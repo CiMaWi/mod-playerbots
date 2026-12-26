@@ -214,13 +214,15 @@ struct Store
     float fightJudgedPct = 100.0f;
     std::uint32_t fightRefs = 0;
     // AW17 (§3.10 parts 4, 5): the flight under way (its take to its end; the step runs while it holds, on the bot's
-    // map thread), whether this fight had one (FightInput::fled: set at the take, from `fleeing` at the next open), its
-    // clock, the two moments for AW58 (cleared at the end), the pets and guardians it holds passive, and what the end
-    // row reads: the map, the yards walked from the last place, the health at the take and the lowest since. AU3c: the
-    // fight's first take, what its lesson reads: the side's health then and the leave's `theirs` (reset at an open that
-    // is not a flight's)
+    // map thread), its clock, the two moments for AW58 (cleared at the end), the pets and guardians it holds passive,
+    // and what the end row reads: the map, the yards walked from the last place, the health at the take and the lowest
+    // since. AU3c: the fight's first take, what its lesson reads: the side's health then and the leave's `theirs`
+    // (reset at an open that is not a flight's)
     bool fleeing = false;
-    bool fled = false;
+    // AX2: the places of this fight's takes (a fight that opens during a flight has that flight's) and the end it
+    // remembers (KeptEnd; On: none ended yet); FlightClosed reads both
+    std::vector<AwarenessRules::TakePlace> fightTakes;
+    AwarenessRules::FlightOutcome fightFlightEnd = AwarenessRules::FlightOutcome::On;
     float fightTakePct = -1.0f;
     std::uint32_t fightStill = 0;
     AwarenessRules::FlightClock flight;
