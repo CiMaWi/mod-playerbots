@@ -5,6 +5,7 @@
  */
 
 #include "FoodActions.h"
+#include "Awareness.h"
 #include "Engine.h"
 #include "Event.h"
 #include "CheckMountStateAction.h"
@@ -351,14 +352,25 @@ void RestToFullAction::EndHealFirst(PlayerbotAI* botAI)
         trigger->EndHealFirst();
 }
 
+bool RestToFullAction::Rests(PlayerbotAI* botAI)
+{
+    RestToFullTrigger const* const trigger = RestTriggerOf(botAI);
+    AwarenessRules::RecoverFacts recover;
+    return (trigger && trigger->Rests()) || (Awareness::RecoverFactsOf(botAI, recover) && recover.resting);
+}
+
+bool RestToFullAction::CanDrink(PlayerbotAI* botAI, Player* bot)
+{
+    return Drinking(bot) || botAI->GetAiObjectContext()->GetValue<uint32>("item count", "drink")->Get() > 0;
+}
+
 bool RestToFullAction::NeedMeal(PlayerbotAI* botAI, Player* bot)
 {
     AiObjectContext* const context = botAI->GetAiObjectContext();
     bool const needHealth = !bot->IsFullHealth();
     bool const needMana = bot->GetMaxPower(POWER_MANA) && !IsFullMana(bot);
     return (needHealth && (Eating(bot) || context->GetValue<uint32>("item count", "food")->Get() > 0)) ||
-           (needMana && (Drinking(bot) || context->GetValue<uint32>("item count", "drink")->Get() > 0)) ||
-           ((needHealth || needMana) && Upkeep::FoodCheat(botAI));
+           (needMana && CanDrink(botAI, bot)) || ((needHealth || needMana) && Upkeep::FoodCheat(botAI));
 }
 
 bool RestToFullAction::MealKeepsFeet(PlayerbotAI* botAI, Player* bot)

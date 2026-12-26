@@ -21,10 +21,12 @@ constexpr bool HealthAllows(uint8_t healthPct, uint8_t mediumHealth) { return he
 constexpr uint8_t DRY_MANA_PCT = 20;
 constexpr bool ManaAsksAmongPlayers(uint8_t manaPct) { return manaPct <= DRY_MANA_PCT; }
 
-// The non-combat upkeep's trigger: a mana user below 85 % mana whose health allows the tap
-constexpr bool UpkeepDue(uint8_t healthPct, uint8_t mediumHealth, bool hasMana, uint8_t manaPct)
+// The non-combat upkeep's trigger: a mana user below 85 % mana whose health allows the tap. Not while a rest runs and
+// the bot can drink (AX18): the tap would fall between two pieces of its meal. Without a drink, tap and eat fills it up
+constexpr bool UpkeepDue(uint8_t healthPct, uint8_t mediumHealth, bool hasMana, uint8_t manaPct, bool rests,
+                         bool canDrink)
 {
-    return HealthAllows(healthPct, mediumHealth) && hasMana && manaPct < 85;
+    return HealthAllows(healthPct, mediumHealth) && hasMana && manaPct < 85 && !(rests && canDrink);
 }
 
 // Dark Pact (Affliction): the pet's mana for the bot's, when the tap may not and the pet has mana to give

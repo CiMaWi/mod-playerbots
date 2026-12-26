@@ -6,8 +6,8 @@
 
 // Class combat KC11b-2 (KC.33): the warlock's one Life Tap rule (src/Ai/Class/Warlock/WarlockTap.h). The health bound
 // just below, at and above the medium line (65 %), under a changed line; the non-combat upkeep's trigger (mana below
-// 85 %, a mana user, the same bound) and the fight's action reading the one bound; Dark Pact only while the tap may
-// not, with a living pet that has mana. Exit code 1 on a failed check.
+// 85 %, a mana user, the same bound, not while a rest runs and the bot can drink) and the fight's action reading the
+// one bound; Dark Pact only while the tap may not, with a living pet that has mana. Exit code 1 on a failed check.
 #include <iostream>
 #include <string>
 
@@ -48,13 +48,18 @@ int main()
     Check(ManaAsksAmongPlayers(20) && ManaAsksAmongPlayers(0), "players about: 20 % and no mana tap");
 
     // the upkeep trigger: both callers read the one bound
-    Check(UpkeepDue(90, 65, true, 84), "upkeep: 84 % mana, 90 % health is due");
-    Check(!UpkeepDue(90, 65, true, 85), "upkeep: 85 % mana is not due");
-    Check(!UpkeepDue(90, 65, false, 10), "upkeep: no mana user is not due");
-    Check(!UpkeepDue(50, 65, true, 10), "upkeep: 50 % health is not due");
+    Check(UpkeepDue(90, 65, true, 84, false, false), "upkeep: 84 % mana, 90 % health is due");
+    Check(!UpkeepDue(90, 65, true, 85, false, false), "upkeep: 85 % mana is not due");
+    Check(!UpkeepDue(90, 65, false, 10, false, false), "upkeep: no mana user is not due");
+    Check(!UpkeepDue(50, 65, true, 10, false, false), "upkeep: 50 % health is not due");
     for (int h = 0; h <= 100; ++h)
-        Check(UpkeepDue(h, 65, true, 10) == HealthAllows(h, 65),
+        Check(UpkeepDue(h, 65, true, 10, false, false) == HealthAllows(h, 65),
               "upkeep and action agree at health " + std::to_string(h));
+
+    // AX18: no tap between two pieces of a meal; without a drink it stays (tap and eat fills the warlock up)
+    Check(!UpkeepDue(90, 65, true, 30, true, true), "upkeep: resting with a drink does not tap");
+    Check(UpkeepDue(90, 65, true, 30, true, false), "upkeep: resting without a drink taps");
+    Check(UpkeepDue(90, 65, true, 30, false, true), "upkeep: a drink in the bags, not resting, taps");
 
     // Dark Pact: only when the tap may not, a pet alive with mana
     Check(DarkPactAllows(true, 100, 40, 65), "pact: low health, pet with mana");

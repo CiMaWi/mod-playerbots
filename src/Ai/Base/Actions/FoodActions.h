@@ -69,6 +69,10 @@ public:
 
     // AX3: the meal that keeps the bot off its mount (MountRules::MealDue)
     static bool MealKeepsFeet(PlayerbotAI* botAI, Player* bot);
+    // AX18: a rest runs, the rest to full or awareness's `recover`
+    static bool Rests(PlayerbotAI* botAI);
+    // A drink runs or the bags hold one (a food cheat's conjured one is not counted)
+    static bool CanDrink(PlayerbotAI* botAI, Player* bot);
     // A meal runs or the bot has a piece for what it lacks (a food cheat needs none)
     static bool NeedMeal(PlayerbotAI* botAI, Player* bot);
 
