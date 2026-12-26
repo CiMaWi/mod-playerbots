@@ -841,6 +841,13 @@
             "success": "team-activity: \\d+ passed, 0 failed"
         },
         {
+            "file": "tank-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "tank-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "tank-target-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value",
