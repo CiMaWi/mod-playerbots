@@ -59,6 +59,7 @@
 #include "LoneKeys.h"
 #include "NeedGoalBridge.h"
 #include "NewRpgErrandInternal.h"
+#include "NewRpgHelpers.h"
 #include "NewRpgInternal.h"
 #include "NewRpgTriggers.h"
 #include "NodeOffers.h"
@@ -1178,6 +1179,19 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     FailureBook::RefusedQuests refused = QuestsNow(bot, goals);
     inputs.situation.setAsideQuests = std::move(refused.aside);
     inputs.situation.awayQuests = std::move(refused.held);
+    // planner-9 PR5 (PR.4): nor is a finished quest worked whose reward the game refuses for more than room; it stays
+    // in the log and the next plan asks again
+    std::vector<std::uint32_t>& aside = inputs.situation.setAsideQuests;
+    for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+    {
+        uint32 const questId = bot->GetQuestSlotQuestId(slot);
+        Quest const* const quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
+        if (quest && bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE &&
+            NewRpgHelpers::RefusedBeyondRoom(bot, quest))
+            aside.push_back(questId);
+    }
+    std::sort(aside.begin(), aside.end());
+    aside.erase(std::unique(aside.begin(), aside.end()), aside.end());
     std::erase_if(goals.questRounds, [bot](QuestAside::Round const& round) { return !InLog(bot, round.quest); });
     // The stop the bot is walking to (questing-3 QT37, QT.25): the running order, while its executor has not arrived
     // and is not working; within the tie's margin the route goes on with it
