@@ -26,6 +26,7 @@
 #include "GuildBankStore.h"
 #include "GuildOrderBoard.h"
 #include "Item.h"
+#include "ItemAnswerLive.h"
 #include "ItemDemand.h"
 #include "ItemUseIndex.h"
 #include "ItemUseKinds.h"
@@ -234,6 +235,30 @@ ItemUsage ItemUsageValue::Calculate()
     // the only source of ITEM_USAGE_BANK, and no keep decision here. Never for a bot with a real master
     bool const keptForLater = !realMaster && BankMail::CarriedWorthEach(botAI, itemId);
 
+    // What the item answer keeps is neither sold nor broken down (consolidation 4 CN20c): asked before each such word,
+    // about the carried units. A bot without possessions or with a real master keeps by the rules above; the bank's
+    // form of the question (",bank") counts by its own rule
+    bool const asks = asksAnswer && !realMaster && !parsed.countBank && botAI->KeepsPossessions();
+    std::optional<ItemUsage> answered;
+    auto const keptByAnswer = [&]()
+    {
+        if (!asks)
+            return ITEM_USAGE_NONE;
+        if (!answered)
+            switch (ItemAnswer::LiveWordOf(botAI, itemId, static_cast<int32>(randomPropertyId)))
+            {
+                case ItemAnswer::Word::Keep:
+                    answered = ITEM_USAGE_KEEP;
+                    break;
+                case ItemAnswer::Word::KeepForLater:
+                    answered = ITEM_USAGE_BANK;
+                    break;
+                default:
+                    answered = ITEM_USAGE_NONE;
+            }
+        return *answered;
+    };
+
     // Get item instance to check if it's soulbound
     Item* item = bot->GetItemByEntry(proto->ItemId);
     bool isSoulbound = item && item->IsSoulBound();
@@ -252,7 +277,8 @@ ItemUsage ItemUsageValue::Calculate()
             (persistent || proto->Bonding == BIND_WHEN_PICKED_UP ||
              (proto->Bonding == BIND_WHEN_EQUIPPED && isSoulbound)) &&
             (!persistent || WorldTravel::DisenchantPays(DisenchantOutletOf(botAI, proto).worthEach,
-                                                        ItemWorth(proto, ITEM_USAGE_VENDOR, 1, 1.0f))))
+                                                        ItemWorth(proto, ITEM_USAGE_VENDOR, 1, 1.0f))) &&
+            keptByAnswer() == ITEM_USAGE_NONE)
             return ITEM_USAGE_DISENCHANT;
     }
 
@@ -319,6 +345,9 @@ ItemUsage ItemUsageValue::Calculate()
                 return CurrentStacks(proto) < 1 ? ITEM_USAGE_USE : ITEM_USAGE_KEEP;
         }
     }
+
+    if (ItemUsage const kept = keptByAnswer(); kept != ITEM_USAGE_NONE)
+        return kept;
 
     // What is left is sold: at the auction house when it may be stock, else to a vendor that pays for it. An item no
     // vendor pays for may still be stock when the reference table values it (a made good such as a vellum, profession

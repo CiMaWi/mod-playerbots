@@ -408,6 +408,39 @@ inline std::optional<Claim> KeptFor(Answer const& answer, std::uint32_t keptInBa
     return most ? std::optional<Claim>(most->why) : std::nullopt;
 }
 
+// What the item usage makes of the answer (CN20c)
+enum class Word : std::uint8_t
+{
+    Open,         // the answer leaves units in the bags to go, or there are none: the usage says where they go
+    Keep,         // every carried unit is kept
+    KeepForLater  // the same, mostly as gear for a later level
+};
+
+// The word a claim gives when it keeps every carried unit
+inline constexpr Word WordFor(Claim claim)
+{
+    switch (claim)
+    {
+        case Claim::GearLater:
+            return Word::KeepForLater;
+        case Claim::GuildBank:  // the bot has no use of its own for it, and the word lets its visit give it back
+            return Word::Open;
+        default:
+            return Word::Keep;
+    }
+}
+
+// One word for all carried units: an entry kept in part stays open, and its seller leaves the kept units (KeptInBags).
+// What is untouchable without a claim gets no word: that is about destroying only
+inline Word WordOf(Input const& in)
+{
+    Answer const answer = Decide(in, MaskOf(Claim::GuildBank));
+    if (!in.held.bags || answer.kept < in.held.bags)
+        return Word::Open;
+    std::optional<Claim> const why = KeptFor(answer, in.held.bags);
+    return why ? WordFor(*why) : Word::Open;
+}
+
 // The kept units over the entry's stacks, in the order they are carried in (bags before bank): the first stacks hold
 // them. For destroying, a stack with one kept unit is a kept slot; for selling and listing only its kept units stay
 inline std::vector<std::uint32_t> KeptOfStacks(Answer const& answer, std::span<std::uint32_t const> stacks)

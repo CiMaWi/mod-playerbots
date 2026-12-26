@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -45,7 +46,8 @@ struct Reading
 class LiveReader
 {
 public:
-    explicit LiveReader(PlayerbotAI* botAI);
+    // onlyEntry: the pass finds this entry alone, for a question about one item; 0: all
+    explicit LiveReader(PlayerbotAI* botAI, uint32 onlyEntry = 0);
     ~LiveReader();
     LiveReader(LiveReader const&) = delete;
     LiveReader& operator=(LiveReader const&) = delete;
@@ -54,11 +56,17 @@ public:
     std::vector<ItemKey> Keys() const;
     // extra: units not carried (loot, a reward, a lot); the item need not be held at all
     Reading Read(ItemKey const& key, std::uint32_t extra = 0);
+    // The same without the offers and the room rules: what is held and what claims it. It never asks the item usage
+    Reading ReadClaims(ItemKey const& key, std::uint32_t extra = 0);
 
 private:
     struct State;
     std::unique_ptr<State> state;
 };
+
+// The word of the carried units of an entry; property 0: of all its variants together, open while one of them is. The
+// guild bank's mark does not count (WordFor). why: set to the claim behind a word that is not open
+Word LiveWordOf(PlayerbotAI* botAI, uint32 entry, int32 property, std::optional<Claim>* why = nullptr);
 }  // namespace ItemAnswer
 
 #endif

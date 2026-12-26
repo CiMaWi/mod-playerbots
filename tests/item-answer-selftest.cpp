@@ -788,9 +788,55 @@ void CheckSeller()
     Check(!KeptFor(Ask(3, {}), 3), "units no claim holds stay by what the item is");
 }
 
+// The usage word (CN20c): one row for each claim that keeps every carried unit
+void CheckWords()
+{
+    struct Row
+    {
+        Claim why;
+        Word word;
+    };
+    constexpr std::array<Row, CLAIM_KINDS> TABLE{{
+        {Claim::Order, Word::Keep},        {Claim::Quest, Word::Keep},         {Claim::Provision, Word::Keep},
+        {Claim::Ammo, Word::Keep},         {Claim::Reagent, Word::Keep},       {Claim::PetFood, Word::Keep},
+        {Claim::Potion, Word::Keep},       {Claim::Gear, Word::Keep},          {Claim::GearLater, Word::KeepForLater},
+        {Claim::RecipeLater, Word::Keep},  {Claim::WeaponToLearn, Word::Keep}, {Claim::Socket, Word::Keep},
+        {Claim::Glyph, Word::Keep},        {Claim::Token, Word::Keep},         {Claim::Tool, Word::Keep},
+        {Claim::NoPlanStacks, Word::Keep}, {Claim::Path, Word::Keep},          {Claim::SaleCraft, Word::Keep},
+        {Claim::SaleInput, Word::Keep},    {Claim::TownRun, Word::Keep},       {Claim::GuildBank, Word::Open},
+    }};
+    auto const word = [](Held const& held, Claims const& claims, RoomRules const& room = {})
+    {
+        Input in;
+        in.held = held;
+        in.claims = claims;
+        in.room = room;
+        return WordOf(in);
+    };
+    for (std::size_t i = 0; i < TABLE.size(); ++i)
+    {
+        std::string const name = "the word of claim " + std::to_string(i);
+        Check(static_cast<std::size_t>(TABLE[i].why) == i, name + ": the table has a row for each claim");
+        Check(word({.bags = 5}, {{TABLE[i].why, 5}}) == TABLE[i].word, name);
+        Check(word({.bags = 5}, {{TABLE[i].why, 4}}) == Word::Open, name + ", one unit is spare");
+        Check(word({.bank = 5}, {{TABLE[i].why, 5}}) == Word::Open, name + ", none is carried");
+    }
+
+    Check(word({.bags = 20, .bank = 20}, {{Claim::Path, 20}}) == Word::Keep, "the spare units lie in the bank");
+    Check(word({.bags = 100}, {{Claim::Quest, 60}, {Claim::Path, 40}}) == Word::Keep, "two claims keep all together");
+    Check(word({.bags = 101}, {{Claim::Quest, 60}, {Claim::Path, 40}}) == Word::Open, "two claims, one unit more");
+    Check(word({.bags = 10}, {{Claim::Path, 4}, {Claim::GuildBank, 10}}) == Word::Open,
+          "what only the guild bank's mark keeps may go back");
+    Check(word({.bags = 10}, {{Claim::Path, 10}, {Claim::GuildBank, 10}}) == Word::Keep,
+          "a marked unit the bot uses is kept");
+    Check(word({.bags = 5}, {}) == Word::Open, "nothing claims it");
+    Check(word({.bags = 5}, {}, {.untouchable = true}) == Word::Open, "untouchable is about destroying only");
+}
+
 int main()
 {
     CheckSeller();
+    CheckWords();
     CheckContradictions();
     CheckCombined();
     CheckParts();

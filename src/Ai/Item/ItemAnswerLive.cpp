@@ -99,6 +99,7 @@ struct LiveReader::State
 {
     PlayerbotAI* botAI;
     Player* bot;
+    uint32 onlyEntry;             // 0: all
     SkillPath::Path const* path;  // null without a kept path
     std::shared_ptr<AuctionRules::Table const> reference;
     std::shared_ptr<AuctionIndex::Snapshot const> index;
@@ -111,7 +112,7 @@ struct LiveReader::State
 
     void Add(Item* item, bool inBank)
     {
-        if (!item)
+        if (!item || (onlyEntry && item->GetEntry() != onlyEntry))
             return;
         ItemKey const key{item->GetEntry(), item->GetItemRandomPropertyId()};
         stacks[key].push_back(item);
@@ -366,12 +367,13 @@ struct LiveReader::State
     }
 };
 
-LiveReader::LiveReader(PlayerbotAI* botAI) : state(std::make_unique<State>())
+LiveReader::LiveReader(PlayerbotAI* botAI, uint32 onlyEntry) : state(std::make_unique<State>())
 {
     Player* bot = botAI->GetBot();
     State& s = *state;
     s.botAI = botAI;
     s.bot = bot;
+    s.onlyEntry = onlyEntry;
     bool const persistent = botAI->KeepsPossessions();
     s.path = persistent ? Planner::KeptPath(botAI) : nullptr;
     s.reference = persistent ? AuctionReference::Current() : nullptr;
@@ -398,7 +400,7 @@ std::vector<ItemKey> LiveReader::Keys() const
     return keys;
 }
 
-Reading LiveReader::Read(ItemKey const& key, std::uint32_t extra)
+Reading LiveReader::ReadClaims(ItemKey const& key, std::uint32_t extra)
 {
     Reading reading;
     ItemTemplate const* proto = sObjectMgr->GetItemTemplate(key.first);
@@ -431,7 +433,22 @@ Reading LiveReader::Read(ItemKey const& key, std::uint32_t extra)
     if (facts.Tool && !s.bot->HasItemOrGemWithIdEquipped(key.first, 1))
         reading.claims.push_back({Claim::Tool, 1, s.AgainEach(proto)});
     std::erase_if(reading.claims, [](Claimed const& claim) { return !claim.units; });
-    reading.offers = s.OffersOf(proto, total, reading.stacks);
+    return reading;
+}
+
+Reading LiveReader::Read(ItemKey const& key, std::uint32_t extra)
+{
+    Reading reading = ReadClaims(key, extra);
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(key.first);
+    if (!proto)
+        return reading;
+
+    State& s = *state;
+    WorldTravel::RoomFacts const facts = WorldTravel::RoomFactsOf(s.bot, *proto);
+    bool const quest = std::any_of(reading.claims.begin(), reading.claims.end(),
+                                   [](Claimed const& claim) { return claim.why == Claim::Quest; });
+    Held const& held = reading.held;
+    reading.offers = s.OffersOf(proto, held.bags + held.bank + held.mail + extra, reading.stacks);
 
     PotionPrice const* ordinary = OrdinaryPotionFor(proto);
     reading.room = RoomRulesOf({
@@ -441,7 +458,7 @@ Reading LiveReader::Read(ItemKey const& key, std::uint32_t extra)
         .bag = facts.Bag,
         .ownedQuestItem = facts.OwnedQuestItem,
         .startsQuest = !quest && s.StartsQuest(key),
-        .questWants = quest != 0,
+        .questWants = quest,
         .questItem = facts.QuestItem,
         .bookOrQuest = proto->Class == ITEM_CLASS_RECIPE || proto->Class == ITEM_CLASS_QUEST,
         .priced = proto->SellPrice != 0,
@@ -454,5 +471,26 @@ Reading LiveReader::Read(ItemKey const& key, std::uint32_t extra)
         .potionEach = ordinary ? ordinary->sellEach : 0,
     });
     return reading;
+}
+
+Word LiveWordOf(PlayerbotAI* botAI, uint32 entry, int32 property, std::optional<Claim>* why)
+{
+    LiveReader reader(botAI, entry);
+    Word word = Word::Open;
+    for (ItemKey const& key : reader.Keys())
+    {
+        if (property && key.second != property)
+            continue;
+        Reading const reading = reader.ReadClaims(key);
+        if (!reading.held.bags)
+            continue;
+        Input const in = reading.AsInput();
+        word = WordOf(in);
+        if (word == Word::Open)
+            return word;
+        if (why)
+            *why = KeptFor(Decide(in, MaskOf(Claim::GuildBank)), in.held.bags);
+    }
+    return word;
 }
 }  // namespace ItemAnswer

@@ -54,6 +54,8 @@ public:
 
     ItemUsage Calculate() override;
 
+    bool asksAnswer = true;  // false: the word without the item answer (`item answer` compares the two)
+
     // The upgrade rule's comparison: a score replaces a worn item's when it is above that score times
     // EquipUpgradeThreshold; a worn score at or below 0 counts as an empty slot
     static bool BeatsWornScore(float score, float wornScore);
