@@ -153,8 +153,11 @@ void RaiseWalkDanger(PlayerbotAI* botAI);
 // Where within `radius` of `centre` nobody reaches, at a place the bot can walk to (AwarenessRules::FindSafePoint,
 // INTERFACE.md §3.3): the candidates on their rings, the walkable test from the centre (ground within WALK_Z_YARDS of
 // the centre's height, no water, a complete path at most WALK_DETOUR times the straight line plus WALK_DETOUR_YARDS),
-// its results kept while the centre stays; `from` is the bot's place. No row, no side effect
-AwarenessRules::SafePoint FindSafePoint(PlayerbotAI* botAI, Position const& centre, float radius);
+// its results kept while the centre stays; `from` is the bot's place. No row, no side effect.
+// AX25: `ghost` is a dead bot's own place, `centre` its corpse: the path leads from the ghost, and the ground lies
+// within the reclaim's reach of the corpse (AwarenessRules::ReclaimReaches) instead of WALK_Z_YARDS of its height
+AwarenessRules::SafePoint FindSafePoint(PlayerbotAI* botAI, Position const& centre, float radius,
+                                        Position const* ghost = nullptr);
 
 // A candidate of a pick (AW54): the unit's guid and the caller's class for it (0 best)
 struct TargetOffer

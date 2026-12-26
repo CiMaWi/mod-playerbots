@@ -2876,11 +2876,38 @@ void TestDeadFixed()
     facts.lookedAround = true;
     Check(Is(facts, DeadAct::Wait, DeadReason::NoClearPoint),
           "dead 8: unseen after the look around: they count as reached, no walk to the corpse (AW50)");
-    Check(!LooksAround(false, facts.best, ARRIVE_YARDS + 1.0f) && LooksAround(false, facts.best, ARRIVE_YARDS) &&
-              LooksAround(true, facts.best, ARRIVE_YARDS + 1.0f),
+    Check(!LooksAround(false, facts.best, true, ARRIVE_YARDS + 1.0f) &&
+              LooksAround(false, facts.best, false, ARRIVE_YARDS) &&
+              LooksAround(true, facts.best, false, ARRIVE_YARDS + 1.0f),
           "dead 8: the look around: made at the corpse, kept once made");
     facts.best.unseen = 0;
-    Check(LooksAround(false, facts.best, ARRIVE_YARDS + 1.0f), "dead 8: the look around: every candidate in view");
+    Check(LooksAround(false, facts.best, false, ARRIVE_YARDS + 1.0f),
+          "dead 8: the look around: every candidate in view");
+    // AX25: the candidates are tested from the ghost's place, so a search that finds none there is no look around
+    SafePoint fromAfar;
+    Check(!LooksAround(false, fromAfar, false, ARRIVE_YARDS + 1.0f) &&
+              LooksAround(false, fromAfar, true, ARRIVE_YARDS + 1.0f) &&
+              LooksAround(false, fromAfar, false, ARRIVE_YARDS),
+          "dead 8: the look around: no point from afar is none, unless one is kept or it was made at the corpse");
+    facts = none;
+    facts.best.found = false;
+    facts.corpseYards = ARRIVE_YARDS + 1.0f;
+    Check(Is(facts, DeadAct::WalkCorpse, DeadReason::NoClearPoint), "dead 8: no point from afar: walk to the corpse");
+    facts.lookedAround = true;
+    Check(Is(facts, DeadAct::Wait, DeadReason::NoClearPoint), "dead 8: no point after the look around: wait");
+    facts.lookedAround = false;
+    facts.corpseYards = ARRIVE_YARDS;
+    Check(Is(facts, DeadAct::Wait, DeadReason::NoClearPoint), "dead 8: no point from the corpse: wait");
+    // AX25: the reclaim's reach has three dimensions, the rings two
+    Check(ReclaimReaches(24.0f, 17.0f) && ReclaimReaches(24.0f, -17.0f), "reach: 24 yd off and 17 below: in");
+    Check(!ReclaimReaches(36.0f, 17.0f) && !ReclaimReaches(36.0f, -17.0f), "reach: 36 yd off and 17 below: out");
+    Check(ReclaimReaches(36.0f, 0.0f) && !ReclaimReaches(36.1f, 0.0f) && !ReclaimReaches(0.0f, 36.1f),
+          "reach: the reclaim's 39 yd less the arrival's 3");
+    Check(LooksAnew(false, 0.0f, false, false), "look place: the death's first look");
+    Check(!LooksAnew(true, ARRIVE_YARDS, false, false) && LooksAnew(true, ARRIVE_YARDS + 0.1f, false, false),
+          "look place: kept until the ghost moved more than ARRIVE_YARDS");
+    Check(!LooksAnew(true, 40.0f, true, false), "look place: kept on the walk to a point");
+    Check(!LooksAnew(true, 40.0f, false, true), "look place: kept until a search out of tests has finished");
     facts = none;
     facts.unclearSeconds = UNCLEAR_WAIT_SECONDS - 1;
     Check(Is(facts, DeadAct::Wait, DeadReason::NoClearPoint), "dead 8: during the wait at the best: wait");
@@ -3422,8 +3449,8 @@ DeadStep NextOfDeadBefore38a(DeadFacts const& facts)
         if (!atPoint)
             return {DeadAct::WalkPoint, DeadReason::Clear};
     }
-    // AW50 (P15 restated): line 8 looks from the corpse once a death
-    if (facts.best.unseen > 0 && !facts.lookedAround && facts.corpseYards > ARRIVE_YARDS)
+    // AW50 (P15 restated): line 8 looks from the corpse once a death; AX25: also where no point was found
+    if ((facts.best.unseen > 0 || !facts.best.found) && !facts.lookedAround && facts.corpseYards > ARRIVE_YARDS)
         return {DeadAct::WalkCorpse, DeadReason::NoClearPoint};
     DeadStep const waitStep = facts.best.found && !facts.atBest ? DeadStep{DeadAct::WalkPoint, DeadReason::NoClearPoint}
                                                                 : DeadStep{DeadAct::Wait, DeadReason::NoClearPoint};
@@ -4200,7 +4227,7 @@ void TestDeadGenerated()
             facts.graveWithoutHealer = closedGrave;
             facts.graveGround = Ground::Quiet;
             facts.corpseGround = Ground::Quiet;
-            lookedAround = LooksAround(lookedAround, searched, facts.corpseYards);
+            lookedAround = LooksAround(lookedAround, searched, kept.found, facts.corpseYards);
             facts.lookedAround = lookedAround;
             if (kept.found)
                 kept.answer = RandomAnswer(generator);
@@ -4698,7 +4725,10 @@ void TestDeadLive()
             // point judged again, KeepPoint, UnclearStart on the kept point, winnerRises, atBest
             SafePoint const searched = LiveSearch(answers, spots.data(), count, gx, gy, known, world);
             bool const afterWait = clockMs && (nowMs - clockMs) / 1000 >= UNCLEAR_WAIT_SECONDS;
-            looked = LooksAround(looked, searched, facts.corpseYards);
+            // AX25: a ghost without a point walks to its corpse; in half of those worlds the walk ends in the reclaim's
+            // reach (AfterWalkFailed)
+            looked = looked || (noneWalkable && run % 2 == 0 && facts.reclaimHere);
+            looked = LooksAround(looked, searched, kept.found, facts.corpseYards);
             if (kept.found)
                 kept.answer = LiveAnswer(picture, world, kept.x, kept.y);
             kept = KeepPoint(kept, keptMs, searched, nowMs, afterWait, facts.worth);
@@ -18303,7 +18333,7 @@ GhostRun RunGhost(Scene&& scene, DeadFacts base = {}, std::uint32_t seconds = 59
         facts.own = JudgePoint(picture, run.x, run.y);
         SafePoint const searched = FindSafePoint(picture, run.x, run.y, spots.data(), n, walkable);
         bool const afterWait = clockMs && (nowMs - clockMs) / 1000 >= UNCLEAR_WAIT_SECONDS;
-        looked = LooksAround(looked, searched, facts.corpseYards);
+        looked = LooksAround(looked, searched, kept.found, facts.corpseYards);
         facts.lookedAround = looked;
         if (kept.found)
             kept.answer = JudgePoint(picture, kept.x, kept.y);

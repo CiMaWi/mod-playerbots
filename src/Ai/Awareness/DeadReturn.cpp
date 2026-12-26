@@ -143,12 +143,23 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     // corpse within GHOST_LOOK_YARDS of it
     if (facts.released && facts.corpseYards <= AwarenessRules::GHOST_LOOK_YARDS)
     {
+        static_assert(AwarenessRules::RECLAIM_YARDS == CORPSE_RECLAIM_RADIUS, "the rule reads the core's reach");
         facts.own = JudgePoint(botAI, *bot);
+        // AX25: the search tests its points from where the ghost stands; a leader's walk leads to no point of it
+        bool const walksToPoint = bot->isMoving() && memo.last.act == AwarenessRules::DeadAct::WalkPoint &&
+                                  memo.last.reason != AwarenessRules::DeadReason::Leader;
+        float const moved = bot->GetExactDist(memo.lookPlace.x, memo.lookPlace.y, memo.lookPlace.z);
+        if (AwarenessRules::LooksAnew(memo.lookPlaceKept, moved, walksToPoint, memo.point.outOfTests))
+        {
+            memo.lookPlaceKept = true;
+            memo.lookPlace = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+        }
+        Position const ghost(memo.lookPlace.x, memo.lookPlace.y, memo.lookPlace.z);
         AwarenessRules::SafePoint const searched = [&]
         {
             PerfMonitorScope safeScope(
                 PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "find corpse safe point") : nullptr);
-            return FindSafePoint(botAI, *corpse, AwarenessRules::RISE_YARDS - AwarenessRules::ARRIVE_YARDS);
+            return FindSafePoint(botAI, *corpse, AwarenessRules::RISE_YARDS - AwarenessRules::ARRIVE_YARDS, &ghost);
         }();
         // AW50, Addendum 3: the wait as the clock stands before this look
         bool const afterWait = memo.unclearStartMs &&
@@ -156,7 +167,8 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
         // AW55: the rise's one line reads the bot's own worth (AW.41), on every way
         facts.worth = WorthNow(botAI);
         // AW50: line 8 looks from the corpse once a death; the bot keeps that it looked, not what it saw
-        memo.lookedAround = AwarenessRules::LooksAround(memo.lookedAround, searched, facts.corpseYards);
+        memo.lookedAround =
+            AwarenessRules::LooksAround(memo.lookedAround, searched, memo.point.found, facts.corpseYards);
         facts.lookedAround = memo.lookedAround;
         // AW50: the point the ghost waits at is kept for the death and judged again at each look; the search's winner
         // replaces it only as MovesOn allows. Addendum 3: the clock reads that point, the one lines 7 and 8 read

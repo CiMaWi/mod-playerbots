@@ -27,8 +27,8 @@ constexpr std::size_t FIGHT_ENEMIES_KEPT = 32;
 // The joiners a taken pick keeps for its target (AW54, the FightEnemy row's "named at the pull"); more go unmarked
 constexpr std::size_t NAMED_KEPT = 16;
 
-// The safe-point search's walkable tests, kept while the centre stays (AW7): the centre, the radius and per candidate
-// the result and the ground's height
+// The safe-point search's walkable tests, kept while the centre stays (AW7), and for a dead bot the ghost's place
+// (AX25): these, the radius and per candidate the result and the ground's height
 struct WalkCache
 {
     std::uint32_t mapId = 0;
@@ -36,6 +36,10 @@ struct WalkCache
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
+    bool dead = false;
+    float fromX = 0.0f;
+    float fromY = 0.0f;
+    float fromZ = 0.0f;
     float radius = -1.0f;
     std::array<AwarenessRules::Walk, AwarenessRules::CANDIDATES_MAX> walk{};
     std::array<float, AwarenessRules::CANDIDATES_MAX> ground{};
@@ -87,6 +91,9 @@ struct DeadMemo
     std::uint32_t pointMs = 0;
     bool boundTaken = false;
     bool lookedAround = false;
+    // AX25: the place the ghost's search tests its candidates from (AwarenessRules::LooksAnew)
+    bool lookPlaceKept = false;
+    AwarenessRules::WayPoint lookPlace;
 };
 
 // AW50a: a walk-start row is due (AwarenessRules::WalkStartDue) and the death's walked yards with it
