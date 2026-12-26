@@ -13,7 +13,7 @@
 #include "Duration.h"
 #include "Multiplier.h"
 #include "Reaction.h"
-#include "ReactionAnswer.h"
+#include "ReactionAnswerTypes.h"
 #include "Strategy.h"
 #include "Value.h"
 

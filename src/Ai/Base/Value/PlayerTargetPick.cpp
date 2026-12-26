@@ -805,10 +805,10 @@ TargetPick::Press TargetPick::PressOn(PlayerbotAI* botAI, Unit* unit)
     state.press.reachS = facts.reachS;
     // An enemy in the bot's own reach is there for everyone to see; how far away another is, is the bot's own guess
     bool const inReach = TargetRules::InReach(facts);
-    bool const near =
+    bool const isNear =
         inReach || facts.reachS + Misjudged(botAI, unit, Judgement::Kind::Reach, Tune::Key::JudgeBig, nowMs) <=
                        TargetRules::NEAR_S;
-    state.press.reaches = TargetRules::Seen(facts) && near && (inReach || !facts.stuck);
+    state.press.reaches = TargetRules::Seen(facts) && isNear && (inReach || !facts.stuck);
     return state.press;
 }
 

@@ -10,7 +10,7 @@
 #include "AiObject.h"
 #include "Event.h"
 #include "NameIds.h"
-#include "ReactionAnswer.h"
+#include "ReactionAnswerTypes.h"
 #include "Value.h"
 
 class PlayerbotAI;
