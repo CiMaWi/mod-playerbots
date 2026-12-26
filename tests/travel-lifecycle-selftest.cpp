@@ -786,13 +786,14 @@ struct LootAdapter
     uint32_t Completed = 0;
     uint32_t HoldMs = LootInteraction::HoldMinMs;
     uint32_t StandMs = 0;  // the drawn stand after a release; 0: none
-    uint32_t Stay = 1;     // the status the bot is in (rpgInfo.startT)
     std::string_view CloseDetail;
 
-    void Response(uint32_t gold, uint32_t stored, bool gameObject, bool leftForRoom = false, bool nothing = false)
+    void Response(uint32_t gold, uint32_t stored, bool gameObject, bool leftForRoom = false, bool nothing = false,
+                  bool refused = false, bool again = false)
     {
         LootInteraction::CompleteResponse(
-            State, Window, gold, stored, gameObject, leftForRoom, nothing, Now, HoldMs, [&] { Deferred = Window; },
+            State, Window, gold, stored, gameObject, leftForRoom, nothing, refused, again, Now, HoldMs,
+            [&] { Deferred = Window; },
             [&]
             {
                 LeftGuid = Window;
@@ -801,7 +802,7 @@ struct LootAdapter
             [&]
             {
                 LeftGuid = Window;
-                Left.LeaveEmpty(Stay);
+                Left.LeaveEmpty();
             },
             [&] { ++Removes; }, [&] { ++Releases; });
     }
@@ -831,7 +832,7 @@ struct LootAdapter
 
     bool Admit()
     {
-        return Valid && Deferred != Selected && !(LeftGuid == Selected && Left.Blocks(FreeSlots, Stay)) &&
+        return Valid && Deferred != Selected && !(LeftGuid == Selected && Left.Blocks(FreeSlots)) &&
                State.Prepare(Selected, Now);
     }
     bool PrepareMotion()
@@ -1174,7 +1175,7 @@ void CheckLootHold()
         Check(Execute(stands) == Attempt::Requested && stands.Requests == 2, "the window opens after the stand");
     }
 
-    // Planner-5 PY5: an object with items the bot takes none of is done for it until the status ends
+    // Planner-5 PY5: an object with items the bot takes none of is done for it, until it is gone or spawned anew
     LootAdapter useless;
     open(useless);
     useless.Response(0, 0, true, false, true);
@@ -1185,8 +1186,38 @@ void CheckLootHold()
     useless.FreeSlots = 16;
     Check(useless.CloseDetail == "empty" && !useless.Deferred && Execute(useless) == Attempt::Failed,
           "an object holding nothing for the bot is not opened again, whatever its bags do");
-    useless.Stay = 2;
-    Check(Execute(useless) == Attempt::Requested, "the mark ends with the status");
+    Check(!useless.Left.EmptyEnds(true) && useless.Left.EmptyEnds(false), "only a despawn ends the mark");
+    useless.Left = {};
+    Check(Execute(useless) == Attempt::Requested, "a respawned object is offered");
+
+    // Planner PQ16: a chest that keeps one refused item beside nine stored ones is done for the bot at once
+    auto const looted = [&](LootAdapter& loot, uint32_t stored, bool leftForRoom, bool refused, bool again)
+    {
+        open(loot);
+        loot.Response(0, stored, true, leftForRoom, false, refused, again);
+        loot.ReleaseAfterHold();
+        loot.Window = 0;
+        loot.ObserveClose();
+        loot.Selected = 12;
+    };
+    LootAdapter leftovers;
+    looted(leftovers, 9, false, true, false);
+    Check(leftovers.Left.Empty && !leftovers.Removes, "nine stored, one refused: marked");
+    Check(Execute(leftovers) == Attempt::Failed, "a second scan does not offer it");
+    leftovers.Now += 600000;
+    Check(Execute(leftovers) == Attempt::Failed, "nor does a later status");
+
+    LootAdapter vein;
+    looted(vein, 1, false, true, true);
+    Check(!vein.Left.Left && vein.Removes == 1 && Execute(vein) == Attempt::Requested,
+          "a vein with a second charge is offered again");
+
+    LootAdapter roomLeft;
+    roomLeft.FreeSlots = 0;
+    looted(roomLeft, 0, true, true, false);
+    roomLeft.FreeSlots = 1;
+    Check(!roomLeft.Left.Empty && Execute(roomLeft) == Attempt::Requested,
+          "left for room beside a refused item: offered once a slot is freed");
 
     LootAdapter gold;
     open(gold);

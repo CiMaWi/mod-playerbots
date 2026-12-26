@@ -367,7 +367,9 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
         data.actedAt = getMSTime();
         // The core grants a container's items through its loot: the loot path opens it (its lock's spell) and loots
         context->GetValue<LootObject>("loot target")->Set(LootObject(bot, data.targetGuid));
-        AI_VALUE(LootObjectStack*, "available loot")->Add(data.targetGuid);
+        LootObjectStack* const loot = AI_VALUE(LootObjectStack*, "available loot");
+        loot->ForgetEmpty(data.targetGuid);
+        loot->Add(data.targetGuid);
     }
     else
     {

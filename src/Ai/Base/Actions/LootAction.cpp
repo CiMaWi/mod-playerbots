@@ -70,6 +70,29 @@ namespace
 // From the autostore requests to the bot's next check (questing WQ55)
 constexpr uint32 LOOT_TAKE_MS = 300;
 
+// An object worked several times (a vein, a herb, a fishing pool): what a use left in it says nothing about the next
+bool WorkedAgain(PlayerbotAI* botAI, ObjectGuid guid)
+{
+    GameObject* const object = guid.IsGameObject() ? botAI->GetGameObject(guid) : nullptr;
+    if (!object)
+        return false;
+    if (object->GetGoType() == GAMEOBJECT_TYPE_FISHINGHOLE)
+        return true;
+
+    LockEntry const* const lock = sLockStore.LookupEntry(object->GetGOInfo()->GetLockId());
+    if (!lock)
+        return false;
+    for (uint8 i = 0; i < MAX_LOCK_CASE; ++i)
+    {
+        if (lock->Type[i] != LOCK_KEY_SKILL)
+            continue;
+        uint32 const skill = SkillByLockType(LockType(lock->Index[i]));
+        if (skill == SKILL_MINING || skill == SKILL_HERBALISM)
+            return true;
+    }
+    return false;
+}
+
 // Slots the stored loot newly takes; merging into a stack takes none
 float NewSlotsFor(Player* bot, ItemPosCountVec const& dest)
 {
@@ -844,13 +867,16 @@ bool StoreLootAction::Execute(Event event)
 
     // An empty window (0 offered) has nothing to take either (planner PX3)
     bool const nothing = guid.IsGameObject() && refused == offered;
-    availableLoot->CompleteResponse(guid, gold, autostored, leftItem != 0, keyLeft, nothing);
+    // Items the bot refuses stay in it: it is not opened again for them (planner PQ16)
+    bool const unwanted = guid.IsGameObject() && refused > 0;
+    bool const again = WorkedAgain(botAI, guid);
+    availableLoot->CompleteResponse(guid, gold, autostored, leftItem != 0, keyLeft, nothing, unwanted, again);
     // The trace's end row: the disposition by CompleteResponse's own predicate (LootInteraction.h), value the stores
     // queued; free_end the free slots after the destroys, before the queued stores run
     if (traced)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "loot_response",
                            leftItem                                              ? "leave"
-                           : nothing && !gold                                    ? "empty"
+                           : !again && (unwanted || (nothing && !gold))          ? "empty"
                            : autostored == 0 && (guid.IsGameObject() || keyLeft) ? "defer"
                                                                                  : "remove",
                            static_cast<float>(autostored),
