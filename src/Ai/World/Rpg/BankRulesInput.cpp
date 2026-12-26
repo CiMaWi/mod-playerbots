@@ -43,7 +43,6 @@
 #include "Playerbots.h"
 #include "ProfessionRules.h"
 #include "RandomItemMgr.h"
-#include "RandomPlayerbotMgr.h"
 #include "RoomCandidates.h"
 #include "SkillPathLive.h"
 #include "StatsWeightCalculator.h"
@@ -269,7 +268,6 @@ public:
     // leaveOut: claims of the item answer that do not count (ReadCarriedKeeps)
     explicit ItemReader(PlayerbotAI* botAI, uint32 leaveOut = 0)
         : _botAI(botAI),
-          _sellMultiplier(static_cast<float>(sRandomPlayerbotMgr.GetSellMultiplier(botAI->GetBot()))),
           _path(botAI->KeepsPossessions() ? Planner::KeptPath(botAI) : nullptr),
           _reference(botAI->KeepsPossessions() ? AuctionReference::Current() : nullptr),
           _index(_reference ? AuctionIndex::Current() : nullptr),
@@ -293,13 +291,13 @@ public:
         keep.count = std::max<uint32>(item->GetCount(), 1);
         keep.stackMax = std::max<uint32>(proto->GetMaxStackSize(), 1);
         keep.requiredLevel = ClampLevel(proto->RequiredLevel);
-        keep.sellNow = ItemUsageValue::ItemWorth(proto, ITEM_USAGE_VENDOR, keep.count, _sellMultiplier);
+        keep.sellNow = ItemUsageValue::ItemWorth(proto, ITEM_USAGE_VENDOR, keep.count);
         // A consumable demand lists is worth demand's worth per unit to the bot (item use WI9b)
         uint32 const demandEach =
             proto->Class == ITEM_CLASS_CONSUMABLE ? ItemUse::DemandWorthEach(_botAI, proto->ItemId) : 0;
-        keep.useWorth = WorldTravel::ItemWorth(WorldTravel::SpaceClass::Use, proto->SellPrice,
-                                               static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0)), keep.count,
-                                               _sellMultiplier, 0, demandEach);
+        keep.useWorth =
+            WorldTravel::ItemWorth(WorldTravel::SpaceClass::Use, proto->SellPrice,
+                                   static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0)), keep.count, 0, demandEach);
         Player* bot = _botAI->GetBot();
         ReadClaims(keep);
         ReadProfession(proto, keep);
@@ -543,7 +541,6 @@ private:
     }
 
     PlayerbotAI* _botAI;
-    float _sellMultiplier;
     SkillPath::Path const* _path;  // the path the bot keeps, null for a bot without one
     // Auction house WA3a: the reference table (null until built, or for a bot that keeps no possessions: no stock),
     // the index's snapshot and the fees of the bot's faction house, taken once per read

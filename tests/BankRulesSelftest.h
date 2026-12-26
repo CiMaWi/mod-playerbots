@@ -603,7 +603,7 @@ inline uint32_t SpaceWorth(CarriedView const& view, KeepItemIn const& item)
 {
     WorldTravel::ItemFacts facts;
     facts.LaterWorthEach = KeptWorthEach(view.carried, item.entry, view.in.bot.level);
-    return WorldTravel::ItemWorth(WorldTravel::ClassifyForSpace(facts), item.sellNow, 0, item.count, 1.0f,
+    return WorldTravel::ItemWorth(WorldTravel::ClassifyForSpace(facts), item.sellNow, 0, item.count,
                                   facts.LaterWorthEach);
 }
 

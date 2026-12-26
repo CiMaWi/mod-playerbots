@@ -501,7 +501,7 @@ Reading LiveReader::Read(ItemKey const& key, std::uint32_t extra)
     return reading;
 }
 
-Word LiveWordOf(PlayerbotAI* botAI, uint32 entry, int32 property, std::optional<Claim>* why)
+Word LiveWordOf(PlayerbotAI* botAI, uint32 entry, int32 property)
 {
     LiveReader reader(botAI, entry);
     Word word = Word::Open;
@@ -512,12 +512,9 @@ Word LiveWordOf(PlayerbotAI* botAI, uint32 entry, int32 property, std::optional<
         Reading const reading = reader.ReadClaims(key);
         if (!reading.held.bags)
             continue;
-        Input const in = reading.AsInput();
-        word = WordOf(in);
+        word = WordOf(reading.AsInput());
         if (word == Word::Open)
             return word;
-        if (why)
-            *why = KeptFor(Decide(in, MaskOf(Claim::GuildBank)), in.held.bags);
     }
     return word;
 }

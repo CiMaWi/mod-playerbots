@@ -59,9 +59,7 @@ uint32 LootRoom::WorthOf(PlayerbotAI* botAI, Market::View const& market, ItemTem
     uint32 const disenchant =
         usage == ITEM_USAGE_DISENCHANT ? ItemUsageValue::DisenchantOutletOf(botAI, proto).worthEach : 0;
     uint32 const listing = soulbound ? 0 : Planner::MarketProceeds(market, proto->ItemId);
-    return ItemUsageValue::ItemWorth(proto, usage, count,
-                                     static_cast<float>(sRandomPlayerbotMgr.GetSellMultiplier(bot)),
-                                     BankMail::CarriedWorthEach(botAI, proto->ItemId),
+    return ItemUsageValue::ItemWorth(proto, usage, count, BankMail::CarriedWorthEach(botAI, proto->ItemId),
                                      ItemUse::DemandWorthEach(botAI, proto->ItemId), std::max(disenchant, listing));
 }
 

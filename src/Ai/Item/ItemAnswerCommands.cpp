@@ -10,7 +10,6 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -117,7 +116,6 @@ bool HandleAnswerCommand(ChatHandler* handler, char const* args)
     BankMail::BankIn const bankIn = BankMail::BuildBankIn(botAI);
 
     std::uint32_t differences = 0;
-    std::uint32_t unknown = 0;  // word rows no claim explains
     for (std::size_t i = 0; i < readings.size(); ++i)
     {
         auto const& [key, reading] = readings[i];
@@ -157,17 +155,6 @@ bool HandleAnswerCommand(ChatHandler* handler, char const* args)
                  << '\t' << oldSide << '\t' << newSide << '\t' << cause << '\n';
         };
 
-        // The usage's word (CN20c): by the old rules alone against the word with the answer; the cause is the claim
-        // that keeps the carried units
-        if (ItemUsage const old = ItemUsageValue::WithoutAnswer(botAI, qualifier); old != usage)
-        {
-            std::optional<Claim> why;
-            LiveWordOf(botAI, key.first, key.second, &why);
-            unknown += why ? 0 : 1;
-            row("word", std::string(UsageWord(old)), std::string(UsageWord(usage)),
-                why ? CLAIM_WORDS[static_cast<std::size_t>(*why)].data() : "unknown");
-        }
-
         // Where a spare unit goes: the old usage's word against the new best offer
         if (answer.spare && oldSold)
         {
@@ -180,10 +167,10 @@ bool HandleAnswerCommand(ChatHandler* handler, char const* args)
         }
     }
 
-    LOG_INFO("playerbots", "[Route] {} item answer done: {} entries, {} differences, {} unknown, path {}",
-             bot->GetName(), readings.size(), differences, unknown, hasPath ? "yes" : "no");
-    handler->PSendSysMessage("ITEM answer {}: {} entries, {} differences, {} unknown, path {}, file {}", bot->GetName(),
-                             readings.size(), differences, unknown, hasPath ? "yes" : "no", answerFile);
+    LOG_INFO("playerbots", "[Route] {} item answer done: {} entries, {} differences, path {}", bot->GetName(),
+             readings.size(), differences, hasPath ? "yes" : "no");
+    handler->PSendSysMessage("ITEM answer {}: {} entries, {} differences, path {}, file {}", bot->GetName(),
+                             readings.size(), differences, hasPath ? "yes" : "no", answerFile);
     return true;
 }
 }  // namespace ItemAnswer

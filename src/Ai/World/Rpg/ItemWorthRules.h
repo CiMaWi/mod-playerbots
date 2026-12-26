@@ -101,19 +101,17 @@ inline bool TakeKeptStack(uint32_t& keptLeft, uint32_t stack)
     return kept;
 }
 
-// sellMultiplier: what a vendor pays this bot per copper of the item's sell price; laterWorthEach: one Kept item's
-// later worth; useWorthEach: one Use item's worth to this bot (item use WI9a, demand's worth per unit), 0: the buy
-// price or the sell price times BUY_PER_SELL_PRICE; outletWorthEach: what one Sell item's best buyer other than the
-// vendor brings (an enchanter's disenchant, DisenchantWorth, or a listing's expected proceeds, dungeons WF12a), counted
-// when it beats the vendor
+// A Sell item is worth its sell price, as a vendor pays it; laterWorthEach: one Kept item's later worth; useWorthEach:
+// one Use item's worth to this bot (item use WI9a, demand's worth per unit), 0: the buy price or the sell price times
+// BUY_PER_SELL_PRICE; outletWorthEach: what one Sell item's best buyer other than the vendor brings (an enchanter's
+// disenchant, DisenchantWorth, or a listing's expected proceeds, dungeons WF12a), counted when it beats the vendor
 inline uint32_t ItemWorth(SpaceClass spaceClass, uint32_t sellPrice, uint32_t buyPrice, uint32_t count,
-                          float sellMultiplier, uint32_t laterWorthEach = 0, uint32_t useWorthEach = 0,
-                          uint32_t outletWorthEach = 0)
+                          uint32_t laterWorthEach = 0, uint32_t useWorthEach = 0, uint32_t outletWorthEach = 0)
 {
     if (spaceClass == SpaceClass::Priceless)
         return WORTH_PRICELESS;
 
-    double each = std::max(sellPrice * static_cast<double>(std::max(sellMultiplier, 0.0f)),
+    double each = std::max(static_cast<double>(sellPrice),
                            static_cast<double>(spaceClass == SpaceClass::Sell ? outletWorthEach : 0));
     if (spaceClass == SpaceClass::Use)
         each = useWorthEach ? static_cast<double>(useWorthEach)

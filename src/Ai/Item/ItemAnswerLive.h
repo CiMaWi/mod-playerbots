@@ -69,8 +69,8 @@ private:
 };
 
 // The word of the carried units of an entry; property 0: of all its variants together, open while one of them is. The
-// guild bank's mark does not count (WordFor). why: set to the claim behind a word that is not open
-Word LiveWordOf(PlayerbotAI* botAI, uint32 entry, int32 property, std::optional<Claim>* why = nullptr);
+// guild bank's mark does not count (WordFor)
+Word LiveWordOf(PlayerbotAI* botAI, uint32 entry, int32 property);
 }  // namespace ItemAnswer
 
 #endif

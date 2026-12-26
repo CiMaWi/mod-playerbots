@@ -140,35 +140,32 @@ void CheckItemWorth()
     Check(WorldTravel::ClassifyForSpace(hearth) == SpaceClass::Priceless, "never destroy: the hearthstone");
     Check(WorldTravel::ClassifyForSpace(upgrade) == SpaceClass::Priceless, "never destroy: upgrades");
 
-    Check(WorldTravel::ItemWorth(SpaceClass::Sell, 125, 500, 3, 1.0f) == 375, "sell worth: vendor price x count");
-    Check(WorldTravel::ItemWorth(SpaceClass::Sell, 100, 400, 1, 0.5f) == 50, "sell worth follows the multiplier");
-    Check(WorldTravel::ItemWorth(SpaceClass::Use, 25, 100, 5, 1.0f) == 500, "use worth: buy price x count");
-    Check(WorldTravel::ItemWorth(SpaceClass::Use, 100, 0, 1, 1.0f) == 400, "use worth without a buy price");
-    Check(WorldTravel::ItemWorth(SpaceClass::Priceless, 0, 0, 1, 1.0f) == WorldTravel::WORTH_PRICELESS,
-          "priceless worth");
-    Check(WorldTravel::ItemWorth(SpaceClass::Sell, 0, 0, 1, 1.0f) == 0, "an item without a price is worth 0");
+    Check(WorldTravel::ItemWorth(SpaceClass::Sell, 125, 500, 3) == 375, "sell worth: vendor price x count");
+    Check(WorldTravel::ItemWorth(SpaceClass::Use, 25, 100, 5) == 500, "use worth: buy price x count");
+    Check(WorldTravel::ItemWorth(SpaceClass::Use, 100, 0, 1) == 400, "use worth without a buy price");
+    Check(WorldTravel::ItemWorth(SpaceClass::Priceless, 0, 0, 1) == WorldTravel::WORTH_PRICELESS, "priceless worth");
+    Check(WorldTravel::ItemWorth(SpaceClass::Sell, 0, 0, 1) == 0, "an item without a price is worth 0");
 
     // Item use WI9a: a Use item's worth to the bot (demand's worth per unit) replaces the price formula
-    Check(WorldTravel::ItemWorth(SpaceClass::Use, 25, 100, 5, 1.0f, 0, 300) == 1500,
-          "use worth: demand's worth x count");
-    Check(WorldTravel::ItemWorth(SpaceClass::Use, 25, 100, 5, 1.0f, 0, 0) == 500, "use worth 0: the old formula");
-    Check(WorldTravel::ItemWorth(SpaceClass::Use, 25, 100, 3, 1.0f, 0, WorldTravel::WORTH_PRICELESS) ==
+    Check(WorldTravel::ItemWorth(SpaceClass::Use, 25, 100, 5, 0, 300) == 1500, "use worth: demand's worth x count");
+    Check(WorldTravel::ItemWorth(SpaceClass::Use, 25, 100, 5, 0, 0) == 500, "use worth 0: the old formula");
+    Check(WorldTravel::ItemWorth(SpaceClass::Use, 25, 100, 3, 0, WorldTravel::WORTH_PRICELESS) ==
               WorldTravel::WORTH_PRICELESS - 1,
           "use worth: capped below priceless");
-    Check(WorldTravel::ItemWorth(SpaceClass::Sell, 125, 500, 3, 1.0f, 0, 300) == 375, "use worth: Sell unchanged");
-    Check(WorldTravel::ItemWorth(SpaceClass::Kept, 100, 0, 2, 1.0f, 400, 300) == 800, "use worth: Kept unchanged");
-    Check(WorldTravel::ItemWorth(SpaceClass::Priceless, 0, 0, 1, 1.0f, 0, 300) == WorldTravel::WORTH_PRICELESS,
+    Check(WorldTravel::ItemWorth(SpaceClass::Sell, 125, 500, 3, 0, 300) == 375, "use worth: Sell unchanged");
+    Check(WorldTravel::ItemWorth(SpaceClass::Kept, 100, 0, 2, 400, 300) == 800, "use worth: Kept unchanged");
+    Check(WorldTravel::ItemWorth(SpaceClass::Priceless, 0, 0, 1, 0, 300) == WorldTravel::WORTH_PRICELESS,
           "use worth: Priceless unchanged");
 
     // Dungeons WF12a: a listing is a buyer. Cloth with a market price outlasts a soulbound green (no listing) worth
     // less; without a market the vendor price decides
-    uint32_t const green = WorldTravel::ItemWorth(SpaceClass::Sell, 300, 1500, 1, 1.0f);
-    uint32_t const cloth = WorldTravel::ItemWorth(SpaceClass::Sell, 10, 40, 5, 1.0f, 0, 0, 200);
-    uint32_t const clothNoMarket = WorldTravel::ItemWorth(SpaceClass::Sell, 10, 40, 5, 1.0f);
+    uint32_t const green = WorldTravel::ItemWorth(SpaceClass::Sell, 300, 1500, 1);
+    uint32_t const cloth = WorldTravel::ItemWorth(SpaceClass::Sell, 10, 40, 5, 0, 0, 200);
+    uint32_t const clothNoMarket = WorldTravel::ItemWorth(SpaceClass::Sell, 10, 40, 5);
     Check(WorldTravel::LowestWorthVictim({{cloth, false}, {green, false}}) == 1, "listed cloth outlasts the green");
     Check(clothNoMarket == 50 && WorldTravel::LowestWorthVictim({{clothNoMarket, false}, {green, false}}) == 0,
           "no market: the vendor price decides");
-    Check(WorldTravel::ItemWorth(SpaceClass::Sell, 250, 500, 1, 1.0f, 0, 0, 200) == 250,
+    Check(WorldTravel::ItemWorth(SpaceClass::Sell, 250, 500, 1, 0, 0, 200) == 250,
           "the vendor where it pays more than the listing");
 
     // The kept stock never goes; a stack above it may
@@ -182,8 +179,8 @@ void CheckItemWorth()
     ItemFacts later;
     later.LaterWorthEach = 400;
     Check(WorldTravel::ClassifyForSpace(later) == SpaceClass::Kept, "kept for a later level: its own class");
-    Check(WorldTravel::ItemWorth(SpaceClass::Kept, 100, 0, 1, 1.0f, 400) == 400, "kept worth: the later worth");
-    Check(WorldTravel::ItemWorth(SpaceClass::Kept, 100, 0, 2, 1.0f, 400) == 800, "kept worth x count");
+    Check(WorldTravel::ItemWorth(SpaceClass::Kept, 100, 0, 1, 400) == 400, "kept worth: the later worth");
+    Check(WorldTravel::ItemWorth(SpaceClass::Kept, 100, 0, 2, 400) == 800, "kept worth x count");
     ItemFacts laterQuest = later;
     laterQuest.Quest = true;
     Check(WorldTravel::ClassifyForSpace(laterQuest) == SpaceClass::Priceless, "a kept item a quest needs: priceless");
@@ -211,14 +208,14 @@ void CheckItemWorth()
     // A held quest's source item has no price: the log wants it all the same
     WorldTravel::QuestItemTie source;
     source.wantedByLog = true;
-    Check(WorldTravel::ItemWorth(WorldTravel::ClassifyForSpace(factsOf(source)), 0, 0, 1, 1.0f) ==
-              WorldTravel::WORTH_PRICELESS,
-          "owned: a held quest's source item without a price is never destroyed");
+    Check(
+        WorldTravel::ItemWorth(WorldTravel::ClassifyForSpace(factsOf(source)), 0, 0, 1) == WorldTravel::WORTH_PRICELESS,
+        "owned: a held quest's source item without a price is never destroyed");
     WorldTravel::QuestItemTie const loose;  // of the class "quest", wanted by no quest of the log, starts none
     SpaceClass const looseClass = WorldTravel::ClassifyForSpace(factsOf(loose));
-    Check(looseClass == SpaceClass::Sell && WorldTravel::ItemWorth(looseClass, 125, 0, 2, 1.0f) == 250,
+    Check(looseClass == SpaceClass::Sell && WorldTravel::ItemWorth(looseClass, 125, 0, 2) == 250,
           "unowned: a quest item with a price sells");
-    uint32_t const boundWorth = WorldTravel::ItemWorth(looseClass, 0, 0, 1, 1.0f);
+    uint32_t const boundWorth = WorldTravel::ItemWorth(looseClass, 0, 0, 1);
     std::vector<SpaceCandidate> const laden = {
         {WorldTravel::WORTH_PRICELESS, false}, {250, false}, {boundWorth, false}, {40, false}};
     Check(boundWorth == 0 && WorldTravel::LowestWorthVictim(laden) == 2,
@@ -583,14 +580,13 @@ void CheckGreys()
 // only when the materials are worth more than the item sells for; the outlet raises a sold item's worth for space
 void CheckProfessionMaterials()
 {
-    uint32_t const junk = WorldTravel::ItemWorth(SpaceClass::Sell, 50, 0, 1, 1.0f);
+    uint32_t const junk = WorldTravel::ItemWorth(SpaceClass::Sell, 50, 0, 1);
     ItemFacts material;
     material.Used = true;
-    uint32_t const wanted = WorldTravel::ItemWorth(WorldTravel::ClassifyForSpace(material), 5, 0, 10, 1.0f, 0, 40);
+    uint32_t const wanted = WorldTravel::ItemWorth(WorldTravel::ClassifyForSpace(material), 5, 0, 10, 0, 40);
     Check(WorldTravel::ClassifyForSpace(material) == SpaceClass::Use && wanted == 400 && wanted > junk,
           "a wanted material is a use item at its path worth and outranks junk for space");
-    Check(WorldTravel::ItemWorth(SpaceClass::Sell, 5, 0, 10, 1.0f) == 50,
-          "an unwanted material sells at the vendor's price");
+    Check(WorldTravel::ItemWorth(SpaceClass::Sell, 5, 0, 10) == 50, "an unwanted material sells at the vendor's price");
 
     std::vector<OutletYield> const dust = {{1.5, 120}, {0.25, 400}};
     uint32_t const worth = WorldTravel::DisenchantWorth(dust);
@@ -598,9 +594,9 @@ void CheckProfessionMaterials()
     Check(WorldTravel::DisenchantPays(worth, 200) && !WorldTravel::DisenchantPays(worth, 280) &&
               !WorldTravel::DisenchantPays(worth, 500),
           "disenchant only when the materials are worth more than the item sells for (an equal worth sells)");
-    Check(WorldTravel::ItemWorth(SpaceClass::Sell, 200, 0, 1, 1.0f, 0, 0, worth) == 280 &&
-              WorldTravel::ItemWorth(SpaceClass::Sell, 500, 0, 1, 1.0f, 0, 0, worth) == 500 &&
-              WorldTravel::ItemWorth(SpaceClass::Use, 200, 0, 1, 1.0f, 0, 300, worth) == 300,
+    Check(WorldTravel::ItemWorth(SpaceClass::Sell, 200, 0, 1, 0, 0, worth) == 280 &&
+              WorldTravel::ItemWorth(SpaceClass::Sell, 500, 0, 1, 0, 0, worth) == 500 &&
+              WorldTravel::ItemWorth(SpaceClass::Use, 200, 0, 1, 0, 300, worth) == 300,
           "the outlet raises only a sold item's worth, and only when it beats the vendor");
     Check(WorldTravel::YieldWorthEach(0, 30, 0) == 30 && WorldTravel::YieldWorthEach(90, 30, 0) == 90 &&
               WorldTravel::YieldWorthEach(0, 30, 500) == 500 && WorldTravel::YieldWorthEach(900, 30, 500) == 900,
@@ -633,7 +629,7 @@ void CheckProfessionMaterials()
         uint32_t const each = WorldTravel::DisenchantWorth(yields);
         bool const pays = WorldTravel::DisenchantPays(each, sell);
         paid += pays ? 1 : 0;
-        uint32_t const space = WorldTravel::ItemWorth(SpaceClass::Sell, sell, 0, 1, 1.0f, 0, 0, each);
+        uint32_t const space = WorldTravel::ItemWorth(SpaceClass::Sell, sell, 0, 1, 0, 0, each);
         violations += (std::fabs(each - expected) > 1.0 || pays != (each > sell) || space != std::max(each, sell));
     }
     std::cout << "disenchant search (seed 20261120, " << ROUNDS << " items): " << paid << " disenchanted, "

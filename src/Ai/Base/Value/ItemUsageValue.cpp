@@ -274,7 +274,7 @@ ItemUsage ItemUsageValue::Calculate()
             (persistent || proto->Bonding == BIND_WHEN_PICKED_UP ||
              (proto->Bonding == BIND_WHEN_EQUIPPED && isSoulbound)) &&
             (!persistent || WorldTravel::DisenchantPays(DisenchantOutletOf(botAI, proto).worthEach,
-                                                        ItemWorth(proto, ITEM_USAGE_VENDOR, 1, 1.0f))) &&
+                                                        ItemWorth(proto, ITEM_USAGE_VENDOR, 1))) &&
             keptByAnswer() == ITEM_USAGE_NONE)
             return ITEM_USAGE_DISENCHANT;
     }
@@ -862,8 +862,8 @@ uint32 ItemUsageValue::DisenchantSaleWorthEach(ItemTemplate const* proto)
     return yields.listed ? yields.outlet.worthEach : 0;
 }
 
-uint32 ItemUsageValue::ItemWorth(ItemTemplate const* proto, ItemUsage usage, uint32 count, float sellMultiplier,
-                                 uint32 keptWorthEach, uint32 useWorthEach, uint32 outletWorthEach)
+uint32 ItemUsageValue::ItemWorth(ItemTemplate const* proto, ItemUsage usage, uint32 count, uint32 keptWorthEach,
+                                 uint32 useWorthEach, uint32 outletWorthEach)
 {
     if (!proto)
         return 0;
@@ -899,8 +899,8 @@ uint32 ItemUsageValue::ItemWorth(ItemTemplate const* proto, ItemUsage usage, uin
     // A starter is priceless only by its usage: one the bot does not own is an ordinary item (questing QU14)
     facts.Hearthstone = proto->ItemId == ITEM_HEARTHSTONE;
     return WorldTravel::ItemWorth(WorldTravel::ClassifyForSpace(facts), proto->SellPrice,
-                                  static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0)), count, sellMultiplier,
-                                  facts.LaterWorthEach, useWorthEach, outletWorthEach);
+                                  static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0)), count, facts.LaterWorthEach,
+                                  useWorthEach, outletWorthEach);
 }
 
 bool ItemUsageValue::IsItemUsefulForQuest(Player* player, ItemTemplate const* proto)
