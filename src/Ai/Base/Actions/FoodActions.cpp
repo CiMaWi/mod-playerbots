@@ -6,9 +6,9 @@
 
 #include "FoodActions.h"
 #include "Awareness.h"
+#include "CheckMountStateAction.h"
 #include "Engine.h"
 #include "Event.h"
-#include "CheckMountStateAction.h"
 #include "EventLog.h"
 #include "GenericSpellActions.h"
 #include "GroupProvisions.h"
@@ -375,6 +375,9 @@ bool RestToFullAction::NeedMeal(PlayerbotAI* botAI, Player* bot)
 
 bool RestToFullAction::MealKeepsFeet(PlayerbotAI* botAI, Player* bot)
 {
+    // The trigger holds the rest back while the bot walks away from a player (WP68): it gets away on its mount
+    if (Awareness::WalksFromPlayer(botAI))
+        return false;
     MountRules::MealFacts facts;
     facts.healsFirst = HealsFirst(botAI, bot);
     RestToFullTrigger const* const trigger = RestTriggerOf(botAI);

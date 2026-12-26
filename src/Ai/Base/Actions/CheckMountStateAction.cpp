@@ -281,10 +281,11 @@ bool CheckMountStateAction::Execute(Event event)
         return false;
     }
 
-    // No real master beside it (random bot, SelfBot, a far trip after the master) OR bot in BG. A form it rides stays:
-    // a druid that flew beside its master would fall as it left the form for a mount
-    if ((noRealMaster || inBattleground) && !bot->IsMounted() && !ridesForm && noAttackers && shouldMount &&
-        !bot->IsInCombat())
+    // No real master beside it (random bot, SelfBot, a far trip after the master) OR bot in BG. A flight form stays in
+    // the air: a druid that flew beside its master would fall as it left the form for a mount. On the ground it leaves
+    // it: out of combat a flight form casts nothing (CanCastSpell)
+    if ((noRealMaster || inBattleground) && !bot->IsMounted() && !(ridesForm && FlyerInTheAir(bot)) && noAttackers &&
+        shouldMount && !bot->IsInCombat())
         return tryMount();
 
     if (shouldDismount && bot->IsMounted() && (enemy || dps || fighting))
