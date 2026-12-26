@@ -9,13 +9,12 @@
 // use; a class spell: cast; the object itself used stays the kind's, WT35g), the index places a rule's objective at the
 // spawns of the rule's targets with their height (creatures, or gameobjects for the object and focus kinds; an entry
 // without a spawn leaves the objective's places alone), a rule that completes the quest lands on the objective no spawn
-// places or on the quest's event, which the step function then works; the verdict at a target (wrong life state skips,
+// places or on the quest's event, worked there; the verdict at a target (wrong life state skips,
 // out of reach walks, a pending use waits), the rule pick (own objective first, held item, known rank, no_item and
 // no_spell), the cause table (every framework cause classified, end words, bounded retries), one quest_use row per
-// request at the request (used, pending, refused:<cause>), the resume invariant, the hold of the AI through a pending
-// quest channel (part 2: the rod's channel cut by the bot's own fight) and the place restart rule of a stalled walk
-// (WQL2b note 2). Mutants that break each rule must fail. Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4
-// /WX /I src/Ai/World/Rpg /I src/Bot /I src/Ai/Item tests/quest-use-exec-selftest.cpp
+// request at the request (used, pending, refused:<cause>), the hold of the AI through a pending quest channel (part 2:
+// the rod's channel cut by the bot's own fight). Mutants that break each rule must fail. Build (Git Bash, module root):
+// clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Ai/Item tests/quest-use-exec-selftest.cpp
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -26,10 +25,12 @@
 #include <vector>
 
 #include "QuestExecRules.h"
+#include "QuestPlaceFixture.h"
 #include "QuestUseExecRules.h"
 
 using namespace Planner;
 using namespace Planner::QuestExec;
+using namespace QuestPlaceFixture;
 
 namespace
 {
@@ -281,15 +282,10 @@ QuestGather Gather()
     return in;
 }
 
-QuestPlaces::Skip const NO_SKIP{};
-
 template <typename Open>
-Step StepOf(QuestRecord const& quest, Open open, std::vector<PlaceKey> const& tried, float x = 0.0f, float y = 0.0f,
-            std::uint32_t mapId = MAP)
+Found StepOf(QuestRecord const& quest, Open open, float x = 0.0f, float y = 0.0f, std::uint32_t mapId = MAP)
 {
-    return Next(
-        quest, LogState{true, false}, open, mapId, x, y, ALLIANCE, [](std::uint16_t, std::uint16_t) { return true; },
-        tried, NO_SKIP, [](std::vector<Candidate> const&) { return -1; });
+    return Nearest(quest, open, mapId, x, y, ALLIANCE);
 }
 
 using WorkFn = std::function<Work(QuestObjective const&)>;
@@ -300,7 +296,6 @@ using HoldFn = std::function<bool(bool, bool, bool)>;
 using PassFn = std::function<bool(UseBrings, std::uint32_t, std::uint32_t)>;
 using ChainFn = std::function<bool(QuestObjective const&)>;
 using EntriesFn = std::function<std::vector<std::uint32_t>(QuestObjective const&)>;
-using StallFn = std::function<bool(QuestRecord const&, std::vector<PlaceKey> const&, PlaceKey)>;
 using AwaitFn = std::function<bool(QuestObjective const&, std::uint32_t)>;
 using SightFn = std::function<Refusal(ItemUse::Cause, std::uint8_t, bool, std::uint8_t)>;
 using LeftSet = std::array<std::uint64_t, LEFT_TARGETS>;
@@ -314,7 +309,6 @@ struct Impl
     RefusalFn after;
     RowFn row;
     HoldFn hold;
-    StallFn stall;
     PassFn passes;
     ChainFn chains;
     EntriesFn entries;
@@ -325,17 +319,11 @@ struct Impl
     LastingFn lasting;
 };
 
-bool RealStall(QuestRecord const& quest, std::vector<PlaceKey> const& tried, PlaceKey key)
-{
-    return PlaceStallTries(quest, MAP, ALLIANCE, [](std::uint16_t, std::uint16_t) { return true; }, tried, key);
-}
-
 Impl const REAL{[](QuestObjective const& objective) { return WorkOf(objective); },
                 UseVerdict,
                 AfterRefusal,
                 UseRowWord,
                 HoldsUseChannel,
-                RealStall,
                 PassesUsed,
                 KillsAfterUse,
                 KillEntries,
@@ -367,11 +355,9 @@ void Chains(Impl const& impl)
     Check(aquantion.brings == UseBrings::Summon && aquantion.use == UseHow::Item &&
               aquantion.placeFrom == PlaceFrom::UseRule && impl.chains(aquantion),
           "q9174: the altar's use brings the creature forth, placed at the altar; the kill follows the use");
-    Step const first = StepOf(*summon, [](std::int32_t) { return true; }, {});
-    Check(first.act == Act::Work && first.work == Work::Use && first.objective == 0 && first.area == 0,
+    Found const first = StepOf(*summon, [](std::int32_t) { return true; });
+    Check(first.works && first.work == Work::Use && first.objective == 0,
           "with no creature there the step is the use at the altar");
-    Check(StepOf(*summon, [](std::int32_t) { return true; }, {Key(0, 0)}).act == Act::NoTarget,
-          "a use that brought nothing forth at its only place ends no_target");
     Check(credit->objectives[0].brings == UseBrings::Transform && impl.chains(credit->objectives[0]),
           "q9303: the owlkin used on turns into the unspawned credit (left by the kill step while not hostile)");
     Check(dead->objectives[0].brings == UseBrings::Credit && !impl.chains(dead->objectives[0]),
@@ -411,13 +397,13 @@ void Credits(Impl const& impl)
     Check(raiders.placeFrom == PlaceFrom::Target && raiders.seek.empty() &&
               impl.entries(raiders) == std::vector<std::uint32_t>{RAIDER},
           "a spawned kill target keeps its own place and seeks only itself");
-    Step const step = StepOf(*kills, [](std::int32_t slot) { return slot == 0; }, {}, -254.0f, 2744.0f);
-    Check(step.act == Act::Work && step.work == Work::Kill && step.objective == 0,
+    Found const step = StepOf(*kills, [](std::int32_t slot) { return slot == 0; }, -254.0f, 2744.0f);
+    Check(step.works && step.work == Work::Kill && step.objective == 0,
           "the step is the kill at the crediting creatures' camp");
     QuestRecord bare = *kills;
     bare.objectives[0].areas.clear();
-    Check(StepOf(bare, [](std::int32_t slot) { return slot == 0; }, {}).act == Act::NoPlace,
-          "a credit no spawned creature gives ends no_place");
+    Check(!StepOf(bare, [](std::int32_t slot) { return slot == 0; }).works,
+          "a credit no spawned creature gives has no place");
 
     // Questing-coverage WQC1: a credit another creature's talk gives is worked where that creature stands
     QuestRecord const* told = idx.Find(Q_TOLD);
@@ -443,8 +429,8 @@ void Credits(Impl const& impl)
           "q6001: the kill step after the use holds Lunaclaw");
     Check(impl.talks(event) && event.talk.creature == SPIRIT && event.talk.option == 0,
           "q6001: the spirit's option is the chain's last link");
-    Step const use = StepOf(*tail, [](std::int32_t) { return true; }, {}, 6471.0f, 137.0f, 1);
-    Check(use.act == Act::Work && use.work == Work::Use && use.objective == 0,
+    Found const use = StepOf(*tail, [](std::int32_t) { return true; }, 6471.0f, 137.0f, 1);
+    Check(use.works && use.work == Work::Use && use.objective == 0,
           "q6001: with nothing in sight the step is the use at the stone");
     // The use spent the item; Lunaclaw comes up to a minute later: the chain waits, bounded, then ends no_item
     Check(impl.awaits(event, 5000) && impl.awaits(event, BROUGHT_FORTH_WAIT_MS - 1),
@@ -547,29 +533,23 @@ void IndexPlaces(Impl const& impl)
 
     // Steps: the event of the rod quest is worked once the rod's counter is met; the shaman's objective at its spawn
     auto const eventOpen = [](std::int32_t slot) { return slot == POI_NONE; };
-    Step const rod = StepOf(*event, eventOpen, {}, 400.0f, -4700.0f, 1);
-    Check(rod.act == Act::Work && rod.work == Work::Use && rod.objective == event->objectives.size() && rod.place &&
+    Found const rod = StepOf(*event, eventOpen, 400.0f, -4700.0f, 1);
+    Check(rod.works && rod.work == Work::Use && rod.objective == event->objectives.size() && rod.place &&
               std::fabs(rod.place->z - 21.0f) < 0.01f,
           "the event's use is a step at the beast's place");
     QuestRecord noRule = *event;
     noRule.eventUse = QuestObjective{ObjectiveKind::Turnin, 0, 1, POI_NONE, {}};
-    Step const refused = StepOf(noRule, eventOpen, {}, 400.0f, -4700.0f, 1);
-    Check(refused.act == Act::Refused && refused.work == Work::Event, "an event without a rule stays refused");
+    Found const refused = StepOf(noRule, eventOpen, 400.0f, -4700.0f, 1);
+    Check(refused.refused && refused.work == Work::Event, "an event without a rule stays refused");
     QuestRecord escort = *event;
     escort.event = QuestEvent::Escort;
-    Step const walked = StepOf(escort, eventOpen, {}, 400.0f, -4700.0f, 1);
-    Check(walked.act == Act::Refused && walked.work == Work::Escort, "an escort stays refused even with a rule");
+    Found const walked = StepOf(escort, eventOpen, 400.0f, -4700.0f, 1);
+    Check(walked.refused && walked.work == Work::Escort, "an escort stays refused even with a rule");
 
     auto const open = [](std::int32_t slot) { return slot == 0; };
-    Step const first = StepOf(*dead, open, {});
-    Check(first.act == Act::Work && first.work == Work::Use && first.place && first.place->z > 33.0f,
+    Found const first = StepOf(*dead, open);
+    Check(first.works && first.work == Work::Use && first.place && first.place->z > 33.0f,
           "the shaman's use is a step at its place");
-    // (e) resume: a fresh start with the same log and tried places takes the same step
-    Check(StepOf(*dead, open, {}) == first, "a fresh start takes the same step");
-    std::vector<PlaceKey> const tried{KeyOf(first)};
-    Step const after = StepOf(*dead, open, tried);
-    Check(after.act == Act::NoTarget && StepOf(*dead, open, tried) == after,
-          "the only place tried ends as no_target, again on a fresh start");
 }
 
 // WQC15: a use that only leads to its goal takes no goal over that the world holds without it, and each class spell a
@@ -754,30 +734,6 @@ void Holds(Impl const& impl)
     Check(!impl.hold(false, true, false), "a channel that is no quest use does not hold");
     Check(!impl.hold(true, false, false), "no channel (the cast still prepares, or it ended): no hold");
     Check(!impl.hold(true, true, true), "at low health the bot breaks off and fights");
-}
-
-// WQL2b note 2: a stalled walk tries a place only while its objective has another untried usable place on the map
-void Stalls(Impl const& impl)
-{
-    QuestRecord quest = Quest(90020);
-    QuestObjective objective = Objective(ObjectiveKind::Kill, 1, 1, 0);
-    AreaPoint here;
-    here.mapId = MAP;
-    here.x = 10.0f;
-    objective.areas = {here};
-    quest.objectives.push_back(objective);
-    Check(!impl.stall(quest, {}, Key(0, 0)), "the objective's only place: the walk starts again");
-    AreaPoint elsewhere = here;
-    elsewhere.mapId = MAP + 1;
-    quest.objectives[0].areas.push_back(elsewhere);
-    Check(!impl.stall(quest, {}, Key(0, 0)), "a place on another map is none left");
-    AreaPoint next = here;
-    next.x = 200.0f;
-    quest.objectives[0].areas.push_back(next);
-    Check(impl.stall(quest, {}, Key(0, 0)), "another place left: the stalled one is tried");
-    Check(!impl.stall(quest, {Key(0, 2)}, Key(0, 0)), "the other place tried: the walk starts again");
-    quest.objectives.push_back(objective);
-    Check(!impl.stall(quest, {Key(0, 2)}, Key(0, 0)), "another objective's place does not count");
 }
 
 void Picks()
@@ -965,7 +921,6 @@ void RealRules()
     Causes(REAL);
     Rows(REAL);
     Holds(REAL);
-    Stalls(REAL);
     Chains(REAL);
     Credits(REAL);
     Sights(REAL);
@@ -1049,8 +1004,6 @@ void Mutants()
     Impl unitMoves = REAL;
     unitMoves.sight = [](ItemUse::Cause cause, std::uint8_t tries, bool, std::uint8_t points)
     { return AfterUseRefusal(cause, tries, true, points); };
-    Impl stallTries = REAL;
-    stallTries.stall = [](QuestRecord const&, std::vector<PlaceKey> const&, PlaceKey) { return true; };
     Impl neverEnds = REAL;
     neverEnds.lasting = [](ItemUse::Cause, std::uint8_t&) { return false; };
     Impl everyCause = REAL;
@@ -1067,7 +1020,6 @@ void Mutants()
         {"a cooldown counted as a try", cooldownTries, [](Impl const& i) { Causes(i); }},
         {"a timed use's row at its end", rowAtEnd, [](Impl const& i) { Rows(i); }},
         {"a quest channel left to the fight AI", fightsOn, [](Impl const& i) { Holds(i); }},
-        {"a stall tries the only place", stallTries, [](Impl const& i) { Stalls(i); }},
         {"a transformed target passed over", passesTurned, [](Impl const& i) { Chains(i); }},
         {"no kill after a summoning use", noChain, [](Impl const& i) { Chains(i); }},
         {"the crediting creatures not sought", ownOnly, [](Impl const& i) { Credits(i); }},

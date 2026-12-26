@@ -5762,8 +5762,7 @@ void GoalWantedServices()
         situation.trainingWanted = true;
         Goals::Ranked const ranked = Goals::Rank(GoalBot(4, 0, at, {}), situation);
         for (Goals::Option const& option : ranked.options)
-            if (option.kind == Goals::GoalKind::Errand && option.reason == Goals::TRAINING_REASON &&
-                option.trainerEntry == TRAINER)
+            if (option.kind == Goals::GoalKind::Errand && option.reason == "training" && option.trainerEntry == TRAINER)
                 return true;
         return false;
     };
@@ -5790,7 +5789,7 @@ void GoalWantedServices()
     Goals::Ranked const ranked = Goals::Rank(GoalBot(4, 0, npc, {}), atEnd);
     bool const pickedUp =
         std::any_of(ranked.options.begin(), ranked.options.end(), [](Goals::Option const& option)
-                    { return option.kind == Goals::GoalKind::Errand && option.reason == Goals::TRAINING_REASON; });
+                    { return option.kind == Goals::GoalKind::Errand && option.reason == "training"; });
     Check(first(served) == 3 && served.tie == needWord && served.tieService &&
               std::abs(served.tieServiceYards - 25.0f) < 0.2f && pickedUp,
           "goals (PN3): a trainer 25 yd from the ender, 65 yd from its node's point, makes the hand-in the first stop, "
@@ -5891,6 +5890,135 @@ void GoalSickVisits()
           "sick visits: a delivery the safe clerk gives and ends is taken and handed in at the clerk's node (mutant: "
           "the takes open nothing on a sick route): " +
               GoalText(delivery, {}));
+}
+
+// CN.74: the route of a bot told to do one quest (Situation::onlyQuest), over logs that hold it beside others. The
+// invariant: no order of it names another quest, whatever the log, the givers in reach and the depth
+void GoalOnlyQuest()
+{
+    Fixed f;
+    f.p.Spawns(3, BOAR, 6);
+    HandInOrTake(f);
+    QuestGather gather;
+    gather.quests = {MakeQuest(90, 100, {MakeObjective(ObjectiveKind::Kill, WOLF, 2, 0)}),
+                     MakeQuest(91, 800, {MakeObjective(ObjectiveKind::Kill, BOAR, 6, 0)}),
+                     MakeQuest(92, 900, {MakeObjective(ObjectiveKind::Kill, BOAR, 4, 0)}),
+                     MakeQuest(94, 900, {MakeObjective(ObjectiveKind::Kill, BOAR, 5, 0)})};
+    gather.places = {PlaceAt(ENDER, MAP_A, Mid(3), Mid(0)), PlaceAt(CLERK, MAP_A, Mid(-3), Mid(0))};
+    gather.relations = {
+        {90, ENDER, false, true}, {91, CLERK, false, false}, {92, CLERK, false, true}, {94, CLERK, false, true}};
+    f.index = QuestIndex::Build(gather);
+    RouteContext context;
+    context.quests = &f.index;
+    NodeTargets const targets = TargetsOf(f.p, f.p.rows, f.p.spawns);
+    Snapshot const bot = TakeFixture::Answered(
+        GoalBot(10, 0, f.p.PlaceOf(1), {{90, QuestPlan::SLOT_COMPLETE, {2, 0, 0, 0}}, {92, 0, {}}, {94, 0, {}}}),
+        context);
+    GoalRoute::Depth deep;
+    deep.farPlaces = 4;
+    auto const build = [&](Goals::Situation const& situation)
+    {
+        return GoalRoute::Build(f.world.graph, targets, NodeSearch(f.world.graph, bot.route, {}), bot, context,
+                                situation, {}, nullptr, deep);
+    };
+    auto const works = [&](Goals::Situation const& situation, std::uint32_t quest)
+    { return GoalRoute::WorksOnlyQuest(f.world.graph, targets, bot, context, situation, quest); };
+    // The quests a route names, in orders, trips, gaps and offers
+    auto const names = [](Goals::RoutePlan const& route)
+    {
+        std::vector<std::uint32_t> found;
+        auto const add = [&found](Goals::RoutePlan const& plan)
+        {
+            for (QuestOrder const& order : plan.orders)
+                for (QuestOrderNeed const& need : order.expected)
+                    found.push_back(need.quest);
+            for (QuestOrderNeed const& need : plan.unreached)
+                found.push_back(need.quest);
+        };
+        add(route);
+        for (Goals::RoutePlan const& moved : route.farRoutes)
+            add(moved);
+        for (Goals::EliteOffer const& offer : route.eliteOffers)
+            found.push_back(offer.quest);
+        std::sort(found.begin(), found.end());
+        found.erase(std::unique(found.begin(), found.end()), found.end());
+        return found;
+    };
+    using Quests = std::vector<std::uint32_t>;
+    Goals::RoutePlan const all = build({});
+    Check(names(all).size() > 2 && std::ranges::count(names(all), 91u) == 1,
+          "only quest: the bot's own route names several quests and a take: " + GoalText(all, {}));
+    for (std::uint32_t const quest : {90u, 92u, 94u})
+    {
+        Goals::Situation only;
+        only.onlyQuest = quest;
+        Goals::RoutePlan const route = build(only);
+        Check(!route.orders.empty() && names(route) == Quests{quest} && route.farRoutes.empty() && works({}, quest) &&
+                  route.yellowTakes == all.yellowTakes,
+              "only quest: a route of quest " + std::to_string(quest) +
+                  " names no other (mutants: the needs, the takes not filtered): " + GoalText(route, {}));
+        bool const ready = quest == 90;
+        Check((route.orders.front().word == QuestOrderWord::HandIn) == ready,
+              "only quest: a ready quest is one hand-in, an open one begins with its field");
+        for (int refusal = 0; refusal < 3; ++refusal)
+        {
+            Goals::Situation shut = only;
+            (refusal == 0 ? shut.givenUpQuests : refusal == 1 ? shut.setAsideQuests : shut.awayQuests) = {quest};
+            Check(build(shut).orders.empty() && !works(shut, quest),
+                  "only quest: one given up, set aside or away has no route, and the order is refused");
+        }
+    }
+    Goals::Situation untaken;
+    untaken.onlyQuest = 91;
+    Check(build(untaken).orders.empty() && !works({}, 91),
+          "only quest: a quest not in the log is not taken for it (mutant: its take stays)");
+    Snapshot apart = bot;
+    apart.position.map = MAP_A + 100;
+    Check(!GoalRoute::WorksOnlyQuest(f.world.graph, targets, apart, context, {}, 92),
+          "only quest: work on another map only is refused (mutant: any node will do)");
+    // 90 is complete, 92 open; both of level 10, so grey at 80: the route goes to neither
+    for (QuestRecord& quest : gather.quests)
+        quest.level = 10;
+    QuestIndex const levelled = QuestIndex::Build(gather);
+    context.quests = &levelled;
+    Snapshot grown = bot;
+    grown.level = 80;
+    for (std::uint32_t const quest : {90u, 92u})
+    {
+        Goals::Situation only;
+        only.onlyQuest = quest;
+        Check(GoalRoute::Build(f.world.graph, targets, NodeSearch(f.world.graph, grown.route, {}), grown, context, only,
+                               {}, nullptr, deep)
+                      .orders.empty() &&
+                  !GoalRoute::WorksOnlyQuest(f.world.graph, targets, grown, context, only, quest),
+              "only quest: a grey quest has no route, and the order is refused (mutant: any need will do)");
+        Check(GoalRoute::WorksOnlyQuest(f.world.graph, targets, bot, context, only, quest),
+              "only quest: the same quest is worked at its own level");
+    }
+    context.quests = &f.index;
+
+    // CN.79: a listed quest is worked only for a test's order of it
+    for (QuestRecord& quest : gather.quests)
+        if (quest.id == 92)
+            quest.impossible = "listed";
+    QuestIndex const shut = QuestIndex::Build(gather);
+    context.quests = &shut;
+    Goals::Situation listed;
+    listed.onlyQuest = 92;
+    bool const refused = !works(listed, 92) && build(listed).orders.empty();
+    listed.triedQuest = 92;
+    Check(refused && works(listed, 92) && !build(listed).orders.empty(),
+          "only quest: a listed quest is refused, and worked for a test's order (mutant: the list passed over)");
+    context.quests = &f.index;
+
+    // CN.78: a group's plan is no route of one quest
+    Goals::Situation shared;
+    shared.route = &all;
+    Goals::GoalPlan const group = Goals::PlanGoals(bot, context, shared);
+    shared.onlyQuest = 92;
+    Goals::GoalPlan const pinned = Goals::PlanGoals(bot, context, shared);
+    Check(!group.route.orders.empty() && !group.onlyQuest && pinned.route.orders.empty() && pinned.onlyQuest == 92,
+          "only quest: under a group's plan the goal has no route, so it ends (mutant: the share's orders)");
 }
 
 // Questing-4 QU39 (QU.32), the goals' half of TakeAtItsNode: an empty log (a new bot) and a quest whose boars stand at
@@ -6865,6 +6993,7 @@ int main(int argc, char** argv)
     GoalUnderWay();
     GoalWantedServices();
     GoalSickVisits();
+    GoalOnlyQuest();
     GoalTakeAtItsNode();
     FarPlaces();
     FarPickOf();

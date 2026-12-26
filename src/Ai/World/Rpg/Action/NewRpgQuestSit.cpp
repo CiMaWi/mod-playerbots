@@ -48,7 +48,7 @@ void NewRpgInternal::SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 que
 {
     uint32 const now = getMSTime();
     // Stood up by something else (a cast, a hit): it may sit again once still for a while
-    if (run.sitting && bot->IsStandState())
+    if (run.wait.sitting && bot->IsStandState())
         Trace(bot, "stand_up", "other", Planner::QuestFieldExec::StoodUp(run, now, true) / 1000.0f, questId,
               {{"mounted", bot->IsMounted() ? 1.0f : 0.0f},
                {"casting", bot->IsNonMeleeSpellCast(false) ? 1.0f : 0.0f},
@@ -84,7 +84,7 @@ void NewRpgInternal::DrawWaitPlace(Player* bot, NewRpgInfo::DoQuest& data, bool 
 {
     constexpr float SNAP_ACROSS_YARDS = 2.0f;
     constexpr float SNAP_VERTICAL_YARDS = 8.0f;
-    Planner::QuestOrderRun& run = *data.order;
+    Planner::QuestOrderRun& run = data.order;
     std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     std::optional<Planner::QuestFieldExec::WaitPlace> const place = Planner::QuestFieldExec::DrawPlace(
         Planner::QuestFieldExec::ViewOf(nodes.get()), run, frand(0.0f, 1.0f), frand(0.0f, 1.0f), frand(0.0f, 1.0f),
@@ -112,7 +112,7 @@ void NewRpgInternal::DrawWaitPlace(Player* bot, NewRpgInfo::DoQuest& data, bool 
 
 bool NewRpgInternal::PassWaitPlace(Player* bot, NewRpgInfo::DoQuest& data)
 {
-    Planner::QuestOrderRun& run = *data.order;
+    Planner::QuestOrderRun& run = data.order;
     Trace(bot, "pass_over", "way_blocked",
           run.waitSpot ? bot->GetExactDist2d(run.waitX, run.waitY) : bot->GetDistance(data.pos), data.questId);
     // a walk to the node's point passes over no spot, though one may be drawn by now

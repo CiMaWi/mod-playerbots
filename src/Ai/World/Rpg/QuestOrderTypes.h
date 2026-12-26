@@ -9,18 +9,19 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <vector>
 
+#include "FieldCellTypes.h"
+
 // The order a quest route gives a bot (questing plan WQ17c, PLAN 3.10 part 4, WQ.40 and WQ.43): a place, the needs
 // the plan expects there, an allowance in yards for the way, and an end. The executor works every open need of the
 // bot's log it finds at the place or within the allowance on the way; the expected needs only decide when the order
 // is done. Its word and its place are its identity (SameOrder; a failed order is remembered by its node). The
-// planner fills it (NodeRoute.h), the executor and the tests read it. No game header and no other planner header:
-// NewRpgInfo.h includes this file
+// planner fills it (NodeRoute.h), the executor and the tests read it. No game header and of the
+// planner's only FieldCellTypes.h: NewRpgInfo.h includes this file
 namespace Planner
 {
 namespace QuestLog
@@ -30,46 +31,6 @@ struct Record;  // QuestLogRules.h: a bot's failure record as the accept and the
 
 constexpr std::uint32_t ORDER_HAND_IN = 0xFFFFFFFFu;  // QuestOrderNeed::objective of a hand-in (QuestFields::HAND_IN)
 constexpr std::uint32_t ORDER_TAKE = 0xFFFFFFFEu;     // and of a quest taken at its giver (QuestFields::TAKE)
-
-// The 100 yd square of a point and its key: what an order's `cell` and its rows hold
-constexpr float FIELD_CELL_YARDS = 100.0f;
-constexpr std::int32_t FIELD_CELL_BITS = 24;
-constexpr std::uint64_t FIELD_CELL_MASK = (std::uint64_t{1} << FIELD_CELL_BITS) - 1;
-constexpr std::uint64_t FIELD_MAP_MASK = 0xFFFF;
-
-// The square's index of one coordinate; floor, so 100.0 is square 1 and -0.01 is square -1
-inline std::int32_t FieldCellOf(float coordinate)
-{
-    return static_cast<std::int32_t>(std::floor(coordinate / FIELD_CELL_YARDS));
-}
-
-// Map and the two signed square indices in 64 bits (16 + 24 + 24)
-inline std::uint64_t FieldCellKey(std::uint32_t mapId, std::int32_t cellX, std::int32_t cellY)
-{
-    return ((static_cast<std::uint64_t>(mapId) & FIELD_MAP_MASK) << (2 * FIELD_CELL_BITS)) |
-           ((static_cast<std::uint64_t>(static_cast<std::uint32_t>(cellX)) & FIELD_CELL_MASK) << FIELD_CELL_BITS) |
-           (static_cast<std::uint64_t>(static_cast<std::uint32_t>(cellY)) & FIELD_CELL_MASK);
-}
-
-inline std::uint64_t FieldCellKeyAt(std::uint32_t mapId, float x, float y)
-{
-    return FieldCellKey(mapId, FieldCellOf(x), FieldCellOf(y));
-}
-
-inline std::uint32_t FieldMapOf(std::uint64_t key) { return static_cast<std::uint32_t>(key >> (2 * FIELD_CELL_BITS)); }
-
-inline std::int32_t FieldSignExtend(std::uint64_t bits)
-{
-    constexpr std::uint64_t SIGN = std::uint64_t{1} << (FIELD_CELL_BITS - 1);
-    return static_cast<std::int32_t>(static_cast<std::int64_t>((bits ^ SIGN)) - static_cast<std::int64_t>(SIGN));
-}
-
-inline std::int32_t FieldCellXOf(std::uint64_t key)
-{
-    return FieldSignExtend((key >> FIELD_CELL_BITS) & FIELD_CELL_MASK);
-}
-
-inline std::int32_t FieldCellYOf(std::uint64_t key) { return FieldSignExtend(key & FIELD_CELL_MASK); }
 
 // What the plan expects at the place, as the log's word
 enum class QuestOrderWord : std::uint8_t
@@ -203,6 +164,9 @@ struct QuestOrder
     std::uint16_t services{0};
     // WS18g: a service stop's creature entry (the vendor or trainer each member's errand order names); 0 elsewhere
     std::uint32_t serviceEntry{0};
+    // CN.71: a service stop that serves a member's due sale or repair: the group leaves its stop for it. A lesson visit
+    // is not urgent
+    bool urgent{false};
 };
 
 // Planner-2 PT4 (PT.1): a ready quest's hand-in as a far move prices it before its trip (NodeRoute::Detail::
@@ -363,16 +327,67 @@ constexpr std::uint8_t ORDER_KEPT_FIRST = 1;
 constexpr std::uint8_t ORDER_KEPT_WORKING = 2;
 constexpr std::uint8_t ORDER_ROUTE_REPLACED = 4;
 
+// Consolidation-4 CN25b: why an order ended short of its own end, for its QuestOrder row alone (no rule reads it). A
+// newer plan replaced it (1-7), its group's stop gives way to a visit or is over (8, 9) or another status took the bot
+// (10, 11). QuestGone, Provisional and Broke are in old logs only: a newer plan ends no order for a quest it leaves
+// out, nor because the order began while it was made, and a need only takes the bot away (CN.70, CN.72, CN.73)
+enum class QuestOrderWhy : std::uint8_t
+{
+    None = 0,
+    SeenEmpty = 1,
+    Died = 2,
+    Stalled = 3,
+    NothingLeft = 4,
+    QuestGone = 5,
+    Provisional = 6,
+    Broke = 7,
+    Visit = 8,
+    StopMoved = 9,
+    Switch = 10,
+    WalkFailed = 11
+};
+
+// Why an order at its place waits, by its own act: for the empty node's respawn, for its group (the group's spot, a
+// busy mate) or back from another player's target. A quiet look round is none of them
+enum class OrderWaitKind : std::uint8_t
+{
+    None = 0,
+    Respawn = 1,
+    Group = 2,
+    StandBack = 3
+};
+
+// An order's wait
+struct OrderWait
+{
+    OrderWaitKind kind{};  // the last wait begun; one of a kind renewed with no find between goes on (since)
+    std::uint32_t since{0};
+    // The last tick of a wait for the group or back from a target: the quiet, the emptiness and the sit read it beside
+    // QuestOrderRun::lastFound (QuestFieldExec::LastSign). A wait for the respawn is the quiet itself and never sets it
+    std::uint32_t at{0};
+    // Questing-3 QT30: the wait at the empty node the planner paid for: its start and its priced length
+    // (QuestFieldExec::BeginPaidWait)
+    std::uint32_t paidSince{0};
+    std::uint32_t paidMs{0};
+    // Questing-2 QS7a: the quiet wait sat out (QuestFieldExec::SitsDown): seated by the wait, since when and the quiet
+    // it sat down in (QuietSince)
+    bool sitting{false};
+    std::uint32_t satAt{0};
+    std::uint32_t satQuiet{0};
+    std::uint32_t waitedAt{0};  // questing-coverage WQC17: the executor last came to the wait
+};
+
 struct QuestOrderRun
 {
     QuestOrder order;
     std::uint32_t startedAt{0};
     std::uint32_t arrivedAt{0};         // the bot came within the arrival yards of its aim (QuestFieldExec::ArrivesNow)
-    std::uint32_t lastFound{0};         // a candidate it may take was seen or a credit came: the dry clock restarts
+    std::uint32_t lastFound{0};         // a target, a credit, a quest taken or handed in: the dry clock restarts
     std::uint32_t lastCount{0};         // the open needs were counted: the start and after each credit
     std::uint32_t closerAt{0};          // WQ43: before the arrival, the bot came nearer its aim than ever before
     float bestYards{0.0f};              // and that distance (QuestFieldExec::NoteCloser); a new aim forgets both
     bool replaced{false};               // a newer order asks for the bot: the next tick ends this one
+    QuestOrderWhy why{};                // CN25b: why the newer order does, for the row
     std::uint8_t plans{0};              // QT13: ORDER_KEPT_FIRST, ORDER_KEPT_WORKING as plans kept it (MarkOrderKept)
     std::vector<QuestOrderOpen> open;   // the log's open needs at the last count
     std::uint32_t fetchMark{0};         // those needs' fetches then (FetchMark)
@@ -403,13 +418,8 @@ struct QuestOrderRun
     // WQ18b: the bot's failure record as the order last read it, with the record's version then (QuestFail::Reread):
     // read again only after a write, so the executor's tick copies no rows and takes no lock
     std::shared_ptr<QuestLog::Record const> fails;
-    // Questing-2 QS7a: the quiet wait sat out (QuestFieldExec::SitsDown): seated by the wait, since when, the quiet it
-    // sat down in (QuietSince) and the last stand by something else
-    bool sitting{false};
-    std::uint32_t satAt{0};
-    std::uint32_t satQuiet{0};
-    std::uint32_t stoodAt{0};
-    std::uint32_t waitedAt{0};  // questing-coverage WQC17: the executor last came to the wait
+    OrderWait wait;
+    std::uint32_t stoodAt{0};  // QS7a: the wait's sit was last ended by something else (QuestFieldExec::StoodUp)
     std::uint64_t failsVersion{0};
     // Questing-2 QS25a: the current aim's arrival distance (QuestFieldExec::ArriveYards; 0: at the aim) and whether
     // it is an NPC (both set by AimOrder), and when the bot first stood at a node's point (QuestFieldExec::PointNow)
@@ -419,11 +429,8 @@ struct QuestOrderRun
     // Questing-3 QT29: the last held target off the order's place whose row was written (QuestFieldExec::OffPlace)
     std::uint64_t offPlace{0};
     // Questing-3 QT30 (QT.12): when the order last reported its node as seen empty (QuestFieldExec::ReportEmpty; a
-    // find after it ends that emptiness), and the wait the planner then paid for: its start and its priced length
-    // (BeginPaidWait)
+    // find or a wait of its own after it ends that emptiness, EmptyHolds)
     std::uint32_t emptyAt{0};
-    std::uint32_t paidSince{0};
-    std::uint32_t paidMs{0};
     // Planner-3 PV6 (PV.2): the time until the empty node's target respawns, within the paid wait's cap (0: none); a
     // wait begun for it lasts at least this long and outlasts the stay (QuestFieldExec::BeginPaidWait, End)
     std::uint32_t respawnMs{0};
@@ -455,6 +462,20 @@ struct QuestOrderRun
     bool judged{false};
     // Groups-guilds WS20e2: the order's party take wrote its row (`quest_exec party_take`, one an order)
     bool partyTaken{false};
+    // Groups and guilds WS16d-2, WS18d: the last look of the sight trigger at a camp moment (getMSTime, 0: none)
+    std::uint32_t campLookMs{0};
+    // Groups and guilds WS19f (WS.74): the last sight look of a field order's scan (getMSTime, 0: none), its own stamp
+    // so the camp asks and the SightSeconds look do not starve each other
+    std::uint32_t sightLookMs{0};
+    // Groups-guilds WS17f (WS.49): the group's spot as the last look at the group's held stop (spotNode) answered
+    // (QuestFieldExec::SpotAnswer, 1 + its SpotWord; 0: no spot rule): during that look's picks a Take keeps the seek
+    // within helpYards of the spot; until the next look a Walk goes to it and a Stay stands. spotBusyMs: the member's
+    // busy mark on the board renewed last (getMSTime; 0: it took no target at a spot)
+    std::uint8_t spotWord{0};
+    std::uint32_t spotNode{0};
+    float spotX{0.0f};
+    float spotY{0.0f};
+    std::uint32_t spotBusyMs{0};
 };
 }  // namespace Planner
 

@@ -341,12 +341,14 @@ struct ServiceAsk
 };
 
 // The group's service stop (ServiceStopOf): its place, each member's errands there (QuestOrder::services; 0: it
-// waits), the due errands it serves and the slowest member's straight walk to it; `covered` 0: none is listed
+// waits), the due errands it serves, whether a sale or repair is among them (QuestOrder::urgent) and the slowest
+// member's straight walk to it; `covered` 0: none is listed
 struct ServiceStop
 {
     WorldTravel::WantedService at;
     std::array<std::uint16_t, MAX_MEMBERS> errands{};
     std::uint32_t covered{0};
+    bool urgent{false};
     float walkMinutes{0.0f};
 };
 
@@ -397,8 +399,11 @@ inline ServiceStop ServiceStopOf(std::span<ServiceAsk const> asks, Place const& 
         }
     if (best.covered)
         for (std::size_t m = 0; m < asks.size(); ++m)
-            best.errands[m] =
-                static_cast<std::uint16_t>(ServedAt(asks[m], best.at) & (asks[m].errands.due | asks[m].errands.wanted));
+        {
+            std::uint16_t const served = ServedAt(asks[m], best.at);
+            best.errands[m] = static_cast<std::uint16_t>(served & (asks[m].errands.due | asks[m].errands.wanted));
+            best.urgent = best.urgent || (served & asks[m].errands.due & Goals::URGENT_ERRANDS);
+        }
     return best;
 }
 
@@ -418,6 +423,7 @@ inline QuestOrder ServiceOrder(ServiceStop const& stop)
     order.minutes = Goals::VISIT_MINUTES;
     order.pricedMinutes = Goals::VISIT_MINUTES;
     order.serviceEntry = stop.at.Entry;
+    order.urgent = stop.urgent;
     for (std::uint16_t const errands : stop.errands)
         order.services |= errands;
     return order;
@@ -978,16 +984,23 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
 
     // WS18f (WS.65): the service stop, the route's first, when a member's errand is due and a place of the members'
     // serves it (Detail::ServiceStopOf); a sick group's route keeps to its safe visits. The members' figures leave it
-    // out (Project)
+    // out (Project). CN.71: while the route still begins at the held stop, a lesson lists none
     float const figureMinutes = result.route.minutes;
     Detail::ServiceStop service;
     if (!alone && !sick && !pinned)
     {
+        bool const stands = held.node && !result.route.orders.empty() && result.route.orders.front().node == held.node;
         std::vector<Detail::ServiceAsk> asks;
         for (Member const& member : members)
-            asks.push_back(member.person ? Detail::ServiceAsk{}
-                                         : Detail::ServiceAsk{Goals::GroupErrandsOf(*member.bot, *member.situation),
-                                                              member.situation->servicePlaces});
+        {
+            if (member.person)
+            {
+                asks.push_back({});
+                continue;
+            }
+            Goals::GroupErrands const errands = Goals::GroupErrandsOf(*member.bot, *member.situation);
+            asks.push_back({stands ? Goals::LessonsWait(errands) : errands, member.situation->servicePlaces});
+        }
         service = Detail::ServiceStopOf(asks, lead.position, result.runSpeed);
         if (service.covered)
         {

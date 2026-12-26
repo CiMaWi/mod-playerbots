@@ -38,14 +38,6 @@ enum class StuckCause : uint8_t;       // WorldTravelRules.h
 enum class OffMeshRecovery : uint8_t;  // WorldTravelRules.h
 }  // namespace WorldTravel
 
-// WT33b: a place the quest executor walks to (QuestPlaceRules.h): the objective's quest-log slot, -1 the turn-in
-struct QuestDestination
-{
-    WorldPosition pos;
-    int32 objectiveIdx;
-    float roam;  // how far the bot roams around pos once there (QuestPlaces::Roam)
-};
-
 namespace Ground
 {
 enum class Origin : std::uint8_t;
@@ -106,9 +98,6 @@ protected:
     // nearest floor that joins the graph, else onto the nearest; which one it took. snapOnly (a start's first refusal,
     // pathing-2 PB.10): the move onto joined floor or nothing. move: what the short move did, if it came to one
     WorldTravel::OffMeshRecovery RecoverOffMesh(bool snapOnly = false, TravelLegs::RescueMove* move = nullptr);
-    // A place that hangs over the ground or stands on floor the graph does not join (a marker at a tower's top): the
-    // nearest joined floor by it, else the place itself. A search round the place: once per place, not per tick
-    WorldPosition OnJoinedFloor(WorldPosition const& place);
     // Casts the hearthstone (UseHearthStone leaves the mount and form first). On a refusal `refusal` holds the
     // reason word (WorldTravel::HearthRefusalWord) and `castResult` the core's SpellCastResult for cast_failed
     bool CastHearth(char const*& refusal, float& castResult);
@@ -147,9 +136,9 @@ protected:
     // bot's quests ends at, or is given by, a person that an item in its bags or an object near it calls. True: the bot
     // walks to the object, or stands and waits for the person, whom the giver search finds then (NewRpgQuestCall.cpp)
     bool CallQuestPerson();
-    // Whether the bot called somebody within the last minute (questId: for this quest; 0: for any): a rider lands and a
-    // fight ends before the bot can reach the person
-    bool AwaitsCalled(uint32 questId = 0) const;
+    // Whether the bot called somebody within the last minute: a rider lands and a fight ends before the bot can reach
+    // the person
+    bool AwaitsCalled() const;
     // QT38 review: whether the giver search's approach waits on a trip, its own (a stand only reached far round) or the
     // status's (pathing PA188), neither of which a held trip can walk off; and the skip of that giver as a failed
     // approach's: its walk dropped, the giver value read again
@@ -178,18 +167,6 @@ protected:
     bool OrganizeQuestLog();
 
 protected:
-    enum class PlaceAnswer : uint8
-    {
-        Found,
-        None,
-        NotReady  // the quest index is still building (startup): wait, the order stays
-    };
-    // The places of the quest's open objectives on the bot's map, nearest first, or its turn-in once complete.
-    // `left`: the place a stay just left, passed over where its objective has another area (QuestPlaces::Skip)
-    PlaceAnswer QuestPlaces(uint32 questId, std::vector<QuestDestination>& places, WorldPosition const* left = nullptr);
-    // Whether a pick may choose the quest now: it has a place within QUEST_PICK_YARDS (the old POI filter's bound)
-    bool HasQuestPlace(uint32 questId);
-    static constexpr float QUEST_PICK_YARDS = 1500.0f;
     static WorldPosition SelectRandomGrindPos(Player* bot);
     static WorldPosition SelectRandomCampPos(Player* bot);
     bool SelectRandomFlightTaxiNode(uint32& flightMasterEntry, WorldPosition& flightMasterPos,

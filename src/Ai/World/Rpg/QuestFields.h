@@ -600,10 +600,10 @@ inline void MergeHolders(std::vector<Need>& needs)
 // alone (groupSize 1 or less) unless the route's party holds against it (groups and guilds WS3a: pricing.party,
 // EliteQuest::Allows). A slot of a quest the index lacks is passed over. A quest that is red for the bot
 // (Take::ColourOf, pricing.level) gives none, its hand-in neither: it is held and waits for the bot's levels
-// (questing-2 QS.6)
+// (questing-2 QS.6). `tried`: a test's ordered quest (CN.79), not passed over for being listed
 inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot const> log, std::uint8_t team,
                                Pricing const& pricing, std::uint32_t groupSize,
-                               std::span<std::uint32_t const> givenUp = {})
+                               std::span<std::uint32_t const> givenUp = {}, std::uint32_t tried = 0)
 {
     std::vector<Need> needs;
     for (QuestSlot const& slot : log)
@@ -626,7 +626,7 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
                 needs.push_back(std::move(need));
             continue;
         }
-        if (RefusedFor(*quest, team) || Listed(*quest) ||
+        if (RefusedFor(*quest, team) || (Listed(*quest) && quest->id != tried) ||
             ((quest->flags & (Take::GROUP_FLAGS | Take::INSTANCE_FLAGS)) && groupSize <= 1 &&
              !EliteQuest::Allows(*quest, pricing.party)))
             continue;

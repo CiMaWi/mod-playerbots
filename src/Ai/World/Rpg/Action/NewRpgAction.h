@@ -92,7 +92,6 @@ protected:
     const int32 statusWanderNpcDuration = 5 * MINUTE * IN_MILLISECONDS;
     const int32 statusWanderRandomDuration = 5 * MINUTE * IN_MILLISECONDS;
     const int32 statusRestDuration = 30 * IN_MILLISECONDS;
-    const int32 statusDoQuestDuration = 30 * MINUTE * IN_MILLISECONDS;
     const int32 statusDoGatherDuration = 15 * MINUTE * IN_MILLISECONDS;
 };
 
@@ -150,8 +149,6 @@ protected:
     };
     // The engagement the held target's work takes (EngageHeld's dispatch)
     HeldWork HeldWorkOf(NewRpgInfo::DoQuest& data);
-    bool DoIncompleteQuest(NewRpgInfo::DoQuest& data);
-    bool DoCompletedQuest(NewRpgInfo::DoQuest& data);
     // WT35a: the seek of a target among the objective's entries, its engagement, and the end of a hold. only (here and
     // in the other seeks): the kind an order's pick chose, sought alone when the entries list it (questing-2 QS25b)
     // switching: a look for a nearer target than the held one takes only a target in sight and in the height band
@@ -159,7 +156,7 @@ protected:
     bool SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0, bool switching = false);
     bool EngageTarget(NewRpgInfo::DoQuest& data);
     void TraceGoing(NewRpgInfo::DoQuest& data, bool there, float yards, uint32 entry);
-    // nodes: Planner::Nodes() on an order, taken once per seek or tick by the caller (questing-2 QS25a)
+    // nodes: Planner::Nodes(), taken once per seek or tick by the caller (questing-2 QS25a)
     bool ValidTarget(NewRpgInfo::DoQuest& data, Creature* creature, Planner::NodeTargets const* nodes) const;
     // Planner PN42: whether a pick leaves a listed unreached spawn at its spawn point, which the approach would refuse
     // (GoTo::ListedRefusal), with its `quest_exec skip_unreached` row once per status and spawn
@@ -172,17 +169,15 @@ protected:
     // awareness AW54d: an arrived order holds off after a look that left everything (NewRpgQuestWait.cpp)
     bool WaitAside(NewRpgInfo::DoQuest& data);
     // questing WQ33: a refused stand point or walk at a held target counts against its need, an act at one clears the
-    // count (QuestFieldExec::StandRefused): the third closes the need (an order's) or ends the status (a lone quest's)
+    // count (QuestFieldExec::StandRefused): the third closes the need
     void StandRefusal(NewRpgInfo::DoQuest& data);
-    // The need in work cannot be done (its use, its stand points, its trigger): on an order the need closes with the
-    // word and the order goes on (QuestFieldExec::CloseNeed), its quest given up unless givesUp is false; a lone quest
-    // has no other need, so its status ends. True when the status ended, and data with it
-    bool CloseWorked(NewRpgInfo::DoQuest& data, char const* word, bool givesUp = true);
+    // The need in work cannot be done (its use, its stand points, its trigger): it closes with the word and the order
+    // goes on (QuestFieldExec::CloseNeed), its quest given up unless givesUp is false
+    void CloseWorked(NewRpgInfo::DoQuest& data, char const* word, bool givesUp = true);
     void StandWorked(NewRpgInfo::DoQuest& data);
-    void LeavePlace(NewRpgInfo::DoQuest& data);
     // A walk toward a held target (id its entry) or a place (id its key); when its watch gives it up the target is
-    // passed over or the place tried (dest by value: travel may end the status, and data with it). The walk is
-    // judged (WT68, PLAN 3.20 (8)): a place by GoTo (Away) within reach, a target by its approach within reach;
+    // passed over or the walk to the place begun anew (dest by value: travel may end the status, and data with it). The
+    // walk is judged (WT68, PLAN 3.20 (8)): a place by GoTo (Away) within reach, a target by its approach within reach;
     // reach is at most the caller's own arrival distance, so the walk never stands while the caller still walks
     bool WalkOn(NewRpgInfo::DoQuest& data, WorldPosition dest, float yards, bool toTarget, uint32 id, float reach);
     void ResetWalk(NewRpgInfo::DoQuest& data);
@@ -208,8 +203,6 @@ protected:
     // and the same for the open needs of an arrived order
     bool SeekBring(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageBring(NewRpgInfo::DoQuest& data);
-    // Whether the item worked on can be made at once: that needs no place, only its parts in the bags
-    bool MakesHere(NewRpgInfo::DoQuest const& data);
     bool BringHere(NewRpgInfo::DoQuest& data, WorldPosition const& place);
     // Puts on what the quest's start item gives (a disguise) near the work; true while that takes the tick
     bool PutOn(NewRpgInfo::DoQuest& data, float yards);
@@ -219,11 +212,13 @@ protected:
     // The fight a use needs first: the target down or weak (useInFight: UseInFight then uses the item in the fight),
     // or the creature that stands in the way of the use
     bool FightBeforeUse(NewRpgInfo::DoQuest& data, Creature* foe, bool useInFight);
-    bool StallTriesPlace(NewRpgInfo::DoQuest const& data) const;  // WQL2b note 2: a stalled walk to a place
     // The held target's engagement and the seek of the objective being worked, by its work (WT35a-g)
     bool EngageHeld(NewRpgInfo::DoQuest& data);
-    bool SeekHeld(NewRpgInfo::DoQuest& data, uint32 only = 0);
+    // covered: whether the look left a target out for a player
+    bool SeekHeld(NewRpgInfo::DoQuest& data, uint32 only = 0, bool* covered = nullptr);
     bool SeekWork(NewRpgInfo::DoQuest& data, uint32 only);
+    // The foes an act at the held object or talker brought out: a bot that goes past the players takes covered ones too
+    bool SeekFoes(NewRpgInfo::DoQuest& data);
     // World PvP WP67b: a seek asks this last of a target it would take: true leaves it out, for a player the bot keeps
     // away from covers it (`service`: a talk, open to a bot whose flag is down). SeekHeld looks for the players once
     // per seek and seeks again with the covered ones when the bot goes past those players
@@ -240,7 +235,7 @@ protected:
     bool EndsInDanger(NewRpgInfo::DoQuest& data);
     bool LookOrder(NewRpgInfo::DoQuest& data);
     // Groups-guilds WS17f (WS.49): at its group's held stop a member walks to the group's spot (`to_spot`) or stands
-    // there while another is busy, as its last look answered (spotWord)
+    // there while another is busy, as its last look answered (QuestOrderRun::spotWord)
     bool StepToSpot(NewRpgInfo::DoQuest& data);
     // Groups-guilds WS18e (WS.56, WS.64; NewRpgQuestCamp.cpp): a questing group's member out of a fight takes first a
     // creature in a fight with a present mate within helpYards (QuestGroupRules::AssistPick) that awareness takes,
@@ -273,24 +268,27 @@ public:
 
 private:
     std::unordered_map<uint64, std::time_t> leftRows;
-    // World PvP WP67b, for one seek: the players near, whether it leaves out what they cover, and whether it did
-    WorldPvp::Cover cover;
-    bool leavesCovered = false;
-    bool coveredSeen = false;
-    // Groups and guilds WS16d-2, WS18d: the last look of the sight trigger at a camp moment (getMSTime, 0: none)
-    uint32 campLookMs = 0;
-    // Groups and guilds WS19f (WS.74): the last sight look of a field order's scan (getMSTime, 0: none), its own stamp
-    // so the camp asks and the SightSeconds look do not starve each other
-    uint32 sightLookMs = 0;
-    // Groups-guilds WS17f (WS.49): the group's spot as the last look at the group's held stop (spotNode) answered
-    // (QuestFieldExec::SpotAnswer, 1 + its SpotWord; 0: no spot rule): during that look's picks a Take keeps the seek
-    // within helpYards of the spot; until the next look a Walk goes to it and a Stay stands. spotBusyMs: the member's
-    // busy mark on the board renewed last (getMSTime; 0: it took no target at a spot)
-    uint8 spotWord = 0;
-    uint32 spotNode = 0;
-    float spotX = 0.0f;
-    float spotY = 0.0f;
-    uint32 spotBusyMs = 0;
+    // World PvP WP67b, one look round: the players near, whether it leaves out what they cover, and whether it did.
+    // Its seeks ask the running round (LeavesCovered); outside one nothing is left out
+    struct CoverRound
+    {
+        CoverRound(CoverRound*& slot, WorldPvp::Cover players)
+            : cover(std::move(players)), running(slot), outer(std::exchange(slot, this))
+        {
+        }
+        ~CoverRound() { running = outer; }
+        CoverRound(CoverRound const&) = delete;
+        CoverRound& operator=(CoverRound const&) = delete;
+
+        WorldPvp::Cover const cover;
+        bool leaves{true};
+        bool seen{false};
+
+    private:
+        CoverRound*& running;
+        CoverRound* const outer;
+    };
+    CoverRound* coverRound = nullptr;
     // The latest look saw a target the order takes: one it left by judgment does not make the look an empty one
     bool lookHeld = false;
     // Awareness AS.65: the order whose blocked target walks are counted (its start), and how many passed over

@@ -15,7 +15,7 @@ class WorldObject;
 
 // The one "within reach" test for what a bot reads of another object (map chunks MC24, PLAN R5, MC.3): the object
 // counts only in the world on the bot's map and, while the bot updates in a chunk task, within the reach
-// (ReachCounter::Far, 8 search cells = 533 yd). Off a task (Chunks 0, an instance or battleground, the world thread)
+// (ReachCounter::Far, 8 search cells = 533 yd). Off a task (an instance or battleground, the world thread)
 // every object of the bot's map is within reach, as before the chunk pass. Far is only asked inside a task.
 namespace ReachRule
 {

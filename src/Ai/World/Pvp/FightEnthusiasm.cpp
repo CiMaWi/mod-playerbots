@@ -357,8 +357,7 @@ bool ForGroupGoal(PlayerbotAI* botAI, Player* bot)
     using GroupPurposeRules::Kind;
     auto const asksGroup = [](Kind kind) { return kind == Kind::Dungeon || kind == Kind::EliteQuest; };
     NewRpgInfo::RpgData const& data = botAI->rpgInfo.data;
-    if (auto const* const quest = std::get_if<NewRpgInfo::DoQuest>(&data);
-        quest && quest->order && quest->order->order.party)
+    if (auto const* const quest = std::get_if<NewRpgInfo::DoQuest>(&data); quest && quest->order.order.party)
         return true;
     auto const* const join = std::get_if<NewRpgInfo::DoJoin>(&data);
     if (!join && !bot->GetGroup())

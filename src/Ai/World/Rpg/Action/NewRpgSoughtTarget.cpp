@@ -73,7 +73,7 @@ Creature* Nearest(Player* bot, std::vector<uint32> const& entries, float range,
 ObjectGuid Held(NewRpgInfo const& info)
 {
     if (auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&info.data))
-        return quest->useFoe.IsEmpty() ? quest->targetGuid : quest->useFoe;
+        return quest->useFoe.IsEmpty() ? quest->held.targetGuid : quest->useFoe;
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data))
         return gather->targetGuid;
     return ObjectGuid::Empty;
@@ -82,7 +82,7 @@ ObjectGuid Held(NewRpgInfo const& info)
 bool Engaging(NewRpgInfo const& info, ObjectGuid guid)
 {
     auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&info.data);
-    return quest && !guid.IsEmpty() && quest->targetGuid == guid &&
-           (!quest->attackedAt || GetMSTimeDiffToNow(quest->attackedAt) < ENGAGE_MS);
+    return quest && !guid.IsEmpty() && quest->held.targetGuid == guid &&
+           (!quest->held.attackedAt || GetMSTimeDiffToNow(quest->held.attackedAt) < ENGAGE_MS);
 }
 }  // namespace SoughtTarget
