@@ -305,9 +305,8 @@ bool TradeStatusAction::CheckTrade()
         item = trader->GetTradeData()->GetItem((TradeSlots)slot);
         if (item)
         {
-            std::ostringstream out;
-            out << item->GetTemplate()->ItemId;
-            ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", out.str());
+            // The word without the answer: the bot does not carry this unit yet
+            ItemUsage usage = ItemUsageValue::WithoutAnswer(botAI, std::to_string(item->GetTemplate()->ItemId));
             if ((botMoney && !item->GetTemplate()->BuyPrice) || usage == ITEM_USAGE_NONE)
             {
                 std::ostringstream out;

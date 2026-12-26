@@ -92,7 +92,8 @@ bool LootRollAction::Execute(Event /*event*/)
         else
             itemUsageParam = std::to_string(itemId);
 
-        ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", itemUsageParam);
+        // The word without the answer: the unit rolled for is not carried
+        ItemUsage usage = ItemUsageValue::WithoutAnswer(botAI, itemUsageParam);
 
         // Armor Tokens are classed as MISC JUNK (Class 15, Subclass 0), luckily no other items I found have class bits and epic quality.
         if (proto->Class == ITEM_CLASS_MISC && proto->SubClass == ITEM_SUBCLASS_JUNK && proto->Quality == ITEM_QUALITY_EPIC)
@@ -200,11 +201,7 @@ bool WantsMaterial(Player* bot, ItemTemplate const* proto)
 RollVote LootRollAction::CalculateRollVote(ItemTemplate const* proto, ItemUsage usage)
 {
     if (usage == ITEM_USAGE_NONE)
-    {
-        std::ostringstream out;
-        out << proto->ItemId;
-        usage = AI_VALUE2(ItemUsage, "item usage", out.str());
-    }
+        usage = ItemUsageValue::WithoutAnswer(botAI, std::to_string(proto->ItemId));
 
     RollVote needVote = PASS;
     switch (usage)
@@ -327,7 +324,7 @@ bool RollAction::Execute(Event event)
     std::string itemUsageParam;
     itemUsageParam = std::to_string(itemId);
 
-    ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", itemUsageParam);
+    ItemUsage usage = ItemUsageValue::WithoutAnswer(botAI, itemUsageParam);
     switch (proto->Class)
     {
         case ITEM_CLASS_WEAPON:

@@ -38,9 +38,8 @@ bool WtsAction::Execute(Event event)
         if (!proto)
             continue;
 
-        std::ostringstream out;
-        out << itemId;
-        ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", out.str());
+        // The word without the answer: the bot does not carry this unit
+        ItemUsage usage = ItemUsageValue::WithoutAnswer(botAI, std::to_string(itemId));
         if (usage == ITEM_USAGE_NONE)
             continue;
 
