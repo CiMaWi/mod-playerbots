@@ -7963,6 +7963,122 @@ int main()
               "failed walks that ran block three nodes and not the route, and a failed walk 30 yd "
               "from its start is counted (mutant: SpotEndOf ignores refusedHere)");
 
+        // Planner-8 PQ14 (PQ.10): the walk ended where every way out is refused. The order began 30 yd away, so PV3's
+        // rule would count it; the spot failed, so no node is remembered, the route may start again and a goal of
+        // another executor closes without a stall. Nothing that goes somewhere starts there meanwhile
+        BotGoals shutIn = onRoute();
+        shutIn.spotEnds.begun = elsewhere;
+        SpotEnd const shutEnd = SpotEndOf(shutIn, OrderFail::Unreached, true, 7, rise, LOG, clockMs, true);
+        SpotEnd const shutDanger = SpotEndOf(shutIn, OrderFail::Danger, true, 7, rise, LOG, clockMs, true);
+        std::uint64_t const moveKey = GoalKey(GoalOf(GoalKind::MoveZone, 5, Source::Planner), Executor::Travel);
+        auto const movesAndFails = [moveKey](bool shut)
+        {
+            BotGoals goals;
+            goals.slot.Set(GoalOf(GoalKind::MoveZone, 5, Source::Planner));
+            BeginRun(goals, moveKey, LOG);
+            NoteStatusEnd(goals, Outcome::Abandoned, true, "abort:no_route", shut);
+            EndRun(goals, LOG);
+            return Stalls(goals);
+        };
+        Check(shutEnd == SpotEnd::Refused && !RemembersNode(shutEnd, false) && EndsRunHere(shutEnd) &&
+                  shutDanger == SpotEnd::Danger && !movesAndFails(true) && movesAndFails(false),
+              "PQ14: a walk that ends where every way out is refused books no node and no goal, wherever it began "
+              "(mutant: SpotEndOf or NoteStatusEnd ignores shutIn)");
+        // An errand asked from there is not booked either; one that ends so elsewhere is
+        auto const errandBooked = [clockMs](Outcome outcome, char const* note, bool shut)
+        {
+            BotGoals goals;
+            goals.slot.Set(GoalOf(GoalKind::Errand, 77, Source::Planner));
+            NoteInterludeEnd(goals, GoalKind::Errand, outcome, {clockMs}, false,
+                             GoalApply::SpotFailed(outcome, note, shut));
+            return !goals.failures.entries.empty();
+        };
+        Check(!errandBooked(Outcome::Abandoned, "abort:no_route", true) &&
+                  !errandBooked(Outcome::Danger, "abort:way_blocked", true) &&
+                  errandBooked(Outcome::Abandoned, "abort:no_route", false) &&
+                  errandBooked(Outcome::Danger, "abort:danger", true) &&
+                  errandBooked(Outcome::TimedOut, "timeout", true),
+              "PQ14: an errand whose walk ends where every way out is refused is not booked (mutant: NoteInterludeEnd "
+              "ignores spotFailed)");
+        Check(GoalApply::WaitsForWayOut(Executor::Route, Goals::ErrandPurpose::None) &&
+                  GoalApply::WaitsForWayOut(Executor::Travel, Goals::ErrandPurpose::None) &&
+                  GoalApply::WaitsForWayOut(Executor::Grind, Goals::ErrandPurpose::None) &&
+                  GoalApply::WaitsForWayOut(Executor::Errand, Goals::ErrandPurpose::Repair) &&
+                  !GoalApply::WaitsForWayOut(Executor::Wait, Goals::ErrandPurpose::None) &&
+                  !GoalApply::WaitsForWayOut(Executor::Ask, Goals::ErrandPurpose::None) &&
+                  !GoalApply::WaitsForWayOut(Executor::Errand, Goals::ErrandPurpose::SickHearth) &&
+                  !GoalApply::WaitsForWayOut(Executor::Errand, Goals::ErrandPurpose::BoundHearth),
+              "PQ14: a goal that goes somewhere waits for the way out; a rest, a request and the stone home do not");
+
+        // Planner-8 PQ14b (PQ.10): an order whose walk was given up at a creature. Its place was not reached until
+        // travel's entry for that way ends, the same wait however often it is given up; no danger at the place, and
+        // no end in place. As Planner::OnOrderEnd: the order's own end (danger) or a trip's word (OnOrderFailed)
+        {
+            constexpr std::uint32_t LINK_MS = 4 * 60 * 1000;
+            constexpr FailureBook::Cause NOT_REACHED = FailureBook::Cause::NotReached;
+            QuestOrder nodeless = orders[0];
+            nodeless.node = 0;
+            nodeless.word = QuestOrderWord::HandIn;
+            auto const waits = [&onRoute](QuestOrder const& order, bool ownEnd)
+            {
+                BotGoals goals = onRoute();
+                std::uint32_t nowMs = NOW;
+                for (int round = 0; round < 3; ++round)
+                {
+                    TakePlan(goals, RouteOf({order}), 1000 + round);
+                    auto const offered = [&goals](std::uint32_t at)
+                    {
+                        BotGoals probe = goals;
+                        NodeMemory const memory = AloneAt(probe, at);
+                        return NextOrder(
+                                   probe, [](QuestOrderNeed const&) { return true; }, memory)
+                                   .step == RouteStep::Order;
+                    };
+                    if (!offered(nowMs))
+                        return false;
+                    NextOrder(goals, [](QuestOrderNeed const&) { return true; }, AloneAt(goals, nowMs));
+                    FailedAt at = FailedWhen(LOG, nowMs);
+                    at.wayBlocked = true;
+                    at.endsMs = at.gameMs + LINK_MS;
+                    bool const row = ownEnd ? EndRouteOrder(goals, order, QuestOrderEnd::Danger, at, true)
+                                            : FailRouteOrder(goals, order, Outcome::Danger, "abort:way_blocked", at);
+                    TakePlan(goals, RouteOf({order}), 2000 + round);
+                    if (!row || !SaysWayBlocked(goals.stallRow->note) || offered(nowMs + LINK_MS - 1) ||
+                        !offered(nowMs + LINK_MS) || goals.failures.entries.size() != 1 ||
+                        (order.node && goals.failures.entries[0].cause != NOT_REACHED))
+                        return false;
+                    nowMs += LINK_MS + 1000;
+                }
+                // A failure of another kind after it is a first one
+                NextOrder(goals, [](QuestOrderNeed const&) { return true; }, AloneAt(goals, nowMs));
+                EndRouteOrder(goals, order, QuestOrderEnd::Time, FailedWhen(LOG, nowMs), false);
+                return goals.failures.entries.size() == 1 && goals.failures.entries[0].untilMs == nowMs + BLOCK;
+            };
+            Check(waits(orders[0], true) && waits(orders[0], false) && waits(nodeless, true),
+                  "PQ14b: an order given up at a creature is offered again at the end of travel's entry for that way, "
+                  "three times in a row with the same wait, one at no node too (mutant: RememberOrder without given)");
+            SpotEnd const blocked =
+                SpotEndOf(shutIn, FailOfEnd(QuestOrderEnd::Danger, true, true), false, 7, rise, LOG, clockMs);
+            BotGoals goal;
+            goal.slot.Set(GoalOf(GoalKind::MoveZone, 5, Source::Planner));
+            BeginRun(goal, moveKey, LOG);
+            BotGoals fought = goal;
+            NoteStatusEnd(goal, Outcome::Danger, true, "abort:way_blocked", true);
+            NoteStatusEnd(fought, Outcome::Danger, true, "abort:danger", true);
+            EndRun(goal, LOG);
+            EndRun(fought, LOG);
+            Check(blocked == SpotEnd::Counted && RemembersNode(blocked, true) &&
+                      FailOfEnd(QuestOrderEnd::Danger, true) == OrderFail::Danger &&
+                      FailOfEnd(QuestOrderEnd::Dry, true, true) == OrderFail::Dry &&
+                      FailOfOutcome(Outcome::Danger) == OrderFail::Danger && !Stalls(goal) && Stalls(fought),
+                  "PQ14b: a way given up is a place not reached, a fight's danger stays danger, and a shut-in search "
+                  "after a way given up stalls no goal (mutants: FailOfEnd or NoteStatusEnd ignores the word)");
+            Check(SaysWayBlocked("way_blocked") && SaysWayBlocked("abort:way_blocked") &&
+                      SaysWayBlocked("refused:way_blocked") && !SaysWayBlocked("abort:danger") &&
+                      !SaysWayBlocked(nullptr),
+                  "PQ14b: the words of a walk given up at a creature");
+        }
+
         // Planner-3 PV3 (PV.1): a fallback status asks a plan every FALLBACK_ASK_MS, and a blocked key that lapsed
         // can start at the next one
         BotGoals idle = onRoute();

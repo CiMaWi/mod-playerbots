@@ -17,6 +17,7 @@
 
 class AiObjectContext;
 class Player;
+class PlayerbotAI;
 class Quest;
 class Spell;
 class WorldObject;
@@ -28,7 +29,7 @@ class LootStrategy
 public:
     LootStrategy() {}
     virtual ~LootStrategy() {};
-    virtual bool CanLoot(ItemTemplate const* proto, AiObjectContext* context) = 0;
+    virtual bool CanLoot(ItemTemplate const* proto, PlayerbotAI* botAI) = 0;
     virtual std::string const GetName() = 0;
 };
 
@@ -115,7 +116,7 @@ private:
 class LootTargetList : public std::set<LootTarget>
 {
 public:
-    void shrink(time_t fromTime, uint32 stay);
+    void shrink(time_t fromTime);
 };
 
 class LootObjectStack
@@ -129,6 +130,8 @@ public:
     // kill of the bot's (planner PX.14). Returns what Add returns
     bool AddKill(ObjectGuid guid);
     void Remove(ObjectGuid guid);
+    // Drops an empty mark: a quest that wants an item from the object still opens it
+    void ForgetEmpty(ObjectGuid guid);
     void Clear();
     LootObject GetLoot(float maxDistance = 0);
 
@@ -137,14 +140,18 @@ public:
     bool InteractionExpired() const { return _interaction.Expired; }
     ObjectGuid InteractionGuid() const { return ObjectGuid(_interaction.Guid); }
     uint32 InteractionGeneration() const { return _interaction.Generation; }
+    // The loot responses the bot took so far: a reader that keeps the count sees whether it opened loot since
+    uint32 Opens() const { return _opens; }
+    void NoteOpened() { ++_opens; }
     bool PrepareLoot(ObjectGuid guid, bool encounter, uint32 now);
     void BeginLoot(ObjectGuid guid, uint32 now);
     bool OwnsCast(Spell const* spell) const;
     bool LootOpened(ObjectGuid guid);
     // keepsEmpty: a corpse with nothing stored waits like a game object (a dungeon key left for a human, #3102)
-    // nothing: a game object with items of which the bot takes none
+    // nothing: a game object with items of which the bot takes none; refused: one that keeps items the bot refuses;
+    // again: one worked several times (a vein, a herb, a fishing pool)
     void CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored, bool leftForRoom, bool keepsEmpty = false,
-                          bool nothing = false);
+                          bool nothing = false, bool refused = false, bool again = false);
     // The bot still stands after its last release (PY6): the time left, 0 if it may open a window
     uint32 StandLeft(uint32 now) const { return _interaction.StandLeft(now); }
     bool AcceptUnsolicitedLoot(ObjectGuid guid);
@@ -175,8 +182,6 @@ public:
 
 private:
     LootObject GetNearest(float maxDistance = 0);
-    // The status an empty target's mark is tied to
-    uint32 StatusStay() const;
     void LeaveLoot(ObjectGuid guid, uint32 stored);
     void LeaveEmptyLoot(ObjectGuid guid);
     void Finish();
@@ -190,6 +195,7 @@ private:
     uint32 _interactionMap = 0;
     uint32 _interactionInstance = 0;
     uint32 _castSpellId = 0;
+    uint32 _opens = 0;
     bool _encounterInteraction = false;
     ChestRules::Ledger _chests;
 };

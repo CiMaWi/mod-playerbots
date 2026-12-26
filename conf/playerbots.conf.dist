@@ -4074,9 +4074,6 @@ Playerbots.AllowedLogFiles = ""
 # Deprecated Settings (yet still in use)     #
 ##############################################
 
-# Guild Task system
-Playerbots.EnableGuildTasks = 0
-
 # Chance bot chooses RPG (Teleport to random camp for their level) instead of grinding
 Playerbots.RandomBotRpgChance = 0.20
 
@@ -4090,24 +4087,6 @@ Playerbots.MinRandomBotsPriceChangeInterval = 7200
 Playerbots.MaxRandomBotsPriceChangeInterval = 172800
 Playerbots.MinRandomBotChangeStrategyTime = 180
 Playerbots.MaxRandomBotChangeStrategyTime = 720
-
-# How often tasks are changed
-Playerbots.MinGuildTaskChangeTime = 172800
-Playerbots.MaxGuildTaskChangeTime = 432000
-
-# Mail spam interval
-Playerbots.MinGuildTaskAdvertisementTime = 300
-Playerbots.MaxGuildTaskAdvertisementTime = 28800
-
-# Delay before reward is sent
-Playerbots.MinGuildTaskRewardTime = 300
-Playerbots.MaxGuildTaskRewardTime = 3600
-
-# Cleanup of guild tasks interval
-Playerbots.GuildTaskAdvertCleanupTime = 300
-
-# Specify max distance between victim and bot when creating guild kill task
-Playerbots.GuildTaskKillTaskDistance = 200
 
 # Distance margin for facade calculations
 Playerbots.TargetPosRecalcDistance = 0.1

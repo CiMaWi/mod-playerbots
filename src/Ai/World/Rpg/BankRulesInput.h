@@ -27,14 +27,17 @@ KeepBotIn BuildKeepBot(Player const* bot);
 // worn items), and the room in both
 BankIn BuildBankIn(PlayerbotAI* botAI);
 // Fills the bot's BankKnowledge from the bank's items: the kept list (the bank items the rule keeps now, by later
-// worth), the free bank item slots and the due summary; and refreshes the carried keeps
+// worth), the free bank item slots and the due summary; and reads the carried keeps
 void RefreshBankKnowledge(PlayerbotAI* botAI);
-// The bag items the rule keeps for a later level (BankKnowledge::carried), read by the item usage. Refreshed at login,
-// at a level-up, at a bank visit and before the bot sells, destroys for space or plans an errand: the item usage itself
-// never decides a keep. Only gear above the bot's level is read. Empty for a bot that does not keep its possessions.
-// asUnmarked: what it would keep if nothing came from the guild bank (GuildBankRules::JudgeBags' facts); the caller
-// refreshes again after its read, or the auction visit lists those things
-void RefreshCarriedKeeps(PlayerbotAI* botAI, bool asUnmarked = false);
+// The bag items the rule keeps for a later level, judged from the bags, the bank and the item answer's claims now. The
+// one writer of BankKnowledge::carried, which it returns: whoever decides about the carried stacks (a sale, a listing,
+// an errand's offer) reads them here. What stays stored is for the item usage, which is asked too often to judge the
+// bags each time, and for display; a level-up, a bank visit and full bags renew it too. Only gear above the bot's
+// level is read. Empty for a bot that does not keep its possessions.
+// leaveOut: claims of the item answer that do not count (ItemAnswer::MaskOf). The guild bank's is the one asked for:
+// what the bot would keep if nothing came from it (GuildBankRules::JudgeBags' facts); the caller reads again without
+// it after, or the item usage goes on by that view
+CarriedKeeps const& ReadCarriedKeeps(PlayerbotAI* botAI, std::uint32_t leaveOut = 0);
 // The later worth of one carried kept item of the entry, or 0 (KeptWorthEach at the bot's level)
 uint32_t CarriedWorthEach(PlayerbotAI* botAI, uint32_t entry);
 // Auction house WA3b: what a vendor pays for units of the item now, as its sell handler reads it (V of WA.17)

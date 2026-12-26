@@ -713,7 +713,7 @@ void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint
     // which the compute holds (Situation::route is not owned)
     // (a test's `noleave` row: its breaks ask no review, so it never leaves by the one rule)
     std::shared_ptr<Goals::RoutePlan const> const share =
-        QuestShare(bot, inputs, goals.checkpoint, !TestConstraints::KeepsQuestGroup(botAI->testConstraints));
+        QuestShare(bot, goals, inputs, goals.checkpoint, !TestConstraints::KeepsQuestGroup(botAI->testConstraints));
     // Groups and guilds WS13c, trigger 2 (WS.34): at the bot's moment, a friend online in its zone within the level gap
     // is asked about
     QuestGroupBoard::Instance().AtMoment(bot, inputs);

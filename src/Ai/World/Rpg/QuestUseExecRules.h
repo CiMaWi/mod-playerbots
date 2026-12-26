@@ -229,7 +229,7 @@ constexpr std::uint8_t LASTING_TARGETS = 3;
 // the need closes instead
 inline bool LastingEnds(ItemUse::Cause cause, std::uint8_t& targets)
 {
-    if (cause != ItemUse::Cause::Engine && cause != ItemUse::Cause::Handler)
+    if (cause != ItemUse::Cause::Engine && cause != ItemUse::Cause::Handler && cause != ItemUse::Cause::Focus)
         return false;
     return ++targets >= LASTING_TARGETS;
 }

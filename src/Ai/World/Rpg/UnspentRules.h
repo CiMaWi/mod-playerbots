@@ -88,7 +88,6 @@ struct UnspentNow
     std::uint32_t freeSlots{0};
     std::uint32_t waiting{0};
     std::uint32_t expected{0};
-    bool gainKnown{false};  // the bag stock was judged at this level
     std::uint32_t stockGain{0};
     std::uint32_t wantedWorth{0};
     std::uint64_t spendable{0};
@@ -199,7 +198,7 @@ inline UnspentOffer CountedOffer(UnspentRecord& record, UnspentNow const& now, U
     if ((auction.held || auction.wanted) && auction.level != now.level)
         auction = UnspentAuction{};
 
-    if (auction.held && now.gainKnown)
+    if (auction.held)
     {
         if (!auction.heldSettled || now.stockGain <= auction.gain)
         {

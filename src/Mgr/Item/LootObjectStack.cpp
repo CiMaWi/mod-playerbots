@@ -24,6 +24,7 @@
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "PvpCover.h"
+#include "RpgMemos.h"
 #include "Spell.h"
 #include "Steering.h"
 #include "Timer.h"
@@ -84,12 +85,12 @@ void LootTarget::Defer()
         Acore::Time::SteadyNow() + std::min(LOOT_RETRY_MIN_DELAY * (1u << (_retryCount - 1)), LOOT_RETRY_MAX_DELAY);
 }
 
-void LootTargetList::shrink(time_t fromTime, uint32 stay)
+void LootTargetList::shrink(time_t fromTime)
 {
     for (std::set<LootTarget>::iterator i = begin(); i != end();)
     {
         // A marked target stays until its object is gone (GetNearest), or a re-add would open it again
-        if (i->asOfTime <= fromTime && i->IsReady() && !i->left.Holds(stay))
+        if (i->asOfTime <= fromTime && i->IsReady() && !i->left.Left)
             erase(i++);
         else
             ++i;
@@ -534,11 +535,20 @@ bool LootObjectStack::Add(ObjectGuid guid, float reach)
     }
 
     if (availableLoot.size() >= MAX_LOOT_OBJECT_COUNT)
-        availableLoot.shrink(GetEpochTime().count() - 30, StatusStay());
+        availableLoot.shrink(GetEpochTime().count() - 30);
     // A marked target stays here too (shrink): evicted, a later scan would open it and count its worth again
     if (availableLoot.size() >= MAX_LOOT_OBJECT_COUNT)
-        std::erase_if(availableLoot, [stay = StatusStay()](LootTarget const& target)
-                      { return target.IsReady() && !target.left.Holds(stay); });
+        std::erase_if(availableLoot, [](LootTarget const& target) { return target.IsReady() && !target.left.Left; });
+    // Empty marks last until their object goes (PQ16), so a full list gives up the one seen longest ago
+    if (availableLoot.size() >= MAX_LOOT_OBJECT_COUNT)
+    {
+        LootTargetList::iterator oldest = availableLoot.end();
+        for (LootTargetList::iterator i = availableLoot.begin(); i != availableLoot.end(); ++i)
+            if (i->left.Empty && (oldest == availableLoot.end() || i->asOfTime < oldest->asOfTime))
+                oldest = i;
+        if (oldest != availableLoot.end())
+            availableLoot.erase(oldest);
+    }
     if (availableLoot.size() >= MAX_LOOT_OBJECT_COUNT)
         return false;
 
@@ -552,6 +562,13 @@ void LootObjectStack::Remove(ObjectGuid guid)
     LootTargetList::iterator i = availableLoot.find(guid);
     if (i != availableLoot.end())
         availableLoot.erase(i);
+}
+
+void LootObjectStack::ForgetEmpty(ObjectGuid guid)
+{
+    LootTargetList::iterator itr = availableLoot.find(guid);
+    if (itr != availableLoot.end() && itr->left.Empty)
+        availableLoot.erase(itr);
 }
 
 void LootObjectStack::Clear()
@@ -630,19 +647,13 @@ bool LootObjectStack::LootOpened(ObjectGuid guid)
 }
 
 void LootObjectStack::CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored, bool leftForRoom, bool keepsEmpty,
-                                       bool nothing)
+                                       bool nothing, bool refused, bool again)
 {
     LootInteraction::CompleteResponse(
         _interaction, guid.GetRawValue(), gold, stored, guid.IsGameObject() || keepsEmpty, leftForRoom, nothing,
-        getMSTime(), LootInteraction::HoldMs(urand(0, LootInteraction::HoldSpreadMs), stored),
+        refused, again, getMSTime(), LootInteraction::HoldMs(urand(0, LootInteraction::HoldSpreadMs), stored),
         [&] { DeferLoot(guid, "open"); }, [&] { LeaveLoot(guid, stored); }, [&] { LeaveEmptyLoot(guid); },
         [&] { Remove(guid); }, [&] { QueueLootRelease(bot, guid); });
-}
-
-uint32 LootObjectStack::StatusStay() const
-{
-    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
-    return botAI ? botAI->rpgInfo.startT : 0;
 }
 
 bool LootObjectStack::AcceptUnsolicitedLoot(ObjectGuid guid)
@@ -809,7 +820,7 @@ void LootObjectStack::LeaveEmptyLoot(ObjectGuid guid)
     }
 
     target.asOfTime = GetEpochTime().count();
-    target.left.LeaveEmpty(StatusStay());
+    target.left.LeaveEmpty();
     availableLoot.insert(target);
 }
 
@@ -821,7 +832,7 @@ bool LootObjectStack::CanAttemptLoot(ObjectGuid guid) const
 bool LootObjectStack::WasLeft(ObjectGuid guid) const
 {
     LootTargetList::const_iterator itr = availableLoot.find(guid);
-    return itr != availableLoot.end() && itr->left.Holds(StatusStay());
+    return itr != availableLoot.end() && itr->left.Left;
 }
 
 float LootObjectStack::Reach(ObjectGuid guid) const
@@ -883,15 +894,14 @@ bool LootObjectStack::IsDeferred(ObjectGuid guid) const
     // The bag scan runs only for a target left for room
     if (!itr->left.Left)
         return false;
-    return itr->left.Empty ? itr->left.Holds(StatusStay()) : itr->left.Blocks(WorldTravel::FreeGeneralSlots(bot));
+    return itr->left.Empty || itr->left.Blocks(WorldTravel::FreeGeneralSlots(bot));
 }
 
 LootObject LootObjectStack::GetLoot(float maxDistance) { return GetNearest(maxDistance); }
 
 LootObject LootObjectStack::GetNearest(float maxDistance)
 {
-    uint32 const stay = StatusStay();
-    availableLoot.shrink(GetEpochTime().count() - 30, stay);
+    availableLoot.shrink(GetEpochTime().count() - 30);
     if (!_chests.Empty())
         ChestStay();  // a chest of a stay that ended is an ordinary target again
 
@@ -900,12 +910,15 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
     bool nearestOwnKill = false;
     std::optional<uint32> freeSlots;       // read once, and only when a target was left for room
     std::optional<WorldPvp::Cover> cover;  // World PvP WP67b: read once, for the first target the bot would walk to
+    // While the bot guards a quest's giver it takes no chest, vein or herb (planner PQ18); their marks stay
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    bool const guards = botAI && botAI->rpgMemos.scene.quest;
 
     for (LootTargetList::iterator i = availableLoot.begin(); i != availableLoot.end();)
     {
         ObjectGuid guid = i->guid;
 
-        if (!i->IsReady())
+        if (!i->IsReady() || (guards && guid.IsGameObject()))
         {
             ++i;
             continue;
@@ -918,9 +931,16 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
             continue;
         }
 
+        GameObject const* const object = i->left.Empty ? worldObj->ToGameObject() : nullptr;
+        if (object && i->left.EmptyEnds(object->isSpawned()))
+        {
+            i = availableLoot.erase(i);
+            continue;
+        }
+
         if (i->left.Left && !i->left.Empty && !freeSlots)
             freeSlots = WorldTravel::FreeGeneralSlots(bot);
-        if (i->left.Left && i->left.Blocks(freeSlots.value_or(0), stay))
+        if (i->left.Left && i->left.Blocks(freeSlots.value_or(0)))
         {
             ++i;
             continue;
@@ -940,7 +960,6 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
         // Loot beside a player the bot keeps away from stays there, unless the bot stands at it
         if (distance > INTERACTION_DISTANCE)
         {
-            PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
             if (!cover)
                 cover = WorldPvp::LookForCover(botAI);
             if (WorldPvp::Covers(*cover, bot, worldObj) && !Steering::HeldByThreat(botAI, false))

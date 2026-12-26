@@ -4697,6 +4697,17 @@ void ClosedNeeds()
     Check(X::End(run, found + X::LOOK_MS, false) == QuestOrderEnd::Dry,
           "closed: and the order ends dry the look time after its last find");
 
+    // PQ17: one need is given up once, however often it closes, also after a recount that brought a credit
+    std::vector<Planner::QuestOrderOpen> twice = {{71, 0, 3}, {71, 1, 2}};
+    Check(X::CloseNeed(twice, 0) && !X::CloseNeed(twice, 0), "once: a need closed twice answers true once");
+    std::vector<Planner::QuestOrderOpen> recounted = {{71, 0, 2}, {71, 1, 2}};
+    X::CarryRefusals(twice, recounted);
+    Check(!X::CloseNeed(recounted, 0), "once: a recounted need stays given up");
+    Check(!X::CloseNeed(recounted, 1), "once: nor does the quest's other need give it up again");
+    std::vector<Planner::QuestOrderOpen> stood = {{72, 0, 1}};
+    stood[0].refusals = X::STAND_REFUSALS;
+    Check(X::CloseNeed(stood, 0), "once: a no_stand close still writes its row");
+
     ChainUse use;
     use.Engaged(71, 0, 500);
     Check(!use.Of(71, 0), "chain: an engagement before any use starts no wait");

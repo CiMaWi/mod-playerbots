@@ -25,8 +25,9 @@ struct View;
 // Room in full bags: what is given up is priced one way, for loot, a hand-in and a driver's grant (WF12a, WF.3)
 namespace LootRoom
 {
-// Worth in copper of count of the item when given up: ItemUsageValue::ItemWorth at its best buyer, a vendor, the
-// disenchanting or a listing (none for a soulbound stack). One market view per computation
+// Worth in copper of count of the item by its usage: ItemUsageValue::ItemWorth at its best buyer, a vendor, the
+// disenchanting or a listing (none for a soulbound stack). For bots without possessions and for loot the item answer
+// calls untouchable; it prices all else in a persistent bot's bags. One market view per computation
 uint32 WorthOf(PlayerbotAI* botAI, Market::View const& market, ItemTemplate const* proto, uint32 count, bool soulbound);
 
 // Makes room for one item that must fit: the item worth least goes (a destroyed_for_space row); quest items, upgrades

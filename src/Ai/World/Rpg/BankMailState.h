@@ -61,7 +61,7 @@ struct KeptItem
 struct BankKnowledge
 {
     std::vector<KeptItem> kept;  // the bank items the keep rule keeps now, by later worth (BankRulesInput.h)
-    CarriedKeeps carried;        // the bag items it keeps for a later level, for the item usage (RefreshCarriedKeeps)
+    CarriedKeeps carried;        // the bag items it keeps for a later level, for the item usage (ReadCarriedKeeps)
     uint16 freeSlots{0};         // free bank slots: the 28 item slots and the plain bank bags' slots (WR17)
     uint16 slots{0};             // the bank's 28 item slots and its plain bags' slots
     uint32 stockGain{0};         // NR12b: the banked sale stock's listing worth above a vendor's payout, copper

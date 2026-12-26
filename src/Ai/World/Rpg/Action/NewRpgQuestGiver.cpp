@@ -8,6 +8,7 @@
 #include "Creature.h"
 #include "GoToRules.h"
 #include "Log.h"
+#include "LootObjectStack.h"
 #include "NewRpgBaseAction.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
@@ -57,15 +58,21 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
                                                GetMSTimeDiffToNow(memo.goalGiverRefusedMs) < GOAL_GIVER_ASK_MS))
         return false;
 
-    if (memo.questGiver != npcOrGo || !Planner::QuestExec::GiverHeld(memo.questGiverLastTry, getMSTime()))
+    uint32 const now = getMSTime();
+    uint32 const opens = AI_VALUE(LootObjectStack*, "available loot")->Opens();
+    if (memo.questGiver != npcOrGo)
     {
         memo.questGiver = npcOrGo;
-        memo.questGiverSince = getMSTime();
+        memo.questGiverSpentMs = 0;
     }
-    memo.questGiverLastTry = getMSTime();
+    else
+        memo.questGiverSpentMs = Planner::QuestExec::GiverSpent(memo.questGiverSpentMs, memo.questGiverLastTry, now,
+                                                                opens != memo.questGiverLootOpens);
+    memo.questGiverLastTry = now;
+    memo.questGiverLootOpens = opens;
 
     // Unreachable, or an offer the interaction never clears: let the status action and grinding resume.
-    if (GetMSTimeDiffToNow(memo.questGiverSince) > questGiverGiveUpTime)
+    if (memo.questGiverSpentMs > questGiverGiveUpTime)
     {
         LOG_DEBUG("playerbots", "[New RPG] {} gives up on quest giver {}", bot->GetName(), npcOrGo.ToString());
         if (TestProbe::On(botAI->testConstraints))
