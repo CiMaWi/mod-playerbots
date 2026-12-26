@@ -422,7 +422,7 @@ void SellAction::Sell(Item* item, bool force)
         bot->GetSession()->HandleSellItemOpcode(nicePacket);
         if (bot->GetMoney() > botMoney)
         {
-            Planner::NoteSold(botAI);
+            Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::BagsFull);
             PlaceFeed::NoteSale(bot, itemId, countToSell, bot->GetMoney() - botMoney);  // economy EC36b
         }
 

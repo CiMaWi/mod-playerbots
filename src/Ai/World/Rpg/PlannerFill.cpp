@@ -1120,6 +1120,8 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
             if (std::shared_ptr<UpkeepIndex const> const index = UpkeepIndexReady() ? CurrentUpkeepIndex() : nullptr)
                 NeedBridge::DropUnsoldLessons(situation, *index, bot->getClass(),
                                               goals && goals->plan ? goals->plan->lesson : UpkeepNeeds::Lesson{});
+            if (goals)  // PR3: a need whose errand there gave nothing waits for the group as for the bot alone
+                GoalApply::DropWaitingServices(*botAI->planner.goals, ErrandNow(bot), situation.servicePlaces);
         }
         FillInnSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr);
     }

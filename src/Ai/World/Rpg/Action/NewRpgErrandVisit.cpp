@@ -216,7 +216,7 @@ void BuyOrderedBag(PlayerbotAI* botAI, Creature* vendor, uint64 reserve)
             WorldLog::Decision(
                 bot, WorldLogFormat::DecisionKind::Upkeep, "bag", "bought", static_cast<float>(price),
                 {{"money_after", static_cast<float>(bot->GetMoney())}, {"reserve", static_cast<float>(reserve)}});
-            Planner::NoteBagBought(botAI);
+            Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Bag);
             botAI->DoSpecificAction("equip upgrades packet action");
         }
         else
@@ -415,6 +415,8 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
             Planner::GearWear const wearBefore = Planner::ReadGearWear(bot);
             bool const found = botAI->DoSpecificAction("repair", Event("repair", vendor->GetGUID()), true);
             repaired = true;
+            if (bot->GetMoney() < moneyBefore)
+                Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Repair);
             // NR1 group C (bots beside the repairer that paid nothing): what the repair found and paid, once per stop
             Planner::GearWear const wearAfter = Planner::ReadGearWear(bot);
             LOG_DEBUG("playerbots",
