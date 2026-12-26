@@ -102,9 +102,9 @@ bool BeginPull(PlayerbotAI* botAI, std::uint64_t target);
 std::vector<TravelLegs::LandingCircle> LandingCircles(PlayerbotAI* botAI);
 // Whether a pull runs: whoever would walk or attack leaves the bot to it. O(1)
 bool Pulls(PlayerbotAI const* botAI);
-// Whether the fight's way to its target's reach is closed: the last step stood outside that reach, without progress for
-// SteeringRules::NO_PROGRESS_MS. O(entries)
-bool WayClosed(PlayerbotAI const* botAI);
+// Whether the fight's way to this unit's reach is closed: the last step stood outside that reach, without progress for
+// SteeringRules::NO_PROGRESS_MS. False when the fight's reach is another unit's (a healer's patient). O(entries)
+bool WayClosed(PlayerbotAI const* botAI, std::uint64_t unit);
 // The creature the walk attacks (AS18c, §19.7): named only while the walk's attack call runs, which the quest
 // executor's attack action reads before its status's held target; 0 otherwise
 std::uint64_t AttackOnWay(PlayerbotAI const* botAI);

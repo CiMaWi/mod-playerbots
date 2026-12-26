@@ -6002,7 +6002,7 @@ std::uint64_t RunsPast(PlayerbotAI* botAI, std::vector<WayRoundRules::Spot>& ahe
 
 bool Pulls(PlayerbotAI const* botAI) { return botAI && botAI->steering && PullRuns(*botAI->steering); }
 
-bool WayClosed(PlayerbotAI const* botAI)
+bool WayClosed(PlayerbotAI const* botAI, std::uint64_t unit)
 {
     if (!botAI || !botAI->steering)
         return false;
@@ -6013,7 +6013,7 @@ bool WayClosed(PlayerbotAI const* botAI)
         return false;
     for (std::size_t e = 0; e < last.prepared.listCount; ++e)
         if (last.prepared.entries[e].kind == SteeringRules::Kind::Within &&
-            last.prepared.entries[e].rank == RankValue(Rank::FightReach) &&
+            last.prepared.entries[e].rank == RankValue(Rank::FightReach) && last.prepared.entries[e].unitId == unit &&
             last.report.entries[e].state == SteeringRules::EntryState::Broken)
             return true;
     return false;
