@@ -215,8 +215,8 @@ bool HandleAnswerCommand(ChatHandler* handler, char const* args)
     std::map<Item const*, std::uint32_t> sold;
     for (auto const& [item, units] : action.ReadVendorUnits([](Item const*) { return false; }))
         sold[item] = units;
-    // What a full bag never gives up (WorldTravel::CarriedCandidates): the kept stock's stacks and what stays by its
-    // kind
+    // What a full bag never gives up by the rule bots without possessions still have (WorldTravel::CarriedCandidates):
+    // the kept stock's stacks and what stays by its kind
     std::set<Item const*> stays;
     ItemUse::KeptStacks keptStock(botAI);
     for (Item const* item : WorldTravel::CarriedCandidates(botAI).items)

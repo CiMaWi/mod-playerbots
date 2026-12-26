@@ -300,6 +300,32 @@ void CheckUnitWorth()
                {1});
 }
 
+// What a looted stack is worth beside what the bot has (CN20e1)
+void CheckLoot()
+{
+    auto const lootOf = [](Units const& stacks, std::uint32_t inMail, std::uint32_t loot, Claims const& claims)
+    {
+        Input in;
+        in.held.bags = std::accumulate(stacks.begin(), stacks.end(), 0u);
+        in.held.mail = inMail;
+        in.extra = loot;
+        in.claims = claims;
+        in.offers = Vendor(10);
+        return WorthOfLoot(Decide(in), stacks, inMail, loot);
+    };
+    Check(lootOf({}, 0, 4, {}) == SlotWorth{40, 0, false}, "loot nothing claims is worth its outlet");
+    Check(lootOf({}, 0, 4, {{Claim::Path, 3, 50}}) == SlotWorth{160, 3, false},
+          "loot a claim reaches costs that again");
+    Check(lootOf({20}, 0, 4, {{Claim::Path, 20, 50}}) == SlotWorth{40, 0, false},
+          "the bags' units meet the claim first");
+    Check(lootOf({10}, 10, 4, {{Claim::Path, 20, 50}}) == SlotWorth{40, 0, false}, "so do the units in the mail");
+    Check(lootOf({10}, 5, 10, {{Claim::Path, 20, 50}}) == SlotWorth{300, 5, false}, "the loot fills what is left open");
+    Check(lootOf({}, 0, 1, {{Claim::Tool, 1, 80}}).untouchable, "a looted tool stays");
+    Check(!lootOf({1}, 0, 1, {{Claim::Tool, 1, 80}}).untouchable, "a second one is an ordinary thing");
+    Check(lootOf({8}, 0, 5, {{Claim::Quest, 10, 80}}).untouchable, "loot a quest still wants stays");
+    Check(!lootOf({10}, 0, 5, {{Claim::Quest, 10, 80}}).untouchable, "loot beyond the quest's units does not");
+}
+
 // The cases of the plan
 void CheckFullBags()
 {
@@ -406,9 +432,9 @@ void CheckRoomRules()
     // Quest items (QU.3, CN.57)
     rules("an owned quest item", {.ownedQuestItem = true, .questItem = true, .bookOrQuest = true, .bound = true},
           STAYS);
-    rules("an owned one its quest counts",
-          {.ownedQuestItem = true, .questWants = true, .questItem = true, .bookOrQuest = true, .bound = true},
-          ORDINARY);
+    rules("an owned one its quest counts, the units beyond too",
+          {.ownedQuestItem = true, .questWants = true, .questItem = true, .bookOrQuest = true, .bound = true}, STAYS);
+    rules("a material a quest counts", {.ownedQuestItem = true, .questWants = true, .priced = true}, ORDINARY);
     rules("a quest starter", {.startsQuest = true, .questItem = true, .priced = true}, STAYS);
     rules("a quest-bound item of no quest (Gnoll Paw)", {.questItem = true, .bookOrQuest = true, .bound = true},
           ORDINARY);
@@ -766,6 +792,7 @@ int main()
     CheckOutlets();
     CheckOldFigures();
     CheckUnitWorth();
+    CheckLoot();
     CheckFullBags();
     CheckUntouchable();
     CheckRoomRules();

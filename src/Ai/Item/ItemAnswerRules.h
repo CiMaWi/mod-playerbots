@@ -131,7 +131,7 @@ struct Thing
     bool bag = false;             // a bag or a quiver the bot does not wear
     bool ownedQuestItem = false;  // the bot owns it as a quest item
     bool startsQuest = false;     // a quest the bot can take
-    bool questWants = false;      // the Quest claim has units: the units beyond them may go
+    bool questWants = false;      // the Quest claim has units: a material's units beyond them may go
     bool questItem = false;       // by its template
     bool bookOrQuest = false;     // of the recipe or the quest class
     bool priced = false;          // a vendor sells it or pays for it
@@ -152,9 +152,10 @@ struct RoomRules
     bool operator==(RoomRules const&) const = default;
 };
 
-// Full bags take nothing that neither money nor work brings back (CN.20, CN.37). A quest item the bot does not own is
-// an ordinary item, but not a book or a quest item that no vendor prices and that does not bind (CN.57). Any other
-// thing without a price that does not bind stays too, but a buyer may have it; such a potion counts as an ordinary one
+// Full bags take nothing that neither money nor work brings back (CN.20, CN.37), so no owned quest item, not even units
+// beyond what its quest counts (QU.3). A quest item the bot does not own is an ordinary item, but not a book or a quest
+// item that no vendor prices and that does not bind (CN.57). Any other thing without a price that does not bind stays
+// too, but a buyer may have it; such a potion counts as an ordinary one
 inline constexpr RoomRules RoomRulesOf(Thing const& thing)
 {
     constexpr RoomRules STAYS{.untouchable = true};
@@ -162,7 +163,7 @@ inline constexpr RoomRules RoomRulesOf(Thing const& thing)
 
     if (thing.hearthstone || thing.key || thing.charter)
         return STAYS;
-    if ((thing.ownedQuestItem || thing.startsQuest) && !thing.questWants)
+    if (thing.startsQuest || (thing.ownedQuestItem && (thing.questItem || !thing.questWants)))
         return STAYS;
     if (thing.bag)
         return STAYS_UNLESS_SOLD;
@@ -427,7 +428,7 @@ struct SlotWorth
     bool operator==(SlotWorth const&) const = default;
 };
 
-// The worth of the entry's stacks, in the order KeptOfStacks takes them; loot not taken yet comes last, as a stack too
+// The worth of the entry's stacks, in the order KeptOfStacks takes them
 inline std::vector<SlotWorth> WorthOfSlots(Answer const& answer, std::span<std::uint32_t const> stacks)
 {
     std::vector<SlotWorth> slots;
@@ -452,6 +453,17 @@ inline std::vector<SlotWorth> WorthOfSlots(Answer const& answer, std::span<std::
         slots.push_back(slot);
     }
     return slots;
+}
+
+// The worth of loot not taken yet, for Decide's answer with the loot as extra: the kept units lie in the entry's stacks
+// first (KeptOfStacks' order), then in the mail, and only what those leave open is the loot's
+inline SlotWorth WorthOfLoot(Answer const& answer, std::span<std::uint32_t const> stacks, std::uint32_t inMail,
+                             std::uint32_t loot)
+{
+    std::vector<std::uint32_t> all(stacks.begin(), stacks.end());
+    all.push_back(inMail);
+    all.push_back(loot);
+    return WorthOfSlots(answer, all).back();
 }
 
 // Which slots, of all the bags' items together, make room for so many: the least total worth first, of equal ones the

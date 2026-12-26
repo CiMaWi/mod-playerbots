@@ -297,6 +297,15 @@ inline double YieldsWorth(std::vector<Yield> const& yields, Materials::Rates con
     return worth;
 }
 
+// The same yields in copper: what full bags weigh a take by, since they compare copper with copper (TakeRoom)
+inline double YieldsCopper(std::vector<Yield> const& yields, Materials::Rates const& rates)
+{
+    double copper = 0.0;
+    for (Yield const& yield : yields)
+        copper += std::max(yield.perNode, 0.0) * UnitOf(yield, rates).each;
+    return copper;
+}
+
 // The skill points one take is expected to give: the chance of a skill-up (the engine's colours at the server's
 // chances, SkillPath::GatherChancePerMille) times the server's gathering step, at most to the cap (WR29)
 inline double ExpectedPoints(SkillValue const& skill, std::uint32_t required, Recipes::ServerRates const& server)
@@ -311,6 +320,12 @@ inline double ExpectedPoints(SkillValue const& skill, std::uint32_t required, Re
 inline double SkillPointWorth(SkillValue const& skill, std::uint32_t required, Gatherer const& bot)
 {
     return ExpectedPoints(skill, required, bot.server) * bot.rates.minuteValue * Planner::Goals::SKILLUP_MINUTES;
+}
+
+// The same in copper by the bot's exchange; none at an exchange of 0
+inline double SkillPointCopper(SkillValue const& skill, std::uint32_t required, Gatherer const& bot)
+{
+    return bot.rates.exchange > 0.0f ? SkillPointWorth(skill, required, bot) / bot.rates.exchange : 0.0;
 }
 
 // A kill's coins (WR29): the mean of the creature's gold range times the server's money rate, as Loot::
@@ -350,19 +365,20 @@ enum class RoomFor : std::uint8_t
     PushOut
 };
 
-// Room for a single take worth `worth` (its material and the skill point it can give, EC.11): its yield stacks, a slot
-// is free, or full bags push out an item it beats by the margin. No bag fill limit holds a take or a lap
-inline RoomFor TakeRoom(Room const& room, double worth)
+// Room for a single take worth so much copper (its material and the skill point it can give, EC.11): its yield stacks,
+// a slot is free, or full bags push out an item it beats by the margin. No bag fill limit holds a take or a lap.
+// Copper, not the planner's value units: the loot step compares the same units with the same item in copper
+inline RoomFor TakeRoom(Room const& room, double copper)
 {
     if (room.stacks)
         return RoomFor::Stack;
     if (room.freeSlots)
         return RoomFor::Slot;
-    if (!room.pushOut.may || !(worth > 0.0))
+    if (!room.pushOut.may || !(copper > 0.0))
         return RoomFor::None;
     WorldTravel::DestroyForSpaceInput in;
     in.InInstance = room.pushOut.inInstance;
-    in.LootWorth = static_cast<std::uint32_t>(std::min(worth, static_cast<double>(WorldTravel::WORTH_PRICELESS - 1)));
+    in.LootWorth = static_cast<std::uint32_t>(std::min(copper, static_cast<double>(WorldTravel::WORTH_PRICELESS - 1)));
     in.VictimWorth = room.pushOut.victimWorth;
     in.MarginPercent = room.pushOut.marginPercent;
     return WorldTravel::ShouldDestroyFor(in) ? RoomFor::PushOut : RoomFor::None;
@@ -377,6 +393,15 @@ inline double HideWorth(Hide const& hide, Gatherer const& bot)
     return YieldsWorth(hide.yields, bot.rates) + points;
 }
 
+// The same in copper, for TakeRoom
+inline double HideCopper(Hide const& hide, Gatherer const& bot)
+{
+    SkillValue const* skill = bot.Find(SKINNING);
+    std::uint32_t const required = SkillPath::SkinRequirement(hide.creatureLevel);
+    double const points = skill && skill->value >= required ? SkillPointCopper(*skill, required, bot) : 0.0;
+    return YieldsCopper(hide.yields, bot.rates) + points;
+}
+
 // A corpse is skinned (WR.14) after the fight, at the skill, with room for its take (TakeRoom), when the hide (its sale
 // or the path's price, a skill point) is worth more than the skinning's minutes at the place
 inline bool SkinPays(Hide const& hide, Gatherer const& bot, bool inCombat, Room const& room)
@@ -388,8 +413,7 @@ inline bool SkinPays(Hide const& hide, Gatherer const& bot, bool inCombat, Room 
     double const minuteCost = Materials::MinuteCost(hide.risk, bot.rates);
     if (!skill || skill->value < required || minuteCost < 0.0)
         return false;
-    double const worth = HideWorth(hide, bot);
-    return TakeRoom(room, worth) != RoomFor::None && worth > SKIN_MINUTES * minuteCost;
+    return TakeRoom(room, HideCopper(hide, bot)) != RoomFor::None && HideWorth(hide, bot) > SKIN_MINUTES * minuteCost;
 }
 
 // A creature stop's hide, at the top of its levels (the skill it asks, as Materials::DropCost)
@@ -501,6 +525,14 @@ inline double NodeWorth(Node const& node, Gatherer const& bot)
     if (node.kind == StopKind::Creature)
         return WorthOfKill(node, bot).Total();
     return YieldsWorth(node.yields, bot.rates) + SkillPointWorth(*bot.Find(node.skill), node.required, bot);
+}
+
+// One gathering of a herb or an ore in copper, for TakeRoom
+inline double NodeCopper(Node const& node, Gatherer const& bot)
+{
+    if (node.kind == StopKind::Creature || !Usable(node, bot))
+        return 0.0;
+    return YieldsCopper(node.yields, bot.rates) + SkillPointCopper(*bot.Find(node.skill), node.required, bot);
 }
 
 inline double WalkMinutes(float yards, Materials::Rates const& rates)
@@ -626,13 +658,12 @@ inline Verdict JudgeHide(Hide const& hide, Gatherer const& bot, bool inCombat, R
         return {};
     if (inCombat || skill->value < required)
         return {false, inCombat ? PassCause::Fight : PassCause::AboveSkill, 0.0};
-    double const worth = HideWorth(hide, bot);
-    if (TakeRoom(room, worth) == RoomFor::None)
+    if (TakeRoom(room, HideCopper(hide, bot)) == RoomFor::None)
         return {false, PassCause::NoRoom, 0.0};
     double const minuteCost = Materials::MinuteCost(hide.risk, bot.rates);
     if (minuteCost < 0.0)
         return {false, PassCause::TooDangerous, REFUSED};
-    double const net = worth - SKIN_MINUTES * minuteCost;
+    double const net = HideWorth(hide, bot) - SKIN_MINUTES * minuteCost;
     bool const take = SkinPays(hide, bot, inCombat, room);
     return {take, take ? PassCause::None : PassCause::NotWorthIt, net};
 }
@@ -683,13 +714,19 @@ struct WayKill
     double net{0.0};  // the material's worth less the detour's and the kill's minutes; REFUSED at a refused place
 };
 
-// The worth of the units of `yields` the bot's skill path lacks (a positive path price), at the bot's rates
-inline double WantedWorth(std::vector<Yield> const& yields, Materials::Rates const& rates)
+// The units of `yields` the bot's skill path lacks (a positive path price)
+inline std::vector<Yield> WantedOf(std::vector<Yield> const& yields)
 {
     std::vector<Yield> wanted;
     std::copy_if(yields.begin(), yields.end(), std::back_inserter(wanted),
                  [](Yield const& yield) { return yield.perNode > 0.0 && yield.pathCopper > 0; });
-    return YieldsWorth(wanted, rates);
+    return wanted;
+}
+
+// Their worth at the bot's rates
+inline double WantedWorth(std::vector<Yield> const& yields, Materials::Rates const& rates)
+{
+    return YieldsWorth(WantedOf(yields), rates);
 }
 
 // A creature's hide is the bot's to skin: it holds skinning at the skill the creature's top level asks
@@ -714,6 +751,13 @@ inline double WayKillWorth(Node const& node, Gatherer const& bot)
 {
     return WantedWorth(node.yields, bot.rates) +
            (SkinsAtSkill(node, bot) ? WantedWorth(node.creature.hide, bot.rates) : 0.0);
+}
+
+// The same in copper, for TakeRoom
+inline double WayKillCopper(Node const& node, Gatherer const& bot)
+{
+    return YieldsCopper(WantedOf(node.yields), bot.rates) +
+           (SkinsAtSkill(node, bot) ? YieldsCopper(WantedOf(node.creature.hide), bot.rates) : 0.0);
 }
 
 // The minutes a kill on the way adds: the detour (there and back, the caller's yards), the fight, the loot and the
@@ -745,7 +789,7 @@ inline WayKill JudgeWayKill(WayCreature const& way, KillGate const& gate, Gather
     double const minuteCost = Materials::MinuteCost(node.risk, bot.rates);
     if (minuteCost < 0.0)
         return {false, WayKillCause::TooDangerous, REFUSED};
-    if (TakeRoom(gate.room, worth) == RoomFor::None)
+    if (TakeRoom(gate.room, WayKillCopper(node, bot)) == RoomFor::None)
         return {false, WayKillCause::NoRoom, 0.0};
     double const net = worth - WayKillMinutes(way.seen, bot) * minuteCost;
     return {net > 0.0, net > 0.0 ? WayKillCause::Offered : WayKillCause::NotWorthIt, net};
