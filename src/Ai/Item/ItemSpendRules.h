@@ -177,10 +177,12 @@ inline float Strength(NearUnit const& unit, std::uint8_t botLevel)
 // the sample lists (alive, on its map, within 40 yd, in sight; party or raid; pets are no members) live their health
 // summed in lives over the group's expected loss in lives a second (the enemies whose victim is one of them,
 // NearUnit::onGroup, at full strength, the fight's other enemies, an enemy on a pet among them, at WAITING_SHARE),
-// never measured: only the bot's own health has a history. With no member listed the group's value is the own. A
+// never measured: only the bot's own health has a history. With no member listed the group's value is the own.
+// `expected` is the own by the expected loss whether or not a loss is measured; only the hold reads it (AX7a). A
 // living boss in the fight raises the group's danger to at least BOSS_DANGER (players treat every boss as a fight
 // for cooldowns); the own value has no floor, so defensives stay on the bot's own exposure. Readers (DE 3.1):
-// defensives, self-heals and breaking out read the own value; cooldowns and control the higher of the two.
+// defensives, self-heals and breaking out read the own value; cooldowns the higher of the two, the hold of those and
+// `expected`.
 constexpr float BOSS_DANGER = 0.68f;         // [E] one elite alone, above every reader's 0.4
 constexpr float NO_LOSS_SECONDS = 3600.0f;   // the life seconds written when nothing takes health (and their cap)
 constexpr float DANGER_RATIO_CAP = 1000.0f;  // fight seconds over life seconds are held below this
@@ -194,6 +196,7 @@ struct FightDanger
     float groupDanger{0.0f};            // the group's, 0..1, at least BOSS_DANGER while a boss lives
     float groupLiveS{NO_LOSS_SECONDS};  // the seconds the group lives at its expected loss
     float burstS{NO_LOSS_SECONDS};      // liveS without the heals under way (they count only against players, VR2)
+    float expected{0.0f};               // the own by the expected loss, also beside a measured one (creatures, AX7a)
 };
 
 namespace SpendDetail
@@ -308,25 +311,29 @@ inline FightDanger FightDangerOf(Situation const& situation)
     }
     else if (situation.playerFight)
         SpendDetail::OwnAgainstPlayers(situation, health, attack, waiting, group, result.fightS, result);
-    else if (hasMeasured)
+    else
     {
-        float const loss = std::min(measured / static_cast<float>(situation.maxHealth), 1.0f);
-        if (loss > 0.0f)
+        // The expected loss stands beside a measured one too (awareness-5 AX7a): that knows only who has hit already
+        float const expectedLoss =
+            fightSeconds > 0.0f ? (attack + WAITING_SHARE * waiting / group) / KILLED_SECONDS : 0.0f;
+        if (expectedLoss > 0.0f)
+            result.expected = SpendDetail::DangerOfRatio(fightSeconds * expectedLoss / health);
+        if (hasMeasured)
         {
-            float const fight = SpendDetail::DangerOfRatio(fightSeconds * loss / health);  // fight over life seconds
-            float const burst = SpendDetail::DangerOfRatio(BURST_SECONDS * loss / health);
-            result.danger = std::max(fight, burst);
-            result.liveS = SpendDetail::LiveSeconds(health, loss);
-            result.burstS = result.liveS;
+            float const loss = std::min(measured / static_cast<float>(situation.maxHealth), 1.0f);
+            if (loss > 0.0f)
+            {
+                float const fight = SpendDetail::DangerOfRatio(fightSeconds * loss / health);
+                float const burst = SpendDetail::DangerOfRatio(BURST_SECONDS * loss / health);
+                result.danger = std::max(fight, burst);
+                result.liveS = SpendDetail::LiveSeconds(health, loss);
+                result.burstS = result.liveS;
+            }
         }
-    }
-    else if (fightSeconds > 0.0f)
-    {
-        float const loss = (attack + WAITING_SHARE * waiting / group) / KILLED_SECONDS;
-        if (loss > 0.0f)
+        else if (expectedLoss > 0.0f)
         {
-            result.danger = SpendDetail::DangerOfRatio(fightSeconds * loss / health);  // fight over life seconds
-            result.liveS = SpendDetail::LiveSeconds(health, loss);
+            result.danger = result.expected;
+            result.liveS = SpendDetail::LiveSeconds(health, expectedLoss);
             result.burstS = result.liveS;
         }
     }

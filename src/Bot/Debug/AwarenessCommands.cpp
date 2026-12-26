@@ -670,9 +670,14 @@ static bool JudgeUnitCommand(ChatHandler* handler, PlayerbotAI* botAI, Player* b
                                         answer.points.standY, answer.points.standZ);
         if (answer.asks)
             text += " asks for a pull";
+        if (answer.holds)
+            text += Acore::StringFormat(" holds {} guid {} by {}", ObjectGuid(answer.holds).GetEntry(),
+                                        ObjectGuid(answer.holds).GetCounter(), answer.holdSpell);
         got = {AwarenessRules::Word(answer), AwarenessRules::Word(answer.reason), careful ? "careful" : "plain"};
         if (!answer.joins.size)
             got.push_back("joins0");
+        if (answer.holds)
+            got.push_back("holds");
     }
     Store const& store = *botAI->awareness;
     for (std::string const& line : Listing(bot, store))
@@ -742,13 +747,13 @@ bool HandleJudgeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vi
     if (!words.empty() && words.back().substr(0, 7) == "expect=")
     {
         std::vector<std::string_view> const known =
-            bySides ? std::vector<std::string_view>{"holds", "outweighed"}
-            : byTarget
-                ? std::vector<std::string_view>{"take", "leave", "pull", "none", "strong", "many", "unknown", "joins0"}
-            : byFight ? std::vector<std::string_view>{"stay",   "leave",  "none",     "judged",
-                                                      "player", "helped", "instance", "fled"}
-                      : std::vector<std::string_view>{"clear",    "reached",    "inview",    "outview",
-                                                      "takeable", "untakeable", "supported", "unsupported"};
+            bySides    ? std::vector<std::string_view>{"holds", "outweighed"}
+            : byTarget ? std::vector<std::string_view>{"take", "leave",   "pull",   "none", "strong",
+                                                       "many", "unknown", "joins0", "holds"}
+            : byFight  ? std::vector<std::string_view>{"stay",   "leave",  "none",     "judged",
+                                                       "player", "helped", "instance", "fled"}
+                       : std::vector<std::string_view>{"clear",    "reached",    "inview",    "outview",
+                                                       "takeable", "untakeable", "supported", "unsupported"};
         expectOk = ParseExpect(words.back().substr(7), expect, known);
         words.pop_back();
     }

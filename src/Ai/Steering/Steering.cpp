@@ -2053,6 +2053,8 @@ bool AttackWalk(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t lea
     bool const executor = opener == SteeringRules::Opener::Executor;
     auto const open = [botAI, &store, lead, executor]()
     {
+        // The walk judged others since: the hold this take counts on is the last answer's again (awareness-5 AX7d2)
+        Awareness::JudgeTarget(botAI, lead, Awareness::PullAsk::Kept);
         // The walk's attack, the executor's too, names the joiners it foresees, as the pick does (AU5a)
         Awareness::NoteNamed(botAI, lead);
         if (executor)

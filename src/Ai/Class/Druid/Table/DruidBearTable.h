@@ -30,7 +30,7 @@ inline constexpr auto BearRows = spec::Rows(
     // on an enemy out of melee (option "feral charge"); the form taken again against a root or snare, low on rage
     // (KC.222), before them
     spec::Form("dire bear form"), spec::Form("bear form").Requires(spec::NotKnows("dire bear form")), BearReshiftRows,
-    DashRows, spec::MoveTool("feral charge - bear", spec::Purpose::Close).Option("feral charge"),
+    HoldFirstRows, DashRows, spec::MoveTool("feral charge - bear", spec::Purpose::Close).Option("feral charge"),
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows,
     // Heal, solo: Regrowth on the bot at low health, Healing Touch before it

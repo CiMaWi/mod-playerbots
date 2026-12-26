@@ -23,7 +23,7 @@ inline constexpr std::string_view MetaFleeTrigger = "meta melee flee check";
 
 inline constexpr auto DemonologyRows = spec::Rows(
     // Survive, Dispel, Interrupt
-    SurviveRows, FelhunterRows,
+    SurviveRows, FelhunterRows, HoldFirstRows,
     // Flight (awareness AS12b): the move tools, the racials, Drain Life (KC.31), the hinders
     race::RaceRows, DrainLifeLowRow, HealthFunnelRow, FleeHinderRows,
     // Rotation: a lost pet under Fel Domination, Demonic Empowerment on the pet, then the mana and shard upkeep

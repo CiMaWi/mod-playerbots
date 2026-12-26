@@ -87,6 +87,9 @@ inline constexpr auto SnareRows =
 // Option "bthreat": Righteous Fury
 inline constexpr auto ThreatRows = spec::Rows(spec::Renewal("righteous fury", Subject::Self).Option("bthreat"));
 
+// Move, at its head: a neighbour of the target is held before the fight begins (awareness-5 AX7d2, AX7d3)
+inline constexpr auto HoldFirstRows = spec::Rows(spec::ReachHold(), spec::HoldFirst("repentance"));
+
 // The hold (KC.229): Repentance, then Turn Evil, on the hold's target (`cc target`); Repentance first, it holds
 // without a flight, and a paladin without the talent plays Turn Evil. Then Divine Plea while mana is not high. Holy
 // places its own mana row between the two, the others take them together

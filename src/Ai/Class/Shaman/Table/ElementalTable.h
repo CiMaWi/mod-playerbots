@@ -23,8 +23,8 @@ inline constexpr auto ElementalRows = spec::Rows(
     spec::Dispel("purge", spec::DispelOn::Enemy, spec::DispelType::Magic), CureRows,
     // Interrupt
     spec::Interrupt("wind shear"), spec::Interrupt("wind shear on enemy healer", spec::Who::EnemyHealer),
-    // Move
-    spec::MoveTool("thunderstorm", spec::Purpose::Escape),
+    // Move, at its head: a neighbour of the target is held before the fight (awareness-5 AX7d3)
+    spec::ReachHold(), spec::HoldFirst("hex"), spec::MoveTool("thunderstorm", spec::Purpose::Escape),
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     FleeThunderstormRow, race::RaceRows,
     // Heal: the bot's own at the low tier (KC.65)

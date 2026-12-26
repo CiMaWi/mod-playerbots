@@ -168,6 +168,8 @@ public:
         creators["has pet"] = &TriggerContext::has_pet;
         creators["totem to strike"] = &TriggerContext::totem_to_strike;
         creators[ChosenNotBegunTrigger::NAME] = &TriggerContext::chosen_not_begun;
+        creators["hold first"] = [](PlayerbotAI* botAI) { return new HoldFirstTrigger(botAI); };
+        creators["hold out of reach"] = [](PlayerbotAI* botAI) { return new HoldOutOfReachTrigger(botAI); };
         creators["pet should attack"] = &TriggerContext::pet_attack;
         creators["pet autocast"] = &TriggerContext::pet_autocast;
 

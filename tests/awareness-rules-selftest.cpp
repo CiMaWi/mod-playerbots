@@ -44,6 +44,7 @@
 #include "FightLinkRules.h"
 #include "FlightGateRules.h"
 #include "GearLevelRules.h"
+#include "HoldRules.h"
 #include "RouteRules.h"
 #include "SpecTable.h"
 #include "UpkeepRules.h"
@@ -17371,6 +17372,264 @@ void TestAx23Raise()
           "ax23: a fight's seconds are divided by its enemy's raise");
 }
 
+// AX7c: whether two answers are the same in every field a caller reads
+bool SameTarget(TargetAnswer const& a, TargetAnswer const& b)
+{
+    bool same = a.take == b.take && a.reason == b.reason && a.ours == b.ours && a.weight == b.weight &&
+                a.joins.size == b.joins.size && a.joins.refs == b.joins.refs &&
+                a.joins.formation == b.joins.formation && a.others == b.others && a.healthLost == b.healthLost &&
+                a.raise == b.raise && a.mates == b.mates && a.holds == b.holds && a.holdSpell == b.holdSpell;
+    for (std::size_t i = 0; i < JOINERS_NAMED; ++i)
+        same = same && a.named[i].entry == b.named[i].entry && a.named[i].clause == b.named[i].clause;
+    return same;
+}
+
+void TestAx7cTools()
+{
+    // The spells as the client's data has them: spell, ready, hold, cast, cooldown, stealth, roots
+    HoldRules::Tool const polymorph{118, true, 20000, 1500, 0, false, false};
+    HoldRules::Tool const cyclone{33786, true, 6000, 1500, 0, false, false};
+    HoldRules::Tool const gouge{1776, true, 4000, 0, 10000, false, false};
+    HoldRules::Tool const blind{2094, true, 10000, 0, 180000, false, false};
+    HoldRules::Tool const hex{51514, true, 30000, 1500, 45000, false, false};
+    HoldRules::Tool const sap{2070, true, 35000, 0, 0, true, false};
+    HoldRules::Tool const roots{5195, true, 18000, 1500, 0, false, true};
+    bool none = true;
+    for (float seconds : {0.0f, 3.0f, 5.0f, 10.0f, 25.0f})
+        none = none && !HoldRules::Lasts(cyclone, seconds) && !HoldRules::Lasts(gouge, seconds) &&
+               !HoldRules::Lasts(blind, seconds);
+    Check(none, "ax7c: Cyclone, Gouge and Blind are no tools, however short the bot's fights");
+    Check(HoldRules::Lasts(hex, 10.0f) && HoldRules::Lasts(hex, 29.0f) && !HoldRules::Lasts(hex, 31.0f),
+          "ax7c: Hex, with a cooldown, holds a fight up to its 30 s");
+    Check(HoldRules::Lasts(polymorph, 60.0f) && HoldRules::Lasts(roots, 60.0f),
+          "ax7c: a hold that is cast again holds a fight of any length");
+    HoldRules::Tool shortHold = polymorph;
+    shortHold.holdMs = 2 * (1500 + ControlRules::RENEW_SLACK_MS);
+    bool const renewed = HoldRules::Lasts(shortHold, 60.0f);
+    --shortHold.holdMs;
+    Check(renewed && !HoldRules::Lasts(shortHold, 60.0f), "ax7c: cast again from twice its cast and slack on");
+    Check(HoldRules::Lasts(sap, 30.0f) && !HoldRules::Lasts(sap, 40.0f), "ax7c: Sap is not cast again in the fight");
+
+    Seen melee = Foe(1);
+    Seen caster = Foe(2);
+    caster.casts = true;
+    HoldRules::Tool waiting = polymorph;
+    waiting.ready = false;
+    Seen player = Foe(3);
+    player.type = UnitType::Player;
+    Check(HoldRules::Fits(roots, melee, 10.0f) && !HoldRules::Fits(roots, caster, 10.0f) &&
+              HoldRules::Fits(polymorph, caster, 10.0f) && !HoldRules::Fits(waiting, melee, 10.0f) &&
+              !HoldRules::Fits(polymorph, player, 10.0f),
+          "ax7c: roots hold no caster; a tool on cooldown and a player fit nothing");
+}
+
+void TestAx7cHeld()
+{
+    TestAx7cTools();
+    constexpr std::uint32_t SPELL = 118;
+    auto held = [](std::int16_t slot, UnitList const& brings = {})
+    {
+        HoldSet holds;
+        HoldRules::Add(holds, slot, SPELL, brings);
+        return holds;
+    };
+    auto judge = [](Picture const& picture, UnitList const& joins, HoldSet const& holds, bool careful = false)
+    { return JudgeTarget(picture, THE_BOT, 0, joins, careful, 0, {}, holds); };
+
+    // An equal pair, the bot's strength for a take 1.5: 1.73 together, 1.41 with one held
+    double const worth = 1.5 / std::sqrt(1.0 - RESERVE);
+    std::vector<Seen> const pair{Camp(1, 20.0f, 0.0f, 0.0f), Camp(2, 26.0f, 0.0f, 0.0f)};
+    Picture const two = Worthy(pair, worth);
+    UnitList const call = ListOf(two, {2});
+    TargetAnswer const plain = judge(two, call, NO_HOLDS);
+    TargetAnswer const taken = judge(two, call, held(1));
+    Check(plain.ours == 1500 && plain.weight == 1732 && !plain.take && plain.reason == TargetReason::Many &&
+              !plain.holds && !plain.holdSpell,
+          "ax7c: an equal pair at strength 1.5 is left as many");
+    Check(taken.take && taken.reason == TargetReason::None && taken.holds == 2 && taken.holdSpell == SPELL &&
+              taken.weight == 1414 && taken.ours == 1500 && taken.healthLost < plain.healthLost && taken.others == 1,
+          "ax7c: with a tool that fits the neighbour it is taken at 1.41, and the answer names the neighbour");
+    Check(SameTarget(judge(two, call, held(0)), plain), "ax7c: the target is never held");
+    Check(SameTarget(judge(two, call, held(1), true), judge(two, call, NO_HOLDS, true)),
+          "ax7c: a careful bot counts no hold");
+    Picture const rich = Worthy(pair, WORTH_TOP);
+    Check(judge(rich, call, held(1)).take && !judge(rich, call, held(1)).holds,
+          "ax7c: a fight taken without a hold names none");
+
+    // A third that the held one's formation brings
+    Picture const three = Worthy({pair[0], pair[1], Camp(3, 60.0f, 0.0f, 0.0f)}, worth);
+    UnitList formation = ListOf(three, {3});
+    formation.formation = UnitBit(2);
+    Check(judge(three, ListOf(three, {2}), held(1)).take, "ax7c: a third that nobody calls stays out");
+    Check(SameTarget(judge(three, ListOf(three, {2}), held(1, formation)), judge(three, ListOf(three, {2}), NO_HOLDS)),
+          "ax7c: a third by the held one's formation: left");
+    Picture const strongThree = Worthy({pair[0], pair[1], Camp(3, 60.0f, 0.0f, 0.0f)}, 2.0 / std::sqrt(1.0 - RESERVE));
+    UnitList const all = ListOf(strongThree, {2, 3});
+    TargetAnswer const brought = judge(strongThree, all, held(1, formation));
+    Check(brought.take && brought.holds == 2 && brought.joins.size == 2 && brought.weight == 2000,
+          "ax7c: of three the held one costs its kill alone, the other two act");
+
+    // A neighbour whose own reach covers the fight joins without a call
+    Picture const reach = Worthy({pair[0], Camp(2, 34.0f, 0.0f, 12.0f)}, worth);
+    TargetAnswer const reached = judge(reach, UnitList{}, held(1));
+    Check(!reached.take && reached.joins.size == 1 && reached.named[0].clause == JoinClause::Reach && !reached.holds,
+          "ax7c: a neighbour that joins by its reach cannot be held first: left");
+
+    // Of two that can be held the cheaper fight wins, and at one price the nearer
+    std::vector<Seen> trio{pair[0], Camp(2, 28.0f, 0.0f, 0.0f), Camp(3, 24.0f, 0.0f, 0.0f)};
+    HoldSet both = held(1);
+    HoldRules::Add(both, 2, SPELL + 1, {});
+    Picture const equal = Worthy(trio, 2.0 / std::sqrt(1.0 - RESERVE));
+    TargetAnswer const nearer = judge(equal, ListOf(equal, {2, 3}), both);
+    trio[1].levelDiff = 1;
+    Picture const unequal = Worthy(trio, 3.0 / std::sqrt(1.0 - RESERVE) * 0.8);
+    TargetAnswer const cheaper = judge(unequal, ListOf(unequal, {2, 3}), both);
+    Check(nearer.take && nearer.holds == 3 && nearer.holdSpell == SPELL + 1, "ax7c: at one price the nearer is held");
+    Check(cheaper.take && cheaper.holds == 2 && cheaper.holdSpell == SPELL, "ax7c: the cheaper fight wins");
+
+    // A mate beside the bot
+    Picture const mate =
+        Worthy({pair[0], pair[1], Camp(3, 26.0f, 2.0f, 0.0f), Camp(4, 26.0f, 4.0f, 0.0f), Friend(9, Kind::Group, 2.0f)},
+               worth);
+    UnitList const many = ListOf(mate, {2, 3, 4});
+    TargetAnswer const withMate = judge(mate, many, held(1));
+    Check(withMate.mates == 1 && SameTarget(withMate, judge(mate, many, NO_HOLDS)), "ax7c: no hold beside a mate");
+
+    // Over random fights, against a reckoning of its own: each hold's price is the price of those that act and the held
+    // one's kill, the answer is the cheapest that is taken, else the plain one
+    constexpr std::uint32_t seed = 70712;
+    Generator generator{seed};
+    std::uint64_t guid = 1000;
+    int unchanged = 0;
+    int bounds = 0;
+    int wrong = 0;
+    int holdsTaken = 0;
+    int broughtTaken = 0;
+    int left = 0;
+    int cases = 0;
+    for (; cases < INVARIANT_CASES; ++cases)
+    {
+        FightCase c = RandomFight(generator, guid);
+        c.worth = generator.Range(1.25f, 4.0f);
+        // Most fights small, without an ally and with free enemies about the target: of the others few turn on a hold
+        if (generator.Next() % 4)
+        {
+            c.botHealth = generator.Range(60.0f, 100.0f);
+            Seen aim;
+            for (Seen const& unit : c.units)
+                if (unit.guid == c.target)
+                    aim = unit;
+            std::size_t const most = 2 + generator.Next() % 4;
+            std::size_t kept = 1;
+            std::erase_if(c.units, [&](Seen const& unit)
+                          { return unit.guid != c.target && (unit.side == Side::Ally || ++kept > most); });
+            for (Seen& unit : c.units)
+            {
+                unit.reachYards = generator.Next() % 4 ? 0.0f : unit.reachYards;
+                if (unit.guid == c.target)
+                    continue;
+                unit.busy = unit.busy == Busy::Fighting ? Busy::Idle : unit.busy;
+                unit.fightsGuid = 0;
+                unit.x = aim.x + generator.Range(-14.0f, 14.0f);
+                unit.y = aim.y + generator.Range(-14.0f, 14.0f);
+            }
+            // The bot a little too weak for the fight as it stands
+            double const share = c.botHealth / 100.0 - RESERVE;
+            c.worth = c.Target().weight / 1000.0 * generator.Range(0.7f, 1.0f) / std::sqrt(share);
+        }
+        Picture const picture = c.Built();
+        std::int16_t const slot = SlotOf(picture, c.target);
+        bool const careful = generator.Next() % 8 == 0;
+        UnitList const joins = CallOf(picture, slot);
+        HoldSet holds;
+        for (std::int16_t i = 0; i < picture.count; ++i)
+        {
+            if (generator.Next() % 2)
+                continue;
+            UnitList brings;
+            for (std::int16_t k = 0; k < picture.count; ++k)
+                if (picture.units[k].side == Side::Enemy && generator.Next() % 6 == 0)
+                {
+                    brings.refs[brings.size++] = k;
+                    if (generator.Next() % 2)
+                        brings.formation |= UnitBit(static_cast<std::size_t>(k));
+                }
+            HoldRules::Add(holds, i, 1 + static_cast<std::uint32_t>(i), brings);
+        }
+        TargetAnswer const before = JudgeTarget(picture, THE_BOT, slot, joins, careful);
+        TargetAnswer const after = JudgeTarget(picture, THE_BOT, slot, joins, careful, 0, {}, holds);
+        unchanged += !SameTarget(before, JudgeTarget(picture, THE_BOT, slot, joins, careful, 0, {}, HoldSet{}));
+
+        UnitList plainJoined;
+        std::array<JoinClause, PICTURE_SIZE> clauses{};
+        AsTaken(picture, THE_BOT, slot, joins, plainJoined, 0, clauses.data());
+        bool const may = !before.take && before.reason == TargetReason::Many && !careful && !before.mates &&
+                         picture.units[slot].type == UnitType::Creature;
+        double cheapest = 0.0;
+        bool found = false;
+        for (std::size_t h = 0; may && h < holds.count; ++h)
+        {
+            Hold const& hold = holds.list[h];
+            bool called = false;
+            for (std::uint8_t i = 0; i < plainJoined.size; ++i)
+                called = called || (plainJoined.refs[i] == hold.slot &&
+                                    (clauses[i] == JoinClause::Call || clauses[i] == JoinClause::Formation));
+            if (!called)
+                continue;
+            UnitList more = joins;
+            for (std::int16_t k = 0; k < picture.count; ++k)
+                if ((hold.brings & UnitBit(static_cast<std::size_t>(k))) &&
+                    std::find(more.refs.begin(), more.refs.begin() + more.size, k) == more.refs.begin() + more.size)
+                    more.refs[more.size++] = k;
+            UnitList joined;
+            Picture const fight = AsTaken(picture, THE_BOT, slot, more, joined);
+            Sides const sides = SidesAround(fight, THE_BOT);
+            UnitList acting;
+            for (std::uint8_t i = 0; i < sides.against.size; ++i)
+                if (sides.against.refs[i] != hold.slot)
+                    acting.refs[acting.size++] = sides.against.refs[i];
+            double const kill = StrengthAt(picture, hold.slot);
+            double const price = std::hypot(static_cast<double>(PriceOf(fight, acting)), kill);
+            bool ally = false;
+            for (std::uint8_t i = 0; i < sides.beside.size; ++i)
+                ally = ally || picture.units[sides.beside.refs[i]].ownerGuid != BOT;
+            if (ally || price > before.ours + 2.0)
+                continue;
+            if (price > before.ours - 2.0)
+            {
+                // At the bar the two roundings may differ: the case decides nothing
+                found = after.take;
+                cheapest = after.weight;
+                break;
+            }
+            if (!found || price < cheapest)
+                cheapest = price;
+            found = true;
+        }
+        wrong += found ? !after.take || std::fabs(cheapest - after.weight) > 2.0 : !SameTarget(before, after);
+        if (!after.holds)
+        {
+            left += !after.take;
+            continue;
+        }
+        ++holdsTaken;
+        std::int16_t const heldSlot = SlotOf(picture, after.holds);
+        broughtTaken += after.joins.size > before.joins.size;
+        bounds += heldSlot < 0 || heldSlot == slot || after.holdSpell != 1u + static_cast<std::uint32_t>(heldSlot) ||
+                  after.weight >= before.weight || after.weight < StrengthAt(picture, slot) ||
+                  after.healthLost > before.healthLost || after.ours != before.ours || !after.take || before.take ||
+                  after.joins.size < before.joins.size;
+    }
+    std::printf(
+        "ax7c: %d fights, %d taken with a hold (%d where it brings more), %d left; changed without a tool %d, "
+        "out of bounds %d, not the cheapest %d (seed %u)\n",
+        cases, holdsTaken, broughtTaken, left, unchanged, bounds, wrong, seed);
+    Check(holdsTaken >= 500 && broughtTaken >= 25, "ax7c: enough random fights are taken with a hold");
+    Check(!unchanged, "ax7c: without a tool the answer is today's");
+    Check(!bounds, "ax7c: never cheaper than the target alone, never dearer than without, never the target");
+    Check(!wrong, "ax7c: the cheapest fight with exactly one held, who it brings acting; else the plain answer");
+}
+
 void TestAs65()
 {
     // The bot at 0 0, the target 30 yd away; a camp of two 14 yd beyond it (outside the 10 yd call), reach 12
@@ -17642,7 +17901,8 @@ void TestAt5aNamed()
     for (EnemyState flees :
          {EnemyState::Fleeing, EnemyState::FearMotion, EnemyState::TimedFlight, EnemyState::SeeksHelp})
         states = states && ActingOf(StateBit(flees)) == Acting::Flees;
-    for (EnemyState holds : {EnemyState::Stunned, EnemyState::Confused, EnemyState::Feared, EnemyState::RootedAway})
+    for (EnemyState holds : {EnemyState::Stunned, EnemyState::Confused, EnemyState::Feared, EnemyState::RootedAway,
+                             EnemyState::Hexed})
         states = states && ActingOf(StateBit(holds)) == Acting::Held &&
                  ActingOf(StateBit(holds) | StateBit(EnemyState::Fleeing)) == Acting::Held;
     Check(states, "AT5a named: each fleeing sign gives flees, each control effect held (also while fleeing)");
@@ -18752,6 +19012,7 @@ int main(int argc, char** argv)
     TestAt61FightTime();
     TestAx23Raise();
     TestAx4FightTarget();
+    TestAx7cHeld();
     TestAv4aPrice();
     TestAu22aCooldowns();
     TestAu22bLeave();
