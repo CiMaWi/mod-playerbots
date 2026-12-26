@@ -134,7 +134,7 @@ struct Thing
     bool questWants = false;      // the Quest claim has units: a material's units beyond them may go
     bool questItem = false;       // by its template
     bool bookOrQuest = false;     // of the recipe or the quest class
-    bool priced = false;          // a vendor sells it or pays for it
+    bool priced = false;          // a vendor pays for it or sells it for gold
     bool bound = false;           // it binds
     bool shard = false;           // a soul shard: those beyond the claim go first (CN.41)
     bool conjured = false;

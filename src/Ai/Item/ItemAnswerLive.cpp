@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <optional>
 #include <set>
+#include <unordered_set>
 
 #include "AuctionIndex.h"
 #include "AuctionReference.h"
@@ -66,6 +67,14 @@ std::vector<PotionPrice> const& OrdinaryPotions()
         return found;
     }();
     return potions;
+}
+
+// A vendor pays for it or sells it for gold. A price to buy alone brings nothing back: many a looted mount has one, and
+// no vendor has the mount
+bool HasPrice(ItemTemplate const* proto)
+{
+    static std::unordered_set<std::uint32_t> const sold = ItemUseIndex::VendorSoldItems();
+    return proto->SellPrice || (proto->BuyPrice > 0 && sold.contains(proto->ItemId));
 }
 
 // CN.57: the ordinary potion of the strength of one that has no price; null for any other item
@@ -435,7 +444,7 @@ Reading LiveReader::Read(ItemKey const& key, std::uint32_t extra)
         .questWants = quest != 0,
         .questItem = facts.QuestItem,
         .bookOrQuest = proto->Class == ITEM_CLASS_RECIPE || proto->Class == ITEM_CLASS_QUEST,
-        .priced = proto->SellPrice || proto->BuyPrice > 0,
+        .priced = HasPrice(proto),
         .bound = proto->Bonding != NO_BIND,
         .shard = key.first == WarlockShards::ITEM,
         .conjured = facts.Conjured,
