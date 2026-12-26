@@ -5,6 +5,7 @@
  */
 
 #include "ReachTargetActions.h"
+#include "Awareness.h"
 #include "CombatRecord.h"
 #include "Event.h"
 #include "HealRules.h"
@@ -277,6 +278,27 @@ bool CastReachTargetSpellAction::isUseful()
 ReachSpellAction::ReachSpellAction(PlayerbotAI* botAI)
     : ReachTargetAction(botAI, "reach spell", botAI->GetRange("spell"))
 {
+}
+
+ReachHoldTargetAction::ReachHoldTargetAction(PlayerbotAI* botAI)
+    : ReachTargetAction(botAI, "reach hold target", botAI->GetRange("spell"))
+{
+    permission = false;
+}
+
+bool ReachHoldTargetAction::isUseful()
+{
+    // The bot stops inside the range, not on its rim
+    constexpr float marginYards = 2.0f;
+    distance = std::max(Awareness::HoldToCome(botAI).reach - marginYards, 0.0f);
+    return ReachTargetAction::isUseful();
+}
+
+bool ReachHoldTargetAction::Execute(Event event)
+{
+    // While its walk runs the turn stays here: an instant spell of a lower row would begin the fight
+    return ReachTargetAction::Execute(event) ||
+           ((refusal == Refusal::Duplicate || refusal == Refusal::Waiting) && bot->isMoving());
 }
 
 ReachPartyMemberToHealAction::ReachPartyMemberToHealAction(PlayerbotAI* botAI)

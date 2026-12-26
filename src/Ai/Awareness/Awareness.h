@@ -386,6 +386,15 @@ void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view a
 void PromiseHold(PlayerbotAI* botAI, std::uint64_t targetGuid);
 // The promised hold is still to come and no fight has begun: nothing else of the bot starts the fight
 bool HoldPending(PlayerbotAI* botAI);
+// AX7d2: whom that hold is for while it is still to come (null: none), how far its spell reaches in yards, and whether
+// the bot stands in that reach and sight
+struct FirstHold
+{
+    Unit* unit = nullptr;
+    float reach = 0.0f;
+    bool within = false;
+};
+FirstHold HoldToCome(PlayerbotAI* botAI);
 // The creature this spell is promised to hold, before and in the fight; 0 for none
 std::uint64_t PromisedHold(PlayerbotAI* botAI, std::uint32_t spell);
 // The promise's step, once per AI update before the engine: its row at each change, the pet called off the held one,

@@ -583,6 +583,24 @@ public:
     virtual bool IsActive() override;
 };
 
+// awareness-5 AX7d2 (HoldFirstRules.h): the promised hold is still to come, and the bot stands where it can cast it
+class HoldFirstTrigger : public Trigger
+{
+public:
+    HoldFirstTrigger(PlayerbotAI* botAI) : Trigger(botAI, "hold first") {}
+
+    bool IsActive() override;
+};
+
+// ... or it has to walk there first
+class HoldOutOfReachTrigger : public Trigger
+{
+public:
+    HoldOutOfReachTrigger(PlayerbotAI* botAI) : Trigger(botAI, "hold out of reach") {}
+
+    bool IsActive() override;
+};
+
 // AX.4: the current target's fight did not begin (PlayerbotAI::ChosenNotBegun): the bot walks up and strikes
 class ChosenNotBegunTrigger : public Trigger
 {

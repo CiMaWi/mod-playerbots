@@ -2967,6 +2967,61 @@ void TestMageEscapeAttackers()
     Check(faulty == 0, "escape: every mage escape row passes the row check inside three terms");
 }
 
+// awareness-5 AX7d2: the hold comes before the fight. In every mage table the walk to the neighbour, then Polymorph at
+// it, stand above every row that strikes an enemy; the rows ask the promise's own triggers and nothing else (an Opener
+// row with a trigger asks no stealth). No other class has such rows yet. Mutants: the rows after the filler, the cast
+// above the walk, the cast without its trigger
+bool HoldsFirst(spec::TableView const& table)
+{
+    size_t walk = table.count;
+    size_t cast = table.count;
+    size_t strike = table.count;
+    for (size_t i = 0; i < table.count; ++i)
+    {
+        spec::Row const& row = table.rows[i];
+        bool const bare = !row.whenCount && !row.needCount && row.option.empty();
+        if (row.kind == spec::Kind::Opener && row.action == "reach hold target" && row.instead == "hold out of reach" &&
+            bare)
+            walk = std::min(walk, i);
+        else if (spec::IsHoldFirst(row) && row.action == "polymorph" && bare)
+            cast = std::min(cast, i);
+        else if (ThreatRules::Holds(row.kind, row.subject, row.use) || row.kind == spec::Kind::Control ||
+                 row.kind == spec::Kind::MoveTool)
+            strike = std::min(strike, i);
+    }
+    return walk < cast && cast < strike;
+}
+
+void TestHoldFirst()
+{
+    int without = 0;
+    int others = 0;
+    for (spec::TableView const& table : RealTables())
+    {
+        bool const mage = table.rows == mage::ArcaneTable.View().rows || table.rows == mage::FireTable.View().rows ||
+                          table.rows == mage::FrostTable.View().rows || table.rows == mage::FrostfireTable.View().rows;
+        without += mage && !HoldsFirst(table) ? 1 : 0;
+        for (size_t i = 0; i < table.count; ++i)
+            others += !mage && spec::IsHoldFirst(table.rows[i]) ? 1 : 0;
+    }
+    Check(without == 0, "hold first: each mage table walks to the neighbour and casts at it above every strike");
+    Check(others == 0, "hold first: no other class yet");
+    Check(spec::GateOf(spec::HoldFirst("x")) == spec::Gate::None, "hold first: no stealth is asked");
+
+    auto const caught = [](auto const& rows)
+    { return !HoldsFirst(spec::TableView{"mutant", spec::Role::Ranged, 0, rows.rows.data(), rows.rows.size()}); };
+    static constexpr auto good =
+        spec::Rows(spec::ReachHold(), spec::HoldFirst("polymorph"), spec::Control("polymorph"), spec::Filler("shoot"));
+    static constexpr auto afterFiller =
+        spec::Rows(spec::Control("polymorph"), spec::Filler("shoot"), spec::ReachHold(), spec::HoldFirst("polymorph"));
+    static constexpr auto castAbove =
+        spec::Rows(spec::HoldFirst("polymorph"), spec::ReachHold(), spec::Filler("shoot"));
+    static constexpr auto bareOpener = spec::Rows(spec::ReachHold(), spec::Opener("polymorph"), spec::Filler("shoot"));
+    Check(!caught(good), "hold first: the rows in their order pass");
+    Check(caught(afterFiller) && caught(castAbove) && caught(bareOpener),
+          "mutants: the rows after the filler, the cast above the walk, a stealth opener are caught");
+}
+
 // KC12f-fix (KC.54, KC.55): the survival rows in the real mage tables. A model reads a row as SpecRowTrigger does: its
 // kind's rule (a Defensive row at its health tier, a Recover row at its mana tier, a Self Aoe row on its count of
 // enemies around the bot), then its terms (PowerAtLeast and PowerBelow on the mana percent, Has and Lacks on the bot's
@@ -4675,6 +4730,7 @@ int main()
     TestShortSpellsAtPlayers();
     TestArcaneBlastPhase();
     TestMageEscapeAttackers();
+    TestHoldFirst();
     TestMageSurvivalRows();
     TestPriestManaLine();
     TestPriestSurvival();

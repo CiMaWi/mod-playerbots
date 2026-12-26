@@ -110,11 +110,40 @@ AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targe
 {
     AwarenessRules::TargetAnswer answer = JudgePlain(botAI, targetGuid);
     if (pull != PullAsk::None && !answer.take && answer.reason == AwarenessRules::TargetReason::Many)
-        Steering::AnswerPull(botAI, targetGuid, answer, pull == PullAsk::Now);
+        AnswerCompany(botAI, targetGuid, answer, pull == PullAsk::Now);
+    KeepHold(botAI, targetGuid, answer);
+    return answer;
+}
+
+// AX7d2: a target left as `many`: whether it can be pulled out of its group, and only when that is answered with no,
+// whether the bot takes it with one neighbour held first. The order is the user's (AX.1): alone, pull, hold
+void AnswerCompany(PlayerbotAI* botAI, std::uint64_t targetGuid, AwarenessRules::TargetAnswer& answer, bool mayCall)
+{
+    Steering::AnswerPull(botAI, targetGuid, answer, mayCall);
+    Player* const bot = botAI->GetBot();
+    if (answer.pull || answer.asks || answer.mates || !bot || !bot->IsInWorld())
+        return;
+    // A call for a pull may have made the picture anew
+    Picture const& picture = Look(botAI);
+    std::int16_t const slot = AwarenessRules::SlotOf(picture, targetGuid);
+    if (slot < 0)
+        return;
+    AwarenessRules::UnitList const joins = JoinersIn(bot, picture, slot, AwarenessRules::CallReach::Chain);
+    AwarenessRules::HoldSet const holds = HoldsFor(botAI, picture, slot, joins);
+    if (!holds.count)
+        return;
+    AwarenessRules::TargetAnswer const held =
+        AwarenessRules::JudgeTarget(picture, AwarenessRules::THE_BOT, slot, joins, CareStretch(botAI),
+                                    EndBlindIn(bot, picture, slot, joins), {}, holds);
+    if (held.take)
+        answer = held;
+}
+
+void KeepHold(PlayerbotAI* botAI, std::uint64_t targetGuid, AwarenessRules::TargetAnswer const& answer)
+{
     Store& store = OwnStore(botAI);
     store.answeredHold =
         HoldFirstRules::Answered(store.answeredHold, targetGuid, answer.take ? answer.holds : 0, answer.holdSpell);
-    return answer;
 }
 
 std::uint32_t WorthHundredths(PlayerbotAI* botAI) { return static_cast<std::uint32_t>(WorthNow(botAI) * 100.0 + 0.5); }
@@ -404,8 +433,8 @@ bool HoldsCreature(SpellInfo const* info, bool& roots)
     return stops || roots;
 }
 
-// AX7c: the bot's tools that hold one creature through its usual fight and are ready now: the table's Cc rows without
-// a trigger of their own (those are for a flight) and the rogue's Sap. O(rows)
+// AX7c: the bot's tools that hold one creature through its usual fight and are ready now: those its table casts before
+// the fight (spec::HoldFirst); a hold no row casts first is none the take may count (AX7d2). O(rows)
 constexpr std::size_t HOLD_TOOLS_MAX = 6;
 
 std::size_t ToolsOf(PlayerbotAI* botAI, Player* bot, float fightSeconds,
@@ -420,9 +449,7 @@ std::size_t ToolsOf(PlayerbotAI* botAI, Player* bot, float fightSeconds,
     for (std::size_t i = 0; i < view.count && count < tools.size(); ++i)
     {
         spec::Row const& row = view.rows[i];
-        bool const control =
-            row.kind == spec::Kind::Control && row.controlUse == spec::ControlUse::Cc && row.instead.empty();
-        if (!control && !(row.kind == spec::Kind::Opener && row.action == "sap"))
+        if (!spec::IsHoldFirst(row))
             continue;
         SpellInfo const* const info = SpellOfRow(botAI->GetAiObjectContext(), row);
         HoldRules::Tool tool;

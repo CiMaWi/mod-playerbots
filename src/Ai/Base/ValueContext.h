@@ -171,6 +171,7 @@ public:
         creators["enemy player target"] = &ValueContext::enemy_player_target;
         creators["cc target"] = &ValueContext::cc_target;
         creators["current cc target"] = &ValueContext::current_cc_target;
+        creators["hold target"] = [](PlayerbotAI* botAI) { return new HoldTargetValue(botAI); };
         creators["pet target"] = &ValueContext::pet_target;
         creators["old target"] = &ValueContext::old_target;
         creators["grind target"] = &ValueContext::grind_target;

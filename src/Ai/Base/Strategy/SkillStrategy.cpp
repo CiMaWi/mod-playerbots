@@ -10,6 +10,7 @@
 #include <string>
 
 #include "AnswerRowRules.h"
+#include "Awareness.h"
 #include "BotTactics.h"
 #include "CastPayNow.h"
 #include "CombatRecord.h"
@@ -209,6 +210,10 @@ float SkillMultiplier::Notice(ActionClass const& actionClass, Action* action)
         return 1.0f;
 
     if (!bot->IsInCombat() && !AnswersFight(actionClass, action))
+        return 1.0f;
+
+    // The hold that comes before the fight answers nothing the enemy did (VS.17, awareness-5 AX7d2)
+    if (category == SkillNoticeCategory::CrowdControl && Awareness::HoldPending(botAI))
         return 1.0f;
 
     // Delay switching, never engaging: without a live target the assist actions are how a bot starts to fight

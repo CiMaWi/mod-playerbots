@@ -426,6 +426,8 @@ private:
     std::size_t count = 0;
 };
 
+Unit* HoldTargetValue::Calculate() { return Awareness::HoldToCome(botAI).unit; }
+
 Unit* CcTargetValue::Calculate()
 {
     FindTargetForCcStrategy strategy(botAI, qualifier);

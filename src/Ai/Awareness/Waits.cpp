@@ -271,9 +271,10 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
     AwarenessRules::WaitClock const before = waits ? store.waitClock : AwarenessRules::WaitClock{};
     // AW55: careful in the stretch after a death (CareStretch), for every caller
     pick.careful = CareStretch(botAI);
-    // AV8 (AV.53): a candidate left as `many` may be drawn out of its group: what is kept of that, no call
+    // AV8 (AV.53): a candidate left as `many` may be drawn out of its group: what is kept of that, no call; else one
+    // of its neighbours may be held first (AX7d2)
     auto const pulls = [botAI, offers](std::size_t i, AwarenessRules::TargetAnswer& answer)
-    { Steering::AnswerPull(botAI, offers[i].guid, answer, false); };
+    { AnswerCompany(botAI, offers[i].guid, answer, false); };
     pick.answer =
         AwarenessRules::PickTarget(picture, candidates.data(), count, pick.careful, before, now, clearPoint, {}, pulls);
     // The times decide only between two, and the meal's pace reads what the bot carries: asked only then
@@ -332,6 +333,7 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
             store, seen, offers[pick.answer.index].guid,
             calls ? AwarenessRules::JudgeTarget(seen, AwarenessRules::THE_BOT, won.slot, won.joins, pick.careful).joins
                   : pick.answer.answers[pick.answer.index].joins);
+        KeepHold(botAI, offers[pick.answer.index].guid, pick.answer.answers[pick.answer.index]);
     }
     // Nothing was decided: the wait and its clock stay as they are
     if (pick.answer.act == AwarenessRules::PickAct::Ask)

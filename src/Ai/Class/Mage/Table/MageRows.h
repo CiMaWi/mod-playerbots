@@ -50,6 +50,10 @@ inline constexpr auto InterruptRows = spec::Rows(
 // a target in the dead zone that fights the tank is not the mage's to flee, so each row also needs an attacker on the
 // bot
 
+// Move, at its head: a neighbour of the target is held before the fight begins (awareness-5 AX7d2), so above every row
+// that could begin it
+inline constexpr auto HoldFirstRows = spec::Rows(spec::ReachHold(), spec::HoldFirst("polymorph"));
+
 // Move: Frost Nova as an enemy closes in, unless the bot walks in under "firestarter"
 inline constexpr auto NovaRow = spec::Rows(spec::MoveTool("frost nova", spec::Purpose::Escape)
                                                .When(spec::Trigger("no firestarter strategy"), spec::Attackers(1)));

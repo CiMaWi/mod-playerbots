@@ -23,6 +23,7 @@
 #include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "WorldLog.h"
 
 namespace Awareness
@@ -110,6 +111,22 @@ bool HoldPending(PlayerbotAI* botAI)
 {
     Store const* const store = botAI ? botAI->awareness.get() : nullptr;
     return store && store->promise && StateNow(botAI, store->promise) == State::Pending;
+}
+
+FirstHold HoldToCome(PlayerbotAI* botAI)
+{
+    FirstHold hold;
+    if (!HoldPending(botAI))
+        return hold;
+    Player* const bot = botAI->GetBot();
+    HoldFirstRules::Promise const& promise = botAI->awareness->promise;
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(promise.spell);
+    hold.unit = info ? ObjectAccessor::GetUnit(*bot, ObjectGuid(promise.held)) : nullptr;
+    if (!hold.unit)
+        return hold;
+    hold.reach = info->GetMaxRange(false, bot);
+    hold.within = bot->IsWithinCombatRange(hold.unit, hold.reach) && Steering::Sees(botAI, hold.unit);
+    return hold;
 }
 
 std::uint64_t PromisedHold(PlayerbotAI* botAI, std::uint32_t spell)

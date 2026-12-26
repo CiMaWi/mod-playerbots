@@ -128,6 +128,14 @@ bool PetAttackTrigger::IsActive()
     return !held && !sent.target;
 }
 
+bool HoldFirstTrigger::IsActive() { return Awareness::HoldToCome(botAI).within; }
+
+bool HoldOutOfReachTrigger::IsActive()
+{
+    Awareness::FirstHold const hold = Awareness::HoldToCome(botAI);
+    return hold.unit && !hold.within;
+}
+
 bool PetAutocastTrigger::IsActive()
 {
     return bot->GetGuardianPet() && PetAutocastInputs(botAI) != AI_VALUE(uint64, "pet autocast inputs");
