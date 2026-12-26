@@ -390,6 +390,72 @@ inline std::uint32_t KeptInBags(Answer const& answer, std::uint32_t inBags)
     return answer.untouchable && !answer.sellable ? inBags : std::min(answer.kept, inBags);
 }
 
+// A material that waits for its skill may lie in the bank (BankRules.h ShareEntry), so a lister of the bags' units
+// counts what the bank holds toward the path's claim, and the town run's units it then covers no longer. Not with a
+// guild order. townRun: all the units the town run takes
+inline void ServeFromBank(std::vector<Claimed>& claims, Held& held, std::uint32_t townRun)
+{
+    std::uint32_t quest = 0;
+    Claimed* path = nullptr;
+    Claimed* run = nullptr;
+    for (Claimed& claim : claims)
+    {
+        if (claim.why == Claim::Order && claim.units)
+            return;
+        if (claim.why == Claim::Quest)
+            quest += claim.units;
+        else if (claim.why == Claim::Path)
+            path = &claim;
+        else if (claim.why == Claim::TownRun)
+            run = &claim;
+    }
+    if (!path)
+        return;
+
+    std::uint32_t const served = std::min(path->units, held.bank);
+    path->units -= served;
+    held.bank -= served;
+    std::uint32_t const inBags = quest + path->units;
+    std::uint32_t const more = townRun > inBags ? townRun - inBags : 0;
+    if (run)
+        run->units = more;
+    else if (more)
+        claims.push_back({Claim::TownRun, more});
+}
+
+struct ListedStack
+{
+    std::uint32_t guid = 0;
+    std::uint32_t count = 0;
+    std::uint8_t bag = 0;
+    std::uint8_t slot = 0;
+};
+
+// The units of a bag stack a lister may take, `kept` of the entry's bag units staying. They lie in the stacks the
+// lister looked at before (`tried`, in that order: a partly listed stack keeps what it was left with), then in the
+// order the bank rule carries them (BankRules.h CarriedBefore: the larger first, then bag and slot). 0 for a stack that
+// is not among them
+inline std::uint32_t ListableUnits(std::uint32_t kept, std::vector<ListedStack> stacks,
+                                   std::span<std::uint32_t const> tried, std::uint32_t guid)
+{
+    auto const rank = [tried](ListedStack const& stack)
+    { return std::find(tried.begin(), tried.end(), stack.guid) - tried.begin(); };
+    std::sort(stacks.begin(), stacks.end(),
+              [&rank](ListedStack const& a, ListedStack const& b)
+              {
+                  return std::tuple(rank(a), b.count, a.bag, a.slot, a.guid) <
+                         std::tuple(rank(b), a.count, b.bag, b.slot, b.guid);
+              });
+    for (ListedStack const& stack : stacks)
+    {
+        std::uint32_t const stays = std::min(kept, stack.count);
+        if (stack.guid == guid)
+            return stack.count - stays;
+        kept -= stays;
+    }
+    return 0;
+}
+
 // The claim that says why units stay in the bags: a guild order's, else the one with the most units (of equals the
 // first served). None: more stays than the claims hold, by what the item is
 inline std::optional<Claim> KeptFor(Answer const& answer, std::uint32_t keptInBags)

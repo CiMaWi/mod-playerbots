@@ -48,10 +48,12 @@
 #include "CraftLineTypes.h"
 #include "CraftedAsks.h"
 #include "GearWorthRules.h"
+#include "ItemAnswerRules.h"
 #include "MarketRules.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
 #include "RecipeTerms.h"
+#include "SaleInputRules.h"
 #include "StrengthRules.h"
 #include "TraitRules.h"
 
@@ -5339,6 +5341,45 @@ AskInput SeamLot()
     return lot;
 }
 
+// Consolidation 4 CN20g: what the listing leaves beside a reserved stack, and the inputs of the casts counted as own
+// (M8-16). Two stacks of 20 of which 20 stay: the first is reserved, the second still listed
+void CheckListedUnits()
+{
+    std::vector<ItemAnswer::ListedStack> const pair = {{1, 20}, {2, 20}};
+    uint32_t const reserved = ItemAnswer::ListableUnits(20, pair, {}, 1);
+    std::vector<uint32_t> const tried = {1};
+    Check(!reserved && ItemAnswer::ListableUnits(20, pair, tried, 2) == 20, "reserved stack: its sister is listed");
+    Check(!ItemAnswer::ListableUnits(40, pair, tried, 2), "reserved stack: control, all kept lists nothing");
+
+    // 30 units spare, 5 a cast, one product a cast: asks of 3 units want 3 casts, so 15 units stay and 15 are listed
+    std::vector<SaleInputs::Reagent> const reagents = {{100, 5, 30, 0, 0}};
+    uint32_t const own = SaleInputs::HeldCasts(reagents);
+    uint32_t const wanted = SaleInputs::OwnCastsWanted(own, 3, 1, false);
+    SaleInputs::Run run;
+    SaleInputs::HoldOwnCasts(run, reagents, {0}, wanted);
+    Check(own == 6 && wanted == 3 && SaleInputs::HeldUnits(run, 100) == 15,
+          "own casts: without an order, what the asks want stays");
+    Check(!SaleInputs::HeldUnits(SaleInputs::Run{}, 100), "own casts: control, none counted none stays");
+    SaleInputs::Run queued;
+    SaleInputs::HoldOwnCasts(queued, reagents, {10}, wanted);
+    Check(SaleInputs::HeldUnits(queued, 100) + 10 == 15, "own casts: counted once beside the path's queue");
+    SaleInputs::Run covered;
+    SaleInputs::HoldOwnCasts(covered, reagents, {15}, wanted);
+    Check(!SaleInputs::HeldUnits(covered, 100), "own casts: the queue's claim covers them");
+
+    // With an order: its inputs come on top, and none once the stop crafted
+    SaleInputs::Order order;
+    order.casts = 2;
+    order.inputs.push_back({100, 5, 15, 0, 0, 0, 0});
+    run.orders.push_back(order);
+    Check(SaleInputs::HeldUnits(run, 100) == 25, "own casts: with an order both stay");
+    run.placed = true;
+    Check(!SaleInputs::HeldUnits(run, 100), "own casts: none once the stop crafted");
+    Check(SaleInputs::OwnCastsWanted(6, 0, 1, false) == 0 && SaleInputs::OwnCastsWanted(6, 9, 2, false) == 5 &&
+              SaleInputs::OwnCastsWanted(6, 9, 2, true) == 1,
+          "own casts: none without asks, whole casts, one per wait");
+}
+
 // The seam (AH.37): away, a lot is stock where the seller's own terms at its belief list it, the length it draws
 // first; every bot that keeps the seam lot lists it at the visit's empty shelf. Controls: the state's length alone
 // (StockWorth) sends it to a vendor
@@ -7065,6 +7106,7 @@ int main(int argc, char** argv)
     CheckUnsoldSteps();
     CheckSellerStock();
     CheckStockSeam();
+    CheckListedUnits();
     ProbeUnsoldStock();
     ProbeLinenStock();
     CheckWorthShare();

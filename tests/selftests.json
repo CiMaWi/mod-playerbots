@@ -46,7 +46,8 @@
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
-                "src/Ai/Awareness"
+                "src/Ai/Awareness",
+                "src/Ai/Item"
             ],
             "args": [
                 "{repo}"

@@ -141,6 +141,23 @@ inline bool Is(BankPlan const& plan, uint32_t entry, BankChoice choice, BankReas
     return verdict && verdict->choice == choice && verdict->reason == reason;
 }
 
+// Fixtures name the path's use on every stack of a material; ShareEntry gives each stack its part, as the bank does
+inline void SharePath(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank)
+{
+    std::vector<std::pair<uint32_t, uint32_t>> uses;
+    for (std::vector<BankItemIn> const* side : {&bags, &bank})
+        for (BankItemIn const& stack : *side)
+            if (stack.item.materialUsed && std::none_of(uses.begin(), uses.end(), [&stack](auto const& use)
+                                                        { return use.first == stack.item.entry; }))
+                uses.push_back({stack.item.entry, stack.item.materialUsed});
+    for (auto const& [entry, units] : uses)
+    {
+        EntryUse use;
+        use.path = units;
+        ShareEntry(use, entry, bags, bank);
+    }
+}
+
 inline void CheckHorizon(Checker& checker)
 {
     KeepBotIn const bot = Bot(10);
@@ -1122,7 +1139,7 @@ inline uint32_t MaterialViolations(uint32_t seed, bool skillBlind, uint32_t& kep
             (next(2) ? bags : bank).push_back(item);
         }
         BankIn in = MakeIn(level, bags, bank, 2 + next(6), next(10));
-        ClaimPathUnits(in.bags, in.bank);
+        SharePath(in.bags, in.bank);
         if (skill)
             in.bot.skills = {{SMITHING, skill}};
         auto check = [&](KeepItemIn const& item)
@@ -1573,7 +1590,7 @@ inline void CheckAuctionStock(Checker& checker)
         linen.push_back(stack);
     }
     BankIn linenBags = SmithIn(SMITH_SKILL, linen, {});
-    ClaimPathUnits(linenBags.bags, linenBags.bank);
+    SharePath(linenBags.bags, linenBags.bank);
     bool claimedOnce = true;
     for (BankItemIn& item : linenBags.bags)
     {
@@ -1611,7 +1628,7 @@ inline void CheckAuctionStock(Checker& checker)
         pair.push_back(stack);
     }
     BankIn pairBags = SmithIn(SMITH_SKILL, pair, {});
-    ClaimPathUnits(pairBags.bags, pairBags.bank);
+    SharePath(pairBags.bags, pairBags.bank);
     for (BankItemIn& item : pairBags.bags)
     {
         item.item.auctionable = true;
@@ -1633,20 +1650,10 @@ inline void CheckAuctionStock(Checker& checker)
     auto const liveUnits =
         [&pair](std::vector<uint32_t> const& counts, uint32_t guid, std::vector<uint32_t> const& tried)
     {
-        std::vector<BankItemIn> bags;
-        std::vector<BankItemIn> bank;
+        std::vector<ItemAnswer::ListedStack> bags;
         for (size_t i = 0; i < counts.size(); ++i)
-        {
-            BankItemIn& stack = bags.emplace_back();
-            stack.item = pair[i];
-            stack.item.count = counts[i];
-            stack.slot = static_cast<uint8_t>(i);
-        }
-        ClaimPathUnits(bags, bank, tried);
-        for (BankItemIn const& stack : bags)
-            if (stack.item.itemGuid == guid)
-                return StockUnits(stack.item);
-        return uint32_t{0};
+            bags.push_back({pair[i].itemGuid, counts[i], 0, static_cast<uint8_t>(i)});
+        return ItemAnswer::ListableUnits(PAIR_USE, bags, tried, guid);
     };
     uint32_t const firstListed = liveUnits({STACK_20, STACK_20}, 120, {});
     std::vector<uint32_t> const after{STACK_20 - firstListed, STACK_20};
@@ -1766,7 +1773,7 @@ inline StockTally StockSearch(uint32_t seed, KeepProvider stock, bool pathBlind)
             bags.push_back(item);
         }
         BankIn in = MakeIn(level, bags, {}, 4, BANK_ITEM_SLOTS);
-        ClaimPathUnits(in.bags, in.bank);
+        SharePath(in.bags, in.bank);
         for (BankItemIn& stack : in.bags)
         {
             KeepItemIn& item = stack.item;
@@ -2618,31 +2625,33 @@ inline void ShareAsBefore(EntryUse const& now, uint32_t entry, std::vector<BankI
     ShareEntry(use, entry, bags, bank);
 }
 
-// The auction visit's units of each bag stack (ListUnits), over the bags alone. bankCounts: PathUnitsInBags; false, the
+// The auction visit's units of each bag stack (ListUnits), by the item answer. bankCounts: ServeFromBank; false, the
 // control: the path's whole use of the bags
-inline std::vector<BankItemIn> ListedOf(EntryUse const& use, BankIn const& now, bool bankCounts)
+inline std::vector<uint32_t> ListedOf(EntryUse const& use, BankIn const& now, bool bankCounts)
 {
-    uint32_t inBank = 0;
-    for (BankItemIn const& item : now.bank)
-        inBank += item.item.count;
-    uint32_t const used = bankCounts ? PathUnitsInBags(use, inBank) : use.path;
-    std::vector<BankItemIn> bags = now.bags;
-    std::vector<BankItemIn> none;
-    for (BankItemIn& item : bags)
+    std::vector<ItemAnswer::ListedStack> bags;
+    ItemAnswer::Held held;
+    for (BankItemIn const& item : now.bags)
     {
-        uint32_t const count = item.item.count;
-        uint32_t const guid = item.item.itemGuid;
-        uint32_t const entry = item.item.entry;
-        item.item = KeepItemIn();
-        item.item.count = count;
-        item.item.itemGuid = guid;
-        item.item.entry = entry;
-        item.item.materialUsed = used;
-        item.item.marked = std::max(use.marked, use.order ? use.order + used : 0);
+        bags.push_back({item.item.itemGuid, item.item.count, item.bag, item.slot});
+        held.bags += item.item.count;
     }
-    ClaimPathUnits(bags, none);
-    ClaimMarkedUnits(bags, none);
-    return bags;
+    for (BankItemIn const& item : now.bank)
+        held.bank += item.item.count;
+    std::vector<ItemAnswer::Claimed> claims = {{ItemAnswer::Claim::Order, use.order},
+                                               {ItemAnswer::Claim::Quest, use.quest},
+                                               {ItemAnswer::Claim::Path, use.path - std::min(use.quest, use.path)},
+                                               {ItemAnswer::Claim::GuildBank, use.marked}};
+    if (bankCounts && use.pathWaits)
+        ItemAnswer::ServeFromBank(claims, held, 0);
+    ItemAnswer::Input in;
+    in.held = held;
+    in.claims = claims;
+    uint32_t const kept = ItemAnswer::KeptInBags(ItemAnswer::Decide(in), held.bags);
+    std::vector<uint32_t> listed;
+    for (ItemAnswer::ListedStack const& stack : bags)
+        listed.push_back(ItemAnswer::ListableUnits(kept, bags, {}, stack.guid));
+    return listed;
 }
 
 inline ClaimTally ClaimSearch(uint32_t seed, bool before, bool bankCounts = true)
@@ -2745,15 +2754,15 @@ inline ClaimTally ClaimSearch(uint32_t seed, bool before, bool bankCounts = true
 
         {
             BankIn const now = read(in);
-            std::vector<BankItemIn> const listed = ListedOf(use, now, bankCounts);
+            std::vector<uint32_t> const listed = ListedOf(use, now, bankCounts);
             uint32_t sold = 0;
             for (std::size_t i = 0; i < listed.size(); ++i)
             {
                 KeepAnswer const answer = DecideKeep(now.bags[i].item, now.bot);
                 if (!answer.keeps || std::string_view(answer.provider) != AUCTION_STOCK_PROVIDER)
                     continue;
-                sold += StockUnits(listed[i].item);
-                if (!StockUnits(listed[i].item))
+                sold += listed[i];
+                if (!listed[i])
                     count(tally.unlisted, "stock not listed");
             }
             if (sold && total - sold < use.path)

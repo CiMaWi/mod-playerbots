@@ -41,7 +41,6 @@
 //   uint32_t BankedStockGain(BankIn const& in);                           // the banked sale stock's gain (NR12b)
 //   KnownBank ReadKnownBank(in, entries, laterBySlot, market);            // the stored knowledge, judged as a visit
 //   void AssignStock(entries, laterBySlot, bags, bank);                   // demand's use stock per stack (WI9b)
-//   void ClaimPathUnits(bags, bank, tried = {});                          // the path's units once per entry (NR19)
 //   void JudgeStock(bags, bank, market);                                  // sale stock per entry (NR12a)
 //   CarriedKeeps KeptInBags(BankIn const& in);                            // the bag items kept for a later level
 //   bool ListsStack(CarriedKeeps const&, uint32_t itemGuid);              // the auction visit lists this bag stack
@@ -127,14 +126,14 @@ struct KeepItemIn
     bool stockLater = false;
     bool stockKept = false;
     // Professions WR12: a material the bot's skill path uses (SkillPath::Material): the units of this stack the path
-    // keeps (ShareEntry; the listing's reader fills in the whole use and ClaimPathUnits shares it out), one unit's
+    // keeps (ShareEntry), one unit's
     // worth, the profession and the skill of the first step that uses it (0: now); a quest's units among them
     uint32_t materialUsed = 0;
     uint32_t materialCopperEach = 0;
     uint16_t materialSkill = 0;
     uint16_t materialDueSkill = 0;
     // Guilds WGU2b: the units of this stack that came from the guild bank (GuildBankRules.h Mark; shared out as
-    // materialUsed, ClaimMarkedUnits): never auction stock
+    // materialUsed): never auction stock
     uint32_t marked = 0;
     // Guilds WGU4c: the units of this stack held for a guild order, the bot's own use of the entry on top (OrderKeep;
     // shared out as materialUsed). The stack is no stock and stays in the bags; one in the bank is due when the bags
@@ -288,10 +287,10 @@ inline KeepAnswer ProfessionMaterials(KeepItemIn const& item, KeepBotIn const& b
 
 // The units of a stack auction stock may take: those beyond the units the bot's skill path uses of its entry, none
 // when the stack holds no more (auction house WA7b, PLAN 3.7; the visit lists those units, not the stack). The stacks
-// of an entry claim the path's units once between them (ClaimPathUnits), so after a listing the bags hold at least what
-// the path uses (WA3-4 review B1). A stack demand claims as use stock, carried or for later (AssignStock), holds none
-// either: demand keeps its units first (profession coverage WPC32). Units from the guild bank are none either; they are
-// first those the path uses, so the larger of the two claims stays. A quest's units are none (CN.21)
+// of an entry claim the path's units once between them (ShareEntry; WA3-4 review B1). A stack demand claims as use
+// stock, carried or for later (AssignStock), holds none either: demand keeps its units first (profession coverage
+// WPC32). Units from the guild bank are none either; they are first those the path uses, so the larger of the two
+// claims stays. A quest's units are none (CN.21)
 inline uint32_t StockUnits(KeepItemIn const& item)
 {
     if (item.heldUnits || item.stockCarried || item.stockLater)
@@ -931,52 +930,6 @@ inline void ShareEntry(EntryUse const& use, uint32_t entry, std::vector<BankItem
         item.materialUsed += more;
         left -= more;
     }
-}
-
-// Of the path's units, those the bags must hold beside the bank's, for whoever takes units out of the bags alone (the
-// listing). What waits for its skill may lie in the bank (ShareEntry claims it there), but for a quest's part
-inline uint32_t PathUnitsInBags(EntryUse const& use, uint32_t inBank)
-{
-    if (!use.pathWaits || use.order)
-        return use.path;
-    return std::max(use.path - std::min(use.path, inBank), std::min(use.quest, use.path));
-}
-
-// The auction visit's own sharing (ListUnits). A skill path's units are kept once per entry (NR19). Every stack of a
-// material comes in with the path's whole use in `units` and leaves with its claim: in the order the stacks are carried
-// in, min(count, use - claimed so far). tried: the stacks an auction visit already looked at claim first, in that
-// order, so a partly listed stack keeps the units it was left with although it now sorts behind a larger one
-inline void ClaimUnits(uint32_t KeepItemIn::* units, std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank,
-                       std::span<uint32_t const> tried)
-{
-    std::vector<uint32_t> entries;
-    for (std::vector<BankItemIn>* side : {&bags, &bank})
-        for (BankItemIn const& stack : *side)
-            if (stack.item.*units && std::find(entries.begin(), entries.end(), stack.item.entry) == entries.end())
-                entries.push_back(stack.item.entry);
-    auto const rank = [tried](EntryStack const& stack)
-    { return std::find(tried.begin(), tried.end(), stack.item->item.itemGuid) - tried.begin(); };
-    for (uint32_t const entry : entries)
-    {
-        std::vector<EntryStack> stacks =
-            StacksOf(bags, bank, [entry, units](KeepItemIn const& item) { return item.entry == entry && item.*units; });
-        std::stable_sort(stacks.begin(), stacks.end(),
-                         [&rank](EntryStack const& a, EntryStack const& b) { return rank(a) < rank(b); });
-        ShareOut(stacks, units, stacks.front().item->item.*units);
-    }
-}
-
-inline void ClaimPathUnits(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank,
-                           std::span<uint32_t const> tried = {})
-{
-    ClaimUnits(&KeepItemIn::materialUsed, bags, bank, tried);
-}
-
-// The guild bank's units, once per entry as the path's
-inline void ClaimMarkedUnits(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank,
-                             std::span<uint32_t const> tried = {})
-{
-    ClaimUnits(&KeepItemIn::marked, bags, bank, tried);
 }
 
 // Needs and errands NR12a: what the item usage says of an entry's sale stock (ItemUsageValue::StockWord). auctionable:

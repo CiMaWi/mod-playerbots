@@ -35,9 +35,17 @@ struct Order
     bool crafted{false};  // its craft visit began
 };
 
+// Units of an input the crafter's own spare units put into casts for the asks (M8-16)
+struct HeldInput
+{
+    std::uint32_t item{0};
+    std::uint32_t units{0};
+};
+
 struct Run
 {
     std::vector<Order> orders;
+    std::vector<HeldInput> ownCasts;
     bool placed{false};  // the stop took the mail, the crafts and the post for them; no more are bought on the trip
 };
 }  // namespace SaleInputs
