@@ -336,6 +336,67 @@ inline DoorMove DoorRefusalMove(Kind kind, uint8_t step, bool withPerson)
     return withPerson ? DoorMove::StaysOutside : DoorMove::EndsParty;
 }
 
+// Dungeons-4 WJ23b: why the start of an all-in party's run was refused. A passing word (every one but no_tank and
+// player) is waited for up to the party's entry bound; a lasting one, LASTING_START_SECONDS without another between,
+// ends a party of bots
+enum class StartWord : uint8_t
+{
+    None,  // nothing refused
+    NotInWorld,
+    MemberOffline,
+    TankDead,
+    TankAway,
+    LeaderOutside,
+    StartsHeld,  // a server stop is prepared or saved
+    Other,
+    NoTank,  // no member of the whole party, alive or dead, here or away, plays tank
+    Player   // a person is in it
+};
+constexpr std::array<std::string_view, 10> START_WORDS = {"",          "not_in_world",   "member_offline", "tank_dead",
+                                                          "tank_away", "leader_outside", "starts_held",    "other",
+                                                          "no_tank",   "player"};
+inline std::string_view StartWordName(StartWord word) { return START_WORDS[static_cast<std::size_t>(word)]; }
+inline bool StartLasts(StartWord word) { return word == StartWord::NoTank || word == StartWord::Player; }
+
+// The word of a party without a living tank bot on the reference's map, from a look at all its members.
+// tankHere: a living tank there after all (the election's memo is old); unread: an offline member, no role to read
+inline StartWord NoLeaderWord(bool anyTank, bool tankHere, bool tankAliveElsewhere, bool unread)
+{
+    if (tankHere)
+        return StartWord::Other;
+    if (tankAliveElsewhere)
+        return StartWord::TankAway;
+    if (anyTank)
+        return StartWord::TankDead;
+    return unread ? StartWord::MemberOffline : StartWord::NoTank;
+}
+
+constexpr uint32_t LASTING_START_SECONDS = 60;
+
+// A party's last refused start: since when its word has stood without a break (0: broken, the next note counts anew)
+struct StartRefusal
+{
+    StartWord word = StartWord::None;
+    uint32_t since = 0;
+};
+
+// One refused start. True: the word is news
+inline bool NoteStart(StartRefusal& held, StartWord word, uint32_t now)
+{
+    bool const news = held.word != word;
+    if (news || !held.since)
+        held.since = now;
+    held.word = word;
+    return news;
+}
+
+// A party with a person is that person's to end
+inline bool StartEnds(StartRefusal const& held, bool withPerson, uint32_t now)
+{
+    return !withPerson && StartLasts(held.word) && held.since && now >= held.since &&
+           now - held.since >= LASTING_START_SECONDS;
+}
+
 // Dungeons WD6c: what the world thread does for a set-out finder party at one pass
 enum class FinderMove : uint8_t
 {

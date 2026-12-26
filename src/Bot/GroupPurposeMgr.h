@@ -156,6 +156,12 @@ public:
     // row's stored end) as a run end does: held until no bot member stands in a dungeon, at the latest
     // Playerbots.Assembly.DungeonLeaveSeconds. False without a purpose or with an end already held
     bool HoldRunEnd(uint32 asker, GroupPurposeRules::EndReason reason);
+    // World thread (the dungeon driver, dungeons-4 WJ23b): the start of the asker's all-in party was refused with
+    // `word`. A lasting word ends the party (StartEnds): the `start_refused` row, the members inside walk out and the
+    // purpose is held until all are out, then ends failed. True: the word is news
+    bool NoteStartRefused(uint32 asker, GroupPurposeRules::StartWord word);
+    // World thread: the purpose is held for its end; no run of it starts any more
+    bool EndHeld(uint32 asker) const { return _heldEnds.count(asker) != 0; }
     // World thread (dungeons WD9c): the first pass's check of the stored purposes' groups ran (a purpose whose group
     // did not survive the restart has ended); the dungeon runs' restore starts after it
     bool GroupsChecked() const { return !_checkGroups; }
@@ -387,6 +393,9 @@ private:
     // start (DungeonCompanyRules::EntryMoveOf moves it on); a restart starts it again; dropped at the run's start
     // and by EndPurpose
     std::unordered_map<uint32, uint32> _setOutAt;
+    // Dungeons-4 WJ23b: the last refused start of an all-in party, by asker; a restart starts empty, dropped at the
+    // run's start and by EndPurpose
+    std::unordered_map<uint32, GroupPurposeRules::StartRefusal> _startRefusals;
     // Groups-3 GC9: the dungeon purposes with a person, by group; set at the change that makes one (a restart: at the
     // first pass), dropped when the last person leaves and at the purpose's end
     std::unordered_map<uint32, PersonParty> _personParties;

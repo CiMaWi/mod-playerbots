@@ -502,6 +502,12 @@ void DungeonRunMgr::WalkOut(uint32 asker)
         _driver.release(asker);
 }
 
+void DungeonRunMgr::NoteStartRefused(uint32 asker, std::string_view word, uint32 waited) const
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("DungeonRunMgr::NoteStartRefused");
+    EmitRow(asker, DungeonMap(asker), "start_refused " + std::string(word), 0, waited);
+}
+
 void DungeonRunMgr::NotePurposeEnded(uint32 asker)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("DungeonRunMgr::NotePurposeEnded");

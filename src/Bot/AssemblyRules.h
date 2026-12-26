@@ -369,11 +369,12 @@ inline bool CountsAsFailed(EndReason reason)
     return reason == EndReason::Failed || reason == EndReason::Deadline || reason == EndReason::NeverIn;
 }
 
-// Dungeons-4 WJ2: whether a dungeon's party ended without ever getting in, at the step its purpose had reached. At its
+// Dungeons-4 WJ2: whether a dungeon's party ended without ever starting its run, at the step its purpose had reached
+// (all in with every start refused counts, WJ23b). At its
 // deadline a party some of whose bots stand inside is not one
 inline bool NeverGotIn(Kind kind, EndReason reason, uint8_t step, bool botInside)
 {
-    return kind == Kind::Dungeon && CountsAsFailed(reason) && step < GroupPurposeRules::ALL_IN_STEP &&
+    return kind == Kind::Dungeon && CountsAsFailed(reason) && step <= GroupPurposeRules::ALL_IN_STEP &&
            !(reason == EndReason::Deadline && botInside);
 }
 

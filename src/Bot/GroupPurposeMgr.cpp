@@ -1429,6 +1429,7 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     _entries.erase(asker);
     _finderJoins.erase(asker);
     _setOutAt.erase(asker);
+    _startRefusals.erase(asker);
     if (ended->group)
         DropParty(ended->group);
     // The purpose's dungeon run goes with it, and its saved row (WD9c)
@@ -1639,6 +1640,10 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
         look.personInAt = withPerson ? party->second.personInAt : 0;
         look.now = now;
         look.boundSeconds = entryBound;
+        auto const refused = _startRefusals.find(asker);
+        // No start is tried while starts are held, so the hold is noted here (WJ23b)
+        if (!mayStart && refused != _startRefusals.end())
+            GroupPurposeRules::NoteStart(refused->second, GroupPurposeRules::StartWord::StartsHeld, now);
         DungeonCompanyRules::EntryMove const move =
             DungeonCompanyRules::EntryMoveOf(look, _setOutAt.try_emplace(asker, now).first->second);
         if (move == DungeonCompanyRules::EntryMove::AllIn && _book.AllIn(asker))
@@ -1650,6 +1655,8 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
         }
         else if (move == DungeonCompanyRules::EntryMove::StepOut && _book.StepOut(asker))
         {
+            if (refused != _startRefusals.end())
+                refused->second.since = 0;
             Save(*purpose);
             Publish();
             LOG_INFO("playerbots",
@@ -1668,6 +1675,9 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
             continue;
         LOG_INFO("playerbots", "Group purpose: the dungeon party of {} has started no run {} s after its set-out",
                  NameOf(asker), entryBound);
+        if (auto const refused = _startRefusals.find(asker); refused != _startRefusals.end())
+            DungeonRunMgr::Instance().NoteStartRefused(asker, GroupPurposeRules::StartWordName(refused->second.word),
+                                                       now - _setOutAt[asker]);
         EndPurpose(asker, EndReason::NeverIn, 0, true);
     }
 }
@@ -1965,6 +1975,7 @@ bool GroupPurposeMgr::NoteRunStarted(uint32 asker)
         return false;
 
     _setOutAt.erase(asker);
+    _startRefusals.erase(asker);
     Purpose const* purpose = _book.ByAsker(asker);
     Save(*purpose);
     Publish();
@@ -1975,15 +1986,37 @@ bool GroupPurposeMgr::NoteRunStarted(uint32 asker)
     return true;
 }
 
-// World thread (dungeons WD9c): the restore's end of a run, held as a run end is (EndHeldRuns ends the purpose). No
-// NoteVisits: a restored run that cannot go on finished nothing in this server run
+bool GroupPurposeMgr::NoteStartRefused(uint32 asker, GroupPurposeRules::StartWord word)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::NoteStartRefused");
+    Purpose const* purpose = _book.ByAsker(asker);
+    if (!purpose || purpose->kind != Kind::Dungeon || purpose->step != ALL_IN_STEP || EndHeld(asker))
+        return false;
+
+    uint32 const now = Now();
+    GroupPurposeRules::StartRefusal& refusal = _startRefusals[asker];
+    bool const news = GroupPurposeRules::NoteStart(refusal, word, now);
+    if (GroupPurposeRules::StartEnds(refusal, _personParties.count(purpose->group) != 0, now))
+    {
+        std::string_view const name = GroupPurposeRules::StartWordName(word);
+        LOG_INFO("playerbots", "Group purpose: the dungeon party of {} (group {}) cannot start its run ({}), it ends",
+                 NameOf(asker), purpose->group, name);
+        DungeonRunMgr::Instance().NoteStartRefused(asker, name, now - refusal.since);
+        DungeonRunMgr::Instance().WalkOut(asker);
+        HoldRunEnd(asker, EndReason::Failed);
+    }
+    return news;
+}
+
+// World thread (dungeons WD9c, dungeons-4 WJ23b): the end of a run that cannot go on or cannot start, held as a run end
+// is (EndHeldRuns ends the purpose). No NoteVisits: such a run finished nothing in this server run
 bool GroupPurposeMgr::HoldRunEnd(uint32 asker, EndReason reason)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::HoldRunEnd");
     Purpose const* purpose = _book.ByAsker(asker);
     if (!purpose || reason == EndReason::None || !_heldEnds.emplace(asker, HeldEnd{reason, Now()}).second)
         return false;
-    LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) restore ended {}, held until all are out",
+    LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) has no run left, ends {}, held until all are out",
              KindWord(purpose->kind), NameOf(asker), purpose->group, EndWord(reason));
     if (_personParties.count(purpose->group))
         Publish();
@@ -2052,6 +2085,7 @@ bool GroupPurposeMgr::QuestOn(uint32 asker, EndReason reason, uint8 step)
         _entries.erase(asker);
         _finderJoins.erase(asker);
         _setOutAt.erase(asker);
+        _startRefusals.erase(asker);
         DropParty(purpose.group);
         DungeonRunMgr::Instance().NotePurposeEnded(asker);
         // A finished dungeon is reset, so the group's next run of it is a fresh one (WF3)
@@ -2719,6 +2753,7 @@ void GroupPurposeMgr::PassDungeon(uint32 from, uint32 to)
     pass(_entries);
     pass(_finderJoins);
     pass(_setOutAt);
+    pass(_startRefusals);
     DungeonQuests::Forget(from);
     Purpose const& purpose = *_book.ByAsker(to);
     DungeonRunMgr::Instance().NotePurposeEnded(from);

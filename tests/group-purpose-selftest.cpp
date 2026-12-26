@@ -10,7 +10,8 @@
 // the console's set and check grammars; the kind Questing (WS13a): a Ready party at once, no deadline, done at a
 // disband; the kind EliteQuest (WS3b): never read as Questing, a questing group's purpose reopens as one, and its
 // party quests on after it, handed over at Ready or returned at an earlier end; a set-out dungeon party over generated
-// entries, deaths, raises, held starts and restarts (EntryOrders), and its held end over ghosts (HeldEndOrders).
+// entries, deaths, raises, held starts and restarts (EntryOrders), a refused start (StartRefusalOrders), and its held
+// end over ghosts (HeldEndOrders).
 
 #include <algorithm>
 #include <array>
@@ -605,7 +606,6 @@ struct EntryWorld
     static constexpr uint32_t GROUP = 20;
     static constexpr uint32_t ASKER = 2;
     static constexpr uint32_t DUNGEON = 389;
-    static constexpr uint32_t BOUND = 60;
 
     struct Body
     {
@@ -617,6 +617,12 @@ struct EntryWorld
     Book book;
     std::array<Body, 5> bodies;  // the first is the tank, without whom the driver refuses the start
     bool startsHeld = false;
+    uint32_t bound = 60;
+    bool tankBuild = true;                // without it the whole party has no tank: a lasting refusal
+    StartWord foreign = StartWord::None;  // another passing refusal of the start
+    StartRefusal refusal;
+    uint32_t lasting = 0;  // the passes in a row whose start was refused with a lasting word, by the test's own count
+    bool refusedEnd = false;
     uint32_t now = 1000;
     std::optional<uint32_t> setOutAt;
     uint32_t bounded = 1001;  // since when the bound runs: the first pass, the manager's first look
@@ -655,6 +661,8 @@ struct EntryWorld
         book.Admit(stored);
         setOutAt.reset();
         startsHeld = false;
+        refusal = {};
+        lasting = 0;
         bounded = now + 1;
     }
 
@@ -676,7 +684,9 @@ struct EntryWorld
         look.allPlaced = DungeonCompanyRules::AllIn(false, GROUP, DUNGEON, places, true);
         look.mayStart = !startsHeld;
         look.now = now;
-        look.boundSeconds = BOUND;
+        look.boundSeconds = bound;
+        if (startsHeld && refusal.word != StartWord::None)
+            NoteStart(refusal, StartWord::StartsHeld, now);
         if (!setOutAt)
             setOutAt = now;
         switch (DungeonCompanyRules::EntryMoveOf(look, *setOutAt))
@@ -687,9 +697,10 @@ struct EntryWorld
             case DungeonCompanyRules::EntryMove::StepOut:
                 Check(book.StepOut(ASKER) && !AllPlaced(), "a step back has a member outside, not a body" + at);
                 ++stepsOut;
+                refusal.since = 0;
                 break;
             case DungeonCompanyRules::EntryMove::Bound:
-                Check(now - bounded >= BOUND, "no end before the bound" + at);
+                Check(now - bounded >= bound, "no end before the bound" + at);
                 book.End(ASKER, EndReason::NeverIn);
                 ended = true;
                 return;
@@ -697,9 +708,24 @@ struct EntryWorld
                 break;
         }
         Check(Step() != ALL_IN_STEP || AllPlaced(), "a member outside is sent in again" + at);
-        if (Step() == ALL_IN_STEP && !startsHeld && bodies[0].alive)
+        StartWord const word = !tankBuild ? StartWord::NoTank : !bodies[0].alive ? StartWord::TankDead : foreign;
+        bool const tried = Step() == ALL_IN_STEP && !startsHeld;
+        lasting = tried && StartLasts(word) ? lasting + 1 : 0;
+        if (tried && word == StartWord::None)
             started = book.RunStarted(ASKER, now + 100000);
-        Check(started || now - bounded <= BOUND, "started or ended within the bound" + at);
+        else if (tried)
+        {
+            NoteStart(refusal, word, now);
+            if (StartEnds(refusal, false, now))
+            {
+                Check(lasting > LASTING_START_SECONDS, "only a lasting word, 60 s without a break, ends early" + at);
+                book.End(ASKER, EndReason::Failed);
+                ended = refusedEnd = true;
+                return;
+            }
+        }
+        Check(lasting <= LASTING_START_SECONDS, "a lasting word ends the party after 60 s" + at);
+        Check(started || now - bounded <= bound, "started or ended within the bound" + at);
     }
 };
 
@@ -725,8 +751,7 @@ void EntryOrders()
         EntryWorld lost = world;
         for (int i = 0; i < 100 && !lost.Over(); ++i)
             lost.Pass(", night lost");
-        Check(lost.ended && lost.now - world.now == EntryWorld::BOUND,
-              "night: a tank that finds no way ends the party");
+        Check(lost.ended && lost.now - world.now == lost.bound, "night: a tank that finds no way ends the party");
         world.bodies[0].inside = true;
         world.Pass(", night");
         Check(world.started, "night: back inside, the run starts");
@@ -781,6 +806,74 @@ void EntryOrders()
         stepsOut += world.stepsOut;
     }
     Check(starts > 1000 && ends > 1000 && stepsOut > 1000, "the orders reach starts, ends and steps back");
+}
+
+// Dungeons-4 WJ23b: the start's words, and all-in parties over generated words, entries, deaths and restarts
+void StartRefusalOrders()
+{
+    Check(StartWordName(StartWord::NoTank) == "no_tank" && StartWordName(StartWord::Player) == "player" &&
+              StartWordName(StartWord::StartsHeld) == "starts_held" && StartWordName(StartWord::Other) == "other",
+          "start: the words");
+    int lastingWords = 0;
+    for (uint8_t word = 0; word < START_WORDS.size(); ++word)
+        lastingWords += StartLasts(static_cast<StartWord>(word));
+    Check(lastingWords == 2, "start: only no_tank and player last");
+    Check(NoLeaderWord(false, false, false, false) == StartWord::NoTank &&
+              NoLeaderWord(false, false, false, true) == StartWord::MemberOffline &&
+              NoLeaderWord(true, false, false, false) == StartWord::TankDead &&
+              NoLeaderWord(true, false, true, false) == StartWord::TankAway &&
+              NoLeaderWord(true, true, true, false) == StartWord::Other,
+          "start: a party without a leader, an unread member is never no_tank");
+
+    StartRefusal held;
+    Check(NoteStart(held, StartWord::NoTank, 1000) && !NoteStart(held, StartWord::NoTank, 1059), "start: news once");
+    Check(!StartEnds(held, false, 1059) && StartEnds(held, false, 1060) && !StartEnds(held, true, 1060),
+          "start: a lasting word ends a party of bots at 60 s, a person's never");
+    held.since = 0;
+    Check(!StartEnds(held, false, 2000) && !NoteStart(held, StartWord::NoTank, 2000) && !StartEnds(held, false, 2059),
+          "start: a break counts anew");
+    Check(NoteStart(held, StartWord::TankDead, 3000) && !StartEnds(held, false, 9000), "start: passing never ends it");
+
+    std::mt19937 dice(23);
+    auto const one = [&dice](uint32_t of) { return dice() % of == 0; };
+    int starts = 0;
+    int refusedEnds = 0;
+    int bounds = 0;
+    for (int order = 0; order < 20000; ++order)
+    {
+        EntryWorld world;
+        world.bound = 300;
+        world.tankBuild = !one(2);
+        std::string const at = ", start order " + std::to_string(order);
+        for (int second = 0; second < 3000 && !world.Over(); ++second)
+        {
+            for (EntryWorld::Body& body : world.bodies)
+            {
+                if (!body.inside && one(10))
+                    body = {true, true};
+                else if (body.alive && one(400))
+                    body.alive = false;
+                else if (!body.alive && one(20))
+                    body.alive = true;
+                else if (body.inside && one(300))
+                    body.inside = false;
+            }
+            if (one(100))
+                world.tankBuild = !world.tankBuild;
+            if (one(world.foreign == StartWord::None ? 3 : 100))
+                world.foreign = world.foreign == StartWord::None ? StartWord::LeaderOutside : StartWord::None;
+            if (one(world.startsHeld ? 50 : 200))
+                world.startsHeld = !world.startsHeld;
+            if (one(400))
+                world.Restart();
+            world.Pass(at);
+        }
+        Check(world.Over(), "every start order comes to its end" + at);
+        starts += world.started;
+        refusedEnds += world.refusedEnd;
+        bounds += world.ended && !world.refusedEnd;
+    }
+    Check(starts > 1000 && refusedEnds > 1000 && bounds > 100, "the start orders reach starts and both ends");
 }
 
 // Dungeons-4 WJ1b: a held end over generated walks out, deaths, releases and returns
@@ -1202,6 +1295,7 @@ int main()
     AllInRules();
     EntryBoundRules();
     EntryOrders();
+    StartRefusalOrders();
     DoorRules();
     RunEndRules();
     HeldEndOrders();

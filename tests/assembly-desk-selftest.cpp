@@ -1301,8 +1301,11 @@ void HandedOverMemory()
     Check(!NeverGotIn(Kind::Dungeon, EndReason::Deadline, RUN_STEP, false) &&
               !NeverGotIn(Kind::Dungeon, EndReason::Deadline, SET_OUT_STEP, true) &&
               !NeverGotIn(Kind::Dungeon, EndReason::Failed, RUN_STEP, false) &&
-              !NeverGotIn(Kind::Dungeon, EndReason::Failed, ALL_IN_STEP, false),
-          "a party that got in, or partly, leaves no memory");
+              !NeverGotIn(Kind::Dungeon, EndReason::Deadline, ALL_IN_STEP, true),
+          "a party whose run started, or partly in at its deadline, leaves no memory");
+    Check(NeverGotIn(Kind::Dungeon, EndReason::Failed, ALL_IN_STEP, false) &&
+              NeverGotIn(Kind::Dungeon, EndReason::NeverIn, ALL_IN_STEP, false),
+          "all in with every start refused counts");
     Check(!NeverGotIn(Kind::Dungeon, EndReason::Done, SET_OUT_STEP, false) &&
               !NeverGotIn(Kind::Questing, EndReason::Deadline, 0, false),
           "a done end and another kind leave none");
