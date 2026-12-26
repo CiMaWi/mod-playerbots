@@ -1048,6 +1048,9 @@ struct BotGoals
     // NR14: the planner's errand to a stop of its own (Goals::OwnStopErrand) got what it went for there (the spells,
     // the rank or its mount, the tame); a goal's start clears it
     bool ownStopDone{false};
+    // PQ15: the times of the last class lesson and riding skill taken (Goals::CarryDues; 0: none)
+    std::uint32_t trainedMs{0};
+    std::uint32_t riddenMs{0};
     bool sold{false};  // NQ23: a vendor took something since the goal started (Planner::NoteSold)
     // NQ1: the town the bot did something in during its visit (Planner::NoteBusiness, Goals::BusinessHere): its inns
     // are weighed for a bind then; NO_HUB: none

@@ -199,7 +199,8 @@ AwayView AwayViewOf(Player* bot, Group* group)
 // planner's checkpoint not yet planned (the one rule's natural break). Groups-2 GR14 (GR.7): a company's member too,
 // its share near its person. GR16d (plan 3.4(c)): it is reviewed at its breaks and at its join (`reviews`: a test's
 // noleave asks none), and its stay rule reads the review as its wish (NoteCompanyWish), never as a leave of the board
-std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inputs, bool atBreak, bool reviews)
+std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalApply::BotGoals const& goals, GoalsInputs& inputs,
+                                                   bool atBreak, bool reviews)
 {
     if (!inputs.snapshot.purpose || (inputs.snapshot.purposeKind != Goals::PURPOSE_KIND_QUESTING &&
                                      inputs.snapshot.purposeKind != Goals::PURPOSE_KIND_COMPANY))
@@ -212,6 +213,9 @@ std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inp
     std::vector<uint64> roster(view.roster.begin(), view.roster.begin() + view.count);
     // WS20f2 (WS.84): the purpose asker, whose map the group's plan is made for at a tie
     std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+    // PQ15: the member's due lessons and wanted stock, for the group's service stop; its own job finds them anew
+    // (NeedBridge::Fill)
+    Goals::CarryDues(goals.plan.get(), goals.planMs, goals.trainedMs, goals.riddenMs, inputs.situation);
     QuestGroupBoard::Share const share = QuestGroupBoard::Instance().Write(
         group->GetGUID().GetCounter(), bot->GetGUID().GetRawValue(), std::move(roster), view.known, view.away,
         atBreak && reviews, inputs.snapshot, inputs.situation, purpose ? purpose->asker : 0, false, company && reviews);

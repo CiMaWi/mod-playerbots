@@ -241,6 +241,8 @@ void NoteBagBought(PlayerbotAI* botAI);
 // NR14: a trip's trainer taught the spells or the riding rank, a vendor sold the mount, or the tame took: an errand to
 // a stop of its own got what it went for, and its trip's end is a success (GoalApply::NoteInterludeEnd). O(1)
 void NoteOwnStopDone(PlayerbotAI* botAI);
+// PQ15: a trainer taught the class spells (`riding`: the riding rank): the last plan's due lesson is done. O(1)
+void NoteLessonTaken(PlayerbotAI* botAI, bool riding);
 // NQ23: a vendor took something of the bot's: an errand for full bags that ends without it missed
 // (GoalApply::NoteInterludeEnd). O(1)
 void NoteSold(PlayerbotAI* botAI);

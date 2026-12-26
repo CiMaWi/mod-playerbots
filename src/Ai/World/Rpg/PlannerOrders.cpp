@@ -1077,6 +1077,12 @@ void NoteOwnStopDone(PlayerbotAI* botAI)
         goals->ownStopDone = true;
 }
 
+void NoteLessonTaken(PlayerbotAI* botAI, bool riding)
+{
+    if (GoalApply::BotGoals* goals = botAI->planner.goals.get())
+        (riding ? goals->riddenMs : goals->trainedMs) = getMSTime();
+}
+
 void NoteSold(PlayerbotAI* botAI)
 {
     if (GoalApply::BotGoals* goals = botAI->planner.goals.get())

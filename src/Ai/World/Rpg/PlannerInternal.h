@@ -247,7 +247,8 @@ void AnswerTakes(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
 void AnswerUpgrades(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
 void WriteSickArea(PlayerbotAI* botAI, Snapshot const& snapshot);
 AwayView AwayViewOf(Player* bot, Group* group);
-std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inputs, bool atBreak, bool reviews);
+std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalApply::BotGoals const& goals, GoalsInputs& inputs,
+                                                   bool atBreak, bool reviews);
 void NoteShareTaken(Player* bot, GoalApply::BotGoals const& goals);
 void NoteCompanyWish(Player* bot, GoalApply::BotGoals const& goals);
 bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::BotGoals const* goals, bool& asks);
