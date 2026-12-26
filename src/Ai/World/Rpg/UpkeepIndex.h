@@ -185,10 +185,26 @@ struct TrainerSpell
     std::uint32_t reqSkillRank{0};
     std::array<std::uint32_t, 3> reqAbility{};
     std::uint8_t reqLevel{0};
-    std::array<std::uint32_t, 3> teaches{};  // the spells its learn-spell effects teach (Judgement 10321 -> 20271)
+    std::array<std::uint32_t, 3> teaches{};    // the spells its learn-spell effects teach (Judgement 10321 -> 20271)
+    std::array<std::uint32_t, 3> reqSpells{};  // its spell_required rows (the bear spells -> Bear Form 5487)
+
+    // Every spell the trainer wants the bot to know first (0 = an empty slot)
+    std::array<std::uint32_t, 6> Required() const
+    {
+        return {reqAbility[0], reqAbility[1], reqAbility[2], reqSpells[0], reqSpells[1], reqSpells[2]};
+    }
 
     bool operator==(TrainerSpell const& other) const = default;
 };
+
+// The class and race test of a trainer spell: a class mount's learn spell (13820) names no race of its own, only the
+// mount it teaches (13819) does
+template <typename Fits>
+bool FitsTrainerSpell(TrainerSpell const& spell, Fits const& fits)
+{
+    return fits(spell.spellId) && std::all_of(spell.teaches.begin(), spell.teaches.end(),
+                                              [&fits](std::uint32_t taught) { return !taught || fits(taught); });
+}
 
 // The core's Known state of a trainer spell (Trainer::GetDefaultSpellState): the bot has the spell itself, or it
 // teaches spells and the bot has every one of them; the bot never has a learn spell, only what it teaches
@@ -228,8 +244,9 @@ struct VendorItemFacts
     bool goldRequired{true};  // VendorItem::IsGoldRequired; false = sold for currency only
 };
 
-// The races that may learn a class or riding trainer spell, per class: Player::IsSpellFitByClassAndRace (Player.cpp)
-// for each race, taken at the gather; a class trainer's spell carries its own class only
+// The races that may learn a class or riding trainer spell, per class: FitsTrainerSpell over
+// Player::IsSpellFitByClassAndRace (Player.cpp) for each race, taken at the gather; a class trainer's spell carries its
+// own class only
 struct SpellFit
 {
     TrainerKind kind{TrainerKind::Class};
@@ -317,7 +334,7 @@ struct TrainerList
         return it != taughtBy.end() && it->first == spellId ? static_cast<std::size_t>(it->second) : NOT_FOUND;
     }
 
-    // Player::IsSpellFitByClassAndRace for a player of this class and race (race and original race the same)
+    // FitsTrainerSpell for a player of this class and race (race and original race the same)
     bool Fits(std::size_t position, std::uint8_t cls, std::uint8_t race) const
     {
         return position < fitRaces.size() && cls < UPKEEP_CLASS_SLOTS && race && race < UPKEEP_RACE_SLOTS &&
@@ -630,7 +647,7 @@ private:
             std::sort(list.taughtBy.begin(), list.taughtBy.end());
             list.taughtBy.shrink_to_fit();
             for (std::size_t position = 0; position < list.spells.size(); ++position)
-                for (std::uint32_t const ability : list.spells[position].reqAbility)
+                for (std::uint32_t const ability : list.spells[position].Required())
                     if (ability && list.Find(ability) == TrainerList::NOT_FOUND &&
                         list.Teacher(ability) == TrainerList::NOT_FOUND)
                         list.offList.emplace_back(static_cast<std::uint32_t>(position), ability);

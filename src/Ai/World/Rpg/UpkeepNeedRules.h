@@ -1035,7 +1035,7 @@ inline bool RequirementsMet(TrainerList const& list, TrainerList const* riding, 
         SkillValue(snapshot, spell.reqSkillLine) < spell.reqSkillRank)
         return false;
     bool offList = false;
-    for (std::uint32_t const ability : spell.reqAbility)
+    for (std::uint32_t const ability : spell.Required())
     {
         if (!ability)
             continue;
@@ -1060,7 +1060,7 @@ inline bool RequirementsMet(TrainerList const& list, TrainerList const* riding, 
 }
 
 // The class trainer spells the bot may learn up to this level: known bits plus the spells already counted, until no
-// new spell joins (ranks chain through reqAbility)
+// new spell joins (ranks chain through Required)
 inline std::vector<std::size_t> Learnable(TrainerList const& list, TrainerList const* riding, Snapshot const& snapshot,
                                           std::vector<std::uint64_t> const& known,
                                           std::vector<std::uint64_t> const& canLearn, std::uint32_t upToLevel)
@@ -1112,7 +1112,7 @@ inline std::uint32_t TrainerFor(UpkeepIndex const& index, Planner::TrainerKind k
 inline bool NeedsWaitingSpell(TrainerList const& trainer, std::vector<std::size_t> const& spells,
                               TrainerSpell const& spell)
 {
-    for (std::uint32_t const ability : spell.reqAbility)
+    for (std::uint32_t const ability : spell.Required())
     {
         if (!ability)
             continue;
@@ -2066,7 +2066,7 @@ inline TrainingBuy TrainingPurchase(TrainerList const& list, std::vector<std::si
             continue;
 
         bool chained = true;
-        for (std::uint32_t const ability : spell.reqAbility)
+        for (std::uint32_t const ability : spell.Required())
         {
             if (!ability)
                 continue;
