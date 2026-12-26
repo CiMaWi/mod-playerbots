@@ -207,6 +207,7 @@ protected:
     // Puts on what the quest's start item gives (a disguise) near the work; true while that takes the tick
     bool PutOn(NewRpgInfo::DoQuest& data, float yards);
     bool WorkBring(NewRpgInfo::DoQuest& data);
+    bool bringOpen = false;  // WorkBring's last ask has an act of its own clocks (logic cost LH18): the poll goes on
     // Whether what an act brought out is still to be looted: no act before it, which could take the quest again
     bool LootsBrought(NewRpgInfo::DoQuest const& data);
     // The fight a use needs first: the target down or weak (useInFight: UseInFight then uses the item in the fight),

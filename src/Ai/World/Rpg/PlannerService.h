@@ -323,6 +323,9 @@ bool NoteGiverLook(PlayerbotAI* botAI, std::uint64_t giver, std::vector<std::uin
 void NoteGiverSkipped(PlayerbotAI* botAI, ObjectGuid const& giver);
 // Whether the book keeps the bot from the giver
 bool GiverRefused(PlayerbotAI* botAI, ObjectGuid const& giver);
+// Logic cost LH18: the ms until the book lets the bot to one of its givers again (QuestFieldExec::GiverLeftMs, the
+// least). O(FailureBook::MAX_ENTRIES)
+std::uint32_t GiverDueMs(PlayerbotAI* botAI);
 // A talk with the giver took or handed in a quest: what failed there is forgotten (CN.25)
 void NoteGiverDone(PlayerbotAI* botAI, ObjectGuid const& giver);
 // An order sends the bot to the givers `match` names: their skips end. True: one still held

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 
 #include "AiObjectContext.h"
 #include "Awareness.h"
@@ -405,5 +406,16 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
     if (pmo)
         pmo->finish();
     return hold.act;
+}
+
+std::optional<std::int64_t> WaitSecondsLeft(PlayerbotAI* botAI)
+{
+    Store const* const store = botAI ? botAI->awareness.get() : nullptr;
+    if (!store || !store->waiting || !store->waitClock.set)
+        return std::nullopt;
+    if (botAI->GetBot()->GetExactDist2d(store->waitX, store->waitY) > AwarenessRules::WAIT_ARRIVED_YARDS)
+        return 0;
+    std::int64_t const waited = static_cast<std::int64_t>(GetEpochTime().count()) - store->waitClock.since;
+    return std::max<std::int64_t>(AwarenessRules::TARGET_WAIT_SECONDS - waited, 0);
 }
 }  // namespace Awareness

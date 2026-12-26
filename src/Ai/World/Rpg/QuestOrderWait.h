@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <limits>
 
+#include "PollClock.h"
 #include "QuestExecRules.h"
 #include "QuestFieldExec.h"
 #include "QuestOrderTypes.h"
@@ -20,10 +21,10 @@
 // Logic cost LH17 (LG.6, LH.3): when a sitting bot's quest order can decide next, so that its check names the next one
 // instead of looking four times a second. Every check skipped would have decided nothing, but that a giver come into
 // reach is seen later. Only the clocks read outside the look: what only the look reads is due with the look, and a
-// credit, a plan, a danger or a moved spot ends the wait as an event (BotEvents::ORDER_WAIT_ENDS).
-// Something else that stands the sitting bot up (a cast, a hit) is no such event, and the poll check that sees it
-// stamps stoodAt, from which the next sit counts: the caller ends the wait at the next poll check once
-// run.wait.sitting and the bot's stand state differ.
+// credit, a plan, a danger or a moved spot ends the wait as an event (BotEvents.h), as every event does.
+// What stands the sitting bot up without one (a hit without a wake) ends it at the next poll check, once
+// run.wait.sitting and the bot's stand state differ (NewRpgHelpers::StoodInOrderWait): the check that sees it stamps
+// stoodAt, from which the next sit counts.
 // A check names its next one only when it ended in the sit, or in the wait aside without a walk, and neither
 // - a pull stands (Steering::StandsForPull: the looks come faster), nor
 // - an open need has an act that brings its source out here (WorkBring: its own clocks, a cooldown among them)
@@ -154,43 +155,7 @@ inline std::uint32_t NextDueMs(WaitDues const& dues)
 // or just ended. Without it that check may still read the answer from before, and the next is up to SCAN_MS off
 inline bool AsksGiverAnew(WaitDues const& dues) { return dues[static_cast<std::size_t>(WaitClock::Giver)] <= SCAN_MS; }
 
-// The checks the regular poll would have made, counted on through a named wait, which ends at the first of them at or
-// after its due. A poll check is the first update a step or more after the last one and the overrun is dropped
-// (PlayerbotAIBase::TickDelay), so its times follow from the updates alone: a wait of whole steps would end late
-struct PollClock
-{
-    // A due is read some ms into its check, the poll's a few later in theirs: a wait may end one poll check early
-    // (which decides nothing and names the next), never late
-    static constexpr std::uint32_t MARGIN_MS = 10;
-
-    std::uint32_t stepMs{0};  // the bot's poll step (BotEvents::STEP_CHECK_MS and its stagger)
-    std::uint32_t leftMs{0};  // to the next poll check
-    std::uint32_t dueMs{0};
-    std::uint32_t passedMs{0};
-    std::uint32_t namedAt{0};
-
-    // At the end of a check. due 0: the next poll check
-    void Name(std::uint32_t due, std::uint32_t step, std::uint32_t now)
-    {
-        stepMs = step;
-        leftMs = step;
-        dueMs = due;
-        passedMs = 0;
-        namedAt = now;
-    }
-
-    // One update; true: the named check is now. Both clocks are asked, the updates' sum (game time: the book of
-    // failures, the wait aside) and getMSTime
-    bool Tick(std::uint32_t elapsed, std::uint32_t now)
-    {
-        passedMs += elapsed;
-        leftMs = Left(elapsed, leftMs);
-        if (leftMs)
-            return false;
-        leftMs = stepMs;
-        return std::max(passedMs, now - namedAt) + MARGIN_MS >= dueMs;
-    }
-};
+using BotEvents::PollClock;
 }  // namespace QuestFieldExec
 }  // namespace Planner
 

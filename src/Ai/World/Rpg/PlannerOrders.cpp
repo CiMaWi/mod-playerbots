@@ -53,6 +53,7 @@
 #include "QuestFields.h"
 #include "QuestGroupBoard.h"
 #include "QuestLogWalk.h"
+#include "QuestOrderWait.h"
 #include "RouteService.h"
 #include "StarterMgr.h"
 #include "TestConstraints.h"
@@ -632,6 +633,18 @@ bool GiverRefused(PlayerbotAI* botAI, ObjectGuid const& giver)
     return FailureBook::RefusedBy(botAI->planner.goals->failures,
                                   {FailureBook::SubjectKind::Giver, giver.GetRawValue()},
                                   {bot->GetLevel(), FailureBook::Question::Work, false, {}}, GameMs()) != nullptr;
+}
+
+std::uint32_t GiverDueMs(PlayerbotAI* botAI)
+{
+    std::uint32_t due = QuestFieldExec::NOT_DUE;
+    if (!botAI->planner.goals)
+        return due;
+    std::uint64_t const nowMs = GameMs();
+    for (FailureBook::Entry const& entry : botAI->planner.goals->failures.entries)
+        if (entry.subject.kind == FailureBook::SubjectKind::Giver)
+            due = std::min(due, QuestFieldExec::GiverLeftMs(entry.untilMs, nowMs));
+    return due;
 }
 
 void NoteGiverDone(PlayerbotAI* botAI, ObjectGuid const& giver)

@@ -6002,6 +6002,15 @@ void PollClockCases()
     };
     Check(lands(0) == 300 && lands(300) == 300 && lands(320) == 600 && lands(600) == 600 && lands(750) == 900,
           "order wait: a named check is the first poll check at or after its due, across the clock's wrap");
+    // Logic cost LH18: a bot stood up in its sit is asked for at the poll's checks alone (NewRpgHelpers::
+    // StoodInOrderWait): stood up 350 ms into a wait of 2 s, it looks at 600 ms, as the poll does
+    X::PollClock clock;
+    clock.Name(2000, 250, 0);
+    std::uint32_t looks = 0;
+    for (std::uint32_t at = 100; !looks && at <= 2000; at += 100)
+        if (clock.Tick(100, at) || (clock.AtCheck() && at >= 350))
+            looks = at;
+    Check(looks == 600, "order wait: what stood the bot up is seen at the poll's next check");
 }
 }  // namespace
 
