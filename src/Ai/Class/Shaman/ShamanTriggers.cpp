@@ -34,6 +34,20 @@ bool IsOneOf(uint32 const (&ids)[N], uint32 id)
 {
     return std::find(std::begin(ids), std::end(ids), id) != std::end(ids);
 }
+
+// The totem items a spell names, as the core's Spell::CheckItems asks for them (a relic serves a totem category)
+bool HasTotemItems(Player* bot, SpellInfo const& spellInfo)
+{
+    for (uint32 const item : spellInfo.Totem)
+        if (item && !bot->HasItemCount(item))
+            return false;
+
+    for (uint32 const category : spellInfo.TotemCategory)
+        if (category && !bot->HasItemTotemCategory(category))
+            return false;
+
+    return true;
+}
 }  // namespace
 
 bool MainHandWeaponNoImbueTrigger::IsActive()
@@ -144,7 +158,8 @@ bool SpiritWalkTrigger::IsActive()
 
 // Call of the Elements casts every learned totem on its four bar buttons that is off cooldown, a standing one too, each
 // paid in button order (the core's EffectCastButtons). Due when at least two of them would fill a slot that is empty or
-// whose totem is more than 30 yards away, and the bot's mana pays them all
+// whose totem is more than 30 yards away, and the bot's mana pays them all. The core refuses a totem whose item the bot
+// lacks, so that one does not count
 bool CallOfTheElementsTrigger::IsActive()
 {
     static constexpr std::pair<uint8, uint8> BUTTONS[] = {{TOTEM_BAR_SLOT_FIRE, SUMMON_SLOT_TOTEM_FIRE},
@@ -159,7 +174,7 @@ bool CallOfTheElementsTrigger::IsActive()
         uint32 const spellId = button && button->GetType() == ACTION_BUTTON_SPELL ? button->GetAction() : 0;
         SpellInfo const* const spellInfo = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
         if (!spellInfo || !bot->HasSpell(spellId) || bot->GetSpellHistory()->HasCooldown(spellId) ||
-            !spellInfo->HasAttribute(SPELL_ATTR7_CAN_BE_MULTI_CAST))
+            !spellInfo->HasAttribute(SPELL_ATTR7_CAN_BE_MULTI_CAST) || !HasTotemItems(bot, *spellInfo))
             continue;
         cost += spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
         ObjectGuid const guid = bot->m_SummonSlot[slot];
