@@ -1488,8 +1488,8 @@ inline void CheckAuctionStock(Checker& checker)
     KeepItemIn dear = Stock(LINEN, LINEN_LOT, CASE_VENDOR_EXIT, CaseWorth(3, 4));
     dear.sellNow = CASE_VENDOR_EXIT * 5 / 2;
     KeepAnswer const multiplied = DecideKeep(dear, Bot(20));
-    checker.Show("the linen at p 3/4 for a bot whose sell multiplier is 250 % (sell worth 650)", multiplied);
-    checker.Check(IsStock(multiplied), "stock is unsold: V decided it, the bots' sell multiplier does not veto it");
+    checker.Show("the linen at p 3/4 with a sell worth of 650, above its listing", multiplied);
+    checker.Check(IsStock(multiplied), "stock is unsold: the payout decided it, a higher sell worth does not veto it");
 
     // 3. A worn item is judged by its own payout: the same ask lists against 0 or 1 copper, not against 6
     uint32_t const fresh = AuctionRules::VendorPayout(BELT_SELL, 1, 0, BELT_MULTIPLIER, BELT_QUALITY_MOD);
