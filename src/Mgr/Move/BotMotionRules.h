@@ -112,7 +112,7 @@ enum class Owner : std::uint8_t
     Engine,
     Layer,   // the steering layer; Order::source names its part
     Action,  // an action of the bot's AI
-    Glide,   // a spline that dungeon code launches without an order of the core
+    Glide,   // a spline that dungeon code launches itself, not as an action's order: it has no walk wait of its own
     Test     // a scenario's order
 };
 
