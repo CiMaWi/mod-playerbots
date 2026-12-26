@@ -144,7 +144,8 @@ public:
         mark = context->GetValue<Unit*>("rti cc target")->Get();
         target = context->GetValue<Unit*>("current target")->Get();
         ItemUse::FightDanger const& fight = ItemUse::GetFightDanger(botAI);
-        danger = std::max(fight.danger, fight.groupDanger);
+        // expected too: a fighter just come counts before he has taken any health (awareness-5 AX7a)
+        danger = std::max({fight.danger, fight.groupDanger, fight.expected});
         castMs = tool->CalcCastTime(bot);
         drGroup = GetDiminishingReturnsGroupForSpell(tool, false);
         toolBreaks = GroupClaims::BreaksByDamage(tool);
