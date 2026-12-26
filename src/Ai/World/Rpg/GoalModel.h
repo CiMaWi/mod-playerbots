@@ -1572,6 +1572,8 @@ private:
             else
             {
                 option.SetErrand(ErrandPurpose::Training);
+                if (_situation.lesson.trainer)  // the due lesson's target: one key in the book of failures
+                    option.target = _situation.lesson.trainer;
                 option.trainerEntry = atHand->Entry;
                 option.place = {atHand->Place.MapId, atHand->Place.X, atHand->Place.Y, atHand->Place.Z};
             }
@@ -2110,8 +2112,10 @@ struct GoalPlan
     // next snapshot seeks for Situation::wantedServices: the needs list is the job's, the places the map thread's
     StockMask stockWanted{0};
     bool trainingWanted{false};
-    // Planner-9 PR2: the plan's lesson (Situation::lesson), whose trainers the next snapshot lists as places
+    // Planner-9 PR2: the plan's lesson (Situation::lesson), whose trainers the next snapshot lists as places; with the
+    // riding rank's trainer the book's key of a lesson at a group's service stop (GoalApply::ServiceErrand)
     UpkeepNeeds::Lesson lesson;
+    std::uint32_t ridingTrainer{0};
     // PQ15: the due class training and riding apart (trainersWanted joins them), for the group's board (CarryDues)
     bool trainingDue{false};
     bool ridingDue{false};
@@ -2641,6 +2645,7 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     plan.stockWanted = situation.stockWanted;
     plan.trainingWanted = situation.trainingWanted;
     plan.lesson = situation.lesson;
+    plan.ridingTrainer = situation.ridingTrainer;
     plan.trainingDue = situation.training.due;
     plan.ridingDue = situation.riding.due;
     plan.repairLevel =

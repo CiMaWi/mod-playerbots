@@ -226,7 +226,7 @@ bool StartService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Q
     }
     else
         errand.vendor = service.serviceEntry;
-    goals.facts = {};
+    GoalApply::BeginServiceFacts(goals);
     if (NewRpgInternal::StartErrand(botAI, errand))
     {
         GoalApply::NoteRouteStart(goals, SpotOf(bot), log);

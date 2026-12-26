@@ -356,6 +356,7 @@ struct Situation
     // Planner-9 PR2: the training need's lesson (NeedBridge), due or wanted; which trainers serve it
     // (UpkeepNeeds::Serves)
     UpkeepNeeds::Lesson lesson;
+    std::uint32_t ridingTrainer{0};  // the due riding rank's trainer (NeedBridge); 0: none, or only its mount is left
     std::vector<GrindSpot> spots;
     std::vector<GatherNode> nodes;
     std::vector<ObjectiveCandidate> objectives;

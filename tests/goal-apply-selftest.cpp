@@ -5515,7 +5515,8 @@ void StopThatGaveNothing()
         NoteInterludeEnd(goals, Goals::GoalKind::Errand, Outcome::Finished, {ms, LEVEL, gold});
     };
     // The end as Planner::EndService gives it: done when the stop gave something
-    auto const inGroup = [&](BotGoals& goals, std::uint16_t services, ErrandFacts const& facts, std::uint64_t ms)
+    auto const inGroup = [&](BotGoals& goals, std::uint16_t services, ErrandFacts const& facts, std::uint64_t ms,
+                             std::uint32_t trainerKey = 0)
     {
         QuestOrder order;
         order.word = QuestOrderWord::Way;
@@ -5524,6 +5525,8 @@ void StopThatGaveNothing()
         order.services = services;
         auto plan = std::make_shared<Goals::GoalPlan>();
         plan->route.orders = {order};
+        plan->lesson.trainer = trainerKey;
+        plan->ridingTrainer = trainerKey;
         TakePlan(goals, plan, 1000);
         goals.route = {};
         AdvanceRoute(goals, [](QuestOrderNeed const&) { return true; }, {});
@@ -5623,6 +5626,61 @@ void StopThatGaveNothing()
         lesson.Note(ErrandPurpose::Training);
         inGroup(goals, BOTH, lesson, NOW + 3 * BLOCK);
         Check(!waits(goals, ErrandPurpose::Training, NOW + 3 * BLOCK + 1), "PR3: a gain clears the need's entry");
+    }
+
+    // The trainer stands under an entry of its own; an errand alone names the lesson's trainer, not that creature
+    {
+        constexpr std::uint32_t TRAINER_KEY = 911;
+        constexpr std::uint16_t LESSONS = Goals::ErrandBit(ErrandKind::Train) | Goals::ErrandBit(ErrandKind::Ride);
+        bool both = true;
+        for (ErrandPurpose const purpose : {ErrandPurpose::Training, ErrandPurpose::Riding})
+        {
+            Active errand = errandFor(purpose);
+            errand.target = TRAINER_KEY;
+            BotGoals member;
+            inGroup(member, LESSONS, {}, NOW, TRAINER_KEY);
+            BotGoals bot;
+            inGroup(bot, LESSONS, {}, 1, TRAINER_KEY);
+            bot.failures.entries.clear();
+            bot.slot.Set(Active{errand});
+            bot.facts = {};
+            NoteInterludeEnd(bot, Goals::GoalKind::Errand, Outcome::Finished, {NOW, LEVEL});
+            std::vector<WorldTravel::WantedService> places = {
+                {purpose == ErrandPurpose::Training ? ErrandKind::Train : ErrandKind::Ride, {}, ENTRY}};
+            DropWaitingServices(bot, {NOW + 1, LEVEL}, places);
+            both = both && WaitsFor(member, errand, NOW + 1, LEVEL) && places.empty();
+        }
+        Check(both,
+              "PR3: a lesson missed with the group holds the errand alone for it, and the other way round "
+              "(mutant: the service's entry is the key)");
+    }
+
+    // A trip taken over after its sale is given again: the sale still counts, a new order's facts start empty
+    {
+        QuestOrder order;
+        order.word = QuestOrderWord::Way;
+        order.stop = QuestStopKind::Service;
+        order.serviceEntry = ENTRY;
+        order.services = Goals::ErrandBit(ErrandKind::Sell);
+        BotGoals goals;
+        SetRunning(goals, order);
+        BeginServiceFacts(goals);
+        goals.facts.Note(ErrandPurpose::BagsFull);
+        NoteOrderLeft(goals, order, Outcome::Interrupted, {});
+        BeginServiceFacts(goals);
+        bool const kept = ServiceGave(order.services, goals.facts);
+        NoteOrderBegun(goals);
+        BeginServiceFacts(goals);
+        bool const fresh = !ServiceGave(order.services, goals.facts);
+        QuestOrder work;
+        work.node = 5;
+        SetRunning(goals, work);
+        goals.facts.Note(ErrandPurpose::BagsFull);
+        NoteOrderLeft(goals, work, Outcome::Interrupted, {});
+        BeginServiceFacts(goals);
+        Check(kept && fresh && !ServiceGave(order.services, goals.facts),
+              "PR3: a service trip given again after a take-over keeps what it got, no other order's (mutant: every "
+              "start empties the facts)");
     }
 
     // A lesson the bot could not pay gave nothing; the purse that pays it ends the pause, for the member too

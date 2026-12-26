@@ -2230,7 +2230,17 @@ inline void NoteOrderLeft(BotGoals& goals, QuestOrder const& ended, StatusEnd::O
     if (FailsOrder(outcome) || !IsRouteOrder(goals, ended))
         return;
     goals.route.left = at;
+    if (ended.stop != QuestStopKind::Service)
+        goals.facts = {};  // BeginServiceFacts
     TellOrder(goals, OrderEvent::TakenAway);
+}
+
+// Planner-9 PR3: a member's service trip starts. One given again after a take-over keeps what it, or the errand that
+// took it over, got: the need is served, and the second visit finds nothing left to do
+inline void BeginServiceFacts(BotGoals& goals)
+{
+    if (!goals.route.left)
+        goals.facts = {};
 }
 
 // A route order started where the bot stands (StartRoute), at this log: the first of a count sets where it began;
@@ -2895,12 +2905,18 @@ inline bool EndChangesPlans(Goals::GoalKind kind)
     return kind == Goals::GoalKind::Errand || kind == Goals::GoalKind::BuyBag;
 }
 
-// The errand a bot alone makes to that vendor or trainer for the need: the book's key for a group's stop there too
-inline Active ServiceErrand(std::uint32_t entry, Goals::ErrandPurpose purpose)
+// The errand a bot alone makes for the need at that vendor or trainer: the book's key for a group's stop there too. A
+// lesson's or riding rank's errand names the need's trainer (UpkeepNeeds::Need::trainer), not the creature's entry
+inline Active ServiceErrand(BotGoals const& goals, std::uint32_t entry, Goals::ErrandPurpose purpose)
 {
+    std::uint32_t trainer = 0;
+    if (goals.plan && purpose == Goals::ErrandPurpose::Training)
+        trainer = goals.plan->lesson.trainer;
+    else if (goals.plan && purpose == Goals::ErrandPurpose::Riding)
+        trainer = goals.plan->ridingTrainer;
     Active errand;
     errand.kind = Goals::GoalKind::Errand;
-    errand.target = entry;
+    errand.target = trainer ? trainer : entry;
     errand.SetErrand(purpose);
     return errand;
 }
@@ -2914,7 +2930,7 @@ inline void NoteServiceErrand(BotGoals& goals, QuestOrder const& order, FailedAt
     {
         if (!(order.services & Goals::ErrandBit(kind)))
             continue;
-        Active const errand = ServiceErrand(order.serviceEntry, purpose);
+        Active const errand = ServiceErrand(goals, order.serviceEntry, purpose);
         if (StopGave(purpose, goals.facts))
             FailureBook::Success(goals.failures, ErrandSubject(errand));
         else
@@ -3053,7 +3069,7 @@ inline void DropWaitingServices(BotGoals& goals, ErrandAt const& at, std::vector
                       auto const need = std::find_if(SERVICE_NEEDS.begin(), SERVICE_NEEDS.end(),
                                                      [&](auto const& each) { return each.first == place.Kind; });
                       return need != SERVICE_NEEDS.end() &&
-                             ErrandWaits(goals, ServiceErrand(place.Entry, need->second), at);
+                             ErrandWaits(goals, ServiceErrand(goals, place.Entry, need->second), at);
                   });
 }
 

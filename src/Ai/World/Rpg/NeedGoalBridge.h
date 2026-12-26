@@ -39,15 +39,16 @@ struct NeedInputs
 {
     std::uint64_t reserveCopper{0};  // unscaled: the goal model scales it by thrift as the needs rules do
     std::uint64_t shortfallCopper{0};
-    std::uint64_t marketKept{0};  // Goals::Situation::bagKept (UpkeepNeeds::MarketKept)
-    std::string shortKind;        // the largest unpaid part's kind word (Upkeep::KindWord): NeedShort's src
-    std::string shortText;        // "12g 0s 0c short for journeyman riding"
-    OwnNeed training;             // TrainingLevel pressing
-    OwnNeed riding;               // RidingErrandDue
-    OwnNeed pet;                  // PetErrandDue
-    StockMask stockWanted{0};     // NQ32: Goals::Situation::stockWanted
-    bool trainingWanted{false};   // NQ32: TrainingLevel wanted
-    UpkeepNeeds::Lesson lesson;   // planner-9 PR2: Goals::Situation::lesson
+    std::uint64_t marketKept{0};     // Goals::Situation::bagKept (UpkeepNeeds::MarketKept)
+    std::string shortKind;           // the largest unpaid part's kind word (Upkeep::KindWord): NeedShort's src
+    std::string shortText;           // "12g 0s 0c short for journeyman riding"
+    OwnNeed training;                // TrainingLevel pressing
+    OwnNeed riding;                  // RidingErrandDue
+    OwnNeed pet;                     // PetErrandDue
+    StockMask stockWanted{0};        // NQ32: Goals::Situation::stockWanted
+    bool trainingWanted{false};      // NQ32: TrainingLevel wanted
+    UpkeepNeeds::Lesson lesson;      // planner-9 PR2: Goals::Situation::lesson
+    std::uint32_t ridingTrainer{0};  // Goals::Situation::ridingTrainer
 };
 
 struct ReservePart
@@ -102,7 +103,10 @@ inline NeedInputs InputsOf(UpkeepNeeds::NeedList const& list)
             UpkeepNeeds::TrainingLevel(need) >= WorldTravel::NeedLevel::Pressing && !inputs.training.due)
             inputs.training = {true, need.trainer, {}};
         else if (UpkeepNeeds::RidingErrandDue(need) && !inputs.riding.due)
+        {
             inputs.riding = {true, need.trainer ? need.trainer : need.vendor, {}};
+            inputs.ridingTrainer = need.trainer;
+        }
         else if (UpkeepNeeds::PetErrandDue(need) && !inputs.pet.due)
             inputs.pet = {true, need.beast, need.beastAt};
         // NQ32: wanted training rides on a trainer at hand (Goals::Situation::trainingWanted)
@@ -172,6 +176,7 @@ inline void Fill(Goals::Situation& situation, NeedInputs const& inputs)
     situation.stockWanted = inputs.stockWanted;
     situation.trainingWanted = inputs.trainingWanted;
     situation.lesson = inputs.lesson;
+    situation.ridingTrainer = inputs.ridingTrainer;
     // The walk and its safety are the map thread's (OwnStop)
     auto const own = [](Goals::OwnStop& stop, OwnNeed const& need)
     {
