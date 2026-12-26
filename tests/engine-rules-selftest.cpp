@@ -197,6 +197,22 @@ void TestChosenNotBegun()
     Check(!with([](Facts& f) { f.cast.state = CastState::Running; }), "chosen: a channel under way no");
     Check(!with([](Facts& f) { f.readyMs = 4999; }), "chosen: on its long way up or told to wait no");
     Check(with([](Facts& f) { f.readyMs = 5000; }), "chosen: 5 s within its reach yes");
+
+    // AX7d1: the bot stands within its reach and holds a neighbour first until 5,000 ms; asked every second
+    std::uint32_t readySince = 0;
+    std::uint32_t firstYes = 0;
+    for (std::uint32_t now = 1000; now <= 20000 && !firstYes; now += 1000)
+    {
+        readySince = ReadySince(readySince, now, false, true, now <= 5000);
+        if (with([&](Facts& f) { f.victimStillMs = now, f.readyMs = now - readySince; }))
+            firstYes = now;
+        if (now == 5000)
+            Check(!firstYes, "chosen: a hold pending for 5,000 ms no");
+    }
+    Check(firstYes == 10000, "chosen: 5 s after the hold is no more pending yes");
+    Check(ReadySince(7, 9, false, true, false) == 7 && ReadySince(7, 9, true, true, false) == 9 &&
+              ReadySince(7, 9, false, false, false) == 9,
+          "ready: not while told to wait nor out of its reach");
 }
 
 // AX.4: a creature nobody fights yet is let go when its way is still closed at BEGIN_MS

@@ -22,7 +22,7 @@ inline constexpr auto AssassinationRows = spec::Rows(
     SurviveRows, InterruptRows,
     // Move: Stealth first, then the stealth set's Sprint and Cheap Shot, the Sap on a creature that would join
     // (KC.209), the openers at high energy, Sprint on the approach, the openers by position
-    FormRows, StealthMoveRows, spec::Opener("sap"), spec::Opener("garrote").When(spec::PowerAtLeast(60)),
+    FormRows, HoldFirstRows, StealthMoveRows, spec::Opener("sap"), spec::Opener("garrote").When(spec::PowerAtLeast(60)),
     spec::Opener("ambush"), SprintRow, PositionalOpenerRows,
     // Flight (awareness AS12b): the move tools, the racials, the hold rows (Blind, Gouge: KC.203), the hinders
     FleeMoveRows, race::RaceRows, HoldRows, FleeHinderRows,

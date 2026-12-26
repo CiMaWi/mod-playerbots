@@ -100,6 +100,7 @@ public:
         creators["melee"] = &ActionContext::melee;
         creators["reach spell"] = &ActionContext::ReachSpell;
         creators["reach melee"] = &ActionContext::ReachMelee;
+        creators["reach hold target"] = [](PlayerbotAI* botAI) { return new ReachHoldTargetAction(botAI); };
         creators["reach party member to heal"] = &ActionContext::reach_party_member_to_heal;
         creators["reach party member to resurrect"] = &ActionContext::reach_party_member_to_resurrect;
         creators["flee"] = &ActionContext::flee;

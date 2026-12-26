@@ -86,6 +86,7 @@
                 "src/Ai/Base/Table",
                 "src/Ai/World/Rpg",
                 "src/Bot",
+                "src/Bot/Engine",
                 "src/Bot/Engine/Table",
                 "src/Mgr/Travel"
             ],
@@ -1152,6 +1153,14 @@
                 "src/Bot/Engine"
             ],
             "success": "pet-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "hold-first-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness",
+                "src/Bot/Engine"
+            ],
+            "success": "hold-first: \\d+ passed, 0 failed"
         },
         {
             "file": "control-rules-selftest.cpp",

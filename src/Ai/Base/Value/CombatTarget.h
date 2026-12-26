@@ -11,6 +11,7 @@
 
 #include "EngineRules.h"
 
+class Aura;
 class Player;
 class PlayerbotAI;
 class SpellInfo;
@@ -91,7 +92,7 @@ Cause InvalidCause(PlayerbotAI* botAI, Unit* target);
 // quest executor's choice (an ordered unit is the predicate's to except)
 bool Marked(PlayerbotAI* botAI, Unit const* unit);
 // The bot leaves a unit it cannot reach (KE2e), until either has moved, the unit reaches it or the time ends. place:
-// the reason of its row (`engine mark`), "leave" or "clock"
+// the reason of its row (`engine mark`), "leave" or "clock"; "hold": the neighbour to hold first has no way to it
 void LeaveUnreached(PlayerbotAI* botAI, Unit* unit, char const* place);
 // The leave-combat hook: LeaveUnreached for the creature whose reach mark made the core's clock end the fight
 void NoteClockEnd(PlayerbotAI* botAI);
@@ -121,6 +122,8 @@ struct ControlOn
 // The one test of a held enemy (CF.148 (1)): the hold's `controlled` and relieve's read its time left, the danger's
 // sample (NearUnit::held) its presence
 ControlOn ReadControl(Unit* unit);
+// Hex on the unit (KC.74), null for none; a unit without a transform aura costs one empty list
+Aura const* CappedHoldOn(Unit const* unit);
 // The control clause (CF.88, I-C8): banished; or held by a control damage breaks while the attackers scan found a free
 // enemy (AttackersValue::FreeEnemy) and the master did not order the unit. The predicate and the picks' seam
 // (GatherStrategyTargetExclusions) ask it, so no pick offers the door a unit it refuses (I-C9)

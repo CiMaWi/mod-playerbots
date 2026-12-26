@@ -77,4 +77,13 @@ private:
     Value<uint8>* patientHealth = nullptr;
 };
 
+// awareness-5 AX7d2: the creature the bot promised to hold before the fight, while that hold is still to come
+class HoldTargetValue : public UnitCalculatedValue
+{
+public:
+    HoldTargetValue(PlayerbotAI* botAI) : UnitCalculatedValue(botAI, "hold target") {}
+
+    Unit* Calculate() override;
+};
+
 #endif

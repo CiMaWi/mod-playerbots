@@ -5,6 +5,7 @@
  */
 
 #include "ReachTargetActions.h"
+#include "Awareness.h"
 #include "CombatRecord.h"
 #include "BotMotion.h"
 #include "Event.h"
@@ -275,6 +276,42 @@ bool CastReachTargetSpellAction::isUseful()
 ReachSpellAction::ReachSpellAction(PlayerbotAI* botAI)
     : ReachTargetAction(botAI, "reach spell", botAI->GetRange("spell"))
 {
+}
+
+ReachHoldTargetAction::ReachHoldTargetAction(PlayerbotAI* botAI)
+    : ReachTargetAction(botAI, "reach hold target", botAI->GetRange("spell"))
+{
+    permission = false;
+}
+
+bool ReachHoldTargetAction::isUseful()
+{
+    // The bot stops inside the range, not on its rim
+    constexpr float marginYards = 2.0f;
+    distance = std::max(Awareness::HoldToCome(botAI).reach - marginYards, 0.0f);
+    return ReachTargetAction::isUseful();
+}
+
+bool ReachHoldTargetAction::Execute(Event event)
+{
+    // The turn stays here also when no move was ordered: any lower row would begin the fight without the hold
+    if (ReachTargetAction::Execute(event))
+        return true;
+    switch (refusal)
+    {
+        case Refusal::Map:
+        case Refusal::Range:
+        case Refusal::Mesh:
+        case Refusal::NoLos:
+        case Refusal::Passenger:
+        case Refusal::NoHeight:
+        case Refusal::Here:
+            Awareness::HoldFoundNoWay(botAI);
+            break;
+        default:  // a passing one: the bot cannot move now, or its last move still runs
+            break;
+    }
+    return true;
 }
 
 ReachPartyMemberToHealAction::ReachPartyMemberToHealAction(PlayerbotAI* botAI)

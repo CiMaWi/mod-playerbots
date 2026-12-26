@@ -392,7 +392,7 @@ struct Facts
     bool victimCreature = false;      // a creature
     bool victimMarked = false;        // a creature that evades every attack now (its reach mark or its evade state)
     std::uint32_t victimStillMs = 0;  // since the measured unit's pick or its health's last fall
-    std::uint32_t readyMs = 0;        // since the bot could begin: within its spell reach, with no order to wait
+    std::uint32_t readyMs = 0;        // since the bot could begin (ReadySince)
     bool pulls = false;               // a pull is under way
     bool victimFought = false;        // the measured unit fights somebody, or its health fell since its pick
     bool wayClosed = false;           // the bot stands on its way to the unit's reach and gets no nearer
@@ -499,6 +499,14 @@ inline bool AnyFightable(Facts const& facts)
 inline bool FightInProgress(Facts const& facts)
 {
     return facts.engineInCombat && facts.victim && !facts.victimMarked && facts.victimStillMs < VICTIM_MS;
+}
+
+// The moment since which the bot could begin its chosen fight: within its spell reach, with no order to wait and no
+// neighbour to hold first (HoldFirstRules::State::Pending, awareness-5 AX7d1); while one of them fails it is now
+constexpr std::uint32_t ReadySince(std::uint32_t sinceMs, std::uint32_t nowMs, bool toldToWait, bool inReach,
+                                   bool holdPending)
+{
+    return toldToWait || !inReach || holdPending ? nowMs : sinceMs;
 }
 
 // A chosen fight that did not begin (AX.4): a creature is chosen, the bot could begin BEGIN_MS ago, and no blow fell

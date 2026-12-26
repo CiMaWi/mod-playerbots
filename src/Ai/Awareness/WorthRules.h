@@ -442,7 +442,7 @@ constexpr char const* Word(Acting acting)
 
 // AT5a: the engine's signs that an enemy cannot act (Awareness::StatesOf), one bit each: the fleeing unit state and
 // the generators of fear, timed flight and running for help; a stun or confusion (state or aura), a fear aura, and a
-// melee creature rooted out of the bot's reach
+// melee creature rooted out of the bot's reach; AX7c: Hex, a transform that pacifies and silences
 enum class EnemyState : std::uint8_t
 {
     Fleeing,
@@ -453,6 +453,7 @@ enum class EnemyState : std::uint8_t
     Confused,
     Feared,
     RootedAway,
+    Hexed,
     Count
 };
 
@@ -481,6 +482,8 @@ constexpr char const* Word(EnemyState state)
             return "feared";
         case EnemyState::RootedAway:
             return "rooted-away";
+        case EnemyState::Hexed:
+            return "hexed";
         default:
             return "?";
     }
@@ -490,7 +493,8 @@ constexpr char const* Word(EnemyState state)
 constexpr Acting ActingOf(std::uint16_t states)
 {
     std::uint16_t const held = StateBit(EnemyState::Stunned) | StateBit(EnemyState::Confused) |
-                               StateBit(EnemyState::Feared) | StateBit(EnemyState::RootedAway);
+                               StateBit(EnemyState::Feared) | StateBit(EnemyState::RootedAway) |
+                               StateBit(EnemyState::Hexed);
     if (states & held)
         return Acting::Held;
     return states ? Acting::Flees : Acting::Acts;
@@ -575,8 +579,9 @@ inline std::uint32_t Price(PricedUnit const* units, std::size_t count)
     return static_cast<std::uint32_t>(std::lround(std::sqrt(PriceSquared(units, count))));
 }
 
-// A side's price on the picture (`target`): the picture knows no unit's state, so every unit acts
-inline std::uint32_t PriceOf(Picture const& picture, UnitList const& list)
+// A side's price on the picture (`target`): the picture knows no unit's state, so every unit acts but the one the
+// bot would hold first (AX7c, `heldSlot`; NOT_IN_PICTURE: none)
+inline std::uint32_t PriceOf(Picture const& picture, UnitList const& list, std::int16_t heldSlot = NOT_IN_PICTURE)
 {
     std::array<PricedUnit, PICTURE_SIZE> units{};
     std::size_t count = 0;
@@ -586,7 +591,10 @@ inline std::uint32_t PriceOf(Picture const& picture, UnitList const& list)
         if (ref == THE_BOT)
             units[count++] = PricedOf(picture.self.worth, 0, SidePct(picture.self));
         else if (ref >= 0 && ref < picture.count)
-            units[count++] = PricedOf(picture.units[ref]);
+        {
+            units[count] = PricedOf(picture.units[ref]);
+            units[count++].acts = ref != heldSlot;
+        }
     }
     return Price(units.data(), count);
 }

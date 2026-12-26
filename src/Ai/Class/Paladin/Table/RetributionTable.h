@@ -28,7 +28,7 @@ inline constexpr auto RetributionSealRows =
 
 inline constexpr auto RetributionRows = spec::Rows(
     // Survive, Dispel, Interrupt
-    SurviveRows, CureRows, FreedomRows, InterruptRows,
+    SurviveRows, CureRows, FreedomRows, InterruptRows, HoldFirstRows,
     // Flight (awareness AS12b): the move tools and the racials
     FleeMoveRows, race::RaceRows,
     // Heal: the party's protection, then the bot's own heal

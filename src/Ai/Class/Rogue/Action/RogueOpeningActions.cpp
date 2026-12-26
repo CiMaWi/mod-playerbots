@@ -6,6 +6,7 @@
 
 #include "RogueOpeningActions.h"
 
+#include "Awareness.h"
 #include "Playerbots.h"
 #include "RogueSapRules.h"
 #include "SpellInfo.h"
@@ -19,6 +20,11 @@ Unit* SapTargetValue::Calculate()
     SpellInfo const* spell = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
     if (!target || !spell)
         return nullptr;
+
+    // The neighbour the bot promised to hold first (awareness-5 AX7d3), before the nearest one that joins
+    if (std::uint64_t const guid = Awareness::PromisedHold(botAI, spellId))
+        if (Unit* const promised = botAI->GetUnit(ObjectGuid(guid)))
+            return promised;
 
     float const assistRadius = sWorld->getFloatConfig(CONFIG_CREATURE_FAMILY_ASSISTANCE_RADIUS);
     Unit* pick = nullptr;

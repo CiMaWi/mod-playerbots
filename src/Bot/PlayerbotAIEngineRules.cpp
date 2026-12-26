@@ -240,8 +240,9 @@ void PlayerbotAI::AskEngineRules()
         facts.victimMarked = victim->IsCreature() && victim->ToCreature()->IsEvadingAttacks();
         facts.victimStillMs = getMSTimeDiff(engineVictimFallMs, nowMs);
         // A long approach is no fight that fails to begin: its clock starts within the spell reach
-        if (WaitForAttackStrategy::ShouldWait(this) || !bot->IsWithinCombatRange(victim, GetRange("spell")))
-            engineReadyMs = nowMs;
+        engineReadyMs =
+            EngineRules::ReadySince(engineReadyMs, nowMs, WaitForAttackStrategy::ShouldWait(this),
+                                    bot->IsWithinCombatRange(victim, GetRange("spell")), Awareness::HoldPending(this));
         facts.readyMs = getMSTimeDiff(engineReadyMs, nowMs);
         facts.pulls = Steering::Pulls(this);
         facts.victimFought = engineMemory.victimFell || victim->GetVictim();

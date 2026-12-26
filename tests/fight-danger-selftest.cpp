@@ -510,6 +510,25 @@ void Players()
               after.burstS == after.liveS,
           "creatures: the player facts change nothing");
 }
+
+// awareness-5 AX7a: the measured loss knows who has hit already, `expected` also a fighter just come
+void SecondComes()
+{
+    NearUnit const equal = Wounded(100.0f);
+    FightDanger const two = FightDangerOf(Losing({equal, equal}, 100.0f, 2.5f));
+    Check(Near(two.danger, 0.265f, 0.005f), "second comes: measured at 1/40 a second, danger stays under 0.4");
+    Check(Near(two.expected, 0.59f, 0.005f), "second comes: expected reads the two, 0.59");
+    Check(two.groupDanger == two.danger, "second comes: alone the group's value is still the measured own");
+
+    NearUnit const lesser = Wounded(100.0f, LEVEL - 3);
+    FightDanger const weak = FightDangerOf(Losing({lesser, lesser}, 100.0f, 2.5f));
+    Check(weak.expected > 0.0f && weak.expected < 0.4f, "second comes: two of three levels less stay under 0.4");
+
+    FightDanger const unmeasured = FightDangerOf(Fight(1, {equal, equal}));
+    Check(unmeasured.expected == unmeasured.danger, "second comes: without a measured loss expected is danger");
+    Check(FightDangerOf(Losing({}, 100.0f, 2.5f)).expected == 0.0f, "second comes: no enemy, nothing expected");
+    Check(FightDangerOf(Losing({equal}, 0.0f, 2.5f)).expected == 0.0f, "second comes: no health, nothing expected");
+}
 }  // namespace
 
 int main()
@@ -519,6 +538,7 @@ int main()
     Group();
     Monotone();
     Burst();
+    SecondComes();
     Search(20261218u, 100000u);
     std::cout << "fight-danger: " << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;

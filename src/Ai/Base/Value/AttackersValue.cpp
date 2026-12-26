@@ -6,10 +6,12 @@
 
 #include "AttackersValue.h"
 
+#include "Awareness.h"
 #include "CellImpl.h"
 #include "CombatTarget.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "HoldFirstRules.h"
 #include "NewRpgInfo.h"
 #include "NewRpgSoughtTarget.h"
 #include "Playerbots.h"
@@ -98,7 +100,12 @@ bool AttackersValue::FreeEnemy(PlayerbotAI* botAI)
     if (!value)
         return false;
     value->Get();
-    return value->freeEnemy;
+    if (value->freeEnemy)
+        return true;
+    Unit* const target = Awareness::PromisedTarget(botAI);
+    bool const targetFree = target && EngineRules::FreeOfControl(CombatTarget::BreakableControl(botAI, target),
+                                                                 target->HasUnitState(UNIT_STATE_ISOLATED));
+    return HoldFirstRules::FreeEnemy(false, target != nullptr, targetFree);
 }
 
 namespace

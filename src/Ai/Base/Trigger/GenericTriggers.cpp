@@ -116,12 +116,24 @@ bool PetAttackTrigger::IsActive()
         facts.weakUntouched = untouched && PetRules::Weak(static_cast<float>(target->GetHealth()), swing);
         return PetRules::Orders(facts);
     };
-    // The units' own state first: the control reading (an aura, then the group's claims) only when it decides
+    // The units' own state first: the promise and the control reading (an aura, then the group's claims) only when they
+    // decide
     if (std::none_of(bot->m_Controlled.begin(), bot->m_Controlled.end(), due))
+        return false;
+    facts.holdPending = Awareness::HoldPending(botAI);
+    if (!PetRules::Orders(facts))
         return false;
     bool const held = CombatTarget::BreakableControl(botAI, target);
     sent = PetRules::StillSent(sent, targetGuid, petGuid, held);
     return !held && !sent.target;
+}
+
+bool HoldFirstTrigger::IsActive() { return Awareness::HoldToCome(botAI).within; }
+
+bool HoldOutOfReachTrigger::IsActive()
+{
+    Awareness::FirstHold const hold = Awareness::HoldToCome(botAI);
+    return hold.unit && !hold.within;
 }
 
 bool PetAutocastTrigger::IsActive()
