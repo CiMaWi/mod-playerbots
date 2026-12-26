@@ -245,6 +245,7 @@ struct Store
         std::uint32_t line = 0;
         std::uint32_t rowMs = 0;
         std::uint32_t count = 0;
+        Raw raw = Raw::Move;
     };
     HeldBack heldBack;
     // FP4 (CF13f): the reach triggers' and actions' sight of a unit, one ray per unit per SIGHT_RECHECK_MS (Sees)

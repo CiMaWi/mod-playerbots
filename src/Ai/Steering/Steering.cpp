@@ -6370,19 +6370,33 @@ static void HeldBackRow(Player* bot, Store& store, Raw raw, std::source_location
     constexpr std::uint32_t ROW_MS = 1000;
     std::uint32_t const now = getMSTime();
     Store::HeldBack& held = store.heldBack;
+    auto const write = [bot, &held]
+    {
+        std::string_view const path = held.file;
+        std::size_t const slash = path.find_last_of("/\\");
+        bool const encounter =
+            path.find("Dungeon") != std::string_view::npos || path.find("Raid") != std::string_view::npos;
+        std::string const text =
+            Acore::StringFormat("held {} {}:{}", encounter ? "encounter" : "other",
+                                path.substr(slash == std::string_view::npos ? 0 : slash + 1), held.line);
+        EventLog::Emit(bot, EventLog::EventType::Motion, text.c_str(), static_cast<std::uint32_t>(held.raw),
+                       held.count);
+        held.count = 0;
+    };
     bool const same = held.file == caller.file_name() && held.line == caller.line();
+    if (!same)
+    {
+        // What the last caller was refused since its row is its own
+        if (held.count)
+            write();
+        held = {caller.file_name(), caller.line(), 0, 0, raw};
+    }
+    held.raw = raw;
     ++held.count;
     if (same && getMSTimeDiff(held.rowMs, now) < ROW_MS)
         return;
-    std::string_view const path = caller.file_name();
-    std::size_t const slash = path.find_last_of("/\\");
-    bool const encounter =
-        path.find("Dungeon") != std::string_view::npos || path.find("Raid") != std::string_view::npos;
-    std::string const text =
-        Acore::StringFormat("held {} {}:{}", encounter ? "encounter" : "other",
-                            path.substr(slash == std::string_view::npos ? 0 : slash + 1), caller.line());
-    EventLog::Emit(bot, EventLog::EventType::Motion, text.c_str(), static_cast<std::uint32_t>(raw), held.count);
-    held = {caller.file_name(), caller.line(), now, 0};
+    held.rowMs = now;
+    write();
 }
 
 bool Refuses(PlayerbotAI* botAI, Raw raw, std::string_view name, std::source_location caller)

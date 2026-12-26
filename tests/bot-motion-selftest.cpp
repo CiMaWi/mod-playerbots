@@ -719,6 +719,19 @@ void FightByHand()
         Fight fight;
         fight.Path(30.0f, 30.0f);
         fight.Step();
+        fight.door.engine.splineRuns = false;
+        fight.Step();
+        std::uint32_t const rooted = fight.door.nowMs;
+        fight.Step();
+        fight.door.engine.EndActive();
+        fight.Step();
+        Check(fight.door.record.end == End::EndedShort && fight.kept.pauseMs == rooted,
+              "a path that a root stopped pauses from the root's begin, not its end");
+    }
+    {
+        Fight fight;
+        fight.Path(30.0f, 30.0f);
+        fight.Step();
         fight.OtherStop();
         std::uint32_t const at = fight.door.nowMs;
         Check(fight.kept.pauseMs == at, "an action's stop of a bot that moves pauses");
@@ -917,7 +930,8 @@ constexpr char const* MUTANTS[] = {"identity by the spline id alone",
                                    "an action's launch pauses nothing",
                                    "a stop of a standing bot pauses",
                                    "an older launch takes a pause back",
-                                   "each look starts another's clock anew"};
+                                   "each look starts another's clock anew",
+                                   "a path that a root stopped pauses when the root is over"};
 static_assert(std::size(MUTANTS) + 1 == static_cast<std::size_t>(BM::Mutant::Count), "a name for each wrong rule");
 }  // namespace
 

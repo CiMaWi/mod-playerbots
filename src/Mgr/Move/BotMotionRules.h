@@ -71,6 +71,7 @@ enum class Mutant : std::uint8_t
     StandingStopPauses,
     PauseGoesBack,
     ClockPerOrder,
+    EndPausesLate,
     Count
 };
 
@@ -432,6 +433,8 @@ struct FightLook
     std::uint32_t otherSinceMs = 0;
     std::uint32_t askedMs = 0;  // an action asked while the bot stood: a move, or a stop with nothing to stop
     std::uint32_t pauseMs = 0;
+    std::uint32_t stillLaunch = 0;  // the order that walks no more, and since when (0: it walks)
+    std::uint32_t stillMs = 0;
 };
 
 inline bool LayerMoves(Moves const& now) { return now.runs && now.own && now.record.asked.owner == Owner::Layer; }
@@ -501,6 +504,14 @@ inline void TakeMoves(FightLook& kept, Moves const& now, std::uint32_t nowMs)
 {
     TakeLaunch(kept, now);
 
+    // A root or a stun ends the walk at once, but the core keeps the order until it is over: the pause runs from where
+    // the walk ended, else the bot would wait a second more after each of them
+    if (now.walks || kept.stillLaunch != now.record.launch)
+        kept.stillMs = 0;
+    kept.stillLaunch = now.record.launch;
+    if (!now.walks && !kept.stillMs)
+        kept.stillMs = std::max<std::uint32_t>(nowMs, 1);
+
     // An end is taken once: the layer's order, or the path, that somebody else stopped
     MoveRecord const& r = now.record;
     if ((r.end == End::Stopped || r.end == End::EndedShort) &&
@@ -511,7 +522,7 @@ inline void TakeMoves(FightLook& kept, Moves const& now, std::uint32_t nowMs)
         bool const byOther = r.end == End::Stopped ? r.stopOwner != Owner::Layer || Wrong(Mutant::LayerStopPauses)
                                                    : !r.wayDone || Wrong(Mutant::ShortWayPauses);
         if (ours && byOther)
-            Pause(kept, nowMs);
+            Pause(kept, kept.stillMs && !Wrong(Mutant::EndPausesLate) ? kept.stillMs : nowMs);
     }
 
     kept.path = PathMoves(kept, now);
