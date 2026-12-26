@@ -394,10 +394,12 @@ struct Facts
     std::uint32_t victimStillMs = 0;  // since the measured unit's pick or its health's last fall
     std::uint32_t readyMs = 0;        // since the bot could begin: within its spell reach, with no order to wait
     bool pulls = false;               // a pull is under way
+    bool victimFought = false;        // the measured unit fights somebody, or its health fell since its pick
+    bool wayClosed = false;           // the bot stands on its way to the unit's reach and gets no nearer
     bool stealthed = false;
 };
 
-// The bot's memory between asks; the rule alone writes it
+// The bot's memory between asks; the rule alone writes it, but for victimFell
 struct Memory
 {
     bool unfightable = false;  // attackers, none fightable, since unfightableSinceMs (T)
@@ -413,6 +415,7 @@ struct Memory
     bool stall = false;          // the flag on, the engine out of combat, unheld, open world, since stallSinceMs
     std::uint64_t stallSinceMs = 0;
     bool stallWritten = false;  // the stall row of this stretch
+    bool victimFell = false;    // the measured unit's health fell since its pick (kept by the ask, for victimFought)
 };
 
 enum class Step : std::uint8_t
@@ -446,6 +449,7 @@ struct Decision
     bool leave = false;               // step 5: the leave (else the wait)
     Refusal refusal = Refusal::None;  // the reason of a wait or a leave: the unit's refusal
     Held held = Held::None;           // the reason of a held row
+    bool wayClosed = false;           // the reason of a drop: no way to an unfought unit (else no progress)
     int unit = NO_UNIT;               // index into Facts::attackers, or VICTIM
     std::uint64_t valueMs = 0;        // ms since T (wait, leave), ms left (casts), ms still (drop)
 };
@@ -504,6 +508,14 @@ inline bool ChosenNotBegun(Facts const& facts)
     return facts.engineInCombat && !facts.flag && facts.victim && facts.victimCreature && facts.held == Held::None &&
            !facts.pulls && !facts.stealthed && facts.cast.state == CastState::None && facts.victimStillMs >= BEGIN_MS &&
            facts.readyMs >= BEGIN_MS;
+}
+
+// A chosen creature nobody fights yet, whose way is still closed at BEGIN_MS (AX.4): it is let go, as no walk up can
+// begin that fight. One that fights somebody keeps step 6's VICTIM_MS
+inline bool ChosenOutOfWay(Facts const& facts)
+{
+    return facts.engineInCombat && facts.victim && facts.victimCreature && !facts.victimFought && facts.wayClosed &&
+           !facts.pulls && facts.cast.state == CastState::None && facts.victimStillMs >= BEGIN_MS;
 }
 
 // Step 5's leave condition, in one place: a lasting refusal among the attackers from T + UNFIGHTABLE_MS, whatever
@@ -638,9 +650,12 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
         return decision;
     }
 
-    // Step 6: a measured creature whose health has not fallen for VICTIM_MS (I3); the act marks it (I5)
-    if (facts.victim && facts.victimCreature && facts.victimStillMs >= VICTIM_MS)
+    // Step 6: a measured creature whose health has not fallen for VICTIM_MS (I3), or one not fought yet whose way is
+    // closed; the act marks it (I5)
+    bool const outOfWay = ChosenOutOfWay(facts);
+    if (outOfWay || (facts.victim && facts.victimCreature && facts.victimStillMs >= VICTIM_MS))
     {
+        decision.wayClosed = outOfWay;
         decision.step = Step::Drop;
         decision.act = Act::Drop;
         decision.row = true;

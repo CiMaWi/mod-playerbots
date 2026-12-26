@@ -199,6 +199,37 @@ void TestChosenNotBegun()
     Check(with([](Facts& f) { f.readyMs = 5000; }), "chosen: 5 s within its reach yes");
 }
 
+// AX.4: a creature nobody fights yet is let go when its way is still closed at BEGIN_MS
+void TestChosenOutOfWay()
+{
+    Facts chosen;
+    chosen.engineInCombat = true;
+    chosen.victim = true;
+    chosen.victimCreature = true;
+    chosen.wayClosed = true;
+    chosen.victimStillMs = 5000;
+    auto const drops = [&chosen](auto change)
+    {
+        Memory memory;
+        Facts facts = chosen;
+        change(facts);
+        Decision const d = Next(facts, memory, 0);
+        return d.act == Act::Drop && d.unit == VICTIM && d.row && d.wayClosed;
+    };
+    Check(drops([](Facts&) {}), "way closed: let go at 5,000 ms");
+    Check(drops([](Facts& f) { f.flag = true; }), "way closed: in combat with another too");
+    Check(drops([](Facts& f) { f.victimStillMs = VICTIM_MS; }), "way closed: past 30 s the reason stays");
+    Check(!drops([](Facts& f) { f.victimStillMs = 4999; }), "way closed: 4,999 ms no");
+    Check(!drops([](Facts& f) { f.wayClosed = false; }), "way closed: a free way no");
+    Check(!drops([](Facts& f) { f.victimFought = true; }), "way closed: a creature somebody fights no");
+    Check(!drops([](Facts& f) { f.victimCreature = false; }), "way closed: a player no");
+    Check(!drops([](Facts& f) { f.pulls = true; }), "way closed: a pull no");
+    Check(!drops([](Facts& f) { f.cast.state = CastState::Preparing; }), "way closed: a cast under way no");
+    Check(!drops([](Facts& f) { f.engineInCombat = false; }), "way closed: out of the combat engine no");
+    Check(!drops([](Facts& f) { f.instanced = true; }), "way closed: open world only");
+    Check(!drops([](Facts& f) { f.held = Held::Order; }), "way closed: a held bot no");
+}
+
 void Cases()
 {
     // Judge: the predicate first, then the reach mark on the victim (CF.101), then the rule's own tests
@@ -1532,6 +1563,7 @@ int main()
 {
     Cases();
     TestChosenNotBegun();
+    TestChosenOutOfWay();
     ControlCases();
     Search();
     Alternation();

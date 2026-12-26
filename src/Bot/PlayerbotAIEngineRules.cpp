@@ -226,7 +226,10 @@ void PlayerbotAI::AskEngineRules()
         engineVictim.Clear();
     else
     {
-        if (victim->GetGUID() != engineVictim || victim->GetHealth() < engineVictimHealth)
+        bool const picked = victim->GetGUID() != engineVictim;
+        bool const fell = !picked && victim->GetHealth() < engineVictimHealth;
+        engineMemory.victimFell = fell || (engineMemory.victimFell && !picked);
+        if (picked || fell)
         {
             engineVictim = victim->GetGUID();
             engineVictimFallMs = nowMs;
@@ -241,6 +244,8 @@ void PlayerbotAI::AskEngineRules()
             engineReadyMs = nowMs;
         facts.readyMs = getMSTimeDiff(engineReadyMs, nowMs);
         facts.pulls = Steering::Pulls(this);
+        facts.victimFought = engineMemory.victimFell || victim->GetVictim();
+        facts.wayClosed = Steering::WayClosed(this);
         facts.stealthed = bot->HasStealthAura();
     }
     chosenNotBegun = EngineRules::ChosenNotBegun(facts) ? victim->GetGUID() : ObjectGuid::Empty;
@@ -321,7 +326,7 @@ void PlayerbotAI::AskEngineRules()
                 value = unit ? facts.attackers[decision.unit].distance : 0.0f;
                 break;
             case EngineRules::Step::Drop:
-                reason = "no_progress";
+                reason = decision.wayClosed ? "way_closed" : "no_progress";
                 // which unit (CF.113): 1 the bot's victim, 2 the engine's target the core refuses, 3 one it does not
                 alternatives.Add({"measure", measure == EngineRules::Measure::Victim    ? 1.0f
                                              : victim->ToCreature()->IsEvadingAttacks() ? 2.0f
