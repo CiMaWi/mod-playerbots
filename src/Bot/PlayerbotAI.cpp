@@ -150,6 +150,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StallLog.h"
+#include "Steering.h"
 #include "SteeringStore.h"
 #include "TacticHooks.h"
 #include "TeamRead.h"
@@ -2044,7 +2045,12 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
             {
                 bot->m_movementInfo.RemoveMovementFlag(MOVEMENTFLAG_MASK_MOVING_FLY);
                 bot->m_movementInfo.AddMovementFlag(MOVEMENTFLAG_ROOT);
+                // A root or a stun during a spell's arc (a knockback): the stop leaves the bot in the air, where a
+                // server-run player hangs with nothing to bring it down. It falls to the floor under it
+                bool const thrown = Steering::Carried(bot) && !bot->movespline->Finalized();
                 bot->StopMoving();
+                if (thrown)
+                    CheckMountStateAction::FallToFloor(bot, "root");
             }
             else
                 bot->m_movementInfo.RemoveMovementFlag(MOVEMENTFLAG_ROOT);
