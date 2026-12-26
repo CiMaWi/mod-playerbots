@@ -452,7 +452,6 @@ inline void CheckUnspentAuction(Checker& checker)
     UnspentRecord record;
     record.auction = AuctionLeft(20, true, false);
     UnspentNow now = NowAt(0);
-    now.gainKnown = true;
     now.stockGain = 4000;
     checker.Check(CountedOffer(record, now, {0, 4000, 0}).stockGain == 0 && record.auction.heldSettled,
                   "a held lot: the first check after the visit reads the stock and offers none of it");
@@ -474,7 +473,6 @@ inline void CheckUnspentAuction(Checker& checker)
     UnspentRecord leveled = record;
     UnspentNow up = NowAt(0);
     up.level = 21;
-    up.gainKnown = true;
     up.stockGain = 4000;
     checker.Check(CountedOffer(leveled, up, {0, 4000, 0}).stockGain == 4000 && !leveled.auction.held,
                   "another level: the stock is offered and the record ends");

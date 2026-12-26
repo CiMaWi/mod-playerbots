@@ -46,7 +46,8 @@
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
-                "src/Ai/Awareness"
+                "src/Ai/Awareness",
+                "src/Ai/Item"
             ],
             "args": [
                 "{repo}"
@@ -87,7 +88,8 @@
             "file": "bank-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
-                "src/Bot"
+                "src/Bot",
+                "src/Ai/Item"
             ],
             "success": "BANK selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },
@@ -1564,6 +1566,7 @@
         {
             "file": "hand-in-room-selftest.cpp",
             "includes": [
+                "src/Ai/Item",
                 "src/Ai/World/Rpg"
             ],
             "success": "\\d+ passed, 0 failed"

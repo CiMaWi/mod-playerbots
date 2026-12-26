@@ -83,7 +83,6 @@ inline constexpr BotRow BotRows[] = {
     {BotRowDb::Playerbots, "playerbots_guild_mount_gift", "guid", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_guild_order", "asker", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_guild_order", "crafter", false, BotRowOwner::Playerbots},
-    {BotRowDb::Playerbots, "playerbots_guild_tasks", "owner", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_custom_strategy", "owner", false, BotRowOwner::Playerbots},
 };
 // clang-format on

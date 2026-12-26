@@ -950,6 +950,8 @@ void Rewards()
     Check(PickReward({{1, 4.0f, 1}, {2, 3.0f, 900}}) == 1, "a higher score beats a higher price");
     Check(PickReward({{1, 0.0f, 7}, {3, 0.0f, 7}}) == 1, "a full tie: the first");
     Check(PickReward({}) == 0, "none admitted: the first reward");
+    Check(PickReward({{0, 4.0f, 9, 20}, {1, 0.0f, 1, 300}}) == 1, "no upgrade: the best outlet beats the score");
+    Check(PickReward({{0, 0.0f, 9, 300}, {1, 4.0f, 1, 300}}) == 1, "equal worth: the higher score");
 }
 
 void Capabilities(Marker const& marked)
