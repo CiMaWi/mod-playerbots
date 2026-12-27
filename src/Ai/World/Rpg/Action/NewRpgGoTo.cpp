@@ -204,8 +204,9 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
         answer.way = TravelWalk::StepAnswer{};
         answer.way.result = result;
         answer.way.type = type & ~uint32(PATHFIND_SHORT_OF_REGION);
-        answer.way.lake = path.GetCornerSearch().shore != 0;
-        answer.way.points = TravelWalk::WayPoints(path.GetPath(), path.GetCornerSearch().shore);
+        uint32 const lakeEnd = Acore::PathStretches::LakeEnd(path.GetStretches());
+        answer.way.lake = lakeEnd != 0;
+        answer.way.points = TravelWalk::WayPoints(path.GetPath(), lakeEnd);
         answer.way.why = TravelWalk::SearchWhy(answer.way.type, path.GetSearchStatus());
         // the end's height is where the bot will stand (the way's points are put on the ground), which may lie off the
         // mesh's floor the search chose (a surface under it, pathing PA155); a search that did not run keeps the end's
