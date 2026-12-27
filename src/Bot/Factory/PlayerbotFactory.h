@@ -241,6 +241,7 @@ private:
     void SetRandomSkill(uint16 id);
     void ClearSpells();
     void ClearSkills();
+    void RestoreTalents();
     void InitTalents(uint32 specNo);
     static void LearnCapLink(Player* bot, uint32 specNo);
     static uint32 SpecNoOfTree(Player* bot);
