@@ -148,6 +148,9 @@ public:
     // (step GroupPurposeRules::ALL_IN_STEP, which the once-a-second pass sets); RUN_STEP, saved and published, once.
     // False when the asker's party is not all in
     bool NoteRunStarted(uint32 asker);
+    // World thread (mod-dungeon-clear, dungeons-4 WJ25): the driver resumed the asker's run after a server stop,
+    // `elapsedSeconds` into it: the deadline is what the run had left (ResumedDeadline), saved and published
+    void NoteRunResumed(uint32 asker, uint32 elapsedSeconds);
     // World thread (groups-3 GC14, mod-dungeon-clear): the driver of the dungeon party of `group` cannot go on by
     // itself (a refused start, a door it cannot open): the party's speaker says so to its person. The caller calls it
     // once per occasion; nothing without a person
@@ -156,6 +159,12 @@ public:
     // row's stored end) as a run end does: held until no bot member stands in a dungeon, at the latest
     // Playerbots.Assembly.DungeonLeaveSeconds. False without a purpose or with an end already held
     bool HoldRunEnd(uint32 asker, GroupPurposeRules::EndReason reason);
+    // World thread (the dungeon driver, dungeons-4 WJ23b): the start of the asker's all-in party was refused with
+    // `word`. A lasting word ends the party (StartEnds): the `start_refused` row, the members inside walk out and the
+    // purpose is held until all are out, then ends failed. True: the word is news
+    bool NoteStartRefused(uint32 asker, GroupPurposeRules::StartWord word);
+    // World thread: the purpose is held for its end; no run of it starts any more
+    bool EndHeld(uint32 asker) const { return _heldEnds.count(asker) != 0; }
     // World thread (dungeons WD9c): the first pass's check of the stored purposes' groups ran (a purpose whose group
     // did not survive the restart has ended); the dungeon runs' restore starts after it
     bool GroupsChecked() const { return !_checkGroups; }
@@ -220,6 +229,9 @@ public:
     void NotePersonArrived(Player* player);
     // Any thread: no way leads the member into its dungeon (its trip's answer); queue only. It stays outside
     void QueueNoWay(uint32 group, uint32 member);
+    // Any thread (dungeons-4 WJ16b): the core refused the member for good at its dungeon's door; queue only
+    // (GroupPurposeRules::DoorRefusalMove)
+    void QueueDoorRefused(uint32 group, uint32 member);
     // The bot's own thread (groups-3 GC12): the finder asks the bot for its role in a group with a person, where the
     // world thread answers for all its bots at once (AnswerRoleCheck); queue only. False: the bot answers itself
     bool QueueRoleCheck(Player* bot);
@@ -251,6 +263,7 @@ private:
         RunFailed,
         PersonArrived,  // groups-3 GC9: a company's person stands in an instance
         NoWay,          // groups-3 GC9: no way leads the member into its dungeon
+        DoorRefused,    // dungeons-4 WJ16b: the member's lasting refusal at the door
         RoleCheck,      // groups-3 GC12: the finder asks the group's bots for their roles
         ReadyOpened,    // groups-3 GC13: a person opened a ready check
         ReadyAnswer     // groups-3 GC13: a member's answer to it (map: 1 ready)
@@ -380,8 +393,12 @@ private:
     // not stored, a restart joins again); EndPurpose drops an asker's entry
     std::unordered_map<uint32, uint32> _finderJoins;
     // Dungeons-2 WE5: when each set-out party was first seen set out (game seconds, by asker), the entry bound's
-    // start; a restart starts it again; dropped at all in and by EndPurpose
+    // start (DungeonCompanyRules::EntryMoveOf moves it on); a restart starts it again; dropped at the run's start
+    // and by EndPurpose
     std::unordered_map<uint32, uint32> _setOutAt;
+    // Dungeons-4 WJ23b: the last refused start of an all-in party, by asker; a restart starts empty, dropped at the
+    // run's start and by EndPurpose
+    std::unordered_map<uint32, GroupPurposeRules::StartRefusal> _startRefusals;
     // Groups-3 GC9: the dungeon purposes with a person, by group; set at the change that makes one (a restart: at the
     // first pass), dropped when the last person leaves and at the purpose's end
     std::unordered_map<uint32, PersonParty> _personParties;

@@ -11,6 +11,7 @@
 
 #include "Creature.h"
 #include "DBCStores.h"
+#include "DruidAiObjectContext.h"
 #include "ErrandRules.h"
 #include "EventLog.h"
 #include "NewRpgErrandInternal.h"
@@ -73,6 +74,7 @@ void TrainAtTrainer(PlayerbotAI* botAI, Creature* creature)
         float const discount = bot->GetReputationPriceDiscount(creature);
         buy = UpkeepNeeds::TrainingPurchase(*list, taught, snapshot.level, need.funded, discount);
         std::vector<std::size_t> waiting = buy.positions;
+        bool const playedCat = druid::PlaysCat(bot);
         for (bool progress = true; progress && !waiting.empty();)
         {
             progress = false;
@@ -97,6 +99,10 @@ void TrainAtTrainer(PlayerbotAI* botAI, Creature* creature)
                 it = waiting.erase(it);
             }
         }
+        // Cat Form or Thick Hide learned here moves a feral druid between cat and bear: its strategies follow at once,
+        // so whoever takes it as tank by its build reads the same answer (dungeons-4 WJ23a)
+        if (druid::PlaysCat(bot) != playedCat)
+            botAI->ResetStrategies();
     }
 
     uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;

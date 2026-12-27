@@ -486,14 +486,14 @@ void NeedsText()
         char const* name;
     };
     std::array<Case, 6> const cases = {{
-        {RoleBit(Role::Tank), "12345 h15-21,d15-21,d15-21,d15-21", "a tank asker"},
-        {RoleBit(Role::Healer), "12345 t15-21,d15-21,d15-21,d15-21", "a healer asker"},
-        {RoleBit(Role::Damage), "12345 t15-21,h15-21,d15-21,d15-21", "a damage asker"},
+        {RoleBit(Role::Tank), "123456 h15-21,d15-21,d15-21,d15-21", "a tank asker"},
+        {RoleBit(Role::Healer), "123456 t15-21,d15-21,d15-21,d15-21", "a healer asker"},
+        {RoleBit(Role::Damage), "123456 t15-21,h15-21,d15-21,d15-21", "a damage asker"},
         {static_cast<std::uint8_t>(RoleBit(Role::Tank) | RoleBit(Role::Healer) | RoleBit(Role::Damage)),
-         "12345 h15-21,d15-21,d15-21,d15-21", "a tank, healer and damage spec fills the tank"},
-        {static_cast<std::uint8_t>(RoleBit(Role::Healer) | RoleBit(Role::Damage)), "12345 t15-21,d15-21,d15-21,d15-21",
+         "123456 h15-21,d15-21,d15-21,d15-21", "a tank, healer and damage spec fills the tank"},
+        {static_cast<std::uint8_t>(RoleBit(Role::Healer) | RoleBit(Role::Damage)), "123456 t15-21,d15-21,d15-21,d15-21",
          "a healer and damage spec fills the healer"},
-        {0, "12345 t15-21,h15-21,d15-21,d15-21", "no role given: damage"},
+        {0, "123456 t15-21,h15-21,d15-21,d15-21", "no role given: damage"},
     }};
     for (Case const& entry : cases)
     {
@@ -536,16 +536,18 @@ void PartyNeeds()
         char const* name;
     };
     std::vector<Case> const cases = {
-        {{tank, damage, damage}, "12345 h15-21,d15-21", "a tank and two damage dealers: a healer and a damage dealer"},
-        {{damage, healer}, "12345 t15-21,d15-21,d15-21", "a damage dealer and a healer: a tank and two damage dealers"},
-        {{tank, tank, healer}, "12345 d15-21,d15-21", "a second tank deals damage: two damage dealers"},
-        {{healer, healer, healer, damage}, "12345 t15-21", "surplus healers deal damage: the tank"},
+        {{tank, damage, damage}, "123456 h15-21,d15-21", "a tank and two damage dealers: a healer and a damage dealer"},
+        {{damage, healer},
+         "123456 t15-21,d15-21,d15-21",
+         "a damage dealer and a healer: a tank and two damage dealers"},
+        {{tank, tank, healer}, "123456 d15-21,d15-21", "a second tank deals damage: two damage dealers"},
+        {{healer, healer, healer, damage}, "123456 t15-21", "surplus healers deal damage: the tank"},
         {{static_cast<std::uint8_t>(tank | healer), healer},
-         "12345 d15-21,d15-21,d15-21",
+         "123456 d15-21,d15-21,d15-21",
          "a tank and healer spec tanks"},
         {{damage, damage, damage, damage}, "none", "four damage dealers leave no seat"},
         {{tank, healer, damage, damage, damage}, "none", "a full party asks for nothing"},
-        {{}, "12345 t15-21,h15-21,d15-21,d15-21,d15-21", "no member: the whole party"},
+        {{}, "123456 t15-21,h15-21,d15-21,d15-21,d15-21", "no member: the whole party"},
     };
     for (Case const& entry : cases)
     {

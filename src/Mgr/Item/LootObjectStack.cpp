@@ -68,6 +68,17 @@ bool NoFailure(std::string_view reason)
 {
     return reason == "combat" || reason == "death" || reason == "owner" || reason == "clear";
 }
+
+// Same map as the bot, so its loot may be read here (dungeons-4 WJ7b)
+LootInteraction::CorpseLook LookAt(Player const* bot, Creature const* corpse)
+{
+    auto const rolled = [](LootItem const& item) { return item.is_blocked && !item.is_looted; };
+    Loot const& loot = corpse->loot;
+    return {.Death = corpse->GetRespawnTime(),
+            .Waits = (loot.roundRobinPlayer && loot.roundRobinPlayer != bot->GetGUID()) ||
+                     std::ranges::any_of(loot.items, rolled) || std::ranges::any_of(loot.quest_items, rolled),
+            .Skinnable = corpse->HasUnitFlag(UNIT_FLAG_SKINNABLE)};
+}
 }  // namespace
 
 LootTarget::LootTarget(ObjectGuid guid) : guid(guid), asOfTime(GetEpochTime().count()) {}
@@ -647,12 +658,12 @@ bool LootObjectStack::LootOpened(ObjectGuid guid)
 }
 
 void LootObjectStack::CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored, bool leftForRoom, bool keepsEmpty,
-                                       bool nothing, bool refused, bool again)
+                                       bool nothing, bool refused, bool again, bool rolling)
 {
     LootInteraction::CompleteResponse(
         _interaction, guid.GetRawValue(), gold, stored, guid.IsGameObject() || keepsEmpty, leftForRoom, nothing,
         refused, again, getMSTime(), LootInteraction::HoldMs(urand(0, LootInteraction::HoldSpreadMs), stored),
-        [&] { DeferLoot(guid, "open"); }, [&] { LeaveLoot(guid, stored); }, [&] { LeaveEmptyLoot(guid); },
+        [&] { DeferLoot(guid, "open"); }, [&] { LeaveLoot(guid, stored); }, [&] { LeaveEmptyLoot(guid, rolling); },
         [&] { Remove(guid); }, [&] { QueueLootRelease(bot, guid); });
 }
 
@@ -809,7 +820,7 @@ void LootObjectStack::LeaveLoot(ObjectGuid guid, uint32 stored)
     availableLoot.insert(target);
 }
 
-void LootObjectStack::LeaveEmptyLoot(ObjectGuid guid)
+void LootObjectStack::LeaveEmptyLoot(ObjectGuid guid, bool rolling)
 {
     LootTarget target(guid);
     LootTargetList::iterator itr = availableLoot.find(guid);
@@ -820,7 +831,17 @@ void LootObjectStack::LeaveEmptyLoot(ObjectGuid guid)
     }
 
     target.asOfTime = GetEpochTime().count();
-    target.left.LeaveEmpty();
+    Creature const* const corpse = guid.IsGameObject() ? nullptr : ObjectAccessor::GetCreature(*bot, guid);
+    if (corpse)
+    {
+        // The window is older than the corpse's state now: a roll it showed may have ended since, which is one more
+        // look
+        LootInteraction::CorpseLook look = LookAt(bot, corpse);
+        look.Waits |= rolling;
+        target.left.LeaveCorpse(look);
+    }
+    else
+        target.left.LeaveEmpty();
     availableLoot.insert(target);
 }
 
@@ -832,7 +853,15 @@ bool LootObjectStack::CanAttemptLoot(ObjectGuid guid) const
 bool LootObjectStack::WasLeft(ObjectGuid guid) const
 {
     LootTargetList::const_iterator itr = availableLoot.find(guid);
-    return itr != availableLoot.end() && itr->left.Left;
+    return itr != availableLoot.end() && Marked(*itr);
+}
+
+bool LootObjectStack::Marked(LootTarget const& target) const
+{
+    if (!target.left.Left || !target.left.Corpse)
+        return target.left.Left;
+    Creature const* const corpse = ObjectAccessor::GetCreature(*bot, target.guid);
+    return !corpse || target.left.StandsOn(LookAt(bot, corpse));
 }
 
 float LootObjectStack::Reach(ObjectGuid guid) const
@@ -894,7 +923,7 @@ bool LootObjectStack::IsDeferred(ObjectGuid guid) const
     // The bag scan runs only for a target left for room
     if (!itr->left.Left)
         return false;
-    return itr->left.Empty || itr->left.Blocks(WorldTravel::FreeGeneralSlots(bot));
+    return itr->left.Empty ? Marked(*itr) : itr->left.Blocks(WorldTravel::FreeGeneralSlots(bot));
 }
 
 LootObject LootObjectStack::GetLoot(float maxDistance) { return GetNearest(maxDistance); }
@@ -929,6 +958,15 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
         {
             i = availableLoot.erase(i);
             continue;
+        }
+
+        // A corpse's mark that ended (LeftForRoom::StandsOn) leaves an ordinary target
+        if (i->left.Corpse && !Marked(*i))
+        {
+            LootTarget target = *i;
+            target.left = {};
+            target.asOfTime = GetEpochTime().count();
+            i = availableLoot.insert(availableLoot.erase(i), target);
         }
 
         GameObject const* const object = i->left.Empty ? worldObj->ToGameObject() : nullptr;

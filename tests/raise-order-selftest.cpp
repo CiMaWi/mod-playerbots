@@ -42,6 +42,42 @@ int main()
     Check(Rank(false, true, false, false, false) == Rank(false, false, false, false, false),
           "out of a fight raising in a fight counts for nothing");
 
+    // WJ20a, a party of five in a fight: every set of dead roles (bit 1 tank, 2 healer, 4 damage dealer)
+    using RaiseOrderRules::FightRank;
+    using RaiseOrderRules::NO_RAISE;
+    for (int dead = 1; dead < 8; ++dead)
+    {
+        bool const tankAlive = !(dead & 1);
+        bool const healerAlive = !(dead & 2);
+        int pick = 0;
+        int lowest = 0;
+        for (int role : {1, 2, 4})
+        {
+            if (!(dead & role))
+                continue;
+            int const rank = FightRank(false, role == 1, role == 2, tankAlive, healerAlive);
+            if (rank != NO_RAISE && (!pick || rank < lowest))
+            {
+                pick = role;
+                lowest = rank;
+            }
+        }
+        int const expected = dead & 2 ? 2 : dead & 1 ? 1 : 0;
+        Check(pick == expected, "in a fight of five: the healer, else the tank, else the damage dealer is left");
+    }
+    Check(FightRank(false, false, false, false, true) != NO_RAISE &&
+              FightRank(false, false, false, true, false) != NO_RAISE,
+          "a damage dealer is raised while the tank or the healer is not alive (and not to be raised itself)");
+    Check(FightRank(false, false, false, true, true) == NO_RAISE, "tank and healer alive: Rebirth is kept");
+    Check(FightRank(true, false, false, true, true) < FightRank(false, false, true, false, false),
+          "the master first here too");
+
+    using RaiseOrderRules::FightNearlyOver;
+    Check(FightNearlyOver(1, RaiseOrderRules::LAST_ATTACKER_PCT - 1.0f), "one attacker nearly dead: nearly over");
+    Check(!FightNearlyOver(1, RaiseOrderRules::LAST_ATTACKER_PCT), "one attacker with health left: not over");
+    Check(!FightNearlyOver(2, 1.0f), "two attackers: not over");
+    Check(!FightNearlyOver(0, 0.0f), "no attacker known: not judged over");
+
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
