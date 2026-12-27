@@ -2277,6 +2277,15 @@ std::uint32_t ShutInSelftest(std::vector<std::string>& failures)
     TravelRoute::RefuseLink(closed, graph.IndexOfId(12), graph.IndexOfId(13));
     TravelRoute::Result const own = search(closed);
     check(!own.ok && !own.linkOpensMs && !TravelRoute::ShutIn(own), "the search's own closures are no refused link");
+
+    // Awareness-6 AY4: creatures noted on both ways out shut the bot in as refused links do, until the first note ends
+    TravelRoute::Request noted = request;
+    noted.blocked = {{1, 0, STEP * 8.5f, 0.0f, 0.0f, STEP / 4.0f, 5.0f, 2000},
+                     {2, 0, STEP * 12.5f, 0.0f, 0.0f, STEP / 4.0f, 5.0f, 1000}};
+    TravelRoute::Result const walled = search(noted);
+    check(
+        !walled.ok && TravelRoute::ShutIn(walled) && walled.linkOpensMs == 1000 + BlockedWay::NOTE_MS,
+        "both ways out noted: shut in, until the first note ends (" + std::to_string(walled.expandedNodes) + " nodes)");
     return checks;
 }
 

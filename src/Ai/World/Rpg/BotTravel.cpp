@@ -6,9 +6,11 @@
 
 #include "BotTravel.h"
 
+#include "Awareness.h"
 #include "BattlegroundSA.h"
 #include "BotTravelInternal.h"
 #include "CheckMountStateAction.h"
+#include "CombatTarget.h"
 #include "EventLog.h"
 #include "GameObject.h"
 #include "Log.h"
@@ -20,6 +22,7 @@
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
+#include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -34,6 +37,7 @@
 #include "TravelLifecycle.h"
 #include "TravelProgress.h"
 #include "TravelTransportGeometry.h"
+#include "WayRoundRules.h"
 #include "WorldLog.h"
 #include "WorldTravelConfig.h"
 
@@ -411,12 +415,71 @@ void BotTravel::NoteBlocked(std::vector<BlockedWay::Spot> const& spots)
         BlockedWay::Note(blocked, spot, now);
 }
 
-std::vector<BlockedWay::Spot> BotTravel::BlockedSpots() const
+BlockedWay::Sight BotTravel::SightOf(BlockedWay::Spot const& spot)
 {
-    // Nothing attacks a ghost: what shut the living bot's way shuts no way of its trip
+    BlockedWay::Sight sight;
+    if (spot.mapId != bot->GetMapId())
+    {
+        sight.maybeThere = true;
+        return sight;
+    }
+    sight.sightYards = WayRoundRules::Numbers{}.sightYards;
+    sight.placeYards =
+        WayRoundRules::Yards({spot.x, spot.y, spot.z}, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()});
+    // Read anew for each note and copied out: a judgement below can make the picture again
+    AwarenessRules::Picture const& picture = Awareness::Look(botAI);
+    sight.maybeThere = !AwarenessRules::HoldsEveryone(picture);
+    for (std::uint8_t i = 0; i < picture.count; ++i)
+    {
+        AwarenessRules::Seen const& unit = picture.units[i];
+        if (unit.guid != spot.id)
+            continue;
+        sight.maybeThere = true;
+        sight.seen = unit.known == AwarenessRules::Known::Seen && unit.inSight;
+        sight.x = unit.x;
+        sight.y = unit.y;
+        sight.z = unit.z;
+        break;
+    }
+    // No far look decides anything: the unit is read only for one in the picture or where the walk's sight reaches it
+    Unit* const creature = ObjectAccessor::GetUnit(*bot, ObjectGuid(spot.id));
+    if (sight.seen)
+    {
+        // An immune bot (a test's `nofight`) is ignored by creatures: nothing tells it that it can beat one
+        if (bot->IsImmuneToNPC())
+            return sight;
+        // As the walk judges its circles (MarkCircles)
+        bool const refused = creature && CombatTarget::Marked(botAI, creature);
+        AwarenessRules::TargetAnswer const answer =
+            Awareness::JudgeTarget(botAI, spot.id, refused ? Awareness::PullAsk::None : Awareness::PullAsk::Kept);
+        sight.beatable = !refused && (answer.take || (answer.planned && answer.pull));
+    }
+    else if (creature && !creature->IsAlive())
+    {
+        float const yards =
+            WayRoundRules::Yards({creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ()},
+                                 {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()});
+        sight.dead = yards - spot.radius < sight.sightYards && bot->IsWithinLOSInMap(creature);
+    }
+    else if (!sight.maybeThere && sight.placeYards - spot.radius < sight.sightYards)
+        sight.placeInSight = bot->IsWithinLOS(spot.x, spot.y, spot.z);
+    return sight;
+}
+
+std::vector<BlockedWay::Spot> BotTravel::BlockedSpots()
+{
+    // Nothing attacks a ghost: what shut the living bot's way shuts no way of its trip, and its eyes change no note
     if (HoldsGhostTrip())
         return {};
-    return BlockedWay::Live(blocked, getMSTime());
+    uint32 const now = getMSTime();
+    if (BlockedWay::Live(blocked, now).empty())
+        return {};
+    if (bot->IsInWorld())
+    {
+        Awareness::AskedBy const asked(Awareness::Asker::Walk);
+        BlockedWay::Reconsider(blocked, [this](BlockedWay::Spot const& spot) { return SightOf(spot); });
+    }
+    return BlockedWay::Live(blocked, now);
 }
 
 bool BotTravel::NoteShutIn(WorldTravel::SightPoint const& spot, uint32 opensMs)

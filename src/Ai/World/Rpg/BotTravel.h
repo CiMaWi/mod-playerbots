@@ -120,7 +120,8 @@ public:
     // AV5a: what shut a walk's way, noted by the trip at the walk's give-up; read by the route request and the way
     // round
     void NoteBlocked(std::vector<BlockedWay::Spot> const& spots);
-    std::vector<BlockedWay::Spot> BlockedSpots() const;
+    // Awareness-6 AY4: the notes are first set right by what the bot sees now (BlockedWay::Seen)
+    std::vector<BlockedWay::Spot> BlockedSpots();
     // A rescue moved the bot off a spot no route started at (pathing-2 PB13b)
     void ForgetStart(WorldTravel::SightPoint const& spot) { FailedAttempts::ForgetStart(failures, spot); }
     // Its one writer, at the typed end of a leg, a trip or GoTo's local piece: the cause word's row picks the entry;
@@ -139,6 +140,7 @@ public:
     ObjectGuid& BoundToldTarget() { return boundToldTarget; }
 
 private:
+    BlockedWay::Sight SightOf(BlockedWay::Spot const& spot);
     friend class LootObjectStack;  // the one writer of activeLootInteraction and completedLootInteractions
     friend struct RpgStatusCore;   // the one that begins and ends the held trip
 

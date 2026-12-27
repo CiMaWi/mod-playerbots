@@ -359,6 +359,15 @@ inline void RefuseFlying(Request& request) { RefuseWay(request, FailedAttempts::
 
 inline Point RefusedPoint(WorldTravel::SightPoint const& at) { return {at.MapId, at.X, at.Y, at.Z}; }
 
+// The earlier of two times of getMSTime(), wrap-safe; none counts for nothing
+constexpr std::optional<std::uint32_t> Earlier(std::optional<std::uint32_t> const& a,
+                                               std::optional<std::uint32_t> const& b)
+{
+    if (!a || !b)
+        return a ? a : b;
+    return static_cast<std::int32_t>(*a - *b) <= 0 ? a : b;
+}
+
 // A request's refused entries as the search reads them, built once per search (GraphSearch)
 struct Refusals
 {
@@ -379,14 +388,21 @@ struct Refusals
     // within PLACE_YARDS. A spot the bot stood at off the mesh is GoTo's (no trip starts there)
     std::vector<Point> places;
     std::vector<BlockedWay::Spot> blocked;  // Request::blocked
+    // When the first of the notes that shut a walk or link of this search ends (awareness-6 AY4): as a refused link's
+    // opensMs, it goes into the result's linkOpensMs
+    mutable std::optional<std::uint32_t> notesOpenMs;
 
     bool Shuts(Point const& from, Point const& to) const
     {
+        bool shut = false;
         for (BlockedWay::Spot const& spot : blocked)
             if (from.mapId == to.mapId &&
                 BlockedWay::Passes(spot, from.mapId, from.x, from.y, from.z, to.x, to.y, to.z))
-                return true;
-        return false;
+            {
+                notesOpenMs = Earlier(notesOpenMs, spot.notedMs + BlockedWay::NOTE_MS);
+                shut = true;
+            }
+        return shut;
     }
     // A graph walk link along its stored points
     bool ShutsLink(TravelGraph const& graph, TravelGraphLink const& link) const
@@ -558,15 +574,6 @@ struct Result
     float flightMicros{0.0f};
     float roundabout{0.0f};  // SearchWithoutRoundabout: the dropped stone way's seconds; 0 = Search's own answer
 };
-
-// The earlier of two times of getMSTime(), wrap-safe; none counts for nothing
-constexpr std::optional<std::uint32_t> Earlier(std::optional<std::uint32_t> const& a,
-                                               std::optional<std::uint32_t> const& b)
-{
-    if (!a || !b)
-        return a ? a : b;
-    return static_cast<std::int32_t>(*a - *b) <= 0 ? a : b;
-}
 
 // Planner-8 PQ14: a search without a route that ended within this many nodes, all its tries together, never left the
 // bot's surroundings; one whose goal is the trouble visits thousands
@@ -1086,11 +1093,13 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     if (startNodes.empty() && !direct)
     {
         result.failure = Failure::NoStartNode;
+        result.linkOpensMs = refusals.notesOpenMs;
         return result;
     }
     if (!costs && goalNodes.empty() && !direct)
     {
         result.failure = Failure::NoGoalNode;
+        result.linkOpensMs = refusals.notesOpenMs;
         return result;
     }
 
@@ -1441,6 +1450,7 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
             flyFrom(vertex);
     }
 
+    result.linkOpensMs = Earlier(result.linkOpensMs, refusals.notesOpenMs);
     if (costs)
     {
         // The start's side of the retry (led): a trip from there fails its first try too, whatever its goal beyond
