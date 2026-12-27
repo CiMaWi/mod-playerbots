@@ -20,6 +20,7 @@
 #include "BotEvents.h"
 #include "CombatRecord.h"
 #include "Creature.h"
+#include "CreatureFacts.h"
 #include "GearLevelRules.h"
 #include "Group.h"
 #include "MotionMaster.h"
@@ -81,7 +82,6 @@ extern std::atomic<std::uint64_t> fillMicros;
 std::uint16_t StatesOf(Player* bot, Unit* unit);
 std::size_t SideIndex(Side side);
 Rank RankOf(Creature const* creature);
-bool CastsByClass(std::uint8_t playerClass);
 Motion MotionOf(Unit const* unit, bool byGenerator, MovementGeneratorType generator);
 void RouteAhead(Creature* creature, Movement::MoveSpline const* spline, AwarenessRules::Seen& seen);
 Unit* CastsAt(Player* bot, Unit* unit);
@@ -188,7 +188,7 @@ struct Worker
         {
             Seen probe;
             probe.guid = unit->GetGUID().GetRawValue();
-            probe.side = SideOf(unit, unit->IsHostileTo(bot));
+            probe.side = SideOf(bot, unit, unit->IsHostileTo(bot));
             probe.x = unit->GetPositionX();
             probe.y = unit->GetPositionY();
             if (AwarenessRules::LeavesOut(store.picture, probe))
@@ -198,18 +198,6 @@ struct Worker
             }
         }
         AwarenessRules::Admit(store.picture, Describe(unit, creature));
-    }
-
-    Side SideOf(Unit* unit, bool hostile) const
-    {
-        if (hostile)
-            return Side::Enemy;
-        if (unit->IsFriendlyTo(bot))
-            return Side::Ally;
-        // A neutral unit is an enemy while it fights the bot's side
-        Unit* victim = unit->GetVictim();
-        bool const fightsOurs = unit->IsInCombat() && victim && (victim == bot || victim->IsFriendlyTo(bot));
-        return fightsOurs ? Side::Enemy : Side::Neither;
     }
 
     Seen Describe(Unit* unit, Creature* creature) const
@@ -234,7 +222,7 @@ struct Worker
 
         Unit* victim = unit->GetVictim();
         bool const hostile = unit->IsHostileTo(bot);
-        seen.side = SideOf(unit, hostile);
+        seen.side = SideOf(bot, unit, hostile);
         if (seen.side == Side::Ally)
         {
             if (player)
@@ -265,31 +253,23 @@ struct Worker
                 seen.rank, kind->rank == CREATURE_ELITE_ELITE || kind->rank == CREATURE_ELITE_RAREELITE,
                 kind->ModHealth);
         }
-        // AS28 (S1): a creature by the engine's range mode, learned once per kind; a player by class, a pet by its mana
-        seen.casts = player             ? CastsByClass(seen.playerClass)
-                     : creature && !pet ? CastingOf(creature).casts
-                                        : unit->GetMaxPower(POWER_MANA) > 0;
+        seen.casts = player ? CastsByClass(seen.playerClass) : FightsFromRange(unit, pet ? nullptr : creature);
         seen.creatureType = unit->GetCreatureType();
         seen.healthPct = unit->GetHealthPct();
         seen.x = unit->GetPositionX();
         seen.y = unit->GetPositionY();
         seen.z = unit->GetPositionZ();
-        // A pet follows its owner: its home is where it stands
+        // Where it will be: a creature's spawn (its leash is LeashPoint). A pet follows its owner: where it stands
         Position const& home = creature && !pet ? creature->GetHomePosition() : static_cast<Position const&>(*unit);
         seen.homeX = home.GetPositionX();
         seen.homeY = home.GetPositionY();
         seen.homeZ = home.GetPositionZ();
-        // The engine's proximity aggro (Creature::CanStartAttack): the template's detection range, not the fixed 20
-        // of GetAttackDistance. A civilian and a creature immune to players start no attack on the bot (its first
-        // refusals); an evading creature has the reach it will have at home, `busy` says it evades (AW7)
-        if (creature && !pet && seen.side == Side::Enemy && creature->HasReactState(REACT_AGGRESSIVE) &&
-            !creature->IsCivilian() && !creature->IsImmuneToPC())
-            seen.reachYards = creature->GetAggroRange(bot) + creature->m_CombatDistance;
-        // AT1b (AT.5): the engine's height band (Creature::CanStartAttack: 3 yd and the combat distance between the
-        // two bodies' edges, WorldObject::GetDistanceZ), none for a flyer
-        if (creature && !pet && !creature->CanFly())
-            seen.bandYards =
-                CREATURE_Z_ATTACK_RANGE + creature->m_CombatDistance + creature->GetObjectSize() + bot->GetObjectSize();
+        // An evading creature has the reach it will have at home, `busy` says it evades (AW7). A neutral one that
+        // fights the bot's side has a reach too
+        if (creature && !pet && seen.side == Side::Enemy)
+            seen.reachYards = AggroReach(creature, bot);
+        if (creature && !pet)
+            seen.bandYards = HeightBand(creature, bot);
         // AW54 (§3.9 part 3): a creature that roams about its home (random movement) within its wander distance, at
         // its walking pace (AT1b; RandomMovementGenerator walks)
         if (creature && !pet && creature->GetDefaultMovementType() == RANDOM_MOTION_TYPE)

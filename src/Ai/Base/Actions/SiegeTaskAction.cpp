@@ -6,6 +6,7 @@
 
 #include "SiegeTaskAction.h"
 
+#include "BotMotion.h"
 #include "Player.h"
 #include "Playerbots.h"
 #include "PositionValue.h"
@@ -81,7 +82,7 @@ bool SiegeTaskAction::Click(GameObject* object, uint32 opens)
         return false;
 
     GetOff();
-    bot->StopMoving();
+    BotMotion::ForceStop(botAI, *bot);
     Spell* const spell = new Spell(bot, sSpellMgr->GetSpellInfo(opens), TRIGGERED_NONE);
     spell->m_targets.SetGOTarget(object);
     if (spell->prepare(&spell->m_targets) != SPELL_CAST_OK)

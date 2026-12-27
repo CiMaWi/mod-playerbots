@@ -12,6 +12,7 @@
 #include "GuildBankStore.h"
 #include "ItemUsageValue.h"
 #include "ItemVisitors.h"
+#include "NaturalTurn.h"
 #include "PlayerbotMgr.h"
 #include "PlayerbotSecurity.h"
 #include "PlayerbotTextMgr.h"
@@ -142,7 +143,7 @@ bool TradeStatusAction::Execute(Event event)
     {
         if (!bot->HasInArc(CAST_ANGLE_IN_FRONT, trader, sPlayerbotAIConfig.SightDistance) &&
             !Steering::Refuses(botAI, Steering::Raw::Turn))
-            bot->SetFacingToObject(trader);
+            botAI->Face(TurnGoal::At(trader), TurnSnapSite::Talk);
 
         BeginTrade();
         return true;

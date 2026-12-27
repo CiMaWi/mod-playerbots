@@ -9,6 +9,7 @@
 #include <shared_mutex>
 
 #include "Action.h"
+#include "BotMotionRules.h"
 #include "BotTravel.h"
 #include "BotWatch.h"
 #include "Chat.h"
@@ -138,7 +139,7 @@ void LogCaseHold(Player* bot, uint64 caseId, uint32 nowMs)
     LOG_DEBUG("playerbots",
               "[WorldLog] case {} hold of {}: state {}, in combat {}, check delay {} (last {} ms), spell {} state {}, "
               "last prepare {}, reaction {}; motion {}, moving {}, spline done {}, flying {}, flight aura {}, mounted "
-              "{}, can move {}, z {:.1f}; last move to ({:.1f}, {:.1f}, {:.1f}) {} ms ago, delay {:.0f} ms, priority "
+              "{}, can move {}, z {:.1f}; last move to ({:.1f}, {:.1f}, {:.1f}) {} ms ago, hold {} ms, priority "
               "{}; trip {}; {}",
               caseId, bot->GetName(), static_cast<int>(botAI->GetState()), bot->IsInCombat(),
               botAI->IsActionDurationActive(), botAI->GetLastCheckDelay(), spell ? spell->GetSpellInfo()->Id : 0,
@@ -147,8 +148,8 @@ void LogCaseHold(Player* bot, uint64 caseId, uint32 nowMs)
               bot->movespline->Finalized(), bot->IsFlying(),
               bot->HasIncreaseMountedFlightSpeedAura() || bot->HasFlyAura(), bot->IsMounted(), botAI->CanMove(),
               bot->GetPositionZ(), lastMove.lastMoveToX, lastMove.lastMoveToY, lastMove.lastMoveToZ,
-              lastMove.msTime ? getMSTimeDiff(lastMove.msTime, nowMs) : 0, lastMove.lastdelayTime,
-              static_cast<int>(lastMove.priority), travel, fight);
+              lastMove.msTime ? getMSTimeDiff(lastMove.msTime, nowMs) : 0,
+              BotMotionRules::HoldLeftMs(lastMove.hold, nowMs), static_cast<int>(lastMove.priority), travel, fight);
 }
 
 // The due case as one chunk on the recorder stream (dropped whole and counted when it would pass the queue cap). A case

@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "BotMotion.h"
 #include "Creature.h"
 #include "GameObject.h"
 #include "Item.h"
@@ -33,7 +34,6 @@
 #include "QuestPlaceGate.h"
 #include "QuestUseExecRules.h"
 #include "RpgMemos.h"
-#include "Steering.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "WorldLog.h"
@@ -187,8 +187,8 @@ bool NewRpgBaseAction::CallQuestPerson()
         Item* const item = bot->GetItemByEntry(call.item);
         if (!item)
             continue;
-        if (bot->isMoving() && !Steering::Refuses(botAI))
-            bot->StopMoving();
+        if (bot->isMoving())
+            BotMotion::Stop(botAI, *bot);
         if (bot->IsMounted())
             bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
         ItemUse::UseResult const result = ItemUse::Use(bot, RequestFor(bot, item, lying));

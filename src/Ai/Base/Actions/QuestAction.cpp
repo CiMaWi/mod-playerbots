@@ -10,6 +10,7 @@
 #include "ChatHelper.h"
 #include "Event.h"
 #include "ItemTemplate.h"
+#include "NaturalTurn.h"
 #include "NewRpgHelpers.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
@@ -196,7 +197,7 @@ bool QuestAction::ProcessQuests(WorldObject* questGiver)
 
     if (!bot->HasInArc(CAST_ANGLE_IN_FRONT, questGiver, sPlayerbotAIConfig.SightDistance) &&
         !Steering::Refuses(botAI, Steering::Raw::Turn))
-        bot->SetFacingToObject(questGiver);
+        botAI->Face(TurnGoal::At(questGiver), TurnSnapSite::Talk);
 
     bot->SetTarget(guid);
     bot->PrepareQuestMenu(guid);

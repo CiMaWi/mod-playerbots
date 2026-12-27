@@ -6,6 +6,7 @@
 
 #include "AreaTriggerAction.h"
 
+#include "BotMotion.h"
 #include "Event.h"
 #include "LastMovementValue.h"
 #include "PlayerbotTextMgr.h"
@@ -54,6 +55,10 @@ bool ReachAreaTriggerAction::Execute(Event event)
         /*orientation*/ 0.0f,       // keep current orientation of bot
         /*generatePath*/ true,      // true => terrain path (2d mmap); false => straight spline (3d vmap)
         /*forceDestination*/ false);
+    BotMotionRules::Order order;
+    order.owner = BotMotionRules::Owner::Action;
+    order.place = {at->x, at->y, at->z};
+    BotMotion::NoteLaunch(botAI, *bot, order, getName());
 
     float distance = bot->GetDistance(at->x, at->y, at->z);
     float delay = IN_MILLISECONDS * distance / bot->GetSpeed(MOVE_RUN) + sPlayerbotAIConfig.ReactDelay;

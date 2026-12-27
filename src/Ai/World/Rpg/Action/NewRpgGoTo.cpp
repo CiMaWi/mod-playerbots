@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "Awareness.h"
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "CellImpl.h"
 #include "ChunkPass.h"
@@ -24,6 +25,7 @@
 #include "Log.h"
 #include "Map.h"
 #include "MeshMoveRules.h"
+#include "NaturalTurn.h"
 #include "NewRpgAction.h"
 #include "NewRpgBaseAction.h"
 #include "NewRpgInfo.h"
@@ -710,10 +712,10 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     // On its end the bot turns to its target (pathing PA161), once: then the target lies in the arc
     if (answer == ::GoTo::Answer::There && !bot->HasInArc(StandRules::FACE_DEGREES * StandRules::PI / 180.0f, object))
     {
-        if (bot->isMoving() && !Steering::Refuses(botAI))
-            bot->StopMoving();
+        if (bot->isMoving())
+            BotMotion::Stop(botAI, *bot);
         if (!Steering::Refuses(botAI, Steering::Raw::Turn))
-            bot->SetFacingToObject(object);
+            botAI->Face(TurnGoal::At(object), TurnSnapSite::Arrive);
     }
     return answer;
 }

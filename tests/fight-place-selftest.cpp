@@ -2767,7 +2767,7 @@ void KitePlayed()
 }
 
 // VP2: a way round a wall to the target's place, played with the action's part: where the rule answers Path the action
-// orders the rest of the way, as Steering::FightPathOrdering takes it (PathWaits before the first yard)
+// orders the rest of the way, as Steering::FightPathMoving takes it (PathWaits before the first yard)
 struct Trip
 {
     int enters = 0;  // times the bot came from outside into a keep-out

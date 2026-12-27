@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "AttackersValue.h"
+#include "BotMotion.h"
 #include "CellImpl.h"
 #include "Creature.h"
 #include "GridNotifiers.h"
@@ -238,7 +239,14 @@ void GuardQuestSceneAction::Beside(Creature* giver)
     if (motion->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
         return;
     motion->Clear();
-    motion->MoveFollow(giver, Planner::QuestGuard::BESIDE_YARDS, GetFollowAngle());
+    BotMotionRules::Order follow;
+    follow.word = BotMotionRules::Word::Follow;
+    follow.owner = BotMotionRules::Owner::Action;
+    follow.target = giver->GetGUID().GetRawValue();
+    follow.distance = Planner::QuestGuard::BESIDE_YARDS;
+    follow.angle = GetFollowAngle();
+    motion->MoveFollow(giver, follow.distance, follow.angle);
+    BotMotion::NoteLaunch(botAI, *bot, follow, getName());
 }
 
 bool GuardQuestSceneAction::Lead()
@@ -262,7 +270,7 @@ void GuardQuestSceneAction::Rouse(Creature* giver)
     if (!item || GetMSTimeDiffToNow(scene.rousedAt) < ROUSE_MS)
         return;
     scene.rousedAt = getMSTime();
-    bot->StopMoving();
+    BotMotion::ForceStop(botAI, *bot);
     SpellCastTargets targets;
     targets.SetUnitTarget(giver);
     bot->CastItemUseSpell(item, targets, 0, 0);
@@ -275,9 +283,8 @@ void GuardQuestSceneAction::End(char const* reason, float yards)
     Trace(bot, "scene", reason, GetMSTimeDiffToNow(scene.run.startedAt) / 1000.0f, scene.quest,
           {{"entry", static_cast<float>(scene.giver.GetEntry())}, {"yards", yards}});
     scene = {};
-    MotionMaster* const motion = bot->GetMotionMaster();
-    if (motion->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE && !Steering::Refuses(botAI))
-        motion->Clear();
+    if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
+        BotMotion::Stop(botAI, *bot, BotMotion::Clearing::Orders);
 }
 
 bool GuardQuestSceneAction::Execute(Event /*event*/)
@@ -359,8 +366,8 @@ bool GuardQuestSceneAction::Execute(Event /*event*/)
             return true;
         case Act::Stay:
             // A follower that fell behind is waited for
-            if (seen.follows && bot->isMoving() && !Steering::Refuses(botAI))
-                bot->StopMoving();
+            if (seen.follows && bot->isMoving())
+                BotMotion::Stop(botAI, *bot);
             break;
         case Act::Await:
             break;

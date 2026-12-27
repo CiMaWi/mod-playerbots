@@ -82,7 +82,11 @@ enum class TurnSnapSite : uint8
     UseObject,    // a chest, door or flag it opens
     UseItem,      // an item used on a unit
     Emote,        // an emote answered
-    Guard         // the side a hidden enemy may come from
+    Guard,        // the side a hidden enemy may come from
+    Talk,         // the one it speaks, trades or repairs with
+    Arrive,       // the object its walk ended at
+    Fish,         // the water, before a fishing cast
+    Tame          // the beast, before the taming cast
 };
 
 inline char const* TurnSnapSiteName(TurnSnapSite site)
@@ -111,6 +115,14 @@ inline char const* TurnSnapSiteName(TurnSnapSite site)
             return "emote";
         case TurnSnapSite::Guard:
             return "guard";
+        case TurnSnapSite::Talk:
+            return "talk";
+        case TurnSnapSite::Arrive:
+            return "arrive";
+        case TurnSnapSite::Fish:
+            return "fish";
+        case TurnSnapSite::Tame:
+            return "tame";
         default:
             return "other";
     }

@@ -9,6 +9,7 @@
 #include <algorithm>
 
 #include "Awareness.h"
+#include "BotMotion.h"
 #include "CheckMountStateAction.h"
 #include "CombatRecord.h"
 #include "CombatTarget.h"
@@ -199,11 +200,9 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
     // AU12b: a step the steering layer takes between two casts goes on; "set facing" turns the bot after it
     bool const steps = Steering::StepsBetweenCasts(botAI);
     if (lastMovement.priority < MovementPriority::MOVEMENT_COMBAT && bot->isMoving() && !moveControlled && !steps &&
-        !Steering::Refuses(botAI))
+        BotMotion::Stop(botAI, *bot, BotMotion::Clearing::Active))
     {
         AI_VALUE(LastMovement&, "last movement").clear();
-        bot->GetMotionMaster()->Clear(false);
-        bot->StopMoving();
     }
 
     // G2a: the natural turn where it applies (the swing waits for the core's arc), else the snap

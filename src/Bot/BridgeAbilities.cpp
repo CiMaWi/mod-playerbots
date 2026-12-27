@@ -22,6 +22,7 @@
 #include "AcceptQuestAction.h"
 #include "AssemblyMgr.h"
 #include "AttackAction.h"
+#include "BotMotion.h"
 #include "BridgeDungeonNames.h"
 #include "BridgeGoals.h"
 #include "BridgeItemRule.h"
@@ -451,8 +452,8 @@ Result CastOnce(ActFacts const& act, Refusal& why)
     if (seated)
         bot->SetStandState(UNIT_STAND_STATE_STAND);
 
-    if (bot->isMoving() && !Steering::Refuses(bot))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(act.Ai, *bot);
 
     bool const checked = act.Ai->CanCastSpell(spell->Id, target, true);
     // The ordered cast is no cast of the bot's own AI: a test's nocast bit is off for this call

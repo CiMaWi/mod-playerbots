@@ -586,8 +586,10 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
                 continue;
             Seen const seen = DescribeOne(bot, store, unit);
             fight.player = fight.player || seen.type != UnitType::Creature;
+            Position const leash = LeashPoint(unit);
             fight.units[fight.count++] = AwarenessRules::FightUnit{
-                seen.guid, seen.levelDiff, seen.rank, seen.healthPct, seen.homeX, seen.homeY, seen.x, seen.y};
+                seen.guid, seen.levelDiff, seen.rank, seen.healthPct, leash.GetPositionX(), leash.GetPositionY(),
+                seen.x,    seen.y};
             fight.units[fight.count - 1].healthRaise = seen.healthRaise;
             // AS28 (AS.43): a creature's casting, strike reach and pace for the forecast; a player and a pet as melee
             if (creature && !unit->IsControlledByPlayer())

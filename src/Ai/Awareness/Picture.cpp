@@ -246,12 +246,6 @@ Rank RankOf(Creature const* creature)
     return creature->IsDungeonBoss() ? Rank::Boss : RankOfTemplateRank(creature->GetCreatureTemplate()->rank);
 }
 
-// Tuning value: the classes whose players fight with spells
-bool CastsByClass(std::uint8_t playerClass)
-{
-    return playerClass == CLASS_MAGE || playerClass == CLASS_PRIEST || playerClass == CLASS_WARLOCK;
-}
-
 namespace
 {
 Role RoleOf(Player* bot)

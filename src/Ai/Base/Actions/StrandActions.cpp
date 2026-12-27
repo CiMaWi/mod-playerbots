@@ -7,6 +7,7 @@
 #include "StrandActions.h"
 
 #include "AiObjectContext.h"
+#include "BotMotion.h"
 #include "Player.h"
 #include "Playerbots.h"
 #include "PositionValue.h"
@@ -167,6 +168,11 @@ bool StrandTaskAction::LeaveShip(BattlegroundSA& strand)
     constexpr float up = 8.0f;
     bot->GetTransport()->RemovePassenger(bot, true);
     bot->GetMotionMaster()->MoveJump(nearer.GetPositionX(), nearer.GetPositionY(), nearer.GetPositionZ(), forward, up);
+    BotMotionRules::Order order;
+    order.owner = BotMotionRules::Owner::Action;
+    order.word = BotMotionRules::Word::Jump;
+    order.place = {nearer.GetPositionX(), nearer.GetPositionY(), nearer.GetPositionZ()};
+    BotMotion::NoteLaunch(botAI, *bot, order, getName());
     return true;
 }
 

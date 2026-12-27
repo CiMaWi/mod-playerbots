@@ -311,8 +311,8 @@ struct Facts
     // VP18b: ... but it only steps out for a control: a step back from an enemy begins all the same, and ends that
     bool standYields = false;
     // FP3: another source of the layer holds entries (then everything is as today); a movement that is not the
-    // layer's own runs (OwnOrderRuns false), whether it ends by itself (a point; a follow or chase does not), how long
-    // it has run; how long ago a foreign stop came
+    // layer's own runs (BotMotionRules::OtherMoves), whether it ends by itself (a point; a follow or chase does not),
+    // how long it has run; how long ago other code moved or stopped the bot
     bool otherSource = false;
     bool foreignMoves = false;
     bool foreignEnds = true;

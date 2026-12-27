@@ -7,10 +7,16 @@
 // The door's rules (src/Mgr/Move/BotMotionRules.h) against a small copy of the core's motion master, which numbers each
 // order, reuses the memory of an ended one and launches new splines for a running one. Hand-made cases first, then
 // random streams of orders, stops, turns, foreign moves and fears, in which the copy knows how each order truly ended.
-// Then wrong rules, each caught.
+// Then the fight's step over the record. Its invariant: while no other code moves or stops the bot, an order of the
+// layer or the fight's path is never another's and nothing pauses; an action's move that starts and each stop by other
+// code pause once, from their time; nothing from before the fight pauses. The wait for the last move has an invariant
+// too: an unchanged order given again while it runs launches nothing; a hold keeps every order of its priority or a
+// lower one until its time, across the clock's wrap; else an equal order waits only for a walk that moves. Then wrong
+// rules, each caught.
 
 #define BOT_MOTION_RULES_MUTANTS
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
@@ -64,6 +70,8 @@ struct Engine
     std::uint32_t controlled = 0;
     std::uint32_t spline = 0;
     bool splineRuns = false;
+    std::uint32_t leftMs = 0;
+    bool walks = false;
     Place place;
 
     void Spline()
@@ -120,6 +128,8 @@ struct Door
         look.controlled = engine.controlled;
         look.spline = engine.spline;
         look.splineRuns = engine.splineRuns;
+        look.leftMs = engine.leftMs;
+        look.walks = engine.walks;
         look.place = engine.place;
         look.layer = layer;
         return look;
@@ -157,7 +167,11 @@ struct Door
         watched = watched || BM::ArmsWatch(Word::Turn, Answer::Made);
     }
 
-    End Settle() { return record.end = BM::EndOf(record, Look()); }
+    End Settle()
+    {
+        BM::Settle(record, Look());
+        return record.end;
+    }
 };
 
 Order Walk(float x, MovementPriority priority = NORMAL, Raw kind = Raw::Order)
@@ -241,6 +255,23 @@ void Identity()
     glides.engine.Spline();
     glides.engine.place = glide.place;
     Check(glides.Settle() == End::Arrived, "a bare spline ends with its id");
+
+    glides.engine.place = Place{};
+    glides.Ask(glide);
+    glides.engine.Spline();
+    Check(glides.Settle() == End::Replaced, "another spline that runs took the bare spline's place");
+    glides.engine.EndActive();
+    glides.Ask(glide);
+    glides.engine.Give();
+    glides.engine.splineRuns = false;
+    Check(glides.Settle() == End::Replaced, "an order in the slot took the bare spline's place");
+
+    BM::MoveRecord walked;
+    BM::Note(walked, Walk(30.0f), "walk", Answer::Made, BM::Look{}, BM::Launch{7, 0, 1000});
+    BM::Look there;
+    there.place = Place{30.0f, 0.0f, 0.0f};
+    there.otherMap = true;
+    Check(BM::EndOf(walked, there) == End::EndedShort, "the target's place on another map is not the target");
 }
 
 void Ends()
@@ -354,6 +385,15 @@ void AfterAStop()
     Door lower = door;
     Check(door.Ask(Walk(30.0f, FORCED)) == Answer::Made && door.record.order != first,
           "the same order after a stop is a new one");
+    lower.engine.splineRuns = true;
+    BM::Look look = lower.Look();
+    BM::Settle(lower.record, look);
+    Check(BM::WasStopped(lower.record), "a turn after the stop does not make the order go on");
+    Door again = lower;
+    look.walks = true;
+    BM::Settle(again.record, look);
+    Check(!BM::WasStopped(again.record) && BM::StillRuns(again.record, Walk(30.0f, FORCED), look),
+          "an order that walks again after a stop runs");
     Check(lower.Ask(Walk(9.0f, WANDER)) == Answer::Made, "a stopped order keeps nobody waiting");
 }
 
@@ -479,6 +519,298 @@ void Watch()
     Check(!door.watched, "a turn, a refused order and a stop arm nothing");
 }
 
+// ---- The wait for the last move ----
+
+constexpr std::uint32_t BOUND_MS = 5000;
+
+bool Waits(Door const& door, MovementPriority priority)
+{
+    return BM::WaitsForLast(door.record, door.hold, priority, door.Look(), door.nowMs);
+}
+
+bool LaunchWaits(Door const& door, MovementPriority priority, bool renews = false)
+{
+    return BM::LaunchWaits(door.record, door.hold, priority, door.Look(), door.nowMs, BOUND_MS, renews);
+}
+
+void SetsHold()
+{
+    for (std::uint32_t const at : {std::uint32_t{1000}, std::uint32_t{0xFFFFFF00}})
+    {
+        BM::Hold const high = BM::SetHold(BM::Hold{}, 3000, COMBAT, at);
+        Check(BM::Holds(high, at) && BM::Holds(high, at + 10) && BM::Holds(high, at + 2999) &&
+                  !BM::Holds(high, at + 3000),
+              "a hold lasts for its time");
+        BM::Hold const under = BM::SetHold(high, 500, NORMAL, at + 1000);
+        Check(under.priority == COMBAT && BM::Holds(under, at + 2999) && !BM::Holds(under, at + 3000),
+              "a lower wait leaves a higher hold its priority and its time");
+        BM::Hold const longer = BM::SetHold(high, 5000, NORMAL, at + 1000);
+        Check(longer.priority == COMBAT && BM::Holds(longer, at + 5999) && !BM::Holds(longer, at + 6000),
+              "... and a longer one makes it longer");
+        BM::Hold const equal = BM::SetHold(high, 500, COMBAT, at + 1000);
+        Check(BM::Holds(equal, at + 1499) && !BM::Holds(equal, at + 1500), "an equal wait replaces the hold");
+        Check(!BM::Holds(BM::SetHold(high, 0, COMBAT, at), at), "an equal wait of 0 ends it");
+        Check(BM::SetHold(high, 500, FORCED, at).priority == FORCED, "a higher wait replaces it");
+        Check(BM::HoldLeftMs(high, at + 1000) == 2000 && BM::HoldLeftMs(high, at + 3000) == 0,
+              "what is left of a hold");
+        Check(BM::SetHold(high, 500, NORMAL, at + 3000).priority == NORMAL, "a hold that is over leaves nothing");
+    }
+    Check(!BM::HoldKeeps(BM::Hold{}, MovementPriority::MOVEMENT_IDLE, 0), "no hold keeps nobody");
+}
+
+void WaitsByHand()
+{
+    for (std::uint32_t const at : {std::uint32_t{1000}, std::uint32_t{0xFFFFFF00}})
+    {
+        Door door;
+        door.nowMs = at;
+        Check(!Waits(door, WANDER) && !LaunchWaits(door, WANDER), "without an order nobody waits");
+        door.Ask(Walk(200.0f));
+        door.nowMs = at + 10;
+        Check(Waits(door, WANDER) && Waits(door, NORMAL) && !Waits(door, COMBAT),
+              "a walk keeps an equal and a lower order waiting");
+        Check(LaunchWaits(door, NORMAL) && !LaunchWaits(door, NORMAL, true), "a renewal passes the caller's own walk");
+        door.nowMs = at + BOUND_MS - 1;
+        Check(LaunchWaits(door, NORMAL), "a launch waits for a walk that moves");
+        door.nowMs = at + BOUND_MS;
+        Check(!LaunchWaits(door, NORMAL), "... up to the bound");
+        Check(LaunchWaits(door, WANDER), "a lower launch waits past the bound");
+        Check(Waits(door, NORMAL), "a caller that asks for its walk is told that it still moves");
+
+        Door rooted = door;
+        rooted.nowMs = at + 10;
+        rooted.engine.splineRuns = false;
+        Check(!Waits(rooted, NORMAL) && !LaunchWaits(rooted, NORMAL),
+              "a walk that stands keeps no equal order waiting");
+        Check(Waits(rooted, WANDER), "... but a lower one, while the order runs");
+
+        door.Ask(StopBy(Owner::Action));
+        Check(!Waits(door, WANDER), "a walk that was stopped keeps nobody waiting");
+    }
+
+    Door given;
+    given.Ask(Walk(30.0f, COMBAT));
+    BM::Release(given.record);
+    Check(!Waits(given, NORMAL) && !LaunchWaits(given, COMBAT), "a walk that was given up keeps nobody waiting");
+    Check(given.Settle() == End::Runs && given.Ask(Walk(30.0f, COMBAT)) == Answer::StillRuns, "... and runs on");
+    given.Ask(Walk(9.0f, COMBAT));
+    Check(Waits(given, COMBAT), "the next walk keeps others waiting again");
+
+    Door higher;
+    higher.Ask(Walk(30.0f, COMBAT));
+    Check(LaunchWaits(higher, NORMAL, true), "a renewal does not pass a higher order");
+
+    Door steps;
+    Order step = Walk(30.0f);
+    step.leadMs = 100;
+    steps.Ask(step);
+    steps.engine.leftMs = 100;
+    Check(Waits(steps, NORMAL), "a walk that leads to the next one keeps an equal order waiting");
+    steps.engine.leftMs = 99;
+    Check(!Waits(steps, NORMAL) && !LaunchWaits(steps, NORMAL), "... until just before its end");
+    Check(Waits(steps, WANDER), "... and a lower one to its end");
+
+    Door held;
+    held.hold = BM::SetHold(held.hold, 1000, COMBAT, held.nowMs);
+    Check(Waits(held, NORMAL) && Waits(held, COMBAT) && !Waits(held, FORCED), "a hold keeps equal and lower orders");
+    Check(LaunchWaits(held, COMBAT, true), "a renewal does not pass a hold");
+
+    for (Word const word : {Word::Follow, Word::Chase})
+    {
+        Door follows;
+        follows.Ask(Unit(word, 7, 3.0f, 0.0f));
+        Check(!Waits(follows, WANDER) && !Waits(follows, NORMAL), "a follow and a chase keep nobody waiting");
+    }
+    Door jumps;
+    Order jump = Walk(20.0f);
+    jump.word = Word::Jump;
+    jumps.Ask(jump);
+    Check(Waits(jumps, NORMAL) && !Waits(jumps, COMBAT), "a jump keeps an equal order waiting");
+    Door layer;
+    layer.Ask(Steers(Source::Fight, 30.0f));
+    Check(!Waits(layer, WANDER), "the layer's own move is asked of the layer");
+    Door feared;
+    feared.Ask(Walk(30.0f));
+    feared.engine.GiveControlled();
+    Check(!Waits(feared, NORMAL), "under the engine's control the walk itself does not run");
+}
+
+// The leader stands: the follower's order runs on without a spline, and the same order again launches nothing
+void FollowsOnce()
+{
+    Door door;
+    Order const follow = Unit(Word::Follow, 7, 3.0f, 1.0f);
+    Check(door.Ask(follow) == Answer::Made, "the first follow is an order");
+    std::uint32_t const number = door.engine.lastNumber;
+    door.engine.splineRuns = false;
+    bool runs = true;
+    for (int tick = 0; tick < 100; ++tick)
+    {
+        door.nowMs += 100;
+        door.Settle();
+        door.watched = false;
+        runs = runs && door.Ask(follow) == Answer::StillRuns && door.watched;
+    }
+    Check(runs && door.engine.lastNumber == number, "a standing leader's follower has one order, watched at each tick");
+    Check(door.Ask(Unit(Word::Follow, 7, 3.0f, 2.0f)) == Answer::Made, "another angle is another order");
+    Check(door.Ask(Unit(Word::Follow, 8, 3.0f, 2.0f)) == Answer::Made, "another leader too");
+}
+
+// The live question before a follow: a follower that walks or stands at its place has its order; one that was stopped
+// off its place without a word to the door gets it anew, not at each tick
+void FollowsOn()
+{
+    for (std::uint32_t const at : {std::uint32_t{1000}, std::uint32_t{0xFFFFFF00}})
+    {
+        Door door;
+        door.nowMs = at;
+        Order const follow = Unit(Word::Follow, 7, 3.0f, 1.0f);
+        auto const goesOn = [&door](Order const& order, bool atPlace, std::uint32_t nowMs)
+        { return BM::FollowGoesOn(door.record, order, door.Look(), atPlace, nowMs); };
+        Check(!goesOn(follow, true, at), "without an order there is no follow to go on");
+        door.Ask(follow);
+        Check(goesOn(follow, false, at + 10) && goesOn(follow, false, at + BM::FOLLOW_RENEW_MS - 1),
+              "a follow just ordered goes on before its first step");
+        Check(!goesOn(follow, false, at + BM::FOLLOW_RENEW_MS), "one that stands off its place is ordered anew");
+        Check(goesOn(follow, true, at + 60000), "one that stands at its place is not");
+        Check(BM::FollowsAgain(door.record, follow, at + 10) &&
+                  !BM::FollowsAgain(door.record, follow, at + BM::FOLLOW_RENEW_MS) &&
+                  !BM::FollowsAgain(door.record, Unit(Word::Follow, 8, 3.0f, 1.0f), at + 10),
+              "a second order for the same leader within a second is told");
+        door.engine.walks = true;
+        Check(goesOn(follow, false, at + 60000), "nor is one that walks");
+        Check(!goesOn(Unit(Word::Follow, 7, 3.0f, 2.0f), true, at + 10), "another place is another order");
+        door.engine.walks = false;
+        door.Ask(StopBy(Owner::Layer, Source::Fight));
+        door.record.stopOwner = Owner::Layer;
+        Check(!goesOn(follow, true, at + 10), "a follow that was stopped is ordered anew");
+    }
+}
+
+// A follow takes the place of a walk: who waited for the walk waits for what it had left, not for a moment only, so a
+// walk and a follow that one action orders in turn do not alternate at each check
+void FollowsAfterAWalk()
+{
+    for (std::uint32_t const at : {std::uint32_t{1000}, std::uint32_t{0xFFFFFF00}})
+    {
+        Door door;
+        door.nowMs = at;
+        auto const follows = [&door](std::uint32_t leftMs)
+        {
+            door.engine.leftMs = leftMs;
+            // The hold is for the others: the follow itself does not wait
+            BM::Hold const hold = BM::HoldForWalk(door.record, door.hold, door.Look(), door.nowMs, BOUND_MS);
+            door.Ask(Unit(Word::Follow, 7, 3.0f, 1.0f));
+            door.hold = hold;
+        };
+        follows(0);
+        Check(!Waits(door, NORMAL), "a follow after no walk keeps nobody waiting");
+        door.Ask(Walk(20.0f));
+        door.nowMs = at + 200;
+        follows(1500);
+        int walks = 0;
+        for (int tick = 0; tick < 15; ++tick, door.nowMs += 100)
+            walks += !LaunchWaits(door, NORMAL);
+        Check(!walks && !LaunchWaits(door, NORMAL), "a follow leaves the walk's time to who waited for it");
+        Check(!LaunchWaits(door, COMBAT), "... and a higher order passes");
+
+        door.Ask(Walk(200.0f));
+        door.nowMs += 4000;
+        follows(30000);
+        door.nowMs += 999;
+        Check(LaunchWaits(door, NORMAL), "a long walk's rest counts");
+        door.nowMs += 1;
+        Check(!LaunchWaits(door, NORMAL), "... within the bound of a launch");
+    }
+}
+
+void Repeats()
+{
+    for (std::uint32_t const at : {std::uint32_t{1000}, std::uint32_t{0xFFFFFF00}})
+        Check(BM::RepeatsWithin(at, BOUND_MS, at) && BM::RepeatsWithin(at, BOUND_MS, at + 10) &&
+                  BM::RepeatsWithin(at, BOUND_MS, at + BOUND_MS) && !BM::RepeatsWithin(at, BOUND_MS, at + BOUND_MS + 1),
+              "the same place again is a repeat for the window's time");
+    Check(!BM::RepeatsWithin(0, BOUND_MS, 100), "without a move there is no repeat, just after the wrap too");
+}
+
+// Walks, holds, ends and pauses at random, near the clock's wrap; the times are kept apart in 64 bits
+void WaitStreams(int streams)
+{
+    std::mt19937 random(31);
+    for (int s = 0; s < streams; ++s)
+    {
+        Door door;
+        std::uint64_t now = 0xFFFFFFFFull - random() % 20000;
+        std::uint64_t launched = 0;
+        std::uint64_t holdEnd = 0;
+        int holdPriority = 0;
+        int walkPriority = -1;  // -1: no order runs
+        bool moves = false;
+        for (int step = 0; step < 60; ++step)
+        {
+            now += random() % 1500;
+            door.nowMs = static_cast<std::uint32_t>(now);
+            int const draw = static_cast<int>(random() % 5);
+            auto const priority = static_cast<MovementPriority>(draw);
+            switch (random() % 6)
+            {
+                case 0:
+                case 1:
+                {
+                    if (LaunchWaits(door, priority))
+                        break;
+                    float const x = 10.0f * static_cast<float>(1 + random() % 3);
+                    std::uint32_t const number = door.engine.lastNumber;
+                    Answer const answer = door.Ask(Walk(x, priority));
+                    Check(answer == Answer::Made || answer == Answer::StillRuns,
+                          "waits: what may launch is not refused");
+                    if (answer == Answer::Made)
+                    {
+                        walkPriority = draw;
+                        launched = now;
+                        moves = true;
+                    }
+                    Check((answer == Answer::Made) == (door.engine.lastNumber != number),
+                          "waits: a repeat launches nothing");
+                    break;
+                }
+                case 2:
+                {
+                    std::uint32_t const ms = random() % 4000;
+                    door.hold = BM::SetHold(door.hold, ms, priority, door.nowMs);
+                    bool const higher = now < holdEnd && holdPriority > draw;
+                    holdEnd = higher ? std::max(holdEnd, now + ms) : now + ms;
+                    holdPriority = higher ? holdPriority : draw;
+                    break;
+                }
+                case 3:
+                    door.engine.EndActive();
+                    walkPriority = -1;
+                    moves = false;
+                    break;
+                case 4:  // a root
+                    door.engine.splineRuns = false;
+                    moves = false;
+                    break;
+                default:
+                    break;
+            }
+            door.Settle();
+            for (int p = 0; p < 5; ++p)
+            {
+                auto const asks = static_cast<MovementPriority>(p);
+                bool const held = now < holdEnd && p <= holdPriority;
+                bool const lower = p < walkPriority;
+                bool const equal = p == walkPriority && moves;
+                Check(Waits(door, asks) == (held || lower || equal), "waits: for a hold and for the last walk alone");
+                Check(LaunchWaits(door, asks) == (held || lower || (equal && now < launched + BOUND_MS)),
+                      "waits: a launch waits no longer than the bound for an equal walk");
+                Check(LaunchWaits(door, asks, true) == (held || lower), "waits: a renewal passes its own walk alone");
+            }
+        }
+    }
+}
+
 // ---- Random streams ----
 
 Order Draw(std::mt19937& random)
@@ -575,8 +907,286 @@ void Streams(int streams)
     }
 }
 
+// ---- The fight's step ----
+
+struct Fight
+{
+    Door door;
+    BM::FightLook kept;
+
+    BM::Moves Now() const
+    {
+        BM::Look look = door.Look();
+        look.walks = look.splineRuns;
+        BM::Moves now;
+        now.record = door.record;
+        BM::Settle(now.record, look);
+        now.runs = BM::Runs(now.record, look);
+        now.own = true;
+        now.generator = door.engine.controlled || door.engine.active;
+        now.generatorType = door.engine.controlled ? 9 : door.engine.active ? 8 : 0;
+        now.spline = now.walks = look.splineRuns;
+        return now;
+    }
+
+    void Launch(Order const& order, std::uint32_t number, float wayEnd)
+    {
+        BM::Note(door.record, order, "test", Answer::Made, BM::Look{},
+                 BM::Launch{number, door.engine.spline, door.nowMs, Place{wayEnd, 0.0f, 0.0f}});
+    }
+
+    void Layer(float x, float wayEnd)
+    {
+        LayerStop();
+        door.engine.Spline();
+        Launch(Steers(Source::Fight, x), 0, wayEnd);
+    }
+
+    void Action(float x, float wayEnd)
+    {
+        std::uint32_t const number = door.engine.Give();
+        Launch(Walk(x), number, wayEnd);
+    }
+
+    void Path(float x, float wayEnd)
+    {
+        BM::TakeLaunch(kept, Now());
+        Action(x, wayEnd);
+        BM::TakePath(kept, Now());
+    }
+
+    void LayerStop()
+    {
+        BM::Note(door.record, StopBy(Owner::Layer, Source::Fight), {}, Answer::Made, door.Look(), BM::Launch{});
+        door.engine.EndActive();
+    }
+
+    void OtherStop()
+    {
+        BM::TakeAsked(kept, door.engine.splineRuns, door.nowMs);
+        door.engine.EndActive();
+    }
+
+    void Arrive()
+    {
+        door.engine.place = door.record.wayEnd;
+        door.engine.EndActive();
+    }
+
+    void Step()
+    {
+        door.nowMs += 100;
+        door.Settle();
+        BM::TakeMoves(kept, Now(), door.nowMs);
+    }
+};
+
+void FightByHand()
+{
+    {
+        Fight fight;
+        fight.Layer(30.0f, 30.0f);
+        fight.Step();
+        Check(BM::LayerMoves(fight.Now()) && !fight.kept.other, "the layer's order is not another's");
+        fight.LayerStop();
+        fight.Step();
+        Check(!BM::LayerMoves(fight.Now()) && !fight.kept.pauseMs, "the layer's own stop pauses nothing");
+        fight.Layer(30.0f, 30.0f);
+        fight.door.engine.EndActive();
+        fight.Step();
+        std::uint32_t const stopped = fight.kept.pauseMs;
+        Check(stopped == fight.door.nowMs, "the layer's order that a cast ended pauses");
+        fight.Step();
+        Check(fight.kept.pauseMs == stopped, "... once");
+    }
+    {
+        Fight fight;
+        fight.Path(30.0f, 22.0f);
+        fight.Step();
+        Check(fight.kept.path && !fight.kept.other && !fight.kept.pauseMs, "the fight's path is its own");
+        fight.door.engine.GiveControlled();
+        fight.Step();
+        Check(!fight.kept.path && fight.kept.other, "a fear is another's move");
+        fight.door.engine.EndControlled();
+        fight.Step();
+        Check(fight.kept.path && !fight.kept.other, "after the fear the path is the fight's again");
+        fight.Arrive();
+        fight.Step();
+        Check(fight.door.record.end == End::EndedShort && !fight.kept.pauseMs,
+              "a path that found only a part of the way ends there by itself");
+    }
+    {
+        Fight fight;
+        fight.Path(30.0f, 30.0f);
+        fight.Step();
+        fight.door.engine.splineRuns = false;
+        fight.Step();
+        std::uint32_t const rooted = fight.door.nowMs;
+        fight.Step();
+        fight.door.engine.EndActive();
+        fight.Step();
+        Check(fight.door.record.end == End::EndedShort && fight.kept.pauseMs == rooted,
+              "a path that a root stopped pauses from the root's begin, not its end");
+    }
+    {
+        Fight fight;
+        fight.Path(30.0f, 30.0f);
+        fight.Step();
+        fight.OtherStop();
+        std::uint32_t const at = fight.door.nowMs;
+        Check(fight.kept.pauseMs == at, "an action's stop of a bot that moves pauses");
+        fight.Step();
+        fight.Step();
+        fight.OtherStop();
+        fight.Step();
+        Check(fight.kept.pauseMs == at + 100, "a stop of a bot that stands does not");
+        fight.OtherStop();
+        std::uint32_t const asked = fight.door.nowMs;
+        fight.door.engine.Give();
+        fight.Step();
+        Check(fight.kept.other && fight.kept.pauseMs == asked, "a move the door does not record pauses when it begins");
+    }
+    {
+        Fight fight;
+        fight.Action(30.0f, 30.0f);
+        std::uint32_t const at = fight.door.nowMs;
+        fight.Step();
+        Check(fight.kept.other && fight.kept.pauseMs == at, "an action's move that starts pauses from its launch");
+        std::uint32_t const since = fight.kept.otherSinceMs;
+        fight.door.Turn();
+        fight.door.Ask(Walk(9.0f, WANDER));
+        fight.Step();
+        Check(fight.kept.pauseMs == at, "a turn and a refused order pause nothing");
+        fight.Action(31.0f, 31.0f);
+        fight.Step();
+        Check(fight.kept.otherSinceMs == since, "a walk given anew has had the bot since its first");
+        fight.door.engine.GiveControlled();
+        fight.Step();
+        Check(fight.kept.otherSinceMs == fight.door.nowMs, "another kind of move has a clock of its own");
+    }
+    {
+        Fight fight;
+        fight.Action(30.0f, 30.0f);
+        fight.door.nowMs += 50;
+        fight.OtherStop();
+        std::uint32_t const at = fight.door.nowMs;
+        fight.Step();
+        Check(fight.kept.pauseMs == at, "a launch before a stop does not take the pause back");
+    }
+    {
+        Fight fight;
+        fight.Layer(30.0f, 30.0f);
+        fight.door.engine.EndActive();
+        BM::Begin(fight.kept, fight.Now());
+        fight.Step();
+        Check(!fight.kept.pauseMs, "a walk that was stopped before the fight pauses nothing");
+        fight.Action(30.0f, 30.0f);
+        BM::Begin(fight.kept, fight.Now());
+        fight.Step();
+        Check(fight.kept.other && !fight.kept.pauseMs, "a walk from before the fight has the bot, but pauses nothing");
+        fight.Layer(30.0f, 30.0f);
+        BM::Begin(fight.kept, fight.Now());
+        fight.Step();
+        fight.door.engine.EndActive();
+        fight.Step();
+        Check(fight.kept.pauseMs == fight.door.nowMs, "an order that ran as the fight began is watched on");
+    }
+    {
+        Fight fight;
+        BM::Moves aboard = fight.Now();
+        Order order = Walk(30.0f);
+        BM::Note(aboard.record, order, "test", Answer::Made, BM::Look{}, BM::Launch{7, 0, 1000});
+        aboard.runs = true;
+        aboard.own = false;
+        BM::TakePath(fight.kept, aboard);
+        Check(!fight.kept.path && !BM::PathMoves(fight.kept, aboard), "an order of the bot's vehicle is no path");
+    }
+}
+
+void FightStreams(int streams, bool others)
+{
+    std::mt19937 random(others ? 29 : 30);
+    for (int s = 0; s < streams; ++s)
+    {
+        Fight fight;
+        bool ours = false;    // the last order is the layer's, or the fight's path
+        bool action = false;  // the last order is an action's, no path
+        bool runs = false;
+        std::uint32_t pause = 0;
+        for (int step = 0; step < 60; ++step)
+        {
+            float const x = 10.0f * static_cast<float>(1 + random() % 3);
+            float const wayEnd = random() % 2 ? x : x - 5.0f;
+            fight.door.engine.place = Place{-50.0f, 0.0f, 0.0f};
+            bool unseen = false;
+            switch (random() % (others ? 9 : 5))
+            {
+                case 0:
+                    fight.Layer(x, wayEnd);
+                    ours = runs = true;
+                    action = false;
+                    break;
+                case 1:
+                    fight.Path(x, wayEnd);
+                    ours = runs = true;
+                    action = false;
+                    break;
+                case 2:
+                    fight.LayerStop();
+                    runs = false;
+                    break;
+                case 3:
+                    if (runs)
+                        fight.Arrive();
+                    runs = false;
+                    break;
+                case 4:
+                    break;
+                case 5:
+                    fight.Action(x, wayEnd);
+                    pause = fight.door.nowMs;
+                    ours = false;
+                    action = runs = true;
+                    break;
+                case 6:  // a stop that nobody told of
+                    fight.door.engine.EndActive();
+                    unseen = runs && ours;
+                    runs = false;
+                    break;
+                case 7:  // one that asked; the end it causes is seen at the step
+                    if (runs)
+                        pause = fight.door.nowMs;
+                    fight.OtherStop();
+                    unseen = runs && ours;
+                    runs = false;
+                    break;
+                default:  // a new fight; the path of the last one is another's
+                    if (fight.kept.pathLaunch == fight.door.record.launch && fight.kept.pathLaunch)
+                    {
+                        ours = false;
+                        action = true;
+                    }
+                    BM::Begin(fight.kept, fight.Now());
+                    pause = 0;
+                    break;
+            }
+            fight.Step();
+            if (unseen)
+                pause = fight.door.nowMs;
+            Check(fight.kept.other == (runs && action), "fight: only another's move is another's");
+            Check(fight.kept.pauseMs == pause, "fight: each move and stop of other code pauses once, from its time");
+            if (!others)
+                Check(!fight.kept.other && !fight.kept.pauseMs,
+                      "fight: alone, nothing is another's and nothing pauses");
+        }
+    }
+}
+
 void Prove(int streams)
 {
+    FightByHand();
+    FightStreams(streams, false);
+    FightStreams(streams, true);
     Identity();
     Ends();
     TurnsAndRepeats();
@@ -585,7 +1195,14 @@ void Prove(int streams)
     Precedence();
     HoldsAndLayer();
     Watch();
+    SetsHold();
+    WaitsByHand();
+    FollowsOnce();
+    FollowsOn();
+    FollowsAfterAWalk();
+    Repeats();
     Streams(streams);
+    WaitStreams(streams);
 }
 
 // One name for each wrong rule, in the enum's order
@@ -606,7 +1223,45 @@ constexpr char const* MUTANTS[] = {"identity by the spline id alone",
                                    "the idle movement replaces an ended order",
                                    "a hide refuses an order",
                                    "a stopped order still runs",
-                                   "a repeat by a higher owner leaves the lower one its order"};
+                                   "a repeat by a higher owner leaves the lower one its order",
+                                   "a bare spline is never replaced",
+                                   "a place of another map is the target",
+                                   "an order that walks again stays stopped",
+                                   "the fight's path is another's move",
+                                   "the layer's own stop pauses the footwork",
+                                   "an end pauses at each look",
+                                   "a stop from before the fight pauses",
+                                   "a launch from before the fight pauses",
+                                   "a way that ends short of the place was stopped",
+                                   "the launch of the fight's path pauses",
+                                   "an action's launch pauses nothing",
+                                   "a stop of a standing bot pauses",
+                                   "an older launch takes a pause back",
+                                   "each look starts another's clock anew",
+                                   "a path that a root stopped pauses when the root is over",
+                                   "a hold ends at an absolute time",
+                                   "a lower wait takes a higher hold's priority",
+                                   "a lower wait shortens a higher hold",
+                                   "an equal order does not wait for a walk that moves",
+                                   "an equal order waits for a walk that stands",
+                                   "a lower order passes a walk that stands",
+                                   "a follow keeps others waiting",
+                                   "the layer's move keeps an action waiting",
+                                   "a launch waits past the bound",
+                                   "the bound is an absolute time",
+                                   "a renewal passes a hold",
+                                   "a renewal passes a higher order",
+                                   "a repeat's window ends at an absolute time",
+                                   "a repeat without a move",
+                                   "a walk that was given up keeps others waiting",
+                                   "a walk keeps an equal order waiting to its very end",
+                                   "just before a walk's end a lower order passes too",
+                                   "a follow that stands off its place is never renewed",
+                                   "a follow at its place is renewed",
+                                   "a follow is renewed before its first step",
+                                   "the renewal of a follow is due at an absolute time",
+                                   "a follow frees who waited for the walk it replaces",
+                                   "a follow keeps them waiting for a long walk's whole rest"};
 static_assert(std::size(MUTANTS) + 1 == static_cast<std::size_t>(BM::Mutant::Count), "a name for each wrong rule");
 }  // namespace
 
@@ -625,6 +1280,9 @@ int main()
         long const hand = failed;
         failed = 0;
         Streams(50);
+        FightStreams(50, false);
+        FightStreams(50, true);
+        WaitStreams(50);
         std::printf("mutant \"%s\": %s (%ld hand-made, %ld in the streams)\n", MUTANTS[m],
                     hand ? "caught" : "NOT caught", hand, failed);
         missed += !hand;

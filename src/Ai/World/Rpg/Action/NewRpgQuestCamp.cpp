@@ -22,6 +22,7 @@
 
 #include "Awareness.h"
 #include "AwarenessRules.h"
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "Creature.h"
 #include "EliteQuestRules.h"
@@ -49,7 +50,6 @@
 #include "QuestGroupRules.h"
 #include "QuestTakeRules.h"
 #include "ReachRule.h"
-#include "Steering.h"
 #include "TestConstraints.h"
 #include "ThreatManager.h"
 #include "Timer.h"
@@ -478,8 +478,8 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
         if (tripEnds || data.walkDest != WorldPosition())
         {
             ResetWalk(data);
-            if (bot->isMoving() && !Steering::Refuses(botAI))
-                bot->StopMoving();
+            if (bot->isMoving())
+                BotMotion::Stop(botAI, *bot);
         }
         return true;
     }

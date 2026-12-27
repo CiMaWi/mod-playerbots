@@ -28,6 +28,7 @@
 #include "BattlegroundRV.h"
 #include "BattlegroundSA.h"
 #include "BattlegroundWS.h"
+#include "BotMotion.h"
 #include "CellImpl.h"
 #include "Event.h"
 #include "GameGraveyard.h"
@@ -1723,11 +1724,7 @@ bool BGTactics::Execute(Event /*event*/)
 
         if (!isCarryingFlag)
         {
-            if (!Steering::Refuses(botAI))
-            {
-                bot->StopMoving();
-                bot->GetMotionMaster()->Clear();
-            }
+            BotMotion::Stop(botAI, *bot, BotMotion::Clearing::All);
             return resetObjective();  // Reset objective to not use "old" data
         }
     }
@@ -2144,11 +2141,7 @@ bool WsgEscortFollowAction::Execute(Event /*event*/)
         Unit* target = follow->GetTarget();
         if (target && target->GetGUID() == guid)
         {
-            if (!Steering::Refuses(botAI))
-            {
-                bot->StopMoving();
-                bot->GetMotionMaster()->Clear();
-            }
+            BotMotion::Stop(botAI, *bot, BotMotion::Clearing::All);
             context->GetValue<ObjectGuid>("wsg follow carrier")->Set(ObjectGuid::Empty);
             ClearWsgRoute();
             cleared = true;
@@ -3901,9 +3894,9 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
             bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
         }
 
-        if (bot->isMoving() && !Steering::Refuses(botAI))
+        if (bot->isMoving())
         {
-            bot->StopMoving();
+            BotMotion::Stop(botAI, *bot);
         }
 
         return true;
@@ -4079,9 +4072,9 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
                 bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
             }
 
-            if (bot->isMoving() && !Steering::Refuses(botAI))
+            if (bot->isMoving())
             {
-                bot->StopMoving();
+                BotMotion::Stop(botAI, *bot);
             }
         }
 
@@ -4201,8 +4194,7 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
                                 // m_spellInfo may be null in some states: protect access
                                 if (currentSpell->m_spellInfo && currentSpell->m_spellInfo->Id == SPELL_CAPTURE_BANNER)
                                 {
-                                    if (!Steering::Refuses(botAI))
-                                        bot->StopMoving();
+                                    BotMotion::Stop(botAI, *bot);
                                     botAI->SetNextCheckDelay(500);
                                     return true;
                                 }
@@ -4216,8 +4208,7 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
                         Spell* spell = new Spell(bot, spellInfo, TRIGGERED_NONE);
                         spell->m_targets.SetGOTarget(go);
 
-                        if (!Steering::Refuses(botAI))
-                            bot->StopMoving();
+                        BotMotion::Stop(botAI, *bot);
                         spell->prepare(&spell->m_targets);
 
                         botAI->WaitForSpellCast(spell);
@@ -4332,11 +4323,7 @@ bool BGTactics::ClearObsoleteWsgFollow()
     bool stillSupport = IsWsgEscort(botAI);
     if (stillCarrier && stillSupport)
         return false;
-    if (!Steering::Refuses(botAI))
-    {
-        bot->StopMoving();
-        bot->GetMotionMaster()->Clear();
-    }
+    BotMotion::Stop(botAI, *bot, BotMotion::Clearing::All);
     ownership->Set(ObjectGuid::Empty);
     ClearWsgRoute();
     return true;
@@ -4360,7 +4347,8 @@ bool BGTactics::protectFC()
         return false;
 
     LastMovement const& lastMove = AI_VALUE(LastMovement&, "last movement");
-    if (IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL) ||
+    // The carrier moves on, so a long walk of the bot's own does not hold the escort back to its end
+    if (LaunchWaits(MovementPriority::MOVEMENT_NORMAL) ||
         (bot->isMoving() && lastMove.priority > MovementPriority::MOVEMENT_NORMAL) ||
         IsUnsafeWsgCliffApproach(teamFC->GetPositionX(), teamFC->GetPositionY(), teamFC->GetPositionZ()))
         return false;

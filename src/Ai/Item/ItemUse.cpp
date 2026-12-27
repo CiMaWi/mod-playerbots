@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "Bag.h"
+#include "BotMotion.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "EventLog.h"
@@ -702,9 +703,9 @@ UseResult Use(Player* bot, Request const& request)
 
     // as a client does: stand for a cast or a channel, face the unit
     Record const& record = *found.record;
-    if (((record.castMs || record.channeled) && bot->isMoving()) && !Steering::Refuses(bot))
-        bot->StopMoving();
     PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
+    if ((record.castMs || record.channeled) && bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
     if (botAI && found.unit && found.unit != bot)
         botAI->Face(TurnGoal::At(found.unit), TurnSnapSite::UseItem);
 

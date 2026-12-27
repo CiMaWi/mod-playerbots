@@ -279,15 +279,15 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
         takeDest();
 
     // performance optimization
-    if (!newDest && IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))
+    if (!newDest && LaunchWaits(MovementPriority::MOVEMENT_NORMAL))
     {
         return false;
     }
 
     // Let previously committed movement finish before recomputing.
     //
-    // MoveTo internally caps its stored delay at maxWaitForMove (default 5s), but a long path (200+ yd routed around a
-    // mountain) takes 30+ seconds to walk. After 5s IsWaitingForLastMove returns false and MoveFarTo re-enters. Without
+    // A walk keeps an order to another place waiting for maxWaitForMove (default 5s) at the most, but a long path
+    // (200+ yd routed around a mountain) takes 30+ seconds to walk. After 5s MoveFarTo comes to this gate. Without
     // this gate, DoMovePoint would call mm->Clear() and reissue MovePoint from the new bot position — and from a new
     // position mmap's partial-path endpoint often differs, so the bot gets clobbered mid-walk and ends up oscillating
     // (e.g. cave entrance -> inside cave -> cave entrance -> mountain base -> cave entrance...) around an unreachable

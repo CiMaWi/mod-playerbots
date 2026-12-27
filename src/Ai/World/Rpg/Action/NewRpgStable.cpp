@@ -11,15 +11,21 @@
 #include <memory>
 #include <string>
 #include <variant>
+#include <vector>
 
+#include "Awareness.h"
+#include "AwarenessInternal.h"
+#include "BotMotion.h"
 #include "CellImpl.h"
 #include "Creature.h"
+#include "CreatureFacts.h"
 #include "DBCStores.h"
 #include "EventLog.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Map.h"
+#include "NaturalTurn.h"
 #include "NewRpgAction.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInfo.h"
@@ -39,7 +45,6 @@
 #include "UpkeepIndex.h"
 #include "UpkeepNeedRules.h"
 #include "UpkeepRules.h"
-#include "World.h"
 #include "WorldLog.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -91,8 +96,11 @@ SpellCastResult CastTame(Player* bot, NewRpgInfo::ErrandStop& stop, Creature* be
     if (bot->GetVictim())
         bot->AttackStop();
     bot->SetSelection(beast->GetGUID());
-    if (!Steering::Refuses(bot, Steering::Raw::Turn))
-        bot->SetFacingToObject(beast);
+    // The turn runs: asked again at the next update, and no try is counted
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    if (botAI && !Steering::Refuses(botAI, Steering::Raw::Turn) &&
+        !botAI->Face(TurnGoal::At(beast), TurnSnapSite::Tame))
+        return SPELL_CAST_OK;
     SpellCastResult const result = bot->CastSpell(beast, UpkeepNeeds::SPELL_TAME_BEAST, false);
     if (result != SPELL_CAST_OK)
         return result;
@@ -167,8 +175,8 @@ bool RecastTameInFight(Player* bot, NewRpgInfo::ErrandStop& stop)
     }
     if (bot->IsFalling() || bot->HasUnitState(UNIT_STATE_CONTROLLED))
         return true;
-    if (bot->isMoving() && !Steering::Refuses(bot))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(GET_PLAYERBOT_AI(bot), *bot);
     // Out of range or still moving after a knockback: tried again on the next update, until TAME_RECAST_MS
     CastTame(bot, stop, beast);
     return true;
@@ -184,33 +192,63 @@ std::list<Unit*> UnitsAround(Player* bot, float yards)
     return found;
 }
 
-// The creatures of the tame's site that would join the channel's fight (WU.23, UpkeepNeeds::TameThreat), counted,
-// and the nearest of them to the bot; spot: where the bot stands at the cast
+// The creatures of the tame's site that would join the channel's fight (WU.23, UpkeepNeedRules.h), counted, and the
+// nearest of them to the bot
 struct SiteThreats
 {
     uint32 count{0};
     Creature* nearest{nullptr};
 };
 
-SiteThreats TameSiteThreats(Player* bot, Creature* beast, Position const& spot, std::list<Unit*> const& units)
+// `spot`: where the bot stands at the cast; `units`: the live units around it. Who answers the beast's call is asked of
+// the bot's picture, `slot` being the beast's in it (Awareness::JoinersIn). The rest is no question of that call, so it
+// is read from the units themselves: who fights the bot already, whose aggro reach covers the spot, and who would
+// answer the beast on its run between the two places
+SiteThreats TameSiteThreats(Player* bot, Creature const* beast, Position const& spot, std::list<Unit*> const& units,
+                            AwarenessRules::Picture const& picture, std::int16_t slot)
 {
-    float const assistYards = sWorld->getFloatConfig(CONFIG_CREATURE_FAMILY_ASSISTANCE_RADIUS);
-    SiteThreats threats;
-    float nearestYards = std::numeric_limits<float>::max();
+    float const x = spot.GetPositionX();
+    float const y = spot.GetPositionY();
+    auto const reachesSpot = [&](Creature const* each)
+    {
+        float const reach = each->IsHostileTo(bot) ? Awareness::AggroReach(each, bot) : 0.0f;
+        return reach > 0.0f && each->GetExactDist2d(x, y) <= reach + UpkeepNeeds::TAME_SITE_MARGIN_YARDS;
+    };
+    float const callYards = Awareness::AssistRadius() + UpkeepNeeds::TAME_SITE_MARGIN_YARDS;
+    auto const besideTheRun = [&](Creature const* each)
+    {
+        return AwarenessRules::SegmentDistance(beast->GetPositionX(), beast->GetPositionY(), x, y, each->GetPositionX(),
+                                               each->GetPositionY()) <= callYards &&
+               Awareness::Answers(bot, beast, each);
+    };
+    std::vector<Creature*> joining;
     for (Unit* unit : units)
     {
         Creature* each = unit->ToCreature();
-        bool const attacking = each && each->GetVictim() == bot;
-        if (!each || each == beast || !each->IsAlive() || (each->IsInCombat() && !attacking) || each->IsCivilian() ||
-            !each->GetOwnerGUID().IsEmpty())
+        if (!each || each == beast || !each->IsAlive() || each->IsCivilian() || !each->GetOwnerGUID().IsEmpty())
             continue;
-        UpkeepNeeds::TameSiteUnit const site{
-            each->GetPositionX(),          each->GetPositionY(),
-            each->GetAggroRange(bot),      each->HasReactState(REACT_AGGRESSIVE) && each->IsHostileTo(bot),
-            each->CanAssistTo(beast, bot), attacking};
-        if (!UpkeepNeeds::TameThreat(site, beast->GetPositionX(), beast->GetPositionY(), spot.GetPositionX(),
-                                     spot.GetPositionY(), assistYards) ||
-            !bot->IsValidAttackTarget(each))
+        if (each->GetVictim() == bot || (!each->IsInCombat() && (reachesSpot(each) || besideTheRun(each))))
+            joining.push_back(each);
+    }
+
+    // The beast calls from its place and again from the bot's, where it runs: the spot
+    AwarenessRules::Picture there = picture;
+    there.self.x = x;
+    there.self.y = y;
+    there.self.z = spot.GetPositionZ();
+    AwarenessRules::UnitList const called = Awareness::JoinersIn(bot, there, slot, AwarenessRules::CallReach::Chain);
+    for (std::uint8_t i = 0; i < called.size; ++i)
+    {
+        Creature* each = ObjectAccessor::GetCreature(*bot, ObjectGuid(there.units[called.refs[i]].guid));
+        if (each && std::find(joining.begin(), joining.end(), each) == joining.end())
+            joining.push_back(each);
+    }
+
+    SiteThreats threats;
+    float nearestYards = std::numeric_limits<float>::max();
+    for (Creature* each : joining)
+    {
+        if (!bot->IsValidAttackTarget(each))
             continue;
         ++threats.count;
         float const yards = bot->GetExactDist(each);
@@ -246,6 +284,9 @@ Creature* NearestTameable(Player* bot, uint32 entry, bool familyRule = false)
         return nullptr;
 
     std::list<Unit*> const found = UnitsAround(bot, UpkeepNeeds::TAME_SEARCH_YARDS);
+    AwarenessRules::Picture const& picture = Awareness::Look(GET_PLAYERBOT_AI(bot));
+    // Farther out a full picture lacks some of who would answer
+    float const viewYards = AwarenessRules::ViewYards(picture);
     Creature* picked = nullptr;
     UpkeepNeeds::TamePick best;
     for (Unit* unit : found)
@@ -256,8 +297,12 @@ Creature* NearestTameable(Player* bot, uint32 entry, bool familyRule = false)
             (familyRule && !UpkeepNeeds::WantedFamily(static_cast<uint8>(each->GetCreatureTemplate()->family),
                                                       bot->CanTameExoticPets())))
             continue;
-        UpkeepNeeds::TamePick const pick{TameSiteThreats(bot, each, TameSpot(bot, each), found).count,
-                                         each->GetEntry() != entry, bot->GetExactDist(each)};
+        std::int16_t const slot = AwarenessRules::SlotOf(picture, each->GetGUID().GetRawValue());
+        bool const seen = slot != AwarenessRules::NOT_IN_PICTURE && bot->GetExactDist2d(each) <= viewYards;
+        UpkeepNeeds::TamePick const pick{
+            seen ? TameSiteThreats(bot, each, TameSpot(bot, each), found, picture, slot).count
+                 : UpkeepNeeds::TAME_SITE_UNSEEN,
+            each->GetEntry() != entry, bot->GetExactDist(each)};
         if (!picked || UpkeepNeeds::TameBetter(pick, best))
         {
             best = pick;
@@ -454,15 +499,21 @@ TameStep TameAtBeast(PlayerbotAI* botAI, NewRpgInfo::ErrandStop& stop)
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
         return TameStep::Busy;
     }
-    if (bot->isMoving() && !Steering::Refuses(botAI))
+    if (bot->isMoving())
     {
-        bot->StopMoving();
+        // Steering's own walk is waited out: the core refuses a cast on the move, and a refusal ends the stop
+        BotMotion::Stop(botAI, *bot);
         return TameStep::Busy;
     }
 
-    // The site from the bot's spot: nothing else may join the channel's fight, else the bot fights it first
+    // The site from the bot's spot: nothing else may join the channel's fight, else the bot fights it first. A beast
+    // the picture does not show is looked for again, never cast at; TAME_REACH_MS ends it
+    AwarenessRules::Picture const& picture = Awareness::Look(botAI);
+    std::int16_t const slot = AwarenessRules::SlotOf(picture, beast->GetGUID().GetRawValue());
+    if (slot == AwarenessRules::NOT_IN_PICTURE)
+        return TameStep::Busy;
     SiteThreats const threats =
-        TameSiteThreats(bot, beast, bot->GetPosition(), UnitsAround(bot, UpkeepNeeds::TAME_SITE_YARDS));
+        TameSiteThreats(bot, beast, bot->GetPosition(), UnitsAround(bot, UpkeepNeeds::TAME_SITE_YARDS), picture, slot);
     switch (UpkeepNeeds::TameSiteNext(threats.count, stop.tameClears))
     {
         case UpkeepNeeds::TameSite::GiveUp:

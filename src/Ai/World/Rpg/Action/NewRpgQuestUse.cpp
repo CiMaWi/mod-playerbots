@@ -12,6 +12,7 @@
 #include <tuple>
 
 #include "AttackersValue.h"
+#include "BotMotion.h"
 #include "Creature.h"
 #include "GameObject.h"
 #include "Item.h"
@@ -554,8 +555,8 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     ResetWalk(data);
     if (act == UseAct::Fight)
         return FightBeforeUse(data, Planner::QuestExec::NeedsFight(seen) ? creature : blocker, spell && spell->weakPct);
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
     // Off the mount and on with the use in the same step, as at an object: the mount action could mount the bot again
     // before the next one
     if (bot->IsMounted())
@@ -763,8 +764,8 @@ bool NewRpgDoQuestAction::UseInFight(PlayerbotAI* botAI)
         return false;
     }
     data->held.useHoldMs = rule->waitMs;
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
     LetBeastGo(bot, *rule, bot->GetDistance(foe), data->questId);
     ItemUse::UseResult const result = ItemUse::Use(bot, RequestFor(item, creature, nullptr, *rule));
     TraceUse(bot, *rule, Planner::QuestExec::UseRowWord(result.outcome, result.cause), bot->GetDistance(foe),

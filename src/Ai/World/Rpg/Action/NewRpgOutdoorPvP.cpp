@@ -16,6 +16,7 @@
 #include <variant>
 #include <vector>
 
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "CheckMountStateAction.h"
 #include "DBCStores.h"
@@ -47,7 +48,6 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StatusEndRules.h"
-#include "Steering.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogTypes.h"
@@ -738,8 +738,8 @@ bool NewRpgOutdoorPvpAction::GetsReady()
         bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
         return true;
     }
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
     return false;
 }
 

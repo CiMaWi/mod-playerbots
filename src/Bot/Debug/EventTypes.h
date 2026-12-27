@@ -77,6 +77,7 @@ enum class EventType : uint8_t
     MapChange,
     Mark,  // a test's console mark (combat-foundation CFM3b)
     MeshMiss,
+    Motion,  // consolidation 4: a follow order was given, or an order of the bot did not pass the door
     NeedShort,
     PetTamed,
     Prelude,  // global progression GP49: the prelude switched
@@ -236,6 +237,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::MapChange, "MapChange", RECORD_ROW},
     {EventType::Mark, "Mark", ROW_ONLY},
     {EventType::MeshMiss, "MeshMiss", ROW_ONLY},
+    {EventType::Motion, "Motion", ROW_ONLY},
     {EventType::NeedShort, "NeedShort", ROW_ONLY},
     {EventType::PetTamed, "PetTamed", ROW_ONLY},
     {EventType::Prelude, "prelude", ROW_ONLY},
