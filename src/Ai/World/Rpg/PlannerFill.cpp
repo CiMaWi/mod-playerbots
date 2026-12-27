@@ -1131,6 +1131,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
             FillErrandSeen(botAI, bot, indexes, situation, sick ? &*sick : nullptr, questing);
         }
         GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
+        NewRpgInternal::ReadTripAtSubmit(botAI, bot, indexes, situation.bags.sellableSlots);
         {
             RowTimer const stopsTimer("planner stops seen");
             FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);
@@ -1256,7 +1257,7 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     inputs.situation.session.ordersSinceSession = GoalApply::OrdersSinceSession(goals);
     inputs.situation.sessionGoal = GoalApply::SessionGoalOf(goals);
     inputs.situation.fieldOrderNode = GoalApply::FieldOrderNode(goals);
-    inputs.rates = BotNeedRates(botAI, inputs.snapshot);
+    inputs.rates = *NeedRatesOf(botAI, inputs.snapshot);
     inputs.pathInputs = PathInputsOf(botAI);
     return inputs;
 }

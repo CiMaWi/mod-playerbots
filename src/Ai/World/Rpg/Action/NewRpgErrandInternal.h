@@ -139,6 +139,10 @@ PerformanceData* SubmitRow(PlayerbotAI* botAI, char const* name);
 // The caller sets the rates and the slots. False, and nothing else added, while no line lags
 bool TownRunSnapshot(PlayerbotAI* botAI, Player* bot, std::shared_ptr<Planner::PlannerIndexes const> const& indexes,
                      float reachYards, WorldTravel::ErrandSnapshot& snapshot);
+// The goals submit reads the figures an errand trip is planned from, after the town run and from what that read.
+// Changes nothing the bot remembers. Nothing uses them yet but the PerfMonitor row, their cost
+void ReadTripAtSubmit(PlayerbotAI* botAI, Player* bot, std::shared_ptr<Planner::PlannerIndexes const> const& indexes,
+                      uint32 sellableSlots);
 // The town run the trip planned (BankMail::TownRun), or none; its row once per change of word or recipe
 void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot const& snapshot,
                  WorldTravel::TripPlan const& plan);

@@ -874,14 +874,14 @@ Units UnitsHeld(Player const* bot)
     return units;
 }
 
-bool GuildBankOffers(PlayerbotAI* botAI, bool ownTrip)
+bool GuildBankOffers(PlayerbotAI* botAI, bool ownTrip, bool asks)
 {
     Player* bot = botAI->GetBot();
     if (!GuildsConfigStorage().Enable || !bot->GetGuildId() || botAI->HasGameClientMaster())
         return false;
 
     GuildBankState& state = KnownOf(botAI, bot);
-    if (!state.rightsMs || getMSTimeDiff(state.rightsMs, getMSTime()) >= RIGHTS_MS)
+    if (asks && (!state.rightsMs || getMSTimeDiff(state.rightsMs, getMSTime()) >= RIGHTS_MS))
         QueueRights(bot, state);
     if (uint64 spare = 0; GoldIsDue(botAI, bot, state, spare))
         return true;

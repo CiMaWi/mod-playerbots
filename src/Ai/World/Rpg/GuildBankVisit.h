@@ -176,7 +176,8 @@ GuildBankState& GuildBankOf(PlayerbotAI* botAI);
 // looked for something to take today; or the guild wants a tab and the bot has a gift for it or buys it. Asks for the
 // rights when it does not know them; the next check has the answer. `ownTrip`: worth going there for itself (WGU4e); a
 // thing to put in is that once a day only, later ones join a stop the bot makes anyway: nearly every kill drops one
-bool GuildBankOffers(PlayerbotAI* botAI, bool ownTrip = false);
+// `asks` false: a look only, that asks for no rights
+bool GuildBankOffers(PlayerbotAI* botAI, bool ownTrip = false, bool asks = true);
 
 std::optional<VisitSpot> GuildBankSpotNear(Player* bot, uint32 mapId, float x, float y, float z, float yards);
 bool BeginGuildBankVisit(PlayerbotAI* botAI, VisitSpot const& spot);

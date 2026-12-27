@@ -1046,7 +1046,7 @@ void FillUpkeep(Player* bot, Snapshot& snapshot)
 UpkeepNeeds::NeedList ComputeErrandNeeds(PlayerbotAI* botAI, Snapshot const& snapshot, UpkeepIndex const& index)
 {
     auto const started = std::chrono::steady_clock::now();
-    UpkeepNeeds::NeedList list = UpkeepNeeds::ComputeNeeds(snapshot, index, BotNeedRates(botAI, snapshot));
+    UpkeepNeeds::NeedList list = UpkeepNeeds::ComputeNeeds(snapshot, index, *NeedRatesOf(botAI, snapshot));
     // On an errand trip each need spends what is left of the trip's plan (PN32); before and after it, plain Fund
     if (auto const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data); errands && errands->funds)
         UpkeepNeeds::ApplyTripFunds(list, *errands->funds);
@@ -1405,6 +1405,18 @@ UpkeepNeeds::NeedRates BotNeedRates(PlayerbotAI* botAI, Snapshot const& snapshot
     FillMarketWants(rates, botAI);
     FillPvpWants(rates, botAI);
     AddKeptPath(botAI, rates);
+    return rates;
+}
+
+std::shared_ptr<UpkeepNeeds::NeedRates const> NeedRatesOf(PlayerbotAI* botAI, Snapshot const& snapshot)
+{
+    SubmitKept* const submit = botAI->planner.submit;
+    if (submit && submit->rates)
+        return submit->rates;
+    PerfMonitorScope const timer(submit ? sPerfMonitor.acquire(PERF_MON_TOTAL, "planner need rates") : nullptr);
+    auto const rates = std::make_shared<UpkeepNeeds::NeedRates const>(BotNeedRates(botAI, snapshot));
+    if (submit)
+        submit->rates = rates;
     return rates;
 }
 

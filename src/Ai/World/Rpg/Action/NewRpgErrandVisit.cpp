@@ -241,8 +241,16 @@ std::shared_ptr<UpkeepNeeds::VisitNeeds const> ErrandNeeds(PlayerbotAI* botAI,
     // Outside a trip (the start action, before its status) the list is the caller's alone
     auto* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
     std::shared_ptr<UpkeepNeeds::VisitNeeds const> own;
-    std::shared_ptr<UpkeepNeeds::VisitNeeds const>& cache = errands ? errands->needs : own;
-    return UpkeepNeeds::VisitNeedsFor(cache, VisitKeyOf(botAI, index.get()),
+    // A goals submit computes the list once for all its readers; the read of a trip's figures leaves a running trip's
+    // own list as it is
+    Planner::SubmitKept* const reads = botAI->planner.submit;
+    UpkeepNeeds::VisitKey const key = VisitKeyOf(botAI, index.get());
+    if (reads && reads->readsTrip && errands && UpkeepNeeds::VisitNeedsKept(errands->needs, key))
+        return errands->needs;
+    std::shared_ptr<UpkeepNeeds::VisitNeeds const>& cache = errands && !(reads && reads->readsTrip) ? errands->needs
+                                                            : reads                                 ? reads->visit
+                                                                                                    : own;
+    return UpkeepNeeds::VisitNeedsFor(cache, key,
                                       [botAI, &index](UpkeepNeeds::VisitNeeds& fresh)
                                       {
                                           fresh.index = index;

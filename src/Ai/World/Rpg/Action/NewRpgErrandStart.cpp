@@ -52,6 +52,7 @@
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
+#include "PlannerSubmitKept.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -196,8 +197,9 @@ BankMailReading ReadBankMail(PlayerbotAI* botAI, Player* bot, bool strengthGear)
         snapshot.AuctionStockWorth = snapshot.AuctionWantedWorth = snapshot.AuctionGearWorth = snapshot.BankStockWorth =
             0;
 
-    snapshot.GuildBankOpen = BankMail::GuildBankOffers(botAI);
-    snapshot.GuildBankTrip = snapshot.GuildBankOpen && BankMail::GuildBankOffers(botAI, true);
+    bool const asks = !botAI->planner.submit || !botAI->planner.submit->readsTrip;
+    snapshot.GuildBankOpen = BankMail::GuildBankOffers(botAI, false, asks);
+    snapshot.GuildBankTrip = snapshot.GuildBankOpen && BankMail::GuildBankOffers(botAI, true, asks);
     return reading;
 }
 
@@ -275,6 +277,20 @@ void AddCompletedQuests(Player* bot, std::vector<WorldTravel::CompletedQuest>& c
     }
 }
 
+}  // namespace
+
+// What a goals submit's town run read of the bot (TownRunSnapshot): the trip's figures of the same submit take it over
+struct NewRpgInternal::RunRead
+{
+    WorldTravel::CraftLine line;
+    WorldTravel::CraftTried tried;
+    std::vector<WorldTravel::ServiceStop> supply;
+    std::optional<BankMailReading> bankMail;        // read for a lagging line only
+    std::optional<WorldTravel::TripPlaces> places;  // likewise
+};
+
+namespace
+{
 // The figures an errand trip is planned from, and what reading them found
 struct TripReading
 {
@@ -283,13 +299,19 @@ struct TripReading
 };
 
 // Everything the trip's plan needs to know of the bot, read on its map thread. Changes nothing (ReadBankMail).
-// strengthGear: the auctioneer is claimed at a typical upgrade's price
+// strengthGear: the auctioneer is claimed at a typical upgrade's price. known: what the same submit's town run read
 TripReading ReadTrip(PlayerbotAI* botAI, Player* bot, std::shared_ptr<Planner::PlannerIndexes const> const& indexes,
-                     bool strengthGear)
+                     bool strengthGear, uint32 sellableSlots, NewRpgInternal::RunRead const* known = nullptr)
 {
+    // The PerfMonitor row of the part that runs now, at a goals submit only
+    std::optional<PerfMonitorScope> part;
+    auto const startPart = [&part, read = botAI->planner.submit != nullptr](char const* name)
+    { part.emplace(read ? sPerfMonitor.acquire(PERF_MON_TOTAL, name) : nullptr); };
     TripReading reading;
     WorldTravel::TripFigures& figures = reading.figures;
-    figures.Places = ReadPlaces(bot, indexes);
+    startPart("planner errand: trip places");
+    figures.Places = known && known->places ? *known->places : ReadPlaces(bot, indexes);
+    startPart("planner errand: trip needs");
     float const reachYards = figures.Places.ReachYards();
     figures.Class = bot->getClass();
     figures.NowMs = getMSTime();
@@ -313,16 +335,26 @@ TripReading ReadTrip(PlayerbotAI* botAI, Player* bot, std::shared_ptr<Planner::P
 
     // What each errand is worth now
     uint8 const masterTask = figures.Visit ? PayableMasterTask(bot, UpkeepNeeds::MarketKept(figures.Needs)) : 0;
-    uint32 const sellableSlots = NewRpgInternal::SellableSlots(botAI);
     WorldTravelConfig const& config = sPlayerbotAIConfig.WorldTravel;
     WorldTravel::SlotBand const& band = config.SlotBands[WorldTravel::LevelBand(bot->GetLevel())];
     // Economy EC15b: the lagging line's town run. The trip's profession learn may teach its recipe or lift its cap. It
     // comes before the bank and mail part, which reads the mail anew
+    startPart("planner errand: trip craft line");
     WorldTravel::ErrandSnapshot run;
     if (picks.Profession)
         run.Profession = {picks.Profession->item, picks.ProfessionDue};
-    AddCraftLine(botAI, bot, *indexes, reachYards, run, figures.CraftSupply);
-    reading.bankMail = ReadBankMail(botAI, bot, strengthGear);
+    if (known && !picks.Profession)  // the town run knew of no lesson
+    {
+        run.Craft.Line = known->line;
+        run.Tried = known->tried;
+        figures.CraftSupply = known->supply;
+    }
+    else
+        AddCraftLine(botAI, bot, *indexes, reachYards, run, figures.CraftSupply);
+    startPart("planner errand: trip bank mail");
+    reading.bankMail =
+        known && known->bankMail && !strengthGear ? *known->bankMail : ReadBankMail(botAI, bot, strengthGear);
+    startPart("planner errand: trip crafts");
     figures.Bot = reading.bankMail.figures;
     WorldTravel::ErrandSnapshot& snapshot = figures.Bot;
     snapshot.Profession = run.Profession;
@@ -359,6 +391,7 @@ TripReading ReadTrip(PlayerbotAI* botAI, Player* bot, std::shared_ptr<Planner::P
     figures.FreeRides = TestConstraints::RidesFree(botAI->testConstraints);
     figures.Failures = botAI->GetTravel().Failures();
     // NR3 (NR.4): a sick bot keeps to the safe area it stands in
+    startPart("planner errand: trip safe places");
     figures.Sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     if (figures.Sick)
     {
@@ -418,7 +451,8 @@ WorldTravel::TripOrder TripOrderOf(ErrandOrder const& order)
 
 PerformanceData* NewRpgInternal::SubmitRow(PlayerbotAI* botAI, char const* name)
 {
-    return botAI->planner.submit ? sPerfMonitor.acquire(PERF_MON_TOTAL, name) : nullptr;
+    return botAI->planner.submit && !botAI->planner.submit->readsTrip ? sPerfMonitor.acquire(PERF_MON_TOTAL, name)
+                                                                      : nullptr;
 }
 
 bool NewRpgInternal::TownRunSnapshot(PlayerbotAI* botAI, Player* bot,
@@ -430,11 +464,22 @@ bool NewRpgInternal::TownRunSnapshot(PlayerbotAI* botAI, Player* bot,
         PerfMonitorScope const lineTimer(SubmitRow(botAI, "planner errand: craft line"));
         AddCraftLine(botAI, bot, *indexes, reachYards, snapshot, supply);
     }
+    std::shared_ptr<RunRead> kept;
+    if (botAI->planner.submit)
+    {
+        kept = std::make_shared<RunRead>();
+        kept->line = snapshot.Craft.Line;
+        kept->tried = snapshot.Tried;
+        kept->supply = supply;
+        botAI->planner.submit->run = kept;
+    }
     if (!snapshot.Craft.Line.LagPoints)
         return false;
     PerfMonitorScope const bankTimer(SubmitRow(botAI, "planner errand: bank mail"));
     BankMailReading reading = ReadBankMail(botAI, bot, false);
     NoteBankMail(botAI, reading);
+    if (kept)
+        kept->bankMail = reading;
     WorldTravel::ErrandSnapshot& run = reading.figures;
     run.Rates = snapshot.Rates;
     run.FreeSlots = snapshot.FreeSlots;
@@ -444,9 +489,25 @@ bool NewRpgInternal::TownRunSnapshot(PlayerbotAI* botAI, Player* bot,
     snapshot = std::move(run);
     PerfMonitorScope const stopsTimer(SubmitRow(botAI, "planner errand: town stops"));
     WorldTravel::TripPlaces const places = ReadPlaces(bot, indexes);
+    if (kept)
+        kept->places = places;
     WorldTravel::AddCraftLineStops(places, supply, snapshot);
     WorldTravel::AddBankMailStops(places, !TestConstraints::AuctionStopsOffered(botAI->testConstraints), snapshot);
     return true;
+}
+
+void NewRpgInternal::ReadTripAtSubmit(PlayerbotAI* botAI, Player* bot,
+                                      std::shared_ptr<Planner::PlannerIndexes const> const& indexes,
+                                      uint32 sellableSlots)
+{
+    Planner::SubmitKept* const submit = botAI->planner.submit;
+    if (!submit)
+        return;
+    Planner::NeedRatesOf(botAI, submit->snapshot);  // the job needs them anyway: no cost of this read
+    PerfMonitorScope const timer(SubmitRow(botAI, "planner errand: trip figures"));
+    submit->readsTrip = true;
+    ReadTrip(botAI, bot, indexes, false, sellableSlots, submit->run.get());
+    submit->readsTrip = false;
 }
 
 char const* NewRpgInternal::ErrandBlocked(PlayerbotAI* botAI)
@@ -497,7 +558,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     // A start inside a running errand trip reads that trip's kept list (its plan's funding): the riding row says so
     bool const replacesTrip = std::holds_alternative<NewRpgInfo::Errands>(botAI->rpgInfo.data);
 
-    TripReading reading = ReadTrip(botAI, bot, indexes, order.strengthGear);
+    TripReading reading = ReadTrip(botAI, bot, indexes, order.strengthGear, SellableSlots(botAI));
     if (TravelGraph::Instance().IsReady())
         reading.figures.Route = Planner::RouteViewOf(bot);
     WorldTravel::TripFigures const& figures = reading.figures;
