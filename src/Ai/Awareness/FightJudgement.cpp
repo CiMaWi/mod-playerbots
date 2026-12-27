@@ -31,6 +31,7 @@
 #include "GroupClaimsBot.h"
 #include "HeldTrip.h"
 #include "HiddenMemory.h"
+#include "HoldFirstRules.h"
 #include "HoldRules.h"
 #include "ItemUsable.h"
 #include "MotionMaster.h"
@@ -493,6 +494,7 @@ AwarenessRules::HoldSet HoldsFor(PlayerbotAI* botAI, Picture const& picture, std
     float const fightSeconds = FightSeconds(botAI);
     std::array<HoldRules::Tool, HOLD_TOOLS_MAX> tools{};
     std::size_t const count = ToolsOf(botAI, bot, fightSeconds, tools);
+    bool const stays = botAI->HasStrategy("stay", BOT_STATE_COMBAT) || botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT);
     for (std::uint8_t i = 0; count && i < joins.size; ++i)
     {
         std::int16_t const ref = joins.refs[i];
@@ -507,6 +509,11 @@ AwarenessRules::HoldSet HoldsFor(PlayerbotAI* botAI, Picture const& picture, std
             SpellInfo const* const info = sSpellMgr->GetSpellInfo(tools[t].spell);
             if (!HoldRules::Fits(tools[t], unit, fightSeconds) || !info->CheckTargetCreatureType(creature) ||
                 creature->IsImmunedToSpell(info) || !GroupClaims::ControlLands(info, creature, bot))
+                continue;
+            // awareness-6 AY6 (AY.7): told to stay, the bot walks to no hold
+            if (stays &&
+                !HoldFirstRules::Promisable(stays, bot->IsWithinCombatRange(creature, info->GetMaxRange(false, bot)) &&
+                                                       Steering::Sees(botAI, creature)))
                 continue;
             HoldRules::Add(holds, ref, tools[t].spell, JoinersIn(bot, picture, ref));
             break;

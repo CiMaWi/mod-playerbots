@@ -232,6 +232,10 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
     CombatRecord::AttackTrace(botAI, target);
     botAI->ChangeEngine(BOT_STATE_COMBAT);
 
+    // awareness-6 AY6: the target is taken, the swing waits for the promised hold
+    if (Awareness::HoldBars(botAI, 0, target))
+        return true;
+
     if (immediate)
         return bot->Attack(target, shouldMelee);
 

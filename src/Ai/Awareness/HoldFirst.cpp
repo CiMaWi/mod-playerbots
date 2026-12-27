@@ -24,6 +24,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Steering.h"
+#include "Timer.h"
 #include "WorldLog.h"
 
 namespace Awareness
@@ -51,6 +52,7 @@ State StateNow(PlayerbotAI* botAI, HoldFirstRules::Promise const& promise)
     facts.targetStands =
         bot->IsAlive() && target && target->IsAlive() && target->GetGUID().GetRawValue() == promise.target;
     facts.fights = bot->IsInCombat();
+    facts.ageMs = getMSTimeDiff(promise.sinceMs, getMSTime());
     // What decides alone is not read further
     if (!facts.targetStands || facts.fights)
         return HoldFirstRules::StateOf(promise, facts);
@@ -100,7 +102,7 @@ void PromiseHold(PlayerbotAI* botAI, std::uint64_t targetGuid)
         return;
     Store& store = *botAI->awareness;
     HoldFirstRules::Promise const made =
-        HoldFirstRules::Made(store.promise, store.answeredHold, targetGuid, botAI->GetBot()->IsInCombat());
+        HoldFirstRules::Made(store.promise, store.answeredHold, targetGuid, botAI->GetBot()->IsInCombat(), getMSTime());
     if (made.target != store.promise.target || made.held != store.promise.held || made.spell != store.promise.spell)
         store.promiseWritten = false;
     store.promise = made;
@@ -111,6 +113,21 @@ bool HoldPending(PlayerbotAI* botAI)
 {
     Store const* const store = botAI ? botAI->awareness.get() : nullptr;
     return store && store->promise && StateNow(botAI, store->promise) == State::Pending;
+}
+
+bool HoldBars(PlayerbotAI* botAI, std::uint32_t spell, Unit const* target)
+{
+    // Asked on every cast test and swing: without a promise it costs this read alone
+    Store const* const store = botAI ? botAI->awareness.get() : nullptr;
+    if (!store || !store->promise)
+        return false;
+    Player* const bot = botAI->GetBot();
+    Unit const* const at = target != bot ? target : nullptr;
+    SpellInfo const* const info = spell ? sSpellMgr->GetSpellInfo(spell) : nullptr;
+    // Aimed at no unit but the bot, only an area that does harm begins a fight
+    bool const harms = at ? bot->IsValidAttackTarget(at) : info && !info->IsPositive() && info->IsAffectingArea();
+    return harms && HoldFirstRules::Bars(store->promise, StateNow(botAI, store->promise), spell,
+                                         at ? at->GetGUID().GetRawValue() : 0, harms);
 }
 
 FirstHold HoldToCome(PlayerbotAI* botAI)
@@ -180,9 +197,9 @@ void StepPromise(PlayerbotAI* botAI)
     // Without the hold the fight is none the bot takes
     if (Unit* const target = ObjectAccessor::GetUnit(*bot, ObjectGuid(promise.target)))
     {
-        // Without a way the next pick from here would promise the same again: left until the bot or the target has
-        // moved
-        if (promise.noWay)
+        // Without a way, or with a hold that stayed to come for its whole clock, the next pick from here would promise
+        // the same again: left until the bot or the target has moved
+        if (promise.noWay || getMSTimeDiff(promise.sinceMs, getMSTime()) >= HoldFirstRules::PROMISE_MS)
             CombatTarget::LeaveUnreached(botAI, target, "hold");
         else
             CombatTarget::LeaveAlone(botAI, target, REFUSED_LEAVE_MS);

@@ -408,6 +408,9 @@ void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view a
 void PromiseHold(PlayerbotAI* botAI, std::uint64_t targetGuid);
 // The promised hold is still to come and no fight has begun: nothing else of the bot starts the fight
 bool HoldPending(PlayerbotAI* botAI);
+// AY6: whether that keeps back `spell` (0: the swing) aimed at `target` (null: at no unit). Harm alone is kept back:
+// the hold itself, heals, buffs and walks pass
+bool HoldBars(PlayerbotAI* botAI, std::uint32_t spell, Unit const* target);
 // AX7d2: whom that hold is for while it is still to come (null: none), how far its spell reaches in yards, and whether
 // the bot stands in that reach and sight
 struct FirstHold
