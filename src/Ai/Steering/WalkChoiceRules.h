@@ -33,7 +33,8 @@ constexpr std::uint32_t PROGRESS_MS = 20000;
 constexpr float PROGRESS_YARDS = 10.0f;
 // So often a way round a player may turn the bot back where it came from before it stands (INTERFACE.md §9)
 constexpr std::uint8_t ROUND_TURNS = 4;
-constexpr std::uint8_t CUT_SHORT_MAX = 4;  // this many searches cut short in a row are no way
+// This many searches cut short in a row are no way; "none" while a way round is walked counts with them
+constexpr std::uint8_t CUT_SHORT_MAX = 4;
 // A run past (INTERFACE.md §4) looks at this much of the route, or at all of it when it ends before
 constexpr float PAST_YARDS = 85.0f;
 constexpr float PAST_BESIDE_YARDS = 3.0f;  // every other circle is this far off it, and the creature's own from its end
@@ -50,6 +51,8 @@ enum class Mutant : std::uint8_t
     WaitsForStayer,
     NoWaitClock,
     GivesUpCutShort,
+    DropsRoundOnOneLook,
+    LostForever,
     StruckForever,
     RunsBeforeWait,
     CountsOutsideTheWalk,
@@ -198,6 +201,7 @@ struct WalkState
     std::array<std::uint64_t, WayRoundRules::CIRCLES_MAX> unseen{};
     std::size_t unseenCount = 0;
     std::uint8_t cutShort = 0;  // in a row
+    bool round = false;         // the last question's answer, looks cut short aside, was a way round
     // The creatures seen on this walk that the caller still gives: out of sight they keep their circle
     std::array<std::uint64_t, WayRoundRules::CIRCLES_MAX> known{};
     std::size_t knownCount = 0;
@@ -825,6 +829,7 @@ private:
             _s.ahead = 0;
             _s.unseenCount = 0;
             _s.cutShort = 0;
+            _s.round = false;
             _s.askMs = WayRoundRules::ASK_MS;
             Lead(false);
             if (_s.held)
@@ -856,6 +861,8 @@ private:
         if (_s.held && Found(_s.found))
             RoundGoes(_s.found.cost + cut - _s.unitYards);
         Choose(cutShort);
+        if (_s.why != Why::CutShort)
+            _s.round = _s.answer == Answer::Round;
         _s.struck |= strikes;
         _s.askMs = WayRoundRules::ASK_MS;
         if (strikes || _s.why == Why::CutShort)
@@ -1121,11 +1128,20 @@ private:
         return -1.0f;
     }
 
+    // "None" while a way round is walked proves as little as a search cut short (AY.3): the old way stands
     bool CutShort()
     {
         bool const bounds = _s.found.result == WayRoundRules::Result::Bounds;
+        // Before a player who shuts the route it waits anyway, with the player's reason
+        bool lost = _s.round && !Found(_s.found) && !(_s.found.shuts & _in.players);
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        lost = lost && !Is(Mutant::DropsRoundOnOneLook);
+        if (Is(Mutant::LostForever) && lost)
+            return true;
+#endif
+        bool const unsure = bounds || lost;
         _s.cutShort =
-            bounds ? static_cast<std::uint8_t>(std::min(_s.cutShort + 1, int{CUT_SHORT_MAX})) : std::uint8_t{0};
+            unsure ? static_cast<std::uint8_t>(std::min(_s.cutShort + 1, int{CUT_SHORT_MAX})) : std::uint8_t{0};
 #ifdef WALK_CHOICE_RULES_MUTANTS
         if (Is(Mutant::GivesUpCutShort))
             return false;
@@ -1135,7 +1151,7 @@ private:
             return bounds && outside < CUT_SHORT_MAX;
         }
 #endif
-        return bounds && _s.cutShort < CUT_SHORT_MAX;
+        return unsure && _s.cutShort < CUT_SHORT_MAX;
     }
 
     // The cost left of a way, less the yards a follower's unit went. The strikes fall when the bot got on; returns the

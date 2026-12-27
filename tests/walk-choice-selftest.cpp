@@ -125,6 +125,7 @@ bool Same(WalkOut const& a, WalkOut const& b)
 struct Witness
 {
     int cutShort = 0;
+    bool round = false;  // the last answer, looks cut short aside, was a way round
     std::uint32_t standAllMs = 0;
 };
 
@@ -135,7 +136,10 @@ void CheckTable(WalkIn const& in, WalkState const& state, WalkOut const& out, Wa
     Check(1, searches == (out.asked ? 1 : 0), "not one search for one answer", static_cast<float>(searches));
     if (!out.asked)
         return;
-    witness.cutShort = said.result == Result::Bounds ? witness.cutShort + 1 : 0;
+    bool const unsure = said.result == Result::Bounds || (witness.round && !Found(said) && !(said.shuts & in.players));
+    witness.cutShort = unsure ? witness.cutShort + 1 : 0;
+    if (out.why != Why::CutShort)
+        witness.round = out.answer == Answer::Round;
     bool const cutShort = witness.cutShort > 0 && witness.cutShort < 4;
     // A strike falls with the question that shows the bot got on, and counts from the look after it is made
     std::uint8_t const struck = struckBefore & state.struck;
@@ -629,6 +633,7 @@ void RunsPast()
         cheaper.Step();
         cheaper.told.result = Result::None;
         cheaper.While(Answer::Round);
+        cheaper.While(Answer::Wait);
         Check(9, cheaper.out.answer == Answer::RunPast, "no run past once the way is gone");
         cheaper.Notice();
         cheaper.told.result = Result::Round;
@@ -636,6 +641,7 @@ void RunsPast()
         cheaper.Step();
         cheaper.told.result = Result::None;
         cheaper.While(Answer::Round);
+        cheaper.While(Answer::Wait);
         Check(9, cheaper.out.noPast == NoPast::Struck, "a cheaper way lifts the strike of a run past");
         // Eating or a pause in the calls is no notice
         Pass eats;
@@ -848,6 +854,46 @@ void ByHand()
         Check(3, stood == 3 * WATCH_MS, "not three looks after a search cut short", static_cast<float>(stood));
         Check(4, hand.out.answer == Answer::GiveUp && hand.told.searches == 4, "not the fourth in a row",
               static_cast<float>(hand.told.searches));
+    }
+    ++world;
+    {
+        // On a way round, "none" is a look cut short: the old way stands, four looks in a row are no way (AY.3)
+        Hand hand(Entry::Shut, false);
+        hand.Step();
+        Check(1, hand.out.answer == Answer::Round, "no way round to drop", static_cast<float>(hand.out.answer));
+        hand.told.result = Result::None;
+        hand.While(Answer::Round);
+        Check(4, hand.out.answer == Answer::Wait && hand.out.why == Why::CutShort, "a way round dropped on one look",
+              static_cast<float>(hand.out.answer));
+        // One counter for both: a search cut short among them goes on counting
+        hand.told.result = Result::Bounds;
+        for (int i = 0; i < 100 && hand.out.cutShort < 2; ++i)
+            hand.Step();
+        hand.told.result = Result::None;
+        std::uint32_t const stood = hand.While(Answer::Wait);
+        Check(3, stood == 2 * WATCH_MS, "not four looks on a way round", static_cast<float>(stood));
+        Check(4, hand.out.answer == Answer::GiveUp && hand.out.cutShort == 4, "the looks on a way round never end",
+              static_cast<float>(hand.out.cutShort));
+    }
+    ++world;
+    {
+        // A way found ends the count, and the next look may be lost again; one that never went round gives up at once
+        Hand hand(Entry::Shut, false);
+        hand.Step();
+        hand.told.result = Result::None;
+        hand.While(Answer::Round);
+        hand.told.result = Result::Round;
+        hand.While(Answer::Wait);
+        Check(4, hand.out.answer == Answer::Round && !hand.out.cutShort, "a way found again does not end the count");
+        hand.told.result = Result::None;
+        hand.While(Answer::Round);
+        Check(4, hand.out.answer == Answer::Wait && hand.out.cutShort == 1, "the second loss is not counted anew",
+              static_cast<float>(hand.out.cutShort));
+        Hand never(Entry::Shut, false);
+        never.told.result = Result::None;
+        never.Step();
+        Check(4, never.out.answer == Answer::GiveUp, "a walk that never went round waits for a way",
+              static_cast<float>(never.out.answer));
     }
     ++world;
     {
@@ -1506,6 +1552,7 @@ void Pursue(Pursuit const& pursuit)
             least = std::min(least, WayRoundRules::EdgeAt(creature.circle, at, 0.0f));
         return least;
     };
+    bool waited = false;
     for (std::uint32_t ms = 0; ms < LAST_MS; ms += TICK_MS)
     {
         Spot const unit{pursuit.unit(static_cast<float>(ms) / 1000.0f), 0.0f, 0.0f};
@@ -1513,7 +1560,6 @@ void Pursue(Pursuit const& pursuit)
         trip.Ground();
         WalkIn in = trip.In(ms + 1);
         in.unit = pursuit.follows ? 5 : 0;
-        Answer const last = out.answer;
         std::size_t const before = allocations;
         out = Step(trip.state, in, trip);
         Check(1, allocations == before, "a follower's step allocates");
@@ -1526,15 +1572,17 @@ void Pursue(Pursuit const& pursuit)
                 firstMs = ms;
             break;
         }
-        bool const waiting = out.answer == Answer::Wait;
+        // The looks after a way round is lost are no wait for the unit
+        bool const waiting = out.answer == Answer::Wait && out.why != Why::CutShort;
         if (waiting)
         {
             Check(3, out.why == Why::UnitShut && pursuit.follows, "a wait that is not for the unit",
                   static_cast<float>(out.why));
-            waits += last != Answer::Wait;
+            waits += !waited;
             waitNear = std::min(waitNear, edge(trip.bot));
             waitFar = std::max(waitFar, edge(trip.bot));
         }
+        waited = waiting;
         openMs = waiting && edge(unit) > WayRoundRules::CELL_MARGIN_YARDS ? openMs + TICK_MS : 0;
         slowestMs = std::max(slowestMs, openMs);
         nearest = std::min(nearest, edge(trip.bot));
@@ -3905,7 +3953,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 41> MUTANTS{{
+constexpr std::array<MutantRow, 43> MUTANTS{{
     {Mutant::SearchesTwice, "searches twice in one look", 1},
     {Mutant::NothingStruck, "strikes no answer", 2},
     {Mutant::StruckLeastRises, "forgets the least cost with a strike", 2},
@@ -3913,6 +3961,8 @@ constexpr std::array<MutantRow, 41> MUTANTS{{
     {Mutant::WaitsForStayer, "waits for one that stays put", 3},
     {Mutant::NoWaitClock, "waits longer than 30 s in one walk", 3},
     {Mutant::GivesUpCutShort, "takes a search cut short for no way", 4},
+    {Mutant::DropsRoundOnOneLook, "drops a way round on one look", 4},
+    {Mutant::LostForever, "never ends the looks on a way round", 4},
     {Mutant::StruckForever, "strikes for the whole walk", 4},
     {Mutant::RunsBeforeWait, "runs past before it waited", 5},
     {Mutant::CountsOutsideTheWalk, "counts outside the walk's state", 6},
