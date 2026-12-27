@@ -10,8 +10,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numeric>
 #include <span>
 #include <vector>
 
@@ -226,6 +228,17 @@ struct DestroyForSpaceInput
 inline bool ShouldDestroyFor(DestroyForSpaceInput const& in)
 {
     return in.VictimWorth != WORTH_PRICELESS && in.LootWorth > in.VictimWorth;
+}
+
+// The order a full bot weighs a corpse's items in (CN.105): the most valuable first, equal ones as they lie there.
+// worths: each item's as ShouldDestroyFor compares it; the answer holds their indexes
+inline std::vector<std::size_t> LootOrder(std::vector<uint32_t> const& worths)
+{
+    std::vector<std::size_t> order(worths.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::stable_sort(order.begin(), order.end(),
+                     [&worths](std::size_t a, std::size_t b) { return worths[a] > worths[b]; });
+    return order;
 }
 
 // The bot's travel shares (upkeep plan WU14, §3.8): the minutes per hour of play on route legs that a riding rank

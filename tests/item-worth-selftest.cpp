@@ -8,10 +8,15 @@
 // the never-destroy classes, the lowest-worth victim and what may replace it, the rolling measurements, slot worth with
 // its falling margin, bag worth and the bag purchase against price, reserve, thrift and budget, and the errand rule:
 // when bags are full enough to check, when a trip to a vendor is worth it, and the measured trip minutes.
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <limits>
+#include <numeric>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -270,6 +275,83 @@ void CheckDestroy()
     full.VictimWorth = 0;
     full.LootWorth = 0;
     Check(!WorldTravel::ShouldDestroyFor(full), "worthless loot destroys nothing");
+}
+
+// The bags after a corpse is weighed in the order: a free slot takes an item, then the cheapest thing carried gives way
+// to one worth more. What the corpse gave cannot give way itself: its stores are still queued
+std::vector<uint32_t> BagsAfter(std::vector<uint32_t> const& bags, std::size_t slots, std::vector<uint32_t> const& loot,
+                                std::vector<std::size_t> const& order)
+{
+    std::vector<SpaceCandidate> held;
+    for (uint32_t const worth : bags)
+        held.push_back({worth, false});
+    for (std::size_t const at : order)
+    {
+        if (held.size() < slots)
+        {
+            held.push_back({loot[at], true});
+            continue;
+        }
+        int32_t const victim = WorldTravel::LowestWorthVictim(held);
+        if (victim != WorldTravel::NO_VICTIM && WorldTravel::ShouldDestroyFor({loot[at], held[victim].Worth}))
+            held[victim] = {loot[at], true};
+    }
+    std::vector<uint32_t> after;
+    for (SpaceCandidate const& each : held)
+        after.push_back(each.Worth);
+    std::sort(after.begin(), after.end(), std::greater<>());
+    return after;
+}
+
+// CN.105: with room for only some of a corpse's items, the most valuable is taken first
+void CheckLootOrder()
+{
+    using WorldTravel::LootOrder;
+    using WorldTravel::WORTH_PRICELESS;
+    Check(LootOrder({}).empty(), "loot order: an empty corpse");
+    Check(LootOrder({5, 40, 5, 30}) == std::vector<std::size_t>{1, 3, 0, 2},
+          "loot order: the most valuable first, equal ones as they lie");
+    Check(LootOrder({5, WORTH_PRICELESS, 40}) == std::vector<std::size_t>{1, 2, 0},
+          "loot order: a priceless item before every priced one");
+
+    // Drawn corpses: beside things worth more, the free slots take the best of the corpse; bags full of cheap things
+    // end with the best of both
+    std::mt19937 rng(105);
+    bool best = true;
+    bool gone = true;
+    long corpseOrderWorse = 0;
+    for (int round = 0; round < 20000; ++round)
+    {
+        std::vector<uint32_t> loot(1 + rng() % 6);
+        for (uint32_t& worth : loot)
+            worth = rng() % 50;
+        std::vector<std::size_t> const order = LootOrder(loot);
+        std::vector<std::size_t> asItLies(loot.size());
+        std::iota(asItLies.begin(), asItLies.end(), std::size_t{0});
+
+        std::size_t const room = rng() % (loot.size() + 1);
+        std::vector<uint32_t> sorted = loot;
+        std::sort(sorted.begin(), sorted.end(), std::greater<>());
+        sorted.resize(room);
+        // Things worth more than any loot fill the other slots: nothing gives way
+        std::vector<uint32_t> const dear(3, 1000);
+        std::vector<uint32_t> wanted = dear;
+        wanted.insert(wanted.end(), sorted.begin(), sorted.end());
+        best = best && BagsAfter(dear, dear.size() + room, loot, order) == wanted;
+        corpseOrderWorse += BagsAfter(dear, dear.size() + room, loot, asItLies) != wanted;
+
+        std::vector<uint32_t> cheap(1 + rng() % 4);
+        for (uint32_t& worth : cheap)
+            worth = rng() % 50;
+        std::vector<uint32_t> all = cheap;
+        all.insert(all.end(), loot.begin(), loot.end());
+        std::sort(all.begin(), all.end(), std::greater<>());
+        all.resize(cheap.size());
+        gone = gone && BagsAfter(cheap, cheap.size(), loot, order) == all;
+    }
+    Check(best, "loot order: the free slots hold the most valuable items of the corpse");
+    Check(gone, "loot order: full bags end with the most valuable of what they held and the corpse");
+    Check(corpseOrderWorse > 1000, "loot order: control, the corpse's own order leaves better items");
 }
 
 void CheckMeasure()
@@ -801,6 +883,7 @@ int main()
     CheckEarnBounds();
     CheckItemWorth();
     CheckDestroy();
+    CheckLootOrder();
     CheckMeasure();
     CheckTravel();
     CheckSlotWorth();
