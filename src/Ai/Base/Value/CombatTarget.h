@@ -35,7 +35,9 @@ enum class Clause : std::uint8_t
     Unavailable,  // gone, dead or a ghost (IsUnavailableCombatTarget)
     NoFight,      // a test bot under nofight and a creature the core refuses it (TestConstraints)
     LeftAlone,    // world PvP (WP24): a player or a player's pet the bot leaves alone
-    Range,        // over the search bound's range, and it fights neither the bot nor a mate (pathing-2 PB47b)
+    Range,        // over the search bound's range, and it fights neither the bot nor a mate (pathing-2 PB47b); or left
+                  // behind: beyond the bot's sight distance, its victim neither the bot nor a mate, the bot in no
+                  // combat with it, not ordered (LeftBehind)
     Predicate
 };
 
@@ -68,6 +70,14 @@ struct Cause
     }
 };
 
+// Whether the bot has left the unit behind (dungeons-4 WJ5b): beyond its sight distance, its victim neither the bot nor
+// a mate, and the bot in no combat with it. A bot teleported off its target, or carried off, would else run back to it
+// in its combat engine. A unit behind a corner is near and stays (CF.110), as does one the master ordered
+constexpr bool LeftBehind(bool beyondSight, bool fightsUs, bool ordered)
+{
+    return beyondSight && !fightsUs && !ordered;
+}
+
 // Whether `invalid target` drops the held target for its cause (CF.110): no cause keeps it, a clause before the
 // predicate drops it; of the predicate's refusals, sight keeps it (choosing and the attack door ask sight, holding
 // does not: the bot follows its target round cover), a unit the bot does not perceive is dropped at once (VP.1), and
@@ -99,7 +109,7 @@ void NoteClockEnd(PlayerbotAI* botAI);
 // The bot leaves the unit alone for lastMs (EngineRules::DropMarks): every pick, the attack door and `invalid target`
 // refuse it until then. For a module that knows the unit is no fight (mod-dungeon-clear: a creature nobody can reach)
 void LeaveAlone(PlayerbotAI* botAI, Unit* unit, std::uint32_t lastMs);
-// The unit is a fight again before that time
+// The unit is a fight again before that time. The bot's own out-of-reach mark (LeaveUnreached) is not ended
 void EndLeaveAlone(PlayerbotAI* botAI, Unit* unit);
 // The master's order exempts the unit (CF.88: the "ordered target" value)
 bool Ordered(PlayerbotAI* botAI, Unit* unit);

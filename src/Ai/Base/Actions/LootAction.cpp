@@ -319,7 +319,7 @@ bool LeavesKeys(PlayerbotAI* botAI, Group* group)
                                            HasPersonMember(group));
 }
 
-// A dungeon key that a player with a game client in the bot's group can still take.
+// A dungeon key that a player with a game client in the bot's group can still take on this map.
 bool IsKeyForHuman(uint32 itemId, PlayerbotAI* botAI)
 {
     Player* bot = botAI->GetBot();
@@ -331,7 +331,9 @@ bool IsKeyForHuman(uint32 itemId, PlayerbotAI* botAI)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (member && (IsRealPlayer(member) || IsSelfBot(member)) && CanTakeKey(member, itemId))
+        // The map test comes first: CanTakeKey reads the member's bags, and a member elsewhere cannot reach the key
+        if (member && member->FindMap() == bot->GetMap() && (IsRealPlayer(member) || IsSelfBot(member)) &&
+            CanTakeKey(member, itemId))
             return true;
     }
 
@@ -724,6 +726,7 @@ bool StoreLootAction::Execute(Event event)
     bool keyLeft = false;  // a dungeon key stays for a human (IsKeyForHuman)
     uint32 offered = 0;    // the slots the bot could take
     uint32 refused = 0;    // of those, the ones it never will: unwanted, or a unique item it already has
+    bool rolling = false;  // a slot under a group roll: it may open to the bot later
     for (uint8 i = 0; i < items; ++i)
     {
         uint32 itemid;
@@ -739,6 +742,7 @@ bool StoreLootAction::Execute(Event event)
         p.read_skip<uint32>();  // randomPropertyId
         p >> lootslot_type;     // 0 = can get, 1 = look only, 2 = master get
 
+        rolling = rolling || lootslot_type == LOOT_SLOT_TYPE_ROLL_ONGOING;
         if (lootslot_type != LOOT_SLOT_TYPE_ALLOW_LOOT && lootslot_type != LOOT_SLOT_TYPE_OWNER)
             continue;
 
@@ -866,11 +870,12 @@ bool StoreLootAction::Execute(Event event)
         EventLog::Emit(bot, EventLog::EventType::Inventory, "loot_left", leftItem, leftCopper);
 
     // An empty window (0 offered) has nothing to take either (planner PX3)
-    bool const nothing = guid.IsGameObject() && refused == offered;
+    bool const nothing = LootInteraction::NothingFor(
+        guid.IsGameObject(), guid.IsCreatureOrVehicle() && loot_type == LOOT_CORPSE, keyLeft, offered, refused);
     // Items the bot refuses stay in it: it is not opened again for them (planner PQ16)
     bool const unwanted = guid.IsGameObject() && refused > 0;
     bool const again = WorkedAgain(botAI, guid);
-    availableLoot->CompleteResponse(guid, gold, autostored, leftItem != 0, keyLeft, nothing, unwanted, again);
+    availableLoot->CompleteResponse(guid, gold, autostored, leftItem != 0, keyLeft, nothing, unwanted, again, rolling);
     // The trace's end row: the disposition by CompleteResponse's own predicate (LootInteraction.h), value the stores
     // queued; free_end the free slots after the destroys, before the queued stores run
     if (traced)

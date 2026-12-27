@@ -5,42 +5,42 @@
  */
 
 #include "DruidActions.h"
-#include "DruidTriggers.h"
+
 #include "AoeValues.h"
 #include "DruidShapeshiftActions.h"
+#include "DruidTriggers.h"
 #include "Event.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "TargetValue.h"
-#include "ReachRule.h"
 #include "Thrift.h"
+#include "WorldLog.h"
 
 namespace
 {
-    bool PrepareThornsTarget(PlayerbotAI* botAI, Unit* target)
-    {
-        if (!target)
-            return false;
+bool PrepareThornsTarget(PlayerbotAI* botAI, Unit* target)
+{
+    if (!target)
+        return false;
 
-        Aura* existingThorns = botAI->GetAura("thorns", target, true);
-        if (!existingThorns)
-            return true;
-
-        target->RemoveOwnedAura(existingThorns, AURA_REMOVE_BY_CANCEL);
+    Aura* existingThorns = botAI->GetAura("thorns", target, true);
+    if (!existingThorns)
         return true;
-    }
+
+    target->RemoveOwnedAura(existingThorns, AURA_REMOVE_BY_CANCEL);
+    return true;
 }
+}  // namespace
 
 std::vector<NextAction> CastAbolishPoisonAction::getAlternatives()
 {
-    return NextAction::merge({ NextAction("cure poison") },
-                             CastSpellAction::getPrerequisites());
+    return NextAction::merge({NextAction("cure poison")}, CastSpellAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastAbolishPoisonOnPartyAction::getAlternatives()
 {
-    return NextAction::merge({ NextAction("cure poison on party") },
-                             CastSpellAction::getPrerequisites());
+    return NextAction::merge({NextAction("cure poison on party")}, CastSpellAction::getPrerequisites());
 }
 
 bool CastLifebloomOnMainTankAction::isUseful()
@@ -174,8 +174,8 @@ bool CastTyphoonAction::isUseful()
         return false;
 
     bool facingTarget = AI_VALUE2(bool, "facing", "current target");
-    bool targetClose  = ServerFacade::instance().IsDistanceLessOrEqualThan(
-        AI_VALUE2(float, "distance", GetTargetName()), 15.f);
+    bool targetClose =
+        ServerFacade::instance().IsDistanceLessOrEqualThan(AI_VALUE2(float, "distance", GetTargetName()), 15.f);
     return facingTarget && targetClose;
 }
 
@@ -212,8 +212,7 @@ bool CastStarfallAction::isUseful()
 
 std::vector<NextAction> CastReviveAction::getPrerequisites()
 {
-    return NextAction::merge({ NextAction("caster form") },
-                             ResurrectPartyMemberAction::getPrerequisites());
+    return NextAction::merge({NextAction("caster form")}, ResurrectPartyMemberAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastRebirthAction::getPrerequisites()
@@ -226,6 +225,23 @@ bool CastRebirthAction::isUseful()
 {
     return CastSpellAction::isUseful() &&
            AI_VALUE2(float, "distance", GetTargetName()) <= sPlayerbotAIConfig.SpellDistance;
+}
+
+// Dungeons WJ20a: the `rebirth` row names the raised one's role (nights: rebirth_by_role)
+bool CastRebirthAction::Execute(Event event)
+{
+    Unit* const target = GetTarget();
+    Player* const dead = target ? target->ToPlayer() : nullptr;
+    if (!ResurrectPartyMemberAction::Execute(event))
+        return false;
+
+    if (dead)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Death, "rebirth",
+                           PlayerbotAI::IsTank(dead)   ? "tank"
+                           : PlayerbotAI::IsHeal(dead) ? "healer"
+                                                       : "damage",
+                           bot->IsInCombat() ? 1.0f : 0.0f);
+    return true;
 }
 
 namespace
@@ -303,10 +319,7 @@ Unit* CastRejuvenationOnNotFullAction::GetTarget()
     return (Unit*)calc.param;
 }
 
-bool CastRejuvenationOnNotFullAction::isUseful()
-{
-    return GetTarget();
-}
+bool CastRejuvenationOnNotFullAction::isUseful() { return GetTarget(); }
 
 // KC.221: the patient where it carries the bot's Rejuvenation or Regrowth, else the member in reach at Low health or
 // below that carries one and has the least health; none makes the cast impossible
@@ -342,14 +355,12 @@ ObjectGuid BlanketHotTargetValue::Calculate()
 
     auto eligible = [&](Player* member) -> bool
     {
-        return member && member->IsAlive() &&
-               !member->IsGameMaster() &&
+        return member && member->IsAlive() && !member->IsGameMaster() &&
                bot->GetDistance2d(member) <= sPlayerbotAIConfig.SpellDistance &&
-               !botAI->HasAura(qualifier, member, false, true) &&
-               bot->IsWithinLOSInMap(member);
+               !botAI->HasAura(qualifier, member, false, true) && bot->IsWithinLOSInMap(member);
     };
 
-    Player* firstMelee  = nullptr;
+    Player* firstMelee = nullptr;
     Player* firstRanged = nullptr;
 
     for (Player* member : ReachRule::MembersInReach(bot))

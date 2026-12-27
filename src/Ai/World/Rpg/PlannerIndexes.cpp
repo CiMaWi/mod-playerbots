@@ -754,12 +754,7 @@ WhoEntry WhoOf(Player* player, uint32 zoneId, GroupPurposeMgr::View const& purpo
     entry.roles = AssemblyRules::ClassRoles(entry.classId) == AssemblyRules::RoleBit(AssemblyRules::Role::Damage)
                       ? AssemblyRules::RoleBit(AssemblyRules::Role::Damage)
                       : DungeonAsk::SpecRoles(player);
-    if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::PurposeIn(purposes, player))
-    {
-        entry.purpose = true;
-        entry.purposeKind = static_cast<std::uint8_t>(purpose->kind);
-        entry.purposeState = static_cast<std::uint8_t>(purpose->state);
-    }
+    entry.purpose = GroupPurposeMgr::PurposeIn(purposes, player).has_value();
     return entry;
 }
 
