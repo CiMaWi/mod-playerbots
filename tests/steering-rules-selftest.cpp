@@ -16,6 +16,8 @@
 // heights, each also mirrored and turned, and generated worlds with slabs, where the test computes on its own what a
 // jump is worth. `jumps` runs these alone, `jumps <first> <count>` more worlds, `jump-mutants` the wrong rules of the
 // jumps, `trace jump-hop:<seed>` one world.
+// Water (water-movement WM10b): the rule in space, by hand cases over a bed, blocks and a ceiling; `water` runs them
+// alone.
 
 #define STEERING_RULES_MUTANTS
 
@@ -7330,6 +7332,435 @@ int Corridors(char** argv)
     return tally.failed ? 1 : 0;
 }
 
+// Water (water-movement WM10b, designs/steering-3d.md): open water over a bed with solid blocks in it, the ceiling at 0
+constexpr float SWIM_SPEED = 4.72f;
+constexpr float BED = -40.0f;
+constexpr float AIR_YARDS = 0.1f;
+
+struct Block
+{
+    Point3 low;
+    Point3 high;
+};
+
+struct Pool
+{
+    Pool(Point3 const& at)
+    {
+        in.bot.x = at.x;
+        in.bot.y = at.y;
+        in.bot.z = at.z;
+        in.bot.speed = SWIM_SPEED;
+        in.ceiling = 0.0f;
+        in.defaultRank = RankOf(Rank::DefaultKeepOut);
+        in.dangerRank = RankOf(Rank::FightDanger);
+        in.nowMs = 1000;
+    }
+
+    Input in;
+    std::vector<Block> blocks;
+    std::vector<Unit> units;
+    std::vector<Entry> entries;
+    Ground everywhere = Ground::Floor;
+
+    Point3 At() const { return {in.bot.x, in.bot.y, in.bot.z}; }
+
+    // Exact: the first place of the line on the bed or in a block
+    GroundAnswer Water(Point3 const& from, Point3 const& to) const
+    {
+        Check(0, from.z <= in.ceiling && to.z <= in.ceiling + EPS, "water: a line above the ceiling was asked for");
+        float share = 1.0f;
+        if (to.z < BED)
+            share = (BED - from.z) / (to.z - from.z);
+        Point3 const way = Sub(to, from);
+        for (Block const& block : blocks)
+        {
+            float enter = 0.0f;
+            float leave = 1.0f;
+            auto cut = [&](float at, float along, float low, float high)
+            {
+                if (along == 0.0f)
+                {
+                    if (at < low || at > high)
+                        leave = -1.0f;
+                    return;
+                }
+                float const a = (low - at) / along;
+                float const b = (high - at) / along;
+                enter = std::max(enter, std::min(a, b));
+                leave = std::min(leave, std::max(a, b));
+            };
+            cut(from.x, way.x, block.low.x, block.high.x);
+            cut(from.y, way.y, block.low.y, block.high.y);
+            cut(from.z, way.z, block.low.z, block.high.z);
+            if (enter <= leave)
+                share = std::min(share, enter);
+        }
+        Point3 const end = Add(from, Scale(way, share));
+        return {everywhere, share * Length(way), end.x, end.y, end.z};
+    }
+
+    OutputAt<Point3> Step()
+    {
+        in.units = units.data();
+        in.unitCount = units.size();
+        in.entries = entries.data();
+        in.entryCount = entries.size();
+        std::size_t const before = allocations;
+        OutputAt<Point3> const out =
+            Decide(in, [this](Point3 const& from, Point3 const& to) { return Water(from, to); });
+        Check(0, allocations == before, "water: a decision allocates");
+        Check(0,
+              out.groundTests <= DIRECTIONS_IN_SPACE + (out.looked ? 1 : 0) + out.fleeLooks + 1 &&
+                  out.fleeLooks <= DIRECTIONS_IN_SPACE,
+              "water: more tests than one a direction");
+        return out;
+    }
+
+    // Decides, then swims STEP_SECONDS of the order; the units go on
+    OutputAt<Point3> Swim()
+    {
+        OutputAt<Point3> const out = Step();
+        in.memory = out.memory;
+        in.nowMs += STEP_MS;
+        if (out.decision.move == Move::Go)
+        {
+            Point3 const from{in.bot.x, in.bot.y, std::min(in.bot.z, in.ceiling)};
+            Point3 const way = Sub({out.decision.endX, out.decision.endY, out.decision.endZ}, from);
+            Check(0, std::fabs(Length(way) - out.decision.yards) < 0.01f, "water: an order is not as long as it says");
+            Point3 const at =
+                Add(from, Scale(way, std::min(1.0f, SWIM_SPEED * STEP_SECONDS / std::max(Length(way), EPS))));
+            in.bot.x = at.x;
+            in.bot.y = at.y;
+            in.bot.z = at.z;
+        }
+        for (Unit& unit : units)
+        {
+            Point3 const at = Add(Point3{unit.x, unit.y, unit.z}, Scale(VelocityIn<Point3>(unit), STEP_SECONDS));
+            unit.x = at.x;
+            unit.y = at.y;
+            unit.z = at.z;
+            unit.heightToBot = std::fabs(unit.z - in.bot.z);
+        }
+        return out;
+    }
+
+    float To(Point3 const& at) const { return Length(Sub(at, At())); }
+};
+
+Entry PlaceIn(Point3 const& at, Span span, Kind kind, float range, Rank rank)
+{
+    Entry entry = PointEntry({at.x, at.y}, kind, range, rank);
+    entry.z = at.z;
+    entry.span = span;
+    return entry;
+}
+
+Unit Swimmer(std::uint64_t id, Point3 const& at, float aggroReach, float band = NO_BAND_YARDS)
+{
+    Unit unit = Enemy(id, {at.x, at.y}, aggroReach).unit;
+    unit.z = at.z;
+    unit.bandYards = band;
+    unit.allowedSpeed = SWIM_SPEED;
+    return unit;
+}
+
+// The directions: of one yard, none two nearer than 15 degrees, and no way farther than 26.5 from one
+void CaseWaterDirections()
+{
+    currentCase = "water-directions";
+    bool even = true;
+    for (std::size_t a = 0; a < DIRECTIONS_IN_SPACE; ++a)
+    {
+        even = even && std::fabs(Length(DirectionIn<Point3>(a)) - 1.0f) < 1e-5f;
+        even = even && (a >= DIRECTIONS || (Level(DirectionIn<Point3>(a)).x == Direction(a).x &&
+                                            Level(DirectionIn<Point3>(a)).y == Direction(a).y));
+        for (std::size_t b = 0; b < a; ++b)
+            even = even && Dot(DirectionIn<Point3>(a), DirectionIn<Point3>(b)) < 0.966f;
+    }
+    Check(0, even, "water: the table holds no 42 directions apart, the first 24 land's");
+    Generator gen(SEED);
+    float least = 1.0f;
+    for (int i = 0; i < 20000; ++i)
+    {
+        float const z = gen.Range(-1.0f, 1.0f);
+        float const turn = gen.Range(0.0f, TWO_PI);
+        float const level = std::sqrt(1.0f - z * z);
+        Point3 const way{level * std::cos(turn), level * std::sin(turn), z};
+        least = std::min(least, Dot(way, DirectionIn<Point3>(NearestInSpace(way))));
+    }
+    Check(0, least > std::cos(26.6f * TWO_PI / 360.0f),
+          "water: a way is farther than 26.5 degrees from each direction");
+}
+
+void CaseWaterDive()
+{
+    currentCase = "water-dive";
+    Pool pool({0.0f, 0.0f, 0.0f});
+    pool.in.bot.facing = 1.0f;
+    Point3 const goal{0.0f, 0.0f, -15.0f};
+    pool.entries = {PlaceIn(goal, Span::Space, Kind::Within, 1.0f, Rank::TestPlace)};
+    bool straight = true;
+    Move last = Move::None;
+    for (int step = 0; step < 25; ++step)
+    {
+        OutputAt<Point3> const out = pool.Swim();
+        last = out.decision.move;
+        straight = straight && out.groundTests <= 1 &&
+                   (last == Move::Stand || (out.decision.candidate == 41 && out.decision.angle == 1.0f));
+    }
+    Check(0, straight, "water: a dive to a place below is not straight down with the facing kept");
+    Check(0, last == Move::Stand && pool.To(goal) <= 1.0f + 0.95f, "water: a dive does not end at its place");
+
+    // Below the bed there is no water: the bot comes no nearer than a stretch and is blocked
+    pool.entries[0].z = BED - 10.0f;
+    OutputAt<Point3> out;
+    for (int step = 0; step < 60; ++step)
+        out = pool.Swim();
+    Check(0, out.decision.move == Move::Stand && out.refused > 0 && pool.in.bot.z > BED,
+          "water: the bed does not stop a dive");
+    pool.everywhere = Ground::Unknown;
+    pool.in.memory = {};
+    pool.in.bot.z = -20.0f;
+    out = pool.Step();
+    Check(0, out.decision.move == Move::Stand && out.report.state == State::Blocked,
+          "water: an uncovered cell is swum into");
+    pool.everywhere = Ground::NoFloor;
+    out = pool.Step();
+    Check(0, out.decision.move == Move::None && out.report.state == State::NoGround && out.groundTests == 1,
+          "water: a bot outside of the boxes gets an order");
+}
+
+Entry Air() { return PlaceIn({}, Span::Height, Kind::Within, AIR_YARDS, Rank::FightHold); }
+
+void CaseWaterRise()
+{
+    currentCase = "water-rise";
+    Pool pool({3.0f, 4.0f, -0.3f});
+    pool.entries = {Air()};
+    OutputAt<Point3> out = pool.Step();
+    Check(0,
+          out.decision.move == Move::Go && DirectionIn<Point3>(out.decision.candidate).z > 0.0f && !out.decision.endZ,
+          "water: a rise of 0.3 yd is not finished at the ceiling");
+    pool.in.memory.lastDirection = 40;
+    out = pool.Step();
+    Check(0, out.decision.candidate == 40 && std::fabs(out.decision.yards - 0.3f) < EPS && !out.decision.endZ,
+          "water: a rise goes on past the ceiling");
+    pool.in.bot.z = -7.1f;
+    for (int step = 0; step < 12; ++step)
+        out = pool.Swim();
+    Check(0, pool.in.bot.z == 0.0f && out.decision.move == Move::Stand && out.report.state == State::Held,
+          "water: a rise does not end at the ceiling");
+    // A wish above the water: at the ceiling nothing rises, and nothing cut it
+    pool.entries = {PlaceIn({3.0f, 4.0f, 5.0f}, Span::Space, Kind::Within, 1.0f, Rank::TestPlace)};
+    pool.in.bot.z = -0.05f;
+    out = pool.Step();
+    Check(0, out.decision.move == Move::Stand && out.report.state == State::Pressed && !out.refused && !out.groundTests,
+          "water: a bot at the ceiling rises on, or counts as blocked");
+    // Found above the ceiling, it is at it
+    pool.entries = {Air()};
+    pool.in.bot.z = 1.5f;
+    out = pool.Step();
+    Check(0, out.decision.move == Move::Stand && out.report.state == State::Held && !out.groundTests,
+          "water: a bot above the ceiling dives for air");
+    pool.entries.push_back(PlaceIn({20.0f, 4.0f, 0.0f}, Span::Map, Kind::Within, 1.0f, Rank::TestPlace));
+    out = pool.Swim();
+    Check(0, out.decision.candidate == 0 && pool.in.bot.z == 0.0f,
+          "water: a level step does not bring it to the ceiling");
+}
+
+// How deep the bot is in the default keep-out of a creature, by the test's own numbers
+float DeepIn(Pool const& pool, Unit const& unit, float margin)
+{
+    Point3 const gap = Sub(Point3{unit.x, unit.y, unit.z}, pool.At());
+    if (std::fabs(gap.z) > unit.bandYards)
+        return 0.0f;
+    return std::max(0.0f, unit.aggroReach + margin - std::sqrt(gap.x * gap.x + gap.y * gap.y + gap.z * gap.z));
+}
+
+void CaseWaterBand()
+{
+    currentCase = "water-band";
+    for (float const band : {5.0f, 10.0f, NO_BAND_YARDS})  // 8 yd over a creature on the bed
+    {
+        Pool pool({0.0f, 0.0f, -32.0f});
+        Point3 const goal{40.0f, 0.0f, -32.0f};
+        pool.units = {Swimmer(1, {20.0f, 0.0f, BED}, 12.0f, band)};
+        pool.units[0].heightToBot = 8.0f;
+        pool.entries = {PlaceIn(goal, Span::Space, Kind::Within, 1.0f, Rank::TestPlace)};
+        bool straight = true;
+        float deepest = 0.0f;
+        for (int step = 0; step < 90; ++step)
+        {
+            pool.Swim();
+            straight = straight && pool.in.bot.y == 0.0f && pool.in.bot.z == -32.0f;
+            deepest = std::max(deepest, DeepIn(pool, pool.units[0], AGGRO_MARGIN_YARDS));
+        }
+        Check(0, pool.To(goal) <= 2.5f, "water: the bot does not come past a creature on the bed");
+        Check(0, straight == (band == 5.0f), "water: a creature is swum over exactly where its band allows it");
+        Check(0, deepest <= RANK_TOLERANCE_YARDS + 0.05f, "water: a keep-out was entered");
+    }
+    // A dive whose straight line enters the band
+    Pool pool({0.0f, 0.0f, -2.0f});
+    Point3 const goal{24.0f, 0.0f, -20.0f};
+    pool.units = {Swimmer(1, {12.0f, 0.0f, -20.0f}, 6.0f, 5.0f)};
+    pool.units[0].heightToBot = 18.0f;
+    pool.entries = {PlaceIn(goal, Span::Space, Kind::Within, 1.0f, Rank::TestPlace)};
+    float deepest = 0.0f;
+    for (int step = 0; step < 60; ++step)
+    {
+        pool.Swim();
+        deepest = std::max(deepest, DeepIn(pool, pool.units[0], AGGRO_MARGIN_YARDS));
+    }
+    Check(0, pool.To(goal) <= 2.5f && deepest <= RANK_TOLERANCE_YARDS + 0.05f,
+          "water: a dive into a creature's band does not go round it");
+    // Out of sight past the lapse it has none, as on land
+    pool.units[0].inSight = false;
+    pool.units[0].unseenSeconds = SIGHT_LAPSE_SECONDS;
+    Check(0, pool.Step().prepared.entryCount == 1, "water: a creature out of sight keeps its keep-out");
+}
+
+void CaseWaterAir()
+{
+    currentCase = "water-air";
+    // The air's level, while the fight goes on along the surface
+    Pool pool({0.0f, 0.0f, -6.0f});
+    pool.units = {Swimmer(1, {15.0f, 0.0f, -8.0f}, 0.0f)};
+    pool.units[0].moving = true;
+    pool.units[0].allowedSpeed = 2.0f;
+    pool.entries = {Air(), UnitEntry(1, Kind::Within, 12.0f, Rank::TestBand)};
+    bool up = true;
+    for (int step = 0; step < 75; ++step)
+    {
+        pool.Swim();
+        up = up && (step < 12 || pool.in.bot.z >= -AIR_YARDS);
+    }
+    Check(0, up, "water: the bot leaves the air before it is told");
+    Check(0, pool.To({pool.units[0].x, pool.units[0].y, pool.units[0].z}) < 13.5f && pool.in.bot.x > 20.0f,
+          "water: the air pins the bot to one spot");
+
+    // Under a roof: its edge, then up
+    Pool roofed({0.0f, 0.0f, -9.0f});
+    roofed.blocks = {{{-10.0f, -30.0f, -6.0f}, {10.0f, 30.0f, -3.0f}}};
+    std::array<Point3, 2> const corners{Point3{12.0f, 1.0f, -8.0f}, Point3{12.0f, 1.0f, 0.0f}};
+    std::size_t corner = 0;
+    bool open = true;
+    for (int step = 0; step < 40 && corner < corners.size(); ++step)
+    {
+        roofed.entries = {PlaceIn(corners[corner], Span::Space, Kind::Within, 0.5f, Rank::FightHold)};
+        roofed.entries[0].close = true;
+        roofed.Swim();
+        Point3 const at = roofed.At();
+        open = open && !(at.x < 10.0f && at.z > -6.0f);
+        corner += roofed.To(corners[corner]) <= 0.5f + EPS ? 1 : 0;
+    }
+    Check(0, open && corner == corners.size() && roofed.in.bot.z >= -0.5f - EPS,
+          "water: two corners do not bring the bot to the air beside a roof");
+}
+
+// Invariant 15's two creatures and a bot that flees: on land it passes between them, in water it goes over or under
+void CaseWaterBetween()
+{
+    currentCase = "water-between";
+    Pool pool({0.0f, 0.0f, -15.0f});
+    pool.units = {Swimmer(1, {12.0f, 6.0f, -15.0f}, 8.0f), Swimmer(2, {12.0f, -6.0f, -15.0f}, 8.0f)};
+    pool.entries = {PointEntry({-12.0f, 0.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome)};
+    float deepest = 0.0f;
+    bool goes = true;
+    for (int step = 0; step < 60; ++step)
+    {
+        goes = pool.Swim().decision.move == Move::Go && goes;
+        for (Unit const& unit : pool.units)
+            deepest = std::max(deepest, DeepIn(pool, unit, 0.0f));
+    }
+    Check(0, deepest <= RANK_TOLERANCE_YARDS, "water: one of two creatures at the bot's height is entered");
+    Check(0, goes && pool.in.bot.x > 24.0f, "water: two creatures at the bot's height stop a flight");
+}
+
+void CaseWaterUnits()
+{
+    currentCase = "water-units";
+    // It climbs from 10 yd below a bot that cannot move: 3 yd off after 7 yd
+    Pool pool({8.0f, 0.0f, -10.0f});
+    pool.in.bot.canMove = false;
+    pool.units = {Swimmer(1, {8.0f, 0.0f, -20.0f}, 0.0f)};
+    pool.units[0].moving = true;
+    pool.units[0].movePitch = TWO_PI / 4.0f;
+    pool.entries = {UnitEntry(1, Kind::FartherThan, 3.0f, Rank::TestKeepOut)};
+    EntryReport report = pool.Step().report.entries[0];
+    Check(0, report.state == EntryState::BreaksIn && std::fabs(report.seconds - 7.0f / SWIM_SPEED) < 0.01f,
+          "water: a unit that climbs is not foreseen");
+    pool.units[0].movePitch = 0.0f;
+    Check(0, pool.Step().report.entries[0].state == EntryState::Holds, "water: a unit that swims level climbs");
+    // ... a chaser closes in space, whatever its move is
+    pool.units[0].targetsBot = true;
+    pool.units[0].closesTo = 2.0f;
+    report = pool.Step().report.entries[0];
+    Check(0, report.state == EntryState::BreaksIn && std::fabs(report.seconds - 7.0f / SWIM_SPEED) < 0.01f,
+          "water: a chaser does not close in height");
+    // A default keep-out breaks where the band is entered inside its circle: 4 yd of 10 climbed
+    pool.units[0].targetsBot = false;
+    pool.units[0].movePitch = TWO_PI / 4.0f;
+    pool.units[0].aggroReach = 12.0f;
+    pool.units[0].bandYards = 6.0f;
+    report = pool.Step().report.entries[1];
+    Check(0, report.state == EntryState::BreaksIn && std::fabs(report.seconds - 4.0f / SWIM_SPEED) < 0.01f,
+          "water: a band is not entered when the creature reaches it");
+
+    // A fire without a height is a post through all of them, one with a height is not
+    for (Span const span : {Span::Map, Span::Space})
+    {
+        Pool fire({0.0f, 0.0f, -20.0f});
+        Point3 const goal{20.0f, 0.0f, -20.0f};
+        fire.entries = {PlaceIn({10.0f, 0.0f, 0.0f}, span, Kind::FartherThan, 4.0f, Rank::FightDanger),
+                        PlaceIn(goal, Span::Space, Kind::Within, 1.0f, Rank::TestPlace)};
+        float nearest = 1000.0f;
+        for (int step = 0; step < 50; ++step)
+        {
+            fire.Swim();
+            nearest = std::min(nearest, Length(Sub(Level(fire.At()), Point{10.0f, 0.0f})));
+        }
+        Check(0, fire.To(goal) <= 2.5f, "water: the bot does not come past a fire");
+        Check(0, span == Span::Map ? nearest >= 3.7f : nearest < 0.6f,
+              "water: a fire without a height is no post, or one with a height is");
+    }
+}
+
+// A heading east, 0.4 s old: to the slant beside it at once, straight down later
+void CaseWaterCommitment()
+{
+    currentCase = "water-commitment";
+    Pool pool({0.0f, 0.0f, -15.0f});
+    pool.in.commitMs = COMMIT_PLAY_MS;
+    pool.in.memory.started = true;
+    pool.in.memory.lastDirection = 0;
+    pool.in.memory.headedAtMs = pool.in.nowMs - 400;
+    pool.entries = {PlaceIn({15.0f, 0.0f, -30.0f}, Span::Space, Kind::Within, 1.0f, Rank::TestPlace)};
+    OutputAt<Point3> out = pool.Step();
+    Check(0, !out.committed && out.decision.candidate == 32, "water: a turn to the next slant waits");
+    pool.entries[0].x = 0.0f;
+    out = pool.Step();
+    Check(0, out.committed && out.decision.candidate == 0, "water: a turn straight down does not wait");
+    pool.entries[0] = PlaceIn({0.0f, 40.0f, -15.0f}, Span::Space, Kind::Within, 1.0f, Rank::TestPlace);
+    // ... but not into a creature that is under the way, inside its band
+    pool.units = {Swimmer(1, {6.0f, 0.0f, -21.0f}, 8.0f, 5.0f)};
+    Check(0, pool.Step().committed, "water: a creature out of its band ends a heading");
+    pool.units[0].bandYards = 7.0f;
+    Check(0, !pool.Step().committed, "water: a heading is kept into a fresh creature's circle");
+}
+
+void WaterCases()
+{
+    CaseWaterDirections();
+    CaseWaterDive();
+    CaseWaterRise();
+    CaseWaterBand();
+    CaseWaterAir();
+    CaseWaterBetween();
+    CaseWaterUnits();
+    CaseWaterCommitment();
+}
+
 int main(int argc, char** argv)
 {
     if (argc == 4 && std::strncmp(argv[1], "corridor", 8) == 0)
@@ -7357,6 +7788,12 @@ int main(int argc, char** argv)
     if (argc == 2 && std::strcmp(argv[1], "jump-mutants") == 0)
     {
         Mutants(true);
+        return tally.failed ? 1 : 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "water") == 0)
+    {
+        WaterCases();
+        std::printf("water cases: %ld passed, %ld failed\n", tally.passed, tally.failed);
         return tally.failed ? 1 : 0;
     }
     if (argc == 2 && std::strcmp(argv[1], "timing") == 0)
@@ -7463,7 +7900,9 @@ int main(int argc, char** argv)
     SearchJumps(JUMP_WORLDS, JumpKind::Fight, true);
     SearchJumps(JUMP_FLEE_WORLDS, JumpKind::Flight, true);
     SearchJumps(JUMP_HOP_WORLDS, JumpKind::Hops, true);
-    if constexpr (CANDIDATES_MAX != DIRECTIONS)  // steering-room-selftest.cpp: the rest asks nothing of the room
+    WaterCases();
+    if constexpr (CANDIDATES_MAX >
+                  DIRECTIONS_IN_SPACE)  // steering-room-selftest.cpp: the rest asks nothing of the room
     {
         std::printf("counterexamples: %d\n", counterexamples);
         std::printf("steering-rules: %ld passed, %ld failed\n", tally.passed, tally.failed);
