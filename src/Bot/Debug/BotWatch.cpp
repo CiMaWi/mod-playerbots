@@ -603,15 +603,19 @@ std::string StopName(Player* bot, std::string const& choice)
 
     NewRpgInfo::ErrandStop const& stop = errands->stops[errands->stop];
     if (choice == "vendor" || choice == "sell" || choice == "shop" || choice == "repair" || choice == "buy_bag")
-        return CreatureName(stop.vendorEntry);
+    {
+        auto const* const vendor = WorldTravel::FindTask(stop.tasks, WorldTravel::ErrandStep::Vendor);
+        return CreatureName(vendor ? vendor->Entry : 0);
+    }
     if (choice == "turn_in")
     {
-        if (stop.turnIns.empty())
+        WorldTravel::ErrandTask const* const turnIn = WorldTravel::NamedTurnIn(stop.tasks);
+        if (!turnIn)
             return {};
-        NewRpgInfo::ErrandTurnIn const& turnIn = stop.turnIns.front();
-        return turnIn.enderIsObject ? ObjectName(turnIn.ender) : CreatureName(turnIn.ender);
+        return turnIn->IsObject ? ObjectName(turnIn->Entry) : CreatureName(turnIn->Entry);
     }
-    return CreatureName(stop.trainerEntry);
+    auto const* const trainer = WorldTravel::TaskToDo(stop.tasks, WorldTravel::ErrandStep::Trainer);
+    return CreatureName(trainer ? trainer->Entry : 0);
 }
 
 // The others of the bot's group, "A, B and C" (empty: none)

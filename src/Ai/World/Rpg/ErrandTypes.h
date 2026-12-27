@@ -7,7 +7,9 @@
 #ifndef _PLAYERBOT_ERRANDTYPES_H
 #define _PLAYERBOT_ERRANDTYPES_H
 
+#include <algorithm>
 #include <cstdint>
+#include <vector>
 
 // The errands' plain types, light enough for a bot's state to hold; the rules over them are ErrandRules.h's
 namespace WorldTravel
@@ -48,6 +50,81 @@ struct ErrandPlace
     float Y = 0.0f;
     float Z = 0.0f;
 };
+
+// The visits of a trip's stop, in the order the bot makes them. A vendor visit answers several needs, each a task of
+// its own; every other visit but the hand-ins is one task
+enum class ErrandStep : uint8_t
+{
+    BankWithdraw,  // first: it may bring gear, things to sell or a craft's units; it deposits in the same visit
+    GuildBank,     // before the vendor, which would buy what a guildmate could use
+    Vendor,        // sells, repairs and buys; before the hand-ins, whose rewards need room
+    TurnIn,
+    Trainer,
+    Rune,  // after the trainer that may have taught one
+    Stable,
+    GuildMaster,
+    Tame,
+    Auction,
+    Mail,   // after the auction, whose purchases arrive at once
+    Craft,  // after the mail that brings its units
+    Post,   // a second auction visit, which lists what the crafts made
+    BankDeposit
+};
+
+enum class TaskState : uint8_t
+{
+    ToDo,
+    Running,  // its visit runs under its own action; settled when the trip goes on (Settle)
+    Done,     // its visit ran; what it brought is not judged here
+    Nothing   // it brought nothing: no one there, not reached, or the visit was refused
+};
+
+// One task of a stop: what to do, with whom, for which need, and how it went
+struct ErrandTask
+{
+    ErrandStep Step = ErrandStep::Vendor;
+    ErrandKind Kind = ErrandKind::Sell;  // the need; a rune counts as a craft
+    TaskState State = TaskState::ToDo;
+    bool IsObject = false;  // Entry is a game object
+    bool Posts = false;     // a craft: what it makes is listed at this stop after it
+    bool Greens = false;    // an auction visit: a green it bought to disenchant waits in the mail
+    uint32_t Entry = 0;     // the creature or object to go to; 0: the visit looks for its box or person itself
+    uint32_t Id = 0;        // the offer's id (quest, item, riding rank); a stable's wanted beast; a tame's stabled pet
+    float WorthCopper = 0.0f;  // what the trip's plan weighed
+    ErrandPlace Beast{};       // a stable: where the wanted beast stands
+};
+
+// The task the stop works next: the first one to do; null: the stop is done
+inline ErrandTask* NextTask(std::vector<ErrandTask>& tasks)
+{
+    auto const next =
+        std::find_if(tasks.begin(), tasks.end(), [](ErrandTask const& task) { return task.State == TaskState::ToDo; });
+    return next == tasks.end() ? nullptr : &*next;
+}
+
+// The first task of the step, whatever its state; null: none
+inline ErrandTask const* FindTask(std::vector<ErrandTask> const& tasks, ErrandStep step)
+{
+    auto const found =
+        std::find_if(tasks.begin(), tasks.end(), [step](ErrandTask const& task) { return task.Step == step; });
+    return found == tasks.end() ? nullptr : &*found;
+}
+
+// The first task of the step still to do; null: none
+inline ErrandTask const* TaskToDo(std::vector<ErrandTask> const& tasks, ErrandStep step)
+{
+    auto const found = std::find_if(tasks.begin(), tasks.end(), [step](ErrandTask const& task)
+                                    { return task.Step == step && task.State == TaskState::ToDo; });
+    return found == tasks.end() ? nullptr : &*found;
+}
+
+// The hand-in the trip names (its row, the watch): the plan's first, which the bot does last; null: none left
+inline ErrandTask const* NamedTurnIn(std::vector<ErrandTask> const& tasks)
+{
+    auto const found = std::find_if(tasks.rbegin(), tasks.rend(), [](ErrandTask const& task)
+                                    { return task.Step == ErrandStep::TurnIn && task.State == TaskState::ToDo; });
+    return found == tasks.rend() ? nullptr : &*found;
+}
 }  // namespace WorldTravel
 
 #endif

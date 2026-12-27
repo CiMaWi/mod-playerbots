@@ -27,6 +27,7 @@
 #include "BotTravel.h"
 #include "DBCStores.h"
 #include "ErrandRules.h"
+#include "ErrandTasks.h"
 #include "FarTaste.h"
 #include "GoalInterface.h"
 #include "GroupPurposeMgr.h"
@@ -885,77 +886,22 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     {
         NewRpgInfo::ErrandStop stop;
         stop.pos = WorldPosition(tripStop.Place.MapId, tripStop.Place.X, tripStop.Place.Y, tripStop.Place.Z);
-        bool otherErrand = false;
-        float otherWorth = 0.0f;
+        stop.tasks = WorldTravel::TasksOf(tripStop, snapshot.Stable.Place);
+        anyVendor = anyVendor || WorldTravel::FindTask(stop.tasks, WorldTravel::ErrandStep::Vendor);
+        anyTrainer = anyTrainer || WorldTravel::FindTask(stop.tasks, WorldTravel::ErrandStep::Trainer);
         for (WorldTravel::ErrandOffer const& errand : tripStop.Errands)
-        {
             if (errand.Due)
                 due[static_cast<std::size_t>(errand.Kind)] = true;
-            switch (errand.Kind)
-            {
-                case WorldTravel::ErrandKind::BankWithdraw:
-                    stop.bankBefore = true;
-                    continue;
-                case WorldTravel::ErrandKind::BankDeposit:
-                    stop.bankAfter = true;
-                    continue;
-                case WorldTravel::ErrandKind::GuildBank:
-                    stop.guildBank = true;
-                    continue;
-                case WorldTravel::ErrandKind::Mail:
-                    stop.mail = true;
-                    continue;
-                case WorldTravel::ErrandKind::Auction:
-                    stop.auction = true;
-                    continue;
-                case WorldTravel::ErrandKind::Craft:
-                    stop.craft = true;
-                    break;
-                case WorldTravel::ErrandKind::TurnIn:
-                    stop.turnIns.push_back({errand.Id, errand.Target, errand.TargetIsObject});
-                    break;
-                case WorldTravel::ErrandKind::Ride:
-                    if (errand.Service == WorldTravel::SERVICE_MOUNT_VENDOR)
-                        stop.mountRank = errand.Id;
-                    break;
-                case WorldTravel::ErrandKind::Tame:
-                    stop.tameEntry = errand.Target;
-                    break;
-                case WorldTravel::ErrandKind::Stable:
-                    stop.stableEntry = tripStop.Id;
-                    stop.stableBeast = errand.Target;
-                    stop.stableBeastAt = WorldPosition(snapshot.Stable.Place.MapId, snapshot.Stable.Place.X,
-                                                       snapshot.Stable.Place.Y, snapshot.Stable.Place.Z);
-                    break;
-                case WorldTravel::ErrandKind::Charter:
-                    stop.guildMasterEntry = tripStop.Id;
-                    break;
-                default:
-                    break;
-            }
-            otherErrand = true;
-            otherWorth += errand.WorthCopper;
-        }
-        stop.bankAfter = stop.bankAfter && !stop.bankBefore;
-        // The vendor part runs where the stop has errands besides the bank and the mail (a mailbox beside a vendor
-        // does not send the bot to that vendor)
-        if (otherErrand && (tripStop.Services & WorldTravel::SERVICE_VENDOR))
-        {
-            stop.vendorEntry = tripStop.Id;
-            anyVendor = true;
-        }
-        // The trainer part of the stop (class, weapon, profession or riding trainer)
-        anyTrainer = TrainerPart(tripStop, stop) || anyTrainer;
         if (WorldLog::Active())
         {
             float const stopCost = WorldTravel::DetourCost(request.Rates, tripStop.CostMinutes, tripStop.OpensTrip);
+            float otherWorth = 0.0f;
+            for (WorldTravel::ErrandOffer const& errand : tripStop.Errands)
+                if (!WorldTravel::BoxErrand(errand.Kind))
+                    otherWorth += errand.WorthCopper;
             bool const joined = tripStop.OnRoute || otherWorth > stopCost;
             for (WorldTravel::ErrandOffer const& errand : tripStop.Errands)
-                if (errand.Kind == WorldTravel::ErrandKind::Mail ||
-                    errand.Kind == WorldTravel::ErrandKind::BankWithdraw ||
-                    errand.Kind == WorldTravel::ErrandKind::BankDeposit ||
-                    errand.Kind == WorldTravel::ErrandKind::GuildBank ||
-                    errand.Kind == WorldTravel::ErrandKind::Auction)
+                if (WorldTravel::BoxErrand(errand.Kind))
                     bankMail.push_back({errand, joined ? "joined" : "detour", stopCost});
         }
         tripMinutes += tripStop.DetourMinutes;

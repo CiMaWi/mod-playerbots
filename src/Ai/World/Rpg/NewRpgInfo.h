@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "Define.h"
+#include "ErrandTypes.h"
 #include "GatherMemoryState.h"
 #include "GatherRateTypes.h"
 #include "ObjectGuid.h"
@@ -142,13 +143,13 @@ struct NewRpgInfo
         // AS13 (AS.38): of them, those to look at again after a flight, and the newest one's time (QuestExec::Relook)
         std::array<ObjectGuid, 4> relook{};
         uint32 relookAt{0};
-        uint8 traced{0};              // the once-per-hold or -walk trace rows written (NewRpgQuest.cpp)
-        uint32 askMs{0};              // the pick has asked for a pull since (AV8), 0: it does not
-        ObjectGuid askedLook{};       // AX4: the attack's new look found a pull still asked for: no second new look
-        bool ordered{false};          // started by an order (its first tick is traced)
-        uint16 place{0};              // QuestExec::PlaceKey of the place being worked
-        uint8 work{0};                // QuestExec::Work done there
-        uint32 wearAskedAt{0};  // when the quest's disguise was last put on (QuestRecord::wearItem)
+        uint8 traced{0};         // the once-per-hold or -walk trace rows written (NewRpgQuest.cpp)
+        uint32 askMs{0};         // the pick has asked for a pull since (AV8), 0: it does not
+        ObjectGuid askedLook{};  // AX4: the attack's new look found a pull still asked for: no second new look
+        bool ordered{false};     // started by an order (its first tick is traced)
+        uint16 place{0};         // QuestExec::PlaceKey of the place being worked
+        uint8 work{0};           // QuestExec::Work done there
+        uint32 wearAskedAt{0};   // when the quest's disguise was last put on (QuestRecord::wearItem)
         // A hidden source (QuestExec::Work::Bring): the look or the hold is the act's, not its source's; the last
         // act's time (0: none) and how many of the objective's items the bot held at it
         bool bringing{false};
@@ -224,12 +225,12 @@ struct NewRpgInfo
         ObjectGuid load;                     // the load in sight it goes to
         std::array<ObjectGuid, 4> passed{};  // the last loads it could not reach or take since the last delivery
         uint8 passedNext{0};
-        uint8 tries{0};              // clicks on `load` that brought nothing
-        uint32 looked{0};            // a bit per source looked at since the last delivery
-        uint32 actedMs{0};           // it last clicked a load or handed one in
-        uint32 triedMs{0};           // its last click there was given up as one that brought nothing
-        uint8 source{NO_SOURCE};     // the source it walks to
-        bool carrying{false};        // at the last tick
+        uint8 tries{0};           // clicks on `load` that brought nothing
+        uint32 looked{0};         // a bit per source looked at since the last delivery
+        uint32 actedMs{0};        // it last clicked a load or handed one in
+        uint32 triedMs{0};        // its last click there was given up as one that brought nothing
+        uint8 source{NO_SOURCE};  // the source it walks to
+        bool carrying{false};     // at the last tick
         // Plant (WOP21); `carrying`, `load`, `passed`, `actedMs` and `tries` serve the standard and its banner too
         uint8 standard{0};     // the StandardStep of the last tick
         uint32 standardMs{0};  // the last look at whether the standard is due
@@ -318,71 +319,43 @@ struct NewRpgInfo
         // Planner-7 PX2c: the node of the group's far stop the trip goes to; 0: another trip
         uint32 groupStop{0};
     };
-    // RPG_ERRANDS: a trip through stops near the bot (WorldTravel::PlanTrip, ErrandRules.h); at each stop the bot does
-    // every errand assigned there: sell, buy (a bag by worth, the shopping list) and repair at its vendor, turn in
-    // completed quests, visit a trainer, the banker and the mailbox (BankVisit.h, MailVisit.h)
-    struct ErrandTurnIn
-    {
-        uint32 questId{0};
-        uint32 ender{0};  // the creature or object entry that takes it
-        bool enderIsObject{false};
-    };
+    // RPG_ERRANDS: a trip through stops near the bot (WorldTravel::PlanTrip, ErrandRules.h); each stop holds its tasks
+    // in the order the bot does them (WorldTravel::TasksOf, ErrandTasks.h)
     struct ErrandStop
     {
         WorldPosition pos{};
-        uint32 vendorEntry{0};          // the vendor of this stop; 0 = none
-        uint32 trainerEntry{0};         // the trainer of this stop; 0 = none
-        bool trainerRiding{false};      // the trainer teaches riding (WU14), else the class trainer (WU13)
-        bool trainerWeapon{false};      // a weapon master (WU15a)
-        bool trainerProfession{false};  // a profession trainer (WR4b)
-        uint32 mountRank{0};            // the riding rank whose mount the trip planned here; 0 = none
-        uint32 tameEntry{0};            // the beast to tame at this stop, its spawn the stop's place (WU21b); 0 = none
-        // The tame at the stop (WU21b-2): the beast picked, the casts made, a cast whose channel's end is still to be
-        // read, when the bot arrived or its last channel ended (the rest before a new try), the last cast and the
-        // last AI update that saw its channel run (the channel's length in the channel_broken row)
-        ObjectGuid tameBeast;
-        uint8 tameTries{0};
-        bool tameCast{false};
-        uint32 tameSinceMs{0};
-        uint32 tameCastMs{0};
-        uint32 tameSeenMs{0};
-        uint32 tamePickMs{0};  // the reach bound's start past the rest, kept by a new pick (TameReachStartMs)
+        std::vector<WorldTravel::ErrandTask> tasks;
+    };
+    // The tame at a stop (WU21b-2): the beast picked, the casts made, a cast whose channel's end is still to be read,
+    // when the bot arrived or its last channel ended (the rest before a new try), the last cast and the last AI update
+    // that saw its channel run (the channel's length in the channel_broken row)
+    struct TameWork
+    {
+        ObjectGuid beast;
+        uint8 tries{0};
+        bool cast{false};
+        uint32 sinceMs{0};
+        uint32 castMs{0};
+        uint32 seenMs{0};
+        uint32 pickMs{0};  // the reach bound's start past the rest, kept by a new pick (TameReachStartMs)
         // The site and the respawn (WU.23): the threats fought at the cast (TAME_MAX_CLEARS), a fight to clear one
         // whose end starts the rest and reach bounds again; the first wait for a respawn, the wait's end after it
-        uint8 tameClears{0};
-        bool tameClearing{false};
-        uint32 tameWaitFirstMs{0};
-        uint32 tameWaitUntilMs{0};
-        // The stable at this stop (WU21c): the stable master's entry, the wanted beast and its spawn for the tame stop
-        // the visit puts after this one, the wait for the pet to come back after a dismount; tameStabled on that
-        // tame stop: the old pet's entry (its PetTamed src stabled; only wanted families are tamed there)
-        uint32 stableEntry{0};
-        uint32 stableBeast{0};
-        WorldPosition stableBeastAt{};
-        uint32 stableSinceMs{0};
-        uint32 tameStabled{0};
-        // The guild master at this stop (guilds WGU1c): what the bot asked the guild book to do there, and when
-        uint32 guildMasterEntry{0};
+        uint8 clears{0};
+        bool clearing{false};
+        uint32 waitFirstMs{0};
+        uint32 waitUntilMs{0};
+    };
+    // What the current stop's visits have done so far
+    struct ErrandWork
+    {
+        TameWork tame;
+        uint32 stableSinceMs{0};  // the wait for the pet to come back after a dismount (WU21c)
+        // What the bot asked the guild book to do at the guild master, and when (guilds WGU1c)
         uint8 masterTask{0};  // GuildRules::MasterTask; 0 = not asked yet
         uint32 masterAskedMs{0};
-        std::vector<ErrandTurnIn> turnIns;
-        // The bank and mail errands of the stop (WB8b), each cleared when its visit starts: a banker visit before
-        // the vendor part when it withdraws (it deposits in the same visit), after it when it only deposits; the
-        // mailbox last, once the sale has made room
-        bool bankBefore{false};
-        bool guildBank{false};  // the guild's bank, before the vendor part (guilds WGU2b)
-        bool bankAfter{false};
-        bool mail{false};
-        // The craft errand (professions WR14): the skill path's queued crafts done here, before the deposit; the
-        // queue's crafts looked at so far (one craft visit each, a bounded number per stop)
-        bool craft{false};
-        uint8 craftsTried{0};
-        // Class combat 2 KD4b: the stop is a runeforge, where a death knight puts the runes its weapons lack on; the
-        // casts started there
-        bool rune{false};
-        uint8 runesTried{0};
-        // The auction errand (auction house WA3b): an auctioneer visit lists the bag stock, before the deposit
-        bool auction{false};
+        uint8 craftsTried{0};    // the queue's crafts looked at (one craft visit each, a bounded number per stop)
+        uint8 runesTried{0};     // class combat 2 KD4b: the casts started at the runeforge
+        bool craftBegan{false};  // a craft visit of the current craft or rune task began
     };
     // RPG_DO_JOIN: the bot's party meets (groups and guilds WS12d, NewRpgDoJoin.h): its asker, and the game time the
     // way and the wait end unless the purpose ends them first
@@ -416,7 +389,7 @@ struct NewRpgInfo
         std::vector<ErrandStop> stops;
         uint8 stop{0};           // the stop the bot walks to or works at
         bool arrived{false};     // the bot reached the current stop
-        bool vendorDone{false};  // the current stop's vendor part is done (or its vendor is gone)
+        ErrandWork work;         // of the current stop
         uint8 awayTraced{0};     // the walk's answer last traced at the current stop (NR1 group D): 0 none, 1 + answer
         ObjectGuid vendor;       // the current stop's vendor, found near its spawn on arrival
         bool visited{false};     // an errand was done at some stop
@@ -432,6 +405,10 @@ struct NewRpgInfo
     struct Idle
     {
     };
+
+    // The errand trip's task whose visit runs under its own action (an auction visit notes on it what it bought); null:
+    // none
+    WorldTravel::ErrandTask* RunningErrandTask();
 
     uint32 startT{0};  // start timestamp of the current status
     // The current status came from the weighted pick (RpgStatus::Start's word "pick")

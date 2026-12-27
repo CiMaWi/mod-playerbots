@@ -127,8 +127,6 @@ std::shared_ptr<UpkeepNeeds::VisitNeeds const> ErrandNeeds(PlayerbotAI* botAI,
 // What a stop paid for a need leaves the trip's plan (PN32): later stops spend only what is left of the need's share
 void SpendFunded(PlayerbotAI* botAI, UpkeepNeeds::Need const& need, uint64 paid);
 WorldTravel::ErrandPlace ErrandPlaceOf(Planner::Service const& spawn);
-// The trainer part of an errand stop (trainerEntry and its kind) from the trip stop's errands; false = none
-bool TrainerPart(WorldTravel::TripStop const& tripStop, NewRpgInfo::ErrandStop& stop);
 
 // Trainers, called by the errand start (the trip's stops) and the errand visit (the trainer visits)
 void TrainAtTrainer(PlayerbotAI* botAI, Creature* creature);
@@ -181,7 +179,7 @@ enum class TameStep : uint8
     Done       // tamed or given up: the stop's tame is over
 };
 
-TameStep TameAtBeast(PlayerbotAI* botAI, NewRpgInfo::ErrandStop& stop);
+TameStep TameAtBeast(PlayerbotAI* botAI, WorldTravel::ErrandTask const& task, NewRpgInfo::TameWork& tame);
 
 enum class StableStep : uint8
 {
@@ -190,7 +188,8 @@ enum class StableStep : uint8
     Skipped
 };
 
-StableStep StableAtMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::ErrandStop& stop, uint32& stored);
+// sinceMs: when the bot first stood there (0: now); stored: the old pet's entry once in the stable
+StableStep StableAtMaster(PlayerbotAI* botAI, Creature* master, uint32& sinceMs, uint32& stored);
 
 // The guild master (NewRpgGuildMaster.cpp, guilds WGU1c). The copper the bot's needs keep: every map thread caller's
 // reserve for a guild's prices; nothing is spendable while the needs are unknown
@@ -199,7 +198,7 @@ uint64 CopperKept(PlayerbotAI* botAI);
 // take it (ErrandSnapshot::MasterTask)
 uint8 PayableMasterTask(Player* bot, uint64 kept);
 // The visit's part: queues what the guild book does for the bot there (world thread) and waits for it; true once over
-bool ActAtGuildMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::ErrandStop& stop);
+bool ActAtGuildMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::ErrandWork& work);
 
 // Lots of one vendor row through the core's purchase, judged by the item count; returns the lots bought
 // (NewRpgVendor.cpp; also the group's provisions, NQ27)

@@ -22,6 +22,7 @@
 #include "Creature.h"
 #include "DBCStores.h"
 #include "ErrandRules.h"
+#include "ErrandTasks.h"
 #include "EventLog.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
@@ -107,16 +108,15 @@ UpkeepNeeds::StockLevels StockLevelsOf(PlayerbotAI* botAI)
 // NR9 (NR8: Felika walks her path up to 229 yd from her spawn, past the near search): the stop's vendor by its indexed
 // spawn at the stop's place, wherever it walks on the bot's map (a creature the map has loaded); nullptr when the index
 // is not ready, the stop is no indexed vendor's spawn or the creature is not in the world. Once per stop, on arrival
-Creature* SpawnedVendor(Player* bot, NewRpgInfo::ErrandStop const& stop)
+Creature* SpawnedVendor(Player* bot, WorldPosition const& place, uint32 entry)
 {
     std::shared_ptr<Planner::PlannerIndexes const> const indexes =
         Planner::IndexesReady() ? Planner::Indexes() : nullptr;
-    if (!indexes || stop.pos.GetMapId() != bot->GetMapId())
+    if (!indexes || place.GetMapId() != bot->GetMapId())
         return nullptr;
-    uint32 const entry = stop.vendorEntry;
     std::vector<Planner::Nearby> const spawns = indexes->NearestWhere(
-        Planner::ServiceKind::Vendor, stop.pos.GetMapId(), stop.pos.GetPositionX(), stop.pos.GetPositionY(),
-        stop.pos.GetPositionZ(), 1, [entry](Planner::Service const& service)
+        Planner::ServiceKind::Vendor, place.GetMapId(), place.GetPositionX(), place.GetPositionY(),
+        place.GetPositionZ(), 1, [entry](Planner::Service const& service)
         { return service.entry == entry && service.spawnId; }, WorldTravel::STOP_JOIN_YARDS);
     if (spawns.empty())
         return nullptr;
@@ -310,46 +310,61 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         data->arrived = true;
     }
 
-    // WB8's order at a stop: the banker first when it withdraws (the items may be worn or sold), then the vendor and
-    // the turn-ins, then a deposit alone and the mailbox
-    if (stop.bankBefore)
+    using WorldTravel::ErrandStep;
+    using WorldTravel::ErrandTask;
+    using WorldTravel::TaskState;
+    NewRpgInfo::ErrandWork& work = data->work;
+    // The visit that ran is settled first: an auction visit adds the mail and the crafts of what it bought
+    if (WorldTravel::Settle(stop.tasks, [this] { return SaleInputs::TakeCrafts(botAI->bankMail.saleRun); }))
+        work.craftsTried = 0;
+    auto const startVisit = [this, data](ErrandTask& task)
     {
-        stop.bankBefore = false;
+        bool const started = StartStopVisit(botAI, bot, task.Kind);
+        task.State = started ? TaskState::Running : TaskState::Nothing;
+        data->visited = data->visited || started;
+        return started;
+    };
+    ErrandTask* task = WorldTravel::NextTask(stop.tasks);
+
+    if (task && task->Step == ErrandStep::BankWithdraw)
+    {
         data->needs.reset();  // the withdrawal moves gear and items without gold, which the list's key does not hold
-        if (StartStopVisit(botAI, bot, WorldTravel::ErrandKind::BankWithdraw))
-        {
-            data->visited = true;
+        if (startVisit(*task))
             return true;
-        }
+        task = WorldTravel::NextTask(stop.tasks);
     }
 
-    // The guild's bank before the vendor, which would buy what a guildmate could use (guilds WGU2b)
-    if (stop.guildBank)
+    if (task && task->Step == ErrandStep::GuildBank)
     {
-        stop.guildBank = false;
         data->needs.reset();  // as after a withdrawal
-        if (StartStopVisit(botAI, bot, WorldTravel::ErrandKind::GuildBank))
-            data->visited = true;
+        startVisit(*task);
         return true;
     }
 
     // The vendor visit of the npc wander: sell by worth, buy (a bag by worth) and repair, all paid. A vendor that is
     // gone leaves the stop's other errands. Searched within the stop's reach, as the turn-ins: a banker visit before
     // it leaves the bot up to STOP_JOIN_YARDS from the stop (WB8b run 3: Dalaran's vendor 39 yd from the banker)
-    if (stop.vendorEntry && !data->vendorDone)
+    if (task && task->Step == ErrandStep::Vendor)
     {
+        uint32 const vendorEntry = task->Entry;
+        // One visit does all the stop's vendor tasks
+        auto const endVisit = [&stop](TaskState state)
+        {
+            for (ErrandTask& each : stop.tasks)
+                if (each.Step == ErrandStep::Vendor)
+                    each.State = state;
+        };
         if (data->vendor.IsEmpty())
         {
-            Creature* found =
-                bot->FindNearestCreature(stop.vendorEntry, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS);
+            Creature* found = bot->FindNearestCreature(vendorEntry, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS);
             // A vendor that walks a path is found by its spawn wherever it walks (NR9) and approached below
             if (!found)
-                found = SpawnedVendor(bot, stop);
+                found = SpawnedVendor(bot, stop.pos, vendorEntry);
             if (!found)
             {
                 WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "vendor",
-                                   WorldTravel::VendorPassedWord(false, false), 0.0f, {}, stop.vendorEntry);
-                data->vendorDone = true;
+                                   WorldTravel::VendorPassedWord(false, false), 0.0f, {}, vendorEntry);
+                endVisit(TaskState::Nothing);
                 return true;
             }
             data->vendor = found->GetGUID();
@@ -360,8 +375,8 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         if (!vendor || !vendor->IsAlive())
         {
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "vendor",
-                               WorldTravel::VendorPassedWord(true, false), 0.0f, {}, stop.vendorEntry);
-            data->vendorDone = true;
+                               WorldTravel::VendorPassedWord(true, false), 0.0f, {}, vendorEntry);
+            endVisit(TaskState::Nothing);
             return true;
         }
 
@@ -372,7 +387,7 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         if (approach != ::GoTo::Answer::There)
         {
             if (approach == ::GoTo::Answer::Failed)
-                data->vendorDone = true;
+                endVisit(TaskState::Nothing);
             return true;
         }
 
@@ -429,7 +444,10 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
 
         if (shopping)
         {
-            ShopAtVendor(botAI, vendor, repaired, stop.mountRank);
+            auto const mount =
+                std::find_if(stop.tasks.begin(), stop.tasks.end(), [](ErrandTask const& each)
+                             { return each.Step == ErrandStep::Vendor && each.Kind == WorldTravel::ErrandKind::Ride; });
+            ShopAtVendor(botAI, vendor, repaired, mount == stop.tasks.end() ? 0 : mount->Id);
             PvpAtVendor(botAI, vendor);
             ObjectiveTokens::BuyAt(botAI, vendor);
             // NR21: the ordered bag must leave the visit's upkeep reserve and what the trip's plan still gives the
@@ -447,41 +465,37 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
 
         if (shopping)
             UpkeepNeeds::NoteStock(measure, StockLevelsOf(botAI), getMSTime());
-        data->vendorDone = true;
+        endVisit(TaskState::Done);
         data->visited = true;
         return true;
     }
 
     // The completed quests whose ender stands at the stop: the quest talk turns in every quest the ender takes and
     // accepts the fitting ones it offers (WT.6). An ender out of reach or a quest no longer complete is left out
-    while (!stop.turnIns.empty())
+    while (task && task->Step == ErrandStep::TurnIn)
     {
-        NewRpgInfo::ErrandTurnIn const turnIn = stop.turnIns.back();
-        if (bot->GetQuestStatus(turnIn.questId) != QUEST_STATUS_COMPLETE)
+        if (bot->GetQuestStatus(task->Id) != QUEST_STATUS_COMPLETE)
         {
-            stop.turnIns.pop_back();
+            task->State = TaskState::Nothing;
+            task = WorldTravel::NextTask(stop.tasks);
             continue;
         }
 
         float const searchYards = WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS;
         WorldObject* ender = nullptr;
-        if (turnIn.enderIsObject)
-            ender = bot->FindNearestGameObject(turnIn.ender, searchYards);
+        if (task->IsObject)
+            ender = bot->FindNearestGameObject(task->Entry, searchYards);
         else
-            ender = bot->FindNearestCreature(turnIn.ender, searchYards);
-        if (!ender)
-        {
-            stop.turnIns.pop_back();
-            continue;
-        }
+            ender = bot->FindNearestCreature(task->Entry, searchYards);
 
         // The one rule of a use (PA148): the hand-in waits for the approach's There
-        ::GoTo::Answer const approach = Approach(ender->GetGUID());
+        ::GoTo::Answer const approach = ender ? Approach(ender->GetGUID()) : ::GoTo::Answer::Failed;
         if (approach == ::GoTo::Answer::Going)
             return true;
         if (approach == ::GoTo::Answer::Failed)
         {
-            stop.turnIns.pop_back();
+            task->State = TaskState::Nothing;
+            task = WorldTravel::NextTask(stop.tasks);
             continue;
         }
 
@@ -489,24 +503,29 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         {
             InteractWithNpcOrGameObjectForQuest(ender->GetGUID());
             data->visited = true;
-            // One talk hands in everything the ender has for the bot, so the quests handed in leave the stop and
-            // a talk that hands in none drops this one
-            std::size_t const waiting = stop.turnIns.size();
-            std::erase_if(stop.turnIns, [this](NewRpgInfo::ErrandTurnIn const& left)
-                          { return bot->GetQuestStatus(left.questId) != QUEST_STATUS_COMPLETE; });
-            if (stop.turnIns.size() < waiting)
+            // One talk hands in everything the ender has for the bot, so the quests handed in are done with it, and a
+            // talk that hands in none ends this one
+            bool handedIn = false;
+            for (ErrandTask& each : stop.tasks)
+                if (each.Step == ErrandStep::TurnIn && each.State == TaskState::ToDo &&
+                    bot->GetQuestStatus(each.Id) != QUEST_STATUS_COMPLETE)
+                {
+                    each.State = TaskState::Done;
+                    handedIn = true;
+                }
+            if (handedIn)
                 return true;
         }
-        stop.turnIns.pop_back();
+        task->State = TaskState::Nothing;
         return true;
     }
 
     // The trainer part of the stop: a class or riding trainer stands at the stop or up to STOP_JOIN_YARDS from it (a
     // vendor stop that passes it): the bot walks into reach and learns. Either way the trip reached its trainer: not an
     // errand_abort
-    if (stop.trainerEntry)
+    if (task && task->Step == ErrandStep::Trainer)
     {
-        uint32 const entry = stop.trainerEntry;
+        uint32 const entry = task->Entry;
         Creature* trainer = bot->FindNearestCreature(entry, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS);
         // A walk that is still going on keeps the stop; only a failed approach (its typed end) gives it up. The one
         // rule of a use (PA148): the trainer is used once its approach answered There
@@ -515,37 +534,43 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
                                                               IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))))
             return true;
         bool const there = approach == ::GoTo::Answer::There;
-        if (there && stop.trainerRiding)
+        if (there && task->Kind == WorldTravel::ErrandKind::Ride)
             RideAtTrainer(botAI, trainer);
-        else if (there && stop.trainerWeapon)
+        else if (there && task->Kind == WorldTravel::ErrandKind::Weapon)
             LearnAtWeaponMaster(botAI, trainer);
-        else if (there && stop.trainerProfession)
+        else if (there && task->Kind == WorldTravel::ErrandKind::Profession)
             LearnAtProfessionTrainer(botAI, trainer);
         else if (there)
             TrainAtTrainer(botAI, trainer);
         else
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "no_trainer",
                                trainer ? bot->GetExactDist(trainer) : -1.0f, {}, entry);  // yards; -1 none in reach
-        stop.trainerEntry = 0;
+        task->State = there ? TaskState::Done : TaskState::Nothing;
         data->visited = true;
         return true;
     }
 
     // KD4b: the runes at the forge, behind the trainer that may have taught one
-    if (stop.rune)
+    if (task && task->Step == ErrandStep::Rune)
     {
-        BankMail::RuneStop(botAI, stop.runesTried, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS, stop.rune,
+        bool more = true;
+        BankMail::RuneStop(botAI, work.runesTried, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS, more,
                            data->visited);
+        work.craftBegan = work.craftBegan || more;
+        if (!more)
+        {
+            task->State = work.craftBegan ? TaskState::Done : TaskState::Nothing;
+            work.craftBegan = false;
+        }
         return true;
     }
 
     // The stable part of the stop (WU21c): the stable master stands at the stop; the bot walks into reach and stores
     // its unwanted pet. Once it is stored, the tame of the wanted beast joins the rest of the trip where it adds the
     // fewest yards (WUL11: as the next stop it led the bot past the stops it came for)
-    if (stop.stableEntry)
+    if (task && task->Step == ErrandStep::Stable)
     {
-        Creature* master =
-            bot->FindNearestCreature(stop.stableEntry, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS);
+        Creature* master = bot->FindNearestCreature(task->Entry, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS);
         // The one rule of a use (PA148): the master is used once its approach answered There
         ::GoTo::Answer const approach = master ? Approach(master->GetGUID()) : ::GoTo::Answer::Failed;
         if (master && (approach == ::GoTo::Answer::Going ||
@@ -554,24 +579,20 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         uint32 stored = 0;
         StableStep step = StableStep::Skipped;
         if (approach == ::GoTo::Answer::There)
-            step = StableAtMaster(botAI, master, stop, stored);
+            step = StableAtMaster(botAI, master, work.stableSinceMs, stored);
         else
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "stable_master", 0.0f, {},
-                               stop.stableEntry);
+                               task->Entry);
         if (step == StableStep::Wait)
             return true;
-        NewRpgInfo::ErrandStop tame;
-        bool const follows = step == StableStep::Stored && stop.stableBeast;
-        if (follows)
-        {
-            tame.pos = stop.stableBeastAt;
-            tame.tameEntry = stop.stableBeast;
-            tame.tameStabled = stored;
-        }
-        stop.stableEntry = 0;
+        task->State = step == StableStep::Stored ? TaskState::Done : TaskState::Nothing;
         data->visited = true;
+        std::optional<ErrandTask> const follows =
+            step == StableStep::Stored ? WorldTravel::TameAfterStable(*task, stored) : std::nullopt;
         if (follows)
         {
+            WorldTravel::ErrandPlace const beast = task->Beast;
+            NewRpgInfo::ErrandStop const tame{WorldPosition(beast.MapId, beast.X, beast.Y, beast.Z), {*follows}};
             std::vector<WorldTravel::TripStop> rest;
             for (std::size_t i = data->stop + 1; i < data->stops.size(); ++i)
             {
@@ -581,20 +602,18 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
             }
             WorldPosition const& here = stop.pos;
             std::size_t const index = WorldTravel::TameInsertAt(
-                {here.GetMapId(), here.GetPositionX(), here.GetPositionY(), here.GetPositionZ()}, rest,
-                {tame.pos.GetMapId(), tame.pos.GetPositionX(), tame.pos.GetPositionY(), tame.pos.GetPositionZ()});
+                {here.GetMapId(), here.GetPositionX(), here.GetPositionY(), here.GetPositionZ()}, rest, beast);
             data->stops.insert(data->stops.begin() + data->stop + 1 + static_cast<std::ptrdiff_t>(index),
-                               tame);  // stop is not read after this
+                               tame);  // stop and task are not read after this
         }
         return true;
     }
 
     // The guild master's part of the stop (guilds WGU1c): he stands there, the bot walks into reach and does what it
     // came for
-    if (stop.guildMasterEntry)
+    if (task && task->Step == ErrandStep::GuildMaster)
     {
-        Creature* master =
-            bot->FindNearestCreature(stop.guildMasterEntry, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS);
+        Creature* master = bot->FindNearestCreature(task->Entry, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS);
         // The one rule of a use (PA148): the master is used once its approach answered There
         ::GoTo::Answer const approach = master ? Approach(master->GetGUID()) : ::GoTo::Answer::Failed;
         if (master && (approach == ::GoTo::Answer::Going ||
@@ -602,95 +621,56 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
             return true;
         if (approach != ::GoTo::Answer::There)
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "guild_master", 0.0f, {},
-                               stop.guildMasterEntry);
-        else if (!ActAtGuildMaster(botAI, master, stop))
+                               task->Entry);
+        else if (!ActAtGuildMaster(botAI, master, work))
             return true;
-        stop.guildMasterEntry = 0;
+        task->State = approach == ::GoTo::Answer::There ? TaskState::Done : TaskState::Nothing;
         data->visited = true;
         return true;
     }
 
     // The tame part of the stop: the stop is the beast's spawn (WU21b). A walk to the picked beast that fails gives
     // the tame up
-    if (stop.tameEntry)
+    if (task && task->Step == ErrandStep::Tame)
     {
-        TameStep const step = TameAtBeast(botAI, stop);
+        TameStep const step = TameAtBeast(botAI, *task, work.tame);
         if (step == TameStep::Approach)
         {
-            if (Approach(stop.tameBeast, UpkeepNeeds::TAME_CAST_YARDS / 2) != ::GoTo::Answer::Failed ||
+            if (Approach(work.tame.beast, UpkeepNeeds::TAME_CAST_YARDS / 2) != ::GoTo::Answer::Failed ||
                 IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))
                 return true;
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "tame_path",
-                               static_cast<float>(stop.tameTries), {{"tries", static_cast<float>(stop.tameTries)}},
-                               stop.tameEntry);
+                               static_cast<float>(work.tame.tries), {{"tries", static_cast<float>(work.tame.tries)}},
+                               task->Entry);
         }
         else if (step != TameStep::Done)
             return step == TameStep::Busy;
-        stop.tameEntry = 0;
+        task->State = step == TameStep::Done ? TaskState::Done : TaskState::Nothing;
         data->visited = true;
         return true;
     }
 
-    // Economy EC15b (EC.12), the town visit's order: the auction, the mail, the crafts, the post of what they made,
-    // the deposit. The auction errand (auction house WA3b) lists the bag stock before the deposit would bank it and
-    // buys what the crafts use; a craft after it at this stop posts what it made (PostsAfterCraft)
-    BankMail::TownRun& run = botAI->bankMail.townRun;
-    if (stop.auction)
-    {
-        stop.auction = false;
-        run.postDue = stop.craft;
-        run.began = false;
-        if (StartStopVisit(botAI, bot, WorldTravel::ErrandKind::Auction))
-            data->visited = true;
-        return true;
-    }
-
-    // Economy EC40b: inputs bought to make for sale: their mail, their crafts and the post of what those made belong to
-    // this stop whatever the trip planned here; once per trip.
-    // Economy-2 ED4: a green bought to disenchant has its mail and its craft here too
-    SaleInputs::Run& sale = botAI->bankMail.saleRun;
-    bool const saleCrafts = !sale.placed && SaleInputs::HasCrafts(sale);
-    if (saleCrafts || run.greenDue)
-    {
-        WorldTravel::StopParts const parts = WorldTravel::AfterPurchases(
-            {stop.mail, stop.craft, run.postDue, stop.craftsTried}, saleCrafts, run.greenDue);
-        stop.mail = parts.Mail;
-        stop.craft = parts.Craft;
-        stop.craftsTried = parts.Tried;
-        run.postDue = parts.PostDue;
-        sale.placed = sale.placed || saleCrafts;
-        run.greenDue = run.began = false;
-    }
-
-    // The mail errand: what waits, the purchases above among it (the core mails them at once)
-    if (stop.mail)
-    {
-        stop.mail = false;
-        if (StartStopVisit(botAI, bot, WorldTravel::ErrandKind::Mail))
-            data->visited = true;
-        return true;
-    }
-
     // The craft errand (WR14): the town run's craft, then a craft visit for each queued craft whose station stands here
-    if (stop.craft)
-        return BankMail::CraftStop(botAI, stop.craftsTried, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS,
-                                   stop.craft, data->visited);
-
-    // The post: a second auction visit lists what the crafts made
-    if (run.postDue)
+    if (task && task->Step == ErrandStep::Craft)
     {
-        run.postDue = false;
-        if (run.began && StartStopVisit(botAI, bot, WorldTravel::ErrandKind::Auction))
-            data->visited = true;
-        run.began = false;
+        BankMail::CraftBegins const begins =
+            BankMail::BeginQueuedCraft(botAI, work.craftsTried, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS);
+        if (begins == BankMail::CraftBegins::None)
+        {
+            task->State = work.craftBegan ? TaskState::Done : TaskState::Nothing;
+            work.craftBegan = false;
+            return true;
+        }
+        work.craftBegan = data->visited = true;
+        WorldTravel::AddAfterCraft(stop.tasks,
+                                   begins == BankMail::CraftBegins::TownRun && botAI->bankMail.townRun.post);
         return true;
     }
 
-    if (stop.bankAfter)
+    // The auction, the mail, the post of what the crafts made, the deposit: visits under their own actions
+    if (task)
     {
-        stop.bankAfter = false;
-        if (StartStopVisit(botAI, bot, WorldTravel::ErrandKind::BankDeposit))
-            data->visited = true;
+        startVisit(*task);
         return true;
     }
 
@@ -698,7 +678,7 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
     Planner::NoteBusiness(botAI);
     ++data->stop;
     data->arrived = false;
-    data->vendorDone = false;
+    data->work = {};
     data->awayTraced = 0;
     data->vendor = ObjectGuid();
     data->needs.reset();  // the stop's turn-ins, deposit and mail moved items without gold: the next stop computes anew
@@ -717,12 +697,11 @@ bool PlaceRefused(PlayerbotAI* botAI, WorldPosition const& place)
                 .empty();
 }
 
-// A stop with no part left. NQL4a: one whose class trainer went to the ordered trainer is no stop
-bool BareStop(NewRpgInfo::ErrandStop const& stop)
+// A stop of one task, placed by an order
+NewRpgInfo::ErrandStop OneTaskStop(WorldPosition const& pos, WorldTravel::ErrandStep step, WorldTravel::ErrandKind kind,
+                                   uint32 entry)
 {
-    return !stop.vendorEntry && !stop.trainerEntry && !stop.mountRank && !stop.tameEntry && !stop.stableEntry &&
-           !stop.guildMasterEntry && stop.turnIns.empty() && !stop.bankBefore && !stop.bankAfter && !stop.guildBank &&
-           !stop.mail && !stop.craft && !stop.rune && !stop.auction;
+    return {pos, {{.Step = step, .Kind = kind, .Entry = entry}}};
 }
 }  // namespace
 
@@ -750,24 +729,25 @@ bool NewRpgInternal::PlaceForgeStop(PlayerbotAI* botAI, Planner::PlannerIndexes 
                      forge.pos.GetPositionY(), forge.pos.GetPositionZ(), 1, teaches, RuneRules::JOIN_YARDS))
             {
                 Planner::Service const& spawn = indexes.services[found.index];
-                NewRpgInfo::ErrandStop trainer;
-                trainer.pos = WorldPosition(spawn.mapId, spawn.x, spawn.y, spawn.z);
-                trainer.trainerEntry = spawn.entry;
-                WorldTravel::PutOrderedTrainerFirst(stops, spawn.entry, &trainer, BareStop, lead);
+                NewRpgInfo::ErrandStop const trainer =
+                    OneTaskStop(WorldPosition(spawn.mapId, spawn.x, spawn.y, spawn.z), WorldTravel::ErrandStep::Trainer,
+                                WorldTravel::ErrandKind::Train, spawn.entry);
+                WorldTravel::PutOrderedTrainerFirst(stops, spawn.entry, &trainer, lead);
             }
     }
     else
     {
-        for (auto stop = stops.rbegin(); stop != stops.rend() && !forge.rune; ++stop)
+        for (auto stop = stops.rbegin(); stop != stops.rend() && forge.tasks.empty(); ++stop)
             for (Planner::Nearby const& found :
                  indexes.StationNearest(CraftRules::Focus::RUNEFORGE, stop->pos.GetMapId(), stop->pos.GetPositionX(),
                                         stop->pos.GetPositionY(), stop->pos.GetPositionZ(), 1, RuneRules::JOIN_YARDS))
             {
                 Planner::Service const& spawn = indexes.services[found.index];
-                forge.pos = WorldPosition(spawn.mapId, spawn.x, spawn.y, spawn.z);
-                forge.rune = !SpawnRefused(botAI, spawn);
+                if (!SpawnRefused(botAI, spawn))
+                    forge = OneTaskStop(WorldPosition(spawn.mapId, spawn.x, spawn.y, spawn.z),
+                                        WorldTravel::ErrandStep::Rune, WorldTravel::ErrandKind::Craft, 0);
             }
-        if (!forge.rune)
+        if (forge.tasks.empty())
             return false;
     }
     return RuneRules::PlaceForge(stops, forge, ordered.has_value(), lead,
@@ -782,24 +762,20 @@ std::optional<NewRpgInfo::ErrandStop> NewRpgInternal::OrderedSpot(PlayerbotAI* b
                                                                   Planner::PlannerIndexes const& indexes,
                                                                   ErrandOrder const& order)
 {
-    NewRpgInfo::ErrandStop stop;
     if (order.trainer)
     {
         // NQ25: the planner's class trainer, wherever it stands: held to neither the walk nor the route limit. A spawn
         // the record refuses (NQ20) is none
-        stop.pos = order.trainerPlace;
-        stop.trainerEntry = order.trainer;
-        if (PlaceRefused(botAI, stop.pos))
+        if (PlaceRefused(botAI, order.trainerPlace))
             return std::nullopt;
-        return stop;
+        return OneTaskStop(order.trainerPlace, WorldTravel::ErrandStep::Trainer, WorldTravel::ErrandKind::Train,
+                           order.trainer);
     }
     if (order.forge)
     {
         if (PlaceRefused(botAI, order.forgePlace))
             return std::nullopt;
-        stop.pos = order.forgePlace;
-        stop.rune = true;
-        return stop;
+        return OneTaskStop(order.forgePlace, WorldTravel::ErrandStep::Rune, WorldTravel::ErrandKind::Craft, 0);
     }
     if (!order.vendor)
         return std::nullopt;
@@ -812,9 +788,8 @@ std::optional<NewRpgInfo::ErrandStop> NewRpgInternal::OrderedSpot(PlayerbotAI* b
         if (vendor.entry != order.vendor || SpawnRefused(botAI, vendor) ||  // NQ20: another spawn of the entry
             !Planner::Usable(bot, vendor.factionTemplate, vendor.zoneId))
             continue;
-        stop.pos = WorldPosition(vendor.mapId, vendor.x, vendor.y, vendor.z);
-        stop.vendorEntry = vendor.entry;
-        return stop;
+        return OneTaskStop(WorldPosition(vendor.mapId, vendor.x, vendor.y, vendor.z), WorldTravel::ErrandStep::Vendor,
+                           WorldTravel::ErrandKind::Sell, vendor.entry);
     }
     return std::nullopt;
 }
@@ -824,15 +799,20 @@ bool NewRpgInternal::OrderedStop(ErrandOrder const& order, std::optional<NewRpgI
 {
     if (order.trainer)
     {
-        return WorldTravel::PutOrderedTrainerFirst(stops, order.trainer, spot ? &*spot : nullptr, BareStop, lead);
+        return WorldTravel::PutOrderedTrainerFirst(stops, order.trainer, spot ? &*spot : nullptr, lead);
     }
     if (!order.vendor)
         return false;
     // The order's vendor is the trip's purpose, so it comes first (WT63c run 2: last, behind a far stock stop, the
     // sale or the bag waited minutes beside the vendor); only the hand-ins on the way to it come before (PN5)
     auto const first = stops.begin() + static_cast<std::ptrdiff_t>(std::min(lead, stops.size()));
-    auto const named = std::find_if(stops.begin(), stops.end(), [&order](NewRpgInfo::ErrandStop const& stop)
-                                    { return stop.vendorEntry == order.vendor; });
+    auto const named = std::find_if(stops.begin(), stops.end(),
+                                    [&order](NewRpgInfo::ErrandStop const& stop)
+                                    {
+                                        auto const* const vendor =
+                                            WorldTravel::FindTask(stop.tasks, WorldTravel::ErrandStep::Vendor);
+                                        return vendor && vendor->Entry == order.vendor;
+                                    });
     if (named != stops.end())
     {
         if (named > first)

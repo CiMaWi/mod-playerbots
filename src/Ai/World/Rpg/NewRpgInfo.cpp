@@ -6,8 +6,10 @@
 
 #include "NewRpgInfo.h"
 
+#include <algorithm>
 #include <cmath>
 
+#include "ErrandTypes.h"
 #include "HeldTrip.h"
 #include "ObjectiveTable.h"
 
@@ -55,6 +57,17 @@ NewRpgStatus NewRpgInfo::GetStatus()
         if constexpr (std::is_same_v<T, DoJoin>) return RPG_DO_JOIN;
         return RPG_IDLE;
     }, data);
+}
+
+WorldTravel::ErrandTask* NewRpgInfo::RunningErrandTask()
+{
+    auto* const errands = std::get_if<Errands>(&data);
+    if (!errands || errands->stop >= errands->stops.size())
+        return nullptr;
+    std::vector<WorldTravel::ErrandTask>& tasks = errands->stops[errands->stop].tasks;
+    auto const running = std::find_if(tasks.begin(), tasks.end(), [](WorldTravel::ErrandTask const& task)
+                                      { return task.State == WorldTravel::TaskState::Running; });
+    return running == tasks.end() ? nullptr : &*running;
 }
 
 std::string NewRpgInfo::ToString(HeldTrip const* trip)
@@ -175,10 +188,18 @@ std::string NewRpgInfo::ToString(HeldTrip const* trip)
             if (arg.stop < arg.stops.size())
             {
                 ErrandStop const& stop = arg.stops[arg.stop];
-                out << "\nvendorEntry: " << stop.vendorEntry;
+                WorldTravel::ErrandTask const* const vendor =
+                    WorldTravel::FindTask(stop.tasks, WorldTravel::ErrandStep::Vendor);
+                out << "\nvendorEntry: " << (vendor ? vendor->Entry : 0);
                 out << "\nstopPos: " << stop.pos.GetMapId() << " " << stop.pos.GetPositionX() << " "
                     << stop.pos.GetPositionY() << " " << stop.pos.GetPositionZ();
-                out << "\nturnIns: " << stop.turnIns.size();
+                out << "\nturnIns: "
+                    << std::count_if(stop.tasks.begin(), stop.tasks.end(),
+                                     [](WorldTravel::ErrandTask const& task)
+                                     {
+                                         return task.Step == WorldTravel::ErrandStep::TurnIn &&
+                                                task.State == WorldTravel::TaskState::ToDo;
+                                     });
             }
             out << "\nfound: " << (arg.vendor.IsEmpty() ? 0 : 1);
             out << "\nlastErrands: " << startT;

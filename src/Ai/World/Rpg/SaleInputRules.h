@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <utility>
 #include <vector>
 
 #include "AuctionIndexRules.h"
@@ -283,6 +284,18 @@ inline bool HasCrafts(Run const& run)
                        [](Order const& order) { return !order.crafted && CastsOf(order) > 0; });
 }
 
+// The stop takes the orders over to craft: their inputs are no longer kept from the listings (HeldUnits), and no more
+// are bought. False: nothing bought gives a craft
+inline bool TakeCrafts(Run& run)
+{
+    if (!run.crafts.empty() || !HasCrafts(run))
+        return false;
+    run.crafts = std::move(run.orders);
+    run.orders.clear();
+    run.ownCasts.clear();
+    return true;
+}
+
 // M8-16: of the casts the spare units make, those the asks still want. openWithout: OpenUnits before these casts'
 // products count as held. waits: a craft cast once per wait
 inline std::uint32_t OwnCastsWanted(std::uint32_t ownCasts, std::uint32_t openWithout, std::uint32_t productsPerCast,
@@ -324,10 +337,10 @@ inline std::uint32_t OwnCastUnits(Run const& run, std::uint32_t item)
 // buys the rest; none once the stop crafted
 inline std::uint32_t HeldUnits(Run const& run, std::uint32_t item)
 {
-    std::uint64_t units = run.placed ? 0 : OwnCastUnits(run, item);
+    std::uint64_t units = OwnCastUnits(run, item);
     for (Order const& order : run.orders)
         for (OrderInput const& input : order.inputs)
-            if (input.item == item && !run.placed)
+            if (input.item == item)
                 units += std::min<std::uint64_t>(input.spare, static_cast<std::uint64_t>(order.casts) * input.perCast);
     return static_cast<std::uint32_t>(std::min<std::uint64_t>(units, std::numeric_limits<std::uint32_t>::max()));
 }

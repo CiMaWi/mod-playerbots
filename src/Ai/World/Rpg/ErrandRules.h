@@ -1265,18 +1265,6 @@ inline void MergeServiceStops(std::vector<ServiceStop>& stops, std::vector<Servi
     }
 }
 
-// NR12b: an auction errand is still ahead of a running trip from stop `from` on (that stop's own while its flag
-// stands): the bank visit there finds the sale stock due for it. A stop's flag drops once its errand ran, so an
-// auction stop before the bank's makes nothing due
-template <typename Stop>
-inline bool AuctionAhead(std::vector<Stop> const& stops, std::size_t from)
-{
-    for (std::size_t s = from; s < stops.size(); ++s)
-        if (stops[s].auction)
-            return true;
-    return false;
-}
-
 // The travel plan's providers; a later plan adds its row to its own copy of this table, PlanTrip stays as it is
 inline std::vector<ProviderRow> const& TravelProviders()
 {
@@ -1707,32 +1695,6 @@ inline bool PostsAfterCraft(TripStop const& stop)
     return (stop.Services & SERVICE_AUCTIONEER) &&
            std::any_of(stop.Errands.begin(), stop.Errands.end(),
                        [](ErrandOffer const& errand) { return errand.Kind == ErrandKind::Craft; });
-}
-
-// What a town stop still has to do: the mail, the crafts, the post of what they made, the queued crafts tried
-struct StopParts
-{
-    bool Mail = false;
-    bool Craft = false;
-    bool PostDue = false;
-    uint8_t Tried = 0;
-};
-
-// Purchases that wait in the mail belong to the stop, whatever the trip planned there. A sale's inputs are crafted and
-// posted; a green bought to disenchant is crafted (economy-2 ED4)
-inline StopParts AfterPurchases(StopParts parts, bool saleCrafts, bool greenDue)
-{
-    if (saleCrafts)
-    {
-        parts.Mail = parts.Craft = parts.PostDue = true;
-        parts.Tried = 0;
-    }
-    if (greenDue)
-    {
-        parts.Mail = parts.Craft = true;
-        parts.Tried = 0;
-    }
-    return parts;
 }
 
 // The detour rule: an errand joins a stop already on the trip when one can take it; a new stop opens only when the
@@ -2426,50 +2388,6 @@ constexpr char const* ErrandEndWord(ErrandEndRow row)
             return "errand_sick";
     }
     return "";
-}
-
-// NQ25: the trainer the planner ordered is the trip's first stop behind the `lead` hand-in stops (PN5), wherever it
-// stands: no walk limit, no route limit, no worth test (the planner priced its journey, NQ.4 NQ.20). A stop of the trip
-// that already has the trainer's entry is moved to the front; else `ordered` is put there. No entry (an unordered
-// trip), or none to add (`ordered` null: its spawn refused, NQ20) leaves the stops as they are. One class trainer a
-// trip (NQL4a): the ordered one trains, so every other stop gives up its class trainer, and a stop that `bare` then
-// finds without a part is left out (goal-train60-A: Stormwind's 914 trained, then the trip's own stop at 5480 beside it
-// skipped train_short). A riding trainer, a weapon master and a profession trainer keep their stops. True when the
-// trainer is the first stop afterwards. Stop needs `trainerEntry`, `trainerRiding`, `trainerWeapon` and
-// `trainerProfession`
-template <typename Stop, typename Bare>
-bool PutOrderedTrainerFirst(std::vector<Stop>& stops, std::uint32_t entry, Stop const* ordered, Bare const& bare,
-                            std::size_t lead = 0)
-{
-    if (!entry)
-        return false;
-    std::size_t at = std::min(lead, stops.size());
-    auto const named =
-        std::find_if(stops.begin(), stops.end(), [entry](Stop const& stop) { return stop.trainerEntry == entry; });
-    if (named != stops.end())
-    {
-        at = std::min(at, static_cast<std::size_t>(named - stops.begin()));
-        std::rotate(stops.begin() + static_cast<std::ptrdiff_t>(at), named, named + 1);
-    }
-    else if (ordered)
-        stops.insert(stops.begin() + static_cast<std::ptrdiff_t>(at), *ordered);
-    else
-        return false;
-    auto kept = stops.begin() + static_cast<std::ptrdiff_t>(at) + 1;
-    for (auto stop = kept; stop != stops.end(); ++stop)
-    {
-        bool const classTrainer =
-            stop->trainerEntry && !stop->trainerRiding && !stop->trainerWeapon && !stop->trainerProfession;
-        if (classTrainer)
-            stop->trainerEntry = 0;
-        if (classTrainer && bare(*stop))
-            continue;
-        if (kept != stop)
-            *kept = std::move(*stop);
-        ++kept;
-    }
-    stops.erase(kept, stops.end());
-    return true;
 }
 }  // namespace WorldTravel
 

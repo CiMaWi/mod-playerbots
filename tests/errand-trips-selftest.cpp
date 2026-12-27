@@ -7,13 +7,16 @@
 // Offline proof of trips and errands (travel plan WT15, WT.6; the upkeep needs as providers, WU12; bank-mail plan
 // WB8): the scenarios of ErrandHarness.h on synthetic bots and stops, each about the stops a trip makes and the
 // errands it does or refuses, and a seeded search of the mail and bank invariants. The seed is printed; pass another
-// as the first argument to search elsewhere.
+// as the first argument to search elsewhere. Then the order of a stop's tasks and what each adds (ErrandTasks.h), held
+// to the rule that worked a stop's flags (ErrandTaskHarness.h), with wrong rules that must be refused.
 // Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg tests/errand-trips-selftest.cpp
 
 #include <cstdio>
 #include <cstdlib>
 
+#define ERRAND_TASK_MUTANTS
 #include "ErrandHarness.h"
+#include "ErrandTaskHarness.h"
 
 int main(int argc, char** argv)
 {
@@ -22,6 +25,11 @@ int main(int argc, char** argv)
     int passed = 0;
     int failed = 0;
     for (WorldTravel::ErrandHarness::Check const& check : WorldTravel::ErrandHarness::SyntheticChecks(seed))
+    {
+        std::printf("%s %s: %s\n", check.pass ? "PASS" : "FAIL", check.name.c_str(), check.text.c_str());
+        (check.pass ? passed : failed)++;
+    }
+    for (WorldTravel::ErrandHarness::Check const& check : WorldTravel::ErrandHarness::TaskChecks(seed))
     {
         std::printf("%s %s: %s\n", check.pass ? "PASS" : "FAIL", check.name.c_str(), check.text.c_str());
         (check.pass ? passed : failed)++;

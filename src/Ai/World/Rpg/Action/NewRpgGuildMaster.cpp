@@ -73,15 +73,15 @@ uint8 PayableMasterTask(Player* bot, uint64 kept)
     return GuildRules::Affords(task, bot->GetMoney(), kept) ? static_cast<uint8>(task) : 0;
 }
 
-bool ActAtGuildMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::ErrandStop& stop)
+bool ActAtGuildMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::ErrandWork& work)
 {
     Player* bot = botAI->GetBot();
-    if (!stop.masterTask)
+    if (!work.masterTask)
     {
         // The stops before this one may have spent the gold
-        stop.masterTask = PayableMasterTask(bot, CopperKept(botAI));
-        stop.masterAskedMs = getMSTime();
-        if (stop.masterTask)
+        work.masterTask = PayableMasterTask(bot, CopperKept(botAI));
+        work.masterAskedMs = getMSTime();
+        if (work.masterTask)
         {
             PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
                 std::make_unique<GuildMasterOperation>(bot->GetGUID(), master->GetGUID()));
@@ -89,16 +89,16 @@ bool ActAtGuildMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::ErrandSt
         }
     }
     // Done once the book has it no longer
-    else if (static_cast<uint8>(Guilds::MasterTaskOf(bot->GetGUID().GetCounter())) != stop.masterTask)
+    else if (static_cast<uint8>(Guilds::MasterTaskOf(bot->GetGUID().GetCounter())) != work.masterTask)
     {
         Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Charter);
         return true;
     }
-    else if (GetMSTimeDiffToNow(stop.masterAskedMs) < ANSWER_WAIT_MS)
+    else if (GetMSTimeDiffToNow(work.masterAskedMs) < ANSWER_WAIT_MS)
         return false;
 
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip",
-                       stop.masterTask ? "guild_master_refused" : "guild_master_short",
+                       work.masterTask ? "guild_master_refused" : "guild_master_short",
                        static_cast<float>(bot->GetMoney()), {}, master->GetEntry());
     return true;
 }

@@ -16,6 +16,7 @@
 
 #include "BankMailState.h"
 #include "BotTravel.h"
+#include "ErrandTypes.h"
 #include "Log.h"
 #include "MapMgr.h"
 #include "NewRpgInfo.h"
@@ -92,23 +93,41 @@ std::optional<NewRpgInfo::RpgData> OrderedStatus(Player* bot, TravelOrder const&
     }
     NewRpgInfo::ErrandStop stop;
     stop.pos = order.dest;
+    WorldTravel::ErrandTask task{.Entry = order.entry};
     if (word == "vendor")
-        stop.vendorEntry = order.entry;
+        task.Step = WorldTravel::ErrandStep::Vendor;
     else if (word == "trainer")
-        stop.trainerEntry = order.entry;
+    {
+        task.Step = WorldTravel::ErrandStep::Trainer;
+        task.Kind = WorldTravel::ErrandKind::Train;
+    }
     else if (word == "banker")
-        stop.bankAfter = true;  // a deposit only: no vendor part
+    {
+        // A deposit only
+        task.Step = WorldTravel::ErrandStep::BankDeposit;
+        task.Kind = WorldTravel::ErrandKind::BankDeposit;
+    }
     else if (word == "mail")
-        stop.mail = true;
+    {
+        task.Step = WorldTravel::ErrandStep::Mail;
+        task.Kind = WorldTravel::ErrandKind::Mail;
+    }
     else if (word == "auction")
-        stop.auction = true;
+    {
+        task.Step = WorldTravel::ErrandStep::Auction;
+        task.Kind = WorldTravel::ErrandKind::Auction;
+    }
     else if (word == "guildbank")
-        stop.guildBank = true;
+    {
+        task.Step = WorldTravel::ErrandStep::GuildBank;
+        task.Kind = WorldTravel::ErrandKind::GuildBank;
+    }
     else
     {
         refusal = "unknown status";
         return std::nullopt;
     }
+    stop.tasks.push_back(task);
     std::vector<NewRpgInfo::ErrandStop> stops;
     stops.push_back(std::move(stop));
     return RpgStatus::ErrandTrip(std::move(stops), bot->GetMoney());
@@ -136,7 +155,7 @@ bool TravelOrders::StartStatus(PlayerbotAI* botAI, Player* bot, TravelOrder cons
         BankMail::TownRun& run = botAI->bankMail.townRun;
         botAI->bankMail.saleRun = {};
         run.recipe = run.casts = 0;
-        run.post = run.crafted = run.postDue = run.began = run.greenDue = false;
+        run.post = run.crafted = false;
         run.held.clear();
         run.vendor.clear();
         run.part = {};

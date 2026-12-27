@@ -168,31 +168,6 @@ void AddProfessionTeachers(Player* bot, Planner::PlannerIndexes const& indexes, 
     stops.insert(stops.end(), teacherStops.begin(), teacherStops.end());
 }
 
-// The trainer part of an errand stop, read by the errand visit (NewRpgErrandVisit.cpp): the class trainer at the one
-// stop that took the training errand (the first trainer stop of the trip), a weapon master or a profession trainer at a
-// stop that took its errand, a riding trainer at each of its stops. False when the stop has no trainer part
-bool TrainerPart(WorldTravel::TripStop const& tripStop, NewRpgInfo::ErrandStop& stop)
-{
-    auto const takes = [&tripStop](uint32 service, WorldTravel::ErrandKind kind)
-    {
-        return (tripStop.Services & service) &&
-               std::any_of(tripStop.Errands.begin(), tripStop.Errands.end(),
-                           [kind](WorldTravel::ErrandOffer const& errand) { return errand.Kind == kind; });
-    };
-    bool const classTrainer = takes(WorldTravel::SERVICE_TRAINER, WorldTravel::ErrandKind::Train);
-    bool const weaponMaster = takes(WorldTravel::SERVICE_WEAPON_MASTER, WorldTravel::ErrandKind::Weapon);
-    bool const professionTrainer = takes(WorldTravel::SERVICE_PROFESSION_TRAINER, WorldTravel::ErrandKind::Profession);
-    if (!classTrainer && !weaponMaster && !professionTrainer &&
-        !(tripStop.Services & WorldTravel::SERVICE_RIDING_TRAINER))
-        return false;
-
-    stop.trainerEntry = tripStop.Trainer ? tripStop.Trainer : tripStop.Id;
-    stop.trainerProfession = !classTrainer && !weaponMaster && professionTrainer;
-    stop.trainerRiding = !classTrainer && !weaponMaster && !professionTrainer;
-    stop.trainerWeapon = !classTrainer && weaponMaster;
-    return true;
-}
-
 // The bag slots the order's first cast takes beyond what its reagents free; a part stack of the product is room
 uint32 CraftSlots(Player* bot, BankMail::CraftOrder const& order)
 {
@@ -642,7 +617,7 @@ void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot co
     run.casts = at ? town.Casts : 0;
     run.lag = line.LagPoints;
     run.post = at && WorldTravel::PostsAfterCraft(*at) && TestConstraints::AuctionStopsOffered(botAI->testConstraints);
-    run.crafted = run.postDue = run.began = run.greenDue = run.open = run.cut = false;
+    run.crafted = run.open = run.cut = false;
     run.planned = at ? WorldTravel::CraftTriedOf(snapshot) : WorldTravel::CraftTried{};
     run.part = WorldTravel::KeptPart(run.part, line, at != nullptr);
     run.herb = {};

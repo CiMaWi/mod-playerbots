@@ -20,6 +20,7 @@
 #include "Creature.h"
 #include "CreatureFacts.h"
 #include "DBCStores.h"
+#include "ErrandTypes.h"
 #include "EventLog.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
@@ -74,24 +75,24 @@ bool TameableNow(Player* bot, Creature const* beast, bool inOwnFight = false)
 
 // A cast that ended without a pet: the row tame/channel_broken (its length as the AI updates saw it run, the beast's
 // yards, -1 dead or gone); the stop's rest starts now, its reach bound at the rest's end
-void NoteBrokenChannel(Player* bot, NewRpgInfo::ErrandStop& stop, uint32 now)
+void NoteBrokenChannel(Player* bot, uint32 entry, NewRpgInfo::TameWork& tame, uint32 now)
 {
-    stop.tameCast = false;
-    stop.tameSinceMs = now;
-    stop.tamePickMs = 0;
-    Creature const* beast = ObjectAccessor::GetCreature(*bot, stop.tameBeast);
+    tame.cast = false;
+    tame.sinceMs = now;
+    tame.pickMs = 0;
+    Creature const* beast = ObjectAccessor::GetCreature(*bot, tame.beast);
     float const channelS =
-        stop.tameSeenMs ? static_cast<float>(getMSTimeDiff(stop.tameCastMs, stop.tameSeenMs)) / IN_MILLISECONDS : 0.0f;
+        tame.seenMs ? static_cast<float>(getMSTimeDiff(tame.castMs, tame.seenMs)) / IN_MILLISECONDS : 0.0f;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "tame", "channel_broken", bot->GetHealthPct(),
-                       {{"tries", static_cast<float>(stop.tameTries)},
+                       {{"tries", static_cast<float>(tame.tries)},
                         {"channel_s", channelS},
                         {"beast_yd", beast && beast->IsAlive() ? bot->GetExactDist(beast) : -1.0f}},
-                       stop.tameEntry);
+                       entry);
 }
 
 // The core's cast, as a player casts it (the bot's combat cast layer is for rotations): no swing at the beast (a melee
 // swing breaks the channel), faced and selected; a cast counts a try and writes the row tame/cast
-SpellCastResult CastTame(Player* bot, NewRpgInfo::ErrandStop& stop, Creature* beast)
+SpellCastResult CastTame(Player* bot, NewRpgInfo::TameWork& tame, Creature* beast)
 {
     if (bot->GetVictim())
         bot->AttackStop();
@@ -105,12 +106,12 @@ SpellCastResult CastTame(Player* bot, NewRpgInfo::ErrandStop& stop, Creature* be
     if (result != SPELL_CAST_OK)
         return result;
 
-    ++stop.tameTries;
-    stop.tameCast = true;
-    stop.tameCastMs = getMSTime();
-    stop.tameSeenMs = 0;
+    ++tame.tries;
+    tame.cast = true;
+    tame.castMs = getMSTime();
+    tame.seenMs = 0;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "tame", "cast", static_cast<float>(beast->GetLevel()),
-                       {{"tries", static_cast<float>(stop.tameTries)}}, beast->GetEntry());
+                       {{"tries", static_cast<float>(tame.tries)}}, beast->GetEntry());
     return result;
 }
 
@@ -118,24 +119,24 @@ SpellCastResult CastTame(Player* bot, NewRpgInfo::ErrandStop& stop, Creature* be
 // broke it at 6-8 s, damage only pushes it back): cast again on the same beast at once while TameRecastsInFight
 // holds, waiting out the stun or the knockback's fall; tameSeenMs, the channel's end, marks the cast again as due.
 // True while the bot's AI waits for it; false lets the bot fight, and the stop reads the rest after the fight
-bool RecastTameInFight(Player* bot, NewRpgInfo::ErrandStop& stop)
+bool RecastTameInFight(Player* bot, uint32 entry, NewRpgInfo::TameWork& tame)
 {
     uint32 const now = getMSTime();
     // Any fight at the stop, a clear's or an attacker's, restarts the rest and the reach bound at its end (WU21e run
     // 3: a Bladewing Bloodletter's aggro fight spent the bound of the walk to the next beast)
-    stop.tameClearing = true;
-    if (stop.tameCast)
+    tame.clearing = true;
+    if (tame.cast)
     {
         Pet const* pet = bot->GetPet();
         if (pet && pet->getPetType() == HUNTER_PET)
             return false;
-        uint32 const endMs = stop.tameSeenMs ? stop.tameSeenMs : stop.tameCastMs;
-        if (!UpkeepNeeds::TameRecastsInFight(stop.tameTries, bot->GetHealthPct(), getMSTimeDiff(endMs, now)))
+        uint32 const endMs = tame.seenMs ? tame.seenMs : tame.castMs;
+        if (!UpkeepNeeds::TameRecastsInFight(tame.tries, bot->GetHealthPct(), getMSTimeDiff(endMs, now)))
             return false;
-        NoteBrokenChannel(bot, stop, now);
-        stop.tameSeenMs = endMs ? endMs : now;
+        NoteBrokenChannel(bot, entry, tame, now);
+        tame.seenMs = endMs ? endMs : now;
     }
-    else if (!stop.tameSeenMs)
+    else if (!tame.seenMs)
     {
         // Before a cast: a beast of the stop that fights the bot (it aggroes at its spawn or on the way; WU21c run 2:
         // a hunter killed the Mistwing Rogue it came for) becomes the pick and is tamed in that fight, as a player
@@ -145,32 +146,30 @@ bool RecastTameInFight(Player* bot, NewRpgInfo::ErrandStop& stop)
         for (Unit* unit : bot->getAttackers())
         {
             Creature* each = unit->ToCreature();
-            if (each && bot->getAttackers().size() == 1 && each->GetEntry() == stop.tameEntry &&
-                TameableNow(bot, each, true))
+            if (each && bot->getAttackers().size() == 1 && each->GetEntry() == entry && TameableNow(bot, each, true))
             {
                 attacker = each;
                 break;
             }
         }
-        bool const picked = attacker && attacker->GetGUID() == stop.tameBeast;
-        if (!attacker ||
-            (picked && stop.tamePickMs && getMSTimeDiff(stop.tamePickMs, now) > UpkeepNeeds::TAME_REACH_MS))
+        bool const picked = attacker && attacker->GetGUID() == tame.beast;
+        if (!attacker || (picked && tame.pickMs && getMSTimeDiff(tame.pickMs, now) > UpkeepNeeds::TAME_REACH_MS))
             return false;
         if (!picked)
         {
-            stop.tameBeast = attacker->GetGUID();
-            stop.tamePickMs = now;
+            tame.beast = attacker->GetGUID();
+            tame.pickMs = now;
         }
         // The picked beast attacks after a reset: its bound starts now
-        stop.tamePickMs = UpkeepNeeds::TameReachStartMs(stop.tamePickMs, now);
-        stop.tameSeenMs = now;
+        tame.pickMs = UpkeepNeeds::TameReachStartMs(tame.pickMs, now);
+        tame.seenMs = now;
     }
 
-    Creature* beast = ObjectAccessor::GetCreature(*bot, stop.tameBeast);
-    if (!UpkeepNeeds::TameRecastsInFight(stop.tameTries, bot->GetHealthPct(), getMSTimeDiff(stop.tameSeenMs, now)) ||
+    Creature* beast = ObjectAccessor::GetCreature(*bot, tame.beast);
+    if (!UpkeepNeeds::TameRecastsInFight(tame.tries, bot->GetHealthPct(), getMSTimeDiff(tame.seenMs, now)) ||
         !TameableNow(bot, beast, true))
     {
-        stop.tameSeenMs = 0;
+        tame.seenMs = 0;
         return false;
     }
     if (bot->IsFalling() || bot->HasUnitState(UNIT_STATE_CONTROLLED))
@@ -178,7 +177,7 @@ bool RecastTameInFight(Player* bot, NewRpgInfo::ErrandStop& stop)
     if (bot->isMoving())
         BotMotion::Stop(GET_PLAYERBOT_AI(bot), *bot);
     // Out of range or still moving after a knockback: tried again on the next update, until TAME_RECAST_MS
-    CastTame(bot, stop, beast);
+    CastTame(bot, tame, beast);
     return true;
 }
 
@@ -337,10 +336,10 @@ std::vector<ObjectGuid::LowType> const& TameSpawnIds(uint32 entry)
     return found == index.end() ? none : found->second;
 }
 
-bool ArmTameWait(Player* bot, NewRpgInfo::ErrandStop& stop, uint32 now)
+bool ArmTameWait(Player* bot, WorldTravel::ErrandTask const& task, NewRpgInfo::TameWork& tame, uint32 now)
 {
     std::list<Creature*> beasts;
-    Acore::AllCreaturesOfEntryInRange check(bot, stop.tameEntry, UpkeepNeeds::TAME_SEARCH_YARDS);
+    Acore::AllCreaturesOfEntryInRange check(bot, task.Entry, UpkeepNeeds::TAME_SEARCH_YARDS);
     Acore::CreatureListSearcher<Acore::AllCreaturesOfEntryInRange> searcher(bot, beasts, check);
     Cell::VisitObjects(bot, searcher, UpkeepNeeds::TAME_SEARCH_YARDS);
     time_t const gameNow = GameTime::GetGameTime().count();
@@ -352,7 +351,7 @@ bool ArmTameWait(Player* bot, NewRpgInfo::ErrandStop& stop, uint32 now)
             UpkeepNeeds::TameSpawnStands(static_cast<uint8>(each->GetDefaultMovementType())))
             respawnS = UpkeepNeeds::TameFreeInS(respawnS, othersFight, each->GetRespawnTime(), gameNow);
     }
-    for (ObjectGuid::LowType const spawnId : TameSpawnIds(stop.tameEntry))
+    for (ObjectGuid::LowType const spawnId : TameSpawnIds(task.Entry))
     {
         CreatureData const* data = sObjectMgr->GetCreatureData(spawnId);
         if (!data || data->mapid != bot->GetMapId() || !UpkeepNeeds::TameSpawnStands(data->movementType) ||
@@ -364,22 +363,22 @@ bool ArmTameWait(Player* bot, NewRpgInfo::ErrandStop& stop, uint32 now)
     if (respawnS == UpkeepNeeds::TAME_FREE_NONE)
         return false;
 
-    CreatureTemplate const* info = sObjectMgr->GetCreatureTemplate(stop.tameEntry);
-    bool const wanted = stop.tameStabled || (info && info->IsExotic());
-    uint32 const waitedMs = stop.tameWaitFirstMs ? getMSTimeDiff(stop.tameWaitFirstMs, now) : 0;
+    CreatureTemplate const* info = sObjectMgr->GetCreatureTemplate(task.Entry);
+    bool const wanted = task.Id || (info && info->IsExotic());
+    uint32 const waitedMs = tame.waitFirstMs ? getMSTimeDiff(tame.waitFirstMs, now) : 0;
     uint32 const waitMs = UpkeepNeeds::TameWaitMs(std::min<uint32>(respawnS, HOUR) * IN_MILLISECONDS, waitedMs, wanted);
     if (!waitMs)
         return false;
-    if (!stop.tameWaitFirstMs)
-        stop.tameWaitFirstMs = now;
-    stop.tameWaitUntilMs = waitedMs + waitMs;
-    stop.tamePickMs = 0;  // the respawned beast's reach bound starts after the wait
+    if (!tame.waitFirstMs)
+        tame.waitFirstMs = now;
+    tame.waitUntilMs = waitedMs + waitMs;
+    tame.pickMs = 0;  // the respawned beast's reach bound starts after the wait
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "tame", "wait",
                        static_cast<float>(waitMs) / IN_MILLISECONDS,
                        {{"respawn_s", static_cast<float>(respawnS)},
                         {"waited_s", static_cast<float>(waitedMs) / IN_MILLISECONDS},
                         {"wanted", wanted ? 1.0f : 0.0f}},
-                       stop.tameEntry);
+                       task.Entry);
     return true;
 }
 
@@ -408,34 +407,33 @@ namespace NewRpgInternal
 // fights), all with the tries made and the seconds waited for a respawn. The site (WU.23): the pick avoids beasts whose
 // fight others would join, the cast fights such a creature first (tame/clear), and with no beast the stop waits for a
 // respawn (tame/wait)
-TameStep TameAtBeast(PlayerbotAI* botAI, NewRpgInfo::ErrandStop& stop)
+TameStep TameAtBeast(PlayerbotAI* botAI, WorldTravel::ErrandTask const& task, NewRpgInfo::TameWork& tame)
 {
     Player* bot = botAI->GetBot();
     if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) || bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
         return TameStep::Busy;
 
     uint32 const now = getMSTime();
-    if (!stop.tameSinceMs)
-        stop.tameSinceMs = now;
-    if (stop.tameClearing)
+    if (!tame.sinceMs)
+        tame.sinceMs = now;
+    if (tame.clearing)
     {
         // A fight at the stop is over (a clear, an attacker: RecastTameInFight): the rest starts again, the reach
         // bound at its end
-        stop.tameClearing = false;
-        stop.tameSinceMs = now;
-        stop.tamePickMs = 0;
+        tame.clearing = false;
+        tame.sinceMs = now;
+        tame.pickMs = 0;
     }
-    auto const skip = [bot, &stop, now](char const* reason)
+    auto const skip = [bot, &task, &tame, now](char const* reason)
     {
         float const waitedS =
-            stop.tameWaitFirstMs ? static_cast<float>(getMSTimeDiff(stop.tameWaitFirstMs, now)) / IN_MILLISECONDS : 0;
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", reason,
-                           static_cast<float>(stop.tameTries),
-                           {{"tries", static_cast<float>(stop.tameTries)}, {"waited_s", waitedS}}, stop.tameEntry);
+            tame.waitFirstMs ? static_cast<float>(getMSTimeDiff(tame.waitFirstMs, now)) / IN_MILLISECONDS : 0;
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", reason, static_cast<float>(tame.tries),
+                           {{"tries", static_cast<float>(tame.tries)}, {"waited_s", waitedS}}, task.Entry);
         return TameStep::Done;
     };
 
-    if (stop.tameCast)
+    if (tame.cast)
     {
         Pet* pet = bot->GetPet();
         if (pet && pet->getPetType() == HUNTER_PET)
@@ -444,25 +442,25 @@ TameStep TameAtBeast(PlayerbotAI* botAI, NewRpgInfo::ErrandStop& stop)
             uint32 const family = info ? info->family : 0;
             std::string const word = FamilyWord(family);
             // After a stable swap (WU21c) the source says so; the old pet's entry is the row's alternative stabled
-            EventLog::Emit(bot, EventLog::EventType::PetTamed, stop.tameStabled ? "stabled" : word.c_str(),
-                           pet->GetEntry(), int64(pet->GetLevel()));
+            EventLog::Emit(bot, EventLog::EventType::PetTamed, task.Id ? "stabled" : word.c_str(), pet->GetEntry(),
+                           int64(pet->GetLevel()));
             Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Pet);
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "tame", "tamed",
                                static_cast<float>(pet->GetLevel()),
-                               {{"tries", static_cast<float>(stop.tameTries)},
+                               {{"tries", static_cast<float>(tame.tries)},
                                 {"family", static_cast<float>(family)},
-                                {"stabled", static_cast<float>(stop.tameStabled)}},
+                                {"stabled", static_cast<float>(task.Id)}},
                                pet->GetEntry());
             return TameStep::Done;
         }
-        NoteBrokenChannel(bot, stop, now);
+        NoteBrokenChannel(bot, task.Entry, tame, now);
     }
 
     // A wait for a respawn runs: other actions (food) may run meanwhile
-    if (stop.tameWaitUntilMs && getMSTimeDiff(stop.tameWaitFirstMs, now) < stop.tameWaitUntilMs)
+    if (tame.waitUntilMs && getMSTimeDiff(tame.waitFirstMs, now) < tame.waitUntilMs)
         return TameStep::Rest;
 
-    switch (UpkeepNeeds::TameNextStep(stop.tameTries, bot->GetHealthPct(), getMSTimeDiff(stop.tameSinceMs, now)))
+    switch (UpkeepNeeds::TameNextStep(tame.tries, bot->GetHealthPct(), getMSTimeDiff(tame.sinceMs, now)))
     {
         case UpkeepNeeds::TameNext::GiveUp:
             return skip("tame_failed");
@@ -472,17 +470,17 @@ TameStep TameAtBeast(PlayerbotAI* botAI, NewRpgInfo::ErrandStop& stop)
             break;
     }
 
-    Creature* beast = stop.tameBeast.IsEmpty() ? nullptr : ObjectAccessor::GetCreature(*bot, stop.tameBeast);
+    Creature* beast = tame.beast.IsEmpty() ? nullptr : ObjectAccessor::GetCreature(*bot, tame.beast);
     if (!TameableNow(bot, beast))
     {
-        beast = NearestTameable(bot, stop.tameEntry, stop.tameStabled != 0);
+        beast = NearestTameable(bot, task.Entry, task.Id != 0);
         if (!beast)
-            return ArmTameWait(bot, stop, now) ? TameStep::Rest : skip(stop.tameTries ? "tame_failed" : "no_beast");
-        stop.tameBeast = beast->GetGUID();
+            return ArmTameWait(bot, task, tame, now) ? TameStep::Rest : skip(tame.tries ? "tame_failed" : "no_beast");
+        tame.beast = beast->GetGUID();
     }
 
-    stop.tamePickMs = UpkeepNeeds::TameReachStartMs(stop.tamePickMs, now);
-    if (getMSTimeDiff(stop.tamePickMs, now) > UpkeepNeeds::TAME_REACH_MS)
+    tame.pickMs = UpkeepNeeds::TameReachStartMs(tame.pickMs, now);
+    if (getMSTimeDiff(tame.pickMs, now) > UpkeepNeeds::TAME_REACH_MS)
     {
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "tame_stuck", bot->GetExactDist(beast),
                            {{"dz", beast->GetPositionZ() - bot->GetPositionZ()},
@@ -514,16 +512,16 @@ TameStep TameAtBeast(PlayerbotAI* botAI, NewRpgInfo::ErrandStop& stop)
         return TameStep::Busy;
     SiteThreats const threats =
         TameSiteThreats(bot, beast, bot->GetPosition(), UnitsAround(bot, UpkeepNeeds::TAME_SITE_YARDS), picture, slot);
-    switch (UpkeepNeeds::TameSiteNext(threats.count, stop.tameClears))
+    switch (UpkeepNeeds::TameSiteNext(threats.count, tame.clears))
     {
         case UpkeepNeeds::TameSite::GiveUp:
             return skip("tame_site");
         case UpkeepNeeds::TameSite::Clear:
-            ++stop.tameClears;
-            stop.tameClearing = true;
+            ++tame.clears;
+            tame.clearing = true;
             WorldLog::Decision(
                 bot, WorldLogFormat::DecisionKind::Upkeep, "tame", "clear", static_cast<float>(threats.count),
-                {{"clears", static_cast<float>(stop.tameClears)}, {"threat_yd", bot->GetExactDist(threats.nearest)}},
+                {{"clears", static_cast<float>(tame.clears)}, {"threat_yd", bot->GetExactDist(threats.nearest)}},
                 threats.nearest->GetEntry());
             AttackThreat(botAI, threats.nearest);
             return TameStep::Busy;
@@ -531,12 +529,11 @@ TameStep TameAtBeast(PlayerbotAI* botAI, NewRpgInfo::ErrandStop& stop)
             break;
     }
 
-    SpellCastResult const result = CastTame(bot, stop, beast);
+    SpellCastResult const result = CastTame(bot, tame, beast);
     if (result != SPELL_CAST_OK)
     {
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "tame_refused",
-                           static_cast<float>(result), {{"tries", static_cast<float>(stop.tameTries)}},
-                           beast->GetEntry());
+                           static_cast<float>(result), {{"tries", static_cast<float>(tame.tries)}}, beast->GetEntry());
         return TameStep::Done;
     }
     return TameStep::Busy;
@@ -550,13 +547,13 @@ TameStep TameAtBeast(PlayerbotAI* botAI, NewRpgInfo::ErrandStop& stop)
 // purchase, slots; ref the old pet's entry), or skip/stable_none (no swap need now), stable_gold (the gold above the
 // reserve does not pay the slot), stable_pet (no live pet to store), stable_failed (a handler refused): the bot keeps
 // its pet then. stored: the old pet's entry once in the stable
-StableStep StableAtMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::ErrandStop& stop, uint32& stored)
+StableStep StableAtMaster(PlayerbotAI* botAI, Creature* master, uint32& sinceMs, uint32& stored)
 {
     Player* bot = botAI->GetBot();
     uint32 const now = getMSTime();
-    if (!stop.stableSinceMs)
-        stop.stableSinceMs = now;
-    bool const waited = getMSTimeDiff(stop.stableSinceMs, now) >= UpkeepNeeds::STABLE_PET_WAIT_MS;
+    if (!sinceMs)
+        sinceMs = now;
+    bool const waited = getMSTimeDiff(sinceMs, now) >= UpkeepNeeds::STABLE_PET_WAIT_MS;
     if (bot->IsMounted() && !waited)
     {
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
@@ -639,20 +636,23 @@ bool NewRpgErrandsAction::HoldTameChannel(PlayerbotAI* botAI)
 {
     Player* bot = botAI->GetBot();
     auto* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
-    NewRpgInfo::ErrandStop* stop =
-        errands && errands->stop < errands->stops.size() ? &errands->stops[errands->stop] : nullptr;
+    if (errands && errands->stop >= errands->stops.size())
+        errands = nullptr;
     Spell const* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
     if (!channel || channel->GetSpellInfo()->Id != UpkeepNeeds::SPELL_TAME_BEAST)
     {
         // No channel of Tame Beast: cast again in the fight of a beast that broke it
-        if (!stop || !stop->tameEntry || channel || bot->GetCurrentSpell(CURRENT_GENERIC_SPELL) || !bot->IsInCombat())
+        WorldTravel::ErrandTask const* const task =
+            errands ? WorldTravel::TaskToDo(errands->stops[errands->stop].tasks, WorldTravel::ErrandStep::Tame)
+                    : nullptr;
+        if (!task || channel || bot->GetCurrentSpell(CURRENT_GENERIC_SPELL) || !bot->IsInCombat())
             return false;
-        return RecastTameInFight(bot, *stop);
+        return RecastTameInFight(bot, task->Entry, errands->work.tame);
     }
 
     // The channel runs: noted for the stop's channel_broken row
-    if (stop)
-        stop->tameSeenMs = getMSTime();
+    if (errands)
+        errands->work.tame.seenMs = getMSTime();
     if (!UpkeepNeeds::TameBreaksOff(bot->GetHealthPct()))
     {
         // The bot stands and channels: no swing or shot at the beast it tames
