@@ -2336,6 +2336,16 @@
             "success": "mutants missed: 0[\\s\\S]*bot-motion: \\d+ passed, 0 failed"
         },
         {
+            "file": "near-move-rules-selftest.cpp",
+            "includes": [
+                "{core}/src/common/Navigation",
+                "src/Mgr/Move",
+                "src/Ai/Steering",
+                "src/Ai/Base/Value"
+            ],
+            "success": "near-move-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "fight-shift-selftest.cpp",
             "includes": [
                 "src/Ai/Steering",

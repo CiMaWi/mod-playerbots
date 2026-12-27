@@ -124,6 +124,7 @@ struct Order
     float distance = 0.0f;     // near enough to the place or the unit
     float angle = 0.0f;
     MovementPriority priority = MovementPriority::MOVEMENT_NORMAL;
+    bool walksFirst = false;  // of a Jump: a near move, which walks to its take-off
 };
 
 // The bot's last order through the door; its map thread owns it
@@ -207,6 +208,10 @@ constexpr bool IsLaunch(Word word) { return word != Word::Stop && word != Word::
 // Follow and Chase have no place of their own: the engine keeps them until somebody ends them
 constexpr bool HasPlace(Word word) { return word == Word::Move || word == Word::Jump; }
 
+// A jump from where the bot stands is an order of the controlled slot. All others are orders of the active slot; the
+// arc of a near move goes on top of its order
+constexpr bool InControlledSlot(Order const& order) { return order.word == Word::Jump && !order.walksFirst; }
+
 // ---- The record against the engine ----
 
 // Whether the recorded order moves the bot now. The number is the identity: a running order launches new splines, and a
@@ -250,9 +255,9 @@ inline End EndOf(MoveRecord const& record, Look const& look)
 inline bool SameOrder(Order const& one, Order const& other)
 {
     auto const same = [](float a, float b) { return std::fabs(a - b) <= SAME_YARDS; };
-    return one.word == other.word && one.target == other.target && same(one.place.x, other.place.x) &&
-           same(one.place.y, other.place.y) && same(one.place.z, other.place.z) && same(one.distance, other.distance) &&
-           same(one.angle, other.angle);
+    return one.word == other.word && one.walksFirst == other.walksFirst && one.target == other.target &&
+           same(one.place.x, other.place.x) && same(one.place.y, other.place.y) && same(one.place.z, other.place.z) &&
+           same(one.distance, other.distance) && same(one.angle, other.angle);
 }
 
 // A stop ends the spline alone: the order keeps its slot until the core's next update, or longer for a follow. So an

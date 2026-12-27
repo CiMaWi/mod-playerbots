@@ -116,7 +116,7 @@ struct Door
     {
         BM::Look look;
         look.running = engine.controlled ? engine.controlled : engine.active ? engine.active : engine.idle;
-        look.slot = record.asked.word == Word::Jump ? engine.controlled : engine.active;
+        look.slot = BM::InControlledSlot(record.asked) ? engine.controlled : engine.active;
         look.controlled = engine.controlled;
         look.spline = engine.spline;
         look.splineRuns = engine.splineRuns;
@@ -139,7 +139,7 @@ struct Door
             else if (order.owner == Owner::Glide)
                 engine.Spline();
             else
-                launch.order = order.word == Word::Jump ? engine.GiveControlled() : engine.Give();
+                launch.order = BM::InControlledSlot(order) ? engine.GiveControlled() : engine.Give();
             launch.spline = engine.spline;
         }
         if (order.word != Word::Stop)
@@ -426,6 +426,20 @@ void Precedence()
     Check(jumps.Ask(jump) == Answer::StillRuns, "the bot's own jump is not the engine's control");
     jumps.engine.GiveControlled();
     Check(jumps.Ask(jump) == Answer::Refused && jumps.Settle() == End::Replaced, "a knockback replaces the jump");
+
+    Door nearMove;
+    Order walks = jump;
+    walks.walksFirst = true;
+    Check(nearMove.Ask(walks) == Answer::Made && nearMove.record.order == nearMove.engine.active &&
+              nearMove.Settle() == End::Runs,
+          "a near move runs in the active slot");
+    nearMove.engine.GiveControlled();
+    Check(nearMove.Settle() == End::Runs, "... and waits below its arc");
+    nearMove.engine.EndControlled();
+    nearMove.engine.EndActive();
+    nearMove.engine.place = walks.place;
+    Check(nearMove.Settle() == End::Arrived, "... and arrives at its landing");
+    Check(!BM::SameOrder(jump, walks), "a jump from where the bot stands is another order");
 }
 
 void HoldsAndLayer()

@@ -20,9 +20,9 @@ namespace BotMotion
 {
 namespace
 {
-MovementSlot SlotOf(BotMotionRules::Word word)
+MovementSlot SlotOf(BotMotionRules::Order const& order)
 {
-    return word == BotMotionRules::Word::Jump ? MOTION_SLOT_CONTROLLED : MOTION_SLOT_ACTIVE;
+    return BotMotionRules::InControlledSlot(order) ? MOTION_SLOT_CONTROLLED : MOTION_SLOT_ACTIVE;
 }
 
 // Whether the engine took the order. It drops an order in silence, and the slot can then hold the order of another
@@ -57,7 +57,7 @@ BotMotionRules::Look TakeLook(Store const& store, Player const& bot)
 
     MotionMaster const& motion = *mover->GetMotionMaster();
     look.running = motion.GetRunningOrderNumber();
-    look.slot = motion.GetOrderNumber(SlotOf(store.record.asked.word));
+    look.slot = motion.GetOrderNumber(SlotOf(store.record.asked));
     look.controlled = motion.GetOrderNumber(MOTION_SLOT_CONTROLLED);
     look.spline = mover->movespline->GetId();
     look.splineRuns = !mover->movespline->Finalized();
@@ -65,23 +65,28 @@ BotMotionRules::Look TakeLook(Store const& store, Player const& bot)
 }
 }  // namespace
 
+Store& StoreOf(PlayerbotAI& botAI)
+{
+    if (!botAI.motion)
+        botAI.motion = std::make_unique<Store>();
+
+    return *botAI.motion;
+}
+
 void NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::Order const& order, std::string_view wrapper)
 {
     if (!Taken(mover, order))
         return;
 
     BotMotionRules::Launch launch;
-    launch.order = mover.GetMotionMaster()->GetOrderNumber(SlotOf(order.word));
+    launch.order = mover.GetMotionMaster()->GetOrderNumber(SlotOf(order));
     if (!launch.order)
         return;
 
     launch.spline = mover.movespline->GetId();
     launch.atMs = getMSTime();
 
-    if (!botAI->motion)
-        botAI->motion = std::make_unique<Store>();
-
-    Store& store = *botAI->motion;
+    Store& store = StoreOf(*botAI);
     store.mover = mover.GetGUID().GetRawValue();
     // The innermost action that runs; the record copies its name, since the action can be gone at the reading
     Action* const running = EventLog::currentSourceState.action;
