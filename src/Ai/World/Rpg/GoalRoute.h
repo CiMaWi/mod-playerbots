@@ -447,8 +447,6 @@ struct AskParts
     NodeRoute::Draw draw;
 };
 
-// The bot's ask (Build): at its point and height, its level, side, run speed (the search's, NodeSearchSpeed), its
-// memory, crowd, prices and wanted services, the depth's figures, its stop under way, far places, far pick and draw
 // planner-9 PR7: a node's area is voted by the quest places at it, so the bot's own area is its start node's, not the
 // map's answer at its position (in a mine another one). 0: no areas, no node on the map, or a node without one
 inline void SetOwnArea(NodeRoute::Ask& ask, TravelGraph const& graph)
@@ -458,6 +456,8 @@ inline void SetOwnArea(NodeRoute::Ask& ask, TravelGraph const& graph)
     ask.area = at.empty() ? 0 : ask.areas->AreaOf(at.front());
 }
 
+// The bot's ask (Build): at its point and height, its level, side, run speed (the search's, NodeSearchSpeed), its
+// memory, crowd, prices and wanted services, the depth's figures, its stop under way, far places, far pick and draw
 inline NodeRoute::Ask AskOf(Snapshot const& bot, RouteContext const& context, Goals::Situation const& situation,
                             Depth const& depth, Listing const& listing, AskParts& parts, NodeRoute::Meter* meter)
 {
