@@ -135,24 +135,6 @@ float Distance(Item const& item, Arc::Answer const& answer)
     return std::hypot(answer.arc.landing.x - item.x, answer.arc.landing.y - item.y);
 }
 
-char const* OutcomeName(Arc::Outcome outcome)
-{
-    switch (outcome)
-    {
-        case Arc::Outcome::Landed:
-            return "floor";
-        case Arc::Outcome::Liquid:
-            return "water";
-        case Arc::Outcome::Void:
-            return "void";
-        case Arc::Outcome::DropCap:
-            return "cut";
-        case Arc::Outcome::StepCap:
-            return "airborne";
-    }
-    return "?";
-}
-
 bool HandleOne(ChatHandler* handler, std::string const& args)
 {
     Item item;
@@ -173,7 +155,7 @@ bool HandleOne(ChatHandler* handler, std::string const& args)
     handler->PSendSysMessage(
         "ROUTE arc: block={} on={} land={:.2f},{:.2f},{:.2f} polygon={} air={:.3f} damage={:.3f} dist={:.2f} "
         "contact={} segments={}",
-        Arc::BlockName(answer.block), OutcomeName(arc.outcome), arc.landing.x, arc.landing.y, arc.landing.z,
+        Arc::BlockName(answer.block), Arc::OutcomeName(arc.outcome), arc.landing.x, arc.landing.y, arc.landing.z,
         answer.polygon, answer.airTime, answer.damage, Distance(item, answer), contact, arc.segments.size());
     return true;
 }

@@ -11,6 +11,7 @@
 #include <cstdint>
 
 class Player;
+class Unit;
 
 // The world log's Status rows (an RPG status change and its reason) and the bot-side QuestAbandon row, declared
 // Player-free so NewRpgInfo and the RPG actions need not include WorldLog.h. Defined in WorldLogHooks.cpp. WL7: the
@@ -30,6 +31,11 @@ constexpr char const* QUEST_ABANDON_CLEANUP = "cleanup";
 
 // A QuestAbandon row with its reason, for a quest the bot drops without the abandon packet (DropQuestAction)
 void NoteQuestAbandon(Player* bot, uint32_t questId, char const* reason);
+
+// An ArcTakeoff row: a bot, or a pet for its owner, was ordered onto an arc (MotionMaster::MoveArc). kind: jump or
+// run_off (Acore::JumpArc::KindName); asker: who wanted it. What the arc foretells: the time in the air and the damage
+// in points. Its ArcLanding row comes from the core's hook.
+void NoteArcTakeoff(Unit const* unit, char const* kind, char const* asker, uint32_t airMs, uint32_t damage);
 
 // The reason of the abandon packets the bot sends while the scope lives (this thread): the packet's QuestAbandon row
 // names it instead of QUEST_ABANDON_CLIENT. Questing WQ38: given the bot and the quest it drops, the scope also takes

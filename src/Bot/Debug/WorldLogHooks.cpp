@@ -19,6 +19,8 @@
 #include "GameTime.h"
 #include "GatherNodeMgr.h"
 #include "Item.h"
+#include "JumpAsk.h"
+#include "JumpFlight.h"
 #include "Log.h"
 #include "Map.h"
 #include "NewRpgOutdoorPvP.h"
@@ -744,7 +746,41 @@ public:
 
     void OnLootMoney(Player* /*player*/, uint32 /*gold*/) override { EventLog::lootMoneyOpen = false; }
 };
+
+// An arc's row at the unit's place, src `<kind>:<word>`; a pet's is its owner's, src `pet_<kind>:<word>`
+void WriteArc(EventLog::EventType type, Unit const* unit, char const* kind, char const* word, uint32 airMs,
+              uint32 damage)
+{
+    if (!EventLog::Wanted(type) || (!unit->IsPlayer() && !unit->IsPet()))
+        return;
+
+    ObjectGuid const bot = unit->IsPlayer() ? unit->GetGUID() : unit->GetOwnerGUID();
+    if (!bot.IsPlayer())
+        return;
+
+    std::string const source = Acore::StringFormat("{}{}:{}", unit->IsPlayer() ? "" : "pet_", kind, word);
+    WorldLogFormat::Place const place{unit->GetMapId(), unit->GetZoneId(), unit->GetAreaId(), unit->GetPositionX(),
+                                      unit->GetPositionY()};
+    EventLog::EmitAt(bot.GetCounter(), place, type, source.c_str(), airMs, damage);
+}
+
+class WorldLogUnitScript : public UnitScript
+{
+public:
+    WorldLogUnitScript() : UnitScript("WorldLogUnitScript", true, {UNITHOOK_ON_ARC_LANDING}) {}
+
+    void OnUnitArcLanding(Unit* unit, Acore::JumpArc::FlightLanding const& landing, uint32 damage) override
+    {
+        WriteArc(EventLog::EventType::ArcLanding, unit, Acore::JumpArc::KindName(landing.kind),
+                 Acore::JumpArc::OutcomeName(landing.outcome), landing.airMs, damage);
+    }
+};
 }  // namespace
+
+void WorldLog::NoteArcTakeoff(Unit const* unit, char const* kind, char const* asker, uint32_t airMs, uint32_t damage)
+{
+    WriteArc(EventLog::EventType::ArcTakeoff, unit, kind, asker, airMs, damage);
+}
 
 void WorldLog::NoteStatus(Player* bot, int32_t oldStatus, int32_t newStatus, char const* word)
 {
@@ -865,4 +901,5 @@ void AddWorldLogHooks()
 {
     new WorldLogPlayerScript();
     new WorldLogWriterLootScript();
+    new WorldLogUnitScript();
 }
