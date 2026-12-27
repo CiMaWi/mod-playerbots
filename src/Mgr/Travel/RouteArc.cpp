@@ -29,6 +29,8 @@
 #include "MMapMgr.h"
 #include "Map.h"
 #include "MapMgr.h"
+#include "NearMoveProbe.h"
+#include "PathGenerator.h"
 #include "StraightStep.h"
 #include "World.h"
 
@@ -36,6 +38,7 @@ namespace
 {
 using Clock = std::chrono::steady_clock;
 namespace Arc = Acore::JumpArc;
+namespace Near = Acore::NearMove;
 
 constexpr std::uint32_t MAX_THREADS = 256;
 constexpr std::uint32_t PHASE = 1;
@@ -86,10 +89,9 @@ Arc::Question QuestionOf(Item const& item)
     return question;
 }
 
-// The grids (terrain, vmap and mmap tile) an arc can read, so no worker creates one beside readers
-void EnsureGrids(Map& map, Item const& item)
+// The grids (terrain, vmap and mmap tile) this near the item's place, so no worker creates one beside readers
+void EnsureGrids(Map& map, Item const& item, float reach)
 {
-    float const reach = Arc::Question().walk + item.speed * MAX_FLIGHT_SECONDS;
     float const edge = MAP_HALFSIZE - 1.0f;
     auto const within = [edge](float value) { return std::clamp(value, -edge, edge); };
     // grid indices fall as x and y grow
@@ -107,12 +109,15 @@ void EnsureGrids(Map& map, Item const& item)
 }
 
 // The map ready for lookups from any thread while the world thread waits
-Map* Prepare(Item const& item)
+Map* Prepare(Item const& item, float reach)
 {
     Map* map = sMapMgr->CreateBaseMap(item.mapId);
-    EnsureGrids(*map, item);
+    EnsureGrids(*map, item, reach);
     return map;
 }
+
+// All that its arc can read
+Map* Prepare(Item const& item) { return Prepare(item, Arc::Question().walk + item.speed * MAX_FLIGHT_SECONDS); }
 
 dtQueryFilter BotFloor()
 {
@@ -340,7 +345,198 @@ bool HandleBench(ChatHandler* handler, std::string path)
                              groundWall * 1000.0, Times(groundMicros), groundMicros.size());
     return true;
 }
+
+struct NearItem
+{
+    Item start;  // its place and the run speed
+    Arc::Point goal;
+    float price{Near::PRICE_FIGHT};
+    Map* map{nullptr};
+};
+
+// `<map> x y z x y z [price]`; the points may also be written x,y,z
+bool Parse(std::string text, NearItem& item)
+{
+    std::replace(text.begin(), text.end(), ',', ' ');
+    std::istringstream in(text);
+    Item& start = item.start;
+    if (!(in >> start.mapId >> start.x >> start.y >> start.z >> item.goal.x >> item.goal.y >> item.goal.z))
+        return false;
+
+    if (!(in >> std::ws).eof() && (!(in >> item.price) || !(in >> std::ws).eof()))
+        return false;
+
+    start.speed = playerBaseMoveSpeed[MOVE_RUN];
+    return item.price >= 0.0f && Acore::IsValidMapCoord(start.x, start.y, start.z) &&
+           Acore::IsValidMapCoord(item.goal.x, item.goal.y, item.goal.z) && sMapStore.LookupEntry(start.mapId);
+}
+
+// The grids, and the start on the ground within a step of its place
+void Prepare(NearItem& item)
+{
+    // From the end of a line an arc goes on.
+    item.map = Prepare(item.start, Near::LINE_LENGTH + item.start.speed * MAX_FLIGHT_SECONDS);
+    float const ground = item.map->GetHeight(PHASE, item.start.x, item.start.y, item.start.z + 1.0f, true, 2.0f);
+    if (ground > INVALID_HEIGHT)
+        item.start.z = ground;
+}
+
+Near::Answer Answer(NearItem const& item, dtNavMeshQuery const& query, dtQueryFilter const& filter)
+{
+    Near::Question question;
+    question.body = QuestionOf(item.start);
+    question.goal = item.goal;
+    question.price = item.price;
+    return Near::Ask(*item.map, PHASE, query, filter, question);
+}
+
+char const* KindName(Near::Answer const& answer)
+{
+    if (answer.kind == Near::Kind::Jump)
+        return answer.takeoff.how == Arc::Takeoff::Jump ? "jump" : "run-off";
+
+    return answer.kind == Near::Kind::Walk ? "walk" : "none";
+}
+
+bool HandleNearOne(ChatHandler* handler, std::string const& args)
+{
+    NearItem item;
+    if (!Parse(args, item))
+    {
+        handler->SendErrorMessage("ROUTE near: usage: <map> x,y,z x,y,z [price yd]  |  bench <file>");
+        return false;
+    }
+
+    Prepare(item);
+    dtNavMeshQuery const* query = item.map->GetMapCollisionData().GetMMapData().GetNavMeshQuery();
+    if (!query)
+    {
+        handler->SendErrorMessage("ROUTE near: map {} has no mesh", item.start.mapId);
+        return false;
+    }
+
+    Near::Answer const answer = Answer(item, *query, BotFloor());
+    Arc::Point const& from = answer.takeoff.from;
+    Arc::Point const& land = answer.arc.arc.landing;
+    handler->PSendSysMessage(
+        "ROUTE near: {} seconds={:.2f} takeoff={:.2f},{:.2f},{:.2f} land={:.2f},{:.2f},{:.2f} on={} damage={:.3f} "
+        "reaches_goal={} arcs={} searches={}",
+        KindName(answer), answer.seconds, from.x, from.y, from.z, land.x, land.y, land.z,
+        Arc::OutcomeName(answer.arc.arc.outcome), answer.arc.damage, answer.reachesGoal ? 1 : 0, answer.arcs,
+        answer.searches);
+    return true;
+}
+
+bool HandleNearBench(ChatHandler* handler, std::string const& path)
+{
+    std::ifstream in{std::filesystem::path(path)};
+    std::vector<NearItem> items;
+    std::uint32_t skipped = 0;
+    std::string line;
+    while (std::getline(in, line))
+    {
+        NearItem item;
+        if (Parse(line, item))
+            items.push_back(item);
+        else
+            ++skipped;
+    }
+    if (items.empty())
+    {
+        handler->SendErrorMessage("ROUTE near bench: no question in {} ({} lines skipped)", path, skipped);
+        return false;
+    }
+
+    std::map<Map*, MMAP::ManagedNavMeshQuery> queries;
+    for (NearItem& item : items)
+    {
+        Prepare(item);
+        dtNavMesh const* mesh = item.map->GetMapCollisionData().GetMMapData().GetNavMesh();
+        if (mesh && !queries[item.map])
+            queries[item.map] = MMAP::MMapMgr::CreateNavMeshQuery(mesh);
+        if (!queries[item.map])
+        {
+            handler->SendErrorMessage("ROUTE near bench: no navmesh query for map {}", item.start.mapId);
+            return false;
+        }
+    }
+    for (auto const& entry : queries)
+        entry.first->Balance();
+
+    // The first ask reads the world's data cold, as a bot that comes by does; then the walk's search alone, as every
+    // order runs it today, and the ask again, both warm.
+    dtQueryFilter const filter = BotFloor();
+    std::size_t const count = items.size();
+    std::vector<Near::Answer> answers(count);
+    std::vector<float> cold(count);
+    std::vector<float> warm(count);
+    std::vector<float> walks(count);
+    RunThreaded(count, 1,
+                [&](std::uint32_t, std::size_t i)
+                {
+                    NearItem const& item = items[i];
+                    dtNavMeshQuery const& query = *queries.at(item.map);
+                    Clock::time_point from = Clock::now();
+                    answers[i] = Answer(item, query, filter);
+                    cold[i] = Micros(from);
+
+                    G3D::Vector3 const start(item.start.x, item.start.y, item.start.z);
+                    G3D::Vector3 const goal(item.goal.x, item.goal.y, item.goal.z);
+                    from = Clock::now();
+                    PathGenerator::NearestByWalk(item.map, start, {goal}, 1, 0.0f, true);
+                    walks[i] = Micros(from);
+
+                    from = Clock::now();
+                    Answer(item, query, filter);
+                    warm[i] = Micros(from);
+                });
+
+    struct Group
+    {
+        std::vector<float> cold;
+        std::vector<float> warm;
+        std::vector<float> walks;
+        std::uint64_t arcs{0};
+        std::uint32_t mostArcs{0};
+        std::uint64_t searches{0};
+    };
+    std::map<std::string, Group> groups;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        Near::Answer const& answer = answers[i];
+        std::string const kind = KindName(answer);
+        for (std::string const& name : {std::string("all"), answer.arcs ? kind : kind + ", no arc asked"})
+        {
+            Group& group = groups[name];
+            group.cold.push_back(cold[i]);
+            group.warm.push_back(warm[i]);
+            group.walks.push_back(walks[i]);
+            group.arcs += answer.arcs;
+            group.mostArcs = std::max(group.mostArcs, answer.arcs);
+            group.searches += answer.searches;
+        }
+    }
+    handler->PSendSysMessage("ROUTE near bench: {} questions, {} lines skipped", count, skipped);
+    for (auto const& [name, group] : groups)
+        handler->PSendSysMessage(
+            "ROUTE near bench: {}: {} asked; arcs mean {:.1f} most {}, searches mean {:.2f}; first {}; again {}; the "
+            "walk's search alone {}",
+            name, group.warm.size(), static_cast<double>(group.arcs) / group.warm.size(), group.mostArcs,
+            static_cast<double>(group.searches) / group.warm.size(), Times(group.cold), Times(group.warm),
+            Times(group.walks));
+
+    return true;
+}
 }  // namespace
+
+bool RouteArc::HandleNearCommand(ChatHandler* handler, char const* args)
+{
+    std::string const text = args ? args : "";
+    if (text.rfind("bench ", 0) == 0)
+        return HandleNearBench(handler, text.substr(6));
+
+    return HandleNearOne(handler, text);
+}
 
 bool RouteArc::HandleCommand(ChatHandler* handler, char const* args)
 {

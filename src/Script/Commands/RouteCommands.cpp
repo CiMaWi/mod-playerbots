@@ -189,6 +189,7 @@ public:
             {"links", HandleRouteLinksCommand, SEC_PLAYER, Console::Yes},
             {"query", RouteQuery::HandleCommand, SEC_PLAYER, Console::Yes},
             {"arc", RouteArc::HandleCommand, SEC_PLAYER, Console::Yes},
+            {"near", RouteArc::HandleNearCommand, SEC_PLAYER, Console::Yes},
             {"check", playerbotsRouteCheckCommandTable},
         };
 
