@@ -19,6 +19,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "Steering.h"
 #include "Timer.h"
 
 namespace BotMotion
@@ -236,6 +237,33 @@ void NoteStop(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Owner owner
     stop.source = source;
     BotMotionRules::Note(store.record, stop, {}, BotMotionRules::Answer::Made, LookAt(store, bot),
                          BotMotionRules::Launch{});
+}
+
+bool Stop(PlayerbotAI* botAI, Player& bot, Clearing clearing, std::source_location caller)
+{
+    if (Steering::Refuses(botAI, Steering::Raw::Move, {}, caller))
+        return false;
+    ForceStop(botAI, bot, clearing);
+    return true;
+}
+
+void ForceStop(PlayerbotAI* botAI, Player& bot, Clearing clearing)
+{
+    NoteStop(botAI, bot, BotMotionRules::Owner::Action, 0);
+    MotionMaster* const motion = bot.GetMotionMaster();
+    if (clearing == Clearing::All || clearing == Clearing::Orders)
+        motion->Clear();
+    else if (clearing == Clearing::Active)
+        motion->Clear(false);
+    else
+    {
+        // A follow or a chase would launch its next spline: its slot goes with the stop
+        MovementGeneratorType const type = motion->GetCurrentMovementGeneratorType();
+        if (type == FOLLOW_MOTION_TYPE || type == CHASE_MOTION_TYPE)
+            motion->MovementExpiredOnSlot(MOTION_SLOT_ACTIVE, false);
+    }
+    if (clearing != Clearing::Orders)
+        bot.StopMoving();
 }
 
 void Update(Store& store, Player const& bot)

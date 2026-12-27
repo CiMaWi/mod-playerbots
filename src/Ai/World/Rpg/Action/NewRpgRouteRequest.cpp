@@ -10,6 +10,7 @@
 #include <variant>
 #include <vector>
 
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "EventLog.h"
 #include "FailedAttemptRules.h"
@@ -183,11 +184,11 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
     bool const carried = bot->IsInFlight() || bot->GetTransport() ||
                          bot->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR) ||
                          bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == EFFECT_MOTION_TYPE;
-    if (TravelLegs::AskStopsMove(!bot->movespline->Finalized(), data.progress.Owns(bot->movespline->GetId()), carried))
-    {
-        bot->GetMotionMaster()->Clear();
-        bot->StopMoving();
-    }
+    // While the steering layer holds the bot its move goes on, and the trip asks at a later update
+    bool const stops =
+        TravelLegs::AskStopsMove(!bot->movespline->Finalized(), data.progress.Owns(bot->movespline->GetId()), carried);
+    if (stops && !BotMotion::Stop(botAI, *bot, BotMotion::Clearing::All))
+        return true;
     TravelRoute::Snapshot snapshot = TravelRoute::FillSnapshot(bot, botAI->GetTravel().NextRouteRequest());
     // Transports run (WT19; a failed ride's link is the record's, left out through the request). Flights only to
     // discovered nodes (the snapshot's taxi mask), their fares within the purse (the search's fare budget). The

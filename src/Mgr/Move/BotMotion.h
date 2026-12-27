@@ -8,6 +8,7 @@
 #define _PLAYERBOT_BOTMOTION_H
 
 #include <cstdint>
+#include <source_location>
 #include <string_view>
 
 #include "BotMotionRules.h"
@@ -44,6 +45,23 @@ void NoteGlide(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Order cons
 
 // Records a stop of the bot; called before the stop, so the end it causes finds its owner
 void NoteStop(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Owner owner, std::uint8_t source);
+
+// What a stop takes from the motion master before it halts the spline
+enum class Clearing : std::uint8_t
+{
+    Spline,  // nothing: the spline halts, and with it a follow or a chase ends
+    All,     // Clear()
+    Active,  // Clear(false)
+    Orders,  // Clear() alone, no halt
+};
+
+// An action's stop: asks the steering layer, records the stopper, then stops. False when the layer holds the bot;
+// nothing is stopped then. Without an AI it is never refused
+bool Stop(PlayerbotAI* botAI, Player& bot, Clearing clearing = Clearing::Spline,
+          std::source_location caller = std::source_location::current());
+
+// The same for a stop that asks nobody: the caller has asked already, or must not be held back
+void ForceStop(PlayerbotAI* botAI, Player& bot, Clearing clearing = Clearing::Spline);
 
 // The engine as it stands for the recorded order
 BotMotionRules::Look LookAt(Store const& store, Player const& bot);

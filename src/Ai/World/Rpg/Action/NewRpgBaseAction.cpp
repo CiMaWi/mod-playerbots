@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "BotKind.h"
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
@@ -283,7 +284,7 @@ WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly, Tra
         return recovery;
 
     // A last-resort teleport a few yards onto the mesh, unseen (the sight rule), counted in the ledger
-    bot->GetMotionMaster()->Clear();
+    BotMotion::ForceStop(botAI, *bot, BotMotion::Clearing::Orders);
     bot->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
     bool const moved = bot->TeleportTo(bot->GetMapId(), x, y, z + SNAP_LIFT_YARDS, bot->GetOrientation());
     EventLog::Honesty(bot, EventLog::HonestyKind::Teleport, "off_mesh_snap", bot->GetMapId());
