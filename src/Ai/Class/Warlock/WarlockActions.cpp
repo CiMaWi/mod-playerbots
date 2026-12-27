@@ -302,7 +302,8 @@ static bool CanRaiseOthers(Player const* player)
 }
 
 // Use the soulstone item with nc strategy "ss self": on the bot itself; in a dungeon party, while nobody on the map
-// carries one, on the member SoulstoneRules picks (dungeons WJ20a)
+// carries one, on the member SoulstoneRules picks (dungeons WJ20a); in a raid on that among the members without one,
+// since it has several warlocks (PvE development WPE41)
 bool UseSoulstoneSelfAction::Execute(Event /*event*/)
 {
     std::vector<Item*> items = AI_VALUE2(std::vector<Item*>, "inventory items", "soulstone");
@@ -311,8 +312,9 @@ bool UseSoulstoneSelfAction::Execute(Event /*event*/)
 
     Player* target = bot;
     Group* const group = bot->GetGroup();
-    if (group && bot->GetMap()->IsNonRaidDungeon())
+    if (group && bot->GetMap()->IsDungeon())
     {
+        bool const raid = bot->GetMap()->IsRaid();
         std::vector<Player*> members;
         std::vector<SoulstoneRules::Candidate> candidates;
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
@@ -321,7 +323,11 @@ bool UseSoulstoneSelfAction::Execute(Event /*event*/)
             if (!member || !member->IsInWorld() || member->GetMap() != bot->GetMap())
                 continue;
             if (HasSoulstoneAura(member))
-                return false;
+            {
+                if (!raid)
+                    return false;
+                continue;
+            }
             if (member == bot || !member->IsAlive())
                 continue;
             members.push_back(member);
