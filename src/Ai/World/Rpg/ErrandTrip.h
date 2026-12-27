@@ -84,16 +84,6 @@ struct TripPlaces
     }
 };
 
-// What the trip is ordered to hold. Its vendor, trainer or runeforge is never refused by worth
-struct TripOrder
-{
-    uint32_t Vendor = 0;       // creature entry
-    uint32_t Trainer = 0;      // the class trainer's creature entry
-    ErrandPlace TrainerPlace;  // its spawn, on any map
-    uint32_t Forge = 0;        // the runeforge's object entry
-    ErrandPlace ForgePlace;    // its spawn, on any map
-};
-
 struct TripFigures
 {
     TripPlaces Places;

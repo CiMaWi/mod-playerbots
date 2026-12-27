@@ -51,6 +51,16 @@ struct ErrandPlace
     float Z = 0.0f;
 };
 
+// What the trip is ordered to hold. Its vendor, trainer or runeforge is never refused by worth
+struct TripOrder
+{
+    uint32_t Vendor = 0;       // creature entry
+    uint32_t Trainer = 0;      // the class trainer's creature entry
+    ErrandPlace TrainerPlace;  // its spawn, on any map
+    uint32_t Forge = 0;        // the runeforge's object entry
+    ErrandPlace ForgePlace;    // its spawn, on any map
+};
+
 // The visits of a trip's stop, in the order the bot makes them. A vendor visit answers several needs, each a task of
 // its own; every other visit but the hand-ins is one task
 enum class ErrandStep : uint8_t
