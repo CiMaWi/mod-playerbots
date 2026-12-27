@@ -952,6 +952,30 @@ void ByHand()
         still.told.shuts = 1;
         still.Step();
         Check(3, still.out.answer == Answer::GiveUp && still.out.why == Why::StaysPut, "a wait for one that stays put");
+        Hand wall(Entry::Shut, false);
+        wall.told.result = Result::None;
+        wall.told.ground = 10.0f;
+        wall.Step();
+        Check(1, wall.out.answer == Answer::GiveUp && wall.out.why == Why::Ground, "a give up by ground",
+              static_cast<float>(wall.out.why));
+        Check(1, RowCreature(wall.out, wall.in.way, 0) == 0, "a give up by ground names a creature");
+        // Two on the route, the farther one shuts it: a row names that one, not the nearest
+        Hand two(Entry::Fight, false);
+        std::array<Circle, 2> both{two.circle, two.circle};
+        both[1].id = 8;
+        both[1].at = {70.0f, 0.0f, 0.0f};
+        both[1].entry = Entry::Shut;
+        two.in.way.circles = both.data();
+        two.in.way.circleCount = 2;
+        WalkOut given;
+        given.answer = Answer::GiveUp;
+        given.why = Why::StaysPut;
+        Check(1, RowCreature(given, two.in.way, 2) == 8, "a give up does not name what shuts the way",
+              static_cast<float>(RowCreature(given, two.in.way, 2)));
+        // The route only passes beside the shut one: nothing is in shuts, it is still the one named
+        both[1].at = {60.0f, 15.5f, 0.0f};
+        Check(1, RowCreature(given, two.in.way, 0) == 8, "a give up beside a shut circle names another",
+              static_cast<float>(RowCreature(given, two.in.way, 0)));
         Hand hand(Entry::Shut, false);
         hand.told.result = Result::None;
         hand.told.shuts = 1;
@@ -3953,7 +3977,8 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 43> MUTANTS{{
+constexpr std::array<MutantRow, 44> MUTANTS{{
+    {Mutant::RowNamesTheNearest, "names the nearest circle where a farther one shut the way", 1},
     {Mutant::SearchesTwice, "searches twice in one look", 1},
     {Mutant::NothingStruck, "strikes no answer", 2},
     {Mutant::StruckLeastRises, "forgets the least cost with a strike", 2},

@@ -2212,25 +2212,6 @@ bool AttackWanted(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::
     return pull && BeginPull(botAI, pull);
 }
 
-// The creature a row names: the answer's own, else the nearest one whose circle meets the route
-std::uint64_t RowCreature(WalkChoiceRules::WalkOut const& out, WayRoundRules::Input const& in)
-{
-    if (out.creature)
-        return out.creature;
-    std::uint64_t named = 0;
-    float least = 0.0f;
-    for (std::size_t c = 0; c < in.circleCount; ++c)
-    {
-        float const yards = WayRoundRules::EdgeAt(in.circles[c], in.bot, 0.0f);
-        if ((named && yards >= least) ||
-            !WayRoundRules::Meets(in, WayRoundRules::MEET_YARDS, in.numbers.sightYards, 1u << c))
-            continue;
-        named = in.circles[c].id;
-        least = yards;
-    }
-    return named;
-}
-
 // `<answer> <why>` when the walk's answer changes (AV4a): value the yards to the creature; the cost left in yards, the
 // fight's price and the wait at this place in seconds, the answers struck, and what a search cut short had used; for
 // `run_past` the health its forecast leaves, for `give_up` the condition that refused one (AV6b). A row has room for
@@ -2597,7 +2578,7 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
         way.told = out.answer;
         way.toldWhy = out.why;
         way.toldCreature = out.creature;
-        store.walkCreature = RowCreature(out, in.way);
+        store.walkCreature = WalkChoiceRules::RowCreature(out, in.way, way.state.found.shuts);
         if (row)
             AnswerRow(bot, store, out, store.walkCreature);
     }

@@ -1366,9 +1366,14 @@ void TestBegan()
     Check(b.began == Began::Attacked, "began: no note (the bot struck back) is attacked");
     b = HowBegan(facts(0, 0, Caller::Grind, 0, 0));
     Check(b.began == Began::Attacked, "began: no unit named and no note: attacked (0 never matches)");
-    Check(CallerOf("attack anything") == Caller::Grind, "caller: attack anything is the grind");
-    Check(CallerOf("new rpg attack quest target") == Caller::Quest, "caller: the quest executor's attack");
-    Check(CallerOf("dps assist") == Caller::Other && CallerOf("") == Caller::Other, "caller: any other is other");
+    Check(CallerOf("attack anything", false) == Caller::Grind, "caller: attack anything is the grind");
+    Check(CallerOf("new rpg attack quest target", false) == Caller::Quest, "caller: the quest executor's attack");
+    Check(CallerOf("dps assist", false) == Caller::Other && CallerOf("", false) == Caller::Other,
+          "caller: any other is other");
+    Check(CallerOf("new rpg attack quest target", true) == Caller::Walk, "caller: the walk's attack is the walk's");
+    b = HowBegan(facts(7, 7, Caller::Walk, 7, 7));
+    Check(std::strcmp(Word(b), "chosen_walk") == 0, "began: the walk's attack reads chosen_walk");
+    Check(KeptCaller(7, Caller::Walk, 7, Caller::Other) == Caller::Walk, "kept: melee on the walk's target keeps it");
     Check(KeptCaller(7, Caller::Grind, 7, Caller::Other) == Caller::Grind &&
               KeptCaller(7, Caller::Quest, 7, Caller::Other) == Caller::Quest,
           "kept: melee on the target a chooser noted keeps the chooser");

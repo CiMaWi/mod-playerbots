@@ -103,6 +103,7 @@ void EveryWordHasASentence()
         Worded(Kind::Walk, "refused", why);
     // walk: its one answer, its attack and its hand-back (AV4a)
     Worded(Kind::Walk, "engaged", "wanted");
+    Worded(Kind::Walk, "give_up", "ground");
     using WalkAnswer = WalkChoiceRules::Answer;
     using WalkWhy = WalkChoiceRules::Why;
     for (int why = 0; why <= static_cast<int>(WalkWhy::Struck); ++why)

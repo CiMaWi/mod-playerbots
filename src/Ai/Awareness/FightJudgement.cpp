@@ -749,8 +749,8 @@ void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view a
     if (!botAI || !EventLog::Wanted(EventLog::EventType::FightScene))
         return;
     Store& store = OwnStore(botAI);
-    store.notedCaller =
-        AwarenessRules::KeptCaller(store.notedTarget, store.notedCaller, targetGuid, AwarenessRules::CallerOf(action));
+    AwarenessRules::Caller const caller = AwarenessRules::CallerOf(action, Steering::AttackOnWay(botAI) != 0);
+    store.notedCaller = AwarenessRules::KeptCaller(store.notedTarget, store.notedCaller, targetGuid, caller);
     store.notedTarget = targetGuid;
 }
 
