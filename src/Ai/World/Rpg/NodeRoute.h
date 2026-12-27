@@ -134,6 +134,8 @@ struct Ask
     // search it has made again
     std::size_t firstStops{Route::FIRST_STOPS};
     bool rememberSearches{true};
+    // A test input: the look ahead tries every field for every giver, not only those of its own quests
+    bool aheadEveryField{false};
     // A test input: the tie's margin (TIE_MARGIN); 0: the larger figure wins by any margin
     float tieMargin{TIE_MARGIN};
     // The stop under way (questing-3 QT36b; QT37: the planner job's, GoalRoute::Build), put after work at hand in the
@@ -1017,6 +1019,26 @@ inline void LookAhead(Walk& walk, std::span<Candidate> candidates, TravelRoute::
     float const bound = ask.boundMinutes * QuestFields::SECONDS_PER_MINUTE;
     std::vector<std::uint32_t> quests;
     std::vector<LeftAhead> left;
+    // The fields a stop may be judged by, and by their quests. A giver tries only its own quests' fields: any other
+    // counts 0 for it, which the test below drops without a trace, and those tried keep `next`'s order, so ties fall
+    // as they would over every field
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> questFields;  // quest, index into `next`
+    std::vector<std::uint32_t> fields;                                 // indices into `next`, rising
+    for (std::uint32_t at = 0; at < next.size(); ++at)
+    {
+        Candidate const& field = next[at];
+        if ((!farLane && field.seconds > bound) ||
+            std::find(walk.used.begin(), walk.used.end(), field.node) != walk.used.end() ||
+            std::binary_search(ask.shutNodes.begin(), ask.shutNodes.end(), field.node))
+            continue;
+        if (ask.aheadEveryField)
+            fields.push_back(at);
+        else
+            for (NeedCredits const& one : field.offer->needs)
+                questFields.emplace_back(walk.ahead.needs[one.need].quest, at);
+    }
+    std::sort(questFields.begin(), questFields.end());
+    questFields.erase(std::unique(questFields.begin(), questFields.end()), questFields.end());
     for (Candidate& giver : candidates)
     {
         if (!giver.offer->takes || (!farLane && !NearNode(giver, ask)))
@@ -1034,11 +1056,20 @@ inline void LookAhead(Walk& walk, std::span<Candidate> candidates, TravelRoute::
         LeftByStay(*giver.offer, walk.ahead.needs, left);
         float const walkMinutes = giver.seconds / QuestFields::SECONDS_PER_MINUTE;
         float best = 0.0f;
-        for (Candidate const& field : next)
+        if (!ask.aheadEveryField)
         {
-            if (field.node == giver.node || field.mapId != giver.mapId || (!farLane && field.seconds > bound) ||
-                std::find(walk.used.begin(), walk.used.end(), field.node) != walk.used.end() ||
-                std::binary_search(ask.shutNodes.begin(), ask.shutNodes.end(), field.node))
+            fields.clear();
+            for (std::uint32_t const quest : quests)
+                for (auto known = std::lower_bound(questFields.begin(), questFields.end(), std::make_pair(quest, 0u));
+                     known != questFields.end() && known->first == quest; ++known)
+                    fields.push_back(known->second);
+            std::sort(fields.begin(), fields.end());
+            fields.erase(std::unique(fields.begin(), fields.end()), fields.end());
+        }
+        for (std::uint32_t const at : fields)
+        {
+            Candidate const& field = next[at];
+            if (field.node == giver.node || field.mapId != giver.mapId)
                 continue;
             float const between =
                 std::max(std::hypot(field.x - giver.x, field.y - giver.y) / speed, field.seconds - giver.seconds);
@@ -1314,14 +1345,24 @@ inline void FarHandIns(TravelGraph const& graph, Walk const& walk, std::span<Can
     for (std::size_t i = 0; i < searched; ++i)
         boundMinutes += worthOf(enders[i].handIns) / perMinute;
     float const bound = boundMinutes * QuestFields::SECONDS_PER_MINUTE;
+    // Each search ends once the far place and every ender are settled: all that is read of one below (secondsAt, the
+    // unsearched enders included), and a settled node's time is the whole search's. One out of reach leaves the search
+    // running to its bound. Nothing else may be read: a node left unsettled reads NOT_SEARCHED, which is finite
+    std::vector<std::uint32_t> wanted{farIndex};
+    for (FarEnder const& ender : enders)
+        wanted.push_back(ender.candidate->index);
+    if (ask.meter)
+        ask.meter->Lap(Meter::CHOOSE);
     for (std::size_t i = 0; i < searched; ++i)
     {
         Candidate const& at = *enders[i].candidate;
-        enders[i].costs = search(Place{at.mapId, at.x, at.y, at.z}, bound, {});
+        enders[i].costs = search(Place{at.mapId, at.x, at.y, at.z}, bound, wanted);
         if (ask.meter)
             ask.meter->expanded += enders[i].costs->expandedNodes;
         ++chosen.handInSearches;
     }
+    if (ask.meter)
+        ask.meter->Lap(Meter::SEARCH);
     std::vector<bool> handedIn(needs.size(), false);
     auto const rest = [&handedIn](FarEnder const& ender)
     {

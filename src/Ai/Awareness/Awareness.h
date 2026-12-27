@@ -10,6 +10,7 @@
 #include <G3D/Vector3.h>
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -154,6 +155,7 @@ struct AfterFlight
     bool flight = false;  // AS13 (AS.38): within a survived flight's time, anywhere (AfterSurvivedFlight; not a rise)
     AwarenessRules::DangerCause danger = AwarenessRules::DangerCause::None;
     std::uint32_t dangerMs = 0;
+    std::uint32_t flightLeftMs = 0;  // logic cost LH18: until `flight` turns false by its time; 0 without it
 };
 AfterFlight ReadAfterFlight(PlayerbotAI* botAI);
 
@@ -227,6 +229,9 @@ bool WaitPoint(PlayerbotAI* botAI, Position& point);
 // bot's map thread
 AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t look, std::uint32_t order,
                                 Position& point);
+// Logic cost LH18: the whole seconds left of the wait the store holds, for the scheduler of a bot that waits aside on
+// its order (a read, it decides nothing); 0 while the bot still has to walk to the point; nothing without a wait. O(1)
+std::optional<std::int64_t> WaitSecondsLeft(PlayerbotAI* botAI);
 
 // The worth the bot fights with in hundredths (the `target` rows' ref): learned (its start before the store exists),
 // times its condition factor (gear, AU23b; sickness, AX15). The map thread of the bot

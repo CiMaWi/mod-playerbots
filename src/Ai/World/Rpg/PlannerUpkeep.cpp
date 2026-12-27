@@ -1129,12 +1129,6 @@ std::function<uint32(ItemTemplate const*)> BagWorthOf(PlayerbotAI* botAI)
 
 namespace
 {
-uint32 DemandBuiltMs(PlayerbotAI* botAI)
-{
-    std::shared_ptr<ItemUse::DemandCache> const& demand = ItemUse::ItemsOf(botAI).demand;
-    return demand ? demand->builtMs : 0;
-}
-
 // The submit's market answer still is what a new one would be: the same share and published values, and demand's cache
 // not built again since. That cache is asked first, as a new answer asks it: it is refreshed when it is due
 bool MarketHolds(PlayerbotAI* botAI, SubmitKept::Market const& market, float share,
@@ -1144,7 +1138,7 @@ bool MarketHolds(PlayerbotAI* botAI, SubmitKept::Market const& market, float sha
     if (!market.known || market.share != share || market.index != index || market.reference != reference)
         return false;
     ItemUse::DemandOf(botAI);
-    return market.demandMs == DemandBuiltMs(botAI);
+    return market.demandMs == ItemUse::DemandBuiltMs(botAI);
 }
 }  // namespace
 
@@ -1194,11 +1188,20 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
         float const share = AuctionRules::WorthShare(weight);
         if (!submit || !MarketHolds(botAI, market, share, index, reference))
         {
+            // Logic cost LH25: why this answer is computed, one count row each. In a submit that has an answer,
+            // demand's cache was built again since, or a value it was computed from changed
+            bool const sameValues = market.share == share && market.index == index && market.reference == reference;
+            char const* const cause = houseCopper     ? "auction use wants: house prices"
+                                      : !submit       ? "auction use wants: outside submit"
+                                      : !market.known ? "auction use wants: submit first"
+                                      : sameValues    ? "auction use wants: submit again, demand"
+                                                      : "auction use wants: submit again, values";
+            PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, cause));
             market = {};
             market.wants = ItemUse::MarketWantsOf(botAI, share, house, stockedCopper, market.glyphs);
             market.known = true;
             market.share = share;
-            market.demandMs = DemandBuiltMs(botAI);
+            market.demandMs = ItemUse::DemandBuiltMs(botAI);
             market.index = index;
             market.reference = reference;
         }

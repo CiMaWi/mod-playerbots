@@ -59,7 +59,8 @@ constexpr std::uint32_t URGENT = CombatBegin | CombatEnd | Died;
 constexpr std::uint32_t SURPRISE = Damage | AuraOn | EnemyCast | AllyHurt | AllyAura | EnemyHeld | EnemyBuff;
 // What ends a wait the quest order asked for (PlayerbotAIBase::SetOrderWait; logic cost LG17): the urgent edges and
 // what changes the order's work, a kill (its credit) and a change from outside. Any other wait an action asked for (a
-// meal, the hold after a kill) ends only at the urgent edges
+// meal, the hold after a kill) ends only at the urgent edges. The order's wait is no hold: every other event wakes the
+// bot out of it as out of the regular check (WakeFor)
 constexpr std::uint32_t ORDER_WAIT_ENDS = URGENT | Kill | Work;
 
 // Whether the events end the wait an action asked for; orderWait: it is the quest order's
