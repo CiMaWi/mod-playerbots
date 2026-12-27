@@ -140,7 +140,12 @@ void ProveStamp()
     Check(hash == LoadoutRules::LinkHash(link), "the same link, the same hash");
     Check(hash <= 0xFFFF, "the hash fits 16 bits");
     Check(hash != LoadoutRules::LinkHash(other), "a changed rank changes the hash");
-    Check(hash != LoadoutRules::LinkHash(reordered), "a changed order changes the hash");
+    Check(hash == LoadoutRules::LinkHash(reordered), "another learning order is the same build");
+    std::vector<std::vector<uint32_t>> const split = {{0, 1, 2, 2}, {0, 2, 1, 3}, {0, 1, 2, 5}};
+    Check(hash == LoadoutRules::LinkHash(split), "a talent learned in two steps is the same build");
+    Check(LoadoutRules::LinkBuild({{1, 0, 0, 1}, {0, 2, 1, 3}, {0, 1, 2, 2}, {0, 1, 2, 5}}) ==
+              std::vector<std::vector<uint32_t>>{{0, 1, 2, 5}, {0, 2, 1, 3}, {1, 0, 0, 1}},
+          "a link's build: the larger tree first, by row and column, each talent once");
     Check(LoadoutRules::LinkHash({}) != hash, "no link differs from a link");
 }
 

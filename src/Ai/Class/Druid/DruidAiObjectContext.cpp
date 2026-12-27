@@ -102,6 +102,7 @@ public:
         creators["starfall"] = &DruidTriggerFactoryInternal::starfall;
         creators["wrath eclipse turn"] = &DruidTriggerFactoryInternal::wrath_eclipse_turn;
         creators["starfire eclipse turn"] = &DruidTriggerFactoryInternal::starfire_eclipse_turn;
+        creators["innervate due"] = &DruidTriggerFactoryInternal::innervate_due;
         creators["healer should attack and not blanketing"] =
             &DruidTriggerFactoryInternal::healer_should_attack_and_not_blanketing;
         creators["aquatic form"] = &DruidTriggerFactoryInternal::aquatic_form;
@@ -128,6 +129,7 @@ private:
     {
         return new EclipseTurnTrigger(botAI, "wrath eclipse turn", false);
     }
+    static Trigger* innervate_due(PlayerbotAI* botAI) { return new InnervateDueTrigger(botAI); }
     static Trigger* starfire_eclipse_turn(PlayerbotAI* botAI)
     {
         return new EclipseTurnTrigger(botAI, "starfire eclipse turn", true);
@@ -154,7 +156,6 @@ public:
         creators["moonkin form"] = &DruidAiObjectContextInternal::moonkin_form;
         creators["cat form"] = &DruidAiObjectContextInternal::cat_form;
         creators["tree form"] = &DruidAiObjectContextInternal::tree_form;
-        creators["travel form"] = &DruidAiObjectContextInternal::travel_form;
         creators["aquatic form"] = &DruidAiObjectContextInternal::aquatic_form;
         creators["caster form"] = &DruidAiObjectContextInternal::caster_form;
         creators["cancel tree form"] = &DruidAiObjectContextInternal::cancel_tree_form;
@@ -222,7 +223,7 @@ public:
         creators["lacerate"] = &DruidAiObjectContextInternal::lacerate;
         creators["hurricane"] = &DruidAiObjectContextInternal::hurricane;
         creators["innervate"] = &DruidAiObjectContextInternal::innervate;
-        creators["innervate on healer"] = &DruidAiObjectContextInternal::innervate_on_healer;
+        creators["mana tool"] = &DruidAiObjectContextInternal::mana_tool;
         creators["tranquility"] = &DruidAiObjectContextInternal::tranquility;
         creators["bash on enemy healer"] = &DruidAiObjectContextInternal::bash_on_enemy_healer;
         creators["nature's swiftness"] = &DruidAiObjectContextInternal::natures_swiftness;
@@ -256,7 +257,6 @@ private:
     static Action* dire_bear_form(PlayerbotAI* botAI) { return new CastDireBearFormAction(botAI); }
     static Action* cat_form(PlayerbotAI* botAI) { return new CastCatFormAction(botAI); }
     static Action* tree_form(PlayerbotAI* botAI) { return new CastTreeFormAction(botAI); }
-    static Action* travel_form(PlayerbotAI* botAI) { return new CastTravelFormAction(botAI); }
     static Action* aquatic_form(PlayerbotAI* botAI) { return new CastAquaticFormAction(botAI); }
     static Action* caster_form(PlayerbotAI* botAI) { return new CastCasterFormAction(botAI); }
     static Action* cancel_tree_form(PlayerbotAI* botAI) { return new CastCancelTreeFormAction(botAI); }
@@ -324,7 +324,7 @@ private:
     static Action* lacerate(PlayerbotAI* botAI) { return new CastLacerateAction(botAI); }
     static Action* hurricane(PlayerbotAI* botAI) { return new CastHurricaneAction(botAI); }
     static Action* innervate(PlayerbotAI* botAI) { return new CastInnervateAction(botAI); }
-    static Action* innervate_on_healer(PlayerbotAI* botAI) { return new CastInnervateOnHealerAction(botAI); }
+    static Action* mana_tool(PlayerbotAI* botAI) { return new DruidManaToolAction(botAI); }
     static Action* bash_on_enemy_healer(PlayerbotAI* botAI) { return new CastBashOnEnemyHealerAction(botAI); }
     static Action* ravage(PlayerbotAI* botAI) { return new CastRavageAction(botAI); }
     static Action* pounce(PlayerbotAI* botAI) { return new CastPounceAction(botAI); }
@@ -388,11 +388,13 @@ public:
     {
         creators["last eclipse"] = &DruidValueContextInternal::last_eclipse;
         creators["blanket hot target"] = &DruidValueContextInternal::blanket_hot_target;
+        creators["innervate target"] = &DruidValueContextInternal::innervate_target;
     }
 
 private:
     static UntypedValue* last_eclipse(PlayerbotAI* botAI) { return new LastEclipseValue(botAI); }
     static UntypedValue* blanket_hot_target(PlayerbotAI* botAI) { return new BlanketHotTargetValue(botAI); }
+    static UntypedValue* innervate_target(PlayerbotAI* botAI) { return new InnervateTargetValue(botAI); }
 };
 
 void DruidAiObjectContext::BuildSharedValueContexts(SharedNamedObjectContextList<UntypedValue>& valueContexts)

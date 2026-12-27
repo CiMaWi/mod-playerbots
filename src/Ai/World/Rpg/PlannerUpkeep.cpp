@@ -42,9 +42,11 @@
 #include "GuildOrderBoard.h"
 #include "GuildOrderWish.h"
 #include "InventorySlots.h"
+#include "ItemBotFacts.h"
 #include "ItemDemand.h"
 #include "ItemMarketRules.h"
 #include "ItemUsageValue.h"
+#include "ItemUse.h"
 #include "ItemUseIndex.h"
 #include "ItemWorthRules.h"
 #include "LabCopies.h"
@@ -67,6 +69,7 @@
 #include "PlannerQuestTrade.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
+#include "PlannerSubmitKept.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -269,27 +272,30 @@ void GatherReagents(std::vector<ReagentUse>& reagents)
     reagents.push_back({ClassReagents::CORPSE_DUST, CLASS_DEATH_KNIGHT});
 }
 
-// The races that may learn the spell as this class: Player::IsSpellFitByClassAndRace (Player.cpp) for a player whose
-// race and original race are that race
-uint32 FitRaces(uint32 spellId, uint8 cls)
+// Player::IsSpellFitByClassAndRace (Player.cpp) for a player whose race and original race are this race
+bool SpellFits(uint32 spellId, uint8 cls, uint8 race)
 {
     SkillLineAbilityMapBounds const bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spellId);
     uint32 const classMask = 1u << (cls - 1);
+    uint32 const raceMask = 1u << (race - 1);
+    bool fits = bounds.first == bounds.second;
+    for (auto ability = bounds.first; !fits && ability != bounds.second; ++ability)
+    {
+        SkillLineAbilityEntry const* entry = ability->second;
+        fits = (!entry->RaceMask || (entry->RaceMask & raceMask)) &&
+               (!entry->ClassMask || (entry->ClassMask & classMask)) &&
+               GetSkillRaceClassInfo(entry->SkillLine, race, cls) != nullptr;
+    }
+    return fits;
+}
+
+// The races that may learn the trainer spell as this class
+uint32 FitRaces(TrainerSpell const& spell, uint8 cls)
+{
     uint32 races = 0;
     for (uint8 race = 1; race < UPKEEP_RACE_SLOTS; ++race)
-    {
-        uint32 const raceMask = 1u << (race - 1);
-        bool fits = bounds.first == bounds.second;
-        for (auto ability = bounds.first; !fits && ability != bounds.second; ++ability)
-        {
-            SkillLineAbilityEntry const* entry = ability->second;
-            fits = (!entry->RaceMask || (entry->RaceMask & raceMask)) &&
-                   (!entry->ClassMask || (entry->ClassMask & classMask)) &&
-                   GetSkillRaceClassInfo(entry->SkillLine, race, cls) != nullptr;
-        }
-        if (fits)
-            races |= raceMask;
-    }
+        if (FitsTrainerSpell(spell, [cls, race](uint32 spellId) { return SpellFits(spellId, cls, race); }))
+            races |= 1u << (race - 1);
     return races;
 }
 
@@ -312,16 +318,16 @@ uint32 WeaponSkillOf(uint32 spellId)
 
 // A weapon skill spell's facts: the races per class the trainer's own test lets learn it (FitRaces) whose class and
 // race have the skill line at all (SkillRaceClassInfo: a mage never learns maces)
-WeaponSkillFacts WeaponFacts(uint32 spellId, uint32 skill)
+WeaponSkillFacts WeaponFacts(TrainerSpell const& spell, uint32 skill)
 {
-    WeaponSkillFacts facts{skill, spellId, {}};
+    WeaponSkillFacts facts{skill, spell.spellId, {}};
     for (uint8 cls = 1; cls < UPKEEP_CLASS_SLOTS; ++cls)
     {
         uint32 skillRaces = 0;
         for (uint8 race = 1; race < UPKEEP_RACE_SLOTS; ++race)
             if (GetSkillRaceClassInfo(skill, race, cls))
                 skillRaces |= 1u << (race - 1);
-        facts.races[cls] = skillRaces ? FitRaces(spellId, cls) & skillRaces : 0;
+        facts.races[cls] = skillRaces ? FitRaces(spell, cls) & skillRaces : 0;
     }
     return facts;
 }
@@ -339,10 +345,10 @@ UpkeepGather GatherUpkeep()
     std::sort(creatures.begin(), creatures.end(),
               [](auto const& a, auto const& b) { return a.first < b.first; });  // the trainer keys are deterministic
 
-    // The vendor entries with a spawn the bots can visit: on a random-bot map, outside a game event (the arena
-    // seasons' too). The needs price their stock at the best offer of any listed vendor, and the funded share is
-    // capped at that price, so an event-only vendor (Brewfest's Barleybrew Dark at 50c a unit) left every inn's
-    // 5-lot unpaid
+    // The vendor entries with a spawn the bots can visit: on a random-bot map, in the normal phase, outside a game
+    // event (the arena seasons' too). The needs price their stock at the best offer of any listed vendor, and the
+    // funded share is capped at that price, so an event-only vendor (Brewfest's Barleybrew Dark at 50c a unit) left
+    // every inn's 5-lot unpaid
     std::unordered_set<uint32> const botMaps(sPlayerbotAIConfig.RandomBotMaps.begin(),
                                              sPlayerbotAIConfig.RandomBotMaps.end());
     std::unordered_set<ObjectGuid::LowType> const creatureEvents = EventCreatureSpawns();
@@ -357,7 +363,8 @@ UpkeepGather GatherUpkeep()
     uint32 closedTameSpawns = 0;
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
     {
-        if (!botMaps.count(data.mapid) || creatureEvents.count(guid))
+        // A spawn out of the normal phase is none the bots can visit or tame
+        if (!botMaps.count(data.mapid) || creatureEvents.count(guid) || !(data.phaseMask & PHASEMASK_NORMAL))
             continue;
         placedVendors.insert(data.id);
         CreatureTemplate const* beast = sObjectMgr->GetCreatureTemplate(data.id);
@@ -428,18 +435,29 @@ UpkeepGather GatherUpkeep()
                             if (effect.Effect == SPELL_EFFECT_LEARN_SPELL && effect.TriggerSpell)
                                 copy.teaches[taught++] = effect.TriggerSpell;
                     }
+                    std::size_t required = 0;
+                    for (auto const& [spellId, needed] : sSpellMgr->GetSpellsRequiredForSpellBounds(spell.SpellId))
+                    {
+                        if (required == copy.reqSpells.size())
+                        {
+                            LOG_ERROR("playerbots", "Upkeep index: spell {} has more than {} spell_required rows",
+                                      spellId, copy.reqSpells.size());
+                            break;
+                        }
+                        copy.reqSpells[required++] = needed;
+                    }
                     facts.spells.push_back(copy);
                     // Weapon masters are tradeskill trainers; their weapon skill spells (WU15a)
                     if (facts.kind == TrainerKind::Tradeskill)
                         if (uint32 const skill = WeaponSkillOf(spell.SpellId))
-                            input.weaponSkills.push_back(WeaponFacts(spell.SpellId, skill));
+                            input.weaponSkills.push_back(WeaponFacts(copy, skill));
                     // Class trainers teach their class; riding trainers any class
                     if (classTrainer || facts.kind == TrainerKind::Mount)
                     {
                         SpellFit fit{facts.kind, facts.requirement, spell.SpellId, {}};
                         for (uint8 cls = 1; cls < UPKEEP_CLASS_SLOTS; ++cls)
                             if (facts.kind == TrainerKind::Mount || cls == facts.requirement)
-                                fit.races[cls] = FitRaces(spell.SpellId, cls);
+                                fit.races[cls] = FitRaces(copy, cls);
                         input.fits.push_back(fit);
                     }
                 }
@@ -698,9 +716,15 @@ void FillStockFacts(Player* bot, Snapshot& snapshot)
             snapshot.ammoDamage = AmmoDamageOf(proto->Damage[0].DamageMin, proto->Damage[0].DamageMax);
 }
 
-// The known bits (the trainer's Known state: the spell, or every spell it teaches) and the can-learn bits (its
-// IsSpellFitByClassAndRace check, Trainer.cpp, precomputed per class and race in the index; a bot whose race differs
-// from its original race asks the core): the class lists are the union over both factions' trainers
+// FitsTrainerSpell asked of the core, one call per spell
+bool FitsDirect(Player* bot, TrainerSpell const& spell)
+{
+    return FitsTrainerSpell(spell, [bot](uint32 spellId) { return bot->IsSpellFitByClassAndRace(spellId); });
+}
+
+// The known bits (the trainer's Known state: the spell, or every spell it teaches) and the can-learn bits
+// (FitsTrainerSpell, precomputed per class and race in the index; a bot whose race differs from its original race asks
+// the core): the class lists are the union over both factions' trainers
 void FillKnown(Player* bot, TrainerList const* list, std::vector<std::uint64_t>& known,
                std::vector<std::uint64_t>& canLearn)
 {
@@ -717,7 +741,7 @@ void FillKnown(Player* bot, TrainerList const* list, std::vector<std::uint64_t>&
         TrainerSpell const& spell = list->spells[position];
         if (KnowsTrainerSpell(spell, hasSpell))
             SetSpellBit(known, position);
-        if (precomputed ? list->Fits(position, cls, race) : bot->IsSpellFitByClassAndRace(spell.spellId))
+        if (precomputed ? list->Fits(position, cls, race) : FitsDirect(bot, spell))
             SetSpellBit(canLearn, position);
     }
 }
@@ -729,7 +753,7 @@ std::size_t FitDifferences(Player* bot, TrainerList const* list, std::vector<std
     std::size_t differ = 0;
     if (list)
         for (std::size_t position = 0; position < list->spells.size(); ++position)
-            if (HasSpellBit(canLearn, position) != bot->IsSpellFitByClassAndRace(list->spells[position].spellId))
+            if (HasSpellBit(canLearn, position) != FitsDirect(bot, list->spells[position]))
                 ++differ;
     return differ;
 }
@@ -743,7 +767,7 @@ std::size_t OffListDifferences(Player* bot, TrainerList const* list, TrainerList
     for (std::size_t position = 0; position < list->spells.size(); ++position)
     {
         bool known = true;
-        for (uint32 const ability : list->spells[position].reqAbility)
+        for (uint32 const ability : list->spells[position].Required())
             if (ability && list->Find(ability) == TrainerList::NOT_FOUND &&
                 list->Teacher(ability) == TrainerList::NOT_FOUND &&
                 (!riding || riding->Find(ability) == TrainerList::NOT_FOUND) && !bot->HasSpell(ability))
@@ -1103,7 +1127,23 @@ std::function<uint32(ItemTemplate const*)> BagWorthOf(PlayerbotAI* botAI)
     };
 }
 
-std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper)
+namespace
+{
+// The submit's market answer still is what a new one would be: the same share and published values, and demand's cache
+// not built again since. That cache is asked first, as a new answer asks it: it is refreshed when it is due
+bool MarketHolds(PlayerbotAI* botAI, SubmitKept::Market const& market, float share,
+                 std::shared_ptr<AuctionIndex::Snapshot const> const& index,
+                 std::shared_ptr<AuctionRules::Table const> const& reference)
+{
+    if (!market.known || market.share != share || market.index != index || market.reference != reference)
+        return false;
+    ItemUse::DemandOf(botAI);
+    return market.demandMs == ItemUse::DemandBuiltMs(botAI);
+}
+}  // namespace
+
+std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper,
+                                             std::function<uint32(uint32)> const& runUnits)
 {
     std::vector<AuctionRules::BuyLine> lines;
     Player* bot = botAI ? botAI->GetBot() : nullptr;
@@ -1141,9 +1181,31 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
             return entry ? entry->typical.unitPrice : 0u;
         };
         std::function<uint32(uint32)> const house = houseCopper ? houseCopper : typical;
-        std::vector<GlyphRules::Want> glyphs;
-        for (ItemUse::MarketWant const& want :
-             ItemUse::MarketWantsOf(botAI, AuctionRules::WorthShare(weight), house, stockedCopper, glyphs))
+        // At the typical prices a goals submit asks once and keeps the answer (PlannerSubmitKept.h)
+        SubmitKept* const submit = houseCopper ? nullptr : botAI->planner.submit;
+        SubmitKept::Market own;
+        SubmitKept::Market& market = submit ? submit->market : own;
+        float const share = AuctionRules::WorthShare(weight);
+        if (!submit || !MarketHolds(botAI, market, share, index, reference))
+        {
+            // Logic cost LH25: why this answer is computed, one count row each. In a submit that has an answer,
+            // demand's cache was built again since, or a value it was computed from changed
+            bool const sameValues = market.share == share && market.index == index && market.reference == reference;
+            char const* const cause = houseCopper     ? "auction use wants: house prices"
+                                      : !submit       ? "auction use wants: outside submit"
+                                      : !market.known ? "auction use wants: submit first"
+                                      : sameValues    ? "auction use wants: submit again, demand"
+                                                      : "auction use wants: submit again, values";
+            PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, cause));
+            market = {};
+            market.wants = ItemUse::MarketWantsOf(botAI, share, house, stockedCopper, market.glyphs);
+            market.known = true;
+            market.share = share;
+            market.demandMs = ItemUse::DemandBuiltMs(botAI);
+            market.index = index;
+            market.reference = reference;
+        }
+        for (ItemUse::MarketWant const& want : market.wants)
         {
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(want.entry);
             uint32 const vendorEach = proto->BuyPrice / std::max<uint32>(proto->BuyCount, 1);
@@ -1156,7 +1218,7 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
             lines.push_back(line);
         }
         // The glyphs a talent group lacks (economy EC62c, EC.27), one unit each, paid before the buffs
-        for (GlyphRules::Want const& want : glyphs)
+        for (GlyphRules::Want const& want : market.glyphs)
             if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(want.item))
                 lines.push_back(GlyphRules::LineOf(want, proto->SellPrice, weight));
     }
@@ -1203,8 +1265,9 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
             return proto ? proto->SellPrice : 0u;
         };
+        auto const run = [&runUnits](uint32 item) { return runUnits ? runUnits(item) : 0u; };
         for (AuctionRules::BuyLine const& line : AuctionRules::PathLines(
-                 path->materials, static_cast<uint8>(Materials::Kind::Auction), weight, held, payout, vendor))
+                 path->materials, static_cast<uint8>(Materials::Kind::Auction), weight, held, payout, vendor, run))
             lines.push_back(line);
         // Economy EC20: a recipe the path learns from an item only the house lists, at the fee the path counted
         // WPC46: a book's spell is "known" once its pool holds nothing the bot can learn

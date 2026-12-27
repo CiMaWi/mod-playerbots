@@ -57,7 +57,7 @@ bool RaidOnyxiaSpreadOutAction::Execute(Event /*event*/)
         return false;
 
     // Fireball
-    if (currentSpell->m_spellInfo->Id != 18392)
+    if (!OnyxiaHelpers::IsFireball(*boss, currentSpell->m_spellInfo->Id))
         return false;
 
     if (currentSpell->m_targets.GetUnitTargetGUID() != bot->GetGUID())

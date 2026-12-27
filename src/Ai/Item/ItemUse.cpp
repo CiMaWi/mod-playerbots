@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "Bag.h"
+#include "BotMotion.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "EventLog.h"
@@ -240,7 +241,17 @@ TargetView ViewOfObject(Player* bot, GameObject* object)
         return view;
     view.yards = bot->GetDistance(object);
     // the static world only: the object's own model would hide its centre (a chest's lid)
-    view.inSight = bot->IsWithinLOSInMap(object, VMAP::ModelIgnoreFlags::M2, LINEOFSIGHT_CHECK_VMAP);
+    view.inSight = SeesObject(
+        [bot, object](float height)
+        {
+            if (height == 0.0f)
+                return bot->IsWithinLOSInMap(object, VMAP::ModelIgnoreFlags::M2, LINEOFSIGHT_CHECK_VMAP);
+            // IsWithinLOS would add the bot's own height to the target's point too
+            return bot->GetMap()->isInLineOfSight(
+                bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ() + bot->GetCollisionHeight(),
+                object->GetPositionX(), object->GetPositionY(), object->GetPositionZ() + height, bot->GetPhaseMask(),
+                LINEOFSIGHT_CHECK_VMAP, VMAP::ModelIgnoreFlags::M2);
+        });
     return view;
 }
 
@@ -692,9 +703,9 @@ UseResult Use(Player* bot, Request const& request)
 
     // as a client does: stand for a cast or a channel, face the unit
     Record const& record = *found.record;
-    if (((record.castMs || record.channeled) && bot->isMoving()) && !Steering::Refuses(bot))
-        bot->StopMoving();
     PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
+    if ((record.castMs || record.channeled) && bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
     if (botAI && found.unit && found.unit != bot)
         botAI->Face(TurnGoal::At(found.unit), TurnSnapSite::UseItem);
 
@@ -831,6 +842,11 @@ Cause CheckSocket(Player* bot, SocketRequest const& request)
             return Cause::BadTarget;
     }
     return named ? Cause::None : Cause::NoItem;
+}
+
+void NoteStoredUse(Player* bot, Caller caller, Cause cause, std::uint32_t entry, std::uint32_t spellId)
+{
+    WriteRow(bot, caller, cause == Cause::None ? "used" : RefusalWord(cause, 0), entry, spellId, 0);
 }
 
 UseResult Socket(Player* bot, SocketRequest const& request)

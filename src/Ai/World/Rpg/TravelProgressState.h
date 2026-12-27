@@ -286,6 +286,15 @@ public:
         return walked;
     }
 
+    // A waypoint an order ran through (pathing-2 PB11): the walk goes on past it, so its move stays owned and attempted
+    bool WaypointPassed()
+    {
+        if (!_interruptedWalk)
+            _walkMs = 0;
+        _probed = false;
+        return !_interruptedWalk;
+    }
+
     void StartLeg(bool previousCompleted)
     {
         _legMs = 0;

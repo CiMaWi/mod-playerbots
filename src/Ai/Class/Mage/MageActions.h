@@ -167,6 +167,14 @@ public:
     std::string const GetTargetName() override { return "self target"; }
 };
 
+class MageManaToolAction : public ManaToolAction
+{
+public:
+    MageManaToolAction(PlayerbotAI* botAI) : ManaToolAction(botAI, "evocation") {}
+    // Evocation: 60 % of the maximum
+    uint32 Gain() const override { return CalculatePct(bot->GetMaxPower(POWER_MANA), 60); }
+};
+
 class CastConjureManaGemAction : public CastBuffSpellAction
 {
 public:
@@ -356,20 +364,12 @@ class CastLivingBombAction : public CastDebuffSpellAction
 {
 public:
     CastLivingBombAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "living bomb", true) {}
-    bool isUseful() override
-    {
-        return CastAuraSpellAction::isUseful();
-    }
 };
 
 class CastLivingBombOnAttackersAction : public CastDebuffSpellOnAttackerAction
 {
 public:
     CastLivingBombOnAttackersAction(PlayerbotAI* botAI) : CastDebuffSpellOnAttackerAction(botAI, "living bomb", true) {}
-    bool isUseful() override
-    {
-        return CastAuraSpellAction::isUseful();
-    }
 };
 
 class CastFrostboltAction : public CastSpellAction

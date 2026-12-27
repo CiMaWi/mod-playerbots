@@ -97,9 +97,9 @@ struct View
     float greed{0.0f};
     double ownRate{0.0};  // copper per minute (WorldTravel::CurrentRates)
     std::uint32_t now{0};
-    std::uint32_t stalledZone{0};  // a gathering there ended for danger (Gather::DangerStall); 0: none
-    std::uint32_t goalStop{0};     // the first stop of the gather goal under way or behind an interlude; 0: none
-    std::optional<Key> underWay;   // the place of the gather status that runs
+    std::vector<std::uint32_t> stalledZones;  // a gathering there ended for danger (the book of failures)
+    std::uint32_t goalStop{0};    // the first stop of the gather goal under way or behind an interlude; 0: none
+    std::optional<Key> underWay;  // the place of the gather status that runs
     Memory memory;
 
     bool Reads() const { return greed > 0.0f; }

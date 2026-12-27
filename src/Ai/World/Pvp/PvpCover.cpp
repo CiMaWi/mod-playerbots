@@ -99,10 +99,9 @@ std::optional<CoverPoint> ServicePlace(PlayerbotAI* botAI)
     {
         // An objective that is a talk, or a hand-in
         bool const talks = quest->work == static_cast<uint8>(Planner::QuestExec::Work::Talk);
-        if (talks && !quest->targetGuid.IsEmpty())
-            return onMap(quest->targetPos);
-        if (quest->order ? quest->order->order.word == Planner::QuestOrderWord::HandIn
-                         : talks || bot->GetQuestStatus(quest->questId) == QUEST_STATUS_COMPLETE)
+        if (talks && !quest->held.targetGuid.IsEmpty())
+            return onMap(quest->held.targetPos);
+        if (quest->order.order.word == Planner::QuestOrderWord::HandIn)
             return onMap(quest->pos);
     }
     return std::nullopt;

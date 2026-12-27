@@ -43,7 +43,7 @@ struct TravelOrder
     TestConstraints::Set on{0};  // bits set, then those cleared (`off`), before the rest of the order
     TestConstraints::Set off{0};
     uint32 aboard{0};   // `route aboard`: the transport entry to stand the bot on; 0 = none
-    uint32 quest{0};    // `route quest`: the quest in the bot's log to start DoQuest for; 0 = none
+    uint32 quest{0};    // `route quest`: the quest of the bot's log to do alone; 0 = none
     uint32 tactics{0};  // the row `tactics` (CF.335): the tactic set its `on` puts into the bot's mask
     std::shared_ptr<Tune::TuneSet const> tune;    // and the settings it gives the bot (Tune.h); null: none
     std::shared_ptr<Without::Set const> without;  // and what it leaves out (Without.h); null: nothing
@@ -61,6 +61,7 @@ struct TravelOrder
     // sighted floor the bot logs; 0 = none. No trip: taken in a fight too, and outside the new rpg strategy
     uint32 sight{0};
     bool sightObject{false};
+    bool forget{false};  // `route forget`: what failed is forgotten (Planner::ForgetFailures)
     // `route remember` (questing-3 QT25b): the travel-graph node the planner remembers as a failed order's, after the
     // order's constraints (Planner::RememberNode), and the cause's word; 0 = none
     uint32 rememberNode{0};

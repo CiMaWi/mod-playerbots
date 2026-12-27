@@ -195,7 +195,7 @@ void MountAtVendor(PlayerbotAI* botAI, Creature* vendor, std::shared_ptr<Planner
     }
 
     bot->DestroyItemCount(item, 1, true);
-    Planner::NoteOwnStopDone(botAI);
+    Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Riding);
     EventLog::Emit(bot, EventLog::EventType::RidingBought, "mount", item, int64(paid));
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "buy",
                        static_cast<float>(value->Price()) <= value->worth ? "worth" : "want", static_cast<float>(paid),
@@ -304,6 +304,10 @@ void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mo
         uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
         if (line.need < needs.needs.size())
             SpendFunded(botAI, needs.needs[line.need], paid);
+        // Economy 2 ED12: with the bags full the kind is not offered again until a lot fits
+        if (!bought)
+            BankMail::ShopRefused(botAI->bankMail.unspent.shop, {Planner::StockBit(line.kind), line.item, line.lotSize},
+                                  WorldTravel::FreeGeneralSlots(bot));
         if (!bought && tool)
         {
             toolRow(Professions::Choice::Skip, Professions::Reason::Access, line.copper);
@@ -320,6 +324,7 @@ void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mo
             continue;
         }
 
+        Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Stock);
         if (tool)
         {
             toolRow(toolChoice, Professions::Reason::Access, paid);

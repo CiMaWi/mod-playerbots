@@ -87,7 +87,8 @@ struct BotStateFacts
     // LC7: the bot's recent deeds from its record, newest first, one in-world sentence each (RecordWords.h Deeds)
     std::vector<std::string> deeds;
     // LCB4: further state keys, one row each (StateKey); the bridge module forwards them with no edit. Groups-2 GR20:
-    // purpose, aim, wish and wish_state, text each, only while it has a value (BridgeGroupTopic.h GroupKeys).
+    // purpose, aim, wish, wish_state, invited_to, dungeon, goes_first and waits_for, text each, only while it has a
+    // value (BridgeGroupTopic.h GroupKeys).
     std::vector<StateKey> open;
 };
 
@@ -127,7 +128,8 @@ enum class BotStateTopic : uint8_t
                   // (BridgeProfessionsTopic.h)
     Auction,      // WA9: what the bot has listed and at what price, what it looks for, its open bids
                   // (BridgeAuctionTopic.h)
-    Group  // groups-2 GR20: the bot's group, the purpose it serves, a company's aim, its wish (BridgeGroupTopic.h)
+    Group,  // groups-2 GR20: the bot's group, the purpose it serves, a company's aim, its wish (BridgeGroupTopic.h)
+    Guild   // guilds WGU6c: the bot's guild, its rank and friends there, its next meeting (BridgeGuildTopic.h)
 };
 
 // One raw entry of a topic; the bridge module filters, cuts and names the fields. Times are seconds.
@@ -188,7 +190,13 @@ enum class BotStateTopic : uint8_t
 //               value = level, extra = class id, the text its class and role words, a player, the leader; code 2
 //               the purpose it serves: name = kind word; code 3 a company's aim: name = questing or the elite
 //               quest's title, value = its quest id; code 4 the bot's wish, code 5 its suggestion (a wish that is the
-//               group's choice): name = kind word, the text its reason and state words.
+//               group's choice): name = kind word, the text its reason and state words; code 6 the dungeon of a
+//               party with a person: name = the dungeon, the text who goes first and what the party waits for.
+//   Guild (9):  text = one sentence; code 0 none (no guild); code 1 the guild: name, value = members; code 2 its
+//               aim; code 3 the bot's rank: name = rank word, value = seconds in the guild (0 unknown); code 4 its
+//               friends there: value = how many, the text names up to three; code 5 the leader; code 6 the
+//               standing meeting: name = kind word, value = seconds until it starts; code 7 up to three persons'
+//               orders the bot works on: name = item, value = units. A person's guild has no codes 2, 3 and 6.
 // No topic carries a trait value or the hidden PvP skill: traits appear only as words. No text holds a number.
 struct BotStateItem
 {

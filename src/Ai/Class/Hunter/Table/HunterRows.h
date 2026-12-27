@@ -37,7 +37,8 @@ inline constexpr auto DefenceRows =
                spec::Defensive("deterrence", spec::HealthTier::Low).When(spec::Attackers(1)), spec::Shed("feign death"),
                // against players the pet frees a rooted or slowed member (PvP survival VR17)
                spec::Dispel("master's call on party", DispelOn::Party, DispelType::Magic)
-                   .Instead("master's call on party"),
+                   .Instead("master's call on party")
+                   .Frees(spec::MechanicMask(spec::Mechanic::Root, spec::Mechanic::Snare)),
                spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Enrage),
                spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Magic));
 

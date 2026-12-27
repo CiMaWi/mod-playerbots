@@ -6,10 +6,13 @@
 
 #include "PlayerbotAIBase.h"
 
+#include <algorithm>
+
 #include "BotEvents.h"
 #include "NaturalReaction.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
+#include "Timer.h"
 
 PlayerbotAIBase::PlayerbotAIBase(bool isBotAI) : nextAICheckDelay(0), _isBotAI(isBotAI) {}
 
@@ -47,10 +50,13 @@ void PlayerbotAIBase::TickDelay(uint32 elapsed)
 {
     nextAICheckDelay = nextAICheckDelay > elapsed ? nextAICheckDelay - elapsed : 0;
     holdDelay = holdDelay > elapsed ? holdDelay - elapsed : 0;
-    if (!holdDelay)
-        orderWait = false;
+    if (orderWait && pollClock.Tick(elapsed, getMSTime()))
+        nextAICheckDelay = 0;
     if (!nextAICheckDelay)
+    {
+        orderWait = false;
         thinkDelay = false;
+    }
 }
 
 void PlayerbotAIBase::SetPollDelay(uint32 delay)
@@ -80,6 +86,8 @@ bool PlayerbotAIBase::WakeIn(uint32 delay)
 
 void PlayerbotAIBase::IncreaseNextCheckDelay(uint32 delay)
 {
+    if (orderWait)
+        nextAICheckDelay = std::min(nextAICheckDelay, pollClock.leftMs);  // what the poll would have left
     nextAICheckDelay += delay;
     holdDelay += delay;
     orderWait = false;  // the wait is no longer the order's alone
@@ -121,8 +129,11 @@ void PlayerbotAIBase::ResetActionDuration()
     thinkDelay = false;
 }
 
-void PlayerbotAIBase::SetOrderWait(uint32 delay)
+void PlayerbotAIBase::SetOrderWait(uint32 dueMs, uint32 stepMs, uint32 now)
 {
-    SetNextCheckDelay(delay);
+    pollClock.Name(dueMs, stepMs, now);
+    nextAICheckDelay = dueMs + stepMs;  // no poll check at or after the due comes later: the clock ends the wait
+    holdDelay = 0;
     orderWait = true;
+    thinkDelay = false;
 }

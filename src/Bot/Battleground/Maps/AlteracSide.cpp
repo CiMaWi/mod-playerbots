@@ -4,11 +4,15 @@
  * or (at your option) any later version.
  */
 
+#include <algorithm>
+#include <ranges>
+
 #include "AlteracRules.h"
 #include "BattlegroundAV.h"
 #include "Creature.h"
 #include "MapSide.h"
 #include "MatchWatch.h"
+#include "Player.h"
 #include "WorldLog.h"
 
 namespace
@@ -37,10 +41,17 @@ constexpr std::array<std::array<BG_AV_Nodes, 7>, PVP_TEAMS_COUNT> BUILT = {
      {BG_AV_NODES_ICEBLOOD_GRAVE, BG_AV_NODES_ICEBLOOD_TOWER, BG_AV_NODES_TOWER_POINT, BG_AV_NODES_FROSTWOLF_GRAVE,
       BG_AV_NODES_FROSTWOLF_ETOWER, BG_AV_NODES_FROSTWOLF_WTOWER, BG_AV_NODES_FROSTWOLF_HUT}}};
 
+MapRules AlteracRules()
+{
+    MapRules rules;
+    rules.Company = 10;
+    return rules;
+}
+
 class AlteracSide : public BattlegroundSide
 {
 public:
-    AlteracSide() : BattlegroundSide(MapRules()) {}
+    AlteracSide() : BattlegroundSide(AlteracRules()) {}
 
     bool Watch(Battleground const& bg, uint32 nowMs) override
     {
@@ -54,7 +65,8 @@ public:
                 continue;
 
             isNew = true;
-            Note(match, number, node.State == POINT_DESTROYED);
+            Note(match, number, {BG_AV_ObjectPos[number][0], BG_AV_ObjectPos[number][1]},
+                 node.State == POINT_DESTROYED);
         }
 
         for (uint8 team = 0; team < PVP_TEAMS_COUNT; ++team)
@@ -63,7 +75,8 @@ public:
                 continue;
 
             _captainLives[team] = !_captainLives[team];
-            Note(match, Alterac::CAPTAIN, !_captainLives[team], TeamId(team));
+            Point const at = {BG_AV_CreaturePos[CAPTAINS[team]][0], BG_AV_CreaturePos[CAPTAINS[team]][1]};
+            Note(match, Alterac::CAPTAIN, at, !_captainLives[team], TeamId(team));
         }
 
         return isNew;
@@ -142,14 +155,21 @@ public:
     }
 
 private:
-    // The world log's story of the match: who has a place now, and both sides' reinforcements
-    void Note(BattlegroundAV const& match, uint32 place, bool isGone, TeamId of = TEAM_NEUTRAL) const
+    // The world log's story of the match: who has a place now, how many living members of the alliance are near, as
+    // SidePlan::NotePlaces counts them, and both sides' reinforcements
+    void Note(BattlegroundAV const& match, uint32 place, Point const& at, bool isGone, TeamId of = TEAM_NEUTRAL) const
     {
         static constexpr std::array<char const*, 3> SIDES = {"alliance", "horde", "nobody"};
         TeamId const owner = place < Alterac::NODES ? TeamId(_nodes[place].Owner()) : of;
         TeamId const assault = place < Alterac::NODES ? TeamId(_nodes[place].Assault()) : TEAM_NEUTRAL;
+        auto const isNear = [&](Player const* player)
+        {
+            return player->GetBgTeamId() == TEAM_ALLIANCE && player->IsAlive() &&
+                   Straight({player->GetPositionX(), player->GetPositionY()}, at) <= AT_PLACE;
+        };
+        auto const members = std::ranges::count_if(match.GetPlayers() | std::views::values, isNear);
         WorldLog::ServerDecision(WorldLogFormat::DecisionKind::SidePlace, SIDES[owner],
-                                 isGone ? "gone" : SIDES[assault], 0.0f,
+                                 isGone ? "gone" : SIDES[assault], static_cast<float>(members),
                                  {{"place", static_cast<float>(place)},
                                   {"alliance", static_cast<float>(match.GetReinforcements(TEAM_ALLIANCE))},
                                   {"horde", static_cast<float>(match.GetReinforcements(TEAM_HORDE))}},
@@ -164,18 +184,16 @@ private:
             case 1:  // whoever has nothing better goes for their captain first
                 rules.CaptainHands = 40;
                 break;
-            case 2:  // whoever rides back goes in one strong group
-                rules.RecallHands = 20;
-                rules.RecallMost = 0.6f;
-                rules.RecallsAsOne = true;
+            case 2:  // their boss while two of their towers still strengthen him
+                rules.TowersForBoss = 2;
                 break;
-            case 3:
-                rules.TowersFirst = true;
+            case 5:  // the former numbers, with company:0
+                rules.MiddleHands = 5;
+                rules.CaptainHands = 13;
+                rules.CaptainGuards = 0;
                 break;
-            case 5:  // more for the captains, fewer in the middle, with company:10
-                rules.MiddleHands = 2;
-                rules.CaptainHands = 20;
-                rules.CaptainGuards = 10;
+            case 6:  // with few reinforcements left a tower of ours gets no more hands than before
+                rules.LastAll = false;
                 break;
             default:
                 break;

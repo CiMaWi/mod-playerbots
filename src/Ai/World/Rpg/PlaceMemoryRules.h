@@ -247,7 +247,7 @@ struct Input
     std::uint32_t bot{0};  // with the online time the seed of the draw
     std::uint32_t now{0};  // online minutes
     bool sick{false};
-    std::vector<std::uint32_t> stalled;  // the zones whose gathering ended for danger (Gather::DangerStall)
+    std::vector<std::uint32_t> stalled;  // the zones whose gathering ended for danger (the book of failures)
     std::vector<Gather::SkillValue> skills;
     std::uint32_t map{0};
     Planner::QuestPlan::Point here;

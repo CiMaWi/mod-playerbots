@@ -78,6 +78,18 @@ public:
     ReachSpellAction(PlayerbotAI* botAI);
 };
 
+// awareness-5 AX7d2: the walk to the creature the bot holds before the fight, a little into the hold's range. A plain
+// move: the fight layer steers by the current target
+class ReachHoldTargetAction : public ReachTargetAction
+{
+public:
+    ReachHoldTargetAction(PlayerbotAI* botAI);
+
+    bool Execute(Event event) override;
+    bool isUseful() override;
+    std::string const GetTargetName() override { return "hold target"; }
+};
+
 class ReachPartyMemberToHealAction : public ReachTargetAction
 {
 public:

@@ -343,6 +343,10 @@ inline void CheckWaiting(Checker& checker)
     VisitPlan const full =
         PlanMailVisit({MakeMail(1, 0, {MakeUntakeable(11, 5000), MakeItem(12, 300)})}, Space(0), MailOptions{});
     checker.Check(UniqueMailIds(full).empty(), "a mail with an item left for space is not remembered as unique");
+
+    checker.Check(AuctionMailCopper(0, {{35, 20}}) == 700, "a returned stack of 20 is worth 20 units (ED11a)");
+    checker.Check(AuctionMailCopper(1000, {{35, 2}, {10, 0}}) == 1080 && AuctionMailCopper(1000, {}) == 1000,
+                  "the money and every item count, one of unknown size as one unit");
 }
 
 // Planner PW12: the unspent record (UnspentRules.h). The mail half is stored from a real plan's verdicts
@@ -409,13 +413,45 @@ inline void CheckUnspentMail(Checker& checker)
     checker.Check(!LeftForSpace(copy.verdicts), "a unique copy left is not a leave for room: no record");
 }
 
+// Economy 2 ED12: a purchase refused for want of room is offered again when a slot frees
+inline void CheckUnspentShop(Checker& checker)
+{
+    constexpr std::uint16_t WATER = 1 << 1;
+    constexpr std::uint16_t AMMO = 1 << 2;
+    constexpr std::uint32_t DRINK = 159;
+    constexpr std::uint32_t ARROW = 2512;
+    auto const none = [](std::uint32_t, std::uint32_t) { return false; };
+    UnspentRecord record;
+    ShopRefused(record.shop, {WATER, DRINK, 5}, 0);
+    checker.Check(RefusedKinds(record.shop, 0, none) == WATER,
+                  "a refused water purchase with full bags: water is refused, the other kinds are not");
+    ShopRefused(record.shop, {AMMO, ARROW, 200}, 0);
+    checker.Check(
+        RefusedKinds(record.shop, 0, none) == (WATER | AMMO) && RefusedKinds(record.shop, 0, none) == (WATER | AMMO),
+        "a second refused kind is remembered beside the first, at every check while nothing changes");
+    UnspentRecord shot = record;
+    auto const arrowsFit = [](std::uint32_t item, std::uint32_t units) { return item == ARROW && units == 200; };
+    checker.Check(RefusedKinds(shot.shop, 0, arrowsFit) == WATER && RefusedKinds(shot.shop, 0, none) == WATER,
+                  "a lot of arrows fits the quiver again with the bags still full: ammo is offered, water is not");
+    ShopRefused(shot.shop, {AMMO, ARROW, 200}, 0);
+    ShopRefused(shot.shop, {AMMO, ARROW + 3, 200}, 0);
+    checker.Check(RefusedKinds(shot.shop, 0, arrowsFit) == (WATER | AMMO),
+                  "the last refusal of a kind counts, so two vendors do not lift each other's");
+    checker.Check(RefusedKinds(record.shop, 1, none) == 0, "a slot frees: both are offered");
+    checker.Check(RefusedKinds(record.shop, 0, none) == 0,
+                  "an ended record does not hold again when the slots fall back");
+
+    UnspentRecord other;
+    ShopRefused(other.shop, {WATER, DRINK, 5}, 3);
+    checker.Check(RefusedKinds(other.shop, 0, none) == 0, "a refusal with a slot free is no bag problem: no record");
+}
+
 inline void CheckUnspentAuction(Checker& checker)
 {
     // Held lots: the gain is read at the first check after the visit, and the level is the visit's
     UnspentRecord record;
     record.auction = AuctionLeft(20, true, false);
     UnspentNow now = NowAt(0);
-    now.gainKnown = true;
     now.stockGain = 4000;
     checker.Check(CountedOffer(record, now, {0, 4000, 0}).stockGain == 0 && record.auction.heldSettled,
                   "a held lot: the first check after the visit reads the stock and offers none of it");
@@ -437,7 +473,6 @@ inline void CheckUnspentAuction(Checker& checker)
     UnspentRecord leveled = record;
     UnspentNow up = NowAt(0);
     up.level = 21;
-    up.gainKnown = true;
     up.stockGain = 4000;
     checker.Check(CountedOffer(leveled, up, {0, 4000, 0}).stockGain == 4000 && !leveled.auction.held,
                   "another level: the stock is offered and the record ends");
@@ -539,6 +574,10 @@ inline void CheckSend(Checker& checker)
                       JudgeSent(0, 0, GOLD, GOLD - 129, 130) == SendWord::Core &&
                       JudgeSent(0, 0, GOLD, GOLD + 1, 130) == SendWord::Core,
                   "gold only: the purse fell by the sum and the postage");
+    checker.Check(MayHaveGone(2, 2, GOLD, GOLD + 500) && !MayHaveGone(2, 0, GOLD, 0) && !MayHaveGone(2, 1, GOLD, 0),
+                  "judged later: the items decide");
+    checker.Check(MayHaveGone(0, 0, GOLD, GOLD - 1) && !MayHaveGone(0, 0, GOLD, GOLD),
+                  "judged later, gold only: any fall of the purse, as other gold may have come in");
     checker.Check(std::string(SendWordOf(SendWord::Sent)) == "sent" &&
                       std::string(SendWordOf(SendWord::UnknownReceiver)) == "unknown_receiver" &&
                       std::string(SendWordOf(SendWord::Bound)) == "bound" &&
@@ -600,6 +639,7 @@ inline MailSelftestDetail::Result RunMailRulesSelftest(std::vector<std::string>&
     CheckUnique(checker);
     CheckWaiting(checker);
     CheckUnspentMail(checker);
+    CheckUnspentShop(checker);
     CheckUnspentAuction(checker);
     CheckSend(checker);
     CheckOrderMail(checker);

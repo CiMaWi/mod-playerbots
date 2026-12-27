@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 
 #include "AiObjectContext.h"
 #include "Awareness.h"
@@ -16,6 +17,7 @@
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PullAsk.h"
 #include "SpellAuraEffects.h"
 #include "Steering.h"
 #include "Timer.h"
@@ -256,9 +258,13 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
         candidates[i] =
             AwarenessRules::PickCandidate{slot, offers[i].tier, joins, EndBlindIn(bot, picture, slot, joins)};
     }
+    std::int64_t const now = static_cast<std::int64_t>(GetEpochTime().count());
+    // AU2, AX28a: a clock that ran out is its last owner's: the grind's pick begins a clock of its own
+    if (waits && store.waitClock.set &&
+        !AwarenessRules::ClockForOwner(store.waitClock, AwarenessRules::GRIND_WAIT, store.waitOwner, now).set)
+        EndWait(store, bot, AwarenessRules::ClockEvent::RanOut);
     // FindSafePoint reads the picture again: the rules ask it after every judgement, and no slot is read after it
-    float const z = bot->GetPositionZ();
-    auto const clearPoint = [botAI, waits, z](float x, float y)
+    auto const clearPoint = [botAI, waits](float x, float y, float z)
     {
         return waits ? FindSafePoint(botAI, Position(x, y, z), AwarenessRules::RISE_YARDS)
                      : AwarenessRules::SafePoint{};
@@ -266,13 +272,52 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
     AwarenessRules::WaitClock const before = waits ? store.waitClock : AwarenessRules::WaitClock{};
     // AW55: careful in the stretch after a death (CareStretch), for every caller
     pick.careful = CareStretch(botAI);
-    pick.answer = AwarenessRules::PickTarget(picture, candidates.data(), count, pick.careful, before,
-                                             static_cast<std::int64_t>(GetEpochTime().count()), clearPoint);
+    // AV8 (AV.53): a candidate left as `many` may be drawn out of its group: what is kept of that, no call; else one
+    // of its neighbours may be held first (AX7d2)
+    auto const pulls = [botAI, offers](std::size_t i, AwarenessRules::TargetAnswer& answer)
+    { AnswerCompany(botAI, offers[i].guid, answer, false); };
+    pick.answer =
+        AwarenessRules::PickTarget(picture, candidates.data(), count, pick.careful, before, now, clearPoint, {}, pulls);
+    // The times decide only between two, and the meal's pace reads what the bot carries: asked only then
+    AwarenessRules::PickCosts costs;
+    if (std::count_if(pick.answer.answers.begin(), pick.answer.answers.begin() + pick.answer.judged,
+                      [](AwarenessRules::TargetAnswer const& answer)
+                      { return answer.take || answer.pull || answer.asks; }) > 1)
+    {
+        costs = {FightSeconds(botAI), MealPace(botAI)};
+        AwarenessRules::ChoosePick(picture, candidates.data(), now, clearPoint, costs, pick.answer);
+    }
+    if (pmo)
+        pmo->finish();
+    // One call for a pick (INTERFACE.md §5), outside the pick's cost row: the plan that is begun, else the candidate
+    // that could be quickest; none while a pull is carried out
+    bool const calls = pick.answer.act == AwarenessRules::PickAct::Ask && !Steering::Pulls(botAI);
+    if (calls)
+    {
+        std::size_t called = static_cast<std::size_t>(pick.answer.ask);
+        if (std::uint64_t const open = Steering::StandsForPull(botAI))
+            for (std::size_t i = 0; i < pick.answer.judged; ++i)
+                if (offers[i].guid == open && pick.answer.answers[i].asks)
+                    called = i;
+        pick.answer.answers[called] = JudgeTarget(botAI, offers[called].guid, PullAsk::Now);
+        // The call may have made the picture anew, which renumbers its slots
+        Picture const& after = Look(botAI);
+        for (std::size_t i = 0; i < pick.answer.judged; ++i)
+        {
+            candidates[i].slot = AwarenessRules::SlotOf(after, offers[i].guid);
+            candidates[i].joins = JoinersIn(bot, after, candidates[i].slot, AwarenessRules::CallReach::Chain);
+            AwarenessRules::TargetAnswer& judged = pick.answer.answers[i];
+            // One gone from the picture is unknown, and asked about no more
+            if (candidates[i].slot < 0)
+                judged = AwarenessRules::TargetAnswer{};
+        }
+        AwarenessRules::ChoosePick(after, candidates.data(), now, clearPoint, costs, pick.answer);
+    }
 
     for (std::size_t i = 0; i < pick.answer.judged; ++i)
     {
         AwarenessRules::TargetAnswer const& judged = pick.answer.answers[i];
-        if (judged.take || judged.reason == AwarenessRules::TargetReason::Unknown)
+        if (judged.take || judged.pull || judged.reason == AwarenessRules::TargetReason::Unknown)
             continue;
         if (pick.smallestReason == AwarenessRules::TargetReason::Unknown || judged.weight < pick.smallest)
         {
@@ -281,15 +326,25 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
         }
     }
     if (pick.answer.act == AwarenessRules::PickAct::Take)
-        KeepNamed(store, picture, offers[pick.answer.index].guid, pick.answer.answers[pick.answer.index].joins);
+    {
+        // After a call the answers' slots may be those of an older picture: judged again for the joiners' names
+        Picture const& seen = Look(botAI);
+        AwarenessRules::PickCandidate const& won = candidates[pick.answer.index];
+        KeepNamed(
+            store, seen, offers[pick.answer.index].guid,
+            calls ? AwarenessRules::JudgeTarget(seen, AwarenessRules::THE_BOT, won.slot, won.joins, pick.careful).joins
+                  : pick.answer.answers[pick.answer.index].joins);
+        KeepHold(botAI, offers[pick.answer.index].guid, pick.answer.answers[pick.answer.index]);
+    }
+    // Nothing was decided: the wait and its clock stay as they are
+    if (pick.answer.act == AwarenessRules::PickAct::Ask)
+        return pick;
     if (waits)
         pick.rowDue = KeepWait(
             store, bot, AwarenessRules::GRIND_WAIT, pick.answer.clock, pick.answer.act == AwarenessRules::PickAct::Wait,
             pick.answer.act == AwarenessRules::PickAct::Crowded, pick.answer.x, pick.answer.y, pick.answer.z);
     else if (pick.answer.act == AwarenessRules::PickAct::Take && store.waitClock.set)
         EndWait(store, bot, AwarenessRules::ClockEvent::Take);  // AW54d: the quest executor's take ends its hold's wait
-    if (pmo)
-        pmo->finish();
     return pick;
 }
 
@@ -331,11 +386,11 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
     // AU2: a clock that ran out is its last owner's: another order's first look begins a clock of its own
     if (store.waitClock.set && !AwarenessRules::ClockForOwner(store.waitClock, owner, store.waitOwner, now).set)
         EndWait(store, bot, AwarenessRules::ClockEvent::RanOut);
-    float const z = bot->GetPositionZ();
-    auto const clearPoint = [botAI, z](float x, float y)
+    auto const clearPoint = [botAI](float x, float y, float z)
     { return FindSafePoint(botAI, Position(x, y, z), AwarenessRules::RISE_YARDS); };
-    AwarenessRules::HoldStep const hold = AwarenessRules::HoldAnswer(
-        left, store.waiting, store.waitClock, now, bot->GetPositionX(), bot->GetPositionY(), clearPoint);
+    AwarenessRules::HoldStep const hold =
+        AwarenessRules::HoldAnswer(left, store.waiting, store.waitClock, now, bot->GetPositionX(), bot->GetPositionY(),
+                                   bot->GetPositionZ(), clearPoint);
     bool const due = KeepWait(store, bot, owner, hold.clock, hold.act == AwarenessRules::HoldAct::Wait,
                               hold.act == AwarenessRules::HoldAct::Crowded, hold.x, hold.y, hold.z);
     store.holdLook = look;
@@ -351,5 +406,16 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
     if (pmo)
         pmo->finish();
     return hold.act;
+}
+
+std::optional<std::int64_t> WaitSecondsLeft(PlayerbotAI* botAI)
+{
+    Store const* const store = botAI ? botAI->awareness.get() : nullptr;
+    if (!store || !store->waiting || !store->waitClock.set)
+        return std::nullopt;
+    if (botAI->GetBot()->GetExactDist2d(store->waitX, store->waitY) > AwarenessRules::WAIT_ARRIVED_YARDS)
+        return 0;
+    std::int64_t const waited = static_cast<std::int64_t>(GetEpochTime().count()) - store->waitClock.since;
+    return std::max<std::int64_t>(AwarenessRules::TARGET_WAIT_SECONDS - waited, 0);
 }
 }  // namespace Awareness

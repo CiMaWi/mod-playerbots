@@ -33,6 +33,7 @@
 #include "GoalInterface.h"
 #include "Group.h"
 #include "Item.h"
+#include "LoneKeys.h"
 #include "Mail.h"
 #include "MailMgr.h"
 #include "Map.h"
@@ -147,7 +148,7 @@ std::unordered_set<uint32> decided;
 std::unordered_set<uint32> nextAsked;
 std::unordered_set<uint32> waiting;
 
-bool AutoOn() { return sConfigMgr->GetOption<bool>("Playerbots.Watch.OnLogin", false, false); }
+bool AutoOn() { return sPlayerbotAIConfig.Lone.WatchOnLogin; }
 
 std::mutex thoughtLock;
 std::vector<Thought> thoughts;
@@ -666,7 +667,7 @@ WatchWords::Names NamesOf(WatchWords::Row const& row, Player* bot)
                 // A walk's or a use's target is a creature or an object: the held target tells which
                 PlayerbotAI* const botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
                 auto const* doing = botAI ? std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data) : nullptr;
-                if (doing && doing->targetGuid.IsGameObject() && doing->targetGuid.GetEntry() == entry)
+                if (doing && doing->held.targetGuid.IsGameObject() && doing->held.targetGuid.GetEntry() == entry)
                     names.who = ObjectName(entry);
                 else
                 {
@@ -713,6 +714,8 @@ WatchWords::Names NamesOf(WatchWords::Row const& row, Player* bot)
         case Kind::Fight:
             if (row.choice == WatchWords::ATTACKED)
                 names.who = CreatureName(entry);
+            else if (row.choice == "pass")
+                names.who = CreatureName(row.ref);
             else if (row.choice == WatchWords::ATTACKED_PLAYER)
                 names.who = PlayerName(row.ref);
             else if (row.choice == WatchWords::DANGER)
@@ -1033,7 +1036,7 @@ WatchWords::Standing StandingOf(Player* bot, PlayerbotAI* botAI)
         bot->GetMaxPower(POWER_MANA) && bot->GetPowerPct(POWER_MANA) < float(sPlayerbotAIConfig.MediumMana);
     standing.lowHealth = bot->GetHealthPct() < float(sPlayerbotAIConfig.MediumHealth);
     auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    standing.respawn = doing && doing->order && doing->order->emptyAt;
+    standing.respawn = doing && doing->order.emptyAt;
     if (Quest const* const quest = doing ? sObjectMgr->GetQuestTemplate(doing->questId) : nullptr)
         standing.quest = quest->GetTitle();
     if (auto const awaited = walkWaits.find(bot->GetGUID().GetCounter()); awaited != walkWaits.end())
@@ -1464,16 +1467,16 @@ void SceneCommand(ChatHandler* handler, std::string const& args)
 std::string BotWatch::OrderText(PlayerbotAI* botAI)
 {
     NewRpgInfo::DoQuest const* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    Planner::QuestOrderRun const* const run = doing && doing->order ? &*doing->order : nullptr;
+    Planner::QuestOrderRun const* const run = doing ? &doing->order : nullptr;
     // The quest the executor picked last; before its first pick the order's first expected one
     uint32 questId = doing ? doing->questId : 0;
     if (!questId && run && !run->order.expected.empty())
         questId = run->order.expected.front().quest;
-    if (!run && !questId)
+    if (!run)
         return {};
 
     Quest const* const quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
-    return Acore::StringFormat("{}, quest {} {}", run ? Planner::QuestOrderWordName(run->order.word) : "none", questId,
+    return Acore::StringFormat("{}, quest {} {}", Planner::QuestOrderWordName(run->order.word), questId,
                                quest ? quest->GetTitle() : "(none)");
 }
 

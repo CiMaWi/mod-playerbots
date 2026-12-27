@@ -175,8 +175,11 @@ std::vector<std::string> Split(std::string const& text, char separator)
 // join); the alternatives' flags are not logged, and none ranks above a best that has none
 void MarkFlags(Option& best)
 {
-    if (best.kind == GoalKind::Errand && (best.reason == "repair" || Planner::Goals::OwnStopReason(best.reason)))
-        best.level = Planner::Goals::NeedLevel::Pressing;
+    using Planner::Goals::ErrandPurpose;
+    for (ErrandPurpose const purpose : {ErrandPurpose::Repair, ErrandPurpose::Training, ErrandPurpose::Riding,
+                                        ErrandPurpose::Pet, ErrandPurpose::Rune, ErrandPurpose::Charter})
+        if (best.kind == GoalKind::Errand && best.reason == Planner::Goals::PurposeWord(purpose))
+            best.level = Planner::Goals::NeedLevel::Pressing;
     if (best.kind == GoalKind::SickWait && best.reason == Planner::Goals::SICK_REASON)
         best.forced = true;
     if (best.kind == GoalKind::Join && (best.reason == "joins" || best.reason == "gathering" || best.reason == "city"))
@@ -319,8 +322,7 @@ Planner::GoalHarness::Check SuppliedTake()
     {
         GoalRoute::Listing listing;
         listing.pricing.level = bot.level;
-        Goals::Situation const situation;
-        return QuestFields::TakeNeeds(index, GoalRoute::FactsOf(bot, situation, listing), std::nullopt, bot.takeable,
+        return QuestFields::TakeNeeds(index, GoalRoute::FactsOf(bot, listing), std::nullopt, bot.takeable,
                                       listing.pricing)
             .size();
     };

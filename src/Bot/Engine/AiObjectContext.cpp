@@ -150,7 +150,13 @@ std::set<std::string> AiObjectContext::GetSiblingStrategy(std::string const& nam
 
 Trigger* AiObjectContext::GetTrigger(std::string const& name) { return triggerContexts.GetContextObject(name, botAI); }
 
-Action* AiObjectContext::GetAction(std::string const& name) { return actionContexts.GetContextObject(name, botAI); }
+Action* AiObjectContext::GetAction(std::string const& name)
+{
+    Action* const action = actionContexts.GetContextObject(name, botAI);
+    if (action && action->registeredName.empty())
+        action->registeredName = name;
+    return action;
+}
 
 UntypedValue* AiObjectContext::GetUntypedValue(std::string const& name)
 {

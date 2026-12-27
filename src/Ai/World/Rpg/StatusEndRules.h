@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 #include "StatusEndTypes.h"
@@ -151,23 +152,26 @@ enum class ResetEffect : std::uint8_t
 };
 
 // The one list of what a reset (RpgStatus::Reset) does to the bot's RPG member groups: the status starts over unless
-// KeepsStatus keeps it (a kept trip keeps its start); the planner's view and the RPG memos start fresh; a test's
-// constraints stay; the skill path stays, the bot's profession plan, which the next plan replaces (Planner::
-// ResetPlanner). The bank and mail state has its own rule (BankMail::AfterReset: the visits end, the knowledge
-// stays); the route request ids are BotTravel's, which a reset does not touch
+// KeepsStatus keeps it (a kept trip keeps its start); the planner's view goes with the status, as its goal is what the
+// trip is for (CN.64); the RPG memos start fresh; travel's record of failed attempts stays (only a logout drops it); a
+// test's constraints stay; the skill path stays, the bot's profession plan, which the next plan replaces
+// (Planner::ResetPlanner). The bank and mail state has its own rule
+// (BankMail::AfterReset: the visits end, the knowledge stays); the route request ids are BotTravel's, which a reset
+// does not touch
 struct ResetList
 {
     ResetEffect status;
     ResetEffect planner;
     ResetEffect rpgMemos;
+    ResetEffect failures;
     ResetEffect testConstraints;
     ResetEffect skillPath;
 };
 
 constexpr ResetList ResetOf(bool farTeleport, bool holdsTrip)
 {
-    return {KeepsStatus(farTeleport, holdsTrip) ? ResetEffect::Kept : ResetEffect::Fresh, ResetEffect::Fresh,
-            ResetEffect::Fresh, ResetEffect::Kept, ResetEffect::Kept};
+    ResetEffect const status = KeepsStatus(farTeleport, holdsTrip) ? ResetEffect::Kept : ResetEffect::Fresh;
+    return {status, status, ResetEffect::Fresh, ResetEffect::Kept, ResetEffect::Kept, ResetEffect::Kept};
 }
 
 // Whether a reset that ends `status` runs the status's own clean-up, as every other end that interrupts it does
@@ -242,6 +246,34 @@ constexpr TripGiver FollowerGiver(bool held, bool byTrip)
     return !held ? TripGiver::Step : (byTrip ? TripGiver::Skip : TripGiver::Aside);
 }
 
+// A giver that is the held trip's own goal (PD.3): on a trip to a giver only the trip's end judges that giver. Far
+// from it, the trip steps. Near it, the approach is asked first: the trip ends as arrived only when the bot is there or
+// walks on its own feet. A way that fails or needs a trip (a floor above or below) leaves the trip to its end
+enum class GoalGiver : std::uint8_t
+{
+    Other,  // not the trip's goal: as any giver
+    Step,   // the trip steps and no skip is written
+    Ask,    // ask the approach
+    Arrive  // the trip ends as arrived
+};
+
+enum class GiverWalk : std::uint8_t
+{
+    Unasked,
+    Feet,    // there, or on the way on its own feet
+    ByTrip,  // the approach waits on a trip
+    Failed
+};
+
+constexpr GoalGiver TripGoalGiver(bool ownGoal, bool inReach, GiverWalk walk)
+{
+    if (!ownGoal)
+        return GoalGiver::Other;
+    if (!inReach || walk == GiverWalk::ByTrip || walk == GiverWalk::Failed)
+        return GoalGiver::Step;
+    return walk == GiverWalk::Unasked ? GoalGiver::Ask : GoalGiver::Arrive;
+}
+
 // Whose end a held trip's own end is (WT64b): travel's status is its trip, so that status ends with it; any other
 // holder's status goes on and reads the end once (TripHold::Finish, TakeEnd)
 constexpr bool TripEndsHolder(std::uint32_t holder) { return holder == STATUS_TRAVEL; }
@@ -279,12 +311,15 @@ public:
         return *trip;
     }
 
-    // The holder ends or is replaced: its trip ends with the same outcome, and nobody is left to read it. False: no
-    // trip was held
+    // The holder ends or is replaced: its trip ends with the same outcome, and nobody is left to read it, nor the
+    // unread end of its earlier trip (the follow code's own stays: it is no status). False: no trip was held
     bool End(Outcome outcome, char const* word)
     {
         if (!trip)
+        {
+            unread = unread && endHolder >= STATUS_COUNT;
             return false;
+        }
         lastEnd = {outcome, word};
         trip.reset();
         holder = STATUS_IDLE;
@@ -312,6 +347,14 @@ public:
             return std::nullopt;
         unread = false;
         return lastEnd;
+    }
+
+    // The same, only where the end's word is this one: any other end stays unread
+    std::optional<TripEnd> TakeEnd(std::uint32_t status, std::string_view word)
+    {
+        if (!unread || !lastEnd.word || word != lastEnd.word)
+            return std::nullopt;
+        return TakeEnd(status);
     }
 
     // A reset: Kept, the trip and its holder go on (a far teleport); Fresh, the holder starts over without its trip

@@ -25,6 +25,10 @@ SidePlan* SideTaskValue::Plan()
 std::optional<BgSide::Task> SideTaskValue::Calculate()
 {
     SidePlan const* plan = Plan();
+    // A bot in a fight reads no list of enemies, and it is the one that has them before its eyes: its side hears of
+    // them by the list's own refresh (See)
+    if (plan && bot->IsAlive() && plan->IsLookDue(bot))
+        AI_VALUE(GuidVector, "nearest enemy players");
     return plan ? plan->TaskOf(bot) : std::nullopt;
 }
 

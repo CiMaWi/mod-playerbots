@@ -6,9 +6,11 @@
 
 #include "BotTravel.h"
 
+#include "Awareness.h"
 #include "BattlegroundSA.h"
 #include "BotTravelInternal.h"
 #include "CheckMountStateAction.h"
+#include "CombatTarget.h"
 #include "EventLog.h"
 #include "GameObject.h"
 #include "Log.h"
@@ -20,6 +22,7 @@
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
+#include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -34,6 +37,7 @@
 #include "TravelLifecycle.h"
 #include "TravelProgress.h"
 #include "TravelTransportGeometry.h"
+#include "WayRoundRules.h"
 #include "WorldLog.h"
 #include "WorldTravelConfig.h"
 
@@ -183,11 +187,6 @@ void BotTravel::TraceTravelInteraction(std::string_view event, std::string_view 
               travel ? travel->route.requestId : 0, yards);
 }
 
-std::string_view MountPathWord(BotTravel::MountPath path)
-{
-    return path == BotTravel::MountPath::Packet ? "packet" : "timer";
-}
-
 void BotTravel::TraceTravelMount(MountPath path, char const* veto)
 {
     bool const accepted = !veto;
@@ -197,7 +196,7 @@ void BotTravel::TraceTravelMount(MountPath path, char const* veto)
     ObjectGuid const loot = activeLootInteraction ? activeLootInteraction->InteractionGuid() : bot->GetLootGUID();
     uint32 const generation = activeLootInteraction ? activeLootInteraction->InteractionGeneration() : 0;
     TraceTravelInteraction(accepted ? "mount_accept" : "mount_veto", accepted ? "issued" : veto, loot, generation,
-                           MountPathWord(path));
+                           "timer");
     if (accepted)
     {
         tracedMount = path;
@@ -388,7 +387,7 @@ void BotTravel::PreGate(uint32 maintenanceMs, HeldTrip* travel, std::optional<Tr
     {
         if (bot->IsMounted())
         {
-            TraceTravelInteraction("mount_state", "mounted", ObjectGuid::Empty, 0, MountPathWord(tracedMount));
+            TraceTravelInteraction("mount_state", "mounted", ObjectGuid::Empty, 0, "timer");
             ForgetMountTrace();
         }
         else if (maintenanceMs - tracedMountAt >= LootInteraction::PhaseMs)
@@ -408,6 +407,90 @@ char const* StuckBookSource(std::string_view word)
     return "stuck_book:no_progress";  // no_progress, a leg's stuck, a trip's stalled
 }
 }  // namespace
+
+void BotTravel::NoteBlocked(std::vector<BlockedWay::Spot> const& spots)
+{
+    uint32 const now = getMSTime();
+    for (BlockedWay::Spot const& spot : spots)
+        BlockedWay::Note(blocked, spot, now);
+}
+
+BlockedWay::Sight BotTravel::SightOf(BlockedWay::Spot const& spot)
+{
+    BlockedWay::Sight sight;
+    if (spot.mapId != bot->GetMapId())
+    {
+        sight.maybeThere = true;
+        return sight;
+    }
+    sight.sightYards = WayRoundRules::Numbers{}.sightYards;
+    sight.placeYards =
+        WayRoundRules::Yards({spot.x, spot.y, spot.z}, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()});
+    // Read anew for each note and copied out: a judgement below can make the picture again
+    AwarenessRules::Picture const& picture = Awareness::Look(botAI);
+    bool held = false;
+    sight.maybeThere = !AwarenessRules::HoldsEveryone(picture);
+    for (std::uint8_t i = 0; i < picture.count; ++i)
+    {
+        AwarenessRules::Seen const& unit = picture.units[i];
+        if (unit.guid != spot.id)
+            continue;
+        held = true;
+        sight.maybeThere = true;
+        sight.seen = unit.known == AwarenessRules::Known::Seen && unit.inSight;
+        sight.x = unit.x;
+        sight.y = unit.y;
+        sight.z = unit.z;
+        break;
+    }
+    // No far look decides anything: the unit is read only for one in the picture or where the walk's sight reaches it
+    Unit* const creature = ObjectAccessor::GetUnit(*bot, ObjectGuid(spot.id));
+    // One that is in the world no more is none of the units a crowded picture left out
+    if (!held && !creature)
+        sight.maybeThere = false;
+    if (sight.seen)
+    {
+        // An immune bot (a test's `nofight`) is ignored by creatures: nothing tells it that it can beat one
+        if (bot->IsImmuneToNPC())
+            return sight;
+        // As the walk judges its circles (MarkCircles)
+        bool const refused = creature && CombatTarget::Marked(botAI, creature);
+        AwarenessRules::TargetAnswer const answer =
+            Awareness::JudgeTarget(botAI, spot.id, refused ? Awareness::PullAsk::None : Awareness::PullAsk::Kept);
+        sight.beatable = !refused && (answer.take || (answer.planned && answer.pull));
+    }
+    else if (creature && !creature->IsAlive())
+    {
+        float const yards =
+            WayRoundRules::Yards({creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ()},
+                                 {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()});
+        sight.dead = yards - spot.radius < sight.sightYards && bot->IsWithinLOSInMap(creature);
+    }
+    else if (!sight.maybeThere && sight.placeYards - spot.radius < sight.sightYards)
+        sight.placeInSight = bot->IsWithinLOS(spot.x, spot.y, spot.z);
+    return sight;
+}
+
+std::vector<BlockedWay::Spot> BotTravel::BlockedSpots()
+{
+    // Nothing attacks a ghost: what shut the living bot's way shuts no way of its trip, and its eyes change no note
+    if (HoldsGhostTrip())
+        return {};
+    uint32 const now = getMSTime();
+    if (BlockedWay::Live(blocked, now).empty())
+        return {};
+    if (bot->IsInWorld())
+    {
+        Awareness::AskedBy const asked(Awareness::Asker::Walk);
+        BlockedWay::Reconsider(blocked, [this](BlockedWay::Spot const& spot) { return SightOf(spot); });
+    }
+    return BlockedWay::Live(blocked, now);
+}
+
+bool BotTravel::NoteShutIn(WorldTravel::SightPoint const& spot, uint32 opensMs)
+{
+    return FailedAttempts::NoteShutIn(failures, spot, opensMs, getMSTime()) != FailedAttempts::Noted::AlreadyLive;
+}
 
 std::optional<FailedAttempts::Noted> BotTravel::NoteFailure(std::string_view word,
                                                             FailedAttempts::Failure const& failure, uint32 tripId)

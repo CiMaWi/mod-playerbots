@@ -167,7 +167,7 @@ void Load()
     Rows().RegisterForget();
 }
 
-GatherPlaces::View ViewOf(Player* bot, PlayerbotAI* botAI, uint32 stalledZone)
+GatherPlaces::View ViewOf(Player* bot, PlayerbotAI* botAI, std::vector<uint32> stalledZones)
 {
     GatherPlaces::View view;
     view.greed = GreedOf(bot);
@@ -175,7 +175,7 @@ GatherPlaces::View ViewOf(Player* bot, PlayerbotAI* botAI, uint32 stalledZone)
         return view;
     view.ownRate = OwnRate(bot, botAI);
     view.now = OnlineMinutes(bot);
-    view.stalledZone = stalledZone;
+    view.stalledZones = std::move(stalledZones);
     if (Planner::GoalApply::BotGoals const* goals = botAI->planner.goals.get())
         if (Planner::GoalApply::Active const* goal = goals->slot.Holding(Planner::Goals::GoalKind::Gather))
             view.goalStop = goal->target;

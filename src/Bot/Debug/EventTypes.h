@@ -47,6 +47,7 @@ enum class EventType : uint8_t
     FightLesson,  // a bot's fight closed: what its worth read of it (awareness-2 AS.59)
     FightMore,    // directly after its Fight row, the same src (combat-foundation MEASURES §2.1)
     FightScene,   // a bot's fight began (awareness AW5)
+    FightStops,   // after its FightActs row, the same src: the creatures' casts it stopped (class-combat-3 KE4a)
     FishTrip,
     Flee,
     Flight,
@@ -76,6 +77,7 @@ enum class EventType : uint8_t
     MapChange,
     Mark,  // a test's console mark (combat-foundation CFM3b)
     MeshMiss,
+    Motion,  // consolidation 4: a follow order was given, or an order of the bot did not pass the door
     NeedShort,
     PetTamed,
     Prelude,  // global progression GP49: the prelude switched
@@ -207,6 +209,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::FightLesson, "FightLesson", ROW_ONLY},
     {EventType::FightMore, "FightMore", ROW_ONLY},
     {EventType::FightScene, "FightScene", ROW_ONLY},
+    {EventType::FightStops, "FightStops", ROW_ONLY},
     {EventType::FishTrip, "FishTrip", ROW_ONLY},
     {EventType::Flee, "Flee", ROW_ONLY},
     {EventType::Flight, "Flight", ROW_ONLY},
@@ -234,6 +237,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::MapChange, "MapChange", RECORD_ROW},
     {EventType::Mark, "Mark", ROW_ONLY},
     {EventType::MeshMiss, "MeshMiss", ROW_ONLY},
+    {EventType::Motion, "Motion", ROW_ONLY},
     {EventType::NeedShort, "NeedShort", ROW_ONLY},
     {EventType::PetTamed, "PetTamed", ROW_ONLY},
     {EventType::Prelude, "prelude", ROW_ONLY},

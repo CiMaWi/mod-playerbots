@@ -10,11 +10,13 @@
 #include "ChatHelper.h"
 #include "Event.h"
 #include "GlyphReader.h"
+#include "LoadoutRules.h"
 #include "LoadoutSwap.h"
 #include "Log.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
+#include "TalentLinkRules.h"
 #include "Upkeep.h"
 
 bool ChangeTalentsAction::Execute(Event event)
@@ -128,7 +130,8 @@ std::string ChangeTalentsAction::SpecList()
         }
         specFound++;
         std::ostringstream out;
-        std::vector<std::vector<uint32>> const& parsed = PlayerbotFactory::CapLink(cls, specNo, bot->GetLevel());
+        std::vector<std::vector<uint32>> const parsed =
+            LoadoutRules::LinkBuild(PlayerbotFactory::CapLink(cls, specNo, bot->GetLevel()));
         std::unordered_map<int, int> tabCount;
         tabCount[0] = tabCount[1] = tabCount[2] = 0;
         for (auto& item : parsed)
@@ -178,7 +181,9 @@ std::string ChangeTalentsAction::SpecApply(std::string param)
 {
     int cls = bot->getClass();
     std::ostringstream out;
-    std::vector<std::vector<uint32>> parsedSpecLink = PlayerbotAIConfig::ParseTempTalentsOrder(cls, param);
+    std::vector<std::vector<uint32>> parsedSpecLink;
+    if (TalentLinkRules::IsLinkText(param))
+        parsedSpecLink = PlayerbotAIConfig::ParseTempTalentsOrder(cls, param);
     if (parsedSpecLink.size() == 0)
     {
         out << "Invalid link " << param;

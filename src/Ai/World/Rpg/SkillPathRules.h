@@ -351,6 +351,8 @@ struct PathWorld
     std::function<QuestBill::Work(std::uint32_t)> questWork{};
     PartsWay parts{PartsWay::Learned};  // the selftest's mutant arms (WPC50); Learned everywhere else
     WorthWay worth{WorthWay::Net};      // alike; Net everywhere else
+    // Economy ED5a: whether a product item has a required level (SessionRules::CraftReference); empty: every one has
+    std::function<bool(std::uint32_t)> requiresLevel{};
 };
 
 // A recipe item's skill: the skill its recipe is learned at, the item's own rank (WPC49) and at least the recipe's
@@ -634,6 +636,8 @@ public:
         materials.level = _bot.level;
         materials.side = _bot.side;
         materials.auctionCopper = _world.market.BuyCopperOf();
+        if (materials.auctionCopper)
+            materials.askedInVain = [this](std::uint32_t item) { return _world.market.OpenAsks(item) > 0; };
         materials.greenCopper = _world.market.GreenCopperOf();
         materials.gatherRates = _world.gatherRates;
         if (_world.parts != PartsWay::Rank)
@@ -1704,7 +1708,7 @@ public:
             {
                 if ((wantedOnly && !material.wanted) || (only && !only->count(item)))
                     continue;
-                Materials::Cost const unit = pricer.UnitCost(item);
+                Materials::Cost const unit = HeldCost(pricer, item);
                 material.copperEach = CopperOf(unit.value);
                 material.paidCopperEach = static_cast<std::uint32_t>(
                     std::min(std::ceil(std::max(unit.copperPaid, 0.0)), static_cast<double>(UINT32_MAX)));
@@ -1738,7 +1742,7 @@ public:
                 auto const same = std::find_if(wants.begin(), wants.end(),
                                                [item = item](Want const& want) { return want.item == item; });
                 if (same == wants.end())
-                    wants.push_back({item, units, pricer.UnitCost(item).value});
+                    wants.push_back({item, units, HeldCost(pricer, item).value});
                 else
                     same->count = static_cast<std::uint32_t>(
                         std::min<std::uint64_t>(static_cast<std::uint64_t>(same->count) + units, UINT32_MAX));
@@ -1782,7 +1786,7 @@ public:
             }
             for (auto const& [item, count] : wanted)
                 wants.push_back({item, static_cast<std::uint32_t>(std::min<std::uint64_t>(count, UINT32_MAX)),
-                                 pricer.UnitCost(item).value});
+                                 HeldCost(pricer, item).value});
             // WPC31: what the other held professions keep, due now (no want: they keep held units only)
             for (auto const& [item, kept] : claims.keptForOthers)
                 Record(used, item, kept.units, 0, kept.skill, 0);
@@ -1895,6 +1899,21 @@ public:
             return 0;
         return static_cast<std::uint32_t>(
             std::min(std::ceil(value / static_cast<double>(_rates.exchange)), static_cast<double>(UINT32_MAX)));
+    }
+
+    // A unit's cost; one that has no source because its recipe is still to learn (ED5e) keeps the auction's price, so
+    // units the bot holds or still wants are never worth nothing
+    [[nodiscard]] Materials::Cost HeldCost(Materials::Pricer const& pricer, std::uint32_t item) const
+    {
+        Materials::Cost unit = pricer.UnitCost(item);
+        std::uint32_t const price = unit.Blocked() ? _world.market.Typical(item).unitPrice : 0;
+        if (!price)
+            return unit;
+        unit = {Materials::Kind::Auction, Materials::Cause::None};
+        unit.copperPaid = price;
+        unit.value = unit.copperPaid * _rates.factor;
+        unit.via = item;
+        return unit;
     }
 
     // Nets a quantity of an item against what is left in the bags, and expands the rest through a recipe or through
@@ -2121,8 +2140,8 @@ public:
         };
         // WPC7e: the chosen quest's hand-ins, the first claim: every held unit its bill asks for, then what is lacking
         // made from the bags, and the rest wanted: the materials the bags lack where a recipe the bot knows is the
-        // cheapest way, else the hand-in itself. One whose recipe the bot still has to learn is not wanted yet, nor one
-        // without a source
+        // cheapest way, else the hand-in itself. One whose recipe the bot still has to learn is not wanted yet, but the
+        // held materials for it are claimed (economy ED11b). One without a source is not wanted either
         auto const handIns = [&]()
         {
             if (!path.quest.id)
@@ -2130,6 +2149,27 @@ public:
             QuestBill::Bill const& bill = BillOf(path.quest.id, path.quest.skill);
             for (Recipes::ItemCount const& ask : bill.asks)
                 takeItem(ask.item, std::min(have(ask.item), ask.count));
+            // The held materials of a recipe's casts, and of those the bill learns for what these lack
+            std::function<void(Recipes::Recipe const&, std::uint32_t, std::uint32_t)> keep;
+            keep = [&](Recipes::Recipe const& recipe, std::uint32_t units, std::uint32_t depth)
+            {
+                std::uint32_t const each = std::max<std::uint32_t>(recipe.productCount, 1);
+                for (Recipes::ItemCount const& reagent : recipe.reagents)
+                {
+                    std::uint32_t const asked = (units + each - 1) / each * reagent.count;
+                    std::uint32_t const held = std::min(have(reagent.item), asked);
+                    takeItem(reagent.item, held);
+                    if (asked == held || !depth)
+                        continue;
+                    for (std::uint32_t const spell : bill.recipes)
+                        if (Recipes::Recipe const* const part = _world.index.RecipeOf(spell);
+                            part && part->product == reagent.item)
+                        {
+                            keep(*part, asked - held, depth - 1);
+                            break;
+                        }
+                }
+            };
             std::uint64_t units = 0;
             std::uint64_t makes = 0;
             for (QuestBill::Lack const& lack : bill.lacks)
@@ -2138,8 +2178,14 @@ public:
                 std::uint32_t const missing = lack.units - cast;
                 units += lack.units;
                 makes += cast;
-                if (!missing || lack.recipe)
+                if (!missing)
                     continue;
+                if (lack.recipe)
+                {
+                    if (Recipes::Recipe const* const recipe = _world.index.RecipeOf(lack.recipe))
+                        keep(*recipe, missing, QuestBill::MADE_DEPTH);
+                    continue;
+                }
                 Materials::Cost const unit = _billPricer->UnitCost(lack.item);
                 if (unit.Blocked())
                     continue;  // only the quest's executor gets it: nothing would end the want
@@ -2209,20 +2255,23 @@ public:
             {
                 double value{0.0};
                 bool sourceless{false};
+                std::uint64_t fees{0};
                 std::set<std::uint32_t> learns;  // the recipes to learn for what the bags lack, their fees in the value
             };
             std::optional<Materials::Bot> ownBot;
             std::optional<Materials::Bot> learnerBot;
             std::optional<Materials::Pricer> ownPricer;
             std::optional<Materials::Pricer> learnerPricer;
+            // ED11a: the fees of the recipes the claimed pieces learn; the gold pays all of them together
+            std::uint64_t claimedFees = 0;
             auto const costBy = [&](Recipes::Recipe const& recipe, Materials::Pricer const& lacking)
             {
                 OwnCost cost;
-                std::uint64_t fees = 0;
                 for (Recipes::ItemCount const& reagent : recipe.reagents)
                 {
                     bool const lacks = have(reagent.item) < reagent.count;
-                    Materials::Cost const unit = (lacks ? lacking : *ownPricer).UnitCost(reagent.item);
+                    Materials::Cost const unit =
+                        lacks ? lacking.UnitCost(reagent.item) : HeldCost(*ownPricer, reagent.item);
                     if (!unit.Blocked())
                         cost.value += unit.value * reagent.count;
                     else if (lacks)
@@ -2230,10 +2279,10 @@ public:
                     for (Recipes::Recipe const* const part : unit.learns)
                         if (std::uint32_t const spell = Recipes::CastSpell(part->spell);
                             !claims.useLearns.count(spell) && cost.learns.insert(spell).second)
-                            fees += DirectOf(*part).fee;
+                            cost.fees += DirectOf(*part).fee;
                 }
-                cost.value += static_cast<double>(fees) * _rates.factor;
-                cost.sourceless = cost.sourceless || (fees && fees > _bot.money);
+                cost.value += static_cast<double>(cost.fees) * _rates.factor;
+                cost.sourceless = cost.sourceless || (cost.fees && claimedFees + cost.fees > _bot.money);
                 return cost;
             };
             // the cheaper of its parts by the recipes the bot has and by those it can learn and pay (WPC50)
@@ -2277,6 +2326,7 @@ public:
                         claims.useWanted[reagent.item] += reagent.count - held;
                 }
                 claims.useLearns.insert(cost.learns.begin(), cost.learns.end());
+                claimedFees += cost.fees;
                 return note("wanted", true);
             };
             struct OwnPiece
@@ -2890,7 +2940,7 @@ private:
     // itself when more (WA7b). The bot's need for money (Need.factor) weighs neither side
     [[nodiscard]] double InputCopper(Materials::Pricer const& pricer, std::uint32_t item) const
     {
-        return InputCopper(pricer.UnitCost(item), item);
+        return InputCopper(HeldCost(pricer, item), item);
     }
 
     [[nodiscard]] double InputCopper(Materials::Cost const& unit, std::uint32_t item) const

@@ -38,17 +38,14 @@ enum class StuckCause : uint8_t;       // WorldTravelRules.h
 enum class OffMeshRecovery : uint8_t;  // WorldTravelRules.h
 }  // namespace WorldTravel
 
-// WT33b: a place the quest executor walks to (QuestPlaceRules.h): the objective's quest-log slot, -1 the turn-in
-struct QuestDestination
-{
-    WorldPosition pos;
-    int32 objectiveIdx;
-    float roam;  // how far the bot roams around pos once there (QuestPlaces::Roam)
-};
-
 namespace Ground
 {
 enum class Origin : std::uint8_t;
+}
+
+namespace TravelLegs
+{
+struct RescueMove;  // TravelLegTypes.h
 }
 
 /// A base (composition) class for all new rpg actions
@@ -99,11 +96,8 @@ protected:
     bool StandsOnSolidGround();
     // An off-mesh bot's way back onto the mesh (WorldTravel::OffMeshNext): hearth, else an unseen short move onto the
     // nearest floor that joins the graph, else onto the nearest; which one it took. snapOnly (a start's first refusal,
-    // pathing-2 PB.10): the move onto joined floor or nothing
-    WorldTravel::OffMeshRecovery RecoverOffMesh(bool snapOnly = false);
-    // A place that hangs over the ground or stands on floor the graph does not join (a marker at a tower's top): the
-    // nearest joined floor by it, else the place itself. A search round the place: once per place, not per tick
-    WorldPosition OnJoinedFloor(WorldPosition const& place);
+    // pathing-2 PB.10): the move onto joined floor or nothing. move: what the short move did, if it came to one
+    WorldTravel::OffMeshRecovery RecoverOffMesh(bool snapOnly = false, TravelLegs::RescueMove* move = nullptr);
     // Casts the hearthstone (UseHearthStone leaves the mount and form first). On a refusal `refusal` holds the
     // reason word (WorldTravel::HearthRefusalWord) and `castResult` the core's SpellCastResult for cast_failed
     bool CastHearth(char const*& refusal, float& castResult);
@@ -142,9 +136,9 @@ protected:
     // bot's quests ends at, or is given by, a person that an item in its bags or an object near it calls. True: the bot
     // walks to the object, or stands and waits for the person, whom the giver search finds then (NewRpgQuestCall.cpp)
     bool CallQuestPerson();
-    // Whether the bot called somebody within the last minute (questId: for this quest; 0: for any): a rider lands and a
-    // fight ends before the bot can reach the person
-    bool AwaitsCalled(uint32 questId = 0) const;
+    // Whether the bot called somebody within the last minute: a rider lands and a fight ends before the bot can reach
+    // the person
+    bool AwaitsCalled() const;
     // QT38 review: whether the giver search's approach waits on a trip, its own (a stand only reached far round) or the
     // status's (pathing PA188), neither of which a held trip can walk off; and the skip of that giver as a failed
     // approach's: its walk dropped, the giver value read again
@@ -153,6 +147,11 @@ protected:
         return approachWalk && (approachWalk->byTrip || !approachWalk->awaited.IsEmpty());
     }
     void SkipApproachedGiver();
+    // Awareness-6 AY5: whether the approach to this giver gave up at a creature (Steering::TakeBlocked), true once; the
+    // creatures go to the travel's record. Another walk's give-up is left for its caller
+    bool TakeGiverGiveUp(ObjectGuid guid);
+    // The giver search skipped the order's own ender for that: the order's step of the same check ends it `danger`
+    bool enderShut{false};
     // Planner PN48 fix: the same for the approach to this object (the order's held target), its own trip or the
     // status's
     bool ApproachByTrip(ObjectGuid guid) const
@@ -173,18 +172,6 @@ protected:
     bool OrganizeQuestLog();
 
 protected:
-    enum class PlaceAnswer : uint8
-    {
-        Found,
-        None,
-        NotReady  // the quest index is still building (startup): wait, the order stays
-    };
-    // The places of the quest's open objectives on the bot's map, nearest first, or its turn-in once complete.
-    // `left`: the place a stay just left, passed over where its objective has another area (QuestPlaces::Skip)
-    PlaceAnswer QuestPlaces(uint32 questId, std::vector<QuestDestination>& places, WorldPosition const* left = nullptr);
-    // Whether a pick may choose the quest now: it has a place within QUEST_PICK_YARDS (the old POI filter's bound)
-    bool HasQuestPlace(uint32 questId);
-    static constexpr float QUEST_PICK_YARDS = 1500.0f;
     static WorldPosition SelectRandomGrindPos(Player* bot);
     static WorldPosition SelectRandomCampPos(Player* bot);
     bool SelectRandomFlightTaxiNode(uint32& flightMasterEntry, WorldPosition& flightMasterPos,
@@ -248,13 +235,13 @@ private:
         ::GoTo::Place place;
         uint32 status{0};
         uint32 statusStart{0};
-        uint32 moveSeq{0};    // the move stamp: counts the ends of the local orders given
-        uint32 lastMs{0};     // the last tick the local piece was served
-        bool ordered{false};  // a local order is under way
-        bool local{false};    // a local piece was ordered and its end is not seen yet (walkflush)
-        bool spent{false};    // Away's answer for the last tick
+        uint32 moveSeq{0};          // the move stamp: counts the ends of the local orders given
+        uint32 lastMs{0};           // the last tick the local piece was served
+        bool ordered{false};        // a local order is under way
+        bool local{false};          // a local piece was ordered and its end is not seen yet (walkflush)
+        bool spent{false};          // Away's answer for the last tick
         char const* lost{nullptr};  // the word of the last Failed (a literal), kept over its reset
-        ObjectGuid object;    // an approach's object, the place its region was searched at and the search's end
+        ObjectGuid object;          // an approach's object, the place its region was searched at and the search's end
         WorldPosition anchor;
         WorldPosition point;
         float reach{0.0f};       // the reach the region was asked for (GoTo::RepickStand)
@@ -299,8 +286,10 @@ private:
 protected:
     /* FOR QUEST GIVER */
     // Time on one giver, walking and interacting, after which it is skipped until the next IDLE.
-    // A pause longer than QuestExec::GIVER_HELD_MS (combat, eating) starts the timer over.
+    // A pause longer than QuestExec::GIVER_HELD_MS (combat, eating) starts the timer over; a stretch in which the bot
+    // opened loot adds nothing (QuestExec::GiverSpent).
     const uint32 questGiverGiveUpTime = 60 * IN_MILLISECONDS;
+    static constexpr uint32 GOAL_GIVER_ASK_MS = 2 * IN_MILLISECONDS;
 };
 
 #endif

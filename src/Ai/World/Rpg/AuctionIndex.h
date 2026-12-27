@@ -51,6 +51,10 @@ std::size_t Backdate(std::uint32_t item, std::int64_t seconds);
 // then publishes, so its long memory holds them and its short one not; the sales moved
 std::size_t AgeSales(std::uint32_t item, std::int64_t seconds);
 
+// World thread, the auction fixture's `standin bid .. unseen` seam (economy-2 EDL1, test only): publications keep the
+// bid and bidder they knew of this auction, so a visit finds a bid the index does not show
+void HoldBid(std::uint32_t auctionId);
+
 // Any thread, the auction visit's on the bot's map thread (EC39): an ask left unbought goes into a small inbox under a
 // lock, which the world thread drains into the book at its next publication; no visit writes the book. A full inbox
 // drops the ask (counted, logged at the publication)

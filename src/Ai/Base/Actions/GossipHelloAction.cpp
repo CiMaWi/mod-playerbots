@@ -8,6 +8,7 @@
 
 #include "Event.h"
 #include "GossipDef.h"
+#include "NaturalTurn.h"
 #include "Playerbots.h"
 #include "Steering.h"
 
@@ -128,7 +129,7 @@ bool GossipHelloAction::Execute(ObjectGuid guid, int32 menuToSelect, bool silent
         p1 << guid;
         bot->GetSession()->HandleGossipHelloOpcode(p1);
         if (!Steering::Refuses(botAI, Steering::Raw::Turn))
-            bot->SetFacingToObject(pCreature);
+            botAI->Face(TurnGoal::At(pCreature), TurnSnapSite::Talk);
 
         if (!silent)
         {

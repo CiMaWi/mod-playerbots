@@ -50,6 +50,37 @@ inline bool DiesBeforeNextPoint(Facts const& f)
         return false;
     return f.lifeS <= NextPointS(f);
 }
+
+// Rupture ticks long: a finisher's Rupture asks for this much of a creature's life (class-combat-3 KE1b)
+constexpr float RUPTURE_LIFE_SECONDS = 12.0f;
+// Slice and Dice against one creature (KE.2): from this level only, and only on a creature that lives this long
+constexpr uint32_t SLICE_ONE_CREATURE_LEVEL = 42;
+constexpr float SLICE_LIFE_SECONDS = 9.0f;
+
+// The points may go to a finisher's Rupture: always against a player
+inline bool RuptureWorth(bool againstPlayer, float lifeS) { return againstPlayer || lifeS >= RUPTURE_LIFE_SECONDS; }
+
+struct SliceFacts
+{
+    bool hasTarget = false;
+    bool player = false;
+    uint32_t comboPoints = 0;
+    uint32_t finishPoints = 0;  // the points a finisher on a player takes
+    uint32_t enemies = 0;       // the attackers
+    uint32_t level = 0;
+    float lifeS = std::numeric_limits<float>::infinity();
+};
+
+// Slice and Dice may take the points (KE.2): on a player below the finisher's count, against two or more enemies
+// always, against one creature from level 42 and only when it lives long enough
+inline bool SliceWorth(SliceFacts const& f)
+{
+    if (!f.hasTarget)
+        return true;
+    if (f.player)
+        return f.comboPoints < f.finishPoints;
+    return f.enemies >= 2 || (f.level >= SLICE_ONE_CREATURE_LEVEL && f.lifeS >= SLICE_LIFE_SECONDS);
+}
 }  // namespace ComboFinishRules
 
 #endif

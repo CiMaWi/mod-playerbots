@@ -16,6 +16,7 @@
 #include "DBCStores.h"
 #include "Item.h"
 #include "ItemTemplate.h"
+#include "LoadoutBuyPick.h"
 #include "LoadoutGrantRules.h"
 #include "Log.h"
 #include "ObjectMgr.h"
@@ -57,7 +58,7 @@ bool Cheaper(PvpCatalogue::Offer const& a, PvpCatalogue::Offer const& b)
 }
 
 // The usable offers, the lowest requirement per item. stepOf (the open steps' items) set: only its items, which may
-// cost items only; null: every PvP offer bought with honor or arena points
+// cost items only, and the trinkets that free from control; null: every PvP offer bought with honor or arena points
 std::unordered_map<uint32, PvpCatalogue::Offer const*> BestOffers(std::vector<PvpCatalogue::Offer> const& offers,
                                                                   uint32 cap,
                                                                   std::unordered_map<uint32, uint8> const* stepOf,
@@ -70,7 +71,9 @@ std::unordered_map<uint32, PvpCatalogue::Offer const*> BestOffers(std::vector<Pv
         bool const stepItem = stepOf && stepOf->contains(offer.Entry);
         if (GroupOf(offer.InventoryType) == GROUP_NONE)
             ++skipped.NotEquippable;
-        else if (stepOf && !stepItem)
+        else if (!offer.Sold)
+            ++skipped.NoVendor;
+        else if (stepOf && !stepItem && !offer.CcBreak)
             ++skipped.OutsideSteps;
         else if (offer.RequiredLevel < floor)
             ++skipped.LowLevel;
@@ -104,6 +107,7 @@ PvpCatalogue::CatalogueItem ToCatalogueItem(PvpCatalogue::Offer const& offer, ui
     item.Tier = tier;
     item.InventoryType = offer.InventoryType;
     item.ItemLevel = offer.ItemLevel;
+    item.RequiredLevel = offer.RequiredLevel;
     item.Honor = offer.Honor;
     item.ArenaPoints = offer.ArenaPoints;
     item.Rating = offer.Rating;
@@ -136,13 +140,27 @@ std::vector<std::vector<std::string>> PvpCatalogue::ParseTierOrder(std::string c
     return tiers;
 }
 
-uint8 PvpCatalogue::LevelFloor(uint32 cap)
-{
-    for (uint32 const previous : {70u, 60u})
-        if (cap > previous)
-            return static_cast<uint8>(previous + 1);
+uint8 PvpCatalogue::LevelFloor(uint32 cap) { return LoadoutRules::LevelFloor(cap); }
 
-    return 0;
+std::vector<PvpCatalogue::CatalogueItem> PvpCatalogue::BuildBelowCap(std::vector<Offer> const& offers, uint32 cap)
+{
+    std::unordered_map<uint32, Offer const*> best;
+    for (Offer const& offer : offers)
+    {
+        if (offer.RequiredLevel >= cap || !offer.Sold || offer.TokenCost || offer.ArenaSlot ||
+            (!offer.Honor && !offer.ArenaPoints) || GroupOf(offer.InventoryType) == GROUP_NONE)
+            continue;
+
+        auto const [it, inserted] = best.try_emplace(offer.Entry, &offer);
+        if (!inserted && Cheaper(offer, *it->second))
+            it->second = &offer;
+    }
+
+    std::vector<CatalogueItem> items;
+    for (auto const& [entry, offer] : best)
+        items.push_back(ToCatalogueItem(*offer, 0));
+    SortCatalogue(items);
+    return items;
 }
 
 std::vector<PvpCatalogue::CatalogueItem> PvpCatalogue::BuildStepCatalogue(
@@ -157,14 +175,20 @@ std::vector<PvpCatalogue::CatalogueItem> PvpCatalogue::BuildStepCatalogue(
     // One tier per step that keeps an item, in the steps' order (GP.15: one step per raid tier)
     stepOfTier.clear();
     for (auto const& [entry, offer] : best)
-        stepOfTier.push_back(stepOf.at(entry));
+        if (auto const it = stepOf.find(entry); it != stepOf.end())
+            stepOfTier.push_back(it->second);
+
+    if (stepOfTier.empty())
+        return {};
 
     std::sort(stepOfTier.begin(), stepOfTier.end());
     stepOfTier.erase(std::unique(stepOfTier.begin(), stepOfTier.end()), stepOfTier.end());
     std::vector<CatalogueItem> catalogue;
     for (auto const& [entry, offer] : best)
     {
-        auto const tier = std::lower_bound(stepOfTier.begin(), stepOfTier.end(), stepOf.at(entry));
+        auto const it = stepOf.find(entry);  // none: a trinket that frees from control, on the lowest step
+        auto const tier = it == stepOf.end() ? stepOfTier.begin()
+                                             : std::lower_bound(stepOfTier.begin(), stepOfTier.end(), it->second);
         catalogue.push_back(ToCatalogueItem(*offer, static_cast<uint8>(tier - stepOfTier.begin())));
     }
 
@@ -233,6 +257,35 @@ void PvpCatalogue::Load()
                 if (vendorItem && vendorItem->item && vendorItem->ExtendedCost)
                     costs[{vendorItem->item, vendorItem->ExtendedCost}].push_back(creature);
 
+    // The vendors that stand somewhere, those of an event too: an offer of none of them reaches no bot. On a test
+    // server whose continents are empty (cloud-lab.js --empty-world) no vendor for honor or arena points stands on a
+    // continent and the shop alone sells: there every offer counts
+    std::unordered_set<uint32> standing;
+    std::unordered_set<uint32> onContinent;
+    for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
+    {
+        std::initializer_list<uint32> const entries = {data.id, data.id2, data.id3};  // a spawn can have variants
+        standing.insert(entries);
+        MapEntry const* map = sMapStore.LookupEntry(data.mapid);
+        if (map && map->IsContinent())
+            onContinent.insert(entries);
+    }
+
+    bool const peopled =
+        std::any_of(costs.begin(), costs.end(),
+                    [&onContinent](auto const& sold)
+                    {
+                        ItemExtendedCostEntry const* cost = sItemExtendedCostStore.LookupEntry(sold.first.second);
+                        return cost && (cost->reqhonorpoints || cost->reqarenapoints) &&
+                               std::any_of(sold.second.begin(), sold.second.end(),
+                                           [&onContinent](uint32 creature) { return onContinent.contains(creature); });
+                    });
+    if (peopled)
+        for (auto& [key, vendors] : costs)
+            std::erase_if(vendors, [&standing](uint32 creature) { return !standing.contains(creature); });
+    else
+        LOG_INFO("server.loading", "PvP gear catalogue: no PvP vendor stands on a continent: every offer counts");
+
     std::vector<Offer> offers;
     uint32 unknown = 0;
     for (auto const& [key, vendors] : costs)
@@ -261,12 +314,15 @@ void PvpCatalogue::Load()
                 offer.TokenCost = true;
 
         offer.CcBreak = BreaksControl(proto);
+        offer.Sold = !vendors.empty();
 
         offers.push_back(offer);
     }
 
     // Below tier 12 the progression module's open PvP gear steps, in their order; else the tiers by name prefix
     uint32 const cap = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
+    _cap = cap;
+    _belowCap = BuildBelowCap(offers, cap);
     std::vector<ContentLocks::PvpStepItem> const& steps = ContentLocks::Current().pvpItems;
     SkipCounts skipped;
     std::vector<CatalogueItem> catalogue;
@@ -329,15 +385,20 @@ void PvpCatalogue::Load()
         for (CatalogueItem const& item : tier)
             _byEntry[item.Entry] = &item;
 
+    // The items below the cap have their sellers too; an item of both lists has one price (Cheaper)
+    std::unordered_map<uint32, CatalogueItem const*> priced = _byEntry;
+    for (CatalogueItem const& item : _belowCap)
+        priced.try_emplace(item.Entry, &item);
+
     // Loadouts WLO6b: the vendors that sell a catalogue item at the price it carries (the cheapest offer), so a bot's
     // pick names a vendor whose row the purchase can use
     _vendorsOf.clear();
     _pvpVendors.clear();
     for (auto const& [key, vendors] : costs)
     {
-        auto const found = _byEntry.find(key.first);
+        auto const found = priced.find(key.first);
         ItemExtendedCostEntry const* cost = sItemExtendedCostStore.LookupEntry(key.second);
-        if (found == _byEntry.end() || !cost)
+        if (found == priced.end() || !cost)
             continue;
 
         CatalogueItem const& item = *found->second;
@@ -356,8 +417,9 @@ void PvpCatalogue::Load()
                 _pvpVendors.insert(vendor);
             }
     }
-    LOG_INFO("server.loading", "PvP gear catalogue: {} items sold by {} vendor entries at their catalogue price",
-             _vendorsOf.size(), _pvpVendors.size());
+    LOG_INFO("server.loading",
+             "PvP gear catalogue: {} items sold by {} vendor entries at their catalogue price, {} items below the cap",
+             _vendorsOf.size(), _pvpVendors.size(), _belowCap.size());
 
     std::string summary;
     for (size_t tier = 0; tier < _tiers.size(); ++tier)
@@ -381,9 +443,10 @@ void PvpCatalogue::Load()
              _tierNames[_baseTier]);
     LOG_INFO("server.loading",
              "PvP gear catalogue: left out {} token costs, {} without honor or arena points, {} needing a 3v3 or 5v5 "
-             "rating, {} below level {}, {} not equippable, {} below every tier, {} duplicate offers, {} unknown",
+             "rating, {} below level {}, {} not equippable, {} below every tier, {} duplicate offers, {} whose vendor "
+             "stands nowhere, {} unknown",
              skipped.TokenCost, skipped.NoPvpCurrency, skipped.ArenaSlot, skipped.LowLevel, LevelFloor(cap),
-             skipped.NotEquippable, skipped.NoTier, skipped.Duplicate, unknown);
+             skipped.NotEquippable, skipped.NoTier, skipped.Duplicate, skipped.NoVendor, unknown);
     if (!steps.empty())
     {
         // GP17's arena team rule reads the same step list: the classes with a set of their own in the catalogue
@@ -447,6 +510,42 @@ PvpCatalogue::CatalogueItem const* PvpCatalogue::FindItem(uint32 entry) const
     return it == _byEntry.end() ? nullptr : it->second;
 }
 
+void PvpCatalogue::ForLevel(uint32 level, std::function<void(CatalogueItem const&)> const& visit) const
+{
+    if (level < _cap)
+    {
+        std::for_each(_belowCap.begin(), _belowCap.end(), visit);
+        return;
+    }
+
+    for (std::vector<CatalogueItem> const& tier : _tiers)
+        std::for_each(tier.begin(), tier.end(), visit);
+}
+
+uint8 PvpCatalogue::NextLevel(Player* bot, CatalogueItem const& item) const
+{
+    uint8 next = 0;
+    if (bot->GetLevel() >= _cap)
+        return next;
+
+    for (CatalogueItem const& other : _belowCap)
+    {
+        if (other.RequiredLevel <= bot->GetLevel() || (next && other.RequiredLevel >= next) ||
+            other.ItemLevel <= item.ItemLevel || GroupOf(other.InventoryType) != GroupOf(item.InventoryType))
+            continue;
+
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(other.Entry);
+        if (!proto || !(proto->AllowableClass & bot->getClassMask()) || !(proto->AllowableRace & bot->getRaceMask()))
+            continue;
+
+        uint32 const skill = proto->GetSkill();
+        if (IsTypedArmour(proto) ? proto->SubClass == ArmourSubclassAt(bot->getClass(), other.RequiredLevel)
+                                 : !skill || bot->GetSkillValue(skill) > 0)
+            next = other.RequiredLevel;
+    }
+    return next;
+}
+
 bool PvpCatalogue::CanWear(Player* bot, CatalogueItem const& item) const
 {
     ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item.Entry);
@@ -454,7 +553,7 @@ bool PvpCatalogue::CanWear(Player* bot, CatalogueItem const& item) const
         return false;
 
     if (IsTypedArmour(proto))
-        return proto->SubClass == BestArmourSubclass(bot->getClass());
+        return proto->SubClass == ArmourSubclassAt(bot->getClass(), bot->GetLevel());
 
     // Weapon and shield proficiency (CanUseItem checks it only for a real item)
     uint32 const skill = proto->GetSkill();
@@ -494,7 +593,7 @@ void PvpCatalogue::SelftestSteps(std::function<void(bool, std::string const&)> c
 
     // One or two items per step of the module's list (steps 1-3 at cap 60, 4-7 at 70, 8-11 at 80), plus offers of no
     // step; the names of the steps from 8 on fit the name path of tier 12
-    std::vector<StepOffer> const all = {
+    std::vector<StepOffer> all = {
         offer(101, "Rare helm", 1, 60, INVTYPE_HEAD, 10000, 0),
         offer(102, "Epic helm", 2, 60, INVTYPE_HEAD, 20000, 0),
         offer(103, "Rank weapon", 3, 60, INVTYPE_2HWEAPON, 30000, 0),
@@ -514,7 +613,11 @@ void PvpCatalogue::SelftestSteps(std::function<void(bool, std::string const&)> c
         offer(120, "Medallion of the Horde", 0, 80, INVTYPE_TRINKET, 30000, 0, false, 0, 200),
         offer(121, "Titan-Forged Rune", 0, 80, INVTYPE_TRINKET, 0, 0, true),
         offer(123, "Neck of no step", 0, 70, INVTYPE_NECK, 10000, 0),
+        offer(124, "Insignia sold for items only", 0, 60, INVTYPE_TRINKET, 0, 0, true),
+        offer(125, "Insignia of the Horde", 0, 60, INVTYPE_TRINKET, 5000, 0),
     };
+    for (StepOffer& entry : all)
+        entry.Data.CcBreak = entry.Data.Entry == 120 || entry.Data.Entry == 124 || entry.Data.Entry == 125;
 
     std::vector<Offer> offers;
     std::unordered_map<uint32, uint8> stepOf;
@@ -533,9 +636,12 @@ void PvpCatalogue::SelftestSteps(std::function<void(bool, std::string const&)> c
     };
 
     std::vector<Case> const cases = {
-        {1, 60, {101}, 1},           {3, 60, {101, 102, 103}, 3},
-        {4, 70, {104}, 1},           {7, 70, {104, 105, 106, 107, 117}, 4},
-        {9, 80, {108, 109, 118}, 2}, {12, 80, {108, 109, 110, 111, 118, 120}, 5},
+        {1, 60, {101, 125}, 1},
+        {3, 60, {101, 102, 103, 125}, 3},
+        {4, 70, {104}, 1},
+        {7, 70, {104, 105, 106, 107, 117}, 4},
+        {9, 80, {108, 109, 118, 120}, 2},
+        {12, 80, {108, 109, 110, 111, 118, 120}, 5},
     };
 
     std::vector<std::vector<std::string>> const names =
@@ -565,20 +671,22 @@ void PvpCatalogue::SelftestSteps(std::function<void(bool, std::string const&)> c
             items.push_back(item.Entry);
             tiers = std::max<size_t>(tiers, item.Tier + 1u);
             uint8 const step = stepOf.at(item.Entry);
-            open = open && (steps.empty() || (step && step <= test.Tier));
+            open = open && (steps.empty() || !step || step <= test.Tier);
             auto const found = std::find_if(all.begin(), all.end(),
                                             [&](StepOffer const& entry) { return entry.Data.Entry == item.Entry; });
             levels =
                 levels && found->Data.RequiredLevel >= LevelFloor(test.Cap) && found->Data.RequiredLevel <= test.Cap;
+            open = open && (steps.empty() || step || item.CcBreak);
             if (!steps.empty())
-                ordered = ordered && item.Tier < stepOfTier.size() && stepOfTier[item.Tier] == step;
+                ordered =
+                    ordered && item.Tier < stepOfTier.size() && (step ? stepOfTier[item.Tier] == step : item.Tier == 0);
         }
 
         std::sort(items.begin(), items.end());
         check(items == test.Items,
               at + Acore::StringFormat("the catalogue holds the expected items ({} items)", items.size()));
         check(tiers == test.Tiers, at + Acore::StringFormat("{} tiers (got {})", test.Tiers, tiers));
-        check(open, at + "nothing outside the open steps");
+        check(open, at + "nothing outside the open steps but the trinket that frees from control");
         check(levels, at + "nothing below the floor or above the cap");
         check(ordered && std::is_sorted(stepOfTier.begin(), stepOfTier.end()),
               at + "the tiers follow the steps' order");
@@ -595,7 +703,8 @@ void PvpCatalogue::SelftestSteps(std::function<void(bool, std::string const&)> c
             continue;
 
         if (test.Tier == 1 || test.Tier == 3)
-            check(skipped.AboveCap == 1 && !tierOf(122), at + "an item above the cap left out");
+            check(skipped.AboveCap == 2 && !tierOf(122) && !tierOf(120) && !tierOf(124) && skipped.TokenCost == 1,
+                  at + "an item above the cap left out, a trinket of no step sold for items only too");
         if (test.Tier == 4)
             check(tierOf(104) && tierOf(104)->TokenCost,
                   at + "the season 1 set, sold for items only, is in (never bought)");
@@ -605,7 +714,7 @@ void PvpCatalogue::SelftestSteps(std::function<void(bool, std::string const&)> c
                   at + "an item with an honor offer keeps it; the season 2 set sold for items only");
         if (test.Tier == 9)
             check(tierOf(108)->Tier == tierOf(118)->Tier && tierOf(109)->Tier == tierOf(108)->Tier + 1 &&
-                      skipped.ArenaSlot == 1 && skipped.OutsideSteps == 5,
+                      skipped.ArenaSlot == 1 && skipped.OutsideSteps == 4,
                   at + "one tier per step; a 3v3 rating item and the offers of no step left out");
         if (test.Tier == 12)
             check(tierOf(108)->Tier == 0 && tierOf(118)->Tier == 1 && tierOf(111)->Tier == 4 &&
@@ -702,5 +811,31 @@ void PvpCatalogue::Selftest(std::function<void(bool, std::string const&)> const&
     check(std::is_sorted(catalogue.begin(), catalogue.end(), [](CatalogueItem const& a, CatalogueItem const& b)
                          { return std::tie(a.Tier, a.Entry) < std::tie(b.Tier, b.Entry); }),
           "sorted by tier and entry");
+
+    std::vector<Offer> vendors = {offer(20, "Medallion of the Horde", 200, 80, INVTYPE_TRINKET, 10000, 0),
+                                  offer(20, "Medallion of the Horde", 200, 80, INVTYPE_TRINKET, 30000, 0),
+                                  offer(1, "Hateful Gladiator's Plate Helm", 200, 80, INVTYPE_HEAD, 45200, 0),
+                                  offer(2, "Savage Gladiator's Girdle", 200, 80, INVTYPE_WAIST, 30000, 0)};
+    vendors[0].Sold = false;
+    vendors[3].Sold = false;
+    SkipCounts unsold;
+    std::vector<CatalogueItem> const sold = BuildCatalogue(vendors, tiers, 80, unsold);
+    check(sold.size() == 2 && sold[1].Entry == 20 && sold[1].Honor == 30000 && unsold.NoVendor == 2,
+          "a cheap vendor that stands nowhere: the item at the price of the one that stands, or not at all");
+
+    // VL23: what a bot below the cap buys
+    std::vector<Offer> low = {offer(30, "Insignia of the Horde", 60, 0, INVTYPE_TRINKET, 2805, 0, 0, 0, false, true),
+                              offer(31, "Advisor's Ring", 23, 18, INVTYPE_FINGER, 100, 0),
+                              offer(31, "Advisor's Ring", 23, 18, INVTYPE_FINGER, 300, 0),
+                              offer(32, "Talisman", 53, 48, INVTYPE_TRINKET, 0, 0, 0, 0, true),
+                              offer(33, "Old Band", 63, 60, INVTYPE_FINGER, 300, 0),
+                              offer(34, "Mount", 40, 40, INVTYPE_NON_EQUIP, 300, 0),
+                              offer(35, "Cape", 43, 38, INVTYPE_CLOAK, 300, 0)};
+    low[6].Sold = false;
+    std::vector<CatalogueItem> const below = BuildBelowCap(low, 60);
+    check(below.size() == 2 && below[0].Entry == 30 && below[0].CcBreak && below[1].Entry == 31 &&
+              below[1].Honor == 100 && below[1].RequiredLevel == 18,
+          "below the cap: the trinket without a level and the ring at its lowest price; nothing at the cap, for items, "
+          "not equippable or sold nowhere");
     SelftestSteps(check);
 }

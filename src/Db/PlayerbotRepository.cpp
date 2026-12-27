@@ -68,7 +68,9 @@ void PlayerbotRepository::Save(PlayerbotAI* botAI)
     SaveValue(trans, guid, "nc", FormatStrategies("nc", botAI->GetStrategies(BOT_STATE_NON_COMBAT)));
     SaveValue(trans, guid, "dead", FormatStrategies("dead", botAI->GetStrategies(BOT_STATE_DEAD)));
 
-    PlayerbotsDatabase.DirectCommitTransaction(trans);
+    // Queued, as in Reset: most callers are chat actions on a map thread, and one worker keeps the two in order. The
+    // read at login is not queued, so a quick relog may read the settings before the last change
+    PlayerbotsDatabase.CommitTransaction(trans);
 }
 
 std::string const PlayerbotRepository::FormatStrategies(std::string const /*type*/, std::vector<std::string> strategies)
@@ -100,7 +102,7 @@ void PlayerbotRepository::Reset(PlayerbotAI* botAI)
             SaveValue(trans, guid, "value", "outfit list>" + data);
     }
 
-    PlayerbotsDatabase.DirectCommitTransaction(trans);
+    PlayerbotsDatabase.CommitTransaction(trans);
 }
 
 void PlayerbotRepository::SaveValue(PlayerbotsDatabaseTransaction trans, uint32 guid, std::string const key,

@@ -12,8 +12,10 @@
 #include "EventLog.h"
 #include "Formations.h"
 #include "GossipDef.h"
+#include "ItemUsageValue.h"
 #include "LastMovementValue.h"
 #include "MovementActions.h"
+#include "NaturalTurn.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "PossibleRpgTargetsValue.h"
@@ -68,7 +70,7 @@ ObjectGuid RpgHelper::guid() { return (ObjectGuid)guidP(); }
 void RpgHelper::setFacingTo(GuidPosition guidPosition)
 {
     if (!Steering::Refuses(botAI, Steering::Raw::Turn))
-        bot->SetFacingTo(guidPosition.getAngleTo(bot) + static_cast<float>(M_PI));
+        botAI->Face(TurnGoal::ToPoint(guidPosition.GetPositionX(), guidPosition.GetPositionY()), TurnSnapSite::Talk);
 }
 
 void RpgHelper::setFacing(GuidPosition guidPosition)
@@ -386,7 +388,9 @@ std::vector<Item*> RpgTradeUsefulAction::CanGiveItems(GuidPosition guidPosition)
             if (bot->GetTradeData() && bot->GetTradeData()->HasItem(item->GetGUID()))
                 continue;
 
-            ItemUsage otherUsage = PAI_VALUE2(ItemUsage, "item usage", item->GetEntry());
+            // The word without the answer: the other bot does not carry this unit
+            ItemUsage const otherUsage =
+                ItemUsageValue::WithoutAnswer(GET_PLAYERBOT_AI(player), std::to_string(item->GetEntry()));
 
             if (std::find(myUsages.begin(), myUsages.end(), otherUsage) == myUsages.end())
                 giveItems.push_back(item);

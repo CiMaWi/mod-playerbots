@@ -15,7 +15,8 @@ class GameObject;
 // A fishing trip (professions plan WR16b, PLAN 3.12; the rules are FishRules.h): the bot walks to a stand point probed
 // at the trip's water (a live pool near the place, else open water), takes its pole in hand, casts, clicks its bobber
 // when a fish bites (the loot pipeline stores the catch) and ends the trip in a fight, at full bags, after its time or
-// when the water gives nothing. Every end of the status gives the weapon back and writes one FishTrip row (EndTrip)
+// when the water gives nothing. Every end of the status gives the weapons back, or leaves them to RetryGear when the
+// core refuses the swap, and writes one FishTrip row (EndTrip)
 class NewRpgDoFishAction : public NewRpgBaseAction
 {
 public:
@@ -29,6 +30,11 @@ public:
                         char const* word);
     // The combat engine took over (PlayerbotAI::ChangeEngineOnCombat): a fishing trip ends with "fight"
     static void OnCombat(PlayerbotAI* botAI);
+    // The bot logs out, before the core's save: a trip ends with "logout"; weapons still due get their last try
+    static void OnLogout(PlayerbotAI* botAI);
+    // The weapons an ended trip could not give back (PlayerbotAI::DoNextAction, while they are pending): tried again
+    // every GEAR_RETRY_MS
+    static void RetryGear(PlayerbotAI* botAI);
     // A fishing trip near its stand keeps the bot on foot (the mount policy, CheckMountStateAction::AskMountPolicy):
     // fishing is not cast mounted, and the mount action remounted the bot after each dismount (WR16b run 3)
     static bool KeepsOnFoot(PlayerbotAI* botAI, Player* bot);
@@ -39,6 +45,7 @@ public:
     // the engine's ticks while the line was out came 4 to 12 s apart (WR16b runs 4 to 6), and most bites got away
     static bool HoldFishChannel(PlayerbotAI* botAI);
     static constexpr uint32 WATCH_TICK_MS = 500;
+    static constexpr uint32 GEAR_RETRY_MS = 2000;  // longer than the core's weapon-change time in a fight (1.5 s)
 
 private:
     // A stand point and the water it faces; false when the place has none (the trip ends)

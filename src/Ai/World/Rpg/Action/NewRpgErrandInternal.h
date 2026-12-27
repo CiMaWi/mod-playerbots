@@ -18,6 +18,7 @@
 class Creature;
 class Player;
 class PlayerbotAI;
+struct PerformanceData;
 
 namespace BankMail
 {
@@ -155,9 +156,13 @@ bool QueuedCraftFindsRoom(PlayerbotAI* botAI, BankMail::CraftOrder const& order)
 // Economy EC15b: the lagging line of the skill path's chosen stretch and its next craft, with what the bags, the bank,
 // the mail, the house within the buy line's ceiling and the nearest supply vendors give for it (CraftLine, the town
 // run's inputs); the supply vendors and, for a station craft, the stations within reach join the stops. Before
-// AddBankMail and AddCraft
+// AddBankMail and AddCraft. Economy ED5a: the line is a part's of the next craft where the bot makes it itself and
+// nothing gives a cast of the next craft (RunCraftOf)
 void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
                   WorldTravel::ErrandSnapshot& snapshot);
+// Logic cost LH25: the PerfMonitor row of a part of the town run while the planner's submit reads it; null for the
+// errand start's own read, which runs the same code, and while the monitor is off
+PerformanceData* SubmitRow(PlayerbotAI* botAI, char const* name);
 // Economy EC42 (EC.12): the town run's part of the trip planner's view as the errand start builds it (AddCraftLine,
 // then the bank and mail part with the run's town), for the planner's errand option at a plan's fill (map thread).
 // The caller sets the rates and the slots. False, and nothing else added, while no line lags

@@ -60,6 +60,7 @@ struct Order
     bool flush{false};
     std::uint32_t sight{0};
     bool sightObject{false};
+    bool forget{false};
     std::uint32_t rememberNode{0};
     std::string remember;
 };
@@ -385,12 +386,22 @@ bool RowWorks(Row const& row)
         return untouched && RidesFree(FREERIDE) && RidesFree(HOLD | FREERIDE) && !RidesFree(0) &&
                !RidesFree(STATES & ~FREERIDE) && !RidesFree(HOLD) && TaxiAllowed(FREERIDE) &&
                OwnFlyingAllowed(FREERIDE) && (FREERIDE & HOLD) == 0 && !EndsStatus(0, FREERIDE);
+    // Only joinwait holds a join up; nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "joinwait")
+        return untouched && JoinHeldUp(JOINWAIT) && JoinHeldUp(HOLD | JOINWAIT) && !JoinHeldUp(0) &&
+               !JoinHeldUp(STATES & ~JOINWAIT) && !JoinHeldUp(HOLD) && !JoinsForced(JOINWAIT) && !(JOINWAIT & HOLD) &&
+               !EndsStatus(0, JOINWAIT);
     // Only straight walks a trip directly at any distance; nothing on the bot changes, the hold never sets it, it ends
     // no status, the rides keep their price
     if (name == "straight")
         return untouched && WalksStraight(STRAIGHT) && WalksStraight(HOLD | STRAIGHT) && !WalksStraight(0) &&
                !WalksStraight(STATES & ~STRAIGHT) && !WalksStraight(HOLD) && !RidesFree(STRAIGHT) &&
                !WalksFree(STRAIGHT) && !(STRAIGHT & HOLD) && !EndsStatus(0, STRAIGHT);
+    // Only objectives forces an outdoor PvP area; nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "objectives")
+        return untouched && ObjectivesForced(OBJECTIVES) && ObjectivesForced(HOLD | OBJECTIVES) &&
+               !ObjectivesForced(0) && !ObjectivesForced(STATES & ~OBJECTIVES) && !ObjectivesForced(HOLD) &&
+               !JoinsForced(OBJECTIVES) && !(OBJECTIVES & HOLD) && !EndsStatus(0, OBJECTIVES);
     // Only freewalk ends a walk leg by a teleport; nothing on the bot changes, the hold never sets it, it ends no
     // status, the rides keep their price
     if (name == "freewalk")
@@ -715,7 +726,7 @@ void TestTable()
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
               "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly, nofar, straight, "
-              "knowsall, knowsnone, simbuffs",
+              "objectives, joinwait, knowsall, knowsnone, simbuffs",
           "names: every row for refusals");
     // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, an isolated bot its crew's
     Check(ReadsOffer(0, 0, 0) && ReadsOffer(HOLD, 0, 0), "offers: a free bot reads an offer with no crew");
@@ -926,6 +937,13 @@ void TestMerge()
     Check(remembering.pending->off == HOLD && remembering.pending->rememberNode == 11990 &&
               remembering.pending->remember == "dry" && remembering.pending->on == NOFIGHT,
           "merge: a release, a memory and a later constraint stay one order");
+    Order forget;
+    forget.forget = true;
+    remembering.Post(std::move(forget));
+    remembering.Post(On(HEARTH));
+    Check(remembering.pending->forget && !remembering.pending->rememberNode,
+          "merge: a forget stays through later orders and drops a memory posted before it (mutant: Merge without "
+          "`forget`)");
     // Planner PN48: a field order posted after a constraint in one take keeps its allowance
     ModelBot field;
     field.Post(Off(HOLD));

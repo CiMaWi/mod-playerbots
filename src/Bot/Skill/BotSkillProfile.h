@@ -8,6 +8,7 @@
 #define _PLAYERBOT_BOTSKILLPROFILE_H
 
 #include <array>
+#include <optional>
 
 #include "BotAttributes.h"
 #include "NaturalReaction.h"
@@ -17,29 +18,34 @@
 // What a bot's hidden skill derives (BotSkill keeps one). Free of game types, so a selftest compiles it.
 struct BotSkillProfile
 {
-    BotAttributeValues attributes = ComputeBotAttributes(BotAttributeParams(), SkillDistributionParams(), 0, 0, 0);
+    BotAttributeValues attributes = ComputeBotAttributes(BotAttributeParams(), 0, 0, 0);
     TacticGateState tacticGate = ComputeTacticGate(TacticGateParams(), {}, 0, 0);
     ReactionState reactionState;
     ReactionTypeState reactionTypes;
     uint32 noticeMissPercent = 0;
 };
 
-// guid: the hashes' guid, the bot's own or a lab copy's template
+// guid: the hashes' guid, the bot's own or a lab copy's template; style: its personality, if it has one
 inline BotSkillProfile ComputeBotSkillProfile(SkillConfig const& skillConfig, BotAttributeParams const& attributeParams,
                                               TacticGateParams const& gateParams,
                                               std::array<TacticSettings, TACTIC_COUNT> const& tactics,
                                               ReactionParams const& reactionParams, uint8 skill, uint8 firstRoll,
-                                              uint64 guid)
+                                              uint64 guid, std::optional<BotStyle> const& style = std::nullopt)
 {
     BotSkillProfile profile;
-    // The attributes from the skill and the guid (BotAttributes.h; with the defaults every ability is the skill).
+    // The attributes from the skill and the guid (BotAttributes.h).
     // DT.14: the learnable ones read the (grown) skill, the fixed ones the first roll (G6b; the skill without growth)
-    SkillDistributionParams const distribution{skillConfig.DistributionUniform, skillConfig.Mean, skillConfig.Sd,
-                                               skillConfig.Min, skillConfig.Max};
-    profile.attributes = ComputeBotAttributes(attributeParams, distribution, skill, firstRoll, guid);
+    profile.attributes = ComputeBotAttributes(attributeParams, skill, firstRoll, guid);
     // The tactic gate from the knowledge, discipline, grit and style attributes (skill 0: full ability)
-    profile.tacticGate =
-        ComputeTacticGate(gateParams, tactics, AttributeGateInputs(attributeParams, profile.attributes, skill), guid);
+    bool const styled = style && skill != 0;
+    if (styled)
+        SetStyle(profile.attributes, *style);
+
+    TacticGateInputs inputs = AttributeGateInputs(attributeParams, profile.attributes, skill);
+    if (styled)
+        inputs.StyleMask = (1u << SKILL_STYLE_TRAIT_COUNT) - 1u;
+
+    profile.tacticGate = ComputeTacticGate(gateParams, tactics, inputs, guid);
     // Speed carries the reaction draw; Focus D4's miss share
     uint8 const speed = profile.attributes.Get(BotAttribute::Speed);
     profile.reactionState = ComputeReactionState(reactionParams, speed, gateParams.CurveExponent);

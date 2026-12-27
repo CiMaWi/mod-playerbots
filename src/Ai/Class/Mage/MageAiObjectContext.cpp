@@ -5,6 +5,7 @@
  */
 
 #include "MageAiObjectContext.h"
+
 #include "GenericMageNonCombatStrategy.h"
 #include "MageActions.h"
 #include "MageArcaneTable.h"
@@ -16,7 +17,6 @@
 #include "Playerbots.h"
 #include "PullStrategy.h"
 #include "SpecTableStrategy.h"
-#include "TacticInterruptTrigger.h"
 
 namespace
 {
@@ -93,9 +93,7 @@ public:
         creators["molten armor"] = &MageTriggerFactoryInternal::molten_armor;
         creators["remove curse"] = &MageTriggerFactoryInternal::remove_curse;
         creators["remove curse on party"] = &MageTriggerFactoryInternal::remove_curse_on_party;
-        creators["tactic interrupt counterspell"] = &MageTriggerFactoryInternal::tactic_interrupt_counterspell;
         creators["no focus magic"] = &MageTriggerFactoryInternal::no_focus_magic;
-        creators["flamestrike nearby"] = &MageTriggerFactoryInternal::flamestrike_nearby;
         creators["icy veins on cd"] = &MageTriggerFactoryInternal::icy_veins_on_cd;
         creators["deep freeze on cd"] = &MageTriggerFactoryInternal::deep_freeze_on_cd;
         creators["mana for ice block"] = &MageTriggerFactoryInternal::mana_for_ice_block;
@@ -114,12 +112,7 @@ private:
     // the non-combat "cure" list's (Strategy/GenericMageNonCombatStrategy.cpp); the tables' Dispel rows own theirs
     static Trigger* remove_curse(PlayerbotAI* botAI) { return new RemoveCurseTrigger(botAI); }
     static Trigger* remove_curse_on_party(PlayerbotAI* botAI) { return new PartyMemberRemoveCurseTrigger(botAI); }
-    static Trigger* tactic_interrupt_counterspell(PlayerbotAI* botAI)
-    {
-        return new TacticInterruptTrigger(botAI, new CounterspellInterruptSpellTrigger(botAI));
-    }
     static Trigger* no_focus_magic(PlayerbotAI* botAI) { return new NoFocusMagicTrigger(botAI); }
-    static Trigger* flamestrike_nearby(PlayerbotAI* botAI) { return new FlamestrikeNearbyTrigger(botAI); }
     static Trigger* icy_veins_on_cd(PlayerbotAI* botAI) { return new IcyVeinsCooldownTrigger(botAI); }
     static Trigger* deep_freeze_on_cd(PlayerbotAI* botAI) { return new DeepFreezeCooldownTrigger(botAI); }
     static Trigger* mana_for_ice_block(PlayerbotAI* botAI) { return new ManaForIceBlockTrigger(botAI); }
@@ -179,6 +172,7 @@ public:
         creators["blast wave"] = &MageAiObjectContextInternal::blast_wave;
         creators["invisibility"] = &MageAiObjectContextInternal::invisibility;
         creators["evocation"] = &MageAiObjectContextInternal::evocation;
+        creators["mana tool"] = &MageAiObjectContextInternal::mana_tool;
         creators["arcane blast"] = &MageAiObjectContextInternal::arcane_blast;
         creators["arcane barrage"] = &MageAiObjectContextInternal::arcane_barrage;
         creators["arcane missiles"] = &MageAiObjectContextInternal::arcane_missiles;
@@ -246,6 +240,7 @@ private:
     static Action* dragons_breath(PlayerbotAI* botAI) { return new CastDragonsBreathAction(botAI); }
     static Action* blast_wave(PlayerbotAI* botAI) { return new CastBlastWaveAction(botAI); }
     static Action* invisibility(PlayerbotAI* botAI) { return new CastInvisibilityAction(botAI); }
+    static Action* mana_tool(PlayerbotAI* botAI) { return new MageManaToolAction(botAI); }
     static Action* evocation(PlayerbotAI* botAI) { return new CastEvocationAction(botAI); }
     static Action* counterspell_on_enemy_healer(PlayerbotAI* botAI) { return new CastCounterspellOnEnemyHealerAction(botAI); }
     static Action* mirror_image(PlayerbotAI* botAI) { return new CastMirrorImageAction(botAI); }

@@ -8,9 +8,11 @@
 
 #include "Awareness.h"
 #include "Battleground.h"
+#include "BotMotion.h"
 #include "ChooseRpgTargetAction.h"
 #include "CombatTarget.h"
 #include "Event.h"
+#include "GrindTargetValue.h"
 #include "KillValues.h"
 #include "LootObjectStack.h"
 #include "NewRpgStrategy.h"
@@ -26,6 +28,7 @@
 #include "ServerFacade.h"
 #include "Steering.h"
 #include "TestConstraints.h"
+#include "WayRoundRules.h"
 #include "WorldLog.h"
 #include "WorldPvp.h"
 
@@ -36,8 +39,7 @@ namespace
 // wait begun before the order held the bot up to 30 s into it)
 bool GrindWaitPoint(PlayerbotAI* botAI, Position& point)
 {
-    NewRpgInfo::DoQuest const* const quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    return !(quest && quest->order) && Awareness::WaitPoint(botAI, point);
+    return !std::holds_alternative<NewRpgInfo::DoQuest>(botAI->rpgInfo.data) && Awareness::WaitPoint(botAI, point);
 }
 }  // namespace
 
@@ -129,12 +131,9 @@ bool DropTargetAction::Execute(Event /*event*/)
     bot->SetTarget(ObjectGuid::Empty);
     bot->SetSelection(ObjectGuid());
     botAI->ChangeEngine(BOT_STATE_NON_COMBAT);
-    if (bot->getClass() == CLASS_HUNTER) // Check for Hunter Class
-    {
-        Spell const* spell = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL); // Get the current spell being cast by the bot
-        if (spell && spell->m_spellInfo->Id == 75) //Check spell is not nullptr before accessing m_spellInfo
-            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL); // Interrupt Auto Shot
-    }
+    // A shot or a wand that repeats on at the dropped target would count as a cast wherever one is asked about
+    if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+        bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
     bot->AttackStop();
 
     // A kill with no enemy left: the bot lets its last swing play out before it turns to the loot (QT39)
@@ -189,14 +188,30 @@ bool AttackAnythingAction::Execute(Event event)
         return true;
     }
 
+    // Awareness-supervised AV8: nothing is attacked while a pull is carried out, and a target to pull never plainly:
+    // the pull begins; too far off for its plan, the bot walks up to within that distance of it, not to its place,
+    // which may lie inside its camp (INTERFACE.md §5); else the next pick asks again
+    if (Steering::Pulls(botAI))
+        return true;
+    Unit* const picked = GetTarget();
+    if (dynamic_cast<GrindTargetValue*>(context->GetValue<Unit*>("grind target"))->Pulls(picked))
+    {
+        if (Steering::BeginPull(botAI, picked->GetGUID().GetRawValue()))
+            return true;
+        float const sight = WayRoundRules::Numbers{}.sightYards;
+        float const yards = bot->GetExactDist(picked);
+        // MoveTo counts between the two edges, the sight between the centres: a large creature would else be left
+        // out of sight
+        return yards > sight && MoveTo(picked, sight - 5.0f - (yards - bot->GetDistance(picked)));
+    }
+
     bool result = AttackAction::Execute(event);
     if (result)
     {
         if (Unit* grindTarget = GetTarget())
         {
             context->GetValue<ObjectGuid>("pull target")->Set(grindTarget->GetGUID());
-            if (!Steering::Refuses(botAI))
-                bot->GetMotionMaster()->Clear();
+            BotMotion::Stop(botAI, *bot, BotMotion::Clearing::Orders);
             // bot->StopMoving();
             // Questing-2 QS25b: `decision target grind <value|plain>`, the creature entry as its value, when grind
             // attacks (not when its value is read): `value` when the kind is worth something to the bot's quests

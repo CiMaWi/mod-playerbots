@@ -89,12 +89,9 @@ void BotStores::Delete(uint32 guid, uint32 account)
     Player::DeleteFromDB(guid, account, true, true);
 }
 
-void BotStores::SweepPlayerbotsRows(std::string const& characterDb, std::string const& botAccountIds)
+void BotStores::SweepPlayerbotsRows(std::string const& characterDb, std::string const& withoutAccounts)
 {
     for (BotRow const& row : BotRows)
         if (row.db == BotRowDb::Playerbots)
-            PlayerbotsDatabase.DirectExecute(
-                Acore::StringFormat("DELETE FROM {} WHERE {} <> 0 AND {} NOT IN (SELECT guid FROM {}.characters WHERE "
-                                    "account NOT IN ({}))",
-                                    row.table, row.column, row.column, characterDb, botAccountIds));
+            PlayerbotsDatabase.DirectExecute(SweepStatement(row, characterDb, withoutAccounts));
 }

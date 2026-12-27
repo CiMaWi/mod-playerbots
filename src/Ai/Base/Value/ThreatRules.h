@@ -22,6 +22,21 @@ namespace ThreatRules
 // What the callers read as "above the tank"
 constexpr std::uint8_t ABOVE_TANK = 100;
 
+// The core's movement generators of a creature that runs from the fight: in fear, or to fetch help
+// (ASSISTANCE_DISTRACT is not one: it stands there). ThreatValues.cpp asserts them against the core's enum
+constexpr std::uint32_t MOTION_FLEEING = 9;
+constexpr std::uint32_t MOTION_ASSISTANCE = 11;
+constexpr std::uint32_t MOTION_TIMED_FLEEING = 13;
+
+constexpr bool Runs(std::uint32_t motion)
+{
+    return motion == MOTION_FLEEING || motion == MOTION_ASSISTANCE || motion == MOTION_TIMED_FLEEING;
+}
+
+// It runs by itself, at low health or for help, and somebody has to stop it. A feared one uses the same movement but
+// is held already: a stun or a slow would be wasted on it, and damage ends the fear
+constexpr bool RunsByItself(std::uint32_t motion, bool feared) { return Runs(motion) && !feared; }
+
 // tankThreat is the highest among living tanks; without one it is below 0
 inline std::uint8_t Percent(float botThreat, float tankThreat, bool hasTank, bool targetInCombat, bool fleeing)
 {
@@ -153,6 +168,14 @@ constexpr ActionHold Classify(spec::TableView const& table, std::string_view act
         hold.byTarget = oneEnemy;
         hold.byAnyEnemy = anyEnemy;
     }
+    return hold;
+}
+
+// An area attack hits more than its target: a held action of the area threat type is held by any attacker's hold
+constexpr ActionHold ByThreat(ActionHold hold, bool areaThreat)
+{
+    if (areaThreat && (hold.byTarget || hold.byAnyEnemy))
+        hold.byAnyEnemy = true;
     return hold;
 }
 

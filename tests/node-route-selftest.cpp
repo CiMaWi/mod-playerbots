@@ -1741,6 +1741,52 @@ void FieldThenHandIn()
           "route: the build that remembers no search gives the same plan from seven searches");
 }
 
+// A use waits for the item the quest's own drop gives (QuestObjective::needs), so the log lists only the drop. The
+// route opens the use once it expects the item, and the hand-in only after the use: wolves, the lever, then the clerk
+void FetchThenUse()
+{
+    constexpr std::uint32_t LEVER = 9100;
+    constexpr std::uint32_t KEY = 9101;
+    Fixed f;
+    Planting& p = f.p;
+    p.Node(1, Mid(0), Mid(0));
+    p.Node(2, Mid(2), Mid(0));
+    p.Node(3, Mid(4), Mid(0));
+    p.Link(1, 2);
+    p.Link(2, 3);
+    p.Spawns(1, WOLF, 8);
+    p.Spawn(2, FieldKind::Object, LEVER);
+    p.Spawn(3, FieldKind::Creature, CLERK);
+    PlantFixed(f, "fetch then use");
+    QuestObjective lever = MakeObjective(ObjectiveKind::Object, LEVER, 1, 0);
+    lever.needs = POI_FIRST_ITEM;
+    QuestObjective key = MakeObjective(ObjectiveKind::Item, KEY, 1, POI_FIRST_ITEM);
+    key.sourceKinds = SourceBit(SourceKind::Corpse);
+    QuestRecord quest = MakeQuest(95, 1000, {lever, key});
+    quest.enders = {0};
+    f.index = FixedIndex({quest});
+    f.index.places.push_back(PlaceAt(CLERK, MAP_A, Mid(4), Mid(0)));
+    SourceGather gather;
+    LootRow drop;
+    drop.lootId = WOLF;
+    drop.item = KEY;
+    drop.chance = 100.0f;
+    drop.questRequired = true;
+    gather.tables[static_cast<std::size_t>(SourceKind::Corpse)].push_back(drop);
+    gather.owners.push_back({SourceKind::Corpse, WOLF, WOLF});
+    gather.spawns.push_back({WOLF, false, MAP_A, Mid(0), Mid(0), 0.0f});
+    f.index.sources = SourceTable::Build(std::move(gather));
+    f.ask = RouteAsk(p.PlaceOf(1));
+    Dialled(f);
+    std::vector<QuestSlot> const log = {{95, 0, {}}};
+    f.needs = Needs(f.index, log, 0, f.ask.pricing, 1);
+    Check(f.needs.size() == 1 && f.needs[0].objective == 1, "fetch: the log lists the drop alone");
+    NodeRoute::Plan const plan = RouteOf(f);
+    Check(plan.stops.size() == 3 && Expects(plan.stops[0].order, 95, 1) && Expects(plan.stops[1].order, 95, 0) &&
+              Expects(plan.stops[2].order, 95, HAND_IN),
+          "fetch: the drop, then the use it opens, then the hand-in: " + RouteText(plan));
+}
+
 // Questing-3 QT25 (QT.11): a failed order's node A is remembered, and nothing around it. Node A holds wolves and the
 // ender of a ready quest, node B 60 yd from A (in A's own square) the same wolves, the bot 170 yd from A on the side
 // away from B. Without a memory A is the first stop. A dry: B is the first stop and A gives the hand-in alone; danger
@@ -2542,6 +2588,26 @@ void TieWorld(Fixed& f, float near2, float far3, bool handIn, float ratio, bool 
     f.needs[1].worthPerCredit *= ratio * ValueAt(f, 2) / ValueAt(f, 3);
 }
 
+// Planner-7 PX9: the nodes' areas as the live index gives them (NodeZones): each planted spawn a quest place in its
+// node's area
+constexpr std::uint32_t OWN_AREA = 9;
+constexpr std::uint32_t OTHER_AREA = 87;
+constexpr std::uint32_t MINE_AREA = 57;  // planner-9 PR7: the map's area inside OWN_AREA, no node's vote
+NodeZones AreasOf(Fixed const& f, std::vector<std::pair<std::uint32_t, std::uint32_t>> const& areaOfNode)
+{
+    QuestIndex index;
+    for (NodeTargetRow const& row : f.p.rows)
+        for (auto const& [node, area] : areaOfNode)
+            if (row.node == node)
+            {
+                QuestPlace place;
+                place.spawn = f.p.spawns[row.key - 1].guid;
+                place.areaId = area;
+                index.places.push_back(place);
+            }
+    return NodeZones::Build(f.world.graph, *f.world.targets, index);
+}
+
 std::string TieText(NodeRoute::Plan const& plan)
 {
     return "tie " + std::string(NodeRoute::TIE_WORDS[static_cast<std::size_t>(plan.tie)]) + ": " + RouteText(plan);
@@ -2553,6 +2619,7 @@ std::vector<NodeRoute::Plan> WholeRoutes(World const& world, QuestIndex const& i
                                          std::vector<UnderWay>* stops = nullptr,
                                          std::vector<NodeRoute::TieKey>* keys = nullptr);
 float Earned(NodeRoute::Plan const& plan, float minutes);
+std::uint32_t FirstNode(NodeRoute::Plan const& plan);
 
 // The tie's keys in their order, each against a richer node within the margin: work at hand (the wolves 100 yd off,
 // the boars 400 yd), the yellow hand-in (the clerk 400 yd off against the boars at 300 yd: before the shorter walk),
@@ -2579,6 +2646,8 @@ void TieKeys()
         bool begun{false};           // questing-4 QU39: node 3's quest has credits
         std::uint32_t serviceAt{0};  // questing-4 QU50 (QU.38): the node a wanted need's service stands beside; 0: none
         bool field3{false};          // planner PN3: the service stands 20 yd from node 3, which stays a field
+        std::uint32_t ownAt{0};      // planner-7 PX9: the node in OWN_AREA, the other in OTHER_AREA; 0: no areas
+        std::uint32_t botArea{OWN_AREA};
     };
     float const within = 1.1f;
     UnderWay const toWolves{QuestOrderWord::Field, 2};
@@ -2699,6 +2768,55 @@ void TieKeys()
                   false,
                   3,
                   true},
+             // Planner-7 PX9 (PX.4): mutant, the figure after the needed service in TieBefore: the second is red
+             Case{.what = "own area before a yellow hand-in",
+                  .near2 = 400.0f,
+                  .far3 = 300.0f,
+                  .handIn = true,
+                  .ratio = 1.0f / within,
+                  .margin = NodeRoute::TIE_MARGIN,
+                  .first = 3,
+                  .word = NodeRoute::TieWord::OwnArea,
+                  .ownAt = 3},
+             Case{.what = "own area before a service",
+                  .near2 = 400.0f,
+                  .far3 = 300.0f,
+                  .handIn = true,
+                  .ratio = 1.0f / within,
+                  .margin = NodeRoute::TIE_MARGIN,
+                  .first = 3,
+                  .word = NodeRoute::TieWord::OwnArea,
+                  .serviceAt = 2,
+                  .ownAt = 3},
+             Case{.what = "a begun quest before the own area",
+                  .near2 = 400.0f,
+                  .far3 = 300.0f,
+                  .handIn = true,
+                  .ratio = 1.0f / within,
+                  .margin = NodeRoute::TIE_MARGIN,
+                  .first = 3,
+                  .word = NodeRoute::TieWord::Begun,
+                  .begun = true,
+                  .ownAt = 2},
+             Case{.what = "own area 21 % worse",
+                  .near2 = 400.0f,
+                  .far3 = 300.0f,
+                  .handIn = true,
+                  .ratio = 0.79f,
+                  .margin = NodeRoute::TIE_MARGIN,
+                  .first = 2,
+                  .word = NodeRoute::TieWord::None,
+                  .ownAt = 3},
+             Case{.what = "a bot whose area is not known gets no key",
+                  .near2 = 400.0f,
+                  .far3 = 300.0f,
+                  .handIn = true,
+                  .ratio = 1.0f / within,
+                  .margin = NodeRoute::TIE_MARGIN,
+                  .first = 2,
+                  .word = NodeRoute::TieWord::None,
+                  .ownAt = 3,
+                  .botArea = 0},
          })
     {
         Fixed f;
@@ -2717,6 +2835,13 @@ void TieKeys()
             services.push_back(
                 {WorldTravel::ErrandKind::Sell, {at.map, at.x + (c.field3 ? 20.0f : 10.0f), at.y, at.z}});
             f.ask.services = services;
+        }
+        NodeZones const areas =
+            AreasOf(f, {{2, c.ownAt == 2 ? OWN_AREA : OTHER_AREA}, {3, c.ownAt == 3 ? OWN_AREA : OTHER_AREA}});
+        if (c.ownAt)
+        {
+            f.ask.area = c.botArea;
+            f.ask.areas = &areas;
         }
         std::string const what = std::string("route: the tie, ") + c.what + ": ";
         Check(Near(ValueAt(f, 3), c.ratio * ValueAt(f, 2)),
@@ -2737,6 +2862,8 @@ void TieKeys()
                   listed.front().node == c.first && listed.front().taken,
               what + "the first stop is node " + std::to_string(c.first) + ", listed first, " +
                   NodeRoute::TIE_WORDS[static_cast<std::size_t>(c.word)] + ": " + TieText(plan));
+        // Planner-8 PQ7: the plan says whether its first stop is work in the bot's own area
+        Check(plan.ownArea == (c.ownAt && c.botArea && c.first == c.ownAt), what + "ownArea of the first stop");
     }
 
     // The whole routes: node 3's route has earned more when node 2's ends, within the margin; work at hand takes node
@@ -2783,6 +2910,110 @@ void TieKeys()
           "route: of the whole routes within the margin the one begun at the stop under way is taken, the longer walk "
           "and the smaller figure (mutant: no key in TieBefore): " +
               TieText(plain) + " / " + TieText(keptOn));
+}
+
+// Planner-7 PX9 (PX.4): the two plans with which a new character left the start valley (area 9) with its class letter,
+// by the walks in seconds and the values the replay of quest-objectives/letter printed (2026-12-24). Mutant of both:
+// the figure after the needed service in TieBefore leaves the second red
+void OwnAreaPlans()
+{
+    struct Visit
+    {
+        std::uint32_t node;
+        std::uint32_t quest;
+        NeedKind kind;
+        float walkSeconds;
+        float value;
+        std::uint32_t area;
+    };
+    auto const plant = [](Fixed& f, std::vector<Visit> const& visits, bool field)
+    {
+        std::vector<QuestRecord> quests;
+        f.p.Node(1, 0.0f, 0.0f);
+        for (Visit const& visit : visits)  // the other area lies the other way
+        {
+            f.p.Node(visit.node, visit.walkSeconds * RUN_SPEED * (visit.area == OWN_AREA ? 1.0f : -1.0f), 0.0f);
+            f.p.Link(1, visit.node);
+            f.p.Spawn(visit.node, FieldKind::Creature, visit.quest);  // the NPC's entry: its quest's id
+            quests.push_back(MakeQuest(visit.quest, 100, {}));
+            f.needs.push_back(VisitNeed(visit.quest, visit.kind, visit.quest, 10.0f));
+        }
+        if (field)
+        {
+            f.p.Node(9, 700.0f, 0.0f);
+            for (Visit const& visit : visits)
+                f.p.Link(visit.node, 9);
+            f.p.Spawns(9, BOAR, 8);
+            quests.push_back(MakeQuest(102, 100, {}));
+            f.needs.push_back(KillNeed(102, BOAR, 8, 10.0f));
+        }
+        PlantFixed(f, "the own area's plans");
+        std::sort(quests.begin(), quests.end(),
+                  [](QuestRecord const& a, QuestRecord const& b) { return a.id < b.id; });  // as the index finds them
+        f.index = FixedIndex(quests);
+        for (Visit const& visit : visits)
+            PlaceVisit(f, visit.quest, visit.kind, visit.quest, f.p.PlaceOf(visit.node));
+        f.ask = RouteAsk(f.p.PlaceOf(1));
+        for (std::size_t i = 0; i < visits.size(); ++i)
+            f.needs[i].worthPerCredit *= visits[i].value / ValueAt(f, visits[i].node);
+        if (field)
+            f.needs.back().worthPerCredit *= 0.5f / ValueAt(f, 9);
+        f.ask.area = OWN_AREA;
+    };
+
+    // The take of quest 2158 is the nearest stop; the two hand-ins in the valley earn more within the margin, and every
+    // route goes on to all of them. The walk decided
+    {
+        Fixed f;
+        plant(f,
+              {{2, 2158, NeedKind::Take, 23.69f, 0.547f, OWN_AREA},
+               {3, 3102, NeedKind::HandIn, 25.24f, 0.806f, OWN_AREA},
+               {4, 3903, NeedKind::HandIn, 32.52f, 0.786f, OWN_AREA}},
+              true);
+        NodeRoute::Plan const before = RouteOf(f);
+        NodeZones const areas = AreasOf(f, {{2, OWN_AREA}, {3, OWN_AREA}, {4, OWN_AREA}, {9, OTHER_AREA}});
+        f.ask.areas = &areas;
+        NodeRoute::Plan const plan = RouteOf(f);
+        Check(FirstNode(before) == 2 && before.tie == NodeRoute::TieWord::Walk,
+              "route: without areas the take is first, the shorter walk: " + TieText(before));
+        Check(FirstNode(plan) == 3, "route: a hand-in in the own area is before a nearer take there: " + TieText(plan));
+
+        // planner-9 PR7: in a mine the map answers another area than the nodes' votes; the start node's counts
+        f.ask.area = MINE_AREA;
+        GoalRoute::SetOwnArea(f.ask, f.world.graph);
+        NodeRoute::Plan const mine = RouteOf(f);
+        Check(f.ask.area == OWN_AREA && FirstNode(mine) == 3,
+              "route: at a mine's node the work there is in the own area: " + TieText(mine));
+        NodeRoute::Ask next = RouteAsk(f.p.PlaceOf(9));
+        next.areas = &areas;
+        next.area = MINE_AREA;
+        GoalRoute::SetOwnArea(next, f.world.graph);
+        Check(next.area == OTHER_AREA, "route: a bot in the next area has that node's area as its own");
+    }
+    // With 2158 taken its hand-in and a wanted service stand outside the valley at three nodes, enough to fill the
+    // first stops compared (FIRST_STOPS); the valley's hand-ins earn more. The needed service decided
+    {
+        Fixed f;
+        plant(f,
+              {{2, 3102, NeedKind::HandIn, 49.92f, 0.743f, OWN_AREA},
+               {3, 3903, NeedKind::HandIn, 57.29f, 0.727f, OWN_AREA},
+               {4, 2158, NeedKind::HandIn, 70.88f, 0.674f, OTHER_AREA},
+               {5, 60, NeedKind::HandIn, 73.02f, 0.660f, OTHER_AREA},
+               {6, 61, NeedKind::HandIn, 73.21f, 0.658f, OTHER_AREA}},
+              false);
+        std::vector<WorldTravel::WantedService> const services{
+            {WorldTravel::ErrandKind::Sell, {MAP_A, -72.0f * RUN_SPEED, 0.0f, 0.0f}}};
+        f.ask.services = services;
+        f.ask.maxStops = 1;
+        NodeRoute::Plan const before = RouteOf(f);
+        NodeZones const areas =
+            AreasOf(f, {{2, OWN_AREA}, {3, OWN_AREA}, {4, OTHER_AREA}, {5, OTHER_AREA}, {6, OTHER_AREA}});
+        f.ask.areas = &areas;
+        NodeRoute::Plan const plan = RouteOf(f);
+        Check(FirstNode(before) >= 4, "route: without areas a stop at a wanted service is first: " + TieText(before));
+        Check(FirstNode(plan) == 2,
+              "route: a hand-in in the own area is before one at a wanted service outside it: " + TieText(plan));
+    }
 }
 
 // Groups-guilds WS17b (WS.48): the group's held stop is the first stop while a choice lists its node, with no tie:
@@ -3073,7 +3304,7 @@ void SeenEmptyNeighbours()
 
     auto const first = [&f](GoalApply::BotGoals const& goals)
     {
-        NodeMemory const memory = GoalApply::RememberedNodes(goals, {}, HELD_MS, 600000);
+        NodeMemory const memory = GoalApply::RememberedNodes(goals, 0, HELD_MS, HELD_MS);
         NodeRoute::Ask ask = f.ask;
         ask.emptiedNodes = memory.emptied;
         NodeRoute::Plan const plan = RouteOf(f.world, f.index, f.needs, ask);
@@ -5005,6 +5236,78 @@ void DrawSplits()
     }
 }
 
+// Planner-8 PQ11: while the first stop is own-area work, the draw takes only own-area work: a kill of the boars worth
+// 0.8 of the wolves (inside the draw's margin) outside the bot's area never replaces them, for any guid. Where the
+// boars are in the bot's area too, or neither field is, the draw moves the bot as before
+void DrawStaysInArea()
+{
+    std::uint64_t boars = 0;
+    for (std::uint64_t guid = DRAW_FIRST_GUID; guid < 1000 && !boars; ++guid)
+        if (!NodeRoute::InDrawControl(guid) && NodeRoute::DrawOf(guid, 102) > NodeRoute::DrawOf(guid, 101))
+            boars = guid;
+    Check(boars != 0, "draw: a drawing guid draws the boars");
+    Fixed f;
+    f.p.Node(1, 0.0f, 0.0f);
+    f.p.Node(2, -300.0f, 0.0f);
+    f.p.Node(3, 300.0f, 0.0f);
+    f.p.Link(1, 2);
+    f.p.Link(1, 3);
+    f.p.Spawns(2, WOLF, 8);
+    f.p.Spawns(3, BOAR, 8);
+    std::uint32_t const mark = f.p.Spawn(1, FieldKind::Object, DRAW_MARK);
+    PlantFixed(f, "the draw's areas");
+    f.index = FixedIndex({MakeQuest(101, 100, {}), MakeQuest(102, 100, {})});
+    f.needs = {KillNeed(101, WOLF, 8, 10.0f), KillNeed(102, BOAR, 8, 8.0f)};
+    f.ask = RouteAsk(f.p.PlaceOf(1));
+    QuestIndex zoneIndex;
+    QuestPlace place;
+    place.isObject = true;
+    place.spawn = mark;
+    place.zoneId = 10;
+    zoneIndex.places.push_back(place);
+    NodeZones const zones = NodeZones::Build(f.world.graph, *f.world.targets, zoneIndex);
+    Check(Near(ValueAt(f, 3), 0.8f * ValueAt(f, 2)), "draw: the boars are worth 0.8 of the wolves");
+    struct
+    {
+        std::uint32_t wolves;
+        std::uint32_t boars;
+        bool stays;
+        char const* what;
+    } const cases[] = {{OWN_AREA, OTHER_AREA, true, "the wolves in the bot's area"},
+                       {OWN_AREA, OWN_AREA, false, "both fields in the bot's area"},
+                       {OTHER_AREA, OTHER_AREA, false, "no field in the bot's area"}};
+    for (auto const& c : cases)
+    {
+        NodeZones const areas = AreasOf(f, {{2, c.wolves}, {3, c.boars}});
+        NodeRoute::Ask ask = f.ask;
+        ask.area = OWN_AREA;
+        ask.areas = &areas;
+        auto const drawn = [&f, &zones, &ask](std::uint64_t guid)
+        {
+            NodeRoute::Draw const draw{guid, 10, &zones};
+            NodeRoute::Ask with = ask;
+            with.draw = &draw;
+            return RouteOf(f.world, f.index, f.needs, with);
+        };
+        std::string const what = std::string("draw: ") + c.what + ": ";
+        NodeRoute::Plan const plain = RouteOf(f.world, f.index, f.needs, ask);
+        Check(FirstNode(plain) == 2, what + "without a draw the wolves are the first stop: " + TieText(plain));
+        if (c.stays)
+        {
+            std::uint64_t moved = 0;
+            for (std::uint64_t guid = 1; guid < 1000; ++guid)
+                moved += FirstNode(drawn(guid)) != 2;
+            Check(moved == 0, what + "no guid is drawn away: " + std::to_string(moved) + " moved");
+        }
+        else
+        {
+            NodeRoute::Plan const toBoars = drawn(boars);
+            Check(FirstNode(toBoars) == 3 && toBoars.tie == NodeRoute::TieWord::Draw,
+                  what + "the draw moves to the boars: " + TieText(toBoars));
+        }
+    }
+}
+
 // The generated routes' worlds by their zones: map B zone 3, map A zone 1 west of x 0 and zone 2 east of it, by the
 // spawns the nodes hold (NodeZones); the bot's by its point
 std::uint32_t ZoneRule(std::uint32_t map, float x) { return map == MAP_B ? 3 : x < 0.0f ? 1 : 2; }
@@ -5350,6 +5653,10 @@ void GoalRouteTakes()
               TakesOf(Goals::PlanGoals(TakeFixture::Answered(bot, context), context, asideTake, build).route, 91) == 1,
           "goals: a set-aside quest gives no field or hand-in stop, and a set-aside list leaves the takes alone "
           "(mutant: the set-aside joins givenUpQuests)");
+    Goals::Situation goneGiver = situation;
+    goneGiver.awayQuests = {91};
+    Check(TakesOf(Goals::PlanGoals(TakeFixture::Answered(bot, context), context, goneGiver, build).route, 91) == 0,
+          "goals: no take of a quest whose giver is gone, until its respawn (mutant: the takes read givenUpQuests)");
     // No rule for room (questing WQ40, WQ.46 item 1): a log of 25 or of 60 quests takes as the bot's own
     std::size_t const own =
         TakesOf(Goals::PlanGoals(TakeFixture::Answered(bot, context), context, situation, build).route, 91);
@@ -5542,8 +5849,7 @@ void GoalWantedServices()
         situation.trainingWanted = true;
         Goals::Ranked const ranked = Goals::Rank(GoalBot(4, 0, at, {}), situation);
         for (Goals::Option const& option : ranked.options)
-            if (option.kind == Goals::GoalKind::Errand && option.reason == Goals::TRAINING_REASON &&
-                option.trainerEntry == TRAINER)
+            if (option.kind == Goals::GoalKind::Errand && option.reason == "training" && option.trainerEntry == TRAINER)
                 return true;
         return false;
     };
@@ -5570,7 +5876,7 @@ void GoalWantedServices()
     Goals::Ranked const ranked = Goals::Rank(GoalBot(4, 0, npc, {}), atEnd);
     bool const pickedUp =
         std::any_of(ranked.options.begin(), ranked.options.end(), [](Goals::Option const& option)
-                    { return option.kind == Goals::GoalKind::Errand && option.reason == Goals::TRAINING_REASON; });
+                    { return option.kind == Goals::GoalKind::Errand && option.reason == "training"; });
     Check(first(served) == 3 && served.tie == needWord && served.tieService &&
               std::abs(served.tieServiceYards - 25.0f) < 0.2f && pickedUp,
           "goals (PN3): a trainer 25 yd from the ender, 65 yd from its node's point, makes the hand-in the first stop, "
@@ -5671,6 +5977,135 @@ void GoalSickVisits()
           "sick visits: a delivery the safe clerk gives and ends is taken and handed in at the clerk's node (mutant: "
           "the takes open nothing on a sick route): " +
               GoalText(delivery, {}));
+}
+
+// CN.74: the route of a bot told to do one quest (Situation::onlyQuest), over logs that hold it beside others. The
+// invariant: no order of it names another quest, whatever the log, the givers in reach and the depth
+void GoalOnlyQuest()
+{
+    Fixed f;
+    f.p.Spawns(3, BOAR, 6);
+    HandInOrTake(f);
+    QuestGather gather;
+    gather.quests = {MakeQuest(90, 100, {MakeObjective(ObjectiveKind::Kill, WOLF, 2, 0)}),
+                     MakeQuest(91, 800, {MakeObjective(ObjectiveKind::Kill, BOAR, 6, 0)}),
+                     MakeQuest(92, 900, {MakeObjective(ObjectiveKind::Kill, BOAR, 4, 0)}),
+                     MakeQuest(94, 900, {MakeObjective(ObjectiveKind::Kill, BOAR, 5, 0)})};
+    gather.places = {PlaceAt(ENDER, MAP_A, Mid(3), Mid(0)), PlaceAt(CLERK, MAP_A, Mid(-3), Mid(0))};
+    gather.relations = {
+        {90, ENDER, false, true}, {91, CLERK, false, false}, {92, CLERK, false, true}, {94, CLERK, false, true}};
+    f.index = QuestIndex::Build(gather);
+    RouteContext context;
+    context.quests = &f.index;
+    NodeTargets const targets = TargetsOf(f.p, f.p.rows, f.p.spawns);
+    Snapshot const bot = TakeFixture::Answered(
+        GoalBot(10, 0, f.p.PlaceOf(1), {{90, QuestPlan::SLOT_COMPLETE, {2, 0, 0, 0}}, {92, 0, {}}, {94, 0, {}}}),
+        context);
+    GoalRoute::Depth deep;
+    deep.farPlaces = 4;
+    auto const build = [&](Goals::Situation const& situation)
+    {
+        return GoalRoute::Build(f.world.graph, targets, NodeSearch(f.world.graph, bot.route, {}), bot, context,
+                                situation, {}, nullptr, deep);
+    };
+    auto const works = [&](Goals::Situation const& situation, std::uint32_t quest)
+    { return GoalRoute::WorksOnlyQuest(f.world.graph, targets, bot, context, situation, quest); };
+    // The quests a route names, in orders, trips, gaps and offers
+    auto const names = [](Goals::RoutePlan const& route)
+    {
+        std::vector<std::uint32_t> found;
+        auto const add = [&found](Goals::RoutePlan const& plan)
+        {
+            for (QuestOrder const& order : plan.orders)
+                for (QuestOrderNeed const& need : order.expected)
+                    found.push_back(need.quest);
+            for (QuestOrderNeed const& need : plan.unreached)
+                found.push_back(need.quest);
+        };
+        add(route);
+        for (Goals::RoutePlan const& moved : route.farRoutes)
+            add(moved);
+        for (Goals::EliteOffer const& offer : route.eliteOffers)
+            found.push_back(offer.quest);
+        std::sort(found.begin(), found.end());
+        found.erase(std::unique(found.begin(), found.end()), found.end());
+        return found;
+    };
+    using Quests = std::vector<std::uint32_t>;
+    Goals::RoutePlan const all = build({});
+    Check(names(all).size() > 2 && std::ranges::count(names(all), 91u) == 1,
+          "only quest: the bot's own route names several quests and a take: " + GoalText(all, {}));
+    for (std::uint32_t const quest : {90u, 92u, 94u})
+    {
+        Goals::Situation only;
+        only.onlyQuest = quest;
+        Goals::RoutePlan const route = build(only);
+        Check(!route.orders.empty() && names(route) == Quests{quest} && route.farRoutes.empty() && works({}, quest) &&
+                  route.yellowTakes == all.yellowTakes,
+              "only quest: a route of quest " + std::to_string(quest) +
+                  " names no other (mutants: the needs, the takes not filtered): " + GoalText(route, {}));
+        bool const ready = quest == 90;
+        Check((route.orders.front().word == QuestOrderWord::HandIn) == ready,
+              "only quest: a ready quest is one hand-in, an open one begins with its field");
+        for (int refusal = 0; refusal < 3; ++refusal)
+        {
+            Goals::Situation shut = only;
+            (refusal == 0 ? shut.givenUpQuests : refusal == 1 ? shut.setAsideQuests : shut.awayQuests) = {quest};
+            Check(build(shut).orders.empty() && !works(shut, quest),
+                  "only quest: one given up, set aside or away has no route, and the order is refused");
+        }
+    }
+    Goals::Situation untaken;
+    untaken.onlyQuest = 91;
+    Check(build(untaken).orders.empty() && !works({}, 91),
+          "only quest: a quest not in the log is not taken for it (mutant: its take stays)");
+    Snapshot apart = bot;
+    apart.position.map = MAP_A + 100;
+    Check(!GoalRoute::WorksOnlyQuest(f.world.graph, targets, apart, context, {}, 92),
+          "only quest: work on another map only is refused (mutant: any node will do)");
+    // 90 is complete, 92 open; both of level 10, so grey at 80: the route goes to neither
+    for (QuestRecord& quest : gather.quests)
+        quest.level = 10;
+    QuestIndex const levelled = QuestIndex::Build(gather);
+    context.quests = &levelled;
+    Snapshot grown = bot;
+    grown.level = 80;
+    for (std::uint32_t const quest : {90u, 92u})
+    {
+        Goals::Situation only;
+        only.onlyQuest = quest;
+        Check(GoalRoute::Build(f.world.graph, targets, NodeSearch(f.world.graph, grown.route, {}), grown, context, only,
+                               {}, nullptr, deep)
+                      .orders.empty() &&
+                  !GoalRoute::WorksOnlyQuest(f.world.graph, targets, grown, context, only, quest),
+              "only quest: a grey quest has no route, and the order is refused (mutant: any need will do)");
+        Check(GoalRoute::WorksOnlyQuest(f.world.graph, targets, bot, context, only, quest),
+              "only quest: the same quest is worked at its own level");
+    }
+    context.quests = &f.index;
+
+    // CN.79: a listed quest is worked only for a test's order of it
+    for (QuestRecord& quest : gather.quests)
+        if (quest.id == 92)
+            quest.impossible = "listed";
+    QuestIndex const shut = QuestIndex::Build(gather);
+    context.quests = &shut;
+    Goals::Situation listed;
+    listed.onlyQuest = 92;
+    bool const refused = !works(listed, 92) && build(listed).orders.empty();
+    listed.triedQuest = 92;
+    Check(refused && works(listed, 92) && !build(listed).orders.empty(),
+          "only quest: a listed quest is refused, and worked for a test's order (mutant: the list passed over)");
+    context.quests = &f.index;
+
+    // CN.78: a group's plan is no route of one quest
+    Goals::Situation shared;
+    shared.route = &all;
+    Goals::GoalPlan const group = Goals::PlanGoals(bot, context, shared);
+    shared.onlyQuest = 92;
+    Goals::GoalPlan const pinned = Goals::PlanGoals(bot, context, shared);
+    Check(!group.route.orders.empty() && !group.onlyQuest && pinned.route.orders.empty() && pinned.onlyQuest == 92,
+          "only quest: under a group's plan the goal has no route, so it ends (mutant: the share's orders)");
 }
 
 // Questing-4 QU39 (QU.32), the goals' half of TakeAtItsNode: an empty log (a new bot) and a quest whose boars stand at
@@ -6609,6 +7044,7 @@ int main(int argc, char** argv)
     PlacesAndTakes();
     GeneratedWorlds(seed);
     FieldThenHandIn();
+    FetchThenUse();
     RememberedNodes();
     Empty();
     HandInHere();
@@ -6624,6 +7060,7 @@ int main(int argc, char** argv)
     MemberTakenOnce();
     TieByNode();
     TieKeys();
+    OwnAreaPlans();
     HeldFirst();
     ServiceHandIns();
     FailedSearch();
@@ -6636,6 +7073,7 @@ int main(int argc, char** argv)
     TestOrderNode();
     GeneratedRoutes(seed);
     DrawSplits();
+    DrawStaysInArea();
     HearthWalks();
     GeneratedDraws(seed);
     GoalRouteTakes();
@@ -6643,6 +7081,7 @@ int main(int argc, char** argv)
     GoalUnderWay();
     GoalWantedServices();
     GoalSickVisits();
+    GoalOnlyQuest();
     GoalTakeAtItsNode();
     FarPlaces();
     FarPickOf();

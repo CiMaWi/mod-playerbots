@@ -42,7 +42,7 @@ using namespace PetRules;
 // The oracle: each refusing fact as a list, written apart from Orders
 bool OrderOracle(OrderFacts const& f)
 {
-    std::array<bool, 9> const refuses = {
+    std::array<bool, 11> const refuses = {
         !f.botAttacksTarget,
         f.petOnTarget,
         f.passive,
@@ -52,6 +52,8 @@ bool OrderOracle(OrderFacts const& f)
         f.targetHeld,
         f.dungeonOutOfCombat,
         f.weakUntouched,
+        f.holdPending,
+        f.pullWaits,
     };
     for (bool const r : refuses)
         if (r)
@@ -72,6 +74,8 @@ OrderFacts FromBits(unsigned bits)
     f.targetHeld = bits & 128;
     f.dungeonOutOfCombat = bits & 256;
     f.weakUntouched = bits & 512;
+    f.holdPending = bits & 1024;
+    f.pullWaits = bits & 2048;
     return f;
 }
 
@@ -109,6 +113,8 @@ std::vector<OrderCase> OrderCases()
     with(
         "a weak creature no player has damaged (the bot's hit comes first): none",
         [](OrderFacts& f) { f.weakUntouched = true; }, false);
+    with("the bot holds a neighbour first: none", [](OrderFacts& f) { f.holdPending = true; }, false);
+    with("the pulled target still near its group: none", [](OrderFacts& f) { f.pullWaits = true; }, false);
     return cases;
 }
 
@@ -119,7 +125,7 @@ void Orders()
         Check(PetRules::Orders(c.facts) == c.orders, c.name);
 
     int wrong = 0;
-    for (unsigned bits = 0; bits < 1024; ++bits)
+    for (unsigned bits = 0; bits < 4096; ++bits)
         if (PetRules::Orders(FromBits(bits)) != OrderOracle(FromBits(bits)))
             ++wrong;
     Check(wrong == 0, "the order over its whole grid against the oracle");
@@ -144,6 +150,7 @@ void Orders()
     Check(refused(without([](OrderFacts& f) { f.stay = false; })), "mutant refused: stay ignored");
     Check(refused(without([](OrderFacts& f) { f.passive = false; })), "mutant refused: passive ignored");
     Check(refused(without([](OrderFacts& f) { f.returning = false; })), "mutant refused: a follow on its way ignored");
+    Check(refused(without([](OrderFacts& f) { f.pullWaits = false; })), "mutant refused: the pull's wait ignored");
     Check(!refused(OrderOracle), "the oracle itself is not refused");
     Check(refused(
               [](OrderFacts const& f)
@@ -162,6 +169,7 @@ void Orders()
           "mutant refused: the dungeon clause dropped");
     Check(refused(without([](OrderFacts& f) { f.weakUntouched = false; })),
           "mutant refused: a weak creature no player has damaged ordered");
+    Check(refused(without([](OrderFacts& f) { f.holdPending = false; })), "mutant refused: a hold to come ignored");
     Check(PetRules::Weak(42.0f, 14.0f) && !PetRules::Weak(43.0f, 14.0f) && !PetRules::Weak(955.0f, 40.0f),
           "weak: three of the pet's swings kill it, an equal creature is not");
 }

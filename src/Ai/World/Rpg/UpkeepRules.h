@@ -203,6 +203,18 @@ constexpr bool RestGoesOn(bool resting, float health, float mana, bool dead, flo
     return !RestFull(health, mana) && (resting || health < lowHealth || (mana >= 0.0f && mana < lowMana));
 }
 
+// CN24h (CN.65): a bot that broke off twice at one camp heals first: from any health to full health, then it goes back.
+// It ends at full health, or once the bot has no order of its own to go back to (`over`: RestToFullAction::
+// HealFirstOver); mana is the rest to full's own matter (RestGoesOn)
+constexpr bool HealFirstGoesOn(bool healFirst, float health, bool over)
+{
+    return healFirst && !over && health < REST_FULL_PERCENT;
+}
+
+// CN24h: a rest with no meal gives the tick up, so the bot walks on; a bot that heals first sits until its health came
+// back by itself. Under water it does not sit: its breath runs out
+constexpr bool RestWaitsUnfed(bool healsFirst, bool underWater) { return healsFirst && !underWater; }
+
 // While it rests a bot takes a new piece only once that kind's meal has ended, and sits while a meal of a pool it
 // still fills runs: every hold ends with its meal, every new piece uses up an item, so every rest ends
 constexpr bool MealHolds(bool needHealth, bool needMana, bool eating, bool drinking)
@@ -218,6 +230,31 @@ constexpr bool CastKeepsMeal(bool seated, bool mealRuns, bool inCombat, bool hea
                              float criticalPct)
 {
     return seated && mealRuns && !inCombat && !(healsOther && targetHealthPct < criticalPct);
+}
+
+// KE5a: a ready mana tool goes before a drink, once the missing mana is at least what the tool gives: not under the
+// food cheat (it stops the cast) and, for a tool a healer can take, not while a healer of the group is lower. The rest
+// holds its tick while the tool runs: the next step would walk the bot off its channel
+enum class ManaToolStep : uint8_t
+{
+    None,
+    Use,
+    Hold,
+};
+
+constexpr ManaToolStep ManaToolStepOf(bool running, bool beforeDrink, bool foodCheat, bool healerLower,
+                                      uint32_t missing, uint32_t gain)
+{
+    if (running)
+        return ManaToolStep::Hold;
+    return beforeDrink && !foodCheat && !healerLower && gain && missing >= gain ? ManaToolStep::Use
+                                                                                : ManaToolStep::None;
+}
+
+// A tool cannot be cast sitting: a seated bot without a meal stands up for it, else that rest gets none
+constexpr bool ManaToolStandsUp(ManaToolStep step, bool seated, bool mealRuns)
+{
+    return step == ManaToolStep::Use && seated && !mealRuns;
 }
 
 // AT8 (awareness-3): the rest's tick. A bot that needs a meal starts no piece while it moves (the piece would break),

@@ -613,6 +613,20 @@ void Ground()
 }
 }  // namespace
 
+// KE3c: which area rows free their action from the present target, by the spell's facts
+void CountedRows()
+{
+    auto const asks = [](bool selfCentre, ShapeKind kind, bool leavesAura, bool ownCooldown)
+    { return !RowAsksNoTarget(selfCentre, kind, leavesAura, ownCooldown); };
+    Check(!asks(true, ShapeKind::Circle, true, true), "a taunt or thunder clap round the bot asks no target");
+    Check(!asks(true, ShapeKind::Circle, false, false), "swipe: no aura to repeat, no target asked");
+    Check(!asks(true, ShapeKind::Circle, false, true), "a strike round the bot with a cooldown");
+    Check(asks(true, ShapeKind::Circle, true, false), "a debuff shout without a cooldown keeps the target's aura");
+    Check(asks(true, ShapeKind::Cone, false, true), "a cone is aimed at the target");
+    Check(asks(true, ShapeKind::Default, false, true), "no area in the spell's data");
+    Check(asks(false, ShapeKind::Circle, false, true), "an area at another place");
+}
+
 void OutsidePresses()
 {
     Check(AreaRules::MayWake(&AreaRules::ESCAPE_PRESS_ROW),
@@ -631,6 +645,7 @@ int main()
     Gate();
     Chains();
     Ground();
+    CountedRows();
     std::cout << "area-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

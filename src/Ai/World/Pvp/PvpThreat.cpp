@@ -108,7 +108,7 @@ public:
             Fill();
         EnthusiasmValues const& values = EnthusiasmConfigValues();
         std::span<SidePlayer const> const players(_players.data(), _count);
-        return BalanceJoinShift(BalanceAgainst(players, _at[slot], values), values);
+        return BalanceJoinShift(BalanceAgainst(players, _at[slot], _picture.self.level, values), values);
     }
 
 private:

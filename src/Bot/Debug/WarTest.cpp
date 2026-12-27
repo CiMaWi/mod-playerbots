@@ -31,7 +31,7 @@ namespace
 {
 constexpr char const* USAGE =
     "Usage: .playerbots pvptest war start <bots of each side> [defender=alliance|horde] [minutes=<n>] [seed=<n>] "
-    "[planA=off|<rule>:<n>,..] [planB=..] (A: the Alliance)";
+    "[planA=<rule>:<n>,..] [planB=..] (A: the Alliance)";
 constexpr char const* TRACE = "war";
 
 Battlefield* War() { return sBattlefieldMgr->GetBattlefieldByBattleId(BATTLEFIELD_BATTLEID_WG); }

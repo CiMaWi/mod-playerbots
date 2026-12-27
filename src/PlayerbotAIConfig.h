@@ -117,17 +117,14 @@ struct CcConfig;
 struct FakeConfig;
 struct FleeConfig;
 struct FocusConfig;
-struct InterruptConfig;
 struct ItemUseConfig;
 struct LadderConfig;
 struct LoneKeys;
 struct MatchLogConfig;
-struct PathConfig;
 struct ProfessionConfig;
 struct PvpGearConfig;
 struct PvpTestConfig;
 struct QuestingConfig;
-struct ReactionParams;
 struct SkillConfig;
 struct SkillGrowthParams;
 struct TacticGateParams;
@@ -370,13 +367,6 @@ public:
     bool RandomBotPreQuests;
     bool BotSendMailEnabled;
 
-    bool GuildTaskEnabled;
-    uint32 MinGuildTaskChangeTime, MaxGuildTaskChangeTime;
-    uint32 MinGuildTaskAdvertisementTime, MaxGuildTaskAdvertisementTime;
-    uint32 MinGuildTaskRewardTime, MaxGuildTaskRewardTime;
-    uint32 GuildTaskAdvertCleanupTime;
-    uint32 GuildTaskKillTaskDistance;
-
     uint32 IterationsPerTick;
 
     std::mutex LogMutex;
@@ -412,9 +402,6 @@ public:
     uint32 RandomBotHordeRatio;
     bool DisableDeathKnightLogin;
     bool LimitTalentsExpansion;
-    // Playerbots.Loadout.Swap.Margin (loadouts WLO5b): a stored PvP item goes on at a battleground or arena entry
-    // unless its PvP score is below this share of the worn item's (LoadoutRules::PlanSwap)
-    float LoadoutSwapMargin;
     // TestPlayer: see TestPlayerConfig.h
     TestPlayerConfig& TestPlayer;
     // PvpTest: see PvpTestConfig.h
@@ -444,28 +431,22 @@ public:
     // Playerbots.Skill.Attributes.*: loadings, spreads and the correlation matrix (factorised at load) of the attribute
     // model (BotAttributes.h); the defaults make every ability the skill and every trait neutral
     BotAttributeParams& SkillAttributes;
-    // Playerbots.Natural.Reaction.*: human reaction times in the skill multiplier (NaturalReaction.h)
-    ReactionParams& NaturalReaction;
     // ArenaOnly: see ArenaOnlyConfig.h
     ArenaOnlyConfig& ArenaOnly;
     // Playerbots.Tactics.<Name>.*: each tactic's skill gate values
     TacticsConfig& Tactics;
     // The check hook's follower table (TacticFollowers.h, CS5 design 6.4): per context, the followers whose guard can
     // pass, from the switches and scopes at load and reload
-    std::array<uint8, TACTIC_CONTEXT_COUNT> TacticFollowersFor{};
-    // Playerbots.Tactics.FocusTarget.*: the numbers of the focus target (ArenaFocusConfig.h)
+    std::array<bool, TACTIC_CONTEXT_COUNT> TacticFollowersFor{};
+    // The retired keys of removed tactics (ArenaFocusConfig.h)
     FocusConfig& TacticFocus;
     CcConfig& TacticCc;
-    // Playerbots.Tactics.Interrupt.*: the Interrupt tactic's numbers (ArenaInterrupt.h, G5b)
-    InterruptConfig& TacticInterrupt;
     // Playerbots.Tactics.Fake.* (G5e): the numbers of the fake casts (NaturalCast.h)
     FakeConfig& TacticFake;
     // Playerbots.Natural.Facing.* (G2a) and .Track.* (G2b): natural turning and chasing in PvP (NaturalTurn.h,
     // NaturalMove.h); Enable 0 keeps the instant facing snap and the exact chase point
     TurnConfig& NaturalFacing;
     TrackConfig& NaturalTrack;
-    // Playerbots.Natural.Path.* (G2c): natural paths (NaturalPath.h); Enable 0 keeps the straight mmap paths
-    PathConfig& NaturalPath;
     // Playerbots.WorldTravel.*: honest travel of persistent bots (sight rule, corpse runs, stuck spots)
     WorldTravelConfig& WorldTravel;
     // Honest upkeep of persistent bots: the training reserve and the flight numbers (UpkeepConfig.h, no conf key)
@@ -481,7 +462,7 @@ public:
     ProfessionConfig& Professions;
     // Playerbots.Auction.*: persistent bots' auction house trade (prices, posting, bidding)
     AuctionConfig& Auction;
-    // Playerbots.Questing.*: the quest executor's tuning (the give-up limit)
+    // Playerbots.Questing.*: questing's tuning (QuestingConfig.h)
     QuestingConfig& Questing;
     // Playerbots.ItemUse.*: the item use framework's tuning (control cohort share, timed use grace)
     ItemUseConfig& ItemUse;

@@ -480,6 +480,15 @@ VisitTurn StartCast(PlayerbotAI* botAI, Player* bot, CraftVisitData& visit)
     Item* target = nullptr;
     if (std::optional<VisitEnd> const end = CheckCast(bot, visit, target))
         return VisitTurn{VisitNext::End, *end};
+    // The real spell, as a player casts it; a nocast test bot starts none (TestConstraints::CastsOnItsOwn). An own
+    // fire is lit first (WR15), once the recipe's own checks pass; a scroll's recipe casts its enchant spell (WPC35b)
+    uint32 const spell = visit.fire ? visit.fire : Recipes::CastSpell(visit.spell);
+    // The global cooldown of the bot's cast just before (a buff, a travel form) is waited out: the core refuses the
+    // craft during it (SPELL_FAILED_NOT_READY). Not on the settle's clock, since a bot may have several buffs to renew;
+    // the visit's own deadline bounds it
+    if (SpellInfo const* const info = sSpellMgr->GetSpellInfo(spell);
+        info && bot->GetSpellHistory()->HasGlobalCooldown(info))
+        return VisitTurn{VisitNext::Pending};
     if (!SettledForCast(botAI, bot))
     {
         // The settle runs on the cast's clock (castBoundMs 0: none runs) for one step at most; then the cast goes
@@ -498,15 +507,13 @@ VisitTurn StartCast(PlayerbotAI* botAI, Player* bot, CraftVisitData& visit)
                  static_cast<uint32>(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()));
     }
 
-    // The real spell, as a player casts it; a nocast test bot starts none (TestConstraints::CastsOnItsOwn). An own
-    // fire is lit first (WR15), once the recipe's own checks pass; a scroll's recipe casts its enchant spell (WPC35b)
-    uint32 const spell = visit.fire ? visit.fire : Recipes::CastSpell(visit.spell);
     if (!botAI->CastSpell(spell, bot, visit.fire ? nullptr : target))
     {
         ++visit.refused;
         visit.lastResult = botAI->LastPrepareResult();
         return VisitTurn{VisitNext::End, visit.fire ? VisitEnd::NoStation : EndOfCastResult(visit.lastResult)};
     }
+    visit.cut = false;
     visit.castMs = getMSTime();
     visit.castBoundMs = StepBoundMs(spell);
     return VisitTurn{VisitNext::Await};
@@ -548,7 +555,7 @@ VisitTurn AwaitFire(Player* bot, CraftVisitData& visit)
     if (getMSTimeDiff(visit.castMs, getMSTime()) >= visit.castBoundMs)
     {
         ++visit.refused;
-        return VisitTurn{VisitNext::End, VisitEnd::NoStation};
+        return VisitTurn{VisitNext::End, CutOr(visit.cut, VisitEnd::NoStation)};
     }
     return VisitTurn{VisitNext::Pending};
 }
@@ -614,7 +621,7 @@ VisitTurn AwaitCast(PlayerbotAI* botAI, Player* bot)
     if (!made)
     {
         if (getMSTimeDiff(visit.castMs, getMSTime()) >= visit.castBoundMs)
-            return VisitTurn{VisitNext::End, VisitEnd::Timeout};
+            return VisitTurn{VisitNext::End, CutOr(visit.cut, VisitEnd::Timeout)};
         return VisitTurn{VisitNext::Pending};
     }
     visit.castBoundMs = 0;
@@ -622,7 +629,7 @@ VisitTurn AwaitCast(PlayerbotAI* botAI, Player* bot)
     {
         ++visit.refused;
         Item* target = nullptr;
-        return VisitTurn{VisitNext::End, CheckCast(bot, visit, target).value_or(VisitEnd::Done)};
+        return VisitTurn{VisitNext::End, CutOr(visit.cut, CheckCast(bot, visit, target).value_or(VisitEnd::Done))};
     }
     ++visit.made;
     return VisitTurn{VisitNext::Continue};
@@ -660,9 +667,15 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
         attempt.bagsFull = end == VisitEnd::BagsFull;
         CraftRules::Remember(botAI->bankMail.failedCrafts, std::move(attempt));
     }
+    // WPC18: a bought green's mark to disenchant ends with its last held unit, never at a visit without a cast
+    ProcessSpell const* process = ProcessOfSpell(visit.spell);
+    if (process && process->kind == Recipes::ProcessKind::Disenchant &&
+        CraftRules::DisenchantDropsMark(visit.made, bot->GetItemCount(visit.source, true),
+                                        UnitsOf(botAI->bankMail.mail.units, visit.source)))
+        std::erase(botAI->bankMail.disenchantBought, visit.source);
     // KD4b: the trip got what it went for once no weapon waits for a rune (one refused for good waits for none)
     if (rune && visit.made > 0 && RunesToCast(botAI, bot).empty())
-        Planner::NoteOwnStopDone(botAI);
+        Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Rune);
     // Economy EC61: the town run's own visit ends it
     TownRun& run = botAI->bankMail.townRun;
     if (run.open && !visit.source && run.recipe == visit.spell)

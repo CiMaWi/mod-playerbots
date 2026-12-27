@@ -14,6 +14,7 @@
 
 #include "LootInteraction.h"
 #include "MountRules.h"
+#include "ReachRule.h"
 #include "RestClock.h"
 #include "StatusEndRules.h"
 #include "TravelLegRules.h"
@@ -786,13 +787,16 @@ struct LootAdapter
     uint32_t Completed = 0;
     uint32_t HoldMs = LootInteraction::HoldMinMs;
     uint32_t StandMs = 0;  // the drawn stand after a release; 0: none
-    uint32_t Stay = 1;     // the status the bot is in (rpgInfo.startT)
+    bool Corpse = false;   // the target is a corpse, as Look tells it
+    LootInteraction::CorpseLook Look;
     std::string_view CloseDetail;
 
-    void Response(uint32_t gold, uint32_t stored, bool gameObject, bool leftForRoom = false, bool nothing = false)
+    void Response(uint32_t gold, uint32_t stored, bool gameObject, bool leftForRoom = false, bool nothing = false,
+                  bool refused = false, bool again = false)
     {
         LootInteraction::CompleteResponse(
-            State, Window, gold, stored, gameObject, leftForRoom, nothing, Now, HoldMs, [&] { Deferred = Window; },
+            State, Window, gold, stored, gameObject, leftForRoom, nothing, refused, again, Now, HoldMs,
+            [&] { Deferred = Window; },
             [&]
             {
                 LeftGuid = Window;
@@ -801,7 +805,10 @@ struct LootAdapter
             [&]
             {
                 LeftGuid = Window;
-                Left.LeaveEmpty(Stay);
+                if (Corpse)
+                    Left.LeaveCorpse(Look);
+                else
+                    Left.LeaveEmpty();
             },
             [&] { ++Removes; }, [&] { ++Releases; });
     }
@@ -831,8 +838,8 @@ struct LootAdapter
 
     bool Admit()
     {
-        return Valid && Deferred != Selected && !(LeftGuid == Selected && Left.Blocks(FreeSlots, Stay)) &&
-               State.Prepare(Selected, Now);
+        return Valid && Deferred != Selected &&
+               !(LeftGuid == Selected && Left.Blocks(FreeSlots) && Left.StandsOn(Look)) && State.Prepare(Selected, Now);
     }
     bool PrepareMotion()
     {
@@ -878,6 +885,61 @@ struct LootAdapter
         return MountRules::Policy(facts, MountRules::Kind::Ground).allowed;
     }
 };
+
+// awareness-5 AX3 (AX.6): a meal due or a patient keeps the bot off its mount, asked before a mount and of a rider
+void CheckFeet()
+{
+    using MountRules::Facts;
+    using MountRules::LeavesSaddle;
+    using MountRules::MealDue;
+    using MountRules::MealFacts;
+    MealFacts const due{.rests = true, .piece = true};
+    Check(MealDue(due), "a rest to full with a piece: a meal is due");
+    Check(!MealDue({.rests = true}), "a rest without food or water: the rider rides on");
+    Check(!MealDue({.piece = true}), "food in the bags and no rest: no meal due");
+    Check(MealDue({.healsFirst = true}), "a bot that heals first stays on foot, food or not (CN24h)");
+    Check(!MealDue({.rests = true, .piece = true, .blocked = true}), "a state that stops the meal: no meal due");
+    Check(!MealDue({.rests = true, .piece = true, .riderLeads = true}), "led by a riding person: stays mounted");
+
+    Facts meal;
+    meal.meal = true;
+    Facts patient;
+    patient.patient = true;
+    Facts both = meal;
+    both.patient = true;
+    for (Facts const& facts : {meal, patient, both})
+    {
+        MountRules::Verdict const verdict = MountRules::Policy(facts, MountRules::Kind::Ground);
+        Check(MountRules::NeedsFeet(facts) && !verdict.allowed && verdict.waits &&
+                  std::string_view(verdict.why) == (facts.patient ? "patient" : "meal"),
+              "a meal due or a patient: no mount, waits");
+        Check(LeavesSaddle(facts, true, false), "a rider on the ground gets off");
+        Check(!LeavesSaddle(facts, true, true), "a rider in the air does not");
+        Check(!LeavesSaddle(facts, false, false), "a bot on foot has nothing to leave");
+    }
+    Check(!MountRules::NeedsFeet(Facts{}) && !LeavesSaddle(Facts{}, true, false), "nothing due: rides on");
+}
+
+// AX3b: the master counts for the mount only where the bot rides with it
+void CheckRidesWith()
+{
+    using MountRules::LeadFacts;
+    using MountRules::RidesWith;
+    // ReachRule::Decide(in the world, the same map object, in a chunk task, beyond the reach)
+    bool const here = ReachRule::Decide(true, true, true, false);
+    LeadFacts const near{.other = true, .inReach = here};
+    Check(RidesWith(near), "a master beside the bot, or far with no trip yet: its mount is copied");
+    LeadFacts far = near;
+    far.followTrip = true;
+    Check(!RidesWith(far), "a follow trip after the master: the bot rides by its own rule");
+    bool const elsewhere = ReachRule::Decide(true, false, false, false);
+    Check(!RidesWith({.other = true, .inReach = elsewhere}),
+          "a master on another map or in another instance: not read");
+    Check(!RidesWith({.other = true, .inReach = elsewhere, .followTrip = true}), "nor behind a follow trip to there");
+    bool const chunk = ReachRule::Decide(true, true, true, true);
+    Check(!RidesWith({.other = true, .inReach = chunk}), "a master another thread of the map updates: not read");
+    Check(!RidesWith({.inReach = here}), "no master, or the bot itself: nobody to copy");
+}
 
 // The one mount owner (WT44): each rule against both mount paths, the mount action's ground request
 // (CheckMountStateAction::Execute) and a fly leg's request (MountToFly)
@@ -941,6 +1003,8 @@ void CheckMountPolicy()
         Check(std::string_view(Policy(all, path).why) == "loot", name + ": loot first: the bot loots, then rides");
     }
     Check(!Policy(Facts{}, Kind::None).allowed, "no kind asked: nothing to mount");
+    CheckFeet();
+    CheckRidesWith();
     using MountRules::PatientWaits;
     Check(PatientWaits(true, true, 50.0f, 65.0f, 5.0f, 38.0f), "a grouped healer with a member at 50 %: heals first");
     Check(!PatientWaits(false, true, 50.0f, 65.0f, 5.0f, 38.0f), "no grouped healer: mounts");
@@ -1174,7 +1238,7 @@ void CheckLootHold()
         Check(Execute(stands) == Attempt::Requested && stands.Requests == 2, "the window opens after the stand");
     }
 
-    // Planner-5 PY5: an object with items the bot takes none of is done for it until the status ends
+    // Planner-5 PY5: an object with items the bot takes none of is done for it, until it is gone or spawned anew
     LootAdapter useless;
     open(useless);
     useless.Response(0, 0, true, false, true);
@@ -1185,8 +1249,43 @@ void CheckLootHold()
     useless.FreeSlots = 16;
     Check(useless.CloseDetail == "empty" && !useless.Deferred && Execute(useless) == Attempt::Failed,
           "an object holding nothing for the bot is not opened again, whatever its bags do");
-    useless.Stay = 2;
-    Check(Execute(useless) == Attempt::Requested, "the mark ends with the status");
+    Check(!useless.Left.EmptyEnds(true) && useless.Left.EmptyEnds(false), "only a despawn ends the mark");
+    useless.Left = {};
+    Check(Execute(useless) == Attempt::Requested, "a respawned object is offered");
+
+    // Planner PQ16: a chest that keeps one refused item beside nine stored ones is done for the bot at once
+    auto const looted = [&](LootAdapter& loot, uint32_t stored, bool leftForRoom, bool refused, bool again)
+    {
+        open(loot);
+        loot.Response(0, stored, true, leftForRoom, false, refused, again);
+        loot.ReleaseAfterHold();
+        loot.Window = 0;
+        loot.ObserveClose();
+        loot.Selected = 12;
+    };
+    LootAdapter leftovers;
+    looted(leftovers, 9, false, true, false);
+    Check(leftovers.Left.Empty && !leftovers.Removes, "nine stored, one refused: marked");
+    Check(Execute(leftovers) == Attempt::Failed, "a second scan does not offer it");
+    leftovers.Now += 600000;
+    Check(Execute(leftovers) == Attempt::Failed, "nor does a later status");
+
+    LootAdapter vein;
+    looted(vein, 1, false, true, true);
+    Check(!vein.Left.Left && vein.Removes == 1 && Execute(vein) == Attempt::Requested,
+          "a vein with a second charge is offered again");
+    LootAdapter spent;
+    open(spent);
+    spent.Response(0, 0, true, false, true, false, true);
+    spent.ReleaseAfterHold();
+    Check(spent.Left.Empty && !spent.Deferred, "a vein whose window holds nothing for the bot is marked, not retried");
+
+    LootAdapter roomLeft;
+    roomLeft.FreeSlots = 0;
+    looted(roomLeft, 0, true, true, false);
+    roomLeft.FreeSlots = 1;
+    Check(!roomLeft.Left.Empty && Execute(roomLeft) == Attempt::Requested,
+          "left for room beside a refused item: offered once a slot is freed");
 
     LootAdapter gold;
     open(gold);
@@ -1232,6 +1331,62 @@ void CheckLootHold()
           "PhaseMs still ends a window that never closes");
 }
 
+// Dungeons-4 WJ7b: a corpse with nothing for the bot is opened once; again only when a roll or another member's turn on
+// it ended, once it can be skinned, or as the corpse of a later death (a respawn keeps the guid)
+void CheckLootNothingOnCorpse()
+{
+    using LootInteraction::Attempt;
+    using LootInteraction::Execute;
+    using LootInteraction::NothingFor;
+
+    Check(NothingFor(false, true, false, 0, 0), "a corpse's empty window holds nothing for the bot");
+    Check(NothingFor(false, true, false, 2, 2), "so does one of which it refuses every slot");
+    Check(!NothingFor(false, true, false, 2, 1), "a slot it did not refuse is something");
+    Check(!NothingFor(false, true, true, 1, 1), "a corpse with a key left for a person is looked at again");
+    Check(NothingFor(true, false, true, 1, 1), "an object is marked, a key in it or not");
+    Check(!NothingFor(false, false, false, 0, 0), "the bot's own item, a hide or a pocket is never marked");
+
+    auto const look = [](LootAdapter& loot, uint32_t gold = 0, uint32_t stored = 0)
+    {
+        loot.Moving = false;
+        loot.Mounted = false;
+        loot.Corpse = true;
+        loot.Selected = 12;
+        loot.Now += 5000;
+        if (Execute(loot) != Attempt::Requested)
+            return false;
+        loot.Window = loot.State.Guid;
+        loot.State.Open(loot.Window, loot.Now);
+        loot.Response(gold, stored, false, false, !stored);
+        loot.ReleaseAfterHold();
+        loot.Window = 0;
+        loot.ObserveClose();
+        return true;
+    };
+
+    LootAdapter plain;
+    plain.Look = {500, false, false};
+    Check(look(plain) && plain.CloseDetail == "empty" && !plain.Removes, "a corpse with nothing is marked");
+    plain.FreeSlots = 16;
+    Check(!look(plain), "no freed slot opens it again");
+    plain.Look.Skinnable = true;
+    Check(look(plain), "emptied by the others, it is open to a skinner");
+    plain.Look = {900, false, false};
+    Check(look(plain) && !look(plain), "the corpse of a later death is looked at once");
+
+    LootAdapter roll;
+    roll.Look = {500, true, false};
+    Check(look(roll) && !look(roll), "no second look while a roll or another's turn runs");
+    roll.Look.Waits = false;
+    Check(look(roll), "one more look when it ended");
+    Check(!look(roll), "and no third");
+
+    LootAdapter paid;
+    paid.Look = {500, false, false};
+    Check(look(paid, 7) && paid.Removes == 1 && !paid.Left.Left, "a corpse that gave gold is done, not marked");
+    Check(look(paid) && !look(paid), "what it still holds is looked at once more");
+}
+
 void CheckLootScheduler()
 {
     using LootInteraction::Attempt;
@@ -1243,7 +1398,7 @@ void CheckLootScheduler()
     LootAdapter loot;
     Check(Execute(loot) == Attempt::Prepared && !loot.Moving && loot.Mounted && !loot.State.Pending(),
           "moving mounted preparation consumes one cycle without a request");
-    Check(!loot.MayMount(), "speed packet before the next action observes preparation ownership");
+    Check(!loot.MayMount(), "a mount asked before the next action observes preparation ownership");
     loot.Now += 100;
     Check(Execute(loot) == Attempt::Prepared && !loot.Mounted && !loot.State.Pending() && !loot.MayMount(),
           "ground dismount consumes the next cycle without freeing the timer mount path");
@@ -1256,7 +1411,7 @@ void CheckLootScheduler()
     ++loot.Now;
     loot.State.Observe(loot.Now, false);
     Check(loot.State.Expired && Execute(loot) == Attempt::Failed && !loot.MayMount(),
-          "pre-gate sample latches expiry and prevents action/packet attempts before cleanup");
+          "pre-gate sample latches expiry and prevents mount attempts before cleanup");
     Check(ConsumeExpiry(loot.State, loot) && loot.Deferred == 12 && !loot.CacheValid && !loot.Selected &&
               loot.MayMount() && !loot.Releases && !loot.Requests && !ConsumeExpiry(loot.State, loot),
           "scheduled timeout consumes once, without fabricated loot packets");
@@ -1444,6 +1599,13 @@ void CheckProgressScheduler()
           "combat movement is rebased without credit");
     State interrupted = state;
     Check(!interrupted.WaypointReached(), "a waypoint reached by combat displacement alone is not credited");
+    State pushed = state;
+    Check(!pushed.WaypointPassed(), "a node passed by combat displacement alone is not credited");
+    State through;
+    through.CommitMotion(motion);
+    through.AttemptWalk();
+    Check(through.WaypointPassed() && through.Owns(motion.Id) && through.AttemptedWalk() && !through.WalkMs(),
+          "a node an order runs through leaves its move owned and attempted (pathing-2 PB11)");
     motion.PositionMatches = false;
     motion.Yards = 90.0f;
     State displaced = state;
@@ -2234,6 +2396,7 @@ int main()
     CheckLootLeftForRoom();
     CheckLootRoom();
     CheckLootHold();
+    CheckLootNothingOnCorpse();
     CheckProgressScheduler();
     CheckSuccessorAndPartialPaths();
     CheckGeometricDetoursAndBounds();

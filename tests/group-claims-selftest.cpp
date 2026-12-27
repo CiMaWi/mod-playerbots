@@ -84,6 +84,20 @@ Key ClassifyAt(std::uint64_t unit, bool enemy, Effects const& effects, Cast cons
     return Classify(press);
 }
 
+// FightStops: only a creature's cast that still ran counts
+void CountsStopChecks()
+{
+    Press press;
+    press.creature = true;
+    Check(CountsStop(Kind::Interrupt, press), "a stop of a creature's cast counts");
+    Check(!CountsStop(Kind::Control, press), "a control alone is no stop");
+    press.late = true;
+    Check(!CountsStop(Kind::Interrupt, press), "a press after the cast's end stopped nothing");
+    press.late = false;
+    press.creature = false;
+    Check(!CountsStop(Kind::Interrupt, press), "a player's guardian or a charmed creature does not count");
+}
+
 void ClassifyChecks()
 {
     Cast const cast = Casting(100, 5000);
@@ -209,6 +223,21 @@ void StopMatrix()
     Check(Stops(Stun(), immune), "a stun stops a caster immune to interrupts but not to the stun");
     Check(!Stops(Stun(false), Casting(1, 1)), "a stun does not stop a caster immune to it");
     Check(!Stops(Kick(), Unstoppable(1, 1)), "I-FP9: a kick never presses at the unstoppable cast");
+    // KE4a: the core's extra interrupt, whatever the tool's own effects do
+    Effects extra = Stun(false);
+    extra[EXTRA_EFFECT] = ExtraInterrupt(true, true, false);
+    Check(Stops(extra, Casting(1, 1)), "KE4a: a creature immune to the stun is stopped by the extra interrupt");
+    Check(!Stops(extra, Unstoppable(1, 1)), "KE4a: the extra interrupt stops no unstoppable cast");
+    Check(!Stops(extra, immune), "KE4a: the extra interrupt stops no caster immune to interrupts");
+    Check(Classify(Press{20, true, extra, Casting(100, 1000)}) == CastKey(20, 100, 1000),
+          "KE4a: such a press claims the cast");
+    Check(Classify(Press{20, true, extra, Cast{}}).kind == Kind::None,
+          "KE4a: with no cast the extra interrupt claims nothing");
+    for (int i = 0; i < 7; ++i)
+        Check(ExtraInterrupt((i & 1) != 0, (i & 2) != 0, (i & 4) != 0).lands == (i == 3),
+              "KE4a: the extra interrupt needs the attribute, a creature and no immunity to it");
+    Check(!ExtraInterrupt(true, true, true).lands, "KE4a: no extra interrupt on a creature immune to it");
+
     Cast ended = Casting(1, 1);
     ended.running = false;
     Check(!Stops(Stun(), ended) && !Stops(Kick(), ended),
@@ -487,6 +516,79 @@ void RankChecks()
     std::array<Candidate, 3> none{claimed, stopless, ending};
     Check(Pick(none, 0) == -1, "nothing to take, no pick");
 }
+
+// KE4a: a creature's summon and area rank with a heal on a hurt unit; a player's cast ranks as before
+void CreatureRankChecks()
+{
+    Candidate bolt = Cand(2500, 3000);
+    bolt.creature = true;
+    bolt.botTarget = true;
+    Candidate quick = Cand(900, 1000);
+    quick.creature = true;
+    Candidate summon = quick;
+    summon.summon = true;
+    Candidate area = quick;
+    area.area = true;
+    Candidate heal = quick;
+    heal.heal = true;
+    heal.healTargetPct = 50;
+    Candidate channel = quick;
+    channel.channel = true;
+    Check(Rank(summon) == 2 && Rank(area) == 2 && Rank(heal) == 2 && Rank(bolt) == 1 && Rank(channel) == 1 &&
+              Rank(quick) == 0,
+          "KE4a: a creature's summon, area and heal, then its long casts, then the rest");
+    for (Candidate const& first : {summon, area, heal})
+    {
+        std::array<Candidate, 2> const there{bolt, first};
+        std::array<Candidate, 2> const back{first, bolt};
+        Check(Pick(there, 0) == 1 && Pick(back, 0) == 0, "KE4a: before the long bolt of the bot's own target");
+    }
+    Candidate full = heal;
+    full.healTargetPct = 100;
+    Check(Rank(full) == 0, "KE4a: a creature's heal at a unit that is not hurt stays last");
+    Candidate summonTarget = summon;
+    summonTarget.botTarget = true;
+    std::array<Candidate, 2> const tie{area, summonTarget};
+    Check(Pick(tie, 0) == 1, "KE4a: at equal rank still the bot's target");
+
+    // every player's cast: today's three lines
+    for (int bits = 0; bits < 64; ++bits)
+        for (std::uint32_t const castMs : {1000u, LONG_CAST_MS, 3000u})
+            for (std::uint32_t const pct : {HURT_PCT - 1, HURT_PCT})
+            {
+                Candidate c = Cand(900, castMs);
+                c.heal = (bits & 1) != 0;
+                c.control = (bits & 2) != 0;
+                c.channel = (bits & 4) != 0;
+                c.area = (bits & 8) != 0;
+                c.summon = (bits & 16) != 0;
+                c.botTarget = (bits & 32) != 0;
+                c.healTargetPct = pct;
+                int const before = (c.heal && pct < HURT_PCT) || c.control         ? 2
+                                   : castMs >= LONG_CAST_MS || c.channel || c.area ? 1
+                                                                                   : 0;
+                if (Rank(c) != before)
+                    Check(false, "KE4a: a player's cast ranks as before, bits " + std::to_string(bits));
+            }
+
+    using CombatTally::CastKind;
+    for (int bits = 0; bits < 16; ++bits)
+    {
+        bool const heals = (bits & 1) != 0;
+        bool const summons = (bits & 2) != 0;
+        bool const controls = (bits & 4) != 0;
+        CastKind expected = (bits & 8) != 0 ? CastKind::Area : CastKind::Bolt;
+        if (controls)
+            expected = CastKind::Control;
+        if (summons)
+            expected = CastKind::Summon;
+        if (heals)
+            expected = CastKind::Heal;
+        Check(KindOf(heals, summons, controls, (bits & 8) != 0) == expected,
+              "KE4a: the kind of a cast, bits " + std::to_string(bits));
+    }
+}
+
 // CF.281 (1): a Dispel claim stops another bot's press for any type its spell removes, not only its key's type
 void DispelSeenChecks()
 {
@@ -607,12 +709,14 @@ void IntentChecks()
 
 int main()
 {
+    CountsStopChecks();
     ClassifyChecks();
     StopMatrix();
     StoreChecks();
     MissChecks();
     GroupChecks();
     RankChecks();
+    CreatureRankChecks();
     DispelSeenChecks();
     IntentChecks();
 

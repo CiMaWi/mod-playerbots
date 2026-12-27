@@ -19,10 +19,12 @@ namespace rogue
 using spec::HealthTier;
 using spec::Subject;
 
-// Survive (KC.202): Evasion at low health, Cloak of Shadows at critical health; on threat Feint (10 s), then Vanish
-// (3 min), each due only with an able tank. Vanish also for a second opening on a player (PvP class matchups VM11)
+// Survive (KC.202): Evasion at low health, against two attackers below medium health already, Cloak of Shadows at
+// critical health; on threat Feint (10 s), then Vanish (3 min), each due only with an able tank. Vanish also for a
+// second opening on a player (PvP class matchups VM11)
 inline constexpr auto SurviveRows =
-    spec::Rows(spec::Defensive("evasion", HealthTier::Low), spec::Defensive("cloak of shadows", HealthTier::Critical),
+    spec::Rows(spec::Defensive("evasion", HealthTier::Medium).When(spec::Attackers(2)),
+               spec::Defensive("evasion", HealthTier::Low), spec::Defensive("cloak of shadows", HealthTier::Critical),
                spec::Defensive("dismantle", HealthTier::Medium), spec::Shed("feint"), spec::Shed("vanish"),
                spec::Defensive("vanish", HealthTier::Medium).When(spec::Trigger("second opening")));
 
@@ -40,6 +42,9 @@ inline constexpr auto InterruptRows = spec::Rows(spec::Interrupt("kick"), spec::
 // Move, at its head: Stealth on the approach to a target out of melee
 inline constexpr auto FormRows = spec::Rows(spec::Form("stealth").When(spec::Trigger("enemy out of melee")));
 
+// Move, at its head: a neighbour of the target is held before the fight begins (awareness-5 AX7d2, AX7d3)
+inline constexpr auto HoldFirstRows = spec::Rows(spec::ReachHold(), spec::HoldFirst("sap"));
+
 // Move: the stealth set's Sprint at an enemy flag carrier, Cheap Shot on a player it still stuns (VM11) and on a cast
 // to interrupt
 inline constexpr auto StealthMoveRows =
@@ -51,11 +56,10 @@ inline constexpr auto StealthMoveRows =
 // Move, after the spec openers: Sprint on the approach, the one gap closer (KC.208)
 inline constexpr auto SprintRow = spec::Rows(spec::MoveTool("sprint", spec::Purpose::Close));
 
-// Move, its last rows: the stealth set's openers by position, Garrote as Ambush's link
+// Move, its last rows: the stealth set's openers, Ambush and Garrote from behind, Cheap Shot from anywhere
 inline constexpr auto PositionalOpenerRows =
     spec::Rows(spec::Opener("ambush").When(spec::Trigger("behind target")),
-               spec::Opener("garrote").When(spec::Trigger("behind target")),
-               spec::Opener("cheap shot").When(spec::Trigger("not behind target")));
+               spec::Opener("garrote").When(spec::Trigger("behind target")), spec::Opener("cheap shot"));
 
 // The points on a player (PvP class matchups VM11): the stun it still holds first, and Slice and Dice only from few
 inline constexpr auto SliceRows =
@@ -87,9 +91,11 @@ inline constexpr auto KnivesRow = spec::Rows(spec::Aoe("fan of knives", spec::Ce
 inline constexpr auto FillerRows =
     spec::Rows(spec::Filler("unstealth").Instead("unstealth").When(spec::Trigger("no target")), spec::Filler("melee"));
 
-// Flight (awareness AS12b, AS.28): Sprint away while a chaser is in strike reach; Gouge, then Blind, on that chaser
+// Flight (awareness AS12b, AS.28) while a chaser is in strike reach: a rogue alone Vanishes, which ends the flight and
+// saves the Sprint (in a group the chaser would turn to a mate); else Sprint away; Gouge, then Blind, on that chaser
 inline constexpr auto FleeMoveRows =
-    spec::Rows(spec::MoveTool("sprint", spec::Purpose::Escape).Instead("fleeing in reach"));
+    spec::Rows(spec::MoveTool("vanish", spec::Purpose::Escape).Instead("fleeing in reach").When(spec::Solo()),
+               spec::MoveTool("sprint", spec::Purpose::Escape).Instead("fleeing in reach"));
 inline constexpr auto FleeHinderRows =
     spec::Rows(spec::Control("gouge").Instead("fleeing in reach"), spec::Control("blind").Instead("fleeing in reach"));
 }  // namespace rogue

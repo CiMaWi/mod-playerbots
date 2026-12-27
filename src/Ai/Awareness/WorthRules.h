@@ -113,13 +113,25 @@ inline Weighed WeighMember(std::uint32_t worthHundredths, int levelDiff, double 
     return Weigh(MemberWorth(worthHundredths), levelDiff, share);
 }
 
-// A unit's base: a creature by its rank, a pet's, a group member's worth (MemberWorth), another player's
+// AX23 (AX.8): by how much a creature's health modifier is raised above the usual for its kind, at least 1. The
+// spread within the usual (2, 4 for an elite or rare elite) is what the rank numbers and the learned worth were fitted
+// on; a boss's rank number holds its health already
+inline float HealthRaise(Rank rank, bool elite, float healthModifier)
+{
+    if (rank == Rank::Boss)
+        return 1.0f;
+    return std::max(1.0f, healthModifier / (elite ? 4.0f : 2.0f));
+}
+
+// A unit's base: a creature by its rank and the root of its healthRaise (AX23), a pet's, a group member's worth
+// (MemberWorth), another player's
 inline double BaseOf(Seen const& unit)
 {
     if (unit.type == UnitType::Pet)
         return STRENGTH.pet;
     if (unit.type == UnitType::Creature)
-        return STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)];
+        return STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)] *
+               std::sqrt(static_cast<double>(unit.healthRaise));
     return unit.kind == Kind::Group ? MemberWorth(unit.worthHundredths) : STRENGTH.otherPlayer;
 }
 
@@ -149,6 +161,16 @@ inline std::uint32_t StrengthKeptAt(Picture const& picture, std::int16_t ref, do
         return 0;
     Seen const& unit = picture.units[ref];
     return StrengthKept(BaseOf(unit), unit.levelDiff, unit.healthPct, reserve);
+}
+
+// AV4a: the same at full health
+inline double StrengthWholeAt(Picture const& picture, std::int16_t ref)
+{
+    if (ref == THE_BOT)
+        return StrengthFull(picture.self.worth, 0);
+    if (ref < 0 || ref >= picture.count || picture.units[ref].busy == Busy::Dead)
+        return 0.0;
+    return StrengthFull(BaseOf(picture.units[ref]), picture.units[ref].levelDiff);
 }
 
 // The worth's two decayed sums (kept by Awareness::Store from the login on, AW.40): the strength beaten, squared, and
@@ -194,10 +216,10 @@ struct FightLesson
 {
     bool closed = false;      // it ended alive or died: not split by running or a logout
     bool died = false;        // it ended in the bot's death
-    bool fled = false;        // AU3c: it had a flight (Store::fled), a loss taught at the flight's take
+    bool fled = false;        // AU3c: lost at its last flight's take (LostAtTake), a loss taught there
     float startPct = 100.0f;  // the side's health as the fight began
     float lowestPct = -1.0f;  // its lowest health in the fight; below 0 when not known
-    float takePct = -1.0f;    // AU3c: the side's health at the flight's take; below 0 when not known
+    float takePct = -1.0f;    // AU3c: the side's health at that take; below 0 when not known
     // An ally beside the bot whose strength is not known (AU51a, AU51b: a striker the picture does not weigh at any
     // judgement of the fight; a group member or another player is a member)
     bool beside = false;
@@ -210,12 +232,13 @@ struct FightLesson
     // counts those that fought)
     std::array<FightMember, FIGHT_MEMBERS_MAX> members{};
     std::uint8_t memberCount = 0;
-    double gear = 1.0;  // AU23b: GearLevelRules::GearFactor as the fight began
+    double gear = 1.0;   // AU23b, AX15: ConditionFactor as the fight began
+    float raise = 1.0f;  // AX23: the healthRaise of the enemy that entered last; read for a fight against one
 };
 
 // What the worth learns from (§3.9 part 1, AU.8): a fight closed alive or died, with no ally of unknown strength
 // beside the bot (AU51a: members beside it share the credit, LessonShare), outside an instance (AU.11) and with only
-// creatures among its enemies. A won fight (alive, no flight) also begun at LEARN_FROM_PCT or more, with its lowest
+// creatures among its enemies. A won fight (alive, not `fled`) also begun at LEARN_FROM_PCT or more, with its lowest
 // health known; a lost one (a death or a flight) from any start, when it cost LOSS_COST_MIN of the side's health or
 // more (PLAN's C_MIN, tuning: a leave that cost almost nothing teaches nothing)
 constexpr float LEARN_FROM_PCT = 90.0f;
@@ -284,7 +307,8 @@ inline FightTime Timed(FightTime time, FightLesson const& fight, std::uint32_t m
 {
     if (TimesFight(fight))
     {
-        time.seconds += static_cast<double>(ms) / 1000.0;
+        // AX23: an enemy of raised health takes that much longer; the mean is that of a usual one
+        time.seconds += static_cast<double>(ms) / 1000.0 / std::max(1.0f, fight.raise);
         ++time.fights;
     }
     return time;
@@ -293,6 +317,16 @@ inline FightTime Timed(FightTime time, FightLesson const& fight, std::uint32_t m
 inline float FightSecondsOf(FightTime const& time)
 {
     return time.fights ? static_cast<float>(time.seconds / time.fights) : FIGHT_SECONDS_FIRST;
+}
+
+// AV4a: what a fight costs a walk (awareness-supervised INTERFACE.md §2, AV.25), in seconds: the fight, then the rest
+// that gives back `healthLost` (TargetAnswer), a share of the bot's health, at `pace`, that share a second. A bot that
+// gives back next to nothing rests at MEAL_PACE_LEAST, so a fight it takes always has a price
+constexpr float MEAL_PACE_LEAST = 1.0f / 600.0f;
+
+inline float FightPriceOf(float fightSeconds, float healthLost, float pace)
+{
+    return fightSeconds + healthLost / std::max(pace, MEAL_PACE_LEAST);
 }
 
 // The sums after a fight: unchanged for a fight it does not learn from; else both decay and the health it cost is
@@ -408,7 +442,7 @@ constexpr char const* Word(Acting acting)
 
 // AT5a: the engine's signs that an enemy cannot act (Awareness::StatesOf), one bit each: the fleeing unit state and
 // the generators of fear, timed flight and running for help; a stun or confusion (state or aura), a fear aura, and a
-// melee creature rooted out of the bot's reach
+// melee creature rooted out of the bot's reach; AX7c: Hex, a transform that pacifies and silences
 enum class EnemyState : std::uint8_t
 {
     Fleeing,
@@ -419,6 +453,7 @@ enum class EnemyState : std::uint8_t
     Confused,
     Feared,
     RootedAway,
+    Hexed,
     Count
 };
 
@@ -447,6 +482,8 @@ constexpr char const* Word(EnemyState state)
             return "feared";
         case EnemyState::RootedAway:
             return "rooted-away";
+        case EnemyState::Hexed:
+            return "hexed";
         default:
             return "?";
     }
@@ -456,7 +493,8 @@ constexpr char const* Word(EnemyState state)
 constexpr Acting ActingOf(std::uint16_t states)
 {
     std::uint16_t const held = StateBit(EnemyState::Stunned) | StateBit(EnemyState::Confused) |
-                               StateBit(EnemyState::Feared) | StateBit(EnemyState::RootedAway);
+                               StateBit(EnemyState::Feared) | StateBit(EnemyState::RootedAway) |
+                               StateBit(EnemyState::Hexed);
     if (states & held)
         return Acting::Held;
     return states ? Acting::Flees : Acting::Acts;
@@ -484,8 +522,9 @@ inline PricedUnit PricedOf(Seen const& unit)
 // The fight's price squared (thousandths squared), W^2 times the health it costs. Each acting enemy costs its strength
 // for as long as it lives, killed one after another in the order by health share, lowest first: of all orders the one
 // that costs least, so neither the input's order nor a rise of one enemy's health can lower it. The bot itself kills
-// the lowest absolute health first (DpsTargetValue), the same order for enemies of equal maximum health. An enemy that
-// cannot act comes after them, for its own kill alone; when it acts again the fight is judged again
+// by CreatureTargetRules, whose last place is the most damage for the health left: the same order for enemies of equal
+// maximum health and damage. An enemy that cannot act comes after them, for its own kill alone; when it acts again the
+// fight is judged again
 inline double PriceSquared(PricedUnit const* units, std::size_t count)
 {
     std::array<PricedUnit, PICTURE_SIZE> sorted{};
@@ -540,8 +579,9 @@ inline std::uint32_t Price(PricedUnit const* units, std::size_t count)
     return static_cast<std::uint32_t>(std::lround(std::sqrt(PriceSquared(units, count))));
 }
 
-// A side's price on the picture (`target`): the picture knows no unit's state, so every unit acts
-inline std::uint32_t PriceOf(Picture const& picture, UnitList const& list)
+// A side's price on the picture (`target`): the picture knows no unit's state, so every unit acts but the one the
+// bot would hold first (AX7c, `heldSlot`; NOT_IN_PICTURE: none)
+inline std::uint32_t PriceOf(Picture const& picture, UnitList const& list, std::int16_t heldSlot = NOT_IN_PICTURE)
 {
     std::array<PricedUnit, PICTURE_SIZE> units{};
     std::size_t count = 0;
@@ -551,7 +591,10 @@ inline std::uint32_t PriceOf(Picture const& picture, UnitList const& list)
         if (ref == THE_BOT)
             units[count++] = PricedOf(picture.self.worth, 0, SidePct(picture.self));
         else if (ref >= 0 && ref < picture.count)
-            units[count++] = PricedOf(picture.units[ref]);
+        {
+            units[count] = PricedOf(picture.units[ref]);
+            units[count++].acts = ref != heldSlot;
+        }
     }
     return Price(units.data(), count);
 }

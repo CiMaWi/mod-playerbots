@@ -1264,6 +1264,46 @@ void Leads()
     w = led();
     w.sims[1].more.dead = true;
     Check(6, next(w) == FS::End::CauseGone && w.shift.count == 0, "the cause gone");
+    // A pull's: to the point it was given, whatever stands there, until its enemy has come up
+    auto const given = [&led](std::uint32_t comesMs)
+    {
+        World made = led();
+        made.state = FS::State{};
+        made.sims[0].unit.x = made.x + 15.0f;
+        FS::GivePull(made.state, made.sims[0].unit.id, {made.x, made.y}, {made.x - 6.0f, made.y}, 7.0f, comesMs,
+                     made.now);
+        return made;
+    };
+    w = given(3000);
+    Check(6, next(w) == FS::End::None && w.state.lead.runs && w.shift.count > 0 && w.state.shifts == 1,
+          "the bot goes back with the pull's enemy");
+    w.x -= 6.0f;
+    w.now += STEP_MS;
+    Check(6, next(w) == FS::End::None, "the bot waits at the point for its enemy");
+    World far = w;
+    far.now += 3000;
+    Check(6, next(far) == FS::End::Arrived, "an enemy that does not come up is not waited for");
+    // One it drew from afar or round a corner
+    far = given(8000);
+    next(far);
+    far.x -= 6.0f;
+    far.now += STEP_MS;
+    next(far);
+    far.now += 7800;
+    Check(6, next(far) == FS::End::None, "an enemy that comes from afar is not waited for");
+    far.now += STEP_MS;
+    Check(6, next(far) == FS::End::Arrived, "an enemy from afar that does not come is waited for on and on");
+    World shooter = given(0);
+    next(shooter);
+    shooter.x -= 6.0f;
+    shooter.now += STEP_MS;
+    Check(6, next(shooter) == FS::End::Arrived, "a bot that attacks from range fights from the point at once");
+    w.sims[0].unit.x = w.x + 3.0f;
+    w.now += STEP_MS;
+    Check(6, next(w) == FS::End::Arrived, "its enemy is there");
+    w = given(3000);
+    Join(w.sims[1]);
+    Check(6, next(w) == FS::End::CauseJoined, "a second enemy ends the way back");
     w = led();
     Join(w.sims[1]);
     Check(6, next(w) == FS::End::CauseJoined, "the cause joined");
@@ -1331,6 +1371,19 @@ void Leads()
     w.state.lead = FS::Lead{};
     w.state.search = FS::Search{};
     Check(6, !Settle(w).began, "there is no third");
+    // AV.60: from the creature already left, a second lead only when the enemy stands within the call itself
+    currentCase = "left creature";
+    auto const again = [](float yards, std::uint8_t shifts)
+    {
+        World made = Base();
+        made.sims.push_back(Creature(2, yards, 0.0f, 3.0f));
+        made.state.shifts = shifts;
+        made.state.causes[0] = shifts ? 2 : 0;
+        return Settle(made).began;
+    };
+    Check(7, again(11.5f, 0), "the margin decides the first lead");
+    Check(7, !again(11.5f, 1), "a second lead from a left creature for the margin alone");
+    Check(7, again(8.5f, 1), "a left creature the call reaches is not stepped away from");
     // The cause's keep-out holds while a lead runs, whatever the fight source lifted
     currentCase = "lifted cause";
     w = Base();
@@ -1856,11 +1909,12 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 24> MUTANTS{{
+constexpr std::array<MutantRow, 28> MUTANTS{{
     {FS::Mutant::SightNotAsked, "does not ask whether the bot sees the ground", 5},
     {FS::Mutant::ViewNotAsked, "does not ask whether the picture vouches for the ground", 5},
     {FS::Mutant::BackPreferred, "prefers the way back", 5},
     {FS::Mutant::EarlierCauseForgotten, "forgets the earlier leads' causes", 7},
+    {FS::Mutant::LeftKeepsMargin, "steps away from a left creature for the margin alone", 7},
     {FS::Mutant::LeadsNoEnemy, "leads with nobody on the bot", 10},
     {FS::Mutant::TargetElsewhere, "leads while its target fights somebody else", 10},
     {FS::Mutant::AnswerNotAsked, "does not ask whether a creature answers the enemy", 2},
@@ -1881,6 +1935,9 @@ constexpr std::array<MutantRow, 24> MUTANTS{{
     {FS::Mutant::ResumesPassed, "resumes a point the bot has passed", 6},
     {FS::Mutant::ResumesUntested, "resumes a point without its tests", 5},
     {FS::Mutant::HoldsUnseen, "holds the region without sight of the target", 5},
+    {FS::Mutant::ShooterAwaits, "waits at a pull's point though it attacks from range", 6},
+    {FS::Mutant::PullNotAwaited, "does not wait at a pull's point", 6},
+    {FS::Mutant::PullJoinIgnored, "goes back with a pull's enemy though a second one fights the bot", 6},
 }};
 
 // The wrong rules between casts, on the casters

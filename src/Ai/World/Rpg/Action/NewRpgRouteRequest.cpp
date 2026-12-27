@@ -10,6 +10,7 @@
 #include <variant>
 #include <vector>
 
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "EventLog.h"
 #include "FailedAttemptRules.h"
@@ -27,6 +28,7 @@
 #include "PlayerbotAI.h"
 #include "RouteRules.h"
 #include "RouteService.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "TravelGraph.h"
@@ -69,9 +71,13 @@ void LogRouteDecision(Player* bot, HeldTrip const& data, TravelRoute::Result con
         alternatives.Add({"walk_direct", WorldLogFormat::WalkSeconds(yards, bot->GetSpeed(MOVE_RUN))});
     }
     alternatives.Add({"legs", static_cast<float>(legs)});
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Route, legs ? chain.View() : "here",
-                       data.trip.replans || data.trip.spotFails ? "replan" : "search", route.totalSeconds, alternatives,
-                       data.tripId);
+    if (route.roundabout > 0.0f)
+        alternatives.Add({"stone", route.roundabout});
+    char const* const reason = route.roundabout > 0.0f                    ? "no_roundabout"
+                               : data.trip.replans || data.trip.spotFails ? "replan"
+                                                                          : "search";
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Route, legs ? chain.View() : "here", reason,
+                       route.totalSeconds, alternatives, data.tripId);
 }
 
 // The Travel row of a start's rescue (PA160): the off-mesh recovery it took
@@ -88,37 +94,6 @@ char const* StartRescueSource(WorldTravel::OffMeshRecovery recovery)
         default:
             return "start_rescue:no_poly";
     }
-}
-// What the trip's start row says of its first stop (PW10): its area, and for an errand trip the stop's creature (the
-// one that takes a quest, else its vendor, else its trainer) and the quest handed in there. The watch words them
-// ("Going to {who} in {place} to hand in {quest}"); old readers ignore the alternatives
-WorldLogFormat::Alternatives StartStop(PlayerbotAI* botAI, WorldPosition const& dest, uint32 legs)
-{
-    WorldLogFormat::Alternatives fields{{"legs", static_cast<float>(legs)}};
-    WorldPosition at = dest;
-    if (auto const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
-        errands && errands->stop < errands->stops.size())
-    {
-        NewRpgInfo::ErrandStop const& stop = errands->stops[errands->stop];
-        at = stop.pos;
-        uint32 entry = 0;
-        if (!stop.turnIns.empty() && !stop.turnIns.front().enderIsObject)
-        {
-            entry = stop.turnIns.front().ender;
-            fields.Add({"quest", static_cast<float>(stop.turnIns.front().questId)});
-        }
-        else if (stop.vendorEntry)
-            entry = stop.vendorEntry;
-        else if (stop.trainerEntry)
-            entry = stop.trainerEntry;
-        if (entry)
-            fields.Add({"entry", static_cast<float>(entry)});
-    }
-    // By map id: the stop can lie on another map, whose own threads may be running
-    if (sMapMgr->FindMap(at.GetMapId(), 0))
-        if (uint32 const area = sMapMgr->GetAreaId(PHASEMASK_NORMAL, at.GetMapId(), at))
-            fields.Add({"area", static_cast<float>(area)});
-    return fields;
 }
 }  // namespace
 
@@ -204,17 +179,21 @@ static void DirectWalkOf(Player* bot, TravelRoute::Request& request)
               bot->GetName(), to.x, to.y, to.z, straight, request.direct.yards.value_or(-1.0f));
 }
 
-bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
+// From its ask the trip owns the bot's move (pathing G541): a move it did not order stops before the snapshot
+static bool AskMustStop(Player* bot, HeldTrip const& data)
 {
-    // From its ask the trip owns the bot's move (pathing G541): a move it did not order stops before the snapshot
     bool const carried = bot->IsInFlight() || bot->GetTransport() ||
                          bot->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR) ||
                          bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == EFFECT_MOTION_TYPE;
-    if (TravelLegs::AskStopsMove(!bot->movespline->Finalized(), data.progress.Owns(bot->movespline->GetId()), carried))
-    {
-        bot->GetMotionMaster()->Clear();
-        bot->StopMoving();
-    }
+    return TravelLegs::AskStopsMove(!bot->movespline->Finalized(), data.progress.Owns(bot->movespline->GetId()),
+                                    carried);
+}
+
+bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
+{
+    // While the steering layer holds the bot its move goes on, and the trip asks at a later update
+    if (AskMustStop(bot, data) && !BotMotion::Stop(botAI, *bot, BotMotion::Clearing::All))
+        return true;
     TravelRoute::Snapshot snapshot = TravelRoute::FillSnapshot(bot, botAI->GetTravel().NextRouteRequest());
     // Transports run (WT19; a failed ride's link is the record's, left out through the request). Flights only to
     // discovered nodes (the snapshot's taxi mask), their fares within the purse (the search's fare budget). The
@@ -233,6 +212,9 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
         snapshot.knownTaxi.fill(0);
     if (!TestConstraints::OwnFlyingAllowed(botAI->testConstraints))  // nofly: a taxi is the bot's only flying
         snapshot.flyOutland = snapshot.flyNorthrend = false;
+    // PA.53: a follower goes after a flying master below, as one that cannot fly
+    if (botAI->GetTravel().TripHolder() == RpgStatus::FOLLOW_HOLDER)
+        snapshot.flyOutland = snapshot.flyNorthrend = false;
     if (botAI->GetTravel().HoldsGhostTrip())
         snapshot.AsGhost();
     // With the plain copy of what the record of failed attempts refuses now (TravelLegs::NextRequest, CONTRACT C3)
@@ -241,6 +223,7 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
         FailedAttempts::LiveEntries(botAI->GetTravel().Failures(), getMSTime()));
     request.freeRides = TestConstraints::RidesFree(botAI->testConstraints);     // a test's case that must ride
     request.straight = TestConstraints::WalksStraight(botAI->testConstraints);  // and one that must pass a place
+    request.blocked = botAI->GetTravel().BlockedSpots();
     EndsByWalk(bot, request);
     DirectWalkOf(bot, request);
     data.goalWalks.clear();  // a leave's rest (TakeShortcut)
@@ -270,8 +253,9 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
 // (FailedAttempts::Rules::RescueOf) a bot that stands still on solid ground is moved onto the nearest joined floor at
 // once (pathing-2 PB.10), which clears the entry; refused there again once the entry expired, it gets the off-mesh
 // recovery, its hearthstone first. One left where it stands waits for the next repeat (10, 20, 40, 80 min). The
-// trip itself ends no_route as before (its leg's reason, GoTo's word). A walk off the graph that finds no polygon
-// under the bot is the same start refused (pathing G546), with joinsNone set
+// trip whose bot the rescue moved onto joined floor asks its route once more from there (PD.5, AskAfterRescue);
+// every other one, and a second refusal, ends no_route (its leg's reason, GoTo's word). A walk off the graph that
+// finds no polygon under the bot is the same start refused (pathing G546), with joinsNone set
 bool NewRpgTravelAction::StartRefused(HeldTrip& data, bool joinsNone)
 {
     FailedAttempts::Failure failure;
@@ -287,10 +271,28 @@ bool NewRpgTravelAction::StartRefused(HeldTrip& data, bool joinsNone)
     FailedAttempts::Rescue const rescue =
         noted ? FailedAttempts::Rules::RescueOf(*noted, joinsNone, rider, StandsOnSolidGround())
               : FailedAttempts::Rescue::None;
+    TravelLegs::RescueMove move;
     if (rescue != FailedAttempts::Rescue::None)
         EventLog::Emit(bot, EventLog::EventType::Travel,
-                       StartRescueSource(RecoverOffMesh(rescue == FailedAttempts::Rescue::Snap)), data.tripId);
+                       StartRescueSource(RecoverOffMesh(rescue == FailedAttempts::Rescue::Snap, &move)), data.tripId);
+    if (TravelLegs::AskAfterRescue(data.trip, move))
+    {
+        AskRouteAgain(data);
+        return true;
+    }
     return LegFailed(data, TravelLegs::FailReason::NoRoute, FailedAttempts::NO_START_WORD.data());
+}
+
+// Planner-8 PQ14 (PQ.10): the links around the bot's spot are refused, so the search failed before it could try the
+// goal. The spot gets the one entry, until the first of those links opens again, and the goal none: no trip is asked
+// from here meanwhile, and what the bot does on the spot goes on. No rescue: the bot stands well
+bool NewRpgTravelAction::SpotShutIn(HeldTrip& data, uint32 opensMs)
+{
+    WorldTravel::SightPoint const spot{bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    if (botAI->GetTravel().NoteShutIn(spot, opensMs))
+        EventLog::Emit(bot, EventLog::EventType::Travel, FailedAttempts::SHUT_IN_WORD.data(), data.tripId,
+                       FailedAttempts::Rules::ShutInMs(opensMs, getMSTime()) / IN_MILLISECONDS);
+    return LegFailed(data, TravelLegs::FailReason::NoRoute, FailedAttempts::SHUT_IN_WORD.data());
 }
 
 bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
@@ -305,6 +307,13 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
     {
         char const* const why = TravelLegs::AskWhyWord(TravelLegs::WhyAskAgain(data.route, answerId, current, now));
         uint32 const waitedMs = now - data.route.requestedMs;
+        // Held by the steering layer it cannot ask now: it asks as at its start once the bot is free. Counted here,
+        // each update of the hold would spend one of its few asks
+        if (AskMustStop(bot, data) && Steering::Refuses(botAI))
+        {
+            data.route.waiting = false;
+            return true;
+        }
         if (!TravelLegs::Resubmit(data.trip))
         {
             // With the move the bot has as the ask fails: its generator and the status it runs under
@@ -349,27 +358,31 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
                   counts.goalNodes, route.expandedNodes, counts.refusedWalks, counts.refusedPlaces, counts.refusedLinks,
                   counts.refusedTakeoffs, counts.flyingRefused, counts.hearthRefused, counts.teleportRefused,
                   counts.noTakeoffHere);
-        // A trip refused at its first ask has its goal too (PA56): its start decision, 0 s and no legs
-        if (TravelLegs::TakeStartRows(data.trip, false).goal)
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "start",
-                               RpgStatus::TripGoal(botAI, data.bindInn), 0.0f, StartStop(botAI, data.dest, 0),
-                               data.tripId);
+        // Seconds until the first of the refused links the search met opens; 0: it met none (planner-8 PQ14)
+        float const opensS =
+            route.linkOpensMs
+                ? static_cast<float>(FailedAttempts::Rules::ShutInMs(*route.linkOpensMs, now)) / IN_MILLISECONDS
+                : 0.0f;
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Route, "none", TravelRoute::FailureWord(route.failure),
                            static_cast<float>(route.expandedNodes),
                            {{"start_nodes", static_cast<float>(counts.startNodes)},
                             {"goal_nodes", static_cast<float>(counts.goalNodes)},
-                            {"refused", static_cast<float>(TravelRoute::RefusedCount(counts))}},
+                            {"refused", static_cast<float>(TravelRoute::RefusedCount(counts))},
+                            {"opens_s", opensS}},
                            data.tripId);
-        if (route.failure == TravelRoute::Failure::NoStartNode)
+        // AV5a: where creatures shut the way, a start without a walk is theirs, not a spot the bot is stuck at
+        if (route.failure == TravelRoute::Failure::NoStartNode && !data.trip.wayBlocked)
             return StartRefused(data, data.startJoinsNone);
+        if (TravelRoute::ShutIn(route))
+            return SpotShutIn(data, *route.linkOpensMs);
         return LegFailed(data, TravelLegs::FailReason::NoRoute);
     }
     // Each start row once per trip (PA56: a first route of 0 s no longer writes them again at the replan)
     TravelLegs::StartRows const startRows = TravelLegs::TakeStartRows(data.trip, true);
     if (startRows.goal)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "start", RpgStatus::TripGoal(botAI, data.bindInn),
-                           route.totalSeconds, StartStop(botAI, data.dest, static_cast<uint32>(route.legs.size())),
-                           data.tripId);
+                           route.totalSeconds,
+                           RpgStatus::StartStop(botAI, data.dest, static_cast<uint32>(route.legs.size())), data.tripId);
     if (startRows.event)
     {
         // The trip's clock starts at its start row, so the ends' seconds span the logged trip (the wait for the

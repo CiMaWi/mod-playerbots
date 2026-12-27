@@ -162,10 +162,13 @@ public:
     bool FollowReach(uint32 group, float yards);
     // Groups-3 GC4: whether a follow reach holds for `group`. World thread
     bool HasFollowReach(uint32 group) const;
-    // Groups-2 GR18 (plan 3.6): a member's figures on its group's published plan (shared and alone, the join rule's
-    // Member), for a person's ask into the group (CompanyRules::PersonJoins); false, `out` untouched: no plan holds
-    // it. Any thread (one atomic load while no group has a board entry)
+    // Groups-2 GR18 (plan 3.6): a member's price (its figures, shared and alone, the join rule's Member) for a
+    // person's ask into the group (CompanyRules::PersonJoins); false, `out` untouched: no job has weighed it since the
+    // roster last changed. Any thread (one atomic load while no group has a board entry)
     bool MateOf(uint64 member, Planner::QuestGroupRules::Member& out);
+    // Groups-3 GC21 (GC.15): a person's ask found a member of `group` unpriced: its next plan, wanted now, weighs the
+    // unpriced members that are present. A second ask while one is open changes nothing. Any thread
+    void AskPrice(uint32 group);
     // Any thread, each planner tick of a questing member (one atomic load while no group has a board entry): true once
     // per version when its group published a newer plan than the one its last job read; true too while the member's
     // view of who is away (`known`, `away`, by the board's roster) differs from the board's, and once when the group's
@@ -266,8 +269,10 @@ public:
     };
     RestHold NoteRestWait(uint64 member, uint32 node, bool mateRests);
     // WS17c, the member's map thread: whether the member's newest job read a share of its group's plan (the plan the
-    // pool answers is that job's): its route is then the group's (GoalApply::OrderAtPlan::share)
-    bool ReadShare(uint64 member) const;
+    // pool answers is that job's): its route is then the group's (GoalApply::OrderAtPlan::share). The answer names the
+    // stop that plan was made for: the group's id above the stop's number (Published::stopNumber), so no other group's
+    // stop has it; 0: no share
+    uint64 ReadShare(uint64 member) const;
     // The member's map thread, the plan of its newest job taken (the pool answers only the newest job)
     Took Taken(uint64 member, uint32 firstNode);
     // World thread: the group's questing purpose ended; its entry goes, and a job out finds none to publish to. WS13c:
@@ -333,10 +338,12 @@ public:
     void Update();
 
     // playerbots qgroup form <bot> <bot> [<bot> <bot>] | list | check <bot> [members=N] [version=V] [held=yes|no]
-    // [shared=yes|no]
+    // [shared=yes|no] | fail <bot>
     static bool HandleFormCommand(ChatHandler* handler, char const* args);
     static bool HandleListCommand(ChatHandler* handler, char const* args);
     static bool HandleCheckCommand(ChatHandler* handler, char const* args);
+    // Planner-7 PX2c: the group's held stop ends `failed`, as by the bot's own failed order there; a test's cheat
+    static bool HandleFailCommand(ChatHandler* handler, char const* args);
     // WS18i (WS.67): playerbots group show [bot] [members=N]; read only
     static bool HandleShowCommand(ChatHandler* handler, char const* args);
 

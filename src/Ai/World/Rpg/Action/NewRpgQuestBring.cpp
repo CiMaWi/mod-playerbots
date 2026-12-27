@@ -10,8 +10,11 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <utility>
+#include <variant>
 #include <vector>
 
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "Creature.h"
 #include "Event.h"
@@ -21,6 +24,7 @@
 #include "ItemUseIndex.h"
 #include "Log.h"
 #include "LootObjectStack.h"
+#include "NaturalTurn.h"
 #include "NewRpgAction.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInfo.h"
@@ -113,6 +117,8 @@ Turn TurnNow(NewRpgInfo::DoQuest const& data, BringHow how)
 void NoteBrought(Player* bot, NewRpgInfo::DoQuest& data, BringHow how, uint32 entry)
 {
     data.broughtAt = std::max<uint32>(getMSTime(), 1);
+    data.broughtQuest = data.questId;
+    data.broughtObjective = Planner::QuestExec::ObjectiveOf(data.place);
     Trace(bot, "brought", Planner::BringHowName(how), 0.0f, data.questId, {{"entry", static_cast<float>(entry)}});
 }
 }  // namespace
@@ -131,6 +137,9 @@ ItemUse::Request NewRpgInternal::RequestAtSelf(Player* bot, Item* item)
 
 namespace
 {
+// The vendor's list lacks the item: no wait mends that, so it alone gives the quest up
+constexpr std::string_view NOT_SOLD = "not_sold";
+
 // Buys what the objective still lacks at the vendor the bot stands at; full bags are sold empty there first, as on any
 // visit to a vendor. The word that ends the need, null when bought
 char const* BuyLacking(PlayerbotAI* botAI, Player* bot, Creature* vendor, Planner::QuestObjective const& objective)
@@ -154,7 +163,7 @@ char const* BuyLacking(PlayerbotAI* botAI, Player* bot, Creature* vendor, Planne
             return nullptr;
         return bot->HasEnoughMoney(static_cast<int32>(item->BuyPrice)) ? "not_bought" : "no_money";
     }
-    return "not_sold";
+    return NOT_SOLD.data();
 }
 
 // Opens the container item; its loot comes through the bot's loot path, as of any opened item (OpenItemAction)
@@ -196,10 +205,13 @@ bool NewRpgDoQuestAction::SeekBring(NewRpgInfo::DoQuest& data, float maxYards, u
     if (turn == Turn::Wait)
         return false;
     if (turn == Turn::Again)
+    {
         for (ObjectGuid& passed : data.passed)
             if (!passed.IsEmpty() && passed.IsGameObject() == (bring.how == BringHow::Object) &&
                 Planner::QuestFieldExec::Lists(bring.entries, passed.GetEntry()))
                 passed = ObjectGuid::Empty;
+        data.broughtAt = 0;  // forgotten once: what is passed over from here on stays so until after the next act
+    }
     data.bringing = true;
     if (bring.how == BringHow::Object)
         return SeekObject(data, maxYards, only);
@@ -209,7 +221,7 @@ bool NewRpgDoQuestAction::SeekBring(NewRpgInfo::DoQuest& data, float maxYards, u
     float const range = std::min(maxYards, sPlayerbotAIConfig.SightDistance);
     std::list<Creature*> creatures;
     bot->GetCreatureListWithEntryInGrid(creatures, bring.entries, range);
-    std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     Creature* nearest = nullptr;
     float nearestYards = range;
     for (Creature* creature : creatures)
@@ -224,12 +236,13 @@ bool NewRpgDoQuestAction::SeekBring(NewRpgInfo::DoQuest& data, float maxYards, u
     }
     if (!nearest)
         return false;
-    data.targetGuid = nearest->GetGUID();
-    data.targetPos =
+    data.held.targetGuid = nearest->GetGUID();
+    data.askMs = 0;  // a target taken ends the look's asking (AV8c)
+    data.held.targetPos =
         WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
-    data.engagedMs = 0;
-    data.ticking = false;
-    data.actedAt = 0;
+    data.held.engagedMs = 0;
+    data.held.ticking = false;
+    data.held.actedAt = 0;
     ResetWalk(data);
     Trace(bot, "hold", "bring", nearestYards, data.questId,
           {{"entry", static_cast<float>(nearest->GetEntry())}, {"candidates", static_cast<float>(creatures.size())}});
@@ -245,8 +258,8 @@ bool NewRpgDoQuestAction::EngageBring(NewRpgInfo::DoQuest& data)
     Planner::QuestObjective const* const objective = WorkedObjective(data, index);
     uint32 const sinceLast = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : 0;
     data.lastEngage = getMSTime();
-    uint32 const entry = data.targetGuid.GetEntry();
-    Unit* const unit = botAI->GetUnit(data.targetGuid);
+    uint32 const entry = data.held.targetGuid.GetEntry();
+    Unit* const unit = botAI->GetUnit(data.held.targetGuid);
     Creature* const creature = unit ? unit->ToCreature() : nullptr;
     if (!objective || !creature || !creature->IsAlive())
     {
@@ -261,46 +274,51 @@ bool NewRpgDoQuestAction::EngageBring(NewRpgInfo::DoQuest& data)
     float const reach = accepts ? BRING_ACCEPT_YARDS : BRING_NEAR_YARDS;
     float const yards = bot->GetDistance(creature);
     bool const there = yards <= reach && (!accepts || bot->IsWithinLOSInMap(creature));
-    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, there, sinceLast);
-    if (Planner::QuestExec::PursuitOver(data.engagedMs))
+    Planner::QuestExec::Pursue(data.held.engagedMs, data.held.ticking, false, there, sinceLast);
+    if (Planner::QuestExec::PursuitOver(data.held.engagedMs))
     {
         PassOver(data, "clock");
         return true;
     }
     if (!there)
     {
-        data.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
-                                       creature->GetPositionZ());
-        return WalkOn(data, data.targetPos, yards, true, entry, reach);
+        data.held.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
+                                            creature->GetPositionZ());
+        return WalkOn(data, data.held.targetPos, yards, true, entry, reach);
     }
     ResetWalk(data);
     if (!accepts)
     {
         // Beside it: the source comes, or the creature serves another quest's field
-        if (data.engagedMs >= BRING_NEAR_HOLD_MS)
+        if (data.held.engagedMs >= BRING_NEAR_HOLD_MS)
             PassOver(data, "nothing");
         return true;
     }
     if (creature->IsInCombat())
         return true;  // the giver fights what an earlier accept brought out; the pursuit clock bounds the wait
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
     if (!Steering::Refuses(botAI, Steering::Raw::Turn))
-        bot->SetFacingToObject(creature);
+        botAI->Face(TurnGoal::At(creature), TurnSnapSite::Talk);
     if (buys)
     {
         char const* const word = BuyLacking(botAI, bot, creature, *objective);
         Trace(bot, word ? "not_bought" : "bought", word ? word : "vendor",
               static_cast<float>(bot->GetItemCount(objective->target)), data.questId,
               {{"entry", static_cast<float>(entry)}, {"item", static_cast<float>(objective->target)}});
+        // An empty shelf or an empty purse passes by itself: the need closes for this order, and the quest is not given
+        // up
         if (word)
-            return CloseWorked(data, word);
+        {
+            CloseWorked(data, word, std::string_view(word) == NOT_SOLD);
+            return false;
+        }
         StandWorked(data);
         ClearTarget(data);
         return true;
     }
     Quest const* const quest = sObjectMgr->GetQuestTemplate(data.questId);
-    if (!quest || !RestartQuest(quest, data.targetGuid))
+    if (!quest || !RestartQuest(quest, data.held.targetGuid))
     {
         PassOver(data, "refused");
         return true;
@@ -328,23 +346,15 @@ bool NewRpgDoQuestAction::PutOn(NewRpgInfo::DoQuest& data, float yards)
     Item* const item = bot->GetItemByEntry(record->wearItem);
     if (!item)
         return false;
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
     if (bot->IsMounted())
-        bot->Dismount();
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
     ItemUse::UseResult const result = ItemUse::Use(bot, ItemUse::OnSelf(item, ItemUse::Caller::Quest));
     bool const used = result.outcome == ItemUse::Outcome::Used || result.outcome == ItemUse::Outcome::Pending;
     Trace(bot, "wear", used ? "used" : ItemUse::CauseWord(result.cause), yards, data.questId,
           {{"item", static_cast<float>(record->wearItem)}});
     return used;
-}
-
-bool NewRpgDoQuestAction::MakesHere(NewRpgInfo::DoQuest const& data)
-{
-    std::shared_ptr<Planner::QuestIndex const> index;
-    Planner::QuestObjective const* const objective = WorkedObjective(data, index);
-    return objective && objective->bring.how == BringHow::Make && !objective->bring.entries.empty() &&
-           bot->GetItemCount(objective->bring.entries.front()) && HoldsParts(bot, data.questId, *index, *objective);
 }
 
 bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition const& place)
@@ -359,9 +369,9 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
     uint32 const held = GainedNow(bot, data.questId, *objective);
     bool const gained = held > data.broughtHeld;
     if (data.broughtAt && !bring.first &&
-        Planner::QuestBrings::ActOver(
-            bring.how == BringHow::Item && ItemUse::LastInterrupted(bot, bring.entries.front()), gained,
-            GetMSTimeDiffToNow(data.broughtAt)))
+        Planner::QuestBrings::ActOver((bring.how == BringHow::Item || (bring.how == BringHow::Make && !bring.opens)) &&
+                                          ItemUse::LastInterrupted(bot, bring.entries.front()),
+                                      gained, GetMSTimeDiffToNow(data.broughtAt)))
         data.broughtAt = 0;
     if (TurnNow(data, bring.how) == Turn::Wait)
         return false;
@@ -391,31 +401,29 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
     }
     else
     {
-        if (bring.reach > 0.0f && yards > bring.reach)
-            return WalkOn(data, place, yards, false, data.place, bring.reach);
-        if (data.useAskedAt && GetMSTimeDiffToNow(data.useAskedAt) < std::max(BRING_ASK_MS, data.useWaitMs))
+        // An order arrives far from the place, and a fight draws a bot off it; what is made in the bags has no place
+        float const reach = bring.reach > 0.0f ? bring.reach : Planner::QuestFieldExec::POINT_YARDS;
+        if (bring.how != BringHow::Make && yards > reach)
+            return WalkOn(data, place, yards, false, data.place, reach);
+        if (data.held.useAskedAt && GetMSTimeDiffToNow(data.held.useAskedAt) < std::max(BRING_ASK_MS, data.useWaitMs))
             return false;
+        // The parts are used up and more items are wanted: the order's next count drops this
         if (bring.how == BringHow::Make && !HoldsParts(bot, data.questId, *index, *objective))
-        {
-            // The parts are used up and more items are wanted: an order's next count drops this, a lone quest takes its
-            // next step, the next parts
-            if (data.order)
-                return false;
-            LeavePlace(data);
-            return true;
-        }
-        data.useAskedAt = getMSTime();
+            return false;
+        data.held.useAskedAt = getMSTime();
         data.useWaitMs = 0;
         Item* const item = bot->GetItemByEntry(via);
         if (!item)
         {
             // A spent item's source may still be there for a look
-            return first && CloseWorked(data, Planner::QuestExec::NO_ITEM);
+            if (first)
+                CloseWorked(data, Planner::QuestExec::NO_ITEM);
+            return false;
         }
-        if (bot->isMoving() && !Steering::Refuses(botAI))
-            bot->StopMoving();
+        if (bot->isMoving())
+            BotMotion::Stop(botAI, *bot);
         if (bot->IsMounted())
-            bot->Dismount();
+            bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
         bool const opens = bring.how == BringHow::Make && bring.opens;
         // The core calls every item locked that no spell unlocked, one without a lock too
         bool const locked = opens && item->GetTemplate()->LockID && item->IsLocked();
@@ -424,7 +432,11 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
         if (opens && !key)
         {
             if (locked)
-                return first && CloseWorked(data, Planner::QuestExec::NO_ITEM);
+            {
+                if (first)
+                    CloseWorked(data, Planner::QuestExec::NO_ITEM);
+                return false;
+            }
             OpenContainer(botAI, bot, item);
             result.outcome = ItemUse::Outcome::Used;
         }
@@ -440,9 +452,9 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
             // The item's cooldown is waited out
             if (result.cause == ItemUse::Cause::NotReady)
                 data.useWaitMs = ItemUse::CooldownLeftMs(bot, result.spellId, via);
-            if (Planner::QuestExec::RefusalOf(result.cause) != Planner::QuestExec::Refusal::GiveUp)
-                return false;
-            return CloseWorked(data, Planner::QuestExec::GiveUpWord(result.cause));
+            if (Planner::QuestExec::RefusalOf(result.cause) == Planner::QuestExec::Refusal::GiveUp)
+                CloseWorked(data, Planner::QuestExec::GiveUpWord(result.cause));
+            return false;
         }
     }
     // The first act, and one after a source that gave its item, gives the place a new look round; the others do not, so
@@ -458,33 +470,77 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
 
 bool NewRpgDoQuestAction::WorkBring(NewRpgInfo::DoQuest& data)
 {
-    Planner::QuestOrderRun const& run = *data.order;
+    Planner::QuestOrderRun const& run = data.order;
+    bringOpen = data.broughtAt != 0;
     std::shared_ptr<Planner::QuestIndex const> const index = run.arrivedAt ? Planner::Quests() : nullptr;
     if (!index)
         return false;
     std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     float const reach = Planner::QuestFieldExec::ViewOf(nodes.get()).reachYards;
-    for (std::size_t need = 0; need < run.open.size(); ++need)
+    // The objective of a need this can still work, with the order's nearest area of it; nullptr for none
+    Planner::QuestObjective const* objective = nullptr;
+    auto const areaOf = [&](Planner::QuestOrderOpen const& open) -> Planner::AreaPoint const*
     {
-        Planner::QuestOrderOpen const& open = run.open[need];
         Planner::QuestRecord const* const record = index->Find(open.quest);
         if (!open.left || Planner::QuestFieldExec::StandClosed(open.refusals) || !record ||
             open.objective >= Planner::QuestExec::ObjectiveCount(*record))
-            continue;
-        Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, open.objective);
-        if (objective.bring.how == BringHow::None || Planner::BringsAtTarget(objective.bring.how))
-            continue;
+            return nullptr;
+        objective = &Planner::QuestExec::ObjectiveAt(*record, open.objective);
+        if (objective->bring.how == BringHow::None)
+            return nullptr;
         Planner::AreaPoint const* nearest = nullptr;
         float nearestYards = reach;
-        for (Planner::AreaPoint const& area : objective.areas)
+        for (Planner::AreaPoint const& area : objective->areas)
             if (float const yards = std::hypot(area.x - run.order.x, area.y - run.order.y);
                 area.mapId == run.order.mapId && yards <= nearestYards)
             {
                 nearest = &area;
                 nearestYards = yards;
             }
-        if (nearest && PickNeed(data, static_cast<uint32>(need)))
-            return BringHere(data, WorldPosition(nearest->mapId, nearest->x, nearest->y, nearest->z));
+        return nearest;
+    };
+    auto const acted = [&data](Planner::QuestOrderOpen const& open)
+    { return data.broughtAt && open.quest == data.broughtQuest && open.objective == data.broughtObjective; };
+    // broughtAt and broughtHeld belong to the need that acted last: while its act is waited for, only that one is
+    // asked: an act at a target as long as the bot stays for it (StayMs), another until it is due again
+    bool const alone = std::any_of(run.open.begin(), run.open.end(),
+                                   [&](Planner::QuestOrderOpen const& open)
+                                   {
+                                       return acted(open) && areaOf(open) &&
+                                              GetMSTimeDiffToNow(data.broughtAt) <
+                                                  (Planner::BringsAtTarget(objective->bring.how)
+                                                       ? Planner::QuestBrings::StayMs(objective->bring.how)
+                                                       : Planner::QuestBrings::AGAIN_MS);
+                                   });
+    for (std::size_t need = 0; need < run.open.size(); ++need)
+    {
+        Planner::QuestOrderOpen& open = data.order.open[need];
+        if (alone && !acted(open))
+            continue;
+        Planner::AreaPoint const* const nearest = areaOf(open);
+        if (!nearest || Planner::BringsAtTarget(objective->bring.how))
+            continue;
+        bringOpen = true;
+        if (!PickNeed(data, static_cast<uint32>(need)))
+            continue;
+        // Another need's act is over once this one acts: its count is not compared with this one's
+        uint32 const broughtByOther = data.broughtAt && !acted(open) ? data.broughtAt : 0;
+        if (broughtByOther)
+            data.broughtAt = 0;
+        // Each need waits for its own item only
+        uint32 const askedAt = std::exchange(data.held.useAskedAt, open.askedAt);
+        uint32 const waitMs = std::exchange(data.useWaitMs, open.waitMs);
+        bool const worked = BringHere(data, WorldPosition(nearest->mapId, nearest->x, nearest->y, nearest->z));
+        // A failed walk ends the status: data and the need are gone
+        if (!std::holds_alternative<NewRpgInfo::DoQuest>(botAI->rpgInfo.data))
+            return true;
+        open.askedAt = std::exchange(data.held.useAskedAt, askedAt);
+        open.waitMs = std::exchange(data.useWaitMs, waitMs);
+        if (worked)
+            return true;
+        // A need that cannot act passes its turn on
+        if (broughtByOther && !data.broughtAt)
+            data.broughtAt = broughtByOther;
     }
     return false;
 }

@@ -309,6 +309,10 @@ void TestTerms()
     bot.balance = 0.0f;
     Check(JoinTerms(FactsFor(bot, Colour::Yellow, false, false), v) == (TERM_GRAVEYARD | TERM_BALANCE),
           "terms: graveyard and balance");
+    JoinFacts defending = FactsFor(bot, Colour::Yellow, true, false);
+    defending.defendsTown = true;
+    Check(JoinTerms(defending, v) == (TERM_FACTION | TERM_HELPFULNESS | TERM_BALANCE),
+          "terms: no graveyard row in the defence of a town");
     // The grudge (WP62): the row for a killer still known, for no other target, and for the scan's lowest threshold
     BotEnthusiasm grudging = At(50.0, 0);
     NewTraits(grudging, 0.0f, 0.0f, 0.0f, 0.0f, 0, v);

@@ -128,6 +128,10 @@ public:
     PlayerbotAI* GetPlayerbotAI(Player* player);
     PlayerbotMgr* GetPlayerbotMgr(Player* player);
 
+    // World thread only, at the player's logout: no bot keeps the player as its master, whoever holds the bot. The
+    // player's own AI (a self bot) stays as it is: it goes with the player
+    void ReleaseMaster(Player const* player);
+
     // World thread only: refreshes the cached LFG state of a slice of the bots, each bot about once a second
     void RefreshLfgStates(uint32 diff);
 

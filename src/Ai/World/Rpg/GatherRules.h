@@ -100,6 +100,15 @@ struct Yield
     std::uint32_t otherCopper{0};   // a listing's expected proceeds (Market::View::ProceedsOf, WA7a), 0: none
 };
 
+// One item's yield at the bot's prices: what its skill path pays, a vendor pays and a listing is expected to bring
+inline Yield PricedYield(std::uint32_t item, double perNode, std::uint32_t pathCopper, std::uint32_t vendorCopper,
+                         Market::View const& market)
+{
+    std::uint32_t const listed =
+        market.Empty() ? 0u : static_cast<std::uint32_t>(market.ProceedsOf(item, vendorCopper));
+    return {item, perNode, pathCopper, vendorCopper, listed};
+}
+
 struct SkillValue
 {
     std::uint16_t skill{0};
@@ -115,6 +124,7 @@ struct Gatherer
     std::uint32_t level{0};                    // the fight estimate's and the grey level's; 0 counts as 1
     std::uint8_t side{Materials::BOTH_SIDES};  // its side's bit (Materials::SideBit); both: not known
     bool shortOfGold{false};                   // the planner's need: money below the reserve
+    bool skinningLags{false};                  // skinning is behind its reference (SessionRules::Lags)
     std::uint32_t zone{0};                     // where the circuit is planned: the observed rate's zone (WPC13b)
     GatherRate::View gatherRates;              // the observed minutes per take; empty: the static rule
 
@@ -126,6 +136,17 @@ struct Gatherer
         return nullptr;
     }
 };
+
+// A gatherer's prices, the server's gathering rates (a point is worth the server's gain) and its run speed
+// (0: the prices' own)
+inline void SetRates(Gatherer& gatherer, Materials::Rates const& rates, Recipes::ServerRates const& server,
+                     float runSpeed)
+{
+    gatherer.rates = rates;
+    gatherer.server = server;
+    if (runSpeed > 0.0f)
+        gatherer.rates.runSpeed = runSpeed;
+}
 
 enum class StopKind : std::uint8_t
 {
@@ -276,6 +297,15 @@ inline double YieldsWorth(std::vector<Yield> const& yields, Materials::Rates con
     return worth;
 }
 
+// The same yields in copper: what full bags weigh a take by, since they compare copper with copper (TakeRoom)
+inline double YieldsCopper(std::vector<Yield> const& yields, Materials::Rates const& rates)
+{
+    double copper = 0.0;
+    for (Yield const& yield : yields)
+        copper += std::max(yield.perNode, 0.0) * UnitOf(yield, rates).each;
+    return copper;
+}
+
 // The skill points one take is expected to give: the chance of a skill-up (the engine's colours at the server's
 // chances, SkillPath::GatherChancePerMille) times the server's gathering step, at most to the cap (WR29)
 inline double ExpectedPoints(SkillValue const& skill, std::uint32_t required, Recipes::ServerRates const& server)
@@ -290,6 +320,12 @@ inline double ExpectedPoints(SkillValue const& skill, std::uint32_t required, Re
 inline double SkillPointWorth(SkillValue const& skill, std::uint32_t required, Gatherer const& bot)
 {
     return ExpectedPoints(skill, required, bot.server) * bot.rates.minuteValue * Planner::Goals::SKILLUP_MINUTES;
+}
+
+// The same in copper by the bot's exchange; none at an exchange of 0
+inline double SkillPointCopper(SkillValue const& skill, std::uint32_t required, Gatherer const& bot)
+{
+    return bot.rates.exchange > 0.0f ? SkillPointWorth(skill, required, bot) / bot.rates.exchange : 0.0;
 }
 
 // A kill's coins (WR29): the mean of the creature's gold range times the server's money rate, as Loot::
@@ -329,19 +365,20 @@ enum class RoomFor : std::uint8_t
     PushOut
 };
 
-// Room for a single take worth `worth` (its material and the skill point it can give, EC.11): its yield stacks, a slot
-// is free, or full bags push out an item it beats by the margin. No bag fill limit holds a take or a lap
-inline RoomFor TakeRoom(Room const& room, double worth)
+// Room for a single take worth so much copper (its material and the skill point it can give, EC.11): its yield stacks,
+// a slot is free, or full bags push out an item it beats by the margin. No bag fill limit holds a take or a lap.
+// Copper, not the planner's value units: the loot step compares the same units with the same item in copper
+inline RoomFor TakeRoom(Room const& room, double copper)
 {
     if (room.stacks)
         return RoomFor::Stack;
     if (room.freeSlots)
         return RoomFor::Slot;
-    if (!room.pushOut.may || !(worth > 0.0))
+    if (!room.pushOut.may || !(copper > 0.0))
         return RoomFor::None;
     WorldTravel::DestroyForSpaceInput in;
     in.InInstance = room.pushOut.inInstance;
-    in.LootWorth = static_cast<std::uint32_t>(std::min(worth, static_cast<double>(WorldTravel::WORTH_PRICELESS - 1)));
+    in.LootWorth = static_cast<std::uint32_t>(std::min(copper, static_cast<double>(WorldTravel::WORTH_PRICELESS - 1)));
     in.VictimWorth = room.pushOut.victimWorth;
     in.MarginPercent = room.pushOut.marginPercent;
     return WorldTravel::ShouldDestroyFor(in) ? RoomFor::PushOut : RoomFor::None;
@@ -356,6 +393,15 @@ inline double HideWorth(Hide const& hide, Gatherer const& bot)
     return YieldsWorth(hide.yields, bot.rates) + points;
 }
 
+// The same in copper, for TakeRoom
+inline double HideCopper(Hide const& hide, Gatherer const& bot)
+{
+    SkillValue const* skill = bot.Find(SKINNING);
+    std::uint32_t const required = SkillPath::SkinRequirement(hide.creatureLevel);
+    double const points = skill && skill->value >= required ? SkillPointCopper(*skill, required, bot) : 0.0;
+    return YieldsCopper(hide.yields, bot.rates) + points;
+}
+
 // A corpse is skinned (WR.14) after the fight, at the skill, with room for its take (TakeRoom), when the hide (its sale
 // or the path's price, a skill point) is worth more than the skinning's minutes at the place
 inline bool SkinPays(Hide const& hide, Gatherer const& bot, bool inCombat, Room const& room)
@@ -367,8 +413,7 @@ inline bool SkinPays(Hide const& hide, Gatherer const& bot, bool inCombat, Room 
     double const minuteCost = Materials::MinuteCost(hide.risk, bot.rates);
     if (!skill || skill->value < required || minuteCost < 0.0)
         return false;
-    double const worth = HideWorth(hide, bot);
-    return TakeRoom(room, worth) != RoomFor::None && worth > SKIN_MINUTES * minuteCost;
+    return TakeRoom(room, HideCopper(hide, bot)) != RoomFor::None && HideWorth(hide, bot) > SKIN_MINUTES * minuteCost;
 }
 
 // A creature stop's hide, at the top of its levels (the skill it asks, as Materials::DropCost)
@@ -480,6 +525,14 @@ inline double NodeWorth(Node const& node, Gatherer const& bot)
     if (node.kind == StopKind::Creature)
         return WorthOfKill(node, bot).Total();
     return YieldsWorth(node.yields, bot.rates) + SkillPointWorth(*bot.Find(node.skill), node.required, bot);
+}
+
+// One gathering of a herb or an ore in copper, for TakeRoom
+inline double NodeCopper(Node const& node, Gatherer const& bot)
+{
+    if (node.kind == StopKind::Creature || !Usable(node, bot))
+        return 0.0;
+    return YieldsCopper(node.yields, bot.rates) + SkillPointCopper(*bot.Find(node.skill), node.required, bot);
 }
 
 inline double WalkMinutes(float yards, Materials::Rates const& rates)
@@ -605,13 +658,12 @@ inline Verdict JudgeHide(Hide const& hide, Gatherer const& bot, bool inCombat, R
         return {};
     if (inCombat || skill->value < required)
         return {false, inCombat ? PassCause::Fight : PassCause::AboveSkill, 0.0};
-    double const worth = HideWorth(hide, bot);
-    if (TakeRoom(room, worth) == RoomFor::None)
+    if (TakeRoom(room, HideCopper(hide, bot)) == RoomFor::None)
         return {false, PassCause::NoRoom, 0.0};
     double const minuteCost = Materials::MinuteCost(hide.risk, bot.rates);
     if (minuteCost < 0.0)
         return {false, PassCause::TooDangerous, REFUSED};
-    double const net = worth - SKIN_MINUTES * minuteCost;
+    double const net = HideWorth(hide, bot) - SKIN_MINUTES * minuteCost;
     bool const take = SkinPays(hide, bot, inCombat, room);
     return {take, take ? PassCause::None : PassCause::NotWorthIt, net};
 }
@@ -662,13 +714,19 @@ struct WayKill
     double net{0.0};  // the material's worth less the detour's and the kill's minutes; REFUSED at a refused place
 };
 
-// The worth of the units of `yields` the bot's skill path lacks (a positive path price), at the bot's rates
-inline double WantedWorth(std::vector<Yield> const& yields, Materials::Rates const& rates)
+// The units of `yields` the bot's skill path lacks (a positive path price)
+inline std::vector<Yield> WantedOf(std::vector<Yield> const& yields)
 {
     std::vector<Yield> wanted;
     std::copy_if(yields.begin(), yields.end(), std::back_inserter(wanted),
                  [](Yield const& yield) { return yield.perNode > 0.0 && yield.pathCopper > 0; });
-    return YieldsWorth(wanted, rates);
+    return wanted;
+}
+
+// Their worth at the bot's rates
+inline double WantedWorth(std::vector<Yield> const& yields, Materials::Rates const& rates)
+{
+    return YieldsWorth(WantedOf(yields), rates);
 }
 
 // A creature's hide is the bot's to skin: it holds skinning at the skill the creature's top level asks
@@ -679,11 +737,27 @@ inline bool SkinsAtSkill(Node const& node, Gatherer const& bot)
            skill->value >= SkillPath::SkinRequirement(std::max(node.creature.minLevel, node.creature.maxLevel));
 }
 
+// A skinner behind its level: a hide it can skin now and that can give a point is reason enough for its stop (EC.11)
+inline bool GivesLagPoint(Node const& node, Gatherer const& bot)
+{
+    if (!bot.skinningLags || !MayFight(node, bot) || !SkinsAtSkill(node, bot))
+        return false;
+    std::uint32_t const required = SkillPath::SkinRequirement(HideOf(node).creatureLevel);
+    return ExpectedPoints(*bot.Find(SKINNING), required, bot.server) > 0.0;
+}
+
 // What one kill gives of the materials the path lacks: the corpse's loot and, at the skill, the hide
 inline double WayKillWorth(Node const& node, Gatherer const& bot)
 {
     return WantedWorth(node.yields, bot.rates) +
            (SkinsAtSkill(node, bot) ? WantedWorth(node.creature.hide, bot.rates) : 0.0);
+}
+
+// The same in copper, for TakeRoom
+inline double WayKillCopper(Node const& node, Gatherer const& bot)
+{
+    return YieldsCopper(WantedOf(node.yields), bot.rates) +
+           (SkinsAtSkill(node, bot) ? YieldsCopper(WantedOf(node.creature.hide), bot.rates) : 0.0);
 }
 
 // The minutes a kill on the way adds: the detour (there and back, the caller's yards), the fight, the loot and the
@@ -715,7 +789,7 @@ inline WayKill JudgeWayKill(WayCreature const& way, KillGate const& gate, Gather
     double const minuteCost = Materials::MinuteCost(node.risk, bot.rates);
     if (minuteCost < 0.0)
         return {false, WayKillCause::TooDangerous, REFUSED};
-    if (TakeRoom(gate.room, worth) == RoomFor::None)
+    if (TakeRoom(gate.room, WayKillCopper(node, bot)) == RoomFor::None)
         return {false, WayKillCause::NoRoom, 0.0};
     double const net = worth - WayKillMinutes(way.seen, bot) * minuteCost;
     return {net > 0.0, net > 0.0 ? WayKillCause::Offered : WayKillCause::NotWorthIt, net};
@@ -1193,13 +1267,14 @@ struct Passes
 // while a stop costs more walking and its own minutes (a gathering, a kill) at its place than its expected worth
 // (worth x share), the worst such stop leaves. A lap shorter than its longest respawn (a creature's as a node's) is
 // walked once; else it laps as often as the session holds, so no spawn is visited again before it is back. Creature
-// stops stay only for a bot short of gold or when one of those kept gives a material it wants (GivesWanted, WR.24);
-// else the circuit is built again from the nodes alone, whatever the creatures' XP. Minutes per take as bots get them
-// (WPC13b): the circuit built at the static rule gives the prior (its lap's minutes per expected take); each way's
-// factor is its zone's estimate over that prior; the circuit is built once more with every stop's walk and minutes in
-// the pruning times its way's factor and the lap's minutes times the factors' mean over the expected takes, so a
-// one-way circuit that keeps its stops takes the estimate's minutes per take. Its takes per stop are the plan's, or the
-// share of stops the bots took there where the plan is off by more than SHARE_OFF (EC57)
+// stops stay only for a bot short of gold or when one of those kept gives a material it wants (GivesWanted, WR.24) or a
+// lagging skinner a point (GivesLagPoint, EC.11); else the circuit is built again from the nodes alone, whatever the
+// creatures' XP. Minutes per take as bots get them (WPC13b): the circuit built at the static rule gives the prior (its
+// lap's minutes per expected take); each way's factor is its zone's estimate over that prior; the circuit is built once
+// more with every stop's walk and minutes in the pruning times its way's factor and the lap's minutes times the
+// factors' mean over the expected takes, so a one-way circuit that keeps its stops takes the estimate's minutes per
+// take. Its takes per stop are the plan's, or the share of stops the bots took there where the plan is off by more than
+// SHARE_OFF (EC57)
 namespace Detail
 {
 using Factors = std::array<double, GatherRate::WAYS>;
@@ -1367,7 +1442,7 @@ inline Circuit Loop(Planner::QuestPlan::Point const& anchor, std::vector<Node> c
         circuit.longestRespawnSecs = std::max(circuit.longestRespawnSecs, node.respawnSecs);
         circuit.worthPerLap += candidate.expected * take / candidate.take;
         stopping += candidate.stopMinutes;
-        wanted = wanted || (node.kind == StopKind::Creature && GivesWanted(node, bot));
+        wanted = wanted || (node.kind == StopKind::Creature && (GivesWanted(node, bot) || GivesLagPoint(node, bot)));
         takes += candidate.take;
         scaledTakes += take * candidate.factor;
         if (GatherRate::Way const way = WayOfStop(node); way != GatherRate::Way::None)
@@ -1412,6 +1487,13 @@ inline Observed ObservedOf(Circuit const& circuit, Gatherer const& bot, bool& ob
     return factors;
 }
 }  // namespace Detail
+
+// Whether a zone's creature kind is a candidate stop of a circuit (WR.24): it gives a material the path pays for,
+// or the bot is short of gold, or its hide is what the trip asks (`skins`) or what a lagging skinner needs (EC.11)
+inline bool ChoosesKind(bool material, bool skinRow, bool skins, Gatherer const& bot)
+{
+    return material || bot.shortOfGold || (skinRow && (skins || bot.skinningLags));
+}
 
 inline Circuit BuildCircuit(Planner::QuestPlan::Point const& anchor, std::vector<Node> const& nodes,
                             Gatherer const& bot, float radius = CIRCUIT_YARDS, float sessionMinutes = SESSION_MINUTES)

@@ -5,6 +5,7 @@
  */
 
 #include "UseMeetingStoneAction.h"
+#include "BotMotion.h"
 #include "CellImpl.h"
 #include "Event.h"
 #include "EventLog.h"
@@ -231,7 +232,7 @@ bool SummonAction::Teleport(Player* summoner, Player* player, bool preserveAuras
                     botAI->GetAiObjectContext()->GetValue<GuidVector>("prioritized targets")->Reset();
                 }
 
-                player->GetMotionMaster()->Clear();
+                BotMotion::ForceStop(GET_PLAYERBOT_AI(player), *player, BotMotion::Clearing::Orders);
                 AI_VALUE(LastMovement&, "last movement").clear();
 
                 if (!preserveAuras)

@@ -491,9 +491,10 @@ enum RetireProtect : uint32_t
     RetireClone = 1u << 8,          // on a lab-bots clone account, or no account known
     RetireCircle = 1u << 9,         // another bot of its circle holds a shared statement (BotCircleRules.h)
     RetireRaidGuild = 1u << 10,     // in a raiding bot guild of the guild book (guilds WGU.6)
+    RetirePersonOrder = 1u << 11,   // has an open guild order of a person, and may hold its materials
 };
 
-constexpr uint32_t RetireProtectBits = 11;
+constexpr uint32_t RetireProtectBits = 12;
 
 // One bot the pass looks at: its level, its highest acquaintance score with a real player and its protections
 struct RetireCandidate
@@ -613,7 +614,7 @@ inline std::vector<uint32_t> SelectRetirees(std::vector<RetireCandidate> const& 
 inline std::string RetireReasons(uint32_t protect, uint32_t score, uint32_t maxScore)
 {
     static char const* const names[RetireProtectBits] = {"online", "away",  "guild", "friend", "arena", "leader",
-                                                         "ladder", "group", "clone", "circle", "raid"};
+                                                         "ladder", "group", "clone", "circle", "raid",  "order"};
     std::string text;
     for (uint32_t bit = 0; bit < RetireProtectBits; ++bit)
         if (protect & (1u << bit))
@@ -907,6 +908,68 @@ inline std::string ResizePlanText(std::vector<ResizeRange> const& ranges)
     }
 
     return text;
+}
+
+// One row of playerbots_account_type as the startup factory's account count reads it
+struct AccountRow
+{
+    uint8_t type = 0;            // 0 unassigned, 1 RNDbot, 2 AddClass
+    bool hasCharacters = false;  // in this realm
+    bool ownPrefix = false;      // the account's name has this instance's prefix
+};
+
+// The type a row has at this start: a kind that is switched off (no random bots, no AddClass pool) gives its accounts
+// back. Rows of another prefix belong to another instance or roster and keep theirs.
+inline uint8_t AccountTypeAtStart(AccountRow const& row, bool randomBots, bool addClassPool)
+{
+    bool const switchedOff = (row.type == 1 && !randomBots) || (row.type == 2 && !addClassPool);
+    return row.ownPrefix && switchedOff ? 0 : row.type;
+}
+
+struct AccountNeeds
+{
+    uint32_t rndBot = 0;
+    uint32_t addClass = 0;
+    uint32_t configured = 0;  // Playerbots.RandomBotAccountCount
+};
+
+struct AccountTotal
+{
+    uint32_t calculated = 0;   // the accounts in use and the ones still missing
+    uint32_t total = 0;        // the same, or the configured count if that is larger
+    uint32_t otherPrefix = 0;  // rows skipped: another prefix
+    uint32_t unused = 0;       // rows skipped: own, unassigned, no characters in this realm
+};
+
+// The accounts the startup factory covers: it makes and fills `<prefix>0 .. <prefix><total - 1>`. So only accounts of
+// that prefix count. A foreign row would raise the total above the own accounts, and the factory would then make new
+// accounts at every start. Unassigned accounts without characters here belong to other realms on the login database.
+inline AccountTotal CountAccounts(std::vector<AccountRow> const& rows, AccountNeeds const& needs)
+{
+    AccountTotal result;
+    uint32_t rndBot = 0;
+    uint32_t addClass = 0;
+    uint32_t unassigned = 0;
+    for (AccountRow const& row : rows)
+    {
+        if (!row.ownPrefix)
+            ++result.otherPrefix;
+        else if (row.type == 1)
+            ++rndBot;
+        else if (row.type == 2)
+            ++addClass;
+        else if (row.type == 0 && row.hasCharacters)
+            ++unassigned;
+        else if (row.type == 0)
+            ++result.unused;
+    }
+
+    // The unassigned accounts cover what is missing of both kinds; the rest is made
+    uint32_t const missing = (needs.rndBot > rndBot ? needs.rndBot - rndBot : 0) +
+                             (needs.addClass > addClass ? needs.addClass - addClass : 0);
+    result.calculated = rndBot + addClass + std::max(unassigned, missing);
+    result.total = std::max(result.calculated, needs.configured);
+    return result;
 }
 
 // WL19a: the startup factory's refill (RandomPlayerbotFactory::CreateRandomBots). Upstream fills every bot account to

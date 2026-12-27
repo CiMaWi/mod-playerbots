@@ -79,6 +79,10 @@ Cause CheckSocket(Player* bot, SocketRequest const& request);
 // Instant, no pending state; a nouse bot sends none but the test's (no row)
 UseResult Socket(Player* bot, SocketRequest const& request);
 
+// VL22, world thread: the row of a use on a piece of the stored PvP set, which no packet reaches
+// (Loadout::QueueSetUpgrade): used, or refused by the cause
+void NoteStoredUse(Player* bot, Caller caller, Cause cause, std::uint32_t entry, std::uint32_t spellId);
+
 // The console's "auto" (playerbots item ahead): what is ahead comes from the live signals again
 constexpr std::uint8_t AHEAD_AUTO = 0xFF;
 
@@ -97,6 +101,8 @@ struct BuffUse
     // WI22d: a socket request's gem items per socket; itemGuid is then the piece, entry the first gem
     std::array<std::uint64_t, 3> gems{};
     bool coat{false};  // a coating for the weapon in the slot
+    // VL22: the low guid of a piece of the stored PvP set under that slot's key, 0: a worn piece
+    std::uint32_t storedPiece{0};
 
     std::uint8_t glyphSlot{NO_GLYPH};  // economy EC62b: a glyph's slot
 

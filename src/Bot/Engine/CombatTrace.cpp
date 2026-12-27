@@ -49,6 +49,7 @@ constexpr std::string_view TARGET_NONE = "none";
 constexpr std::string_view TARGET_SELF = "self";
 constexpr std::string_view CHOICE_KNOWN = "known";
 constexpr std::string_view CHOICE_EXECUTED = "executed";
+constexpr std::string_view CHOICE_OVERLOOKED = "overlooked";
 constexpr std::string_view CHOICE_STACKS = "stacks";  // a Renewal row's stack target (CF.79)
 constexpr std::string_view OFFENGINE_OPEN = "open";
 constexpr std::string_view OFFENGINE_STILL = "still";
@@ -63,16 +64,16 @@ constexpr std::size_t SALT_RETURN = 0x726574u;
 constexpr std::size_t SALT_CAST = 0x63617374u;
 constexpr std::size_t SALT_HOLD = 0x686f6c64u;
 constexpr std::size_t SALT_RELIEVE = 0x72656c76u;
-constexpr std::array<std::string_view, 14> REJECT_WORDS = {
-    "unknown", "useless",    "vetoed", "not_known", "cooldown",   "range",    "sight",
-    "target",  "impossible", "failed", "no_power",  "power_gate", "reagents", "held"};
+constexpr std::array<std::string_view, 15> REJECT_WORDS = {
+    "unknown",    "useless", "vetoed",   "not_known",  "cooldown", "range", "sight",     "target",
+    "impossible", "failed",  "no_power", "power_gate", "reagents", "held",  "overlooked"};
 
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Mana) == POWER_MANA);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Rage) == POWER_RAGE);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Focus) == POWER_FOCUS);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Energy) == POWER_ENERGY);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::RunicPower) == POWER_RUNIC_POWER);
-static_assert(REJECT_WORDS.size() == static_cast<std::size_t>(CombatTrace::RejectReason::Held) + 1);
+static_assert(REJECT_WORDS.size() == static_cast<std::size_t>(CombatTrace::RejectReason::Overlooked) + 1);
 
 CombatTally::TickReading ReadingOf(Player* player)
 {
@@ -257,7 +258,15 @@ void OnEnter(Player* player, Unit* enemy)
         botAI->fightTally.NoteBigReady();
     botAI->fightTally.NoteRank(CombatRecord::RankOf(enemy));
     if (botAI->combatRecord)
+    {
         botAI->combatRecord->NewFight();
+        // before CombatRecord::OnEnter reads the taken total; only at the open, not at a later enter edge
+        if (opens)
+        {
+            std::lock_guard<std::mutex> guard(botAI->combatRecord->lock);
+            botAI->combatRecord->dealt.ClearStale(now);
+        }
+    }
     // casttrace: the state at the pull, and the sample clock starts; a fight that opens outside the combat engine
     if (TestConstraints::CombatTraced(botAI->testConstraints))
     {
@@ -321,6 +330,9 @@ void Write(Player* player, Summary const& fight, char const* outcome)
     EventLog::Emit(player, EventLog::EventType::FightMore, outcome, more, static_cast<int64>(moreAmount));
     EventLog::Emit(player, EventLog::EventType::FightActs, outcome, ActsId(fight),
                    static_cast<int64>(ActsAmount(fight)));
+    if (HasStops(fight))
+        EventLog::Emit(player, EventLog::EventType::FightStops, outcome, StopsId(fight),
+                       static_cast<int64>(StopsAmount(fight)));
 }
 
 bool IsCast(Action* action) { return dynamic_cast<CastSpellAction*>(action) != nullptr; }
@@ -418,7 +430,7 @@ uint32 SpellOf(PlayerbotAI* botAI, Action* action)
     return context ? context->GetValue<uint32>("spell id", cast->getSpell())->Get() : 0;
 }
 
-void Executed(PlayerbotAI* botAI, Action* action, float relevance)
+void Executed(PlayerbotAI* botAI, Action* action, float relevance, int16 row)
 {
     if (!botAI || !action || !WorldLog::Active())
         return;
@@ -454,8 +466,12 @@ void Executed(PlayerbotAI* botAI, Action* action, float relevance)
     numbers.Add({"power", static_cast<float>(CombatRecord::PowerOf(bot))});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatAction, name, reason, relevance, numbers, spellId);
 
+    // The row that pushed the press; the name guards against a row of a table the bot no longer has
+    if (row < 0)
+        return;
+
     if (SpecTableStrategy* const table = SpecTableStrategy::Of(botAI))
-        if (int const row = spec::RowOfRelevance(table->Table(), name, relevance); row >= 0)
+        if (static_cast<std::size_t>(row) < table->Table().count && table->Table().rows[row].action == name)
             table->CountExecuted(static_cast<std::size_t>(row));
 }
 
@@ -486,6 +502,13 @@ void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uin
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatReject, row.name,
                            REJECT_WORDS[static_cast<std::size_t>(row.reason)], row.relevance, alternatives, row.spell);
     }
+}
+
+void Overlooked(PlayerbotAI* botAI, std::string const& action, uint32 nowMs)
+{
+    Rejects rejects;
+    rejects.Add(botAI, nullptr, action, RejectReason::Overlooked, 0.0f);
+    Rejected(botAI, rejects, rejects.count, nowMs);
 }
 
 void OffEngineOpen(PlayerbotAI* botAI, Unit* enemy)
@@ -768,6 +791,8 @@ void Rows(PlayerbotAI* botAI, bool write)
             alternatives.Add({CHOICE_EXECUTED, static_cast<float>(count.executed)});
             if (view.rows[i].kind == spec::Kind::Renewal)
                 alternatives.Add({CHOICE_STACKS, static_cast<float>(view.rows[i].stacks)});
+            if (count.overlooked)
+                alternatives.Add({CHOICE_OVERLOOKED, static_cast<float>(count.overlooked)});
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatRows, view.rows[i].action,
                                spec::KindWord(view.rows[i].kind), static_cast<float>(count.live), alternatives,
                                static_cast<uint32>(i));

@@ -61,7 +61,7 @@ struct KeptItem
 struct BankKnowledge
 {
     std::vector<KeptItem> kept;  // the bank items the keep rule keeps now, by later worth (BankRulesInput.h)
-    CarriedKeeps carried;        // the bag items it keeps for a later level, for the item usage (RefreshCarriedKeeps)
+    CarriedKeeps carried;        // the bag items it keeps for a later level, for the item usage (ReadCarriedKeeps)
     uint16 freeSlots{0};         // free bank slots: the 28 item slots and the plain bank bags' slots (WR17)
     uint16 slots{0};             // the bank's 28 item slots and its plain bags' slots
     uint32 stockGain{0};         // NR12b: the banked sale stock's listing worth above a vendor's payout, copper
@@ -81,6 +81,7 @@ struct MailVisitData
     std::vector<Step> answered;         // never queued again on this visit
     std::vector<MailVerdict> verdicts;  // the first plan's mails, with what was really taken from each
     bool planned{false};
+    std::optional<uint32> toldMs;  // since when the first plan waits for the orders of the bot's mails (guilds WGU6g)
     uint32 mailsOpened{0};
     uint32 moneyTaken{0};  // copper
     uint32 itemsTaken{0};
@@ -125,6 +126,7 @@ struct CraftVisitData
     uint32 refused{0};        // casts the core did not start, or that made nothing
     uint32 castMs{0};         // when the awaited cast started
     uint32 castBoundMs{0};    // how long it may stay current: the step bound or its cast time, the larger
+    bool cut{false};          // a fight cut the awaited cast (ED10b)
     uint32 productBefore{0};  // the product's count in the bags before the cast
     uint32 sourceBefore{0};   // the first reagent's or the processed item's count before the cast
     uint32 guildOrder{0};     // the guild order the casts are for (guilds WGU4c); 0 = the bot's own craft
@@ -188,6 +190,9 @@ struct AuctionVisitData
     std::vector<AuctionRules::BuyLine> gearLines;
     bool gearBuilt{false};
     bool gearTaken{false};
+    // Guilds WGU5b: the gear lines a guildmate may pay for; also those of a bot that has no gold for any
+    std::vector<AuctionRules::BuyLine> giftGear;
+    bool giftTaken{false};  // it bought what it gives a guildmate (Guilds::NextGiftBuyout); one purchase per visit
     // Economy EC55b (EC.22): the bag and the piece of gear a crafter could make that the bot asks for at this visit
     // (CraftedAsks.h), each chosen once; 0 = none. gearOffered: a bit per slot the visit found an offer for
     bool bagAskBuilt{false};
@@ -224,6 +229,7 @@ struct AuctionVisitData
     bool awaitBag{false};
     bool awaitGear{false};
     bool awaitResale{false};
+    bool awaitGift{false};
     bool awaitGreen{false};  // the awaited purchase is the green line's: the green is marked to disenchant
     uint32 awaitAge{0};      // seconds since the index publication its offer came from (AH19)
     uint32 bidError{0};      // the core's AuctionError answer to it; 0 = none (PlayerbotAI::HandleBotOutgoingPacket)
@@ -248,26 +254,39 @@ struct StrengthTrip
 // visit after them, PostsAfterCraft). The craft stop tries the run's craft first (BeginQueuedCraft)
 struct TownRun
 {
-    uint32 recipe{0};  // the run's craft (a skill path recipe key); 0 = no run on this trip
-    uint32 casts{0};
-    uint32 lag{0};        // the line's lag at the plan: the need that put the craft into the run
-    bool post{false};     // the run's craft stop has an auctioneer: its crafts post after them
-    bool crafted{false};  // the run's craft visit began
-    bool postDue{false};  // the stop's crafts post what they make after them (its auction errand ran, or post)
-    bool began{false};    // a craft visit began since postDue was set
-    uint8 lastWord{0};    // the last town row's word and recipe: the row is written once per change
+    uint32 recipe{0};      // the run's craft (a skill path recipe key); 0 = no run on this trip
+    uint32 casts{0};       // falls at the auction visit to what the house gives (economy ED5c, RunCastsLeft)
+    uint32 lag{0};         // the line's lag at the plan: the need that put the craft into the run
+    bool post{false};      // the run's craft stop has an auctioneer: its crafts post after them
+    bool crafted{false};   // the run's craft visit began
+    bool postDue{false};   // the stop's crafts post what they make after them (its auction errand ran, or post)
+    bool began{false};     // a craft visit began since postDue was set
+    bool greenDue{false};  // the stop's auction visit bought out a green to disenchant (economy-2 ED4)
+    uint8 lastWord{0};     // the last town row's word and recipe: the row is written once per change
     uint32 lastRecipe{0};
-    std::vector<std::pair<uint32, uint32>> held;    // per reagent: units in the bags, the bank and the mail at the plan
-    std::vector<std::pair<uint32, uint32>> vendor;  // per reagent: the units the plan buys at a supply vendor (EC21)
+    std::vector<std::pair<uint32, uint32>> held;  // per reagent: units in the bags, the bank and the mail at the plan
+    // Per reagent: the units the plan buys at a supply vendor (EC21) and has not bought yet
+    std::vector<std::pair<uint32, uint32>> vendor;
     // Economy EC61: the line this run was planned from, its craft's visit running, and a visit of the trip that was
     // interrupted since the plan
     WorldTravel::CraftTried planned;
+    WorldTravel::CraftReagent herb;  // economy ED5d: what the run mills before its craft; Takes 0 = nothing
+    bool milled{false};              // its milling visit began
+    WorldTravel::CraftPart part;     // economy ED5a: the part the run makes; it outlives the run (KeptPart)
     bool open{false};
     bool cut{false};
     std::vector<uint32> orders;  // guilds WGU4c: the guild orders a craft visit of the trip began for, each once
 };
 
 struct GuildBankState;  // GuildBankVisit.h
+
+// A guild order's mail that was queued without a clear answer of the core
+struct UnansweredSend
+{
+    MailSendOrder send;
+    uint32 moneyBefore{0};  // the bot's copper when it was queued
+    uint32 tick{0};         // the world tick (game time ms) it was queued in
+};
 
 struct BotBankMail
 {
@@ -276,8 +295,11 @@ struct BotBankMail
     VisitState visit;  // the one visit the driver runs (Visit.h), of any kind
     MailVisitData mailData;
     MailSendResult lastSend;  // None again when a visit with a new order begins; it outlives a reset
-    // Guilds WGU4c: a guild order's mail whose send ended unanswered, until the bags show whether it went
-    std::optional<MailSendOrder> unansweredOrder;
+    // Guilds WGU4c: until the bags or the purse show whether it went
+    std::optional<UnansweredSend> unansweredOrder;
+    // Guilds WGU5c: the gift of gold the bot mailed last. It has no item whose absence would stop a second mail while
+    // the published orders still show it
+    uint32 goldOrderSent{0};
     BankVisitData bankData;
     CraftVisitData craftData;
     AuctionVisitData auctionData;
@@ -292,8 +314,9 @@ struct BotBankMail
     // that worth counts toward no errand offer until the state changes (UnspentRules.h; NewRpgErrandStart.cpp)
     UnspentRecord unspent;
     // Profession coverage WPC18: the entries of greens the bot bought at auction to disenchant for its skill path,
-    // oldest first; item use gives them to the disenchant outlet, never to a vendor, the auction or a slot, and a
-    // disenchant visit that takes every held unit of one drops it (CraftVisit.cpp NoteDisenchant). In memory only
+    // oldest first; item use gives them to the disenchant outlet, never to a vendor, the auction or a slot. A mark ends
+    // with the disenchant that takes the last held unit (CraftVisit.cpp WriteCraftEnd) or with a lost bid
+    // (AuctionVisit.cpp Outbid). In memory only
     std::vector<uint32> disenchantBought;
     // Guilds WGU2b: what the bot knows of its guild's bank, the question it has on its way there and its visit; null
     // until it asks for the first time. It outlives a reset: a move queued before one still ends with its mark

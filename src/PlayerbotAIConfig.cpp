@@ -5,10 +5,17 @@
  */
 
 #include "PlayerbotAIConfig.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <iostream>
+#include <sstream>
+#include <utility>
+
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
 #include "ArenaFocusConfig.h"
-#include "ArenaInterruptConfig.h"
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
@@ -20,6 +27,7 @@
 #include "BotAttributes.h"
 #include "BotKind.h"
 #include "BotKindRules.h"
+#include "BotStores.h"
 #include "Config.h"
 #include "ConfigTables.h"
 #include "FleeConfig.h"
@@ -33,7 +41,6 @@
 #include "MatchLogConfig.h"
 #include "NaturalCastConfig.h"
 #include "NaturalMoveConfig.h"
-#include "NaturalPathConfig.h"
 #include "NaturalTraceConfig.h"
 #include "NaturalTurnConfig.h"
 #include "NewRpgInfo.h"
@@ -49,8 +56,10 @@
 #include "RandomPlayerbotMgr.h"
 #include "SkillConfig.h"
 #include "SkillGrowthConfig.h"
+#include "SpellMgr.h"
 #include "TacticFollowers.h"
 #include "Tactics.h"
+#include "TalentOrderRules.h"
 #include "Talentspec.h"
 #include "TestPlayerConfig.h"
 #include "ThreadCheck.h"
@@ -59,12 +68,6 @@
 #include "UpkeepConfig.h"
 #include "WorldPvp.h"
 #include "WorldTravelConfig.h"
-#include <algorithm>
-#include <cctype>
-#include <cstdio>
-#include <iostream>
-#include <sstream>
-#include <utility>
 
 template <class T>
 void LoadList(std::string const value, T& list)
@@ -136,16 +139,13 @@ PlayerbotAIConfig::PlayerbotAIConfig()
       SkillGrowth(SkillGrowthParamsStorage()),
       SkillGate(TacticGateParamsStorage()),
       SkillAttributes(BotAttributeParamsStorage()),
-      NaturalReaction(ReactionParamsStorage()),
       ArenaOnly(ArenaOnlyConfigStorage()),
       Tactics(TacticsConfigStorage()),
       TacticFocus(FocusConfigStorage()),
       TacticCc(CcConfigStorage()),
-      TacticInterrupt(InterruptConfigStorage()),
       TacticFake(FakeConfigStorage()),
       NaturalFacing(TurnConfigStorage()),
       NaturalTrack(TrackConfigStorage()),
-      NaturalPath(PathConfigStorage()),
       WorldTravel(WorldTravelConfigStorage()),
       Upkeep(UpkeepConfigStorage()),
       WorldPvp(WorldPvpConfigStorage()),
@@ -681,15 +681,6 @@ bool PlayerbotAIConfig::Initialize()
 
     BotSendMailEnabled = sConfigMgr->GetOption<bool>("Playerbots.BotSendMailEnabled", true);
 
-    GuildTaskEnabled = sConfigMgr->GetOption<bool>("Playerbots.EnableGuildTasks", false);
-    MinGuildTaskChangeTime = sConfigMgr->GetOption<int32>("Playerbots.MinGuildTaskChangeTime", 3 * 24 * 3600);
-    MaxGuildTaskChangeTime = sConfigMgr->GetOption<int32>("Playerbots.MaxGuildTaskChangeTime", 4 * 24 * 3600);
-    MinGuildTaskAdvertisementTime = sConfigMgr->GetOption<int32>("Playerbots.MinGuildTaskAdvertisementTime", 300);
-    MaxGuildTaskAdvertisementTime = sConfigMgr->GetOption<int32>("Playerbots.MaxGuildTaskAdvertisementTime", 12 * 3600);
-    MinGuildTaskRewardTime = sConfigMgr->GetOption<int32>("Playerbots.MinGuildTaskRewardTime", 300);
-    MaxGuildTaskRewardTime = sConfigMgr->GetOption<int32>("Playerbots.MaxGuildTaskRewardTime", 3600);
-    GuildTaskAdvertCleanupTime = sConfigMgr->GetOption<int32>("Playerbots.GuildTaskAdvertCleanupTime", 300);
-    GuildTaskKillTaskDistance = sConfigMgr->GetOption<int32>("Playerbots.GuildTaskKillTaskDistance", 2000);
     TargetPosRecalcDistance = sConfigMgr->GetOption<float>("Playerbots.TargetPosRecalcDistance", 0.1f);
 
     //cosmetics
@@ -785,7 +776,6 @@ bool PlayerbotAIConfig::Initialize()
     }
     DisableDeathKnightLogin = sConfigMgr->GetOption<bool>("Playerbots.DisableDeathKnightLogin", 0);
     LimitTalentsExpansion = sConfigMgr->GetOption<bool>("Playerbots.LimitTalentsExpansion", 0);
-    LoadoutSwapMargin = sConfigMgr->GetOption<float>("Playerbots.Loadout.Swap.Margin", LoadoutRules::SWAP_MARGIN);
     // The activity ladder is gone (CS24b): a config that still throttles is told once
     if (sConfigMgr->GetOption<int32>("Playerbots.BotActiveAlone", 100) < 100 ||
         sConfigMgr->GetOption<bool>("Playerbots.botActiveAloneSmartScale", false))
@@ -864,12 +854,7 @@ bool PlayerbotAIConfig::Initialize()
     }
 
     // CS5 design 6.4: which of the check hook's followers can pass their guard in each context
-    TacticFollowerSwitches followerSwitches;
-    followerSwitches.TrackEnable = NaturalTrack.Enable;
-    followerSwitches.InterruptFollows = InterruptFollows(TacticInterrupt);
-    for (uint32 index = 0; index < TACTIC_FOLLOWER_COUNT; ++index)
-        followerSwitches.Scopes[index] = TacticDefaultScope(TACTIC_FOLLOWER_TACTICS[index]);
-    TacticFollowersFor = BuildTacticFollowerTable(followerSwitches);
+    TacticFollowersFor = BuildTacticFollowerTable(NaturalTrack.Enable, TacticDefaultScope(TacticId::Natural));
 
     RandomBotsWalkingRPG = sConfigMgr->GetOption<bool>("Playerbots.RandombotsWalkingRPG", false);
     RandomBotsWalkingRPGInDoors = sConfigMgr->GetOption<bool>("Playerbots.RandombotsWalkingRPG.InDoors", false);
@@ -909,7 +894,6 @@ bool PlayerbotAIConfig::Initialize()
     RpgStatusProbWeight[RPG_WANDER_NPC] = sConfigMgr->GetOption<int32>("Playerbots.RpgStatusProbWeight.WanderNpc", 20);
     RpgStatusProbWeight[RPG_GO_GRIND] = sConfigMgr->GetOption<int32>("Playerbots.RpgStatusProbWeight.GoGrind", 15);
     RpgStatusProbWeight[RPG_GO_CAMP] = sConfigMgr->GetOption<int32>("Playerbots.RpgStatusProbWeight.GoCamp", 10);
-    RpgStatusProbWeight[RPG_DO_QUEST] = sConfigMgr->GetOption<int32>("Playerbots.RpgStatusProbWeight.DoQuest", 60);
     RpgStatusProbWeight[RPG_TRAVEL_FLIGHT] = sConfigMgr->GetOption<int32>("Playerbots.RpgStatusProbWeight.TravelFlight", 15);
     RpgStatusProbWeight[RPG_REST] = sConfigMgr->GetOption<int32>("Playerbots.RpgStatusProbWeight.Rest", 5);
     RpgStatusProbWeight[RPG_DO_GATHER] = sConfigMgr->GetOption<int32>("Playerbots.RpgStatusProbWeight.DoGather", 15);
@@ -930,6 +914,12 @@ bool PlayerbotAIConfig::Initialize()
 
     SelfBotLevel = sConfigMgr->GetOption<int32>("Playerbots.SelfBotLevel", 1);
 
+    // Before CreateRandomBots: a new character may get a deleted one's guid and would inherit its rows
+    uint32 const sweepStart = getMSTime();
+    BotStores::SweepPlayerbotsRows(CharacterDatabase.GetConnectionInfo()->database);
+    LOG_INFO("server.loading", ">> Swept the playerbots rows of deleted characters in {} ms",
+             GetMSTimeDiffToNow(sweepStart));
+
     RandomPlayerbotFactory::LoadLocalizedNameColumns();
     RandomPlayerbotFactory::CreateRandomBots();
     if (World::IsStopped())
@@ -946,7 +936,6 @@ bool PlayerbotAIConfig::Initialize()
     LadderMgr::Instance().LoadRoster();  // Ladder role: drops the teams not hosted here
     sRandomPlayerbotMgr.InitArenaTeams();
     sRandomItemMgr.Init();
-    sRandomItemMgr.InitAfterAhBot();
     sBisListMgr->LoadAll();
     PlayerbotTextMgr::instance().LoadBotTexts();
     PlayerbotTextMgr::instance().LoadBotTextChance();
@@ -1362,7 +1351,7 @@ std::vector<std::vector<uint32>> PlayerbotAIConfig::ParseTempTalentsOrder(uint32
     std::vector<std::vector<uint32>> res;
     std::vector<std::string> tab_links = Split(tab_link, "-");
     std::map<uint32, std::vector<TalentEntry const*>> spells;
-    std::vector<std::vector<std::vector<uint32>>> orders(3);
+    std::vector<std::vector<TalentOrderRules::Talent>> orders(3);
     for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
     {
         TalentEntry const* talentInfo = sTalentStore.LookupEntry(i);
@@ -1396,15 +1385,19 @@ std::vector<std::vector<uint32>> PlayerbotAIConfig::ParseTempTalentsOrder(uint32
             int lvl = tab_links[tab][i] - '0';
             if (lvl == 0)
                 continue;
-            orders[tab].push_back({(uint32)tab, spells[tab][i]->Row, spells[tab][i]->Col, (uint32)lvl});
+            TalentEntry const* const talent = spells[tab][i];
+            SpellInfo const* const first = sSpellMgr->GetSpellInfo(talent->RankID[0]);
+            orders[tab].push_back({talent->TalentID, (uint32)tab, talent->Row, talent->Col, talent->DependsOn,
+                                   talent->DependsOnRank, first && !first->IsPassive(), (uint32)lvl});
         }
     }
-    // sort by talent tab size
-    std::sort(orders.begin(), orders.end(), [&](auto& lhs, auto& rhs) { return lhs.size() > rhs.size(); });
+    // the tab with the most talents is the main tree; from there buttons first
+    std::stable_sort(orders.begin(), orders.end(), [&](auto& lhs, auto& rhs) { return lhs.size() > rhs.size(); });
+    std::vector<TalentOrderRules::Talent> link;
     for (auto& order : orders)
-    {
-        res.insert(res.end(), order.begin(), order.end());
-    }
+        link.insert(link.end(), order.begin(), order.end());
+    for (TalentOrderRules::Step const& step : TalentOrderRules::ButtonsFirst(link))
+        res.push_back({step.tab, step.row, step.col, step.rank});
     return res;
 }
 

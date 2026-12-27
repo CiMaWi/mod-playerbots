@@ -11,6 +11,7 @@
 #include <string>
 
 #include "AcceptQuestAction.h"
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "ChatHelper.h"
 #include "CheckMountStateAction.h"
@@ -144,8 +145,8 @@ bool UseItemAction::UseGameObject(ObjectGuid guid)
     if (!go->IsWithinDistInMap(bot, go->GetInteractionDistance()))
         return fail("gameobject_interact_out_of_range_error", "Move closer to interact with this game object");
 
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
     botAI->Face(TurnGoal::At(go), TurnSnapSite::UseObject);
 
     // Planner-5 PY23: by its lock, as a client opens it
@@ -397,7 +398,7 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
 
     if (answer == ItemUse::WalkAnswer::Stop)
     {
-        bot->StopMoving();
+        BotMotion::ForceStop(botAI, *bot);
         botAI->SetNextCheckDelay(sPlayerbotAIConfig.GlobalCoolDown);
         return false;
     }
@@ -485,14 +486,7 @@ bool UseHearthStone::Execute(Event event)
     }
 
     if (bot->isMoving())
-    {
-        MotionMaster& mm = *bot->GetMotionMaster();
-        if (!Steering::Refuses(botAI))
-        {
-            bot->StopMoving();
-            mm.Clear();
-        }
-    }
+        BotMotion::Stop(botAI, *bot, BotMotion::Clearing::All);
 
     bool used = UseItemAction::Execute(event);
     if (used)

@@ -177,7 +177,8 @@ bool SummonsAtAccept(uint32 giver, uint32 questId, uint32 creature)
             return false;
         SpellInfo const* spell = sSpellMgr->GetSpellInfo(row.action.cast.spell);
         return spell && std::any_of(spell->GetEffects().begin(), spell->GetEffects().end(),
-                                    [creature](SpellEffectInfo const& effect) {
+                                    [creature](SpellEffectInfo const& effect)
+                                    {
                                         return effect.Effect == SPELL_EFFECT_SUMMON &&
                                                effect.MiscValue == static_cast<int32>(creature);
                                     });
@@ -205,7 +206,8 @@ bool GivenByAccept(uint32 creature, uint32 questId)
             (accept.event.quest.quest && accept.event.quest.quest != questId))
             continue;
         bool const summons = LeadsTo(script, accept,
-                                     [](SmartScriptHolder const& row) {
+                                     [](SmartScriptHolder const& row)
+                                     {
                                          return row.action.type == SMART_ACTION_SUMMON_CREATURE ||
                                                 row.action.type == SMART_ACTION_SUMMON_CREATURE_GROUP;
                                      });
@@ -237,7 +239,8 @@ TalkCredits GatherTalkCredits()
     std::sort(entries.begin(), entries.end());
     std::unordered_map<uint32, std::vector<uint32>>& spawned = found.spawned;
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
-        spawned[data.id].push_back(guid);
+        for (SpawnEntry const& one : EntriesOfSpawn(data.id, data.id2, data.id3))
+            spawned[one.entry].push_back(guid);
     // A creature with a spawn before one a scene brings, then a hello before a select a page leads to
     auto const better = [&spawned](TalkCredit const& talk, TalkCredit const& held)
     {

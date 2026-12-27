@@ -28,6 +28,16 @@ using TravelRoute::Point;
 
 constexpr std::uint32_t NO_NODE = TravelWalk::NO_NODE;  // TravelGraph::NO_NODE
 
+// Where a creature the bot does not take notices it (awareness-supervised AV5c; Steering::LandingCircles)
+struct LandingCircle
+{
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+    float radius{0.0f};
+    float bandYards{0.0f};  // up and down from the creature
+};
+
 enum class Act : std::uint8_t
 {
     Walk,              // MoveFarTo(target) on the bot's map
@@ -80,7 +90,8 @@ enum class FailReason : std::uint8_t
     NoArrival,  // a portal leg's time ran out before the bot stood at its arrival (PortalArrived, pathing PA164)
     // awareness AS18c (AS.33, AS.55): the walk found no way round a creature on it (Steering::TakeBlocked): the
     // stretch is given up, its graph link or the piece from the bot's spot (BlockedFrom)
-    WayBlocked
+    WayBlocked,
+    PortalRefused  // dungeons-4 WJ16b: the core refused the bot at an instance's door for good: abort, no link blamed
 };
 
 // Transport event sources (EventLog::Emit(bot, EventType::Transport, TransportSource(event), entry, amount)), id = the
@@ -285,6 +296,14 @@ enum class StrandedExit : std::uint8_t
     Missing  // the exit is due but there is no stone: nothing is done (its row once, NoteStrandedExit)
 };
 
+// What an off-mesh recovery's short move did (NewRpgBaseAction::RecoverOffMesh): the bot was teleported, and onto
+// floor that joins the graph
+struct RescueMove
+{
+    bool moved{false};
+    bool joined{false};
+};
+
 // A route's legs and the follower's place on them
 struct Trip
 {
@@ -301,8 +320,10 @@ struct Trip
     // walk: the yards the probed walks off the graph of the waypoints passed on this leg ran beyond their straight
     // lines (ProbedDetourYards, kept as StepLeg passes their waypoint; WalkTimeoutMs; StartLeg resets it)
     float detourYards{0.0f};
-    bool approached{false};     // portal: the bot reached the trigger's (object's) node; then it heads for that
-    bool triggered{false};      // portal: the area trigger was sent (static portal: the object was used)
+    bool approached{false};  // portal: the bot reached the trigger's (object's) node; then it heads for that
+    bool triggered{false};   // portal: the area trigger was sent (static portal: the object was used)
+    // portal: when a passing refusal at an instance's door is asked again (DoorWaits); 0: none
+    std::uint32_t doorAskMs{0};
     bool taxiActivated{false};  // flight: the taxi was taken (fare paid)
     bool seenInFlight{false};   // flight: the bot was seen in flight; fly: in the air
     // fly: in combat after the takeoff (NoteLife); coming down away from the end then is a combat landing, not a fall
@@ -318,9 +339,13 @@ struct Trip
     char const* mountWhy{""};
     // fly: the landing spot was checked for the open sky (NeedsLandingCheck, MoveLanding)
     bool landingChecked{false};
+    // fly: ... and for the creatures there (NeedsLandingLook, ChooseClearLanding)
+    bool landingLooked{false};
     std::uint8_t replans{0};
+    bool wayBlocked{false};     // a leg failed way_blocked: a search that finds no other way ends as that (EndsAs)
     std::uint8_t spotFails{0};  // takeoffs refused where the bot stood that replanned flying (AfterFailure)
     std::uint8_t resubmits{0};  // route requests asked again after a late or lost answer (Resubmit)
+    bool rescueAsked{false};    // a start rescue's move has had the route asked again (AskAfterRescue)
     bool stuckSeen{false};
     Point stuckAt;           // the waypoint of the trip's last stuck walk (StuckAgain)
     bool endRefused{false};  // a walk to the trip's own end was refused on this trip (EndRefused), at endRefusedAt

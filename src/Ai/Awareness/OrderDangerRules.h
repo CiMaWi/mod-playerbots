@@ -146,15 +146,24 @@ struct FlightSeen
     StretchAt end;
     FlightOutcome outcome = FlightOutcome::Reset;
     bool noGround = false;
+    bool passing = false;  // a run past (awareness-supervised INTERFACE.md §4)
 };
 
 // AS13 (AS.29): a flight's end. A take outside the stretch begins a new one's count (its danger forgotten); a take
 // inside raises `fled_twice` once (RaisesDanger), kept at the bot's place at the end. Every end the bot survives
 // (reset, ground, bound) where the layer found ground opens the stretch at the take's place from now; a death opens
 // none. A turned flight (AS29b, AS.46) is no failed flight: it opens none, and the danger its take raised stays as
-// built. Returns the danger raised now, else none
+// built. A run past that shook its creature off did what the bot meant to do (AV.43): it changes nothing. Returns the
+// danger raised now, else none
 inline DangerCause AfterFlight(FlightStretch& stretch, FlightSeen const& flight)
 {
+    bool shaken = flight.passing && flight.outcome == FlightOutcome::Reset;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::PassOpensStretch)
+        shaken = false;
+#endif
+    if (shaken)
+        return DangerCause::None;
     bool const inStretch = InFlightStretch(stretch, flight.take);
     if (!inStretch)
         stretch.danger = DangerCause::None;

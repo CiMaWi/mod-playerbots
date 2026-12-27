@@ -167,10 +167,10 @@ public:
     bool isUseful() override;
 };
 
-class CastHammerOfJusticeAction : public CastMeleeSpellAction
+class CastHammerOfJusticeAction : public CastSpellAction
 {
 public:
-    CastHammerOfJusticeAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "hammer of justice") {}
+    CastHammerOfJusticeAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "hammer of justice") {}
 };
 
 class CastHammerOfTheRighteousAction : public CastMeleeSpellAction

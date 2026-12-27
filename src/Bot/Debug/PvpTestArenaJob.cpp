@@ -16,7 +16,6 @@
 #include "AiFactory.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
-#include "BattleGroundTactics.h"
 #include "Battleground.h"
 #include "BattlegroundAV.h"
 #include "BattlegroundIC.h"
@@ -462,6 +461,10 @@ bool PvpTestArenaJob::GatherMember(PvpTestSide& side, size_t index)
             return !applied->IsPositive() && !aura->IsPassive() && aura->GetMaxDuration() > 0;
         });
 
+    // A drawn bot may be fighting a creature: it leaves that fight, again each tick until the others are ready too
+    if (player->IsInCombat())
+        player->CombatStopWithPets(true);
+
     return !player->IsInCombat();
 }
 
@@ -718,7 +721,7 @@ void PvpTestArenaJob::CaptureRoster()
                 if (uint8 const skill = forced.Skill() ? forced.Skill() : botAI->GetPvpSkill())
                     bot.Skill = skill;
 
-                bot.CopyOf = botAI->GetTactics().GetAttributeTemplate();
+                bot.CopyOf = botAI->GetBotSkill().GetAttributeTemplate();
                 botAI->SetPvpTestCounting(true);
             }
 
@@ -801,6 +804,27 @@ void PvpTestArenaJob::CaptureScores(Battleground const* arena)
     }
 }
 
+void PvpTestArenaJob::CaptureGear()
+{
+    for (PvpTestSideRecord& sideRecord : _record.Sides)
+        for (PvpTestBotRecord& bot : sideRecord.Bots)
+        {
+            Player* const player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(bot.Guid));
+            if (PlayerbotAI* const botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
+                bot.GearScore = botAI->GetEquipGearScore(player);
+        }
+}
+
+std::string PvpTestArenaJob::NeverEntered() const
+{
+    for (PvpTestSideRecord const& sideRecord : _record.Sides)
+        for (PvpTestBotRecord const& bot : sideRecord.Bots)
+            if (!bot.Entered)
+                return bot.Name;
+
+    return "";
+}
+
 PvpTestMatchRecord PvpTestArenaJob::BuildRecord() const
 {
     PvpTestMatchRecord record = _record;
@@ -877,12 +901,7 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
         _fightStarted = true;
         _fightStartMs = _totalMs;
         SetCounting(true);
-        if (_params.OldStyle)
-        {
-            BGTactics::SetBotStrategies(_instanceId, {*_params.OldStyle, *_params.OldStyle});
-            LOG_INFO("playerbots", "Battleground instance {}: old play's strategy set to {} in place of the draw",
-                     _instanceId, *_params.OldStyle);
-        }
+        CaptureGear();
     }
 
     if (status == STATUS_IN_PROGRESS)
@@ -896,6 +915,13 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
         PvPTeamId const winner = arena->GetWinner();
         _result.FightMs = _fightStarted ? _totalMs - _fightStartMs : 0;
         CaptureScores(arena);
+        // A side that was not whole has not lost
+        if (std::string const absent = NeverEntered(); !absent.empty())
+        {
+            Fail(Acore::StringFormat("{} never entered the match", absent));
+            return;
+        }
+
         if (winner == PVP_TEAM_ALLIANCE)
         {
             _result.Outcome = "winner";
@@ -933,6 +959,12 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
         _result.FightMs = _fightStarted ? _totalMs - _fightStartMs : 0;
         arena->EndBattleground(PVP_TEAM_NEUTRAL);
         CaptureScores(arena);
+        if (std::string const absent = NeverEntered(); !absent.empty())
+        {
+            Fail(Acore::StringFormat("{} never entered the match", absent));
+            return;
+        }
+
         EnterStage(Stage::TearDown);
     }
 }
@@ -1124,7 +1156,7 @@ bool PvpTestArenaJob::ApplyCopies(std::string& error)
             Player* player = ObjectAccessor::FindConnectedPlayer(side->Members[index]);
             PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr;
             // Already this template's copy only when the online AI says so too (not a record a logout left behind)
-            if (guid == templateGuid || (botAI && botAI->GetTactics().GetAttributeTemplate() == templateGuid &&
+            if (guid == templateGuid || (botAI && botAI->GetBotSkill().GetAttributeTemplate() == templateGuid &&
                                          copies.TemplateOf(guid) == templateGuid))
                 continue;
 

@@ -285,7 +285,7 @@ bool EncounterGateCheck::HandleBotCommand(ChatHandler* handler, char const* args
                 return std::count_if(rules.begin(), rules.end(),
                                      [&](Rule const& rule) { return in.contains(rule.Key); });
             };
-            std::vector<Strategy*> const& excluding = engine->GetExcludingStrategies();
+            std::vector<Strategy*> const& excluding = engine->GetTargetExcluders();
             held = (state == BOT_STATE_COMBAT ? "" : held + " ") +
                    Acore::StringFormat("{} {}/{} of {}/{}", state == BOT_STATE_COMBAT ? "combat" : "other",
                                        count(all.Triggers, triggers), count(all.Multipliers, multipliers),

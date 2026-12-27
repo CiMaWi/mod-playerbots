@@ -20,6 +20,7 @@
 #include "BridgeBotState.h"
 #include "BridgeIntentEffect.h"
 #include "BridgeTexts.h"
+#include "CompanyRules.h"
 
 class PlayerbotAI;
 
@@ -98,7 +99,8 @@ enum class QuestFrom : uint8_t
 {
     Log,
     Shared,
-    Aim  // groups-2 GR20 (group_aim): a quest of the log, or the word questing (Acts::GROUP_AIM_QUESTING) or none: 0
+    Aim  // groups-2 GR20 (group_aim): a quest of the log, a dungeon (groups-3 GC10, BridgeDungeonNames.h), or the word
+         // questing (Acts::GROUP_AIM_QUESTING) or none: 0
 };
 
 struct ParamRow
@@ -172,7 +174,7 @@ std::span<AbilityRow const> AbilityRows();
 
 // The number of Intent values (BridgeAbilities.cpp checks that each has a row). A new verb is appended to Intent and
 // given its row.
-constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::SideOrder) + 1;
+constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::GuildOrder) + 1;
 
 // The refusals every row may give, in check order (Battleground, Travelling, Dead).
 std::span<Refusal const> CommonRefusals();
@@ -182,13 +184,37 @@ RefusalText const& RefusalWords(Refusal reason);
 // Groups-2 GR18: join_group's rule for a person into the bot's group of bots (CompanyRules::PersonJoins), its
 // refusing term's word; None when the bot has no group or the group takes the person. World thread
 Refusal PersonJoinWord(Player* bot, Player* person);
-// Groups-2 GR20: group_aim's rule (CompanyRules::AimAsked) for the person and a quest of the bot's log (0: questing),
-// its refusing term's word; None when the person may set that aim. World thread
-Refusal PersonAimWord(Player* bot, Player* person, uint32_t questId);
+// Guilds WGU6c: join_guild's rule (GuildBook::JudgePersonAsk), its refusing term's word, and its effect: afterwards the
+// bot is in the person's guild, or the person holds the invitation into the bot's. World thread
+Refusal PersonGuildWord(Player* bot, Player* person);
+Result PersonGuild(Player* bot, Player* person);
+// Guilds WGU6g: guild_order's item by its name, among what the bot makes or gathers and the person's open orders; 0 for
+// none. PersonOrderAct orders `units` of it from the bot, or cancels the person's order of it; None when done, else the
+// refusing term's word. World thread
+uint32_t PersonOrderItem(Player* bot, Player* person, std::string const& name);
+Refusal PersonOrderAct(Player* bot, Player* person, uint32_t item, uint32_t units, bool cancel);
+// Groups-2 GR20: group_aim's rule (CompanyRules::AimAsked) for the person and a quest of the bot's log (0: questing) or
+// a dungeon's finder id (groups-3 GC10), its refusing term's word; None when the person may set that aim. World thread
+Refusal PersonAimWord(Player* bot, Player* person, uint32_t questId, uint32_t dungeonId = 0);
+// Groups-3 GC10: group_aim's effect on the bot's group, once PersonAimWord allows it. World thread
+Result PersonAim(Player* bot, uint32_t questId, uint32_t dungeonId);
+// Groups-3 GC10: the catalogue's dungeon a name means (DungeonOf): None with its finder id, UnknownName, or the refusal
+// that names the wings it fits
+Refusal DungeonNamed(std::string const& name, uint32_t& dungeonId);
+// Groups-3 GC13: the person's word on the bot's wish or, in a dungeon party, on its run (wish_hold, wish_go), and who
+// goes first there (lead_way; `person`: the person does); the refusing term's word, None when it may. World thread
+Refusal PersonWishWord(Player* bot, CompanyRules::Word word);
+Refusal PersonLeadWord(Player* bot, bool person);
+// Their effects. World thread
+Result PersonWish(Player* bot, CompanyRules::Word word, Refusal& why);
+Result PersonLead(Player* bot, bool person, Refusal& why);
 // Groups-2 GR20: follow's effect for a person of the bot's group, after the row's group checks: a random bot in a
 // company keeps the person in follow reach, in another group a bridge goal to the person, never a master; an alt
 // takes the person as master. World thread
 Result PersonFollow(PlayerbotAI* ai, Player* person, Refusal& why);
+// Groups-3 GC25: for a bot holding a "wait here", ends it when the strategy is gone or GC.24's end has come
+// (GoalApply::StayOver). The bot's own AI check
+void EndStayIfOver(PlayerbotAI* ai);
 
 bool Takes(AbilityRow const& row, OrderField field);
 // The row's parameter carried in the field; null for none.
@@ -385,6 +411,12 @@ inline constexpr TopicRow TopicTable[] = {{.Topic = BotStateTopic::Inventory,
                                            .Sentence = BridgeTexts::Lookups::GROUP_SENTENCE,
                                            .Params = {},
                                            .Limit = 8,
+                                           .Lines = true},
+                                          {.Topic = BotStateTopic::Guild,
+                                           .Name = "guild",
+                                           .Sentence = BridgeTexts::Lookups::GUILD_SENTENCE,
+                                           .Params = {},
+                                           .Limit = 9,
                                            .Lines = true}};
 
 constexpr bool TopicTableInOrder()
@@ -393,7 +425,7 @@ constexpr bool TopicTableInOrder()
         if (static_cast<std::size_t>(TopicTable[index].Topic) != index)
             return false;
 
-    return static_cast<std::size_t>(BotStateTopic::Group) + 1 == std::size(TopicTable);
+    return static_cast<std::size_t>(BotStateTopic::Guild) + 1 == std::size(TopicTable);
 }
 static_assert(TopicTableInOrder(), "one row per BotStateTopic, in the enum's order");
 static_assert(TopicRowsValid(TopicTable), "a topic takes at most one parameter, a name; a new one answers lines");

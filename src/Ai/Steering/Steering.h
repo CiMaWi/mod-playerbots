@@ -9,15 +9,19 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "BlockedWayTypes.h"
 #include "FightCoverRules.h"
+#include "MoveSplineInitArgs.h"
 #include "ObjectGuid.h"
 #include "Position.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
+#include "WayRoundTypes.h"
 
 class ChatHandler;
 class Multiplier;
@@ -27,10 +31,15 @@ class PlayerbotAI;
 class SpellInfo;
 class Unit;
 class WorldObject;
+struct Position;
 
 namespace NamedPlaceRules
 {
 enum class Holding : std::uint8_t;
+}
+namespace TravelLegs
+{
+struct LandingCircle;
 }
 
 // The steering layer's game side (awareness-2 AS5b; INTERFACE.md §3, §5, §7, §10, §13). Sources add ranked entries
@@ -53,7 +62,8 @@ void Set(PlayerbotAI* botAI, Source source, SteeringRules::Entry const* entries,
          std::uint32_t lapseMs);
 // Removes the source's entries. The world log's `Steer` rows (AS5c): `begin <sources>` at the first step, `state
 // <word>` on a change of the step's state, `end cleared|lapsed|died|moved` when it hands the bot back (amount: the ms
-// since begin), and `wobble ...` (SteeringRules::WobbleText) when the moves go A, B, A
+// since begin; id: the quick back and forth since begin), and `wobble ...` (SteeringRules::WobbleText) when the moves
+// go A, B, A
 void Clear(PlayerbotAI* botAI, Source source);
 // The report of the last step; nullptr for a bot that never steered
 SteeringRules::Report const* Read(PlayerbotAI const* botAI);
@@ -80,22 +90,59 @@ SteeringRules::AttentionList const* Attention(PlayerbotAI const* botAI);
 // Whether the layer steers for the walk source (AS18b, §19.7): the walks' guards pause meanwhile (a trip's walk clock
 // and its order, GoTo's local clock, the quest executor's and the gather walk's stall tests). O(list)
 bool Walks(PlayerbotAI const* botAI);
+// AV6b (awareness-supervised INTERFACE.md §4): the creature the walk source runs past now, 0: none; `ahead` gets the
+// rest of the bot's route, its place first. O(the route)
+std::uint64_t RunsPast(PlayerbotAI* botAI, std::vector<WayRoundRules::Spot>& ahead);
+// AV7c (awareness-supervised INTERFACE.md §5): begins the pull of a creature whose plan holds now, under the walk
+// source: to where it notices the bot, and back to where it is fought. True also while the pull of it runs. The bot's
+// map thread
+bool BeginPull(PlayerbotAI* botAI, std::uint64_t target);
+// AV5c (awareness-supervised INTERFACE.md §6): the notice circles of the creatures around the bot now that it does not
+// take, for where a flight lands: the walk's own (ReadCircles, MarkCircles) without the players and the notes of a
+// blocked way. One picture made anew and its judgements. The bot's map thread
+std::vector<TravelLegs::LandingCircle> LandingCircles(PlayerbotAI* botAI);
+// Whether a pull runs: whoever would walk or attack leaves the bot to it. O(1)
+bool Pulls(PlayerbotAI const* botAI);
+// Whether the fight's way to this unit's reach is closed: the last step stood outside that reach, without progress for
+// SteeringRules::NO_PROGRESS_MS. False when the fight's reach is another unit's (a healer's patient). O(entries)
+bool WayClosed(PlayerbotAI const* botAI, std::uint64_t unit);
 // The creature the walk attacks (AS18c, §19.7): named only while the walk's attack call runs, which the quest
 // executor's attack action reads before its status's held target; 0 otherwise
 std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
 // Whether the walk found no way round (AS18c, danger `way_blocked`) within SteeringRules::BLOCKED_HOLD_MS: true once,
 // to the walk that asks first, and the hold that kept the bot ends. A trip fails its leg, the quest executor ends its
 // order `danger`, the gather walk its status with the danger outcome. PI1: `by`, where given, gets the creatures the
-// walk found no way round
-bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by = nullptr);
+// walk found no way round; AV5a: `shut` gets them with where they stood. AV5b (AV.39): with `end`, only the give-up of
+// a walk that ends there is taken, else it is left for the walk it is
+bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by = nullptr,
+                 std::vector<BlockedWay::Spot>* shut = nullptr, Position const* end = nullptr);
+// Planner PQ9: how the layer holds up the walk that ends at `end`: it waits for the way now, or attacked a creature for
+// it since `sinceMs` (getMSTime). O(list)
+struct WayHeld
+{
+    bool waits = false;
+    bool fought = false;
+};
+WayHeld WayHeldOf(PlayerbotAI const* botAI, Position const& end, std::uint32_t sinceMs);
+// The caller of the walk that ends at `end` gives it up: the layer stops the bot and lets it go. Another walk goes on
+void LeaveWalk(PlayerbotAI* botAI, Position const& end);
 // Awareness AT2a: the walk's attack found its creature refused (`decision walk refused <word>`, once per creature, word
 // and minute); `why` is a literal. AT62: a creature out of sight (`los`, `sight`) stays chosen instead (`walk chosen
 // no_sight`)
 void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why);
 // AT61b: a walk ordered a carried piece of its way (the travel walk, GoTo's approach): the order's point and the walk's
-// own end, which the walk's choice judges a creature the bot can take on (SteeringRules::OrderEndOf). After the order
-// was given, on the bot's map thread
-void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, float endY);
+// own end, which the walk's route goes on to (SteeringRules::OrderEndOf). After the order was given, on the bot's map
+// thread. AV4e: `place` is where the caller walks to, which WalkGoesTo compares with
+void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, float endY, float endZ,
+                 Position const& place);
+// AV4e (awareness-supervised INTERFACE.md §1, *Whose end it is*): the trip and GoTo say at each tick where they walk.
+// While the walk source holds a walk one of them noted, another place gives the bot back at once (`walk back
+// other_end`), with the walk's state and a give-up nobody took. On the bot's map thread
+void WalkGoesTo(PlayerbotAI* botAI, Position const& place);
+// Whether a give-up waits for its walk (TakeBlocked), stale or not; takes nothing. O(1)
+bool HasBlocked(PlayerbotAI const* botAI);
+// A new status: a give-up the old one did not take (TakeBlocked) is not the new one's
+void DropBlocked(PlayerbotAI* botAI);
 // AU1: whoever orders a walk may name the creature it walks to fight. The walk neither goes round, waits for nor holds
 // off that creature (it is one of TargetsOf's slots), and never opens that fight itself: the caller pulls. The stamp
 // lapses SteeringRules::WALK_GOAL_MS after the last note, at a fight's begin and at the creature's death, so a
@@ -117,11 +164,9 @@ void ForgetWalkBeside(PlayerbotAI* botAI);
 // it arms the watch (AS16) on a move outside a fight, alive and afoot, and says false; armed, its cost is one flag test
 // `name`: the action that walks (Raw::Order's is in the stance's `end order` row)
 bool Refuses(PlayerbotAI* botAI, Raw raw = Raw::Move, std::string_view name = {});
-// The two halves of it, for a move that may still come to nothing (one already under way, a wait for the last one):
-// RefusesOrder asks and notes the order, NoteMade says that it is given, or that its place is still held
-// (MovementAction::NoteHeldPlace). Only then has it the bot for the fight's step (FP3)
+// The same for a move that may still come to nothing (one already under way, a wait for the last one) and that the door
+// records when it is given (BotMotion::NoteLaunch): only then has it the bot for the fight's step (FP3)
 bool RefusesOrder(PlayerbotAI* botAI, Raw raw, std::string_view name = {});
-void NoteMade(PlayerbotAI* botAI, Raw raw);
 // The same where only the player is at hand; a player no bot AI drives is never refused
 bool Refuses(Player* bot, Raw raw = Raw::Move);
 // Positioning §1.8: a person, an objective or a task wants something else of the bot: its stance against enemy players
@@ -211,6 +256,16 @@ bool HeldByThreat(PlayerbotAI* botAI, bool waits);
 // How far outside a unit's reach the bot's walk keeps: the margin and its pet's distance
 float KeepOutYards(Player const* bot);
 
+// A bare move of the bot along the mesh to a point the ground was asked for, any generator under it cleared and a
+// seated bot up: one straight spline, or with `turns` a running bot's turn spread over its first yards (PlanTurn,
+// INTERFACE.md §7), each piece asked with the ground. The spline's points, 2 for a straight one; 0: the engine refused
+// it
+std::size_t LaunchMove(Player* bot, float x, float y, float z, bool turns);
+
+// The corners of a way the layer does not hold (the follower's walk on the mesh search's points, AV9c) rounded by the
+// same planner (RoundCorners, INTERFACE.md §7), each piece asked with the ground; a running bot's first turn too
+Movement::PointsArray RoundedWay(Player* bot, Movement::PointsArray const& way);
+
 // The fight source (CF13c, PHASES-D-E.md FP1 to FP5): the rows an action switches on (FP2)
 enum class FightRow : std::uint8_t
 {
@@ -236,12 +291,24 @@ void EndFight(PlayerbotAI* botAI);
 // breaks at once (FightWalkFirst)
 bool FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorId = 0, float reach = 0.0f,
                 bool melee = false, bool beyond = false);
-// FP4: the last step with the reach row on for `anchorId` left the approach to the action's path (Why Path or
-// CannotOrder). False before such a step ran: the action waits one step
+// AX16 (FP4): who moves the bot for this row by the last step (FightPlaceRules::MoverOf); the layer before a step ran.
+// `anchorId`: the reach row's. O(entries)
+FightPlaceRules::Mover FightMover(PlayerbotAI* botAI, FightRow row, std::uint64_t anchorId = 0);
+// FP4: the last step with the reach row on for `anchorId` left the approach to the action's path
 bool FightWantsPath(PlayerbotAI* botAI, std::uint64_t anchorId);
-// FP4 (CF13f): the action orders that path now (`on`: its move stamps no foreign stop), or has ordered it (`moved`):
+// AX16: a point that satisfies the place or the back row, for a path: the place's centre, or a point beyond the enemy's
+// reach (RingPick). `reachable`: a path leads there and it sees `target`, 0 for any. False: none, or sought less than
+// ROW_WAY_MS ago
+bool FightRowPoint(PlayerbotAI* botAI, FightRow row,
+                   std::function<bool(SteeringRules::Point at, std::uint64_t target)> const& reachable,
+                   SteeringRules::Point& out);
+// AX16: a path to such a point would come into the reach of a creature that is not in the fight (WayWakes). O(units x
+// points)
+bool FightWayWakes(PlayerbotAI* botAI, Movement::PointsArray const& path);
+// FP4 (CF13f): the action orders that path now (`on`: its move is no other code's), or has ordered it (`moved`):
 // the move it started is Fight's own while it runs to its end, so the step does not count it as another code's (FP3)
-void FightPathOrdering(PlayerbotAI* botAI, bool on, bool moved = false);
+// `forRow`: it leads to a point of FightRowPoint, so the layer's rows wait until it ends
+void FightPathMoving(PlayerbotAI* botAI, bool on, bool moved = false, bool forRow = false);
 // FP4 (CF13f): SeesToAct with a memo: asked of the engine at most every SIGHT_RECHECK_MS for each of the last two
 // units asked (the reach triggers and actions: an enemy, a patient). True with no layer
 bool Sees(PlayerbotAI* botAI, Unit* unit);
@@ -277,7 +344,7 @@ void NoteTooClose(PlayerbotAI* botAI);
 bool NeedsDistance(PlayerbotAI* botAI, std::uint32_t nowMs);
 // An enemy player that a root holds within FightPlaceRules::HELD_YARDS: a step from him is worth it out of his reach
 // too (open-world fights VW.22)
-bool HeldNear(Player* bot, Unit* enemy);  // or slowed and near (tune key back.early)
+bool HeldNear(Player* bot, Unit* enemy);
 // AU60d: a cast of any player's is over, or its channel begins (OnPlayerSpellCast, the caster's map thread): the
 // outcome of a bot's step from a held or slower enemy (`Steer` rows `kite`)
 void NoteCastDone(Player* caster, Spell* spell);
@@ -303,15 +370,14 @@ bool FightWalkFirst(PlayerbotAI* botAI);
 bool MoveBreaks(SpellInfo const* info, std::int32_t castMs);
 // CF.103: the fight's own order moves the bot now, for its place or for a lead (AU12a). O(list)
 bool FightMoves(PlayerbotAI* botAI);
+// CN28f3: whether the point lies in a harmful area the layer knows, its margin included. O(areas)
+bool InKnownArea(PlayerbotAI const* botAI, float x, float y);
 // WP63: the flight from enemy players (FleeAttackersAction) has its entries on the layer. O(list)
 bool FleesPlayers(PlayerbotAI const* botAI);
 // WP63: that flight's way round, which the layer walks to its end or until the bot lost it (its AI is woken then);
 // beside the flight's entries, whose homes and trail it puts on the leg under way. A clear of the source ends it
 void SetFlightWay(PlayerbotAI* botAI, FlightWay const& way);
 bool RunsFlightWay(PlayerbotAI const* botAI);
-// That flight's ground test from any place: how far a straight walk stays on the bot's floor (GroundPast: rays on the
-// mesh, no path search)
-SteeringRules::GroundAnswer FlightGroundFrom(Player* bot, float x, float y, float z, float angle, float yards);
 // The step, from the early block while BotWork::Steer is set; it never takes the update
 void Update(PlayerbotAI* botAI, Player* bot);
 // A teleport empties the list (PlayerbotAI::HandleTeleportAck: the world thread's loop, never while maps update)

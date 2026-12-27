@@ -11,30 +11,30 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
+#include "BlockedWayTypes.h"
+#include "BotMotionRules.h"
 #include "FightPlaceRules.h"
 #include "FlightWayRules.h"
+#include "GiveUpRules.h"
 #include "NamedPlaceRules.h"
 #include "Steering.h"
 #include "SteeringRules.h"
 #include "ThreatWalkRules.h"
+#include "WayRoundTypes.h"
 
 // One bot's steering layer, as PlayerbotAI holds it (Steering.h has the functions that work on it)
 namespace Steering
 {
 constexpr std::uint32_t STEP_MS = static_cast<std::uint32_t>(SteeringRules::STEP_SECONDS * 1000.0f);
 
-// A creature the walk's choice met at its last look (AS18b): its wait clock (AS.53) and its last answer, so a row comes
-// only when the answer changes
-struct WalkSeen
-{
-    std::uint64_t id = 0;
-    SteeringRules::WayWait wait;
-    SteeringRules::WalkAnswer last = SteeringRules::WalkAnswer::Nothing;
-};
-
 // The shift source's side of a store (AU12a, Steering.cpp): behind a pointer, so its rule's header stays out of here
 struct ShiftStore;
+// The walk's question and its floor (AV4a, WalkWay.h), behind a pointer for the same reason
+struct WayStore;
+// The plan of a pull (AV7b, PullAsk.h)
+struct PullStore;
 // The stand source's (positioning VP14a)
 struct StandStore;
 struct HiddenStore;
@@ -60,16 +60,13 @@ struct Store
     bool due = true;  // a source changed its entries: a step at the next update
     std::uint32_t mapId = 0;
     std::uint32_t instanceId = 0;
-    // The order under way: the layer's own spline, known by its end
-    bool ordered = false;
+    // The heading of the layer's last order; whether it still runs the door's record says (BotMotion::LayerMoves)
     std::uint8_t orderedCandidate = SteeringRules::NO_DIRECTION;
-    float orderX = 0.0f;
-    float orderY = 0.0f;
-    float orderZ = 0.0f;
     bool stopped = false;  // the decision to stand stopped the bot once
     // The bot's counters (§13)
     std::uint32_t steps = 0;
     std::uint32_t orders = 0;
+    std::uint32_t curves = 0;  // orders launched as a curve (AV9b)
     std::uint32_t stops = 0;
     std::uint32_t carried = 0;  // steps a spell's movement carried the bot: no order and no stop given (AT.8)
     std::uint32_t groundTests = 0;
@@ -87,12 +84,18 @@ struct Store
     // this one with the yards it reached; wobbles seen and their rows (at most one a WOBBLE_ROW_GAP_MS)
     std::uint8_t moveA = SteeringRules::NO_MOVE_YET;
     std::uint8_t moveB = SteeringRules::NO_MOVE_YET;
-    std::uint32_t refusedBefore = 0;
-    std::uint32_t refusedNow = 0;
+    SteeringRules::DirectionSet refusedBefore;
+    SteeringRules::DirectionSet refusedNow;
     std::array<float, SteeringRules::DIRECTIONS> reached{};
     std::uint32_t wobbles = 0;
     std::uint32_t wobbleRows = 0;
     std::uint32_t wobbleRowMs = 0;
+    // The commitment (AV.13): how long `steer ... keep` has the bot keep a heading (none: its skill's time, KeepsMs in
+    // Steering.cpp); its quick back and forth since `begin`, the `end` row's id; how long a within of the test source
+    // was broken, by its rank
+    std::optional<std::uint32_t> commitMs;
+    SteeringRules::QuickTurns quick;
+    std::array<std::uint32_t, SteeringRules::RANKS_MAX> testBrokenMs{};
     float walkedYards = 0.0f;  // the test print's reading: the way walked between steps, and the time spent moving
     std::uint32_t movingMs = 0;
     float lastX = 0.0f;
@@ -112,26 +115,14 @@ struct Store
     std::uint32_t watchSteps = 0;
     std::uint32_t watchMs = 0;
     std::uint32_t watchWakes = 0;
-    // The walk source (AS18b, §19.7): the way kept at "go round" (the bot's spline from where it stood, cut at
-    // WAY_YARDS), when the detour began, the creatures the choice met at its last look, and the counters: choices,
-    // detours, handbacks by cause (the way clear, run dry, a fight, the net), orders again
-    SteeringRules::Way kept;
-    SteeringRules::WayHeights keptHeights;  // AT2a3: the kept spline's points with their heights, the band's measure
+    // The walk source (AS18b, AV4a): when it took the bot, the creatures that shut the route at its last give-up
+    // (TakeBlocked), and the counters: questions, ways round
+    SteeringRules::WayHeights keptHeights;  // the kept spline's points with their heights, for the scene
     std::uint32_t walkBeginMs = 0;
-    std::array<WalkSeen, SteeringRules::UNITS_MAX> walkSeen{};
-    std::size_t walkSeenCount = 0;
+    std::array<BlockedWay::Spot, SteeringRules::UNITS_MAX> walkShut{};
+    std::size_t walkShutCount = 0;
     std::uint32_t walkChoices = 0;
     std::uint32_t walkRounds = 0;
-    std::array<std::uint32_t, 7> walkBacks{};  // by SteeringRules::WalkKeep (Renew unused)
-    std::uint32_t walkAgain = 0;
-    // AT61 (§3.13 rules 2 and 3): the detour round a creature the bot can take, walked as its way past was priced
-    // (SteeringRules::PastAim) and on its own time; the step its still clock counted last; the creature gone round, not
-    // gone round again until it is off the way the walk's choice looks along (0: none)
-    SteeringRules::WalkPast past;
-    std::uint32_t pastStepMs = 0;
-    std::uint64_t wentRound = 0;
-    // AT.31: the creature whose way past was found closed and planned again (WalkPast::again), until it is off the way
-    std::uint64_t pastAgain = 0;
     // AT61b: the last order of a walk that orders a carried piece of its way, and that walk's own end (NoteWalkEnd)
     SteeringRules::WalkEnd walkEnd;
     // AU1: the creature the walk's caller walks to fight (NoteWalkGoal), while the stamp is renewed
@@ -145,6 +136,16 @@ struct Store
     SteeringRules::WalkHold hold = SteeringRules::WalkHold::None;
     std::uint32_t holdLookMs = 0;
     std::uint32_t blockedMs = 0;
+    // Where the walk that gave up went, and the place its caller walks to: the same, but of a noted walk (NoteWalkEnd)
+    WayRoundRules::Spot blockedEnd;
+    WayRoundRules::Spot blockedPlace;
+    // When a caller last asked for any walk's end, and in which instance (GiveUpRules)
+    std::uint32_t blockedAskedMs = 0;
+    std::uint32_t blockedAskedIn = 0;
+    GiveUpRules::Memory forgotten;
+    // Planner PQ9: when the walk last attacked a creature for its way (0: never) and where that walk went (WayHeldOf)
+    std::uint32_t foughtMs = 0;
+    WayRoundRules::Spot foughtEnd;
     SteeringRules::WalkChosen chosen;
     std::uint64_t walkAttack = 0;
     SteeringRules::RefusedRows walkRefused;  // AT2a: the refused attacks' rows written
@@ -152,14 +153,19 @@ struct Store
     std::uint32_t walkWaits = 0;
     std::uint32_t walkBlocked = 0;
     // WP67a (ThreatWalkRules.h): the players the bot keeps away from. How long they have held it up; when the near
-    // picture last held one (0: none in it); whether the walk's act is about them, `kept` the long way then; their way
-    // round's gain and its last step (0: none); where the walk's wait began
+    // picture last held one (0: none in it); whether the walk's answer is about them (WalkChoiceRules::Why::Threat);
+    // where the wait for one began; the way it walked when a way round one began, on to its trip's next waypoints, and
+    // when it last went round one (GoneRound)
     SteeringRules::ThreatStop threatStop;
     std::uint32_t threatMs = 0;
     bool threatLed = false;
-    SteeringRules::RoundGain roundGain;
-    std::uint32_t roundMs = 0;
     SteeringRules::Point holdAt;
+    SteeringRules::Way kept;
+    std::uint32_t roundMs = 0;
+    // AV.52: those players as the look gave them last; one the walk's way round led out of the look stays a while
+    // (KeepOutOfLook)
+    std::array<SteeringRules::ThreatSeen, SteeringRules::THREATS_KNOWN_MAX> threatsSeen{};
+    std::size_t threatsSeenCount = 0;
     // The recovery's stay (AS15, AS.56, §19.5): where the bot rested when a creature came near (the entry's point
     // while it holds), and how often the entry was set
     float recoverX = 0.0f;
@@ -178,6 +184,9 @@ struct Store
     // `units` whether it fights the bot or its group; counters: fights armed, steps that ran the rule
     bool fightArmed = false;
     FightPlaceRules::Memory fightMemory;
+    // VP28: the enemy player a melee bot runs after, as its reach and place have it; id 0 is none
+    FightPlaceRules::ChaseView chaseView;
+    SteeringRules::Unit chased;
     FightPlaceRules::Role fightRole = FightPlaceRules::Role::Melee;
     std::uint8_t fightAllow = 0;
     std::uint64_t fightLatchTarget = 0;
@@ -198,6 +207,7 @@ struct Store
     std::uint32_t kiteFromMs = 0;
     bool kiteWalks = false;
     bool kiteChannel = false;
+    FightPlaceRules::SlowFlight slowFlight;  // AX20
     // VP4: the enemy the bot keeps out of (0: none) and whether an enemy player that can hurt it is in the fight, as
     // last asked for the target then selected (BackEnemy)
     struct BackAnswer
@@ -214,29 +224,27 @@ struct Store
     std::uint64_t ownHealer = 0;
     std::uint32_t ownHealerMs = 0;
     FightPlaceRules::HealerLook placeHealer;
-    bool fightForeign = false;
-    std::uint32_t fightForeignMs = 0;
-    bool fightRaw = false;
-    std::uint32_t fightRawMs = 0;
+    // FP3: whose move has the bot as the fight's step, or a named place's, last looked
+    BotMotionRules::FightLook moves;
     std::uint64_t fightSightId = 0;
     bool fightSight = true;
     std::uint32_t fightSightMs = 0;
     FightPlaceRules::Why fightWhy = FightPlaceRules::Why::Ended;
     std::uint64_t fightWhyAnchor = 0;
+    // AX16: the rows' bits: on at the last step and since, and held by an entry of that step
+    std::uint8_t fightStepped = 0;
+    std::uint8_t fightHeld = 0;
+    // AX5: the why last written as a `Steer fight` row (none since the source armed)
+    std::optional<FightPlaceRules::Why> fightToldWhy;
     // AU60a: when the cast check last refused an interrupt of the bot's because the bot stood closer than the spell's
     // least range (FightBack's needsDistance, TOO_CLOSE_MS)
     bool fightTooClose = false;
     std::uint32_t fightTooCloseMs = 0;
-    // FP3/FP4 (CF13f): the path the action ordered for Fight, known by its end while it runs (`fightPathing`: the
-    // action orders it now, so its move stamps no foreign stop); the foreign move's generator when the step last
-    // looked (a chase after a point gets its own 5 s); the layer's stops then (an own move that ended short with no
-    // stop of the layer's was stopped by other code)
-    bool fightPath = false;
+    // FP4 (CF13f): the action orders Fight's path now, so its move is no other code's
     bool fightPathing = false;
-    float fightPathX = 0.0f;
-    float fightPathY = 0.0f;
-    std::uint8_t fightForeignType = 0;
-    std::uint32_t fightStopsSeen = 0;
+    // AX16: the path leads to the place's or the back row's point; when such a point was last sought (0: never)
+    bool fightRowPath = false;
+    std::uint32_t fightRowWayMs = 0;
     // FP4 (CF13f): the reach triggers' and actions' sight of a unit, one ray per unit per SIGHT_RECHECK_MS (Sees)
     struct Seen
     {
@@ -266,6 +274,18 @@ struct Store
     std::unique_ptr<ShiftStore> shift;
     std::uint32_t shiftLeads = 0;
     std::uint32_t shiftSteps = 0;
+    // AV4a: freed at the walk's end; a death, a teleport and a change of map end it too
+    std::unique_ptr<WayStore> way;
+    // AV7b: a pull's plan with its budget; when the near picture was made, and when the walk last asked its way
+    // (GameTime)
+    std::unique_ptr<PullStore> pull;
+    std::uint32_t nearMs = 0;
+    bool wayAsked = false;
+    std::uint32_t wayAskedMs = 0;
+    // The walk's answer now (WalkChoiceRules::WordOf; null: none) and its creature; the time its source held the bot
+    char const* walkWord = nullptr;
+    std::uint64_t walkCreature = 0;
+    std::uint32_t walkHeldMs = 0;
     // Where the bot stands against enemy players (positioning VP14a, FightStandRules.h): made at the first step of a
     // fight with one that the budget lets stand, freed at the fight's end. Whether the fight's last step broke its path
     // off for an area; counters: places taken, steps with an entry, steps that asked, their rays, the most of one step

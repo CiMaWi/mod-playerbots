@@ -67,5 +67,5 @@ bool NotBehindIngvarTrigger::IsActive()
 {
     if (!FindThreatTarget(bot, "ingvar the plunderer") || PlayerbotAI::IsTank(bot)) { return false; }
 
-    return AI_VALUE2(bool, "behind", "current target");
+    return !AI_VALUE2(bool, "behind", "current target");
 }

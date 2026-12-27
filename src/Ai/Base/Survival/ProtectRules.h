@@ -7,14 +7,17 @@
 #ifndef PLAYERBOTS_PROTECTRULES_H
 #define PLAYERBOTS_PROTECTRULES_H
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 
 #include "AnswerRules.h"
 #include "LiveRules.h"
 
-// PvP survival (VR6): whom a bot protects with a tool in a fight with players: the mate who dies first among those it
-// helps, who dies even with the heals that land in time. Pure: SurvivalProtect.cpp reads the facts
+// PvP survival (VR6), fights with creatures too (KE.3): whom a bot protects with a tool: the mate who dies first among
+// those it helps, who dies even with the heals that land in time. Pure: SurvivalProtect.cpp reads the facts
 namespace ProtectRules
 {
 constexpr float DANGER_SECONDS = 4.0f;    // a mate who lives longer needs no tool
@@ -27,13 +30,25 @@ struct Mate
     float liveS = LiveRules::NO_LOSS_SECONDS;  // with the heals that are under way
     float lossShare = 0.0f;                    // the health lost per second
     float physicalShare = 0.5f;
+    bool guessed = false;     // a fight with creatures alone, and no damage measured yet: liveS is an expectation
     float covered = 0.0f;     // the share of the damage that running protections take away
     bool attacksWell = true;  // he fights with weapons: a tool that stops attacks stops his work
     bool tank = false;
     bool flagCarrier = false;
-    bool claimed = false;       // another bot of the group protects him now
+    bool claimed = false;       // another saver is on him or on its way (Saved)
     bool controlReady = false;  // a control of the asker on who is on him is due now
 };
+
+// The savers that end by themselves only after longer than a claim lasts, one rank each
+constexpr std::array<std::uint32_t, 2> LASTING_SAVERS = {33206, 47788};  // Pain Suppression, Guardian Spirit
+
+// Whether a mate needs no second saver: another bot just claimed him, or one runs on him, whoever cast it.
+// `has(spell)`: its aura is on him. A cast that failed leaves no aura, a used up or dispelled one ends at once
+template <typename Has>
+constexpr bool Saved(bool claimed, Has&& has)
+{
+    return claimed || std::any_of(LASTING_SAVERS.begin(), LASTING_SAVERS.end(), has);
+}
 
 struct Asker
 {
@@ -64,7 +79,7 @@ constexpr float LivesHealed(Mate const& mate, Asker const& asker)
 constexpr Verdict Decide(Mate const& mate, AnswerRules::Tool const& tool, Asker const& asker)
 {
     float const liveS = LivesHealed(mate, asker);
-    if (liveS >= DANGER_SECONDS)
+    if (mate.guessed || liveS >= DANGER_SECONDS)
         return Verdict::Safe;
     // what makes a unit immune drops its flag, and its enemies turn away
     bool const immune = tool.share >= 1.0f;

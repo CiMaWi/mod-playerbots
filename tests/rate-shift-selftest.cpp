@@ -5,8 +5,8 @@
  */
 
 // Offline proof of the earning rate's one reader (economy EC3, EC.2, EC.7): the checks of RateShiftHarness.h, and with
-// --print <file> [--source <text>] the print of what moves at today's band values, the worlds' measured ones and twice
-// those. The seed is printed; pass another as the first argument to search elsewhere.
+// --print <file> [--source <text>] the print of what moves at the rates bots read before and after ED1. The seed is
+// printed; pass another as the first argument to search elsewhere.
 // Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/Item /I src/Ai/World/Rpg /I src/Bot
 //   /I src/Mgr/Travel /I src/Ai/Awareness tests/rate-shift-selftest.cpp
 

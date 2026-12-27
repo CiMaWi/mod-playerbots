@@ -26,6 +26,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "GuildBankVisit.h"
+#include "GuildOrderBoard.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
@@ -43,9 +44,11 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "ObjectiveTokens.h"
+#include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
+#include "PlannerSubmitKept.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -71,6 +74,7 @@ UpkeepNeeds::VisitKey VisitKeyOf(PlayerbotAI* botAI, Planner::UpkeepIndex const*
     PetStable const* stable = bot->GetPetStable();
     UpkeepNeeds::VisitKey key;
     key.money = bot->GetMoney();
+    key.mountGold = Guilds::OrdersOf(bot->GetGUID().GetCounter())->mountGold;
     key.level = bot->GetLevel();
     key.spells = static_cast<uint32>(bot->GetSpellMap().size());
     key.pet = stable && stable->CurrentPet ? stable->CurrentPet->PetNumber : 0;
@@ -212,7 +216,7 @@ void BuyOrderedBag(PlayerbotAI* botAI, Creature* vendor, uint64 reserve)
             WorldLog::Decision(
                 bot, WorldLogFormat::DecisionKind::Upkeep, "bag", "bought", static_cast<float>(price),
                 {{"money_after", static_cast<float>(bot->GetMoney())}, {"reserve", static_cast<float>(reserve)}});
-            Planner::NoteBagBought(botAI);
+            Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Bag);
             botAI->DoSpecificAction("equip upgrades packet action");
         }
         else
@@ -242,7 +246,13 @@ std::shared_ptr<UpkeepNeeds::VisitNeeds const> ErrandNeeds(PlayerbotAI* botAI,
                                       [botAI, &index](UpkeepNeeds::VisitNeeds& fresh)
                                       {
                                           fresh.index = index;
-                                          fresh.snapshot = Planner::FillSnapshot(botAI->GetBot(), 0);
+                                          // Inside a goals submit its snapshot (PlannerSubmitKept.h), read this same
+                                          // call. Its own fields beside FillSnapshot's (the takes, the current goal, a
+                                          // test's hearth) no reader of the needs takes. Its bits must be this index's
+                                          Planner::SubmitKept const* const submit = botAI->planner.submit;
+                                          bool const kept = submit && submit->snapshot.upkeepVersion == index->version;
+                                          fresh.snapshot =
+                                              kept ? submit->snapshot : Planner::FillSnapshot(botAI->GetBot(), 0);
                                           fresh.needs = Planner::ComputeErrandNeeds(botAI, fresh.snapshot, *index);
                                       });
 }
@@ -405,6 +415,8 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
             Planner::GearWear const wearBefore = Planner::ReadGearWear(bot);
             bool const found = botAI->DoSpecificAction("repair", Event("repair", vendor->GetGUID()), true);
             repaired = true;
+            if (bot->GetMoney() < moneyBefore)
+                Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Repair);
             // NR1 group C (bots beside the repairer that paid nothing): what the repair found and paid, once per stop
             Planner::GearWear const wearAfter = Planner::ReadGearWear(bot);
             LOG_DEBUG("playerbots",
@@ -634,14 +646,20 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
     }
 
     // Economy EC40b: inputs bought to make for sale: their mail, their crafts and the post of what those made belong to
-    // this stop whatever the trip planned here; once per trip
+    // this stop whatever the trip planned here; once per trip.
+    // Economy-2 ED4: a green bought to disenchant has its mail and its craft here too
     SaleInputs::Run& sale = botAI->bankMail.saleRun;
-    if (!sale.placed && SaleInputs::HasCrafts(sale))
+    bool const saleCrafts = !sale.placed && SaleInputs::HasCrafts(sale);
+    if (saleCrafts || run.greenDue)
     {
-        sale.placed = true;
-        stop.mail = stop.craft = run.postDue = true;
-        stop.craftsTried = 0;
-        run.began = false;
+        WorldTravel::StopParts const parts = WorldTravel::AfterPurchases(
+            {stop.mail, stop.craft, run.postDue, stop.craftsTried}, saleCrafts, run.greenDue);
+        stop.mail = parts.Mail;
+        stop.craft = parts.Craft;
+        stop.craftsTried = parts.Tried;
+        run.postDue = parts.PostDue;
+        sale.placed = sale.placed || saleCrafts;
+        run.greenDue = run.began = false;
     }
 
     // The mail errand: what waits, the purchases above among it (the core mails them at once)
@@ -723,15 +741,8 @@ bool NewRpgInternal::PlaceForgeStop(PlayerbotAI* botAI, Planner::PlannerIndexes 
         auto const teaches = [&](Planner::Service const& spawn)
         {
             return Planner::Usable(bot, spawn.factionTemplate, spawn.zoneId) && !SpawnRefused(botAI, spawn) &&
-                   std::any_of(index->trainers.begin(), index->trainers.end(),
-                               [&](Planner::UpkeepTrainer const& trainer)
-                               {
-                                   return trainer.kind == Planner::TrainerKind::Class &&
-                                          trainer.requirement == bot->getClass() &&
-                                          std::binary_search(trainer.entries.begin(), trainer.entries.end(),
-                                                             spawn.entry) &&
-                                          UpkeepNeeds::Teaches(*index, trainer, training->lastSpell);
-                               });
+                   UpkeepNeeds::EntryServes(*index, spawn.entry, bot->getClass(),
+                                            {training->trainer, training->lastSpell});
         };
         if (index && training)
             for (Planner::Nearby const& found : indexes.NearestWhere(
@@ -786,8 +797,7 @@ std::optional<NewRpgInfo::ErrandStop> NewRpgInternal::OrderedSpot(PlayerbotAI* b
     }
     if (order.forge)
     {
-        // A plan taken before the runes were cast still names the forge: no trip for a weapon that has its rune
-        if (BankMail::RunesToCast(botAI, botAI->GetBot()).empty() || PlaceRefused(botAI, order.forgePlace))
+        if (PlaceRefused(botAI, order.forgePlace))
             return std::nullopt;
         stop.pos = order.forgePlace;
         stop.rune = true;

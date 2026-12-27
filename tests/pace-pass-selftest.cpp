@@ -510,11 +510,48 @@ void RunRandom()
     Check(held > 10000 && kept > 1000, "the random passes hold too little");
     Check(bad == 0, std::to_string(bad) + " random passes break a rule");
 }
+
+// Idle hands (Overlook.h): free to press and nothing went out
+void RunIdle()
+{
+    Pace::Hesitation const who;
+    auto const idleAfter =
+        [&who](uint32 busyMs, bool combatEngine, std::vector<PacePass::Row> const& went, bool asks = true)
+    {
+        Pace::State state;
+        Pace::BeginFight(state, NOW);
+        TestPass pass(state, who, 0, busyMs, asks, combatEngine, NOW);
+        for (PacePass::Row const& row : went)
+            pass.Went(row);
+        return pass.Idle();
+    };
+    PacePass::Row move;
+    PacePass::Row cast;
+    cast.Press = true;
+    cast.Id = 7;
+    Check(idleAfter(0, true, {}) && idleAfter(0, true, {move}), "a free bot that pressed nothing is not idle");
+    Check(idleAfter(0, true, {}, false) && !idleAfter(0, true, {cast}, false), "idle hands before the combat flag");
+    Check(!idleAfter(0, true, {move, cast}), "a bot that pressed is idle");
+    Check(!idleAfter(800, true, {}), "a busy bot is idle");
+    for (uint32 since : {0u, 1499u, 1500u, 600000u})
+    {
+        Pace::State state;
+        state.FreeSinceMs = NOW - since;
+        TestPass pass(state, who, 0, 0, true, true, NOW);
+        Check(pass.IdleFor(1500) == (since >= 1500),
+              "idle for a while " + std::to_string(since) + " ms after the last press");
+        pass.Went(cast);
+        Check(!pass.IdleFor(1500), "a press ends the while");
+    }
+    Check(!TestPass().IdleFor(0), "no while without the pace");
+    Check(!idleAfter(0, false, {}) && !TestPass().Idle(), "idle in the reaction engine, or without the pace");
+}
 }  // namespace
 
 int main()
 {
     RunCases();
+    RunIdle();
     RunRandom();
     std::printf("pace-pass selftest: %u passed, %u failed\n", checks - failed, failed);
     return failed ? 1 : 0;

@@ -9,6 +9,7 @@
 #include <algorithm>
 
 #include "Awareness.h"
+#include "BotMotion.h"
 #include "CheckMountStateAction.h"
 #include "CombatRecord.h"
 #include "CombatTarget.h"
@@ -186,6 +187,8 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
     bot->SetSelection(target->GetGUID());
     // awareness AW5: the bot's own attack on a target it picked; the fight's enter edge reads the note
     Awareness::NoteAttack(botAI, guid.GetRawValue(), getName());
+    // awareness-5 AX7d1: a take that counted a neighbour as held promises that hold
+    Awareness::PromiseHold(botAI, guid.GetRawValue());
 
     context->GetValue<Unit*>("old target")->Set(oldTarget);
     context->GetValue<Unit*>("current target")->Set(target);
@@ -197,11 +200,9 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
     // AU12b: a step the steering layer takes between two casts goes on; "set facing" turns the bot after it
     bool const steps = Steering::StepsBetweenCasts(botAI);
     if (lastMovement.priority < MovementPriority::MOVEMENT_COMBAT && bot->isMoving() && !moveControlled && !steps &&
-        !Steering::Refuses(botAI))
+        BotMotion::Stop(botAI, *bot, BotMotion::Clearing::Active))
     {
         AI_VALUE(LastMovement&, "last movement").clear();
-        bot->GetMotionMaster()->Clear(false);
-        bot->StopMoving();
     }
 
     // G2a: the natural turn where it applies (the swing waits for the core's arc), else the snap
@@ -210,7 +211,9 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
 
     // Off the mount on the ground before the attack: the core refuses a mounted player's attack (Unit::Attack), so a
     // mounted bot ticked its engine with no victim (CF9d; upstream's commented dismount here). One in the air is left
-    // alone: the mount action flies it down first (TravelLegs::FightStepOf, as CheckMountStateAction reads it)
+    // alone: the mount action flies it down first (TravelLegs::FightStepOf, as CheckMountStateAction reads it). A
+    // travel form ridden as a mount is left too
+    CheckMountStateAction::LeaveTravelForm(bot);
     if (bot->IsMounted())
     {
         bool const flyer = bot->HasIncreaseMountedFlightSpeedAura() || bot->HasFlyAura();
@@ -227,6 +230,10 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
     // CF.246 (2) ii: a traced bot's attack start at a unit under a control damage breaks
     CombatRecord::AttackTrace(botAI, target);
     botAI->ChangeEngine(BOT_STATE_COMBAT);
+
+    // awareness-6 AY6: the target is taken, the swing waits for the promised hold
+    if (Awareness::HoldBars(botAI, 0, target))
+        return true;
 
     if (immediate)
         return bot->Attack(target, shouldMelee);
@@ -259,10 +266,10 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
 
 bool AttackAction::ShouldMelee(Unit* target) const
 {
-    // The first swing would end the stealth before an opener on a player; the "melee" filler starts it after
-    if (bot->HasStealthAura() && target->IsPlayer())
+    // The first swing would end the stealth before an opener; the "melee" filler starts it after
+    if (bot->HasStealthAura())
         return false;
-    return bot->IsWithinMeleeRange(target) || PlayerbotAI::IsMelee(bot);
+    return bot->IsWithinMeleeRange(target) || PlayerbotAI::IsMelee(bot) || botAI->ChosenNotBegun(target->GetGUID());
 }
 
 bool AttackAction::AlreadyAttacking(Unit* target, Unit* currentTarget, bool shouldMelee) const

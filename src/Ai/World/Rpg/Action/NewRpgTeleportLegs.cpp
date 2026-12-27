@@ -9,10 +9,17 @@
 #include <list>
 #include <string_view>
 
+#include "BotMotion.h"
 #include "CheckMountStateAction.h"
 #include "GameObject.h"
+#include "Group.h"
+#include "GroupPurposeMgr.h"
+#include "GroupPurposeRules.h"
 #include "Log.h"
+#include "Map.h"
+#include "MapMgr.h"
 #include "MountRules.h"
+#include "NaturalTurn.h"
 #include "NewRpgAction.h"
 #include "ObjectMgr.h"
 #include "Player.h"
@@ -88,23 +95,28 @@ void NewRpgTravelAction::ClickObject(GameObject* object)
               object->GetEntry(), bot->IsMounted() ? 1 : 0, usableMounted ? 1 : 0);
     if (bot->IsMounted() && !usableMounted)
         CheckMountStateAction::Dismount(bot, MountRules::How::Portal);
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
     if (!Steering::Refuses(botAI, Steering::Raw::Turn))
-        bot->SetFacingToObject(object);
+        botAI->Face(TurnGoal::At(object), TurnSnapSite::UseObject);
     WorldPacket use(CMSG_GAMEOBJ_USE, 8);
     use << object->GetGUID();
     bot->GetSession()->HandleGameObjectUseOpcode(use);
 }
 
+// Dungeons-4 WJ16b: the passing refusals the rules name are the core's
+static_assert(GroupPurposeRules::DOOR_MAX_PLAYERS == Map::CANNOT_ENTER_MAX_PLAYERS &&
+              GroupPurposeRules::DOOR_ZONE_IN_COMBAT == Map::CANNOT_ENTER_ZONE_IN_COMBAT &&
+              GroupPurposeRules::DOOR_WORDS.size() == Map::CANNOT_ENTER_UNSPECIFIED_REASON + 1);
+
 bool NewRpgTravelAction::UsePortal(HeldTrip& data)
 {
     uint32 const triggerId = data.trip.legs[data.trip.legIdx].object;
     AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(triggerId);
-    AreaTriggerTeleport const* teleport = sObjectMgr->GetAreaTriggerTeleport(triggerId);
-    if (!trigger || !teleport || trigger->map != bot->GetMapId())
+    AreaTriggerTeleport const* to = sObjectMgr->GetAreaTriggerTeleport(triggerId);
+    if (!trigger || !to || trigger->map != bot->GetMapId())
         return LegFailed(data, TravelLegs::FailReason::Portal);
-    uint32 const stoodIn = TriggerStoodIn(bot, triggerId, teleport);
+    uint32 const stoodIn = TriggerStoodIn(bot, triggerId, to);
     if (!stoodIn)
         return MoveFarTo(WorldPosition(trigger->map, trigger->x, trigger->y, trigger->z));
 
@@ -113,8 +125,36 @@ bool NewRpgTravelAction::UsePortal(HeldTrip& data)
     packet << stoodIn;
     packet.rpos(0);
     bot->GetSession()->HandleAreaTriggerOpcode(packet);
+    // Dungeons-4 WJ16b: a bot still here after a trigger to another map asks the core why, once
+    if (bot->IsInWorld() && bot->GetMapId() == trigger->map && !bot->IsBeingTeleportedFar() &&
+        to->target_mapId != trigger->map)
+        if (Map::EnterState const state = sMapMgr->PlayerCannotEnter(to->target_mapId, bot, false))
+            return DoorRefused(data, to->target_mapId, state);
     TravelLegs::UsePortalNote(data.trip, data.walkOrderAt);
     return true;
+}
+
+// Dungeons-4 WJ16b: one row names the refusal. A passing one is asked again; a lasting one fails the leg at once,
+// and a set-out party's member tells its purpose
+bool NewRpgTravelAction::DoorRefused(HeldTrip& data, uint32 targetMap, uint8 state)
+{
+    bool const passing = GroupPurposeRules::DoorPassing(state);
+    if (!passing || !data.trip.doorAskMs)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "portal_refused",
+                           GroupPurposeRules::DoorWord(state).data(), static_cast<float>(targetMap), {}, data.tripId);
+    if (passing)
+    {
+        TravelLegs::DoorWaits(data.trip, getMSTime());
+        data.walkOrderAt = {};
+        return true;
+    }
+
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+    Group const* group = bot->GetGroup();
+    if (group && purpose && purpose->kind == GroupPurposeRules::Kind::Dungeon &&
+        purpose->step == GroupPurposeRules::SET_OUT_STEP)
+        GroupPurposeMgr::Instance().QueueDoorRefused(group->GetGUID().GetCounter(), bot->GetGUID().GetCounter());
+    return LegFailed(data, TravelLegs::FailReason::PortalRefused);
 }
 
 // A static portal leg (WT55d): the portal object a player clicks, which stands at the leg's node. Looked up only on
@@ -217,8 +257,8 @@ bool NewRpgTravelAction::CastTeleport(HeldTrip& data)
             CheckMountStateAction::Dismount(bot, MountRules::How::Hearth);
         if (bot->HasAuraType(SPELL_AURA_MOD_SHAPESHIFT))
             bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
-        if (bot->isMoving() && !Steering::Refuses(botAI))
-            bot->StopMoving();
+        if (bot->isMoving())
+            BotMotion::Stop(botAI, *bot);
     }
     TravelLegs::TeleportState state;
     state.alive = bot->IsAlive();
@@ -230,6 +270,7 @@ bool NewRpgTravelAction::CastTeleport(HeldTrip& data)
     if (info && info->PowerType < MAX_POWERS)
         state.mana = bot->GetPower(Powers(info->PowerType)) >=
                      static_cast<uint32>(std::max(0, info->CalcPowerCost(bot, info->GetSchoolMask())));
+    state.reagent = TravelRoute::HasReagents(bot, spell);
     char const* refusal = TravelLegs::TeleportRefusalWord(state);
     if (std::string_view(refusal) == "cast_failed" && botAI->CastSpell(spell, bot))
         return true;

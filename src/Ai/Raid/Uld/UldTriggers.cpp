@@ -936,6 +936,9 @@ bool ThorimGauntletPositioningTrigger::IsActive()
     }
 
     Unit* master = botAI->GetMaster();
+    if (!master)
+        return false;
+
     if (master->GetDistance(ULDUAR_THORIM_NEAR_ENTRANCE_POSITION) < 10.0f && (bot->GetDistance2d(master) > 5.0f))
     {
         return true;

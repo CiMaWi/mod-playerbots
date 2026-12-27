@@ -19,7 +19,7 @@ namespace warlock
 {
 inline constexpr auto AfflictionRows = spec::Rows(
     // Survive, Dispel, Interrupt
-    SurviveRows, FelhunterRows,
+    SurviveRows, FelhunterRows, HoldFirstRows,
     // Flight (awareness AS12b): the move tools, the racials, Drain Life (KC.31), the hinders
     race::RaceRows, DrainLifeRow, HealthFunnelRow, FleeHinderRows,
     // Rotation

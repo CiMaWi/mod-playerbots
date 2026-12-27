@@ -10,6 +10,7 @@
 #include <memory>
 
 #include "Battleground.h"
+#include "BotMotion.h"
 #include "GenericSpellActions.h"
 #include "ItemUsable.h"
 #include "Live.h"
@@ -272,7 +273,7 @@ bool FightDrinkAction::Execute(Event /*event*/)
 
     if (bot->isMoving())
     {
-        bot->StopMoving();
+        BotMotion::ForceStop(botAI, *bot);
         return true;
     }
     if (bot->GetVictim())

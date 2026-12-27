@@ -8,6 +8,7 @@
 #include "Awareness.h"
 #include "BotRecordMgr.h"
 #include "BotWatch.h"
+#include "CombatTarget.h"
 #include "CombatTrace.h"
 #include "Creature.h"
 #include "DBCStores.h"
@@ -336,6 +337,7 @@ public:
                                                 PLAYERHOOK_ON_AFTER_TAKE_ITEM_FROM_MAIL,
                                                 PLAYERHOOK_CAN_SELL_ITEM,
                                                 PLAYERHOOK_ON_PLAYER_COMPLETE_QUEST,
+                                                PLAYERHOOK_ON_BEFORE_QUEST_COMPLETE,
                                                 PLAYERHOOK_ON_PVP_KILL,
                                                 PLAYERHOOK_ON_PLAYER_KILLED_BY_CREATURE})
     {
@@ -527,6 +529,10 @@ public:
         if (EventLog::Wanted())
             BotRecordMgr::Instance().OnCombatLeave(player, false);
 
+        // A rule, not a log: the bot remembers a creature the clock ended the fight with as out of reach (KE2e)
+        if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
+            CombatTarget::NoteClockEnd(botAI);
+
         // The core's clock ended the fight: why, the creature and how long the fight had lasted. Only in the update
         // the record was made in: Unit::ClearInCombat calls this hook again without an edge (a taxi, a teleport, a
         // death, a logout), and the record stays until the flag rises
@@ -664,6 +670,14 @@ public:
                      creature->GetPositionZ(), player->GetPositionX(), player->GetPositionY(), player->GetPositionZ(),
                      player->GetExactDist(creature));
 
+        return true;
+    }
+
+    // The last credit came (OnPlayerCompleteQuest is the hand-in): the QuestReady row reads how long ago
+    bool OnPlayerBeforeQuestComplete(Player* player, uint32 questId) override
+    {
+        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player))
+            botAI->questCompleteMs[questId] = getMSTime();
         return true;
     }
 

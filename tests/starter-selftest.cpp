@@ -12,6 +12,7 @@
 // Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot tests/starter-selftest.cpp
 
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <random>
 #include <utility>
@@ -125,10 +126,12 @@ void TableChecks()
     Check(RowOf(Kind::Answer).Event == EventType::Unknown && std::string_view(Word(Kind::Answer)) == "answer" &&
               std::string_view(Word(Scope::Whisper)) == "whisper" && KIND_COUNT == 11,
           "table: answer is a computed row with its word, its scope the whisper");
-    // Groups-2 GR19b: a request's ask to a person is a computed row (StarterMgr::OnAsk), whispered or yelled
+    // Groups-2 GR19b: a request's ask to a person is a computed row (StarterMgr::OnAsk), whispered, yelled or said in
+    // guild chat
     Check(RowOf(Kind::Ask).Event == EventType::Unknown && std::string_view(Word(Kind::Ask)) == "ask" &&
-              std::string_view(Word(Scope::Yell)) == "yell" && static_cast<int>(Scope::Yell) == 3,
-          "table: ask is a computed row with its word, its scopes the whisper and the yell");
+              std::string_view(Word(Scope::Yell)) == "yell" && static_cast<int>(Scope::Yell) == 3 &&
+              std::string_view(Word(Scope::Guild)) == "guild" && static_cast<int>(Scope::Guild) == 4,
+          "table: ask is a computed row with its word, its scopes the whisper, the yell and the guild");
 }
 
 void DecisionChecks()
@@ -180,6 +183,15 @@ void DecisionChecks()
 
     Facts quest;
     Check(Offered(RowOf(Kind::Quest), quest), "quest: a quest done is offered");
+
+    quest.HandedOut = true;
+    Check(!Offered(RowOf(Kind::Quest), quest), "quest: a quest the server handed out is none");
+
+    constexpr float none = std::numeric_limits<float>::max();
+    Check(TakesSay(true, SAY_RANGE, none), "say: a listener of the bot's side at the range hears it");
+    Check(!TakesSay(true, SAY_RANGE + 1.0f, none), "say: a listener beyond the range does not");
+    Check(!TakesSay(false, 5.0f, none), "say: a listener of the other side does not");
+    Check(TakesSay(true, 5.0f, 20.0f) && !TakesSay(true, 20.0f, 5.0f), "say: the nearest listener takes it");
 
     Facts level;
     level.LevelUp = true;

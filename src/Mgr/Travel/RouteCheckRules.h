@@ -644,7 +644,7 @@ struct CheckOptions
     bool steepGiven{false};
     bool steepExcluded{false};
     float steepCost{STEEP_COST};
-    bool areasAll{false};  // `areas=all`: lava and fatigue water allowed, and the walks' areas reported
+    bool areasAll{false};  // `areas=all`: lava allowed, and the walks' areas reported
 
     bool SteepExcluded() const { return steepGiven && steepExcluded; }
 

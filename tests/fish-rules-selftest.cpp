@@ -6,10 +6,11 @@
 
 // Standalone check of the fishing rules (src/Ai/World/Rpg/FishRules.h, professions plan WR16a): hand cases for the
 // core's catch chance, a water below a fair chance refused, a cook valuing fish it can cook, the interest raising
-// spare-time fishing, the pole, and a trip ending at each of its ends; then a seeded search over random waters and
-// bots for the invariants: a harder-to-catch water is never easier, no fishing at skill 0, a trip always ends, a pool
-// never lowers the chance, a refused water is never picked, the answers are deterministic. Negative controls (an
-// inverted difficulty, a trip that never ends, fishing at skill 0) must be caught by the same checkers.
+// spare-time fishing, the pole, a trip ending at each of its ends, and the weapons' way back after it; then a seeded
+// search over random waters and bots for the invariants: a harder-to-catch water is never easier, no fishing at skill
+// 0, a trip always ends, a pool never lowers the chance, a refused water is never picked, the answers are
+// deterministic. Negative controls (an inverted difficulty, a trip that never ends, fishing at skill 0) must be caught
+// by the same checkers.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -24,6 +25,8 @@
 
 using Fish::Candidate;
 using Fish::Fisher;
+using Fish::GearAct;
+using Fish::GearFacts;
 using Fish::Trip;
 using Fish::TripEnd;
 using Fish::Water;
@@ -83,7 +86,19 @@ void HandCases()
     Check(Near(Fish::CatchChance(450, 300, false), 1.0), "skill above base + 95: sure");
     Check(Near(Fish::CatchChance(0, 0, false), 0.0) && Near(Fish::CatchChance(0, 0, true), 0.0),
           "skill 0 catches nothing");
-    Check(Near(Fish::CatchChance(10, 300, true), 1.0), "a pool: sure at any skill above 0");
+    Check(Near(Fish::CatchChance(10, 300, true), 0.604), "a pool: 60 % in it, else open water's 1 %");
+    Check(Near(Fish::CatchChance(395, 300, true), 1.0), "a pool where open water is sure: sure");
+    Check(Fish::BarrenCasts(Fish::CatchChance(10, 300, true)) >= 5, "a pool trip outlives three misses");
+
+    // A catch is a click that opened loot and cleared the bobber's spell id; junk keeps it
+    Check(Fish::Caught(true, 0), "loot open and the spell id cleared: a catch");
+    Check(!Fish::Caught(true, 7620), "junk keeps the bobber's spell id: no catch");
+    Check(!Fish::Caught(false, 0) && !Fish::Caught(false, 7620), "no loot: no catch");
+
+    // A pool is tried from the rings that reach it most often; open water from the water outwards
+    Check(Fish::POOL_RINGS == Fish::Rings{15.0f, 17.5f, 12.5f, 10.0f}, "a pool's rings: 15, 17.5, 12.5, 10 yd");
+    Check(Fish::OPEN_RINGS == Fish::Rings{10.0f, 12.5f, 15.0f, 17.5f}, "open water's rings: nearest first");
+
     // Negative bases: the engine computes with them (-70 + 95 = 25)
     Check(Near(Fish::CatchChance(10, -70, false), 0.16), "base -70, skill 10: (10/25)^2 = 16 %");
     Check(Near(Fish::CatchChance(25, -70, false), 1.0), "base -70, skill 25: sure");
@@ -256,8 +271,11 @@ void HandCases()
     Fish::Index index;
     index.waters = {WaterOf(10, 0), WaterOf(20, 50), WaterOf(30, 100)};
     Check(index.Find(20) && index.Find(20)->baseSkill == 50 && !index.Find(25), "the index finds by area");
-    Check(index.Find(20, 30)->area == 20 && index.Find(25, 30)->area == 30 && !index.Find(25, 35),
-          "a subzone's row before its zone's");
+    Check(index.BaseSkill(20, 30) == 50 && index.BaseSkill(25, 30) == 100 && !index.BaseSkill(25, 35),
+          "a subzone's base skill before its zone's, no row: none");
+    index.waters.insert(index.waters.begin(), WaterOf(5, 0));
+    Check(index.BaseSkill(5, 30) == 100, "a subzone row without a base skill takes its zone's");
+    Check(index.BaseSkill(5, 35) == 0, "neither has one: the row's 0, as the core");
 }
 
 struct Rules
@@ -422,7 +440,6 @@ void RateCases()
           {"Open-water junk chance", "junk", At::Both, 14.0 / 25.0},
           {"Mean smallfish from area 40 default-mode branch, stock", "smallfish", At::Stock, 99.0 / 1250.0},
           {"Configured smallfish from that branch", "smallfish", At::Ours, 99.0 / 625.0},
-          {"Pool normal catch gate", "pool", At::Both, 100.0},
           {"Fishing pure skill 150 chance is truncated before scaling", "perMille", At::Both, 330.0},
           {"Expected clicks per gain at 150", "clicks", At::Both, 100.0 / 33.0}},
          [&](Recipes::ServerRates const& rates)
@@ -436,7 +453,6 @@ void RateCases()
              return std::map<std::string, double>{{"catch", std::round(catchChance * 100.0)},
                                                   {"junk", 1.0 - catchChance},
                                                   {"smallfish", catchChance * fish},
-                                                  {"pool", Fish::CatchChance(50, -20, true) * 100.0},
                                                   {"perMille", perMille},
                                                   {"clicks", SkillPath::PER_MILLE / perMille}};
          }},
@@ -456,9 +472,86 @@ void RateCases()
     Check(Fish::CastWorth(water, bot, false) > stock, "a cast's skill worth grows with the gathering step");
 }
 
+// The bot's hands after a trip, played act by act: what the core accepts happens, a refused swap changes nothing
+struct Hands
+{
+    GearFacts gear;
+    std::vector<GearAct> acts;
+
+    GearAct Play()
+    {
+        for (int step = 0; step < 4; ++step)
+        {
+            GearAct const act = Fish::NextGearAct(gear);
+            if (act == GearAct::Wait || act == GearAct::Done)
+                return act;
+            acts.push_back(act);
+            if (gear.refused)
+                continue;
+            if (act == GearAct::EquipOffhand)
+            {
+                gear.offhandWorn = true;
+                gear.offhandFree = false;
+            }
+            else
+            {
+                gear.mainIsPole = false;
+                gear.offhandFree = !gear.offhandWorn;
+            }
+        }
+        return GearAct::Wait;
+    }
+};
+
+// ED9b: the weapons come back after a trip, whatever ended it
+void GearCases()
+{
+    GearFacts shield;
+    shield.mainIsPole = true;
+    shield.weaponHeld = true;
+    shield.offhandHeld = true;
+
+    Hands bearer{shield, {}};
+    GearAct const end = bearer.Play();
+    Check(end == GearAct::Done && bearer.gear.offhandWorn, "the off-hand comes back from the bags");
+    Check(bearer.acts == std::vector<GearAct>{GearAct::EquipWeapon, GearAct::EquipOffhand},
+          "the weapon first, then the off-hand");
+
+    Hands stunned{shield, {}};
+    stunned.gear.refused = true;
+    Check(stunned.Play() == GearAct::Wait && stunned.acts.empty(), "a stunned bot waits and asks for no swap");
+    stunned.gear.refused = false;
+    Check(stunned.Play() == GearAct::Done && stunned.gear.offhandWorn && !stunned.gear.mainIsPole,
+          "after the stun it is armed");
+
+    GearFacts half = shield;
+    half.mainIsPole = false;
+    half.offhandFree = true;
+    half.refused = true;
+    Check(Fish::NextGearAct(half) == GearAct::Wait, "the off-hand alone waits too");
+
+    GearFacts gone = shield;
+    gone.weaponHeld = false;
+    gone.offhandHeld = false;
+    Hands unarmed{gone, {}};
+    Check(unarmed.Play() == GearAct::Done && unarmed.acts == std::vector<GearAct>{GearAct::StowPole},
+          "no weapon left: the pole goes to the bags, and that is all");
+
+    Check(Fish::Remembers(false, true) && Fish::Remembers(false, false), "a new record takes both hands as they are");
+    Check(Fish::Remembers(true, true), "a better weapon put on before the pole goes back in hand is the one kept");
+    Check(!Fish::Remembers(true, false), "an empty hand does not forget the weapon still due");
+
+    GearFacts taken = shield;
+    taken.mainIsPole = false;
+    Check(Fish::NextGearAct(taken) == GearAct::Done, "an off-hand slot that is taken or closed is left alone");
+    taken.refused = true;
+    Check(Fish::NextGearAct(taken) == GearAct::Done, "nothing left to do is done, stunned or not");
+}
+
 int main()
 {
     HandCases();
+    GearCases();
     SearchCases();
     RateCases();
     std::cout << "FISH rules selftest: " << (passed + failed) << " checks, " << failed << " failed ("

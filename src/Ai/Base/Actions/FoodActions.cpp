@@ -5,13 +5,18 @@
  */
 
 #include "FoodActions.h"
+#include "Awareness.h"
+#include "BotMotion.h"
+#include "CheckMountStateAction.h"
 #include "Engine.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "GenericSpellActions.h"
 #include "GroupProvisions.h"
 #include "HealthTriggers.h"
 #include "HiddenMemory.h"
 #include "ItemBuffRules.h"
+#include "MountRules.h"
 #include "NewRpgAction.h"
 #include "Playerbots.h"
 #include "SpellAuraEffects.h"
@@ -72,8 +77,8 @@ uint32 StartFoodCheatRecovery(Player* bot)
     bot->ClearUnitState(UNIT_STATE_CHASE);
     bot->ClearUnitState(UNIT_STATE_FOLLOW);
 
-    if (bot->isMoving() && !Steering::Refuses(bot))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(GET_PLAYERBOT_AI(bot), *bot);
 
     bot->SetStandState(UNIT_STAND_STATE_SIT);
     bot->CastStop();
@@ -159,9 +164,14 @@ constexpr size_t REST_HOLD_ROWS = 16;
 
 // PW21 (planner-4): the rest_hold trace's state is the bot's own rest trigger's (RestToFullTrigger::HoldTrace): no
 // shared map, no lock, and the rest's end or the bot's logout clears it
+RestToFullTrigger* RestTriggerOf(PlayerbotAI* botAI)
+{
+    return dynamic_cast<RestToFullTrigger*>(botAI->GetAiObjectContext()->GetTrigger("rest to full"));
+}
+
 RestToFullTrigger::HoldTrace* HoldTraceOf(PlayerbotAI* botAI)
 {
-    auto* const trigger = dynamic_cast<RestToFullTrigger*>(botAI->GetAiObjectContext()->GetTrigger("rest to full"));
+    RestToFullTrigger* const trigger = RestTriggerOf(botAI);
     return trigger ? &trigger->Trace() : nullptr;
 }
 
@@ -263,6 +273,21 @@ bool RestToFullAction::Meal(PlayerbotAI* botAI, Player* bot, Event event, ItemUs
     bool const eating = Eating(bot);
     bool const drinking = Drinking(bot);
     bool const rest = caller == ItemUse::Caller::Rest;
+    // KE5a: the class's mana tool before a drink; a class without one has no such action
+    if (auto* const tool = dynamic_cast<ManaToolAction*>(botAI->GetAiObjectContext()->GetAction("mana tool")))
+    {
+        bool const beforeDrink = needMana && !drinking;
+        uint32 const missing = bot->GetMaxPower(POWER_MANA) - bot->GetPower(POWER_MANA);
+        Upkeep::ManaToolStep const step =
+            Upkeep::ManaToolStepOf(tool->Runs(), beforeDrink, Upkeep::FoodCheat(botAI),
+                                   beforeDrink && tool->HealerFirst(), missing, tool->Ready() ? tool->Gain() : 0);
+        // before the action is asked: its checks refuse a seated bot
+        if (Upkeep::ManaToolStandsUp(step, bot->IsSitState(), eating || drinking))
+            bot->SetStandState(UNIT_STAND_STATE_STAND);
+        if (step == Upkeep::ManaToolStep::Hold ||
+            (step == Upkeep::ManaToolStep::Use && botAI->DoSpecificAction("mana tool", meal, true)))
+            return true;
+    }
     bool drank = false;
     if (needMana && !drinking)
     {
@@ -300,15 +325,98 @@ bool RestToFullAction::CastKeepsMeal(Player* bot, SpellInfo const* spellInfo, Un
                                  static_cast<float>(sPlayerbotAIConfig.CriticalHealth));
 }
 
+void RestToFullAction::HealFirst(PlayerbotAI* botAI, Player* bot)
+{
+    RestToFullTrigger* const trigger = Upkeep::FoodCheat(botAI) ? nullptr : RestTriggerOf(botAI);
+    if (!trigger)
+        return;
+    trigger->HealFirst();
+    NoteHold(botAI, bot, "heal_first:", "asked");
+}
+
+bool RestToFullAction::HealsFirst(PlayerbotAI* botAI, Player* bot)
+{
+    RestToFullTrigger const* const trigger = RestTriggerOf(botAI);
+    // The trigger's own flag waits for its next look, so a bot already full reads no
+    return trigger && trigger->HealsFirst() &&
+           Upkeep::HealFirstGoesOn(true, bot->GetHealthPct(), HealFirstOver(botAI, bot));
+}
+
+bool RestToFullAction::HealFirstOver(PlayerbotAI* botAI, Player* bot)
+{
+    return !bot->IsAlive() || botAI->HasGameClientMaster() || bot->InBattleground();
+}
+
+void RestToFullAction::EndHealFirst(PlayerbotAI* botAI)
+{
+    if (RestToFullTrigger* const trigger = RestTriggerOf(botAI))
+        trigger->EndHealFirst();
+}
+
+bool RestToFullAction::Rests(PlayerbotAI* botAI)
+{
+    RestToFullTrigger const* const trigger = RestTriggerOf(botAI);
+    AwarenessRules::RecoverFacts recover;
+    return (trigger && trigger->Rests()) || (Awareness::RecoverFactsOf(botAI, recover) && recover.resting);
+}
+
+bool RestToFullAction::CanDrink(PlayerbotAI* botAI, Player* bot)
+{
+    return Drinking(bot) || botAI->GetAiObjectContext()->GetValue<uint32>("item count", "drink")->Get() > 0;
+}
+
+bool RestToFullAction::NeedMeal(PlayerbotAI* botAI, Player* bot)
+{
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    bool const needHealth = !bot->IsFullHealth();
+    bool const needMana = bot->GetMaxPower(POWER_MANA) && !IsFullMana(bot);
+    return (needHealth && (Eating(bot) || context->GetValue<uint32>("item count", "food")->Get() > 0)) ||
+           (needMana && CanDrink(botAI, bot)) || ((needHealth || needMana) && Upkeep::FoodCheat(botAI));
+}
+
+bool RestToFullAction::MealKeepsFeet(PlayerbotAI* botAI, Player* bot)
+{
+    // The trigger holds the rest back while the bot walks away from a player (WP68): it gets away on its mount
+    if (Awareness::WalksFromPlayer(botAI))
+        return false;
+    MountRules::MealFacts facts;
+    facts.healsFirst = HealsFirst(botAI, bot);
+    RestToFullTrigger const* const trigger = RestTriggerOf(botAI);
+    facts.rests = trigger && trigger->Rests();
+    if (!facts.healsFirst && facts.rests)
+    {
+        facts.piece = NeedMeal(botAI, bot);
+        // A form ridden as a mount is no block: the mount action takes it off
+        char const* const state = DisallowedFoodWhy(botAI, bot);
+        facts.blocked = state && !(std::string_view(state) == "form" && CheckMountStateAction::RidesForm(bot));
+        Player* const master = botAI->GetMaster();
+        if (botAI->HasGameClientMaster() && CheckMountStateAction::RidesWith(bot, botAI, master))
+        {
+            ShapeshiftForm const form = master->GetShapeshiftForm();
+            facts.riderLeads =
+                master->IsMounted() || form == FORM_TRAVEL || form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC;
+        }
+    }
+    return MountRules::MealDue(facts);
+}
+
 bool RestToFullAction::Execute(Event event)
 {
+    bool const healsFirst = HealsFirst(botAI, bot);
+    if (bot->IsMounted())  // isPossible lets it through on the ground only, for a meal due; as RecoverAction
+    {
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+        SetDuration(REST_STEP_MS);
+        return true;
+    }
+    if (healsFirst && DisallowedFoodWhy(botAI, bot))
+        botAI->RemoveShapeshift();
+    bool const waits = Upkeep::RestWaitsUnfed(healsFirst, bot->IsUnderWater());
     bool const needHealth = !bot->IsFullHealth();
     bool const needMana = bot->GetMaxPower(POWER_MANA) && !IsFullMana(bot);
     // a meal is needed only when one runs or the bot has a piece for it: with nothing to eat or drink the rest gives
     // the tick up as before, so a walk goes on
-    bool const needMeal = (needHealth && (Eating(bot) || AI_VALUE2(uint32, "item count", "food") > 0)) ||
-                          (needMana && (Drinking(bot) || AI_VALUE2(uint32, "item count", "drink") > 0)) ||
-                          ((needHealth || needMana) && Upkeep::FoodCheat(botAI));
+    bool const needMeal = NeedMeal(botAI, bot);
     // WP67a: a player the bot keeps away from came near: the steering layer leads it off first
     if (needMeal)
         Steering::GuardRest(botAI);
@@ -317,10 +425,16 @@ bool RestToFullAction::Execute(Event event)
     bool const layer = Steering::Active(botAI);
     bool const loot = AI_VALUE(bool, "has available loot");
     bool const combat = bot->IsInCombat();
-    if (Upkeep::RestStepOf(needMeal, moving, layer, loot, combat) == Upkeep::RestStep::Hold)
+    if (Upkeep::RestStepOf(needMeal || waits, moving, layer, loot, combat) == Upkeep::RestStep::Hold)
         NoteHold(botAI, bot, "hold:", moving ? "moving" : (layer ? "layer" : (loot ? "loot" : "combat")));
     else if (!Meal(botAI, bot, event, ItemUse::Caller::Rest))
-        return false;
+    {
+        if (!waits)
+            return false;
+        NoteHold(botAI, bot, "heal_first:", "no_meal");
+        if (bot->getStandState() == UNIT_STAND_STATE_STAND)
+            bot->SetStandState(UNIT_STAND_STATE_SIT);
+    }
 
     SetDuration(REST_STEP_MS);
     return true;
@@ -329,8 +443,18 @@ bool RestToFullAction::Execute(Event event)
 // The combat flag is no refusal: it lingers after a kill, and the rest holds its tick through it (RestStepOf)
 bool RestToFullAction::isPossible()
 {
-    char const* const why = bot->IsMounted() ? "mounted" : DisallowedFoodWhy(botAI, bot);
+    char const* const state = DisallowedFoodWhy(botAI, bot);
+    char const* const why = bot->IsMounted() ? "mounted" : state;
     if (!why)
+        return true;
+    // CN24h: a mount on the ground and a druid's form are no reason to go back hurt (Execute takes them off). Under
+    // water the form stays: `aquatic form` would take it again at once, and break the meal
+    bool const form = state && std::string_view(state) == "form" && bot->getClass() == CLASS_DRUID;
+    bool const inAir = bot->IsFlying() || CheckMountStateAction::FlyerInTheAir(bot);
+    if ((!state || (form && !bot->IsUnderWater())) && !inAir && HealsFirst(botAI, bot))
+        return true;
+    // AX3: nor is a mount on the ground a reason to leave a meal
+    if (bot->IsMounted() && !state && !inAir && MealKeepsFeet(botAI, bot))
         return true;
     NoteHold(botAI, bot, "disallowed:", why);
     return false;

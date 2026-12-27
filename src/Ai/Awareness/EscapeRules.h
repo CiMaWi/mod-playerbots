@@ -12,6 +12,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <span>
 
 #include "PictureRules.h"
 #include "TakeRules.h"
@@ -52,7 +54,8 @@ enum class FightVerdict : std::uint8_t
 };
 
 // The moment that asked: the fight's open, a join, a fall of health, a drop of the units fighting the bot (AW17), an
-// enemy that could not act at the last judgement acts again (AT5a)
+// enemy that could not act at the last judgement acts again (AT5a), a member who fought beside the bot fell or fled
+// (AX2)
 enum class FightWhy : std::uint8_t
 {
     Open,
@@ -60,6 +63,7 @@ enum class FightWhy : std::uint8_t
     Hurt,
     Fewer,
     Acts,
+    Mate,
     Count
 };
 
@@ -70,7 +74,7 @@ enum class FightScope : std::uint8_t
     Player,    // a player or a player's pet among the enemies: world PvP's flee
     Helped,    // anyone fighting beside the bot: a group's retreat is the dungeon plan's (AW.50)
     Instance,  // an instanced map: no flight there
-    Fled,      // this fight had its flight
+    Fled,      // a flight runs, or this fight may have none here (FlightClosed)
     Count
 };
 
@@ -101,6 +105,8 @@ constexpr char const* Word(FightWhy why)
             return "fewer";
         case FightWhy::Acts:
             return "acts";
+        case FightWhy::Mate:
+            return "mate";
         default:
             return "?";
     }
@@ -114,6 +120,14 @@ constexpr FightWhy UnitsChanged(std::uint32_t lastRefs, std::uint32_t refs, bool
     if (entered || refs > lastRefs)
         return FightWhy::Joined;
     return refs < lastRefs ? FightWhy::Fewer : FightWhy::Count;
+}
+
+// AX2: a member who stood at the last tick (bit i: the fight's member i lives, is in reach and does not flee) stands no
+// more; another moment of the same tick keeps its word. The bits, not their count: one may fall as another comes
+static_assert(FIGHT_MEMBERS_MAX <= 8);
+constexpr FightWhy MemberFell(FightWhy why, std::uint8_t stood, std::uint8_t stand)
+{
+    return why == FightWhy::Count && (stood & ~stand) != 0 ? FightWhy::Mate : why;
 }
 
 constexpr char const* Word(FightScope scope)
@@ -142,7 +156,7 @@ struct FightUnit
     std::int16_t levelDiff = 0;
     Rank rank = Rank::Normal;
     float healthPct = 100.0f;
-    float homeX = 0.0f;  // its home, the centre of its leash
+    float homeX = 0.0f;  // the centre of its leash (Awareness::LeashPoint)
     float homeY = 0.0f;
     float x = 0.0f;  // its place (AS11b: the forecast's lead from its home)
     float y = 0.0f;
@@ -152,13 +166,16 @@ struct FightUnit
     float reachYards = 0.0f;
     float pace = 0.0f;
     Acting acting = Acting::Acts;  // AT4a: one that cannot act is priced for its own kill alone
+    float healthRaise = 1.0f;      // AX23: Seen::healthRaise
 };
 
 constexpr std::size_t FIGHT_UNITS_MAX = PICTURE_SIZE;
 
 inline PricedUnit PricedOf(FightUnit const& unit)
 {
-    double const base = STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)];
+    // AX23: as BaseOf(Seen), or the open fight would be judged easier than its take
+    double const base = STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)] *
+                        std::sqrt(static_cast<double>(unit.healthRaise));
     return PricedOf(base, unit.levelDiff, unit.healthPct, unit.acting == Acting::Acts);
 }
 
@@ -182,7 +199,7 @@ struct FightInput
     FightWhy why = FightWhy::Open;
     float healthPct = 100.0f;    // the bot's
     double worth = WORTH_START;  // W, the store's (WorthOf)
-    double gear = 1.0;           // AU23b: GearLevelRules::GearFactor now
+    double gear = 1.0;           // AU23b, AX15: GearLevelRules::ConditionFactor now
     // AS.59: the side's pet as in Self (the open fight's pet): its share of the side's maximum health and its health
     float petShare = 0.0f;
     float petPct = 0.0f;
@@ -195,14 +212,14 @@ struct FightInput
     // striker the picture does not weigh; a group member or another player is a member)
     bool helped = false;
     bool instanced = false;  // dungeon, raid, battleground or arena
-    bool fled = false;       // this fight had a flight
+    bool fled = false;       // a flight runs, or none may be taken here (FlightClosed)
     // AS11b: the bot's pace for the forecast (FlightSelf): its speed on foot without a slow, and a slow on it now
     float speed = FLIGHT_RUN_YARDS;
     float slowShare = 0.0f;
     std::uint32_t slowMs = 0;
     float x = 0.0f;  // AS28: the bot's place, from which a caster's reach is measured
     float y = 0.0f;
-    std::uint64_t target = 0;  // AT5a: the bot's target (its victim, else its selection), 0 none
+    std::uint64_t target = 0;  // AT5a: the bot's target (FightTargetOf), 0 none
     // AT5a: the finishing wait this fight has had (KeptWait): the unit it began on (0: none) and the time since then
     std::uint64_t waitTarget = 0;
     std::uint32_t waitedMs = 0;
@@ -246,6 +263,19 @@ inline std::uint8_t ChasersOf(FightInput const& fight, std::array<std::uint64_t,
         out[i] = fight.units[i].guid;
     std::sort(out.begin(), out.begin() + count);
     return count;
+}
+
+// AX4: the bot's target in its fight: its victim, else its selection when that is one of the fight's units, else 0
+// (a caster with itself or a friend selected aims at none, and no cooldown is held for a target it has not)
+inline std::uint64_t FightTargetOf(std::uint64_t victim, std::uint64_t selection, FightInput const& fight)
+{
+    if (victim)
+        return victim;
+    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
+    for (std::size_t i = 0; i < count; ++i)
+        if (fight.units[i].guid == selection)
+            return selection;
+    return 0;
 }
 
 // T: the highest leash timer among the fight's units, each at the bot's level plus its difference
@@ -335,9 +365,39 @@ enum class FlightMutant : std::uint8_t
     // AU5c's wrong rules of the call asked as if the bot were seen (AnswersAsSeen)
     HiddenAsEngine,  // AU5b's rule: the hidden bot asked with the engine's sight, so its helpers are not counted
     SightIgnored,    // the sight clause dropped whole, so a bot the callee could never see (another phase) counts
+    // awareness-supervised AV6a's wrong rules of a run past
+    PassHomeKept,       // the chaser's home stays the filter
+    PassNothingBehind,  // no filter row at all
+    PassPointsReached,  // a point is passed only within FLIGHT_TRAIL_YARDS of it
+    PassLivesOnly,      // it begins when the bot lives, whatever health is left
+    PassOpensStretch,   // one that shook the creature off counts as a lost fight
+    // AX28's wrong rules of the dead
+    GraveNearestNow,  // the healer's grave is the nearest to where the ghost stands now
+    LookKeepsClock,   // the walk that becomes the look keeps the failed walk's clock
+    // AX2's wrong rules of a fight's next flight (FlightClosed)
+    AgainAnywhere,  // the distance from the takes not asked
+    BoundAsReset,   // a flight that ran its full time forbids no other
+    FirstTakeKept,  // the lesson reads the fight's first take (NoteTake)
+    // AX28a's wrong rules of a flight's own moment
+    OpenKeepsTake,       // a fight that opens in a flight keeps the take of the fight before (OpenInFlight)
+    TeleportKeepsTrail,  // the trail outlives a teleport on one map (TrailAtTeleport)
 };
 inline FlightMutant flightMutant = FlightMutant::None;
 #endif
+
+// AX28a: a near teleport of at most this many yards is a leap (Blink, 20 yd): the way back still leads on from it
+constexpr float LEAP_YARDS = 30.0f;
+
+// A teleport of the bot, `yards` far on its map or to another place (`elsewhere`): beyond a leap it empties the trail
+inline void TrailAtTeleport(Trail& trail, bool elsewhere, float yards)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::TeleportKeepsTrail)
+        return;
+#endif
+    if (elsewhere || yards > LEAP_YARDS)
+        trail = Trail{};
+}
 
 // AU5b (AU.15): how far a take follows the engine's calls (CallChain): the target's own call at its place (the flight's
 // turn), or every creature the calls can reach (the take)
@@ -836,6 +896,32 @@ inline FlightForecast ForecastFlight(FlightChasers const& chasers, FlightSelf co
     return forecast;
 }
 
+// The forecast of a run past `creature` (awareness-supervised INTERFACE.md §4), at the moment it notices the bot: a
+// pull (AS.41) that runs from its place to the way's nearest pass, `passYards` off. `creature` as a chaser is read,
+// with its run pace; `self` moves as it does now
+inline FlightForecast ForecastPass(FlightChaser creature, float passYards, FlightSelf const& self,
+                                   FlightTools const& tools, std::uint32_t nowMs)
+{
+    creature.fightsBot = true;
+    creature.lastStrikeMs = nowMs;
+    creature.catchMs = FlightCatchMs(passYards, creature.reachYards, creature.pace, creature.casts);
+    creature.casts = false;
+    creature.pace = 0.0f;
+    FlightChasers pulls;
+    pulls.units[pulls.count++] = creature;
+    return ForecastFlight(FlightChasers{}, self, tools, nowMs, &pulls);
+}
+
+// Whether a run past may begin (AV.42): it leaves the health a take keeps. At the notice only `lives` is asked
+inline bool PassBegins(FlightForecast const& forecast, bool careful)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::PassLivesOnly)
+        return forecast.lives;
+#endif
+    return forecast.lives && forecast.healthEnd >= (careful ? CARE_RESERVE : RESERVE);
+}
+
 // The forecast's cost per second (AS11b moved it here from the leave judgement's fixed price, AS.27): thousandths of
 // the maximum health lost per chaser-second to a normal creature of the bot's level while it flees, by class id.
 // Measured from the nights' real flights (AU.14, AU6a: 86,303 flights of two sessions, a death counted as all the
@@ -1128,13 +1214,89 @@ inline std::uint8_t FlightTrailStep(Trail const& taken, std::uint8_t step, float
     return step;
 }
 
+// A run past (awareness-supervised INTERFACE.md §4, AV.43) names a point of the route each this many yards
+constexpr float PASS_STEP_YARDS = 12.0f;
+constexpr float PASS_BEHIND_YARDS = 30.0f;  // and flees from a place this far behind the bot
+
+// The route from `route`'s first place, the bot's, as the trail of a run past: its step 0 is the next point. The last
+// point is the route's end when that comes first
+template <class Place>
+Trail TrailAhead(std::uint32_t mapId, std::span<Place const> route, std::uint32_t takeMs)
+{
+    std::array<TrailPoint, TRAIL_POINTS> ahead{};
+    std::size_t count = 0;
+    float next = PASS_STEP_YARDS;
+    for (std::size_t i = 1; i < route.size() && count < ahead.size(); ++i)
+    {
+        Place const& a = route[i - 1];
+        Place const& b = route[i];
+        float const length = PlanarDistance(a.x, a.y, b.x, b.y);
+        for (; next <= length && count < ahead.size(); next += PASS_STEP_YARDS)
+        {
+            float const share = next / length;
+            ahead[count++] = TrailPoint{a.x + (b.x - a.x) * share, a.y + (b.y - a.y) * share, takeMs};
+        }
+        next -= length;
+        if (i + 1 == route.size() && count < ahead.size() && next < PASS_STEP_YARDS)
+            ahead[count++] = TrailPoint{b.x, b.y, takeMs};
+    }
+    Trail trail;
+    trail.mapId = mapId;
+    trail.count = static_cast<std::uint8_t>(count);
+    trail.next = static_cast<std::uint8_t>(count % TRAIL_POINTS);
+    for (std::size_t i = 0; i < count; ++i)
+        trail.points[count - 1 - i] = ahead[i];
+    return trail;
+}
+
+// The step of TrailAhead's points once the bot is at (x, y), from where the run past began (fromX, fromY): past every
+// point that its nearest place on that way has reached, however far aside the bot is
+inline std::uint8_t PassTrailStep(Trail const& ahead, std::uint8_t step, float fromX, float fromY, float x, float y)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::PassPointsReached)
+        return FlightTrailStep(ahead, step, x, y);
+#endif
+    float ax = step ? TrailBack(ahead, static_cast<std::uint8_t>(step - 1)).x : fromX;
+    float ay = step ? TrailBack(ahead, static_cast<std::uint8_t>(step - 1)).y : fromY;
+    float least = std::numeric_limits<float>::infinity();
+    std::uint8_t passed = step;
+    for (std::uint8_t i = step; i < ahead.count; ++i)
+    {
+        TrailPoint const& b = TrailBack(ahead, i);
+        float const dx = b.x - ax;
+        float const dy = b.y - ay;
+        float const length2 = dx * dx + dy * dy;
+        float const share = length2 > 0.0f ? std::clamp(((x - ax) * dx + (y - ay) * dy) / length2, 0.0f, 1.0f) : 1.0f;
+        float const off = PlanarDistance(ax + dx * share, ay + dy * share, x, y);
+        if (off < least)
+        {
+            least = off;
+            passed = static_cast<std::uint8_t>(share < 1.0f ? i : i + 1);
+        }
+        ax = b.x;
+        ay = b.y;
+    }
+    return passed;
+}
+
 // The flight's entries (AS.26, AS.40): the home of each chaser that fights the bot as the filter (AwayFrom: the bot
 // flees; no range, so no distance meets it), farther than each one's strike reach, then within FLIGHT_TRAIL_YARDS of
 // the trail's point `step` when there is one kept on `mapId` at most TRAIL_AGE_MS before the take. A creature that
-// fights someone else gets none
+// fights someone else gets none. passes: the bot's place in a run past, whose trail is TrailAhead's: while a point is
+// left the filter is one place behind the bot, straight opposite that point, for the home lies ahead (AV.43)
 inline void FlightEntriesOf(FlightEntries& out, FlightChasers const& chasers, Trail const& taken, std::uint8_t step,
-                            std::uint32_t mapId, std::uint32_t takeMs, std::uint32_t endsAtMs)
+                            std::uint32_t mapId, std::uint32_t takeMs, std::uint32_t endsAtMs,
+                            Spot const* passes = nullptr)
 {
+    bool const named = step < taken.count && taken.mapId == mapId && takeMs - TrailBack(taken, step).ms <= TRAIL_AGE_MS;
+    TrailPoint const point = named ? TrailBack(taken, step) : TrailPoint{};
+    float const pointYards = named && passes ? PlanarDistance(point.x, point.y, passes->x, passes->y) : 0.0f;
+    bool const behind = pointYards > 0.0f;
+    bool homes = !behind;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    homes = homes || flightMutant == FlightMutant::PassHomeKept;
+#endif
     FlightKind homeKind = FlightKind::AwayFrom;
     float homeRange = 0.0f;
 #ifdef AWARENESS_FLIGHT_MUTANTS
@@ -1145,11 +1307,26 @@ inline void FlightEntriesOf(FlightEntries& out, FlightChasers const& chasers, Tr
     }
 #endif
     out.count = 0;
+    if (!homes)
+#ifdef AWARENESS_FLIGHT_MUTANTS
+        if (flightMutant != FlightMutant::PassNothingBehind)
+#endif
+        {
+            float const share = PASS_BEHIND_YARDS / pointYards;
+            out.entries[out.count++] = FlightEntry{FlightAnchor::Point,
+                                                   0,
+                                                   passes->x - (point.x - passes->x) * share,
+                                                   passes->y - (point.y - passes->y) * share,
+                                                   FlightKind::AwayFrom,
+                                                   0.0f,
+                                                   FlightRank::Home,
+                                                   endsAtMs};
+        }
     std::size_t const count = std::min<std::size_t>(chasers.count, FIGHT_UNITS_MAX);
     for (std::size_t i = 0; i < count; ++i)
     {
         FlightChaser const& chaser = chasers.units[i];
-        if (chaser.fightsBot)
+        if (homes && chaser.fightsBot)
             out.entries[out.count++] = FlightEntry{
                 FlightAnchor::Point, 0, chaser.homeX, chaser.homeY, homeKind, homeRange, FlightRank::Home, endsAtMs};
     }
@@ -1161,10 +1338,7 @@ inline void FlightEntriesOf(FlightEntries& out, FlightChasers const& chasers, Tr
                 FlightEntry{FlightAnchor::Unit, chaser.guid,       0.0f,    0.0f, FlightKind::FartherThan,
                             chaser.reachYards,  FlightRank::Reach, endsAtMs};
     }
-    if (step >= taken.count || taken.mapId != mapId)
-        return;
-    TrailPoint const& point = TrailBack(taken, step);
-    if (takeMs - point.ms > TRAIL_AGE_MS)
+    if (!named)
         return;
     out.entries[out.count++] = FlightEntry{
         FlightAnchor::Point, 0, point.x, point.y, FlightKind::Within, FLIGHT_TRAIL_YARDS, FlightRank::Trail, endsAtMs};
@@ -1269,7 +1443,7 @@ constexpr bool TurnAsked(bool chasersChanged, std::uint32_t askedMs, std::uint32
 // the fight. Never for a flight of the engine rule's leave (`unfightable`: it fled from creatures the bot cannot fight,
 // and a turn would loop with the engine's retry), on an aim that is not a living unit fighting the bot, or while the
 // picture holds fewer units against the bot than `fighting`, the chasers that fight it now (one the picture misses
-// would weigh nothing). A turned fight takes no second flight (MayTakeFlight): it is judged as after `ground`
+// would weigh nothing). After a turn the bot may leave again, away from the fight's takes (FlightClosed)
 inline TargetAnswer JudgeTurn(Picture const& picture, std::int16_t aim, UnitList const& joins, std::uint8_t fighting,
                               bool careful, bool unfightable)
 {
@@ -1282,9 +1456,109 @@ inline TargetAnswer JudgeTurn(Picture const& picture, std::int16_t aim, UnitList
     return JudgeTarget(picture, THE_BOT, aim, joins, careful);
 }
 
-// The take's guard (AS.27, S3): one flight per fight; only the engine rule's leave (unfightable) is taken in a fight
-// that had one. None while a spell's movement carries the bot (AT.8): the next tick judges it landed
-constexpr bool MayTakeFlight(bool fled, bool unfightable, bool carried) { return !carried && (!fled || unfightable); }
+// AX2: a fight's next flight begins at least this far from each of its takes, so no fight loops on one spot
+constexpr float FLIGHT_AGAIN_YARDS = 10.0f;
+
+// Where a flight of the fight was taken
+struct TakePlace
+{
+    std::uint32_t mapId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+// The distance to the nearest take on this map; infinite with none
+inline float YardsFromTakes(std::span<TakePlace const> takes, TakePlace const& at)
+{
+    float nearest = std::numeric_limits<float>::infinity();
+    for (TakePlace const& take : takes)
+        if (take.mapId == at.mapId)
+            nearest = std::min(nearest, std::hypot(at.x - take.x, at.y - take.y));
+    return nearest;
+}
+
+// The end the fight remembers: `bound` stays, also after a later flight of the engine rule's leave
+constexpr FlightOutcome KeptEnd(FlightOutcome kept, FlightOutcome end)
+{
+    return kept == FlightOutcome::Bound ? kept : end;
+}
+
+// AX2: the fight's last flight, what its lesson reads: the side's health at the take, the leave's `theirs` there and
+// the flight's own end (On while it runs)
+struct LastFlight
+{
+    bool taken = false;
+    float takePct = -1.0f;
+    std::uint32_t still = 0;
+    FlightOutcome end = FlightOutcome::On;
+};
+
+constexpr void NoteTake(LastFlight& last, float takePct, std::uint32_t still)
+{
+    bool keeps = false;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    keeps = last.taken && flightMutant == FlightMutant::FirstTakeKept;
+#endif
+    if (!keeps)
+    {
+        last.takePct = takePct;
+        last.still = still;
+    }
+    last.taken = true;
+    last.end = FlightOutcome::On;
+}
+
+// AX28a: a fight that opens while the flight still runs is fled from its open on: its lesson counts no health lost
+// before it, and none gained between the two fights
+inline void OpenInFlight(LastFlight& last, float startPct)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::OpenKeepsTake)
+        return;
+#endif
+    last.takePct = startPct;
+}
+
+// Whether the fight, now closed, was lost at that flight's take. A death: only when the flight ran until it. Alive: not
+// after `ground` (nothing happened) or `turned` (the bot fought on and won); `reset`, `bound` and a flight still under
+// way stay a loss
+constexpr bool LostAtTake(LastFlight const& last, bool died)
+{
+    if (!last.taken)
+        return false;
+    if (last.end == FlightOutcome::On || last.end == FlightOutcome::Died)
+        return true;
+    return !died && (last.end == FlightOutcome::Reset || last.end == FlightOutcome::Bound);
+}
+
+// The lesson's flight, once its `died` is set
+constexpr void SetFlight(FightLesson& lesson, LastFlight const& last)
+{
+    lesson.fled = LostAtTake(last, lesson.died);
+    lesson.takePct = last.takePct;
+    lesson.still = last.still;
+}
+
+// AX2 (AX.5): whether the fight's last end (On: no flight ended in it) forbids another flight here. After `bound` the
+// bot fights to the end; after each other end it may leave again, away from the fight's takes
+inline bool FlightClosed(FlightOutcome lastEnd, float yardsFromTake)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::AgainAnywhere)
+        return lastEnd == FlightOutcome::Bound;
+    if (flightMutant == FlightMutant::BoundAsReset && lastEnd == FlightOutcome::Bound)
+        lastEnd = FlightOutcome::Reset;
+#endif
+    return lastEnd == FlightOutcome::Bound || (lastEnd != FlightOutcome::On && yardsFromTake < FLIGHT_AGAIN_YARDS);
+}
+
+// The take's guard: FlightClosed; the engine rule's leave (unfightable) passes after `bound` and keeps the distance.
+// None while a spell's movement carries the bot (AT.8): the next tick judges it landed
+inline bool MayTakeFlight(FlightOutcome lastEnd, float yardsFromTake, bool unfightable, bool carried)
+{
+    bool const passesBound = unfightable && lastEnd == FlightOutcome::Bound;
+    return !carried && !FlightClosed(passesBound ? FlightOutcome::Reset : lastEnd, yardsFromTake);
+}
 
 // What the moments of active fleeing read (§3.10 part 5)
 struct FleeFacts

@@ -21,6 +21,7 @@
 #include "Awareness.h"
 #include "Bag.h"
 #include "BotKind.h"
+#include "BotSkill.h"
 #include "BotTactics.h"
 #include "BotTraitMgr.h"
 #include "CellImpl.h"
@@ -34,6 +35,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "GuildOrderBoard.h"
 #include "HiddenMemory.h"
 #include "Item.h"
@@ -54,6 +56,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PvpTestCounters.h"
 #include "ReachRule.h"
 #include "ScriptMgr.h"
 #include "SpellAuras.h"
@@ -417,7 +420,7 @@ void SampleGroup(Situation& situation, Player* bot, bool withDead, std::uint8_t 
         if (!member->IsAlive())
         {
             listed.healthPct = 0.0f;
-            listed.rezPending = member->isResurrectRequested();
+            listed.rezPending = member->isResurrectRequested() || GroupPurposeMgr::Instance().HadItsRaise(member);
         }
         listed.party = group->SameSubGroup(bot, member);
         listed.coveredAuras = CoveredBy(member, coverBits);
@@ -447,7 +450,7 @@ struct RepairVendorCheck
 };
 
 // A grid search that stops at the first vendor, with no sight test (lab12 WI18b: the town vendors stand indoors, out
-// of the bot's sight, so the cached "nearest npcs" missed them); asked only with broken gear out of a fight and a
+// of the bot's sight, so "nearest npcs" missed them); asked only with broken gear out of a fight and a
 // ready repair gadget, at most once a second (the offer's sample)
 bool VendorNear(Player* bot)
 {
@@ -497,7 +500,7 @@ float AimReachOf(std::vector<UsableEntry> const& fight)
 
 // WI17: the units near the bot within reach that are not friendly and not listed yet, nearest first while the list has
 // room (the fight's units are listed first): a spot holding one that is not in the fight is forbidden, so nothing new
-// is pulled. Source: the cached "nearest npcs" (players excluded, sight checked there, once a second); a critter, a
+// is pulled. Source: "nearest npcs" (players excluded, sight checked there, computed at every read); a critter, a
 // totem or a unit the bot cannot attack is not pulled by a blast. Such a unit is in the fight only when its victim is
 // the bot or a member of its group: a creature in another party's fight is a bystander here
 void AddBystanders(Situation& situation, PlayerbotAI* botAI, Player* bot, float reach)
@@ -644,16 +647,20 @@ bool Guarded(Unit* target)
             target->GetTotalAuraMultiplier(SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN) <= CooldownRules::GUARD_TAKEN);
 }
 
+constexpr std::uint8_t BIG_USE = 0x80;
+constexpr std::uint8_t BIG_ON_PLAYER = 0x40;
+
 // Whether this verdict on the spell is the fight's first or another than the last
-bool NewVerdict(BotUsable& usable, std::uint32_t spellId, CooldownRules::Result const& result)
+bool NewVerdict(BotUsable& usable, std::uint32_t spellId, CooldownRules::Result const& result, bool onPlayer)
 {
     if (usable.bigFight != usable.fightSerial)
     {
         usable.bigFight = usable.fightSerial;
         usable.bigNotes = {};
     }
-    return usable.bigNotes.Note(
-        spellId, static_cast<std::uint8_t>((result.use ? 0x80 : 0) | (static_cast<std::uint8_t>(result.reason) + 1)));
+    return usable.bigNotes.Note(spellId,
+                                static_cast<std::uint8_t>((result.use ? BIG_USE : 0) | (onPlayer ? BIG_ON_PLAYER : 0) |
+                                                          (static_cast<std::uint8_t>(result.reason) + 1)));
 }
 
 // The big_cooldown row (CF.205, world-log.md): per fight and spell at the first verdict, again when the choice or its
@@ -661,7 +668,7 @@ bool NewVerdict(BotUsable& usable, std::uint32_t spellId, CooldownRules::Result 
 void NoteBigCooldown(Player* bot, BotUsable& usable, std::uint32_t spellId, CooldownRules::Facts const& facts,
                      CooldownRules::Result const& result)
 {
-    if (facts.fightS <= 0.0f || !NewVerdict(usable, spellId, result) || !WorldLog::Active())
+    if (facts.fightS <= 0.0f || !NewVerdict(usable, spellId, result, false) || !WorldLog::Active())
         return;
     float const place =
         static_cast<float>((facts.instance ? 1 : 0) | (DeadlyGround(bot, usable) ? 2 : 0) | (facts.recentHard ? 4 : 0));
@@ -679,7 +686,16 @@ void NoteBigCooldown(Player* bot, BotUsable& usable, std::uint32_t spellId, Cool
 void NoteBigAgainstPlayers(Player* bot, BotUsable& usable, std::uint32_t spellId, CooldownRules::Result const& result,
                            float value, float passes, float reachS)
 {
-    if (!NewVerdict(usable, spellId, result) || !WorldLog::Active())
+    if (!NewVerdict(usable, spellId, result, true))
+        return;
+    if (result.use)
+    {
+        PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+        botAI->CountTactic(TacticCounter::BigUsed);
+        if (reachS > TargetRules::NEAR_S)
+            botAI->CountTactic(TacticCounter::BigFar);
+    }
+    if (!WorldLog::Active())
         return;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::BigCooldown, result.use ? "use" : "hold",
                        CooldownRules::ReasonName(result.reason), value,
@@ -711,6 +727,24 @@ CooldownRules::Facts FactsOf(PlayerbotAI* botAI, BotUsable const& usable, SpellI
     return facts;
 }
 
+// The verdict with what the bot's skill does to it (Overlook.h): a bot that overlooks the reason to keep a big spell
+// spends it at once on a living target. Answered in the burst rule, so the rows that wait for the spell and the team's
+// burst note see the same use
+CooldownRules::Result Seen(PlayerbotAI* botAI, Unit const* target, std::uint32_t spellId,
+                           CooldownRules::Result const& result)
+{
+    if (!spellId || !target || !target->IsAlive())
+        return result;
+
+    // Only a spell that is ready and that the bot has in mind has a reason to be kept
+    BotSkill& skill = botAI->GetBotSkill();
+    bool const keeps = !result.use && skill.CanOverlook(Overlook::Kind::Keep) &&
+                       !skill.Overlooks(Overlook::Kind::Cooldown) &&
+                       !botAI->GetBot()->GetSpellHistory()->HasCooldown(spellId);
+    bool const overlooks = skill.OverlooksKeep(keeps, CooldownRules::ReasonName(result.reason), spellId);
+    return overlooks && !result.use ? CooldownRules::Result{true, CooldownRules::Reason::Overlooked} : result;
+}
+
 // BurstsNow with the fight's danger handed in: the sample asks with its own, so it never asks GetFightDanger, which is
 // made from it (CF.203)
 bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32_t spellId, FightDanger const& fight,
@@ -732,7 +766,8 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
     if (onPlayer)
     {
         TargetPick::Press const press = TargetPick::PressOn(botAI, target);
-        CooldownRules::Result const result = CooldownRules::DecideForPlayer(press.passes, press.reaches);
+        CooldownRules::Result const result =
+            Seen(botAI, target, spellId, CooldownRules::DecideForPlayer(press.passes, press.reaches));
         if (spellId)
             NoteBigAgainstPlayers(bot, usable, spellId, result, target->GetHealthPct(), press.passes, press.reachS);
         if (holds)
@@ -741,8 +776,10 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
     }
 
     CooldownRules::Facts const facts = FactsOf(botAI, usable, info, fight);
-    CooldownRules::Result const result = CooldownRules::Decide(
-        facts, [bot, &usable]() { return DeadlyGround(bot, usable); }, [target]() { return Guarded(target); });
+    CooldownRules::Result const result = Seen(
+        botAI, target, spellId,
+        CooldownRules::Decide(
+            facts, [bot, &usable]() { return DeadlyGround(bot, usable); }, [target]() { return Guarded(target); }));
     if (spellId)
         NoteBigCooldown(bot, usable, spellId, facts, result);
     return result.use;
@@ -990,8 +1027,8 @@ bool BurstOnPlayer(PlayerbotAI* botAI, std::uint32_t spellId)
     BotUsable const* const usable = botAI->botUsable.get();
     if (!usable || usable->bigFight != usable->fightSerial)
         return false;
-    std::uint8_t const mark = static_cast<std::uint8_t>(0x80 | (static_cast<int>(CooldownRules::Reason::Player) + 1));
-    return usable->bigNotes.MarkOf(spellId) == mark;
+    constexpr std::uint8_t MARK = BIG_USE | BIG_ON_PLAYER;
+    return (usable->bigNotes.MarkOf(spellId) & MARK) == MARK;
 }
 
 bool BurstsNow(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId, bool* holds)

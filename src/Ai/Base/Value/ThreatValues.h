@@ -17,8 +17,10 @@ class Unit;
 // CF.231: a group member who can take an enemy from the bot: not the bot, a tank (IsTank), alive, in the world on the
 // bot's map, in combat. ThreatValue and the threat hold (ThreatMultiplier) ask it
 bool ThreatAbleTank(Player* bot, Player* member);
-// The enemy runs in fear: its threat share reads 0 (ThreatRules::Percent)
+// The enemy runs from the fight, in fear or to fetch help: its threat share reads 0 (ThreatRules::Percent)
 bool ThreatFleeing(Unit* enemy);
+// The same without fear (ThreatRules::RunsByItself): the enemy to stop
+bool RunsByItself(Unit* enemy);
 
 // CF.307 (2): a group member for which ThreatAbleTank holds, at most once a second (the pet's taunt and Intimidation)
 class AbleTankValue : public BoolCalculatedValue

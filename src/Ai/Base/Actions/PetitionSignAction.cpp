@@ -15,6 +15,7 @@
 #include "PlayerbotOperations.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 
 namespace
 {
@@ -45,8 +46,16 @@ public:
         if (!owner)
             return false;
 
-        bool const accept = MayJoin(bot, botAI, petition->petitionType) &&
-                            botAI->GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, false, owner, true);
+        bool const mayJoin = MayJoin(bot, botAI, petition->petitionType);
+        // A random bot answers a person's guild charter by its own rule
+        if (mayJoin && !isArena && sRandomPlayerbotMgr.IsRandomBot(bot) && IsPersonPlayer(owner))
+        {
+            GuildBook::Instance().AnswerPersonCharter(bot, owner, _petition);
+            return true;
+        }
+
+        bool const accept =
+            mayJoin && botAI->GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, false, owner, true);
         WorldPacket packet = accept ? PetitionPackets::Sign(_petition) : PetitionPackets::Decline(_petition);
         if (accept)
         {

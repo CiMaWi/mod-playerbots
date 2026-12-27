@@ -31,6 +31,8 @@
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "Player.h"
+#include "PlayerbotAIConfig.h"
+#include "PlayerbotFactory.h"
 #include "PlayerbotOperation.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "PvpCatalogue.h"
@@ -137,6 +139,12 @@ uint32 PickRow(Creature* vendor, ItemTemplate const* proto, LoadoutRules::BuyCho
         return at;
     }
     return count;
+}
+
+// A random bot the server sends to battlegrounds, from the level of the first one (BGJoinAction::isUseful)
+bool PlaysBattlegrounds(Player* bot)
+{
+    return sPlayerbotAIConfig.RandomBotJoinBG && bot->GetLevel() >= 10 && sRandomPlayerbotMgr.IsRandomBot(bot);
 }
 
 // World thread: the purchase and the store move of QueuePurchase
@@ -295,7 +303,7 @@ std::vector<LoadoutRules::BuyChoice> PicksFor(Player* bot, std::array<SetEntry, 
 {
     PLAYERBOT_CHECK_WORLD_THREAD("Loadout::PicksFor");
     PvpCatalogue const& mgr = PvpCatalogue::Instance();
-    if (!mgr.IsLoaded() || !mgr.TierCount() || (!purse.honor && !purse.arenaPoints))
+    if (!mgr.IsLoaded() || (!purse.honor && !purse.arenaPoints))
         return {};
 
     StatsWeightCalculator calc(bot);
@@ -327,26 +335,27 @@ std::vector<LoadoutRules::BuyChoice> PicksFor(Player* bot, std::array<SetEntry, 
     state.wallet = purse;
     state.level = uint8(bot->GetLevel());
     state.rating = bot->GetMaxPersonalArenaRatingRequirement(0);
-    state.openTier = uint8(mgr.TierCount() - 1);
+    state.openTier = uint8(std::max<size_t>(mgr.TierCount(), 1) - 1);
     state.canDualWield = bot->CanDualWield();
     state.titanGrip = bot->CanTitanGrip();
     std::vector<LoadoutRules::BuyOffer> offers;
     std::vector<uint32> factions;
-    for (size_t tier = 0; tier < mgr.TierCount(); ++tier)
-        for (PvpCatalogue::CatalogueItem const& item : mgr.TierItems(tier))
+    mgr.ForLevel(
+        bot->GetLevel(),
+        [&](PvpCatalogue::CatalogueItem const& item)
         {
             // The cheap filters first: only what the wallet, the level and the rating allow is scored; marks
             // (items) are not priced here
             if (item.TokenCost || (!item.Honor && !item.ArenaPoints) || item.Honor > state.wallet.honor ||
                 item.ArenaPoints > state.wallet.arenaPoints || item.Rating > state.rating)
-                continue;
+                return;
 
             if (std::find(refused.begin(), refused.end(), item.Entry) != refused.end())
-                continue;
+                return;
 
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item.Entry);
             if (!proto || proto->RequiredLevel > state.level || !mgr.CanWear(bot, item) || AmmoFit::Disarms(bot, proto))
-                continue;
+                return;
 
             // The nearest vendor that sells it at this price and trades with the bot; none: not offered
             float discount = 1.0f;
@@ -357,7 +366,7 @@ std::vector<LoadoutRules::BuyChoice> PicksFor(Player* bot, std::array<SetEntry, 
                     LoadoutRules::ChooseVendor(spawns, mgr.VendorsOf(item.Entry), bot->GetMapId(), bot->GetPositionX(),
                                                bot->GetPositionY(), bot->GetPositionZ());
                 if (at == LoadoutRules::NO_VENDOR)
-                    continue;
+                    return;
 
                 vendor = spawns[at].entry;
                 if (FactionTemplateEntry const* faction = sFactionTemplateStore.LookupEntry(spawnFactions[at]))
@@ -378,6 +387,7 @@ std::vector<LoadoutRules::BuyChoice> PicksFor(Player* bot, std::array<SetEntry, 
             offer.vendor = vendor;
             offer.arenaRating = item.Rating;
             offer.reqLevel = proto->RequiredLevel;
+            offer.nextLevel = atVendors ? mgr.NextLevel(bot, item) : 0;
             offer.repFaction = proto->RequiredReputationFaction;
             offer.repRank = int(proto->RequiredReputationRank);
             offer.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE) || proto->MaxCount == 1;
@@ -388,7 +398,7 @@ std::vector<LoadoutRules::BuyChoice> PicksFor(Player* bot, std::array<SetEntry, 
             offers.push_back(offer);
             if (offer.repFaction)
                 factions.push_back(offer.repFaction);
-        }
+        });
 
     for (uint32 faction : factions)
         state.reputation.push_back({faction, int(bot->GetReputationRank(faction))});
@@ -404,18 +414,22 @@ void RefreshBuyPick(Player* bot)
     PvpCatalogue const& mgr = PvpCatalogue::Instance();
     std::array<Item*, LoadoutStoreRules::SLOTS> setItems{};
     bool hasSet = false;
-    // A member of an arena team buys its first piece too
-    bool const wantsSet = bot->GetArenaTeamId(ARENA_SLOT_2v2) || bot->GetArenaTeamId(ARENA_SLOT_3v3) ||
-                          bot->GetArenaTeamId(ARENA_SLOT_5v5);
+    LoadoutRules::SetWish wish;
+    wish.arenaTeam = bot->GetArenaTeamId(ARENA_SLOT_2v2) || bot->GetArenaTeamId(ARENA_SLOT_3v3) ||
+                     bot->GetArenaTeamId(ARENA_SLOT_5v5);
+    wish.battlegrounds = PlaysBattlegrounds(bot);
     // Loadouts WLO7: where the ladder grants, a ladder bot's PvP set is the ladder's: no vendor pick
     bool const vendorBuys =
         LoadoutGrantRules::BuysAtVendor(PvpTestShop::Instance().GrantsPvpSet(), PvpCatalogue::IsLadderBot(bot));
-    if (vendorBuys && mgr.IsLoaded() && mgr.TierCount())
+    if (vendorBuys && mgr.IsLoaded())
+    {
         for (uint8 slot = 0; slot < LoadoutStoreRules::SLOTS; ++slot)
         {
             setItems[slot] = SetItemOf(bot, slot);
-            hasSet = hasSet || setItems[slot] || wantsSet;
+            wish.hasPiece = wish.hasPiece || setItems[slot];
         }
+        hasSet = LoadoutRules::WantsSet(wish);
+    }
 
     std::vector<SetPiece> pieces;
     for (Item* item : setItems)
@@ -538,15 +552,48 @@ PvpGrant GrantPvpSet(Player* bot, std::array<uint32_t, LoadoutStoreRules::SLOTS>
         batch.Commit();
     }
 
+    // The set as it will be: the stored items and the new ones, enchanted and gemmed together before the new are stored
+    PlayerbotFactory::Pieces pieces{};
+    bool bare = true;
+    for (uint8 key = 0; key < LoadoutStoreRules::SLOTS; ++key)
+        if (Item* item = LoadoutStore::StoredItem(bot, set, key))
+        {
+            pieces[key] = item;
+            bare = bare && !item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT);
+        }
+    bool changed = grant.discarded > 0;
+    for (LoadoutGrantRules::SlotPlan const& step : plan)
+        if (step.action == SlotAction::Add || step.action == SlotAction::Replace)
+        {
+            pieces[step.key] = Item::CreateItem(step.entry, 1, bot);
+            changed = true;
+        }
+    if (changed || bare)
+    {
+        // The weights the set's pieces are chosen and worn by (StateOf in LoadoutSwap.cpp): not the overflow of hit
+        // and expertise, which reads what is worn now
+        StatsWeightCalculator calculator(bot);
+        calculator.SetUpForEquipCompare();
+        calculator.SetPvpSpec(true);
+        PlayerbotFactory::Upgrades const done = PlayerbotFactory::EnchantAndGem(bot, pieces, calculator);
+        grant.enchants = done.enchants;
+        grant.gems = done.gems;
+        grant.inactive = done.inactive;
+    }
+
     std::vector<uint32> added;
     {
         LoadoutStore::Batch batch(bot);
+        for (uint8 key : LoadoutStore::StoredSlots(bot, set))
+            if (pieces[key] && pieces[key]->GetState() == ITEM_CHANGED)
+                LoadoutStore::SaveItem(bot, set, key, &batch);
+
         for (LoadoutGrantRules::SlotPlan const& step : plan)
         {
             if (step.action != SlotAction::Add && step.action != SlotAction::Replace)
                 continue;
 
-            Item* const item = Item::CreateItem(step.entry, 1, bot);
+            Item* const item = pieces[step.key];
             std::string const refusal =
                 item ? LoadoutStore::Add(bot, set, step.key, item, &batch) : std::string("not created");
             if (refusal.empty())

@@ -48,6 +48,7 @@
 
 #include <cmath>
 #include <optional>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -533,92 +534,76 @@ std::string const RandomPlayerbotFactory::CreateRandomBotName(NameRaceAndGender 
     return botName;
 }
 
+// Other instances share the login database, and a scenario may have used a second prefix here. The database compares
+// the names without case.
+std::set<uint32> RandomPlayerbotFactory::PrefixAccounts()
+{
+    std::set<uint32> accounts;
+    if (QueryResult result = LoginDatabase.Query("SELECT id FROM account WHERE username LIKE '{}%%'",
+                                                 sPlayerbotAIConfig.RandomBotAccountPrefix))
+    {
+        do
+        {
+            accounts.insert(result->Fetch()[0].Get<uint32>());
+        } while (result->NextRow());
+    }
+
+    return accounts;
+}
+
 // Calculates the total number of required accounts, either using the specified randomBotAccountCount
 // or determining it dynamically based on MaxRandomBots and AddClassAccountPoolSize.
 // The system also factors in the types of existing account, as assigned by AssignAccountTypes().
 uint32 RandomPlayerbotFactory::CalculateTotalAccountCount()
 {
-    // Reset account types if features are disabled
-    // Reset is done here to precede needed accounts calculations
-    if (sPlayerbotAIConfig.MaxRandomBots == 0 || sPlayerbotAIConfig.AddClassAccountPoolSize == 0)
-    {
-        if (sPlayerbotAIConfig.MaxRandomBots == 0)
-        {
-            PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_UPD_ACCOUNT_TYPE_UNASSIGN);
-            stmt->SetData(0, uint8(1));
-            PlayerbotsDatabase.DirectExecute(stmt);
-            LOG_INFO("playerbots", "MaxRandomBots set to 0, any RNDbot accounts (type 1) will be unassigned (type 0)");
-        }
-        if (sPlayerbotAIConfig.AddClassAccountPoolSize == 0)
-        {
-            PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_UPD_ACCOUNT_TYPE_UNASSIGN);
-            stmt->SetData(0, uint8(2));
-            PlayerbotsDatabase.DirectExecute(stmt);
-            LOG_INFO("playerbots", "AddClassAccountPoolSize set to 0, any AddClass accounts (type 2) will be unassigned (type 0)");
-        }
+    std::set<uint32> const ownAccounts = PrefixAccounts();
 
-        // Wait for DB to reflect the change, up to 1 second max. This is needed to make sure other logs don't show wrong info
-        for (int waited = 0; waited < 1000; waited += 50)
-        {
-            PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE_COUNT_BY_TYPES);
-            stmt->SetData(0, int32(sPlayerbotAIConfig.MaxRandomBots == 0 ? 1 : -1));
-            stmt->SetData(1, int32(sPlayerbotAIConfig.AddClassAccountPoolSize == 0 ? 2 : -1));
-            PreparedQueryResult res = PlayerbotsDatabase.Query(stmt);
-
-            if (!res || res->Fetch()[0].Get<uint64>() == 0)
-                break;
-
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));     // Extra 50ms fixed delay for safety.
-        }
-    }
-
-    // Check existing account types
-    uint32 existingRndBotAccounts = 0;
-    uint32 existingAddClassAccounts = 0;
-    uint32 existingUnassignedAccounts = 0;
-    std::vector<uint32> unassignedAccounts;
-
-    PlayerbotsDatabasePreparedStatement* typeStmt =
-        PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE);
-    PreparedQueryResult typeCheck = PlayerbotsDatabase.Query(typeStmt);
-    if (typeCheck)
+    std::unordered_set<uint32> realmAccounts;
+    if (QueryResult characterAccounts = CharacterDatabase.Query("SELECT DISTINCT account FROM characters"))
     {
         do
         {
-            Field* fields = typeCheck->Fetch();
-            uint32 accountId = fields[0].Get<uint32>();
-            uint8 accountType = fields[1].Get<uint8>();
-
-            if (accountType == 0)
-                unassignedAccounts.push_back(accountId);
-            else if (accountType == 1)
-                ++existingRndBotAccounts;
-            else if (accountType == 2)
-                ++existingAddClassAccounts;
-        } while (typeCheck->NextRow());
+            realmAccounts.insert(characterAccounts->Fetch()[0].Get<uint32>());
+        } while (characterAccounts->NextRow());
     }
 
-    // AssignAccountTypes() adds an unassigned row for every bot account in the login database, which other realms
-    // may share, so only unassigned accounts with characters in this realm count
-    if (!unassignedAccounts.empty())
+    // An own account of a kind that is switched off is unassigned here, before the count below
+    bool const randomBots = sPlayerbotAIConfig.MaxRandomBots > 0;
+    bool const addClassPool = sPlayerbotAIConfig.AddClassAccountPoolSize > 0;
+    uint32 clearedRndBot = 0;
+    uint32 clearedAddClass = 0;
+
+    std::vector<PopulationPolicy::AccountRow> accountRows;
+    if (PreparedQueryResult typeRows =
+            PlayerbotsDatabase.Query(PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE)))
     {
-        std::unordered_set<uint32> realmAccounts;
-        if (QueryResult characterAccounts = CharacterDatabase.Query("SELECT DISTINCT account FROM characters"))
+        do
         {
-            do
+            Field* fields = typeRows->Fetch();
+            uint32 const accountId = fields[0].Get<uint32>();
+            PopulationPolicy::AccountRow row{fields[1].Get<uint8>(), realmAccounts.contains(accountId),
+                                             ownAccounts.contains(accountId)};
+            uint8 const type = PopulationPolicy::AccountTypeAtStart(row, randomBots, addClassPool);
+            if (type != row.type)
             {
-                realmAccounts.insert(characterAccounts->Fetch()[0].Get<uint32>());
-            } while (characterAccounts->NextRow());
-        }
+                PlayerbotsDatabasePreparedStatement* stmt =
+                    PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_UPD_ACCOUNT_TYPE);
+                stmt->SetData(0, type);
+                stmt->SetData(1, accountId);
+                PlayerbotsDatabase.DirectExecute(stmt);
+                ++(row.type == 1 ? clearedRndBot : clearedAddClass);
+                row.type = type;
+            }
 
-        for (uint32 accountId : unassignedAccounts)
-            if (realmAccounts.count(accountId))
-                ++existingUnassignedAccounts;
-
-        if (existingUnassignedAccounts < unassignedAccounts.size())
-            LOG_INFO("playerbots", "Ignoring {} unassigned random bot accounts without characters in this realm",
-                     unassignedAccounts.size() - existingUnassignedAccounts);
+            accountRows.push_back(row);
+        } while (typeRows->NextRow());
     }
+
+    if (clearedRndBot)
+        LOG_INFO("playerbots", "MaxRandomBots is 0: {} RNDbot accounts (type 1) unassigned (type 0)", clearedRndBot);
+    if (clearedAddClass)
+        LOG_INFO("playerbots", "AddClassAccountPoolSize is 0: {} AddClass accounts (type 2) unassigned (type 0)",
+                 clearedAddClass);
 
     // Determine divisor based on Death Knight availability and requested A&H faction ratio
     int divisor = CalculateAvailableCharsPerAccount();
@@ -636,54 +621,26 @@ uint32 RandomPlayerbotFactory::CalculateTotalAccountCount()
 
     // Calculate number of accounts needed for RNDbots
     // Result is rounded up for maxBots not cleanly divisible by the divisor
-    uint32 neededRndBotAccounts = (maxBots + divisor - 1) / divisor;
-    uint32 neededAddClassAccounts = sPlayerbotAIConfig.AddClassAccountPoolSize;
+    PopulationPolicy::AccountNeeds needs;
+    needs.rndBot = (maxBots + divisor - 1) / divisor;
+    needs.addClass = sPlayerbotAIConfig.AddClassAccountPoolSize;
+    needs.configured = sPlayerbotAIConfig.RandomBotAccountCount;
 
-    // Start with existing total
-    uint32 existingTotal = existingRndBotAccounts + existingAddClassAccounts + existingUnassignedAccounts;
+    PopulationPolicy::AccountTotal const count = PopulationPolicy::CountAccounts(accountRows, needs);
+    if (count.otherPrefix)
+        LOG_INFO("playerbots", "Skipping {} typed accounts whose name does not start with '{}'", count.otherPrefix,
+                 sPlayerbotAIConfig.RandomBotAccountPrefix);
+    if (count.unused)
+        LOG_INFO("playerbots", "Ignoring {} unassigned random bot accounts without characters in this realm",
+                 count.unused);
+    if (needs.configured > 0 && needs.configured < count.calculated)
+        LOG_WARN("playerbots",
+                 "RandomBotAccountCount ({}) is lower than the required calculated value ({}). Using the calculated "
+                 "value instead.",
+                 needs.configured, count.calculated);
 
-    // Calculate shortfalls after using unassigned accounts
-    uint32 availableUnassigned = existingUnassignedAccounts;
-    uint32 additionalAccountsNeeded = 0;
-
-    // Check RNDbot needs
-    if (neededRndBotAccounts > existingRndBotAccounts)
-    {
-        uint32 rndBotShortfall = neededRndBotAccounts - existingRndBotAccounts;
-        if (rndBotShortfall <= availableUnassigned)
-            availableUnassigned -= rndBotShortfall;
-        else
-        {
-            additionalAccountsNeeded += (rndBotShortfall - availableUnassigned);
-            availableUnassigned = 0;
-        }
-    }
-
-    // Check AddClass needs
-    if (neededAddClassAccounts > existingAddClassAccounts)
-    {
-        uint32 addClassShortfall = neededAddClassAccounts - existingAddClassAccounts;
-        if (addClassShortfall <= availableUnassigned)
-            availableUnassigned -= addClassShortfall;
-        else
-        {
-            additionalAccountsNeeded += (addClassShortfall - availableUnassigned);
-            availableUnassigned = 0;
-        }
-    }
-
-    // Return existing total plus any additional accounts needed
-    uint32 calculatedTotal = existingTotal + additionalAccountsNeeded;
-
-    // Manually set randomBotAccountCount meets the requirements
-    if (sPlayerbotAIConfig.RandomBotAccountCount >= calculatedTotal)
-        return sPlayerbotAIConfig.RandomBotAccountCount;
-    // Manually set randomBotAccountCount doesn't meet the requirements. Using calculated value
-    if (sPlayerbotAIConfig.RandomBotAccountCount > 0)
-        LOG_WARN("playerbots", "RandomBotAccountCount ({}) is lower than the required calculated value ({}). Using the calculated value instead.",
-            sPlayerbotAIConfig.RandomBotAccountCount, calculatedTotal);
-
-    return calculatedTotal;
+    LOG_INFO("playerbots", "The factory covers {} random bot accounts", count.total);
+    return count.total;
 }
 
 bool RandomPlayerbotFactory::DeathKnightMayBeMade()
@@ -766,7 +723,7 @@ void RandomPlayerbotFactory::CreateRandomBots()
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));    // Extra 100ms fixed delay for safety.
 
-        // Orphaned rows of every per-bot playerbots table (BotStores.h's list; guild tasks and the db store among them)
+        // Orphaned rows of every per-bot playerbots table (BotStores.h's list; the db store among them)
         BotStores::SweepPlayerbotsRows(characterDBName, botAccountIds);
 
         // Clean up orphaned records in character-related tables

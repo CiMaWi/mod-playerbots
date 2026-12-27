@@ -47,13 +47,15 @@ public:
     // One answer per registered trigger object the table names; the address stays valid for the object's life
     spec::SharedAnswer* AnswerFor(Trigger* trigger);
 
-    // casttrace only: per row, ticks live and times executed in the current fight
+    // casttrace only: per row, ticks live, ticks due but overlooked (VS18b) and times executed in the current fight
     struct RowCount
     {
         uint32 live = 0;
+        uint32 overlooked = 0;
         uint32 executed = 0;
     };
     void CountLive(size_t index) { ++counts[index].live; }
+    void CountOverlooked(size_t index) { ++counts[index].overlooked; }
     void CountExecuted(size_t index) { ++counts[index].executed; }
     std::vector<RowCount> const& Counts() const { return counts; }
     void ClearCounts();

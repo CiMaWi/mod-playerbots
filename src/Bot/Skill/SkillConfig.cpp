@@ -29,7 +29,7 @@ constexpr uint32 MaxSpread = 50;
 constexpr uint32 MaxPercent = 100;
 constexpr uint32 MaxPotential = 98;
 
-// normal or uniform, any case; another name keeps normal with a warning
+// normal or uniform, any case; another name keeps the default with a warning
 bool ParseDistribution(std::string const& text, SkillConfig&)
 {
     std::string const name = TacticText::Lower(text);

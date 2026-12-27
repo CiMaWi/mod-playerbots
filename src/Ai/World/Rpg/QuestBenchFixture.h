@@ -35,7 +35,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 18;          // 18: acts, gated places and every list of the gather
+constexpr std::uint32_t FORMAT = 22;          // 22: an ender that an item revives
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -51,7 +51,8 @@ void Fields(Io& io, S& s)
 template <typename Io, Is<AreaPoint> S>
 void Fields(Io& io, S& s)
 {
-    io(s.mapId, s.x, s.y, s.z, s.radius, s.points, s.need, s.notTeams, s.ender, s.enderObject, s.trigger, s.floors);
+    io(s.mapId, s.x, s.y, s.z, s.radius, s.points, s.need, s.notTeams, s.ender, s.enderObject, s.trigger, s.floors,
+       s.rank);
 }
 
 template <typename Io, Is<TalkCredit> S>
@@ -93,7 +94,7 @@ void Fields(Io& io, S& s)
 template <typename Io, Is<QuestCall> S>
 void Fields(Io& io, S& s)
 {
-    io(s.quest, s.item, s.person, s.isObject, s.ender);
+    io(s.quest, s.item, s.person, s.isObject, s.ender, s.revives);
 }
 
 template <typename Io, Is<QuestAct> S>
@@ -139,7 +140,8 @@ void Fields(Io& io, S& s)
     io(s.id, s.level, s.minLevel, s.maxLevel, s.raceMask, s.classMask, s.zoneOrSort, s.type, s.suggestedPlayers,
        s.flags, s.xpBase, s.holidayRuns, s.holidayPays, s.copperReward, s.prev, s.next, s.nextInChain, s.exclusiveGroup,
        s.breadcrumbFor, s.givers, s.enders, s.objectives, s.prevAny, s.event, s.wearItem, s.wearAura, s.eventUse,
-       s.refused, s.impossible, s.worldState, s.abroadRaces, s.foeLevel, s.foeRank, s.partnerOf, s.partnerItem);
+       s.refused, s.impossible, s.worldState, s.abroadRaces, s.foeLevel, s.foeRank, s.partnerOf, s.partnerItem,
+       s.starts, s.startItem);
 }
 
 template <typename Io, Is<QuestRelation> S>
@@ -177,7 +179,7 @@ void Fields(Io& io, S& s)
 {
     io(s.spellId, s.targets, s.requiresDead, s.classFamily, s.focusId, s.rangeYards, s.focusYards, s.named,
        s.focusObjects, s.summons, s.credits, s.creates, s.reagents, s.triggers, s.completes, s.explores, s.nearYards,
-       s.weakOnly, s.blockers, s.minYards);
+       s.weakPct, s.blockers, s.minYards);
 }
 
 template <typename Io, Is<UseItem> S>
@@ -243,7 +245,7 @@ void Fields(Io& io, S& s)
 template <typename Io, Is<SourceSpawn> S>
 void Fields(Io& io, S& s)
 {
-    io(s.entry, s.isObject, s.mapId, s.x, s.y, s.z, s.skill, s.friendlyTo);
+    io(s.entry, s.isObject, s.mapId, s.x, s.y, s.z, s.skill, s.friendlyTo, s.rank);
 }
 
 template <typename Io, Is<SourceGather> S>

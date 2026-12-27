@@ -22,7 +22,7 @@ inline constexpr auto AssassinationRows = spec::Rows(
     SurviveRows, InterruptRows,
     // Move: Stealth first, then the stealth set's Sprint and Cheap Shot, the Sap on a creature that would join
     // (KC.209), the openers at high energy, Sprint on the approach, the openers by position
-    FormRows, StealthMoveRows, spec::Opener("sap"), spec::Opener("garrote").When(spec::PowerAtLeast(60)),
+    FormRows, HoldFirstRows, StealthMoveRows, spec::Opener("sap"), spec::Opener("garrote").When(spec::PowerAtLeast(60)),
     spec::Opener("ambush"), SprintRow, PositionalOpenerRows,
     // Flight (awareness AS12b): the move tools, the racials, the hold rows (Blind, Gouge: KC.203), the hinders
     FleeMoveRows, race::RaceRows, HoldRows, FleeHinderRows,
@@ -38,11 +38,15 @@ inline constexpr auto AssassinationRows = spec::Rows(
     spec::Renewal("hunger for blood", Subject::Self),
     spec::Cooldown("cold blood", spec::CooldownUse::Damage).When(spec::Combo(4)),
     // Envenom at four combo points (its action needs the bot's own Deadly Poison on the target), Rupture on a durable
-    // target (the action's 6 s life gate), Eviscerate as their link; no Expose Armor (KC.204)
-    spec::Spender("envenom").When(spec::Combo(4)), spec::Spender("rupture").When(spec::Combo(4)),
+    // target (12 s of life: `target lives for rupture`), Eviscerate as their link; no Expose Armor (KC.204)
+    spec::Spender("envenom").When(spec::Combo(4)),
+    spec::Spender("rupture").When(spec::Combo(4), spec::Trigger("target lives for rupture")),
     spec::Spender("eviscerate").When(spec::Combo(4)), FlurryAoeRow, FlurryBoostRow, RushRow, KnivesRow,
     // Mutilate and Backstab when the bot can pay (the cast gate), Sinister Strike at high energy as their link
-    spec::Builder("mutilate"), spec::Builder("backstab"), spec::Builder("sinister strike").When(spec::PowerAtLeast(60)),
+    spec::Builder("mutilate"), spec::Builder("backstab"),
+    // without Mutilate, Sinister Strike is the builder and never waits for energy
+    spec::Builder("sinister strike").Requires(spec::NotKnows("mutilate")),
+    spec::Builder("sinister strike").When(spec::PowerAtLeast(60)),
     // Filler
     FillerRows);
 

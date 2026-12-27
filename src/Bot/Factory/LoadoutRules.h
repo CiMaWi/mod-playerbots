@@ -7,9 +7,12 @@
 #ifndef _PLAYERBOT_LOADOUTRULES_H
 #define _PLAYERBOT_LOADOUTRULES_H
 
+#include <algorithm>
 #include <cstdint>
 #include <iterator>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Loadout rules (R4, game-free): which "pvp" premade a bot's PvE premade pairs with. The server
@@ -175,11 +178,35 @@ constexpr Stamp UnpackStamp(uint32_t value)
     return Stamp{value & 0x3Fu, (value >> 6) & 0xFFu, (value >> 14) & 0xFFFFu};
 }
 
-// FNV-1a over the link's steps in order, folded to 16 bits: an edited link is another build
+// What a link's steps ({tab, row, col, rank}) end in: each talent once with its last rank, the tab with the most
+// talents first, a tab's talents by row and column
+inline std::vector<std::vector<uint32_t>> LinkBuild(std::vector<std::vector<uint32_t>> const& link)
+{
+    std::map<uint32_t, std::map<std::pair<uint32_t, uint32_t>, uint32_t>> tabs;
+    for (std::vector<uint32_t> const& step : link)
+        if (step.size() >= 4)
+        {
+            uint32_t& rank = tabs[step[0]][{step[1], step[2]}];
+            rank = std::max(rank, step[3]);
+        }
+    std::vector<uint32_t> order;
+    for (auto const& [tab, talents] : tabs)
+        order.push_back(tab);
+    std::stable_sort(order.begin(), order.end(),
+                     [&tabs](uint32_t one, uint32_t other) { return tabs[one].size() > tabs[other].size(); });
+    std::vector<std::vector<uint32_t>> build;
+    for (uint32_t tab : order)
+        for (auto const& [place, rank] : tabs[tab])
+            build.push_back({tab, place.first, place.second, rank});
+    return build;
+}
+
+// FNV-1a over the link's build, folded to 16 bits: an edited link is another build, another learning order is not
+// (VM29: it must reset no bot)
 inline uint32_t LinkHash(std::vector<std::vector<uint32_t>> const& link)
 {
     uint32_t hash = 2166136261u;
-    for (std::vector<uint32_t> const& step : link)
+    for (std::vector<uint32_t> const& step : LinkBuild(link))
     {
         for (uint32_t value : step)
             hash = (hash ^ value) * 16777619u;

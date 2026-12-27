@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <span>
 
+#include "EscapeRules.h"
 #include "PictureRules.h"
 #include "PlaceRules.h"
 #include "WorthRules.h"
@@ -29,6 +30,7 @@ constexpr float RISE_YARDS = 34.0f;
 constexpr float GHOST_LOOK_YARDS = 60.0f;
 constexpr float ARRIVE_YARDS = 3.0f;
 constexpr float GRAVE_SEARCH_YARDS = 20.0f;
+constexpr float RECLAIM_YARDS = 39.0f;  // the core's CORPSE_RECLAIM_RADIUS (DeadReturn.cpp asserts it)
 constexpr std::uint32_t UNCLEAR_WAIT_SECONDS = 30;
 // World PvP WP61: the same wait where only enemy players keep every point near the corpse from being clear [E]. Longer
 // than a flag lasts after the wish has gone (PvpFlag.cpp asserts it), for once the ghost's own flag is down their reach
@@ -305,12 +307,29 @@ constexpr bool WalkFailed(DeadFacts const& facts)
     return facts.corpseWalkFailed || (facts.atBest && !facts.reclaimHere);
 }
 
+// Line 8's walk to look from the corpse
+constexpr bool IsLookWalk(DeadStep const& step)
+{
+    return step == DeadStep{DeadAct::WalkCorpse, DeadReason::NoClearPoint};
+}
+
+// AX28: the grave a ghost on the healer's way goes to (0: none): the kept one while it lies on the ghost's map, else
+// the nearest now
+inline std::uint32_t HealerGrave(std::uint32_t kept, bool keptOnMap, std::uint32_t nearest)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::GraveNearestNow)
+        return nearest;
+#endif
+    return kept && keptOnMap ? kept : nearest;
+}
+
 // The facts a walk of the dead that could not start or stalled is asked again with (Awareness::NextOfDeadWalkFailed).
 // AW50, Addendum 3: line 8's walk to look from the corpse is the look (the ghost looked from as near as it got): the
 // death has looked around and the walk has not failed; every other walk has
 inline DeadFacts AfterWalkFailed(DeadFacts facts, DeadStep const& last)
 {
-    if (last == DeadStep{DeadAct::WalkCorpse, DeadReason::NoClearPoint})
+    if (IsLookWalk(last))
         facts.lookedAround = true;
     else
         facts.corpseWalkFailed = true;
@@ -495,7 +514,8 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
     // in a row (ROW_DEADLY_AT: a bot that rose here and died again takes the grave), else the healer, kept (line 3).
     // WP61: where players alone keep a point from being clear, the ghost waits for them (playerWaitSeconds) before
     // those exits; a rise beside a creature within the line comes first, as ever
-    if (facts.best.unseen > 0 && !facts.lookedAround && facts.corpseYards > ARRIVE_YARDS)
+    // AX25: the candidates are tested from the ghost's place, so none found from afar is also answered at the corpse
+    if ((facts.best.unseen > 0 || !facts.best.found) && !facts.lookedAround && facts.corpseYards > ARRIVE_YARDS)
         return {DeadAct::WalkCorpse, DeadReason::NoClearPoint};
     bool const camped = facts.best.onlyPlayers;
     DeadStep const waitStep = facts.best.found && !facts.atBest
@@ -629,11 +649,23 @@ constexpr WalkWatch WatchPause(WalkWatch const& watch, std::uint32_t nowMs)
     return WalkStalled(watch, nowMs) ? watch : WalkWatch{};
 }
 
+// AX28: the walk watch after a failed walk: the walk that becomes the look begins with a new clock
+inline WalkWatch WatchAfterFailed(WalkWatch const& watch, DeadStep const& last)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::LookKeepsClock)
+        return watch;
+#endif
+    return IsLookWalk(last) ? WalkWatch{} : watch;
+}
+
 // AW33b: a body that holds a self-resurrection (a soulstone, Reincarnation) before its release. It rises by itself
 // where its place is clear and in view on its own picture, at once in a battleground or as a player's bot; on a place
 // that is not it waits SELF_RISE_WAIT_SECONDS from the death for the place to clear, then releases (the ghost's rule
-// takes over and the self-resurrection is given up)
+// takes over and the self-resurrection is given up). Dungeons WJ20a: a grouped body on a non-raid dungeon map waits
+// SELF_RISE_DUNGEON_WAIT_SECONDS (mod-dungeon-clear's body hold), over its group's fight: it may save the run
 constexpr std::uint32_t SELF_RISE_WAIT_SECONDS = 30;
+constexpr std::uint32_t SELF_RISE_DUNGEON_WAIT_SECONDS = 300;
 
 enum class SelfRiseAct : std::uint8_t
 {
@@ -646,6 +678,7 @@ struct SelfRiseFacts
 {
     bool ownedByPlayer = false;     // the bot's master is a real player
     bool inBattleground = false;    // a battleground or an arena
+    bool inDungeonParty = false;    // grouped, on a non-raid dungeon map
     std::uint32_t bodySeconds = 0;  // since the death edge
     PointAnswer own;                // the body's place on its own picture
 };
@@ -656,7 +689,8 @@ constexpr SelfRiseAct SelfRiseStep(SelfRiseFacts const& facts)
         return SelfRiseAct::Rise;
     if (facts.own.clear && facts.own.inView)
         return SelfRiseAct::Rise;
-    if (facts.bodySeconds < SELF_RISE_WAIT_SECONDS)
+    std::uint32_t const wait = facts.inDungeonParty ? SELF_RISE_DUNGEON_WAIT_SECONDS : SELF_RISE_WAIT_SECONDS;
+    if (facts.bodySeconds < wait)
         return SelfRiseAct::Wait;
     return SelfRiseAct::Release;
 }
@@ -744,10 +778,24 @@ constexpr std::uint32_t UnclearStart(std::uint32_t startMs, SafePoint const& bes
 }
 
 // AW50: the death's ghost has looked around once from this look on: it had every candidate in view, or it was made at
-// the corpse (INTERFACE.md §3.4, AW50, line 8). Only the rise and a new death clear it (the memo)
-constexpr bool LooksAround(bool looked, SafePoint const& searched, float corpseYards)
+// the corpse (INTERFACE.md §3.4, AW50, line 8). Only the rise and a new death clear it (the memo). AX25: a look from
+// afar counts only with a point, found now or kept (`pointKept`)
+constexpr bool LooksAround(bool looked, SafePoint const& searched, bool pointKept, float corpseYards)
 {
-    return looked || searched.unseen == 0 || corpseYards <= ARRIVE_YARDS;
+    return looked || (searched.unseen == 0 && (searched.found || pointKept)) || corpseYards <= ARRIVE_YARDS;
+}
+
+// AX25: a ghost that arrives at a point this far from its corpse, in the plane and in height, can reclaim it there
+inline bool ReclaimReaches(float planarYards, float heightYards)
+{
+    return std::hypot(planarYards, heightYards) <= RECLAIM_YARDS - ARRIVE_YARDS;
+}
+
+// AX25: whether the ghost's search tests its candidates from the ghost's place now, or from the place kept from an
+// earlier look (`movedYards` from it). The walk to a point and an unfinished search keep the place
+constexpr bool LooksAnew(bool placeKept, float movedYards, bool walksToPoint, bool outOfTests)
+{
+    return !placeKept || (movedYards > ARRIVE_YARDS && !walksToPoint && !outOfTests);
 }
 
 // The ghost stands at the best point: one was found and it is within ARRIVE_YARDS of it

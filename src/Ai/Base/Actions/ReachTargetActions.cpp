@@ -5,7 +5,9 @@
  */
 
 #include "ReachTargetActions.h"
+#include "Awareness.h"
 #include "CombatRecord.h"
+#include "BotMotion.h"
 #include "Event.h"
 #include "HealRules.h"
 #include "LastMovementValue.h"
@@ -29,11 +31,8 @@ namespace
 // margin alone, which the step's height test sends to the path (FP4)
 float FlatReach(Player* bot, Unit* anchor, float distance)
 {
-    float const reach = distance + bot->GetCombatReach() + anchor->GetCombatReach();
-    float const dz = bot->GetPositionZ() - anchor->GetPositionZ();
-    float const flat2 = reach * reach - dz * dz;
-    float const flat = flat2 > 0.0f ? std::sqrt(flat2) : 0.0f;
-    return std::max(flat - sPlayerbotAIConfig.ContactDistance, sPlayerbotAIConfig.ContactDistance);
+    return FightPlaceRules::FlatReach(distance, bot->GetCombatReach() + anchor->GetCombatReach(),
+                                      bot->GetPositionZ() - anchor->GetPositionZ(), sPlayerbotAIConfig.ContactDistance);
 }
 
 // CF.326 (casttrace): PlayerbotAI::CanMove's first refusal, in its order
@@ -68,22 +67,7 @@ std::string_view LayerWhyOf(PlayerbotAI* botAI, std::uint64_t anchor)
         return "unarmed";
     if (store->fightWhyAnchor != anchor)
         return "elsewhere";
-    switch (store->fightWhy)
-    {
-        case FightPlaceRules::Why::Entries:
-            return "entries";
-        case FightPlaceRules::Why::Ended:
-            return "ended";
-        case FightPlaceRules::Why::CannotOrder:
-            return "cannotorder";
-        case FightPlaceRules::Why::Path:
-            return "path";
-        case FightPlaceRules::Why::ForeignMove:
-            return "foreignmove";
-        case FightPlaceRules::Why::ForeignStop:
-            return "foreignstop";
-    }
-    return "?";
+    return FightPlaceRules::WhyWord(store->fightWhy);
 }
 
 // The layer's last sight of the anchor (AnchorInSight): 1 seen, 0 unseen, -1 not asked for this anchor
@@ -98,20 +82,17 @@ float LayerSightOf(PlayerbotAI* botAI, std::uint64_t anchor)
 
 void StopReachPath(PlayerbotAI* botAI)
 {
-    constexpr float sameEndYards = 0.5f;
     Player* const bot = botAI->GetBot();
     Steering::Store* const store = botAI->steering.get();
-    if (!store || !store->fightPath || bot->movespline->Finalized())
-        return;
-    G3D::Vector3 const end = bot->movespline->FinalDestination();
-    if (std::hypot(end.x - store->fightPathX, end.y - store->fightPathY) >= sameEndYards)
+    if (!store || !store->moves.path || !BotMotionRules::PathMoves(store->moves, BotMotion::Read(botAI)))
         return;
     botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get().clear();
+    BotMotion::NoteStop(botAI, *bot, BotMotionRules::Owner::Layer, Steering::SourceValue(Steering::Source::Fight));
     bot->GetMotionMaster()->Clear(false);
     bot->StopMoving();
     // The layer's own stop: a foreign one would switch its rows off, the harmful areas' with them (FP3)
     ++store->stops;
-    store->fightPath = false;
+    store->moves.path = false;
 }
 
 // FP2 (CF13c): in a fight the action is a permission. It switches the fight source's reach row on for its anchor (the
@@ -161,9 +142,9 @@ bool ReachTargetAction::Reach(Unit* target)
     if (Steering::FightWantsPath(botAI, anchor))
     {
         // CF13f: the path's move is Fight's own while it runs (FP3 counts it as no other code's order)
-        Steering::FightPathOrdering(botAI, true);
+        Steering::FightPathMoving(botAI, true);
         bool const moved = ReachCombatTo(target, distance);
-        Steering::FightPathOrdering(botAI, false, moved);
+        Steering::FightPathMoving(botAI, false, moved);
         return moved;
     }
     granted = true;
@@ -172,7 +153,7 @@ bool ReachTargetAction::Reach(Unit* target)
 }
 
 // CF.326 (casttrace): combat_sample traceLabel, the branch the Execute ended in: `granted` (the fight layer moves the
-// bot), `path` (a move ordered; `end`: the yards to its end), or the refusal (`move`, `sees`, `mesh`, `nolos`,
+// bot), `path` (a move ordered; `end`: the yards to its end), or the refusal (`move`, `sees`, `range`, `mesh`, `nolos`,
 // `moveto`, `none`); then the layer's why and sight for the anchor, and last the height to it (`dz`) where room is left
 void ReachTargetAction::TraceBranch(Unit* target, bool done)
 {
@@ -205,6 +186,9 @@ void ReachTargetAction::TraceBranch(Unit* target, bool done)
                 break;
             case Refusal::Sees:
                 branch = "sees";
+                break;
+            case Refusal::Range:
+                branch = "range";
                 break;
             case Refusal::Mesh:
                 branch = "mesh";
@@ -292,6 +276,42 @@ bool CastReachTargetSpellAction::isUseful()
 ReachSpellAction::ReachSpellAction(PlayerbotAI* botAI)
     : ReachTargetAction(botAI, "reach spell", botAI->GetRange("spell"))
 {
+}
+
+ReachHoldTargetAction::ReachHoldTargetAction(PlayerbotAI* botAI)
+    : ReachTargetAction(botAI, "reach hold target", botAI->GetRange("spell"))
+{
+    permission = false;
+}
+
+bool ReachHoldTargetAction::isUseful()
+{
+    // The bot stops inside the range, not on its rim
+    constexpr float marginYards = 2.0f;
+    distance = std::max(Awareness::HoldToCome(botAI).reach - marginYards, 0.0f);
+    return ReachTargetAction::isUseful();
+}
+
+bool ReachHoldTargetAction::Execute(Event event)
+{
+    // The turn stays here also when no move was ordered: any lower row would begin the fight without the hold
+    if (ReachTargetAction::Execute(event))
+        return true;
+    switch (refusal)
+    {
+        case Refusal::Map:
+        case Refusal::Range:
+        case Refusal::Mesh:
+        case Refusal::NoLos:
+        case Refusal::Passenger:
+        case Refusal::NoHeight:
+        case Refusal::Here:
+            Awareness::HoldFoundNoWay(botAI);
+            break;
+        default:  // a passing one: the bot cannot move now, or its last move still runs
+            break;
+    }
+    return true;
 }
 
 ReachPartyMemberToHealAction::ReachPartyMemberToHealAction(PlayerbotAI* botAI)

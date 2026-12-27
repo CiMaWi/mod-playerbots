@@ -34,11 +34,30 @@ inline bool BuyBeats(float offerScore, float setScore, float margin)
     return offerScore >= setScore / margin;
 }
 
+// Who buys a PvP set at the vendors (arena ladder VL23): a bot that has a piece of one, is in an arena team, or plays
+// battlegrounds, at any level
+struct SetWish
+{
+    bool hasPiece = false;
+    bool arenaTeam = false;
+    bool battlegrounds = false;
+};
+constexpr bool WantsSet(SetWish const& wish) { return wish.hasPiece || wish.arenaTeam || wish.battlegrounds; }
+
+// The lowest required level of the PvP gear a level still buys: the gear of an earlier level cap is left behind
+constexpr uint8_t LevelFloor(uint32_t level) { return level > 70 ? 71 : level > 60 ? 61 : 0; }
+
+// The levels a bought piece must last before the vendors sell a better one for its slot. Their steps lie ten levels
+// apart, so a bot buys in the first half of a step and saves in the second half; a bot plays hours for each level
+constexpr uint8_t BUY_KEEP_LEVELS = 5;
+
 enum class BuySkip : uint8_t
 {
     None,            // picked
     Unusable,        // the bot cannot wear it
     Level,           // below the item's required level
+    Outgrown,        // gear of an earlier level cap (LevelFloor)
+    Soon,            // a better piece for the slot is sold within BUY_KEEP_LEVELS levels
     Tier,            // the item's step is not open
     Reputation,      // the vendor's reputation rank is not reached
     Rating,          // the personal arena rating asked is not reached
@@ -74,6 +93,7 @@ struct BuyOffer
     BuyCost cost;
     uint32_t arenaRating = 0;  // personal rating asked (GetMaxPersonalArenaRatingRequirement)
     uint8_t reqLevel = 0;
+    uint8_t nextLevel = 0;    // the level of the next better piece the vendors sell for the slot; 0: none
     uint32_t repFaction = 0;  // 0: none
     int repRank = 0;
     bool usable = true;
@@ -286,12 +306,35 @@ inline bool TrinketFits(std::array<bool, SWAP_SLOTS> const& ccBreakAt, bool ccBr
     return ccBreak ? ccBreakAt[slot] || !other : !ccBreakAt[slot] || other;
 }
 
+// No trinket slot of the set holds the trinket that frees from control: an offer of it is bought whatever its stats
+inline bool FirstBreaker(std::array<bool, SWAP_SLOTS> const& ccBreakAt, BuyOffer const& offer)
+{
+    return offer.ccBreak && !ccBreakAt[SWAP_TRINKET1] && !ccBreakAt[SWAP_TRINKET2];
+}
+
 inline bool TwoHander(uint8_t invType) { return invType == SWAP_INVTYPE_TWO_HAND; }
 }  // namespace BuyDetail
 
+// Below the cap (VL23): why an offer is not worth its honor at the bot's level. The first trinket that frees from
+// control is always worth it: no level makes it useless
+inline BuySkip SkipByLevel(uint8_t level, BuyOffer const& offer, bool firstBreaker)
+{
+    if (level < offer.reqLevel)
+        return BuySkip::Level;
+
+    if (firstBreaker)
+        return BuySkip::None;
+
+    if (offer.reqLevel < LevelFloor(level))
+        return BuySkip::Outgrown;
+
+    return offer.nextLevel && offer.nextLevel < level + BUY_KEEP_LEVELS ? BuySkip::Soon : BuySkip::None;
+}
+
 // The picks of one bot over the offers, `margin` the swap's margin. Pure: the same inputs give the same picks.
 // Static checks first (usable, level, step, reputation, rating, the margin against the best slot), then the offers by
-// gain (largest first, ties: the lower gold, then honor + arena points, then the entry), each paid from what the
+// gain (the trinket that frees from control first while the set has none, whatever its stats; then the largest, ties:
+// the lower gold, then honor + arena points, then the entry), each paid from what the
 // earlier picks left, one pick per slot, a ring or trinket on the weaker of its two slots
 inline BuyPick PickBuys(BuyBot const& bot, std::vector<BuyOffer> const& offers, float margin = SWAP_MARGIN)
 {
@@ -316,8 +359,9 @@ inline BuyPick PickBuys(BuyBot const& bot, std::vector<BuyOffer> const& offers, 
             BuyDetail::SlotsOf(offer.invType, bot.canDualWield, bot.titanGrip && offer.offHandGrip);
         if (slots[0] == SWAP_NONE || !offer.usable)
             verdict.skip = BuySkip::Unusable;
-        else if (bot.level < offer.reqLevel)
-            verdict.skip = BuySkip::Level;
+        else if (BuySkip const level = SkipByLevel(bot.level, offer, BuyDetail::FirstBreaker(ccBreakAt, offer));
+                 level != BuySkip::None)
+            verdict.skip = level;
         else if (offer.tier > bot.openTier)
             verdict.skip = BuySkip::Tier;
         else if (!BuyDetail::RankReached(bot, offer))
@@ -334,7 +378,7 @@ inline BuyPick PickBuys(BuyBot const& bot, std::vector<BuyOffer> const& offers, 
                     continue;
 
                 float const replaced = BuyDetail::ReplacedScore(bot, offer, slot);
-                if (BuyBeats(offer.score, replaced, margin))
+                if (BuyDetail::FirstBreaker(ccBreakAt, offer) || BuyBeats(offer.score, replaced, margin))
                 {
                     if (!beats || offer.score - replaced > best)
                     {
@@ -355,8 +399,12 @@ inline BuyPick PickBuys(BuyBot const& bot, std::vector<BuyOffer> const& offers, 
     }
 
     std::sort(candidates.begin(), candidates.end(),
-              [&offers](Candidate const& a, Candidate const& b)
+              [&offers, &ccBreakAt](Candidate const& a, Candidate const& b)
               {
+                  bool const breakerA = BuyDetail::FirstBreaker(ccBreakAt, offers[a.offer]);
+                  if (breakerA != BuyDetail::FirstBreaker(ccBreakAt, offers[b.offer]))
+                      return breakerA;
+
                   if (a.gain != b.gain)
                       return a.gain > b.gain;
 
@@ -433,7 +481,7 @@ inline BuyPick PickBuys(BuyBot const& bot, std::vector<BuyOffer> const& offers, 
             }
 
             float const replaced = BuyDetail::ReplacedScore(bot, offer, slot);
-            if (!BuyBeats(offer.score, replaced, margin))
+            if (!BuyDetail::FirstBreaker(ccBreakAt, offer) && !BuyBeats(offer.score, replaced, margin))
             {
                 refusal = BuySkip::BelowThreshold;
                 continue;

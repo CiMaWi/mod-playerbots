@@ -21,6 +21,7 @@ inline constexpr auto UnholyRows = spec::Rows(
     // steps aside while one is missing and the disease rows play. Then Anti-Magic Zone, an unholy talent
     SurviveHeadRows,
     spec::Defensive("death strike", HealthTier::Low)
+        .AtOnce()
         .When(spec::TargetHas("frost fever", spec::Mine), spec::TargetHas("blood plague", spec::Mine)),
     spec::Defensive("anti-magic zone", HealthTier::Low),
     // Interrupt

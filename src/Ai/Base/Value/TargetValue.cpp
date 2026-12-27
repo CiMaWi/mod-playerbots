@@ -35,8 +35,7 @@ GuidSet GatherStrategyTargetExclusions(PlayerbotAI* botAI, TargetValueExclusionT
         }
     }
 
-    for (Strategy* strategy : botAI->GetExcludingStrategies())
-        strategy->AppendTargetExclusions(exclusions, type);
+    botAI->AppendTargetExclusions(exclusions, type);
 
     return exclusions;
 }
@@ -54,10 +53,13 @@ bool HasEnoughAoeTargets(PlayerbotAI* botAI, Position const& center, float range
             ++count;
     }
 
-    if (count < minCount || !botAI->HasTargetExclusions())
-        return count >= minCount;
+    if (count < minCount)
+        return false;
 
     GuidSet const exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::Aoe);
+    if (exclusions.empty())
+        return true;
+
     for (ObjectGuid const guid : attackers)
     {
         if (exclusions.find(guid) != exclusions.end() && isInRange(botAI->GetUnit(guid)))
@@ -154,27 +156,6 @@ void FindTargetStrategy::GetPlayerCount(Unit* creature, uint32* tankCount, uint3
 
     tankCountCache[creature] = *tankCount;
     dpsCountCache[creature] = *dpsCount;
-}
-
-bool FindTargetStrategy::IsHighPriority(Unit* attacker)
-{
-    if (Group* group = botAI->GetBot()->GetGroup())
-    {
-        ObjectGuid guid = group->GetTargetIcon(7);
-        if (guid && attacker->GetGUID() == guid)
-        {
-            return true;
-        }
-    }
-    GuidVector prioritizedTargets = botAI->GetAiObjectContext()->GetValue<GuidVector>("prioritized targets")->Get();
-    for (ObjectGuid targetGuid : prioritizedTargets)
-    {
-        if (targetGuid && attacker->GetGUID() == targetGuid)
-        {
-            return true;
-        }
-    }
-    return false;
 }
 
 WorldPosition HomeBindValue::Calculate()

@@ -139,6 +139,10 @@ void AuctionMail()
     bool const once = Feed(measure, false, "mail", 4321, START_MS) == 0;
     Check(bid && sale && once, "mail: a noted sale counts once at its amount; a returned bid counts nothing");
 
+    SlotMeasure deposit;
+    WorldTravel::NoteSale(deposit, 962, 12);
+    Check(Feed(deposit, false, "mail", 962, START_MS) == 950, "mail: a noted sale's returned deposit is no income");
+
     SlotMeasure crowded;
     for (uint32_t copper = 1; copper <= SlotMeasure::SALE_NOTES + 1; ++copper)
         WorldTravel::NoteSale(crowded, copper * 10);

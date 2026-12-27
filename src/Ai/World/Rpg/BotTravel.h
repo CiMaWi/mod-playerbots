@@ -10,7 +10,9 @@
 #include <optional>
 #include <string_view>
 #include <utility>
+#include <vector>
 
+#include "BlockedWayRules.h"
 #include "Define.h"
 #include "FailedAttemptRules.h"
 #include "FollowRules.h"
@@ -39,8 +41,7 @@ public:
     enum class MountPath : uint8
     {
         None,
-        Timer,
-        Packet
+        Timer
     };
 
     BotTravel(PlayerbotAI* botAI, Player* bot);
@@ -108,10 +109,19 @@ public:
 
     // The next route request id (Snapshot::requestId): ids run on across trips and resets (no old answer passes Judge)
     uint32 NextRouteRequest() { return ++routeRequests; }
-    // The record of failed attempts (WT64c): memory only, fresh where the RPG memos reset; GoTo reads it, the route
-    // request and planner a copy (LiveEntries)
+    // The record of failed attempts (WT64c): memory only, a reset keeps it (StatusEnd::ResetOf); GoTo reads
+    // it, the route request and planner a copy (LiveEntries)
     FailedAttempts::Record const& Failures() const { return failures; }
-    void ResetFailures(StatusEnd::ResetEffect effect) { StatusEnd::ApplyReset(effect, failures); }
+    void ResetFailures(StatusEnd::ResetEffect effect)
+    {
+        StatusEnd::ApplyReset(effect, failures);
+        StatusEnd::ApplyReset(effect, blocked);
+    }
+    // AV5a: what shut a walk's way, noted by the trip at the walk's give-up; read by the route request and the way
+    // round
+    void NoteBlocked(std::vector<BlockedWay::Spot> const& spots);
+    // Awareness-6 AY4: the notes are first set right by what the bot sees now (BlockedWay::Seen)
+    std::vector<BlockedWay::Spot> BlockedSpots();
     // A rescue moved the bot off a spot no route started at (pathing-2 PB13b)
     void ForgetStart(WorldTravel::SightPoint const& spot) { FailedAttempts::ForgetStart(failures, spot); }
     // Its one writer, at the typed end of a leg, a trip or GoTo's local piece: the cause word's row picks the entry;
@@ -119,6 +129,9 @@ public:
     // word that writes nothing
     std::optional<FailedAttempts::Noted> NoteFailure(std::string_view word, FailedAttempts::Failure const& failure,
                                                      uint32 tripId);
+    // Planner-8 PQ14: every way out of the spot is refused until opensMs (FailedAttempts::NoteShutIn). True: a new
+    // entry
+    bool NoteShutIn(WorldTravel::SightPoint const& spot, uint32 opensMs);
     // The ground bound's memory (pathing PA31, GroundRules.h): its way down under way, its last floor read and its
     // last `none` spot
     Ground::Memo& GroundMemo() { return ground; }
@@ -127,6 +140,7 @@ public:
     ObjectGuid& BoundToldTarget() { return boundToldTarget; }
 
 private:
+    BlockedWay::Sight SightOf(BlockedWay::Spot const& spot);
     friend class LootObjectStack;  // the one writer of activeLootInteraction and completedLootInteractions
     friend struct RpgStatusCore;   // the one that begins and ends the held trip
 
@@ -151,6 +165,7 @@ private:
     uint32 deckRefusalTracedMs = 0;                                // DeckMove's refusal trace (DeckRefusalTracedMs)
     TravelLegs::Stranded strandedRider;                            // StrandedRider
     FailedAttempts::Record failures;                               // the record of failed attempts (NoteFailure)
+    BlockedWay::Notes blocked;                                     // NoteBlocked
     Ground::Memo ground;                                           // the ground bound's memory (GroundMemo)
     ObjectGuid boundToldTarget;                                    // BoundToldTarget
 };

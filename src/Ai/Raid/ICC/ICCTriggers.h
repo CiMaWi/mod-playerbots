@@ -196,7 +196,7 @@ enum SpellIdsICC
     SPELL_UNSTABLE_OOZE_EXPLOSION       = 69839,
     SPELL_OOZE_FLOOD_VISUAL             = 69785,
     // Cast by Professor Putricide from balcony during Rotface heroic.
-    // Single ID (no difficulty variants in spelldifficulty_dbc).
+    // The 10-player id: each difficulty casts its own, SpellMgr::GetSpellIdForDifficulty.
     SPELL_VILE_GAS_H                    = 69240,
 
     // Putricide

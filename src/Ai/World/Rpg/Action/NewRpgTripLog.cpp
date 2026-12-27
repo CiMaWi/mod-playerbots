@@ -56,7 +56,8 @@ void LogWalkLeg(Player* bot, HeldTrip const& data, uint32 index, TravelLegs::Leg
 }
 
 // A graph link's walk (WT58): its trip decision row, walk_link once the walk moved on past it or walk_link_failed when
-// the leg failed on it: how (stored, nodes, fallback, refused), its moves and its ends' node ids
+// the leg failed on it: how (stored, nodes, fallback, refused), its moves, its ends' node ids and whether an order ran
+// through its far node (pathing-2 PB11)
 void LogWalkLink(Player* bot, HeldTrip const& data, TravelWalk::LinkWalk const& walk, bool done)
 {
     if (!walk.Active())
@@ -65,7 +66,8 @@ void LogWalkLink(Player* bot, HeldTrip const& data, TravelWalk::LinkWalk const& 
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, done ? "walk_link" : "walk_link_failed",
                        TravelWalk::RowWord(walk), static_cast<float>(walk.moves),
                        {{"from", static_cast<float>(graph.GetNode(walk.from).id)},
-                        {"to", static_cast<float>(graph.GetNode(walk.to).id)}},
+                        {"to", static_cast<float>(graph.GetNode(walk.to).id)},
+                        {"through", walk.through ? 1.0f : 0.0f}},
                        data.tripId);
     // PA54 trace (debug log, once per failed link; Vetteri's walk_link_failed stored): the stored point the walk had
     // ordered and the bot's spot when the leg failed on it

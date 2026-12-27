@@ -304,6 +304,51 @@ inline void QuestPlanItems(PlanInput const& in, std::vector<BotStateItem>& items
                 add(need.quest, QuestRow::TurnIn, 0);
 }
 
+// The places a bot counts: the backpack and the plain bags. A quiver or a soul bag takes only its own kind.
+struct BagPlaces
+{
+    std::uint32_t free{0};
+    std::uint32_t slots{0};
+
+    void Add(bool plain, std::uint32_t bagFree, std::uint32_t bagSlots)
+    {
+        if (!plain)
+            return;
+
+        free += bagFree;
+        slots += bagSlots;
+    }
+};
+
+// A carried stack: the item's entry and its inventory row (value the quality, extra the count)
+struct CarriedStack
+{
+    std::uint32_t entry{0};
+    BotStateItem row;
+};
+
+// One row per item whatever its stacks, the best quality first; the order is kept otherwise
+inline std::vector<BotStateItem> SumByEntry(std::vector<CarriedStack> const& stacks)
+{
+    std::vector<CarriedStack> summed;
+    for (CarriedStack const& stack : stacks)
+    {
+        auto const found = std::find_if(summed.begin(), summed.end(),
+                                        [&stack](CarriedStack const& held) { return held.entry == stack.entry; });
+        if (found == summed.end())
+            summed.push_back(stack);
+        else
+            found->row.extra += stack.row.extra;
+    }
+    std::stable_sort(summed.begin(), summed.end(),
+                     [](CarriedStack const& a, CarriedStack const& b) { return a.row.value > b.row.value; });
+
+    std::vector<BotStateItem> rows;
+    for (CarriedStack const& stack : summed)
+        rows.push_back(stack.row);
+    return rows;
+}
+
 // One item the bank rule keeps for a later level, its name resolved by the gather
 struct KeptLine
 {
@@ -331,6 +376,15 @@ struct BagsInput
     std::uint32_t bankFree{0};
     std::uint32_t bankSlots{0};
 };
+
+// What follows a kept item's name: where it is, and whether it still waits for a level
+inline char const* KeptText(KeptLine const& line)
+{
+    namespace Lookups = BridgeTexts::Lookups;
+    if (line.due)
+        return line.inBank ? Lookups::BAGS_TEXT_DUE_BANK : Lookups::BAGS_TEXT_DUE_BAGS;
+    return line.inBank ? Lookups::BAGS_TEXT_KEPT_BANK : Lookups::BAGS_TEXT_KEPT_BAGS;
+}
 
 // free_slots (value free, extra all), then the plan's first errand (the next sell stop) and bag purchase: reason word,
 // seconds, extra = the option's target (vendor or item); then the waiting mail (any bot: mail_waiting, mail_seen,
@@ -371,9 +425,7 @@ inline void BagsItems(BagsInput const& in, std::vector<BotStateItem>& items)
                 if (line.due == dueNow && shown < KEPT_SHOWN)
                 {
                     items.push_back(Item(line.name, line.dueLevel, line.inBank ? 1 : 0, BagRow::Kept,
-                                         line.name.substr(0, KEPT_NAME_CUT) +
-                                             (line.inBank ? BridgeTexts::Lookups::BAGS_TEXT_KEPT_BANK
-                                                          : BridgeTexts::Lookups::BAGS_TEXT_KEPT_BAGS)));
+                                         line.name.substr(0, KEPT_NAME_CUT) + KeptText(line)));
                     ++shown;
                 }
         if (in.bankFree)

@@ -688,6 +688,23 @@ constexpr std::int64_t ControlRank(Record const& record)
 }
 }  // namespace KindDetail
 
+// AV4a: the share of `maxHealth` a meal gives back a second
+constexpr float HealthPace(Record const& record, float maxHealth)
+{
+    float pace = 0.0f;
+    std::size_t const count = std::min<std::size_t>(record.effectCount, record.effects.size());
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        EffectFact const& effect = record.effects[i];
+        // MOD_REGEN: health in 5 s (Player::RegenerateHealth)
+        if (effect.aura == KindIds::AURA_MOD_REGEN)
+            pace += static_cast<float>(effect.amount) / 5.0f / maxHealth;
+        else if (effect.aura == KindIds::AURA_OBS_MOD_HEALTH && effect.periodMs)
+            pace += static_cast<float>(effect.amount) / 100.0f * 1000.0f / static_cast<float>(effect.periodMs);
+    }
+    return pace;
+}
+
 // The classifier (INTERFACE.md 1.7). Pure, any thread, no game header. Precedence, first match wins:
 //   1 no effect                                         -> unclassified no_effect
 //   2 a quest item (class 12) or a quest effect          -> quest

@@ -181,6 +181,18 @@ void Fight::NoteInterrupt(bool vain)
         ++_sums.interruptsVain;
 }
 
+void Fight::NoteStop(CastKind kind, bool longTool)
+{
+    if (!_open)
+        return;
+    ++_sums.stops[static_cast<std::size_t>(kind)];
+    if (!longTool)
+        return;
+    ++_sums.stopsLong;
+    if (kind == CastKind::Bolt)
+        ++_sums.stopsLongBolt;
+}
+
 void Fight::NoteOwnMoveCut()
 {
     if (_open)

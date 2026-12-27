@@ -27,7 +27,8 @@ namespace
 {
 constexpr std::uint32_t KEPT_MS = 250;
 
-// The window of a player who is no bot; a bot's is in its BotUsable
+// The window of a player who is no bot, against players and creatures (a person who tanks: KE.3); a bot's is in its
+// BotUsable
 struct HumanWindow : DataMap::Base
 {
     LiveRules::LossWindow loss;
@@ -212,9 +213,6 @@ void NoteDamage(Player* victim, std::uint32_t damage, std::uint32_t absorbed, bo
         ItemUse::NoteDamageTaken(botAI, damage, absorbed, physical);
         return;
     }
-    // a human's is read only against players
-    if (FightsPlayers(victim))
-        victim->CustomData.GetDefault<HumanWindow>(HUMAN_WINDOW_KEY)
-            ->loss.Add(getMSTime(), damage + absorbed, physical);
+    victim->CustomData.GetDefault<HumanWindow>(HUMAN_WINDOW_KEY)->loss.Add(getMSTime(), damage + absorbed, physical);
 }
 }  // namespace Live

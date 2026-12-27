@@ -6,9 +6,12 @@
 
 #include "DruidShapeshiftActions.h"
 
+#include "Awareness.h"
 #include "NaturalTurn.h"
 #include "PartyMemberToHeal.h"
 #include "Playerbots.h"
+#include "PvpTriggers.h"
+#include "ReshiftRules.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
@@ -45,7 +48,7 @@ bool CastRefused(PlayerbotAI* botAI, SpellInfo const* info, Unit* target)
         return true;
 
     if (target && target != bot && (info->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT) &&
-        !bot->HasInArc(CAST_ANGLE_IN_FRONT, target) && !bot->isMoving() && NaturalFacingHere(botAI, getMSTime()))
+        !bot->HasInArc(CAST_ANGLE_IN_FRONT, target) && !bot->isMoving() && sPlayerbotAIConfig.NaturalFacing.Enable)
         return true;
 
     // The power is the cast gate's question (CanCastSpell has asked it); CheckPower would use up a buff's charge
@@ -129,15 +132,6 @@ std::vector<NextAction> CastDireBearFormAction::getAlternatives()
     return NextAction::merge({NextAction("bear form")}, CastSpellAction::getAlternatives());
 }
 
-bool CastTravelFormAction::isUseful()
-{
-    bool firstmount = bot->GetLevel() >= 20;
-
-    // useful if no mount or with wsg flag
-    return !bot->IsMounted() && (!firstmount || (bot->HasAura(23333) || bot->HasAura(23335) || bot->HasAura(34976))) &&
-           !botAI->HasAura("dash", bot);
-}
-
 // The form's aura by type: RemoveShapeshift reads each form's name through the spellbook and misses a form whose spell
 // the bot no longer knows (Bear Form once Dire Bear Form is learned), which left a druid casting nothing in it
 bool CastCasterFormAction::Execute(Event /*event*/)
@@ -156,12 +150,27 @@ bool CastCasterFormAction::isUseful()
 bool CastReshiftAction::Execute(Event /*event*/)
 {
     bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+    shiftedMs = std::max<uint32>(getMSTime(), 1);
     return botAI->CastSpell(spell, bot);
 }
 
 bool CastReshiftAction::isUseful()
 {
     if (!bot->HasAura(formAura))
+        return false;
+
+    ReshiftRules::Facts facts;
+    facts.melee = !PlayerbotAI::IsRanged(bot);
+    if (facts.melee)
+    {
+        Unit* const target = AI_VALUE(Unit*, "current target");
+        facts.targetInReach =
+            target && bot->IsWithinCombatRange(target, sPlayerbotAIConfig.MeleeDistance + CONTACT_DISTANCE);
+        facts.fleeing = Awareness::Moments(botAI).fleeing || PlayerHasFlag::Carries(bot);
+    }
+    facts.shifted = shiftedMs != 0;
+    facts.sinceMs = facts.shifted ? getMSTimeDiff(shiftedMs, getMSTime()) : 0;
+    if (!ReshiftRules::Worth(facts))
         return false;
 
     SpellInfo const* const info = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));

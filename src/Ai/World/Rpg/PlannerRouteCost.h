@@ -25,7 +25,8 @@
 // TravelRoute::Search per place asked, over the bot's route snapshot (Snapshot::route, filled on its map thread), the
 // stuck edges and the route tuning taken when the job was made. Pure: a planner worker runs it, no Player, no game
 // state. An answer is kept for the job, so a place asked twice is searched once; past the cap a place is left out
-// (TRAVEL_CAPPED, which the plan counts apart from no route), never priced by yards. tests/goal-model-selftest.cpp and
+// (TRAVEL_CAPPED, which the plan counts apart from no route), never priced by yards. A failed search that does not
+// say there is no way (Definite) answers TRAVEL_UNSURE. tests/goal-model-selftest.cpp and
 // planner-pool-selftest.cpp run it on fixture graphs.
 namespace Planner
 {
@@ -112,7 +113,11 @@ public:
             if (route.ok && std::isfinite(route.totalSeconds) && route.totalSeconds >= 0.0f)
                 seconds = route.totalSeconds;
             else
+            {
                 ++_counts.noRoute;
+                if (!Definite(route, request))
+                    seconds = TRAVEL_UNSURE;
+            }
         }
         _answers.push_back({from, to, seconds});
         return seconds;
@@ -130,6 +135,17 @@ public:
     RouteCostCounts const& Counts() const { return _counts; }
 
 private:
+    // Whether a failed search says that there is no way: not from an instance or a place without a node, not before the
+    // graph is ready, and not when only the edges flagged as stuck, which expire, close it
+    bool Definite(TravelRoute::Result const& route, TravelRoute::Request const& request) const
+    {
+        if (!TravelRoute::OpenWorld(request.snapshot.position.mapId) ||
+            route.failure == TravelRoute::Failure::GraphNotReady || route.failure == TravelRoute::Failure::NoStartNode)
+            return false;
+        return _inputs.stuck->flags.empty() ||
+               !TravelRoute::Search(_graph, request, TravelRoute::StuckEdges{}, _inputs.params).ok;
+    }
+
     struct Asked
     {
         Place from;

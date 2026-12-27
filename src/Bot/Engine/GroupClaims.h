@@ -13,6 +13,7 @@
 #include <span>
 
 #include "CombatRecordRules.h"
+#include "CombatTallyState.h"
 #include "SplitMix64.h"
 
 // The group's claims (combat-foundation CF15, CF.125), free of core objects so tests/group-claims-selftest.cpp proves
@@ -288,7 +289,19 @@ struct Effect
     bool lands = false;
 };
 
-using Effects = std::array<Effect, 3>;
+// The spell's three effects and the core's extra interrupt
+using Effects = std::array<Effect, 4>;
+constexpr std::size_t EXTRA_EFFECT = 3;
+
+// The core's extra interrupt (class-combat-3 KE4a): a spell with the attribute casts it on a creature whatever its own
+// effects do, so a creature immune to the stun is stopped all the same. immune: the creature is immune to the extra
+// interrupt itself. A player's pet is left out: fights against players stay as they are
+constexpr Effect ExtraInterrupt(bool causesInterrupt, bool creature, bool immune)
+{
+    if (!causesInterrupt || !creature || immune)
+        return Effect{};
+    return Effect{EFFECT_INTERRUPT_CAST, 0, 0, true};
+}
 
 // The cast a unit runs, as the core holds it
 struct Cast
@@ -338,7 +351,16 @@ struct Press
     bool enemy = false;
     Effects effects{};
     Cast cast{};
+    bool late = false;      // the cast was over before the press (CastWatch): claimed, but nothing was stopped
+    bool creature = false;  // the unit is a creature no player owns or charms
+    bool picked = false;    // the unit is the tool's interrupt pick (read only for a long tool)
 };
+
+// Whether a press's claim counts as a stopped cast (FightStops; class-combat-3 KE4a): a creature's, still running
+constexpr bool CountsStop(Kind kind, Press const& press)
+{
+    return kind == Kind::Interrupt && press.creature && !press.late;
+}
 
 // A press's claim by its effect (CF.125): it stops the unit's cast, else puts a control on it, else dispels, else
 // taunts an enemy; a press with no unit, or that does none of these, claims nothing (kind None)
@@ -373,6 +395,8 @@ struct Candidate
     bool heal = false;
     std::uint32_t healTargetPct = 100;  // the health % of the heal's target
     bool control = false;               // a control on one of ours
+    bool summon = false;
+    bool creature = false;  // the caster is a creature no player controls
     bool botTarget = false;
 };
 
@@ -381,10 +405,22 @@ constexpr bool EnoughLeft(std::uint32_t leftMs, std::uint32_t pressCastMs)
     return leftMs >= pressCastMs + LAND_MARGIN_MS;
 }
 
-// A heal on a hurt enemy or a control on one of ours; then a long cast or an area; then the rest
+// What a cast does, the first that holds (FightStops; class-combat-3 KE4a)
+constexpr CombatTally::CastKind KindOf(bool heal, bool summon, bool control, bool area)
+{
+    using CombatTally::CastKind;
+    return heal      ? CastKind::Heal
+           : summon  ? CastKind::Summon
+           : control ? CastKind::Control
+           : area    ? CastKind::Area
+                     : CastKind::Bolt;
+}
+
+// A heal on a hurt enemy or a control on one of ours, of a creature also a summon or an area; then a long cast, a
+// channel or a player's area; then the rest
 constexpr int Rank(Candidate const& c)
 {
-    if ((c.heal && c.healTargetPct < HURT_PCT) || c.control)
+    if ((c.heal && c.healTargetPct < HURT_PCT) || c.control || (c.creature && (c.summon || c.area)))
         return 2;
     if (c.castMs >= LONG_CAST_MS || c.channel || c.area)
         return 1;

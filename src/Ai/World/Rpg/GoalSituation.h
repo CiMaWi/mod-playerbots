@@ -226,6 +226,33 @@ inline bool SessionHolds(SessionGoal const& goal, GoalKind kind, std::uint32_t t
     return goal.target == target || (kind == GoalKind::Gather && goal.skill && goal.skill == line && goal.zone == zone);
 }
 
+// The plan's gather laps from the place verdict's, one per first stop. A lap of the bot's own zone stands where the bot
+// does (zone 0), but for one of the line and zone of the session under way: it keeps that zone, so the session holds
+// it, and it wins over another lap from the same stop
+inline std::vector<GatherNode> SessionLaps(std::vector<GatherNode> laps, std::optional<SessionGoal> const& goal,
+                                           std::uint32_t ownZone)
+{
+    auto const ofSession = [&goal](GatherNode const& lap)
+    {
+        return goal && goal->kind == GoalKind::Gather && goal->zone && lap.zone == goal->zone &&
+               lap.skill == goal->skill;
+    };
+    std::vector<GatherNode> out;
+    for (GatherNode& lap : laps)
+    {
+        bool const session = ofSession(lap);
+        if (!session && lap.zone == ownZone)
+            lap.zone = 0;
+        auto const same =
+            std::find_if(out.begin(), out.end(), [&lap](GatherNode const& other) { return other.id == lap.id; });
+        if (same == out.end())
+            out.push_back(std::move(lap));
+        else if (session && !ofSession(*same))
+            *same = std::move(lap);
+    }
+    return out;
+}
+
 // Profession coverage WPC29 (WPC.22): a checkpoint's session: the verdict (SessionRules::Decide), its candidate and
 // the chosen skill's reference and value, for the session's rows and its run (GoalApply::StartSession)
 struct SessionPlan
@@ -326,6 +353,10 @@ struct Situation
     // (TrainingLevel wanted), NeedBridge's; the vendors and trainers at hand serve them
     StockMask stockWanted{0};
     bool trainingWanted{false};
+    // Planner-9 PR2: the training need's lesson (NeedBridge), due or wanted; which trainers serve it
+    // (UpkeepNeeds::Serves)
+    UpkeepNeeds::Lesson lesson;
+    std::uint32_t ridingTrainer{0};  // the due riding rank's trainer (NeedBridge); 0: none, or only its mount is left
     std::vector<GrindSpot> spots;
     std::vector<GatherNode> nodes;
     std::vector<ObjectiveCandidate> objectives;
@@ -383,6 +414,11 @@ struct Situation
     // keeps to the safe area it stands in, the errands' test (Planner SafeWalk). The map thread sets it with the bot's
     // facts copied in; the route's build calls it (GoalRoute::Build), a sick bot's route then holds only such visits
     std::function<bool(std::uint32_t, float, float, std::uint32_t, std::uint32_t)> sickSafePlace;
+    // CN.74: the quest the bot was told to do (GoalApply::OnlyQuestOf): the plan's route holds that quest alone, by the
+    // rules of every quest (GoalRoute::ListNeeds); 0: none
+    std::uint32_t onlyQuest{0};
+    // CN.79 (GoalApply::TriedQuestOf): the quest a test ordered, worked although listed as impossible; 0: none
+    std::uint32_t triedQuest{0};
     std::uint64_t reserveCopper{0};  // upkeep's reserve (NeedGoalBridge, WU16), unscaled: the model scales it by thrift
     std::uint64_t shortfallCopper{0};  // upkeep's shortfall against its reserve; 0 = none
     // PN32: what a stop's bag purchase keeps back (NeedGoalBridge, UpkeepNeeds::MarketKept), thrift already in it
@@ -394,8 +430,8 @@ struct Situation
     bool governed{false};                                     // the bot keeps its possessions (GoalInterface.h)
     std::vector<std::uint32_t> knownClassQuestSpells;         // sorted: the table's spells the bot knows
     std::vector<std::uint32_t> givenUpQuests;                 // sorted: QuestLog::Record::givenUp (WU21a, WQ34)
-    std::vector<std::uint32_t> setAsideQuests;                // sorted: the route's alone (QuestAside::Returns, QU36)
-    std::vector<std::uint32_t> awayQuests;                    // sorted: the route's alone (QuestAway::Held, PT5)
+    std::vector<std::uint32_t> setAsideQuests;                // sorted: the route's alone (FailureBook::QuestsRefused)
+    std::vector<std::uint32_t> awayQuests;                    // sorted: an ender or a giver away, targets dead
     std::vector<std::uint32_t> trainerTaught;                 // sorted: the table's spells the class trainer teaches
     std::vector<std::pair<std::uint32_t, float>> classBonus;  // PlanGoals fills: (quest, bonus in quests), sorted
     std::vector<ClassTrip> classTrips;                        // PlanGoals fills: to the next place of each bonus quest
@@ -416,6 +452,7 @@ struct Situation
     std::uint8_t specRoles{0};
     bool dead{false};
     bool joinsForced{false};
+    bool objectivesForced{false};  // a test's objectives: an area no rule refuses is chosen before any other goal
     // Strength SG7 (SG.5): the plan is asked at a checkpoint whose strength choice no plan has made yet
     // (GoalApply::BotGoals::strengthDue); strength is chosen only then
     bool strengthAsked{false};

@@ -21,7 +21,7 @@
 #include "SpellMgr.h"
 #include "Unit.h"
 
-// What the control, trinket and dispel files read of the control auras on a unit
+// What the control and trinket files read of the control auras on a unit
 
 // The spell is a cyclone (its diminishing group)
 inline bool CcFromCyclone(uint32 spellId)
@@ -59,7 +59,6 @@ inline constexpr std::array<std::pair<AuraType, uint32>, 9> CcAuraTypes = {
 // A harmful CC aura on a unit as CcKindOfAura reads it
 struct CcAuraSeen
 {
-    Aura const* Base = nullptr;
     CcKind Kind = CcKind::Root;
     uint64 Mechanics = 0;
     uint32 LeftMs = 0;
@@ -98,7 +97,6 @@ void CcForEachCcAura(Unit const* unit, Fn const& fn)
                 continue;
 
             CcAuraSeen seen;
-            seen.Base = aura;
             seen.Mechanics = info->GetAllEffectsMechanicMask();
             if (!CcKindOfAura(seen.Mechanics, CcAuraBits(info), seen.Kind))
                 continue;

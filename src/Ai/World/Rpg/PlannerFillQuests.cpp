@@ -30,6 +30,7 @@
 #include "Playerbots.h"
 #include "QuestPlaceGate.h"
 #include "QuestTakeRules.h"
+#include "RandomItemMgr.h"
 #include "ReputationMgr.h"
 #include "SkillPathTypes.h"
 #include "StrengthRead.h"
@@ -39,6 +40,13 @@
 // whose items the bags hold and the gear their rewards improve, each asked again only when what it depends on changed
 namespace Planner
 {
+std::uint32_t TriedQuestOf(Player* bot)
+{
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+    GoalApply::BotGoals const* const goals = botAI ? botAI->planner.goals.get() : nullptr;
+    return goals ? GoalApply::TriedQuestOf(*goals) : 0;
+}
+
 std::uint32_t CraftQuestOf(Player* bot)
 {
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
@@ -46,6 +54,43 @@ std::uint32_t CraftQuestOf(Player* bot)
     std::uint32_t const id = goals && goals->path ? SkillPath::ReadyQuest(*goals->path) : 0;
     Quest const* const quest = id ? sObjectMgr->GetQuestTemplate(id) : nullptr;
     return quest && bot->SatisfyQuestSkill(quest, false) ? id : 0;
+}
+
+namespace
+{
+bool HasStanding(Player* bot, Quest const& quest)
+{
+    uint32 const faction = quest.GetRepObjectiveFaction();
+    return !faction || bot->GetReputationMgr().GetReputation(faction) >= quest.GetRepObjectiveValue();
+}
+}  // namespace
+
+bool StandingInReach(Player* bot, QuestRecord const& record, Quest const& quest)
+{
+    if (HasStanding(bot, quest))
+        return true;
+    uint32 const faction = quest.GetRepObjectiveFaction();
+    TeamId const team = bot->GetTeamId(true);
+    uint32 const rank = bot->GetReputationRank(faction);
+    // A kill's standing, as Player::RewardReputation gives it
+    auto const raises = [faction, team, rank](std::uint32_t entry)
+    {
+        ReputationOnKillEntry const* const kill = sObjectMgr->GetReputationOnKilEntry(entry);
+        return kill && ((kill->RepFaction1 == faction && kill->RepValue1 > 0.0f && rank <= kill->ReputationMaxCap1 &&
+                         (!kill->TeamDependent || team == TEAM_ALLIANCE)) ||
+                        (kill->RepFaction2 == faction && kill->RepValue2 > 0.0f && rank <= kill->ReputationMaxCap2 &&
+                         (!kill->TeamDependent || team == TEAM_HORDE)));
+    };
+    return Take::StandingInReach(record, bot->GetReputationMgr().GetReputation(faction), quest.GetRepObjectiveValue(),
+                                 raises);
+}
+
+bool SkillsInReach(Player* bot, QuestRecord const& record)
+{
+    return !SkillBars(
+        record, static_cast<std::uint8_t>(bot->GetTeamId()),
+        [bot](std::uint16_t skill, std::uint16_t rank) { return bot->GetSkillValue(skill) >= rank; },
+        [bot](std::uint32_t item, std::uint32_t count) { return bot->GetItemCount(item) >= count; });
 }
 
 // The game's answer (questing WQ41a, decision WQ.47): the planner reads it at any distance, on every map. The filter
@@ -72,9 +117,9 @@ void FillTakeable(Player* bot, Snapshot& snapshot)
             continue;
         if (Take::IsGrey(record, level, snapshot.craftQuest))
             continue;
-        if (Quest const* quest = sObjectMgr->GetQuestTemplate(record.id); quest && bot->CanTakeQuest(quest, false) &&
-                                                                          PlaceGate::GiverOpen(bot, *quests, record) &&
-                                                                          ItemsInReach(bot, record, *quest))
+        if (Quest const* quest = sObjectMgr->GetQuestTemplate(record.id);
+            quest && bot->CanTakeQuest(quest, false) && PlaceGate::GiverOpen(bot, *quests, record) &&
+            StandingInReach(bot, record, *quest) && SkillsInReach(bot, record) && ItemsInReach(bot, record, *quest))
             snapshot.takeable.push_back(record.id);
     }
 }
@@ -110,18 +155,15 @@ std::vector<std::uint32_t> SuppliedOf(Player* bot, QuestIndex const& quests, std
         [path](std::uint32_t quest, std::uint32_t item)
         { return path ? SkillPath::UsedBeside(*path, quest, item) : 0u; });
     // The core completes a quest only with its price and its standing too (Player::CanCompleteQuest)
-    std::erase_if(
-        supplied,
-        [bot](std::uint32_t id)
-        {
-            Quest const* quest = sObjectMgr->GetQuestTemplate(id);
-            if (!quest)
-                return true;
-            int32 const money = quest->GetRewOrReqMoney();
-            uint32 const faction = quest->GetRepObjectiveFaction();
-            return (money < 0 && !bot->HasEnoughMoney(-money)) ||
-                   (faction && bot->GetReputationMgr().GetReputation(faction) < quest->GetRepObjectiveValue());
-        });
+    std::erase_if(supplied,
+                  [bot](std::uint32_t id)
+                  {
+                      Quest const* quest = sObjectMgr->GetQuestTemplate(id);
+                      if (!quest)
+                          return true;
+                      int32 const money = quest->GetRewOrReqMoney();
+                      return (money < 0 && !bot->HasEnoughMoney(-money)) || !HasStanding(bot, *quest);
+                  });
     return supplied;
 }
 
@@ -179,13 +221,27 @@ void FillUpgrades(Player* bot, Snapshot& snapshot)
             InventoryResult const use = bot->CanUseItem(proto);
             if (use != EQUIP_ERR_OK && use != EQUIP_ERR_CANT_EQUIP_LEVEL_I)
                 return;
+            // The core asks a template for no armour or weapon kind; an armour's is that of the level it is worn from
+            if (proto->Class == ITEM_CLASS_WEAPON && !sRandomItemMgr.CanEquipWeapon(proto, bot->getClass()))
+                return;
+            if (proto->Class == ITEM_CLASS_ARMOR &&
+                !sRandomItemMgr.CanEquipArmorKind(proto, bot->getClass(),
+                                                  std::max<uint32>(bot->GetLevel(), proto->RequiredLevel)))
+                return;
+            static_assert(Strength::INVENTORY_SHIELD == INVTYPE_SHIELD &&
+                          Strength::INVENTORY_HOLDABLE == INVTYPE_HOLDABLE &&
+                          Strength::INVENTORY_OFF_HAND_WEAPON == INVTYPE_WEAPONOFFHAND &&
+                          Strength::SLOT_MAIN_HAND == EQUIPMENT_SLOT_MAINHAND);
+            if (Strength::OffHandTaken(worn.gear, proto->InventoryType))
+                return;
             if (!reader)
                 reader.emplace(botAI);
             if (std::optional<GearWorth::LiveInput> const input = reader->Read(proto, 0))
             {
                 std::uint32_t const itemLevel =
                     proto->ScalingStatDistribution ? Strength::ReferenceItemLevel(worn.gear.level) : proto->ItemLevel;
-                float const closed = Strength::ClosedLag(worn.gear, input->slot, itemLevel);
+                std::uint8_t const slot = Strength::RewardSlot(input->slots, input->slot);
+                float const closed = Strength::ClosedLag(worn.gear, slot, itemLevel);
                 best = std::max(best, static_cast<std::uint32_t>(std::lround(closed * Take::LAG_UNITS)));
             }
         };

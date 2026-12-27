@@ -6,6 +6,7 @@
 
 #include "StayActions.h"
 
+#include "BotMotion.h"
 #include "Event.h"
 #include "LastMovementValue.h"
 #include "Playerbots.h"
@@ -32,9 +33,8 @@ bool StayActionBase::Stay()
     }
 
     // Stop the bot from moving immediately when action is called
-    if (bot->isMoving() && !Steering::Refuses(botAI))
+    if (bot->isMoving() && BotMotion::Stop(botAI, *bot))
     {
-        bot->StopMoving();
         bot->ClearUnitState(UNIT_STATE_CHASE);
         bot->ClearUnitState(UNIT_STATE_FOLLOW);
     }

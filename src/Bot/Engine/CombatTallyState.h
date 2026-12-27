@@ -68,6 +68,18 @@ enum class Share : std::uint8_t
 
 constexpr std::size_t SHARE_COUNT = 5;
 
+// What a stopped cast would have done (FightStops, class-combat-3 KE4a); the row's order of counts
+enum class CastKind : std::uint8_t
+{
+    Heal,
+    Summon,
+    Control,
+    Area,
+    Bolt
+};
+
+constexpr std::size_t CAST_KIND_COUNT = 5;
+
 constexpr std::uint32_t PERCENT = 100;
 
 constexpr std::uint16_t NO_ROW = 0xFFFF;
@@ -100,6 +112,11 @@ struct Summary
     std::uint64_t healOver = 0;
     std::uint32_t topRank = 0;
     bool bigReady = false;
+    // FightStops (class-combat-3 KE4a): the creatures' casts the bot's and its pet's presses stopped, by kind; of these
+    // the ones by a tool of a long cooldown, and the bolts among those
+    std::array<std::uint32_t, CAST_KIND_COUNT> stops{};
+    std::uint32_t stopsLong = 0;
+    std::uint32_t stopsLongBolt = 0;
 
     std::uint32_t Of(Share share) const { return shareMs[static_cast<std::size_t>(share)]; }
 };
@@ -189,6 +206,7 @@ public:
 
     // FightActs' acts of the open fight (CFD1), each from the bot's own map thread; ignored while no fight is open
     void NoteInterrupt(bool vain);
+    void NoteStop(CastKind kind, bool longTool);
     void NoteOwnMoveCut();
     void NoteAreaOnControlled();
     void NoteBigCooldown();

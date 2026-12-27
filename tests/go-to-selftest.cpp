@@ -14,7 +14,8 @@
 // refuses no place. Pathing PA5: an approach (not a local piece, not on an instance map) asks the wide search, orders
 // the furthest point of its path within the lookahead (past a point by the bot), and takes that order only when the
 // point move's own path carries it. Each mutant (one rule broken on purpose) must fail the suite.
-// Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel
+// Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Ai/Item /I
+// src/Mgr/Travel
 //   tests/go-to-selftest.cpp
 
 #include <algorithm>
@@ -27,12 +28,16 @@
 #include <iterator>
 #include <optional>
 #include <random>
+#include <string>
 #include <string_view>
 #include <vector>
 
 #include "FailedAttemptRules.h"
 #include "GoToRules.h"
+#include "PursuitRules.h"
+#include "QuestUseExecRules.h"
 #include "StandRules.h"
+#include "StatusEndRules.h"
 #include "TravelLegRules.h"
 #include "WorldTravelRules.h"
 
@@ -263,6 +268,13 @@ void Refusals(Counts& c)
     c.Check(GoTo::ArrivedAtGiver(true, GoTo::ARRIVED_YARDS), "giver: the bot by it, the trip arrived");
     c.Check(!GoTo::ArrivedAtGiver(true, 76.0f), "giver: seen from another floor, the trip goes on");
     c.Check(!GoTo::ArrivedAtGiver(false, 2.0f), "giver: the trip leads elsewhere");
+    // PD.3: in sight and height reach, but the way there is far round (ApproachBound): the trip does not end here
+    float const floorAway = 6.0f;
+    bool const farRound = 500.0f > GoTo::ApproachBound(floorAway);
+    StatusEnd::GiverWalk const walk = farRound ? StatusEnd::GiverWalk::ByTrip : StatusEnd::GiverWalk::Feet;
+    c.Check(farRound && StatusEnd::TripGoalGiver(true, GoTo::ArrivedAtGiver(true, floorAway), walk) ==
+                            StatusEnd::GoalGiver::Step,
+            "giver: a floor away with a long way round, the trip goes on");
 }
 
 // Pathing PA199e: a listed unreached spawn at its spawn point is refused before the search (unreachable_poi, its rows
@@ -430,6 +442,22 @@ void Suite(DecideFn decide, CarriedFn carried, Counts& c)
         Decision const back = decide(Near(10.0f), moved);
         c.Check(elsewhere.step == Step::Local && back.step != Step::EndRead,
                 "3: an end is this place's: another place forgets it");
+    }
+
+    // AV5b: a reader of one word takes the holder's end only where it has that word, once
+    {
+        Bot bot;
+        FinishedTrip(bot, Outcome::Abandoned, "no_route");
+        bool const left = !bot.hold.TakeEnd(HOLDER, "way_blocked") && bot.hold.TakeEnd(HOLDER).has_value();
+        FinishedTrip(bot, Outcome::Abandoned, "way_blocked");
+        bool const taken = bot.hold.TakeEnd(HOLDER, "way_blocked").has_value() && !bot.hold.TakeEnd(HOLDER);
+        c.Check(left && taken, "AV5b: another word is left unread, way_blocked is taken once");
+        FinishedTrip(bot, Outcome::Abandoned, "way_blocked");
+        bot.hold.End(Outcome::Abandoned, "no_route");
+        c.Check(!bot.hold.TakeEnd(HOLDER, "way_blocked"), "AV5b: a status that ended leaves no end to the next one");
+        FinishedTrip(bot, Outcome::Abandoned, "no_route", StatusEnd::STATUS_COUNT);
+        bot.hold.End(Outcome::Abandoned, "no_route");
+        c.Check(bot.hold.TakeEnd(StatusEnd::STATUS_COUNT).has_value(), "AV5b: the follow code's end outlives a status");
     }
 
     // An arrival holds only while the bot is where the trip left it (PA78). Arrived and unread, the bot now far off:
@@ -826,7 +854,7 @@ bool CarriedWithoutReach(std::uint32_t pathType, float, float, float)
 void Causes(Counts& c)
 {
     using TravelLegs::FailReason;
-    for (int r = static_cast<int>(FailReason::Timeout); r <= static_cast<int>(FailReason::WayBlocked); ++r)
+    for (int r = static_cast<int>(FailReason::Timeout); r <= static_cast<int>(FailReason::PortalRefused); ++r)
     {
         FailReason const reason = static_cast<FailReason>(r);
         char const* const word = TravelLegs::AbortSource(reason);
@@ -886,6 +914,7 @@ void Causes(Counts& c)
         {"no_path", Outcome::Abandoned},
         {"no_walk", Outcome::Abandoned},
         {"no_route", Outcome::Abandoned},
+        {"shut_in", Outcome::Abandoned},
         {"unreachable_poi", Outcome::Abandoned},
         {"no_answer", Outcome::Abandoned},
         {"no_service", Outcome::Abandoned},
@@ -924,6 +953,39 @@ void Causes(Counts& c)
                 GoTo::OutcomeOf(nullptr) == Outcome::Abandoned,
             "causes: an unknown word is a failure (Abandoned) and listed as unknown");
     c.Check(GoTo::OutcomeOf("abort:no_route") == GoTo::OutcomeOf("no_route"), "causes: the abort prefix is dropped");
+    // Pathing-2 PB18: the record's refusal has a word of its own, and every reader of the outcome sees the cause
+    auto const refused = [](std::string_view cause)
+    {
+        char const* const word = GoTo::RefusedWord(cause);
+        return std::string_view(word) == std::string(GoTo::REFUSED_PREFIX) + std::string(cause) &&
+               GoTo::CauseOf(word) == cause && GoTo::OutcomeOf(word) == GoTo::OutcomeOf(cause.data());
+    };
+    bool all = true;
+    for (GoTo::CauseRow const& row : GoTo::CAUSES)
+        all = all && refused(row.word);
+    for (std::string_view const word : GoTo::RECORD_ONLY_WORDS)
+        all = all && refused(word);
+    c.Check(all, "causes: refused:<cause> keeps the cause and the outcome of every word");
+    // A quest status's end is judged by the cause (NewRpgStatusEnd.cpp): the prefix is a refused use's as well, whose
+    // word is a give-up with a failure row
+    auto const sameFailure = [](std::string_view cause, auto const& judged)
+    {
+        bool same = true;
+        for (std::uint32_t o = 0; o < StatusEnd::OUTCOME_COUNT; ++o)
+            same = same && Pursuit::WritesFailure(static_cast<Outcome>(o), judged(GoTo::RefusedWord(cause))) ==
+                               Pursuit::WritesFailure(static_cast<Outcome>(o), cause.data());
+        return same;
+    };
+    bool quest = true;
+    for (GoTo::CauseRow const& row : GoTo::CAUSES)
+        quest = quest && sameFailure(row.word, GoTo::WithoutRefusal);
+    c.Check(quest, "causes: a place the record refuses writes a quest's failure row where its bare cause does");
+    c.Check(!sameFailure("no_walk", [](char const* word) { return word; }),
+            "mutant killed: the refused word itself is judged (an order writes a give-up)");
+    bool uses = true;
+    for (char const* const word : Planner::QuestExec::REFUSED_WORDS)
+        uses = uses && std::string_view(GoTo::WithoutRefusal(word)) == word;
+    c.Check(uses && !GoTo::WithoutRefusal(nullptr), "causes: a refused use's word is no refusal of the record");
 }
 
 // A trip asked for and not begun (another holder's trip is held) is an end with its word, at once: no wait without a
@@ -1001,6 +1063,18 @@ void ApproachOrders(OrderFn order, Counts& c)
         for (int k = 1; k <= 10; ++k)
             path.push_back({-4.0f * static_cast<float>(k), 1.0f, 0.0f});
         c.Check(order(path, LOOK) == 25, "PA5: a path that doubles back by the bot orders the first point past it");
+    }
+
+    // Pathing-2 PB46c: out of a lake whose shore is point 40 (160 yd off), the order is the shore, never a point in
+    // the lake; a shore within the lookahead is passed as any point
+    {
+        Path const far = TravelWalk::WayPoints(Line(51), 40);
+        c.Check(far.size() == 12 && far[1].x == 160.0f && order(far, LOOK) == 1,
+                "PB46c: a shore beyond the lookahead is the order");
+        Path const near = TravelWalk::WayPoints(Line(51), 5);
+        c.Check(near.size() == 47 && near[1].x == 20.0f && near[order(near, LOOK)].x == 88.0f,
+                "PB46c: past a near shore the order is the furthest point within the lookahead");
+        c.Check(TravelWalk::WayPoints(Line(51), 0).size() == 51, "PB46c: a way without a shore keeps its points");
     }
 
     // The judge's own rule on its path

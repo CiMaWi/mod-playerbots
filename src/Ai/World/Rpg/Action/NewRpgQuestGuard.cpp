@@ -13,13 +13,16 @@
 #include <vector>
 
 #include "AttackersValue.h"
+#include "BotMotion.h"
 #include "CellImpl.h"
 #include "Creature.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Item.h"
+#include "LootObjectStack.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -110,6 +113,38 @@ bool Follows(Creature* giver, Player* bot)
     auto const* follow = dynamic_cast<FollowMovementGenerator<Creature> const*>(motion->top());
     return follow && follow->GetTarget() == bot;
 }
+
+// Whether the scene has something to give yet: the event or a kill; an item is the executor's work, not the guard's.
+// The kills count beside a credited event: its foes may come after it (q434)
+bool SceneOpen(Player* bot, uint32 questId, bool eventOnly)
+{
+    Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
+    auto const it = bot->getQuestStatusMap().find(questId);
+    if (!quest || it == bot->getQuestStatusMap().end() || bot->GetQuestStatus(questId) != QUEST_STATUS_INCOMPLETE)
+        return false;
+    bool open = Planner::LogSlotOpen(bot, quest, it->second, Planner::POI_NONE);
+    for (int32 slot = 0; !eventOnly && !open && slot < QUEST_OBJECTIVES_COUNT; ++slot)
+        open = Planner::LogSlotOpen(bot, quest, it->second, slot);
+    return open;
+}
+
+// Whether the bot may turn to this loot now; no loot named: whether it may look for one (planner PQ18)
+bool LootsBesideScene(PlayerbotAI* botAI, ObjectGuid loot)
+{
+    Player* const bot = botAI->GetBot();
+    Creature* const giver = ObjectAccessor::GetCreature(*bot, botAI->rpgMemos.scene.giver);
+    Planner::QuestGuard::LootSeen seen;
+    seen.object = loot.IsGameObject();
+    seen.present = giver && giver->IsInWorld() && giver->IsAlive();
+    if (seen.present)
+    {
+        seen.attacked = !giver->getAttackers().empty();
+        seen.yards = bot->GetDistance(giver);
+        WorldObject const* const target = loot ? ObjectAccessor::GetWorldObject(*bot, loot) : nullptr;
+        seen.lootYards = target ? giver->GetDistance(target) : 0.0f;
+    }
+    return Planner::QuestGuard::MayLoot(seen);
+}
 }  // namespace
 
 void QuestGuard::Begin(PlayerbotAI* botAI, Quest const* quest, ObjectGuid giver)
@@ -137,6 +172,12 @@ void QuestGuard::Begin(PlayerbotAI* botAI, Quest const* quest, ObjectGuid giver)
     QuestSceneMemo& scene = botAI->rpgMemos.scene;
     scene = {quest->GetQuestId(),   giver,          std::move(foes), EndOf(bot, *record, giver.GetEntry()),
              quest->GetSrcItemId(), {now, now, now}};
+    // A chest, vein or herb picked before is let go: the stack offers none while the scene runs
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    if (Value<LootObject>* const loot = context->GetValue<LootObject>("loot target");
+        loot->Get().guid.IsGameObject() &&
+        !context->GetValue<LootObjectStack*>("available loot")->Get()->HasInteraction())
+        loot->Set(LootObject());
     Trace(bot, "scene", "begin", 0.0f, scene.quest, {{"entry", static_cast<float>(giver.GetEntry())}});
 }
 
@@ -147,7 +188,18 @@ float QuestSceneMultiplier::GetValue(Action* action)
     if (!action || !botAI->rpgMemos.scene.quest)
         return 1.0f;
     std::string const name = action->getName();
-    return name.starts_with("new rpg ") || name == "attack anything" ? 0.0f : 1.0f;
+    if (name.starts_with("new rpg ") || name == "attack anything" || name == "add loot" || name == "add chest loot" ||
+        name == "add gathering loot")
+        return 0.0f;
+    // The loot stands above the guard (6 to 8 against 5.5): held, it leaves the turn to it
+    ObjectGuid loot;
+    if (name == "loot")
+        loot = AI_VALUE(LootObject, "nearest loot").guid;
+    else if (name == "move to loot" || name == "open loot")
+        loot = AI_VALUE(LootObject, "loot target").guid;
+    else if (name != "add all loot")
+        return 1.0f;
+    return LootsBesideScene(botAI, loot) ? 1.0f : 0.0f;
 }
 
 Unit* GuardQuestSceneAction::FoeOf(Creature* giver) const
@@ -187,7 +239,14 @@ void GuardQuestSceneAction::Beside(Creature* giver)
     if (motion->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
         return;
     motion->Clear();
-    motion->MoveFollow(giver, Planner::QuestGuard::BESIDE_YARDS, GetFollowAngle());
+    BotMotionRules::Order follow;
+    follow.word = BotMotionRules::Word::Follow;
+    follow.owner = BotMotionRules::Owner::Action;
+    follow.target = giver->GetGUID().GetRawValue();
+    follow.distance = Planner::QuestGuard::BESIDE_YARDS;
+    follow.angle = GetFollowAngle();
+    motion->MoveFollow(giver, follow.distance, follow.angle);
+    BotMotion::NoteLaunch(botAI, *bot, follow, getName());
 }
 
 bool GuardQuestSceneAction::Lead()
@@ -197,7 +256,7 @@ bool GuardQuestSceneAction::Lead()
         bot->SetStandState(UNIT_STAND_STATE_STAND);
     // A mount would leave the giver behind
     if (bot->IsMounted())
-        bot->Dismount();
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
     if (bot->isMoving() || bot->GetExactDist(end) <= LEAD_REACH_YARDS)
         return true;
     return MoveTo(end.GetMapId(), end.GetPositionX(), end.GetPositionY(), end.GetPositionZ()) ||
@@ -211,7 +270,7 @@ void GuardQuestSceneAction::Rouse(Creature* giver)
     if (!item || GetMSTimeDiffToNow(scene.rousedAt) < ROUSE_MS)
         return;
     scene.rousedAt = getMSTime();
-    bot->StopMoving();
+    BotMotion::ForceStop(botAI, *bot);
     SpellCastTargets targets;
     targets.SetUnitTarget(giver);
     bot->CastItemUseSpell(item, targets, 0, 0);
@@ -224,9 +283,8 @@ void GuardQuestSceneAction::End(char const* reason, float yards)
     Trace(bot, "scene", reason, GetMSTimeDiffToNow(scene.run.startedAt) / 1000.0f, scene.quest,
           {{"entry", static_cast<float>(scene.giver.GetEntry())}, {"yards", yards}});
     scene = {};
-    MotionMaster* const motion = bot->GetMotionMaster();
-    if (motion->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE && !Steering::Refuses(botAI))
-        motion->Clear();
+    if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
+        BotMotion::Stop(botAI, *bot, BotMotion::Clearing::Orders);
 }
 
 bool GuardQuestSceneAction::Execute(Event /*event*/)
@@ -236,7 +294,7 @@ bool GuardQuestSceneAction::Execute(Event /*event*/)
     uint32 const now = getMSTime();
     Creature* const giver = ObjectAccessor::GetCreature(*bot, scene.giver);
     Planner::QuestGuard::Seen seen;
-    seen.open = bot->GetQuestStatus(scene.quest) == QUEST_STATUS_INCOMPLETE;
+    seen.open = SceneOpen(bot, scene.quest, false);
     seen.present = giver && giver->IsInWorld() && giver->IsAlive();
     Unit* attacker = nullptr;
     if (seen.present)
@@ -249,25 +307,36 @@ bool GuardQuestSceneAction::Execute(Event /*event*/)
         seen.follows = scene.end != WorldPosition() && Follows(giver, bot);
         scene.x = giver->GetPositionX();
         scene.y = giver->GetPositionY();
+        scene.yards = seen.yards;
     }
+    bool const died = giver && !giver->IsAlive();
     Act const act = Planner::QuestGuard::Verdict(scene.run, seen, now);
     if (scene.run.movedAt == now)
         Planner::NoteProgress(botAI);
     switch (act)
     {
         case Act::Done:
-            End(bot->GetQuestStatus(scene.quest) == QUEST_STATUS_COMPLETE ? "ready" : "failed", seen.yards);
+        {
+            QuestStatus const status = bot->GetQuestStatus(scene.quest);
+            End(Planner::QuestGuard::EndWord(status == QUEST_STATUS_COMPLETE, status == QUEST_STATUS_INCOMPLETE, died),
+                scene.yards);
             return true;
+        }
         case Act::Lost:
-            // Lost as often as any give-up, the quest is left (QuestLogRules.h GIVE_UP_LIMIT)
-            QuestFailRecord::Note(bot, scene.quest, SCENE_LOST, 0);
-            End(giver && !giver->IsAlive() ? "died" : "lost", seen.yards);
+        {
+            // Lost as often as any give-up, the quest is left (QuestLogRules.h GIVE_UP_LIMIT); not once its event came
+            Quest const* const quest = sObjectMgr->GetQuestTemplate(scene.quest);
+            if (!quest || !quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT) ||
+                SceneOpen(bot, scene.quest, true))
+                QuestFailRecord::Note(bot, scene.quest, SCENE_LOST, 0);
+            End(died ? "died" : "lost", scene.yards);
             return true;
+        }
         case Act::Defend:
             context->GetValue<Unit*>("current target")->Set(attacker);
             bot->SetSelection(attacker->GetGUID());
             if (bot->IsMounted())
-                bot->Dismount();
+                bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
             // Out of sight or already fought: the bot closes up with the giver, where its attacker is, or with a foe
             // that waits elsewhere in the arena (q12427's, 65 yd off and below the stands)
             if (!Attack(attacker))
@@ -297,8 +366,8 @@ bool GuardQuestSceneAction::Execute(Event /*event*/)
             return true;
         case Act::Stay:
             // A follower that fell behind is waited for
-            if (seen.follows && bot->isMoving() && !Steering::Refuses(botAI))
-                bot->StopMoving();
+            if (seen.follows && bot->isMoving())
+                BotMotion::Stop(botAI, *bot);
             break;
         case Act::Await:
             break;

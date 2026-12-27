@@ -16,9 +16,9 @@
 // off the graph is, by the follower's probe (TravelWalk::StartPiece: one search, judged by GoTo::ProbeCarried, done
 // within the pair's arrival, ArriveYards; pathing PA115b), under the check's filter. A pair is `ok` for the probe when
 // it walks. Fragment ends are not refused here: the bots' fragment rule (NavFragment) is file-local to NewRpgRoute.cpp,
-// so such a pair gets the search's own answer. The check's path owner is no bot, so its search is Detour's (the map's
-// query, its point limit: a pair longer than about 592 yd answers the shortcut and is refused), not the bots' corner
-// search, until PA115d gives every unit that search.
+// so such a pair gets the search's own answer. The check's path owner is no bot: its search is every unit's corner
+// search, asked under the bots' polygons and by the bots' rules of the start and the end (PathGenerator::SetBotRules).
+// A start in lava, which a bot walks out of, stays refused: it is a fault of the pair.
 
 class WorldObject;
 class dtNavMeshQuery;

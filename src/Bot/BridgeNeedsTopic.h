@@ -127,9 +127,13 @@ inline std::string NeedLine(NeedsInput const& in, UpkeepNeeds::Need const& need)
     std::string what = NeedWhat(in, need);
     if (what.empty())
         what = UpkeepNeeds::OrderWord(need.order);
-    if (need.copper == 0)  // a pet to tame, a free stable slot: no price to name
+    if (need.copper == 0)  // a pet to tame, a free stable slot, gear bought with PvP earnings: no gold price to name
+    {
+        bool const earned = need.honor || need.arenaPoints || need.marks;
         return std::string(need.due ? Lookups::NEEDS_MUST_GET : Lookups::NEEDS_WILL_GET) + what +
-               (need.due ? "" : Lookups::NEEDS_WHEN_PASSING) + Lookups::NEEDS_NO_COST + need.without + ".";
+               (need.due ? "" : Lookups::NEEDS_WHEN_PASSING) +
+               (earned ? Lookups::NEEDS_NO_GOLD : Lookups::NEEDS_NO_COST) + need.without + ".";
+    }
     std::string const set =
         need.funded >= need.copper ? std::string(Lookups::NEEDS_ALL_SET_ASIDE)
         : need.funded > 0 ? Lookups::NEEDS_PART_OPENS + UpkeepNeeds::Money(need.funded) + Lookups::NEEDS_PART_SET_ASIDE

@@ -47,6 +47,7 @@
 #include "RecipeIndex.h"
 #include "SearchBound.h"
 #include "SkillPathLive.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "UpkeepRules.h"
@@ -77,9 +78,7 @@ Gather::Gatherer GathererOf(Player* bot, Materials::Rates const& rates)
     Gather::Gatherer gatherer;
     for (uint16 const skill : {SKILL_HERBALISM, SKILL_MINING, SKILL_SKINNING})
         gatherer.skills.push_back({skill, bot->GetSkillValue(skill), bot->GetMaxSkillValue(skill)});
-    gatherer.rates = rates;
-    gatherer.rates.runSpeed = bot->GetSpeed(MOVE_RUN);
-    gatherer.server = sGatherNodeMgr.Rates();
+    Gather::SetRates(gatherer, rates, sGatherNodeMgr.Rates(), bot->GetSpeed(MOVE_RUN));
     return gatherer;
 }
 
@@ -239,9 +238,9 @@ std::pair<uint32, uint32> GatherLock(GameObject const* go)
     return {0, 0};
 }
 
-// A take's worth to the bot (EC.11): the node's or the hide's material and the skill point it can give; 0 for a
-// target of no herb, ore or hide yields
-double TakeWorth(PlayerbotAI* botAI, Player* bot, BotGoals const& goals, ObjectGuid guid)
+// What full bags weigh a take by (EC.11), in copper: the node's or the hide's material and the skill point it can give;
+// 0 for a target of no herb, ore or hide yields
+double TakeCopper(PlayerbotAI* botAI, Player* bot, BotGoals const& goals, ObjectGuid guid)
 {
     Gather::Gatherer const gatherer = GathererOf(bot, *goals.gatherRates);
     if (guid.IsGameObject())
@@ -254,13 +253,13 @@ double TakeWorth(PlayerbotAI* botAI, Player* bot, BotGoals const& goals, ObjectG
         node.skill = static_cast<uint16>(skill);
         node.required = required;
         node.yields = YieldsOf(sGatherNodeMgr.NodeYields(go->GetEntry()), goals.path.get());
-        return Gather::NodeWorth(node, gatherer);
+        return Gather::NodeCopper(node, gatherer);
     }
     Creature* creature = botAI->GetCreature(guid);
     if (!creature)
         return 0.0;
     uint16 hostiles = 0;
-    return Gather::HideWorth(HideOf(botAI, bot, goals, creature, hostiles), gatherer);
+    return Gather::HideCopper(HideOf(botAI, bot, goals, creature, hostiles), gatherer);
 }
 }  // namespace
 
@@ -288,9 +287,9 @@ bool HasRoom(PlayerbotAI* botAI, ObjectGuid guid)
     else if (Creature* creature = botAI->GetCreature(guid))
         yields = sGatherNodeMgr.HideYields(creature->GetCreatureTemplate()->SkinLootId);
     Gather::Room const room = RoomOf(botAI, goals, yields);
-    // the worth only where it decides: full bags that may push out
-    double const worth = room.pushOut.may ? TakeWorth(botAI, botAI->GetBot(), *goals, guid) : 0.0;
-    return Gather::TakeRoom(room, worth) != Gather::RoomFor::None;
+    // The copper only where it decides: full bags that may push out
+    double const copper = room.pushOut.may ? TakeCopper(botAI, botAI->GetBot(), *goals, guid) : 0.0;
+    return Gather::TakeRoom(room, copper) != Gather::RoomFor::None;
 }
 
 namespace
@@ -427,7 +426,7 @@ bool CountRefused(PlayerbotAI* botAI, BotGoals& goals, ObjectGuid guid, uint16 s
     std::size_t const line = Gather::PassLine(skill);
     bool const first = line < Gather::PASS_LINES && goals.passes.counted.lines[line].noRoomFree < 0;
     JudgeSeen(botAI, goals, guid, {false, Gather::PassCause::NoRoom, 0.0}, 0.0f, skill,
-              first ? bot->GetFreeInventorySpace() : 0);
+              first ? WorldTravel::FreeGeneralSlots(bot) : 0);
     return true;
 }
 
@@ -469,12 +468,11 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach, LootObject const* 
         if (!go)
             return true;
         // A node's skill comes with its lock requirement, which IsLootPossible sets (the stack's own check). The
-        // caller's object without a roll is what a new one would read in the same state, possible as it found (LG8)
-        bool const same = known && !known->Rolled();
-        LootObject loot = same ? *known : LootObject(bot, guid);
+        // caller's object is what a new one would read in the same state, possible as it found (LG8)
+        LootObject loot = known ? *known : LootObject(bot, guid);
         if (loot.IsEmpty())
             return true;
-        if (!same && !loot.IsLootPossible(bot, true))
+        if (!known && !loot.IsLootPossible(bot, true))
         {
             auto const [skill, required] = GatherLock(go);
             uint16 const held = skill ? bot->GetSkillValue(skill) : 0;
@@ -767,11 +765,15 @@ void RefreshLacks(Gather::WayKills& kills, Player* bot, BotGoals const& goals, R
     kills.entries.erase(std::unique(kills.entries.begin(), kills.entries.end()), kills.entries.end());
 }
 
-// Awareness takes the fight with this one creature now (the joiners, the bot's health and care): no wait
-bool FightTaken(PlayerbotAI* botAI, Creature const* creature)
+// Awareness's answer to the fight with this one creature now (the joiners, the bot's health and care): no wait.
+// AV8: `take`, by itself or by a pull (`pulls`), or `ask`, the pull not being looked for yet
+AwarenessRules::PickAct FightPick(PlayerbotAI* botAI, Creature const* creature, bool* pulls = nullptr)
 {
     Awareness::TargetOffer const offer{creature->GetGUID().GetRawValue(), 0};
-    return Awareness::PickTarget(botAI, &offer, 1, false).answer.act == AwarenessRules::PickAct::Take;
+    AwarenessRules::PickAnswer const answer = Awareness::PickTarget(botAI, &offer, 1, false).answer;
+    if (pulls)
+        *pulls = answer.act == AwarenessRules::PickAct::Take && answer.answers[0].pull;
+    return answer.act;
 }
 
 bool OthersFight(Player* bot, Creature const* creature)
@@ -922,7 +924,7 @@ void LookForKill(PlayerbotAI* botAI)
     }
     if (!bot->IsWithinLOSInMap(creatures[pick]))
         return probe("no line of sight");
-    if (!FightTaken(botAI, creatures[pick]))
+    if (FightPick(botAI, creatures[pick]) != AwarenessRules::PickAct::Take)
         return probe("awareness refuses");
 
     // The material of the pick: the one its kill is worth the most for
@@ -980,9 +982,17 @@ Gather::WayStep NextWayStep(PlayerbotAI* botAI, Creature*& creature)
     uint32 const now = getMSTime();
     Gather::WayAnswer answer = Gather::Next(kills.hold, facts, now);
     // The fight is asked once more as it begins: others may have come near since the pick
-    if (answer.step == Gather::WayStep::Attack &&
-        (!AttackersValue::IsPossibleTarget(creature, bot) || !FightTaken(botAI, creature)))
-        answer = {Gather::WayStep::End, Gather::WayEnd::Crowded, false};
+    // While a pull is carried out the creature was taken (AttackWayTarget)
+    kills.pulls = kills.asks = false;
+    if (answer.step == Gather::WayStep::Attack && !Steering::Pulls(botAI))
+    {
+        AwarenessRules::PickAct const act = AttackersValue::IsPossibleTarget(creature, bot)
+                                                ? FightPick(botAI, creature, &kills.pulls)
+                                                : AwarenessRules::PickAct::Crowded;
+        kills.asks = act == AwarenessRules::PickAct::Ask;
+        if (act != AwarenessRules::PickAct::Take && !kills.asks)
+            answer = {Gather::WayStep::End, Gather::WayEnd::Crowded, false};
+    }
     if (botAI->testConstraints && facts.exists && !facts.alive &&
         (answer.killed || answer.end == Gather::WayEnd::Taken))
         LOG_INFO("playerbots", "[Probe] {} way kill dead {}: mine {}, loot right {}", bot->GetName(), kills.hold.entry,
@@ -1021,6 +1031,12 @@ bool AttackWayTarget(PlayerbotAI* botAI)
         return false;
     // The attack can run other actions: keep the state alive over the call
     std::shared_ptr<Gather::WayKills> const kills = botAI->planner.goals->wayKills;
+    // Awareness-supervised AV8: one to draw out of its group is pulled, never attacked plainly; while the pull is still
+    // looked for the bot holds
+    if (Steering::Pulls(botAI) || kills->asks)
+        return true;
+    if (kills->pulls)
+        return Steering::BeginPull(botAI, kills->hold.target);
     kills->hold.attacking = true;
     bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
     kills->hold.attacking = false;

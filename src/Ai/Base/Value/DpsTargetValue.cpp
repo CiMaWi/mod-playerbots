@@ -6,238 +6,37 @@
 
 #include "DpsTargetValue.h"
 
-#include "EstimatedLifetimeValue.h"
+#include <vector>
+
+#include "CreatureTargets.h"
 #include "PlayerTargetPick.h"
-#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "Strategy.h"
 
-class FindMaxThreatGapTargetStrategy : public FindTargetStrategy
+namespace
+{
+// The living attackers but the one marked for control
+class CollectCreaturesStrategy : public FindTargetStrategy
 {
 public:
-    FindMaxThreatGapTargetStrategy(PlayerbotAI* botAI) : FindTargetStrategy(botAI), minThreat(0) {}
-
-    void CheckAttacker(Unit* attacker, ThreatManager* threatMgr) override
+    CollectCreaturesStrategy(PlayerbotAI* botAI) : FindTargetStrategy(botAI)
     {
-        if (!attacker->IsAlive())
-            return;
-
-        if (foundHighPriority)
-            return;
-
-        if (IsHighPriority(attacker))
-        {
-            result = attacker;
-            foundHighPriority = true;
-            return;
-        }
-        if (!result || CalcThreatGap(attacker, threatMgr) > CalcThreatGap(result, &result->GetThreatMgr()))
-            result = attacker;
+        if (Group const* group = botAI->GetBot()->GetGroup())
+            moon = group->GetTargetIcon(4);
     }
-    float CalcThreatGap(Unit* attacker, ThreatManager* threatMgr)
-    {
-        Unit* victim = attacker->GetVictim();
-        return threatMgr->GetThreat(victim) - threatMgr->GetThreat(attacker);
-    }
-
-protected:
-    float minThreat;
-};
-
-// caster
-class CasterFindTargetSmartStrategy : public FindTargetStrategy
-{
-public:
-    CasterFindTargetSmartStrategy(PlayerbotAI* botAI) : FindTargetStrategy(botAI) { result = nullptr; }
 
     void CheckAttacker(Unit* attacker, ThreatManager* /*threatMgr*/) override
     {
-        if (Group* group = botAI->GetBot()->GetGroup())
-        {
-            ObjectGuid guid = group->GetTargetIcon(4);
-            if (guid && attacker->GetGUID() == guid)
-                return;
-        }
-        if (!attacker->IsAlive())
-            return;
-
-        if (foundHighPriority)
-            return;
-
-        if (IsHighPriority(attacker))
-        {
-            result = attacker;
-            foundHighPriority = true;
-            return;
-        }
-        // Unit* victim = attacker->GetVictim();
-        if (!result || IsBetter(attacker, result))
-            result = attacker;
+        if (attacker->IsAlive() && (!moon || attacker->GetGUID() != moon))
+            creatures.push_back(attacker);
     }
-    bool IsBetter(Unit* new_unit, Unit* old_unit)
-    {
-        float new_time = EstimatedLifeSeconds(botAI, new_unit);
-        float old_time = EstimatedLifeSeconds(botAI, old_unit);
-        // [5-30] > (5-0] > (20-inf)
-        int new_level = GetIntervalLevel(new_unit);
-        int old_level = GetIntervalLevel(old_unit);
-        if (new_level != old_level)
-            return new_level > old_level;
 
-        int32_t level = new_level;
-        if (level % 10 == 2 || level % 10 == 0)
-            return new_time < old_time;
-        // dont switch targets when all of them with low health
-        Unit* currentTarget = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
-        if (currentTarget == new_unit)
-            return true;
+    std::vector<Unit*> creatures;
 
-        if (currentTarget == old_unit)
-            return false;
-
-        return new_time > old_time;
-    }
-    int32_t GetIntervalLevel(Unit* unit)
-    {
-        float time = EstimatedLifeSeconds(botAI, unit);
-        float dis = unit->GetDistance(botAI->GetBot());
-        float attackRange = PlayerbotAI::IsRanged(botAI->GetBot()) ? sPlayerbotAIConfig.SpellDistance
-                                                                   : sPlayerbotAIConfig.MeleeDistance;
-        attackRange += 5.0f;
-        int level = dis < attackRange ? 10 : 0;
-        if (time >= 5 && time <= 30)
-            return level + 2;
-
-        if (time > 30)
-            return level;
-
-        return level + 1;
-    }
+private:
+    ObjectGuid moon;
 };
-
-// General
-class GeneralFindTargetSmartStrategy : public FindTargetStrategy
-{
-public:
-    GeneralFindTargetSmartStrategy(PlayerbotAI* botAI) : FindTargetStrategy(botAI) {}
-
-    void CheckAttacker(Unit* attacker, ThreatManager*) override
-    {
-        if (Group* group = botAI->GetBot()->GetGroup())
-        {
-            ObjectGuid guid = group->GetTargetIcon(4);
-            if (guid && attacker->GetGUID() == guid)
-                return;
-        }
-        if (!attacker->IsAlive())
-            return;
-
-        if (foundHighPriority)
-            return;
-
-        if (IsHighPriority(attacker))
-        {
-            result = attacker;
-            foundHighPriority = true;
-            return;
-        }
-        // Unit* victim = attacker->GetVictim();
-        if (!result || IsBetter(attacker, result))
-            result = attacker;
-    }
-    bool IsBetter(Unit* new_unit, Unit* old_unit)
-    {
-        float new_time = EstimatedLifeSeconds(botAI, new_unit);
-        float old_time = EstimatedLifeSeconds(botAI, old_unit);
-        int new_level = GetIntervalLevel(new_unit);
-        int old_level = GetIntervalLevel(old_unit);
-        if (new_level != old_level)
-        {
-            return new_level > old_level;
-        }
-        // attack enemy in range and with lowest health
-        int level = new_level;
-        if (level == 10)
-            return new_time < old_time;
-
-        // all targets are far away, choose the closest one
-        return botAI->GetBot()->GetDistance(new_unit) < botAI->GetBot()->GetDistance(old_unit);
-    }
-    int32_t GetIntervalLevel(Unit* unit)
-    {
-        float dis = unit->GetDistance(botAI->GetBot());
-        float attackRange = PlayerbotAI::IsRanged(botAI->GetBot()) ? sPlayerbotAIConfig.SpellDistance
-                                                                   : sPlayerbotAIConfig.MeleeDistance;
-        attackRange += 5.0f;
-        int level = dis < attackRange ? 10 : 0;
-        return level;
-    }
-};
-
-// combo
-class ComboFindTargetSmartStrategy : public FindTargetStrategy
-{
-public:
-    ComboFindTargetSmartStrategy(PlayerbotAI* botAI) : FindTargetStrategy(botAI) {}
-
-    void CheckAttacker(Unit* attacker, ThreatManager*) override
-    {
-        if (Group* group = botAI->GetBot()->GetGroup())
-        {
-            ObjectGuid guid = group->GetTargetIcon(4);
-            if (guid && attacker->GetGUID() == guid)
-                return;
-        }
-        if (!attacker->IsAlive())
-            return;
-
-        if (foundHighPriority)
-            return;
-
-        if (IsHighPriority(attacker))
-        {
-            result = attacker;
-            foundHighPriority = true;
-            return;
-        }
-        // Unit* victim = attacker->GetVictim();
-        if (!result || IsBetter(attacker, result))
-            result = attacker;
-    }
-    bool IsBetter(Unit* new_unit, Unit* old_unit)
-    {
-        float new_time = EstimatedLifeSeconds(botAI, new_unit);
-        float old_time = EstimatedLifeSeconds(botAI, old_unit);
-        // [5-20] > (5-0] > (20-inf)
-        int new_level = GetIntervalLevel(new_unit);
-        int old_level = GetIntervalLevel(old_unit);
-        if (new_level != old_level)
-            return new_level > old_level;
-
-        // attack enemy in range and with lowest health
-        int level = new_level;
-        Player* bot = botAI->GetBot();
-        if (level == 10)
-        {
-            Unit* combo_unit = bot->GetComboTarget();
-            if (new_unit == combo_unit)
-                return true;
-
-            return new_time < old_time;
-        }
-        // all targets are far away, choose the closest one
-        return bot->GetDistance(new_unit) < bot->GetDistance(old_unit);
-    }
-    int32_t GetIntervalLevel(Unit* unit)
-    {
-        float dis = unit->GetDistance(botAI->GetBot());
-        float attackRange = PlayerbotAI::IsRanged(botAI->GetBot()) ? sPlayerbotAIConfig.SpellDistance
-                                                                   : sPlayerbotAIConfig.MeleeDistance;
-        attackRange += 5.0f;
-        int level = dis < attackRange ? 10 : 0;
-        return level;
-    }
-};
+}  // namespace
 
 Unit* DpsTargetValue::Calculate()
 {
@@ -251,23 +50,9 @@ Unit* DpsTargetValue::Calculate()
     if (rti && exclusions.find(rti->GetGUID()) == exclusions.end())
         return rti;
 
-    if (botAI->GetNearGroupMemberCount() > 3)
-    {
-        if (PlayerbotAI::IsCaster(bot))
-        {
-            // Caster find target strategy avoids casting spells on enemies
-            // with too low health to ensure the effectiveness of casting
-            CasterFindTargetSmartStrategy strategy(botAI);
-            return TargetValue::FindTarget(&strategy, exclusions);
-        }
-        else if (PlayerbotAI::IsCombo(bot))
-        {
-            ComboFindTargetSmartStrategy strategy(botAI);
-            return TargetValue::FindTarget(&strategy, exclusions);
-        }
-    }
-    GeneralFindTargetSmartStrategy strategy(botAI);
-    return TargetValue::FindTarget(&strategy, exclusions);
+    CollectCreaturesStrategy strategy(botAI);
+    TargetValue::FindTarget(&strategy, exclusions);
+    return PickCreatureTarget(botAI, strategy.creatures);
 }
 
 class FindMaxHpTargetStrategy : public FindTargetStrategy

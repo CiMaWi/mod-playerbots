@@ -101,6 +101,44 @@ void TestServes()
         Check(Serves(tool, still), tool.spell);
     }
 }
+
+void TestSpedUp()
+{
+    Check(!SpedUp(false, 1.30f, 0), "a talent's rate is no dash");
+    Check(SpedUp(false, 1.70f, 70), "a dash is");
+    Check(!SpedUp(false, 0.85f, 70), "a dash that a slow eats up is not");
+    Check(SpedUp(true, 1.0f, 0), "a faster form or a mount is, slowed too");
+
+    Runner cat = On(DRUID);
+    cat.cat = true;
+    cat.faster = SpedUp(false, 1.30f, 0);
+    Check(First(cat) == "dash", "a swift cat dashes");
+    cat.faster = SpedUp(false, 1.95f, 50);
+    Check(First(cat) == "none", "a dashing cat runs on");
+}
+
+// The leave check counts on a tool exactly when some moment of the run would press it
+void TestOneRule()
+{
+    for (Tool const& tool : TOOLS)
+        for (int mix = 0; mix < 8; ++mix)
+        {
+            Runner runner = On(tool.playerClass);
+            runner.cat = mix & 1;
+            runner.underSky = mix & 2;
+            runner.faster = mix & 4;
+            bool fits = false;
+            for (int moment = 0; moment < 4; ++moment)
+                for (float const yards : {0.0f, 30.0f, 100.0f})
+                {
+                    runner.moves = moment & 1;
+                    runner.slowed = moment & 2;
+                    runner.yards = yards;
+                    fits = fits || Fits(tool, runner);
+                }
+            Check(Serves(tool, runner) == fits, tool.spell);
+        }
+}
 }  // namespace
 
 int main()
@@ -108,6 +146,8 @@ int main()
     TestClasses();
     TestDistance();
     TestServes();
+    TestSpedUp();
+    TestOneRule();
     std::printf("flight-tool-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

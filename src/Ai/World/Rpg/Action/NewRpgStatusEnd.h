@@ -13,6 +13,7 @@
 
 #include "NewRpgInfo.h"
 #include "StatusEndRules.h"
+#include "WorldLogFormat.h"
 
 class PlayerbotAI;
 
@@ -51,10 +52,16 @@ void GhostRevived(PlayerbotAI* botAI);
 // The held trip ended by itself (the follower's arrival or failure). Travel's status ends with it (End); any other
 // holder's status goes on: the trip's end rows are written and its end waits for the holder (TakeTripEnd)
 void TripEnded(PlayerbotAI* botAI, StatusEnd::Outcome outcome, StatusEnd::Note note = {});
+// What the trip's start row says of its first stop (PW10): its area, and for an errand trip the stop's creature (the
+// one that takes a quest, else its vendor, else its trainer) and the quest handed in there. The watch words them
+// ("Going to {who} in {place} to hand in {quest}"); old readers ignore the alternatives
+WorldLogFormat::Alternatives StartStop(PlayerbotAI* botAI, WorldPosition const& dest, uint32 legs);
 // A trip's goal word (its start row's reason): inn, order for travel's own status, else the status that holds it
 char const* TripGoal(PlayerbotAI* botAI, bool inn);
 // The unread end of the trip the bot's status held, once: its outcome and bare cause word (arrived, no_route, ...)
 std::optional<StatusEnd::TripEnd> TakeTripEnd(PlayerbotAI* botAI);
+// True once where that end is `way_blocked` (a quest order's walk by trip found no way round); any other end stays
+bool TakeTripBlocked(PlayerbotAI* botAI);
 // The unread end of the follow code's trip, once (pathing PA170b: a trip whose route was not found begins the wait)
 std::optional<StatusEnd::TripEnd> TakeFollowTripEnd(PlayerbotAI* botAI);
 // The unread end of the ghost's trip, once

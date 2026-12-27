@@ -17,6 +17,7 @@
 #include "AiObjectContext.h"
 #include "AssemblyMgr.h"
 #include "BotKind.h"
+#include "BotMotion.h"
 #include "Chat.h"
 #include "ChatCommandTags.h"
 #include "CommandShared.h"
@@ -101,6 +102,7 @@ public:
             {"creditcost", HandleRouteCreditCostCommand, SEC_GAMEMASTER, Console::Yes},
             {"field", HandleRouteFieldCommand, SEC_GAMEMASTER, Console::Yes},
             {"remember", HandleRouteRememberCommand, SEC_GAMEMASTER, Console::Yes},
+            {"forget", HandleRouteForgetCommand, SEC_GAMEMASTER, Console::Yes},
             {"way", HandleRouteWayCommand, SEC_GAMEMASTER, Console::Yes},
             {"start", HandleRouteStartCommand, SEC_GAMEMASTER, Console::Yes},
             {"flush", HandleRouteFlushCommand, SEC_GAMEMASTER, Console::Yes},
@@ -206,10 +208,17 @@ public:
                 "Usage: .playerbots route move <bot> walk|jump <x,y,z,map>, a point on the bot's map");
             return false;
         }
+        BotMotionRules::Order order;
+        order.owner = BotMotionRules::Owner::Test;
+        order.place = {dest->x, dest->y, dest->z};
         if (kind == "jump")
+        {
+            order.word = BotMotionRules::Word::Jump;
             bot->GetMotionMaster()->MoveJump(dest->x, dest->y, dest->z, ROUTE_MOVE_JUMP_SPEED, ROUTE_MOVE_JUMP_RISE);
+        }
         else
             bot->GetMotionMaster()->MovePoint(0, dest->x, dest->y, dest->z);
+        BotMotion::NoteLaunch(botAI, *bot, order, "route move");
         handler->PSendSysMessage("ROUTE move: {} {} to ({:.1f}, {:.1f}, {:.1f})", target.GetName(), kind, dest->x,
                                  dest->y, dest->z);
         return true;
@@ -838,8 +847,9 @@ public:
         return true;
     }
 
-    // `playerbots route quest <bot> <id>` (tests): starts the executor's DoQuest for a quest in the bot's log, as
-    // the chat command does; the world-log rows are Status order 5 0, then QuestReady when its objectives are met
+    // `playerbots route quest <bot> <id>` (tests): the bot does this quest of its log alone, as the chat command
+    // `rpg do quest` orders it, a held planner too, and also a quest listed as impossible (CN.79: the way a case shows
+    // that a quest may leave the list); its first order comes with the plan asked here
     static bool HandleRouteQuestCommand(ChatHandler* handler, PlayerIdentifier target, uint32 questId)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
@@ -893,8 +903,8 @@ public:
     }
 
     // `playerbots route remember <bot> <node> dry|danger|unreached|empty` (tests, questing-3 QT25b): the bot's planner
-    // remembers that travel-graph node as a failed route order's, with that cause, for `Planner.BlockMinutes` or until
-    // its quest log changes, and writes the GoalStalled row that order's own end writes (Planner::RememberNode).
+    // remembers that travel-graph node as a failed route order's, with that cause, in the book of failures
+    // (FailureBook.h), and writes the GoalStalled row that order's own end writes (Planner::RememberNode).
     // `empty` (QT30): as seen empty now, which keeps the bot from nothing and writes no row: its route prices the node
     // by what has respawned since. A
     // release forgets every memory: post it after `route release` (posted before the bot's update, both are one order
@@ -916,6 +926,21 @@ public:
         order.postedMs = getMSTime();
         TravelOrders::Post(botAI, std::move(order));
         handler->PSendSysMessage("ROUTE remember: {} node {} {} ordered", target.GetName(), node, cause);
+        return true;
+    }
+
+    // `playerbots route forget <bot>` (tests): the bot forgets what failed, the planner's book and travel's record
+    // (Planner::ForgetFailures); a typed reset keeps both. The log line is [Route] <bot> forget: applied
+    static bool HandleRouteForgetCommand(ChatHandler* handler, PlayerIdentifier target)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        TravelOrder order;
+        order.forget = true;
+        order.postedMs = getMSTime();
+        TravelOrders::Post(botAI, std::move(order));
+        handler->PSendSysMessage("ROUTE forget: {} ordered", target.GetName());
         return true;
     }
 

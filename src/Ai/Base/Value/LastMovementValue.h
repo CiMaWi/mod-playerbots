@@ -7,22 +7,14 @@
 #ifndef PLAYERBOTS_LASTMOVEMENTVALUE_H
 #define PLAYERBOTS_LASTMOVEMENTVALUE_H
 
+#include "BotMotionHold.h"
+#include "MovementPriority.h"
 #include "ObjectGuid.h"
 #include "Value.h"
 #include "WorldPosition.h"
 
 class PlayerbotAI;
 class Unit;
-
-// High priority movement can override the previous low priority one
-enum class MovementPriority
-{
-    MOVEMENT_IDLE,
-    MOVEMENT_WANDER,
-    MOVEMENT_NORMAL,
-    MOVEMENT_COMBAT,
-    MOVEMENT_FORCED
-};
 
 class LastMovement
 {
@@ -45,7 +37,14 @@ public:
     void clear();
 
     void Set(Unit* follow);
-    void Set(uint32 mapId, float x, float y, float z, float ori, float delayTime, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
+    // A move that was ordered. `holdMs`: how long moves of its priority or a lower one wait, for a move that the door
+    // does not record (BotMotion.h); a recorded walk keeps them waiting by itself (`walk`)
+    void Set(uint32 mapId, float x, float y, float z, float ori, float holdMs,
+             MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
+    // A wait: the bot orders no move of this priority or a lower one for `ms`. A walk under way goes on
+    void Wait(WorldPosition const& here, uint32 ms, MovementPriority priority);
+    // Nothing keeps the next move waiting any more: no hold, and not the walk under way
+    void Release();
 
     void setShort(WorldPosition point);
 
@@ -58,9 +57,11 @@ public:
     float lastMoveToY;
     float lastMoveToZ;
     float lastMoveToOri;
-    float lastdelayTime;
     WorldPosition lastMoveShort;
     uint32 msTime;
+    BotMotionRules::Hold hold;
+    // The launch in the door's record (MoveRecord::launch) whose walk keeps others waiting, 0: none
+    uint32 walk;
     MovementPriority priority;
     time_t nextTeleport;
 };

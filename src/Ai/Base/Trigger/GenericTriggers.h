@@ -8,6 +8,7 @@
 #define PLAYERBOTS_GENERICTRIGGERS_H
 
 #include "HealthTriggers.h"
+#include "LifeRules.h"
 #include "Player.h"
 #include "RangeTriggers.h"
 #include "Trigger.h"
@@ -337,15 +338,6 @@ private:
     std::string nameCache;
 };
 
-class ProtectPartyMemberTrigger : public Trigger
-{
-public:
-    ProtectPartyMemberTrigger(PlayerbotAI* botAI) : Trigger(botAI, "protect party member") {}
-
-    std::string const GetTargetName() override { return "party member to protect"; }
-    bool IsActive() override;
-};
-
 class NoAttackersTrigger : public Trigger
 {
 public:
@@ -382,7 +374,7 @@ class DebuffTrigger : public BuffTrigger
 {
 public:
     DebuffTrigger(PlayerbotAI* botAI, std::string const spell, int32 checkInterval = 1, bool checkIsOwner = false,
-                  float needLifeTime = 8.0f, uint32 beforeDuration = 0)
+                  float needLifeTime = LifeRules::LASTING_SPELL_SECONDS, uint32 beforeDuration = 0)
         : BuffTrigger(botAI, spell, checkInterval, checkIsOwner, false, beforeDuration), needLifeTime(needLifeTime) {}
 
     std::string const GetTargetName() override { return "current target"; }
@@ -405,7 +397,7 @@ class DebuffOnAttackerTrigger : public DebuffTrigger
 {
 public:
     DebuffOnAttackerTrigger(PlayerbotAI* botAI, std::string const spell, bool checkIsOwner = true,
-                            float needLifeTime = 8.0f)
+                            float needLifeTime = LifeRules::LASTING_SPELL_SECONDS)
         : DebuffTrigger(botAI, spell, 1, checkIsOwner, needLifeTime) {}
 
     Value<Unit*>* GetTargetValue() override;
@@ -591,6 +583,35 @@ public:
     virtual bool IsActive() override;
 };
 
+// awareness-5 AX7d2 (HoldFirstRules.h): the promised hold is still to come, and the bot stands where it can cast it
+class HoldFirstTrigger : public Trigger
+{
+public:
+    HoldFirstTrigger(PlayerbotAI* botAI) : Trigger(botAI, "hold first") {}
+
+    bool IsActive() override;
+};
+
+// ... or it has to walk there first
+class HoldOutOfReachTrigger : public Trigger
+{
+public:
+    HoldOutOfReachTrigger(PlayerbotAI* botAI) : Trigger(botAI, "hold out of reach") {}
+
+    bool IsActive() override;
+};
+
+// AX.4: the current target's fight did not begin (PlayerbotAI::ChosenNotBegun): the bot walks up and strikes
+class ChosenNotBegunTrigger : public Trigger
+{
+public:
+    static constexpr char const* NAME = "chosen not begun";
+
+    ChosenNotBegunTrigger(PlayerbotAI* botAI) : Trigger(botAI, NAME) {}
+
+    bool IsActive() override;
+};
+
 // CF.307 (3): the pet's autocast rule's inputs (PetRules::Inputs) differ from the ones last applied
 class PetAutocastTrigger : public Trigger
 {
@@ -701,6 +722,14 @@ class IsNotBehindTargetTrigger : public Trigger
 {
 public:
     IsNotBehindTargetTrigger(PlayerbotAI* botAI) : Trigger(botAI, "is not behind target") {}
+
+    bool IsActive() override;
+};
+
+class CanGoBehindTargetTrigger : public Trigger
+{
+public:
+    CanGoBehindTargetTrigger(PlayerbotAI* botAI) : Trigger(botAI, "can go behind target") {}
 
     bool IsActive() override;
 };

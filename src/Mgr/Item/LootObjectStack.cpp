@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <set>
 
 #include "BotKind.h"
 #include "BotTravel.h"
@@ -16,6 +17,7 @@
 #include "GatherRules.h"
 #include "InventorySlots.h"
 #include "LootMgr.h"
+#include "LootTableRules.h"
 #include "Map.h"
 #include "MoveToLootRules.h"
 #include "NewRpgInfo.h"
@@ -24,6 +26,7 @@
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "PvpCover.h"
+#include "RpgMemos.h"
 #include "Spell.h"
 #include "Steering.h"
 #include "Timer.h"
@@ -42,6 +45,33 @@ bool IsGatheringSkill(uint32 skillId)
 {
     return skillId == SKILL_SKINNING || skillId == SKILL_HERBALISM || skillId == SKILL_MINING ||
            skillId == SKILL_ENGINEERING;
+}
+
+// Whether the gameobject loot table, its reference tables included, can give an item that is no quest item. False
+// for a loot id without a template
+bool CanGiveOrdinaryItem(uint32 lootId)
+{
+    static LootTableRules::OrdinaryFlags flags;
+    return flags.Get(lootId,
+                     [lootId]
+                     {
+                         LootTemplate const* lootTemplate = LootTemplates_Gameobject.GetLootFor(lootId);
+                         if (!lootTemplate)
+                             return false;
+
+                         std::set<uint32> itemIds;
+                         lootTemplate->CollectItemIds(itemIds);
+                         return LootTableRules::HasOrdinaryItem(
+                             itemIds,
+                             [](uint32 itemId) -> std::optional<uint32>
+                             {
+                                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
+                                 if (!proto)
+                                     return std::nullopt;
+                                 return proto->Class;
+                             },
+                             ITEM_CLASS_QUEST);
+                     });
 }
 
 // The statuses of a bot at work in a place, where the chest rule runs (QT41): a quest, a grind (its walk there and its
@@ -67,6 +97,17 @@ bool NoFailure(std::string_view reason)
 {
     return reason == "combat" || reason == "death" || reason == "owner" || reason == "clear";
 }
+
+// Same map as the bot, so its loot may be read here (dungeons-4 WJ7b)
+LootInteraction::CorpseLook LookAt(Player const* bot, Creature const* corpse)
+{
+    auto const rolled = [](LootItem const& item) { return item.is_blocked && !item.is_looted; };
+    Loot const& loot = corpse->loot;
+    return {.Death = corpse->GetRespawnTime(),
+            .Waits = (loot.roundRobinPlayer && loot.roundRobinPlayer != bot->GetGUID()) ||
+                     std::ranges::any_of(loot.items, rolled) || std::ranges::any_of(loot.quest_items, rolled),
+            .Skinnable = corpse->HasUnitFlag(UNIT_FLAG_SKINNABLE)};
+}
 }  // namespace
 
 LootTarget::LootTarget(ObjectGuid guid) : guid(guid), asOfTime(GetEpochTime().count()) {}
@@ -84,12 +125,12 @@ void LootTarget::Defer()
         Acore::Time::SteadyNow() + std::min(LOOT_RETRY_MIN_DELAY * (1u << (_retryCount - 1)), LOOT_RETRY_MAX_DELAY);
 }
 
-void LootTargetList::shrink(time_t fromTime, uint32 stay)
+void LootTargetList::shrink(time_t fromTime)
 {
     for (std::set<LootTarget>::iterator i = begin(); i != end();)
     {
         // A marked target stays until its object is gone (GetNearest), or a re-add would open it again
-        if (i->asOfTime <= fromTime && i->IsReady() && !i->left.Holds(stay))
+        if (i->asOfTime <= fromTime && i->IsReady() && !i->left.Left)
             erase(i++);
         else
             ++i;
@@ -115,7 +156,6 @@ void LootObject::Refresh(Player* bot, ObjectGuid lootGUID)
     _lockRequirementCount = 0;
     _lockType = 0;
     _hasUnsupportedLockRequirement = false;
-    _rolled = false;
     guid.Clear();
 
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
@@ -189,58 +229,10 @@ void LootObject::Refresh(Player* bot, ObjectGuid lootGUID)
         if (lootEntry == 0)
             return;
 
-        // Check the main loot template. The roll can only clear onlyHasQuestItems, which decides nothing once a quest
-        // item is needed, the object lists none, or one listed is no quest item: then it is not rolled (LG8)
-        LootTemplate const* lootTemplate = !neededQuestItem && hasAnyQuestItems && onlyHasQuestItems
-                                               ? LootTemplates_Gameobject.GetLootFor(lootEntry)
-                                               : nullptr;
-        if (lootTemplate)
-        {
-            _rolled = true;
-            Loot loot;
-            lootTemplate->Process(loot, LootTemplates_Gameobject, 1, bot);
-
-            for (LootItem const& item : loot.items)
-            {
-                uint32 itemId = item.itemid;
-                if (!itemId)
-                    continue;
-
-                ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
-                if (!proto)
-                    continue;
-
-                if (proto->Class != ITEM_CLASS_QUEST)
-                {
-                    onlyHasQuestItems = false;
-                    break;
-                }
-
-                // If this item references another loot table, process it
-                if (LootTemplate const* refLootTemplate = LootTemplates_Reference.GetLootFor(itemId))
-                {
-                    Loot refLoot;
-                    refLootTemplate->Process(refLoot, LootTemplates_Reference, 1, bot);
-
-                    for (LootItem const& refItem : refLoot.items)
-                    {
-                        uint32 refItemId = refItem.itemid;
-                        if (!refItemId)
-                            continue;
-
-                        ItemTemplate const* refProto = sObjectMgr->GetItemTemplate(refItemId);
-                        if (!refProto)
-                            continue;
-
-                        if (refProto->Class != ITEM_CLASS_QUEST)
-                        {
-                            onlyHasQuestItems = false;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+        // The loot table decides what the quest item list leaves open: nothing once a quest item is needed, the object
+        // lists none, or one listed is no quest item (mod-playerbots PR #3158, head 9711994978c8)
+        if (!neededQuestItem && hasAnyQuestItems && onlyHasQuestItems)
+            onlyHasQuestItems = !CanGiveOrdinaryItem(lootEntry);
 
         // If gameobject has only quest items that bot doesn’t need, skip it.
         if (!neededQuestItem && hasAnyQuestItems && onlyHasQuestItems)
@@ -399,8 +391,8 @@ bool LootObject::IsLootPossible(Player* bot, bool refreshed)
     if (IsEmpty() || !bot)
         return false;
 
-    // A refresh of the same state without a roll sets every member as it stands (LG8)
-    WorldObject* worldObj = refreshed && !_rolled ? FindWorldObject(bot) : GetWorldObject(bot);
+    // A refresh of the same state sets every member as it stands (LG8)
+    WorldObject* worldObj = refreshed ? FindWorldObject(bot) : GetWorldObject(bot);
     if (!worldObj)
         return false;
 
@@ -496,8 +488,17 @@ bool LootObjectStack::AddKill(ObjectGuid guid)
 {
     bool const instance = bot->GetMap()->Instanceable();
     bool const added = Add(guid, MoveToLootRules::KillReach(BotKind::KeepsPossessions(bot), instance));
-    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
-        botAI->GetAiObjectContext()->GetValue<LootObject>("nearest loot")->Reset();
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    if (!botAI)
+        return added;
+
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    context->GetValue<LootObject>("nearest loot")->Reset();
+    // The walk to a chest or a node keeps its target while it runs: the kill comes before it (planner PX.14)
+    ObjectGuid const target = context->GetValue<LootObject>("loot target")->Get().guid;
+    if (target && !HasInteraction() && !MoveToLootRules::OwnKill(target.IsCreature(), Reach(target)) &&
+        MoveToLootRules::OwnKill(guid.IsCreature(), Reach(guid)))
+        ClearSelection(target);
     return added;
 }
 
@@ -525,11 +526,20 @@ bool LootObjectStack::Add(ObjectGuid guid, float reach)
     }
 
     if (availableLoot.size() >= MAX_LOOT_OBJECT_COUNT)
-        availableLoot.shrink(GetEpochTime().count() - 30, StatusStay());
+        availableLoot.shrink(GetEpochTime().count() - 30);
     // A marked target stays here too (shrink): evicted, a later scan would open it and count its worth again
     if (availableLoot.size() >= MAX_LOOT_OBJECT_COUNT)
-        std::erase_if(availableLoot, [stay = StatusStay()](LootTarget const& target)
-                      { return target.IsReady() && !target.left.Holds(stay); });
+        std::erase_if(availableLoot, [](LootTarget const& target) { return target.IsReady() && !target.left.Left; });
+    // Empty marks last until their object goes (PQ16), so a full list gives up the one seen longest ago
+    if (availableLoot.size() >= MAX_LOOT_OBJECT_COUNT)
+    {
+        LootTargetList::iterator oldest = availableLoot.end();
+        for (LootTargetList::iterator i = availableLoot.begin(); i != availableLoot.end(); ++i)
+            if (i->left.Empty && (oldest == availableLoot.end() || i->asOfTime < oldest->asOfTime))
+                oldest = i;
+        if (oldest != availableLoot.end())
+            availableLoot.erase(oldest);
+    }
     if (availableLoot.size() >= MAX_LOOT_OBJECT_COUNT)
         return false;
 
@@ -543,6 +553,13 @@ void LootObjectStack::Remove(ObjectGuid guid)
     LootTargetList::iterator i = availableLoot.find(guid);
     if (i != availableLoot.end())
         availableLoot.erase(i);
+}
+
+void LootObjectStack::ForgetEmpty(ObjectGuid guid)
+{
+    LootTargetList::iterator itr = availableLoot.find(guid);
+    if (itr != availableLoot.end() && itr->left.Empty)
+        availableLoot.erase(itr);
 }
 
 void LootObjectStack::Clear()
@@ -621,19 +638,13 @@ bool LootObjectStack::LootOpened(ObjectGuid guid)
 }
 
 void LootObjectStack::CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored, bool leftForRoom, bool keepsEmpty,
-                                       bool nothing)
+                                       bool nothing, bool refused, bool again, bool rolling)
 {
     LootInteraction::CompleteResponse(
         _interaction, guid.GetRawValue(), gold, stored, guid.IsGameObject() || keepsEmpty, leftForRoom, nothing,
-        getMSTime(), LootInteraction::HoldMs(urand(0, LootInteraction::HoldSpreadMs), stored),
-        [&] { DeferLoot(guid, "open"); }, [&] { LeaveLoot(guid, stored); }, [&] { LeaveEmptyLoot(guid); },
+        refused, again, getMSTime(), LootInteraction::HoldMs(urand(0, LootInteraction::HoldSpreadMs), stored),
+        [&] { DeferLoot(guid, "open"); }, [&] { LeaveLoot(guid, stored); }, [&] { LeaveEmptyLoot(guid, rolling); },
         [&] { Remove(guid); }, [&] { QueueLootRelease(bot, guid); });
-}
-
-uint32 LootObjectStack::StatusStay() const
-{
-    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
-    return botAI ? botAI->rpgInfo.startT : 0;
 }
 
 bool LootObjectStack::AcceptUnsolicitedLoot(ObjectGuid guid)
@@ -789,7 +800,7 @@ void LootObjectStack::LeaveLoot(ObjectGuid guid, uint32 stored)
     availableLoot.insert(target);
 }
 
-void LootObjectStack::LeaveEmptyLoot(ObjectGuid guid)
+void LootObjectStack::LeaveEmptyLoot(ObjectGuid guid, bool rolling)
 {
     LootTarget target(guid);
     LootTargetList::iterator itr = availableLoot.find(guid);
@@ -800,7 +811,17 @@ void LootObjectStack::LeaveEmptyLoot(ObjectGuid guid)
     }
 
     target.asOfTime = GetEpochTime().count();
-    target.left.LeaveEmpty(StatusStay());
+    Creature const* const corpse = guid.IsGameObject() ? nullptr : ObjectAccessor::GetCreature(*bot, guid);
+    if (corpse)
+    {
+        // The window is older than the corpse's state now: a roll it showed may have ended since, which is one more
+        // look
+        LootInteraction::CorpseLook look = LookAt(bot, corpse);
+        look.Waits |= rolling;
+        target.left.LeaveCorpse(look);
+    }
+    else
+        target.left.LeaveEmpty();
     availableLoot.insert(target);
 }
 
@@ -812,7 +833,15 @@ bool LootObjectStack::CanAttemptLoot(ObjectGuid guid) const
 bool LootObjectStack::WasLeft(ObjectGuid guid) const
 {
     LootTargetList::const_iterator itr = availableLoot.find(guid);
-    return itr != availableLoot.end() && itr->left.Holds(StatusStay());
+    return itr != availableLoot.end() && Marked(*itr);
+}
+
+bool LootObjectStack::Marked(LootTarget const& target) const
+{
+    if (!target.left.Left || !target.left.Corpse)
+        return target.left.Left;
+    Creature const* const corpse = ObjectAccessor::GetCreature(*bot, target.guid);
+    return !corpse || target.left.StandsOn(LookAt(bot, corpse));
 }
 
 float LootObjectStack::Reach(ObjectGuid guid) const
@@ -874,28 +903,31 @@ bool LootObjectStack::IsDeferred(ObjectGuid guid) const
     // The bag scan runs only for a target left for room
     if (!itr->left.Left)
         return false;
-    return itr->left.Empty ? itr->left.Holds(StatusStay()) : itr->left.Blocks(WorldTravel::FreeGeneralSlots(bot));
+    return itr->left.Empty ? Marked(*itr) : itr->left.Blocks(WorldTravel::FreeGeneralSlots(bot));
 }
 
 LootObject LootObjectStack::GetLoot(float maxDistance) { return GetNearest(maxDistance); }
 
 LootObject LootObjectStack::GetNearest(float maxDistance)
 {
-    uint32 const stay = StatusStay();
-    availableLoot.shrink(GetEpochTime().count() - 30, stay);
+    availableLoot.shrink(GetEpochTime().count() - 30);
     if (!_chests.Empty())
         ChestStay();  // a chest of a stay that ended is an ordinary target again
 
     LootObject nearest;
     float nearestDistance = std::numeric_limits<float>::max();
+    bool nearestOwnKill = false;
     std::optional<uint32> freeSlots;       // read once, and only when a target was left for room
     std::optional<WorldPvp::Cover> cover;  // World PvP WP67b: read once, for the first target the bot would walk to
+    // While the bot guards a quest's giver it takes no chest, vein or herb (planner PQ18); their marks stay
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    bool const guards = botAI && botAI->rpgMemos.scene.quest;
 
     for (LootTargetList::iterator i = availableLoot.begin(); i != availableLoot.end();)
     {
         ObjectGuid guid = i->guid;
 
-        if (!i->IsReady())
+        if (!i->IsReady() || (guards && guid.IsGameObject()))
         {
             ++i;
             continue;
@@ -908,9 +940,25 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
             continue;
         }
 
+        // A corpse's mark that ended (LeftForRoom::StandsOn) leaves an ordinary target
+        if (i->left.Corpse && !Marked(*i))
+        {
+            LootTarget target = *i;
+            target.left = {};
+            target.asOfTime = GetEpochTime().count();
+            i = availableLoot.insert(availableLoot.erase(i), target);
+        }
+
+        GameObject const* const object = i->left.Empty ? worldObj->ToGameObject() : nullptr;
+        if (object && i->left.EmptyEnds(object->isSpawned()))
+        {
+            i = availableLoot.erase(i);
+            continue;
+        }
+
         if (i->left.Left && !i->left.Empty && !freeSlots)
             freeSlots = WorldTravel::FreeGeneralSlots(bot);
-        if (i->left.Left && i->left.Blocks(freeSlots.value_or(0), stay))
+        if (i->left.Left && i->left.Blocks(freeSlots.value_or(0)))
         {
             ++i;
             continue;
@@ -919,7 +967,9 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
         float distance = bot->GetDistance(worldObj);
 
         // A target the pass-by gate let through (professions WR13c) is fetched from its reach
-        if (distance >= nearestDistance || (maxDistance && distance > std::max(maxDistance, i->reach)))
+        bool const ownKill = MoveToLootRules::OwnKill(guid.IsCreature(), i->reach);
+        if (!MoveToLootRules::Sooner(ownKill, distance, nearestOwnKill, nearestDistance) ||
+            (maxDistance && distance > std::max(maxDistance, i->reach)))
         {
             ++i;
             continue;
@@ -928,7 +978,6 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
         // Loot beside a player the bot keeps away from stays there, unless the bot stands at it
         if (distance > INTERACTION_DISTANCE)
         {
-            PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
             if (!cover)
                 cover = WorldPvp::LookForCover(botAI);
             if (WorldPvp::Covers(*cover, bot, worldObj) && !Steering::HeldByThreat(botAI, false))
@@ -947,6 +996,7 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
         }
 
         nearestDistance = distance;
+        nearestOwnKill = ownKill;
         nearest = lootObject;
         ++i;
     }

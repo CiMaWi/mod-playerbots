@@ -27,10 +27,12 @@ using spec::Subject;
 // CF.119, CF.120)
 inline constexpr spec::ExtraRoles MetaMelee = spec::Also(spec::StateRole(spec::Role::Melee, "immolation aura active"));
 
-// Survive: Soulshatter on threat; at the low line Death Coil (its damage heals the bot) and, with two attackers on the
-// bot, Howl of Terror (KC.32); on one melee player a line earlier (class matchups VM5)
+// Survive: Soulshatter on threat; at the low line Death Coil (its damage heals the bot), the voidwalker's Sacrifice
+// (known only while it is out) and, with two attackers on the bot, Howl of Terror (KC.32); on one melee player a line
+// earlier (class matchups VM5)
 inline constexpr auto SurviveRows =
     spec::Rows(spec::Shed("soulshatter"), spec::Defensive("death coil", HealthTier::Low),
+               spec::Defensive("sacrifice", HealthTier::Low),
                spec::Defensive("howl of terror", HealthTier::Low).When(spec::Attackers(2)),
                spec::Defensive("howl of terror", HealthTier::Medium).When(spec::FearableOnMe(Style::Melee)));
 
@@ -69,6 +71,9 @@ inline constexpr auto ShardRows = spec::Rows(spec::Recover("create soul shard", 
 
 // Rotation, at its head: Howl of Terror as soon as a melee player stands on the bot (class matchups VM5)
 inline constexpr auto DuelRows = spec::Rows(spec::Spender("howl of terror").When(spec::FearableOnMe(Style::Melee)));
+
+// Move, at its head: a neighbour of the target is held before the fight begins (awareness-5 AX7d2, AX7d3)
+inline constexpr auto HoldFirstRows = spec::Rows(spec::ReachHold(), spec::HoldFirst("banish on cc"));
 
 // The hold: Banish, then Fear on the hold's target
 inline constexpr auto CcRows = spec::Rows(spec::Control("banish on cc"), spec::Control("fear on cc"));

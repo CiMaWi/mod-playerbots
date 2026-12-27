@@ -9,8 +9,10 @@
 
 #include "ItemTemplate.h"
 #include "ObjectMgr.h"
+#include "PlannerIndexViews.h"
 #include "Player.h"
 #include "QuestDef.h"
+#include "QuestIndex.h"
 #include "QuestItemRules.h"
 #include "QuestLogWalk.h"
 #include "SpellInfo.h"
@@ -67,17 +69,21 @@ inline bool QuestWantsItem(Quest const& quest, ItemTemplate const& proto)
 inline LogItemWant LogWantOfItem(Player* bot, ItemTemplate const& proto)
 {
     LogItemWant want;
-    ForEachLogQuest(bot,
-                    [&](uint16 /*slot*/, uint32 questId)
-                    {
-                        Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
-                        if (!quest || !QuestWantsItem(*quest, proto))
-                            return;
+    // The item that calls or revives a quest's ender is in no field of the quest
+    std::shared_ptr<Planner::QuestIndex const> const index =
+        proto.Class == ITEM_CLASS_QUEST ? Planner::Quests() : nullptr;
+    ForEachLogQuest(
+        bot,
+        [&](uint16 /*slot*/, uint32 questId)
+        {
+            Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
+            if (!quest || (!QuestWantsItem(*quest, proto) && !(index && index->CallsEnder(questId, proto.ItemId))))
+                return;
 
-                        QuestStatus const status = bot->GetQuestStatus(questId);
-                        want.open = want.open || status == QUEST_STATUS_INCOMPLETE;
-                        want.ready = want.ready || status == QUEST_STATUS_COMPLETE;
-                    });
+            QuestStatus const status = bot->GetQuestStatus(questId);
+            want.open = want.open || status == QUEST_STATUS_INCOMPLETE;
+            want.ready = want.ready || status == QUEST_STATUS_COMPLETE;
+        });
 
     return want;
 }

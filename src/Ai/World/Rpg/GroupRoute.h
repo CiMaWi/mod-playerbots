@@ -121,7 +121,7 @@ struct SharedQuest
 // no lost time) are the route's less those of its help stops at which another member has work, their walks and stays;
 // `idle`: it has no stop of its own, so no figure (QuestGroupRules::Figures). A group of one's is the bot's own
 // route's, the figure a member's share is compared with.
-// WS16b (WS.42): party[i], the stop's fight needs are the plan's only for the party: worked together (MarkParty)
+// WS16b (WS.42): party[i], the stop's work is the plan's only for the party: worked together (MarkParty)
 struct MemberRoute
 {
     std::vector<QuestOrder> orders;
@@ -208,6 +208,7 @@ inline std::vector<NodeCrowd> CrowdOf(std::unordered_map<std::uint32_t, std::uin
 
 // WS.35: a node any member's memory leaves out is left out; a node seen empty by several, as the latest saw it; WS16b
 // (WS.40): a node's danger entries of several members, the strongest (SortMemory)
+// CN.40: danger nobody judged (`lone`) does not bind a party, so it is not joined
 inline void JoinMemory(NodeMemory& joined, NodeMemory const& memory)
 {
     joined.dry.insert(joined.dry.end(), memory.dry.begin(), memory.dry.end());
@@ -304,10 +305,11 @@ inline bool EliteUnheld(QuestIndex const& index, QuestOrderNeed const& need, Eli
            !EliteQuest::Holds(alone, EliteQuest::FoeOf(*quest));
 }
 
-// Groups-guilds WS16b (WS.42): marks each member's stops whose fight needs the plan lists only for the party
-// (MemberRoute::party): a stop with a fight need (NodeRoute::FightWork) at a node of `danger` whose entry the member
-// `alone`, a party of one, does not hold against; WS17e (WS.50): or a fight need of an elite or group quest whose
-// target it alone does not hold (EliteUnheld). The route listed it, so the party holds
+// Groups-guilds WS16b (WS.42): marks each member's stops whose work the plan lists only for the party
+// (MemberRoute::party): a stop with a field need at a node of `danger` whose entry the member `alone`, a party of one,
+// does not hold against. Planner-9 PR6: any field work (KindAt: no hand-in, no take), as the listing's own test
+// (Offers::List), an escort and an object too. WS17e (WS.50): or a fight need (NodeRoute::FightWork) of an elite or
+// group quest whose target it alone does not hold (EliteUnheld). The route listed it, so the party holds
 inline void MarkParty(QuestIndex const& index, std::span<QuestOrder const> orders, std::span<DangerNode const> danger,
                       std::span<EliteQuest::Party const> alone, std::uint8_t team, std::vector<MemberRoute>& routes)
 {
@@ -321,8 +323,9 @@ inline void MarkParty(QuestIndex const& index, std::span<QuestOrder const> order
             party[s] = std::any_of(orders[s].expected.begin(), orders[s].expected.end(),
                                    [&](QuestOrderNeed const& need)
                                    {
-                                       return NodeRoute::FightWork(KindAt(index, need, team)) &&
-                                              (unheld || EliteUnheld(index, need, alone[m]));
+                                       QuestFields::NeedKind const kind = KindAt(index, need, team);
+                                       return (unheld && kind != QuestFields::NeedKind::Count) ||
+                                              (NodeRoute::FightWork(kind) && EliteUnheld(index, need, alone[m]));
                                    });
             // WS16d-3: the member's own order carries the mark to its executor (QuestOrder::party)
             if (s < routes[m].orders.size())
@@ -340,12 +343,14 @@ struct ServiceAsk
 };
 
 // The group's service stop (ServiceStopOf): its place, each member's errands there (QuestOrder::services; 0: it
-// waits), the due errands it serves and the slowest member's straight walk to it; `covered` 0: none is listed
+// waits), the due errands it serves, whether a sale or repair is among them (QuestOrder::urgent) and the slowest
+// member's straight walk to it; `covered` 0: none is listed
 struct ServiceStop
 {
     WorldTravel::WantedService at;
     std::array<std::uint16_t, MAX_MEMBERS> errands{};
     std::uint32_t covered{0};
+    bool urgent{false};
     float walkMinutes{0.0f};
 };
 
@@ -396,8 +401,11 @@ inline ServiceStop ServiceStopOf(std::span<ServiceAsk const> asks, Place const& 
         }
     if (best.covered)
         for (std::size_t m = 0; m < asks.size(); ++m)
-            best.errands[m] =
-                static_cast<std::uint16_t>(ServedAt(asks[m], best.at) & (asks[m].errands.due | asks[m].errands.wanted));
+        {
+            std::uint16_t const served = ServedAt(asks[m], best.at);
+            best.errands[m] = static_cast<std::uint16_t>(served & (asks[m].errands.due | asks[m].errands.wanted));
+            best.urgent = best.urgent || (served & asks[m].errands.due & Goals::URGENT_ERRANDS);
+        }
     return best;
 }
 
@@ -417,6 +425,7 @@ inline QuestOrder ServiceOrder(ServiceStop const& stop)
     order.minutes = Goals::VISIT_MINUTES;
     order.pricedMinutes = Goals::VISIT_MINUTES;
     order.serviceEntry = stop.at.Entry;
+    order.urgent = stop.urgent;
     for (std::uint16_t const errands : stop.errands)
         order.services |= errands;
     return order;
@@ -430,10 +439,13 @@ inline QuestOrder ServiceOrder(ServiceStop const& stop)
 // same work than a group finishing it in one. Counted at entry, a quest's remaining work earns its worth once.
 // WS18c: a stop at which only other members have work costs the member nothing; a group of one keeps `minutes` as is.
 // WS18f: a service stop is no member's work nor help (no kill sought there) and counts in no figure: `minutes` leaves
-// it out (the upkeep a member's own route leaves out too), so a full bag moves no member's figure
+// it out (the upkeep a member's own route leaves out too), so a full bag moves no member's figure.
+// Planner-9 PR6: `left`, per member the stops it leaves to its mates (LeaveToMates; empty: none): it has nothing to do
+// there, and what rests on their work (a hand-in) does not come up at a later stop
 inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<QuestOrder const> orders, float minutes,
                                         std::span<std::vector<QuestFields::Need> const> ownNeeds,
-                                        std::span<Route::Ask const> ownAsks, std::uint8_t team)
+                                        std::span<Route::Ask const> ownAsks, std::uint8_t team,
+                                        std::span<std::vector<bool> const> left = {})
 {
     std::size_t const count = ownNeeds.size();
     std::vector<MemberRoute> routes(count);
@@ -452,9 +464,10 @@ inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<Quest
             QuestOrder mine = order;
             mine.expected.clear();
             float worth = 0.0f;
+            bool const leaves = m < left.size() && s < left[m].size() && left[m][s];
             for (QuestOrderNeed const& expected : order.expected)
             {
-                if (!(expected.members & Bit(m)))
+                if (leaves || !(expected.members & Bit(m)))
                     continue;
                 auto const it = std::find_if(
                     log.needs.begin(), log.needs.end(), [&expected](QuestFields::Need const& need)
@@ -473,7 +486,7 @@ inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<Quest
             bool const help = mine.expected.empty();
             if (!help)
                 workers[s] |= Bit(m);
-            if (help)
+            if (help && !leaves)
                 for (QuestOrderNeed const& expected : order.expected)
                     if (IsKill(index, expected, team))
                         mine.expected.push_back({expected.quest, expected.objective, 0, expected.members});
@@ -549,7 +562,7 @@ inline MemberRoute FarShare(QuestOrder const& stop)
 // help share at a mate's drop, object, take or hand-in) is the way to the group's stop, the share a member off the
 // map gets: the member goes with the group and has no work there, the walk ends on arrival, then it answers no option
 // once per inputs (QuestGroupBoard::NoteNoOptions). A share with one stop that seeks something keeps every stop. Its
-// time and worth stay the projection's
+// figures stay the projection's
 inline void Along(MemberRoute& route, Goals::RoutePlan const& plan)
 {
     if (route.orders.empty() || std::any_of(route.orders.begin(), route.orders.end(), Seeks))
@@ -559,9 +572,46 @@ inline void Along(MemberRoute& route, Goals::RoutePlan const& plan)
         return;
     float const minutes = route.minutes;
     float const worth = route.worth;
+    bool const idle = route.idle;
     route = FarShare(*stop);
     route.minutes = minutes;
     route.worth = worth;
+    route.idle = idle;
+}
+
+// Planner-9 PR6: a member with nothing to do at the group's stop (GroupStop) goes on to its share's next stops alone,
+// while its mates work that one. Of those it leaves the ones only the party holds (MarkParty): alone it would refuse
+// the fights there, and the order would end in danger and come again. It works what it holds alone, else its share is
+// the way to its mates (Along). A member the group's stop gives something goes there, and keeps every stop. Only its
+// own orders change: its figures and the other members' shares stay. The marks are MarkParty's
+inline void LeaveToMates(QuestIndex const& index, Goals::RoutePlan const& plan, float minutes,
+                         std::span<std::vector<QuestFields::Need> const> ownNeeds, std::span<Route::Ask const> ownAsks,
+                         std::uint8_t team, std::vector<MemberRoute>& routes)
+{
+    QuestOrder const* const stop = GroupStop(plan);
+    if (!stop)
+        return;
+    std::size_t const at = static_cast<std::size_t>(stop - plan.orders.data());
+    std::vector<std::vector<bool>> left(routes.size());
+    bool any = false;
+    for (std::size_t m = 0; m < routes.size(); ++m)
+    {
+        if (Seeks(routes[m].orders[at]))
+            continue;
+        left[m] = routes[m].party;
+        any = any || std::find(left[m].begin(), left[m].end(), true) != left[m].end();
+    }
+    if (!any)
+        return;
+    std::vector<MemberRoute> own = Project(index, plan.orders, minutes, ownNeeds, ownAsks, team, left);
+    for (std::size_t m = 0; m < routes.size(); ++m)
+    {
+        if (std::find(left[m].begin(), left[m].end(), true) == left[m].end())
+            continue;
+        routes[m].orders = std::move(own[m].orders);
+        routes[m].help = std::move(own[m].help);
+        routes[m].party.assign(routes[m].orders.size(), false);
+    }
 }
 
 // Groups-2 GR13 (GR.8): whether a place lies within the pin's reach, on its map and flat (a node's height and the
@@ -765,6 +815,7 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
             ask.farPlaces = 0;
         }
     }
+    GoalRoute::SetOwnArea(ask, graph);  // from the place the route starts at, the pinned one too
     std::vector<Route::MemberAsk> memberAsks;
     std::vector<Route::Ask> ownAsks;
     for (GoalRoute::Listing const& listing : listings)
@@ -804,7 +855,7 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
     {
         if (members[i].person)
             continue;
-        Take::Facts const facts = GoalRoute::FactsOf(*members[i].bot, *members[i].situation, listings[i]);
+        Take::Facts const facts = GoalRoute::FactsOf(*members[i].bot, listings[i]);
         std::vector<SharedQuest>& shares = result.members[i].shares;
         // WS20c (WS.81): a share is a take, the receiver's own log rule decides (the green rule of ListNeeds)
         auto const green = [&members, &listings, i](QuestRecord const& quest)
@@ -904,8 +955,7 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
     }
     result.route.deadlyFields = meter->deadlyNodes - deadlyBefore;
     if (alone)
-        GoalRoute::PriceMoves(result.route.farRoutes, graph, targets, index,
-                              GoalRoute::FactsOf(lead, *members.front().situation, listings.front()),
+        GoalRoute::PriceMoves(result.route.farRoutes, graph, targets, index, GoalRoute::FactsOf(lead, listings.front()),
                               listings.front().pricing, listings.front().needs, depth, lead.zone);
     else
     {
@@ -920,10 +970,9 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
         {
             auto pricing = listings[lowest].pricing;
             pricing.taste = nullptr;
-            GoalRoute::PriceMoves(
-                result.route.farRoutes, graph, targets, index,
-                GoalRoute::FactsOf(*members[lowest].bot, *members[lowest].situation, listings[lowest]), pricing, needs,
-                depth, lead.zone);
+            GoalRoute::PriceMoves(result.route.farRoutes, graph, targets, index,
+                                  GoalRoute::FactsOf(*members[lowest].bot, listings[lowest]), pricing, needs, depth,
+                                  lead.zone);
             std::erase_if(
                 result.route.farRoutes,
                 [members](Goals::RoutePlan const& route)
@@ -979,16 +1028,23 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
 
     // WS18f (WS.65): the service stop, the route's first, when a member's errand is due and a place of the members'
     // serves it (Detail::ServiceStopOf); a sick group's route keeps to its safe visits. The members' figures leave it
-    // out (Project)
+    // out (Project). CN.71: while the route still begins at the held stop, a lesson lists none
     float const figureMinutes = result.route.minutes;
     Detail::ServiceStop service;
     if (!alone && !sick && !pinned)
     {
+        bool const stands = held.node && !result.route.orders.empty() && result.route.orders.front().node == held.node;
         std::vector<Detail::ServiceAsk> asks;
         for (Member const& member : members)
-            asks.push_back(member.person ? Detail::ServiceAsk{}
-                                         : Detail::ServiceAsk{Goals::GroupErrandsOf(*member.bot, *member.situation),
-                                                              member.situation->servicePlaces});
+        {
+            if (member.person)
+            {
+                asks.push_back({});
+                continue;
+            }
+            Goals::GroupErrands const errands = Goals::GroupErrandsOf(*member.bot, *member.situation);
+            asks.push_back({stands ? Goals::LessonsWait(errands) : errands, member.situation->servicePlaces});
+        }
         service = Detail::ServiceStopOf(asks, lead.position, result.runSpeed);
         if (service.covered)
         {
@@ -1004,6 +1060,9 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
     std::vector<MemberRoute> nearShares =
         Detail::Project(index, result.route.orders, figureMinutes, ownNeeds, ownAsks, ask.team);
     Detail::MarkParty(index, result.route.orders, ask.dangerNodes, soloParties, ask.team, nearShares);
+    // A pinned plan's stops lie within the person's reach, so its mates are there
+    if (!alone && !pinned)
+        Detail::LeaveToMates(index, result.route, figureMinutes, ownNeeds, ownAsks, ask.team, nearShares);
     for (std::size_t i = 0; i < count; ++i)
     {
         if (service.covered && !nearShares[i].orders.empty())

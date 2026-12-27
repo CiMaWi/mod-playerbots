@@ -8,27 +8,17 @@
 
 #include <algorithm>
 #include <array>
-#include <string>
 
 #include "ConfigTable.h"
-#include "TacticScope.h"
 
 namespace
 {
 using TurnRow = ConfigRow<TurnConfig>;
 
-// The caps of the old reads: a time in ms 0 to 60 s, a percentage 0 to 100, degrees 0 to 360, yards 0 to 500
+// The caps of the old reads: a time in ms 0 to 60 s, a percentage 0 to 100, degrees 0 to 360
 constexpr uint32 MaxMs = 60000;
 constexpr uint32 MaxPercent = 100;
 constexpr uint32 MaxDegrees = 360;
-constexpr uint32 MaxYards = 500;
-
-// "Arena,Battleground,World,Pve", All or None into the mask; the text stays in ContextsText
-bool ParseTurnContexts(std::string const& text, TurnConfig& out)
-{
-    std::string error;
-    return ParseTacticScope(text, out.Contexts, error);
-}
 
 // The correction delay's Max at least its Min (the old read raised Max silently)
 void FinishTurn(TurnConfig& out)
@@ -36,12 +26,8 @@ void FinishTurn(TurnConfig& out)
     out.CorrectionDelayMaxMs = std::max(out.CorrectionDelayMaxMs, out.CorrectionDelayMinMs);
 }
 
-constexpr std::array<TurnRow, 22> TurnRows = {{
+constexpr std::array<TurnRow, 18> TurnRows = {{
     {"Enable", &TurnConfig::Enable, 0, 0, ConfigKind::Test},
-    {"Contexts", &TurnConfig::ContextsText, 0, 0, ConfigKind::Tuning, ConfigOutOfRange::Clamp, &ParseTurnContexts},
-    {"OutsidePvpInSight", &TurnConfig::OutsidePvpInSight},
-    {"InSightYards", &TurnConfig::InSightYards, 0, MaxYards},
-    {"InSightCacheMs", &TurnConfig::InSightCacheMs, 0, MaxMs},
     {"MsFor180AtSkill1", &TurnConfig::MsFor180AtSkill1, 0, MaxMs},
     {"MsFor180AtSkill99", &TurnConfig::MsFor180AtSkill99, 0, MaxMs},
     {"MinMs", &TurnConfig::MinMs, 0, MaxMs},

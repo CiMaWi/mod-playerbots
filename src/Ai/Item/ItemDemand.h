@@ -51,6 +51,9 @@ struct DemandCache
     bool valid{false};
 };
 
+// When the bot's cached answer was built (getMSTime); 0: never
+std::uint32_t DemandBuiltMs(PlayerbotAI* botAI);
+
 // A fresh answer from the bot's bags (no cache); withBank: the bank's item slots join the list (the bank's use stock,
 // item use WI9b)
 DemandBuilt BuildDemand(PlayerbotAI* botAI, Player* bot, bool withBank = false);

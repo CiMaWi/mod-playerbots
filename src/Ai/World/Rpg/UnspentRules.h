@@ -57,11 +57,28 @@ struct UnspentBank
     std::uint32_t deposit{0};    // slots the bank offer's deposit leg had then (carried stacks that fit the bank)
 };
 
+// Economy 2 ED12: a stock purchase the core refused with no free slot left: its kind (a bit per Planner::UpkeepStock)
+// and one lot of it
+struct RefusedStock
+{
+    std::uint16_t kind{0};
+    std::uint32_t item{0};
+    std::uint32_t units{0};
+};
+
+// The last refusal of each stock kind. No shop is offered for the kind until a slot frees or the lot fits a part stack
+// or a quiver
+struct UnspentShop
+{
+    std::vector<RefusedStock> refused;
+};
+
 struct UnspentRecord
 {
     UnspentMail mail;
     UnspentAuction auction;
     UnspentBank bank;
+    UnspentShop shop;
 };
 
 // What the bot is now, as one errand check reads it
@@ -71,7 +88,6 @@ struct UnspentNow
     std::uint32_t freeSlots{0};
     std::uint32_t waiting{0};
     std::uint32_t expected{0};
-    bool gainKnown{false};  // the bag stock was judged at this level
     std::uint32_t stockGain{0};
     std::uint32_t wantedWorth{0};
     std::uint64_t spendable{0};
@@ -123,6 +139,28 @@ inline bool BankStands(UnspentBank const& record, std::uint32_t freeSlots, std::
     return record.on && freeSlots <= record.freeSlots && due <= record.due && deposit <= record.deposit;
 }
 
+// A refusal with a slot free has another cause (a reputation or vendor condition): it leaves no record
+inline void ShopRefused(UnspentShop& record, RefusedStock const& stock, std::uint32_t freeSlots)
+{
+    if (freeSlots)
+        return;
+    std::erase_if(record.refused, [&stock](RefusedStock const& before) { return before.kind == stock.kind; });
+    record.refused.push_back(stock);
+}
+
+// The stock kinds no shop is offered for now (Planner::Snapshot::refusedStock). A free slot ends the record, and a lot
+// that fits without one (`fits(item, units)`) ends its kind's
+template <class Fits>
+std::uint16_t RefusedKinds(UnspentShop& record, std::uint32_t freeSlots, Fits const& fits)
+{
+    std::erase_if(record.refused,
+                  [freeSlots, &fits](RefusedStock const& stock) { return freeSlots || fits(stock.item, stock.units); });
+    std::uint16_t kinds = 0;
+    for (RefusedStock const& stock : record.refused)
+        kinds |= stock.kind;
+    return kinds;
+}
+
 // An auction visit that ran to its end replaces the record: held lots stay in the bags, and the wanted lines were
 // not bought when the visit changed nothing (listed, bought and bid nothing), as the bot's purse and lots then stand
 inline UnspentAuction AuctionLeft(std::uint8_t level, bool heldInBags, bool changedNothing)
@@ -160,7 +198,7 @@ inline UnspentOffer CountedOffer(UnspentRecord& record, UnspentNow const& now, U
     if ((auction.held || auction.wanted) && auction.level != now.level)
         auction = UnspentAuction{};
 
-    if (auction.held && now.gainKnown)
+    if (auction.held)
     {
         if (!auction.heldSettled || now.stockGain <= auction.gain)
         {

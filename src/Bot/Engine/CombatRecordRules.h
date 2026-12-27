@@ -187,6 +187,18 @@ struct Totals
     std::uint64_t healed = 0;
 };
 
+// What a hit takes from its victim: no more than the health it has
+constexpr std::uint32_t Landed(std::uint32_t damage, std::uint32_t health) { return std::min(damage, health); }
+
+// What a hit counts as damage done: a unit's damage to itself is none (it stays in damage taken)
+constexpr std::uint32_t DoneOf(std::uint32_t damage, std::uint32_t health, bool self)
+{
+    return self ? 0 : Landed(damage, health);
+}
+
+// A table whose last entry is older than this holds amounts from before the fight
+constexpr std::uint32_t DEALT_STALE_MS = 1000;
+
 // A traced bot's damage per mode and spell in the current fight: DEALT_SPELLS rows, then one row for the rest
 constexpr std::size_t DEALT_SPELLS = 24;
 
@@ -195,8 +207,35 @@ struct DealtTable
     std::array<DealtRow, DEALT_SPELLS + 1> rows{};
     std::size_t used = 0;
     Totals totals;
+    // the last entry's time, of a row or of a total
+    std::uint32_t lastMs = 0;
 
-    // amount before absorb and resist; spell 0 for a melee swing
+    void AddDone(std::uint32_t amount, bool pet, std::uint32_t nowMs)
+    {
+        (pet ? totals.pet : totals.done) += amount;
+        lastMs = nowMs;
+    }
+
+    void AddTaken(std::uint32_t amount, std::uint32_t nowMs)
+    {
+        totals.taken += amount;
+        lastMs = nowMs;
+    }
+
+    void AddHealed(std::uint32_t amount, std::uint32_t nowMs)
+    {
+        totals.healed += amount;
+        lastMs = nowMs;
+    }
+
+    // at a fight's open, and before an add out of combat: a spell's damage can come just before its fight
+    void ClearStale(std::uint32_t nowMs)
+    {
+        if (nowMs - lastMs > DEALT_STALE_MS)
+            Clear();
+    }
+
+    // amount before absorb and resist, at most the victim's health; spell 0 for a melee swing
     void Add(DealtMode mode, std::uint32_t spell, std::uint32_t amount, std::uint32_t target, std::uint32_t nowMs)
     {
         DealtRow* row = nullptr;
@@ -215,6 +254,7 @@ struct DealtTable
             row->mode = DealtMode::Rest;
             row->spell = 0;
         }
+        lastMs = nowMs;
         row->sum += amount;
         ++row->hits;
         row->targets.Hit(target, nowMs);

@@ -15,8 +15,9 @@
 
 // PvP survival (VR1, VR2): how fast a unit loses its life in a fight with enemy players, free of core objects so
 // tests/live-rules-selftest.cpp proves it. The loss is the damage taken with what absorbs took, so a heal or a shield
-// hides nothing. Before the first damage the loss is expected from who is on the unit. Fights with creatures alone
-// never read this (VR.3). All clocks are getMSTime's: differences are unsigned, so its wrap is harmless.
+// hides nothing. Before the first damage the loss is expected from who is on the unit. Against creatures alone only the
+// protection of a mate reads this, once he was hit (KE.3). All clocks are getMSTime's: differences are unsigned, so its
+// wrap is harmless.
 namespace LiveRules
 {
 constexpr std::uint32_t WINDOW_MS = 5000;  // the damage is kept this long

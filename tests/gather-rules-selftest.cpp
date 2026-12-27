@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "CatchUpRules.h"
+#include "FailureBook.h"
 #include "GatherMemoryState.h"
 #include "GatherRules.h"
 #include "WayKillRules.h"
@@ -1953,6 +1954,46 @@ void MarketSearch()
     Check(caught > 0, "control flat maximum: the most copper before weighing lets a dearer price lower a worth");
 }
 
+// ---- the server's gain and the market's price in a lap (economy ED7) ----
+void LiveInputCases()
+{
+    auto const lapOf = [](Gatherer const& bot, Node const& node)
+    {
+        std::vector<Node> const nodes{node};
+        Circuit const circuit = Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, nodes, bot);
+        return Gather::CircuitOption(circuit, nodes, bot, 0);
+    };
+    Gatherer const prices = BotWith(1, 0, 0);
+    Recipes::ServerRates server;
+    Gatherer stock = prices;
+    Gather::SetRates(stock, prices.rates, server, 7.0f);
+    server.gatherStep = 2;
+    Gatherer doubled = prices;
+    Gather::SetRates(doubled, prices.rates, server, 7.0f);
+    Node const herb = NodeAt(1, HERBALISM, 1, 10.0f, 0.0f, 300, 1.0f, 0);
+    float const one = lapOf(stock, herb).skillPoints;
+    Check(one > 0.0f && Near(lapOf(doubled, herb).skillPoints, 2.0 * one),
+          "live inputs: with the server's gain of 2 a lap for skill gives twice the points");
+    Check(Near(doubled.rates.runSpeed, 7.0), "live inputs: the gatherer runs at the bot's speed");
+
+    // herbalism at its cap and no vendor price: only a listing pays
+    Gatherer const capped = BotWith(300, 0, 0);
+    auto const lapAt = [&](std::uint32_t unitPrice)
+    {
+        AuctionIndex::Snapshot snapshot;
+        snapshot.items[2447].typical.unitPrice = unitPrice;
+        snapshot.items[2447].typical.sample = 4;
+        snapshot.items[2447].typical.weight = 4.0;
+        Market::View const market{std::make_shared<AuctionIndex::Snapshot const>(snapshot), {}, {}, {}};
+        Node node = herb;
+        node.yields = {Gather::PricedYield(2447, 1.0, 0, 0, market)};
+        return lapOf(capped, node);
+    };
+    Check(lapAt(500).id == 1 && lapAt(500).copperWorth > 0.0f,
+          "live inputs: a lap that pays only by the market is kept");
+    Check(!lapAt(0).id, "live inputs: at a market price of 0 that lap is pruned");
+}
+
 // ---- minutes per take as bots get them (WPC13b) ----
 using GatherRate::Book;
 using GatherRate::Span;
@@ -2593,7 +2634,7 @@ void PoolSearchChecks()
 // note each plan) and every circuit it gets is refused for danger
 enum class DangerRule : std::uint8_t
 {
-    ZoneStall,  // the rule: the zone plans no circuit for the block time (Gather::DangerStall)
+    ZoneStall,  // the rule: the book of failures refuses the zone, which plans no circuit
     RingHold    // control: every stop of the refused circuit held in the respawn ring (WPC27c's first repair)
 };
 
@@ -2606,12 +2647,27 @@ struct RefusalTrace
     bool otherZone{true};    // within it, a plan in another zone gets its circuit
 };
 
+// The entry Planner::NoteGatherDanger writes
+Planner::FailureBook::Added NoteZoneDanger(Planner::FailureBook::Book& book, std::uint32_t zone, std::uint32_t nowMs)
+{
+    Planner::FailureBook::Failure failure;
+    failure.subject = {Planner::FailureBook::SubjectKind::Zone, zone};
+    failure.cause = Planner::FailureBook::Cause::GatherDanger;
+    return Planner::FailureBook::Add(book, failure, nowMs);
+}
+
+bool ZoneRefused(Planner::FailureBook::Book const& book, std::uint32_t zone, std::uint32_t nowMs)
+{
+    std::vector<std::uint32_t> const zones = Planner::FailureBook::ZonesRefused(book, 0, nowMs);
+    return std::binary_search(zones.begin(), zones.end(), zone);
+}
+
 // The plan's order (GatherLive.cpp FillGatherSight, FillGatherCircuit): a stalled zone plans no circuit, before sight
 std::vector<std::uint32_t> PlanInZone(std::vector<Node> const& nodes, Gather::Memory const& memory,
-                                      Gather::DangerStall const& stall, std::uint32_t zone,
-                                      std::vector<std::uint32_t> const& up, std::uint32_t nowMs, std::uint32_t blockMs)
+                                      Planner::FailureBook::Book const& book, std::uint32_t zone,
+                                      std::vector<std::uint32_t> const& up, std::uint32_t nowMs)
 {
-    if (stall.Holds(zone, nowMs, blockMs))
+    if (ZoneRefused(book, zone, nowMs))
         return {};
     std::vector<std::uint32_t> down;
     for (Gather::Memory::Entry const& entry : memory.ring)
@@ -2644,11 +2700,11 @@ RefusalTrace RefusalLoop(DangerRule rule)
     std::uint32_t constexpr ZONE = 17;
     RefusalTrace trace;
     Gather::Memory memory;
-    Gather::DangerStall stall;
+    Planner::FailureBook::Book book;
     std::vector<std::pair<std::uint32_t, std::vector<std::uint32_t>>> refused;
     for (std::uint32_t now = START; now < END; now += STEP)
     {
-        std::vector<std::uint32_t> const plan = PlanInZone(nodes, memory, stall, ZONE, {}, now, BLOCK);
+        std::vector<std::uint32_t> const plan = PlanInZone(nodes, memory, book, ZONE, {}, now);
         for (auto const& [atMs, stops] : refused)
             if (now - atMs < BLOCK && shares(plan, stops))
                 ++trace.repeats;
@@ -2656,9 +2712,9 @@ RefusalTrace RefusalLoop(DangerRule rule)
             trace.back = true;
         if (!refused.empty() && now - refused.back().first < BLOCK)
         {
-            trace.sightHeld = trace.sightHeld &&
-                              !shares(PlanInZone(nodes, memory, stall, ZONE, all, now, BLOCK), refused.back().second);
-            trace.otherZone = trace.otherZone && !PlanInZone(nodes, memory, stall, ZONE + 1, {}, now, BLOCK).empty();
+            trace.sightHeld =
+                trace.sightHeld && !shares(PlanInZone(nodes, memory, book, ZONE, all, now), refused.back().second);
+            trace.otherZone = trace.otherZone && !PlanInZone(nodes, memory, book, ZONE + 1, {}, now).empty();
         }
         memory.Note(90000 + now / STEP, now, BLOCK);  // a take elsewhere: a respawn note
         if (plan.empty())
@@ -2666,7 +2722,7 @@ RefusalTrace RefusalLoop(DangerRule rule)
         refused.emplace_back(now, plan);
         ++trace.refusals;
         if (rule == DangerRule::ZoneStall)
-            stall.Note(ZONE, now);
+            NoteZoneDanger(book, ZONE, now);
         else
             for (std::uint32_t const stop : plan)
                 memory.Note(stop, now, BLOCK);
@@ -2683,6 +2739,15 @@ void DangerCases()
     Check(stall.back, "after the block time the refused circuit's stops come back");
     Check(stall.sightHeld, "within the block time a refused circuit stays out with all its points seen up");
     Check(stall.otherZone, "within the block time another zone's circuit is planned");
+    Planner::FailureBook::Book book;
+    std::uint32_t constexpr FIRST = Planner::FailureBook::FIRST_PAUSE_MS;
+    NoteZoneDanger(book, 17, 1000);
+    NoteZoneDanger(book, 18, 2000);
+    Check(ZoneRefused(book, 17, 3000) && ZoneRefused(book, 18, 3000), "two dangerous zones are both refused");
+    std::uint32_t const again = 1000 + FIRST;
+    NoteZoneDanger(book, 17, again);
+    Check(ZoneRefused(book, 17, again + 2 * FIRST - 1) && !ZoneRefused(book, 17, again + 2 * FIRST),
+          "the second refusal of a zone holds 20 minutes");
     RefusalTrace const ring = RefusalLoop(DangerRule::RingHold);
     Check(ring.repeats > 0,
           "control: held in the respawn ring of 32, a refused circuit's stops come back within the "
@@ -2827,8 +2892,8 @@ void RoomCases()
     Gatherer const capped = BotWith(1, 1, 300);
     Gatherer learner = BotWith(1, 1, 1);
     learner.skills[2].max = 75;
-    double const cappedWorth = Gather::HideWorth(hide, capped);
-    double const learnerWorth = Gather::HideWorth(hide, learner);
+    double const cappedWorth = Gather::HideCopper(hide, capped);
+    double const learnerWorth = Gather::HideCopper(hide, learner);
     auto const lowest = static_cast<std::uint32_t>(std::ceil(cappedWorth)) + 1;
     Check(learnerWorth * 100.0 > lowest * 150.0,
           "room: the learner's skill point lifts the hide by half above the capped hide (" +
@@ -2844,21 +2909,110 @@ void RoomCases()
     stack.stacks = true;
     Check(Gather::JudgeHide(hide, capped, false, stack).take, "room: a hide that stacks onto a held one is skinned");
 
-    // A node's take: its material and its skill point, as the pass-by gate reads it (GatherPassBy::TakeWorth)
+    // A node's take: its material and its skill point, as the pass-by gate reads it (GatherPassBy::TakeCopper)
     Node herb;
     herb.skill = HERBALISM;
     herb.required = 1;
     herb.yields = {{2447, 1.0, 0, 10, 0}};
     Gatherer herbalist = BotWith(1, 1, 1);
     herbalist.skills[0].max = 75;
-    double const capWorth = Gather::NodeWorth(herb, BotWith(300, 1, 1));
-    double const herbWorth = Gather::NodeWorth(herb, herbalist);
+    double const capWorth = Gather::NodeCopper(herb, BotWith(300, 1, 1));
+    double const herbWorth = Gather::NodeCopper(herb, herbalist);
     auto const junk = static_cast<std::uint32_t>(std::floor(capWorth / 2.0));
     Check(Gather::TakeRoom(FullBags(junk, 50), capWorth) == RoomFor::PushOut,
           "room: a node's take pushes out junk worth a third of it");
     auto const worthier = static_cast<std::uint32_t>(std::ceil(herbWorth)) + 1;
     Check(Gather::TakeRoom(FullBags(worthier, 50), herbWorth) == RoomFor::None,
           "room: a node's take, skill point and all, pushes out nothing worth more");
+}
+
+// CN20e1: full bags weigh a take as the loot step weighs its loot, copper against copper, whatever the bot's need of
+// copper makes a value unit worth
+using CopperOf = double (*)(std::vector<Yield> const&, Gatherer const&);
+
+double HideTake(std::vector<Yield> const& yields, Gatherer const& bot)
+{
+    return Gather::HideCopper({10, yields, {}}, bot);
+}
+double NodeTake(std::vector<Yield> const& yields, Gatherer const& bot)
+{
+    Node node = NodeAt(1, MINING, 1, 0.0f, 0.0f, 300, 1.0f, 0);
+    node.yields = yields;
+    return Gather::NodeCopper(node, bot);
+}
+double WayTake(std::vector<Yield> const& yields, Gatherer const& bot)
+{
+    std::vector<Yield> wanted = yields;
+    for (Yield& yield : wanted)
+        yield.pathCopper = 1;  // the path lacks it, a vendor pays more
+    return Gather::WayKillCopper(CreatureAt(1, 0, 0, 10, 10, 300, wanted, wanted), bot);
+}
+// Negative control: the value units of before
+double ValueTake(std::vector<Yield> const& yields, Gatherer const& bot)
+{
+    return Gather::HideWorth({10, yields, {}}, bot);
+}
+
+// A bot at its skills' cap, so a take is worth its units alone
+Gatherer BotAtRates(float factor, float exchange)
+{
+    Gatherer bot = BotWith(300, 300, 300);
+    bot.rates.factor = factor;
+    bot.rates.exchange = exchange;
+    return bot;
+}
+
+bool VerdictIsTheLootSteps(CopperOf take, std::uint32_t times)
+{
+    std::mt19937 rng(SEED + 9);
+    std::uniform_int_distribution<std::uint32_t> units(1, 6);
+    std::uniform_int_distribution<std::uint32_t> price(2, 400);
+    std::uniform_int_distribution<std::uint32_t> victim(1, 2000);
+    int pushes = 0;
+    int refusals = 0;
+    for (int at = 0; at < 4000; ++at)
+    {
+        std::uint32_t const count = units(rng);
+        std::uint32_t const each = price(rng);
+        Gather::Room const room = FullBags(victim(rng), 50, at % 4 == 0);
+        WorldTravel::DestroyForSpaceInput loot;
+        loot.InInstance = room.pushOut.inInstance;
+        loot.LootWorth = count * each * times;
+        loot.VictimWorth = room.pushOut.victimWorth;
+        loot.MarginPercent = room.pushOut.marginPercent;
+        bool const takes = WorldTravel::ShouldDestroyFor(loot);
+        ++(takes ? pushes : refusals);
+        std::vector<Yield> const yields = {{2318, static_cast<double>(count), 0, each, 0}};
+        for (Gatherer const& bot : {BotAtRates(6.0f, 2.0f), BotAtRates(0.05f, 0.3f), BotAtRates(1.0f, 0.0f)})
+            if ((Gather::TakeRoom(room, take(yields, bot)) == RoomFor::PushOut) != takes)
+                return false;
+    }
+    return pushes > 0 && refusals > 0;
+}
+
+void RoomInCopperCases()
+{
+    Check(VerdictIsTheLootSteps(&HideTake, 1), "room: a hide gets the loot step's verdict, poor bot or rich");
+    Check(VerdictIsTheLootSteps(&NodeTake, 1), "room: a node gets the loot step's verdict, poor bot or rich");
+    Check(VerdictIsTheLootSteps(&WayTake, 2), "room: a kill's loot and hide get the loot step's verdict");
+    Check(!VerdictIsTheLootSteps(&ValueTake, 1), "room: control: value units give another verdict");
+
+    // A take worth only its skill point counts it, by the exchange; at an exchange of 0 it is worth nothing
+    Hide grey;
+    grey.creatureLevel = 10;
+    grey.yields = {{2318, 1.0, 0, 0, 0}};
+    Gatherer learner = BotWith(1, 1, 1);
+    learner.skills[2].max = 75;
+    double const atOne = Gather::HideCopper(grey, learner);
+    Check(atOne > 0.0 && Near(atOne, Gather::HideWorth(grey, learner)), "room: a skill point alone has a copper worth");
+    Check(Gather::TakeRoom(FullBags(static_cast<std::uint32_t>(atOne / 2.0), 50), atOne) == RoomFor::PushOut,
+          "room: and pushes out what is worth less");
+    learner.rates.exchange = 4.0f;
+    Check(Near(Gather::HideCopper(grey, learner), atOne / 4.0), "room: the exchange turns its value units into copper");
+    learner.rates.exchange = 0.0f;
+    Check(Gather::HideCopper(grey, learner) == 0.0, "room: no exchange, no copper for the skill point");
+    Node high = NodeAt(1, MINING, 200, 0.0f, 0.0f, 300, 1.0f, 500);
+    Check(Gather::NodeCopper(high, learner) == 0.0, "room: a node above the skill is no take");
 }
 
 // ---- Economy EC6a: the catch-up trip (CatchUpRules.h) ----
@@ -3044,6 +3198,30 @@ void TripCases()
           "EC6b review: a skinner with gold and no path use for hides gets no trip circuit (id " +
               std::to_string(rich.id) + "); short of gold (" + std::to_string(poor.id) + ") or wanting the hide (" +
               std::to_string(leather.id) + ") it gets one (controls)");
+    // ED5b: a skinner behind its level needs no gold and no path use for hides (EC.11); a hide above its skill, no
+    // hide or a hide grey for it is no reason
+    Gatherer behind = FighterWith(25, 0, 1, false);
+    behind.skinningLags = true;
+    Planner::Goals::GatherNode const lagTrip = skinTrip(beasts, behind);
+    Circuit const lagLap = Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, beasts, behind);
+    Circuit const richLap = Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, beasts, FighterWith(25, 0, 1, false));
+    Check(lagTrip.id != 0 && lagTrip.skillPoints > 0.0f && !lagLap.stops.empty() && richLap.stops.empty(),
+          "ED5b: a lagging skinner with gold and no leatherworking gets a lap and a trip (stops " +
+              std::to_string(lagLap.stops.size()) + "); one at its level gets none (" +
+              std::to_string(richLap.stops.size()) + ")");
+    std::vector<Node> const noPoint = {CreatureAt(0x80000021u, 30.0f, 0.0f, 11, 12, 100.0f, {}, {hide}),
+                                       CreatureAt(0x80000022u, 60.0f, 0.0f, 8, 9, 100.0f, {}, {})};
+    Gatherer greyHide = FighterWith(25, 0, 300, false);
+    greyHide.skinningLags = true;
+    Check(Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, noPoint, behind).stops.empty() &&
+              Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, beasts, greyHide).stops.empty(),
+          "ED5b: hides above the skill, no hide or grey hides make no lap of a lagging skinner");
+    Gatherer const atLevel = FighterWith(25, 0, 1, false);
+    Check(Gather::ChoosesKind(false, true, false, behind) && !Gather::ChoosesKind(false, false, false, behind) &&
+              !Gather::ChoosesKind(false, true, false, atLevel) && Gather::ChoosesKind(false, true, true, atLevel) &&
+              Gather::ChoosesKind(true, false, false, atLevel) &&
+              Gather::ChoosesKind(false, false, false, FighterWith(25, 0, 1, true)),
+          "ED5b: a lagging skinner's circuit takes the skin kinds; at its level a material, gold need or a trip does");
     // EC6b run 4 (Cenelor, skill 1, short of gold): the skinning trip's stops were troggs and spiders without a hide,
     // 15 kills and no skin. A skinning line's stops keep only kinds skinnable at the skill: a beast without a hide and
     // a level-11 beast (asks 10) go, a level-9 beast stays (control); at skill 10 the level-11 beast stays (control)
@@ -3835,6 +4013,7 @@ int main(int argc, char** argv)
     }
     HandCases();
     RoomCases();
+    RoomInCopperCases();
     PassCases();
     HeightAndRefusalCases();
     DownCases();
@@ -3853,6 +4032,7 @@ int main(int argc, char** argv)
     WayRunCases();
     RateCases();
     MarketSearch();
+    LiveInputCases();
     GatherRateSearch();
     GatherRateReaders();
     TripCases();

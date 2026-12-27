@@ -19,6 +19,7 @@
 #include "GameTime.h"
 #include "GroupClaimsBot.h"
 #include "LastSpellCastValue.h"
+#include "NewRpgHelpers.h"
 #include "PartyMemberToHeal.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
@@ -29,6 +30,7 @@
 #include "PlayerbotAI.h"
 #include "QuestGroupBoard.h"
 #include "ReactionEngine.h"
+#include "ReactionParams.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -57,6 +59,10 @@ void PlayerbotAI::TakeEvents(bool isCasting)
 {
     uint32 seen = events.exchange(0, std::memory_order_relaxed);
 
+    // Logic cost LH18: what stood the bot up in its order's wait without an event is seen at the poll's next check
+    if (orderWait && pollClock.AtCheck() && NewRpgHelpers::StoodInOrderWait(this))
+        ResetActionDuration();
+
     // Logic cost LG17: the bot's work changed outside its check: its plan's job finished on a planner worker, or its
     // questing group's spot moved or freed. The worker and the board leave a mark under their own lock and keep only
     // the bot's guid, never the bot or its AI; the mark is read here, inside the bot's own update on the map thread
@@ -77,7 +83,7 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         if (inCombat)
         {
             aiObjectContext->GetValue<GuidVector>("attackers")->Reset();
-            Pace::BeginFight(botSkill->GetPace(), getMSTime());
+            botSkill->BeginFight(getMSTime());
         }
 
         seen |= inCombat ? BotEvents::CombatBegin : BotEvents::CombatEnd;
@@ -184,7 +190,7 @@ uint32 PlayerbotAI::EventReactMs()
     if (HasGameClientMaster())
         return 0;
 
-    ReactionParams const& params = sPlayerbotAIConfig.NaturalReaction;
+    ReactionParams const& params = REACTION_PARAMS;
     return params.MinMs + SkillReaction::TransitMs(params);
 }
 
@@ -356,6 +362,8 @@ void PlayerbotAI::WakeForDue()
         Pace::State& pace = botSkill->GetPace();
         Pace::NoteBusy(pace, BusyMs(), nowMs);
         dueMs = std::min(dueMs, Pace::NextLook(pace, nowMs));
+        if (botSkill->TakeNoticed())
+            dueMs = std::min(dueMs, Pace::MashGapMs);
     }
     else if (uint32 left = 0; tactics->BusyModel(pvpSkill) && GcdRunning(&left))
         // A skilled bot the pace leaves alone (an exempt master's): no other timer names its global cooldown
@@ -374,6 +382,7 @@ void PlayerbotAI::WakeForDue()
 
 void PlayerbotAI::SleepUntil(uint32 timerMs)
 {
+    bool const asked = std::exchange(orderWaitAsked, false);
     uint32 const fallbackMs = GetReactDelay();
     bool byTimer = false;
     uint32 const sleepMs = BotEvents::SleepMs(fallbackMs, timerMs, byTimer);
@@ -383,7 +392,18 @@ void PlayerbotAI::SleepUntil(uint32 timerMs)
         if (holdDelay >= fallbackMs)
             sleepCause = BotEvents::Cause::Hold;
         else
+        {
             sleepCause = fallbackMs <= BotEvents::STEP_CHECK_MS ? BotEvents::Cause::Step : BotEvents::Cause::Fallback;
+            // Logic cost LH18: a check that ended in the order's wait names its next one, where the poll's step would
+            // follow it. It stays a `step` check (the `Standing poll:` rows)
+            if (asked && fallbackMs == BotEvents::STEP_CHECK_MS && !holdDelay && !thinkDelay)
+            {
+                uint32 const now = getMSTime();
+                uint32 const dueMs = NewRpgHelpers::OrderWaitMs(this, now);
+                if (dueMs > nextAICheckDelay)
+                    SetOrderWait(dueMs, nextAICheckDelay, now);
+            }
+        }
         return;
     }
 
@@ -435,6 +455,7 @@ void PlayerbotAI::RunWorkChain(bool minimal)
             return;
         if (PerfMonitor::IsEnabled())
             PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, "Scheduler chain pass"));
+        orderWaitAsked = false;  // the last pass's to ask
         UpdateAIInternal(0, minimal);
     }
 }

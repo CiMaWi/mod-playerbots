@@ -425,6 +425,33 @@ void CheckFailedRecord()
               !RecordOf(records, BRACERS_SPELL, 0) && RecordOf(records, 100 + FAILED_CRAFTS_KEPT, 0),
           "record: a bot keeps the newest " + std::to_string(FAILED_CRAFTS_KEPT));
 }
+// Economy ED10a: a bought green keeps its mark to disenchant until a disenchant takes the last held unit (bags, bank,
+// mail), or a bid is lost with no unit held and no other own bid on the item. A bags_full end refuses the disenchant
+// until more slots are free
+void CheckGreenMark()
+{
+    Check(!DisenchantDropsMark(0, 0, 0), "mark: a disenchant end with nothing made keeps it");
+    Check(!DisenchantDropsMark(1, 1, 0), "mark: kept while a unit is left in the bags or the bank");
+    Check(!DisenchantDropsMark(1, 0, 1), "mark: kept while a unit waits in the mail");
+    Check(DisenchantDropsMark(1, 0, 0), "mark: dropped when the disenchant took the last unit");
+    Check(!LostBidDropsMark(1, 0, false) && !LostBidDropsMark(0, 1, false),
+          "mark: a lost bid keeps it with a unit held");
+    Check(!LostBidDropsMark(0, 0, true), "mark: a lost bid keeps it while another own bid stands");
+    Check(LostBidDropsMark(0, 0, false), "mark: a lost bid drops it with no unit and no other bid");
+
+    FailedCraft full;
+    full.spell = 13262;
+    full.source = COPPER_BAR;
+    full.bagsFull = true;
+    full.held = {{COPPER_BAR, 1}};
+    std::vector<FailedCraft> records;
+    Remember(records, full);
+    FailedCraft room = full;
+    room.freeSlots = 2;
+    Check(StillRefused(records, full), "mark: a disenchant that found the bags full refuses the item");
+    Check(!StillRefused(records, room), "mark: freed slots lift it");
+}
+
 // WPC34: the worn piece an enchant recipe goes on (EnchantRules.h). Controls: a naive pick (the first fitting piece)
 // takes the piece the rule keeps, so each keep below is the rule's and not the fixture's
 void CheckEnchantTarget()
@@ -658,6 +685,7 @@ int main(int argc, char** argv)
     CheckCounts();
     CheckOrder();
     CheckFailedRecord();
+    CheckGreenMark();
     CheckEnchantTarget();
     CheckScrollCast();
     CheckStationChoice();

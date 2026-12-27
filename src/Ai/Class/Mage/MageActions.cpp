@@ -110,6 +110,9 @@ bool CastArcaneExplosionAction::isUseful()
     if (!CastSpellAction::isUseful())
         return false;
 
+    if (AreaCounted())
+        return true;
+
     Unit* target = GetTarget();
     uint32 const spellId = AI_VALUE2(uint32, "spell id", getSpell());
     SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
@@ -134,6 +137,9 @@ bool CastBlastWaveAction::isUseful()
 {
     if (!CastKnockbackSpellAction::isUseful())
         return false;
+
+    if (AreaCounted())
+        return true;
 
     Unit* target = AI_VALUE(Unit*, "current target");
     if (!target)

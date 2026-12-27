@@ -156,6 +156,10 @@ inline std::vector<Check> CraftQuestChecks()
             TierOf(*step) == Tier::Session && !CraftOption(PlanGoals(held, context, away).ranked),
         Summary(handIn));
 
+    Ranked const goneGiver = PlanGoals(bot, context, away).ranked;
+    Add(checks, "craft quest: no trip to its giver while that is gone, nor a word that there is no way",
+        !CraftOption(goneGiver) && !PlanGoals(bot, context, away).craftNoWay, Summary(goneGiver));
+
     // Given up: once it is offered, twice it is not, taken or not (the record's own reading, PlannerFill.cpp)
     QuestFail::Book record;
     std::string offered;

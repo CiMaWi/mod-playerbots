@@ -319,7 +319,7 @@ struct Seen
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
-    float homeX = 0.0f;  // a creature's home
+    float homeX = 0.0f;  // a creature's spawn: where it will be (its leash: Awareness::LeashPoint)
     float homeY = 0.0f;
     float homeZ = 0.0f;
     // A creature's aggro reach against this bot, 0 when it would not attack. World PvP WP66: the reach of an enemy
@@ -343,6 +343,9 @@ struct Seen
     std::uint8_t aheadCount = 0;
     float aheadX[PATH_AHEAD_POINTS] = {};
     float aheadY[PATH_AHEAD_POINTS] = {};
+    // AV4a: their heights, and the pace in yd/s it walks the route at, 0 when unknown
+    float aheadZ[PATH_AHEAD_POINTS] = {};
+    float aheadSpeed = 0.0f;
     Motion motion = Motion::Standing;  // its kind of movement at the fill (AW32b)
     // AW53: a creature that wanders about its home, how far (the engine's wander distance); 0 for every other unit
     float wanderYards = 0.0f;
@@ -356,6 +359,8 @@ struct Seen
     // Groups-guilds WS16c (WS.43): a member of the bot's group, its learned worth in hundredths as the fill reads it
     // (Awareness::WorthHundredths); 0 for every other unit and for a member whose worth is not known (MemberWorth)
     std::uint32_t worthHundredths = 0;
+    // AX23: a creature's health above the usual for its kind (HealthRaise), 1 for every other unit
+    float healthRaise = 1.0f;
 };
 
 // AW53 (INTERFACE.md §3.9 part 1): the bot's worth at login, before it has learned from a fight of its own; the
@@ -442,6 +447,26 @@ inline bool Within(Seen const& a, Seen const& b, float radius)
 {
     float gap = PlanarDistance(a.x, a.y, b.x, b.y) - a.estimateRadius - b.estimateRadius;
     return std::max(0.0f, gap) <= radius;
+}
+
+// AX4: how near an enemy creature stands to count as the company of an attacked one
+constexpr float COMPANY_YARDS = 20.0f;
+
+// The living enemy creatures of the picture within `yards` of the unit in this slot, that unit not counted; 0 for a
+// slot that names none
+inline std::uint32_t EnemiesNear(Picture const& picture, std::int16_t slot, float yards)
+{
+    if (slot < 0 || static_cast<std::size_t>(slot) >= picture.count)
+        return 0;
+    Seen const& unit = picture.units[slot];
+    std::uint32_t company = 0;
+    for (std::size_t i = 0; i < picture.count; ++i)
+    {
+        Seen const& other = picture.units[i];
+        bool const enemy = other.side == Side::Enemy && other.type == UnitType::Creature && other.busy != Busy::Dead;
+        company += enemy && i != static_cast<std::size_t>(slot) && Within(other, unit, yards);
+    }
+    return company;
 }
 
 // Who would join a target, the place part (PLAN §3.1 Joining): when a creature enters a fight, the engine calls
@@ -724,12 +749,13 @@ enum class Began : std::uint8_t
     Count
 };
 
-// Whose choice the bot's own attack was: the grind's, the quest work's or another caller's
+// Whose choice the bot's own attack was: the grind's, the quest work's, another caller's or the walk's (AY.4)
 enum class Caller : std::uint8_t
 {
     Grind,
     Quest,
     Other,
+    Walk,
     Count
 };
 
@@ -772,14 +798,18 @@ constexpr char const* Word(Beginning const& beginning)
             return "chosen_grind";
         case Caller::Quest:
             return "chosen_quest";
+        case Caller::Walk:
+            return "chosen_walk";
         default:
             return "chosen_other";
     }
 }
 
-// The caller of an attack by the attack action's name
-constexpr Caller CallerOf(std::string_view action)
+// The caller of an attack by the attack action's name; the walk runs the quest work's action for its own attack
+constexpr Caller CallerOf(std::string_view action, bool walkAttack)
 {
+    if (walkAttack)
+        return Caller::Walk;
     if (action == "attack anything")
         return Caller::Grind;
     if (action == "new rpg attack quest target")

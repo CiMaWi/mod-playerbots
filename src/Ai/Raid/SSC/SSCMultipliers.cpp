@@ -668,7 +668,7 @@ float LeotherasTheBlindFocusOnInnerDemonMultiplier::GetValueInEncounter(Action* 
         dynamic_cast<MainTankActionNameSupport*>(action) ||
         dynamic_cast<GroupBuffSpellAction*>(action) ||
         dynamic_cast<CastProtectSpellAction*>(action) ||
-        dynamic_cast<CastInnervateOnHealerAction*>(action) ||
+        (dynamic_cast<CastInnervateAction*>(action) && action->GetTarget() != bot) ||
         dynamic_cast<CastDebuffSpellOnAttackerAction*>(action) ||
         dynamic_cast<CastDebuffSpellOnMeleeAttackerAction*>(action) ? 0.0f : 1.0f;
 }

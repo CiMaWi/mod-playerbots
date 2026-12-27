@@ -54,9 +54,12 @@ public:
     virtual Steering::Raw WalkKind() const { return Steering::Raw::Order; }
 
 protected:
-    // FP2: in a fight, switches the row on (anchor 0 keeps the reach's) instead of a move; false outside a fight and
-    // where the layer orders nothing (Steering's cannot-order facts), and the caller moves as before
-    bool GrantFightRow(Steering::FightRow row, std::uint64_t anchorId);
+    // FP2: in a fight, switches the row on (anchor 0 keeps the reach's) instead of a move; nothing outside a fight and
+    // where the layer orders nothing (Steering's cannot-order facts), and the caller moves as before. Else the action's
+    // answer (AX16): false when the last step moved nothing for the row and no path to its point begins
+    std::optional<bool> GrantFightRow(Steering::FightRow row, std::uint64_t anchorId);
+    // AX16: a path to a point that satisfies the place or the back row
+    bool PathForFightRow(Steering::FightRow row);
     // The layer runs the bot's fight and can order it
     bool FightLayerOrders() const;
     bool granted = false;
@@ -68,6 +71,7 @@ protected:
         Map,         // the target is on another map
         CannotMove,  // PlayerbotAI::CanMove says no
         Sees,        // ReachCombatTo: in reach and the layer's sight memo sees the target
+        Range,       // ReachCombatTo: the target is over the search bound's range (SearchBound.h)
         Mesh,        // the path's type (refusalDetail) is not one the call walks
         NoLos,       // MoveToLOS: no point of the path (refusalDetail: their count) sees the target
         Refused,     // MoveTo: the steering layer holds the bot's raw moves back
@@ -117,11 +121,12 @@ protected:
     void WaitForReach(float distance);
     void SetNextMovementDelay(float delayMillis);
     bool IsMovingAllowed(WorldObject* target);
-    // The place of the last move is asked for again and the bot is off it (a cast stopped the walk, or the fight's step
-    // led the bot away): the step leaves the bot to it as to a move given. Any other move refused leaves the step be
-    void NoteHeldPlace(float x, float y);
     bool IsDuplicateMove(float x, float y, float z);
+    // Whether the last walk is still under way, or a wait lasts: for an action that orders nothing until then
     bool IsWaitingForLastMove(MovementPriority priority);
+    // Whether a move to another place would be refused now: a walk of the same priority holds it back for
+    // MaxWaitForMove at the most
+    bool LaunchWaits(MovementPriority priority);
     bool IsMovingAllowed();
     void ClearIdleState();
     void UpdateMovementState();
@@ -162,12 +167,15 @@ private:
     // floor under a target on water (FP8)
     PathGenerator const* ownWay = nullptr;
     bool airLine = false;  // set around FlyTo's MoveTo alone
+    // The walk after a moving target is due for a new point: MoveTo passes it (ReachCombatTo, set around that call)
+    bool renewsWalk = false;
     // PB15a: where set, MoveTo writes the path it searched for the order it gives (MoveKeepingPath)
     Movement::PointsArray* keptPath = nullptr;
     bool wasMovementRestricted = false;
     // way: a search the caller has at hand; walked as it is where it leads the bot from its place to the point
     void DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards,
                      PathGenerator const* way = nullptr);
+    void NoteWalk(Unit const& mover, uint32 mapId, float x, float y, float z, MovementPriority priority, uint32 leadMs);
 
 protected:
     // Who SearchForBestPath's searches count for (SearchBound.h): an action of its own walk sets its word
@@ -295,10 +303,19 @@ public:
     }
 
     bool Execute(Event event) override;
+    // AV5b (AV.39): the walk to a loot target found no way round: that target is deferred (a chest left for the stay).
+    // True once, and only for the walk this action ordered. The status update, which runs before the walk to the loot,
+    // asks it first (AVL1): the give-up of a walk to a corpse ends no status. PQ9: a walk to a chest or a node ends the
+    // same way when the layer waits or attacked for it
+    bool TakeGiveUp();
 
 private:
     // Progress watchdog: stop chasing a loot target we are not actually getting closer to.
     MoveToLootRules::Watch lootWatch;
+    // AV5b (AV.39): the target of this action's last ordered walk and the order's point, whose give-up is its own
+    ObjectGuid walkLoot;
+    Position walkPoint;
+    uint32 walkMs{0};  // when the walk to that target was first ordered
 };
 
 class MoveOutOfEnemyContactAction : public MovementAction
@@ -320,6 +337,9 @@ public:
     bool isUseful() override;
     bool isPossible() override;
 };
+
+// Whether the bot can step behind `target` now (SetBehindRules.h): the trigger "can go behind target" and "set behind"
+bool CanGoBehindTarget(Player* bot, Unit* target);
 
 class SetBehindTargetAction : public CombatFormationMoveAction
 {

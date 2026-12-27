@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "GiverShutRules.h"
 #include "StatusEndRules.h"
 
 namespace
@@ -130,7 +131,8 @@ int main()
     }
 
     // The reset list (RpgStatus::Reset): the status starts over unless a far teleport keeps a trip, which keeps its
-    // start; the planner's view and the RPG memos start fresh; a test's constraints and the skill path stay (NR15b)
+    // start, and the planner's view goes with the status (CN24f); the RPG memos start fresh; travel's record of failed
+    // attempts, a test's constraints and the skill path stay (NR15b, CN24r)
     struct StatusModel
     {
         std::uint32_t startT{0};
@@ -144,12 +146,14 @@ int main()
             StatusModel status{4000, 7};
             int planner = 3;
             int memos = 2;
+            int failures = 4;
             std::uint64_t const testSet = 0x21 | (std::uint64_t{1} << 40);  // a test's set, a bit past 31 in it
             std::uint64_t constraints = testSet;
             int path = 5;
             StatusEnd::ApplyReset(list.status, status);
             StatusEnd::ApplyReset(list.planner, planner);
             StatusEnd::ApplyReset(list.rpgMemos, memos);
+            StatusEnd::ApplyReset(list.failures, failures);
             StatusEnd::ApplyReset(list.testConstraints, constraints);
             StatusEnd::ApplyReset(list.skillPath, path);
             bool const kept = farTeleport != 0 && isTravel != 0;
@@ -159,10 +163,13 @@ int main()
                          "reset list", detail);
             std::snprintf(detail, sizeof(detail), "far teleport %d, trip %d: planner %d, memos %d, constraints %llx",
                           farTeleport, isTravel, planner, memos, static_cast<unsigned long long>(constraints));
-            counts.Check(planner == 0 && memos == 0 && constraints == testSet, "reset list", detail);
+            counts.Check(planner == (kept ? 3 : 0) && memos == 0 && constraints == testSet, "reset list", detail);
             std::snprintf(detail, sizeof(detail), "far teleport %d, trip %d: skill path %d", farTeleport, isTravel,
                           path);
             counts.Check(path == 5, "reset list", detail);
+            std::snprintf(detail, sizeof(detail), "far teleport %d, trip %d: failures %d", farTeleport, isTravel,
+                          failures);
+            counts.Check(failures == 4, "reset list", detail);
             // The held trip follows its holder's status (WT64f): kept with it, else ended as Interrupted
             StatusEnd::TripHold<int> hold;
             if (isTravel != 0)
@@ -303,6 +310,36 @@ int main()
                  "an approach by a trip of its own skips the giver (mutant: the trip yields and stands still)");
     counts.Check(StatusEnd::FollowerGiver(false, true) == StatusEnd::TripGiver::Step,
                  "trip givers: a stale far-round walk", "no giver holds the bot: the trip steps");
+    // PD.3: the trip's own goal is judged by the trip's end only (mutant: the goal is Other, as any giver)
+    using StatusEnd::GiverWalk;
+    using StatusEnd::GoalGiver;
+    using StatusEnd::TripGoalGiver;
+    counts.Check(TripGoalGiver(true, false, GiverWalk::Unasked) == GoalGiver::Step, "goal giver: far",
+                 "the trip steps, and no approach can skip the giver");
+    counts.Check(TripGoalGiver(true, true, GiverWalk::Unasked) == GoalGiver::Ask, "goal giver: near",
+                 "the approach is asked before the trip ends");
+    counts.Check(TripGoalGiver(true, true, GiverWalk::Feet) == GoalGiver::Arrive, "goal giver: near and walkable",
+                 "the trip ends as arrived");
+    counts.Check(TripGoalGiver(true, true, GiverWalk::ByTrip) == GoalGiver::Step, "goal giver: a floor away",
+                 "a way that needs a trip: the held trip goes on to its end");
+    counts.Check(TripGoalGiver(true, true, GiverWalk::Failed) == GoalGiver::Step, "goal giver: no way from here",
+                 "the trip goes on to its end");
+    for (GiverWalk const walk : {GiverWalk::Unasked, GiverWalk::Feet, GiverWalk::ByTrip, GiverWalk::Failed})
+        counts.Check(TripGoalGiver(false, true, walk) == GoalGiver::Other, "goal giver: another giver on the way",
+                     "not the goal: Aside or Skip as any giver");
+
+    // Awareness-6 AY5: the walk to a giver gave up at a creature
+    using StatusEnd::GiverShut;
+    using StatusEnd::GiverShutOf;
+    counts.Check(GiverShutOf(false, true, false) == GiverShut::No, "giver shut: no give-up", "the approach goes on");
+    counts.Check(GiverShutOf(true, false, false) == GiverShut::Skip, "giver shut: one on the way",
+                 "skipped, and the order goes on (mutant: nobody takes it and the bot stands to the net)");
+    counts.Check(GiverShutOf(true, false, true) == GiverShut::Skip, "giver shut: beside a trip",
+                 "skipped, and the trip steps");
+    counts.Check(GiverShutOf(true, true, false) == GiverShut::EndsOrder, "giver shut: the order's ender",
+                 "the order ends danger (mutant: it ends no_ender)");
+    counts.Check(GiverShutOf(true, true, true) == GiverShut::Skip, "giver shut: the ender on a trip",
+                 "the trip goes on, and its end judges the ender");
 
     std::printf("status end selftest: %d passed, %d failed\n", counts.passed, counts.failed);
     return counts.failed ? 1 : 0;

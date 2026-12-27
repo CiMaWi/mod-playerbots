@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "BotKind.h"
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
@@ -84,8 +85,10 @@ bool NewRpgBaseAction::BotOffMesh()
     float x = bot->GetPositionX();
     float y = bot->GetPositionY();
     float z = bot->GetPositionZ();
+    // Lava and slime count: a walk starts from there, out by the nearest shore (PathGenerator, PB57c)
     return NavMeshSnap::Nearest(bot->GetMap(), x, y, z, WorldTravel::OFF_MESH_ACROSS_YARDS,
-                                WorldTravel::OFF_MESH_VERTICAL_YARDS) == NavMeshSnap::Result::None;
+                                WorldTravel::OFF_MESH_VERTICAL_YARDS,
+                                NAV_GROUND | NAV_WATER | NAV_MAGMA | NAV_SLIME) == NavMeshSnap::Result::None;
 }
 
 bool NewRpgBaseAction::GetToGround(Ground::Origin origin, uint32 tripId)
@@ -220,16 +223,7 @@ static std::optional<WorldTravel::FloorPlace> JoinedFloorNear(Player* bot, float
     return joined ? std::optional<WorldTravel::FloorPlace>(floors[*joined]) : std::nullopt;
 }
 
-WorldPosition NewRpgBaseAction::OnJoinedFloor(WorldPosition const& place)
-{
-    if (place.GetMapId() != bot->GetMapId())
-        return place;
-    std::optional<WorldTravel::FloorPlace> const floor =
-        JoinedFloorNear(bot, place.GetPositionX(), place.GetPositionY(), place.GetPositionZ());
-    return floor ? WorldPosition(place.GetMapId(), floor->x, floor->y, floor->z) : place;
-}
-
-WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly)
+WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly, TravelLegs::RescueMove* move)
 {
     auto const* travel = botAI->GetTravel().Trip();
     uint32 const tripId = travel ? travel->tripId : 0;
@@ -290,12 +284,14 @@ WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly)
         return recovery;
 
     // A last-resort teleport a few yards onto the mesh, unseen (the sight rule), counted in the ledger
-    bot->GetMotionMaster()->Clear();
+    BotMotion::ForceStop(botAI, *bot, BotMotion::Clearing::Orders);
     bot->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
     bool const moved = bot->TeleportTo(bot->GetMapId(), x, y, z + SNAP_LIFT_YARDS, bot->GetOrientation());
     EventLog::Honesty(bot, EventLog::HonestyKind::Teleport, "off_mesh_snap", bot->GetMapId());
     if (moved && joined)
         botAI->GetTravel().ForgetStart(spot);
+    if (move)
+        *move = {moved, joined};
     return recovery;
 }
 
@@ -389,8 +385,6 @@ bool NewRpgBaseAction::OrderRoamSample(float x, float y, float z, MovementPriori
 
 bool NewRpgBaseAction::ForceToWait(uint32 duration, MovementPriority priority)
 {
-    AI_VALUE(LastMovement&, "last movement")
-        .Set(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetOrientation(),
-             duration, priority);
+    AI_VALUE(LastMovement&, "last movement").Wait(WorldPosition(bot), duration, priority);
     return true;
 }

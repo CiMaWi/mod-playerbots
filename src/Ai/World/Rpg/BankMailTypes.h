@@ -35,6 +35,8 @@ struct WaitingUnits
 {
     uint32_t entry = 0;
     uint32_t units = 0;
+
+    bool operator==(WaitingUnits const&) const = default;
 };
 
 inline void AddUnits(std::vector<WaitingUnits>& waiting, uint32_t entry, uint32_t units)
@@ -65,6 +67,22 @@ struct WaitingAuctionMail
     uint32_t id = 0;
     uint64_t copper = 0;
 };
+
+// An item stack of a delivered auction house mail
+struct MailGoods
+{
+    uint64_t copperEach = 0;
+    uint32_t units = 0;  // 0: not known, counted as one
+};
+
+// The copper a delivered auction house mail stands for: its money and its items at their unit prices
+inline uint64_t AuctionMailCopper(uint64_t money, std::vector<MailGoods> const& goods)
+{
+    uint64_t copper = money;
+    for (MailGoods const& stack : goods)
+        copper += stack.copperEach * std::max<uint32_t>(stack.units, 1);
+    return copper;
+}
 
 // The expected copper: what a visit saw and left is in the seen worth already, so it is left out here
 inline uint32_t UnseenCopper(std::vector<WaitingAuctionMail> const& mails, std::vector<uint32_t> const& seenMails)
@@ -140,6 +158,7 @@ struct MailSendOrder
     uint32_t money = 0;           // copper, the postage not included
     std::string subject;          // empty: the bot's default text
     uint32_t order = 0;           // guilds WGU4c: the guild order it is for; then only that order's units may go
+    std::vector<WaitingUnits> orderRest;  // what of a person's order had no room in this mail and is still owed
 };
 
 // How a send order ended, the reason of its decision row (world log kind `mail`, choice `send`)

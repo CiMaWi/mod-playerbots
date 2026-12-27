@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -71,13 +72,19 @@ public:
     // World thread (GroupPurposeMgr::NoteRunStarted): the driver started the run of the asker's purpose; its map and
     // instance from a member inside. Not tracked while preparing or saved, or without a member inside
     void NoteRunStarted(uint32 asker, uint32 group);
+    // World thread (GroupPurposeMgr::ApplyDungeon): whether a person is in the party (DungeonRunRules::Book::SetPerson)
+    void NotePerson(uint32 asker, bool withPerson);
     // World thread (GroupPurposeMgr's run end): the run ended and its purpose holds `end` until the members are out
     void NoteRunEnded(uint32 asker, GroupPurposeRules::EndReason end);
     // World thread (GroupPurposeMgr::EndRaid, PvE development WPE40): the purpose's own end stops its run, whose
     // members walk out; the end is held as after NoteRunEnded
     void StopRun(uint32 asker, GroupPurposeRules::EndReason end);
-    // World thread (GroupPurposeMgr::EndRaids, PvE development WPE43): the asker's run may still come back from a stop.
-    // Its members may be offline, so nothing else judges it yet; true for every asker before the first pass
+    // World thread (GroupPurposeMgr, groups-3 GC18): the members inside walk out by the driver
+    void WalkOut(uint32 asker);
+    // World thread (GroupPurposeMgr, dungeons-4 WJ23b): the asker's `start_refused <word>` row, value = seconds waited
+    void NoteStartRefused(uint32 asker, std::string_view word, uint32 waited) const;
+    // World thread (GroupPurposeMgr's deadlines and EndRaids, dungeons-4 WJ25): the saved runs are not read yet, or the
+    // asker's is being restored
     bool AwaitsRestore(uint32 asker) const;
     // World thread (GroupPurposeMgr::EndPurpose, every end, ForgetBot too): the run goes, and its row
     void NotePurposeEnded(uint32 asker);

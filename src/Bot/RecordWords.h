@@ -544,9 +544,10 @@ inline char const* SharedPhrase(RecordRules::Kind kind)
 }
 
 // The bots of the living rows' others but the bot itself, one entry each, most shared events first (then the latest):
-// name the bot's name, text who it is and what was shared, value days since the last, extra the events shared
+// name the bot's name, text who it is and what was shared, value days since the last, extra the events shared; `most`
+// bounds the list, not a question about one name
 inline std::vector<Entry> KnownBots(std::vector<RecordRules::Row> const& rows, uint32_t self, uint32_t now,
-                                    Lookup const& lookup)
+                                    Lookup const& lookup, std::size_t most = KNOWN_LIMIT)
 {
     struct Met
     {
@@ -590,7 +591,7 @@ inline std::vector<Entry> KnownBots(std::vector<RecordRules::Row> const& rows, u
     std::vector<Entry> entries;
     for (Met& m : met)
     {
-        if (entries.size() >= KNOWN_LIMIT)
+        if (entries.size() >= most)
             break;
         std::optional<Person> const person = lookup.Character(m.Guid);
         if (!person || person->Name.empty() || HasDigit(person->Name))

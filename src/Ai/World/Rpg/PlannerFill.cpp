@@ -50,13 +50,16 @@
 #include "GroupPurposeMgr.h"
 #include "GuildBankVisit.h"
 #include "GuildBook.h"
+#include "GuildOrderBoard.h"
 #include "GuildOrderWork.h"
 #include "InterludeInputs.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
 #include "Log.h"
 #include "LoneKeys.h"
+#include "NeedGoalBridge.h"
 #include "NewRpgErrandInternal.h"
+#include "NewRpgHelpers.h"
 #include "NewRpgInternal.h"
 #include "NewRpgTriggers.h"
 #include "NodeOffers.h"
@@ -69,6 +72,7 @@
 #include "PlannerPool.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
+#include "PlannerSubmitKept.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -149,11 +153,14 @@ uint32 PurposeKey(Planner::BotState& state, Player* bot)
     state.purposeBits = 0;
     if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = purposes.PurposeOf(bot))
     {
-        state.purposeBits =
-            STATE_PURPOSE_BIT |
-            ((static_cast<uint32>(purpose->state) & STATE_PURPOSE_STATE_MASK) << STATE_PURPOSE_STATE_SHIFT) |
-            (GroupPurposeRules::MembersPlayFree(purpose->kind) ? STATE_PURPOSE_KIND_BIT : 0) |
-            (purpose->asker == bot->GetGUID().GetCounter() ? STATE_PURPOSE_ASKED_BIT : 0);
+        // Groups-3 GC9: a person's party goes in and out with its person at one state, so the key holds the state the
+        // plan reads (FillSnapshot)
+        GroupPurposeRules::State const planned =
+            purpose->withPerson ? GroupPurposeMgr::PlannedState(*purpose, bot) : purpose->state;
+        state.purposeBits = STATE_PURPOSE_BIT |
+                            ((static_cast<uint32>(planned) & STATE_PURPOSE_STATE_MASK) << STATE_PURPOSE_STATE_SHIFT) |
+                            (GroupPurposeRules::MembersPlayFree(purpose->kind) ? STATE_PURPOSE_KIND_BIT : 0) |
+                            (purpose->asker == bot->GetGUID().GetCounter() ? STATE_PURPOSE_ASKED_BIT : 0);
     }
     return state.purposeBits;
 }
@@ -301,6 +308,12 @@ void FillBags(Player* bot, Snapshot& snapshot)
 }
 }  // namespace
 
+EliteQuest::Party LoneParty(Player* bot)
+{
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    return EliteQuest::LoneParty(botAI ? Awareness::WorthHundredths(botAI) : 0, bot->GetLevel());
+}
+
 void FillSlots(Player* bot, std::vector<QuestSlot>& quests)
 {
     QuestStatusMap const& statuses = bot->getQuestStatusMap();
@@ -354,10 +367,10 @@ Goals::Favours FavoursNear(PlayerbotAI* botAI)
     return favours;
 }
 
-bool FavourStays(PlayerbotAI* botAI, std::string_view reason)
+bool FavourStays(PlayerbotAI* botAI, Goals::ErrandPurpose purpose)
 {
-    return (reason == Goals::ORDER_MAIL_REASON && Guilds::HasOrderMail(botAI)) ||
-           (reason == Goals::GUILD_BANK_REASON && BankMail::GuildBankOffers(botAI, true));
+    return (purpose == Goals::ErrandPurpose::OrderMail && Guilds::HasOrderMail(botAI)) ||
+           (purpose == Goals::ErrandPurpose::GuildBank && BankMail::GuildBankOffers(botAI, true));
 }
 
 bool Usable(Player const* bot, uint32 factionTemplate, uint32 zoneId)
@@ -545,6 +558,9 @@ namespace
 void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes, Goals::Situation& situation,
                     Upkeep::SafeAreas const* sick, bool questing)
 {
+    // Logic cost LH25: the PerfMonitor row of the part that runs now; the next part or the return closes it
+    std::optional<PerfMonitorScope> part;
+    auto const startPart = [&part](char const* name) { part.emplace(sPerfMonitor.acquire(PERF_MON_TOTAL, name)); };
     // NQ21: the caps below count only the services the bot may use, or a neighbour town's would hide the home ones
     auto const trades = [bot](Service const& service) { return Usable(bot, service.factionTemplate, service.zoneId); };
     auto const safe = [&](Service const& service) { return !sick || SafeWalk(bot, indexes, *sick, service); };
@@ -556,7 +572,9 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     float const x = bot->GetPositionX();
     float const y = bot->GetPositionY();
     float const z = bot->GetPositionZ();
+    startPart("planner errand: sellable slots");
     uint32 const sellable = NewRpgInternal::SellableSlots(botAI);
+    part.reset();
     // NQ32 (NQ.18): the places that serve the bot's wanted needs (Goals::Situation::wantedServices): each vendor seen
     // for the sale while the bags are wanted and something sells, the repairers while the repair is, the vendors of
     // the stock kinds the last plan found wanted. The bags and the repair at their live levels, as the pressure trigger
@@ -575,6 +593,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
             sellable && WorldTravel::BagsLevel(bagSpace, Goals::ErrandPressurePercent(Goals::FromTraits(traits))) >=
                             WorldTravel::NeedLevel::Wanted;
         repairWanted = WorldTravel::RepairLevelOf(bot) >= WorldTravel::NeedLevel::Wanted;
+        startPart("planner errand: stock vendors");
         std::shared_ptr<UpkeepIndex const> const index =
             lastPlan && lastPlan->stockWanted && UpkeepIndexReady() ? CurrentUpkeepIndex() : nullptr;
         for (std::size_t slot = 0; index && slot < UPKEEP_STOCK_COUNT; ++slot)
@@ -583,6 +602,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
                     stockVendors.push_back(offer.vendorEntry);
         std::sort(stockVendors.begin(), stockVendors.end());
         stockVendors.erase(std::unique(stockVendors.begin(), stockVendors.end()), stockVendors.end());
+        part.reset();
     }
     auto const want = [&](Service const& spawn, bool sells, bool repairs)
     {
@@ -607,6 +627,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
         if (sells && std::binary_search(stockVendors.begin(), stockVendors.end(), spawn.entry))
             situation.wantedServices.push_back({WorldTravel::ErrandKind::Shop, place, spawn.entry});
     };
+    startPart("planner errand: near vendors");
     std::vector<Goals::VendorSeen> vendors;
     for (Nearby const& found : indexes.NearestWhere(ServiceKind::Vendor, mapId, x, y, z, VENDORS_SEEN, trades, reach))
         if (Service const& vendor = indexes.services[found.index]; safe(vendor))
@@ -625,6 +646,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
                                             { return a.yards < b.yards; }),
                            seen);
         }
+    startPart("planner errand: bag vendors");
     std::vector<Goals::BagSeen> bags;
     for (Nearby const& found :
          indexes.NearestWhere(ServiceKind::BagVendor, mapId, x, y, z, BAG_VENDORS_SEEN, trades, reach))
@@ -652,6 +674,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
                 *same = seen;
         }
     }
+    part.reset();
     Goals::FillErrandInputs(situation, vendors, bags, runSpeed, ItemUsageValue::SmallestBagSize(bot));
     situation.bags.sellableSlots = sellable;
     situation.bags.earningHeld =
@@ -659,11 +682,13 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     situation.bags.minutesToNextStop = static_cast<float>(sPlayerbotAIConfig.WorldTravel.ErrandNextStopMinutes);
     // The bot's own slot rates, which the errand trip prices its stops by: the planner offers no sale the trip refuses.
     // An income hour no money change closed closes at this read (economy EC38)
+    startPart("planner errand: own rates");
     EarnFeed::OnRateRead(bot);
     situation.bags.ratesSet = true;
     situation.bags.rates = WorldTravel::CurrentRates(
         botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
         sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())]);
+    part.reset();
 
     // Economy EC42 (EC.12): a lagging line's town run, so the lag opens its trip itself: the errand start's own view of
     // the run (TownRunSnapshot) and its rule (CraftTownOf, in Goals::CraftRunOf). In memory at the plan's fill, the
@@ -672,6 +697,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     // path's stretch. None for a sick bot or under a test's noprofession (the errand start drops the run's offers)
     if (!sick && TestConstraints::ProfessionErrandsOffered(botAI->testConstraints))
     {
+        startPart("planner errand: town run");
         WorldTravel::ErrandSnapshot run;
         run.Rates = situation.bags.rates;
         run.FreeSlots = WorldTravel::FreeGeneralSlots(bot);
@@ -683,6 +709,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     // The craft queue (professions WR14b): the kept path's first doable queued craft at a station and the nearest
     // station of its focus within the errand walk. A craft without a station brings the errand trip nothing (it joins
     // a trip made anyway, or a lagging line's town run takes it: economy EC15a); no session crafts (economy EC42)
+    startPart("planner errand: queued craft");
     float worthCopper = 0.0f;
     std::optional<BankMail::CraftOrder> const craft = BankMail::QueuedStationCraft(botAI, worthCopper);
     // A guildmate's order needs no path (guilds WGU4c)
@@ -845,13 +872,20 @@ void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPla
         if (trainersWanted)
             seen(ServiceKind::Trainer, taughtBy(riding), situation.trainersSeen);
         auto const classTrainer = taughtBy(classTrainers);
+        // Planner-9 PR2: wanted training's places are sought among the sellers of the last plan's lesson only, so
+        // others nearer do not crowd them out
+        auto const seller = [&](Service const& spawn)
+        {
+            return Usable(bot, spawn.factionTemplate, spawn.zoneId) &&
+                   UpkeepNeeds::EntryServes(*index, spawn.entry, bot->getClass(), lastPlan->lesson);
+        };
         auto const keep = [&](Service const& spawn)
         { return classTrainer(spawn.entry) && Usable(bot, spawn.factionTemplate, spawn.zoneId); };
         uint32 const here = bot->GetMapId();
         if (trainingWanted)
             for (Nearby const& found :
                  indexes.NearestWhere(ServiceKind::Trainer, here, bot->GetPositionX(), bot->GetPositionY(),
-                                      bot->GetPositionZ(), STOPS_SEEN, keep, reach))
+                                      bot->GetPositionZ(), STOPS_SEEN, seller, reach))
             {
                 Service const& spawn = indexes.services[found.index];
                 situation.wantedServices.push_back(
@@ -1034,6 +1068,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     situation.meeting = GuildMeetingOf(botAI, bot);
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
+    situation.objectivesForced = TestConstraints::ObjectivesForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
     situation.noZoneDraw = TestConstraints::ZoneDrawHeld(botAI->testConstraints);
     situation.noFar = TestConstraints::FarHeld(botAI->testConstraints);
@@ -1067,9 +1102,15 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
                                           uint32_t mapId, float x, float y, uint32_t zoneId, uint32_t areaId)
             { return SafeWalk(facts, *indexes, here, mapId, x, y, zoneId, areaId); };
         }
-        FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr, questing);
+        {
+            RowTimer const errandTimer("planner errand seen");  // logic cost LH11
+            FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr, questing);
+        }
         GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
-        FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);
+        {
+            RowTimer const stopsTimer("planner stops seen");
+            FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);
+        }
         if (!sick)
             FillRuneStop(botAI, bot, *indexes, situation);
         if (situation.governed)
@@ -1089,6 +1130,13 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
                     serve(WorldTravel::ErrandKind::Train, seen);
             for (Goals::StopSeen const& seen : situation.trainersSeen)
                 serve(WorldTravel::ErrandKind::Ride, seen);
+            // PR2: the group goes only to a trainer that sells the last plan's lesson; before the first plan none is
+            // known, and no lesson is due for the board either (Goals::CarryDues)
+            if (std::shared_ptr<UpkeepIndex const> const index = UpkeepIndexReady() ? CurrentUpkeepIndex() : nullptr)
+                NeedBridge::DropUnsoldLessons(situation, *index, bot->getClass(),
+                                              goals && goals->plan ? goals->plan->lesson : UpkeepNeeds::Lesson{});
+            if (goals)  // PR3: a need whose errand there gave nothing waits for the group as for the bot alone
+                GoalApply::DropWaitingServices(*botAI->planner.goals, ErrandNow(bot), situation.servicePlaces);
         }
         FillInnSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr);
     }
@@ -1108,6 +1156,7 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
         inputs.snapshot.hasHearthstone = false;
     GoalApply::Active const& current = goals.slot.Query();
     inputs.snapshot.currentGoal = {static_cast<uint32>(current.kind), current.target, current.startedMs};
+    SubmitScope const submit(botAI->planner.submit, inputs.snapshot);  // BuyListOf and ErrandNeeds read it below
     // The needs rates read the bot's slot measure here; the job computes the needs list from them (upkeep WU16)
     // Item use's answer is a map-thread cache: the path's share of it is copied into the job here (WR11)
     {
@@ -1128,34 +1177,36 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
                 CompanyWishes::Board::Instance().Going(bot->GetGUID().GetRawValue(), group->GetGUID().GetCounter());
             going.kind)
             inputs.situation.wishGoing = {static_cast<Goals::GoalKind>(going.kind), std::move(going.reason)};
+    inputs.situation.onlyQuest = GoalApply::OnlyQuestOf(goals);  // CN.74
+    inputs.situation.triedQuest = GoalApply::TriedQuestOf(goals);
+    if (inputs.situation.onlyQuest)
+        inputs.situation.questsHeld = false;  // noquest holds the bot's own choice, not a quest it is told to do
     // planner-4 PW1: the job offers the stone home
     inputs.situation.bound = GoalApply::AtBound(goals, NoOptionBoundOf(botAI->testConstraints));
     // The nodes the bot's failed orders keep it from (questing-3 QT25): its route leaves them out by their cause; and
-    // its danger entries (groups-guilds WS16d-1), those a level-up or the block time cleared gone first
-    LapseDanger(bot, goals, now);
-    inputs.situation.remembered = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
+    // its danger entries (groups-guilds WS16d-1)
+    inputs.situation.remembered = NodesNow(bot, goals);
     // World PvP WP68: the quest route's nodes there give nothing (GoalBuilder::InLeftArea for every other option)
     WorldPvp::ShutAreaNodes(inputs.snapshot.leftAreas, inputs.situation.remembered.shut);
-    // Questing-4 QU36: the quests set aside, less those a level, a credit or the log's change brought back
-    inputs.situation.setAsideQuests = QuestAside::Returns(
-        goals.aside, bot->GetLevel(),
-        [bot](uint32 quest) -> std::optional<uint32>
-        {
-            if (!InLog(bot, quest))
-                return std::nullopt;
-            return NewRpgInternal::QuestProgress(bot, quest);
-        },
-        GameTime::GetGameTime().count() * 1000ULL);
-    // Planner PT5 and planner-3 PV6: the quests whose ender was away or whose targets are dead, held out of the route
-    // until the respawn time (game time, ms)
-    std::vector<uint32> const awayHeld = QuestAway::Held(goals.away, GameTime::GetGameTime().count() * 1000ULL,
-                                                         [bot](uint32 quest) { return InLog(bot, quest); });
-    std::vector<uint32> const spawnHeld =
-        QuestAside::Held(goals.aside, GameTime::GetGameTime().count() * 1000ULL,
-                         [bot](uint32 quest) { return NewRpgInternal::QuestProgress(bot, quest); });
-    inputs.situation.awayQuests.clear();
-    std::set_union(awayHeld.begin(), awayHeld.end(), spawnHeld.begin(), spawnHeld.end(),
-                   std::back_inserter(inputs.situation.awayQuests));
+    // Questing-4 QU36, planner PT5 and planner-3 PV6: the quests that give nothing, and those whose ender is away or
+    // whose targets are dead
+    FailureBook::RefusedQuests refused = QuestsNow(bot, goals);
+    inputs.situation.setAsideQuests = std::move(refused.aside);
+    inputs.situation.awayQuests = std::move(refused.held);
+    // planner-9 PR5 (PR.4): nor is a finished quest worked whose reward the game refuses for more than room; it stays
+    // in the log and the next plan asks again
+    std::vector<std::uint32_t>& aside = inputs.situation.setAsideQuests;
+    ForEachLogQuest(bot,
+                    [&](uint16 /*slot*/, uint32 questId)
+                    {
+                        Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
+                        if (quest && bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE &&
+                            NewRpgHelpers::RefusedBeyondRoom(bot, quest))
+                            aside.push_back(questId);
+                    });
+    std::sort(aside.begin(), aside.end());
+    aside.erase(std::unique(aside.begin(), aside.end()), aside.end());
+    std::erase_if(goals.questRounds, [bot](QuestAside::Round const& round) { return !InLog(bot, round.quest); });
     // The stop the bot is walking to (questing-3 QT37, QT.25): the running order, while its executor has not arrived
     // and is not working; within the tie's margin the route goes on with it
     GoalApply::OrderWalk walk;
@@ -1271,6 +1322,7 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
     snapshot.zone = bot->GetZoneId();
     snapshot.area = bot->GetAreaId();
     snapshot.money = bot->GetMoney();
+    snapshot.mountGold = Guilds::OrdersOf(bot->GetGUID().GetCounter())->mountGold;
     FillBags(bot, snapshot);
     FillBankMail(bot, snapshot);
     for (std::uint16_t const skill : SNAPSHOT_SKILLS)
@@ -1279,7 +1331,16 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
                 {static_cast<uint16>(skill), value, static_cast<uint16>(bot->GetPureMaxSkillValue(skill))});
     FillGatherSight(bot, snapshot);
     if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+    {
         snapshot.leftAreas = WorldPvp::LeftAreas(botAI);
+        snapshot.refusedStock = BankMail::RefusedKinds(botAI->bankMail.unspent.shop, WorldTravel::FreeGeneralSlots(bot),
+                                                       [bot](uint32 item, uint32 units)
+                                                       {
+                                                           ItemPosCountVec room;
+                                                           return bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, room, item,
+                                                                                       units) == EQUIP_ERR_OK;
+                                                       });
+    }
     FillQuests(bot, snapshot);
     snapshot.hasHearthstone = bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     snapshot.hearth = {bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};
@@ -1319,11 +1380,10 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
         snapshot.purposeKind = static_cast<uint8>(purpose->kind);
         // A dungeon party waiting to set out still meets (dungeons WD5f), and a set-out party's member goes in
         // (WD6a): the model's Join sees both as gathering, the way in at the dungeon's entrance; a finder row's member
-        // (WD6c) stays at the meeting place, where the finder's teleport takes it
+        // (WD6c) stays at the meeting place, where the finder's teleport takes it. With a person those that go meet
+        // until it is inside (groups-3 GC10)
         bool const goesIn = GroupPurposeMgr::GoesIn(*purpose, bot);
-        snapshot.purposeState = goesIn || GroupPurposeRules::StillMeeting(purpose->kind, purpose->state, purpose->step)
-                                    ? static_cast<uint8>(GroupPurposeRules::State::Gathering)
-                                    : static_cast<uint8>(purpose->state);
+        snapshot.purposeState = static_cast<uint8>(GroupPurposeMgr::PlannedState(*purpose, bot));
         snapshot.purposeAsked = purpose->asker == bot->GetGUID().GetCounter();
         snapshot.purposeAsker = purpose->asker;
         snapshot.purposeTarget = purpose->target;
@@ -1336,9 +1396,16 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
             snapshot.purposePlace = Place{entry->outsideMapId, entry->x, entry->y, entry->z};
         if (snapshot.purposeAsked && purpose->state == GroupPurposeRules::State::Assembling &&
             purpose->step == static_cast<uint8>(AssemblyRules::Step::City))
-            for (WorldLocation const& spot : sTravelMgr.CapitalSpots(bot->GetTeamId()))
-                snapshot.cities.push_back(
-                    Place{spot.GetMapId(), spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ()});
+        {
+            // PX2d: only the capitals assembly found somebody in (Inbox::cities)
+            std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
+            auto const worth = inbox->cities.find(purpose->asker);
+            std::vector<WorldLocation> const spots = sTravelMgr.CapitalSpots(bot->GetTeamId());
+            for (size_t index = 0; worth != inbox->cities.end() && index < spots.size(); ++index)
+                if (worth->second & (1u << index))
+                    snapshot.cities.push_back(Place{spots[index].GetMapId(), spots[index].GetPositionX(),
+                                                    spots[index].GetPositionY(), spots[index].GetPositionZ()});
+        }
     }
     FillUpkeep(bot, snapshot);
     // Strength SG3: the gear part of the bot's lag (19 slots); training and riding come from the needs list

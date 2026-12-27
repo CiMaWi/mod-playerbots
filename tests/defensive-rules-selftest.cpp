@@ -16,6 +16,7 @@
 #include <string>
 
 #include "DefensiveRules.h"
+#include "RogueRows.h"
 
 using namespace DefensiveRules;
 
@@ -189,6 +190,33 @@ void BigLine()
     Check(!IsBig(119999, true), "below 2 min is not big");
     Check(!IsBig(300000, false), "no aura on the bot (a heal) is not big");
 }
+// KE5b: the rogue's Evasion rows at the config's default lines, by its health and its attackers
+bool EvasionDue(float healthPct, uint32_t attackers)
+{
+    for (spec::Row const& row : rogue::SurviveRows.rows)
+    {
+        if (row.action != "evasion")
+            continue;
+        TierCase const* tier = nullptr;
+        for (TierCase const& each : TIERS)
+            if (each.tier == row.health)
+                tier = &each;
+        bool holds = tier != nullptr;
+        for (uint8_t t = 0; t < row.whenCount; ++t)
+            holds = holds && spec::AttackerTermHolds(row.when[t], attackers);
+        if (holds && Reached(Calm(*tier, healthPct, 0.5f)) != Reason::None)
+            return true;
+    }
+    return false;
+}
+
+void Evasion()
+{
+    Check(EvasionDue(60.0f, 2), "evasion: two attackers below medium health");
+    Check(!EvasionDue(60.0f, 1), "evasion: one attacker below medium health is no reason");
+    Check(!EvasionDue(70.0f, 3), "evasion: above medium health it waits, whatever attacks");
+    Check(EvasionDue(40.0f, 1), "evasion: low health, one attacker");
+}
 }  // namespace
 
 int main()
@@ -198,6 +226,7 @@ int main()
     NearlyDead();
     SecondBig();
     BigLine();
+    Evasion();
     std::cout << "defensive-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

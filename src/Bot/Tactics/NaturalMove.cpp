@@ -10,7 +10,6 @@
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
 #include "Map.h"
-#include "NaturalPath.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -35,7 +34,7 @@ void FeedNaturalTrack(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
               nowMs, target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
 }
 
-// G2b: whether the bot tracks naturally now (NaturalMove.h); as NaturalFacingHere with the Track options
+// G2b: whether the bot tracks naturally now (NaturalMove.h): the Natural tactic here and the Track contexts
 bool NaturalTrackHere(PlayerbotAI* botAI, uint32 nowMs)
 {
     TrackConfig const& config = sPlayerbotAIConfig.NaturalTrack;
@@ -53,33 +52,6 @@ bool NaturalTrackHere(PlayerbotAI* botAI, uint32 nowMs)
         return false;
 
     TrackBotState& state = botAI->GetTactics().GetTrackState();
-    if (state.InSightCheckedMs == 0 || nowMs - state.InSightCheckedMs >= config.InSightCacheMs)
-    {
-        state.InSight = botAI->HasPlayerNearby(static_cast<float>(config.InSightYards));
-        state.InSightCheckedMs = std::max(nowMs, 1u);
-    }
-
-    return state.InSight;
-}
-
-// G2c: whether the bot walks natural paths now (NaturalPath.h); as NaturalTrackHere with the Path options
-bool NaturalPathHere(PlayerbotAI* botAI, uint32 nowMs)
-{
-    PathConfig const& config = sPlayerbotAIConfig.NaturalPath;
-    if (!config.Enable || !botAI->TacticEnabledHere(TacticId::Natural))
-        return false;
-
-    TacticContext const context = botAI->GetTacticContext();
-    if (config.Contexts & TacticContextBit(context))
-        return true;
-
-    // Out of PvP only in a real player's sight, and never in a dungeon or raid (their scripted paths stay exact)
-    Player* const bot = botAI->GetBot();
-    Map* const map = bot ? bot->GetMap() : nullptr;
-    if (!config.OutsidePvpInSight || context != TacticContext::Pve || !map || map->Instanceable())
-        return false;
-
-    PathBotState& state = botAI->GetTactics().GetPathState();
     if (state.InSightCheckedMs == 0 || nowMs - state.InSightCheckedMs >= config.InSightCacheMs)
     {
         state.InSight = botAI->HasPlayerNearby(static_cast<float>(config.InSightYards));

@@ -234,7 +234,7 @@ inline void GearDungeonChecks(std::vector<Check>& checks, GatherNode const& circ
     auto const buyErrand = [](Ranked const& ranked)
     {
         return std::any_of(ranked.options.begin(), ranked.options.end(), [](Option const& option)
-                           { return option.kind == GoalKind::Errand && option.reason == STRENGTH_GEAR_REASON; });
+                           { return option.kind == GoalKind::Errand && option.reason == "strength_gear"; });
     };
     Ranked const buys = Rank(rich, situationOf(rich, near, NEAR_AUCTIONEER, {}));
     Ranked const farBuy = Rank(rich, situationOf(rich, near, noAuctioneer, {}));
@@ -325,7 +325,7 @@ inline std::vector<Check> StrengthChecks()
     Add(checks,
         "strength (SG6): no choice away from a checkpoint; at one Choose names the trainer and marks the needs' trip, "
         "still due",
-        !away.strength && !Marked(away) && TopIs(away, GoalKind::Errand, TRAINER, TRAINING_REASON) && at.strength &&
+        !away.strength && !Marked(away) && TopIs(away, GoalKind::Errand, TRAINER, "training") && at.strength &&
             at.strength->choice.remedy == Remedy::Train && at.strength->choice.reason == Reason::Holds && top &&
             top->strength && top->level >= NeedLevel::Pressing && TierOf(*top) == Tier::Due,
         TopWord(away) + " / " + ChoiceText(at) + ": " + TopWord(at));
@@ -641,7 +641,7 @@ inline std::vector<Check> StrengthChecks()
     auto const buyOption = [](Ranked const& ranked) -> Option const*
     {
         for (Option const& option : ranked.options)
-            if (option.kind == GoalKind::Errand && option.reason == STRENGTH_GEAR_REASON)
+            if (option.kind == GoalKind::Errand && option.reason == "strength_gear")
                 return &option;
         return nullptr;
     };

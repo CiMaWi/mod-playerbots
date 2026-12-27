@@ -9,14 +9,18 @@
 // ended record is out of the book and cannot end twice, every record is ended by the pass after its deadline), and
 // the console's set and check grammars; the kind Questing (WS13a): a Ready party at once, no deadline, done at a
 // disband; the kind EliteQuest (WS3b): never read as Questing, a questing group's purpose reopens as one, and its
-// party quests on after it, handed over at Ready or returned at an earlier end.
+// party quests on after it, handed over at Ready or returned at an earlier end; a set-out dungeon party over generated
+// entries, deaths, raises, held starts and restarts (EntryOrders), a refused start (StartRefusalOrders), and its held
+// end over ghosts (HeldEndOrders).
 
 #include <algorithm>
 #include <array>
 #include <iostream>
+#include <random>
 #include <string>
 #include <vector>
 
+#include "DungeonCompanyRules.h"
 #include "GroupPurposeRules.h"
 #include "StatusEndRules.h"
 
@@ -173,6 +177,7 @@ void BookRules()
     // Questing (WS13a): a Ready party with no deadline, never due; nothing else is admitted for it
     Purpose quest = Make(30, 40, 0);
     quest.kind = Kind::Questing;
+    quest.state = State::Ready;
     quest.state = InitialState(40, Kind::Questing);
     Purpose lone = quest;
     lone.asker = 31;
@@ -203,6 +208,34 @@ void BookRules()
               book.ByAsker(35)->state == State::Ready && book.Holds(),
           "the group keeps its purpose under its new asker, the old one is free");
     Check(book.Reseat(35, 34) && book.ByGroup(43)->asker == 34, "and back");
+
+    // Groups-3 GC13: the person's word lives with the dungeon: it moves with the purpose and ends with it
+    Book words;
+    Purpose company;
+    company.asker = 70;
+    company.group = 80;
+    company.kind = Kind::Company;
+    company.origin = Kind::Questing;
+    company.state = State::Ready;
+    Check(words.Set(company, 1000) == Book::Result::Ok && !words.SetWord(70, 5) && !words.SetWord(99, 5),
+          "a company keeps no word, nor does nobody");
+    Purpose dungeon;
+    dungeon.asker = 71;
+    dungeon.kind = Kind::Dungeon;
+    dungeon.target = 12;
+    dungeon.deadline = 2000;
+    dungeon.word = 7;
+    Check(words.WalkIn(70, dungeon, 1000) && !words.ByAsker(71)->word, "a dungeon begins with nothing said");
+    Check(words.SetWord(71, 5) && words.Reseat(71, 72) && words.ByAsker(72)->word == 5, "the word passes on");
+    Purpose questing = company;
+    questing.asker = 73;
+    questing.group = 81;
+    questing.kind = Kind::Questing;
+    questing.origin = Kind::Meet;
+    dungeon.asker = 73;
+    Check(words.Set(questing, 1000) == Book::Result::Ok && words.Reopen(73, dungeon, 1000) && words.SetWord(73, 4) &&
+              words.Return(73) && !words.ByAsker(73)->word,
+          "a group back to questing has forgotten it");
     Check(book.End(30, DisbandReason(Kind::Questing)) && book.End(34, EndReason::Cancelled) && book.Size() == 1 &&
               book.Holds(),
           "Questing ends like any purpose");
@@ -421,8 +454,8 @@ void FinderRules()
     Check(FinderRoles({R::Damage, R::Damage, R::Damage, R::Damage, R::Healer}) ==
               std::vector<R>({R::Damage, R::Damage, R::Damage, R::Tank, R::Healer}),
           "a fourth damage dealer takes the free tank slot");
-    Check(FinderRoles({R::Healer, R::Healer, R::Healer}) == std::vector<R>({R::Healer, R::Tank, R::Damage}),
-          "a smaller party fills tank, then damage");
+    Check(FinderRoles({R::Healer, R::Healer, R::Healer}) == std::vector<R>({R::Healer, R::Damage, R::Damage}),
+          "a smaller party names no tank it does not have");
     std::vector<R> const all = FinderRoles({R::Tank, R::Tank, R::Tank, R::Tank, R::Tank});
     int tanks = 0;
     int healers = 0;
@@ -433,6 +466,35 @@ void FinderRules()
     }
     Check(tanks == 1 && healers == 1 && all.size() == 5, "five tanks: one tank, one healer, three damage");
     Check(FinderRoles({}).empty(), "no member, no roles");
+
+    // Groups-3 GC12: a person's choice stands, the bots take the seats left
+    uint8_t const tank = FinderBit(R::Tank);
+    uint8_t const healer = FinderBit(R::Healer);
+    uint8_t const damage = FinderBit(R::Damage);
+    std::vector<R> const four = {R::Tank, R::Healer, R::Damage, R::Damage};
+    Check(PartyRoles({tank}, four) == std::vector<R>({R::Damage, R::Healer, R::Damage, R::Damage}),
+          "the person tanks: the tank bot deals damage");
+    Check(PartyRoles({healer}, four) == std::vector<R>({R::Tank, R::Damage, R::Damage, R::Damage}),
+          "the person heals: the healer bot deals damage");
+    Check(PartyRoles({damage}, four) == four, "the person deals damage: the bots keep their roles");
+    Check(PartyRoles({static_cast<uint8_t>(tank | damage)}, four) == four,
+          "tank or damage: the one that leaves every bot its own");
+    std::vector<R> const noTank = {R::Healer, R::Damage, R::Damage, R::Damage};
+    Check(PartyRoles({static_cast<uint8_t>(tank | damage)}, noTank) == noTank, "the same choice fills the open seat");
+    Check(PartyRoles({tank, damage}, {R::Tank, R::Healer, R::Damage}) ==
+              std::vector<R>({R::Damage, R::Healer, R::Damage}),
+          "two persons keep both choices");
+    Check(PartyRoles({static_cast<uint8_t>(tank | healer), healer}, {R::Damage, R::Damage, R::Damage}) ==
+              std::vector<R>({R::Damage, R::Damage, R::Damage}),
+          "a choice of two gives way to another person's only one");
+    Check(PartyRoles({tank}, {R::Tank}) == std::vector<R>({R::Damage}) &&
+              PartyRoles({healer}, {R::Healer, R::Damage}) == std::vector<R>({R::Damage, R::Damage}),
+          "fewer than five: a second tank or healer deals damage, the finder seeks the missing role");
+    Check(PartyRoles({tank, tank}, {R::Tank, R::Healer}) == std::vector<R>({R::Tank, R::Healer}),
+          "two persons for one seat fit no party: the bots name their own");
+    for (std::vector<R> const& own :
+         {four, noTank, std::vector<R>({R::Tank, R::Tank, R::Healer, R::Healer, R::Damage})})
+        Check(PartyRoles({}, own) == FinderRoles(own), "bots alone: as before");
 }
 
 // Dungeons WD6b: a set-out party is all in once every member of its group stands in one instance of its dungeon;
@@ -466,6 +528,11 @@ void AllInRules()
     Check(!AllInside(20, dungeon, one), "a player or an offline member: not all in");
     Check(!AllInside(0, dungeon, {inside}), "a lone asker is never all in");
     Check(!AllInside(20, 0, five) && !AllInside(20, dungeon, {}), "no catalogue dungeon or no member: not all in");
+    one = five;
+    one[0].alive = false;
+    Check(!AllInside(20, dungeon, one) && AllInside(20, dungeon, one, true), "a body inside: all in by place only");
+    one[0].map = outside;
+    Check(!AllInside(20, dungeon, one, true), "a ghost outside is not inside by place");
 
     Book book;
     uint32_t const now = 1000;
@@ -482,10 +549,16 @@ void AllInRules()
           "all in once, the deadline unchanged");
     Check(book.SetOutDungeons().empty() && book.WaitingToSetOut().empty() && !book.SetOut(2),
           "all in: no longer set out, never sets out again");
+    Check(book.SetOutDungeons(ALL_IN_STEP) == std::vector<uint32_t>{2}, "all in: listed until the run starts");
+    Check(book.StepOut(2) && held->step == SET_OUT_STEP && held->deadline == now + 600 && !book.StepOut(2) &&
+              GoesIn(held->kind, held->state, held->step, dungeon, outside) && book.AllIn(2),
+          "a member outside again: back to set out, once, the deadline unchanged, and it goes in");
     int starts = 0;
     for (int pass = 0; pass < 3; ++pass)
         starts += book.RunStarted(2, now + 900 + static_cast<uint32_t>(pass)) ? 1 : 0;
-    Check(starts == 1 && held->step == RUN_STEP && !book.AllIn(2), "the run is started once per purpose");
+    Check(starts == 1 && held->step == RUN_STEP && !book.AllIn(2) && !book.StepOut(2) &&
+              book.SetOutDungeons(ALL_IN_STEP).empty(),
+          "the run is started once per purpose, and no member outside undoes it");
     Check(held->deadline == now + 900, "WE5: at the start the deadline is the start's run seconds, set once");
     Check(book.Due(now + 899).empty() && book.Due(now + 900) == std::vector<uint32_t>{2},
           "WE5: the started run is due at the start's deadline, not the hand-over's");
@@ -495,6 +568,12 @@ void AllInRules()
               !restarted.RunStarted(2, now + 5000) && !restarted.AllIn(2) && restarted.WaitingToSetOut().empty() &&
               restarted.ByAsker(2)->deadline == now + 900,
           "a restart keeps a started run started, with its saved deadline");
+    // Groups-3 GC19: the run of a party with a person is not saved over a stop
+    Check(restarted.RunStopped(2, now + 7000) && restarted.ByAsker(2)->step == SET_OUT_STEP &&
+              restarted.ByAsker(2)->deadline == now + 7000 && !restarted.RunStopped(2, now + 9000) &&
+              !restarted.RunStopped(9, now + 9000),
+          "a stopped run is back at the set-out step, once, with a deadline of its own");
+    Check(restarted.AllIn(2) && restarted.RunStarted(2, now + 8000), "and it can be started again");
     std::optional<Purpose> const ended = book.End(2, EndReason::Done);
     Check(ended && EndCode(EndReason::Done, ended->step) == 1, "the run's steps are not an end's");
 
@@ -504,7 +583,7 @@ void AllInRules()
           "another kind is never all in");
 }
 
-// Dungeons-2 WE5: a set-out party not all inside within the entry bound ends never_in; only the set-out step counts
+// Dungeons-2 WE5: a set-out party without a run within the entry bound ends never_in; before and after it nothing does
 void EntryBoundRules()
 {
     uint32_t const out = 1000;
@@ -513,13 +592,431 @@ void EntryBoundRules()
           "before the bound: not passed");
     Check(EntryBoundPassed(SET_OUT_STEP, out, out + 60, bound) && EntryBoundPassed(SET_OUT_STEP, out, out + 600, bound),
           "at and after the bound: passed");
-    for (uint8_t const step : {uint8_t(0), ALL_IN_STEP, RUN_STEP})
-        Check(!EntryBoundPassed(step, out, out + 600, bound), "never at another step (held, all in, running)");
+    Check(!EntryBoundPassed(ALL_IN_STEP, out, out + 59, bound) && EntryBoundPassed(ALL_IN_STEP, out, out + 60, bound),
+          "WJ1b: all in without a start is bounded too");
+    for (uint8_t const step : {uint8_t(0), RUN_STEP})
+        Check(!EntryBoundPassed(step, out, out + 600, bound), "never at another step (held, running)");
     Check(!EntryBoundPassed(SET_OUT_STEP, out + 10, out, bound),
           "a set-out time after now (a clock set back): not passed");
     // The manager starts the clock at its first look at a set-out party, so a restart's party starts it again
     Check(!EntryBoundPassed(SET_OUT_STEP, out + 600, out + 600, bound),
           "a restart's first look: the clock starts again");
+}
+
+// Dungeons-4 WJ1b: a party of five bots from its set-out to its run's start or its end, as NoteEntries and the driver
+// drive it, one Pass a second. The clock is checked against one of the test's own
+struct EntryWorld
+{
+    static constexpr uint32_t GROUP = 20;
+    static constexpr uint32_t ASKER = 2;
+    static constexpr uint32_t DUNGEON = 389;
+
+    struct Body
+    {
+        bool inside = false;
+        bool alive = true;
+        bool settled = true;
+    };
+
+    Book book;
+    std::array<Body, 5> bodies;  // the first is the tank, without whom the driver refuses the start
+    bool startsHeld = false;
+    uint32_t bound = 60;
+    bool tankBuild = true;                // without it the whole party has no tank: a lasting refusal
+    StartWord foreign = StartWord::None;  // another passing refusal of the start
+    StartRefusal refusal;
+    uint32_t lasting = 0;  // the passes in a row whose start was refused with a lasting word, by the test's own count
+    bool refusedEnd = false;
+    uint32_t now = 1000;
+    std::optional<uint32_t> setOutAt;
+    uint32_t bounded = 1001;  // since when the bound runs: the first pass, the manager's first look
+    bool started = false;
+    bool ended = false;
+    int stepsOut = 0;
+
+    EntryWorld()
+    {
+        Purpose party = Make(ASKER, GROUP, now + 100000);
+        party.kind = Kind::Dungeon;
+        book.Set(party, now);
+        book.Move(ASKER, State::Ready);
+        book.HandOver(ASKER, now + 100000, now);
+        book.SetOut(ASKER);
+    }
+
+    bool Over() const { return started || ended; }
+    uint8_t Step() const { return ended ? 0 : book.ByAsker(ASKER)->step; }
+    bool AllPlaced() const
+    {
+        return std::all_of(bodies.begin(), bodies.end(), [](Body const& body) { return body.inside && body.settled; });
+    }
+    bool AllAlive() const
+    {
+        return std::all_of(bodies.begin(), bodies.end(), [](Body const& body) { return body.alive; });
+    }
+
+    // The purpose is stored, the clock and a stop's hold are not
+    void Restart()
+    {
+        if (Over())
+            return;
+        Purpose const stored = *book.ByAsker(ASKER);
+        book = Book();
+        book.Admit(stored);
+        setOutAt.reset();
+        startsHeld = false;
+        refusal = {};
+        lasting = 0;
+        bounded = now + 1;
+    }
+
+    void Pass(std::string const& at)
+    {
+        if (Over())
+            return;
+        ++now;
+        std::vector<DungeonCompanyRules::Place> places;
+        for (Body const& body : bodies)
+            places.push_back(
+                {MemberPlace{true, body.settled, body.inside ? DUNGEON : 1u, body.inside ? 7u : 0u, body.alive}});
+        uint8_t const before = Step();
+        if (before == ALL_IN_STEP && startsHeld)
+            bounded = now;
+        DungeonCompanyRules::EntryLook look;
+        look.step = before;
+        look.allIn = DungeonCompanyRules::AllIn(false, GROUP, DUNGEON, places);
+        look.allPlaced = DungeonCompanyRules::AllIn(false, GROUP, DUNGEON, places, true);
+        look.mayStart = !startsHeld;
+        look.now = now;
+        look.boundSeconds = bound;
+        if (startsHeld && refusal.word != StartWord::None)
+            NoteStart(refusal, StartWord::StartsHeld, now);
+        if (!setOutAt)
+            setOutAt = now;
+        switch (DungeonCompanyRules::EntryMoveOf(look, *setOutAt))
+        {
+            case DungeonCompanyRules::EntryMove::AllIn:
+                Check(book.AllIn(ASKER) && AllPlaced() && AllAlive(), "all in: every member inside, no body" + at);
+                break;
+            case DungeonCompanyRules::EntryMove::StepOut:
+                Check(book.StepOut(ASKER) && !AllPlaced(), "a step back has a member outside, not a body" + at);
+                ++stepsOut;
+                refusal.since = 0;
+                break;
+            case DungeonCompanyRules::EntryMove::Bound:
+                Check(now - bounded >= bound, "no end before the bound" + at);
+                book.End(ASKER, EndReason::NeverIn);
+                ended = true;
+                return;
+            case DungeonCompanyRules::EntryMove::None:
+                break;
+        }
+        Check(Step() != ALL_IN_STEP || AllPlaced(), "a member outside is sent in again" + at);
+        StartWord const word = !tankBuild ? StartWord::NoTank : !bodies[0].alive ? StartWord::TankDead : foreign;
+        bool const tried = Step() == ALL_IN_STEP && !startsHeld;
+        lasting = tried && StartLasts(word) ? lasting + 1 : 0;
+        if (tried && word == StartWord::None)
+            started = book.RunStarted(ASKER, now + 100000);
+        else if (tried)
+        {
+            NoteStart(refusal, word, now);
+            if (StartEnds(refusal, false, now))
+            {
+                Check(lasting > LASTING_START_SECONDS, "only a lasting word, 60 s without a break, ends early" + at);
+                book.End(ASKER, EndReason::Failed);
+                ended = refusedEnd = true;
+                return;
+            }
+        }
+        Check(lasting <= LASTING_START_SECONDS, "a lasting word ends the party after 60 s" + at);
+        Check(started || now - bounded <= bound, "started or ended within the bound" + at);
+    }
+};
+
+void EntryOrders()
+{
+    // The night's order: all in, the tank dead before the start and raised outside, a restart in between
+    {
+        EntryWorld world;
+        for (EntryWorld::Body& body : world.bodies)
+            body.inside = true;
+        world.startsHeld = true;
+        world.Pass(", night");
+        Check(world.Step() == ALL_IN_STEP, "night: all in, the start held");
+        world.bodies[0].alive = false;
+        for (int i = 0; i < 100; ++i)
+            world.Pass(", night");
+        Check(world.Step() == ALL_IN_STEP && !world.stepsOut, "night: a body inside is no step back, a hold no end");
+        world.bodies[0] = {false, true};
+        world.Restart();
+        world.Pass(", night");
+        Check(world.Step() == SET_OUT_STEP && GoesIn(Kind::Dungeon, State::Ready, world.Step(), EntryWorld::DUNGEON, 1),
+              "night: the tank outside gets its way in");
+        EntryWorld lost = world;
+        for (int i = 0; i < 100 && !lost.Over(); ++i)
+            lost.Pass(", night lost");
+        Check(lost.ended && lost.now - world.now == lost.bound, "night: a tank that finds no way ends the party");
+        world.bodies[0].inside = true;
+        world.Pass(", night");
+        Check(world.started, "night: back inside, the run starts");
+    }
+    // The tank's body inside and nobody to raise it: the refused start is bounded
+    {
+        EntryWorld world;
+        world.bodies.fill({true, true});
+        world.startsHeld = true;
+        world.Pass(", body");
+        world.startsHeld = false;
+        world.bodies[0].alive = false;
+        for (int i = 0; i < 100 && !world.Over(); ++i)
+            world.Pass(", body");
+        Check(world.ended && !world.stepsOut, "a refused start ends at the bound, without a step back");
+    }
+
+    std::mt19937 dice(4);
+    auto const one = [&dice](uint32_t of) { return dice() % of == 0; };
+    int starts = 0;
+    int ends = 0;
+    int stepsOut = 0;
+    for (int order = 0; order < 20000; ++order)
+    {
+        EntryWorld world;
+        std::string const at = ", order " + std::to_string(order);
+        uint32_t const enters = 2 + dice() % 60;
+        uint32_t const dies = 5 + dice() % 60;
+        for (int second = 0; second < 2000 && !world.Over(); ++second)
+        {
+            for (EntryWorld::Body& body : world.bodies)
+            {
+                body.settled = !one(40);
+                if (!body.inside && one(enters))
+                    body = {true, true};  // a ghost rises at its entry
+                else if (body.alive && one(dies))
+                    body.alive = false;
+                else if (!body.alive && one(8))
+                    body.alive = true;  // raised where it lies, or by the graveyard's healer
+                else if (body.inside && !body.alive && one(8))
+                    body.inside = false;  // released
+            }
+            if (one(world.startsHeld ? 50 : 100))
+                world.startsHeld = !world.startsHeld;
+            if (one(150))
+                world.Restart();
+            world.Pass(at);
+        }
+        Check(world.Over(), "every order comes to its end" + at);
+        starts += world.started;
+        ends += world.ended;
+        stepsOut += world.stepsOut;
+    }
+    Check(starts > 1000 && ends > 1000 && stepsOut > 1000, "the orders reach starts, ends and steps back");
+}
+
+// Dungeons-4 WJ23b: the start's words, and all-in parties over generated words, entries, deaths and restarts
+void StartRefusalOrders()
+{
+    Check(StartWordName(StartWord::NoTank) == "no_tank" && StartWordName(StartWord::Player) == "player" &&
+              StartWordName(StartWord::StartsHeld) == "starts_held" && StartWordName(StartWord::Other) == "other",
+          "start: the words");
+    int lastingWords = 0;
+    for (uint8_t word = 0; word < START_WORDS.size(); ++word)
+        lastingWords += StartLasts(static_cast<StartWord>(word));
+    Check(lastingWords == 2, "start: only no_tank and player last");
+    Check(NoLeaderWord(false, false, false, false) == StartWord::NoTank &&
+              NoLeaderWord(false, false, false, true) == StartWord::MemberOffline &&
+              NoLeaderWord(true, false, false, false) == StartWord::TankDead &&
+              NoLeaderWord(true, false, true, false) == StartWord::TankAway &&
+              NoLeaderWord(true, true, true, false) == StartWord::Other,
+          "start: a party without a leader, an unread member is never no_tank");
+
+    StartRefusal held;
+    Check(NoteStart(held, StartWord::NoTank, 1000) && !NoteStart(held, StartWord::NoTank, 1059), "start: news once");
+    Check(!StartEnds(held, false, 1059) && StartEnds(held, false, 1060) && !StartEnds(held, true, 1060),
+          "start: a lasting word ends a party of bots at 60 s, a person's never");
+    held.since = 0;
+    Check(!StartEnds(held, false, 2000) && !NoteStart(held, StartWord::NoTank, 2000) && !StartEnds(held, false, 2059),
+          "start: a break counts anew");
+    Check(NoteStart(held, StartWord::TankDead, 3000) && !StartEnds(held, false, 9000), "start: passing never ends it");
+
+    std::mt19937 dice(23);
+    auto const one = [&dice](uint32_t of) { return dice() % of == 0; };
+    int starts = 0;
+    int refusedEnds = 0;
+    int bounds = 0;
+    for (int order = 0; order < 20000; ++order)
+    {
+        EntryWorld world;
+        world.bound = 300;
+        world.tankBuild = !one(2);
+        std::string const at = ", start order " + std::to_string(order);
+        for (int second = 0; second < 3000 && !world.Over(); ++second)
+        {
+            for (EntryWorld::Body& body : world.bodies)
+            {
+                if (!body.inside && one(10))
+                    body = {true, true};
+                else if (body.alive && one(400))
+                    body.alive = false;
+                else if (!body.alive && one(20))
+                    body.alive = true;
+                else if (body.inside && one(300))
+                    body.inside = false;
+            }
+            if (one(100))
+                world.tankBuild = !world.tankBuild;
+            if (one(world.foreign == StartWord::None ? 3 : 100))
+                world.foreign = world.foreign == StartWord::None ? StartWord::LeaderOutside : StartWord::None;
+            if (one(world.startsHeld ? 50 : 200))
+                world.startsHeld = !world.startsHeld;
+            if (one(400))
+                world.Restart();
+            world.Pass(at);
+        }
+        Check(world.Over(), "every start order comes to its end" + at);
+        starts += world.started;
+        refusedEnds += world.refusedEnd;
+        bounds += world.ended && !world.refusedEnd;
+    }
+    Check(starts > 1000 && refusedEnds > 1000 && bounds > 100, "the start orders reach starts and both ends");
+}
+
+// Dungeons-4 WJ1b: a held end over generated walks out, deaths, releases and returns
+void HeldEndOrders()
+{
+    uint32_t const bound = 60;
+    std::mt19937 dice(5);
+    auto const one = [&dice](uint32_t of) { return dice() % of == 0; };
+    int waited = 0;
+    int atBound = 0;
+    for (int order = 0; order < 20000; ++order)
+    {
+        struct Body
+        {
+            bool inside = true;
+            bool alive = true;
+            bool corpseInside = false;
+        };
+        std::array<Body, 5> bodies;
+        uint32_t const leaves = 1 + dice() % 40;
+        uint32_t const since = 1000;
+        for (uint32_t now = since;; ++now)
+        {
+            for (Body& body : bodies)
+            {
+                if (body.inside && body.alive && one(leaves))
+                    body.inside = false;
+                else if (body.inside && body.alive && one(30))
+                    body = {true, false, true};
+                else if (body.inside && !body.alive && one(5))
+                    body.inside = false;  // released: a ghost on its way back
+                else if (!body.inside && !body.alive && one(20))
+                    body = {one(2), true, false};  // back at its corpse, or raised outside
+            }
+            bool anyInside = false;
+            bool ghostOnly = true;
+            for (Body const& body : bodies)
+            {
+                anyInside = anyInside || NotOutYet(body.inside, body.alive, body.corpseInside);
+                ghostOnly = ghostOnly && !body.inside;
+            }
+            bool const ghost =
+                std::any_of(bodies.begin(), bodies.end(), [](Body const& body) { return !body.inside && !body.alive; });
+            if (!EndsHeldRun(anyInside, since, now, bound))
+            {
+                Check(now - since < bound, "held: never past its bound");
+                waited += ghost && ghostOnly;
+                if (now - since > bound)
+                    break;
+                continue;
+            }
+            Check(now - since >= bound || (!ghost && ghostOnly), "held: a ghost on its way is waited for");
+            atBound += now - since >= bound;
+            break;
+        }
+    }
+    Check(waited > 1000 && atBound > 100, "held: the orders reach ghosts and the bound");
+    Check(!NotOutYet(false, true, true) && !NotOutYet(false, false, false),
+          "held: alive outside, or dead with the corpse outside, is out");
+}
+
+// Dungeons-4 WJ25: a deadline that passed during a stop. The saved run's purpose waits for the restore and then has the
+// time it had left; one without a saved run ends once the runs are read; a failed restore ends it by its held end
+void ResumeRules()
+{
+    uint32_t const run = 3600;
+    uint32_t const leave = 900;
+    uint32_t const later = 100000;
+    Check(ResumedDeadline(later, run, 600) == later + 3000, "resume: the time that was left");
+    Check(ResumedDeadline(later, run, 3590) == later + 60 && ResumedDeadline(later, run, run) == later + 60 &&
+              ResumedDeadline(later, run, 9000) == later + 60,
+          "resume: at least 60 s");
+    Check(EndsAtDeadline(false, false) && !EndsAtDeadline(true, false) && !EndsAtDeadline(false, true),
+          "resume: a due purpose ends unless its restore or its person holds it");
+    Check(HeldDeadline(later, later - 1, leave) == later + leave &&
+              HeldDeadline(later, later, leave) == later + leave && HeldDeadline(later, later + 1, leave) == later + 1,
+          "resume: a held end moves a passed deadline only");
+
+    for (bool const saved : {true, false})
+    {
+        Book book;
+        Purpose party = Make(2, 20, 5000);
+        party.kind = Kind::Dungeon;
+        party.state = State::Ready;
+        party.step = RUN_STEP;
+        Check(book.Admit(party) == Book::Result::Ok, "resume: the stored party of a run");
+        auto const ends = [&](bool read, bool restoring)
+        {
+            std::vector<uint32_t> due;
+            for (uint32_t const asker : book.Due(later))
+                if (EndsAtDeadline(!read || restoring, false))
+                    due.push_back(asker);
+            return due.size();
+        };
+        Check(ends(false, false) == 0, "resume: nothing ends before the saved runs are read");
+        Check(ends(true, saved) == (saved ? 0 : 1), "resume: only a saved run holds its purpose");
+        if (!saved)
+            continue;
+        Check(book.SetDeadline(2, ResumedDeadline(later, run, 1200)) && ends(true, false) == 0 &&
+                  book.ByAsker(2)->deadline == later + 2400 && book.Holds(),
+              "resume: the resumed run has the time that was left");
+        // A restore that fails instead: the held end's deadline
+        Check(book.SetDeadline(2, HeldDeadline(later, 5000, leave)) && ends(true, false) == 0 &&
+                  book.ByAsker(2)->deadline == later + leave,
+              "resume: a failed restore walks out under its held end");
+    }
+
+    Book book;
+    Purpose quest = Make(1, 10, 0);
+    quest.kind = Kind::Questing;
+    quest.state = State::Ready;
+    Check(book.Admit(quest) == Book::Result::Ok && !book.SetDeadline(1, later) && !book.SetDeadline(9, later) &&
+              book.Holds(),
+          "resume: no deadline for a kind without one or for no purpose");
+}
+
+// Dungeons-4 WJ16b: every answer at the door is passing or lasting, and a lasting one ends the purpose once
+void DoorRules()
+{
+    int passing = 0;
+    for (uint8_t state = 1; state < DOOR_WORDS.size(); ++state)
+    {
+        passing += DoorPassing(state) ? 1 : 0;
+        Check(!DoorWord(state).empty(), "door: every answer has its word");
+    }
+    Check(passing == 2 && DoorPassing(DOOR_MAX_PLAYERS) && DoorPassing(DOOR_ZONE_IN_COMBAT),
+          "door: only a full instance and a boss fight pass");
+    Check(DoorWord(200) == "unspecified", "door: an unknown answer is unspecified");
+    Check(DoorRefusalMove(Kind::Dungeon, SET_OUT_STEP, false) == DoorMove::EndsParty &&
+              DoorRefusalMove(Kind::Dungeon, SET_OUT_STEP, true) == DoorMove::StaysOutside,
+          "door: a set-out party of bots ends, a person's party keeps the member outside");
+    Check(DoorRefusalMove(Kind::Meet, SET_OUT_STEP, false) == DoorMove::None &&
+              DoorRefusalMove(Kind::Dungeon, RUN_STEP, false) == DoorMove::None,
+          "door: no other purpose and no other step");
+
+    Book book;
+    uint32_t const now = 1000;
+    book.Set(Make(1, 10, now + 60), now);
+    Check(book.End(1, EndReason::NeverIn).has_value() && !book.ByGroup(10), "door: the second report finds no purpose");
 }
 
 // Dungeons WD5c: the driver's run end reaches a dungeon purpose only, and ends it once the members are out or at
@@ -613,8 +1110,8 @@ void RaidRules()
     uint32_t const due = 5000;
     Check(RaidEnds(36, 36, due, due - 1, false) == EndReason::None, "the least number, in time: it goes on");
     Check(ResumedDeadline(5000, 100, 30) == 5070 && ResumedDeadline(5000, 100, 0) == 5100 &&
-              ResumedDeadline(5000, 100, 100) == 5000 && ResumedDeadline(5000, 100, 101) == 5000,
-          "WPE43: a resumed raid has the running time it had left at the stop");
+              ResumedDeadline(5000, 100, 100) == 5060 && ResumedDeadline(5000, 100, 101) == 5060,
+          "WPE43: a resumed raid has the running time it had left at the stop, at least a minute");
     Check(RaidEnds(35, 36, due, due - 1, false) == EndReason::TooFew &&
               RaidEnds(35, 36, due, due - 1, true) == EndReason::None,
           "one fewer: it ends, after the fight");
@@ -886,6 +1383,23 @@ void Grammars()
     Check(!ParseCheck("roles=1/1", badRoles) && !ParseCheck("roles=1/1/x", badRoles) &&
               !ParseCheck("roles=1/1/3/1", badRoles) && !ParseCheck("roles=", badRoles),
           "malformed roles refused");
+
+    // Members together in one instance (groups-3 GC9c): a person counts, one between maps or elsewhere does not
+    CheckWants together;
+    Check(ParseCheck("members=3 inside=34/2", together) && together.inside && together.inside->map == 34 &&
+              together.inside->members == 2,
+          "inside key parsed");
+    std::vector<MemberPlace> places = {{false, true, 34, 7}, {true, true, 34, 7}, {true, true, 0, 0}};
+    Check(CheckGaps(together, 3, nullptr, party, places).empty(), "two of three together");
+    places[1].instance = 8;
+    Check(CheckGaps(together, 3, nullptr, party, places) == "inside 34 want 2 got 1", "two instances are not one");
+    places[1] = {true, false, 34, 7};
+    Check(CheckGaps(together, 3, nullptr, party, places) == "inside 34 want 2 got 1", "one between maps");
+    Check(CheckGaps(together, 3, nullptr, party) == "inside 34 want 2 got 0", "nobody inside");
+    CheckWants badInside;
+    Check(!ParseCheck("inside=34", badInside) && !ParseCheck("inside=x/2", badInside) &&
+              !ParseCheck("inside=34/", badInside),
+          "malformed inside refused");
     Check(SecondsLeft(purpose, 1990) == 10 && SecondsLeft(purpose, 2010) == 0, "seconds left");
 }
 }  // namespace
@@ -901,7 +1415,12 @@ int main()
     FinderRules();
     AllInRules();
     EntryBoundRules();
+    EntryOrders();
+    StartRefusalOrders();
+    ResumeRules();
+    DoorRules();
     RunEndRules();
+    HeldEndOrders();
     EliteRules();
     ObjectiveRules();
     RaidRules();

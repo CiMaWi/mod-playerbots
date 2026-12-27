@@ -231,8 +231,15 @@ Transport* FollowVessel(Player* bot, Player* master, TravelLegs::FollowCrossing 
     {
         view.owedStop = crossings.At(follow.owed.from);
         view.owedLeave = crossings.At(follow.owed.to);
+        // No exit named (a player master): back is at a boarding dock point of the owed stop
         view.masterBack =
-            !masterVessel && view.owedStop && view.owedLeave && MasterBack(master, *view.owedStop, *view.owedLeave);
+            !masterVessel && view.owedStop &&
+            (view.owedLeave
+                 ? MasterBack(master, *view.owedStop, *view.owedLeave)
+                 : TravelLegs::NearStopRows(
+                       *view.owedStop,
+                       {master->GetMapId(), master->GetPositionX(), master->GetPositionY(), master->GetPositionZ()},
+                       TravelCrossing::Direction::Board, TravelLegs::PLAYER_STOP_YARDS));
     }
     if (!vessel)
         return follow.owed.vessel || ridden || masterVessel ? nullptr : MasterBoardingView(bot, master, view);
@@ -400,7 +407,7 @@ std::optional<uint32> FollowAboardPaceMs(PlayerbotAI* botAI, Player* bot, Travel
     auto const* const travel = masterAI ? masterAI->GetTravel().Trip() : nullptr;
     std::optional<uint32> masterMs;
     if (travel && TravelLegs::PacesFollowers(travel->trip))
-        masterMs = TransportLegPaceMs(*master, travel->trip, botAI->GetTactics().GetCheckStaggerMs());
+        masterMs = TransportLegPaceMs(*master, travel->trip, botAI->GetBotSkill().GetCheckStaggerMs());
     TravelLegs::FollowView view;
     FollowVessel(bot, master, follow, view);
     return TravelLegs::FollowPaceMs(follow, view, masterMs);
@@ -610,6 +617,7 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& maste
     view.onFoot = held && !bot->IsInFlight() && !bot->GetTransport() && !PassengerOwnsTravel(*bot, *trip) &&
                   !trip->route.waiting && !trip->trip.descending && !trip->trip.offFirst.sinceMs;
     view.flight = flight;
+    view.riding = master.vessel != 0;
     view.refused =
         !FailedAttempts::IsPlaceRefused(
              travel.Failures(), {goal.GetMapId(), goal.GetPositionX(), goal.GetPositionY(), goal.GetPositionZ()}, now)
@@ -671,6 +679,7 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& maste
                 WaitBegins(bot, master, memo, FollowFar::CauseOf(memo.masterOff, apart), straight);
                 return true;
             }
+            TravelLegs::FollowOwnWay(travel.FollowState());
             LOG_DEBUG("playerbots", "[Route] follow_trip bot={} master={} yards={:.1f} flight={} map={}",
                       bot->GetGUID().GetCounter(), master.counter, straight, flight ? 1 : 0, goal.GetMapId());
             [[fallthrough]];

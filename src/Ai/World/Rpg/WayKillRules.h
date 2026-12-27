@@ -196,6 +196,10 @@ struct WayKills
 {
     WayHold hold;
     WayPassed passed;
+    // Awareness-supervised AV8, the attack step's pick: the held creature is drawn out of its group, or the pick still
+    // looks for that
+    bool pulls{false};
+    bool asks{false};
     std::uint32_t lookMs{0};
     std::shared_ptr<SkillPath::Path const> path;  // the path the lists were made from; null: none
     std::uint32_t zone{0};

@@ -81,8 +81,15 @@ public:
 
     HoldTrace& Trace() { return _trace; }
 
+    // CN24h (CN.65): the bot heals to full health before anything below the rest goes on (Upkeep::HealFirstGoesOn)
+    void HealFirst() { _healFirst = true; }
+    void EndHealFirst() { _healFirst = false; }
+    bool HealsFirst() const { return _healFirst; }
+    bool Rests() const { return _resting || _healFirst; }
+
 private:
     bool _resting{false};
+    bool _healFirst{false};
     HoldTrace _trace;
 };
 
@@ -177,15 +184,6 @@ class TargetCriticalHealthTrigger : public TargetLowHealthTrigger
 {
 public:
     TargetCriticalHealthTrigger(PlayerbotAI* botAI) : TargetLowHealthTrigger(botAI, 20) {}
-};
-
-class HealerLowManaTrigger : public Trigger
-{
-public:
-    HealerLowManaTrigger(PlayerbotAI* botAI) : Trigger(botAI, "healer low mana") {}
-
-    std::string const GetTargetName() override { return "healer low mana"; }
-    bool IsActive() override;
 };
 
 class PartyMemberDeadTrigger : public Trigger

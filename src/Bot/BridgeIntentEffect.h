@@ -24,7 +24,8 @@ namespace PlayerbotBridge
 // goal is never replaced. Each refuses before any change with a reason:
 //   GoTo (go_to), PlaceName: a trip to a known place or x,y,z,map (RPG_TRAVEL); UnknownPlace, AlreadyThere,
 //     NoRoute (one route search), CannotNow inside an instance.
-//   Quest (quest), QuestId: work or turn in a log quest (DO_QUEST); NoSuchQuest when it is not in the log or failed.
+//   Quest (quest), QuestId: do this log quest alone, by the rules of every quest (Planner::DoOnlyQuest); NoSuchQuest
+//     when it is not in the log or failed, GoalHeld for a member of a questing group or a company.
 //   Errands (errands): an errand trip near the bot (RPG_ERRANDS); SetHearth (set_hearth): a trip to the nearest
 //     fitting inn on its map and a bind there; NothingHere when no stop or inn is in reach.
 //   GrindHere (grind_here), GatherHere (gather_here): around the bot (RPG_GO_GRIND, RPG_DO_GATHER); NothingHere in a
@@ -47,10 +48,17 @@ namespace PlayerbotBridge
 // (CompanyWishes::Board::Answer); NoWish when it has said none now. TakeSeat (take_seat, groups-2 GR19b) the person
 // takes the seat the bot's assembly offered it (AssemblyMgr::TakeSeat): GroupFull when no open slot takes it, Over when
 // the request ended, NoOffer when it offered the person none. GroupAim (group_aim, groups-2 GR20) the person names what
-// its company is for, questing or an elite quest of the bot's log (GroupPurposeMgr::SetAim): NoCompany when the bot's
-// group holds none, NotWithYou when another owns it.
+// its company is for, questing or an elite quest of the bot's log (GroupPurposeMgr::SetAim) or a dungeon by name
+// (groups-3 GC10, GroupPurposeMgr::NameDungeon): NoCompany when the bot's group holds none, NotWithYou when another
+// owns it, Wings* when the name fits several wings, DungeonLevel, NoWay or NotThere when no bot of it goes. LeadWay
+// (lead_way, groups-3 GC13) the person of a dungeon party goes first itself or lets the party's tank bot
+// (GroupPurposeMgr::HearPerson): NoDungeon outside such a party, NoTank when no bot of it tanks. In such a party
+// WishHold and WishGo are the person's words on the run: the pause, the start and the going on.
 // SideOrder (side_order, battlegrounds VB20a) the person asks the bots of its side in a battleground to guard, take or
 // help a place, to come with it, or to go on as they like (SidePlan::Ask). The only act there, and there alone.
+// JoinGuild (join_guild, guilds WGU6c) the person asks for one guild with the bot (GuildBook::JudgePersonAsk): the bot
+// comes into the person's guild, out of its own in the same step, or its guild of bots invites the person.
+// GuildOrder (guild_order, guilds WGU6g) a guildmate asks the bot to make or gather an item for them, or cancels it.
 enum class Intent : uint8_t
 {
     Follow,
@@ -83,7 +91,10 @@ enum class Intent : uint8_t
     WishGo,
     TakeSeat,
     GroupAim,
-    SideOrder
+    SideOrder,
+    LeadWay,
+    JoinGuild,
+    GuildOrder
 };
 
 enum class Result : uint8_t
@@ -140,9 +151,42 @@ enum class Refusal : uint8_t
     // LC29a: the partner is a bot and the act is no speech (PartnerRefusal). The catalogue lists it for every
     // such act; no row names it.
     OnlyTalk,
-    // AcceptQuest (WPC45a), last so that the world log's ids stay: the quest teaches a specialisation the bot's skill
-    // path did not choose.
-    QuestCraftChoice
+    // AcceptQuest (WPC45a), after the others so that the world log's ids stay: the quest teaches a specialisation the
+    // bot's skill path did not choose.
+    QuestCraftChoice,
+    // GroupAim with a dungeon (groups-3 GC10), after the others for the same reason. No bot of the
+    // company goes; the asked one's own reason (DungeonCompanyRules::Answer):
+    DungeonLevel,  // its level is outside the dungeon's band.
+    NoWay,         // it has no way there on foot.
+    NotThere,      // bots cannot run it, or it is closed.
+    // The name fits several wings of one map (BridgeDungeonNames.h); one word on the wire, a sentence per map:
+    WingsMonastery,
+    WingsBlackrockDepths,
+    WingsStratholme,
+    WingsMaraudon,
+    WingsDireMaul,
+    // LeadWay (groups-3 GC13):
+    NoDungeon,  // the bot is in no dungeon party with the person.
+    NoTank,     // no bot of the party tanks.
+    // JoinGuild (guilds WGU6c, GuildRules::PersonGuild); a stranger is Stranger:
+    NoGuild,       // neither has a guild the other could join.
+    NoRight,       // the person may not invite into its guild.
+    GuildStays,    // the bot is in another person's guild.
+    NotClose,      // the bot does not know the person well enough to leave its guild.
+    GuildLoyal,    // it is loyal to its guild.
+    GuildFriends,  // its friends are in its guild.
+    NotTaken,      // the bot's guild does not take the person.
+    AskOfficer,    // another member of the bot's guild would have to invite.
+    // GuildOrder (guilds WGU6g):
+    NoGuildmate,     // the person and the bot are not in one guild.
+    CannotMake,      // the bot neither makes nor gathers it.
+    ItemBound,       // it is bound to who makes it.
+    CrafterBusy,     // the bot has as many orders to work as it may.
+    TooManyOrders,   // the person has as many open orders as it may.
+    AlreadyOrdered,  // the person's order of it is open.
+    TooSoonAgain,    // one ended unfilled a moment ago.
+    NoOrder,         // no open order to cancel.
+    NoMail           // the materials cannot be mailed, or one cast of them does not fit a mail (WGU6h).
 };
 
 // Formation only: the wire shapes, mapped to playerbots formations (close -> near, spread -> far, line -> line).
@@ -197,11 +241,61 @@ struct StepOutcome
     Refusal Why = Refusal::None;
 };
 
-// The group the next step of an order checks (groups-2 GR21c): the captured one, or after an applied join_group the
-// bot's group then. The join is the order's own group change, not a stale scope; "join me and follow" follows.
+// The group the next step of an order checks (groups-2 GR21c): the captured one, or after an applied join_group,
+// take_seat or leave_group the bot's group then (none after a leave). The order's own group change is not a stale
+// scope; "join me and follow" follows, "leave them and join me" joins.
 constexpr uint64_t StepScope(Intent operation, Result result, uint64_t scope, uint64_t botGroup)
 {
-    return operation == Intent::JoinGroup && result == Result::Applied ? botGroup : scope;
+    bool const regroups =
+        operation == Intent::JoinGroup || operation == Intent::TakeSeat || operation == Intent::LeaveGroup;
+    return regroups && result == Result::Applied ? botGroup : scope;
+}
+
+// GC25 (GC.23): whether the act ends a "wait here": every order a standing bot cannot carry out does. A new verb must
+// choose (no default: the selftest build fails on a verb left out).
+constexpr bool EndsStay(Intent operation)
+{
+    switch (operation)
+    {
+        case Intent::Stay:
+        case Intent::PausePlan:
+        case Intent::WishHold:
+        case Intent::Emote:
+        case Intent::Roll:
+        case Intent::Ready:
+        case Intent::Mark:
+        case Intent::Formation:
+        case Intent::FocusHealing:
+        case Intent::Cast:
+        case Intent::UseItem:
+        case Intent::ShareQuest:
+        case Intent::AcceptQuest:
+        case Intent::JoinGuild:
+        case Intent::GuildOrder:
+            return false;
+        case Intent::Follow:
+        case Intent::Flee:
+        case Intent::Pull:
+        case Intent::GoTo:
+        case Intent::Quest:
+        case Intent::Errands:
+        case Intent::SetHearth:
+        case Intent::GrindHere:
+        case Intent::GatherHere:
+        case Intent::MeetAt:
+        case Intent::ResumePlan:
+        case Intent::LeaveGroup:
+        case Intent::JoinGroup:
+        case Intent::Attack:
+        case Intent::WishGo:
+        case Intent::TakeSeat:
+        case Intent::GroupAim:
+        case Intent::SideOrder:
+        case Intent::LeadWay:
+            return true;
+    }
+
+    return true;
 }
 
 // LC.3: the acts that are speech. A new verb is none until it is named here.

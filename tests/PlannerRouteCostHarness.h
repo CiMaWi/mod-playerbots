@@ -256,6 +256,28 @@ inline void Cases(std::vector<Check>& checks, GoalHarness::NextZoneWorld const& 
     TravelGraph unready;
     Add(checks, "route cost e: before the graph is ready the hook is empty",
         !RouteCost::Hook(std::make_shared<RouteCost>(unready, RouteOf(bot, false, true), RouteCostInputs{})), "");
+
+    // f) PX8d: a way only the stuck marks close is unsure, a place without any way stays without one
+    auto const stuck = std::make_shared<TravelRoute::StuckEdges>();
+    for (std::uint32_t index = 0; index < graph.LinkCount(); ++index)
+    {
+        TravelGraphLink const& link = graph.GetLink(index);
+        if (graph.GetName(link.from) == "dock" || graph.GetName(link.to) == "dock")
+            stuck->flags[TravelRoute::EdgeKey(link.from, link.to)] = TravelRoute::STUCK_SKIP_FLAGS;
+    }
+    RouteCostInputs marked;
+    marked.stuck = stuck;
+    RouteCost closed(graph, RouteOf(bot, false, true), marked);
+    float const unsure = closed.Seconds(bot.position, redridgePlace);
+    float const roadless = closed.Seconds(bot.position, HubPlace(world, GoalHarness::W1_CAMP));
+    Place inside = bot.position;
+    inside.map = 36;  // an instance
+    float const fromInside = closed.Seconds(inside, redridgePlace);
+    Add(checks, "route cost f: only the stuck marks close the way: unsure; no road: no route; from an instance: unsure",
+        !stuck->flags.empty() && unsure == TRAVEL_UNSURE && roadless == TRAVEL_NO_ROUTE &&
+            fromInside == TRAVEL_UNSURE && closed.Counts().noRoute == 3,
+        "marked " + std::to_string(unsure) + ", roadless " + std::to_string(roadless) + ", instance " +
+            std::to_string(fromInside));
 }
 
 inline std::vector<Check> RouteCostChecks()

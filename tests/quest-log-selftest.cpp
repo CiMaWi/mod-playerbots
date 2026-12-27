@@ -214,6 +214,63 @@ Outcome Apply(State& state, Ids const& offers, QuestIndex const& index)
     return outcome;
 }
 
+// Planner-7 PX8a (PX.10, PX.15): a repeatable quest whose reward starts a class quest, played through its states with
+// the plan's rule and the accept asked at each: both take it once and never again (mutant: taken twice)
+void Starter()
+{
+    constexpr std::uint32_t STARTER = 1;
+    constexpr std::uint32_t STARTED = 2;
+    constexpr std::uint32_t OTHER = 3;  // repeatable, starts nothing
+    QuestRecord starter = Plain(STARTER, -1);
+    starter.flags = QuestFlag::REPEATABLE;
+    starter.starts = STARTED;
+    starter.startItem = 100;
+    QuestRecord other = Plain(OTHER, -1);
+    other.flags = QuestFlag::REPEATABLE;
+    Check(starter.Counts() && !other.Counts(), "starter: worth a quest without experience");
+
+    State bot;
+    bool held = false;    // the item, in the bags or the bank
+    bool allowed = true;  // the game's rules for the class quest (class, race, level)
+    auto const takes = [&](std::string const& when)
+    {
+        bool const started = allowed && !Has(bot.inLog, STARTED) && !Has(bot.rewarded, STARTED);
+        bool const answer = !Has(bot.inLog, STARTER) && Take::StarterWanted(started, held);
+        Ids const takeable = answer ? Ids({STARTER, OTHER}) : Ids({OTHER});
+        Take::Facts facts;
+        facts.level = bot.level;
+        facts.inLog = bot.inLog;
+        facts.rewarded = bot.rewarded;
+        facts.givenUp = bot.record.givenUp;
+        facts.takeable = takeable;
+        bool const plan = !Take::May(starter, facts);
+        bool const accept = QuestLog::Accepts(QuestLog::OfferOf(starter, answer, false), FactsOf(bot));
+        Check(plan == accept, "starter: the plan and the accept agree " + when);
+        Check(Take::May(other, facts) == Take::Reason::Repeatable &&
+                  !QuestLog::Accepts(QuestLog::OfferOf(other, true, false), FactsOf(bot)),
+              "starter: another repeatable quest stays refused " + when);
+        return plan || accept;
+    };
+    allowed = false;
+    Check(!takes("for another class"), "starter: not taken while the class quest is closed to the bot");
+    allowed = true;
+    bot.record.givenUp = {STARTED};
+    Check(!takes("after a give-up"), "starter: not taken once its class quest is given up");
+    bot.record.givenUp.clear();
+    Check(takes("at first"), "starter: taken while its class quest is wanted");
+    Insert(bot.inLog, STARTER);
+    Check(!takes("in the log"), "starter: not taken while in the log");
+    Erase(bot.inLog, STARTER);  // handed in: a repeatable quest leaves no rewarded entry
+    held = true;
+    Check(!takes("with the item"), "starter: not taken twice, the item is held");
+    held = false;
+    Insert(bot.inLog, STARTED);
+    Check(!takes("with the class quest"), "starter: not taken twice, the class quest is in the log");
+    Erase(bot.inLog, STARTED);
+    Insert(bot.rewarded, STARTED);
+    Check(!takes("after the class quest"), "starter: not taken twice, the class quest is rewarded");
+}
+
 // One case per rule word, the order of the rules and their edges
 void Table()
 {
@@ -1188,6 +1245,7 @@ int main(int argc, char** argv)
     if (argc > 1)
         seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     Table();
+    Starter();
     FailBookView();
     GeneratedCases(seed);
     Wq34::Run(seed);

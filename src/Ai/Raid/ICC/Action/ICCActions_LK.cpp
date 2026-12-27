@@ -13,6 +13,7 @@
 #include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "RtiValue.h"
+#include "SpellMgr.h"
 #include "Steering.h"
 #include "Vehicle.h"
 
@@ -272,8 +273,9 @@ bool IccLichKingNecroticPlagueAction::Execute(Event /*event*/)
 
         float const dist = bot->GetDistance(unit);
 
-        Unit* victim = unit->GetVictim();
-        if (victim && PlayerbotAI::IsAssistTank(victim->ToPlayer()))
+        // A pet or a guardian can hold it as well
+        Player* victim = unit->GetVictim() ? unit->GetVictim()->ToPlayer() : nullptr;
+        if (victim && PlayerbotAI::IsAssistTank(victim))
         {
             if (dist < minDist)
             {
@@ -4149,7 +4151,7 @@ bool IccLichKingAddsAction::HandleVileSpiritMechanics()
     // healers and gets the soul victim killed, buffing LK and wiping raid.
     Unit* Boss = AI_VALUE2(Unit*, "find target", "the lich king");
     bool const bossCastingHarvest = Boss && Boss->HasUnitState(UNIT_STATE_CASTING) &&
-        (Boss->FindCurrentSpellBySpellId(SPELL_HARVEST_SOUL_LK) ||
+        (Boss->FindCurrentSpellBySpellId(sSpellMgr->GetSpellIdForDifficulty(SPELL_HARVEST_SOUL_LK, Boss)) ||
          Boss->FindCurrentSpellBySpellId(SPELL_HARVEST_SOULS_LK_25) ||
          Boss->FindCurrentSpellBySpellId(SPELL_HARVEST_SOULS_LK_H1) ||
          Boss->FindCurrentSpellBySpellId(SPELL_HARVEST_SOULS_LK_H2) ||

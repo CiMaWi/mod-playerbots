@@ -24,11 +24,13 @@ constexpr std::uint32_t UNFIGHTABLE_MS = 5000;      // a lasting refusal among t
 constexpr std::uint32_t UNFIGHTABLE_GAP_MS = 2000;  // attackers gone for less than this do not restart T
 constexpr std::uint32_t PASSING_MS = 60000;         // only passing refusals: leave after this all the same
 constexpr std::uint32_t VICTIM_MS = 30000;          // a victim whose health has not fallen this long is dropped
+constexpr std::uint32_t BEGIN_MS = 5000;            // a chosen fight not begun by then: walk up and strike (AX.4)
 constexpr std::uint64_t DROP_MARK_MS = 300000;      // a dropped unit is refused this long from its drop (CF.76)
 constexpr std::uint32_t STUCK_CAST_MS = 1000;       // a cast preparing with no time left this long is interrupted
 constexpr std::uint32_t NONCOMBAT_GRACE_MS = 1500;  // a non-combat cast with this little left ends by itself
 constexpr std::uint32_t TAKE_RETRY_MS = 10000;      // a leave that started no walk is taken again after this
 constexpr std::uint64_t STALL_MS = 300000;          // the flag on this long with the engine out of combat: a stall row
+constexpr float UNREACHED_MOVED_YARDS = 10.0f;      // an unreached mark sleeps once either has moved farther (KE2e)
 
 // Why a unit is not fought (CombatTarget::Refusal and the rule's own tests). Passing: the unit's own state an
 // effect sets and lifts; lasting: every other
@@ -137,10 +139,52 @@ constexpr Refusal Judge(Refusal predicate, bool reachesVictim, bool validAttack,
     return Refusal::None;
 }
 
+// Where a unit or a bot stood
+struct Spot
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+constexpr bool Moved(Spot const& from, Spot const& to)
+{
+    float const dx = to.x - from.x;
+    float const dy = to.y - from.y;
+    float const dz = to.z - from.z;
+    return dx * dx + dy * dy + dz * dz > UNREACHED_MOVED_YARDS * UNREACHED_MOVED_YARDS;
+}
+
+// The two places of a mark for a unit left as out of reach (KE2e)
+struct Places
+{
+    Spot unit;
+    Spot bot;
+};
+
+// The same two now. reachesVictim: it has a victim, the bot or another, and its reach mark does not name it; inMelee:
+// in the bot's melee range, where one step may end what the reach mark says
+struct Now
+{
+    Places at;
+    bool reachesVictim = false;
+    bool inMelee = false;
+};
+
+// Whether a unit left as out of reach is still left (KE2e): not one that reaches whom it fights or stands by the bot,
+// and only while both stand where they stood. Back at the places it is left again, until its time ends
+constexpr bool LeftUnreached(Places const& then, Now const& now)
+{
+    return !now.reachesVictim && !now.inMelee && !Moved(then.unit, now.at.unit) && !Moved(then.bot, now.at.bot);
+}
+
 // The units a bot dropped (step 6), each refused from its drop until DROP_MARK_MS after it (CF.76), and those another
-// module has it leave alone for a while (CombatTarget::LeaveAlone): time ends a
-// mark, not the fight's end, a death or a reset. Raw GUIDs with their end, no pointers, on the game-time clock Next
-// uses. A drop prunes the expired marks; the predicate asks Empty first, as it runs per candidate unit
+// module has it leave alone for a while (CombatTarget::LeaveAlone): time ends a mark, not the fight's end, a death or a
+// reset. A unit left as out of reach (KE2e) has a mark that also sleeps while LeftUnreached says no at both its places,
+// where the two stood at its last mark and at the one before (one within UNREACHED_MOVED_YARDS of the latest does not
+// replace the older); a drop's or LeaveAlone's mark of the same unit is the stronger one. Raw GUIDs with their end, no
+// pointers, on the game-time clock Next uses. A drop prunes the expired marks; the predicate asks Empty first, as it
+// runs per candidate unit
 class DropMarks
 {
 public:
@@ -151,29 +195,52 @@ public:
     // it); the expired ones go
     void Add(std::uint64_t guid, std::uint64_t nowMs, std::uint64_t lastMs = DROP_MARK_MS)
     {
-        std::uint64_t endMs = nowMs + lastMs;
-        for (Mark const& mark : marks)
-            if (mark.guid == guid)
-                endMs = std::max(endMs, mark.endMs);
-        marks.erase(std::remove_if(marks.begin(), marks.end(), [guid, nowMs](Mark const& mark)
-                                   { return mark.guid == guid || mark.endMs <= nowMs; }),
-                    marks.end());
-        marks.push_back({guid, endMs});
+        Put({guid, nowMs + lastMs, false, {}, {}}, nowMs);
     }
 
-    // The unit's mark ends now
+    // guid left as out of reach at nowMs, it and the bot standing at these places. Marked anew while its mark runs, the
+    // earlier places count too: the engine leaves it where the bot stood, the core's clock ends the fight in the flight
+    void AddUnreached(std::uint64_t guid, std::uint64_t nowMs, Places const& places)
+    {
+        Put({guid, nowMs + DROP_MARK_MS, true, places, places}, nowMs);
+    }
+
+    // The unit's mark ends now. An unreached one stays: it sleeps and wakes by itself, by where the two stand
     void End(std::uint64_t guid)
     {
-        marks.erase(std::remove_if(marks.begin(), marks.end(), [guid](Mark const& mark) { return mark.guid == guid; }),
+        marks.erase(std::remove_if(marks.begin(), marks.end(),
+                                   [guid](Mark const& mark) { return mark.guid == guid && !mark.unreached; }),
                     marks.end());
     }
 
+    // Whether guid's mark runs at nowMs, wherever the two stand
     bool Holds(std::uint64_t guid, std::uint64_t nowMs) const
     {
+        Mark const* mark = Find(guid);
+        return mark && nowMs < mark->endMs;
+    }
+
+    // Whether the unit is refused now. read() gives Now and is asked for a running unreached mark alone
+    template <class Read>
+    bool Holds(std::uint64_t guid, std::uint64_t nowMs, Read const& read) const
+    {
+        Mark const* mark = Find(guid);
+        if (!mark || nowMs >= mark->endMs)
+            return false;
+        if (!mark->unreached)
+            return true;
+        Now const now = read();
+        return LeftUnreached(mark->places, now) || LeftUnreached(mark->before, now);
+    }
+
+    // The first marked unit that test names, 0 without one; the ended marks not yet pruned are asked too
+    template <class Test>
+    std::uint64_t FirstOf(Test const& test) const
+    {
         for (Mark const& mark : marks)
-            if (mark.guid == guid)
-                return nowMs < mark.endMs;
-        return false;
+            if (test(mark.guid))
+                return mark.guid;
+        return 0;
     }
 
 private:
@@ -181,7 +248,41 @@ private:
     {
         std::uint64_t guid = 0;
         std::uint64_t endMs = 0;
+        bool unreached = false;
+        Places places;
+        Places before;  // those of the mark this one replaced while it ran, else the same as places
     };
+
+    Mark const* Find(std::uint64_t guid) const
+    {
+        for (Mark const& mark : marks)
+            if (mark.guid == guid)
+                return &mark;
+        return nullptr;
+    }
+
+    // added replaces the unit's mark and the later end stays. A running mark that time alone ends is left as it is by
+    // an unreached one: longer it would refuse a unit that has come into reach
+    void Put(Mark added, std::uint64_t nowMs)
+    {
+        if (Mark const* old = Find(added.guid))
+        {
+            if (added.unreached && !old->unreached && nowMs < old->endMs)
+                return;
+            if (added.unreached && old->unreached && nowMs < old->endMs)
+            {
+                bool const same =
+                    !Moved(old->places.unit, added.places.unit) && !Moved(old->places.bot, added.places.bot);
+                added.before = same ? old->before : old->places;
+            }
+            added.endMs = std::max(added.endMs, old->endMs);
+        }
+        marks.erase(std::remove_if(marks.begin(), marks.end(), [&added, nowMs](Mark const& mark)
+                                   { return mark.guid == added.guid || mark.endMs <= nowMs; }),
+                    marks.end());
+        marks.push_back(added);
+    }
+
     std::vector<Mark> marks;
 };
 
@@ -292,9 +393,14 @@ struct Facts
     bool victimCreature = false;      // a creature
     bool victimMarked = false;        // a creature that evades every attack now (its reach mark or its evade state)
     std::uint32_t victimStillMs = 0;  // since the measured unit's pick or its health's last fall
+    std::uint32_t readyMs = 0;        // since the bot could begin (ReadySince)
+    bool pulls = false;               // a pull is under way
+    bool victimFought = false;        // the measured unit fights somebody, or its health fell since its pick
+    bool wayClosed = false;           // the bot stands on its way to the unit's reach and gets no nearer
+    bool stealthed = false;
 };
 
-// The bot's memory between asks; the rule alone writes it
+// The bot's memory between asks; the rule alone writes it, but for victimFell
 struct Memory
 {
     bool unfightable = false;  // attackers, none fightable, since unfightableSinceMs (T)
@@ -310,6 +416,7 @@ struct Memory
     bool stall = false;          // the flag on, the engine out of combat, unheld, open world, since stallSinceMs
     std::uint64_t stallSinceMs = 0;
     bool stallWritten = false;  // the stall row of this stretch
+    bool victimFell = false;    // the measured unit's health fell since its pick (kept by the ask, for victimFought)
 };
 
 enum class Step : std::uint8_t
@@ -343,6 +450,7 @@ struct Decision
     bool leave = false;               // step 5: the leave (else the wait)
     Refusal refusal = Refusal::None;  // the reason of a wait or a leave: the unit's refusal
     Held held = Held::None;           // the reason of a held row
+    bool wayClosed = false;           // the reason of a drop: no way to an unfought unit (else no progress)
     int unit = NO_UNIT;               // index into Facts::attackers, or VICTIM
     std::uint64_t valueMs = 0;        // ms since T (wait, leave), ms left (casts), ms still (drop)
 };
@@ -392,6 +500,31 @@ inline bool AnyFightable(Facts const& facts)
 inline bool FightInProgress(Facts const& facts)
 {
     return facts.engineInCombat && facts.victim && !facts.victimMarked && facts.victimStillMs < VICTIM_MS;
+}
+
+// The moment since which the bot could begin its chosen fight: within its spell reach, with no order to wait and no
+// neighbour to hold first (HoldFirstRules::State::Pending, awareness-5 AX7d1); while one of them fails it is now
+constexpr std::uint32_t ReadySince(std::uint32_t sinceMs, std::uint32_t nowMs, bool toldToWait, bool inReach,
+                                   bool holdPending)
+{
+    return toldToWait || !inReach || holdPending ? nowMs : sinceMs;
+}
+
+// A chosen fight that did not begin (AX.4): a creature is chosen, the bot could begin BEGIN_MS ago, and no blow fell
+// and no combat came. The bot walks up and strikes. A healer in its group's fight is in combat and stays where it is
+inline bool ChosenNotBegun(Facts const& facts)
+{
+    return facts.engineInCombat && !facts.flag && facts.victim && facts.victimCreature && facts.held == Held::None &&
+           !facts.pulls && !facts.stealthed && facts.cast.state == CastState::None && facts.victimStillMs >= BEGIN_MS &&
+           facts.readyMs >= BEGIN_MS;
+}
+
+// A chosen creature nobody fights yet, whose way is still closed at BEGIN_MS (AX.4): it is let go, as no walk up can
+// begin that fight. One that fights somebody keeps step 6's VICTIM_MS
+inline bool ChosenOutOfWay(Facts const& facts)
+{
+    return facts.engineInCombat && facts.victim && facts.victimCreature && !facts.victimFought && facts.wayClosed &&
+           !facts.pulls && facts.cast.state == CastState::None && facts.victimStillMs >= BEGIN_MS;
 }
 
 // Step 5's leave condition, in one place: a lasting refusal among the attackers from T + UNFIGHTABLE_MS, whatever
@@ -526,9 +659,12 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
         return decision;
     }
 
-    // Step 6: a measured creature whose health has not fallen for VICTIM_MS (I3); the act marks it (I5)
-    if (facts.victim && facts.victimCreature && facts.victimStillMs >= VICTIM_MS)
+    // Step 6: a measured creature whose health has not fallen for VICTIM_MS (I3), or one not fought yet whose way is
+    // closed; the act marks it (I5)
+    bool const outOfWay = ChosenOutOfWay(facts);
+    if (outOfWay || (facts.victim && facts.victimCreature && facts.victimStillMs >= VICTIM_MS))
     {
+        decision.wayClosed = outOfWay;
         decision.step = Step::Drop;
         decision.act = Act::Drop;
         decision.row = true;

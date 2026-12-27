@@ -14,7 +14,8 @@ class Player;
 class PlayerbotAI;
 class WorldPacket;
 
-// `playerbots aw redirect <bot> <interval ms> <course> [lead <yd>] [end stand|keep] [for <s>]` (tests only, the
+// `playerbots aw redirect <bot> <interval ms> <course> [lead <yd>] [end stand|keep|halt] [for <s>]
+// [order straight|curve]` (tests only, the
 // scripted mover of awareness-2 AS1; the constraint `redirect`): the bot follows a course whose movement order is
 // replaced every interval (0: at every update), and the rows say what the engine made of it. Courses, from the bot's
 // place at the take:
@@ -29,6 +30,9 @@ class WorldPacket;
 // priority), timed by the PerfMonitor row "AwarenessRedirect::Order". `end stand` (the default) orders the course's
 // end once the lead reaches it and is done when that move ends; `end keep` goes on along the last leg's line and is
 // done after `for` (20 s without it). `for` ends any course, done, after its seconds; 60 s is the deadline.
+// `end halt` (with `for`) stops the bot when its seconds are over, in the middle of its order, and is done after one
+// more second in which it should stand. `order straight|curve` launches each order as the steering layer does
+// (LaunchMove, Steering.h; AV9b): one straight spline, or the turn from the bot's heading as a spline of points.
 // The command posts on the world thread with the constraints passive and redirect; the bot's map thread takes the run
 // at its next AI update and follows it at every update until it ends; meanwhile the run is all the bot's AI does. It
 // ends with constraint redirect turned off too.
@@ -44,6 +48,12 @@ class WorldPacket;
 // - redirect_stops: id = the runs of updates in which the bot moved less than 0.01 yd while an order not the
 //   course's last was under way, amount = their ms;
 // - redirect_packets: id = the bot's SMSG_MONSTER_MOVE packets (its own session's copy), amount = those that stop it;
+// - redirect_bend: id = the largest turn from one update's step to the next in degrees, amount = the most yards x 10 a
+//   step was longer than the bot runs in its update;
+// - redirect_curves (`order curve`, when any did): id = the orders that went out as a curve, amount = the orders;
+// - redirect_jump (only when the bot jumped): id = the steps too long by a yard or more, amount = as redirect_bend's;
+// - redirect_halt (`end halt`), or redirect_slide when the bot went on for more than half a yard: id = ms since the
+//   stop, amount = the farthest it was from there x 10;
 // - redirect_done: id = ms since the take, amount = the yards walked x 10; or
 // - redirect_fail: id = 1 the bot died, 2 left the world or the map, 3 the deadline, 4 no creature (circle),
 //   5 constraint redirect turned off; amount = ms since the take.

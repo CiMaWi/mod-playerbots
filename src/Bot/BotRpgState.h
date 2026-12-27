@@ -10,10 +10,10 @@
 #include "BankMailState.h"
 #include "CombatTallyState.h"
 #include "EngineRules.h"
+#include "FishGearState.h"
 #include "NewRpgInfo.h"
 #include "ObjectiveMemory.h"
 #include "PlannerBotState.h"
-#include "PursuitTypes.h"
 #include "RpgMemos.h"
 
 // The feature state of one bot. PlayerbotAI owns it and hands out references to its parts (ai->rpgInfo, ai->bankMail
@@ -26,6 +26,7 @@ struct BotRpgState
     NewRpgInfo rpgInfo;
     Planner::BotState planner;
     BankMail::BotBankMail bankMail;
+    FishGear::Held fishGear;
     CombatTally::Fight fightTally;
     CombatTally::CastRefusal castRefusal = CombatTally::CastRefusal::None;
     // The source of the event whose action an engine tests or runs now, or the table row asked now (both a row's
@@ -34,7 +35,6 @@ struct BotRpgState
     CombatTally::PowerGate powerGate;
     RpgMemos rpgMemos;
     Objectives::Memory objectiveMemory;
-    Pursuit::Clocks pursuitClocks;
     EngineRules::Memory engineMemory;
     EngineRules::DropMarks engineDropMarks;
 };

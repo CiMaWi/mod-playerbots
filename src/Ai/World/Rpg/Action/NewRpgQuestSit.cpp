@@ -11,14 +11,24 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <variant>
 
+#include "AiObjectContext.h"
+#include "Awareness.h"
+#include "BotTravel.h"
+#include "CheckMountStateAction.h"
+#include "MountRules.h"
+#include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
 #include "PlannerIndexViews.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "PullAsk.h"
 #include "QuestFieldExec.h"
+#include "QuestOrderWait.h"
 #include "Random.h"
 #include "RpgNavMeshSnap.h"
 #include "Timer.h"
@@ -45,13 +55,23 @@ void NewRpgInternal::SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 que
 {
     uint32 const now = getMSTime();
     // Stood up by something else (a cast, a hit): it may sit again once still for a while
-    if (run.sitting && bot->IsStandState())
-        Trace(bot, "stand_up", "other", Planner::QuestFieldExec::StoodUp(run, now, true) / 1000.0f, questId);
-    bool const still = bot->IsStandState() && !bot->isMoving() && !bot->IsInCombat() && !bot->IsMounted() &&
-                       !bot->IsInWater() && !bot->IsFalling() && !bot->IsInFlight() && !bot->GetTransport() &&
+    if (run.wait.sitting && bot->IsStandState())
+        Trace(bot, "stand_up", "other", Planner::QuestFieldExec::StoodUp(run, now, true) / 1000.0f, questId,
+              {{"mounted", bot->IsMounted() ? 1.0f : 0.0f},
+               {"casting", bot->IsNonMeleeSpellCast(false) ? 1.0f : 0.0f},
+               {"moving", bot->isMoving() ? 1.0f : 0.0f}});
+    bool const still = bot->IsStandState() && !bot->isMoving() && !bot->IsInCombat() && !bot->IsInWater() &&
+                       !bot->IsFalling() && !bot->IsInFlight() && !bot->GetTransport() &&
                        !bot->IsNonMeleeSpellCast(true);
     if (!Planner::QuestFieldExec::SitsDown(run, still, now))
         return;
+    // WQC17: a mounted bot gets off first and sits at its next check; a flyer in the air is left alone
+    if (bot->IsMounted())
+    {
+        if (!bot->IsFlying())
+            CheckMountStateAction::Dismount(bot, MountRules::How::Plain);
+        return;
+    }
     bot->SetStandState(UNIT_STAND_STATE_SIT);
     // Planner PN44: the sit at a drawn place lasts a drawn length (MovesOn); the row names where the bot sits and its
     // yards to the nearest spawn of a sought entry at the node (-1: none), once per sit (a row keeps 3 alternatives)
@@ -64,6 +84,31 @@ void NewRpgInternal::SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 que
     Trace(bot, "sit", "wait", yards, questId, {{"spawn_yd", spawnYards}, {"x", x}, {"y", y}});
 }
 
+bool NewRpgHelpers::StoodInOrderWait(PlayerbotAI* botAI)
+{
+    auto const* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    return doing && doing->order.wait.sitting && botAI->GetBot()->IsStandState();
+}
+
+uint32 NewRpgHelpers::OrderWaitMs(PlayerbotAI* botAI, uint32 now)
+{
+    namespace Exec = Planner::QuestFieldExec;
+    auto const* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    // A pull that stands has looks of its own pace; a real player's bot answers at the poll's
+    if (!doing || botAI->HasGameClientMaster() || Steering::StandsForPull(botAI) || StoodInOrderWait(botAI))
+        return 0;
+    Exec::WaitStamps stamps{.lastScan = doing->lastScan, .relookAt = doing->relookAt};
+    if (doing->relookAt)
+        stamps.flightMs = Awareness::ReadAfterFlight(botAI).flightLeftMs;
+    if (std::optional<std::int64_t> const left = Awareness::WaitSecondsLeft(botAI))
+        stamps.asideMs = Exec::AsideLeftMs(*left);
+    stamps.giverMs = Planner::GiverDueMs(botAI);
+    Exec::WaitDues const dues = Exec::DuesOf(doing->order, stamps, now);
+    if (Exec::AsksGiverAnew(dues))
+        botAI->GetAiObjectContext()->GetValue<ObjectGuid>("new rpg quest giver")->Reset();
+    return Exec::NextDueMs(dues);
+}
+
 // Planner PN44 (PN.50): the wait's next place (QuestFieldExec::DrawPlace) put on the mesh round its spawn; a place the
 // mesh does not carry there (or whose tile is not loaded) is the spawn's own point. None drawn: the node's point. Once
 // at the arrival and once after each sit at a place, never per look
@@ -71,10 +116,11 @@ void NewRpgInternal::DrawWaitPlace(Player* bot, NewRpgInfo::DoQuest& data, bool 
 {
     constexpr float SNAP_ACROSS_YARDS = 2.0f;
     constexpr float SNAP_VERTICAL_YARDS = 8.0f;
-    Planner::QuestOrderRun& run = *data.order;
+    Planner::QuestOrderRun& run = data.order;
     std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     std::optional<Planner::QuestFieldExec::WaitPlace> const place = Planner::QuestFieldExec::DrawPlace(
-        Planner::QuestFieldExec::ViewOf(nodes.get()), run, frand(0.0f, 1.0f), frand(0.0f, 1.0f), frand(0.0f, 1.0f));
+        Planner::QuestFieldExec::ViewOf(nodes.get()), run, frand(0.0f, 1.0f), frand(0.0f, 1.0f), frand(0.0f, 1.0f),
+        GET_PLAYERBOT_AI(bot)->GetTravel().BlockedSpots());
     if (!place)
     {
         Planner::QuestFieldExec::TakePlace(run, 0, 0.0f, 0.0f, 0.0f);
@@ -91,6 +137,19 @@ void NewRpgInternal::DrawWaitPlace(Player* bot, NewRpgInfo::DoQuest& data, bool 
         z = place->spawn.z;
     }
     Planner::QuestFieldExec::TakePlace(run, place->spot, x, y, z);
+    run.waitSpawn = {place->spawn.x, place->spawn.y, place->spawn.z};
     Trace(bot, "wait_place", move ? "move" : "arrival", bot->GetExactDist2d(x, y), data.questId,
           {{"x", x}, {"y", y}, {"spawn_yd", std::hypot(x - place->spawn.x, y - place->spawn.y)}});
+}
+
+bool NewRpgInternal::PassWaitPlace(Player* bot, NewRpgInfo::DoQuest& data)
+{
+    Planner::QuestOrderRun& run = data.order;
+    Trace(bot, "pass_over", "way_blocked",
+          run.waitSpot ? bot->GetExactDist2d(run.waitX, run.waitY) : bot->GetDistance(data.pos), data.questId);
+    // a walk to the node's point passes over no spot, though one may be drawn by now
+    if (run.waitSpot && !(data.walkDest == data.pos))
+        run.passedSpots.push_back(run.waitSpawn);
+    DrawWaitPlace(bot, data, true);
+    return run.waitSpot != 0;
 }

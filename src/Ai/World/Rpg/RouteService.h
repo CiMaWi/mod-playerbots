@@ -256,7 +256,7 @@ private:
             answer.requestId = job.request.snapshot.requestId;
             if (!job.params.flightMaps)
                 RefuseFlying(job.request);  // no flight maps yet: no fly edges and no air links (Search)
-            answer.result = Search(_graph, job.request, *stuck, job.params);
+            answer.result = SearchWithoutRoundabout(_graph, job.request, *stuck, job.params);
             std::uint32_t const searchUs = Micros(Clock::now() - picked);
             std::uint32_t const waitUs = Micros(picked - job.submitted);
             std::uint32_t const flightSearches = answer.result.flightSearches;
@@ -311,6 +311,8 @@ Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId);
 // spell_target_position, or that of the spell its gate casts) and its cast as listed (no haste); cooldown 0. A spell
 // the core lacks is left out
 std::vector<Teleport> ClassTeleports(std::uint8_t classId);
+// Whether the spell's reagents (a mage's Rune of Teleportation) are in the bot's bags
+bool HasReagents(Player const* bot, std::uint32_t spell);
 // The game object a class teleport opens for the bot to click (Death Gate's gate, KD4a); 0 = the spell carries the bot
 std::uint32_t TeleportGate(std::uint32_t spell);
 Params ConfiguredParams();

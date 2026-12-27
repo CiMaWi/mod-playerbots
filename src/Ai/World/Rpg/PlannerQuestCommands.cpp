@@ -45,8 +45,8 @@
 #include "GoalsJobInputs.h"
 #include "GossipDef.h"
 #include "Item.h"
-#include "ItemUseIndex.h"
 #include "Log.h"
+#include "Mail.h"
 #include "NodeTargets.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -769,11 +769,14 @@ void SendTakeAnswer(ChatHandler* handler, QuestIndex const& quests, QuestRecord 
                                     listed ? "lists it" : "does not list it");
         break;
     }
+    // The planner's own reasons beside the game's
+    std::string const reach = std::string(StandingInReach(bot, record, *proto) ? "" : " no_standing") +
+                              (SkillsInReach(bot, record) ? "" : " no_skill");
     // One short line led by the command's word and the bot's name (the scenario runner logs 140 characters of it)
-    handler->PSendSysMessage("PLANNER answer {} quest {} level {}: game {}{}, planner {} ({}), giver {}",
+    handler->PSendSysMessage("PLANNER answer {} quest {} level {}: game {}{}, planner {} ({}){}, giver {}",
                              bot->GetName(), record.id, bot->GetLevel(), game ? "yes" : "no",
                              failing.empty() ? "" : Acore::StringFormat(" ({})", failing),
-                             planned ? "holds it" : "lacks it", snapshot.takeable.size(), shown);
+                             planned ? "holds it" : "lacks it", snapshot.takeable.size(), reach, shown);
 }
 }  // namespace
 
@@ -868,6 +871,9 @@ namespace
 {
 std::mutex waitLock;
 std::unordered_map<uint32, ClassQuests::When> waits;  // guid counter -> the widest When asked (Creation first)
+// The same of bots that logged out while they waited: their next Request's. Not in `waits`, or a bot that stays offline
+// would make every bot's Drain take the lock
+std::unordered_map<uint32, ClassQuests::When> parked;
 std::atomic<uint32> waiting{0};
 
 bool Ready() { return QuestsReady() && UpkeepIndexReady(); }
@@ -882,6 +888,18 @@ void Wait(Player* bot, ClassQuests::When when)
         it->second = when;
     LOG_DEBUG("playerbots", "[ClassQuest] {} waits for the quest index (when {})", bot->GetName(),
               static_cast<uint32>(it->second));
+}
+
+// The wider of `when` and what the bot still waited for at its last logout, which is taken
+ClassQuests::When WithParked(Player* bot, ClassQuests::When when)
+{
+    std::lock_guard<std::mutex> const guard(waitLock);
+    auto const it = parked.find(bot->GetGUID().GetCounter());
+    if (it == parked.end())
+        return when;
+    when = std::min(when, it->second);
+    parked.erase(it);
+    return when;
 }
 
 ClassQuests::BotFacts FactsOf(Player* bot, bool governed, ClassQuests::When when)
@@ -903,27 +921,31 @@ ClassQuests::BotFacts FactsOf(Player* bot, bool governed, ClassQuests::When when
     return facts;
 }
 
-// The engine's answers to QuestTool. The vendors' items are gathered once, at the first reward a spell needs
+// The engine's answers to OwedTools
 class ToolFacts
 {
 public:
     explicit ToolFacts(Player* bot) : _bot(bot) {}
 
-    bool Fits(uint32 item, uint32 category) const
+    bool Rewarded(uint32 quest) const { return _bot->IsQuestRewarded(quest); }
+
+    std::vector<uint32> Rewards(uint32 quest) const
+    {
+        Quest const* const data = sObjectMgr->GetQuestTemplate(quest);
+        if (!data)
+            return {};
+        std::vector<uint32> rewards(std::begin(data->RewardItemId), std::end(data->RewardItemId));
+        rewards.insert(rewards.end(), std::begin(data->RewardChoiceItemId), std::end(data->RewardChoiceItemId));
+        return rewards;
+    }
+
+    uint32 Category(uint32 item) const
     {
         ItemTemplate const* const proto = sObjectMgr->GetItemTemplate(item);
-        return proto && _bot->IsTotemCategoryCompatiableWith(proto, category);
+        return proto ? proto->TotemCategory : 0;
     }
 
-    bool Sold(uint32 item) const
-    {
-        static std::unordered_set<uint32> const sold = ItemUseIndex::VendorSoldItems();
-        return sold.count(item) > 0;
-    }
-
-    bool Holds(uint32 item) const { return _bot->HasItemCount(item, 1, true); }
-
-    // Equipment, bags and keyring (the core's check), then the bank
+    // Equipment, bags and keyring (the core's check), then the bank and the mail
     bool HoldsFitting(uint32 category) const
     {
         if (_bot->HasItemTotemCategory(category))
@@ -938,6 +960,17 @@ public:
                 for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
                     if (serves(bag->GetItemByPos(static_cast<uint8>(slot))))
                         return true;
+        for (Mail const* const mail : _bot->GetMails())
+        {
+            if (mail->state == MAIL_STATE_DELETED)
+                continue;
+            for (MailItemInfo const& attached : mail->items)
+            {
+                ItemTemplate const* const proto = sObjectMgr->GetItemTemplate(attached.item_template);
+                if (proto && _bot->IsTotemCategoryCompatiableWith(proto, category))
+                    return true;
+            }
+        }
         return false;
     }
 
@@ -945,35 +978,23 @@ private:
     Player* _bot;
 };
 
-// The completed quest's reward item that the taught spell needs (QuestTool), into the bags, else by mail
-void GiveQuestTool(Player* bot, ClassQuests::Due const& due)
+// The reward items the bot's done class quests still owe it (OwedTools), into the bags, else by mail
+void GiveOwedTools(Player* bot)
 {
-    Quest const* const quest = sObjectMgr->GetQuestTemplate(due.quest);
-    SpellInfo const* const spell = sSpellMgr->GetSpellInfo(due.spell);
-    if (!quest || !spell)
-        return;
-    ClassQuests::ToolNeed need;
-    for (std::size_t i = 0; i < need.items.size(); ++i)
+    for (ClassQuests::OwedTool const& owed : ClassQuests::OwedTools(ToolFacts(bot)))
     {
-        need.items[i] = spell->Totem[i];
-        need.categories[i] = spell->TotemCategory[i];
+        ItemPosCountVec dest;
+        Item* stored = nullptr;
+        if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, owed.item, 1) == EQUIP_ERR_OK)
+            stored = bot->StoreNewItem(dest, owed.item, true);
+        if (stored)
+            bot->SendNewItem(stored, 1, true, false);
+        else
+            bot->SendItemRetrievalMail(owed.item, 1);
+        EventLog::Honesty(bot, EventLog::HonestyKind::Item, "class_quest_item", owed.item, 1);
+        LOG_INFO("playerbots", "[ClassQuest] {} gets item {} of class quest {} ({})", bot->GetName(), owed.item,
+                 owed.quest, stored ? "in the bags" : "by mail");
     }
-    std::vector<uint32> rewards(std::begin(quest->RewardItemId), std::end(quest->RewardItemId));
-    rewards.insert(rewards.end(), std::begin(quest->RewardChoiceItemId), std::end(quest->RewardChoiceItemId));
-    uint32 const item = ClassQuests::QuestTool(need, rewards, ToolFacts(bot));
-    if (!item)
-        return;
-    ItemPosCountVec dest;
-    Item* stored = nullptr;
-    if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item, 1) == EQUIP_ERR_OK)
-        stored = bot->StoreNewItem(dest, item, true);
-    if (stored)
-        bot->SendNewItem(stored, 1, true, false);
-    else
-        bot->SendItemRetrievalMail(item, 1);
-    EventLog::Honesty(bot, EventLog::HonestyKind::Item, "class_quest_item", item, 1);
-    LOG_INFO("playerbots", "[ClassQuest] {} gets item {} of class quest {} ({})", bot->GetName(), item, due.quest,
-             stored ? "in the bags" : "by mail");
 }
 
 // A quest leaves the log and counts as rewarded: no XP, gold or items
@@ -984,6 +1005,8 @@ void MarkRewarded(Player* bot, uint32 quest)
     {
         bot->SetQuestSlot(slot, 0);
         bot->TakeQuestSourceItem(quest, false);
+        bot->RemoveTimedQuest(quest);
+        bot->AbandonQuest(quest);  // the quest items it collected
     }
     if (bot->GetQuestStatus(quest) != QUEST_STATUS_NONE)
         bot->RemoveActiveQuest(quest, false);
@@ -1012,7 +1035,7 @@ void CloseDeathKnightStart(Player* bot, ClassQuests::When when)
 }
 
 // One due quest: the chain's steps leave the log and are rewarded with the class quest, its reward spell is cast; no
-// XP, gold or items (Player::RewardQuest is not called) but the tool its spell needs (GiveQuestTool)
+// XP, gold or items (Player::RewardQuest is not called); GiveOwedTools gives the reward items it cannot do without
 bool CompleteOne(Player* bot, ClassQuests::Rows const& rows, ClassQuests::BotFacts const& facts,
                  ClassQuests::Due const& due, bool creation, char const* source)
 {
@@ -1045,7 +1068,6 @@ bool CompleteOne(Player* bot, ClassQuests::Rows const& rows, ClassQuests::BotFac
         if (!bot->HasSpell(due.spell))
             bot->learnSpell(due.spell);
     }
-    GiveQuestTool(bot, due);
     Upkeep::Note(bot, UpkeepKind::ClassQuest, source, due.quest);
     LOG_INFO("playerbots",
              "[ClassQuest] {} completes class quest {} ({}): {} quests rewarded, spell {} {} (cast {} result {}, "
@@ -1079,6 +1101,7 @@ void Run(Player* bot, ClassQuests::When when)
     auto const route = [](uint32) { return ClassQuests::Route::Unknown; };
     Complete(bot, ClassQuests::DueQuests(quests->classRows, facts, when, teaches, route), quests->classRows, facts,
              when);
+    GiveOwedTools(bot);
     CloseDeathKnightStart(bot, when);
 }
 }  // namespace
@@ -1087,7 +1110,10 @@ bool Governed(Player* bot) { return BotKind::KeepsPossessions(bot); }
 
 void Request(Player* bot, ClassQuests::When when)
 {
-    if (!bot || (when == ClassQuests::When::Check && !Governed(bot)))
+    if (!bot)
+        return;
+    when = WithParked(bot, when);
+    if (when == ClassQuests::When::Check && !Governed(bot))
         return;
     if (!Ready())
         Wait(bot, when);
@@ -1105,6 +1131,7 @@ void CompleteFailed(Player* bot, std::vector<ClassQuests::Due> const& due)
         if (one.failed)
             failed.push_back(one);
     Complete(bot, failed, quests->classRows, FactsOf(bot, true, ClassQuests::When::Check), ClassQuests::When::Check);
+    GiveOwedTools(bot);
 }
 
 void Drain(Player* bot)
@@ -1129,8 +1156,12 @@ void Forget(Player* bot)
     if (!bot || !waiting.load(std::memory_order_acquire))
         return;
     std::lock_guard<std::mutex> const guard(waitLock);
-    if (waits.erase(bot->GetGUID().GetCounter()))
-        waiting.fetch_sub(1, std::memory_order_release);
+    auto const it = waits.find(bot->GetGUID().GetCounter());
+    if (it == waits.end())
+        return;
+    parked[it->first] = it->second;
+    waits.erase(it);
+    waiting.fetch_sub(1, std::memory_order_release);
 }
 
 std::vector<uint32> KnownSpells(Player* bot)
@@ -1297,6 +1328,7 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     // holds, QS24a); a take has no count in the log
     QuestFields::Pricing colour{};
     colour.level = snapshot.level;  // as the route's build: a red quest gives no need
+    colour.party = EliteQuest::LoneParty(snapshot.worthHundredths, snapshot.level);  // asked of a lone bot only
     colour.craftQuest = snapshot.craftQuest;
     std::vector<QuestFields::Need> const needs =
         QuestFields::Needs(*data.quests, snapshot.quests, snapshot.team, colour, snapshot.groupSize, givenUp);

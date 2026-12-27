@@ -195,16 +195,10 @@ void FillBody(PlayerbotAI* botAI, Player* bot, SceneFormat::Frame& frame)
     frame.goal = {goal.x, goal.y, goal.z};
 }
 
-// The walk's stored answer on this creature (its last look), empty when it met none
+// The walk's answer now when it is about this creature, else empty
 std::string_view AnswerOn(Steering::Store const* steer, uint64 guid)
 {
-    if (!steer)
-        return {};
-
-    for (size_t i = 0; i < steer->walkSeenCount && i < steer->walkSeen.size(); ++i)
-        if (steer->walkSeen[i].id == guid)
-            return SteeringRules::WordOf(steer->walkSeen[i].last);
-    return {};
+    return steer && steer->walkWord && steer->walkCreature == guid ? steer->walkWord : std::string_view{};
 }
 
 // What holds it: the layer's state, the walk's answer with its creature, the status and the order
@@ -212,13 +206,11 @@ void FillHeld(PlayerbotAI* botAI, SceneFormat::Frame& frame)
 {
     frame.layer = WordOf(Steering::LayerState(botAI));
     if (Steering::Store const* const steer = botAI->steering.get())
-        for (size_t i = 0; i < steer->walkSeenCount && i < steer->walkSeen.size(); ++i)
-            if (steer->walkSeen[i].last != SteeringRules::WalkAnswer::Nothing)
-            {
-                frame.walkAnswer = SteeringRules::WordOf(steer->walkSeen[i].last);
-                frame.walkGuid = steer->walkSeen[i].id;
-                break;
-            }
+        if (steer->walkWord)
+        {
+            frame.walkAnswer = steer->walkWord;
+            frame.walkGuid = steer->walkCreature;
+        }
     frame.status = WordOf(WorldLog::NewRpgStatusWord(static_cast<int32>(botAI->rpgInfo.GetStatus())));
     frame.order = BotWatch::OrderText(botAI);
 }

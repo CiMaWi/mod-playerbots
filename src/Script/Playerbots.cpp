@@ -16,7 +16,6 @@
 #include "AuctionReference.h"
 #include "Awareness.h"
 #include "BankMailState.h"
-#include "BattleGroundTactics.h"
 #include "BattlefieldScript.h"
 #include "BotArenaTeams.h"
 #include "BotCircleMgr.h"
@@ -39,6 +38,7 @@
 #include "CombatRecord.h"
 #include "Config.h"
 #include "CornerSearchTally.h"
+#include "CreatureHealers.h"
 #include "DBUpdater.h"
 #include "DangerRules.h"
 #include "DatabaseEnv.h"
@@ -59,7 +59,6 @@
 #include "GroupPurposeMgr.h"
 #include "GuildBankStore.h"
 #include "GuildBook.h"
-#include "GuildTaskMgr.h"
 #include "HiddenMemory.h"
 #include "ItemUseIndex.h"
 #include "KeptTeams.h"
@@ -75,6 +74,7 @@
 #include "Matchmaker.h"
 #include "NaturalCast.h"
 #include "NaturalTrace.h"
+#include "NewRpgDoFish.h"
 #include "ObjectiveBoard.h"
 #include "ObjectiveCatalog.h"
 #include "ObjectiveTokens.h"
@@ -245,8 +245,9 @@ void RecordCalculatePath(PathGenerator::PathCall const& call)
 // By the caller (PathGenerator::SetCaller; pathing PA158, the words of SearchBound.h): "CornerPath::FindPath cut
 // <caller>" (a search cut at the node limit), "CornerPath::FindPath bound <caller>" (a bounded caller's search that
 // found no way within the search bound) and "CornerPath::FindPath range <caller>" (a bounded caller over the range:
-// no search ran, and it counts in no other row). Every search also counts in "CornerPath::FindPath by <caller>"
-// (its time) and "CornerPath::FindPath nodes by <caller>".
+// no search ran, and it counts in no other row; a creature's first refused chase, which ends it, counts in
+// "CornerPath::FindPath range answer chase" instead, pathing-2 PB47a). Every search also counts in
+// "CornerPath::FindPath by <caller>" (its time) and "CornerPath::FindPath nodes by <caller>".
 void RecordCornerSearch(PathGenerator::CornerSearch const& search)
 {
     namespace CP = Acore::CornerPath;
@@ -294,7 +295,10 @@ void RecordCornerSearch(PathGenerator::CornerSearch const& search)
     std::size_t const caller = std::size_t(search.caller);
     if (search.refused)
     {
-        if (PerformanceData* data = KeptCallerRow(rangeRows[caller], "range", search.caller))
+        static std::atomic<PerformanceData*> answerRows[CP::CALLER_COUNT]{};
+        PerformanceData* const data = search.answer ? KeptCallerRow(answerRows[caller], "range answer", search.caller)
+                                                    : KeptCallerRow(rangeRows[caller], "range", search.caller);
+        if (data)
             data->Record(0);
 
         return;
@@ -468,10 +472,12 @@ public:
     {
     }
 
-    // The dying player's map thread, once a death: a questing group's member is away (map chunks 2 MD4a)
+    // The dying player's map thread, once a death, before anyone can offer it a raise: a questing group's member is
+    // away (map chunks 2 MD4a), and a company hears of it (groups-3 GC17)
     void OnPlayerJustDied(Player* player) override
     {
         QuestGroupBoard::Instance().NoteDeath(player->GetGUID().GetRawValue());
+        GroupPurposeMgr::Instance().NoteDied(player);
     }
 
     // The match's map thread: the killer's side knows of the death
@@ -561,9 +567,13 @@ public:
 
     void OnPlayerBeforeLogout(Player* player) override
     {
-        // A bot's mailbox or bank visit ends with its row while its AI is still there (any logout path)
+        // A bot's mailbox or bank visit and its fishing trip end with their row while its AI is still there (any logout
+        // path); the core saves the character after this hook, so the weapons are saved in hand
         if (PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player))
+        {
             BankMail::EndVisits(botAI, BankMail::VisitEnd::Logout);
+            NewRpgDoFishAction::OnLogout(botAI);
+        }
 
         WorldLog::WriteLogoutCarry(player);
 
@@ -598,7 +608,6 @@ public:
 
     void OnPlayerCreatureKillCredit(Player* player, Creature* killed) override
     {
-        GuildTaskMgr::instance().CheckKillTask(player, killed);
         StoreLootAction::HandOffKeyClaim(killed);
         // The bot's own kill (its pet's, its totem's, a tapped one: the hook fires for the loot recipient) enters its
         // loot list at once (WT44): found only by the "often" scan, the corpse lay out of reach when a trip or the
@@ -680,6 +689,8 @@ public:
         // A bot whose active talent group is not its place's queues the context swap (loadouts WLO3; the carrier of the
         // leave's teleport and of a deferral)
         Loadout::OnMapChanged(player);
+        // Groups-3 GC9: a person that walks into a dungeon with its company (one pointer check ungrouped)
+        GroupPurposeMgr::Instance().NotePersonArrived(player);
 
         if (!IsSelfBot(player))
             return;
@@ -700,6 +711,10 @@ public:
         if (botAI != nullptr)
         {
             botAI->UpdateAI(diff);
+            Awareness::StepPullPet(botAI);
+            // Record (LC18e): the visit of the zone a flight ends in; one flag for a bot that does not fly
+            if (botAI->landingDue && !player->IsInFlight())
+                BotRecordMgr::Instance().OnZoneEnter(player, player->GetZoneId(), player->GetAreaId());
             // A traced bot's place, after the orders of this update (pathing-2 PB31)
             if (StepTrace::Any())
                 StepTrace::Sample(botAI, player);
@@ -825,8 +840,6 @@ public:
         if (playerbotMgr != nullptr && channel->GetFlags() & 0x18)
             playerbotMgr->HandleCommand(type, command);
 
-        sRandomPlayerbotMgr.HandleCommand(type, command, player);
-
         return true;
     }
 
@@ -946,9 +959,13 @@ public:
             StepTrace::OnPacket(player, botAI != nullptr, packet);
 
         // A ready check answer, to whichever leader the test seam opened a check for; a chat line that reached a player
-        // without a bot AI, of which the test seam keeps the test player's
-        if (packet.GetOpcode() == MSG_RAID_READY_CHECK_CONFIRM || (!botAI && packet.GetOpcode() == SMSG_MESSAGECHAT))
+        // without a bot AI, of which the test seam keeps the test player's, as a proposal of the dungeon finder
+        if (packet.GetOpcode() == MSG_RAID_READY_CHECK_CONFIRM ||
+            (!botAI && (packet.GetOpcode() == SMSG_MESSAGECHAT || packet.GetOpcode() == SMSG_LFG_PROPOSAL_UPDATE)))
             TestPlayerMgr::Instance().OnPacketSent(player->GetGUID(), packet);
+
+        if (packet.GetOpcode() == SMSG_RESURRECT_REQUEST)
+            GroupPurposeMgr::Instance().NoteRaiseOffered(player);
 
         // The quest progress notices a real player gets, counted for the test seam (the watch's check)
         uint16 const opcode = packet.GetOpcode();
@@ -960,7 +977,11 @@ public:
             playerbotMgr->HandleMasterOutgoingPacket(packet);
 
         if (!botAI)
+        {
             FeedCompanyBots(player, packet, false);
+            if (packet.GetOpcode() == MSG_RAID_READY_CHECK || packet.GetOpcode() == MSG_RAID_READY_CHECK_CONFIRM)
+                GroupPurposeMgr::Instance().NoteReadyCheck(player, packet);
+        }
     }
 
     bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
@@ -1088,6 +1109,7 @@ public:
         CheckMountStateAction::LoadPreferredMounts();
         BotStores::RegisterForget("preferred mounts", CheckMountStateAction::ForgetBot);
         Awareness::LoadCasting();  // AS28: the creature kinds that keep a spell's range, from the scripts just loaded
+        LoadCreatureHealers();     // KE2h: the creature kinds that heal, from the same spells and scripts
 
         // pathing PA199e: one query, an immutable table before any bot runs; the gather index asks it (PB13g)
         UnreachedSpawns::Load();
@@ -1294,41 +1316,6 @@ class PlayerBotsBGScript : public BGScript
 public:
     PlayerBotsBGScript() : BGScript("PlayerBotsBGScript") {}
 
-    void OnBattlegroundStart(Battleground* bg) override
-    {
-        BGStrategyData data;
-        BattlegroundTypeId bgType = bg->GetBgTypeID();
-        if (bgType == BATTLEGROUND_RB)  // a random-queue game: the rolled map
-            bgType = bg->GetBgTypeID(true);
-
-        switch (bgType)
-        {
-            case BATTLEGROUND_WS:
-                data.allianceStrategy = urand(0, WS_STRATEGY_MAX - 1);
-                data.hordeStrategy = urand(0, WS_STRATEGY_MAX - 1);
-                break;
-            case BATTLEGROUND_AB:
-                data.allianceStrategy = urand(0, AB_STRATEGY_MAX - 1);
-                data.hordeStrategy = urand(0, AB_STRATEGY_MAX - 1);
-                break;
-            case BATTLEGROUND_AV:
-                data.allianceStrategy = urand(0, AV_STRATEGY_MAX - 1);
-                data.hordeStrategy = urand(0, AV_STRATEGY_MAX - 1);
-                break;
-            case BATTLEGROUND_EY:
-                data.allianceStrategy = urand(0, EY_STRATEGY_MAX - 1);
-                data.hordeStrategy = urand(0, EY_STRATEGY_MAX - 1);
-                break;
-            default:
-                break;
-        }
-
-        BGTactics::SetBotStrategies(bg->GetInstanceID(), data);
-        // Rounds against the old play spread by these draws
-        LOG_INFO("playerbots", "Battleground {} instance {}: old play's strategy alliance {}, horde {}", uint32(bgType),
-                 bg->GetInstanceID(), data.allianceStrategy, data.hordeStrategy);
-    }
-
     // World thread, after all maps
     void OnBattlegroundUpdate(Battleground* bg, uint32 /*diff*/) override { SidePlans::Update(bg); }
 
@@ -1352,10 +1339,9 @@ public:
     void OnBattlegroundEnd(Battleground* bg, TeamId winnerTeam) override
     {
         SidePlans::End(bg->GetInstanceID());
-        BGTactics::ClearBotStrategies(bg->GetInstanceID());
-        MatchLog::OnEnd(bg, winnerTeam);   // Map thread: an arena's record
+        MatchLog::OnEnd(bg, winnerTeam);               // Map thread: an arena's record
         BotArenaTeams::QueueMatchEnd(bg, winnerTeam);  // Map thread: the bots' losses in their arena teams
-        PvpTestShop::QueueMatchEnd(bg);     // Map thread: a rated arena's players get a buy check on the world thread
+        PvpTestShop::QueueMatchEnd(bg);    // Map thread: a rated arena's players get a buy check on the world thread
         BotProfileMgr::QueueMatchEnd(bg);  // Map thread: the bots' skill growth (Playerbots.Skill.Growth.Enable)
     }
 
@@ -1403,6 +1389,7 @@ void AddSC_acquaintance();
 void AddSC_match_log();
 void AddSC_match_trace();
 void AddSC_combat_record();
+void AddSC_arena_recruit();
 void AddSC_matchmaker();
 void AddSC_natural_trace();
 void AddSC_population();
@@ -1453,6 +1440,7 @@ void AddPlayerbotsScripts()
     AddSC_match_log();
     AddSC_match_trace();
     AddSC_combat_record();
+    AddSC_arena_recruit();
     AddSC_matchmaker();
     AddSC_natural_trace();
     AddSC_population();

@@ -19,6 +19,8 @@
 #include "GameObject.h"
 #include "GoalInterface.h"
 #include "GossipDef.h"
+#include "ItemAnswerLive.h"
+#include "ItemUsageValue.h"
 #include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -39,7 +41,9 @@
 #include "QuestFields.h"
 #include "QuestLevelRules.h"
 #include "QuestLogRules.h"
+#include "RoomCandidates.h"
 #include "RpgMemos.h"
+#include "StatsWeightCalculator.h"
 #include "TestConstraints.h"
 #include "World.h"
 #include "WorldLog.h"
@@ -47,13 +51,7 @@
 
 namespace NewRpgHelpers
 {
-bool OnOrder(PlayerbotAI* botAI)
-{
-    if (!botAI)
-        return false;
-    auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    return doing && doing->order;
-}
+bool OnOrder(PlayerbotAI* botAI) { return botAI && std::holds_alternative<NewRpgInfo::DoQuest>(botAI->rpgInfo.data); }
 
 bool SitsInOrderWait(PlayerbotAI* botAI)
 {
@@ -61,16 +59,27 @@ bool SitsInOrderWait(PlayerbotAI* botAI)
         return false;
     auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
     Player* const bot = botAI->GetBot();
-    return doing && doing->order && doing->order->sitting && bot && !bot->IsInCombat();
+    return doing && doing->order.wait.sitting && bot && !bot->IsInCombat();
+}
+
+bool QuestKeepsOnFoot(PlayerbotAI* botAI)
+{
+    if (!botAI)
+        return false;
+    QuestSceneMemo const& scene = botAI->rpgMemos.scene;
+    if (scene.quest && scene.end != WorldPosition())
+        return true;
+    auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    return doing && Planner::QuestFieldExec::KeepsOnFoot(doing->order, getMSTime());
 }
 
 void StandFromOrderWait(PlayerbotAI* botAI, char const* why)
 {
     auto* const doing = botAI ? std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data) : nullptr;
-    if (!doing || !doing->order || !doing->order->sitting)
+    if (!doing || !doing->order.wait.sitting)
         return;
     Player* const bot = botAI->GetBot();
-    uint32 const sat = Planner::QuestFieldExec::StoodUp(*doing->order, getMSTime(), false);
+    uint32 const sat = Planner::QuestFieldExec::StoodUp(doing->order, getMSTime(), false);
     if (!bot->IsStandState())
         bot->SetStandState(UNIT_STAND_STATE_STAND);
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "stand_up", why, sat / 1000.0f, {},
@@ -87,8 +96,8 @@ std::shared_ptr<Planner::QuestLog::Record const> OrderRecord(Player* bot, Planne
 std::shared_ptr<Planner::QuestLog::Record const> OrderRecord(PlayerbotAI* botAI, Player* bot)
 {
     auto* const doing = botAI ? std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data) : nullptr;
-    if (doing && doing->order)
-        return OrderRecord(bot, *doing->order);
+    if (doing)
+        return OrderRecord(bot, doing->order);
     return std::make_shared<Planner::QuestLog::Record const>(
         Planner::QuestLog::Read(QuestFailRecord::RowsOf(bot->GetGUID().GetCounter())));
 }
@@ -110,10 +119,6 @@ bool HolidayEnded(Quest const* quest)
     return event && !sGameEventMgr->IsActiveEvent(event);
 }
 
-namespace
-{
-// PN22: the yellow takes the bot's last plan counted (GoalRoute::ListNeeds); 0 without a plan, so the green rule
-// holds nothing
 std::uint32_t YellowTakes(Player* bot)
 {
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
@@ -121,6 +126,8 @@ std::uint32_t YellowTakes(Player* bot)
     return goals && goals->plan ? goals->plan->route.yellowTakes : 0;
 }
 
+namespace
+{
 // PN22: the green rule's work left of a quest of the bot's log (QuestLogRules' GreenWork); 0 while the index builds
 float HeldGreenWork(Player* bot, uint32 questId, std::uint32_t craftQuest, HeldSlots& kept)
 {
@@ -183,17 +190,20 @@ Planner::QuestLog::Offer OfferOf(Player* bot, Quest const* quest, Planner::Quest
         std::uint32_t const id = record->id;
         supplied = Planner::SuppliedOf(bot, *index, {&id, 1}, goals ? goals->path.get() : nullptr);
     }
-    return {
-        .id = quest->GetQuestId(),
-        .level = quest->GetQuestLevel(),
-        .repeats = (quest->IsDaily() || quest->IsWeekly() || quest->IsRepeatable()) && !(record && record->partnerOf),
-        .holidayEnded = HolidayEnded(quest),
-        // questing-4 QU5: and the index's race mask, which keeps a class quest version for its home's races
-        .gameAllows = bot->CanTakeQuest(quest, false) && (!record || (record->AllowsRaces(bot->getRaceMask()) &&
-                                                                      Planner::ItemsInReach(bot, *record, *quest))),
-        .listed = record && Planner::ListedFor(*record, supplied),
-        .greenWork = greenWork,
-        .specialises = record && record->Has(Planner::QuestFlag::SPECIALISATION)};
+    return {.id = quest->GetQuestId(),
+            .level = quest->GetQuestLevel(),
+            .repeats = (quest->IsDaily() || quest->IsWeekly() || quest->IsRepeatable()) &&
+                       !(record && (record->partnerOf || record->starts)),
+            .starts = record ? record->starts : 0,
+            .holidayEnded = HolidayEnded(quest),
+            // questing-4 QU5: and the index's race mask, which keeps a class quest version for its home's races
+            .gameAllows = bot->CanTakeQuest(quest, false) &&
+                          (!record ||
+                           (record->AllowsRaces(bot->getRaceMask()) && Planner::StandingInReach(bot, *record, *quest) &&
+                            Planner::SkillsInReach(bot, *record) && Planner::ItemsInReach(bot, *record, *quest))),
+            .listed = record && Planner::ListedFor(*record, supplied),
+            .greenWork = greenWork,
+            .specialises = record && record->Has(Planner::QuestFlag::SPECIALISATION)};
 }
 }  // namespace
 
@@ -330,11 +340,12 @@ bool CanInteractWithQuestGiver(Player* bot, Object* questGiver)
 bool RoomRefusesReward(Player* bot, Quest const* quest, uint32 choice)
 {
     bool full = false;
-    auto const stores = [bot, &full](uint32 itemId, uint32 count)
+    // one list of taken places for all rewards, as Player::CanRewardQuest: two that each fit alone may not both fit
+    ItemPosCountVec dest;
+    auto const stores = [bot, &full, &dest](uint32 itemId, uint32 count)
     {
         if (!itemId)
             return true;
-        ItemPosCountVec dest;
         InventoryResult const result = bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, count);
         full = full || result == EQUIP_ERR_INVENTORY_FULL;
         return result == EQUIP_ERR_OK || result == EQUIP_ERR_INVENTORY_FULL;
@@ -346,6 +357,68 @@ bool RoomRefusesReward(Player* bot, Quest const* quest, uint32 choice)
         if (!stores(quest->RewardItemId[i], quest->RewardItemIdCount[i]))
             return false;
     return full;
+}
+
+bool CarriesChoice(Player* bot, Quest const* quest, uint32 choice)
+{
+    ItemPosCountVec dest;
+    InventoryResult const result = bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, quest->RewardChoiceItemId[choice],
+                                                        quest->RewardChoiceItemCount[choice]);
+    return result == EQUIP_ERR_OK || result == EQUIP_ERR_INVENTORY_FULL;
+}
+
+uint32 AskedChoice(Player* bot, Quest const* quest)
+{
+    for (uint32 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
+        if (CarriesChoice(bot, quest, i))
+            return i;
+    return 0;
+}
+
+bool RefusedBeyondRoom(Player* bot, Quest const* quest)
+{
+    if (!bot->CanRewardQuest(quest, false))
+        return true;
+    uint32 const choice = AskedChoice(bot, quest);
+    return !bot->CanRewardQuest(quest, choice, false) && !RoomRefusesReward(bot, quest, choice);
+}
+
+std::optional<uint32> OutletChoice(PlayerbotAI* botAI, Quest const* quest)
+{
+    if (!botAI->KeepsPossessions())
+        return std::nullopt;
+
+    Player* bot = botAI->GetBot();
+    AiObjectContext* context = botAI->GetAiObjectContext();
+    std::vector<uint8> carried;
+    for (uint8 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
+    {
+        if (!CarriesChoice(bot, quest, i))
+            continue;
+
+        ItemUsage const usage = AI_VALUE2(ItemUsage, "item usage", quest->RewardChoiceItemId[i]);
+        if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE || usage == ITEM_USAGE_BAD_EQUIP)
+            return std::nullopt;
+        carried.push_back(i);
+    }
+    if (carried.empty())
+        return std::nullopt;
+
+    ItemAnswer::LiveReader reader(botAI);
+    StatsWeightCalculator calc(bot);
+    std::vector<Planner::QuestExec::RewardChoice> choices;
+    for (uint8 const i : carried)
+    {
+        uint32 const itemId = quest->RewardChoiceItemId[i];
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
+        if (!proto)
+            continue;
+
+        uint32 const worth = WorldTravel::WorthOfUnits(reader, itemId, 0, quest->RewardChoiceItemCount[i], false);
+        choices.push_back(
+            {i, calc.CalculateItem(itemId, 0, botAI->FindEquipSlot(proto, NULL_SLOT, true)), proto->SellPrice, worth});
+    }
+    return Planner::QuestExec::PickReward(choices);
 }
 
 bool HandInRewardable(Player* bot, Quest const* quest, uint32 choice, TestConstraints::Set constraints)
@@ -372,7 +445,7 @@ bool HasQuestToAcceptOrReward(Player* bot, WorldObject* object, TestConstraints:
             continue;
         // A full bot's ender is sought too when the room rule makes room there (questing WQ43)
         QuestStatus const& status = bot->GetQuestStatus(item.QuestId);
-        if (status == QUEST_STATUS_COMPLETE && HandInRewardable(bot, quest, 0, constraints))
+        if (status == QUEST_STATUS_COMPLETE && HandInRewardable(bot, quest, AskedChoice(bot, quest), constraints))
         {
             return true;
         }
@@ -431,7 +504,6 @@ bool IsQuestCapableDoing(Player* bot, Quest const* quest)
 ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit)
 {
     Player* bot = botAI->GetBot();
-    auto& skipped = botAI->rpgMemos.skippedQuestGivers;
     uint32 const now = getMSTime();
     // One accept's facts serve the whole search of a bot the log's rule covers (WQ34)
     std::optional<LogAccept> take;
@@ -445,7 +517,7 @@ ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit)
     WorldPvp::Cover const cover = bot->IsPvP() ? WorldPvp::LookForCover(botAI) : WorldPvp::Cover();
     auto yardsTo = [&](ObjectGuid const& guid) -> std::optional<float>
     {
-        if (Planner::QuestExec::GiverSkipped(skipped, guid, now))
+        if (Planner::GiverRefused(botAI, guid))
             return std::nullopt;
 
         object = ObjectAccessor::GetWorldObject(*bot, guid);
@@ -468,7 +540,7 @@ ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit)
     // The giver the bot walks to stays its giver, also past the limit and past a nearer one (QuestExec::GiverHeld)
     RpgMemos const& memo = botAI->rpgMemos;
     if (distanceLimit && !memo.questGiver.IsEmpty() && Planner::QuestExec::GiverHeld(memo.questGiverLastTry, now) &&
-        !Planner::QuestExec::GiverSkipped(skipped, memo.questGiver, now))
+        !Planner::GiverRefused(botAI, memo.questGiver))
     {
         object = ObjectAccessor::GetWorldObject(*bot, memo.questGiver);
         if (object && object->IsInWorld() && offers(memo.questGiver))
@@ -476,18 +548,14 @@ ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit)
     }
     // QuestExec::TakeNearer over one cache's list (logic-cost LG7): the list is sorted by the exact distance yardsTo
     // returns, so once an entry is not nearer than the best none after it is, and no yardsTo or offers is asked of the
-    // rest; only yardsTo's skip clock still runs over them, as the pass over the whole list did
+    // rest
     std::vector<std::pair<ObjectGuid, float>> candidates;
     auto const takeNearer = [&]()
     {
         for (auto entry = candidates.begin(); entry != candidates.end(); ++entry)
         {
             if (nearest && entry->second >= nearest->second)
-            {
-                for (; entry != candidates.end() && !skipped.empty(); ++entry)
-                    Planner::QuestExec::GiverSkipped(skipped, entry->first, now);
                 return;
-            }
             std::optional<float> const yards = yardsTo(entry->first);
             if (yards && (!nearest || *yards < nearest->second) && offers(entry->first))
                 nearest.emplace(entry->first, *yards);

@@ -246,6 +246,42 @@ constexpr std::uint64_t ActsAmount(Summary const& s)
            Capped(s.areaOnControlled, ACTS_SMALL_BITS) << ACTS_AREA_SHIFT;
 }
 
+// FightStops (class-combat-3 KE4a), after its FightActs, the same src, only for a part with a stopped cast. id: heals |
+// summons << 5 | controls << 10 | areas << 15 | bolts << 20 | bolts by a long tool << 25 | version << 30; amount: all
+// stops by a long tool. Counts saturate at 5 bits
+constexpr std::uint32_t STOPS_VERSION = 1;
+constexpr std::uint32_t STOPS_BITS = 5;
+constexpr std::uint32_t STOPS_LONG_BOLT_SHIFT = STOPS_BITS * CAST_KIND_COUNT;
+
+// A long tool: 20 s or longer, the longer of the spell's own and its category's recovery
+constexpr std::uint32_t LONG_TOOL_MS = 20 * 1000;
+constexpr bool LongTool(std::uint32_t recoveryMs, std::uint32_t categoryRecoveryMs)
+{
+    return std::max(recoveryMs, categoryRecoveryMs) >= LONG_TOOL_MS;
+}
+
+// A stop counts as a long tool's only on the unit the tool's interrupt pick names: a long control or relief that
+// happens to meet a cast was not spent on it
+constexpr bool LongStop(std::uint32_t recoveryMs, std::uint32_t categoryRecoveryMs, bool picked)
+{
+    return picked && LongTool(recoveryMs, categoryRecoveryMs);
+}
+
+constexpr bool HasStops(Summary const& s)
+{
+    return std::any_of(s.stops.begin(), s.stops.end(), [](std::uint32_t count) { return count != 0; });
+}
+
+constexpr std::uint32_t StopsId(Summary const& s)
+{
+    std::uint64_t id = std::uint64_t{STOPS_VERSION} << VERSION_SHIFT;
+    for (std::size_t i = 0; i < s.stops.size(); ++i)
+        id |= Capped(s.stops[i], STOPS_BITS) << (STOPS_BITS * i);
+    return static_cast<std::uint32_t>(id | Capped(s.stopsLongBolt, STOPS_BITS) << STOPS_LONG_BOLT_SHIFT);
+}
+
+constexpr std::uint64_t StopsAmount(Summary const& s) { return Capped(s.stopsLong, STOPS_BITS); }
+
 // One 15-bit time field of an amount (index 0-3), in tenths
 constexpr std::uint32_t UnpackTime(std::uint64_t amount, std::uint32_t index)
 {

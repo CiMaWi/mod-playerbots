@@ -260,51 +260,54 @@ bool SuggestDungeonAction::Execute(Event /*event*/)
     if (!sPlayerbotAIConfig.RandomBotSuggestDungeons || bot->GetGroup())
         return false;
 
-    if (instances.empty())
-    {
-        instances["Ragefire Chasm"] = 15;
-        instances["Deadmines"] = 18;
-        instances["Wailing Caverns"] = 18;
-        instances["Shadowfang Keep"] = 25;
-        instances["Blackfathom Deeps"] = 20;
-        instances["Stockade"] = 20;
-        instances["Gnomeregan"] = 35;
-        instances["Razorfen Kraul"] = 35;
-        instances["Maraudon"] = 50;
-        instances["Scarlet Monestery"] = 40;
-        instances["Uldaman"] = 45;
-        instances["Dire Maul"] = 58;
-        instances["Scholomance"] = 59;
-        instances["Razorfen Downs"] = 40;
-        instances["Strathholme"] = 59;
-        instances["Zul'Farrak"] = 45;
-        instances["Blackrock Depths"] = 55;
-        instances["Temple of Atal'Hakkar"] = 55;
-        instances["Lower Blackrock Spire"] = 57;
+    // Filled once and then only read: bots on several map threads run this at the same time
+    static std::once_flag instancesOnce;
+    std::call_once(instancesOnce,
+                   []()
+                   {
+                       instances["Ragefire Chasm"] = 15;
+                       instances["Deadmines"] = 18;
+                       instances["Wailing Caverns"] = 18;
+                       instances["Shadowfang Keep"] = 25;
+                       instances["Blackfathom Deeps"] = 20;
+                       instances["Stockade"] = 20;
+                       instances["Gnomeregan"] = 35;
+                       instances["Razorfen Kraul"] = 35;
+                       instances["Maraudon"] = 50;
+                       instances["Scarlet Monestery"] = 40;
+                       instances["Uldaman"] = 45;
+                       instances["Dire Maul"] = 58;
+                       instances["Scholomance"] = 59;
+                       instances["Razorfen Downs"] = 40;
+                       instances["Strathholme"] = 59;
+                       instances["Zul'Farrak"] = 45;
+                       instances["Blackrock Depths"] = 55;
+                       instances["Temple of Atal'Hakkar"] = 55;
+                       instances["Lower Blackrock Spire"] = 57;
 
-        instances["Hellfire Citidel"] = 65;
-        instances["Coilfang Reservoir"] = 65;
-        instances["Auchindoun"] = 65;
-        instances["Cavens of Time"] = 68;
-        instances["Tempest Keep"] = 69;
-        instances["Magister's Terrace"] = 70;
+                       instances["Hellfire Citidel"] = 65;
+                       instances["Coilfang Reservoir"] = 65;
+                       instances["Auchindoun"] = 65;
+                       instances["Cavens of Time"] = 68;
+                       instances["Tempest Keep"] = 69;
+                       instances["Magister's Terrace"] = 70;
 
-        instances["Utgarde Keep"] = 75;
-        instances["The Nexus"] = 75;
-        instances["Ahn'kahet: The Old Kingdom"] = 75;
-        instances["Azjol-Nerub"] = 75;
-        instances["Drak'Tharon Keep"] = 75;
-        instances["Violet Hold"] = 80;
-        instances["Gundrak"] = 77;
-        instances["Halls of Stone"] = 77;
-        instances["Halls of Lightning"] = 77;
-        instances["Oculus"] = 77;
-        instances["Utgarde Pinnacle"] = 77;
-        instances["Trial of the Champion"] = 80;
-        instances["Forge of Souls"] = 80;
-        instances["Pit of Saron"] = 80;
-        instances["Halls of Reflection"] = 80;
-    }
+                       instances["Utgarde Keep"] = 75;
+                       instances["The Nexus"] = 75;
+                       instances["Ahn'kahet: The Old Kingdom"] = 75;
+                       instances["Azjol-Nerub"] = 75;
+                       instances["Drak'Tharon Keep"] = 75;
+                       instances["Violet Hold"] = 80;
+                       instances["Gundrak"] = 77;
+                       instances["Halls of Stone"] = 77;
+                       instances["Halls of Lightning"] = 77;
+                       instances["Oculus"] = 77;
+                       instances["Utgarde Pinnacle"] = 77;
+                       instances["Trial of the Champion"] = 80;
+                       instances["Forge of Souls"] = 80;
+                       instances["Pit of Saron"] = 80;
+                       instances["Halls of Reflection"] = 80;
+                   });
 
     std::vector<std::string> allowedInstances;
     for (auto it : instances)

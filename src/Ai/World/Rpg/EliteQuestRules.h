@@ -8,6 +8,7 @@
 #define _PLAYERBOT_ELITEQUESTRULES_H
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -79,6 +80,14 @@ inline Party FightStrength(std::span<Fighter const> members)
         ++party.size;
     }
     return party;
+}
+
+// PX13 (PX.8): a lone bot as its quest log reads it, planner and executor alike: its strength unhurt, so a wounded
+// recount drops no need of an elite quest it works; each single fight is still awareness's to judge
+inline Party LoneParty(std::uint32_t worthHundredths, std::uint8_t level)
+{
+    std::array<Fighter, 1> const self{Fighter{worthHundredths, 100, level}};
+    return FightStrength(self);
 }
 
 // The target's strength by awareness's table at full health, at `level` as the party's level

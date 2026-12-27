@@ -5,7 +5,6 @@
  */
 
 #include "MageTriggers.h"
-#include "DynamicObject.h"
 #include "MageActions.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
@@ -74,18 +73,23 @@ bool ArcaneIntellectTrigger::IsActive()
     return BuffTrigger::IsActive() && !botAI->HasAura("arcane brilliance", GetTarget());
 }
 
+// The action falls back to the next armor of the chain, so any one of them known will do
+static bool KnowsArmorFromMage(PlayerbotAI* botAI)
+{
+    return botAI->HasSpell("mage armor") || botAI->HasSpell("ice armor") || botAI->HasSpell("frost armor");
+}
+
 bool MageArmorTrigger::IsActive()
 {
     Unit* target = GetTarget();
-    return botAI->HasSpell("mage armor") && !botAI->HasAura("mage armor", target) &&
-           !botAI->HasAura("ice armor", target) && !botAI->HasAura("frost armor", target) &&
-           !botAI->HasAura("molten armor", target);
+    return KnowsArmorFromMage(botAI) && !botAI->HasAura("mage armor", target) && !botAI->HasAura("ice armor", target) &&
+           !botAI->HasAura("frost armor", target) && !botAI->HasAura("molten armor", target);
 }
 
 bool MoltenArmorTrigger::IsActive()
 {
     Unit* target = GetTarget();
-    return botAI->HasSpell("molten armor") && !botAI->HasAura("molten armor", target) &&
+    return (botAI->HasSpell("molten armor") || KnowsArmorFromMage(botAI)) && !botAI->HasAura("molten armor", target) &&
            !botAI->HasAura("ice armor", target) && !botAI->HasAura("frost armor", target) &&
            !botAI->HasAura("mage armor", target);
 }
@@ -116,27 +120,4 @@ bool DeepFreezeCooldownTrigger::IsActive()
     constexpr uint32 SPELL_DEEP_FREEZE = 44572;
     return !bot->HasSpell(SPELL_DEEP_FREEZE) ||
            SpellCooldownTrigger::IsActive();
-}
-
-const std::unordered_set<uint32> FlamestrikeNearbyTrigger::FLAMESTRIKE_SPELL_IDS = {
-    2120, 2121, 8422, 8423, 10215, 10216, 27086, 42925, 42926
-};
-
-bool FlamestrikeNearbyTrigger::IsActive()
-{
-    for (uint32 spellId : FLAMESTRIKE_SPELL_IDS)
-    {
-        Aura* aura = bot->GetAura(spellId, bot->GetGUID());
-        if (!aura)
-            continue;
-
-        DynamicObject* dynObj = aura->GetDynobjOwner();
-        if (!dynObj)
-            continue;
-
-        float dist = bot->GetDistance2d(dynObj->GetPositionX(), dynObj->GetPositionY());
-        if (dist <= radius)
-            return true;
-    }
-    return false;
 }

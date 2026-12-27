@@ -12,16 +12,30 @@
 #include "GameTime.h"
 #include "GroupClaimsBot.h"
 #include "NewRpgSoughtTarget.h"
+#include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "PvpValues.h"
+#include "SearchBound.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "Steering.h"
 #include "TestConstraints.h"
+#include "WorldLog.h"
 #include "WorldPvp.h"
 
 using EngineRules::Refusal;
+
+namespace
+{
+// Whether the unit's victim is the bot, a member of its group or a unit one of them controls
+bool FightsOurSide(Unit const* unit, Player const* bot)
+{
+    Unit const* const victim = unit->GetVictim();
+    Player const* const side = victim ? victim->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+    return side && (side == bot || (bot->GetGroup() && bot->GetGroup() == side->GetGroup()));
+}
+}  // namespace
 
 Refusal CombatTarget::PossibleRefusal(Unit* attacker, Player* bot)
 {
@@ -48,11 +62,8 @@ Refusal CombatTarget::PossibleRefusal(Unit* attacker, Player* bot)
 
     // Dropped by the engine rule while its mark lasts (step 6, CF9d): a lasting refusal, before the acceptance of a
     // unit the bot is in combat with below, so one still on the bot's references is refused too (I5)
-    EngineRules::DropMarks const& dropped = botAI->EngineDropMarks();
     // The master's order lifts the mark for its unit (CF.88)
-    if (!dropped.Empty() &&
-        dropped.Holds(attacker->GetGUID().GetRawValue(), static_cast<uint64>(GameTime::GetGameTimeMS().count())) &&
-        !Ordered(botAI, attacker))
+    if (Marked(botAI, attacker) && !Ordered(botAI, attacker))
         return Refusal::Dropped;
 
     // Flag checks
@@ -208,10 +219,89 @@ CombatTarget::Cause CombatTarget::InvalidCause(PlayerbotAI* botAI, Unit* target)
     if (side && WorldPvp::LeftAlone(botAI, target))
         return {Clause::LeftAlone};
 
+    // No approach is asked over the search bound's range (MovementAction::ReachCombatTo)
+    float const distance = bot->GetExactDist2d(target);
+    bool const beyondSight = distance > sPlayerbotAIConfig.SightDistance;
+    bool const overRange = Acore::CornerPath::OverRange(distance);
+    if ((overRange || beyondSight) && !FightsOurSide(target, bot) &&
+        (overRange || CombatTarget::LeftBehind(beyondSight, bot->IsInCombatWith(target), Ordered(botAI, target))))
+        return {Clause::Range};
+
     EngineRules::Refusal const refusal = CombatTarget::Refusal(bot, target);
     if (refusal == EngineRules::Refusal::None)
         return {};
     return {Clause::Predicate, refusal};
+}
+
+namespace
+{
+EngineRules::Spot SpotOf(Unit const* unit)
+{
+    return {unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ()};
+}
+}  // namespace
+
+bool CombatTarget::Marked(PlayerbotAI* botAI, Unit const* unit)
+{
+    EngineRules::DropMarks const& marks = botAI->EngineDropMarks();
+    if (marks.Empty())
+        return false;
+
+    Player* const bot = botAI->GetBot();
+    return marks.Holds(unit->GetGUID().GetRawValue(), static_cast<uint64>(GameTime::GetGameTimeMS().count()),
+                       [bot, unit]
+                       {
+                           Creature const* creature = unit->ToCreature();
+                           Unit const* victim = unit->GetVictim();
+                           bool const reaches =
+                               victim && !(creature && creature->GetCannotReachTarget() == victim->GetGUID());
+                           return EngineRules::Now{{SpotOf(unit), SpotOf(bot)}, reaches, bot->IsWithinMeleeRange(unit)};
+                       });
+}
+
+void CombatTarget::LeaveUnreached(PlayerbotAI* botAI, Unit* unit, char const* place)
+{
+    botAI->rpgState->engineDropMarks.AddUnreached(unit->GetGUID().GetRawValue(),
+                                                  static_cast<uint64>(GameTime::GetGameTimeMS().count()),
+                                                  {SpotOf(unit), SpotOf(botAI->GetBot())});
+    WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Engine, "mark", place,
+                       botAI->GetBot()->GetDistance(unit), {}, unit->GetEntry());
+}
+
+void CombatTarget::NoteClockEnd(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    auto const& end = bot->GetCombatManager().GetClockEnd();
+    // Only in the update the record was made in (Unit::ClearInCombat calls the leave-combat hook again without an edge)
+    if (!end || end->Reason != Acore::CombatClock::EndReason::Unreachable ||
+        end->GameTimeMs != uint32(GameTime::GetGameTimeMS().count()))
+        return;
+
+    // The record names the creature's entry alone: its reach mark, which ended the fight, still names the bot
+    auto const ended = [bot, &end](Unit* unit)
+    {
+        return unit && unit->IsCreature() && unit->GetEntry() == end->Entry &&
+               unit->ToCreature()->GetCannotReachTarget() == bot->GetGUID();
+    };
+    Unit* const held[] = {bot->GetVictim(), botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get(),
+                          bot->GetSelectedUnit()};
+    for (Unit* unit : held)
+    {
+        if (ended(unit))
+        {
+            LeaveUnreached(botAI, unit, "clock");
+            return;
+        }
+    }
+    // The flight after the engine's own leave let the target go, and the bot has moved: where it is now counts as well
+    std::uint64_t const left = botAI->EngineDropMarks().FirstOf(
+        [bot, &ended](std::uint64_t guid) { return ended(ObjectAccessor::GetUnit(*bot, ObjectGuid(guid))); });
+    if (left)
+    {
+        LeaveUnreached(botAI, ObjectAccessor::GetUnit(*bot, ObjectGuid(left)), "clock");
+        return;
+    }
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Engine, "mark", "unknown", 0.0f, {}, end->Entry);
 }
 
 void CombatTarget::LeaveAlone(PlayerbotAI* botAI, Unit* unit, std::uint32_t lastMs)
@@ -250,16 +340,15 @@ void AddControl(CombatTarget::ControlOn& on, Aura const* aura)
     else if (on.leftMs >= 0 && (left < 0 || left > on.leftMs))
         on.leftMs = left;
 }
+}  // namespace
 
-// Hex on the unit (KC.74), null for none; a unit without a transform aura costs one empty list
-Aura const* CappedHoldOn(Unit const* unit)
+Aura const* CombatTarget::CappedHoldOn(Unit const* unit)
 {
     for (AuraEffect const* effect : unit->GetAuraEffectsByType(SPELL_AURA_TRANSFORM))
         if (GroupClaims::CappedHold(effect->GetSpellInfo()))
             return effect->GetBase();
     return nullptr;
 }
-}  // namespace
 
 CombatTarget::ControlOn CombatTarget::ReadControl(Unit* unit)
 {

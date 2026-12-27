@@ -299,9 +299,7 @@ class CastFlameShockAction : public CastDebuffSpellAction
 {
 public:
     CastFlameShockAction(PlayerbotAI* botAI) :
-        CastDebuffSpellAction(botAI, "flame shock", true, 6.0f) {}
-
-    bool isUseful() override { return CastAuraSpellAction::isUseful(); }
+        CastDebuffSpellAction(botAI, "flame shock", true) {}
 };
 
 class CastEarthShockAction : public CastSpellAction

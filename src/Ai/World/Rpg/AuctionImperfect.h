@@ -333,8 +333,8 @@ struct DrawnPrice
     AuctionWords::Reason way{AuctionWords::Reason::Join};
 };
 
-inline DrawnPrice PriceAtBelief(AskInput const& in, Seller const& seller, AuctionConfig const& config,
-                                QueueView const& view)
+inline DrawnPrice DrawPrice(AskInput const& in, Seller const& seller, AuctionConfig const& config,
+                            QueueView const& view)
 {
     using AuctionWords::Reason;
     bool const round = RoundSums(seller.bot);
@@ -386,25 +386,6 @@ inline DrawnPrice PriceAtBelief(AskInput const& in, Seller const& seller, Auctio
         }
     }
     return {round ? RoundSum(ask, ask < belief) : ask, way};
-}
-
-// The price a seller draws: at its own belief, raised by the asks left unbought (EC53) up to their price and no
-// further, whatever it draws above its belief (the margin on an empty shelf, speculation, a round sum)
-inline DrawnPrice DrawPrice(AskInput const& in, Seller const& seller, AuctionConfig const& config,
-                            QueueView const& view)
-{
-    DrawnPrice raised = PriceAtBelief(in, seller, config, view);
-    std::uint64_t const ownBelief = OwnBelief(in, config);
-    if (view.belief <= ownBelief)
-        return raised;
-    QueueView before = view;
-    before.belief = ownBelief;
-    DrawnPrice const own = PriceAtBelief(in, seller, config, before);
-    std::uint64_t const ask = RaisedByAsks(in, own.ask, raised.ask);
-    if (ask == own.ask)
-        return own;
-    raised.ask = ask;
-    return raised;
 }
 
 inline std::uint64_t DrawnAsk(AskInput const& in, Seller const& seller, AuctionConfig const& config,
@@ -803,15 +784,16 @@ inline BuyInput SpreadBuyer(BuyInput buyer, std::uint64_t bot, std::uint64_t vis
     return buyer;
 }
 
-// Whether a line answers price against worth (AH.34): every line but the bag for full bags, which pays up to its
-// ceiling (AH.5), and the flipper's resale line, whose ceiling follows the price from below (AH.35),
-// and an input to make for sale, whose ceiling is the margin's (EC40b), where the item's
-// reference value lies under the line's ceiling, both as the bot estimates them (factor: the draw its worth carries,
-// DrawnLine)
+// Whether a line answers price against worth (AH.34; a bag for full bags too, ED.10): every line but the flipper's
+// resale line, whose ceiling follows the price from below (AH.35), and an input to make for sale, whose ceiling is the
+// margin's (EC40b), where the item's reference value lies under the line's ceiling, both as the bot estimates them
+// (factor: the visit's draw, which only a line that CarriesDraw takes)
 inline bool AnswersPrice(BuyLine const& line, std::uint64_t reference, double factor)
 {
-    return line.owner != LineOwner::Bag && line.owner != LineOwner::Resale && line.owner != LineOwner::SaleInput &&
-           reference && static_cast<double>(reference) * std::max(factor, 0.0) < static_cast<double>(CeilingOf(line));
+    if (!CarriesDraw(line.owner))
+        factor = 1.0;
+    return line.owner != LineOwner::Resale && line.owner != LineOwner::SaleInput && reference &&
+           static_cast<double>(reference) * std::max(factor, 0.0) < static_cast<double>(CeilingOf(line));
 }
 
 // A line's price limit per unit at one visit (AH.34), drawn evenly between the item's reference value and the line's
@@ -824,6 +806,8 @@ inline std::uint64_t DemandLimit(BuyLine const& line, std::uint64_t reference, d
     std::uint64_t const ceiling = CeilingOf(line);
     if (!AnswersPrice(line, reference, factor))
         return ceiling;
+    if (!CarriesDraw(line.owner))
+        factor = 1.0;
     double const low = static_cast<double>(reference) * std::max(factor, 0.0);
     double const draw = DrawShare(bot, SALT_DEMAND ^ (visit << 32) ^ line.item);
     return static_cast<std::uint64_t>(std::llround(low + (static_cast<double>(ceiling) - low) * (1.0 - draw)));

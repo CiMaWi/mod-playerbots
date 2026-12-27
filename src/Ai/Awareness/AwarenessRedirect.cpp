@@ -30,6 +30,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "RedirectRules.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
 #include "Timer.h"
@@ -39,9 +40,10 @@ namespace
 {
 using RedirectRules::Point;
 
-constexpr uint32 DEADLINE_MS = 60 * IN_MILLISECONDS;  // a run's end from its take
-constexpr uint32 KEEP_MS = 20 * IN_MILLISECONDS;      // `end keep` without `for`
-constexpr uint32 POST_TTL_MS = 60 * IN_MILLISECONDS;  // a run left by a bot that logged out is dropped after it
+constexpr uint32 DEADLINE_MS = 60 * IN_MILLISECONDS;   // a run's end from its take
+constexpr uint32 KEEP_MS = 20 * IN_MILLISECONDS;       // `end keep` without `for`
+constexpr uint32 HALT_WATCH_MS = 1 * IN_MILLISECONDS;  // `end halt`: how long the stopped bot is watched
+constexpr uint32 POST_TTL_MS = 60 * IN_MILLISECONDS;   // a run left by a bot that logged out is dropped after it
 constexpr uint32 MAX_INTERVAL_MS = 5 * IN_MILLISECONDS;
 constexpr float MAX_YARDS = 200.0f;
 constexpr float MIN_LEG_YD = 5.0f, MAX_LEG_YD = 100.0f;
@@ -49,6 +51,7 @@ constexpr float MIN_RADIUS_YD = 3.0f, MAX_RADIUS_YD = 50.0f;
 constexpr float MAX_LAPS = 10.0f;
 constexpr float MAX_LEAD_YD = 50.0f;
 constexpr size_t MAX_PLACES = 32;
+constexpr float HALT_SLIDE_YD = 0.5f;  // a stopped bot may be this far on: the update the stop came in
 constexpr float NO_GROUND = -100000.0f;
 constexpr uint8 MONSTER_MOVE_STOP = 1;  // MonsterMoveType of a stop (MovementPacketBuilder.cpp)
 // SMSG_MONSTER_MOVE after the packed guid: a flag byte, the start (3 floats), the spline id, then the move's type
@@ -66,6 +69,15 @@ enum class End : uint8
 {
     Stand,
     Keep,
+    Halt,
+};
+
+// How an order goes out: the retreat's walk, or the steering layer's launch, straight or with its turn as a curve
+enum class Launch : uint8
+{
+    Walk,
+    Straight,
+    Curve,
 };
 
 enum Outcome : uint32
@@ -88,6 +100,7 @@ struct Run
     std::string text;
     Shape shape = Shape::Line;
     End end = End::Stand;
+    Launch launch = Launch::Walk;
     uint32 interval = 0;
     float lead = RedirectRules::LEAD_YD;
     uint32 forMs = 0;
@@ -106,6 +119,11 @@ struct Run
     Point last, travel;
     float walked = 0.0f;
     RedirectRules::Readings readings;
+    uint32 curves = 0;  // the orders that went out as a spline of more than two points
+    bool halted = false;
+    uint32 haltMs = 0;
+    Point haltAt;
+    float slid = 0.0f;  // the farthest the halted bot was from there
 
     uint32 packets = 0, stopPackets = 0;  // the entry's, counted by CountPacket
 };
@@ -114,6 +132,8 @@ std::mutex runsLock;
 std::unordered_map<ObjectGuid, Run> runs;  // guarded by runsLock
 uint32 lastPost = 0;                       // guarded by runsLock
 std::atomic<uint32> runCount{0};           // runs' size
+
+float Degrees(float radians) { return radians * 180.0f / RedirectRules::PI; }
 
 int64 Tenths(float yards) { return static_cast<int64>(std::lround(yards * 10.0f)); }
 
@@ -152,6 +172,7 @@ void Start(Player* bot, Run& run, Point position, Point centre, uint32 now)
     run.lastUpdateMs = now;
     run.mapId = bot->GetMapId();
     run.speed = bot->GetSpeed(MOVE_RUN);
+    run.readings.speed = run.speed;
     run.last = position;
     switch (run.shape)
     {
@@ -193,7 +214,7 @@ void Order(PlayerbotAI* botAI, Player* bot, Run& run, Point position, Point cent
         target = RedirectRules::CircleTarget(centre, position, run.radius, run.lead);
     else
     {
-        bool const keep = run.end == End::Keep;
+        bool const keep = run.end != End::Stand;
         float along = run.along + run.lead;
         if (!keep && along >= run.course.Length())
         {
@@ -215,7 +236,14 @@ void Order(PlayerbotAI* botAI, Player* bot, Run& run, Point position, Point cent
     {
         PerfMonitorScope scope(
             PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "AwarenessRedirect::Order") : nullptr);
-        moved = Awareness::FleeWalk(botAI, run.mapId, target.x, target.y, *z);
+        if (run.launch == Launch::Walk)
+            moved = Awareness::FleeWalk(botAI, run.mapId, target.x, target.y, *z);
+        else
+        {
+            std::size_t const points = Steering::LaunchMove(bot, target.x, target.y, *z, run.launch == Launch::Curve);
+            moved = points != 0;
+            run.curves += points > 2 ? 1 : 0;
+        }
     }
     run.readings.Order(now, run.travel, RedirectRules::Unit(target - position), moved);
     run.finalOrdered = moved && final;
@@ -264,11 +292,11 @@ std::optional<Outcome> Step(PlayerbotAI* botAI, Player* bot, Run& run)
     else
     {
         RedirectRules::Fix const fix = RedirectRules::Project(run.course, position, run.along,
-                                                              RedirectRules::PROGRESS_WINDOW_YD, run.end == End::Keep);
+                                                              RedirectRules::PROGRESS_WINDOW_YD, run.end != End::Stand);
         run.along = fix.along;
         off = fix.off;
     }
-    run.readings.Update(now, elapsed, step, off, !run.finalOrdered);
+    run.readings.Update(now, elapsed, step, off, !run.finalOrdered && !run.halted);
     run.walked += RedirectRules::Length(step);
     if (RedirectRules::Length(step) >= RedirectRules::STOP_YD)
         run.travel = RedirectRules::Unit(step);
@@ -278,6 +306,19 @@ std::optional<Outcome> Step(PlayerbotAI* botAI, Player* bot, Run& run)
     uint32 const since = getMSTimeDiff(run.startMs, now);
     if (run.shape == Shape::Circle && std::fabs(run.turned) >= 2.0f * RedirectRules::PI * run.laps)
         return OUTCOME_DONE;
+    if (run.halted)
+    {
+        run.slid = std::max(run.slid, RedirectRules::Length(position - run.haltAt));
+        return getMSTimeDiff(run.haltMs, now) >= HALT_WATCH_MS ? std::optional<Outcome>(OUTCOME_DONE) : std::nullopt;
+    }
+    if (run.end == End::Halt && since >= run.forMs)
+    {
+        bot->StopMoving();
+        run.halted = true;
+        run.haltMs = now;
+        run.haltAt = position;
+        return std::nullopt;
+    }
     if (run.forMs && since >= run.forMs)
         return OUTCOME_DONE;
     if (run.finalOrdered && bot->movespline->Finalized())
@@ -294,14 +335,17 @@ void EndRun(Player* bot, Run const& run, Outcome outcome, uint32 packets, uint32
     static char const* const words[] = {"done", "died", "gone", "deadline", "no_creature", "off"};
     RedirectRules::Readings const& r = run.readings;
     uint32 const since = run.started ? getMSTimeDiff(run.startMs, getMSTime()) : 0;
-    LOG_INFO("playerbots",
-             "[AW] {} redirect end {}: {} after {} ms, walked {:.1f} yd; orders {} refused {}, interval {} ms (most "
-             "{}), turns {} seen {}, latency {} ms (most {}), off {:.2f} yd (most {:.2f}), stops {} for {} ms, "
-             "packets {} stops {}, {:.1f} yd from the course's end",
-             bot->GetName(), words[outcome], run.text, since, run.walked, r.orders, r.refused, r.MeanInterval(),
-             r.intervalMax, r.turns, r.turnsSeen, r.MeanLatency(), r.latencyMax, r.MeanOff(), r.offMax, r.stops,
-             r.stoodMs, packets, stopPackets,
-             run.course.points.empty() ? 0.0f : RedirectRules::Length(run.course.points.back() - run.last));
+    LOG_INFO(
+        "playerbots",
+        "[AW] {} redirect end {}: {} after {} ms, walked {:.1f} yd; orders {} refused {}, interval {} ms (most "
+        "{}), turns {} seen {}, latency {} ms (most {}), off {:.2f} yd (most {:.2f}), stops {} for {} ms, "
+        "packets {} stops {}, {:.1f} yd from the course's end, curves {}, jumps {} (most {:.2f} yd over), bend {:.0f} "
+        "degrees at most, slid {:.2f} yd",
+        bot->GetName(), words[outcome], run.text, since, run.walked, r.orders, r.refused, r.MeanInterval(),
+        r.intervalMax, r.turns, r.turnsSeen, r.MeanLatency(), r.latencyMax, r.MeanOff(), r.offMax, r.stops, r.stoodMs,
+        packets, stopPackets,
+        run.course.points.empty() ? 0.0f : RedirectRules::Length(run.course.points.back() - run.last), run.curves,
+        r.jumps, r.jumpMax, Degrees(r.bendMax), run.slid);
     Mark(bot, "redirect_orders", r.orders, r.refused);
     Mark(bot, "redirect_interval", r.MeanInterval(), r.intervalMax);
     Mark(bot, "redirect_turns", r.turns, r.turnsSeen);
@@ -309,6 +353,14 @@ void EndRun(Player* bot, Run const& run, Outcome outcome, uint32 packets, uint32
     Mark(bot, "redirect_offline", static_cast<uint32>(Tenths(r.MeanOff())), Tenths(r.offMax));
     Mark(bot, "redirect_stops", r.stops, static_cast<int64>(r.stoodMs));
     Mark(bot, "redirect_packets", packets, stopPackets);
+    Mark(bot, "redirect_bend", static_cast<uint32>(std::lround(Degrees(r.bendMax))), Tenths(r.jumpMax));
+    if (run.curves)
+        Mark(bot, "redirect_curves", run.curves, r.orders);
+    if (r.jumps)
+        Mark(bot, "redirect_jump", r.jumps, Tenths(r.jumpMax));
+    if (run.halted)
+        Mark(bot, run.slid > HALT_SLIDE_YD ? "redirect_slide" : "redirect_halt", getMSTimeDiff(run.haltMs, getMSTime()),
+             Tenths(run.slid));
     if (outcome == OUTCOME_DONE)
         Mark(bot, "redirect_done", since, Tenths(run.walked));
     else
@@ -323,9 +375,10 @@ bool ParseCourse(std::vector<std::string> const& words, size_t& next, Run& run)
         if (next >= words.size())
             return false;
         char* stop = nullptr;
-        value = std::strtof(words[next].c_str(), &stop);
+        float const parsed = std::strtof(words[next].c_str(), &stop);
         if (stop == words[next].c_str() || *stop)
             return false;
+        value = parsed;  // an optional number that is not there keeps its default
         ++next;
         return true;
     };
@@ -408,8 +461,10 @@ bool Parse(std::string_view rest, Run& run)
         std::string const& key = words[next];
         std::string const& value = words[next + 1];
         next += 2;
-        if (key == "end" && (value == "stand" || value == "keep") && run.shape != Shape::Circle)
-            run.end = value == "keep" ? End::Keep : End::Stand;
+        if (key == "end" && (value == "stand" || value == "keep" || value == "halt") && run.shape != Shape::Circle)
+            run.end = value == "keep" ? End::Keep : value == "halt" ? End::Halt : End::Stand;
+        else if (key == "order" && (value == "straight" || value == "curve"))
+            run.launch = value == "curve" ? Launch::Curve : Launch::Straight;
         else if (key == "lead")
         {
             run.lead = std::strtof(value.c_str(), &stop);
@@ -429,6 +484,8 @@ bool Parse(std::string_view rest, Run& run)
     }
     if (next != words.size())
         return false;
+    if (run.end == End::Halt && !forGiven)
+        return false;
     if (run.end == End::Keep && !forGiven)
         run.forMs = KEEP_MS;
     return true;
@@ -442,8 +499,8 @@ bool AwarenessRedirect::HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, 
     {
         handler->SendErrorMessage(
             "Usage: .playerbots aw redirect <bot> <interval ms 0-{}> line <angle> <yd> | zigzag <angle> <yd> [<leg>] "
-            "| circle <spawn id> <radius> [<laps>] | places <x> <y> [<x> <y> ..]  [lead <yd>] [end stand|keep] "
-            "[for <s>]",
+            "| circle <spawn id> <radius> [<laps>] | places <x> <y> [<x> <y> ..]  [lead <yd>] [end "
+            "stand|keep|halt] [for <s>] [order straight|curve]",
             MAX_INTERVAL_MS);
         return false;
     }

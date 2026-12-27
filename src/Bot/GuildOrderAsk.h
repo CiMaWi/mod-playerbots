@@ -42,11 +42,14 @@ inline uint32_t UnitsIn(std::vector<Material> const& materials, uint32_t entry)
 inline uint32_t UnitsFor(Order const& order, uint32_t bot, uint32_t entry)
 {
     uint32_t const product = entry == order.item ? order.units : 0;
-    if (order.kind == Kind::Gather)
+    if (!TakesMaterials(order.kind))
         return order.state == State::Asked && bot == order.crafter ? product : 0;
     if (order.state == State::Asked)
         return bot == order.asker ? UnitsIn(order.materials, entry) : 0;
-    return IsOpen(order) && bot == order.crafter ? UnitsIn(order.materials, entry) + product : 0;
+    if (!IsOpen(order) || bot != order.crafter)
+        return 0;
+    uint32_t const extra = UnitsIn(order.extra, entry);
+    return order.state == State::Rest ? extra : UnitsIn(order.materials, entry) + extra + product;
 }
 
 // Of the orders the bot asked for: what it has to mail
@@ -67,12 +70,13 @@ inline uint32_t HeldUnits(BotOrders const& orders, uint32_t entry)
 }
 
 // Of them, what the bot's own crafts leave alone and its own need does not count. A gatherer's goods are its own until
-// they are mailed: were they not, its skill path would go and gather its herbs a second time, for the order
+// they are mailed: were they not, its skill path would go and gather its herbs a second time, for the order. What a
+// sponsor bought is the asker's
 inline uint32_t HeldForCrafts(BotOrders const& orders, uint32_t entry)
 {
     uint32_t units = AskedUnits(orders, entry);
     for (Order const& order : orders.toMake)
-        if (order.kind == Kind::Craft)
+        if (order.kind != Kind::Gather)
             units += UnitsFor(order, order.crafter, entry);
     return units;
 }
@@ -82,6 +86,12 @@ constexpr uint32_t OrderKeep(uint32_t held, uint32_t ownUse) { return held ? hel
 
 // The bot's own of what it carries
 constexpr uint32_t OwnOf(uint32_t carried, uint32_t held) { return carried > held ? carried - held : 0; }
+
+// The bot's own of what waits in its mail: what an order holds beyond the bags is there, its materials still unopened
+constexpr uint32_t OwnInMail(uint32_t mailed, uint32_t inBags, uint32_t held)
+{
+    return OwnOf(mailed, OwnOf(held, inBags));
+}
 
 // The units that may leave the bot for good: neither an order's nor the guild bank's
 constexpr uint32_t MayLeave(uint32_t carried, uint32_t marked, uint32_t held)
@@ -244,7 +254,7 @@ Chosen ChooseWish(Wish const& wish, BotOrders const& own, MakersOf const& makers
             AskFacts facts;
             facts.kind = recipe.kind;
             facts.mailable = line.mailable;
-            facts.crafter = PickCrafter(makersOf(recipe), wish.asker);
+            facts.crafter = PickCrafter(makersOf(recipe), wish.asker, recipe.kind);
             facts.supplied = recipe.weighed.supplied;
             facts.materials = recipe.weighed.worth;
             facts.postage = recipe.postage;

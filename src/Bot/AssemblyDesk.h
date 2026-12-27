@@ -125,7 +125,7 @@ inline std::string ParseWant(std::string_view text, WantOrder& order)
     std::string const needs = std::string(words[2]) + " " + std::string(raid ? RAID_SLOTS_NEEDS : words[1]);
     Request probe;
     if (!ParseNeeds(needs, probe))
-        return "slots as <role><min>-<max>,.. (roles a t h d) and steps as digits 1 to 5 in order";
+        return "slots as <role><min>-<max>,.. (roles a t h d) and steps as digits 1 to 6 in order";
     if (std::any_of(probe.slots.begin(), probe.slots.end(), [](Slot const& slot) { return slot.member; }))
         return "slots are open: no member";
 
@@ -309,7 +309,8 @@ private:
 // the asker cannot be seen yet, which uses none of the step's time: it starts with the offers); a step with offers
 // waits for its time; an empty step ends at once, so the next one's offers come in the same look. The hooks:
 // Resuming(asker) a loaded request starts its step again; Offer(request) the step's offers, false for a hold;
-// Taken(request, taken) the ended step's new members of a live request, for the world thread's join (it may Lose one);
+// Taken(request, taken) the ended step's new members of a live request, for the world thread's join (it may Lose one,
+// or let one wait, LookAtJoin: it is handed over again at every look, and the party gathers only when all joined);
 // Withdraw(asker) the ended step's offers out; StepStarted(request) a new step to save; Close(asker, reason, step) a
 // request the rules ended, which must reach Desk::Finish (the request is gone after it); Present(request) the asker and
 // members within the meeting radius now (a Gathering request, every GATHER_LOOK_SECONDS); Ready(asker) all stood there:
@@ -326,6 +327,27 @@ void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint
         Request* request = desk.Find(asker);
         if (!request)
             return;
+
+        // Dungeons-4 WJ3: the joins a passing hindrance held up, before anything else of the request goes on
+        if (turn == 0 && now < request->deadline && AnyJoining(*request))
+        {
+            uint32_t const serial = request->serial;
+            hooks.Taken(*request, JoiningOf(*request));
+            request = desk.Find(asker);
+            if (!request)
+                return;
+            if (request->serial != serial)
+            {
+                // One was lost: a new round, its offers in this look
+                hooks.Withdraw(asker);
+                hooks.StepStarted(*request);
+            }
+            else if (request->state == State::Gathering)
+            {
+                desk.Schedule(asker, NextCheck(*request, now));
+                return;
+            }
+        }
 
         // Gathering (WS12d): who stands at the meeting place now; the deadline still ends it through Advance
         if (now < request->deadline && request->state == State::Gathering)
@@ -376,13 +398,13 @@ void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint
             return;
         }
 
-        if (now < request->deadline && request->state == State::Assembling &&
+        if (now < request->deadline && request->state == State::Assembling && !request->raid.waveOver &&
             (hooks.Resuming(asker) || !request->offersMade))
         {
             if (!hooks.Offer(*request))
             {
                 request->held = true;
-                desk.Schedule(asker, now + holdSeconds);
+                desk.Schedule(asker, now + (AnyJoining(*request) ? JOIN_LOOK_SECONDS : holdSeconds));
                 return;
             }
             if (request->held)
@@ -395,7 +417,8 @@ void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint
         }
 
         uint32_t const serial = request->serial;
-        Change const change = Advance(*request, now, tuning);
+        // A raid's wave that is over already waits for its last joins only
+        Change const change = request->raid.waveOver ? Change{} : Advance(*request, now, tuning);
         if (HandsOver(*request))
         {
             // Ready through Advance: its step placed nobody (a slot it fills is not arrived yet) and everyone stood
@@ -421,6 +444,13 @@ void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint
         // WPE31: a raid's wave is over and its takers joined (a join that failed started the wave's round again)
         if (request->raid.waveOver)
         {
+            // WPE36: nobody goes aboard before it is in the group; the wait is as long as one join's at most
+            if (now < request->deadline && AnyJoining(*request))
+            {
+                hooks.Withdraw(asker);
+                desk.Schedule(asker, std::min(now + JOIN_LOOK_SECONDS, request->deadline));
+                return;
+            }
             hooks.WaveOver(*request);
             hooks.Withdraw(asker);
             WaveMove const move = NextWave(*request, now, tuning);

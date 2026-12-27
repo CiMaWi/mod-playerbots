@@ -17,6 +17,8 @@
 #include "AuctionIndex.h"
 #include "BankMailService.h"
 #include "GoalInterface.h"
+#include "GuildBankStore.h"
+#include "GuildOrderBoard.h"
 #include "ItemTemplate.h"
 #include "ItemWorthRules.h"
 #include "ObjectMgr.h"
@@ -53,12 +55,11 @@ std::vector<QuestTrade::Lack> LacksOf(Player* bot, PlayerbotAI* botAI, QuestReco
                               static_cast<uint32>(item->SellPrice)};
         if (whole)
             *whole += QuestTrade::WeightOf(lack) * lack.units;
-        uint32 const held =
-            bot->GetItemCount(item->ItemId) + BankMail::UnitsOf(botAI->bankMail.mail.units, item->ItemId);
-        if (held >= objective.count)
-            continue;
-        lack.units -= held;
-        lacks.push_back(lack);
+        lack.units = QuestTrade::UnitsLacking(objective.count, GuildBankStore::InBags(bot, item->ItemId),
+                                              Guilds::HeldForCrafts(bot->GetGUID().GetCounter(), item->ItemId),
+                                              BankMail::UnitsOf(botAI->bankMail.mail.units, item->ItemId));
+        if (lack.units)
+            lacks.push_back(lack);
     }
     return lacks;
 }
@@ -72,7 +73,7 @@ std::optional<uint64> VendorCostOf(Player* bot, QuestRecord const& record)
                 objective.bring.how == BringHow::Buy ? sObjectMgr->GetItemTemplate(objective.target) : nullptr)
         {
             uint32 const lot = std::max<uint32>(item->BuyCount, 1);
-            uint32 const held = bot->GetItemCount(item->ItemId);
+            uint32 const held = Guilds::OwnInBags(bot, item->ItemId);
             uint32 const lacking = objective.count > held ? objective.count - held : 0;
             if (lacking && item->RequiredReputationFaction &&
                 static_cast<uint32>(bot->GetReputationRank(item->RequiredReputationFaction)) <
@@ -92,22 +93,38 @@ bool PartnersInReach(Player* bot, QuestRecord const& record)
     if (record.partnerOf)
     {
         QuestRecord const* const served = index->Find(record.partnerOf);
+        // It pays for the hand-in at a dead ender: the quest itself is complete
+        if (served && index->LacksReviver(served->id, [bot](uint32 item) { return bot->HasItemCount(item); }))
+            return bot->GetQuestStatus(served->id) == QUEST_STATUS_COMPLETE;
         return served && bot->GetQuestStatus(served->id) == QUEST_STATUS_INCOMPLETE &&
-               std::any_of(
-                   served->objectives.begin(), served->objectives.end(), [bot, &record](QuestObjective const& objective)
-                   { return objective.partner == record.id && bot->GetItemCount(objective.target) < objective.count; });
+               std::any_of(served->objectives.begin(), served->objectives.end(),
+                           [bot, &record](QuestObjective const& objective)
+                           {
+                               return objective.partner == record.id &&
+                                      Guilds::OwnInBags(bot, objective.target) < objective.count;
+                           });
     }
     return std::none_of(record.objectives.begin(), record.objectives.end(),
                         [bot, &index](QuestObjective const& objective)
                         {
                             QuestRecord const* const partner =
-                                objective.partner && bot->GetItemCount(objective.target) < objective.count
+                                objective.partner && Guilds::OwnInBags(bot, objective.target) < objective.count
                                     ? index->Find(objective.partner)
                                     : nullptr;
                             return partner && (Listed(*partner) || partner->minLevel > bot->GetLevel() ||
                                                !partner->AllowsRaces(bot->getRaceMask()) ||
                                                RefusedFor(*partner, static_cast<std::uint8_t>(bot->GetTeamId(true))));
                         });
+}
+
+// A repeatable quest whose reward starts a class quest (QuestRecord::starts): only while that one is wanted
+bool StarterInReach(Player* bot, QuestRecord const& record)
+{
+    if (!record.starts)
+        return true;
+    Quest const* const started = sObjectMgr->GetQuestTemplate(record.starts);
+    return Take::StarterWanted(started && bot->CanTakeQuest(started, false),
+                               bot->HasItemCount(record.startItem, 1, true));
 }
 
 // Profession coverage WPC44a: a quest of traded items takes no unit the bot's skill path uses for something else
@@ -119,7 +136,7 @@ bool SparesPath(Player* bot, PlayerbotAI* botAI, QuestRecord const& record)
                                 [bot, path, &record](QuestObjective const& objective)
                                 {
                                     return !objective.trade ||
-                                           QuestTrade::Spares(bot->GetItemCount(objective.target),
+                                           QuestTrade::Spares(Guilds::OwnInBags(bot, objective.target),
                                                               SkillPath::UsedBeside(*path, record.id, objective.target),
                                                               objective.count);
                                 });
@@ -168,7 +185,7 @@ std::vector<QuestTrade::Want> QuestTradeWants(PlayerbotAI* botAI)
 
 bool ItemsInReach(Player* bot, QuestRecord const& record, Quest const& quest)
 {
-    if (!PartnersInReach(bot, record))
+    if (!StarterInReach(bot, record) || !PartnersInReach(bot, record))
         return false;
     std::optional<uint64> const cost = VendorCostOf(bot, record);
     if (!cost || !QuestTrade::PaysVendors(*cost, bot->GetMoney()))

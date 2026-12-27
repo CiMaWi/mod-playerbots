@@ -11,6 +11,7 @@
 // Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot tests/bot-record-readers-selftest.cpp
 
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -406,6 +407,10 @@ void Readers()
     std::vector<Entry> const crowded = KnownBots(crowdMany, SELF, NOW, everyone);
     Check(crowded.size() == KNOWN_LIMIT && crowded[0].Text == "Wbot, a dwarf rogue, fought beside you.",
           "known: held at its limit, the latest first");
+    std::vector<Row> thirteen(crowdMany.begin(), crowdMany.begin() + 13);
+    std::size_t const all = std::numeric_limits<std::size_t>::max();
+    Check(KnownBots(thirteen, SELF, NOW, everyone, all).size() == 13,
+          "known: with no limit (a question by name) all thirteen met bots are there");
 }
 }  // namespace
 

@@ -168,6 +168,84 @@ void ControlCases()
     }
 }
 
+// AX.4: a chosen fight begins within BEGIN_MS, or the bot walks up and strikes
+void TestChosenNotBegun()
+{
+    Facts chosen;
+    chosen.engineInCombat = true;
+    chosen.victim = true;
+    chosen.victimCreature = true;
+    chosen.victimStillMs = 5000;
+    chosen.readyMs = 60000;
+    auto const with = [&chosen](auto change)
+    {
+        Facts facts = chosen;
+        change(facts);
+        return ChosenNotBegun(facts);
+    };
+    Check(!with([](Facts& f) { f.victimStillMs = 4999; }), "chosen: 4,999 ms no");
+    Check(ChosenNotBegun(chosen), "chosen: 5,000 ms yes");
+    Check(with([](Facts& f) { f.instanced = true; }), "chosen: in an instance too");
+    Check(!with([](Facts& f) { f.flag = true; }), "chosen: a healer that waits in its group's fight no");
+    Check(!with([](Facts& f) { f.victimCreature = false; }), "chosen: a player no");
+    Check(!with([](Facts& f) { f.pulls = true; }), "chosen: a pull no");
+    Check(!with([](Facts& f) { f.stealthed = true; }), "chosen: a stealthed bot no");
+    Check(!with([](Facts& f) { f.victim = false; }), "chosen: nothing chosen no");
+    Check(!with([](Facts& f) { f.engineInCombat = false; }), "chosen: out of the combat engine no");
+    Check(!with([](Facts& f) { f.held = Held::Leaving; }), "chosen: a bot that leaves no");
+    Check(!with([](Facts& f) { f.cast.state = CastState::Preparing; }), "chosen: a cast under way no");
+    Check(!with([](Facts& f) { f.cast.state = CastState::Running; }), "chosen: a channel under way no");
+    Check(!with([](Facts& f) { f.readyMs = 4999; }), "chosen: on its long way up or told to wait no");
+    Check(with([](Facts& f) { f.readyMs = 5000; }), "chosen: 5 s within its reach yes");
+
+    // AX7d1: the bot stands within its reach and holds a neighbour first until 5,000 ms; asked every second
+    std::uint32_t readySince = 0;
+    std::uint32_t firstYes = 0;
+    for (std::uint32_t now = 1000; now <= 20000 && !firstYes; now += 1000)
+    {
+        readySince = ReadySince(readySince, now, false, true, now <= 5000);
+        if (with([&](Facts& f) { f.victimStillMs = now, f.readyMs = now - readySince; }))
+            firstYes = now;
+        if (now == 5000)
+            Check(!firstYes, "chosen: a hold pending for 5,000 ms no");
+    }
+    Check(firstYes == 10000, "chosen: 5 s after the hold is no more pending yes");
+    Check(ReadySince(7, 9, false, true, false) == 7 && ReadySince(7, 9, true, true, false) == 9 &&
+              ReadySince(7, 9, false, false, false) == 9,
+          "ready: not while told to wait nor out of its reach");
+}
+
+// AX.4: a creature nobody fights yet is let go when its way is still closed at BEGIN_MS
+void TestChosenOutOfWay()
+{
+    Facts chosen;
+    chosen.engineInCombat = true;
+    chosen.victim = true;
+    chosen.victimCreature = true;
+    chosen.wayClosed = true;
+    chosen.victimStillMs = 5000;
+    auto const drops = [&chosen](auto change)
+    {
+        Memory memory;
+        Facts facts = chosen;
+        change(facts);
+        Decision const d = Next(facts, memory, 0);
+        return d.act == Act::Drop && d.unit == VICTIM && d.row && d.wayClosed;
+    };
+    Check(drops([](Facts&) {}), "way closed: let go at 5,000 ms");
+    Check(drops([](Facts& f) { f.flag = true; }), "way closed: in combat with another too");
+    Check(drops([](Facts& f) { f.victimStillMs = VICTIM_MS; }), "way closed: past 30 s the reason stays");
+    Check(!drops([](Facts& f) { f.victimStillMs = 4999; }), "way closed: 4,999 ms no");
+    Check(!drops([](Facts& f) { f.wayClosed = false; }), "way closed: a free way no");
+    Check(!drops([](Facts& f) { f.victimFought = true; }), "way closed: a creature somebody fights no");
+    Check(!drops([](Facts& f) { f.victimCreature = false; }), "way closed: a player no");
+    Check(!drops([](Facts& f) { f.pulls = true; }), "way closed: a pull no");
+    Check(!drops([](Facts& f) { f.cast.state = CastState::Preparing; }), "way closed: a cast under way no");
+    Check(!drops([](Facts& f) { f.engineInCombat = false; }), "way closed: out of the combat engine no");
+    Check(!drops([](Facts& f) { f.instanced = true; }), "way closed: open world only");
+    Check(!drops([](Facts& f) { f.held = Held::Order; }), "way closed: a held bot no");
+}
+
 void Cases()
 {
     // Judge: the predicate first, then the reach mark on the victim (CF.101), then the rule's own tests
@@ -438,6 +516,107 @@ void Cases()
         marks.Add(2, 20 * SEC, 3 * SEC);
         marks.End(1);
         Check(!marks.Holds(1, 20 * SEC) && marks.Holds(2, 20 * SEC), "mark: ended for its unit alone");
+    }
+
+    // End leaves the bot's own out-of-reach mark, which still sleeps when either moves; a LeaveAlone mark that
+    // replaced it ends
+    {
+        DropMarks marks;
+        Places const then{{100.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}};
+        Now now{then};
+        auto const read = [&]() { return now; };
+        marks.AddUnreached(1, 10 * SEC, then);
+        marks.End(1);
+        Check(marks.Holds(1, 20 * SEC, read), "unreached: outlives End");
+        now.at.unit.x += 11.0f;
+        Check(!marks.Holds(1, 20 * SEC, read), "unreached: after End it sleeps when the unit moved");
+        now.at = then;
+        now.at.bot.x += 11.0f;
+        Check(!marks.Holds(1, 20 * SEC, read), "unreached: after End it sleeps when the bot moved");
+        marks.Add(1, 20 * SEC, 3 * SEC);
+        marks.End(1);
+        Check(marks.Empty(), "unreached: a LeaveAlone mark that replaced it ends");
+    }
+
+    // A unit left as out of reach (KE2e): left while both stand; not once either has moved, it reaches the bot or it
+    // is in melee range; left again back at the places, until its time ends
+    {
+        DropMarks marks;
+        Places const then{{100.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}};
+        marks.AddUnreached(1, 10 * SEC, then);
+        Now now{then, false, false};
+        auto const read = [&now] { return now; };
+        std::uint64_t const later = 20 * SEC;
+        Check(marks.Holds(1, later, read), "unreached: left while both stand");
+        now.at.unit.x = 100.0f + UNREACHED_MOVED_YARDS;
+        now.at.bot.y = UNREACHED_MOVED_YARDS;
+        Check(marks.Holds(1, later, read), "unreached: a small step changes nothing");
+        now.at = then;
+        now.at.unit.z = UNREACHED_MOVED_YARDS + 1.0f;
+        Check(!marks.Holds(1, later, read), "unreached: the unit moved");
+        now.at = then;
+        now.at.bot.x = -UNREACHED_MOVED_YARDS - 1.0f;
+        Check(!marks.Holds(1, later, read), "unreached: the bot moved");
+        now.at = then;
+        Check(marks.Holds(1, later, read), "unreached: left again back at the places");
+        now.reachesVictim = true;
+        Check(!marks.Holds(1, later, read), "unreached: it reaches whom it fights, the bot or a mate");
+        now.reachesVictim = false;
+        now.inMelee = true;
+        Check(!marks.Holds(1, later, read), "unreached: in melee range");
+        now.inMelee = false;
+        Check(marks.Holds(1, 10 * SEC + DROP_MARK_MS - 1, read) && !marks.Holds(1, 10 * SEC + DROP_MARK_MS, read),
+              "unreached: ends with time");
+        Check(!marks.Holds(2, later, read), "unreached: only that unit");
+        marks.Add(1, later);
+        now.inMelee = true;
+        Check(marks.Holds(1, later, read), "unreached: a drop of it ends by time alone");
+        marks.AddUnreached(1, later, then);
+        Check(marks.Size() == 1 && marks.Holds(1, later, read), "unreached: a running drop mark stays one");
+        marks.AddUnreached(1, later + 2 * DROP_MARK_MS, then);
+        Check(!marks.Holds(1, later + 2 * DROP_MARK_MS, read), "unreached: after an ended drop mark");
+        now.inMelee = false;
+        Check(marks.Holds(1, later + 2 * DROP_MARK_MS, read),
+              "unreached: an ended drop mark does not stand in the way");
+
+        marks.Add(3, later, 3 * SEC);
+        Check(marks.Holds(3, later, read), "unreached: a plain mark ignores where the two stand");
+        marks.AddUnreached(3, later + SEC, then);
+        Check(marks.Holds(3, later + 2 * SEC, read) && !marks.Holds(3, later + 3 * SEC),
+              "unreached: a running plain mark keeps its own end");
+        Check(marks.FirstOf([](std::uint64_t guid) { return guid == 3; }) == 3 &&
+                  !marks.FirstOf([](std::uint64_t guid) { return guid == 4; }),
+              "a marked unit is found by its guid");
+        Places const moved{{100.0f, 0.0f, 0.0f}, {50.0f, 0.0f, 0.0f}};
+        marks.AddUnreached(5, later, then);
+        marks.AddUnreached(5, later, moved);
+        now.at = moved;
+        Check(marks.Holds(5, later, read), "unreached: marked anew where the bot stands now");
+        now.at = then;
+        Check(marks.Holds(5, later, read), "unreached: marked anew in the flight, left at the first place too");
+        now.at.bot.x = 25.0f;
+        Check(!marks.Holds(5, later, read), "unreached: not between the two places");
+        now.at = then;
+        now.at.unit.z = UNREACHED_MOVED_YARDS + 1.0f;
+        Check(!marks.Holds(5, later, read), "unreached: at neither place once the unit moved");
+        // a second mark within 10 yd of the latest pair keeps the older one
+        marks.AddUnreached(6, later, then);
+        marks.AddUnreached(6, later, moved);
+        Places near = moved;
+        near.bot.x += 2.0f;
+        marks.AddUnreached(6, later, near);
+        now.at = then;
+        Check(marks.Holds(6, later, read), "unreached: a mark at the same place keeps the first place");
+        now.at = near;
+        Check(marks.Holds(6, later, read), "unreached: and holds at the latest");
+        Places far = near;
+        far.bot.x += 40.0f;
+        marks.AddUnreached(6, later, far);
+        now.at = moved;
+        Check(marks.Holds(6, later, read), "unreached: a mark farther on keeps the pair before it");
+        marks.AddUnreached(5, later + DROP_MARK_MS, then);
+        now.at = moved;
+        Check(!marks.Holds(5, later + DROP_MARK_MS, read), "unreached: an ended mark's place is no longer one");
     }
 
     // The drop's chain (I3, I5): a still victim that also attacks the bot is dropped at 30 s and marked; the predicate
@@ -1419,6 +1598,8 @@ void Alternation()
 int main()
 {
     Cases();
+    TestChosenNotBegun();
+    TestChosenOutOfWay();
     ControlCases();
     Search();
     Alternation();

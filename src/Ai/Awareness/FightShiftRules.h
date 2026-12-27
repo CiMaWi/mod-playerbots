@@ -67,6 +67,8 @@ constexpr float CALL_MARGIN_YARDS = 3.0f;
 constexpr float LEASH_YARDS = 30.0f;  // the core's CreatureLeashRadius, planar from the enemy's home
 constexpr float LEASH_MARGIN_YARDS = 5.0f;
 constexpr std::uint32_t BOUND_SLACK_MS = 2000;
+// A pull's lead (GivePull): at its point the bot waits for the creature to come this near
+constexpr float PULL_NEAR_YARDS = 5.0f;
 constexpr float RING_YARDS = 3.0f;
 constexpr float HOLD_NEAR_YARDS = 5.0f;   // the ranged hold: a creature's keep-out this near the bot
 constexpr float RAISE_NEAR_YARDS = 3.5f;  // a keep-out this near the rest of a lead's way keeps its rank
@@ -91,6 +93,7 @@ enum class Mutant : std::uint8_t
     ViewNotAsked,
     BackPreferred,
     EarlierCauseForgotten,
+    LeftKeepsMargin,
     LeadsNoEnemy,
     AnswerNotAsked,
     SightFromEnemy,
@@ -111,7 +114,10 @@ enum class Mutant : std::uint8_t
     ResumesPassed,
     ResumesUntested,
     HoldsUnseen,
-    GapCutShort
+    GapCutShort,
+    PullNotAwaited,
+    PullJoinIgnored,
+    ShooterAwaits
 };
 
 #ifdef FIGHT_SHIFT_RULES_MUTANTS
@@ -163,15 +169,17 @@ struct Facts
 enum class Cause : std::uint8_t
 {
     None,
-    Reach,  // its default keep-out covers where the bot fights
-    Assist  // an enemy's call would bring it
+    Reach,   // its default keep-out covers where the bot fights
+    Assist,  // an enemy's call would bring it
+    Pull     // none: the bot drew its one enemy out of a group, to a point its plan gave (GivePull)
 };
 
 enum class Pass : std::uint8_t
 {
     None,
     Clear,
-    Back
+    Back,
+    Given  // a pull's: no search
 };
 
 enum class End : std::uint8_t
@@ -192,8 +200,11 @@ enum class End : std::uint8_t
 };
 
 // The words of the decision rows (literals)
-constexpr char const* Word(Cause cause) { return cause == Cause::Reach ? "reach" : "call"; }
-constexpr char const* Word(Pass pass) { return pass == Pass::Clear ? "clear" : "back"; }
+constexpr char const* Word(Cause cause)
+{
+    return cause == Cause::Reach ? "reach" : cause == Cause::Pull ? "pull" : "call";
+}
+constexpr char const* Word(Pass pass) { return pass == Pass::Clear ? "clear" : pass == Pass::Given ? "pull" : "back"; }
 constexpr char const* Word(End end)
 {
     switch (end)
@@ -237,6 +248,9 @@ struct Lead
     Point at;
     std::uint32_t beganMs = 0;
     std::uint32_t endsMs = 0;
+    bool there = false;  // a pull's: at its point since thereMs
+    std::uint32_t thereMs = 0;
+    std::uint32_t comesMs = 0;  // ... and so long there for its enemy to come up
     std::array<std::uint64_t, LEAD_ENEMIES_MAX> enemies{};
     std::uint8_t enemyCount = 0;
 };
@@ -329,10 +343,11 @@ inline Point Projected(Unit const& enemy, Point to)
 }
 
 // The place part of "would assist" (P2): AwarenessRules::WouldAssistByPlace for the enemy standing at (at, z)
-inline bool InCall(Facts const& f, std::size_t creature, std::uint64_t enemyId, Point at, float z)
+inline bool InCall(Facts const& f, std::size_t creature, std::uint64_t enemyId, Point at, float z,
+                   float margin = CALL_MARGIN_YARDS)
 {
     Unit const& unit = f.units[creature];
-    float const radius = f.callRadius + CALL_MARGIN_YARDS;
+    float const radius = f.callRadius + margin;
     if (!IsOutside(f, creature) || Apart(At(unit), at) > radius)
         return false;
     AwarenessRules::Seen neighbour;
@@ -352,9 +367,9 @@ inline bool InCall(Facts const& f, std::size_t creature, std::uint64_t enemyId, 
 
 template <typename Asks>
 bool WouldAssist(Facts const& f, Asks const& asks, std::size_t creature, Unit const& enemy, Point at, float z,
-                 std::uint32_t& tests)
+                 std::uint32_t& tests, float margin = CALL_MARGIN_YARDS)
 {
-    if (!InCall(f, creature, enemy.id, at, z))
+    if (!InCall(f, creature, enemy.id, at, z, margin))
         return false;
     if (!Wrong(Mutant::AnswerNotAsked) && !asks.Answers(enemy.id, f.units[creature].id))
         return false;
@@ -415,10 +430,22 @@ inline bool Leadable(Facts const& f, Enemies& enemies)
     return !f.attackId || Wrong(Mutant::TargetElsewhere) || (attacked < f.unitCount && IsEnemy(f, attacked));
 }
 
+// What the call is widened by for a creature as a cause: nothing for one an earlier lead of this fight already left,
+// which is stepped away from again only when an enemy stands within the call itself (AV.60)
+inline float CauseMargin(Facts const& f, State const& state, std::size_t u)
+{
+    if (!Wrong(Mutant::LeftKeepsMargin))
+        for (std::size_t i = 0; i < std::min<std::size_t>(state.shifts, SHIFTS_PER_FIGHT); ++i)
+            if (state.causes[i] == f.units[u].id)
+                return 0.0f;
+    return CALL_MARGIN_YARDS;
+}
+
 // The cause of a lead: the creature whose keep-out covers the most, else the one nearest to the enemy that would call
 // it; f.unitCount for none
 template <typename Asks>
-std::size_t FindCause(Facts const& f, Asks const& asks, Enemies const& enemies, Cause& kind, std::uint32_t& tests)
+std::size_t FindCause(Facts const& f, Asks const& asks, State const& state, Enemies const& enemies, Cause& kind,
+                      std::uint32_t& tests)
 {
     Point const end = WayEnd(f);
     std::size_t cause = f.unitCount;
@@ -445,7 +472,8 @@ std::size_t FindCause(Facts const& f, Asks const& asks, Enemies const& enemies, 
         {
             float const yards = Apart(At(f.units[u]), At(enemy));
             bool const pathed = f.more[u].onPath && !Wrong(Mutant::PathIsCause);
-            if (!pathed && yards < least && WouldAssist(f, asks, u, enemy, At(enemy), enemy.z, tests))
+            if (!pathed && yards < least &&
+                WouldAssist(f, asks, u, enemy, At(enemy), enemy.z, tests, CauseMargin(f, state, u)))
             {
                 least = yards;
                 cause = u;
@@ -458,7 +486,7 @@ std::size_t FindCause(Facts const& f, Asks const& asks, Enemies const& enemies, 
     {
         Unit const& enemy = f.units[enemies.at[e]];
         for (std::size_t u = 0; stands && u < f.unitCount; ++u)
-            stands = !WouldAssist(f, asks, u, enemy, Projected(enemy, bot), enemy.z, tests);
+            stands = !WouldAssist(f, asks, u, enemy, Projected(enemy, bot), enemy.z, tests, CauseMargin(f, state, u));
     }
     kind = Cause::Assist;
     return stands ? f.unitCount : cause;
@@ -739,7 +767,7 @@ void Begin(Facts const& f, Asks const& asks, Result& r)
         return;
     Cause kind = Cause::None;
     std::uint32_t causeTests = 0;
-    std::size_t const cause = FindCause(f, asks, enemies, kind, causeTests);
+    std::size_t const cause = FindCause(f, asks, state, enemies, kind, causeTests);
     if (cause == f.unitCount)
     {
         r.tests = causeTests;
@@ -784,6 +812,40 @@ void Begin(Facts const& f, Asks const& asks, Result& r)
     r.began = true;
 }
 
+// The way back of a pull (awareness-supervised INTERFACE.md §5): a lead whose point its plan gave, for the one enemy
+// the bot drew. It counts as one of the fight's. comesMs: how long the bot waits there for the enemy to come up, 0 for
+// one that attacks from there
+inline void GivePull(State& state, std::uint64_t enemy, Point bot, Point at, float speed, std::uint32_t comesMs,
+                     std::uint32_t now)
+{
+    state.search = Search{};
+    Lead& lead = state.lead;
+    lead = Lead{};
+    lead.runs = true;
+    lead.cause = Cause::Pull;
+    lead.pass = Pass::Given;
+    lead.causeId = enemy;
+    lead.from = bot;
+    lead.at = at;
+    lead.beganMs = now;
+    lead.endsMs =
+        now + static_cast<std::uint32_t>(1000.0f * Apart(bot, at) / std::max(speed, 1.0f)) + BOUND_SLACK_MS + comesMs;
+    lead.comesMs = comesMs;
+    lead.enemies[lead.enemyCount++] = enemy;
+    state.causes[state.shifts % SHIFTS_PER_FIGHT] = enemy;
+    ++state.shifts;
+}
+
+// Whether an enemy the lead does not have fights the bot
+inline bool OthersFight(Facts const& f, Lead const& lead)
+{
+    auto const end = lead.enemies.begin() + lead.enemyCount;
+    for (std::size_t u = 0; u < f.unitCount; ++u)
+        if (IsEnemy(f, u) && std::find(lead.enemies.begin(), end, f.units[u].id) == end)
+            return true;
+    return false;
+}
+
 // Why the running lead ends at this step; its dead enemies drop out of it
 template <typename Asks>
 End EndOf(Facts const& f, Asks const& asks, Lead& lead)
@@ -807,14 +869,24 @@ End EndOf(Facts const& f, Asks const& asks, Lead& lead)
     lead.enemyCount = kept;
     if (!kept && !Wrong(Mutant::LeadsNoEnemy))
         return End::EnemiesDead;
+    bool const pull = lead.cause == Cause::Pull;
     std::size_t const cause = Find(f, lead.causeId);
     if (cause == f.unitCount || f.more[cause].dead || f.units[cause].state == SteeringRules::UnitState::RunsHome)
         return End::CauseGone;
-    if (!IsOutside(f, cause))
+    if (pull ? OthersFight(f, lead) && !Wrong(Mutant::PullJoinIgnored) : !IsOutside(f, cause))
         return End::CauseJoined;
     Point const bot{f.x, f.y};
     if (Apart(bot, lead.at) <= ArriveYards(f.speed) + SteeringRules::RANK_TOLERANCE_YARDS)
-        return End::Arrived;
+    {
+        if (!lead.there)
+            lead.thereMs = f.nowMs;
+        lead.there = true;
+        // Its fight begins at the point: a bot that goes to meet the creature goes back towards the others
+        std::uint32_t const comesMs = Wrong(Mutant::ShooterAwaits) ? std::max(lead.comesMs, 1000u) : lead.comesMs;
+        if (!pull || Wrong(Mutant::PullNotAwaited) || Apart(bot, At(f.units[cause])) <= PULL_NEAR_YARDS ||
+            f.nowMs - lead.thereMs >= comesMs)
+            return End::Arrived;
+    }
     Point const way = SteeringRules::Sub(lead.at, lead.from);
     if (lead.yielded && !Wrong(Mutant::ResumesPassed) &&
         SteeringRules::Dot(SteeringRules::Sub(bot, lead.at), way) >= 0.0f)
@@ -892,7 +964,7 @@ inline void Rows(Facts const& f, Result& r, Entry* out, std::size_t outMax)
         goal.range = f.reach;
     }
     Put(r, goal, out, outMax);
-    if (lead.runs && !Wrong(Mutant::CauseStaysLifted))
+    if (lead.runs && lead.cause != Cause::Pull && !Wrong(Mutant::CauseStaysLifted))
         Put(r, UnitRow(Kind::DefaultRank, lead.causeId), out, outMax);
     for (std::size_t u = 0; u < f.unitCount && !Wrong(Mutant::NoDrops); ++u)
         if (IsEnemy(f, u))
@@ -939,7 +1011,7 @@ Result Step(Facts const& f, State const& kept, Asks const& asks, Entry* out, std
     if (lead.waits)
     {
         lead.waits = false;
-        if (!Wrong(Mutant::ResumesUntested) && !StillPasses(f, asks, r.state, r.tests))
+        if (lead.cause != Cause::Pull && !Wrong(Mutant::ResumesUntested) && !StillPasses(f, asks, r.state, r.tests))
         {
             r.ended = End::Closed;
             r.lead = lead;

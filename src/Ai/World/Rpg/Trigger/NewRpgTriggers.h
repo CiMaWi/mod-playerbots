@@ -40,7 +40,7 @@ public:
     bool IsActive() override;
 };
 
-// The bot holds a kill on the way (economy EC9b, GatherPassBy::HoldsKill)
+// The bot holds a kill on the way (economy EC9b, GatherPassBy::HoldsKill) and has no loot window open (planner PX3)
 class KillOnTheWayTrigger : public Trigger
 {
 public:

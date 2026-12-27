@@ -297,7 +297,7 @@ bool StandInPost(ChatHandler* handler, Scene const& scene, std::vector<uint32> c
 }
 
 // The stand-in's bid or buyout: what HandleAuctionPlaceBid does, without a session (the stand-in has no purse)
-bool StandInBid(ChatHandler* handler, Scene const& scene, std::vector<uint32> const& n, bool buyout)
+bool StandInBid(ChatHandler* handler, Scene const& scene, std::vector<uint32> const& n, bool buyout, bool unseen)
 {
     AuctionEntry* auction = Newest(scene.house, scene.item);
     if (!auction)
@@ -305,7 +305,7 @@ bool StandInBid(ChatHandler* handler, Scene const& scene, std::vector<uint32> co
     if (buyout && !auction->buyout)
         return Fail(handler, scene, "auction " + std::to_string(auction->Id) + " has no buyout");
     if (!buyout && n.empty())
-        return Fail(handler, scene, "usage: standin bid <bot> <item> <price>");
+        return Fail(handler, scene, "usage: standin bid <bot> <item> <price> [unseen]");
     uint32 const price = buyout ? auction->buyout : n[0];
     std::string const refusal = BidRefusal(auction, StandInBidder(), price);
     if (!refusal.empty())
@@ -315,6 +315,8 @@ bool StandInBid(ChatHandler* handler, Scene const& scene, std::vector<uint32> co
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     if (price < auction->buyout || !auction->buyout)
     {
+        if (unseen)
+            AuctionIndex::HoldBid(id);
         if (auction->bidder && auction->bidder != StandInBidder())
             sAuctionMgr->SendAuctionOutbiddedMail(auction, price, nullptr, trans);
         auction->bidder = StandInBidder();
@@ -730,7 +732,8 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     if (scene.verb == "standin post")
         return StandInPost(handler, scene, numbers);
     if (scene.verb == "standin bid" || scene.verb == "standin buyout")
-        return StandInBid(handler, scene, numbers, scene.verb == "standin buyout");
+        return StandInBid(handler, scene, numbers, scene.verb == "standin buyout",
+                          words.size() > 1 && words[1] == "unseen");
     if (scene.verb == "standin cancel")
         return StandInCancel(handler, scene);
     if (scene.verb == "check")

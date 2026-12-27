@@ -88,7 +88,13 @@ public:
     std::string const GetTargetName() override { return "self target"; }
     bool isUseful() override;
 };
-MELEE_ACTION(CastWhirlwindAction, "whirlwind");
+class CastWhirlwindAction : public CastMeleeSpellAction
+{
+public:
+    CastWhirlwindAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "whirlwind") {}
+
+    ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
+};
 MELEE_ACTION(CastPummelAction, "pummel");
 ENEMY_HEALER_ACTION(CastPummelOnEnemyHealerAction, "pummel");
 

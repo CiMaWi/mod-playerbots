@@ -8,6 +8,7 @@
 
 #include <array>
 
+#include "BotMotion.h"
 #include "DBCStores.h"
 #include "GameObject.h"
 #include "Item.h"
@@ -106,8 +107,8 @@ Result Cast(Player* bot, GameObject* go, Result result)
     result.state = State::Refused;
     if (!info || !botAI)
         return result;
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
     if (bot->IsMounted())
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
     if (!bot->IsStandState())

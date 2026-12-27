@@ -39,6 +39,9 @@ struct Goal
     float minutes{0.0f};  // travel and action
     float valuePerMinute{0.0f};
     std::string reason;
+    // An errand's or a bag trip's purpose; SetErrand sets it with its word, so the two cannot disagree
+    ErrandPurpose errand{ErrandPurpose::None};
+    bool vendorNear{false};  // full bags: the vendor is near
     float takes{0.0f};  // a gather circuit's or fishing trip's estimate (GatherNode): the row WR25a writes at its start
     float units{0.0f};  // dungeons WD5e-ii: a Dungeon goal's quests in takes, its worth in units (its request's row)
     float fightMinutes{0.0f};
@@ -60,6 +63,13 @@ struct Goal
     // Profession coverage WPC45b (WPC.44): the trip to the next place of the skill path's quest (AddCraftQuest): it
     // ranks after a profession session, before the next quest order
     bool craftQuest{false};
+
+    void SetErrand(ErrandPurpose purpose, bool nearVendor = false)
+    {
+        errand = purpose;
+        vendorNear = nearVendor;
+        reason = PurposeWord(purpose, nearVendor);
+    }
 };
 
 // A goal with the numbers that rank it
@@ -160,9 +170,15 @@ struct Dropped
     std::string reason;
 };
 
-// A plan's answer to one offer (groups and guilds WS12c): no reason when its Join option stands in the ranking (a take
-// when the plan follows it), else why the bot declines: OfferRefusal's, no_way, or what Add dropped it for (no_value:
-// no provider prices the kind)
+// A Join made for an assembly offer, not the way to the bot's own party
+inline bool IsOfferJoin(Option const& option)
+{
+    return option.kind == GoalKind::Join && (option.reason == OFFER_REASON || option.reason == FORCED_OFFER_REASON);
+}
+
+// A plan's answer to one offer (groups and guilds WS12c): no reason when its Join option stands in the ranking (the
+// plan's take once SettleOffers ran), else why the bot declines: OfferRefusal's, no_way, or what Add dropped it for
+// (no_value: no provider prices the kind)
 struct OfferAnswer
 {
     std::uint32_t asker{0};
@@ -206,6 +222,7 @@ struct Ranked
     // (GoalApply::OnFreshPlan)
     bool sickGoal{false};
     std::vector<OfferAnswer> offerAnswers;       // one per offer of the situation, in its order
+    std::optional<Option> take;                  // planner-7 PX2b: the offer's Join the plan takes (SettleOffers)
     std::optional<MeetingAnswer> meetingAnswer;  // none: nothing to decide now
     // Questing-4 QU37c: the best option of the bot's profession (Option::profession), kept beside the first RANK_KEEP,
     // and the bot's chance to take it as variation at a checkpoint (VariationChance); none: no draw
@@ -297,8 +314,9 @@ struct RoutePlan
     // and enders in the bot's safe area, so the route starts no fight and keeps to that area (the sick gate's facts)
     bool safeVisits{false};
     // Questing-3 QT34: what the tie decided of the first stop (NodeRoute::TieWord: 0 nothing, 1 work at hand, 2 yellow
-    // hand-ins, 3 the shorter walk), the `route` row's ref
+    // hand-ins, 3 the shorter walk, and on), the `route` row's ref
     std::uint8_t tie{0};
+    bool ownArea{false};  // NodeRoute::Plan::ownArea: the first stop is work in the bot's own area
     // NodeRoute::Plan::tieService and its yards: what a tie decided by a wanted need counted on
     std::optional<WorldTravel::WantedService> tieService;
     float tieServiceYards{0.0f};

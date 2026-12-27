@@ -7,6 +7,7 @@
 #include "BuyAction.h"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <optional>
 
@@ -29,8 +30,10 @@
 #include "PlannerService.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ProfessionConfig.h"
 #include "RandomPlayerbotMgr.h"
 #include "ScrollWorthRules.h"
+#include "SkillPathLive.h"
 #include "StatsWeightCalculator.h"
 #include "Upkeep.h"
 #include "UpkeepNeedRules.h"
@@ -301,8 +304,20 @@ bool BuyAction::Execute(Event event)
                     if (AI_VALUE2(uint32, "free money for", uint32(needMoneyFor)) < price)
                         break;
 
+                    uint32 const money = bot->GetMoney();
                     if (!BuyItem(tItems, vendorguid, proto, tItem))
                         break;
+
+                    // A material of the bot's skill path: the path is the list this buy follows (economy ED12)
+                    SkillPath::Path const* const path =
+                        usage == ITEM_USAGE_SKILL && honestBags ? Planner::KeptPath(botAI) : nullptr;
+                    if (path && SkillPath::MaterialOf(*path, proto->ItemId))
+                        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
+                                           Professions::ChoiceWord(Professions::Choice::Reagent),
+                                           Professions::ReasonWord(Professions::Reason::UseSoon),
+                                           static_cast<float>(money > bot->GetMoney() ? money - bot->GetMoney() : 0),
+                                           {{"units", static_cast<float>(std::max<uint32>(proto->BuyCount, 1))}},
+                                           proto->ItemId);
 
                     // Store the best item score per InventoryType
                     bestPurchasedItemScore[invType] = newScore;
@@ -456,14 +471,16 @@ void BuyAction::BuyUpgradesByWorth(Creature* vendor, ObjectGuid vendorguid, Vend
         return;
 
     std::optional<EnchantPieces::ScrollReader> reader;
-    std::vector<GearWorth::Offer> offers;
-    std::vector<ItemTemplate const*> protos;
-    std::vector<VendorItem const*> chosenItems;
+    // The worn pieces' offers and the stored PvP set's (VL22), each with what it buys
+    struct Offers
+    {
+        std::vector<GearWorth::Offer> list;
+        std::vector<ItemTemplate const*> protos;
+        std::vector<VendorItem const*> items;
+    };
     while (true)
     {
-        offers.clear();
-        protos.clear();
-        chosenItems.clear();
+        std::array<Offers, 2> offers;
         for (VendorItem const* vendorItem : tItems->m_items)
         {
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(vendorItem->item);
@@ -473,29 +490,31 @@ void BuyAction::BuyUpgradesByWorth(Creature* vendor, ObjectGuid vendorguid, Vend
                 bot->CanUseItem(proto) != EQUIP_ERR_OK || !CanAfford(vendorItem, proto, vendor, true))
                 continue;
 
+            if (!visit.kept)
+                visit.kept = KeptForNeeds(botAI);
             if (!reader)
-                reader.emplace(botAI);
-            EnchantPieces::ScrollReader::Target const target = reader->UpgradeOf(proto);
-            if (!target.worth)
-                continue;
-            offers.push_back(ScrollWorth::OfferOf(proto->ItemId, target.slot, target.worth,
-                                                  GoldCharged(vendorItem, proto, vendor), reader->Weight()));
-            protos.push_back(proto);
-            chosenItems.push_back(vendorItem);
+                reader.emplace(botAI, AuctionRules::Spendable(bot->GetMoney(), *visit.kept, 0));
+            for (EnchantPieces::ScrollReader::Target const& target : reader->UpgradesOf(proto))
+            {
+                Offers& body = offers[target.stored ? 1 : 0];
+                body.list.push_back(ScrollWorth::OfferOf(proto->ItemId, target.slot, target.worth,
+                                                         GoldCharged(vendorItem, proto, vendor), reader->Weight(),
+                                                         target.bound));
+                body.protos.push_back(proto);
+                body.items.push_back(vendorItem);
+            }
         }
-        if (offers.empty())
+        if (offers[0].list.empty() && offers[1].list.empty())
             return;
-
-        if (!visit.kept)
-            visit.kept = KeptForNeeds(botAI);
 
         uint64 const spendable = AuctionRules::Spendable(bot->GetMoney(), *visit.kept, 0);
-        std::size_t const best = GearWorth::BestBuy(offers, 0, spendable);
-        if (best == GearWorth::NO_OFFER)
+        ScrollWorth::Ordered const best = ScrollWorth::PickInOrder(offers[0].list, offers[1].list, spendable);
+        if (best.offer == GearWorth::NO_OFFER)
             return;
 
-        GearWorth::Offer const& offer = offers[best];
-        if (!BuyItem(tItems, vendorguid, protos[best], chosenItems[best]))
+        Offers const& body = offers[best.stored ? 1 : 0];
+        GearWorth::Offer const& offer = body.list[best.offer];
+        if (!BuyItem(tItems, vendorguid, body.protos[best.offer], body.items[best.offer]))
         {
             visit.failed.push_back(offer.item);
             continue;

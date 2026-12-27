@@ -17,6 +17,7 @@
 #include "PictureRules.h"
 #include "PlaceRules.h"
 #include "TakeRules.h"
+#include "WorthRules.h"
 
 // The pick and its wait; part of AwarenessRules.h
 namespace AwarenessRules
@@ -46,6 +47,7 @@ enum class PickAct : std::uint8_t
     Take,     // the candidate `index`
     Wait,     // at the clear point x y z
     Crowded,  // none takeable otherwise: the caller ends its status or takes another objective
+    Ask,      // AV8: a candidate not answered yet could be quicker: nothing is taken and nothing counts as left
     Count
 };
 
@@ -59,6 +61,8 @@ constexpr char const* Word(PickAct act)
             return "wait";
         case PickAct::Crowded:
             return "crowded";
+        case PickAct::Ask:
+            return "ask";
         default:
             return "?";
     }
@@ -74,6 +78,7 @@ struct WaitClock
     std::int64_t since = 0;  // seconds
     float x = 0.0f;          // where the wait began
     float y = 0.0f;
+    float z = 0.0f;
 };
 
 enum class ClockEvent : std::uint8_t
@@ -113,6 +118,7 @@ struct PickAnswer
 {
     PickAct act = PickAct::Crowded;
     std::int16_t index = -1;  // the candidate taken
+    std::int16_t ask = -1;    // Ask: the candidate to call for, the one that could be quickest
     float x = 0.0f;           // the wait's point
     float y = 0.0f;
     float z = 0.0f;
@@ -132,11 +138,13 @@ struct WaitStep
     WaitClock clock;
 };
 
-// `wait` when the clock (after ClockAt) is under its bound and `clearPoint(x, y)` finds a clear point within RISE_YARDS
-// of where the wait began (the bot's place at the first wait); the clock is set at the first wait. Else `crowded`, the
-// clock as it was
+// `wait` when the clock (after ClockAt) is under its bound and `clearPoint(x, y, z)` finds a clear point within
+// RISE_YARDS of where the wait began (the bot's place at the first wait); the clock is set at the first wait. A search
+// out of tests with a clear point not tested yet waits where the bot stands and looks again. Else `crowded`, the clock
+// as it was
 template <typename ClearPoint>
-WaitStep WaitAnswer(WaitClock const& clock, std::int64_t now, float selfX, float selfY, ClearPoint&& clearPoint)
+WaitStep WaitAnswer(WaitClock const& clock, std::int64_t now, float selfX, float selfY, float selfZ,
+                    ClearPoint&& clearPoint)
 {
     WaitStep step;
     step.clock = ClockAt(clock, selfX, selfY);
@@ -144,15 +152,17 @@ WaitStep WaitAnswer(WaitClock const& clock, std::int64_t now, float selfX, float
         return step;
     float const centreX = step.clock.set ? step.clock.x : selfX;
     float const centreY = step.clock.set ? step.clock.y : selfY;
-    SafePoint const point = clearPoint(centreX, centreY);
-    if (!point.found || !point.clear || PlanarDistance(centreX, centreY, point.x, point.y) > RISE_YARDS)
+    float const centreZ = step.clock.set ? step.clock.z : selfZ;
+    SafePoint const point = clearPoint(centreX, centreY, centreZ);
+    bool const untested = !point.found && point.outOfTests && point.untestedClear;
+    if (!untested && (!point.found || !point.clear || PlanarDistance(centreX, centreY, point.x, point.y) > RISE_YARDS))
         return step;
     step.wait = true;
-    step.x = point.x;
-    step.y = point.y;
-    step.z = point.z;
+    step.x = untested ? selfX : point.x;
+    step.y = untested ? selfY : point.y;
+    step.z = untested ? selfZ : point.z;
     if (!step.clock.set)
-        step.clock = WaitClock{true, now, centreX, centreY};
+        step.clock = WaitClock{true, now, centreX, centreY, centreZ};
     return step;
 }
 
@@ -201,7 +211,7 @@ constexpr bool LeftInLatestLook(std::uint32_t arrivedAt, std::uint32_t lastLeft,
 // wait), else the clock as it is; `left` true is WaitAnswer's `wait` or `crowded`
 template <typename ClearPoint>
 HoldStep HoldAnswer(bool left, bool waiting, WaitClock const& clock, std::int64_t now, float selfX, float selfY,
-                    ClearPoint&& clearPoint)
+                    float selfZ, ClearPoint&& clearPoint)
 {
     HoldStep hold;
     if (!left)
@@ -209,7 +219,7 @@ HoldStep HoldAnswer(bool left, bool waiting, WaitClock const& clock, std::int64_
         hold.clock = waiting ? ClockAfter(clock, ClockEvent::NoneLeft) : clock;
         return hold;
     }
-    WaitStep const step = WaitAnswer(clock, now, selfX, selfY, clearPoint);
+    WaitStep const step = WaitAnswer(clock, now, selfX, selfY, selfZ, clearPoint);
     hold.act = step.wait ? HoldAct::Wait : HoldAct::Crowded;
     hold.x = step.x;
     hold.y = step.y;
@@ -270,48 +280,123 @@ constexpr bool EndRowDue(WaitClock const& old, WaitClock const& next, std::uint3
 // pulls no later trip or lone quest back; its clock runs on for whoever answers next
 constexpr bool GrindWalks(bool waiting, std::uint32_t owner) { return waiting && owner == GRIND_WAIT; }
 
-// The pick (§3.9 part 4): each of the first PICK_CANDIDATES candidates judged by `target` (careful as the caller sets
-// it). `take`: of the best class (lowest tier) that holds a takeable candidate, the one whose fight is smallest, ties
-// in the caller's order; the clock clears. Else `wait` when the clock (after ClockAt) is under its bound and
-// `clearPoint(x, y)` (Awareness: FindSafePoint around where the wait began, the bot's place at the first wait) finds a
-// clear point within RISE_YARDS of it; the clock is set at the first wait. Else `crowded`, the clock as it was
+// AV8: what a candidate's fight costs in time (FightPriceOf): the bot's seconds for one fight, and the share of its
+// health it gets back a second
+struct PickCosts
+{
+    float fightSeconds = 0.0f;
+    float pace = MEAL_PACE_LEAST;
+};
+
+// A stand point lies at most 25 yd from its target's home, and the target a few yards off it
+constexpr float PICK_STAND_YARDS = 30.0f;
+
+// AV8: the seconds until the candidate in `slot` is dead and the health is back: the way, the fight, the meal. A
+// planned pull goes to its notice or shot point and back to its stand point, where the fight is judged; one too far off
+// for the points is priced as the target alone. A candidate not answered (`asks`) gets the least its pull could take
+inline float PickSeconds(Picture const& picture, std::int16_t slot, TargetAnswer const& answer, PickCosts const& costs)
+{
+    Seen const& unit = picture.units[slot];
+    Self const& self = picture.self;
+    auto const yards = [](float ax, float ay, float az, float bx, float by, float bz)
+    { return std::sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay) + (bz - az) * (bz - az)); };
+    float way = yards(self.x, self.y, self.z, unit.x, unit.y, unit.z);
+    float healthLost = answer.healthLost;
+    if (answer.asks || answer.pull)
+    {
+        double const full = StrengthWholeAt(picture, THE_BOT);
+        double const share = full > 0.0 ? StrengthAt(picture, slot) / full : 1.0;
+        healthLost = static_cast<float>(std::min(1.0, share * share));
+    }
+    if (answer.asks)
+        way = std::max(0.0f, way - PICK_STAND_YARDS);
+    else if (answer.pull && answer.planned)
+    {
+        PullPoints const& points = answer.points;
+        way = yards(self.x, self.y, self.z, points.openX, points.openY, points.openZ) +
+              yards(points.openX, points.openY, points.openZ, points.standX, points.standY, points.standZ);
+        healthLost = points.healthLost;
+    }
+    float const seconds = self.speed > 0.0f ? way / self.speed : 0.0f;
+    return seconds + FightPriceOf(costs.fightSeconds * answer.raise, healthLost, costs.pace);
+}
+
+// The pick's choice over judged candidates (`answer.answers`, `answer.judged` of them): among those the bot can take,
+// by itself or by a pull, of the best class (lowest tier) the one that takes the least time, ties in the caller's
+// order; the clock clears. AV8: but `ask` while a candidate not answered yet could come before it. Else `wait` when the
+// clock (after ClockAt) is under its bound and `clearPoint(x, y, z)` (Awareness: FindSafePoint around where the wait
+// began, the bot's place at the first wait) finds a clear point within RISE_YARDS of it, or has a clear one left to
+// test (WaitAnswer); the clock is set at the first wait. Else `crowded`, the clock as it was
 template <typename ClearPoint>
+void ChoosePick(Picture const& picture, PickCandidate const* candidates, std::int64_t now, ClearPoint&& clearPoint,
+                PickCosts const& costs, PickAnswer& answer)
+{
+    answer.index = answer.ask = -1;
+    float takes = 0.0f;
+    float asked = 0.0f;
+    for (std::int16_t i = 0; i < answer.judged; ++i)
+    {
+        TargetAnswer const& judged = answer.answers[i];
+        if (!judged.take && !judged.pull && !judged.asks)
+            continue;
+        float const seconds = PickSeconds(picture, candidates[i].slot, judged, costs);
+        std::int16_t& best = judged.asks ? answer.ask : answer.index;
+        float& least = judged.asks ? asked : takes;
+        if (best < 0 || candidates[i].tier < candidates[best].tier ||
+            (candidates[i].tier == candidates[best].tier && seconds < least))
+        {
+            best = i;
+            least = seconds;
+        }
+    }
+    if (answer.ask >= 0 && (answer.index < 0 || candidates[answer.ask].tier < candidates[answer.index].tier ||
+                            (candidates[answer.ask].tier == candidates[answer.index].tier && asked < takes)))
+    {
+        answer.act = PickAct::Ask;
+        answer.index = -1;
+        return;
+    }
+    answer.ask = -1;
+    if (answer.index >= 0)
+    {
+        answer.act = PickAct::Take;
+        answer.clock = ClockAfter(answer.clock, ClockEvent::Take);
+        return;
+    }
+    // The wait's tail (WaitAnswer; ClockAt again changes nothing)
+    WaitStep const step = WaitAnswer(answer.clock, now, picture.self.x, picture.self.y, picture.self.z, clearPoint);
+    answer.act = step.wait ? PickAct::Wait : PickAct::Crowded;
+    answer.x = step.x;
+    answer.y = step.y;
+    answer.z = step.z;
+    answer.clock = step.clock;
+}
+
+// What the module knows of no pull
+struct NoPulls
+{
+    void operator()(std::size_t, TargetAnswer&) const {}
+};
+
+// The pick (§3.9 part 4): each of the first PICK_CANDIDATES candidates judged by `target` (careful as the caller sets
+// it), `pulls(i, answer)` adding what is known of a pull of one it leaves, then ChoosePick
+template <typename ClearPoint, typename Pulls = NoPulls>
 PickAnswer PickTarget(Picture const& picture, PickCandidate const* candidates, std::size_t count, bool careful,
-                      WaitClock const& clock, std::int64_t now, ClearPoint&& clearPoint)
+                      WaitClock const& clock, std::int64_t now, ClearPoint&& clearPoint, PickCosts const& costs = {},
+                      Pulls&& pulls = {})
 {
     PickAnswer answer;
     answer.clock = ClockAt(clock, picture.self.x, picture.self.y);
     count = std::min(count, PICK_CANDIDATES);
     for (std::size_t i = 0; i < count; ++i)
     {
-        TargetAnswer const& judged = answer.answers[i] =
+        TargetAnswer& judged = answer.answers[i] =
             JudgeTarget(picture, THE_BOT, candidates[i].slot, candidates[i].joins, careful, candidates[i].endBlind);
         ++answer.judged;
-        if (!judged.take)
-            continue;
-        if (answer.index < 0)
-        {
-            answer.index = static_cast<std::int16_t>(i);
-            continue;
-        }
-        PickCandidate const& best = candidates[answer.index];
-        TargetAnswer const& bestAnswer = answer.answers[answer.index];
-        if (candidates[i].tier < best.tier || (candidates[i].tier == best.tier && judged.weight < bestAnswer.weight))
-            answer.index = static_cast<std::int16_t>(i);
+        if (!judged.take && judged.reason == TargetReason::Many)
+            pulls(i, judged);
     }
-    if (answer.index >= 0)
-    {
-        answer.act = PickAct::Take;
-        answer.clock = ClockAfter(answer.clock, ClockEvent::Take);
-        return answer;
-    }
-    // The wait's tail (WaitAnswer; ClockAt again changes nothing)
-    WaitStep const step = WaitAnswer(answer.clock, now, picture.self.x, picture.self.y, clearPoint);
-    answer.act = step.wait ? PickAct::Wait : PickAct::Crowded;
-    answer.x = step.x;
-    answer.y = step.y;
-    answer.z = step.z;
-    answer.clock = step.clock;
+    ChoosePick(picture, candidates, now, clearPoint, costs, answer);
     return answer;
 }
 }  // namespace AwarenessRules

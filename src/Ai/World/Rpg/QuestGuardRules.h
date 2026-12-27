@@ -28,7 +28,7 @@ constexpr std::uint32_t LONGEST_MS = 1500000;  // the longest walk takes about 2
 // What the bot sees of the scene. `moving`: the giver walks, fights or stands elsewhere than a look ago
 struct Seen
 {
-    bool open{true};     // the quest is in the log, neither ready nor failed
+    bool open{true};     // the quest is in the log, and its event or a kill is still to come
     bool present{true};  // the giver is in the world and alive
     float yards{0.0f};
     bool moving{false};
@@ -47,7 +47,7 @@ struct Run
 
 enum class Act : std::uint8_t
 {
-    Done,     // the quest is ready, failed or gone
+    Done,     // the quest is ready, failed or gone, or the scene gave it all it can
     Lost,     // the scene is over without the quest
     Await,    // the giver is out of sight: stand
     Defend,   // fight its attacker
@@ -84,6 +84,34 @@ inline Act Verdict(Run& run, Seen const& seen, std::uint32_t now)
     if (seen.yards > FAR_YARDS)
         return Act::CloseUp;
     return run.led && !seen.moving ? Act::Rouse : Act::Stay;
+}
+
+// A loot beside the scene (planner PQ18). `yards`: the bot to the giver; `lootYards`: the giver to the loot
+struct LootSeen
+{
+    bool object{false};  // a chest, a vein or a herb, no corpse
+    bool present{true};  // the giver is in the world and alive
+    bool attacked{false};
+    float yards{0.0f};
+    float lootYards{0.0f};
+};
+
+// While a scene runs the bot loots corpses only, and those only beside a giver nothing attacks. The loot's own distance
+// counts too: the bot does not go and come between a far corpse and the giver
+inline bool MayLoot(LootSeen const& seen)
+{
+    return !seen.object && seen.present && !seen.attacked && seen.yards <= FAR_YARDS && seen.lootYards <= FAR_YARDS;
+}
+
+// The word of a scene that is not open any more: `played`, its part done and the rest of the quest not. `died`: the
+// quest failed and its giver lies dead
+inline char const* EndWord(bool ready, bool open, bool died)
+{
+    if (ready)
+        return "ready";
+    if (open)
+        return "played";
+    return died ? "died" : "failed";
 }
 }  // namespace Planner::QuestGuard
 

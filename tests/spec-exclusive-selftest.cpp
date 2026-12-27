@@ -768,11 +768,11 @@ void Tables()
 
     auto const size = [&](spec::TableView const& table, std::string_view action)
     { return Model(table, none).FamilySizeOf(action); };
-    Check(size(paladin::RetributionTable.View(), "seal of wisdom") == 6 &&
+    Check(size(paladin::RetributionTable.View(), "seal of wisdom") == 7 &&
               size(paladin::OffhealTable.View(), "seal of command") == 6 &&
               size(paladin::ProtectionTable.View(), "seal of vengeance") == 5 &&
               size(paladin::HolyTable.View(), "seal of righteousness") == 5,
-          "families: the seal families hold 6, 6, 5 and 5 rows (ret, offheal, prot, holy)");
+          "families: the seal families hold 7, 6, 5 and 5 rows (ret, offheal, prot, holy)");
     Check(size(paladin::RetributionTable.View(), "devotion aura") == 8,
           "families: the aura family holds its eight rows without Instead");
     Check(size(hunter::BeastMasteryTable.View(), "aspect of the viper") == 8 &&

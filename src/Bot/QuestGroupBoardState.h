@@ -121,6 +121,10 @@ struct QuestGroupBoard::Published
     // Set at the publish: the newest of the group's events (Entry::events), so a member that took no plan of a wait, of
     // its move or of a stop's end still writes each once
     uint32 events = 0;
+    // Set at the publish (CN.70): the number of the group's stop this plan leads to, the count of its stops over and
+    // turned from (Entry::stopTurns) before that one plus one. A new roster goes on counting, so its members keep their
+    // orders
+    uint32 stopNumber = 0;
     // WS17c: whether a present member, and an away one, has own work at its first stop (the hold's facts), the clocks
     // its job read
     bool presentWork = false;
@@ -132,6 +136,8 @@ struct QuestGroupBoard::Published
     // WS13c: the members whose break its job reviewed (bit i: roster[i]), each one's figures as the one rule counts
     // them (shared, alone, margin) in roster order, and the one of them that leaves by the rule (-1: none)
     uint32 reviewed = 0;
+    // GC21: the members its job weighed (figures and margin): those reviewed and those a person's ask wanted priced
+    uint32 weighed = 0;
     std::vector<Planner::QuestGroupRules::Member> figures;
     std::vector<float> margins;
     int leaver = -1;
@@ -155,11 +161,17 @@ struct QuestGroupBoard::State
         uint32 heldNode = 0;      // that plan's first stop
         uint32 heldMs = 0;        // when it took it (getMSTime, never 0; `qgroup check stop=mine`)
         bool shareAsked = false;  // ShareWaiting asked its plan for a newer share; the next Write clears it
+        // GC21 (GC.15): its figures with a newcomer in, kept from the last job that weighed it until the roster
+        // changes; a person's ask wants them (`priceAsked`), and the job that carries it (`pricing`, its id)
+        std::optional<Planner::QuestGroupRules::Member> price;
+        bool priceAsked = false;
+        uint64 pricing = 0;
         // WS13b: `away` by the board's view, `awaySince` (getMSTime, 0: present; WS13c's leave reads it) and whether
         // a wait for it ended (`waitedOut`: the plan moved on, left out of the jobs until it is back): AwayMarks
         // The plan its newest job read: whether it held a share of it, whether the member was away in it and the
         // group's events then (Published::events); the event it wrote its rows up to
         bool shared = false;
+        uint32 askedStop = 0;  // that share's stop number (Published::stopNumber)
         bool askedAway = false;
         uint32 askedEvents = 0;
         uint32 heldEvents = 0;
@@ -249,7 +261,7 @@ struct QuestGroupBoard::State
         std::vector<uint64> roster;
         std::unordered_map<uint64, Member> members;
         uint64 inputSeq = 0;  // the newest inputs' count (writes that only fetch a share do not count)
-        uint64 inFlight = 0;  // the job out (its id), 0: none
+        Planner::QuestGroupRules::PlanTurn turn;  // the job out; a plan wanted (GC21)
         uint32 versions = 0;
         uint32 jobs = 0;
         uint32 dropped = 0;        // answers for an older roster, not published
@@ -264,6 +276,9 @@ struct QuestGroupBoard::State
         // Groups and guilds WS17c (WS.48): the group's held stop; the count of stops over and the last one's node
         HeldStop stop;
         uint32 stopEnds = 0;
+        // CN.71: the stops a plan of a lesson visit led to and a later plan did not, before any was held
+        // (QuestGroupRules::Hold::Change::turned): an order given for one is not the next stop's
+        uint32 stopTurns = 0;
         uint32 endNode = 0;
         uint32 gaveWay = 0;  // the plans that moved the held stop off the front with own work there (never reset)
         uint32 endMs = 0;    // when the last stop ended (getMSTime, never 0)
@@ -278,6 +293,18 @@ struct QuestGroupBoard::State
         uint32 asker = 0;
         bool ending = false;
         bool deathNoted = false;  // MD4a: a death made the plan old and no member wrote since (ShareWaiting)
+
+        // Every member has written or is away (one that went away before its first write is left out of the plan):
+        // the job may go out
+        bool Complete() const
+        {
+            return std::all_of(roster.begin(), roster.end(),
+                               [this](uint64 guid)
+                               {
+                                   auto const it = members.find(guid);
+                                   return it != members.end() && (it->second.inputs.snapshot || it->second.away);
+                               });
+        }
 
         // Groups-2 GR26b: the map of the group's stop; none before its first plan
         std::optional<uint32> StopMap() const

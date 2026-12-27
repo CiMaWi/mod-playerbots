@@ -30,6 +30,18 @@ bool HandOfFreedomOnPartyTrigger::IsActive()
     return !ai::paladin::HasAnyPaladinHandFromCaster(target, bot) && botAI->IsMovementImpaired(target);
 }
 
+ExorcismByHandTrigger::ExorcismByHandTrigger(PlayerbotAI* botAI)
+    : OutOfRangeTrigger(botAI, "exorcism by hand", sPlayerbotAIConfig.MeleeDistance)
+{
+}
+
+bool ExorcismByHandTrigger::IsActive()
+{
+    // both ranks of The Art of War
+    uint8 const spec = bot->GetActiveSpec();
+    return (!bot->HasTalent(53486, spec) && !bot->HasTalent(53488, spec)) || OutOfRangeTrigger::IsActive();
+}
+
 bool NotSensingUndeadTrigger::IsActive()
 {
     return !botAI->HasAura("sense undead", bot);

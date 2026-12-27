@@ -17,6 +17,7 @@
 #include "Playerbots.h"
 #include "ReachRule.h"
 #include "SurvivalPick.h"
+#include "Thrift.h"
 #include "WardRules.h"
 
 namespace
@@ -78,5 +79,6 @@ Unit* WardValue::Calculate()
 bool WardBareTrigger::IsActive()
 {
     Battleground const* const bg = bot->GetBattleground();
-    return bg && (bg->isArena() || bg->GetStatus() == STATUS_WAIT_JOIN) && bot->GetGroup() && BuffTrigger::IsActive();
+    return bg && (bg->isArena() || bg->GetStatus() == STATUS_WAIT_JOIN) && bot->GetGroup() &&
+           !(dear && ThriftRules::Spares(Thrift::Of(bot))) && BuffTrigger::IsActive();
 }

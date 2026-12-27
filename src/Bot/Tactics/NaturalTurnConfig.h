@@ -18,16 +18,7 @@
 // PlayerbotAIConfig.h user.
 struct TurnConfig
 {
-    bool Enable = false;
-    // The contexts it acts in (Arena,Battleground,World); out of PvP only with OutsidePvpInSight. ContextsText is the
-    // key's text, Contexts its mask
-    std::string ContextsText = "Arena,Battleground,World";
-    uint8 Contexts =
-        static_cast<uint8>(TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground) |
-                           TacticContextBit(TacticContext::OpenWorldPvp));
-    bool OutsidePvpInSight = false;  // 1: also out of PvP, for bots in a real player's sight
-    uint32 InSightYards = 60;        // that sight
-    uint32 InSightCacheMs = 1000;    // how long the sight answer is kept
+    bool Enable = true;
     // A minimum-jerk flick: the time for 180 degrees by skill, at least MinMs
     uint32 MsFor180AtSkill1 = 450;
     uint32 MsFor180AtSkill99 = 90;

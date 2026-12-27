@@ -82,7 +82,11 @@ enum class TurnSnapSite : uint8
     UseObject,    // a chest, door or flag it opens
     UseItem,      // an item used on a unit
     Emote,        // an emote answered
-    Guard         // the side a hidden enemy may come from
+    Guard,        // the side a hidden enemy may come from
+    Talk,         // the one it speaks, trades or repairs with
+    Arrive,       // the object its walk ended at
+    Fish,         // the water, before a fishing cast
+    Tame          // the beast, before the taming cast
 };
 
 inline char const* TurnSnapSiteName(TurnSnapSite site)
@@ -111,6 +115,14 @@ inline char const* TurnSnapSiteName(TurnSnapSite site)
             return "emote";
         case TurnSnapSite::Guard:
             return "guard";
+        case TurnSnapSite::Talk:
+            return "talk";
+        case TurnSnapSite::Arrive:
+            return "arrive";
+        case TurnSnapSite::Fish:
+            return "fish";
+        case TurnSnapSite::Tame:
+            return "tame";
         default:
             return "other";
     }
@@ -126,7 +138,7 @@ enum class TurnWay : uint8
     Instant,
 };
 
-// controlled: stunned, feared or confused; airborne: a jump or a charge carries the bot; here: NaturalFacingHere
+// controlled: stunned, feared or confused; airborne: a jump or a charge carries the bot; here: Natural.Facing.Enable
 struct TurnFacts
 {
     bool Controlled = false;
@@ -427,11 +439,9 @@ struct TurnBotState
     bool Written = false;
     float SentRad = 0.0f;  // the orientation the clients saw last
     uint32 SentMs = 0;
-    bool FinalPending = false;    // a leg's end not yet sent (the packet rate held it back)
-    uint32 CastWaitSinceMs = 0;   // a cast waits for the arc since (0: none)
-    uint64 CastWaitTarget = 0;    // ... at this target (raw guid)
-    uint32 InSightCheckedMs = 0;  // OutsidePvpInSight's cached answer
-    bool InSight = false;
+    bool FinalPending = false;   // a leg's end not yet sent (the packet rate held it back)
+    uint32 CastWaitSinceMs = 0;  // a cast waits for the arc since (0: none)
+    uint64 CastWaitTarget = 0;   // ... at this target (raw guid)
     // What the bot did (tactics show)
     uint32 Turns = 0;
     uint32 KeyboardTurns = 0;
@@ -448,6 +458,7 @@ struct TurnBotState
 
     bool Active() const { return Phase != TurnPhase::Idle || FinalPending; }
     bool Turning() const { return Phase == TurnPhase::Flick || Phase == TurnPhase::Correction; }
+    bool TurningTo(uint64 targetGuid) const { return Turning() && TargetGuid == targetGuid; }
 
     // A cast waits for the arc at this target: starts the span, or starts it again when the old one is another
     // target's or too old to be this cast's (the bot gave the cast up)
@@ -1035,6 +1046,34 @@ void RunTurnChecks(Check&& check)
         check(first && waits && otherTurns && ready && farOff && stale && facing && cleared,
               "a direction turn waits for its flick, then the cast goes; another, far-off or stale turn turns anew");
     }
+    // The checks "set facing" takes for a half turn at skill 1 (one check every 100 ms, the stepper every 20 ms): the
+    // first only, for the turn goes on by itself
+    {
+        TurnBotState state;
+        state.Params = p1;
+        state.Params.KeyboardPct = 0;
+        float orientation = TURN_PI;
+        uint32 taken = 0;
+        uint32 skipped = 0;
+        for (uint32 nowMs = 1000; nowMs <= 3000; nowMs += 20)
+        {
+            TurnStepOut const out = StepTurn(state, nowMs, orientation, true, 0.0f);
+            if (out.Write)
+                orientation = out.Orientation;
+            if (nowMs % 100 != 0 || std::fabs(TurnDelta(orientation, 0.0f)) <= TURN_PI / 4.0f)
+                continue;
+            if (state.TurningTo(5))
+            {
+                ++skipped;
+                continue;
+            }
+            ++taken;
+            state.Begin(PlanTurn(state.Params, orientation, 0.0f, nowMs, TurnHash(1, nowMs, state.Turns)), 5, nowMs);
+        }
+        bool const otherTarget = state.TurningTo(6);
+        check(taken == 1 && skipped >= 1 && !otherTarget && !state.TurningTo(5),
+              "a turn under way to the target takes one check of set facing, not one after the other");
+    }
     // Blink back against "set facing" (the AI's checks every 100 ms, the stepper every 20 ms, the target 5 at 0
     // degrees, the bot facing it): "set facing" (relevance 37 over blink back's 35) turns to the target while it is
     // outside +-45 degrees, unless a direction turn holds (hold); else blink back's direction turn (the back to the
@@ -1123,11 +1162,7 @@ void RunTurnChecks(Check&& check)
     RunTurnDoorChecks(check);
 }
 
-// The game side (NaturalTurn.cpp): whether the bot turns naturally now (the option, the Natural tactic here, a PvP
-// context of Natural.Facing.Contexts, or out of PvP and out of instances in a real player's sight with
-// OutsidePvpInSight, cached for InSightCacheMs). The bot's own update, or the world thread while the maps wait.
 class PlayerbotAI;
-bool NaturalFacingHere(PlayerbotAI* botAI, uint32 nowMs);
 
 // The door for a leap (PlayerbotAI::Face with the target's bearing plus offsetRad), as the class actions call it: true
 // when the cast may go now, false while the natural turn runs (the caller waits)
@@ -1137,5 +1172,8 @@ bool NaturalTurnForCast(PlayerbotAI* botAI, Unit* target, float offsetRad);
 // Whether a direction turn holds the bot's facing now (TurnDirectionHolds; false while Natural.Facing.Enable is 0):
 // "set facing" is no use then
 bool NaturalDirectionTurnHolds(PlayerbotAI* botAI);
+// Whether a natural turn to this target is under way: "set facing" is no use then either. It would take every check
+// until the flick ends, and the actions below it that need no facing would wait
+bool NaturalTurnRunsTo(PlayerbotAI* botAI, Unit const* target);
 
 #endif

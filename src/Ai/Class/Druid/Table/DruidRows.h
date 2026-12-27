@@ -79,6 +79,10 @@ inline constexpr auto BearReshiftRows =
                    .When(spec::PowerBelow(RESHIFT_POWER_BELOW)));
 inline constexpr auto MoonkinReshiftRow = spec::Rows(Reshift("reshift moonkin form"));
 
+// Move, at its head: a neighbour of the target is held before the fight begins (awareness-5 AX7d2, AX7d3)
+inline constexpr auto HoldFirstRows =
+    spec::Rows(spec::ReachHold(), spec::HoldFirst("hibernate on cc"), spec::HoldFirst("entangling roots on cc"));
+
 // Rotation, at its head, the hold: Cyclone, Hibernate, Entangling Roots on the hold's target
 inline constexpr auto CcRows = spec::Rows(spec::Control("cyclone on cc"), spec::Control("hibernate on cc"),
                                           spec::Control("entangling roots on cc"));
@@ -95,6 +99,11 @@ inline constexpr auto GraspRow =
     spec::Rows(spec::Renewal("nature's grasp", Subject::Self).When(spec::Trigger("being attacked")));
 
 // Rebirth on a party member dead in combat (Balance, Restoration, Cat)
+// KE5a (KE.13): one Innervate row for the three druid tables; the receiver rule picks a healer low on mana, else the
+// druid below the medium mana line
+inline constexpr auto InnervateRow =
+    spec::Rows(spec::Cooldown("innervate", spec::CooldownUse::Recover).When(spec::Trigger("innervate due")));
+
 inline constexpr auto RebirthRow =
     spec::Rows(spec::Cooldown("rebirth", spec::CooldownUse::Revive).When(spec::Trigger("combat party member dead")));
 

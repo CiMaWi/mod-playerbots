@@ -29,6 +29,19 @@
 // CalculateAuctionOutBid; GPL v2) in the core's operation order and binary32 arithmetic.
 namespace AuctionRules
 {
+// ---- refusals ----
+// The core's answers to a bid under the next one (AuctionHouseMgr.h, checked in AuctionVisit.cpp)
+constexpr std::uint32_t ERROR_HIGHER_BID = 5;
+constexpr std::uint32_t ERROR_BID_INCREMENT = 7;
+
+// Why the core did not take a purchase, for the errors with no reason of their own (ED10b)
+inline AuctionWords::Reason UnnamedRefusalOf(std::uint32_t error, bool purseShort)
+{
+    if (error == ERROR_HIGHER_BID || error == ERROR_BID_INCREMENT)
+        return AuctionWords::Reason::Outbid;
+    return purseShort ? AuctionWords::Reason::Purse : AuctionWords::Reason::Unanswered;
+}
+
 // ---- fees ----
 // The houses as the core stores them (AuctionHouseId)
 constexpr std::uint8_t HOUSE_ALLIANCE = 2;
@@ -246,9 +259,6 @@ struct AskInput
     bool madeForSale{false};
     std::uint64_t paidEach{0};     // a unit of a lot made for sale: the materials its crafter paid (EC52); 0 else
     std::uint32_t listedSteps{0};  // the unsold steps at the bot's latest listing of the item (EC52)
-    // Economy EC53 (EC.21): what the buyers left without the item would have paid a unit, while no offer answers their
-    // asks (Market::OpenAsksEach); 0 none. Only the market simulation sets it
-    std::uint64_t askedEach{0};
     double beliefFactor{1.0};
 };
 
@@ -334,17 +344,11 @@ inline bool ListsAtFloor(AskInput const& in, std::uint64_t belief, bool standing
     return in.disenchantWorth > belief && !in.expiredSteps;
 }
 
-// The lot at what the asks left unbought offered (EC53): a unit's limit times the units, never rounded below it
-inline std::uint64_t AskedAsk(AskInput const& in)
-{
-    return in.askedEach >= MAX_LOT_PRICE ? MAX_LOT_PRICE : std::min(in.askedEach * Units(in.count), MAX_LOT_PRICE);
-}
-
-// The seller's own belief of the lot's price, without the asks (AH10): the base, a crafter's cost to make standing in
-// for the house's price of a product nobody sold (AH.17), an expiry lowering it by a step (UnsoldStep), times the bot's
-// draw (R11: on the belief, never on a floor). No step up after a quick sale: a lot behind few others sells early in
-// its listing in any market that clears, so it is no sign of a shortage; the ask rises on an empty shelf (TopAsk)
-inline std::uint64_t OwnBelief(AskInput const& in, AuctionConfig const& config)
+// The seller's belief of the lot's price (AH10): the base, a crafter's cost to make standing in for the house's price
+// of a product nobody sold (AH.17), an expiry lowering it by a step (UnsoldStep), times the bot's draw (R11: on the
+// belief, never on a floor). No step up after a quick sale: a lot behind few others sells early in its listing in any
+// market that clears, so it is no sign of a shortage; the ask rises on an empty shelf (TopAsk)
+inline std::uint64_t BeliefAsk(AskInput const& in, AuctionConfig const& config)
 {
     AskInput evidence = in;
     if (!in.typical.unitPrice && in.costToMake)
@@ -357,20 +361,6 @@ inline std::uint64_t OwnBelief(AskInput const& in, AuctionConfig const& config)
         stepped >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(stepped);
     double const lot = static_cast<double>(base) * std::max(in.beliefFactor, 0.0);
     return lot >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(lot);
-}
-
-// The belief: the seller's own, at least what the buyers left without the item would have paid (EC53), read after the
-// steps and the draw. Once a lot at that price answers the asks they raise nothing and the price can fall again
-inline std::uint64_t BeliefAsk(AskInput const& in, AuctionConfig const& config)
-{
-    return std::max(OwnBelief(in, config), AskedAsk(in));
-}
-
-// An ask the asks left unbought raised (EC53): from what the seller asks by its own belief up to what it asks by the
-// raised one, never over the asks' price. A seller whose own ask lies above that keeps it
-inline std::uint64_t RaisedByAsks(AskInput const& in, std::uint64_t own, std::uint64_t raised)
-{
-    return std::max(own, std::min(raised, AskedAsk(in)));
 }
 
 // ---- what a vendor pays and stock (WA3a, WA.17) ----
@@ -536,8 +526,9 @@ inline std::uint64_t WorthBid(OfferInput const& offer, std::uint64_t ceilingPerU
 
 // One offer: its buyout when within the ceiling and in hand; else a bid when the buyout is missing, over the
 // ceiling or not in hand, the auction ends within the patience, a bid slot is free, the bid is within the
-// ceiling and in hand: the next bid, or by worth when at least the next. The full price must be in hand (the core
-// checks it so even for a raise or a leader's buyout). A bot that leads an auction does not raise its own bid
+// ceiling and in hand: the next bid, or by worth when at least the next, at most the gold in hand. The full price must
+// be in hand (the core checks it so even for a raise or a leader's buyout). A bot that leads an auction does not raise
+// its own bid
 inline BuyChoice Consider(OfferInput const& offer, BuyInput const& in)
 {
     using AuctionWords::Reason;
@@ -558,7 +549,8 @@ inline BuyChoice Consider(OfferInput const& offer, BuyInput const& in)
         budget = true;
     }
     std::uint64_t const next = NextBid(line);
-    std::uint64_t const bid = in.bidByWorth ? WorthBid(offer, in.ceilingPerUnit) : next;
+    std::uint64_t const bid =
+        in.bidByWorth ? std::min(WorthBid(offer, in.ceilingPerUnit), std::max(in.spendable, next)) : next;
     bool const biddable = line.bidder != in.ownGuid && (!line.buyout || next < line.buyout) &&
                           line.endTime - in.now <= in.patienceSeconds;
     bool cap = false;
@@ -986,19 +978,17 @@ inline AskResult QueueTerms(AskInput const& in, AuctionConfig const& config, Que
 inline AskResult Ask(AskInput const& in, AuctionConfig const& config)
 {
     QueueView const view = ViewQueue(in, config);
-    auto const askAt = [&](std::uint64_t belief)
+    std::uint64_t ask = view.belief;
+    if (in.shelf)
     {
-        if (!in.shelf)
-            return belief;
         std::int64_t const ahead =
             LotsAheadAtEvenOdds(ExpectedSales(view, in, config, view.hours), view.queue.Standing());
         std::uint64_t const unit = view.queue.Price(static_cast<std::uint64_t>(std::max<std::int64_t>(ahead, 0)));
         if (!view.queue.Standing())
-            return TopAsk(belief, config);
-        return unit == QUEUE_OPEN ? belief : std::min(belief, std::min(unit, MAX_LOT_PRICE) * Units(in.count));
-    };
-    std::uint64_t const own = OwnBelief(in, config);
-    std::uint64_t const ask = view.belief > own ? RaisedByAsks(in, askAt(own), askAt(view.belief)) : askAt(view.belief);
+            ask = TopAsk(view.belief, config);
+        else if (unit != QUEUE_OPEN)
+            ask = std::min(view.belief, std::min(unit, MAX_LOT_PRICE) * Units(in.count));
+    }
     return QueueTerms(in, config, view, ask, view.hours);
 }
 
@@ -1057,14 +1047,21 @@ inline double DrawUnit(std::uint64_t bot, std::uint64_t decision)
     return static_cast<double>(x >> 11) / static_cast<double>(1ull << 52) - 1.0;
 }
 
-// A buyer's line at its drawn worth: the worth carries the draw, the getting cost and the need factor do not. A skill
-// path's line carries none (profession coverage WPC35, WPC.27): its worth is the path's own number (another way's
-// cost, or the price its climb counted where the auction is the only source), not a belief, so no draw takes a bot
-// under the lot its own path was priced on; nor does an input to make for sale, whose worth is the margin's bound, nor
-// a guild order's material, whose worth is what the ordered item costs
+// Whether a buyer's line carries the visit's draw, in its worth (DrawnLine) and in the reference value it is held
+// against (AuctionImperfect.h AnswersPrice, DemandLimit). A skill path's line carries none (profession coverage WPC35,
+// WPC.27): its worth is the path's own number (another way's cost, or the price its climb counted where the auction is
+// the only source), not a belief, so no draw takes a bot under the lot its own path was priced on; nor does an input to
+// make for sale, whose worth is the margin's bound, nor a guild order's material, whose worth is what the ordered item
+// costs
+inline bool CarriesDraw(LineOwner owner)
+{
+    return owner != LineOwner::Path && owner != LineOwner::SaleInput && owner != LineOwner::Order;
+}
+
+// A buyer's line at its drawn worth: the worth carries the draw, the getting cost and the need factor do not
 inline BuyLine DrawnLine(BuyLine line, double factor)
 {
-    if (line.owner != LineOwner::Path && line.owner != LineOwner::SaleInput && line.owner != LineOwner::Order)
+    if (CarriesDraw(line.owner))
         line.ceiling.worthValue *= std::max(factor, 0.0);
     return line;
 }

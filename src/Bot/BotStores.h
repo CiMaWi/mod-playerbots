@@ -80,9 +80,9 @@ inline constexpr BotRow BotRows[] = {
     {BotRowDb::Playerbots, "playerbots_preferred_mounts", "guid", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_guild_charter", "owner", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_guild_member", "guid", false, BotRowOwner::Playerbots},
+    {BotRowDb::Playerbots, "playerbots_guild_mount_gift", "guid", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_guild_order", "asker", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_guild_order", "crafter", false, BotRowOwner::Playerbots},
-    {BotRowDb::Playerbots, "playerbots_guild_tasks", "owner", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_custom_strategy", "owner", false, BotRowOwner::Playerbots},
 };
 // clang-format on
@@ -101,9 +101,20 @@ std::uint32_t RowCount(BotRowDb db);
 // delete (Player::DeleteFromDB), in this order
 void Delete(std::uint32_t guid, std::uint32_t account);
 
-// Startup, after the random bot accounts' characters are deleted: the list's playerbots rows of guids no character
-// outside those accounts has (guid 0 is a shared row, e.g. a server-wide custom strategy, and stays)
-void SweepPlayerbotsRows(std::string const& characterDb, std::string const& botAccountIds);
+// The sweep's statement for one playerbots row of the list. No accounts named: every character, a bot's or a person's,
+// keeps its rows; with a list of account ids, only the characters outside those accounts do. Guid 0 is a shared row
+// (e.g. a server-wide custom strategy) and stays
+inline std::string SweepStatement(BotRow const& row, std::string const& characterDb, std::string const& withoutAccounts)
+{
+    std::string const column = row.column;
+    std::string const accounts = withoutAccounts.empty() ? "" : " WHERE account NOT IN (" + withoutAccounts + ")";
+    return "DELETE FROM " + std::string(row.table) + " WHERE " + column + " <> 0 AND " + column +
+           " NOT IN (SELECT guid FROM " + characterDb + ".characters" + accounts + ")";
+}
+
+// Startup, world thread, before a character can be made (it may get a freed guid) and before the stores load: the
+// list's playerbots rows of guids no character has. withoutAccounts: SweepStatement
+void SweepPlayerbotsRows(std::string const& characterDb, std::string const& withoutAccounts = "");
 }  // namespace BotStores
 
 #endif

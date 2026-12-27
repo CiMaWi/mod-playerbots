@@ -5,27 +5,40 @@
  */
 
 #include "CurrentCcTargetValue.h"
-#include "PlayerbotAI.h"
 
+#include "AiObjectContext.h"
+#include "ControlRules.h"
+#include "PlayerbotAI.h"
+#include "SpellAuras.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+
+// The unit that carries the bot's own aura of the tool, while that aura is not yet due for its renewal
 class FindCurrentCcTargetStrategy : public FindTargetStrategy
 {
 public:
-    FindCurrentCcTargetStrategy(PlayerbotAI* botAI, std::string const spell) : FindTargetStrategy(botAI), spell(spell)
+    FindCurrentCcTargetStrategy(PlayerbotAI* botAI, std::string const spell, uint32 castMs)
+        : FindTargetStrategy(botAI), spell(spell), castMs(castMs)
     {
     }
 
     void CheckAttacker(Unit* attacker, ThreatManager* /*threatMgr*/) override
     {
-        if (botAI->HasAura(spell, attacker))
+        Aura const* const aura = botAI->GetAura(spell, attacker, true);
+        if (aura && ControlRules::OwnControlBlocks(aura->GetDuration(), aura->GetMaxDuration(), castMs,
+                                                   attacker->IsControlledByPlayer()))
             result = attacker;
     }
 
 private:
     std::string const spell;
+    uint32 const castMs;
 };
 
 Unit* CurrentCcTargetValue::Calculate()
 {
-    FindCurrentCcTargetStrategy strategy(botAI, qualifier);
+    uint32 const spellId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", qualifier)->Get();
+    SpellInfo const* const tool = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    FindCurrentCcTargetStrategy strategy(botAI, qualifier, tool ? tool->CalcCastTime(bot) : 0);
     return FindTarget(&strategy);
 }

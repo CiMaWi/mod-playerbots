@@ -28,7 +28,7 @@
 #include "UseItemFixtures.h"
 
 // Economy EC59a (EC.26) in the market simulation: buyers who want what a player can craft, by the server's own rule
-// (ItemMarketRules.h MarketWants) over the item-use dump, and the markets that show it (--preset crafted-use) and the
+// (ItemMarketRules.h MarketWants) over the item-use dump, and the markets that show it and the
 // funding order. The buyers' slots, stocks and use rates are demand's; every other number is an assumption [E]
 namespace MarketStates
 {
@@ -87,7 +87,7 @@ public:
 
     std::vector<MarketSim::UseWant> Wants(std::uint32_t kindAt, AuctionIndex::Snapshot const& snapshot,
                                           std::function<std::uint32_t(std::uint32_t)> const& held,
-                                          AuctionRules::CopperWeight weight) const override
+                                          AuctionRules::CopperWeight weight, float earn) const override
     {
         Kind const& kind = _kinds.at(kindAt);
         std::vector<ItemUse::UsableEntry> list = kind.list;
@@ -111,8 +111,7 @@ public:
         input.classBit = 1u << (kind.buyer.cls - 1);
         input.raceBit = 1u;
         input.usesMana = UsesMana(kind.buyer);
-        input.earnCopperPerMinute =
-            static_cast<std::uint32_t>(Planner::Goals::BandEarnCopperPerMinute(kind.buyer.level));
+        input.earnCopperPerMinute = static_cast<std::uint32_t>(earn);
         input.deathCopper = ItemUse::DeathCopper(input.earnCopperPerMinute, 0);
         input.persistent = true;
         input.list = list;
@@ -204,10 +203,10 @@ public:
 
     std::vector<MarketSim::UseWant> Wants(std::uint32_t kindAt, AuctionIndex::Snapshot const& snapshot,
                                           std::function<std::uint32_t(std::uint32_t)> const& held,
-                                          AuctionRules::CopperWeight weight) const override
+                                          AuctionRules::CopperWeight weight, float earn) const override
     {
         if (kindAt < _firstKind)
-            return _others->Wants(kindAt, snapshot, held, weight);
+            return _others->Wants(kindAt, snapshot, held, weight, earn);
         std::vector<MarketSim::UseWant> wants;
         if (!_wants)
             return wants;
@@ -216,7 +215,7 @@ public:
         for (std::size_t at = 0; at < kind.lists.size(); ++at)
             groups.push_back({kind.lists[at], kind.slots, kind.spells[at]});
         for (GlyphRules::Want const& want : GlyphRules::Wants(
-                 groups, kind.bot, Planner::Goals::BandEarnCopperPerMinute(kind.bot.level),
+                 groups, kind.bot, earn,
                  WorldTravel::DEFAULT_SLOT_BANDS[WorldTravel::LevelBand(kind.bot.level)].BagHorizonHours,
                  [&](std::uint32_t item) { return _forgets ? 0u : held(item); },
                  [this](std::uint32_t item) { return _goods.at(item).reference; }))
@@ -252,7 +251,7 @@ private:
     bool _forgets{false};
 };
 
-// ---- the preset crafted-use ----
+// ---- the market of elixirs and glyphs ----
 // Two alchemists with herbs know three elixirs, a flask and two potions; warriors of two level bands want what
 // saves them more than it costs; the sellers loot both potions in plenty; a seller's flasks stand at a price above
 // their use. Nobody else lists an elixir. Real items, their prices the reference table's
@@ -381,8 +380,8 @@ inline MarketSim::Market CraftedUseMarket(std::vector<UseGood> const& uses, std:
         sell[row.item] = row.sellPrice;
     for (std::uint32_t const item : USE_ITEMS)
         stacks[item] = USE_STACK;
-    market.crafts =
-        std::make_shared<SaleCrafter>(std::move(index), alchemist, sell, market.fees, market.config, stacks);
+    GiveCrafts(market,
+               std::make_shared<SaleCrafter>(std::move(index), alchemist, sell, market.fees, market.config, stacks));
     return market;
 }
 
@@ -402,7 +401,7 @@ public:
 
     std::vector<MarketSim::UseWant> Wants(std::uint32_t /*kind*/, AuctionIndex::Snapshot const& /*snapshot*/,
                                           std::function<std::uint32_t(std::uint32_t)> const& held,
-                                          AuctionRules::CopperWeight weight) const override
+                                          AuctionRules::CopperWeight weight, float /*earn*/) const override
     {
         std::vector<MarketSim::UseWant> wants;
         if (!held(ORDER_ELIXIR))

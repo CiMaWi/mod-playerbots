@@ -51,7 +51,7 @@ void Trace(Player* bot, std::string_view choice, std::string_view reason, float 
 // False: nothing was left, the order goes on to its aim or sits out at its point as before
 bool NewRpgDoQuestAction::WaitAside(NewRpgInfo::DoQuest& data)
 {
-    Planner::QuestOrderRun const& run = *data.order;
+    Planner::QuestOrderRun const& run = data.order;
     bool const left = AwarenessRules::LeftInLatestLook(run.arrivedAt, run.lastLeft, data.lastScan);
     Position point;
     switch (Awareness::HoldOff(botAI, left, data.lastScan, run.startedAt, point))
@@ -86,7 +86,7 @@ void NewRpgDoQuestAction::TraceGoing(NewRpgInfo::DoQuest& data, bool there, floa
     BotTravel& travel = botAI->GetTravel();
     HeldTrip const* const trip = travel.Trip();
     bool const held = trip && travel.TripHolder() == static_cast<uint32>(botAI->rpgInfo.GetStatus());
-    WorldObject const* const object = botAI->GetWorldObject(data.targetGuid);
+    WorldObject const* const object = botAI->GetWorldObject(data.held.targetGuid);
     char const* branch = "local";
     if (there)
         branch = "there";
@@ -96,19 +96,11 @@ void NewRpgDoQuestAction::TraceGoing(NewRpgInfo::DoQuest& data, bool there, floa
         branch = "await";
     else if (walk.byTrip)
         branch = "trip";
-    bool const same = (walk.awaited.IsEmpty() ? walk.object : walk.awaited) == data.targetGuid;
+    bool const same = (walk.awaited.IsEmpty() ? walk.object : walk.awaited) == data.held.targetGuid;
     Trace(bot, "going", branch, yards, data.questId,
           {{"same", same ? 1.0f : 0.0f},
            {"held", held ? 1.0f : 0.0f},
            {"end_yd", held ? bot->GetExactDist(trip->dest) : -1.0f},
            {"tgt_yd", held && object ? trip->dest.GetExactDist2d(object) : -1.0f},
            {"entry", static_cast<float>(entry)}});
-}
-
-void NewRpgDoQuestAction::LeavePlace(NewRpgInfo::DoQuest& data)
-{
-    ClearTarget(data);
-    data.lastReachPOI = 0;
-    data.pos = WorldPosition();
-    data.objectiveIdx = 0;
 }

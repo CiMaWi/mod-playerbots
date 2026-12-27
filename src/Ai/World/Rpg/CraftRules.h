@@ -379,6 +379,18 @@ inline bool StillRefused(std::vector<FailedCraft>& records, FailedCraft const& n
     records.erase(found);
     return false;
 }
+
+// Economy ED10a: a green bought to disenchant keeps its mark while a unit is held (bags, bank, mail). A disenchant that
+// made something ends it with the last unit; so does a lost bid, unless another own bid on the item stands
+inline bool DisenchantDropsMark(std::uint32_t made, std::uint32_t inBagsAndBank, std::uint32_t inMail)
+{
+    return made > 0 && inBagsAndBank == 0 && inMail == 0;
+}
+
+inline bool LostBidDropsMark(std::uint32_t inBagsAndBank, std::uint32_t inMail, bool otherBid)
+{
+    return !inBagsAndBank && !inMail && !otherBid;
+}
 }  // namespace CraftRules
 
 #endif

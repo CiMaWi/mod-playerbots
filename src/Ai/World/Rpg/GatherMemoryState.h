@@ -93,28 +93,6 @@ struct Memory
         return false;
     }
 };
-
-// A gather status given up for danger (professions WPC27c: a refused way, a way blocked at its third stop, the
-// leaving after a rise): no circuit of the zone it was in is planned for the planner's block time, whatever the bot
-// sees there. One entry, the latest such end's, that nothing else writes. The goal's stall knows a circuit by its
-// first stop only (GoalApply::GoalKey), so the next plan built it again from another stop; a hold of the refused
-// stops in the ring above was evicted by the next refused circuit's, in a field of more stops than the ring holds
-struct DangerStall
-{
-    std::uint32_t zone{0};
-    std::uint32_t atMs{0};
-
-    void Note(std::uint32_t zoneId, std::uint32_t nowMs)
-    {
-        zone = zoneId;
-        atMs = nowMs;
-    }
-
-    [[nodiscard]] bool Holds(std::uint32_t zoneId, std::uint32_t nowMs, std::uint32_t blockMs) const
-    {
-        return zone && zone == zoneId && static_cast<std::uint32_t>(nowMs - atMs) < blockMs;
-    }
-};
 }  // namespace Gather
 
 #endif

@@ -5,7 +5,8 @@
  */
 
 // Offline proof of the attack door's one answer (combat-foundation CF11c, CF.89):
-//  1. CombatTarget::Cause::Word: the drop row's reason per clause (unavailable, nofight, left_alone, the predicate's
+//  1. CombatTarget::Cause::Word: the drop row's reason per clause (unavailable, nofight, left_alone, range, the
+//  predicate's
 //     own word, none without a cause) and the cause's truth.
 //  2. I-C10 (the grep): the bodies of AttackAction::Attack and InvalidTargetValue::Calculate call
 //     CombatTarget::InvalidCause, and neither calls CombatTarget::Refusal or IsUnavailableCombatTarget beside it
@@ -129,6 +130,7 @@ void Words()
     Check(std::strcmp(Cause{Clause::Unavailable}.Word(), "unavailable") == 0, "unavailable");
     Check(std::strcmp(Cause{Clause::NoFight}.Word(), "nofight") == 0, "nofight");
     Check(std::strcmp(Cause{Clause::LeftAlone}.Word(), "left_alone") == 0, "left_alone");
+    Check(std::strcmp(Cause{Clause::Range}.Word(), "range") == 0, "range");
     Check(std::strcmp(Cause{Clause::Predicate, Refusal::Cc}.Word(), "cc") == 0, "predicate: cc");
     Check(std::strcmp(Cause{Clause::Predicate, Refusal::Dropped}.Word(), "dropped") == 0, "predicate: dropped");
     Check(std::strcmp(Cause{Clause::Predicate, Refusal::Unseen}.Word(), "unseen") == 0, "predicate: unseen");
@@ -183,7 +185,7 @@ void Grep()
     // The pairs beside the door
     std::string const engage = Body(Blank(ReadFile("src/Ai/World/Rpg/Action/NewRpgQuestAttack.cpp")),
                                     "bool NewRpgDoQuestAction::EngageTarget(");
-    std::string const opens = Body(Blank(ReadFile("src/Ai/Steering/Steering.cpp")), "void AttackWalk(");
+    std::string const opens = Body(Blank(ReadFile("src/Ai/Steering/Steering.cpp")), "bool AttackWalk(");
     Check(engage.find("Steering::SeesToAct(") != std::string::npos && engage.find("IsWithinLOS") == std::string::npos,
           "VP3: the quest's engagement asks the role's sight only");
     Check(opens.find("SeesToAct(") != std::string::npos && opens.find("IsWithinLOS") == std::string::npos,
@@ -206,7 +208,7 @@ void Held()
     {
         std::string const who = enemy ? " (enemy player)" : " (other)";
         Check(!DropsHeld(Cause{}, enemy), ("held: no cause keeps it" + who).c_str());
-        for (Clause const clause : {Clause::Unavailable, Clause::NoFight, Clause::LeftAlone})
+        for (Clause const clause : {Clause::Unavailable, Clause::NoFight, Clause::LeftAlone, Clause::Range})
             for (int r = 0; r < count; ++r)
                 Check(DropsHeld(Cause{clause, static_cast<Refusal>(r)}, enemy),
                       ("held: a clause before the predicate drops it, refusal " + std::to_string(r) + who).c_str());
@@ -228,8 +230,25 @@ void Held()
         }
     }
 
+    // A target left behind (dungeons-4 WJ5b) is dropped under Range; a near one behind a corner stays
+    using CombatTarget::LeftBehind;
+    auto const drops = [](bool beyondSight, bool fightsUs, bool ordered, Refusal refusal)
+    {
+        Cause const cause = LeftBehind(beyondSight, fightsUs, ordered) ? Cause{Clause::Range}
+                            : refusal == Refusal::None                 ? Cause{}
+                                                                       : Cause{Clause::Predicate, refusal};
+        return DropsHeld(cause, false);
+    };
+    Check(drops(true, false, false, Refusal::None), "held: beyond sight and out of combat drops");
+    Check(drops(true, false, false, Refusal::LineOfSight), "held: beyond sight, out of combat, no line of sight drops");
+    Check(!drops(true, true, false, Refusal::None), "held: beyond sight and in combat stays");
+    Check(!drops(true, true, false, Refusal::LineOfSight), "held: beyond sight, in combat, no line of sight stays");
+    Check(!drops(false, false, false, Refusal::LineOfSight), "held: behind a corner stays");
+    Check(!drops(true, false, true, Refusal::None), "held: beyond sight, ordered by the master stays");
+
     // I-C10 one way: the value drops only for a cause, and the door refuses every cause
-    Clause const clauses[] = {Clause::None, Clause::Unavailable, Clause::NoFight, Clause::LeftAlone, Clause::Predicate};
+    Clause const clauses[] = {Clause::None,      Clause::Unavailable, Clause::NoFight,
+                              Clause::LeftAlone, Clause::Range,       Clause::Predicate};
     for (Clause const clause : clauses)
         for (int r = 0; r < count; ++r)
             for (bool const enemy : {false, true})

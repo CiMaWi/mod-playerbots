@@ -375,6 +375,17 @@ inline bool MayWake(spec::Row const* row)
 // What an escape pressed outside the tables counts as (ESCAPE_PRESS_SOURCE)
 inline constexpr spec::Row ESCAPE_PRESS_ROW = spec::MoveTool("escape press", spec::Purpose::Escape);
 
+// Whether an area row's action asks the present target nothing (class combat KE3c): the spell is a circle round the
+// bot, so the enemies the row counted are the ones it reaches. A spell that leaves an aura and has no cooldown of its
+// own keeps every gate: the present target's aura is what stops its repeat
+inline bool RowAsksNoTarget(bool selfCentre, ShapeKind kind, bool leavesAura, bool ownCooldown)
+{
+    return selfCentre && kind == ShapeKind::Circle && (!leavesAura || ownCooldown);
+}
+
+// How long a row's count holds for its action
+inline constexpr std::uint32_t COUNTED_MS = 2000;
+
 // A chain hits at most its targets; a row whose count is above them never fires (CF.126 3)
 inline bool CanReach(Shape const& shape, std::uint32_t count)
 {

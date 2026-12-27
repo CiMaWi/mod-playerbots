@@ -90,7 +90,7 @@ void MoveToward(Spot& at, Spot const& to, float yards)
     at.y += (to.y - at.y) * yards / apart;
 }
 
-// FollowFarStep's decision path on the model (no floor test, no vessel: those read the same fields either way)
+// FollowFarStep's decision path on the model (no floor test, no aboard rules: those read the same fields either way)
 Out Observe(Follower& bot, Seen const& master, std::uint32_t now, std::function<bool(Spot const&)> const& refused)
 {
     Framed const frame = FrameOf(master, bot.at.map, 0, false);
@@ -113,6 +113,7 @@ Out Observe(Follower& bot, Seen const& master, std::uint32_t now, std::function<
     view.held = bot.held;
     view.onFoot = bot.held && bot.dest.map == bot.at.map;
     view.flight = frame.flight;
+    view.riding = master.vessel != 0;
     view.refused = refused(frame.goal);
     view.searchDue = now - bot.searchMs >= SEARCH_MS;
     view.straight = frame.elsewhere ? ELSEWHERE_YARDS : Apart(bot.at, frame.goal);
@@ -269,6 +270,17 @@ int main()
                 return seen;
             },
             180000, NoneRefused, {Out::Stand, Out::Begin, Out::Step, Out::Near});
+
+    // A master 300 yd off that rides a car on to 2300 yd (40 s) and steps off there: no trip to the car in its tunnel,
+    // one trip to where the master stands afterwards (pathing-2 PB46c, the tram's followers)
+    Compare("ride",
+            [](std::uint32_t ms)
+            {
+                Seen seen = Standing(MAP_A, 300.0f + std::min(ms, 40000u) / 1000.0f * 50.0f, 0.0f);
+                seen.vessel = ms < 40000 ? 1 : 0;
+                return seen;
+            },
+            400000, NoneRefused, {Out::Stand, Out::Begin, Out::Step, Out::Near});
 
     // A master teleported to another continent (out of the world for three ticks, then there): the bot holds while
     // it is under way, takes a trip there and joins it on arrival

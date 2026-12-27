@@ -25,7 +25,10 @@
 // and the route follower's order on its leg (Carried).
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <optional>
 #include <string_view>
 
@@ -192,7 +195,7 @@ inline float JudgeBound(float searchBound, float targetYards, float straightYard
 
 // Whether a failed end writes its marks (WT64i): the Stuck row and the place refused for a while (step 2). A quiet
 // order (an errand's sight step: a step toward an object out of sight, whose failure its caller passes over) writes
-// neither, so that its failure refuses no other work at that place
+// none of its own marks; a trip that it takes marks as any trip
 inline bool MarksFailure(bool quiet) { return !quiet; }
 
 // Pathing PA199e: a spawn on the list of unreached spawns (UnreachedSpawns::CauseOf: PA199d's cause word) whose unit
@@ -266,14 +269,16 @@ inline constexpr CauseRow CAUSES[] = {
     {"gather_no_walk", StatusEnd::Outcome::Abandoned},  // a walk a gather stop's entry refuses (professions WPC9)
     {"no_route", StatusEnd::Outcome::Abandoned},
     {"no_start", StatusEnd::Outcome::Abandoned},  // a trip asked where no route starts (pathing PA160)
+    {"shut_in", StatusEnd::Outcome::Abandoned},   // a trip asked where every way out is refused (planner-8 PQ14)
     {"unreachable_poi", StatusEnd::Outcome::Abandoned},
     {"no_answer", StatusEnd::Outcome::Abandoned},
     {"no_service", StatusEnd::Outcome::Abandoned},
     {"death", StatusEnd::Outcome::Abandoned},
     {"trip_deaths", StatusEnd::Outcome::Abandoned},  // a goal whose trip ended on its third death
     {"portal", StatusEnd::Outcome::Abandoned},
-    {"no_arrival", StatusEnd::Outcome::Abandoned},  // a portal leg that did not put the bot at its arrival (PA164)
-    {"way_blocked", StatusEnd::Outcome::Danger},    // awareness AS18c: no way round a creature, out of replans
+    {"no_arrival", StatusEnd::Outcome::Abandoned},      // a portal leg that did not put the bot at its arrival (PA164)
+    {"way_blocked", StatusEnd::Outcome::Danger},        // awareness AS18c: no way round a creature, out of replans
+    {"portal_refused", StatusEnd::Outcome::Abandoned},  // dungeons-4 WJ16b: an instance's door refused the bot
     {"taxi", StatusEnd::Outcome::Abandoned},
     {"fare", StatusEnd::Outcome::Abandoned},
     {"landing", StatusEnd::Outcome::Abandoned},
@@ -302,13 +307,65 @@ inline constexpr CauseRow CAUSES[] = {
 
 constexpr std::string_view ABORT_PREFIX = "abort:";
 
-// The word without a trip's "abort:" prefix
+// The prefix of a place or start the record of failed attempts refuses (pathing-2 PB18): tried before, waits
+constexpr std::string_view REFUSED_PREFIX = "refused:";
+
+// The word without a trip's "abort:" or the record's "refused:" prefix
 constexpr std::string_view CauseOf(char const* word)
 {
     std::string_view bare = word ? std::string_view(word) : std::string_view();
-    if (bare.substr(0, ABORT_PREFIX.size()) == ABORT_PREFIX)
-        bare.remove_prefix(ABORT_PREFIX.size());
+    for (std::string_view const prefix : {ABORT_PREFIX, REFUSED_PREFIX})
+        if (bare.substr(0, prefix.size()) == prefix)
+            bare.remove_prefix(prefix.size());
     return bare;
+}
+
+// The record's words that are no GoTo cause (an inn trip's own, FailedAttempts::CAUSES)
+inline constexpr std::string_view RECORD_ONLY_WORDS[] = {"inn_failed", "inn_no_walk"};
+inline constexpr std::size_t REFUSED_WORD_COUNT = std::size(CAUSES) + std::size(RECORD_ONLY_WORDS);
+
+struct RefusedText
+{
+    char text[32]{};
+};
+
+// "refused:<cause>" for every word the record can hold, built at compile time: a row's word is a literal
+constexpr std::array<RefusedText, REFUSED_WORD_COUNT> MakeRefusedWords()
+{
+    std::array<RefusedText, REFUSED_WORD_COUNT> words{};
+    for (std::size_t i = 0; i < REFUSED_WORD_COUNT; ++i)
+    {
+        std::string_view const cause =
+            i < std::size(CAUSES) ? CAUSES[i].word : RECORD_ONLY_WORDS[i - std::size(CAUSES)];
+        std::size_t n = 0;
+        for (char const c : REFUSED_PREFIX)
+            words[i].text[n++] = c;
+        for (char const c : cause)
+            words[i].text[n++] = c;
+    }
+    return words;
+}
+
+inline constexpr std::array<RefusedText, REFUSED_WORD_COUNT> REFUSED_WORDS = MakeRefusedWords();
+
+// The end word of an order the record refuses with that cause; a word it cannot hold comes back as it is
+constexpr char const* RefusedWord(std::string_view cause)
+{
+    for (RefusedText const& word : REFUSED_WORDS)
+        if (CauseOf(word.text) == cause)
+            return word.text;
+    return cause.data();
+}
+
+// The cause of a RefusedWord, any other word as it is: a quest's refused use ends "refused:<cause>" too, with causes of
+// its own, and is a give-up (Pursuit::GIVE_UP_PREFIXES), which a place the record refuses is not
+constexpr char const* WithoutRefusal(char const* word)
+{
+    if (word)
+        for (RefusedText const& refused : REFUSED_WORDS)
+            if (std::string_view(refused.text) == word)
+                return refused.text + REFUSED_PREFIX.size();
+    return word;
 }
 
 // The table's outcome of a word; none for a word the table lacks (a bug: the selftest lists every source's words)

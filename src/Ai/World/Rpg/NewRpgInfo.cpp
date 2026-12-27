@@ -107,7 +107,7 @@ std::string NewRpgInfo::ToString(HeldTrip const* trip)
             out << "\nobjectiveIdx: " << arg.objectiveIdx;
             out << "\npoiPos: " << arg.pos.GetMapId() << " " << arg.pos.GetPositionX() << " "
                 << arg.pos.GetPositionY() << " " << arg.pos.GetPositionZ();
-            out << "\nlastReachPOI: " << (arg.lastReachPOI ? GetMSTimeDiffToNow(arg.lastReachPOI) : 0);
+            out << "\narrivedAt: " << (arg.order.arrivedAt ? GetMSTimeDiffToNow(arg.order.arrivedAt) : 0);
         }
         else if constexpr (std::is_same_v<T, TravelFlight>)
         {
@@ -148,7 +148,7 @@ std::string NewRpgInfo::ToString(HeldTrip const* trip)
         else if constexpr (std::is_same_v<T, DoJoin>)
         {
             out << "DO_JOIN";
-            out << "\nasker: " << arg.asker << "\nserial: " << arg.serial << "\ndeadline: " << arg.deadline
+            out << "\nasker: " << arg.asker << "\ndeadline: " << arg.deadline
                 << "\njoined: " << arg.joined;
             if (arg.meet)
                 out << "\nguild meeting: " << arg.meet->guild << " at " << arg.meet->start

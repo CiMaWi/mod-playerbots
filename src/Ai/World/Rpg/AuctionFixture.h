@@ -18,7 +18,8 @@ class ChatHandler;
 // - cancel <bot> <item>: queues CMSG_AUCTION_REMOVE_ITEM.
 // - end <bot> <item>: ends the auction now, by the core's own end path.
 // - standin post|bid|buyout <bot> <item> ..: the same acts of a stand-in player; standin post takes an optional
-//   property id after the hours (> 0 a random property, < 0 a suffix; none: the core's random one).
+//   property id after the hours (> 0 a random property, < 0 a suffix; none: the core's random one). `standin bid ..
+//   <price> unseen`: the index never shows the bid, whatever publishes it, so a bot bids under it (economy-2 EDL1).
 // - standin cancel <bot> <item>: the stand-in cancels its auction; its bidder gets the refund mail (economy EC4b).
 // - check <bot> <item> [offers N] [sales N] [unit C] [basis none|sales|offers] [bid C]
 //   [bidder none|bot|standin] [itemsales L] [itemhours H] [kindsales L] [kindhours H] [p12 P] [p24 P] [p48 P]:

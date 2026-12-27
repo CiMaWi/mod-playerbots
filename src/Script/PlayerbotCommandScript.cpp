@@ -37,7 +37,7 @@
 #include "FriendMgr.h"
 #include "GearSweep.h"
 #include "GroupPurposeMgr.h"
-#include "GuildTaskMgr.h"
+#include "ItemAnswerCommands.h"
 #include "ItemFightCommands.h"
 #include "ItemUseCommands.h"
 #include "LabCopies.h"
@@ -101,26 +101,43 @@ public:
             {"logout", TestPlayerMgr::HandleLogoutCommand, SEC_GAMEMASTER, Console::Yes},
             {"status", TestPlayerMgr::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
             {"whisper", TestPlayerMgr::HandleWhisperCommand, SEC_GAMEMASTER, Console::Yes},
+            {"gm", TestPlayerMgr::HandleGameMasterCommand, SEC_GAMEMASTER, Console::Yes},
             {"party", TestPlayerMgr::HandlePartyCommand, SEC_GAMEMASTER, Console::Yes},
             {"guild", TestPlayerMgr::HandleGuildChatCommand, SEC_GAMEMASTER, Console::Yes},
             {"battleground", TestPlayerMgr::HandleBattlegroundChatCommand, SEC_GAMEMASTER, Console::Yes},
             {"channel", TestPlayerMgr::HandleChannelCommand, SEC_GAMEMASTER, Console::Yes},
             {"group", TestPlayerMgr::HandleGroupCommand, SEC_GAMEMASTER, Console::Yes},
             {"invite", TestPlayerMgr::HandleInviteCommand, SEC_GAMEMASTER, Console::Yes},
+            {"guildinvite", TestPlayerMgr::HandleGuildInviteCommand, SEC_GAMEMASTER, Console::Yes},
+            {"joinguild", TestPlayerMgr::HandleJoinGuildCommand, SEC_GAMEMASTER, Console::Yes},
+            {"guildorder", TestPlayerMgr::HandleGuildOrderCommand, SEC_GAMEMASTER, Console::Yes},
+            {"guildaccept", TestPlayerMgr::HandleGuildAcceptCommand, SEC_GAMEMASTER, Console::Yes},
+            {"mail", TestPlayerMgr::HandleMailCommand, SEC_GAMEMASTER, Console::Yes},
+            {"mailbox", TestPlayerMgr::HandleMailboxCommand, SEC_GAMEMASTER, Console::Yes},
             {"leave", TestPlayerMgr::HandleLeaveCommand, SEC_GAMEMASTER, Console::Yes},
             {"decline", TestPlayerMgr::HandleDeclineCommand, SEC_GAMEMASTER, Console::Yes},
             {"wish", TestPlayerMgr::HandleWishCommand, SEC_GAMEMASTER, Console::Yes},
+            {"lead", TestPlayerMgr::HandleLeadCommand, SEC_GAMEMASTER, Console::Yes},
             {"join", TestPlayerMgr::HandleJoinCommand, SEC_GAMEMASTER, Console::Yes},
+            {"enter", TestPlayerMgr::HandleEnterCommand, SEC_GAMEMASTER, Console::Yes},
+            {"exit", TestPlayerMgr::HandleExitCommand, SEC_GAMEMASTER, Console::Yes},
+            {"finder", TestPlayerMgr::HandleFinderCommand, SEC_GAMEMASTER, Console::Yes},
+            {"release", TestPlayerMgr::HandleReleaseCommand, SEC_GAMEMASTER, Console::Yes},
+            {"runback", TestPlayerMgr::HandleRunBackCommand, SEC_GAMEMASTER, Console::Yes},
+            {"rise", TestPlayerMgr::HandleRiseCommand, SEC_GAMEMASTER, Console::Yes},
             {"take", TestPlayerMgr::HandleTakeCommand, SEC_GAMEMASTER, Console::Yes},
             {"aim", TestPlayerMgr::HandleAimCommand, SEC_GAMEMASTER, Console::Yes},
             {"follow", TestPlayerMgr::HandleFollowCommand, SEC_GAMEMASTER, Console::Yes},
+            {"order", TestPlayerMgr::HandleOrderCommand, SEC_GAMEMASTER, Console::Yes},
             {"quest", TestPlayerMgr::HandleQuestCommand, SEC_GAMEMASTER, Console::Yes},
             {"charter", TestPlayerMgr::HandleCharterCommand, SEC_GAMEMASTER, Console::Yes},
             {"accept", TestPlayerMgr::HandleAcceptCommand, SEC_GAMEMASTER, Console::Yes},
             {"attack", TestPlayerMgr::HandleAttackCommand, SEC_GAMEMASTER, Console::Yes},
             {"battlegroundqueue", TestPlayerMgr::HandleBattlegroundQueueCommand, SEC_GAMEMASTER, Console::Yes},
             {"arenaqueue", TestPlayerMgr::HandleArenaQueueCommand, SEC_GAMEMASTER, Console::Yes},
+            {"arenainvite", TestPlayerMgr::HandleArenaInviteCommand, SEC_GAMEMASTER, Console::Yes},
             {"share", TestPlayerMgr::HandleShareCommand, SEC_GAMEMASTER, Console::Yes},
+            {"loot", TestPlayerMgr::HandleLootCommand, SEC_GAMEMASTER, Console::Yes},
             {"trade", TestPlayerMgr::HandleTradeCommand, SEC_GAMEMASTER, Console::Yes},
             {"readycheck", TestPlayerMgr::HandleReadyCheckCommand, SEC_GAMEMASTER, Console::Yes},
             {"readyanswer", TestPlayerMgr::HandleReadyAnswerCommand, SEC_GAMEMASTER, Console::Yes},
@@ -206,6 +223,7 @@ public:
         // Item use WI2c: the index census, one record and the dump (read only); WI3: a test's use order; WI8a: the
         // test's Ahead of a bot; WI9a: a bot's demand (read only)
         static ChatCommandTable playerbotsItemCommandTable = {
+            {"answer", ItemAnswer::HandleAnswerCommand, SEC_PLAYER, Console::Yes},
             {"census", ItemUse::HandleCensusCommand, SEC_PLAYER, Console::Yes},
             {"info", ItemUse::HandleInfoCommand, SEC_PLAYER, Console::Yes},
             {"dump", ItemUse::HandleDumpCommand, SEC_PLAYER, Console::Yes},
@@ -260,11 +278,12 @@ public:
             {"list", AssemblyMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
         };
 
-        // Groups and guilds WS13a: questing groups; form changes the world, list reads
+        // Groups and guilds WS13a: questing groups; form and fail change the world, list and check read
         static ChatCommandTable playerbotsQuestGroupCommandTable = {
             {"form", QuestGroupBoard::HandleFormCommand, SEC_GAMEMASTER, Console::Yes},
             {"list", QuestGroupBoard::HandleListCommand, SEC_PLAYER, Console::Yes},
             {"check", QuestGroupBoard::HandleCheckCommand, SEC_PLAYER, Console::Yes},
+            {"fail", QuestGroupBoard::HandleFailCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsGroupCommandTable = {
@@ -288,7 +307,6 @@ public:
             {"exec", HandleExecCommand, SEC_GAMEMASTER, Console::Yes},
             {"do", HandleDoCommand, SEC_CONSOLE, Console::Yes},
             {"inspect", HandleInspectCommand, SEC_GAMEMASTER, Console::Yes},
-            {"gtask", HandleGuildTaskCommand, SEC_GAMEMASTER, Console::Yes},
             {"config", HandleConfigCommand, SEC_GAMEMASTER, Console::Yes},
             {"pmon", HandlePerfMonCommand, SEC_GAMEMASTER, Console::Yes},
             {"tickperf", HandleTickPerfCommand, SEC_PLAYER, Console::Yes},
@@ -472,11 +490,6 @@ public:
     static bool HandleRandomPlayerbotCommand(ChatHandler* handler, char const* args)
     {
         return RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(handler, args);
-    }
-
-    static bool HandleGuildTaskCommand(ChatHandler* handler, char const* args)
-    {
-        return GuildTaskMgr::HandleConsoleCommand(handler, args);
     }
 
     static bool HandlePerfMonCommand(ChatHandler* /*handler*/, char const* args)

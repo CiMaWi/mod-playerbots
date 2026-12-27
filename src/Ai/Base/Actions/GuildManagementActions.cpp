@@ -6,7 +6,9 @@
 
 #include "GuildManagementActions.h"
 
+#include "BotKind.h"
 #include "GuildMgr.h"
+#include "PlayerbotAIConfig.h"
 #include "PlayerbotOperations.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
@@ -133,7 +135,10 @@ bool GuildLeaveAction::Execute(Event event)
         return false;
 
     Player* owner = event.getOwner();
-    if (owner && !botAI->GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, false, owner, true))
+    // The guild's leader may always send a random bot away
+    if (owner &&
+        !BotKind::LeaderAsksLeave(bot, owner, CHAT_MSG_WHISPER, sPlayerbotAIConfig.CommandPrefix + "guild leave") &&
+        !botAI->GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, false, owner, true))
     {
         botAI->TellError("Sorry, I am happy in my guild :)");
         return false;

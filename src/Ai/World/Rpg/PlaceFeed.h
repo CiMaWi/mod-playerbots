@@ -27,8 +27,8 @@ namespace PlaceFeed
 // Startup, world thread: one query for every row, before any bot logs in; registers the forget
 void Load();
 
-// What the planner's job reads; empty for a bot without greed. stalledZone: Gather::DangerStall's, 0: none
-GatherPlaces::View ViewOf(Player* bot, PlayerbotAI* botAI, uint32 stalledZone);
+// What the planner's job reads; empty for a bot without greed. stalledZones: the book's (Planner::DangerZones)
+GatherPlaces::View ViewOf(Player* bot, PlayerbotAI* botAI, std::vector<uint32> stalledZones);
 
 // A gather status begins at the place: its visit, not kept for a bot without greed, and its row
 GatherPlaces::Visit Begin(Player* bot, GatherPlaces::Key const& key);

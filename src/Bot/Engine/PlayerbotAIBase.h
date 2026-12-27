@@ -10,6 +10,7 @@
 #include "Define.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
+#include "PollClockState.h"
 
 class PlayerbotAIBase
 {
@@ -27,9 +28,12 @@ public:
 
     void SetActionDuration(uint32 duration);
     void ResetActionDuration();
-    // A wait the quest order asks for (logic cost LG17): as SetNextCheckDelay, and what changes the order's work ends
-    // it too (BotEvents::EndsWait). Every other write of the wait makes it an ordinary one again
-    void SetOrderWait(uint32 delay);
+    // The wait of a bot that waits at its quest order's place (logic cost LG17, LH18), named at a check's end: the next
+    // check is the first of the regular poll's, one every stepMs, at or after dueMs from now (PollClock). No hold:
+    // every event wakes the bot as in the poll. Every other write of the wait makes it an ordinary one again
+    void SetOrderWait(uint32 dueMs, uint32 stepMs, uint32 now);
+    // Whether the quest order's step of this check ended in such a wait: the scheduler names it once the check is over
+    void AskOrderWait() { orderWaitAsked = true; }
     bool IsActionDurationActive() const { return nextAICheckDelay > 0; }
     // The scheduler (BotEvents.h): a bot's AI looks when an event, a timer or the regular check wakes it.
     // A wait for an event of at most this long: a wake ends it
@@ -52,8 +56,10 @@ protected:
     // The part of nextAICheckDelay an action asked for (SetNextCheckDelay and its kin); the rest is the regular check's
     // wait, which Wake() ends
     uint32 holdDelay = 0;
-    // holdDelay is the quest order's (SetOrderWait)
+    // nextAICheckDelay is the quest order's wait (SetOrderWait), which pollClock ends
     bool orderWait = false;
+    bool orderWaitAsked = false;
+    BotEvents::PollClock pollClock;
     bool thinkDelay = false;
     bool chainOn = false;
     uint32 lastCheckDelay = 0;

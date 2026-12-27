@@ -7,6 +7,7 @@
 #include "BridgeBotState.h"
 
 #include <algorithm>
+#include <limits>
 #include <list>
 #include <optional>
 #include <thread>
@@ -27,7 +28,9 @@
 #include "BridgeBotFacts.h"
 #include "BridgeBotTopics.h"
 #include "BridgeBotTraits.h"
+#include "BridgeDungeonNames.h"
 #include "BridgeGroupTopic.h"
+#include "BridgeGuildTopic.h"
 #include "BridgeItemsTopic.h"
 #include "BridgeKnowledgeRules.h"
 #include "BridgeLookupRules.h"
@@ -43,11 +46,19 @@
 #include "CompanyWishes.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "DungeonCatalog.h"
 #include "Formulas.h"
+#include "FriendMgr.h"
+#include "FriendsConfig.h"
 #include "GameObject.h"
 #include "GameTime.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "Guild.h"
+#include "GuildBook.h"
+#include "GuildMgr.h"
+#include "GuildOrderBoard.h"
+#include "GuildRules.h"
 #include "HeldTrip.h"
 #include "ItemDemand.h"
 #include "ItemUse.h"
@@ -94,16 +105,56 @@ std::string AreaName(uint32 areaId)
     return entry ? PlayerbotAI::GetLocalizedAreaName(entry) : std::string();
 }
 
+// Groups-3 GC20: the name of the land a player stands in; before a dungeon the land often bears its name, so the name
+// alone reads as being inside. One pass over the catalogue per ask, only outside an instance
+std::string PlaceName(Player* player, uint32 areaId)
+{
+    std::string name = AreaName(areaId);
+    if (name.empty() || player->GetMap()->Instanceable())
+        return name;
+
+    if (std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current())
+        for (DungeonCatalog::Entry const& entry : catalogue->entries)
+            if (NamesDungeon(name, entry.name))
+            {
+                std::string place = BridgeTexts::Places::AT_DUNGEON;
+                std::string_view constexpr field = "{place}";
+                return place.replace(place.find(field), field.size(), name);
+            }
+
+    return name;
+}
+
+// The bot's free and total places: the backpack and the plain bags (the core's count takes quivers and soul bags in)
+Topics::BagPlaces PlacesOf(Player* bot)
+{
+    Topics::BagPlaces places;
+    uint32 free = 0;
+    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+        if (!bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            ++free;
+
+    places.Add(true, free, INVENTORY_SLOT_ITEM_END - INVENTORY_SLOT_ITEM_START);
+    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
+        if (Bag* bag = bot->GetBagByPos(bagSlot))
+            places.Add(bag->GetTemplate()->Class == ITEM_CLASS_CONTAINER &&
+                           bag->GetTemplate()->SubClass == ITEM_SUBCLASS_CONTAINER,
+                       bag->GetFreeSlots(), bag->GetBagSize());
+
+    return places;
+}
+
 void ReadInventory(Player* bot, std::vector<BotStateItem>& items)
 {
     for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
         if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
             items.push_back({item->GetTemplate()->Name1, item->GetTemplate()->Quality, item->GetCount(), 1});
-    std::vector<BotStateItem> carried;
+    std::vector<Topics::CarriedStack> stacks;
     auto const carry = [&](Item* item)
     {
         if (item)
-            carried.push_back({item->GetTemplate()->Name1, item->GetTemplate()->Quality, item->GetCount(), 0});
+            stacks.push_back(
+                {item->GetEntry(), {item->GetTemplate()->Name1, item->GetTemplate()->Quality, item->GetCount(), 0}});
     };
     for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
         carry(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
@@ -111,8 +162,7 @@ void ReadInventory(Player* bot, std::vector<BotStateItem>& items)
         if (Bag* bag = bot->GetBagByPos(bagSlot))
             for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
                 carry(bag->GetItemByPos(static_cast<uint8>(slot)));
-    std::stable_sort(carried.begin(), carried.end(),
-                     [](BotStateItem const& a, BotStateItem const& b) { return a.value > b.value; });
+    std::vector<BotStateItem> const carried = Topics::SumByEntry(stacks);
     items.insert(items.end(), carried.begin(), carried.end());
 }
 
@@ -249,11 +299,9 @@ void ReadBags(Player* bot, PlayerbotAI* ai, std::vector<BotStateItem>& items)
 {
     Topics::PlanInput const plan = PlanInputOf(bot, ai);
     Topics::BagsInput in;
-    in.freeSlots = bot->GetFreeInventorySpace();
-    in.slots = INVENTORY_SLOT_ITEM_END - INVENTORY_SLOT_ITEM_START;
-    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
-        if (Bag* bag = bot->GetBagByPos(bagSlot))
-            in.slots += bag->GetBagSize();
+    Topics::BagPlaces const places = PlacesOf(bot);
+    in.freeSlots = places.free;
+    in.slots = places.slots;
     in.plan = &plan;
     // Stored knowledge only (WB.4: how much mail waits, never what is inside), as the WB2 and WB5 commands read it
     BankMail::BotBankMail const& known = ai->bankMail;
@@ -441,6 +489,12 @@ std::vector<RecordWords::Entry> LatelyEntries(std::vector<RecordRules::Row> cons
     return RecordWords::Lately(rows, self, now, lookup);
 }
 
+std::vector<RecordWords::Entry> KnownEntries(std::vector<RecordRules::Row> const& rows, uint32 self, uint32 now,
+                                             RecordWords::Lookup const& lookup)
+{
+    return RecordWords::KnownBots(rows, self, now, lookup);
+}
+
 // WU23: the needs list `playerbots planner needs` shows (Planner::BotNeedsNow, on this world thread), worded by name
 void ReadNeeds(Player* bot, PlayerbotAI* ai, std::vector<BotStateItem>& items)
 {
@@ -583,8 +637,8 @@ void ReadWho(Player* bot, PlayerbotAI* ai, std::string const& argument, std::vec
     std::vector<BotStateItem> botLines;
     uint32 const self = bot->GetGUID().GetCounter();
     uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
-    for (RecordWords::Entry const& entry :
-         RecordWords::KnownBots(BotRecordMgr::Instance().Rows(self), self, now, GameLookup()))
+    for (RecordWords::Entry const& entry : RecordWords::KnownBots(
+             BotRecordMgr::Instance().Rows(self), self, now, GameLookup(), std::numeric_limits<std::size_t>::max()))
         if (Knowledge::NameFits(key, entry.Name))
             botLines.push_back(Knowledge::LookupLine(Knowledge::LookupRow::Bot, entry.Name, entry.Text));
     std::vector<Knowledge::NpcFact> people;
@@ -761,7 +815,7 @@ void ReadRecipes(Player* bot, std::string const& argument, std::vector<BotStateI
     for (FactsRules::Craft const& craft : FactsRules::CRAFTS)
         crafts.push_back(
             {std::string(craft.Name), bot->HasSkill(craft.Skill)
-                                          ? std::string(FactsRules::RankWord(bot->GetPureSkillValue(craft.Skill)))
+                                          ? std::string(FactsRules::RankWord(bot->GetPureMaxSkillValue(craft.Skill)))
                                           : std::string()});
     std::vector<BotRecipe> recipes;
     ReadBotRecipes(bot, recipes);
@@ -801,7 +855,7 @@ void ReadProfessions(Player* bot, PlayerbotAI* ai, std::vector<BotStateItem>& it
 
             Topics::ProfessionLine line;
             line.name = std::string(craft.Name);
-            line.rank = std::string(FactsRules::RankWord(bot->GetPureSkillValue(craft.Skill)));
+            line.rank = std::string(FactsRules::RankWord(bot->GetPureMaxSkillValue(craft.Skill)));
             if (chosen && chosen->skill == craft.Skill)
             {
                 line.making = making;
@@ -884,7 +938,23 @@ Topics::GroupInput GroupInputOf(Player* bot)
         }
     }
     if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot))
+    {
         in.purpose = std::string(GroupPurposeRules::KindWord(purpose->kind));
+        // Groups-3 GC13: a dungeon party with a person tells which one, who goes first and what it waits for
+        std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue =
+            purpose->withPerson ? DungeonCatalog::Current() : nullptr;
+        if (DungeonCatalog::Entry const* entry = catalogue ? catalogue->Find(purpose->target) : nullptr)
+        {
+            in.dungeon = entry->name;
+            in.outside = bot->GetMapId() != entry->mapId;
+            if (purpose->run.first == bot->GetGUID().GetCounter())
+                in.goesFirst = Topics::GOES_FIRST_SELF;
+            else if (Player const* first =
+                         ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(purpose->run.first)))
+                in.goesFirst = first->GetName();
+            in.waitsFor = DungeonCompanyRules::WaitWord(purpose->run.waits);
+        }
+    }
     GroupPurposeRules::Purpose const* company =
         group ? GroupPurposeMgr::Instance().ByGroup(group->GetGUID().GetCounter()) : nullptr;
     if (company && company->kind == GroupPurposeRules::Kind::Company)
@@ -913,6 +983,74 @@ Topics::GroupInput GroupInputOf(Player* bot)
 
 static_assert(TopicTable[static_cast<std::size_t>(BotStateTopic::Group)].Limit == Topics::GROUP_SHOWN,
               "the group topic's row limit is its formatter's");
+
+// Guilds WGU6c: the bot's guild as the guild topic tells it (BridgeGuildTopic.h). Aim, rank word, time in it and the
+// meeting are told of a guild of the book only (Guilds::View has no row of a person's guild). The member scan for
+// friends goes over the bot's friends, not the guild's members
+Topics::GuildInput GuildInputOf(Player* bot)
+{
+    Topics::GuildInput in;
+    Guild const* guild = sGuildMgr->GetGuildById(bot->GetGuildId());
+    if (!guild)
+        return in;
+
+    uint32 const self = bot->GetGUID().GetCounter();
+    in.name = guild->GetName();
+    in.horde = bot->GetTeamId() == TEAM_HORDE;
+    in.members = guild->GetMemberCount();
+    in.leads = guild->GetLeaderGUID() == bot->GetGUID();
+    sCharacterCache->GetCharacterNameByGuid(guild->GetLeaderGUID(), in.leader);
+    std::shared_ptr<FriendRules::FriendView const> const friends = Friends::View();
+    for (auto const& [mate, score] : friends->Of(self))
+    {
+        std::string name;
+        if (score >= sPlayerbotAIConfig.Friends.FriendScore && guild->GetUnorderedMembers().contains(mate) &&
+            sCharacterCache->GetCharacterNameByGuid(ObjectGuid::Create<HighGuid::Player>(mate), name))
+            in.friends.push_back(std::move(name));
+    }
+
+    // Guilds WGU6g: what persons ordered from the bot
+    std::shared_ptr<GuildOrderRules::BotOrders const> const orders = Guilds::OrdersOf(self);
+    for (GuildOrderRules::Order const& order : orders->toMake)
+    {
+        using Stage = Topics::GuildOrderLine::Stage;
+        ItemTemplate const* item = order.byPerson ? sObjectMgr->GetItemTemplate(order.item) : nullptr;
+        Topics::GuildOrderLine line;
+        if (!item ||
+            !sCharacterCache->GetCharacterNameByGuid(ObjectGuid::Create<HighGuid::Player>(order.asker), line.asker))
+            continue;
+        line.item = item->Name1;
+        line.units = order.units;
+        if (order.state == GuildOrderRules::State::Asked)
+            line.stage = order.kind == GuildOrderRules::Kind::Gather ? Stage::Gathering : Stage::Materials;
+        else
+            line.stage = order.state == GuildOrderRules::State::Sent ? Stage::Making : Stage::Owing;
+        in.orders.push_back(std::move(line));
+    }
+
+    std::shared_ptr<Guilds::GuildView const> const view = Guilds::View();
+    auto const booked = view->find(guild->GetId());
+    if (booked == view->end())
+        return in;
+
+    in.aim = std::string(GuildRules::AimWord(booked->second.aim));
+    auto const member = guild->GetUnorderedMembers().find(self);
+    if (member != guild->GetUnorderedMembers().end() && member->second.GetRankId() < GuildRules::RANK_WORDS.size())
+        in.rank = std::string(GuildRules::RANK_WORDS[member->second.GetRankId()]);
+    uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
+    if (std::optional<uint32> const joined = GuildBook::Instance().JoinedAt(guild->GetId(), self))
+        in.inFor = now > *joined ? now - *joined : 0;
+    if (std::optional<Guilds::GuildMeeting> const meeting = Guilds::StandingMeeting(guild->GetId(), now))
+    {
+        in.meeting = std::string(GuildRules::MeetingKindWord(meeting->kind));
+        in.place = PlayerbotAI::GetLocalizedAreaName(sAreaTableStore.LookupEntry(meeting->area));
+        in.meetingIn = meeting->time.start > now ? meeting->time.start - now : 0;
+    }
+    return in;
+}
+
+static_assert(TopicTable[static_cast<std::size_t>(BotStateTopic::Guild)].Limit == Topics::GUILD_SHOWN,
+              "the guild topic's row limit is its formatter's");
 
 // WA9: what the bot has listed, looks for and has bid on, worded by BridgeAuctionTopic.h. The listings are a scan of
 // the distinct houses' auctions by owner (AuctionIndex::Houses: one under the two-side switch, WAL1): O(all auctions)
@@ -1046,8 +1184,8 @@ constexpr TopicReader Readers[] = {
      { ReadRecord(in.Bot, &RecordWords::History, &RecordWords::HistoryWord, items); }},
     {BotStateTopic::Lately,
      [](TopicSource const& in, Items& items) { ReadRecord(in.Bot, &LatelyEntries, &RecordWords::DeedWord, items); }},
-    {BotStateTopic::Known, [](TopicSource const& in, Items& items)
-     { ReadRecord(in.Bot, &RecordWords::KnownBots, &RecordWords::KnownWord, items); }},
+    {BotStateTopic::Known,
+     [](TopicSource const& in, Items& items) { ReadRecord(in.Bot, &KnownEntries, &RecordWords::KnownWord, items); }},
     {BotStateTopic::Needs, [](TopicSource const& in, Items& items) { ReadNeeds(in.Bot, in.Ai, items); }},
     {BotStateTopic::Items, [](TopicSource const& in, Items& items) { ReadItems(in.Bot, in.Ai, items); }},
     {BotStateTopic::Where, [](TopicSource const& in, Items& items) { ReadWhere(in.Bot, in.Argument, items); }},
@@ -1059,7 +1197,9 @@ constexpr TopicReader Readers[] = {
     {BotStateTopic::Professions, [](TopicSource const& in, Items& items) { ReadProfessions(in.Bot, in.Ai, items); }},
     {BotStateTopic::Auction, [](TopicSource const& in, Items& items) { ReadAuction(in.Bot, in.Ai, items); }},
     {BotStateTopic::Group,
-     [](TopicSource const& in, Items& items) { Topics::GroupItems(GroupInputOf(in.Bot), items); }}};
+     [](TopicSource const& in, Items& items) { Topics::GroupItems(GroupInputOf(in.Bot), items); }},
+    {BotStateTopic::Guild,
+     [](TopicSource const& in, Items& items) { Topics::GuildItems(GuildInputOf(in.Bot), items); }}};
 
 constexpr bool ReadersInOrder()
 {
@@ -1275,8 +1415,8 @@ bool ReadBotState(ObjectGuid const& botGuid, ObjectGuid const& partnerGuid, BotS
             facts.questTitle = quest->GetTitle();
     }
 
-    facts.zone = AreaName(bot->GetZoneId());
-    facts.area = AreaName(bot->GetAreaId());
+    facts.zone = PlaceName(bot, bot->GetZoneId());
+    facts.area = PlaceName(bot, bot->GetAreaId());
     facts.mapId = bot->GetMapId();
     facts.x = bot->GetPositionX();
     facts.y = bot->GetPositionY();
@@ -1306,7 +1446,7 @@ bool ReadBotState(ObjectGuid const& botGuid, ObjectGuid const& partnerGuid, BotS
         facts.formation = formation->Save() != "chaos";
     if (Value<std::list<ObjectGuid>>* targets = context->GetValue<std::list<ObjectGuid>>("focus heal targets"))
         facts.focusHeal = !targets->Get().empty();
-    facts.freeBagSlots = bot->GetFreeInventorySpace();
+    facts.freeBagSlots = PlacesOf(bot).free;
     facts.money = bot->GetMoney();
 
     Player* partner = ObjectAccessor::FindConnectedPlayer(partnerGuid);
@@ -1315,7 +1455,7 @@ bool ReadBotState(ObjectGuid const& botGuid, ObjectGuid const& partnerGuid, BotS
         facts.partnerOnline = true;
         facts.partnerInGroup = group && group->IsMember(partnerGuid);
         facts.partnerVisible = Perceives(bot, partner);
-        facts.partnerZone = AreaName(partner->GetZoneId());
+        facts.partnerZone = PlaceName(partner, partner->GetZoneId());
         facts.partnerSameMap = bot->IsInMap(partner) && bot->InSamePhase(partner);
         if (facts.partnerSameMap)
         {

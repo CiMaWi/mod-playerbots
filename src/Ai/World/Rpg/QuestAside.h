@@ -14,14 +14,13 @@
 #include <string_view>
 #include <vector>
 
-// Questing-4 QU36 (3.6 rule 3, QU.24): a quest whose fields give the bot nothing is set aside for it. A round of a
-// quest runs from its first note to its next credit; a quest whose every listed node (the nodes of its open
-// objectives, read at the round's first look) the bot saw empty in one round, or that ended ASIDE_STALLS orders by
-// the stall net in one round, is set aside (planner-3 PV6, PV.2: the seen-empty cause only when the targets have no
-// known respawn or two respawn times have passed since every node was seen empty; until then the bot waits for a
-// respawn within the paid wait's cap and holds the quest to a farther one). Set aside means: the route lists no stop
-// for it (Goals::Situation::setAsideQuests) until the bot gains a level or earns a credit of it. The planner's own
-// memory, lost at an AI reset; a given-up quest stays QuestFailRecord's
+// Questing-4 QU36 (3.6 rule 3, QU.24): what shows that a quest's fields give the bot nothing. A round of a quest runs
+// from its first note to its next credit; a quest whose every listed node (the nodes of its open objectives, read at
+// the round's first look) the bot saw empty in one round, or that ended ASIDE_STALLS orders by the stall net in one
+// round, is set aside (planner-3 PV6, PV.2: the seen-empty cause only when the targets have no known respawn or two
+// respawn times have passed since every node was seen empty; until then the bot waits for a respawn within the paid
+// wait's cap and holds the quest to a farther one). The set-aside and the hold are entries of the book of failures
+// (FailureBook.h, GivesNothing and TargetsDead), which the caller writes; the rounds are lost at an AI reset
 namespace Planner::QuestAside
 {
 constexpr std::uint32_t ASIDE_STALLS = 2;              // a tuning value (QU.20)
@@ -60,16 +59,10 @@ struct EmptyAnswer
 enum class Cause : std::uint8_t
 {
     SeenEmpty,
-    StallNet,
-    Danger  // planner-3 PV3 (PV.1): the same danger ended its order again (NoteDangerEnd)
+    StallNet
 };
 
-inline std::string_view CauseName(Cause cause)
-{
-    if (cause == Cause::Danger)
-        return "danger";
-    return cause == Cause::SeenEmpty ? "seen_empty" : "stall_net";
-}
+inline std::string_view CauseName(Cause cause) { return cause == Cause::SeenEmpty ? "seen_empty" : "stall_net"; }
 
 // A quest's round: since its first note or its last credit
 struct Round
@@ -82,12 +75,13 @@ struct Round
     std::uint32_t stalls{0};            // its orders the stall net ended in the round
     bool allEmpty{false};               // every listed node was seen empty; emptySince says when first (game time, ms)
     std::uint64_t emptySince{0};
-    std::uint64_t untilMs{0};  // held out while now is before this; 0: not held
+    std::uint64_t untilMs{0};  // the hold's end: its nodes are then no longer known empty (HoldsEnded); 0: none
 };
 
-// Planner-4 PW2: how long the memory of one danger lasts, in game ms (a tuning value: a creature respawns in minutes).
-// Both memories of "the same danger" lapse by it: the spot of the last danger end (GoalApply::SpotEnds) and a danger
-// set-aside (Aside::sinceMs, Returns); the other causes keep their ends (level, credit, the quest leaving the log)
+using Rounds = std::vector<Round>;
+
+// Planner-4 PW2: how long the spot of the last danger end (GoalApply::SpotEnds) is "the same danger", in game ms (a
+// tuning value: a creature respawns in minutes)
 constexpr std::uint64_t DANGER_LAPSE_MS = 10ULL * 60 * 1000;
 
 // A stamp `sinceMs` taken at game time `nowMs` still holds; unsigned, so a stamp ahead of the clock holds too
@@ -96,31 +90,16 @@ inline bool Fresh(std::uint64_t sinceMs, std::uint64_t nowMs)
     return nowMs < sinceMs || nowMs - sinceMs < DANGER_LAPSE_MS;
 }
 
+// The answer that sets a quest aside
 struct Aside
 {
     std::uint32_t quest{0};
-    std::uint8_t level{0};      // the bot's level at the set-aside: a higher one brings the quest back
-    std::uint32_t progress{0};  // the quest's progress then: a credit brings it back
     Cause cause{Cause::SeenEmpty};
     std::uint32_t count{0};  // the row's value: the listed nodes, or the stall ends
-    std::uint64_t sinceMs{
-        0};  // Planner-4 PW2: game time of a danger set-aside (cause Danger lapses DANGER_LAPSE_MS on)
-};
-
-struct Book
-{
-    std::vector<Round> rounds;
-    std::vector<Aside> aside;
 };
 
 namespace Detail
 {
-inline bool IsAside(Book const& book, std::uint32_t quest)
-{
-    return std::any_of(book.aside.begin(), book.aside.end(),
-                       [quest](Aside const& entry) { return entry.quest == quest; });
-}
-
 inline Round NewRound(std::uint32_t quest, std::uint32_t progress)
 {
     Round round;
@@ -130,45 +109,43 @@ inline Round NewRound(std::uint32_t quest, std::uint32_t progress)
 }
 
 // The quest's round; a changed progress (a credit) starts it anew
-inline Round& RoundOf(Book& book, std::uint32_t quest, std::uint32_t progress)
+inline Round& RoundOf(Rounds& rounds, std::uint32_t quest, std::uint32_t progress)
 {
-    auto const found = std::find_if(book.rounds.begin(), book.rounds.end(),
-                                    [quest](Round const& round) { return round.quest == quest; });
-    if (found != book.rounds.end())
+    auto const found =
+        std::find_if(rounds.begin(), rounds.end(), [quest](Round const& round) { return round.quest == quest; });
+    if (found != rounds.end())
     {
         if (found->progress != progress)
             *found = NewRound(quest, progress);
         return *found;
     }
-    book.rounds.push_back(NewRound(quest, progress));
-    return book.rounds.back();
+    rounds.push_back(NewRound(quest, progress));
+    return rounds.back();
 }
 
-// The round's quest set aside; the round ends with it, so a return begins a new one
-inline Aside SetAside(Book& book, Round const& round, std::uint8_t level, Cause cause, std::uint32_t count,
-                      std::uint64_t sinceMs = 0)
+// The round's quest is set aside; the round ends with it, so a return begins a new one
+inline Aside SetAside(Rounds& rounds, Round const& round, Cause cause, std::uint32_t count)
 {
-    Aside const entry{round.quest, level, round.progress, cause, count, sinceMs};
-    std::erase_if(book.rounds, [quest = round.quest](Round const& other) { return other.quest == quest; });
-    book.aside.push_back(entry);
-    return entry;
+    Aside const aside{round.quest, cause, count};
+    std::erase_if(rounds, [quest = aside.quest](Round const& other) { return other.quest == quest; });
+    return aside;
 }
 }  // namespace Detail
 
 // The bot saw `node` empty on an order expecting a field objective of `quest` at nowMs (game time); listedOf() gives
 // the nodes of the quest's open objectives and is called once per round, respawnOf(listed) their spawns' return
-// (none: no spawn or no respawn time) and only once every listed node was seen empty. Returns the set-aside it makes,
-// once per set-aside, or writes the wait or the hold into `answer`. A node the list lacks counts for nothing, so a
-// quest with no listed node is never set aside. capMs: the paid wait's cap
+// (none: no spawn or no respawn time) and only once every listed node was seen empty. Returns the set-aside,
+// or writes the wait or the hold into `answer`. A node the list lacks counts for nothing, so a quest with no listed
+// node is never set aside. capMs: the paid wait's cap. Not asked for a quest that is set aside
 template <typename ListedOf, typename RespawnOf>
-std::optional<Aside> NoteEmptyNode(Book& book, std::uint32_t quest, std::uint32_t node, ListedOf const& listedOf,
+std::optional<Aside> NoteEmptyNode(Rounds& rounds, std::uint32_t quest, std::uint32_t node, ListedOf const& listedOf,
                                    RespawnOf const& respawnOf, std::uint64_t capMs, std::uint64_t nowMs,
-                                   std::uint8_t level, std::uint32_t progress, EmptyAnswer& answer)
+                                   std::uint32_t progress, EmptyAnswer& answer)
 {
     answer = {};
-    if (!quest || !node || Detail::IsAside(book, quest))
+    if (!quest || !node)
         return std::nullopt;
-    Round& round = Detail::RoundOf(book, quest, progress);
+    Round& round = Detail::RoundOf(rounds, quest, progress);
     if (!round.listedRead)
     {
         round.listed = listedOf();
@@ -185,14 +162,14 @@ std::optional<Aside> NoteEmptyNode(Book& book, std::uint32_t quest, std::uint32_
         return std::nullopt;
     std::optional<Respawn> const respawn = respawnOf(round.listed);
     if (!respawn || !respawn->fullMs)
-        return Detail::SetAside(book, round, level, Cause::SeenEmpty, static_cast<std::uint32_t>(round.listed.size()));
+        return Detail::SetAside(rounds, round, Cause::SeenEmpty, static_cast<std::uint32_t>(round.listed.size()));
     if (!round.allEmpty)
     {
         round.allEmpty = true;
         round.emptySince = nowMs;
     }
     if (nowMs - round.emptySince >= 2 * respawn->fullMs)
-        return Detail::SetAside(book, round, level, Cause::SeenEmpty, static_cast<std::uint32_t>(round.listed.size()));
+        return Detail::SetAside(rounds, round, Cause::SeenEmpty, static_cast<std::uint32_t>(round.listed.size()));
     std::uint64_t const back = respawn->pendingMs + RESPAWN_MARGIN_MS;
     if (respawn->dead && back <= capMs)
         answer.waitMs = back;
@@ -206,36 +183,25 @@ std::optional<Aside> NoteEmptyNode(Book& book, std::uint32_t quest, std::uint32_
 
 // Planner-3 PV7 (PV6 review): a look saw a living target of `quest`: the round's empty nodes and their clock start
 // anew (a kill without its drop leaves the progress, so a later empty node would otherwise find the old clock run out
-// and set the quest aside at once); a hold stays. O(the rounds)
-inline void NoteAlive(Book& book, std::uint32_t quest)
+// and set the quest aside at once), and a hold ends (CN.24; the book's part: FailureBook::SeenAlive). O(the rounds)
+inline void NoteAlive(Rounds& rounds, std::uint32_t quest, std::uint64_t nowMs)
 {
-    for (Round& round : book.rounds)
+    for (Round& round : rounds)
         if (round.quest == quest)
         {
             round.empty.clear();
             round.allEmpty = false;
             round.emptySince = 0;
+            round.untilMs = std::min(round.untilMs, nowMs);
         }
-}
-
-// The quests held out for a respawn, sorted; a credit ends a hold (progressOf, as Returns)
-template <typename ProgressOf>
-std::vector<std::uint32_t> Held(Book const& book, std::uint64_t nowMs, ProgressOf const& progressOf)
-{
-    std::vector<std::uint32_t> quests;
-    for (Round const& round : book.rounds)
-        if (round.untilMs > nowMs && progressOf(round.quest) == round.progress)
-            quests.push_back(round.quest);
-    std::sort(quests.begin(), quests.end());
-    return quests;
 }
 
 // The listed nodes of the holds that ended by nowMs, each hold once: the caller asks a plan and forgets the nodes as
 // seen empty, so the route offers them again
-inline std::vector<std::uint32_t> HoldsEnded(Book& book, std::uint64_t nowMs)
+inline std::vector<std::uint32_t> HoldsEnded(Rounds& rounds, std::uint64_t nowMs)
 {
     std::vector<std::uint32_t> nodes;
-    for (Round& round : book.rounds)
+    for (Round& round : rounds)
         if (round.untilMs && round.untilMs <= nowMs)
         {
             round.untilMs = 0;
@@ -244,49 +210,16 @@ inline std::vector<std::uint32_t> HoldsEnded(Book& book, std::uint64_t nowMs)
     return nodes;
 }
 
-// The stall net ended an order expecting a field objective of `quest` (once per order and quest)
-inline std::optional<Aside> NoteStallEnd(Book& book, std::uint32_t quest, std::uint8_t level, std::uint32_t progress)
+// The stall net ended an order expecting a field objective of `quest` (once per order and quest). Not asked for a quest
+// that is set aside
+inline std::optional<Aside> NoteStallEnd(Rounds& rounds, std::uint32_t quest, std::uint32_t progress)
 {
-    if (!quest || Detail::IsAside(book, quest))
+    if (!quest)
         return std::nullopt;
-    Round& round = Detail::RoundOf(book, quest, progress);
+    Round& round = Detail::RoundOf(rounds, quest, progress);
     if (++round.stalls < ASIDE_STALLS)
         return std::nullopt;
-    return Detail::SetAside(book, round, level, Cause::StallNet, round.stalls);
-}
-
-// Planner-3 PV3 (PV.1): a route order expecting anything of `quest` ended by danger where the danger end before it
-// was (GoalApply::SpotEnd::SameDanger): the bot gives the place up, and the quest is set aside at once (the user: a
-// place judged too dangerous is given up for another quest)
-inline std::optional<Aside> NoteDangerEnd(Book& book, std::uint32_t quest, std::uint8_t level, std::uint32_t progress,
-                                          std::uint64_t nowMs)
-{
-    if (!quest || Detail::IsAside(book, quest))
-        return std::nullopt;
-    return Detail::SetAside(book, Detail::RoundOf(book, quest, progress), level, Cause::Danger, 1, nowMs);
-}
-
-// The quests still set aside, sorted; progressOf(quest) gives the quest's progress, none when it left the log. A
-// set-aside ends at a level above its own, a changed progress or the quest's leaving; a round ends with its quest.
-// Planner-4 PW2: a danger set-aside also ends DANGER_LAPSE_MS after nowMs (its sinceMs); the others never lapse by time
-template <typename ProgressOf>
-std::vector<std::uint32_t> Returns(Book& book, std::uint8_t level, ProgressOf const& progressOf,
-                                   std::uint64_t nowMs = 0)
-{
-    std::erase_if(book.aside,
-                  [&](Aside const& entry)
-                  {
-                      std::optional<std::uint32_t> const progress = progressOf(entry.quest);
-                      bool const lapsed = entry.cause == Cause::Danger && !Fresh(entry.sinceMs, nowMs);
-                      return !progress || *progress != entry.progress || level > entry.level || lapsed;
-                  });
-    std::erase_if(book.rounds, [&](Round const& round) { return !progressOf(round.quest).has_value(); });
-    std::vector<std::uint32_t> quests;
-    quests.reserve(book.aside.size());
-    for (Aside const& entry : book.aside)
-        quests.push_back(entry.quest);
-    std::sort(quests.begin(), quests.end());
-    return quests;
+    return Detail::SetAside(rounds, round, Cause::StallNet, round.stalls);
 }
 }  // namespace Planner::QuestAside
 

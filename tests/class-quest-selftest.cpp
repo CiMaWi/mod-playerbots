@@ -151,7 +151,8 @@ std::string Show(Judgement const& judgement)
 // automatic. PY12a (planner-5, PY.2, PY.14; measurements/2026-12-23-wu-class-quests.md) ran those again: eight were
 // finished by the bots and lost their grant, 24 stayed. PZ1b (planner-6, PZ.2;
 // measurements/2026-12-23-planner-6-wu-class-quests.md) ran the 24: eight more were finished and lost their grant, 16
-// stay (1785 and 1788 among them); the untested rows keep their causes
+// stay; the untested rows keep their causes. WQC7, WQC8 (questing-coverage): six of them, the paladin tomes 1785 and
+// 1788 and the hunter's 6081, 6082, 6102 and 6103, whose faults were repaired, lost their grant too
 void FinalTable()
 {
     int matrix = 0;
@@ -164,7 +165,7 @@ void FinalTable()
             row.own = &entry;
             automatic = automatic && StateOf(row, noTrainer) == State::Automatic;
         }
-    Check(matrix == 16 && automatic, "PZ1c: 16 matrix-failed class quests, automatic: " + std::to_string(matrix));
+    Check(matrix == 10 && automatic, "WQC8: 10 matrix-failed class quests, automatic: " + std::to_string(matrix));
     bool doable = true;
     for (std::uint32_t quest : {1504u, 1471u})
     {
@@ -190,6 +191,14 @@ void FinalTable()
         finished = finished && row.own && StateOf(row, noTrainer) == State::Doable;
     }
     Check(finished, "PZ1c: the eight quests the long run's bots finished are doable");
+    bool repaired = true;
+    for (std::uint32_t quest : {1785u, 1788u, 6081u, 6082u, 6102u, 6103u})
+    {
+        Row row;
+        row.own = FindEntry(quest);
+        repaired = repaired && row.own && StateOf(row, noTrainer) == State::Doable;
+    }
+    Check(repaired, "WQC8: the six quests whose faults were repaired are doable");
 }
 
 void Table()
@@ -204,8 +213,8 @@ void Table()
     }
     Check(sorted, "the table is sorted by quest id, each quest once");
     // config/wu-class-quests.json has 60 quests; the 10 trainer quests left the table, the 124 step rows too (WU39)
-    Check(classQuests == 50 && std::size(TABLE) == 50,
-          "50 class quests and no step row (60 of the census less the 10 trainer quests): " +
+    Check(classQuests == 56 && std::size(TABLE) == 56,
+          "56 class quests and no step row (the 60 of the census less 10 trainer quests, plus 6 totem quests): " +
               std::to_string(classQuests) + " of " + std::to_string(std::size(TABLE)));
     bool doable = true;
     for (std::uint32_t quest : {1498u, 1665u, 1678u, 1683u, 1785u, 1788u, 9691u, 6081u, 9673u, 6086u, 6089u, 6103u,
@@ -416,8 +425,8 @@ void JoinEquality()
           "the joined limits (class, race, level) equal the old table's for every row" +
               (firstDiff.empty() ? std::string() : ": " + firstDiff));
     Check(lost == 0, "every old predecessor is among the index's: " + std::to_string(lost) + " lost");
-    Check(unreached == 0 && counts.classQuests == 50 && refusedRows == 8,
-          "the chains walked from the index reach every old step row; 50 class quests, 8 refused on a side");
+    Check(unreached == 0 && counts.classQuests == 56 && refusedRows == 2,
+          "the chains walked from the index reach every old step row; 56 class quests, 2 refused on a side");
 }
 
 std::string DueList(std::vector<Due> const& due)
@@ -529,9 +538,18 @@ void NamedCases()
     };
     std::vector<std::pair<std::uint32_t, float>> bonus;
 
-    // 1: the bear chain's step 5930 is refused for a tauren druid: Bear Form's quest is automatic, due at level-up
-    std::vector<Due> due = Case("1 tauren druid 10, step 5930 refused", D(), Bot(DRUID, TAUREN, 10), {6002}, anyRoute);
-    Check(DueHas(due, 5487, 6002) && JudgeD(6002, Bot(DRUID, TAUREN, 10)).verdict == Verdict::NotDoable,
+    // 1: the bear chain's step 5930, refused by hand here (the index refuses no talk step now), for a tauren druid:
+    // Bear Form's quest is automatic, due at level-up
+    std::vector<DumpRow> dump = LoadDump("tests/class-quest-index-dump.tsv");
+    for (DumpRow& row : dump)
+        if (row.quest == 5930)
+            row.refused[0] = row.refused[1] = 1;
+    Planner::QuestIndex const bearIndex = DumpIndex(dump);
+    Rows const bear = Restored(bearIndex.classRows);
+    std::vector<Due> due = Case("1 tauren druid 10, step 5930 refused", bear, Bot(DRUID, TAUREN, 10), {6002}, anyRoute);
+    Row const* bearQuest = Find(bear, 6002);
+    Check(DueHas(due, 5487, 6002) && bearQuest &&
+              Judge(bear, *bearQuest, Bot(DRUID, TAUREN, 10), noTrainer, anyRoute).verdict == Verdict::NotDoable,
           "case 1: a refused step makes the class quest automatic: due at level-up");
 
     // WPC44a: a class quest refused only for its items stays automatic, whatever the bot holds
@@ -741,12 +759,12 @@ std::set<std::uint32_t> Covered(Rows const& rows, BotFacts const& bot, Teaches c
     std::set<std::uint32_t> settled, open;
     for (Row const& row : rows)
     {
-        if (!IsClassQuest(row) || !row.own->learns || !Fits(row, bot) || teaches(row.own->learns))
+        if (!IsClassQuest(row) || !Fits(row, bot) || (row.own->learns && teaches(row.own->learns)))
             continue;
         if (KnowsSpell(row, bot) || Has(bot.rewarded, row.quest()))
-            settled.insert(row.own->learns);
+            settled.insert(CallKey(*row.own));
         else if (WalkChain(rows, row, bot).level <= bot.level)
-            open.insert(row.own->learns);
+            open.insert(CallKey(*row.own));
     }
     for (std::uint32_t const spell : settled)
         open.erase(spell);
@@ -778,11 +796,12 @@ std::string CheckState(Rows const& rows, BotFacts const& bot, Teaches const& tea
     std::set<std::uint32_t> const covered = Covered(rows, bot, teaches);
     for (std::uint32_t const spell : covered)
     {
-        bool const due = DueHas(levelUp, spell);
+        bool const due = std::any_of(levelUp.begin(), levelUp.end(),
+                                     [spell](Due const& d) { return CallKey(*FindEntry(d.quest)) == spell; });
         bool offered = false, unknown = false, waits = false, twice = false;
         for (Row const& row : rows)
         {
-            if (!IsClassQuest(row) || row.own->learns != spell || !Fits(row, bot))
+            if (!IsClassQuest(row) || CallKey(*row.own) != spell || !Fits(row, bot))
                 continue;
             Judgement const judgement = Judge(rows, row, bot, teaches, route);
             unknown = unknown || judgement.verdict == Verdict::Unknown;
@@ -793,7 +812,7 @@ std::string CheckState(Rows const& rows, BotFacts const& bot, Teaches const& tea
             offered = offered || listed;
             bool shared = false;  // the step is another spell's chain step too (the hunter's 6062)
             for (Row const& other : rows)
-                if (IsClassQuest(other) && other.own->learns != spell && Fits(other, bot))
+                if (IsClassQuest(other) && CallKey(*other.own) != spell && Fits(other, bot))
                 {
                     Walk const walk = WalkChain(rows, other, bot);
                     shared = shared || (walk.next == judgement.step);
@@ -833,7 +852,7 @@ std::string CheckState(Rows const& rows, BotFacts const& bot, Teaches const& tea
         Verdict const verdict = row ? Judge(rows, *row, bot, teaches, route).verdict : Verdict::NotForBot;
         if (bot.governed && verdict != Verdict::NotDoable && verdict != Verdict::Failed)
             return "a governed bot is given " + std::to_string(d.quest) + ", which is " + VerdictWord(verdict);
-        if (!row || !covered.count(d.spell) || !DueHas(creation, d.spell))
+        if (!row || !covered.count(CallKey(*row->own)) || !DueHas(creation, d.spell))
             return "quest " + std::to_string(d.quest) + " is due outside the covered spells or not at creation";
     }
     for (Due const& d : check)
@@ -894,7 +913,7 @@ std::string Moves(Rows const& rows, BotFacts bot, Teaches const& teaches, std::m
         std::uint32_t const spell = *covered.begin();
         Judgement act;
         for (Row const& row : rows)
-            if (IsClassQuest(row) && row.own->learns == spell && Fits(row, bot))
+            if (IsClassQuest(row) && CallKey(*row.own) == spell && Fits(row, bot))
             {
                 Judgement const judgement = Judge(rows, row, bot, teaches, route);
                 if (judgement.verdict == Verdict::Bonus)
@@ -1310,6 +1329,8 @@ void Wiring()
         capped.travel = [](Planner::Place const&, Planner::Place const&) { return Planner::TRAVEL_CAPPED; };
         Planner::RouteContext none = farContext;
         none.travel = [](Planner::Place const&, Planner::Place const&) { return Planner::TRAVEL_NO_ROUTE; };
+        Planner::RouteContext unsure = farContext;
+        unsure.travel = [](Planner::Place const&, Planner::Place const&) { return Planner::TRAVEL_UNSURE; };
         Planner::QuestIndex otherMap = far;
         for (Planner::QuestPlace& place : otherMap.places)
             place.mapId += 1;
@@ -1321,14 +1342,20 @@ void Wiring()
         Route const no = G::ClassQuestRoute(bot, none, model, CLASS_QUEST, ASKER, gaps, best);
         Route const graph = G::ClassQuestRoute(bot, noGraph, model, CLASS_QUEST, ASKER, gaps, best);
         Route const giverless = G::ClassQuestRoute(bot, farContext, model, 42, ASKER, gaps, best);
+        Route const stuck = G::ClassQuestRoute(bot, unsure, model, CLASS_QUEST, ASKER, gaps, best);
         std::size_t const at = static_cast<std::size_t>(Planner::RouteCaller::ClassQuest);
         Check(walk == Route::Yes && trip && cut == Route::Unknown && no == Route::No && graph == Route::Unknown &&
-                  giverless == Route::Unknown && gaps.capped[at] == 1 && gaps.noRoute[at] == 1,
+                  giverless == Route::Unknown && stuck == Route::Unknown && gaps.capped[at] == 1 &&
+                  gaps.noRoute[at] == 2,
               "wiring: the route test answers yes, unknown for a search cut short (-2), another map without a graph or "
-              "a quest without a giver (PZ1a: missing data grants nothing), no for -1");
+              "a quest without a giver (PZ1a: missing data grants nothing) or a way unsure (-3, PX8d), no for -1");
         G::GoalPlan const cappedPlan = G::PlanGoals(Planner::TakeFixture::Answered(bot, capped), capped, GovernedAt());
         Check(cappedPlan.classBonus.empty() && !HasClassOption(cappedPlan.ranked),
               "wiring: a search cut short gives no bonus and no trip (unknown: nothing is failed either)");
+        G::GoalPlan const unsurePlan = G::PlanGoals(Planner::TakeFixture::Answered(bot, unsure), unsure, GovernedAt());
+        G::GoalPlan const nonePlan = G::PlanGoals(Planner::TakeFixture::Answered(bot, none), none, GovernedAt());
+        Check(unsurePlan.classFailed.empty() && !nonePlan.classFailed.empty(),
+              "wiring: a way unsure fails no class quest, so nothing is granted; a way really missing does (PX8d)");
     }
     // The feed (WT35d, SituationOf): the bot's failure record at GIVE_UP_LIMIT
     std::uint32_t constexpr RECORD_BOT = 21;
@@ -1736,6 +1763,12 @@ void HeldSteps()
     G::GoalPlan const held = PlanOf(holding({Slot(STEP_A, true)}), context, plain, waits);
     Check(Trips(put.ranked) == 0 && Trips(held.ranked) == 0 && !Fails(put, STEP_A) && !Fails(held, STEP_A),
           "held step: set aside, or waiting for its hand-in's respawn, it has no trip and fails nothing");
+    // Consolidation-4 CN24e2: so does a step whose giver is gone, until its respawn
+    G::GoalPlan const offered = PlanOf(free, context, plain);
+    G::GoalPlan const gone = PlanOf(free, context, plain, waits);
+    Check(Trips(offered.ranked) == 1 && Trips(gone.ranked) == 0 && !Fails(gone, STEP_A),
+          "next step: while its giver is gone it has no trip and fails nothing (mutant: awayQuests not asked) " +
+              Ranked(offered) + " / " + Ranked(gone));
 }
 
 // The invariant (PZ.1) over generated worlds, logs, ways and near routes: a governed bot whose doable class step has a
@@ -1874,54 +1907,57 @@ void NextPlaces(std::uint32_t seed)
 }
 }  // namespace
 
-// The items as the world DB and Spell.dbc give them: the totems' categories (4 fire, 5 water; 21 a relic serving both
-// here), nothing sold and nothing held unless a case says so
+// PQ12: the quests' reward items as the world DB gives them, categories standing for TotemCategory (33506 is a relic
+// that serves every element here)
 struct HandFacts
 {
-    std::vector<std::uint32_t> sold{};
-    std::vector<std::uint32_t> held{};
+    std::vector<std::uint32_t> rewarded{};
+    std::vector<std::uint32_t> held{};  // bags, bank and relic
+    std::vector<std::uint32_t> mailed{};
+    bool Rewarded(std::uint32_t quest) const
+    {
+        return std::find(rewarded.begin(), rewarded.end(), quest) != rewarded.end();
+    }
+    static std::vector<std::uint32_t> Rewards(std::uint32_t quest)
+    {
+        static std::map<std::uint32_t, std::vector<std::uint32_t>> const rewards = {
+            {96, {5177}},   {1518, {5175}}, {1521, {5175}}, {1527, {5176}}, {1531, {5178}}, {1532, {5178}},
+            {9451, {5175}}, {9509, {5177}}, {9554, {5178}}, {9555, {5176}}, {1498, {6783}}};
+        auto const it = rewards.find(quest);
+        return it != rewards.end() ? it->second : std::vector<std::uint32_t>{0};
+    }
+    static std::uint32_t Category(std::uint32_t item) { return item >= 5175 && item <= 5178 ? item - 5173 : 0; }
     static bool Serves(std::uint32_t item, std::uint32_t category)
     {
-        return (item == 5176 && category == 4) || (item == 5177 && category == 5) ||
-               (item == 33506 && (category == 4 || category == 5));
+        return item == 33506 || Category(item) == category;
     }
-    bool Fits(std::uint32_t item, std::uint32_t category) const { return Serves(item, category); }
-    bool Sold(std::uint32_t item) const { return std::find(sold.begin(), sold.end(), item) != sold.end(); }
-    bool Holds(std::uint32_t item) const { return std::find(held.begin(), held.end(), item) != held.end(); }
     bool HoldsFitting(std::uint32_t category) const
     {
-        return std::any_of(held.begin(), held.end(), [category](std::uint32_t item) { return Serves(item, category); });
+        auto const serves = [category](std::uint32_t item) { return Serves(item, category); };
+        return std::any_of(held.begin(), held.end(), serves) || std::any_of(mailed.begin(), mailed.end(), serves);
     }
 };
 
+std::string OwedList(HandFacts const& facts)
+{
+    std::string out;
+    for (OwedTool const& owed : OwedTools(facts))
+        out += " " + std::to_string(owed.item) + "<-" + std::to_string(owed.quest);
+    return out.empty() ? " none" : out;
+}
+
 void Tools()
 {
-    // The taught spells' needs: 3599 (Searing Totem) the fire category, 5394 (Healing Stream Totem) the water one
-    auto const needOf = [](std::uint32_t quest)
-    {
-        ToolNeed need;
-        std::uint32_t const spell = FindEntry(quest)->learns;
-        need.categories[0] = spell == 3599 ? 4 : spell == 5394 ? 5 : 0;
-        return need;
-    };
-    HandFacts const empty;
-    Check(QuestTool(needOf(1527), {5176, 0, 0, 0}, empty) == 5176, "tool: 1527 gives the Fire Totem");
-    Check(QuestTool(needOf(9509), {5177, 0, 0, 0}, empty) == 5177, "tool: 9509 gives the Water Totem");
-    Check(QuestTool(needOf(96), {5177, 0, 0, 0}, empty) == 5177, "tool: 96 gives the Water Totem");
-    Check(QuestTool(needOf(96), {0, 0, 0, 0, 5177}, empty) == 5177, "tool: a choice reward counts");
-    Check(QuestTool(needOf(1498), {0, 0, 0, 0}, empty) == 0 && QuestTool(needOf(1498), {6783}, empty) == 0 &&
-              QuestTool(needOf(1527), {6783}, empty) == 0 && QuestTool(needOf(1527), {5177}, empty) == 0,
-          "tool: a quest without an item its spell needs gives none");
-    Check(QuestTool(needOf(1527), {5176}, HandFacts{{}, {5176}}) == 0, "tool: a bot that holds the totem gets none");
-    Check(QuestTool(needOf(1527), {5176}, HandFacts{{}, {33506}}) == 0,
-          "tool: a held relic that serves the category counts as holding");
-    Check(QuestTool(needOf(1527), {5176}, HandFacts{{}, {5177}}) == 5176,
-          "tool: another element's totem does not count");
-    Check(QuestTool(needOf(1527), {5176}, HandFacts{{5176}, {}}) == 0, "tool: an item a vendor sells is not given");
-    ToolNeed named;
-    named.items[1] = 6783;
-    Check(QuestTool(named, {5176, 6783}, empty) == 6783 && QuestTool(named, {6783}, HandFacts{{}, {6783}}) == 0,
-          "tool: an item the spell names counts, and a held one is not given");
+    Check(OwedList({{1518, 1527, 96}}) == " 5177<-96 5175<-1518 5176<-1527",
+          "tool: a rewarded quest without its item is given it:" + OwedList({{1518, 1527, 96}}));
+    Check(OwedList({{1531}}) == " 5178<-1531", "tool: a quest that teaches nothing gives its item too");
+    Check(OwedList({{1527}, {5176}}) == " none", "tool: a bot that holds the totem gets none");
+    Check(OwedList({{1518, 1527, 96, 1531}, {33506}}) == " none", "tool: a held relic serves");
+    Check(OwedList({{1527}, {}, {5176}}) == " none", "tool: an item still in the mail counts");
+    Check(OwedList({{1527}, {5177}}) == " 5176<-1527", "tool: another element's totem does not count");
+    Check(OwedList({}) == " none" && OwedList({{1517}}) == " none", "tool: a quest not rewarded gives none");
+    Check(OwedList({{1498}}) == " none", "tool: a reward without a totem category is not given");
+    Check(OwedList({{1527, 9555}}) == " 5176<-1527", "tool: two quests with one item give it once");
 }
 
 namespace
@@ -1985,6 +2021,34 @@ std::string StartZones(std::uint32_t quest)
     for (std::string const& zone : zones)
         out += (out.empty() ? "" : "/") + zone;
     return out.empty() ? "no giver" : out;
+}
+
+// PQ12: earth and air are due and doable like fire and water, and each home race keeps one version of them
+void Totems()
+{
+    constexpr std::uint32_t SHAMAN = 7, TAUREN = 6, TROLL = 8, DRAENEI = 11;
+    Rows const& rows = Homed().classRows;
+    BotFacts created = Bot(SHAMAN, ORC, 30);
+    created.governed = false;
+    std::vector<Due> const due = DueQuests(rows, created, When::Creation, noTrainer, anyRoute);
+    std::set<std::pair<std::uint32_t, std::uint32_t>> got;  // spell, quest (one version per spell)
+    for (Due const& one : due)
+        got.emplace(one.spell, one.quest);
+    bool const orc = due.size() == 4 && got.count({0, 1531}) && got.count({8071, 1518}) &&
+                     std::any_of(due.begin(), due.end(), [](Due const& one) { return one.spell == 3599; }) &&
+                     std::any_of(due.begin(), due.end(), [](Due const& one) { return one.spell == 5394; });
+    Check(orc, "PQ12: an orc of level 30 at creation is due earth, fire, water and air:" + DueList(due));
+    bool earth = false, air = false;
+    for (SpellCall const& call : Calls(rows, Bot(SHAMAN, ORC, 30), noTrainer, anyRoute))
+    {
+        earth = earth || (call.spell == 8071 && call.doable && !call.Due());
+        air = air || (call.spell == 0 && call.doable && !call.Due());
+    }
+    Check(earth && air, "PQ12: a kept bot has earth and air as doable, not due");
+    Check(FitsH(1531, SHAMAN, ORC) && FitsH(1531, SHAMAN, TROLL) && !FitsH(1531, SHAMAN, TAUREN) &&
+              FitsH(1532, SHAMAN, TAUREN) && !FitsH(1532, SHAMAN, ORC) && !FitsH(1532, SHAMAN, TROLL) &&
+              FitsH(9554, SHAMAN, DRAENEI) && !FitsH(9554, SHAMAN, ORC) && !FitsH(1531, SHAMAN, DRAENEI),
+          "PQ12: orc and troll keep 1531, tauren 1532, draenei 9554");
 }
 
 void Homes()
@@ -2106,6 +2170,7 @@ int main(int argc, char** argv)
     FinalTable();
     JoinEquality();
     Homes();
+    Totems();
     Scenarios();
     NamedCases();
     Tools();

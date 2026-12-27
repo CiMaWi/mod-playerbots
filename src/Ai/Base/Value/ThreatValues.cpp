@@ -8,6 +8,7 @@
 
 #include "Playerbots.h"
 #include "ReachRule.h"
+#include "SpellAuraDefines.h"
 #include "ThreatManager.h"
 #include "ThreatRules.h"
 
@@ -86,8 +87,18 @@ bool ThreatAbleTank(Player* bot, Player* member)
            PlayerbotAI::IsTank(member);
 }
 
+static_assert(ThreatRules::MOTION_FLEEING == FLEEING_MOTION_TYPE &&
+                  ThreatRules::MOTION_ASSISTANCE == ASSISTANCE_MOTION_TYPE &&
+                  ThreatRules::MOTION_TIMED_FLEEING == TIMED_FLEEING_MOTION_TYPE,
+              "ThreatRules holds the core's movement types");
+
 bool ThreatFleeing(Unit* enemy)
 {
-    MovementGeneratorType const type = enemy->GetMotionMaster()->GetCurrentMovementGeneratorType();
-    return type == FLEEING_MOTION_TYPE || type == TIMED_FLEEING_MOTION_TYPE;
+    return ThreatRules::Runs(enemy->GetMotionMaster()->GetCurrentMovementGeneratorType());
+}
+
+bool RunsByItself(Unit* enemy)
+{
+    return ThreatRules::RunsByItself(enemy->GetMotionMaster()->GetCurrentMovementGeneratorType(),
+                                     enemy->HasAuraType(SPELL_AURA_MOD_FEAR));
 }

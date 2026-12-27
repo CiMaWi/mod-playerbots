@@ -16,8 +16,9 @@
 //    (Questing at Ready, WS20a, WS.77), whose member is offered a seat like a lone bot;
 // 6. a failed request is not repeated inside its memory.
 // Groups-2 GR19a adds a seat offered to a person (PersonOffers, PersonSearch): only an elite request offers one, by the
-// bots' rules for its step; once per request; no step waits for it; its yes seats it while a seat of its role is open
-// and the request lives; and a request decides with persons in reach exactly as without them.
+// bots' rules for its step (the guild step: the asker's guild); once per request; no step waits for it; its yes seats
+// it while a seat of its role is open and the request lives; and a request decides with persons in reach exactly as
+// without them.
 
 #include <algorithm>
 #include <array>
@@ -148,15 +149,14 @@ bool SlotsHold(Request const& request, std::map<uint32_t, Gave> const& gave)
 // 4. Each (step serial, bot) is offered once: the log refuses a second entry
 using OfferLog = std::set<std::pair<uint32_t, uint32_t>>;
 
-// 5. An offered bot is held by no purpose: not its own (the who bit or the caller's fresher check), not this one. A
+// 5. An offered bot is held by no purpose: not its own (the caller's look at it), not this one. A
 // questing group that plays holds nobody (WS20a, WS.77): kind questing (1) at Ready (2). Every other purpose holds, a
 // questing group that asks for itself too (its purpose reopened as a request: elite, or not at Ready)
 bool TruthHolds(uint8_t kind, uint8_t state) { return kind != 1 || state != 2; }
 
 bool FreeToOffer(Request const& request, WhoEntry const* entry, std::set<uint32_t> const& heldNow)
 {
-    return entry && !(entry->purpose && TruthHolds(entry->purposeKind, entry->purposeState)) &&
-           !heldNow.count(entry->guid) && entry->guid != request.asker && !HasMember(request, entry->guid);
+    return entry && !heldNow.count(entry->guid) && entry->guid != request.asker && !HasMember(request, entry->guid);
 }
 
 // 6. A request is refused exactly while a failed one (failed, deadline) of the same asker, kind and target lies
@@ -264,6 +264,68 @@ void Cities()
     Check(NearestCity({50.0f, 50.0f}) == 0u, "city: a tie takes the first");
 }
 
+// Planner PX2d: which capitals are worth the city step's walk. Spot 0 is the nearer one and empty, spot 1 has the
+// company, so the filtered ways decide where the asker goes
+void WorthCities()
+{
+    std::vector<CitySpot> const spots = {{0, 1519, -8800.0f, 600.0f, 95.0f}, {0, 1537, -4900.0f, -950.0f, 500.0f}};
+    std::vector<float> const seconds = {30.0f, 90.0f};
+    Tuning const tuning;
+    WhoEntry const asker = Who(1, WARRIOR, 20);
+    WhoEntry there = Who(2, PALADIN, 20);
+    there.mapId = 0;
+    there.zoneId = 1537;
+    there.x = -4900.0f;
+    there.y = -950.0f;
+    there.z = 500.0f;
+
+    Request request = MakeRequest({Role::Healer}, 15, 25, Steps({Step::City}), 10000);
+    StartStep(request, Step::City, 0, tuning);
+    auto const free = [](WhoEntry const&) { return false; };
+    auto const busy = [](WhoEntry const&) { return true; };
+    auto const nobody = [](uint32_t) { return uint32_t{0}; };
+    auto const worth = [&](WhoEntry const& entry, auto const& held)
+    {
+        WhoSnapshot who;
+        who.Add(entry);
+        return CitiesWorth(request, asker, who, spots, held, nobody, tuning);
+    };
+    auto const walk = [&](uint8_t mask)
+    {
+        std::vector<float> ways;
+        for (size_t index = 0; index < spots.size(); ++index)
+            ways.push_back(mask & (1u << index) ? seconds[index] : -1.0f);
+        return NearestCity(ways);
+    };
+
+    WhoSnapshot const none;
+    uint8_t const empty = CitiesWorth(request, asker, none, spots, free, nobody, tuning);
+    Check(!empty && !walk(empty), "city worth: empty capitals, no walk");
+    Check(worth(there, free) == 2u && walk(worth(there, free)) == 1u,
+          "city worth: a fitting bot, a walk there although an empty one is nearer");
+    Check(!worth(there, busy), "city worth: a held bot is none");
+    WhoEntry other = there;
+    other.classId = WARRIOR;
+    Check(!worth(other, free), "city worth: a wrong role is none");
+    other = there;
+    other.level = 40;
+    Check(!worth(other, free), "city worth: a wrong level is none");
+    other = there;
+    other.team = 1;
+    Check(!worth(other, free), "city worth: the other side is none");
+
+    WhoEntry person = there;
+    person.classId = WARRIOR;
+    person.person = true;
+    person.grouped = true;
+    Check(worth(person, free) == 2u, "city worth: a person, a walk");
+    person.team = 1;
+    Check(!worth(person, free), "city worth: the other side's person is none");
+
+    request.asked.insert(there.guid);
+    Check(!worth(there, free), "city worth: an asked bot is none");
+}
+
 void StepOrder()
 {
     uint8_t const all = Steps({Step::Friends, Step::Guild, Step::Earshot, Step::Zone, Step::City});
@@ -274,9 +336,9 @@ void StepOrder()
     Check(FirstStep(some) == Step::Guild && NextStep(some, Step::Guild) == Step::Zone &&
               NextStep(some, Step::Zone) == Step::None,
           "a subset runs in the same order");
-    Check(
-        StepWord(Step::Earshot) == "earshot" && ParseStep("city") == Step::City && !ParseStep("raid") && !ParseStep(""),
-        "step words");
+    Check(StepWord(Step::Earshot) == "earshot" && ParseStep("who") == Step::Who && ParseStep("city") == Step::City &&
+              !ParseStep("raid") && !ParseStep(""),
+          "step words");
     Tuning tuning;
     Request request = MakeRequest({Role::Any}, 1, 80, all, 1000 + 25);
     FailedMemory const memory;
@@ -392,57 +454,14 @@ void CandidatesTable()
     Check(Guids(Candidates(request, asker, who, friends, held, tuning)) == std::set<uint32_t>{17},
           "only bots that fit an open slot");
 
-    // WS20a (WS.77), invariant 5 over every live kind and state: a member of a questing group that plays is a
-    // candidate; a bot any other purpose holds is not, nor one whose questing group reopened its purpose as a request
+    // WS20a (WS.77): the holding purposes over every kind and state (the look at the bot, FreshLook)
     {
-        WhoSnapshot roster;
-        roster.Add(asker);
-        std::set<uint32_t> expected;
-        std::set<uint32_t> fresh;  // the caller's fresher check finds a purpose the who bit missed
-        uint32_t guid = 200;
-        for (uint8_t kind = 0; kind < GroupPurposeRules::KIND_WORDS.size(); ++kind)
-            for (uint8_t state = 0; state < 3; ++state)
-                for (bool const bit : {false, true})
-                {
-                    WhoEntry entry = Who(guid, PRIEST, 20);
-                    entry.zoneId = 12;
-                    entry.purpose = bit;
-                    entry.purposeKind = kind;
-                    entry.purposeState = state;
-                    roster.Add(entry);
-                    if (!bit || !TruthHolds(kind, state))
-                        expected.insert(guid);
-                    ++guid;
-                }
-        WhoEntry member = Who(guid, PRIEST, 20);  // the request's own member, in a questing group that plays
-        member.zoneId = 12;
-        member.purpose = true;
-        member.purposeKind = static_cast<uint8_t>(Kind::Questing);
-        member.purposeState = static_cast<uint8_t>(State::Ready);
-        roster.Add(member);
-        WhoEntry stale = member;  // the who bit says its group plays; it reopened its purpose since
-        stale.guid = guid + 1;
-        roster.Add(stale);
-        fresh.insert(stale.guid);
-        Request healer = MakeRequest({Role::Healer, Role::Healer}, 15, 25, Steps({Step::Zone, Step::City}), now + 600);
-        Check(Begin(healer, memory, now, tuning) == Start::Ok, "a healer request begins");
-        healer.slots[1].member = member.guid;
-        auto const whoHeld = [&fresh](WhoEntry const& entry) { return WhoHeld(entry) || fresh.count(entry.guid) > 0; };
-        std::set<uint32_t> const got = Guids(Candidates(healer, asker, roster, {}, whoHeld, tuning));
-        Check(got == expected,
-              "WS20a: a questing group's member that plays is a candidate; every other purpose, a group that asks for "
-              "itself, the request's own member and a purpose only the fresher check sees hold (mutant: every purpose "
-              "holds)");
         bool exact = true;
         for (uint8_t kind = 0; kind < GroupPurposeRules::KIND_WORDS.size(); ++kind)
             for (uint8_t state = 0; state < GroupPurposeRules::STATE_WORDS.size(); ++state)
                 exact = exact &&
                         PurposeHolds(static_cast<Kind>(kind), static_cast<State>(state)) == TruthHolds(kind, state);
         Check(exact, "WS20a: PurposeHolds is the truth over every kind and state");
-        healer.step = Step::City;
-        std::vector<Offer> const city = Candidates(healer, asker, roster, {}, whoHeld, tuning);
-        Check(city.size() == Guids(city).size() && Guids(city) == expected && !Guids(city).count(member.guid),
-              "WS20a: the city step (earshot and zone) offers each candidate once, never the request's own member");
     }
 
     // Offers: once per round; never the asker, a member or one that could not come
@@ -451,6 +470,103 @@ void CandidatesTable()
     Check(!RecordOffer(request, {1, 0}) && !RecordOffer(request, {16, 0}), "no offer to the asker or a member");
     request.offered.clear();
     Check(!RecordOffer(request, {17, 0}), "no second offer in a round");
+}
+
+// Dungeons-4 WJ30: the step `who` opens only where an open role has fewer than 8 bots that fit on the server
+void LastCall()
+{
+    Tuning const tuning;
+    FailedMemory const memory;
+    uint32_t const now = 1000;
+    WhoEntry asker = Who(1, PRIEST, 20);
+    asker.roles = RoleBit(Role::Healer);
+    auto const roster = [&asker](uint32_t healers)
+    {
+        WhoSnapshot who;
+        who.Add(asker);
+        for (uint32_t index = 0; index < healers; ++index)
+        {
+            WhoEntry healer = Who(100 + index, PRIEST, 20);
+            healer.roles = RoleBit(Role::Healer);
+            healer.instanceId = 3;  // in a dungeon: counted and asked
+            who.Add(healer);
+        }
+        for (uint32_t index = 0; index < 50; ++index)
+            who.Add(Who(200 + index, MAGE, 20));
+        for (uint32_t index = 0; index < 3; ++index)
+        {
+            WhoEntry other = Who(300 + index, PRIEST, 20);
+            other.roles = RoleBit(Role::Healer);
+            other.team = 1;
+            who.Add(other);
+        }
+        WhoEntry person = Who(400, PRIEST, 20);  // beside the asker, in its zone
+        person.person = true;
+        person.zoneId = asker.zoneId;
+        who.Add(person);
+        return who;
+    };
+    auto const free = [](WhoEntry const&) { return false; };
+    Request request = MakeRequest({Role::Healer, Role::Damage}, 15, 25, Steps({Step::Who}), now + 600);
+    request.kind = Kind::Dungeon;
+    Check(Begin(request, memory, now, tuning) == Start::Ok && request.step == Step::Who, "who: a request begins");
+    auto const offered = [&](uint32_t healers, auto const& held)
+    { return Candidates(request, asker, roster(healers), {}, held, tuning); };
+
+    std::vector<Offer> const open = offered(7, free);
+    Check(open.size() == 57 && Guids(open).count(100) && Guids(open).count(200) && !Guids(open).count(400) &&
+              !Guids(open).count(300),
+          "who: seven fitting healers open the step, for both slots and no person");
+    Check(offered(8, free).empty(), "who: eight fitting healers do not open it");
+    auto const one = [](WhoEntry const& entry) { return entry.guid == 100; };
+    Check(offered(7, one).size() == 56, "who: a held bot is counted, not asked");
+    request.asked.insert(101);
+    Check(!Guids(offered(7, free)).count(101), "who: a bot an earlier step asked this round is not asked again");
+    request.asked.clear();
+    request.slots[0].member = 30;
+    Check(offered(7, free).empty(), "who: a filled healer's slot: the damage slot's 50 bots keep it shut");
+
+    Request wait = MakeRequest({Role::Any}, 15, 25, Steps({Step::Zone, Step::Who}), now + 600);
+    wait.kind = Kind::Dungeon;
+    Begin(wait, memory, now, tuning);
+    RecordOffer(wait, {400, 0, true});
+    PersonsAsked(wait, now, tuning);
+    OffersMade(wait);
+    Advance(wait, now, tuning);
+    bool const last = wait.step == Step::Who && wait.state == State::Assembling;
+    OffersMade(wait);
+    Advance(wait, now, tuning);
+    Check(last && wait.state == State::Assembling && wait.stepEnds == now + tuning.personSeconds,
+          "who: a person asked at the zone keeps its wait past a passed-over last call");
+}
+
+// WJ14: the look at the bot itself decides whether it is held, not the who entry's purpose at the last refresh
+void FreshLook()
+{
+    Tuning const tuning;
+    FailedMemory const memory;
+    uint32_t const now = 1000;
+    WhoEntry const asker = Who(1, WARRIOR, 20);
+    WhoSnapshot roster;
+    roster.Add(asker);
+    for (uint32_t const guid : {2u, 3u, 4u})
+    {
+        WhoEntry entry = Who(guid, PRIEST, 20);
+        entry.zoneId = asker.zoneId;
+        entry.purpose = guid == 2;  // 2 has left its group since the refresh, 3 has joined one since
+        roster.Add(entry);
+    }
+    std::map<uint32_t, bool> const looks{{2, false}, {3, true}};  // 4 is not to be found
+    auto const held = [&looks](WhoEntry const& entry)
+    {
+        auto const look = looks.find(entry.guid);
+        return HeldAtOffer(look == looks.end() ? std::nullopt : std::optional<bool>(look->second));
+    };
+    Request request = MakeRequest({Role::Healer}, 15, 25, Steps({Step::Zone}), now + 600);
+    Check(Begin(request, memory, now, tuning) == Start::Ok, "WJ14: a healer request begins");
+    Check(Guids(Candidates(request, asker, roster, {}, held, tuning)) == std::set<uint32_t>{2},
+          "WJ14: held by the entry and free now is offered; free by the entry and held now, or not found, is not "
+          "(mutant: the entry's hold first)");
 }
 
 // WE6: a seat is offered to a bot whose spec role fills it, not to every bot of a class that could
@@ -591,6 +707,28 @@ Change Close(Request& request, std::vector<Answer> const& answers, uint32_t now,
     }
     OffersMade(request);
     return Advance(request, now, tuning);
+}
+
+// Planner-7 PX2b: an answer is not a seat. Two takers of one slot are both counted; at the step's end only the nearer
+// one holds a slot of the gathering party and is told to join, the other stands in none, so nothing ends what it does
+void OneSeat()
+{
+    Tuning const tuning;
+    FailedMemory const memory;
+    uint32_t const now = 1000;
+    Request request = MakeRequest({Role::Damage}, 10, 30, Steps({Step::Zone}), now + 100);
+    Begin(request, memory, now, tuning);
+    RecordOffer(request, {20, 0});
+    RecordOffer(request, {21, 0});
+    OffersMade(request);
+    Heard const far = Receive(request, {20, request.serial, true, MAGE, 20, 400.0f, ClassRoles(MAGE)}, now);
+    bool const unseated = request.state == State::Assembling && request.slots.front().member == 0;
+    Heard const near = Receive(request, {21, request.serial, true, MAGE, 20, 40.0f, ClassRoles(MAGE)}, now);
+    Change const change = Advance(request, now, tuning);
+    Check(far == Heard::Counted && near == Heard::Counted && unseated, "PX2b: a take alone seats nobody");
+    Check(request.state == State::Gathering && change.taken == std::vector<uint32_t>{21} &&
+              request.slots.front().member == 21,
+          "PX2b: of two takers of one slot the nearer is seated, the other holds nothing");
 }
 
 void BestFits()
@@ -1049,8 +1187,14 @@ void Needs()
               FormatNeeds(parsed) == text,
           "the needs text round trip");
 
-    Request longest = MakeRequest(std::vector<Role>(MAX_SLOTS, Role::Healer), 100, 255,
-                                  Steps({Step::Friends, Step::Guild, Step::Earshot, Step::Zone, Step::City}), 2000);
+    // Dungeons-4 WJ30: digit 6 goes out and in; a request saved with five steps ends at the city
+    Request six = MakeRequest({Role::Healer}, 15, 25, STEP_MASK, 2000);
+    Check(FormatNeeds(six) == "123456 h15-25" && ParseNeeds("123456 h15-25", parsed) && parsed.steps == STEP_MASK,
+          "the needs text carries the last call's digit");
+    Check(ParseNeeds("12345 h15-25", parsed) && NextStep(parsed.steps, Step::City) == Step::None,
+          "five saved steps end at the city");
+
+    Request longest = MakeRequest(std::vector<Role>(MAX_SLOTS, Role::Healer), 100, 255, STEP_MASK, 2000);
     for (Slot& slot : longest.slots)
         slot.member = 4000000000u + static_cast<uint32_t>(&slot - longest.slots.data());
     std::string const longText = FormatNeeds(longest);
@@ -1058,7 +1202,7 @@ void Needs()
           "the longest request fits " + std::to_string(NEEDS_LENGTH) + " characters (" +
               std::to_string(longText.size()) + ")");
 
-    std::string const bad[] = {"",         "12",     " t1-2",     "6 t1-2",  "21 t1-2",  "11 t1-2",         "1 x1-2",
+    std::string const bad[] = {"",         "12",     " t1-2",     "7 t1-2",  "21 t1-2",  "11 t1-2",         "1 x1-2",
                                "1 t0-2",   "1 t5-2", "1 t1-256",  "1 t1-2,", "1 t1-2:0", "1 t1-2:7,d1-2:7", "1 t-2",
                                "1 t1-2:x", "1 t1",   "1 t1-2:4-5"};
     for (std::string const& text : bad)
@@ -1114,8 +1258,6 @@ std::array<Invariant, 7> invariants = {{{"every request ends by its deadline"},
                                         {"a failed request is not repeated inside its memory"},
                                         {"Ready only with the asker and every member at the meeting place now"}}};
 
-int questingOffered = 0;  // WS20a: how often the search offered a questing group's member that plays
-
 struct World
 {
     WhoSnapshot who;
@@ -1147,9 +1289,6 @@ World MakeWorld(Rng& rng)
         entry.level = static_cast<uint8_t>(rng.Range(10, 30));
         entry.classId = CLASSES[rng.Below(CLASSES.size())];
         entry.team = rng.Chance(750) ? 0 : 1;
-        entry.purpose = rng.Chance(250);
-        entry.purposeKind = static_cast<uint8_t>(rng.Below(GroupPurposeRules::KIND_WORDS.size()));
-        entry.purposeState = static_cast<uint8_t>(rng.Below(3));
         world.who.Add(entry);
         world.gaveLevel[entry.guid] = static_cast<uint8_t>(entry.level + (rng.Chance(100) ? 6 : 0));
     }
@@ -1169,7 +1308,7 @@ World MakeWorld(Rng& rng)
 Tuning MakeTuning(Rng& rng)
 {
     Tuning tuning;
-    for (uint8_t step = 1; step < LAST_STEP; ++step)
+    for (uint8_t step = 1; step <= LAST_STEP; ++step)
         tuning.stepSeconds[step] = rng.Range(0, 30);
     tuning.stepSeconds[static_cast<uint8_t>(Step::City)] = rng.Range(0, 90);
     tuning.memorySeconds = rng.Range(30, 400);
@@ -1463,9 +1602,9 @@ private:
     {
         std::set<uint32_t> heldNow;
         for (WhoEntry const& entry : _world.who.entries)
-            if (_rng.Chance(100))
+            if (_rng.Chance(300))
                 heldNow.insert(entry.guid);
-        auto const held = [&heldNow](WhoEntry const& entry) { return WhoHeld(entry) || heldNow.count(entry.guid) > 0; };
+        auto const held = [&heldNow](WhoEntry const& entry) { return heldNow.count(entry.guid) > 0; };
         auto const nobodyHeld = [](WhoEntry const&) { return false; };
 
         for (Offer const& offer : Candidates(_request, _world.asker, _world.who, _world.friends, nobodyHeld, _tuning))
@@ -1479,8 +1618,6 @@ private:
             WhoEntry const* entry = _world.who.Find(offer.guid);
             if (!FreeToOffer(_request, entry, heldNow))
                 Broken(4, now, "offered a held bot " + std::to_string(offer.guid));
-            if (entry && entry->purpose)
-                ++questingOffered;  // WS20a: a questing group's member that plays
             if (!RecordOffer(_request, offer))
                 continue;
             _exercised[3] = true;
@@ -1579,13 +1716,13 @@ void AskedRows()
 // side, not in a group, not held by a purpose (TruthHolds), not offered in this request, not the asker or a member;
 // an open slot takes it by its talents' roles (by its class's when it spent none) and level; and the step reaches it
 // as it reaches a bot (a whisper to one known at the friend score, a shout, the zone, the city: both; the guild step
-// none, WGU6's)
+// the asker's own guild)
 bool TruthPersonOffered(Request const& request, WhoEntry const& asker, WhoEntry const& person, uint32_t score,
                         Tuning const& tuning)
 {
-    if (request.kind != Kind::EliteQuest || request.state != State::Assembling || person.team != asker.team ||
-        person.grouped || (person.purpose && TruthHolds(person.purposeKind, person.purposeState)) ||
-        request.persons.count(person.guid) || person.guid == request.asker || HasMember(request, person.guid))
+    if ((request.kind != Kind::EliteQuest && request.kind != Kind::Dungeon) || request.state != State::Assembling ||
+        person.team != asker.team || person.grouped || person.purpose || request.persons.count(person.guid) ||
+        person.guid == request.asker || HasMember(request, person.guid))
         return false;
     bool slot = false;
     for (Slot const& open : request.slots)
@@ -1605,13 +1742,14 @@ bool TruthPersonOffered(Request const& request, WhoEntry const& asker, WhoEntry 
         case Step::Friends:
             return score >= tuning.friendScore;
         case Step::Guild:
-            return false;  // the guilds plan's (WGU6)
+            return asker.guildId && person.guildId == asker.guildId;
         case Step::Earshot:
             return shout;
         case Step::Zone:
             return zone;
         case Step::City:
             return shout || zone;
+        case Step::Who:  // dungeons-4 WJ30: never a person
         case Step::None:
             break;
     }
@@ -1662,8 +1800,10 @@ void PersonOffers()
 
     WhoEntry known = Person(50, PRIEST, 20);  // far away, known at 80
     WhoEntry weak = Person(51, PRIEST, 20);   // known at 40, below the friend score
-    WhoEntry guild = Person(52, PRIEST, 20);  // in the asker's guild: the guild step is WGU6's
+    WhoEntry guild = Person(52, PRIEST, 20);  // in the asker's guild: offered at the guild step
     guild.guildId = 7;
+    WhoEntry otherGuild = Person(61, PRIEST, 20);  // another guild's: the guild step passes it by
+    otherGuild.guildId = 8;
     WhoEntry shout = Person(53, MAGE, 20);  // within a shout, in another zone, known at 70
     shout.mapId = 0;
     shout.zoneId = 98;
@@ -1690,7 +1830,7 @@ void PersonOffers()
     untalented.zoneId = 12;
     WhoSnapshot who = bots;
     for (WhoEntry const& entry :
-         {known, weak, guild, shout, zone, grouped, held, otherSide, tooHigh, healer, untalented})
+         {known, weak, guild, shout, zone, grouped, held, otherSide, tooHigh, healer, untalented, otherGuild})
         who.Add(entry);
     std::map<uint32_t, uint32_t> const scores = {{50, 80}, {51, 40}, {53, 70}};
     auto const knows = [&scores](uint32_t guid)
@@ -1698,21 +1838,21 @@ void PersonOffers()
         auto const it = scores.find(guid);
         return it == scores.end() ? uint32_t{0} : it->second;
     };
-    auto const whoHeld = [](WhoEntry const& entry) { return WhoHeld(entry); };
+    auto const whoHeld = [](WhoEntry const& entry) { return entry.purpose; };
 
-    Check(who.entries.size() == 2 && who.persons.size() == 11 && !who.Find(54) && who.InZone(12).size() == 2 &&
+    Check(who.entries.size() == 2 && who.persons.size() == 12 && !who.Find(54) && who.InZone(12).size() == 2 &&
               who.Find(14),
           "GR19a: a person goes to the persons list, never to entries, Find or InZone (the bots' paths)");
     WhoSnapshot again = who;
     again.Add(zone);
-    Check(again.persons.size() == 11, "GR19a: a person listed is not added again");
+    Check(again.persons.size() == 12, "GR19a: a person listed is not added again");
 
     Request elite = MakeRequest({Role::Tank, Role::Damage}, 15, 25,
                                 Steps({Step::Friends, Step::Guild, Step::Earshot, Step::Zone, Step::City}), now + 600);
     elite.kind = Kind::EliteQuest;
     Check(Begin(elite, memory, now, tuning) == Start::Ok, "GR19a: an elite request begins");
     std::map<Step, std::set<uint32_t>> const expected = {{Step::Friends, {50, 53}},
-                                                         {Step::Guild, {}},
+                                                         {Step::Guild, {52}},
                                                          {Step::Earshot, {53}},
                                                          {Step::Zone, {54, 60}},
                                                          {Step::City, {53, 54, 60}}};
@@ -1757,10 +1897,29 @@ void PersonOffers()
             other.step = step;
             none = none && PersonGuids(Candidates(other, asker, who, {}, whoHeld, knows, tuning)).empty();
         }
-        Check(none == (other.kind != Kind::EliteQuest) && OffersPersons(other.kind) == (other.kind == Kind::EliteQuest),
-              "GR19a: only an elite request offers a person; a dungeon, meet, questing or company request none (" +
+        bool const offers = other.kind == Kind::EliteQuest || other.kind == Kind::Dungeon;
+        Check(none == !offers && OffersPersons(other.kind) == offers,
+              "GR19a, GC11: only an elite and a dungeon request offer a person; a meet, questing or company request "
+              "none (" +
                   std::string(GroupPurposeRules::KindWord(other.kind)) + ")");
     }
+
+    Request dungeon = MakeRequest({Role::Any, Role::Tank, Role::Healer}, 15, 25, Steps({Step::Zone}), now + 600);
+    dungeon.kind = Kind::Dungeon;
+    Check(Begin(dungeon, memory, now, tuning) == Start::Ok, "GC11: a dungeon request begins");
+    Check(SeatFor(dungeon, RoleBit(Role::Tank), 20) == 1 && SeatFor(dungeon, RoleBit(Role::Healer), 20) == 2 &&
+              SeatFor(dungeon, RoleBit(Role::Damage), 20) == 0 &&
+              SeatFor(dungeon, RoleBit(Role::Tank), 40) == dungeon.slots.size(),
+          "GC11: a person is asked for the seat of its role, else the any seat; out of the band for none");
+    dungeon.slots[0].member = 90;
+    Check(SeatFor(dungeon, RoleBit(Role::Damage), 20) == dungeon.slots.size() &&
+              !PersonGuids(Candidates(dungeon, asker, who, {}, whoHeld, knows, tuning)).count(54),
+          "GC11: a person without a free role is never asked (54 is a mage, no open slot takes it)");
+    dungeon.slots[0].member = 0;
+    Check(PersonGuids(Candidates(dungeon, asker, who, {}, whoHeld, knows, tuning)).count(54) == 1 &&
+              RecordOffer(dungeon, {54, 0, true}) &&
+              !PersonGuids(Candidates(dungeon, asker, who, {}, whoHeld, knows, tuning)).count(54),
+          "GC11: a dungeon request asks a person once");
 
     // The record: once per request (a new round keeps it), never in offered or asked
     elite.step = Step::Zone;
@@ -1874,6 +2033,7 @@ void PersonSearch()
 {
     int compared = 0;
     int personOffers = 0;
+    int lastCallOffers = 0;
     int diverged = 0;
     int wrongSet = 0;
     int twice = 0;
@@ -1906,8 +2066,6 @@ void PersonSearch()
             person.classId = CLASSES[rng.Below(CLASSES.size())];
             person.team = rng.Chance(750) ? 0 : 1;
             person.purpose = rng.Chance(200);
-            person.purposeKind = static_cast<uint8_t>(rng.Below(GroupPurposeRules::KIND_WORDS.size()));
-            person.purposeState = static_cast<uint8_t>(rng.Below(3));
             person.grouped = rng.Chance(200);
             person.roles = std::array<uint8_t, 4>{0, RoleBit(Role::Tank), RoleBit(Role::Healer),
                                                   RoleBit(Role::Damage)}[rng.Below(4)];
@@ -1927,7 +2085,7 @@ void PersonSearch()
             auto const it = scores.find(guid);
             return it == scores.end() ? uint32_t{0} : it->second;
         };
-        auto const held = [](WhoEntry const& entry) { return WhoHeld(entry); };
+        auto const held = [](WhoEntry const& entry) { return entry.purpose; };
         Tuning const tuning = MakeTuning(rng);
         uint32_t now = 1000;
         Request a = GenerateRequest(rng, now);
@@ -1962,6 +2120,13 @@ void PersonSearch()
                     fault(wrongSet, "the persons offered at " + std::string(StepWord(a.step)) + " are not the truth's");
                 for (Offer const& offer : offersA)
                 {
+                    // Dungeons-4 WJ30: the last call asks no person and nobody an earlier step asked this round
+                    if (a.step == Step::Who)
+                    {
+                        ++lastCallOffers;
+                        if (offer.person || a.asked.count(offer.guid) || a.persons.count(offer.guid))
+                            fault(wrongSet, "the last call offers a person or a bot asked before");
+                    }
                     if (offer.person &&
                         offer.friendship != (knows(offer.guid) >= tuning.friendScore ? knows(offer.guid) : 0))
                         fault(wrongSet, "a person's friendship is not its acquaintance score");
@@ -2060,11 +2225,11 @@ void PersonSearch()
     Check(indexed == 0, "GR19a: no person reaches the bots' index (entries, Find, InZone)");
     Check(unheld == 0 && holds > 0, "GR19b: a person's open offer holds a failing request until personSeconds");
     Check(compared > 1000 && personOffers > 100, "GR19a: the search compares looks and offers persons");
+    Check(lastCallOffers > 0, "who: the search opens the last call");
 }
 
 void Search()
 {
-    questingOffered = 0;
     for (int index = 0; index < CASES; ++index)
     {
         uint64_t const seed = SEED ^ (static_cast<uint64_t>(index + 1) * 0x9E3779B97F4A7C15ull);
@@ -2081,20 +2246,78 @@ void Search()
         Check(!entry.broken, std::string("invariant ") + entry.name + " (search seed " + Hex(SEED) + ")");
         Check(entry.held > 0, std::string("invariant ") + entry.name + " exercised by the search");
     }
-    std::cout << "WS20a: questing members that play offered " << questingOffered << " times\n";
-    Check(questingOffered > 0, "WS20a: the search offers questing members that play (mutant: every purpose holds)");
 }
 }  // namespace
+
+// Dungeons-4 WJ3: every combination of what a join can find. Only between two maps and in the air pass by themselves;
+// a wait starts with the first passing hindrance, is not renewed by a second, and ends at its bound
+void JoinLooks()
+{
+    bool only = true;
+    bool clean = true;
+    bool person = true;
+    for (uint32_t bits = 0; bits < (1u << 13); ++bits)
+    {
+        auto const bit = [bits](uint32_t at) { return (bits >> at & 1) != 0; };
+        LeadFacts const lead{bit(0), bit(1), bit(2), bit(3), bit(4)};
+        TakerFacts taker{false, bit(5), bit(6), bit(7), bit(8), bit(9), bit(10), bit(11), bit(12)};
+        bool const leadLasting = !lead.known || (lead.inWorld && (!lead.ownGroup || lead.instanced));
+        bool const leadPassing = !leadLasting && (!lead.inWorld || lead.inTheAir);
+        bool const takerLasting =
+            !taker.known ||
+            (taker.inWorld && (!taker.alive || taker.grouped || taker.held || taker.instanced || taker.otherSide));
+        bool const takerPassing = !takerLasting && (!taker.inWorld || taker.inTheAir);
+        bool const lasting = leadLasting || (!leadPassing && takerLasting);
+        bool const passing = !lasting && (leadPassing || takerPassing);
+        JoinStep const want = lasting ? JoinStep::Lose : passing ? JoinStep::Wait : JoinStep::Join;
+        Slot slot;
+        slot.member = 5;
+        JoinLook const look = LookAtJoin(slot, lead, taker, 100);
+        only = only && look.step == want && look.why.empty() == (want == JoinStep::Join);
+        clean = clean && slot.joinUntil == (want == JoinStep::Wait ? 100 + JOIN_WAIT_SECONDS : 0);
+
+        // A person's seat never waits, and its flight or its asker's is no refusal
+        taker.person = true;
+        Slot seat;
+        seat.member = 5;
+        bool const refused = leadLasting || takerLasting || !lead.inWorld || !taker.inWorld;
+        person = person && !Joining(seat) &&
+                 LookAtJoin(seat, lead, taker, 100).step == (refused ? JoinStep::Lose : JoinStep::Join) &&
+                 !seat.joinUntil;
+    }
+    Check(only, "a join waits for a passing hindrance only, a lasting one loses the taker");
+    Check(clean, "only a waiting join has an end of its wait");
+    Check(person, "a person sits down at once or not at all");
+
+    LeadFacts const lead{true, true, true, false, false};
+    TakerFacts away{false, true, false, true, false, false, false, false, false};
+    TakerFacts air = away;
+    air.inWorld = true;
+    air.inTheAir = true;
+    Slot slot;
+    slot.member = 5;
+    Check(LookAtJoin(slot, lead, away, 100).step == JoinStep::Wait &&
+              LookAtJoin(slot, lead, air, 129).step == JoinStep::Wait && slot.joinUntil == 130,
+          "a second hindrance does not renew the wait");
+    Slot flying = slot;
+    Check(LookAtJoin(slot, lead, away, 130).step == JoinStep::Lose, "the wait ends at its bound");
+    Check(LookAtJoin(flying, lead, air, 130).step == JoinStep::Join && !flying.joinUntil,
+          "a flight holds a join up for the wait at most");
+}
 
 int main()
 {
     PurposeMoves();
     RolesOfClasses();
     Cities();
+    WorthCities();
     StepOrder();
     CandidatesTable();
+    FreshLook();
+    LastCall();
     SpecOffers();
     Answers();
+    OneSeat();
     BestFits();
     SpecTakes();
     FitPicks();
@@ -2103,6 +2326,7 @@ int main()
     Memory();
     Needs();
     AskedRows();
+    JoinLooks();
     PersonOffers();
     Search();
     PersonSearch();

@@ -41,8 +41,8 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::Renewal("commanding shout", spec::Subject::Self),
     spec::Renewal("battle shout", spec::Subject::Self).When(spec::Lacks("commanding shout")),
     spec::Renewal("vigilance", spec::Subject::Party), ThunderClapAoe, ShockwaveOnSnareTarget, ShockwaveAoe,
-    // alone nobody else holds threat (WARRIOR-18)
-    spec::Aoe("challenging shout", spec::Centre::Self, 4).When(spec::Grouped()),
+    // counts the lost enemies alone (AreaRowTrigger)
+    spec::Aoe("challenging shout", spec::Centre::Self, 2),
     spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")), spec::Spender("shield slam"),
     spec::Spender("revenge").When(spec::Trigger("revenge")),
     spec::Spender("devastate").When(spec::Trigger("sunder armor")),

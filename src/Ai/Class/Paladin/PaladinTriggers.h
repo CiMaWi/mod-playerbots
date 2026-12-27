@@ -9,6 +9,7 @@
 
 #include "CureTriggers.h"
 #include "GenericTriggers.h"
+#include "RangeTriggers.h"
 #include "SharedDefines.h"
 #include "Unit.h"
 
@@ -110,6 +111,16 @@ public:
     HandOfFreedomOnPartyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "hand of freedom on party", 1) {}
 
     std::string const GetTargetName() override { return "party member snared target"; }
+    bool IsActive() override;
+};
+
+// The plain Exorcism's cast: out of melee reach, or at any reach while The Art of War is not learned (the talent is
+// passive, so no spell value knows it)
+class ExorcismByHandTrigger : public OutOfRangeTrigger
+{
+public:
+    ExorcismByHandTrigger(PlayerbotAI* botAI);
+
     bool IsActive() override;
 };
 

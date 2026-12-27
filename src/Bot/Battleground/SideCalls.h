@@ -76,12 +76,14 @@ private:
     static constexpr uint32_t CARRIER_MS = 30000;
     static constexpr uint32_t CLEAR_MS = 8000;
     static constexpr int MANY_MORE = 2;
+    static constexpr float BEFORE_FLAG = 100.0f;  // who meets them so near our flag speaks for it: 85 on foot
 
     struct Spot
     {
         uint32_t CalledMs = 0;
         uint32_t FoesMs = 0;
         int Number = 0;
+        Point SeenAt;         // where they were then
         bool Called = false;  // ever
         bool Alarmed = false;
         bool AskedForHelp = false;
@@ -129,10 +131,36 @@ private:
         }
 
         Spot& spot = _spots[key];
-        MemberId const by = Watcher(state, at);
-        int const foes = state.Enemies(at).Number;
+        MemberId by = Watcher(state, at);
+        int foes = state.Enemies(at).Number;
+        Point seenAt = at;
+        // They are met before our flag: called from there, whatever the caller was about, not only once they are at it
+        if (key == OUR_FLAG)
+        {
+            for (Member const& member : state.Members)
+            {
+                if (!member.Alive || member.Human || Straight(member.At, at) > BEFORE_FLAG)
+                    continue;
+
+                int const met = state.Enemies(member.At).Number;
+                if (met <= foes)
+                    continue;
+
+                foes = met;
+                by = member.Id;
+                seenAt = member.At;
+            }
+        }
+
         if (foes)
+        {
             spot.FoesMs = state.NowMs;
+            spot.SeenAt = seenAt;
+        }
+        else if (spot.Alarmed && state.Enemies(spot.SeenAt).Number)
+        {
+            spot.FoesMs = state.NowMs;  // who met them is gone, they are not
+        }
 
         if (by == NO_MEMBER || !MayCall(spot, state.NowMs, QUIET_MS))
             return;
@@ -141,7 +169,7 @@ private:
         {
             int const friends =
                 static_cast<int>(std::count_if(state.Members.begin(), state.Members.end(), [&](Member const& member)
-                                               { return member.Alive && Straight(member.At, at) <= AT_PLACE; }));
+                                               { return member.Alive && Straight(member.At, seenAt) <= AT_PLACE; }));
             bool const needsHelp = foes > friends;
             bool const isNews = !spot.Alarmed || (needsHelp && !spot.AskedForHelp) || foes >= spot.Number + MANY_MORE;
             if (!isNews)

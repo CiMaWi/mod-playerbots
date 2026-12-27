@@ -9,6 +9,7 @@
 #include <ctime>
 #include <unordered_set>
 
+#include "AreaRules.h"
 #include "Awareness.h"
 #include "Chat.h"
 #include "DispelFacts.h"
@@ -28,6 +29,7 @@
 #include "SpellMgr.h"
 #include "SurvivalPick.h"
 #include "TacticHooks.h"
+#include "Timer.h"
 #include "WorldPacket.h"
 
 using ai::buff::BuffBelowRefreshTarget;
@@ -89,6 +91,14 @@ bool CastSpellAction::AutoRepeatsAt(Player* bot, Unit* target)
     return target && autoRepeat && autoRepeat->m_targets.GetUnitTargetGUID() == target->GetGUID();
 }
 
+bool ManaToolAction::Runs() { return Holds() && botAI->HasAura(spell, bot); }
+
+bool ManaToolAction::Ready()
+{
+    uint32 const spellId = AI_VALUE2(uint32, "spell id", spell);
+    return spellId && !bot->GetSpellHistory()->HasCooldown(spellId);
+}
+
 bool CastSpellAction::isPossible()
 {
     if (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true))
@@ -115,6 +125,16 @@ bool CastSpellAction::isPossible()
     return botAI->CanCastSpell(spell, GetTarget());
 }
 
+bool CastSpellAction::AreaCounted()
+{
+    uint32 const spellId = AI_VALUE2(uint32, "spell id", spell);
+    if (!spellId)
+        return false;
+
+    uint32 const at = context->GetValue<uint32>("area counted", static_cast<int32>(spellId))->Get();
+    return at && getMSTimeDiff(at, getMSTime()) < AreaRules::COUNTED_MS;
+}
+
 CastMeleeSpellAction::CastMeleeSpellAction(
     PlayerbotAI* botAI, std::string const spell) : CastSpellAction(botAI, spell)
 {
@@ -124,7 +144,7 @@ CastMeleeSpellAction::CastMeleeSpellAction(
 bool CastMeleeSpellAction::isUseful()
 {
     Unit* target = GetTarget();
-    if (!target || !bot->IsWithinMeleeRange(target))
+    if (!target || (!bot->IsWithinMeleeRange(target) && !AreaCounted()))
         return false;
 
     return CastSpellAction::isUseful();
@@ -140,7 +160,7 @@ CastMeleeDebuffSpellAction::CastMeleeDebuffSpellAction(
 bool CastMeleeDebuffSpellAction::isUseful()
 {
     Unit* target = GetTarget();
-    if (!target || !bot->IsWithinMeleeRange(target))
+    if (!target || (!bot->IsWithinMeleeRange(target) && !AreaCounted()))
         return false;
 
     return CastDebuffSpellAction::isUseful();
@@ -433,21 +453,11 @@ bool CastVehicleSpellAction::Execute(Event /*event*/)
 
 Value<Unit*>* BuffOnMainTankAction::GetTargetValue() { return context->GetValue<Unit*>("main tank", spell); }
 
-bool CastDebuffSpellAction::isUseful()
+bool LivesForLastingSpell(PlayerbotAI* botAI, Unit* target, std::string const& spell, float needLifeTime)
 {
-    Unit* target = GetTarget();
-    if (!target || !target->IsAlive() || !target->IsInWorld())
-        return false;
-
-    if (!CastAuraSpellAction::isUseful())
-        return false;
-
     // The life time holds against creatures only (KC.85, KC.268): the expected damage says little about a player's
     // life, who heals and gets out of reach
     if (target->IsPlayer())
-        return true;
-
-    if (TacticHooks::ControlIgnoresLifeTime(botAI, target, spell))
         return true;
 
     // AS12b (AS.36, tentative): in a flight only the gate's hinders run, whose worth is the slow, root or stun on the
@@ -456,4 +466,16 @@ bool CastDebuffSpellAction::isUseful()
         return true;
 
     return EstimatedLifeSeconds(botAI, target) >= needLifeTime;
+}
+
+bool CastDebuffSpellAction::isUseful()
+{
+    Unit* target = GetTarget();
+    if (!target || !target->IsAlive() || !target->IsInWorld())
+        return false;
+
+    if (AreaCounted())
+        return CastSpellAction::isUseful();
+
+    return CastAuraSpellAction::isUseful() && LivesForLastingSpell(botAI, target, spell, needLifeTime);
 }

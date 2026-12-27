@@ -20,21 +20,23 @@ bool RestToFullTrigger::IsActive()
     float const mana = maxMana ? Upkeep::REST_FULL_PERCENT * static_cast<float>(bot->GetPower(POWER_MANA)) /
                                      static_cast<float>(maxMana)
                                : -1.0f;
-    bool const wasResting = _resting;
+    bool const wasResting = _resting || _healFirst;
+    _healFirst = Upkeep::HealFirstGoesOn(_healFirst, bot->GetHealthPct(), RestToFullAction::HealFirstOver(botAI, bot));
     _resting = Upkeep::RestGoesOn(_resting, bot->GetHealthPct(), mana, !bot->IsAlive(), sPlayerbotAIConfig.LowHealth,
                                   sPlayerbotAIConfig.MediumMana);
     // AU.26: a rest to full is not walking time
-    Awareness::NoteRestToFull(botAI, _resting);
+    bool const rests = _resting || _healFirst;
+    Awareness::NoteRestToFull(botAI, rests);
     // the rest's end ends its trace: the next rest writes its causes again
-    if (wasResting && !_resting)
+    if (wasResting && !rests)
         _trace = HoldTrace();
     // PW21 (planner-4), a trace: a rest short of mana whose action did not take the last tick names the one that did
-    if (_resting && maxMana && bot->GetPower(POWER_MANA) < maxMana)
+    if (rests && maxMana && bot->GetPower(POWER_MANA) < maxMana)
         if (Engine const* const engine = botAI->GetCurrentEngine();
             engine && !engine->GetLastTried().empty() && engine->GetLastTried() != "rest to full")
             RestToFullAction::NoteHold(botAI, bot, "other:", engine->GetLastTried());
     // World PvP WP68: away from the player first
-    return _resting && !Awareness::WalksFromPlayer(botAI);
+    return rests && !Awareness::WalksFromPlayer(botAI);
 }
 
 bool HealthInRangeTrigger::IsActive()
@@ -70,15 +72,6 @@ bool DeadTrigger::IsActive() { return AI_VALUE2(bool, "dead", GetTargetName()); 
 
 bool AoeHealTrigger::IsActive() { return AI_VALUE2(uint8, "aoe heal", type) >= count; }
 
-bool HealerLowManaTrigger::IsActive()
-{
-    Unit* target = GetTarget();
-    if (!target)
-        return false;
-
-    return target->GetPowerPct(POWER_MANA) < sPlayerbotAIConfig.LowMana;
-}
-
 bool AoeInGroupTrigger::IsActive()
 {
     int32 member = botAI->GetNearGroupMemberCount();
@@ -92,8 +85,5 @@ bool AoeInGroupTrigger::IsActive()
     else
         threshold = std::min(threshold, 15);
 
-    if (AI_VALUE2(uint8, "aoe heal", type) < threshold)
-        return false;
-    // Below five members a dying one is healed first; larger parties keep their tables' order (KC.264)
-    return member >= 5 || !PartyMemberToHeal::PatientCritical(botAI);
+    return AI_VALUE2(uint8, "aoe heal", type) >= threshold;
 }

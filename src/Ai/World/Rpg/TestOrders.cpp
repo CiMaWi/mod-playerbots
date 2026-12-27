@@ -19,7 +19,9 @@
 #include <vector>
 
 #include "BattlegroundRV.h"
+#include "BotMotion.h"
 #include "BotTravel.h"
+#include "BridgeGoals.h"
 #include "CornerSearchTally.h"
 #include "EventLog.h"
 #include "ItemWorthRules.h"
@@ -62,6 +64,37 @@ bool TakeArrivalFlag(ObjectGuid guid)
     return arrivalPosted.erase(guid) > 0;
 }
 
+// `route quest`: "do this quest" as the chat command and the bridge give it, past a hold (Planner::PlannerFree); a
+// test's order alone also tries a quest listed as impossible (CN.79)
+bool OrderQuest(PlayerbotAI* botAI, Player* bot, uint32 questId)
+{
+    using Planner::GoalApply::BridgeAnswer;
+    // What the bot was doing when the order came: the engine, its target, its move
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    Unit* const target = context->GetValue<Unit*>("current target")->Get();
+    LastMovement const& lastMove = context->GetValue<LastMovement&>("last movement")->Get();
+    std::string const doing = Acore::StringFormat(
+        "engine {}, target {} {:.1f} yd, moving {}, move prio {}",
+        botAI->GetState() == BOT_STATE_COMBAT ? "combat" : "noncombat", target ? target->GetEntry() : 0,
+        target ? bot->GetDistance(target) : 0.0f, bot->isMoving() ? 1 : 0, static_cast<int>(lastMove.priority));
+    BridgeAnswer const answer = Planner::DoOnlyQuest(botAI, bot, questId, true);
+    switch (answer)
+    {
+        case BridgeAnswer::Done:
+            LOG_INFO("playerbots", "[Route] {} quest {} ordered: {}", bot->GetName(), questId, doing);
+            return true;
+        case BridgeAnswer::NoSuchQuest:
+            LOG_INFO("playerbots", "[Route] {} quest {} not in the log", bot->GetName(), questId);
+            return false;
+        default:
+            LOG_INFO("playerbots", "[Route] {} quest {} refused: {}", bot->GetName(), questId,
+                     answer == BridgeAnswer::NotPlanner ? "no planner bot"
+                     : answer == BridgeAnswer::GoalHeld ? "its group holds its goal"
+                                                        : "its route has nothing to do for it here");
+            return false;
+    }
+}
+
 // A GM order taken on the bot's map thread: the state is checked again (the command saw it on the world thread)
 bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
 {
@@ -75,6 +108,11 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
     }
     if (constrained)
         TravelOrders::ApplyConstraints(botAI, bot, order, trip);
+    if (order.forget)
+    {
+        Planner::ForgetFailures(botAI);
+        LOG_INFO("playerbots", "[Route] {} forget: applied", bot->GetName());
+    }
     // A memory after the constraints: a release in the same order forgets every memory (GoalApply::Release)
     bool const remembered = order.rememberNode && Planner::RememberNode(botAI, order.rememberNode, order.remember);
     if (order.rememberNode)
@@ -86,7 +124,7 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
         LOG_INFO("playerbots", "[Route] {} order '{}' refused: the bot does not run the new rpg strategy",
                  bot->GetName(), order.place);
         TakeArrivalFlag(bot->GetGUID());  // a refused order ends no trip: its posted flag is not left for the next one
-        return constrained || remembered || order.skill;
+        return constrained || remembered || order.skill || order.forget;
     }
     if (order.aboard)
         PlaceAboard(botAI, bot, order.aboard, order.aboardAt ? &*order.aboardAt : nullptr);
@@ -94,7 +132,8 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
         botAI->GetTravel().FlushMeshMoves(getMSTime());
     if (order.sight)
         SightFloor::Probe(bot, order.sight, order.sightObject);
-    bool const applied = constrained || remembered || order.skill || order.aboard || order.flush || order.sight;
+    bool const applied =
+        constrained || remembered || order.skill || order.aboard || order.flush || order.sight || order.forget;
     if (!trip)
         return applied;
     bool const endsAtArrival = TakeArrivalFlag(bot->GetGUID());
@@ -136,7 +175,7 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
                                order.dest.GetPositionZ(), order.minutes, order.detour) ||
                applied;
     if (order.quest)
-        return StartOrderedQuest(botAI, bot, order.quest) || applied;
+        return OrderQuest(botAI, bot, order.quest) || applied;
     if (!order.status.empty())
         return TravelOrders::StartStatus(botAI, bot, order) || applied;
     LOG_INFO("playerbots", "[Route] {} travel to {} ({}, {:.0f}, {:.0f}, {:.0f}) ordered", bot->GetName(), order.place,
@@ -293,6 +332,13 @@ bool UpdateCornerWalk(Player* bot)
     {
         // The engine's own order: one search inside MovePoint, counted to the entry by the hook
         bot->GetMotionMaster()->MovePoint(0, walk.x, walk.y, walk.z, FORCED_MOVEMENT_NONE, 0.0f, 0.0f, true, false);
+        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        {
+            BotMotionRules::Order order;
+            order.owner = BotMotionRules::Owner::Test;
+            order.place = {walk.x, walk.y, walk.z};
+            BotMotion::NoteLaunch(botAI, *bot, order, "route corner");
+        }
         {
             std::lock_guard<std::mutex> guard(cornerWalksLock);
             CornerWalk& kept = cornerWalks[guid];
