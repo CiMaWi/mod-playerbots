@@ -14,12 +14,14 @@
 #include "EnemyPicture.h"
 #include "Event.h"
 #include "Item.h"
+#include "Map.h"
 #include "ObjectGuid.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
 #include "ServerFacade.h"
+#include "SoulstoneRules.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
@@ -273,20 +275,6 @@ static bool HasSoulstoneAura(Unit* unit)
     return false;
 }
 
-// Use the soulstone item on the bot itself with nc strategy "ss self"
-bool UseSoulstoneSelfAction::Execute(Event /*event*/)
-{
-    std::vector<Item*> items = AI_VALUE2(std::vector<Item*>, "inventory items", "soulstone");
-    if (items.empty())
-        return false;
-
-    if (HasSoulstoneAura(bot))
-        return false;
-
-    bot->SetSelection(bot->GetGUID());
-    return UseItem(items[0], ObjectGuid::Empty, bot);
-}
-
 // Reservation map for soulstone targets (GUID -> reservation expiry in ms)
 static std::unordered_map<ObjectGuid, uint32> soulstoneReservations;
 static std::mutex soulstoneReservationsMutex;
@@ -303,6 +291,67 @@ void CleanupSoulstoneReservations()
         else
             ++it;
     }
+}
+
+// Can raise others once it has its raise (the latest is learned at level 12)
+static bool CanRaiseOthers(Player const* player)
+{
+    uint8 const cls = player->getClass();
+    return player->GetLevel() >= 12 &&
+           (cls == CLASS_PRIEST || cls == CLASS_PALADIN || cls == CLASS_SHAMAN || cls == CLASS_DRUID);
+}
+
+// Use the soulstone item with nc strategy "ss self": on the bot itself; in a dungeon party, while nobody on the map
+// carries one, on the member SoulstoneRules picks (dungeons WJ20a)
+bool UseSoulstoneSelfAction::Execute(Event /*event*/)
+{
+    std::vector<Item*> items = AI_VALUE2(std::vector<Item*>, "inventory items", "soulstone");
+    if (items.empty())
+        return false;
+
+    Player* target = bot;
+    Group* const group = bot->GetGroup();
+    if (group && bot->GetMap()->IsNonRaidDungeon())
+    {
+        std::vector<Player*> members;
+        std::vector<SoulstoneRules::Candidate> candidates;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* const member = ref->GetSource();
+            if (!member || !member->IsInWorld() || member->GetMap() != bot->GetMap())
+                continue;
+            if (HasSoulstoneAura(member))
+                return false;
+            if (member == bot || !member->IsAlive())
+                continue;
+            members.push_back(member);
+            candidates.push_back(
+                {PlayerbotAI::IsHeal(member), CanRaiseOthers(member), member->getClass() == CLASS_SHAMAN});
+        }
+
+        int const pick = SoulstoneRules::Pick(candidates);
+        if (pick != SoulstoneRules::ITSELF)
+            target = members[pick];
+    }
+
+    if (HasSoulstoneAura(target))
+        return false;
+
+    if (target != bot)
+    {
+        if (ServerFacade::instance().GetDistance2d(bot, target) >= 30.0f || !bot->IsWithinLOSInMap(target))
+            return false;
+
+        CleanupSoulstoneReservations();
+        uint32 const now = getMSTime();
+        std::lock_guard<std::mutex> lock(soulstoneReservationsMutex);
+        if (soulstoneReservations.count(target->GetGUID()) && soulstoneReservations[target->GetGUID()] > now)
+            return false;                                       // Already being soulstoned
+        soulstoneReservations[target->GetGUID()] = now + 2500;  // Reserve for 2.5 seconds
+    }
+
+    bot->SetSelection(target->GetGUID());
+    return UseItem(items[0], ObjectGuid::Empty, target);
 }
 
 // Use the soulstone item on the bot's master with nc strategy "ss master"

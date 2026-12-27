@@ -13,6 +13,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
+#include "TankRules.h"
 
 namespace
 {
@@ -328,36 +329,24 @@ bool PlayerbotAI::IsTank(Player* player, bool bySpec)
     if (!bySpec && botAi)
         return botAi->ContainsStrategy(STRATEGY_TYPE_TANK);
 
-    int tab = AiFactory::GetPlayerSpecTab(player);
-    switch (player->getClass())
+    static_assert(TankRules::Warrior == CLASS_WARRIOR && TankRules::Paladin == CLASS_PALADIN &&
+                  TankRules::DeathKnight == CLASS_DEATH_KNIGHT && TankRules::Druid == CLASS_DRUID);
+    static_assert(TankRules::WarriorProtection == WARRIOR_TAB_PROTECTION &&
+                  TankRules::PaladinProtection == PALADIN_TAB_PROTECTION &&
+                  TankRules::DeathKnightBlood == DEATH_KNIGHT_TAB_BLOOD && TankRules::DruidFeral == DRUID_TAB_FERAL);
+
+    TankRules::Build build;
+    build.cls = player->getClass();
+    build.tab = AiFactory::GetPlayerSpecTab(player);
+    build.bot = botAi != nullptr;
+    if (build.cls == CLASS_DEATH_KNIGHT)
+        build.frostPresence = player->HasAura(SPELL_DK_FROST_PRESENCE);
+    else if (build.cls == CLASS_DRUID)
     {
-        case CLASS_DEATH_KNIGHT:
-            if (tab == DEATH_KNIGHT_TAB_BLOOD || player->HasAura(SPELL_DK_FROST_PRESENCE))
-            {
-                return true;
-            }
-            break;
-        case CLASS_PALADIN:
-            if (tab == PALADIN_TAB_PROTECTION)
-            {
-                return true;
-            }
-            break;
-        case CLASS_WARRIOR:
-            if (tab == WARRIOR_TAB_PROTECTION)
-            {
-                return true;
-            }
-            break;
-        case CLASS_DRUID:
-            if (tab == DRUID_TAB_FERAL && (player->GetShapeshiftForm() == FORM_BEAR ||
-                                           player->GetShapeshiftForm() == FORM_DIREBEAR || !druid::PlaysCat(player)))
-            {
-                return true;
-            }
-            break;
+        build.bearForm = player->GetShapeshiftForm() == FORM_BEAR || player->GetShapeshiftForm() == FORM_DIREBEAR;
+        build.playsCat = druid::PlaysCat(player);
     }
-    return false;
+    return TankRules::TankByBuild(build);
 }
 
 bool PlayerbotAI::IsHeal(Player* player, bool bySpec)

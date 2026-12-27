@@ -57,7 +57,9 @@
 #include "ItemUsageValue.h"
 #include "Log.h"
 #include "LoneKeys.h"
+#include "NeedGoalBridge.h"
 #include "NewRpgErrandInternal.h"
+#include "NewRpgHelpers.h"
 #include "NewRpgInternal.h"
 #include "NewRpgTriggers.h"
 #include "NodeOffers.h"
@@ -870,13 +872,20 @@ void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPla
         if (trainersWanted)
             seen(ServiceKind::Trainer, taughtBy(riding), situation.trainersSeen);
         auto const classTrainer = taughtBy(classTrainers);
+        // Planner-9 PR2: wanted training's places are sought among the sellers of the last plan's lesson only, so
+        // others nearer do not crowd them out
+        auto const seller = [&](Service const& spawn)
+        {
+            return Usable(bot, spawn.factionTemplate, spawn.zoneId) &&
+                   UpkeepNeeds::EntryServes(*index, spawn.entry, bot->getClass(), lastPlan->lesson);
+        };
         auto const keep = [&](Service const& spawn)
         { return classTrainer(spawn.entry) && Usable(bot, spawn.factionTemplate, spawn.zoneId); };
         uint32 const here = bot->GetMapId();
         if (trainingWanted)
             for (Nearby const& found :
                  indexes.NearestWhere(ServiceKind::Trainer, here, bot->GetPositionX(), bot->GetPositionY(),
-                                      bot->GetPositionZ(), STOPS_SEEN, keep, reach))
+                                      bot->GetPositionZ(), STOPS_SEEN, seller, reach))
             {
                 Service const& spawn = indexes.services[found.index];
                 situation.wantedServices.push_back(
@@ -1121,6 +1130,13 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
                     serve(WorldTravel::ErrandKind::Train, seen);
             for (Goals::StopSeen const& seen : situation.trainersSeen)
                 serve(WorldTravel::ErrandKind::Ride, seen);
+            // PR2: the group goes only to a trainer that sells the last plan's lesson; before the first plan none is
+            // known, and no lesson is due for the board either (Goals::CarryDues)
+            if (std::shared_ptr<UpkeepIndex const> const index = UpkeepIndexReady() ? CurrentUpkeepIndex() : nullptr)
+                NeedBridge::DropUnsoldLessons(situation, *index, bot->getClass(),
+                                              goals && goals->plan ? goals->plan->lesson : UpkeepNeeds::Lesson{});
+            if (goals)  // PR3: a need whose errand there gave nothing waits for the group as for the bot alone
+                GoalApply::DropWaitingServices(*botAI->planner.goals, ErrandNow(bot), situation.servicePlaces);
         }
         FillInnSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr);
     }
@@ -1177,6 +1193,19 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     FailureBook::RefusedQuests refused = QuestsNow(bot, goals);
     inputs.situation.setAsideQuests = std::move(refused.aside);
     inputs.situation.awayQuests = std::move(refused.held);
+    // planner-9 PR5 (PR.4): nor is a finished quest worked whose reward the game refuses for more than room; it stays
+    // in the log and the next plan asks again
+    std::vector<std::uint32_t>& aside = inputs.situation.setAsideQuests;
+    ForEachLogQuest(bot,
+                    [&](uint16 /*slot*/, uint32 questId)
+                    {
+                        Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
+                        if (quest && bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE &&
+                            NewRpgHelpers::RefusedBeyondRoom(bot, quest))
+                            aside.push_back(questId);
+                    });
+    std::sort(aside.begin(), aside.end());
+    aside.erase(std::unique(aside.begin(), aside.end()), aside.end());
     std::erase_if(goals.questRounds, [bot](QuestAside::Round const& round) { return !InLog(bot, round.quest); });
     // The stop the bot is walking to (questing-3 QT37, QT.25): the running order, while its executor has not arrived
     // and is not working; within the tie's margin the route goes on with it

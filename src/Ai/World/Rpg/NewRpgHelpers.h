@@ -152,13 +152,18 @@ bool CanInteractWithQuestGiver(Player* bot, Object* questGiver);
 bool HasQuestToAcceptOrReward(Player* bot, WorldObject* object, TestConstraints::Set constraints = 0,
                               LogAccept* take = nullptr);
 // questing WQ43: whether the reward's items (the choice and the fixed ones) fail only for room: the bags are full for
-// one and the game takes every other (a unique or limited item is no matter of room)
+// one of them, stored one after the other as the game does, and the game takes every other (a unique or limited item
+// is no matter of room)
 bool RoomRefusesReward(Player* bot, Quest const* quest, uint32 choice);
 // Whether the bot may own the reward choice: false for a unique item it has (no room helps); full bags are no reason
 bool CarriesChoice(Player* bot, Quest const* quest, uint32 choice);
-// The first choice the bot may own, 0 without one: what the search for an ender and the order's end ask the room for.
-// The hand-in itself takes the best of the choices it may own (NewRpgBaseAction::BestRewardIndex)
+// The first choice the bot may own, 0 without one: what the search for an ender and the plan's listing ask the room
+// for. The hand-in itself and the order's end take the best of the choices it may own
+// (NewRpgBaseAction::BestRewardIndex)
 uint32 AskedChoice(Player* bot, Quest const* quest);
+// planner-9 PR5 (PR.4): whether the game refuses a ready quest's reward for more than room (a once-only item the bot
+// carries, money short): no hand-in of it can succeed, room or not
+bool RefusedBeyondRoom(Player* bot, Quest const* quest);
 // With no upgrade among the choices the bot may own, the one the item answer makes worth most: its index. Nothing with
 // an upgrade among them (the score picks), and for a bot that keeps no possessions
 std::optional<uint32> OutletChoice(PlayerbotAI* botAI, Quest const* quest);

@@ -233,19 +233,17 @@ bool SafeWalkTo(Player* bot, PlannerIndexes const& indexes, Upkeep::SafeAreas co
                 float y, float z);
 // The bag the planner's running bag purchase (GoalKind::BuyBag in the slot) is for, 0 = none: the errand's vendor
 // visit buys that bag, whose worth and price the plan weighed (an order skips the worth rules, 3.19 (7)); once bought
-// (NoteBagBought) 0, so the trip's later stops buy no second one (WT63e). O(1)
+// (NoteErrandGot) 0, so the trip's later stops buy no second one (WT63e). O(1)
 std::uint32_t OrderedBag(PlayerbotAI* botAI);
-// The errand's vendor visit bought the ordered bag: the order is done, and its trip's end is a success
-// (GoalApply::NoteInterludeEnd: a bag trip that finished without its bag failed). O(1)
-void NoteBagBought(PlayerbotAI* botAI);
-// NR14: a trip's trainer taught the spells or the riding rank, a vendor sold the mount, or the tame took: an errand to
-// a stop of its own got what it went for, and its trip's end is a success (GoalApply::NoteInterludeEnd). O(1)
-void NoteOwnStopDone(PlayerbotAI* botAI);
+// Planner-9 PR3: an errand's stop gave something of that purpose: the ordered bag, class spells learned, a riding rank
+// or its mount, the tame, the runes, the guild master's task, a stack sold, goods bought, a repair paid. The end of the
+// trip judges its needs by it (GoalApply::StopGave). O(1)
+void NoteErrandGot(PlayerbotAI* botAI, Goals::ErrandPurpose purpose);
+// PR3: a trainer had a due lesson or riding rank the bot could not pay by `missing` copper: the errand gave nothing,
+// and a purse grown by that much ends its pause. O(1)
+void NoteLessonShort(PlayerbotAI* botAI, std::uint64_t missing);
 // PQ15: a trainer taught the class spells (`riding`: the riding rank): the last plan's due lesson is done. O(1)
 void NoteLessonTaken(PlayerbotAI* botAI, bool riding);
-// NQ23: a vendor took something of the bot's: an errand for full bags that ends without it missed
-// (GoalApply::NoteInterludeEnd). O(1)
-void NoteSold(PlayerbotAI* botAI);
 // Needs-and-errands-4 NQ1 (plan 3.2): the bot did something where it stands (a hand-in, a take, an errand's stop): the
 // town it stands in keeps the mark (Goals::BusinessBegins) until the bot leaves it, and its inns are weighed for a bind
 // (FillInnSeen). The first business of a visit to a town with an inn, under a far bind, is a changed situation (once
@@ -285,11 +283,11 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrderRun const& run, QuestOrderEnd end)
 // end in place does above; any other end (a take-over) leaves the order to be given again and counts nothing but
 // where the bot left it (questing-4 QU35, GoalApply::NoteOrderLeft). O(1). A status danger is as OnOrderEnd's
 void OnOrderFailed(PlayerbotAI* botAI, QuestOrderRun const& run, StatusEnd::Outcome outcome, char const* note);
-// Groups-guilds WS18g (WS.65): an errand trip's status ended (`visited`: it did an errand at some stop). While the
-// route's running order is the member's share of its group's service stop, a finished trip that did an errand ends it
-// done, a finished one that did none or a failure (FailsOrder) ends it failed, and the route goes on either way; any
-// other end took the bot over and the trip is given again. O(1)
-void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool visited);
+// Groups-guilds WS18g (WS.65): an errand trip's status ended. While the route's running order is the member's share of
+// its group's service stop, a finished trip that gave something of its needs (GoalApply::ServiceGave) ends it done, a
+// finished one that gave none or a failure (FailsOrder) ends it failed, and the route goes on either way; any other end
+// took the bot over and the trip is given again. O(1)
+void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome);
 // Groups-guilds WS16d-3 (WS.40, PLAN 3.10 point 1): awareness left a fight while `order` worked its node, and the
 // order's lowest fight left changed to `left` (QuestOrderRun::left, QuestFieldExec::NoteLeft): it is the node's danger
 // entry from this judgement on (GoalApply::NoteDanger; `quest_field danger_mark`, the order's word), so a camp ask

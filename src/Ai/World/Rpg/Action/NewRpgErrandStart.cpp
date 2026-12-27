@@ -756,12 +756,11 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     if (index && training)
     {
         // A vendor stop with a class trainer within STOP_JOIN_YARDS takes training too, and the trainer part of the
-        // stop goes to that trainer; the trainer's own spawns are stops as well. Every class trainer that teaches the
-        // highest waiting spell is one: a starter trainer that teaches only the first levels is none
+        // stop goes to that trainer; the trainer's own spawns are stops as well. Every class trainer that serves the
+        // lesson is one (UpkeepNeeds::Serves): a starter trainer that teaches only the first levels is none
         std::vector<WorldTravel::ServiceStop> trainerStops;
         for (Planner::UpkeepTrainer const& trainer : index->trainers)
-            if (trainer.kind == Planner::TrainerKind::Class && trainer.requirement == bot->getClass() &&
-                (trainer.key == training->trainer || UpkeepNeeds::Teaches(*index, trainer, training->lastSpell)))
+            if (UpkeepNeeds::Serves(*index, trainer, bot->getClass(), {training->trainer, training->lastSpell}))
                 AddTrainerStops(TrainerSpawns(bot, *indexes, *index, trainer.key, reachYards),
                                 WorldTravel::SERVICE_TRAINER, trainerStops);
         WorldTravel::JoinTrainers(snapshot.Stops, trainerStops, WorldTravel::SERVICE_TRAINER);

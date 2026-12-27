@@ -216,7 +216,7 @@ void BuyOrderedBag(PlayerbotAI* botAI, Creature* vendor, uint64 reserve)
             WorldLog::Decision(
                 bot, WorldLogFormat::DecisionKind::Upkeep, "bag", "bought", static_cast<float>(price),
                 {{"money_after", static_cast<float>(bot->GetMoney())}, {"reserve", static_cast<float>(reserve)}});
-            Planner::NoteBagBought(botAI);
+            Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Bag);
             botAI->DoSpecificAction("equip upgrades packet action");
         }
         else
@@ -415,6 +415,8 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
             Planner::GearWear const wearBefore = Planner::ReadGearWear(bot);
             bool const found = botAI->DoSpecificAction("repair", Event("repair", vendor->GetGUID()), true);
             repaired = true;
+            if (bot->GetMoney() < moneyBefore)
+                Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Repair);
             // NR1 group C (bots beside the repairer that paid nothing): what the repair found and paid, once per stop
             Planner::GearWear const wearAfter = Planner::ReadGearWear(bot);
             LOG_DEBUG("playerbots",
@@ -739,15 +741,8 @@ bool NewRpgInternal::PlaceForgeStop(PlayerbotAI* botAI, Planner::PlannerIndexes 
         auto const teaches = [&](Planner::Service const& spawn)
         {
             return Planner::Usable(bot, spawn.factionTemplate, spawn.zoneId) && !SpawnRefused(botAI, spawn) &&
-                   std::any_of(index->trainers.begin(), index->trainers.end(),
-                               [&](Planner::UpkeepTrainer const& trainer)
-                               {
-                                   return trainer.kind == Planner::TrainerKind::Class &&
-                                          trainer.requirement == bot->getClass() &&
-                                          std::binary_search(trainer.entries.begin(), trainer.entries.end(),
-                                                             spawn.entry) &&
-                                          UpkeepNeeds::Teaches(*index, trainer, training->lastSpell);
-                               });
+                   UpkeepNeeds::EntryServes(*index, spawn.entry, bot->getClass(),
+                                            {training->trainer, training->lastSpell});
         };
         if (index && training)
             for (Planner::Nearby const& found : indexes.NearestWhere(
