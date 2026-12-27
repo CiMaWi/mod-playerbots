@@ -391,7 +391,6 @@ struct NewRpgInfo
         bool arrived{false};     // the bot reached the current stop
         ErrandWork work;         // of the current stop
         uint8 awayTraced{0};     // the walk's answer last traced at the current stop (NR1 group D): 0 none, 1 + answer
-        ObjectGuid vendor;       // the current stop's vendor, found near its spawn on arrival
         bool visited{false};     // an errand was done at some stop
         bool opened{false};      // a stop paid the usual trip's minutes: a visited trip's minutes are measured (NQ8)
         bool keptLogged{false};  // NQ23: what the sale keeps though marked for sale is logged, once a trip

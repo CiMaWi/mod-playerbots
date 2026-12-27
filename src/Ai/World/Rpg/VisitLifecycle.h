@@ -26,6 +26,13 @@ namespace BankMail
 constexpr float VISIT_COMMAND_REACH_YARDS = 60.0f;
 constexpr char const* VISIT_TOO_FAR = "too_far";
 
+// The deadline of an errand stop's creature visit, the walk included
+constexpr uint32_t ERRAND_VISIT_SECONDS = 120;
+inline uint32_t ErrandVisitSeconds() { return ERRAND_VISIT_SECONDS; }
+
+// A visit that is an errand stop's own: it works the trip's tasks, so it ends with the errand
+inline bool TripBound(VisitKind kind) { return kind == VisitKind::Vendor || kind == VisitKind::Trainer; }
+
 inline char const* VisitEndWord(VisitKind kind, VisitEnd end)
 {
     switch (end)
@@ -39,6 +46,8 @@ inline char const* VisitEndWord(VisitKind kind, VisitEnd end)
                    : kind == VisitKind::Bank      ? "no_banker"
                    : kind == VisitKind::Auction   ? "no_auctioneer"
                    : kind == VisitKind::GuildBank ? "no_guild_bank"
+                   : kind == VisitKind::Vendor    ? "no_vendor"
+                   : kind == VisitKind::Trainer   ? "no_trainer"
                                                   : "no_spot";
         case VisitEnd::Unreached:
             return "unreached";
@@ -143,6 +152,8 @@ inline char const* VisitStartRefusal(VisitKind kind, std::optional<VisitKind> ru
            : *running == VisitKind::Bank      ? "a bank visit runs"
            : *running == VisitKind::Auction   ? "an auction visit runs"
            : *running == VisitKind::GuildBank ? "a guild bank visit runs"
+           : *running == VisitKind::Vendor    ? "a vendor visit runs"
+           : *running == VisitKind::Trainer   ? "a trainer visit runs"
                                               : "a craft visit runs";
 }
 

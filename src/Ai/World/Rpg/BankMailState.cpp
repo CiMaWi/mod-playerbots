@@ -151,6 +151,8 @@ std::string DescribeVisitCounters(VisitKind kind, uint32 started, VisitEndCounte
                                : kind == VisitKind::Bank      ? "no banker"
                                : kind == VisitKind::Auction   ? "no auctioneer"
                                : kind == VisitKind::GuildBank ? "no guild bank"
+                               : kind == VisitKind::Vendor    ? "no vendor"
+                               : kind == VisitKind::Trainer   ? "no trainer"
                                                               : "no spot";
     return Acore::StringFormat("started {}, done {}, timed out {}, {} {}, unreached {}{}, interrupted {} ({})", started,
                                count(VisitEnd::Done), count(VisitEnd::Timeout), noSpot, count(VisitEnd::NoSpot),

@@ -112,3 +112,149 @@ void BuyOrderedBag(PlayerbotAI* botAI, Creature* vendor, uint64 reserve)
                  vendor->GetEntry(), price, bot->GetMoney());
 }
 }  // namespace NewRpgInternal
+
+namespace BankMail
+{
+namespace
+{
+ObjectGuid FindVendor(Player* bot, VisitState const& visit)
+{
+    Creature* found =
+        bot->FindNearestCreature(visit.entry, WorldTravel::STOP_JOIN_YARDS + NewRpgErrandsAction::VENDOR_SEARCH_YARDS);
+    // A vendor that walks a path is found by its spawn wherever it walks (NR9) and approached
+    if (!found)
+        found = NewRpgInternal::SpawnedVendor(bot, WorldPosition(visit.mapId, visit.x, visit.y, visit.z), visit.entry);
+    return found ? found->GetGUID() : ObjectGuid();
+}
+
+WorldObject const* ResolveVendor(Player* bot, ObjectGuid object)
+{
+    Creature const* vendor = ObjectAccessor::GetCreature(*bot, object);
+    return vendor && vendor->IsAlive() ? vendor : nullptr;
+}
+
+bool VendorInReach(Player* bot, WorldObject const& vendor, float& /*range*/)
+{
+    return bot->IsWithinDistInMap(&vendor, INTERACTION_DISTANCE);
+}
+
+// The one act of the visit: the use sample, the sale, the spare bag, the repair, the buyers in their order, the stock
+VisitTurn ShopVendor(PlayerbotAI* botAI, Player* bot)
+{
+    using namespace NewRpgInternal;
+    using WorldTravel::ErrandStep;
+    using WorldTravel::ErrandTask;
+
+    auto* data = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
+    if (!data || data->stop >= data->stops.size())
+        return {VisitNext::End, VisitEnd::Reset};
+    NewRpgInfo::ErrandStop& stop = data->stops[data->stop];
+    Creature* vendor = ObjectAccessor::GetCreature(*bot, botAI->bankMail.visit.object);
+    if (!vendor)
+        return {VisitNext::End, VisitEnd::NoSpot};
+
+    // There, the walk's last move ends first; then the bot sells as it stands
+    LastMovement& lastMove = botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get();
+    if (BotMotion::WaitsForLast(botAI, lastMove, MovementPriority::MOVEMENT_NORMAL))
+        return {};
+
+    // The vendor visit of the npc wander: the use measure before anything changes the bags, then sell by worth,
+    // repair, a persistent bot's shopping list (upkeep §3.3: repair first, then the stock in its order) and the
+    // generic buy (gear, a bag by worth; consumables and a hunter's ammo only for a bot granted them), all paid
+    constexpr uint32 MIN_VENDOR_BALANCE = 1000;  // 10 silver
+    bool const shopping = BuysAtVendors(botAI);
+    WorldTravel::SlotMeasure& measure =
+        botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
+    if (shopping)
+        UpkeepNeeds::SampleUse(measure, VendorStockLevels(botAI), bot->getClass(), bot->GetLevel(), getMSTime());
+    // NQ23: what the sale will keep though marked for sale, to see what a bag errand cannot sell
+    if (!data->keptLogged)
+    {
+        data->keptLogged = true;
+        for (VendorSale::Kept const& kept : SellAction(botAI).ReadSale().kept)
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "sell", WorldTravel::SaleKeepWord(kept.why),
+                               kept.count, {}, kept.entry);
+    }
+    // At the vendor it stands at (WR30: a scan of the nearest npcs filters by line of sight, which a tall bot
+    // on Thurman Mullby's spot lacked, so its sale failed silently while the shop step reached him)
+    botAI->DoSpecificAction("sell", Event("sell", vendor->GetGUID()), true);
+    // A bag bought earlier may lie inside the bag it should replace, where the swap always fails
+    if (WorldTravel::MoveSpareBagToBackpack(bot, ItemUsageValue::SmallestBagSize(bot)))
+        botAI->DoSpecificAction("equip upgrades packet action");
+
+    // "can repair" wants the whole repair within the money kept for it; gear that wants a repair (NQ29: wanted
+    // rides on this stop) gets what the gold pays
+    bool repaired = false;
+    WorldTravel::NeedLevel const repairLevel =
+        vendor->HasNpcFlag(UNIT_NPC_FLAG_REPAIR) ? WorldTravel::RepairLevelOf(bot) : WorldTravel::NeedLevel::None;
+    if (vendor->HasNpcFlag(UNIT_NPC_FLAG_REPAIR) && (botAI->GetAiObjectContext()->GetValue<bool>("can repair")->Get() ||
+                                                     repairLevel >= WorldTravel::NeedLevel::Wanted))
+    {
+        uint32 const moneyBefore = bot->GetMoney();
+        Planner::GearWear const wearBefore = Planner::ReadGearWear(bot);
+        bool const found = botAI->DoSpecificAction("repair", Event("repair", vendor->GetGUID()), true);
+        repaired = true;
+        if (bot->GetMoney() < moneyBefore)
+            Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Repair);
+        // NR1 group C (bots beside the repairer that paid nothing): what the repair found and paid, once per stop
+        Planner::GearWear const wearAfter = Planner::ReadGearWear(bot);
+        LOG_DEBUG("playerbots",
+                  "[Errand] {} repair at {} ({}) found {} money {} -> {} broken {} -> {} lowest {}% -> {}% "
+                  "can_repair {} level {}",
+                  bot->GetName(), vendor->GetEntry(), vendor->GetGUID().ToString(), found, moneyBefore, bot->GetMoney(),
+                  wearBefore.broken, wearAfter.broken, wearBefore.lowestPercent, wearAfter.lowestPercent,
+                  botAI->GetAiObjectContext()->GetValue<bool>("can repair")->Get(),
+                  WorldTravel::NeedLevelWord(repairLevel));
+    }
+
+    if (shopping)
+    {
+        auto const mount =
+            std::find_if(stop.tasks.begin(), stop.tasks.end(), [](ErrandTask const& each)
+                         { return each.Step == ErrandStep::Vendor && each.Kind == WorldTravel::ErrandKind::Ride; });
+        ShopAtVendor(botAI, vendor, repaired, mount == stop.tasks.end() ? 0 : mount->Id);
+        PvpAtVendor(botAI, vendor);
+        ObjectiveTokens::BuyAt(botAI, vendor);
+        // NR21: the ordered bag must leave the visit's upkeep reserve and what the trip's plan still gives the
+        // later stops (MarketKept, PN32), read after the shopping (ErrandNeeds refreshes on the money it spent)
+        std::shared_ptr<Planner::UpkeepIndex const> const index =
+            Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
+        if (index)
+            BuyOrderedBag(botAI, vendor, UpkeepNeeds::MarketKept(ErrandNeeds(botAI, index)->needs));
+    }
+
+    if (bot->GetMoney() >= MIN_VENDOR_BALANCE)
+        botAI->DoSpecificAction("buy", Event("buy", "vendor"), true);
+    // Economy EC15b: the town run's reagents this vendor sells, before its craft
+    BuyCraftSupply(botAI, bot, vendor);
+
+    if (shopping)
+        UpkeepNeeds::NoteStock(measure, VendorStockLevels(botAI), getMSTime());
+    return {VisitNext::End, VisitEnd::Done};
+}
+
+bool WriteVendorEnd(PlayerbotAI* botAI, Player* bot, VisitState const& visit, VisitEnd end)
+{
+    char const* const word = end == VisitEnd::NoSpot ? WorldTravel::VendorPassedWord(!visit.object.IsEmpty(), false)
+                                                     : VisitEndWord(VisitKind::Vendor, end);
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "vendor", word, 0.0f, {}, visit.entry);
+    NewRpgInternal::EndStopVisit(botAI, end, end == VisitEnd::Done);
+    return false;
+}
+
+constexpr VisitKindRow VENDOR_VISIT{
+    .startWord = "vendor",
+    .searchYards = WorldTravel::STOP_JOIN_YARDS + NewRpgErrandsAction::VENDOR_SEARCH_YARDS,
+    .missing = VisitEnd::NoSpot,
+    .limitSeconds = &ErrandVisitSeconds,
+    .find = &FindVendor,
+    .resolve = &ResolveVendor,
+    .reach = &VendorInReach,
+    .approach = nullptr,
+    .awaited = nullptr,
+    .act = &ShopVendor,
+    .end = &WriteVendorEnd};
+}  // namespace
+
+VisitKindRow const& VendorVisitRow() { return VENDOR_VISIT; }
+}  // namespace BankMail

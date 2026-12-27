@@ -12,6 +12,7 @@
 #include <variant>
 
 #include "Awareness.h"
+#include "BankMailState.h"
 #include "BotTravel.h"
 #include "ErrandRules.h"
 #include "ErrandTypes.h"
@@ -43,6 +44,7 @@
 #include "Timer.h"
 #include "TravelLegRules.h"
 #include "TravelTransportGeometry.h"
+#include "VisitLifecycle.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 #include "WorldLogStatus.h"
@@ -109,6 +111,9 @@ constexpr std::string_view TRAVEL_ABORT_PREFIX = "abort:";
 void EndErrands(PlayerbotAI* botAI, NewRpgInfo::Errands const& data, Outcome outcome)
 {
     Player* bot = botAI->GetBot();
+    // A stop's creature visit is the trip's own: it ends with the trip, before the trip's tasks are judged
+    if (BankMail::VisitRuns(botAI->bankMail) && BankMail::TripBound(botAI->bankMail.visit.kind))
+        BankMail::EndVisits(botAI, BankMail::VisitEnd::Reset);
     WorldTravel::SlotMeasure& measure =
         botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
     uint32 const now = getMSTime();

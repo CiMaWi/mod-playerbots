@@ -12,6 +12,7 @@
 #include <optional>
 #include <vector>
 
+#include "BankMailTypes.h"
 #include "Define.h"
 #include "ErrandTypes.h"
 #include "NewRpgInfo.h"
@@ -51,6 +52,7 @@ namespace UpkeepNeeds
 {
 struct Need;
 struct NeedList;
+struct StockLevels;
 }  // namespace UpkeepNeeds
 
 // The errand, trainer and stable helpers of the RPG action layer (split from NewRpgInternal.h, CS13). Private to
@@ -203,7 +205,12 @@ Creature* SpawnedVendor(Player* bot, WorldPosition const& place, uint32 entry);
 // The planner's ordered bag bought at the vendor, leaving `reserve` copper (NewRpgVendorVisit.cpp)
 void BuyOrderedBag(PlayerbotAI* botAI, Creature* vendor, uint64 reserve);
 
-// The shopping list at the errand's vendor, called by the errand visit (NewRpgVendor.cpp defines it)
+// The stock per upkeep kind now, as the needs count it, for the vendor visit's use measure (NewRpgErrandVisit.cpp)
+UpkeepNeeds::StockLevels VendorStockLevels(PlayerbotAI* botAI);
+// A stop's creature visit ended: its state on the stop's tasks; visited: the trip did something there
+void EndStopVisit(PlayerbotAI* botAI, BankMail::VisitEnd end, bool visited);
+
+// The shopping list at the errand's vendor, called by the vendor visit (NewRpgVendor.cpp defines it)
 void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mountRank);
 
 // Loadouts WLO6b: the due PvP gear needs (PvpErrandDue) this vendor sells, each queued as a world-thread purchase into

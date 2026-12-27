@@ -657,8 +657,44 @@ constexpr char const* TASK_MUTANTS[] = {
     "a sale's products are not listed",   "no listing after a craft",
     "the town run's craft is not listed", "a follow-up twice",
     "a green's craft is listed",          "no tame after the stable",
-    "the tame forgets the stabled pet"};
+    "the tame forgets the stabled pet",   "an unreached creature ends done",
+    "a cut visit counts as tried"};
 static_assert(std::size(TASK_MUTANTS) + 1 == static_cast<std::size_t>(TaskMutant::Count), "a name for each wrong rule");
+
+// The tasks of a stop after its creature visit ended each way; empty: each is right
+inline std::string VisitEndFault()
+{
+    using BankMail::VisitEnd;
+    struct Expected
+    {
+        VisitEnd end;
+        TaskState state;
+    };
+    constexpr Expected EXPECTED[] = {
+        {VisitEnd::Done, TaskState::Done},         {VisitEnd::Timeout, TaskState::Nothing},
+        {VisitEnd::NoSpot, TaskState::Nothing},    {VisitEnd::Unreached, TaskState::Nothing},
+        {VisitEnd::MapChange, TaskState::Nothing}, {VisitEnd::Combat, TaskState::ToDo},
+        {VisitEnd::Teleport, TaskState::ToDo},     {VisitEnd::Reset, TaskState::ToDo},
+        {VisitEnd::Death, TaskState::ToDo},        {VisitEnd::Logout, TaskState::ToDo}};
+    for (Expected const& expected : EXPECTED)
+    {
+        // Two vendor tasks, one visit; a trainer task beside them waits
+        std::vector<ErrandTask> tasks{{.Step = ErrandStep::Vendor, .State = TaskState::Running},
+                                      {.Step = ErrandStep::Vendor},
+                                      {.Step = ErrandStep::Trainer}};
+        SettleVisit(tasks, expected.end);
+        std::string const end = std::to_string(static_cast<uint32_t>(expected.end));
+        if (tasks[0].State != expected.state || tasks[1].State != expected.state)
+            return "vendor, end " + end;
+        if (tasks[2].State != TaskState::ToDo)
+            return "the trainer's task moved, end " + end;
+        tasks = {{.Step = ErrandStep::Trainer, .State = TaskState::Running}};
+        SettleVisit(tasks, expected.end);
+        if (tasks[0].State != expected.state)
+            return "trainer, end " + end;
+    }
+    return "";
+}
 
 inline std::vector<Check> TaskChecks(uint64_t seed)
 {
@@ -675,13 +711,17 @@ inline std::vector<Check> TaskChecks(uint64_t seed)
             std::to_string(seen.greensAtPost) + "), posts " + std::to_string(seen.posts) + " (the town run's alone " +
             std::to_string(seen.runPosts) + "), tames " + std::to_string(seen.tames) + ", refused visits " +
             std::to_string(seen.refused));
+    std::string const ends = VisitEndFault();
+    Add(checks, "tasks: an ended creature visit leaves the stop's tasks right", ends.empty(), ends);
 #ifdef ERRAND_TASK_MUTANTS
     for (std::size_t m = 0; m < std::size(TASK_MUTANTS); ++m)
     {
         taskMutant = static_cast<TaskMutant>(m + 1);
         FollowUps unused;
         uint32_t count = 0;
-        std::string const found = TaskSearch(seed, SEARCH_ITERATIONS, unused, count);
+        std::string found = VisitEndFault();
+        if (found.empty())
+            found = TaskSearch(seed, SEARCH_ITERATIONS, unused, count);
         Add(checks, std::string("tasks: refused: ") + TASK_MUTANTS[m], !found.empty(), found);
     }
     taskMutant = TaskMutant::None;

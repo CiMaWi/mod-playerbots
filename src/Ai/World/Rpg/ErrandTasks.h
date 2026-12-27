@@ -17,6 +17,7 @@
 
 #include "ErrandRules.h"
 #include "ErrandTypes.h"
+#include "VisitLifecycle.h"
 
 // The tasks of a trip's stop: the list a planned stop gives, and what a finished task adds to it. Player-free: the
 // errand visit (NewRpgErrandVisit.cpp) works the list, tests/errand-trips-selftest.cpp runs the same code
@@ -39,6 +40,8 @@ enum class TaskMutant : uint8_t
     GreenPosts,
     NoTameAfterStable,
     TameForgetsPet,
+    UnreachedDone,
+    CutCountsTried,
     Count
 };
 
@@ -253,7 +256,35 @@ inline bool AddAfterAuction(std::vector<ErrandTask>& tasks, bool saleCrafts, boo
     return true;
 }
 
-// The task whose visit ended is done, and an auction visit adds what it bought. saleCrafts is asked of an auction
+// The state a stop's creature visit leaves its task: done once the kind acted; cut by a fight, teleport, reset, death
+// or logout before it, not tried yet (CN.100); else tried, with nothing (a map change too: not tried would start the
+// visit anew at every tick)
+inline TaskState StateAfterVisit(BankMail::VisitEnd end)
+{
+    if (end == BankMail::VisitEnd::Done)
+        return TaskState::Done;
+    if (BankMail::IsInterruption(end) && end != BankMail::VisitEnd::MapChange)
+        return TaskRuleBroken(TaskMutant::CutCountsTried) ? TaskState::Nothing : TaskState::ToDo;
+    return TaskRuleBroken(TaskMutant::UnreachedDone) ? TaskState::Done : TaskState::Nothing;
+}
+
+// A stop's creature visit ended: its state on the running task; one vendor visit does all the stop's vendor tasks
+inline void SettleVisit(std::vector<ErrandTask>& tasks, BankMail::VisitEnd end)
+{
+    auto const ran = std::find_if(tasks.begin(), tasks.end(),
+                                  [](ErrandTask const& task) { return task.State == TaskState::Running; });
+    if (ran == tasks.end())
+        return;
+    ErrandStep const step = ran->Step;
+    TaskState const state = StateAfterVisit(end);
+    ran->State = state;
+    if (step == ErrandStep::Vendor)
+        for (ErrandTask& each : tasks)
+            if (each.Step == step)
+                each.State = state;
+}
+
+// The task whose box visit ended is done, and an auction visit adds what it bought. saleCrafts is asked of an auction
 // visit alone. True when the stop's crafts start anew
 template <typename SaleCrafts>
 bool Settle(std::vector<ErrandTask>& tasks, SaleCrafts const& saleCrafts)
