@@ -815,6 +815,7 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
             ask.farPlaces = 0;
         }
     }
+    GoalRoute::SetOwnArea(ask, graph);  // from the place the route starts at, the pinned one too
     std::vector<Route::MemberAsk> memberAsks;
     std::vector<Route::Ask> ownAsks;
     for (GoalRoute::Listing const& listing : listings)

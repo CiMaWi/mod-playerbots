@@ -2592,6 +2592,7 @@ void TieWorld(Fixed& f, float near2, float far3, bool handIn, float ratio, bool 
 // node's area
 constexpr std::uint32_t OWN_AREA = 9;
 constexpr std::uint32_t OTHER_AREA = 87;
+constexpr std::uint32_t MINE_AREA = 57;  // planner-9 PR7: the map's area inside OWN_AREA, no node's vote
 NodeZones AreasOf(Fixed const& f, std::vector<std::pair<std::uint32_t, std::uint32_t>> const& areaOfNode)
 {
     QuestIndex index;
@@ -2976,6 +2977,18 @@ void OwnAreaPlans()
         Check(FirstNode(before) == 2 && before.tie == NodeRoute::TieWord::Walk,
               "route: without areas the take is first, the shorter walk: " + TieText(before));
         Check(FirstNode(plan) == 3, "route: a hand-in in the own area is before a nearer take there: " + TieText(plan));
+
+        // planner-9 PR7: in a mine the map answers another area than the nodes' votes; the start node's counts
+        f.ask.area = MINE_AREA;
+        GoalRoute::SetOwnArea(f.ask, f.world.graph);
+        NodeRoute::Plan const mine = RouteOf(f);
+        Check(f.ask.area == OWN_AREA && FirstNode(mine) == 3,
+              "route: at a mine's node the work there is in the own area: " + TieText(mine));
+        NodeRoute::Ask next = RouteAsk(f.p.PlaceOf(9));
+        next.areas = &areas;
+        next.area = MINE_AREA;
+        GoalRoute::SetOwnArea(next, f.world.graph);
+        Check(next.area == OTHER_AREA, "route: a bot in the next area has that node's area as its own");
     }
     // With 2158 taken its hand-in and a wanted service stand outside the valley at three nodes, enough to fill the
     // first stops compared (FIRST_STOPS); the valley's hand-ins earn more. The needed service decided
