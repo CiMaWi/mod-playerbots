@@ -71,6 +71,14 @@ void Places()
     Check(MaySave(round, corner[0], PRICE_FIGHT) && !MaySave(round, corner[0], PRICE_CALM), "a corner pays in a fight");
 }
 
+void WithoutWay()
+{
+    Place const here{10, 0, 20};
+    Check(Apart(Toward(here, {20, 5, 0}), {20, 5, 0}) < SLACK, "no way to a near point: at it");
+    Check(Apart(Toward(here, {130, 0, -20}), {40, 0, 10}) < SLACK, "no way to a far point: 30 yd toward it");
+    Check(Apart(Toward(here, {10, 0, -100}), {10, 0, -100}) < SLACK, "a point right below is near");
+}
+
 void OverStretches()
 {
     // Its connection goes down at 20 yd, and 8 yd on
@@ -164,6 +172,7 @@ void Memory()
 int main()
 {
     Places();
+    WithoutWay();
     OverStretches();
     RandomWays();
     Memory();

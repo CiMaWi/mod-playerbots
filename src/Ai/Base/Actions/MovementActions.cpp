@@ -518,8 +518,26 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
             lastSearch.nodeLimit = dtStatusDetail(best->GetSearchStatus(), DT_OUT_OF_NODES);
             if (modifiedZ == INVALID_HEIGHT)
             {
-                refusal = Refusal::NoHeight;
-                return false;
+                // No way on foot: in a running arena or battleground a jump can lead there, or off onto the main floor
+                MotionMaster& mm = *bot->GetMotionMaster();
+                NearMoveRules::Place const here{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+                if (!OrderNearMove(*botAI, mm, *bot, NearMoveRules::Toward(here, {x, y, z}), nullptr,
+                                   mm.GetOrderNumber(MOTION_SLOT_ACTIVE)))
+                {
+                    refusal = Refusal::NoHeight;
+                    return false;
+                }
+
+                if (bot->IsSitState())
+                    bot->SetStandState(UNIT_STAND_STATE_STAND);
+                Steering::NoteMade(botAI, WalkKind());
+                Made const made = MadeOf(*botAI, *bot, PlaceOrder(BotMotionRules::Word::Move, x, y, z, priority), 0.0f);
+                NoteLaunch(botAI, *this, *bot, made.order);
+                float const wait = std::min(IN_MILLISECONDS * made.seconds, float(sPlayerbotAIConfig.MaxWaitForMove));
+                AI_VALUE(LastMovement&, "last movement")
+                    .Set(mapId, made.order.place.x, made.order.place.y, made.order.place.z, bot->GetOrientation(), wait,
+                         priority);
+                return true;
             }
             way = &*best;
         }

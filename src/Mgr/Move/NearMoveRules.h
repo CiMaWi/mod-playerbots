@@ -33,6 +33,18 @@ constexpr std::uint32_t ASKED_MS = 30 * 1000;
 inline float Flat(Place const& a, Place const& b) { return std::hypot(a.x - b.x, a.y - b.y); }
 inline float Apart(Place const& a, Place const& b) { return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z); }
 
+// Where a bot without a way to the point looks: at the point, or AHEAD_YARDS toward it
+inline Place Toward(Place const& here, Place const& point)
+{
+    float const yards = Flat(here, point);
+    if (yards <= AHEAD_YARDS)
+        return point;
+
+    float const share = AHEAD_YARDS / yards;
+    return {here.x + (point.x - here.x) * share, here.y + (point.y - here.y) * share,
+            here.z + (point.z - here.z) * share};
+}
+
 struct Ahead
 {
     Place goal;

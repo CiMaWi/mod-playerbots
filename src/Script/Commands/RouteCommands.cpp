@@ -19,6 +19,7 @@
 #include "AiObjectContext.h"
 #include "AssemblyMgr.h"
 #include "BotKind.h"
+#include "BotMotion.h"
 #include "Chat.h"
 #include "ChatCommandTags.h"
 #include "CommandShared.h"
@@ -347,8 +348,15 @@ public:
         std::string const who = Acore::StringFormat("{}{} {}", target.GetName(), pet ? "'s pet" : "", kind);
         if (kind == "order")
         {
+            constexpr uint32 LONGEST_ORDER_MS = 10 * IN_MILLISECONDS;
+            uint32 const before = getMSTime();
             bool const given = OrderedMoveAction(botAI).Go(*dest);
-            handler->PSendSysMessage("ROUTE move: {} {}", who, given ? "given" : "not given");
+            NearMoveRules::Asked const& asked = BotMotion::StoreOf(*botAI).nearAsked;
+            bool const now = asked.goal && asked.atMs - before < LONGEST_ORDER_MS;
+            handler->PSendSysMessage("ROUTE move: {} {}, near move {}", who, given ? "given" : "not given",
+                                     !now          ? "not asked"
+                                     : asked.order ? "jumps"
+                                                   : "stays on the way");
             return true;
         }
         if (kind == "near")
