@@ -39,8 +39,6 @@ struct WsgRouteState
     BattleBotPath* _wsgCompletedPath = nullptr;
     bool _wsgCompletedReverse = false;
     uint32 _wsgInstanceId = 0;
-    uint32 _wsgJumpNextPoint = 0;
-    bool _wsgGraveyardDeparture = false;
     uint32 _wsgNextPoint = 0;
     uint32 _wsgApproachMs = 0;
     uint32 _wsgAvoidMs = 0;

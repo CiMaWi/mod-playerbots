@@ -76,8 +76,6 @@ public:
           _wsgCompletedPath(_wsgState._wsgCompletedPath),
           _wsgCompletedReverse(_wsgState._wsgCompletedReverse),
           _wsgInstanceId(_wsgState._wsgInstanceId),
-          _wsgJumpNextPoint(_wsgState._wsgJumpNextPoint),
-          _wsgGraveyardDeparture(_wsgState._wsgGraveyardDeparture),
           _wsgNextPoint(_wsgState._wsgNextPoint),
           _wsgApproachMs(_wsgState._wsgApproachMs),
           _wsgAvoidMs(_wsgState._wsgAvoidMs),
@@ -103,20 +101,11 @@ protected:
     bool protectFC();
     bool ClearObsoleteWsgFollow();
     void SuspendWsgRouteProgress();
-    bool HangsInWsgJump();   // in the air below a graveyard's ledge
-    bool FinishWsgJump();
     // Near the point its side gathers at, the person who asks for it or the spot of an order, and on that floor
     bool WalksWsgStraight();
     void ClearWsgRoute();
 
 private:
-    enum class WsgJumpResult
-    {
-        NotApplicable,
-        Blocked,
-        Moved
-    };
-
     static std::string const HandleConsoleCommandPrivate(WorldSession* session, char const* args);
     bool moveToStart(bool force = false);
     // Where the side's task leads in Warsong Gulch; nothing where the task's goal moves or has many spots
@@ -148,14 +137,10 @@ private:
     PositionInfo GetWsgRoutingGoal(PositionInfo goal) const;
     void ClearWsgLane();
     void CheckWsgRouteProgress();
-    void ClearWsgJump();
     bool IsUnsafeWsgCliffApproach(float x, float y, float z) const;
     bool startNewPathBegin(std::vector<BattleBotPath*> const& vPaths);
     bool startNewPathFree(std::vector<BattleBotPath*> const& vPaths);
     bool resetObjective();
-    WsgJumpResult WsJumpDown();
-    bool eyJumpDown();
-    bool FinishEyeJump();
     bool PressesFlag();
     void WaitForCompany(BgSide::Point const& at);
     void GoForCreature(Creature const* goal);
@@ -184,8 +169,6 @@ protected:
     BattleBotPath*& _wsgCompletedPath;
     bool& _wsgCompletedReverse;
     uint32& _wsgInstanceId;
-    uint32& _wsgJumpNextPoint;
-    bool& _wsgGraveyardDeparture;
     uint32& _wsgNextPoint;
     uint32& _wsgApproachMs;
     uint32& _wsgAvoidMs;
