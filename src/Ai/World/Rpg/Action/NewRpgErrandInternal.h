@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "Define.h"
+#include "ErrandTypes.h"
 #include "NewRpgInfo.h"
 
 class Creature;
@@ -27,9 +28,10 @@ struct CraftOrder;
 
 namespace WorldTravel
 {
-struct ErrandPlace;
 struct ErrandSnapshot;
+struct PlannedErrands;
 struct ServiceStop;
+struct TripFigures;
 struct TripPlan;
 struct TripStop;
 }  // namespace WorldTravel
@@ -55,15 +57,14 @@ namespace NewRpgInternal
 // refused by worth (3.19 (7)): its vendor, when it names one, is on the trip (WorldTravel::PutOrderedStop)
 struct ErrandOrder
 {
-    uint32 vendor{0};              // the vendor the trip is built around (creature entry); 0 = none
-    uint32 item{0};                // for a bag: the item at that vendor
-    uint32 trainer{0};             // NQ25: the class trainer the planner chose (creature entry): the trip's first stop
-    WorldPosition trainerPlace{};  // its spawn, on any map
-    uint32 forge{0};               // KD4b: the runeforge the planner chose (object entry): a stop of the trip
-    WorldPosition forgePlace{};    // its spawn, on any map
-    char const* reason{nullptr};   // why the planner orders it: the errand row's reason when nothing on the trip is due
-    char const* word{"errand"};    // the start's Status row word (a running status ends as interrupted)
-    bool strengthGear{false};      // strength SG7: the buy trip, one stop at the nearest auctioneer of the bot's side
+    WorldTravel::TripOrder trip{};  // the vendor, trainer or runeforge the trip is built around
+    char const* reason{nullptr};  // why the planner orders it: the errand row's reason when nothing on the trip is due
+    char const* word{"errand"};   // the start's Status row word (a running status ends as interrupted)
+    bool strengthGear{false};     // strength SG7: the buy trip, one stop at the nearest auctioneer of the bot's side
+    // A planner's goal: the start compares its trip with the one the goal holds (null: it holds none) and logs where
+    // they differ. The start walks its own
+    bool ofGoal{false};
+    std::shared_ptr<WorldTravel::PlannedErrands const> planned;
 };
 // NQ5: why an errand or bind order cannot start this second (visit, combat, dead, sick: not handed over by recover,
 // indexes: not built yet), null when it may be tried. The planner asks it first, and a start it names is no failure
@@ -139,10 +140,11 @@ PerformanceData* SubmitRow(PlayerbotAI* botAI, char const* name);
 // The caller sets the rates and the slots. False, and nothing else added, while no line lags
 bool TownRunSnapshot(PlayerbotAI* botAI, Player* bot, std::shared_ptr<Planner::PlannerIndexes const> const& indexes,
                      float reachYards, WorldTravel::ErrandSnapshot& snapshot);
-// The goals submit reads the figures an errand trip is planned from, after the town run and from what that read.
-// Changes nothing the bot remembers. Nothing uses them yet but the PerfMonitor row, their cost
-void ReadTripAtSubmit(PlayerbotAI* botAI, Player* bot, std::shared_ptr<Planner::PlannerIndexes const> const& indexes,
-                      uint32 sellableSlots);
+// The figures an errand trip is planned from, read at a goals submit after the town run and from what that read, for
+// the job (WorldTravel::GoalTripFigures adds what they lack); null outside a submit. Changes nothing the bot remembers
+std::shared_ptr<WorldTravel::TripFigures const> ReadTripAtSubmit(
+    PlayerbotAI* botAI, Player* bot, std::shared_ptr<Planner::PlannerIndexes const> const& indexes,
+    uint32 sellableSlots);
 // The town run the trip planned (BankMail::TownRun), or none; its row once per change of word or recipe
 void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot const& snapshot,
                  WorldTravel::TripPlan const& plan);

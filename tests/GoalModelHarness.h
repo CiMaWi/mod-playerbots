@@ -769,6 +769,56 @@ inline void Errands(std::vector<Check>& checks)
             money == FLUSH ? buys : !buys, Summary(bagRanked));
     }
 
+    // Consolidation-4 CN21e: every errand option but the stone's, and every bag, holds the trip its job makes; its
+    // order names the goal's stop
+    {
+        auto const order = [](GoalKind kind, ErrandPurpose purpose)
+        {
+            Option option;
+            option.kind = kind;
+            option.SetErrand(purpose);
+            option.target = 5;
+            option.place = {1, 2.0f, 3.0f, 4.0f};
+            option.trainerEntry = 6;
+            option.bagVendor = 7;
+            WorldTravel::TripOrder const made = TripOrderOf(option);
+            auto const placed = [](WorldTravel::ErrandPlace const& at)
+            { return at.MapId == 1 && at.X == 2.0f && at.Y == 3.0f && at.Z == 4.0f; };
+            return std::to_string(made.Vendor) + "/" + std::to_string(made.Trainer) +
+                   (placed(made.TrainerPlace) ? "@" : "") + "/" + std::to_string(made.Forge) +
+                   (placed(made.ForgePlace) ? "@" : "");
+        };
+        using enum ErrandPurpose;
+        std::string const orders = order(GoalKind::Errand, BagsFull) + " " + order(GoalKind::Errand, Training) + " " +
+                                   order(GoalKind::Errand, Rune) + " " + order(GoalKind::Errand, Pet) + " " +
+                                   order(GoalKind::BuyBag, Bag);
+        Add(checks, "errand trip: a goal's order names its vendor, class trainer, runeforge or bag vendor",
+            orders == "5/0/0 0/6@/0 0/0/6@ 0/0/0 7/0/0", orders);
+
+        Snapshot buyer = Bot(10, FLUSH);
+        buyer.bagFree = 2;
+        Situation offer = Base();
+        offer.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
+        std::vector<Goals::Goal> asked;
+        GoalPlan const plan = Goals::PlanGoals(buyer, RouteContext{}, offer, {},
+                                               [&asked](Goals::Goal const& goal, RoutePlan const&)
+                                               {
+                                                   asked.push_back(goal);
+                                                   return std::shared_ptr<WorldTravel::PlannedErrands const>();
+                                               });
+        std::size_t trips = 0;
+        for (Option const& option : plan.ranked.options)
+            trips += IsErrandTrip(option);
+        bool const bag = std::any_of(asked.begin(), asked.end(), [](Goals::Goal const& goal)
+                                     { return goal.kind == GoalKind::BuyBag && goal.bagVendor == 77; });
+        Option stone;
+        stone.kind = GoalKind::Errand;
+        stone.SetErrand(SickHearth);
+        Add(checks, "errand trip: the plan asks one for each errand option, none for the stone's",
+            bag && asked.size() == trips && !IsErrandTrip(stone),
+            std::to_string(asked.size()) + " of " + std::to_string(trips) + ", " + Summary(plan.ranked));
+    }
+
     // PN32: the offer keeps back what the stop keeps back (bagKept), not the model's reserve alone: a purse a copper
     // short of price and kept offers no bag trip the stop would refuse (mutant: the reserve alone)
     {

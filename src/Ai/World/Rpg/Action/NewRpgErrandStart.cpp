@@ -30,6 +30,7 @@
 #include "ErrandRules.h"
 #include "ErrandTasks.h"
 #include "ErrandTrip.h"
+#include "ErrandTripCompare.h"
 #include "GoalInterface.h"
 #include "GroupPurposeMgr.h"
 #include "GuildBankVisit.h"
@@ -51,6 +52,7 @@
 #include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
+#include "PlannerRouteCost.h"
 #include "PlannerService.h"
 #include "PlannerSubmitKept.h"
 #include "Player.h"
@@ -385,6 +387,7 @@ TripReading ReadTrip(PlayerbotAI* botAI, Player* bot, std::shared_ptr<Planner::P
             work = &goals->plan->route.orders[goals->route.next];
         if (work)
             figures.Work = {work->mapId, work->x, work->y, bot->GetPositionZ()};
+        figures.WorkOfPlan = !goals->route.running;
     }
     figures.NoProfession = !TestConstraints::ProfessionErrandsOffered(botAI->testConstraints);
     figures.NoAuction = !TestConstraints::AuctionStopsOffered(botAI->testConstraints);
@@ -441,11 +444,50 @@ void WriteNeedSkips(Player* bot, WorldTravel::TripFigures const& figures, WorldT
     }
 }
 
-WorldTravel::TripOrder TripOrderOf(ErrandOrder const& order)
+// Where the goal's trip and the start's own differ. One row a start (plan_trip, its value their number) and one a
+// difference. The alternatives say what changed since the plan: its age, the way moved, the copper, the stacks to sell;
+// work_yd: how far apart the work after the trip lies (-1: only one of the two knows any). A start that differs says
+// in plan_inputs which figures it read otherwise
+void WriteTripDifferences(Player* bot, ErrandOrder const& order, WorldTravel::TripFigures const& figures,
+                          WorldTravel::PlannedErrands const& started)
 {
-    auto const placeOf = [](WorldPosition const& place) -> WorldTravel::ErrandPlace
-    { return {place.GetMapId(), place.GetPositionX(), place.GetPositionY(), place.GetPositionZ()}; };
-    return {order.vendor, order.trainer, placeOf(order.trainerPlace), order.forge, placeOf(order.forgePlace)};
+    if (!order.ofGoal || !WorldLog::Active())
+        return;
+    WorldTravel::PlannedErrands const* const planned = order.planned.get();
+    std::vector<WorldTravel::TripDifference> const differences = WorldTravel::CompareTrips(planned, started);
+    WorldLogFormat::Alternatives since;
+    WorldLogFormat::Alternatives whole;
+    if (planned)
+    {
+        WorldTravel::TripFigures const& read = *planned->Read;
+        auto const change = [](auto now, auto then)
+        { return static_cast<float>(static_cast<int64>(now) - static_cast<int64>(then)); };
+        since = {{"age_s", static_cast<float>(getMSTimeDiff(read.NowMs, figures.NowMs)) / IN_MILLISECONDS},
+                 {"moved_yd", WorldTravel::Yards(read.Places.Here, figures.Places.Here)},
+                 {"copper", change(figures.Bot.Money, read.Bot.Money)},
+                 {"sellable", change(figures.Bot.SellableSlots, read.Bot.SellableSlots)}};
+        whole = since;
+        whole.Add({"work_yd", read.Work.has_value() != figures.Work.has_value() ? -1.0f
+                              : read.Work ? WorldTravel::Yards(*read.Work, *figures.Work)
+                                          : 0.0f});
+    }
+    auto const write = [bot](char const* choice, std::string const& reason, float value,
+                             WorldLogFormat::Alternatives const& numbers, uint32 ref = 0)
+    {
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, choice, reason.empty() ? "none" : reason, value,
+                           numbers, ref);
+    };
+    write("plan_trip", order.reason ? order.reason : "", static_cast<float>(differences.size()), whole);
+    for (WorldTravel::TripDifference const& difference : differences)
+    {
+        WorldLogFormat::Alternatives numbers = since;
+        numbers.Add({"plan_entry", static_cast<float>(difference.PlanEntry)});
+        write(difference.What, difference.Why, difference.WorthCopper, numbers, difference.Entry);
+    }
+    if (planned && !differences.empty())
+        write("plan_inputs", WorldTravel::FiguresApart(*planned->Read, figures),
+              static_cast<float>(WorldTravel::NeedsApart(planned->Read->Needs, figures.Needs)),
+              {{"speed", figures.Places.RunSpeed - planned->Read->Places.RunSpeed}});
 }
 }  // namespace
 
@@ -496,18 +538,20 @@ bool NewRpgInternal::TownRunSnapshot(PlayerbotAI* botAI, Player* bot,
     return true;
 }
 
-void NewRpgInternal::ReadTripAtSubmit(PlayerbotAI* botAI, Player* bot,
-                                      std::shared_ptr<Planner::PlannerIndexes const> const& indexes,
-                                      uint32 sellableSlots)
+std::shared_ptr<WorldTravel::TripFigures const> NewRpgInternal::ReadTripAtSubmit(
+    PlayerbotAI* botAI, Player* bot, std::shared_ptr<Planner::PlannerIndexes const> const& indexes,
+    uint32 sellableSlots)
 {
     Planner::SubmitKept* const submit = botAI->planner.submit;
     if (!submit)
-        return;
+        return nullptr;
     Planner::NeedRatesOf(botAI, submit->snapshot);  // the job needs them anyway: no cost of this read
     PerfMonitorScope const timer(SubmitRow(botAI, "planner errand: trip figures"));
     submit->readsTrip = true;
-    ReadTrip(botAI, bot, indexes, false, sellableSlots, submit->run.get());
+    auto figures = std::make_shared<WorldTravel::TripFigures const>(
+        std::move(ReadTrip(botAI, bot, indexes, false, sellableSlots, submit->run.get()).figures));
     submit->readsTrip = false;
+    return figures;
 }
 
 char const* NewRpgInternal::ErrandBlocked(PlayerbotAI* botAI)
@@ -562,8 +606,10 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     if (TravelGraph::Instance().IsReady())
         reading.figures.Route = Planner::RouteViewOf(bot);
     WorldTravel::TripFigures const& figures = reading.figures;
-    WorldTravel::PlannedErrands const trip = WorldTravel::PlanErrandTrip(figures, TripOrderOf(order));
+    WorldTravel::PlannedErrands const trip =
+        WorldTravel::PlanErrandTrip(figures, order.trip, Planner::RouteCostInputsNow());
 
+    WriteTripDifferences(bot, order, figures, trip);
     LogProfessionCheck(botAI, figures);
     WriteNeedSkips(bot, figures, trip);
     if (trip.Unplanned)
@@ -653,7 +699,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     // The trip's row names the vendor, else the trainer, else its first errand (turn_in, mail, bank_withdraw)
     char const* tripWord = trip.Sells ? "vendor" : "trainer";
     if (!trip.Sells && !trip.Learns)
-        tripWord = order.forge || trip.Plan.Stops.empty() ? "rune"
+        tripWord = order.trip.Forge || trip.Plan.Stops.empty() ? "rune"
                    : trip.Plan.Stops.front().Errands.empty()
                        ? "turn_in"
                        : WorldTravel::ErrandKindName(trip.Plan.Stops.front().Errands.front().Kind);

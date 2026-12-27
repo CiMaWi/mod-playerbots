@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -100,6 +101,8 @@ inline RoutePlan const* BestFarRoute(RoutePlan const& route, std::uint8_t race, 
 
 // What builds the route for PlanGoals: GoalRoute.h's over the job's node targets (questing-2 QS24c)
 using RouteBuild = std::function<RoutePlan(Snapshot const&, RouteContext const&, Model const&, Situation const&)>;
+// What makes an errand goal's trip (IsErrandTrip): PlannerQuests.cpp's over the job's figures
+using TripBuild = std::function<std::shared_ptr<WorldTravel::PlannedErrands const>(Goal const&, RoutePlan const&)>;
 
 inline bool Finite(RiskInput const& in)
 {
@@ -1753,6 +1756,7 @@ private:
             option.kind = GoalKind::BuyBag;
             option.target = offer.item;
             option.place = offer.place;
+            option.bagVendor = offer.vendor;
             option.price = offer.price;
             option.minutes = offer.walkMinutes + VISIT_MINUTES;
             std::uint32_t const worth = AuctionRules::BagCeiling(
@@ -2597,7 +2601,7 @@ inline void CopyEliteOffers(Snapshot const& bot, RoutePlan const& route, Situati
 // The planner job: every goal with the bot's own weights. The ways are asked near before far, so the job's search
 // cap (PlannerRouteCost.h) cuts the farthest first: the class quests' next places, the path's quest's, then the route
 inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation situation,
-                          RouteBuild const& buildRoute = {})
+                          RouteBuild const& buildRoute = {}, TripBuild const& buildTrip = {})
 {
     GoalPlan plan;
     Model const model = Prepare(bot, situation);
@@ -2627,6 +2631,10 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     plan.routeGaps = situation.routeGaps;
     plan.ranked = Rank(bot, situation);
     SettleOffers(plan.ranked);
+    if (buildTrip)
+        for (Option& option : plan.ranked.options)
+            if (IsErrandTrip(option))
+                option.trip = buildTrip(option, plan.route);
     // The circuit of every gather goal the plan may start: the ranked ones and the variation
     auto const offered = [&plan](std::uint32_t target)
     {

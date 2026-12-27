@@ -1131,7 +1131,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
             FillErrandSeen(botAI, bot, indexes, situation, sick ? &*sick : nullptr, questing);
         }
         GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
-        NewRpgInternal::ReadTripAtSubmit(botAI, bot, indexes, situation.bags.sellableSlots);
+        situation.errandFigures = NewRpgInternal::ReadTripAtSubmit(botAI, bot, indexes, situation.bags.sellableSlots);
         {
             RowTimer const stopsTimer("planner stops seen");
             FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);

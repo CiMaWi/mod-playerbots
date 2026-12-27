@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <iterator>
 #include <memory>
@@ -20,6 +21,7 @@
 
 #include "ErrandHarness.h"
 #include "ErrandTrip.h"
+#include "ErrandTripCompare.h"
 
 // PlanErrands (ErrandTrip.h) held to the trip the errand start assembled itself, written out below as it stood (one
 // function with the game's reads replaced by the figures), on random worlds: the same stops at the same places with the
@@ -1055,6 +1057,41 @@ inline std::string Differs(OldTrip const& old, PlannedErrands const& trip)
     return {};
 }
 
+// A goal's trip against the start's from the same bot: the submit's figures lack the road and the strength trip's
+// claim, the start's own reading has both. The road is asked only where a figure's view of the bot is there
+// (PlanErrandTrip)
+inline std::string GoalTripDiffers(World const& world, Rng& rng)
+{
+    auto const plan = [&world](TripFigures const& figures)
+    {
+        RouteSeconds const road = [&world](ErrandPlace const& to) { return RoadSeconds(world, to); };
+        return PlanErrands(figures, world.Order, figures.Route ? road : RouteSeconds{});
+    };
+    uint32_t const gearCopper = rng.Chance(30) ? 1 + rng.Below(500000) : 0;
+    TripFigures start = world.Figures;
+    start.Route.emplace();
+    start.Bot.AuctionGearWorth = start.Bot.Governed && !start.NoAuction ? gearCopper : 0;
+    TripFigures submit = world.Figures;
+    submit.WorkOfPlan = rng.Chance(50);
+    if (submit.WorkOfPlan)  // the submit saw the plan before, or none
+        submit.Work = rng.Chance(50) ? std::optional(RandomPlace(rng)) : std::nullopt;
+    submit.Route.reset();
+    submit.Bot.AuctionGearWorth = 0;
+    TravelRoute::Snapshot const view;
+    PlannedErrands const started = plan(start);
+    TripFigures const goal = GoalTripFigures(submit, {view, start.Work, gearCopper});
+    PlannedErrands const planned = plan(goal);
+    std::string const was = Shape(started.Stops) + (started.NoTrip ? started.NoTrip : "");
+    std::string const is = Shape(planned.Stops) + (planned.NoTrip ? planned.NoTrip : "");
+    if (was != is)
+        return "goal trip: start [" + was + "] plan [" + is + "]";
+    // A world's craft worth may be no number, which equals nothing
+    if (std::string const apart = FiguresApart(goal, start);
+        apart != "none" && std::isfinite(start.Bot.Craft.WorthCopper))
+        return "goal trip: the same figures are apart: " + apart;
+    return CompareTrips(&planned, started).empty() ? std::string() : "goal trip: the comparison sees a difference";
+}
+
 // The first world where the two differ; empty: none
 inline std::string TripSearch(uint64_t seed, uint32_t worlds, TripCounts* counts)
 {
@@ -1066,8 +1103,10 @@ inline std::string TripSearch(uint64_t seed, uint32_t worlds, TripCounts* counts
         PlannedErrands const trip =
             PlanErrands(world.Figures, world.Order, [&world](ErrandPlace const& to) { return RoadSeconds(world, to); });
         std::string const wrong = Differs(old, trip);
-        if (!wrong.empty())
-            return "seed " + std::to_string(seed) + " world " + std::to_string(i) + ": " + wrong.substr(0, 600);
+        std::string const goal = wrong.empty() ? GoalTripDiffers(world, rng) : std::string();
+        if (!wrong.empty() || !goal.empty())
+            return "seed " + std::to_string(seed) + " world " + std::to_string(i) + ": " +
+                   (wrong + goal).substr(0, 600);
         if (!counts)
             continue;
         std::string const skip = old.Skip;
@@ -1102,8 +1141,66 @@ constexpr char const* TRIP_MUTANTS[] = {"a need's vendor past the cap is left ou
                                         "the ordered stop is not first",
                                         "a stop at a refused place is kept",
                                         "a sick bot's stop outside its safe area",
-                                        "no runeforge beside a stop"};
+                                        "no runeforge beside a stop",
+                                        "a goal's trip without the bot's road",
+                                        "a goal's strength trip without its claim",
+                                        "a goal's trip priced to the work before its plan"};
 static_assert(std::size(TRIP_MUTANTS) + 1 == static_cast<std::size_t>(TripMutant::Count), "a name for each wrong rule");
+
+// Each kind of difference the start can log, and none between a trip and itself
+inline void AddCompareChecks(std::vector<Check>& checks)
+{
+    auto const at = [](float x) { return ErrandPlace{0, x, 0.0f, 0.0f}; };
+    auto const task = [](ErrandStep step, ErrandKind kind, uint32_t entry)
+    { return ErrandTask{.Step = step, .Kind = kind, .Entry = entry}; };
+    ErrandTask const sell = task(ErrandStep::Vendor, ErrandKind::Sell, 10);
+    ErrandTask const train = task(ErrandStep::Trainer, ErrandKind::Train, 20);
+    auto const made = [](std::vector<PlannedStop> stops)
+    {
+        PlannedErrands trip;
+        trip.Stops = std::move(stops);
+        return trip;
+    };
+    auto const none = [](char const* why)
+    {
+        PlannedErrands trip;
+        trip.NoTrip = why;
+        return trip;
+    };
+    PlannedErrands const planned = made({{at(0.0f), {sell}}, {at(50.0f), {train}}});
+    struct Case
+    {
+        char const* Expected;
+        PlannedErrands Planned;
+        PlannedErrands Started;
+    };
+    Case const cases[] = {
+        {"", planned, planned},
+        {"", none("not_worth"), none("not_worth")},
+        {"empty_why", none("not_worth"), none("no_vendor")},
+        {"plan_empty", none("not_worth"), planned},
+        {"start_empty", planned, none("not_worth")},
+        {"task_gone", planned, made({{at(0.0f), {sell}}})},
+        {"task_new", made({{at(0.0f), {sell}}}), planned},
+        {"task_at", planned, made({{at(0.0f), {sell}}, {at(60.0f), {train}}})},
+        {"task_with", planned,
+         made({{at(0.0f), {sell}}, {at(60.0f), {task(ErrandStep::Trainer, ErrandKind::Train, 21)}}})},
+        {"order", planned, made({{at(50.0f), {train}}, {at(0.0f), {sell}}})},
+    };
+    std::string wrong;
+    for (Case const& each : cases)
+    {
+        std::string found;
+        for (TripDifference const& difference : CompareTrips(&each.Planned, each.Started))
+            found += difference.What;
+        if (found != each.Expected)
+            wrong += std::string(" ") + each.Expected + " is [" + found + "]";
+    }
+    std::vector<TripDifference> const missing = CompareTrips(nullptr, planned);
+    if (missing.size() != 1 || std::string(missing.front().What) != "plan_none")
+        wrong += " plan_none";
+    Add(checks, "trip: the start names each kind of difference to the goal's trip", wrong.empty(), wrong);
+}
 
 inline std::vector<Check> TripChecks(uint64_t seed)
 {
@@ -1111,6 +1208,7 @@ inline std::vector<Check> TripChecks(uint64_t seed)
     std::vector<Check> checks;
     TripWorld::TripCounts seen;
     std::string const wrong = TripWorld::TripSearch(seed, WORLDS, &seen);
+    AddCompareChecks(checks);
     Add(checks, "trip: the plan from figures is the trip the start assembled", wrong.empty(),
         std::to_string(WORLDS) + " worlds, " + std::to_string(seen.Trips) + " trips, " + std::to_string(seen.Stops) +
             " stops; " + wrong);

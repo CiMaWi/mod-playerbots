@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -25,6 +26,11 @@
 #include "WorldTravelRules.h"
 
 // What the planner's value model (GoalModel.h) writes: a goal, the options it ranks and the quest route's plan
+namespace WorldTravel
+{
+struct PlannedErrands;  // ErrandTrip.h
+}
+
 namespace Planner
 {
 namespace Goals
@@ -63,6 +69,9 @@ struct Goal
     // Profession coverage WPC45b (WPC.44): the trip to the next place of the skill path's quest (AddCraftQuest): it
     // ranks after a profession session, before the next quest order
     bool craftQuest{false};
+    std::uint32_t bagVendor{0};  // a bag's: who sells it (BagOffer::vendor)
+    // An errand trip's (IsErrandTrip): the trip as the plan's job made it; null: it could not be made
+    std::shared_ptr<WorldTravel::PlannedErrands const> trip;
 
     void SetErrand(ErrandPurpose purpose, bool nearVendor = false)
     {
@@ -71,6 +80,35 @@ struct Goal
         reason = PurposeWord(purpose, nearVendor);
     }
 };
+
+// Every errand but the stone's, and a bag
+inline bool IsErrandTrip(Goal const& goal)
+{
+    return goal.kind == GoalKind::BuyBag || (goal.kind == GoalKind::Errand && !HearthErrand(goal.errand));
+}
+
+// What a planner's goal orders its trip to hold. A stop of its own (NR14) names a trainer key, a mount vendor or a
+// beast: only the class trainer and the runeforge are ordered, the others the trip plans as the due needs they are
+inline WorldTravel::TripOrder TripOrderOf(Goal const& goal)
+{
+    WorldTravel::TripOrder order;
+    WorldTravel::ErrandPlace const place{goal.place.map, goal.place.x, goal.place.y, goal.place.z};
+    if (goal.kind == GoalKind::BuyBag)
+        order.Vendor = goal.bagVendor;
+    else if (!OwnStopErrand(goal.errand))
+        order.Vendor = goal.target;
+    else if (goal.errand == ErrandPurpose::Training && goal.trainerEntry)
+    {
+        order.Trainer = goal.trainerEntry;
+        order.TrainerPlace = place;
+    }
+    else if (goal.errand == ErrandPurpose::Rune && goal.trainerEntry)
+    {
+        order.Forge = goal.trainerEntry;
+        order.ForgePlace = place;
+    }
+    return order;
+}
 
 // A goal with the numbers that rank it
 struct Option : Goal

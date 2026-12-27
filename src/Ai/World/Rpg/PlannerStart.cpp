@@ -221,11 +221,11 @@ bool StartService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Q
     if (service.services &
         (Goals::ErrandBit(WorldTravel::ErrandKind::Train) | Goals::ErrandBit(WorldTravel::ErrandKind::Ride)))
     {
-        errand.trainer = service.serviceEntry;
-        errand.trainerPlace = WorldPosition(service.mapId, service.x, service.y, service.z);
+        errand.trip.Trainer = service.serviceEntry;
+        errand.trip.TrainerPlace = {service.mapId, service.x, service.y, service.z};
     }
     else
-        errand.vendor = service.serviceEntry;
+        errand.trip.Vendor = service.serviceEntry;
     GoalApply::BeginServiceFacts(goals);
     if (NewRpgInternal::StartErrand(botAI, errand))
     {
@@ -698,31 +698,19 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 goals.notStarted.path = GoalApply::Refusal::Stone;
                 return NewRpgInternal::StartSickHearth(botAI, word, goal.errand == Goals::ErrandPurpose::BoundHearth);
             }
-            // The planner's order names its vendor (for a bag the nearest that sells it); the bridge's names none
+            // The planner's order names its stop; the bridge's names none
             NewRpgInternal::ErrandOrder order{.word = word};
             if (goal.source == GoalApply::Source::Planner)
             {
                 order.reason = goal.reason.c_str();
-                // A stop of its own (NR14) names a trainer key, a mount vendor or a beast: the trip plans it as the
-                // due need it is, not as an ordered vendor
-                if (!Goals::OwnStopErrand(goal.errand))
-                    order.vendor = goal.target;
-                else if (goal.errand == Goals::ErrandPurpose::Training && goal.trainerEntry)
-                {
-                    order.trainer = goal.trainerEntry;
-                    order.trainerPlace = PositionOf(goal.place);
-                }
-                else if (goal.errand == Goals::ErrandPurpose::Rune && goal.trainerEntry)
-                {
-                    order.forge = goal.trainerEntry;
-                    order.forgePlace = PositionOf(goal.place);
-                }
+                order.trip = Goals::TripOrderOf(goal);
+                order.ofGoal = true;
+                order.planned = goal.trip;
                 order.strengthGear = goal.errand == Goals::ErrandPurpose::StrengthGear;  // strength SG7: the buy trip
-                if (goal.kind == Goals::GoalKind::BuyBag)
+                if (goal.kind == Goals::GoalKind::BuyBag)  // the nearest that sells it now
                 {
                     std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr;
-                    order.item = goal.target;
-                    order.vendor = indexes ? NewRpgInternal::BagVendorOf(botAI, *indexes, goal.target) : 0;
+                    order.trip.Vendor = indexes ? NewRpgInternal::BagVendorOf(botAI, *indexes, goal.target) : 0;
                 }
             }
             return NewRpgInternal::StartErrand(botAI, order);

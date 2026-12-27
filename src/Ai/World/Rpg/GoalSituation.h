@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -36,6 +37,11 @@
 
 // What the planner's value model (GoalModel.h) knows of a bot's surroundings: the offers it may answer, its session,
 // its strength and its Situation
+namespace WorldTravel
+{
+struct TripFigures;  // ErrandTrip.h
+}
+
 namespace Planner
 {
 namespace Goals
@@ -403,6 +409,8 @@ struct Situation
     bool trainersSkipped{false};
     bool mountVendorsSkipped{false};
     std::vector<BagOffer> bagOffers;
+    // What an errand trip is planned from (NewRpgInternal::ReadTripAtSubmit), shared by every copy; null: none read
+    std::shared_ptr<WorldTravel::TripFigures const> errandFigures;
     // NQ1: the inns of the town the bot stands in, once it did something there and while its bind is far (Planner
     // FillInnSeen); the home as an inn (the innkeeper it was bound at, else the bind; unset: the snapshot's hearth),
     // whether it lies in the bot's own capital, and its rating (RateInns)

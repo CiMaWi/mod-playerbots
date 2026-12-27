@@ -6,11 +6,8 @@
 
 #include "ErrandTrip.h"
 
-#include <memory>
-#include <optional>
-
 #include "PerfMonitor.h"
-#include "RouteService.h"
+#include "PlannerRouteCost.h"
 #include "TravelGraph.h"
 
 namespace WorldTravel
@@ -18,24 +15,30 @@ namespace WorldTravel
 // One search each, asked as the trip's walk asks it, with the flight maps off: the caller may be a map thread (contract
 // C3: no flight search there). The limit is one of time: a deadly link's hour counts. Before the travel graph is ready
 // the straight distance stands
-PlannedErrands PlanErrandTrip(TripFigures const& figures, TripOrder const& order)
+PlannedErrands PlanErrandTrip(TripFigures const& figures, TripOrder const& order, Planner::RouteCostInputs const& route,
+                              VendorRoads* known)
 {
     PerfMonitorScope const timer(sPerfMonitor.acquire(PERF_MON_TOTAL, "errand trip plan"));
     if (!figures.Route || !TravelGraph::Instance().IsReady())
         return PlanErrands(figures, order, {});
 
-    std::shared_ptr<TravelRoute::StuckEdges const> const stuck = TravelRoute::StuckBook::Instance().Current();
-    TravelRoute::Params params = TravelRoute::ConfiguredParams();
-    params.flightMaps = nullptr;
     return PlanErrands(
         figures, order,
         [&](ErrandPlace const& place)
         {
+            if (known)
+                for (auto const& [asked, seconds] : *known)
+                    if (SamePlace(asked, place))
+                        return seconds;
             PerfMonitorScope const searchTimer(sPerfMonitor.acquire(PERF_MON_TOTAL, "errand vendor route"));
             TravelRoute::Request ask(*figures.Route, {place.MapId, place.X, place.Y, place.Z});
             ask.freeRides = figures.FreeRides;
-            TravelRoute::Result const route = TravelRoute::Search(TravelGraph::Instance(), ask, *stuck, params);
-            return route.ok ? route.totalSeconds : -1.0f;
+            TravelRoute::Result const found =
+                TravelRoute::Search(TravelGraph::Instance(), ask, *route.stuck, route.params);
+            float const seconds = found.ok ? found.totalSeconds : -1.0f;
+            if (known)
+                known->emplace_back(place, seconds);
+            return seconds;
         });
 }
 }  // namespace WorldTravel

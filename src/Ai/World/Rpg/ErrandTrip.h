@@ -32,6 +32,11 @@
 // An errand trip from figures: the bot's map thread reads TripFigures (NewRpgErrandStart.cpp, ReadTrip), PlanErrands
 // makes the trip from them. It reads no game state, so any thread may call it, and tests/errand-trips-selftest.cpp
 // runs the same code. PlanErrandTrip (ErrandTrip.cpp) is PlanErrands with the vendors held to their road
+namespace Planner
+{
+struct RouteCostInputs;  // PlannerRouteCost.h
+}
+
 namespace WorldTravel
 {
 // The selftest's wrong rules; outside its build TripRuleBroken is false at compile time
@@ -44,6 +49,9 @@ enum class TripMutant : uint8_t
     RefusedPlaceKept,
     SickLeavesSafeArea,
     ForgeBesideStopForgotten,
+    GoalRouteLeftOut,
+    GoalGearLeftOut,
+    GoalWorkLeftOut,
     Count
 };
 
@@ -98,6 +106,7 @@ struct TripFigures
     std::vector<ServiceStop> CraftSupply;  // the vendors of the lagging craft's reagents
     std::vector<uint32_t> PvpSellers;      // who sells the trip's PvP item
     std::optional<ErrandPlace> Work;       // where the bot goes on after the trip
+    bool WorkOfPlan = false;               // no order runs: its work is the first order of the plan it holds
     bool RuneDue = false;                  // a worn weapon lacks its rune
     bool NoProfession = false;             // a test's constraints
     bool NoAuction = false;
@@ -108,6 +117,26 @@ struct TripFigures
     std::optional<TravelRoute::Snapshot> Route;  // the road search's view of the bot; none: straight distances
     bool FreeRides = false;
 };
+
+// What the job of a goal adds to the figures its submit read (ReadTripAtSubmit)
+struct GoalTripParts
+{
+    TravelRoute::Snapshot const& Route;    // the road search's view of the bot
+    std::optional<ErrandPlace> FirstWork;  // the new plan's first order: the start finds that plan held
+    uint32_t GearCopper = 0;               // the strength buy trip's claim on the auctioneer; 0: another trip
+};
+
+// The figures of a goal's trip, as the errand start's own reading would give them were nothing to change until then
+inline TripFigures GoalTripFigures(TripFigures figures, GoalTripParts const& parts)
+{
+    if (!TripRuleBroken(TripMutant::GoalRouteLeftOut))
+        figures.Route = parts.Route;
+    if (figures.WorkOfPlan && !TripRuleBroken(TripMutant::GoalWorkLeftOut))
+        figures.Work = parts.FirstWork;
+    if (figures.Bot.Governed && !figures.NoAuction && !TripRuleBroken(TripMutant::GoalGearLeftOut))
+        figures.Bot.AuctionGearWorth = parts.GearCopper;
+    return figures;
+}
 
 // The needs that open or join a stop, one of each kind per trip
 struct NeedPicks
@@ -214,6 +243,7 @@ struct PlannedStop
 
 struct PlannedErrands
 {
+    std::shared_ptr<TripFigures const> Read;  // a goal's trip: the figures it was planned from
     // Why there is no trip: no_vendor (none known, and nothing else to go for), no_stop (the order's could not be
     // placed), place_refused, not_worth; null: Stops is the trip
     char const* NoTrip = nullptr;
@@ -812,8 +842,13 @@ inline PlannedErrands PlanErrands(TripFigures const& figures, TripOrder const& o
     return trip;
 }
 
-// PlanErrands over the travel graph (ErrandTrip.cpp). Any thread
-PlannedErrands PlanErrandTrip(TripFigures const& figures, TripOrder const& order);
+// The road's seconds to the vendors asked so far, for trips from the same place
+using VendorRoads = std::vector<std::pair<ErrandPlace, float>>;
+
+// PlanErrands over the travel graph (ErrandTrip.cpp). Any thread: `route` is taken on the world or map thread
+// (Planner::RouteCostInputsNow). known: kept between the trips of one job, which each ask the same roads
+PlannedErrands PlanErrandTrip(TripFigures const& figures, TripOrder const& order, Planner::RouteCostInputs const& route,
+                              VendorRoads* known = nullptr);
 }  // namespace WorldTravel
 
 #endif

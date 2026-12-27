@@ -30,6 +30,7 @@
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "EliteQuestRules.h"
+#include "ErrandTrip.h"
 #include "GameObjectData.h"
 #include "GatherLive.h"
 #include "GoalModel.h"
@@ -1044,6 +1045,48 @@ std::vector<uint32> ClassTrainerTaught(UpkeepIndex const& upkeep, uint8 cls)
     return taught;
 }
 
+namespace
+{
+// The errand trips of a job's goals, on its worker. The references are the job's own and outlive its plan. A fault
+// costs the goal its trip, not the bot its plan
+Goals::TripBuild GoalTrips(std::shared_ptr<WorldTravel::TripFigures const> const& read, Snapshot const& snapshot,
+                           RouteCostInputs const& route)
+{
+    if (!read)
+        return {};
+    return
+        [&snapshot, &route, read, roads = std::make_shared<WorldTravel::VendorRoads>()](
+            Goals::Goal const& goal, Goals::RoutePlan const& plan) -> std::shared_ptr<WorldTravel::PlannedErrands const>
+    {
+        PerfMonitorScope const timer(sPerfMonitor.acquire(PERF_MON_TOTAL, "planner goals trip"));
+        try
+        {
+            WorldTravel::GoalTripParts parts{.Route = snapshot.route};
+            if (!plan.orders.empty())
+                parts.FirstWork = {plan.orders.front().mapId, plan.orders.front().x, plan.orders.front().y,
+                                   read->Places.Here.Z};
+            if (goal.errand == Goals::ErrandPurpose::StrengthGear)
+            {
+                std::shared_ptr<AuctionIndex::Snapshot const> const market = AuctionIndex::Current();
+                parts.GearCopper =
+                    std::max<uint32>(market ? Strength::TypicalGearPrice(market->items, snapshot.level) : 0, 1);
+            }
+            auto const figures =
+                std::make_shared<WorldTravel::TripFigures const>(WorldTravel::GoalTripFigures(*read, parts));
+            auto const trip = std::make_shared<WorldTravel::PlannedErrands>(
+                WorldTravel::PlanErrandTrip(*figures, Goals::TripOrderOf(goal), route, roads.get()));
+            trip->Read = figures;
+            return trip;
+        }
+        catch (...)
+        {
+            PerfMonitorScope const failed(sPerfMonitor.acquire(PERF_MON_TOTAL, "planner goals trip failed"));
+            return nullptr;
+        }
+    };
+}
+}  // namespace
+
 Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates const& rates,
                      SkillPath::PathInputs pathInputs, NodeRoute::Meter* meter)
 {
@@ -1151,7 +1194,8 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
             plan = std::make_shared<Goals::GoalPlan const>(Goals::PlanGoals(
                 snapshot, std::move(context), filled,
                 GoalRoute::Builder(graph, data.nodes, data.zones, NodeSearch(graph, snapshot.route, route),
-                                   std::move(timer), meter, drawControlPercent)));
+                                   std::move(timer), meter, drawControlPercent),
+                GoalTrips(situation.errandFigures, snapshot, route)));
         }
         catch (...)
         {
