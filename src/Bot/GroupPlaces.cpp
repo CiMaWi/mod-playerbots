@@ -60,6 +60,7 @@ FollowFar::Seen GroupPlaces::SeenOf(Unit* unit)
     seen.alive = unit->IsAlive();
     seen.ghost = player && player->HasPlayerFlag(PLAYER_FLAGS_GHOST);
     seen.flying = unit->HasUnitState(UNIT_STATE_IN_FLIGHT);
+    seen.airborne = unit->IsFalling() || unit->GetMotionMaster()->IsArcInFlight();
     seen.instance = unit->GetInstanceId();
     seen.vessel = vessel ? vessel->GetGUID().GetRawValue() : 0;
     seen.counter = unit->GetGUID().GetCounter();

@@ -427,16 +427,16 @@ struct StepAnswer : ProbeAnswer
     bool lake{false};  // the start lies in a liquid that hurts: points[1] is the shore (WayPoints)
 };
 
-// The points of the engine's way as the executors order them. shore: the index of the point where the way leaves a
-// liquid that hurts (PathGenerator::CornerSearch::shore), 0 without one. The points before it lie in the liquid,
-// where no move may end, so they are left out: the first order is the shore, however far it lies (pathing-2 PB46c)
+// The points of the engine's way as the executors order them. lakeEnd: the index of the point where the way leaves
+// a liquid that hurts (Acore::PathStretches::LakeEnd), 0 without one. The points before it lie in the liquid, where
+// no move may end, so they are left out: the first order is the shore, however far it lies (pathing-2 PB46c)
 template <class Path>
-std::vector<ProbePoint> WayPoints(Path const& path, std::uint32_t shore)
+std::vector<ProbePoint> WayPoints(Path const& path, std::uint32_t lakeEnd)
 {
     std::vector<ProbePoint> points;
     points.reserve(path.size());
     for (std::uint32_t i = 0; i < path.size(); ++i)
-        if (i == 0 || i >= shore)
+        if (i == 0 || i >= lakeEnd)
             points.push_back({path[i].x, path[i].y, path[i].z});
     return points;
 }

@@ -11,6 +11,7 @@
 #include <string_view>
 
 #include "BotMotionRules.h"
+#include "NearMoveRules.h"
 
 class LastMovement;
 class Player;
@@ -28,10 +29,15 @@ struct Store
     BotMotionRules::MoveRecord record;
     // The guid of the unit that got the order: the bot, or the vehicle that it steers. Each unit counts its own orders
     std::uint64_t mover = 0;
+    // The last question for a near move
+    NearMoveRules::Asked nearAsked;
     // Where the order was given: a place of another map is never reached here
     std::uint32_t mapId = 0;
     std::uint32_t instanceId = 0;
 };
+
+// The bot's store, made when it has none
+Store& StoreOf(PlayerbotAI& botAI);
 
 // Records an order of an action right after its launch. `mover` is the unit that got the order. `wrapper` names the
 // order when no action runs. An order that the engine did not take leaves no record. Returns the launch in the record

@@ -70,7 +70,7 @@ inline Result Nearest(Map* map, float& x, float& y, float& z, float across, floa
     return Result::Found;
 }
 
-// The bots' floor within `reach` yd of a point: for each of its pieces (the floor no link joins to the rest,
+// The bots' floor within `reach` yd of a point: for each of its pieces (floor whose places all reach each other,
 // CornerPath::Pieces) the place nearest the point, the nearest piece first. For the rare rescue of a stuck bot only: it
 // looks at every polygon in the box. Empty without a mesh or its tables. The map's query: the thread rule above holds
 inline std::vector<WorldTravel::FloorPlace> FloorsNear(Map* map, float x, float y, float z, float reach)

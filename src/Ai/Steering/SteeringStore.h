@@ -68,13 +68,19 @@ struct Store
     std::uint32_t orders = 0;
     std::uint32_t curves = 0;  // orders launched as a curve (AV9b)
     std::uint32_t stops = 0;
-    std::uint32_t carried = 0;  // steps a spell's movement carried the bot: no order and no stop given (AT.8)
+    std::uint32_t carried = 0;  // steps a spell's movement or a jump carried the bot: no order, no stop given (AT.8)
+    // The layer's own jump (jump-movement JM13b): its order's number in the controlled slot, 0 before the first one;
+    // the bot's jumps launched, the directions its steps asked for one, and the arcs flown for them
+    std::uint32_t jumpOrder = 0;
+    std::uint32_t jumps = 0;
+    std::uint32_t arcDirections = 0;
+    std::uint32_t arcs = 0;
     std::uint32_t groundTests = 0;
-    std::uint32_t refusedLaunches = 0;
-    std::uint32_t refusedRaw = 0;   // raw movement orders of the bot's AI the layer held back (Refuses)
-    std::uint32_t wakes = 0;        // the layer's wakes of the AI (§9)
-    std::uint32_t wokenChecks = 0;  // the AI's checks a wake of the layer brought
-    bool wakeSeen = false;          // the last check seen was one of them
+    std::uint32_t refusedLaunches = 0;  // walks and jumps
+    std::uint32_t refusedRaw = 0;       // raw movement orders of the bot's AI the layer held back (Refuses)
+    std::uint32_t wakes = 0;            // the layer's wakes of the AI (§9)
+    std::uint32_t wokenChecks = 0;      // the AI's checks a wake of the layer brought
+    bool wakeSeen = false;              // the last check seen was one of them
     // The highest rank at or above WAKE_RANK broken at the last step (NO_BREAK: none); a higher one breaking wakes
     std::uint8_t brokenHigh = 0xFF;  // NO_BREAK
     bool running = false;            // the layer took the bot over (its first step) and has not handed it back

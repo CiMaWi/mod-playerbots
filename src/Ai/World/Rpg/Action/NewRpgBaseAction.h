@@ -94,10 +94,13 @@ protected:
     bool BotOffMesh();
     // The bot stands still on ground of the map itself: no vessel, lift or other object under it, no fall, no water
     bool StandsOnSolidGround();
-    // An off-mesh bot's way back onto the mesh (WorldTravel::OffMeshNext): hearth, else an unseen short move onto the
-    // nearest floor that joins the graph, else onto the nearest; which one it took. snapOnly (a start's first refusal,
-    // pathing-2 PB.10): the move onto joined floor or nothing. move: what the short move did, if it came to one
+    // An off-mesh bot's way back onto the mesh (WorldTravel::OffMeshNext): a jump onto the nearest floor that joins the
+    // graph (else onto the nearest), else hearth, else an unseen short move there; which one it took. snapOnly (a
+    // start's first refusal, pathing-2 PB.10): joined floor and no hearth. move: what the jump or the short move did
     WorldTravel::OffMeshRecovery RecoverOffMesh(bool snapOnly = false, TravelLegs::RescueMove* move = nullptr);
+    // Sends the bot on one jump or run-off to a place near it, or off its perch onto the map's main floor beside it
+    // (the core's near move); how far off it lands, none where no arc leads there
+    std::optional<float> JumpsOffTo(float x, float y, float z);
     // Casts the hearthstone (UseHearthStone leaves the mount and form first). On a refusal `refusal` holds the
     // reason word (WorldTravel::HearthRefusalWord) and `castResult` the core's SpellCastResult for cast_failed
     bool CastHearth(char const*& refusal, float& castResult);

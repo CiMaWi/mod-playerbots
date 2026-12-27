@@ -260,12 +260,14 @@ constexpr char const* StuckCauseWord(StuckCause cause)
     }
 }
 
-// The recovery of a bot off the mesh (WT.23): the hearthstone when it is ready (a player's own action), else a short
+// The recovery of a bot off the mesh (WT.23): one jump or run-off onto that floor (jump-movement JM12a; JumpTriedFrom),
+// else the hearthstone when it is ready (a player's own action), else a short
 // move to the nearest joined floor (JoinedFloor), else the nearest walkable poly, when no real player sees it (a
 // last-resort teleport, counted as off_mesh_snap),
 // else nothing (the bot gives its goal up and tries again at its next stuck check)
 enum class OffMeshRecovery : uint8_t
 {
+    Jump,  // ordered: the bot walks to the edge, or is in the air, and lands later
     Hearth,
     Snap,
     Seen,   // a poly is near, but a real player would see the move
@@ -296,8 +298,26 @@ std::optional<std::size_t> JoinedFloor(std::vector<FloorPlace> const& nearestFir
     return std::nullopt;
 }
 
-inline OffMeshRecovery OffMeshNext(bool hearthCast, bool polyFound, bool seen)
+// The last jump a recovery ordered
+struct RescueJump
 {
+    SightPoint from;
+    uint32_t order = 0;  // of the motion master (MotionMaster::GetOrderNumber); 0: none
+};
+
+constexpr float JUMP_TRIED_YARDS = 3.0f;
+
+// A recovery asks no second jump where the last one did not take the bot away: the arc was refused at its take-off, or
+// something else moved the bot first. The hearthstone and the short move are next there
+inline bool JumpTriedFrom(RescueJump const& last, SightPoint const& here)
+{
+    return last.order && WithinSight(last.from, here, JUMP_TRIED_YARDS);
+}
+
+inline OffMeshRecovery OffMeshNext(bool jumps, bool hearthCast, bool polyFound, bool seen)
+{
+    if (jumps)
+        return OffMeshRecovery::Jump;
     if (hearthCast)
         return OffMeshRecovery::Hearth;
     if (!polyFound)
@@ -310,6 +330,8 @@ constexpr char const* OffMeshRecoveryWord(OffMeshRecovery recovery)
 {
     switch (recovery)
     {
+        case OffMeshRecovery::Jump:
+            return "jump";
         case OffMeshRecovery::Hearth:
             return "hearth";
         case OffMeshRecovery::Snap:
@@ -323,8 +345,11 @@ constexpr char const* OffMeshRecoveryWord(OffMeshRecovery recovery)
 
 // A recovery that left the bot where it was: its spot goes to the record of failed attempts (off_mesh). A hearthstone
 // cast has only started there (an attack interrupts it, pathing G542); a snap moved the bot, and noting it would
-// refuse the trips that start beside it
-constexpr bool OffMeshStays(OffMeshRecovery recovery) { return recovery != OffMeshRecovery::Snap; }
+// refuse the trips that start beside it. A jump's landing lies as near; one that fails is met by the next recovery
+constexpr bool OffMeshStays(OffMeshRecovery recovery)
+{
+    return recovery != OffMeshRecovery::Snap && recovery != OffMeshRecovery::Jump;
+}
 
 // Whether a trip's or a move's end writes its own Stuck row: off_mesh is the give-up's (GiveUpWalk, the one writer;
 // pathing G542), so one fault is one row
