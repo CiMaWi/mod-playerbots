@@ -190,13 +190,6 @@ uint32 VendorSlotOf(VendorItemData const* items, uint32 item)
         ++slot;
     return slot;
 }
-
-// The units the bot holds of an item for itself: its bags and bank, and what waits for it in the mail
-uint64 HeldUnits(PlayerbotAI* botAI, Player* bot, uint32 item)
-{
-    return GuildOrderRules::OwnOf(bot->GetItemCount(item, true) + BankMail::UnitsOf(botAI->bankMail.mail.units, item),
-                                  Guilds::HeldForCrafts(bot->GetGUID().GetCounter(), item));
-}
 }  // namespace
 
 // The skill path's first queued craft the bags allow (WR14; the first at a station before one without, WR14b). A
@@ -591,41 +584,6 @@ void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot co
                             {"worth", town.WorthCopper},
                             {"buy", static_cast<float>(town.BuyCopper)}},
                            Recipes::CastSpell(line.Recipe));
-}
-
-void BuyCraftSupply(PlayerbotAI* botAI, Player* bot, Creature* vendor)
-{
-    using Professions::Choice;
-    using Professions::Reason;
-    BankMail::TownRun& run = botAI->bankMail.townRun;
-    VendorItemData const* items = run.recipe && !run.crafted ? vendor->GetVendorItems() : nullptr;
-    if (!items)
-        return;
-
-    // economy EC21: only what the plan buys here; a unit the house lists cheaper comes from there, by mail
-    for (auto& [item, planned] : run.vendor)
-    {
-        uint32 const slot = VendorSlotOf(items, item);
-        ItemTemplate const* proto = slot < items->GetItemCount() ? sObjectMgr->GetItemTemplate(item) : nullptr;
-        uint64 const wanted = BankMail::RunBuyUnits(run, item);
-        // The bank's units were withdrawn at the stop's start or are on the trip; the mail's are taken at the town
-        uint64 const held = HeldUnits(botAI, bot, item);
-        if (!proto || held >= wanted)
-            continue;
-        uint64 const units = std::min<uint64>(wanted - held, planned);
-        uint32 const perLot = std::max<uint32>(proto->BuyCount, 1);
-        uint32 const lots =
-            static_cast<uint32>(std::min<uint64>((units + perLot - 1) / perLot, std::numeric_limits<uint8>::max()));
-        uint32 const before = bot->GetItemCount(item, false);
-        uint64 const money = bot->GetMoney();
-        uint32 const bought = BuyLots(bot, vendor, slot, item, lots);
-        uint32 const after = bot->GetItemCount(item, false);
-        planned -= std::min(planned, after > before ? after - before : 0u);  // held now (ED5c)
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(Choice::Reagent),
-                           Professions::ReasonWord(bought == lots ? Reason::Access : Reason::GoldShort),
-                           static_cast<float>(money > bot->GetMoney() ? money - bot->GetMoney() : 0),
-                           {{"units", static_cast<float>(after > before ? after - before : 0)}}, item);
-    }
 }
 }  // namespace NewRpgInternal
 

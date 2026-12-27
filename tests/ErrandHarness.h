@@ -212,19 +212,6 @@ inline void DetourWorth(std::vector<Check>& checks)
         Describe(richPlan));
 }
 
-// An ordered bag is bought only when the money left after its price covers the visit's reserve: above, at and below
-inline void BagBuyReserve(std::vector<Check>& checks)
-{
-    constexpr uint64_t PRICE = 2000;
-    constexpr uint64_t RESERVE = 5000;
-    Add(checks, "bag: money above the price and the reserve buys the bag",
-        BagBuyAllowed(PRICE + RESERVE + 1, PRICE, RESERVE), "money " + std::to_string(PRICE + RESERVE + 1));
-    Add(checks, "bag: money exactly the price and the reserve buys the bag",
-        BagBuyAllowed(PRICE + RESERVE, PRICE, RESERVE), "money " + std::to_string(PRICE + RESERVE));
-    Add(checks, "bag: money one copper short of the price and the reserve is refused",
-        !BagBuyAllowed(PRICE + RESERVE - 1, PRICE, RESERVE), "money " + std::to_string(PRICE + RESERVE - 1));
-}
-
 // NR13: a vendor stands by its route's seconds, not its straight distance. At a mounted 14 yd/s a repairer 5,300 yd
 // away is within the walk limit by the straight line; its route is over it
 inline void VendorRoute(std::vector<Check>& checks)
@@ -4183,7 +4170,6 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     HandInOnTheWay(checks);
     DetourWorth(checks);
     DetourNoCap(checks);
-    BagBuyReserve(checks);
     TwoAtOneStop(checks);
     SaleRuleKept(checks);
     NearStopPricedByWalk(checks);

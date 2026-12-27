@@ -163,8 +163,6 @@ std::shared_ptr<WorldTravel::TripFigures const> ReadTripAtSubmit(
 // The town run the trip planned (BankMail::TownRun), or none; its row once per change of word or recipe
 void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot const& snapshot,
                  WorldTravel::TripPlan const& plan);
-// At a vendor of the trip: the town run's reagents this vendor sells that the bags, the bank and the mail lack
-void BuyCraftSupply(PlayerbotAI* botAI, Player* bot, Creature* vendor);
 
 // Stable, called by the errand visit: the tame and the stable parts of an errand stop
 enum class TameStep : uint8
@@ -197,25 +195,16 @@ uint8 PayableMasterTask(Player* bot, uint64 kept);
 bool ActAtGuildMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::ErrandWork& work);
 
 // Lots of one vendor row through the core's purchase, judged by the item count; returns the lots bought
-// (NewRpgVendor.cpp; also the group's provisions, NQ27)
+// (NewRpgVendorBuy.cpp; also the group's provisions, NQ27)
 uint32 BuyLots(Player* bot, Creature* vendor, uint32 slot, uint32 item, uint32 lots);
 
 // The stop's vendor by its indexed spawn at the stop's place, wherever it walks (NewRpgVendorVisit.cpp)
 Creature* SpawnedVendor(Player* bot, WorldPosition const& place, uint32 entry);
-// The planner's ordered bag bought at the vendor, leaving `reserve` copper (NewRpgVendorVisit.cpp)
-void BuyOrderedBag(PlayerbotAI* botAI, Creature* vendor, uint64 reserve);
 
 // The stock per upkeep kind now, as the needs count it, for the vendor visit's use measure (NewRpgErrandVisit.cpp)
 UpkeepNeeds::StockLevels VendorStockLevels(PlayerbotAI* botAI);
 // A stop's creature visit ended: its state on the stop's tasks; visited: the trip did something there
 void EndStopVisit(PlayerbotAI* botAI, BankMail::VisitEnd end, bool visited);
-
-// The shopping list at the errand's vendor, called by the vendor visit (NewRpgVendor.cpp defines it)
-void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mountRank);
-
-// Loadouts WLO6b: the due PvP gear needs (PvpErrandDue) this vendor sells, each queued as a world-thread purchase into
-// the PvP set (Loadout::QueuePurchase writes the rows); called by the errand visit after the shopping
-void PvpAtVendor(PlayerbotAI* botAI, Creature* vendor);
 
 // The one buy list at the errand's vendor (VendorBuyRules.h; NewRpgVendorBuy.cpp), for a bot that keeps its
 // possessions. repaired: the stop paid a repair; mountRank: the rank whose mount the trip planned here, 0 none

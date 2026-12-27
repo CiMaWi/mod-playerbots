@@ -435,12 +435,11 @@ inline bool ReagentKnown(Snapshot const& snapshot, std::uint32_t item)
     return std::binary_search(snapshot.knownReagents.begin(), snapshot.knownReagents.end(), item);
 }
 
-// The generic buy's skill line: a bot that shops its reagents (at the errand visit) buys none of a class spell it knows
-// there; knownReagents is sorted
-inline bool GenericBuysSkillItem(bool shopsReagents, std::vector<std::uint32_t> const& knownReagents,
-                                 std::uint32_t item)
+// Whether a material on a vendor's shelf is the profession's to buy: the trip's needs buy the reagents of the class
+// spells the bot knows; knownReagents is sorted
+inline bool ShelfSellsMaterial(std::vector<std::uint32_t> const& knownReagents, std::uint32_t item)
 {
-    return !shopsReagents || !std::binary_search(knownReagents.begin(), knownReagents.end(), item);
+    return !std::binary_search(knownReagents.begin(), knownReagents.end(), item);
 }
 
 // The bot's entry for a class reagent it buys (Snapshot::boughtReagents); null for any other item

@@ -137,30 +137,6 @@ inline std::uint32_t CeilingOf(std::uint32_t worthCopper, std::uint32_t vendorCo
                                 std::numeric_limits<std::uint32_t>::max()));
 }
 
-// Which rule decides a vendor item's purchase (gear WG5, PLAN 3.2 "At a vendor")
-enum class Route : std::uint8_t
-{
-    Old,      // the buy action's own budget and score comparison
-    ByWorth,  // a candidate of the worth rule
-    Never     // gear the upgrade rule does not wear, or that costs more than gold: not bought
-};
-
-struct RouteInput
-{
-    bool keeper{false};      // a vendor visit of a bot that keeps its possessions
-    bool gear{false};        // a weapon or armour item
-    bool equipUsage{false};  // "item usage" is one of the equip usages
-    bool upgrade{false};     // "item upgrade" is EQUIP or REPLACE (R4)
-    bool goldPrice{false};   // no extended cost
-};
-
-inline Route RouteOf(RouteInput const& in)
-{
-    if (!in.keeper || !in.gear || !in.equipUsage)
-        return Route::Old;
-    return in.upgrade && in.goldPrice ? Route::ByWorth : Route::Never;
-}
-
 // A bot's group loot roll on a weapon or armour piece (dungeons WD4, gear WG.13)
 enum class RollChoice : std::uint8_t
 {

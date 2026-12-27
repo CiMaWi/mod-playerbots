@@ -1251,10 +1251,8 @@ void KeptItems(UpkeepIndex const& index)
     {
         Snapshot at = warlock;
         at.upkeepVersion = ready ? index.version : 0;
-        Check(!GenericBuysSkillItem(true, at.knownReagents, ITEM_FIGURINE) &&
-                  GenericBuysSkillItem(true, at.knownReagents, ITEM_POWDER) &&
-                  GenericBuysSkillItem(false, at.knownReagents, ITEM_FIGURINE),
-              "the generic line buys no reagent of a spell the bot knows, index ready or not");
+        Check(!ShelfSellsMaterial(at.knownReagents, ITEM_FIGURINE) && ShelfSellsMaterial(at.knownReagents, ITEM_POWDER),
+              "the shelf line buys no reagent of a spell the bot knows, index ready or not");
     }
     NeedList const warlockNeeds = ComputeNeeds(warlock, index, Rates(60));
     std::vector<ShopLine> const warlockLines = PlanShopping(warlockNeeds, index, warlock, VENDOR_REAGENT);

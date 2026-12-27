@@ -60,6 +60,28 @@
 // The one buy list at the errand's vendor: the live source of VendorBuyRules.h's walk
 namespace NewRpgInternal
 {
+// Lots of one vendor row through the core's purchase (Player::BuyItemFromVendorSlot: count is lots, the price the
+// game's with the reputation discount; it rechecks every cost and the bag room), judged by the item count because its
+// return is no success flag. One call for all lots, then lot by lot when that fails (the bags hold fewer), up to the
+// first failure. Returns the lots bought
+uint32 BuyLots(Player* bot, Creature* vendor, uint32 slot, uint32 item, uint32 lots)
+{
+    uint32 const before = bot->GetItemCount(item, false);
+    bot->BuyItemFromVendorSlot(vendor->GetGUID(), slot, item, static_cast<uint8>(lots), NULL_BAG, NULL_SLOT);
+    if (bot->GetItemCount(item, false) > before)
+        return lots;
+
+    uint32 bought = 0;
+    for (; lots > 1 && bought < lots; ++bought)
+    {
+        uint32 const count = bot->GetItemCount(item, false);
+        bot->BuyItemFromVendorSlot(vendor->GetGUID(), slot, item, 1, NULL_BAG, NULL_SLOT);
+        if (bot->GetItemCount(item, false) <= count)
+            break;
+    }
+    return bought;
+}
+
 namespace
 {
 using VendorBuy::Line;
@@ -689,7 +711,7 @@ private:
         if (!row->ExtendedCost)
             return true;
         ItemExtendedCostEntry const* const cost = sItemExtendedCostStore.LookupEntry(row->ExtendedCost);
-        if (!cost || !BuyPriceRules::ShopMaySpend(true, cost->reqhonorpoints, cost->reqarenapoints))
+        if (!cost || !BuyPriceRules::ShopMaySpend(cost->reqhonorpoints, cost->reqarenapoints))
             return false;
         for (uint8 at = 0; at < MAX_ITEM_EXTENDED_COST_REQUIREMENTS; ++at)
             if (cost->reqitem[at] && !bot->HasItemCount(cost->reqitem[at], cost->reqitemcount[at]))
@@ -708,7 +730,7 @@ private:
         // The trip's needs buy the reagents of class spells
         bool const wanted =
             usage == ITEM_USAGE_QUEST || (proto->Class == ITEM_CLASS_QUIVER && IsEquipUsage(usage)) ||
-            (usage == ITEM_USAGE_SKILL && UpkeepNeeds::GenericBuysSkillItem(true, classReagents, proto->ItemId));
+            (usage == ITEM_USAGE_SKILL && UpkeepNeeds::ShelfSellsMaterial(classReagents, proto->ItemId));
         if (!wanted)
             return std::nullopt;
         // What repair, training and travel leave (BudgetValues.h)

@@ -1390,7 +1390,7 @@ void NoteNonUse(PlayerbotAI* botAI, uint16 kinds, uint32 units)
 UpkeepNeeds::NeedRates BotNeedRates(PlayerbotAI* botAI, Snapshot const& snapshot)
 {
     UpkeepNeeds::NeedRates rates;
-    // The bot's own rates over its rolling measure, as a bag purchase reads them (BuyAction.cpp)
+    // The bot's own rates over its rolling measure, as a bag's offer reads them (ErrandRules.h)
     WorldTravel::SlotMeasure const& measure =
         botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
     WorldTravel::SlotRates const slotRates = WorldTravel::CurrentRates(

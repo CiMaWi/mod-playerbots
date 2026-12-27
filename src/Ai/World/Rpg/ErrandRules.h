@@ -464,7 +464,7 @@ inline void ProvideRepair(ErrandSnapshot const& snapshot, std::vector<ErrandOffe
 }
 
 // One offer per stock kind (§3.6) at any vendor that sells it: the vendor covering the most due kinds gains most, then
-// the one covering more other kinds, then the nearest; the vendor visit's shopping list buys there (ShopAtVendor)
+// the one covering more other kinds, then the nearest; the vendor visit's buy list buys there (VendorBuyRules.h)
 inline void ProvideShopping(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
 {
     for (uint32_t bit = 1; bit <= UINT16_MAX; bit <<= 1)
@@ -2392,9 +2392,6 @@ enum class ErrandEndRow : uint8_t
     Cut,    // errand_cut: no stop was visited when something outside the trip ended it (StatusEnd::Cut)
     Sick    // errand_sick: resurrection sickness ended the trip; its minutes do not count
 };
-
-// An ordered bag is bought only when the money left after its price still covers the visit's upkeep reserve (NR21)
-inline bool BagBuyAllowed(uint64_t money, uint64_t price, uint64_t reserve) { return money >= price + reserve; }
 
 // A trip of its own: one of its stops paid the usual trip's minutes (TripStop::OpensTrip, NQ8)
 inline bool TripOpened(TripPlan const& plan)

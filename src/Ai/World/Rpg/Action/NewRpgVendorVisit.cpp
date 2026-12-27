@@ -5,7 +5,6 @@
  */
 
 #include <algorithm>
-#include <cmath>
 #include <memory>
 #include <variant>
 #include <vector>
@@ -14,7 +13,6 @@
 #include "BotMotion.h"
 #include "Creature.h"
 #include "ErrandTasks.h"
-#include "EventLog.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
 #include "LastMovementValue.h"
@@ -25,8 +23,6 @@
 #include "NewRpgInfo.h"
 #include "NewRpgTriggers.h"
 #include "ObjectAccessor.h"
-#include "ObjectMgr.h"
-#include "ObjectiveTokens.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -34,7 +30,6 @@
 #include "Playerbots.h"
 #include "SellAction.h"
 #include "Upkeep.h"
-#include "UpkeepIndex.h"
 #include "UpkeepNeedRules.h"
 #include "UpkeepRules.h"
 #include "Visit.h"
@@ -66,51 +61,6 @@ Creature* SpawnedVendor(Player* bot, WorldPosition const& place, uint32 entry)
             return creature;
     return nullptr;
 }
-
-// The planner's bag purchase at the vendor (Planner::OrderedBag): the bag its plan weighed is bought here, not by the
-// generic buy's own worth test, which judges by the trigger's slot measure and may refuse what the plan chose (WT63c,
-// lab14 seed 75779019: a trip to the planner's bag vendor sold and bought no bag). A test bot logs the outcome word
-void BuyOrderedBag(PlayerbotAI* botAI, Creature* vendor, uint64 reserve)
-{
-    Player* bot = botAI->GetBot();
-    uint32 const item = Planner::OrderedBag(botAI);
-    ItemTemplate const* proto = item ? sObjectMgr->GetItemTemplate(item) : nullptr;
-    VendorItemData const* items = vendor->GetVendorItems();
-    uint32 slot = 0;
-    while (proto && items && slot < items->GetItemCount() && items->GetItem(slot)->item != item)
-        ++slot;
-    uint32 const price = proto ? uint32(std::floor(proto->BuyPrice * bot->GetReputationPriceDiscount(vendor))) : 0;
-    char const* word = "bought";
-    if (!item)
-        word = "no_order";
-    else if (!proto || !items || slot >= items->GetItemCount())
-        word = "vendor_lacks";
-    else if (!WorldTravel::BagBuyAllowed(bot->GetMoney(), price, reserve))
-    {
-        word = "reserve";
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "bag", word, static_cast<float>(price),
-                           {{"money", static_cast<float>(bot->GetMoney())}, {"reserve", static_cast<float>(reserve)}});
-    }
-    else
-    {
-        uint32 const before = bot->GetItemCount(item, false);
-        bot->BuyItemFromVendorSlot(vendor->GetGUID(), slot, item, 1, NULL_BAG, NULL_SLOT);
-        if (bot->GetItemCount(item, false) > before)
-        {
-            EventLog::Emit(bot, EventLog::EventType::Inventory, "bag_bought", item, price);
-            WorldLog::Decision(
-                bot, WorldLogFormat::DecisionKind::Upkeep, "bag", "bought", static_cast<float>(price),
-                {{"money_after", static_cast<float>(bot->GetMoney())}, {"reserve", static_cast<float>(reserve)}});
-            Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Bag);
-            botAI->DoSpecificAction("equip upgrades packet action");
-        }
-        else
-            word = "refused";  // the core's refusal: no free slot, a stock sold out
-    }
-    if (botAI->testConstraints)
-        LOG_INFO("playerbots", "[Probe] {} bag buy {} item {} vendor {} price {} money {}", bot->GetName(), word, item,
-                 vendor->GetEntry(), price, bot->GetMoney());
-}
 }  // namespace NewRpgInternal
 
 namespace BankMail
@@ -138,7 +88,7 @@ bool VendorInReach(Player* bot, WorldObject const& vendor, float& /*range*/)
     return bot->IsWithinDistInMap(&vendor, INTERACTION_DISTANCE);
 }
 
-// The one act of the visit: the use sample, the sale, the spare bag, the repair, the buyers in their order, the stock
+// The one act of the visit: the use sample, the sale, the spare bag, the repair, the buy list, the stock
 VisitTurn ShopVendor(PlayerbotAI* botAI, Player* bot)
 {
     using namespace NewRpgInternal;
@@ -158,10 +108,8 @@ VisitTurn ShopVendor(PlayerbotAI* botAI, Player* bot)
     if (BotMotion::WaitsForLast(botAI, lastMove, MovementPriority::MOVEMENT_NORMAL))
         return {};
 
-    // The vendor visit of the npc wander: the use measure before anything changes the bags, then sell by worth,
-    // repair, a persistent bot's shopping list (upkeep §3.3: repair first, then the stock in its order) and the
-    // generic buy (gear, a bag by worth; consumables and a hunter's ammo only for a bot granted them), all paid
-    constexpr uint32 MIN_VENDOR_BALANCE = 1000;  // 10 silver
+    // The use measure before anything changes the bags, then sell by worth, repair and the buy list (VendorBuyRules.h).
+    // Only a test's order (`route start`) brings a bot here that does not keep its possessions: it buys nothing
     bool const shopping = BuysAtVendors(botAI);
     WorldTravel::SlotMeasure& measure =
         botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
@@ -212,24 +160,9 @@ VisitTurn ShopVendor(PlayerbotAI* botAI, Player* bot)
         auto const mount =
             std::find_if(stop.tasks.begin(), stop.tasks.end(), [](ErrandTask const& each)
                          { return each.Step == ErrandStep::Vendor && each.Kind == WorldTravel::ErrandKind::Ride; });
-        ShopAtVendor(botAI, vendor, repaired, mount == stop.tasks.end() ? 0 : mount->Id);
-        PvpAtVendor(botAI, vendor);
-        ObjectiveTokens::BuyAt(botAI, vendor);
-        // NR21: the ordered bag must leave the visit's upkeep reserve and what the trip's plan still gives the
-        // later stops (MarketKept, PN32), read after the shopping (ErrandNeeds refreshes on the money it spent)
-        std::shared_ptr<Planner::UpkeepIndex const> const index =
-            Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
-        if (index)
-            BuyOrderedBag(botAI, vendor, UpkeepNeeds::MarketKept(ErrandNeeds(botAI, index)->needs));
-    }
-
-    if (bot->GetMoney() >= MIN_VENDOR_BALANCE)
-        botAI->DoSpecificAction("buy", Event("buy", "vendor"), true);
-    // Economy EC15b: the town run's reagents this vendor sells, before its craft
-    BuyCraftSupply(botAI, bot, vendor);
-
-    if (shopping)
+        BuyAtVendor(botAI, vendor, repaired, mount == stop.tasks.end() ? 0 : mount->Id);
         UpkeepNeeds::NoteStock(measure, VendorStockLevels(botAI), getMSTime());
+    }
     return {VisitNext::End, VisitEnd::Done};
 }
 

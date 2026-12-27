@@ -40,13 +40,11 @@ enum class Need : std::uint8_t
     Craft     // the reagents of the town run's craft
 };
 
-// The order of the purchases, after the repair (CN.91).
-// OPEN 1 (CN22c, the user): CN.91 does not place Need::Shelf. Its place is its position here and nowhere else
+// The order of the purchases, after the repair (CN.91, CN.102)
 constexpr std::array<Need, 9> BUY_ORDER = {Need::Stock, Need::Mount,   Need::PvpGear, Need::Token, Need::Bag,
                                            Need::Gear,  Need::Enchant, Need::Shelf,   Need::Craft};
 
-// OPEN 2 (CN22c, the user): the gold craft material may take, `kept` the copper the bot's needs keep in the purse.
-// No limit would be: return money
+// The gold craft material may take, `kept` the copper the bot's needs keep in the purse (CN.103)
 inline std::uint64_t CraftShare(std::uint64_t money, std::uint64_t kept)
 {
     return AuctionRules::Spendable(money, kept, 0);
