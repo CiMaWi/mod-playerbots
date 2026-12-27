@@ -12,6 +12,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "BotMotion.h"
 #include "BotTactics.h"
 #include "BotTravel.h"
 #include "CheckMountStateAction.h"
@@ -81,6 +82,15 @@ char const* TransportMoveHold(Player const& bot)
 bool DebugLogged() { return sLog->ShouldLog("playerbots", LOG_LEVEL_DEBUG); }
 
 float Yards(Point const& a, Point const& b) { return std::sqrt(TravelLifecycle::DistanceSquared(a, b)); }
+
+// Tells the movement door of a move aboard, a bare spline, right after its launch
+void NoteDeckGlide(PlayerbotAI* botAI, Player const& bot, G3D::Vector3 const& end)
+{
+    BotMotionRules::Order order;
+    order.owner = BotMotionRules::Owner::Glide;
+    order.place = {end.x, end.y, end.z};
+    BotMotion::NoteGlide(botAI, bot, order);
+}
 
 }  // namespace
 
@@ -244,6 +254,7 @@ bool DeckMove(PlayerbotAI* botAI, Player& bot, HeldTrip* data, Transport const& 
     init.MovebyPath(points);
     if (init.Launch() <= 0)
         return false;
+    NoteDeckGlide(botAI, bot, points.back());
     if (data)
         data->deckSpline = bot.movespline->GetId();
     return true;
@@ -355,6 +366,7 @@ void IssueTransportMove(Player& bot, std::optional<PassengerMotion>& slot, Passe
     }
     if (init.Launch() <= 0)
         return;
+    NoteDeckGlide(GET_PLAYERBOT_AI(&bot), bot, end);
     motion.Spline = bot.movespline->GetId();
     slot = motion;
 }

@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "BotMotion.h"
 #include "Creature.h"
 #include "GossipDef.h"
 #include "Log.h"
@@ -385,8 +386,8 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
 
     // The hello as a client sends it on a click: the handler opens the gossip and runs the creature's hello script
     ResetWalk(data);
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
     if (!Steering::Refuses(botAI, Steering::Raw::Turn))
         bot->SetFacingToObject(creature);
     if (work.act.how == Planner::ActHow::Emote)
@@ -496,8 +497,8 @@ bool NewRpgDoQuestAction::EngageBeat(NewRpgInfo::DoQuest& data)
 
     // Friendly and idle in reach: the quest taken again, which turns the giver on the bot (QU.10)
     ResetWalk(data);
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
     if (!Steering::Refuses(botAI, Steering::Raw::Turn))
         bot->SetFacingToObject(creature);
     Quest const* quest = sObjectMgr->GetQuestTemplate(data.questId);

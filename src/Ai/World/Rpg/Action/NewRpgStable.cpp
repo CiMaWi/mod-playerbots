@@ -15,6 +15,7 @@
 
 #include "Awareness.h"
 #include "AwarenessInternal.h"
+#include "BotMotion.h"
 #include "CellImpl.h"
 #include "Creature.h"
 #include "CreatureFacts.h"
@@ -170,8 +171,8 @@ bool RecastTameInFight(Player* bot, NewRpgInfo::ErrandStop& stop)
     }
     if (bot->IsFalling() || bot->HasUnitState(UNIT_STATE_CONTROLLED))
         return true;
-    if (bot->isMoving() && !Steering::Refuses(bot))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(GET_PLAYERBOT_AI(bot), *bot);
     // Out of range or still moving after a knockback: tried again on the next update, until TAME_RECAST_MS
     CastTame(bot, stop, beast);
     return true;
@@ -497,8 +498,7 @@ TameStep TameAtBeast(PlayerbotAI* botAI, NewRpgInfo::ErrandStop& stop)
     if (bot->isMoving())
     {
         // Steering's own walk is waited out: the core refuses a cast on the move, and a refusal ends the stop
-        if (!Steering::Refuses(botAI))
-            bot->StopMoving();
+        BotMotion::Stop(botAI, *bot);
         return TameStep::Busy;
     }
 

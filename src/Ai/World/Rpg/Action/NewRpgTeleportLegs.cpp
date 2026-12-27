@@ -8,6 +8,7 @@
 #include <list>
 #include <string_view>
 
+#include "BotMotion.h"
 #include "CheckMountStateAction.h"
 #include "GameObject.h"
 #include "Log.h"
@@ -66,8 +67,8 @@ void NewRpgTravelAction::ClickObject(GameObject* object)
               object->GetEntry(), bot->IsMounted() ? 1 : 0, usableMounted ? 1 : 0);
     if (bot->IsMounted() && !usableMounted)
         CheckMountStateAction::Dismount(bot, MountRules::How::Portal);
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
     if (!Steering::Refuses(botAI, Steering::Raw::Turn))
         bot->SetFacingToObject(object);
     WorldPacket use(CMSG_GAMEOBJ_USE, 8);
@@ -193,8 +194,8 @@ bool NewRpgTravelAction::CastTeleport(HeldTrip& data)
             CheckMountStateAction::Dismount(bot, MountRules::How::Hearth);
         if (bot->HasAuraType(SPELL_AURA_MOD_SHAPESHIFT))
             bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
-        if (bot->isMoving() && !Steering::Refuses(botAI))
-            bot->StopMoving();
+        if (bot->isMoving())
+            BotMotion::Stop(botAI, *bot);
     }
     TravelLegs::TeleportState state;
     state.alive = bot->IsAlive();

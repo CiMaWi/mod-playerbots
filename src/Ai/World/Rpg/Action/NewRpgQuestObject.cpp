@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "BotMotion.h"
 #include "GameObject.h"
 #include "GossipDef.h"
 #include "ItemUse.h"
@@ -33,7 +34,6 @@
 #include "QuestIndex.h"
 #include "Spell.h"
 #include "SpellInfo.h"
-#include "Steering.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
@@ -343,8 +343,8 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
         return true;
 
     ResetWalk(data);
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
     // Off the mount and on with the use in the same step: an idle bot's mount action could mount it again before the
     // next one, as long as no cast runs
     if (bot->IsMounted())

@@ -16,6 +16,7 @@
 #include "AttackersValue.h"
 #include "Awareness.h"
 #include "AwarenessRules.h"
+#include "BotMotion.h"
 #include "CombatTarget.h"
 #include "Creature.h"
 #include "GatherPassBy.h"
@@ -131,11 +132,7 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
     if (bot->isMoving() && lastMovement.priority < MovementPriority::MOVEMENT_COMBAT && !moveControlled)
     {
         lastMovement.clear();
-        if (!Steering::Refuses(botAI))
-        {
-            bot->GetMotionMaster()->Clear(false);
-            bot->StopMoving();
-        }
+        BotMotion::Stop(botAI, *bot, BotMotion::Clearing::Active);
     }
 
     // Off the mount and on with the attack in the same call: a melee bot some 25 yards from a target that stands still
