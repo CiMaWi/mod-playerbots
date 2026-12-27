@@ -1079,7 +1079,18 @@ inline void CheckTripBound(Checker& checker)
     for (VisitKind kind :
          {VisitKind::Mail, VisitKind::Bank, VisitKind::Craft, VisitKind::Auction, VisitKind::GuildBank})
         checker.Check(!TripBound(kind), "a box visit goes on when the errand ends");
-    checker.Check(TripBound(VisitKind::Vendor) && TripBound(VisitKind::Trainer), "a creature visit is the trip's own");
+    for (VisitKind kind :
+         {VisitKind::Vendor, VisitKind::Trainer, VisitKind::HandIn, VisitKind::Stable, VisitKind::GuildMaster})
+        checker.Check(TripBound(kind), "a creature visit is the trip's own");
+    checker.Check(std::string(VisitEndWord(VisitKind::HandIn, VisitEnd::NoSpot)) == "no_ender" &&
+                      std::string(VisitEndWord(VisitKind::Stable, VisitEnd::NoSpot)) == "no_stable_master" &&
+                      std::string(VisitEndWord(VisitKind::GuildMaster, VisitEnd::NoSpot)) == "no_guild_master",
+                  "the word of a missing ender, stable master and guild master");
+    checker.Check(
+        std::string(VisitStartRefusal(VisitKind::Bank, VisitKind::HandIn)) == "a hand-in visit runs" &&
+            std::string(VisitStartRefusal(VisitKind::Bank, VisitKind::Stable)) == "a stable visit runs" &&
+            std::string(VisitStartRefusal(VisitKind::Bank, VisitKind::GuildMaster)) == "a guild master visit runs",
+        "a start refused beside a hand-in, stable or guild master visit");
     checker.Check(std::string(VisitEndWord(VisitKind::Vendor, VisitEnd::NoSpot)) == "no_vendor" &&
                       std::string(VisitEndWord(VisitKind::Trainer, VisitEnd::NoSpot)) == "no_trainer",
                   "the word of a missing vendor and trainer");

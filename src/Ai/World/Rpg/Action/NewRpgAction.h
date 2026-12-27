@@ -345,6 +345,9 @@ public:
     // in the fight of a beast that broke it (stun, knockback): true while it is cast again (TameRecastsInFight)
     static bool HoldTameChannel(PlayerbotAI* botAI);
 
+    // The hand-in visit's talk with the ender (NewRpgHandInVisit.cpp)
+    bool TalkToEnder(ObjectGuid ender) { return InteractWithNpcOrGameObjectForQuest(ender); }
+
 private:
     // The tame part of a stop (NewRpgStable.cpp)
     bool TameAtStop(WorldTravel::ErrandTask& task, NewRpgInfo::Errands& data);

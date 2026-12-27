@@ -31,9 +31,10 @@ struct VisitState
     float x{0.0f};
     float y{0.0f};
     float z{0.0f};
-    uint32 entry{0};      // the object's template, looked for near the spawn
-    ObjectGuid object;    // found once the bot stands near the spawn; resolved at each use
-    bool inPlace{false};  // no object: the kind acts where the bot stands (a craft without a spell focus)
+    uint32 entry{0};         // the object's template, looked for near the spawn
+    bool gameObject{false};  // the entry is a game object's (a quest's ender)
+    ObjectGuid object;       // found once the bot stands near the spawn; resolved at each use
+    bool inPlace{false};     // no object: the kind acts where the bot stands (a craft without a spell focus)
     // The approach answered There on its end (pathing PA148): the object is used only then, never the tick the walk
     // crosses its reach
     bool approached{false};

@@ -23,7 +23,7 @@ namespace BankMail
 {
 namespace
 {
-constexpr size_t VISIT_KIND_COUNT = static_cast<size_t>(VisitKind::Trainer) + 1;
+constexpr size_t VISIT_KIND_COUNT = static_cast<size_t>(VisitKind::GuildMaster) + 1;
 
 std::array<std::atomic<uint32>, VISIT_KIND_COUNT> visitsStarted{};
 std::array<VisitEndCounters, VISIT_KIND_COUNT> visitsEnded{};
@@ -46,6 +46,12 @@ VisitKindRow const* RowOf(VisitKind kind)
             return &VendorVisitRow();
         case VisitKind::Trainer:
             return &TrainerVisitRow();
+        case VisitKind::HandIn:
+            return &HandInVisitRow();
+        case VisitKind::Stable:
+            return &StableVisitRow();
+        case VisitKind::GuildMaster:
+            return &GuildMasterVisitRow();
         default:
             return nullptr;
     }
@@ -69,6 +75,7 @@ bool BeginVisit(PlayerbotAI* botAI, VisitKind kind, VisitSpot const* spot)
     visit.y = spot ? spot->y : bot->GetPositionY();
     visit.z = spot ? spot->z : bot->GetPositionZ();
     visit.entry = spot ? spot->entry : 0;
+    visit.gameObject = spot && spot->gameObject;
     visit.inPlace = !spot;
     visit.startedMs = getMSTime();
     visit.limitMs = row->limitSeconds() * IN_MILLISECONDS;

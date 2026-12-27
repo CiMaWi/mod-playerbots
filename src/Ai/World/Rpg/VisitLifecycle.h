@@ -31,7 +31,11 @@ constexpr uint32_t ERRAND_VISIT_SECONDS = 120;
 inline uint32_t ErrandVisitSeconds() { return ERRAND_VISIT_SECONDS; }
 
 // A visit that is an errand stop's own: it works the trip's tasks, so it ends with the errand
-inline bool TripBound(VisitKind kind) { return kind == VisitKind::Vendor || kind == VisitKind::Trainer; }
+inline bool TripBound(VisitKind kind)
+{
+    return kind == VisitKind::Vendor || kind == VisitKind::Trainer || kind == VisitKind::HandIn ||
+           kind == VisitKind::Stable || kind == VisitKind::GuildMaster;
+}
 
 inline char const* VisitEndWord(VisitKind kind, VisitEnd end)
 {
@@ -42,13 +46,16 @@ inline char const* VisitEndWord(VisitKind kind, VisitEnd end)
         case VisitEnd::Timeout:
             return "timeout";
         case VisitEnd::NoSpot:
-            return kind == VisitKind::Mail        ? "no_mailbox"
-                   : kind == VisitKind::Bank      ? "no_banker"
-                   : kind == VisitKind::Auction   ? "no_auctioneer"
-                   : kind == VisitKind::GuildBank ? "no_guild_bank"
-                   : kind == VisitKind::Vendor    ? "no_vendor"
-                   : kind == VisitKind::Trainer   ? "no_trainer"
-                                                  : "no_spot";
+            return kind == VisitKind::Mail          ? "no_mailbox"
+                   : kind == VisitKind::Bank        ? "no_banker"
+                   : kind == VisitKind::Auction     ? "no_auctioneer"
+                   : kind == VisitKind::GuildBank   ? "no_guild_bank"
+                   : kind == VisitKind::Vendor      ? "no_vendor"
+                   : kind == VisitKind::Trainer     ? "no_trainer"
+                   : kind == VisitKind::HandIn      ? "no_ender"
+                   : kind == VisitKind::Stable      ? "no_stable_master"
+                   : kind == VisitKind::GuildMaster ? "no_guild_master"
+                                                    : "no_spot";
         case VisitEnd::Unreached:
             return "unreached";
         case VisitEnd::NoMaterials:
@@ -148,13 +155,16 @@ inline char const* VisitStartRefusal(VisitKind kind, std::optional<VisitKind> ru
         return nullptr;
     if (*running == kind)
         return "a visit runs already";
-    return *running == VisitKind::Mail        ? "a mailbox visit runs"
-           : *running == VisitKind::Bank      ? "a bank visit runs"
-           : *running == VisitKind::Auction   ? "an auction visit runs"
-           : *running == VisitKind::GuildBank ? "a guild bank visit runs"
-           : *running == VisitKind::Vendor    ? "a vendor visit runs"
-           : *running == VisitKind::Trainer   ? "a trainer visit runs"
-                                              : "a craft visit runs";
+    return *running == VisitKind::Mail          ? "a mailbox visit runs"
+           : *running == VisitKind::Bank        ? "a bank visit runs"
+           : *running == VisitKind::Auction     ? "an auction visit runs"
+           : *running == VisitKind::GuildBank   ? "a guild bank visit runs"
+           : *running == VisitKind::Vendor      ? "a vendor visit runs"
+           : *running == VisitKind::Trainer     ? "a trainer visit runs"
+           : *running == VisitKind::HandIn      ? "a hand-in visit runs"
+           : *running == VisitKind::Stable      ? "a stable visit runs"
+           : *running == VisitKind::GuildMaster ? "a guild master visit runs"
+                                                : "a craft visit runs";
 }
 
 inline bool WithinVisitReach(float distance) { return distance <= VISIT_COMMAND_REACH_YARDS; }

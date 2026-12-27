@@ -658,7 +658,8 @@ constexpr char const* TASK_MUTANTS[] = {
     "the town run's craft is not listed", "a follow-up twice",
     "a green's craft is listed",          "no tame after the stable",
     "the tame forgets the stabled pet",   "an unreached creature ends done",
-    "a cut visit counts as tried"};
+    "a cut visit counts as tried",        "an unreached ender's other hand-ins wait",
+    "a hand-in talk closes one task"};
 static_assert(std::size(TASK_MUTANTS) + 1 == static_cast<std::size_t>(TaskMutant::Count), "a name for each wrong rule");
 
 // The tasks of a stop after its creature visit ended each way; empty: each is right
@@ -696,6 +697,58 @@ inline std::string VisitEndFault()
     return "";
 }
 
+// The hand-ins of a stop after a talk and after their ender was not there, and the stable's follow-up after its visit
+inline std::string HandInFault()
+{
+    auto const tasks = []
+    {
+        return std::vector<ErrandTask>{{.Step = ErrandStep::TurnIn, .State = TaskState::Running, .Entry = 1, .Id = 10},
+                                       {.Step = ErrandStep::TurnIn, .Entry = 1, .Id = 11},
+                                       {.Step = ErrandStep::TurnIn, .Entry = 1, .Id = 12},
+                                       {.Step = ErrandStep::TurnIn, .Entry = 2, .Id = 13}};
+    };
+    auto const states = [](std::vector<ErrandTask> const& list)
+    {
+        std::string out;
+        for (ErrandTask const& task : list)
+            out += std::to_string(static_cast<uint32_t>(task.State));
+        return out;
+    };
+    auto const expect = [&states](std::vector<ErrandTask> const& list, std::initializer_list<TaskState> wanted)
+    {
+        std::string out;
+        for (TaskState const state : wanted)
+            out += std::to_string(static_cast<uint32_t>(state));
+        return out == states(list);
+    };
+    using enum TaskState;
+    std::vector<ErrandTask> list = tasks();
+    SettleTalk(list, [](uint32_t quest) { return quest == 12; });
+    if (!expect(list, {Done, Done, ToDo, Done}))
+        return "a talk that closes several tasks: " + states(list);
+    list = tasks();
+    SettleTalk(list, [](uint32_t quest) { return quest == 10; });
+    if (!expect(list, {ToDo, Done, Done, Done}))
+        return "a talk that leaves the running hand-in open: " + states(list);
+    list = tasks();
+    SettleTalk(list, [](uint32_t) { return true; });
+    if (!expect(list, {Nothing, ToDo, ToDo, ToDo}))
+        return "a talk that hands in none: " + states(list);
+    list = tasks();
+    SettleVisit(list, BankMail::VisitEnd::Unreached);
+    if (!expect(list, {Nothing, Nothing, Nothing, ToDo}))
+        return "an ender not reached: " + states(list);
+    list = tasks();
+    SettleVisit(list, BankMail::VisitEnd::Combat);
+    if (!expect(list, {ToDo, ToDo, ToDo, ToDo}))
+        return "a hand-in visit cut: " + states(list);
+    std::vector<ErrandTask> stable{{.Step = ErrandStep::Stable, .State = Running, .Id = 7}};
+    SettleVisit(stable, BankMail::VisitEnd::Done);
+    if (stable[0].State != Done || !TameAfterStable(stable[0], 3))
+        return "no tame after the stable's visit";
+    return "";
+}
+
 inline std::vector<Check> TaskChecks(uint64_t seed)
 {
     std::vector<Check> checks;
@@ -713,6 +766,8 @@ inline std::vector<Check> TaskChecks(uint64_t seed)
             std::to_string(seen.refused));
     std::string const ends = VisitEndFault();
     Add(checks, "tasks: an ended creature visit leaves the stop's tasks right", ends.empty(), ends);
+    std::string const talks = HandInFault();
+    Add(checks, "tasks: a hand-in talk and the stable's visit leave the stop's tasks right", talks.empty(), talks);
 #ifdef ERRAND_TASK_MUTANTS
     for (std::size_t m = 0; m < std::size(TASK_MUTANTS); ++m)
     {
@@ -720,6 +775,8 @@ inline std::vector<Check> TaskChecks(uint64_t seed)
         FollowUps unused;
         uint32_t count = 0;
         std::string found = VisitEndFault();
+        if (found.empty())
+            found = HandInFault();
         if (found.empty())
             found = TaskSearch(seed, SEARCH_ITERATIONS, unused, count);
         Add(checks, std::string("tasks: refused: ") + TASK_MUTANTS[m], !found.empty(), found);

@@ -42,6 +42,8 @@ enum class TaskMutant : uint8_t
     TameForgetsPet,
     UnreachedDone,
     CutCountsTried,
+    EnderLeftBehind,
+    TalkClosesOne,
     Count
 };
 
@@ -268,7 +270,8 @@ inline TaskState StateAfterVisit(BankMail::VisitEnd end)
     return TaskRuleBroken(TaskMutant::UnreachedDone) ? TaskState::Done : TaskState::Nothing;
 }
 
-// A stop's creature visit ended: its state on the running task; one vendor visit does all the stop's vendor tasks
+// A stop's creature visit ended: its state on the running task. One vendor visit does all the stop's vendor tasks; an
+// ender not there or not reached ends its other hand-ins too
 inline void SettleVisit(std::vector<ErrandTask>& tasks, BankMail::VisitEnd end)
 {
     auto const ran = std::find_if(tasks.begin(), tasks.end(),
@@ -276,12 +279,40 @@ inline void SettleVisit(std::vector<ErrandTask>& tasks, BankMail::VisitEnd end)
     if (ran == tasks.end())
         return;
     ErrandStep const step = ran->Step;
+    uint32_t const entry = ran->Entry;
+    bool const isObject = ran->IsObject;
     TaskState const state = StateAfterVisit(end);
     ran->State = state;
     if (step == ErrandStep::Vendor)
         for (ErrandTask& each : tasks)
             if (each.Step == step)
                 each.State = state;
+    if (step == ErrandStep::TurnIn && state == TaskState::Nothing && !TaskRuleBroken(TaskMutant::EnderLeftBehind))
+        for (ErrandTask& each : tasks)
+            if (each.Step == step && each.Entry == entry && each.IsObject == isObject && each.State == TaskState::ToDo)
+                each.State = state;
+}
+
+// The hand-in talk at the ender ran: the hand-ins whose quest is no longer complete are done with it. The running one
+// that is still complete waits for another talk where this one handed some in, else ends with nothing
+template <typename StillComplete>
+inline void SettleTalk(std::vector<ErrandTask>& tasks, StillComplete const& stillComplete)
+{
+    auto const ran = std::find_if(tasks.begin(), tasks.end(),
+                                  [](ErrandTask const& task) { return task.State == TaskState::Running; });
+    bool handedIn = false;
+    for (ErrandTask& each : tasks)
+    {
+        bool const open = each.State == TaskState::ToDo || each.State == TaskState::Running;
+        if (each.Step != ErrandStep::TurnIn || !open || stillComplete(each.Id))
+            continue;
+        each.State = TaskState::Done;
+        handedIn = true;
+        if (TaskRuleBroken(TaskMutant::TalkClosesOne))
+            break;
+    }
+    if (ran != tasks.end() && ran->State == TaskState::Running)
+        ran->State = handedIn ? TaskState::ToDo : TaskState::Nothing;
 }
 
 // The task whose box visit ended is done, and an auction visit adds what it bought. saleCrafts is asked of an auction

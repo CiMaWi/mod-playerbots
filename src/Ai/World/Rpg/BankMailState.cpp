@@ -147,13 +147,16 @@ std::string DescribeVisitCounters(VisitKind kind, uint32 started, VisitEndCounte
                                 : Acore::StringFormat(", no materials {}, no station {}, bags full {}, cooling {}",
                                                       count(VisitEnd::NoMaterials), count(VisitEnd::NoStation),
                                                       count(VisitEnd::BagsFull), count(VisitEnd::Cooling));
-    char const* const noSpot = kind == VisitKind::Mail        ? "no mailbox"
-                               : kind == VisitKind::Bank      ? "no banker"
-                               : kind == VisitKind::Auction   ? "no auctioneer"
-                               : kind == VisitKind::GuildBank ? "no guild bank"
-                               : kind == VisitKind::Vendor    ? "no vendor"
-                               : kind == VisitKind::Trainer   ? "no trainer"
-                                                              : "no spot";
+    char const* const noSpot = kind == VisitKind::Mail          ? "no mailbox"
+                               : kind == VisitKind::Bank        ? "no banker"
+                               : kind == VisitKind::Auction     ? "no auctioneer"
+                               : kind == VisitKind::GuildBank   ? "no guild bank"
+                               : kind == VisitKind::Vendor      ? "no vendor"
+                               : kind == VisitKind::Trainer     ? "no trainer"
+                               : kind == VisitKind::HandIn      ? "no ender"
+                               : kind == VisitKind::Stable      ? "no stable master"
+                               : kind == VisitKind::GuildMaster ? "no guild master"
+                                                                : "no spot";
     return Acore::StringFormat("started {}, done {}, timed out {}, {} {}, unreached {}{}, interrupted {} ({})", started,
                                count(VisitEnd::Done), count(VisitEnd::Timeout), noSpot, count(VisitEnd::NoSpot),
                                count(VisitEnd::Unreached), own, interrupted, each);

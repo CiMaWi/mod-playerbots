@@ -350,6 +350,7 @@ struct NewRpgInfo
     {
         TameWork tame;
         uint32 stableSinceMs{0};  // the wait for the pet to come back after a dismount (WU21c)
+        uint32 stableStored{0};   // the old pet's entry once stored: the errand action adds the tame after the visit
         // What the bot asked the guild book to do at the guild master, and when (guilds WGU1c)
         uint8 masterTask{0};  // GuildRules::MasterTask; 0 = not asked yet
         uint32 masterAskedMs{0};
