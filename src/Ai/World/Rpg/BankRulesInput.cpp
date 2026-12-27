@@ -34,8 +34,10 @@
 #include "ItemWorthRules.h"
 #include "MailRulesInput.h"
 #include "PerfMonitor.h"
+#include "PlannerBotState.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
+#include "PlannerSubmitKept.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -407,9 +409,12 @@ public:
         AuctionMemory::ItemMemory const memory = AuctionMemory::Of(bot->GetGUID().GetCounter(), first.entry);
         std::int64_t const now = static_cast<std::int64_t>(GameTime::GetGameTime().count());
         uint32 const steps = AuctionRules::StepsOf(memory, now, AuctionSeller::DrawIdOf(bot)).all;
-        bool const pressed = _botAI->GetAiObjectContext()->GetValue<bool>("should sell")->Get();
-        return RidesToAuction(true, steps, pressed);
+        _pressed = _botAI->GetAiObjectContext()->GetValue<bool>("should sell")->Get();
+        return RidesToAuction(true, steps, *_pressed);
     }
+
+    // The "should sell" Rides was last answered with; none: not asked
+    std::optional<bool> Pressed() const { return _pressed; }
 
     // The stock rule keeps the entry (upkeep WU28: ammo, reagents, pet food; Planner::StockFor, one bag walk): the item
     // usage asks it before demand, so JudgeStock asks the item usage for demand's entry then (WPC32)
@@ -549,6 +554,7 @@ private:
     AuctionRules::Fees _fees;
     std::optional<StatsWeightCalculator> _calculator;
     uint32 _leaveOut;
+    std::optional<bool> mutable _pressed;
     std::map<uint32, std::vector<BankItemIn>> _shared;  // by entry (SharedStacks); empty: nothing claims it
 };
 
@@ -624,14 +630,16 @@ struct DemandStock
     std::array<uint32_t, ItemUse::DEMAND_SLOT_COUNT> later{};
 };
 
-DemandStock ReadDemandStock(PlayerbotAI* botAI)
+// sameList: demand's cache was just built and the bank adds no consumable to its list, so it is this answer
+DemandStock ReadDemandStock(PlayerbotAI* botAI, bool sameList = false)
 {
     DemandStock stock;
     Player* bot = botAI->GetBot();
     if (!ItemUse::DemandAnswers(botAI) || Upkeep::Granted(bot, UpkeepKind::Consumable))
         return stock;
 
-    ItemUse::DemandAnswer const answer = ItemUse::BuildDemand(botAI, bot, true).answer;
+    ItemUse::DemandAnswer const answer =
+        sameList ? ItemUse::DemandOf(botAI) : ItemUse::BuildDemand(botAI, bot, true).answer;
     std::vector<StockEntry>& entries = stock.entries;
     for (ItemUse::DemandKeep const& keep : answer.keeps)
     {
@@ -664,9 +672,9 @@ DemandStock ReadDemandStock(PlayerbotAI* botAI)
 }
 
 // Demand's use stock on the stacks of the bags and the bank (AssignStock)
-void FillStock(PlayerbotAI* botAI, std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank)
+void FillStock(PlayerbotAI* botAI, std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank, bool sameList = false)
 {
-    DemandStock const stock = ReadDemandStock(botAI);
+    DemandStock const stock = ReadDemandStock(botAI, sameList);
     AssignStock(stock.entries, stock.later, bags, bank);
 }
 
@@ -858,6 +866,24 @@ static bool HeldBeyondKeep(PlayerbotAI* botAI, uint32 entry, ItemUse::DemandVerd
     return held > kept;
 }
 
+// The carried keeps this submit read still are what a new read would give: nothing in a submit moves the bot's items or
+// its skills (PlannerSubmitKept.h), and every other value they were read from is the same. Demand and "should sell"
+// are asked where a new read asks them, so each is refreshed when it is due
+static bool CarriedHold(PlayerbotAI* botAI, Planner::SubmitKept::Carried const& kept, uint32 leaveOut)
+{
+    if (!kept.known || kept.leaveOut != leaveOut || kept.path != Planner::KeptPath(botAI) ||
+        kept.reference != AuctionReference::Current() || kept.index != AuctionIndex::Current() ||
+        kept.mail != botAI->bankMail.mail.units)
+        return false;
+    if (kept.demandMs)
+    {
+        ItemUse::DemandOf(botAI);
+        if (*kept.demandMs != ItemUse::DemandBuiltMs(botAI))
+            return false;
+    }
+    return !kept.pressed || *kept.pressed == botAI->GetAiObjectContext()->GetValue<bool>("should sell")->Get();
+}
+
 CarriedKeeps const& ReadCarriedKeeps(PlayerbotAI* botAI, std::uint32_t leaveOut)
 {
     Player* bot = botAI->GetBot();
@@ -866,9 +892,17 @@ CarriedKeeps const& ReadCarriedKeeps(PlayerbotAI* botAI, std::uint32_t leaveOut)
         return carried;
 
     GuildBankStore::Shrink(bot);  // every sale reads the marks after this
-    carried = CarriedKeeps();
     if (!BotKind::KeepsPossessions(bot))
+    {
+        carried = CarriedKeeps();
         return carried;
+    }
+    Planner::SubmitKept* const submit = botAI->planner.submit;
+    if (submit && CarriedHold(botAI, submit->carried, leaveOut))
+        return carried;
+    carried = CarriedKeeps();
+    uint32 const demandBefore = ItemUse::DemandBuiltMs(botAI);
+    std::optional<uint32> demandMs;  // when the demand the first consumable was judged by was built
 
     BankIn in;
     in.bot = BuildKeepBot(bot);
@@ -876,9 +910,10 @@ CarriedKeeps const& ReadCarriedKeeps(PlayerbotAI* botAI, std::uint32_t leaveOut)
     uint8 const level = in.bot.level;
     SkillPath::Path const* const path = Planner::KeptPath(botAI);
     std::shared_ptr<AuctionRules::Table const> const reference = AuctionReference::Current();
+    std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current();
     bool surplus = false;
     ForEachBagItem(bot,
-                   [&in, &reader, &surplus, leaveOut, botAI, bot, level, path, table = reference.get()](
+                   [&in, &reader, &surplus, &demandMs, leaveOut, botAI, bot, level, path, table = reference.get()](
                        Item const* item, uint8 bag, uint8 slot)
                    {
                        ItemTemplate const* proto = item->GetTemplate();
@@ -889,6 +924,8 @@ CarriedKeeps const& ReadCarriedKeeps(PlayerbotAI* botAI, std::uint32_t leaveOut)
                            if (!surplus)
                            {
                                ItemUse::DemandVerdict const verdict = ItemUse::DemandVerdictOf(botAI, proto->ItemId);
+                               if (!demandMs)
+                                   demandMs = ItemUse::DemandBuiltMs(botAI);
                                surplus = verdict == ItemUse::DemandVerdict::Surplus ||
                                          ((verdict == ItemUse::DemandVerdict::None ||
                                            verdict == ItemUse::DemandVerdict::Unusable ||
@@ -919,7 +956,8 @@ CarriedKeeps const& ReadCarriedKeeps(PlayerbotAI* botAI, std::uint32_t leaveOut)
                                in.bags.push_back(reader->Read(item, bag, slot));
                        });
         ReadBankConsumables(bot, *reader, bank);
-        FillStock(botAI, in.bags, bank);
+        // Demand's cache built in this call read these bags; with no consumable in the bank, demand over both is that
+        FillStock(botAI, in.bags, bank, bank.empty() && ItemUse::DemandBuiltMs(botAI) != demandBefore);
         // The lots below take the bank's stacks of the bags' stock entries alone (ReadBankStock)
         std::erase_if(bank,
                       [&in](BankItemIn const& banked)
@@ -937,6 +975,15 @@ CarriedKeeps const& ReadCarriedKeeps(PlayerbotAI* botAI, std::uint32_t leaveOut)
         JudgeStock(in.bags, bank, *reader);
     }
     carried = KeptInBags(in);
+    if (submit)
+        submit->carried = {true,
+                           leaveOut,
+                           path,
+                           reference,
+                           index,
+                           demandMs,
+                           reader ? reader->Pressed() : std::nullopt,
+                           botAI->bankMail.mail.units};
     return carried;
 }
 

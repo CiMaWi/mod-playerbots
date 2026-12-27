@@ -468,12 +468,11 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach, LootObject const* 
         if (!go)
             return true;
         // A node's skill comes with its lock requirement, which IsLootPossible sets (the stack's own check). The
-        // caller's object without a roll is what a new one would read in the same state, possible as it found (LG8)
-        bool const same = known && !known->Rolled();
-        LootObject loot = same ? *known : LootObject(bot, guid);
+        // caller's object is what a new one would read in the same state, possible as it found (LG8)
+        LootObject loot = known ? *known : LootObject(bot, guid);
         if (loot.IsEmpty())
             return true;
-        if (!same && !loot.IsLootPossible(bot, true))
+        if (!known && !loot.IsLootPossible(bot, true))
         {
             auto const [skill, required] = GatherLock(go);
             uint16 const held = skill ? bot->GetSkillValue(skill) : 0;

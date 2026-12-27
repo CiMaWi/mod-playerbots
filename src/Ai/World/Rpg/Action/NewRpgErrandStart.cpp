@@ -123,8 +123,11 @@ WantedRead WantedWorthOf(PlayerbotAI* botAI, Player* bot)
     std::shared_ptr<Planner::UpkeepIndex const> const upkeep =
         Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
     std::shared_ptr<AuctionIndex::Snapshot const> const market = AuctionIndex::Current();
+    std::optional<PerfMonitorScope> needsTimer(std::in_place,
+                                               NewRpgInternal::SubmitRow(botAI, "planner errand: wanted worth needs"));
     std::shared_ptr<UpkeepNeeds::VisitNeeds const> const needs =
         upkeep && market ? NewRpgInternal::ErrandNeeds(botAI, upkeep) : nullptr;
+    needsTimer.reset();
     if (!needs)
         return {};
     uint64 const spendable = AuctionRules::Spendable(bot->GetMoney(), UpkeepNeeds::MarketKept(needs->needs), 0);
@@ -153,14 +156,19 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     BankMail::RefreshMailKnowledge(bot, known.mail);
     BankMail::DueTotal const due = BankMail::DueAt(known.bank.kept, bot->GetLevel());
     // Read here, whatever sale was read before: the deposits and the bag stock's gain over a vendor (WA3b)
+    std::optional<PerfMonitorScope> part;  // logic cost LH25: the row of the part that runs now
+    part.emplace(NewRpgInternal::SubmitRow(botAI, "planner errand: carried keeps"));
     BankMail::CarriedKeeps const& keeps = BankMail::ReadCarriedKeeps(botAI);
+    part.reset();
     uint32 const carried = BankMail::DepositStacks(keeps.items, bot->GetLevel());
     snapshot.Orderliness = BotTraitMgr::instance().Trait(bot->GetGUID().GetCounter(), TraitRules::Trait::Orderliness);
     snapshot.MailWaiting = known.mail.waiting;
     snapshot.MailDefaultWorth = sPlayerbotAIConfig.BankMail.MailDefaultWorthCopper;
     snapshot.MailExpectedCopper = known.mail.expectedCopper;
     snapshot.OrderMail = Guilds::HasOrderMail(botAI);
+    part.emplace(NewRpgInternal::SubmitRow(botAI, "planner errand: wanted worth"));
     WantedRead const wanted = WantedWorthOf(botAI, bot);
+    part.reset();
     Guilds::LookForOrder(botAI, wanted.lines, wanted.spendable);
     // PW12: a visit that left worth unspent (mail for want of room, lots held back, wanted lines no lot satisfied)
     // leaves that worth out of the offers until the record changes
@@ -220,6 +228,7 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     if (!indexes || (!mail && !bank && !auction && !town && !townBank && !snapshot.GuildBankOpen))
         return;
 
+    part.emplace(NewRpgInternal::SubmitRow(botAI, "planner errand: town stops"));
     std::vector<WorldTravel::ServiceStop> extras;
     // NQ21: the cap counts only what the bot may use; a mailbox or a guild vault has no faction, only a zone
     auto const mailboxUsable = [&](Planner::Service const& spot)
@@ -398,12 +407,21 @@ WorldTravel::TripPlan PlanErrandTrip(PlayerbotAI* botAI, WorldTravel::TripReques
 }
 }  // namespace
 
+PerformanceData* NewRpgInternal::SubmitRow(PlayerbotAI* botAI, char const* name)
+{
+    return botAI->planner.submit ? sPerfMonitor.acquire(PERF_MON_TOTAL, name) : nullptr;
+}
+
 bool NewRpgInternal::TownRunSnapshot(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes,
                                      float reachYards, WorldTravel::ErrandSnapshot& snapshot)
 {
-    AddCraftLine(botAI, bot, indexes, reachYards, snapshot);
+    {
+        PerfMonitorScope const lineTimer(SubmitRow(botAI, "planner errand: craft line"));
+        AddCraftLine(botAI, bot, indexes, reachYards, snapshot);
+    }
     if (!snapshot.Craft.Line.LagPoints)
         return false;
+    PerfMonitorScope const bankTimer(SubmitRow(botAI, "planner errand: bank mail"));
     AddBankMail(botAI, bot, reachYards, snapshot, false);
     return true;
 }

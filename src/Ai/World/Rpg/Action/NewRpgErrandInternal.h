@@ -18,6 +18,7 @@
 class Creature;
 class Player;
 class PlayerbotAI;
+struct PerformanceData;
 
 namespace BankMail
 {
@@ -159,6 +160,9 @@ bool QueuedCraftFindsRoom(PlayerbotAI* botAI, BankMail::CraftOrder const& order)
 // nothing gives a cast of the next craft (RunCraftOf)
 void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
                   WorldTravel::ErrandSnapshot& snapshot);
+// Logic cost LH25: the PerfMonitor row of a part of the town run while the planner's submit reads it; null for the
+// errand start's own read, which runs the same code, and while the monitor is off
+PerformanceData* SubmitRow(PlayerbotAI* botAI, char const* name);
 // Economy EC42 (EC.12): the town run's part of the trip planner's view as the errand start builds it (AddCraftLine,
 // then the bank and mail part with the run's town), for the planner's errand option at a plan's fill (map thread).
 // The caller sets the rates and the slots. False, and nothing else added, while no line lags

@@ -469,6 +469,7 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
 bool NewRpgDoQuestAction::WorkBring(NewRpgInfo::DoQuest& data)
 {
     Planner::QuestOrderRun const& run = data.order;
+    bringOpen = data.broughtAt != 0;
     std::shared_ptr<Planner::QuestIndex const> const index = run.arrivedAt ? Planner::Quests() : nullptr;
     if (!index)
         return false;
@@ -515,7 +516,10 @@ bool NewRpgDoQuestAction::WorkBring(NewRpgInfo::DoQuest& data)
         if (alone && !acted(open))
             continue;
         Planner::AreaPoint const* const nearest = areaOf(open);
-        if (!nearest || Planner::BringsAtTarget(objective->bring.how) || !PickNeed(data, static_cast<uint32>(need)))
+        if (!nearest || Planner::BringsAtTarget(objective->bring.how))
+            continue;
+        bringOpen = true;
+        if (!PickNeed(data, static_cast<uint32>(need)))
             continue;
         // Another need's act is over once this one acts: its count is not compared with this one's
         uint32 const broughtByOther = data.broughtAt && !acted(open) ? data.broughtAt : 0;

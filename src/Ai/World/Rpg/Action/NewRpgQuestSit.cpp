@@ -11,17 +11,24 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <variant>
 
+#include "AiObjectContext.h"
+#include "Awareness.h"
 #include "BotTravel.h"
 #include "CheckMountStateAction.h"
 #include "MountRules.h"
+#include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
 #include "PlannerIndexViews.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "PullAsk.h"
 #include "QuestFieldExec.h"
+#include "QuestOrderWait.h"
 #include "Random.h"
 #include "RpgNavMeshSnap.h"
 #include "Timer.h"
@@ -75,6 +82,31 @@ void NewRpgInternal::SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 que
     float const spawnYards =
         Planner::QuestFieldExec::NearestSpawnYards(Planner::QuestFieldExec::ViewOf(nodes.get()), run, x, y);
     Trace(bot, "sit", "wait", yards, questId, {{"spawn_yd", spawnYards}, {"x", x}, {"y", y}});
+}
+
+bool NewRpgHelpers::StoodInOrderWait(PlayerbotAI* botAI)
+{
+    auto const* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    return doing && doing->order.wait.sitting && botAI->GetBot()->IsStandState();
+}
+
+uint32 NewRpgHelpers::OrderWaitMs(PlayerbotAI* botAI, uint32 now)
+{
+    namespace Exec = Planner::QuestFieldExec;
+    auto const* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    // A pull that stands has looks of its own pace; a real player's bot answers at the poll's
+    if (!doing || botAI->HasGameClientMaster() || Steering::StandsForPull(botAI) || StoodInOrderWait(botAI))
+        return 0;
+    Exec::WaitStamps stamps{.lastScan = doing->lastScan, .relookAt = doing->relookAt};
+    if (doing->relookAt)
+        stamps.flightMs = Awareness::ReadAfterFlight(botAI).flightLeftMs;
+    if (std::optional<std::int64_t> const left = Awareness::WaitSecondsLeft(botAI))
+        stamps.asideMs = Exec::AsideLeftMs(*left);
+    stamps.giverMs = Planner::GiverDueMs(botAI);
+    Exec::WaitDues const dues = Exec::DuesOf(doing->order, stamps, now);
+    if (Exec::AsksGiverAnew(dues))
+        botAI->GetAiObjectContext()->GetValue<ObjectGuid>("new rpg quest giver")->Reset();
+    return Exec::NextDueMs(dues);
 }
 
 // Planner PN44 (PN.50): the wait's next place (QuestFieldExec::DrawPlace) put on the mesh round its spawn; a place the
