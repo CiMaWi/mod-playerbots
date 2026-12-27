@@ -436,7 +436,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
 
     // An action that goes on from walk to walk gives the next order a moment before the walk's end, so it does not stop
     uint32 const leadMs = lessDelay ? botAI->GetReactDelay() : 0;
-    bool generatePath = !bot->IsFlying() && !bot->isSwimming();
+    bool generatePath = !bot->IsFlying();
     bool disableMoveSplinePath =
         sPlayerbotAIConfig.DisableMoveSplinePath >= 2 ||
         (sPlayerbotAIConfig.DisableMoveSplinePath == 1 && bot->InBattleground());
@@ -896,13 +896,11 @@ void MovementAction::UpdateMovementState()
         const auto liquidState = bot->GetLiquidData().Status;
         const float gZ = bot->GetMapWaterOrGroundLevel(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
         const bool onGroundZ = bot->GetPositionZ() < gZ + 1.f;
-        const bool wantsSwim = liquidState == LIQUID_MAP_IN_WATER || liquidState == LIQUID_MAP_UNDER_WATER;
         const bool wantsFly = bot->HasIncreaseMountedFlightSpeedAura() || bot->HasFlyAura();
         const bool canWaterWalk = bot->HasWaterWalkAura();
         const bool isMasterFlying = master ? master->HasUnitMovementFlag(MOVEMENTFLAG_FLYING) : true;
         const bool isMasterSwimming = master ? master->HasUnitMovementFlag(MOVEMENTFLAG_SWIMMING) : true;
         const bool isFlying = bot->HasUnitMovementFlag(MOVEMENTFLAG_FLYING);
-        const bool isSwimming = bot->HasUnitMovementFlag(MOVEMENTFLAG_SWIMMING);
         const bool isWaterWalking = bot->HasUnitMovementFlag(MOVEMENTFLAG_WATERWALKING);
         const bool hasGravityDisabled = bot->HasUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
         // A follower flies when its leader does; a fly aura without a mount (an encounter's) lifts the bot where it is
@@ -911,33 +909,25 @@ void MovementAction::UpdateMovementState()
             TravelLegs::FlyFlagOf(isFlying, airLine, !bot->movespline->Finalized(), bot->GetPositionZ(), gZ);
         bool movementFlagsUpdated = false;
 
-        // handle water (fragile logic do not alter without testing every detail, animation and transition)
+        // handle water walking (fragile logic do not alter without testing every detail, animation and transition);
+        // the server keeps the swimming state
         if (liquidState != LIQUID_MAP_NO_WATER && !isFlying)
         {
             if (canWaterWalk && !isMasterSwimming && !isWaterWalking)
             {
-                bot->SetSwim(false);
                 bot->AddUnitMovementFlag(MOVEMENTFLAG_WATERWALKING);
                 movementFlagsUpdated = true;
             }
             else if ((!canWaterWalk || isMasterSwimming) && isWaterWalking)
             {
                 bot->RemoveUnitMovementFlag(MOVEMENTFLAG_WATERWALKING);
-                if (wantsSwim)
-                    bot->SetSwim(true);
-                movementFlagsUpdated = true;
-            }
-            else if (!wantsSwim && isSwimming)
-            {
-                bot->SetSwim(false);
                 movementFlagsUpdated = true;
             }
         }
 
-        // reset when not around water while swimming or water walking
-        if (liquidState == LIQUID_MAP_NO_WATER && (isSwimming || isWaterWalking))
+        // reset when not around water while water walking
+        if (liquidState == LIQUID_MAP_NO_WATER && isWaterWalking)
         {
-            bot->SetSwim(false);
             bot->RemoveUnitMovementFlag(MOVEMENTFLAG_WATERWALKING);
             movementFlagsUpdated = true;
         }
@@ -1596,15 +1586,15 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
 bool MovementAction::FightLayerOrders() const
 {
     return botAI->steering && botAI->steering->fightArmed && !bot->GetVehicle() && !bot->GetTransport() &&
-           !bot->IsInFlight() && !bot->IsInWater();
+           !bot->IsInFlight() && !Steering::UnderSurface(bot);
 }
 
 std::optional<bool> MovementAction::GrantFightRow(Steering::FightRow row, std::uint64_t anchorId)
 {
     granted = false;
-    // Steering's cannot-order facts: on a vehicle or a transport, in flight or in water the layer orders nothing
-    if (!IsMovingAllowed() || bot->GetVehicle() || bot->GetTransport() || bot->IsInFlight() || bot->IsInWater() ||
-        !Steering::FightAllow(botAI, row, true, anchorId))
+    // Steering's cannot-order facts: on a vehicle or a transport, in flight or under water the layer orders nothing
+    if (!IsMovingAllowed() || bot->GetVehicle() || bot->GetTransport() || bot->IsInFlight() ||
+        Steering::UnderSurface(bot) || !Steering::FightAllow(botAI, row, true, anchorId))
         return std::nullopt;
     switch (Steering::FightMover(botAI, row))
     {

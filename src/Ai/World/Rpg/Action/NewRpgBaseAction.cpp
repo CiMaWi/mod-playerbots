@@ -341,14 +341,12 @@ WorldTravel::StuckCause NewRpgBaseAction::ClassifyGiveUp(WorldPosition const& de
     WorldTravel::StuckInput input;
     input.OtherMap = dest.GetMapId() != bot->GetMapId();
     input.OnTransport = bot->GetTransport() != nullptr || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT);
-    input.FallingOrSwimming =
-        bot->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR) || bot->IsInWater();
+    input.Falling = bot->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR);
     input.NearDoorOrElevator =
         bot->FindNearestGameObjectOfType(GAMEOBJECT_TYPE_DOOR, WorldTravel::STUCK_DOOR_YARDS) ||
         bot->FindNearestGameObjectOfType(GAMEOBJECT_TYPE_TRANSPORT, WorldTravel::STUCK_DOOR_YARDS);
-    input.StartOffMesh = !input.OtherMap && !input.OnTransport && !input.FallingOrSwimming && BotOffMesh();
-    if (!input.OtherMap && !input.OnTransport && !input.FallingOrSwimming && !input.StartOffMesh &&
-        !input.NearDoorOrElevator)
+    input.StartOffMesh = !input.OtherMap && !input.OnTransport && !input.Falling && BotOffMesh();
+    if (!input.OtherMap && !input.OnTransport && !input.Falling && !input.StartOffMesh && !input.NearDoorOrElevator)
     {
         // The approach's bound (pathing PA158): only why the bot gave up is asked, so a way too dear for it reads as
         // no path (its TOO_LONG answer carries PATHFIND_NOPATH)

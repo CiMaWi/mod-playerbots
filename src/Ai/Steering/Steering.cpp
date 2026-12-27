@@ -3035,7 +3035,7 @@ bool Flees(PlayerbotAI* botAI, Store const& store) { return Awareness::Fleeing(b
 // FP4: the layer orders nothing here
 bool CannotOrder(Player* bot)
 {
-    return bot->GetVehicle() || bot->GetTransport() || bot->IsInFlight() || bot->IsInWater();
+    return bot->GetVehicle() || bot->GetTransport() || bot->IsInFlight() || UnderSurface(bot);
 }
 
 // FP5's FightHold, read from the spell itself: the bot's own spell prepares with a cast time that a move breaks, or a
@@ -6318,6 +6318,9 @@ SteeringRules::Report const* Read(PlayerbotAI const* botAI)
 }
 
 bool Active(PlayerbotAI const* botAI) { return botAI->steering && SteeringRules::Active(botAI->steering->list); }
+
+// Unit::IsUnderWater answers yes under lava and slime too; only water and ocean set a player's IsInWater
+bool UnderSurface(Player const* bot) { return bot->IsInWater() && bot->IsUnderWater(); }
 
 std::string Sources(PlayerbotAI const* botAI)
 {

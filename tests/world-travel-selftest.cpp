@@ -129,8 +129,8 @@ void CheckStuck()
     Check(classify(door) == StuckCause::DoorOrElevator, "door before path");
 
     StuckInput fell = door;
-    fell.FallingOrSwimming = true;
-    Check(classify(fell) == StuckCause::FellOrSwimming, "falling or water before door");
+    fell.Falling = true;
+    Check(classify(fell) == StuckCause::FellOrSwimming, "falling before door");
 
     StuckInput transport = fell;
     transport.OnTransport = true;
@@ -142,16 +142,16 @@ void CheckStuck()
 
     Check(classify(StuckInput{}) == StuckCause::Other, "no path asked: other");
 
-    // The bot's own spot off the mesh (WT10e-2): before doors and the path result, after transport and water
+    // The bot's own spot off the mesh (WT10e-2): before doors and the path result, after transport and falling
     StuckInput botOff = door;
     botOff.StartOffMesh = true;
     Check(classify(botOff) == StuckCause::OffMesh, "bot off the mesh before door and path");
     StuckInput offNoPathAsked;
     offNoPathAsked.StartOffMesh = true;
     Check(classify(offNoPathAsked) == StuckCause::OffMesh, "bot off the mesh needs no path");
-    StuckInput offInWater = botOff;
-    offInWater.FallingOrSwimming = true;
-    Check(classify(offInWater) == StuckCause::FellOrSwimming, "falling or water before off the mesh");
+    StuckInput offFalling = botOff;
+    offFalling.Falling = true;
+    Check(classify(offFalling) == StuckCause::FellOrSwimming, "falling before off the mesh");
     StuckInput offOtherMap = botOff;
     offOtherMap.OtherMap = true;
     Check(classify(offOtherMap) == StuckCause::Other, "another map before off the mesh");
