@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 // The errands' plain types, light enough for a bot's state to hold; the rules over them are ErrandRules.h's
@@ -51,14 +52,16 @@ struct ErrandPlace
     float Z = 0.0f;
 };
 
-// What the trip is ordered to hold. Its vendor, trainer or runeforge is never refused by worth
+// What the trip is ordered to hold. Its vendor, trainer or runeforge is never refused by worth; the vendor is by its
+// road, and the next one that serves takes its place
 struct TripOrder
 {
-    uint32_t Vendor = 0;       // creature entry
-    uint32_t Trainer = 0;      // the class trainer's creature entry
-    ErrandPlace TrainerPlace;  // its spawn, on any map
-    uint32_t Forge = 0;        // the runeforge's object entry
-    ErrandPlace ForgePlace;    // its spawn, on any map
+    std::vector<uint32_t> Vendors;         // creature entries, each of which serves
+    std::optional<ErrandKind> VendorNeed;  // Sell or Repair: any vendor that can, the one the trip has anyway first
+    uint32_t Trainer = 0;                  // the class trainer's creature entry
+    ErrandPlace TrainerPlace;              // its spawn, on any map
+    uint32_t Forge = 0;                    // the runeforge's object entry
+    ErrandPlace ForgePlace;                // its spawn, on any map
 };
 
 // The visits of a trip's stop, in the order the bot makes them. A vendor visit answers several needs, each a task of

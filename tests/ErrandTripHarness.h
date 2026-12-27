@@ -22,6 +22,7 @@
 #include "ErrandHarness.h"
 #include "ErrandTrip.h"
 #include "ErrandTripCompare.h"
+#include "GoalTrip.h"
 
 // PlanErrands (ErrandTrip.h) held to the trip the errand start assembled itself, written out below as it stood (one
 // function with the game's reads replaced by the figures), on random worlds: the same stops at the same places with the
@@ -413,10 +414,17 @@ inline World RandomWorld(Rng& rng)
     figures.NoAuction = rng.Chance(10);
 
     TripOrder& order = world.Order;
-    switch (rng.Below(6))
+    switch (rng.Below(9))
     {
         case 0:
-            SpawnPlace(rng, index, 1000, 1000 + VENDORS, order.Vendor);
+            for (uint32_t i = 1 + rng.Below(3); i > 0; --i)
+                SpawnPlace(rng, index, 1000, 1000 + VENDORS, order.Vendors.emplace_back());
+            break;
+        case 3:
+            order.VendorNeed = ErrandKind::Sell;
+            break;
+        case 4:
+            order.VendorNeed = ErrandKind::Repair;
             break;
         case 1:
             order.TrainerPlace = SpawnPlace(rng, index, 2000, 2002, order.Trainer);
@@ -871,24 +879,66 @@ struct OldStart
             if (!Refused(order.ForgePlace))
                 spot = PlannedStop{order.ForgePlace, {{.Step = ErrandStep::Rune, .Kind = ErrandKind::Craft}}};
         }
-        else if (order.Vendor)
+        VendorsByRoad roads([&](ErrandPlace const& to) { return RoadSeconds(Of, to); }, snapshot.Stops, offers);
+        bool const vendorOrder = order.VendorNeed || !order.Vendors.empty();
+        if (vendorOrder)
             for (Planner::Nearby const& found :
                  Indexes.NearestAll(Planner::ServiceKind::Vendor, Here.MapId, Here.X, Here.Y, Here.Z))
             {
                 Planner::Service const& vendor = Indexes.services[found.index];
                 ErrandPlace const at{vendor.mapId, vendor.x, vendor.y, vendor.z};
-                if (vendor.entry != order.Vendor || Refused(at) || !Usable(vendor))
+                bool const serves =
+                    order.VendorNeed == ErrandKind::Sell ||
+                    (order.VendorNeed == ErrandKind::Repair && (vendor.npcFlags & Planner::NpcFlag::REPAIR)) ||
+                    std::count(order.Vendors.begin(), order.Vendors.end(), vendor.entry);
+                bool const safe =
+                    !F.Sick || std::any_of(F.SafePlaces.begin(), F.SafePlaces.end(),
+                                           [&](ErrandPlace const& place) { return SamePlace(place, at); });
+                if (!serves || Refused(at) || !Usable(vendor) || !safe || found.distance > F.Places.ReachYards() ||
+                    !roads.Fits(vendor.entry, at))
                     continue;
-                spot = PlannedStop{at, {{.Step = ErrandStep::Vendor, .Kind = ErrandKind::Sell, .Entry = vendor.entry}}};
+                spot = PlannedStop{at,
+                                   {{.Step = ErrandStep::Vendor,
+                                     .Kind = order.VendorNeed.value_or(ErrandKind::Sell),
+                                     .Entry = vendor.entry}}};
                 break;
             }
         if (spot)
         {
-            request.OrderedEntry = order.Trainer ? order.Trainer : order.Forge ? order.Forge : order.Vendor;
+            request.OrderedEntry = order.Trainer ? order.Trainer : order.Forge ? order.Forge : spot->tasks[0].Entry;
             request.OrderedPlace = spot->Place;
+            if (order.VendorNeed)
+                roads.Bind(*order.VendorNeed, spot->tasks[0].Entry);
         }
-        trip.Plan = PlanTripByRoute(
-            request, snapshot.Stops, offers, [&](ErrandPlace const& to) { return RoadSeconds(Of, to); }, trip.Dropped);
+        trip.Plan = roads.Plan(request);
+        if (order.VendorNeed && spot)
+        {
+            // A vendor the trip goes to for another reason takes the need of one it goes to for nothing else
+            TripStop const* own = nullptr;
+            bool nearest = false;
+            uint32_t const service = *order.VendorNeed == ErrandKind::Repair ? SERVICE_REPAIR : SERVICE_VENDOR;
+            for (TripStop const& stop : trip.Plan.Stops)
+            {
+                std::size_t others = stop.OnRoute;
+                for (ErrandOffer const& errand : stop.Errands)
+                    others += errand.Kind != *order.VendorNeed;
+                if (!others)
+                    continue;
+                nearest = nearest || Yards(stop.Place, spot->Place) <= STOP_JOIN_YARDS;
+                if (!own && stop.Id && (stop.Services & SERVICE_VENDOR) && (stop.Services & service))
+                    own = &stop;
+            }
+            if (own && !nearest && roads.Fits(own->Id, own->Place))
+            {
+                spot = PlannedStop{own->Place,
+                                   {{.Step = ErrandStep::Vendor, .Kind = *order.VendorNeed, .Entry = own->Id}}};
+                request.OrderedEntry = own->Id;
+                request.OrderedPlace = own->Place;
+                roads.Bind(*order.VendorNeed, own->Id);
+                trip.Plan = roads.Plan(request);
+            }
+        }
+        trip.Dropped = roads.Dropped();
         std::vector<PlannedStop>& stops = trip.Stops;
         for (TripStop const& tripStop : trip.Plan.Stops)
         {
@@ -918,14 +968,14 @@ struct OldStart
         TripOrder const& order = Of.Order;
         if (order.Trainer)
             return PutOrderedTrainerFirst(stops, order.Trainer, spot ? &*spot : nullptr, lead);
-        if (!order.Vendor)
+        if (order.Forge || !spot)
             return false;
         auto const first = stops.begin() + static_cast<std::ptrdiff_t>(std::min(lead, stops.size()));
         auto const named = std::find_if(stops.begin(), stops.end(),
-                                        [&order](PlannedStop const& stop)
+                                        [&spot](PlannedStop const& stop)
                                         {
                                             ErrandTask const* const vendor = FindTask(stop.tasks, ErrandStep::Vendor);
-                                            return vendor && vendor->Entry == order.Vendor;
+                                            return vendor && vendor->Entry == spot->tasks[0].Entry;
                                         });
         if (named != stops.end())
         {
@@ -933,8 +983,6 @@ struct OldStart
                 std::rotate(first, named, named + 1);
             return false;
         }
-        if (!spot)
-            return false;
         stops.insert(first, *spot);
         return true;
     }
@@ -1035,6 +1083,8 @@ struct TripCounts
     uint32_t NoStop = 0;
     uint32_t NotWorth = 0;
     uint32_t AtRefused = 0;
+    uint32_t Offered = 0;  // a goal's purpose the trip serves
+    uint32_t NotOffered = 0;
 };
 
 inline std::string Differs(OldTrip const& old, PlannedErrands const& trip)
@@ -1092,6 +1142,134 @@ inline std::string GoalTripDiffers(World const& world, Rng& rng)
     return CompareTrips(&planned, started).empty() ? std::string() : "goal trip: the comparison sees a difference";
 }
 
+// CN.88: a vendor the trip visits stands within the limit by road, or within a stop's join distance of one that does
+inline std::string BeyondRoad(World const& world, PlannedErrands const& trip)
+{
+    for (PlannedStop const& stop : trip.Stops)
+    {
+        ErrandTask const* const vendor = FindTask(stop.tasks, ErrandStep::Vendor);
+        if (!vendor)
+            continue;
+        bool reached = false;
+        for (Planner::Service const& service : world.Figures.Places.Index->services)
+        {
+            float const seconds = RoadSeconds(world, PlaceOf(service));
+            reached = reached || (Yards(PlaceOf(service), stop.Place) <= STOP_JOIN_YARDS && seconds >= 0.0f &&
+                                  seconds <= ERRAND_MAX_WALK_MINUTES * 60.0f);
+        }
+        if (!reached)
+            return "vendor " + std::to_string(vendor->Entry) + " is beyond the limit by road";
+    }
+    return {};
+}
+
+// A need has one vendor: the trip meets it at the stop the offer names, not at another beside it
+inline std::string MetElsewhere(World const& world, PlannedErrands const& trip)
+{
+    if (!world.Order.VendorNeed || !trip.Request.OrderedEntry)
+        return {};
+    for (TripStop const& stop : trip.Plan.Stops)
+        for (ErrandOffer const& errand : stop.Errands)
+            if (errand.Kind == *world.Order.VendorNeed && stop.Id != trip.Request.OrderedEntry)
+                return "vendor " + std::to_string(stop.Id) + " meets the need of " +
+                       std::to_string(trip.Request.OrderedEntry);
+    return {};
+}
+
+// CN.90, CN.97: the tour's price against its legs summed here, a journey for those of the ordered trainer or forge
+inline std::string Mispriced(World const& world, PlannedErrands const& trip)
+{
+    constexpr float JOURNEY = 25.0f;
+    TripOrder const& order = world.Order;
+    double minutes = 0.0;
+    ErrandPlace const* from = &world.Figures.Places.Here;
+    for (PlannedStop const& stop : trip.Stops)
+    {
+        bool journey = false;
+        for (ErrandPlace const* end : {from, &stop.Place})
+            journey = journey || (order.Trainer && SamePlace(*end, order.TrainerPlace)) ||
+                      (order.Forge && SamePlace(*end, order.ForgePlace));
+        double walk = Yards(*from, stop.Place) / world.Figures.Places.RunSpeed / 60.0;
+        if (journey && (!std::isfinite(walk) || walk < JOURNEY))
+            walk = JOURNEY;
+        minutes += walk + 1.0;
+        from = &stop.Place;
+    }
+    float const priced = TripMinutes(trip, world.Figures.Places.RunSpeed, order, JOURNEY);
+    if (trip.NoTrip || std::abs(priced - minutes) <= 0.001 * (1.0 + minutes) ||
+        (!std::isfinite(minutes) && !std::isfinite(priced)))
+        return {};
+    return "the tour takes " + std::to_string(minutes) + " min and is priced " + std::to_string(priced);
+}
+
+// CN.87, CN.88: what the planner's option takes from the trip. One that is offered serves its purpose at a stop the
+// trip makes; a sale or repair without one had no vendor by road
+inline std::string Misoffered(World const& world, PlannedErrands const& trip, uint32_t& offered, uint32_t& refused)
+{
+    using Planner::Goals::ErrandPurpose;
+    TripFigures const& figures = world.Figures;
+    Planner::Goals::Goal goal;
+    goal.kind = Planner::Goals::GoalKind::Errand;
+    goal.minutes = 26.0f;
+    if (world.Order.VendorNeed)
+        goal.SetErrand(*world.Order.VendorNeed == ErrandKind::Sell ? ErrandPurpose::BagsFull : ErrandPurpose::Repair);
+    else if (!world.Order.Vendors.empty())
+    {
+        goal.kind = Planner::Goals::GoalKind::BuyBag;
+        goal.SetErrand(ErrandPurpose::Bag);
+        goal.bagSellers = world.Order.Vendors;
+    }
+    else if (world.Order.Trainer || world.Order.Forge)
+    {
+        goal.SetErrand(world.Order.Trainer ? ErrandPurpose::Training : ErrandPurpose::Rune);
+        goal.trainerEntry = world.Order.Trainer ? world.Order.Trainer : world.Order.Forge;
+        ErrandPlace const& at = world.Order.Trainer ? world.Order.TrainerPlace : world.Order.ForgePlace;
+        goal.place = {at.MapId, at.X, at.Y, at.Z};
+    }
+    else
+        goal.SetErrand(ErrandPurpose::StrengthGear);
+    Planner::Goals::TripOffer const offer = Planner::Goals::OfferOf(goal, trip, figures.Places.RunSpeed);
+    if (!offer.refused)
+    {
+        ++offered;
+        ErrandPlace const at{offer.place.map, offer.place.x, offer.place.y, offer.place.z};
+        auto const stop = std::find_if(offer.trip->Stops.begin(), offer.trip->Stops.end(),
+                                       [&at](PlannedStop const& made) { return SamePlace(made.Place, at); });
+        if (stop == offer.trip->Stops.end() || offer.trip->Minutes != offer.minutes || offer.trip->NoTrip)
+            return "an offer without its stop or its price";
+        auto const has = [&](auto const& test) { return std::any_of(stop->tasks.begin(), stop->tasks.end(), test); };
+        bool const serves =
+            world.Order.Trainer ? has([&](ErrandTask const& task) { return task.Entry == world.Order.Trainer; })
+            : world.Order.Forge ? has([](ErrandTask const& task) { return task.Step == ErrandStep::Rune; })
+            : Planner::Goals::VendorErrand(goal.errand)
+                ? has([&offer](ErrandTask const& task)
+                      { return task.Step == ErrandStep::Vendor && task.Entry == offer.vendor; })
+                : has([](ErrandTask const& task) { return task.Step == ErrandStep::Auction; });
+        return serves ? std::string() : "an offer whose stop does not serve it";
+    }
+    ++refused;
+    if (offer.trip || !world.Order.VendorNeed || trip.Unplanned)
+        return offer.trip ? "a refused offer with a trip" : "";
+    // Refused: no vendor in reach serves, but beside one without a road, or past the searches
+    std::vector<ErrandPlace> fits;
+    std::vector<ErrandPlace> unfit;
+    for (TripVendors::Vendor const& vendor : VendorsOf(figures, 0, 0).Known)
+    {
+        ErrandPlace const at = PlaceOf(*vendor.Spawn);
+        if (!vendor.InReach || (*world.Order.VendorNeed == ErrandKind::Repair && !vendor.Repairs) ||
+            PlaceRefused(figures, at) || (figures.Sick && !SickMayGo(figures, at)))
+            continue;
+        float const seconds = RoadSeconds(world, at);
+        (seconds >= 0.0f && seconds <= ERRAND_MAX_WALK_MINUTES * 60.0f ? fits : unfit).push_back(at);
+    }
+    for (ErrandPlace const& at : fits)
+        if (unfit.size() < VENDOR_ROUTE_SEARCHES &&
+            std::none_of(unfit.begin(), unfit.end(),
+                         [&at](ErrandPlace const& other) { return Yards(at, other) <= STOP_JOIN_YARDS; }))
+            return std::string("a vendor in reach by road, and no offer: ") + offer.refused;
+    return {};
+}
+
 // The first world where the two differ; empty: none
 inline std::string TripSearch(uint64_t seed, uint32_t worlds, TripCounts* counts)
 {
@@ -1103,12 +1281,24 @@ inline std::string TripSearch(uint64_t seed, uint32_t worlds, TripCounts* counts
         PlannedErrands const trip =
             PlanErrands(world.Figures, world.Order, [&world](ErrandPlace const& to) { return RoadSeconds(world, to); });
         std::string const wrong = Differs(old, trip);
-        std::string const goal = wrong.empty() ? GoalTripDiffers(world, rng) : std::string();
+        std::string goal = wrong.empty() ? GoalTripDiffers(world, rng) : std::string();
+        if (goal.empty())
+            goal = BeyondRoad(world, trip);
+        if (goal.empty())
+            goal = Mispriced(world, trip);
+        if (goal.empty())
+            goal = MetElsewhere(world, trip);
+        uint32_t offered = 0;
+        uint32_t refused = 0;
+        if (goal.empty())
+            goal = Misoffered(world, trip, offered, refused);
         if (!wrong.empty() || !goal.empty())
             return "seed " + std::to_string(seed) + " world " + std::to_string(i) + ": " +
                    (wrong + goal).substr(0, 600);
         if (!counts)
             continue;
+        counts->Offered += offered;
+        counts->NotOffered += refused;
         std::string const skip = old.Skip;
         counts->NoVendor += skip == "no_vendor";
         counts->NoStop += skip == "no_stop";
@@ -1136,15 +1326,19 @@ inline std::string TripSearch(uint64_t seed, uint32_t worlds, TripCounts* counts
 }
 }  // namespace TripWorld
 
-constexpr char const* TRIP_MUTANTS[] = {"a need's vendor past the cap is left out",
-                                        "a vendor without a road is kept",
-                                        "the ordered stop is not first",
-                                        "a stop at a refused place is kept",
-                                        "a sick bot's stop outside its safe area",
-                                        "no runeforge beside a stop",
-                                        "a goal's trip without the bot's road",
-                                        "a goal's strength trip without its claim",
-                                        "a goal's trip priced to the work before its plan"};
+constexpr char const* TRIP_MUTANTS[] = {
+    "a need's vendor past the cap is left out",
+    "a vendor without a road is kept",
+    "the ordered stop is not first",
+    "a stop at a refused place is kept",
+    "a sick bot's stop outside its safe area",
+    "no runeforge beside a stop",
+    "a goal's trip without the bot's road",
+    "a goal's strength trip without its claim",
+    "a goal's trip priced to the work before its plan",
+    "a tour priced to its first stop",
+    "a need left where the plan puts it",
+};
 static_assert(std::size(TRIP_MUTANTS) + 1 == static_cast<std::size_t>(TripMutant::Count), "a name for each wrong rule");
 
 // Each kind of difference the start can log, and none between a trip and itself
@@ -1223,12 +1417,13 @@ inline std::vector<Check> TripChecks(uint64_t seed)
         every = every && seen.Kinds[static_cast<std::size_t>(kind)];
     Add(checks, "trip: the worlds held every way a trip ends",
         every && seen.Dropped && seen.Refused && seen.Ordered && seen.Sick && seen.Runes && seen.NoVendor &&
-            seen.NoStop && seen.NotWorth && seen.AtRefused,
+            seen.NoStop && seen.NotWorth && seen.AtRefused && seen.Offered && seen.NotOffered,
         "dropped " + std::to_string(seen.Dropped) + ", refused places " + std::to_string(seen.Refused) + ", ordered " +
             std::to_string(seen.Ordered) + ", sick " + std::to_string(seen.Sick) + ", runes " +
             std::to_string(seen.Runes) + ", past the cap " + std::to_string(seen.PastCap) + ", no_vendor " +
             std::to_string(seen.NoVendor) + ", no_stop " + std::to_string(seen.NoStop) + ", not_worth " +
-            std::to_string(seen.NotWorth) + ", place_refused " + std::to_string(seen.AtRefused) + ";" + kinds);
+            std::to_string(seen.NotWorth) + ", place_refused " + std::to_string(seen.AtRefused) + ", offered " +
+            std::to_string(seen.Offered) + ", not offered " + std::to_string(seen.NotOffered) + ";" + kinds);
 #ifdef ERRAND_TASK_MUTANTS
     for (std::size_t m = 0; m < std::size(TRIP_MUTANTS); ++m)
     {

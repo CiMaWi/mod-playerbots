@@ -35,6 +35,7 @@
 #include "GatherLive.h"
 #include "GoalModel.h"
 #include "GoalRoute.h"
+#include "GoalTrip.h"
 #include "Log.h"
 #include "NeedGoalBridge.h"
 #include "NewRpgHelpers.h"
@@ -1047,17 +1048,16 @@ std::vector<uint32> ClassTrainerTaught(UpkeepIndex const& upkeep, uint8 cls)
 
 namespace
 {
-// The errand trips of a job's goals, on its worker. The references are the job's own and outlive its plan. A fault
-// costs the goal its trip, not the bot its plan
+// The errand trips of a job's options, on its worker. The references are the job's own and outlive its plan. A fault
+// costs the bot that option, not its plan; without figures no errand is offered
 Goals::TripBuild GoalTrips(std::shared_ptr<WorldTravel::TripFigures const> const& read, Snapshot const& snapshot,
                            RouteCostInputs const& route)
 {
-    if (!read)
-        return {};
-    return
-        [&snapshot, &route, read, roads = std::make_shared<WorldTravel::VendorRoads>()](
-            Goals::Goal const& goal, Goals::RoutePlan const& plan) -> std::shared_ptr<WorldTravel::PlannedErrands const>
+    return [&snapshot, &route, read, roads = std::make_shared<WorldTravel::VendorRoads>()](
+               Goals::Goal const& goal, Goals::RoutePlan const& plan) -> Goals::TripOffer
     {
+        if (!read)
+            return {.refused = "no_figures"};
         PerfMonitorScope const timer(sPerfMonitor.acquire(PERF_MON_TOTAL, "planner goals trip"));
         try
         {
@@ -1073,15 +1073,15 @@ Goals::TripBuild GoalTrips(std::shared_ptr<WorldTravel::TripFigures const> const
             }
             auto const figures =
                 std::make_shared<WorldTravel::TripFigures const>(WorldTravel::GoalTripFigures(*read, parts));
-            auto const trip = std::make_shared<WorldTravel::PlannedErrands>(
-                WorldTravel::PlanErrandTrip(*figures, Goals::TripOrderOf(goal), route, roads.get()));
-            trip->Read = figures;
-            return trip;
+            WorldTravel::PlannedErrands trip =
+                WorldTravel::PlanErrandTrip(*figures, Goals::TripOrderOf(goal), route, roads.get());
+            trip.Read = figures;
+            return Goals::OfferOf(goal, std::move(trip), figures->Places.RunSpeed);
         }
         catch (...)
         {
             PerfMonitorScope const failed(sPerfMonitor.acquire(PERF_MON_TOTAL, "planner goals trip failed"));
-            return nullptr;
+            return {.refused = "trip_failed"};
         }
     };
 }

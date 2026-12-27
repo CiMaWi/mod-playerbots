@@ -225,7 +225,7 @@ bool StartService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Q
         errand.trip.TrainerPlace = {service.mapId, service.x, service.y, service.z};
     }
     else
-        errand.trip.Vendor = service.serviceEntry;
+        errand.trip.Vendors = {service.serviceEntry};
     GoalApply::BeginServiceFacts(goals);
     if (NewRpgInternal::StartErrand(botAI, errand))
     {
@@ -707,11 +707,6 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 order.ofGoal = true;
                 order.planned = goal.trip;
                 order.strengthGear = goal.errand == Goals::ErrandPurpose::StrengthGear;  // strength SG7: the buy trip
-                if (goal.kind == Goals::GoalKind::BuyBag)  // the nearest that sells it now
-                {
-                    std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr;
-                    order.trip.Vendor = indexes ? NewRpgInternal::BagVendorOf(botAI, *indexes, goal.target) : 0;
-                }
             }
             return NewRpgInternal::StartErrand(botAI, order);
         }

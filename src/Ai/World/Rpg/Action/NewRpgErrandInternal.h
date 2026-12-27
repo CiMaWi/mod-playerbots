@@ -54,7 +54,7 @@ struct NeedList;
 namespace NewRpgInternal
 {
 // What the errand entry is asked (planning 3.19): an order of the planner, the bridge or a test command. It is never
-// refused by worth (3.19 (7)): its vendor, when it names one, is on the trip (WorldTravel::PutOrderedStop)
+// refused by worth (3.19 (7)): its vendor, when it names one the road reaches, is on the trip (PutOrderedStop)
 struct ErrandOrder
 {
     WorldTravel::TripOrder trip{};  // the vendor, trainer or runeforge the trip is built around
@@ -97,9 +97,6 @@ bool StartBind(PlayerbotAI* botAI, BindOrder const& order);
 // did not take is logged with its result, the bind before and after and the innkeeper (WT63d-b); one out of the
 // innkeeper's sight names him in `outOfSight`, whom the bot then walks up to (WT63e-b)
 bool BindAtInn(PlayerbotAI* botAI, char const*& why, ObjectGuid& outOfSight);
-// The bag vendor nearest the bot on its map that trades with it, is not refused and sells the bag (the index, the
-// vendor lists in memory); 0 = none
-uint32 BagVendorOf(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes, uint32 item);
 // NQ20: the record of failed attempts refuses the spawn's place (in memory; the bot's map thread)
 bool SpawnRefused(PlayerbotAI* botAI, Planner::Service const& spawn);
 // The general slots a vendor visit's sale would free (SellAction::ReadSale, which the destroy rule reads too); gear

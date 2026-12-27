@@ -241,14 +241,16 @@ inline void VendorRoute(std::vector<Check>& checks)
     {
         asked = 0;
         dropped.clear();
-        return PlanTripByRoute(
-            request, stops, CollectOffers(bot, TravelProviders()),
+        VendorsByRoad roads(
             [&asked, &seconds](ErrandPlace const& place)
             {
                 ++asked;
                 return seconds(place);
             },
-            dropped);
+            stops, CollectOffers(bot, TravelProviders()));
+        TripPlan const made = roads.Plan(request);
+        dropped = roads.Dropped();
+        return made;
     };
     auto const text = [&](TripPlan const& trip)
     {
@@ -286,9 +288,9 @@ inline void VendorRoute(std::vector<Check>& checks)
     for (uint32_t i = 0; i < VENDOR_ROUTE_SEARCHES + 2; ++i)
         many.push_back({PLAIN_VENDOR + i, At(100.0f + 100.0f * i, 0.0f), SERVICE_VENDOR});
     TripPlan const capped = plan(many, [](ErrandPlace const&) { return -1.0f; });
-    Add(checks, "vendor route: one start asks at most 8 routes, then a vendor stands by its straight distance",
-        asked == VENDOR_ROUTE_SEARCHES && dropped.size() == VENDOR_ROUTE_SEARCHES && capped.Stops.size() == 1 &&
-            capped.Stops[0].Id == PLAIN_VENDOR + VENDOR_ROUTE_SEARCHES,
+    Add(checks, "vendor route: one trip asks at most 8 routes, and no vendor past them is visited (CN.96)",
+        asked == VENDOR_ROUTE_SEARCHES && dropped.size() == VENDOR_ROUTE_SEARCHES + 2 && capped.Stops.empty() &&
+            std::string(dropped.back().Reason) == VENDOR_UNCHECKED,
         text(capped));
 }
 

@@ -728,7 +728,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },

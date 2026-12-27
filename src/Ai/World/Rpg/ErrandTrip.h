@@ -8,6 +8,7 @@
 #define _PLAYERBOT_ERRANDTRIP_H
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -52,6 +53,8 @@ enum class TripMutant : uint8_t
     GoalRouteLeftOut,
     GoalGearLeftOut,
     GoalWorkLeftOut,
+    TourPricedToFirstStop,
+    NeedLeftToThePlan,
     Count
 };
 
@@ -266,6 +269,7 @@ struct PlannedErrands
     bool Ordered = false;    // the order's stop was put in its place, not only moved there
     bool Sells = false;      // the trip visits a vendor
     bool Learns = false;     // it visits a trainer
+    float Minutes = 0.0f;    // a goal's trip: what the planner priced it at (TripMinutes)
 };
 
 inline ErrandPlace PlaceOf(Planner::Service const& spawn) { return {spawn.mapId, spawn.x, spawn.y, spawn.z}; }
@@ -627,6 +631,14 @@ inline bool SamePlace(ErrandPlace const& a, ErrandPlace const& b)
     return a.MapId == b.MapId && a.X == b.X && a.Y == b.Y && a.Z == b.Z;
 }
 
+// A sick bot keeps to the safe area it stands in
+inline bool SickMayGo(TripFigures const& figures, ErrandPlace const& place)
+{
+    return TripRuleBroken(TripMutant::SickLeavesSafeArea) ||
+           std::any_of(figures.SafePlaces.begin(), figures.SafePlaces.end(),
+                       [&place](ErrandPlace const& safe) { return SamePlace(safe, place); });
+}
+
 // The record of failed attempts refuses the place
 inline bool PlaceRefused(TripFigures const& figures, ErrandPlace const& place)
 {
@@ -640,29 +652,58 @@ inline PlannedStop OneTaskStop(ErrandPlace const& place, ErrandStep step, Errand
     return {place, {{.Step = step, .Kind = kind, .Entry = entry}}};
 }
 
-// The order's anchor: the stop of its trainer or its runeforge wherever it stands, held to neither the walk nor the
-// road limit, or of its vendor at the spawn nearest the bot on its map; none for an unordered trip or a refused place
-inline std::optional<PlannedStop> OrderedSpot(TripFigures const& figures, TripOrder const& order)
+// The nearest vendor in reach that serves the order and whose road fits, at a place neither refused nor, for a sick
+// bot, outside its safe area
+inline std::optional<PlannedStop> OrderedVendor(TripFigures const& figures, TripOrder const& order,
+                                                TripVendors const& vendors, VendorsByRoad& roads)
 {
-    if (order.Trainer)
-        return PlaceRefused(figures, order.TrainerPlace)
-                   ? std::nullopt
-                   : std::optional(
-                         OneTaskStop(order.TrainerPlace, ErrandStep::Trainer, ErrandKind::Train, order.Trainer));
-    if (order.Forge)
-        return PlaceRefused(figures, order.ForgePlace)
-                   ? std::nullopt
-                   : std::optional(OneTaskStop(order.ForgePlace, ErrandStep::Rune, ErrandKind::Craft, 0));
-    if (!order.Vendor)
-        return std::nullopt;
-    TripPlaces const& places = figures.Places;
-    auto const serves = [&](Planner::Service const& spawn)
-    { return spawn.entry == order.Vendor && places.Usable(spawn) && !PlaceRefused(figures, PlaceOf(spawn)); };
-    for (Planner::Nearby const& found : places.Index->NearestWhere(
-             Planner::ServiceKind::Vendor, places.Here.MapId, places.Here.X, places.Here.Y, places.Here.Z, 1, serves))
-        return OneTaskStop(PlaceOf(places.Index->services[found.index]), ErrandStep::Vendor, ErrandKind::Sell,
-                           order.Vendor);
+    auto const serves = [&order](TripVendors::Vendor const& vendor)
+    {
+        if (order.VendorNeed)
+            return *order.VendorNeed != ErrandKind::Repair || vendor.Repairs;
+        return std::find(order.Vendors.begin(), order.Vendors.end(), vendor.Spawn->entry) != order.Vendors.end();
+    };
+    for (TripVendors::Vendor const& vendor : vendors.Known)
+    {
+        ErrandPlace const at = PlaceOf(*vendor.Spawn);
+        if (vendor.InReach && serves(vendor) && !PlaceRefused(figures, at) &&
+            (!figures.Sick || SickMayGo(figures, at)) && roads.Fits(vendor.Spawn->entry, at))
+            return OneTaskStop(at, ErrandStep::Vendor, order.VendorNeed.value_or(ErrandKind::Sell),
+                               vendor.Spawn->entry);
+    }
     return std::nullopt;
+}
+
+// The order's trainer or runeforge wherever it stands, held to neither the walk nor the road limit; none for an order
+// without one or a refused place
+inline std::optional<PlannedStop> OrderedPerson(TripFigures const& figures, TripOrder const& order)
+{
+    if (order.Trainer && !PlaceRefused(figures, order.TrainerPlace))
+        return OneTaskStop(order.TrainerPlace, ErrandStep::Trainer, ErrandKind::Train, order.Trainer);
+    if (order.Forge && !order.Trainer && !PlaceRefused(figures, order.ForgePlace))
+        return OneTaskStop(order.ForgePlace, ErrandStep::Rune, ErrandKind::Craft, 0);
+    return std::nullopt;
+}
+
+// Another vendor that serves the need and that the trip stops at for something else, when it stops at the need's own
+// vendor (`bound`) for nothing else
+inline std::optional<PlannedStop> VendorOnTheWay(TripPlan const& plan, ErrandKind need, ErrandPlace const& bound)
+{
+    std::optional<PlannedStop> other;
+    for (TripStop const& stop : plan.Stops)
+    {
+        bool const busy =
+            stop.OnRoute || std::any_of(stop.Errands.begin(), stop.Errands.end(),
+                                        [need](ErrandOffer const& errand) { return errand.Kind != need; });
+        if (!busy)
+            continue;
+        if (Yards(stop.Place, bound) <= STOP_JOIN_YARDS)
+            return std::nullopt;
+        if (!other && stop.Id && (stop.Services & SERVICE_VENDOR) &&
+            (need != ErrandKind::Repair || (stop.Services & SERVICE_REPAIR)))
+            other = OneTaskStop(stop.Place, ErrandStep::Vendor, need, stop.Id);
+    }
+    return other;
 }
 
 // Makes the order's stop the trip's first behind the `lead` hand-in stops: the trip's own stop of that entry, else
@@ -673,16 +714,16 @@ inline bool PutOrderedStop(TripOrder const& order, std::optional<PlannedStop> co
 {
     if (order.Trainer)
         return PutOrderedTrainerFirst(stops, order.Trainer, spot ? &*spot : nullptr, lead);
-    if (!order.Vendor)
+    if (order.Forge || !spot)
         return false;
     auto const first = stops.begin() + static_cast<std::ptrdiff_t>(TripRuleBroken(TripMutant::OrderedStopNotFirst)
                                                                        ? stops.size()
                                                                        : std::min(lead, stops.size()));
     auto const named = std::find_if(stops.begin(), stops.end(),
-                                    [&order](PlannedStop const& stop)
+                                    [&spot](PlannedStop const& stop)
                                     {
                                         ErrandTask const* const vendor = FindTask(stop.tasks, ErrandStep::Vendor);
-                                        return vendor && vendor->Entry == order.Vendor;
+                                        return vendor && vendor->Entry == spot->tasks.front().Entry;
                                     });
     if (named != stops.end())
     {
@@ -690,8 +731,6 @@ inline bool PutOrderedStop(TripOrder const& order, std::optional<PlannedStop> co
             std::rotate(first, named, named + 1);
         return false;
     }
-    if (!spot)
-        return false;
     stops.insert(first, *spot);
     return true;
 }
@@ -741,9 +780,6 @@ inline bool PlaceForgeStop(TripFigures const& figures, UpkeepNeeds::Need const* 
                                  { return Yards(stop.Place, forge.Place) <= RuneRules::JOIN_YARDS; });
 }
 
-// The road's seconds from the bot to a place, negative when there is none
-using RouteSeconds = std::function<float(ErrandPlace const&)>;
-
 // The trip the figures give, or why there is none. Without routeSeconds the straight distance decides which vendors
 // are in reach
 inline PlannedErrands PlanErrands(TripFigures const& figures, TripOrder const& order, RouteSeconds const& routeSeconds)
@@ -790,26 +826,40 @@ inline PlannedErrands PlanErrands(TripFigures const& figures, TripOrder const& o
     // A sick bot's trip starts no fight and keeps to the safe area it stands in
     if (figures.Sick)
         KeepSickErrands(trip.Bot.Stops, view.Offers,
-                        [&figures](ErrandPlace const& place)
-                        {
-                            return TripRuleBroken(TripMutant::SickLeavesSafeArea) ||
-                                   std::any_of(figures.SafePlaces.begin(), figures.SafePlaces.end(),
-                                               [&place](ErrandPlace const& safe) { return SamePlace(safe, place); });
-                        });
+                        [&figures](ErrandPlace const& place) { return SickMayGo(figures, place); });
     // No stop at a refused place: the next one that serves is planned instead
     if (figures.Failures.count && !TripRuleBroken(TripMutant::RefusedPlaceKept))
         trip.PlaceRefused = KeepUnrefusedErrands(
             trip.Bot.Stops, view.Offers, [&figures](ErrandPlace const& place) { return PlaceRefused(figures, place); });
+    VendorsByRoad roads(TripRuleBroken(TripMutant::DroppedVendorKept) ? RouteSeconds{} : routeSeconds, trip.Bot.Stops,
+                        view.Offers);
     // The plan places its hand-ins on the trip with the order's stop first
-    std::optional<PlannedStop> const spot = OrderedSpot(figures, order);
-    if (spot)
+    std::optional<PlannedStop> spot = order.Trainer || order.Forge ? OrderedPerson(figures, order)
+                                                                   : OrderedVendor(figures, order, view.Vendors, roads);
+    auto const plan = [&]
     {
-        trip.Request.OrderedEntry = order.Trainer ? order.Trainer : order.Forge ? order.Forge : order.Vendor;
-        trip.Request.OrderedPlace = spot->Place;
-    }
-    trip.Plan = routeSeconds && !TripRuleBroken(TripMutant::DroppedVendorKept)
-                    ? PlanTripByRoute(trip.Request, trip.Bot.Stops, view.Offers, routeSeconds, trip.Dropped)
-                    : PlanTrip(trip.Request, trip.Bot.Stops, view.Offers);
+        if (spot)
+        {
+            trip.Request.OrderedEntry = order.Trainer ? order.Trainer
+                                        : order.Forge ? order.Forge
+                                                      : spot->tasks[0].Entry;
+            trip.Request.OrderedPlace = spot->Place;
+            if (order.VendorNeed && !TripRuleBroken(TripMutant::NeedLeftToThePlan))
+                roads.Bind(*order.VendorNeed, spot->tasks[0].Entry);
+        }
+        trip.Plan = roads.Plan(trip.Request);
+    };
+    plan();
+    // Any vendor serves a need: the nearest, but for one the trip stops at anyway. The plan alone would take one beside
+    // the bot's next order, a minute's walk with broken gear past a repairer at hand
+    if (order.VendorNeed && spot)
+        if (std::optional<PlannedStop> other = VendorOnTheWay(trip.Plan, *order.VendorNeed, spot->Place);
+            other && roads.Fits(other->tasks[0].Entry, other->Place))
+        {
+            spot = std::move(other);
+            plan();
+        }
+    trip.Dropped = roads.Dropped();
 
     for (TripStop const& stop : trip.Plan.Stops)
     {
@@ -840,6 +890,30 @@ inline PlannedErrands PlanErrands(TripFigures const& figures, TripOrder const& o
                       : !trip.PlaceRefused.empty() && trip.Plan.Refused.empty() ? PLACE_REFUSED
                                                                                 : "not_worth";
     return trip;
+}
+
+// The whole tour's minutes: the walk along its stops and a visit at each (CN.90, CN.97). journey: the minutes to the
+// order's trainer or runeforge, which no straight line tells; a leg to or from there takes at least these
+inline float TripMinutes(PlannedErrands const& trip, float runSpeed, TripOrder const& order, float journey)
+{
+    auto const journeysEnd = [&order](ErrandPlace const& place)
+    {
+        return (order.Trainer && SamePlace(place, order.TrainerPlace)) ||
+               (order.Forge && SamePlace(place, order.ForgePlace));
+    };
+    float minutes = 0.0f;
+    ErrandPlace at = trip.Request.Start;
+    for (PlannedStop const& stop : trip.Stops)
+    {
+        float const yards = TripRuleBroken(TripMutant::TourPricedToFirstStop) && &stop != &trip.Stops.front()
+                                ? 0.0f
+                                : Yards(at, stop.Place);
+        bool const journeys = journeysEnd(at) || journeysEnd(stop.Place);
+        float const walk = journeys && !std::isfinite(yards) ? journey : WalkMinutes(yards, runSpeed);
+        minutes += (journeys ? std::max(walk, journey) : walk) + STOP_VISIT_MINUTES;
+        at = stop.Place;
+    }
+    return minutes;
 }
 
 // The road's seconds to the vendors asked so far, for trips from the same place

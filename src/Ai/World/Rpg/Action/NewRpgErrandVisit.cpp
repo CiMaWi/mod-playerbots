@@ -702,24 +702,6 @@ bool NewRpgInternal::SpawnRefused(PlayerbotAI* botAI, Planner::Service const& sp
                 .empty();
 }
 
-uint32 NewRpgInternal::BagVendorOf(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes, uint32 item)
-{
-    Player* bot = botAI->GetBot();
-    for (Planner::Nearby const& found :
-         indexes.NearestAll(Planner::ServiceKind::BagVendor, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
-                            bot->GetPositionZ()))
-    {
-        Planner::Service const& vendor = indexes.services[found.index];
-        if (!Planner::Usable(bot, vendor.factionTemplate, vendor.zoneId) || SpawnRefused(botAI, vendor))
-            continue;
-        VendorItemData const* items = sObjectMgr->GetNpcVendorItemList(vendor.entry);
-        if (items && std::any_of(items->m_items.begin(), items->m_items.end(),
-                                 [item](VendorItem const* sold) { return sold && sold->item == item; }))
-            return vendor.entry;
-    }
-    return 0;
-}
-
 bool NewRpgInternal::BindAtInn(PlayerbotAI* botAI, char const*& why, ObjectGuid& outOfSight)
 {
     constexpr uint32 SPELL_INN_BIND = 3286;  // the innkeeper's bind (WorldSession::SendBindPoint)

@@ -137,7 +137,10 @@ inline bool SameRanked(Ranked const& a, Ranked const& b)
 // plan answers the take fixture's questions (the fixtures' bots are no players, WQ41b)
 struct RankPlain
 {
-    Ranked operator()(Snapshot const& bot, Situation const& situation) const { return Goals::Rank(bot, situation); }
+    Ranked operator()(Snapshot const& bot, Situation const& situation, TripFor tripFor = {}) const
+    {
+        return Goals::Rank(bot, situation, std::move(tripFor));
+    }
 };
 
 struct PlanAnswered
@@ -769,10 +772,10 @@ inline void Errands(std::vector<Check>& checks)
             money == FLUSH ? buys : !buys, Summary(bagRanked));
     }
 
-    // Consolidation-4 CN21e: every errand option but the stone's, and every bag, holds the trip its job makes; its
-    // order names the goal's stop
+    // Consolidation-4 CN21f1: a goal's order names its trainer, its runeforge, its vendors or the need any vendor
+    // serves
     {
-        auto const order = [](GoalKind kind, ErrandPurpose purpose)
+        auto const order = [](GoalKind kind, ErrandPurpose purpose, bool targetOnly = false)
         {
             Option option;
             option.kind = kind;
@@ -780,43 +783,116 @@ inline void Errands(std::vector<Check>& checks)
             option.target = 5;
             option.place = {1, 2.0f, 3.0f, 4.0f};
             option.trainerEntry = 6;
-            option.bagVendor = 7;
+            option.bagSellers = {7, 8};
+            option.targetOnly = targetOnly;
             WorldTravel::TripOrder const made = TripOrderOf(option);
             auto const placed = [](WorldTravel::ErrandPlace const& at)
             { return at.MapId == 1 && at.X == 2.0f && at.Y == 3.0f && at.Z == 4.0f; };
-            return std::to_string(made.Vendor) + "/" + std::to_string(made.Trainer) +
-                   (placed(made.TrainerPlace) ? "@" : "") + "/" + std::to_string(made.Forge) +
-                   (placed(made.ForgePlace) ? "@" : "");
+            std::string vendors = made.VendorNeed ? WorldTravel::ErrandKindName(*made.VendorNeed) : "";
+            for (std::uint32_t const vendor : made.Vendors)
+                vendors += std::to_string(vendor);
+            return vendors + "/" + std::to_string(made.Trainer) + (placed(made.TrainerPlace) ? "@" : "") + "/" +
+                   std::to_string(made.Forge) + (placed(made.ForgePlace) ? "@" : "");
         };
         using enum ErrandPurpose;
-        std::string const orders = order(GoalKind::Errand, BagsFull) + " " + order(GoalKind::Errand, Training) + " " +
-                                   order(GoalKind::Errand, Rune) + " " + order(GoalKind::Errand, Pet) + " " +
+        std::string const orders = order(GoalKind::Errand, BagsFull) + " " + order(GoalKind::Errand, Repair) + " " +
+                                   order(GoalKind::Errand, Repair, true) + " " + order(GoalKind::Errand, Training) +
+                                   " " + order(GoalKind::Errand, Rune) + " " + order(GoalKind::Errand, Pet) + " " +
                                    order(GoalKind::BuyBag, Bag);
-        Add(checks, "errand trip: a goal's order names its vendor, class trainer, runeforge or bag vendor",
-            orders == "5/0/0 0/6@/0 0/0/6@ 0/0/0 7/0/0", orders);
+        Add(checks, "errand trip: a goal's order names its need, vendors, class trainer or runeforge",
+            orders == "sell/0/0 repair/0/0 5/0/0 /6@/0 /0/6@ /0/0 78/0/0", orders);
+    }
 
-        Snapshot buyer = Bot(10, FLUSH);
-        buyer.bagFree = 2;
-        Situation offer = Base();
-        offer.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
+    // CN21f1: an option holds the trip that serves its purpose, or is none; its price and vendor are the trip's
+    {
         std::vector<Goals::Goal> asked;
-        GoalPlan const plan = Goals::PlanGoals(buyer, RouteContext{}, offer, {},
-                                               [&asked](Goals::Goal const& goal, RoutePlan const&)
-                                               {
-                                                   asked.push_back(goal);
-                                                   return std::shared_ptr<WorldTravel::PlannedErrands const>();
-                                               });
-        std::size_t trips = 0;
-        for (Option const& option : plan.ranked.options)
-            trips += IsErrandTrip(option);
-        bool const bag = std::any_of(asked.begin(), asked.end(), [](Goals::Goal const& goal)
-                                     { return goal.kind == GoalKind::BuyBag && goal.bagVendor == 77; });
-        Option stone;
-        stone.kind = GoalKind::Errand;
-        stone.SetErrand(SickHearth);
-        Add(checks, "errand trip: the plan asks one for each errand option, none for the stone's",
-            bag && asked.size() == trips && !IsErrandTrip(stone),
-            std::to_string(asked.size()) + " of " + std::to_string(trips) + ", " + Summary(plan.ranked));
+        TripOffer give;
+        ErrandPurpose none = ErrandPurpose::None;
+        auto const tripFor = [&](Goals::Goal const& goal)
+        {
+            asked.push_back(goal);
+            TripOffer refused;
+            refused.refused = "route_too_far";
+            return goal.errand == none ? refused : give;
+        };
+        auto const dropped = [](Ranked const& ranked, std::string const& reason)
+        {
+            return std::any_of(ranked.dropped.begin(), ranked.dropped.end(),
+                               [&reason](Dropped const& drop) { return drop.reason == reason; });
+        };
+        Snapshot full = Bot(10, FLUSH);
+        full.bagFree = 0;
+        full.lowestDurabilityPercent = 0;
+        full.brokenItems = 2;
+        full.repairCheapest = 100;
+        Situation town = Base();
+        town.bags.sellableSlots = 10;
+        town.bags.vendor = {77, 1.0f, true};
+        town.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}, {4496, 78, 3.0f, 400, 6, 0}};
+        give = {.trip = nullptr,
+                .refused = nullptr,
+                .minutes = 9.0f,
+                .needMinutes = 3.0f,
+                .vendor = 88,
+                .place = {0, 5.0f, 6.0f, 7.0f}};
+        Ranked const sale = Rank(full, town, tripFor);
+        Option const* const sells = Find(sale, GoalKind::Errand, 88);
+        Add(checks, "errand trip: the sale's target and price are those of the vendor its trip visits",
+            sells && sells->errand == ErrandPurpose::BagsFull && sells->minutes == 9.0f && sells->needMinutes == 3.0f,
+            Summary(sale));
+        Option const* const bag = Find(sale, GoalKind::BuyBag, 4496);
+        auto const bagAsk = std::find_if(asked.begin(), asked.end(),
+                                         [](Goals::Goal const& goal) { return goal.kind == GoalKind::BuyBag; });
+        Add(checks, "errand trip: a bag asks one trip for all its sellers and takes the trip's place",
+            bag && bag->place.x == 5.0f && bag->minutes == 9.0f && bagAsk != asked.end() &&
+                bagAsk->bagSellers == std::vector<std::uint32_t>{77, 78} &&
+                std::count_if(asked.begin(), asked.end(),
+                              [](Goals::Goal const& goal) { return goal.kind == GoalKind::BuyBag; }) == 1,
+            Summary(sale));
+
+        none = ErrandPurpose::BagsFull;
+        Ranked const repairs = Rank(full, town, tripFor);
+        Option const* const worn = Find(repairs, GoalKind::Errand, 88);
+        Add(checks, "errand trip: a sale without a trip leaves the errand to the repair",
+            worn && worn->errand == ErrandPurpose::Repair && dropped(repairs, "route_too_far"), Summary(repairs));
+
+        Snapshot bare = full;
+        bare.brokenItems = 0;
+        bare.lowestDurabilityPercent = 100;
+        bare.repairCheapest = 0;
+        town.bagOffers.clear();
+        Ranked const nothing = Rank(bare, town, tripFor);
+        Add(checks, "errand trip: no trip, no errand option", !Has(nothing, GoalKind::Errand), Summary(nothing));
+
+        // Sick: the stone when no trip serves
+        Snapshot sick = bare;
+        sick.sickMs = 600000;
+        sick.sickErrandOpen = true;
+        sick.hasHearthstone = true;
+        sick.hearthCooldownMs = 0;
+        Situation safe = town;
+        safe.bags.vendor.safe = true;
+        Ranked const stone = Rank(sick, safe, tripFor);
+        Add(checks, "errand trip: a sick bot without a trip goes by its stone",
+            std::any_of(stone.options.begin(), stone.options.end(),
+                        [](Option const& option) { return option.errand == ErrandPurpose::SickHearth; }),
+            Summary(stone));
+
+        // The next vendor is judged by its own walk
+        none = ErrandPurpose::None;
+        give.needMinutes = 1000.0f;
+        Ranked const far = Rank(bare, town, tripFor);
+        Add(checks, "errand trip: another vendor too far for the sale's worth makes no errand",
+            !Has(far, GoalKind::Errand) && dropped(far, "not_worth"), Summary(far));
+
+        // At hand is read from the stop, not from the tour
+        Option hand;
+        hand.kind = GoalKind::Errand;
+        hand.level = NeedLevel::Wanted;
+        hand.minutes = 12.0f;
+        hand.needMinutes = 0.0f;
+        Add(checks, "errand trip: a need at hand stays at hand on a long tour", Goals::NeedAtHand(hand, bare.runSpeed),
+            "");
     }
 
     // PN32: the offer keeps back what the stop keeps back (bagKept), not the model's reserve alone: a purse a copper
