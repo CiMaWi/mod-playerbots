@@ -428,12 +428,14 @@ BlockedWay::Sight BotTravel::SightOf(BlockedWay::Spot const& spot)
         WayRoundRules::Yards({spot.x, spot.y, spot.z}, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()});
     // Read anew for each note and copied out: a judgement below can make the picture again
     AwarenessRules::Picture const& picture = Awareness::Look(botAI);
+    bool held = false;
     sight.maybeThere = !AwarenessRules::HoldsEveryone(picture);
     for (std::uint8_t i = 0; i < picture.count; ++i)
     {
         AwarenessRules::Seen const& unit = picture.units[i];
         if (unit.guid != spot.id)
             continue;
+        held = true;
         sight.maybeThere = true;
         sight.seen = unit.known == AwarenessRules::Known::Seen && unit.inSight;
         sight.x = unit.x;
@@ -443,6 +445,9 @@ BlockedWay::Sight BotTravel::SightOf(BlockedWay::Spot const& spot)
     }
     // No far look decides anything: the unit is read only for one in the picture or where the walk's sight reaches it
     Unit* const creature = ObjectAccessor::GetUnit(*bot, ObjectGuid(spot.id));
+    // One that is in the world no more is none of the units a crowded picture left out
+    if (!held && !creature)
+        sight.maybeThere = false;
     if (sight.seen)
     {
         // An immune bot (a test's `nofight`) is ignored by creatures: nothing tells it that it can beat one
