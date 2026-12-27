@@ -6382,45 +6382,9 @@ SteeringRules::AttentionList const* Attention(PlayerbotAI const* botAI)
     return store && store->watching && !SteeringRules::Active(store->list) ? &store->attention : nullptr;
 }
 
-// A refused question, by the file that asked (consolidation 4 CN28c; the row goes with the encounter files' questions
-// in CN28h). A caller that asks again within a second is counted into its next row
-static void HeldBackRow(Player* bot, Store& store, Raw raw, std::source_location const& caller)
+bool Refuses(PlayerbotAI* botAI, Raw raw, std::string_view name)
 {
-    constexpr std::uint32_t ROW_MS = 1000;
-    std::uint32_t const now = getMSTime();
-    Store::HeldBack& held = store.heldBack;
-    auto const write = [bot, &held]
-    {
-        std::string_view const path = held.file;
-        std::size_t const slash = path.find_last_of("/\\");
-        bool const encounter =
-            path.find("Dungeon") != std::string_view::npos || path.find("Raid") != std::string_view::npos;
-        std::string const text =
-            Acore::StringFormat("held {} {}:{}", encounter ? "encounter" : "other",
-                                path.substr(slash == std::string_view::npos ? 0 : slash + 1), held.line);
-        EventLog::Emit(bot, EventLog::EventType::Motion, text.c_str(), static_cast<std::uint32_t>(held.raw),
-                       held.count);
-        held.count = 0;
-    };
-    bool const same = held.file == caller.file_name() && held.line == caller.line();
-    if (!same)
-    {
-        // What the last caller was refused since its row is its own
-        if (held.count)
-            write();
-        held = {caller.file_name(), caller.line(), 0, 0, raw};
-    }
-    held.raw = raw;
-    ++held.count;
-    if (same && getMSTimeDiff(held.rowMs, now) < ROW_MS)
-        return;
-    held.rowMs = now;
-    write();
-}
-
-bool Refuses(PlayerbotAI* botAI, Raw raw, std::string_view name, std::source_location caller)
-{
-    if (RefusesOrder(botAI, raw, name, caller))
+    if (RefusesOrder(botAI, raw, name))
         return true;
     // FP3: the AI's move or stop goes through, and the door records none of this kind
     Store* const store = botAI ? botAI->steering.get() : nullptr;
@@ -6429,7 +6393,7 @@ bool Refuses(PlayerbotAI* botAI, Raw raw, std::string_view name, std::source_loc
     return false;
 }
 
-bool RefusesOrder(PlayerbotAI* botAI, Raw raw, std::string_view name, std::source_location caller)
+bool RefusesOrder(PlayerbotAI* botAI, Raw raw, std::string_view name)
 {
     if (!botAI)
         return false;
@@ -6449,15 +6413,10 @@ bool RefusesOrder(PlayerbotAI* botAI, Raw raw, std::string_view name, std::sourc
         return false;
     ++botAI->steering->refusedRaw;
     refusedRawAll.fetch_add(1, std::memory_order_relaxed);
-    if (EventLog::Wanted(EventLog::EventType::Motion))
-        HeldBackRow(botAI->GetBot(), *store, raw, caller);
     return true;
 }
 
-bool Refuses(Player* bot, Raw raw, std::source_location caller)
-{
-    return bot && Refuses(GET_PLAYERBOT_AI(bot), raw, {}, caller);
-}
+bool Refuses(Player* bot, Raw raw) { return bot && Refuses(GET_PLAYERBOT_AI(bot), raw); }
 
 void NoteOrder(PlayerbotAI* botAI, std::string_view name)
 {

@@ -598,6 +598,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         return;
     }
 
+    BotMotion::SeeUnrecorded(motion.get(), *bot, seenOrder);
     // How the bot's last movement order stands, before a step of this update gives a new one (BotMotion.h)
     if (motion)
         BotMotion::Update(*motion, *bot);

@@ -238,16 +238,6 @@ struct Store
     // AX16: the path leads to the place's or the back row's point; when such a point was last sought (0: never)
     bool fightRowPath = false;
     std::uint32_t fightRowWayMs = 0;
-    // The last refused question's caller, and how often it was refused since its row (CN28c)
-    struct HeldBack
-    {
-        char const* file = nullptr;
-        std::uint32_t line = 0;
-        std::uint32_t rowMs = 0;
-        std::uint32_t count = 0;
-        Raw raw = Raw::Move;
-    };
-    HeldBack heldBack;
     // FP4 (CF13f): the reach triggers' and actions' sight of a unit, one ray per unit per SIGHT_RECHECK_MS (Sees)
     struct Seen
     {

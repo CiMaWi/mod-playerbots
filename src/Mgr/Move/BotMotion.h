@@ -8,7 +8,6 @@
 #define _PLAYERBOT_BOTMOTION_H
 
 #include <cstdint>
-#include <source_location>
 #include <string_view>
 
 #include "BotMotionRules.h"
@@ -57,8 +56,7 @@ enum class Clearing : std::uint8_t
 
 // An action's stop: asks the steering layer, records the stopper, then stops. False when the layer holds the bot;
 // nothing is stopped then. Without an AI it is never refused
-bool Stop(PlayerbotAI* botAI, Player& bot, Clearing clearing = Clearing::Spline,
-          std::source_location caller = std::source_location::current());
+bool Stop(PlayerbotAI* botAI, Player& bot, Clearing clearing = Clearing::Spline);
 
 // The same for a stop that asks nobody: the caller has asked already, or must not be held back
 void ForceStop(PlayerbotAI* botAI, Player& bot, Clearing clearing = Clearing::Spline);
@@ -87,6 +85,10 @@ bool LayerMoves(PlayerbotAI* botAI);
 
 // Whether the unit's spline leads on from where it stands; a turn's does not
 bool Walks(Unit const& unit);
+
+// A `Motion unrecorded` row, once per order, for an order that runs on the bot and did not pass the door (night check
+// orders_without_record). `seen` is the last number looked at. A bare spline and a vehicle's orders are not seen
+void SeeUnrecorded(Store const* store, Player& bot, std::uint32_t& seen);
 
 // Writes how the last order stands into the record, at each update of the bot
 void Update(Store& store, Player const& bot);

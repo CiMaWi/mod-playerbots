@@ -77,7 +77,7 @@ enum class EventType : uint8_t
     MapChange,
     Mark,  // a test's console mark (combat-foundation CFM3b)
     MeshMiss,
-    Motion,  // consolidation 4: a follow order was given, or a question was refused for the steering layer
+    Motion,  // consolidation 4: a follow order was given, or an order of the bot did not pass the door
     NeedShort,
     PetTamed,
     Prelude,  // global progression GP49: the prelude switched

@@ -239,9 +239,9 @@ void NoteStop(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Owner owner
                          BotMotionRules::Launch{});
 }
 
-bool Stop(PlayerbotAI* botAI, Player& bot, Clearing clearing, std::source_location caller)
+bool Stop(PlayerbotAI* botAI, Player& bot, Clearing clearing)
 {
-    if (Steering::Refuses(botAI, Steering::Raw::Move, {}, caller))
+    if (Steering::Refuses(botAI, Steering::Raw::Move))
         return false;
     ForceStop(botAI, bot, clearing);
     return true;
@@ -264,6 +264,27 @@ void ForceStop(PlayerbotAI* botAI, Player& bot, Clearing clearing)
     }
     if (clearing != Clearing::Orders)
         bot.StopMoving();
+}
+
+void SeeUnrecorded(Store const* store, Player& bot, std::uint32_t& seen)
+{
+    if (!EventLog::Wanted(EventLog::EventType::Motion))
+        return;
+
+    MotionMaster const& motion = *bot.GetMotionMaster();
+    std::uint32_t const number = motion.GetRunningOrderNumber();
+    // The controlled slot is the engine's (fear, charge, knockback, fall), and so are the idle and the taxi
+    if (!number || number == seen || number == motion.GetOrderNumber(MOTION_SLOT_CONTROLLED))
+        return;
+    MovementGeneratorType const type = motion.GetCurrentMovementGeneratorType();
+    if (type == IDLE_MOTION_TYPE || type == FLIGHT_MOTION_TYPE)
+        return;
+
+    // Also a recorded order is noted, which runs again once an engine's order above it ends
+    seen = number;
+    if (store && store->mover == bot.GetGUID().GetRawValue() && store->record.order == number)
+        return;
+    EventLog::Emit(&bot, EventLog::EventType::Motion, "unrecorded", type, number);
 }
 
 void Update(Store& store, Player const& bot)
