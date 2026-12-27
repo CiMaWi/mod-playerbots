@@ -33,6 +33,8 @@ constexpr float RESEARCH_YARDS = 5.0f;       // a floor hold ends (and is search
 constexpr std::uint32_t FLOOR_MS = 1000;     // the master's floor test's cadence (the last floor point's sampling)
 constexpr std::uint32_t POSE_MS = 1000;      // a player master's stop search's cadence (rule (b) step 1)
 constexpr float ELSEWHERE_YARDS = 100000.0f;  // a goal on another map: beyond every bound
+constexpr float JUMP_YARDS = 30.0f;           // a jump after the master is asked this near (the near move's reach)
+constexpr float JUMP_AGAIN_YARDS = 1.0f;      // and again from a spot, to a spot, once one of them moved this far
 
 enum class Act : std::uint8_t
 {
@@ -158,6 +160,9 @@ struct Memo
     WaitCause cause = WaitCause::None;  // the wait's cause (None and holdAt set: a floor hold); its row is written once
     std::uint32_t poseMs = 0;  // a player master's stop search (POSE_MS) and its answer (a stop record's index;
     std::uint32_t poseStop = 0xFFFFFFFFu;  // TravelCrossing::NO_STOP: none)
+    std::uint32_t jumpOrder = 0;           // the order number of a jump under way (0: none)
+    Spot jumpFrom;                         // the last near move ask: where the bot stood and where the master did
+    Spot jumpTo;
 };
 
 // What the follow code knows of its master (map chunks MC35, MC.35): beyond the reach the list of whereabouts' entry
@@ -171,6 +176,7 @@ struct Seen
     bool alive = false;
     bool ghost = false;
     bool flying = false;         // on a taxi flight
+    bool airborne = false;       // in the air: a jump or a fall under way
     std::uint32_t instance = 0;  // its map's instance (0 on a continent)
     std::uint64_t vessel = 0;    // the transport it rides (raw guid); 0: none
     std::uint32_t counter = 0;   // its guid's counter, for the logs
@@ -233,6 +239,34 @@ inline float Apart(Spot const& a, Spot const& b)
     float const dx = a.x - b.x;
     float const dy = a.y - b.y;
     return std::sqrt(dx * dx + dy * dy);
+}
+
+// Where the follow rule would wait or begin a trip, the near move is asked first: the follower drops or jumps after
+// its master (jump-movement JM14, pathing PA.53)
+struct JumpView
+{
+    bool elsewhere = false;  // the master is on another map
+    bool flight = false;     // on a taxi flight
+    bool riding = false;     // aboard a vessel
+    bool aboard = false;     // the bot is aboard one
+    bool airborne = false;   // the master is in the air
+    bool masterOff = false;  // the master has no floor place
+    float straight = 0.0f;   // the bot to the master, on the map
+};
+
+// Only a master that stands on a floor, within the near move's reach, is jumped after
+constexpr bool AsksJump(JumpView const& v)
+{
+    return !v.elsewhere && !v.flight && !v.riding && !v.aboard && !v.airborne && !v.masterOff &&
+           v.straight <= JUMP_YARDS;
+}
+
+// One try per spot: a jump refused at its take-off leaves the bot where it stood
+inline bool JumpTried(Memo const& memo, Spot const& bot, Spot const& master)
+{
+    return memo.jumpFrom.set && Apart(memo.jumpFrom, bot) <= JUMP_AGAIN_YARDS &&
+           Apart(memo.jumpTo, master) <= JUMP_AGAIN_YARDS && std::fabs(memo.jumpFrom.z - bot.z) <= JUMP_AGAIN_YARDS &&
+           std::fabs(memo.jumpTo.z - master.z) <= JUMP_AGAIN_YARDS;
 }
 
 namespace Proof

@@ -18,6 +18,7 @@
 #include "Map.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
+#include "NearMoveProbe.h"
 #include "NewRpgAction.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
@@ -27,6 +28,7 @@
 #include "Playerbots.h"
 #include "ReachCounter.h"
 #include "StandRules.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "Transport.h"
@@ -516,6 +518,57 @@ void WaitBegins(Player* bot, FollowFar::Seen const& master, FollowFar::Memo& mem
               bot->GetGUID().GetCounter(), master.counter, FollowFar::CauseWord(cause), yards, at.x, at.y, at.z);
 }
 
+// Whether the jump of that order is still under way: the walk to its take-off or the arc
+bool Jumps(Player* bot, uint32 order)
+{
+    MotionMaster const* const motion = bot->GetMotionMaster();
+    return motion->IsArcInFlight() || (motion->GetOrderNumber(MOTION_SLOT_ACTIVE) == order &&
+                                       motion->GetMotionSlotType(MOTION_SLOT_ACTIVE) == POINT_MOTION_TYPE);
+}
+
+// Rule (a), before a wait or a trip: the near move toward the master's place, within its damage limit of the current
+// health. A jump or run-off that reaches the master is ordered; true then
+bool JumpsAfter(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& master, FollowFar::Memo& memo, bool elsewhere,
+                bool flight, float straight)
+{
+    FollowFar::JumpView view;
+    view.elsewhere = elsewhere;
+    view.flight = flight;
+    view.riding = master.vessel != 0;
+    view.aboard = bot->GetTransport() != nullptr;
+    view.airborne = master.airborne;
+    view.masterOff = memo.masterOff;
+    view.straight = straight;
+    // A master in the air is neither followed nor waited for yet: the jump is judged once it stands
+    if (master.airborne && !elsewhere && !flight && straight <= FollowFar::JUMP_YARDS)
+        return true;
+
+    FollowFar::Spot const here = SpotOf(bot);
+    // While the steering layer walks the bot, it is its only mover
+    if (!FollowFar::AsksJump(view) || FollowFar::JumpTried(memo, here, master.at) || Steering::Walks(botAI))
+        return false;
+
+    memo.jumpFrom = here;
+    memo.jumpTo = master.at;
+    float const price = bot->IsInCombat() ? Acore::NearMove::PRICE_FIGHT : Acore::NearMove::PRICE_CALM;
+    Acore::NearMove::Answer const answer =
+        Acore::NearMove::Ask(*bot, {master.at.x, master.at.y, master.at.z}, 0.0f, price);
+    if (answer.kind != Acore::NearMove::Kind::Jump || !answer.reachesGoal)
+        return false;
+
+    if (!bot->IsStandState())
+        bot->SetStandState(UNIT_STAND_STATE_STAND);
+    if (!bot->GetMotionMaster()->MoveNear(0, answer))
+        return false;
+
+    memo.jumpOrder = bot->GetMotionMaster()->GetOrderNumber(MOTION_SLOT_ACTIVE);
+    memo.holdAt = FollowFar::Spot{};
+    memo.cause = FollowFar::WaitCause::None;
+    LOG_DEBUG("playerbots", "[Route] follow_jump bot={} master={} yards={:.1f} to={:.1f},{:.1f},{:.1f}",
+              bot->GetGUID().GetCounter(), master.counter, straight, master.at.x, master.at.y, master.at.z);
+    return true;
+}
+
 }  // namespace
 
 bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& master, float formationYards,
@@ -559,6 +612,13 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& maste
     if (frame.frame == FollowFar::Frame::Stand)
         return true;  // a flight whose end is not read: the bot stands
     WorldPosition const goal(frame.goal.map, frame.goal.x, frame.goal.y, frame.goal.z);
+    // A jump after the master is under way: nothing else orders the bot until it has landed
+    if (memo.jumpOrder)
+    {
+        if (Jumps(bot, memo.jumpOrder))
+            return true;
+        memo.jumpOrder = 0;
+    }
     // A bot that cannot move (a root, a stun) asks nothing: a held trip waits for it (lifts-follow's rooted late twins
     // asked trip after trip, PA170 run 6). A vessel within the bound is the aboard rules' (the dock walk, the owed
     // ride)
@@ -588,7 +648,8 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& maste
             bool const apart =
                 !elsewhere && !memo.masterOff &&
                 PathGenerator::SamePiece(bot, VectorOf(bot), VectorOf(master.at)) == PathGenerator::Piece::APART;
-            WaitBegins(bot, master, memo, FollowFar::CauseOf(memo.masterOff, apart), straight);
+            if (!JumpsAfter(botAI, bot, master, memo, elsewhere, flight, straight))
+                WaitBegins(bot, master, memo, FollowFar::CauseOf(memo.masterOff, apart), straight);
             return true;
         }
     // A hold (a floor round a master off the floor, or a wait) lasts until HoldEnds; the bot walks to its point
@@ -666,6 +727,8 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& maste
         case FollowFar::Act::Stand:
             return true;
         case FollowFar::Act::Wait:
+            if (JumpsAfter(botAI, bot, master, memo, elsewhere, flight, straight))
+                return true;
             WaitBegins(bot, master, memo, FollowFar::CauseOf(memo.masterOff, apart), straight);
             return true;
         case FollowFar::Act::Reask:
@@ -673,6 +736,8 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& maste
                                  {.word = "abort", .source = "abort:moved", .text = "the master moved away"});
             [[fallthrough]];
         case FollowFar::Act::Begin:
+            if (JumpsAfter(botAI, bot, master, memo, elsewhere, flight, straight))
+                return true;
             if (!RpgStatus::BeginFollowTrip(botAI, goal))
             {
                 // Rule (a) step 4: no trip reaches the master (a mesh island, a floor reached only by a drop)
