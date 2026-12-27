@@ -7,6 +7,7 @@
 #include "ItemDemand.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <limits>
 #include <memory>
@@ -46,6 +47,9 @@ namespace ItemUse
 {
 namespace
 {
+// Water breathing the bot has without an item: warlock, shaman, druid water form, undead (WM.12)
+constexpr std::array<std::uint32_t, 4> OWN_BREATH_SPELLS = {5697, 131, 1066, 5227};
+
 // The bags' consumables as demand's list: one entry per use record, the stacks' counts merged per record. WI9a's
 // own builder (INTERFACE 2.3, D7); WI19 replaces it with lane 2's UsableOf
 struct DemandList
@@ -366,6 +370,9 @@ DemandInput InputOf(PlayerbotAI* botAI, Player* bot, Role role, DemandList const
     input.deathCopper = DeathCopper(input.earnCopperPerMinute, 0);
     input.persistent = botAI->KeepsPossessions();
     input.control = InControl(botAI, bot);
+    // The warlock's and the shaman's spell, the druid's water form, the undead passive (WM.12); HasSpell is O(1)
+    input.breathes = std::any_of(OWN_BREATH_SPELLS.begin(), OWN_BREATH_SPELLS.end(),
+                                 [bot](std::uint32_t spell) { return bot->HasSpell(spell); });
     for (std::size_t i = 0; i < input.upkeepUsePerHour.size() && i < measure.UsePerHour.size(); ++i)
         input.upkeepUsePerHour[i] = measure.UsePerHour[i];
     input.list = bags.list;

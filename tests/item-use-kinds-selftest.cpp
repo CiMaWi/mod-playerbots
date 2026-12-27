@@ -107,7 +107,7 @@ struct HandCase
 // Real records of the dump, picked by entry and spell. A mount, a quest item, the trinkets, the glove tinker and
 // the repair bots were found by their facts (class, inventory type, shape, source), not by name
 constexpr Sub ANY = Sub::Count;
-std::array<HandCase, 53> const HAND_CASES = {{
+std::array<HandCase, 55> const HAND_CASES = {{
     {"healing potion (Major Healing Potion)", false, 13446, 17534, Kind::Heal, ANY},
     {"healing potion (Super Healing Potion)", false, 22829, 28495, Kind::Heal, ANY},
     {"mana potion (Major Mana Potion)", false, 13444, 17531, Kind::Mana, Sub::Mana},
@@ -161,6 +161,8 @@ std::array<HandCase, 53> const HAND_CASES = {{
     {"toy (Orb of Deception)", false, 1973, 16739, Kind::Toy, ANY},
     {"water (Refreshing Spring Water)", false, 159, 430, Kind::FoodDrink, Sub::Drink},
     {"water (Morning Glory Dew)", false, 8766, 1137, Kind::FoodDrink, Sub::Drink},
+    {"water breathing (Elixir of Water Breathing)", false, 5996, 7178, Kind::Breath, ANY},
+    {"water breathing (Elixir of Greater Water Breathing)", false, 18294, 22807, Kind::Breath, ANY},
 }};
 
 // NE8a: wines of the drink category restore nothing: no food or water, in demand's classifier and upkeep's kinds

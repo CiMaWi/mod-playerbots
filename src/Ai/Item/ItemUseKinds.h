@@ -24,7 +24,7 @@
 namespace ItemUse
 {
 // Words, in this order: unclassified heal mana damage_one damage_area control move protect dispel boost long_buff
-// food_drink coating summon resurrect transport upgrade learn open quest mount toy
+// food_drink coating summon resurrect transport upgrade learn open quest mount toy breath
 enum class Kind : std::uint8_t
 {
     Unclassified,
@@ -49,13 +49,14 @@ enum class Kind : std::uint8_t
     Quest,
     Mount,
     Toy,
+    Breath,  // water breathing (WM18)
     Count
 };
 
 constexpr std::array<std::string_view, static_cast<std::size_t>(Kind::Count)> KIND_WORDS = {
     "unclassified", "heal",  "mana",      "damage_one", "damage_area", "control", "move",      "protect",
     "dispel",       "boost", "long_buff", "food_drink", "coating",     "summon",  "resurrect", "transport",
-    "upgrade",      "learn", "open",      "quest",      "mount",       "toy"};
+    "upgrade",      "learn", "open",      "quest",      "mount",       "toy",     "breath"};
 
 constexpr std::string_view KindWord(Kind kind)
 {
@@ -223,6 +224,7 @@ constexpr std::uint16_t AURA_REFLECT_SPELLS_SCHOOL = 74;
 constexpr std::uint16_t AURA_MECHANIC_IMMUNITY = 77;
 constexpr std::uint16_t AURA_MOUNTED = 78;
 constexpr std::uint16_t AURA_SPLIT_DAMAGE_PCT = 81;
+constexpr std::uint16_t AURA_WATER_BREATHING = 82;
 constexpr std::uint16_t AURA_MOD_BASE_RESISTANCE = 83;
 constexpr std::uint16_t AURA_MOD_REGEN = 84;
 constexpr std::uint16_t AURA_MOD_POWER_REGEN = 85;
@@ -328,6 +330,7 @@ struct Found
     std::int32_t regen{0};
     std::int32_t drinkRegen{0};  // a periodic dummy's amount: a drink's mana per tick (its MOD_POWER_REGEN reads 0)
     bool toy{false};
+    bool breath{false};
     bool blessing{false};  // WI21a: a script effect on the party that casts a known blessing (GROUP_BLESSINGS)
 };
 
@@ -411,6 +414,8 @@ inline void ReadAura(EffectFact const& effect, std::uint32_t duration, std::int3
         found.regen = std::max(found.regen, magnitude);
         found.buff = std::max(found.buff, magnitude);
     }
+    else if (aura == AURA_WATER_BREATHING)
+        found.breath = true;
     else if (aura == AURA_TRANSFORM || aura == AURA_MOD_SCALE || aura == AURA_MOD_SCALE_2)
         found.toy = true;
     else if (aura == AURA_PERIODIC_DUMMY)
@@ -807,6 +812,8 @@ inline Classified Classify(Record const& record)
                        found.dispel || found.move != Sub::None || found.summon;
     if (found.harmDirect || (found.harmTriggered && !helps))
         return Not("helps_and_harms");
+    if (found.breath)
+        return Is(Kind::Breath, 0);  // one rank: every one lasts long enough
     if (found.heal > 0)
         return Is(Kind::Heal, found.heal);
     if (found.power > 0)
