@@ -290,7 +290,8 @@ void Fold(std::uint64_t& into, std::uint64_t value)
 // 60 a reach waits only for an enemy that comes to the bot now
 // Jumps (jump-movement JM13): 67 with jumps on offer a decision is the one without them, on the same ground, or a jump;
 // 68 a jump goes over a direction the ground cut in this step, and only where jumps are offered; 69 it is worth it; 70
-// it lands on floor that leads on, within the damage limit and the horizon; 71 no hopping back and forth
+// it lands on floor that leads on, within the damage limit and the horizon; 71 no hopping back and forth, of a flight
+// in its corner neither
 // AV6a: for 14, 16 and 18 a heading whose ground ends within the second is no way out
 void Check(int invariant, bool pass, char const* what)
 {
@@ -4854,6 +4855,7 @@ struct Jumped
     Point from;
     float fromZ = 0.0f;
     int step = 0;
+    double homes = 0.0;  // a flight's: the yards from its homes to the landing, summed
 };
 
 // The last jump of a bot that does not flee, as this test has it
@@ -4868,9 +4870,20 @@ struct OwnJump
     std::array<double, RANKS_MAX> atTo{};
 };
 
+// Where a flight's jumps have brought it farthest from its homes, as this test has it
+struct OwnFlight
+{
+    bool known = false;
+    double x = 0.0;
+    double y = 0.0;
+    double homes = 0.0;
+};
+
 struct JumpRun
 {
     OwnJump last;
+    OwnFlight fled;
+    bool chose = false;  // the last step was a flight's whose walk's answer does not gain
     List list;
     Memory memory;
     std::uint32_t now = 1000;
@@ -5135,6 +5148,16 @@ double HeightAlong(Unit const& unit, Bot const& bot, Spot takeOff, double takeOf
 }
 
 // One direction the rule asked, its arcs in their order, and what this test makes of them
+// The yards from a flight's homes to a place, summed
+double HomeSum(Prepared const& p, Spot at)
+{
+    double sum = 0.0;
+    for (std::size_t e = 0; e < p.listCount; ++e)
+        if (p.entries[e].kind == Kind::AwayFrom)
+            sum += SpotYards(at, {p.entries[e].x, p.entries[e].y});
+    return sum;
+}
+
 struct AskedLeap
 {
     std::size_t candidate = 0;
@@ -5348,8 +5371,9 @@ void JudgeBreaks(World const& world, Input const& in, bool flees, std::vector<Wi
 // Invariants 2, 3, 9, 13, 14, 16, 17, 69 and 70 at a step with jumps on offer. `walks` is the rule without them, `cuts`
 // the directions the ground cut, in the order they were asked
 void CheckJump(World const& world, Input const& in, Output const& out, Output const& walks,
-               std::vector<std::size_t> const& cuts, std::vector<AskedLeap>& asked, OwnJump& last)
+               std::vector<std::size_t> const& cuts, std::vector<AskedLeap>& asked, JumpRun& run)
 {
+    OwnJump& last = run.last;
     Prepared const& p = out.prepared;
     Decision const& d = out.decision;
     Decision const& w = walks.decision;
@@ -5366,6 +5390,10 @@ void CheckJump(World const& world, Input const& in, Output const& out, Output co
     OwnJump const before = last;
     if (flees || !in.entryCount)
         last = {};
+    OwnFlight const fled = run.fled;
+    if (!flees || !in.entryCount)
+        run.fled = {};
+    run.chose = false;
     if (!p.canMove)
         return;
 
@@ -5431,6 +5459,9 @@ void CheckJump(World const& world, Input const& in, Output const& out, Output co
 
     bool const walksOn = w.move == Move::Go;
     bool const chooses = flees && !(walksOn && GainsOn(p, w.candidate));
+    run.chose = chooses;
+    double const homesThere = HomeSum(p, {fled.x, fled.y});
+    double const homesMoved = std::fabs(homesThere - fled.homes);
     int wanted = -1;  // of `asked`, the one that is to be taken
     bool sure = true;
     std::vector<std::size_t> found;
@@ -5446,9 +5477,14 @@ void CheckJump(World const& world, Input const& in, Output const& out, Output co
         ArcAnswer const& arc = leap.arcs[static_cast<std::size_t>(leap.best)];
         if (chooses)
         {
-            if (leap.gains || !in.memory.leapt)
+            // One that gains must bring it farther than its jumps before, or a home must have moved
+            double const farther = HomeSum(p, {arc.x, arc.y}) - homesThere;
+            bool const mayGain = !fled.known || homesMoved > 1.0 || farther > 1.0;
+            if (leap.gains ? mayGain : !in.memory.leapt)
                 found.push_back(i);
-            sure = sure && leap.sure;
+            sure = sure && leap.sure &&
+                   (!leap.gains || !fled.known ||
+                    (std::fabs(homesMoved - 1.0) > JUDGE_EPS && std::fabs(farther - 1.0) > JUDGE_EPS));
             continue;
         }
         Verdict worth = flees ? Verdict::Yes : IsBetter(leap.breaks, standing);
@@ -5542,6 +5578,9 @@ void CheckJump(World const& world, Input const& in, Output const& out, Output co
     ArcAsk const& ask = leap.asks[static_cast<std::size_t>(leap.best)];
     Spot const takeOff = TakeOffSpot(in.bot, ask);
     double const takeOffZ = HeightAt(world, {static_cast<float>(takeOff.x), static_cast<float>(takeOff.y)});
+    double const homes = HomeSum(p, {arc.x, arc.y});
+    if (flees && (!fled.known || homesMoved > 1.0 || homes > homesThere))
+        run.fled = {true, arc.x, arc.y, homes};
     if (!flees)
         last = {
             true, from.x, from.y, arc.x, arc.y, StandingAt(leap.wishes, from), StandingAt(leap.wishes, {arc.x, arc.y})};
@@ -5746,7 +5785,7 @@ Output JumpDecide(JumpWorld& jw, JumpRun& run)
     }
     else
         Check(68, jw.jumps != Jumps::Never || !out.flown, "an arc asked where no jump is offered");
-    CheckJump(world, in, out, walks, cut, leaps, run.last);
+    CheckJump(world, in, out, walks, cut, leaps, run);
     // 18 (a): the same jump without the withins that draw nowhere
     if (out.prepared.flees && !leaps.empty())
     {
@@ -5854,7 +5893,15 @@ JumpRun PlayJumps(JumpWorld& jw, int steps, int jumpsMost = 100)
         }
         if (d.move == Move::Jump)
         {
-            run.jumps.push_back({d, {world.bot.x, world.bot.y}, world.bot.z, step});
+            double const homes = HomeSum(out.prepared, {d.endX, d.endY});
+            if (out.prepared.flees && world.isStatic && run.chose && GainsOn(out.prepared, d.candidate))
+                for (Jumped const& before : run.jumps)
+                    Check(71,
+                          std::fabs(HomeSum(out.prepared, {before.decision.endX, before.decision.endY}) -
+                                    before.homes) > JUDGE_EPS ||
+                              homes > before.homes + 1.0 - JUDGE_EPS,
+                          "a flight with no walk that gains jumps to where its jumps have been");
+            run.jumps.push_back({d, {world.bot.x, world.bot.y}, world.bot.z, step, homes});
             if (out.prepared.flees)
             {
                 against += GainsOn(out.prepared, d.candidate) ? 0 : 1;
@@ -6401,6 +6448,32 @@ void CaseJumpFlight()
             Check(71, run.jumps.size() == 2 && run.steps.back().report.state == State::NoWay,
                   "jump-leap: one jump against the filter a flight");
         });
+    // Found by the search: every direction that gains is cut, and the walks lead back to where a hop leads out again
+    JumpCase(
+        "jump-corner",
+        []
+        {
+            JumpWorld jw;
+            World& world = jw.world;
+            world.bot.speed = 7.0f;
+            world.bot.facing = 4.241f;
+            world.isStatic = true;
+            world.slabs = {{{0.0f, 0.0f}, FAR, FAR, 0.0f, -30.0f, APART},
+                           {{0.0f, 0.0f}, 5.64f, 2.72f, 3.153f, 0.0f, BOTH},
+                           {{-5.65f, -4.13f}, 4.14f, 3.54f, 3.637f, -5.2f, BOTH},
+                           {{-3.08f, -1.19f}, 1.06f, 4.44f, 4.763f, 0.0f, BOTH},
+                           {{-1.64f, 5.82f}, 4.03f, 2.29f, 4.376f, 0.9f, BOTH},
+                           {{4.94f, 2.23f}, 2.89f, 2.22f, 0.82f, 0.0f, BOTH}};
+            for (Point const home : {Point{6.07f, 2.39f}, Point{16.15f, -11.95f}, Point{-2.87f, 9.94f},
+                                     Point{7.69f, 11.81f}, Point{-10.05f, 2.64f}})
+                jw.script.walk.push_back(PointEntry(home, Kind::AwayFrom, 0.0f, Rank::FlightHome));
+            return jw;
+        },
+        [](JumpWorld& jw)
+        {
+            JumpRun const run = PlayJumps(jw, 80);
+            Check(71, !run.jumps.empty() && run.jumps.size() <= 4, "jump-corner: a flight hops in its corner for ever");
+        });
     JumpCase(
         "jump-filter",
         []
@@ -6848,7 +6921,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 99> MUTANTS{{
+constexpr std::array<MutantRow, 100> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -6948,6 +7021,7 @@ constexpr std::array<MutantRow, 99> MUTANTS{{
     {Mutant::JumpTolerant, "lets a jump be a little worse than standing", 71},
     {Mutant::JumpLeapsAgain, "leaps against the filter again and again", 71},
     {Mutant::JumpGoesBack, "jumps back to where it came from though nothing has changed", 71},
+    {Mutant::JumpFleesOnSpot, "hops in a corner a flight's jumps have led it to already", 71},
 }};
 
 void Mutants(bool jumpsAlone = false)
@@ -7079,6 +7153,7 @@ void Timing()
             in.nowMs = 1000 + static_cast<std::uint32_t>(i);
             last = Decide(in, ground, arc);
             memory = last.memory;
+            memory.fled = {};  // else no landing counts after the first
             sink += last.decision.endX;
         }
         double const us =

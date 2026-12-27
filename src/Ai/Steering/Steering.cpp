@@ -5238,9 +5238,10 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     else if (!OrderJump(bot, store, store.last.decision, arcs))
     {
         // The rule took the jump as had: one that never left uses up neither the flight's one jump against its filter
-        // nor a jump back
+        // nor a jump back, and has led nowhere
         store.memory.leapt = in.memory.leapt;
         store.memory.jumped = in.memory.jumped;
+        store.memory.fled = in.memory.fled;
     }
     // The wake (§9): a change of the state, or a rank at or above the mark that breaks where none that high was broken
     if (store.last.report.state != before || brokenHigh < store.brokenHigh)

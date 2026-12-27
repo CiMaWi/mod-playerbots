@@ -87,6 +87,7 @@ constexpr float JUMP_HIGHER_YARDS = 1.07f;      // a landing this much higher ca
 constexpr float JUMP_COST_YARDS = 2.0f;         // what it must gain on a walk; twice that at the damage limit
 constexpr float JUMP_RETURN_YARDS = 2.0f;       // a landing this near the last jump's place is a jump back ...
 constexpr float JUMP_NEWS_YARDS = 1.0f;   // ... for which a break at one of the two places must have changed so far
+constexpr float JUMP_FLED_YARDS = 1.0f;   // a cornered flight's next jump leads this much farther from its homes
 constexpr float JUMP_FALL_SHARE = 0.15f;  // of the current health, where no entry states a limit
 constexpr float JUMP_SECONDS_MAX = HORIZON_SECONDS;  // nothing is predicted beyond
 static_assert(FLEE_INTERVALS >= 1 && FLEE_INTERVALS <= INTERVALS, "the look-ahead is part of the horizon");
@@ -206,7 +207,8 @@ enum class Mutant : std::uint8_t
     JumpStandCharged,
     JumpTolerant,
     JumpLeapsAgain,
-    JumpGoesBack
+    JumpGoesBack,
+    JumpFleesOnSpot
 };
 
 inline Mutant mutant = Mutant::None;
@@ -684,6 +686,14 @@ struct LastJump
     RankBreaks atTo{};
 };
 
+// Where a flight's jumps have brought it farthest from its homes, and how far that was, summed over them
+struct Fled
+{
+    bool known = false;
+    Point at;
+    float homes = 0.0f;
+};
+
 // What the rule keeps between steps; the caller hands it back in
 struct Memory
 {
@@ -697,6 +707,7 @@ struct Memory
     std::uint32_t headedAtMs = 0;  // since when the heading is kept: a start, or the last turn beyond the free one
     bool leapt = false;            // this flight has had its one jump that does not gain on the filter
     LastJump jumped;
+    Fled fled;
 };
 
 // Where the caller lets a decision be a jump
@@ -1881,6 +1892,30 @@ inline bool GoesBack(LastJump const& last, Prepared const& own, Leap const& leap
     return true;
 }
 
+// How far a place is from a flight's homes, summed over them: what grows along a direction that gains (PrepareFilter)
+inline float HomeYards(Prepared const& p, Point at)
+{
+    float sum = 0.0f;
+    for (std::size_t e = 0; e < p.listCount; ++e)
+        if (p.entries[e].kind == Kind::AwayFrom)
+            sum += Length(Sub(at, Point{p.entries[e].x, p.entries[e].y}));
+    return sum;
+}
+
+// Whether the homes stand differently than when a flight's farthest landing was noted
+inline bool HomesMoved(Fled const& fled, Prepared const& p)
+{
+    return std::fabs(HomeYards(p, fled.at) - fled.homes) > JUMP_NEWS_YARDS;
+}
+
+// Whether a cornered flight's jump leads no farther than its jumps have led it already. Its walks lead back from the
+// corner, for none gains there, and it would hop into it again for ever
+inline bool FleesOnSpot(Fled const& fled, Prepared const& p, Leap const& leap)
+{
+    return fled.known && !HomesMoved(fled, p) &&
+           HomeYards(p, {leap.arc.x, leap.arc.y}) <= HomeYards(p, fled.at) + JUMP_FLED_YARDS;
+}
+
 // The share of the current health a landing may cost: the largest a flight's homes state, else what the highest entry
 // states that states one (the least of several at its rank)
 inline float FallLimit(Prepared const& p)
@@ -2013,6 +2048,8 @@ Leap Leaps(Input const& in, Prepared const& p, Decision const& d, bool noWay,
         Leap const leap = LeapOf(p, c, floors[c], fall, goalId, arc, out);
         // One that does not gain is had once in a flight: more than once is a hop between two rocks
         if (!leap.counts || (p.flees && !p.gains[c] && in.memory.leapt && !STEERING_JUMP_WRONG(JumpLeapsAgain)))
+            continue;
+        if (chooses && p.gains[c] && FleesOnSpot(in.memory.fled, p, leap) && !STEERING_JUMP_WRONG(JumpFleesOnSpot))
             continue;
         PrepareJump(in, p, leap, own);
         RankBreaks const jump = JumpBreaks(own, leap);
@@ -2507,6 +2544,15 @@ Output Decide(Input const& in, GroundTest&& ground, ArcTest&& arc)
                           : NO_DIRECTION;
     if (leap.counts || p.flees)
         m.jumped = jumped;
+    if (!p.flees)
+        m.fled = {};
+    else if (leap.counts)
+    {
+        Point const lands{leap.arc.x, leap.arc.y};
+        float const homes = HomeYards(p, lands);
+        if (!m.fled.known || HomesMoved(m.fled, p) || homes > HomeYards(p, m.fled.at))
+            m.fled = {true, lands, homes};
+    }
     m.leapt = p.flees && (m.leapt || (leap.counts && !p.gains[leap.candidate]));
 
     Report& report = out.report;
