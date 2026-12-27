@@ -110,7 +110,7 @@ void TrainAtTrainer(PlayerbotAI* botAI, Creature* creature)
     EventLog::Emit(bot, EventLog::EventType::TrainerVisit, "class", creature->GetEntry(), int64(paid));
     if (learned)
     {
-        Planner::NoteOwnStopDone(botAI);
+        Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Training);
         Planner::NoteLessonTaken(botAI, false);
         char const* const reason = need.funded < need.copper ? "short" : (need.due ? "due" : "joined");
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "train", reason, static_cast<float>(paid),
@@ -121,8 +121,10 @@ void TrainAtTrainer(PlayerbotAI* botAI, Creature* creature)
         return;
     }
 
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip",
-                       need.units && buy.positions.empty() && need.funded < need.copper ? "train_short" : "train_none",
+    bool const isShort = need.units && buy.positions.empty() && need.funded < need.copper;
+    if (isShort && need.cheapest > need.funded)
+        Planner::NoteLessonShort(botAI, need.cheapest - need.funded);
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", isShort ? "train_short" : "train_none",
                        static_cast<float>(need.copper),
                        {{"spells", static_cast<float>(need.units)},
                         {"funded", static_cast<float>(need.funded)},
@@ -179,7 +181,10 @@ void RideAtTrainer(PlayerbotAI* botAI, Creature* creature)
         if (!trainer->CanTeachSpell(bot, spell))
             refusal = "ride_refused";
         else if (price + value.mount > need.funded)
+        {
             refusal = "ride_short";
+            Planner::NoteLessonShort(botAI, price + value.mount - need.funded);
+        }
         else
         {
             trainer->TeachSpell(creature, bot, spell->SpellId);
@@ -192,7 +197,7 @@ void RideAtTrainer(PlayerbotAI* botAI, Creature* creature)
     EventLog::Emit(bot, EventLog::EventType::TrainerVisit, "riding", creature->GetEntry(), int64(paid));
     if (!refusal)
     {
-        Planner::NoteOwnStopDone(botAI);
+        Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Riding);
         Planner::NoteLessonTaken(botAI, true);
         EventLog::Emit(bot, EventLog::EventType::RidingBought, "rank", spell->SpellId, int64(paid));
         WorldLog::Decision(

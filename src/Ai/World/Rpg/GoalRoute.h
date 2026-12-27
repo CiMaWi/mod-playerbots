@@ -447,6 +447,15 @@ struct AskParts
     NodeRoute::Draw draw;
 };
 
+// planner-9 PR7: a node's area is voted by the quest places at it, so the bot's own area is its start node's, not the
+// map's answer at its position (in a mine another one). 0: no areas, no node on the map, or a node without one
+inline void SetOwnArea(NodeRoute::Ask& ask, TravelGraph const& graph)
+{
+    std::vector<std::uint32_t> const at =
+        ask.areas ? graph.NearestNodes(ask.mapId, ask.x, ask.y, ask.z, 1) : std::vector<std::uint32_t>{};
+    ask.area = at.empty() ? 0 : ask.areas->AreaOf(at.front());
+}
+
 // The bot's ask (Build): at its point and height, its level, side, run speed (the search's, NodeSearchSpeed), its
 // memory, crowd, prices and wanted services, the depth's figures, its stop under way, far places, far pick and draw
 inline NodeRoute::Ask AskOf(Snapshot const& bot, RouteContext const& context, Goals::Situation const& situation,
@@ -477,7 +486,6 @@ inline NodeRoute::Ask AskOf(Snapshot const& bot, RouteContext const& context, Go
     ask.pricing = listing.pricing;
     ask.meter = meter;
     ask.services = situation.wantedServices;
-    ask.area = bot.area;
     ask.areas = depth.areas;
     ask.maxStops = depth.maxStops;
     ask.horizonMinutes = depth.horizonMinutes;
@@ -718,6 +726,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     Listing listing = ListingOf(bot, context, situation, depth);
     AskParts parts;
     NodeRoute::Ask ask = AskOf(bot, context, situation, depth, listing, parts, meter);
+    SetOwnArea(ask, graph);
     ListNeeds(listing, index, bot, situation, bot.groupSize, ask.mapId, ask.x, ask.y, ask.farPlaces, *meter);
     ask.farTakes = listing.farTakes;
     // Groups and guilds WS20b (WS.80): the elite offers' reach, read from the build's own first search

@@ -469,10 +469,13 @@ void CheckPrecomputed()
     needsTwo.reqAbility = {SPELL_RACIAL, SPELL_TALENT, SPELL_ON_LIST};
     TrainerSpell needsRiding = Spell(80023, 10, 1);
     needsRiding.reqAbility = {SPELL_APPRENTICE_RIDING, 0, 0};
-    input.trainers.push_back({TRAINER_MAGE,
-                              TrainerKind::Class,
-                              CLASS_MAGE,
-                              {Spell(SPELL_ON_LIST, 10, 1), teacher, needsAll, needsTalent, needsTwo, needsRiding}});
+    TrainerSpell needsForm = Spell(80024, 10, 1);  // a spell_required row, no ability
+    needsForm.reqSpells = {SPELL_RACIAL, SPELL_ON_LIST, 0};
+    input.trainers.push_back(
+        {TRAINER_MAGE,
+         TrainerKind::Class,
+         CLASS_MAGE,
+         {Spell(SPELL_ON_LIST, 10, 1), teacher, needsAll, needsTalent, needsTwo, needsRiding, needsForm}});
     input.trainers.push_back({TRAINER_RIDING, TrainerKind::Mount, 0, {Spell(SPELL_APPRENTICE_RIDING, 40000, 20)}});
     input.trainers.push_back({TRAINER_PET, TrainerKind::Pet, 0, {Spell(7, 0, 10)}});
     input.trainerEntries = {{TRAINER_MAGE, TRAINER_MAGE}, {TRAINER_RIDING, TRAINER_RIDING}, {TRAINER_PET, TRAINER_PET}};
@@ -485,7 +488,7 @@ void CheckPrecomputed()
     TrainerList const* mage = index.ClassList(CLASS_MAGE);
     TrainerList const* mount = index.RidingList(RACE_HUMAN);
     TrainerList const* pet = index.List(TrainerKind::Pet, 0);
-    if (!mage || mage->spells.size() != 6 || !mount || !pet)
+    if (!mage || mage->spells.size() != 7 || !mount || !pet)
     {
         Check(false, "the precomputed test lists are built");
         return;
@@ -506,13 +509,15 @@ void CheckPrecomputed()
     std::size_t const talent = mage->Find(80021);
     std::size_t const two = mage->Find(80022);
     std::size_t const ridingAt = mage->Find(80023);
+    std::size_t const form = mage->Find(80024);
     using Off = std::pair<std::uint32_t, std::uint32_t>;
     auto const has = [&mage](Off const& entry)
     { return std::find(mage->offList.begin(), mage->offList.end(), entry) != mage->offList.end(); };
     auto const at = [](std::size_t position, std::uint32_t ability)
     { return Off{static_cast<std::uint32_t>(position), ability}; };
-    Check(mage->offList.size() == 6 && has(at(all, SPELL_APPRENTICE_RIDING)) && has(at(talent, SPELL_TALENT)) &&
-              has(at(two, SPELL_RACIAL)) && has(at(two, SPELL_TALENT)) && has(at(ridingAt, SPELL_APPRENTICE_RIDING)),
+    Check(mage->offList.size() == 7 && has(at(form, SPELL_RACIAL)) && has(at(all, SPELL_APPRENTICE_RIDING)) &&
+              has(at(talent, SPELL_TALENT)) && has(at(two, SPELL_RACIAL)) && has(at(two, SPELL_TALENT)) &&
+              has(at(ridingAt, SPELL_APPRENTICE_RIDING)),
           "the off-list abilities: not on the list, not taught by it");
 
     // The direct form (the former FillOffList) against OffListMet over every subset of the spells a bot may have
@@ -533,7 +538,7 @@ void CheckPrecomputed()
             for (std::size_t position = 0; position < mage->spells.size(); ++position)
             {
                 bool known = true;
-                for (std::uint32_t const ability : mage->spells[position].reqAbility)
+                for (std::uint32_t const ability : mage->spells[position].Required())
                     if (ability && mage->Find(ability) == TrainerList::NOT_FOUND &&
                         mage->Teacher(ability) == TrainerList::NOT_FOUND &&
                         (!ridingList || ridingList->Find(ability) == TrainerList::NOT_FOUND) && !hasSpell(ability))
@@ -546,7 +551,8 @@ void CheckPrecomputed()
     Check(equal, "the off-list bits equal the direct per-spell form for every bot spell set, with and without riding");
     std::vector<std::uint64_t> const none = OffListMet(*mage, mount, [](std::uint32_t) { return false; });
     Check(HasSpellBit(none, all) && HasSpellBit(none, ridingAt) && !HasSpellBit(none, talent) &&
-              !HasSpellBit(none, two) && HasSpellBit(none, bolt) && !HasSpellBit(none, mage->spells.size()),
+              !HasSpellBit(none, two) && !HasSpellBit(none, form) && HasSpellBit(none, bolt) &&
+              !HasSpellBit(none, mage->spells.size()),
           "a bot knowing nothing: riding and list abilities are read elsewhere, a talent is unmet");
     Check(index.stats.estimatedBytes == index.ApproxBytes(), "the memory estimate counts fits and off-list abilities");
 }

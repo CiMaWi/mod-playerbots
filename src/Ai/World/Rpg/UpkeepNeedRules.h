@@ -1035,7 +1035,7 @@ inline bool RequirementsMet(TrainerList const& list, TrainerList const* riding, 
         SkillValue(snapshot, spell.reqSkillLine) < spell.reqSkillRank)
         return false;
     bool offList = false;
-    for (std::uint32_t const ability : spell.reqAbility)
+    for (std::uint32_t const ability : spell.Required())
     {
         if (!ability)
             continue;
@@ -1060,7 +1060,7 @@ inline bool RequirementsMet(TrainerList const& list, TrainerList const* riding, 
 }
 
 // The class trainer spells the bot may learn up to this level: known bits plus the spells already counted, until no
-// new spell joins (ranks chain through reqAbility)
+// new spell joins (ranks chain through Required)
 inline std::vector<std::size_t> Learnable(TrainerList const& list, TrainerList const* riding, Snapshot const& snapshot,
                                           std::vector<std::uint64_t> const& known,
                                           std::vector<std::uint64_t> const& canLearn, std::uint32_t upToLevel)
@@ -1112,7 +1112,7 @@ inline std::uint32_t TrainerFor(UpkeepIndex const& index, Planner::TrainerKind k
 inline bool NeedsWaitingSpell(TrainerList const& trainer, std::vector<std::size_t> const& spells,
                               TrainerSpell const& spell)
 {
-    for (std::uint32_t const ability : spell.reqAbility)
+    for (std::uint32_t const ability : spell.Required())
     {
         if (!ability)
             continue;
@@ -1122,6 +1122,34 @@ inline bool NeedsWaitingSpell(TrainerList const& trainer, std::vector<std::size_
             return true;
     }
     return false;
+}
+
+// The lesson a class training need waits for: its trainer (Need::trainer) and its waiting spell of the highest level
+// (Need::lastSpell); both 0: none known
+struct Lesson
+{
+    std::uint32_t trainer{0};
+    std::uint32_t lastSpell{0};
+};
+
+// Whether a trainer sells the class's lesson: a class trainer of the class that is the need's own, or one that teaches
+// its last spell. The one rule of the solo trip, the group's service and the planner's places (planner-9 PR2)
+inline bool Serves(UpkeepIndex const& index, Planner::UpkeepTrainer const& trainer, std::uint8_t cls,
+                   Lesson const& lesson)
+{
+    return trainer.kind == Planner::TrainerKind::Class && trainer.requirement == cls &&
+           (trainer.key == lesson.trainer || Teaches(index, trainer, lesson.lastSpell));
+}
+
+// Whether the creature of this entry sells the class's lesson (Serves)
+inline bool EntryServes(UpkeepIndex const& index, std::uint32_t entry, std::uint8_t cls, Lesson const& lesson)
+{
+    return std::any_of(index.trainers.begin(), index.trainers.end(),
+                       [&](Planner::UpkeepTrainer const& trainer)
+                       {
+                           return Serves(index, trainer, cls, lesson) &&
+                                  std::binary_search(trainer.entries.begin(), trainer.entries.end(), entry);
+                       });
 }
 
 // The class trainer that teaches the most of the spells waiting at this level, the first on a tie; none when no
@@ -2066,7 +2094,7 @@ inline TrainingBuy TrainingPurchase(TrainerList const& list, std::vector<std::si
             continue;
 
         bool chained = true;
-        for (std::uint32_t const ability : spell.reqAbility)
+        for (std::uint32_t const ability : spell.Required())
         {
             if (!ability)
                 continue;

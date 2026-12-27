@@ -254,12 +254,15 @@ void OrdersWithoutANode()
             Goals::ErrandBit(WorldTravel::ErrandKind::Sell) | Goals::ErrandBit(WorldTravel::ErrandKind::Repair);
         BotGoals goals;
         SetRunning(goals, share);
+        goals.facts.repair = Goals::NeedLevel::Pressing;
         EndRouteOrder(goals, share, QuestOrderEnd::Arrived, {1, 0, 1000, 3});
         bool const waits = WaitsFor(goals, alone(Goals::ErrandPurpose::BagsFull, true), 999 + BLOCK, 3) &&
                            WaitsFor(goals, alone(Goals::ErrandPurpose::Repair), 999 + BLOCK, 3) &&
                            !WaitsFor(goals, alone(Goals::ErrandPurpose::Repair), 1000 + BLOCK, 3) &&
                            !WaitsFor(goals, alone(Goals::ErrandPurpose::Training), 1001, 3);
         SetRunning(goals, share);
+        goals.facts = {};
+        goals.facts.Note(Goals::ErrandPurpose::BagsFull);
         EndRouteOrder(goals, share, QuestOrderEnd::Done, {1, 0, 2000, 3});
         Check(waits && !WaitsFor(goals, alone(Goals::ErrandPurpose::Repair), 2001, 3) && goals.failures.entries.empty(),
               "CN.66: a member's failed errand at its group's shop stop pauses that shop for an errand of its own, "
@@ -5486,12 +5489,224 @@ void OnlyQuest()
           "the listing is read last");
 }
 
+// Planner-9 PR3: a stop that gave nothing of what it was for is a failed errand, need by need, for a bot alone and for
+// a member at its group's service stop alike
+void StopThatGaveNothing()
+{
+    using Goals::ErrandPurpose;
+    using Goals::NeedLevel;
+    using StatusEnd::Outcome;
+    using WorldTravel::ErrandKind;
+    constexpr std::uint32_t ENTRY = 3344;
+    constexpr std::uint64_t NOW = 5000;
+    constexpr std::uint8_t LEVEL = 12;
+    constexpr std::uint64_t LOG = 7;
+    auto const errandFor = [](ErrandPurpose purpose)
+    {
+        Active errand = GoalOf(Goals::GoalKind::Errand, ENTRY, Source::Planner);
+        errand.SetErrand(purpose);
+        return errand;
+    };
+    auto const alone =
+        [&](BotGoals& goals, ErrandPurpose purpose, ErrandFacts const& facts, std::uint64_t ms, std::uint64_t gold = 0)
+    {
+        goals.slot.Set(errandFor(purpose));
+        goals.facts = facts;
+        NoteInterludeEnd(goals, Goals::GoalKind::Errand, Outcome::Finished, {ms, LEVEL, gold});
+    };
+    // The end as Planner::EndService gives it: done when the stop gave something
+    auto const inGroup = [&](BotGoals& goals, std::uint16_t services, ErrandFacts const& facts, std::uint64_t ms,
+                             std::uint32_t trainerKey = 0)
+    {
+        QuestOrder order;
+        order.word = QuestOrderWord::Way;
+        order.stop = QuestStopKind::Service;
+        order.serviceEntry = ENTRY;
+        order.services = services;
+        auto plan = std::make_shared<Goals::GoalPlan>();
+        plan->route.orders = {order};
+        plan->lesson.trainer = trainerKey;
+        plan->ridingTrainer = trainerKey;
+        TakePlan(goals, plan, 1000);
+        goals.route = {};
+        AdvanceRoute(goals, [](QuestOrderNeed const&) { return true; }, {});
+        goals.facts = facts;
+        bool const done = ServiceGave(services, facts);
+        EndRouteOrder(goals, order, done ? QuestOrderEnd::Done : QuestOrderEnd::Arrived,
+                      {LOG, static_cast<std::uint32_t>(ms), ms, LEVEL});
+        return done;
+    };
+    auto const waits = [&](BotGoals const& goals, ErrandPurpose purpose, std::uint64_t ms, std::uint64_t gold = 0)
+    { return WaitsFor(goals, errandFor(purpose), ms, LEVEL, gold); };
+
+    struct Case
+    {
+        ErrandKind kind;
+        ErrandPurpose purpose;
+    };
+    Case const cases[] = {{ErrandKind::Sell, ErrandPurpose::BagsFull},
+                          {ErrandKind::Repair, ErrandPurpose::Repair},
+                          {ErrandKind::Train, ErrandPurpose::Training},
+                          {ErrandKind::Ride, ErrandPurpose::Riding},
+                          {ErrandKind::Shop, ErrandPurpose::Stock}};
+    bool solo = true;
+    bool service = true;
+    for (Case const& each : cases)
+    {
+        ErrandFacts nothing;
+        nothing.repair = NeedLevel::Wanted;  // a worn bot whose repairer was gone
+        ErrandFacts gave = nothing;
+        gave.Note(each.purpose);
+        ErrandFacts other = nothing;  // the trip got something else
+        other.Note(each.purpose == ErrandPurpose::Training ? ErrandPurpose::Riding : ErrandPurpose::Training);
+        BotGoals without;
+        alone(without, each.purpose, nothing, NOW);
+        BotGoals wrong;
+        alone(wrong, each.purpose, other, NOW);
+        BotGoals with;
+        alone(with, each.purpose, gave, NOW);
+        solo = solo && waits(without, each.purpose, NOW + 1) && waits(wrong, each.purpose, NOW + 1) &&
+               with.failures.entries.empty();
+        std::uint16_t const bit = Goals::ErrandBit(each.kind);
+        BotGoals memberWithout;
+        bool const missed = !inGroup(memberWithout, bit, nothing, NOW);
+        BotGoals memberWith;
+        bool const done = inGroup(memberWith, bit, gave, NOW);
+        service = service && missed && waits(memberWithout, each.purpose, NOW + 1) && done &&
+                  memberWith.failures.entries.empty();
+    }
+    Check(solo,
+          "PR3: a sale, repair, lesson, riding rank or goods errand alone waits when its stop gave nothing of it, "
+          "whatever else the trip got, and does not when it did (mutant: goods are not asked for)");
+    Check(service, "PR3: the same needs at a group's service stop (mutant: a stop reached is a stop done)");
+
+    // A repair: pressing wear left is never a gain; worn a little with a part paid, or not worn at all, is
+    auto const repaired = [](NeedLevel left, bool paid)
+    {
+        ErrandFacts facts;
+        facts.repair = left;
+        if (paid)
+            facts.Note(ErrandPurpose::Repair);
+        return StopGave(ErrandPurpose::Repair, facts);
+    };
+    Check(!repaired(NeedLevel::Pressing, true) && !repaired(NeedLevel::Wanted, false) &&
+              repaired(NeedLevel::Wanted, true) && repaired(NeedLevel::None, false),
+          "PR3: a repair counts when nothing presses any more and the wear is gone or was paid in part");
+    ErrandFacts worn;
+    worn.repair = NeedLevel::Pressing;
+    worn.Note(ErrandPurpose::BagsFull);
+    BotGoals sold;
+    alone(sold, ErrandPurpose::BagsFull, worn, NOW);
+    Check(sold.failures.entries.empty(), "PR3: a bag errand that sold is done though the gear still presses");
+
+    // One stop, two needs: the sale gave, the lesson did not
+    {
+        constexpr std::uint16_t BOTH = Goals::ErrandBit(ErrandKind::Sell) | Goals::ErrandBit(ErrandKind::Train);
+        BotGoals goals;
+        bool const none = !inGroup(goals, BOTH, {}, NOW);
+        bool const held =
+            waits(goals, ErrandPurpose::BagsFull, NOW + 1) && waits(goals, ErrandPurpose::Training, NOW + 1);
+        ErrandFacts sale;
+        sale.Note(ErrandPurpose::BagsFull);
+        bool const done = inGroup(goals, BOTH, sale, NOW + BLOCK);
+        std::vector<WorldTravel::WantedService> places = {
+            {ErrandKind::Sell, {}, ENTRY}, {ErrandKind::Train, {}, ENTRY}, {ErrandKind::Train, {}, ENTRY + 1}};
+        DropWaitingServices(goals, {NOW + BLOCK + 1, LEVEL}, places);
+        Check(none && held && done && !waits(goals, ErrandPurpose::BagsFull, NOW + BLOCK + 1) &&
+                  waits(goals, ErrandPurpose::Training, NOW + BLOCK + 1),
+              "PR3: a stop that served one of two needs clears the one and books the other (mutant: one answer for the "
+              "stop)");
+        Check(places.size() == 2 && places[0].Kind == ErrandKind::Sell && places[1].Entry == ENTRY + 1,
+              "PR3: the group does not count the held need at that place, the served one and another trainer it does");
+        // The book: a second empty stop in a row waits twice as long, a gain ends the count
+        Check(waits(goals, ErrandPurpose::Training, NOW + 3 * BLOCK - 1) &&
+                  !waits(goals, ErrandPurpose::Training, NOW + 3 * BLOCK),
+              "PR3: two empty stops wait 10, then 20 minutes");
+        ErrandFacts lesson;
+        lesson.Note(ErrandPurpose::Training);
+        inGroup(goals, BOTH, lesson, NOW + 3 * BLOCK);
+        Check(!waits(goals, ErrandPurpose::Training, NOW + 3 * BLOCK + 1), "PR3: a gain clears the need's entry");
+    }
+
+    // The trainer stands under an entry of its own; an errand alone names the lesson's trainer, not that creature
+    {
+        constexpr std::uint32_t TRAINER_KEY = 911;
+        constexpr std::uint16_t LESSONS = Goals::ErrandBit(ErrandKind::Train) | Goals::ErrandBit(ErrandKind::Ride);
+        bool both = true;
+        for (ErrandPurpose const purpose : {ErrandPurpose::Training, ErrandPurpose::Riding})
+        {
+            Active errand = errandFor(purpose);
+            errand.target = TRAINER_KEY;
+            BotGoals member;
+            inGroup(member, LESSONS, {}, NOW, TRAINER_KEY);
+            BotGoals bot;
+            inGroup(bot, LESSONS, {}, 1, TRAINER_KEY);
+            bot.failures.entries.clear();
+            bot.slot.Set(Active{errand});
+            bot.facts = {};
+            NoteInterludeEnd(bot, Goals::GoalKind::Errand, Outcome::Finished, {NOW, LEVEL});
+            std::vector<WorldTravel::WantedService> places = {
+                {purpose == ErrandPurpose::Training ? ErrandKind::Train : ErrandKind::Ride, {}, ENTRY}};
+            DropWaitingServices(bot, {NOW + 1, LEVEL}, places);
+            both = both && WaitsFor(member, errand, NOW + 1, LEVEL) && places.empty();
+        }
+        Check(both,
+              "PR3: a lesson missed with the group holds the errand alone for it, and the other way round "
+              "(mutant: the service's entry is the key)");
+    }
+
+    // A trip taken over after its sale is given again: the sale still counts, a new order's facts start empty
+    {
+        QuestOrder order;
+        order.word = QuestOrderWord::Way;
+        order.stop = QuestStopKind::Service;
+        order.serviceEntry = ENTRY;
+        order.services = Goals::ErrandBit(ErrandKind::Sell);
+        BotGoals goals;
+        SetRunning(goals, order);
+        BeginServiceFacts(goals);
+        goals.facts.Note(ErrandPurpose::BagsFull);
+        NoteOrderLeft(goals, order, Outcome::Interrupted, {});
+        BeginServiceFacts(goals);
+        bool const kept = ServiceGave(order.services, goals.facts);
+        NoteOrderBegun(goals);
+        BeginServiceFacts(goals);
+        bool const fresh = !ServiceGave(order.services, goals.facts);
+        QuestOrder work;
+        work.node = 5;
+        SetRunning(goals, work);
+        goals.facts.Note(ErrandPurpose::BagsFull);
+        NoteOrderLeft(goals, work, Outcome::Interrupted, {});
+        BeginServiceFacts(goals);
+        Check(kept && fresh && !ServiceGave(order.services, goals.facts),
+              "PR3: a service trip given again after a take-over keeps what it got, no other order's (mutant: every "
+              "start empties the facts)");
+    }
+
+    // A lesson the bot could not pay gave nothing; the purse that pays it ends the pause, for the member too
+    {
+        constexpr std::uint64_t PURSE = 800;
+        ErrandFacts poor;
+        poor.lessonGold = PURSE;
+        BotGoals bot;
+        alone(bot, ErrandPurpose::Training, poor, NOW, PURSE - 1);
+        BotGoals member;
+        inGroup(member, Goals::ErrandBit(ErrandKind::Train), poor, NOW);
+        bool right = true;
+        for (BotGoals const* goals : {&bot, &member})
+            right = right && waits(*goals, ErrandPurpose::Training, NOW + 1, PURSE - 1) &&
+                    !waits(*goals, ErrandPurpose::Training, NOW + 1, PURSE);
+        Check(right, "PR3: new gold ends the pause of a lesson the purse did not pay (mutant: no price)");
+    }
+}
+
 int main()
 {
     OnlyQuest();
     ErrandPurposeWords();
     SessionKeepsLaps();
     CraftTripMemory();
+    StopThatGaveNothing();
     QuestingMember();
     NoOptionHome();
     StoneRefusedRetry();
@@ -6833,10 +7048,10 @@ int main()
         Active townRepair = GoalOf(Goals::GoalKind::Errand, 1668, Source::Planner);
         townRepair.SetErrand(Goals::ErrandPurpose::Repair);
         camp.slot.Set(campRepair);
-        NoteInterludeEnd(camp, Goals::GoalKind::Errand, Outcome::Abandoned, {NOW, 19}, true);
+        NoteInterludeEnd(camp, Goals::GoalKind::Errand, Outcome::Abandoned, {NOW, 19});
         bool const campOnly = WaitsFor(camp, campRepair, NOW + 1, 19) && !WaitsFor(camp, townRepair, NOW + 1, 19);
         camp.slot.Set(townRepair);
-        NoteInterludeEnd(camp, Goals::GoalKind::Errand, Outcome::Abandoned, {NOW, 19}, true);
+        NoteInterludeEnd(camp, Goals::GoalKind::Errand, Outcome::Abandoned, {NOW, 19});
         Check(campOnly && WaitsFor(camp, townRepair, NOW + 1, 19) && WaitsFor(camp, campRepair, NOW + 1, 19),
               "PN11: an abandoned errand holds its own stop only, and a second one is held beside it (mutants: the "
               "kind waits, one errand is kept)");
@@ -7406,7 +7621,8 @@ int main()
         auto const stamps = [](GoalKind kind, Outcome outcome, bool bagBought)
         {
             BotGoals goals;
-            goals.bagBought = bagBought;
+            if (bagBought)
+                goals.facts.Note(Goals::ErrandPurpose::Bag);
             goals.slot.Set(GoalOf(kind, 7, Source::Planner));
             NoteInterludeEnd(goals, kind, outcome, {NOW});
             return Waits(goals, NOW + 1);
@@ -7416,7 +7632,8 @@ int main()
             BotGoals goals;
             goals.slot.Set(GoalOf(kind, 7, Source::Planner));
             NoteErrandFailed(goals, goals.slot.Query(), {NOW});
-            goals.bagBought = bagBought;
+            if (bagBought)
+                goals.facts.Note(Goals::ErrandPurpose::Bag);
             NoteInterludeEnd(goals, kind, outcome, {NOW + 1});
             return !Waits(goals, NOW + 2);
         };
@@ -7440,9 +7657,12 @@ int main()
         auto const repairEnd = [](GoalKind kind, Outcome outcome, bool repairDue, std::uint32_t at)
         {
             BotGoals goals;
-            goals.bagBought = true;
-            goals.slot.Set(GoalOf(kind, 7, Source::Planner));
-            NoteInterludeEnd(goals, kind, outcome, {NOW}, repairDue);
+            goals.facts.Note(Goals::ErrandPurpose::Bag);
+            goals.facts.repair = repairDue ? Goals::NeedLevel::Pressing : Goals::NeedLevel::None;
+            Active errand = GoalOf(kind, 7, Source::Planner);
+            errand.SetErrand(kind == GoalKind::BuyBag ? Goals::ErrandPurpose::Bag : Goals::ErrandPurpose::Repair);
+            goals.slot.Set(Active{errand});
+            NoteInterludeEnd(goals, kind, outcome, {NOW});
             return Waits(goals, at);
         };
         constexpr std::uint32_t RETRY = BLOCK;
@@ -7465,7 +7685,8 @@ int main()
             option.SetErrand(purpose, vendorNear);
             Active const goal = FromOption(option, Source::Planner, NOW);
             goals.slot.Set(goal);
-            goals.sold = sold;
+            if (sold)
+                goals.facts.Note(Goals::ErrandPurpose::BagsFull);
             NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, {NOW + 1});
             return Waits(goals, NOW + 2);
         };
@@ -7501,7 +7722,8 @@ int main()
             Active errand = GoalOf(GoalKind::Errand, 4732, Source::Planner);
             errand.SetErrand(purpose);
             goals.slot.Set(std::move(errand));
-            goals.ownStopDone = done;
+            if (done)
+                goals.facts.Note(purpose);
             NoteInterludeEnd(goals, GoalKind::Errand, outcome, {NOW});
             return Waits(goals, NOW + 1);
         };
@@ -7526,7 +7748,7 @@ int main()
             auto const missAt = [](BotGoals& goals, Active const& goal, std::uint64_t at)
             {
                 goals.slot.Set(Active{goal});
-                goals.ownStopDone = false;
+                goals.facts = {};
                 NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, {at, LEVEL});
             };
             // waits exactly `times` first pauses from `at`
@@ -7554,7 +7776,7 @@ int main()
             missAt(goals, riding, at);
             bool const both = WaitsFor(goals, training, at + 1, LEVEL) && WaitsFor(goals, riding, at + 1, LEVEL);
             goals.slot.Set(Active{riding});
-            goals.ownStopDone = true;
+            goals.facts.Note(Goals::ErrandPurpose::Riding);
             NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, {at + 1, LEVEL});
             bool const cleared = !WaitsFor(goals, riding, at + 2, LEVEL) && WaitsFor(goals, training, at + 2, LEVEL);
             missAt(goals, riding, at + 2);
@@ -7582,7 +7804,8 @@ int main()
                 if (!holder.goals)
                     holder.goals = std::make_shared<BotGoals>();
                 holder.goals->planVersion = ++holder.stateVersion;
-                holder.goals->ownStopDone = done;
+                if (done)
+                    holder.goals->facts.Note(Goals::ErrandPurpose::Training);
                 GoalKind const kind = holder.goals->slot.Query().kind;
                 if (EndChangesPlans(kind))
                     ++holder.stateVersion;
@@ -7989,8 +8212,7 @@ int main()
         {
             BotGoals goals;
             goals.slot.Set(GoalOf(GoalKind::Errand, 77, Source::Planner));
-            NoteInterludeEnd(goals, GoalKind::Errand, outcome, {clockMs}, false,
-                             GoalApply::SpotFailed(outcome, note, shut));
+            NoteInterludeEnd(goals, GoalKind::Errand, outcome, {clockMs}, GoalApply::SpotFailed(outcome, note, shut));
             return !goals.failures.entries.empty();
         };
         Check(!errandBooked(Outcome::Abandoned, "abort:no_route", true) &&
@@ -8098,7 +8320,7 @@ int main()
         Active bag = GoalOf(Goals::GoalKind::BuyBag, 4498, Source::Planner);
         goals.slot.Set(bag);
         bool const ordered = OrderedBagOf(goals) == 4498;
-        goals.bagBought = true;
+        goals.facts.Note(Goals::ErrandPurpose::Bag);
         Check(ordered && OrderedBagOf(goals) == 0,
               "after its purchase the order names no bag (mutant: every stop "
               "buys)");
