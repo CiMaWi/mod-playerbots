@@ -553,6 +553,12 @@ inline std::vector<Check> OfferChecks()
                 copied(bot, true, blocked) == std::vector<std::uint32_t>{ELITE_QUEST} && later.empty() &&
                 copied(bot, true, later) == std::vector<std::uint32_t>{ELITE_QUEST, ELITE_QUEST + 2},
             "");
+        // Planner 9 PR8: the start refuses what the memory holds now, whatever the applied plan was made with
+        Add(checks,
+            "elite (PR8): a goal's start is refused for a blocked quest only, and no longer once the block has ended",
+            EliteAskBlocked(blocks, ELITE_QUEST + 2, NOW) && !EliteAskBlocked(blocks, ELITE_QUEST + 1, NOW) &&
+                !EliteAskBlocked(blocks, ELITE_QUEST, NOW) && !EliteAskBlocked(blocks, ELITE_QUEST + 2, NOW + 30),
+            "");
     }
 
     // WS3b, the worth provider (WS.32, WS.16): own credit is the quest's worth; a friend or guildmate is paid by its

@@ -11,11 +11,23 @@
 #include "GuildBankStore.h"
 #include "ItemVisitors.h"
 #include "Mail.h"
+#include "PlayerbotOperations.h"
 #include "PlayerbotTextMgr.h"
+#include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "ThreadCheck.h"
 
 bool SendMailAction::Execute(Event event)
 {
+    // The mail goes into the receiver's own lists, and the receiver may be on another map, reading them: off the world
+    // thread the whole command is queued for it
+    if (!PlayerbotThreadCheck::IsWorldThread())
+    {
+        Player* asker = event.getOwner();
+        return PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<SendMailOperation>(
+            bot->GetGUID(), asker ? asker->GetGUID() : ObjectGuid::Empty, event.getParam()));
+    }
+
     uint32 account = bot->GetSession()->GetAccountId();
     bool randomBot = sPlayerbotAIConfig.IsInRandomAccountList(account);
 

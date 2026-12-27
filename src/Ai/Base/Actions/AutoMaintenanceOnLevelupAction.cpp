@@ -11,6 +11,7 @@
 #include "BotKind.h"
 #include "BroadcastHelper.h"
 #include "ClassQuestCompletion.h"
+#include "DruidAiObjectContext.h"
 #include "EventLog.h"
 #include "GlyphReader.h"
 #include "PlayerbotAIConfig.h"
@@ -96,10 +97,12 @@ void AutoMaintenanceOnLevelupAction::AutoPickTalents()
 
     // The free points are spent as a player does: the talents the bot has stay
     uint8 const tab = AiFactory::GetPlayerSpecTab(bot);
+    bool const playedCat = druid::PlaysCat(bot);
     factory.InitTalentsTree(true, true, false);
     factory.InitPetTalents();
-    // The engines are built for the tree: the first point can move the bot off its class's default one
-    if (AiFactory::GetPlayerSpecTab(bot) != tab)
+    // The engines are built for the tree: the first point can move the bot off its class's default one, and Thick Hide
+    // a feral druid from cat to bear
+    if (AiFactory::GetPlayerSpecTab(bot) != tab || druid::PlaysCat(bot) != playedCat)
         botAI->ResetStrategies();
 }
 

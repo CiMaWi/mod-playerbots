@@ -186,14 +186,17 @@ void WriteServiceRow(Player* bot, QuestOrder const& order)
 }
 }  // namespace
 
-// WS18g: the member's service order with errands of its own ended: done (the trip did an errand) or not (refused,
-// failed, or nothing done). Either way the route goes on to its next order and is not given again; a failed one
-// leaves its place out of the group's next plans (QuestGroupBoard::NoteServiceFailed), so the group does not send it
-// back at once. As an errand's end (GoalApply::EndChangesPlans), the plans taken before it are old
-void EndService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order, bool done)
+// WS18g: the member's service order with errands of its own ended: done (a finished trip that gave something of one of
+// its needs, GoalApply::ServiceGave) or not (refused, failed, or nothing given). Either way the route goes on to its
+// next order and is not given again, and the book judges each need by itself (NoteServiceErrand); a failed one leaves
+// its place out of the group's next plans (QuestGroupBoard::NoteServiceFailed), so the group does not send it back at
+// once. As an errand's end (GoalApply::EndChangesPlans), the plans taken before it are old
+void EndService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order, bool finished)
 {
     if (!GoalApply::IsRouteOrder(goals, order))
         return;
+    goals.facts.repair = WorldTravel::RepairLevelOf(bot);
+    bool const done = finished && GoalApply::ServiceGave(order.services, goals.facts);
     GoalApply::EndRouteOrder(goals, order, done ? QuestOrderEnd::Done : QuestOrderEnd::Arrived, FailedNow(bot));
     ++botAI->planner.stateVersion;
     if (!done && bot->GetGroup())
@@ -223,6 +226,7 @@ bool StartService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Q
     }
     else
         errand.vendor = service.serviceEntry;
+    GoalApply::BeginServiceFacts(goals);
     if (NewRpgInternal::StartErrand(botAI, errand))
     {
         GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
@@ -629,17 +633,21 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             // the offer's node, its target's on the bot's map, or the nearest ground within earshot of it that is not
             // deadly for the bot; none: no ask) and queues the want on arrival, the place it then stands at the
             // meeting place (NewRpgDoJoinAction::WalkToAsk); the deadline is the family's.
-            // Assembly's memory, which the planner reads (Goals::EliteAskedOf), keeps a failed ask from being made
+            // Assembly's memory, which the planner reads (Goals::EliteAskedOf) and this start reads again
+            // (Goals::EliteAskBlocked: the plan may be older than the failure), keeps a failed ask from being made
             // again. The bot waits as its own asker (DO_JOIN) until its purpose assembles, then while it does
+            uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
             if (!goal.slots || !goal.target || !bot->IsAlive() || bot->GetMap()->Instanceable() ||
-                !Placed(bot, goal.place, true))
+                !Placed(bot, goal.place, true) ||
+                Goals::EliteAskBlocked(
+                    AssemblyMgr::Instance().CurrentInbox()->EliteBlocksOf(bot->GetGUID().GetCounter()), goal.target,
+                    now))
                 return false;
             uint8 const level = goal.bandLevel ? goal.bandLevel : static_cast<uint8>(bot->GetLevel());
             uint8 const gap = static_cast<uint8>(std::min<uint32>(QuestGroupConfigStorage().LevelGap, UINT8_MAX));
             std::optional<WorldPosition> const place = AskPlace(bot, goal.place, level, gap);
             if (!place)
                 return false;
-            uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
             uint8 const top =
                 static_cast<uint8>(std::min<uint32>(sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL), UINT8_MAX));
             AssemblyRules::WantOrder order =
@@ -809,9 +817,7 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
         WorldLog::Decision(
             bot, WorldLogFormat::DecisionKind::Upkeep, std::string("need_") + WorldTravel::NeedLevelWord(option.level),
             Goals::LogWord(option.reason.empty() ? "none" : option.reason), workLeft, {}, overOrder ? 1 : 0);
-    goals.bagBought = false;  // a new order buys its own bag (OrderedBag)
-    goals.ownStopDone = false;
-    goals.sold = false;
+    goals.facts = {};  // a new order buys its own bag (OrderedBag) and is judged by its own gains (StopGave)
     if (!aside && !Goals::IsInterlude(goal.kind))  // strength SG8: one that waited behind an interlude, replaced
         LogStrengthEnd(botAI, goals, true);
     goals.slot.Set(std::move(goal));

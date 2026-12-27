@@ -342,11 +342,12 @@ bool CanInteractWithQuestGiver(Player* bot, Object* questGiver)
 bool RoomRefusesReward(Player* bot, Quest const* quest, uint32 choice)
 {
     bool full = false;
-    auto const stores = [bot, &full](uint32 itemId, uint32 count)
+    // one list of taken places for all rewards, as Player::CanRewardQuest: two that each fit alone may not both fit
+    ItemPosCountVec dest;
+    auto const stores = [bot, &full, &dest](uint32 itemId, uint32 count)
     {
         if (!itemId)
             return true;
-        ItemPosCountVec dest;
         InventoryResult const result = bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, count);
         full = full || result == EQUIP_ERR_INVENTORY_FULL;
         return result == EQUIP_ERR_OK || result == EQUIP_ERR_INVENTORY_FULL;
@@ -374,6 +375,14 @@ uint32 AskedChoice(Player* bot, Quest const* quest)
         if (CarriesChoice(bot, quest, i))
             return i;
     return 0;
+}
+
+bool RefusedBeyondRoom(Player* bot, Quest const* quest)
+{
+    if (!bot->CanRewardQuest(quest, false))
+        return true;
+    uint32 const choice = AskedChoice(bot, quest);
+    return !bot->CanRewardQuest(quest, choice, false) && !RoomRefusesReward(bot, quest, choice);
 }
 
 std::optional<uint32> OutletChoice(PlayerbotAI* botAI, Quest const* quest)

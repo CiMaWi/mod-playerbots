@@ -407,6 +407,7 @@ private:
     // Drops the legs; the follower asks a new route from where the bot stands, REPLAN_DELAY_MS from now
     void AskRouteAgain(HeldTrip& data);
     bool UsePortal(HeldTrip& data);
+    bool DoorRefused(HeldTrip& data, uint32 targetMap, uint8 state);
     bool UseStaticPortal(HeldTrip& data);
     bool TalkFlightMaster(HeldTrip& data);
     bool UseHearth(HeldTrip& data);

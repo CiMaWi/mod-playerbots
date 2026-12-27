@@ -568,13 +568,15 @@ void BotsAlone(uint32_t seed)
         for (uint32_t count = dice.Below(6); count > 0; --count)
         {
             MemberPlace const place{dice.Below(9) != 0, dice.Below(9) != 0, dice.Below(9) ? DUNGEON_MAP : 1u,
-                                    dice.Below(9) ? 5u : 6u};
+                                    dice.Below(9) ? 5u : 6u, dice.Below(9) != 0};
             places.push_back({place, false, dice.Coin(), dice.Coin()});
             today.push_back(place);
         }
         uint32_t const group = dice.Below(5) ? GROUP : 0;
         Check(AllIn(false, group, map, places) == GroupPurposeRules::AllInside(group, map, today),
               "6: bots alone are all in as before" + at);
+        Check(AllIn(false, group, map, places, true) == GroupPurposeRules::AllInside(group, map, today, true),
+              "6: bots alone are all in by place as before" + at);
 
         uint32_t const setOut = 1000 + dice.Below(100);
         uint32_t const now = 1000 + dice.Below(4000);
@@ -760,6 +762,27 @@ void Inside()
               !EntryBoundEnds(true, step, 1000, 5000, 5000 + ENTRY_SECONDS - 1, ENTRY_SECONDS) &&
               EntryBoundEnds(true, step, 1000, 5000, 5000 + ENTRY_SECONDS, ENTRY_SECONDS),
           "the entry bound counts from the person's entry");
+    Check(!EntryBoundEnds(true, GroupPurposeRules::ALL_IN_STEP, 1000, 5000, 90000, ENTRY_SECONDS),
+          "all in, the person's word has no bound");
+
+    // Dungeons-4 WJ1b: the wait for the word is not the entry's; a bot that dies and rises outside after it is waited
+    // for with the whole bound
+    MemberPlace const body{true, true, DUNGEON_MAP, 5, false};
+    Check(!AllIn(true, GROUP, DUNGEON_MAP, {user, {body}}) && AllIn(true, GROUP, DUNGEON_MAP, {user, {body}}, true),
+          "a bot's body is inside by place only");
+    uint32_t clock = 1000;
+    EntryLook look{true, GroupPurposeRules::ALL_IN_STEP, true, true, true, false, 5000, 90000, ENTRY_SECONDS};
+    Check(EntryMoveOf(look, clock) == EntryMove::None && clock == 90000, "the word is waited for");
+    look.allIn = look.allPlaced = false;
+    look.ending = true;
+    Check(EntryMoveOf(look, clock) == EntryMove::None, "a party that leaves is not sent in again");
+    look.ending = false;
+    Check(EntryMoveOf(look, clock) == EntryMove::StepOut, "a bot outside again: it goes in again");
+    look.step = step;
+    look.now += ENTRY_SECONDS - 1;
+    Check(EntryMoveOf(look, clock) == EntryMove::None, "with the whole bound");
+    ++look.now;
+    Check(EntryMoveOf(look, clock) == EntryMove::Bound, "and no longer");
 }
 
 void FirstAndStart()

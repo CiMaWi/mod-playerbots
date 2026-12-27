@@ -297,12 +297,104 @@ inline InsideMove InsideMoveOf(bool inside, bool joinsRun, bool statusTrip)
     return statusTrip ? InsideMove::EndTrip : InsideMove::Keep;
 }
 
-// Dungeons-2 WE5: a set-out party (SET_OUT_STEP) whose members are not all inside boundSeconds after its set-out
-// fails (EndReason::NeverIn), whatever kept a member out; the set-out time is the manager's memory, so a restart starts
-// the clock again. Other steps never pass it
+// Dungeons-2 WE5: a set-out party whose run has not started boundSeconds after its set-out fails (EndReason::NeverIn),
+// whatever kept a member out, or (dungeons-4 WJ1b) the driver from starting it once all were in; the set-out time is
+// the manager's memory, so a restart starts the clock again. Other steps never pass it
 inline bool EntryBoundPassed(uint8_t step, uint32_t setOutAt, uint32_t now, uint32_t boundSeconds)
 {
-    return step == SET_OUT_STEP && now >= setOutAt && now - setOutAt >= boundSeconds;
+    return (step == SET_OUT_STEP || step == ALL_IN_STEP) && now >= setOutAt && now - setOutAt >= boundSeconds;
+}
+
+// Dungeons-4 WJ16b: the core's answers at an instance's door, by Map::EnterState's value (the glue asserts the two
+// passing ones against it)
+constexpr uint8_t DOOR_MAX_PLAYERS = 9;
+constexpr uint8_t DOOR_ZONE_IN_COMBAT = 10;
+constexpr std::array<std::string_view, 12> DOOR_WORDS = {
+    "can_enter", "already_in_map", "no_entry",           "uninstanced", "difficulty",     "not_in_raid",
+    "corpse",    "bind_mismatch",  "too_many_instances", "max_players", "zone_in_combat", "unspecified"};
+inline std::string_view DoorWord(uint8_t state)
+{
+    return state < DOOR_WORDS.size() ? DOOR_WORDS[state] : "unspecified";
+}
+
+// Passing: the instance is full or a boss fight is on, asked again within the party's bound. Every other refusal lasts
+inline bool DoorPassing(uint8_t state) { return state == DOOR_MAX_PLAYERS || state == DOOR_ZONE_IN_COMBAT; }
+
+// What a bot member's lasting refusal does to its party's attempt: only a set-out dungeon party's counts. With a person
+// in the party the member stays outside (as one with no way in, groups-3 GC9); a party of bots ends never_in. An ended
+// purpose is found no more, so a second report does nothing
+enum class DoorMove : uint8_t
+{
+    None,
+    StaysOutside,
+    EndsParty
+};
+inline DoorMove DoorRefusalMove(Kind kind, uint8_t step, bool withPerson)
+{
+    if (kind != Kind::Dungeon || step != SET_OUT_STEP)
+        return DoorMove::None;
+    return withPerson ? DoorMove::StaysOutside : DoorMove::EndsParty;
+}
+
+// Dungeons-4 WJ23b: why the start of an all-in party's run was refused. A passing word (every one but no_tank and
+// player) is waited for up to the party's entry bound; a lasting one, LASTING_START_SECONDS without another between,
+// ends a party of bots
+enum class StartWord : uint8_t
+{
+    None,  // nothing refused
+    NotInWorld,
+    MemberOffline,
+    TankDead,
+    TankAway,
+    LeaderOutside,
+    StartsHeld,  // a server stop is prepared or saved
+    Other,
+    NoTank,  // no member of the whole party, alive or dead, here or away, plays tank
+    Player   // a person is in it
+};
+constexpr std::array<std::string_view, 10> START_WORDS = {"",          "not_in_world",   "member_offline", "tank_dead",
+                                                          "tank_away", "leader_outside", "starts_held",    "other",
+                                                          "no_tank",   "player"};
+inline std::string_view StartWordName(StartWord word) { return START_WORDS[static_cast<std::size_t>(word)]; }
+inline bool StartLasts(StartWord word) { return word == StartWord::NoTank || word == StartWord::Player; }
+
+// The word of a party without a living tank bot on the reference's map, from a look at all its members.
+// tankHere: a living tank there after all (the election's memo is old); unread: an offline member, no role to read
+inline StartWord NoLeaderWord(bool anyTank, bool tankHere, bool tankAliveElsewhere, bool unread)
+{
+    if (tankHere)
+        return StartWord::Other;
+    if (tankAliveElsewhere)
+        return StartWord::TankAway;
+    if (anyTank)
+        return StartWord::TankDead;
+    return unread ? StartWord::MemberOffline : StartWord::NoTank;
+}
+
+constexpr uint32_t LASTING_START_SECONDS = 60;
+
+// A party's last refused start: since when its word has stood without a break (0: broken, the next note counts anew)
+struct StartRefusal
+{
+    StartWord word = StartWord::None;
+    uint32_t since = 0;
+};
+
+// One refused start. True: the word is news
+inline bool NoteStart(StartRefusal& held, StartWord word, uint32_t now)
+{
+    bool const news = held.word != word;
+    if (news || !held.since)
+        held.since = now;
+    held.word = word;
+    return news;
+}
+
+// A party with a person is that person's to end
+inline bool StartEnds(StartRefusal const& held, bool withPerson, uint32_t now)
+{
+    return !withPerson && StartLasts(held.word) && held.since && now >= held.since &&
+           now - held.since >= LASTING_START_SECONDS;
 }
 
 // Dungeons WD6c: what the world thread does for a set-out finder party at one pass
@@ -451,19 +543,23 @@ struct MemberPlace
     bool settled = false;  // in world and not between maps
     uint32_t map = 0;
     uint32_t instance = 0;
+    bool alive = true;
 };
 
 // Dungeons WD6b (WD.12): every member of the party's group stands in one instance of its dungeon, the driver's cue. A
 // lone asker (group 0), a purpose without a catalogue dungeon, a player, an offline member and a member between maps
-// keep it from being all in
-inline bool AllInside(uint32_t group, uint32_t dungeonMap, std::vector<MemberPlace> const& members)
+// keep it from being all in, and so does a dead one (dungeons-4 WJ1b). byPlace: a body inside counts as well, what a
+// party that was all in is asked, since its body is raised where it lies
+inline bool AllInside(uint32_t group, uint32_t dungeonMap, std::vector<MemberPlace> const& members,
+                      bool byPlace = false)
 {
     if (!group || !dungeonMap || members.empty())
         return false;
 
     uint32_t const instance = members.front().instance;
     for (MemberPlace const& member : members)
-        if (!member.bot || !member.settled || member.map != dungeonMap || member.instance != instance)
+        if (!member.bot || !member.settled || member.map != dungeonMap || member.instance != instance ||
+            (!byPlace && !member.alive))
             return false;
     return instance != 0;
 }
@@ -501,6 +597,26 @@ inline uint32_t RunSeconds(Kind kind, uint32_t dungeonSeconds)
     return kind == Kind::Dungeon ? dungeonSeconds : kind == Kind::Objective ? OBJECTIVE_RUN_SECONDS : 0;
 }
 
+// Dungeons-4 WJ25: the deadline of a purpose whose run resumed after a server stop. The stop does not count: what the
+// run had left at the stop starts again now, at least RESUMED_LEAST_SECONDS
+constexpr uint32_t RESUMED_LEAST_SECONDS = 60;
+inline uint32_t ResumedDeadline(uint32_t now, uint32_t runSeconds, uint32_t elapsedSeconds)
+{
+    uint32_t const left = elapsedSeconds < runSeconds ? runSeconds - elapsedSeconds : 0;
+    return now + std::max(left, RESUMED_LEAST_SECONDS);
+}
+
+// Dungeons-4 WJ25: a due purpose ends now, unless its saved run is still to be restored (a deadline is wall clock and
+// passes during a stop) or a person's party makes it wait
+inline bool EndsAtDeadline(bool awaitsRestore, bool personWaits) { return !awaitsRestore && !personWaits; }
+
+// Dungeons-4 WJ25: the deadline of a purpose held until its members are out (leaveSeconds, the hold's bound): one
+// that has passed would end it under them in the next pass
+inline uint32_t HeldDeadline(uint32_t now, uint32_t deadline, uint32_t leaveSeconds)
+{
+    return deadline > now ? deadline : now + leaveSeconds;
+}
+
 // The members a party still needs to go on: more than half of what it set out with
 constexpr uint32_t LeastMembers(uint32_t party) { return party / 2 + 1; }
 
@@ -509,9 +625,16 @@ constexpr uint32_t LeastMembers(uint32_t party) { return party / 2 + 1; }
 inline bool TakesRunEnd(Kind kind) { return kind == Kind::Dungeon || kind == Kind::Objective; }
 inline EndReason RunEndReason(bool done) { return done ? EndReason::Done : EndReason::Failed; }
 
-// The run end is held while a bot member still stands in a dungeon: the release takes the members out of the group,
-// and the core sends a member left without a group inside away after 60 s, in the middle of its walk out. The bound
-// (seconds since the run ended) ends it anyway. True: end the purpose now
+// Dungeons-4 WJ1b: a bot member that keeps its party's end waiting. inDungeon: it stands on a dungeon map or is
+// between maps; a ghost outside whose corpse lies in a dungeon is on its way back to it and is not out either
+inline bool NotOutYet(bool inDungeon, bool alive, bool corpseInDungeon)
+{
+    return inDungeon || (!alive && corpseInDungeon);
+}
+
+// The run end is held while a bot member still stands in a dungeon (NotOutYet): the release takes the members out of
+// the group, and the core sends a member left without a group inside away after 60 s, in the middle of its walk out.
+// The bound (seconds since the run ended) ends it anyway. True: end the purpose now
 inline bool EndsHeldRun(bool anyInside, uint32_t heldSince, uint32_t now, uint32_t boundSeconds)
 {
     return !anyInside || now - heldSince >= boundSeconds;
@@ -786,12 +909,14 @@ public:
         return waiting;
     }
 
-    // Dungeons WD6a: the askers whose dungeon party set out, in asker order
-    std::vector<uint32_t> SetOutDungeons() const
+    // Dungeons WD6a: the askers whose dungeon party set out, in asker order; upTo ALL_IN_STEP: those that wait inside
+    // for the driver's start too
+    std::vector<uint32_t> SetOutDungeons(uint8_t upTo = SET_OUT_STEP) const
     {
         std::vector<uint32_t> out;
         for (auto const& [asker, purpose] : _byAsker)
-            if (purpose.kind == Kind::Dungeon && purpose.state == State::Ready && purpose.step == SET_OUT_STEP)
+            if (purpose.kind == Kind::Dungeon && purpose.state == State::Ready && purpose.step >= SET_OUT_STEP &&
+                purpose.step <= upTo)
                 out.push_back(asker);
 
         std::sort(out.begin(), out.end());
@@ -801,6 +926,21 @@ public:
     // Dungeons WD6b: every member of the set-out party stands inside (AllInside), ALL_IN_STEP. False when the asker
     // has none or its party is not set out
     bool AllIn(uint32_t asker) { return Advance(asker, SET_OUT_STEP, ALL_IN_STEP); }
+
+    // Dungeons-4 WJ1b: a member of the all-in party is outside again before the run began: back to SET_OUT_STEP, the
+    // one step that takes it in (GoesIn). The deadline stays. False when the asker has none or its party is not all in
+    bool StepOut(uint32_t asker) { return Advance(asker, ALL_IN_STEP, SET_OUT_STEP); }
+
+    // Dungeons-4 WJ25: a new deadline for a live purpose (a resumed run, a held end). False for a purpose without one
+    bool SetDeadline(uint32_t asker, uint32_t deadline)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || !HasDeadline(it->second.kind) || !deadline)
+            return false;
+
+        it->second.deadline = deadline;
+        return true;
+    }
 
     // Dungeons WD6b: the driver started the all-in party's run, RUN_STEP; once per purpose. False when the asker has
     // none or its party is not all in. Dungeons-2 WE5: the run's own deadline counts from here (the start row), not
