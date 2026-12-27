@@ -534,6 +534,7 @@ public:
     std::vector<Hub> hubs;          // ordered by map, then their first spawn
     // The user, 2026-12-14 (zone balance): zone -> its killable normal-mob spawns, its size (FarTaste::ZoneDraws)
     std::unordered_map<std::uint32_t, std::uint32_t> zoneMobs;
+    std::vector<std::uint32_t> tradeFactions;  // the faction templates of the people who sell, teach or keep, sorted
     IndexStats stats;
 
     static PlannerIndexes Build(GatherInput input)
@@ -543,6 +544,7 @@ public:
         indexes.zoneMobs = std::move(input.zoneMobs);
         indexes.BuildZones(std::move(input.zones));
         indexes.BuildServices(std::move(input.spawns));
+        indexes.BuildTradeFactions();
         indexes.BuildHubs();
         indexes.stats.estimatedBytes = indexes.EstimateBytes();
         return indexes;
@@ -693,6 +695,18 @@ public:
             r.wide += hub.radius > HUB_WIDE_YARDS ? 1 : 0;
         r.widest.assign(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(std::min(HUB_WIDEST, order.size())));
         return r;
+    }
+
+    void BuildTradeFactions()
+    {
+        constexpr std::uint32_t TRADES = NpcFlag::VENDOR | NpcFlag::REPAIR | NpcFlag::TRAINER | NpcFlag::TRAINER_CLASS |
+                                         NpcFlag::TRAINER_PROFESSION | NpcFlag::BANKER | NpcFlag::GUILDMASTER |
+                                         NpcFlag::AUCTIONEER | NpcFlag::STABLEMASTER;
+        for (Service const& service : services)
+            if (!service.IsObject() && (service.npcFlags & TRADES))
+                tradeFactions.push_back(service.factionTemplate);
+        std::sort(tradeFactions.begin(), tradeFactions.end());
+        tradeFactions.erase(std::unique(tradeFactions.begin(), tradeFactions.end()), tradeFactions.end());
     }
 
     std::uint64_t EstimateBytes() const

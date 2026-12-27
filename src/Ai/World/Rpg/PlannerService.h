@@ -504,6 +504,11 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, std::uint32_t stateVe
 std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes, Place const& at, float maxYards,
                                      std::uint32_t onlyHub = std::numeric_limits<std::uint32_t>::max());
 
+// The road search's view of the bot as a trip asks it (NewRpgTravelAction::RequestRoute): transports on, the
+// hearthstone while it is held, a test's constraints. The trip's freeride is a request field, not priced here (WN1a).
+// Map thread
+TravelRoute::Snapshot RouteViewOf(Player* bot);
+
 // The goal model (WT14, GoalModel.h): the ranked goals with reasons
 // The calling thread: a goals job (PlanGoals) over the published data. Answers a GoalsAnswer, also for a failed
 // ranking; none when the quest index was not ready. The rates (BotNeedRates, map thread) let the job compute the needs

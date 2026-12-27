@@ -24,7 +24,6 @@
 #include "Creature.h"
 #include "ErrandRules.h"
 #include "EventLog.h"
-#include "FarTaste.h"
 #include "GoalInterface.h"
 #include "GoalModel.h"
 #include "GuildBankStore.h"
@@ -141,33 +140,6 @@ void LearnAtProfessionTrainer(PlayerbotAI* botAI, Creature* creature)
                            Professions::ReasonWord(Reason::NoSource), 0.0f, {}, creature->GetEntry());
 }
 
-// The trip's profession need: one learn or rank per trip, the first due one with a trainer, a funded one before an
-// unfunded one (UpkeepNeeds::ProfessionErrandDue). A tool is a stock need, bought by the shop errand (WR5b)
-UpkeepNeeds::Need const* ProfessionErrand(UpkeepNeeds::NeedList const& needs, bool buysAtVendors)
-{
-    UpkeepNeeds::Need const* profession = nullptr;
-    for (UpkeepNeeds::Need const& need : needs.needs)
-        if (buysAtVendors && need.kind == UpkeepKind::Profession && need.step != UpkeepNeeds::ProfessionStep::Tool &&
-            need.due && need.trainer && need.copper > 0 &&
-            (!profession || (!UpkeepNeeds::ProfessionErrandDue(*profession) && UpkeepNeeds::ProfessionErrandDue(need))))
-            profession = &need;
-    return profession;
-}
-
-// Every tradeskill trainer that teaches the profession spell as the trip's stops; a vendor stop within
-// STOP_JOIN_YARDS of one that has no trainer yet takes it too
-void AddProfessionTeachers(Player* bot, Planner::PlannerIndexes const& indexes, Planner::UpkeepIndex const& index,
-                           uint32 spellId, float reachYards, std::vector<WorldTravel::ServiceStop>& stops)
-{
-    std::vector<WorldTravel::ServiceStop> teacherStops;
-    for (Planner::UpkeepTrainer const& trainer : index.trainers)
-        if (trainer.kind == Planner::TrainerKind::Tradeskill && UpkeepNeeds::Teaches(index, trainer, spellId))
-            AddTrainerStops(TrainerSpawns(bot, indexes, index, trainer.key, reachYards),
-                            WorldTravel::SERVICE_PROFESSION_TRAINER, teacherStops);
-    WorldTravel::JoinTrainers(stops, teacherStops, WorldTravel::SERVICE_PROFESSION_TRAINER);
-    stops.insert(stops.end(), teacherStops.begin(), teacherStops.end());
-}
-
 // The bag slots the order's first cast takes beyond what its reagents free; a part stack of the product is room
 uint32 CraftSlots(Player* bot, BankMail::CraftOrder const& order)
 {
@@ -209,26 +181,6 @@ bool QueuedCraftFindsRoom(PlayerbotAI* botAI, BankMail::CraftOrder const& order)
 
 namespace
 {
-// The nearest stations of a focus within the walk limit as the trip's stops; a vendor or other stop within
-// STOP_JOIN_YARDS of a station takes the station too
-void AddStations(Player* bot, Planner::PlannerIndexes const& indexes, uint32 focus, float reachYards,
-                 std::vector<WorldTravel::ServiceStop>& stops)
-{
-    constexpr std::size_t STATION_STOPS = 3;
-    std::vector<WorldTravel::ServiceStop> stations;
-    auto const usable = [&](Planner::Service const& spot)
-    { return spot.focus == focus && Planner::FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
-    for (Planner::Nearby const& found :
-         indexes.NearestWhere(Planner::ServiceKind::Station, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
-                              bot->GetPositionZ(), STATION_STOPS, usable, reachYards))
-    {
-        Planner::Service const& station = indexes.services[found.index];
-        stations.push_back(
-            {station.entry, {station.mapId, station.x, station.y, station.z}, WorldTravel::SERVICE_STATION});
-    }
-    WorldTravel::MergeServiceStops(stops, stations);
-}
-
 // A vendor's gold-only row of an item: its slot, or the list's size when it sells none
 uint32 VendorSlotOf(VendorItemData const* items, uint32 item)
 {
@@ -247,12 +199,9 @@ uint64 HeldUnits(PlayerbotAI* botAI, Player* bot, uint32 item)
 }
 }  // namespace
 
-// The skill path's first queued craft the bags allow (WR14; the first at a station before one without, WR14b), and the
-// nearest stations of its focus within the walk limit as the trip's stops; a vendor or other stop within
-// STOP_JOIN_YARDS of a station takes the station too. A station the bot lights itself (a cook's campfire, WR15) is
-// carried: any stop takes the craft
-void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
-              WorldTravel::ErrandSnapshot& snapshot)
+// The skill path's first queued craft the bags allow (WR14; the first at a station before one without, WR14b). A
+// station the bot lights itself (a cook's campfire, WR15) is carried: any stop takes the craft
+void AddCraft(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot& snapshot)
 {
     std::size_t at = 0;
     float worth = 0.0f;
@@ -285,9 +234,6 @@ void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& in
     snapshot.Craft = {order->spell, order->focus, worth,
                       BankMail::OwnFireOf(bot, order->focus) != CraftRules::OwnFire::None, CraftSlots(bot, *order)};
     snapshot.Craft.Line = std::move(line);
-    if (!order->focus)
-        return;
-    AddStations(bot, indexes, order->focus, reachYards, snapshot.Stops);
 }
 
 namespace
@@ -476,7 +422,7 @@ void PartLines(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& i
 }  // namespace
 
 void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
-                  WorldTravel::ErrandSnapshot& snapshot)
+                  WorldTravel::ErrandSnapshot& snapshot, std::vector<WorldTravel::ServiceStop>& supply)
 {
     WorldTravel::CraftLine& line = snapshot.Craft.Line;
     line = {};
@@ -544,7 +490,7 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
     RunMarket const market = MarketOfRun(botAI, bot);
     part.emplace(SubmitRow(botAI, "planner errand: craft line reagents"));
     FillReagents(botAI, bot, *recipe, market, line);
-    std::vector<WorldTravel::ServiceStop> supply = SupplyVendors(bot, indexes, reachYards, line);
+    supply = SupplyVendors(bot, indexes, reachYards, line);
     part.emplace(SubmitRow(botAI, "planner errand: craft line parts"));
 
     auto const givesCast = [&line]
@@ -571,26 +517,6 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
         for (std::size_t at = 0; at < parts.size(); ++at)
             if (parts[at].Recipe == line.Recipe)
                 supply = std::move(vendors[at]);
-    }
-    part.reset();
-
-    // The run's stops: its stations, then the supply vendors by their entry: a merge by distance would put the supply
-    // on another vendor's stop, which the visit uses in its place
-    if (line.Focus && !line.Carried)
-        AddStations(bot, indexes, line.Focus, reachYards, snapshot.Stops);
-    for (WorldTravel::ServiceStop const& vendor : supply)
-    {
-        auto const same =
-            std::find_if(snapshot.Stops.begin(), snapshot.Stops.end(),
-                         [&vendor](WorldTravel::ServiceStop const& stop)
-                         {
-                             return stop.Id == vendor.Id &&
-                                    WorldTravel::Yards(stop.Place, vendor.Place) <= WorldTravel::STOP_JOIN_YARDS;
-                         });
-        if (same != snapshot.Stops.end())
-            same->Services |= vendor.Services;
-        else
-            snapshot.Stops.push_back(vendor);
     }
 }
 

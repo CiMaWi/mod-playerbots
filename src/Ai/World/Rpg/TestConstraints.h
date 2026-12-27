@@ -544,7 +544,7 @@ inline bool OftenFires(Set set) { return (set & OFTEN) != 0; }
 // noprofession, read by the errand start (NewRpgErrandStart.cpp, after CollectOffers; nothing to apply or undo): the
 // plan gets neither the profession offers nor the tool shop offer
 inline bool ProfessionErrandsOffered(Set set) { return !(set & NOPROFESSION); }
-// noauction, read by the errand start (NewRpgErrandStart.cpp, AddBankMail and after CollectOffers; nothing to apply or
+// noauction, read by the errand start (ReadBankMail and WorldTravel::ViewOf; nothing to apply or
 // undo): the plan gets no auctioneer stop and no offer for one (stock, wanted lines, banked stock); an ordered
 // `playerbots auction visit` is another path and stays
 inline bool AuctionStopsOffered(Set set) { return !(set & NOAUCTION); }

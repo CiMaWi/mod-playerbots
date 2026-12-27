@@ -347,7 +347,7 @@ Goals::Favours FavoursNear(PlayerbotAI* botAI)
         return favours;
 
     // A favour is worth FAVOUR_WALK_MINUTES there and back. Mailboxes and vaults have a zone and no faction
-    // (NewRpgErrandStart AddBankMail)
+    // (WorldTravel::AddBankMailStops)
     float const runSpeed = bot->GetSpeed(MOVE_RUN);
     float const reach = WorldTravel::FAVOUR_WALK_MINUTES / 2.0f * MINUTE * runSpeed;
     auto const keep = [bot](Service const& spot)
@@ -375,8 +375,31 @@ bool FavourStays(PlayerbotAI* botAI, Goals::ErrandPurpose purpose)
 
 bool Usable(Player const* bot, uint32 factionTemplate, uint32 zoneId)
 {
-    return FarTaste::HomeService(zoneId, bot->getRace(), bot->GetLevel()) &&
-           bot->GetFactionReactionTo(sFactionTemplateStore.LookupEntry(factionTemplate), bot) > REP_UNFRIENDLY;
+    return FarTaste::HomeService(zoneId, bot->getRace(), bot->GetLevel()) && TradesWith(bot, factionTemplate);
+}
+
+bool TradesWith(Player const* bot, uint32 factionTemplate)
+{
+    return bot->GetFactionReactionTo(sFactionTemplateStore.LookupEntry(factionTemplate), bot) > REP_UNFRIENDLY;
+}
+
+TravelRoute::Snapshot RouteViewOf(Player* bot)
+{
+    TravelRoute::Snapshot route = TravelRoute::FillSnapshot(bot, 0);
+    route.allowTransport = true;
+    PlayerbotAI const* botAI = GET_PLAYERBOT_AI(bot);
+    if (!botAI)
+        return route;
+    if (!TestConstraints::HearthAllowed(botAI->testConstraints))
+    {
+        route.hasHearthstone = false;
+        route.teleports.clear();
+    }
+    if (!TestConstraints::TaxiAllowed(botAI->testConstraints))
+        route.knownTaxi.fill(0);
+    if (!TestConstraints::OwnFlyingAllowed(botAI->testConstraints))
+        route.flyOutland = route.flyNorthrend = false;
+    return route;
 }
 
 namespace
@@ -555,9 +578,10 @@ namespace
 // each near bag vendor's bags (the cheapest of each size), from the indexes and the vendor lists in memory;
 // the sellable stacks and the minutes to the next vendor stop as the errand start counts them. A sick bot's (`sick`,
 // its safe areas, NR3) vendors, repairer and station are only those its walk reaches inside its safe area
-void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes, Goals::Situation& situation,
-                    Upkeep::SafeAreas const* sick, bool questing)
+void FillErrandSeen(PlayerbotAI* botAI, Player* bot, std::shared_ptr<PlannerIndexes const> const& places,
+                    Goals::Situation& situation, Upkeep::SafeAreas const* sick, bool questing)
 {
+    PlannerIndexes const& indexes = *places;
     // Logic cost LH25: the PerfMonitor row of the part that runs now; the next part or the return closes it
     std::optional<PerfMonitorScope> part;
     auto const startPart = [&part](char const* name) { part.emplace(sPerfMonitor.acquire(PERF_MON_TOTAL, name)); };
@@ -702,7 +726,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
         run.Rates = situation.bags.rates;
         run.FreeSlots = WorldTravel::FreeGeneralSlots(bot);
         run.SellableSlots = sellable;
-        if (NewRpgInternal::TownRunSnapshot(botAI, bot, indexes, reach, run))
+        if (NewRpgInternal::TownRunSnapshot(botAI, bot, places, reach, run))
             situation.craftRun = Goals::CraftRunOf(run, {mapId, x, y, z}, runSpeed);
     }
 
@@ -734,7 +758,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
 }
 
 // Strength SG7 (PLAN 3.3 rule 3): the walk in minutes to the nearest auctioneer of the bot's side within the errand
-// walk limit (the trip's own reach, NewRpgErrandStart AddBankMail), as the own stops' walks are read; infinite when
+// walk limit (the trip's own reach, WorldTravel::AddBankMailStops), as the own stops' walks are read; infinite when
 // none is known or a test's noauction holds. The bot's map thread, once per plan asked at a checkpoint with gear far
 // behind
 float AuctioneerWalkMinutes(PlayerbotAI* botAI, Player* bot)
@@ -810,16 +834,16 @@ void FillGuildMaster(Player* bot, PlannerIndexes const& indexes, Goals::Situatio
 }
 
 // NR14: the stops of the planner's errands of their own within the errand walk that trade with the bot, nearest
-// first, as the errand start finds them (TrainerSpawns, its mount vendors in reach): the riding trainers, the vendors
-// that sell a mount for gold; a sick bot's (`sick`, NR3) safe when its walk stays in its safe area. NQ7 (NQ.20): the
-// class trainers of the bot's class with no walk cut, on every map with a trainer: the bot's map first (from where it
-// stands), the bind's next (from the bind), then the others; each map's STOPS_SEEN nearest the bot may use, the job
-// prices the journey (NeedBridge::PlaceOwnStops). A sick bot's only on its own map, in reach and safe as before. Only
-// the lists the last plan wants (GoalPlan::trainersWanted, mountVendorsWanted; both before a bot's first plan): the job
-// finds the due needs, so a plan that finds a stop due whose list was skipped asks for the next plan at once
-// (GoalPlan::ownStopsSkipped), whose snapshot seeks it. A pass over the trainers or the mount offers and a ring search
-// that stops at STOPS_SEEN kept spawns per list; the job's NeedBridge::PlaceOwnStops picks the due stop's walk from
-// them
+// first, as the errand trip finds them (WorldTravel::AddTrainerStops, its mount vendors in reach): the riding trainers,
+// the vendors that sell a mount for gold; a sick bot's (`sick`, NR3) safe when its walk stays in its safe area. NQ7
+// (NQ.20): the class trainers of the bot's class with no walk cut, on every map with a trainer: the bot's map first
+// (from where it stands), the bind's next (from the bind), then the others; each map's STOPS_SEEN nearest the bot may
+// use, the job prices the journey (NeedBridge::PlaceOwnStops). A sick bot's only on its own map, in reach and safe as
+// before. Only the lists the last plan wants (GoalPlan::trainersWanted, mountVendorsWanted; both before a bot's first
+// plan): the job finds the due needs, so a plan that finds a stop due whose list was skipped asks for the next plan at
+// once (GoalPlan::ownStopsSkipped), whose snapshot seeks it. A pass over the trainers or the mount offers and a ring
+// search that stops at STOPS_SEEN kept spawns per list; the job's NeedBridge::PlaceOwnStops picks the due stop's walk
+// from them
 void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPlan const* lastPlan,
                       Goals::Situation& situation, Upkeep::SafeAreas const* sick)
 {
@@ -1104,7 +1128,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
         }
         {
             RowTimer const errandTimer("planner errand seen");  // logic cost LH11
-            FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr, questing);
+            FillErrandSeen(botAI, bot, indexes, situation, sick ? &*sick : nullptr, questing);
         }
         GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
         {
@@ -1413,22 +1437,7 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
     snapshot.strength.level = snapshot.level;
     snapshot.strength.gearLag = gear.lag.lag;
     snapshot.strengthSlots = static_cast<std::uint8_t>(gear.lag.slotsCounted);
-    // The route search's view as a trip asks it (NewRpgTravelAction::RequestRoute): transports on, the hearthstone
-    // while it is held, a test's constraints. The trip's freeride is a request field, not priced here (WN1a)
-    snapshot.route = TravelRoute::FillSnapshot(bot, 0);
-    snapshot.route.allowTransport = true;
-    if (PlayerbotAI const* botAI = GET_PLAYERBOT_AI(bot))
-    {
-        if (!TestConstraints::HearthAllowed(botAI->testConstraints))
-        {
-            snapshot.route.hasHearthstone = false;
-            snapshot.route.teleports.clear();
-        }
-        if (!TestConstraints::TaxiAllowed(botAI->testConstraints))
-            snapshot.route.knownTaxi.fill(0);
-        if (!TestConstraints::OwnFlyingAllowed(botAI->testConstraints))
-            snapshot.route.flyOutland = snapshot.route.flyNorthrend = false;
-    }
+    snapshot.route = RouteViewOf(bot);
     return snapshot;
 }
 }  // namespace Planner

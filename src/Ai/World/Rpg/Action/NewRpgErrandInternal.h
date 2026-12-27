@@ -52,7 +52,7 @@ struct NeedList;
 namespace NewRpgInternal
 {
 // What the errand entry is asked (planning 3.19): an order of the planner, the bridge or a test command. It is never
-// refused by worth (3.19 (7)): its vendor, when it names one, is on the trip (OrderedStop)
+// refused by worth (3.19 (7)): its vendor, when it names one, is on the trip (WorldTravel::PutOrderedStop)
 struct ErrandOrder
 {
     uint32 vendor{0};              // the vendor the trip is built around (creature entry); 0 = none
@@ -96,20 +96,6 @@ bool StartBind(PlayerbotAI* botAI, BindOrder const& order);
 // did not take is logged with its result, the bind before and after and the innkeeper (WT63d-b); one out of the
 // innkeeper's sight names him in `outOfSight`, whom the bot then walks up to (WT63e-b)
 bool BindAtInn(PlayerbotAI* botAI, char const*& why, ObjectGuid& outOfSight);
-// The order's anchor (NewRpgErrandVisit.cpp): the stop of its trainer, of its runeforge, or of its vendor at the spawn
-// nearest the bot on its map; none for an unordered trip or a spawn that is refused (NQ20)
-std::optional<NewRpgInfo::ErrandStop> OrderedSpot(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes,
-                                                  ErrandOrder const& order);
-// Makes the order's stop the trip's first behind the `lead` hand-in stops (PN5): the trip's own stop of that entry,
-// else `spot`. True when it is that stop (the trainer), or was added (the vendor)
-bool OrderedStop(ErrandOrder const& order, std::optional<NewRpgInfo::ErrandStop> const& spot, std::size_t lead,
-                 std::vector<NewRpgInfo::ErrandStop>& stops);
-// Class combat 2 KD4b (NewRpgErrandVisit.cpp): the runeforge's stop for a bot whose weapons lack a rune
-// (RuneRules::PlaceForge): the order's forge, else one beside a stop of the trip. An ordered forge takes the class
-// trainer beside it along when `training` buys there (null: none). True when the trip has it
-bool PlaceForgeStop(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes, Planner::UpkeepIndex const* index,
-                    UpkeepNeeds::Need const* training, std::optional<NewRpgInfo::ErrandStop> const& ordered,
-                    std::size_t lead, std::vector<NewRpgInfo::ErrandStop>& stops);
 // The bag vendor nearest the bot on its map that trades with it, is not refused and sells the bag (the index, the
 // vendor lists in memory); 0 = none
 uint32 BagVendorOf(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes, uint32 item);
@@ -126,44 +112,33 @@ std::shared_ptr<UpkeepNeeds::VisitNeeds const> ErrandNeeds(PlayerbotAI* botAI,
                                                            std::shared_ptr<Planner::UpkeepIndex const> const& index);
 // What a stop paid for a need leaves the trip's plan (PN32): later stops spend only what is left of the need's share
 void SpendFunded(PlayerbotAI* botAI, UpkeepNeeds::Need const& need, uint64 paid);
-WorldTravel::ErrandPlace ErrandPlaceOf(Planner::Service const& spawn);
 
-// Trainers, called by the errand start (the trip's stops) and the errand visit (the trainer visits)
+// Trainers, called by the errand visit
 void TrainAtTrainer(PlayerbotAI* botAI, Creature* creature);
 void RideAtTrainer(PlayerbotAI* botAI, Creature* creature);
 void LearnAtWeaponMaster(PlayerbotAI* botAI, Creature* creature);
-std::vector<Planner::Service const*> TrainerSpawns(Player* bot, Planner::PlannerIndexes const& indexes,
-                                                   Planner::UpkeepIndex const& index, uint32 key, float reachYards);
-void AddTrainerStops(std::vector<Planner::Service const*> const& spawns, uint32 service,
-                     std::vector<WorldTravel::ServiceStop>& stops);
 
-// Professions (NewRpgProfessions.cpp, WR4b): the trip's profession need and its teachers, called by the errand start;
-// the profession trainer visit, called by the errand visit
-UpkeepNeeds::Need const* ProfessionErrand(UpkeepNeeds::NeedList const& needs, bool buysAtVendors);
-void AddProfessionTeachers(Player* bot, Planner::PlannerIndexes const& indexes, Planner::UpkeepIndex const& index,
-                           uint32 spellId, float reachYards, std::vector<WorldTravel::ServiceStop>& stops);
+// The profession trainer visit (NewRpgProfessions.cpp, WR4b), called by the errand visit
 void LearnAtProfessionTrainer(PlayerbotAI* botAI, Creature* creature);
-// The craft errand (WR14): the skill path's queued craft for the trip and the stations of its focus within reach
-void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
-              WorldTravel::ErrandSnapshot& snapshot);
+// The craft errand (WR14): the skill path's queued craft for the trip
+void AddCraft(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot& snapshot);
 // EC18: the queued craft's product finds room in the bags (WorldTravel::CraftFindsRoom): the free slots first, the
 // trip's sale (a bag scan) only when they do not suffice
 bool QueuedCraftFindsRoom(PlayerbotAI* botAI, BankMail::CraftOrder const& order);
 // Economy EC15b: the lagging line of the skill path's chosen stretch and its next craft, with what the bags, the bank,
-// the mail, the house within the buy line's ceiling and the nearest supply vendors give for it (CraftLine, the town
-// run's inputs); the supply vendors and, for a station craft, the stations within reach join the stops. Before
-// AddBankMail and AddCraft. Economy ED5a: the line is a part's of the next craft where the bot makes it itself and
-// nothing gives a cast of the next craft (RunCraftOf)
+// the mail, the house within the buy line's ceiling and the nearest supply vendors (`supply`, their stops) give for it
+// (CraftLine, the town run's inputs). Before AddCraft. Economy ED5a: the line is a part's of the next craft where the
+// bot makes it itself and nothing gives a cast of the next craft (RunCraftOf)
 void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
-                  WorldTravel::ErrandSnapshot& snapshot);
+                  WorldTravel::ErrandSnapshot& snapshot, std::vector<WorldTravel::ServiceStop>& supply);
 // Logic cost LH25: the PerfMonitor row of a part of the town run while the planner's submit reads it; null for the
 // errand start's own read, which runs the same code, and while the monitor is off
 PerformanceData* SubmitRow(PlayerbotAI* botAI, char const* name);
 // Economy EC42 (EC.12): the town run's part of the trip planner's view as the errand start builds it (AddCraftLine,
 // then the bank and mail part with the run's town), for the planner's errand option at a plan's fill (map thread).
 // The caller sets the rates and the slots. False, and nothing else added, while no line lags
-bool TownRunSnapshot(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
-                     WorldTravel::ErrandSnapshot& snapshot);
+bool TownRunSnapshot(PlayerbotAI* botAI, Player* bot, std::shared_ptr<Planner::PlannerIndexes const> const& indexes,
+                     float reachYards, WorldTravel::ErrandSnapshot& snapshot);
 // The town run the trip planned (BankMail::TownRun), or none; its row once per change of word or recipe
 void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot const& snapshot,
                  WorldTravel::TripPlan const& plan);
