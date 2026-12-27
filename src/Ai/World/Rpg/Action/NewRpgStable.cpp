@@ -632,6 +632,28 @@ StableStep StableAtMaster(PlayerbotAI* botAI, Creature* master, uint32& sinceMs,
 }
 }  // namespace NewRpgInternal
 
+// The tame part of the stop: the stop is the beast's spawn (WU21b). A walk to the picked beast that fails gives the
+// tame up
+bool NewRpgErrandsAction::TameAtStop(WorldTravel::ErrandTask& task, NewRpgInfo::Errands& data)
+{
+    NewRpgInfo::ErrandWork& work = data.work;
+    TameStep const step = TameAtBeast(botAI, task, work.tame);
+    if (step == TameStep::Approach)
+    {
+        if (Approach(work.tame.beast, UpkeepNeeds::TAME_CAST_YARDS / 2) != ::GoTo::Answer::Failed ||
+            IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))
+            return true;
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "tame_path",
+                           static_cast<float>(work.tame.tries), {{"tries", static_cast<float>(work.tame.tries)}},
+                           task.Entry);
+    }
+    else if (step != TameStep::Done)
+        return step == TameStep::Busy;
+    task.State = step == TameStep::Done ? WorldTravel::TaskState::Done : WorldTravel::TaskState::Nothing;
+    data.visited = true;
+    return true;
+}
+
 bool NewRpgErrandsAction::HoldTameChannel(PlayerbotAI* botAI)
 {
     Player* bot = botAI->GetBot();

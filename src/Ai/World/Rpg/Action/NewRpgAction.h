@@ -344,6 +344,10 @@ public:
     // it tames); below the break-off health the channel is broken off and the bot fights (false). Without the channel,
     // in the fight of a beast that broke it (stun, knockback): true while it is cast again (TameRecastsInFight)
     static bool HoldTameChannel(PlayerbotAI* botAI);
+
+private:
+    // The tame part of a stop (NewRpgStable.cpp)
+    bool TameAtStop(WorldTravel::ErrandTask& task, NewRpgInfo::Errands& data);
 };
 
 // Follows the trip's route leg by leg (RPG_TRAVEL): asks the route service, walks the waypoints, takes portals; a

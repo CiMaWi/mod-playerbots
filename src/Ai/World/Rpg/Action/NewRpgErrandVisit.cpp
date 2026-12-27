@@ -441,26 +441,8 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         return true;
     }
 
-    // The tame part of the stop: the stop is the beast's spawn (WU21b). A walk to the picked beast that fails gives
-    // the tame up
     if (task && task->Step == ErrandStep::Tame)
-    {
-        TameStep const step = TameAtBeast(botAI, *task, work.tame);
-        if (step == TameStep::Approach)
-        {
-            if (Approach(work.tame.beast, UpkeepNeeds::TAME_CAST_YARDS / 2) != ::GoTo::Answer::Failed ||
-                IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))
-                return true;
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "tame_path",
-                               static_cast<float>(work.tame.tries), {{"tries", static_cast<float>(work.tame.tries)}},
-                               task->Entry);
-        }
-        else if (step != TameStep::Done)
-            return step == TameStep::Busy;
-        task->State = step == TameStep::Done ? TaskState::Done : TaskState::Nothing;
-        data->visited = true;
-        return true;
-    }
+        return TameAtStop(*task, *data);
 
     // The craft errand (WR14): the town run's craft, then a craft visit for each queued craft whose station stands here
     if (task && task->Step == ErrandStep::Craft)
