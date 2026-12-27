@@ -381,19 +381,20 @@ struct Refusals
     std::vector<Point> places;
     std::vector<BlockedWay::Spot> blocked;  // Request::blocked
 
-    bool Shuts(Point const& from, Point const& to) const
+    // The noted creature that shuts the straight walk, null: none
+    BlockedWay::Spot const* Shuts(Point const& from, Point const& to) const
     {
         for (BlockedWay::Spot const& spot : blocked)
             if (from.mapId == to.mapId &&
                 BlockedWay::Passes(spot, from.mapId, from.x, from.y, from.z, to.x, to.y, to.z))
-                return true;
-        return false;
+                return &spot;
+        return nullptr;
     }
     // A graph walk link along its stored points
-    bool ShutsLink(TravelGraph const& graph, TravelGraphLink const& link) const
+    BlockedWay::Spot const* ShutsLink(TravelGraph const& graph, TravelGraphLink const& link) const
     {
         if (blocked.empty() || link.type != TravelLinkType::Walk)
-            return false;
+            return nullptr;
         auto const path = graph.PathOf(link);
         if (path.size() < 2)
         {
@@ -402,10 +403,11 @@ struct Refusals
             return Shuts({a.mapId, a.x, a.y, a.z}, {b.mapId, b.x, b.y, b.z});
         }
         for (std::size_t i = 1; i < path.size(); ++i)
-            if (Shuts({path[i - 1].mapId, path[i - 1].x, path[i - 1].y, path[i - 1].z},
-                      {path[i].mapId, path[i].x, path[i].y, path[i].z}))
-                return true;
-        return false;
+            if (BlockedWay::Spot const* const spot =
+                    Shuts({path[i - 1].mapId, path[i - 1].x, path[i - 1].y, path[i - 1].z},
+                          {path[i].mapId, path[i].x, path[i].y, path[i].z}))
+                return spot;
+        return nullptr;
     }
     bool flying{false};    // a fly leg failed: no fly edges and no air links
     bool hearth{false};    // a hearth leg failed: no hearthstone edge
@@ -424,7 +426,7 @@ struct Refusals
         for (auto const& [a, b] : walks)
             if (a.mapId == from.mapId && Distance(a, from) <= SAME_WALK_YARDS && Distance(b, to) <= SAME_WALK_YARDS)
                 return true;
-        return Shuts(from, to);
+        return Shuts(from, to) != nullptr;
     }
     bool NoTakeoffAt(Point const& point) const
     {
@@ -1054,6 +1056,12 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     std::vector<float> goalYards;
     std::vector<std::uint32_t> startNodes = endNodes(start, true, startYards);
     std::vector<std::uint32_t> goalNodes = costs ? std::vector<std::uint32_t>{} : endNodes(goal, false, goalYards);
+    // Planner-9 PR4: a walk from the start that a noted creature shuts tells when it opens, as a refused link does
+    auto const noteShut = [&](Point const& from, Point const& to)
+    {
+        if (BlockedWay::Spot const* const spot = refusals.Shuts(from, to))
+            result.linkOpensMs = Earlier(result.linkOpensMs, BlockedWay::EndsMs(*spot));
+    };
     // An end at its nearest node left, with the walk between them not refused, joins the graph there alone. The goal's
     // slack: how far the goal lies off its node, which the heuristic takes off so that it stays a lower bound
     float goalSlack = 0.0f;
@@ -1064,7 +1072,11 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
             return false;
         TravelGraphNode const& nearest = graph.GetNode(nodes.front());
         Point const node{nearest.mapId, nearest.x, nearest.y, nearest.z};
-        if (!Ends::AtNode(end, node, isStart) || refusals.AvoidsWalk(isStart ? end : node, isStart ? node : end))
+        if (!Ends::AtNode(end, node, isStart))
+            return false;
+        if (isStart)
+            noteShut(end, node);
+        if (refusals.AvoidsWalk(isStart ? end : node, isStart ? node : end))
             return false;
         if (!yards.empty() && !Ends::WalkWithinReach(yards.front()))
             return false;
@@ -1077,9 +1089,12 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     bool const startAtNode = atNode(startNodes, startYards, start, true);
     bool const goalAtNode = atNode(goalNodes, goalYards, goal, false);
     bool const straight = request.straight && request.direct.yards;
-    bool const direct = !costs && (straight || !(startAtNode && goalAtNode)) && start.mapId == goal.mapId &&
-                        (straight || Distance(start, goal) <= DIRECT_YARDS) && !refusals.AvoidsWalk(start, goal) &&
-                        (!request.direct.known || request.direct.yards);
+    bool const directAsked = !costs && (straight || !(startAtNode && goalAtNode)) && start.mapId == goal.mapId &&
+                             (straight || Distance(start, goal) <= DIRECT_YARDS);
+    if (directAsked)
+        noteShut(start, goal);
+    bool const direct =
+        directAsked && !refusals.AvoidsWalk(start, goal) && (!request.direct.known || request.direct.yards);
     if (straight && direct)
         startNodes.clear();
     result.counts = CountsOf(
@@ -1219,6 +1234,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     {
         Point const a = pointOf(from);
         Point const b = pointOf(to);
+        if (from == source)
+            noteShut(a, b);
         if (refusals.AvoidsWalk(a, b))
             return;
         float const yards = Ends::WalkYards(Distance(a, b), walkedYards);
@@ -1417,8 +1434,11 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
                 result.linkOpensMs = Earlier(result.linkOpensMs, refused->opensMs);
                 continue;
             }
-            if (refusals.ShutsLink(graph, link))
+            if (BlockedWay::Spot const* const spot = refusals.ShutsLink(graph, link))
+            {
+                result.linkOpensMs = Earlier(result.linkOpensMs, BlockedWay::EndsMs(*spot));
                 continue;
+            }
             if (fare && static_cast<std::uint64_t>(space.spent[vertex]) + fare > bot.money)
                 continue;  // the fares paid before this one leave too little for it
             if (!stuck.flags.empty())

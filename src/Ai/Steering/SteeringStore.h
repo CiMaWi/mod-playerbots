@@ -14,8 +14,10 @@
 #include <optional>
 
 #include "BlockedWayTypes.h"
+#include "BotMotionRules.h"
 #include "FightPlaceRules.h"
 #include "FlightWayRules.h"
+#include "GiveUpRules.h"
 #include "NamedPlaceRules.h"
 #include "Steering.h"
 #include "SteeringRules.h"
@@ -58,12 +60,8 @@ struct Store
     bool due = true;  // a source changed its entries: a step at the next update
     std::uint32_t mapId = 0;
     std::uint32_t instanceId = 0;
-    // The order under way: the layer's own spline, known by its end
-    bool ordered = false;
+    // The heading of the layer's last order; whether it still runs the door's record says (BotMotion::LayerMoves)
     std::uint8_t orderedCandidate = SteeringRules::NO_DIRECTION;
-    float orderX = 0.0f;
-    float orderY = 0.0f;
-    float orderZ = 0.0f;
     bool stopped = false;  // the decision to stand stopped the bot once
     // The bot's counters (§13)
     std::uint32_t steps = 0;
@@ -144,7 +142,13 @@ struct Store
     SteeringRules::WalkHold hold = SteeringRules::WalkHold::None;
     std::uint32_t holdLookMs = 0;
     std::uint32_t blockedMs = 0;
-    WayRoundRules::Spot blockedEnd;  // where the walk that gave up went (TakeBlocked's `end`)
+    // Where the walk that gave up went, and the place its caller walks to: the same, but of a noted walk (NoteWalkEnd)
+    WayRoundRules::Spot blockedEnd;
+    WayRoundRules::Spot blockedPlace;
+    // When a caller last asked for any walk's end, and in which instance (GiveUpRules)
+    std::uint32_t blockedAskedMs = 0;
+    std::uint32_t blockedAskedIn = 0;
+    GiveUpRules::Memory forgotten;
     // Planner PQ9: when the walk last attacked a creature for its way (0: never) and where that walk went (WayHeldOf)
     std::uint32_t foughtMs = 0;
     WayRoundRules::Spot foughtEnd;
@@ -226,10 +230,8 @@ struct Store
     std::uint64_t ownHealer = 0;
     std::uint32_t ownHealerMs = 0;
     FightPlaceRules::HealerLook placeHealer;
-    bool fightForeign = false;
-    std::uint32_t fightForeignMs = 0;
-    bool fightRaw = false;
-    std::uint32_t fightRawMs = 0;
+    // FP3: whose move has the bot as the fight's step, or a named place's, last looked
+    BotMotionRules::FightLook moves;
     std::uint64_t fightSightId = 0;
     bool fightSight = true;
     std::uint32_t fightSightMs = 0;
@@ -244,19 +246,11 @@ struct Store
     // least range (FightBack's needsDistance, TOO_CLOSE_MS)
     bool fightTooClose = false;
     std::uint32_t fightTooCloseMs = 0;
-    // FP3/FP4 (CF13f): the path the action ordered for Fight, known by its end while it runs (`fightPathing`: the
-    // action orders it now, so its move stamps no foreign stop); the foreign move's generator when the step last
-    // looked (a chase after a point gets its own 5 s); the layer's stops then (an own move that ended short with no
-    // stop of the layer's was stopped by other code)
-    bool fightPath = false;
+    // FP4 (CF13f): the action orders Fight's path now, so its move is no other code's
     bool fightPathing = false;
     // AX16: the path leads to the place's or the back row's point; when such a point was last sought (0: never)
     bool fightRowPath = false;
     std::uint32_t fightRowWayMs = 0;
-    float fightPathX = 0.0f;
-    float fightPathY = 0.0f;
-    std::uint8_t fightForeignType = 0;
-    std::uint32_t fightStopsSeen = 0;
     // FP4 (CF13f): the reach triggers' and actions' sight of a unit, one ray per unit per SIGHT_RECHECK_MS (Sees)
     struct Seen
     {

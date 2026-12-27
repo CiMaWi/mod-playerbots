@@ -265,8 +265,8 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
             Planner::OnOrderFailed(botAI, quest->order, outcome, note.source ? note.source : note.word);
     }
     // Groups-guilds WS18g: an errand trip that was a member's share of its group's service stop ends that route order
-    if (auto const* const errands = std::get_if<NewRpgInfo::Errands>(&info.data))
-        Planner::OnServiceEnd(botAI, outcome, errands->visited);
+    if (std::holds_alternative<NewRpgInfo::Errands>(info.data))
+        Planner::OnServiceEnd(botAI, outcome);
     if (oldStatus != RPG_IDLE)
         Planner::OnStatusEnd(botAI, outcome, toIdle, note.source ? note.source : note.word);
     char const* const endWord = note.source ? note.source : (note.word ? note.word : StatusEnd::Word(outcome));

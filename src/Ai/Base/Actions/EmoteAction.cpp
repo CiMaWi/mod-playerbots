@@ -96,7 +96,7 @@ bool EmoteActionBase::Emote(Unit* target, uint32 type, bool textEmote)
 {
     if (target && !bot->HasInArc(static_cast<float>(M_PI), target, sPlayerbotAIConfig.SightDistance) &&
         !Steering::Refuses(botAI, Steering::Raw::Turn))
-        bot->SetFacingToObject(target);
+        botAI->Face(TurnGoal::At(target), TurnSnapSite::Emote);
 
     ObjectGuid oldSelection = bot->GetTarget();
     if (target)

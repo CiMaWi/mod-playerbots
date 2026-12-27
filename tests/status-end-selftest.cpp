@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "GiverShutRules.h"
 #include "StatusEndRules.h"
 
 namespace
@@ -326,6 +327,19 @@ int main()
     for (GiverWalk const walk : {GiverWalk::Unasked, GiverWalk::Feet, GiverWalk::ByTrip, GiverWalk::Failed})
         counts.Check(TripGoalGiver(false, true, walk) == GoalGiver::Other, "goal giver: another giver on the way",
                      "not the goal: Aside or Skip as any giver");
+
+    // Awareness-6 AY5: the walk to a giver gave up at a creature
+    using StatusEnd::GiverShut;
+    using StatusEnd::GiverShutOf;
+    counts.Check(GiverShutOf(false, true, false) == GiverShut::No, "giver shut: no give-up", "the approach goes on");
+    counts.Check(GiverShutOf(true, false, false) == GiverShut::Skip, "giver shut: one on the way",
+                 "skipped, and the order goes on (mutant: nobody takes it and the bot stands to the net)");
+    counts.Check(GiverShutOf(true, false, true) == GiverShut::Skip, "giver shut: beside a trip",
+                 "skipped, and the trip steps");
+    counts.Check(GiverShutOf(true, true, false) == GiverShut::EndsOrder, "giver shut: the order's ender",
+                 "the order ends danger (mutant: it ends no_ender)");
+    counts.Check(GiverShutOf(true, true, true) == GiverShut::Skip, "giver shut: the ender on a trip",
+                 "the trip goes on, and its end judges the ender");
 
     std::printf("status end selftest: %d passed, %d failed\n", counts.passed, counts.failed);
     return counts.failed ? 1 : 0;

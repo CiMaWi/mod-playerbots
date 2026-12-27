@@ -122,7 +122,6 @@ struct Asked
     std::uint32_t atMs = 0;
     std::uint32_t order = 0;  // the motion master's number of the jump that was ordered, 0 for none
     Place landing;            // of that jump
-    float seconds = 0.0f;     // its walk to the take-off and its flight
 };
 
 // The same goal is asked for once: the answer that costs most is a walk that stays a walk. A jump that something

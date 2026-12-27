@@ -599,6 +599,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         return;
     }
 
+    BotMotion::SeeUnrecorded(motion.get(), *bot, seenOrder);
     // How the bot's last movement order stands, before a step of this update gives a new one (BotMotion.h)
     if (motion)
         BotMotion::Update(*motion, *bot);
@@ -1145,8 +1146,8 @@ bool PlayerbotAI::UpdateAIReaction(uint32 elapsed, bool minimal, bool canControl
             if (reaction->ShouldInterruptCast())
                 CombatRecord::StopOwnCasts(bot, reaction->BreakReason());
 
-            if (reaction->ShouldInterruptMovement() && !Steering::Refuses(this))
-                bot->StopMoving();
+            if (reaction->ShouldInterruptMovement())
+                BotMotion::Stop(this, *bot);
         }
     }
 
@@ -3480,7 +3481,7 @@ bool PlayerbotAI::TellMaster(std::string const text, PlayerbotSecurityLevel secu
         !bot->HasUnitState(UNIT_STATE_IN_FLIGHT) && !bot->IsFlying())
     {
         if (!bot->HasInArc(EMOTE_ANGLE_IN_FRONT, master, sPlayerbotAIConfig.SightDistance))
-            bot->SetFacingToObject(master);
+            Face(TurnGoal::At(master), TurnSnapSite::Talk);
 
         bot->HandleEmoteCommand(EMOTE_ONESHOT_TALK);
     }
@@ -3725,7 +3726,8 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 {
     lastPrepareResult = -1;
     // A test's nocast bot starts no spell of its own (TestConstraints::CastsOnItsOwn), nor a left-out kind (Without.h)
-    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId) || OpenerFirst(spellId))
+    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId) || OpenerFirst(spellId) ||
+        Awareness::HoldBars(this, spellId, target))
         return false;
     if (!spellId)
         return false;
@@ -4180,7 +4182,8 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
 bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* itemTarget)
 {
-    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId) || OpenerFirst(spellId))
+    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId) || OpenerFirst(spellId) ||
+        Awareness::HoldBars(this, spellId, nullptr))
         return false;
 
     if (!spellId)

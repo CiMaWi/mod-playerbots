@@ -967,6 +967,8 @@ public:
     std::unique_ptr<Steering::Store> steering;
     // The record of the bot's last movement order (BotMotion.h), at its first launch; not saved
     std::unique_ptr<BotMotion::Store> motion;
+    // The number of the last movement order that was looked at (BotMotion::SeeUnrecorded)
+    std::uint32_t seenOrder = 0;
     // The group's claims (GroupClaims.h, CF.125): the bot's presses that claim a cast or a unit, made at its first such
     // press; a reader never makes it; not saved
     std::unique_ptr<GroupClaims::Store> groupClaims;

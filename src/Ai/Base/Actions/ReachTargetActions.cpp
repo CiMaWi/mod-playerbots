@@ -7,6 +7,7 @@
 #include "ReachTargetActions.h"
 #include "Awareness.h"
 #include "CombatRecord.h"
+#include "BotMotion.h"
 #include "Event.h"
 #include "HealRules.h"
 #include "LastMovementValue.h"
@@ -81,20 +82,17 @@ float LayerSightOf(PlayerbotAI* botAI, std::uint64_t anchor)
 
 void StopReachPath(PlayerbotAI* botAI)
 {
-    constexpr float sameEndYards = 0.5f;
     Player* const bot = botAI->GetBot();
     Steering::Store* const store = botAI->steering.get();
-    if (!store || !store->fightPath || bot->movespline->Finalized())
-        return;
-    G3D::Vector3 const end = bot->movespline->FinalDestination();
-    if (std::hypot(end.x - store->fightPathX, end.y - store->fightPathY) >= sameEndYards)
+    if (!store || !store->moves.path || !BotMotionRules::PathMoves(store->moves, BotMotion::Read(botAI)))
         return;
     botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get().clear();
+    BotMotion::NoteStop(botAI, *bot, BotMotionRules::Owner::Layer, Steering::SourceValue(Steering::Source::Fight));
     bot->GetMotionMaster()->Clear(false);
     bot->StopMoving();
     // The layer's own stop: a foreign one would switch its rows off, the harmful areas' with them (FP3)
     ++store->stops;
-    store->fightPath = false;
+    store->moves.path = false;
 }
 
 // FP2 (CF13c): in a fight the action is a permission. It switches the fight source's reach row on for its anchor (the
@@ -144,9 +142,9 @@ bool ReachTargetAction::Reach(Unit* target)
     if (Steering::FightWantsPath(botAI, anchor))
     {
         // CF13f: the path's move is Fight's own while it runs (FP3 counts it as no other code's order)
-        Steering::FightPathOrdering(botAI, true);
+        Steering::FightPathMoving(botAI, true);
         bool const moved = ReachCombatTo(target, distance);
-        Steering::FightPathOrdering(botAI, false, moved);
+        Steering::FightPathMoving(botAI, false, moved);
         return moved;
     }
     granted = true;

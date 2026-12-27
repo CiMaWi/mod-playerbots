@@ -724,6 +724,7 @@ public:
         if (botAI != nullptr)
         {
             botAI->UpdateAI(diff);
+            Awareness::StepPullPet(botAI);
             // Record (LC18e): the visit of the zone a flight ends in; one flag for a bot that does not fly
             if (botAI->landingDue && !player->IsInFlight())
                 BotRecordMgr::Instance().OnZoneEnter(player, player->GetZoneId(), player->GetAreaId());

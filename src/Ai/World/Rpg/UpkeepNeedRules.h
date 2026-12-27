@@ -1035,7 +1035,7 @@ inline bool RequirementsMet(TrainerList const& list, TrainerList const* riding, 
         SkillValue(snapshot, spell.reqSkillLine) < spell.reqSkillRank)
         return false;
     bool offList = false;
-    for (std::uint32_t const ability : spell.reqAbility)
+    for (std::uint32_t const ability : spell.Required())
     {
         if (!ability)
             continue;
@@ -1060,7 +1060,7 @@ inline bool RequirementsMet(TrainerList const& list, TrainerList const* riding, 
 }
 
 // The class trainer spells the bot may learn up to this level: known bits plus the spells already counted, until no
-// new spell joins (ranks chain through reqAbility)
+// new spell joins (ranks chain through Required)
 inline std::vector<std::size_t> Learnable(TrainerList const& list, TrainerList const* riding, Snapshot const& snapshot,
                                           std::vector<std::uint64_t> const& known,
                                           std::vector<std::uint64_t> const& canLearn, std::uint32_t upToLevel)
@@ -1112,7 +1112,7 @@ inline std::uint32_t TrainerFor(UpkeepIndex const& index, Planner::TrainerKind k
 inline bool NeedsWaitingSpell(TrainerList const& trainer, std::vector<std::size_t> const& spells,
                               TrainerSpell const& spell)
 {
-    for (std::uint32_t const ability : spell.reqAbility)
+    for (std::uint32_t const ability : spell.Required())
     {
         if (!ability)
             continue;
@@ -1122,6 +1122,34 @@ inline bool NeedsWaitingSpell(TrainerList const& trainer, std::vector<std::size_
             return true;
     }
     return false;
+}
+
+// The lesson a class training need waits for: its trainer (Need::trainer) and its waiting spell of the highest level
+// (Need::lastSpell); both 0: none known
+struct Lesson
+{
+    std::uint32_t trainer{0};
+    std::uint32_t lastSpell{0};
+};
+
+// Whether a trainer sells the class's lesson: a class trainer of the class that is the need's own, or one that teaches
+// its last spell. The one rule of the solo trip, the group's service and the planner's places (planner-9 PR2)
+inline bool Serves(UpkeepIndex const& index, Planner::UpkeepTrainer const& trainer, std::uint8_t cls,
+                   Lesson const& lesson)
+{
+    return trainer.kind == Planner::TrainerKind::Class && trainer.requirement == cls &&
+           (trainer.key == lesson.trainer || Teaches(index, trainer, lesson.lastSpell));
+}
+
+// Whether the creature of this entry sells the class's lesson (Serves)
+inline bool EntryServes(UpkeepIndex const& index, std::uint32_t entry, std::uint8_t cls, Lesson const& lesson)
+{
+    return std::any_of(index.trainers.begin(), index.trainers.end(),
+                       [&](Planner::UpkeepTrainer const& trainer)
+                       {
+                           return Serves(index, trainer, cls, lesson) &&
+                                  std::binary_search(trainer.entries.begin(), trainer.entries.end(), entry);
+                       });
 }
 
 // The class trainer that teaches the most of the spells waiting at this level, the first on a tie; none when no
@@ -1902,43 +1930,17 @@ bool TameSpawnOpen(Planner::TameableSpawn const& spawn, ContentLocks::LockSet co
 constexpr bool TameSpawnStands(std::uint8_t movementType) { return movementType != MOVEMENT_WAYPOINT; }
 
 // The tame's site (WU.23): before the 20 s channel the hunter looks at the creatures that would join its fight. A
-// creature is a threat when it is hostile and its aggro reach covers the hunter's spot, or when it answers the beast's
-// call for help (the core's assistance: free, of the beast's faction, within the assistance radius of the beast,
-// which calls again as it runs from its place to the hunter: the segment between them), or when it fights the hunter
-// already (WU21e run 1: a cast amid a clear's fight lost its beast to that fight). TAME_SITE_MARGIN_YARDS covers
-// where the hunter stands at the cast; TAME_SITE_YARDS is the search around it (the widest aggro reach and the margin)
+// creature is a threat when it answers the beast's call for help (Awareness::JoinersIn: the engine's calls and the
+// beast's formation, CN23b; or beside the beast's run to the hunter), when it is hostile and its aggro reach covers the
+// hunter's spot, or when it fights the hunter already (WU21e run 1: a cast amid a clear's fight lost its beast to that
+// fight). TAME_SITE_MARGIN_YARDS covers where the hunter stands at the cast; TAME_SITE_YARDS is the search around it
+// (the widest aggro reach and the margin)
 constexpr float TAME_SITE_MARGIN_YARDS = 5.0f;
 constexpr float TAME_SITE_YARDS = 50.0f;
 
-struct TameSiteUnit
-{
-    float x{0.0f};
-    float y{0.0f};
-    float aggroYards{0.0f};  // its aggro reach against the hunter (Creature::GetAggroRange)
-    bool hostile{false};     // it attacks the hunter on sight
-    bool assists{false};     // it answers the beast's call for help (Creature::CanAssistTo)
-    bool attacking{false};   // it fights the hunter now
-};
-
-// The distance in the plane from a point to the segment a-b
-inline float SegmentYards(float px, float py, float ax, float ay, float bx, float by)
-{
-    float const dx = bx - ax;
-    float const dy = by - ay;
-    float const length2 = dx * dx + dy * dy;
-    float const t = length2 > 0.0f ? std::clamp(((px - ax) * dx + (py - ay) * dy) / length2, 0.0f, 1.0f) : 0.0f;
-    return std::hypot(ax + t * dx - px, ay + t * dy - py);
-}
-
-inline bool TameThreat(TameSiteUnit const& unit, float beastX, float beastY, float spotX, float spotY,
-                       float assistYards)
-{
-    if (unit.attacking ||
-        (unit.hostile && std::hypot(unit.x - spotX, unit.y - spotY) <= unit.aggroYards + TAME_SITE_MARGIN_YARDS))
-        return true;
-    return unit.assists &&
-           SegmentYards(unit.x, unit.y, beastX, beastY, spotX, spotY) <= assistYards + TAME_SITE_MARGIN_YARDS;
-}
+// The threats of a site the hunter's picture does not show whole: the pick takes such a beast last, and the site is
+// read again before the cast
+constexpr std::uint32_t TAME_SITE_UNSEEN = std::numeric_limits<std::uint32_t>::max();
 
 // The stop's pick among the beasts it may tame (WU.23): the fewest threats first (an edge member of a pack, a beast
 // away from hostiles: the hunter goes where nothing joins, and a second hunter at the pack takes another member), then
@@ -2066,7 +2068,7 @@ inline TrainingBuy TrainingPurchase(TrainerList const& list, std::vector<std::si
             continue;
 
         bool chained = true;
-        for (std::uint32_t const ability : spell.reqAbility)
+        for (std::uint32_t const ability : spell.Required())
         {
             if (!ability)
                 continue;

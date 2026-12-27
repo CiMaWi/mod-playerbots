@@ -92,6 +92,26 @@ std::string PointText(Arc::Point const& point)
     return Acore::StringFormat("{:.2f},{:.2f},{:.2f}", point.x, point.y, point.z);
 }
 
+// Tells the door what a test launched (BotMotion.h). A pet's moves pass no door
+void NoteTest(Unit* unit, BotMotionRules::Order order)
+{
+    Player* const bot = unit->ToPlayer();
+    PlayerbotAI* const botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+    if (!botAI)
+        return;
+
+    order.owner = BotMotionRules::Owner::Test;
+    BotMotion::NoteLaunch(botAI, *bot, order, "route move");
+}
+
+BotMotionRules::Order TestOrder(BotMotionRules::Word word, Arc::Point const& place)
+{
+    BotMotionRules::Order order;
+    order.word = word;
+    order.place = {place.x, place.y, place.z};
+    return order;
+}
+
 // Orders the arc that lands at the point (jump), or the run off the edge that lies that way, at the unit's run speed.
 // The reply tells the arc's own numbers, or why there is none: a block's name (Arc::BlockName), `no_arc` (no jump gets
 // that high), `too_slow` (one does, but not at the unit's speed), `elsewhere` (it lands before the point). World thread
@@ -135,6 +155,7 @@ bool OrderArc(ChatHandler* handler, std::string const& who, Unit* unit, Arc::Tak
     if (!unit->GetMotionMaster()->MoveArc(answer.arc))
         return refuse("not_now (rooted, stunned, or another move holds it)");
 
+    NoteTest(unit, TestOrder(BotMotionRules::Word::Jump, land));
     uint32 const airMs = static_cast<uint32>(answer.airTime * 1000.0f + 0.5f);
     uint32 const damage = static_cast<uint32>(answer.damage * unit->GetMaxHealth());
     WorldLog::NoteArcTakeoff(unit, Arc::KindName(Arc::ChosenKind(answer.arc)), "command", airMs, damage);
@@ -152,12 +173,20 @@ bool OrderNear(ChatHandler* handler, std::string const& who, Unit* unit, Arc::Po
 
     Near::Answer const answer = Near::Ask(*unit, to, 0.0f, Near::PRICE_CALM);
     if (answer.kind == Near::Kind::Walk)
+    {
         unit->GetMotionMaster()->MovePoint(0, to.x, to.y, to.z);
+        NoteTest(unit, TestOrder(BotMotionRules::Word::Move, to));
+    }
     else if (!unit->GetMotionMaster()->MoveNear(0, answer))
     {
         handler->SendErrorMessage("ROUTE move: {} refused: {} ({} arcs asked)", who,
                                   answer.kind == Near::Kind::Jump ? "not_now" : "no_way", answer.arcs);
         return false;
+    }
+    else
+    {
+        Arc::Point const& land = answer.arc.arc.landing;
+        NoteTest(unit, BotMotionRules::NearMoveOrder(BotMotionRules::Owner::Test, {land.x, land.y, land.z}));
     }
 
     if (answer.kind == Near::Kind::Walk)
@@ -366,6 +395,7 @@ public:
                             {dest->x, dest->y, dest->z});
 
         unit->GetMotionMaster()->MovePoint(0, dest->x, dest->y, dest->z);
+        NoteTest(unit, TestOrder(BotMotionRules::Word::Move, {dest->x, dest->y, dest->z}));
         handler->PSendSysMessage("ROUTE move: {} to ({:.1f}, {:.1f}, {:.1f})", who, dest->x, dest->y, dest->z);
         return true;
     }

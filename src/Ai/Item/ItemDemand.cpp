@@ -403,6 +403,12 @@ bool DemandAnswers(PlayerbotAI* botAI)
     return botAI && botAI->GetBot() && botAI->KeepsPossessions() && !ItemUseIndex::Get().All().empty();
 }
 
+std::uint32_t DemandBuiltMs(PlayerbotAI* botAI)
+{
+    std::shared_ptr<DemandCache> const& demand = ItemsOf(botAI).demand;
+    return demand ? demand->builtMs : 0;
+}
+
 DemandBuilt BuildDemand(PlayerbotAI* botAI, Player* bot, bool withBank)
 {
     auto const started = std::chrono::steady_clock::now();

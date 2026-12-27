@@ -119,10 +119,6 @@ bool HolidayEnded(Quest const* quest)
     return event && !sGameEventMgr->IsActiveEvent(event);
 }
 
-namespace
-{
-// PN22: the yellow takes the bot's last plan counted (GoalRoute::ListNeeds); 0 without a plan, so the green rule
-// holds nothing
 std::uint32_t YellowTakes(Player* bot)
 {
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
@@ -130,6 +126,8 @@ std::uint32_t YellowTakes(Player* bot)
     return goals && goals->plan ? goals->plan->route.yellowTakes : 0;
 }
 
+namespace
+{
 // PN22: the green rule's work left of a quest of the bot's log (QuestLogRules' GreenWork); 0 while the index builds
 float HeldGreenWork(Player* bot, uint32 questId, std::uint32_t craftQuest, HeldSlots& kept)
 {
@@ -342,11 +340,12 @@ bool CanInteractWithQuestGiver(Player* bot, Object* questGiver)
 bool RoomRefusesReward(Player* bot, Quest const* quest, uint32 choice)
 {
     bool full = false;
-    auto const stores = [bot, &full](uint32 itemId, uint32 count)
+    // one list of taken places for all rewards, as Player::CanRewardQuest: two that each fit alone may not both fit
+    ItemPosCountVec dest;
+    auto const stores = [bot, &full, &dest](uint32 itemId, uint32 count)
     {
         if (!itemId)
             return true;
-        ItemPosCountVec dest;
         InventoryResult const result = bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, count);
         full = full || result == EQUIP_ERR_INVENTORY_FULL;
         return result == EQUIP_ERR_OK || result == EQUIP_ERR_INVENTORY_FULL;
@@ -374,6 +373,14 @@ uint32 AskedChoice(Player* bot, Quest const* quest)
         if (CarriesChoice(bot, quest, i))
             return i;
     return 0;
+}
+
+bool RefusedBeyondRoom(Player* bot, Quest const* quest)
+{
+    if (!bot->CanRewardQuest(quest, false))
+        return true;
+    uint32 const choice = AskedChoice(bot, quest);
+    return !bot->CanRewardQuest(quest, choice, false) && !RoomRefusesReward(bot, quest, choice);
 }
 
 std::optional<uint32> OutletChoice(PlayerbotAI* botAI, Quest const* quest)

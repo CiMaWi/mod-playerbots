@@ -12,6 +12,7 @@
 
 #include <algorithm>
 
+#include "BotMotion.h"
 #include "Creature.h"
 #include "GatherMemoryState.h"
 #include "GatherPassBy.h"
@@ -235,8 +236,7 @@ bool KillOnTheWayAction::Execute(Event /*event*/)
         // The status's walk ends here, else the move below waits for its end
         _halted = creature->GetGUID();
         AI_VALUE(LastMovement&, "last movement").clear();
-        bot->GetMotionMaster()->Clear(false);
-        bot->StopMoving();
+        BotMotion::ForceStop(botAI, *bot, BotMotion::Clearing::Active);
     }
     else if (bot->isMoving())
         return true;

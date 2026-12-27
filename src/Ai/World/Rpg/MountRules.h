@@ -182,14 +182,6 @@ constexpr std::uint32_t HoldMs(std::uint32_t castMs)
     return castMs ? std::min(castMs + HOLD_MARGIN_MS, HOLD_MAX_MS) : 0;
 }
 
-// What is left at `now` of a hold of delayMs set at setAt (getMSTime)
-constexpr std::uint32_t HoldLeftMs(std::uint32_t setAt, float delayMs, std::uint32_t now)
-{
-    std::uint32_t const passed = now - setAt;
-    std::uint32_t const delay = delayMs > 0.0f ? static_cast<std::uint32_t>(delayMs) : 0;
-    return delay > passed ? delay - passed : 0;
-}
-
 inline char const* HowWord(How how)
 {
     switch (how)

@@ -26,6 +26,7 @@
 #include "Map.h"
 #include "MeshMoveRules.h"
 #include "MountRules.h"
+#include "NaturalTurn.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
 #include "NewRpgStatusEnd.h"
@@ -452,9 +453,10 @@ void SeeChannel(NewRpgInfo::DoFish& data)
 
 // The bot faces the water before its cast. The core aims the bobber at the facing the bot holds when the spell runs
 // (Spell.cpp TARGET_DEST_CASTER_FISHING), in the unit update before the movement update that would apply a
-// SetFacingTo turn (Unit::Update), so the facing is set at once; else the cast goes where the walk or another action
-// left the bot turned and starts no channel (WR25a-2: 8 of 30 first casts at a stand, 11 of 987 later ones)
-void FaceWater(PlayerbotAI* botAI, NewRpgInfo::DoFish const& data, float facing)
+// SetFacingTo turn (Unit::Update), so the turn door writes the orientation itself and the cast waits for its answer;
+// else the cast goes where the walk or another action left the bot turned and starts no channel (WR25a-2: 8 of 30
+// first casts at a stand, 11 of 987 later ones)
+bool FaceWater(PlayerbotAI* botAI, NewRpgInfo::DoFish const& data, float facing)
 {
     Player* const bot = botAI->GetBot();
     if (botAI->testConstraints)
@@ -465,8 +467,7 @@ void FaceWater(PlayerbotAI* botAI, NewRpgInfo::DoFish const& data, float facing)
             LOG_INFO("playerbots", "[Probe] {} fish turn {:.0f} degrees before cast {}", bot->GetName(), degrees,
                      data.casts + 1);
     }
-    bot->SetOrientation(facing);
-    bot->SendMovementFlagUpdate(true);
+    return botAI->Face(TurnGoal::To(facing), TurnSnapSite::Fish);
 }
 
 // The cast is over: the next tick casts again
@@ -656,7 +657,8 @@ bool NewRpgDoFishAction::Execute(Event /*event*/)
         Finish(POLE_REFUSED);
         return true;
     }
-    FaceWater(botAI, data, facing);
+    if (!FaceWater(botAI, data, facing))
+        return true;
     if (!botAI->CastSpell(data.spell, bot))
     {
         Trace(data, "cast refused");

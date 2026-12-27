@@ -337,13 +337,12 @@ namespace
 // Whether a ready quest's hand-in fails for the bags alone (questing WQ18b): the game would reward it but for the room
 // its reward needs (CanRewardQuest with a reward). Since WQ43 the turn-in makes room first (MakeRoomForHandIn), so at
 // the order's end this holds only when the stacks the bot may destroy could not cover the reward. A reward refused for
-// more than room (a once-only item the bot owns) is a failed hand-in like any other (planner PQ8)
-bool BagsRefuseHandIn(Player* bot, uint32 questId)
+// more than room (a once-only item the bot owns) is a failed hand-in like any other (planner PQ8). `choice`: the one
+// the turn-in takes (BestRewardIndex)
+bool BagsRefuseHandIn(Player* bot, Quest const* quest, uint32 choice)
 {
-    Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
-    if (!quest || bot->GetQuestStatus(questId) != QUEST_STATUS_COMPLETE || !bot->CanRewardQuest(quest, false))
+    if (bot->GetQuestStatus(quest->GetQuestId()) != QUEST_STATUS_COMPLETE || !bot->CanRewardQuest(quest, false))
         return false;
-    uint32 const choice = NewRpgHelpers::AskedChoice(bot, quest);
     return !bot->CanRewardQuest(quest, choice, false) && NewRpgHelpers::RoomRefusesReward(bot, quest, choice);
 }
 
@@ -581,8 +580,13 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         // Planner PT5: nor is one whose ender is away (dead or despawned, a respawn pending): no row, held for the
         // respawn
         Planner::QuestOrderEnd const end = Planner::QuestFieldExec::NameEnd(
-            run, *found, [this](uint32 questId) { return BagsRefuseHandIn(bot, questId); }, elsewhere,
-            [this](uint32 questId) { return NewRpgInternal::NoteEnderAway(botAI, questId); });
+            run, *found,
+            [this](uint32 questId)
+            {
+                Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
+                return quest && BagsRefuseHandIn(bot, quest, BestRewardIndex(quest));
+            },
+            elsewhere, [this](uint32 questId) { return NewRpgInternal::NoteEnderAway(botAI, questId); });
         // Awareness AS13 (AS.37): a quiet that ended with every candidate left (QuietEnd's danger) is awareness's
         // `no_target`, raised for this order (one event and one `Retreat danger` row per order); the order ends on it
         if (end == Planner::QuestOrderEnd::Danger)
@@ -664,7 +668,12 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // open wait holds every step to the aim, a trigger's too; a node whose look left a creature is not reported empty
     partRow("quest exec aside", BotStepRows::PartAside);
     if (WaitAside(data))
+    {
+        // Logic cost LH18: a wait aside names its next check as the sit does; `crowded` ended the order
+        if (NewRpgHelpers::OnOrder(botAI))
+            botAI->AskOrderWait();
         return true;
+    }
     // Questing-3 QT32 (QT.20): none in sight, the trigger of an open explore need is walked into before the node is
     // reported empty
     if (WorkTrigger(data, look))
@@ -710,6 +719,8 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         return true;
     }
     NewRpgInternal::SitOut(bot, run, data.questId, yards);
+    if (!bringOpen)
+        botAI->AskOrderWait();
     return false;
 }
 

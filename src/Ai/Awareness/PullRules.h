@@ -138,6 +138,7 @@ struct Input
 {
     Picture const* picture = nullptr;
     std::int16_t target = AwarenessRules::NOT_IN_PICTURE;
+    Spot leash;  // the centre of the target's leash (Awareness::LeashPoint)
     // Bot, speed, circles, players and numbers of the walk's question; its goal and route are the plan's
     WayRoundRules::Input way;
     WayRoundRules::Floor const* floor = nullptr;  // read around the bot; its cells are the stand points
@@ -672,7 +673,7 @@ private:
 
     bool NearHome(Spot const& spot) const
     {
-        return std::hypot(spot.x - Target().homeX, spot.y - Target().homeY) <= LEASH_YARDS - LEASH_MARGIN_YARDS;
+        return std::hypot(spot.x - _in.leash.x, spot.y - _in.leash.y) <= LEASH_YARDS - LEASH_MARGIN_YARDS;
     }
 
     // The place this far from the target towards the stand point, on the floor's height

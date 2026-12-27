@@ -7,6 +7,7 @@
 #include "WintergraspActions.h"
 
 #include "BattlefieldMgr.h"
+#include "BotMotion.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "MoveSplineInit.h"
@@ -165,7 +166,7 @@ bool WarTaskAction::Build()
         return MoveTo(builder, INTERACTION_DISTANCE / 2);
 
     GetOff();
-    bot->StopMoving();
+    BotMotion::ForceStop(botAI, *bot);
     WorldPacket hello(CMSG_GOSSIP_HELLO);
     hello << builder->GetGUID();
     bot->GetSession()->HandleGossipHelloOpcode(hello);
@@ -389,7 +390,7 @@ std::optional<bool> WarTaskAction::PassWall(Unit const& mover, Point const& at)
         if (mover.GetExactDist(portal) > touch)
             return MoveTo(bot->GetMapId(), portal->GetPositionX(), portal->GetPositionY(), portal->GetPositionZ());
 
-        bot->StopMoving();
+        BotMotion::ForceStop(botAI, *bot);
         return Use(*portal);
     }
 
@@ -427,5 +428,10 @@ bool WarTaskAction::Hop(Position const& edge, Position const& down)
 
     GetOff();
     bot->GetMotionMaster()->MoveJump(down.GetPositionX(), down.GetPositionY(), down.GetPositionZ(), forward, up);
+    BotMotionRules::Order order;
+    order.owner = BotMotionRules::Owner::Action;
+    order.word = BotMotionRules::Word::Jump;
+    order.place = {down.GetPositionX(), down.GetPositionY(), down.GetPositionZ()};
+    BotMotion::NoteLaunch(botAI, *bot, order, getName());
     return true;
 }

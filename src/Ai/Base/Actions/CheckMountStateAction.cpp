@@ -13,6 +13,7 @@
 #include "BattlefieldMgr.h"
 #include "BattlegroundEY.h"
 #include "BattlegroundWS.h"
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "DBCStores.h"
 #include "Event.h"
@@ -316,10 +317,13 @@ bool CheckMountStateAction::Execute(Event event)
         LOG_INFO("playerbots",
                  "[Route] {} flies down {:.0f} yd to fight in area {} at ({:.0f}, {:.0f}, {:.0f}): target {}",
                  bot->GetName(), botZ - floorZ, bot->GetAreaId(), x, y, botZ, attacker ? attacker->GetName() : "none");
-        if (Steering::Refuses(botAI))
+        if (!BotMotion::Stop(botAI, *bot, BotMotion::Clearing::Orders))
             return false;
-        motion->Clear();
         OrderAirLine(bot, x, y, floorZ);
+        BotMotionRules::Order order;
+        order.owner = BotMotionRules::Owner::Action;
+        order.place = {x, y, floorZ};
+        BotMotion::NoteLaunch(botAI, *bot, order, getName());
         return true;
     }
 
@@ -522,13 +526,10 @@ bool CheckMountStateAction::Mount()
 
 void CheckMountStateAction::StopForCast() const
 {
-    if (Steering::Refuses(botAI))
-        return;
     // A follow would set the bot off again under the cast
-    if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
-        bot->GetMotionMaster()->Clear();
-    if (bot->isMoving())
-        bot->StopMoving();
+    bool const follows = bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE;
+    if (follows || bot->isMoving())
+        BotMotion::Stop(botAI, *bot, follows ? BotMotion::Clearing::All : BotMotion::Clearing::Spline);
 }
 
 void CheckMountStateAction::HoldForCast(uint32 spellId) const
@@ -537,13 +538,8 @@ void CheckMountStateAction::HoldForCast(uint32 spellId) const
     uint32 const holdMs = MountRules::HoldMs(spellInfo ? spellInfo->CalcCastTime(bot) : 0);
     if (!holdMs)
         return;
-    // A stronger move's hold keeps its priority and lasts at least as long as the cast
-    LastMovement& last = AI_VALUE(LastMovement&, "last movement");
-    uint32 const leftMs = MountRules::HoldLeftMs(last.msTime, last.lastdelayTime, getMSTime());
-    MovementPriority const priority =
-        leftMs ? std::max(last.priority, MovementPriority::MOVEMENT_NORMAL) : MovementPriority::MOVEMENT_NORMAL;
-    last.Set(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetOrientation(),
-             std::max(holdMs, priority > MovementPriority::MOVEMENT_NORMAL ? leftMs : 0), priority);
+    // A stronger hold keeps its priority and lasts at least as long as the cast (BotMotionRules::SetHold)
+    AI_VALUE(LastMovement&, "last movement").Wait(WorldPosition(bot), holdMs, MovementPriority::MOVEMENT_NORMAL);
 }
 
 bool CheckMountStateAction::CastMount(uint32 spellId) const
@@ -613,8 +609,8 @@ void CheckMountStateAction::Dismount(Player* bot, MountRules::How how)
                      target ? bot->GetExactDist(target) : 0.0f);
         }
     }
-    if (bot->isMoving() && !Steering::Refuses(bot))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(GET_PLAYERBOT_AI(bot), *bot);
     if (!bot->IsMounted() || bot->IsInFlight())
         return;
 
@@ -654,8 +650,8 @@ void CheckMountStateAction::LandAndDismount(Player* bot)
 {
     if (!bot || !bot->IsInWorld())
         return;
-    if (bot->isMoving() && !Steering::Refuses(bot))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(GET_PLAYERBOT_AI(bot), *bot);
     if (bot->IsMounted())
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
     // The fall before the flags go (pathing PA34, G225): CompleteDismount's guard needs the flags, so clearing them

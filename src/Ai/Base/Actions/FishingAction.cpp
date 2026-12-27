@@ -15,6 +15,7 @@
 #include "LastMovementValue.h"
 #include "Map.h"
 #include "MovementActions.h"
+#include "NaturalTurn.h"
 #include "Object.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotTextMgr.h"
@@ -430,9 +431,8 @@ bool FishingAction::Execute(Event event)
     if (!bot->HasInArc(1.0, &pos, 1.0))
     {
         float angle = bot->GetAngle(pos.GetPositionX(), pos.GetPositionY());
-        bot->SetOrientation(angle);
-        if (!bot->IsRooted())
-            bot->SendMovementFlagUpdate();
+        if (!botAI->Face(TurnGoal::To(angle), TurnSnapSite::Fish))
+            return true;  // the cast waits for the turn
     }
 
     EquipFishingPoleAction equipAction(botAI);

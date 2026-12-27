@@ -6,6 +6,7 @@
 
 #include "FoodActions.h"
 #include "Awareness.h"
+#include "BotMotion.h"
 #include "CheckMountStateAction.h"
 #include "Engine.h"
 #include "Event.h"
@@ -76,8 +77,8 @@ uint32 StartFoodCheatRecovery(Player* bot)
     bot->ClearUnitState(UNIT_STATE_CHASE);
     bot->ClearUnitState(UNIT_STATE_FOLLOW);
 
-    if (bot->isMoving() && !Steering::Refuses(bot))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(GET_PLAYERBOT_AI(bot), *bot);
 
     bot->SetStandState(UNIT_STAND_STATE_SIT);
     bot->CastStop();

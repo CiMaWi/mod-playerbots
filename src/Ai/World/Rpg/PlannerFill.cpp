@@ -57,7 +57,9 @@
 #include "ItemUsageValue.h"
 #include "Log.h"
 #include "LoneKeys.h"
+#include "NeedGoalBridge.h"
 #include "NewRpgErrandInternal.h"
+#include "NewRpgHelpers.h"
 #include "NewRpgInternal.h"
 #include "NewRpgTriggers.h"
 #include "NodeOffers.h"
@@ -556,6 +558,9 @@ namespace
 void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes, Goals::Situation& situation,
                     Upkeep::SafeAreas const* sick, bool questing)
 {
+    // Logic cost LH25: the PerfMonitor row of the part that runs now; the next part or the return closes it
+    std::optional<PerfMonitorScope> part;
+    auto const startPart = [&part](char const* name) { part.emplace(sPerfMonitor.acquire(PERF_MON_TOTAL, name)); };
     // NQ21: the caps below count only the services the bot may use, or a neighbour town's would hide the home ones
     auto const trades = [bot](Service const& service) { return Usable(bot, service.factionTemplate, service.zoneId); };
     auto const safe = [&](Service const& service) { return !sick || SafeWalk(bot, indexes, *sick, service); };
@@ -567,7 +572,9 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     float const x = bot->GetPositionX();
     float const y = bot->GetPositionY();
     float const z = bot->GetPositionZ();
+    startPart("planner errand: sellable slots");
     uint32 const sellable = NewRpgInternal::SellableSlots(botAI);
+    part.reset();
     // NQ32 (NQ.18): the places that serve the bot's wanted needs (Goals::Situation::wantedServices): each vendor seen
     // for the sale while the bags are wanted and something sells, the repairers while the repair is, the vendors of
     // the stock kinds the last plan found wanted. The bags and the repair at their live levels, as the pressure trigger
@@ -586,6 +593,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
             sellable && WorldTravel::BagsLevel(bagSpace, Goals::ErrandPressurePercent(Goals::FromTraits(traits))) >=
                             WorldTravel::NeedLevel::Wanted;
         repairWanted = WorldTravel::RepairLevelOf(bot) >= WorldTravel::NeedLevel::Wanted;
+        startPart("planner errand: stock vendors");
         std::shared_ptr<UpkeepIndex const> const index =
             lastPlan && lastPlan->stockWanted && UpkeepIndexReady() ? CurrentUpkeepIndex() : nullptr;
         for (std::size_t slot = 0; index && slot < UPKEEP_STOCK_COUNT; ++slot)
@@ -594,6 +602,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
                     stockVendors.push_back(offer.vendorEntry);
         std::sort(stockVendors.begin(), stockVendors.end());
         stockVendors.erase(std::unique(stockVendors.begin(), stockVendors.end()), stockVendors.end());
+        part.reset();
     }
     auto const want = [&](Service const& spawn, bool sells, bool repairs)
     {
@@ -618,6 +627,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
         if (sells && std::binary_search(stockVendors.begin(), stockVendors.end(), spawn.entry))
             situation.wantedServices.push_back({WorldTravel::ErrandKind::Shop, place, spawn.entry});
     };
+    startPart("planner errand: near vendors");
     std::vector<Goals::VendorSeen> vendors;
     for (Nearby const& found : indexes.NearestWhere(ServiceKind::Vendor, mapId, x, y, z, VENDORS_SEEN, trades, reach))
         if (Service const& vendor = indexes.services[found.index]; safe(vendor))
@@ -636,6 +646,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
                                             { return a.yards < b.yards; }),
                            seen);
         }
+    startPart("planner errand: bag vendors");
     std::vector<Goals::BagSeen> bags;
     for (Nearby const& found :
          indexes.NearestWhere(ServiceKind::BagVendor, mapId, x, y, z, BAG_VENDORS_SEEN, trades, reach))
@@ -663,6 +674,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
                 *same = seen;
         }
     }
+    part.reset();
     Goals::FillErrandInputs(situation, vendors, bags, runSpeed, ItemUsageValue::SmallestBagSize(bot));
     situation.bags.sellableSlots = sellable;
     situation.bags.earningHeld =
@@ -670,11 +682,13 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     situation.bags.minutesToNextStop = static_cast<float>(sPlayerbotAIConfig.WorldTravel.ErrandNextStopMinutes);
     // The bot's own slot rates, which the errand trip prices its stops by: the planner offers no sale the trip refuses.
     // An income hour no money change closed closes at this read (economy EC38)
+    startPart("planner errand: own rates");
     EarnFeed::OnRateRead(bot);
     situation.bags.ratesSet = true;
     situation.bags.rates = WorldTravel::CurrentRates(
         botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
         sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())]);
+    part.reset();
 
     // Economy EC42 (EC.12): a lagging line's town run, so the lag opens its trip itself: the errand start's own view of
     // the run (TownRunSnapshot) and its rule (CraftTownOf, in Goals::CraftRunOf). In memory at the plan's fill, the
@@ -683,6 +697,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     // path's stretch. None for a sick bot or under a test's noprofession (the errand start drops the run's offers)
     if (!sick && TestConstraints::ProfessionErrandsOffered(botAI->testConstraints))
     {
+        startPart("planner errand: town run");
         WorldTravel::ErrandSnapshot run;
         run.Rates = situation.bags.rates;
         run.FreeSlots = WorldTravel::FreeGeneralSlots(bot);
@@ -694,6 +709,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     // The craft queue (professions WR14b): the kept path's first doable queued craft at a station and the nearest
     // station of its focus within the errand walk. A craft without a station brings the errand trip nothing (it joins
     // a trip made anyway, or a lagging line's town run takes it: economy EC15a); no session crafts (economy EC42)
+    startPart("planner errand: queued craft");
     float worthCopper = 0.0f;
     std::optional<BankMail::CraftOrder> const craft = BankMail::QueuedStationCraft(botAI, worthCopper);
     // A guildmate's order needs no path (guilds WGU4c)
@@ -856,13 +872,20 @@ void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPla
         if (trainersWanted)
             seen(ServiceKind::Trainer, taughtBy(riding), situation.trainersSeen);
         auto const classTrainer = taughtBy(classTrainers);
+        // Planner-9 PR2: wanted training's places are sought among the sellers of the last plan's lesson only, so
+        // others nearer do not crowd them out
+        auto const seller = [&](Service const& spawn)
+        {
+            return Usable(bot, spawn.factionTemplate, spawn.zoneId) &&
+                   UpkeepNeeds::EntryServes(*index, spawn.entry, bot->getClass(), lastPlan->lesson);
+        };
         auto const keep = [&](Service const& spawn)
         { return classTrainer(spawn.entry) && Usable(bot, spawn.factionTemplate, spawn.zoneId); };
         uint32 const here = bot->GetMapId();
         if (trainingWanted)
             for (Nearby const& found :
                  indexes.NearestWhere(ServiceKind::Trainer, here, bot->GetPositionX(), bot->GetPositionY(),
-                                      bot->GetPositionZ(), STOPS_SEEN, keep, reach))
+                                      bot->GetPositionZ(), STOPS_SEEN, seller, reach))
             {
                 Service const& spawn = indexes.services[found.index];
                 situation.wantedServices.push_back(
@@ -1107,6 +1130,13 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
                     serve(WorldTravel::ErrandKind::Train, seen);
             for (Goals::StopSeen const& seen : situation.trainersSeen)
                 serve(WorldTravel::ErrandKind::Ride, seen);
+            // PR2: the group goes only to a trainer that sells the last plan's lesson; before the first plan none is
+            // known, and no lesson is due for the board either (Goals::CarryDues)
+            if (std::shared_ptr<UpkeepIndex const> const index = UpkeepIndexReady() ? CurrentUpkeepIndex() : nullptr)
+                NeedBridge::DropUnsoldLessons(situation, *index, bot->getClass(),
+                                              goals && goals->plan ? goals->plan->lesson : UpkeepNeeds::Lesson{});
+            if (goals)  // PR3: a need whose errand there gave nothing waits for the group as for the bot alone
+                GoalApply::DropWaitingServices(*botAI->planner.goals, ErrandNow(bot), situation.servicePlaces);
         }
         FillInnSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr);
     }
@@ -1163,6 +1193,19 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     FailureBook::RefusedQuests refused = QuestsNow(bot, goals);
     inputs.situation.setAsideQuests = std::move(refused.aside);
     inputs.situation.awayQuests = std::move(refused.held);
+    // planner-9 PR5 (PR.4): nor is a finished quest worked whose reward the game refuses for more than room; it stays
+    // in the log and the next plan asks again
+    std::vector<std::uint32_t>& aside = inputs.situation.setAsideQuests;
+    ForEachLogQuest(bot,
+                    [&](uint16 /*slot*/, uint32 questId)
+                    {
+                        Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
+                        if (quest && bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE &&
+                            NewRpgHelpers::RefusedBeyondRoom(bot, quest))
+                            aside.push_back(questId);
+                    });
+    std::sort(aside.begin(), aside.end());
+    aside.erase(std::unique(aside.begin(), aside.end()), aside.end());
     std::erase_if(goals.questRounds, [bot](QuestAside::Round const& round) { return !InLog(bot, round.quest); });
     // The stop the bot is walking to (questing-3 QT37, QT.25): the running order, while its executor has not arrived
     // and is not working; within the tie's margin the route goes on with it

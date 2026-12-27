@@ -29,6 +29,7 @@ struct OrderFacts
     bool dungeonOutOfCombat = false;  // grouped in a dungeon, the target out of combat
     bool weakUntouched = false;       // a creature the pet soon kills (Weak) that no player has damaged
     bool holdPending = false;         // the bot holds a neighbour first (HoldFirstRules::State::Pending)
+    bool pullWaits = false;           // the pulled target still stands near its group (PullPetRules::Waits)
 };
 
 // The core pays experience and loot only for a creature a player damaged, and a pet kills one of so few of its swings
@@ -42,7 +43,7 @@ inline bool Orders(OrderFacts const& facts)
     bool const followingBack = facts.returning && facts.commandFollow;
     return facts.botAttacksTarget && !facts.petOnTarget && !facts.passive && !facts.stay && !followingBack &&
            !facts.channelling && !facts.targetHeld && !facts.dungeonOutOfCombat && !facts.weakUntouched &&
-           !facts.holdPending;
+           !facts.holdPending && !facts.pullWaits;
 }
 
 // One attack order per target: the core takes the target from a pet that finds no path to it, and an order repeated

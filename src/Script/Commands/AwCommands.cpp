@@ -32,6 +32,7 @@ public:
             {"check", HandleAwCheckCommand, SEC_GAMEMASTER, Console::Yes},
             {"stats", HandleAwStatsCommand, SEC_PLAYER, Console::Yes},
             {"judge", HandleAwJudgeCommand, SEC_GAMEMASTER, Console::Yes},
+            {"worth", HandleAwWorthCommand, SEC_GAMEMASTER, Console::Yes},
             {"safe", HandleAwSafeCommand, SEC_GAMEMASTER, Console::Yes},
             {"danger", HandleAwDangerCommand, SEC_PLAYER, Console::Yes},
             {"way", HandleAwWayCommand, SEC_GAMEMASTER, Console::Yes},
@@ -75,6 +76,13 @@ public:
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         return botAI && Awareness::HandleJudgeCommand(handler, botAI, std::string_view(rest));
+    }
+
+    // `playerbots aw worth <bot> [reset]` (AY7): the worth it fights with, and what it has learned forgotten
+    static bool HandleAwWorthCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        return botAI && Awareness::HandleWorthCommand(handler, botAI, std::string_view(rest));
     }
 
     // `playerbots aw safe <bot> <radius> [expect=..]` (AW7): where within the radius of the bot nobody reaches

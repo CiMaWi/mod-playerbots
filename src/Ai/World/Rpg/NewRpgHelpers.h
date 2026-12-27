@@ -48,6 +48,11 @@ bool OnOrder(PlayerbotAI* botAI);
 // Questing-2 QS7a: the bot sits out its order's quiet wait (QuestFieldExec::SitsDown) and is not in combat; the
 // stand-up after a check (PlayerbotAI::DoNextAction) leaves it seated then. O(1)
 bool SitsInOrderWait(PlayerbotAI* botAI);
+// Logic cost LH18: the ms until the order of a bot that waits at its place can decide next (QuestOrderWait.h); 0: the
+// regular poll goes on. Asked after a check that ended in the sit or the wait aside. And whether something stood the
+// bot up in its sit. Both O(1) (the book of failures is bounded), the bot's map thread (NewRpgQuestSit.cpp)
+uint32 OrderWaitMs(PlayerbotAI* botAI, uint32 now);
+bool StoodInOrderWait(PlayerbotAI* botAI);
 // Questing-coverage WQC9, WQC17: a quest step keeps the bot off its mount: a giver follows it, or it waits at its
 // order's place (QuestFieldExec::KeepsOnFoot). O(1)
 bool QuestKeepsOnFoot(PlayerbotAI* botAI);
@@ -68,6 +73,9 @@ bool HolidayEnded(Quest const* quest);
 // A holiday's quest whose holiday the event calendar runs now: it does so until the next server start (a command
 // aside), so what the quest index says of it holds for the session. O(log events)
 bool HolidayRuns(Quest const* quest);
+// PN22: the yellow takes the bot's last plan counted (GoalRoute::ListNeeds); 0 without a plan, so the green rule
+// holds nothing. Map thread
+std::uint32_t YellowTakes(Player* bot);
 // The quest of the bot's log as the one drop reads it (QuestLogRules' Abandon). Map thread
 Planner::QuestLog::Held LogHeld(Player* bot, Quest const* quest);
 // The log's slots one pass over the log reads for its green quests (logic-cost LG7): filled at the first quest that
@@ -144,13 +152,18 @@ bool CanInteractWithQuestGiver(Player* bot, Object* questGiver);
 bool HasQuestToAcceptOrReward(Player* bot, WorldObject* object, TestConstraints::Set constraints = 0,
                               LogAccept* take = nullptr);
 // questing WQ43: whether the reward's items (the choice and the fixed ones) fail only for room: the bags are full for
-// one and the game takes every other (a unique or limited item is no matter of room)
+// one of them, stored one after the other as the game does, and the game takes every other (a unique or limited item
+// is no matter of room)
 bool RoomRefusesReward(Player* bot, Quest const* quest, uint32 choice);
 // Whether the bot may own the reward choice: false for a unique item it has (no room helps); full bags are no reason
 bool CarriesChoice(Player* bot, Quest const* quest, uint32 choice);
-// The first choice the bot may own, 0 without one: what the search for an ender and the order's end ask the room for.
-// The hand-in itself takes the best of the choices it may own (NewRpgBaseAction::BestRewardIndex)
+// The first choice the bot may own, 0 without one: what the search for an ender and the plan's listing ask the room
+// for. The hand-in itself and the order's end take the best of the choices it may own
+// (NewRpgBaseAction::BestRewardIndex)
 uint32 AskedChoice(Player* bot, Quest const* quest);
+// planner-9 PR5 (PR.4): whether the game refuses a ready quest's reward for more than room (a once-only item the bot
+// carries, money short): no hand-in of it can succeed, room or not
+bool RefusedBeyondRoom(Player* bot, Quest const* quest);
 // With no upgrade among the choices the bot may own, the one the item answer makes worth most: its index. Nothing with
 // an upgrade among them (the score picks), and for a bot that keeps no possessions
 std::optional<uint32> OutletChoice(PlayerbotAI* botAI, Quest const* quest);

@@ -10,6 +10,7 @@
 #include <optional>
 #include <vector>
 
+#include "BotMotion.h"
 #include "BotTactics.h"
 #include "BotTravel.h"
 #include "EventLog.h"
@@ -561,6 +562,10 @@ bool JumpsAfter(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& master, 
     if (!bot->GetMotionMaster()->MoveNear(0, answer))
         return false;
 
+    Acore::JumpArc::Point const& landing = answer.arc.arc.landing;
+    BotMotionRules::Order const order =
+        BotMotionRules::NearMoveOrder(BotMotionRules::Owner::Action, {landing.x, landing.y, landing.z});
+    BotMotion::NoteLaunch(botAI, *bot, order, "follow jump");
     memo.jumpOrder = bot->GetMotionMaster()->GetOrderNumber(MOTION_SLOT_ACTIVE);
     memo.holdAt = FollowFar::Spot{};
     memo.cause = FollowFar::WaitCause::None;

@@ -213,6 +213,18 @@ inline bool EpisodeFell(bool& was, bool now)
 // Flee row); a death resets the whole flight (PlayerbotAI::DoNextAction)
 inline void EpisodeEnd(Flight& flight) { flight.stood = false; }
 
+// The clock of the flights remembered (FleeInfo): a flight counts for this long. Ages are differences, since the
+// millisecond clock wraps after 49.7 days
+constexpr std::uint32_t REMEMBER_MS = 5000;
+
+constexpr bool Forgotten(std::uint32_t atMs, std::uint32_t nowMs) { return nowMs - atMs > REMEMBER_MS; }
+
+// Whether the last flight is too recent for the next one
+constexpr bool TooSoon(std::uint32_t atMs, std::uint32_t minIntervalMs, std::uint32_t nowMs)
+{
+    return nowMs - atMs < minIntervalMs;
+}
+
 // Whether two headings in [0, 2 pi) differ by less than `limit` radians, the short way round
 inline bool HeadingsWithin(float first, float second, float limit)
 {

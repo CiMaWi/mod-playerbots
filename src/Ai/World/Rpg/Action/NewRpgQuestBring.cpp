@@ -14,6 +14,7 @@
 #include <variant>
 #include <vector>
 
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "Creature.h"
 #include "Event.h"
@@ -23,6 +24,7 @@
 #include "ItemUseIndex.h"
 #include "Log.h"
 #include "LootObjectStack.h"
+#include "NaturalTurn.h"
 #include "NewRpgAction.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInfo.h"
@@ -294,10 +296,10 @@ bool NewRpgDoQuestAction::EngageBring(NewRpgInfo::DoQuest& data)
     }
     if (creature->IsInCombat())
         return true;  // the giver fights what an earlier accept brought out; the pursuit clock bounds the wait
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
     if (!Steering::Refuses(botAI, Steering::Raw::Turn))
-        bot->SetFacingToObject(creature);
+        botAI->Face(TurnGoal::At(creature), TurnSnapSite::Talk);
     if (buys)
     {
         char const* const word = BuyLacking(botAI, bot, creature, *objective);
@@ -344,8 +346,8 @@ bool NewRpgDoQuestAction::PutOn(NewRpgInfo::DoQuest& data, float yards)
     Item* const item = bot->GetItemByEntry(record->wearItem);
     if (!item)
         return false;
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-        bot->StopMoving();
+    if (bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
     if (bot->IsMounted())
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
     ItemUse::UseResult const result = ItemUse::Use(bot, ItemUse::OnSelf(item, ItemUse::Caller::Quest));
@@ -418,8 +420,8 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
                 CloseWorked(data, Planner::QuestExec::NO_ITEM);
             return false;
         }
-        if (bot->isMoving() && !Steering::Refuses(botAI))
-            bot->StopMoving();
+        if (bot->isMoving())
+            BotMotion::Stop(botAI, *bot);
         if (bot->IsMounted())
             bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
         bool const opens = bring.how == BringHow::Make && bring.opens;
@@ -469,6 +471,7 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
 bool NewRpgDoQuestAction::WorkBring(NewRpgInfo::DoQuest& data)
 {
     Planner::QuestOrderRun const& run = data.order;
+    bringOpen = data.broughtAt != 0;
     std::shared_ptr<Planner::QuestIndex const> const index = run.arrivedAt ? Planner::Quests() : nullptr;
     if (!index)
         return false;
@@ -515,7 +518,10 @@ bool NewRpgDoQuestAction::WorkBring(NewRpgInfo::DoQuest& data)
         if (alone && !acted(open))
             continue;
         Planner::AreaPoint const* const nearest = areaOf(open);
-        if (!nearest || Planner::BringsAtTarget(objective->bring.how) || !PickNeed(data, static_cast<uint32>(need)))
+        if (!nearest || Planner::BringsAtTarget(objective->bring.how))
+            continue;
+        bringOpen = true;
+        if (!PickNeed(data, static_cast<uint32>(need)))
             continue;
         // Another need's act is over once this one acts: its count is not compared with this one's
         uint32 const broughtByOther = data.broughtAt && !acted(open) ? data.broughtAt : 0;

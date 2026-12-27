@@ -152,17 +152,17 @@ void Memory()
     Asked last;
     Check(Asks(last, goal, start, 0, 5), "the first question");
 
-    last = {goal, 1000, 0, {}, 0.0f};
+    last = {goal, 1000, 0, {}};
     Check(!Asks(last, goal, start, 7, 1000), "a walk: not again for the same goal");
     Check(!Asks(last, {101, 1, 0}, {85, 0, 10}, 7, 9000), "... nor for one beside it, from elsewhere");
     Check(!Asks(last, goal, last.landing, 0, 2000), "a walk has no landing");
     Check(Asks(last, {104, 0, 0}, start, 7, 1500), "another goal");
     Check(Asks(last, goal, start, 7, 1000 + ASKED_MS + 1), "the answer is old");
 
-    last = {goal, 0xFFFFFF00u, 0, {}, 0.0f};
+    last = {goal, 0xFFFFFF00u, 0, {}};
     Check(!Asks(last, goal, start, 7, 0x100u), "the clock wraps");
 
-    last = {goal, 1000, 42, {95, 0, 0}, 1.0f};
+    last = {goal, 1000, 42, {95, 0, 0}};
     Check(Asks(last, goal, start, 42, 2000), "the jump was on its way to the take-off: again");
     Check(!Asks(last, goal, start, 43, 2000), "the jump ended before its arc: not again");
     Check(Asks(last, goal, {95, 1, 0}, 0, 2000), "from the landing on: again");

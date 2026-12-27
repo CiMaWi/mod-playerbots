@@ -409,6 +409,13 @@ void TrainingPlaces(UpkeepIndex const& index)
     Need const* portal = Find(teleport, NeedOrder::Training);
     Check(portal && portal->trainer == TRAINER_PORTAL && portal->lastSpell == 3565 && portal->units == 1,
           "after the class trainer's visit the teleport alone is a need at the portal trainer");
+    Lesson const lesson{portal ? portal->trainer : 0, portal ? portal->lastSpell : 0};
+    Check(EntryServes(portals, TRAINER_PORTAL, CLASS_MAGE, lesson) &&
+              !EntryServes(portals, TRAINER_MAGE, CLASS_MAGE, lesson) &&
+              !EntryServes(portals, TRAINER_RIDING, CLASS_MAGE, lesson) &&
+              !EntryServes(portals, TRAINER_PORTAL, CLASS_WARRIOR, lesson) &&
+              !EntryServes(portals, TRAINER_PORTAL, CLASS_MAGE, {}),
+          "lesson (PR2): only the trainer that sells the waiting spell serves it (mutant: every trainer of the class)");
 }
 
 void FlyingRiding(UpkeepIndex const& index)
@@ -679,6 +686,129 @@ void LearnSpellMount(UpkeepIndex const& index)
     Snapshot apprentice = Bot(index, CLASS_WARLOCK, 40, 100 * GOLD, 20, {SPELL_APPRENTICE});
     Check(!Find(ComputeNeeds(apprentice, index, Rates(40)), NeedOrder::Training),
           "without journeyman riding no Dreadsteed");
+}
+
+// The snapshot's bits as FillUpkeep takes them, for a bot that has these spells and no other
+Snapshot Pupil(UpkeepIndex const& index, std::uint8_t cls, std::uint8_t race, std::uint8_t level,
+               std::vector<std::uint32_t> const& has)
+{
+    TrainerList const& list = *index.ClassList(cls);
+    auto const hasSpell = [&has](std::uint32_t id) { return std::find(has.begin(), has.end(), id) != has.end(); };
+    Snapshot bot = Bot(index, cls, level, 100 * GOLD, 0, {SPELL_APPRENTICE});
+    bot.race = race;
+    bot.offListMetClassSpells = OffListMet(list, index.RidingList(race), hasSpell);
+    bot.knownClassSpells = SpellBits(list.spells.size());
+    bot.canLearnClassSpells = SpellBits(list.spells.size());
+    for (std::size_t position = 0; position < list.spells.size(); ++position)
+    {
+        if (KnowsTrainerSpell(list.spells[position], hasSpell))
+            SetSpellBit(bot.knownClassSpells, position);
+        if (list.Fits(position, cls, race))
+            SetSpellBit(bot.canLearnClassSpells, position);
+    }
+    return bot;
+}
+
+// The spells a visit with all the gold buys, in order
+std::string Lessons(UpkeepIndex const& index, Snapshot const& bot)
+{
+    TrainerList const& list = *index.ClassList(bot.cls);
+    TrainingBuy const buy = TrainingPurchase(
+        list,
+        Learnable(list, index.RidingList(bot.race), bot, bot.knownClassSpells, bot.canLearnClassSpells, bot.level),
+        bot.level, bot.money, 1.0f);
+    std::string text;
+    for (std::size_t const position : buy.positions)
+        text += std::to_string(list.spells[position].spellId) + " ";
+    return text;
+}
+
+// The night lab30-20261226-144642: 26,960 visits of druids without Bear Form for spells the trainer refuses
+// (spell_required), 761 of paladins for the class mount of another race
+void TrainerRefusals()
+{
+    std::cout << "Scenario: lessons the trainer would refuse\n";
+    constexpr std::uint32_t SPELL_BEAR_FORM = 5487;  // a class quest's, on no list
+    constexpr std::uint32_t SPELL_CAT_FORM = 768;
+    constexpr std::uint32_t SPELL_PROWL = 5215;
+    constexpr std::uint32_t SPELL_LEARN_WARHORSE = 13820;
+    constexpr std::uint32_t SPELL_LEARN_BLOOD_WARHORSE = 34768;
+    constexpr std::uint32_t SPELL_BLOOD_WARHORSE = 34769;
+    constexpr std::uint8_t RACE_BLOOD_ELF = 10;
+    constexpr std::uint8_t RACE_TAUREN_ID = 6;
+
+    TrainerSpell roar = Spell(99, 300, 10);
+    roar.reqSpells[0] = SPELL_BEAR_FORM;
+    TrainerSpell enrage = Spell(5229, 800, 12);
+    enrage.reqSpells[0] = SPELL_BEAR_FORM;
+    TrainerSpell prowl = Spell(SPELL_PROWL, 2000, 20);
+    prowl.reqSpells[0] = SPELL_CAT_FORM;
+    TrainerSpell warhorse = Spell(SPELL_LEARN_WARHORSE, 3500, 20);
+    warhorse.teaches = {SPELL_WARHORSE, SPELL_APPRENTICE, 0};
+    TrainerSpell bloodWarhorse = Spell(SPELL_LEARN_BLOOD_WARHORSE, 3500, 20);
+    bloodWarhorse.teaches = {SPELL_BLOOD_WARHORSE, SPELL_APPRENTICE, 0};
+
+    UpkeepGather input;
+    input.trainers.push_back({TRAINER_DRUID,
+                              TrainerKind::Class,
+                              CLASS_DRUID,
+                              {roar, enrage, prowl, Spell(SPELL_CAT_FORM, 2000, 20), Spell(8921, 100, 4)}});
+    input.trainers.push_back({TRAINER_PALADIN, TrainerKind::Class, CLASS_PALADIN, {warhorse, bloodWarhorse}});
+    input.trainers.push_back({TRAINER_RIDING, TrainerKind::Mount, 0, {RidingSpell(SPELL_APPRENTICE, 4 * GOLD, 20, 0)}});
+    input.trainerEntries = {
+        {TRAINER_DRUID, TRAINER_DRUID}, {TRAINER_PALADIN, TRAINER_PALADIN}, {TRAINER_RIDING, TRAINER_RIDING}};
+    // SkillLineAbility's race masks: the mounts have one, their learn spells no row
+    for (TrainerFacts const& facts : input.trainers)
+        for (TrainerSpell const& spell : facts.spells)
+        {
+            SpellFit fit{facts.kind, facts.requirement, spell.spellId, {}};
+            for (std::uint8_t race = 1; race < UPKEEP_RACE_SLOTS; ++race)
+            {
+                auto const fits = [race](std::uint32_t id)
+                {
+                    std::uint32_t const mask = id == SPELL_WARHORSE         ? 1029u
+                                               : id == SPELL_BLOOD_WARHORSE ? 512u
+                                                                            : ALL_RACES;
+                    return ((mask >> (race - 1)) & 1u) != 0;
+                };
+                if (FitsTrainerSpell(spell, fits))
+                    for (std::uint32_t& races : fit.races)
+                        races |= 1u << (race - 1);
+            }
+            input.fits.push_back(fit);
+        }
+    UpkeepIndex index = UpkeepIndex::Build(std::move(input));
+    index.version = 7;
+
+    Snapshot const formless = Pupil(index, CLASS_DRUID, RACE_TAUREN_ID, 12, {8921});
+    Check(!Find(ComputeNeeds(formless, index, Rates(12)), NeedOrder::Training) && Lessons(index, formless).empty(),
+          "a druid without Bear Form needs no bear spell: " + Lessons(index, formless));
+    Snapshot const bear = Pupil(index, CLASS_DRUID, RACE_TAUREN_ID, 12, {8921, SPELL_BEAR_FORM});
+    NeedList const bearNeeds = ComputeNeeds(bear, index, Rates(12));
+    Need const* need = Find(bearNeeds, NeedOrder::Training);
+    Check(need && need->units == 2 && Lessons(index, bear) == "99 5229 ",
+          "with Bear Form it learns both: " + Lessons(index, bear));
+    Snapshot const untaught = Pupil(index, CLASS_DRUID, RACE_TAUREN_ID, 12, {});
+    Check(Lessons(index, untaught) == "8921 ", "a spell without any requirement stays: " + Lessons(index, untaught));
+    Snapshot const cat = Pupil(index, CLASS_DRUID, RACE_TAUREN_ID, 20, {8921});
+    Check(Lessons(index, cat) == "768 5215 ",
+          "Cat Form is on sale: one visit buys it and then Prowl: " + Lessons(index, cat));
+    Snapshot poor = cat;
+    poor.money = 1000;
+    Check(Lessons(index, poor).empty(), "without the gold for Cat Form no Prowl either");
+    TrainerList const& druids = *index.ClassList(CLASS_DRUID);
+    Check(NeedsWaitingSpell(druids, {druids.Find(SPELL_CAT_FORM)}, druids.spells[druids.Find(SPELL_PROWL)]) &&
+              !NeedsWaitingSpell(druids, {druids.Find(8921)}, druids.spells[druids.Find(99)]),
+          "Prowl waits for Cat Form, a bear spell for nothing on the list");
+
+    std::string const human = Lessons(index, Pupil(index, CLASS_PALADIN, RACE_HUMAN, 20, {}));
+    std::string const elf = Lessons(index, Pupil(index, CLASS_PALADIN, RACE_BLOOD_ELF, 20, {}));
+    Check(human == "13820 ", "a human paladin needs its own class mount only: " + human);
+    Check(elf == "34768 ", "a blood elf paladin needs its own class mount only: " + elf);
+    Check(!Find(ComputeNeeds(Pupil(index, CLASS_PALADIN, RACE_HUMAN, 20, {SPELL_WARHORSE, SPELL_APPRENTICE}), index,
+                             Rates(20)),
+                NeedOrder::Training),
+          "a human paladin with its class mount has no lesson left");
 }
 
 void WantNoFlip(UpkeepIndex const& index)
@@ -2262,68 +2392,28 @@ void TameSteps()
           "a single named spawn is no tame target (one tame or kill takes it); a beast with several spawns is");
 }
 
-// The threats of each beast of a pack at the hunter's spot 10 yards short of it on the way in from (hx, hy)
-std::vector<std::uint32_t> PackThreats(std::vector<TameSiteUnit> const& units, float hx, float hy, float assist)
-{
-    std::vector<std::uint32_t> counts;
-    for (std::size_t i = 0; i < units.size(); ++i)
-    {
-        float const yards = std::hypot(hx - units[i].x, hy - units[i].y);
-        float const share = yards > TAME_CAST_YARDS / 2 ? TAME_CAST_YARDS / 2 / yards : 1.0f;
-        float const sx = units[i].x + (hx - units[i].x) * share;
-        float const sy = units[i].y + (hy - units[i].y) * share;
-        std::uint32_t count = 0;
-        for (std::size_t j = 0; j < units.size(); ++j)
-            if (j != i && TameThreat(units[j], units[i].x, units[i].y, sx, sy, assist))
-                ++count;
-        counts.push_back(count);
-    }
-    return counts;
-}
-
 void TameSiteRules()
 {
     std::cout << "Scenario: the tame's site (WU.23: threats, the pick, clear or give up, the respawn wait, patrols)\n";
     Check(TameSpawnStands(0) && TameSpawnStands(1) && !TameSpawnStands(MOVEMENT_WAYPOINT),
           "a standing or wandering spawn is a tame target, a patrolling one (a waypoint path) is not");
 
-    float const assist = 10.0f;  // the core's CreatureFamilyAssistanceRadius default
-    TameSiteUnit const hostile{30.0f, 0.0f, 20.0f, true, false};
-    Check(TameThreat(hostile, 0.0f, 20.0f, 10.0f, 0.0f, assist), "a hostile whose aggro reach covers the spot");
-    Check(!TameThreat({60.0f, 0.0f, 20.0f, true, false}, 0.0f, 20.0f, 10.0f, 0.0f, assist),
-          "a hostile beyond its aggro reach of the spot is none (the bot is no closer)");
-    Check(TameThreat({5.0f, 25.0f, 0.0f, false, true}, 0.0f, 20.0f, 10.0f, 0.0f, assist) &&
-              TameThreat({6.0f, 9.0f, 0.0f, false, true}, 0.0f, 20.0f, 0.0f, 0.0f, assist),
-          "a pack member near the beast, or near its run to the hunter, answers its call for help");
-    Check(!TameThreat({40.0f, 40.0f, 0.0f, false, true}, 0.0f, 20.0f, 0.0f, 0.0f, assist) &&
-              !TameThreat({1.0f, 21.0f, 20.0f, false, false}, 0.0f, 20.0f, 0.0f, 0.0f, assist),
-          "a far pack member, or a neutral creature of another faction beside the beast, joins nothing");
-    Check(TameThreat({80.0f, 80.0f, 0.0f, false, false, true}, 0.0f, 20.0f, 0.0f, 0.0f, assist),
-          "a creature that fights the hunter already is a threat wherever it stands (no cast amid a fight)");
-
-    // A pack along x: three wolves within the assistance radius of each other, one 40 yards out at its edge; the
-    // hunter comes from the far side of the edge wolf
-    std::vector<TameSiteUnit> pack = {{0.0f, 0.0f, 15.0f, false, true},
-                                      {6.0f, 0.0f, 15.0f, false, true},
-                                      {12.0f, 0.0f, 15.0f, false, true},
-                                      {52.0f, 0.0f, 15.0f, false, true}};
-    std::vector<std::uint32_t> const counts = PackThreats(pack, 90.0f, 0.0f, assist);
-    Check(counts[3] == 0 && counts[0] > 0 && counts[1] > 0 && counts[2] > 0,
-          "of a pack the edge member has no threat, the others one or more");
-    TamePick const edge{counts[3], false, 38.0f};
-    TamePick const inner{counts[2], false, 78.0f};
+    // Of a pack the edge member has no threat, the others one or more
+    TamePick const edge{0, false, 38.0f};
+    TamePick const inner{2, false, 78.0f};
     Check(TameBetter(edge, inner) && !TameBetter(inner, edge),
           "the pick takes the edge member (a site where none joins)");
     Check(TameBetter({0, true, 80.0f}, {1, false, 20.0f}),
           "a beast of another entry with a clean site beats the planned entry's beast whose pack would join");
     Check(TameBetter({0, false, 80.0f}, {0, true, 20.0f}) && TameBetter({1, false, 20.0f}, {1, false, 30.0f}),
           "at equal threats the planned entry first, then the nearest");
+    Check(TameBetter({9, true, 80.0f}, {TAME_SITE_UNSEEN, false, 20.0f}) &&
+              TameBetter({TAME_SITE_UNSEEN, false, 80.0f}, {TAME_SITE_UNSEEN, false, 90.0f}),
+          "a site the picture does not show comes after every known one, and is still taken alone");
 
     // Two hunters at one pack: the first tames the edge member (in its fight, so no threat and no pick); the second
     // takes the nearest of the rest and fights its pack-mates first
-    pack.pop_back();
-    std::vector<std::uint32_t> const rest = PackThreats(pack, 90.0f, 0.0f, assist);
-    Check(rest[2] > 0 && TameSiteNext(rest[2], 0) == TameSite::Clear,
+    Check(TameSiteNext(inner.threats, 0) == TameSite::Clear,
           "the second hunter at the pack clears the members that would join, then casts");
     Check(TameSiteNext(0, 0) == TameSite::Cast && TameSiteNext(0, TAME_MAX_CLEARS) == TameSite::Cast,
           "a clean site casts at once, also after clears");
@@ -3572,6 +3662,7 @@ int main(int argc, char** argv)
     ReserveAndShortfall(index);
     ClassMounts(index);
     LearnSpellMount(index);
+    TrainerRefusals();
     WantNoFlip(index);
     RidingFunded(index);
     RidingReasons(index);

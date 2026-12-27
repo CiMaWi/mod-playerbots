@@ -53,6 +53,7 @@
 #include "QuestFields.h"
 #include "QuestGroupBoard.h"
 #include "QuestLogWalk.h"
+#include "QuestOrderWait.h"
 #include "RouteService.h"
 #include "StarterMgr.h"
 #include "TestConstraints.h"
@@ -82,15 +83,17 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
         bool const shutIn = ShutInHere(botAI, botAI->GetBot());
         GoalApply::NoteStatusEnd(*state.goals, outcome, toIdle, note, shutIn);
         // The interlude that holds the slot ended: a failure goes to the book (3.19 (6)); an errand that
-        // finished reads whether its repair, or the favour it went for, is still due (once, only at that end)
+        // finished reads the gear's wear and whether the favour it went for is still owed (once, only at that end)
         Goals::GoalKind const kind = state.goals->slot.Query().kind;
         // NQL4a: a trip's end changed what the plans before it priced; the held plan and a job still out are not used
         if (toIdle && GoalApply::EndChangesPlans(kind))
             ++state.stateVersion;
-        bool const stillDue = kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished &&
-                              (WorldTravel::RepairLevelOf(botAI->GetBot()) >= WorldTravel::NeedLevel::Pressing ||
-                               FavourStays(botAI, state.goals->slot.Query().errand));
-        GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, ErrandNow(botAI->GetBot()), stillDue,
+        if (kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished)
+        {
+            state.goals->facts.repair = WorldTravel::RepairLevelOf(botAI->GetBot());
+            state.goals->facts.favourStays = FavourStays(botAI, state.goals->slot.Query().errand);
+        }
+        GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, ErrandNow(botAI->GetBot()),
                                     GoalApply::SpotFailed(outcome, note, shutIn));
         LogStrengthEnd(botAI, *state.goals);       // strength SG7: a buy trip's end row
         GoalApply::NoteStrengthEnd(*state.goals);  // strength SG6: a strength goal's end, however it ends
@@ -426,7 +429,7 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrderRun const& run, QuestOrderEnd end)
     }
 }
 
-void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool visited)
+void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome)
 {
     Planner::BotState& state = botAI->planner;
     Player* const bot = botAI->GetBot();
@@ -440,7 +443,7 @@ void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool visited)
         return;
     QuestOrder const order = *running;
     if (outcome == StatusEnd::Outcome::Finished)
-        EndService(botAI, bot, goals, order, visited);
+        EndService(botAI, bot, goals, order, true);
     else if (GoalApply::FailsOrder(outcome))
         EndService(botAI, bot, goals, order, false);
     else
@@ -632,6 +635,18 @@ bool GiverRefused(PlayerbotAI* botAI, ObjectGuid const& giver)
     return FailureBook::RefusedBy(botAI->planner.goals->failures,
                                   {FailureBook::SubjectKind::Giver, giver.GetRawValue()},
                                   {bot->GetLevel(), FailureBook::Question::Work, false, {}}, GameMs()) != nullptr;
+}
+
+std::uint32_t GiverDueMs(PlayerbotAI* botAI)
+{
+    std::uint32_t due = QuestFieldExec::NOT_DUE;
+    if (!botAI->planner.goals)
+        return due;
+    std::uint64_t const nowMs = GameMs();
+    for (FailureBook::Entry const& entry : botAI->planner.goals->failures.entries)
+        if (entry.subject.kind == FailureBook::SubjectKind::Giver)
+            due = std::min(due, QuestFieldExec::GiverLeftMs(entry.untilMs, nowMs));
+    return due;
 }
 
 void NoteGiverDone(PlayerbotAI* botAI, ObjectGuid const& giver)
@@ -1065,28 +1080,26 @@ uint32 OrderedBag(PlayerbotAI* botAI)
     return goals && Owns(botAI) ? GoalApply::OrderedBagOf(*goals) : 0;
 }
 
-void NoteBagBought(PlayerbotAI* botAI)
+void NoteErrandGot(PlayerbotAI* botAI, Goals::ErrandPurpose purpose)
 {
     if (GoalApply::BotGoals* goals = botAI->planner.goals.get())
-        goals->bagBought = true;
+        goals->facts.Note(purpose);
 }
 
-void NoteOwnStopDone(PlayerbotAI* botAI)
+void NoteLessonShort(PlayerbotAI* botAI, uint64 missing)
 {
-    if (GoalApply::BotGoals* goals = botAI->planner.goals.get())
-        goals->ownStopDone = true;
+    GoalApply::BotGoals* goals = botAI->planner.goals.get();
+    if (!goals || !missing)
+        return;
+    uint64 const purse = botAI->GetBot()->GetMoney() + missing;
+    uint64& known = goals->facts.lessonGold;
+    known = known ? std::min(known, purse) : purse;
 }
 
 void NoteLessonTaken(PlayerbotAI* botAI, bool riding)
 {
     if (GoalApply::BotGoals* goals = botAI->planner.goals.get())
         (riding ? goals->riddenMs : goals->trainedMs) = getMSTime();
-}
-
-void NoteSold(PlayerbotAI* botAI)
-{
-    if (GoalApply::BotGoals* goals = botAI->planner.goals.get())
-        goals->sold = true;
 }
 
 void NoteBusiness(PlayerbotAI* botAI)

@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <random>
 #include <vector>
 
@@ -71,12 +72,15 @@ struct Mob
     int level = 0;
     bool neutral = false;
     bool casts = false;
-    std::vector<Spot> path;  // walked to its end
+    std::vector<Spot> path;                    // walked to its end
+    std::optional<Spot> leash = std::nullopt;  // its reset point, when that is not its origin
     // The carrying out
     Spot to;
     float rest = 0.0f;
     bool fights = false;
     float callIn = 0.0f;
+
+    Spot const& Leash() const { return leash ? *leash : origin; }
 };
 
 struct Wall
@@ -228,6 +232,7 @@ struct Question
         }
         in.picture = &picture;
         in.target = 0;
+        in.leash = camp.mobs[0].Leash();
         in.way.bot = camp.bot;
         in.way.speed = SPEED;
         in.way.circles = circles.data();
@@ -401,10 +406,10 @@ void CheckPlan(Camp const& camp, Plan const& plan, float shot, bool closes)
                   ToSegment(plan.open, plan.stand, mob.origin) - mob.reach, mob.wander);
     }
 
-    Check(3, Yards(plan.stand, target.origin) <= 25.01f, "the stand point is beyond the leash",
-          Yards(plan.stand, target.origin));
-    Check(3, Yards(plan.open, target.origin) <= 25.01f, "the notice point is beyond the leash",
-          Yards(plan.open, target.origin));
+    Check(3, Yards(plan.stand, target.Leash()) <= 25.01f, "the stand point is beyond the leash",
+          Yards(plan.stand, target.Leash()));
+    Check(3, Yards(plan.open, target.Leash()) <= 25.01f, "the notice point is beyond the leash",
+          Yards(plan.open, target.Leash()));
     Check(4, plan.seconds <= 30.0f, "the plan takes too long", plan.seconds);
 
     Spot const& last = plan.way.points[plan.way.count - 1];
@@ -546,7 +551,7 @@ Outcome CarryOut(Camp camp, Dice& dice, float shot, bool closes)
                 follows = follows || !mob.casts || unseen >= 4.0f;
                 if (follows && Yards(mob.at, camp.bot) > 3.0f)
                     Step(mob.at, camp.bot, CHASE_SPEED * TICK);
-                out.leash = std::max(out.leash, Yards(mob.at, mob.origin));
+                out.leash = std::max(out.leash, Yards(mob.at, mob.Leash()));
                 if (mob.callIn <= 0.0f)
                 {
                     for (std::size_t other = 1; other < camp.mobs.size(); ++other)
@@ -939,6 +944,11 @@ void DrawnCamps()
             strayed.origin.x = -away;
             plan = Drawn("a caster away from its home", {{strayed}, {}, bot}, shot, 0.0f, true);
             Check(3, plan.Found() == (away < 25.0f), "a caster beyond its leash", why(plan), away);
+            // CN23a: the leash hangs on its reset point, not on its spawn
+            Mob reset = strayed;
+            reset.leash = reset.at;
+            plan = Drawn("a caster far from its spawn at its reset point", {{reset}, {}, bot}, shot, 0.0f, true);
+            Check(3, plan.Found(), "a leash measured from the spawn", why(plan), away);
         }
     }
     // A bot that attacks from afar needs no corner

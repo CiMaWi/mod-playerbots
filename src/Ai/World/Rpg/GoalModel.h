@@ -1572,6 +1572,8 @@ private:
             else
             {
                 option.SetErrand(ErrandPurpose::Training);
+                if (_situation.lesson.trainer)  // the due lesson's target: one key in the book of failures
+                    option.target = _situation.lesson.trainer;
                 option.trainerEntry = atHand->Entry;
                 option.place = {atHand->Place.MapId, atHand->Place.X, atHand->Place.Y, atHand->Place.Z};
             }
@@ -2110,6 +2112,10 @@ struct GoalPlan
     // next snapshot seeks for Situation::wantedServices: the needs list is the job's, the places the map thread's
     StockMask stockWanted{0};
     bool trainingWanted{false};
+    // Planner-9 PR2: the plan's lesson (Situation::lesson), whose trainers the next snapshot lists as places; with the
+    // riding rank's trainer the book's key of a lesson at a group's service stop (GoalApply::ServiceErrand)
+    UpkeepNeeds::Lesson lesson;
+    std::uint32_t ridingTrainer{0};
     // PQ15: the due class training and riding apart (trainersWanted joins them), for the group's board (CarryDues)
     bool trainingDue{false};
     bool ridingDue{false};
@@ -2567,6 +2573,15 @@ inline std::vector<std::uint32_t> EliteAskedOf(std::span<std::pair<std::uint32_t
     return asked;
 }
 
+// Planner 9 PR8: the elite goal's start asks the memory again. A plan made before a failure was published can
+// still hold the quest, and the desk would refuse its ask only after the walk to the ask's place
+inline bool EliteAskBlocked(std::span<std::pair<std::uint32_t, std::uint32_t> const> blocks, std::uint32_t quest,
+                            std::uint32_t now)
+{
+    std::vector<std::uint32_t> const asked = EliteAskedOf(blocks, now);
+    return std::binary_search(asked.begin(), asked.end(), quest);
+}
+
 // The live job's elite offers (WS3b): the route's, for a bot that may ask, less the ones assembly's memory refuses. A
 // questing group's asker reads only its group's plan (`groupPlan`: the board's share the job planned with), priced by
 // the party's strength; its own route, built before the group's plan is out, prices the bot alone and asks too many
@@ -2638,6 +2653,8 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
                            (plan.mountVendorsWanted && situation.mountVendorsSkipped);
     plan.stockWanted = situation.stockWanted;
     plan.trainingWanted = situation.trainingWanted;
+    plan.lesson = situation.lesson;
+    plan.ridingTrainer = situation.ridingTrainer;
     plan.trainingDue = situation.training.due;
     plan.ridingDue = situation.riding.due;
     plan.repairLevel =

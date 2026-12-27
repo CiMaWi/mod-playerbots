@@ -190,7 +190,8 @@ void TestStaysPut()
     // Into a bay after 28 yd, then to and fro on 4 yd of it: the time runs from the last place it left
     Flight flight = Begun(20.0f, 1000);
     std::uint32_t now = 1000;
-    auto const bay = [](std::uint32_t ms) {
+    auto const bay = [](std::uint32_t ms)
+    {
         return ms < 4000 ? 7.0f * ms / 1000.0f : ms % 2000 < 1000 ? 28.0f : 24.0f;
     };
     Check(RunFrom(flight, now, 60000, bay, Always) == Outcome::Cornered && now - 1000 >= 9000 && now - 1000 <= 10500,
@@ -381,6 +382,20 @@ void TestHeadings()
     Check(!HeadingsWithin(0.0f, 3.14f, limit), "headings: opposite are not close");
     Check(HeadingsWithin(1.0f, 1.5f, limit), "headings: half a radian apart are close");
 }
+
+// The flights remembered: the same answers at any time of the clock, its wrap too
+void TestClock()
+{
+    for (std::uint32_t const at : {std::uint32_t{1000}, std::uint32_t{0xFFFFFF00}, std::uint32_t{0xFFFFFFFF}})
+    {
+        Check(!Forgotten(at, at) && !Forgotten(at, at + 10) && !Forgotten(at, at + REMEMBER_MS),
+              "clock: a flight is remembered for its time");
+        Check(Forgotten(at, at + REMEMBER_MS + 1), "clock: ... and forgotten after it");
+        Check(TooSoon(at, 1000, at) && TooSoon(at, 1000, at + 10) && TooSoon(at, 1000, at + 999),
+              "clock: the next flight waits for the interval");
+        Check(!TooSoon(at, 1000, at + 1000) && !TooSoon(at, 0, at), "clock: ... and no longer");
+    }
+}
 }  // namespace
 
 int main()
@@ -396,6 +411,7 @@ int main()
     TestEpisode();
     TestHeadings();
     TestGetsAway();
+    TestClock();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

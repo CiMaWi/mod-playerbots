@@ -9,6 +9,7 @@
 #include "ChatHelper.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "NaturalTurn.h"
 #include "Playerbots.h"
 #include "Steering.h"
 
@@ -28,7 +29,7 @@ bool RepairAllAction::Execute(Event event)
             bot->RemoveAurasByType(SPELL_AURA_FEIGN_DEATH);
 
         if (!Steering::Refuses(botAI, Steering::Raw::Turn))
-            bot->SetFacingToObject(unit);
+            botAI->Face(TurnGoal::At(unit), TurnSnapSite::Talk);
         unit->PauseMovementForInteraction(bot);
         float discountMod = bot->GetReputationPriceDiscount(unit);
 

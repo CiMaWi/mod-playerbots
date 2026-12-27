@@ -96,6 +96,7 @@ struct Depth
     std::size_t firstStops{Route::FIRST_STOPS};    // questing-3 QT28 (QT.17): a whole route begun at each
     QuestFields::RoughFigures rough{};             // questing-3 QT33: the bench's rough figures (Pricing::rough)
     float tieMargin{NodeRoute::TIE_MARGIN};        // questing-3 QT34: a test input (NodeRoute::Ask::tieMargin)
+    bool aheadEveryField{false};                   // a test input (NodeRoute::Ask::aheadEveryField)
     UnderWay underWay{};       // questing-3 QT36b: the bench's stop under way; node 0: the situation's (QT37)
     std::size_t farPlaces{0};  // questing-3 QT2: a test input (NodeRoute::Ask::farPlaces); 0: no far lane
     // questing-3 QT45 (QT.35, QT.36): the zones' taste in the prices (QuestFields::Pricing::taste), a harness's until
@@ -447,6 +448,15 @@ struct AskParts
     NodeRoute::Draw draw;
 };
 
+// planner-9 PR7: a node's area is voted by the quest places at it, so the bot's own area is its start node's, not the
+// map's answer at its position (in a mine another one). 0: no areas, no node on the map, or a node without one
+inline void SetOwnArea(NodeRoute::Ask& ask, TravelGraph const& graph)
+{
+    std::vector<std::uint32_t> const at =
+        ask.areas ? graph.NearestNodes(ask.mapId, ask.x, ask.y, ask.z, 1) : std::vector<std::uint32_t>{};
+    ask.area = at.empty() ? 0 : ask.areas->AreaOf(at.front());
+}
+
 // The bot's ask (Build): at its point and height, its level, side, run speed (the search's, NodeSearchSpeed), its
 // memory, crowd, prices and wanted services, the depth's figures, its stop under way, far places, far pick and draw
 inline NodeRoute::Ask AskOf(Snapshot const& bot, RouteContext const& context, Goals::Situation const& situation,
@@ -477,13 +487,13 @@ inline NodeRoute::Ask AskOf(Snapshot const& bot, RouteContext const& context, Go
     ask.pricing = listing.pricing;
     ask.meter = meter;
     ask.services = situation.wantedServices;
-    ask.area = bot.area;
     ask.areas = depth.areas;
     ask.maxStops = depth.maxStops;
     ask.horizonMinutes = depth.horizonMinutes;
     ask.boundMinutes = depth.boundMinutes;
     ask.firstStops = depth.firstStops;
     ask.tieMargin = depth.tieMargin;
+    ask.aheadEveryField = depth.aheadEveryField;
     // Questing-3 QT37 (QT.25): the stop the bot is walking to, the bench's where its depth names one
     ask.underWay = depth.underWay.node ? depth.underWay : situation.underWay;
     ask.farPlaces = situation.sickSafePlace || situation.onlyQuest ? 0 : depth.farPlaces;
@@ -718,6 +728,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     Listing listing = ListingOf(bot, context, situation, depth);
     AskParts parts;
     NodeRoute::Ask ask = AskOf(bot, context, situation, depth, listing, parts, meter);
+    SetOwnArea(ask, graph);
     ListNeeds(listing, index, bot, situation, bot.groupSize, ask.mapId, ask.x, ask.y, ask.farPlaces, *meter);
     ask.farTakes = listing.farTakes;
     // Groups and guilds WS20b (WS.80): the elite offers' reach, read from the build's own first search
@@ -802,7 +813,10 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
         timer(PART_SEARCHES, meter->searches - searchesBefore);
         timer(PART_EXPANDED, meter->expanded - expandedBefore);
         timer(PART_LISTED, meter->listedRead - listedBefore);
-        timer(PART_HANDIN, plan.handInSearches);
+        std::uint32_t handInSearches = 0;  // the far routes': the near route makes none
+        for (NodeRoute::Plan const& farPlan : plan.farRoutes)
+            handInSearches += farPlan.handInSearches;
+        timer(PART_HANDIN, handInSearches);
     }
     return result;
 }

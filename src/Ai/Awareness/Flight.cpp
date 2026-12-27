@@ -79,6 +79,8 @@ AfterFlight ReadAfterFlight(PlayerbotAI* botAI)
     read.careful = CareStretch(botAI);
     AwarenessRules::StretchAt const at{getMSTime(), bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY()};
     read.flight = AwarenessRules::AfterSurvivedFlight(store->stretch, at);
+    if (read.flight)
+        read.flightLeftMs = AwarenessRules::ROW_SECONDS * IN_MILLISECONDS - (at.nowMs - store->stretch.startMs);
     read.danger = AwarenessRules::OrderDangerAt(store->stretch, at);
     read.dangerMs = read.danger != AwarenessRules::DangerCause::None ? store->stretch.dangerMs : 0;
     return read;
@@ -131,8 +133,9 @@ bool ReadChasers(Player* bot, Store& store, std::uint32_t nowMs, bool& inReach, 
             Seen const seen = DescribeOne(bot, store, creature);
             chaser = AwarenessRules::FlightChaser{};
             chaser.guid = raw;
-            chaser.homeX = seen.homeX;
-            chaser.homeY = seen.homeY;
+            Position const leash = LeashPoint(creature);
+            chaser.homeX = leash.GetPositionX();
+            chaser.homeY = leash.GetPositionY();
             chaser.lastStrikeMs = nowMs;
             chaser.costPerSecond = AwarenessRules::FlightCostEstimate(bot->getClass(), seen.rank, seen.levelDiff);
             changed = true;
@@ -416,8 +419,9 @@ bool ReadFlightStep(Player* bot, Store& store, SteeringRules::Report const* repo
         pull.guid = entered.id;
         pull.x = creature->GetPositionX();
         pull.y = creature->GetPositionY();
-        pull.homeX = seen.homeX;
-        pull.homeY = seen.homeY;
+        Position const leash = LeashPoint(creature);
+        pull.homeX = leash.GetPositionX();
+        pull.homeY = leash.GetPositionY();
         pull.reachYards = std::max(creature->GetMeleeRange(bot), CastingOf(creature).reachYards);
         pull.timerSeconds = creature->GetLeashTimer();
         pull.lastStrikeMs = nowMs;
@@ -705,8 +709,9 @@ WalkChoiceRules::NoPast JudgeRunPast(PlayerbotAI* botAI, std::uint64_t creatureG
     chaser.guid = creatureGuid;
     chaser.x = at.x;
     chaser.y = at.y;
-    chaser.homeX = seen.homeX;
-    chaser.homeY = seen.homeY;
+    Position const leash = LeashPoint(creature);
+    chaser.homeX = leash.GetPositionX();
+    chaser.homeY = leash.GetPositionY();
     chaser.reachYards = std::max(creature->GetMeleeRange(bot), casting.reachYards);
     chaser.casts = casting.casts;
     chaser.pace = creature->GetSpeed(MOVE_RUN);

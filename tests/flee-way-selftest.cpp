@@ -392,6 +392,12 @@ void TestFollow()
     Check(Steering::FollowWay(held, {}, 1000, shut) && held.next == 0, "follow: else its corners are run");
     Check(Steering::FollowWay(held, {4.5f, 0.0f}, 1100, shut) && held.next == 0,
           "follow: a point is kept while its next leg is shut");
+    Steering::FlightWay twice = way;
+    Check(Steering::FollowWay(twice, {4.5f, 0.0f}, 1000, shut) &&
+              Steering::FollowWay(twice, {4.6f, 0.0f}, 1100, shut) && twice.next == 0 &&
+              Steering::FollowWay(twice, {6.0f, 0.0f}, 1200, shut) && twice.next == 0 &&
+              Steering::FollowWay(twice, {4.5f, 0.0f}, 1300, shut) && twice.next == 1,
+          "follow: a point the bot comes onto a second time is passed");
     // The next leg is 5 yd, the one after it 16
     auto const near = [](float, float yards)
     {

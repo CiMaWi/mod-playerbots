@@ -24,6 +24,7 @@
 #include "Awareness.h"
 #include "BankRulesInput.h"
 #include "BankVisit.h"
+#include "BotMotion.h"
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
@@ -372,8 +373,8 @@ bool MountToFly(Player* bot, PlayerbotAI* botAI, TravelLegs::Trip& trip, uint32 
         return true;
     if (step == MountRules::FlyTry::Settle)
     {
-        if (bot->isMoving() && !Steering::Refuses(botAI))
-            bot->StopMoving();
+        if (bot->isMoving())
+            BotMotion::Stop(botAI, *bot);
         if (!bot->IsStandState())
             bot->SetStandState(UNIT_STAND_STATE_STAND);
         return true;
@@ -813,7 +814,7 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         if (attempted)
         {
             if (data->progress.Owns(bot->movespline->GetId()) && !bot->movespline->Finalized())
-                bot->StopMoving();
+                BotMotion::ForceStop(botAI, *bot);
             WorldTravel::StuckCause const stuck = GiveUpWalk(data->walkTo);
             offMesh = stuck == WorldTravel::StuckCause::OffMesh;
             // The give-up's cause is the stuck leg's word in the record; a waypoint beyond reach is no goal's fault

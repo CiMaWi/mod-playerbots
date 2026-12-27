@@ -33,17 +33,20 @@ struct FlightWay
     std::array<SteeringRules::Point, FLIGHT_WAY_POINTS> points{};
     std::size_t count = 0;
     std::size_t next = 0;
-    float left = 0.0f;         // the least yards to the next point so far
-    std::uint32_t gainMs = 0;  // and since when
-    float heading = 0.0f;      // the last leg's: a bot at the way's end runs on until the AI looked anew
-    bool open = false;         // it leads out; false: it ends where the ground ends
+    float left = 0.0f;                      // the least yards to the next point so far
+    std::uint32_t gainMs = 0;               // and since when
+    float heading = 0.0f;                   // the last leg's: a bot at the way's end runs on until the AI looked anew
+    bool open = false;                      // it leads out; false: it ends where the ground ends
+    std::size_t stood = FLIGHT_WAY_POINTS;  // the point the bot has stood on, none at first
+    bool stepped = false;                   // and whether it has stepped off it again
 
     bool Runs() const { return next < count; }
 };
 
-// Takes the points passed off the way: those reached whose next leg the ground passes, and those before one the ground
-// leads straight to. False when none is left, or when the bot got no nearer to the next one for a while (it was thrown
-// off its way). `ground(angle, yards)`: the layer's test from the bot's place
+// Takes the points passed off the way: those reached whose next leg the ground passes or which the bot reaches for the
+// second time, and those before one the ground leads straight to. False when none is left, or when the bot got no
+// nearer to the next one for a while (it was thrown off its way). `ground(angle, yards)`: the layer's test from the
+// bot's place
 template <typename Ground>
 bool FollowWay(FlightWay& way, SteeringRules::Point at, std::uint32_t nowMs, Ground const& ground)
 {
@@ -56,8 +59,10 @@ bool FollowWay(FlightWay& way, SteeringRules::Point at, std::uint32_t nowMs, Gro
                                      yards - SteeringRules::RANK_TOLERANCE_YARDS);
     };
     std::size_t const before = way.next;
-    // A point reached short of its corner is kept until the leg after it is free; the last one is passed
-    while (way.Runs() && yardsTo(way.next) < FLIGHT_POINT_YARDS && (way.next + 1 == way.count || leadsTo(way.next + 1)))
+    // A point reached short of its corner is kept until the leg after it is free; the last one is passed. Where no step
+    // lands with that leg free the bot would run to and fro about the point: the second time on it, it is passed too
+    while (way.Runs() && yardsTo(way.next) < FLIGHT_POINT_YARDS &&
+           (way.next + 1 == way.count || (way.stood == way.next && way.stepped) || leadsTo(way.next + 1)))
         ++way.next;
     for (std::size_t i = std::min(way.next + FLIGHT_POINTS_AHEAD, way.count); i-- > way.next + 1;)
     {
@@ -68,6 +73,13 @@ bool FollowWay(FlightWay& way, SteeringRules::Point at, std::uint32_t nowMs, Gro
     }
     if (!way.Runs())
         return false;
+    if (yardsTo(way.next) < FLIGHT_POINT_YARDS)
+    {
+        way.stood = way.next;
+        way.stepped = false;
+    }
+    else if (way.stood == way.next)
+        way.stepped = true;
     SteeringRules::Point const leg = SteeringRules::Sub(way.points[way.next], at);
     way.heading = std::atan2(leg.y, leg.x);
     float const left = SteeringRules::Length(leg);

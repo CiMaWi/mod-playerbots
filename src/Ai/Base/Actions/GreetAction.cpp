@@ -7,6 +7,7 @@
 #include "GreetAction.h"
 
 #include "Event.h"
+#include "NaturalTurn.h"
 #include "Playerbots.h"
 #include "Steering.h"
 
@@ -24,7 +25,7 @@ bool GreetAction::Execute(Event /*event*/)
 
     if (!bot->HasInArc(CAST_ANGLE_IN_FRONT, player, sPlayerbotAIConfig.SightDistance) &&
         !Steering::Refuses(botAI, Steering::Raw::Turn))
-        bot->SetFacingToObject(player);
+        botAI->Face(TurnGoal::At(player), TurnSnapSite::Talk);
 
     ObjectGuid oldSel = bot->GetTarget();
     bot->SetTarget(guid);

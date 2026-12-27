@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "BotMotion.h"
 #include "CheckMountStateAction.h"
 #include "Creature.h"
 #include "DBCStores.h"
@@ -189,8 +190,7 @@ NewRpgBaseAction::TaxiStart NewRpgBaseAction::StartTaxi(uint32 masterEntry, Worl
         return TaxiStart::Stalled;
     // The walk to the master counts as done yards before its end. Left under the flight, its order comes back at the
     // landing, and the mount-up there launches it anew: straight through the air to the master left behind
-    bot->GetMotionMaster()->Clear();
-    bot->StopMoving();
+    BotMotion::ForceStop(botAI, *bot, BotMotion::Clearing::All);
     if (!bot->ActivateTaxiPathTo(nodes, flightMaster, 0))
     {
         if (sLog->ShouldLog("playerbots", LOG_LEVEL_DEBUG))

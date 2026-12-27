@@ -15,6 +15,7 @@
 #include "ItemUsageValue.h"
 #include "LastMovementValue.h"
 #include "MovementActions.h"
+#include "NaturalTurn.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "PossibleRpgTargetsValue.h"
@@ -69,7 +70,7 @@ ObjectGuid RpgHelper::guid() { return (ObjectGuid)guidP(); }
 void RpgHelper::setFacingTo(GuidPosition guidPosition)
 {
     if (!Steering::Refuses(botAI, Steering::Raw::Turn))
-        bot->SetFacingTo(guidPosition.getAngleTo(bot) + static_cast<float>(M_PI));
+        botAI->Face(TurnGoal::ToPoint(guidPosition.GetPositionX(), guidPosition.GetPositionY()), TurnSnapSite::Talk);
 }
 
 void RpgHelper::setFacing(GuidPosition guidPosition)

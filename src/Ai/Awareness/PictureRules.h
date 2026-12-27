@@ -319,7 +319,7 @@ struct Seen
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
-    float homeX = 0.0f;  // a creature's home
+    float homeX = 0.0f;  // a creature's spawn: where it will be (its leash: Awareness::LeashPoint)
     float homeY = 0.0f;
     float homeZ = 0.0f;
     // A creature's aggro reach against this bot, 0 when it would not attack. World PvP WP66: the reach of an enemy
@@ -749,12 +749,13 @@ enum class Began : std::uint8_t
     Count
 };
 
-// Whose choice the bot's own attack was: the grind's, the quest work's or another caller's
+// Whose choice the bot's own attack was: the grind's, the quest work's, another caller's or the walk's (AY.4)
 enum class Caller : std::uint8_t
 {
     Grind,
     Quest,
     Other,
+    Walk,
     Count
 };
 
@@ -797,14 +798,18 @@ constexpr char const* Word(Beginning const& beginning)
             return "chosen_grind";
         case Caller::Quest:
             return "chosen_quest";
+        case Caller::Walk:
+            return "chosen_walk";
         default:
             return "chosen_other";
     }
 }
 
-// The caller of an attack by the attack action's name
-constexpr Caller CallerOf(std::string_view action)
+// The caller of an attack by the attack action's name; the walk runs the quest work's action for its own attack
+constexpr Caller CallerOf(std::string_view action, bool walkAttack)
 {
+    if (walkAttack)
+        return Caller::Walk;
     if (action == "attack anything")
         return Caller::Grind;
     if (action == "new rpg attack quest target")

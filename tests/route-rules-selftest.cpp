@@ -2277,6 +2277,48 @@ std::uint32_t ShutInSelftest(std::vector<std::string>& failures)
     TravelRoute::RefuseLink(closed, graph.IndexOfId(12), graph.IndexOfId(13));
     TravelRoute::Result const own = search(closed);
     check(!own.ok && !own.linkOpensMs && !TravelRoute::ShutIn(own), "the search's own closures are no refused link");
+
+    // Planner-9 PR4: a noted creature's circle shuts as a refused link does, and tells when it opens: the note's end
+    auto const circle = [](float x, std::uint32_t notedMs)
+    {
+        BlockedWay::Spot spot;
+        spot.x = x;
+        spot.radius = 20.0f;
+        spot.bandYards = 10.0f;
+        spot.notedMs = notedMs;
+        return spot;
+    };
+    constexpr std::uint32_t EARLY_MS = 5000;
+    constexpr std::uint32_t LATE_MS = 9000;
+    TravelRoute::Request walked = request;
+    walked.startEnd.nodes = {{graph.IndexOfId(10), STEP / 2.0f},
+                             {graph.IndexOfId(11), STEP / 2.0f},
+                             {graph.IndexOfId(9), STEP * 1.5f},
+                             {graph.IndexOfId(12), STEP * 1.5f}};
+    walked.blocked = {circle(STEP * 10.25f, LATE_MS), circle(STEP * 10.75f, EARLY_MS)};
+    TravelRoute::Result const noNodes = search(walked);
+    check(!noNodes.ok && TravelRoute::ShutIn(noNodes) && noNodes.linkOpensMs == EARLY_MS + BlockedWay::NOTE_MS,
+          "four start walks shut by notes alone: shut in, until the earliest note's end (" +
+              std::to_string(noNodes.expandedNodes) + " nodes)");
+
+    TravelRoute::Request linked = request;
+    linked.blocked = {circle(STEP * 8.5f, LATE_MS), circle(STEP * 12.5f, EARLY_MS)};
+    TravelRoute::Result const noLinks = search(linked);
+    check(!noLinks.ok && TravelRoute::ShutIn(noLinks) && noLinks.linkOpensMs == EARLY_MS + BlockedWay::NOTE_MS,
+          "both links out shut by notes: shut in, until the earliest note's end (" +
+              std::to_string(noLinks.expandedNodes) + " nodes)");
+
+    TravelRoute::Request oneWay = walked;
+    oneWay.blocked = {circle(STEP * 10.25f, LATE_MS)};
+    TravelRoute::Result const out = search(oneWay);
+    check(out.ok && !TravelRoute::ShutIn(out), "one way out left open: a route");
+
+    TravelRoute::Request noteAtGoal = request;
+    noteAtGoal.blocked = {circle(STEP * 60.5f, EARLY_MS)};
+    TravelRoute::Result const farNote = search(noteAtGoal);
+    check(!farNote.ok && farNote.linkOpensMs == EARLY_MS + BlockedWay::NOTE_MS &&
+              farNote.expandedNodes > TravelRoute::SHUT_IN_NODES && !TravelRoute::ShutIn(farNote),
+          "a far goal without a route: the goal's failure (" + std::to_string(farNote.expandedNodes) + " nodes)");
     return checks;
 }
 

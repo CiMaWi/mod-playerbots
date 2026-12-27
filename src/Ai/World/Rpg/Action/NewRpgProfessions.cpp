@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -33,6 +34,7 @@
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInternal.h"
 #include "ObjectMgr.h"
+#include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
@@ -556,13 +558,19 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
         return;  // economy EC60: no run (CraftTownOf's cause), so nothing to price
     line.Slots = CraftSlots(bot, BankMail::CraftOrder{next->id, 0, recipe->focus, 1});
     line.PointMinutes = Planner::Goals::SKILLUP_MINUTES;
+    std::optional<PerfMonitorScope> part;  // logic cost LH25: the row of the part that runs now
+    part.emplace(SubmitRow(botAI, "planner errand: craft line needs"));
     std::shared_ptr<UpkeepNeeds::VisitNeeds const> const needs = upkeep ? ErrandNeeds(botAI, upkeep) : nullptr;
+    part.reset();
     line.SpendCopper = needs ? AuctionRules::Spendable(bot->GetMoney(), UpkeepNeeds::MarketKept(needs->needs), 0) : 0;
 
     BankMail::RefreshMailKnowledge(bot, botAI->bankMail.mail);
+    part.emplace(SubmitRow(botAI, "planner errand: craft line market"));
     RunMarket const market = MarketOfRun(botAI, bot);
+    part.emplace(SubmitRow(botAI, "planner errand: craft line reagents"));
     FillReagents(botAI, bot, *recipe, market, line);
     std::vector<WorldTravel::ServiceStop> supply = SupplyVendors(bot, indexes, reachYards, line);
+    part.emplace(SubmitRow(botAI, "planner errand: craft line parts"));
 
     auto const givesCast = [&line]
     { return WorldTravel::CraftCastsWithin(line, 1, {true, true, true, true}, std::numeric_limits<uint64>::max()); };
@@ -589,6 +597,7 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
             if (parts[at].Recipe == line.Recipe)
                 supply = std::move(vendors[at]);
     }
+    part.reset();
 
     // The run's stops: its stations, then the supply vendors by their entry: a merge by distance would put the supply
     // on another vendor's stop, which the visit uses in its place

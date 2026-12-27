@@ -330,6 +330,11 @@ struct Store
     HoldFirstRules::Promise promise;
     HoldFirstRules::State promiseState = HoldFirstRules::State::Pending;
     bool promiseWritten = false;
+    // AY7: the creature of the pull whose fight the pet stays out of until it has come out (0: none), whether its
+    // fight has begun, and since when the pet has waited (0: not yet)
+    std::uint64_t pullPetTarget = 0;
+    bool pullPetFights = false;
+    std::uint32_t pullPetSinceMs = 0;
 };
 }  // namespace Awareness
 

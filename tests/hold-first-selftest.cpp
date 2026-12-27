@@ -166,6 +166,50 @@ void TheHeldOneIsLeft()
     Check(FreeEnemy(true, false, false), "a free enemy in the scan: as before");
 }
 
+// AY6: a pending hold keeps back the bot's harm, not the hold itself
+void Gate()
+{
+    constexpr std::uint32_t FROSTBOLT = 116;
+    State const pending = State::Pending;
+    Check(Bars(PROMISE, pending, FROSTBOLT, TARGET, true), "pending: no spell at the target");
+    Check(Bars(PROMISE, pending, 0, TARGET, true), "pending: no swing");
+    Check(Bars(PROMISE, pending, FROSTBOLT, HELD, true), "pending: no other spell at the held one");
+    Check(Bars(PROMISE, pending, SPELL, TARGET, true), "pending: the hold's spell not at another unit");
+    Check(Bars(PROMISE, pending, FROSTBOLT, 0, true), "pending: no harm aimed at no unit (an area)");
+    Check(!Bars(PROMISE, pending, SPELL, HELD, true), "pending: the hold at the held one passes");
+    Check(!Bars(PROMISE, pending, SPELL, 0, true), "pending: the hold cast at no unit (a trap) passes");
+    Check(!Bars(PROMISE, pending, FROSTBOLT, TARGET, false), "pending: a heal and a buff pass");
+    Check(!Bars(PROMISE, State::Kept, FROSTBOLT, TARGET, true), "kept: nothing barred");
+    Check(!Bars(PROMISE, State::Refused, FROSTBOLT, TARGET, true), "refused: nothing barred");
+    Check(!Bars(PROMISE, State::Over, 0, TARGET, true), "over: nothing barred");
+}
+
+// AY6: the pending hold ends by the promise's clock, so nothing stays barred
+void Clock()
+{
+    Check(With([](Facts& f) { f.ageMs = PROMISE_MS - 1; }) == State::Pending, "within its clock: pending");
+    Check(With([](Facts& f) { f.ageMs = PROMISE_MS; }) == State::Refused, "past its clock: refused");
+    Check(!Bars(PROMISE, With([](Facts& f) { f.ageMs = PROMISE_MS; }), 0, TARGET, true),
+          "past its clock: the swing passes");
+    Check(With([](Facts& f) { f.ageMs = PROMISE_MS, f.holdOn = true; }) == State::Kept,
+          "the hold on: the clock ends nothing");
+
+    Promise const answer = Answered(Promise{}, TARGET, HELD, SPELL);
+    Promise const first = Made(Promise{}, answer, TARGET, false, 1000);
+    Check(first.sinceMs == 1000, "the clock starts at the promise");
+    Check(Made(first, Promise{}, TARGET, false, 5000).sinceMs == 1000, "the attack again restarts no clock");
+    Check(Made(first, answer, TARGET, false, 5000).sinceMs == 1000, "a new answer naming the same hold neither");
+    Check(Made(first, Answered(answer, TARGET, 33, SPELL), TARGET, false, 5000).sinceMs == 5000,
+          "another held one: a new clock");
+}
+
+void Stay()
+{
+    Check(Promisable(false, false), "free to walk: any hold");
+    Check(Promisable(true, true), "told to stay: the one in reach");
+    Check(!Promisable(true, false), "told to stay: none out of reach");
+}
+
 void Words()
 {
     Check(std::string(Word(State::Pending)) == "pending" && std::string(Word(State::Kept)) == "kept" &&
@@ -183,6 +227,9 @@ int main()
     Life();
     WhichAnswer();
     TheHeldOneIsLeft();
+    Gate();
+    Clock();
+    Stay();
     Words();
     std::cout << "hold-first: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

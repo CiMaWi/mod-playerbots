@@ -31,7 +31,7 @@ void Check(bool ok, char const* text)
         std::printf("FAILED: %s\n", text);
 }
 
-bool At(Spot const& spot, float x, float y, float z)
+bool Is3(Spot const& spot, float x, float y, float z)
 {
     return std::abs(spot.x - x) < 0.01f && std::abs(spot.y - y) < 0.01f && std::abs(spot.z - z) < 0.01f;
 }
@@ -42,18 +42,19 @@ void All()
     std::vector<Spot> const path{{20.0f, 0.0f, 6.0f}, {20.0f, 30.0f, 8.0f}};
 
     Route const plain = RouteOf(bot, path.data(), path.size(), true, nullptr);
-    Check(
-        plain.count == 3 && plain.final && At(plain.points[0], 0.0f, 0.0f, 5.0f) && At(plain.goal, 20.0f, 30.0f, 8.0f),
-        "a whole path is the route and its last point the goal");
+    Check(plain.count == 3 && plain.final && Is3(plain.points[0], 0.0f, 0.0f, 5.0f) &&
+              Is3(plain.goal, 20.0f, 30.0f, 8.0f),
+          "a whole path is the route and its last point the goal");
 
     Spot const near{21.0f, 32.0f, 8.0f};
     Route const same = RouteOf(bot, path.data(), path.size(), true, &near);
-    Check(same.count == 3 && At(same.goal, 20.0f, 30.0f, 8.0f), "a path that ends beside its order's point ends there");
+    Check(same.count == 3 && Is3(same.goal, 20.0f, 30.0f, 8.0f),
+          "a path that ends beside its order's point ends there");
 
     Spot const far{60.0f, 30.0f, 11.0f};
     Route const piece = RouteOf(bot, path.data(), path.size(), true, &far);
-    Check(piece.count == 4 && piece.final && At(piece.goal, 60.0f, 30.0f, 11.0f) &&
-              At(piece.points[3], 60.0f, 30.0f, 11.0f),
+    Check(piece.count == 4 && piece.final && Is3(piece.goal, 60.0f, 30.0f, 11.0f) &&
+              Is3(piece.points[3], 60.0f, 30.0f, 11.0f),
           "a piece of the way goes on to the walk's own end");
 
     std::vector<Spot> longPath;
@@ -62,35 +63,53 @@ void All()
     Route const cut = RouteOf(bot, longPath.data(), longPath.size(), true, nullptr);
     Check(!cut.final && cut.count == KEPT_MAX, "a path with too many points is cut and its end no goal");
     Route const cutOn = RouteOf(bot, longPath.data(), 10, false, &far);
-    Check(!cutOn.final && cutOn.count == 11 && At(cutOn.goal, 60.0f, 30.0f, 11.0f),
+    Check(!cutOn.final && cutOn.count == 11 && Is3(cutOn.goal, 60.0f, 30.0f, 11.0f),
           "a cut path keeps the walk's own end as its goal");
 
     Route const rest = Rest(piece, {18.0f, 10.0f, 7.0f});
-    Check(rest.count == 4 && At(rest.points[0], 18.0f, 10.0f, 7.0f) && At(rest.points[1], 20.0f, 10.0f, 6.67f) &&
-              At(rest.points[2], 20.0f, 30.0f, 8.0f) && rest.final,
+    Check(rest.count == 4 && Is3(rest.points[0], 18.0f, 10.0f, 7.0f) && Is3(rest.points[1], 20.0f, 10.0f, 6.67f) &&
+              Is3(rest.points[2], 20.0f, 30.0f, 8.0f) && rest.final,
           "the rest goes from the bot to the nearest place on the route and on");
     Check(Rest(piece, {20.0f, 10.0f, 7.0f}).count == 3, "a bot on the route has no way back to it");
     Check(Rest(cut, {0.0f, 9.0f, 5.0f}).count == WayRoundRules::ROUTE_MAX, "the longest rest fits");
     Route const standing = RouteOf(bot, nullptr, 0, true, nullptr);
-    Check(standing.count == 1 && Rest(standing, bot).count == 1 && At(standing.goal, 0.0f, 0.0f, 5.0f),
+    Check(standing.count == 1 && Rest(standing, bot).count == 1 && Is3(standing.goal, 0.0f, 0.0f, 5.0f),
           "a bot that stands has a route of its own place");
 
     Route moved = piece;
     MoveEnd(moved, {62.0f, 31.0f, 11.0f});
-    Check(At(moved.goal, 62.0f, 31.0f, 11.0f) && At(moved.points[3], 62.0f, 31.0f, 11.0f) &&
-              At(moved.points[2], 20.0f, 30.0f, 8.0f),
+    Check(Is3(moved.goal, 62.0f, 31.0f, 11.0f) && Is3(moved.points[3], 62.0f, 31.0f, 11.0f) &&
+              Is3(moved.points[2], 20.0f, 30.0f, 8.0f),
           "a moved end takes the route's last point along");
     Route movedCut = cutOn;
     MoveEnd(movedCut, {62.0f, 31.0f, 11.0f});
-    Check(At(movedCut.points[10], 10.0f, 0.0f, 0.0f), "a cut route keeps its points when the end moves");
+    Check(Is3(movedCut.points[10], 10.0f, 0.0f, 0.0f), "a cut route keeps its points when the end moves");
 
     // A ramp that turns back above itself, the bot below: the nearest place is on the lower piece
     std::vector<Spot> const ramp{{40.0f, 0.0f, 9.0f}, {40.0f, 2.0f, 9.5f}, {0.0f, 2.0f, 18.0f}};
     Route const up = RouteOf(bot, ramp.data(), ramp.size(), true, nullptr);
     Route const below = Rest(up, {20.0f, 1.2f, 7.0f});
-    Check(below.count == 5 && At(below.points[1], 20.0f, 0.0f, 7.0f), "a bot below a ramp stays on the lower piece");
+    Check(below.count == 5 && Is3(below.points[1], 20.0f, 0.0f, 7.0f), "a bot below a ramp stays on the lower piece");
     Route const above = Rest(up, {20.0f, 0.8f, 13.7f});
-    Check(above.count == 3 && At(above.points[2], 0.0f, 2.0f, 18.0f), "a bot on the upper piece goes on from there");
+    Check(above.count == 3 && Is3(above.points[2], 0.0f, 2.0f, 18.0f), "a bot on the upper piece goes on from there");
+
+    // AY5: the goal is one floor up, above the foot of its ramp (quest 475's ender: 9.4 yd up)
+    std::vector<Spot> const stairs{{4.0f, 0.0f, 0.0f}, {24.0f, 0.0f, 9.4f}, {24.0f, 3.0f, 9.4f}, {2.0f, 3.0f, 9.4f}};
+    Spot const upstairs{2.0f, 3.0f, 9.4f};
+    Route const toEnder = RouteOf({0.0f, 1.0f, 0.0f}, stairs.data(), stairs.size(), true, &upstairs);
+    Check(toEnder.final && !Arrived(toEnder), "a bot under its goal has not arrived");
+    Check(!Arrived(Rest(toEnder, {14.0f, 0.0f, 4.7f})), "a bot on the ramp has not arrived");
+    Check(Arrived(Rest(toEnder, {4.0f, 3.0f, 9.4f})), "a bot at its goal upstairs has arrived");
+    Check(Arrived(Rest(plain, {20.0f, 28.0f, 9.5f})), "a goal 1.5 yd lower on a slope is reached");
+    // A piece of that way ends on the lower floor, 8 yd beside the goal in the plane
+    std::vector<Spot> const lower{{10.0f, 3.0f, 0.0f}};
+    Route const under = RouteOf({30.0f, 3.0f, 0.0f}, lower.data(), lower.size(), true, &upstairs);
+    Check(!under.final && under.count == 2 && Is3(under.goal, 2.0f, 3.0f, 9.4f),
+          "a piece that ends under its goal is a cut way, not one straight up");
+    Check(!Arrived(under), "it is walked first");
+    Check(Arrived(Rest(under, {10.5f, 3.0f, 0.0f})), "at its end the walk orders on");
+    Check(!Arrived(Rest(piece, {20.0f, 30.0f, 8.0f})), "a piece that ends on its goal's level goes on");
+    Check(!Arrived(Rest(cutOn, {10.0f, 0.0f, 0.0f})), "a cut way goes on over level ground");
 
     // The caller's place against the one it noted, never against the route's end
     Spot const place{60.0f, 30.0f, 11.0f};
@@ -102,7 +121,7 @@ void All()
     // AX40: a path that ends 4 yd short of the ordered point: the route's goal is the path's end, and the walk's own
     std::vector<Spot> const nearly{{40.0f, 0.0f, 9.0f}, {56.0f, 30.0f, 11.0f}};
     Route const ends = RouteOf(bot, nearly.data(), nearly.size(), true, &place);
-    Check(At(ends.goal, 56.0f, 30.0f, 11.0f) && GoalOf(ends.goal, place) && !SameEnd(ends.goal, place, nullptr),
+    Check(Is3(ends.goal, 56.0f, 30.0f, 11.0f) && GoalOf(ends.goal, place) && !SameEnd(ends.goal, place, nullptr),
           "the give-up of a walk whose path ends 4 yd short of its point is that walk's");
     Check(!GoalOf(ends.goal, {62.0f, 30.0f, 11.0f}), "a point 6 yd from the route's goal is another walk's");
     // GoTo's order is cut 6 yd short of its place on the bot's side: it wanders 12 yd, the place does not
@@ -124,13 +143,16 @@ struct MutantRow
     char const* rule;
 };
 
-constexpr std::array<MutantRow, 7> MUTANTS{{{Mutant::PieceIsTheEnd, "takes a piece's end for the walk's"},
-                                            {Mutant::CutIsFinal, "takes a cut path's end for the goal"},
-                                            {Mutant::RestFromTheStart, "goes back to the route's first piece"},
-                                            {Mutant::EndStays, "leaves the walk's end where it was"},
-                                            {Mutant::AnotherEndIsTheSame, "walks on to a place nobody goes to"},
-                                            {Mutant::EndByItsPlaceOnly, "ends the walk to a creature that moved"},
-                                            {Mutant::RestInThePlane, "takes the piece above for the nearest"}}};
+constexpr std::array<MutantRow, 10> MUTANTS{{{Mutant::PieceIsTheEnd, "takes a piece's end for the walk's"},
+                                             {Mutant::CutIsFinal, "takes a cut path's end for the goal"},
+                                             {Mutant::RestFromTheStart, "goes back to the route's first piece"},
+                                             {Mutant::EndStays, "leaves the walk's end where it was"},
+                                             {Mutant::AnotherEndIsTheSame, "walks on to a place nobody goes to"},
+                                             {Mutant::EndByItsPlaceOnly, "ends the walk to a creature that moved"},
+                                             {Mutant::RestInThePlane, "takes the piece above for the nearest"},
+                                             {Mutant::ArrivesInThePlane, "arrives under its goal (the old rule)"},
+                                             {Mutant::GoesStraightUp, "goes on straight up through the floor"},
+                                             {Mutant::CutNeverArrives, "stands at the end of a cut way"}}};
 }  // namespace
 
 int main()

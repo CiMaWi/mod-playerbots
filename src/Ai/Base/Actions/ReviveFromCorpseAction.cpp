@@ -12,6 +12,7 @@
 #include "AwarenessStore.h"
 #include "BotEvents.h"
 #include "BotKind.h"
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "CellImpl.h"
 #include "Corpse.h"
@@ -64,8 +65,7 @@ void StopGhost(Player* bot)
 {
     if (!bot->isMoving())
         return;
-    bot->GetMotionMaster()->Clear();
-    bot->StopMoving();
+    BotMotion::ForceStop(GET_PLAYERBOT_AI(bot), *bot, BotMotion::Clearing::All);
 }
 
 // The memo of a ghost's way back belongs to one death, so a new death starts fresh whichever way the last ended
@@ -273,8 +273,7 @@ bool ReviveFromCorpseAction::Execute(Event event)
     LOG_DEBUG("playerbots", "Bot {} {}:{} <{}> revives at body", bot->GetGUID().ToString().c_str(),
               bot->GetTeamId() == TEAM_ALLIANCE ? "A" : "H", bot->GetLevel(), bot->GetName().c_str());
 
-    bot->GetMotionMaster()->Clear();
-    bot->StopMoving();
+    BotMotion::ForceStop(botAI, *bot, BotMotion::Clearing::All);
 
     WorldPacket packet(CMSG_RECLAIM_CORPSE);
     packet << bot->GetGUID();
@@ -783,11 +782,8 @@ bool RecoverAction::Execute(Event event)
         Trace("mounted");
         return hold;
     }
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-    {
-        bot->GetMotionMaster()->Clear();
-        bot->StopMoving();
-    }
+    if (bot->isMoving())
+        BotMotion::Stop(botAI, *bot, BotMotion::Clearing::All);
     // Needs and errands' meals (AS.57: RestToFullAction's step, a drink before food), then it sits
     Trace(RestToFullAction::Meal(botAI, bot, event, ItemUse::Caller::Recover) ? "meal" : "meal_none");
     if (bot->getStandState() == UNIT_STAND_STATE_STAND)

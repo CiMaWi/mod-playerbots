@@ -165,11 +165,9 @@ void ForgetWalkBeside(PlayerbotAI* botAI);
 // it arms the watch (AS16) on a move outside a fight, alive and afoot, and says false; armed, its cost is one flag test
 // `name`: the action that walks (Raw::Order's is in the stance's `end order` row)
 bool Refuses(PlayerbotAI* botAI, Raw raw = Raw::Move, std::string_view name = {});
-// The two halves of it, for a move that may still come to nothing (one already under way, a wait for the last one):
-// RefusesOrder asks and notes the order, NoteMade says that it is given, or that its place is still held
-// (MovementAction::NoteHeldPlace). Only then has it the bot for the fight's step (FP3)
+// The same for a move that may still come to nothing (one already under way, a wait for the last one) and that the door
+// records when it is given (BotMotion::NoteLaunch): only then has it the bot for the fight's step (FP3)
 bool RefusesOrder(PlayerbotAI* botAI, Raw raw, std::string_view name = {});
-void NoteMade(PlayerbotAI* botAI, Raw raw);
 // The same where only the player is at hand; a player no bot AI drives is never refused
 bool Refuses(Player* bot, Raw raw = Raw::Move);
 // Positioning §1.8: a person, an objective or a task wants something else of the bot: its stance against enemy players
@@ -310,10 +308,10 @@ bool FightRowPoint(PlayerbotAI* botAI, FightRow row,
 // AX16: a path to such a point would come into the reach of a creature that is not in the fight (WayWakes). O(units x
 // points)
 bool FightWayWakes(PlayerbotAI* botAI, Movement::PointsArray const& path);
-// FP4 (CF13f): the action orders that path now (`on`: its move stamps no foreign stop), or has ordered it (`moved`):
+// FP4 (CF13f): the action orders that path now (`on`: its move is no other code's), or has ordered it (`moved`):
 // the move it started is Fight's own while it runs to its end, so the step does not count it as another code's (FP3)
 // `forRow`: it leads to a point of FightRowPoint, so the layer's rows wait until it ends
-void FightPathOrdering(PlayerbotAI* botAI, bool on, bool moved = false, bool forRow = false);
+void FightPathMoving(PlayerbotAI* botAI, bool on, bool moved = false, bool forRow = false);
 // FP4 (CF13f): SeesToAct with a memo: asked of the engine at most every SIGHT_RECHECK_MS for each of the last two
 // units asked (the reach triggers and actions: an enemy, a patient). True with no layer
 bool Sees(PlayerbotAI* botAI, Unit* unit);
@@ -375,6 +373,8 @@ bool FightWalkFirst(PlayerbotAI* botAI);
 bool MoveBreaks(SpellInfo const* info, std::int32_t castMs);
 // CF.103: the fight's own order moves the bot now, for its place or for a lead (AU12a). O(list)
 bool FightMoves(PlayerbotAI* botAI);
+// CN28f3: whether the point lies in a harmful area the layer knows, its margin included. O(areas)
+bool InKnownArea(PlayerbotAI const* botAI, float x, float y);
 // WP63: the flight from enemy players (FleeAttackersAction) has its entries on the layer. O(list)
 bool FleesPlayers(PlayerbotAI const* botAI);
 // WP63: that flight's way round, which the layer walks to its end or until the bot lost it (its AI is woken then);
