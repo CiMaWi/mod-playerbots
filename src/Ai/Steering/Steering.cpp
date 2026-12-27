@@ -28,6 +28,7 @@
 #include "ArenaInterruptSpells.h"
 #include "Awareness.h"
 #include "AwarenessStore.h"
+#include "Battleground.h"
 #include "BotEvents.h"
 #include "BotSkill.h"
 #include "BotTactics.h"
@@ -56,6 +57,7 @@
 #include "GridNotifiers.h"
 #include "Group.h"
 #include "HiddenMemory.h"
+#include "JumpProbe.h"
 #include "LastMovementValue.h"
 #include "Log.h"
 #include "Map.h"
@@ -83,6 +85,7 @@
 #include "PvpValues.h"
 #include "ReachRule.h"
 #include "ReactionParams.h"
+#include "RunUpProbe.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
@@ -232,6 +235,8 @@ constexpr std::uint32_t THREATS_READ_MS = 2000;
 std::atomic<std::uint64_t> stepsAll{0};
 std::atomic<std::uint64_t> ordersAll{0};
 std::atomic<std::uint64_t> groundAll{0};
+std::atomic<std::uint64_t> jumpsAll{0};  // JM13b: the layer's jumps, and the arcs its steps asked
+std::atomic<std::uint64_t> arcsAll{0};
 std::atomic<std::uint64_t> refusedRawAll{0};
 std::atomic<std::uint64_t> watchStepsAll{0};
 std::atomic<std::uint64_t> watchMsAll{0};
@@ -251,6 +256,7 @@ enum RowOf : std::uint8_t
     ROW_DECIDE,
     ROW_DECIDE_WAY,  // the same with a way under it (AV4a)
     ROW_GROUND,
+    ROW_ARCS,  // one arc of a step's jumps, or of a launch (JM13b); those of a step lie inside its decide
     ROW_ORDER,
     ROW_WATCH_READ,
     ROW_WATCH_RULE,
@@ -274,6 +280,7 @@ PerformanceData* Row(RowOf which)
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering decide"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering decide way"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering ground"),
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering arcs"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering order"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering watch read"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering watch rule"),
@@ -1266,6 +1273,17 @@ bool OwnOrderRuns(Player* bot, Store const& store)
     return dx * dx + dy * dy < SAME_END_YARDS * SAME_END_YARDS;
 }
 
+// The layer's own jump (JM13b) still runs, from its run-up to the landing
+bool OwnJumpRuns(Player* bot, Store const& store)
+{
+    MotionMaster const* const motion = bot->GetMotionMaster();
+    return store.jumpOrder && motion->IsArcInFlight() &&
+           motion->GetOrderNumber(MOTION_SLOT_CONTROLLED) == store.jumpOrder;
+}
+
+// Something else than the layer's own jump carries the bot
+bool CarriedOff(Player* bot, Store const& store) { return Carried(bot) && !OwnJumpRuns(bot, store); }
+
 // FP4 (CF13f): the path the action ordered for Fight still runs, known by its end
 bool OwnPathRuns(Player* bot, Store const& store)
 {
@@ -1394,9 +1412,133 @@ std::size_t LaunchTurn(Player* bot, PathVec const& end, bool turns, Ground&& gro
     return init.Launch() ? path.Count : 0;
 }
 
+// Where a decision may be a jump (JM.20): in a match that runs; elsewhere only for a flight without a way
+SteeringRules::Jumps JumpsOffered(Player* bot)
+{
+    if (!Acore::JumpArc::CrossesByArc(*bot) || bot->IsInWater())
+        return SteeringRules::Jumps::Never;
+    if (!bot->GetMap()->IsBattlegroundOrArena())
+        return SteeringRules::Jumps::NoWay;
+    Battleground const* const battle = bot->GetBattleground();
+    return battle && battle->GetStatus() == STATUS_IN_PROGRESS ? SteeringRules::Jumps::Any
+                                                               : SteeringRules::Jumps::NoWay;
+}
+
+// The arcs of one step, all from the bot's place (JM13b). The bot's body and the floor are read for the first one asked
+class StepArcs
+{
+public:
+    StepArcs(Player* bot, float speed) : _bot(bot), _speed(speed) {}
+
+    // The rule's question (§6, point 7)
+    SteeringRules::ArcAnswer Ask(SteeringRules::ArcAsk const& ask)
+    {
+        SteeringRules::ArcAnswer answer;
+        if (!Prepare(ask.goalId))
+            return answer;
+        _fall = ask.fall;
+        Acore::NearMove::RunUpArc const arc = Fly(ask.angle, ask.runUp, ask.takeOff);
+        answer.lands = arc.lands;
+        answer.floor = arc.leadsOn ? SteeringRules::LandingFloor::Joined
+                       : arc.lands ? SteeringRules::LandingFloor::Apart
+                                   : SteeringRules::LandingFloor::None;
+        answer.wall = arc.answer.block == Acore::JumpArc::Block::Wall;
+        answer.seconds = arc.seconds;
+        answer.damage = arc.damageOfHealth;
+        answer.x = arc.answer.arc.landing.x;
+        answer.y = arc.answer.arc.landing.y;
+        answer.z = arc.answer.arc.landing.z;
+        return answer;
+    }
+
+    // Asks the decided arc once more and sends the bot onto it. False: it has none now, or cannot leave
+    bool Launch(SteeringRules::Decision const& decision)
+    {
+        if (!_arcs)
+            return false;
+        Acore::NearMove::RunUpArc const arc = Fly(decision.angle, decision.yards, decision.takeOff);
+        if (!arc.leadsOn)
+            return false;
+        // As before a walk (LaunchTurn): the generator would go on after the landing, and a seated bot stands first
+        MotionMaster* const motion = _bot->GetMotionMaster();
+        if (motion->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
+            motion->Clear();
+        if (_bot->IsSitState())
+            _bot->SetStandState(UNIT_STAND_STATE_STAND);
+        // No spline of an arc turns the bot on the server (Unit::UpdateSplinePosition)
+        _bot->SetOrientation(decision.angle);
+        return Acore::JumpArc::TakeOff(*_bot, {Acore::JumpArc::CrossingStep::Fly, "none", arc.answer},
+                                       Acore::JumpArc::ASKER_STEER);
+    }
+
+private:
+    // False: the unit a landing must lead to is gone, or in the air, where it has no floor
+    bool Prepare(std::uint64_t goalId)
+    {
+        if (_asked)
+            return _arcs.has_value();
+        _asked = true;
+        std::optional<Acore::JumpArc::Point> goal;
+        if (goalId)
+        {
+            Unit const* const unit = ObjectAccessor::GetUnit(*_bot, ObjectGuid(goalId));
+            if (!unit || unit->IsFlying() || unit->IsFalling() || unit->GetMotionMaster()->IsArcInFlight())
+                return false;
+            goal = {unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ()};
+        }
+        _arcs.emplace(*_bot, _speed, goal);
+        return true;
+    }
+
+    Acore::NearMove::RunUpArc Fly(float angle, float runUp, SteeringRules::TakeOff takeOff)
+    {
+        PerfMonitorScope const scope(Row(ROW_ARCS));
+        // A direction's first two arcs leave from one place
+        if (angle != _angle || runUp != _runUp)
+            _floorZ =
+                GroundFrom(_bot, _bot->GetPositionX(), _bot->GetPositionY(), _bot->GetPositionZ(), angle, runUp).endZ;
+        _angle = angle;
+        _runUp = runUp;
+        return _arcs->Ask(
+            {angle, runUp, _floorZ,
+             takeOff == SteeringRules::TakeOff::Jump ? Acore::JumpArc::Takeoff::Jump : Acore::JumpArc::Takeoff::RunOff,
+             _fall});
+    }
+
+    Player* _bot;
+    float _speed;
+    bool _asked = false;
+    std::optional<Acore::NearMove::RunUpArcs> _arcs;
+    float _fall = 0.0f;  // one step's asks share it
+    float _angle = 0.0f;
+    float _runUp = -1.0f;  // none yet
+    float _floorZ = 0.0f;
+};
+
+// The jump (JM13b): one launch, and the bot is carried until it lands. False: it stays where it is
+bool OrderJump(Player* bot, Store& store, SteeringRules::Decision const& decision, StepArcs& arcs)
+{
+    PerfMonitorScope const scope(Row(ROW_ORDER));
+    store.ordered = false;
+    if (!arcs.Launch(decision))
+    {
+        ++store.refusedLaunches;
+        return false;
+    }
+    // The jump took the place of Fight's path: nobody stopped that
+    store.fightPath = false;
+    store.stopped = false;
+    store.jumpOrder = bot->GetMotionMaster()->GetOrderNumber(MOTION_SLOT_CONTROLLED);
+    ++store.jumps;
+    ++store.orders;
+    jumpsAll.fetch_add(1, std::memory_order_relaxed);
+    ordersAll.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
 // The order (§7): on a change of the decision or when the order under way is nearly used up, a bare move to the end the
 // ground gave, a running bot's turn into it as a curve (AV9b) whose pieces ask `ground` as the decision asked it; a
-// decision to stand stops a moving bot once
+// decision to stand stops a moving bot once. A jump is OrderJump's
 template <typename Ground>
 void Order(Player* bot, Store& store, SteeringRules::Decision const& decision, Ground&& ground)
 {
@@ -1703,6 +1845,7 @@ SteeringRules::Bot BotOf(Player* bot)
     SteeringRules::Bot me;
     me.x = bot->GetPositionX();
     me.y = bot->GetPositionY();
+    me.z = bot->GetPositionZ();
     me.facing = bot->GetOrientation();
     me.canMove = CanMove(bot) && !bot->IsInFlight() && !bot->GetVehicle();
     me.carried = Carried(bot);
@@ -3165,7 +3308,7 @@ void FightLeft(Player* bot, Store& store)
 // path the action ordered for Fight, a spell's movement, or a stop of the AI for FOREIGN_STOP_MS
 bool ForeignHas(Player* bot, Store const& store, std::uint32_t now)
 {
-    return store.fightForeign || store.fightPath || Carried(bot) ||
+    return store.fightForeign || store.fightPath || CarriedOff(bot, store) ||
            (store.fightRaw && getMSTimeDiff(store.fightRawMs, now) < FightPlaceRules::FOREIGN_STOP_MS);
 }
 
@@ -3291,8 +3434,9 @@ void WatchMoves(Player* bot, Store& store, std::uint32_t now)
 {
     WatchOwnMoves(bot, store, now);
     MovementGeneratorType const generator = bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
-    bool const foreign = !store.fightPath && (generator != IDLE_MOTION_TYPE ||
-                                              (!bot->movespline->Finalized() && !OwnOrderRuns(bot, store)));
+    bool const foreign =
+        !store.fightPath && !OwnJumpRuns(bot, store) &&
+        (generator != IDLE_MOTION_TYPE || (!bot->movespline->Finalized() && !OwnOrderRuns(bot, store)));
     if (foreign && (!store.fightForeign || static_cast<std::uint8_t>(generator) != store.fightForeignType))
         store.fightForeignMs = now;
     store.fightForeign = foreign;
@@ -4499,7 +4643,7 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
     f.at = {me.x, me.y};
     f.backSteps = StepsBack(store, f.at);
     f.canMove = CanMove(bot);
-    f.carried = Carried(bot);
+    f.carried = CarriedOff(bot, store);
     f.role = store.fightRole;
     f.speed = me.speed;
     f.casting = store.fightArmed ? store.fightSawCast : CastingNow(bot);
@@ -5035,6 +5179,7 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     in.commitMs = store.commitMs ? *store.commitMs : KeepsMs(botAI);
     in.memory = store.memory;
     in.nowMs = now;
+    in.jumps = JumpsOffered(bot);
 
     G3D::Vector3 const from(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
     // The ground's refusals, for the wobble row: the directions that did not pass, with the yards the floor reached
@@ -5056,15 +5201,23 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         }
         return answer;
     };
+    StepArcs arcs(bot, in.bot.speed);
     SteeringRules::State const before = store.last.report.state;
     {
         PerfMonitorScope const scope(Row(way ? ROW_DECIDE_WAY : ROW_DECIDE));
-        store.last = SteeringRules::Decide(in, ground);
+        store.last =
+            SteeringRules::Decide(in, ground, [&arcs](SteeringRules::ArcAsk const& ask) { return arcs.Ask(ask); });
     }
     store.stepped = true;
     store.memory = store.last.memory;
     store.groundTests += store.last.groundTests;
     groundAll.fetch_add(store.last.groundTests, std::memory_order_relaxed);
+    if (store.last.flown)
+    {
+        store.arcDirections += store.last.arcs;
+        store.arcs += store.last.flown;
+        arcsAll.fetch_add(store.last.flown, std::memory_order_relaxed);
+    }
     // AT.8: a carried bot's decision is no move (SteeringRules::State::Carried), so Order gives no order and no stop
     if (store.last.report.state == SteeringRules::State::Carried)
     {
@@ -5079,7 +5232,15 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     if (danger && SteeringRules::Moves(store.last.decision.move) && CastingNow(bot))
         CombatRecord::StopOwnCasts(bot, CastBreak::Reason::AreaDanger);
     DangerRows(bot, store, danger, now);
-    Order(bot, store, store.last.decision, ask);
+    if (store.last.decision.move != SteeringRules::Move::Jump)
+        Order(bot, store, store.last.decision, ask);
+    else if (!OrderJump(bot, store, store.last.decision, arcs))
+    {
+        // The rule took the jump as had: one that never left uses up neither the flight's one jump against its filter
+        // nor a jump back
+        store.memory.leapt = in.memory.leapt;
+        store.memory.jumped = in.memory.jumped;
+    }
     // The wake (§9): a change of the state, or a rank at or above the mark that breaks where none that high was broken
     if (store.last.report.state != before || brokenHigh < store.brokenHigh)
         WakeAI(botAI, store);
@@ -5455,6 +5616,9 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
         decision.angle / DEGREE, decision.yards, last.report.quietMs, last.report.stuckMs, store->steps, store->orders,
         store->curves, store->stops, store->carried, store->groundTests, store->refusedLaunches, store->walkedYards,
         store->movingMs, store->refusedRaw, store->wakes, store->wokenChecks, store->wobbles, store->wobbleRows, all));
+    lines.push_back(
+        Acore::StringFormat("[AW] {} steer jumps: launched {} directions asked {} arcs {}; server: launched {} arcs {}",
+                            name, store->jumps, store->arcDirections, store->arcs, jumpsAll.load(), arcsAll.load()));
     // The directions the last step's ground fell short on (degrees:yards reached; not "refused": scenario.js reads
     // that word in a reply as a failed command) and the pet the default keep-outs make room for
     std::string shortOn;
@@ -6121,7 +6285,7 @@ bool FightMoves(PlayerbotAI* botAI)
            (SteeringRules::Holds(store->list, SourceValue(Source::Fight)) ||
             SteeringRules::Holds(store->list, SourceValue(Source::Shift)) ||
             SteeringRules::Holds(store->list, SourceValue(Source::Stand))) &&
-           OwnOrderRuns(botAI->GetBot(), *store);
+           (OwnOrderRuns(botAI->GetBot(), *store) || OwnJumpRuns(botAI->GetBot(), *store));
 }
 
 void SetFlightWay(PlayerbotAI* botAI, FlightWay const& way) { StoreOf(botAI).flightWay = way; }
