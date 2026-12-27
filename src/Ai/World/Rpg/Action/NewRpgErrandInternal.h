@@ -216,6 +216,10 @@ void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mo
 // Loadouts WLO6b: the due PvP gear needs (PvpErrandDue) this vendor sells, each queued as a world-thread purchase into
 // the PvP set (Loadout::QueuePurchase writes the rows); called by the errand visit after the shopping
 void PvpAtVendor(PlayerbotAI* botAI, Creature* vendor);
+
+// The one buy list at the errand's vendor (VendorBuyRules.h; NewRpgVendorBuy.cpp), for a bot that keeps its
+// possessions. repaired: the stop paid a repair; mountRank: the rank whose mount the trip planned here, 0 none
+void BuyAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mountRank);
 }  // namespace NewRpgInternal
 
 #endif
