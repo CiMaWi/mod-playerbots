@@ -198,6 +198,11 @@ bool ActAtGuildMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::ErrandWo
 // (NewRpgVendor.cpp; also the group's provisions, NQ27)
 uint32 BuyLots(Player* bot, Creature* vendor, uint32 slot, uint32 item, uint32 lots);
 
+// The stop's vendor by its indexed spawn at the stop's place, wherever it walks (NewRpgVendorVisit.cpp)
+Creature* SpawnedVendor(Player* bot, WorldPosition const& place, uint32 entry);
+// The planner's ordered bag bought at the vendor, leaving `reserve` copper (NewRpgVendorVisit.cpp)
+void BuyOrderedBag(PlayerbotAI* botAI, Creature* vendor, uint64 reserve);
+
 // The shopping list at the errand's vendor, called by the errand visit (NewRpgVendor.cpp defines it)
 void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mountRank);
 
