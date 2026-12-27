@@ -196,18 +196,20 @@ void EndService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Que
     if (!GoalApply::IsRouteOrder(goals, order))
         return;
     goals.facts.repair = WorldTravel::RepairLevelOf(bot);
-    bool const done = finished && GoalApply::ServiceGave(order.services, goals.facts);
+    // Only the listed errands are judged: a member that had none is done with whatever its own trip did
+    bool const done = finished && (!order.services || GoalApply::ServiceGave(order.services, goals.facts));
     GoalApply::EndRouteOrder(goals, order, done ? QuestOrderEnd::Done : QuestOrderEnd::Arrived, FailedNow(bot));
     ++botAI->planner.stateVersion;
-    if (!done && bot->GetGroup())
+    if (!done && order.services && bot->GetGroup())
         QuestGroupBoard::Instance().NoteServiceFailed(bot->GetGUID().GetRawValue(), order.serviceEntry);
 }
 
 namespace
 {
-// WS18g: a member's share of its group's service stop with errands of its own there is its errand trip at that place
-// (a trainer for training and riding, else the vendor), started as the planner's errand order. A blocked start
-// (ErrandBlocked: combat, death, a visit) is no failure: the order is given again. A refused one ends it (EndService)
+// WS18g, CN.85: a member's share of its group's service stop is its errand trip in the stop's town (worth rules as they
+// are), started as the planner's errand order. With errands listed, the listed vendor or trainer (for training and
+// riding) is its first stop; a blocked start (ErrandBlocked: combat, death, a visit) is no failure: the order is given
+// again; a refused one ends it (EndService). With none listed it asks once per order and, with no trip, waits
 bool StartService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order,
                   char const* word, uint64 log)
 {
@@ -224,10 +226,16 @@ bool StartService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Q
         errand.trip.Trainer = service.serviceEntry;
         errand.trip.TrainerPlace = {service.mapId, service.x, service.y, service.z};
     }
-    else
+    else if (service.services)
         errand.trip.Vendors = {service.serviceEntry};
+    errand.town = WorldTravel::TripTown{Planner::Indexes()->TownAt(service.mapId, service.x, service.y, service.z),
+                                        {service.mapId, service.x, service.y, service.z},
+                                        service.pressing};
     GoalApply::BeginServiceFacts(goals);
-    if (NewRpgInternal::StartErrand(botAI, errand))
+    bool const started = NewRpgInternal::StartOrderedTrip(botAI, errand);
+    if (goals.route.running)
+        goals.route.running->townAsked = true;
+    if (started)
     {
         GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
         WriteRouteRow(bot, goals);
@@ -235,7 +243,8 @@ bool StartService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Q
         WriteServiceRow(bot, service);
         return true;
     }
-    EndService(botAI, bot, goals, service, false);
+    if (service.services)
+        EndService(botAI, bot, goals, service, false);
     return false;
 }
 
@@ -337,8 +346,16 @@ bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uin
     if (next.step == GoalApply::RouteStep::Done)
         return false;
     goals.notStarted.path = GoalApply::Refusal::Service;
-    if (next.order->stop == QuestStopKind::Service && next.order->services)
-        return StartService(botAI, bot, goals, *next.order, word, log);
+    bool const asked = goals.route.running && goals.route.running->townAsked;
+    if (next.order->stop == QuestStopKind::Service && (next.order->services || !asked))
+    {
+        bool const listed = next.order->services != 0;
+        if (StartService(botAI, bot, goals, *next.order, word, log))
+            return true;
+        // A member with nothing listed and no trip of its own waits at the stop; a blocked one is asked again
+        if (listed || !goals.route.running || !goals.route.running->townAsked)
+            return false;
+    }
     goals.notStarted.path = GoalApply::Refusal::FarStop;
     if (next.order->stop == QuestStopKind::Far)
         return StartFarStop(botAI, bot, goals, *next.order, word, log);
@@ -700,7 +717,7 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             }
             // The planner's goal holds its trip; the bridge's order names no stop
             if (goal.source != GoalApply::Source::Planner)
-                return NewRpgInternal::StartErrand(botAI, {.word = word});
+                return NewRpgInternal::StartOrderedTrip(botAI, {.word = word});
             switch (NewRpgInternal::StartGoalTrip(botAI, goal, word))
             {
                 case NewRpgInternal::TripAnswer::Started:

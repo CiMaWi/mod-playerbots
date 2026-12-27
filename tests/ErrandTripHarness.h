@@ -1092,6 +1092,7 @@ struct TripCounts
     uint32_t NoStop = 0;
     uint32_t NotWorth = 0;
     uint32_t AtRefused = 0;
+    uint32_t Outside = 0;  // a member's stops outside its town
     uint32_t Offered = 0;  // a goal's purpose the trip serves
     uint32_t NotOffered = 0;
 };
@@ -1367,8 +1368,146 @@ inline std::string Misoffered(World const& world, PlannedErrands const& trip, ui
 }
 
 // The first world where the two differ; empty: none
+// CN.85, CN.98: a member's trip in a town: no stop outside it without a pressing errand
+inline std::string LeftTown(World const& world, uint64_t draw, uint32_t& outside)
+{
+    Rng rng(draw);
+    Planner::PlannerIndexes const& index = *world.Figures.Places.Index;
+    if (index.services.empty())
+        return {};
+    auto const bit = [](ErrandKind kind) { return 1u << static_cast<uint32_t>(kind); };
+    Planner::Service const& at = index.services[rng.Below(static_cast<uint32_t>(index.services.size()))];
+    TripFigures figures = world.Figures;
+    uint32_t const due = rng.Chance(50) ? bit(ErrandKind::Sell) | bit(ErrandKind::Repair) : bit(ErrandKind::Train);
+    figures.Places.Town = TripTown{at.hub, PlaceOf(at), rng.Chance(70) ? due : 0u};
+    PlannedErrands const trip =
+        PlanErrands(figures, {}, [&world](ErrandPlace const& to) { return RoadSeconds(world, to); });
+    uint32_t const pressing =
+        figures.Places.Town->Pressing | bit(ErrandKind::Tame) | bit(ErrandKind::Stable) | bit(ErrandKind::Charter);
+    for (TripStop const& stop : trip.Plan.Stops)
+    {
+        if (figures.Places.InTown(stop.Place))
+            continue;
+        ++outside;
+        if (std::none_of(stop.Errands.begin(), stop.Errands.end(),
+                         [&](ErrandOffer const& errand) { return (pressing & bit(errand.Kind)) != 0; }))
+            return "a member leaves its town at stop " + std::to_string(stop.Id) + " for nothing pressing";
+    }
+    return {};
+}
+
+// CN.85, CN.93: which town a place is in, what a member's trip there keeps and that the town's own stay past the caps
+inline std::string TownRules()
+{
+    using namespace Planner;
+    std::vector<SpawnRecord> spawns;
+    auto const add = [&spawns](uint32_t entry, uint32_t flags, float x, float y)
+    {
+        SpawnRecord spawn;
+        spawn.mapId = MAP;
+        spawn.x = x;
+        spawn.y = y;
+        spawn.entry = entry;
+        spawn.npcFlags = flags;
+        spawn.factionTemplate = 1;
+        spawns.push_back(spawn);
+    };
+    // A ring town of bankers, and inside its circle a street of vendors: a town of its own
+    constexpr uint32_t RING = 48;
+    for (uint32_t i = 0; i < RING; ++i)
+    {
+        float const turn = 6.2831853f * static_cast<float>(i) / RING;
+        add(3200 + i, NpcFlag::BANKER, 600.0f * std::cos(turn), 600.0f * std::sin(turn));
+    }
+    for (uint32_t i = 0; i < 5; ++i)
+        add(1000 + i, NpcFlag::VENDOR, 50.0f + 75.0f * static_cast<float>(i), 0.0f);
+    // A stop in no town, and bankers near a bot far off
+    add(1010, NpcFlag::VENDOR, 3000.0f, 0.0f);
+    add(1011, NpcFlag::VENDOR, 3090.0f, 0.0f);
+    add(1012, NpcFlag::VENDOR, 3150.0f, 0.0f);
+    for (uint32_t i = 0; i < 4; ++i)
+        add(3300 + i, NpcFlag::BANKER, -3000.0f, 20.0f * static_cast<float>(i));
+    GatherInput input;
+    input.spawns = std::move(spawns);
+    TripPlaces places;
+    places.Index = std::make_shared<PlannerIndexes const>(PlannerIndexes::Build(std::move(input)));
+    uint32_t ring = NO_HUB;
+    uint32_t street = NO_HUB;
+    ErrandPlace first;
+    ErrandPlace banker;
+    for (Planner::Service const& service : places.Index->services)
+        if (service.entry == 1000)
+        {
+            street = service.hub;
+            first = PlaceOf(service);
+        }
+        else if (service.entry == 3200)
+        {
+            ring = service.hub;
+            banker = PlaceOf(service);
+        }
+    if (ring == NO_HUB || street == NO_HUB || ring == street ||
+        places.Index->HubAt(MAP, first.X, first.Y, 0.0f) != ring)
+        return "town fixture: the two towns do not overlap";
+    ErrandPlace const square{MAP, 0.0f, -300.0f, 0.0f};  // no service stands there
+    places.Town = TripTown{street, first, 0};
+    if (!places.InTown(first) || places.InTown(banker) || places.InTown(square))
+        return "a service of a town is not in its own town only";
+    places.Town = TripTown{ring, banker, 0};
+    if (places.InTown(first) || !places.InTown(banker) || !places.InTown(square))
+        return "a place that is no service of a town is not in the town round it";
+    places.Town = TripTown{NO_HUB, {MAP, 3000.0f, 0.0f, 0.0f}, 0};
+    if (!places.InTown({MAP, 3090.0f, 0.0f, 0.0f}) || places.InTown({MAP, 3150.0f, 0.0f, 0.0f}))
+        return "a stop in no town does not hold what is within 100 yd";
+
+    places.Here = {MAP, -3000.0f, 0.0f, 0.0f};
+    places.RunSpeed = 7.0f;
+    places.Town = TripTown{ring, banker, 0};
+    std::vector<Planner::Service const*> const near =
+        places.Near(ServiceKind::Banker, 4, [](Planner::Service const&) { return true; });
+    if (std::none_of(near.begin(), near.end(),
+                     [&places](Planner::Service const* spot) { return places.InTown(PlaceOf(*spot)); }))
+        return "the town's bankers fall out behind nearer ones";
+
+    constexpr uint32_t SELLS = 1;
+    constexpr uint32_t REPAIRS = 2;
+    constexpr uint32_t STOCKS = 4;
+    auto const bit = [](ErrandKind kind) { return 1u << static_cast<uint32_t>(kind); };
+    TripTown const town{street, first, bit(ErrandKind::Sell) | bit(ErrandKind::Repair)};
+    places.Town = town;
+    std::vector<ServiceStop> stops = {{1, first, SELLS},
+                                      {2, banker, SELLS},
+                                      {3, {MAP, 900.0f, 0.0f, 0.0f}, REPAIRS},
+                                      {4, {MAP, 950.0f, 0.0f, 0.0f}, STOCKS}};
+    auto const offer = [](ErrandKind kind, uint32_t service)
+    {
+        ErrandOffer made;
+        made.Kind = kind;
+        made.Service = service;
+        return made;
+    };
+    std::vector<ErrandOffer> offers = {offer(ErrandKind::Sell, SELLS), offer(ErrandKind::Repair, REPAIRS),
+                                       offer(ErrandKind::Shop, STOCKS), offer(ErrandKind::TurnIn, 0),
+                                       offer(ErrandKind::TurnIn, 0)};
+    offers[3].Placed = true;
+    offers[3].Place = banker;
+    offers[4].Placed = true;
+    offers[4].Place = first;
+    KeepTownErrands(
+        stops, offers, [&places](ErrandPlace const& place) { return places.InTown(place); },
+        [&town](ErrandKind kind) { return PressingOnTrip(town, kind); });
+    if (stops.size() != 2 || stops[0].Id != 1 || stops[1].Id != 3)
+        return "outside the town stays other than the pressing need no town place serves";
+    if (offers.size() != 4 || offers.back().Place.X != first.X)
+        return "a hand-in outside the town stays on a member's trip";
+    return {};
+}
+
 inline std::string TripSearch(uint64_t seed, uint32_t worlds, TripCounts* counts)
 {
+    std::string const town = TownRules();
+    if (!town.empty())
+        return town;
     for (uint32_t i = 0; i < worlds; ++i)
     {
         Rng rng(seed ^ (0x7A1Dull + i) * 0x9E3779B97F4A7C15ull);
@@ -1384,6 +1523,9 @@ inline std::string TripSearch(uint64_t seed, uint32_t worlds, TripCounts* counts
             goal = Mispriced(world, trip);
         if (goal.empty())
             goal = MetElsewhere(world, trip);
+        uint32_t outside = 0;
+        if (goal.empty())
+            goal = LeftTown(world, seed + i, outside);
         trip.Read = std::make_shared<TripFigures const>(world.Figures);
         uint32_t offered = 0;
         uint32_t refused = 0;
@@ -1395,6 +1537,7 @@ inline std::string TripSearch(uint64_t seed, uint32_t worlds, TripCounts* counts
                    (wrong + goal).substr(0, 600);
         if (!counts)
             continue;
+        counts->Outside += outside;
         counts->Offered += offered;
         counts->NotOffered += refused;
         counts->Starts.Started += starts.Started;
@@ -1440,6 +1583,11 @@ constexpr char const* TRIP_MUTANTS[] = {
     "a goal's trip priced to the work before its plan",
     "a tour priced to its first stop",
     "a need left where the plan puts it",
+    "a town's service judged by the circle round it",
+    "a stop in no town that holds nothing",
+    "a wanted need that takes a member out of town",
+    "a hand-in outside the member's town",
+    "a town's own stops lost behind nearer ones",
 };
 static_assert(std::size(TRIP_MUTANTS) + 1 == static_cast<std::size_t>(TripMutant::Count), "a name for each wrong rule");
 
@@ -1472,17 +1620,18 @@ inline std::vector<Check> TripChecks(uint64_t seed)
         every = every && seen.Kinds[static_cast<std::size_t>(kind)];
     Add(checks, "trip: the worlds held every way a trip ends",
         every && seen.Dropped && seen.Refused && seen.Ordered && seen.Sick && seen.Runes && seen.NoVendor &&
-            seen.NoStop && seen.NotWorth && seen.AtRefused && seen.Offered && seen.NotOffered && seen.Starts.Started &&
-            seen.Starts.Shorter && seen.Starts.Changed && seen.Starts.PurposeGone,
+            seen.NoStop && seen.NotWorth && seen.AtRefused && seen.Offered && seen.NotOffered && seen.Outside &&
+            seen.Starts.Started && seen.Starts.Shorter && seen.Starts.Changed && seen.Starts.PurposeGone,
         "dropped " + std::to_string(seen.Dropped) + ", refused places " + std::to_string(seen.Refused) + ", ordered " +
             std::to_string(seen.Ordered) + ", sick " + std::to_string(seen.Sick) + ", runes " +
             std::to_string(seen.Runes) + ", past the cap " + std::to_string(seen.PastCap) + ", no_vendor " +
             std::to_string(seen.NoVendor) + ", no_stop " + std::to_string(seen.NoStop) + ", not_worth " +
             std::to_string(seen.NotWorth) + ", place_refused " + std::to_string(seen.AtRefused) + ", offered " +
-            std::to_string(seen.Offered) + ", not offered " + std::to_string(seen.NotOffered) + ", started " +
-            std::to_string(seen.Starts.Started) + ", with a task dropped " + std::to_string(seen.Starts.Shorter) +
-            ", changed " + std::to_string(seen.Starts.Changed) + ", by their purpose " +
-            std::to_string(seen.Starts.PurposeGone) + ";" + kinds);
+            std::to_string(seen.Offered) + ", not offered " + std::to_string(seen.NotOffered) + ", out of town " +
+            std::to_string(seen.Outside) + ", started " + std::to_string(seen.Starts.Started) +
+            ", with a task dropped " + std::to_string(seen.Starts.Shorter) + ", changed " +
+            std::to_string(seen.Starts.Changed) + ", by their purpose " + std::to_string(seen.Starts.PurposeGone) +
+            ";" + kinds);
 #ifdef ERRAND_TASK_MUTANTS
     for (std::size_t m = 0; m < std::size(TRIP_MUTANTS); ++m)
     {

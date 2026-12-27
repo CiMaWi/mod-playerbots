@@ -301,7 +301,8 @@ namespace
 // strengthGear: the auctioneer is claimed at a typical upgrade's price. known: what the same submit's town run read
 WorldTravel::TripFigures ReadTrip(PlayerbotAI* botAI, Player* bot,
                                   std::shared_ptr<Planner::PlannerIndexes const> const& indexes, bool strengthGear,
-                                  uint32 sellableSlots, NewRpgInternal::RunRead const* known = nullptr)
+                                  uint32 sellableSlots, NewRpgInternal::RunRead const* known = nullptr,
+                                  std::optional<WorldTravel::TripTown> const& town = std::nullopt)
 {
     // The PerfMonitor row of the part that runs now, at a goals submit only
     std::optional<PerfMonitorScope> part;
@@ -310,6 +311,7 @@ WorldTravel::TripFigures ReadTrip(PlayerbotAI* botAI, Player* bot,
     WorldTravel::TripFigures figures;
     startPart("planner errand: trip places");
     figures.Places = known && known->places ? *known->places : ReadPlaces(bot, indexes);
+    figures.Places.Town = town;
     startPart("planner errand: trip needs");
     float const reachYards = figures.Places.ReachYards();
     figures.Class = bot->getClass();
@@ -727,7 +729,7 @@ char const* NewRpgInternal::ErrandsHeld(Player* bot)
     return bot->GetMap()->Instanceable() ? "instance" : nullptr;
 }
 
-bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
+bool NewRpgInternal::StartOrderedTrip(PlayerbotAI* botAI, ErrandOrder const& order)
 {
     Player* bot = botAI->GetBot();
     AiObjectContext* context = botAI->GetAiObjectContext();
@@ -752,11 +754,28 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     if (!indexes)
         return false;
 
-    WorldTravel::TripFigures figures = ReadTrip(botAI, bot, indexes, order.strengthGear, SellableSlots(botAI));
+    WorldTravel::TripFigures figures =
+        ReadTrip(botAI, bot, indexes, order.strengthGear, SellableSlots(botAI), nullptr, order.town);
     if (TravelGraph::Instance().IsReady())
         figures.Route = Planner::RouteViewOf(bot);
+    WorldTravel::TripOrder wanted = order.trip;
+    // CN.98: a rune is pressing. A member with nothing listed goes to a runeforge for it, out of town too
+    if (order.town && figures.RuneDue && wanted.Vendors.empty() && !wanted.Trainer)
+        for (uint32 const map : {bot->GetMapId(), bot->m_homebindMapId})
+        {
+            bool const here = map == bot->GetMapId();
+            auto const found = indexes->StationNearest(
+                CraftRules::Focus::RUNEFORGE, map, here ? bot->GetPositionX() : bot->m_homebindX,
+                here ? bot->GetPositionY() : bot->m_homebindY, here ? bot->GetPositionZ() : bot->m_homebindZ, 1);
+            if (found.empty())
+                continue;
+            Planner::Service const& forge = indexes->services[found.front().index];
+            wanted.Forge = forge.entry;
+            wanted.ForgePlace = WorldTravel::PlaceOf(forge);
+            break;
+        }
     WorldTravel::PlannedErrands const trip =
-        WorldTravel::PlanErrandTrip(figures, order.trip, Planner::RouteCostInputsNow());
+        WorldTravel::PlanErrandTrip(figures, wanted, Planner::RouteCostInputsNow());
 
     LogProfessionCheck(botAI, figures);
     WriteNeedSkips(bot, figures, trip);
@@ -785,7 +804,16 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         return false;
     }
 
-    WalkTrip(botAI, figures, trip, {}, {order.word, order.reason, order.trip.Forge != 0, order.strengthGear});
+    // The night checks: a member leaves the town of its group's stop for a pressing need only
+    if (order.town && WorldLog::Active())
+        for (WorldTravel::PlannedStop const& stop : trip.Stops)
+            if (!figures.Places.InTown(stop.Place))
+                for (WorldTravel::ErrandTask const& task : stop.tasks)
+                    WorldLog::Decision(
+                        bot, WorldLogFormat::DecisionKind::Errand, "outside",
+                        task.Step == WorldTravel::ErrandStep::Rune ? "rune" : WorldTravel::ErrandKindName(task.Kind),
+                        0.0f, {}, task.Entry);
+    WalkTrip(botAI, figures, trip, {}, {order.word, order.reason, wanted.Forge != 0, order.strengthGear});
     return true;
 }
 

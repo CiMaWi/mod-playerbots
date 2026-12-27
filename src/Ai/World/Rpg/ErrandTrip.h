@@ -55,6 +55,11 @@ enum class TripMutant : uint8_t
     GoalWorkLeftOut,
     TourPricedToFirstStop,
     NeedLeftToThePlan,
+    TownByHubAt,
+    TownlessStopNowhere,
+    WantedLeavesTown,
+    TownHandInsLeftOut,
+    TownPastCapLost,
     Count
 };
 
@@ -65,6 +70,17 @@ inline bool TripRuleBroken(TripMutant which) { return tripMutant == which; }
 constexpr bool TripRuleBroken(TripMutant) { return false; }
 #endif
 
+constexpr float TOWNLESS_YARDS = 100.0f;  // round a group's stop that lies in no town
+
+// CN.98: what takes a member out of the town is what the planner ranks as pressing: the stop's due errands, and the
+// pet's and the guild master's, which a trip holds only when due
+inline bool PressingOnTrip(TripTown const& town, ErrandKind kind)
+{
+    auto const bit = [](ErrandKind of) { return 1u << static_cast<uint32_t>(of); };
+    uint32_t const own = bit(ErrandKind::Tame) | bit(ErrandKind::Stable) | bit(ErrandKind::Charter);
+    return TripRuleBroken(TripMutant::WantedLeavesTown) || ((town.Pressing | own) & bit(kind));
+}
+
 // Where the bot stands and which services it may use
 struct TripPlaces
 {
@@ -74,6 +90,19 @@ struct TripPlaces
     uint8_t Race = 0;
     uint32_t Level = 1;
     std::vector<uint32_t> Trades;  // the faction templates whose people trade with the bot, sorted
+    std::optional<TripTown> Town;  // a member's trip at its group's stop
+
+    // Whether the place is one of the town's; false without a town
+    bool InTown(ErrandPlace const& place) const
+    {
+        if (!Town)
+            return false;
+        if (Town->Hub == Planner::NO_HUB)
+            return !TripRuleBroken(TripMutant::TownlessStopNowhere) && Yards(Town->Stop, place) <= TOWNLESS_YARDS;
+        return Town->Hub == (TripRuleBroken(TripMutant::TownByHubAt)
+                                 ? Index->HubAt(place.MapId, place.X, place.Y, place.Z)
+                                 : Index->TownAt(place.MapId, place.X, place.Y, place.Z));
+    }
 
     float ReachYards() const { return ERRAND_MAX_WALK_MINUTES * 60.0f * RunSpeed; }
     // A mailbox, a vault or a station has no faction, only a zone
@@ -91,6 +120,15 @@ struct TripPlaces
         for (Planner::Nearby const& found :
              Index->NearestWhere(kind, Here.MapId, Here.X, Here.Y, Here.Z, most, keep, ReachYards()))
             result.push_back(&Index->services[found.index]);
+        if (!Town || TripRuleBroken(TripMutant::TownPastCapLost))
+            return result;
+        // The town's own nearest join, however many nearer ones lie outside it
+        auto const ofTown = [&](Planner::Service const& spot)
+        { return keep(spot) && InTown({spot.mapId, spot.x, spot.y, spot.z}); };
+        for (Planner::Nearby const& found :
+             Index->NearestWhere(kind, Here.MapId, Here.X, Here.Y, Here.Z, most, ofTown, ReachYards()))
+            if (std::find(result.begin(), result.end(), &Index->services[found.index]) == result.end())
+                result.push_back(&Index->services[found.index]);
         return result;
     }
 };
@@ -203,6 +241,7 @@ struct TripVendors
         Planner::StockMask Covers = 0;  // the payable stock kinds it answers (UpkeepNeeds::VendorCover)
         bool Repairs = false;
         bool InReach = false;  // within the errand walk
+        bool InTown = false;   // of the trip's town (TripPlaces::InTown)
     };
 
     std::vector<Vendor> Known;  // nearest first
@@ -229,7 +268,8 @@ inline TripVendors VendorsOf(TripFigures const& figures, Planner::StockMask dueK
         auto const covered = cover.find(spawn.entry);
         vendors.Known.push_back(
             {&spawn, found.distance, covered != cover.end() ? covered->second : Planner::StockMask(0),
-             (spawn.npcFlags & Planner::NpcFlag::REPAIR) != 0, found.distance <= places.ReachYards()});
+             (spawn.npcFlags & Planner::NpcFlag::REPAIR) != 0, found.distance <= places.ReachYards(),
+             places.InTown({spawn.mapId, spawn.x, spawn.y, spawn.z})});
     }
     return vendors;
 }
@@ -403,8 +443,8 @@ inline void AddBankMailStops(TripPlaces const& places, bool noAuction, ErrandSna
 inline void AddVendorStops(TripVendors const& vendors, Planner::StockMask dueKinds, bool repairing, ErrandSnapshot& bot)
 {
     constexpr std::size_t VENDOR_STOPS = 8;
-    std::size_t plainStops = 0;
-    std::size_t needStops = 0;
+    std::size_t plainStops[2] = {};  // outside the trip's town and in it: the cap is each's own
+    std::size_t needStops[2] = {};
     Planner::StockMask dueTaken = 0;
     bool repairTaken = false;
     bool mountTaken = false;
@@ -420,7 +460,8 @@ inline void AddVendorStops(TripVendors const& vendors, Planner::StockMask dueKin
         bool const answers = (vendor.Covers & dueKinds) || repairStop || mountStop || pvpStop;
         bool const answersNew = (vendor.Covers & dueKinds & ~dueTaken) || (repairStop && !repairTaken) ||
                                 (mountStop && !mountTaken) || (pvpStop && !pvpTaken);
-        std::size_t& count = answers ? needStops : plainStops;
+        bool const ofTown = vendor.InTown && !TripRuleBroken(TripMutant::TownPastCapLost);
+        std::size_t& count = answers ? needStops[ofTown] : plainStops[ofTown];
         if (count >= VENDOR_STOPS && (!answersNew || TripRuleBroken(TripMutant::NeedStopPastCapLeftOut)))
             continue;
         dueTaken |= static_cast<Planner::StockMask>(vendor.Covers & dueKinds);
@@ -650,6 +691,33 @@ inline bool PlaceRefused(TripFigures const& figures, ErrandPlace const& place)
                 .empty();
 }
 
+// A member's trip at its group's stop (CN.85): no service stop and no placed errand outside the town, but for a
+// pressing need (`pressing(kind)`) no place of the town serves: then the places that do stay
+template <typename InTown, typename Pressing>
+inline void KeepTownErrands(std::vector<ServiceStop>& stops, std::vector<ErrandOffer>& offers, InTown const& inTown,
+                            Pressing const& pressing)
+{
+    auto const takes = [](ServiceStop const& stop, ErrandOffer const& offer)
+    { return StopTakes({stop.Place, stop.Services, stop.Id, stop.Trainer, false, 0.0f, {}}, offer); };
+    std::vector<ErrandOffer> away;
+    for (ErrandOffer const& offer : offers)
+        if (pressing(offer.Kind) &&
+            (offer.Placed ? !inTown(offer.Place)
+                          : std::none_of(stops.begin(), stops.end(), [&](ServiceStop const& stop)
+                                         { return inTown(stop.Place) && takes(stop, offer); })))
+            away.push_back(offer);
+    std::erase_if(stops,
+                  [&](ServiceStop const& stop)
+                  {
+                      return !inTown(stop.Place) && std::none_of(away.begin(), away.end(), [&](ErrandOffer const& offer)
+                                                                 { return takes(stop, offer); });
+                  });
+    if (TripRuleBroken(TripMutant::TownHandInsLeftOut))
+        return;
+    std::erase_if(offers, [&](ErrandOffer const& offer)
+                  { return offer.Placed && !pressing(offer.Kind) && !inTown(offer.Place); });
+}
+
 inline PlannedStop OneTaskStop(ErrandPlace const& place, ErrandStep step, ErrandKind kind, uint32_t entry)
 {
     return {place, {{.Step = step, .Kind = kind, .Entry = entry}}};
@@ -830,6 +898,11 @@ inline PlannedErrands PlanErrands(TripFigures const& figures, TripOrder const& o
     if (figures.Sick)
         KeepSickErrands(trip.Bot.Stops, view.Offers,
                         [&figures](ErrandPlace const& place) { return SickMayGo(figures, place); });
+    // A member at its group's stop stays in the town, but for a pressing need no place of the town serves
+    if (figures.Places.Town)
+        KeepTownErrands(
+            trip.Bot.Stops, view.Offers, [&figures](ErrandPlace const& place) { return figures.Places.InTown(place); },
+            [&figures](ErrandKind kind) { return PressingOnTrip(*figures.Places.Town, kind); });
     // No stop at a refused place: the next one that serves is planned instead
     if (figures.Failures.count && !TripRuleBroken(TripMutant::RefusedPlaceKept))
         trip.PlaceRefused = KeepUnrefusedErrands(
@@ -863,6 +936,18 @@ inline PlannedErrands PlanErrands(TripFigures const& figures, TripOrder const& o
             plan();
         }
     trip.Dropped = roads.Dropped();
+    // Nor does a place outside the town come on the trip for anything but a pressing need
+    if (figures.Places.Town)
+        for (std::size_t i = trip.Plan.Stops.size(); i-- > 0;)
+        {
+            TripStop const& stop = trip.Plan.Stops[i];
+            if (figures.Places.InTown(stop.Place) ||
+                std::any_of(stop.Errands.begin(), stop.Errands.end(), [&figures](ErrandOffer const& errand)
+                            { return PressingOnTrip(*figures.Places.Town, errand.Kind); }))
+                continue;
+            trip.Plan.Stops.erase(trip.Plan.Stops.begin() + static_cast<std::ptrdiff_t>(i));
+            trip.Plan.BeforeOrdered -= i < trip.Plan.BeforeOrdered;
+        }
 
     for (TripStop const& stop : trip.Plan.Stops)
     {

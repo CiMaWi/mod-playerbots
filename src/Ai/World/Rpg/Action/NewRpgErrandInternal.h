@@ -65,6 +65,7 @@ struct ErrandOrder
     char const* reason{nullptr};    // the errand row's reason when nothing on the trip is due
     char const* word{"errand"};     // the start's Status row word (a running status ends as interrupted)
     bool strengthGear{false};       // strength SG7: the buy trip, one stop at the nearest auctioneer of the bot's side
+    std::optional<WorldTravel::TripTown> town{};  // CN.85: a member's trip at its group's stop keeps to it
 };
 // NQ5: why an errand or bind order cannot start this second (visit, combat, dead, sick: not handed over by recover,
 // indexes: not built yet), null when it may be tried. The planner asks it first, and a start it names is no failure
@@ -72,9 +73,10 @@ char const* ErrandBlocked(PlayerbotAI* botAI);
 // What holds errands where the bot is: "group" (its party plays no free time) or "instance"; null: nothing. The planner
 // offers none then
 char const* ErrandsHeld(Player* bot);
-// The errand entry, on the bot's map thread over the immutable indexes: builds the trip's stops and the needs list
-// once and starts the trip. False when it cannot be done (ErrandBlocked, a group, an instance, no stop in reach)
-bool StartErrand(PlayerbotAI* botAI, ErrandOrder const& order);
+// An ordered trip (a group's stop, the bridge, a test command), on the bot's map thread over the immutable indexes:
+// reads the figures, plans the trip (PlanErrandTrip) and starts it. False when it cannot be done (ErrandBlocked, a
+// group, an instance) or there is nothing to do
+bool StartOrderedTrip(PlayerbotAI* botAI, ErrandOrder const& order);
 // The start of a planner's errand goal, on the bot's map thread: walks the trip the goal holds, without the tasks whose
 // need is gone, and adds none (GoalTripStart.h). NotNow: ErrandBlocked, tried again; NotHere: ErrandsHeld; Changed: the
 // trip no longer holds. The last two ask a new plan (GoalApply::TripAsksPlan); none is a failure

@@ -439,7 +439,7 @@ void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome)
     std::optional<QuestOrder> const& running = goals.route.running;
     // An errand trip under another goal (a sick bot's own errand) is not the route's service stop
     if (!GoalApply::RunsRoute(goals.slot.Query()) || !running || running->stop != QuestStopKind::Service ||
-        !running->services)
+        (!running->services && !running->townAsked))
         return;
     QuestOrder const order = *running;
     if (outcome == StatusEnd::Outcome::Finished)

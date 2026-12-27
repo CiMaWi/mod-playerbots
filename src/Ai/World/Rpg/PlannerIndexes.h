@@ -677,6 +677,22 @@ public:
         return NO_HUB;
     }
 
+    // CN.93: the town a place is in. A service of a town names its own (Service::hub: a hub's circle may hold a point
+    // of the neighbouring town); any other point the hub HubAt gives
+    std::uint32_t TownAt(std::uint32_t mapId, float x, float y, float z) const
+    {
+        constexpr float SAME_YARDS = 0.1f;
+        auto const onMap = _hubsByMap.find(mapId);
+        if (onMap != _hubsByMap.end())
+            for (std::uint32_t const index : onMap->second)
+                if (HubHolds(hubs[index], mapId, x, y))
+                    for (std::uint32_t const member : hubs[index].members)
+                        if (Detail::Distance(x, y, z, services[member].x, services[member].y, services[member].z) <
+                            SAME_YARDS)
+                            return index;
+        return HubAt(mapId, x, y, z);
+    }
+
     std::vector<std::uint32_t> HubsInZone(std::uint32_t zoneId) const
     {
         auto const it = _hubsByZone.find(zoneId);

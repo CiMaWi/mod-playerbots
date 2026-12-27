@@ -167,6 +167,10 @@ struct QuestOrder
     // CN.71: a service stop that serves a member's due sale or repair: the group leaves its stop for it. A lesson visit
     // is not urgent
     bool urgent{false};
+    // CN.85: a member's due errands at a service stop: what may take its trip there out of the stop's town
+    std::uint16_t pressing{0};
+    // CN.85: a member with no errand listed has asked for its own trip in the stop's town: once per order
+    bool townAsked{false};
 };
 
 // Planner-2 PT4 (PT.1): a ready quest's hand-in as a far move prices it before its trip (NodeRoute::Detail::

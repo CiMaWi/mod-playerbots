@@ -64,6 +64,14 @@ struct TripOrder
     ErrandPlace ForgePlace;                // its spawn, on any map
 };
 
+// The town a group's stop lies in: a member's trip there keeps to it (CN.85, CN.93)
+struct TripTown
+{
+    uint32_t Hub = 0xFFFFFFFFu;  // PlannerIndexes::TownAt of the stop; Planner::NO_HUB: the stop lies in none
+    ErrandPlace Stop;
+    uint32_t Pressing = 0;  // the stop's due errands, a bit per ErrandKind
+};
+
 // The visits of a trip's stop, in the order the bot makes them. A vendor visit answers several needs, each a task of
 // its own; every other visit but the hand-ins is one task
 enum class ErrandStep : uint8_t

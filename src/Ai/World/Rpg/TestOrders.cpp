@@ -96,7 +96,7 @@ bool OrderQuest(PlayerbotAI* botAI, Player* bot, uint32 questId)
     }
 }
 
-// `route errand`: the entry real bots use (StartErrand with an order), past the planner's hold and the errand row
+// `route errand`: the entry real bots use (StartOrderedTrip), past the planner's hold and the errand row
 bool OrderErrand(PlayerbotAI* botAI, Player* bot, Planner::Goals::ErrandPurpose purpose)
 {
     bool const due = purpose == Planner::Goals::ErrandPurpose::None;
@@ -107,7 +107,7 @@ bool OrderErrand(PlayerbotAI* botAI, Player* bot, Planner::Goals::ErrandPurpose 
         errand.reason = word;
         errand.strengthGear = purpose == Planner::Goals::ErrandPurpose::StrengthGear;
     }
-    if (NewRpgInternal::StartErrand(botAI, errand))
+    if (NewRpgInternal::StartOrderedTrip(botAI, errand))
     {
         LOG_INFO("playerbots", "[Route] {} errand {} ordered", bot->GetName(), word);
         return true;
