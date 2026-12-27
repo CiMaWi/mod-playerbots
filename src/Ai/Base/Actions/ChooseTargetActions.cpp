@@ -8,6 +8,7 @@
 
 #include "Awareness.h"
 #include "Battleground.h"
+#include "BotMotion.h"
 #include "ChooseRpgTargetAction.h"
 #include "CombatTarget.h"
 #include "Event.h"
@@ -210,8 +211,7 @@ bool AttackAnythingAction::Execute(Event event)
         if (Unit* grindTarget = GetTarget())
         {
             context->GetValue<ObjectGuid>("pull target")->Set(grindTarget->GetGUID());
-            if (!Steering::Refuses(botAI))
-                bot->GetMotionMaster()->Clear();
+            BotMotion::Stop(botAI, *bot, BotMotion::Clearing::Orders);
             // bot->StopMoving();
             // Questing-2 QS25b: `decision target grind <value|plain>`, the creature entry as its value, when grind
             // attacks (not when its value is read): `value` when the kind is worth something to the bot's quests

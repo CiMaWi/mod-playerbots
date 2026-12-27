@@ -13,6 +13,7 @@
 #include "GameObject.h"
 #include "Log.h"
 #include "MountRules.h"
+#include "NaturalTurn.h"
 #include "NewRpgAction.h"
 #include "ObjectMgr.h"
 #include "Player.h"
@@ -70,7 +71,7 @@ void NewRpgTravelAction::ClickObject(GameObject* object)
     if (bot->isMoving())
         BotMotion::Stop(botAI, *bot);
     if (!Steering::Refuses(botAI, Steering::Raw::Turn))
-        bot->SetFacingToObject(object);
+        botAI->Face(TurnGoal::At(object), TurnSnapSite::UseObject);
     WorldPacket use(CMSG_GAMEOBJ_USE, 8);
     use << object->GetGUID();
     bot->GetSession()->HandleGameObjectUseOpcode(use);

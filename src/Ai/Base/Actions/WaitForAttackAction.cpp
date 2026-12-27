@@ -42,6 +42,7 @@ WorldPosition GetBestPoint(AiObjectContext* context, Player* bot, Unit* target,
 
     GuidVector enemies = AI_VALUE(GuidVector, "possible targets no los");
     bool const castSight = Steering::ActsByCast(bot, target);
+    PlayerbotAI const* const botAI = GET_PLAYERBOT_AI(bot);
 
     for (float tryAngle = 0.0f; tryAngle < static_cast<float>(M_PI); tryAngle += radiansIncrement)
     {
@@ -60,6 +61,10 @@ WorldPosition GetBestPoint(AiObjectContext* context, Player* bot, Unit* target,
                 continue;
 
             point.setZ(groundZ);
+
+            // Not back into harmful ground the layer knows
+            if (Steering::InKnownArea(botAI, x, y))
+                continue;
 
             // Check line of sight to target
             if (!Steering::SeesFromPoint(bot, point.GetPositionX(), point.GetPositionY(), point.GetPositionZ(), target,
@@ -99,6 +104,9 @@ WorldPosition GetBestPoint(AiObjectContext* context, Player* bot, Unit* target,
 
 }  // namespace
 
+// The layer's own way, out of a harmful area above all, is not ordered over (CN.84). The question "set facing" asks
+bool WaitForAttackKeepSafeDistanceAction::isUseful() { return !Steering::FightMoves(botAI); }
+
 bool WaitForAttackKeepSafeDistanceAction::Execute(Event /*event*/)
 {
     Unit* target = AI_VALUE(Unit*, "current target");
@@ -125,8 +133,10 @@ bool WaitForAttackKeepSafeDistanceAction::Execute(Event /*event*/)
             WaitForAttackStrategy::GetSafeDistance());
         float safeDistanceThreshold = WaitForAttackStrategy::GetSafeDistanceThreshold();
 
+        // The trigger measures from edge to edge, the point is laid from the centre
+        float const reach = bot->GetCombatReach() + target->GetCombatReach();
         WorldPosition bestPoint = GetBestPoint(context, bot, target,
-            safeDistance - safeDistanceThreshold, safeDistance);
+            reach + safeDistance - safeDistanceThreshold, reach + safeDistance);
 
         if (bestPoint)
             return MoveTo(bestPoint.GetMapId(), bestPoint.GetPositionX(),

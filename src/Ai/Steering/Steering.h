@@ -374,6 +374,8 @@ bool FightWalkFirst(PlayerbotAI* botAI);
 bool MoveBreaks(SpellInfo const* info, std::int32_t castMs);
 // CF.103: the fight's own order moves the bot now, for its place or for a lead (AU12a). O(list)
 bool FightMoves(PlayerbotAI* botAI);
+// CN28f3: whether the point lies in a harmful area the layer knows, its margin included. O(areas)
+bool InKnownArea(PlayerbotAI const* botAI, float x, float y);
 // WP63: the flight from enemy players (FleeAttackersAction) has its entries on the layer. O(list)
 bool FleesPlayers(PlayerbotAI const* botAI);
 // WP63: that flight's way round, which the layer walks to its end or until the bot lost it (its AI is woken then);

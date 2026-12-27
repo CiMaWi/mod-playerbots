@@ -6081,6 +6081,23 @@ bool FightMoves(PlayerbotAI* botAI)
            BotMotion::LayerMoves(botAI);
 }
 
+bool InKnownArea(PlayerbotAI const* botAI, float x, float y)
+{
+    Store const* store = botAI ? botAI->steering.get() : nullptr;
+    if (!store)
+        return false;
+
+    for (std::size_t i = 0; i < FactAreas(*store); ++i)
+    {
+        float const dx = x - store->areas[i].x;
+        float const dy = y - store->areas[i].y;
+        float const reach = store->areas[i].radius + FightPlaceRules::DANGER_MARGIN_YARDS;
+        if (dx * dx + dy * dy <= reach * reach)
+            return true;
+    }
+    return false;
+}
+
 void SetFlightWay(PlayerbotAI* botAI, FlightWay const& way) { StoreOf(botAI).flightWay = way; }
 
 bool RunsFlightWay(PlayerbotAI const* botAI) { return botAI && botAI->steering && botAI->steering->flightWay.Runs(); }

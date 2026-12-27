@@ -1144,8 +1144,8 @@ bool PlayerbotAI::UpdateAIReaction(uint32 elapsed, bool minimal, bool canControl
             if (reaction->ShouldInterruptCast())
                 CombatRecord::StopOwnCasts(bot, reaction->BreakReason());
 
-            if (reaction->ShouldInterruptMovement() && !Steering::Refuses(this))
-                bot->StopMoving();
+            if (reaction->ShouldInterruptMovement())
+                BotMotion::Stop(this, *bot);
         }
     }
 
@@ -3465,7 +3465,7 @@ bool PlayerbotAI::TellMaster(std::string const text, PlayerbotSecurityLevel secu
         !bot->HasUnitState(UNIT_STATE_IN_FLIGHT) && !bot->IsFlying())
     {
         if (!bot->HasInArc(EMOTE_ANGLE_IN_FRONT, master, sPlayerbotAIConfig.SightDistance))
-            bot->SetFacingToObject(master);
+            Face(TurnGoal::At(master), TurnSnapSite::Talk);
 
         bot->HandleEmoteCommand(EMOTE_ONESHOT_TALK);
     }

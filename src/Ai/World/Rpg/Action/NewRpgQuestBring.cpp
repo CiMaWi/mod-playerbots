@@ -24,6 +24,7 @@
 #include "ItemUseIndex.h"
 #include "Log.h"
 #include "LootObjectStack.h"
+#include "NaturalTurn.h"
 #include "NewRpgAction.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInfo.h"
@@ -298,7 +299,7 @@ bool NewRpgDoQuestAction::EngageBring(NewRpgInfo::DoQuest& data)
     if (bot->isMoving())
         BotMotion::Stop(botAI, *bot);
     if (!Steering::Refuses(botAI, Steering::Raw::Turn))
-        bot->SetFacingToObject(creature);
+        botAI->Face(TurnGoal::At(creature), TurnSnapSite::Talk);
     if (buys)
     {
         char const* const word = BuyLacking(botAI, bot, creature, *objective);

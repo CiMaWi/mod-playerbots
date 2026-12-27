@@ -25,6 +25,7 @@
 #include "Log.h"
 #include "Map.h"
 #include "MeshMoveRules.h"
+#include "NaturalTurn.h"
 #include "NewRpgAction.h"
 #include "NewRpgBaseAction.h"
 #include "NewRpgInfo.h"
@@ -714,7 +715,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         if (bot->isMoving())
             BotMotion::Stop(botAI, *bot);
         if (!Steering::Refuses(botAI, Steering::Raw::Turn))
-            bot->SetFacingToObject(object);
+            botAI->Face(TurnGoal::At(object), TurnSnapSite::Arrive);
     }
     return answer;
 }

@@ -25,6 +25,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Map.h"
+#include "NaturalTurn.h"
 #include "NewRpgAction.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInfo.h"
@@ -95,8 +96,11 @@ SpellCastResult CastTame(Player* bot, NewRpgInfo::ErrandStop& stop, Creature* be
     if (bot->GetVictim())
         bot->AttackStop();
     bot->SetSelection(beast->GetGUID());
-    if (!Steering::Refuses(bot, Steering::Raw::Turn))
-        bot->SetFacingToObject(beast);
+    // The turn runs: asked again at the next update, and no try is counted
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    if (botAI && !Steering::Refuses(botAI, Steering::Raw::Turn) &&
+        !botAI->Face(TurnGoal::At(beast), TurnSnapSite::Tame))
+        return SPELL_CAST_OK;
     SpellCastResult const result = bot->CastSpell(beast, UpkeepNeeds::SPELL_TAME_BEAST, false);
     if (result != SPELL_CAST_OK)
         return result;

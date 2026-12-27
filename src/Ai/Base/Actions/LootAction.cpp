@@ -10,6 +10,7 @@
 #include <optional>
 
 #include "BankRulesInput.h"
+#include "BotMotion.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
 #include "CheckMountStateAction.h"
@@ -438,9 +439,8 @@ struct OpenLootAction::InteractionAdapter
 
     bool PrepareMotion()
     {
-        if (Bot.isMoving() && !Steering::Refuses(Action.botAI))
+        if (Bot.isMoving() && BotMotion::Stop(Action.botAI, Bot))
         {
-            Bot.StopMoving();
             Action.botAI->SetNextCheckDelay(sPlayerbotAIConfig.LootDelay);
             Stack.Trace("prepare", "stop");
             return true;

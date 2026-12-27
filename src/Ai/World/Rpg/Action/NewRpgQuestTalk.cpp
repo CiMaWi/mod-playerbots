@@ -15,6 +15,7 @@
 #include "Creature.h"
 #include "GossipDef.h"
 #include "Log.h"
+#include "NaturalTurn.h"
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
@@ -389,7 +390,7 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
     if (bot->isMoving())
         BotMotion::Stop(botAI, *bot);
     if (!Steering::Refuses(botAI, Steering::Raw::Turn))
-        bot->SetFacingToObject(creature);
+        botAI->Face(TurnGoal::At(creature), TurnSnapSite::Talk);
     if (work.act.how == Planner::ActHow::Emote)
         SendTextEmote(bot, data.held.targetGuid, work.act.emote);
     else if (work.act.how != Planner::ActHow::Near)
@@ -500,7 +501,7 @@ bool NewRpgDoQuestAction::EngageBeat(NewRpgInfo::DoQuest& data)
     if (bot->isMoving())
         BotMotion::Stop(botAI, *bot);
     if (!Steering::Refuses(botAI, Steering::Raw::Turn))
-        bot->SetFacingToObject(creature);
+        botAI->Face(TurnGoal::At(creature), TurnSnapSite::Talk);
     Quest const* quest = sObjectMgr->GetQuestTemplate(data.questId);
     char const* const refusal = quest ? RestartRefusal(quest, data.held.targetGuid) : nullptr;
     bool const taken = quest && !refusal && RestartQuest(quest, data.held.targetGuid);

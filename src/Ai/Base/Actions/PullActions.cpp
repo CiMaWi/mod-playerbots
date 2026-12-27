@@ -13,6 +13,7 @@
 
 #include "PullActions.h"
 #include "AttackersValue.h"
+#include "BotMotion.h"
 #include "CreatureAI.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
@@ -205,9 +206,8 @@ bool PullAction::Execute(Event event)
         return false;
     }
 
-    if (bot->isMoving() && !Steering::Refuses(botAI))
+    if (bot->isMoving() && BotMotion::Stop(botAI, *bot))
     {
-        bot->StopMoving();
         strategy->RequestPull(target, false);
         return false;
     }
