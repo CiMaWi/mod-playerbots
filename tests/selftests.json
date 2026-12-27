@@ -1163,6 +1163,13 @@
             "success": "hold-first: \\d+ passed, 0 failed"
         },
         {
+            "file": "pull-pet-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "success": "pull-pet: \\d+ passed, 0 failed"
+        },
+        {
             "file": "control-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival",
