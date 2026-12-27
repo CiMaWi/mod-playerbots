@@ -96,14 +96,13 @@ char const* StartRescueSource(WorldTravel::OffMeshRecovery recovery)
 }  // namespace
 
 // A route's end nodes by walked yards (pathing PA115b; PA.23 item 4): of each end's scanned nodes (TravelRoute::
-// EndCandidates) those one corner search, run outward from the end over the bots' floor, reaches first
-// (PathGenerator::NearestByWalk: at most END_NODES within END_REACH_YARDS of walk, or the nearest alone). So a
-// node a floor away is not taken and a node's walk is priced as walked. Asked here, on the bot's map thread, of the
-// bot's map or of the goal's continent (a continent's mesh never changes and the call takes no query of that map); the
-// route worker reads the answer from the request. An end the mesh says nothing of (no mesh tables, a place off the
-// floor as on a deck or in deep water, an instance that is not the bot's) keeps the straight scan (NodeEnds::Pick).
-// The goal's search leaves the goal, against its walk's direction: it reads a one-way link the wrong way round, and
-// the follower's probe judges the walk itself
+// EndCandidates) those one corner search over the bots' floor reaches first: outward from the start, and from the
+// goal asked backwards, which finds the nodes that lead to it (PathGenerator::NearestByWalk: at most END_NODES
+// within END_REACH_YARDS of walk, or the nearest alone). So a node a floor away is not taken and a node's walk is
+// priced as walked. Asked here, on the bot's map thread, of the bot's map or of the goal's continent (a continent's
+// mesh never changes and the call takes no query of that map); the route worker reads the answer from the request. An
+// end the mesh says nothing of (no mesh tables, a place off the floor as on a deck or in deep water, an instance that
+// is not the bot's) keeps the straight scan (NodeEnds::Pick)
 static void EndsByWalk(Player* bot, TravelRoute::Request& request)
 {
     TravelGraph const& graph = TravelGraph::Instance();
@@ -133,7 +132,7 @@ static void EndsByWalk(Player* bot, TravelRoute::Request& request)
         }
         PathGenerator::WalkEnds const walked =
             PathGenerator::NearestByWalk(map, G3D::Vector3(end.x, end.y, end.z), points, TravelRoute::END_NODES,
-                                         TravelRoute::END_REACH_YARDS, isStart);
+                                         TravelRoute::END_REACH_YARDS, isStart, !isStart);
         if (!walked.known)
             continue;
         TravelRoute::EndChoice& choice = isStart ? request.startEnd : request.goalEnd;
