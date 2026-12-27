@@ -372,6 +372,7 @@ struct Situation
     std::uint32_t gatherBagsFull{0};     // the bag fill in percent that refused the gather circuit (WPC9); 0: none
     std::uint32_t gatherUnarmed{0};      // creature stops a bot without a weapon was not offered (WPC10)
     bool questsHeld{false};              // a test's noquest (TestConstraints): no quest goal is offered
+    char const* errandsHeld{nullptr};    // no errand starts here (NewRpgInternal::ErrandsHeld): why
     bool fightsHeld{false};              // a test's nofight (TestConstraints): no creature stop is offered
     bool bound{false};  // planner-4 PW1: at or past the no-option bound (GoalApply::AtBound): the stone home is offered
     // Groups-2 GR15 (GR.9): a company member's own need whose wish is going (CompanyRules::Passes): the options of its

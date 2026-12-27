@@ -1385,10 +1385,16 @@ private:
 
     // CN.87, CN.88: an errand option holds the trip that carries it out. Its minutes are the whole tour's (CN.90), its
     // vendor the one the trip visits: by the road the nearest may be out of reach, and the next one serves. False, and
-    // the option dropped, when no trip serves its purpose
+    // the option dropped, when no trip serves its purpose or none could start here
     bool TakeTrip(Option& option)
     {
         option.needMinutes = option.minutes - VISIT_MINUTES;
+        if (_situation.errandsHeld)
+        {
+            ++_ranked.considered;
+            Drop(option, _situation.errandsHeld);
+            return false;
+        }
         if (!_tripFor)
             return true;
         TripOffer const offer = _tripFor(option);
@@ -1671,7 +1677,7 @@ private:
     }
 
     // Strength SG7 (PLAN 3.4): the buy trip Choose named, an errand of its own with one stop, the nearest auctioneer of
-    // the bot's side (the errand entry plans it, ErrandOrder::strengthGear), its way the choice's. Its tier ranks it;
+    // the bot's side (StartGoalTrip), its way the choice's. Its tier ranks it;
     // worth the band's rate, a value without a provider (NQ30). Not for a sick bot: its walks keep to the safe area
     // it stands in
     void AddStrengthBuy()

@@ -698,17 +698,24 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 goals.notStarted.path = GoalApply::Refusal::Stone;
                 return NewRpgInternal::StartSickHearth(botAI, word, goal.errand == Goals::ErrandPurpose::BoundHearth);
             }
-            // The planner's order names its stop; the bridge's names none
-            NewRpgInternal::ErrandOrder order{.word = word};
-            if (goal.source == GoalApply::Source::Planner)
+            // The planner's goal holds its trip; the bridge's order names no stop
+            if (goal.source != GoalApply::Source::Planner)
+                return NewRpgInternal::StartErrand(botAI, {.word = word});
+            switch (NewRpgInternal::StartGoalTrip(botAI, goal, word))
             {
-                order.reason = goal.reason.c_str();
-                order.trip = Goals::TripOrderOf(goal);
-                order.ofGoal = true;
-                order.planned = goal.trip;
-                order.strengthGear = goal.errand == Goals::ErrandPurpose::StrengthGear;  // strength SG7: the buy trip
+                case NewRpgInternal::TripAnswer::Started:
+                    return true;
+                case NewRpgInternal::TripAnswer::NotNow:
+                    goals.notStarted.trip = GoalApply::StartResult::NotYet;
+                    return false;
+                case NewRpgInternal::TripAnswer::NotHere:
+                    goals.notStarted.trip = GoalApply::StartResult::NotHere;
+                    return false;
+                case NewRpgInternal::TripAnswer::Changed:
+                    goals.notStarted.trip = GoalApply::StartResult::Changed;
+                    return false;
             }
-            return NewRpgInternal::StartErrand(botAI, order);
+            return false;
         }
         default:
             return false;
@@ -792,6 +799,8 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
         stalledSkips.fetch_add(1, std::memory_order_relaxed);
     if (result == GoalApply::StartResult::Refused)
         GoalApply::NoteRefused(goals, goal, ErrandNow(bot));
+    if (GoalApply::TripAsksPlan(goals, result))
+        botAI->planner.AskPlan(ASK_SITUATION);
     if (result != GoalApply::StartResult::Started)
         return result;
     // NQ29: the need row (world-log upkeep need_<level>): an option a need made started, the option's reason, the most

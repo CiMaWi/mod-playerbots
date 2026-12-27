@@ -30,8 +30,8 @@
 #include "ErrandRules.h"
 #include "ErrandTasks.h"
 #include "ErrandTrip.h"
-#include "ErrandTripCompare.h"
 #include "GoalInterface.h"
+#include "GoalTripStart.h"
 #include "GroupPurposeMgr.h"
 #include "GuildBankVisit.h"
 #include "GuildGiftVisit.h"
@@ -88,8 +88,21 @@
 
 using namespace NewRpgInternal;
 
+// The bank, mail, guild bank and auction figures of a trip, and what reading them found: the start that acts on them
+// tells the bot (NoteBankMail)
+struct WorldTravel::BankMailReading
+{
+    ErrandSnapshot figures;               // these fields only
+    BankMail::UnspentRecord unspentThen;  // the record as this read found it
+    BankMail::UnspentRecord unspent;      // and as it leaves it
+    std::vector<AuctionRules::BuyLine> wanted;
+    uint64 purse{0};
+};
+
 namespace
 {
+using WorldTravel::BankMailReading;
+
 // What the buy list's lines save at their typical prices (WA4b, AuctionBuyList.h WantedWorth; WA.4: no current offer
 // read here) for the gold the market may spend: the needs list's (cached per trip state, ErrandNeeds)
 struct WantedRead
@@ -123,16 +136,6 @@ WantedRead WantedWorthOf(PlayerbotAI* botAI, Player* bot)
             std::move(lines)};
 }
 
-// The bank, mail, guild bank and auction figures of a trip, and what reading them found: the caller that acts on them
-// tells the bot (NoteBankMail)
-struct BankMailReading
-{
-    WorldTravel::ErrandSnapshot figures;  // these fields only
-    BankMail::UnspentRecord unspent;      // the record as this read leaves it
-    std::vector<AuctionRules::BuyLine> wanted;
-    uint64 purse{0};
-};
-
 // Only a bot the bank rule governs (keeps its possessions) has any. Changes nothing the bot remembers but the caches of
 // its mail and its carried keeps
 BankMailReading ReadBankMail(PlayerbotAI* botAI, Player* bot, bool strengthGear)
@@ -144,7 +147,7 @@ BankMailReading ReadBankMail(PlayerbotAI* botAI, Player* bot, bool strengthGear)
         return reading;
 
     BankMail::BotBankMail& known = botAI->bankMail;
-    reading.unspent = known.unspent;
+    reading.unspentThen = reading.unspent = known.unspent;
     BankMail::RefreshMailKnowledge(bot, known.mail);
     BankMail::DueTotal const due = BankMail::DueAt(known.bank.kept, bot->GetLevel());
     // Read here, whatever sale was read before: the deposits and the bag stock's gain over a vendor (WA3b)
@@ -206,13 +209,14 @@ BankMailReading ReadBankMail(PlayerbotAI* botAI, Player* bot, bool strengthGear)
 }
 
 // What a bot that acts on the reading does with it: a guildmate may make a line it wants, and the worths that count
-// again end their record
+// again end their record, unless a visit wrote a newer one since
 void NoteBankMail(PlayerbotAI* botAI, BankMailReading const& reading)
 {
     if (!reading.figures.Governed)
         return;
     Guilds::LookForOrder(botAI, reading.wanted, reading.purse);
-    botAI->bankMail.unspent = reading.unspent;
+    if (botAI->bankMail.unspent == reading.unspentThen)
+        botAI->bankMail.unspent = reading.unspent;
 }
 
 // Where the bot stands and which people trade with it
@@ -293,24 +297,17 @@ struct NewRpgInternal::RunRead
 
 namespace
 {
-// The figures an errand trip is planned from, and what reading them found
-struct TripReading
-{
-    WorldTravel::TripFigures figures;
-    BankMailReading bankMail;
-};
-
 // Everything the trip's plan needs to know of the bot, read on its map thread. Changes nothing (ReadBankMail).
 // strengthGear: the auctioneer is claimed at a typical upgrade's price. known: what the same submit's town run read
-TripReading ReadTrip(PlayerbotAI* botAI, Player* bot, std::shared_ptr<Planner::PlannerIndexes const> const& indexes,
-                     bool strengthGear, uint32 sellableSlots, NewRpgInternal::RunRead const* known = nullptr)
+WorldTravel::TripFigures ReadTrip(PlayerbotAI* botAI, Player* bot,
+                                  std::shared_ptr<Planner::PlannerIndexes const> const& indexes, bool strengthGear,
+                                  uint32 sellableSlots, NewRpgInternal::RunRead const* known = nullptr)
 {
     // The PerfMonitor row of the part that runs now, at a goals submit only
     std::optional<PerfMonitorScope> part;
     auto const startPart = [&part, read = botAI->planner.submit != nullptr](char const* name)
     { part.emplace(read ? sPerfMonitor.acquire(PERF_MON_TOTAL, name) : nullptr); };
-    TripReading reading;
-    WorldTravel::TripFigures& figures = reading.figures;
+    WorldTravel::TripFigures figures;
     startPart("planner errand: trip places");
     figures.Places = known && known->places ? *known->places : ReadPlaces(bot, indexes);
     startPart("planner errand: trip needs");
@@ -354,10 +351,10 @@ TripReading ReadTrip(PlayerbotAI* botAI, Player* bot, std::shared_ptr<Planner::P
     else
         AddCraftLine(botAI, bot, *indexes, reachYards, run, figures.CraftSupply);
     startPart("planner errand: trip bank mail");
-    reading.bankMail =
-        known && known->bankMail && !strengthGear ? *known->bankMail : ReadBankMail(botAI, bot, strengthGear);
+    figures.BankMail = std::make_shared<BankMailReading const>(
+        known && known->bankMail && !strengthGear ? *known->bankMail : ReadBankMail(botAI, bot, strengthGear));
     startPart("planner errand: trip crafts");
-    figures.Bot = reading.bankMail.figures;
+    figures.Bot = figures.BankMail->figures;
     WorldTravel::ErrandSnapshot& snapshot = figures.Bot;
     snapshot.Profession = run.Profession;
     snapshot.Craft = std::move(run.Craft);
@@ -403,7 +400,7 @@ TripReading ReadTrip(PlayerbotAI* botAI, Player* bot, std::shared_ptr<Planner::P
             if (Planner::SafeWalkTo(bot, *indexes, here, place.MapId, place.X, place.Y, place.Z))
                 figures.SafePlaces.push_back(place);
     }
-    return reading;
+    return figures;
 }
 
 // A test bot's profession inputs at its check: the needs, and the kept path's ranks (UpkeepNeeds::ComputeNeeds skips a
@@ -444,50 +441,201 @@ void WriteNeedSkips(Player* bot, WorldTravel::TripFigures const& figures, WorldT
     }
 }
 
-// Where the goal's trip and the start's own differ. One row a start (plan_trip, its value their number) and one a
-// difference. The alternatives say what changed since the plan: its age, the way moved, the copper, the stacks to sell;
-// work_yd: how far apart the work after the trip lies (-1: only one of the two knows any). A start that differs says
-// in plan_inputs which figures it read otherwise
-void WriteTripDifferences(Player* bot, ErrandOrder const& order, WorldTravel::TripFigures const& figures,
-                          WorldTravel::PlannedErrands const& started)
+// What the bot remembers of the trip its errand start holds, and the rows of what the trip leaves out
+void NoteTrip(PlayerbotAI* botAI, WorldTravel::TripFigures const& figures, WorldTravel::PlannedErrands const& trip)
 {
-    if (!order.ofGoal || !WorldLog::Active())
-        return;
-    WorldTravel::PlannedErrands const* const planned = order.planned.get();
-    std::vector<WorldTravel::TripDifference> const differences = WorldTravel::CompareTrips(planned, started);
-    WorldLogFormat::Alternatives since;
-    WorldLogFormat::Alternatives whole;
-    if (planned)
+    Player* bot = botAI->GetBot();
+    if (trip.NearestVendor)
     {
-        WorldTravel::TripFigures const& read = *planned->Read;
-        auto const change = [](auto now, auto then)
-        { return static_cast<float>(static_cast<int64>(now) - static_cast<int64>(then)); };
-        since = {{"age_s", static_cast<float>(getMSTimeDiff(read.NowMs, figures.NowMs)) / IN_MILLISECONDS},
-                 {"moved_yd", WorldTravel::Yards(read.Places.Here, figures.Places.Here)},
-                 {"copper", change(figures.Bot.Money, read.Bot.Money)},
-                 {"sellable", change(figures.Bot.SellableSlots, read.Bot.SellableSlots)}};
-        whole = since;
-        whole.Add({"work_yd", read.Work.has_value() != figures.Work.has_value() ? -1.0f
-                              : read.Work ? WorldTravel::Yards(*read.Work, *figures.Work)
-                                          : 0.0f});
+        AiObjectContext* context = botAI->GetAiObjectContext();
+        WorldTravel::SlotMeasure& measure = context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
+        measure.HasVendor = true;
+        measure.VendorMapId = trip.NearestPlace.MapId;
+        measure.VendorX = trip.NearestPlace.X;
+        measure.VendorY = trip.NearestPlace.Y;
+        measure.VendorZ = trip.NearestPlace.Z;
     }
-    auto const write = [bot](char const* choice, std::string const& reason, float value,
-                             WorldLogFormat::Alternatives const& numbers, uint32 ref = 0)
+    NoteBankMail(botAI, *figures.BankMail);
+    NoteTownRun(botAI, bot, trip.Bot, trip.Plan);
+    if (WorldLog::Active())
+        for (WorldTravel::DroppedVendor const& vendor : trip.Dropped)
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "vendor_drop", vendor.Reason,
+                               vendor.RouteSeconds,
+                               {{"straight_yd", WorldTravel::Yards(trip.Request.Start, vendor.Place)}}, vendor.Entry);
+}
+
+// The errand row's numbers: the sellable stacks and free slots, the trip's stops and the errands it weighed, and the
+// seconds the planner priced a goal's whole tour at
+WorldLogFormat::Alternatives WeighedOf(WorldTravel::PlannedErrands const& trip)
+{
+    if (!WorldLog::Active())
+        return {};
+    std::size_t errands = 0;
+    for (WorldTravel::TripStop const& stop : trip.Plan.Stops)
+        errands += stop.Errands.size();
+    WorldLogFormat::Alternatives weighed{{"sellable", static_cast<float>(trip.Bot.SellableSlots)},
+                                         {"free_slots", static_cast<float>(trip.Bot.FreeSlots)},
+                                         {"stops", static_cast<float>(trip.Stops.size())},
+                                         {"errands", static_cast<float>(errands)}};
+    if (trip.Minutes > 0.0f)
+        weighed.Add({"tour_s", trip.Minutes * MINUTE});
+    return weighed;
+}
+
+// How an errand start names its trip
+struct WalkedAs
+{
+    char const* word;             // the start's Status row word
+    char const* reason{nullptr};  // the errand row's when nothing on the trip is due
+    bool forge{false};            // the order's stop is a runeforge
+    bool strengthGear{false};     // the strength buy trip
+};
+
+// The part every errand start shares: the bot walks the trip from here on. dropped: tasks the start left out
+void WalkTrip(PlayerbotAI* botAI, WorldTravel::TripFigures const& figures, WorldTravel::PlannedErrands const& trip,
+              std::vector<WorldTravel::ErrandTask> const& dropped, WalkedAs const& as)
+{
+    Player* bot = botAI->GetBot();
+    // A start inside a running errand trip reads that trip's kept list (its plan's funding): the riding row says so
+    bool const replacesTrip = std::holds_alternative<NewRpgInfo::Errands>(botAI->rpgInfo.data);
+    float tripMinutes = 0.0f;
+    // The bank and mail errands' rows: joined when the stop's other errands pay its detour, else detour (WB8b)
+    struct BankMailRow
     {
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, choice, reason.empty() ? "none" : reason, value,
-                           numbers, ref);
+        WorldTravel::ErrandOffer offer;
+        char const* word;
+        float cost;  // the stop's detour cost, copper
     };
-    write("plan_trip", order.reason ? order.reason : "", static_cast<float>(differences.size()), whole);
-    for (WorldTravel::TripDifference const& difference : differences)
+    std::vector<BankMailRow> bankMail;
+    std::array<bool, WorldTravel::ERRAND_KIND_COUNT> due{};  // a due need's errand is on the trip, by kind
+    auto const isDropped = [&dropped](WorldTravel::ErrandKind kind)
     {
-        WorldLogFormat::Alternatives numbers = since;
-        numbers.Add({"plan_entry", static_cast<float>(difference.PlanEntry)});
-        write(difference.What, difference.Why, difference.WorthCopper, numbers, difference.Entry);
+        return std::any_of(dropped.begin(), dropped.end(),
+                           [kind](WorldTravel::ErrandTask const& task) { return task.Kind == kind; });
+    };
+    for (WorldTravel::TripStop const& tripStop : trip.Plan.Stops)
+    {
+        for (WorldTravel::ErrandOffer const& errand : tripStop.Errands)
+            if (errand.Due && !isDropped(errand.Kind))
+                due[static_cast<std::size_t>(errand.Kind)] = true;
+        if (WorldLog::Active())
+        {
+            float const stopCost =
+                WorldTravel::DetourCost(trip.Request.Rates, tripStop.CostMinutes, tripStop.OpensTrip);
+            float otherWorth = 0.0f;
+            for (WorldTravel::ErrandOffer const& errand : tripStop.Errands)
+                if (!WorldTravel::BoxErrand(errand.Kind))
+                    otherWorth += errand.WorthCopper;
+            bool const joined = tripStop.OnRoute || otherWorth > stopCost;
+            for (WorldTravel::ErrandOffer const& errand : tripStop.Errands)
+                if (WorldTravel::BoxErrand(errand.Kind))
+                    bankMail.push_back({errand, joined ? "joined" : "detour", stopCost});
+        }
+        tripMinutes += tripStop.DetourMinutes;
     }
-    if (planned && !differences.empty())
-        write("plan_inputs", WorldTravel::FiguresApart(*planned->Read, figures),
-              static_cast<float>(WorldTravel::NeedsApart(planned->Read->Needs, figures.Needs)),
-              {{"speed", figures.Places.RunSpeed - planned->Read->Places.RunSpeed}});
+
+    std::vector<NewRpgInfo::ErrandStop> stops;
+    for (WorldTravel::PlannedStop const& stop : trip.Stops)
+        stops.push_back({WorldPosition(stop.Place.MapId, stop.Place.X, stop.Place.Y, stop.Place.Z), stop.tasks});
+
+    // The trip's row names the vendor, else the trainer, else its first errand (turn_in, mail, bank_withdraw)
+    char const* tripWord = trip.Sells ? "vendor" : "trainer";
+    if (!trip.Sells && !trip.Learns)
+        tripWord = as.forge || trip.Plan.Stops.empty() ? "rune"
+                   : trip.Plan.Stops.front().Errands.empty()
+                       ? "turn_in"
+                       : WorldTravel::ErrandKindName(trip.Plan.Stops.front().Errands.front().Kind);
+    RpgStatus::Start(botAI, RpgStatus::ErrandTrip(std::move(stops), bot->GetMoney()), as.word);
+    botAI->bankMail.strengthTrip.on = as.strengthGear;  // strength SG7: after the replaced status's end
+    // The trip keeps the list: a first stop in reach reads it (a walk forgets it)
+    // Its minutes measure t when a stop opened the trip: a priced one (OpensTrip), or the order's vendor added in front
+    // farther than STOP_JOIN_YARDS (NQ8)
+    if (auto* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data))
+    {
+        errands->needs = figures.Visit;
+        if (figures.Visit)
+            errands->funds = std::make_shared<UpkeepNeeds::TripFunds>(UpkeepNeeds::PlanFunds(figures.Needs));
+        // The order's stop stands behind the hand-ins on the way to it (PN5)
+        WorldTravel::ErrandPlace const& first =
+            trip.Stops[std::min<std::size_t>(trip.Plan.BeforeOrdered, trip.Stops.size() - 1)].Place;
+        errands->opened =
+            WorldTravel::TripOpened(trip.Plan) ||
+            (trip.Ordered && WorldTravel::Yards(trip.Request.Start, first) > WorldTravel::STOP_JOIN_YARDS);
+    }
+    auto const dueOnTrip = [&due](WorldTravel::ErrandKind kind) { return due[static_cast<std::size_t>(kind)]; };
+    if (dueOnTrip(WorldTravel::ErrandKind::Repair))
+    {
+        uint32 const repairCopper = Planner::PriceRepair(bot).total;
+        WorldLogFormat::Alternatives repairWeighed;
+        if (WorldLog::Active())
+            repairWeighed = {{"repair_copper", static_cast<float>(repairCopper)},
+                             {"lowest_durability", static_cast<float>(Planner::ReadGearWear(bot).lowestPercent)},
+                             {"sellable", static_cast<float>(trip.Bot.SellableSlots)}};
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "repair", "due", static_cast<float>(repairCopper),
+                           repairWeighed);
+    }
+    // The errand row's reason: the first due need on the trip in the fixed order
+    char const* const reason = dueOnTrip(WorldTravel::ErrandKind::Repair)       ? "repair_due"
+                               : dueOnTrip(WorldTravel::ErrandKind::Shop)       ? "stock_due"
+                               : dueOnTrip(WorldTravel::ErrandKind::Train)      ? "train_due"
+                               : dueOnTrip(WorldTravel::ErrandKind::Weapon)     ? "weapon_due"
+                               : dueOnTrip(WorldTravel::ErrandKind::Profession) ? "profession_due"
+                               : dueOnTrip(WorldTravel::ErrandKind::Ride)       ? "ride_due"
+                               : dueOnTrip(WorldTravel::ErrandKind::Stable)     ? "pet_swap"
+                               : dueOnTrip(WorldTravel::ErrandKind::Tame)       ? "pet_due"
+                               : dueOnTrip(WorldTravel::ErrandKind::Charter)    ? "charter_due"
+                               : as.reason                                      ? as.reason
+                                                                                : "worth_it";
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, tripWord, reason, tripMinutes * MINUTE,
+                       WeighedOf(trip));
+    if (figures.Visit)
+        Guilds::TellMountGold(bot, figures.Needs);
+    // The trip start's riding row (PV10), for a bot whose lowest missing rank it may learn: the reason of the start's
+    // funded list, ref the rank's spell; kept: what the list the trip keeps for a first stop in reach funds the riding
+    // need; replaced: the start came inside a running errand trip
+    if (WorldLog::Active() && figures.Visit && !figures.Needs.ranks.empty() && figures.Needs.ranks.front().eligible)
+    {
+        UpkeepNeeds::RidingWhy const why = UpkeepNeeds::RidingReason(figures.Needs);
+        UpkeepNeeds::RidingWhy const kept = UpkeepNeeds::RidingReason(figures.Visit->needs);
+        WorldLogFormat::Alternatives numbers;
+        // A row holds five alternatives: where the word has four, gold gives way, so kept and replaced are written
+        for (std::size_t i = 0; i < why.count; ++i)
+            if (why.count + 2 <= WorldLogFormat::DECISION_ALTERNATIVES ||
+                std::string_view(why.numbers[i].first) != "gold")
+                numbers.Add({why.numbers[i].first, why.numbers[i].second});
+        numbers.Add({"kept", kept.need ? static_cast<float>(kept.need->funded) : 0.0f});
+        numbers.Add({"replaced", replacesTrip ? 1.0f : 0.0f});
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "ride", why.word, static_cast<float>(why.price),
+                           numbers, why.rank ? why.rank->rank.spellId : 0);
+    }
+    // The bank and mail errands it takes, then the errands it leaves out: those at a place the record refuses
+    // (place_refused), the detour rule's refusals (detour_not_worth, too_far, no_stop)
+    if (WorldLog::Active())
+        for (BankMailRow const& row : bankMail)
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, WorldTravel::ErrandKindName(row.offer.Kind),
+                               row.word, 0.0f, {{"worth", row.offer.WorthCopper}, {"cost", row.cost}});
+    if (WorldLog::Active())
+        for (WorldTravel::Refusal const& refusal : trip.PlaceRefused)
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand,
+                               WorldTravel::ErrandKindName(refusal.Offer.Kind), refusal.Reason, 0.0f,
+                               {{"worth", refusal.Offer.WorthCopper}});
+    // The ready hand-ins the trip passes (PN5): the value the seconds passing the ender would add, the ref the quest
+    if (WorldLog::Active())
+        for (WorldTravel::PassedHandIn const& passed : trip.Plan.Passed)
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand,
+                               WorldTravel::ErrandKindName(passed.Offer.Kind), "passed", passed.DetourMinutes * MINUTE,
+                               {}, passed.Offer.Id);
+    // With the bot's work known the cost holds the way back there (QS5): back_min, what it adds to the walk
+    if (WorldLog::Active())
+        for (WorldTravel::Refusal const& refusal : trip.Plan.Refused)
+        {
+            WorldLogFormat::Alternatives priced{{"worth", refusal.Offer.WorthCopper}, {"cost", refusal.CostCopper}};
+            if (trip.Request.HasWork)
+                priced.Add({"back_min", refusal.BackMinutes});
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand,
+                               WorldTravel::ErrandKindName(refusal.Offer.Kind), refusal.Reason,
+                               refusal.WalkMinutes * MINUTE, priced);
+        }
 }
 }  // namespace
 
@@ -549,7 +697,7 @@ std::shared_ptr<WorldTravel::TripFigures const> NewRpgInternal::ReadTripAtSubmit
     PerfMonitorScope const timer(SubmitRow(botAI, "planner errand: trip figures"));
     submit->readsTrip = true;
     auto figures = std::make_shared<WorldTravel::TripFigures const>(
-        std::move(ReadTrip(botAI, bot, indexes, false, sellableSlots, submit->run.get()).figures));
+        ReadTrip(botAI, bot, indexes, false, sellableSlots, submit->run.get()));
     submit->readsTrip = false;
     return figures;
 }
@@ -571,18 +719,22 @@ char const* NewRpgInternal::ErrandBlocked(PlayerbotAI* botAI)
     return nullptr;
 }
 
+char const* NewRpgInternal::ErrandsHeld(Player* bot)
+{
+    // A sick bot's party does not hold it (PY18a)
+    if (!bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS) && GroupPurposeMgr::Instance().HoldsErrands(bot))
+        return "group";
+    return bot->GetMap()->Instanceable() ? "instance" : nullptr;
+}
+
 bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
 {
     Player* bot = botAI->GetBot();
     AiObjectContext* context = botAI->GetAiObjectContext();
     // An order skips the worth rules, not the refusals of what cannot be done (ErrandBlocked)
-    // Planner-5 PY18a: a sick bot here has been handed over by recover (ErrandBlocked refuses any other), and its
-    // party does not hold it: the goal model chose the errand. A refusal writes its word
     char const* blocked = ErrandBlocked(botAI);
-    if (!blocked && !bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS) && GroupPurposeMgr::Instance().HoldsErrands(bot))
-        blocked = "group";
-    if (!blocked && bot->GetMap()->Instanceable())
-        blocked = "instance";
+    if (!blocked)
+        blocked = ErrandsHeld(bot);
     if (blocked)
     {
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "skip", blocked, 0.0f);
@@ -599,17 +751,13 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         Planner::IndexesReady() ? Planner::Indexes() : nullptr;
     if (!indexes)
         return false;
-    // A start inside a running errand trip reads that trip's kept list (its plan's funding): the riding row says so
-    bool const replacesTrip = std::holds_alternative<NewRpgInfo::Errands>(botAI->rpgInfo.data);
 
-    TripReading reading = ReadTrip(botAI, bot, indexes, order.strengthGear, SellableSlots(botAI));
+    WorldTravel::TripFigures figures = ReadTrip(botAI, bot, indexes, order.strengthGear, SellableSlots(botAI));
     if (TravelGraph::Instance().IsReady())
-        reading.figures.Route = Planner::RouteViewOf(bot);
-    WorldTravel::TripFigures const& figures = reading.figures;
+        figures.Route = Planner::RouteViewOf(bot);
     WorldTravel::PlannedErrands const trip =
         WorldTravel::PlanErrandTrip(figures, order.trip, Planner::RouteCostInputsNow());
 
-    WriteTripDifferences(bot, order, figures, trip);
     LogProfessionCheck(botAI, figures);
     WriteNeedSkips(bot, figures, trip);
     if (trip.Unplanned)
@@ -620,62 +768,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         return false;
     }
 
-    if (trip.NearestVendor)
-    {
-        measure.HasVendor = true;
-        measure.VendorMapId = trip.NearestPlace.MapId;
-        measure.VendorX = trip.NearestPlace.X;
-        measure.VendorY = trip.NearestPlace.Y;
-        measure.VendorZ = trip.NearestPlace.Z;
-    }
-    NoteBankMail(botAI, reading.bankMail);
-    NoteTownRun(botAI, bot, trip.Bot, trip.Plan);
-    if (WorldLog::Active())
-        for (WorldTravel::DroppedVendor const& vendor : trip.Dropped)
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "vendor_drop", vendor.Reason,
-                               vendor.RouteSeconds,
-                               {{"straight_yd", WorldTravel::Yards(trip.Request.Start, vendor.Place)}}, vendor.Entry);
-
-    float tripMinutes = 0.0f;
-    std::size_t errandCount = 0;
-    // The bank and mail errands' rows: joined when the stop's other errands pay its detour, else detour (WB8b)
-    struct BankMailRow
-    {
-        WorldTravel::ErrandOffer offer;
-        char const* word;
-        float cost;  // the stop's detour cost, copper
-    };
-    std::vector<BankMailRow> bankMail;
-    std::array<bool, WorldTravel::ERRAND_KIND_COUNT> due{};  // a due need's errand is on the trip, by kind
-    for (WorldTravel::TripStop const& tripStop : trip.Plan.Stops)
-    {
-        for (WorldTravel::ErrandOffer const& errand : tripStop.Errands)
-            if (errand.Due)
-                due[static_cast<std::size_t>(errand.Kind)] = true;
-        if (WorldLog::Active())
-        {
-            float const stopCost =
-                WorldTravel::DetourCost(trip.Request.Rates, tripStop.CostMinutes, tripStop.OpensTrip);
-            float otherWorth = 0.0f;
-            for (WorldTravel::ErrandOffer const& errand : tripStop.Errands)
-                if (!WorldTravel::BoxErrand(errand.Kind))
-                    otherWorth += errand.WorthCopper;
-            bool const joined = tripStop.OnRoute || otherWorth > stopCost;
-            for (WorldTravel::ErrandOffer const& errand : tripStop.Errands)
-                if (WorldTravel::BoxErrand(errand.Kind))
-                    bankMail.push_back({errand, joined ? "joined" : "detour", stopCost});
-        }
-        tripMinutes += tripStop.DetourMinutes;
-        errandCount += tripStop.Errands.size();
-    }
-
-    // The world log's decision row: the sellable stacks and free slots, the trip's stops and errands it weighed
-    WorldLogFormat::Alternatives weighed;
-    if (WorldLog::Active())
-        weighed = {{"sellable", static_cast<float>(trip.Bot.SellableSlots)},
-                   {"free_slots", static_cast<float>(trip.Bot.FreeSlots)},
-                   {"stops", static_cast<float>(trip.Stops.size())},
-                   {"errands", static_cast<float>(errandCount)}};
+    NoteTrip(botAI, figures, trip);
     if (trip.NoTrip)
     {
         LOG_DEBUG("playerbots",
@@ -688,112 +781,105 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                                       ? WorldTravel::WalkMinutes(trip.NearestYards, figures.Places.RunSpeed)
                                       : 0.0f;
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "skip", trip.NoTrip, walkMinutes * MINUTE,
-                           weighed);
+                           WeighedOf(trip));
         return false;
     }
 
-    std::vector<NewRpgInfo::ErrandStop> stops;
-    for (WorldTravel::PlannedStop const& stop : trip.Stops)
-        stops.push_back({WorldPosition(stop.Place.MapId, stop.Place.X, stop.Place.Y, stop.Place.Z), stop.tasks});
-
-    // The trip's row names the vendor, else the trainer, else its first errand (turn_in, mail, bank_withdraw)
-    char const* tripWord = trip.Sells ? "vendor" : "trainer";
-    if (!trip.Sells && !trip.Learns)
-        tripWord = order.trip.Forge || trip.Plan.Stops.empty() ? "rune"
-                   : trip.Plan.Stops.front().Errands.empty()
-                       ? "turn_in"
-                       : WorldTravel::ErrandKindName(trip.Plan.Stops.front().Errands.front().Kind);
-    RpgStatus::Start(botAI, RpgStatus::ErrandTrip(std::move(stops), bot->GetMoney()), order.word);
-    botAI->bankMail.strengthTrip.on = order.strengthGear;  // strength SG7: after the replaced status's end
-    // The trip keeps the list: a first stop in reach reads it (a walk forgets it)
-    // Its minutes measure t when a stop opened the trip: a priced one (OpensTrip), or the order's vendor added in front
-    // farther than STOP_JOIN_YARDS (NQ8)
-    if (auto* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data))
-    {
-        errands->needs = figures.Visit;
-        if (figures.Visit)
-            errands->funds = std::make_shared<UpkeepNeeds::TripFunds>(UpkeepNeeds::PlanFunds(figures.Needs));
-        // The order's stop stands behind the hand-ins on the way to it (PN5)
-        WorldTravel::ErrandPlace const& first =
-            trip.Stops[std::min<std::size_t>(trip.Plan.BeforeOrdered, trip.Stops.size() - 1)].Place;
-        errands->opened =
-            WorldTravel::TripOpened(trip.Plan) ||
-            (trip.Ordered && WorldTravel::Yards(trip.Request.Start, first) > WorldTravel::STOP_JOIN_YARDS);
-    }
-    auto const dueOnTrip = [&due](WorldTravel::ErrandKind kind) { return due[static_cast<std::size_t>(kind)]; };
-    if (dueOnTrip(WorldTravel::ErrandKind::Repair))
-    {
-        uint32 const repairCopper = Planner::PriceRepair(bot).total;
-        WorldLogFormat::Alternatives repairWeighed;
-        if (WorldLog::Active())
-            repairWeighed = {{"repair_copper", static_cast<float>(repairCopper)},
-                             {"lowest_durability", static_cast<float>(Planner::ReadGearWear(bot).lowestPercent)},
-                             {"sellable", static_cast<float>(trip.Bot.SellableSlots)}};
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "repair", "due", static_cast<float>(repairCopper),
-                           repairWeighed);
-    }
-    // The errand row's reason: the first due need on the trip in the fixed order
-    char const* const reason = dueOnTrip(WorldTravel::ErrandKind::Repair)       ? "repair_due"
-                               : dueOnTrip(WorldTravel::ErrandKind::Shop)       ? "stock_due"
-                               : dueOnTrip(WorldTravel::ErrandKind::Train)      ? "train_due"
-                               : dueOnTrip(WorldTravel::ErrandKind::Weapon)     ? "weapon_due"
-                               : dueOnTrip(WorldTravel::ErrandKind::Profession) ? "profession_due"
-                               : dueOnTrip(WorldTravel::ErrandKind::Ride)       ? "ride_due"
-                               : dueOnTrip(WorldTravel::ErrandKind::Stable)     ? "pet_swap"
-                               : dueOnTrip(WorldTravel::ErrandKind::Tame)       ? "pet_due"
-                               : dueOnTrip(WorldTravel::ErrandKind::Charter)    ? "charter_due"
-                               : order.reason                                   ? order.reason
-                                                                                : "worth_it";
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, tripWord, reason, tripMinutes * MINUTE, weighed);
-    if (figures.Visit)
-        Guilds::TellMountGold(bot, figures.Needs);
-    // The trip start's riding row (PV10), for a bot whose lowest missing rank it may learn: the reason of the start's
-    // funded list, ref the rank's spell; kept: what the list the trip keeps for a first stop in reach funds the riding
-    // need; replaced: the start came inside a running errand trip
-    if (WorldLog::Active() && figures.Visit && !figures.Needs.ranks.empty() && figures.Needs.ranks.front().eligible)
-    {
-        UpkeepNeeds::RidingWhy const why = UpkeepNeeds::RidingReason(figures.Needs);
-        UpkeepNeeds::RidingWhy const kept = UpkeepNeeds::RidingReason(figures.Visit->needs);
-        WorldLogFormat::Alternatives numbers;
-        // A row holds five alternatives: where the word has four, gold gives way, so kept and replaced are written
-        for (std::size_t i = 0; i < why.count; ++i)
-            if (why.count + 2 <= WorldLogFormat::DECISION_ALTERNATIVES ||
-                std::string_view(why.numbers[i].first) != "gold")
-                numbers.Add({why.numbers[i].first, why.numbers[i].second});
-        numbers.Add({"kept", kept.need ? static_cast<float>(kept.need->funded) : 0.0f});
-        numbers.Add({"replaced", replacesTrip ? 1.0f : 0.0f});
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "ride", why.word, static_cast<float>(why.price),
-                           numbers, why.rank ? why.rank->rank.spellId : 0);
-    }
-    // The bank and mail errands it takes, then the errands it leaves out: those at a place the record refuses
-    // (place_refused), the detour rule's refusals (detour_not_worth, too_far, no_stop)
-    if (WorldLog::Active())
-        for (BankMailRow const& row : bankMail)
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, WorldTravel::ErrandKindName(row.offer.Kind),
-                               row.word, 0.0f, {{"worth", row.offer.WorthCopper}, {"cost", row.cost}});
-    if (WorldLog::Active())
-        for (WorldTravel::Refusal const& refusal : trip.PlaceRefused)
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand,
-                               WorldTravel::ErrandKindName(refusal.Offer.Kind), refusal.Reason, 0.0f,
-                               {{"worth", refusal.Offer.WorthCopper}});
-    // The ready hand-ins the trip passes (PN5): the value the seconds passing the ender would add, the ref the quest
-    if (WorldLog::Active())
-        for (WorldTravel::PassedHandIn const& passed : trip.Plan.Passed)
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand,
-                               WorldTravel::ErrandKindName(passed.Offer.Kind), "passed", passed.DetourMinutes * MINUTE,
-                               {}, passed.Offer.Id);
-    // With the bot's work known the cost holds the way back there (QS5): back_min, what it adds to the walk
-    if (WorldLog::Active())
-        for (WorldTravel::Refusal const& refusal : trip.Plan.Refused)
-        {
-            WorldLogFormat::Alternatives priced{{"worth", refusal.Offer.WorthCopper}, {"cost", refusal.CostCopper}};
-            if (trip.Request.HasWork)
-                priced.Add({"back_min", refusal.BackMinutes});
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand,
-                               WorldTravel::ErrandKindName(refusal.Offer.Kind), refusal.Reason,
-                               refusal.WalkMinutes * MINUTE, priced);
-        }
+    WalkTrip(botAI, figures, trip, {}, {order.word, order.reason, order.trip.Forge != 0, order.strengthGear});
     return true;
+}
+
+namespace
+{
+// The needs a cheap look at the bot finds gone since the trip was planned. The others the visit judges: the stock, the
+// bank, the mail, the auction house, a craft
+bool NeedGone(PlayerbotAI* botAI, WorldTravel::TripFigures const& read, uint32 sellableSlots,
+              WorldTravel::ErrandTask const& task)
+{
+    using WorldTravel::ErrandKind;
+    Player* bot = botAI->GetBot();
+    switch (task.Step)
+    {
+        case WorldTravel::ErrandStep::TurnIn:
+            return bot->GetQuestStatus(task.Id) != QUEST_STATUS_COMPLETE;
+        case WorldTravel::ErrandStep::Rune:
+            return BankMail::RunesToCast(botAI, bot).empty();
+        case WorldTravel::ErrandStep::Tame:
+            return bot->GetPet() != nullptr;
+        case WorldTravel::ErrandStep::GuildMaster:
+            return !PayableMasterTask(bot, UpkeepNeeds::MarketKept(read.Needs));
+        case WorldTravel::ErrandStep::Trainer:
+            if (task.Kind != ErrandKind::Train)
+                return task.Id && bot->HasSpell(task.Id);
+            for (UpkeepNeeds::Need const& need : read.Needs.needs)
+                if (need.kind == UpkeepKind::TrainerSpell && need.lastSpell)
+                    return bot->HasSpell(need.lastSpell) && (!need.item || bot->HasSpell(need.item));
+            return false;
+        case WorldTravel::ErrandStep::Vendor:
+            break;
+        default:
+            return false;
+    }
+    switch (task.Kind)
+    {
+        case ErrandKind::Sell:
+            return !sellableSlots;
+        case ErrandKind::Repair:
+            return WorldTravel::RepairLevelOf(bot) == WorldTravel::NeedLevel::None;
+        case ErrandKind::BuyBag:
+        {
+            ItemTemplate const* const bag = sObjectMgr->GetItemTemplate(task.Id);
+            return bag && bag->ContainerSlots <= ItemUsageValue::SmallestBagSize(bot);
+        }
+        case ErrandKind::PvpGear:
+            return bot->HasItemCount(task.Id, 1, true);
+        default:
+            return false;
+    }
+}
+}  // namespace
+
+TripAnswer NewRpgInternal::StartGoalTrip(PlayerbotAI* botAI, Planner::Goals::Goal const& goal, char const* word)
+{
+    Player* bot = botAI->GetBot();
+    if (ErrandBlocked(botAI))
+        return TripAnswer::NotNow;
+    if (char const* const held = ErrandsHeld(bot))
+    {
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "not_here", held, 0.0f);
+        return TripAnswer::NotHere;
+    }
+    Planner::Goals::BotAtStart now;
+    now.Here = {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    now.Sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
+    now.Gone = [&, sellable = SellableSlots(botAI)](WorldTravel::ErrandTask const& task)
+    { return NeedGone(botAI, *goal.trip->Read, sellable, task); };
+    Planner::Goals::TripAtStart const start = Planner::Goals::StartOf(goal, now);
+    if (start.Changed)
+    {
+        WorldLogFormat::Alternatives since;
+        if (goal.trip && goal.trip->Read)
+            since = {
+                {"age_s", static_cast<float>(getMSTimeDiff(goal.trip->Read->NowMs, getMSTime())) / IN_MILLISECONDS},
+                {"moved_yd", WorldTravel::Yards(goal.trip->Read->Places.Here, now.Here)}};
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "changed", start.Changed, 0.0f, since);
+        return TripAnswer::Changed;
+    }
+
+    WorldTravel::TripFigures const& figures = *goal.trip->Read;
+    AiObjectContext* context = botAI->GetAiObjectContext();
+    context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet().HasVendor = false;
+    LogProfessionCheck(botAI, figures);
+    WriteNeedSkips(bot, figures, start.Trip);
+    NoteTrip(botAI, figures, start.Trip);
+    if (WorldLog::Active())
+        for (WorldTravel::ErrandTask const& task : start.Dropped)
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "task_drop",
+                               WorldTravel::ErrandKindName(task.Kind), 0.0f, {}, task.Entry);
+    WalkTrip(botAI, figures, start.Trip, start.Dropped,
+             {word, goal.reason.c_str(), goal.errand == Planner::Goals::ErrandPurpose::Rune,
+              goal.errand == Planner::Goals::ErrandPurpose::StrengthGear});
+    return TripAnswer::Started;
 }
 
 namespace

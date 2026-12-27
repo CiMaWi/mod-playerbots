@@ -6043,6 +6043,108 @@ int main()
               "NR3: the sick hearth's rest ends at the bind (mutant: it rests until the sickness ends)");
     }
 
+    // CN.87: a bot whose errand trips fall through at every start (not here, changed) asks a bounded number of plans.
+    // OnIdle's answer as PlannerService composes the pure steps, over random plans: the options' results are drawn, a
+    // plan comes one step after it was asked, and the fallback asks by its own clock (a step here)
+    {
+        struct Seen
+        {
+            std::size_t plans{0};      // asked by a trip that fell through
+            std::size_t mostInRow{0};  // between two starts
+            std::size_t fallbacks{0};  // plans that ended in the fallback
+            std::size_t failures{0};   // booked against an errand
+            std::size_t waits{0};
+            std::size_t begun{0};
+        };
+        enum class Wrong : std::uint8_t
+        {
+            None,
+            Unbounded,  // every trip that falls through asks a plan
+            Booked      // one is a refused start
+        };
+        auto const play = [](std::uint32_t seed, int startsPercent, Wrong wrong)
+        {
+            std::mt19937 rng(seed);
+            auto const chance = [&rng](int percent) { return static_cast<int>(rng() % 100) < percent; };
+            Seen seen;
+            BotGoals goals;
+            std::size_t row = 0;
+            for (std::size_t plan = 0; plan < 400; ++plan)
+            {
+                bool asked = false;
+                bool started = false;
+                std::size_t const options = 1 + rng() % 3;
+                for (std::size_t option = 0; option < options && !started && !asked; ++option)
+                {
+                    bool const begins = chance(startsPercent);
+                    bool const errand = option == 0 || chance(50);
+                    Active goal;
+                    goal.kind = errand ? Goals::GoalKind::Errand : Goals::GoalKind::Grind;
+                    goal.target = 7;
+                    if (errand)
+                        goal.SetErrand(Goals::ErrandPurpose::Repair);
+                    goals.notStarted = {Refusal::Start, Executor::Errand, std::nullopt};
+                    StartResult result = StartActive(goals, goal.kind, Executor::Errand, {7, 1, 0, false},
+                                                     [&]
+                                                     {
+                                                         if (!begins && errand)
+                                                             goals.notStarted.trip = chance(50) ? StartResult::NotHere
+                                                                                                : StartResult::Changed;
+                                                         return begins;
+                                                     });
+                    if (wrong == Wrong::Booked && TripFellThrough(result))
+                        result = StartResult::Refused;
+                    if (errand && result == StartResult::Refused)
+                    {
+                        NoteRefused(goals, goal, {plan * 1000, 10});
+                        ++seen.failures;
+                    }
+                    started = result == StartResult::Started;
+                    asked = wrong == Wrong::Unbounded ? TripFellThrough(result) : TripAsksPlan(goals, result);
+                }
+                row = started ? 0 : row + asked;
+                seen.plans += asked;
+                seen.waits += asked;
+                seen.begun += started;
+                seen.fallbacks += !started && !asked;
+                seen.mostInRow = std::max(seen.mostInRow, row);
+            }
+            return seen;
+        };
+        std::size_t most = 0;
+        std::size_t failures = 0;
+        std::size_t over = 0;
+        std::size_t asked = 0;
+        for (std::uint32_t seed = 1; seed <= 500; ++seed)
+        {
+            Seen const seen = play(seed, static_cast<int>(seed % 5) * 20, Wrong::None);
+            most = std::max(most, seen.mostInRow);
+            failures += seen.failures;
+            asked += seen.plans;
+            over += seen.plans > seen.begun + 1;  // one plan for each thing begun, and one at first
+        }
+        Seen const never = play(3, 0, Wrong::None);
+        std::printf("info: trips that fell through: %zu plans asked, at most %zu in a row, %zu bots over the bound\n",
+                    asked, most, over);
+        Check(asked && most == 1 && !failures && !over && never.plans == 1 && never.fallbacks == 399,
+              "a trip that falls through asks one plan before something starts, then the next option or the fallback "
+              "follows, and none is a failed errand");
+        Check(play(3, 0, Wrong::Unbounded).mostInRow > 1 && play(3, 0, Wrong::Booked).failures > 0,
+              "the search refuses a start that asks without a bound and one booked as a failure");
+        BotGoals later;
+        later.checkpoint = later.strengthDue = true;
+        DueMoments const due = MomentsDue(later);
+        SpendMoments(later);
+        later.strengthDue = false;
+        GiveBackMoments(later, due);
+        Check(later.checkpoint && later.strengthDue && !later.sessionDue && !later.stall,
+              "the plan asked anew decides with the moments the first one did not use");
+        Check(
+            std::string(NotStartedWord(StartResult::NotHere, Goals::GoalKind::Errand, Refusal::Start)) == "not_here" &&
+                std::string(NotStartedWord(StartResult::Changed, Goals::GoalKind::Errand, Refusal::Start)) == "changed",
+            "a trip that fell through is told by its word");
+    }
+
     // WN4: the no-option loop's bound (WN3's G3: rest, ask, rank nothing, rest again, all night at one spot). OnIdle's
     // answer as PlannerService composes the pure steps: DecideIdle; an applied plan starts (StartActive) or names why
     // not (NotStartedReason); BoundNoOption. Searched, first one answer from every idle input at every count, then

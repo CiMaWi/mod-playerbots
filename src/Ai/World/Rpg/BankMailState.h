@@ -238,9 +238,9 @@ struct AuctionVisitData
     uint32 spent{0};         // copper they cost
 };
 
-// Strength SG7 (PLAN 3.4): the buy trip the planner ordered (ErrandOrder::strengthGear), from its errand's start until
-// the strength goal ends (Planner::OnStatusEnd writes its end row and clears it); any other errand start clears it too.
-// While it is on, the auction visit's gear lines buy for every slot behind, the worst first (AuctionVisit.cpp)
+// Strength SG7 (PLAN 3.4): the buy trip the planner ordered (ErrandPurpose::StrengthGear), from its errand's start
+// until the strength goal ends (Planner::OnStatusEnd writes its end row and clears it); any other errand start clears
+// it too. While it is on, the auction visit's gear lines buy for every slot behind, the worst first (AuctionVisit.cpp)
 struct StrengthTrip
 {
     bool on{false};

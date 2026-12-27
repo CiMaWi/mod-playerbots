@@ -333,11 +333,25 @@ constexpr std::array<char const*, static_cast<std::size_t>(Refusal::Count)> REFU
     "refused_stone"};
 // clang-format on
 
+// How a goal's start went (3.5); anything but Started changed nothing but a refused goal's stall (StartActive)
+enum class StartResult : std::uint8_t
+{
+    Started,
+    NoExecutor,  // nothing starts it from here (Executor::None)
+    Stalled,     // its key stalled (MayStart)
+    Refused,     // its executor cannot start it now (no place, the errand entry's refusal)
+    Retry,       // the same interlude failed a while ago (ErrandWaits)
+    NotYet,      // it cannot be tried this second (StartFacts::notYet): no failure, the next plan tries again
+    NotHere,     // an errand trip where errands are held (a group, an instance): no failure, a new plan (TripAsksPlan)
+    Changed      // an errand trip that no longer holds: likewise
+};
+
 // The path of a planner start that did not happen (StartOption sets it, the route's and the stone's steps narrow it)
 struct NotStarted
 {
     Refusal path{Refusal::Start};
     Executor executor{Executor::None};
+    std::optional<StartResult> trip;  // an errand trip's own answer: NotYet, NotHere or Changed; none: refused
 };
 
 // What a quest goal names: a move to another place (a class quest's lone trip to its next place), or the quest route
@@ -1045,6 +1059,7 @@ struct BotGoals
     bool lastRejected{false};
     bool lastFailed{false};
     std::uint8_t noOptionRun{0};  // unstarted answers in a row since the last started goal (BoundNoOption)
+    std::uint8_t tripAnswers{0};  // errand trips in a row that were not here or had changed (TripAsksPlan)
     NotStarted notStarted;        // planner-4 PW1: the path of the last start that did not happen (StartOption)
     Fallback lastFallback{Fallback::None};
     std::uint32_t lastFallbackMs{0};
@@ -1714,6 +1729,38 @@ inline bool SpendSession(BotGoals& goals)
         return false;
     }
     return true;
+}
+
+// The moments and the choices due that a plan's decision spends (SpendMoments, SpendStrength, SpendSession)
+struct DueMoments
+{
+    bool situationChanged{false};
+    bool orderEnded{false};
+    bool checkpoint{false};
+    bool stall{false};
+    bool group{false};
+    bool stopPassed{false};
+    bool strength{false};
+    bool session{false};
+};
+
+inline DueMoments MomentsDue(BotGoals const& goals)
+{
+    return {goals.situationChanged, goals.orderEnded,  goals.checkpoint, goals.stall, goals.group,
+            goals.stopPassed,       goals.strengthDue, goals.sessionDue};
+}
+
+// The plan decided nothing after all (TripAsksPlan): the next one decides with the same moments
+inline void GiveBackMoments(BotGoals& goals, DueMoments const& due)
+{
+    goals.situationChanged = goals.situationChanged || due.situationChanged;
+    goals.orderEnded = goals.orderEnded || due.orderEnded;
+    goals.checkpoint = goals.checkpoint || due.checkpoint;
+    goals.stall = goals.stall || due.stall;
+    goals.group = goals.group || due.group;
+    goals.stopPassed = goals.stopPassed || due.stopPassed;
+    goals.strengthDue = goals.strengthDue || due.strength;
+    goals.sessionDue = goals.sessionDue || due.session;
 }
 
 // The quest orders done since the last session ended; a bot that never had one counts as many (the bound's most)
@@ -3136,17 +3183,6 @@ inline bool HoldOnlyQuest(BotGoals& goals)
     return true;
 }
 
-// How a goal's start went (3.5); anything but Started changed nothing but a refused goal's stall (StartActive)
-enum class StartResult : std::uint8_t
-{
-    Started,
-    NoExecutor,  // nothing starts it from here (Executor::None)
-    Stalled,     // its key stalled (MayStart)
-    Refused,     // its executor cannot start it now (no place, the errand entry's refusal)
-    Retry,       // the same interlude failed a while ago (ErrandWaits)
-    NotYet       // it cannot be tried this second (StartFacts::notYet): no failure, the next plan tries again
-};
-
 // Planner-5 PY25: what a start of a stone's errand leaves: refused at the cast it waits, started it is over; a try
 // that could not start yet leaves the wait as it was
 inline void NoteStoneStart(BotGoals& goals, Goals::ErrandPurpose purpose, StartResult result, Refusal path)
@@ -3175,6 +3211,10 @@ inline char const* NotStartedWord(StartResult result, Goals::GoalKind kind, Refu
             return "retry";
         case StartResult::NotYet:
             return "not_yet";
+        case StartResult::NotHere:
+            return "not_here";
+        case StartResult::Changed:
+            return "changed";
         default:
             return path < Refusal::Count ? REFUSAL_WORDS[static_cast<std::size_t>(path)] : "refused";
     }
@@ -3193,6 +3233,29 @@ struct StartFacts
     bool notYet{false};     // an errand or bind order that cannot start this second (ErrandBlocked)
 };
 
+// An errand trip that did not start though it was planned: the bot is where errands are held, or has changed since
+inline bool TripFellThrough(StartResult result)
+{
+    return result == StartResult::NotHere || result == StartResult::Changed;
+}
+
+// Whether a trip that fell through asks one new plan and the bot waits for it, as for an order (CN.72). The second in a
+// row, before anything started, asks none: the plan's next option starts, or the fallback, which has its own clock
+constexpr std::uint8_t TRIP_PLANS_IN_A_ROW = 1;
+inline bool TripAsksPlan(BotGoals const& goals, StartResult result)
+{
+    return TripFellThrough(result) && goals.tripAnswers <= TRIP_PLANS_IN_A_ROW;
+}
+
+// The result of an interlude whose executor started nothing
+inline StartResult RefusedAs(BotGoals& goals)
+{
+    StartResult const result = goals.notStarted.trip.value_or(StartResult::Refused);
+    if (TripFellThrough(result) && goals.tripAnswers <= TRIP_PLANS_IN_A_ROW)
+        ++goals.tripAnswers;
+    return result;
+}
+
 // One goal started by its executor (3.5): `start` (StartGoal) returns false having ended nothing, and then the goals
 // are as before, but a goal's key (no interlude, no bridge order) stalls as a goal without progress does (WQ6b):
 // the next idles try the plan's other options. A start ends the running status as interrupted, which marks the
@@ -3209,8 +3272,9 @@ inline StartResult StartActive(BotGoals& goals, Goals::GoalKind kind, Executor e
     if (Goals::IsInterlude(kind))
     {
         if (!start())
-            return StartResult::Refused;
+            return RefusedAs(goals);
         goals.noOptionRun = 0;  // the bot got work: the no-option bound counts anew
+        goals.tripAnswers = 0;
         return StartResult::Started;
     }
     if (facts.stallRule && !MayStart(goals, facts.key, facts.gameMs, facts.level))
@@ -3230,6 +3294,7 @@ inline StartResult StartActive(BotGoals& goals, Goals::GoalKind kind, Executor e
     goals.run.startGain = facts.gain;
     goals.run.gainCounts = GainIsProgress(kind);
     goals.noOptionRun = 0;
+    goals.tripAnswers = 0;
     return StartResult::Started;
 }
 

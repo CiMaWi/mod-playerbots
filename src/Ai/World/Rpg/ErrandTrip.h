@@ -95,6 +95,8 @@ struct TripPlaces
     }
 };
 
+struct BankMailReading;  // NewRpgErrandStart.cpp: the start's, which acts on it
+
 struct TripFigures
 {
     TripPlaces Places;
@@ -119,6 +121,7 @@ struct TripFigures
     uint32_t NowMs = 0;
     std::optional<TravelRoute::Snapshot> Route;  // the road search's view of the bot; none: straight distances
     bool FreeRides = false;
+    std::shared_ptr<BankMailReading const> BankMail;  // what the bank and mail part of Bot was read from
 };
 
 // What the job of a goal adds to the figures its submit read (ReadTripAtSubmit)

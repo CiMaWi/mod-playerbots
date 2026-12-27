@@ -1073,7 +1073,8 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     // Class quests (upkeep WU20a): a governed bot's (one that keeps its possessions) facts for the unlock bonus; the
     // job adds the trainer's spells
     situation.questsHeld = !TestConstraints::QuestChoicesAllowed(botAI->testConstraints);  // a test's noquest
-    situation.fightsHeld = !TestConstraints::StartsFights(botAI->testConstraints);         // a test's nofight
+    situation.errandsHeld = NewRpgInternal::ErrandsHeld(bot);
+    situation.fightsHeld = !TestConstraints::StartsFights(botAI->testConstraints);  // a test's nofight
     // The questing test's setting (WQ37) or a test's questonly
     situation.questingOnly =
         TestConstraints::QuestingOnly(botAI->testConstraints, sPlayerbotAIConfig.Lone.TestQuestingOnly);

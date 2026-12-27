@@ -38,6 +38,10 @@ struct TripStop;
 
 namespace Planner
 {
+namespace Goals
+{
+struct Goal;
+}
 class PlannerIndexes;
 class UpkeepIndex;
 struct Service;
@@ -53,25 +57,35 @@ struct NeedList;
 // src/Ai/World/Rpg/: a file that calls one has `using namespace NewRpgInternal;`
 namespace NewRpgInternal
 {
-// What the errand entry is asked (planning 3.19): an order of the planner, the bridge or a test command. It is never
+// What the errand entry is asked (planning 3.19): an order of the bridge, a group's stop or a test command. It is never
 // refused by worth (3.19 (7)): its vendor, when it names one the road reaches, is on the trip (PutOrderedStop)
 struct ErrandOrder
 {
     WorldTravel::TripOrder trip{};  // the vendor, trainer or runeforge the trip is built around
-    char const* reason{nullptr};  // why the planner orders it: the errand row's reason when nothing on the trip is due
-    char const* word{"errand"};   // the start's Status row word (a running status ends as interrupted)
-    bool strengthGear{false};     // strength SG7: the buy trip, one stop at the nearest auctioneer of the bot's side
-    // A planner's goal: the start compares its trip with the one the goal holds (null: it holds none) and logs where
-    // they differ. The start walks its own
-    bool ofGoal{false};
-    std::shared_ptr<WorldTravel::PlannedErrands const> planned;
+    char const* reason{nullptr};    // the errand row's reason when nothing on the trip is due
+    char const* word{"errand"};     // the start's Status row word (a running status ends as interrupted)
+    bool strengthGear{false};       // strength SG7: the buy trip, one stop at the nearest auctioneer of the bot's side
 };
 // NQ5: why an errand or bind order cannot start this second (visit, combat, dead, sick: not handed over by recover,
 // indexes: not built yet), null when it may be tried. The planner asks it first, and a start it names is no failure
 char const* ErrandBlocked(PlayerbotAI* botAI);
+// What holds errands where the bot is: "group" (its party plays no free time) or "instance"; null: nothing. The planner
+// offers none then
+char const* ErrandsHeld(Player* bot);
 // The errand entry, on the bot's map thread over the immutable indexes: builds the trip's stops and the needs list
 // once and starts the trip. False when it cannot be done (ErrandBlocked, a group, an instance, no stop in reach)
 bool StartErrand(PlayerbotAI* botAI, ErrandOrder const& order);
+// The start of a planner's errand goal, on the bot's map thread: walks the trip the goal holds, without the tasks whose
+// need is gone, and adds none (GoalTripStart.h). NotNow: ErrandBlocked, tried again; NotHere: ErrandsHeld; Changed: the
+// trip no longer holds. The last two ask a new plan (GoalApply::TripAsksPlan); none is a failure
+enum class TripAnswer : uint8
+{
+    Started,
+    NotNow,
+    NotHere,
+    Changed
+};
+TripAnswer StartGoalTrip(PlayerbotAI* botAI, Planner::Goals::Goal const& goal, char const* word);
 // NR3 (NR.4): the planner's sick_hearth errand (GoalModel AddSickHearthErrand), on the bot's map thread: a sick bot
 // handed over by recover with no errand in reach casts its hearthstone, in a rest the planner ends at the bind; its
 // errand at the inn is the next plan's. False when the stone cannot be cast (not ready, a fight, the air, a group, an
