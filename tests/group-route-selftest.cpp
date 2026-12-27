@@ -1588,6 +1588,119 @@ void DangerMemory()
           "danger: an entry is read at the side's level; an empty side holds nothing");
 }
 
+// Planner-9 PR6: bot 1503's figures (night lab30-20261225-103230): an escort at a node whose danger entry (2.35) the
+// member alone (2.32) does not hold and the group does, while a mate works its own quest 2,000 yd off. That gives
+// the member nothing to do, so its share's next stop was the escort, alone, again and again
+void FarFromMates()
+{
+    constexpr std::uint8_t LEVEL = 19;
+    constexpr std::uint32_t OWN = 284;  // hundredths; less the reserve it is 2.32
+    constexpr std::uint32_t ELSEWHERE = FIRST_QUEST;
+    constexpr std::uint32_t ESCORT = FIRST_QUEST + 1;
+    constexpr std::uint32_t KILLS = FIRST_QUEST + 2;
+    constexpr std::uint32_t NOBODY = FIRST_NPC + 90;  // a giver without a spawn: no take is listed
+    constexpr std::uint32_t MATES = FIRST_CREATURE;
+    constexpr std::uint32_t CAPTIVE = FIRST_CREATURE + 1;
+    constexpr std::uint32_t EASY = FIRST_CREATURE + 2;
+    World world;
+    world.Node(1, 0.0f);    // kills the member holds alone
+    world.Node(2, 100.0f);  // the ender
+    world.Node(3, 300.0f);  // the escort
+    world.Node(4, 1000.0f);
+    world.Node(5, 2000.0f);  // the mate's work
+    for (std::uint32_t id = 2; id <= 5; ++id)
+        world.Link(id - 1, id);
+    world.Spawn(3, CAPTIVE);
+    world.Spawn(1, EASY, 8);
+    world.Npc(2, FIRST_NPC);
+    world.Spawn(5, MATES);
+    for (std::uint32_t const quest : {ELSEWHERE, ESCORT, KILLS})
+        world.Quest(quest, 2, {{EASY, 6}}, NOBODY, FIRST_NPC);
+    for (auto const& [at, creature] : {std::pair{0, MATES}, std::pair{1, CAPTIVE}})
+    {
+        QuestObjective& work = world.gather.quests[static_cast<std::size_t>(at)].objectives[0];
+        work.target = creature;
+        work.count = 1;
+        work.talk.how = TalkHow::Guard;
+        work.talk.creature = creature;
+    }
+    Check(world.Plant(), "far mates: the graph plants");
+
+    auto const pair = [&world](std::vector<QuestSlot> log, std::uint32_t worth)
+    {
+        std::vector<Bot> bots = {MakeBot(world, 11, LEVEL, 1, std::move(log)),
+                                 MakeBot(world, 12, LEVEL, 5, {Slot(ELSEWHERE)})};
+        bots[0].snapshot.worthHundredths = worth;
+        bots[0].situation.remembered.danger = {DangerNode{3, 2350, LEVEL}};
+        bots[1].snapshot.worthHundredths = OWN;
+        return bots;
+    };
+    auto const build = [&world](std::vector<Bot> const& bots, std::uint32_t held)
+    {
+        UnderWay underWay;
+        underWay.node = held;
+        return GroupRoute::Build(world.graph, *world.targets, MembersOf(world, bots), {}, nullptr, true, underWay);
+    };
+    auto const works = [](std::vector<QuestOrder> const& orders, std::uint32_t quest)
+    {
+        return std::any_of(orders.begin(), orders.end(),
+                           [quest](QuestOrder const& order)
+                           {
+                               return std::any_of(order.expected.begin(), order.expected.end(),
+                                                  [quest](QuestOrderNeed const& need) { return need.quest == quest; });
+                           });
+    };
+
+    std::vector<Bot> const apart = pair({Slot(ESCORT)}, OWN);
+    std::array<EliteQuest::Fighter, 1> const self{GoalRoute::FighterOf(apart[0].snapshot)};
+    std::uint32_t const strength = EliteQuest::FightStrength(self).Ours();
+    GroupRoute::Plan const far = build(apart, 5);
+    Check(strength >= 2310 && strength < 2350 && !far.route.orders.empty() && far.route.orders.front().node == 5 &&
+              works(far.route.orders, ESCORT),
+          "far mates: the group's stop is the mate's and its route goes on to the escort (" + OrdersText(far.route) +
+              "), own strength " + std::to_string(strength));
+    std::vector<QuestOrder> const& way = far.members[0].route.orders;
+    Check(way.size() == 1 && way[0].word == QuestOrderWord::Way && way[0].node == 5 && way[0].expected.empty(),
+          "far mates: a member with nothing to do at the group's stop and an escort only the group holds goes to its "
+          "mates");
+    Check(!far.members[0].route.idle && far.members[0].route.worth > 0.0f,
+          "far mates: its figures stay the plan's, the escort's worth among them");
+
+    // Work it holds alone goes on meanwhile; the escort's hand-in, which rests on the escort, does not
+    std::vector<Bot> const busy = pair({Slot(ESCORT), Slot(KILLS)}, OWN);
+    GroupRoute::Plan const other = build(busy, 5);
+    std::vector<QuestOrder> const& own = other.members[0].route.orders;
+    bool const handsIn =
+        std::any_of(other.route.orders.begin(), other.route.orders.end(),
+                    [](QuestOrder const& order)
+                    {
+                        return std::any_of(order.expected.begin(), order.expected.end(), [](QuestOrderNeed const& need)
+                                           { return need.quest == ESCORT && need.objective == ORDER_HAND_IN; });
+                    });
+    Check(handsIn && works(other.route.orders, ESCORT) && works(own, KILLS) && !works(own, ESCORT),
+          "far mates: the member works what it holds alone, not the escort nor its hand-in (" +
+              OrdersText(other.route) + ")");
+
+    // The invariant: a member's mark changes no other member's stops. One strong enough alone has the same route, and
+    // its mate the same share
+    for (std::vector<QuestSlot> const& log : {std::vector{Slot(ESCORT)}, std::vector{Slot(ESCORT), Slot(KILLS)}})
+    {
+        GroupRoute::Plan const weak = build(pair(log, OWN), 5);
+        GroupRoute::Plan const strong = build(pair(log, 2 * OWN), 5);
+        Check(SameOrders(weak.route.orders, strong.route.orders) &&
+                  SameOrders(weak.members[1].route.orders, strong.members[1].route.orders) &&
+                  weak.members[1].route.stops == strong.members[1].route.stops && !(AllParty(strong) & 1u) &&
+                  works(strong.members[0].route.orders, ESCORT),
+              "far mates: the mate's stops are the same as beside a member that holds the escort alone");
+    }
+
+    // The escort as the group's own stop is worked there, marked: the member waits for its mates at it
+    GroupRoute::Plan const there = build(apart, 3);
+    Check(!there.route.orders.empty() && there.route.orders.front().node == 3 && (PartyAt(there, 3) & 1u) &&
+              works(there.members[0].route.orders, ESCORT),
+          "far mates: the escort as the group's stop is the member's, marked party (" + OrdersText(there.route) + ")");
+}
+
 // Groups-guilds WS16d-3 (WS.41, WS.42): the partner's answer at a camp, through the ask's own chain (QuestGroupBoard's
 // evaluation job, BuildMembers): each bot's own route as a group of one without its group size, the pair's shared
 // plan without route moves, each with the weights its situation gives; then the one rule (QuestGroupRules::Join)
@@ -2068,6 +2181,7 @@ struct AwayCounts
     std::size_t groups{0};
     std::size_t marked{0};     // stops marked party with nobody away
     std::size_t markDiff{0};   // with nobody away, marks other than the danger rule's of before: a fault
+    std::size_t left{0};       // such stops a member leaves to its mates (PR6)
     std::size_t sideOff{0};    // a side other than the present members' strength: a fault
     std::size_t awayMoved{0};  // the away members' worth changed the plan or the side: a fault
     std::size_t mattered{0};   // away members changed the route or the marks
@@ -2123,21 +2237,31 @@ void AwayAcross(World const& world, std::vector<Bot> bots, Gen& gen, std::size_t
     GroupRoute::Plan const together = GroupRoute::Build(world.graph, *world.targets, members);
     if (!(together.side.Ours() == all.Ours() && together.side.size == all.size))
         fault(counts.sideOff, "with nobody away the side is not the group's");
-    // The danger rule of before (WS16b's MarkParty): a kill at a node whose entry the member alone does not hold
+    // The danger rule of before (WS16b's MarkParty): a kill at a node whose entry the member alone does not hold.
+    // Planner-9 PR6: a member with nothing to do at the group's stop leaves such stops to its mates: none is marked,
+    // and its orders give it no work there
+    QuestOrder const* const stop = GroupRoute::Detail::GroupStop(together.route);
+    std::size_t const stopAt = stop ? static_cast<std::size_t>(stop - together.route.orders.data()) : 0;
     for (std::size_t m = 0; m < together.members.size(); ++m)
+    {
+        std::vector<QuestOrder> const& share = together.members[m].route.orders;
+        bool const whole = share.size() == together.route.orders.size();
+        bool const leaves = !whole || (stop && !GroupRoute::Detail::Seeks(share[stopAt]));
         for (std::size_t s = 0; s < together.route.orders.size(); ++s)
         {
             QuestOrder const& order = together.route.orders[s];
-            bool const before =
+            bool const unheld =
                 order.node && NodeRoute::Unheld(danger, solo[m], order.node) &&
                 std::any_of(order.expected.begin(), order.expected.end(), [&world](QuestOrderNeed const& need)
                             { return GroupRoute::Detail::IsKill(world.index, need, 0); });
             bool const marked = s < together.members[m].route.party.size() && together.members[m].route.party[s];
             counts.marked += marked ? 1 : 0;
-            if (marked != before)
+            counts.left += leaves && unheld ? 1 : 0;
+            if (marked != (unheld && !leaves) || (whole && leaves && unheld && !share[s].expected.empty()))
                 fault(counts.markDiff, "member " + std::to_string(m) + " stop " + std::to_string(s) +
                                            " marked unlike the danger rule of before");
         }
+    }
     std::size_t const awayCount = static_cast<std::size_t>(gen.Int(1, static_cast<int>(bots.size()) - 1));
     std::vector<std::size_t> order(bots.size());
     for (std::size_t i = 0; i < order.size(); ++i)
@@ -2786,7 +2910,7 @@ void GeneratedWorlds(std::uint32_t seed)
                                                         std::to_string(away.sideOff) + " sides and " +
                                                         std::to_string(away.awayMoved) + " plans off" +
                                                         (away.first.empty() ? "" : "; first: " + away.first));
-    Check(away.markDiff == 0 && away.marked > 0 && away.mattered > 0,
+    Check(away.markDiff == 0 && away.marked > 0 && away.left > 0 && away.mattered > 0,
           "generated (WS17e): with nobody away the party marks are the danger rule's of before (" +
               std::to_string(away.markDiff) + " off)" + (away.first.empty() ? "" : "; first: " + away.first));
     Check(twinRouted > WORLDS / 2 && twinShared >= twinAlone &&
@@ -3764,6 +3888,7 @@ int main(int argc, char** argv)
     EliteReach();
     LoneDanger();
     DangerMemory();
+    FarFromMates();
     CampAsk();
     GeneratedWorlds(seed);
     UnchangedPlans();
