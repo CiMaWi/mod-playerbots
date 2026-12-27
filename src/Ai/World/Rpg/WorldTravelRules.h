@@ -213,7 +213,7 @@ struct StuckInput
     bool StartOffMesh = false;        // the bot's own spot has no walkable poly near it
 };
 
-// Precedence: the bot's own situation first (map, transport, falling or water, off the mesh, doors), then the path
+// Precedence: the bot's own situation first (map, transport, falling, off the mesh, doors), then the path
 // result. Off the mesh comes before doors: a door does not explain a bot that cannot start any move
 inline StuckCause ClassifyStuck(StuckInput const& in)
 {
