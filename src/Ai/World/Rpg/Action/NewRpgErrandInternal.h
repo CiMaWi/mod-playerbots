@@ -51,11 +51,10 @@ struct NeedList;
 // src/Ai/World/Rpg/: a file that calls one has `using namespace NewRpgInternal;`
 namespace NewRpgInternal
 {
-// What the errand entry is asked (planning 3.19): the trigger's start (order false) or an order of the planner or the
-// bridge. An order is never refused by worth (3.19 (7)): its vendor, when it names one, is on the trip (OrderedStop)
+// What the errand entry is asked (planning 3.19): an order of the planner, the bridge or a test command. It is never
+// refused by worth (3.19 (7)): its vendor, when it names one, is on the trip (OrderedStop)
 struct ErrandOrder
 {
-    bool order{false};             // skips the worth rules
     uint32 vendor{0};              // the vendor the trip is built around (creature entry); 0 = none
     uint32 item{0};                // for a bag: the item at that vendor
     uint32 trainer{0};             // NQ25: the class trainer the planner chose (creature entry): the trip's first stop
@@ -70,8 +69,7 @@ struct ErrandOrder
 // indexes: not built yet), null when it may be tried. The planner asks it first, and a start it names is no failure
 char const* ErrandBlocked(PlayerbotAI* botAI);
 // The errand entry, on the bot's map thread over the immutable indexes: builds the trip's stops and the needs list
-// once and starts the trip. False when it cannot be done (a test's hold, no stop in reach; for an order also
-// ErrandBlocked, a group, an instance) and, for the trigger's start only, by its worth rules
+// once and starts the trip. False when it cannot be done (ErrandBlocked, a group, an instance, no stop in reach)
 bool StartErrand(PlayerbotAI* botAI, ErrandOrder const& order);
 // NR3 (NR.4): the planner's sick_hearth errand (GoalModel AddSickHearthErrand), on the bot's map thread: a sick bot
 // handed over by recover with no errand in reach casts its hearthstone, in a rest the planner ends at the bind; its

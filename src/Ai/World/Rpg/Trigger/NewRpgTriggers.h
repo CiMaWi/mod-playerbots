@@ -77,13 +77,10 @@ NeedLevel RepairLevelOf(Player* bot);
 // stock and the training at the plan that first found them). The share of rises to wanted served before pressing is
 // needs.sql's
 void LogLevelRose(Player* bot, char const* need, NeedLevel level);
-// Map thread: a due stock the gold pays a lot of, due training or a riding rank bought (UpkeepNeedRules.h
-// AnyErrandDue); one snapshot and needs list, for the trigger's look (LOOK_MS) only
-bool NeedErrandWanted(PlayerbotAI* botAI);
 }  // namespace WorldTravel
 
-// A persistent bot whose needs' level rose (ItemWorthRules.h LevelRose, NQ29): a planner bot's planner is told; any
-// other bot in an RPG status it may leave starts its errand check
+// A persistent bot whose needs' level rose (ItemWorthRules.h LevelRose, NQ29): a planner bot's planner is told. It
+// starts nothing itself
 class InventoryPressureTrigger : public Trigger
 {
 public:

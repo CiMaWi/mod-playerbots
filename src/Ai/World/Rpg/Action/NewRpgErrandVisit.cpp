@@ -782,8 +782,6 @@ std::optional<NewRpgInfo::ErrandStop> NewRpgInternal::OrderedSpot(PlayerbotAI* b
                                                                   Planner::PlannerIndexes const& indexes,
                                                                   ErrandOrder const& order)
 {
-    if (!order.order)
-        return std::nullopt;
     NewRpgInfo::ErrandStop stop;
     if (order.trainer)
     {
@@ -824,8 +822,6 @@ std::optional<NewRpgInfo::ErrandStop> NewRpgInternal::OrderedSpot(PlayerbotAI* b
 bool NewRpgInternal::OrderedStop(ErrandOrder const& order, std::optional<NewRpgInfo::ErrandStop> const& spot,
                                  std::size_t lead, std::vector<NewRpgInfo::ErrandStop>& stops)
 {
-    if (!order.order)
-        return false;
     if (order.trainer)
     {
         return WorldTravel::PutOrderedTrainerFirst(stops, order.trainer, spot ? &*spot : nullptr, BareStop, lead);

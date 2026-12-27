@@ -120,15 +120,8 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     );
     // Economy EC9b: below the loot looks (5.0) and the loot actions, above the grind pick (4.0) and every status action
     triggers.push_back(new TriggerNode("kill on the way", {NextAction("kill on the way", 4.5f)}));
-    // Above the status update (11), which would otherwise pick the next status first
-    triggers.push_back(
-        new TriggerNode(
-            "inventory pressure",
-            {
-                NextAction("new rpg start errands", 12.0f)
-            }
-        )
-    );
+    // No action: the trigger tells the planner that a need rose
+    triggers.push_back(new TriggerNode("inventory pressure", {}));
     // A running mailbox, bank or craft visit holds the bot until it ends: above the errand start and the status update
     // (a bot runs one visit at a time)
     triggers.push_back(

@@ -217,7 +217,7 @@ bool StartService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Q
         return false;
     }
     QuestOrder const service = order;  // `order` is the held plan's, the trip's start may take another
-    NewRpgInternal::ErrandOrder errand{.order = true, .word = word};
+    NewRpgInternal::ErrandOrder errand{.word = word};
     if (service.services &
         (Goals::ErrandBit(WorldTravel::ErrandKind::Train) | Goals::ErrandBit(WorldTravel::ErrandKind::Ride)))
     {
@@ -699,7 +699,7 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 return NewRpgInternal::StartSickHearth(botAI, word, goal.errand == Goals::ErrandPurpose::BoundHearth);
             }
             // The planner's order names its vendor (for a bag the nearest that sells it); the bridge's names none
-            NewRpgInternal::ErrandOrder order{.order = true, .word = word};
+            NewRpgInternal::ErrandOrder order{.word = word};
             if (goal.source == GoalApply::Source::Planner)
             {
                 order.reason = goal.reason.c_str();

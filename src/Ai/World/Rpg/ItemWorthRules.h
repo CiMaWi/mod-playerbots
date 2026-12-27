@@ -296,9 +296,6 @@ struct SlotMeasure
     // The needs' levels the trigger last spoke (NeedLevel, LevelRose) and its last look at the gear and the needs
     uint8_t BagsSpoken = 0;
     uint8_t RepairSpoken = 0;
-    uint8_t NeedsSpoken = 0;
-    uint8_t BankMailSpoken = 0;
-    uint8_t MasterSpoken = 0;  // the guild master's task (GuildRules::MasterTask, its order is its level)
     uint8_t FavourSpoken = 0;  // what a guildmate waits for (guilds WGU4c): the last look's step of it
     bool Looked = false;
     uint32_t LookMs = 0;
@@ -655,10 +652,7 @@ inline void ForgetSpokenLevels(SlotMeasure& measure)
 {
     measure.BagsSpoken = 0;
     measure.RepairSpoken = 0;
-    measure.NeedsSpoken = 0;
     measure.FavourSpoken = 0;
-    measure.BankMailSpoken = 0;
-    measure.MasterSpoken = 0;
     measure.Looked = false;
 }
 

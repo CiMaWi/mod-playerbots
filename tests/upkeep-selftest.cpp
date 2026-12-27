@@ -342,36 +342,31 @@ void CheckSickRests()
     bool everyStatus = true;
     for (StatusRow const& row : STATUS_ROWS)
         everyStatus = everyStatus && Upkeep::StatusPickable(row.status, false, false);
-    Check(Upkeep::RestEnds(true, false) && everyStatus && Upkeep::ErrandMayStart(7, false, false),
+    Check(Upkeep::RestEnds(true, false) && everyStatus && Upkeep::ErrandMayStart(7, false),
           "the sickness over, the normal pick and the errand start resume");
 }
 
-// The errand trigger's start (WT3b's interruptible statuses and the sick gate; planning 3.19 (3.6): never questing)
+// The statuses an errand may start in (WT3b's interruptible statuses and the sick gate; planning 3.19 (3.6): never
+// questing)
 void CheckErrandStart()
 {
-    std::cout << "Errand start (status: well / sick / sick with the repair handed over):\n";
+    std::cout << "Errand start (status: well / sick):\n";
     for (StatusRow const& row : STATUS_ROWS)
     {
-        bool const well = Upkeep::ErrandMayStart(row.status, false, false);
-        bool const sick = Upkeep::ErrandMayStart(row.status, true, false);
-        bool const open = Upkeep::ErrandMayStart(row.status, true, true);
-        std::cout << "  " << row.word << ": " << well << " / " << sick << " / " << open << "\n";
-        Check(well == row.interrupts && Upkeep::ErrandMayStart(row.status, false, true) == well,
-              std::string(row.word) + (row.interrupts ? " may" : " may not") + " be ended by the errand trigger");
-        Check(!sick, std::string(row.word) + ": a sick bot starts no errand until recover hands a due repair over");
-        Check(open == row.interrupts,
-              std::string(row.word) + (row.interrupts ? ": the handed-over repair may end it" : ": never ended"));
+        bool const well = Upkeep::ErrandMayStart(row.status, false);
+        bool const sick = Upkeep::ErrandMayStart(row.status, true);
+        std::cout << "  " << row.word << ": " << well << " / " << sick << "\n";
+        Check(well == row.interrupts,
+              std::string(row.word) + (row.interrupts ? " may" : " may not") + " be ended by an errand");
+        Check(!sick, std::string(row.word) + ": a sick bot starts no errand of this rule");
     }
     // The healer revive in rest, a questing bot (the planner weighs its needs, WT63c), a bot on a planned trip
-    Check(!Upkeep::ErrandMayStart(7, true, false) && Upkeep::ErrandMayStart(7, false, false),
+    Check(!Upkeep::ErrandMayStart(7, true) && Upkeep::ErrandMayStart(7, false),
           "revived sick at the healer the bot rests; the errand waits for recover's hand-over");
-    Check(Upkeep::ErrandMayStart(7, true, true) && Upkeep::ErrandMayStart(0, true, true),
-          "NE11: the sick rest (and idle) give way to the due repair recover handed over (mutant: open is ignored)");
-    Check(!Upkeep::ErrandMayStart(5, false, false) && !Upkeep::ErrandMayStart(5, true, true),
-          "the errand trigger never ends questing, a due need neither");
-    Check(!Upkeep::ErrandMayStart(10, false, false) && !Upkeep::ErrandMayStart(6, false, false),
+    Check(!Upkeep::ErrandMayStart(5, false), "the errand never ends questing, a due need neither");
+    Check(!Upkeep::ErrandMayStart(10, false) && !Upkeep::ErrandMayStart(6, false),
           "travel and flights are not ended by an errand");
-    Check(!Upkeep::ErrandMayStart(32, false, false), "a status out of range is never ended");
+    Check(!Upkeep::ErrandMayStart(32, false), "a status out of range is never ended");
 }
 
 // NR3 (NR.4): the hand-over of recover to the sick gate. Open only when sick, the recovery over (AS15: rested to
@@ -396,7 +391,7 @@ void CheckSickErrandOpen()
           "the recovery still runs: not over, the bot rests (a sick bot is not kept on foot)");
     // Nothing due: the hand-over opens, the goal model's sick gate finds no option and the bot rests (forced), as
     // GoalModelHarness's "a sick bot with nothing due rests" proves
-    Check(!Upkeep::ErrandMayStart(7, true, open(low, true)) && Upkeep::RestEnds(true, false) &&
+    Check(!open(low, true) && !Upkeep::ErrandMayStart(7, true) && Upkeep::RestEnds(true, false) &&
               !Upkeep::RestEnds(true, true),
           "a closed hand-over leaves the old rule: the sick bot rests until the sickness ends");
     // The upkeep row sick_area (NR3): the city before a hub, outside in none

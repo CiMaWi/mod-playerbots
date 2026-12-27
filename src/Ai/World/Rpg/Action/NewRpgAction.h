@@ -328,15 +328,6 @@ private:
     ObjectGuid _halted;  // the creature the bot left its way for
 };
 
-// Plans a trip (WorldTravel::PlanTrip): the errands the providers offer go to friendly vendors and quest enders near
-// the bot, each stop only when its errands are worth its detour; starts the trip when it has a stop
-class NewRpgStartErrandsAction : public NewRpgBaseAction
-{
-public:
-    NewRpgStartErrandsAction(PlayerbotAI* botAI) : NewRpgBaseAction(botAI, "new rpg start errands") {}
-    bool Execute(Event event) override;
-};
-
 // Walks the trip's stops; at each it sells, buys and repairs at the vendor and turns in the completed quests whose
 // ender stands there, then goes IDLE
 class NewRpgErrandsAction : public NewRpgBaseAction

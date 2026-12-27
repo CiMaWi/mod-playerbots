@@ -1690,9 +1690,6 @@ constexpr NeedLevel RepairLevel(std::uint8_t brokenItems, std::uint8_t lowestDur
                                                                  : NeedLevel::None;
 }
 
-// Mail, auction and bank (NQ29): wanted only; they ride on a stop the bot makes anyway
-constexpr NeedLevel WantedOnlyLevel(bool waits) { return waits ? NeedLevel::Wanted : NeedLevel::None; }
-
 // Training's level (NQ29, NQ.20): none unless the funded gold pays the cheapest waiting spell that needs no other
 // waiting one (as RepairLevel; the core's trainer path sells a spell for its whole price, and refuses a rank before its
 // prerequisite, so a cheap rank behind a dearer one does not count). After the visit every spell left that can be
@@ -2520,29 +2517,6 @@ inline bool StockErrandDue(NeedList const& list)
     for (Need const& need : list.needs)
         if (need.due && StockPayable(need))
             return true;
-    return false;
-}
-
-// A need that starts the errand check's trip planning (§3.3): a due stock the gold pays a lot of, pressing training
-// (TrainingLevel), a riding rank or a weapon skill the funded gold pays (RidingErrandDue,
-// WeaponErrandDue), a pet to tame (PetErrandDue), a PvP item with its vendor and currency (PvpErrandDue, loadouts
-// WLO6b: kind Gold, so before the stock test). The repair is the trigger's own test first (RepairLevel reads the
-// cheapest item's price)
-inline bool AnyErrandDue(NeedList const& list)
-{
-    for (Need const& need : list.needs)
-    {
-        bool const due = need.kind == UpkeepKind::TrainerSpell  ? TrainingLevel(need) >= NeedLevel::Pressing
-                         : need.kind == UpkeepKind::Riding      ? RidingErrandDue(need)
-                         : need.kind == UpkeepKind::WeaponSkill ? WeaponErrandDue(need)
-                         : need.kind == UpkeepKind::Pet         ? PetErrandDue(need)
-                         : need.kind == UpkeepKind::Profession && need.stock == UpkeepStock::Count
-                             ? ProfessionErrandDue(need)
-                         : need.order == NeedOrder::PvpGear ? PvpErrandDue(need)
-                                                            : need.due && StockPayable(need);
-        if (due)
-            return true;
-    }
     return false;
 }
 

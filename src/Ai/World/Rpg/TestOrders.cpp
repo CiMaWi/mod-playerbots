@@ -101,7 +101,7 @@ bool OrderErrand(PlayerbotAI* botAI, Player* bot, Planner::Goals::ErrandPurpose 
 {
     bool const due = purpose == Planner::Goals::ErrandPurpose::None;
     char const* const word = due ? "due" : Planner::Goals::PurposeWord(purpose);
-    NewRpgInternal::ErrandOrder errand{.order = true};
+    NewRpgInternal::ErrandOrder errand;
     if (!due)
     {
         errand.reason = word;

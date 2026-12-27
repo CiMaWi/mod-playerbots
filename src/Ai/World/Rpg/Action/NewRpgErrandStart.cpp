@@ -447,27 +447,19 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
 {
     Player* bot = botAI->GetBot();
     AiObjectContext* context = botAI->GetAiObjectContext();
-    // A held errand row refuses the trigger's trip, also one fired before the hold was taken (WU15a); an order passes
-    // it. An order skips the trigger's worth rules, not its refusals of what cannot be done (ErrandMayStart,
-    // ErrandBlocked)
-    if (order.order)
+    // An order skips the worth rules, not the refusals of what cannot be done (ErrandBlocked)
+    // Planner-5 PY18a: a sick bot here has been handed over by recover (ErrandBlocked refuses any other), and its
+    // party does not hold it: the goal model chose the errand. A refusal writes its word
+    char const* blocked = ErrandBlocked(botAI);
+    if (!blocked && !bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS) && GroupPurposeMgr::Instance().HoldsErrands(bot))
+        blocked = "group";
+    if (!blocked && bot->GetMap()->Instanceable())
+        blocked = "instance";
+    if (blocked)
     {
-        // Planner-5 PY18a: a sick bot here has been handed over by recover (ErrandBlocked refuses any other), and its
-        // party does not hold it: the goal model chose the errand. A refusal writes its word
-        char const* refused = ErrandBlocked(botAI);
-        if (!refused && !bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS) &&
-            GroupPurposeMgr::Instance().HoldsErrands(bot))
-            refused = "group";
-        if (!refused && bot->GetMap()->Instanceable())
-            refused = "instance";
-        if (refused)
-        {
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "skip", refused, 0.0f);
-            return false;
-        }
-    }
-    else if (!TestConstraints::ErrandAllowed(botAI->testConstraints))
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "skip", blocked, 0.0f);
         return false;
+    }
 
     // Strength SG7: the buy trip is on from its errand's start until its strength goal ends (set once the trip
     // started, below); any errand start clears it, so a refused start leaves none for a later visit
@@ -624,7 +616,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                             {"funded", static_cast<float>(need.funded)}},
                            need.item);
     }
-    // Pressing training makes a trip of its own (UpkeepNeeds::TrainingLevel, as AnyErrandDue); wanted training joins a
+    // Pressing training makes a trip of its own (UpkeepNeeds::TrainingLevel); wanted training joins a
     // stop near its trainer (ProvideTraining's join worth)
     bool const trainingDue = training && UpkeepNeeds::TrainingLevel(*training) >= WorldTravel::NeedLevel::Pressing;
 
@@ -1111,8 +1103,6 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         }
     return true;
 }
-
-bool NewRpgStartErrandsAction::Execute(Event /*event*/) { return StartErrand(botAI, {}); }
 
 namespace
 {

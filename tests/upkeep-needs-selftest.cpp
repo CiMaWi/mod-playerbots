@@ -201,8 +201,6 @@ void NeedLevelsTable()
                   << ": " << NeedLevelWord(level) << "\n";
         Check(level == c.level, c.what);
     }
-    Check(WantedOnlyLevel(true) == NeedLevel::Wanted && WantedOnlyLevel(false) == NeedLevel::None,
-          "mail, auction and bank: wanted only");
 }
 
 void PartialRepair(UpkeepIndex const& index)
@@ -1190,7 +1188,7 @@ void ReagentNeeds(UpkeepIndex const& index)
     NeedList const poorNeeds = Show("mage at 20, 25 silver, the reserve above it", poor, index, Rates(20));
     Need const* const poorRune = ReagentNeed(poorNeeds, ITEM_RUNE);
     std::vector<ShopLine> const poorLines = PlanShopping(poorNeeds, index, poor, VENDOR_REAGENT);
-    Check(poorNeeds.reserve > poor.money && poorRune && !poorRune->funded && !AnyErrandDue(poorNeeds) &&
+    Check(poorNeeds.reserve > poor.money && poorRune && !poorRune->funded && !StockErrandDue(poorNeeds) &&
               Line(poorLines, UpkeepStock::Reagent) &&
               Line(poorLines, UpkeepStock::Reagent)->outcome == ShopOutcome::Budget,
           "no gold above the reserve: no rune and no trip");
@@ -1488,17 +1486,16 @@ void TrainingGold(UpkeepIndex const& index)
         need && need->due && need->cheapest == 2000 && need->funded == 0,
         "the need is due, its cheapest buyable spell costs 2000 (rank 2 at 900 needs 2010): the gold's 800 buys none, "
         "so the need takes none of it (PN32)");
-    Check(need && TrainingLevel(*need) < NeedLevel::Pressing && !AnyErrandDue(list),
-          "gold below the cheapest spell: no errand");
+    Check(need && TrainingLevel(*need) < NeedLevel::Pressing, "gold below the cheapest spell: no errand");
     Snapshot rankOnly = Bot(index, CLASS_MAGE, 12, 900, 9);
     NeedList const behind = ComputeNeeds(rankOnly, index, Rates(12));
     need = Find(behind, NeedOrder::Training);
-    Check(need && TrainingLevel(*need) < NeedLevel::Pressing && !AnyErrandDue(behind),
+    Check(need && TrainingLevel(*need) < NeedLevel::Pressing,
           "gold for rank 2 only: no errand (the visit would buy nothing, so the trip would repeat)");
     Snapshot paying = Bot(index, CLASS_MAGE, 12, 2000, 9);
     NeedList const payable = ComputeNeeds(paying, index, Rates(12));
     need = Find(payable, NeedOrder::Training);
-    Check(need && need->cheapest == 2000 && TrainingLevel(*need) == NeedLevel::Pressing && AnyErrandDue(payable),
+    Check(need && need->cheapest == 2000 && TrainingLevel(*need) == NeedLevel::Pressing,
           "gold for the first rank: the errand is due");
     Snapshot priest = Bot(index, CLASS_PRIEST, 58, 6500, 51);
     NeedList const priestPoor = ComputeNeeds(priest, index, Rates(58));
@@ -1512,9 +1509,8 @@ void TrainingGold(UpkeepIndex const& index)
     Snapshot close = Bot(index, CLASS_MAGE, 11, 100 * GOLD, 9);
     NeedList const notDue = ComputeNeeds(close, index, Rates(11));
     need = Find(notDue, NeedOrder::Training);
-    Check(
-        need && !need->due && need->cheapest > 0 && TrainingLevel(*need) < NeedLevel::Pressing && !AnyErrandDue(notDue),
-        "rich but not due: no errand of its own");
+    Check(need && !need->due && need->cheapest > 0 && TrainingLevel(*need) < NeedLevel::Pressing,
+          "rich but not due: no errand of its own");
 }
 
 // What a visit buys: level order within the gold, at the game's price, a skipped spell stays a need
@@ -1576,9 +1572,8 @@ void RidingFunded(UpkeepIndex const& index)
         Need const* riding = Find(list, NeedOrder::Riding);
         if (!riding)
             continue;
-        bool const stockDue = StockErrandDue(list);
         bool const due = RidingErrandDue(*riding);
-        consistent = consistent && due == (riding->funded >= riding->copper) && (stockDue || AnyErrandDue(list) == due);
+        consistent = consistent && due == (riding->funded >= riding->copper);
         if (!due && !shortAt)
             shortAt = copper;
         if (due && !paidAt)
@@ -1687,7 +1682,7 @@ void WeaponMasters()
     Need const* need = weaponNeed(mace);
     Check(need && need->order == NeedOrder::Training && need->item == SPELL_MACES &&
               need->trainer == TRAINER_WEAPON_MASTER && need->copper == WEAPON_PRICE && need->funded >= need->copper &&
-              need->due && WeaponErrandDue(*need) && AnyErrandDue(mace),
+              need->due && WeaponErrandDue(*need),
           "a warrior carrying a mace without Maces trips to its weapon master");
     Check(mace.reserveTraining >= WEAPON_PRICE && mace.reserve >= WEAPON_PRICE,
           "the skill's price joins the training reserve");
@@ -1696,7 +1691,7 @@ void WeaponMasters()
     poor.money = 500;
     NeedList const shortGold = ComputeNeeds(poor, index, Rates(15));
     Need const* unpaid = weaponNeed(shortGold);
-    Check(unpaid && unpaid->funded < unpaid->copper && !WeaponErrandDue(*unpaid) && !AnyErrandDue(shortGold),
+    Check(unpaid && unpaid->funded < unpaid->copper && !WeaponErrandDue(*unpaid),
           "with 500 copper the need stays and makes no trip");
 
     Snapshot mage = Bot(index, CLASS_MAGE, 15, 20 * GOLD, 15);
@@ -1845,7 +1840,7 @@ void ProfessionNeeds()
     NeedList const fresh = ComputeNeeds(bot, index, Rates(5));
     Need const* learn = need(fresh, ProfessionStep::Learn, MINING);
     Check(learn && learn->kind == UpkeepKind::Profession && learn->item == MINING_APPRENTICE &&
-              learn->trainer == TRAINER_MINING && learn->due && ProfessionErrandDue(*learn) && AnyErrandDue(fresh),
+              learn->trainer == TRAINER_MINING && learn->due && ProfessionErrandDue(*learn),
           "a bot with a person and no professions has a learn need for its gatherer at level 6");
     Snapshot five = bot;
     five.level = PROFESSION_MIN_LEVEL - 1;
@@ -1957,7 +1952,7 @@ void ProfessionNeeds()
     Need const* unpaid = need(poorTools, ProfessionStep::Tool, MINING);
     std::vector<ShopLine> const poorAtSmith = PlanShopping(poorTools, index, poorMiner, VENDOR_SMITH);
     ShopLine const* shortLine = toolLine(poorAtSmith);
-    Check(unpaid && unpaid->funded < 90 && !StockPayable(*unpaid) && !AnyErrandDue(poorTools) && shortLine &&
+    Check(unpaid && unpaid->funded < 90 && !StockPayable(*unpaid) && shortLine &&
               shortLine->outcome == ShopOutcome::Budget,
           "a miner short of the pick's price takes no trip for it; at a stop it is gold short");
     // A jeweler's kit and grinder are tools by their TOOLS rows (NR20): held, neither is a need; without them, a need
@@ -2220,7 +2215,7 @@ void PetNeed()
     NeedList const lonely = Show("hunter 12, Tame Beast, no pet", lone, index, Rates(12));
     Need const* need = petNeed(lonely);
     Check(need && need->kind == UpkeepKind::Pet && need->beast == BEAST_WOLF && need->beastFamily == 1 &&
-              need->copper == 0 && need->due && PetErrandDue(*need) && AnyErrandDue(lonely),
+              need->copper == 0 && need->due && PetErrandDue(*need),
           "the nearest wanted spawn: the wolf at 100 yd (the bear is above the level, the devilsaur exotic, the cat "
           "on another map), due at once, price 0, a trip");
     Check(need && need->beastAt.map == 0 && need->beastAt.x == 100.0f, "the need names the spawn's place");
@@ -2252,7 +2247,7 @@ void PetNeed()
     Snapshot alone = hunter(12);
     alone.position = {2, 0.0f, 0.0f, 0.0f};
     NeedList const nothing = ComputeNeeds(alone, index, Rates(12));
-    Check(petNeed(nothing) && !petNeed(nothing)->due && !petNeed(nothing)->beast && !AnyErrandDue(nothing),
+    Check(petNeed(nothing) && !petNeed(nothing)->due && !petNeed(nothing)->beast,
           "no tameable spawn on the map: the need stays, no trip");
     Snapshot low = hunter(12);
     low.position = {0, 0.0f, 25.0f, 0.0f};
@@ -2290,8 +2285,7 @@ void PetSwap()
     NeedList const rich =
         Show("Beast Mastery 60 with a wolf, 20 g, no slot bought", master(20 * GOLD), index, Rates(60));
     Need const* swap = petNeed(rich);
-    Check(swap && swap->swap && swap->beast == BEAST_EXOTIC && swap->copper == 500 && swap->due &&
-              PetErrandDue(*swap) && AnyErrandDue(rich),
+    Check(swap && swap->swap && swap->beast == BEAST_EXOTIC && swap->copper == 500 && swap->due && PetErrandDue(*swap),
           "a Beast Mastery hunter at 60 swaps its wolf: the exotic beast named, the first slot's 500 c, due");
     Check(rich.reserve == ComputeNeeds(
                               [&]
@@ -2700,8 +2694,8 @@ void ReagentInvariants(UpkeepIndex const& index, std::uint64_t seed)
                     needs.emplace_back(need.item, need.copper);
             return needs;
         };
-        moved += list.reserve != plainList.reserve || list.shortfall != plainList.shortfall ||
-                 due(list) != due(plainList) || AnyErrandDue(list) != AnyErrandDue(plainList);
+        moved +=
+            list.reserve != plainList.reserve || list.shortfall != plainList.shortfall || due(list) != due(plainList);
     }
     std::cout << "   " << reagentNeeds << " reagent needs, " << spares << " of them spare, " << reagentLines
               << " lines\n";
@@ -3111,8 +3105,8 @@ void PvpGearNeeds()
     Check(first.funded == first.copper && second.copper == 0 && second.funded == 0,
           "a bot with gold above the reserve funds the price, a pick with no gold funds nothing");
     Check(PvpErrandDue(second) == (second.funded >= second.copper), "a due need with a vendor is a trip's reason");
-    // WLO6b: the errand check's trigger (AnyErrandDue) starts a trip for it alone; the need without a vendor, or with
-    // its gold funded short, starts none
+    // WLO6b: a due PvP need is a trip's reason alone; the need without a vendor, or with its gold funded short, is
+    // none
     NeedList alone;
     alone.needs = {second};
     NeedList passing;
@@ -3123,7 +3117,7 @@ void PvpGearNeeds()
     unfunded.funded = unfunded.copper - 1;
     NeedList shortList;
     shortList.needs = {unfunded};
-    Check(AnyErrandDue(alone) && !AnyErrandDue(passing) && !AnyErrandDue(shortList),
+    Check(PvpErrandDue(second) && !PvpErrandDue(first) && !PvpErrandDue(unfunded),
           "a due PvP need starts the errand check, one without a vendor or funded short does not");
     std::string const text = Describe(first);
     Check(text.find("pvp gear: ") == 0, "the line is described as 'pvp gear'");
