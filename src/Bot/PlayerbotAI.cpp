@@ -2049,6 +2049,12 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
             // this should resolve issues with MOVEMENTFLAG_ROOT being permanently set
             // when rooted during lost client control (charm + root effects)
             // @see https://github.com/azerothcore/azerothcore-wotlk/pull/23147
+
+            // Nobody is rooted in the air: a root flag beside a moving flag freezes the clients that see the bot. The
+            // core holds the bot's own root back until it has landed, so this one is a unit's the bot possesses.
+            if (bot->GetMotionMaster()->IsArcInFlight())
+                return;
+
             bool forceRoot = (packet.GetOpcode() == SMSG_FORCE_MOVE_ROOT);
             if (forceRoot)
             {
