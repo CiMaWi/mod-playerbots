@@ -2392,6 +2392,7 @@ bool Forget(PlayerbotAI* botAI, Player* bot, Store& store, bool held, std::uint3
     // The walk's own order still runs, and the layer has nothing to hand back
     if (!Carried(bot))
     {
+        NoteLayerStop(botAI, bot, store);
         bot->StopMoving();
         ++store.stops;
     }
