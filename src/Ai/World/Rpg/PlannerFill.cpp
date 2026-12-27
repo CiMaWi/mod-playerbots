@@ -1182,14 +1182,14 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     // planner-9 PR5 (PR.4): nor is a finished quest worked whose reward the game refuses for more than room; it stays
     // in the log and the next plan asks again
     std::vector<std::uint32_t>& aside = inputs.situation.setAsideQuests;
-    for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
-    {
-        uint32 const questId = bot->GetQuestSlotQuestId(slot);
-        Quest const* const quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
-        if (quest && bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE &&
-            NewRpgHelpers::RefusedBeyondRoom(bot, quest))
-            aside.push_back(questId);
-    }
+    ForEachLogQuest(bot,
+                    [&](uint16 /*slot*/, uint32 questId)
+                    {
+                        Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
+                        if (quest && bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE &&
+                            NewRpgHelpers::RefusedBeyondRoom(bot, quest))
+                            aside.push_back(questId);
+                    });
     std::sort(aside.begin(), aside.end());
     aside.erase(std::unique(aside.begin(), aside.end()), aside.end());
     std::erase_if(goals.questRounds, [bot](QuestAside::Round const& round) { return !InLog(bot, round.quest); });
