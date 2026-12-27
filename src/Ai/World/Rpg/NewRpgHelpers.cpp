@@ -119,10 +119,6 @@ bool HolidayEnded(Quest const* quest)
     return event && !sGameEventMgr->IsActiveEvent(event);
 }
 
-namespace
-{
-// PN22: the yellow takes the bot's last plan counted (GoalRoute::ListNeeds); 0 without a plan, so the green rule
-// holds nothing
 std::uint32_t YellowTakes(Player* bot)
 {
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
@@ -130,6 +126,8 @@ std::uint32_t YellowTakes(Player* bot)
     return goals && goals->plan ? goals->plan->route.yellowTakes : 0;
 }
 
+namespace
+{
 // PN22: the green rule's work left of a quest of the bot's log (QuestLogRules' GreenWork); 0 while the index builds
 float HeldGreenWork(Player* bot, uint32 questId, std::uint32_t craftQuest, HeldSlots& kept)
 {

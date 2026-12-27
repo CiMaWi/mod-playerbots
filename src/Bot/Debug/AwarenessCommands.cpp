@@ -736,6 +736,25 @@ static void JudgeFightCommand(ChatHandler* handler, PlayerbotAI* botAI, Player* 
     }
     Reply(handler, bot, line, expect, got);
 }
+bool HandleWorthCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest)
+{
+    std::vector<std::string_view> const words = Words(rest);
+    if (!words.empty() && (words.size() > 1 || words[0] != "reset"))
+    {
+        handler->SendErrorMessage("usage: playerbots aw worth <bot> [reset]", false);
+        return false;
+    }
+    std::uint32_t const before = WorthHundredths(botAI);
+    if (!words.empty() && botAI->awareness)
+    {
+        botAI->awareness->worth = AwarenessRules::Worth{};
+        botAI->awareness->fightTime = AwarenessRules::FightTime{};
+    }
+    handler->SendSysMessage(Acore::StringFormat("AW worth {}: {:.2f}, was {:.2f}", botAI->GetBot()->GetName(),
+                                                WorthHundredths(botAI) / 100.0f, before / 100.0f));
+    return true;
+}
+
 bool HandleJudgeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest)
 {
     std::vector<std::string_view> words = Words(rest);

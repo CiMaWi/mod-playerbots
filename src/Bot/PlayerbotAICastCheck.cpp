@@ -14,6 +14,7 @@
 #include "AmmoFit.h"
 #include "AoeValues.h"
 #include "AttackersValue.h"
+#include "Awareness.h"
 #include "BotEvents.h"
 #include "BotRpgState.h"
 #include "BotTactics.h"
@@ -369,7 +370,8 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
     }
 
     // VT17: a test's side plays without this kind of spell; the engine then takes the action's alternatives
-    if (LeftOutSpell(spellid) || OpenerFirst(spellid))
+    // awareness-6 AY6: a promised hold comes before the first blow
+    if (LeftOutSpell(spellid) || OpenerFirst(spellid) || Awareness::HoldBars(this, spellid, target))
     {
         castRefusal = CombatTally::CastRefusal::Impossible;
         return false;
@@ -700,7 +702,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkH
 
 bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool checkHasSpell, Item* itemTarget)
 {
-    if (!spellid || LeftOutSpell(spellid) || OpenerFirst(spellid))
+    if (!spellid || LeftOutSpell(spellid) || OpenerFirst(spellid) || Awareness::HoldBars(this, spellid, nullptr))
         return false;
 
     Pet* pet = bot->GetPet();

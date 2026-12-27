@@ -105,7 +105,14 @@ inline bool keptShort = false;  // a kept answer that fell short was used: the c
 inline bool Is(Mutant one) { return mutant == one; }
 #endif
 
-inline float Yards(Spot const& a, Spot const& b) { return std::hypot(a.x - b.x, a.y - b.y); }
+// The bits of std::hypot(dx, dy), without its call: the squares of two floats are exact in double
+inline float Yards(Spot const& a, Spot const& b)
+{
+    double const dx = a.x - b.x;
+    double const dy = a.y - b.y;
+    return static_cast<float>(std::sqrt(dx * dx + dy * dy));
+}
+
 // With the height, for a way that passes above itself
 inline float Apart(Spot const& a, Spot const& b) { return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z); }
 

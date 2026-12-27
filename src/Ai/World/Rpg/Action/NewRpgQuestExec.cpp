@@ -668,7 +668,12 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // open wait holds every step to the aim, a trigger's too; a node whose look left a creature is not reported empty
     partRow("quest exec aside", BotStepRows::PartAside);
     if (WaitAside(data))
+    {
+        // Logic cost LH18: a wait aside names its next check as the sit does; `crowded` ended the order
+        if (NewRpgHelpers::OnOrder(botAI))
+            botAI->AskOrderWait();
         return true;
+    }
     // Questing-3 QT32 (QT.20): none in sight, the trigger of an open explore need is walked into before the node is
     // reported empty
     if (WorkTrigger(data, look))
@@ -714,6 +719,8 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         return true;
     }
     NewRpgInternal::SitOut(bot, run, data.questId, yards);
+    if (!bringOpen)
+        botAI->AskOrderWait();
     return false;
 }
 

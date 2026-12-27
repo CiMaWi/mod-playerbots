@@ -33,7 +33,8 @@ constexpr std::uint32_t PROGRESS_MS = 20000;
 constexpr float PROGRESS_YARDS = 10.0f;
 // So often a way round a player may turn the bot back where it came from before it stands (INTERFACE.md §9)
 constexpr std::uint8_t ROUND_TURNS = 4;
-constexpr std::uint8_t CUT_SHORT_MAX = 4;  // this many searches cut short in a row are no way
+// This many searches cut short in a row are no way; "none" while a way round is walked counts with them
+constexpr std::uint8_t CUT_SHORT_MAX = 4;
 // A run past (INTERFACE.md §4) looks at this much of the route, or at all of it when it ends before
 constexpr float PAST_YARDS = 85.0f;
 constexpr float PAST_BESIDE_YARDS = 3.0f;  // every other circle is this far off it, and the creature's own from its end
@@ -50,6 +51,8 @@ enum class Mutant : std::uint8_t
     WaitsForStayer,
     NoWaitClock,
     GivesUpCutShort,
+    DropsRoundOnOneLook,
+    LostForever,
     StruckForever,
     RunsBeforeWait,
     CountsOutsideTheWalk,
@@ -100,7 +103,8 @@ enum class Mutant : std::uint8_t
     PlayerStandsAtTheRim,
     GivenBackInSight,
     RoundWithoutEnd,
-    RoundShutForGood
+    RoundShutForGood,
+    RowNamesTheNearest
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -131,7 +135,8 @@ enum class Why : std::uint8_t
     UnitShut,   // wait: no way to the unit the bot follows, or it stands at the last open place before it
     Struck,     // give up: the way there is was tried without getting on
     Threat,     // round, fight, wait: a player the bot keeps away from shuts the route (INTERFACE.md §9)
-    Pull        // wait, the caller's: the plan to pull this creature is begun and not answered (§5, AV.53)
+    Pull,       // wait, the caller's: the plan to pull this creature is begun and not answered (§5, AV.53)
+    Ground      // give up: nothing shuts the route, the ground falls short before its next point
 };
 
 // Why the bot does not run past: the first condition that fails, in this order. A give-up's row holds the number
@@ -198,6 +203,7 @@ struct WalkState
     std::array<std::uint64_t, WayRoundRules::CIRCLES_MAX> unseen{};
     std::size_t unseenCount = 0;
     std::uint8_t cutShort = 0;  // in a row
+    bool round = false;         // the last question's answer, looks cut short aside, was a way round
     // The creatures seen on this walk that the caller still gives: out of sight they keep their circle
     std::array<std::uint64_t, WayRoundRules::CIRCLES_MAX> known{};
     std::size_t knownCount = 0;
@@ -270,9 +276,9 @@ inline char const* WordOf(Answer answer)
 
 inline char const* WordOf(Why why)
 {
-    constexpr std::array<char const*, 13> WORDS{"clear",  "busy",   "free",       "enters",    "cut_short",
+    constexpr std::array<char const*, 14> WORDS{"clear",  "busy",   "free",       "enters",    "cut_short",
                                                 "moves",  "passes", "waited_all", "stays_put", "unit_shut",
-                                                "struck", "threat", "pull"};
+                                                "struck", "threat", "pull",       "ground"};
     return WORDS[static_cast<std::size_t>(why)];
 }
 
@@ -281,6 +287,43 @@ inline char const* WordOf(NoPast refused)
     constexpr std::array<char const*, 11> WORDS{"none", "unasked", "struck", "clear",  "second", "short",
                                                 "ends", "ground",  "helper", "health", "off"};
     return WORDS[static_cast<std::size_t>(refused)];
+}
+
+// The creature a row names: the answer's own. A give-up's: the first of `shuts` (the circles that shut the route), none
+// when the ground did, else the nearest shut circle the route passes beside. Else the nearest circle that meets the
+// route
+inline std::uint64_t RowCreature(WalkOut const& out, WayRoundRules::Input const& in, std::uint32_t shuts)
+{
+    if (out.creature || out.why == Why::Ground)
+        return out.creature;
+    bool gaveUp = out.answer == Answer::GiveUp;
+#ifdef WALK_CHOICE_RULES_MUTANTS
+    gaveUp = gaveUp && !Is(Mutant::RowNamesTheNearest);
+#endif
+    std::size_t const count = std::min(in.circleCount, WayRoundRules::CIRCLES_MAX);
+    if (gaveUp)
+        for (std::size_t c = 0; c < count; ++c)
+            if (shuts >> c & 1u)
+                return in.circles[c].id;
+    auto const nearest = [&](float margin, bool shutOnly)
+    {
+        std::uint64_t named = 0;
+        float least = 0.0f;
+        for (std::size_t c = 0; c < count; ++c)
+        {
+            float const yards = WayRoundRules::EdgeAt(in.circles[c], in.bot, 0.0f);
+            if ((shutOnly && in.circles[c].entry != WayRoundRules::Entry::Shut) || (named && yards >= least) ||
+                !WayRoundRules::Meets(in, margin, in.numbers.sightYards, 1u << c))
+                continue;
+            named = in.circles[c].id;
+            least = yards;
+        }
+        return named;
+    };
+    if (gaveUp)
+        if (std::uint64_t const beside = nearest(BESIDE_YARDS, true))
+            return beside;
+    return nearest(WayRoundRules::MEET_YARDS, false);
 }
 
 constexpr std::uint8_t Bit(Answer answer) { return static_cast<std::uint8_t>(1u << static_cast<unsigned>(answer)); }
@@ -825,6 +868,7 @@ private:
             _s.ahead = 0;
             _s.unseenCount = 0;
             _s.cutShort = 0;
+            _s.round = false;
             _s.askMs = WayRoundRules::ASK_MS;
             Lead(false);
             if (_s.held)
@@ -856,6 +900,8 @@ private:
         if (_s.held && Found(_s.found))
             RoundGoes(_s.found.cost + cut - _s.unitYards);
         Choose(cutShort);
+        if (_s.why != Why::CutShort)
+            _s.round = _s.answer == Answer::Round;
         _s.struck |= strikes;
         _s.askMs = WayRoundRules::ASK_MS;
         if (strikes || _s.why == Why::CutShort)
@@ -1121,11 +1167,20 @@ private:
         return -1.0f;
     }
 
+    // "None" while a way round is walked proves as little as a search cut short (AY.3): the old way stands
     bool CutShort()
     {
         bool const bounds = _s.found.result == WayRoundRules::Result::Bounds;
+        // Before a player who shuts the route it waits anyway, with the player's reason
+        bool lost = _s.round && !Found(_s.found) && !(_s.found.shuts & _in.players);
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        lost = lost && !Is(Mutant::DropsRoundOnOneLook);
+        if (Is(Mutant::LostForever) && lost)
+            return true;
+#endif
+        bool const unsure = bounds || lost;
         _s.cutShort =
-            bounds ? static_cast<std::uint8_t>(std::min(_s.cutShort + 1, int{CUT_SHORT_MAX})) : std::uint8_t{0};
+            unsure ? static_cast<std::uint8_t>(std::min(_s.cutShort + 1, int{CUT_SHORT_MAX})) : std::uint8_t{0};
 #ifdef WALK_CHOICE_RULES_MUTANTS
         if (Is(Mutant::GivesUpCutShort))
             return false;
@@ -1135,7 +1190,7 @@ private:
             return bounds && outside < CUT_SHORT_MAX;
         }
 #endif
-        return bounds && _s.cutShort < CUT_SHORT_MAX;
+        return unsure && _s.cutShort < CUT_SHORT_MAX;
     }
 
     // The cost left of a way, less the yards a follower's unit went. The strikes fall when the bot got on; returns the
@@ -1225,7 +1280,9 @@ private:
             return Take(Answer::RunPast, Why::Passes, past);
         if (_given.unit && !found)
             return WaitForUnit();
-        Why const why = mover ? Why::WaitedAll : found ? Why::Struck : Why::StaysPut;
+        Why why = mover ? Why::WaitedAll : found ? Why::Struck : Why::StaysPut;
+        if (why == Why::StaysPut && !_s.found.shuts && !GroundAhead())
+            why = Why::Ground;
         Take(Answer::GiveUp, why, mover);
     }
 
@@ -1406,6 +1463,13 @@ private:
             return NoPast::Ground;
         past = _in.circles[nearest].id;
         return _asks.RunPast(past, next);
+    }
+
+    // Whether the ground leads on to the route's next point
+    bool GroundAhead() const
+    {
+        WayRoundRules::Way const way = RouteWay();
+        return GroundTo(way.points[NextOn(way, _in.bot)]);
     }
 
     // As the search asks its way: no farther than GROUND_AHEAD_YARDS

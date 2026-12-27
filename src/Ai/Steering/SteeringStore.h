@@ -17,6 +17,7 @@
 #include "BotMotionRules.h"
 #include "FightPlaceRules.h"
 #include "FlightWayRules.h"
+#include "GiveUpRules.h"
 #include "NamedPlaceRules.h"
 #include "Steering.h"
 #include "SteeringRules.h"
@@ -135,7 +136,13 @@ struct Store
     SteeringRules::WalkHold hold = SteeringRules::WalkHold::None;
     std::uint32_t holdLookMs = 0;
     std::uint32_t blockedMs = 0;
-    WayRoundRules::Spot blockedEnd;  // where the walk that gave up went (TakeBlocked's `end`)
+    // Where the walk that gave up went, and the place its caller walks to: the same, but of a noted walk (NoteWalkEnd)
+    WayRoundRules::Spot blockedEnd;
+    WayRoundRules::Spot blockedPlace;
+    // When a caller last asked for any walk's end, and in which instance (GiveUpRules)
+    std::uint32_t blockedAskedMs = 0;
+    std::uint32_t blockedAskedIn = 0;
+    GiveUpRules::Memory forgotten;
     // Planner PQ9: when the walk last attacked a creature for its way (0: never) and where that walk went (WayHeldOf)
     std::uint32_t foughtMs = 0;
     WayRoundRules::Spot foughtEnd;

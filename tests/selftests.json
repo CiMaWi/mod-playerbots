@@ -936,6 +936,13 @@
             "success": "chest-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "loot-table-selftest.cpp",
+            "includes": [
+                "src/Mgr/Item"
+            ],
+            "success": "loot-table: \\d+ passed, 0 failed"
+        },
+        {
             "file": "move-to-loot-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Actions"
@@ -1170,6 +1177,13 @@
                 "src/Bot/Engine"
             ],
             "success": "hold-first: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pull-pet-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "success": "pull-pet: \\d+ passed, 0 failed"
         },
         {
             "file": "control-rules-selftest.cpp",
@@ -1833,6 +1847,16 @@
                 "src/Ai/Awareness"
             ],
             "success": "seed=\\d+ cases=\\d+[\\s\\S]*\\d+ passed, 0 failed"
+        },
+        {
+            "file": "quest-log-kept-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "seed=\\d+ steps=\\d+[\\s\\S]*\\d+ passed, 0 failed"
         },
         {
             "file": "quest-log-selftest.cpp",
@@ -3088,6 +3112,13 @@
                 "src/Ai/Awareness"
             ],
             "success": "way-circle: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "give-up-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "success": "give-up: \\d+ passed, 0 failed"
         },
         {
             "file": "way-route-selftest.cpp",

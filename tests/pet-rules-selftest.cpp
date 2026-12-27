@@ -42,7 +42,7 @@ using namespace PetRules;
 // The oracle: each refusing fact as a list, written apart from Orders
 bool OrderOracle(OrderFacts const& f)
 {
-    std::array<bool, 10> const refuses = {
+    std::array<bool, 11> const refuses = {
         !f.botAttacksTarget,
         f.petOnTarget,
         f.passive,
@@ -53,6 +53,7 @@ bool OrderOracle(OrderFacts const& f)
         f.dungeonOutOfCombat,
         f.weakUntouched,
         f.holdPending,
+        f.pullWaits,
     };
     for (bool const r : refuses)
         if (r)
@@ -74,6 +75,7 @@ OrderFacts FromBits(unsigned bits)
     f.dungeonOutOfCombat = bits & 256;
     f.weakUntouched = bits & 512;
     f.holdPending = bits & 1024;
+    f.pullWaits = bits & 2048;
     return f;
 }
 
@@ -112,6 +114,7 @@ std::vector<OrderCase> OrderCases()
         "a weak creature no player has damaged (the bot's hit comes first): none",
         [](OrderFacts& f) { f.weakUntouched = true; }, false);
     with("the bot holds a neighbour first: none", [](OrderFacts& f) { f.holdPending = true; }, false);
+    with("the pulled target still near its group: none", [](OrderFacts& f) { f.pullWaits = true; }, false);
     return cases;
 }
 
@@ -122,7 +125,7 @@ void Orders()
         Check(PetRules::Orders(c.facts) == c.orders, c.name);
 
     int wrong = 0;
-    for (unsigned bits = 0; bits < 2048; ++bits)
+    for (unsigned bits = 0; bits < 4096; ++bits)
         if (PetRules::Orders(FromBits(bits)) != OrderOracle(FromBits(bits)))
             ++wrong;
     Check(wrong == 0, "the order over its whole grid against the oracle");
@@ -147,6 +150,7 @@ void Orders()
     Check(refused(without([](OrderFacts& f) { f.stay = false; })), "mutant refused: stay ignored");
     Check(refused(without([](OrderFacts& f) { f.passive = false; })), "mutant refused: passive ignored");
     Check(refused(without([](OrderFacts& f) { f.returning = false; })), "mutant refused: a follow on its way ignored");
+    Check(refused(without([](OrderFacts& f) { f.pullWaits = false; })), "mutant refused: the pull's wait ignored");
     Check(!refused(OrderOracle), "the oracle itself is not refused");
     Check(refused(
               [](OrderFacts const& f)

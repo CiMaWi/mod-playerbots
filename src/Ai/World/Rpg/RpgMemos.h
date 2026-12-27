@@ -14,6 +14,7 @@
 #include "ObjectGuid.h"
 #include "QuestCallRules.h"
 #include "QuestGuardRules.h"
+#include "QuestLogKept.h"
 #include "Timer.h"
 #include "TravelMgr.h"
 #include "WorldTravelTypes.h"
@@ -64,6 +65,9 @@ struct RpgMemos
     // END QUEST GIVER
 
     QuestSceneMemo scene;
+
+    // The log upkeep's last "nothing to drop" (OrganizeQuestLog)
+    Planner::QuestLog::KeptLog keptLog;
 };
 
 #endif

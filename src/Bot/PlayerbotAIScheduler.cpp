@@ -19,6 +19,7 @@
 #include "GameTime.h"
 #include "GroupClaimsBot.h"
 #include "LastSpellCastValue.h"
+#include "NewRpgHelpers.h"
 #include "PartyMemberToHeal.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
@@ -57,6 +58,10 @@ bool EnemyOn(Player const& bot)
 void PlayerbotAI::TakeEvents(bool isCasting)
 {
     uint32 seen = events.exchange(0, std::memory_order_relaxed);
+
+    // Logic cost LH18: what stood the bot up in its order's wait without an event is seen at the poll's next check
+    if (orderWait && pollClock.AtCheck() && NewRpgHelpers::StoodInOrderWait(this))
+        ResetActionDuration();
 
     // Logic cost LG17: the bot's work changed outside its check: its plan's job finished on a planner worker, or its
     // questing group's spot moved or freed. The worker and the board leave a mark under their own lock and keep only
@@ -377,6 +382,7 @@ void PlayerbotAI::WakeForDue()
 
 void PlayerbotAI::SleepUntil(uint32 timerMs)
 {
+    bool const asked = std::exchange(orderWaitAsked, false);
     uint32 const fallbackMs = GetReactDelay();
     bool byTimer = false;
     uint32 const sleepMs = BotEvents::SleepMs(fallbackMs, timerMs, byTimer);
@@ -386,7 +392,18 @@ void PlayerbotAI::SleepUntil(uint32 timerMs)
         if (holdDelay >= fallbackMs)
             sleepCause = BotEvents::Cause::Hold;
         else
+        {
             sleepCause = fallbackMs <= BotEvents::STEP_CHECK_MS ? BotEvents::Cause::Step : BotEvents::Cause::Fallback;
+            // Logic cost LH18: a check that ended in the order's wait names its next one, where the poll's step would
+            // follow it. It stays a `step` check (the `Standing poll:` rows)
+            if (asked && fallbackMs == BotEvents::STEP_CHECK_MS && !holdDelay && !thinkDelay)
+            {
+                uint32 const now = getMSTime();
+                uint32 const dueMs = NewRpgHelpers::OrderWaitMs(this, now);
+                if (dueMs > nextAICheckDelay)
+                    SetOrderWait(dueMs, nextAICheckDelay, now);
+            }
+        }
         return;
     }
 
@@ -438,6 +455,7 @@ void PlayerbotAI::RunWorkChain(bool minimal)
             return;
         if (PerfMonitor::IsEnabled())
             PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, "Scheduler chain pass"));
+        orderWaitAsked = false;  // the last pass's to ask
         UpdateAIInternal(0, minimal);
     }
 }

@@ -35,6 +35,8 @@ struct WaitingUnits
 {
     uint32_t entry = 0;
     uint32_t units = 0;
+
+    bool operator==(WaitingUnits const&) const = default;
 };
 
 inline void AddUnits(std::vector<WaitingUnits>& waiting, uint32_t entry, uint32_t units)

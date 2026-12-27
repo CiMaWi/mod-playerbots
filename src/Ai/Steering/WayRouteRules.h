@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -24,6 +25,7 @@ using WayRoundRules::Spot;
 constexpr std::size_t KEPT_MAX = WayRoundRules::ROUTE_MAX - 1;
 constexpr float PIECE_END_YARDS = 5.0f;     // a spline that ends this far short of its walk's end is a piece of the way
 constexpr float ARRIVED_YARDS = 3.0f;       // the walk itself goes the last yards
+constexpr float FLOOR_YARDS = 4.0f;         // more above or below is another floor
 constexpr float END_AT_UNIT_YARDS = 10.0f;  // a walk's end this near to a wanted creature goes along with it
 
 #ifdef WAY_ROUTE_RULES_MUTANTS
@@ -36,7 +38,10 @@ enum class Mutant : std::uint8_t
     EndStays,
     AnotherEndIsTheSame,
     EndByItsPlaceOnly,
-    RestInThePlane
+    RestInThePlane,
+    ArrivesInThePlane,
+    GoesStraightUp,
+    CutNeverArrives
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -53,6 +58,27 @@ struct Route
     Spot place;
     std::uint64_t unit = 0;  // the unit a follower walks to, 0: none
 };
+
+// Whether no ground leads straight from one spot to the other: a floor apart, and steeper than a walk climbs
+inline bool Climbs(Spot const& from, Spot const& to)
+{
+#ifdef WAY_ROUTE_RULES_MUTANTS
+    if (Is(Mutant::GoesStraightUp))
+        return false;
+#endif
+    return std::abs(to.z - from.z) > std::max(FLOOR_YARDS, WayRoundRules::Yards(from, to));
+}
+
+// Whether `at` is the spot, on its floor
+inline bool At(Spot const& at, Spot const& spot)
+{
+    float const up = std::abs(at.z - spot.z);
+#ifdef WAY_ROUTE_RULES_MUTANTS
+    if (Is(Mutant::ArrivesInThePlane))
+        return WayRoundRules::Yards(at, spot) <= ARRIVED_YARDS;
+#endif
+    return WayRoundRules::Yards(at, spot) <= ARRIVED_YARDS && up <= FLOOR_YARDS;
+}
 
 // From the bot along `path` to `end`: the walk's own end, or null when the path ends there. whole: `path` is not cut
 inline Route RouteOf(Spot const& bot, Spot const* path, std::size_t count, bool whole, Spot const* end)
@@ -72,6 +98,8 @@ inline Route RouteOf(Spot const& bot, Spot const* path, std::size_t count, bool 
 #endif
     if (!end || (route.final && WayRoundRules::Yards(route.goal, *end) < PIECE_END_YARDS))
         return route;
+    // A way that ends under its goal is cut: the way up is the walk's next order
+    route.final = route.final && !Climbs(route.goal, *end);
     route.goal = *end;
     if (!route.final)
         return route;
@@ -121,6 +149,20 @@ inline Route Rest(Route const& kept, Spot const& bot)
     for (; next < kept.count && rest.count < rest.points.size(); ++next)
         rest.points[rest.count++] = kept.points[next];
     return rest;
+}
+
+// Whether the bot, at the first point, has walked the route: it is at the goal, or at the end of a cut route whose
+// goal lies a floor up or down there. Awareness-6 AY5: a bot under its goal had arrived in the plane
+inline bool Arrived(Route const& route)
+{
+    if (At(route.points[0], route.goal))
+        return true;
+#ifdef WAY_ROUTE_RULES_MUTANTS
+    if (Is(Mutant::CutNeverArrives))
+        return false;
+#endif
+    Spot const& last = route.points[route.count - 1];
+    return !route.final && Climbs(last, route.goal) && At(route.points[0], last);
 }
 
 // The walk's end moved, as a wanted creature does

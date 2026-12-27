@@ -9,8 +9,10 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
+#include "BankMailTypes.h"
 #include "GlyphRules.h"
 #include "ItemMarketRules.h"
 
@@ -21,6 +23,10 @@ struct Snapshot;  // AuctionIndexRules.h
 namespace AuctionRules
 {
 struct Table;  // AuctionRules.h
+}
+namespace SkillPath
+{
+struct Path;  // SkillPathRules.h
 }
 
 namespace Planner
@@ -44,15 +50,30 @@ struct SubmitKept
         std::vector<GlyphRules::Want> glyphs;
     };
 
+    // The carried keeps were read in this submit (BankMail::ReadCarriedKeeps; the answer itself stands in the bot's
+    // BankKnowledge), and what may have changed since: the values they were read from
+    struct Carried
+    {
+        bool known{false};
+        std::uint32_t leaveOut{0};
+        SkillPath::Path const* path{nullptr};
+        std::shared_ptr<AuctionRules::Table const> reference;
+        std::shared_ptr<AuctionIndex::Snapshot const> index;
+        std::optional<std::uint32_t> demandMs;  // DemandCache::builtMs; none: demand was not asked
+        std::optional<bool> pressed;            // "should sell"; none: it was not asked
+        std::vector<BankMail::WaitingUnits> mail;
+    };
+
     Snapshot const& snapshot;
     Market market;
+    Carried carried;
 };
 
 // Sets the bot's pointer for the scope of a submit
 class SubmitScope
 {
 public:
-    SubmitScope(SubmitKept*& pointer, Snapshot const& snapshot) : _pointer(pointer), _kept{snapshot, {}}
+    SubmitScope(SubmitKept*& pointer, Snapshot const& snapshot) : _pointer(pointer), _kept{snapshot, {}, {}}
     {
         _pointer = &_kept;
     }

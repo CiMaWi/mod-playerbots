@@ -13,6 +13,7 @@
 #include "AmmoFit.h"
 #include "Awareness.h"
 #include "AwarenessInternal.h"
+#include "CharmInfo.h"
 #include "CombatTarget.h"
 #include "Creature.h"
 #include "GameTime.h"
@@ -23,6 +24,8 @@
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "Playerbots.h"
+#include "PullPetRules.h"
 #include "SteeringStore.h"
 #include "Timer.h"
 #include "WalkWay.h"
@@ -128,8 +131,35 @@ PullRules::Input InputOf(PlayerbotAI* botAI, Player* bot, Picture const& picture
     return in;
 }
 
+// A pet that goes at what the bot attacks (PetRules::Orders)
+bool PetGoes(Player const* bot)
+{
+    Guardian const* const pet = bot->GetGuardianPet();
+    if (!pet || !pet->IsAlive() || pet->HasReactState(REACT_PASSIVE))
+        return false;
+    CharmInfo const* const charmInfo = const_cast<Guardian*>(pet)->GetCharmInfo();
+    return charmInfo && !charmInfo->HasCommandState(COMMAND_STAY);
+}
+
+// Whether the creature leaves its group for the bot
+bool ComesOut(Creature const* target, Seen const& seen, PullRules::Plan const& plan)
+{
+    return PullPetRules::Comes(seen.casts, plan.corner,
+                               target->HasUnitState(UNIT_STATE_ROOT) || target->HasUnitFlag(UNIT_FLAG_DISABLE_MOVE));
+}
+
+void AddJoins(AwarenessRules::UnitList& joins, AwarenessRules::UnitList const& more)
+{
+    joins.formation |= more.formation;
+    for (std::uint8_t i = 0; i < more.size && joins.size < AwarenessRules::PICTURE_SIZE; ++i)
+        if (std::find(joins.refs.begin(), joins.refs.begin() + joins.size, more.refs[i]) ==
+            joins.refs.begin() + joins.size)
+            joins.refs[joins.size++] = more.refs[i];
+}
+
 // Whoever joins the target's fight by its call or its formation while the bot draws it off: asked where the target
-// stands, with the bot where it opens, and where it is fought. PullRules asked the line between
+// stands, with the bot where it opens, and where it is fought. PullRules asked the line between. A target that does not
+// come out is fought by the bot's pet where it stands: whoever notices the pet there joins too (AY7)
 AwarenessRules::UnitList PullJoiners(Player* bot, Picture const& picture, std::int16_t slot,
                                      PullRules::Plan const& plan)
 {
@@ -142,12 +172,13 @@ AwarenessRules::UnitList PullJoiners(Player* bot, Picture const& picture, std::i
     there.self.x = target.x = plan.stand.x;
     there.self.y = target.y = plan.stand.y;
     there.self.z = target.z = plan.stand.z;
-    AwarenessRules::UnitList const more = Awareness::JoinersIn(bot, there, slot, AwarenessRules::CallReach::Chain);
-    joins.formation |= more.formation;
-    for (std::uint8_t i = 0; i < more.size && joins.size < AwarenessRules::PICTURE_SIZE; ++i)
-        if (std::find(joins.refs.begin(), joins.refs.begin() + joins.size, more.refs[i]) ==
-            joins.refs.begin() + joins.size)
-            joins.refs[joins.size++] = more.refs[i];
+    AddJoins(joins, Awareness::JoinersIn(bot, there, slot, AwarenessRules::CallReach::Chain));
+    Seen const& seen = picture.units[static_cast<std::size_t>(slot)];
+    Creature const* const creature = ObjectAccessor::GetCreature(*bot, ObjectGuid(seen.guid));
+    if (creature && PetGoes(bot) && !ComesOut(creature, seen, plan))
+        AddJoins(joins, PullPetRules::Noticing(
+                            picture, slot,
+                            PullPetRules::WayAt({plan.open.x, plan.open.y, plan.open.z}, {seen.x, seen.y, seen.z})));
     return joins;
 }
 
@@ -294,6 +325,7 @@ Fighters FightersOf(Player* bot, std::uint64_t target)
 // The pull that is carried out is over
 void EndAct(Player* bot, Store& store, PullActRules::State const& act, PullActRules::End end)
 {
+    Awareness::EndPullPet(GET_PLAYERBOT_AI(bot), end == PullActRules::End::Fight);
     PullStore& pull = *store.pull;
     std::uint32_t const now = Now();
     Creature const* const creature = ObjectAccessor::GetCreature(*bot, ObjectGuid(act.id));
@@ -436,6 +468,8 @@ bool BeginAct(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t targe
     pull.shotMs = 0;
     PullActRules::Begin(pull.act, target, plan,
                         {creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ()}, now);
+    if (ComesOut(creature, picture.units[slot], plan))
+        Awareness::BeginPullPet(botAI, target);
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "pull",
                        plan.corner   ? "corner"
                        : plan.shoots ? "shot"

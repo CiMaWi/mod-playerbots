@@ -48,6 +48,11 @@ bool OnOrder(PlayerbotAI* botAI);
 // Questing-2 QS7a: the bot sits out its order's quiet wait (QuestFieldExec::SitsDown) and is not in combat; the
 // stand-up after a check (PlayerbotAI::DoNextAction) leaves it seated then. O(1)
 bool SitsInOrderWait(PlayerbotAI* botAI);
+// Logic cost LH18: the ms until the order of a bot that waits at its place can decide next (QuestOrderWait.h); 0: the
+// regular poll goes on. Asked after a check that ended in the sit or the wait aside. And whether something stood the
+// bot up in its sit. Both O(1) (the book of failures is bounded), the bot's map thread (NewRpgQuestSit.cpp)
+uint32 OrderWaitMs(PlayerbotAI* botAI, uint32 now);
+bool StoodInOrderWait(PlayerbotAI* botAI);
 // Questing-coverage WQC9, WQC17: a quest step keeps the bot off its mount: a giver follows it, or it waits at its
 // order's place (QuestFieldExec::KeepsOnFoot). O(1)
 bool QuestKeepsOnFoot(PlayerbotAI* botAI);
@@ -68,6 +73,9 @@ bool HolidayEnded(Quest const* quest);
 // A holiday's quest whose holiday the event calendar runs now: it does so until the next server start (a command
 // aside), so what the quest index says of it holds for the session. O(log events)
 bool HolidayRuns(Quest const* quest);
+// PN22: the yellow takes the bot's last plan counted (GoalRoute::ListNeeds); 0 without a plan, so the green rule
+// holds nothing. Map thread
+std::uint32_t YellowTakes(Player* bot);
 // The quest of the bot's log as the one drop reads it (QuestLogRules' Abandon). Map thread
 Planner::QuestLog::Held LogHeld(Player* bot, Quest const* quest);
 // The log's slots one pass over the log reads for its green quests (logic-cost LG7): filled at the first quest that
