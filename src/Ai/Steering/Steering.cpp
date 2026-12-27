@@ -308,6 +308,7 @@ struct Item
         Away,     // away <degrees> <yards> <range>: a place from where the bot stands at the take
         Farther,  // farther <entry> <yards>: the nearest creature of the entry, at the take
         Within,   // within <entry> <yards>; both also at a fight's ranks: reach, beside (within), back (farther)
+        Flee,     // flee <entry>: away from that creature, as a flight's homes
         Hold      // hold: still, at the bot's place at the take
     };
     What what = What::Place;
@@ -315,7 +316,7 @@ struct Item
     float b = 0.0f;
     float c = 0.0f;
     std::uint32_t entry = 0;
-    Rank rank = Rank::TestPlace;  // Farther, Within
+    Rank rank = Rank::TestPlace;  // Farther, Within, Flee
 };
 
 struct Post
@@ -5445,6 +5446,7 @@ void TakePosts(PlayerbotAI* botAI, Player* bot, std::uint32_t now)
                     break;
                 case Item::What::Farther:
                 case Item::What::Within:
+                case Item::What::Flee:
                 {
                     Creature* creature = bot->FindNearestCreature(item.entry, NEAR_YARDS);
                     if (!creature)
@@ -5456,6 +5458,7 @@ void TakePosts(PlayerbotAI* botAI, Player* bot, std::uint32_t now)
                     entry.anchor = SteeringRules::Anchor::Unit;
                     entry.unitId = creature->GetGUID().GetRawValue();
                     entry.kind = item.what == Item::What::Farther ? SteeringRules::Kind::FartherThan
+                                 : item.what == Item::What::Flee  ? SteeringRules::Kind::AwayFrom
                                                                   : SteeringRules::Kind::Within;
                     entry.range = item.a;
                     entry.rank = RankValue(item.rank);
@@ -5760,6 +5763,15 @@ bool ParseItems(std::vector<std::string_view> const& words, std::size_t at, Post
                                            : Rank::FightBack;
             float entry = 0.0f;
             if (!ParseFloat(words, at, entry) || entry <= 0.0f || !ParseFloat(words, at, item.a))
+                return false;
+            item.entry = static_cast<std::uint32_t>(entry);
+        }
+        else if (what == "flee")
+        {
+            item.what = Item::What::Flee;
+            item.rank = Rank::FlightHome;
+            float entry = 0.0f;
+            if (!ParseFloat(words, at, entry) || entry <= 0.0f)
                 return false;
             item.entry = static_cast<std::uint32_t>(entry);
         }
@@ -6930,7 +6942,7 @@ bool HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view re
             "place <x> "
             "<y> <range> | "
             "away <degrees> <yd> <range> | farther <entry> <yd> | within <entry> <yd> | reach|beside|back "
-            "<entry> <yd> | hold; or named <x> <y> <z> <radius> [<watch x> <y> <z>] | named off");
+            "<entry> <yd> | flee <entry> | hold; or named <x> <y> <z> <radius> [<watch x> <y> <z>] | named off");
         return false;
     }
     bool const clear = post.clear || post.leaves || post.named;
