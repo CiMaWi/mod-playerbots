@@ -302,7 +302,6 @@ struct PlannedErrands
     bool KnownRepairer = false;        // the map has one that trades with the bot
     std::vector<NeedSkip> Skips;
     uint32_t NearestVendor = 0;  // the entry of the map's nearest vendor that trades with the bot; 0: none
-    ErrandPlace NearestPlace;
     float NearestYards = 0.0f;
     std::size_t KnownVendors = 0;
     std::size_t UnusableVendors = 0;
@@ -873,7 +872,6 @@ inline PlannedErrands PlanErrands(TripFigures const& figures, TripOrder const& o
     {
         TripVendors::Vendor const& nearest = view.Vendors.Known.front();
         trip.NearestVendor = nearest.Spawn->entry;
-        trip.NearestPlace = PlaceOf(*nearest.Spawn);
         trip.NearestYards = nearest.Yards;
     }
     trip.Bot = std::move(view.Bot);

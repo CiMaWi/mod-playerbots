@@ -217,28 +217,15 @@ inline int32_t LowestWorthVictim(std::vector<SpaceCandidate> const& candidates)
 
 struct DestroyForSpaceInput
 {
-    bool InInstance = false;   // no outlet in a dungeon, raid or battleground
-    bool TripWorthIt = false;  // in the world, an inventory trip is worth more than destroying (WT3 decides)
     uint32_t LootWorth = 0;
     uint32_t VictimWorth = 0;
-    uint32_t MarginPercent = 0;  // in the world the loot must beat the victim by this much
 };
 
-// A full bot destroys its lowest-worth item for better loot when no outlet is near: always in an instance, in the
-// world only when no trip is worth it and the loot beats the victim by the margin
+// A full bot destroys its lowest-worth item for loot worth more, wherever it is (CN.86, CN.94): loot is gone long
+// before a sale could free a slot
 inline bool ShouldDestroyFor(DestroyForSpaceInput const& in)
 {
-    if (in.VictimWorth == WORTH_PRICELESS || in.LootWorth == 0)
-        return false;
-
-    if (in.InInstance)
-        return in.LootWorth > in.VictimWorth;
-
-    if (in.TripWorthIt)
-        return false;
-
-    uint64_t const needed = static_cast<uint64_t>(in.VictimWorth) * (PERCENT + in.MarginPercent);
-    return static_cast<uint64_t>(in.LootWorth) * PERCENT > needed;
+    return in.VictimWorth != WORTH_PRICELESS && in.LootWorth > in.VictimWorth;
 }
 
 // The bot's travel shares (upkeep plan WU14, §3.8): the minutes per hour of play on route legs that a riding rank
@@ -300,12 +287,6 @@ struct SlotMeasure
     bool Looked = false;
     uint32_t LookMs = 0;
     uint8_t BagsWantedPercent = 0;  // the bot's own pressure share, set at each look (Goals::ErrandPressurePercent)
-    // The vendor of the last errand check, for TripWorthIt while looting
-    bool HasVendor = false;
-    uint32_t VendorMapId = 0;
-    float VendorX = 0.0f;
-    float VendorY = 0.0f;
-    float VendorZ = 0.0f;
     // Consumable use per upkeep stock kind (upkeep plan WU6, UpkeepNeeds::SampleUse): the stock the last vendor visit
     // ended with, what it was counted by (the pet's diet, the ammo type and grade; 0 = unknown) and the use per hour
     // measured from its falls since; 0 = not measured yet (the default applies)
@@ -778,18 +759,6 @@ struct TripInput
     float MinutesToNextStop = 0.0f;  // until the bot passes a vendor anyway
 };
 
-inline TripInput MakeTripInput(SlotMeasure const& measure, SlotBand const& band, uint32_t freeSlots,
-                               uint32_t sellableSlots, float walkMinutes, uint32_t minutesToNextStop)
-{
-    TripInput in;
-    in.Rates = CurrentRates(measure, band);
-    in.FreeSlots = freeSlots;
-    in.SellableSlots = sellableSlots;
-    in.WalkMinutes = walkMinutes;
-    in.MinutesToNextStop = static_cast<float>(minutesToNextStop);
-    return in;
-}
-
 // A trip just for selling is worth it when staying this full until the next natural stop loses more than the trip
 // costs: the slots it frees are worth SlotsWorthPerHour until that stop; the trip takes a usual trip's minutes (t)
 // plus the walk to this vendor (standing for the way back) at the earning rate
@@ -802,14 +771,6 @@ inline bool TripWorthIt(TripInput const& in)
         SlotsWorthPerHour(in.Rates, in.FreeSlots, in.SellableSlots) * in.MinutesToNextStop / MINUTES_PER_HOUR;
     float const cost = (in.Rates.TripMinutes + in.WalkMinutes) * in.Rates.EarnCopperPerMinute;
     return saved > cost;
-}
-
-// While looting, a full bot leaves loot for a trip only when the errand can start now: it may leave its RPG status (a
-// questing or travelling bot may not) and its bags want a sale (BagsLevel). Otherwise the destroy rule without a trip
-// holds, so a questing bot still makes room for a quest drop.
-inline bool LootWaitsForTrip(bool mayLeaveStatus, uint32_t usedPercent, TripInput const& in)
-{
-    return mayLeaveStatus && BagsLevel(usedPercent, ERRAND_PRESSURE_PERCENT) >= NeedLevel::Wanted && TripWorthIt(in);
 }
 }  // namespace WorldTravel
 

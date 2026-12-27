@@ -32,7 +32,6 @@
 #include "MarketRules.h"
 #include "MountRules.h"
 #include "NewRpgDoGather.h"
-#include "NewRpgTriggers.h"
 #include "PlannerService.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotSpellRepository.h"
@@ -40,7 +39,6 @@
 #include "RandomPlayerbotMgr.h"
 #include "ReachRule.h"
 #include "RoomCandidates.h"
-#include "SellAction.h"
 #include "ServerFacade.h"
 #include "SkillPathLive.h"
 #include "Steering.h"
@@ -48,7 +46,6 @@
 #include "TravelLegRules.h"
 #include "UseItemAction.h"
 #include "WorldLog.h"
-#include "WorldTravelConfig.h"
 
 uint32 LootRoom::WorthOf(PlayerbotAI* botAI, Market::View const& market, ItemTemplate const* proto, uint32 count,
                          bool soulbound)
@@ -106,34 +103,18 @@ float NewSlotsFor(Player* bot, ItemPosCountVec const& dest)
 // Full bags of a persistent bot: the lowest-worth item in a general slot it may give up (an index into items) and the
 // make-room rule's input for it, the loot's worth not yet set; NO_VICTIM when it keeps every item or destroys nothing.
 // reader: CarriedCandidates'
-int32 FindVictim(PlayerbotAI* botAI, AiObjectContext* context, std::vector<Item*>& items,
-                 WorldTravel::DestroyForSpaceInput& input, ItemAnswer::LiveReader* reader = nullptr)
+int32 FindVictim(PlayerbotAI* botAI, std::vector<Item*>& items, WorldTravel::DestroyForSpaceInput& input,
+                 ItemAnswer::LiveReader* reader = nullptr)
 {
     if (!TestConstraints::DestroysForSpace(botAI->testConstraints))
         return WorldTravel::NO_VICTIM;
 
-    Player* bot = botAI->GetBot();
     WorldTravel::RoomCandidates carried = WorldTravel::CarriedCandidates(botAI, reader);
     int32 const victim = WorldTravel::LowestWorthVictim(carried.stacks);
     if (victim == WorldTravel::NO_VICTIM)
         return victim;
 
-    WorldTravel::SlotMeasure& measure = context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
-    input.InInstance = bot->GetMap()->Instanceable();
-    // The errand rule with the vendor of the bot's last errand check (when on this map), walked from here
-    if (!input.InInstance && measure.HasVendor && measure.VendorMapId == bot->GetMapId())
-    {
-        WorldTravelConfig const& config = sPlayerbotAIConfig.WorldTravel;
-        float const walkMinutes = WorldTravel::WalkMinutes(
-            bot->GetExactDist(measure.VendorX, measure.VendorY, measure.VendorZ), bot->GetSpeed(MOVE_RUN));
-        input.TripWorthIt = WorldTravel::LootWaitsForTrip(
-            WorldTravel::ErrandMayStart(botAI), AI_VALUE(uint8, "bag space"),
-            WorldTravel::MakeTripInput(measure, config.SlotBands[WorldTravel::LevelBand(bot->GetLevel())],
-                                       WorldTravel::FreeGeneralSlots(bot), SellAction(botAI).ReadSale().slots,
-                                       walkMinutes, config.ErrandNextStopMinutes));
-    }
     input.VictimWorth = carried.stacks[victim].Worth;
-    input.MarginPercent = sPlayerbotAIConfig.WorldTravel.DestroyMarginPercent;
     items = std::move(carried.items);
     return victim;
 }
@@ -159,14 +140,17 @@ void DestroyVictim(PlayerbotAI* botAI, AiObjectContext* context, Item* item, uin
 }
 
 // Full bags of a persistent bot: destroys the lowest-worth item in a general slot when loot worth lootWorth beats it
-// (WorldTravel::ShouldDestroyFor) and records an Inventory event; true when a slot was freed
-bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWorth, ItemAnswer::LiveReader& reader)
+// (WorldTravel::ShouldDestroyFor) and records an Inventory event; true when a slot was freed. victimWorth: what that
+// item is worth, unset when the bot may give up none
+bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWorth, ItemAnswer::LiveReader& reader,
+                    std::optional<uint32>& victimWorth)
 {
     std::vector<Item*> items;
     WorldTravel::DestroyForSpaceInput input;
-    int32 const victim = FindVictim(botAI, context, items, input, &reader);
+    int32 const victim = FindVictim(botAI, items, input, &reader);
     if (victim == WorldTravel::NO_VICTIM)
         return false;
+    victimWorth = input.VictimWorth;
     input.LootWorth = lootWorth;
     if (!WorldTravel::ShouldDestroyFor(input))
         return false;
@@ -174,12 +158,19 @@ bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWor
     return true;
 }
 
+// An item left for lack of room: its worth, and the worth of the item the bot could have given up for it (unset: none)
+struct LeftLoot
+{
+    uint32 worth{0};
+    std::optional<uint32> victimWorth;
+};
+
 // Persistent bots loot what fits; with full bags they destroy their lowest-worth item for better loot. Loot left
 // behind and items destroyed count as lost worth, stored loot as used slots (WorldTravel::SlotMeasure). An item left
-// for lack of room sets leftWorth (its worth) and counts as lost only at the open that first leaves its target
+// for lack of room sets left and counts as lost only at the open that first leaves its target
 // (alreadyLeft false; upkeep WU36).
 bool MakeRoomForLoot(Player* bot, AiObjectContext* context, ItemTemplate const* proto, uint32 count, bool alreadyLeft,
-                     std::optional<uint32>& leftWorth, uint32& reserved)
+                     std::optional<LeftLoot>& left, uint32& reserved)
 {
     WorldTravel::SlotMeasure& measure = context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
     ItemPosCountVec dest;
@@ -207,7 +198,8 @@ bool MakeRoomForLoot(Player* bot, AiObjectContext* context, ItemTemplate const* 
     bool const soulbound = proto->Bonding == BIND_WHEN_PICKED_UP || proto->Bonding == BIND_QUEST_ITEM;
     uint32 const worth =
         answered ? *answered : LootRoom::WorthOf(botAI, Planner::MarketView(), proto, count, soulbound);
-    if (DestroyForLoot(botAI, context, worth, reader))
+    std::optional<uint32> victimWorth;
+    if (DestroyForLoot(botAI, context, worth, reader, victimWorth))
     {
         dest.clear();
         if (bot->CanStoreNewItem(INVENTORY_SLOT_BAG_0, NULL_SLOT, dest, proto->ItemId, count) == EQUIP_ERR_OK)
@@ -225,7 +217,7 @@ bool MakeRoomForLoot(Player* bot, AiObjectContext* context, ItemTemplate const* 
     }
 
     WorldTravel::AddLeftWorth(measure, getMSTime(), worth, alreadyLeft);
-    leftWorth = worth;
+    left = LeftLoot{worth, victimWorth};
     return false;
 }
 }  // namespace
@@ -241,7 +233,7 @@ bool LootRoom::MakeRoomFor(PlayerbotAI* botAI, uint32 itemId, uint32 count, uint
     AiObjectContext* context = botAI->GetAiObjectContext();
     std::vector<Item*> items;
     WorldTravel::DestroyForSpaceInput input;
-    int32 const victim = FindVictim(botAI, context, items, input);
+    int32 const victim = FindVictim(botAI, items, input);
     if (victim == WorldTravel::NO_VICTIM)
         return false;
     if (destroyed)
@@ -256,12 +248,10 @@ void LootRoom::PushOutOf(PlayerbotAI* botAI, Gather::PushOut& out)
     out = {};
     std::vector<Item*> items;
     WorldTravel::DestroyForSpaceInput input;
-    if (FindVictim(botAI, botAI->GetAiObjectContext(), items, input) == WorldTravel::NO_VICTIM || input.TripWorthIt)
+    if (FindVictim(botAI, items, input) == WorldTravel::NO_VICTIM)
         return;
     out.may = true;
-    out.inInstance = input.InInstance;
     out.victimWorth = input.VictimWorth;
-    out.marginPercent = input.MarginPercent;
 }
 
 namespace
@@ -765,36 +755,46 @@ bool StoreLootAction::Execute(Event event)
 
         if (honestSpace)
         {
-            std::optional<uint32> leftWorth;
+            std::optional<LeftLoot> left;
             uint32 const freeBefore = traced ? WorldTravel::FreeGeneralSlots(bot) : 0;
-            bool const room = MakeRoomForLoot(bot, context, proto, itemcount, alreadyLeft, leftWorth, reserved);
+            bool const room = MakeRoomForLoot(bot, context, proto, itemcount, alreadyLeft, left, reserved);
             if (traced)
             {
-                // reason: fits (stored without a destroy), destroyed (a destroy freed the slot), left (no room made)
+                // reason: fits (stored without a destroy), destroyed (a destroy freed the slot), left (no room made).
+                // An item left writes its worth and that of the item the bot could have given up for it (-1: none)
                 uint32 const freeAfter = WorldTravel::FreeGeneralSlots(bot);
+                float const before = static_cast<float>(freeBefore);
+                float const after = static_cast<float>(freeAfter);
+                float const taken = static_cast<float>(reserved);
+                WorldLogFormat::Alternatives const alternatives =
+                    left ? WorldLogFormat::Alternatives{{"worth", static_cast<float>(left->worth)},
+                                                        {"victim", left->victimWorth
+                                                                       ? static_cast<float>(*left->victimWorth)
+                                                                       : -1.0f},
+                                                        {"before", before},
+                                                        {"after", after},
+                                                        {"reserved", taken}}
+                         : WorldLogFormat::Alternatives{{"index", static_cast<float>(itemindex)},
+                                                        {"before", before},
+                                                        {"after", after},
+                                                        {"queued", static_cast<float>(autostored + (room ? 1 : 0))},
+                                                        {"reserved", taken}};
                 WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "loot_item",
                                    !room                    ? "left"
                                    : freeAfter > freeBefore ? "destroyed"
                                                             : "fits",
-                                   static_cast<float>(itemid),
-                                   {{"index", static_cast<float>(itemindex)},
-                                    {"before", static_cast<float>(freeBefore)},
-                                    {"after", static_cast<float>(freeAfter)},
-                                    {"queued", static_cast<float>(autostored + (room ? 1 : 0))},
-                                    {"reserved", static_cast<float>(reserved)},
-                                    {"count", static_cast<float>(itemcount)}},
-                                   generation);
+                                   static_cast<float>(itemid), alternatives, generation);
             }
             if (!room)
             {
-                if (leftWorth && (!leftItem || *leftWorth > leftMost))
+                if (left && (!leftItem || left->worth > leftMost))
                 {
                     leftItem = itemid;
-                    leftMost = *leftWorth;
+                    leftMost = left->worth;
                 }
-                if (leftWorth && *leftWorth != WorldTravel::WORTH_PRICELESS)
-                    leftCopper += *leftWorth;
-                if (!leftWorth)
+                if (left && left->worth != WorldTravel::WORTH_PRICELESS)
+                    leftCopper += left->worth;
+                if (!left)
                     ++refused;  // the store failed for another reason than room
                 continue;
             }

@@ -448,16 +448,6 @@ void WriteNeedSkips(Player* bot, WorldTravel::TripFigures const& figures, WorldT
 void NoteTrip(PlayerbotAI* botAI, WorldTravel::TripFigures const& figures, WorldTravel::PlannedErrands const& trip)
 {
     Player* bot = botAI->GetBot();
-    if (trip.NearestVendor)
-    {
-        AiObjectContext* context = botAI->GetAiObjectContext();
-        WorldTravel::SlotMeasure& measure = context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
-        measure.HasVendor = true;
-        measure.VendorMapId = trip.NearestPlace.MapId;
-        measure.VendorX = trip.NearestPlace.X;
-        measure.VendorY = trip.NearestPlace.Y;
-        measure.VendorZ = trip.NearestPlace.Z;
-    }
     NoteBankMail(botAI, *figures.BankMail);
     NoteTownRun(botAI, bot, trip.Bot, trip.Plan);
     if (WorldLog::Active())
@@ -511,10 +501,12 @@ void WalkTrip(PlayerbotAI* botAI, WorldTravel::TripFigures const& figures, World
     };
     std::vector<BankMailRow> bankMail;
     std::array<bool, WorldTravel::ERRAND_KIND_COUNT> due{};  // a due need's errand is on the trip, by kind
-    auto const isDropped = [&dropped](WorldTravel::ErrandKind kind)
+    // Left out by the start, or by the plan because the need waits (CN.101): no reason of this trip
+    auto const isDropped = [&dropped, &trip](WorldTravel::ErrandKind kind)
     {
-        return std::any_of(dropped.begin(), dropped.end(),
-                           [kind](WorldTravel::ErrandTask const& task) { return task.Kind == kind; });
+        auto const isKind = [kind](WorldTravel::ErrandTask const& task) { return task.Kind == kind; };
+        return std::any_of(dropped.begin(), dropped.end(), isKind) ||
+               std::any_of(trip.Waiting.begin(), trip.Waiting.end(), isKind);
     };
     for (WorldTravel::TripStop const& tripStop : trip.Plan.Stops)
     {
@@ -735,7 +727,6 @@ char const* NewRpgInternal::ErrandsHeld(Player* bot)
 bool NewRpgInternal::StartOrderedTrip(PlayerbotAI* botAI, ErrandOrder const& order)
 {
     Player* bot = botAI->GetBot();
-    AiObjectContext* context = botAI->GetAiObjectContext();
     // An order skips the worth rules, not the refusals of what cannot be done (ErrandBlocked)
     char const* blocked = ErrandBlocked(botAI);
     if (!blocked)
@@ -749,8 +740,6 @@ bool NewRpgInternal::StartOrderedTrip(PlayerbotAI* botAI, ErrandOrder const& ord
     // Strength SG7: the buy trip is on from its errand's start until its strength goal ends (set once the trip
     // started, below); any errand start clears it, so a refused start leaves none for a later visit
     botAI->bankMail.strengthTrip = BankMail::StrengthTrip{};
-    WorldTravel::SlotMeasure& measure = context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
-    measure.HasVendor = false;
     // The errand stops come from the planner's index; while it is built (a worker) the check finds no vendor
     std::shared_ptr<Planner::PlannerIndexes const> const indexes =
         Planner::IndexesReady() ? Planner::Indexes() : nullptr;
@@ -898,8 +887,6 @@ TripAnswer NewRpgInternal::StartGoalTrip(PlayerbotAI* botAI, Planner::Goals::Goa
     }
 
     WorldTravel::TripFigures const& figures = *goal.trip->Read;
-    AiObjectContext* context = botAI->GetAiObjectContext();
-    context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet().HasVendor = false;
     LogProfessionCheck(botAI, figures);
     WriteNeedSkips(bot, figures, start.Trip);
     NoteTrip(botAI, figures, start.Trip);

@@ -59,9 +59,6 @@ public:
 
 namespace WorldTravel
 {
-// A persistent bot alone in the open world, alive, out of combat and not sick, in an RPG status an errand may interrupt
-// (UpkeepRules.h ErrandMayStart). The triggers and the destroy rule share it
-bool ErrandMayStart(PlayerbotAI* botAI);
 // Map thread, NR3: sick, awareness's recovery over (restored, or its bound passed, AW41) and on a clear point
 // (Upkeep::SickErrandOpen). The bot's point is judged only for a sick bot whose recovery is over
 bool SickErrandOpen(PlayerbotAI* botAI);

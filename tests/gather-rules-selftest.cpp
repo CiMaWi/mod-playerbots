@@ -2760,10 +2760,10 @@ using RoomRule = Gather::RoomFor (*)(Gather::Room const&, double);
 using Gather::RoomFor;
 
 // Full bags that may push out an item of this worth
-Gather::Room FullBags(std::uint32_t victimWorth, std::uint32_t marginPercent, bool inInstance = false)
+Gather::Room FullBags(std::uint32_t victimWorth)
 {
     Gather::Room room;
-    room.pushOut = {true, inInstance, victimWorth, marginPercent};
+    room.pushOut = {true, victimWorth};
     return room;
 }
 
@@ -2775,7 +2775,7 @@ bool StacksNeverRefused(RoomRule rule)
     std::uniform_int_distribution<std::uint32_t> worth(0, 5000);
     for (int at = 0; at < 2000; ++at)
     {
-        Gather::Room room = FullBags(worth(rng), worth(rng) % 200, at % 3 == 0);
+        Gather::Room room = FullBags(worth(rng));
         room.pushOut.may = at % 2 == 0;
         room.freeSlots = slots(rng);
         room.stacks = true;
@@ -2785,26 +2785,22 @@ bool StacksNeverRefused(RoomRule rule)
     return true;
 }
 
-// (2) a take never pushes out an item worth more than it: a push-out's take beats the item, in the world by the
-// margin; vacuous without any push-out
+// (2) a take never pushes out an item worth more than it: a push-out's take beats the item; vacuous without
+// any push-out
 bool NeverPushesOutWorthier(RoomRule rule)
 {
     std::mt19937 rng(SEED + 6);
     std::uniform_int_distribution<std::uint32_t> victim(0, 5000);
-    std::uniform_int_distribution<std::uint32_t> margin(0, 200);
     std::uniform_real_distribution<double> worth(0.0, 9000.0);
     int pushes = 0;
     for (int at = 0; at < 4000; ++at)
     {
-        Gather::Room const room = FullBags(victim(rng), margin(rng), at % 4 == 0);
+        Gather::Room const room = FullBags(victim(rng));
         double const take = worth(rng);
         if (rule(room, take) != RoomFor::PushOut)
             continue;
         ++pushes;
-        double const needed = room.pushOut.inInstance
-                                  ? room.pushOut.victimWorth
-                                  : room.pushOut.victimWorth * (100.0 + room.pushOut.marginPercent) / 100.0;
-        if (!(take > needed))
+        if (!(take > room.pushOut.victimWorth))
             return false;
     }
     return pushes > 0;
@@ -2818,7 +2814,7 @@ bool RefusesLesserTake(RoomRule rule)
     std::uniform_real_distribution<double> share(0.0, 1.0);
     for (int at = 0; at < 2000; ++at)
     {
-        Gather::Room const room = FullBags(victim(rng), at % 100, at % 5 == 0);
+        Gather::Room const room = FullBags(victim(rng));
         if (rule(room, share(rng) * room.pushOut.victimWorth) != RoomFor::None)
             return false;
     }
@@ -2878,11 +2874,10 @@ void RoomCases()
     Check(Gather::TakeRoom(Slots(0), 1.0e6) == RoomFor::None, "room: full bags that may push out nothing refuse");
     Check(Gather::NoSlotFree(Gather::BagUsedPercent(96, 0)) && !Gather::NoSlotFree(Gather::BagUsedPercent(150, 1)),
           "room: no slot free reads 100 %, one free slot of 150 does not");
-    Check(Gather::TakeRoom(FullBags(100, 50), 151.0) == RoomFor::PushOut &&
-              Gather::TakeRoom(FullBags(100, 50), 150.0) == RoomFor::None &&
-              Gather::TakeRoom(FullBags(100, 50, true), 101.0) == RoomFor::PushOut,
-          "room: the take beats the item by the margin in the world, by any amount in an instance");
-    Gather::Room priceless = FullBags(WorldTravel::WORTH_PRICELESS, 0, true);
+    Check(Gather::TakeRoom(FullBags(100), 101.0) == RoomFor::PushOut &&
+              Gather::TakeRoom(FullBags(100), 100.0) == RoomFor::None,
+          "room: a take worth one copper more pushes the item out, an equal one does not");
+    Gather::Room priceless = FullBags(WorldTravel::WORTH_PRICELESS);
     Check(Gather::TakeRoom(priceless, 1.0e12) == RoomFor::None, "room: a priceless item is never pushed out");
 
     // The skill point counts: a hide below the cap beats an item that the same hide at the cap does not
@@ -2895,15 +2890,15 @@ void RoomCases()
     double const cappedWorth = Gather::HideCopper(hide, capped);
     double const learnerWorth = Gather::HideCopper(hide, learner);
     auto const lowest = static_cast<std::uint32_t>(std::ceil(cappedWorth)) + 1;
-    Check(learnerWorth * 100.0 > lowest * 150.0,
-          "room: the learner's skill point lifts the hide by half above the capped hide (" +
+    Check(learnerWorth >= lowest + 1.0,
+          "room: the learner's skill point lifts the hide above the item the capped hide does not beat (" +
               std::to_string(cappedWorth) + " -> " + std::to_string(learnerWorth) + ")");
-    Gather::Room const full = FullBags(lowest, 50);
+    Gather::Room const full = FullBags(lowest);
     Check(Gather::JudgeHide(hide, capped, false, full).cause == Gather::PassCause::NoRoom &&
               !Gather::SkinPays(hide, capped, false, full),
           "room: a hide without a skill point, worth less than every item held, is no room");
     Check(Gather::JudgeHide(hide, learner, false, full).take, "room: the same hide with a skill point pushes out");
-    Check(Gather::JudgeHide(hide, learner, false, FullBags(1000000, 50)).cause == Gather::PassCause::NoRoom,
+    Check(Gather::JudgeHide(hide, learner, false, FullBags(1000000)).cause == Gather::PassCause::NoRoom,
           "room: the hide never pushes out an item worth more than it with its skill point");
     Gather::Room stack;
     stack.stacks = true;
@@ -2919,10 +2914,10 @@ void RoomCases()
     double const capWorth = Gather::NodeCopper(herb, BotWith(300, 1, 1));
     double const herbWorth = Gather::NodeCopper(herb, herbalist);
     auto const junk = static_cast<std::uint32_t>(std::floor(capWorth / 2.0));
-    Check(Gather::TakeRoom(FullBags(junk, 50), capWorth) == RoomFor::PushOut,
-          "room: a node's take pushes out junk worth a third of it");
+    Check(Gather::TakeRoom(FullBags(junk), capWorth) == RoomFor::PushOut,
+          "room: a node's take pushes out junk worth half of it");
     auto const worthier = static_cast<std::uint32_t>(std::ceil(herbWorth)) + 1;
-    Check(Gather::TakeRoom(FullBags(worthier, 50), herbWorth) == RoomFor::None,
+    Check(Gather::TakeRoom(FullBags(worthier), herbWorth) == RoomFor::None,
           "room: a node's take, skill point and all, pushes out nothing worth more");
 }
 
@@ -2974,12 +2969,12 @@ bool VerdictIsTheLootSteps(CopperOf take, std::uint32_t times)
     {
         std::uint32_t const count = units(rng);
         std::uint32_t const each = price(rng);
-        Gather::Room const room = FullBags(victim(rng), 50, at % 4 == 0);
+        // Every third victim stands at the take's worth or one copper beside it
+        std::uint32_t const taken = count * each * times;
+        Gather::Room const room = FullBags(at % 3 ? victim(rng) : taken - 1 + victim(rng) % 3);
         WorldTravel::DestroyForSpaceInput loot;
-        loot.InInstance = room.pushOut.inInstance;
-        loot.LootWorth = count * each * times;
+        loot.LootWorth = taken;
         loot.VictimWorth = room.pushOut.victimWorth;
-        loot.MarginPercent = room.pushOut.marginPercent;
         bool const takes = WorldTravel::ShouldDestroyFor(loot);
         ++(takes ? pushes : refusals);
         std::vector<Yield> const yields = {{2318, static_cast<double>(count), 0, each, 0}};
@@ -3005,7 +3000,7 @@ void RoomInCopperCases()
     learner.skills[2].max = 75;
     double const atOne = Gather::HideCopper(grey, learner);
     Check(atOne > 0.0 && Near(atOne, Gather::HideWorth(grey, learner)), "room: a skill point alone has a copper worth");
-    Check(Gather::TakeRoom(FullBags(static_cast<std::uint32_t>(atOne / 2.0), 50), atOne) == RoomFor::PushOut,
+    Check(Gather::TakeRoom(FullBags(static_cast<std::uint32_t>(atOne / 2.0)), atOne) == RoomFor::PushOut,
           "room: and pushes out what is worth less");
     learner.rates.exchange = 4.0f;
     Check(Near(Gather::HideCopper(grey, learner), atOne / 4.0), "room: the exchange turns its value units into copper");

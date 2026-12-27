@@ -12,7 +12,6 @@
 #include "BotTravel.h"
 #include "GatherPassBy.h"
 #include "GoalModel.h"
-#include "GroupPurposeMgr.h"
 #include "ItemWorthRules.h"
 #include "NewRpgInternal.h"
 #include "NewRpgTriggers.h"
@@ -20,7 +19,6 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
-#include "TestConstraints.h"
 #include "Timer.h"
 #include "UpkeepNeedRules.h"
 #include "UpkeepRules.h"
@@ -58,39 +56,10 @@ bool VisitActiveTrigger::IsActive() { return BankMail::VisitRuns(botAI->bankMail
 
 namespace
 {
-// The first reason an errand may not start, nullptr when it may. A sick bot's errand is not this rule's: recover
-// hands it over and the goal model orders it (NR3)
-char const* ErrandRefusal(PlayerbotAI* botAI)
-{
-    // A bot in a mailbox or banker visit finishes it first (the visit's action holds it)
-    if (!TestConstraints::ErrandAllowed(botAI->testConstraints))
-        return "allowed";
-    if (BankMail::VisitRuns(botAI->bankMail))
-        return "visit";
-    Player* bot = botAI->GetBot();
-    bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
-    if (!Upkeep::ErrandMayStart(botAI->rpgInfo.GetStatus(), sick))
-        return sick && Upkeep::ErrandMayStart(botAI->rpgInfo.GetStatus(), false) ? "sick" : "status";
-    if (!botAI->KeepsPossessions())
-        return "keeps";
-    if (bot->IsInCombat())
-        return "combat";
-    if (!bot->IsAlive())
-        return "dead";
-    // Groups-guilds WS13b (WS.33): a Questing group's member runs its errands; every other group holds them (NQ.15)
-    if (GroupPurposeMgr::Instance().HoldsErrands(bot))
-        return "group";
-    if (bot->GetMap()->Instanceable())
-        return "instance";
-    return nullptr;
-}
-
 // SlotMeasure::FavourSpoken, one bit each
 constexpr uint8 OWES_MAIL = 1;
 constexpr uint8 OWES_GUILD_BANK = 4;
 }  // namespace
-
-bool WorldTravel::ErrandMayStart(PlayerbotAI* botAI) { return !ErrandRefusal(botAI); }
 
 bool WorldTravel::SickErrandOpen(PlayerbotAI* botAI)
 {

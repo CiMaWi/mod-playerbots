@@ -249,7 +249,7 @@ bool RowWorks(Row const& row)
         if (name == "status")
             return GateOf(0).status && !GateOf(STATUS).status && GateOf(STATUS).planner;
         if (name == "errand")
-            return ErrandAllowed(0) && !ErrandAllowed(ERRAND) && ErrandAllowed(HOLD & ~ERRAND);
+            return FreesErrands(ERRAND, 0) && !FreesErrands(HOLD & ~ERRAND, 0);
         if (name == "hearth")
             return HearthAllowed(0) && !HearthAllowed(HEARTH) && HearthAllowed(HOLD & ~HEARTH);
         if (name == "noquest")
@@ -332,8 +332,8 @@ bool RowWorks(Row const& row)
     // ends no status
     if (name == "novendor")
         return untouched && !VendorStops(NOVENDOR) && !VendorStops(HOLD | NOVENDOR) && VendorStops(0) &&
-               VendorStops(STATES & ~NOVENDOR) && VendorStops(HOLD) && ErrandAllowed(NOVENDOR) &&
-               (NOVENDOR & HOLD) == 0 && !EndsStatus(0, NOVENDOR);
+               VendorStops(STATES & ~NOVENDOR) && VendorStops(HOLD) && (NOVENDOR & HOLD) == 0 &&
+               !EndsStatus(0, NOVENDOR);
     // Only noplan drops the planner's answers (the bot falls back, planning WT63e); nothing on the bot changes, the
     // hold never sets it, it ends no status, the planner row stays free
     if (name == "noplan")
@@ -781,7 +781,7 @@ void TestHeldIdle()
     for (int i = 0; i < 100; ++i)
         still = still && bot.Update() == Step::Nothing && bot.Update(false) == Step::Nothing;
     Check(still, "held: idle updates pick no goal and no status");
-    Check(!ErrandAllowed(bot.set) && !HearthAllowed(bot.set), "held: no errand, no inn, no hearth");
+    Check((bot.set & ERRAND) && !HearthAllowed(bot.set), "held: the errand row on, no inn, no hearth");
     ModelBot idle;
     idle.Post(On(HOLD));
     idle.Update();
@@ -824,7 +824,7 @@ void TestRelease()
     bot.Post(Release(HEARTH));  // `route release <bot> hearth`
     bot.Update();
     Check(bot.Update() == Step::Goal && bot.Update(false) == Step::Pick, "partial release: planner and status free");
-    Check(ErrandAllowed(bot.set) && !HearthAllowed(bot.set), "partial release: hearth stays off");
+    Check(!(bot.set & ERRAND) && !HearthAllowed(bot.set), "partial release: hearth stays off");
     bot.Post(Release(0));
     bot.Update();
     Check(bot.set == NOFIGHT && HearthAllowed(bot.set), "full release: no choice row kept");
@@ -855,8 +855,7 @@ void TestRelease()
             for (Set const off : SUBSETS)
             {
                 Set const after = Next(before, on, off);
-                errandSame =
-                    errandSame && FreesErrands(before, after) == (!ErrandAllowed(before) && ErrandAllowed(after));
+                errandSame = errandSame && FreesErrands(before, after) == ((before & ERRAND) && !(after & ERRAND));
                 errandSame = errandSame && !FreesErrands(before, Next(before, 0, 0)) && Next(before, 0, 0) == before;
                 ++errandCases;
             }

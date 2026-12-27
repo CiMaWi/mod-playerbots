@@ -272,27 +272,12 @@ constexpr RestStep RestStepOf(bool needMeal, bool moving, bool layer, bool loot,
     return needMeal && (moving || layer || loot || combat) ? RestStep::Hold : RestStep::Meal;
 }
 
-// The RPG statuses an errand may interrupt (WT3b): those without a goal of their own, never questing
-// (planning 3.19 (3.6): a planner bot's planner weighs a due need against its quest; a questing bot the planner does
-// not lead destroys by worth instead, ItemWorthRules.h LootWaitsForTrip). A sick bot's errand is the planner's, once
-// recover has handed it over (SickErrandOpen)
-constexpr uint32_t RPG_STATUS_ERRAND_INTERRUPTS_MASK = (1u << RPG_STATUS_IDLE) | (1u << RPG_STATUS_GO_GRIND) |
-                                                       (1u << RPG_STATUS_GO_CAMP) | (1u << RPG_STATUS_WANDER_RANDOM) |
-                                                       (1u << RPG_STATUS_WANDER_NPC) | (1u << RPG_STATUS_REST) |
-                                                       (1u << RPG_STATUS_DO_GATHER);
-
 // NR3 (NR.4): a sick bot takes a goal of its own only once awareness's recover is done with it: it stands on a clear
 // point and its recovery is over (AwarenessRules::RecoveryOver, AS15: rested to full, the net or a fight, the same end
 // for a bot that is not sick). Which goal then is the goal model's sick gate (a goal that starts no fight and keeps to
 // the safe area, SafeLeg); without one the bot rests. The repair is one errand among others, no longer the condition
 // (NE11's was)
 constexpr bool SickErrandOpen(bool sick, bool restored, bool clear) { return sick && restored && clear; }
-
-constexpr bool ErrandMayStart(uint32_t status, bool sick)
-{
-    bool const interrupts = status < 32 && ((RPG_STATUS_ERRAND_INTERRUPTS_MASK >> status) & 1u) != 0;
-    return interrupts && StatusAllowed(RPG_STATUS_ERRANDS, sick);
-}
 
 // NR3 (NR.4, stage 1): where a sick bot is safe. A place is safe in its own side's capital or a sanctuary city, inside
 // the circle of a planner hub that is not the other side's, has a flight master or an innkeeper and no creature member

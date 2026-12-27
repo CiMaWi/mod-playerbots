@@ -342,10 +342,8 @@ inline double CoinsPerKill(std::uint32_t minGold, std::uint32_t maxGold, float m
 // DestroyForLoot: the lowest-worth unprotected item, WorldTravel::ShouldDestroyFor) without its destroy
 struct PushOut
 {
-    bool may{false};  // the bot destroys for space, holds an item it may give up, and no vendor trip is worth more
-    bool inInstance{false};  // no outlet: the take need only beat the item
+    bool may{false};  // the bot destroys for space and holds an item it may give up
     std::uint32_t victimWorth{0};
-    std::uint32_t marginPercent{0};  // in the world the take beats the item by this much
 };
 
 // The bags for a single take (EC5): the free general slots; with none, whether the take's yield stores anyway (onto a
@@ -366,7 +364,7 @@ enum class RoomFor : std::uint8_t
 };
 
 // Room for a single take worth so much copper (its material and the skill point it can give, EC.11): its yield stacks,
-// a slot is free, or full bags push out an item it beats by the margin. No bag fill limit holds a take or a lap.
+// a slot is free, or full bags push out an item worth less. No bag fill limit holds a take or a lap.
 // Copper, not the planner's value units: the loot step compares the same units with the same item in copper
 inline RoomFor TakeRoom(Room const& room, double copper)
 {
@@ -377,10 +375,8 @@ inline RoomFor TakeRoom(Room const& room, double copper)
     if (!room.pushOut.may || !(copper > 0.0))
         return RoomFor::None;
     WorldTravel::DestroyForSpaceInput in;
-    in.InInstance = room.pushOut.inInstance;
     in.LootWorth = static_cast<std::uint32_t>(std::min(copper, static_cast<double>(WorldTravel::WORTH_PRICELESS - 1)));
     in.VictimWorth = room.pushOut.victimWorth;
-    in.MarginPercent = room.pushOut.marginPercent;
     return WorldTravel::ShouldDestroyFor(in) ? RoomFor::PushOut : RoomFor::None;
 }
 
