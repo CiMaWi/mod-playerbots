@@ -2426,6 +2426,27 @@ bool LeaveForFight(PlayerbotAI* botAI, Player* bot, Store& store, bool held, std
     return !held || Withdraw(botAI, bot, store, "fight", now);
 }
 
+// AY5 (AY.6): the give-up of a walk nobody asks about ends at once. Its stamp stays: a caller that names its walk's end
+// (a loot walk) still finds it at its next turn
+bool Forget(PlayerbotAI* botAI, Player* bot, Store& store, bool held, std::uint32_t now)
+{
+    store.way.reset();
+    if (held)
+        return Withdraw(botAI, bot, store, "taken", now);
+    // The walk's own order still runs, and the layer has nothing to hand back
+    if (!Carried(bot))
+    {
+        bot->StopMoving();
+        ++store.stops;
+    }
+    store.hold = SteeringRules::WalkHold::None;
+    store.walkWord = nullptr;
+    WalkRow(bot, store, "back", "taken", 0.0f, 0);
+    botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get().clear();
+    WakeAI(botAI, store);
+    return true;
+}
+
 // One question and one act for a bot that walks `route` (AV4a; awareness-supervised INTERFACE.md §1, §2), at each step
 // of the watch and, while the walk source holds the bot, of the layer. `look`: a wanted creature and the one to fight
 // are attacked at WATCH_MS. A bot in the air is asked nothing (AV5c): no creature on the ground notices it, and the
@@ -2474,7 +2495,7 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
     // The walk itself goes the last yards, else the layer would keep the bot at its end. A bot that looks for a pull
     // stands first
     std::uint64_t pullOpen = fights ? 0 : StandsForPull(botAI);
-    if (!pullOpen && WayRoundRules::Yards(route.goal, in.way.bot) <= WayRouteRules::ARRIVED_YARDS &&
+    if (!pullOpen && WayRouteRules::Arrived(route) &&
         !WayRoundRules::Meets(in.way, WayRoundRules::CELL_MARGIN_YARDS, WayRouteRules::ARRIVED_YARDS))
     {
         store.way.reset();
@@ -2611,6 +2632,7 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
         // A follower's give-up is no caller's: a stamp would end an order or a status it does not walk for (AV.32)
         store.blockedMs = in.unit ? 0 : std::max<std::uint32_t>(now, 1);
         store.blockedEnd = in.way.goal;
+        store.blockedPlace = route.noted ? route.place : in.way.goal;
         way.gaveUpMs = now;
         // The creatures that shut the route, for TakeBlocked. A note is not handed on: its ten minutes are not renewed.
         // Nor is a player: it moves on
@@ -2622,12 +2644,27 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
                 store.walkShut[store.walkShutCount++] = {circle.id,   bot->GetMapId(), circle.at.x,     circle.at.y,
                                                          circle.at.z, circle.radius,   circle.bandYards};
             }
+        // AY5: its caller slept on till after the net
+        if (store.blockedMs)
+            WakeAI(botAI, store);
     }
-    else if (getMSTimeDiff(way.gaveUpMs, now) >= SteeringRules::BLOCKED_HOLD_MS)
+    if (out.answer == Answer::GiveUp)
     {
-        // No walk took the end it was given: it is over all the same
-        store.way.reset();
-        return Withdraw(botAI, bot, store, "net", now);
+        GiveUpRules::Facts facts;
+        facts.member = bot->GetGroup() && bot->GetMap()->IsDungeon();
+        facts.askedMs = store.blockedAskedIn == bot->GetInstanceId() ? store.blockedAskedMs : 0;
+        facts.gaveUpMs = way.gaveUpMs;
+        facts.nowMs = now;
+        facts.walk = {in.way.goal, store.walkCreature};
+        GiveUpRules::End const end = GiveUpRules::EndOf(facts, store.forgotten);
+        if (end == GiveUpRules::End::Forgotten)
+            return Forget(botAI, bot, store, held, now);
+        if (end == GiveUpRules::End::Net)
+        {
+            // No walk took the end it was given: it is over all the same
+            store.way.reset();
+            return Withdraw(botAI, bot, store, "net", now);
+        }
     }
     if (look && out.answer == Answer::Fight &&
         AttackWalk(botAI, bot, store, out.creature, WalkChoiceRules::WordOf(out.why), false, now))
@@ -2741,8 +2778,7 @@ void LeaveWay(Player* bot, Store& store)
     if (!store.way)
         return;
     WayRoundRules::Spot const here{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
-    if (!bot->IsInCombat() && store.way->state.begun &&
-        WayRoundRules::Yards(store.way->state.goal, here) <= WayRouteRules::ARRIVED_YARDS)
+    if (!bot->IsInCombat() && store.way->state.begun && WayRouteRules::At(here, store.way->state.goal))
         store.way.reset();
     else
         FreeWay(*store.way);
@@ -6329,16 +6365,28 @@ static void EndTakenWalk(PlayerbotAI* botAI, Store& store, std::uint32_t now)
     Clear(botAI, Source::Walk);
 }
 
+// AY5: the give-up wakes the bot, so its caller asks at once. One that asks without `end` keeps its give-ups in an
+// instance, where any other member's ends by itself (GiveUpRules)
 bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by, std::vector<BlockedWay::Spot>* shut,
                  Position const* end)
 {
     Store* store = botAI ? botAI->steering.get() : nullptr;
-    if (!store || !store->blockedMs)
-        return false;
-    if (end &&
-        !WayRouteRules::GoalOf(store->blockedEnd, {end->GetPositionX(), end->GetPositionY(), end->GetPositionZ()}))
+    if (!store)
         return false;
     std::uint32_t const now = getMSTime();
+    if (!end)
+    {
+        store->blockedAskedMs = std::max<std::uint32_t>(now, 1);
+        store->blockedAskedIn = botAI->GetBot()->GetInstanceId();
+    }
+    if (!store->blockedMs)
+        return false;
+    if (end)
+    {
+        WayRoundRules::Spot const place{end->GetPositionX(), end->GetPositionY(), end->GetPositionZ()};
+        if (!WayRouteRules::GoalOf(store->blockedEnd, place) && !WayRouteRules::GoalOf(store->blockedPlace, place))
+            return false;
+    }
     bool const fresh = getMSTimeDiff(store->blockedMs, now) <= SteeringRules::BLOCKED_HOLD_MS;
     store->blockedMs = 0;
     if (by && fresh)

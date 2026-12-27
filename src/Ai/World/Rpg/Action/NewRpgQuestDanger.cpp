@@ -7,6 +7,7 @@
 // A quest order's danger (awareness): the way a creature shut and the danger a flight left. Split from
 // NewRpgQuestExec.cpp (CS13's ceiling)
 
+#include <utility>
 #include <vector>
 
 #include "Awareness.h"
@@ -31,6 +32,8 @@
 // target never reaches the engage while the danger lasts; ASL1). AwarenessRules::DangerEndsOrder is the rule
 bool NewRpgDoQuestAction::EndsInDanger(NewRpgInfo::DoQuest& data)
 {
+    // Awareness-6 AY5: the walk to the order's own ender, which the giver search ordered
+    bool const ender = std::exchange(enderShut, false);
     if (bot->IsInCombat())
         return false;
     Planner::QuestOrderRun& run = data.order;
@@ -40,13 +43,14 @@ bool NewRpgDoQuestAction::EndsInDanger(NewRpgInfo::DoQuest& data)
     std::vector<BlockedWay::Spot> shut;
     HeldTrip const* const trip = botAI->GetTravel().Trip();
     bool const walksToTarget = !data.held.targetGuid.IsEmpty() && data.walkToTarget && data.walkDest != WorldPosition();
-    bool const blocked = (Planner::QuestFieldExec::OwnsGiveUp(trip, trip && trip->aside, walksToTarget) &&
+    bool const blocked = ender ||
+                         (Planner::QuestFieldExec::OwnsGiveUp(trip, trip && trip->aside, walksToTarget) &&
                           Steering::TakeBlocked(botAI, nullptr, &shut)) ||
                          (!trip && RpgStatus::TakeTripBlocked(botAI));
     // AS.65, AV.27: a walk to a held target or to a field spot passes it over and another is picked; the order ends
     // only at the third in one order (AwarenessRules::PassesBlocked), with no spot left, or on a walk to another
     // place of its own
-    if (blocked)
+    if (blocked && !ender)
     {
         if (blockedOrderAt != run.startedAt)
         {

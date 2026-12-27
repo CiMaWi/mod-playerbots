@@ -3081,6 +3081,13 @@
             "success": "way-circle: \\d+ passed, 0 failed"
         },
         {
+            "file": "give-up-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "success": "give-up: \\d+ passed, 0 failed"
+        },
+        {
             "file": "way-route-selftest.cpp",
             "includes": [
                 "src/Ai/Steering"
