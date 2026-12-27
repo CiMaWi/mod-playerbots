@@ -264,8 +264,10 @@ void ForceStop(PlayerbotAI* botAI, Player& bot, Clearing clearing)
         motion->Clear(false);
     else
     {
-        // A follow or a chase would launch its next spline: its slot goes with the stop
-        MovementGeneratorType const type = motion->GetCurrentMovementGeneratorType();
+        // A follow or a chase would launch its next spline: its slot goes with the stop, also from below an arc on its
+        // way, which itself flies on to its landing
+        MovementGeneratorType const type = motion->IsArcInFlight() ? motion->GetMotionSlotType(MOTION_SLOT_ACTIVE)
+                                                                   : motion->GetCurrentMovementGeneratorType();
         if (type == FOLLOW_MOTION_TYPE || type == CHASE_MOTION_TYPE)
             motion->MovementExpiredOnSlot(MOTION_SLOT_ACTIVE, false);
     }
