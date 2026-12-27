@@ -4,6 +4,8 @@
  * or (at your option) any later version.
  */
 
+#include <cmath>
+
 #include "AiFactory.h"
 #include "Awareness.h"
 #include "BotRecordMgr.h"
@@ -748,8 +750,7 @@ public:
 };
 
 // An arc's row at the unit's place, src `<kind>:<word>`; a pet's is its owner's, src `pet_<kind>:<word>`
-void WriteArc(EventLog::EventType type, Unit const* unit, char const* kind, char const* word, uint32 airMs,
-              uint32 damage)
+void WriteArc(EventLog::EventType type, Unit const* unit, char const* kind, char const* word, uint32 id, int64 amount)
 {
     if (!EventLog::Wanted(type) || (!unit->IsPlayer() && !unit->IsPet()))
         return;
@@ -761,18 +762,37 @@ void WriteArc(EventLog::EventType type, Unit const* unit, char const* kind, char
     std::string const source = Acore::StringFormat("{}{}:{}", unit->IsPlayer() ? "" : "pet_", kind, word);
     WorldLogFormat::Place const place{unit->GetMapId(), unit->GetZoneId(), unit->GetAreaId(), unit->GetPositionX(),
                                       unit->GetPositionY()};
-    EventLog::EmitAt(bot.GetCounter(), place, type, source.c_str(), airMs, damage);
+    EventLog::EmitAt(bot.GetCounter(), place, type, source.c_str(), id, amount);
 }
 
 class WorldLogUnitScript : public UnitScript
 {
 public:
-    WorldLogUnitScript() : UnitScript("WorldLogUnitScript", true, {UNITHOOK_ON_ARC_LANDING}) {}
+    WorldLogUnitScript()
+        : UnitScript("WorldLogUnitScript", true, {UNITHOOK_ON_ARC_LANDING, UNITHOOK_ON_ARC_TAKEOFF, UNITHOOK_ON_GLIDE})
+    {
+    }
 
     void OnUnitArcLanding(Unit* unit, Acore::JumpArc::FlightLanding const& landing, uint32 damage) override
     {
         WriteArc(EventLog::EventType::ArcLanding, unit, Acore::JumpArc::KindName(landing.kind),
                  Acore::JumpArc::OutcomeName(landing.outcome), landing.airMs, damage);
+    }
+
+    void OnUnitArcTakeoff(Unit* unit, Acore::JumpArc::Answer const& answer) override
+    {
+        WriteArc(EventLog::EventType::ArcTakeoff, unit,
+                 Acore::JumpArc::KindName(Acore::JumpArc::ChosenKind(answer.arc)), "connection",
+                 static_cast<uint32>(answer.airTime * 1000.0f + 0.5f),
+                 static_cast<uint32>(answer.damage * unit->GetMaxHealth()));
+    }
+
+    void OnUnitGlide(Unit* unit, Acore::JumpArc::Point const& from, Acore::JumpArc::Point const& to,
+                     char const* why) override
+    {
+        WriteArc(EventLog::EventType::ArcGlide, unit, "line", why,
+                 static_cast<uint32>(std::hypot(to.x - from.x, to.y - from.y) * 100.0f + 0.5f),
+                 std::lround((to.z - from.z) * 100.0f));
     }
 };
 }  // namespace

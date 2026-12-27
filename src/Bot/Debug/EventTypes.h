@@ -19,6 +19,7 @@ namespace EventLog
 enum class EventType : uint8_t
 {
     Aboard,
+    ArcGlide,    // one is ordered over an off-mesh connection in a line, without an arc: id its length, amount its rise
     ArcLanding,  // a bot's or its pet's airborne move ended: id air ms, amount damage (jump movement JM3)
     ArcTakeoff,  // one was ordered: the same as the arc foretells them
     Assembly,    // groups and guilds WS12b: a request asked, a step's offers, its end, a refusal
@@ -182,6 +183,7 @@ constexpr ReaderMask RECORDER_ROW = READ_ROW | READ_RECORDER;
 // In enum order
 constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::Aboard, "Aboard", ROW_ONLY},
+    {EventType::ArcGlide, "ArcGlide", ROW_ONLY},
     {EventType::ArcLanding, "ArcLanding", ROW_ONLY},
     {EventType::ArcTakeoff, "ArcTakeoff", ROW_ONLY},
     {EventType::Assembly, "Assembly", ROW_ONLY},
