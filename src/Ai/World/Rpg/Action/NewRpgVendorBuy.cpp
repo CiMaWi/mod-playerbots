@@ -598,7 +598,8 @@ private:
         PvpCatalogue const& catalogue = PvpCatalogue::Instance();
         if (!catalogue.IsPvpVendor(vendor->GetEntry()))
             return 0;
-        for (UpkeepNeeds::Need const& need : ErrandNeeds(botAI, index)->needs.needs)
+        std::shared_ptr<UpkeepNeeds::VisitNeeds const> const now = ErrandNeeds(botAI, index);
+        for (UpkeepNeeds::Need const& need : now->needs.needs)
         {
             if (!UpkeepNeeds::PvpErrandDue(need))
                 continue;
