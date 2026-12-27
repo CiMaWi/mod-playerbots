@@ -230,6 +230,22 @@ void Held()
         }
     }
 
+    // A target left behind (dungeons-4 WJ5b) is dropped under Range; a near one behind a corner stays
+    using CombatTarget::LeftBehind;
+    auto const drops = [](bool beyondSight, bool fightsUs, bool ordered, Refusal refusal)
+    {
+        Cause const cause = LeftBehind(beyondSight, fightsUs, ordered) ? Cause{Clause::Range}
+                            : refusal == Refusal::None                 ? Cause{}
+                                                                       : Cause{Clause::Predicate, refusal};
+        return DropsHeld(cause, false);
+    };
+    Check(drops(true, false, false, Refusal::None), "held: beyond sight and out of combat drops");
+    Check(drops(true, false, false, Refusal::LineOfSight), "held: beyond sight, out of combat, no line of sight drops");
+    Check(!drops(true, true, false, Refusal::None), "held: beyond sight and in combat stays");
+    Check(!drops(true, true, false, Refusal::LineOfSight), "held: beyond sight, in combat, no line of sight stays");
+    Check(!drops(false, false, false, Refusal::LineOfSight), "held: behind a corner stays");
+    Check(!drops(true, false, true, Refusal::None), "held: beyond sight, ordered by the master stays");
+
     // I-C10 one way: the value drops only for a cause, and the door refuses every cause
     Clause const clauses[] = {Clause::None,      Clause::Unavailable, Clause::NoFight,
                               Clause::LeftAlone, Clause::Range,       Clause::Predicate};

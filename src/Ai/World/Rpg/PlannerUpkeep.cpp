@@ -272,27 +272,30 @@ void GatherReagents(std::vector<ReagentUse>& reagents)
     reagents.push_back({ClassReagents::CORPSE_DUST, CLASS_DEATH_KNIGHT});
 }
 
-// The races that may learn the spell as this class: Player::IsSpellFitByClassAndRace (Player.cpp) for a player whose
-// race and original race are that race
-uint32 FitRaces(uint32 spellId, uint8 cls)
+// Player::IsSpellFitByClassAndRace (Player.cpp) for a player whose race and original race are this race
+bool SpellFits(uint32 spellId, uint8 cls, uint8 race)
 {
     SkillLineAbilityMapBounds const bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spellId);
     uint32 const classMask = 1u << (cls - 1);
+    uint32 const raceMask = 1u << (race - 1);
+    bool fits = bounds.first == bounds.second;
+    for (auto ability = bounds.first; !fits && ability != bounds.second; ++ability)
+    {
+        SkillLineAbilityEntry const* entry = ability->second;
+        fits = (!entry->RaceMask || (entry->RaceMask & raceMask)) &&
+               (!entry->ClassMask || (entry->ClassMask & classMask)) &&
+               GetSkillRaceClassInfo(entry->SkillLine, race, cls) != nullptr;
+    }
+    return fits;
+}
+
+// The races that may learn the trainer spell as this class
+uint32 FitRaces(TrainerSpell const& spell, uint8 cls)
+{
     uint32 races = 0;
     for (uint8 race = 1; race < UPKEEP_RACE_SLOTS; ++race)
-    {
-        uint32 const raceMask = 1u << (race - 1);
-        bool fits = bounds.first == bounds.second;
-        for (auto ability = bounds.first; !fits && ability != bounds.second; ++ability)
-        {
-            SkillLineAbilityEntry const* entry = ability->second;
-            fits = (!entry->RaceMask || (entry->RaceMask & raceMask)) &&
-                   (!entry->ClassMask || (entry->ClassMask & classMask)) &&
-                   GetSkillRaceClassInfo(entry->SkillLine, race, cls) != nullptr;
-        }
-        if (fits)
-            races |= raceMask;
-    }
+        if (FitsTrainerSpell(spell, [cls, race](uint32 spellId) { return SpellFits(spellId, cls, race); }))
+            races |= 1u << (race - 1);
     return races;
 }
 
@@ -315,16 +318,16 @@ uint32 WeaponSkillOf(uint32 spellId)
 
 // A weapon skill spell's facts: the races per class the trainer's own test lets learn it (FitRaces) whose class and
 // race have the skill line at all (SkillRaceClassInfo: a mage never learns maces)
-WeaponSkillFacts WeaponFacts(uint32 spellId, uint32 skill)
+WeaponSkillFacts WeaponFacts(TrainerSpell const& spell, uint32 skill)
 {
-    WeaponSkillFacts facts{skill, spellId, {}};
+    WeaponSkillFacts facts{skill, spell.spellId, {}};
     for (uint8 cls = 1; cls < UPKEEP_CLASS_SLOTS; ++cls)
     {
         uint32 skillRaces = 0;
         for (uint8 race = 1; race < UPKEEP_RACE_SLOTS; ++race)
             if (GetSkillRaceClassInfo(skill, race, cls))
                 skillRaces |= 1u << (race - 1);
-        facts.races[cls] = skillRaces ? FitRaces(spellId, cls) & skillRaces : 0;
+        facts.races[cls] = skillRaces ? FitRaces(spell, cls) & skillRaces : 0;
     }
     return facts;
 }
@@ -432,18 +435,29 @@ UpkeepGather GatherUpkeep()
                             if (effect.Effect == SPELL_EFFECT_LEARN_SPELL && effect.TriggerSpell)
                                 copy.teaches[taught++] = effect.TriggerSpell;
                     }
+                    std::size_t required = 0;
+                    for (auto const& [spellId, needed] : sSpellMgr->GetSpellsRequiredForSpellBounds(spell.SpellId))
+                    {
+                        if (required == copy.reqSpells.size())
+                        {
+                            LOG_ERROR("playerbots", "Upkeep index: spell {} has more than {} spell_required rows",
+                                      spellId, copy.reqSpells.size());
+                            break;
+                        }
+                        copy.reqSpells[required++] = needed;
+                    }
                     facts.spells.push_back(copy);
                     // Weapon masters are tradeskill trainers; their weapon skill spells (WU15a)
                     if (facts.kind == TrainerKind::Tradeskill)
                         if (uint32 const skill = WeaponSkillOf(spell.SpellId))
-                            input.weaponSkills.push_back(WeaponFacts(spell.SpellId, skill));
+                            input.weaponSkills.push_back(WeaponFacts(copy, skill));
                     // Class trainers teach their class; riding trainers any class
                     if (classTrainer || facts.kind == TrainerKind::Mount)
                     {
                         SpellFit fit{facts.kind, facts.requirement, spell.SpellId, {}};
                         for (uint8 cls = 1; cls < UPKEEP_CLASS_SLOTS; ++cls)
                             if (facts.kind == TrainerKind::Mount || cls == facts.requirement)
-                                fit.races[cls] = FitRaces(spell.SpellId, cls);
+                                fit.races[cls] = FitRaces(copy, cls);
                         input.fits.push_back(fit);
                     }
                 }
@@ -702,9 +716,15 @@ void FillStockFacts(Player* bot, Snapshot& snapshot)
             snapshot.ammoDamage = AmmoDamageOf(proto->Damage[0].DamageMin, proto->Damage[0].DamageMax);
 }
 
-// The known bits (the trainer's Known state: the spell, or every spell it teaches) and the can-learn bits (its
-// IsSpellFitByClassAndRace check, Trainer.cpp, precomputed per class and race in the index; a bot whose race differs
-// from its original race asks the core): the class lists are the union over both factions' trainers
+// FitsTrainerSpell asked of the core, one call per spell
+bool FitsDirect(Player* bot, TrainerSpell const& spell)
+{
+    return FitsTrainerSpell(spell, [bot](uint32 spellId) { return bot->IsSpellFitByClassAndRace(spellId); });
+}
+
+// The known bits (the trainer's Known state: the spell, or every spell it teaches) and the can-learn bits
+// (FitsTrainerSpell, precomputed per class and race in the index; a bot whose race differs from its original race asks
+// the core): the class lists are the union over both factions' trainers
 void FillKnown(Player* bot, TrainerList const* list, std::vector<std::uint64_t>& known,
                std::vector<std::uint64_t>& canLearn)
 {
@@ -721,7 +741,7 @@ void FillKnown(Player* bot, TrainerList const* list, std::vector<std::uint64_t>&
         TrainerSpell const& spell = list->spells[position];
         if (KnowsTrainerSpell(spell, hasSpell))
             SetSpellBit(known, position);
-        if (precomputed ? list->Fits(position, cls, race) : bot->IsSpellFitByClassAndRace(spell.spellId))
+        if (precomputed ? list->Fits(position, cls, race) : FitsDirect(bot, spell))
             SetSpellBit(canLearn, position);
     }
 }
@@ -733,7 +753,7 @@ std::size_t FitDifferences(Player* bot, TrainerList const* list, std::vector<std
     std::size_t differ = 0;
     if (list)
         for (std::size_t position = 0; position < list->spells.size(); ++position)
-            if (HasSpellBit(canLearn, position) != bot->IsSpellFitByClassAndRace(list->spells[position].spellId))
+            if (HasSpellBit(canLearn, position) != FitsDirect(bot, list->spells[position]))
                 ++differ;
     return differ;
 }
@@ -747,7 +767,7 @@ std::size_t OffListDifferences(Player* bot, TrainerList const* list, TrainerList
     for (std::size_t position = 0; position < list->spells.size(); ++position)
     {
         bool known = true;
-        for (uint32 const ability : list->spells[position].reqAbility)
+        for (uint32 const ability : list->spells[position].Required())
             if (ability && list->Find(ability) == TrainerList::NOT_FOUND &&
                 list->Teacher(ability) == TrainerList::NOT_FOUND &&
                 (!riding || riding->Find(ability) == TrainerList::NOT_FOUND) && !bot->HasSpell(ability))

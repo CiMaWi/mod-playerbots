@@ -873,6 +873,13 @@
             "success": "team-activity: \\d+ passed, 0 failed"
         },
         {
+            "file": "tank-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "tank-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "tank-target-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value",
@@ -1088,7 +1095,9 @@
             "file": "group-purpose-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
-                "src/Bot"
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "group-purpose: \\d+ passed, 0 failed"
         },
@@ -3154,6 +3163,13 @@
                 "src/Ai/Class/Rogue"
             ],
             "success": "rogue-opening: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "soulstone-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Warlock"
+            ],
+            "success": "\\d+ passed, 0 failed"
         }
     ]
 }

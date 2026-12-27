@@ -85,9 +85,9 @@ bool NewRpgBaseAction::BotOffMesh()
     float y = bot->GetPositionY();
     float z = bot->GetPositionZ();
     // Lava and slime count: a walk starts from there, out by the nearest shore (PathGenerator, PB57c)
-    return NavMeshSnap::Nearest(
-               bot->GetMap(), x, y, z, WorldTravel::OFF_MESH_ACROSS_YARDS, WorldTravel::OFF_MESH_VERTICAL_YARDS,
-               NAV_GROUND | NAV_EVENT_FLOOR | NAV_WATER | NAV_MAGMA | NAV_SLIME) == NavMeshSnap::Result::None;
+    return NavMeshSnap::Nearest(bot->GetMap(), x, y, z, WorldTravel::OFF_MESH_ACROSS_YARDS,
+                                WorldTravel::OFF_MESH_VERTICAL_YARDS,
+                                NAV_GROUND | NAV_WATER | NAV_MAGMA | NAV_SLIME) == NavMeshSnap::Result::None;
 }
 
 bool NewRpgBaseAction::GetToGround(Ground::Origin origin, uint32 tripId)

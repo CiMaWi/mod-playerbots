@@ -346,8 +346,10 @@ struct Place
     bool goes = true;
 };
 
-// Every online member that goes, the person included, stands in one instance of the dungeon
-inline bool AllIn(bool withPerson, uint32_t group, uint32_t dungeonMap, std::vector<Place> const& places)
+// Every online member that goes, the person included, stands alive in one instance of the dungeon; byPlace: or lies
+// there
+inline bool AllIn(bool withPerson, uint32_t group, uint32_t dungeonMap, std::vector<Place> const& places,
+                  bool byPlace = false)
 {
     std::vector<GroupPurposeRules::MemberPlace> asked;
     bool person = false;
@@ -362,18 +364,58 @@ inline bool AllIn(bool withPerson, uint32_t group, uint32_t dungeonMap, std::vec
         person = person || place.person;
         bot = bot || !place.person;
     }
-    return (!withPerson || (person && bot)) && GroupPurposeRules::AllInside(group, dungeonMap, asked);
+    return (!withPerson || (person && bot)) && GroupPurposeRules::AllInside(group, dungeonMap, asked, byPlace);
 }
 
 // The bound on a set-out party's entry. With a person it counts from the person's own entry (personInAt, 0: not in),
-// before which nobody may go in and only the purpose's deadline ends the wait
+// before which nobody may go in and only the purpose's deadline ends the wait; all in, such a party waits for the
+// person's word without a bound
 inline bool EntryBoundEnds(bool withPerson, uint8_t step, uint32_t setOutAt, uint32_t personInAt, uint32_t now,
                            uint32_t boundSeconds)
 {
     if (!withPerson)
         return GroupPurposeRules::EntryBoundPassed(step, setOutAt, now, boundSeconds);
 
-    return personInAt && GroupPurposeRules::EntryBoundPassed(step, std::max(setOutAt, personInAt), now, boundSeconds);
+    return personInAt && step == GroupPurposeRules::SET_OUT_STEP &&
+           GroupPurposeRules::EntryBoundPassed(step, std::max(setOutAt, personInAt), now, boundSeconds);
+}
+
+// Dungeons-4 WJ1b: what the once-a-second look does with a party that set out and whose run has not begun
+enum class EntryMove : uint8_t
+{
+    None,
+    AllIn,    // SET_OUT_STEP to ALL_IN_STEP: every member stands alive inside
+    StepOut,  // back: a member is outside again and has to get in
+    Bound     // the entry bound passed
+};
+
+struct EntryLook
+{
+    bool withPerson = false;
+    uint8_t step = 0;
+    bool allIn = false;      // AllIn
+    bool allPlaced = false;  // AllIn by place
+    bool mayStart = true;    // the driver may start runs (no server stop is prepared)
+    bool ending = false;     // the purpose's end is held already: its members walk out
+    uint32_t personInAt = 0;
+    uint32_t now = 0;
+    uint32_t boundSeconds = 0;
+};
+
+// setOutAt: the party's clock. It stands at now while an all-in party waits for what is not its own: the person's
+// word, or starts held for a server stop. A party gets the whole bound after either
+inline EntryMove EntryMoveOf(EntryLook const& look, uint32_t& setOutAt)
+{
+    bool const waitsInside = look.step == GroupPurposeRules::ALL_IN_STEP;
+    if (waitsInside && look.ending)
+        return EntryMove::None;
+    if (waitsInside && (look.withPerson || !look.mayStart))
+        setOutAt = look.now;
+    if (!waitsInside && look.allIn)
+        return EntryMove::AllIn;
+    if (EntryBoundEnds(look.withPerson, look.step, setOutAt, look.personInAt, look.now, look.boundSeconds))
+        return EntryMove::Bound;
+    return waitsInside && !look.allPlaced ? EntryMove::StepOut : EntryMove::None;
 }
 
 // At that bound: a party with a person goes on without the bots that are not in, while one bot is in with it

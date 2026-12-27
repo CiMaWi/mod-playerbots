@@ -363,6 +363,8 @@ inline char const* FailWord(FailReason reason)
             return "no_arrival";
         case FailReason::WayBlocked:
             return "way_blocked";
+        case FailReason::PortalRefused:
+            return "portal_refused";
     }
     return "?";
 }
@@ -449,6 +451,8 @@ inline char const* LegFailedSource(FailReason reason)
             return "leg_failed:no_arrival";
         case FailReason::WayBlocked:
             return "leg_failed:way_blocked";
+        case FailReason::PortalRefused:
+            return "leg_failed:portal_refused";
     }
     return "leg_failed:?";
 }
@@ -507,6 +511,8 @@ inline char const* AbortSource(FailReason reason)
             return "abort:no_arrival";
         case FailReason::WayBlocked:
             return "abort:way_blocked";
+        case FailReason::PortalRefused:
+            return "abort:portal_refused";
     }
     return "abort:?";
 }
@@ -1014,6 +1020,7 @@ void StartLeg(Trip& trip, std::uint32_t index, std::uint32_t nowMs, NodeAt const
     trip.detourYards = 0.0f;
     trip.approached = false;
     trip.triggered = false;
+    trip.doorAskMs = 0;
     trip.taxiActivated = false;
     trip.seenInFlight = false;
     trip.foughtInFlight = false;
@@ -2901,6 +2908,18 @@ inline void UsePortalNote(Trip& trip, Position& walkOrderAt)
     walkOrderAt = Position();
 }
 
+// Dungeons-4 WJ16b: how often a passing refusal at an instance's door is asked again
+constexpr std::uint32_t DOOR_RETRY_MS = 10000;
+
+// A passing refusal at the door: the trigger counts as not sent, the leg's time starts again (the party's own bound
+// ends the wait), and the next use comes DOOR_RETRY_MS on
+inline void DoorWaits(Trip& trip, std::uint32_t nowMs)
+{
+    trip.triggered = false;
+    trip.legStartMs = nowMs;
+    trip.doorAskMs = nowMs + DOOR_RETRY_MS;
+}
+
 // A near teleport moves a trip's bot off its walk when it lands beyond a direct walk from the walk's last order; -1
 // yards: the walk has no order, nothing is moved
 inline bool TeleportMoves(float orderYards) { return orderYards > TravelRoute::DIRECT_YARDS; }
@@ -2954,7 +2973,7 @@ inline Decision StepLeg(Trip& trip, Observation const& seen)
                 return fail(FailReason::NoArrival);
             if (seen.bot.mapId != leg.from.mapId)
                 return fail(FailReason::WrongMap);
-            if (trip.triggered)
+            if (trip.triggered || (trip.doorAskMs && static_cast<std::int32_t>(trip.doorAskMs - seen.nowMs) > 0))
                 return {Act::Wait, leg.to, FailReason::None};
             // From the trigger's (object's) node on, the bot heads for the trigger or object itself (UsePortal,
             // UseStaticPortal), which may lie further than WAYPOINT_YARDS on: turning back to the node would alternate
@@ -3545,8 +3564,9 @@ inline Recovery AfterFailure(Trip& trip, FailReason reason, bool spotClosed = fa
         ++trip.spotFails;
         return Recovery::Replan;
     }
+    // A door's lasting refusal too: a new search would find the same portal
     if (reason == FailReason::Unsupported || reason == FailReason::NoRoute || reason == FailReason::OffMesh ||
-        (reason == FailReason::Death && trip.deaths >= TRIP_DEATHS))
+        reason == FailReason::PortalRefused || (reason == FailReason::Death && trip.deaths >= TRIP_DEATHS))
         return Recovery::Abort;
     if (ShortcutFailed(trip, reason))
         return Recovery::Replan;

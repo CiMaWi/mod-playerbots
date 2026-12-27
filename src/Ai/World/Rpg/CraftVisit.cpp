@@ -675,7 +675,7 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
         std::erase(botAI->bankMail.disenchantBought, visit.source);
     // KD4b: the trip got what it went for once no weapon waits for a rune (one refused for good waits for none)
     if (rune && visit.made > 0 && RunesToCast(botAI, bot).empty())
-        Planner::NoteOwnStopDone(botAI);
+        Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Rune);
     // Economy EC61: the town run's own visit ends it
     TownRun& run = botAI->bankMail.townRun;
     if (run.open && !visit.source && run.recipe == visit.spell)

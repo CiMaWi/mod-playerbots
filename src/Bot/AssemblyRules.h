@@ -64,11 +64,12 @@ enum class Step : uint8_t
     Guild = 2,    // guild chat reaches every online member
     Earshot = 3,  // a shout: the bots within yell range of the asker
     Zone = 4,     // the who-list of the asker's zone
-    City = 5      // the asker walks to its capital, then earshot and zone there
+    City = 5,     // the asker walks to its capital, then earshot and zone there
+    Who = 6       // the last call: the whole who-list, only where bots are scarce (ScarceCount)
 };
-constexpr std::array<std::string_view, 6> STEP_WORDS = {"", "friends", "guild", "earshot", "zone", "city"};
-constexpr uint8_t LAST_STEP = 5;
-constexpr uint8_t STEP_MASK = 0x3E;  // the bits of Friends to City
+constexpr std::array<std::string_view, 7> STEP_WORDS = {"", "friends", "guild", "earshot", "zone", "city", "who"};
+constexpr uint8_t LAST_STEP = 6;
+constexpr uint8_t STEP_MASK = 0x7E;  // the bits of Friends to Who
 
 // The needs column is VARCHAR(255); the longest request (every step, every slot filled, 3-digit levels, 10-digit
 // guids) must fit
@@ -81,6 +82,10 @@ static_assert(LONGEST_NEEDS <= NEEDS_LENGTH, "the longest request must fit the n
 constexpr float MEET_YARDS = 15.0f;
 // A Gathering request is looked at so often (seconds): who stands at the meeting place now
 constexpr uint32_t GATHER_LOOK_SECONDS = 2;
+// A take whose join a passing hindrance holds up (LookAtJoin) keeps its slot at most so long, looked at so often
+// (seconds)
+constexpr uint32_t JOIN_WAIT_SECONDS = 30;
+constexpr uint32_t JOIN_LOOK_SECONDS = 1;
 
 inline bool AtMeeting(float dx, float dy, float dz)
 {
@@ -116,7 +121,9 @@ struct Tuning
 {
     // Per step (index Step): how long it waits for answers. City's starts when the asker stands in the capital; its
     // walk there is bounded by the request's deadline
-    std::array<uint32_t, LAST_STEP + 1> stepSeconds = {0, 20, 20, 15, 20, 600};
+    std::array<uint32_t, LAST_STEP + 1> stepSeconds = {0, 20, 20, 15, 20, 600, 20};
+    // Dungeons-4 WJ30: the step `who` opens while an open slot's role has fewer bots that fit it on the server
+    uint32_t scarceBots = 8;
     uint32_t friendScore = 60;                // FriendRules' threshold
     float yellRange = 300.0f;                 // the core's ListenRange.Yell
     uint32_t memorySeconds = 1800;            // a failed request is not asked again for so long
@@ -138,7 +145,11 @@ struct Slot
     bool memberHeals = false;
     int memberFit = 0;     // its fit points when it was seated, for the row
     bool arrived = false;  // at the meeting place
+    // Until when its member's join waits for a passing hindrance to end (LookAtJoin); 0: it is in the group. Not saved
+    uint32_t joinUntil = 0;
 };
+
+inline bool Joining(Slot const& slot) { return slot.member && slot.joinUntil; }
 
 // A candidate the current step may offer to
 struct Offer
@@ -346,7 +357,7 @@ inline std::string Validate(Request const& request, uint32_t now)
             slot.member)
             return "each slot an open role with a level band low-high";
     if (!(request.steps & STEP_MASK) || (request.steps & ~STEP_MASK))
-        return "at least one step of friends, guild, earshot, zone, city";
+        return "at least one step of friends, guild, earshot, zone, city, who";
     if (request.deadline <= now)
         return "the deadline must lie after now";
 
@@ -359,6 +370,15 @@ inline bool CountsAsFailed(EndReason reason)
     return reason == EndReason::Failed || reason == EndReason::Deadline || reason == EndReason::NeverIn;
 }
 
+// Dungeons-4 WJ2: whether a dungeon's party ended without ever starting its run, at the step its purpose had reached
+// (all in with every start refused counts, WJ23b). At its
+// deadline a party some of whose bots stand inside is not one
+inline bool NeverGotIn(Kind kind, EndReason reason, uint8_t step, bool botInside)
+{
+    return kind == Kind::Dungeon && CountsAsFailed(reason) && step <= GroupPurposeRules::ALL_IN_STEP &&
+           !(reason == EndReason::Deadline && botInside);
+}
+
 // Per asker, kind and target: until when a new request is refused. Plain memory (not kept over a restart); Prune
 // drops what has expired
 class FailedMemory
@@ -367,10 +387,14 @@ public:
     // The manager tells it every end; only a failed one counts
     void Remember(Request const& ended, uint32_t now, Tuning const& tuning)
     {
-        if (ended.state != State::Ended || !CountsAsFailed(ended.reason))
-            return;
+        if (ended.state == State::Ended && CountsAsFailed(ended.reason))
+            Remember(ended.asker, ended.kind, ended.target, now, tuning);
+    }
 
-        uint32_t& expiry = _expiry[KeyOf(ended.asker, ended.kind, ended.target)];
+    // A failed ask whose request the desk no longer holds (NeverGotIn)
+    void Remember(uint32_t asker, Kind kind, uint32_t target, uint32_t now, Tuning const& tuning)
+    {
+        uint32_t& expiry = _expiry[KeyOf(asker, kind, target)];
         expiry = std::max(expiry, now + tuning.memorySeconds);
     }
 
@@ -489,11 +513,10 @@ inline Start Begin(Request& request, FailedMemory const& memory, uint32_t now, T
 // group. A questing group that asks for itself (its purpose reopened as an elite request, not at Ready) holds them
 inline bool PurposeHolds(Kind kind, State state) { return kind != Kind::Questing || state != State::Ready; }
 
-// The who entry's part of `held`: its purpose at the refresh, if that holds the bot
-inline bool WhoHeld(Planner::WhoEntry const& entry)
-{
-    return entry.purpose && PurposeHolds(static_cast<Kind>(entry.purposeKind), static_cast<State>(entry.purposeState));
-}
+// The `held` of a step's offers. `fresh` is the look at the bot itself now (PurposeHolds of the purpose its own group
+// or it has), which decides alone: a bot that just left a group is askable at once, whatever the who list still says.
+// No look (the bot is not to be found) holds it: it could not answer
+inline bool HeldAtOffer(std::optional<bool> fresh) { return fresh.value_or(true); }
 
 // Within a shout of the asker: the same map and instance, within the yell range (3D)
 inline bool InEarshot(Planner::WhoEntry const& asker, Planner::WhoEntry const& entry, Tuning const& tuning)
@@ -523,19 +546,46 @@ inline bool StepReaches(Step step, Planner::WhoEntry const& asker, Planner::WhoE
             return InEarshot(asker, entry, tuning) || entry.zoneId == asker.zoneId;
         case Step::Guild:
             return asker.guildId && entry.guildId == asker.guildId;
+        case Step::Who:  // dungeons-4 WJ30: never a person
         case Step::None:
             break;
     }
     return false;
 }
 
+// Dungeons-4 WJ30: how scarce bots are for the request: over the roles of its open slots, the fewest bots of the
+// asker's side that an open slot of the role takes by role and level. The asker is not counted; a bot a purpose holds
+// or in a dungeon is
+inline uint32_t ScarceCount(Request const& request, Planner::WhoEntry const& asker, Planner::WhoSnapshot const& who)
+{
+    uint32_t fewest = std::numeric_limits<uint32_t>::max();
+    for (Slot const& wanted : request.slots)
+    {
+        if (wanted.member)
+            continue;
+
+        auto const fits = [&](Planner::WhoEntry const& entry)
+        {
+            return entry.team == asker.team && entry.guid != asker.guid &&
+                   std::any_of(request.slots.begin(), request.slots.end(),
+                               [&](Slot const& slot)
+                               {
+                                   return !slot.member && slot.role == wanted.role &&
+                                          SlotTakes(slot, OfferedRoles(entry), entry.level);
+                               });
+        };
+        fewest = std::min(fewest, static_cast<uint32_t>(std::count_if(who.entries.begin(), who.entries.end(), fits)));
+    }
+    return fewest;
+}
+
 // The bots the current step may offer to: the asker's side, offerable, not held by a purpose, and fitting an open
-// slot by the role its spec fills (OfferedRoles) and level. `held(WhoEntry const&)` is the who entry's hold
-// (WhoHeld) or the caller's fresher check of the purpose's kind and state (PurposeHolds). Guild and earshot read the
-// whole snapshot, once per step start. Groups-2 GR19a: then, for a kind that OffersPersons, the persons the step
-// reaches by the same rules, by their roles (OfferedRoles), not in a group and not held; `knows(guid)` is the asker's
-// acquaintance score with the person (FriendMgr::Knows), its friendship from the friend score. The bots' offers come
-// first and are those without persons
+// slot by the role its spec fills (OfferedRoles) and level. The step `who` reaches all of them while bots are scarce
+// (ScarceCount below Tuning::scarceBots, else nobody) and no person. `held(WhoEntry const&)` says whether a purpose
+// holds the entry against an offer (the desk: HeldAtOffer). Guild and earshot read the whole snapshot, once per step
+// start. Groups-2 GR19a: then, for a kind that OffersPersons, the persons the step reaches by the same rules, by their
+// roles (OfferedRoles), not in a group and not held; `knows(guid)` is the asker's acquaintance score with the person
+// (FriendMgr::Knows), its friendship from the friend score. The bots' offers come first and are those without persons
 template <typename Held, typename Knows>
 std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& asker, Planner::WhoSnapshot const& who,
                               FriendList const& friends, Held const& held, Knows const& knows, Tuning const& tuning)
@@ -552,8 +602,8 @@ std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& a
     std::unordered_set<uint32_t> seen;
     auto const consider = [&](Planner::WhoEntry const& entry)
     {
-        if (entry.team != asker.team || !Offerable(request, entry.guid) || held(entry) ||
-            !OpenSlotTakes(request, OfferedRoles(entry), entry.level) || !seen.insert(entry.guid).second)
+        if (entry.team != asker.team || !Offerable(request, entry.guid) ||
+            !OpenSlotTakes(request, OfferedRoles(entry), entry.level) || held(entry) || !seen.insert(entry.guid).second)
             return;
 
         auto const it = friendship.find(entry.guid);
@@ -595,11 +645,16 @@ std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& a
             earshot();
             zone();
             break;
+        case Step::Who:
+            if (ScarceCount(request, asker, who) < tuning.scarceBots)
+                for (Planner::WhoEntry const& entry : who.entries)
+                    consider(entry);
+            break;
         case Step::None:
             break;
     }
 
-    if (!OffersPersons(request.kind))
+    if (!OffersPersons(request.kind) || request.step == Step::Who)
         return offers;
     for (Planner::WhoEntry const& entry : who.persons)
     {
@@ -727,6 +782,7 @@ inline SeatTake TakeSeat(Request& request, Answer const& take, uint32_t now)
     seat->memberHeals = take.heals;
     seat->memberFit = 0;
     seat->arrived = false;
+    seat->joinUntil = 0;
     request.persons.erase(take.guid);
     return SeatTake::Seated;
 }
@@ -926,10 +982,28 @@ inline bool StepOver(Request const& request, uint32_t now)
     return static_cast<size_t>(std::count_if(owner.begin(), owner.end(), [](int index) { return index >= 0; })) == open;
 }
 
+// The members whose join still waits (LookAtJoin), in slot order
+inline std::vector<uint32_t> JoiningOf(Request const& request)
+{
+    std::vector<uint32_t> joining;
+    for (Slot const& slot : request.slots)
+        if (Joining(slot))
+            joining.push_back(slot.member);
+    return joining;
+}
+
+inline bool AnyJoining(Request const& request)
+{
+    return std::any_of(request.slots.begin(), request.slots.end(), Joining);
+}
+
 // When the manager looks again (a live request); never after the deadline. A Gathering one is looked at every
-// GATHER_LOOK_SECONDS for who stands at the meeting place
+// GATHER_LOOK_SECONDS for who stands at the meeting place, one with a waiting join every JOIN_LOOK_SECONDS
 inline uint32_t NextCheck(Request const& request, uint32_t now)
 {
+    if (AnyJoining(request))
+        return std::min({now + JOIN_LOOK_SECONDS, request.deadline,
+                         request.state == State::Assembling ? request.stepEnds : request.deadline});
     if (request.state == State::Assembling)
         return std::min(request.stepEnds, request.deadline);
     if (request.state == State::Gathering)
@@ -940,8 +1014,8 @@ inline uint32_t NextCheck(Request const& request, uint32_t now)
 
 inline bool AllThere(Request const& request)
 {
-    return request.askerArrived && std::all_of(request.slots.begin(), request.slots.end(),
-                                               [](Slot const& slot) { return slot.member && slot.arrived; });
+    return request.askerArrived && std::all_of(request.slots.begin(), request.slots.end(), [](Slot const& slot)
+                                               { return slot.member && slot.arrived && !slot.joinUntil; });
 }
 
 inline void ReadyIfAllThere(Request& request)
@@ -1032,6 +1106,7 @@ inline Change Advance(Request& request, uint32_t now, Tuning const& tuning)
         slot.memberHeals = taker.heals;
         slot.memberFit = fitAt[static_cast<size_t>(owner[index])];
         slot.arrived = false;
+        slot.joinUntil = 0;
         placed[static_cast<size_t>(owner[index])] = true;
     }
     for (size_t index = 0; index < takers.size(); ++index)
@@ -1132,6 +1207,7 @@ inline bool Lose(Request& request, uint32_t guid, uint32_t now, Tuning const& tu
     slot->memberHeals = false;
     slot->memberFit = 0;
     slot->arrived = false;
+    slot->joinUntil = 0;
     request.lost.push_back(guid);
     if (now >= request.deadline)
     {
@@ -1143,6 +1219,109 @@ inline bool Lose(Request& request, uint32_t guid, uint32_t now, Tuning const& tu
         Move(request, State::Assembling);
     StartRound(request, now, tuning);
     return true;
+}
+
+// The asker at a join, as the world thread finds it
+struct LeadFacts
+{
+    bool known = false;      // online, and its purpose lives
+    bool inWorld = false;    // not between two maps
+    bool ownGroup = false;   // in its purpose's group, or alone when the purpose has none
+    bool instanced = false;  // in an instance
+    bool inTheAir = false;   // on a taxi
+};
+
+// The taker at a join
+struct TakerFacts
+{
+    bool person = false;   // by its own yes (TakeSeat): it sits down at once or not at all
+    bool known = false;    // online (a bot with its AI)
+    bool inWorld = false;  // not between two maps
+    bool alive = false;
+    bool grouped = false;    // in a group it does not leave for the offer
+    bool held = false;       // a purpose holds it
+    bool instanced = false;  // in an instance or a battleground queue
+    bool otherSide = false;  // of the other faction
+    bool inTheAir = false;   // on a taxi
+};
+
+// Why a join cannot be made now (empty: it can), and whether that passes by itself in a moment
+struct JoinAnswer
+{
+    std::string_view why;
+    bool passing = false;
+};
+
+// waited: the join has waited its whole time. A flight then holds it up no more: it is no refusal, only a bad moment
+inline JoinAnswer LeadAnswer(LeadFacts const& lead, bool waited)
+{
+    if (!lead.known)
+        return {"the asker is not in the world", false};
+    if (!lead.inWorld)
+        return {"the asker is between two maps", true};
+    if (!lead.ownGroup)
+        return {"the asker is in no group of its purpose", false};
+    if (lead.instanced)
+        return {"the asker is in an instance", false};
+    if (lead.inTheAir && !waited)
+        return {"the asker is in the air", true};
+    return {};
+}
+
+inline JoinAnswer TakerAnswer(TakerFacts const& taker, bool waited)
+{
+    if (!taker.known)
+        return {"not in the world", false};
+    if (!taker.inWorld)
+        return {"between two maps", true};
+    if (!taker.alive)
+        return {"dead", false};
+    if (taker.grouped)
+        return {"grouped meanwhile", false};
+    if (taker.held)
+        return {"a purpose holds it", false};
+    if (taker.instanced)
+        return {"in an instance or a queue", false};
+    if (taker.otherSide)
+        return {"another faction", false};
+    if (taker.inTheAir && !waited)
+        return {"in the air", true};
+    return {};
+}
+
+enum class JoinStep : uint8_t
+{
+    Join,  // now, nothing is in its way
+    Wait,  // the slot is kept, the next look comes in JOIN_LOOK_SECONDS
+    Lose   // for good (Lose)
+};
+
+struct JoinLook
+{
+    JoinStep step = JoinStep::Join;
+    std::string_view why;
+};
+
+// Dungeons-4 WJ3: one look at a seated taker that is not in the group yet. A passing hindrance of the asker or of the
+// taker keeps its slot, for JOIN_WAIT_SECONDS from the first one on; a lasting one, or a passing one after that,
+// loses the taker
+inline JoinLook LookAtJoin(Slot& slot, LeadFacts const& lead, TakerFacts const& taker, uint32_t now)
+{
+    bool const waited = taker.person || (slot.joinUntil && now >= slot.joinUntil);
+    JoinAnswer answer = LeadAnswer(lead, waited);
+    if (answer.why.empty())
+        answer = TakerAnswer(taker, waited);
+    if (answer.why.empty())
+    {
+        slot.joinUntil = 0;
+        return {};
+    }
+    if (!answer.passing || waited)
+        return {JoinStep::Lose, answer.why};
+
+    if (!slot.joinUntil)
+        slot.joinUntil = now + JOIN_WAIT_SECONDS;
+    return {JoinStep::Wait, answer.why};
 }
 
 inline bool Cancel(Request& request)
@@ -1181,7 +1360,8 @@ inline void Resume(Request& request, uint32_t now, Tuning const& tuning)
 }
 
 // The needs text (playerbots_group_purpose.needs): the steps' digits in order, a space, then the slots comma
-// separated, each <role letter><min>-<max> with :<member> when filled: "124 t15-20:4021,h15-20,d15-20". The current
+// separated, each <role letter><min>-<max> with :<member> when filled (a member whose join still waits is not in the
+// group and not saved: its slot is sought again after a restart): "124 t15-20:4021,h15-20,d15-20". The current
 // step is the purpose's step column; arrivals and offers are not saved
 inline std::string FormatNeeds(Request const& request)
 {
@@ -1197,7 +1377,7 @@ inline std::string FormatNeeds(Request const& request)
             text += ',';
         text += ROLE_LETTERS[static_cast<uint8_t>(slot.role) % ROLE_LETTERS.size()];
         text += std::to_string(slot.minLevel) + "-" + std::to_string(slot.maxLevel);
-        if (slot.member)
+        if (slot.member && !slot.joinUntil)
             text += ":" + std::to_string(slot.member);
     }
 

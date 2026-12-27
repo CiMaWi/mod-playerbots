@@ -136,7 +136,9 @@ public:
     // filled: handed over, not failed, nothing remembered
     void HandOverOpen(uint32 asker);
     // World thread, GroupPurposeMgr::EndPurpose: every end of a purpose (assembly's own failure comes back here too)
-    void OnPurposeEnded(uint32 asker, AssemblyRules::EndReason reason, uint8 step);
+    // neverIn: the dungeon a handed-over party never got into (AssemblyRules::NeverGotIn), 0 none; remembered when the
+    // desk holds no request for it
+    void OnPurposeEnded(uint32 asker, AssemblyRules::EndReason reason, uint8 step, uint32 neverIn = 0);
     // Any thread (a candidate's map thread, groups and guilds WS12c): its answer to the asker's offer (a take or a
     // decline, naming the step's serial), queued for the world thread's next pass
     void PushAnswer(uint32 asker, AssemblyRules::Answer const& answer);

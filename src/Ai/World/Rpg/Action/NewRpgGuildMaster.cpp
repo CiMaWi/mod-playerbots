@@ -91,7 +91,7 @@ bool ActAtGuildMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::ErrandSt
     // Done once the book has it no longer
     else if (static_cast<uint8>(Guilds::MasterTaskOf(bot->GetGUID().GetCounter())) != stop.masterTask)
     {
-        Planner::NoteOwnStopDone(botAI);
+        Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Charter);
         return true;
     }
     else if (GetMSTimeDiffToNow(stop.masterAskedMs) < ANSWER_WAIT_MS)

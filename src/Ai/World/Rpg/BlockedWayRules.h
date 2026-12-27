@@ -34,6 +34,9 @@ inline Mutant mutant = Mutant::None;
 
 inline bool Lives(Spot const& spot, std::uint32_t nowMs) { return nowMs - spot.notedMs < NOTE_MS; }
 
+// The getMSTime() at which the note ends and its way opens again
+inline std::uint32_t EndsMs(Spot const& spot) { return spot.notedMs + NOTE_MS; }
+
 // A creature noted again takes its old place and, while that note lives, keeps its first time: no note lives longer
 // than NOTE_MS. A full list drops the oldest
 inline void Note(Notes& notes, Spot spot, std::uint32_t nowMs)
