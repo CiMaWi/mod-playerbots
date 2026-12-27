@@ -4,8 +4,8 @@
  * or (at your option) any later version.
  */
 
-#ifndef _PLAYERBOT_POLLCLOCK_H
-#define _PLAYERBOT_POLLCLOCK_H
+#ifndef _PLAYERBOT_POLLCLOCKSTATE_H
+#define _PLAYERBOT_POLLCLOCKSTATE_H
 
 #include <algorithm>
 #include <cstdint>

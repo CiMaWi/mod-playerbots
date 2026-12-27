@@ -13,7 +13,7 @@
 #include <cstdint>
 #include <limits>
 
-#include "PollClock.h"
+#include "PollClockState.h"
 #include "QuestExecRules.h"
 #include "QuestFieldExec.h"
 #include "QuestOrderTypes.h"

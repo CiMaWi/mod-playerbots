@@ -10,7 +10,7 @@
 #include "Define.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
-#include "PollClock.h"
+#include "PollClockState.h"
 
 class PlayerbotAIBase
 {
