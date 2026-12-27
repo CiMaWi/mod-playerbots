@@ -96,6 +96,7 @@ struct Depth
     std::size_t firstStops{Route::FIRST_STOPS};    // questing-3 QT28 (QT.17): a whole route begun at each
     QuestFields::RoughFigures rough{};             // questing-3 QT33: the bench's rough figures (Pricing::rough)
     float tieMargin{NodeRoute::TIE_MARGIN};        // questing-3 QT34: a test input (NodeRoute::Ask::tieMargin)
+    bool aheadEveryField{false};                   // a test input (NodeRoute::Ask::aheadEveryField)
     UnderWay underWay{};       // questing-3 QT36b: the bench's stop under way; node 0: the situation's (QT37)
     std::size_t farPlaces{0};  // questing-3 QT2: a test input (NodeRoute::Ask::farPlaces); 0: no far lane
     // questing-3 QT45 (QT.35, QT.36): the zones' taste in the prices (QuestFields::Pricing::taste), a harness's until
@@ -484,6 +485,7 @@ inline NodeRoute::Ask AskOf(Snapshot const& bot, RouteContext const& context, Go
     ask.boundMinutes = depth.boundMinutes;
     ask.firstStops = depth.firstStops;
     ask.tieMargin = depth.tieMargin;
+    ask.aheadEveryField = depth.aheadEveryField;
     // Questing-3 QT37 (QT.25): the stop the bot is walking to, the bench's where its depth names one
     ask.underWay = depth.underWay.node ? depth.underWay : situation.underWay;
     ask.farPlaces = situation.sickSafePlace || situation.onlyQuest ? 0 : depth.farPlaces;
@@ -802,7 +804,10 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
         timer(PART_SEARCHES, meter->searches - searchesBefore);
         timer(PART_EXPANDED, meter->expanded - expandedBefore);
         timer(PART_LISTED, meter->listedRead - listedBefore);
-        timer(PART_HANDIN, plan.handInSearches);
+        std::uint32_t handInSearches = 0;  // the far routes': the near route makes none
+        for (NodeRoute::Plan const& farPlan : plan.farRoutes)
+            handInSearches += farPlan.handInSearches;
+        timer(PART_HANDIN, handInSearches);
     }
     return result;
 }

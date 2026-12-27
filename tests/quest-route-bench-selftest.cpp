@@ -44,6 +44,8 @@
 // shortest walk as node:yards, '-' for none) and pv8 (the hand-in out-and-back's class, Pv8 below). --switch varies
 // one rough figure of the route's price
 // over the error it may have (Switch below; repeatable); with a switch the round 4 marks are printed, not checked.
+// With the far lane each state is built the old way of logic cost LH22's two repairs too and the whole plans compared;
+// --switch mutant-hand-ins (the far hand-ins' searches not asked for the far place) must make them differ.
 // --tie sets the tie's margin (NodeRoute::Ask::tieMargin), a share of the best (0.1 for 10 %; 0: the larger figure by
 // any margin), at the first stop's choice and the whole routes' comparison; it counts as a switch. Without it the
 // route's own margin (NodeRoute::TIE_MARGIN, questing-3 QT34) holds. questing-3 QT2b: --far N builds with N far places
@@ -800,7 +802,8 @@ bool ReadStates(std::filesystem::path const& path, std::vector<State>& states, s
 
 // --- One build
 
-std::string Canon(Goals::RoutePlan const& plan)
+// `handIns`: with the far routes' hand-ins and moves; a group's plan prices no hand-ins
+std::string Canon(Goals::RoutePlan const& plan, bool handIns = true)
 {
     std::ostringstream out;
     out << std::hexfloat;
@@ -817,8 +820,24 @@ std::string Canon(Goals::RoutePlan const& plan)
     out << plan.worth << ' ' << plan.minutes << ' ' << plan.walkCalls << ' ' << plan.noWay << ' ' << plan.deadlyFields;
     for (QuestOrderNeed const& need : plan.unreached)
         out << " u(" << need.quest << ' ' << need.objective << ' ' << need.credits << ')';
+    // A far route's hand-ins and its move
+    if (handIns && !plan.handInStops.empty())
+    {
+        Goals::RoutePlan stops;
+        stops.orders = plan.handInStops;
+        out << "\nhand-in stops " << Canon(stops);
+    }
+    for (std::size_t i = 0; handIns && i < plan.handIns.size(); ++i)
+    {
+        FarHandIn const& one = plan.handIns[i];
+        out << " h(" << one.quest << ' ' << one.node << ' ' << one.worth << ' ' << one.minutes << ' ' << one.taken
+            << ' ' << one.unpriced << ')';
+    }
+    if (handIns)
+        out << " m " << plan.move.zone << ' ' << plan.move.tripMinutes << ' ' << plan.move.content << ' '
+            << plan.move.perMinute;
     for (Goals::RoutePlan const& far : plan.farRoutes)
-        out << "\nfar " << far.cutShort << '\n' << Canon(far);
+        out << "\nfar " << far.cutShort << '\n' << Canon(far, handIns);
     return out.str();
 }
 
@@ -1006,7 +1025,8 @@ struct Switches
     GoalRoute::Depth depth{};
     float walk{1.0f};
     float respawn{1.0f};
-    bool wideAll{false};  // logic cost LG18: the old arm, a wide search that settles every node it reaches
+    bool wideAll{false};     // logic cost LG18: the old arm, a wide search that settles every node it reaches
+    bool handMutant{false};  // logic cost LH22: a mutant, the far hand-ins' searches not asked for the far place
     std::vector<std::string> names{};
 
     bool Add(std::string const& name)
@@ -1024,6 +1044,8 @@ struct Switches
             rough.itemCeiling = name == "item-out" ? 0.0f : 0.5f * Take::ITEM_CEILING_QUESTS;
         else if (name == "wide-all")
             wideAll = true;
+        else if (name == "mutant-hand-ins")
+            handMutant = true;
         else
             return false;
         names.push_back(name);
@@ -1197,6 +1219,19 @@ struct Bench
     std::uint64_t wideExpandedWhole{0};
     std::uint64_t wideUnsearched{0};
     std::size_t farPlaceNear{0};  // a far place within the bound on the bot's map
+    // Logic cost LH22: the arms of CompareRepairs
+    static constexpr std::size_t OLD_HAND = 1;   // the far hand-ins' searches to their bound
+    static constexpr std::size_t OLD_AHEAD = 2;  // the look ahead over every field
+    static constexpr std::size_t OLD_BOTH = 3;
+    static constexpr std::size_t REPAIR_ARMS = 4;
+    struct RepairArm
+    {
+        double nanos{0.0};
+        std::uint64_t expanded{0};
+        std::size_t differ{0};
+    };
+    std::array<RepairArm, REPAIR_ARMS> repairArms{};
+    std::size_t repairStates{0};
     // questing-4 QU48 (QU.36): the draw's arms (--draw; none first), the guids per state (--bots) and each node's zone
     std::vector<float> drawMargins{};
     std::vector<std::string> drawNames{};
@@ -1222,11 +1257,20 @@ struct Bench
     std::size_t drawWorthOff{0};  // routes whose EarnedAt at their own minutes is not their worth
     // A build with each step's search a NodeSearch over the bot's route snapshot (a job's) and awareness stubbed,
     // timed from outside
-    // Logic cost LG18: `wideAll`, the old arm (Switches::wideAll): the wanted nodes left out of every search
+    // Logic cost LG18: `wideAll`, the old arm (Switches::wideAll): the wanted nodes left out of every search.
+    // LH22: `handAll`, its old arm: left out of the bounded searches, which are the far hand-ins'
     Timed Run(Snapshot const& bot, GoalRoute::PartTimer const& timer, Meter* meter,
-              GoalRoute::Depth const* depth = nullptr, bool wideAll = false) const
+              GoalRoute::Depth const* depth = nullptr, bool wideAll = false, bool handAll = false) const
     {
         NodeRoute::Search search = NodeSearch(graph, bot.route, RouteCostInputs{});
+        if (handAll || switches.handMutant)
+            search = [inner = std::move(search), handAll](Place const& from, float boundSeconds,
+                                                          std::span<std::uint32_t const> wanted)
+            {
+                if (boundSeconds < TravelRoute::UNREACHED && !wanted.empty())
+                    wanted = handAll ? std::span<std::uint32_t const>() : wanted.subspan(1);
+                return inner(from, boundSeconds, wanted);
+            };
         if (switches.wideAll || wideAll)
             search = [inner = std::move(search)](Place const& from, float boundSeconds, std::span<std::uint32_t const>)
             { return inner(from, boundSeconds, {}); };
@@ -1413,6 +1457,27 @@ struct Bench
                     pv8.outsideChanged, pv8.outsideChangedBack);
     }
 
+    // Logic cost LH22: the build against the old way of each repair (RepairArm), the arms in turn and the first one
+    // shifted each round: the whole plan, the time and the nodes settled
+    void CompareRepairs(Snapshot const& bot, std::string const& plain)
+    {
+        GoalRoute::Depth every = switches.depth;
+        every.aheadEveryField = true;
+        ++repairStates;
+        for (int r = 0; r < repeats * static_cast<int>(REPAIR_ARMS); ++r)
+        {
+            std::size_t const arm = static_cast<std::size_t>(r + r / static_cast<int>(REPAIR_ARMS)) % REPAIR_ARMS;
+            bool const handAll = arm == OLD_HAND || arm == OLD_BOTH;
+            bool const aheadAll = arm == OLD_AHEAD || arm == OLD_BOTH;
+            Meter meter;
+            Timed const timed = Run(bot, {}, &meter, aheadAll ? &every : nullptr, false, handAll);
+            RepairArm& sum = repairArms[arm];
+            sum.nanos += timed.outerNanos;
+            sum.expanded += meter.expanded;
+            sum.differ += Canon(timed.plan) == plain ? 0 : 1;
+        }
+    }
+
     void Measure(State const& state)
     {
         Snapshot bot = state.bot;
@@ -1443,6 +1508,7 @@ struct Bench
             wideExpandedCut += cutMeter.expanded;
             wideExpandedWhole += wholeMeter.expanded;
             wideUnsearched += cutMeter.unsearched + wholeMeter.unsearched;
+            CompareRepairs(bot, plain);
         }
         double stateMicros = 0.0;
         double stateWorst = 0.0;
@@ -1895,6 +1961,19 @@ struct Bench
                   "far (logic cost LG18): the wide search ended at its listed nodes gives the whole search's plan, "
                   "stop for stop, and reads no node it left unsettled (" +
                       std::to_string(wideDiffer) + " of " + std::to_string(wideChecked) + " differ)");
+            static constexpr char const* REPAIRS[REPAIR_ARMS] = {"new", "old hand-in searches", "old look ahead",
+                                                                 "old both"};
+            double const builds = static_cast<double>(std::max<std::size_t>(1, repairStates * repeats));
+            for (std::size_t arm = 0; arm < REPAIR_ARMS; ++arm)
+                std::printf(
+                    "far (logic cost LH22): %s: %.2f ms and %.0f nodes settled per build, %zu of %zu plans "
+                    "differ\n",
+                    REPAIRS[arm], repairArms[arm].nanos / builds / 1e6,
+                    static_cast<double>(repairArms[arm].expanded) / builds, repairArms[arm].differ,
+                    repairStates * repeats);
+            Check(repairStates > 0 && !repairArms[0].differ && !repairArms[OLD_HAND].differ &&
+                      !repairArms[OLD_AHEAD].differ && !repairArms[OLD_BOTH].differ,
+                  "far (logic cost LH22): the old way of each repair gives the build's plan");
             Check(farNearChecked > 0 && farNearDiffer == 0,
                   "far: the near route with the far lane is the one without, stop by stop (" +
                       std::to_string(farNearDiffer) + " of " + std::to_string(farNearChecked) + " differ)");
@@ -2069,6 +2148,8 @@ struct Groups
     double doubledMinutes{0.0};
     std::size_t oneStates{0};
     std::size_t oneDiffer{0};
+    std::size_t aheadDiffer{0};  // logic cost LH22
+    double aheadOldMicros{0.0};
     std::size_t coverWrong{0};
     std::size_t twinStates{0};
     std::size_t twinBelow{0};
@@ -2589,6 +2670,20 @@ struct Groups
         }
     }
 
+    static std::string GroupCanon(GroupRoute::Plan const& plan)
+    {
+        std::string text = Canon(plan.route);
+        for (GroupRoute::MemberShare const& share : plan.members)
+        {
+            Goals::RoutePlan own;
+            own.orders = share.route.orders;
+            own.worth = share.route.worth;
+            own.minutes = share.route.minutes;
+            text += Canon(own);
+        }
+        return text;
+    }
+
     std::string FarPlace(Goals::RoutePlan const& route) const
     {
         Goals::RoutePlan const* best = nullptr;
@@ -2618,7 +2713,7 @@ struct Groups
             ++oneStates;
             alones.push_back(Alone(*data).first);
             GroupRoute::Plan const one = Together({data.get()}).first;
-            oneDiffer += Canon(one.route) == Canon(alones.back()) ? 0 : 1;
+            oneDiffer += Canon(one.route, false) == Canon(alones.back(), false) ? 0 : 1;
             data->aloneRate = one.members.size() == 1 ? MemberRate(one.members.front().route) : 0.0f;
             data->routeRate = RouteRate(alones.back());
             if (depth.farPlaces)
@@ -2631,6 +2726,12 @@ struct Groups
             auto const [plan, micros] = Together(group);
             if (plan.members.size() != group.size())
                 continue;
+            // Logic cost LH22: the group's build against the look ahead over every field (no far hand-ins here)
+            GoalRoute::Depth every = depth;
+            every.aheadEveryField = true;
+            auto const [old, oldMicros] = Together(group, 0, &every);
+            aheadDiffer += GroupCanon(old) == GroupCanon(plan) ? 0 : 1;
+            aheadOldMicros += oldMicros;
             ++built;
             ++bySize[group.size()];
             mergedNeeds += plan.mergedNeeds;
@@ -2824,6 +2925,12 @@ struct Groups
     void Checks() const
     {
         Check(oneDiffer == 0 && oneStates > 0, "a group of one is the bot's own route on every state");
+        std::printf(
+            "groups (logic cost LH22): old look ahead: %zu of %zu group plans differ, %.0f us per build "
+            "against %.0f\n",
+            aheadDiffer, built, aheadOldMicros / std::max<std::size_t>(1, built),
+            groupMicros / std::max<std::size_t>(1, built));
+        Check(aheadDiffer == 0 && built > 0, "logic cost LH22: a group's plan is the same over every field");
         Check(coverWrong == 0, "every member's projection covers every stop");
     }
 };
