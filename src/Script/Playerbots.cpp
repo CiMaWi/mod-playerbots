@@ -60,6 +60,7 @@
 #include "GuildBook.h"
 #include "HiddenMemory.h"
 #include "ItemUseIndex.h"
+#include "JumpProbe.h"
 #include "KeptTeams.h"
 #include "LabCopies.h"
 #include "LadderMgr.h"
@@ -231,6 +232,19 @@ void RecordCalculatePath(PathGenerator::PathCall const& call)
     if (PerformanceData* data =
             KeptCallerRow(callerTwoPointRows[std::size_t(call.caller)], "two points by", call.caller))
         data->Record(0);
+}
+
+// Acore::JumpArc::AskTimeHook: what a choice of an arc took, as the PerfMonitor row of its name: "jump arc" (the arc of
+// a connection or of a near move, at its take-off) and "jump near" (a unit's near move, its searches and arcs)
+void RecordJumpAsk(char const* what, uint64 nanoseconds)
+{
+    if (!PerfMonitor::IsEnabled())
+        return;
+
+    static std::atomic<PerformanceData*> arcRow{nullptr};
+    static std::atomic<PerformanceData*> nearRow{nullptr};
+    if (PerformanceData* data = KeptRow(std::string_view(what) == "jump near" ? nearRow : arcRow, what))
+        data->RecordNs(nanoseconds);
 }
 
 // PathGenerator::CornerSearchHook: every corner search (pathing PA115a; every unit's since PA115d1), on the caller's
@@ -1076,6 +1090,7 @@ public:
         sPlayerbotAIConfig.Initialize();
         PathGenerator::CalculatePathTimeHook = &RecordCalculatePath;
         PathGenerator::CornerSearchHook = &RecordCornerSearch;
+        Acore::JumpArc::AskTimeHook = &RecordJumpAsk;
         RegisterBotLinkCensus();
         // The stores' forgets of a deleted bot (BotStores::Delete), in order; the roster's comes last (OnStartup)
         BotStores::RegisterForget("random bots", [](uint32 guid) { sRandomPlayerbotMgr.ForgetBot(guid); });

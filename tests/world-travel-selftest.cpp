@@ -173,11 +173,22 @@ void CheckOffMeshRecovery()
 {
     using WorldTravel::OffMeshNext;
     using WorldTravel::OffMeshRecovery;
-    Check(OffMeshNext(true, true, true) == OffMeshRecovery::Hearth, "off mesh: a cast hearthstone comes first");
-    Check(OffMeshNext(false, true, false) == OffMeshRecovery::Snap, "off mesh: no hearth, a poly near, unseen: snap");
-    Check(OffMeshNext(false, true, true) == OffMeshRecovery::Seen, "off mesh: a real player sees it: no snap");
-    Check(OffMeshNext(false, false, false) == OffMeshRecovery::NoPoly, "off mesh: no poly within 30 yd: nothing");
-    Check(std::string(WorldTravel::OffMeshRecoveryWord(OffMeshRecovery::Hearth)) == "hearth" &&
+    Check(OffMeshNext(true, false, true, true) == OffMeshRecovery::Jump, "off mesh: a jump comes first, seen or not");
+    Check(OffMeshNext(false, true, true, true) == OffMeshRecovery::Hearth, "off mesh: then a cast hearthstone");
+    Check(OffMeshNext(false, false, true, false) == OffMeshRecovery::Snap,
+          "off mesh: no jump, no hearth, a poly near, unseen: snap");
+    Check(OffMeshNext(false, false, true, true) == OffMeshRecovery::Seen, "off mesh: a real player sees it: no snap");
+    Check(OffMeshNext(false, false, false, false) == OffMeshRecovery::NoPoly,
+          "off mesh: no poly within 30 yd: nothing");
+    using WorldTravel::JumpTriedFrom;
+    WorldTravel::RescueJump const last{{0, 100.0f, 100.0f, 20.0f}, 7};
+    Check(JumpTriedFrom(last, {0, 101.0f, 100.0f, 20.0f}),
+          "off mesh: a jump that left the bot there is not asked again");
+    Check(!JumpTriedFrom(last, {0, 100.0f, 104.0f, 16.0f}) && !JumpTriedFrom(last, {1, 100.0f, 100.0f, 20.0f}) &&
+              !JumpTriedFrom({}, {0, 0.0f, 0.0f, 0.0f}),
+          "off mesh: a jump is asked at every other place");
+    Check(std::string(WorldTravel::OffMeshRecoveryWord(OffMeshRecovery::Jump)) == "jump" &&
+              std::string(WorldTravel::OffMeshRecoveryWord(OffMeshRecovery::Hearth)) == "hearth" &&
               std::string(WorldTravel::OffMeshRecoveryWord(OffMeshRecovery::Snap)) == "snap" &&
               std::string(WorldTravel::OffMeshRecoveryWord(OffMeshRecovery::Seen)) == "seen" &&
               std::string(WorldTravel::OffMeshRecoveryWord(OffMeshRecovery::NoPoly)) == "no_poly",
@@ -225,8 +236,10 @@ void CheckOffMeshStays()
     using WorldTravel::OffMeshRecovery;
     using WorldTravel::OffMeshStays;
     Check(OffMeshStays(OffMeshRecovery::Seen) && OffMeshStays(OffMeshRecovery::NoPoly) &&
-              OffMeshStays(OffMeshRecovery::Hearth) && !OffMeshStays(OffMeshRecovery::Snap),
-          "off mesh: every recovery that did not move the bot (a started hearth too) notes its spot, a snap none");
+              OffMeshStays(OffMeshRecovery::Hearth) && !OffMeshStays(OffMeshRecovery::Snap) &&
+              !OffMeshStays(OffMeshRecovery::Jump),
+          "off mesh: every recovery that did not move the bot (a started hearth too) notes its spot, a snap or jump "
+          "none");
     Check(!WorldTravel::EndWritesStuckRow("off_mesh") && WorldTravel::EndWritesStuckRow("no_path") &&
               WorldTravel::EndWritesStuckRow("stalled"),
           "off mesh: the give-up is the one writer of its Stuck row");

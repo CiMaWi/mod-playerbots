@@ -35,7 +35,7 @@ void NoteQuestAbandon(Player* bot, uint32_t questId, char const* reason);
 // An ArcTakeoff row: a bot, or a pet for its owner, was ordered onto an arc (MotionMaster::MoveArc). kind: jump or
 // run_off (Acore::JumpArc::KindName); asker: who wanted it. What the arc foretells: the time in the air and the damage
 // in points. Its ArcLanding row comes from the core's hook, and so do the take-offs of a way over a connection, asker
-// "connection".
+// "connection", and of a near move, asker "near".
 void NoteArcTakeoff(Unit const* unit, char const* kind, char const* asker, uint32_t airMs, uint32_t damage);
 
 // The reason of the abandon packets the bot sends while the scope lives (this thread): the packet's QuestAbandon row

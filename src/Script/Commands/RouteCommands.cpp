@@ -30,6 +30,7 @@
 #include "JumpProbe.h"
 #include "LFGMgr.h"
 #include "MapMgr.h"
+#include "NearMoveProbe.h"
 #include "NewRpgAction.h"
 #include "ObjectMgr.h"
 #include "ObjectiveBoard.h"
@@ -139,6 +140,33 @@ bool OrderArc(ChatHandler* handler, std::string const& who, Unit* unit, Arc::Tak
         "ROUTE move: {} takeoff={} land={} on={} air={:.3f} damage={:.3f} points={} speed={:.2f} segments={}", who,
         PointText(answer.arc.takeoff), PointText(land), Arc::OutcomeName(answer.arc.outcome), answer.airTime,
         answer.damage, damage, speed, answer.arc.segments.size());
+    return true;
+}
+
+// Orders the near move to the point. The reply tells its kind, and of a jump where it leaves the ground and lands
+bool OrderNear(ChatHandler* handler, std::string const& who, Unit* unit, Arc::Point const& to)
+{
+    namespace Near = Acore::NearMove;
+
+    Near::Answer const answer = Near::Ask(*unit, to, 0.0f, Near::PRICE_CALM);
+    if (answer.kind == Near::Kind::Walk)
+        unit->GetMotionMaster()->MovePoint(0, to.x, to.y, to.z);
+    else if (!unit->GetMotionMaster()->MoveNear(0, answer))
+    {
+        handler->SendErrorMessage("ROUTE move: {} refused: {} ({} arcs asked)", who,
+                                  answer.kind == Near::Kind::Jump ? "not_now" : "no_way", answer.arcs);
+        return false;
+    }
+
+    if (answer.kind == Near::Kind::Walk)
+        handler->PSendSysMessage("ROUTE move: {} walks {:.1f} s", who, answer.seconds);
+    else
+        handler->PSendSysMessage("ROUTE move: {} {} takeoff={} land={} on={} air={:.3f} damage={:.3f} goal={} arcs={}",
+                                 who, Arc::KindName(Arc::ChosenKind(answer.arc.arc)), PointText(answer.takeoff.from),
+                                 PointText(answer.arc.arc.landing), Arc::OutcomeName(answer.arc.arc.outcome),
+                                 answer.arc.airTime, answer.arc.damage, answer.reachesGoal ? "reached" : "not_reached",
+                                 answer.arcs);
+
     return true;
 }
 }  // namespace
@@ -269,10 +297,10 @@ public:
         return true;
     }
 
-    // `playerbots route move <bot> walk|jump|run <x,y,z,map> [pet]` (tests): a player-like master's own move (the test
-    // row asplayer) with no trip and no route, or its pet's: walk, the engine's point move with a path; jump, the arc
-    // that lands at the point; run, off the edge that lies toward the point, at most 2 yd away (OrderArc). A point on
-    // the bot's map only
+    // `playerbots route move <bot> walk|jump|run|near <x,y,z,map> [pet]` (tests): a player-like master's own move (the
+    // test row asplayer) with no trip and no route, or its pet's: walk, the engine's point move with a path; jump, the
+    // arc that lands at the point; run, off the edge that lies toward the point, at most 2 yd away (OrderArc); near,
+    // the core's near move there at a calm price, a jump or the walk (OrderNear). A point on the bot's map only
     static bool HandleRouteMoveCommand(ChatHandler* handler, PlayerIdentifier target, Tail args)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
@@ -287,10 +315,11 @@ public:
         std::string const kind = text.substr(0, space);
         std::optional<TravelRoute::Point> const dest =
             space == std::string::npos ? std::nullopt : TravelPlaces::Resolve(text.substr(space + 1));
-        if ((kind != "walk" && kind != "jump" && kind != "run") || !dest || dest->mapId != bot->GetMapId())
+        if ((kind != "walk" && kind != "jump" && kind != "run" && kind != "near") || !dest ||
+            dest->mapId != bot->GetMapId())
         {
             handler->SendErrorMessage(
-                "Usage: .playerbots route move <bot> walk|jump|run <x,y,z,map> [pet], a point on the bot's map");
+                "Usage: .playerbots route move <bot> walk|jump|run|near <x,y,z,map> [pet], a point on the bot's map");
             return false;
         }
         Unit* unit = bot;
@@ -303,6 +332,8 @@ public:
         }
 
         std::string const who = Acore::StringFormat("{}{} {}", target.GetName(), pet ? "'s pet" : "", kind);
+        if (kind == "near")
+            return OrderNear(handler, who, unit, {dest->x, dest->y, dest->z});
         if (kind != "walk")
             return OrderArc(handler, who, unit, kind == "jump" ? Arc::Takeoff::Jump : Arc::Takeoff::RunOff,
                             {dest->x, dest->y, dest->z});

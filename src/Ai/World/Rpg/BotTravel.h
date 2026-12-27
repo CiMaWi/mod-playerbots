@@ -24,6 +24,7 @@
 #include "StatusEndRules.h"
 #include "TravelLifecycleTypes.h"
 #include "TravelProgressState.h"
+#include "WorldTravelRules.h"
 
 class LootObjectStack;
 class Player;
@@ -123,6 +124,9 @@ public:
     std::vector<BlockedWay::Spot> BlockedSpots() const;
     // A rescue moved the bot off a spot no route started at (pathing-2 PB13b)
     void ForgetStart(WorldTravel::SightPoint const& spot) { FailedAttempts::ForgetStart(failures, spot); }
+    // The last jump an off-mesh recovery ordered (jump-movement JM12a); a trip asks no route while it runs
+    WorldTravel::RescueJump& LastRescueJump() { return rescueJump; }
+    bool RescueJumpRuns() const;
     // Its one writer, at the typed end of a leg, a trip or GoTo's local piece: the cause word's row picks the entry;
     // a stuck book cause on a graph link of a bot on the mesh also goes to the book. How the entry took it; none for a
     // word that writes nothing
@@ -162,10 +166,11 @@ private:
     VesselOffTrace vesselOffTrace;                                 // its debug trace (VesselOffTraced)
     uint32 deckRefusalTracedMs = 0;                                // DeckMove's refusal trace (DeckRefusalTracedMs)
     TravelLegs::Stranded strandedRider;                            // StrandedRider
-    FailedAttempts::Record failures;                               // the record of failed attempts (NoteFailure)
-    BlockedWay::Notes blocked;                                     // NoteBlocked
-    Ground::Memo ground;                                           // the ground bound's memory (GroundMemo)
-    ObjectGuid boundToldTarget;                                    // BoundToldTarget
+    WorldTravel::RescueJump rescueJump;
+    FailedAttempts::Record failures;  // the record of failed attempts (NoteFailure)
+    BlockedWay::Notes blocked;        // NoteBlocked
+    Ground::Memo ground;              // the ground bound's memory (GroundMemo)
+    ObjectGuid boundToldTarget;       // BoundToldTarget
 };
 
 #endif

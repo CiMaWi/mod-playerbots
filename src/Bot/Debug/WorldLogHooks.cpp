@@ -779,10 +779,10 @@ public:
                  Acore::JumpArc::OutcomeName(landing.outcome), landing.airMs, damage);
     }
 
-    void OnUnitArcTakeoff(Unit* unit, Acore::JumpArc::Answer const& answer) override
+    void OnUnitArcTakeoff(Unit* unit, Acore::JumpArc::Answer const& answer, char const* asker) override
     {
         WriteArc(EventLog::EventType::ArcTakeoff, unit,
-                 Acore::JumpArc::KindName(Acore::JumpArc::ChosenKind(answer.arc)), "connection",
+                 Acore::JumpArc::KindName(Acore::JumpArc::ChosenKind(answer.arc)), asker,
                  static_cast<uint32>(answer.airTime * 1000.0f + 0.5f),
                  static_cast<uint32>(answer.damage * unit->GetMaxHealth()));
     }

@@ -83,6 +83,8 @@ char const* StartRescueSource(WorldTravel::OffMeshRecovery recovery)
 {
     switch (recovery)
     {
+        case WorldTravel::OffMeshRecovery::Jump:
+            return "start_rescue:jump";
         case WorldTravel::OffMeshRecovery::Hearth:
             return "start_rescue:hearth";
         case WorldTravel::OffMeshRecovery::Snap:
@@ -243,12 +245,12 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
 // A start that reaches no graph node (pathing PA160) is the record's entry at the bot's spot, not at its goal: no trip
 // starts within PLACE_YARDS of it while the entry lives (the pickers' Offered, GoTo's step 2), so the bot no longer
 // asks for goal after goal from there. On a floor that joined none of its scanned nodes and not aboard
-// (FailedAttempts::Rules::RescueOf) a bot that stands still on solid ground is moved onto the nearest joined floor at
-// once (pathing-2 PB.10), which clears the entry; refused there again once the entry expired, it gets the off-mesh
-// recovery, its hearthstone first. One left where it stands waits for the next repeat (10, 20, 40, 80 min). The
-// trip whose bot the rescue moved onto joined floor asks its route once more from there (PD.5, AskAfterRescue);
-// every other one, and a second refusal, ends no_route (its leg's reason, GoTo's word). A walk off the graph that
-// finds no polygon under the bot is the same start refused (pathing G546), with joinsNone set
+// (FailedAttempts::Rules::RescueOf) a bot that stands still on solid ground jumps or is moved onto the nearest joined
+// floor at once (pathing-2 PB.10), which clears the entry; refused there again once the entry expired, it gets the
+// whole off-mesh recovery, its hearthstone before the short move. One left where it stands waits for the next repeat
+// (10, 20, 40, 80 min). The trip whose bot the rescue moved onto joined floor asks its route once more from there
+// (PD.5, AskAfterRescue); every other one, and a second refusal, ends no_route (its leg's reason, GoTo's word). A walk
+// off the graph that finds no polygon under the bot is the same start refused (pathing G546), with joinsNone set
 bool NewRpgTravelAction::StartRefused(HeldTrip& data, bool joinsNone)
 {
     FailedAttempts::Failure failure;
