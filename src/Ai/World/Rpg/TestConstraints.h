@@ -212,6 +212,9 @@ constexpr Set STRAIGHT = Bit(68);
 // an outdoor PvP area the bot may choose is its forced choice, so a case about that choice does not hang on what else
 // the bot could do (outdoor-pvp-objectives WOP16; bit 69)
 constexpr Set OBJECTIVES = Bit(69);
+// at assembly's join the bot counts as between two maps, as the asker or as a taker, until it is taken off (dungeons-4
+// WJ3: that moment lasts one update, too short for a case to hit; bit 72: 69 to 71 are another branch's)
+constexpr Set JOINWAIT = Bit(72);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -372,6 +375,8 @@ constexpr Row ROWS[] = {
     {"objectives", Kind::Other, OBJECTIVES,
      "planner situation (AddObjectives): an outdoor PvP area no rule refuses the bot is a forced option; nothing to "
      "apply"},
+    {"joinwait", Kind::Other, JOINWAIT,
+     "assembly's join (AssemblyMgr LeadFactsOf, TakerFactsOf): the bot counts as between two maps; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -672,6 +677,8 @@ inline bool ClosesEarnHour(Set set) { return (set & EARNHOUR) != 0; }
 // shortbound, read where the planner counts the no-option bound and times a fallback status (PlannerRows.cpp;
 // nothing to apply or undo)
 inline bool BoundShortened(Set set) { return (set & SHORTBOUND) != 0; }
+// joinwait, read by the world thread at assembly's join (nothing to apply)
+inline bool JoinHeldUp(Set set) { return (set & JOINWAIT) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
 // apply)
 inline bool FollowedAsPlayer(Set set) { return (set & ASPLAYER) != 0; }

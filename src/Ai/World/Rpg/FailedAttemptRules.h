@@ -170,6 +170,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"no_arrival", Target::Leg, false},  // a portal leg that did not put the bot at its arrival: its link (PA164)
     // awareness AS18c: no way round a creature: the link or the piece on
     {WAY_BLOCKED_WORD, Target::Leg, false, true},
+    {"portal_refused", Target::None, false},  // dungeons-4 WJ16b: the door refused the bot, no link is at fault
     {"taxi", Target::Leg, false},
     {"fare", Target::Leg, false},
     {"landing", Target::Leg, false},

@@ -45,6 +45,7 @@
 #include "QuestGroupConfig.h"
 #include "RandomPlayerbotMgr.h"
 #include "StarterMgr.h"
+#include "TestConstraints.h"
 #include "ThreadCheck.h"
 #include "TravelMgr.h"
 #include "World.h"
@@ -184,57 +185,66 @@ std::string SlotsText(Request const& request)
     return space == std::string::npos ? needs : needs.substr(space + 1);
 }
 
-// Why a taker cannot join the asker's group now (null: it can). Its planner checked the offer some seconds ago on its
-// own map thread; this is the world thread's look at the moment of the join. A member of a questing group that plays
-// passes (WS20a2, WS.77: PurposeHolds, as the offer's Candidates): it leaves that group first (LeaveForOffer)
-char const* JoinRefusal(Player const* asker, Player* bot)
+// What a taker's join finds (TakerAnswer). Its planner checked the offer some seconds ago on its own map thread; this
+// is the world thread's look at the moment of the join. A member of a questing group that plays passes (WS20a2, WS.77:
+// PurposeHolds, as the offer's Candidates): it leaves that group first (LeaveForOffer)
+TakerFacts TakerFactsOf(Player const* asker, Player* bot)
 {
-    bool const person = bot && IsPersonPlayer(bot);
-    if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported() || (!person && !GET_PLAYERBOT_AI(bot)))
-        return "not in the world";
-    if (!bot->IsAlive())
-        return "dead";
-    // Groups-2 GR19b: a person seated by its own yes (take_seat) joins only when it is in no group: it never leaves one
-    if (person && bot->GetGroup())
-        return "grouped meanwhile";
+    TakerFacts facts;
+    facts.person = bot && IsPersonPlayer(bot);
+    PlayerbotAI const* const botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+    facts.known = bot && (facts.person || botAI);
+    if (!facts.known)
+        return facts;
+    facts.inWorld = bot->IsInWorld() && !bot->IsBeingTeleported() &&
+                    !(botAI && TestConstraints::JoinHeldUp(botAI->testConstraints));
+    if (!facts.inWorld)
+        return facts;
+
+    facts.alive = bot->IsAlive();
     std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
     bool const playing = purpose && !PurposeHolds(purpose->kind, purpose->state);
-    if (bot->GetGroup() && (!playing || bot->GetGroup() == asker->GetGroup()))
-        return "grouped meanwhile";
-    if (purpose && !playing)
-        return "a purpose holds it";
-    if (bot->GetMap()->Instanceable() || bot->InBattlegroundQueue())
-        return "in an instance or a queue";
-    if (bot->GetTeamId() != asker->GetTeamId())
-        return "another faction";
-    return nullptr;
+    // Groups-2 GR19b: a person seated by its own yes (take_seat) joins only when it is in no group: it never leaves one
+    facts.grouped = bot->GetGroup() && (facts.person || !playing || (asker && bot->GetGroup() == asker->GetGroup()));
+    facts.held = purpose && !playing;
+    facts.instanced = bot->GetMap()->Instanceable() || bot->InBattlegroundQueue();
+    facts.otherSide = asker && bot->GetTeamId() != asker->GetTeamId();
+    facts.inTheAir = bot->IsInFlight();
+    return facts;
 }
 
 // Groups-guilds WS20a2 (WS.77): a taker in a questing group that plays leaves it before it joins, here on the world
-// thread (null: it left). The row while it is still a member; the removal at once, so the join can follow in the same
+// thread (true: it left). The row while it is still a member; the removal at once, so the join can follow in the same
 // pass (a queued disband packet would come later). The core disbands a pair, which ends its purpose (the mate's
 // QuestGroup ended); a larger group loses one member, and the removal's hooks reseat the purpose and the board as at
 // any leave
-char const* LeaveForOffer(Player* bot)
+bool LeaveForOffer(Player* bot)
 {
     Group* group = bot->GetGroup();
     EventLog::Emit(bot, EventLog::EventType::GroupLeave, "offer", group->GetGUID().GetCounter());
     group->RemoveMember(bot->GetGUID());
-    return bot->GetGroup() ? "it could not leave its group" : nullptr;
+    return !bot->GetGroup();
 }
 
-// Why the asker cannot take members now (null: it can): it is in its purpose's group (a questing group's purpose that
+// Whether the asker can take members now (LeadAnswer): it is in its purpose's group (a questing group's purpose that
 // reopened may have another leader, WS3b), or is still alone when the purpose has none
-char const* LeadRefusal(Player const* asker, GroupPurposeRules::Purpose const* purpose)
+LeadFacts LeadFactsOf(Player* asker, GroupPurposeRules::Purpose const* purpose)
 {
-    if (!purpose || !asker || !asker->IsInWorld() || asker->IsBeingTeleported())
-        return "the asker is not in the world";
+    LeadFacts facts;
+    facts.known = purpose && asker;
+    if (!facts.known)
+        return facts;
+    PlayerbotAI const* const botAI = GET_PLAYERBOT_AI(asker);
+    facts.inWorld = asker->IsInWorld() && !asker->IsBeingTeleported() &&
+                    !(botAI && TestConstraints::JoinHeldUp(botAI->testConstraints));
+    if (!facts.inWorld)
+        return facts;
+
     Group const* group = asker->GetGroup();
-    if (purpose->group ? !group || group->GetGUID().GetCounter() != purpose->group : group != nullptr)
-        return "the asker is in no group of its purpose";
-    if (asker->GetMap()->Instanceable())
-        return "the asker is in an instance";
-    return nullptr;
+    facts.ownGroup = purpose->group ? group && group->GetGUID().GetCounter() == purpose->group : !group;
+    facts.instanced = asker->GetMap()->Instanceable();
+    facts.inTheAir = asker->IsInFlight();
+    return facts;
 }
 
 // Groups-3 GC11: what a dungeon's ask names, "<dungeon>, as <role>" (no role for an any seat); empty for another
@@ -280,8 +290,13 @@ Tuning AssemblyMgr::TuningNow()
 {
     AssemblyConfig const& config = sPlayerbotAIConfig.Assembly;
     Tuning tuning;
-    tuning.stepSeconds = {
-        0, config.FriendsSeconds, config.GuildSeconds, config.EarshotSeconds, config.ZoneSeconds, config.CitySeconds};
+    tuning.stepSeconds = {0,
+                          config.FriendsSeconds,
+                          config.GuildSeconds,
+                          config.EarshotSeconds,
+                          config.ZoneSeconds,
+                          config.CitySeconds,
+                          config.ZoneSeconds};
     tuning.friendScore = sPlayerbotAIConfig.Friends.FriendScore;
     tuning.yellRange = sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_YELL);
     tuning.memorySeconds = config.MemorySeconds;
@@ -556,17 +571,15 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
     }
 
     std::shared_ptr<GroupPurposeMgr::View const> const purposes = GroupPurposeMgr::Instance().CurrentView();
-    // The who entry may be a refresh old: a bot it does not hold is checked again on the purpose view now (the world
-    // tick runs between map updates, so its group may be read). A questing group that plays holds nobody (WS20a)
+    // The who entry may be a refresh old, so the bot itself is looked at: its purpose on the view now (the world tick
+    // runs between map updates, so its group may be read). A questing group that plays holds nobody (WS20a)
     auto const held = [&purposes](Planner::WhoEntry const& entry)
     {
-        if (WhoHeld(entry))
-            return true;
         Player* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(entry.guid));
         if (!bot)
-            return true;
+            return HeldAtOffer(std::nullopt);
         std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::PurposeIn(*purposes, bot);
-        return purpose && PurposeHolds(purpose->kind, purpose->state);
+        return HeldAtOffer(purpose && PurposeHolds(purpose->kind, purpose->state));
     };
     // GR19a: a person's acquaintance score with the asker (the world thread's store)
     auto const knows = [&request](uint32 guid) { return FriendMgr::Knows(request.asker, guid); };
@@ -678,6 +691,9 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
     WorldLogFormat::Alternatives asked;
     if (!persons.empty())
         asked.Add({"persons", static_cast<float>(persons.size())});
+    // Dungeons-4 WJ30: at the last call, the bots of the scarcest open role (below Tuning::scarceBots it opened)
+    if (request.step == Step::Who)
+        asked.Add({"scarce", static_cast<float>(ScarceCount(request, *asker, *who))});
     WorldLog::Decision(request.asker, WorldLogFormat::DecisionKind::Assemble, StepWord(request.step),
                        KindWord(request.kind), static_cast<float>(made), asked, request.serial);
     LOG_DEBUG("playerbots", "Assembly: {} step {} offered to {} bots", NameOf(request.asker), StepWord(request.step),
@@ -706,11 +722,18 @@ void AssemblyMgr::Close(uint32 asker, EndReason reason, Step step)
         OnPurposeEnded(asker, reason, static_cast<uint8>(step));
 }
 
-void AssemblyMgr::OnPurposeEnded(uint32 asker, EndReason reason, uint8 step)
+void AssemblyMgr::OnPurposeEnded(uint32 asker, EndReason reason, uint8 step, uint32 neverIn)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::OnPurposeEnded");
     if (!_desk.Find(asker))
+    {
+        if (neverIn)
+        {
+            _memory.Remember(asker, Kind::Dungeon, neverIn, Now(), TuningNow());
+            _inboxChanged = true;
+        }
         return;
+    }
 
     Withdraw(asker);
     _resume.erase(asker);
@@ -921,19 +944,42 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
 
     GroupPurposeMgr& purposes = GroupPurposeMgr::Instance();
     Player* asker = ObjectAccessor::FindConnectedPlayer(PlayerGuid(askerGuid));
-    char const* const cannotLead = LeadRefusal(asker, purposes.ByAsker(askerGuid));
-    Group* group = cannotLead ? nullptr : asker->GetGroup();
+    LeadFacts const lead = LeadFactsOf(asker, purposes.ByAsker(askerGuid));
+    Group* group = asker ? asker->GetGroup() : nullptr;
     Group* made = nullptr;
+    size_t waiting = 0;
     std::vector<Player*> joined;
     for (uint32 const guid : taken)
     {
         Player* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid));
-        char const* wrong = cannotLead ? cannotLead : JoinRefusal(asker, bot);
-        // A grouped bot that passed plays in a questing group: it leaves it first (WS20a2)
-        if (!wrong && bot->GetGroup())
-            wrong = LeaveForOffer(bot);
+        auto const seat = std::find_if(request->slots.begin(), request->slots.end(),
+                                       [guid](Slot const& slot) { return slot.member == guid; });
+        if (seat == request->slots.end())
+            continue;
+        TakerFacts const taker = TakerFactsOf(asker, bot);
+        bool const first = !seat->joinUntil;
+        JoinLook const look = LookAtJoin(*seat, lead, taker, now);
+        if (look.step == JoinStep::Wait)
+        {
+            ++waiting;
+            if (first)
+            {
+                std::string_view const whose = LeadAnswer(lead, false).why.empty() ? "taker" : "asker";
+                WorldLog::Decision(askerGuid, WorldLogFormat::DecisionKind::Assemble, "join_waits", whose, 0.0f, {},
+                                   guid);
+                LOG_INFO("playerbots", "Assembly: {} waits to join the group of {}, {}", NameOf(guid),
+                         NameOf(askerGuid), look.why);
+            }
+            continue;
+        }
+
+        std::string_view wrong = look.why;
+        // Nobody is in the way now: only here may a bot leave its group for this one. A grouped bot that passed plays
+        // in a questing group: it leaves it first (WS20a2)
+        if (wrong.empty() && bot->GetGroup() && !LeaveForOffer(bot))
+            wrong = "it could not leave its group";
         // The group is made with the first taker that can join: no master, no summon, no invitation
-        if (!wrong && !group)
+        if (wrong.empty() && !group)
         {
             made = new Group;
             if (made->Create(asker))
@@ -948,7 +994,7 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
                 wrong = "the group could not be made";
             }
         }
-        if (!wrong)
+        if (wrong.empty())
         {
             // Groups-3 GC10: a company its person filled meanwhile takes no sixth into its dungeon
             GroupPurposeRules::Purpose const* const purpose = purposes.ByAsker(askerGuid);
@@ -958,22 +1004,17 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
             // A raid only from the sixth member
             else if (full && !group->isRaidGroup())
                 group->ConvertToRaid();
-            if (!wrong && !group->AddMember(bot))
+            if (wrong.empty() && !group->AddMember(bot))
                 wrong = "the group refused the member";
         }
-        if (!wrong)
+        if (wrong.empty())
         {
             joined.push_back(bot);
             ++_joins;
             // WS17d: the fit it was seated with, as an alternative of the row (WS.51)
-            auto const seat = std::find_if(request->slots.begin(), request->slots.end(),
-                                           [guid](Slot const& slot) { return slot.member == guid; });
-            if (seat != request->slots.end())
-            {
-                WorldLogFormat::Alternatives const fit{{"fit", static_cast<float>(seat->memberFit)}};
-                WorldLog::Decision(askerGuid, WorldLogFormat::DecisionKind::Assemble, "seat", KindWord(request->kind),
-                                   static_cast<float>(seat->memberFit), fit, guid);
-            }
+            WorldLogFormat::Alternatives const fit{{"fit", static_cast<float>(seat->memberFit)}};
+            WorldLog::Decision(askerGuid, WorldLogFormat::DecisionKind::Assemble, "seat", KindWord(request->kind),
+                               static_cast<float>(seat->memberFit), fit, guid);
             LOG_INFO("playerbots", "Assembly: {} joined the group of {} ({})", bot->GetName(), NameOf(askerGuid),
                      group->GetGUID().GetCounter());
             continue;
@@ -985,6 +1026,10 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
                  wrong);
         Lose(*request, guid, now, tuning);
     }
+
+    // Every one of them waits: nothing to save, the next look comes in a second
+    if (waiting && waiting == taken.size())
+        return;
 
     if (made && joined.empty())
     {
@@ -1008,7 +1053,7 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
     for (Player* bot : joined)
         BuildHeld(bot);
 
-    if (request->state == State::Gathering)
+    if (request->state == State::Gathering && !AnyJoining(*request))
     {
         // Every slot has its member; the purpose moves to Gathering with the way to the meeting place (WS12d)
         Emit(*request, "filled", static_cast<uint32>(request->step), static_cast<int64>(request->slots.size()));
