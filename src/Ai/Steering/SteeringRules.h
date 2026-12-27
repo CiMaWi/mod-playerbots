@@ -85,7 +85,9 @@ constexpr std::size_t JUMP_ARCS = 3;            // of one direction
 constexpr float JUMP_BACK_YARDS = 2.0f;         // how far before a wall the last of them takes off
 constexpr float JUMP_HIGHER_YARDS = 1.07f;      // a landing this much higher cannot be walked to from the lower one
 constexpr float JUMP_COST_YARDS = 2.0f;         // what it must gain on a walk; twice that at the damage limit
-constexpr float JUMP_FALL_SHARE = 0.15f;        // of the current health, where no entry states a limit
+constexpr float JUMP_RETURN_YARDS = 2.0f;       // a landing this near the last jump's place is a jump back ...
+constexpr float JUMP_NEWS_YARDS = 1.0f;   // ... for which a break at one of the two places must have changed so far
+constexpr float JUMP_FALL_SHARE = 0.15f;  // of the current health, where no entry states a limit
 constexpr float JUMP_SECONDS_MAX = HORIZON_SECONDS;  // nothing is predicted beyond
 static_assert(FLEE_INTERVALS >= 1 && FLEE_INTERVALS <= INTERVALS, "the look-ahead is part of the horizon");
 
@@ -174,10 +176,43 @@ enum class Mutant : std::uint8_t
     EveryEntryLate,       // VP28: a keep-out has the chased unit late as well
     CurveUnasked,         // CurveKeeps (turn-curve's selftest): every curve passes
     CurveAnchorsStand,    // ... the anchors do not move meanwhile
-    CurveNeverInside      // ... a curve in a circle the straight order is in as deep is refused
+    CurveNeverInside,     // ... a curve in a circle the straight order is in as deep is refused
+    // The jumps (jump-movement's designs/jump-in-the-rule.md, §5), asked by STEERING_JUMP_WRONG
+    JumpUnasked,
+    JumpForgetsWalk,
+    JumpForLooks,
+    JumpIsWalk,
+    JumpPullsUnsaid,
+    JumpAsksAll,
+    NoWayUnasked,
+    JumpFirstSecond,
+    JumpFirstAsked,
+    JumpClipsCaster,
+    JumpAgainstFilter,
+    JumpSeesTrail,
+    JumpStopped,
+    JumpBreaksHeading,
+    JumpKeepsHeading,
+    JumpOpensWay,
+    JumpAnywhere,
+    JumpNoPrice,
+    JumpPassingBy,
+    JumpFreeWay,
+    JumpBlindBelow,
+    JumpIntoPit,
+    JumpAnyDamage,
+    JumpLate,
+    JumpIntoTrench,
+    JumpStandCharged,
+    JumpTolerant,
+    JumpLeapsAgain,
+    JumpGoesBack
 };
 
 inline Mutant mutant = Mutant::None;
+#define STEERING_JUMP_WRONG(name) (mutant == Mutant::name)
+#else
+#define STEERING_JUMP_WRONG(name) false
 #endif
 
 struct Point
@@ -637,6 +672,18 @@ struct Bot
     float z = 0.0f;         // for the keep-outs of a jump alone, beside the units' heights
 };
 
+using RankBreaks = std::array<float, RANKS_MAX>;
+
+// The last jump of a bot that does not flee: its two places, and what standing at each broke then
+struct LastJump
+{
+    bool known = false;
+    Point from;
+    Point to;
+    RankBreaks atFrom{};
+    RankBreaks atTo{};
+};
+
 // What the rule keeps between steps; the caller hands it back in
 struct Memory
 {
@@ -649,6 +696,7 @@ struct Memory
     std::uint32_t pushedAtMs = 0;  // the last step a keep-out narrowed the choice (the report's quiet)
     std::uint32_t headedAtMs = 0;  // since when the heading is kept: a start, or the last turn beyond the free one
     bool leapt = false;            // this flight has had its one jump that does not gain on the filter
+    LastJump jumped;
 };
 
 // Where the caller lets a decision be a jump
@@ -923,7 +971,7 @@ inline void Prepare(Input const& in, Prepared& p)
     p.entryCount =
         p.listCount + AddDefaults(p.units, p.unitCount, p.entries.data(), p.listCount, in.defaultRank, in.bot.petYards,
                                   p.flees, p.entries.data() + p.listCount, ENTRIES_MAX - p.listCount);
-    p.canMove = in.bot.canMove && !in.bot.carried && in.bot.speed > 0.0f;
+    p.canMove = in.bot.canMove && (!in.bot.carried || STEERING_JUMP_WRONG(JumpStopped)) && in.bot.speed > 0.0f;
     PrepareWay(p);
     p.yards = in.bot.speed * std::min(ORDER_SECONDS, p.moveSeconds);
     Group(p);
@@ -1656,8 +1704,6 @@ struct Leap
     ArcAnswer arc;
 };
 
-using RankBreaks = std::array<float, RANKS_MAX>;
-
 // The bot's places at the ends of the horizon's intervals on a jump: evenly to the landing, then standing there
 inline void JumpTrack(Bot const& bot, ArcAnswer const& arc, Point* track)
 {
@@ -1679,6 +1725,16 @@ inline std::size_t JumpIntervals(ArcAnswer const& arc)
     return intervals;
 }
 
+// An anchor's place relative to the bot at the end of a jump's k-th interval. The last ends at the landing: an anchor
+// that moves is not where it will be at the interval's end
+inline Point JumpGap(ArcAnswer const& arc, Point const* anchor, Point const* bot, std::size_t k)
+{
+    float const share = arc.seconds / INTERVAL_SECONDS - static_cast<float>(k - 1);
+    if (share >= 1.0f)
+        return Sub(anchor[k], bot[k]);
+    return Sub(Add(anchor[k - 1], Scale(Sub(anchor[k], anchor[k - 1]), share)), bot[k]);
+}
+
 // One rank's break of a bot that stands at a place now. What is neutral stays as it is where the bot is (AS.47)
 inline float StandingBreak(Prepared const& p, Point at, std::size_t rank)
 {
@@ -1698,8 +1754,8 @@ inline float StandingBreak(Prepared const& p, Point at, std::size_t rank)
 }
 
 // A jump's own entries: the list, and the layer's keep-outs made anew with each creature's height measured along the
-// jump. One on a lower floor is outside its band while the bot is up here, so the step's list has none for it. Its
-// sight from the landing nobody knows: it is taken as given
+// jump, one that walks as far around it as it gets in the horizon. One on a lower floor is outside its band while the
+// bot is up here, so the step's list has none for it. Its sight from the landing nobody knows: it is taken as given
 inline void PrepareJump(Input const& in, Prepared const& p, Leap const& leap, Prepared& own)
 {
     own = p;
@@ -1713,13 +1769,30 @@ inline void PrepareJump(Input const& in, Prepared const& p, Leap const& leap, Pr
         Unit& unit = units[u];
         unit = p.units[u];
         unit.inSight = true;
+        float const walks = Length(Velocity(unit)) * HORIZON_SECONDS;
         unit.heightToBot = HeightToWay(Point{unit.x, unit.y}, unit.z,
-                                       unit.aggroReach + AGGRO_MARGIN_YARDS + std::max(0.0f, p.bot.petYards),
+                                       unit.aggroReach + AGGRO_MARGIN_YARDS + std::max(0.0f, p.bot.petYards) + walks,
                                        way.data(), heights.data(), way.size());
     }
     own.entryCount =
         p.listCount + AddDefaults(units.data(), p.unitCount, own.entries.data(), p.listCount, in.defaultRank,
                                   p.bot.petYards, p.flees, own.entries.data() + p.listCount, ENTRIES_MAX - p.listCount);
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::JumpBlindBelow)
+    {
+        own.entries = p.entries;
+        own.entryCount = p.entryCount;
+    }
+    if (mutant == Mutant::JumpSeesTrail)
+    {
+        own.bot.x = leap.arc.x;
+        own.bot.y = leap.arc.y;
+        PrepareFilter(own);
+        Group(own);
+        own.bot = p.bot;
+        return;
+    }
+#endif
     Group(own);
 }
 
@@ -1730,20 +1803,23 @@ inline RankBreaks JumpBreaks(Prepared const& own, Leap const& leap)
     std::array<Point, INTERVALS + 1> bot;
     std::array<Point, INTERVALS + 1> anchor;
     JumpTrack(own.bot, leap.arc, bot.data());
-    std::size_t const intervals = JumpIntervals(leap.arc);
+    std::size_t const intervals = std::min(
+        JumpIntervals(leap.arc), own.flees && STEERING_JUMP_WRONG(JumpFirstSecond) ? FLEE_INTERVALS : INTERVALS);
     RankBreaks breaks{};
     for (std::size_t r = 0; r < RANKS_MAX; ++r)
     {
         breaks[r] = StandingBreak(own, {leap.arc.x, leap.arc.y}, r);
         for (std::size_t i = own.rankStart[r]; i < own.rankStart[r + 1]; ++i)
         {
-            Entry const& entry = own.entries[own.byRank[i]];
-            if (entry.kind != Kind::FartherThan)
+            Entry entry = own.entries[own.byRank[i]];
+            if ((entry.kind != Kind::FartherThan && !STEERING_JUMP_WRONG(JumpPassingBy)) ||
+                STEERING_JUMP_WRONG(JumpFreeWay))
                 continue;
+            entry.whole = entry.whole && !STEERING_JUMP_WRONG(JumpClipsCaster);
             AnchorTrack(own, own.byRank[i], bot.data(), anchor.data());
             float sum = 0.0f;
             for (std::size_t k = 1; k <= intervals; ++k)
-                sum += Term(entry, Sub(anchor[k - 1], bot[k - 1]), Sub(anchor[k], bot[k]));
+                sum += Term(entry, Sub(anchor[k - 1], bot[k - 1]), JumpGap(leap.arc, anchor.data(), bot.data(), k));
             breaks[r] += entry.whole && sum > 0.0f ? entry.range : sum / static_cast<float>(intervals);
         }
     }
@@ -1768,7 +1844,7 @@ RankBreaks WalkBreaks(Prepared const& p, std::size_t candidate, float seconds, B
         float best = breakAt(OptionOf(candidate, 0), r);
         for (std::size_t s = 1; s < STOPS; ++s)
             best = std::min(best, breakAt(OptionOf(candidate, s), r));
-        if (best <= KEPT_YARDS || p.keepOutRank[r])
+        if ((best <= KEPT_YARDS || p.keepOutRank[r]) && !STEERING_JUMP_WRONG(JumpForgetsWalk))
             breaks[r] = std::min(breaks[r], best);
     }
     return breaks;
@@ -1786,10 +1862,23 @@ inline bool JumpBetter(RankBreaks const& jump, RankBreaks const& standing, RankB
         float const tolerance = Tolerance(jump[r]);
         if (other[r] > jump[r] + (standing[r] <= KEPT_YARDS ? tolerance : std::max(tolerance, cost)))
             return true;
-        if (jump[r] > other[r] + (walk ? Tolerance(other[r]) : KEPT_YARDS))
+        if (jump[r] > other[r] + (walk || STEERING_JUMP_WRONG(JumpTolerant) ? Tolerance(other[r]) : KEPT_YARDS))
             return false;
     }
     return false;
+}
+
+// Whether a jump goes back to where the last one came from with nothing new at either place. The walks between two
+// jumps may give up a tolerance each, and the bot would go round for ever
+inline bool GoesBack(LastJump const& last, Prepared const& own, Leap const& leap)
+{
+    if (!last.known || Length(Sub(Point{leap.arc.x, leap.arc.y}, last.from)) > JUMP_RETURN_YARDS)
+        return false;
+    for (std::size_t r = 0; r < RANKS_MAX; ++r)
+        if (std::fabs(StandingBreak(own, last.from, r) - last.atFrom[r]) > JUMP_NEWS_YARDS ||
+            std::fabs(StandingBreak(own, last.to, r) - last.atTo[r]) > JUMP_NEWS_YARDS)
+            return false;
+    return true;
 }
 
 // The share of the current health a landing may cost: the largest a flight's homes state, else what the highest entry
@@ -1850,10 +1939,20 @@ Leap LeapOf(Prepared const& p, std::size_t candidate, GroundAnswer const& floor,
         leap.takeOff = takeOff;
         leap.runUp = runUp;
         leap.runUpZ = found > 0.0f ? p.bot.z + (floor.endZ - p.bot.z) * runUp / found : p.bot.z;
+#ifdef STEERING_RULES_MUTANTS
+        if (mutant == Mutant::JumpUnasked)
+        {
+            Point const end = Add(Point{p.bot.x, p.bot.y}, Scale(Direction(DirectionOf(candidate)), runUp + 5.8f));
+            leap.arc = {true, LandingFloor::Joined, false, (runUp + 5.8f) / p.bot.speed, 0.0f, end.x, end.y, p.bot.z};
+            leap.counts = true;
+            return;
+        }
+#endif
         leap.arc = arc(ArcAsk{AngleOf(candidate), runUp, takeOff, fall, goalId});
         ++out.flown;
-        leap.counts = leap.arc.lands && leap.arc.floor == LandingFloor::Joined && leap.arc.damage <= fall &&
-                      leap.arc.seconds > 0.0f && leap.arc.seconds <= JUMP_SECONDS_MAX;
+        leap.counts = leap.arc.lands && (leap.arc.floor == LandingFloor::Joined || STEERING_JUMP_WRONG(JumpIntoPit)) &&
+                      (leap.arc.damage <= fall || STEERING_JUMP_WRONG(JumpAnyDamage)) && leap.arc.seconds > 0.0f &&
+                      (leap.arc.seconds <= JUMP_SECONDS_MAX || STEERING_JUMP_WRONG(JumpLate));
     };
     ++out.arcs;
     fly(0, TakeOff::RunOff, found);
@@ -1865,7 +1964,7 @@ Leap LeapOf(Prepared const& p, std::size_t candidate, GroundAnswer const& floor,
     {
         if (!leap.counts)
             continue;
-        float const higher = best.counts ? leap.arc.z - best.arc.z : 0.0f;
+        float const higher = best.counts && !STEERING_JUMP_WRONG(JumpIntoTrench) ? leap.arc.z - best.arc.z : 0.0f;
         bool const sooner = leap.arc.seconds != best.arc.seconds ? leap.arc.seconds < best.arc.seconds
                                                                  : leap.arc.damage < best.arc.damage;
         if (!best.counts || higher > JUMP_HIGHER_YARDS || (higher >= -JUMP_HIGHER_YARDS && sooner))
@@ -1889,20 +1988,31 @@ Leap Leaps(Input const& in, Prepared const& p, Decision const& d, bool noWay,
     RankBreaks standing{};
     for (std::size_t r = 0; r < RANKS_MAX; ++r)
         standing[r] = StandingBreak(p, {p.bot.x, p.bot.y}, r);
+#ifdef STEERING_RULES_MUTANTS
+    for (std::size_t e = 0; e < p.entryCount && mutant == Mutant::JumpStandCharged; ++e)
+        if (p.measured[e] && p.entries[e].kind == Kind::FartherThan)
+        {
+            std::array<Point, INTERVALS + 1> bot;
+            std::array<Point, INTERVALS + 1> anchor;
+            bot.fill({p.bot.x, p.bot.y});
+            AnchorTrack(p, e, bot.data(), anchor.data());
+            standing[p.entries[e].rank] += Term(p.entries[e], Sub(anchor[0], bot[0]), Sub(anchor[1], bot[1]));
+        }
+#endif
 
     std::array<Leap, DIRECTIONS> found{};
     std::array<RankBreaks, DIRECTIONS> breaks{};
     std::size_t count = 0;
     Prepared own;
-    std::size_t const most = noWay ? DIRECTIONS : JUMP_DIRECTIONS_MAX;
+    std::size_t const most = noWay || STEERING_JUMP_WRONG(JumpAsksAll) ? DIRECTIONS : JUMP_DIRECTIONS_MAX;
     for (std::size_t i = 0; i < cutCount && out.arcs < most; ++i)
     {
         std::size_t const c = cuts[i];
-        if (!noWay && p.flees && !p.gains[c])
+        if (!noWay && p.flees && !p.gains[c] && !STEERING_JUMP_WRONG(JumpAgainstFilter))
             continue;
         Leap const leap = LeapOf(p, c, floors[c], fall, goalId, arc, out);
         // One that does not gain is had once in a flight: more than once is a hop between two rocks
-        if (!leap.counts || (p.flees && !p.gains[c] && in.memory.leapt))
+        if (!leap.counts || (p.flees && !p.gains[c] && in.memory.leapt && !STEERING_JUMP_WRONG(JumpLeapsAgain)))
             continue;
         PrepareJump(in, p, leap, own);
         RankBreaks const jump = JumpBreaks(own, leap);
@@ -1912,18 +2022,23 @@ Leap Leaps(Input const& in, Prepared const& p, Decision const& d, bool noWay,
             breaks[count++] = jump;
             continue;
         }
-        bool worth = p.flees || JumpBetter(jump, standing);
+        bool worth = p.flees || (JumpBetter(jump, standing) &&
+                                 (!GoesBack(in.memory.jumped, own, leap) || STEERING_JUMP_WRONG(JumpGoesBack)));
         if (worth && walks)
         {
             RankBreaks const walk = WalkBreaks(p, d.candidate, leap.arc.seconds, breakAt);
             worth = JumpBetter(jump, standing, &walk,
-                               JUMP_COST_YARDS * (1.0f + (fall > 0.0f ? leap.arc.damage / fall : 0.0f)));
+                               STEERING_JUMP_WRONG(JumpNoPrice)
+                                   ? 0.0f
+                                   : JUMP_COST_YARDS * (1.0f + (fall > 0.0f ? leap.arc.damage / fall : 0.0f)));
         }
         if (worth)
             return leap;
     }
     if (!count)
         return {};
+    if (STEERING_JUMP_WRONG(JumpFirstAsked))
+        return found[0];
 
     // Those that gain, or all where none does; the ranks; the least damage; the smallest turn
     std::array<std::uint8_t, DIRECTIONS> left{};
@@ -2155,6 +2270,11 @@ Output Decide(Input const& in, GroundTest&& ground, ArcTest&& arc)
         }
         if (Passes(answers[pick], p.yards))
             break;
+#ifdef STEERING_RULES_MUTANTS
+        if (mutant == Mutant::JumpOpensWay && in.jumps == Jumps::Any && answers[pick].status == Ground::Floor &&
+            arc(ArcAsk{AngleOf(pick), answers[pick].reached, TakeOff::Jump}).lands)
+            break;
+#endif
         if (answers[pick].status == Ground::Floor && cutCount < cuts.size())
         {
             cuts[cutCount++] = static_cast<std::uint8_t>(pick);
@@ -2212,8 +2332,20 @@ Output Decide(Input const& in, GroundTest&& ground, ArcTest&& arc)
 
     // A jump in the answer's place (§6, point 7). A way's jumps are its links, and a heading that is kept goes on
     Leap leap;
-    if (cutCount && (in.jumps == Jumps::Any || (in.jumps == Jumps::NoWay && noWay)) && !noGround && !p.way &&
-        close == NO_UNIT && !out.committed)
+#ifdef STEERING_RULES_MUTANTS
+    for (std::size_t c = 0; c < DIRECTIONS && mutant == Mutant::JumpForLooks && in.jumps == Jumps::Any && p.canMove;
+         ++c)
+        if (!refused[c] && !passed[c] && c != pick && cutCount < cuts.size())
+        {
+            answers[c] = ground(AngleOf(c), p.yards);
+            if (answers[c].status == Ground::Floor && !Passes(answers[c], p.yards))
+                cuts[cutCount++] = static_cast<std::uint8_t>(c);
+        }
+#endif
+    if (cutCount &&
+        (in.jumps == Jumps::Any || (in.jumps == Jumps::NoWay && noWay) || STEERING_JUMP_WRONG(JumpAnywhere)) &&
+        !(noWay && STEERING_JUMP_WRONG(NoWayUnasked)) && !noGround && !p.way && close == NO_UNIT &&
+        (!out.committed || STEERING_JUMP_WRONG(JumpBreaksHeading)))
         leap = Leaps(in, p, d, noWay, cuts, cutCount, answers, arc, breakAt, out);
     if (leap.counts)
     {
@@ -2308,16 +2440,24 @@ Output Decide(Input const& in, GroundTest&& ground, ArcTest&& arc)
         held = held && r.state == EntryState::Holds;
     }
     // No step comes before a jump's landing, so it names those of the whole flight, by its own keep-outs
+    LastJump jumped;
     if (leap.counts)
     {
         Prepared own;
         PrepareJump(in, p, leap, own);
+        jumped = {!p.flees, {p.bot.x, p.bot.y}, {leap.arc.x, leap.arc.y}, {}, {}};
+        for (std::size_t r = 0; r < RANKS_MAX; ++r)
+        {
+            jumped.atFrom[r] = StandingBreak(own, jumped.from, r);
+            jumped.atTo[r] = StandingBreak(own, jumped.to, r);
+        }
         for (std::size_t e = own.listCount; e < own.entryCount && out.report.enteredCount < ENTERED_MAX; ++e)
         {
             AnchorTrack(own, e, bot.data(), anchor.data());
             float nearest = std::numeric_limits<float>::max();
-            for (std::size_t k = 1; k <= JumpIntervals(leap.arc); ++k)
-                nearest = std::min(nearest, SegmentMin(Sub(anchor[k - 1], bot[k - 1]), Sub(anchor[k], bot[k])));
+            for (std::size_t k = 1; k <= (STEERING_JUMP_WRONG(JumpPullsUnsaid) ? 1 : JumpIntervals(leap.arc)); ++k)
+                nearest = std::min(nearest, SegmentMin(Sub(anchor[k - 1], bot[k - 1]),
+                                                       JumpGap(leap.arc, anchor.data(), bot.data(), k)));
             if (own.entries[e].range - nearest > KEPT_YARDS)
                 out.report.entered[out.report.enteredCount++] =
                     Entered{own.entries[e].unitId, nearest, own.units[own.unitOf[e]].attacksFromRange};
@@ -2362,7 +2502,11 @@ Output Decide(Input const& in, GroundTest&& ground, ArcTest&& arc)
     if (d.move == Move::Go && (m.lastDirection == NO_DIRECTION ||
                                StepsApart(DirectionOf(m.lastDirection), DirectionOf(d.candidate)) > COMMIT_FREE_STEPS))
         m.headedAtMs = now;
-    m.lastDirection = d.move == Move::Go ? d.candidate : NO_DIRECTION;
+    m.lastDirection = d.move == Move::Go || (d.move == Move::Jump && STEERING_JUMP_WRONG(JumpKeepsHeading))
+                          ? d.candidate
+                          : NO_DIRECTION;
+    if (leap.counts || p.flees)
+        m.jumped = jumped;
     m.leapt = p.flees && (m.leapt || (leap.counts && !p.gains[leap.candidate]));
 
     Report& report = out.report;
@@ -2413,7 +2557,7 @@ inline std::uint8_t MoveOf(Decision const& decision)
 {
     if (decision.move == Move::None)
         return NO_DIRECTION;
-    if (decision.move == Move::Jump)
+    if (decision.move == Move::Jump && !STEERING_JUMP_WRONG(JumpIsWalk))
         return NO_MOVE_YET;
     return decision.move == Move::Stand ? static_cast<std::uint8_t>(STANDING) : decision.candidate;
 }
@@ -3360,5 +3504,7 @@ enum class WalkHold : std::uint8_t
 
 constexpr std::uint32_t BLOCKED_HOLD_MS = 3000;  // a walk takes the give-up at its next tick
 }  // namespace SteeringRules
+
+#undef STEERING_JUMP_WRONG
 
 #endif
