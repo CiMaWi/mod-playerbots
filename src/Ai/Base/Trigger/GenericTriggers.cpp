@@ -121,6 +121,7 @@ bool PetAttackTrigger::IsActive()
     if (std::none_of(bot->m_Controlled.begin(), bot->m_Controlled.end(), due))
         return false;
     facts.holdPending = Awareness::HoldPending(botAI);
+    facts.pullWaits = Awareness::PullPetWaits(botAI, targetGuid);
     if (!PetRules::Orders(facts))
         return false;
     bool const held = CombatTarget::BreakableControl(botAI, target);

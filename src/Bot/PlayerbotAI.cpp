@@ -3716,7 +3716,8 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 {
     lastPrepareResult = -1;
     // A test's nocast bot starts no spell of its own (TestConstraints::CastsOnItsOwn), nor a left-out kind (Without.h)
-    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId) || OpenerFirst(spellId))
+    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId) || OpenerFirst(spellId) ||
+        Awareness::HoldBars(this, spellId, target))
         return false;
     if (!spellId)
         return false;
@@ -4171,7 +4172,8 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
 bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* itemTarget)
 {
-    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId) || OpenerFirst(spellId))
+    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId) || OpenerFirst(spellId) ||
+        Awareness::HoldBars(this, spellId, nullptr))
         return false;
 
     if (!spellId)

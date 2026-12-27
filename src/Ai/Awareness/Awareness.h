@@ -327,6 +327,9 @@ bool HandleCheckCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vi
 // `fight` (AW57) reads the open fight's stored judgement (stay, leave, none; the scope words judged, player, helped,
 // instance, fled)
 bool HandleJudgeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest);
+// `playerbots aw worth <bot> [reset]`: the worth the bot fights with; reset: what it has learned from its fights since
+// its login goes (the worth and the seconds a fight takes it), so a case judges every bot alike
+bool HandleWorthCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest);
 // `playerbots aw safe <bot> <radius> [expect=<word,..>]`: the safe-point search around the bot; the words found, none,
 // clear, reached
 bool HandleSafeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest);
@@ -413,6 +416,9 @@ void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view a
 void PromiseHold(PlayerbotAI* botAI, std::uint64_t targetGuid);
 // The promised hold is still to come and no fight has begun: nothing else of the bot starts the fight
 bool HoldPending(PlayerbotAI* botAI);
+// AY6: whether that keeps back `spell` (0: the swing) aimed at `target` (null: at no unit). Harm alone is kept back:
+// the hold itself, heals, buffs and walks pass
+bool HoldBars(PlayerbotAI* botAI, std::uint32_t spell, Unit const* target);
 // AX7d2: whom that hold is for while it is still to come (null: none), how far its spell reaches in yards, and whether
 // the bot stands in that reach and sight
 struct FirstHold
@@ -431,6 +437,15 @@ std::uint64_t PromisedHold(PlayerbotAI* botAI, std::uint32_t spell);
 // The promise's step, once per AI update before the engine: its row at each change, the pet called off the held one,
 // and a promise refused before the fight: the target is judged without it and left when the bot does not take it so
 void StepPromise(PlayerbotAI* botAI);
+// AY7 (PullPetRules.h): the bot begins a pull of a creature that comes out to it, so its pet stays out of the fight
+// until that creature has left its group; and the pull is over, with a fight or without
+void BeginPullPet(PlayerbotAI* botAI, std::uint64_t targetGuid);
+void EndPullPet(PlayerbotAI* botAI, bool fights);
+// The pet still waits for this target to come out. Once it may go it is not asked again
+bool PullPetWaits(PlayerbotAI* botAI, std::uint64_t targetGuid);
+// After each update of the bot, whatever ended it early: the core sends an idle pet with each of the bot's shots and
+// blows, and the pet acts later in the same map update. One read while no pull runs. Rows `decision target pull_pet`
+void StepPullPet(PlayerbotAI* botAI);
 // The walk's attack names its joiners (AU5a): the take's target and the joiners the engine would call on the current
 // picture, kept as the pick keeps them for the fight that opens on the target. Called before the attack; no row
 void NoteNamed(PlayerbotAI* botAI, std::uint64_t targetGuid);

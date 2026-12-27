@@ -9,6 +9,8 @@
 
 #include <cstdint>
 
+#include "EngineRules.h"
+
 // AX7d1: the promise to hold one neighbour before the fight with the target begins. The take was judged with that
 // neighbour held (TargetAnswer::holds), so until it is, nothing else of the bot may start the fight. Free of core
 // objects so tests/hold-first-selftest.cpp proves it offline; HoldFirst.cpp reads the facts. Raw GUIDs, 0 for none
@@ -19,8 +21,9 @@ struct Promise
     std::uint64_t target = 0;
     std::uint64_t held = 0;
     std::uint32_t spell = 0;
-    bool begun = false;  // the fight has begun since the promise was made
-    bool noWay = false;  // the walk to the held one found no way there
+    bool begun = false;         // the fight has begun since the promise was made
+    bool noWay = false;         // the walk to the held one found no way there
+    std::uint32_t sinceMs = 0;  // when this hold was first promised: its clock
 
     constexpr explicit operator bool() const { return held != 0; }
 };
@@ -34,13 +37,19 @@ constexpr Promise Answered(Promise const& last, std::uint64_t target, std::uint6
     return last.target == target ? Promise{} : last;
 }
 
+// How long a hold may stay to come, from the first promise of it: instances have no other drop (EngineRules step 6)
+constexpr std::uint32_t PROMISE_MS = EngineRules::VICTIM_MS;
+
 // The promise after the bot's attack on `target`: the last answer's hold when it is for this target and no fight runs
 // yet; the promise there is when the same target is attacked again (another attack mode); else none
-constexpr Promise Made(Promise const& promise, Promise const& last, std::uint64_t target, bool fights)
+constexpr Promise Made(Promise const& promise, Promise const& last, std::uint64_t target, bool fights,
+                       std::uint32_t nowMs = 0)
 {
-    if (last && last.target == target && !fights)
-        return last;
-    return promise.target == target ? promise : Promise{};
+    Promise made = last && last.target == target && !fights ? last : (promise.target == target ? promise : Promise{});
+    // The clock is the first promise's of this hold: the attack again, or a new answer naming it, restarts none
+    if (made)
+        made.sinceMs = promise && promise.target == made.target && promise.held == made.held ? promise.sinceMs : nowMs;
+    return made;
 }
 
 enum class State : std::uint8_t
@@ -59,20 +68,30 @@ struct Facts
     bool heldStands = false;    // the held one is there and alive
     bool heldTaken = false;     // another holds or fights it
     bool castable = false;      // the bot can cast the spell, its range and sight aside, or has cast it at the held one
+    std::uint32_t ageMs = 0;    // since this hold was first promised
 };
 
-// No clock: a walk to the held one that finds no way refuses the promise, one that gets nowhere ends by the engine's
-// own drop (EngineRules::VICTIM_MS)
+// Before the fight the promise ends by a walk that finds no way, and at the latest by its clock (PROMISE_MS)
 constexpr State StateOf(Promise const& promise, Facts const& facts)
 {
     if (!facts.targetStands || (promise.begun && !facts.fights))
         return State::Over;
     if (facts.holdOn || facts.fights)
         return State::Kept;
-    if (!facts.heldStands || facts.heldTaken || !facts.castable || promise.noWay)
+    if (!facts.heldStands || facts.heldTaken || !facts.castable || promise.noWay || facts.ageMs >= PROMISE_MS)
         return State::Refused;
     return State::Pending;
 }
+
+// AY6: what the pending hold keeps back. `spell` is 0 for a swing, `at` the unit aimed at (0 for none but the bot),
+// `harms` whether it does harm to an enemy
+constexpr bool Bars(Promise const& promise, State state, std::uint32_t spell, std::uint64_t at, bool harms)
+{
+    return harms && state == State::Pending && !(spell == promise.spell && (at == promise.held || !at));
+}
+
+// AY.7: whether a hold may be promised: told to stay, only one the bot reaches from where it stands
+constexpr bool Promisable(bool stays, bool reaches) { return !stays || reaches; }
 
 // While the promise stands, the held one is judged as a marked unit by the hold's rule (ControlRules::HoldDue), also
 // before it fights, and the bot's pet leaves it alone

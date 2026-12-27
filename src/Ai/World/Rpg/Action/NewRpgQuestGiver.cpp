@@ -4,8 +4,15 @@
  * or (at your option) any later version.
  */
 
+#include <algorithm>
+#include <variant>
+#include <vector>
+
+#include "Awareness.h"
+#include "BlockedWayTypes.h"
 #include "BotTravel.h"
 #include "Creature.h"
+#include "GiverShutRules.h"
 #include "GoToRules.h"
 #include "Log.h"
 #include "LootObjectStack.h"
@@ -24,8 +31,33 @@
 #include "Playerbots.h"
 #include "QuestExecRules.h"
 #include "RpgMemos.h"
+#include "Steering.h"
 #include "TestProbe.h"
 #include "Timer.h"
+
+namespace
+{
+// Whether the bot's order hands a quest in here
+bool OrdersEnder(NewRpgInfo const& info, WorldObject const& object)
+{
+    auto const* const data = std::get_if<NewRpgInfo::DoQuest>(&info.data);
+    return data && std::ranges::any_of(
+                       data->order.order.expected, [&object](Planner::QuestOrderNeed const& need)
+                       { return need.objective == Planner::ORDER_HAND_IN && object.hasInvolvedQuest(need.quest); });
+}
+}  // namespace
+
+bool NewRpgBaseAction::TakeGiverGiveUp(ObjectGuid guid)
+{
+    if (!approachWalk || approachWalk->byTrip || approachWalk->object != guid)
+        return false;
+    std::vector<BlockedWay::Spot> shut;
+    Position const end = approachWalk->point;
+    if (!Steering::TakeBlocked(botAI, nullptr, &shut, &end))
+        return false;
+    botAI->GetTravel().NoteBlocked(shut);
+    return true;
+}
 
 // The giver in reach: the search on the way, the walk to it, and what the trip's own giver may answer
 bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
@@ -91,8 +123,11 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
 
     // Quiet: a giver seen in passing is skipped below, and no way from here does not refuse its place, which the
     // status's own trip may still reach from another side (pathing PA199c)
+    bool const gaveUp = TakeGiverGiveUp(npcOrGo);
     ::GoTo::Answer const approach = [&]
     {
+        if (gaveUp)
+            return ::GoTo::Answer::Failed;
         PerfMonitorScope const approachRow(
             PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "giver approach") : nullptr);
         return Approach(npcOrGo, INTERACTION_DISTANCE, false, true);
@@ -125,9 +160,16 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
     if (approach != ::GoTo::Answer::Failed)
         return true;
     // Someone the bot called is still in the air: the bot stays and looks again
-    if (AwaitsCalled() && object->IsCreature() && !object->ToCreature()->GetSpawnId())
+    if (!gaveUp && AwaitsCalled() && object->IsCreature() && !object->ToCreature()->GetSpawnId())
         return true;
-    // Its stand point is not carried: skipped as a giver given up on
+    // Its stand point is not carried, or a creature shuts the way: skipped as a giver given up on
+    StatusEnd::GiverShut const shut =
+        StatusEnd::GiverShutOf(gaveUp, OrdersEnder(botAI->rpgInfo, *object), travel.Trip() != nullptr);
+    if (shut != StatusEnd::GiverShut::No)
+        DropApproach();
+    if (shut == StatusEnd::GiverShut::Skip)
+        Awareness::RaiseWalkDanger(botAI);
+    enderShut = shut == StatusEnd::GiverShut::EndsOrder;
     Planner::NoteGiverSkipped(botAI, npcOrGo);
     memo.questGiver.Clear();
     return false;

@@ -1179,6 +1179,13 @@
             "success": "hold-first: \\d+ passed, 0 failed"
         },
         {
+            "file": "pull-pet-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "success": "pull-pet: \\d+ passed, 0 failed"
+        },
+        {
             "file": "control-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival",
@@ -3105,6 +3112,13 @@
                 "src/Ai/Awareness"
             ],
             "success": "way-circle: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "give-up-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "success": "give-up: \\d+ passed, 0 failed"
         },
         {
             "file": "way-route-selftest.cpp",
