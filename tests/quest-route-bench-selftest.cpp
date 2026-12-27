@@ -12,7 +12,7 @@
 // over the given travel graph, as the planner job's.
 //   quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] [--repeats N] [--seed S]
 //                              [--per-state <file>] [--switch <arm>]... [--tie <margin>] [--draw <margin>]...
-//                              [--firsts N]
+//                              [--firsts N] [--depth live]
 //                              [--bots N] [--groups N] [--index <file>]
 // --index writes the built index's objectives and use rules, one line each, sorted by quest id (two files compare
 // with a plain diff), and runs no state. <graph> is a folder of graph update files (TravelGraphSql::Load).
@@ -52,13 +52,16 @@
 // the far places as node:map:zone:zone_rank:trip:stops:worth:minutes:per_min joined by ';' ('-' for none), and the
 // print gives per far place its trip, its route's worth per minute, its zone's rank among the far zones by their
 // nearest candidate's trip (a candidate's zone is that of the quest with the most of its worth,
-// QuestRecord::zoneOrSort) and how often its route is the best far route. questing-4 QU38: worths and per-minute
-// figures count quests (a yellow quest 1), not XP. questing-4 QU48 (QU.36): --draw M (repeatable; above 0 and below 1)
-// builds each state once more for each of --bots N guids (20 unless given: the state's guid and the ones after it)
-// without a draw and with the draw at margin M (GoalRoute::Depth::drawMargin; the state's zone is its nearest graph
-// node's, NodeZones). Per state and arm it prints the different first stops among the guids and the most taken one's
-// share; per arm the states split, the routes changed, the worth they have earned at the common time (the shorter of
-// the two routes' minutes) against the same guid's route without the draw, and the mean and worst microseconds per
+// QuestRecord::zoneOrSort) and how often its route is the best far route. Logic cost LH21: --depth live builds as the
+// planner job does (GoalRoute::Builder): LIVE_FAR_PLACES far places picked by the nodes' zones with the first numbers,
+// the zone draw and the nodes' areas; each state stands in its nearest node's zone, has seen no zone and has no traits
+// (the states' columns hold neither), and no zone draw of a crowding pass is read. questing-4 QU38: worths and
+// per-minute figures count quests (a yellow quest 1), not XP. questing-4 QU48 (QU.36): --draw M (repeatable; above 0
+// and below 1) builds each state once more for each of --bots N guids (20 unless given: the state's guid and the ones
+// after it) without a draw and with the draw at margin M (GoalRoute::Depth::drawMargin; the state's zone is its nearest
+// graph node's, NodeZones). Per state and arm it prints the different first stops among the guids and the most taken
+// one's share; per arm the states split, the routes changed, the worth they have earned at the common time (the shorter
+// of the two routes' minutes) against the same guid's route without the draw, and the mean and worst microseconds per
 // route. Not a switch: the plain route and round 4's marks stay. groups-guilds WS2a: --groups N builds up to N quest
 // groups of 2 to 4 recorded states of one map, zone (the nearest graph node's, NodeZones), side and level band (a gap
 // of at most 4) by GroupRoute::Build, beside each member's own route: per group the shared route, each member's worth
@@ -1072,6 +1075,25 @@ struct Switches
         return true;
     }
 
+    // Logic cost LH21: the planner job's depth (GoalRoute::Builder); its zones once they are built (LiveZones)
+    bool live{false};
+
+    bool Live(std::string const& value)
+    {
+        live = value == "live";
+        if (live)
+            depth.farPlaces = GoalRoute::LIVE_FAR_PLACES;
+        return live;
+    }
+
+    void LiveZones(NodeZones const& zones)
+    {
+        depth.drawZones = &zones;
+        depth.areas = &zones;
+        depth.zones = &zones;
+        depth.taste = &FarTaste::FIRST_NUMBERS;
+    }
+
     // The fixture's spawns with a respawn time, scaled (at least a second); returns how many changed
     std::size_t Respawns(BenchFixture::Fixture& fixture) const
     {
@@ -1395,6 +1417,12 @@ struct Bench
     {
         Snapshot bot = state.bot;
         TakeFixture::Answer(bot, world.index);
+        if (switches.live && zones)
+        {
+            std::vector<std::uint32_t> const nearest =
+                graph.NearestNodes(bot.position.map, bot.position.x, bot.position.y, bot.position.z, 1);
+            bot.zone = nearest.empty() ? 0 : zones->ZoneOf(nearest.front());
+        }
         Totals& t = totals[state.size];
         ++t.states;
         t.heldMin = std::min(t.heldMin, bot.quests.size());
@@ -2808,8 +2836,8 @@ int main(int argc, char** argv)
     {
         std::printf(
             "usage: quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] "
-            "[--repeats N] [--seed S] [--per-state <file>] [--far N] [--gates <dir>] [--draw M]... [--bots N] "
-            "[--groups N] [--index <file>]\n");
+            "[--repeats N] [--seed S] [--per-state <file>] [--far N] [--depth live] [--gates <dir>] "
+            "[--draw M]... [--bots N] [--groups N] [--index <file>]\n");
         return 2;
     }
     std::filesystem::path const root = argv[1];
@@ -2867,6 +2895,11 @@ int main(int argc, char** argv)
         else if (option == "--far" && !switches.Far(argv[i + 1]))
         {
             std::printf("quest-route-bench-selftest: --far wants 1 to 9 far places\n");
+            return 2;
+        }
+        else if (option == "--depth" && !switches.Live(argv[i + 1]))
+        {
+            std::printf("quest-route-bench-selftest: --depth takes live\n");
             return 2;
         }
         else if (option == "--draw")
@@ -3002,14 +3035,18 @@ int main(int argc, char** argv)
     std::printf("switches:");
     for (std::string const& name : switches.names)
         std::printf(" %s", name.c_str());
-    std::printf("%s; spawn respawn times scaled %zu; far places %zu\n", switches.names.empty() ? " none" : "",
-                respawnsScaled, switches.depth.farPlaces);
+    std::printf("%s; spawn respawn times scaled %zu; far places %zu%s\n", switches.names.empty() ? " none" : "",
+                respawnsScaled, switches.depth.farPlaces, switches.live ? "; the planner job's depth" : "");
 
+    std::optional<NodeZones> zones;
+    if (!drawMargins.empty() || groupLimit || switches.live)
+        zones = NodeZones::Build(graph, world.nodes, world.index);
+    if (switches.live)
+        switches.LiveZones(*zones);
     Bench bench{graph, world, repeats ? repeats : (real ? FIXTURE_REPEATS : GENERATED_REPEATS)};
     bench.switches = switches;
-    std::optional<NodeZones> zones;
-    if (!drawMargins.empty() || groupLimit)
-        zones = NodeZones::Build(graph, world.nodes, world.index);
+    if (switches.live)
+        bench.zones = &*zones;
     if (!drawMargins.empty())
     {
         NodeZoneStats const& zoneStats = zones->Stats();
