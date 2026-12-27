@@ -1093,6 +1093,7 @@ struct TripCounts
     uint32_t NotWorth = 0;
     uint32_t AtRefused = 0;
     uint32_t Outside = 0;  // a member's stops outside its town
+    uint32_t Waited = 0;
     uint32_t Offered = 0;  // a goal's purpose the trip serves
     uint32_t NotOffered = 0;
 };
@@ -1396,6 +1397,33 @@ inline std::string LeftTown(World const& world, uint64_t draw, uint32_t& outside
     return {};
 }
 
+// CN.101: a need whose errand waits is off the trip, and nothing else changes
+inline std::string KeptWaiting(World const& world, PlannedErrands const& trip, uint64_t draw, uint32_t& waited)
+{
+    Rng rng(draw);
+    std::vector<ErrandTask> all;
+    for (PlannedStop const& stop : trip.Stops)
+        all.insert(all.end(), stop.tasks.begin(), stop.tasks.end());
+    if (all.empty())
+        return {};
+    ErrandKind const kind = all[rng.Below(static_cast<uint32_t>(all.size()))].Kind;
+    auto const waits = [kind](ErrandTask const& task) { return task.Kind == kind; };
+    TripFigures figures = world.Figures;
+    figures.Waiting = waits;
+    PlannedErrands const planned =
+        PlanErrands(figures, world.Order, [&world](ErrandPlace const& to) { return RoadSeconds(world, to); });
+    std::vector<PlannedStop> left = trip.Stops;
+    for (PlannedStop& stop : left)
+        std::erase_if(stop.tasks, waits);
+    std::erase_if(left, [](PlannedStop const& stop) { return stop.tasks.empty(); });
+    ++waited;
+    if (Shape(planned.Stops) != Shape(left) || planned.Waiting.empty())
+        return "a need whose errand waits stays on the trip, or takes another with it";
+    if (planned.Stops.empty() && !planned.NoTrip)
+        return "a trip of waiting needs alone is one";
+    return {};
+}
+
 // CN.85, CN.93: which town a place is in, what a member's trip there keeps and that the town's own stay past the caps
 inline std::string TownRules()
 {
@@ -1526,6 +1554,9 @@ inline std::string TripSearch(uint64_t seed, uint32_t worlds, TripCounts* counts
         uint32_t outside = 0;
         if (goal.empty())
             goal = LeftTown(world, seed + i, outside);
+        uint32_t waited = 0;
+        if (goal.empty())
+            goal = KeptWaiting(world, trip, seed + i, waited);
         trip.Read = std::make_shared<TripFigures const>(world.Figures);
         uint32_t offered = 0;
         uint32_t refused = 0;
@@ -1538,6 +1569,7 @@ inline std::string TripSearch(uint64_t seed, uint32_t worlds, TripCounts* counts
         if (!counts)
             continue;
         counts->Outside += outside;
+        counts->Waited += waited;
         counts->Offered += offered;
         counts->NotOffered += refused;
         counts->Starts.Started += starts.Started;
@@ -1588,6 +1620,7 @@ constexpr char const* TRIP_MUTANTS[] = {
     "a wanted need that takes a member out of town",
     "a hand-in outside the member's town",
     "a town's own stops lost behind nearer ones",
+    "a need whose errand waits stays on the trip",
 };
 static_assert(std::size(TRIP_MUTANTS) + 1 == static_cast<std::size_t>(TripMutant::Count), "a name for each wrong rule");
 
@@ -1621,17 +1654,17 @@ inline std::vector<Check> TripChecks(uint64_t seed)
     Add(checks, "trip: the worlds held every way a trip ends",
         every && seen.Dropped && seen.Refused && seen.Ordered && seen.Sick && seen.Runes && seen.NoVendor &&
             seen.NoStop && seen.NotWorth && seen.AtRefused && seen.Offered && seen.NotOffered && seen.Outside &&
-            seen.Starts.Started && seen.Starts.Shorter && seen.Starts.Changed && seen.Starts.PurposeGone,
+            seen.Waited && seen.Starts.Started && seen.Starts.Shorter && seen.Starts.Changed && seen.Starts.PurposeGone,
         "dropped " + std::to_string(seen.Dropped) + ", refused places " + std::to_string(seen.Refused) + ", ordered " +
             std::to_string(seen.Ordered) + ", sick " + std::to_string(seen.Sick) + ", runes " +
             std::to_string(seen.Runes) + ", past the cap " + std::to_string(seen.PastCap) + ", no_vendor " +
             std::to_string(seen.NoVendor) + ", no_stop " + std::to_string(seen.NoStop) + ", not_worth " +
             std::to_string(seen.NotWorth) + ", place_refused " + std::to_string(seen.AtRefused) + ", offered " +
             std::to_string(seen.Offered) + ", not offered " + std::to_string(seen.NotOffered) + ", out of town " +
-            std::to_string(seen.Outside) + ", started " + std::to_string(seen.Starts.Started) +
-            ", with a task dropped " + std::to_string(seen.Starts.Shorter) + ", changed " +
-            std::to_string(seen.Starts.Changed) + ", by their purpose " + std::to_string(seen.Starts.PurposeGone) +
-            ";" + kinds);
+            std::to_string(seen.Outside) + ", with a waiting need " + std::to_string(seen.Waited) + ", started " +
+            std::to_string(seen.Starts.Started) + ", with a task dropped " + std::to_string(seen.Starts.Shorter) +
+            ", changed " + std::to_string(seen.Starts.Changed) + ", by their purpose " +
+            std::to_string(seen.Starts.PurposeGone) + ";" + kinds);
 #ifdef ERRAND_TASK_MUTANTS
     for (std::size_t m = 0; m < std::size(TRIP_MUTANTS); ++m)
     {

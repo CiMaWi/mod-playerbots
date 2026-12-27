@@ -191,7 +191,8 @@ void WriteServiceRow(Player* bot, QuestOrder const& order)
 // next order and is not given again, and the book judges each need by itself (NoteServiceErrand); a failed one leaves
 // its place out of the group's next plans (QuestGroupBoard::NoteServiceFailed), so the group does not send it back at
 // once. As an errand's end (GoalApply::EndChangesPlans), the plans taken before it are old
-void EndService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order, bool finished)
+void EndService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order, bool finished,
+                std::span<WorldTravel::ErrandTask const> tasks)
 {
     if (!GoalApply::IsRouteOrder(goals, order))
         return;
@@ -199,6 +200,8 @@ void EndService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Que
     // Only the listed errands are judged: a member that had none is done with whatever its own trip did
     bool const done = finished && (!order.services || GoalApply::ServiceGave(order.services, goals.facts));
     GoalApply::EndRouteOrder(goals, order, done ? QuestOrderEnd::Done : QuestOrderEnd::Arrived, FailedNow(bot));
+    GoalApply::FailedAt const at = FailedNow(bot);
+    GoalApply::NoteTripNeeds(goals, tasks, GoalApply::ListedPurposes(order.services), {at.gameMs, at.level});
     ++botAI->planner.stateVersion;
     if (!done && order.services && bot->GetGroup())
         QuestGroupBoard::Instance().NoteServiceFailed(bot->GetGUID().GetRawValue(), order.serviceEntry);
@@ -244,7 +247,7 @@ bool StartService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Q
         return true;
     }
     if (service.services)
-        EndService(botAI, bot, goals, service, false);
+        EndService(botAI, bot, goals, service, false, {});
     return false;
 }
 

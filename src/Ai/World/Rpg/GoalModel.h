@@ -2211,6 +2211,7 @@ struct GoalPlan
     // riding rank's trainer the book's key of a lesson at a group's service stop (GoalApply::ServiceErrand)
     UpkeepNeeds::Lesson lesson;
     std::uint32_t ridingTrainer{0};
+    std::uint32_t runeSpell{0};  // the due rune: its errand's key in the book of failures
     // PQ15: the due class training and riding apart (trainersWanted joins them), for the group's board (CarryDues)
     bool trainingDue{false};
     bool ridingDue{false};
@@ -2752,6 +2753,7 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     plan.trainingWanted = situation.trainingWanted;
     plan.lesson = situation.lesson;
     plan.ridingTrainer = situation.ridingTrainer;
+    plan.runeSpell = situation.rune.target;
     plan.trainingDue = situation.training.due;
     plan.ridingDue = situation.riding.due;
     plan.repairLevel =

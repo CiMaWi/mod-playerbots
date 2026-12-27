@@ -60,6 +60,7 @@ enum class TripMutant : uint8_t
     WantedLeavesTown,
     TownHandInsLeftOut,
     TownPastCapLost,
+    PausedNeedPlanned,
     Count
 };
 
@@ -159,6 +160,9 @@ struct TripFigures
     uint32_t NowMs = 0;
     std::optional<TravelRoute::Snapshot> Route;  // the road search's view of the bot; none: straight distances
     bool FreeRides = false;
+    // CN.101: whether the errand for the task's need waits in the book of failures (GoalApply::WaitingNeeds); empty:
+    // none does, and for a group's stop or an order, which keep it (CN.67)
+    std::function<bool(ErrandTask const&)> Waiting;
     std::shared_ptr<BankMailReading const> BankMail;  // what the bank and mail part of Bot was read from
 };
 
@@ -307,6 +311,7 @@ struct PlannedErrands
     TripPlan Plan;
     std::vector<DroppedVendor> Dropped;  // left out for their road
     std::vector<Refusal> PlaceRefused;   // left out by the record of failed attempts
+    std::vector<ErrandTask> Waiting;     // left out because their need's errand waits
     std::vector<PlannedStop> Stops;
     bool OrderLost = false;  // no_stop: a trip without the order's stop is none
     bool Ordered = false;    // the order's stop was put in its place, not only moved there
@@ -967,6 +972,28 @@ inline PlannedErrands PlanErrands(TripFigures const& figures, TripOrder const& o
     }
     trip.Sells = trip.Sells || (trip.Ordered && !order.Trainer && !order.Forge);
     trip.Learns = trip.Learns || (trip.Ordered && order.Trainer);
+    // A need whose errand waits stays off the trip
+    if (figures.Waiting && !TripRuleBroken(TripMutant::PausedNeedPlanned))
+    {
+        for (PlannedStop& stop : trip.Stops)
+        {
+            for (ErrandTask const& task : stop.tasks)
+                if (figures.Waiting(task))
+                    trip.Waiting.push_back(task);
+            std::erase_if(stop.tasks, figures.Waiting);
+        }
+        if (!trip.Waiting.empty())
+        {
+            std::erase_if(trip.Stops, [](PlannedStop const& stop) { return stop.tasks.empty(); });
+            auto const visits = [&trip](ErrandStep step)
+            {
+                return std::any_of(trip.Stops.begin(), trip.Stops.end(),
+                                   [step](PlannedStop const& stop) { return FindTask(stop.tasks, step); });
+            };
+            trip.Sells = visits(ErrandStep::Vendor);
+            trip.Learns = visits(ErrandStep::Trainer);
+        }
+    }
     // The planner named a class trainer or a runeforge: no trip without it, its own fallback follows
     if ((order.Trainer || order.Forge) && !trip.Ordered)
     {
@@ -974,7 +1001,8 @@ inline PlannedErrands PlanErrands(TripFigures const& figures, TripOrder const& o
         trip.NoTrip = "no_stop";
     }
     else if (trip.Stops.empty())
-        trip.NoTrip = !trip.NearestVendor                                       ? "no_vendor"
+        trip.NoTrip = !trip.Waiting.empty()                                     ? "waits"
+                      : !trip.NearestVendor                                     ? "no_vendor"
                       : !trip.PlaceRefused.empty() && trip.Plan.Refused.empty() ? PLACE_REFUSED
                                                                                 : "not_worth";
     return trip;

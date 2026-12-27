@@ -7961,6 +7961,176 @@ int main()
         Check(rest, "a rest writes nothing: its order_overrun is no failure to retry");
     }
 
+    // CN21g (CN.89, CN.99, CN.100): every need of a trip is judged for itself. Generated trips of several needs, each
+    // task tried or not and each purpose got or not, against the keys written out here
+    {
+        using Goals::ErrandPurpose;
+        using Goals::GoalKind;
+        using StatusEnd::Outcome;
+        using WorldTravel::ErrandKind;
+        using WorldTravel::ErrandStep;
+        using WorldTravel::ErrandTask;
+        using WorldTravel::TaskState;
+        constexpr std::uint32_t NOW = 100000;
+        struct Case
+        {
+            ErrandTask task;
+            std::optional<ErrandPurpose> need;  // none: the task is no need
+            std::uint32_t target;               // of the need's key
+        };
+        auto const task = [](ErrandStep step, ErrandKind kind, std::uint32_t entry, std::uint32_t id = 0)
+        { return ErrandTask{.Step = step, .Kind = kind, .Entry = entry, .Id = id}; };
+        ErrandTask passing = task(ErrandStep::Vendor, ErrandKind::Sell, 55);
+        passing.Passing = true;
+        std::vector<Case> const cases = {
+            {task(ErrandStep::Vendor, ErrandKind::Sell, 54), ErrandPurpose::BagsFull, 54},
+            {task(ErrandStep::Vendor, ErrandKind::Repair, 60), ErrandPurpose::Repair, 60},
+            {task(ErrandStep::Vendor, ErrandKind::Shop, 61), ErrandPurpose::Stock, 61},
+            {task(ErrandStep::Vendor, ErrandKind::BuyBag, 54, 4500), ErrandPurpose::Bag, 4500},
+            {task(ErrandStep::Trainer, ErrandKind::Train, 912), ErrandPurpose::Training, 911},
+            {task(ErrandStep::Trainer, ErrandKind::Ride, 4999), ErrandPurpose::Riding, 4732},
+            {task(ErrandStep::Rune, ErrandKind::Craft, 0), ErrandPurpose::Rune, 53344},
+            {task(ErrandStep::Stable, ErrandKind::Stable, 70, 1201), ErrandPurpose::Pet, 1201},
+            {task(ErrandStep::Tame, ErrandKind::Tame, 1202), ErrandPurpose::Pet, 1202},
+            {task(ErrandStep::GuildMaster, ErrandKind::Charter, 80), ErrandPurpose::Charter, 80},
+            {passing, std::nullopt, 0},
+            {task(ErrandStep::Mail, ErrandKind::Mail, 0), std::nullopt, 0},
+            {task(ErrandStep::BankWithdraw, ErrandKind::BankWithdraw, 90), std::nullopt, 0},
+            {task(ErrandStep::BankDeposit, ErrandKind::BankDeposit, 90), std::nullopt, 0},
+            {task(ErrandStep::GuildBank, ErrandKind::GuildBank, 91), std::nullopt, 0},
+            {task(ErrandStep::Auction, ErrandKind::Auction, 92), std::nullopt, 0},
+            {task(ErrandStep::TurnIn, ErrandKind::TurnIn, 93, 11), std::nullopt, 0},
+            {task(ErrandStep::Trainer, ErrandKind::Weapon, 94), std::nullopt, 0},
+            {task(ErrandStep::Trainer, ErrandKind::Profession, 95), std::nullopt, 0},
+            {task(ErrandStep::Vendor, ErrandKind::PvpGear, 96), std::nullopt, 0},
+            {task(ErrandStep::Craft, ErrandKind::Craft, 0), std::nullopt, 0}};
+        auto const keyOf = [](ErrandPurpose purpose, std::uint32_t target)
+        {
+            Active goal = GoalOf(GoalKind::Errand, target, Source::Planner);
+            goal.SetErrand(purpose);
+            if (purpose == ErrandPurpose::Bag)
+                goal.kind = GoalKind::BuyBag;
+            return goal;
+        };
+        auto const plan = std::make_shared<Goals::GoalPlan>();
+        plan->lesson.trainer = 911;
+        plan->ridingTrainer = 4732;
+        plan->runeSpell = 53344;
+
+        std::uint32_t seed = 0x2116u;
+        auto const roll = [&seed](std::uint32_t below)
+        {
+            seed = seed * 1664525u + 1013904223u;
+            return (seed >> 16) % below;
+        };
+        Outcome const outcomes[] = {Outcome::Finished,  Outcome::Arrived,     Outcome::TimedOut, Outcome::Stuck,
+                                    Outcome::Abandoned, Outcome::Interrupted, Outcome::Ordered,  Outcome::Sick};
+        bool judged = true;
+        bool asked = true;
+        std::size_t severalNeeds = 0;
+        for (int round = 0; round < 40000; ++round)
+        {
+            std::vector<ErrandTask> tasks;
+            std::vector<Case const*> drawn;
+            for (std::uint32_t i = 0, count = 1 + roll(6); i < count; ++i)
+            {
+                drawn.push_back(&cases[roll(static_cast<std::uint32_t>(cases.size()))]);
+                tasks.push_back(drawn.back()->task);
+                tasks.back().State = roll(3) == 0 ? TaskState::ToDo : (roll(2) ? TaskState::Done : TaskState::Nothing);
+            }
+            Case const& first = cases[roll(10)];
+            ErrandPurpose const purpose = *first.need;
+            Outcome const outcome = outcomes[roll(8)];
+            bool const spotFailed = roll(8) == 0;
+            BotGoals goals;
+            goals.plan = plan;
+            goals.slot.Set(keyOf(purpose, first.target));
+            goals.facts.got = roll(0x10000) | (roll(0x10000) << 16);
+            goals.facts.repair = static_cast<Goals::NeedLevel>(roll(4));
+            auto const gave = [&goals](ErrandPurpose of)
+            {
+                if (of != ErrandPurpose::Repair)
+                    return goals.facts.Got(of);
+                return goals.facts.repair < Goals::NeedLevel::Wanted ||
+                       (goals.facts.repair < Goals::NeedLevel::Pressing && goals.facts.Got(of));
+            };
+            GoalKind const kind = goals.slot.Query().kind;
+            NoteInterludeEnd(goals, kind, outcome, {NOW}, spotFailed, tasks);
+            bool const success = outcome == Outcome::Arrived || (outcome == Outcome::Finished && gave(purpose));
+            bool const counted = success || (StatusEnd::Judged(outcome) && !spotFailed);
+            std::vector<std::uint64_t> waits;
+            auto const add = [&waits](Active const& errand)
+            {
+                std::uint64_t const id = ErrandSubject(errand).id;
+                if (std::find(waits.begin(), waits.end(), id) == waits.end())
+                    waits.push_back(id);
+            };
+            if (counted && !success)
+                add(keyOf(purpose, first.target));
+            std::size_t others = 0;
+            for (std::size_t i = 0; counted && i < tasks.size(); ++i)
+                if (Case const& each = *drawn[i];
+                    each.need && *each.need != purpose && tasks[i].State != TaskState::ToDo)
+                {
+                    ++others;
+                    if (!gave(*each.need))
+                        add(keyOf(*each.need, each.target));
+                }
+            severalNeeds += others > 1;
+            std::vector<std::uint64_t> written;
+            bool once = true;
+            for (FailureBook::Entry const& entry : goals.failures.entries)
+            {
+                written.push_back(entry.subject.id);
+                once = once && entry.repeats == 0;
+            }
+            std::sort(waits.begin(), waits.end());
+            std::sort(written.begin(), written.end());
+            judged = judged && once && written == waits;
+            // CN.101: the plan asks the same keys
+            auto const waiting = WaitingNeeds(goals, {NOW + 1});
+            for (Case const& each : cases)
+            {
+                bool const held = each.need && std::binary_search(waits.begin(), waits.end(),
+                                                                  ErrandSubject(keyOf(*each.need, each.target)).id);
+                asked = asked && (waiting && waiting(each.task)) == held;
+            }
+        }
+        Check(judged && severalNeeds > 1000,
+              "a trip's end writes one failure for each tried need that got nothing, under the key of an errand for it "
+              "alone (mutants: only the purpose judged, mail noted, the creature's entry as the lesson's key, a need "
+              "never reached noted, a passing sale noted)");
+        Check(asked,
+              "the plan is told exactly the needs whose errand waits (CN.101; mutant: a need asked by its stop)");
+
+        // A group's stop: the listed needs under its creature, whatever came; the trip's other needs by their tasks
+        std::vector<ErrandTask> tasks = {cases[0].task, cases[1].task, cases[4].task};
+        for (ErrandTask& each : tasks)
+            each.State = TaskState::Nothing;
+        BotGoals member;
+        member.plan = plan;
+        member.facts.repair = Goals::NeedLevel::Pressing;
+        QuestOrder order;
+        order.services = Goals::ErrandBit(ErrandKind::Sell);
+        order.serviceEntry = 3000;
+        NoteServiceErrand(member, order, {.gameMs = NOW, .level = 20});
+        NoteTripNeeds(member, tasks, ListedPurposes(order.services), {NOW, 20});
+        Check(member.failures.entries.size() == 3 &&
+                  WaitsFor(member, keyOf(ErrandPurpose::BagsFull, 3000), NOW + 1, 20) &&
+                  WaitsFor(member, keyOf(ErrandPurpose::Repair, 60), NOW + 1, 20) &&
+                  WaitsFor(member, keyOf(ErrandPurpose::Training, 911), NOW + 1, 20) &&
+                  !WaitsFor(member, keyOf(ErrandPurpose::BagsFull, 54), NOW + 1, 20),
+              "a member's trip: the listed sale waits under the stop's creature, the repair and the lesson it took "
+              "along under their own (mutant: only the listed needs judged)");
+        BotGoals nothingTried = {};
+        nothingTried.plan = plan;
+        for (ErrandTask& each : tasks)
+            each.State = TaskState::ToDo;
+        NoteTripNeeds(nothingTried, tasks, 0, {NOW, 20});
+        Check(nothingTried.failures.entries.empty() && !WaitingNeeds(nothingTried, {NOW}),
+              "a trip that broke off before its stops says nothing of their needs (CN.100)");
+    }
+
     // WT63e: the run keeps its last judged outcome and note; a stall's row carries them (3.19 (6))
     {
         using Goals::GoalKind;

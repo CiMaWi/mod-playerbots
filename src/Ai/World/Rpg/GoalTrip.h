@@ -86,6 +86,10 @@ inline std::optional<WorldTravel::ErrandKind> KindOfPurpose(ErrandPurpose purpos
 
 inline char const* WhyUnserved(Goal const& goal, WorldTravel::PlannedErrands const& trip)
 {
+    std::uint32_t const vendor = VendorErrand(goal.errand) ? trip.Request.OrderedEntry : 0;
+    if (std::any_of(trip.Waiting.begin(), trip.Waiting.end(),
+                    [&](WorldTravel::ErrandTask const& task) { return ServesPurpose(task, goal, vendor); }))
+        return "waits";
     if (VendorErrand(goal.errand) && !trip.Dropped.empty())
         return trip.Dropped.front().Reason;
     if (std::optional<WorldTravel::ErrandKind> const kind = KindOfPurpose(goal.errand))

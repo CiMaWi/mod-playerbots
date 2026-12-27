@@ -113,6 +113,7 @@ struct ErrandTask
     uint32_t Id = 0;        // the offer's id (quest, item, riding rank); a stable's wanted beast; a tame's stabled pet
     float WorthCopper = 0.0f;  // what the trip's plan weighed
     ErrandPlace Beast{};       // a stable: where the wanted beast stands
+    bool Passing = false;      // a sale at a vendor the bot passes for another errand: no need of the trip
 };
 
 // The task the stop works next: the first one to do; null: the stop is done

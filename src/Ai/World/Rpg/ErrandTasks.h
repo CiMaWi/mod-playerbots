@@ -227,7 +227,7 @@ inline std::vector<ErrandTask> TasksOf(TripStop const& stop, ErrandPlace const& 
     }
     // A vendor the bot passes for another errand is visited too: it sells what it can
     if (passesVendor && !FindTask(tasks, ErrandStep::Vendor))
-        PutTask(tasks, {.Step = ErrandStep::Vendor, .Kind = ErrandKind::Sell, .Entry = stop.Id});
+        PutTask(tasks, {.Step = ErrandStep::Vendor, .Kind = ErrandKind::Sell, .Entry = stop.Id, .Passing = true});
     if (uint32_t const entry = stop.Trainer ? stop.Trainer : stop.Id; trainer && entry)
         PutTask(
             tasks,

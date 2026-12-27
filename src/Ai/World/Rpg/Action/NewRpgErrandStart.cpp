@@ -52,6 +52,7 @@
 #include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
+#include "PlannerInternal.h"
 #include "PlannerRouteCost.h"
 #include "PlannerService.h"
 #include "PlannerSubmitKept.h"
@@ -698,10 +699,12 @@ std::shared_ptr<WorldTravel::TripFigures const> NewRpgInternal::ReadTripAtSubmit
     Planner::NeedRatesOf(botAI, submit->snapshot);  // the job needs them anyway: no cost of this read
     PerfMonitorScope const timer(SubmitRow(botAI, "planner errand: trip figures"));
     submit->readsTrip = true;
-    auto figures = std::make_shared<WorldTravel::TripFigures const>(
-        ReadTrip(botAI, bot, indexes, false, sellableSlots, submit->run.get()));
+    WorldTravel::TripFigures figures = ReadTrip(botAI, bot, indexes, false, sellableSlots, submit->run.get());
     submit->readsTrip = false;
-    return figures;
+    // CN.101: the planner's trips leave out a need whose errand waits
+    if (botAI->planner.goals)
+        figures.Waiting = Planner::GoalApply::WaitingNeeds(*botAI->planner.goals, Planner::ErrandNow(bot));
+    return std::make_shared<WorldTravel::TripFigures const>(std::move(figures));
 }
 
 char const* NewRpgInternal::ErrandBlocked(PlayerbotAI* botAI)
