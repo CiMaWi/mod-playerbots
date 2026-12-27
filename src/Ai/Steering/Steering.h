@@ -18,6 +18,7 @@
 #include "FightCoverRules.h"
 #include "MoveSplineInitArgs.h"
 #include "ObjectGuid.h"
+#include "PathStretches.h"
 #include "Position.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
@@ -265,8 +266,10 @@ float KeepOutYards(Player const* bot);
 std::size_t LaunchMove(Player* bot, float x, float y, float z, bool turns);
 
 // The corners of a way the layer does not hold (the follower's walk on the mesh search's points, AV9c) rounded by the
-// same planner (RoundCorners, INTERFACE.md §7), each piece asked with the ground; a running bot's first turn too
-Movement::PointsArray RoundedWay(Player* bot, Movement::PointsArray const& way);
+// same planner (RoundCorners, INTERFACE.md §7), each piece asked with the ground; a running bot's first turn too.
+// A corner a stretch of the way touches stays sharp; the stretches then name the same places in the rounded way
+Movement::PointsArray RoundedWay(Player* bot, Movement::PointsArray const& way,
+                                 Acore::PathStretches::Stretches& stretches);
 
 // The fight source (CF13c, PHASES-D-E.md FP1 to FP5): the rows an action switches on (FP2)
 enum class FightRow : std::uint8_t

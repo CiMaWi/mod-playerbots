@@ -1734,7 +1734,8 @@ std::size_t LaunchMove(Player* bot, float x, float y, float z, bool turns)
         { return GroundAt(bot, from, angle, yards); }, [](TurnPath const&) { return true; });
 }
 
-Movement::PointsArray RoundedWay(Player* bot, Movement::PointsArray const& way)
+Movement::PointsArray RoundedWay(Player* bot, Movement::PointsArray const& way,
+                                 Acore::PathStretches::Stretches& stretches)
 {
     std::vector<PathVec> points;
     points.reserve(way.size());
@@ -1754,7 +1755,7 @@ Movement::PointsArray RoundedWay(Player* bot, Movement::PointsArray const& way)
             b.Z = answer.endZ;
             return SteeringRules::Passes(answer, yards);
         },
-        rounded);
+        rounded, stretches);
 
     // A count row, one per rounded corner
     for (std::size_t i = 0; PerfMonitor::IsEnabled() && i < rounded; ++i)

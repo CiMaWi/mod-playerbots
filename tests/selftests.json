@@ -2464,6 +2464,7 @@
                 "src/Bot/Tactics",
                 "src/Util",
                 "{core}/src/common",
+                "{core}/src/common/Navigation",
                 "{core}/src/common/Utilities",
                 "{core}/deps/fmt/include"
             ],
