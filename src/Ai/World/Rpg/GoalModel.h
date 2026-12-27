@@ -2573,6 +2573,15 @@ inline std::vector<std::uint32_t> EliteAskedOf(std::span<std::pair<std::uint32_t
     return asked;
 }
 
+// Planner 9 PR8: the elite goal's start asks the memory again. A plan made before a failure was published can
+// still hold the quest, and the desk would refuse its ask only after the walk to the ask's place
+inline bool EliteAskBlocked(std::span<std::pair<std::uint32_t, std::uint32_t> const> blocks, std::uint32_t quest,
+                            std::uint32_t now)
+{
+    std::vector<std::uint32_t> const asked = EliteAskedOf(blocks, now);
+    return std::binary_search(asked.begin(), asked.end(), quest);
+}
+
 // The live job's elite offers (WS3b): the route's, for a bot that may ask, less the ones assembly's memory refuses. A
 // questing group's asker reads only its group's plan (`groupPlan`: the board's share the job planned with), priced by
 // the party's strength; its own route, built before the group's plan is out, prices the bot alone and asks too many

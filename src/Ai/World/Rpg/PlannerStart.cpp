@@ -633,17 +633,21 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             // the offer's node, its target's on the bot's map, or the nearest ground within earshot of it that is not
             // deadly for the bot; none: no ask) and queues the want on arrival, the place it then stands at the
             // meeting place (NewRpgDoJoinAction::WalkToAsk); the deadline is the family's.
-            // Assembly's memory, which the planner reads (Goals::EliteAskedOf), keeps a failed ask from being made
+            // Assembly's memory, which the planner reads (Goals::EliteAskedOf) and this start reads again
+            // (Goals::EliteAskBlocked: the plan may be older than the failure), keeps a failed ask from being made
             // again. The bot waits as its own asker (DO_JOIN) until its purpose assembles, then while it does
+            uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
             if (!goal.slots || !goal.target || !bot->IsAlive() || bot->GetMap()->Instanceable() ||
-                !Placed(bot, goal.place, true))
+                !Placed(bot, goal.place, true) ||
+                Goals::EliteAskBlocked(
+                    AssemblyMgr::Instance().CurrentInbox()->EliteBlocksOf(bot->GetGUID().GetCounter()), goal.target,
+                    now))
                 return false;
             uint8 const level = goal.bandLevel ? goal.bandLevel : static_cast<uint8>(bot->GetLevel());
             uint8 const gap = static_cast<uint8>(std::min<uint32>(QuestGroupConfigStorage().LevelGap, UINT8_MAX));
             std::optional<WorldPosition> const place = AskPlace(bot, goal.place, level, gap);
             if (!place)
                 return false;
-            uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
             uint8 const top =
                 static_cast<uint8>(std::min<uint32>(sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL), UINT8_MAX));
             AssemblyRules::WantOrder order =
