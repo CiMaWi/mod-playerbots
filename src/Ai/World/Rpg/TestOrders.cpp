@@ -29,6 +29,7 @@
 #include "Map.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
+#include "NewRpgErrandInternal.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
@@ -95,6 +96,28 @@ bool OrderQuest(PlayerbotAI* botAI, Player* bot, uint32 questId)
     }
 }
 
+// `route errand`: the entry real bots use (StartErrand with an order), past the planner's hold and the errand row
+bool OrderErrand(PlayerbotAI* botAI, Player* bot, Planner::Goals::ErrandPurpose purpose)
+{
+    bool const due = purpose == Planner::Goals::ErrandPurpose::None;
+    char const* const word = due ? "due" : Planner::Goals::PurposeWord(purpose);
+    NewRpgInternal::ErrandOrder errand{.order = true};
+    if (!due)
+    {
+        errand.reason = word;
+        errand.strengthGear = purpose == Planner::Goals::ErrandPurpose::StrengthGear;
+    }
+    if (NewRpgInternal::StartErrand(botAI, errand))
+    {
+        LOG_INFO("playerbots", "[Route] {} errand {} ordered", bot->GetName(), word);
+        return true;
+    }
+    char const* const blocked = NewRpgInternal::ErrandBlocked(botAI);
+    LOG_INFO("playerbots", "[Route] {} errand {} refused{}{}", bot->GetName(), word, blocked ? ": " : "",
+             blocked ? blocked : "");
+    return false;
+}
+
 // A GM order taken on the bot's map thread: the state is checked again (the command saw it on the world thread)
 bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
 {
@@ -122,7 +145,7 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
     if (TestConstraints::NeedsNewRpg(order) && !botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
     {
         LOG_INFO("playerbots", "[Route] {} order '{}' refused: the bot does not run the new rpg strategy",
-                 bot->GetName(), order.place);
+                 bot->GetName(), order.errand ? "errand" : order.place);
         TakeArrivalFlag(bot->GetGUID());  // a refused order ends no trip: its posted flag is not left for the next one
         return constrained || remembered || order.skill || order.forget;
     }
@@ -162,7 +185,10 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
         refusal = "in an instance";
     if (refusal)
     {
-        LOG_INFO("playerbots", "[Route] {} travel to {} refused: {}", bot->GetName(), order.place, refusal);
+        if (order.errand)
+            LOG_INFO("playerbots", "[Route] {} errand refused: {}", bot->GetName(), refusal);
+        else
+            LOG_INFO("playerbots", "[Route] {} travel to {} refused: {}", bot->GetName(), order.place, refusal);
         return applied;
     }
     // A way (questing WQ20) rides on the field order's fields: place "way", minutes the allowance in yards
@@ -174,6 +200,8 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
         return StartFieldOrder(botAI, bot, order.dest.GetPositionX(), order.dest.GetPositionY(),
                                order.dest.GetPositionZ(), order.minutes, order.detour) ||
                applied;
+    if (order.errand)
+        return OrderErrand(botAI, bot, *order.errand) || applied;
     if (order.quest)
         return OrderQuest(botAI, bot, order.quest) || applied;
     if (!order.status.empty())

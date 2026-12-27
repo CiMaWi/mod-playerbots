@@ -97,6 +97,7 @@ public:
             {"constraints", HandleRouteConstraintsCommand, SEC_PLAYER, Console::Yes},
             {"aboard", HandleRouteAboardCommand, SEC_GAMEMASTER, Console::Yes},
             {"quest", HandleRouteQuestCommand, SEC_GAMEMASTER, Console::Yes},
+            {"errand", HandleRouteErrandCommand, SEC_GAMEMASTER, Console::Yes},
             {"questlog", HandleRouteQuestLogCommand, SEC_GAMEMASTER, Console::Yes},
             {"stopfight", HandleRouteStopFightCommand, SEC_GAMEMASTER, Console::Yes},
             {"creditcost", HandleRouteCreditCostCommand, SEC_GAMEMASTER, Console::Yes},
@@ -865,6 +866,34 @@ public:
         order.postedMs = getMSTime();
         TravelOrders::Post(botAI, std::move(order));
         handler->PSendSysMessage("ROUTE quest: {} on {} ordered", target.GetName(), questId);
+        return true;
+    }
+
+    // `playerbots route errand <bot> [<purpose>]` (tests): one errand trip for the purpose, or for what is due, by the
+    // entry real bots use, a held planner too. A bag and the two hearthstone errands need a goal of the planner
+    static bool HandleRouteErrandCommand(ChatHandler* handler, PlayerIdentifier target, Optional<std::string> purpose)
+    {
+        using Planner::Goals::ErrandPurpose;
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        ErrandPurpose errand = ErrandPurpose::None;
+        if (purpose)
+        {
+            for (uint8 i = 1; i < static_cast<uint8>(ErrandPurpose::Count); ++i)
+                if (*purpose == Planner::Goals::PurposeWord(static_cast<ErrandPurpose>(i)))
+                    errand = static_cast<ErrandPurpose>(i);
+            if (errand == ErrandPurpose::None || errand == ErrandPurpose::Bag || Planner::Goals::HearthErrand(errand))
+            {
+                handler->SendErrorMessage("ROUTE errand: no purpose a command can order: {}", *purpose);
+                return false;
+            }
+        }
+        TravelOrder order;
+        order.errand = errand;
+        order.postedMs = getMSTime();
+        TravelOrders::Post(botAI, std::move(order));
+        handler->PSendSysMessage("ROUTE errand: {} {} ordered", target.GetName(), purpose ? *purpose : "due");
         return true;
     }
 

@@ -730,7 +730,7 @@ void KeepStates(StateOps<Target> const (&ops)[N], Target& target, Set set)
 template <typename Order>
 bool HasTrip(Order const& order)
 {
-    return order.stop || !order.place.empty() || order.quest || !order.status.empty();
+    return order.stop || !order.place.empty() || order.quest || order.errand || !order.status.empty();
 }
 
 // The bot's AI update takes its order at once (TravelOrders::TakeAndApply); only an order that moves the bot (a trip,
@@ -769,6 +769,7 @@ void Merge(Order& pending, Order&& incoming)
         pending.place = std::move(incoming.place);
         pending.stop = incoming.stop;
         pending.quest = incoming.quest;
+        pending.errand = incoming.errand;
         pending.field = incoming.field;
         pending.minutes = incoming.minutes;
         pending.detour = incoming.detour;  // planner PN48: a field order's allowance

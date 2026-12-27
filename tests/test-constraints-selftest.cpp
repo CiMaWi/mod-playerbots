@@ -47,6 +47,7 @@ struct Order
     std::uint32_t aboard{0};
     std::optional<int> aboardAt;  // the order's deck offset (TravelCrossing::Spot): its identity is enough here
     std::uint32_t quest{0};
+    std::optional<int> errand;  // the errand order: its purpose's identity is enough here
     std::uint32_t tactics{0};
     int tune{0};  // the settings (Tune.h): their identity is enough here
     int without{0};
@@ -636,6 +637,12 @@ void TestTable()
         questOrder.quest = 7;
         Check(HasTrip(questOrder) && TakeNow(questOrder, false) && !TakeNow(questOrder, true),
               "quest order: counts as a trip (waits out of combat)");
+        Order errandOrder;
+        errandOrder.errand = 0;  // for what is due
+        Order released = Release(0);
+        Merge(released, std::move(errandOrder));
+        Check(HasTrip(released) && NeedsNewRpg(released) && !TakeNow(released, true) && released.errand == 0,
+              "errand order: a trip, also for what is due, and kept when merged onto a release");
         Order statusOrder;
         statusOrder.status = "grind";
         statusOrder.entry = 3;
