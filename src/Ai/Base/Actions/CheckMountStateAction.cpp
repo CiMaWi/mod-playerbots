@@ -694,6 +694,10 @@ void CheckMountStateAction::OrderAirLine(Player* bot, float x, float y, float z)
 
 void CheckMountStateAction::FallToFloor(Player* bot, char const* caller)
 {
+    // An arc falls already, MoveFall leaves it alone, and its landing pays for the fall: paid here too, it costs twice
+    if (bot->GetMotionMaster()->IsArcInFlight())
+        return;
+
     float const x = bot->GetPositionX();
     float const y = bot->GetPositionY();
     float const startZ = bot->GetPositionZ();
