@@ -9,6 +9,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -50,6 +51,31 @@ struct Offer
 };
 std::vector<Offer> _offers;   // written once at startup
 std::vector<uint32> _tokens;  // sorted
+// Written once at startup: a token and the pieces it buys, of every area and raid (the loot roll's, WPE42)
+std::unordered_map<uint32, std::vector<ObjectiveTokens::GearPiece>> _pieces;
+
+bool IsGear(ItemTemplate const* proto)
+{
+    return proto && (proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR);
+}
+
+// A part that is gear itself (the piece an upgrade is traded in for) is no token
+void IndexPieces(uint32 piece, TokenPrice const& price)
+{
+    for (TokenPart const& part : price.parts)
+    {
+        ItemTemplate const* const token = part.item ? sObjectMgr->GetItemTemplate(part.item) : nullptr;
+        if (!token || IsGear(token))
+            continue;
+        std::vector<ObjectiveTokens::GearPiece>& pieces = _pieces[part.item];
+        auto const known = std::find_if(pieces.begin(), pieces.end(),
+                                        [piece](ObjectiveTokens::GearPiece const& one) { return one.item == piece; });
+        if (known == pieces.end())
+            pieces.push_back({piece, part.count});
+        else
+            known->units = std::min(known->units, part.count);
+    }
+}
 
 // Every token an area pays: for a kill or for its quests
 std::vector<uint32> FindTokens()
@@ -204,6 +230,7 @@ void ObjectiveTokens::Load()
     PLAYERBOT_CHECK_WORLD_THREAD("ObjectiveTokens::Load");
     _tokens = FindTokens();
     _offers.clear();
+    _pieces.clear();
     std::map<std::pair<uint32, uint32>, std::size_t> known;  // item and extended cost -> its offer
     for (auto const& [creature, data] : *sObjectMgr->GetCreatureTemplates())
         if (VendorItemData const* const rows = sObjectMgr->GetNpcVendorItemList(creature))
@@ -211,8 +238,10 @@ void ObjectiveTokens::Load()
             {
                 std::optional<TokenPrice> const price = row ? PriceOf(row->ExtendedCost) : std::nullopt;
                 ItemTemplate const* const proto = price ? sObjectMgr->GetItemTemplate(row->item) : nullptr;
-                if (!proto || (proto->Class != ITEM_CLASS_WEAPON && proto->Class != ITEM_CLASS_ARMOR) ||
-                    std::none_of(price->parts.begin(), price->parts.end(),
+                if (!IsGear(proto))
+                    continue;
+                IndexPieces(row->item, *price);
+                if (std::none_of(price->parts.begin(), price->parts.end(),
                                  [](TokenPart const& part) { return part.item && IsToken(part.item); }))
                     continue;
                 auto const [found, first] = known.try_emplace({row->item, row->ExtendedCost}, _offers.size());
@@ -221,6 +250,13 @@ void ObjectiveTokens::Load()
                 _offers[found->second].vendors.push_back(creature);
             }
     LOG_INFO("server.loading", "Outdoor PvP objectives: {} tokens buy {} pieces", _tokens.size(), _offers.size());
+    LOG_INFO("server.loading", "Loot rolls: {} tokens buy gear", _pieces.size());
+}
+
+std::span<ObjectiveTokens::GearPiece const> ObjectiveTokens::PiecesFor(std::uint32_t token)
+{
+    auto const found = _pieces.find(token);
+    return found == _pieces.end() ? std::span<GearPiece const>{} : std::span<GearPiece const>{found->second};
 }
 
 float ObjectiveTokens::MinutesOf(PlayerbotAI* botAI, AreaRow const& row, std::span<std::uint32_t const> quests)

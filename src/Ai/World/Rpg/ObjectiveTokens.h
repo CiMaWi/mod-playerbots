@@ -20,8 +20,18 @@ class PlayerbotAI;
 // ObjectiveTokenRules.h). The bot's calls belong to its own map thread
 namespace ObjectiveTokens
 {
-// World thread, once at startup after the vendors are loaded: the pieces sold for the areas' tokens
+// A weapon or armour piece a vendor sells for a token, and the units of the token it takes
+struct GearPiece
+{
+    std::uint32_t item{0};
+    std::uint32_t units{0};
+};
+
+// World thread, once at startup after the vendors are loaded: the pieces sold for the areas' tokens, and for every
+// token of any kind the pieces it buys
 void Load();
+// The pieces a vendor takes the item for; empty for an item that buys no gear. Any thread: written at startup only
+std::span<GearPiece const> PiecesFor(std::uint32_t token);
 
 // What a visit is worth for the pieces its honor and tokens bring nearer, in minutes. `quests`: those the visit earns
 float MinutesOf(PlayerbotAI* botAI, Objectives::AreaRow const& row, std::span<std::uint32_t const> quests);

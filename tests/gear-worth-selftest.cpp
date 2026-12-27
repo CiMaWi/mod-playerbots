@@ -626,6 +626,40 @@ void CheckRoll()
     Check(RollOf({true, 1, false}) == RollChoice::Need, "roll: the smallest worth is needed");
 }
 
+// A set piece's token rolls as the pieces it buys (PvE development WPE42), over generated pieces: an upgrade worth
+// something or not, and the units of the token it takes
+void CheckTokenRoll()
+{
+    using GearWorth::RollChoice;
+    using GearWorth::TokenRollOf;
+
+    struct Piece
+    {
+        std::uint32_t units;
+        bool upgrade;
+    };
+    auto const roll = [](std::vector<Piece> const& pieces, std::uint32_t held)
+    {
+        return TokenRollOf(pieces, held,
+                           [](Piece const& piece) { return GearWorth::RollOf({piece.upgrade, piece.upgrade, true}); });
+    };
+
+    for (std::uint32_t const units : {1u, 2u, 35u})
+        for (std::uint32_t const held : {0u, 1u, 2u, 34u, 35u, 40u})
+            for (bool const upgrade : {false, true})
+            {
+                std::string const at = "units " + std::to_string(units) + " held " + std::to_string(held) +
+                                       (upgrade ? " upgrade" : " no upgrade");
+                Check(
+                    roll({{units, upgrade}}, held) == (upgrade && held < units ? RollChoice::Need : RollChoice::Greed),
+                    "token: needed exactly for an upgrade not yet paid for, " + at);
+            }
+    Check(roll({}, 0) == RollChoice::Greed, "token: a class it buys nothing for greeds");
+    Check(roll({{1, false}, {1, true}}, 0) == RollChoice::Need, "token: any of several pieces needs it");
+    Check(roll({{1, true}, {2, true}}, 1) == RollChoice::Need, "token: a dearer piece is not yet paid for");
+    Check(roll({{1, true}, {2, false}}, 1) == RollChoice::Greed, "token: the paid piece is not needed again");
+}
+
 // An empty slot's piece is worn until a better one is likely (PV.3); a worn slot keeps the outgrown rule
 void CheckEmptySlot()
 {
@@ -1745,6 +1779,7 @@ int main()
     CheckHoursPerLevel();
     CheckRoute();
     CheckRoll();
+    CheckTokenRoll();
     CheckChoice();
     CheckEmptySlot();
     CheckPick();
