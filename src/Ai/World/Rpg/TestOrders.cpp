@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "BattlegroundRV.h"
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "BridgeGoals.h"
 #include "CornerSearchTally.h"
@@ -331,6 +332,13 @@ bool UpdateCornerWalk(Player* bot)
     {
         // The engine's own order: one search inside MovePoint, counted to the entry by the hook
         bot->GetMotionMaster()->MovePoint(0, walk.x, walk.y, walk.z, FORCED_MOVEMENT_NONE, 0.0f, 0.0f, true, false);
+        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        {
+            BotMotionRules::Order order;
+            order.owner = BotMotionRules::Owner::Test;
+            order.place = {walk.x, walk.y, walk.z};
+            BotMotion::NoteLaunch(botAI, *bot, order, "route corner");
+        }
         {
             std::lock_guard<std::mutex> guard(cornerWalksLock);
             CornerWalk& kept = cornerWalks[guid];

@@ -28,6 +28,7 @@
 #include "PlayerbotAI.h"
 #include "RouteRules.h"
 #include "RouteService.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "TravelGraph.h"
@@ -178,16 +179,20 @@ static void DirectWalkOf(Player* bot, TravelRoute::Request& request)
               bot->GetName(), to.x, to.y, to.z, straight, request.direct.yards.value_or(-1.0f));
 }
 
-bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
+// From its ask the trip owns the bot's move (pathing G541): a move it did not order stops before the snapshot
+static bool AskMustStop(Player* bot, HeldTrip const& data)
 {
-    // From its ask the trip owns the bot's move (pathing G541): a move it did not order stops before the snapshot
     bool const carried = bot->IsInFlight() || bot->GetTransport() ||
                          bot->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR) ||
                          bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == EFFECT_MOTION_TYPE;
+    return TravelLegs::AskStopsMove(!bot->movespline->Finalized(), data.progress.Owns(bot->movespline->GetId()),
+                                    carried);
+}
+
+bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
+{
     // While the steering layer holds the bot its move goes on, and the trip asks at a later update
-    bool const stops =
-        TravelLegs::AskStopsMove(!bot->movespline->Finalized(), data.progress.Owns(bot->movespline->GetId()), carried);
-    if (stops && !BotMotion::Stop(botAI, *bot, BotMotion::Clearing::All))
+    if (AskMustStop(bot, data) && !BotMotion::Stop(botAI, *bot, BotMotion::Clearing::All))
         return true;
     TravelRoute::Snapshot snapshot = TravelRoute::FillSnapshot(bot, botAI->GetTravel().NextRouteRequest());
     // Transports run (WT19; a failed ride's link is the record's, left out through the request). Flights only to
@@ -302,6 +307,13 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
     {
         char const* const why = TravelLegs::AskWhyWord(TravelLegs::WhyAskAgain(data.route, answerId, current, now));
         uint32 const waitedMs = now - data.route.requestedMs;
+        // Held by the steering layer it cannot ask now: it asks as at its start once the bot is free. Counted here,
+        // each update of the hold would spend one of its few asks
+        if (AskMustStop(bot, data) && Steering::Refuses(botAI))
+        {
+            data.route.waiting = false;
+            return true;
+        }
         if (!TravelLegs::Resubmit(data.trip))
         {
             // With the move the bot has as the ask fails: its generator and the status it runs under

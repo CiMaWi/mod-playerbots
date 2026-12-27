@@ -17,6 +17,7 @@
 #include "AiObjectContext.h"
 #include "AssemblyMgr.h"
 #include "BotKind.h"
+#include "BotMotion.h"
 #include "Chat.h"
 #include "ChatCommandTags.h"
 #include "CommandShared.h"
@@ -207,10 +208,17 @@ public:
                 "Usage: .playerbots route move <bot> walk|jump <x,y,z,map>, a point on the bot's map");
             return false;
         }
+        BotMotionRules::Order order;
+        order.owner = BotMotionRules::Owner::Test;
+        order.place = {dest->x, dest->y, dest->z};
         if (kind == "jump")
+        {
+            order.word = BotMotionRules::Word::Jump;
             bot->GetMotionMaster()->MoveJump(dest->x, dest->y, dest->z, ROUTE_MOVE_JUMP_SPEED, ROUTE_MOVE_JUMP_RISE);
+        }
         else
             bot->GetMotionMaster()->MovePoint(0, dest->x, dest->y, dest->z);
+        BotMotion::NoteLaunch(botAI, *bot, order, "route move");
         handler->PSendSysMessage("ROUTE move: {} {} to ({:.1f}, {:.1f}, {:.1f})", target.GetName(), kind, dest->x,
                                  dest->y, dest->z);
         return true;
