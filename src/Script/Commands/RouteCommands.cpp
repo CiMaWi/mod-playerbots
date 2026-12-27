@@ -30,6 +30,7 @@
 #include "JumpProbe.h"
 #include "LFGMgr.h"
 #include "MapMgr.h"
+#include "MovementActions.h"
 #include "NearMoveProbe.h"
 #include "NewRpgAction.h"
 #include "ObjectMgr.h"
@@ -169,6 +170,15 @@ bool OrderNear(ChatHandler* handler, std::string const& who, Unit* unit, Arc::Po
 
     return true;
 }
+
+// The bot's own move to a point, as each of its actions orders one (MovementAction::MoveTo)
+class OrderedMoveAction : public MovementAction
+{
+public:
+    explicit OrderedMoveAction(PlayerbotAI* botAI) : MovementAction(botAI, "route move") {}
+
+    bool Go(TravelRoute::Point const& to) { return MoveTo(to.mapId, to.x, to.y, to.z); }
+};
 }  // namespace
 
 class playerbots_route_commandscript : public CommandScript
@@ -297,10 +307,12 @@ public:
         return true;
     }
 
-    // `playerbots route move <bot> walk|jump|run|near <x,y,z,map> [pet]` (tests): a player-like master's own move (the
-    // test row asplayer) with no trip and no route, or its pet's: walk, the engine's point move with a path; jump, the
-    // arc that lands at the point; run, off the edge that lies toward the point, at most 2 yd away (OrderArc); near,
-    // the core's near move there at a calm price, a jump or the walk (OrderNear). A point on the bot's map only
+    // `playerbots route move <bot> walk|jump|run|near|order <x,y,z,map> [pet]` (tests): a player-like master's own
+    // move (the test row asplayer) with no trip and no route, or its pet's: walk, the engine's point move with a path;
+    // jump, the arc that lands at the point; run, off the edge that lies toward the point, at most 2 yd away
+    // (OrderArc); near, the core's near move there at a calm price, a jump or the walk (OrderNear); order, one
+    // MovementAction::MoveTo of the bot, never of a pet, so it passes all that the moves of its actions pass. A point
+    // on the bot's map only
     static bool HandleRouteMoveCommand(ChatHandler* handler, PlayerIdentifier target, Tail args)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
@@ -315,11 +327,12 @@ public:
         std::string const kind = text.substr(0, space);
         std::optional<TravelRoute::Point> const dest =
             space == std::string::npos ? std::nullopt : TravelPlaces::Resolve(text.substr(space + 1));
-        if ((kind != "walk" && kind != "jump" && kind != "run" && kind != "near") || !dest ||
-            dest->mapId != bot->GetMapId())
+        if ((kind != "walk" && kind != "jump" && kind != "run" && kind != "near" && kind != "order") || !dest ||
+            dest->mapId != bot->GetMapId() || (pet && kind == "order"))
         {
             handler->SendErrorMessage(
-                "Usage: .playerbots route move <bot> walk|jump|run|near <x,y,z,map> [pet], a point on the bot's map");
+                "Usage: .playerbots route move <bot> walk|jump|run|near|order <x,y,z,map> [pet], a point on the "
+                "bot's map, order without pet");
             return false;
         }
         Unit* unit = bot;
@@ -332,6 +345,12 @@ public:
         }
 
         std::string const who = Acore::StringFormat("{}{} {}", target.GetName(), pet ? "'s pet" : "", kind);
+        if (kind == "order")
+        {
+            bool const given = OrderedMoveAction(botAI).Go(*dest);
+            handler->PSendSysMessage("ROUTE move: {} {}", who, given ? "given" : "not given");
+            return true;
+        }
         if (kind == "near")
             return OrderNear(handler, who, unit, {dest->x, dest->y, dest->z});
         if (kind != "walk")
