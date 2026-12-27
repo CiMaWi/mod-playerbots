@@ -3143,7 +3143,7 @@ bool RowClosed(Store const& store, Rank rank, SteeringRules::Kind kind, std::uin
 {
     SteeringRules::Output const& last = store.last;
     if (!store.fightArmed || !SteeringRules::Holds(store.list, SourceValue(Source::Fight)) ||
-        last.report.state != SteeringRules::State::NoProgress || last.decision.move == SteeringRules::Move::Go)
+        last.report.state != SteeringRules::State::NoProgress || SteeringRules::Moves(last.decision.move))
         return false;
     for (std::size_t e = 0; e < last.prepared.listCount; ++e)
         if (last.prepared.entries[e].kind == kind && last.prepared.entries[e].rank == RankValue(rank) &&
@@ -4428,7 +4428,7 @@ bool RestsAtPlace(Player* bot, Store const& store, std::uint32_t now)
     float const yards = FightStandRules::Yards(PointOf(bot), stand.state.place.at);
     return yards <= FightStandRules::NEAR_RADIUS ||
            (yards <= FightStandRules::NEAR_RADIUS + FightCoverRules::CELL_YARDS &&
-            store.last.decision.move != SteeringRules::Move::Go);
+            !SteeringRules::Moves(store.last.decision.move));
 }
 
 // The stand's step (positioning INTERFACE.md §1): FightStandRules::Step on what the bot knows, under the source Stand.
@@ -5076,7 +5076,7 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     // bot by a walk order, so a cast of its own that the move breaks stops first, with its own reason
     std::uint8_t const brokenHigh = HighestBroken(store.last);
     bool const danger = store.fightArmed && brokenHigh == RankValue(Rank::FightDanger);
-    if (danger && store.last.decision.move == SteeringRules::Move::Go && CastingNow(bot))
+    if (danger && SteeringRules::Moves(store.last.decision.move) && CastingNow(bot))
         CombatRecord::StopOwnCasts(bot, CastBreak::Reason::AreaDanger);
     DangerRows(bot, store, danger, now);
     Order(bot, store, store.last.decision, ask);
@@ -5443,6 +5443,7 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
     SteeringRules::Output const& last = store->last;
     SteeringRules::Decision const& decision = last.decision;
     char const* move = decision.move == SteeringRules::Move::Go      ? "go"
+                       : decision.move == SteeringRules::Move::Jump  ? "jump"
                        : decision.move == SteeringRules::Move::Stand ? "stand"
                                                                      : "none";
     lines.push_back(Acore::StringFormat(

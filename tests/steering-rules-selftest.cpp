@@ -12,6 +12,8 @@
 // (AS16, AS.31, §19.6): invariants 20 to 22 over generated pictures of up to 32 units around a bot that walks, runs or
 // rides, each with its own case. What a walk's rule asks of a way and a creature (AS18a, AT62, AU1): which creatures
 // are on the way, the attack on a wanted one, the end an order walks to, and the entries of a way under the layer.
+// Jumps (jump-movement JM13): every old step again with jumps on offer that never land, and hand cases in a world with
+// heights, each also mirrored and turned; `steering-rules-selftest jumps` runs these alone.
 
 #define STEERING_RULES_MUTANTS
 
@@ -64,7 +66,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 66;
+constexpr int INVARIANTS = 71;
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
 constexpr std::uint32_t FLEE_SEED = 20261213;
@@ -79,6 +81,9 @@ constexpr float ENTERED_YARDS = 0.01f;    // invariants 14 and 16: deeper than t
 // renewed at AT60, whose rule 1 drops the disc of a creature that fights someone else or runs home (0x87badffee98cb64f
 // before it), and at the reach that waits for no enemy that does not come (invariant 60; 0x9740c7259145deac before it)
 constexpr std::uint64_t NON_FLEEING_FINGERPRINT = 0xa0bdc814c67bdbdcull;
+// ... and at aed6d26fd, before the jumps (JM13c): those of a fleeing bot, and those with a way or a kept heading
+constexpr std::uint64_t FLEEING_FINGERPRINT = 0x27ab6462a6562fdaull;
+constexpr std::uint64_t HEADING_FINGERPRINT = 0xdf377f9fd17cde60ull;
 // The watch (AS16)
 constexpr std::uint32_t WATCH_SEED = 20261214;
 constexpr int WATCH_WORLDS = 4000;
@@ -190,7 +195,12 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "way-gap",
                                                            "way-corner",
                                                            "commitment",
-                                                           "chased-late"};
+                                                           "chased-late",
+                                                           "jump-gap",
+                                                           "jump-gap",
+                                                           "jump-detour",
+                                                           "jump-pit",
+                                                           "jump-ring"};
 
 struct Tally
 {
@@ -232,13 +242,18 @@ std::array<long, TURN_CAUSES> turnCause{};
 std::array<long, TURN_CAUSES> turnReturns{};
 
 // The decisions of the hand-made cases and the search folded into one number (FNV-1a)
-std::uint64_t fingerprint = 14695981039346656037ull;
+constexpr std::uint64_t FNV_START = 14695981039346656037ull;
+std::uint64_t fingerprint = FNV_START;
+std::uint64_t fleeingFingerprint = FNV_START;
+std::uint64_t headingFingerprint = FNV_START;
+long arcsOffered = 0;  // the arcs asked, none of which landed, while the old worlds were played with jumps on offer
 bool fingerprinting = false;
+bool fingerprintingRest = false;  // the steps `fingerprinting` leaves out: a fleeing bot's, a way's, a kept heading's
 
-void Fold(std::uint64_t value)
+void Fold(std::uint64_t& into, std::uint64_t value)
 {
-    fingerprint ^= value;
-    fingerprint *= 1099511628211ull;
+    into ^= value;
+    into *= 1099511628211ull;
 }
 
 // Invariant 0 is a case's own expectation (§4 behaviour), 1 to 11 are §12's, 13 to 19 a fleeing bot's (AS27a):
@@ -271,6 +286,9 @@ void Fold(std::uint64_t value)
 // above it worse off
 // The stand's rows (positioning VP14a): 59 beside each row they can meet, the upper one's decision wins
 // 60 a reach waits only for an enemy that comes to the bot now
+// Jumps (jump-movement JM13): 67 with jumps on offer a decision is the one without them, on the same ground, or a jump;
+// 68 a jump goes over a direction the ground cut in this step, and only where jumps are offered; 69 it is worth it; 70
+// it lands on floor that leads on, within the damage limit and the horizon; 71 no hopping back and forth
 // AV6a: for 14, 16 and 18 a heading whose ground ends within the second is no way out
 void Check(int invariant, bool pass, char const* what)
 {
@@ -344,6 +362,19 @@ struct Body
     Mover mover = Mover::Stand;
 };
 
+// A turned box over the base floor, higher or lower than it; the last one that holds a place has it
+struct Slab
+{
+    Point at;
+    float halfX = 0.0f;
+    float halfY = 0.0f;
+    float angle = 0.0f;
+    float top = 0.0f;
+    std::uint8_t floor = 0;  // which floors a walk leads to from it (MAIN_FLOOR, GOAL_FLOOR)
+};
+
+constexpr float WALK_STEP_YARDS = 1.07f;  // the ground stops where the height changes by more
+
 // A plane with units, walls and pockets; the fake ground answers from it
 struct World
 {
@@ -353,6 +384,7 @@ struct World
     Bot bot;
     std::vector<Body> bodies;
     std::vector<Wall> walls;
+    std::vector<Slab> slabs;
     bool voidOn = false;
     Point voidAt;
     float voidRadius = 0.0f;
@@ -381,6 +413,47 @@ struct Script
     int carriedTo = -1;
 };
 
+Slab const* SlabAt(World const& world, Point at)
+{
+    for (std::size_t i = world.slabs.size(); i-- > 0;)
+    {
+        Slab const& slab = world.slabs[i];
+        Point const from = Sub(at, slab.at);
+        Point const along{std::cos(slab.angle), std::sin(slab.angle)};
+        if (std::fabs(Dot(from, along)) <= slab.halfX && std::fabs(Cross(along, from)) <= slab.halfY)
+            return &slab;
+    }
+    return nullptr;
+}
+
+float HeightAt(World const& world, Point at)
+{
+    Slab const* const slab = SlabAt(world, at);
+    return slab ? slab->top : 0.0f;
+}
+
+// The base floor leads everywhere
+std::uint8_t FloorAt(World const& world, Point at)
+{
+    Slab const* const slab = SlabAt(world, at);
+    return slab ? slab->floor : 0xFF;
+}
+
+// The yards along the ray to where the height changes by more than a walk's step, by samples; `yards` if nowhere
+float SideAhead(World const& world, Point from, Point dir, float yards)
+{
+    constexpr float SAMPLE = 0.05f;
+    float height = HeightAt(world, from);
+    for (float at = SAMPLE; at < yards + SAMPLE; at += SAMPLE)
+    {
+        float const next = HeightAt(world, Add(from, Scale(dir, at)));
+        if (std::fabs(next - height) > WALK_STEP_YARDS)
+            return at;
+        height = next;
+    }
+    return std::numeric_limits<float>::max();
+}
+
 // The fake ground (AS5a's call): no floor in a void, unknown in a sector, else the floor up to a wall
 GroundAnswer GroundOf(World const& world, Point from, float angle, float yards)
 {
@@ -400,13 +473,15 @@ GroundAnswer GroundOf(World const& world, Point from, float angle, float yards)
         if (hit >= 0.0f)
             reach = std::min(reach, hit - CLEARANCE_YARDS);
     }
+    if (!world.slabs.empty())
+        reach = std::min(reach, SideAhead(world, from, dir, yards + CLEARANCE_YARDS) - CLEARANCE_YARDS);
     reach = std::max(0.0f, reach);
     Point const end = Add(from, Scale(dir, reach));
     answer.status = Ground::Floor;
     answer.reached = reach;
     answer.endX = end.x;
     answer.endY = end.y;
-    answer.endZ = 0.05f * end.x;
+    answer.endZ = world.slabs.empty() ? 0.05f * end.x : HeightAt(world, end);
     return answer;
 }
 
@@ -1239,12 +1314,19 @@ Output PlayStep(World& world, Run& run, bool isStatic)
     std::size_t const before = allocations;
     Output const out = Decide(in, ground);
     std::size_t const allocated = allocations - before;
+    // Standing folds as it did with 24 candidates, whatever CANDIDATES_MAX is
+    std::uint64_t const folded =
+        static_cast<std::uint64_t>(
+            (out.decision.move == Move::Stand ? static_cast<int>(DIRECTIONS) : MoveValue(out.decision)) + 2) |
+        static_cast<std::uint64_t>(out.report.state) << 8 | static_cast<std::uint64_t>(out.groundTests) << 16 |
+        static_cast<std::uint64_t>(out.refused) << 24 | static_cast<std::uint64_t>(out.report.noProgress) << 32;
     if (fingerprinting && !out.prepared.flees)
-        // Standing folds as it did with 24 candidates, whatever CANDIDATES_MAX is
-        Fold(static_cast<std::uint64_t>(
-                 (out.decision.move == Move::Stand ? static_cast<int>(DIRECTIONS) : MoveValue(out.decision)) + 2) |
-             static_cast<std::uint64_t>(out.report.state) << 8 | static_cast<std::uint64_t>(out.groundTests) << 16 |
-             static_cast<std::uint64_t>(out.refused) << 24 | static_cast<std::uint64_t>(out.report.noProgress) << 32);
+        Fold(fingerprint, folded);
+    else if (fingerprintingRest)
+        Fold(out.prepared.flees ? fleeingFingerprint : headingFingerprint,
+             folded | static_cast<std::uint64_t>(out.report.enteredCount) << 33 |
+                 static_cast<std::uint64_t>(out.fleeLooks) << 40 | static_cast<std::uint64_t>(out.committed) << 48 |
+                 static_cast<std::uint64_t>(out.looked) << 49 | static_cast<std::uint64_t>(out.decision.last) << 50);
     GroundLog again;
     auto groundAgain = [&](float angle, float yards)
     {
@@ -1252,6 +1334,17 @@ Output PlayStep(World& world, Run& run, bool isStatic)
         return GroundOf(world, from, angle, yards);
     };
     Output const twin = Decide(in, groundAgain);
+    // Jumps on offer whose arcs never land: the same decision on the same ground (19, 67)
+    if (mutant == Mutant::None)
+    {
+        Input offered = in;
+        offered.jumps = Jumps::Any;
+        Output const same = Decide(offered, groundAgain, [](ArcAsk const&) { return ArcAnswer{}; });
+        Check(19, SameOutput(out, same) && same.groundTests == out.groundTests && same.refused == out.refused,
+              "jumps on offer that never land changed a decision");
+        arcsOffered += same.arcs;
+        again.calls = twin.groundTests;
+    }
 
     Decision const& d = out.decision;
     Prepared const& p = out.prepared;
@@ -4662,6 +4755,888 @@ void SearchCommit(int worlds)
     playCommitMs = 0;
 }
 
+// ---- Jumps (jump-movement JM13; INTERFACE.md §6, point 7): a world with heights, a fake arc, the hand cases
+
+constexpr float JUMP_UP_SPEED = 7.9555473f;  // the game's
+constexpr float GRAVITY = 19.29110527f;
+constexpr float ARC_TICK = 0.01f;
+constexpr float RUN_OFF_YARDS = 2.0f;      // how far a run-off walks on to the true edge
+constexpr float STEP_UP_YARDS = 0.62f;     // a side higher than the feet by more stops an arc
+constexpr float FALL_FREE_YARDS = 14.57f;  // a landing costs 0.018 of the maximum health a yard, less 0.2426
+constexpr std::uint8_t MAIN_FLOOR = 1;
+constexpr std::uint8_t GOAL_FLOOR = 2;
+constexpr std::uint8_t APART = 0;
+
+struct JumpWorld
+{
+    World world{SEED};
+    Script script;
+    Jumps jumps = Jumps::Any;
+    float health = 1.0f;         // the current health's share of the maximum
+    float fallSpeedMax = 1e9f;   // a slow fall's
+    float band = NO_BAND_YARDS;  // the height band of its creatures
+    bool turned = false;         // mirrored, or turned by some directions
+};
+
+// One arc against the world: ticks of 10 ms, landing on the first top met
+ArcAnswer ArcOf(JumpWorld const& jw, ArcAsk const& ask)
+{
+    World const& world = jw.world;
+    ArcAnswer answer;
+    Point const dir{std::cos(ask.angle), std::sin(ask.angle)};
+    Point at = Add(Point{world.bot.x, world.bot.y}, Scale(dir, ask.runUp));
+    float const speed = world.bot.speed;
+    float feet = HeightAt(world, at);
+    answer.seconds = ask.runUp / speed;
+    float up = ask.takeOff == TakeOff::Jump ? JUMP_UP_SPEED : 0.0f;
+    auto const blocked = [&](Point to)
+    {
+        return std::any_of(world.walls.begin(), world.walls.end(),
+                           [&](Wall const& wall) { return Crosses(at, to, wall); });
+    };
+    float walked = 0.0f;
+    for (bool edge = ask.takeOff == TakeOff::Jump; !edge;)
+    {
+        Point const to = Add(at, Scale(dir, speed * ARC_TICK));
+        float const height = HeightAt(world, to);
+        answer.wall = blocked(to) || height > feet + WALK_STEP_YARDS;
+        if (answer.wall || walked > RUN_OFF_YARDS)
+            return answer;
+        edge = height < feet - WALK_STEP_YARDS;
+        at = to;
+        walked += speed * ARC_TICK;
+        answer.seconds += ARC_TICK;
+        feet = edge ? feet : height;
+    }
+    float top = feet;
+    for (int tick = 0; tick < 2000; ++tick)
+    {
+        Point const to = Add(at, Scale(dir, speed * ARC_TICK));
+        float const before = up;
+        up = std::max(up - GRAVITY * ARC_TICK, -jw.fallSpeedMax);
+        feet += 0.5f * (before + up) * ARC_TICK;
+        top = std::max(top, feet);
+        answer.seconds += ARC_TICK;
+        float const height = HeightAt(world, to);
+        if (blocked(to) || height > feet + STEP_UP_YARDS)
+        {
+            answer.wall = true;
+            return answer;
+        }
+        at = to;
+        if (height < feet)
+            continue;
+        float const fallen = top - height;
+        std::uint8_t const floor = FloorAt(world, at);
+        answer.lands = true;
+        answer.floor = floor & (ask.goalId ? GOAL_FLOOR : MAIN_FLOOR) ? LandingFloor::Joined : LandingFloor::Apart;
+        answer.damage =
+            jw.fallSpeedMax < 1e9f || fallen < FALL_FREE_YARDS ? 0.0f : (0.018f * fallen - 0.2426f) / jw.health;
+        answer.x = at.x;
+        answer.y = at.y;
+        answer.z = height;
+        return answer;
+    }
+    return answer;
+}
+
+struct Jumped
+{
+    Decision decision;
+    Point from;
+    float fromZ = 0.0f;
+    int step = 0;
+};
+
+struct JumpRun
+{
+    List list;
+    Memory memory;
+    std::uint32_t now = 1000;
+    std::vector<Jumped> jumps;
+    std::vector<Output> steps;  // every decision but the carried ones
+    std::uint32_t arcsMost = 0;
+    long arcs = 0;
+};
+
+// The decision of a world as it stands, with the checks every step with jumps on offer must pass
+Output JumpDecide(JumpWorld& jw, JumpRun& run)
+{
+    World& world = jw.world;
+    world.bot.z = HeightAt(world, {world.bot.x, world.bot.y});
+    std::array<Unit, UNITS_MAX> units{};
+    for (std::size_t u = 0; u < world.bodies.size(); ++u)
+    {
+        units[u] = world.bodies[u].unit;
+        units[u].bandYards = jw.band;
+        units[u].heightToBot = std::fabs(units[u].z - world.bot.z);
+    }
+    Lapse(run.list, run.now);
+    Input in;
+    in.bot = world.bot;
+    in.units = units.data();
+    in.unitCount = world.bodies.size();
+    in.entries = run.list.entries.data();
+    in.entryCount = run.list.count;
+    in.defaultRank = RankOf(Rank::DefaultKeepOut);
+    in.dangerRank = RankOf(Rank::FightDanger);
+    in.commitMs = playCommitMs;
+    in.memory = run.memory;
+    in.nowMs = run.now;
+    in.jumps = jw.jumps;
+    Point const from{world.bot.x, world.bot.y};
+
+    DirectionSet cut;
+    auto const ground = [&](float angle, float yards)
+    {
+        GroundAnswer const answer = GroundOf(world, from, angle, yards);
+        if (answer.status == Ground::Floor && !Passes(answer, yards))
+            cut.Add(NearestDirection(angle));
+        return answer;
+    };
+    std::array<ArcAsk, DIRECTIONS * JUMP_ARCS + 1> asked{};
+    std::array<ArcAnswer, DIRECTIONS * JUMP_ARCS + 1> flown{};
+    std::size_t arcs = 0;
+    auto const arc = [&](ArcAsk const& ask)
+    {
+        std::size_t const i = std::min(arcs++, asked.size() - 1);
+        asked[i] = ask;
+        flown[i] = ArcOf(jw, ask);
+        return flown[i];
+    };
+    std::size_t const before = allocations;
+    Output const out = Decide(in, ground, arc);
+    std::size_t const allocated = allocations - before;
+    std::size_t const flownNow = arcs;
+    Output const twin = Decide(in, ground, arc);
+    Output const walks = Decide(in, ground);
+
+    Decision const& d = out.decision;
+    bool const last = walks.report.state == State::NoWay;
+    Check(10,
+          allocated == 0 && flownNow == out.flown && out.arcs <= (last ? DIRECTIONS : JUMP_DIRECTIONS_MAX) &&
+              out.flown <= out.arcs * JUMP_ARCS,
+          "a step allocated, or asked for more jumps than it may");
+    Check(11, SameOutput(out, twin) && out.flown == twin.flown, "the same inputs gave another jump");
+    Check(67,
+          (d.move == Move::Jump || SameOutput(out, walks)) && out.groundTests == walks.groundTests &&
+              out.refused == walks.refused,
+          "jumps on offer changed a decision that is no jump, or its ground tests");
+    if (d.move == Move::Jump)
+    {
+        bool found = false;
+        for (std::size_t i = 0; i < std::min<std::size_t>(flownNow, asked.size()) && !found; ++i)
+            found = asked[i].angle == d.angle && asked[i].runUp == d.yards && asked[i].takeOff == d.takeOff &&
+                    flown[i].lands && flown[i].floor == LandingFloor::Joined && flown[i].x == d.endX &&
+                    flown[i].y == d.endY && flown[i].z == d.endZ && flown[i].seconds == d.seconds &&
+                    d.seconds <= HORIZON_SECONDS && flown[i].damage <= asked[i].fall;
+        Check(1, found, "a jump whose arc was not asked, or does not land on joined floor");
+        Check(68, cut.Has(d.candidate) && jw.jumps != Jumps::Never && (jw.jumps == Jumps::Any || last),
+              "a jump where none is offered, or over no cut");
+        Check(65, out.memory.lastDirection == NO_DIRECTION && !out.committed, "a jump left a heading to keep");
+        Check(4, MoveOf(d) == NO_MOVE_YET, "a jump counts as a walk of its direction");
+    }
+    else
+        Check(68, jw.jumps != Jumps::Never || !out.flown, "an arc asked where no jump is offered");
+    return out;
+}
+
+void Land(World& world, Decision const& d)
+{
+    world.bot.x = d.endX;
+    world.bot.y = d.endY;
+    world.bot.facing = d.angle;
+}
+
+// Plays the world; a jump carries the bot until it lands
+JumpRun PlayJumps(JumpWorld& jw, int steps, int jumpsMost = 100)
+{
+    JumpRun run;
+    World& world = jw.world;
+    Decision flight;
+    std::uint32_t landsAt = 0;
+    for (int step = 0; step < steps; ++step)
+    {
+        currentStep = step;
+        if (step % RENEW_STEPS == 0)
+            Replace(run.list, SOURCE_WALK, jw.script.walk.data(), jw.script.walk.size(), run.now, RENEW_LAPSE_MS);
+        if (world.bot.carried && run.now >= landsAt)
+        {
+            world.bot.carried = false;
+            Land(world, flight);
+            if (static_cast<int>(run.jumps.size()) >= jumpsMost)
+                break;
+        }
+        Output const out = JumpDecide(jw, run);
+        run.memory = out.memory;
+        run.arcsMost = std::max(run.arcsMost, out.arcs);
+        run.arcs += out.arcs;
+        Decision const& d = out.decision;
+        if (world.bot.carried)
+            Check(39, d.move == Move::None && out.report.state == State::Carried && !out.flown,
+                  "a bot in the air got an order, or asked for an arc");
+        else
+            run.steps.push_back(out);
+        if (Traced())
+            std::printf(
+                "step %d (%.2f, %.2f, %.2f) move %d cand %d yards %.2f to (%.2f, %.2f, %.2f) %s T %.2f damage "
+                "%.3f state %d arcs %u/%u\n",
+                step, world.bot.x, world.bot.y, world.bot.z, static_cast<int>(d.move), d.candidate, d.yards, d.endX,
+                d.endY, d.endZ, d.takeOff == TakeOff::Jump ? "jump" : "run-off", d.seconds, d.damage,
+                static_cast<int>(out.report.state), out.arcs, out.flown);
+        if (d.move == Move::Go)
+        {
+            Point const to = Add(Point{world.bot.x, world.bot.y},
+                                 Scale(Direction(d.candidate), std::min(world.bot.speed * STEP_SECONDS, d.yards)));
+            world.bot.x = to.x;
+            world.bot.y = to.y;
+            world.bot.facing = d.angle;
+        }
+        if (d.move == Move::Jump)
+        {
+            run.jumps.push_back({d, {world.bot.x, world.bot.y}, world.bot.z, step});
+            flight = d;
+            landsAt = run.now + static_cast<std::uint32_t>(d.seconds * 1000.0f);
+            world.bot.carried = true;
+        }
+        MoveBodies(world);
+        run.now += STEP_MS;
+    }
+    currentStep = -1;
+    return run;
+}
+
+// The same world mirrored, then turned by some directions: none of them is special
+void Turn(JumpWorld& jw, bool mirrored, std::size_t steps)
+{
+    jw.turned = mirrored || steps;
+    float const c = DirectionCos(steps);
+    float const s = DirectionCos(steps + 18);
+    auto const turnAngle = [&](float angle) { return (mirrored ? -angle : angle) + DirectionAngle(steps); };
+    auto const turn = [&](float& x, float& y)
+    {
+        Point const at{x, mirrored ? -y : y};
+        x = c * at.x - s * at.y;
+        y = s * at.x + c * at.y;
+    };
+    World& world = jw.world;
+    turn(world.bot.x, world.bot.y);
+    world.bot.facing = turnAngle(world.bot.facing);
+    turn(world.place.x, world.place.y);
+    world.unknownFrom = turnAngle(mirrored ? world.unknownFrom + world.unknownWidth : world.unknownFrom);
+    for (Body& body : world.bodies)
+    {
+        turn(body.unit.x, body.unit.y);
+        turn(body.unit.lastX, body.unit.lastY);
+        turn(body.unit.homeX, body.unit.homeY);
+        body.unit.moveAngle = turnAngle(body.unit.moveAngle);
+        body.unit.facing = turnAngle(body.unit.facing);
+    }
+    for (Wall& wall : world.walls)
+    {
+        turn(wall.a.x, wall.a.y);
+        turn(wall.b.x, wall.b.y);
+    }
+    for (Slab& slab : world.slabs)
+    {
+        turn(slab.at.x, slab.at.y);
+        slab.angle = turnAngle(slab.angle);
+    }
+    for (Entry& entry : jw.script.walk)
+        if (entry.anchor == Anchor::Point)
+            turn(entry.x, entry.y);
+}
+
+Slab Box(float fromX, float toX, float fromY, float toY, float top, std::uint8_t floor)
+{
+    return {{(fromX + toX) / 2.0f, (fromY + toY) / 2.0f}, (toX - fromX) / 2.0f, (toY - fromY) / 2.0f, 0.0f, top, floor};
+}
+
+constexpr float FAR = 200.0f;
+constexpr std::uint8_t BOTH = MAIN_FLOOR | GOAL_FLOOR;
+
+// A bot on a flat floor that is all one, its target `yards` ahead: a standing enemy it wants within 5 yd of
+JumpWorld JumpGoal(float yards)
+{
+    JumpWorld jw;
+    jw.world.bot.speed = 7.0f;
+    Body target = Enemy(1, {yards, 0.0f});
+    target.unit.allowedSpeed = 0.0f;
+    jw.world.bodies.push_back(target);
+    jw.script.walk.push_back(UnitEntry(1, Kind::Within, 5.0f, Rank::FightReach));
+    return jw;
+}
+
+// A trench across the bot's way, or a drop with no far side
+Slab Trench(float from, float width, float top, std::uint8_t floor)
+{
+    return Box(from, from + width, -FAR, FAR, top, floor);
+}
+
+float GoalYards(JumpWorld const& jw)
+{
+    Unit const& goal = jw.world.bodies[0].unit;
+    return Length(Sub(Point{goal.x, goal.y}, Point{jw.world.bot.x, jw.world.bot.y}));
+}
+
+// Walls beside the bot's way and behind it
+void Corridor(JumpWorld& jw, float half)
+{
+    jw.world.walls.push_back({{-1.5f, -half}, {FAR, -half}});
+    jw.world.walls.push_back({{-1.5f, half}, {FAR, half}});
+    jw.world.walls.push_back({{-1.5f, -half}, {-1.5f, half}});
+}
+
+// Each case as built, mirrored, and both turned by 75 degrees
+template <typename Make, typename Expect>
+void JumpCase(char const* name, Make const& make, Expect const& expect)
+{
+    currentCase = name;
+    for (bool const mirrored : {false, true})
+        for (std::size_t const steps : {std::size_t{0}, std::size_t{5}})
+        {
+            JumpWorld jw = make();
+            Turn(jw, mirrored, steps);
+            expect(jw);
+        }
+}
+
+// Over a trench 4 yd wide to the target beyond it: one jump, from its edge
+void CaseJumpGap()
+{
+    JumpCase(
+        "jump-gap",
+        []
+        {
+            JumpWorld jw = JumpGoal(30.0f);
+            jw.world.slabs.push_back(Trench(10.0f, 4.0f, -30.0f, APART));
+            return jw;
+        },
+        [](JumpWorld& jw)
+        {
+            JumpRun const run = PlayJumps(jw, 60);
+            Check(0, run.jumps.size() == 1 && run.jumps[0].decision.takeOff == TakeOff::Jump,
+                  "jump-gap: one jump over the trench");
+            Check(67, GoalYards(jw) <= 5.05f, "jump-gap: the goal is reached");
+            Check(68, run.jumps.size() == 1 && run.jumps[0].decision.damage == 0.0f, "jump-gap: over its cut");
+        });
+    // A trench a run-off would land in first, from where a walk leads on: over it all the same, for the far side is
+    // higher than a step
+    JumpCase(
+        "jump-trench",
+        []
+        {
+            JumpWorld jw = JumpGoal(30.0f);
+            jw.world.slabs.push_back(Trench(10.0f, 4.0f, -2.0f, BOTH));
+            return jw;
+        },
+        [](JumpWorld& jw)
+        {
+            JumpRun const run = PlayJumps(jw, 60);
+            Check(70,
+                  run.jumps.size() == 1 && run.jumps[0].decision.takeOff == TakeOff::Jump &&
+                      run.jumps[0].decision.endZ == 0.0f && GoalYards(jw) <= 5.05f,
+                  "jump-trench: over the trench, not into it");
+        });
+    JumpCase(
+        "jump-ledge",
+        []
+        {
+            JumpWorld jw = JumpGoal(30.0f);
+            jw.world.slabs.push_back(Trench(8.0f, FAR, -5.0f, BOTH));
+            return jw;
+        },
+        [](JumpWorld& jw)
+        {
+            JumpRun const run = PlayJumps(jw, 60);
+            Check(0,
+                  run.jumps.size() == 1 && run.jumps[0].decision.takeOff == TakeOff::RunOff && GoalYards(jw) <= 5.05f,
+                  "jump-ledge: a run-off lands first");
+        });
+}
+
+// A crate 1.3 yd high: across a corridor it is jumped from 2 yd before it; in the open a small detour wins
+void CaseJumpCrate()
+{
+    JumpCase(
+        "jump-crate",
+        []
+        {
+            JumpWorld jw = JumpGoal(25.0f);
+            jw.world.walls.push_back({{-3.0f, -2.0f}, {40.0f, -2.0f}});
+            jw.world.walls.push_back({{-3.0f, 2.0f}, {40.0f, 2.0f}});
+            jw.world.slabs.push_back(Box(8.0f, 10.0f, -2.0f, 2.0f, 1.3f, BOTH));
+            return jw;
+        },
+        [](JumpWorld& jw)
+        {
+            JumpRun const run = PlayJumps(jw, 60);
+            Check(0,
+                  !run.jumps.empty() && run.jumps.size() <= 2 && run.jumps[0].decision.takeOff == TakeOff::Jump &&
+                      GoalYards(jw) <= 5.05f,
+                  "jump-crate: onto it or over it");
+        });
+    for (bool const wide : {false, true})
+        JumpCase(
+            "jump-detour",
+            [wide]
+            {
+                JumpWorld jw = JumpGoal(12.0f);
+                float const half = wide ? 2.2f : 1.2f;
+                jw.world.slabs.push_back(Box(2.8f, 4.0f, -half, half, 1.3f, BOTH));
+                return jw;
+            },
+            [wide](JumpWorld& jw)
+            {
+                JumpRun const run = PlayJumps(jw, 1);
+                Decision const& d = run.steps[0].decision;
+                Check(69, run.arcs > 0 && d.move == (wide ? Move::Jump : Move::Go),
+                      "jump-detour: a way 30 degrees beside the line wins, one of 45 loses");
+            });
+}
+
+void CaseJumpPit()
+{
+    JumpCase(
+        "jump-pit",
+        []
+        {
+            JumpWorld jw = JumpGoal(30.0f);
+            jw.world.slabs.push_back(Trench(10.0f, 9.0f, -3.0f, APART));
+            return jw;
+        },
+        [](JumpWorld& jw)
+        {
+            JumpRun const run = PlayJumps(jw, 60);
+            Check(70, run.jumps.empty() && run.arcs > 0, "jump-pit: no jump into a pit");
+            Check(8, run.steps.back().report.state == State::NoProgress, "jump-pit: no progress is said");
+        });
+    // The damage: {the drop, the health, the share an entry states, whether it is taken}
+    struct Fall
+    {
+        float drop;
+        float health;
+        float stated;
+        bool taken;
+    };
+    for (Fall const fall :
+         {Fall{25.0f, 1.0f, -1.0f, false}, Fall{15.0f, 0.05f, -1.0f, false}, Fall{15.0f, 1.0f, -1.0f, true},
+          Fall{25.0f, 1.0f, 0.4f, true}, Fall{20.0f, 1.0f, 0.0f, false}, Fall{10.0f, 1.0f, 0.0f, true}})
+        JumpCase(
+            "jump-damage",
+            [fall]
+            {
+                JumpWorld jw = JumpGoal(40.0f);
+                jw.world.slabs.push_back(Trench(4.0f, FAR, -fall.drop, BOTH));
+                jw.health = fall.health;
+                jw.script.walk[0].fall = fall.stated;
+                return jw;
+            },
+            [fall](JumpWorld& jw)
+            {
+                JumpRun const run = PlayJumps(jw, 40);
+                Check(70, run.arcs > 0 && !run.jumps.empty() == fall.taken, "jump-damage: within the limit alone");
+            });
+    // A slow fall of more than the horizon
+    JumpCase(
+        "jump-late",
+        []
+        {
+            JumpWorld jw = JumpGoal(60.0f);
+            jw.world.slabs.push_back(Trench(4.0f, FAR, -25.0f, BOTH));
+            jw.fallSpeedMax = 7.0f;
+            return jw;
+        },
+        [](JumpWorld& jw)
+        {
+            JumpRun const run = PlayJumps(jw, 40);
+            Check(70, run.jumps.empty() && run.arcs > 0, "jump-late: no jump that lands after the horizon");
+        });
+    // Which floor a landing must lead to: a keep-out alone asks for the main one
+    for (std::uint8_t const floor : {GOAL_FLOOR, MAIN_FLOOR})
+        JumpCase(
+            "jump-floor",
+            [floor]
+            {
+                JumpWorld jw;
+                jw.world.bot.speed = 7.0f;
+                Corridor(jw, 2.0f);
+                jw.world.slabs.push_back(Trench(2.5f, FAR, -5.0f, floor));
+                jw.script.walk.push_back(PointEntry({-4.0f, 0.0f}, Kind::FartherThan, 10.0f, Rank::FightDanger));
+                return jw;
+            },
+            [floor](JumpWorld& jw)
+            {
+                JumpRun const run = PlayJumps(jw, 20);
+                Check(70, run.arcs > 0 && !run.jumps.empty() == (floor == MAIN_FLOOR),
+                      "jump-floor: a keep-out asks for the main floor");
+            });
+}
+
+// No hopping: a target between two edges, fires on both sides, a ring of rocks
+void CaseJumpHops()
+{
+    JumpCase(
+        "jump-past",
+        []
+        {
+            JumpWorld jw = JumpGoal(6.0f);
+            jw.world.slabs.push_back(Trench(4.0f, 4.0f, -25.0f, BOTH));
+            jw.script.walk[0].range = 1.0f;
+            return jw;
+        },
+        [](JumpWorld& jw)
+        {
+            JumpRun const run = PlayJumps(jw, 60);
+            Check(71, run.jumps.empty() && run.arcs > 0, "jump-past: no jump to a place as far from it");
+        });
+    for (bool const deep : {true, false})
+        JumpCase(
+            "jump-fires",
+            [deep]
+            {
+                JumpWorld jw;
+                jw.world.bot.speed = 7.0f;
+                Corridor(jw, 1.5f);
+                jw.world.slabs.push_back(Trench(1.5f, 4.0f, -30.0f, APART));
+                // The jump lands at about 6.8
+                jw.script.walk.push_back(PointEntry({-6.0f, 0.0f}, Kind::FartherThan, 10.0f, Rank::FightDanger));
+                jw.script.walk.push_back(
+                    PointEntry({6.8f, deep ? 6.0f : 9.0f}, Kind::FartherThan, 10.0f, Rank::FightDanger));
+                return jw;
+            },
+            [deep](JumpWorld& jw)
+            {
+                JumpRun const run = PlayJumps(jw, 60);
+                Check(71, run.arcs > 0 && run.jumps.size() == (deep ? 0u : 1u),
+                      "jump-fires: a jump out of a fire into one as deep, or back");
+            });
+    // Three rocks a jump apart, their breaks at two ranks: it ends, and no place is come back to that is no better
+    currentCase = "jump-ring";
+    Generator rng(SEED);
+    long jumps = 0;
+    for (int i = 0; i < 400; ++i)
+    {
+        currentSeed = static_cast<std::uint32_t>(i);
+        JumpWorld jw;
+        World& world = jw.world;
+        world.bot.speed = 7.0f;
+        world.slabs.push_back(Box(-FAR, FAR, -FAR, FAR, -30.0f, APART));
+        float const turn = rng.Range(0.0f, TWO_PI);
+        std::array<Point, 3> rocks;
+        for (std::size_t k = 0; k < rocks.size(); ++k)
+        {
+            float const angle = turn + static_cast<float>(k) * TWO_PI / 3.0f;
+            float const away = rng.Range(3.3f, 3.9f);
+            rocks[k] = {std::cos(angle) * away, std::sin(angle) * away};
+            Slab rock = Box(-1.5f, 1.5f, -1.5f, 1.5f, 0.0f, BOTH);
+            rock.at = rocks[k];
+            rock.angle = rng.Range(0.0f, TWO_PI);
+            world.slabs.push_back(rock);
+        }
+        world.bot.x = rocks[0].x;
+        world.bot.y = rocks[0].y;
+        jw.script.walk.push_back(PointEntry({0.0f, 0.0f}, Kind::Within, 1.0f, Rank::FightReach));
+        jw.script.walk.push_back(
+            PointEntry({rng.Range(-25.0f, 25.0f), rng.Range(-25.0f, 25.0f)}, Kind::Within, 1.0f, Rank::FightPlace));
+        JumpRun const run = PlayJumps(jw, 100);
+        // No walk has its stretch on a rock: jumps alone. A place left is come back to only as the better one
+        auto const breaksAt = [&](Point at)
+        {
+            RankBreaks breaks{};
+            for (std::size_t r = 0; r < RANKS_MAX; ++r)
+                breaks[r] = StandingBreak(run.steps[0].prepared, at, r);
+            return breaks;
+        };
+        bool hops = false;
+        for (std::size_t k = 0; k < run.jumps.size(); ++k)
+            for (std::size_t m = 0; m <= k; ++m)
+            {
+                Point const lands{run.jumps[k].decision.endX, run.jumps[k].decision.endY};
+                hops = hops || (Length(Sub(lands, run.jumps[m].from)) < 0.5f &&
+                                !JumpBetter(breaksAt(lands), breaksAt(run.jumps[m].from)));
+            }
+        jumps += static_cast<long>(run.jumps.size());
+        Check(71, !hops && (run.jumps.empty() || run.jumps.back().step < 50),
+              "jump-ring: back at a place that is no better, or it never ends");
+    }
+    currentSeed = 0;
+    std::printf("jump-ring: %ld jumps in 400 rings of three rocks\n", jumps);
+    Check(0, jumps >= 40, "jump-ring: hardly a jump to judge");
+}
+
+// A sleeping creature of a lower floor, out of its height band from up here
+void SleepsBelow(JumpWorld& jw, Point at, float z, float reach)
+{
+    Body body = Enemy(50, at, reach);
+    body.unit.z = z;
+    jw.world.bodies.push_back(body);
+    jw.band = 5.0f;
+}
+
+void CaseJumpBelow()
+{
+    for (bool const near : {true, false})
+        JumpCase(
+            "jump-below",
+            [near]
+            {
+                JumpWorld jw = JumpGoal(40.0f);
+                jw.world.slabs.push_back(Trench(3.0f, FAR, -8.0f, BOTH));
+                SleepsBelow(jw, near ? Point{11.0f, 0.0f} : Point{11.0f, 30.0f}, -8.0f, 8.0f);
+                return jw;
+            },
+            [near](JumpWorld& jw)
+            {
+                JumpRun const run = PlayJumps(jw, near ? 1 : 10);
+                Check(69, run.arcs > 0 && run.jumps.size() == (near ? 0u : 1u),
+                      "jump-below: beside a creature it could not see from above");
+            });
+    // Across the circle of one that is in its band only on the way down; then with it far aside
+    for (bool const near : {true, false})
+        JumpCase(
+            "jump-fresh",
+            [near]
+            {
+                JumpWorld jw = JumpGoal(40.0f);
+                jw.world.slabs.push_back(Trench(1.0f, FAR, -14.0f, BOTH));
+                SleepsBelow(jw, {5.0f, near ? 1.5f : 30.0f}, -6.0f, 0.5f);
+                return jw;
+            },
+            [near](JumpWorld& jw)
+            {
+                JumpRun const run = PlayJumps(jw, 1);
+                Check(69, run.arcs > 0 && run.jumps.size() == (near ? 0u : 1u),
+                      "jump-fresh: the flight across a new creature's circle");
+            });
+    // Out of a flight's three the one that wakes nobody, not the first
+    JumpCase(
+        "jump-below-flight",
+        []
+        {
+            JumpWorld jw;
+            jw.world.bot.speed = 7.0f;
+            jw.world.slabs.push_back(Trench(0.8f, FAR, -8.0f, BOTH));
+            jw.script.walk.push_back(PointEntry({-20.0f, 0.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome));
+            SleepsBelow(jw, {7.2f, 0.0f}, -8.0f, 1.0f);
+            return jw;
+        },
+        [](JumpWorld& jw)
+        {
+            JumpRun const run = PlayJumps(jw, 1);
+            Decision const& d = run.steps[0].decision;
+            std::size_t const ahead = NearestDirection(jw.world.bot.facing);
+            Check(
+                0,
+                d.move == Move::Jump && run.arcsMost == 3 && d.candidate != ahead && !run.steps[0].report.enteredCount,
+                "jump-below-flight: the jump that wakes nobody");
+        });
+}
+
+// A bot on a rock over a pit, a chaser's home behind it
+JumpWorld JumpRock(Point home)
+{
+    JumpWorld jw;
+    jw.world.bot.speed = 7.0f;
+    jw.world.slabs.push_back(Box(-FAR, FAR, -FAR, FAR, -30.0f, APART));
+    jw.world.slabs.push_back(Box(-1.2f, 1.2f, -1.2f, 1.2f, 0.0f, BOTH));
+    jw.script.walk.push_back(PointEntry(home, Kind::AwayFrom, 0.0f, Rank::FlightHome));
+    return jw;
+}
+
+void CaseJumpFlight()
+{
+    for (Jumps const jumps : {Jumps::Any, Jumps::NoWay})
+        JumpCase(
+            "jump-last",
+            [jumps]
+            {
+                JumpWorld jw = JumpRock({-10.0f, 0.0f});
+                jw.jumps = jumps;
+                jw.world.slabs.push_back(Box(4.5f, 30.0f, -0.6f, 0.6f, 0.0f, BOTH));
+                return jw;
+            },
+            [](JumpWorld& jw)
+            {
+                std::size_t const ahead = NearestDirection(jw.world.bot.facing);
+                JumpRun const run = PlayJumps(jw, 1);
+                Output const& out = run.steps[0];
+                Check(13,
+                      out.arcs == DIRECTIONS && out.decision.move == Move::Jump && out.decision.candidate == ahead &&
+                          out.report.state != State::NoWay,
+                      "jump-last: every direction asked, and the one jump taken");
+            });
+    JumpCase(
+        "jump-last-pit", [] { return JumpRock({-10.0f, 0.0f}); },
+        [](JumpWorld& jw)
+        {
+            JumpRun const run = PlayJumps(jw, 1);
+            Check(13,
+                  run.steps[0].arcs == DIRECTIONS && run.steps[0].decision.move == Move::None &&
+                      run.steps[0].report.state == State::NoWay,
+                  "jump-last-pit: no way, once every direction was asked");
+        });
+    // The home beyond the second rock: there against the filter once, back with it, then no way
+    JumpCase(
+        "jump-leap",
+        []
+        {
+            JumpWorld jw = JumpRock({25.0f, 0.0f});
+            jw.world.slabs.push_back(Box(4.8f, 7.2f, -1.2f, 1.2f, 0.0f, BOTH));
+            return jw;
+        },
+        [](JumpWorld& jw)
+        {
+            JumpRun const run = PlayJumps(jw, 30);
+            Check(71, run.jumps.size() == 2 && run.steps.back().report.state == State::NoWay,
+                  "jump-leap: one jump against the filter a flight");
+        });
+    JumpCase(
+        "jump-filter",
+        []
+        {
+            JumpWorld jw;
+            jw.world.bot.speed = 7.0f;
+            jw.world.slabs.push_back(Trench(0.8f, FAR, -5.0f, BOTH));
+            jw.script.walk.push_back(PointEntry({-20.0f, 0.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome));
+            return jw;
+        },
+        [](JumpWorld& jw)
+        {
+            JumpRun const run = PlayJumps(jw, 1);
+            Decision const& d = run.steps[0].decision;
+            Check(17, d.move == Move::Jump && GainsOn(run.steps[0].prepared, d.candidate),
+                  "jump-filter: the jump that leads away, not the walk that does not");
+        });
+    // Nor one back towards the home: that side is cut, the other has no answer, and a walk is open
+    JumpCase(
+        "jump-filter",
+        []
+        {
+            JumpWorld jw;
+            jw.world.bot.speed = 7.0f;
+            jw.world.bot.facing = TWO_PI / 2.0f;
+            jw.world.unknownOn = true;
+            jw.world.unknownFrom = -1.65f;
+            jw.world.unknownWidth = 3.3f;
+            jw.world.slabs.push_back(Box(-FAR, -1.5f, -1.0f, 1.0f, -5.0f, BOTH));
+            jw.script.walk.push_back(PointEntry({-20.0f, 0.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome));
+            return jw;
+        },
+        [](JumpWorld& jw)
+        {
+            JumpRun const run = PlayJumps(jw, 1);
+            Check(17, run.steps[0].decision.move == Move::Go && run.steps[0].refused > 0 && !run.arcs,
+                  "jump-filter: no jump towards the home beside an open walk");
+        });
+    // What the flight goes into in its second interval is named
+    JumpCase(
+        "jump-pull",
+        []
+        {
+            JumpWorld jw = JumpRock({-10.0f, 0.0f});
+            jw.world.slabs.push_back(Box(4.5f, 30.0f, -0.6f, 0.6f, 0.0f, BOTH));
+            jw.world.bodies.push_back(Fresh(50, {9.0f, 0.0f}, 4.0f, false));
+            return jw;
+        },
+        [](JumpWorld& jw)
+        {
+            JumpRun const run = PlayJumps(jw, 1);
+            Report const& report = run.steps[0].report;
+            Check(9, run.steps[0].decision.move == Move::Jump && report.enteredCount == 1 && report.entered[0].id == 50,
+                  "jump-pull: a creature entered later in the flight is named");
+        });
+}
+
+// Where no arc is asked: under a kept heading, on a way, where jumps are not offered
+void CaseJumpUnasked()
+{
+    for (bool const keeps : {true, false})
+        JumpCase(
+            "jump-heading",
+            []
+            {
+                JumpWorld jw = JumpGoal(30.0f);
+                jw.world.bodies[0].unit.y = -2.6f;
+                jw.world.slabs.push_back(Box(2.2f, 6.2f, -FAR, 1.2f, -30.0f, APART));
+                return jw;
+            },
+            [keeps](JumpWorld& jw)
+            {
+                // 30 degrees beside the way to the target, on the side that is open
+                Unit const& goal = jw.world.bodies[0].unit;
+                std::size_t heading = (NearestDirection(std::atan2(goal.y, goal.x) + TWO_PI) + 2) % DIRECTIONS;
+                if (!Walkable(jw.world, {}, heading, jw.world.bot.speed * COMMIT_LOOK_SECONDS))
+                    heading = (heading + DIRECTIONS - 4) % DIRECTIONS;
+                playCommitMs = keeps ? COMMIT_PLAY_MS : 0;
+                JumpRun run;
+                Replace(run.list, SOURCE_WALK, jw.script.walk.data(), jw.script.walk.size(), run.now, RENEW_LAPSE_MS);
+                run.memory.started = true;
+                run.memory.headedAtMs = run.now - 100;
+                run.memory.lastDirection = static_cast<std::uint8_t>(heading);
+                Output const out = JumpDecide(jw, run);
+                playCommitMs = 0;
+                Check(65, keeps ? out.committed && !out.arcs : out.arcs > 0,
+                      "jump-heading: no arc while a heading is kept");
+            });
+    for (int kind = 0; kind < 3; ++kind)
+        JumpCase(
+            kind == 0 ? "jump-way" : "jump-place",
+            [kind]
+            {
+                JumpWorld jw = JumpGoal(30.0f);
+                jw.world.slabs.push_back(Trench(10.0f, 4.0f, -30.0f, APART));
+                if (kind == 0)
+                {
+                    jw.script.walk.push_back(PointEntry({30.0f, 0.0f}, Kind::Within, WAY_AIM_YARDS, Rank::Walk));
+                    jw.script.walk.back().way = true;
+                }
+                else
+                    jw.jumps = kind == 1 ? Jumps::NoWay : Jumps::Never;
+                return jw;
+            },
+            [](JumpWorld& jw)
+            {
+                JumpRun const run = PlayJumps(jw, 40);
+                Check(68, run.jumps.empty() && !run.arcs, "no arc on a way, or where no jump is offered");
+            });
+}
+
+// A wobble or a quick turn is counted between two jumps, never across one
+void CaseJumpHistory()
+{
+    currentCase = "jump-history";
+    Decision jump;
+    jump.move = Move::Jump;
+    jump.candidate = 3;
+    std::uint8_t const value = MoveOf(jump);
+    Check(4, !Wobbles(2, value, 2, {}, {}) && !Wobbles(value, 5, value, {}, {}),
+          "jump-history: a jump is no move of a wobble");
+    for (bool const jumps : {false, true})
+    {
+        QuickTurns quick;
+        quick.Add(2, 1000);
+        quick.Add(9, 1200);
+        if (jumps)
+            quick.Add(value, 1400);
+        quick.Add(2, 1600);
+        Check(4, quick.count == (jumps ? 0u : 1u), "jump-history: a quick turn counted across a jump");
+    }
+}
+
+void JumpCases()
+{
+    currentSeed = 0;
+    CaseJumpGap();
+    CaseJumpCrate();
+    CaseJumpPit();
+    CaseJumpHops();
+    CaseJumpBelow();
+    CaseJumpFlight();
+    CaseJumpUnasked();
+    CaseJumpHistory();
+}
+
 struct MutantRow
 {
     Mutant mutant;
@@ -5023,6 +5998,12 @@ int main(int argc, char** argv)
 {
     if (argc == 4 && std::strncmp(argv[1], "corridor", 8) == 0)
         return Corridors(argv);
+    if (argc == 2 && std::strcmp(argv[1], "jumps") == 0)
+    {
+        JumpCases();
+        std::printf("jump cases: %ld passed, %ld failed\n", tally.passed, tally.failed);
+        return tally.failed ? 1 : 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "timing") == 0)
     {
         Timing();
@@ -5040,7 +6021,9 @@ int main(int argc, char** argv)
         traceSeed = static_cast<std::uint32_t>(std::strtoul(argv[2] + (flee || way ? 1 : 0), nullptr, 10));
         traceCase = traceSeed ? nullptr : argv[2];
         tally.quiet = true;
-        if (traceCase)
+        if (traceCase && std::strncmp(traceCase, "jump-", 5) == 0)
+            JumpCases();
+        else if (traceCase)
             HandMade();
         else
         {
@@ -5081,6 +6064,7 @@ int main(int argc, char** argv)
           "recover: the stay below the default keep-out and the flight's rows, above the walk; it wakes nothing "
           "(AS.30, INTERFACE.md §19.5)");
     fingerprinting = true;
+    fingerprintingRest = true;
     HandMade();
     TestRefusedRows();
     std::printf("hand-made cases: %ld passed, %ld failed\n", tally.passed, tally.failed);
@@ -5097,6 +6081,20 @@ int main(int argc, char** argv)
     currentCase = "fingerprint";
     Check(19, fingerprint == NON_FLEEING_FINGERPRINT, "a bot that does not flee got other decisions than before AS27a");
     SearchFlee(FLEE_WORLDS, true);
+    fingerprintingRest = false;
+    std::printf("fleeing decisions: fingerprint %016llx, before the jumps %016llx\n",
+                static_cast<unsigned long long>(fleeingFingerprint),
+                static_cast<unsigned long long>(FLEEING_FINGERPRINT));
+    std::printf("decisions with a way or a kept heading: fingerprint %016llx, before the jumps %016llx\n",
+                static_cast<unsigned long long>(headingFingerprint),
+                static_cast<unsigned long long>(HEADING_FINGERPRINT));
+    std::printf("old worlds with jumps on offer: %ld directions asked, none landed\n", arcsOffered);
+    Check(0, arcsOffered > 0, "no arc was asked in the old worlds");
+    currentCase = "fingerprint";
+    Check(19, fleeingFingerprint == FLEEING_FINGERPRINT, "a fleeing bot got other decisions than before the jumps");
+    Check(19, headingFingerprint == HEADING_FINGERPRINT,
+          "a bot with a way or a kept heading got other decisions than before the jumps");
+    JumpCases();
     if constexpr (CANDIDATES_MAX != DIRECTIONS)  // steering-room-selftest.cpp: the rest asks nothing of the room
     {
         std::printf("counterexamples: %d\n", counterexamples);
