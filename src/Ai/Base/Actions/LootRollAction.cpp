@@ -188,6 +188,12 @@ bool LootRollAction::Execute(Event /*event*/)
         else if (vote == GREED && !sPlayerbotAIConfig.LootGreedRollLevel)
             vote = PASS;
 
+        // A winner that cannot store the item (no room, a unique one held) leaves it on the corpse for good: pass
+        ItemPosCountVec dest;
+        if ((vote == NEED || vote == GREED) &&
+            bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, 1) != EQUIP_ERR_OK)
+            vote = PASS;
+
         // A refused Need becomes Greed. A refused Disenchant follows LootGreedRollLevel.
         if (!roll.IsVoteAllowed(bot->GetGUID(), vote))
             vote = (vote == NEED || sPlayerbotAIConfig.LootGreedRollLevel) ? GREED : PASS;
