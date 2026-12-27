@@ -330,6 +330,11 @@ struct Hub
     bool Has(ServiceKind kind) const { return Count(kind) > 0; }
 };
 
+inline bool HubHolds(Hub const& hub, std::uint32_t mapId, float x, float y)
+{
+    return hub.mapId == mapId && std::hypot(hub.x - x, hub.y - y) <= hub.radius;
+}
+
 struct IndexStats
 {
     std::uint32_t spawns{0};
@@ -350,6 +355,7 @@ constexpr std::uint32_t NO_HUB = 0xFFFFFFFFu;
 constexpr float SERVICE_CELL_YARDS = 200.0f;  // nearest-service grid, as TravelGraph's nearest nodes
 constexpr float HUB_CELL_YARDS = 100.0f;      // hub clustering: occupied cells joined with their 8 neighbours
 constexpr std::uint32_t HUB_MIN_SPAWNS = 4;   // fewer spawns make no hub
+constexpr std::size_t HUB_AT_CANDIDATES = 3;  // the nearest hub centres HubAt asks
 constexpr std::int32_t CELL_OFFSET = 1 << 15;
 constexpr std::size_t NODE_BYTES = 64;    // a hash node's overhead, for the memory estimate
 constexpr float HUB_WIDE_YARDS = 300.0f;  // a hub wider than this may hold more than one place (review note WT12b b)
@@ -659,6 +665,16 @@ public:
     {
         std::vector<Nearby> const one = NearestHubs(mapId, x, y, z, 1, maxYards);
         return one.empty() ? std::nullopt : std::optional<Nearby>(one.front());
+    }
+
+    // NQ1: the town a point lies in: of the nearest hub centres, the first whose circle holds it; NO_HUB outside every
+    // one
+    std::uint32_t HubAt(std::uint32_t mapId, float x, float y, float z) const
+    {
+        for (Nearby const& found : NearestHubs(mapId, x, y, z, HUB_AT_CANDIDATES))
+            if (HubHolds(hubs[found.index], mapId, x, y))
+                return found.index;
+        return NO_HUB;
     }
 
     std::vector<std::uint32_t> HubsInZone(std::uint32_t zoneId) const

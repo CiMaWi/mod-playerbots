@@ -455,11 +455,6 @@ constexpr std::size_t VENDORS_SEEN = 8;      // the nearest vendors the live Sit
 constexpr std::size_t BAG_VENDORS_SEEN = 4;  // the nearest bag vendors, each with its largest bag
 
 static_assert(REP_HOSTILE == Upkeep::HUB_HOSTILE_RANK, "the hub's hostile rank is the core's REP_HOSTILE");
-
-bool HubHolds(Hub const& hub, uint32 mapId, float x, float y)
-{
-    return hub.mapId == mapId && std::hypot(hub.x - x, hub.y - y) <= hub.radius;
-}
 }  // namespace
 
 // NR3: a hub is safe for the bot (Upkeep::HubSafe): its home's town; else not the other side's, a flight master or an
@@ -487,19 +482,7 @@ bool HubSafeFor(Player* bot, PlannerIndexes const& indexes, Hub const& hub)
     return Upkeep::HubSafe(home, otherSide, flightOrInn, hostile);
 }
 
-namespace
-{
-// NQ1: the town a point lies in: of the nearest hub centres, the first whose circle holds it; NO_HUB outside every one
-constexpr std::size_t HUB_AT_CANDIDATES = 3;
-}  // namespace
-
-uint32 HubAt(PlannerIndexes const& indexes, Place const& at)
-{
-    for (Nearby const& found : indexes.NearestHubs(at.map, at.x, at.y, at.z, HUB_AT_CANDIDATES))
-        if (HubHolds(indexes.hubs[found.index], at.map, at.x, at.y))
-            return found.index;
-    return NO_HUB;
-}
+uint32 HubAt(PlannerIndexes const& indexes, Place const& at) { return indexes.HubAt(at.map, at.x, at.y, at.z); }
 
 namespace
 {
