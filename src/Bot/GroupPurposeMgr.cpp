@@ -1757,6 +1757,9 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
     for (uint32 const asker : neverIn)
     {
         Purpose const* purpose = _book.ByAsker(asker);
+        // an end earlier in this loop may have dropped it
+        if (!purpose)
+            continue;
         DungeonCatalog::Entry const* entry = catalogue->Find(purpose->target);
         if (entry && GoOnWithoutLate(*purpose, *entry))
             continue;
