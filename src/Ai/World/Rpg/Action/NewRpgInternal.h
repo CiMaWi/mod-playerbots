@@ -47,6 +47,8 @@ namespace Planner::QuestFields
 struct Need;  // QuestFields.h
 }
 
+class PathGenerator;
+
 // The RPG action layer's shared helpers: each is defined in one file of the layer and called from another (design
 // rpg-action-layer §5.2). Private to src/Ai/World/Rpg/: a file that calls one has `using namespace NewRpgInternal;`
 namespace NewRpgInternal
@@ -258,6 +260,8 @@ struct RegionEnd
 RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::Target const& target,
                     std::vector<std::array<float, 3>> const& occupants, float draw,
                     std::vector<PathRegion::Point> const& points = {}, float bound = 0.0f);
+// Which of a way's points as the walk reads them lie under water (TravelWalk::WayDives)
+std::vector<uint8> WayDivesOf(PathGenerator const& path, uint32 lakeEnd);
 // One engine path call as the probe and an approach's judge read it (NewRpgTravelWalk.cpp; pathing PA4, PA5, PA115b):
 // the result, the path's type, its points (forceDest off) and why it fell short; for a bot one corner search
 // costLimit: the search's cost bound (PathGenerator::SetPathCostLimit), 0 none

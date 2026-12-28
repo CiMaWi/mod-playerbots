@@ -123,6 +123,18 @@ void StillOrderRow(Player* bot, PlayerbotAI const* botAI, HeldTrip const& travel
 // One path call as the probe and an approach's judge read it (pathing PA4, PA5, PA115b): the call's result, the path's
 // type, its points (forceDest off, as the follower's order asks it) and why it fell short (SearchWhy). For a bot on a
 // map with mesh tables it is the corner search: one search, a way of any length or no way and why
+std::vector<uint8> NewRpgInternal::WayDivesOf(PathGenerator const& path, uint32 lakeEnd)
+{
+    auto const dived = [&path](uint32 point)
+    {
+        for (Acore::PathStretches::Stretch const& stretch : path.GetStretches())
+            if (stretch.kind == Acore::PathStretches::StretchKind::Dive && stretch.from <= point && point <= stretch.to)
+                return true;
+        return false;
+    };
+    return TravelWalk::WayDives(path.GetPath(), lakeEnd, dived);
+}
+
 TravelWalk::StepAnswer NewRpgInternal::AskTravelPath(Player* bot, TravelWalk::ProbePoint const& start,
                                                      TravelWalk::ProbePoint const& end, float costLimit)
 {
@@ -136,6 +148,7 @@ TravelWalk::StepAnswer NewRpgInternal::AskTravelPath(Player* bot, TravelWalk::Pr
     uint32 const lakeEnd = Acore::PathStretches::LakeEnd(path.GetStretches());
     answer.lake = lakeEnd != 0;
     answer.points = TravelWalk::WayPoints(path.GetPath(), lakeEnd);
+    answer.dives = WayDivesOf(path, lakeEnd);
     answer.why = TravelWalk::SearchWhy(answer.type, path.GetSearchStatus());
     return answer;
 }

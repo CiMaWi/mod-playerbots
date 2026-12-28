@@ -22,6 +22,8 @@
 #include "RpgNavMeshSnap.h"
 #include "StringFormat.h"
 #include "VMapMgr2.h"
+#include "WaterBoxes.h"
+#include "WaterStandRules.h"
 #include "WorldModel.h"
 
 namespace
@@ -162,6 +164,32 @@ Floor Build(Map* map, uint32 phaseMask, StandRules::Target const& target, Body c
                                           &floor.blind);
     if (body.fire && floor.seen.empty())
         HasRoom(map, target, floor);
+    return floor;
+}
+
+std::optional<Floor> BuildWater(Map* map, uint32 phaseMask, StandRules::Target const& target, Body const& body,
+                                StandRules::Ring const& ring, float eye)
+{
+    PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "sight_floor") : nullptr);
+    Acore::WaterBoxes::Water const* const water = map ? map->GetMapCollisionData().GetWater() : nullptr;
+    if (!water)
+        return std::nullopt;
+    auto const open = [&](std::array<float, 3> const& place)
+    { return water->BoxAt({place[0], place[1], place[2]}) != Acore::WaterBoxes::NONE; };
+    std::vector<PathRegion::Point> places;
+    for (std::array<float, 3> const& at : StandRules::WaterPoints(target, ring, open))
+    {
+        PathRegion::Point point;
+        point.at = G3D::Vector3(at[0], at[1], at[2]);
+        places.push_back(point);
+    }
+    auto const sees = [&](std::array<float, 3> const& place) { return Sees(map, phaseMask, target, body, eye, place); };
+    Floor floor;
+    floor.water = true;
+    floor.seen = StandRules::SightedFloor(places, static_cast<PathRegion::Point const*>(nullptr), target, ring, PlaceOf,
+                                          sees, floor.asked, &floor.blind);
+    if (!floor.asked)
+        return std::nullopt;
     return floor;
 }
 

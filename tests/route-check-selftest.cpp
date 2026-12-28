@@ -358,6 +358,19 @@ int main()
     WalkAnswer high = answer(PATH_NORMAL, start, end);
     LiftToWater(high, [&](Vec const&) { return end.z - 5.0f; });
     check(high.last.z == end.z && high.beforeLast.z == end.z, "the water level never pulls a point down");
+    // Water-movement WM8a: a dive's points keep their height, the points on the water are lifted as before
+    WalkAnswer dive = answer(PATH_NORMAL, start, {end.x, end.y, surface - 30.0f});
+    dive.points = {{0.0f, 0.0f, surface - 2.0f}, {4.0f, 0.0f, surface - 20.0f}, dive.last};
+    dive.pointCount = 3;
+    dive.beforeLast = dive.points[1];
+    WalkAnswer lifted = dive;
+    dive.dives = {{1, 2}};
+    LiftToWater(dive, water);
+    LiftToWater(lifted, water);
+    check(dive.last.z == surface - 30.0f && dive.beforeLast.z == surface - 20.0f &&
+              dive.points[1].z == surface - 20.0f && dive.points[0].z == surface,
+          "the water level leaves a dive's points under water");
+    check(lifted.last.z == surface && lifted.points[1].z == surface, "mutant killed: a point of a dive lifted");
     // The walk model's words
     CheckOptions options;
     check(options.Name() == "v21-follow-40" && !options.SteepExcluded(), "default: steep cost 40");

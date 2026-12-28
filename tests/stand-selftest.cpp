@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "StandRules.h"
+#include "WaterStandRules.h"
 
 using namespace StandRules;
 
@@ -754,6 +755,35 @@ void SightFloor_(Counts& counts)
                  "sight: of the ring's floor only points within the core's reach are asked, seen or blind");
 }
 
+// Water-movement WM8a: a target under water is used from open water, taken from the boxes. Here the boxes are every
+// place west of x = 2, the rest is rock
+void WaterStand(Counts& counts)
+{
+    Target const target = ForCreature(0.0f, 0.0f, -20.0f, 0.0f, 1.5f, BOT_SIZE_YARDS, 10.0f);
+    Ring const ring = WholeRing(target);
+    auto const open = [](std::array<float, 3> const& place) { return place[0] < 2.0f; };
+    std::vector<std::array<float, 3>> const points = WaterPoints(target, ring, open);
+    bool wet = !points.empty();
+    for (std::array<float, 3> const& point : points)
+        wet = wet && open(point) && InRegion(target, ring, point);
+    counts.Check(wet, "water: every stand point lies in open water and in the region");
+    bool rock = false;
+    for (std::array<float, 3> const& point : WaterPoints(target, ring, [](auto const&) { return true; }))
+        rock = rock || !open(point);
+    counts.Check(rock, "mutant killed: a stand in rock (the boxes not asked)");
+    auto const placeOf = [](std::array<float, 3> const& point) { return point; };
+    std::array<float, 3> const bot{-30.0f, 0.0f, -18.0f};
+    std::size_t const nearest = NearestStand(points, bot, {}, placeOf);
+    bool least = nearest < points.size();
+    for (std::array<float, 3> const& point : points)
+        least = least && Distance(bot[0], bot[1], bot[2], points[nearest][0], points[nearest][1], points[nearest][2]) <=
+                             Distance(bot[0], bot[1], bot[2], point[0], point[1], point[2]) + 0.001f;
+    counts.Check(least, "water: the stand judged is the nearest to the bot");
+    std::size_t const apart = NearestStand(points, bot, {points[nearest]}, placeOf);
+    counts.Check(apart < points.size() && apart != nearest, "water: a place another bot holds is left to it");
+    counts.Check(NearestStand(points, bot, points, placeOf) == nearest, "water: with every place held, the nearest");
+}
+
 // PA.55, pathing PA207: the approach's rules under the sighted floor (the go-to selftest searches their invariant)
 struct LadderAnswer
 {
@@ -977,6 +1007,7 @@ int main(int argc, char** argv)
     Lift_(counts);
     SightFloor_(counts);
     Sighted_(counts);
+    WaterStand(counts);
     Replays(counts);
     std::cout << "stand: " << counts.passed << " passed, " << counts.failures << " failed\n";
     return counts.failures ? 1 : 0;

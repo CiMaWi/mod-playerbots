@@ -130,23 +130,38 @@ struct WalkAnswer
     std::uint32_t pointCount{0};  // the path's points
     std::vector<Vec> points;      // the path's points; only needed when the walk keeps a trace
     std::uint32_t areas{0};       // AREA_* bits of the polygons under the path (set only under `areas=all`)
+    // The path's pieces under water, first and last point of each (water-movement WM8a)
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> dives;
 };
 
 // Over water (G35, G53): the engine sets the points of a path owner that is no unit on the ground under them, the
 // bed; a swimming unit keeps them at the water level (WorldObject::UpdateAllowedPositionZ). The probe's answer is
 // lifted so: the points the walk reads (where it lands, the end its gain is measured at; the length's last step with
 // them) and the kept trace. The inner points stay where the engine set them: nothing reads their
-// height. level(point): the water level over a point under water, else no higher than the point; never pulls down
+// height. A dive's points are under water by intent and keep their heights (water-movement WM8a).
+// level(point): the water level over a point under water, else no higher than the point; never pulls down
 template <class LevelFn>
 void LiftToWater(WalkAnswer& answer, LevelFn&& level)
 {
     auto const lift = [&level](Vec& point) { point.z = std::max(point.z, level(point)); };
     float const lastStep = answer.pointCount >= 2 ? Dist3D(answer.beforeLast, answer.last) : 0.0f;
-    lift(answer.beforeLast);
-    lift(answer.last);
-    lift(answer.actualEnd);
-    for (Vec& point : answer.points)
-        lift(point);
+    auto const dived = [&answer](std::uint32_t point)
+    {
+        for (auto const& [from, to] : answer.dives)
+            if (from <= point && point <= to)
+                return true;
+        return false;
+    };
+    if (answer.pointCount < 2 || !dived(answer.pointCount - 2))
+        lift(answer.beforeLast);
+    if (!answer.pointCount || !dived(answer.pointCount - 1))
+    {
+        lift(answer.last);
+        lift(answer.actualEnd);
+    }
+    for (std::uint32_t i = 0; i < answer.points.size(); ++i)
+        if (!dived(i))
+            lift(answer.points[i]);
     if (answer.pointCount >= 2)
         answer.length += Dist3D(answer.beforeLast, answer.last) - lastStep;
 }

@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -424,7 +425,8 @@ inline ProbeWhy SearchWhy(std::uint32_t type, std::uint32_t status)
 struct StepAnswer : ProbeAnswer
 {
     ProbeWhy why{ProbeWhy::None};
-    bool lake{false};  // the start lies in a liquid that hurts: points[1] is the shore (WayPoints)
+    bool lake{false};                 // the start lies in a liquid that hurts: points[1] is the shore (WayPoints)
+    std::vector<std::uint8_t> dives;  // WayDives of the points; empty for a way that was not asked for them
 };
 
 // The points of the engine's way as the executors order them. lakeEnd: the index of the point where the way leaves
@@ -439,6 +441,19 @@ std::vector<ProbePoint> WayPoints(Path const& path, std::uint32_t lakeEnd)
         if (i == 0 || i >= lakeEnd)
             points.push_back({path[i].x, path[i].y, path[i].z});
     return points;
+}
+
+// Which of WayPoints' points belong to a piece under water, one each. dived(i): the point i of the path does (a Dive
+// stretch, its ends too)
+template <class Path, class DiveFn>
+std::vector<std::uint8_t> WayDives(Path const& path, std::uint32_t lakeEnd, DiveFn&& dived)
+{
+    std::vector<std::uint8_t> dives;
+    dives.reserve(path.size());
+    for (std::uint32_t i = 0; i < path.size(); ++i)
+        if (i == 0 || i >= lakeEnd)
+            dives.push_back(dived(i));
+    return dives;
 }
 
 inline ProbeWhy AnswerWhy(ProbeAnswer const&) { return ProbeWhy::None; }
@@ -573,22 +588,27 @@ constexpr float CUT_MARGIN_YARDS = 1.0f;
 // is asked every few seconds and a local piece of 20 yd is walked between two asks: an order to the place itself
 // took the bot onto the banker, the mailbox or the flight master before the holder could ask its stand point. So the
 // move ends at the reach and the holder's own approach takes the last yards. The path's end when no point comes that
-// close; the path's start for fewer than two points
+// close; the path's start for fewer than two points. Under water a place near in a straight line may lie behind rock:
+// a way that first comes within the reach there is walked to its end. dives: WayDives of the points, or empty
 template <class Points>
-ProbePoint ReachCut(Points const& points, ProbePoint const& place, float reach)
+ProbePoint ReachCut(Points const& points, ProbePoint const& place, float reach,
+                    std::span<std::uint8_t const> dives = {})
 {
     if (points.empty())
         return place;
     float const cut = reach > 2.0f * CUT_MARGIN_YARDS ? reach - CUT_MARGIN_YARDS : reach * 0.5f;
     ProbePoint const first{points[0].x, points[0].y, points[0].z};
+    ProbePoint const end{points[points.size() - 1].x, points[points.size() - 1].y, points[points.size() - 1].z};
     if (Distance(first, place) <= cut)
-        return first;
+        return !dives.empty() && dives[0] ? end : first;
     for (std::size_t i = 1; i < points.size(); ++i)
     {
         ProbePoint const a{points[i - 1].x, points[i - 1].y, points[i - 1].z};
         ProbePoint const b{points[i].x, points[i].y, points[i].z};
         if (Distance(b, place) > cut)
             continue;
+        if (i < dives.size() && dives[i - 1] && dives[i])
+            return end;
         // a lies outside the cut, b within: the segment's crossing of the sphere around the place
         float const dx = b.x - a.x;
         float const dy = b.y - a.y;
@@ -604,8 +624,7 @@ ProbePoint ReachCut(Points const& points, ProbePoint const& place, float reach)
         t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
         return {a.x + t * dx, a.y + t * dy, a.z + t * dz};
     }
-    ProbePoint const& last = points.back();
-    return {last.x, last.y, last.z};
+    return end;
 }
 
 // The probe's word (the refusal's log line)

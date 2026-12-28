@@ -423,6 +423,9 @@ WalkAnswer Ask(Searcher const& searcher, Vec const& at, Vec const& target, bool 
     answer.actualEnd = {actual.x, actual.y, actual.z};
     if (job.options.areasAll)
         answer.areas = AreasUnder(probe->GetMap(), points, searcher.query);
+    for (Acore::PathStretches::Stretch const& stretch : path.GetStretches())
+        if (stretch.kind == Acore::PathStretches::StretchKind::Dive)
+            answer.dives.emplace_back(stretch.from, stretch.to);
     // The water level (G35, G53), as a swimming unit's UpdateAllowedPositionZ finds it
     LiftToWater(answer,
                 [probe](Vec const& point)
