@@ -224,6 +224,10 @@ void ReachTargetAction::TraceBranch(Unit* target, bool done)
                 branch = "moveto";
                 alternatives.Add({"here", 0.0f});
                 break;
+            case Refusal::DiveBlocked:
+                branch = "moveto";
+                alternatives.Add({"dive_blocked", 0.0f});
+                break;
             case Refusal::None:
                 branch = "none";
                 break;
@@ -306,6 +310,7 @@ bool ReachHoldTargetAction::Execute(Event event)
         case Refusal::Passenger:
         case Refusal::NoHeight:
         case Refusal::Here:
+        case Refusal::DiveBlocked:
             Awareness::HoldFoundNoWay(botAI);
             break;
         default:  // a passing one: the bot cannot move now, or its last move still runs

@@ -208,6 +208,7 @@ public:
     explicit OrderedMoveAction(PlayerbotAI* botAI) : MovementAction(botAI, "route move") {}
 
     bool Go(TravelRoute::Point const& to) { return MoveTo(to.mapId, to.x, to.y, to.z); }
+    bool DiveBlocked() const { return refusal == Refusal::DiveBlocked; }
 };
 }  // namespace
 
@@ -379,10 +380,14 @@ public:
         {
             constexpr uint32 LONGEST_ORDER_MS = 10 * IN_MILLISECONDS;
             uint32 const before = getMSTime();
-            bool const given = OrderedMoveAction(botAI).Go(*dest);
+            OrderedMoveAction action(botAI);
+            bool const given = action.Go(*dest);
             NearMoveRules::Asked const& asked = BotMotion::StoreOf(*botAI).nearAsked;
             bool const now = asked.goal && asked.atMs - before < LONGEST_ORDER_MS;
-            handler->PSendSysMessage("ROUTE move: {} {}, near move {}", who, given ? "given" : "not given",
+            handler->PSendSysMessage("ROUTE move: {} {}, near move {}", who,
+                                     given                  ? "given"
+                                     : action.DiveBlocked() ? "not given (dive_blocked)"
+                                                            : "not given",
                                      !now          ? "not asked"
                                      : asked.order ? "jumps"
                                                    : "stays on the way");

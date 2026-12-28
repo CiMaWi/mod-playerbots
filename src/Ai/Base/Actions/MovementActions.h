@@ -79,9 +79,12 @@ protected:
         Waiting,     // MoveTo: the last move of this priority or above still runs
         Passenger,   // MoveTo: a vehicle seat that does not steer
         NoHeight,    // MoveTo: no ground at the point has a way (lastSearch)
-        Here         // MoveTo: the bot stands at the point
+        Here,        // MoveTo: the bot stands at the point
+        DiveBlocked  // MoveTo: the bot or the point is under water, with no clear line and no way over the water
     };
     Refusal refusal = Refusal::None;
+    // The last MoveTo found no way to its point, on the ground or through water
+    bool FoundNoWay() const { return refusal == Refusal::NoHeight || refusal == Refusal::DiveBlocked; }
     std::size_t refusalDetail = 0;
     uint32 refusalPathType = 0;  // NoLos: the path's type
     float refusalYards = 0.0f;   // NoLos: the path's last point to the target (yd)

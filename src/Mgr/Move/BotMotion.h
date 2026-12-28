@@ -8,6 +8,7 @@
 #define _PLAYERBOT_BOTMOTION_H
 
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 #include "BotMotionRules.h"
@@ -31,6 +32,9 @@ struct Store
     std::uint64_t mover = 0;
     // The last question for a near move
     NearMoveRules::Asked nearAsked;
+    // The point of the last order refused under water that has its row, and when: an order is given again every tick
+    std::optional<NearMoveRules::Place> diveRefused;
+    std::uint32_t diveRefusedMs = 0;
     // Where the order was given: a place of another map is never reached here
     std::uint32_t mapId = 0;
     std::uint32_t instanceId = 0;
