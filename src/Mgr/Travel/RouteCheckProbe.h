@@ -18,7 +18,8 @@
 // it walks. Fragment ends are not refused here: the bots' fragment rule (NavFragment) is file-local to NewRpgRoute.cpp,
 // so such a pair gets the search's own answer. The check's path owner is no bot: its search is every unit's corner
 // search, asked under the bots' polygons and by the bots' rules of the start and the end (PathGenerator::SetBotRules).
-// A start in lava, which a bot walks out of, stays refused: it is a fault of the pair.
+// A start in lava, which a bot walks out of, stays refused: it is a fault of the pair. An end under water is reached
+// through the water, within SwimYards.
 
 class WorldObject;
 class dtNavMeshQuery;
@@ -31,6 +32,11 @@ struct Filter
     std::uint16_t include{0};
     std::uint16_t exclude{0};
 };
+
+// The yards of one dive the check's walks may take, from a start under water and to an end there: what a bot swims down
+// with a full breath and no spell, item or talent for it. From a start too, though a bot could swim up twice as far:
+// one that comes by a link into the water has spent the first half
+float SwimYards();
 
 // Where the bots' walk is done: a label's last `@<yards>` (`a-W9@10`: a route's last waypoint, GOAL_YARDS; pathing
 // PA4c), else TravelLegs::WAYPOINT_YARDS (5 yd), as a waypoint on the way

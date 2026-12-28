@@ -358,19 +358,75 @@ int main()
     WalkAnswer high = answer(PATH_NORMAL, start, end);
     LiftToWater(high, [&](Vec const&) { return end.z - 5.0f; });
     check(high.last.z == end.z && high.beforeLast.z == end.z, "the water level never pulls a point down");
-    // Water-movement WM8a: a dive's points keep their height, the points on the water are lifted as before
+    // Water-movement WM8a: a dive's points keep their height, the points on the water are lifted as before, the one
+    // where the dive begins too (WM14b: the engine sets it on the bed)
     WalkAnswer dive = answer(PATH_NORMAL, start, {end.x, end.y, surface - 30.0f});
-    dive.points = {{0.0f, 0.0f, surface - 2.0f}, {4.0f, 0.0f, surface - 20.0f}, dive.last};
-    dive.pointCount = 3;
-    dive.beforeLast = dive.points[1];
+    dive.points = {
+        {0.0f, 0.0f, surface - 2.0f}, {4.0f, 0.0f, surface - 3.0f}, {4.0f, 0.0f, surface - 20.0f}, dive.last};
+    dive.pointCount = 4;
+    dive.beforeLast = dive.points[2];
     WalkAnswer lifted = dive;
-    dive.dives = {{1, 2}};
+    dive.dives = {{1, 3}};
     LiftToWater(dive, water);
     LiftToWater(lifted, water);
     check(dive.last.z == surface - 30.0f && dive.beforeLast.z == surface - 20.0f &&
-              dive.points[1].z == surface - 20.0f && dive.points[0].z == surface,
+              dive.points[2].z == surface - 20.0f && dive.points[0].z == surface,
           "the water level leaves a dive's points under water");
-    check(lifted.last.z == surface && lifted.points[1].z == surface, "mutant killed: a point of a dive lifted");
+    check(dive.points[1].z == surface, "a dive begins at the surface");
+    check(lifted.last.z == surface && lifted.points[2].z == surface, "mutant killed: a point of a dive lifted");
+    WalkAnswer rise = answer(PATH_NORMAL, start, end);
+    rise.points = {{0.0f, 0.0f, surface - 9.0f}, {0.0f, 0.0f, surface - 5.0f}, {0.0f, 0.0f, surface - 3.0f}, end};
+    rise.pointCount = 4;
+    rise.beforeLast = rise.points[2];
+    rise.dives = {{0, 2}};
+    LiftToWater(rise, water);
+    check(rise.points[0].z == surface - 9.0f && rise.points[1].z == surface - 5.0f && rise.points[2].z == surface &&
+              rise.beforeLast.z == surface,
+          "a dive from a start under water ends at the surface");
+
+    // Water-movement WM14b: 20 yd of land, 40 yd over a lake, a dive of 7 yd down from it; walked in two orders, the
+    // first to the lake's middle, so that the dive's points count on from the first answer's
+    Vec const bottom{60.0f, 0.0f, surface - 7.0f};
+    auto const onLake = [](Vec const& at) { return at.x > 20.0f && at.x < 60.0f; };
+    auto const crossing = [&](Vec const& at, Vec const& target)
+    {
+        WalkAnswer one = answer(PATH_NORMAL, at, target);
+        if (at.x < 30.0f)
+            one.points = {at, {18.0f, 0.0f, surface}, {22.0f, 0.0f, surface}, target};
+        else
+        {
+            one.points = {at, {60.0f, 0.0f, surface}, {60.0f, 0.0f, surface - 4.0f}, target};
+            one.dives = {{1, 3}};
+        }
+        one.pointCount = 4;
+        CountSwum(one, {}, onLake);
+        return one;
+    };
+    Vec const edge{0.0f, 0.0f, surface};
+    Vec const middle{40.0f, 0.0f, surface};
+    std::vector<Vec> swumTrace{edge};
+    WalkResult swum;
+    AddStep(swum, LandMove(edge, middle, crossing(edge, middle), step, &swumTrace), step);
+    AddStep(swum, LandMove(middle, bottom, crossing(middle, bottom), step, &swumTrace), step);
+    check(std::fabs(swum.swimYd - 40.0f) < 0.01f && std::fabs(swum.diveYd - 7.0f) < 0.01f,
+          "swum: 40 yd over the lake and a dive of 7");
+    check(swum.dives == PointRanges{{4, 6}} && swumTrace.size() == 7 && swumTrace[4].z == surface &&
+              swumTrace[6].z == bottom.z,
+          "swum: the dive's points in the trace");
+    check(DirectionValue("fwd", swum).find("swim=") == std::string::npos, "swum: not told where it was not counted");
+    swum.swumRead = true;
+    check(DirectionValue("fwd", swum).find(" swim=40.0 dive=7.0 dives=4-6 walk=") != std::string::npos,
+          "swum: the row's words");
+    WalkResult dry;
+    dry.swumRead = true;
+    check(DirectionValue("fwd", dry).find(" swim=0.0 dive=0.0 walk=") != std::string::npos,
+          "swum: a dry way says so, an old report says nothing");
+    swum.dives.emplace_back(9, 11);
+    check(DirectionValue("fwd", swum).find(" dives=4-6+9-11 ") != std::string::npos, "swum: two dives");
+    WalkAnswer jump = answer(PATH_NORMAL, start, end);
+    jump.points = {{25.0f, 0.0f, surface}, {35.0f, 0.0f, surface}, {45.0f, 0.0f, surface}};
+    CountSwum(jump, {{0, 1}}, onLake);
+    check(std::fabs(jump.swimYd - 10.0f) < 0.01f, "swum: a jump over water is not swum");
     // The walk model's words
     CheckOptions options;
     check(options.Name() == "v21-follow-40" && !options.SteepExcluded(), "default: steep cost 40");
