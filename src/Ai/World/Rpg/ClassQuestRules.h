@@ -118,7 +118,7 @@ inline constexpr Entry TABLE[] = {
     {9364, Cause::Scripted, 28285, 28272},     // Fragmented Magic
     {9451, Cause::Value, 8073, 8071},          // Call of Earth
     {9485, Cause::Objective, 1579, 1515},      // Taming the Beast
-    {9509, Cause::Matrix, 5396, 5394},         // Call of Water; PZ1b: no walk to 9501's underwater ender; locked object
+    {9509, Cause::Matrix, 5396, 5394},         // Call of Water; WM15b: 9501's ender given up, hostile creatures near it
     {9554, Cause::Value, 8385, 0},             // Call of Air
     {9555, Cause::Value, 2075, 3599},          // Call of Fire
     {9582, Cause::Objective, 8121, 71},        // Strength of One
