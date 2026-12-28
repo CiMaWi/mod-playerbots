@@ -105,9 +105,8 @@ public:
 private:
     void LogPhase(std::vector<McHoundRules::Hound> const& hounds);
 
-    bool finishing = false;
     std::vector<std::uint64_t> downed;
-    std::uint32_t phaseMs = 0;
+    std::uint32_t firstDownMs = 0;
 };
 
 class McMajordomoStopAttackAction : public Action

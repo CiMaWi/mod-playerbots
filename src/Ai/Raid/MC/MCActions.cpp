@@ -344,40 +344,37 @@ bool McCoreHoundMarkAction::Execute(Event /*event*/)
     return true;
 }
 
-// One line at each change: levelling, finish, a hound went down, a hound rose. Nothing else records a hound's health
+// One line when the first of a fight goes down, when one rises again and when all are down: nothing else records a
+// hound's health
 void McCoreHoundMarkAction::LogPhase(std::vector<McHoundRules::Hound> const& hounds)
 {
-    bool const nowFinishing = !hounds.empty() && !McHoundRules::Levelling(hounds);
     std::vector<std::uint64_t> nowDowned;
     bool rose = false;
     std::string health;
     for (McHoundRules::Hound const& hound : hounds)
     {
-        bool const wasDown = std::find(downed.begin(), downed.end(), hound.guid) != downed.end();
         if (hound.down)
             nowDowned.push_back(hound.guid);
-        rose = rose || (wasDown && !hound.down);
+        else
+            rose = rose || std::find(downed.begin(), downed.end(), hound.guid) != downed.end();
         health += Acore::StringFormat(" {:.0f}{}", hound.healthPct, hound.down ? "d" : "");
     }
 
-    if (nowFinishing != finishing || rose || nowDowned.size() > downed.size())
+    bool const first = downed.empty() && !nowDowned.empty();
+    bool const last = nowDowned.size() == hounds.size() && nowDowned.size() > downed.size();
+    if (first || last || rose)
     {
-        // How many members still hit a hound that is to be spared
-        std::uint32_t onSpared = 0;
-        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->GetSource())
-                if (McHoundRules::Spared(hounds, member->GetTarget().GetRawValue()))
-                    ++onSpared;
-
         std::uint32_t const nowMs = getMSTime();
-        LOG_INFO("playerbots", "[MC] {}: core hounds {}{}: {} up, {} down, health{}, {} members on a spared one, {} ms",
-                 bot->GetName(), nowFinishing ? "finish" : "levelling", rose ? ", one rose" : "",
-                 hounds.size() - nowDowned.size(), nowDowned.size(), health, onSpared,
-                 phaseMs ? getMSTimeDiff(phaseMs, nowMs) : 0);
-        phaseMs = nowMs;
+        if (first)
+            firstDownMs = nowMs;
+        char const* phase = rose ? "one rose" : "first down";
+        if (last)
+            phase = "all down";
+        LOG_INFO("playerbots", "[MC] {}: core hounds, {}: {} up, {} down, health{}, {} ms after the first down",
+                 bot->GetName(), phase, hounds.size() - nowDowned.size(), nowDowned.size(), health,
+                 getMSTimeDiff(firstDownMs, nowMs));
     }
 
-    finishing = nowFinishing;
     downed = std::move(nowDowned);
 }
 

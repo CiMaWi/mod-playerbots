@@ -199,12 +199,11 @@ void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExcl
             hounds.push_back(HoundOf(unit));
     }
 
-    // Core Hounds fall together: each member hits its own one, area damage waits while one of them is spared.
+    // Core Hounds fall together: each member hits one of the healthiest, area damage goes on into all that stand.
     bool const area = type == TargetValueExclusionType::Aoe;
     std::uint64_t const own = McHoundRules::Own(hounds, botAI->GetBot()->GetGUID().GetRawValue());
-    bool const areaWaits = area && McHoundRules::AreaWaits(hounds);
     for (McHoundRules::Hound const& hound : hounds)
-        if (area ? (areaWaits || hound.down) : hound.guid != own)
+        if (area ? hound.down : hound.guid != own)
             Exclude(exclusions, "core hounds", ObjectGuid(hound.guid));
 
     // Majordomo's healers first: they heal the elites and each other.

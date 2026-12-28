@@ -11,13 +11,13 @@
 #include <vector>
 
 // Which Core Hound a raid member hits (game-free; tests/mc-hound-rules-selftest.cpp). A hound that would die plays dead
-// for 10 s, takes no damage meanwhile and rises at full health while another stands. So the raid's damage is spread
-// over them, each is spared once it is at the floor until the last one is at it, and then all are finished together.
-// The whole raid on one hound does not do: it takes the last quarter of its health in less time than bots need to turn
-// away.
+// for 10 s, takes no damage meanwhile and rises at full health while another stands. So the raid keeps them even: area
+// damage goes on into all of them, and every damage dealer hits one of the healthiest, so the last of them goes down
+// soon after the first. Holding damage back from the low ones instead does not do: most of the raid's damage is area
+// damage, and without it the others take longer than the 10 s.
 namespace McHoundRules
 {
-constexpr float FLOOR_PCT = 25.0f;  // one pack falls at any floor from 20 on in the selftest
+constexpr float BAND_PCT = 15.0f;  // hounds within this much of the healthiest one count as even
 
 struct Hound
 {
@@ -26,26 +26,27 @@ struct Hound
     bool down = false;  // plays dead
 };
 
-// Whether a hound that stands is still above the floor: the levelling is not over
-inline bool Levelling(std::vector<Hound> const& hounds, float floorPct = FLOOR_PCT)
+// The health above which a hound that stands is hit: the healthiest one's less the band
+inline float Line(std::vector<Hound> const& hounds)
 {
+    float most = 0.0f;
     for (Hound const& hound : hounds)
-        if (!hound.down && hound.healthPct > floorPct)
-            return true;
+        if (!hound.down && hound.healthPct > most)
+            most = hound.healthPct;
 
-    return false;
+    return most - BAND_PCT;
 }
 
 // The hound the skull belongs on, for the players who read it (skull: the hound it is on now); 0: none stands
-inline std::uint64_t Mark(std::vector<Hound> const& hounds, std::uint64_t skull, float floorPct = FLOOR_PCT)
+inline std::uint64_t Mark(std::vector<Hound> const& hounds, std::uint64_t skull)
 {
-    bool const levelling = Levelling(hounds, floorPct);
+    float const line = Line(hounds);
     Hound const* most = nullptr;
     for (Hound const& hound : hounds)
     {
         if (hound.down)
             continue;
-        if (hound.guid == skull && (!levelling || hound.healthPct > floorPct))
+        if (hound.guid == skull && hound.healthPct >= line)
             return skull;
         if (!most || hound.healthPct > most->healthPct)
             most = &hound;
@@ -54,24 +55,16 @@ inline std::uint64_t Mark(std::vector<Hound> const& hounds, std::uint64_t skull,
     return most ? most->guid : 0;
 }
 
-// Whether damage into this hound is wasted or would bring it down too early
-inline bool Spared(std::vector<Hound> const& hounds, std::uint64_t guid, float floorPct = FLOOR_PCT)
+// The hound this raid member hits: its own of the healthiest, so that the raid spreads over them. When one falls behind
+// the line only its own members change (the highest of a hash of member and hound). 0: none stands
+inline std::uint64_t Own(std::vector<Hound> const& hounds, std::uint64_t member)
 {
-    for (Hound const& hound : hounds)
-        if (hound.guid == guid)
-            return hound.down || (hound.healthPct <= floorPct && Levelling(hounds, floorPct));
-
-    return false;
-}
-// The hound this raid member hits: its own of those not spared, so that the raid spreads over them. When one is taken
-// out only its own members change (the highest of a hash of member and hound). 0: none is left to hit
-inline std::uint64_t Own(std::vector<Hound> const& hounds, std::uint64_t member, float floorPct = FLOOR_PCT)
-{
+    float const line = Line(hounds);
     std::uint64_t own = 0;
     std::uint64_t highest = 0;
     for (Hound const& hound : hounds)
     {
-        if (Spared(hounds, hound.guid, floorPct))
+        if (hound.down || hound.healthPct < line)
             continue;
         std::uint64_t hash = (member * 0x9E3779B97F4A7C15ull) ^ hound.guid;
         hash = (hash ^ (hash >> 30)) * 0xBF58476D1CE4E5B9ull;
@@ -85,16 +78,6 @@ inline std::uint64_t Own(std::vector<Hound> const& hounds, std::uint64_t member,
     }
 
     return own;
-}
-
-// Whether area damage would bring a hound down too early: one that stands is at the floor, another above it
-inline bool AreaWaits(std::vector<Hound> const& hounds, float floorPct = FLOOR_PCT)
-{
-    for (Hound const& hound : hounds)
-        if (!hound.down && Spared(hounds, hound.guid, floorPct))
-            return true;
-
-    return false;
 }
 }  // namespace McHoundRules
 
