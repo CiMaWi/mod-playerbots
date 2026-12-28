@@ -6647,12 +6647,14 @@ uint32 PlayerbotAI::GetReactDelay()
     if (std::optional<uint32> const paceMs = bot->IsInCombat() ? std::nullopt : botTravel->PaceMs())
         return *paceMs;
     // A standing bot with work looks again soon (questing WQ55): the regular check's seconds are for a bot on its
-    // way, which the end of its move wakes, and for one without work. Work is a quest, an errand trip, or a plan
-    // asked for by a bot without a status. A wait an action asked for is longer and stays (YieldThread only raises)
+    // way, which the end of its move wakes, and for one without work. Work is a quest, an errand trip, a plan
+    // asked for by a bot without a status, or a rebuff: most buffs are instant, so no cast's end brings the next one,
+    // and a paladin's nine would take half a minute. A wait an action asked for is longer and stays (YieldThread only
+    // raises)
     NewRpgStatus const status = rpgInfo.GetStatus();
     if (bot->IsAlive() && !bot->IsInCombat() && !bot->isMoving() && !bot->IsNonMeleeSpellCast(false, false, true) &&
         (status == RPG_DO_QUEST || status == RPG_ERRANDS || status == RPG_OUTDOOR_PVP ||
-         (planner.pending && status == RPG_IDLE)))
+         (planner.pending && status == RPG_IDLE) || forceRebuff.IsPending()))
         return BotEvents::STEP_CHECK_MS;
     // The rider of a town's attack throws its bombs in the flight (outdoor-pvp-objectives WOP24)
     if (status == RPG_OUTDOOR_PVP && bot->IsInFlight())
