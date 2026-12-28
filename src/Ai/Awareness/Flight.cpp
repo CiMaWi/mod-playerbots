@@ -43,6 +43,7 @@
 #include "TravelLegRules.h"
 #include "UpkeepRules.h"
 #include "WalkChoiceRules.h"
+#include "WalkWay.h"
 #include "WaypointMgr.h"
 #include "WorldLog.h"
 
@@ -151,6 +152,7 @@ bool ReadChasers(Player* bot, Store& store, std::uint32_t nowMs, bool& inReach, 
         chaser.reachYards = std::max(creature->GetMeleeRange(bot), casting.reachYards);
         chaser.casts = casting.casts;
         chaser.pace = creature->GetSpeed(MOVE_RUN);
+        chaser.entersWater = creature->CanEnterWater();
         chaser.timerSeconds = creature->GetLeashTimer();
         std::int64_t const sinceMs =
             std::clamp<std::int64_t>((gameNow - creature->GetLastLeashExtensionTime()) * 1000, 0, nowMs);
@@ -352,6 +354,50 @@ constexpr Steering::Rank SteeringRankOf(AwarenessRules::FlightRank rank)
     }
 }
 
+// WM13: a flight takes to water when that sheds every creature that chases it, to the nearest there is, and stays by
+// it; from others it does not go in (Steering::KeepDry). A run past follows its route, water or not. A row `water` at
+// the choice, amount the yards to it
+void WaterOfFlight(PlayerbotAI* botAI, Player* bot, Store& store)
+{
+    AwarenessRules::FlightChasers const& chasers = store.flightEntryChasers;
+    bool const sheds = !store.flightPassing && AwarenessRules::ShedByWater(chasers);
+    Steering::KeepDry(botAI, !store.flightPassing && !sheds);
+    if (!sheds)
+    {
+        store.flightWater.reset();
+        return;
+    }
+    AwarenessRules::Spot const here{bot->GetPositionX(), bot->GetPositionY()};
+    if (Steering::TouchesWater(bot))
+    {
+        if (!store.flightWater)
+            store.flightWater = here;
+        return;
+    }
+    if (store.flightWater && AwarenessRules::WaterServes(chasers, here, *store.flightWater))
+        return;
+    bool const told = store.flightWater.has_value();
+    G3D::Vector3 const from(here.x, here.y, bot->GetPositionZ());
+    store.flightWater = AwarenessRules::WaterToShed(
+        chasers, here,
+        [bot, &from](float angle, float yards)
+        {
+            // The water first, from above the bot's height: it is the cheaper question
+            LiquidData const liquid = bot->GetMap()->GetLiquidData(
+                bot->GetPhaseMask(), from.x + yards * std::cos(angle), from.y + yards * std::sin(angle), from.z + 2.0f,
+                bot->GetCollisionHeight(), {});
+            if (liquid.Status == LIQUID_MAP_NO_WATER)
+                return false;
+            SteeringRules::GroundAnswer const answer = Steering::GroundAt(bot, from, angle, yards);
+            return SteeringRules::Passes(answer, yards) &&
+                   Steering::SwimsAt(bot, answer.endX, answer.endY, answer.endZ);
+        });
+    if (store.flightWater && !told)
+        EventLog::Emit(bot, EventLog::EventType::Retreat, "water", chasers.count,
+                       static_cast<int64>(std::lround(AwarenessRules::PlanarDistance(
+                           here.x, here.y, store.flightWater->x, store.flightWater->y))));
+}
+
 // AS.26's entries (AwarenessRules::FlightEntriesOf) onto the layer as Source::Flight, at most the layer's list
 void SetFlightEntries(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs)
 {
@@ -362,9 +408,11 @@ void SetFlightEntries(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32
     if (std::any_of(store.flightChasers.units.begin(), last,
                     [](AwarenessRules::FlightChaser const& one) { return one.fightsBot; }))
         store.flightEntryChasers = store.flightChasers;
+    WaterOfFlight(botAI, bot, store);
     AwarenessRules::Spot const here{bot->GetPositionX(), bot->GetPositionY()};
     AwarenessRules::FlightEntriesOf(flight, store.flightEntryChasers, store.flightTrail, store.flightTrailStep,
-                                    bot->GetMapId(), store.flight.takeMs, 0, store.flightPassing ? &here : nullptr);
+                                    bot->GetMapId(), store.flight.takeMs, 0, store.flightPassing ? &here : nullptr,
+                                    store.flightWater ? &*store.flightWater : nullptr);
     std::array<SteeringRules::Entry, SteeringRules::LIST_MAX> entries{};
     std::size_t const count = std::min<std::size_t>(flight.count, entries.size());
     for (std::size_t i = 0; i < count; ++i)
@@ -788,6 +836,7 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     // The trail as kept at the take: the flight's own way adds no point to it (KeepTrail skips a fleeing bot). A run
     // past heads on along its route
     store->flightPassing = passes;
+    store->flightWater.reset();
     store->flightTrail = passes ? store->passAhead : store->trail;
     store->flightTrailStep =
         passes ? 0 : AwarenessRules::FlightTrailStep(store->flightTrail, 0, bot->GetPositionX(), bot->GetPositionY());

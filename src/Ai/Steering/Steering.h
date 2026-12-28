@@ -75,8 +75,17 @@ bool UnderSurface(Player const* bot);
 // Whether the bot's yards to a unit at that height are those in space (WM12b): it is in a box, and either it or the
 // unit is under the surface, so the water rule moves it there. On land a reach is flat and the height shortens it
 bool MeasuresInSpace(Player const* bot, float unitZ);
-// ... and no water box is known where it is: the layer and the fight layer order nothing there. In a box the water rule
-// steers it (SteeringRules::WaterDecides)
+// Whether the bot is in water for the engine (water-movement WM13): it touches it. A creature that cannot enter water
+// cannot attack it from here on, well before it swims
+bool TouchesWater(Player const* bot);
+// Whether a bot at that place of the mesh may swim: the water's surface there, over water at least as deep as a bot
+// that swims goes on swimming in (Acore::SwimState), a little less than where it begins to
+bool SwimsAt(Player const* bot, float x, float y, float z);
+// Whether the flight (Source::Flight) keeps out of water that is deep enough to swim in, as out of a wall. It holds
+// until the flight says otherwise or the layer hands the bot back
+void KeepDry(PlayerbotAI* botAI, bool dry);
+// Whether the bot is under the surface where no water box is known: the layer and the fight layer order nothing there.
+// In a box the water rule steers it (SteeringRules::WaterDecides)
 bool UnderUncharted(Player const* bot);
 // The way to air of a bot in a water box (water-movement WM11b): straight up where that line is open water, else the
 // boxes' stored way. It searches nothing. None off the boxes and where their water leads to no air

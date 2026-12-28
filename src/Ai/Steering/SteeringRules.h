@@ -60,6 +60,7 @@ constexpr float WAY_AIM_YARDS = 0.25f;  // the entry's: with the same number the
 // between the two bodies' edges (WorldObject::GetDistanceZ), so a unit's band holds both sizes too; a flyer's band
 // and the default take every height
 constexpr float NO_BAND_YARDS = 1.0e9f;
+constexpr float NO_SHORE_YARDS = 1.0e9f;       // a unit that can follow the bot into the water and out of it
 constexpr float SIGHT_LAPSE_SECONDS = 1.0f;    // a default keep-out lapses for sight only after this long out of sight
 constexpr float THREAT_LAPSE_SECONDS = 20.0f;  // WP67a: ... and for a player, whom the bot remembers, after this long
 constexpr float WAY_SIGHT_MOVE_YARDS = 1.0f;   // AT2a3: a way point nearer the bot's place than this is its place
@@ -233,7 +234,11 @@ enum class Mutant : std::uint8_t
     WaterHoldsUp,
     WaterLastKept,
     WaterHoldLand,
-    WaterBandEntry
+    WaterBandEntry,
+    // Who can follow (WM13)
+    ShoreIgnored,
+    ShoreStopsSwimmer,
+    ShoreReachKept
 };
 
 inline Mutant mutant = Mutant::None;
@@ -440,6 +445,8 @@ struct Unit
     bool inSight = true;
     float unseenSeconds = 0.0f;
     float movePitch = 0.0f;  // in water: how far above level its move leads, beside moveAngle
+    // WM13: how far towards the bot it can come where the bot's place is closed to it (ShoreYards)
+    float shoreYards = NO_SHORE_YARDS;
 #ifdef STEERING_RULES_MUTANTS
     float lastX = 0.0f;
     float lastY = 0.0f;
@@ -448,6 +455,55 @@ struct Unit
 
 // A creature that targets or fights the bot: the fight has begun, and the fight's rules own it (AS.32)
 inline bool Fights(Unit const& unit) { return unit.targetsBot || unit.state == UnitState::FightsBot; }
+
+// The shore's search: the looks along the line, then the halvings of the piece it lies in
+constexpr std::size_t SHORE_LOOKS = 8;
+constexpr std::size_t SHORE_HALVINGS = 3;
+
+// WM13: how far from a unit towards the bot, `yards` off, the ground it can be on ends. The engine lets a creature
+// attack a bot in water only when it can enter water, and one on dry land only when it can leave it (Unit::
+// isInAccessiblePlaceFor); `enters` and `leaves` say so. NO_SHORE_YARDS where the bot's place is open to it: nothing is
+// read then. wetAt(share): whether there is water at that share of the line, from the unit (0) to the bot (1). The
+// shore is the one nearest the bot, taken up to a piece of the last halving too near it, never too far; 0: none found
+template <typename WetAt>
+float ShoreYards(bool enters, bool leaves, bool botWet, float yards, WetAt&& wetAt)
+{
+    if ((botWet ? enters : leaves) && !STEERING_WATER_WRONG(ShoreStopsSwimmer))
+        return NO_SHORE_YARDS;
+    float closed = 1.0f;
+    for (std::size_t i = SHORE_LOOKS; i-- > 0;)
+    {
+        float open = static_cast<float>(i) / static_cast<float>(SHORE_LOOKS);
+        if (wetAt(open) == botWet)
+        {
+            closed = open;
+            continue;
+        }
+        for (std::size_t k = 0; k < SHORE_HALVINGS; ++k)
+        {
+            float const middle = (open + closed) / 2.0f;
+            (wetAt(middle) == botWet ? closed : open) = middle;
+        }
+        return closed * yards;
+    }
+    return 0.0f;
+}
+
+// WM13: a unit whose ground ends at `shoreYards`: its chase ends there (UnitTrack) and so does its reach, on which the
+// margin of a keep-out comes, so a bot stays out of water or off a bank within the reach. One that does not chase stays
+// where it is for the forecast: its reach was cut from there
+inline void EndAtShore(Unit& unit, float shoreYards)
+{
+    if (shoreYards >= NO_SHORE_YARDS)
+        return;
+    unit.shoreYards = shoreYards;
+    if (!STEERING_WATER_WRONG(ShoreReachKept))
+        unit.aggroReach = std::min(unit.aggroReach, shoreYards);
+    if (unit.targetsBot)
+        return;
+    unit.moving = false;
+    unit.movePitch = 0.0f;
+}
 
 // WP67a: a player the bot keeps away from; no other player has a reach
 inline bool IsThreat(Unit const& unit) { return unit.player && unit.aggroReach > 0.0f; }
@@ -1325,7 +1381,8 @@ bool AnchorChases(Entry const& entry, Unit const& unit, P bot)
 
 // A unit's predicted places (§6.2): along its velocity, or, when it targets the bot, closing on the bot's predicted
 // place at its allowed speed and stopping where its chase ends (invariant 6). Not at its strike reach: the engine's
-// chaser comes on to its hitboxes, so a keep-out of the strike reach would never look broken (AS5d's hold-range)
+// chaser comes on to its hitboxes, so a keep-out of the strike reach would never look broken (AS5d's hold-range). One
+// that cannot come to where the bot is goes no farther than its shore (WM13)
 template <typename P>
 void UnitTrack(Unit const& unit, P const* bot, P* track, bool chases)
 {
@@ -1333,6 +1390,7 @@ void UnitTrack(Unit const& unit, P const* bot, P* track, bool chases)
     if (chases)
     {
         float const stride = unit.allowedSpeed * INTERVAL_SECONDS;
+        float left = STEERING_WATER_WRONG(ShoreIgnored) ? NO_SHORE_YARDS : unit.shoreYards;
         for (std::size_t k = 1; k <= INTERVALS; ++k)
         {
             P to = Sub(bot[k], track[k - 1]);
@@ -1342,7 +1400,8 @@ void UnitTrack(Unit const& unit, P const* bot, P* track, bool chases)
                     to.z = 0.0f;
 #endif
             float const distance = Length(to);
-            float const step = std::min(stride, std::max(0.0f, distance - unit.closesTo));
+            float const step = std::min(left, std::min(stride, std::max(0.0f, distance - unit.closesTo)));
+            left -= step;
             track[k] = distance > 0.0f ? Add(track[k - 1], Scale(to, step / distance)) : track[k - 1];
         }
         return;

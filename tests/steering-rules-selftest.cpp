@@ -75,7 +75,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 74;
+constexpr int INVARIANTS = 75;
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
 constexpr std::uint32_t FLEE_SEED = 20261213;
@@ -212,7 +212,8 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "jump-ring",
                                                            "water-band",
                                                            "water-rise",
-                                                           "water-pier"};
+                                                           "water-pier",
+                                                           "shore"};
 
 struct Tally
 {
@@ -3711,6 +3712,104 @@ void CaseWay()
     }
 }
 
+// Invariant 75 (water-movement WM13): a unit that cannot come to where the bot is goes no farther than its shore, and
+// its reach ends there; one that can is not held by it. The shore's place by the test's own line
+void CaseShore()
+{
+    currentCase = "shore";
+    // The bot at 0, the unit at 20 yd; water from the bot up to `edge`
+    auto const shore = [](bool enters, bool leaves, bool botWet, float edge, int* reads = nullptr)
+    {
+        return ShoreYards(enters, leaves, botWet, 20.0f,
+                          [&](float share)
+                          {
+                              if (reads)
+                                  ++*reads;
+                              return (20.0f - 20.0f * share < edge) == botWet;
+                          });
+    };
+    for (float const edge : {1.0f, 4.0f, 9.3f, 17.0f})
+    {
+        int reads = 0;
+        float const flyer = shore(false, true, true, edge, &reads);
+        float const fish = shore(true, false, false, edge);
+        Check(75, flyer >= 20.0f - edge && flyer <= 20.0f - edge + 0.32f && fish == flyer && reads <= 11,
+              "shore: the ground of a unit does not end at the water's edge");
+        reads = 0;
+        Check(75,
+              shore(true, true, true, edge, &reads) == NO_SHORE_YARDS &&
+                  shore(true, true, false, edge) == NO_SHORE_YARDS &&
+                  shore(true, false, true, edge) == NO_SHORE_YARDS &&
+                  shore(false, true, false, edge) == NO_SHORE_YARDS && !reads,
+              "shore: one that can come to the bot is stopped");
+    }
+    Check(75, shore(false, true, true, 30.0f) == 0.0f, "shore: a unit over the water it cannot enter comes on");
+
+    // A chaser 10 yd off whose shore is 1 yd before it, and one without a shore
+    auto const chase = [](float shoreYards)
+    {
+        Body chaser = Enemy(1, {10.0f, 0.0f});
+        chaser.unit.targetsBot = true;
+        chaser.unit.state = UnitState::FightsBot;
+        EndAtShore(chaser.unit, shoreYards);
+        return chaser.unit;
+    };
+    std::array<Point, INTERVALS + 1> still{};
+    std::array<Point, INTERVALS + 1> track;
+    for (float const yards : {1.0f, 4.0f, NO_SHORE_YARDS})
+    {
+        UnitTrack(chase(yards), still.data(), track.data());
+        // It closes to 5 yd at 7 yd/s, in half a second 3.5 yd, unless its shore comes first
+        Check(75,
+              std::fabs(track[1].x - (10.0f - std::min(yards, 3.5f))) < 1e-4f &&
+                  std::fabs(track[INTERVALS].x - (10.0f - std::min(yards, 5.0f))) < 1e-4f,
+              "shore: a chaser does not end at its shore, or ends without one");
+    }
+    auto const decide = [](Unit const& unit, std::vector<Entry> const& entries)
+    {
+        Input in;
+        in.bot.canMove = true;
+        in.bot.speed = 7.0f;
+        in.units = &unit;
+        in.unitCount = 1;
+        in.entries = entries.data();
+        in.entryCount = entries.size();
+        in.defaultRank = RankOf(Rank::DefaultKeepOut);
+        in.nowMs = 1000;
+        return Decide(in,
+                      [](float angle, float yards)
+                      {
+                          GroundAnswer answer;
+                          answer.status = Ground::Floor;
+                          answer.reached = yards;
+                          answer.endX = yards * std::cos(angle);
+                          answer.endY = yards * std::sin(angle);
+                          return answer;
+                      });
+    };
+    std::vector<Entry> const keep{UnitEntry(1, Kind::FartherThan, 8.0f, Rank::TestKeepOut)};
+    Check(75, decide(chase(1.0f), keep).decision.move == Move::Stand, "shore: the bot leaves one that cannot come");
+    Check(75, decide(chase(NO_SHORE_YARDS), keep).decision.move == Move::Go, "shore: the bot waits for one that comes");
+
+    // A reach of 18 yd, 20 yd off: the keep-out with its margin holds the bot off, and cut at a shore 12 yd from the
+    // unit it does not, moving towards the bot or not; at 18 yd it is whole
+    for (bool const moving : {false, true})
+    {
+        auto const free = [moving](float shoreYards)
+        {
+            Unit unit = Enemy(1, {20.0f, 0.0f}, 18.0f).unit;
+            unit.moving = moving;
+            unit.moveAngle = TWO_PI / 2.0f;
+            EndAtShore(unit, shoreYards);
+            return unit;
+        };
+        std::vector<Entry> const here{PointEntry({0.0f, 0.0f}, Kind::Within, 1.0f, Rank::TestPlace)};
+        Check(75, decide(free(12.0f), here).decision.move == Move::Stand, "shore: a keep-out does not end there");
+        Check(75, decide(free(18.0f), here).decision.move == Move::Go, "shore: a keep-out ends before its shore");
+        Check(75, decide(free(NO_SHORE_YARDS), here).decision.move == Move::Go, "shore: a keep-out ends without one");
+    }
+}
+
 void HandMade()
 {
     currentSeed = 0;
@@ -3724,6 +3823,7 @@ void HandMade()
     CasePocket();
     CaseStates();
     CaseChaser();
+    CaseShore();
     CaseComesNow();
     CaseHoldChaser();
     CaseBlink();
@@ -6955,7 +7055,10 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 100> MUTANTS{{
+constexpr std::array<MutantRow, 103> MUTANTS{{
+    {Mutant::ShoreIgnored, "lets a chaser follow past its shore", 75},
+    {Mutant::ShoreStopsSwimmer, "stops one that can follow at the shore", 75},
+    {Mutant::ShoreReachKept, "keeps the whole reach of one that cannot come", 75},
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -7062,7 +7165,7 @@ void Mutants(bool jumpsAlone = false)
 {
     for (MutantRow const& row : MUTANTS)
     {
-        bool const jumps = row.mutant >= Mutant::JumpUnasked;
+        bool const jumps = row.mutant >= Mutant::JumpUnasked && row.mutant < Mutant::ShoreIgnored;
         if (jumpsAlone && !jumps)
             continue;
         Tally const kept = tally;
