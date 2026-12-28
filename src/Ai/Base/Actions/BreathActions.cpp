@@ -13,6 +13,8 @@
 #include "Playerbots.h"
 #include "PricedEnds.h"
 #include "Steering.h"
+#include "TestConstraints.h"
+#include "Timer.h"
 #include "WorldLog.h"
 
 namespace
@@ -50,11 +52,33 @@ bool BreathTrigger::IsActive()
         state.dryMap = bot->GetMapId();
     }
 
+    float const level = bot->GetLiquidData().Level;
+    // A bot with a player for its master follows that player's lead; one whose own errands a test holds keeps its place
+    uint32 const now = getMSTime();
+    bool const nothingToDo = under && !state.holding && !bot->IsInCombat() && !bot->isMoving() &&
+                             !bot->IsNonMeleeSpellCast(false) && !bot->GetLootGUID() && !botAI->HasGameClientMaster() &&
+                             TestConstraints::ErrandAllowed(botAI->testConstraints);
+    state.idleSinceMs = Breath::IdleSince(state.idleSinceMs, nothingToDo, now);
+    auto const idle = [&]
+    {
+        if (!state.idleSinceMs)
+            return false;
+
+        if (uint32 const wait = Breath::IdleLeftMs(state.idleSinceMs, now))
+        {
+            state.lookMs = std::min(state.lookMs, wait);
+            return false;
+        }
+
+        state.order = Breath::Order::Idle;
+        state.to = {here.x, here.y, level};
+        return true;
+    };
+
     std::optional<uint32> const left = bot->GetBreathLeft();
     if (!left && !state.holding)
-        return false;
+        return idle();
 
-    float const level = bot->GetLiquidData().Level;
     float const depth = under ? std::max(level - here.z, 0.0f) : 0.0f;
     float backYards = 0.0f;
     if (under && state.dry && state.dryMap == bot->GetMapId())
@@ -78,7 +102,7 @@ bool BreathTrigger::IsActive()
 
     state.order = order;
     state.lookMs = Breath::NextLookMs(reading);
-    return order != Breath::Order::None;
+    return order != Breath::Order::None || idle();
 }
 
 bool BreathAction::Execute(Event /*event*/)
@@ -104,6 +128,12 @@ bool BreathAction::Execute(Event /*event*/)
             MoveTo(bot->GetMapId(), state.to.x, state.to.y, state.to.z, false, false, false, false,
                    MovementPriority::MOVEMENT_FORCED);
             swimLimit.reset();
+            return true;
+        case Breath::Order::Idle:
+            // Counted anew: a refused order is given again only after the same wait
+            state.idleSinceMs = 0;
+            note("breath_up", "idle");
+            MoveTo(bot->GetMapId(), state.to.x, state.to.y, state.to.z);
             return true;
         case Breath::Order::Hold:
             if (!state.held)

@@ -36,6 +36,7 @@ struct Breathing
     bool holding = false;                       // the bot goes up for air or waits there for a full breath
     bool held = false;                          // the row of the arrival at air is written
     bool back = false;                          // the way up is blocked: `to` is where the bot went under
+    std::uint32_t idleSinceMs = 0;              // since when the bot has stood under water with nothing to do
     NearMoveRules::Place to{};                  // the order up
     // The last place in water with the head out, and its map
     std::optional<NearMoveRules::Place> dry;

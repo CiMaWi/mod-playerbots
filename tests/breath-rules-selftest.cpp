@@ -58,6 +58,15 @@ void Run()
     Check(180000 - spent == Breath::MARGIN_MS, "back at air the margin is left");
     Check(Ask(180000 - Breath::WayMs(limit, 5.0f) - Breath::TASK_MS, true, false, limit) == Order::None,
           "the breath rule lets a bot finish its task at the limit");
+
+    // A bot idle under water swims up after IDLE_MS
+    Check(Breath::IdleSince(0, true, 5000) == 5000, "idle: the time starts");
+    Check(Breath::IdleSince(5000, true, 9000) == 5000, "still idle: the start is kept");
+    Check(Breath::IdleSince(5000, false, 9000) == 0, "something to do: no idle time");
+    Check(Breath::IdleSince(0, true, 0) == 1, "a clock at zero still counts");
+    Check(Breath::IdleLeftMs(5000, 5000 + Breath::IDLE_MS - 1) == 1, "not yet");
+    Check(Breath::IdleLeftMs(5000, 5000) == Breath::IDLE_MS, "the whole time is left at the start");
+    Check(Breath::IdleLeftMs(5000, 5000 + Breath::IDLE_MS) == 0, "now");
     Check(Breath::DiveYards(15000, 4.0f) == 0.0f && Breath::DiveYards(3000, 4.0f) == 0.0f, "no dive in a short breath");
     Check(Breath::RiseYards(25000, 4.0f) == 80.0f && Breath::RiseYards(4000, 4.0f) == 0.0f, "up with what is left");
 
@@ -100,7 +109,8 @@ int main()
           std::pair{Breath::Mutant::LeavesAirEarly, "LeavesAirEarly"},
           std::pair{Breath::Mutant::BindsBreather, "BindsBreather"}, std::pair{Breath::Mutant::NoTask, "NoTask"},
           std::pair{Breath::Mutant::OneWay, "OneWay"}, std::pair{Breath::Mutant::FillsAnywhere, "FillsAnywhere"},
-          std::pair{Breath::Mutant::LooksLate, "LooksLate"}})
+          std::pair{Breath::Mutant::LooksLate, "LooksLate"}, std::pair{Breath::Mutant::IdleAtOnce, "IdleAtOnce"},
+          std::pair{Breath::Mutant::IdleKeepsCount, "IdleKeepsCount"}})
     {
         Breath::mutant = mutant;
         std::printf("mutant %s:\n", name);

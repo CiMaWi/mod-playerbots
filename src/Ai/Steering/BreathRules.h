@@ -24,11 +24,14 @@ constexpr std::uint32_t TASK_MS = 10000;
 constexpr std::uint32_t REFILL_RATE = 10;
 // The breath of a bot under water is never looked at sooner again than this
 constexpr std::uint32_t LOOK_MS = 250;
+// A bot that has stood this long under water with nothing to do swims up
+constexpr std::uint32_t IDLE_MS = 10000;
 
 enum class Order : std::uint8_t
 {
     None,  // nothing to do with breath
     Up,    // swim to air now
+    Idle,  // nothing keeps the bot under water: swim up
     Hold,  // at air: stay until the breath is full
     Done   // the breath is full (or the bot needs none): the hold ends
 };
@@ -52,7 +55,9 @@ enum class Mutant : std::uint8_t
     NoTask,          // the dive's limit leaves no time for the task
     OneWay,          // the dive's limit does not count the way back to air
     FillsAnywhere,   // the bot stands still for its breath however far the dive is
-    LooksLate        // the next look does not count that the way to air grows meanwhile
+    LooksLate,       // the next look does not count that the way to air grows meanwhile
+    IdleAtOnce,      // a bot that has stood for a moment swims up
+    IdleKeepsCount   // something to do does not start the idle time anew
 };
 inline Mutant mutant = Mutant::None;
 #endif
@@ -123,6 +128,31 @@ inline Order Decide(Reading const& reading)
     if (reading.under && left && *left <= wayMs + MARGIN_MS)
         return Order::Up;
     return Order::None;
+}
+
+// The start of the time the bot has stood under water with nothing to do; 0: it does not. idle: under water, alive,
+// out of combat, not moving, no cast, no loot open
+inline std::uint32_t IdleSince(std::uint32_t sinceMs, bool idle, std::uint32_t nowMs)
+{
+#ifdef BREATH_MUTANTS
+    if (mutant == Mutant::IdleKeepsCount && sinceMs)
+        return sinceMs;
+#endif
+    if (!idle)
+        return 0;
+    return sinceMs ? sinceMs : std::max(nowMs, 1u);
+}
+
+// The time left until such a bot swims up; 0: now
+inline std::uint32_t IdleLeftMs(std::uint32_t sinceMs, std::uint32_t nowMs)
+{
+    std::uint32_t wait = IDLE_MS;
+#ifdef BREATH_MUTANTS
+    if (mutant == Mutant::IdleAtOnce)
+        wait = 0;
+#endif
+    std::uint32_t const stood = nowMs - sinceMs;
+    return stood < wait ? wait - stood : 0;
 }
 
 // How long the bot may wait for its next look at the breath and still leave in time; the greatest number: the breath
