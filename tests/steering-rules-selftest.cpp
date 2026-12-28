@@ -8572,6 +8572,12 @@ void CaseWaterRise()
     out = pool.Step();
     Check(0, out.decision.move == Move::Stand && out.report.state == State::Pressed && !out.refused && !out.groundTests,
           "water: a bot at the ceiling rises on, or counts as blocked");
+    // ... but a way's corner above it, as the mesh has the surface, is swum to at the ceiling
+    pool.entries = {PlaceIn({9.0f, 4.0f, 1.5f}, Span::Space, Kind::Within, WAY_AIM_YARDS, Rank::TestPlace)};
+    pool.entries[0].close = true;
+    out = pool.Step();
+    Check(0, out.decision.move == Move::Go && out.decision.endX > 5.0f && out.decision.endZ <= 0.0f,
+          "water: a corner above the ceiling is not swum to at it");
     // Found above the ceiling, it is at it
     pool.entries = {Air()};
     pool.in.bot.z = 1.5f;
@@ -8762,6 +8768,19 @@ void CaseWaterCommitment()
     Check(0, pool.Step().committed, "water: a creature out of its band ends a heading");
     pool.units[0].bandYards = 7.0f;
     Check(0, !pool.Step().committed, "water: a heading is kept into a fresh creature's circle");
+    // ... nor into one that comes up from below
+    pool.units = {Swimmer(1, {3.0f, 0.0f, -25.0f}, 8.0f)};
+    Check(0, pool.Step().committed, "water: a creature far below ends a heading");
+    pool.units[0].moving = true;
+    pool.units[0].movePitch = TWO_PI / 4.0f;
+    Check(0, !pool.Step().committed, "water: a heading is kept into the circle of a creature that comes up");
+    // ... nor on a slant into harmful ground of no known height, a post
+    pool.units.clear();
+    pool.in.memory.lastDirection = SLANTS_DOWN;
+    pool.entries.push_back(PlaceIn({6.0f, 0.0f, 0.0f}, Span::Map, Kind::FartherThan, 3.8f, Rank::FightDanger));
+    Check(0, pool.Step().committed, "water: harmful ground beside the way ends a heading");
+    pool.entries.back().range = 4.2f;
+    Check(0, !pool.Step().committed, "water: a slant is kept into harmful ground of no known height");
 }
 
 // One step of a play
@@ -8793,6 +8812,9 @@ struct WaterPast
     bool endedBefore = false;
     int reasoned = 0;
     int changes = 0;
+    int turnFrom = -1;  // 18 (b): as Run's
+    int turnLeft = 0;
+    std::size_t turnCause = TURN_NONE;
     std::uint32_t headedAt = 0;
     ProgressOracle oracle;
 };
@@ -8973,6 +8995,7 @@ struct WaterCount
     long committed = 0;
     std::array<long, 6> returns{};  // invariant 4 in still worlds, by what excused it (WATER_RETURNS)
     std::array<long, TURN_CAUSES> turns{};
+    std::array<long, TURN_CAUSES> turnReturns{};
 };
 
 constexpr std::array<char const*, 6> WATER_RETURNS{
@@ -9130,13 +9153,27 @@ void CheckPlay(Shore& shore, ShorePlayed const& now, Memory const& handed, std::
     if (now.decision.move == Move::Go && (last < 0 || turnsFar(now.decision.candidate)))
         past.headedAt = nowMs;
 
-    // 18 (b), of a flight nothing carried in between
+    // 18 (b): whether the last turn came back within 90 degrees of the direction it left, inside RETURN_STEPS steps
+    if (past.turnLeft > 0)
+    {
+        --past.turnLeft;
+        if (now.decision.move == Move::Go &&
+            !WaterTurnsBack(static_cast<std::size_t>(past.turnFrom), now.decision.candidate))
+        {
+            ++waterCount.turnReturns[past.turnCause];
+            past.turnLeft = 0;
+        }
+    }
+    // ... and the turns, of a flight nothing carried in between
     if (judged && step.view.flees && last >= 0 && step.plain.decision.move == Move::Go && !step.straight &&
         IsWaterMove(before) && WaterTurnsBack(static_cast<std::size_t>(before), step.plain.decision.candidate))
     {
         std::size_t const cause = WaterTurnCause(static_cast<std::size_t>(before), in.defaultRank);
         ++waterCount.turns[cause];
         Check(18, cause != TURN_NONE, "water: a flight turned more than 90 degrees with no cause above its direction");
+        past.turnFrom = before;
+        past.turnLeft = RETURN_STEPS;
+        past.turnCause = cause;
     }
 
     // 74
@@ -9160,8 +9197,8 @@ void CheckPlay(Shore& shore, ShorePlayed const& now, Memory const& handed, std::
         refused.Add(static_cast<std::size_t>(step.straightRefused));
     if (!insideNow)
         past.wobbled = false;
-    // A creature that hunts the bot is forecast to come: where it stands still all the same, the world is none that
-    // stands still for the rule
+    // A creature that hunts the bot is forecast to come: where it stands still all the same, as in every flight here,
+    // the world is none that stands still for the rule. A flight's returns are 18's (b)
     bool const flees = std::any_of(in.entries, in.entries + in.entryCount,
                                    [](Entry const& entry) { return entry.kind == Kind::AwayFrom; });
     if (shore.still && !flees && alternates)
@@ -9405,6 +9442,19 @@ void CaseWaterCorner()
         Check(0, close ? water && corner == 2 && !shore.changes : !corner,
               "water: a dive's corner 1 yd deep is not swum to from the surface, or a mere place is");
     }
+
+    // A corner that ends the stretch is the way's last, whatever the rounding
+    bool last = true;
+    for (int k = 1; k <= 200; ++k)
+    {
+        float const yards = 0.3f + 0.01f * static_cast<float>(k);
+        Pool pool({0.1f * static_cast<float>(k), 0.3f, -8.0f});
+        pool.entries = {PlaceIn(Add(pool.At(), Scale(Point3{0.6f, 0.0f, -0.8f}, yards)), Span::Space, Kind::Within,
+                                AIR_YARDS, Rank::TestPlace)};
+        pool.entries[0].close = pool.entries[0].way = true;
+        last = last && pool.Step().decision.last;
+    }
+    Check(58, last, "water: the stretch that ends at a way's corner is not its last");
 }
 
 void CaseWaterFlight()
@@ -10053,9 +10103,10 @@ void PrintWater()
                 c.crossed);
     for (std::size_t k = 0; k < WATER_RETURNS.size(); ++k)
         std::printf("%s %s %ld", k ? "," : "", WATER_RETURNS[k], c.returns[k]);
-    std::printf("\nwater, a flight's turns of more than 90 degrees by first cause:");
+    std::printf("\nwater, a flight's turns of more than 90 degrees by first cause (returns within %d steps):",
+                RETURN_STEPS);
     for (std::size_t k = 0; k < TURN_CAUSES; ++k)
-        std::printf("%s %s %ld", k ? "," : "", TURN_CAUSE_NAMES[k], c.turns[k]);
+        std::printf("%s %s %ld (%ld)", k ? "," : "", TURN_CAUSE_NAMES[k], c.turns[k], c.turnReturns[k]);
     std::printf("\n");
 }
 
