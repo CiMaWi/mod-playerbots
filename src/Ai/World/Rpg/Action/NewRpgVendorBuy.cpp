@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "AmmoFit.h"
 #include "AuctionBuyList.h"
 #include "AuctionVisit.h"
 #include "BankMailState.h"
@@ -106,7 +107,8 @@ public:
           discount(bot->GetReputationPriceDiscount(seller)),
           index(Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr),
           repaired(wasRepaired),
-          plannedMount(mountRank)
+          plannedMount(mountRank),
+          ammoKind(WornAmmoKind())
     {
     }
 
@@ -125,6 +127,8 @@ public:
         {
             case Need::Stock:
                 return index && ItemCount() ? ReadStock() : 0;
+            case Need::Ammo:
+                return index && ItemCount() && WornAmmoKind() != ammoKind ? ReadNewAmmo() : 0;
             case Need::Mount:
                 return index && ItemCount() ? 1 : 0;
             case Need::PvpGear:
@@ -157,6 +161,7 @@ public:
         switch (need)
         {
             case Need::Stock:
+            case Need::Ammo:
                 return StockLine(row);
             case Need::Mount:
                 return MountLine();
@@ -396,13 +401,34 @@ private:
         needs = &visit->needs;
         if (repaired && visit->snapshot.repairCost)
         {
-            unworn = visit->snapshot;
-            unworn->repairCost = 0;
-            unwornNeeds = Planner::ComputeErrandNeeds(botAI, *unworn, *index);
-            snapshot = &*unworn;
-            needs = &*unwornNeeds;
+            own = visit->snapshot;
+            own->repairCost = 0;
+            ownNeeds = Planner::ComputeErrandNeeds(botAI, *own, *index);
+            snapshot = &*own;
+            needs = &*ownNeeds;
         }
         stock = UpkeepNeeds::PlanShopping(*needs, *index, *snapshot, vendor->GetEntry());
+        return stock.size();
+    }
+
+    // The kind of ammunition the worn ranged weapon fires, 0 for none
+    uint32 WornAmmoKind() const
+    {
+        Item const* const ranged = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED);
+        return AmmoFit::KindOf(ranged ? ranged->GetTemplate() : nullptr);
+    }
+
+    // The ammunition lines alone, for the weapon the bot wears now. The trip's plan set gold aside for the old
+    // weapon's ammunition, so these are not held to it
+    std::size_t ReadNewAmmo()
+    {
+        own = Planner::FillSnapshot(bot, 0);
+        if (repaired)
+            own->repairCost = 0;
+        ownNeeds = Planner::ComputeErrandNeeds(botAI, *own, *index, false);
+        needs = &*ownNeeds;
+        stock = UpkeepNeeds::PlanShopping(*needs, *index, *own, vendor->GetEntry());
+        std::erase_if(stock, [](UpkeepNeeds::ShopLine const& each) { return each.kind != Planner::UpkeepStock::Ammo; });
         return stock.size();
     }
 
@@ -811,11 +837,12 @@ private:
     std::shared_ptr<Planner::UpkeepIndex const> index;
     bool repaired;        // the stop paid a repair
     uint32 plannedMount;  // the rank whose mount the trip planned at this stop, 0 none
+    uint32 ammoKind;      // of the ranged weapon worn when the visit began
 
     // What the supplies and the mount were read from: the lines point into it
     std::shared_ptr<UpkeepNeeds::VisitNeeds const> visit;
-    std::optional<Planner::Snapshot> unworn;
-    std::optional<UpkeepNeeds::NeedList> unwornNeeds;
+    std::optional<Planner::Snapshot> own;  // read here: after a part repair, or for a new weapon
+    std::optional<UpkeepNeeds::NeedList> ownNeeds;
     UpkeepNeeds::NeedList const* needs{nullptr};
     std::vector<UpkeepNeeds::ShopLine> stock;
     UpkeepNeeds::Need const* ride{nullptr};

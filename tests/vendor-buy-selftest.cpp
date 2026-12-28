@@ -80,6 +80,7 @@ struct GearRow
     std::uint32_t score{0};
     std::uint32_t rate{0};  // copper a point of gain is worth
     bool beside{false};     // on the shelf of another vendor in reach
+    bool rekinds{false};    // a weapon that fires another kind of ammunition
 };
 
 struct EnchantRow
@@ -137,6 +138,8 @@ struct World
     std::vector<std::uint32_t> carried;
     std::vector<std::uint32_t> shelfHeld;
     std::uint32_t quiver{0};
+    std::optional<StockWant> newAmmo;  // the vendor's ammunition for such a weapon
+    bool rekinded{false};
 
     std::vector<Purchase> log;
     bool shareBroken{false};  // the checker's finding
@@ -184,7 +187,7 @@ struct World
             shareBroken = shareBroken || money < saved;
             belowKept += money < kept;
         }
-        else if (paid && need != Need::Stock && need != Need::Mount && money < kept)
+        else if (paid && need != Need::Stock && need != Need::Mount && need != Need::Ammo && money < kept)
             shareBroken = true;
         return bought;
     }
@@ -235,7 +238,27 @@ struct World
             return false;
         worn[row.slot] = row.score;
         carried.push_back(row.goods.item);
+        rekinded = rekinded || row.rekinds;
         return true;
+    }
+
+    // The new ammunition's funds: the list as it is now, without the trip's plan
+    std::uint64_t NewAmmoShare() const
+    {
+        UpkeepNeeds::NeedList now = needs;
+        now.money = money;
+        std::erase_if(now.needs, [](UpkeepNeeds::Need const& each) { return each.kind == UpkeepKind::Ammo; });
+        UpkeepNeeds::Need ammo;
+        ammo.order = UpkeepNeeds::NeedOrder::Ammo;
+        ammo.kind = UpkeepKind::Ammo;
+        ammo.stock = Planner::UpkeepStock::Ammo;
+        ammo.item = newAmmo->goods.item;
+        ammo.copper = std::uint64_t(newAmmo->goods.price) * newAmmo->lots;
+        now.needs.push_back(ammo);
+        UpkeepNeeds::Fund(now);
+        return std::find_if(now.needs.begin(), now.needs.end(),
+                            [](UpkeepNeeds::Need const& each) { return each.kind == UpkeepKind::Ammo; })
+            ->funded;
     }
 
     std::array<std::vector<Offer>, 2> EnchantOffers() const
@@ -347,6 +370,12 @@ void OldVisit(World& world, Differences const& old)
                 else
                     refused.push_back(offers[best].item);
             }
+        if (world.rekinded && world.newAmmo)
+        {
+            std::uint64_t const share = world.NewAmmoShare();
+            if (std::uint32_t const lots = world.LotsFunded(*world.newAmmo, share))
+                world.Buy(Need::Ammo, world.newAmmo->goods, lots, share);
+        }
         while (true)
         {
             std::array<std::vector<Offer>, 2> offers = world.EnchantOffers();
@@ -413,6 +442,7 @@ enum class Mutant
     ShelfLost,     // no quest items, materials and quivers
     GearFirst,     // gear before the bag
     CraftFirst,    // craft material before the shelf
+    AmmoFirst,     // the ammunition asked again before the gear
     NoBalance,     // a bot below the balance buys gear
     StockUnfunded  // a supply line takes the whole purse
 };
@@ -451,6 +481,8 @@ struct DrawnSource
                 return world.token ? 1 : 0;
             case Need::Bag:
                 return world.bag ? 1 : 0;
+            case Need::Ammo:
+                return world.rekinded && world.newAmmo ? 1 : 0;
             case Need::Shelf:
                 for (std::size_t at = 0; at < world.shelf.size(); ++at)
                     shelfOrder.push_back(at);
@@ -497,6 +529,12 @@ struct DrawnSource
             }
             case Need::Mount:
                 return LineOf(need, row, *world.mount, 1, world.NeedsNow().needs[world.mountNeed].funded);
+            case Need::Ammo:
+            {
+                std::uint64_t const funded = world.NewAmmoShare();
+                std::uint32_t const lots = world.LotsFunded(*world.newAmmo, funded);
+                return lots ? std::optional<Line>(LineOf(need, row, world.newAmmo->goods, lots, funded)) : std::nullopt;
+            }
             case Need::PvpGear:
             case Need::Token:
             {
@@ -542,6 +580,8 @@ struct DrawnSource
                     world.Spent(world.mountNeed, before - world.money);
                 return bought;
             }
+            case Need::Ammo:
+                return world.Buy(line.need, world.newAmmo->goods, line.lots, world.NewAmmoShare()) != 0;
             case Need::Bag:
                 return world.Buy(line.need, *world.bag, 1, line.share);
             case Need::Shelf:
@@ -588,6 +628,8 @@ void NewVisit(World& world, Mutant mutant = Mutant::None)
         swap(Need::Bag, Need::Gear);
     if (mutant == Mutant::CraftFirst)
         swap(Need::Shelf, Need::Craft);
+    if (mutant == Mutant::AmmoFirst)
+        swap(Need::Gear, Need::Ammo);
     VendorBuy::Walk<DrawnSource>(source).Run(order);
 }
 
@@ -695,7 +737,15 @@ struct Draw
             row.score = To(100);
             row.rate = Copper(4);
             row.beside = Chance(15);
+            row.rekinds = Chance(30);
             world.gear.push_back(row);
+        }
+        if (!world.gear.empty() && Chance(70))
+        {
+            StockWant want;
+            want.goods = Thing(5);
+            want.lots = 1 + To(12);
+            world.newAmmo = want;
         }
         for (std::uint32_t left = Chance(20) ? 1 + To(3) : 0; left; --left)
             world.enchants.push_back({Thing(6), Copper(6), Chance(40)});
@@ -784,9 +834,10 @@ void TestGenerator()
         Check(count > CASES / 100, "every need buys in the drawn worlds");
     Check(beside && scored && craftFree && craftBeyond, "every named difference occurs");
     std::printf(
-        "%d worlds; purchases stock %ld, mount %ld, pvp %ld, token %ld, bag %ld, gear %ld, enchant %ld, shelf "
-        "%ld, craft %ld\n",
-        CASES, bought[0], bought[1], bought[2], bought[3], bought[4], bought[5], bought[6], bought[7], bought[8]);
+        "%d worlds; purchases stock %ld, mount %ld, pvp %ld, token %ld, bag %ld, gear %ld, new ammo %ld, enchant "
+        "%ld, shelf %ld, craft %ld\n",
+        CASES, bought[0], bought[1], bought[2], bought[3], bought[4], bought[5], bought[6], bought[7], bought[8],
+        bought[9]);
     std::printf(
         "worlds with other purchases before, by cause: a vendor beside this one %ld, shelf order by score %ld, "
         "craft material without a limit %ld of %ld (%ld took gold the needs keep)\n",
@@ -806,7 +857,8 @@ void TestMutants()
          {Row{Mutant::ShareIgnored, "share ignored", true}, Row{Mutant::GearOnce, "gear once", false},
           Row{Mutant::ShelfLost, "quest items lost", false}, Row{Mutant::GearFirst, "gear before the bag", false},
           Row{Mutant::CraftFirst, "craft before the shelf", false}, Row{Mutant::NoBalance, "no balance", false},
-          Row{Mutant::StockUnfunded, "supplies beyond their share", true}})
+          Row{Mutant::StockUnfunded, "supplies beyond their share", true},
+          Row{Mutant::AmmoFirst, "ammunition before the gear", false}})
     {
         Found const found = RunMutant(row.mutant);
         std::printf("mutant %s: share broken %ld, other purchases %ld\n", row.name, found.broken, found.different);

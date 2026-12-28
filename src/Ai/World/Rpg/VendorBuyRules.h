@@ -35,14 +35,15 @@ enum class Need : std::uint8_t
     Token,    // a piece paid in objective tokens
     Bag,      // the planner's ordered bag
     Gear,     // the upgrade worth most above its price, asked again after each piece
+    Ammo,     // ammunition for a weapon the gear changed to another kind of it
     Enchant,  // one enchanting item or gem a visit
     Shelf,    // what a quest in the log uses, a material the bot's professions lack, a hunter's quiver
     Craft     // the reagents of the town run's craft
 };
 
 // The order of the purchases, after the repair (CN.91, CN.102)
-constexpr std::array<Need, 9> BUY_ORDER = {Need::Stock, Need::Mount,   Need::PvpGear, Need::Token, Need::Bag,
-                                           Need::Gear,  Need::Enchant, Need::Shelf,   Need::Craft};
+constexpr std::array<Need, 10> BUY_ORDER = {Need::Stock, Need::Mount, Need::PvpGear, Need::Token, Need::Bag,
+                                            Need::Gear,  Need::Ammo,  Need::Enchant, Need::Shelf, Need::Craft};
 
 // The gold craft material may take, `kept` the copper the bot's needs keep in the purse (CN.103)
 inline std::uint64_t CraftShare(std::uint64_t money, std::uint64_t kept)
@@ -96,7 +97,7 @@ inline std::uint32_t LotsWithin(Line const& line, std::uint64_t gold)
 //   std::size_t Rows(Need)                    reads a need's rows once (every need but Gear and Enchant)
 //   std::uint32_t Times(Need, row)            purchases of the row, one line each
 //   std::optional<Line> Read(Need, row)       the row's line now, none when it is not wanted. The share is the source's
-//                                             for Stock, Mount and Shelf, the walk's for the other needs
+//                                             for Stock, Mount, Ammo and Shelf, the walk's for the other needs
 //   bool Buy(Line const&)                     the purchase with its rows; false when it failed
 //   void Short(Line const&)                   the share pays no lot
 //   std::vector<GearWorth::Offer> GearOffers()

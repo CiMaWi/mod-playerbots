@@ -1043,12 +1043,14 @@ void FillUpkeep(Player* bot, Snapshot& snapshot)
         row->Record(static_cast<uint64>(std::max<long long>(us, 0)));
 }
 
-UpkeepNeeds::NeedList ComputeErrandNeeds(PlayerbotAI* botAI, Snapshot const& snapshot, UpkeepIndex const& index)
+UpkeepNeeds::NeedList ComputeErrandNeeds(PlayerbotAI* botAI, Snapshot const& snapshot, UpkeepIndex const& index,
+                                         bool planned)
 {
     auto const started = std::chrono::steady_clock::now();
     UpkeepNeeds::NeedList list = UpkeepNeeds::ComputeNeeds(snapshot, index, *NeedRatesOf(botAI, snapshot));
     // On an errand trip each need spends what is left of the trip's plan (PN32); before and after it, plain Fund
-    if (auto const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data); errands && errands->funds)
+    auto const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
+    if (planned && errands && errands->funds)
         UpkeepNeeds::ApplyTripFunds(list, *errands->funds);
     auto const us =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();

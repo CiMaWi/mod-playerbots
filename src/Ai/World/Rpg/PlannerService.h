@@ -461,8 +461,9 @@ std::uint16_t NonUseKindsOf(PlayerbotAI* botAI, ItemTemplate const* proto);
 void NoteNonUse(PlayerbotAI* botAI, std::uint16_t kinds, std::uint32_t units);
 // The bot's thread: ComputeNeeds with the bot's rates, timed into the PerfMonitor row "errand needs computed" (calls =
 // computations, WU27). The errand files' sites call it; the planner's own paths do not. The caller includes
-// UpkeepNeedRules.h.
-UpkeepNeeds::NeedList ComputeErrandNeeds(PlayerbotAI* botAI, Snapshot const& snapshot, UpkeepIndex const& index);
+// UpkeepNeedRules.h. Without `planned` the list is not held to a running errand trip's plan.
+UpkeepNeeds::NeedList ComputeErrandNeeds(PlayerbotAI* botAI, Snapshot const& snapshot, UpkeepIndex const& index,
+                                         bool planned = true);
 // World thread (PLAYERBOT_CHECK_WORLD_THREAD, no map updates): the bot's snapshot, rates and needs list, as `planner
 // needs` and the bridge's `needs` topic read them (one source); false while the upkeep index is not ready. The caller
 // includes UpkeepNeedRules.h.
