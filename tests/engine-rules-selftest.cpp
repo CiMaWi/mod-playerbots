@@ -215,6 +215,25 @@ void TestChosenNotBegun()
           "ready: not while told to wait nor out of its reach");
 }
 
+// WM12c: the time a bot is away for air is no time without progress; the time before and after it adds up
+void TestStillForAir()
+{
+    // Asked every second, the unit picked at 1 s, the bot away for air from 10 s to 40 s
+    std::uint32_t since = 1000;
+    std::uint32_t asked = 1000;
+    std::uint32_t dropped = 0;
+    for (std::uint32_t now = 2000; now <= 90000 && !dropped; now += 1000)
+    {
+        since = StillSince(since, asked, now, now > 10000 && now <= 40000);
+        asked = now;
+        if (now == 40000)
+            Check(now - since == 9000, "still: 9 s after 30 s for air");
+        if (now - since >= VICTIM_MS)
+            dropped = now;
+    }
+    Check(dropped == 61000, "still: dropped 30 s after its pick, the 30 s for air left out");
+}
+
 // AX.4: a creature nobody fights yet is let go when its way is still closed at BEGIN_MS
 void TestChosenOutOfWay()
 {
@@ -1599,6 +1618,7 @@ int main()
 {
     Cases();
     TestChosenNotBegun();
+    TestStillForAir();
     TestChosenOutOfWay();
     ControlCases();
     Search();

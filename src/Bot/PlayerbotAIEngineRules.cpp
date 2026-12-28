@@ -13,6 +13,7 @@
 #include "AiObjectContext.h"
 #include "AttackAction.h"
 #include "Awareness.h"
+#include "BotMotion.h"
 #include "CastBreakRules.h"
 #include "ChooseTargetActions.h"
 #include "CombatRecord.h"
@@ -144,6 +145,8 @@ void PlayerbotAI::AskEngineRules()
     if (!due && !regular)
         return;
     engineAskDue = false;
+    engineVictimFallMs =
+        EngineRules::StillSince(engineVictimFallMs, engineAskedMs, nowMs, BotMotion::StoreOf(*this).breath.holding);
     engineAskedMs = nowMs;
     if (!bot->IsAlive())
     {
