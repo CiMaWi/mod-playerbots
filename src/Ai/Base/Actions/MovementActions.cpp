@@ -350,9 +350,17 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
     float y = target->GetPositionY();
     float z = target->GetPositionZ();
 
+    if (DiveRefusedLately(x, y, z, Acore::CornerPath::FIGHT_COST_BOUND_YARDS))
+    {
+        refusal = Refusal::Mesh;
+        refusalDetail = PATHFIND_NOPATH;
+        return false;
+    }
+
     // Use standard PathGenerator to find a route.
     PathGenerator path(bot);
     AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::LineOfSight, x, y, z);
+    KeepDiveRefusal(path, x, y, z, Acore::CornerPath::FIGHT_COST_BOUND_YARDS);
     PathType type = path.GetPathType();
     if (type != PATHFIND_NORMAL && type != PATHFIND_INCOMPLETE)
     {
@@ -494,21 +502,22 @@ void NoteDiveRefused(PlayerbotAI& botAI, Player& bot, NearMoveRules::Place const
 }
 }  // namespace
 
-bool MovementAction::DiveRefusedLately(float x, float y, float z) const
+bool MovementAction::DiveRefusedLately(float x, float y, float z, float bound) const
 {
     return BotMotion::StoreOf(*botAI).refusedDives.Holds(
         bot->GetMapId(), {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, {x, y, z},
-        swimLimit.has_value(), getMSTime());
+        swimLimit.has_value(), bound, getMSTime());
 }
 
-bool MovementAction::KeepDiveRefusal(PathGenerator const& path, float x, float y, float z)
+bool MovementAction::KeepDiveRefusal(PathGenerator const& path, float x, float y, float z, float bound)
 {
     if (SaidOfWater(path) != DiveRules::Search::Refused)
         return false;
 
+    bool const tooDear = path.GetCornerSearch().water == Acore::WaterWay::Word::TooLong;
     BotMotion::StoreOf(*botAI).refusedDives.Note(bot->GetMapId(),
                                                  {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
-                                                 {x, y, z}, swimLimit.has_value(), getMSTime());
+                                                 {x, y, z}, swimLimit.has_value(), tooDear ? bound : 0.0f, getMSTime());
     // A bound of the caller's or the node limit is no word of the water
     if (char const* const word = Acore::WaterWay::RefusalOf(path.GetCornerSearch().water); *word)
         NoteDiveRefused(*botAI, *bot, {x, y, z}, word);
@@ -525,7 +534,7 @@ DiveRules::Course MovementAction::CourseThroughWater(float x, float y, float z, 
     if (isNear && lineIsClear())
         return DiveRules::Course::Line;
 
-    if (DiveRefusedLately(x, y, z))
+    if (DiveRefusedLately(x, y, z, wayBound))
         return DiveRules::Course::None;
 
     // A point over the ground or over the water is reached on it
@@ -538,7 +547,7 @@ DiveRules::Course MovementAction::CourseThroughWater(float x, float y, float z, 
     way->CalculatePath(x, y, stand > INVALID_HEIGHT ? stand : z);
     lastSearch.pathType = way->GetPathType();
     lastSearch.nodeLimit = dtStatusDetail(way->GetSearchStatus(), DT_OUT_OF_NODES);
-    KeepDiveRefusal(*way, x, y, z);
+    KeepDiveRefusal(*way, x, y, z, wayBound);
     bool const bothUnder = botUnder && pointUnder;
     DiveRules::Course const course =
         DiveRules::Choose(SaidOfWater(*way), bothUnder, [&] { return !isNear && lineIsClear(); });
@@ -894,7 +903,7 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
         return false;
     }
 
-    if (DiveRefusedLately(tx, ty, tz))
+    if (DiveRefusedLately(tx, ty, tz, Acore::CornerPath::FIGHT_COST_BOUND_YARDS))
     {
         refusal = Refusal::Mesh;
         refusalDetail = PATHFIND_NOPATH;
@@ -903,7 +912,7 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
 
     PathGenerator path(bot);
     AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::FightApproach, tx, ty, tz);
-    KeepDiveRefusal(path, tx, ty, tz);
+    KeepDiveRefusal(path, tx, ty, tz, Acore::CornerPath::FIGHT_COST_BOUND_YARDS);
     PathType type = path.GetPathType();
     if (!(type & FIGHT_WAY))
     {

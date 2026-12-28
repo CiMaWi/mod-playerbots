@@ -55,16 +55,25 @@ void RunMemory()
     DiveRules::Place const to{40.0f, 0.0f, -20.0f};
     // Close to the counter's end: the time wraps between the refusal and the questions
     std::uint32_t const at = 0xFFFFFF00u;
-    Check(!refusals.Holds(1, from, to, false, at), "nothing refused yet");
-    refusals.Note(1, from, to, false, at);
-    Check(refusals.Holds(1, from, to, false, at + 100), "asked again a tick later");
-    Check(refusals.Holds(1, from, to, false, at + 4999), "still held, over the counter's end");
-    Check(!refusals.Holds(1, from, to, false, at + 5000), "asked again after 5 s");
-    Check(!refusals.Holds(0, from, to, false, at + 100), "another map");
-    Check(refusals.Holds(1, {3.0f, 0.0f, -10.0f}, {41.0f, 1.0f, -20.0f}, false, at + 100), "nearly the same way");
-    Check(!refusals.Holds(1, {0.0f, 0.0f, -4.0f}, to, false, at + 100), "the bot is elsewhere: 6 yd higher");
-    Check(!refusals.Holds(1, from, {40.0f, 0.0f, -17.0f}, false, at + 100), "another point: 3 yd higher");
-    Check(!refusals.Holds(1, from, to, true, at + 100), "a caller that states its limit asks for itself");
+    Check(!refusals.Holds(1, from, to, false, 0.0f, at), "nothing refused yet");
+    refusals.Note(1, from, to, false, 0.0f, at);
+    Check(refusals.Holds(1, from, to, false, 0.0f, at + 100), "asked again a tick later");
+    Check(refusals.Holds(1, from, to, false, 0.0f, at + 4999), "still held, over the counter's end");
+    Check(!refusals.Holds(1, from, to, false, 0.0f, at + 5000), "asked again after 5 s");
+    Check(!refusals.Holds(0, from, to, false, 0.0f, at + 100), "another map");
+    Check(refusals.Holds(1, {3.0f, 0.0f, -10.0f}, {41.0f, 1.0f, -20.0f}, false, 0.0f, at + 100), "nearly the same way");
+    Check(!refusals.Holds(1, {0.0f, 0.0f, -4.0f}, to, false, 0.0f, at + 100), "the bot is elsewhere: 6 yd higher");
+    Check(!refusals.Holds(1, from, {40.0f, 0.0f, -17.0f}, false, 0.0f, at + 100), "another point: 3 yd higher");
+    Check(!refusals.Holds(1, from, to, true, 0.0f, at + 100), "a caller that states its limit asks for itself");
+
+    // A way dearer than a caller's bound is refused to those who would pay no more
+    DiveRules::Refusals dear;
+    dear.Note(1, from, to, false, 400.0f, at);
+    Check(dear.Holds(1, from, to, false, 400.0f, at + 100), "too dear: the same bound");
+    Check(dear.Holds(1, from, to, false, 100.0f, at + 100), "too dear: a lower bound");
+    Check(!dear.Holds(1, from, to, false, 500.0f, at + 100), "a higher bound asks for itself");
+    Check(!dear.Holds(1, from, to, false, 0.0f, at + 100), "a caller without a bound asks for itself");
+    Check(refusals.Holds(1, from, to, false, 400.0f, at + 100), "no way at all: refused with a bound too");
 
     // An action that tries eight points round its target, tick after tick
     DiveRules::Refusals ring;
@@ -72,10 +81,10 @@ void RunMemory()
     int searches = 0;
     for (int tick = 0; tick < 10; ++tick)
         for (int k = 0; k < 8; ++k)
-            if (!ring.Holds(1, from, point(k), false, 1000 + tick * 100))
+            if (!ring.Holds(1, from, point(k), false, 0.0f, 1000 + tick * 100))
             {
                 ++searches;
-                ring.Note(1, from, point(k), false, 1000 + tick * 100);
+                ring.Note(1, from, point(k), false, 0.0f, 1000 + tick * 100);
             }
     Check(searches == 8, "each of eight points is searched once");
 }
@@ -94,10 +103,10 @@ int main()
     int const checks = passed + failed;
     int survived = 0;
     using DiveRules::Mutant;
-    for (auto const [mutant, name] :
-         {std::pair{Mutant::LineOverRefusal, "LineOverRefusal"}, std::pair{Mutant::NoMemory, "NoMemory"},
-          std::pair{Mutant::ForEver, "ForEver"}, std::pair{Mutant::OnePlace, "OnePlace"},
-          std::pair{Mutant::AnyLimit, "AnyLimit"}, std::pair{Mutant::AnyStart, "AnyStart"}})
+    for (auto const [mutant, name] : {std::pair{Mutant::LineOverRefusal, "LineOverRefusal"},
+                                      std::pair{Mutant::NoMemory, "NoMemory"}, std::pair{Mutant::ForEver, "ForEver"},
+                                      std::pair{Mutant::OnePlace, "OnePlace"}, std::pair{Mutant::AnyLimit, "AnyLimit"},
+                                      std::pair{Mutant::AnyStart, "AnyStart"}, std::pair{Mutant::AnyBound, "AnyBound"}})
     {
         DiveRules::mutant = mutant;
         std::printf("mutant %s:\n", name);

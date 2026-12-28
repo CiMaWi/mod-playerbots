@@ -30,7 +30,8 @@ enum class Mutant : std::uint8_t
     ForEver,          // a refusal has no end
     OnePlace,         // only the last refusal is kept
     AnyLimit,         // a refusal by the breath left also holds for a caller that states its limit
-    AnyStart          // a refusal holds wherever the bot is
+    AnyStart,         // a refusal holds wherever the bot is
+    AnyBound          // a way too dear for one caller is refused to all
 };
 inline Mutant mutant = Mutant::None;
 #define DIVE_MUTANT(which) (mutant == Mutant::which)
@@ -80,8 +81,10 @@ public:
     static constexpr float SAME_START_YARDS = 5.0f;
     static constexpr std::size_t KEPT = 8;
 
-    // statesLimit: the caller states how far the bot may swim; without it the limit is the bot's breath
-    bool Holds(std::uint32_t mapId, Place const& from, Place const& to, bool statesLimit, std::uint32_t nowMs) const
+    // statesLimit: the caller states how far the bot may swim; without it the limit is the bot's breath.
+    // bound: the dearest way the caller takes, 0 for any
+    bool Holds(std::uint32_t mapId, Place const& from, Place const& to, bool statesLimit, float bound,
+               std::uint32_t nowMs) const
     {
         if (DIVE_MUTANT(NoMemory))
             return false;
@@ -92,15 +95,18 @@ public:
             {
                 return refusal && refusal->mapId == mapId &&
                        (refusal->statesLimit == statesLimit || DIVE_MUTANT(AnyLimit)) &&
+                       (refusal->bound <= 0.0f || (bound > 0.0f && bound <= refusal->bound) || DIVE_MUTANT(AnyBound)) &&
                        (nowMs - refusal->atMs < KEPT_MS || DIVE_MUTANT(ForEver)) &&
                        NearMoveRules::Apart(refusal->to, to) < SAME_POINT_YARDS &&
                        (NearMoveRules::Apart(refusal->from, from) < SAME_START_YARDS || DIVE_MUTANT(AnyStart));
             });
     }
 
-    void Note(std::uint32_t mapId, Place const& from, Place const& to, bool statesLimit, std::uint32_t nowMs)
+    // bound: the caller's, when the way was refused only as dearer than that; 0: no caller gets a way
+    void Note(std::uint32_t mapId, Place const& from, Place const& to, bool statesLimit, float bound,
+              std::uint32_t nowMs)
     {
-        _kept[_next] = Refusal{from, to, mapId, nowMs, statesLimit};
+        _kept[_next] = Refusal{from, to, mapId, nowMs, bound, statesLimit};
         _next = DIVE_MUTANT(OnePlace) ? 0 : (_next + 1) % KEPT;
     }
 
@@ -111,6 +117,7 @@ private:
         Place to;
         std::uint32_t mapId = 0;
         std::uint32_t atMs = 0;
+        float bound = 0.0f;
         bool statesLimit = false;
     };
     std::array<std::optional<Refusal>, KEPT> _kept{};

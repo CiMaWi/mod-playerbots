@@ -162,10 +162,11 @@ private:
     // How a move with the bot or its point under water goes on; way holds the way found through the water (WM7b)
     DiveRules::Course CourseThroughWater(float x, float y, float z, bool botUnder, bool pointUnder,
                                          std::optional<PathGenerator>& way);
-    // Whether a search from here to the point was refused in the water a moment ago: it is not asked again now
-    bool DiveRefusedLately(float x, float y, float z) const;
+    // Whether a search from here to the point was refused in the water a moment ago: it is not asked again now. bound:
+    // the dearest way that search takes, 0 for any
+    bool DiveRefusedLately(float x, float y, float z, float bound) const;
     // Keeps the search's refusal in the water, and writes its row; false: it was no such refusal
-    bool KeepDiveRefusal(PathGenerator const& path, float x, float y, float z);
+    bool KeepDiveRefusal(PathGenerator const& path, float x, float y, float z, float bound);
     // The shortest way to a ground at x, y near z: modified_z is that ground and best holds the way's search;
     // INVALID_HEIGHT when no ground has a way. Its searches take no way dearer than wayBound
     void SearchForBestPath(float x, float y, float z, float& modified_z, std::optional<PathGenerator>& best,
