@@ -2914,6 +2914,18 @@ void TestDeadFixed()
     Check(!ReclaimReaches(36.0f, 17.0f) && !ReclaimReaches(36.0f, -17.0f), "reach: 36 yd off and 17 below: out");
     Check(ReclaimReaches(36.0f, 0.0f) && !ReclaimReaches(36.1f, 0.0f) && !ReclaimReaches(0.0f, 36.1f),
           "reach: the reclaim's 39 yd less the arrival's 3");
+    // WM9b: a ghost's floor over water (ground, level, the corpse's height, yards from it)
+    Check(GhostFloor(-78.5f, 0.0f, -8.0f, 0.0f) == 0.0f && GhostFloor(-78.5f, 0.0f, -8.0f, 31.0f) == 0.0f,
+          "ghost floor: over a corpse 8 yd down the surface");
+    Check(GhostFloor(-100000.0f, 0.0f, -8.0f, 0.0f) == 0.0f, "ghost floor: the surface with no bed in the search");
+    Check(GhostFloor(-78.5f, 0.0f, -45.0f, 0.0f) == -45.0f,
+          "ghost floor: the surface out of reach: the corpse's depth");
+    Check(GhostFloor(-40.0f, 0.0f, -45.0f, 10.0f) == -40.0f, "ghost floor: the bed that lies above that depth");
+    Check(GhostFloor(-78.5f, 0.0f, -30.0f, 5.0f) == 0.0f && GhostFloor(-78.5f, 0.0f, -30.0f, 31.0f) == -30.0f,
+          "ghost floor: the reach has three dimensions");
+    Check(GhostFloor(-10.0f, 0.0f, 50.0f, 10.0f) == 0.0f, "ghost floor: never over the water, for a corpse on a cliff");
+    Check(GhostFloor(4.0f, 5.0f, 4.0f, 0.0f) == 4.0f && GhostFloor(4.0f, -200000.0f, 4.0f, 0.0f) == 4.0f,
+          "ghost floor: waded and dry ground stay");
     Check(LooksAnew(false, 0.0f, false, false), "look place: the death's first look");
     Check(!LooksAnew(true, ARRIVE_YARDS, false, false) && LooksAnew(true, ARRIVE_YARDS + 0.1f, false, false),
           "look place: kept until the ghost moved more than ARRIVE_YARDS");

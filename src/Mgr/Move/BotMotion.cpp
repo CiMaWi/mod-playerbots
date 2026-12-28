@@ -192,7 +192,8 @@ void NoteDive(PlayerbotAI& botAI, Player const& bot, PathGenerator const* way, b
     std::optional<NearMoveRules::Place> const start =
         way ? DiveStart(*way)
             : std::optional(NearMoveRules::Place{bot.GetPositionX(), bot.GetPositionY(), bot.GetPositionZ()});
-    dive.ordered = pointUnder && start;
+    // A ghost's dive is none of the bot's: it breathes, rides and reports nothing, and may rise under water
+    dive.ordered = pointUnder && start && bot.IsAlive();
     if (!dive.ordered)
         return;
     dive.start = *start;
