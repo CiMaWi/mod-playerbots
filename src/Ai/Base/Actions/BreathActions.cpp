@@ -1,0 +1,115 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#include "BreathActions.h"
+
+#include <algorithm>
+
+#include "BotMotion.h"
+#include "Playerbots.h"
+#include "Steering.h"
+#include "WorldLog.h"
+
+namespace
+{
+// A place with air farther off than this is not the way back: the bot did not swim from there
+constexpr float DRY_REACH_YARDS = 100.0f;
+
+// Whether nothing is between the bot's middle and the air over its head
+bool OpenAbove(Player const& bot, float level)
+{
+    float const x = bot.GetPositionX();
+    float const y = bot.GetPositionY();
+    return bot.GetMap()->isInLineOfSight(x, y, bot.GetPositionZ() + bot.GetCollisionHeight() / 2.0f, x, y, level + 0.5f,
+                                         bot.GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing);
+}
+}  // namespace
+
+bool BreathTrigger::IsActive()
+{
+    BotMotion::Breathing& state = BotMotion::StoreOf(*botAI).breath;
+    state.order = Breath::Order::None;
+    if (!bot->IsAlive())
+    {
+        state.holding = false;
+        state.dry.reset();
+        return false;
+    }
+
+    bool const under = Steering::UnderSurface(bot);
+    NearMoveRules::Place const here{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    if (!under && bot->IsInWater())
+    {
+        state.dry = here;
+        state.dryMap = bot->GetMapId();
+    }
+
+    std::optional<uint32> const left = bot->GetBreathLeft();
+    if (!left && !state.holding)
+        return false;
+
+    float const level = bot->GetLiquidData().Level;
+    float const depth = under ? std::max(level - here.z, 0.0f) : 0.0f;
+    float backYards = 0.0f;
+    if (under && state.dry && state.dryMap == bot->GetMapId())
+    {
+        backYards = bot->GetExactDist(state.dry->x, state.dry->y, state.dry->z);
+        if (backYards > DRY_REACH_YARDS)
+            backYards = 0.0f;
+    }
+
+    Breath::Reading reading{left, under, state.holding, std::max(depth, backYards), bot->GetSpeed(MOVE_SWIM)};
+    Breath::Order order = Breath::Decide(reading);
+    if (order == Breath::Order::Up)
+    {
+        // Only now is the line up asked: the longer way has said that it is time
+        state.back = backYards > 0.0f && !OpenAbove(*bot, level);
+        reading.yardsToAir = state.back ? backYards : depth;
+        order = Breath::Decide(reading);
+        state.to = state.back ? NearMoveRules::Place{state.dry->x, state.dry->y, level}
+                              : NearMoveRules::Place{here.x, here.y, level};
+    }
+
+    state.order = order;
+    return order != Breath::Order::None;
+}
+
+bool BreathAction::Execute(Event /*event*/)
+{
+    BotMotion::Breathing& state = BotMotion::StoreOf(*botAI).breath;
+    float const seconds = bot->GetBreathLeft().value_or(0) / static_cast<float>(IN_MILLISECONDS);
+    auto const note = [&](char const* choice, char const* reason)
+    { WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, choice, reason, seconds); };
+
+    switch (state.order)
+    {
+        case Breath::Order::Up:
+            if (!state.holding)
+            {
+                state.holding = true;
+                state.held = false;
+                bot->InterruptNonMeleeSpells(false);
+                note("breath_up", state.back ? "back" : "up");
+            }
+            // A refused or repeated order changes nothing: the tick stays with the breath
+            MoveTo(bot->GetMapId(), state.to.x, state.to.y, state.to.z, false, false, false, false,
+                   MovementPriority::MOVEMENT_FORCED);
+            return true;
+        case Breath::Order::Hold:
+            if (!state.held)
+            {
+                state.held = true;
+                note("breath_hold", "air");
+            }
+            return true;
+        case Breath::Order::Done:
+            state.holding = false;
+            note("breath_done", "full");
+            return true;
+        default:
+            return false;
+    }
+}

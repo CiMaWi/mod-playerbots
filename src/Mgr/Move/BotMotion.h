@@ -12,6 +12,7 @@
 #include <string_view>
 
 #include "BotMotionRules.h"
+#include "BreathRules.h"
 #include "NearMoveRules.h"
 
 class LastMovement;
@@ -24,6 +25,19 @@ class Unit;
 // ask their own questions first.
 namespace BotMotion
 {
+// Water movement WM2: what the breath trigger read and where the breath action swims (BreathActions.h)
+struct Breathing
+{
+    Breath::Order order = Breath::Order::None;  // the trigger's last answer
+    bool holding = false;                       // the bot goes up for air or waits there for a full breath
+    bool held = false;                          // the row of the arrival at air is written
+    bool back = false;                          // the way up is blocked: `to` is where the bot went under
+    NearMoveRules::Place to{};                  // the order up
+    // The last place in water with the head out, and its map
+    std::optional<NearMoveRules::Place> dry;
+    std::uint32_t dryMap = 0;
+};
+
 // Made at the bot's first launch (PlayerbotAI::motion). Only the bot's map thread touches it; not saved
 struct Store
 {
@@ -35,6 +49,7 @@ struct Store
     // The point of the last order refused under water that has its row, and when: an order is given again every tick
     std::optional<NearMoveRules::Place> diveRefused;
     std::uint32_t diveRefusedMs = 0;
+    Breathing breath;
     // Where the order was given: a place of another map is never reached here
     std::uint32_t mapId = 0;
     std::uint32_t instanceId = 0;

@@ -9,6 +9,7 @@
 
 #include "AwarenessRetreat.h"
 #include "BotStateTriggers.h"
+#include "BreathActions.h"
 #include "ControlStrategy.h"
 #include "CureTriggers.h"
 #include "FishingTriggers.h"
@@ -250,6 +251,7 @@ public:
         creators["need world buff"] = &TriggerContext::need_world_buff;
         creators["falling"] = &TriggerContext::falling;
         creators["falling far"] = &TriggerContext::falling_far;
+        creators["breath"] = &TriggerContext::breath;
 
         creators["rpg"] = &TriggerContext::rpg;
         creators["rpg taxi"] = &TriggerContext::rpg_taxi;
@@ -479,6 +481,7 @@ private:
     static Trigger* need_world_buff(PlayerbotAI* botAI) { return new NeedWorldBuffTrigger(botAI); }
     static Trigger* falling(PlayerbotAI* botAI) { return new IsFallingTrigger(botAI); }
     static Trigger* falling_far(PlayerbotAI* botAI) { return new IsFallingFarTrigger(botAI); }
+    static Trigger* breath(PlayerbotAI* botAI) { return new BreathTrigger(botAI); }
     static Trigger* player_wants_in_bg(PlayerbotAI* botAI) { return new PlayerWantsInBattlegroundTrigger(botAI); }
     static Trigger* rpg(PlayerbotAI* botAI) { return new RpgTrigger(botAI); }
     static Trigger* rpg_taxi(PlayerbotAI* botAI) { return new RpgTaxiTrigger(botAI); }
