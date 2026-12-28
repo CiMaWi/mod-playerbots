@@ -44,9 +44,9 @@ struct HeldInput
 
 struct Run
 {
-    std::vector<Order> orders;
+    std::vector<Order> orders;  // their inputs are bought at the auction visit
     std::vector<HeldInput> ownCasts;
-    bool placed{false};  // the stop took the mail, the crafts and the post for them; no more are bought on the trip
+    std::vector<Order> crafts;  // the orders the stop took over to craft; with any, no more are bought on the trip
 };
 }  // namespace SaleInputs
 

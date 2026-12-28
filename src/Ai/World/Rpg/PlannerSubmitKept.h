@@ -16,6 +16,8 @@
 #include "GlyphRules.h"
 #include "ItemMarketRules.h"
 
+class PlayerbotAI;
+
 namespace AuctionIndex
 {
 struct Snapshot;  // AuctionIndexRules.h
@@ -24,10 +26,19 @@ namespace AuctionRules
 {
 struct Table;  // AuctionRules.h
 }
+namespace NewRpgInternal
+{
+struct RunRead;  // NewRpgErrandStart.cpp
+}
 namespace SkillPath
 {
 struct Path;  // SkillPathRules.h
 }
+namespace UpkeepNeeds
+{
+struct NeedRates;   // UpkeepNeedRules.h
+struct VisitNeeds;  // UpkeepNeedRules.h
+}  // namespace UpkeepNeeds
 
 namespace Planner
 {
@@ -67,6 +78,12 @@ struct SubmitKept
     Snapshot const& snapshot;
     Market market;
     Carried carried;
+    std::shared_ptr<UpkeepNeeds::NeedRates const> rates;   // NeedRatesOf
+    std::shared_ptr<UpkeepNeeds::VisitNeeds const> visit;  // the errand needs (NewRpgInternal::ErrandNeeds)
+    std::shared_ptr<NewRpgInternal::RunRead const> run;    // what the town run read, for the trip's figures
+    // The trip's figures are being read (NewRpgInternal::ReadTripAtSubmit): nothing the bot remembers changes, and the
+    // town run's PerfMonitor rows stand still
+    bool readsTrip{false};
 };
 
 // Sets the bot's pointer for the scope of a submit
@@ -85,6 +102,9 @@ private:
     SubmitKept*& _pointer;
     SubmitKept _kept;
 };
+
+// The bot's rates (BotNeedRates): a goals submit computes them once, for its errand needs and for the job
+std::shared_ptr<UpkeepNeeds::NeedRates const> NeedRatesOf(PlayerbotAI* botAI, Snapshot const& snapshot);
 }  // namespace Planner
 
 #endif

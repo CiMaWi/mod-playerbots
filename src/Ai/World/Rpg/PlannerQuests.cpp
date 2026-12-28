@@ -30,10 +30,12 @@
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "EliteQuestRules.h"
+#include "ErrandTrip.h"
 #include "GameObjectData.h"
 #include "GatherLive.h"
 #include "GoalModel.h"
 #include "GoalRoute.h"
+#include "GoalTrip.h"
 #include "Log.h"
 #include "NeedGoalBridge.h"
 #include "NewRpgHelpers.h"
@@ -1044,6 +1046,47 @@ std::vector<uint32> ClassTrainerTaught(UpkeepIndex const& upkeep, uint8 cls)
     return taught;
 }
 
+namespace
+{
+// The errand trips of a job's options, on its worker. The references are the job's own and outlive its plan. A fault
+// costs the bot that option, not its plan; without figures no errand is offered
+Goals::TripBuild GoalTrips(std::shared_ptr<WorldTravel::TripFigures const> const& read, Snapshot const& snapshot,
+                           RouteCostInputs const& route)
+{
+    return [&snapshot, &route, read, roads = std::make_shared<WorldTravel::VendorRoads>()](
+               Goals::Goal const& goal, Goals::RoutePlan const& plan) -> Goals::TripOffer
+    {
+        if (!read)
+            return {.refused = "no_figures"};
+        PerfMonitorScope const timer(sPerfMonitor.acquire(PERF_MON_TOTAL, "planner goals trip"));
+        try
+        {
+            WorldTravel::GoalTripParts parts{.Route = snapshot.route};
+            if (!plan.orders.empty())
+                parts.FirstWork = {plan.orders.front().mapId, plan.orders.front().x, plan.orders.front().y,
+                                   read->Places.Here.Z};
+            if (goal.errand == Goals::ErrandPurpose::StrengthGear)
+            {
+                std::shared_ptr<AuctionIndex::Snapshot const> const market = AuctionIndex::Current();
+                parts.GearCopper =
+                    std::max<uint32>(market ? Strength::TypicalGearPrice(market->items, snapshot.level) : 0, 1);
+            }
+            auto const figures =
+                std::make_shared<WorldTravel::TripFigures const>(WorldTravel::GoalTripFigures(*read, parts));
+            WorldTravel::PlannedErrands trip =
+                WorldTravel::PlanErrandTrip(*figures, Goals::TripOrderOf(goal), route, roads.get());
+            trip.Read = figures;
+            return Goals::OfferOf(goal, std::move(trip), figures->Places.RunSpeed);
+        }
+        catch (...)
+        {
+            PerfMonitorScope const failed(sPerfMonitor.acquire(PERF_MON_TOTAL, "planner goals trip failed"));
+            return {.refused = "trip_failed"};
+        }
+    };
+}
+}  // namespace
+
 Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates const& rates,
                      SkillPath::PathInputs pathInputs, NodeRoute::Meter* meter)
 {
@@ -1151,7 +1194,8 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
             plan = std::make_shared<Goals::GoalPlan const>(Goals::PlanGoals(
                 snapshot, std::move(context), filled,
                 GoalRoute::Builder(graph, data.nodes, data.zones, NodeSearch(graph, snapshot.route, route),
-                                   std::move(timer), meter, drawControlPercent)));
+                                   std::move(timer), meter, drawControlPercent),
+                GoalTrips(situation.errandFigures, snapshot, route)));
         }
         catch (...)
         {

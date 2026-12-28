@@ -11,12 +11,14 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <utility>
 #include <vector>
 
 #include "AuctionBuyList.h"
 #include "CraftLineTypes.h"
+#include "ErrandTypes.h"
 #include "ItemWorthRules.h"
 #include "MailRules.h"
 #include "SessionRules.h"
@@ -27,35 +29,6 @@
 // bot's map thread, tests/errand-trips-selftest.cpp runs the same code.
 namespace WorldTravel
 {
-// Append-only: the upkeep needs (WU) shop, train and ride; later plans add mail and the bank (WB), the auction house
-// (WA) and town visits (WC)
-enum class ErrandKind : uint8_t
-{
-    TurnIn,
-    Sell,
-    Repair,
-    BuyBag,
-    BindHearth,
-    LearnFlight,
-    Shop,
-    Train,
-    Ride,
-    Weapon,        // a weapon skill at a weapon master (WU15a)
-    Mail,          // the bank-mail plan (WB8)
-    BankWithdraw,  // due items from the bank
-    BankDeposit,   // kept items into the bank
-    Tame,          // a hunter without a pet tames a beast at its spawn (upkeep WU21b)
-    Stable,        // a hunter stores an unwanted pet at a stable master, then tames a wanted one (upkeep WU21c)
-    Profession,    // a profession, its next rank or a recipe at a profession trainer (professions plan)
-    Craft,         // a craft at a station: an anvil, a forge or a fire (professions plan)
-    Auction,       // listing and buying at an auctioneer (auction plan)
-    PvpGear,       // a PvP item bought at a PvP vendor into the PvP set (loadouts WLO6b)
-    Charter,       // a guild charter bought or turned in, or an emblem bought, at a guild master (guilds WGU1c)
-    GuildBank      // things into and out of the guild's bank (guilds WGU2b)
-};
-constexpr uint8_t ERRAND_KIND_COUNT = 21;
-static_assert(static_cast<uint8_t>(ErrandKind::GuildBank) + 1 == ERRAND_KIND_COUNT, "a count for every errand kind");
-
 inline char const* ErrandKindName(ErrandKind kind)
 {
     switch (kind)
@@ -172,14 +145,6 @@ constexpr float HAND_IN_DETOUR_MINUTES = 1.0f;
 // A need that is not due joins a stop the trip makes anyway and never pays a detour
 constexpr float JOIN_WORTH = 1.0f;  // copper
 
-struct ErrandPlace
-{
-    uint32_t MapId = 0;
-    float X = 0.0f;
-    float Y = 0.0f;
-    float Z = 0.0f;
-};
-
 // Questing-4 QU50 (QU.38): a place that serves an errand the bot wants done, which the route's tie reads
 struct WantedService
 {
@@ -219,6 +184,7 @@ struct ErrandOffer
     bool Held = false;
     // Economy EC45: a town run's craft whose recipe the trip's profession stop teaches (that trainer spell): after it
     uint32_t Learns = 0;
+    uint32_t Vendor = 0;  // done at this vendor's own stop only (VendorsByRoad::Bind)
 };
 
 // A place near the bot that offers services: a vendor (that may repair), an innkeeper, a flight master
@@ -498,7 +464,7 @@ inline void ProvideRepair(ErrandSnapshot const& snapshot, std::vector<ErrandOffe
 }
 
 // One offer per stock kind (§3.6) at any vendor that sells it: the vendor covering the most due kinds gains most, then
-// the one covering more other kinds, then the nearest; the vendor visit's shopping list buys there (ShopAtVendor)
+// the one covering more other kinds, then the nearest; the vendor visit's buy list buys there (VendorBuyRules.h)
 inline void ProvideShopping(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
 {
     for (uint32_t bit = 1; bit <= UINT16_MAX; bit <<= 1)
@@ -1301,18 +1267,6 @@ inline void MergeServiceStops(std::vector<ServiceStop>& stops, std::vector<Servi
     }
 }
 
-// NR12b: an auction errand is still ahead of a running trip from stop `from` on (that stop's own while its flag
-// stands): the bank visit there finds the sale stock due for it. A stop's flag drops once its errand ran, so an
-// auction stop before the bank's makes nothing due
-template <typename Stop>
-inline bool AuctionAhead(std::vector<Stop> const& stops, std::size_t from)
-{
-    for (std::size_t s = from; s < stops.size(); ++s)
-        if (stops[s].auction)
-            return true;
-    return false;
-}
-
 // The travel plan's providers; a later plan adds its row to its own copy of this table, PlanTrip stays as it is
 inline std::vector<ProviderRow> const& TravelProviders()
 {
@@ -1440,6 +1394,8 @@ inline bool StopTakes(TripStop const& stop, ErrandOffer const& offer)
 {
     if (offer.Placed)
         return Yards(stop.Place, offer.Place) <= STOP_JOIN_YARDS;
+    if (offer.Vendor && stop.Id != offer.Vendor)
+        return false;
     // A craft without a station (or with one the bot lights itself) is done wherever the trip stops
     if (!offer.Service)
         return offer.Kind == ErrandKind::Craft;
@@ -1743,32 +1699,6 @@ inline bool PostsAfterCraft(TripStop const& stop)
     return (stop.Services & SERVICE_AUCTIONEER) &&
            std::any_of(stop.Errands.begin(), stop.Errands.end(),
                        [](ErrandOffer const& errand) { return errand.Kind == ErrandKind::Craft; });
-}
-
-// What a town stop still has to do: the mail, the crafts, the post of what they made, the queued crafts tried
-struct StopParts
-{
-    bool Mail = false;
-    bool Craft = false;
-    bool PostDue = false;
-    uint8_t Tried = 0;
-};
-
-// Purchases that wait in the mail belong to the stop, whatever the trip planned there. A sale's inputs are crafted and
-// posted; a green bought to disenchant is crafted (economy-2 ED4)
-inline StopParts AfterPurchases(StopParts parts, bool saleCrafts, bool greenDue)
-{
-    if (saleCrafts)
-    {
-        parts.Mail = parts.Craft = parts.PostDue = true;
-        parts.Tried = 0;
-    }
-    if (greenDue)
-    {
-        parts.Mail = parts.Craft = true;
-        parts.Tried = 0;
-    }
-    return parts;
 }
 
 // The detour rule: an errand joins a stop already on the trip when one can take it; a new stop opens only when the
@@ -2332,18 +2262,19 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
     return plan;
 }
 
-// NR13: the vendor stops of a trip keep the errand walk limit by their route, not only the straight line: why a route
-// refuses a vendor (the words of its errand vendor_drop row)
+// NR13, CN.88: the vendor stops of a trip keep the errand walk limit by their road, not only the straight line: why a
+// vendor is left out (the words of its errand vendor_drop row)
 constexpr char const* VENDOR_NO_ROUTE = "no_route";
 constexpr char const* VENDOR_ROUTE_TOO_FAR = "route_too_far";
-// The route searches one errand start runs at most (a map thread); past them a vendor stands by its straight distance
+constexpr char const* VENDOR_UNCHECKED = "route_unchecked";  // the trip's searches were spent (CN.96)
+// The road searches one trip runs at most
 constexpr std::size_t VENDOR_ROUTE_SEARCHES = 8;
 
 struct DroppedVendor
 {
     uint32_t Entry = 0;
     ErrandPlace Place;
-    float RouteSeconds = 0.0f;  // 0 for no route
+    float RouteSeconds = 0.0f;  // 0 for no route, or none asked
     char const* Reason = "";
 };
 
@@ -2360,61 +2291,98 @@ inline bool UsesVendor(TripStop const& stop)
                        });
 }
 
-// PlanTrip, then the vendor stops it chose asked for their route's seconds from the start (`routeSeconds(place)`,
-// negative when there is none), in the trip's order. A vendor with no route or over the limit leaves the known stops,
-// with the vendors within STOP_JOIN_YARDS of it (the same walk), and the trip is planned again; an errand placed at
-// that vendor is left out with the same word
-template <typename RouteSeconds>
-inline TripPlan PlanTripByRoute(TripRequest const& request, std::vector<ServiceStop> stops,
-                                std::vector<ErrandOffer> offers, RouteSeconds const& routeSeconds,
-                                std::vector<DroppedVendor>& dropped)
+// The road's seconds from the bot to a place, negative when there is none
+using RouteSeconds = std::function<float(ErrandPlace const&)>;
+
+// PlanTrip over known stops and offers whose vendors are held to their road. A vendor without a road, over the limit or
+// past the searches leaves the known stops, with the vendors within STOP_JOIN_YARDS of it (the same walk) and the
+// errands placed there. Without `road` every vendor fits
+class VendorsByRoad
 {
-    std::vector<ErrandPlace> fits;
-    std::vector<Refusal> leftOut;
-    std::size_t searches = 0;
-    for (;;)
+public:
+    VendorsByRoad(RouteSeconds road, std::vector<ServiceStop> stops, std::vector<ErrandOffer> offers)
+        : _road(std::move(road)), _stops(std::move(stops)), _offers(std::move(offers))
     {
-        TripPlan plan = PlanTrip(request, stops, offers);
-        bool replan = false;
-        for (TripStop const& stop : plan.Stops)
-        {
-            auto const here = [&stop](ErrandPlace const& place) { return Yards(place, stop.Place) <= STOP_JOIN_YARDS; };
-            if (searches >= VENDOR_ROUTE_SEARCHES || !UsesVendor(stop) || std::any_of(fits.begin(), fits.end(), here))
-                continue;
-
-            ++searches;
-            float const seconds = routeSeconds(stop.Place);
-            if (seconds >= 0.0f && seconds <= ERRAND_MAX_WALK_MINUTES * 60.0f)
-            {
-                fits.push_back(stop.Place);
-                continue;
-            }
-
-            char const* const reason = seconds < 0.0f ? VENDOR_NO_ROUTE : VENDOR_ROUTE_TOO_FAR;
-            dropped.push_back({stop.Id, stop.Place, std::max(seconds, 0.0f), reason});
-            stops.erase(std::remove_if(stops.begin(), stops.end(), [&here](ServiceStop const& service)
-                                       { return (service.Services & SERVICE_VENDOR) && here(service.Place); }),
-                        stops.end());
-            for (auto offer = offers.begin(); offer != offers.end();)
-            {
-                if (offer->Placed && (offer->Service & SERVICE_VENDOR) && here(offer->Place))
-                {
-                    leftOut.push_back({*offer, reason, 0.0f, 0.0f});
-                    offer = offers.erase(offer);
-                }
-                else
-                    ++offer;
-            }
-            replan = true;
-            break;
-        }
-        if (replan)
-            continue;
-
-        plan.Refused.insert(plan.Refused.end(), leftOut.begin(), leftOut.end());
-        return plan;
     }
-}
+
+    bool Fits(uint32_t entry, ErrandPlace const& place)
+    {
+        auto const beside = [&place](ErrandPlace const& other) { return Yards(place, other) <= STOP_JOIN_YARDS; };
+        if (!_road || std::any_of(_fits.begin(), _fits.end(), beside))
+            return true;
+        if (std::any_of(_dropped.begin(), _dropped.end(),
+                        [&beside](DroppedVendor const& vendor) { return beside(vendor.Place); }))
+            return false;
+
+        char const* reason = VENDOR_UNCHECKED;
+        float seconds = 0.0f;
+        if (_searches < VENDOR_ROUTE_SEARCHES)
+        {
+            ++_searches;
+            seconds = _road(place);
+            if (seconds >= 0.0f && seconds <= ERRAND_MAX_WALK_MINUTES * SECONDS_PER_MINUTE)
+            {
+                _fits.push_back(place);
+                return true;
+            }
+            reason = seconds < 0.0f ? VENDOR_NO_ROUTE : VENDOR_ROUTE_TOO_FAR;
+        }
+        _dropped.push_back({entry, place, std::max(seconds, 0.0f), reason});
+        LeaveOut(place, reason);
+        return false;
+    }
+
+    // The trip with every vendor stop asked for its road, planned again after each that leaves
+    TripPlan Plan(TripRequest const& request)
+    {
+        for (;;)
+        {
+            TripPlan plan = PlanTrip(request, _stops, _offers);
+            auto const unfit = std::find_if(plan.Stops.begin(), plan.Stops.end(), [this](TripStop const& stop)
+                                            { return UsesVendor(stop) && !Fits(stop.Id, stop.Place); });
+            if (unfit == plan.Stops.end())
+            {
+                plan.Refused.insert(plan.Refused.end(), _leftOut.begin(), _leftOut.end());
+                return plan;
+            }
+            LeaveOut(unfit->Place, _dropped.back().Reason);
+        }
+    }
+
+    // The need is met at this vendor alone
+    void Bind(ErrandKind need, uint32_t vendor)
+    {
+        for (ErrandOffer& offer : _offers)
+            if (offer.Kind == need)
+                offer.Vendor = vendor;
+    }
+
+    std::vector<DroppedVendor> const& Dropped() const { return _dropped; }
+
+private:
+    void LeaveOut(ErrandPlace const& place, char const* reason)
+    {
+        auto const beside = [&place](ErrandPlace const& other) { return Yards(place, other) <= STOP_JOIN_YARDS; };
+        std::erase_if(_stops, [&beside](ServiceStop const& service)
+                      { return (service.Services & SERVICE_VENDOR) && beside(service.Place); });
+        std::erase_if(_offers,
+                      [&](ErrandOffer const& offer)
+                      {
+                          if (!offer.Placed || !(offer.Service & SERVICE_VENDOR) || !beside(offer.Place))
+                              return false;
+                          _leftOut.push_back({offer, reason, 0.0f, 0.0f});
+                          return true;
+                      });
+    }
+
+    RouteSeconds _road;
+    std::vector<ServiceStop> _stops;
+    std::vector<ErrandOffer> _offers;
+    std::vector<ErrandPlace> _fits;
+    std::vector<DroppedVendor> _dropped;
+    std::vector<Refusal> _leftOut;
+    std::size_t _searches = 0;
+};
 
 // How an errand trip's end is recorded (the status core's errand clean-up, CS14)
 enum class ErrandEndRow : uint8_t
@@ -2424,9 +2392,6 @@ enum class ErrandEndRow : uint8_t
     Cut,    // errand_cut: no stop was visited when something outside the trip ended it (StatusEnd::Cut)
     Sick    // errand_sick: resurrection sickness ended the trip; its minutes do not count
 };
-
-// An ordered bag is bought only when the money left after its price still covers the visit's upkeep reserve (NR21)
-inline bool BagBuyAllowed(uint64_t money, uint64_t price, uint64_t reserve) { return money >= price + reserve; }
 
 // A trip of its own: one of its stops paid the usual trip's minutes (TripStop::OpensTrip, NQ8)
 inline bool TripOpened(TripPlan const& plan)
@@ -2462,50 +2427,6 @@ constexpr char const* ErrandEndWord(ErrandEndRow row)
             return "errand_sick";
     }
     return "";
-}
-
-// NQ25: the trainer the planner ordered is the trip's first stop behind the `lead` hand-in stops (PN5), wherever it
-// stands: no walk limit, no route limit, no worth test (the planner priced its journey, NQ.4 NQ.20). A stop of the trip
-// that already has the trainer's entry is moved to the front; else `ordered` is put there. No entry (an unordered
-// trip), or none to add (`ordered` null: its spawn refused, NQ20) leaves the stops as they are. One class trainer a
-// trip (NQL4a): the ordered one trains, so every other stop gives up its class trainer, and a stop that `bare` then
-// finds without a part is left out (goal-train60-A: Stormwind's 914 trained, then the trip's own stop at 5480 beside it
-// skipped train_short). A riding trainer, a weapon master and a profession trainer keep their stops. True when the
-// trainer is the first stop afterwards. Stop needs `trainerEntry`, `trainerRiding`, `trainerWeapon` and
-// `trainerProfession`
-template <typename Stop, typename Bare>
-bool PutOrderedTrainerFirst(std::vector<Stop>& stops, std::uint32_t entry, Stop const* ordered, Bare const& bare,
-                            std::size_t lead = 0)
-{
-    if (!entry)
-        return false;
-    std::size_t at = std::min(lead, stops.size());
-    auto const named =
-        std::find_if(stops.begin(), stops.end(), [entry](Stop const& stop) { return stop.trainerEntry == entry; });
-    if (named != stops.end())
-    {
-        at = std::min(at, static_cast<std::size_t>(named - stops.begin()));
-        std::rotate(stops.begin() + static_cast<std::ptrdiff_t>(at), named, named + 1);
-    }
-    else if (ordered)
-        stops.insert(stops.begin() + static_cast<std::ptrdiff_t>(at), *ordered);
-    else
-        return false;
-    auto kept = stops.begin() + static_cast<std::ptrdiff_t>(at) + 1;
-    for (auto stop = kept; stop != stops.end(); ++stop)
-    {
-        bool const classTrainer =
-            stop->trainerEntry && !stop->trainerRiding && !stop->trainerWeapon && !stop->trainerProfession;
-        if (classTrainer)
-            stop->trainerEntry = 0;
-        if (classTrainer && bare(*stop))
-            continue;
-        if (kept != stop)
-            *kept = std::move(*stop);
-        ++kept;
-    }
-    stops.erase(kept, stops.end());
-    return true;
 }
 }  // namespace WorldTravel
 

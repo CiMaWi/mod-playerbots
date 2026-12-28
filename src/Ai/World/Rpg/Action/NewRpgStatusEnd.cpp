@@ -12,8 +12,10 @@
 #include <variant>
 
 #include "Awareness.h"
+#include "BankMailState.h"
 #include "BotTravel.h"
 #include "ErrandRules.h"
+#include "ErrandTypes.h"
 #include "EventLog.h"
 #include "GatherLive.h"
 #include "GatherPassBy.h"
@@ -42,6 +44,7 @@
 #include "Timer.h"
 #include "TravelLegRules.h"
 #include "TravelTransportGeometry.h"
+#include "VisitLifecycle.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 #include "WorldLogStatus.h"
@@ -108,6 +111,9 @@ constexpr std::string_view TRAVEL_ABORT_PREFIX = "abort:";
 void EndErrands(PlayerbotAI* botAI, NewRpgInfo::Errands const& data, Outcome outcome)
 {
     Player* bot = botAI->GetBot();
+    // A stop's creature visit is the trip's own: it ends with the trip, before the trip's tasks are judged
+    if (BankMail::VisitRuns(botAI->bankMail) && BankMail::TripBound(botAI->bankMail.visit.kind))
+        BankMail::EndVisits(botAI, BankMail::VisitEnd::Reset);
     WorldTravel::SlotMeasure& measure =
         botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
     uint32 const now = getMSTime();
@@ -483,15 +489,16 @@ WorldLogFormat::Alternatives RpgStatus::StartStop(PlayerbotAI* botAI, WorldPosit
         NewRpgInfo::ErrandStop const& stop = errands->stops[errands->stop];
         at = stop.pos;
         uint32 entry = 0;
-        if (!stop.turnIns.empty() && !stop.turnIns.front().enderIsObject)
+        if (WorldTravel::ErrandTask const* const turnIn = WorldTravel::NamedTurnIn(stop.tasks);
+            turnIn && !turnIn->IsObject)
         {
-            entry = stop.turnIns.front().ender;
-            fields.Add({"quest", static_cast<float>(stop.turnIns.front().questId)});
+            entry = turnIn->Entry;
+            fields.Add({"quest", static_cast<float>(turnIn->Id)});
         }
-        else if (stop.vendorEntry)
-            entry = stop.vendorEntry;
-        else if (stop.trainerEntry)
-            entry = stop.trainerEntry;
+        else if (auto const* const vendor = WorldTravel::FindTask(stop.tasks, WorldTravel::ErrandStep::Vendor))
+            entry = vendor->Entry;
+        else if (auto const* const trainer = WorldTravel::TaskToDo(stop.tasks, WorldTravel::ErrandStep::Trainer))
+            entry = trainer->Entry;
         if (entry)
             fields.Add({"entry", static_cast<float>(entry)});
     }
@@ -546,9 +553,9 @@ NewRpgInfo::Errands RpgStatus::ErrandTrip(std::vector<NewRpgInfo::ErrandStop> st
 {
     NewRpgInfo::Errands errands;
     for (NewRpgInfo::ErrandStop const& stop : stops)
-        if (stop.vendorEntry)
+        if (auto const* const vendor = WorldTravel::FindTask(stop.tasks, WorldTravel::ErrandStep::Vendor))
         {
-            errands.vendorEntry = stop.vendorEntry;
+            errands.vendorEntry = vendor->Entry;
             break;
         }
     errands.stops = std::move(stops);

@@ -700,7 +700,7 @@ void ReadBagStock(Player const* bot, ItemReader& reader, std::vector<BankItemIn>
 // Professions WR17: what the bank-space rule reads (BankRules.h, DecideBankSpace): the bank bag slots bought and
 // filled, the next slot's price from the core's table (WorldSession::HandleBuyBankSlotOpcode reads the same), the
 // carried empty plain bag with the most slots (the cheaper on a tie) and the money above the reserve, as a bag buy
-// reads it (BuyAction.cpp, ShouldBuyVendorBag)
+// reads it (VendorBuyRules.h)
 void ReadBankSpace(PlayerbotAI* botAI, Player const* bot, BankIn& in)
 {
     BankSpaceIn& space = in.space;

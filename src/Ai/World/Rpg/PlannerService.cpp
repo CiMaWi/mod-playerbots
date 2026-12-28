@@ -119,6 +119,7 @@ struct FirstRefusal
     Goals::GoalKind kind{Goals::GoalKind::None};
     std::size_t options{0};     // the plan's ranked options (WT63e: GoalApply::NotStartedReason)
     bool stalled{false};        // an option met its stalled key
+    bool asked{false};          // its errand trip fell through and asked a new plan (GoalApply::TripAsksPlan)
     GoalApply::NotStarted why;  // planner-4 PW1: the path that refused the best option
 };
 
@@ -169,7 +170,8 @@ bool AtGuildMeeting(PlayerbotAI* botAI)
     return join && join->meet;
 }
 
-// The plan's best option that can start; a plan starts at most one new goal
+// The plan's best option that can start; a plan starts at most one new goal, and none past an errand trip that asked a
+// new plan
 bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now,
                char const* word = WorldLog::STATUS_REASON_OTHER, FirstRefusal* first = nullptr)
 {
@@ -189,8 +191,13 @@ bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint
         {
             return true;
         }
+        bool const asked = GoalApply::TripAsksPlan(goals, result);
         if (!first)
+        {
+            if (asked)
+                return false;
             continue;
+        }
         if (!i)
         {
             first->result = result;
@@ -198,6 +205,9 @@ bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint
             first->why = goals.notStarted;
         }
         first->stalled = first->stalled || result == GoalApply::StartResult::Stalled;
+        first->asked = asked;
+        if (asked)
+            return false;
     }
     return false;
 }
@@ -447,15 +457,17 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         FirstRefusal first;
         LogStrength(bot, goals);
         bool const started = ApplyPlan(botAI, bot, goals, now, SWITCH_WORD, &first);
-        SpendPlanMoments(botAI, goals);
+        if (!first.asked)
+            SpendPlanMoments(botAI, goals);
         if (started)
             goalsApplied.fetch_add(1, std::memory_order_relaxed);
         else
         {
             // Planner-4 PW1 (PW.1): a fallback's plan that started nothing counts toward the no-option bound, as the
             // idle step's does (each plan is applied once: ApplyPlan marks it used); its row names the refusal
-            GoalApply::BoundNoOption(goals, GoalApply::NotStartedReason(first.options, first.stalled),
-                                     NoOptionBoundOf(botAI->testConstraints));
+            if (!first.asked)
+                GoalApply::BoundNoOption(goals, GoalApply::NotStartedReason(first.options, first.stalled),
+                                         NoOptionBoundOf(botAI->testConstraints));
             NoteNotStarted(bot, first.result, first.kind, first.why);
         }
         bool const adopted = adoptRest(started);
@@ -492,6 +504,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     in.orderReplacedNow = orderReplacedNow;
     Goals::Replan const replan = Goals::ReplanDecision(in);
     LogStrength(bot, goals);
+    GoalApply::DueMoments const due = GoalApply::MomentsDue(goals);
     SpendPlanMoments(botAI, goals);
     if (replan.verdict == Goals::ReplanVerdict::Stay || !replan.chosen)
     {
@@ -503,6 +516,8 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         return;
     }
     GoalApply::StartResult const result = StartReplan(botAI, bot, goals, replan, now);
+    if (GoalApply::TripAsksPlan(goals, result))
+        GoalApply::GiveBackMoments(goals, due);
     bool const adopted = adoptRest(result == GoalApply::StartResult::Started);
     if (sickRest)
         WriteSickAnswer(bot, goals, "replan", before, replan.reason, static_cast<int>(replan.verdict), adopted);
@@ -1171,12 +1186,20 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot)
     if (decision.action == GoalApply::IdleAction::Apply)
     {
         LogStrength(bot, goals);
+        GoalApply::DueMoments const due = GoalApply::MomentsDue(goals);
         SpendPlanMoments(botAI, goals);  // questing-4 QU35: the idle step's full choice decides
         if (ApplyPlan(botAI, bot, goals, now, WorldLog::STATUS_REASON_OTHER, &first))
         {
             goalsApplied.fetch_add(1, std::memory_order_relaxed);
             Publish(bot, goals);
             return {true, false, nullptr};
+        }
+        if (first.asked)
+        {
+            GoalApply::GiveBackMoments(goals, due);
+            goals.idleSinceMs = std::max<uint32>(now, 1);
+            Publish(bot, goals);
+            return {false, true, "plan_wait"};
         }
         reason = goals.plan && !goals.plan->ranked.ok ? GoalApply::Fallback::Failed
                                                       : GoalApply::NotStartedReason(first.options, first.stalled);

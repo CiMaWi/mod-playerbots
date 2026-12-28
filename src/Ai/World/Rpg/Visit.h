@@ -32,8 +32,9 @@ struct VisitSpot
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
-    uint32 entry = 0;       // the object's template
-    float distance = 0.0f;  // yards from the bot when it was found
+    uint32 entry = 0;         // the object's template
+    float distance = 0.0f;    // yards from the bot when it was found
+    bool gameObject = false;  // the entry is a game object's
 };
 
 enum class VisitResult : uint8
@@ -104,6 +105,11 @@ VisitKindRow const& MailVisitRow();
 VisitKindRow const& CraftVisitRow();
 VisitKindRow const& AuctionVisitRow();
 VisitKindRow const& GuildBankVisitRow();
+VisitKindRow const& VendorVisitRow();
+VisitKindRow const& TrainerVisitRow();
+VisitKindRow const& HandInVisitRow();
+VisitKindRow const& StableVisitRow();
+VisitKindRow const& GuildMasterVisitRow();
 
 // World thread or the bot's map thread: starts a visit of the kind to the spot (null: in place, where the bot stands,
 // with no object to find or reach); false while a visit of any kind runs

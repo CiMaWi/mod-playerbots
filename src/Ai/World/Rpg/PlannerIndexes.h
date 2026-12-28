@@ -330,6 +330,11 @@ struct Hub
     bool Has(ServiceKind kind) const { return Count(kind) > 0; }
 };
 
+inline bool HubHolds(Hub const& hub, std::uint32_t mapId, float x, float y)
+{
+    return hub.mapId == mapId && std::hypot(hub.x - x, hub.y - y) <= hub.radius;
+}
+
 struct IndexStats
 {
     std::uint32_t spawns{0};
@@ -350,6 +355,7 @@ constexpr std::uint32_t NO_HUB = 0xFFFFFFFFu;
 constexpr float SERVICE_CELL_YARDS = 200.0f;  // nearest-service grid, as TravelGraph's nearest nodes
 constexpr float HUB_CELL_YARDS = 100.0f;      // hub clustering: occupied cells joined with their 8 neighbours
 constexpr std::uint32_t HUB_MIN_SPAWNS = 4;   // fewer spawns make no hub
+constexpr std::size_t HUB_AT_CANDIDATES = 3;  // the nearest hub centres HubAt asks
 constexpr std::int32_t CELL_OFFSET = 1 << 15;
 constexpr std::size_t NODE_BYTES = 64;    // a hash node's overhead, for the memory estimate
 constexpr float HUB_WIDE_YARDS = 300.0f;  // a hub wider than this may hold more than one place (review note WT12b b)
@@ -534,6 +540,7 @@ public:
     std::vector<Hub> hubs;          // ordered by map, then their first spawn
     // The user, 2026-12-14 (zone balance): zone -> its killable normal-mob spawns, its size (FarTaste::ZoneDraws)
     std::unordered_map<std::uint32_t, std::uint32_t> zoneMobs;
+    std::vector<std::uint32_t> tradeFactions;  // the faction templates of the people who sell, teach or keep, sorted
     IndexStats stats;
 
     static PlannerIndexes Build(GatherInput input)
@@ -543,6 +550,7 @@ public:
         indexes.zoneMobs = std::move(input.zoneMobs);
         indexes.BuildZones(std::move(input.zones));
         indexes.BuildServices(std::move(input.spawns));
+        indexes.BuildTradeFactions();
         indexes.BuildHubs();
         indexes.stats.estimatedBytes = indexes.EstimateBytes();
         return indexes;
@@ -659,6 +667,32 @@ public:
         return one.empty() ? std::nullopt : std::optional<Nearby>(one.front());
     }
 
+    // NQ1: the town a point lies in: of the nearest hub centres, the first whose circle holds it; NO_HUB outside every
+    // one
+    std::uint32_t HubAt(std::uint32_t mapId, float x, float y, float z) const
+    {
+        for (Nearby const& found : NearestHubs(mapId, x, y, z, HUB_AT_CANDIDATES))
+            if (HubHolds(hubs[found.index], mapId, x, y))
+                return found.index;
+        return NO_HUB;
+    }
+
+    // CN.93: the town a place is in. A service of a town names its own (Service::hub: a hub's circle may hold a point
+    // of the neighbouring town); any other point the hub HubAt gives
+    std::uint32_t TownAt(std::uint32_t mapId, float x, float y, float z) const
+    {
+        constexpr float SAME_YARDS = 0.1f;
+        auto const onMap = _hubsByMap.find(mapId);
+        if (onMap != _hubsByMap.end())
+            for (std::uint32_t const index : onMap->second)
+                if (HubHolds(hubs[index], mapId, x, y))
+                    for (std::uint32_t const member : hubs[index].members)
+                        if (Detail::Distance(x, y, z, services[member].x, services[member].y, services[member].z) <
+                            SAME_YARDS)
+                            return index;
+        return HubAt(mapId, x, y, z);
+    }
+
     std::vector<std::uint32_t> HubsInZone(std::uint32_t zoneId) const
     {
         auto const it = _hubsByZone.find(zoneId);
@@ -693,6 +727,18 @@ public:
             r.wide += hub.radius > HUB_WIDE_YARDS ? 1 : 0;
         r.widest.assign(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(std::min(HUB_WIDEST, order.size())));
         return r;
+    }
+
+    void BuildTradeFactions()
+    {
+        constexpr std::uint32_t TRADES = NpcFlag::VENDOR | NpcFlag::REPAIR | NpcFlag::TRAINER | NpcFlag::TRAINER_CLASS |
+                                         NpcFlag::TRAINER_PROFESSION | NpcFlag::BANKER | NpcFlag::GUILDMASTER |
+                                         NpcFlag::AUCTIONEER | NpcFlag::STABLEMASTER;
+        for (Service const& service : services)
+            if (!service.IsObject() && (service.npcFlags & TRADES))
+                tradeFactions.push_back(service.factionTemplate);
+        std::sort(tradeFactions.begin(), tradeFactions.end());
+        tradeFactions.erase(std::unique(tradeFactions.begin(), tradeFactions.end()), tradeFactions.end());
     }
 
     std::uint64_t EstimateBytes() const

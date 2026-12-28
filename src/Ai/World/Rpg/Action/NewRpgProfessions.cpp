@@ -24,7 +24,6 @@
 #include "Creature.h"
 #include "ErrandRules.h"
 #include "EventLog.h"
-#include "FarTaste.h"
 #include "GoalInterface.h"
 #include "GoalModel.h"
 #include "GuildBankStore.h"
@@ -141,58 +140,6 @@ void LearnAtProfessionTrainer(PlayerbotAI* botAI, Creature* creature)
                            Professions::ReasonWord(Reason::NoSource), 0.0f, {}, creature->GetEntry());
 }
 
-// The trip's profession need: one learn or rank per trip, the first due one with a trainer, a funded one before an
-// unfunded one (UpkeepNeeds::ProfessionErrandDue). A tool is a stock need, bought by the shop errand (WR5b)
-UpkeepNeeds::Need const* ProfessionErrand(UpkeepNeeds::NeedList const& needs, bool buysAtVendors)
-{
-    UpkeepNeeds::Need const* profession = nullptr;
-    for (UpkeepNeeds::Need const& need : needs.needs)
-        if (buysAtVendors && need.kind == UpkeepKind::Profession && need.step != UpkeepNeeds::ProfessionStep::Tool &&
-            need.due && need.trainer && need.copper > 0 &&
-            (!profession || (!UpkeepNeeds::ProfessionErrandDue(*profession) && UpkeepNeeds::ProfessionErrandDue(need))))
-            profession = &need;
-    return profession;
-}
-
-// Every tradeskill trainer that teaches the profession spell as the trip's stops; a vendor stop within
-// STOP_JOIN_YARDS of one that has no trainer yet takes it too
-void AddProfessionTeachers(Player* bot, Planner::PlannerIndexes const& indexes, Planner::UpkeepIndex const& index,
-                           uint32 spellId, float reachYards, std::vector<WorldTravel::ServiceStop>& stops)
-{
-    std::vector<WorldTravel::ServiceStop> teacherStops;
-    for (Planner::UpkeepTrainer const& trainer : index.trainers)
-        if (trainer.kind == Planner::TrainerKind::Tradeskill && UpkeepNeeds::Teaches(index, trainer, spellId))
-            AddTrainerStops(TrainerSpawns(bot, indexes, index, trainer.key, reachYards),
-                            WorldTravel::SERVICE_PROFESSION_TRAINER, teacherStops);
-    WorldTravel::JoinTrainers(stops, teacherStops, WorldTravel::SERVICE_PROFESSION_TRAINER);
-    stops.insert(stops.end(), teacherStops.begin(), teacherStops.end());
-}
-
-// The trainer part of an errand stop, read by the errand visit (NewRpgErrandVisit.cpp): the class trainer at the one
-// stop that took the training errand (the first trainer stop of the trip), a weapon master or a profession trainer at a
-// stop that took its errand, a riding trainer at each of its stops. False when the stop has no trainer part
-bool TrainerPart(WorldTravel::TripStop const& tripStop, NewRpgInfo::ErrandStop& stop)
-{
-    auto const takes = [&tripStop](uint32 service, WorldTravel::ErrandKind kind)
-    {
-        return (tripStop.Services & service) &&
-               std::any_of(tripStop.Errands.begin(), tripStop.Errands.end(),
-                           [kind](WorldTravel::ErrandOffer const& errand) { return errand.Kind == kind; });
-    };
-    bool const classTrainer = takes(WorldTravel::SERVICE_TRAINER, WorldTravel::ErrandKind::Train);
-    bool const weaponMaster = takes(WorldTravel::SERVICE_WEAPON_MASTER, WorldTravel::ErrandKind::Weapon);
-    bool const professionTrainer = takes(WorldTravel::SERVICE_PROFESSION_TRAINER, WorldTravel::ErrandKind::Profession);
-    if (!classTrainer && !weaponMaster && !professionTrainer &&
-        !(tripStop.Services & WorldTravel::SERVICE_RIDING_TRAINER))
-        return false;
-
-    stop.trainerEntry = tripStop.Trainer ? tripStop.Trainer : tripStop.Id;
-    stop.trainerProfession = !classTrainer && !weaponMaster && professionTrainer;
-    stop.trainerRiding = !classTrainer && !weaponMaster && !professionTrainer;
-    stop.trainerWeapon = !classTrainer && weaponMaster;
-    return true;
-}
-
 // The bag slots the order's first cast takes beyond what its reagents free; a part stack of the product is room
 uint32 CraftSlots(Player* bot, BankMail::CraftOrder const& order)
 {
@@ -234,26 +181,6 @@ bool QueuedCraftFindsRoom(PlayerbotAI* botAI, BankMail::CraftOrder const& order)
 
 namespace
 {
-// The nearest stations of a focus within the walk limit as the trip's stops; a vendor or other stop within
-// STOP_JOIN_YARDS of a station takes the station too
-void AddStations(Player* bot, Planner::PlannerIndexes const& indexes, uint32 focus, float reachYards,
-                 std::vector<WorldTravel::ServiceStop>& stops)
-{
-    constexpr std::size_t STATION_STOPS = 3;
-    std::vector<WorldTravel::ServiceStop> stations;
-    auto const usable = [&](Planner::Service const& spot)
-    { return spot.focus == focus && Planner::FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
-    for (Planner::Nearby const& found :
-         indexes.NearestWhere(Planner::ServiceKind::Station, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
-                              bot->GetPositionZ(), STATION_STOPS, usable, reachYards))
-    {
-        Planner::Service const& station = indexes.services[found.index];
-        stations.push_back(
-            {station.entry, {station.mapId, station.x, station.y, station.z}, WorldTravel::SERVICE_STATION});
-    }
-    WorldTravel::MergeServiceStops(stops, stations);
-}
-
 // A vendor's gold-only row of an item: its slot, or the list's size when it sells none
 uint32 VendorSlotOf(VendorItemData const* items, uint32 item)
 {
@@ -263,21 +190,11 @@ uint32 VendorSlotOf(VendorItemData const* items, uint32 item)
         ++slot;
     return slot;
 }
-
-// The units the bot holds of an item for itself: its bags and bank, and what waits for it in the mail
-uint64 HeldUnits(PlayerbotAI* botAI, Player* bot, uint32 item)
-{
-    return GuildOrderRules::OwnOf(bot->GetItemCount(item, true) + BankMail::UnitsOf(botAI->bankMail.mail.units, item),
-                                  Guilds::HeldForCrafts(bot->GetGUID().GetCounter(), item));
-}
 }  // namespace
 
-// The skill path's first queued craft the bags allow (WR14; the first at a station before one without, WR14b), and the
-// nearest stations of its focus within the walk limit as the trip's stops; a vendor or other stop within
-// STOP_JOIN_YARDS of a station takes the station too. A station the bot lights itself (a cook's campfire, WR15) is
-// carried: any stop takes the craft
-void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
-              WorldTravel::ErrandSnapshot& snapshot)
+// The skill path's first queued craft the bags allow (WR14; the first at a station before one without, WR14b). A
+// station the bot lights itself (a cook's campfire, WR15) is carried: any stop takes the craft
+void AddCraft(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot& snapshot)
 {
     std::size_t at = 0;
     float worth = 0.0f;
@@ -310,9 +227,6 @@ void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& in
     snapshot.Craft = {order->spell, order->focus, worth,
                       BankMail::OwnFireOf(bot, order->focus) != CraftRules::OwnFire::None, CraftSlots(bot, *order)};
     snapshot.Craft.Line = std::move(line);
-    if (!order->focus)
-        return;
-    AddStations(bot, indexes, order->focus, reachYards, snapshot.Stops);
 }
 
 namespace
@@ -501,7 +415,7 @@ void PartLines(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& i
 }  // namespace
 
 void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
-                  WorldTravel::ErrandSnapshot& snapshot)
+                  WorldTravel::ErrandSnapshot& snapshot, std::vector<WorldTravel::ServiceStop>& supply)
 {
     WorldTravel::CraftLine& line = snapshot.Craft.Line;
     line = {};
@@ -569,7 +483,7 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
     RunMarket const market = MarketOfRun(botAI, bot);
     part.emplace(SubmitRow(botAI, "planner errand: craft line reagents"));
     FillReagents(botAI, bot, *recipe, market, line);
-    std::vector<WorldTravel::ServiceStop> supply = SupplyVendors(bot, indexes, reachYards, line);
+    supply = SupplyVendors(bot, indexes, reachYards, line);
     part.emplace(SubmitRow(botAI, "planner errand: craft line parts"));
 
     auto const givesCast = [&line]
@@ -597,26 +511,6 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
             if (parts[at].Recipe == line.Recipe)
                 supply = std::move(vendors[at]);
     }
-    part.reset();
-
-    // The run's stops: its stations, then the supply vendors by their entry: a merge by distance would put the supply
-    // on another vendor's stop, which the visit uses in its place
-    if (line.Focus && !line.Carried)
-        AddStations(bot, indexes, line.Focus, reachYards, snapshot.Stops);
-    for (WorldTravel::ServiceStop const& vendor : supply)
-    {
-        auto const same =
-            std::find_if(snapshot.Stops.begin(), snapshot.Stops.end(),
-                         [&vendor](WorldTravel::ServiceStop const& stop)
-                         {
-                             return stop.Id == vendor.Id &&
-                                    WorldTravel::Yards(stop.Place, vendor.Place) <= WorldTravel::STOP_JOIN_YARDS;
-                         });
-        if (same != snapshot.Stops.end())
-            same->Services |= vendor.Services;
-        else
-            snapshot.Stops.push_back(vendor);
-    }
 }
 
 void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot const& snapshot,
@@ -642,7 +536,7 @@ void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot co
     run.casts = at ? town.Casts : 0;
     run.lag = line.LagPoints;
     run.post = at && WorldTravel::PostsAfterCraft(*at) && TestConstraints::AuctionStopsOffered(botAI->testConstraints);
-    run.crafted = run.postDue = run.began = run.greenDue = run.open = run.cut = false;
+    run.crafted = run.open = run.cut = false;
     run.planned = at ? WorldTravel::CraftTriedOf(snapshot) : WorldTravel::CraftTried{};
     run.part = WorldTravel::KeptPart(run.part, line, at != nullptr);
     run.herb = {};
@@ -690,41 +584,6 @@ void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot co
                             {"worth", town.WorthCopper},
                             {"buy", static_cast<float>(town.BuyCopper)}},
                            Recipes::CastSpell(line.Recipe));
-}
-
-void BuyCraftSupply(PlayerbotAI* botAI, Player* bot, Creature* vendor)
-{
-    using Professions::Choice;
-    using Professions::Reason;
-    BankMail::TownRun& run = botAI->bankMail.townRun;
-    VendorItemData const* items = run.recipe && !run.crafted ? vendor->GetVendorItems() : nullptr;
-    if (!items)
-        return;
-
-    // economy EC21: only what the plan buys here; a unit the house lists cheaper comes from there, by mail
-    for (auto& [item, planned] : run.vendor)
-    {
-        uint32 const slot = VendorSlotOf(items, item);
-        ItemTemplate const* proto = slot < items->GetItemCount() ? sObjectMgr->GetItemTemplate(item) : nullptr;
-        uint64 const wanted = BankMail::RunBuyUnits(run, item);
-        // The bank's units were withdrawn at the stop's start or are on the trip; the mail's are taken at the town
-        uint64 const held = HeldUnits(botAI, bot, item);
-        if (!proto || held >= wanted)
-            continue;
-        uint64 const units = std::min<uint64>(wanted - held, planned);
-        uint32 const perLot = std::max<uint32>(proto->BuyCount, 1);
-        uint32 const lots =
-            static_cast<uint32>(std::min<uint64>((units + perLot - 1) / perLot, std::numeric_limits<uint8>::max()));
-        uint32 const before = bot->GetItemCount(item, false);
-        uint64 const money = bot->GetMoney();
-        uint32 const bought = BuyLots(bot, vendor, slot, item, lots);
-        uint32 const after = bot->GetItemCount(item, false);
-        planned -= std::min(planned, after > before ? after - before : 0u);  // held now (ED5c)
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(Choice::Reagent),
-                           Professions::ReasonWord(bought == lots ? Reason::Access : Reason::GoldShort),
-                           static_cast<float>(money > bot->GetMoney() ? money - bot->GetMoney() : 0),
-                           {{"units", static_cast<float>(after > before ? after - before : 0)}}, item);
-    }
 }
 }  // namespace NewRpgInternal
 

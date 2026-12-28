@@ -41,8 +41,6 @@ struct WorldTravelConfig
     uint32 BagThriftPercent = 100;
     // Percent of the money above the reserve that one bag may cost
     uint32 BagBudgetPercent = 50;
-    // Percent by which loot must out-worth the item a full bot destroys for it outside instances
-    uint32 DestroyMarginPercent = 50;
     // Minutes until a bot would pass a vendor anyway; a trip just for selling must save more than it costs over them
     uint32 ErrandNextStopMinutes = 30;
     // WT11a: the test switch for `.playerbots traits <bot> set|reroll` (labs only)

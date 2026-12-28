@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -25,6 +26,11 @@
 #include "WorldTravelRules.h"
 
 // What the planner's value model (GoalModel.h) writes: a goal, the options it ranks and the quest route's plan
+namespace WorldTravel
+{
+struct PlannedErrands;  // ErrandTrip.h
+}
+
 namespace Planner
 {
 namespace Goals
@@ -63,6 +69,11 @@ struct Goal
     // Profession coverage WPC45b (WPC.44): the trip to the next place of the skill path's quest (AddCraftQuest): it
     // ranks after a profession session, before the next quest order
     bool craftQuest{false};
+    std::vector<std::uint32_t> bagSellers;  // a bag's: the vendors in reach that sell it (BagOffer::vendor)
+    // An errand to its target alone: the need is only wanted, and the target stands at hand (AtHand)
+    bool targetOnly{false};
+    // An errand trip's (IsErrandTrip): the trip as the plan's job made it. The planner offers none without one
+    std::shared_ptr<WorldTravel::PlannedErrands const> trip;
 
     void SetErrand(ErrandPurpose purpose, bool nearVendor = false)
     {
@@ -70,6 +81,50 @@ struct Goal
         vendorNear = nearVendor;
         reason = PurposeWord(purpose, nearVendor);
     }
+};
+
+// Every errand but the stone's, and a bag
+inline bool IsErrandTrip(Goal const& goal)
+{
+    return goal.kind == GoalKind::BuyBag || (goal.kind == GoalKind::Errand && !HearthErrand(goal.errand));
+}
+
+// What a planner's goal orders its trip to hold. A stop of its own (NR14) names a trainer key, a mount vendor or a
+// beast: only the class trainer and the runeforge are ordered, the others the trip plans as the due needs they are
+inline WorldTravel::TripOrder TripOrderOf(Goal const& goal)
+{
+    WorldTravel::TripOrder order;
+    WorldTravel::ErrandPlace const place{goal.place.map, goal.place.x, goal.place.y, goal.place.z};
+    if (goal.kind == GoalKind::BuyBag)
+        order.Vendors = goal.bagSellers;
+    else if (goal.errand == ErrandPurpose::BagsFull && !goal.targetOnly)
+        order.VendorNeed = WorldTravel::ErrandKind::Sell;
+    else if (goal.errand == ErrandPurpose::Repair && !goal.targetOnly)
+        order.VendorNeed = WorldTravel::ErrandKind::Repair;
+    else if (!OwnStopErrand(goal.errand) && goal.target)
+        order.Vendors = {goal.target};
+    else if (goal.errand == ErrandPurpose::Training && goal.trainerEntry)
+    {
+        order.Trainer = goal.trainerEntry;
+        order.TrainerPlace = place;
+    }
+    else if (goal.errand == ErrandPurpose::Rune && goal.trainerEntry)
+    {
+        order.Forge = goal.trainerEntry;
+        order.ForgePlace = place;
+    }
+    return order;
+}
+
+// The trip an errand goal gets (GoalTrip.h's OfferOf)
+struct TripOffer
+{
+    std::shared_ptr<WorldTravel::PlannedErrands const> trip;
+    char const* refused{nullptr};  // why no trip serves the goal's purpose; null: this one does
+    float minutes{0.0f};           // the whole tour (WorldTravel::TripMinutes)
+    float needMinutes{0.0f};       // the straight walk to the stop that serves the purpose
+    std::uint32_t vendor{0};       // that stop's vendor, when the purpose is a vendor's
+    Place place;                   // that stop
 };
 
 // A goal with the numbers that rank it
@@ -116,6 +171,8 @@ struct Option : Goal
     // Economy EC6b: a gather's line and zone (GatherNode::skill, zone), the session's identity (SessionHolds)
     std::uint16_t gatherLine{0};
     std::uint32_t gatherZone{0};
+    // An errand's: the walk to the stop that serves its purpose, for NeedAtHand; its minutes are the whole tour's
+    float needMinutes{-1.0f};
     std::vector<std::string> traitNotes;
 };
 
@@ -127,13 +184,12 @@ inline bool AtHand(float walkMinutes, float runSpeed)
            walkMinutes <= WorldTravel::WalkMinutes(WorldTravel::STOP_JOIN_YARDS, runSpeed);
 }
 
-// A ranked errand for a need whose service stands at hand (an errand's minutes are its walk and visit): the
-// opportunity a replan picks up (Delta::needAtHand), so a bot handing in beside a vendor, a repairer or its trainer
-// sells, repairs, restocks or trains before its route goes on (NQ32; a sale's alone before)
+// A ranked errand for a need whose service stands at hand: the opportunity a replan picks up (Delta::needAtHand), so a
+// bot handing in beside a vendor, a repairer or its trainer sells, repairs, restocks or trains before its route goes on
+// (NQ32; a sale's alone before)
 inline bool NeedAtHand(Option const& option, float runSpeed)
 {
-    return option.kind == GoalKind::Errand && option.level >= NeedLevel::Wanted &&
-           AtHand(option.minutes - VISIT_MINUTES, runSpeed);
+    return option.kind == GoalKind::Errand && option.level >= NeedLevel::Wanted && AtHand(option.needMinutes, runSpeed);
 }
 
 constexpr char const* ROUTE_REASON = "route";  // the option of the quest route (its target type is its own)

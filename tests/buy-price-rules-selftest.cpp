@@ -59,11 +59,10 @@ void TestFree()
 
 void TestPvpCurrency()
 {
-    Check(!ShopMaySpend(true, 15000, 0), "keeper shop: an honor offer is refused");
-    Check(!ShopMaySpend(true, 0, 1200), "keeper shop: an arena point offer is refused");
-    Check(!ShopMaySpend(true, 9000, 600), "keeper shop: honor and arena points together are refused");
-    Check(ShopMaySpend(true, 0, 0), "keeper shop: a token or rating offer stays the core's test");
-    Check(ShopMaySpend(false, 15000, 1200), "a named command or a led bot's shop may spend both");
+    Check(!ShopMaySpend(15000, 0), "buy list: an honor offer is refused");
+    Check(!ShopMaySpend(0, 1200), "buy list: an arena point offer is refused");
+    Check(!ShopMaySpend(9000, 600), "buy list: honor and arena points together are refused");
+    Check(ShopMaySpend(0, 0), "buy list: a token or rating offer stays the core's test");
 }
 }  // namespace
 

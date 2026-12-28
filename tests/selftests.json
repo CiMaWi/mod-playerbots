@@ -728,7 +728,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -2789,6 +2790,17 @@
                 "src/Bot"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "vendor-buy-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Actions",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "vendor-buy: \\d+ passed, 0 failed"
         },
         {
             "file": "vessel-turn-selftest.cpp",

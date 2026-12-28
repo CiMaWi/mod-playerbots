@@ -461,8 +461,9 @@ std::uint16_t NonUseKindsOf(PlayerbotAI* botAI, ItemTemplate const* proto);
 void NoteNonUse(PlayerbotAI* botAI, std::uint16_t kinds, std::uint32_t units);
 // The bot's thread: ComputeNeeds with the bot's rates, timed into the PerfMonitor row "errand needs computed" (calls =
 // computations, WU27). The errand files' sites call it; the planner's own paths do not. The caller includes
-// UpkeepNeedRules.h.
-UpkeepNeeds::NeedList ComputeErrandNeeds(PlayerbotAI* botAI, Snapshot const& snapshot, UpkeepIndex const& index);
+// UpkeepNeedRules.h. Without `planned` the list is not held to a running errand trip's plan.
+UpkeepNeeds::NeedList ComputeErrandNeeds(PlayerbotAI* botAI, Snapshot const& snapshot, UpkeepIndex const& index,
+                                         bool planned = true);
 // World thread (PLAYERBOT_CHECK_WORLD_THREAD, no map updates): the bot's snapshot, rates and needs list, as `planner
 // needs` and the bridge's `needs` topic read them (one source); false while the upkeep index is not ready. The caller
 // includes UpkeepNeedRules.h.
@@ -503,6 +504,11 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, std::uint32_t stateVe
 // of the bot's own side's capitals
 std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes, Place const& at, float maxYards,
                                      std::uint32_t onlyHub = std::numeric_limits<std::uint32_t>::max());
+
+// The road search's view of the bot as a trip asks it (NewRpgTravelAction::RequestRoute): transports on, the
+// hearthstone while it is held, a test's constraints. The trip's freeride is a request field, not priced here (WN1a).
+// Map thread
+TravelRoute::Snapshot RouteViewOf(Player* bot);
 
 // The goal model (WT14, GoalModel.h): the ranked goals with reasons
 // The calling thread: a goals job (PlanGoals) over the published data. Answers a GoalsAnswer, also for a failed

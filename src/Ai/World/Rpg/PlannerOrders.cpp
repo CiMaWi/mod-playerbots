@@ -65,6 +65,19 @@
 
 namespace Planner
 {
+namespace
+{
+// The tasks of the errand trip the bot's status holds, asked while that status ends
+std::vector<WorldTravel::ErrandTask> TripTasks(PlayerbotAI* botAI)
+{
+    std::vector<WorldTravel::ErrandTask> tasks;
+    if (auto const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data))
+        for (NewRpgInfo::ErrandStop const& stop : errands->stops)
+            tasks.insert(tasks.end(), stop.tasks.begin(), stop.tasks.end());
+    return tasks;
+}
+}  // namespace
+
 void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, char const* note)
 {
     Planner::BotState& state = botAI->planner;
@@ -88,13 +101,12 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
         // NQL4a: a trip's end changed what the plans before it priced; the held plan and a job still out are not used
         if (toIdle && GoalApply::EndChangesPlans(kind))
             ++state.stateVersion;
-        if (kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished)
-        {
+        if (kind == Goals::GoalKind::Errand || kind == Goals::GoalKind::BuyBag)
             state.goals->facts.repair = WorldTravel::RepairLevelOf(botAI->GetBot());
+        if (kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished)
             state.goals->facts.favourStays = FavourStays(botAI, state.goals->slot.Query().errand);
-        }
         GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, ErrandNow(botAI->GetBot()),
-                                    GoalApply::SpotFailed(outcome, note, shutIn));
+                                    GoalApply::SpotFailed(outcome, note, shutIn), TripTasks(botAI));
         LogStrengthEnd(botAI, *state.goals);       // strength SG7: a buy trip's end row
         GoalApply::NoteStrengthEnd(*state.goals);  // strength SG6: a strength goal's end, however it ends
         // WPC29: the session's goal ended by its executor; the next plan, without its mark, goes on with the quests
@@ -439,13 +451,13 @@ void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome)
     std::optional<QuestOrder> const& running = goals.route.running;
     // An errand trip under another goal (a sick bot's own errand) is not the route's service stop
     if (!GoalApply::RunsRoute(goals.slot.Query()) || !running || running->stop != QuestStopKind::Service ||
-        !running->services)
+        (!running->services && !running->townAsked))
         return;
     QuestOrder const order = *running;
     if (outcome == StatusEnd::Outcome::Finished)
-        EndService(botAI, bot, goals, order, true);
+        EndService(botAI, bot, goals, order, true, TripTasks(botAI));
     else if (GoalApply::FailsOrder(outcome))
-        EndService(botAI, bot, goals, order, false);
+        EndService(botAI, bot, goals, order, false, TripTasks(botAI));
     else
         GoalApply::NoteOrderLeft(goals, order, outcome, SpotOf(bot));  // a take-over: the trip is given again
 }

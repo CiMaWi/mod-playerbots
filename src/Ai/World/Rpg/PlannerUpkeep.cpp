@@ -1043,12 +1043,14 @@ void FillUpkeep(Player* bot, Snapshot& snapshot)
         row->Record(static_cast<uint64>(std::max<long long>(us, 0)));
 }
 
-UpkeepNeeds::NeedList ComputeErrandNeeds(PlayerbotAI* botAI, Snapshot const& snapshot, UpkeepIndex const& index)
+UpkeepNeeds::NeedList ComputeErrandNeeds(PlayerbotAI* botAI, Snapshot const& snapshot, UpkeepIndex const& index,
+                                         bool planned)
 {
     auto const started = std::chrono::steady_clock::now();
-    UpkeepNeeds::NeedList list = UpkeepNeeds::ComputeNeeds(snapshot, index, BotNeedRates(botAI, snapshot));
+    UpkeepNeeds::NeedList list = UpkeepNeeds::ComputeNeeds(snapshot, index, *NeedRatesOf(botAI, snapshot));
     // On an errand trip each need spends what is left of the trip's plan (PN32); before and after it, plain Fund
-    if (auto const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data); errands && errands->funds)
+    auto const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
+    if (planned && errands && errands->funds)
         UpkeepNeeds::ApplyTripFunds(list, *errands->funds);
     auto const us =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
@@ -1390,7 +1392,7 @@ void NoteNonUse(PlayerbotAI* botAI, uint16 kinds, uint32 units)
 UpkeepNeeds::NeedRates BotNeedRates(PlayerbotAI* botAI, Snapshot const& snapshot)
 {
     UpkeepNeeds::NeedRates rates;
-    // The bot's own rates over its rolling measure, as a bag purchase reads them (BuyAction.cpp)
+    // The bot's own rates over its rolling measure, as a bag's offer reads them (ErrandRules.h)
     WorldTravel::SlotMeasure const& measure =
         botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
     WorldTravel::SlotRates const slotRates = WorldTravel::CurrentRates(
@@ -1405,6 +1407,18 @@ UpkeepNeeds::NeedRates BotNeedRates(PlayerbotAI* botAI, Snapshot const& snapshot
     FillMarketWants(rates, botAI);
     FillPvpWants(rates, botAI);
     AddKeptPath(botAI, rates);
+    return rates;
+}
+
+std::shared_ptr<UpkeepNeeds::NeedRates const> NeedRatesOf(PlayerbotAI* botAI, Snapshot const& snapshot)
+{
+    SubmitKept* const submit = botAI->planner.submit;
+    if (submit && submit->rates)
+        return submit->rates;
+    PerfMonitorScope const timer(submit ? sPerfMonitor.acquire(PERF_MON_TOTAL, "planner need rates") : nullptr);
+    auto const rates = std::make_shared<UpkeepNeeds::NeedRates const>(BotNeedRates(botAI, snapshot));
+    if (submit)
+        submit->rates = rates;
     return rates;
 }
 

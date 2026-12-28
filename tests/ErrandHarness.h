@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "ErrandRules.h"
+#include "ErrandTasks.h"
 #include "FailedAttemptRules.h"
 #include "RuneRules.h"
 #include "SessionRules.h"
@@ -211,19 +212,6 @@ inline void DetourWorth(std::vector<Check>& checks)
         Describe(richPlan));
 }
 
-// An ordered bag is bought only when the money left after its price covers the visit's reserve: above, at and below
-inline void BagBuyReserve(std::vector<Check>& checks)
-{
-    constexpr uint64_t PRICE = 2000;
-    constexpr uint64_t RESERVE = 5000;
-    Add(checks, "bag: money above the price and the reserve buys the bag",
-        BagBuyAllowed(PRICE + RESERVE + 1, PRICE, RESERVE), "money " + std::to_string(PRICE + RESERVE + 1));
-    Add(checks, "bag: money exactly the price and the reserve buys the bag",
-        BagBuyAllowed(PRICE + RESERVE, PRICE, RESERVE), "money " + std::to_string(PRICE + RESERVE));
-    Add(checks, "bag: money one copper short of the price and the reserve is refused",
-        !BagBuyAllowed(PRICE + RESERVE - 1, PRICE, RESERVE), "money " + std::to_string(PRICE + RESERVE - 1));
-}
-
 // NR13: a vendor stands by its route's seconds, not its straight distance. At a mounted 14 yd/s a repairer 5,300 yd
 // away is within the walk limit by the straight line; its route is over it
 inline void VendorRoute(std::vector<Check>& checks)
@@ -240,14 +228,16 @@ inline void VendorRoute(std::vector<Check>& checks)
     {
         asked = 0;
         dropped.clear();
-        return PlanTripByRoute(
-            request, stops, CollectOffers(bot, TravelProviders()),
+        VendorsByRoad roads(
             [&asked, &seconds](ErrandPlace const& place)
             {
                 ++asked;
                 return seconds(place);
             },
-            dropped);
+            stops, CollectOffers(bot, TravelProviders()));
+        TripPlan const made = roads.Plan(request);
+        dropped = roads.Dropped();
+        return made;
     };
     auto const text = [&](TripPlan const& trip)
     {
@@ -285,9 +275,9 @@ inline void VendorRoute(std::vector<Check>& checks)
     for (uint32_t i = 0; i < VENDOR_ROUTE_SEARCHES + 2; ++i)
         many.push_back({PLAIN_VENDOR + i, At(100.0f + 100.0f * i, 0.0f), SERVICE_VENDOR});
     TripPlan const capped = plan(many, [](ErrandPlace const&) { return -1.0f; });
-    Add(checks, "vendor route: one start asks at most 8 routes, then a vendor stands by its straight distance",
-        asked == VENDOR_ROUTE_SEARCHES && dropped.size() == VENDOR_ROUTE_SEARCHES && capped.Stops.size() == 1 &&
-            capped.Stops[0].Id == PLAIN_VENDOR + VENDOR_ROUTE_SEARCHES,
+    Add(checks, "vendor route: one trip asks at most 8 routes, and no vendor past them is visited (CN.96)",
+        asked == VENDOR_ROUTE_SEARCHES && dropped.size() == VENDOR_ROUTE_SEARCHES + 2 && capped.Stops.empty() &&
+            std::string(dropped.back().Reason) == VENDOR_UNCHECKED,
         text(capped));
 }
 
@@ -1483,17 +1473,20 @@ inline void AuctionScenarios(std::vector<Check>& checks)
         Describe(bankHousePlan));
 
     // The running trip's flags: the bank visit finds the stock due for an auction ahead, not for one that ran
-    struct FlagStop
+    struct ListStop
     {
-        bool auction = false;
+        std::vector<ErrandTask> tasks;
     };
-    std::vector<FlagStop> const ahead = {{false}, {true}};
-    std::vector<FlagStop> const here = {{true}};
-    std::vector<FlagStop> const ran = {{false}, {false}};
-    std::vector<FlagStop> const earlier = {{true}, {false}};
+    ListStop const other = {{{.Step = ErrandStep::Vendor}}};
+    ListStop const toDo = {{{.Step = ErrandStep::Auction, .Kind = ErrandKind::Auction}}};
+    ListStop const done = {{{.Step = ErrandStep::Auction, .Kind = ErrandKind::Auction, .State = TaskState::Done}}};
+    std::vector<ListStop> const ahead = {other, toDo};
+    std::vector<ListStop> const here = {toDo};
+    std::vector<ListStop> const ran = {done, other};
+    std::vector<ListStop> const earlier = {toDo, other};
     Add(checks, "NR12b: due for an auction stop after the bank stop or at it, not when it precedes the bank stop",
         AuctionAhead(ahead, 0) && AuctionAhead(here, 0) && !AuctionAhead(ran, 1) && !AuctionAhead(earlier, 1) &&
-            !AuctionAhead(ahead, 2),
+            !AuctionAhead(ahead, 2) && !AuctionAhead(ran, 0),
         "");
 }
 
@@ -2101,21 +2094,30 @@ inline void OrderedTrainerTrip(std::vector<Check>& checks)
 {
     struct Stop
     {
-        uint32_t trainerEntry{0};
         float x{0.0f};
-        uint32_t vendorEntry{0};
-        bool trainerRiding{false};
-        bool trainerWeapon{false};
-        bool trainerProfession{false};
+        std::vector<ErrandTask> tasks;
     };
-    // A stop with no part left (the errand visit asks the same of each of its parts)
-    auto const bare = [](Stop const& stop) { return !stop.trainerEntry && !stop.vendorEntry; };
-    auto const put = [&bare](std::vector<Stop>& stops, uint32_t entry, Stop const* ordered)
-    { return PutOrderedTrainerFirst(stops, entry, ordered, bare); };
-    auto const classTrainer = [](Stop const& stop)
-    { return stop.trainerEntry && !stop.trainerRiding && !stop.trainerWeapon && !stop.trainerProfession; };
-    auto const classVisits = [&classTrainer](std::vector<Stop> const& stops)
-    { return std::count_if(stops.begin(), stops.end(), classTrainer); };
+    auto const trainer = [](float x, uint32_t entry, ErrandKind kind = ErrandKind::Train)
+    { return Stop{x, {{.Step = ErrandStep::Trainer, .Kind = kind, .Entry = entry}}}; };
+    ErrandTask const sale{.Step = ErrandStep::Vendor, .Kind = ErrandKind::Sell, .Entry = PLAIN_VENDOR};
+    auto const put = [](std::vector<Stop>& stops, uint32_t entry, Stop const* ordered)
+    { return PutOrderedTrainerFirst(stops, entry, ordered); };
+    auto const entryOf = [](Stop const& stop, ErrandStep step)
+    {
+        ErrandTask const* const task = FindTask(stop.tasks, step);
+        return task ? task->Entry : 0;
+    };
+    auto const trains = [&entryOf](Stop const& stop) { return entryOf(stop, ErrandStep::Trainer); };
+    auto const sells = [&entryOf](Stop const& stop) { return entryOf(stop, ErrandStep::Vendor); };
+    auto const classVisits = [](std::vector<Stop> const& stops)
+    {
+        return std::count_if(stops.begin(), stops.end(),
+                             [](Stop const& stop)
+                             {
+                                 ErrandTask const* const task = FindTask(stop.tasks, ErrandStep::Trainer);
+                                 return task && task->Kind == ErrandKind::Train;
+                             });
+    };
     constexpr uint32_t FAR = 700;
     constexpr uint32_t BESIDE = 701;  // another class trainer that teaches the spell, beside the ordered one
     constexpr uint32_t WEAPONS = 702;
@@ -2125,48 +2127,49 @@ inline void OrderedTrainerTrip(std::vector<Check>& checks)
     TripPlan const plan = Plan(bot, Request(bot));
     std::vector<Stop> own;
     for (TripStop const& stop : plan.Stops)
-        own.push_back({stop.Id, stop.Place.X});
+        own.push_back({stop.Place.X, TasksOf(stop, {})});
     // Unordered: the planned trip does not hold the far trainer (the walk limit stands), and no entry adds none
-    Stop const far{FAR, 12600.0f};
+    Stop const far = trainer(12600.0f, FAR);
     std::vector<Stop> unordered = own;
     bool const left = !put(unordered, 0, &far) && unordered.size() == own.size();
     Add(checks, "train: a trainer 30 minutes away that the planner did not order is no stop of the trip",
         plan.Stops.empty() && left, Describe(plan));
     // Ordered: it is the first stop, ahead of the trip's own (a vendor stop, which keeps its sale)
-    std::vector<Stop> ordered = {{0, 1500.0f, PLAIN_VENDOR}};
-    bool const first = put(ordered, FAR, &far) && ordered.size() == 2 && ordered[0].trainerEntry == FAR &&
-                       ordered[1].vendorEntry == PLAIN_VENDOR;
+    std::vector<Stop> ordered = {{1500.0f, {sale}}};
+    bool const first = put(ordered, FAR, &far) && ordered.size() == 2 && trains(ordered[0]) == FAR &&
+                       sells(ordered[1]) == PLAIN_VENDOR;
     Add(checks, "train: a trainer 30 minutes away that the planner ordered is the trip's first stop", first,
         "stops " + std::to_string(ordered.size()));
     // A trip stop of the same trainer is moved to the front, not doubled; a class trainer's own stop beside it goes, a
     // riding trainer's stays
-    std::vector<Stop> held = {{BESIDE, 12610.0f}, {RIDING_TRAINER, 1600.0f, 0, true}, {FAR, 12600.0f}};
-    bool const moved = put(held, FAR, &far) && held.size() == 2 && held[0].trainerEntry == FAR &&
-                       held[1].trainerEntry == RIDING_TRAINER && classVisits(held) == 1;
+    std::vector<Stop> held = {trainer(12610.0f, BESIDE), trainer(1600.0f, RIDING_TRAINER, ErrandKind::Ride),
+                              trainer(12600.0f, FAR)};
+    bool const moved = put(held, FAR, &far) && held.size() == 2 && trains(held[0]) == FAR &&
+                       trains(held[1]) == RIDING_TRAINER && classVisits(held) == 1;
     Add(checks, "train: the ordered trainer already on the trip is moved to the front, not doubled", moved,
         "stops " + std::to_string(held.size()) + ", class visits " + std::to_string(classVisits(held)));
     // NQL4a: the ordered trainer is added beside the trip's own class trainer stop (another entry) and a vendor stop
     // that carries a class trainer: one class visit, the ordered one; the vendor keeps its sale, the weapon master and
     // the riding trainer their stops
-    std::vector<Stop> beside = {{BESIDE, 12610.0f},
-                                {TRAINER, 1500.0f, PLAIN_VENDOR},
-                                {RIDING_TRAINER, 1600.0f, 0, true},
-                                {WEAPONS, 1700.0f, 0, false, true}};
+    std::vector<Stop> beside = {trainer(12610.0f, BESIDE), trainer(1500.0f, TRAINER),
+                                trainer(1600.0f, RIDING_TRAINER, ErrandKind::Ride),
+                                trainer(1700.0f, WEAPONS, ErrandKind::Weapon)};
+    PutTask(beside[1].tasks, sale);
     bool const once = put(beside, FAR, &far) && classVisits(beside) == 1 && beside.size() == 4 &&
-                      beside[0].trainerEntry == FAR && beside[1].vendorEntry == PLAIN_VENDOR &&
-                      !beside[1].trainerEntry && beside[2].trainerEntry == RIDING_TRAINER &&
-                      beside[3].trainerEntry == WEAPONS;
+                      trains(beside[0]) == FAR && sells(beside[1]) == PLAIN_VENDOR && !trains(beside[1]) &&
+                      trains(beside[2]) == RIDING_TRAINER && trains(beside[3]) == WEAPONS;
     Add(checks, "train: a trip stop of another class trainer is no second class visit beside the ordered one", once,
         "stops " + std::to_string(beside.size()) + ", class visits " + std::to_string(classVisits(beside)));
     // A spawn the record refuses is not added (no stop to give), a stop already on the trip still is moved
-    std::vector<Stop> refused = {{TRAINER, 1500.0f}};
+    std::vector<Stop> refused = {trainer(1500.0f, TRAINER)};
     bool const none = !put(refused, FAR, static_cast<Stop const*>(nullptr)) && refused.size() == 1;
     Add(checks, "train: an ordered trainer with no placeable spawn adds no stop", none,
         "stops " + std::to_string(refused.size()));
     // PN5: a hand-in's stop on the way stays ahead of the ordered trainer
-    std::vector<Stop> handIn = {{0, 100.0f}, {BESIDE, 1500.0f}};
-    bool const behind = PutOrderedTrainerFirst(handIn, FAR, &far, bare, 1) && handIn.size() == 2 &&
-                        !handIn[0].trainerEntry && handIn[1].trainerEntry == FAR;
+    std::vector<Stop> handIn = {{100.0f, {{.Step = ErrandStep::TurnIn, .Kind = ErrandKind::TurnIn}}},
+                                trainer(1500.0f, BESIDE)};
+    bool const behind = PutOrderedTrainerFirst(handIn, FAR, &far, 1) && handIn.size() == 2 && !trains(handIn[0]) &&
+                        trains(handIn[1]) == FAR;
     Add(checks, "train: the ordered trainer comes behind the hand-in on the way", behind,
         "stops " + std::to_string(handIn.size()));
 }
@@ -3198,28 +3201,55 @@ inline void TownTried(std::vector<Check>& checks)
 // Economy-2 ED4: a green bought at the stop's auction visit is taken from the mail and disenchanted there
 inline void TownPurchases(std::vector<Check>& checks)
 {
-    auto const is = [](StopParts const& parts, bool mail, bool craft, bool post, int tried)
-    { return parts.Mail == mail && parts.Craft == craft && parts.PostDue == post && parts.Tried == tried; };
-    auto const text = [](StopParts const& parts)
+    // The stop: the mail and the crafts still to do, whether the crafts' products are listed after them; then the
+    // auction visit that ran, or the post of the crafts, has bought
+    struct Stop
     {
-        return "mail " + std::to_string(parts.Mail) + " craft " + std::to_string(parts.Craft) + " post " +
-               std::to_string(parts.PostDue) + " tried " + std::to_string(parts.Tried);
+        bool mail;
+        bool craft;
+        bool posts;
     };
-    auto const check = [&](char const* name, StopParts const& got, bool mail, bool craft, bool post, int tried)
-    { Add(checks, name, is(got, mail, craft, post, tried), text(got)); };
+    auto const after = [](Stop const& stop, ErrandStep visit, bool saleCrafts, bool greens, bool& anew)
+    {
+        std::vector<ErrandTask> tasks;
+        PutTask(tasks, {.Step = visit, .Kind = ErrandKind::Auction, .State = TaskState::Running, .Greens = greens});
+        if (stop.mail)
+            PutTask(tasks, {.Step = ErrandStep::Mail, .Kind = ErrandKind::Mail});
+        if (stop.craft)
+            PutTask(tasks, {.Step = ErrandStep::Craft, .Kind = ErrandKind::Craft, .Posts = stop.posts});
+        if (visit == ErrandStep::Post)
+            PutTask(tasks, {.Step = ErrandStep::Craft, .Kind = ErrandKind::Craft, .State = TaskState::Done});
+        anew = Settle(tasks, [saleCrafts] { return saleCrafts; });
+        return tasks;
+    };
+    auto const check = [&](char const* name, Stop const& stop, ErrandStep visit, bool saleCrafts, bool greens,
+                           Stop const& want, bool wantAnew)
+    {
+        bool anew = false;
+        std::vector<ErrandTask> tasks = after(stop, visit, saleCrafts, greens, anew);
+        ErrandTask const* const craft = TaskToDo(tasks, ErrandStep::Craft);
+        Stop const got{TaskToDo(tasks, ErrandStep::Mail) != nullptr, craft != nullptr, craft && craft->Posts};
+        AddAfterCraft(tasks, false);
+        bool const listed = TaskToDo(tasks, ErrandStep::Post) != nullptr;
+        Add(checks, name,
+            got.mail == want.mail && got.craft == want.craft && got.posts == want.posts && listed == want.posts &&
+                anew == wantAnew,
+            "mail " + std::to_string(got.mail) + " craft " + std::to_string(got.craft) + " post " +
+                std::to_string(got.posts) + " anew " + std::to_string(anew));
+    };
 
-    check("town: a green bought at a stop with mail and no craft crafts there",
-          AfterPurchases({true, false, false, 0}, false, true), true, true, false, 0);
-    check("town: a green bought at a stop with neither mail nor craft takes both",
-          AfterPurchases({false, false, false, 0}, false, true), true, true, false, 0);
+    check("town: a green bought at a stop with mail and no craft crafts there", {true, false, false},
+          ErrandStep::Auction, false, true, {true, true, false}, true);
+    check("town: a green bought at a stop with neither mail nor craft takes both", {false, false, false},
+          ErrandStep::Auction, false, true, {true, true, false}, true);
     check("town: a green bought at the post visit takes the mail and crafts again, and posts no more",
-          AfterPurchases({false, false, false, 3}, false, true), true, true, false, 0);
-    check("town: a green bought before the crafts keeps their post",
-          AfterPurchases({false, true, true, 0}, false, true), true, true, true, 0);
-    check("town: nothing bought leaves the stop as planned", AfterPurchases({false, true, false, 2}, false, false),
-          false, true, false, 2);
-    check("town: sale inputs take the mail, the crafts and the post",
-          AfterPurchases({false, false, false, 2}, true, false), true, true, true, 0);
+          {false, false, false}, ErrandStep::Post, false, true, {true, true, false}, true);
+    check("town: a green bought before the crafts keeps their post", {false, true, true}, ErrandStep::Auction, false,
+          true, {true, true, true}, true);
+    check("town: nothing bought leaves the stop as planned", {false, true, false}, ErrandStep::Auction, false, false,
+          {false, true, false}, false);
+    check("town: sale inputs take the mail, the crafts and the post", {false, false, false}, ErrandStep::Auction, true,
+          false, {true, true, true}, true);
 }
 
 inline void TownVisit(std::vector<Check>& checks)
@@ -4140,7 +4170,6 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     HandInOnTheWay(checks);
     DetourWorth(checks);
     DetourNoCap(checks);
-    BagBuyReserve(checks);
     TwoAtOneStop(checks);
     SaleRuleKept(checks);
     NearStopPricedByWalk(checks);
