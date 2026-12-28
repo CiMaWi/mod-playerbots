@@ -489,6 +489,41 @@ void TestSources()
     SteeringRules::Clear(list, creatures);
     Check(!Steering::HoldsFlight(list), "sources: both ended, none runs");
 }
+
+// The breath's wish beside a flight (water-movement WM11b)
+void TestAir()
+{
+    constexpr std::uint8_t flight = Steering::SourceValue(Steering::Source::PvpFlight);
+    constexpr std::uint8_t breath = Steering::SourceValue(Steering::Source::Breath);
+    std::array<Entry, 2> flees{};
+    flees[0].kind = SteeringRules::Kind::AwayFrom;
+    flees[1].kind = SteeringRules::Kind::FartherThan;
+    Entry level;
+    level.span = SteeringRules::Span::Height;
+    level.z = -1.5f;
+    SteeringRules::List list;
+    SteeringRules::Replace(list, breath, &level, 1, 0, 3000);
+    SteeringRules::Replace(list, flight, flees.data(), flees.size(), 0, 1000);
+    Check(!Steering::OnlyFightSources(list), "air: no move but the layer's goes beside the wish");
+
+    level.z = -2.0f;
+    Steering::StateAir(list, level, true);
+    Check(list.count == 3 && list.entries[0].z == -2.0f && list.entries[0].source == breath &&
+              list.entries[0].endsAtMs == 3000,
+          "air: the wish is stated anew and ends when it would have");
+    std::array<Entry, SteeringRules::LIST_MAX> onLand{};
+    Check(Steering::WithoutLevels(list, onLand.data()) == 2 && onLand[0].source == flight && onLand[1].source == flight,
+          "air: the land rule gets no level, and the flight's entries whole");
+
+    Entry corner;
+    corner.span = SteeringRules::Span::Space;
+    corner.close = true;
+    Steering::StateAir(list, corner, false);
+    Check(list.count == 2 && list.entries[0].close && list.entries[1].kind == SteeringRules::Kind::FartherThan &&
+              Steering::HoldsFlight(list),
+          "air: a flight yields its homes to a corner, and nothing else");
+    Check(Steering::WithoutLevels(list, onLand.data()) == 2, "air: a corner goes to the land rule as a point");
+}
 }  // namespace
 
 int main()
@@ -503,6 +538,7 @@ int main()
     TestGround();
     TestNowhereToGo();
     TestSources();
+    TestAir();
     std::printf("flee-entries: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

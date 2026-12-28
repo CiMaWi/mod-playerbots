@@ -414,6 +414,8 @@ char const* SourceWord(std::uint8_t source)
             return "stand";
         case Source::PvpFlight:
             return "pvp_flight";
+        case Source::Breath:
+            return "breath";
         default:
             return "other";
     }
@@ -1887,6 +1889,68 @@ SteeringRules::GroundAnswer WaterAt(Swum const& swum, SteeringRules::Point3 cons
     answer.endY = to.y;
     answer.endZ = to.z;
     return answer;
+}
+
+// A corner of the way to air nearer than this is passed where the line to the next one is open
+constexpr float AIR_CORNER_YARDS = 0.3f;
+// How far under the ceiling a bot still has air, for the wish
+constexpr float AIR_LEVEL_YARDS = 0.1f;
+
+// The way to air from the bot's place: straight up, or the next corner of the boxes' stored way
+struct AirWay
+{
+    AirYards way;
+    SteeringRules::Point3 corner;
+};
+
+std::optional<AirWay> AirFrom(Player* bot, Swum const& swum)
+{
+    if (!swum.water || !swum.inBox)
+        return std::nullopt;
+    SteeringRules::Point3 const at{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    auto const open = [&swum, &at](SteeringRules::Point3 const& to)
+    { return SteeringRules::Passes(WaterAt(swum, at, to), SteeringRules::Length(SteeringRules::Sub(to, at))); };
+    AirWay air;
+    air.way.yards = std::max(swum.ceiling - at.z, 0.0f);
+    air.way.straight = air.way.yards <= AIR_LEVEL_YARDS || open({at.x, at.y, swum.ceiling});
+    if (air.way.straight)
+        return air;
+    Acore::WaterBoxes::Way const way = swum.water->ToAir(*InBoxes(*swum.water, at, true));
+    if (way.Is != Acore::WaterBoxes::Answer::Found || way.Points.size() < 2)
+        return std::nullopt;
+    air.way.yards = static_cast<float>(way.Yards);
+    auto const corner = [&way, &swum](std::size_t i)
+    {
+        Acore::WaterBoxes::Point const& point = way.Points[i];
+        return SteeringRules::Point3{static_cast<float>(point.X), static_cast<float>(point.Y),
+                                     std::min(static_cast<float>(point.Z), swum.ceiling)};
+    };
+    std::size_t next = 1;
+    while (next + 1 < way.Points.size() &&
+           SteeringRules::Length(SteeringRules::Sub(corner(next), at)) <= AIR_CORNER_YARDS && open(corner(next + 1)))
+        ++next;
+    air.corner = corner(next);
+    return air;
+}
+
+Entry AirEntry(AirWay const& air, Swum const& swum)
+{
+    Entry entry;
+    entry.rank = RankValue(Rank::Breath);
+    entry.kind = SteeringRules::Kind::Within;
+    if (air.way.straight)
+    {
+        entry.span = SteeringRules::Span::Height;
+        entry.z = swum.ceiling;
+        entry.range = AIR_LEVEL_YARDS;
+        return entry;
+    }
+    entry.span = SteeringRules::Span::Space;
+    entry.close = true;
+    entry.x = air.corner.x;
+    entry.y = air.corner.y;
+    entry.z = air.corner.z;
+    return entry;
 }
 
 // The yards of open water along each direction the step refused, for the wobble row and the print: to an eighth of the
@@ -3649,6 +3713,7 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
     f.cannotOrder = CannotOrder(bot);
     f.x = me.x;
     f.y = me.y;
+    f.z = me.z;
     f.speed = me.speed;
     f.health = static_cast<float>(bot->GetHealth());
     f.petYards = me.petYards;
@@ -3677,8 +3742,23 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
             if (f.targetInSight && yards > f.reach)
             {
                 G3D::Vector3 const from(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-                SteeringRules::GroundAnswer const ground = GroundAt(bot, from, std::atan2(dy, dx), yards - f.reach);
-                f.straightHasNoFloor = !SteeringRules::Passes(ground, yards - f.reach);
+                Swum const swum = SwumOf(bot);
+                if (swum.inBox && (UnderSurface(bot) || swum.ceiling - anchor->z > SteeringRules::WISH_BELOW_YARDS))
+                {
+                    // Under water the line to the reach's edge is open water or none
+                    SteeringRules::Point3 const at{from.x, from.y, from.z};
+                    SteeringRules::Point3 const apart = SteeringRules::Sub({anchor->x, anchor->y, anchor->z}, at);
+                    float const length = SteeringRules::Length(apart);
+                    SteeringRules::Point3 edge =
+                        SteeringRules::Add(at, SteeringRules::Scale(apart, (length - f.reach) / length));
+                    edge.z = std::min(edge.z, swum.ceiling);
+                    f.straightHasNoFloor = WaterAt(swum, at, edge).reached <= 0.0f;
+                }
+                else
+                {
+                    SteeringRules::GroundAnswer const ground = GroundAt(bot, from, std::atan2(dy, dx), yards - f.reach);
+                    f.straightHasNoFloor = !SteeringRules::Passes(ground, yards - f.reach);
+                }
             }
         }
     }
@@ -5275,6 +5355,12 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         KeepFlightWay(botAI, bot, store, now);
     if (!KeepWay(botAI, bot, store, now) || !KeepRecover(botAI, bot, store, now))
         return;
+    // Air from where the bot is now (WM11b)
+    Swum const swum = SwumOf(bot);
+    bool const wantsAir = SteeringRules::Holds(store.list, SourceValue(Source::Breath));
+    if (wantsAir)
+        if (std::optional<AirWay> const air = AirFrom(bot, swum))
+            StateAir(store.list, AirEntry(*air, swum), air->way.straight);
 
     SteeringRules::Input in;
     in.bot = BotOf(bot);
@@ -5300,20 +5386,30 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     in.nowMs = now;
     in.jumps = JumpsOffered(bot);
 
-    // Which rule decides (WM11). A bot that does not swim pays the one question
-    Swum const swum = SwumOf(bot);
+    // Which rule decides (WM11). A bot that does not swim pays the one question. One that wants air is the water rule's
+    // until its head is out: small bodies are still under at the height where the land rule would stand them
     in.ceiling = swum.ceiling;
-    bool const inWater = SteeringRules::WaterDecides(in, swum.water != nullptr, swum.inBox);
+    bool const inWater = SteeringRules::WaterDecides(in, swum.water != nullptr, swum.inBox) ||
+                         (wantsAir && swum.inBox && UnderSurface(bot));
     if (in.memory.started && in.memory.water != inWater)
         ++store.waterChanges;
     if (in.memory.water && !in.bot.carried)
     {
         store.waterLeft += swum.water && !swum.inBox ? 1 : 0;
-        store.waterRaw +=
-            !OnlyFightSources(store.list) && !bot->movespline->Finalized() && !BotMotion::LayerMoves(botAI);
+        store.waterRaw += store.heldAlone && !OnlyFightSources(store.list) && !bot->movespline->Finalized() &&
+                          !BotMotion::LayerMoves(botAI);
     }
+    store.heldAlone = !OnlyFightSources(store.list);
+    std::array<Entry, SteeringRules::LIST_MAX> onLand;
     if (!inWater)
+    {
         in.memory = SteeringRules::MemoryForLand(in.memory);
+        if (wantsAir)
+        {
+            in.entryCount = WithoutLevels(store.list, onLand.data());
+            in.entries = onLand.data();
+        }
+    }
     else
     {
         ++store.waterSteps;
@@ -5695,6 +5791,8 @@ char const* RankName(std::uint8_t rank)
             return "TestHoldStill";
         case Rank::FightDanger:
             return "FightDanger";
+        case Rank::Breath:
+            return "Breath";
         case Rank::FightHold:
             return "FightHold";
         case Rank::DefaultKeepOut:
@@ -5728,7 +5826,11 @@ std::string EntryText(Entry const& entry, SteeringRules::EntryReport const& repo
 {
     std::string text = RankName(entry.rank);
     text += entry.source == SteeringRules::DEFAULT_SOURCE ? " (default)" : "";
-    if (entry.anchor == SteeringRules::Anchor::Point)
+    if (entry.anchor == SteeringRules::Anchor::Point && entry.span == SteeringRules::Span::Height)
+        text += Acore::StringFormat(" level {:.1f}", entry.z);
+    else if (entry.anchor == SteeringRules::Anchor::Point && entry.span == SteeringRules::Span::Space)
+        text += Acore::StringFormat(" point {:.1f} {:.1f} {:.1f}", entry.x, entry.y, entry.z);
+    else if (entry.anchor == SteeringRules::Anchor::Point)
         text += Acore::StringFormat(" point {:.1f} {:.1f}", entry.x, entry.y);
     else
         text += Acore::StringFormat(" unit {}", ObjectGuid(entry.unitId).ToString());
@@ -6537,6 +6639,40 @@ bool UnderUncharted(Player const* bot)
     Acore::WaterBoxes::Water const* const water = bot->GetMap()->GetMapCollisionData().GetWater();
     return !water || !InBoxes(*water, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, true);
 }
+
+std::optional<AirYards> YardsToAir(Player* bot)
+{
+    std::optional<AirWay> const air = AirFrom(bot, SwumOf(bot));
+    return air ? std::optional(air->way) : std::nullopt;
+}
+
+bool WishAir(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    Swum const swum = SwumOf(bot);
+    std::optional<AirWay> const air = CannotOrder(bot) ? std::nullopt : AirFrom(bot, swum);
+    if (!air)
+    {
+        DropAir(botAI);
+        return false;
+    }
+    Entry const entry = AirEntry(*air, swum);
+    // A wish that goes on is only renewed: a step out of turn at every tick of the AI would be one step a tick
+    if (botAI->steering && SteeringRules::Holds(botAI->steering->list, SourceValue(Source::Breath)))
+        SteeringRules::Replace(botAI->steering->list, SourceValue(Source::Breath), &entry, 1, getMSTime(),
+                               SteeringRules::LAPSE_CAP_MS);
+    else
+        Set(botAI, Source::Breath, &entry, 1, SteeringRules::LAPSE_CAP_MS);
+    return true;
+}
+
+void DropAir(PlayerbotAI* botAI)
+{
+    if (botAI->steering && SteeringRules::Holds(botAI->steering->list, SourceValue(Source::Breath)))
+        Clear(botAI, Source::Breath);
+}
+
+bool HeldByFlight(PlayerbotAI const* botAI) { return botAI->steering && HoldsFlight(botAI->steering->list); }
 
 std::string Sources(PlayerbotAI const* botAI)
 {

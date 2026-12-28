@@ -231,6 +231,7 @@ struct Area
     float y = 0.0f;
     float radius = 0.0f;
     float damagePerSecond = 0.0f;  // to this bot, standing in it
+    float z = 0.0f;                // read in water alone, as every height of an entry
 };
 
 struct Facts
@@ -245,6 +246,7 @@ struct Facts
     // The bot
     float x = 0.0f;
     float y = 0.0f;
+    float z = 0.0f;
     float speed = 0.0f;     // its allowed speed now
     float health = 0.0f;    // hit points now
     float petYards = 0.0f;  // as SteeringRules::Bot::petYards
@@ -1060,8 +1062,8 @@ inline float KeepBack(Facts const& f, Unit const& target, Unit const& enemy, Bac
     rested = rested || mutant == Mutant::BackNoPause;
 #endif
     // A held enemy player is worth the whole way, not only the way out of his reach: he comes back with a run or a jump
-    // (mages one against one, 2026-12-23: 34 % won against 31 %). Not when the bot came nearer again by itself since the
-    // last such step, as to its place near cover: the two would take turns while the hold lasts
+    // (mages one against one, 2026-12-23: 34 % won against 31 %). Not when the bot came nearer again by itself since
+    // the last such step, as to its place near cover: the two would take turns while the hold lasts
     float least = f.enemyReach + BACK_MARGIN_YARDS;
     if (f.enemyIsPlayers && f.hardFight && held && !within(step.heldYards))
         least = std::max(least, HELD_YARDS);
@@ -1761,6 +1763,8 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
         entry.rank = dangerRank;
         entry.x = area.x;
         entry.y = area.y;
+        entry.z = area.z;
+        entry.span = SteeringRules::Span::Space;
         Put(r, entry, out, outMax);
         ++r.dangerRows;
     }
@@ -1773,6 +1777,8 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
 #endif
         entry.x = f.x;
         entry.y = f.y;
+        entry.z = f.z;
+        entry.span = SteeringRules::Span::Space;
         Put(r, entry, out, outMax);
     }
     bool reachRow = reachOn;
@@ -1800,6 +1806,8 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
             float const angle = PlaceAngle(f, *target);
             entry.x = target->x + apart * std::cos(angle);
             entry.y = target->y + apart * std::sin(angle);
+            entry.z = target->z;
+            entry.span = SteeringRules::Span::Space;
         }
         else
         {

@@ -22,6 +22,14 @@ namespace
 // A place with air farther off than this is not the way back: the bot did not swim from there
 constexpr float DRY_REACH_YARDS = 100.0f;
 
+// A chase or a follow that was under way would go on beneath the wait for a full breath
+void HaltPursuit(PlayerbotAI* botAI, Player& bot)
+{
+    MovementGeneratorType const type = bot.GetMotionMaster()->GetCurrentMovementGeneratorType();
+    if (type == CHASE_MOTION_TYPE || type == FOLLOW_MOTION_TYPE)
+        BotMotion::ForceStop(botAI, bot, BotMotion::Clearing::Spline);
+}
+
 // Whether nothing is between the bot's middle and the air over its head
 bool OpenAbove(Player const& bot, float level)
 {
@@ -79,6 +87,9 @@ bool BreathTrigger::IsActive()
     if (!left && !state.holding)
         return idle();
 
+    // The boxes know the way; the rest of the reading is for water without them
+    std::optional<Steering::AirYards> const way = under ? Steering::YardsToAir(bot) : std::nullopt;
+    state.charted = way.has_value();
     float const depth = under ? std::max(level - here.z, 0.0f) : 0.0f;
     float backYards = 0.0f;
     if (under && state.dry && state.dryMap == bot->GetMapId())
@@ -88,9 +99,12 @@ bool BreathTrigger::IsActive()
             backYards = 0.0f;
     }
 
-    Breath::Reading reading{left, under, state.holding, std::max(depth, backYards), bot->GetSpeed(MOVE_SWIM)};
+    Breath::Reading reading{left, under, state.holding, way ? way->yards : std::max(depth, backYards),
+                            bot->GetSpeed(MOVE_SWIM)};
     Breath::Order order = Breath::Decide(reading);
-    if (order == Breath::Order::Up)
+    if (way)
+        state.back = !way->straight;
+    else if (order == Breath::Order::Up)
     {
         // Only now is the line up asked: the longer way has said that it is time
         state.back = backYards > 0.0f && !OpenAbove(*bot, level);
@@ -138,8 +152,11 @@ bool BreathAction::Execute(Event /*event*/)
                 state.holding = true;
                 state.held = false;
                 bot->InterruptNonMeleeSpells(false);
-                note("breath_up", state.back ? "back" : "up");
+                note("breath_up", !state.back ? "up" : state.charted ? "way" : "back");
             }
+            HaltPursuit(botAI, *bot);
+            if (Steering::WishAir(botAI))
+                return !Steering::HeldByFlight(botAI);
             // Short of breath, any way to air is better than none: the breath left is no limit to it
             swimLimit = static_cast<float>(Acore::PricedEnds::FARTHEST);
             // A refused or repeated order changes nothing: the tick stays with the breath
@@ -159,9 +176,12 @@ bool BreathAction::Execute(Event /*event*/)
                 state.held = true;
                 note("breath_hold", "air");
             }
-            return true;
+            HaltPursuit(botAI, *bot);
+            Steering::WishAir(botAI);
+            return !Steering::HeldByFlight(botAI);
         case Breath::Order::Done:
             state.holding = false;
+            Steering::DropAir(botAI);
             note("breath_done", "full");
             return true;
         default:

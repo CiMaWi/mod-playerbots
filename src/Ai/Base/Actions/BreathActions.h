@@ -21,7 +21,8 @@ public:
     bool IsActive() override;
 };
 
-// Swims up for air (a forced move) and keeps the tick until the breath is full
+// Swims up for air and keeps the tick until the breath is full. Where the water boxes know the way, air is a wish of
+// the steering layer (Steering::WishAir), and a fleeing bot's tick stays the flight's; else a forced move
 class BreathAction : public MovementAction
 {
 public:

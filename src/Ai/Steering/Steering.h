@@ -75,6 +75,20 @@ bool UnderSurface(Player const* bot);
 // ... and no water box is known where it is: the layer and the fight layer order nothing there. In a box the water rule
 // steers it (SteeringRules::WaterDecides)
 bool UnderUncharted(Player const* bot);
+// The way to air of a bot in a water box (water-movement WM11b): straight up where that line is open water, else the
+// boxes' stored way. It searches nothing. None off the boxes and where their water leads to no air
+struct AirYards
+{
+    float yards = 0.0f;
+    bool straight = false;
+};
+std::optional<AirYards> YardsToAir(Player* bot);
+// The breath's wish onto the layer, Source::Breath: near air until it is dropped or not renewed for LAPSE_CAP_MS. False
+// where the boxes know no way to air: the layer holds no such wish then, and the breath moves the bot itself
+bool WishAir(PlayerbotAI* botAI);
+void DropAir(PlayerbotAI* botAI);
+// Whether one of the two flights holds the bot
+bool HeldByFlight(PlayerbotAI const* botAI);
 // The words of the sources with entries, each once; empty when not Active (`watch why`)
 std::string Sources(PlayerbotAI const* botAI);
 // The last step's state word (the `Steer` rows' `state <word>`) while a source has entries; nullptr otherwise (the
