@@ -10,8 +10,15 @@
 #include <memory>
 
 #include "Action.h"
+#include "Awareness.h"
+#include "CellImpl.h"
+#include "Creature.h"
 #include "EventLog.h"
 #include "EventWanted.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
+#include "ItemUsable.h"
+#include "ItemUse.h"
 #include "LastMovementValue.h"
 #include "Map.h"
 #include "MapCollisionData.h"
@@ -19,14 +26,17 @@
 #include "MoveSpline.h"
 #include "ObjectDefines.h"
 #include "PathGenerator.h"
+#include "PathStretches.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PricedEnds.h"
+#include "SpellMgr.h"
 #include "Steering.h"
 #include "Timer.h"
 #include "WaterBoxes.h"
 #include "WaterWay.h"
+#include "WorldLog.h"
 
 namespace BotMotion
 {
@@ -152,12 +162,170 @@ float StandHeight(Player const& bot, float x, float y, float z)
     return bot.HasWaterWalkAura() ? water.Level : std::max(ground, water.Level - bot.GetMinHeightInWater());
 }
 
-void StateSwimLimits(PathGenerator& path, Player const& bot)
+namespace
+{
+// The bot's own breathing that is cast, its reagents in the bags; 0: none
+uint32 BreathSpell(Player& bot)
+{
+    for (uint32 const spell : Breath::CAST_SPELLS)
+    {
+        SpellInfo const* const info = bot.HasSpell(spell) ? sSpellMgr->GetSpellInfo(spell) : nullptr;
+        if (!info)
+            continue;
+
+        bool stocked = true;
+        for (std::size_t i = 0; i < info->Reagent.size(); ++i)
+            if (info->Reagent[i] > 0 && !bot.HasItemCount(info->Reagent[i], info->ReagentCount[i]))
+                stocked = false;
+
+        if (stocked)
+            return spell;
+    }
+    return 0;
+}
+
+// The use of a water-breathing item the bot carries and may use now or after its cast
+std::optional<ItemUse::Request> BreathItem(Player& bot)
+{
+    if (!ItemUse::Allowed(&bot, ItemUse::Caller::Upkeep))
+        return std::nullopt;
+
+    for (ItemUse::UsableEntry const& entry : ItemUse::UsableOf(&bot))
+    {
+        if (entry.kind != ItemUse::Kind::Breath)
+            continue;
+
+        ItemUse::Request request;
+        request.item = entry.item;
+        request.target.kind = ItemUse::TargetKind::Self;
+        request.caller = ItemUse::Caller::Upkeep;
+        ItemUse::Cause const cause = ItemUse::Check(&bot, request);
+        if (cause == ItemUse::Cause::None || cause == ItemUse::Cause::Busy)
+            return request;
+    }
+    return std::nullopt;
+}
+
+// The pieces of the way, dives and dry stretches, and on each the creatures that would fight the bot there: those in
+// the water, or ones that come into it, whose aggro reach holds the way
+std::vector<Breath::Piece> BreathPieces(Player& bot, PathGenerator const& way)
+{
+    // No creature farther off than this is looked for
+    constexpr float SEARCH_YARDS = 200.0f;
+    constexpr float REACH_YARDS = 20.0f;
+
+    Movement::PointsArray const& points = way.GetPath();
+    std::vector<Breath::Piece> pieces;
+    std::vector<std::size_t> pieceOf;
+    float farthest = 0.0f;
+    for (std::size_t i = 0; i + 1 < points.size(); ++i)
+    {
+        bool dive = false;
+        for (Acore::PathStretches::Stretch const& stretch : way.GetStretches())
+            if (stretch.kind == Acore::PathStretches::StretchKind::Dive && stretch.from <= i && i + 1 <= stretch.to)
+                dive = true;
+
+        if (pieces.empty() || pieces.back().dive != dive)
+            pieces.push_back({dive, 0.0f, 0});
+        pieces.back().yards += (points[i + 1] - points[i]).length();
+        pieceOf.push_back(pieces.size() - 1);
+        farthest = std::max(farthest, bot.GetExactDist(points[i + 1].x, points[i + 1].y, points[i + 1].z));
+    }
+
+    auto const meets = [&bot](Creature* creature)
+    {
+        return creature->IsAlive() && !creature->IsCritter() && creature->IsHostileTo(&bot) &&
+               (creature->IsInWater() || creature->CanEnterWater());
+    };
+    std::list<Creature*> found;
+    Acore::CreatureListSearcher<decltype(meets)> searcher(&bot, found, meets);
+    Cell::VisitObjects(&bot, searcher, std::min(farthest + REACH_YARDS, SEARCH_YARDS));
+    for (Creature const* creature : found)
+    {
+        G3D::Vector3 const at(creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ());
+        float nearest = creature->GetAggroRange(&bot);
+        std::optional<std::size_t> piece;
+        for (std::size_t i = 0; i < pieceOf.size(); ++i)
+        {
+            G3D::Vector3 const run = points[i + 1] - points[i];
+            float const length = run.squaredLength();
+            float const along = length > 0.0f ? std::clamp((at - points[i]).dot(run) / length, 0.0f, 1.0f) : 0.0f;
+            float const off = (at - (points[i] + run * along)).length();
+            if (off <= nearest)
+            {
+                nearest = off;
+                piece = pieceOf[i];
+            }
+        }
+        if (piece)
+            ++pieces[*piece].fights;
+    }
+    return pieces;
+}
+}  // namespace
+
+bool HasBreathMeans(Player& bot) { return BreathSpell(bot) || BreathItem(bot); }
+
+bool TakeBreath(PlayerbotAI& botAI, Player& bot, char const* reason)
+{
+    float const seconds = bot.GetBreathLeft().value_or(0) / static_cast<float>(IN_MILLISECONDS);
+    if (uint32 const spell = BreathSpell(bot))
+    {
+        if (botAI.CanCastSpell(spell, &bot) && botAI.CastSpell(spell, &bot))
+        {
+            WorldLog::Decision(&bot, WorldLogFormat::DecisionKind::Upkeep, "breath_spell", reason, seconds);
+            return true;
+        }
+        // Out of the water the druid's form is not to be had yet; its own trigger takes it under water
+        if (!bot.IsInWater())
+            return false;
+    }
+
+    std::optional<ItemUse::Request> const item = BreathItem(bot);
+    if (!item || ItemUse::Check(&bot, *item) != ItemUse::Cause::None ||
+        ItemUse::Use(&bot, *item).outcome == ItemUse::Outcome::Refused)
+        return false;
+
+    ItemUse::MarkUsableDirty(&botAI);
+    WorldLog::Decision(&bot, WorldLogFormat::DecisionKind::Upkeep, "breath_item", reason, seconds);
+    return true;
+}
+
+bool BreathBeforeDive(PlayerbotAI& botAI, Player& bot, PathGenerator const& way)
+{
+    std::optional<uint32> const full = bot.GetFullBreath();
+    if (!full || !DiveStart(way))
+        return true;
+
+    bool const own = BreathSpell(bot) != 0;
+    if (!own && !BreathItem(bot))
+        return true;
+
+    std::vector<Breath::Piece> const pieces = BreathPieces(bot, way);
+    if (pieces.empty())
+        return true;
+
+    float const speed = bot.GetSpeed(MOVE_SWIM);
+    bool const under = Steering::UnderSurface(&bot);
+    uint32 const left = bot.GetBreathLeft().value_or(*full);
+    uint32 const fightMs = static_cast<uint32>(Awareness::FightSeconds(&botAI) * IN_MILLISECONDS);
+    uint32 const air = Breath::AirMs(pieces, speed, fightMs, pieces.back().dive);
+    if (!Breath::TakesBefore(air, *full, left, under) || TakeBreath(botAI, bot, "breath_long") || own)
+        return true;
+
+    // Not taken: the order goes on only where the bot's own breath allows the way
+    float const allowed = under ? Breath::RiseYards(left, speed) : Breath::DiveYards(*full, speed);
+    return std::all_of(pieces.begin(), pieces.end(),
+                       [allowed](Breath::Piece const& piece) { return !piece.dive || piece.yards <= allowed; });
+}
+
+void StateSwimLimits(PathGenerator& path, Player& bot)
 {
     // No place to come up is looked for farther off
     constexpr float FARTHEST = static_cast<float>(Acore::PricedEnds::FARTHEST);
     std::optional<uint32> const full = bot.GetFullBreath();
-    if (!full)
+    // A bot that can breathe under water is held to no limit; BreathBeforeDive takes that breathing
+    if (!full || HasBreathMeans(bot))
     {
         path.SetSwimLimits(FARTHEST, FARTHEST);
         return;

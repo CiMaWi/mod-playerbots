@@ -656,6 +656,11 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
 
             // bot->CastStop();
 
+            if (!swimLimit && ownWay && !BotMotion::BreathBeforeDive(*botAI, *bot, *ownWay))
+            {
+                refusal = Refusal::Waiting;
+                return false;
+            }
             DoMovePoint(bot, x, y, z, generatePath, backwards, ownWay);
             noteDive(ownWay);
             NoteWalk(*bot, mapId, x, y, z, priority, leadMs);
@@ -712,6 +717,11 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
 
             // bot->CastStop();
 
+            if (!swimLimit && !BotMotion::BreathBeforeDive(*botAI, *bot, *way))
+            {
+                refusal = Refusal::Waiting;
+                return false;
+            }
             DoMovePoint(bot, x, y, modifiedZ, generatePath, backwards, way);
             noteDive(way);
             NoteWalk(*bot, mapId, x, y, modifiedZ, priority, leadMs);

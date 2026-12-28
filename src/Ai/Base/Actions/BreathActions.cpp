@@ -100,8 +100,17 @@ bool BreathTrigger::IsActive()
                               : NearMoveRules::Place{here.x, here.y, level};
     }
 
-    state.order = order;
     state.lookMs = Breath::NextLookMs(reading);
+    // WM19: the last resort, asked only of a bot under water on its way up
+    if (order == Breath::Order::Up && reading.under && BotMotion::HasBreathMeans(*bot))
+    {
+        if (Breath::TakesLast(reading))
+            order = Breath::Order::Take;
+        else
+            state.lookMs = std::min(state.lookMs, Breath::LastLookMs(reading));
+    }
+
+    state.order = order;
     return order != Breath::Order::None || idle();
 }
 
@@ -112,7 +121,16 @@ bool BreathAction::Execute(Event /*event*/)
     auto const note = [&](char const* choice, char const* reason)
     { WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, choice, reason, seconds); };
 
-    switch (state.order)
+    Breath::Order order = state.order;
+    if (order == Breath::Order::Take)
+    {
+        if (BotMotion::TakeBreath(*botAI, *bot, "breath_last"))
+            return true;
+
+        order = Breath::Order::Up;
+    }
+
+    switch (order)
     {
         case Breath::Order::Up:
             if (!state.holding)

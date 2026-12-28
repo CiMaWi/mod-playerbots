@@ -8,9 +8,11 @@
 #define _PLAYERBOT_BREATHRULES_H
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
 
 // Water movement WM2: a bot leaves for air when the breath left covers the way to air plus a margin, and stays there
 // until its breath is full. Header-only and free of game types so tests/breath-rules-selftest.cpp checks it
@@ -26,6 +28,16 @@ constexpr std::uint32_t REFILL_RATE = 10;
 constexpr std::uint32_t LOOK_MS = 250;
 // A bot that has stood this long under water with nothing to do swims up
 constexpr std::uint32_t IDLE_MS = 10000;
+// WM19, a tuning value: a time without air over one in this many of a full breath is long, and the bot drinks before
+constexpr std::uint32_t LONG_SHARE = 3;
+// As the last resort a bot takes its breath when what is left exceeds the way to air by no more than this: some breath
+// must be left, for an aura that comes as the timer runs out may not stop the damage. Under MARGIN_MS: a bot that left
+// in time and swims on does not get there
+constexpr std::uint32_t LAST_MS = 1500;
+// Water breathing that is cast: warlock, shaman, druid water form. It comes before the item (WM.12)
+constexpr std::array<std::uint32_t, 3> CAST_SPELLS = {5697, 131, 1066};
+// The undead's longer breath: it needs no item either, but nothing is cast
+constexpr std::uint32_t RACE_SPELL = 5227;
 
 enum class Order : std::uint8_t
 {
@@ -33,7 +45,8 @@ enum class Order : std::uint8_t
     Up,    // swim to air now
     Idle,  // nothing keeps the bot under water: swim up
     Hold,  // at air: stay until the breath is full
-    Done   // the breath is full (or the bot needs none): the hold ends
+    Done,  // the breath is full (or the bot needs none): the hold ends
+    Take   // WM19: the breath left no longer covers the way to air: the bot's spell or item now
 };
 
 struct Reading
@@ -57,7 +70,12 @@ enum class Mutant : std::uint8_t
     FillsAnywhere,   // the bot stands still for its breath however far the dive is
     LooksLate,       // the next look does not count that the way to air grows meanwhile
     IdleAtOnce,      // a bot that has stood for a moment swims up
-    IdleKeepsCount   // something to do does not start the idle time anew
+    IdleKeepsCount,  // something to do does not start the idle time anew
+    DrinksShort,     // every dive is long
+    TakesLate,       // the last resort waits until the breath left is the way to air alone
+    TakesEarly,      // the last resort comes where the bot would still surface in time
+    NoFights,        // the fights on the way take no time
+    DryFight         // a fight in a dry room counts
 };
 inline Mutant mutant = Mutant::None;
 #endif
@@ -128,6 +146,78 @@ inline Order Decide(Reading const& reading)
     if (reading.under && left && *left <= wayMs + MARGIN_MS)
         return Order::Up;
     return Order::None;
+}
+
+// A piece of a way: a dive, or a dry stretch where the breath refills
+struct Piece
+{
+    bool dive = false;
+    float yards = 0.0f;
+    std::uint32_t fights = 0;  // the creatures met on it
+};
+
+// The longest time without air a way asks: one dive's swim, its fights and, at a way that ends under water, the task
+inline std::uint32_t AirMs(std::span<Piece const> way, float speed, std::uint32_t fightMs, bool endsUnder)
+{
+    std::uint32_t longest = 0;
+    std::uint32_t sum = 0;
+    for (std::size_t i = 0; i < way.size(); ++i)
+    {
+        Piece const& piece = way[i];
+        std::uint32_t fights = piece.fights * fightMs;
+#ifdef BREATH_MUTANTS
+        if (mutant == Mutant::NoFights)
+            fights = 0;
+        if (mutant == Mutant::DryFight && !piece.dive)
+        {
+            sum += fights;
+            continue;
+        }
+#endif
+        if (!piece.dive)
+        {
+            sum = 0;
+            continue;
+        }
+        sum += WayMs(piece.yards, speed) + fights + (endsUnder && i + 1 == way.size() ? TASK_MS : 0u);
+        longest = std::max(longest, sum);
+        sum = 0;
+    }
+    return longest;
+}
+
+// Whether a bot under water, or one that goes under, takes its breathing before the way: a long one, and from under
+// water one that the breath left does not cover
+inline bool TakesBefore(std::uint32_t airMs, std::uint32_t fullMs, std::uint32_t leftMs, bool under)
+{
+#ifdef BREATH_MUTANTS
+    if (mutant == Mutant::DrinksShort && airMs)
+        return true;
+#endif
+    return airMs > fullMs / LONG_SHARE || (under && airMs && airMs + MARGIN_MS > leftMs);
+}
+
+// The last resort: the breath left no longer covers the way to air
+inline bool TakesLast(Reading const& reading)
+{
+    if (!reading.under || !reading.leftMs)
+        return false;
+
+    std::uint32_t spare = LAST_MS;
+#ifdef BREATH_MUTANTS
+    if (mutant == Mutant::TakesLate)
+        spare = 0;
+    if (mutant == Mutant::TakesEarly)
+        spare = MARGIN_MS;
+#endif
+    return *reading.leftMs <= WayMs(reading.yardsToAir, reading.swimSpeed) + spare;
+}
+
+// The wait until TakesLast can first hold, for a bot on its way up: at least LOOK_MS
+inline std::uint32_t LastLookMs(Reading const& reading)
+{
+    std::uint32_t const needed = WayMs(reading.yardsToAir, reading.swimSpeed) + LAST_MS;
+    return reading.leftMs && *reading.leftMs > needed ? std::max(*reading.leftMs - needed, LOOK_MS) : LOOK_MS;
 }
 
 // The start of the time the bot has stood under water with nothing to do; 0: it does not. idle: under water, alive,

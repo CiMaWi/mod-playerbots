@@ -7,6 +7,7 @@
 #define BREATH_MUTANTS
 #include <algorithm>
 #include <cstdio>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <utility>
@@ -95,6 +96,31 @@ void Run()
     Check(Breath::NextLookMs({9000, false, false, 0.0f, 5.0f}) == NEVER, "head out: the breath asks for no look");
     Check(Breath::NextLookMs({9000, true, true, 9.0f, 5.0f}) == NEVER, "nor on the way up");
     Check(Breath::NextLookMs({std::nullopt, true, false, 9.0f, 5.0f}) == NEVER, "nor for one that breathes water");
+
+    // WM19: a full breath of 180 s, a third of it is long; 5 yd a second, a fight 10 s
+    using Breath::Piece;
+    auto const air = [](std::initializer_list<Piece> way, bool endsUnder)
+    { return Breath::AirMs({way.begin(), way.size()}, 5.0f, 10000, endsUnder); };
+    Check(air({{true, 100.0f, 0}}, false) == 20000, "the swim");
+    Check(air({{true, 100.0f, 0}}, true) == 30000, "the task at the end under water");
+    Check(air({{true, 100.0f, 4}}, false) == 60000, "the fights on the way");
+    Check(air({{true, 100.0f, 1}, {false, 9.0f, 8}, {true, 50.0f, 0}}, false) == 30000,
+          "a dry room ends the count, and its fights take no breath");
+    Check(air({{false, 30.0f, 3}}, false) == 0, "a dry way asks none");
+    Check(!Breath::TakesBefore(60000, 180000, 180000, false), "a third is not long");
+    Check(Breath::TakesBefore(60001, 180000, 180000, false), "over a third is long");
+    Check(!Breath::TakesBefore(20000, 180000, 180000, false), "a short dive takes nothing");
+    Check(Breath::TakesBefore(20000, 180000, 24000, true), "under water with less than the way and the margin");
+    Check(!Breath::TakesBefore(20000, 180000, 26000, true), "under water with enough");
+    Check(!Breath::TakesBefore(0, 180000, 1000, true), "a way without a dive");
+    Check(Breath::TakesLast({3000, true, true, 10.0f, 5.0f}), "no longer covers the way to air");
+    Check(!Breath::TakesLast({4000, true, true, 10.0f, 5.0f}), "not while it surfaces in time");
+    Check(!Breath::TakesLast({1000, false, true, 0.0f, 5.0f}), "not with the head out");
+    Check(!Breath::TakesLast({std::nullopt, true, true, 10.0f, 5.0f}), "not for one that breathes water");
+    Check(Breath::TakesLast({2500, true, true, 10.0f, 5.0f}) && !Breath::TakesLast({2500, true, true, 0.0f, 5.0f}),
+          "the way to air counts");
+    Check(Breath::LastLookMs({15000, true, true, 10.0f, 5.0f}) == 11500, "the next look at the last resort");
+    Check(Breath::LastLookMs({3000, true, true, 10.0f, 5.0f}) == Breath::LOOK_MS, "due: at once");
 }
 }  // namespace
 
@@ -110,7 +136,10 @@ int main()
           std::pair{Breath::Mutant::BindsBreather, "BindsBreather"}, std::pair{Breath::Mutant::NoTask, "NoTask"},
           std::pair{Breath::Mutant::OneWay, "OneWay"}, std::pair{Breath::Mutant::FillsAnywhere, "FillsAnywhere"},
           std::pair{Breath::Mutant::LooksLate, "LooksLate"}, std::pair{Breath::Mutant::IdleAtOnce, "IdleAtOnce"},
-          std::pair{Breath::Mutant::IdleKeepsCount, "IdleKeepsCount"}})
+          std::pair{Breath::Mutant::IdleKeepsCount, "IdleKeepsCount"},
+          std::pair{Breath::Mutant::DrinksShort, "DrinksShort"}, std::pair{Breath::Mutant::TakesLate, "TakesLate"},
+          std::pair{Breath::Mutant::TakesEarly, "TakesEarly"}, std::pair{Breath::Mutant::NoFights, "NoFights"},
+          std::pair{Breath::Mutant::DryFight, "DryFight"}})
     {
         Breath::mutant = mutant;
         std::printf("mutant %s:\n", name);

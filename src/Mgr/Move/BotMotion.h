@@ -124,7 +124,18 @@ float StandHeight(Player const& bot, float x, float y, float z);
 
 // The yards the bot may swim under water, for every search of the module that states no others: who judges a way and
 // who orders it must state the same (Breath::RiseYards, Breath::DiveYards)
-void StateSwimLimits(PathGenerator& path, Player const& bot);
+void StateSwimLimits(PathGenerator& path, Player& bot);
+
+// Water movement WM19: whether the bot can breathe under water if it chooses to: a spell or form of its own, or a
+// water-breathing item it may use. Its swim limit counts that
+bool HasBreathMeans(Player& bot);
+
+// The bot takes it now, its own spell before the item; reason breath_long or breath_last. False: nothing was taken
+bool TakeBreath(PlayerbotAI& botAI, Player& bot, char const* reason);
+
+// Before an order along the way: a long time without air is met with the bot's breathing. False: the bot has to take
+// its item first and could not now, so the order waits
+bool BreathBeforeDive(PlayerbotAI& botAI, Player& bot, PathGenerator const& way);
 
 // Whether the point lies under water that the map's water boxes hold: a search leads there, and a floor does not
 bool WaterHolds(Map const& map, std::uint32_t phaseMask, float x, float y, float z);
