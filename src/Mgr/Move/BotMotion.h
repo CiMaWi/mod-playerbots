@@ -134,7 +134,7 @@ bool HasBreathMeans(Player& bot);
 bool TakeBreath(PlayerbotAI& botAI, Player& bot, char const* reason);
 
 // Before an order along the way: a long time without air is met with the bot's breathing. False: the bot has to take
-// its item first and could not now, so the order waits
+// its spell or item first and could not now, so the order waits
 bool BreathBeforeDive(PlayerbotAI& botAI, Player& bot, PathGenerator const& way);
 
 // Whether the point lies under water that the map's water boxes hold: a search leads there, and a floor does not

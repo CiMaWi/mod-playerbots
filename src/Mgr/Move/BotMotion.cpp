@@ -277,7 +277,7 @@ bool TakeBreath(PlayerbotAI& botAI, Player& bot, char const* reason)
             return true;
         }
         // Out of the water the druid's form is not to be had yet; its own trigger takes it under water
-        if (!bot.IsInWater())
+        if (spell == Breath::FORM_SPELL && !bot.IsInWater())
             return false;
     }
 
@@ -297,7 +297,7 @@ bool BreathBeforeDive(PlayerbotAI& botAI, Player& bot, PathGenerator const& way)
     if (!full || !DiveStart(way))
         return true;
 
-    bool const own = BreathSpell(bot) != 0;
+    uint32 const own = BreathSpell(bot);
     if (!own && !BreathItem(bot))
         return true;
 
@@ -310,7 +310,9 @@ bool BreathBeforeDive(PlayerbotAI& botAI, Player& bot, PathGenerator const& way)
     uint32 const left = bot.GetBreathLeft().value_or(*full);
     uint32 const fightMs = static_cast<uint32>(Awareness::FightSeconds(&botAI) * IN_MILLISECONDS);
     uint32 const air = Breath::AirMs(pieces, speed, fightMs, pieces.back().dive);
-    if (!Breath::TakesBefore(air, *full, left, under) || TakeBreath(botAI, bot, "breath_long") || own)
+    // A druid on land goes on: its form comes once it is under
+    if (!Breath::TakesBefore(air, *full, left, under) || TakeBreath(botAI, bot, "breath_long") ||
+        (own == Breath::FORM_SPELL && !bot.IsInWater()))
         return true;
 
     // Not taken: the order goes on only where the bot's own breath allows the way

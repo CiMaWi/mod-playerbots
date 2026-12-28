@@ -34,8 +34,10 @@ constexpr std::uint32_t LONG_SHARE = 3;
 // must be left, for an aura that comes as the timer runs out may not stop the damage. Under MARGIN_MS: a bot that left
 // in time and swims on does not get there
 constexpr std::uint32_t LAST_MS = 1500;
+// The druid's water form, which is not to be had out of the water
+constexpr std::uint32_t FORM_SPELL = 1066;
 // Water breathing that is cast: warlock, shaman, druid water form. It comes before the item (WM.12)
-constexpr std::array<std::uint32_t, 3> CAST_SPELLS = {5697, 131, 1066};
+constexpr std::array<std::uint32_t, 3> CAST_SPELLS = {5697, 131, FORM_SPELL};
 // The undead's longer breath: it needs no item either, but nothing is cast
 constexpr std::uint32_t RACE_SPELL = 5227;
 
