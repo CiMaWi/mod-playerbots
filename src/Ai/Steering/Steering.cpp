@@ -2809,10 +2809,23 @@ bool Forget(PlayerbotAI* botAI, Player* bot, Store& store, bool held, std::uint3
     return true;
 }
 
+// Whether the walk is a dive (water-movement WM15b): the bot swims, and it is under the surface or the route goes there
+bool Dives(Player const* bot, WayRouteRules::Route const& route)
+{
+    if (!bot->IsInWater())
+        return false;
+    float const bottom = bot->GetLiquidData().Level - WayRouteRules::FLOOR_YARDS;
+    auto const under = [bottom](WayRoundRules::Spot const& spot) { return spot.z < bottom; };
+    return UnderSurface(bot) || under(route.goal) ||
+           std::any_of(route.points.begin(), route.points.begin() + static_cast<std::ptrdiff_t>(route.count), under);
+}
+
 // One question and one act for a bot that walks `route` (AV4a; awareness-supervised INTERFACE.md §1, §2), at each step
 // of the watch and, while the walk source holds the bot, of the layer. `look`: a wanted creature and the one to fight
 // are attacked at WATCH_MS. A bot in the air is asked nothing (AV5c): no creature on the ground notices it, and the
-// flight looks at its landing itself (LandingCircles). False: the layer handed the bot back
+// flight looks at its landing itself (LandingCircles). Nor is one that dives: the way round is a question of the floor
+// and its next point one of the plane, so a bot over its goal would stay at its depth. What notices it there it fights.
+// False: the layer handed the bot back
 bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Route const& route,
               SteeringRules::AttentionList const& attention, bool look, std::uint32_t now)
 {
@@ -2834,6 +2847,11 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
     bool const fights = bot->IsInCombat() || targets.Has(attacks);
     if (held && fights)
         return LeaveForFight(botAI, bot, store, held, now);
+    if (Dives(bot, route))
+    {
+        store.way.reset();
+        return !held || Withdraw(botAI, bot, store, "dive", now);
+    }
 
     if (!store.way)
         store.way = std::make_unique<WayStore>();
