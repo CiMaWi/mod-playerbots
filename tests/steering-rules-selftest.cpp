@@ -16,9 +16,14 @@
 // heights, each also mirrored and turned, and generated worlds with slabs, where the test computes on its own what a
 // jump is worth. `jumps` runs these alone, `jumps <first> <count>` more worlds, `jump-mutants` the wrong rules of the
 // jumps, `trace jump-hop:<seed>` one world.
+// Water (water-movement WM10b): the rule in space, by hand cases over a bed, blocks and a ceiling, then in generated
+// worlds with a shore, played through both rules, where the test measures each entry on its own. `water` runs these
+// alone, `water <first> <count>` more worlds, `water-mutants` the wrong rules there, `trace water:<seed>` and
+// `trace water-flee:<seed>` one world.
 
 #define STEERING_RULES_MUTANTS
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -26,6 +31,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <iterator>
 #include <limits>
 #include <new>
 #include <utility>
@@ -68,7 +75,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 71;
+constexpr int INVARIANTS = 74;
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
 constexpr std::uint32_t FLEE_SEED = 20261213;
@@ -202,7 +209,10 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "jump-gap",
                                                            "jump-detour",
                                                            "jump-pit",
-                                                           "jump-ring"};
+                                                           "jump-ring",
+                                                           "water-band",
+                                                           "water-rise",
+                                                           "water-pier"};
 
 struct Tally
 {
@@ -292,7 +302,11 @@ void Fold(std::uint64_t& into, std::uint64_t value)
 // 68 a jump goes over a direction the ground cut in this step, and only where jumps are offered; 69 it is worth it; 70
 // it lands on floor that leads on, within the damage limit and the horizon; 71 no hopping back and forth, of a flight
 // in its corner neither
-// AV6a: for 14, 16 and 18 a heading whose ground ends within the second is no way out
+// Water (water-movement WM10b): the invariants above hold there too, as INTERFACE.md §12 words them; 72 height counts:
+// every break the rule compares is the one in the entry's span and band, on a track that never passes the ceiling; 73
+// every order leads somewhere; 74 in a world that stands still the deciding rule changes at most once, and the land
+// rule is handed no direction it does not know AV6a: for 14, 16 and 18 a heading whose ground ends within the second is
+// no way out
 void Check(int invariant, bool pass, char const* what)
 {
     if (pass)
@@ -513,14 +527,15 @@ struct ProgressOracle
     float ref = 0.0f;
     std::uint32_t at = 0;
 
-    bool Step(Output const& out, std::uint32_t now)
+    template <typename P>
+    bool Step(OutputAt<P> const& out, std::uint32_t now)
     {
         if (out.report.state == State::Inactive)
         {
             *this = ProgressOracle{};
             return false;
         }
-        Prepared const& p = out.prepared;
+        PreparedAt<P> const& p = out.prepared;
         bool any = false;
         std::uint8_t worst = 0;
         for (std::size_t e = 0; e < p.entryCount; ++e)
@@ -650,7 +665,8 @@ std::array<long, 3> exempted{};
 std::array<bool, 3> worldExempted{};
 std::array<long, 3> exemptedWorlds{};
 
-bool SameOutput(Output const& a, Output const& b)
+template <typename P>
+bool SameOutput(OutputAt<P> const& a, OutputAt<P> const& b)
 {
     Decision const& x = a.decision;
     Decision const& y = b.decision;
@@ -778,6 +794,80 @@ Depths DepthsOf(Prepared const& p, std::size_t candidate)
     return out;
 }
 
+using OptionBreaks = std::array<std::array<float, RANKS_MAX>, OPTIONS>;
+using OptionFlags = std::array<bool, OPTIONS>;
+
+// Invariants 2 and 3 over every option's breaks at the ranks, highest first; sets what invariant 4 asks of them
+template <typename P>
+void CheckOrder(OutputAt<P> const& out, OptionFlags const& walkable, OptionBreaks const& breaks,
+                std::uint8_t const* ranks, std::size_t rankCount, std::size_t last)
+{
+    for (std::size_t i = 0; i < rankCount; ++i)
+    {
+        float least = std::numeric_limits<float>::max();
+        for (Option o = 0; o < OPTIONS; ++o)
+            if (walkable[o])
+                least = std::min(least, breaks[o][ranks[i]]);
+        insideNow = insideNow || least > KEPT_YARDS;
+    }
+    std::size_t const d = out.decision.move == Move::Go ? out.decision.candidate : STANDING;
+    // Rank by rank from the highest: some option of the decision is within the tolerance of the best walkable option
+    // among those equal to the best (within the tolerance) at every higher rank. So when a walkable option keeps a
+    // rank, the decision keeps it by one of its stops, and no lower rank buys more of a higher one's break.
+    // The held last direction (§6.5, AS.22) may instead be up to HOLD_YARDS worse at a rank the best breaks anyway:
+    // than the best of those equal so far, on land; in water the best of itself and those it has not beaten.
+    OptionFlags equal = walkable;
+    OptionFlags held = walkable;    // read for the last direction's options only
+    OptionFlags rivals = walkable;  // what those are held against
+    bool ordered = true;
+    for (std::size_t i = 0; i < rankCount; ++i)
+    {
+        std::size_t const r = ranks[i];
+        float best = std::numeric_limits<float>::max();
+        for (Option o = 0; o < OPTIONS; ++o)
+            if (equal[o])
+                best = std::min(best, breaks[o][r]);
+        float const limit = best + Tolerance(best);
+        float bestRival = std::numeric_limits<float>::max();
+        for (Option o = 0; o < OPTIONS; ++o)
+            if (rivals[o] || (IN_SPACE<P> && CandidateOf(o) == last && held[o]))
+                bestRival = std::min(bestRival, breaks[o][r]);
+        float const holdLimit = best > KEPT_YARDS ? bestRival + HOLD_YARDS : limit;
+        bool lastBefore = false;
+        bool lastAfter = false;
+        for (Option o = 0; o < OPTIONS; ++o)
+        {
+            equal[o] = equal[o] && breaks[o][r] <= limit;
+            rivals[o] = rivals[o] && breaks[o][r] <= bestRival + Tolerance(bestRival);
+            if (CandidateOf(o) == last)
+            {
+                lastBefore = lastBefore || held[o];
+                held[o] = held[o] && breaks[o][r] <= holdLimit;
+                lastAfter = lastAfter || held[o];
+            }
+        }
+        lastForcedOff = lastForcedOff || (best <= KEPT_YARDS && lastBefore && !lastAfter);
+        bool left = false;
+        for (Option o = 0; o < OPTIONS; ++o)
+            left = left || ((equal[o] || (d == last && held[o])) && CandidateOf(o) == d);
+        if (ordered && !left && !tally.quiet && !out.committed)
+        {
+            std::printf("  rank %zu: decision %zu has no option within %.4f of the best;", r, d,
+                        best + Tolerance(best));
+            for (std::size_t s = 0; s < (d == STANDING ? 1 : STOPS); ++s)
+                std::printf(" s%zu=%.4f", s + 1, breaks[OptionOf(d, s)][r]);
+            std::printf(" | refused %u tests %u\n", out.refused, out.groundTests);
+        }
+        ordered = ordered && left;
+    }
+    Check(2, ordered || out.committed, "a lower rank bought a break of a higher one");
+    bool standingKeeps = true;
+    for (std::size_t i = 0; i < rankCount; ++i)
+        standingKeeps = standingKeeps && breaks[STANDING_OPTION][ranks[i]] <= KEPT_YARDS;
+    if (standingKeeps && !out.prepared.flees)
+        Check(3, out.decision.move == Move::Stand, "standing keeps every entry and the bot moves");
+}
+
 // Invariants 2 and 3 against the truth of the ground, for every option: a direction with one of its stops, standing.
 // For a fleeing bot the options are the filter's (AS.40), without standing (AS.39)
 void CheckRanks(World const& world, Output const& out, std::size_t last)
@@ -788,8 +878,8 @@ void CheckRanks(World const& world, Output const& out, std::size_t last)
         return;
     Prepared const& p = out.prepared;
     Point const from{p.bot.x, p.bot.y};
-    std::array<bool, OPTIONS> walkable{};
-    std::array<std::array<float, RANKS_MAX>, OPTIONS> breaks{};
+    OptionFlags walkable{};
+    OptionBreaks breaks{};
     bool same = true;
     DirectionSet const filtered = p.flees ? FilterSet(p, refusedNow, out.endsSoon) : DirectionSet{};
     for (std::size_t c = 0; c < CANDIDATES; ++c)
@@ -819,63 +909,7 @@ void CheckRanks(World const& world, Output const& out, std::size_t last)
         }
     }
     Check(2, same, "the breaks of all stops at once differ from each stop on its own");
-    for (std::size_t i = 0; i < p.rankCount; ++i)
-    {
-        float least = std::numeric_limits<float>::max();
-        for (Option o = 0; o < OPTIONS; ++o)
-            if (walkable[o])
-                least = std::min(least, breaks[o][p.ranks[i]]);
-        insideNow = insideNow || least > KEPT_YARDS;
-    }
-    std::size_t const d = out.decision.move == Move::Go ? out.decision.candidate : STANDING;
-    // Rank by rank from the highest: some option of the decision is within the tolerance of the best walkable option
-    // among those equal to the best (within the tolerance) at every higher rank. So when a walkable option keeps a
-    // rank, the decision keeps it by one of its stops, and no lower rank buys more of a higher one's break.
-    // The held last direction (§6.5, AS.22) may instead be up to HOLD_YARDS worse at a rank the best breaks anyway.
-    std::array<bool, OPTIONS> equal = walkable;
-    std::array<bool, OPTIONS> held = walkable;  // read for the last direction's options only
-    bool ordered = true;
-    for (std::size_t i = 0; i < p.rankCount; ++i)
-    {
-        std::size_t const r = p.ranks[i];
-        float best = std::numeric_limits<float>::max();
-        for (Option o = 0; o < OPTIONS; ++o)
-            if (equal[o])
-                best = std::min(best, breaks[o][r]);
-        float const limit = best + Tolerance(best);
-        float const holdLimit = best > KEPT_YARDS ? best + HOLD_YARDS : limit;
-        bool lastBefore = false;
-        bool lastAfter = false;
-        for (Option o = 0; o < OPTIONS; ++o)
-        {
-            equal[o] = equal[o] && breaks[o][r] <= limit;
-            if (CandidateOf(o) == last)
-            {
-                lastBefore = lastBefore || held[o];
-                held[o] = held[o] && breaks[o][r] <= holdLimit;
-                lastAfter = lastAfter || held[o];
-            }
-        }
-        lastForcedOff = lastForcedOff || (best <= KEPT_YARDS && lastBefore && !lastAfter);
-        bool left = false;
-        for (Option o = 0; o < OPTIONS; ++o)
-            left = left || ((equal[o] || (d == last && held[o])) && CandidateOf(o) == d);
-        if (ordered && !left && !tally.quiet && !out.committed)
-        {
-            std::printf("  rank %zu: decision %zu has no option within %.4f of the best;", r, d,
-                        best + Tolerance(best));
-            for (std::size_t s = 0; s < (d == STANDING ? 1 : STOPS); ++s)
-                std::printf(" s%zu=%.4f", s + 1, breaks[OptionOf(d, s)][r]);
-            std::printf(" | refused %u tests %u\n", out.refused, out.groundTests);
-        }
-        ordered = ordered && left;
-    }
-    Check(2, ordered || out.committed, "a lower rank bought a break of a higher one");
-    bool standingKeeps = true;
-    for (std::size_t i = 0; i < p.rankCount; ++i)
-        standingKeeps = standingKeeps && breaks[STANDING_OPTION][p.ranks[i]] <= KEPT_YARDS;
-    if (standingKeeps && !p.flees)
-        Check(3, out.decision.move == Move::Stand, "standing keeps every entry and the bot moves");
+    CheckOrder(out, walkable, breaks, p.ranks.data(), p.rankCount, last);
 }
 
 // Invariant 18 (b): the cause a turn is put down to when the narrowing of a rank left no direction within 90 degrees
@@ -7330,6 +7364,2915 @@ int Corridors(char** argv)
     return tally.failed ? 1 : 0;
 }
 
+// Water (water-movement WM10b, designs/steering-3d.md): open water over a bed with solid blocks in it, the ceiling at 0
+constexpr float SWIM_SPEED = 4.72f;
+constexpr float BED = -40.0f;
+constexpr float AIR_YARDS = 0.1f;
+
+struct Block
+{
+    Point3 low;
+    Point3 high;
+};
+
+// What a step asked of the water, in its order
+struct WaterLog
+{
+    struct Asked
+    {
+        Point3 from;
+        Point3 to;
+        GroundAnswer answer;
+    };
+
+    std::array<Asked, 3 * DIRECTIONS_IN_SPACE> asked{};
+    std::uint32_t count = 0;
+};
+
+struct Pool;
+void CheckWater(Pool const& pool, OutputAt<Point3> const& out, WaterLog const& log, std::size_t allocated);
+
+struct Pool
+{
+    Pool(Point3 const& at)
+    {
+        in.bot.x = at.x;
+        in.bot.y = at.y;
+        in.bot.z = at.z;
+        in.bot.speed = SWIM_SPEED;
+        in.ceiling = 0.0f;
+        in.defaultRank = RankOf(Rank::DefaultKeepOut);
+        in.dangerRank = RankOf(Rank::FightDanger);
+        in.nowMs = 1000;
+    }
+
+    Input in;
+    std::vector<Block> blocks;
+    std::vector<Unit> units;
+    std::vector<Entry> entries;
+    std::vector<Block> uncovered;  // by no box file: whether it is water is not known
+    float bed = BED;
+    Ground everywhere = Ground::Floor;
+    std::vector<Unit> decidedOn;  // the units and the bot as the last step saw them
+    Bot decidedAt;
+
+    Point3 At() const { return {in.bot.x, in.bot.y, in.bot.z}; }
+
+    // Exact: the first place of the line on the bed or in a block
+    GroundAnswer Water(Point3 const& from, Point3 const& to) const
+    {
+        float share = 1.0f;
+        if (to.z < bed)
+            share = std::max(0.0f, (bed - from.z) / (to.z - from.z));
+        Point3 const way = Sub(to, from);
+        // The share of the line at which it goes into a block; above 1 where it does not
+        auto const enters = [&](Block const& block)
+        {
+            float enter = 0.0f;
+            float leave = 1.0f;
+            auto cut = [&](float at, float along, float low, float high)
+            {
+                if (along == 0.0f)
+                {
+                    if (at <= low || at >= high)
+                        leave = -1.0f;
+                    return;
+                }
+                float const a = (low - at) / along;
+                float const b = (high - at) / along;
+                enter = std::max(enter, std::min(a, b));
+                leave = std::min(leave, std::max(a, b));
+            };
+            cut(from.x, way.x, block.low.x, block.high.x);
+            cut(from.y, way.y, block.low.y, block.high.y);
+            cut(from.z, way.z, block.low.z, block.high.z);
+            return enter < leave ? enter : 2.0f;
+        };
+        for (Block const& block : blocks)
+            share = std::min(share, enters(block));
+        Ground status = everywhere;
+        for (Block const& block : uncovered)
+            if (enters(block) <= share)
+                status = Ground::Unknown;
+        Point3 const end = Add(from, Scale(way, share));
+        return {status, share * Length(way), end.x, end.y, end.z};
+    }
+
+    OutputAt<Point3> Step()
+    {
+        in.units = units.data();
+        in.unitCount = units.size();
+        in.entries = entries.data();
+        in.entryCount = entries.size();
+        WaterLog log;
+        auto const water = [&](Point3 const& from, Point3 const& to)
+        {
+            Check(0, from.z <= in.ceiling && to.z <= in.ceiling + EPS, "water: a line above the ceiling was asked for");
+            GroundAnswer const answer = Water(from, to);
+            if (log.count < log.asked.size())
+                log.asked[log.count] = {from, to, answer};
+            ++log.count;
+            return answer;
+        };
+        std::size_t const before = allocations;
+        OutputAt<Point3> const out = Decide(in, water);
+        CheckWater(*this, out, log, allocations - before);
+        return out;
+    }
+
+    // Decides, then swims STEP_SECONDS of the order; the units go on
+    OutputAt<Point3> Swim()
+    {
+        OutputAt<Point3> const out = Step();
+        in.memory = out.memory;
+        in.nowMs += STEP_MS;
+        if (out.decision.move == Move::Go)
+        {
+            Point3 const from{in.bot.x, in.bot.y, std::min(in.bot.z, in.ceiling)};
+            Point3 const way = Sub({out.decision.endX, out.decision.endY, out.decision.endZ}, from);
+            float const yards = Length(way);
+            float swims = std::min(yards, in.bot.speed * STEP_SECONDS);
+            // A way that ends at a block ends a hair before it
+            if (swims == yards && yards > AIR_YARDS &&
+                Water(from, Add(from, Scale(way, 1.0f + 0.01f / yards))).reached < yards + 0.009f)
+                swims -= 0.005f;
+            Point3 const at = Add(from, Scale(way, swims / std::max(yards, EPS)));
+            in.bot.x = at.x;
+            in.bot.y = at.y;
+            in.bot.z = at.z;
+        }
+        UnitsGo();
+        return out;
+    }
+
+    void UnitsGo()
+    {
+        for (Unit& unit : units)
+        {
+            unit.lastX = unit.x;
+            unit.lastY = unit.y;
+            float const goes = unit.moving ? unit.allowedSpeed * STEP_SECONDS : 0.0f;
+            unit.x += goes * std::cos(unit.movePitch) * std::cos(unit.moveAngle);
+            unit.y += goes * std::cos(unit.movePitch) * std::sin(unit.moveAngle);
+            unit.z += goes * std::sin(unit.movePitch);
+            unit.heightToBot = std::fabs(unit.z - in.bot.z);
+        }
+    }
+
+    float To(Point3 const& at) const { return Length(Sub(at, At())); }
+};
+
+Entry PlaceIn(Point3 const& at, Span span, Kind kind, float range, Rank rank)
+{
+    Entry entry = PointEntry({at.x, at.y}, kind, range, rank);
+    entry.z = at.z;
+    entry.span = span;
+    return entry;
+}
+
+Unit Swimmer(std::uint64_t id, Point3 const& at, float aggroReach, float band = NO_BAND_YARDS)
+{
+    Unit unit = Enemy(id, {at.x, at.y}, aggroReach).unit;
+    unit.z = at.z;
+    unit.bandYards = band;
+    unit.allowedSpeed = SWIM_SPEED;
+    return unit;
+}
+
+// ---- Water's invariants (INTERFACE.md §12) by the test's own numbers: what each entry asks is read from the step's
+// input and measured in double, beside the rule's floats
+struct Vec
+{
+    double x = 0.0;
+    double y = 0.0;
+    double z = 0.0;
+};
+
+using VecTrack = std::array<Vec, INTERVALS + 1>;
+
+Vec Plus(Vec const& a, Vec const& b, double share = 1.0)
+{
+    return {a.x + share * b.x, a.y + share * b.y, a.z + share * b.z};
+}
+
+Vec Minus(Vec const& a, Vec const& b) { return Plus(a, b, -1.0); }
+double Product(Vec const& a, Vec const& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+double Size(Vec const& a) { return std::sqrt(Product(a, a)); }
+Point3 Floats(Vec const& a) { return {static_cast<float>(a.x), static_cast<float>(a.y), static_cast<float>(a.z)}; }
+
+constexpr double DEGREE = 6.283185307179586 / 360.0;
+constexpr double WATER_EPS = 1e-3;  // yards: the two measures of a break differ by less; a border nearer is not judged
+
+// One yard along a direction, by its bearing and its rise
+Vec WaterWay(std::size_t c)
+{
+    if (c >= DIRECTIONS_IN_SPACE)
+        return {};
+    if (c >= STRAIGHT_UP)
+        return {0.0, 0.0, c == STRAIGHT_UP ? 1.0 : -1.0};
+    double const bearing =
+        (c < DIRECTIONS ? 15.0 * static_cast<double>(c) : 45.0 * static_cast<double>(c % 8)) * DEGREE;
+    double const rise = (c < DIRECTIONS ? 0.0 : c < SLANTS_DOWN ? 45.0 : -45.0) * DEGREE;
+    return {std::cos(bearing) * std::cos(rise), std::sin(bearing) * std::cos(rise), std::sin(rise)};
+}
+
+// The angle between two directions, in degrees
+double WaterTurn(std::size_t a, std::size_t b)
+{
+    return std::acos(std::clamp(Product(WaterWay(a), WaterWay(b)), -1.0, 1.0)) / DEGREE;
+}
+
+// Whether a flight's turn from one direction to another is a turn back (18 b): more than 90 degrees in space, as the
+// tie measures a turn
+bool WaterTurnsBack(std::size_t from, std::size_t to) { return WaterTurn(from, to) > 90.0 + EPS; }
+
+bool IsWaterMove(int value) { return value >= 0 && value < static_cast<int>(DIRECTIONS_IN_SPACE); }
+
+// One requirement of a step: an entry of the list, or a creature's keep-out as the test makes it
+struct WaterAsk
+{
+    Entry entry;
+    std::size_t index = 0;  // in the rule's order: the list, then the layer's own
+    Unit const* unit = nullptr;
+    Vec at;  // the point, or the offset from the unit
+    double range = 0.0;
+    double band = NO_BAND_YARDS;
+    std::size_t rank = 0;
+    std::size_t intervals = INTERVALS;
+    bool within = false;
+    bool fresh = false;    // the layer's own
+    bool follows = false;  // its unit closes on the bot
+    bool nowhere = false;  // a flight's within whose point leads nowhere (18)
+};
+
+// A step as the test reads it
+struct WaterView
+{
+    Vec bot;  // at the ceiling, when it is found above
+    double ceiling = 0.0;
+    double speed = 0.0;
+    bool canMove = false;
+    bool flees = false;
+    bool way = false;
+    double seconds = HORIZON_SECONDS;  // the longest move: to a way's point
+    std::size_t made = 0;              // the layer's own keep-outs
+    std::vector<WaterAsk> asks;
+    std::vector<Vec> homes;
+};
+
+// How much faster than standing the sum of the distances on the map from the homes grows, a yard along a way
+double Growth(WaterView const& view, Vec const& way)
+{
+    double sum = 0.0;
+    for (Vec const& home : view.homes)
+    {
+        double const x = view.bot.x - home.x;
+        double const y = view.bot.y - home.y;
+        double const yards = std::hypot(x, y);
+        if (yards >= HOME_NEAR_YARDS)
+            sum += (x * way.x + y * way.y) / yards;
+    }
+    return sum;
+}
+
+double HomesFrom(WaterView const& view, Vec const& at)
+{
+    double sum = 0.0;
+    for (Vec const& home : view.homes)
+        if (std::hypot(view.bot.x - home.x, view.bot.y - home.y) >= HOME_NEAR_YARDS)
+            sum += std::hypot(at.x - home.x, at.y - home.y);
+    return sum;
+}
+
+// A way between a place and an entry's anchor, as the entry measures it
+Vec Measured(Entry const& entry, Vec way)
+{
+    if (entry.anchor == Anchor::Point && entry.span == Span::Map)
+        way.z = 0.0;
+    if (entry.anchor == Anchor::Point && entry.span == Span::Height)
+        way.x = way.y = 0.0;
+    return way;
+}
+
+// The bot's straight way to an entry's point, no higher than the ceiling
+Vec LineOf(WaterView const& view, Entry const& entry)
+{
+    double const z = std::min<double>(entry.z, view.ceiling);
+    return Measured(entry, Minus({entry.x, entry.y, z}, view.bot));
+}
+
+WaterView ViewOf(Input const& in)
+{
+    WaterView view;
+    view.ceiling = in.ceiling;
+    view.bot = {in.bot.x, in.bot.y, std::min(in.bot.z, in.ceiling)};
+    view.speed = in.bot.speed;
+    view.canMove = in.bot.canMove && !in.bot.carried && in.bot.speed > 0.0f;
+    for (std::size_t e = 0; e < in.entryCount; ++e)
+        if (Entry const& entry = in.entries[e]; entry.kind == Kind::AwayFrom)
+        {
+            view.flees = true;
+            Unit const* const unit = entry.anchor == Anchor::Unit ? UnitOf(in, entry.unitId) : nullptr;
+            view.homes.push_back(unit ? Vec{unit->x, unit->y, 0.0} : Vec{entry.x, entry.y, 0.0});
+        }
+    auto const add = [&](Entry const& entry, std::size_t index)
+    {
+        WaterAsk ask;
+        ask.entry = entry;
+        ask.index = index;
+        ask.range = entry.range;
+        ask.rank = std::min<std::size_t>(entry.rank, RANKS_MAX - 1);
+        ask.within = entry.kind == Kind::Within;
+        if (!ask.within)
+        {
+            ask.intervals = std::clamp<std::size_t>(entry.intervals, 1, INTERVALS);
+            ask.band = entry.band;
+        }
+        ask.at = {entry.x, entry.y, entry.z};
+        if (entry.anchor != Anchor::Point)
+        {
+            ask.unit = UnitOf(in, entry.unitId);
+            if (!ask.unit)
+                return;
+            if (entry.late && in.chased && in.chased->id == entry.unitId)
+                ask.unit = in.chased;
+            double const ahead = entry.anchor == Anchor::Offset ? entry.x : 0.0;
+            double const left = entry.anchor == Anchor::Offset ? entry.y : 0.0;
+            double const c = std::cos(static_cast<double>(ask.unit->facing));
+            double const s = std::sin(static_cast<double>(ask.unit->facing));
+            ask.at = {c * ahead - s * left, s * ahead + c * left, 0.0};
+            // An enemy that targets the bot closes on it; where the bot wants to be near it, only while it comes
+            Unit const& unit = *ask.unit;
+            Vec const to = Minus(view.bot, {unit.x, unit.y, unit.z});
+            double const pitch = unit.movePitch;
+            Vec const pace{std::cos(static_cast<double>(unit.moveAngle)) * std::cos(pitch),
+                           std::sin(static_cast<double>(unit.moveAngle)) * std::cos(pitch), std::sin(pitch)};
+            ask.follows = unit.targetsBot && unit.allowedSpeed > 0.0f &&
+                          (!ask.within || (unit.moving && Product(to, pace) > 0.5 * Size(to)));
+        }
+        else if (entry.way && ask.within && !view.flees)
+        {
+            view.way = true;
+            if (view.canMove)
+                view.seconds = std::min(view.seconds, Size(LineOf(view, entry)) / view.speed);
+        }
+        bool const level = entry.anchor == Anchor::Point && entry.span == Span::Height;
+        if (view.flees && ask.within && !level)
+        {
+            Vec to = ask.unit ? Plus({ask.unit->x, ask.unit->y, 0.0}, ask.at) : ask.at;
+            to = {to.x - view.bot.x, to.y - view.bot.y, 0.0};
+            double const yards = Size(to);
+            ask.nowhere = yards < HOME_NEAR_YARDS || Growth(view, to) <= GAIN_TOLERANCE * yards;
+        }
+        view.asks.push_back(ask);
+    };
+    for (std::size_t e = 0; e < in.entryCount; ++e)
+        if (in.entries[e].kind == Kind::FartherThan || in.entries[e].kind == Kind::Within)
+            add(in.entries[e], e);
+    for (std::size_t u = 0; u < in.unitCount; ++u)
+    {
+        Unit const& unit = in.units[u];
+        if (unit.side != Side::Enemy || unit.aggroReach <= 0.0f || unit.targetsBot || unit.state != UnitState::Free ||
+            (!unit.inSight && unit.unseenSeconds >= 1.0f))
+            continue;
+        bool dropped = false;
+        std::uint8_t rank = NO_RANK;
+        for (std::size_t e = 0; e < in.entryCount; ++e)
+            if (Entry const& entry = in.entries[e]; entry.anchor == Anchor::Unit && entry.unitId == unit.id)
+            {
+                dropped = dropped || entry.kind == Kind::DefaultDrop;
+                if (entry.kind == Kind::DefaultRank)
+                    rank = std::min(rank, entry.rank);
+            }
+        if (dropped && rank == NO_RANK)
+            continue;
+        Entry own;
+        own.anchor = Anchor::Unit;
+        own.unitId = unit.id;
+        own.kind = Kind::FartherThan;
+        own.range = unit.aggroReach + (view.flees ? 0.0f : 3.0f) + in.bot.petYards;
+        own.rank = rank == NO_RANK ? in.defaultRank : rank;
+        own.intervals = view.flees ? 2 : INTERVALS;
+        own.whole = view.flees && unit.attacksFromRange;
+        own.band = unit.bandYards;
+        add(own, in.entryCount + view.made++);
+        view.asks.back().fresh = true;
+    }
+    return view;
+}
+
+// The bot's places along a direction for `stop` intervals, then standing, never above the ceiling
+VecTrack Swum(WaterView const& view, std::size_t c, std::size_t stop = INTERVALS)
+{
+    VecTrack track;
+    Vec const way = WaterWay(c);
+    for (std::size_t k = 0; k <= INTERVALS; ++k)
+    {
+        double const seconds = std::min(static_cast<double>(std::min(k, stop)) * INTERVAL_SECONDS, view.seconds);
+        track[k] = Plus(view.bot, way, view.speed * seconds);
+        track[k].z = std::min(track[k].z, view.ceiling);
+    }
+    return track;
+}
+
+// Which rule decides (§3): water's under the surface, and at it with a wish below and no flight
+bool RuledByWater(Input const& in, bool swims, bool inBox)
+{
+    if (!swims || !inBox)
+        return false;
+    double const ceiling = in.ceiling;
+    if (ceiling - in.bot.z > (in.memory.water ? 0.5 : 1.0))
+        return true;
+    bool wish = false;
+    for (std::size_t e = 0; e < in.entryCount; ++e)
+    {
+        Entry const& entry = in.entries[e];
+        if (entry.kind == Kind::AwayFrom)
+            return false;
+        if (entry.kind != Kind::Within)
+            continue;
+        if (entry.anchor == Anchor::Point)
+        {
+            wish = wish || (entry.span != Span::Map && ceiling - entry.z > 2.0) ||
+                   (entry.span == Span::Space && entry.close);
+            continue;
+        }
+        for (std::size_t u = 0; u < in.unitCount; ++u)
+            if (in.units[u].id == entry.unitId)
+                wish = wish || ceiling - (entry.late && in.chased ? in.chased->z : in.units[u].z) > 2.0;
+    }
+    return wish;
+}
+
+// Where an order in a direction ends in open water
+Vec OrderEnd(WaterView const& view, std::size_t c)
+{
+    Vec end = Plus(view.bot, WaterWay(c), view.speed * std::min<double>(ORDER_SECONDS, view.seconds));
+    end.z = std::min(end.z, view.ceiling);
+    return end;
+}
+
+// ... and straight to a point, `stretch` yards an interval, no farther than it
+VecTrack SwumTo(WaterView const& view, Vec const& line, double stretch)
+{
+    VecTrack track;
+    for (std::size_t k = 0; k <= INTERVALS; ++k)
+        track[k] = Plus(view.bot, line, std::min(1.0, static_cast<double>(k) * stretch / Size(line)));
+    return track;
+}
+
+// Where the anchor of a requirement is against the bot, at the ends of the horizon's intervals
+VecTrack GapsOf(WaterAsk const& ask, VecTrack const& bot)
+{
+    VecTrack gaps;
+    if (!ask.unit)
+    {
+        for (std::size_t k = 0; k <= INTERVALS; ++k)
+            gaps[k] = Measured(ask.entry, Minus(ask.at, bot[k]));
+        return gaps;
+    }
+    Unit const& unit = *ask.unit;
+    double const stride = static_cast<double>(unit.allowedSpeed) * INTERVAL_SECONDS;
+    double const pitch = unit.movePitch;
+    double const level = unit.moving ? stride * std::cos(pitch) : 0.0;
+    Vec const pace{level * std::cos(static_cast<double>(unit.moveAngle)),
+                   level * std::sin(static_cast<double>(unit.moveAngle)), unit.moving ? stride * std::sin(pitch) : 0.0};
+    Vec at{unit.x, unit.y, unit.z};
+    for (std::size_t k = 0; k <= INTERVALS; ++k)
+    {
+        if (k && ask.follows)
+        {
+            Vec const to = Minus(bot[k], at);
+            double const yards = Size(to);
+            double const step = std::min(stride, std::max(0.0, yards - unit.closesTo));
+            if (yards > 0.0)
+                at = Plus(at, to, step / yards);
+        }
+        else if (k)
+            at = Plus(at, pace);
+        gaps[k] = Minus(Plus(at, ask.at), bot[k]);
+    }
+    return gaps;
+}
+
+// The part of a straight way from a to b inside a height band, as shares of it
+struct BandPart
+{
+    double from = 0.0;
+    double to = 1.0;
+    bool any = true;
+};
+
+BandPart InBand(Vec const& a, Vec const& b, double band)
+{
+    BandPart part;
+    double const rise = b.z - a.z;
+    if (rise == 0.0)
+        part.any = std::fabs(a.z) <= band;
+    else
+    {
+        double const one = (-band - a.z) / rise;
+        double const other = (band - a.z) / rise;
+        part.from = std::max(0.0, std::min(one, other));
+        part.to = std::min(1.0, std::max(one, other));
+        part.any = part.from <= part.to;
+    }
+    return part;
+}
+
+// The nearest an anchor comes in its band on a way, its start counted; a large number where it stays out
+double NearestOn(Vec const& a, Vec const& b, double band)
+{
+    BandPart const part = InBand(a, b, band);
+    if (!part.any)
+        return 1e9;
+    Vec const way = Minus(b, a);
+    double const length2 = Product(way, way);
+    double const at = length2 > 0.0 ? std::clamp(-Product(a, way) / length2, part.from, part.to) : part.to;
+    return Size(Plus(a, way, at));
+}
+
+struct Bounds
+{
+    double least = 0.0;
+    double most = 0.0;
+};
+
+// One interval's depth (§6.3): of a within its farthest point, of a keep-out the nearest after its start, inside the
+// band; the place where the way comes into the band is no start of the interval and counts. With `slack` every answer a
+// thousandth of a yard to either side of a border would give
+Bounds DepthIn(WaterAsk const& ask, Vec const& a, Vec const& b, double slack)
+{
+    if (ask.within)
+    {
+        double const depth = std::max(0.0, std::max(Size(a), Size(b)) - ask.range);
+        return {depth, depth};
+    }
+    Bounds bounds{1e9, 0.0};
+    auto const count = [&](double depth) { bounds = {std::min(bounds.least, depth), std::max(bounds.most, depth)}; };
+    Vec const way = Minus(b, a);
+    double const length2 = Product(way, way);
+    double const inside = length2 > 0.0 ? -Product(a, way) / length2 : 0.0;
+    for (double const border : {-slack, slack})
+    {
+        BandPart const part = InBand(a, b, ask.band + border);
+        if (!part.any)
+        {
+            count(0.0);
+            continue;
+        }
+        auto const take = [&](double share)
+        {
+            double const nearest = Size(Plus(a, way, share));
+            double const range = ask.range + border;
+            count(ask.entry.whole ? (nearest < range ? ask.range : 0.0) : std::max(0.0, range - nearest));
+        };
+        bool const enters = part.from > 0.0;
+        take(enters ? std::clamp(inside, part.from, part.to) : inside > 0.0 && inside < part.to ? inside : part.to);
+        if (slack == 0.0)
+            break;
+        if (inside > part.from - WATER_EPS && inside < part.to + WATER_EPS)
+        {
+            take(part.to);
+            take(std::clamp(inside, part.from, part.to));
+        }
+    }
+    return bounds;
+}
+
+// A requirement's break on a track: the mean over its intervals
+Bounds BreakOf(WaterAsk const& ask, VecTrack const& bot, double slack = 0.0)
+{
+    VecTrack const gaps = GapsOf(ask, bot);
+    Bounds sum;
+    for (std::size_t k = 1; k <= ask.intervals; ++k)
+    {
+        Bounds const depth = DepthIn(ask, gaps[k - 1], gaps[k], slack);
+        sum = {sum.least + depth.least, sum.most + depth.most};
+    }
+    double const intervals = static_cast<double>(ask.intervals);
+    return {sum.least / intervals, sum.most / intervals};
+}
+
+// The options equal to the best, within the tolerance, at each of the first ranks
+OptionFlags LeftAfter(OptionFlags equal, OptionBreaks const& breaks, std::uint8_t const* ranks, std::size_t count)
+{
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        float best = std::numeric_limits<float>::max();
+        for (Option o = 0; o < OPTIONS; ++o)
+            if (equal[o])
+                best = std::min(best, breaks[o][ranks[i]]);
+        for (Option o = 0; o < OPTIONS; ++o)
+            equal[o] = equal[o] && breaks[o][ranks[i]] <= best + Tolerance(best);
+    }
+    return equal;
+}
+
+// The last step CheckWater judged, for the invariants over several steps
+struct WaterStep
+{
+    WaterView view;
+    OutputAt<Point3> plain;  // what the rule decides with no point swum straight to
+    OptionBreaks breaks{};
+    OptionFlags walkable{};
+    DirectionSet gaining;
+    std::vector<std::uint8_t> ranks;
+    bool straight = false;     // the decision is the way straight to a point
+    int straightRefused = -1;  // the number of such a way the water refused
+};
+
+WaterStep waterStep;
+
+// Every option's break at every rank. Where the rule's number is the test's own, but for float noise and the answers a
+// border allows, it is the one compared from here on. False when one is not
+bool JudgeBreaks(OutputAt<Point3> const& out)
+{
+    WaterStep& step = waterStep;
+    WaterView const& view = step.view;
+    std::array<bool, RANKS_MAX> has{};
+    for (WaterAsk const& ask : view.asks)
+        has[ask.rank] = true;
+    for (std::size_t i = 0; i < out.prepared.rankCount; ++i)
+        has[out.prepared.ranks[i]] = true;
+    for (std::size_t r = 0; r < RANKS_MAX; ++r)
+        if (has[r])
+            step.ranks.push_back(static_cast<std::uint8_t>(r));
+    bool same = true;
+    for (std::size_t c = 0; c < CANDIDATES; ++c)
+    {
+        if (c != STANDING && c >= DIRECTIONS_IN_SPACE)
+            continue;
+        std::size_t const stops = c == STANDING ? 1 : STOPS;
+        std::array<VecTrack, STOPS> tracks;
+        for (std::size_t s = 0; s < stops; ++s)
+            tracks[s] = Swum(view, c, s + 1);
+        VecTrack const& whole = tracks[stops - 1];
+        auto const sumOf = [&](std::size_t rank, std::size_t s, double slack)
+        {
+            Bounds sum;
+            for (WaterAsk const& ask : view.asks)
+                if (ask.rank == rank && !ask.nowhere)
+                {
+                    Bounds const one = BreakOf(ask, ask.within || view.way ? tracks[s] : whole, slack);
+                    sum = {sum.least + one.least, sum.most + one.most};
+                }
+            return sum;
+        };
+        for (std::uint8_t const r : step.ranks)
+        {
+            std::array<float, STOPS> atOnce{};
+            StopBreaks(out.prepared, c, r, atOnce.data());
+            for (std::size_t s = 0; s < stops; ++s)
+            {
+                float& value = step.breaks[OptionOf(c, s)][r];
+                value = atOnce[s];
+                double const own = sumOf(r, s, 0.0).least;
+                if (std::fabs(own - value) <= WATER_EPS)
+                    continue;
+                Bounds const bounds = sumOf(r, s, WATER_EPS);
+                if (value >= bounds.least - WATER_EPS && value <= bounds.most + WATER_EPS)
+                    continue;
+                if (same && Traced())
+                    std::printf("   invariant 72: candidate %zu stop %zu rank %u: %.4f, the rule %.4f\n", c, s + 1, r,
+                                own, value);
+                value = static_cast<float>(own);
+                same = false;
+            }
+        }
+    }
+    return same;
+}
+
+// How deep a direction leads a flight into the circles of the creatures that do not fight it, in their bands, within
+// the second it looks ahead. `slack` widens the circles and the bands
+Depths WaterDepths(WaterView const& view, std::size_t c, double slack)
+{
+    Depths out;
+    VecTrack const bot = Swum(view, c);
+    for (WaterAsk const& ask : view.asks)
+    {
+        if (!ask.fresh)
+            continue;
+        VecTrack const gaps = GapsOf(ask, bot);
+        double nearest = 1e9;
+        for (std::size_t k = 1; k <= FLEE_INTERVALS; ++k)
+            nearest = std::min(nearest, NearestOn(gaps[k - 1], gaps[k], ask.band + slack));
+        float const depth = static_cast<float>(ask.range + slack - nearest);
+        if (depth <= 0.0f)
+            continue;
+        (ask.unit->attacksFromRange ? out.caster : out.melee) += depth;
+        out.deepest = std::max(out.deepest, depth);
+        ++out.entered;
+    }
+    return out;
+}
+
+// 13, 14, 16, 17 and 18 (a) at a fleeing bot's step in water
+template <typename Opens, typename Again>
+void CheckWaterFlee(Input const& in, OutputAt<Point3> const& out, bool allClosed, Opens const& opens,
+                    Again const& again)
+{
+    WaterStep const& step = waterStep;
+    WaterView const& view = step.view;
+    Decision const& d = out.decision;
+    Decision const& pick = step.plain.decision;
+    State const state = out.report.state;
+    if (!view.canMove)
+        Check(13, d.move == Move::None && state == (in.bot.carried ? State::Carried : State::CannotMove),
+              "water: a fleeing bot that cannot move got an order");
+    else
+        Check(13, d.move == Move::Go || (d.move == Move::None && state == State::NoWay && allClosed),
+              "water: a fleeing bot that can move stood");
+    Check(13, state != State::NoWay || (d.move == Move::None && allClosed),
+          "water: no way said while a direction was open");
+    std::size_t const fresh = in.defaultRank;
+    if (pick.move == Move::Go)
+    {
+        // What a rank above the keep-out asks (air) goes before it
+        std::size_t const above = static_cast<std::size_t>(
+            std::count_if(step.ranks.begin(), step.ranks.end(), [&](std::uint8_t rank) { return rank < fresh; }));
+        OptionFlags const left = LeftAfter(step.walkable, step.breaks, step.ranks.data(), above);
+        bool clear = false;
+        bool clip = false;
+        for (std::size_t c = 0; c < DIRECTIONS_IN_SPACE; ++c)
+        {
+            bool any = false;
+            for (std::size_t s = 0; s < STOPS; ++s)
+                any = any || left[OptionOf(c, s)];
+            if (!any)
+                continue;
+            Depths const depths = WaterDepths(view, c, WATER_EPS);
+            clear = clear || depths.entered == 0;
+            clip = clip || (depths.caster <= 0.0f && depths.melee <= CLIP_YARDS);
+        }
+        Depths const decided = WaterDepths(view, pick.candidate, -WATER_EPS);
+        // With another entry at the keep-outs' rank the rule weighs the sum
+        bool const alone = std::none_of(view.asks.begin(), view.asks.end(),
+                                        [&](WaterAsk const& ask) { return !ask.fresh && ask.rank == fresh; });
+        clear = clear && alone;
+        clip = clip && alone;
+        if (clear)
+            Check(14, decided.deepest <= ENTERED_YARDS,
+                  "water: a fleeing bot entered a circle in its band with a way out that enters none");
+        if (clip)
+            Check(16, decided.caster <= ENTERED_YARDS,
+                  "water: a fleeing bot clipped a caster where a melee creature would do");
+        // A heading whose water ends within the second is no way out, where the second is judged at all
+        double const second = view.speed * FLEE_SECONDS;
+        bool looks = false;
+        bool unsure = false;
+        for (std::size_t c = 0; c < DIRECTIONS_IN_SPACE; ++c)
+        {
+            if (view.ceiling - view.bot.z < SURFACE_ROOM_YARDS && WaterWay(c).z > 0.0)
+                continue;
+            float const enters = step.breaks[OptionOf(c, 0)][fresh];
+            looks = looks || enters > KEPT_YARDS + EPS;
+            unsure = unsure || (enters > 0.0f && enters <= KEPT_YARDS + EPS);
+        }
+        if (alone && looks && !unsure && !opens(pick.candidate, second))
+        {
+            bool lasts = false;
+            for (std::size_t c = 0; c < DIRECTIONS_IN_SPACE; ++c)
+                lasts = lasts ||
+                        (!step.plain.closed.Has(c) && (!step.gaining.Any() || step.gaining.Has(c)) && opens(c, second));
+            Check(16, !lasts, "water: a flight took a heading into a wall for its way out");
+        }
+    }
+    if (d.move == Move::Go && step.gaining.Any())
+    {
+        Vec way = WaterWay(d.candidate);
+        if (step.straight)
+        {
+            way = Minus({d.endX, d.endY, 0.0}, {view.bot.x, view.bot.y, 0.0});
+            way = Plus({}, way, 1.0 / std::max(Size(way), 1e-9));
+        }
+        Vec const end = Plus(view.bot, way, view.speed * HORIZON_SECONDS);
+        Check(17, Growth(view, way) > 0.0 && HomesFrom(view, end) >= HomesFrom(view, view.bot) - 1e-4,
+              "water: the distance on the map from the homes shrinks where a direction gains");
+    }
+    for (WaterAsk const& ask : view.asks)
+    {
+        if (!ask.within)
+            continue;
+        Check(18, out.prepared.neutral[ask.index] == ask.nowhere,
+              "water: a flight takes a level for a point behind it, or a point behind it for its way");
+        if (!ask.nowhere)
+            continue;
+        std::vector<Entry> without(in.entries, in.entries + in.entryCount);
+        without.erase(without.begin() + static_cast<std::ptrdiff_t>(ask.index));
+        Input other = in;
+        other.entries = without.data();
+        other.entryCount = without.size();
+        Decision const alone = Decide(other, again).decision;
+        Check(18, alone.move == d.move && alone.candidate == d.candidate && alone.endZ == d.endZ,
+              "water: a within whose point leads nowhere changed a flight's decision");
+    }
+}
+
+// 5 and 6: every unit's predicted places, for a spread of the bot's directions
+void CheckWaterPrediction(Input const& in)
+{
+    WaterView const& view = waterStep.view;
+    bool slow = true;
+    bool closes = true;
+    bool anyChaser = false;
+    for (std::size_t u = 0; u < in.unitCount; ++u)
+        for (std::size_t const c : {std::size_t{0}, std::size_t{13}, std::size_t{25}, std::size_t{36}, STRAIGHT_UP,
+                                    STRAIGHT_UP + 1, STANDING})
+        {
+            Unit const& unit = in.units[u];
+            VecTrack const swum = Swum(view, c);
+            std::array<Point3, INTERVALS + 1> bot;
+            std::array<Point3, INTERVALS + 1> track;
+            std::transform(swum.begin(), swum.end(), bot.begin(), Floats);
+            UnitTrack(unit, bot.data(), track.data());
+            float const stride = unit.allowedSpeed * INTERVAL_SECONDS;
+            for (std::size_t k = 1; k <= INTERVALS; ++k)
+            {
+                slow = slow && Length(Sub(track[k], track[k - 1])) <= stride + EPS;
+                if (!unit.targetsBot || unit.allowedSpeed <= 0.0f)
+                    continue;
+                anyChaser = true;
+                float const before = Length(Sub(bot[k], track[k - 1]));
+                float const expected = before > unit.closesTo ? std::max(unit.closesTo, before - stride) : before;
+                closes = closes && std::fabs(Length(Sub(bot[k], track[k])) - expected) <= 0.01f;
+            }
+        }
+    Check(5, slow, "water: a unit predicted faster than its allowed speed");
+    if (anyChaser)
+        Check(6, closes, "water: a unit that targets the bot is not predicted as closing on it in space");
+}
+
+// 9: what is said of each entry and of the creatures entered, against the decided movement
+void CheckWaterReport(Input const& in, OutputAt<Point3> const& out, VecTrack const& bot)
+{
+    WaterView const& view = waterStep.view;
+    Decision const& d = out.decision;
+    bool ok = out.prepared.entryCount == in.entryCount + view.made;
+    for (std::size_t e = 0; e < in.entryCount; ++e)
+    {
+        Entry const& entry = in.entries[e];
+        EntryState const state = out.report.entries[e].state;
+        if (entry.kind != Kind::FartherThan && entry.kind != Kind::Within)
+            ok = ok && state == EntryState::Override;
+        else if (entry.anchor != Anchor::Point && !UnitOf(in, entry.unitId))
+            ok = ok && state == EntryState::NoAnchor;
+    }
+    std::size_t said = 0;
+    for (WaterAsk const& ask : view.asks)
+    {
+        EntryReport const& r = out.report.entries[ask.index];
+        VecTrack const gaps = GapsOf(ask, bot);
+        auto const depthOf = [&](Vec const& gap, double slack)
+        {
+            if (ask.within)
+                return Size(gap) - ask.range;
+            return std::fabs(gap.z) <= ask.band + slack ? ask.range - Size(gap) : 0.0;
+        };
+        double const least = std::max(0.0, depthOf(gaps[0], -WATER_EPS));
+        double const most = std::max(0.0, depthOf(gaps[0], WATER_EPS));
+        if (r.state == EntryState::Broken)
+        {
+            ok = ok && r.yards >= least - 0.01 && r.yards <= most + 0.01;
+            double const then = std::max(0.0, depthOf(gaps[1], -WATER_EPS));
+            bool const border = least != most || then != std::max(0.0, depthOf(gaps[1], WATER_EPS));
+            if (!border && std::fabs(then - least) > 2.0 * WATER_EPS)
+                ok = ok && r.closing == (then < least);
+        }
+        else
+        {
+            ok = ok && (r.state == EntryState::Holds || r.state == EntryState::BreaksIn) &&
+                 least <= KEPT_YARDS + WATER_EPS;
+            auto const beyond = [&](double slack)
+            {
+                double deepest = -1e9;
+                for (std::size_t k = 1; k <= INTERVALS; ++k)
+                    deepest =
+                        std::max(deepest, ask.within ? std::max(Size(gaps[k - 1]), Size(gaps[k])) - ask.range
+                                                     : ask.range - NearestOn(gaps[k - 1], gaps[k], ask.band + slack));
+                return deepest;
+            };
+            if (r.state == EntryState::Holds)
+                ok = ok && beyond(-WATER_EPS) <= KEPT_YARDS + WATER_EPS;
+            else
+            {
+                ok = ok && beyond(WATER_EPS) > KEPT_YARDS - WATER_EPS && r.seconds >= 0.0f &&
+                     r.seconds <= HORIZON_SECONDS;
+                auto const gapAt = [&](double seconds)
+                {
+                    double const intervals = seconds / INTERVAL_SECONDS;
+                    std::size_t const k = std::min(static_cast<std::size_t>(intervals), INTERVALS - 1);
+                    return Plus(gaps[k], Minus(gaps[k + 1], gaps[k]), intervals - static_cast<double>(k));
+                };
+                Vec const gap = gapAt(r.seconds);
+                double const off = Size(gap) - ask.range;
+                double const over = std::fabs(gap.z) - ask.band;
+                ok = ok && (ask.within ? std::fabs(off) <= 0.02
+                                       : off <= 0.02 && over <= 0.02 && std::max(off, over) >= -0.02);
+                constexpr int SAMPLES = 16;
+                for (int i = 0; i < SAMPLES; ++i)
+                    ok = ok && depthOf(gapAt((r.seconds - 0.02) * i / SAMPLES), -0.02) <= 0.02;
+            }
+        }
+        if (!ask.fresh || d.move != Move::Go)
+            continue;
+        double const near = NearestOn(gaps[0], gaps[1], ask.band + WATER_EPS);
+        double const far = NearestOn(gaps[0], gaps[1], ask.band - WATER_EPS);
+        if (said < out.report.enteredCount && out.report.entered[said].id == ask.unit->id)
+        {
+            Entered const& entered = out.report.entered[said++];
+            ok = ok && ask.range - near > KEPT_YARDS - WATER_EPS && entered.yards >= near - 0.01 &&
+                 entered.yards <= far + 0.01 && entered.casts == ask.unit->attacksFromRange;
+        }
+        else
+            ok = ok && (ask.range - far <= KEPT_YARDS + WATER_EPS || out.report.enteredCount == ENTERED_MAX);
+    }
+    Check(9, ok && said == out.report.enteredCount,
+          "water: a report disagrees with the world the step saw, in an entry's span and band");
+}
+
+// Every invariant of one step in water: `out` is the rule's answer, `log` what it asked of the water
+void CheckWater(Pool const& pool, OutputAt<Point3> const& out, WaterLog const& log, std::size_t allocated)
+{
+    Input const& in = pool.in;
+    Decision const& d = out.decision;
+    WaterStep& step = waterStep;
+    step = WaterStep{};
+    std::uint32_t calls = 0;
+    auto const again = [&](Point3 const& from, Point3 const& to)
+    {
+        ++calls;
+        return pool.Water(from, to);
+    };
+    OutputAt<Point3> const twin = Decide(in, again);
+    Check(11, SameOutput(out, twin) && calls == log.count, "water: the same inputs gave another decision");
+    if (!in.entryCount)
+    {
+        Check(7, d.move == Move::None && out.report.state == State::Inactive && !log.count,
+              "water: an empty list ordered or tested something");
+        return;
+    }
+    if (in.bot.carried)
+        Check(39, d.move == Move::None && out.report.state == State::Carried && !log.count,
+              "water: a carried bot got an order or a stop");
+    if (out.report.state == State::NoGround)
+        return;
+    bool const closeStated =
+        std::any_of(in.entries, in.entries + in.entryCount, [](Entry const& e) { return e.close; });
+    std::vector<Entry> open(in.entries, in.entries + in.entryCount);
+    for (Entry& entry : open)
+        entry.close = false;
+    Input other = in;
+    other.entries = open.data();
+    step.plain = closeStated ? Decide(other, again) : out;
+    Decision const& pick = step.plain.decision;
+    step.view = ViewOf(in);
+    WaterView const& view = step.view;
+    Point3 const at = Floats(view.bot);
+    double const stretch = view.speed * std::min<double>(ORDER_SECONDS, view.seconds);
+
+    // 10
+    std::uint32_t const extra = (out.looked ? 1 : 0) + out.fleeLooks + (closeStated ? 1 : 0);
+    Check(10,
+          !allocated && log.count == out.groundTests && out.fleeLooks <= DIRECTIONS_IN_SPACE &&
+              out.groundTests <= DIRECTIONS_IN_SPACE + extra && out.groundTests <= out.refused + 1 + extra,
+          "water: a step allocated, or tested more water than it ordered on");
+
+    // The water's truth: what the rule refused is cut, or rises where there is no room
+    auto const opens = [&](std::size_t c, double yards)
+    {
+        Vec end = Plus(view.bot, WaterWay(c), yards);
+        end.z = std::min(end.z, view.ceiling);
+        return Passes(pool.Water(at, Floats(end)), static_cast<float>(Size(Minus(end, view.bot))));
+    };
+    bool const atCeiling = view.ceiling - view.bot.z < SURFACE_ROOM_YARDS;
+    DirectionSet const& closed = step.plain.closed;
+    DirectionSet left;
+    bool allClosed = true;
+    for (std::size_t c = 0; c < DIRECTIONS_IN_SPACE; ++c)
+    {
+        allClosed = allClosed && closed.Has(c);
+        if (closed.Has(c))
+            Check(2, (atCeiling && WaterWay(c).z > 0.0) || !opens(c, stretch), "water: an open direction was refused");
+        else
+        {
+            left.Add(c);
+            if (view.flees && Growth(view, WaterWay(c)) > GAIN_TOLERANCE)
+                step.gaining.Add(c);
+        }
+        if (step.plain.endsSoon.Has(c))
+            Check(2, view.flees && !opens(c, view.speed * FLEE_SECONDS),
+                  "water: a direction open for a second was left out");
+    }
+    if (step.gaining.Any())
+        left = step.gaining;
+    if (left.Without(step.plain.endsSoon).Any())
+        left = left.Without(step.plain.endsSoon);
+    for (std::size_t c = 0; c < DIRECTIONS_IN_SPACE; ++c)
+        for (std::size_t s = 0; s < STOPS; ++s)
+            step.walkable[OptionOf(c, s)] = view.canMove && left.Has(c);
+    step.walkable[STANDING_OPTION] = !view.flees;
+
+    // 72, and what else makes the numbers: 46 whose keep-outs, 60 and 66 which place of a unit, 62 and 64 a way's end
+    bool const same = JudgeBreaks(out);
+    Check(72, same, "water: a break is not the one in the entry's span and band, on a track under the ceiling");
+    Check(46, out.prepared.entryCount == in.entryCount + view.made,
+          "water: the keep-outs are not those of the free creatures in sight");
+    for (WaterAsk const& ask : view.asks)
+        if (ask.unit && !ask.fresh)
+        {
+            Unit const& used = UnitOfEntry(out.prepared, ask.index);
+            Check(66, &used == ask.unit, "water: an entry has another place of its unit than it states");
+            if (ask.within)
+                Check(60, AnchorChases(ask.entry, used, at) == ask.follows,
+                      "water: a reach waits for an enemy that does not come");
+        }
+    if (view.way)
+    {
+        Check(62, same, "water: with a way under the move a keep-out is not judged as far as the move goes");
+        if (pick.move == Move::Go)
+            Check(64, Length(Sub(Point3{pick.endX, pick.endY, pick.endZ}, at)) <= view.seconds * view.speed + EPS,
+                  "water: a move goes past the way's point");
+    }
+
+    // 2, 3
+    lastForcedOff = false;
+    insideNow = false;
+    if (pick.move != Move::None)
+        CheckOrder(step.plain, step.walkable, step.breaks, step.ranks.data(), step.ranks.size(),
+                   in.memory.lastDirection);
+
+    // 58: straight to the point of the highest close within that is broken, where the water leads there and no rank
+    // above it is worse off than by the pick
+    WaterAsk const* close = nullptr;
+    for (WaterAsk const& ask : view.asks)
+        if (ask.within && ask.entry.close && !ask.unit && !ask.nowhere &&
+            Size(LineOf(view, ask.entry)) > ask.range + KEPT_YARDS && (!close || ask.rank < close->rank))
+            close = &ask;
+    VecTrack track = Swum(view, pick.move == Move::Go ? pick.candidate : STANDING);
+    if (close && view.canMove &&
+        (view.flees || step.plain.groundTests < DIRECTIONS_IN_SPACE + (step.plain.looked ? 1 : 0)))
+    {
+        Vec const line = LineOf(view, close->entry);
+        double const yards = std::min(Size(line), stretch);
+        GroundAnswer const answer = pool.Water(at, Floats(Plus(view.bot, line, yards / Size(line))));
+        bool const last = Size(line) < stretch + 1e-3;  // with a way under the move the stretch is the line itself
+        bool goes = Passes(answer, static_cast<float>(last ? yards - RANK_TOLERANCE_YARDS : yards)) &&
+                    answer.reached > REACH_SLACK_YARDS;
+        if (!goes)
+            step.straightRefused = static_cast<int>(NearestInSpace(Floats(line)));
+        bool sure = std::fabs(Size(line) - close->range - KEPT_YARDS) > WATER_EPS;
+        VecTrack const straight = SwumTo(view, line, stretch);
+        for (std::uint8_t const r : step.ranks)
+        {
+            if (r >= close->rank)
+                break;
+            std::size_t const c = pick.move == Move::Go ? pick.candidate : STANDING;
+            float best = step.breaks[OptionOf(c, 0)][r];
+            for (std::size_t s = 1; s < STOPS && c != STANDING; ++s)
+                best = std::min(best, step.breaks[OptionOf(c, s)][r]);
+            Bounds sum;
+            for (WaterAsk const& ask : view.asks)
+                if (ask.rank == r && !ask.nowhere)
+                {
+                    Bounds const one = BreakOf(ask, straight, WATER_EPS);
+                    sum = {sum.least + one.least, sum.most + one.most};
+                }
+            double const limit = best + Tolerance(best);
+            goes = goes && sum.least <= limit;
+            sure =
+                sure && (sum.least > limit + WATER_EPS || sum.most <= limit - WATER_EPS || sum.most <= KEPT_YARDS / 2);
+        }
+        bool const went = d.move == Move::Go && std::fabs(d.endX - answer.endX) <= EPS &&
+                          std::fabs(d.endY - answer.endY) <= EPS && std::fabs(d.endZ - answer.endZ) <= EPS;
+        if (sure)
+            Check(58, goes ? went : d.move == pick.move && d.candidate == pick.candidate && d.endZ == pick.endZ,
+                  "water: a close point is not swum straight to, or though a higher rank is worse off");
+        step.straight = went && goes;
+        if (step.straight)
+            track = straight;
+    }
+
+    // 1, 73
+    if (d.move == Move::Go)
+    {
+        Vec const end{d.endX, d.endY, d.endZ};
+        double const yards = Size(Minus(end, view.bot));
+        bool tested = false;
+        for (std::uint32_t i = 0; i < std::min<std::size_t>(log.count, log.asked.size()); ++i)
+        {
+            GroundAnswer const& answer = log.asked[i].answer;
+            Point3 const& from = log.asked[i].from;
+            tested = tested || (answer.status == Ground::Floor && answer.endX == d.endX && answer.endY == d.endY &&
+                                answer.endZ == d.endZ && from.x == at.x && from.y == at.y && from.z == at.z);
+        }
+        Check(1,
+              tested && end.z <= view.ceiling + 1e-4 && std::fabs(yards - d.yards) <= 2.0 * REACH_SLACK_YARDS &&
+                  Passes(pool.Water(at, Floats(end)), static_cast<float>(yards)) &&
+                  (step.straight || Size(Minus(end, track[1])) <= 2.0 * REACH_SLACK_YARDS),
+              "water: an order for a line that is not open water to its end, under the ceiling");
+        Check(73, yards >= SURFACE_ROOM_YARDS - EPS || step.straight || stretch < SURFACE_ROOM_YARDS,
+              "water: an order leads nowhere");
+    }
+    if (view.flees)
+        CheckWaterFlee(in, out, allClosed, opens, again);
+    CheckWaterPrediction(in);
+    CheckWaterReport(in, out, track);
+}
+// The directions: of one yard, none two nearer than 15 degrees, and no way farther than 26.5 from one
+void CaseWaterDirections()
+{
+    currentCase = "water-directions";
+    bool even = true;
+    for (std::size_t a = 0; a < DIRECTIONS_IN_SPACE; ++a)
+    {
+        even = even && std::fabs(Length(DirectionIn<Point3>(a)) - 1.0f) < 1e-5f;
+        even = even && (a >= DIRECTIONS || (Level(DirectionIn<Point3>(a)).x == Direction(a).x &&
+                                            Level(DirectionIn<Point3>(a)).y == Direction(a).y));
+        for (std::size_t b = 0; b < a; ++b)
+            even = even && Dot(DirectionIn<Point3>(a), DirectionIn<Point3>(b)) < 0.966f;
+    }
+    Check(0, even, "water: the table holds no 42 directions apart, the first 24 land's");
+    Generator gen(SEED);
+    float least = 1.0f;
+    for (int i = 0; i < 20000; ++i)
+    {
+        float const z = gen.Range(-1.0f, 1.0f);
+        float const turn = gen.Range(0.0f, TWO_PI);
+        float const level = std::sqrt(1.0f - z * z);
+        Point3 const way{level * std::cos(turn), level * std::sin(turn), z};
+        least = std::min(least, Dot(way, DirectionIn<Point3>(NearestInSpace(way))));
+    }
+    Check(0, least > std::cos(26.6f * TWO_PI / 360.0f),
+          "water: a way is farther than 26.5 degrees from each direction");
+}
+
+void CaseWaterDive()
+{
+    currentCase = "water-dive";
+    Pool pool({0.0f, 0.0f, 0.0f});
+    pool.in.bot.facing = 1.0f;
+    Point3 const goal{0.0f, 0.0f, -15.0f};
+    pool.entries = {PlaceIn(goal, Span::Space, Kind::Within, 1.0f, Rank::TestPlace)};
+    bool straight = true;
+    Move last = Move::None;
+    for (int step = 0; step < 25; ++step)
+    {
+        OutputAt<Point3> const out = pool.Swim();
+        last = out.decision.move;
+        straight = straight && out.groundTests <= 1 &&
+                   (last == Move::Stand || (out.decision.candidate == 41 && out.decision.angle == 1.0f));
+    }
+    Check(0, straight, "water: a dive to a place below is not straight down with the facing kept");
+    Check(0, last == Move::Stand && pool.To(goal) <= 1.0f + 0.95f, "water: a dive does not end at its place");
+
+    // Below the bed there is no water: the bot comes no nearer than a stretch and is blocked
+    pool.entries[0].z = BED - 10.0f;
+    OutputAt<Point3> out;
+    for (int step = 0; step < 60; ++step)
+        out = pool.Swim();
+    Check(0, out.decision.move == Move::Stand && out.refused > 0 && pool.in.bot.z > BED,
+          "water: the bed does not stop a dive");
+    pool.everywhere = Ground::Unknown;
+    pool.in.memory = {};
+    pool.in.bot.z = -20.0f;
+    out = pool.Step();
+    Check(0, out.decision.move == Move::Stand && out.report.state == State::Blocked,
+          "water: an uncovered cell is swum into");
+    pool.everywhere = Ground::NoFloor;
+    out = pool.Step();
+    Check(0, out.decision.move == Move::None && out.report.state == State::NoGround && out.groundTests == 1,
+          "water: a bot outside of the boxes gets an order");
+}
+
+Entry Air() { return PlaceIn({}, Span::Height, Kind::Within, AIR_YARDS, Rank::FightHold); }
+
+void CaseWaterRise()
+{
+    currentCase = "water-rise";
+    Pool pool({3.0f, 4.0f, -0.3f});
+    pool.entries = {Air()};
+    OutputAt<Point3> out = pool.Step();
+    Check(0,
+          out.decision.move == Move::Go && DirectionIn<Point3>(out.decision.candidate).z > 0.0f && !out.decision.endZ,
+          "water: a rise of 0.3 yd is not finished at the ceiling");
+    pool.in.memory.lastDirection = 40;
+    out = pool.Step();
+    Check(0, out.decision.candidate == 40 && std::fabs(out.decision.yards - 0.3f) < EPS && !out.decision.endZ,
+          "water: a rise goes on past the ceiling");
+    pool.in.bot.z = -7.1f;
+    for (int step = 0; step < 12; ++step)
+        out = pool.Swim();
+    Check(0, pool.in.bot.z == 0.0f && out.decision.move == Move::Stand && out.report.state == State::Held,
+          "water: a rise does not end at the ceiling");
+    // A wish above the water: at the ceiling nothing rises, and nothing cut it
+    pool.entries = {PlaceIn({3.0f, 4.0f, 5.0f}, Span::Space, Kind::Within, 1.0f, Rank::TestPlace)};
+    pool.in.bot.z = -0.05f;
+    out = pool.Step();
+    Check(0, out.decision.move == Move::Stand && out.report.state == State::Pressed && !out.refused && !out.groundTests,
+          "water: a bot at the ceiling rises on, or counts as blocked");
+    // ... but a way's corner above it, as the mesh has the surface, is swum to at the ceiling
+    pool.entries = {PlaceIn({9.0f, 4.0f, 1.5f}, Span::Space, Kind::Within, WAY_AIM_YARDS, Rank::TestPlace)};
+    pool.entries[0].close = true;
+    out = pool.Step();
+    Check(0, out.decision.move == Move::Go && out.decision.endX > 5.0f && out.decision.endZ <= 0.0f,
+          "water: a corner above the ceiling is not swum to at it");
+    // Found above the ceiling, it is at it
+    pool.entries = {Air()};
+    pool.in.bot.z = 1.5f;
+    out = pool.Step();
+    Check(0, out.decision.move == Move::Stand && out.report.state == State::Held && !out.groundTests,
+          "water: a bot above the ceiling dives for air");
+    pool.entries.push_back(PlaceIn({20.0f, 4.0f, 0.0f}, Span::Map, Kind::Within, 1.0f, Rank::TestPlace));
+    out = pool.Swim();
+    Check(0, out.decision.candidate == 0 && pool.in.bot.z == 0.0f,
+          "water: a level step does not bring it to the ceiling");
+}
+
+// How deep the bot is in the default keep-out of a creature, by the test's own numbers
+float DeepIn(Pool const& pool, Unit const& unit, float margin)
+{
+    Point3 const gap = Sub(Point3{unit.x, unit.y, unit.z}, pool.At());
+    if (std::fabs(gap.z) > unit.bandYards)
+        return 0.0f;
+    return std::max(0.0f, unit.aggroReach + margin - std::sqrt(gap.x * gap.x + gap.y * gap.y + gap.z * gap.z));
+}
+
+void CaseWaterBand()
+{
+    currentCase = "water-band";
+    for (float const band : {5.0f, 10.0f, NO_BAND_YARDS})  // 8 yd over a creature on the bed
+    {
+        Pool pool({0.0f, 0.0f, -32.0f});
+        Point3 const goal{40.0f, 0.0f, -32.0f};
+        pool.units = {Swimmer(1, {20.0f, 0.0f, BED}, 12.0f, band)};
+        pool.units[0].heightToBot = 8.0f;
+        pool.entries = {PlaceIn(goal, Span::Space, Kind::Within, 1.0f, Rank::TestPlace)};
+        bool straight = true;
+        float deepest = 0.0f;
+        for (int step = 0; step < 90; ++step)
+        {
+            pool.Swim();
+            straight = straight && pool.in.bot.y == 0.0f && pool.in.bot.z == -32.0f;
+            deepest = std::max(deepest, DeepIn(pool, pool.units[0], AGGRO_MARGIN_YARDS));
+        }
+        Check(0, pool.To(goal) <= 2.5f, "water: the bot does not come past a creature on the bed");
+        Check(0, straight == (band == 5.0f), "water: a creature is swum over exactly where its band allows it");
+        Check(0, deepest <= RANK_TOLERANCE_YARDS + 0.05f, "water: a keep-out was entered");
+    }
+    // A dive whose straight line enters the band
+    Pool pool({0.0f, 0.0f, -2.0f});
+    Point3 const goal{24.0f, 0.0f, -20.0f};
+    pool.units = {Swimmer(1, {12.0f, 0.0f, -20.0f}, 6.0f, 5.0f)};
+    pool.units[0].heightToBot = 18.0f;
+    pool.entries = {PlaceIn(goal, Span::Space, Kind::Within, 1.0f, Rank::TestPlace)};
+    float deepest = 0.0f;
+    for (int step = 0; step < 60; ++step)
+    {
+        pool.Swim();
+        deepest = std::max(deepest, DeepIn(pool, pool.units[0], AGGRO_MARGIN_YARDS));
+    }
+    Check(0, pool.To(goal) <= 2.5f && deepest <= RANK_TOLERANCE_YARDS + 0.05f,
+          "water: a dive into a creature's band does not go round it");
+    // Out of sight past the lapse it has none, as on land
+    pool.units[0].inSight = false;
+    pool.units[0].unseenSeconds = SIGHT_LAPSE_SECONDS;
+    Check(0, pool.Step().prepared.entryCount == 1, "water: a creature out of sight keeps its keep-out");
+}
+
+void CaseWaterAir()
+{
+    currentCase = "water-air";
+    // The air's level, while the fight goes on along the surface
+    Pool pool({0.0f, 0.0f, -6.0f});
+    pool.units = {Swimmer(1, {15.0f, 0.0f, -8.0f}, 0.0f)};
+    pool.units[0].moving = true;
+    pool.units[0].allowedSpeed = 2.0f;
+    pool.entries = {Air(), UnitEntry(1, Kind::Within, 12.0f, Rank::TestBand)};
+    bool up = true;
+    for (int step = 0; step < 75; ++step)
+    {
+        pool.Swim();
+        up = up && (step < 12 || pool.in.bot.z >= -AIR_YARDS);
+    }
+    Check(0, up, "water: the bot leaves the air before it is told");
+    Check(0, pool.To({pool.units[0].x, pool.units[0].y, pool.units[0].z}) < 13.5f && pool.in.bot.x > 20.0f,
+          "water: the air pins the bot to one spot");
+
+    // Under a roof: its edge, then up
+    Pool roofed({0.0f, 0.0f, -9.0f});
+    roofed.blocks = {{{-10.0f, -30.0f, -6.0f}, {10.0f, 30.0f, -3.0f}}};
+    std::array<Point3, 2> const corners{Point3{12.0f, 1.0f, -8.0f}, Point3{12.0f, 1.0f, 0.0f}};
+    std::size_t corner = 0;
+    bool open = true;
+    for (int step = 0; step < 40 && corner < corners.size(); ++step)
+    {
+        roofed.entries = {PlaceIn(corners[corner], Span::Space, Kind::Within, 0.5f, Rank::FightHold)};
+        roofed.entries[0].close = true;
+        roofed.Swim();
+        Point3 const at = roofed.At();
+        open = open && !(at.x < 10.0f && at.z > -6.0f);
+        corner += roofed.To(corners[corner]) <= 0.5f + EPS ? 1 : 0;
+    }
+    Check(0, open && corner == corners.size() && roofed.in.bot.z >= -0.5f - EPS,
+          "water: two corners do not bring the bot to the air beside a roof");
+}
+
+// Invariant 15's two creatures and a bot that flees: on land it passes between them, in water it goes over or under
+void CaseWaterBetween()
+{
+    currentCase = "water-between";
+    Pool pool({0.0f, 0.0f, -15.0f});
+    pool.units = {Swimmer(1, {12.0f, 6.0f, -15.0f}, 8.0f), Swimmer(2, {12.0f, -6.0f, -15.0f}, 8.0f)};
+    pool.entries = {PointEntry({-12.0f, 0.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome)};
+    float deepest = 0.0f;
+    bool goes = true;
+    for (int step = 0; step < 60; ++step)
+    {
+        goes = pool.Swim().decision.move == Move::Go && goes;
+        for (Unit const& unit : pool.units)
+            deepest = std::max(deepest, DeepIn(pool, unit, 0.0f));
+    }
+    Check(0, deepest <= RANK_TOLERANCE_YARDS, "water: one of two creatures at the bot's height is entered");
+    Check(0, goes && pool.in.bot.x > 24.0f, "water: two creatures at the bot's height stop a flight");
+}
+
+void CaseWaterUnits()
+{
+    currentCase = "water-units";
+    // It climbs from 10 yd below a bot that cannot move: 3 yd off after 7 yd
+    Pool pool({8.0f, 0.0f, -10.0f});
+    pool.in.bot.canMove = false;
+    pool.units = {Swimmer(1, {8.0f, 0.0f, -20.0f}, 0.0f)};
+    pool.units[0].moving = true;
+    pool.units[0].movePitch = TWO_PI / 4.0f;
+    pool.entries = {UnitEntry(1, Kind::FartherThan, 3.0f, Rank::TestKeepOut)};
+    EntryReport report = pool.Step().report.entries[0];
+    Check(0, report.state == EntryState::BreaksIn && std::fabs(report.seconds - 7.0f / SWIM_SPEED) < 0.01f,
+          "water: a unit that climbs is not foreseen");
+    pool.units[0].movePitch = 0.0f;
+    Check(0, pool.Step().report.entries[0].state == EntryState::Holds, "water: a unit that swims level climbs");
+    // ... a chaser closes in space, whatever its move is
+    pool.units[0].targetsBot = true;
+    pool.units[0].closesTo = 2.0f;
+    report = pool.Step().report.entries[0];
+    Check(0, report.state == EntryState::BreaksIn && std::fabs(report.seconds - 7.0f / SWIM_SPEED) < 0.01f,
+          "water: a chaser does not close in height");
+    // A default keep-out breaks where the band is entered inside its circle: 4 yd of 10 climbed
+    pool.units[0].targetsBot = false;
+    pool.units[0].movePitch = TWO_PI / 4.0f;
+    pool.units[0].aggroReach = 12.0f;
+    pool.units[0].bandYards = 6.0f;
+    report = pool.Step().report.entries[1];
+    Check(0, report.state == EntryState::BreaksIn && std::fabs(report.seconds - 4.0f / SWIM_SPEED) < 0.01f,
+          "water: a band is not entered when the creature reaches it");
+
+    // A fire without a height is a post through all of them, one with a height is not
+    for (Span const span : {Span::Map, Span::Space})
+    {
+        Pool fire({0.0f, 0.0f, -20.0f});
+        Point3 const goal{20.0f, 0.0f, -20.0f};
+        fire.entries = {PlaceIn({10.0f, 0.0f, 0.0f}, span, Kind::FartherThan, 4.0f, Rank::FightDanger),
+                        PlaceIn(goal, Span::Space, Kind::Within, 1.0f, Rank::TestPlace)};
+        float nearest = 1000.0f;
+        for (int step = 0; step < 50; ++step)
+        {
+            fire.Swim();
+            nearest = std::min(nearest, Length(Sub(Level(fire.At()), Point{10.0f, 0.0f})));
+        }
+        Check(0, fire.To(goal) <= 2.5f, "water: the bot does not come past a fire");
+        Check(0, span == Span::Map ? nearest >= 3.7f : nearest < 0.6f,
+              "water: a fire without a height is no post, or one with a height is");
+    }
+}
+
+// A heading east, 0.4 s old: to the slant beside it at once, straight down later
+void CaseWaterCommitment()
+{
+    currentCase = "water-commitment";
+    Pool pool({0.0f, 0.0f, -15.0f});
+    pool.in.commitMs = COMMIT_PLAY_MS;
+    pool.in.memory.started = true;
+    pool.in.memory.lastDirection = 0;
+    pool.in.memory.headedAtMs = pool.in.nowMs - 400;
+    pool.entries = {PlaceIn({15.0f, 0.0f, -30.0f}, Span::Space, Kind::Within, 1.0f, Rank::TestPlace)};
+    OutputAt<Point3> out = pool.Step();
+    Check(0, !out.committed && out.decision.candidate == 32, "water: a turn to the next slant waits");
+    pool.entries[0].x = 0.0f;
+    out = pool.Step();
+    Check(0, out.committed && out.decision.candidate == 0, "water: a turn straight down does not wait");
+    pool.entries[0] = PlaceIn({0.0f, 40.0f, -15.0f}, Span::Space, Kind::Within, 1.0f, Rank::TestPlace);
+    // ... but not into a creature that is under the way, inside its band
+    pool.units = {Swimmer(1, {6.0f, 0.0f, -21.0f}, 8.0f, 5.0f)};
+    Check(0, pool.Step().committed, "water: a creature out of its band ends a heading");
+    pool.units[0].bandYards = 7.0f;
+    Check(0, !pool.Step().committed, "water: a heading is kept into a fresh creature's circle");
+    // ... nor into one that comes up from below
+    pool.units = {Swimmer(1, {3.0f, 0.0f, -25.0f}, 8.0f)};
+    Check(0, pool.Step().committed, "water: a creature far below ends a heading");
+    pool.units[0].moving = true;
+    pool.units[0].movePitch = TWO_PI / 4.0f;
+    Check(0, !pool.Step().committed, "water: a heading is kept into the circle of a creature that comes up");
+    // ... nor on a slant into harmful ground of no known height, a post
+    pool.units.clear();
+    pool.in.memory.lastDirection = SLANTS_DOWN;
+    pool.entries.push_back(PlaceIn({6.0f, 0.0f, 0.0f}, Span::Map, Kind::FartherThan, 3.8f, Rank::FightDanger));
+    Check(0, pool.Step().committed, "water: harmful ground beside the way ends a heading");
+    pool.entries.back().range = 4.2f;
+    Check(0, !pool.Step().committed, "water: a slant is kept into harmful ground of no known height");
+}
+
+// One step of a play
+struct ShorePlayed
+{
+    bool water = false;
+    std::uint8_t last = NO_DIRECTION;  // as the rule that decided was handed it
+    Decision decision;
+    Report report;
+    DirectionSet closed;
+};
+
+struct Shore;
+void CheckPlay(Shore& shore, ShorePlayed const& now, Memory const& handed, std::uint32_t nowMs);
+
+// What the invariants over the steps of a play look back at (CheckPlay)
+struct WaterPast
+{
+    int steps = 0;
+    std::array<int, 2> moves{{-2, -2}};
+    std::array<bool, 2> under{};  // whose the last two steps were
+    DirectionSet closed;          // the last step's: what the row is told, and with a point's straight way
+    DirectionSet refused;
+    bool forcedOff = false;
+    bool inside = false;
+    bool wobbled = false;
+    bool crossed = false;  // the return over a change of rule is used up
+    bool ended = false;    // the heading met something, or may have
+    bool endedBefore = false;
+    int reasoned = 0;
+    int changes = 0;
+    int turnFrom = -1;  // 18 (b): as Run's
+    int turnLeft = 0;
+    std::size_t turnCause = TURN_NONE;
+    std::uint32_t headedAt = 0;
+    ProgressOracle oracle;
+};
+
+// A pool and the mesh over it: the surface is floor, joined to the tops of the piers. The bot goes through both rules
+// as the caller takes it (§3)
+struct Shore : Pool
+{
+    using Played = ShorePlayed;
+    using Pool::Pool;
+
+    // A unit of the step decided last, where it was then: the units have gone on since
+    Unit const& AsDecided(Unit const* unit) const
+    {
+        std::less_equal<> const before;
+        return before(units.data(), unit) && before(unit + 1, units.data() + units.size())
+                   ? decidedOn[static_cast<std::size_t>(unit - units.data())]
+                   : *unit;
+    }
+
+    std::vector<Block> piers;  // each also a block
+    int changes = 0;           // of the deciding rule
+    int returns = 0;           // the moves went A, B, A under one rule, unforced
+    std::array<Played, 2> before;
+    int played = 0;
+    float rise = 0.0f;    // how far above the ceiling the mesh has the surface
+    bool judged = false;  // CheckPlay looks at each step
+    bool still = false;   // nothing but the bot moves
+    WaterPast past;
+
+    Block const* PierAt(float x, float y) const
+    {
+        for (Block const& pier : piers)
+            if (x > pier.low.x && x < pier.high.x && y > pier.low.y && y < pier.high.y)
+                return &pier;
+        return nullptr;
+    }
+
+    Played Go()
+    {
+        Block const* const under = PierAt(in.bot.x, in.bot.y);
+        bool const swims = !under || in.bot.z < under->low.z;
+        bool inBox = swims;
+        for (Block const& block : uncovered)
+            inBox = inBox && !(in.bot.x > block.low.x && in.bot.x < block.high.x && in.bot.y > block.low.y &&
+                               in.bot.y < block.high.y && std::min(in.bot.z, in.ceiling) > block.low.z &&
+                               std::min(in.bot.z, in.ceiling) < block.high.z);
+        decidedOn = units;
+        decidedAt = in.bot;
+        in.units = units.data();
+        in.unitCount = units.size();
+        in.entries = entries.data();
+        in.entryCount = entries.size();
+        Played now;
+        now.water = WaterDecides(in, swims, inBox);
+        Check(74, now.water == RuledByWater(in, swims, inBox),
+              "water: the rule that decides is not the one the place, a wish and a flight name");
+        changes += in.memory.started && now.water != in.memory.water ? 1 : 0;
+        if (now.water)
+        {
+            Memory const handed = in.memory;
+            std::uint32_t const nowMs = in.nowMs;
+            now.last = in.memory.lastDirection;
+            OutputAt<Point3> const out = Swim();
+            now.decision = out.decision;
+            now.report = out.report;
+            now.closed = out.closed;
+            if (judged)
+            {
+                if (now.decision.move == Move::Go)
+                    in.bot.facing = now.decision.angle;
+                Check(8, past.oracle.Step(out, nowMs) == out.report.noProgress,
+                      "water: no progress not said, or said without cause");
+                CheckPlay(*this, now, handed, nowMs);
+            }
+        }
+        else
+        {
+            in.memory = MemoryForLand(in.memory);
+            Memory const handed = in.memory;
+            std::uint32_t const nowMs = in.nowMs;
+            now.last = in.memory.lastDirection;
+            std::vector<Entry> known;
+            std::copy_if(entries.begin(), entries.end(), std::back_inserter(known),
+                         [](Entry const& entry) { return entry.span != Span::Height; });
+            in.entries = known.data();
+            in.entryCount = known.size();
+            auto const floor = [this](float angle, float yards)
+            {
+                float const x = in.bot.x + yards * std::cos(angle);
+                float const y = in.bot.y + yards * std::sin(angle);
+                return GroundAnswer{Ground::Floor, yards, x, y, Floor(x, y)};
+            };
+            Output const out = Decide(in, floor);
+            now.decision = out.decision;
+            now.report = out.report;
+            Check(
+                19,
+                out.decision.move != Move::Go ||
+                    (out.decision.candidate < DIRECTIONS && out.decision.yards >= in.bot.speed * ORDER_SECONDS - EPS) ||
+                    out.decision.last || out.prepared.moveSeconds < ORDER_SECONDS,
+                "water: on the surface a bot goes another way than on land");
+            if (judged)
+            {
+                // 2 and 3 are the pick's: what the rule decides with no point swum straight to
+                std::vector<Entry> plain = known;
+                for (Entry& entry : plain)
+                    entry.close = false;
+                Input pick = in;
+                pick.memory = handed;
+                pick.entries = plain.data();
+                refusedNow = {};
+                CheckRanks(World(1), Decide(pick, floor), now.last);
+                Check(8, past.oracle.Step(out, nowMs) == out.report.noProgress,
+                      "water: no progress not said, or said without cause, on the surface");
+            }
+            in.memory = out.memory;
+            in.nowMs += STEP_MS;
+            if (out.decision.move == Move::Go)
+            {
+                float const yards = std::min(out.decision.yards, in.bot.speed * STEP_SECONDS);
+                in.bot.x += yards * std::cos(out.decision.angle);
+                in.bot.y += yards * std::sin(out.decision.angle);
+            }
+            in.bot.z = Floor(in.bot.x, in.bot.y);
+            UnitsGo();
+            if (judged)
+            {
+                if (now.decision.move == Move::Go)
+                    in.bot.facing = now.decision.angle;
+                CheckPlay(*this, now, handed, nowMs);
+            }
+        }
+        Check(74, now.water || now.last == NO_DIRECTION || now.last < DIRECTIONS,
+              "water: the land rule was handed a slant");
+        if (played > 1 && before[0].water == now.water && before[1].water == now.water)
+            returns += Wobbles(MoveOf(before[0].decision), MoveOf(before[1].decision), MoveOf(now.decision),
+                               before[1].closed, now.closed);
+        before = {before[1], now};
+        ++played;
+        return now;
+    }
+
+    float Floor(float x, float y) const
+    {
+        Block const* const pier = PierAt(x, y);
+        return pier ? pier->high.z : in.ceiling + rise;
+    }
+
+    // The sum of the distances on the map from the homes the bot flees from
+    float Homes() const
+    {
+        float sum = 0.0f;
+        for (Entry const& entry : entries)
+            if (entry.kind == Kind::AwayFrom)
+                sum += std::hypot(in.bot.x - entry.x, in.bot.y - entry.y);
+        return sum;
+    }
+};
+
+// ---- Generated worlds of water: a bed, blocks, a shore, piers, one to five units at any height
+constexpr std::uint32_t WATER_SEED = 20261229;
+constexpr int WATER_WORLDS = 700;  // of a fight, and as many of a flight
+constexpr int WATER_ROOM_WORLDS = 60;
+constexpr int WATER_MUTANT_WORLDS = 700;  // at most: it ends with the world that catches the wrong rule
+constexpr int WATER_STEPS = 60;
+
+// What the plays came to
+struct WaterCount
+{
+    long worlds = 0;
+    long still = 0;
+    long steps = 0;
+    long under = 0;     // steps of the water rule
+    long crossed = 0;   // still worlds whose deciding rule changed
+    long straight = 0;  // steps straight to a point
+    long noWay = 0;
+    long committed = 0;
+    std::array<long, 6> returns{};  // invariant 4 in still worlds, by what excused it (WATER_RETURNS)
+    std::array<long, TURN_CAUSES> turns{};
+    std::array<long, TURN_CAUSES> turnReturns{};
+};
+
+constexpr std::array<char const*, 6> WATER_RETURNS{
+    "the water forced",      "a kept rank forced",    "getting out of what every option breaks",
+    "over a change of rule", "beside a kept heading", "after a heading ended"};
+
+WaterCount waterCount;
+
+// What a kept heading meets within COMMIT_LOOK_SECONDS, by samples, in space and in the bands. 1 something, 0 nothing,
+// -1 too near a border to say (MeetsAhead's, in water)
+int MeetsInWater(Shore const& shore, std::size_t heading)
+{
+    constexpr int SAMPLES = 120;
+    WaterView const& view = waterStep.view;
+    Vec const way = WaterWay(heading);
+    if (view.ceiling - view.bot.z < SURFACE_ROOM_YARDS && way.z > 0.0)
+        return 1;
+    auto const placeAt = [&](double share)
+    {
+        Vec at = Plus(view.bot, way, share * view.speed * std::min<double>(COMMIT_LOOK_SECONDS, view.seconds));
+        at.z = std::min(at.z, view.ceiling);
+        return at;
+    };
+    Vec const end = placeAt(1.0);
+    if (!Passes(shore.Water(Floats(view.bot), Floats(end)), static_cast<float>(Size(Minus(end, view.bot)))))
+        return 1;
+    int met = 0;
+    for (WaterAsk const& ask : view.asks)
+    {
+        bool const danger = ask.rank == RankOf(Rank::FightDanger);
+        if (ask.within || (!danger && !ask.fresh))
+            continue;
+        double const range = danger ? ask.range : shore.AsDecided(ask.unit).aggroReach + shore.in.bot.petYards;
+        Vec from = ask.at;
+        Vec pace;
+        if (ask.unit)
+        {
+            Unit const& unit = shore.AsDecided(ask.unit);
+            from = Plus({unit.x, unit.y, unit.z}, ask.at);
+            double const pitch = unit.movePitch;
+            double const speed = unit.moving ? unit.allowedSpeed : 0.0;
+            pace = {speed * std::cos(pitch) * std::cos(static_cast<double>(unit.moveAngle)),
+                    speed * std::cos(pitch) * std::sin(static_cast<double>(unit.moveAngle)), speed * std::sin(pitch)};
+        }
+        Vec const now = Measured(ask.entry, Minus(from, view.bot));
+        double surely = 1e9;
+        double maybe = 1e9;
+        for (int i = 0; i <= SAMPLES; ++i)
+        {
+            double const share = static_cast<double>(i) / SAMPLES;
+            Vec const gap = Measured(ask.entry, Minus(Plus(from, pace, share * COMMIT_LOOK_SECONDS), placeAt(share)));
+            if (std::fabs(gap.z) <= ask.band - COMMIT_EPS)
+                surely = std::min(surely, Size(gap));
+            if (std::fabs(gap.z) <= ask.band + COMMIT_EPS)
+                maybe = std::min(maybe, Size(gap));
+        }
+        bool const nearer = danger || std::fabs(now.z) > ask.band + COMMIT_EPS || surely < Size(now) - COMMIT_EPS;
+        if (surely < range - COMMIT_EPS && nearer)
+            return 1;
+        if (maybe < range + COMMIT_EPS)
+            met = -1;
+    }
+    return met;
+}
+
+// 18 (b) in water: why a flight left `held` for a direction more than 90 degrees from it (TurnCauseOf's)
+std::size_t WaterTurnCause(std::size_t held, std::size_t fresh)
+{
+    WaterStep const& step = waterStep;
+    if (step.plain.closed.Has(held))
+        return TURN_GROUND;
+    if (step.gaining.Any() && !step.gaining.Has(held))
+        return TURN_FILTER;
+    if (!step.walkable[OptionOf(held, 0)])
+        return TURN_GROUND;
+    for (std::size_t i = 1; i <= step.ranks.size(); ++i)
+    {
+        OptionFlags const left = LeftAfter(step.walkable, step.breaks, step.ranks.data(), i);
+        bool near = false;
+        for (std::size_t c = 0; c < DIRECTIONS_IN_SPACE; ++c)
+            for (std::size_t s = 0; s < STOPS; ++s)
+                near = near || (left[OptionOf(c, s)] && !WaterTurnsBack(held, c));
+        std::size_t const rank = step.ranks[i - 1];
+        if (!near)
+            return rank == fresh                       ? TURN_KEEP_OUT
+                   : rank == RankOf(Rank::FlightReach) ? TURN_REACH
+                   : rank == RankOf(Rank::FlightTrail) ? TURN_TRAIL
+                                                       : TURN_OTHER;
+    }
+    return TURN_NONE;
+}
+
+// The invariants over the steps of a play, after each of them: 4, 8, 18 (b), 65 and 74
+void CheckPlay(Shore& shore, ShorePlayed const& now, Memory const& handed, std::uint32_t nowMs)
+{
+    WaterPast& past = shore.past;
+    WaterStep const& step = waterStep;
+    Input const& in = shore.in;
+    int const value = MoveValue(now.decision);
+    int const before = past.moves[1];
+    bool const judged = now.water && in.entryCount;
+    ++waterCount.steps;
+    waterCount.under += now.water;
+    waterCount.straight += judged && step.straight;
+    waterCount.noWay += now.report.state == State::NoWay;
+
+    // 65: a turn of more than 50 degrees waits, unless the heading meets something
+    int const last = handed.lastDirection == NO_DIRECTION ? -1 : handed.lastDirection;
+    auto const turnsFar = [&](int to)
+    {
+        return now.water ? WaterTurn(static_cast<std::size_t>(last), static_cast<std::size_t>(to)) > 50.0
+                         : StepsApart(static_cast<std::size_t>(last), static_cast<std::size_t>(to)) > COMMIT_FREE_STEPS;
+    };
+    if (judged && in.commitMs && last >= 0 && !in.bot.carried)
+    {
+        bool const young = nowMs - past.headedAt < in.commitMs;
+        int const met = MeetsInWater(shore, static_cast<std::size_t>(last));
+        past.ended = met != 0;
+        Decision const& pick = step.plain.decision;
+        if (step.plain.committed)
+        {
+            ++waterCount.committed;
+            Check(65, young && met != 1 && pick.move == Move::Go && pick.candidate == last && !step.view.flees,
+                  "water: a heading was kept past its time, into something it meets, or by a fleeing bot");
+            // The turn it kept from: what the rule wants with no commitment, where only what the step found closed is
+            std::vector<Entry> open(in.entries, in.entries + in.entryCount);
+            for (Entry& entry : open)
+                entry.close = false;
+            Input free = in;
+            free.memory = handed;
+            free.nowMs = nowMs;
+            free.bot = shore.decidedAt;
+            free.units = shore.decidedOn.data();
+            free.commitMs = 0;
+            free.entries = open.data();
+            Decision const wanted =
+                Decide(free,
+                       [&](Point3 const& from, Point3 const& to)
+                       {
+                           bool closed = false;
+                           for (std::size_t c = 0; c < DIRECTIONS_IN_SPACE; ++c)
+                               closed = closed || (step.plain.closed.Has(c) &&
+                                                   Size(Minus({to.x, to.y, to.z}, OrderEnd(step.view, c))) < WATER_EPS);
+                           return GroundAnswer{Ground::Floor, closed ? 0.0f : Length(Sub(to, from)), to.x, to.y, to.z};
+                       })
+                    .decision;
+            Check(65, wanted.move == Move::Go && turnsFar(wanted.candidate),
+                  "water: a heading was kept from standing, or from a turn that is free");
+        }
+        else if (pick.move == Move::Go && turnsFar(pick.candidate) && !step.view.flees)
+            Check(65, !young || met != 0, "water: a heading was given up inside its time and met nothing");
+    }
+    else
+        past.ended = !now.water && in.commitMs && last >= 0;
+    if (now.decision.move == Move::Go && (last < 0 || turnsFar(now.decision.candidate)))
+        past.headedAt = nowMs;
+
+    // 18 (b): whether the last turn came back within 90 degrees of the direction it left, inside RETURN_STEPS steps
+    if (past.turnLeft > 0)
+    {
+        --past.turnLeft;
+        if (now.decision.move == Move::Go &&
+            !WaterTurnsBack(static_cast<std::size_t>(past.turnFrom), now.decision.candidate))
+        {
+            ++waterCount.turnReturns[past.turnCause];
+            past.turnLeft = 0;
+        }
+    }
+    // ... and the turns, of a flight nothing carried in between
+    if (judged && step.view.flees && last >= 0 && step.plain.decision.move == Move::Go && !step.straight &&
+        IsWaterMove(before) && WaterTurnsBack(static_cast<std::size_t>(before), step.plain.decision.candidate))
+    {
+        std::size_t const cause = WaterTurnCause(static_cast<std::size_t>(before), in.defaultRank);
+        ++waterCount.turns[cause];
+        Check(18, cause != TURN_NONE, "water: a flight turned more than 90 degrees with no cause above its direction");
+        past.turnFrom = before;
+        past.turnLeft = RETURN_STEPS;
+        past.turnCause = cause;
+    }
+
+    // 74
+    bool const changes = past.steps && now.water != past.under[1];
+    past.changes += changes;
+    if (shore.still)
+        Check(74, past.changes <= 1, "water: the deciding rule changed twice in a world that stands still");
+
+    // 4. The step without order of a bot that is carried is none of the layer's (AT.8)
+    if (in.bot.carried)
+        return;
+    bool const alternates = past.moves[0] != -2 && past.moves[0] != before && past.moves[0] == value;
+    DirectionSet refused = now.closed;
+    Check(4,
+          Wobbles(AsMove(past.moves[0]), AsMove(before), AsMove(value), past.closed, now.closed) ==
+              (alternates && !((IsWaterMove(before) && refused.Has(static_cast<std::size_t>(before))) ||
+                               (IsWaterMove(value) && past.closed.Has(static_cast<std::size_t>(value))))),
+          "water: the wobble row's test differs from invariant 4's");
+    // ... to which the way straight to a point counts, by its number
+    if (judged && step.straightRefused >= 0)
+        refused.Add(static_cast<std::size_t>(step.straightRefused));
+    if (!insideNow)
+        past.wobbled = false;
+    // A creature that hunts the bot is forecast to come: where it stands still all the same, as in every flight here,
+    // the world is none that stands still for the rule. A flight's returns are 18's (b)
+    bool const flees = std::any_of(in.entries, in.entries + in.entryCount,
+                                   [](Entry const& entry) { return entry.kind == Kind::AwayFrom; });
+    if (shore.still && !flees && alternates)
+    {
+        bool const moves = IsWaterMove(before) && IsWaterMove(value);
+        bool const beside = moves && !turnsFar(before);
+        int kind = -1;
+        if ((IsWaterMove(before) && refused.Has(static_cast<std::size_t>(before))) ||
+            (IsWaterMove(value) && past.refused.Has(static_cast<std::size_t>(value))))
+            kind = 0;
+        else if ((IsWaterMove(before) && lastForcedOff) || past.forcedOff)
+            kind = 1;
+        else if (insideNow && past.inside && !past.wobbled)
+            kind = 2;
+        else if ((past.under[0] != past.under[1] || changes) && !past.crossed)
+            kind = 3;
+        else if (in.commitMs && moves && (beside || past.ended || past.endedBefore) &&
+                 ++past.reasoned <= COMMIT_WOBBLES)
+            kind = beside ? 4 : 5;
+        past.wobbled = past.wobbled || kind == 2;
+        past.crossed = past.crossed || kind == 3;
+        if (kind >= 0)
+            ++waterCount.returns[static_cast<std::size_t>(kind)];
+        if (Traced())
+            std::printf("   invariant 4: %d -> %d -> %d, %s\n", past.moves[0], before, value,
+                        kind < 0 ? "FAILS" : WATER_RETURNS[static_cast<std::size_t>(kind)]);
+        Check(4, kind >= 0, "water: the direction alternates in a world that stands still");
+    }
+    past.moves = {before, value};
+    past.under = {past.under[1], now.water};
+    past.closed = now.closed;
+    past.refused = refused;
+    past.forcedOff = lastForcedOff;
+    past.inside = insideNow;
+    past.endedBefore = past.ended;
+    ++past.steps;
+}
+
+// Which rule decides (§3), at a ceiling of 50
+void CaseWaterRule()
+{
+    currentCase = "water-rule";
+    std::array<Unit, 2> units{Swimmer(1, {5.0f, 0.0f, 47.9f}, 0.0f), Swimmer(2, {5.0f, 0.0f, 48.1f}, 0.0f)};
+    Unit late = units[0];
+    late.z = 49.0f;
+    auto const decides = [&](float room, std::vector<Entry> const& entries, bool before = false)
+    {
+        Input in;
+        in.ceiling = 50.0f;
+        in.bot.z = 50.0f - room;
+        in.units = units.data();
+        in.unitCount = units.size();
+        in.chased = &late;
+        in.entries = entries.data();
+        in.entryCount = entries.size();
+        in.memory.water = before;
+        Check(0, !WaterDecides(in, false, true) && !WaterDecides(in, true, false),
+              "water: the water rule decides for a bot that does not swim, or is in no box");
+        return WaterDecides(in, true, true);
+    };
+    Entry const post = PointEntry({5.0f, 0.0f}, Kind::Within, 1.0f, Rank::TestPlace);
+    Entry const home = PointEntry({-5.0f, 0.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome);
+    Check(0, !decides(1.0f, {post}) && decides(1.01f, {post}) && decides(1.01f, {home}),
+          "water: under the surface is not over 1 yd of room");
+    Check(0, !decides(0.5f, {post}, true) && decides(0.51f, {post}, true) && decides(0.51f, {home}, true),
+          "water: a bot under the surface is not kept down to 0.5 yd of room");
+
+    auto const at = [](float z, Span span, bool close = false, Kind kind = Kind::Within)
+    {
+        Entry entry = PlaceIn({5.0f, 0.0f, z}, span, kind, 1.0f, Rank::TestPlace);
+        entry.close = close;
+        return entry;
+    };
+    Entry const target = UnitEntry(1, Kind::Within, 5.0f, Rank::TestBand);
+    Entry beside = target;
+    beside.anchor = Anchor::Offset;
+    Entry seen = target;
+    seen.late = true;
+    for (Entry const& below : {at(47.9f, Span::Space), at(47.9f, Span::Height), at(49.0f, Span::Space, true),
+                               at(50.0f, Span::Space, true), target, beside})
+        Check(0, decides(0.0f, {post, below}) && decides(-1.0f, {below}) && !decides(0.0f, {below, home}),
+              "water: a wish below takes no bot down, or a flight's");
+    for (Entry const& none :
+         {at(48.1f, Span::Space), at(48.1f, Span::Height), at(30.0f, Span::Map), at(49.0f, Span::Map, true),
+          at(30.0f, Span::Space, false, Kind::FartherThan), UnitEntry(1, Kind::FartherThan, 5.0f, Rank::TestKeepOut),
+          UnitEntry(2, Kind::Within, 5.0f, Rank::TestBand), UnitEntry(3, Kind::Within, 5.0f, Rank::TestBand), seen})
+        Check(0, !decides(0.0f, {none}), "water: a bot goes down for what is not below");
+
+    // The memory the land rule is handed
+    for (std::size_t n = 0; n < DIRECTIONS_IN_SPACE; ++n)
+    {
+        Memory memory;
+        memory.lastDirection = static_cast<std::uint8_t>(n);
+        memory.headedAtMs = 7;
+        memory.water = true;
+        memory = MemoryForLand(memory);
+        Point const way = Level(DirectionIn<Point3>(n));
+        bool const straight = Length(way) < 0.5f;
+        Check(0,
+              straight
+                  ? memory.lastDirection == NO_DIRECTION
+                  : memory.lastDirection < DIRECTIONS && Dot(way, Direction(memory.lastDirection)) > Length(way) - EPS,
+              "water: the land rule is not handed the level direction over the same bearing");
+        Check(0, !memory.water && memory.headedAtMs == 7, "water: the hand-over changes more than the direction");
+    }
+    Check(0, MemoryForLand({}).lastDirection == NO_DIRECTION,
+          "water: the hand-over gives a bot that stood a direction");
+    // ... under which a kept heading goes on: 0.4 s old, and what the bot wants is a quarter turn to the left
+    for (std::uint8_t const last : {std::uint8_t{32}, std::uint8_t{41}})
+    {
+        Shore shore({0.0f, 0.0f, 0.0f});
+        shore.in.commitMs = COMMIT_PLAY_MS;
+        shore.in.memory.started = true;
+        shore.in.memory.water = true;
+        shore.in.memory.lastDirection = last;
+        shore.in.memory.headedAtMs = shore.in.nowMs - 400;
+        shore.entries = {PointEntry({0.0f, 40.0f}, Kind::Within, 1.0f, Rank::TestPlace)};
+        Shore::Played const out = shore.Go();
+        Check(0, !out.water && out.decision.candidate == (last == 32 ? 0 : 6),
+              "water: a heading does not go on over the change of rule");
+    }
+}
+
+// On the surface the land rule reads no height: neither an entry's, its span, a unit's climb nor the ceiling
+void CaseWaterLand()
+{
+    currentCase = "water-land";
+    Generator gen(SEED);
+    bool same = true;
+    for (int i = 0; i < 400; ++i)
+    {
+        std::vector<Unit> units{Swimmer(1, {gen.Range(-12.0f, 12.0f), gen.Range(-12.0f, 12.0f), 0.0f}, 6.0f)};
+        units[0].moving = true;
+        std::vector<Entry> entries{
+            PointEntry({gen.Range(-20.0f, 20.0f), gen.Range(-20.0f, 20.0f)}, Kind::Within, 2.0f, Rank::TestPlace),
+            PointEntry({gen.Range(-8.0f, 8.0f), gen.Range(-8.0f, 8.0f)}, Kind::FartherThan, 5.0f, Rank::FightDanger),
+            UnitEntry(1, Kind::Within, 8.0f, Rank::TestBand)};
+        entries[0].close = i % 2;
+        Input in;
+        in.bot.speed = SWIM_SPEED;
+        in.defaultRank = RankOf(Rank::DefaultKeepOut);
+        in.unitCount = units.size();
+        in.entryCount = entries.size();
+        auto const decide = [&]
+        {
+            in.units = units.data();
+            in.entries = entries.data();
+            Decision const d =
+                Decide(in, [](float, float yards) { return GroundAnswer{Ground::Floor, yards, 0.0f, 0.0f, 0.0f}; })
+                    .decision;
+            return std::array<float, 4>{static_cast<float>(d.move), static_cast<float>(d.candidate), d.angle, d.yards};
+        };
+        std::array<float, 4> const flat = decide();
+        in.ceiling = -3.0f;
+        units[0].movePitch = 1.0f;
+        for (Entry& entry : entries)
+        {
+            entry.z = -20.0f;
+            entry.span = Span::Space;
+            entry.band = 1.0f;
+        }
+        same = same && decide() == flat;
+    }
+    Check(0, same, "water: the land rule reads a height");
+}
+
+// §8's pier: 9 yd over a creature it is out of a keep-out of 8 yd in space and inside it on the map
+void CaseWaterPier()
+{
+    currentCase = "water-pier";
+    Block const pier{{0.0f, -30.0f, -0.8f}, {6.0f, 30.0f, 0.5f}};
+    auto const world = [&](Point3 const& at, std::vector<Entry> const& entries)
+    {
+        Shore shore(at);
+        shore.blocks = {pier};
+        shore.piers = {pier};
+        shore.units = {Swimmer(1, {3.0f, 0.0f, -9.0f}, 0.0f), Swimmer(2, {3.0f, 0.0f, -4.0f}, 0.0f)};
+        shore.entries = entries;
+        shore.entries.push_back(UnitEntry(1, Kind::FartherThan, 8.0f, Rank::TestKeepOut));
+        return shore;
+    };
+    Entry const onPier = PointEntry({3.0f, 0.0f}, Kind::Within, 1.0f, Rank::TestPlace);
+    for (float const z : {0.0f, -3.0f})  // without a wish below, from the surface and from below it
+    {
+        Shore shore = world({-7.0f, 0.0f, z}, {onPier, Air()});
+        Shore::Played out;
+        bool dry = false;
+        for (int step = 0; step < 60; ++step)
+        {
+            out = shore.Go();
+            dry = dry || shore.PierAt(shore.in.bot.x, shore.in.bot.y);
+        }
+        Check(74, shore.changes == (z < 0.0f ? 1 : 0) && !shore.returns && !dry && !out.water,
+              "water: beside a pier the rules send the bot to and fro");
+        float const onMap = std::hypot(shore.in.bot.x - 3.0f, shore.in.bot.y);
+        Check(0, out.decision.move == Move::Stand && onMap > 7.7f && onMap < 9.0f && !shore.in.bot.z,
+              "water: the surface beside a pier is not the land rule's");
+    }
+    // With one: in the water it stays the water rule's, off the pier it steps in once
+    for (Point3 const& at : {Point3{-5.5f, 0.0f, 0.0f}, Point3{-5.5f, 0.0f, -3.0f}, Point3{3.0f, 0.0f, 0.5f}})
+    {
+        Shore shore = world(at, {onPier, UnitEntry(2, Kind::Within, 5.0f, Rank::TestBand)});
+        Shore::Played out;
+        bool dry = false;
+        bool wet = false;
+        for (int step = 0; step < 60; ++step)
+        {
+            out = shore.Go();
+            bool const on = shore.PierAt(shore.in.bot.x, shore.in.bot.y) && shore.in.bot.z > 0.0f;
+            wet = wet || !on;
+            dry = dry || (wet && on);
+        }
+        Check(74, shore.changes == (at.z > 0.0f ? 1 : 0) && !shore.returns && !dry && out.water,
+              "water: a wish below a pier sends the bot to and fro");
+        Check(0,
+              out.decision.move == Move::Stand && shore.To({3.0f, 0.0f, -4.0f}) < 6.0f &&
+                  shore.To({3.0f, 0.0f, -9.0f}) > 7.7f,
+              "water: a wish below a pier is not reached from the water beside it");
+    }
+}
+
+void CaseWaterCorner()
+{
+    currentCase = "water-corner";
+    // From the surface under a lip that hangs 0.5 yd deep, to a corner 1 yd deep and one behind it
+    std::array<Point3, 2> const corners{Point3{9.0f, 0.0f, -1.0f}, Point3{16.0f, 0.0f, -1.0f}};
+    for (bool const close : {true, false})
+    {
+        Shore shore({0.0f, 0.0f, 0.0f});
+        shore.blocks = {{{10.0f, -30.0f, -0.5f}, {40.0f, 30.0f, 3.0f}}};
+        std::size_t corner = 0;
+        bool water = true;
+        for (int step = 0; step < 40 && corner < corners.size(); ++step)
+        {
+            shore.entries = {PlaceIn(corners[corner], Span::Space, Kind::Within, 0.5f, Rank::TestPlace)};
+            shore.entries[0].close = close;
+            Shore::Played const out = shore.Go();
+            water = water && out.water;
+            corner += out.water && shore.To(corners[corner]) <= 0.5f + EPS ? 1 : 0;
+        }
+        Check(0, close ? water && corner == 2 && !shore.changes : !corner,
+              "water: a dive's corner 1 yd deep is not swum to from the surface, or a mere place is");
+    }
+
+    // A corner that ends the stretch is the way's last, whatever the rounding
+    bool last = true;
+    for (int k = 1; k <= 200; ++k)
+    {
+        float const yards = 0.3f + 0.01f * static_cast<float>(k);
+        Pool pool({0.1f * static_cast<float>(k), 0.3f, -8.0f});
+        pool.entries = {PlaceIn(Add(pool.At(), Scale(Point3{0.6f, 0.0f, -0.8f}, yards)), Span::Space, Kind::Within,
+                                AIR_YARDS, Rank::TestPlace)};
+        pool.entries[0].close = pool.entries[0].way = true;
+        last = last && pool.Step().decision.last;
+    }
+    Check(58, last, "water: the stretch that ends at a way's corner is not its last");
+}
+
+void CaseWaterFlight()
+{
+    currentCase = "water-flight";
+    std::vector<Entry> const camp{PointEntry({3.0f, 0.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome),
+                                  PointEntry({1.0f, 2.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome),
+                                  PointEntry({2.0f, -2.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome)};
+    // Over a camp on the bed, facing it: level away from it, for up gains nothing
+    {
+        Shore shore({0.0f, 0.0f, -34.0f});
+        shore.entries = camp;
+        bool level = true;
+        for (int step = 0; step < 20; ++step)
+        {
+            float const homes = shore.Homes();
+            Shore::Played const out = shore.Go();
+            level = level && out.water && out.decision.candidate < DIRECTIONS && shore.in.bot.z == -34.0f &&
+                    shore.Homes() > homes;
+        }
+        Check(0, level && !shore.returns, "water: a flight over a camp on the bed does not leave level");
+    }
+    // With its chasers behind it and air wanted, and what it fought still down there: it rises on slants that lead
+    // away, from the surface on it is the land rule's, on the same bearing, and never goes down again
+    {
+        Shore shore({0.0f, 0.0f, -9.0f});
+        shore.entries = camp;
+        shore.entries.push_back(Air());
+        shore.entries.push_back(UnitEntry(1, Kind::Within, 5.0f, Rank::TestBand));
+        for (std::uint64_t id = 1; id <= 3; ++id)
+        {
+            Unit unit = Swimmer(id, {camp[id - 1].x, camp[id - 1].y, -16.0f}, 0.0f);
+            unit.targetsBot = true;
+            shore.units.push_back(unit);
+            shore.entries.push_back(UnitEntry(id, Kind::FartherThan, 5.0f, Rank::FlightReach));
+        }
+        bool away = true;
+        bool straight = false;
+        std::uint8_t slant = NO_DIRECTION;
+        std::uint8_t handed = NO_DIRECTION;
+        Shore::Played out;
+        for (int step = 0; step < 50; ++step)
+        {
+            float const homes = shore.Homes();
+            std::uint8_t const last = shore.in.memory.lastDirection;
+            bool const under = shore.in.memory.water;
+            out = shore.Go();
+            away = away && out.decision.move == Move::Go && shore.Homes() > homes;
+            straight = straight || (out.water && out.decision.candidate >= STRAIGHT_UP);
+            if (under && !out.water)
+            {
+                slant = last;
+                handed = out.decision.candidate;
+            }
+        }
+        Check(0, away && !straight && !shore.returns, "water: a flight to air does not lead away in each step");
+        Check(0, shore.changes == 1 && !out.water && !shore.in.bot.z,
+              "water: a flight that has come up goes down again");
+        Check(0, slant >= DIRECTIONS && slant < SLANTS_DOWN && handed == 3 * (slant - DIRECTIONS),
+              "water: a flight that comes up turns at the surface");
+        // It is over: what lies below takes the bot down
+        shore.entries = {UnitEntry(1, Kind::Within, 5.0f, Rank::TestBand)};
+        for (int step = 0; step < 50; ++step)
+            out = shore.Go();
+        Check(0, out.water && shore.in.bot.z < -9.0f, "water: a wish below does not count after the flight");
+    }
+    // In a shaft 2 yd wide nothing leads away: up and out over its rim; under a lid up, and then down and out
+    for (bool const lid : {false, true})
+    {
+        Shore shore({0.0f, 0.0f, -20.0f});
+        shore.blocks = {{{-9.0f, -9.0f, -30.0f}, {-1.0f, 9.0f, -6.0f}},
+                        {{1.0f, -9.0f, -30.0f}, {9.0f, 9.0f, -6.0f}},
+                        {{-9.0f, -9.0f, -30.0f}, {9.0f, -1.0f, -6.0f}},
+                        {{-9.0f, 1.0f, -30.0f}, {9.0f, 9.0f, -6.0f}}};
+        if (lid)
+            shore.blocks.push_back({{-9.0f, -9.0f, -7.0f}, {9.0f, 9.0f, -6.0f}});
+        shore.entries = camp;
+        bool goes = true;
+        int turns = 0;
+        std::uint8_t last = NO_DIRECTION;
+        for (int step = 0; step < 60; ++step)
+        {
+            Shore::Played const out = shore.Go();
+            goes = goes && out.decision.move == Move::Go;
+            if (out.water && out.decision.candidate >= STRAIGHT_UP)
+            {
+                turns += last != NO_DIRECTION && out.decision.candidate != last ? 1 : 0;
+                last = out.decision.candidate;
+            }
+        }
+        Check(0, goes && turns == (lid ? 1 : 0), "water: a flight in a shaft stands, or turns to and fro");
+        Check(0, shore.in.bot.x < -9.0f && (lid ? shore.in.bot.z < -30.0f : shore.in.bot.z > -7.5f),
+              "water: a flight does not find out of a shaft");
+    }
+}
+
+void CaseWaterReport()
+{
+    currentCase = "water-report";
+    // The bot swims off 6 yd over a creature with a reach of 6: into its circle, if its band is that high
+    for (float const band : {4.0f, 7.0f})
+    {
+        Pool pool({0.0f, 0.0f, -20.0f});
+        pool.units = {Swimmer(1, {0.0f, 0.0f, -26.0f}, 6.0f, band)};
+        pool.entries = {PlaceIn({20.0f, 0.0f, -20.0f}, Span::Space, Kind::Within, 1.0f, Rank::TestHoldStill)};
+        Report const report = pool.Step().report;
+        Check(0, std::fabs(report.entries[0].yards - 19.0f) < EPS, "water: a place is not measured in space");
+        if (band < 6.0f)
+            Check(0, !report.enteredCount && report.entries[1].state == EntryState::Holds,
+                  "water: a creature is entered out of its band");
+        else
+            Check(0,
+                  report.enteredCount == 1 && report.entered[0].id == 1 &&
+                      std::fabs(report.entered[0].yards - 6.0f) < EPS &&
+                      report.entries[1].state == EntryState::Broken &&
+                      std::fabs(report.entries[1].yards - 3.0f) < EPS && report.entries[1].closing,
+                  "water: a creature is not entered inside its band, or measured on the map");
+    }
+    // Under a wide roof the way along it brings no air: no progress, for a level is measured by height alone
+    Pool roofed({0.0f, 0.0f, -6.0f});
+    roofed.blocks = {{{-200.0f, -200.0f, -5.0f}, {200.0f, 200.0f, -3.0f}}};
+    roofed.entries = {Air(), PlaceIn({60.0f, 0.0f, -6.0f}, Span::Space, Kind::Within, 1.0f, Rank::TestPlace)};
+    OutputAt<Point3> out;
+    for (std::uint32_t ms = 0; ms <= NO_PROGRESS_MS; ms += STEP_MS)
+    {
+        Check(0, !out.report.noProgress, "water: no progress is said too soon");
+        out = roofed.Swim();
+    }
+    Check(0, out.report.noProgress && roofed.in.bot.x > 10.0f && std::fabs(out.report.entries[0].yards - 5.9f) < EPS,
+          "water: a way along a roof counts as progress to the air");
+    // Straight down is progress
+    Pool dive({0.0f, 0.0f, -1.5f});
+    dive.entries = {PlaceIn({0.0f, 0.0f, -35.0f}, Span::Space, Kind::Within, 1.0f, Rank::TestPlace)};
+    for (int step = 0; step < 30; ++step)
+        Check(0, !dive.Swim().report.stuckMs, "water: a dive is no progress");
+}
+
+// Quick turns, the wobble and its text with the directions of water
+void CaseWaterTurns()
+{
+    currentCase = "water-turns";
+    struct Turn
+    {
+        std::uint8_t move;
+        bool water = true;
+    };
+    auto const quick = [](std::array<Turn, 3> const& moves)
+    {
+        QuickTurns turnsOf;
+        std::uint32_t ms = 0;
+        for (Turn const& turn : moves)
+        {
+            ms += STEP_MS;
+            if (turn.water)
+                turnsOf.Add<Point3>(turn.move, ms);
+            else
+                turnsOf.Add(turn.move, ms);
+        }
+        return turnsOf.count;
+    };
+    Check(0, !quick({{{0}, {24}, {0}}}) && !quick({{{0}, {3}, {0}}}) && !quick({{{24}, {41}, {25}}}),
+          "water: a correction by a neighbour is a quick turn");
+    Check(0,
+          quick({{{0}, {4}, {0}}}) == 1 && quick({{{0}, {40}, {1}}}) == 1 && quick({{{24}, {41}, {24}}}) == 1 &&
+              quick({{{40}, {41}, {40}}}) == 1 && quick({{{24}, {32}, {24}}}) == 1,
+          "water: a turn away and back is no quick turn");
+    Check(0,
+          quick({{{0, false}, {3, false}, {0, false}}}) == 1 && !quick({{{9}, {27}, {9, false}}}) &&
+              quick({{{1}, {41}, {2, false}}}) == 1,
+          "water: the quick turns of a bot that comes up are counted wrongly");
+
+    auto const only = [](std::size_t direction)
+    {
+        DirectionSet set;
+        set.Add(direction);
+        return set;
+    };
+    Check(0,
+          Wobbles(24, 40, 24, {}, {}) && !Wobbles(24, 40, 24, {}, only(40)) && !Wobbles(24, 40, 24, only(24), {}) &&
+              !Wobbles(24, 40, 25, {}, {}),
+          "water: A, B, A in space is no wobble unless the water forced it");
+
+    // What the water and the surface refused
+    Pool pool({0.0f, 0.0f, -0.05f});
+    pool.blocks = {{{2.0f, -1.0f, -5.0f}, {3.0f, 1.0f, 1.0f}}};
+    pool.entries = {PlaceIn({20.0f, 0.0f, 0.0f}, Span::Space, Kind::Within, 1.0f, Rank::TestPlace)};
+    OutputAt<Point3> out = pool.Step();
+    bool closed = out.refused > 0;
+    std::uint32_t cut = 0;
+    for (std::size_t c = 0; c < DIRECTIONS_IN_SPACE; ++c)
+    {
+        bool const rises = DirectionIn<Point3>(c).z > 0.0f;
+        cut += out.closed.Has(c) && !rises ? 1 : 0;
+        closed = closed && (!rises || out.closed.Has(c));
+    }
+    Check(0, closed && out.closed.Has(0) && cut == out.refused && !out.closed.Has(out.decision.candidate),
+          "water: the refused directions are not named");
+
+    pool = Pool({1.0f, 2.0f, -5.0f});
+    pool.in.bot.facing = TWO_PI / 4.0f;
+    pool.units = {Swimmer(7, {1.0f, 2.0f, -15.0f}, 0.0f)};
+    pool.units[0].moving = true;
+    pool.units[0].movePitch = TWO_PI / 8.0f;
+    pool.units[0].targetsBot = true;
+    pool.entries = {Air(), PlaceIn({4.0f, 6.0f, -6.0f}, Span::Space, Kind::Within, 1.0f, Rank::TestPlace),
+                    PlaceIn({4.0f, 6.0f, -6.0f}, Span::Map, Kind::FartherThan, 2.0f, Rank::FightDanger),
+                    UnitEntry(7, Kind::FartherThan, 5.0f, Rank::TestKeepOut)};
+    std::array<float, DIRECTIONS_IN_SPACE> reached{};
+    reached[3] = 1.5f;
+    reached[33] = 2.0f;
+    DirectionSet walls = only(3);
+    walls.Add(33);
+    walls.Add(STRAIGHT_UP);
+    std::array<char, WOBBLE_TEXT_MAX> text{};
+    WobbleCut const made =
+        WobbleText(text.data(), text.size(), 25, 41, 39, pool.Step().prepared, walls, reached.data());
+    std::array<char, WOBBLE_TEXT_MAX> wanted{};
+    std::snprintf(wanted.data(), wanted.size(),
+                  "wobble 45u down 315d f90 room5.0 w45:1.5 w45d:2.0 wup:0.0; %uo 0.0/0.0/-10.0 r5.0 v3.3/0.0/3.3 c; "
+                  "%uo 3.0/4.0 r2.0; %ui -/-/5.0 r0.1; %ui 3.0/4.0/-1.0 r1.0",
+                  RankOf(Rank::TestKeepOut), RankOf(Rank::FightDanger), RankOf(Rank::FightHold),
+                  RankOf(Rank::TestPlace));
+    Check(0, !made.cut && made.written == 4 && std::strcmp(text.data(), wanted.data()) == 0,
+          "water: the wobble row does not draw the step");
+    if (std::strcmp(text.data(), wanted.data()) != 0 && !tally.quiet)
+        std::printf("  %s\n  %s\n", text.data(), wanted.data());
+}
+
+// What moves in a generated world, and what its sources state
+struct Sea
+{
+    explicit Sea(std::uint32_t seed) : rng(seed), shore(Point3{}) {}
+
+    Generator rng;
+    Shore shore;
+    std::vector<Entry> stated;
+    List list;
+    std::vector<Mover> movers;
+    Unit chased;  // the first unit as the bot saw it a step ago
+    int stopRenewAt = -1;
+    int stunFrom = -1;
+    int stunTo = -1;
+    int carriedFrom = -1;
+    int carriedTo = -1;
+};
+
+bool InBlock(Block const& block, Point3 const& at, float room)
+{
+    return at.x > block.low.x - room && at.x < block.high.x + room && at.y > block.low.y - room &&
+           at.y < block.high.y + room && at.z > block.low.z - room && at.z < block.high.z + room;
+}
+
+// A solid block that does not hold the bot; false when the one drawn does
+bool AddBlock(Sea& sea, Block const& block, bool pier = false)
+{
+    Shore& shore = sea.shore;
+    if (InBlock(block, shore.At(), 0.05f))
+        return false;
+    shore.blocks.push_back(block);
+    if (pier)
+        shore.piers.push_back(block);
+    return true;
+}
+
+bool MeasuresIt(Entry const& entry) { return entry.kind == Kind::Within || entry.kind == Kind::FartherThan; }
+
+void MakeSea(Sea& sea, bool flees)
+{
+    Generator& g = sea.rng;
+    Shore& shore = sea.shore;
+    Input& in = shore.in;
+    shore.judged = true;
+    shore.still = g.Chance(0.5f);
+    shore.bed = -g.Range(6.0f, 40.0f);
+    shore.rise = g.Chance(0.5f) ? 0.0f : g.Range(0.0f, 2.0f);
+    in.bot.x = g.Range(-3.0f, 3.0f);
+    in.bot.y = g.Range(-3.0f, 3.0f);
+    in.bot.z = g.Chance(0.35f) ? shore.rise : g.Range(shore.bed + 0.1f, 0.0f);
+    in.bot.facing = g.Range(0.0f, TWO_PI);
+    in.bot.speed = g.Chance(0.75f) ? SWIM_SPEED : g.Range(2.5f, 9.4f);
+    in.bot.petYards = g.Chance(0.15f) ? 4.0f : 0.0f;
+    in.commitMs = g.Chance(0.5f) ? COMMIT_PLAY_MS : 0;
+
+    // Roofs, walls, wrecks and hills; a shaft around the bot, open or with a lid
+    for (int i = g.Int(0, 5); i > 0; --i)
+    {
+        int const kind = g.Int(0, 3);
+        Point3 const at{g.Range(-18.0f, 18.0f), g.Range(-18.0f, 18.0f), g.Range(shore.bed, -1.0f)};
+        Point3 half{g.Range(3.0f, 10.0f), g.Range(3.0f, 10.0f), g.Range(0.5f, 1.5f)};
+        if (kind == 1)
+            (g.Chance(0.5f) ? half.x : half.y) = g.Range(0.2f, 1.0f);
+        if (kind)
+            half.z = g.Range(1.0f, 10.0f);
+        Block block{Sub(at, half), Add(at, half)};
+        block.high.z = std::min(block.high.z, -0.3f);
+        if (kind == 3)
+            block.low.z = shore.bed - 1.0f;
+        AddBlock(sea, block);
+    }
+    if (g.Chance(0.15f))
+    {
+        float const room = g.Range(0.6f, 4.0f);
+        float const top = std::min(in.bot.z + g.Range(1.0f, 10.0f), -0.5f);
+        float const low = std::max(in.bot.z - g.Range(1.0f, 20.0f), shore.bed - 1.0f);
+        float const x = in.bot.x;
+        float const y = in.bot.y;
+        float const far = room + g.Range(1.0f, 6.0f);
+        AddBlock(sea, {{x - far, y - far, low}, {x - room, y + far, top}});
+        AddBlock(sea, {{x + room, y - far, low}, {x + far, y + far, top}});
+        AddBlock(sea, {{x - far, y - far, low}, {x + far, y - room, top}});
+        AddBlock(sea, {{x - far, y + room, low}, {x + far, y + far, top}});
+        if (g.Chance(0.4f))
+            AddBlock(sea, {{x - far, y - far, top}, {x + far, y + far, top + 0.2f}});
+        if (g.Chance(0.3f))  // no way out at all
+            AddBlock(sea, {{x - far, y - far, low - 0.2f}, {x + far, y + far, low}});
+    }
+    // A shore with an upright side, and piers over the water; the mesh is floor on both
+    if (g.Chance(0.35f))
+    {
+        float const side = g.Range(4.0f, 20.0f);
+        Block bank{{-500.0f, -500.0f, -500.0f}, {500.0f, 500.0f, shore.rise + g.Range(0.0f, 1.0f)}};
+        (g.Chance(0.5f) ? bank.low.x : bank.low.y) = side;
+        AddBlock(sea, bank, true);
+    }
+    for (int i = g.Chance(0.25f) ? g.Int(1, 2) : 0; i > 0; --i)
+    {
+        Point3 const low{g.Range(-18.0f, 10.0f), g.Range(-18.0f, 10.0f), -g.Range(1.0f, 2.0f)};
+        AddBlock(sea,
+                 {low, {low.x + g.Range(3.0f, 14.0f), low.y + g.Range(3.0f, 14.0f), shore.rise + g.Range(0.0f, 1.0f)}},
+                 true);
+    }
+    if (g.Chance(0.1f))
+    {
+        Point3 const low{g.Range(-15.0f, 10.0f), g.Range(-15.0f, 10.0f), g.Range(shore.bed, -2.0f)};
+        Block const hole{low, {low.x + g.Range(2.0f, 10.0f), low.y + g.Range(2.0f, 10.0f), g.Range(low.z, 1.0f)}};
+        if (!InBlock(hole, {in.bot.x, in.bot.y, std::min(in.bot.z, 0.0f)}, 0.05f))
+            shore.uncovered.push_back(hole);
+    }
+
+    auto const place = [&](float spread)
+    { return Point3{g.Range(-spread, spread), g.Range(-spread, spread), g.Range(shore.bed, 0.0f)}; };
+    int const chasers = flees ? g.Int(1, 5) : 0;
+    int const count = flees ? chasers + g.Int(0, 5) : g.Int(1, 5);
+    for (int i = 0; i < count; ++i)
+    {
+        bool const chases = i < chasers || (!flees && !shore.still && g.Chance(0.2f));
+        bool const casts = !chases && g.Chance(0.25f);
+        Unit unit = Swimmer(static_cast<std::uint64_t>(i) + 1, place(i < chasers ? 10.0f : 20.0f),
+                            chases || g.Chance(0.3f) ? 0.0f
+                            : casts                  ? g.Range(8.0f, 18.0f)
+                                                     : g.Range(3.0f, 12.0f),
+                            g.Chance(0.7f) ? g.Range(3.0f, 8.0f) : NO_BAND_YARDS);
+        unit.attacksFromRange = casts;
+        unit.allowedSpeed = g.Chance(0.1f) ? 0.0f : g.Range(2.0f, 7.0f);
+        unit.closesTo = 2.0f;
+        unit.facing = g.Range(0.0f, TWO_PI);
+        unit.moveAngle = unit.facing;
+        unit.movePitch = g.Chance(0.5f) ? 0.0f : g.Range(-1.5f, 1.5f);
+        Mover mover = Mover::Stand;
+        if (chases)
+        {
+            unit.targetsBot = true;
+            unit.state = UnitState::FightsBot;
+            mover = Mover::Chaser;
+        }
+        else if (g.Chance(0.05f))
+            unit.state = g.Chance(0.5f) ? UnitState::RunsHome : UnitState::FightsOther;
+        if (!chases && g.Chance(0.6f))
+            mover = g.Chance(0.15f) ? Mover::Blinker : Mover::Straight;
+        if (g.Chance(0.1f))
+            unit.side = Side::Ally;
+        if (g.Chance(0.1f))
+        {
+            unit.inSight = false;
+            unit.unseenSeconds = g.Range(0.0f, 2.0f);
+        }
+        sea.movers.push_back(shore.still ? Mover::Stand : mover);
+        unit.moving = sea.movers.back() != Mover::Stand && unit.allowedSpeed > 0.0f;
+        shore.units.push_back(unit);
+    }
+
+    std::vector<Entry>& stated = sea.stated;
+    auto const span = [&] { return g.Chance(0.4f) ? Span::Map : Span::Space; };
+    if (flees)
+    {
+        for (int i = 0; i < chasers; ++i)
+        {
+            Point3 const home = place(20.0f);
+            Entry entry = PlaceIn(home, Span::Space, Kind::AwayFrom, 0.0f, Rank::FlightHome);
+            if (g.Chance(0.15f))  // from a unit, last seen elsewhere
+            {
+                entry.anchor = Anchor::Unit;
+                entry.unitId = static_cast<std::uint64_t>(i) + 1;
+            }
+            stated.push_back(entry);
+            if (g.Chance(0.7f))
+                stated.push_back(UnitEntry(static_cast<std::uint64_t>(i) + 1, Kind::FartherThan, FLEE_REACH_YARDS,
+                                           Rank::FlightReach));
+        }
+        if (g.Chance(0.5f))
+            stated.push_back(PlaceIn(place(18.0f), span(), Kind::Within, 3.0f, Rank::FlightTrail));
+    }
+    else
+    {
+        if (g.Chance(0.6f))
+        {
+            Entry reach = UnitEntry(1, Kind::Within, g.Range(3.0f, 12.0f), Rank::FightReach);
+            reach.late = g.Chance(0.25f);
+            if (g.Chance(0.2f))
+            {
+                reach.anchor = Anchor::Offset;
+                reach.x = g.Range(-4.0f, 4.0f);
+                reach.y = g.Range(-4.0f, 4.0f);
+                reach.range = 2.0f;
+            }
+            stated.push_back(reach);
+        }
+        if (g.Chance(0.4f))
+            stated.push_back(UnitEntry(1, Kind::FartherThan, g.Range(3.0f, 10.0f), Rank::TestKeepOut));
+        if (g.Chance(0.35f))
+            stated.push_back(PlaceIn(place(12.0f), span(), Kind::FartherThan, g.Range(3.0f, 6.0f), Rank::FightDanger));
+        if (g.Chance(0.7f))
+            stated.push_back(PlaceIn(place(20.0f), span(), Kind::Within, g.Range(0.5f, 4.0f), Rank::TestPlace));
+        if (g.Chance(0.1f))
+            stated.push_back(PlaceIn(place(1.0f), Span::Height, Kind::Within, g.Range(0.5f, 3.0f), Rank::StandNear));
+        if (g.Chance(0.1f))
+            stated.push_back(UnitEntry(static_cast<std::uint64_t>(count), Kind::DefaultRank, 0.0f, Rank::FightKeepLow));
+        if (g.Chance(0.1f))
+            stated.push_back(
+                UnitEntry(static_cast<std::uint64_t>(g.Int(1, count)), Kind::DefaultDrop, 0.0f, Rank::Walk));
+    }
+    if (g.Chance(0.35f))
+        stated.push_back(Air());
+    if (g.Chance(0.3f))  // a corner of the way to air, or of any way
+    {
+        Entry corner = PlaceIn(place(15.0f), g.Chance(0.8f) ? Span::Space : Span::Map, Kind::Within, WAY_AIM_YARDS,
+                               g.Chance(0.5f) ? Rank::FightHold : Rank::Walk);
+        corner.close = true;
+        corner.way = g.Chance(0.4f);
+        stated.push_back(corner);
+    }
+    if (g.Chance(0.1f) && !stated.empty())  // ... of any rank
+        stated[static_cast<std::size_t>(g.Int(0, static_cast<int>(stated.size()) - 1))].rank =
+            static_cast<std::uint8_t>(g.Int(0, static_cast<int>(RankOf(Rank::Walk))));
+    // The rule takes a close point to be alone at its rank: straight to it serves nothing else there (INTERFACE.md §4)
+    auto close = std::find_if(stated.begin(), stated.end(), [](Entry const& entry) { return entry.close; });
+    if (close != stated.end())
+    {
+        Entry corner = *close;
+        stated.erase(close);
+        if (corner.rank == in.defaultRank)
+            ++corner.rank;
+        stated.erase(std::remove_if(stated.begin(), stated.end(),
+                                    [&](Entry const& entry) { return entry.rank == corner.rank && MeasuresIt(entry); }),
+                     stated.end());
+        stated.push_back(corner);
+    }
+    if (shore.still)
+        return;
+    if (g.Chance(0.15f))
+        sea.stopRenewAt = g.Int(10, 40);
+    if (g.Chance(0.1f))
+    {
+        sea.stunFrom = g.Int(3, 30);
+        sea.stunTo = sea.stunFrom + g.Int(2, 8);
+    }
+    if (g.Chance(0.1f))
+    {
+        sea.carriedFrom = g.Int(3, 30);
+        sea.carriedTo = sea.carriedFrom + g.Int(2, 5);
+    }
+}
+
+void TraceSea(Sea const& sea, int step, Shore::Played const& now, Bot const& bot)
+{
+    Decision const& d = now.decision;
+    std::printf("step %d %s bot (%.2f, %.2f, %.2f) move %d cand %d%s state %d end (%.2f, %.2f, %.2f)\n", step,
+                now.water ? "water" : "land", bot.x, bot.y, bot.z, static_cast<int>(d.move), MoveValue(d),
+                now.water && waterStep.straight ? " straight" : "", static_cast<int>(now.report.state), d.endX, d.endY,
+                d.endZ);
+    if (!now.water || !sea.shore.in.entryCount)
+        return;
+    std::size_t const last = sea.shore.past.steps > 1 && IsWaterMove(sea.shore.past.moves[0])
+                                 ? static_cast<std::size_t>(sea.shore.past.moves[0])
+                                 : STANDING;
+    std::size_t const pick = waterStep.plain.decision.move == Move::Go ? waterStep.plain.decision.candidate : STANDING;
+    for (std::size_t const c : {pick, last, STANDING})
+    {
+        std::printf("   c%zu%s%s:", c, c < STANDING && waterStep.plain.closed.Has(c) ? " closed" : "",
+                    c < STANDING && waterStep.gaining.Has(c) ? " gains" : "");
+        for (std::uint8_t const r : waterStep.ranks)
+        {
+            std::printf(" r%u=", r);
+            for (std::size_t s = 0; s < (c == STANDING ? 1 : STOPS); ++s)
+                std::printf("%s%.3f", s ? "/" : "", waterStep.breaks[OptionOf(c, s)][r]);
+        }
+        std::printf("\n");
+    }
+}
+
+void PrintSea(Sea const& sea)
+{
+    Shore const& shore = sea.shore;
+    std::printf("still %d bed %.1f mesh +%.2f commit %u speed %.2f pet %.0f\n", shore.still, shore.bed, shore.rise,
+                shore.in.commitMs, shore.in.bot.speed, shore.in.bot.petYards);
+    auto const print = [](char const* name, Block const& block)
+    {
+        std::printf("  %s (%.1f, %.1f, %.1f) - (%.1f, %.1f, %.1f)\n", name, block.low.x, block.low.y, block.low.z,
+                    block.high.x, block.high.y, block.high.z);
+    };
+    for (Block const& block : shore.blocks)
+        print("block", block);
+    for (Block const& block : shore.uncovered)
+        print("uncovered", block);
+    for (std::size_t u = 0; u < shore.units.size(); ++u)
+    {
+        Unit const& unit = shore.units[u];
+        std::printf("  unit %llu (%.1f, %.1f, %.1f) mover %d aggro %.1f band %.1f casts %d targets %d state %d\n",
+                    static_cast<unsigned long long>(unit.id), unit.x, unit.y, unit.z, static_cast<int>(sea.movers[u]),
+                    unit.aggroReach, std::min(unit.bandYards, 99.0f), unit.attacksFromRange, unit.targetsBot,
+                    static_cast<int>(unit.state));
+    }
+    for (Entry const& e : sea.stated)
+        std::printf(
+            "  entry anchor %d unit %llu kind %d span %d (%.1f, %.1f, %.1f) range %.1f rank %u close %d way %d\n",
+            static_cast<int>(e.anchor), static_cast<unsigned long long>(e.unitId), static_cast<int>(e.kind),
+            static_cast<int>(e.span), e.x, e.y, e.z, e.range, e.rank, e.close, e.way);
+}
+
+// The units' next places. A chaser turns to the bot; none goes above the surface or under the bed
+void MoveSea(Sea& sea)
+{
+    Shore& shore = sea.shore;
+    for (std::size_t u = 0; u < shore.units.size(); ++u)
+    {
+        Unit& unit = shore.units[u];
+        if (sea.movers[u] == Mover::Chaser)
+        {
+            Point3 const to = Sub(shore.At(), Point3{unit.x, unit.y, unit.z});
+            unit.moving = unit.allowedSpeed > 0.0f && Length(to) > unit.closesTo;
+            unit.moveAngle = std::atan2(to.y, to.x);
+            unit.movePitch = std::atan2(to.z, Length(Level(to)));
+            unit.facing = unit.moveAngle;
+        }
+        else if (sea.movers[u] == Mover::Blinker && sea.rng.Chance(0.1f))
+            unit.x += 10.0f;
+        if ((unit.z >= 0.0f && unit.movePitch > 0.0f) || (unit.z <= shore.bed && unit.movePitch < 0.0f))
+            unit.movePitch = -unit.movePitch;
+    }
+}
+
+void PlaySea(Sea& sea, int steps)
+{
+    Shore& shore = sea.shore;
+    Input& in = shore.in;
+    sea.chased = shore.units[0];
+    if (Traced())
+        PrintSea(sea);
+    for (int step = 0; step < steps; ++step)
+    {
+        currentStep = step;
+        if (step % RENEW_STEPS == 0 && (sea.stopRenewAt < 0 || step < sea.stopRenewAt))
+            Replace(sea.list, SOURCE_WALK, sea.stated.data(), sea.stated.size(), in.nowMs, RENEW_LAPSE_MS);
+        Lapse(sea.list, in.nowMs);
+        bool ended = false;
+        for (std::size_t e = 0; e < sea.list.count; ++e)
+            ended = ended || Ended(sea.list.entries[e].endsAtMs, in.nowMs);
+        Check(7, !ended, "water: an entry past its lapse is still in the list");
+        shore.entries.assign(sea.list.entries.begin(),
+                             sea.list.entries.begin() + static_cast<std::ptrdiff_t>(sea.list.count));
+        in.chased = &sea.chased;
+        in.bot.canMove = !(step >= sea.stunFrom && step < sea.stunTo);
+        in.bot.carried = step >= sea.carriedFrom && step < sea.carriedTo;
+        for (Unit& unit : shore.units)
+            unit.heightToBot = std::fabs(unit.z - in.bot.z);
+        Unit const seen = shore.units[0];
+        Bot const bot = in.bot;
+        Shore::Played const now = shore.Go();
+        if (Traced())
+            TraceSea(sea, step, now, bot);
+        sea.chased = seen;
+        for (std::size_t b = 0; now.water && b < shore.blocks.size(); ++b)
+            Check(1, !InBlock(shore.blocks[b], shore.At(), -EPS), "water: the bot swam into a block");
+        MoveSea(sea);
+    }
+    currentStep = -1;
+}
+
+// 4: a reach deep down and a place far off on the map want two headings, the deeper of them good for the first only so
+// long as the bot has not just taken it. With land's hold it goes to and fro between them; without a commitment
+void PlayWaterHold()
+{
+    currentCase = "water-hold";
+    Sea sea(1);
+    Shore& shore = sea.shore;
+    shore.judged = true;
+    shore.still = true;
+    shore.bed = -29.6f;
+    Input& in = shore.in;
+    in.bot.x = 0.61f;
+    in.bot.y = -1.21f;
+    in.bot.z = 0.0f;
+    in.bot.speed = 8.86f;
+    shore.units = {Swimmer(1, {-6.1f, 19.2f, -24.3f}, 0.0f)};
+    sea.movers = {Mover::Stand};
+    sea.stated = {UnitEntry(1, Kind::Within, 5.4f, Rank::FightReach),
+                  PlaceIn({15.9f, -0.9f, -22.2f}, Span::Map, Kind::Within, 3.2f, Rank::TestPlace)};
+    PlaySea(sea, WATER_STEPS);
+}
+
+// Every invariant water reaches, over generated worlds. `until`: ends with the world that breaks this one
+void SearchWater(int worlds, std::uint32_t first = WATER_SEED, int until = -1)
+{
+    for (int i = 0; i < worlds; ++i)
+        for (bool const flees : {false, true})
+        {
+            currentSeed = first + static_cast<std::uint32_t>(i) * 7919u;
+            currentCase = flees ? "water-flee-search" : "water-search";
+            Sea sea(currentSeed);
+            MakeSea(sea, flees);
+            long const failedBefore = tally.failed;
+            PlaySea(sea, WATER_STEPS);
+            ++waterCount.worlds;
+            waterCount.still += sea.shore.still;
+            waterCount.crossed += sea.shore.still && sea.shore.past.changes;
+            if (!tally.quiet && tally.failed > failedBefore && counterexamples++ < 20)
+                std::printf("counterexample: %s seed %u (%ld failing checks)\n", currentCase, currentSeed,
+                            tally.failed - failedBefore);
+            if (until >= 0 && tally.failedBy[until])
+            {
+                currentSeed = 0;
+                return;
+            }
+        }
+    currentSeed = 0;
+}
+
+void PrintWater()
+{
+    WaterCount const& c = waterCount;
+    std::printf(
+        "water search: %ld worlds (%ld stand still), %ld steps, %ld of them the water rule's, %ld straight to a point, "
+        "%ld no way, %ld kept headings\n",
+        c.worlds, c.still, c.steps, c.under, c.straight, c.noWay, c.committed);
+    std::printf("water, worlds that stand still: %ld changed the deciding rule, once; returns by what excused them:",
+                c.crossed);
+    for (std::size_t k = 0; k < WATER_RETURNS.size(); ++k)
+        std::printf("%s %s %ld", k ? "," : "", WATER_RETURNS[k], c.returns[k]);
+    std::printf("\nwater, a flight's turns of more than 90 degrees by first cause (returns within %d steps):",
+                RETURN_STEPS);
+    for (std::size_t k = 0; k < TURN_CAUSES; ++k)
+        std::printf("%s %s %ld (%ld)", k ? "," : "", TURN_CAUSE_NAMES[k], c.turns[k], c.turnReturns[k]);
+    std::printf("\n");
+}
+
+// The wrong rules water reaches: those of the shared code, each caught by its own invariant there too, and water's own
+constexpr std::array<MutantRow, 49> WATER_MUTANTS{{
+    {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
+    {Mutant::RanksReversed, "compares the ranks in reverse", 2},
+    {Mutant::RanksSummed, "sums the ranks", 2},
+    {Mutant::HoldAtKeptRank, "holds the last heading at a rank the best keeps", 2},
+    {Mutant::LastOverStanding, "prefers the last direction over standing", 3},
+    {Mutant::TiesByOrder, "breaks ties by candidate order alone", 4},
+    {Mutant::VelocityFromPlaces, "takes a velocity from two places", 5},
+    {Mutant::ChaserStraight, "carries a chaser straight on", 6},
+    {Mutant::NoLapse, "keeps a list without the lapse", 7},
+    {Mutant::NoClock, "reports without the clock", 8},
+    {Mutant::LastWorld, "reports from the previous step's world", 9},
+    {Mutant::GroundPerCandidate, "tests the ground for every candidate", 10},
+    {Mutant::ReadsTime, "reads the time", 11},
+    {Mutant::StandingWinsTie, "lets standing win a fleeing bot's tie", 13},
+    {Mutant::KeepOutAheadWithMargin, "measures a fleeing bot's keep-outs 3 s ahead with the margin", 14},
+    {Mutant::AwayAboveKeepOuts, "ranks the way away above the keep-outs", 14},
+    {Mutant::FleeIntoWall, "takes a heading into a wall for a fleeing bot's way out", 16},
+    {Mutant::FleesFromOldPlace, "flees from where a unit was", 18},
+    {Mutant::TrailBehind, "lets the trail draw a fleeing bot towards a point behind it", 18},
+    {Mutant::JumpStopped, "decides in the air as on the ground", 39},
+    {Mutant::BusyKeepsHome, "keeps a disc at the home of a creature that runs home or fights another", 46},
+    {Mutant::NoCloseWay, "rests short of a close point", 58},
+    {Mutant::CloseWayFirst, "walks to a close point whatever a higher rank wants", 58},
+    {Mutant::WaitsForAnyChaser, "waits for an enemy that targets the bot and does not come", 60},
+    {Mutant::WayKeepOutsWhole, "judges a keep-out over the whole look-ahead with a way under the move", 62},
+    {Mutant::WayMoveWhole, "steps past the way's point", 64},
+    {Mutant::CommitNoEnd, "keeps a heading for ever", 65},
+    {Mutant::CommitIntoWall, "keeps a heading towards a wall", 65},
+    {Mutant::CommitIntoDanger, "keeps a heading into harmful ground", 65},
+    {Mutant::CommitIntoFresh, "keeps a heading into a fresh creature's circle", 65},
+    {Mutant::CommitOverStanding, "keeps a heading over standing", 65},
+    {Mutant::CommitInFlight, "keeps a fleeing bot's heading", 65},
+    {Mutant::EveryEntryLate, "takes the chased unit late for a keep-out too", 66},
+    {Mutant::WaterUnclamped, "tests the line cut at the ceiling and orders the uncut one", 1},
+    {Mutant::WaterBandHere, "takes the band by the bot's height now", 2},
+    {Mutant::WaterWishFlickers, "keeps the surface for the water rule after a dive, without a wish", 74},
+    {Mutant::WaterPitchLost, "adds a unit's climb to its full level speed", 5},
+    {Mutant::WaterChaserLevel, "closes a chaser at its own height", 6},
+    {Mutant::WaterReportFlat, "reports a depth on the map", 9},
+    {Mutant::WaterFilterInSpace, "counts height as a way from the homes", 17},
+    {Mutant::WaterLevelNeutral, "lets a flight ignore a level", 18},
+    {Mutant::WaterOnLand, "offers the slants on land", 19},
+    {Mutant::WaterCommitLand, "holds back a turn of more than 30 degrees", 65},
+    {Mutant::WaterFlat, "measures on the map", 72},
+    {Mutant::WaterThroughSurface, "lets the forecast go on over the surface", 72},
+    {Mutant::WaterHoldsUp, "offers the directions that rise at the surface", 73},
+    {Mutant::WaterLastKept, "hands the land rule a slant as the last direction", 74},
+    {Mutant::WaterHoldLand, "holds the last heading no longer than on land", 4},
+    {Mutant::WaterBandEntry, "does not count where the bot comes into a creature's band", 72},
+}};
+
+void WaterMutants()
+{
+    for (MutantRow const& row : WATER_MUTANTS)
+    {
+        Tally const kept = tally;
+        tally = Tally{};
+        tally.quiet = true;
+        mutant = row.mutant;
+        PlayWaterHold();
+        if (!tally.failedBy[row.invariant])
+            SearchWater(WATER_MUTANT_WORLDS, WATER_SEED, row.invariant);
+        mutant = Mutant::None;
+        Tally const found = tally;
+        tally = kept;
+        currentCase = "mutants";
+        bool const caught = found.failedBy[row.invariant] > 0;
+        std::printf("water mutant \"%s\": %s by invariant %d (failing invariants:", row.rule,
+                    caught ? "caught" : "NOT caught", row.invariant);
+        for (int i = 0; i <= INVARIANTS; ++i)
+            if (found.failedBy[i])
+                std::printf(" %d", i);
+        std::printf(")\n");
+        Check(0, caught, "a wrong rule went uncaught in water");
+    }
+}
+
+// Timing's counts in water: 32 units at all heights, the list full
+void WaterTiming()
+{
+    constexpr std::array<char const*, 3> passes{"open water", "every direction refused", "fleeing, open water"};
+    for (std::size_t pass = 0; pass < passes.size(); ++pass)
+    {
+        Pool pool({0.0f, 0.0f, -20.0f});
+        pool.entries = {PlaceIn({40.0f, 5.0f, -30.0f}, Span::Space, Kind::Within, 1.5f, Rank::TestPlace)};
+        for (std::size_t i = 0; i < UNITS_MAX; ++i)
+        {
+            float const angle = static_cast<float>(i) * 0.7f;
+            float const distance = 12.0f + static_cast<float>(i % 7) * 4.0f;
+            Unit unit = Swimmer(
+                100 + i,
+                {std::cos(angle) * distance, std::sin(angle) * distance, -30.0f + static_cast<float>(i % 5) * 5.0f},
+                8.0f, 6.0f);
+            unit.moving = i % 2 == 0;
+            unit.moveAngle = angle + 2.0f;
+            unit.movePitch = 0.3f;
+            unit.targetsBot = i % 8 == 0;
+            pool.units.push_back(unit);
+            if (pool.entries.size() < LIST_MAX - 3)
+                pool.entries.push_back(
+                    UnitEntry(100 + i, Kind::FartherThan, 6.0f, i % 3 == 0 ? Rank::TestKeepOut : Rank::TestBand));
+        }
+        pool.entries.push_back(UnitEntry(101, Kind::Within, 25.0f, Rank::TestBand));
+        pool.entries.push_back(UnitEntry(101, Kind::FartherThan, 8.0f, Rank::TestBand));
+        if (pass == 2)
+        {
+            pool.entries.resize(LIST_MAX - 5);
+            for (int home = 0; home < 5; ++home)
+                pool.entries.push_back(
+                    PointEntry({-10.0f + static_cast<float>(home), -8.0f + 4.0f * static_cast<float>(home)},
+                               Kind::AwayFrom, 0.0f, Rank::FlightHome));
+        }
+        pool.in.units = pool.units.data();
+        pool.in.unitCount = pool.units.size();
+        pool.in.entries = pool.entries.data();
+        pool.in.entryCount = pool.entries.size();
+        // As cheap an answer as land's: the time is the rule's
+        auto const water = [&](Point3 const& from, Point3 const& to)
+        { return GroundAnswer{Ground::Floor, pass == 1 ? 0.0f : Length(Sub(to, from)), to.x, to.y, to.z}; };
+        constexpr int calls = 2000;
+        Memory memory;
+        OutputAt<Point3> last;
+        float sink = 0.0f;
+        auto const start = std::chrono::steady_clock::now();
+        for (int i = 0; i < calls; ++i)
+        {
+            pool.in.memory = memory;
+            pool.in.nowMs = 1000 + static_cast<std::uint32_t>(i);
+            last = Decide(pool.in, water);
+            memory = last.memory;
+            sink += last.decision.endX;
+        }
+        double const us =
+            std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / calls;
+        std::printf(
+            "time per decision in water at the largest counts (%zu units, %zu entries, %s): %.1f us, %u water tests, "
+            "%u rank breaks a step%s\n",
+            last.prepared.unitCount, last.prepared.entryCount, passes[pass], us, last.groundTests, last.measured,
+            sink == 12345.0f ? "." : "");
+    }
+}
+
+void WaterCases()
+{
+    CaseWaterDirections();
+    CaseWaterDive();
+    CaseWaterRise();
+    CaseWaterBand();
+    CaseWaterAir();
+    CaseWaterBetween();
+    CaseWaterUnits();
+    CaseWaterCommitment();
+    CaseWaterRule();
+    CaseWaterLand();
+    CaseWaterPier();
+    CaseWaterCorner();
+    CaseWaterFlight();
+    CaseWaterReport();
+    CaseWaterTurns();
+}
+
 int main(int argc, char** argv)
 {
     if (argc == 4 && std::strncmp(argv[1], "corridor", 8) == 0)
@@ -7359,9 +10302,34 @@ int main(int argc, char** argv)
         Mutants(true);
         return tally.failed ? 1 : 0;
     }
+    if (argc == 2 && std::strcmp(argv[1], "water") == 0)
+    {
+        WaterCases();
+        PlayWaterHold();
+        std::printf("water cases: %ld passed, %ld failed\n", tally.passed, tally.failed);
+        SearchWater(WATER_WORLDS);
+        PrintWater();
+        std::printf("water: %ld passed, %ld failed\n", tally.passed, tally.failed);
+        return tally.failed ? 1 : 0;
+    }
+    if (argc == 4 && std::strcmp(argv[1], "water") == 0)  // `water <first> <count>`: the search from another seed
+    {
+        SearchWater(std::atoi(argv[3]), static_cast<std::uint32_t>(std::strtoul(argv[2], nullptr, 10)));
+        PrintWater();
+        for (int k = 0; k <= INVARIANTS; ++k)
+            if (tally.failedBy[k])
+                std::printf("invariant %d: %ld failed\n", k, tally.failedBy[k]);
+        return tally.failed ? 1 : 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "water-mutants") == 0)
+    {
+        WaterMutants();
+        return tally.failed ? 1 : 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "timing") == 0)
     {
         Timing();
+        WaterTiming();
         return 0;
     }
     if (argc >= 4 && std::strcmp(argv[1], "seeds") == 0)
@@ -7381,6 +10349,14 @@ int main(int argc, char** argv)
         {
             traceCase = nullptr;
             tally.quiet = false;
+            if (std::strncmp(argv[2], "water", 5) == 0)
+            {
+                traceSeed = currentSeed = static_cast<std::uint32_t>(std::strtoul(at + 1, nullptr, 10));
+                Sea sea(traceSeed);
+                MakeSea(sea, std::strncmp(argv[2], "water-flee", 10) == 0);
+                PlaySea(sea, WATER_STEPS);
+                return 0;
+            }
             TraceJump(std::strncmp(argv[2], "jump-flee", 9) == 0  ? JumpKind::Flight
                       : std::strncmp(argv[2], "jump-hop", 8) == 0 ? JumpKind::Hops
                                                                   : JumpKind::Fight,
@@ -7463,7 +10439,12 @@ int main(int argc, char** argv)
     SearchJumps(JUMP_WORLDS, JumpKind::Fight, true);
     SearchJumps(JUMP_FLEE_WORLDS, JumpKind::Flight, true);
     SearchJumps(JUMP_HOP_WORLDS, JumpKind::Hops, true);
-    if constexpr (CANDIDATES_MAX != DIRECTIONS)  // steering-room-selftest.cpp: the rest asks nothing of the room
+    WaterCases();
+    PlayWaterHold();
+    bool constexpr room = CANDIDATES_MAX > DIRECTIONS_IN_SPACE;  // steering-room-selftest.cpp
+    SearchWater(room ? WATER_ROOM_WORLDS : WATER_WORLDS);
+    PrintWater();
+    if constexpr (room)  // the rest asks nothing of the room
     {
         std::printf("counterexamples: %d\n", counterexamples);
         std::printf("steering-rules: %ld passed, %ld failed\n", tally.passed, tally.failed);
@@ -7491,7 +10472,9 @@ int main(int argc, char** argv)
         Check(0, tally.passedInOwnCase[i] > 0, "an invariant has no passing case of its own");
     }
     Mutants();
+    WaterMutants();
     Timing();
+    WaterTiming();
     std::printf("counterexamples: %d\n", counterexamples);
     std::printf("steering-rules: %ld passed, %ld failed\n", tally.passed, tally.failed);
     return tally.failed ? 1 : 0;

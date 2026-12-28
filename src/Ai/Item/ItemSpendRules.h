@@ -54,11 +54,13 @@
 namespace ItemUse
 {
 // Danger
-constexpr float KILL_SECONDS = 12.0f;    // a bot kills a normal enemy of its level alone, from full health
-constexpr float KILLED_SECONDS = LiveRules::KILLED_SECONDS;  // such an enemy alone takes the bot from full health to dead
-constexpr float WAITING_SHARE = LiveRules::WAITING_SHARE;    // WI16: an enemy of the fight not hitting the bot now, against one that is
-constexpr float LEVEL_STEP = 1.08f;      // an enemy's health and damage per level above the bot (grey ones below)
-constexpr int LEVEL_SPAN = 30;           // level differences beyond this count as this
+constexpr float KILL_SECONDS = 12.0f;  // a bot kills a normal enemy of its level alone, from full health
+constexpr float KILLED_SECONDS =
+    LiveRules::KILLED_SECONDS;  // such an enemy alone takes the bot from full health to dead
+constexpr float WAITING_SHARE =
+    LiveRules::WAITING_SHARE;        // WI16: an enemy of the fight not hitting the bot now, against one that is
+constexpr float LEVEL_STEP = 1.08f;  // an enemy's health and damage per level above the bot (grey ones below)
+constexpr int LEVEL_SPAN = 30;       // level differences beyond this count as this
 // An enemy's health and damage against a normal one (Normal, Elite, Rare, RareElite, Boss, Player)
 constexpr std::array<float, 6> RANK_STRENGTH = {1.0f, 2.2f, 1.5f, 2.6f, 6.0f, 2.0f};
 
@@ -85,7 +87,8 @@ constexpr std::array<float, static_cast<std::size_t>(Kind::Count)> DEATH_SHARE =
     0.0f,   // open
     0.0f,   // quest
     0.0f,   // mount
-    0.0f};  // toy
+    0.0f,   // toy
+    0.0f};  // breath: demand prices it as a death (WM18)
 
 constexpr float STAKE_EXTRA_PLAYER = 1.0f;     // a fight lost to a player costs a second death's worth (ground, honour)
 constexpr float STAKE_EXTRA_OBJECTIVE = 1.0f;  // a lost objective costs a second death's worth (the retry)
