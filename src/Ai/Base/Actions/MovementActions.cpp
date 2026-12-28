@@ -73,6 +73,7 @@
 #include "Tune.h"
 #include "Unit.h"
 #include "Vehicle.h"
+#include "WaterWay.h"
 #include "WaypointMovementGenerator.h"
 #include "WorldLog.h"
 
@@ -126,6 +127,29 @@ bool LeadsThere(PathGenerator const* way, Player const& bot, float x, float y, f
            (way->GetPath().back() - G3D::Vector3(x, y, z)).squaredLength() < SAME_PLACE_SQ;
 }
 
+// Whether a part of the way is under water
+bool Dives(PathGenerator const* way)
+{
+    return way && std::any_of(way->GetStretches().begin(), way->GetStretches().end(),
+                              [](Acore::PathStretches::Stretch const& stretch)
+                              { return stretch.kind == Acore::PathStretches::StretchKind::Dive; });
+}
+
+DiveRules::Search SaidOfWater(PathGenerator const& path)
+{
+    using Acore::WaterWay::Word;
+    switch (path.GetCornerSearch().water)
+    {
+        case Word::Found:
+            return DiveRules::Search::Found;
+        case Word::NoDive:
+        case Word::NoWater:
+            return DiveRules::Search::Unknown;
+        default:
+            return DiveRules::Search::Refused;
+    }
+}
+
 // In a running arena or battleground a jump goes before the walk where it is faster (jump-movement JM12b). The near
 // move is asked for a place ahead on the way; without a way at hand for the point itself, when that is near. `held` is
 // the number of the order that moved the bot until now.
@@ -176,7 +200,10 @@ bool OrderNearMove(PlayerbotAI& botAI, MotionMaster& mm, Player& bot, NearMoveRu
 void OrderGroundPoint(MotionMaster& mm, Player& bot, float x, float y, float z, ForcedMovement forced,
                       PathGenerator const* way)
 {
-    if (LeadsThere(way, bot, x, y, z))
+    // A dive ends where the water boxes do, or afloat: up to some yards beside its point. A search of the point
+    // generator's own would end there too, and would not know the limit this one was asked with
+    G3D::Vector3 const end = Dives(way) ? way->GetPath().back() : G3D::Vector3(x, y, z);
+    if (LeadsThere(way, bot, end.x, end.y, end.z))
     {
         Acore::PathStretches::Stretches stretches = way->GetStretches();
         Movement::PointsArray const rounded = Steering::RoundedWay(&bot, way->GetPath(), stretches);
@@ -448,7 +475,7 @@ bool SwimsStraight(Player const& bot, float x, float y, float z)
 }
 
 // The row of an order refused under water: once a minute for one point, since the order comes again every tick
-void NoteDiveRefused(PlayerbotAI& botAI, Player& bot, NearMoveRules::Place const& to)
+void NoteDiveRefused(PlayerbotAI& botAI, Player& bot, NearMoveRules::Place const& to, char const* word)
 {
     constexpr uint32 AGAIN_MS = MINUTE * IN_MILLISECONDS;
     if (!EventLog::Wanted(EventLog::EventType::Motion))
@@ -463,10 +490,64 @@ void NoteDiveRefused(PlayerbotAI& botAI, Player& bot, NearMoveRules::Place const
 
     store.diveRefused = to;
     store.diveRefusedMs = now;
-    EventLog::Emit(&bot, EventLog::EventType::Motion, "dive_blocked", 0,
-                   static_cast<int64>(bot.GetExactDist(to.x, to.y, to.z)));
+    EventLog::Emit(&bot, EventLog::EventType::Motion, word, 0, static_cast<int64>(bot.GetExactDist(to.x, to.y, to.z)));
 }
 }  // namespace
+
+bool MovementAction::DiveRefusedLately(float x, float y, float z) const
+{
+    return BotMotion::StoreOf(*botAI).refusedDives.Holds(
+        bot->GetMapId(), {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, {x, y, z},
+        swimLimit.has_value(), getMSTime());
+}
+
+bool MovementAction::KeepDiveRefusal(PathGenerator const& path, float x, float y, float z)
+{
+    if (SaidOfWater(path) != DiveRules::Search::Refused)
+        return false;
+
+    BotMotion::StoreOf(*botAI).refusedDives.Note(bot->GetMapId(),
+                                                 {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
+                                                 {x, y, z}, swimLimit.has_value(), getMSTime());
+    // A bound of the caller's or the node limit is no word of the water
+    if (char const* const word = Acore::WaterWay::RefusalOf(path.GetCornerSearch().water); *word)
+        NoteDiveRefused(*botAI, *bot, {x, y, z}, word);
+    return true;
+}
+
+DiveRules::Course MovementAction::CourseThroughWater(float x, float y, float z, bool botUnder, bool pointUnder,
+                                                     std::optional<PathGenerator>& way)
+{
+    // To a point a stroke away the way is the line; it also leads to a point in water beside the boxes, where the
+    // search's way ends short of it
+    bool const isNear = bot->GetExactDist(x, y, z) <= static_cast<float>(Acore::WaterWay::BOX_REACH);
+    auto const lineIsClear = [&] { return bot->IsInWater() && SwimsStraight(*bot, x, y, z); };
+    if (isNear && lineIsClear())
+        return DiveRules::Course::Line;
+
+    if (DiveRefusedLately(x, y, z))
+        return DiveRules::Course::None;
+
+    // A point over the ground or over the water is reached on it
+    float const stand = pointUnder ? z : BotMotion::StandHeight(*bot, x, y, z);
+    way.emplace(bot);
+    way->SetCaller(pathCaller);
+    way->SetPathCostLimit(wayBound);
+    if (swimLimit)
+        way->SetSwimLimits(*swimLimit, *swimLimit);
+    way->CalculatePath(x, y, stand > INVALID_HEIGHT ? stand : z);
+    lastSearch.pathType = way->GetPathType();
+    lastSearch.nodeLimit = dtStatusDetail(way->GetSearchStatus(), DT_OUT_OF_NODES);
+    KeepDiveRefusal(*way, x, y, z);
+    bool const bothUnder = botUnder && pointUnder;
+    DiveRules::Course const course =
+        DiveRules::Choose(SaidOfWater(*way), bothUnder, [&] { return !isNear && lineIsClear(); });
+    if (course == DiveRules::Course::None && SaidOfWater(*way) == DiveRules::Search::Unknown)
+        NoteDiveRefused(*botAI, *bot, {x, y, z}, "no_water");
+    if (course != DiveRules::Course::Way)
+        way.reset();
+    return course;
+}
 
 bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle*/, bool /*react*/,
                             bool /*normal_only*/, bool exact_waypoint, MovementPriority priority, bool lessDelay,
@@ -497,20 +578,24 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
     // An action that goes on from walk to walk gives the next order a moment before the walk's end, so it does not stop
     uint32 const leadMs = lessDelay ? botAI->GetReactDelay() : 0;
     bool generatePath = !bot->IsFlying();
-    // Under water the mesh has no way: the bot swims there in a line, or not at all. With only one end under water the
-    // mesh still answers where no line is clear: a way over the water, or from land to the shore. MoveTo asks it itself
-    // then, for an exact point too: the point generator would find no way and leave the bot in place under its order.
+    // With the bot or the point under water the core's search leads through the water's boxes and over the floor. Water
+    // without boxes is swum in a line, or not at all; with only one end under water the mesh still answers where no
+    // line is clear: a way over the water, or from land to the shore. MoveTo asks for the way itself, for an exact
+    // point too: the point generator could find none and leave the bot in place under its order.
     bool dives = false;
+    bool refused = false;
+    std::optional<PathGenerator> best;
     if (generatePath && !ownWay && !bot->GetVehicle() && !bot->GetTransport())
     {
         bool const botUnder = Steering::UnderSurface(bot);
         bool const pointUnder = bot->GetMap()->IsUnderWater(bot->GetPhaseMask(), x, y, z, bot->GetCollisionHeight());
         dives = botUnder || pointUnder;
-        if (dives && bot->IsInWater() && SwimsStraight(*bot, x, y, z))
-            generatePath = false;
-        else if (botUnder && pointUnder)
+        DiveRules::Course const course =
+            dives ? CourseThroughWater(x, y, z, botUnder, pointUnder, best) : DiveRules::Course::Mesh;
+        generatePath = course != DiveRules::Course::Line;
+        refused = course == DiveRules::Course::None;
+        if (refused && botUnder && pointUnder)
         {
-            NoteDiveRefused(*botAI, *bot, {x, y, z});
             refusal = Refusal::DiveBlocked;
             return false;
         }
@@ -555,14 +640,16 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
     else
     {
         float modifiedZ = z;
-        std::optional<PathGenerator> best;
-        PathGenerator const* way = ownWay;
+        PathGenerator const* way = best ? &*best : ownWay;
         if (!way)
         {
-            SearchForBestPath(x, y, z, modifiedZ, best, sPlayerbotAIConfig.MaxMovementSearchTime);
-            lastSearch.pathType = best->GetPathType();
-            lastSearch.nodeLimit = dtStatusDetail(best->GetSearchStatus(), DT_OUT_OF_NODES);
-            if (modifiedZ == INVALID_HEIGHT)
+            if (!refused)
+            {
+                SearchForBestPath(x, y, z, modifiedZ, best, sPlayerbotAIConfig.MaxMovementSearchTime);
+                lastSearch.pathType = best->GetPathType();
+                lastSearch.nodeLimit = dtStatusDetail(best->GetSearchStatus(), DT_OUT_OF_NODES);
+            }
+            if (refused || modifiedZ == INVALID_HEIGHT)
             {
                 // No way on foot: in a running arena or battleground a jump can lead there, or off onto the main floor
                 MotionMaster& mm = *bot->GetMotionMaster();
@@ -570,8 +657,8 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
                 if (!OrderNearMove(*botAI, mm, *bot, NearMoveRules::Toward(here, {x, y, z}), nullptr,
                                    mm.GetOrderNumber(MOTION_SLOT_ACTIVE)))
                 {
-                    if (dives)
-                        NoteDiveRefused(*botAI, *bot, {x, y, z});
+                    if (dives && !refused)
+                        NoteDiveRefused(*botAI, *bot, {x, y, z}, "dive_blocked");
                     refusal = dives ? Refusal::DiveBlocked : Refusal::NoHeight;
                     return false;
                 }
@@ -807,8 +894,16 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
         return false;
     }
 
+    if (DiveRefusedLately(tx, ty, tz))
+    {
+        refusal = Refusal::Mesh;
+        refusalDetail = PATHFIND_NOPATH;
+        return false;
+    }
+
     PathGenerator path(bot);
     AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::FightApproach, tx, ty, tz);
+    KeepDiveRefusal(path, tx, ty, tz);
     PathType type = path.GetPathType();
     if (!(type & FIGHT_WAY))
     {
@@ -1456,6 +1551,10 @@ bool MovementAction::GetRandomPointInCone(Position const& origin, float orientat
         float z = originZ;
         bot->UpdateGroundPositionZ(x, y, z);
 
+        // The bed under deep water is no place to stand on
+        if (bot->GetMap()->IsUnderWater(bot->GetPhaseMask(), x, y, z, bot->GetCollisionHeight()))
+            continue;
+
         float const dz = z - originGroundZ;
         if (dz < -maxBelow || dz > maxAbove)
             continue;
@@ -1565,7 +1664,7 @@ void MovementAction::SearchForBestPath(float x, float y, float z, float& modifie
         path.SetPathCostLimit(wayBound);
         path.CalculatePath(x, y, ground);
     };
-    float const nearZ = bot->GetMapHeight(x, y, z);
+    float const nearZ = BotMotion::StandHeight(*bot, x, y, z);
     bool const pointsGround = std::fabs(nearZ - z) < 0.5f;
     best.emplace(bot);
     search(*best, nearZ);
@@ -1592,7 +1691,7 @@ void MovementAction::SearchForBestPath(float x, float y, float z, float& modifie
     auto const probe = [&](float delta)
     {
         constexpr float SAME_GROUND = 0.05f;
-        float const ground = bot->GetMapHeight(x, y, z + delta);
+        float const ground = BotMotion::StandHeight(*bot, x, y, z + delta);
         if (ground == INVALID_HEIGHT || std::any_of(searched.begin(), searched.end(), [ground](float known)
                                                     { return std::fabs(known - ground) < SAME_GROUND; }))
             return;

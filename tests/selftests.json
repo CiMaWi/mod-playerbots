@@ -2374,6 +2374,16 @@
             "success": "mutants missed: 0[\\s\\S]*bot-motion: \\d+ passed, 0 failed"
         },
         {
+            "file": "dive-rules-selftest.cpp",
+            "includes": [
+                "src/Mgr/Move",
+                "src/Ai/Steering",
+                "src/Ai/Base/Value",
+                "{core}/src/common/Navigation"
+            ],
+            "success": "dive-rules: \\d+ passed, 0 failed, 0 mutants survived"
+        },
+        {
             "file": "near-move-rules-selftest.cpp",
             "includes": [
                 "{core}/src/common/Navigation",

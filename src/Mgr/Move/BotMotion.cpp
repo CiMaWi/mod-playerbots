@@ -131,6 +131,21 @@ Store& StoreOf(PlayerbotAI& botAI)
     return *botAI.motion;
 }
 
+float StandHeight(Player const& bot, float x, float y, float z)
+{
+    float const ground = bot.GetMapHeight(x, y, z);
+    // The bed of the deep sea lies below the search for the ground: the water is looked for at the point itself then
+    bool const hasGround = ground > INVALID_HEIGHT;
+    LiquidData const water =
+        bot.GetMap()->GetLiquidData(bot.GetPhaseMask(), x, y, hasGround ? ground : z, bot.GetCollisionHeight(),
+                                    MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN);
+    if (water.Status == LIQUID_MAP_NO_WATER || water.Level <= INVALID_HEIGHT ||
+        (hasGround ? water.Status != LIQUID_MAP_UNDER_WATER : z - water.Level > DEFAULT_HEIGHT_SEARCH))
+        return ground;
+
+    return bot.HasWaterWalkAura() ? water.Level : std::max(ground, water.Level - bot.GetMinHeightInWater());
+}
+
 bool Walks(Unit const& unit)
 {
     if (unit.movespline->Finalized())

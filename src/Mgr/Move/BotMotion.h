@@ -13,6 +13,7 @@
 
 #include "BotMotionRules.h"
 #include "BreathRules.h"
+#include "DiveRules.h"
 #include "NearMoveRules.h"
 
 class LastMovement;
@@ -49,6 +50,8 @@ struct Store
     // The point of the last order refused under water that has its row, and when: an order is given again every tick
     std::optional<NearMoveRules::Place> diveRefused;
     std::uint32_t diveRefusedMs = 0;
+    // The searches through the water that found no way: not asked again for a moment
+    DiveRules::Refusals refusedDives;
     Breathing breath;
     // Where the order was given: a place of another map is never reached here
     std::uint32_t mapId = 0;
@@ -107,6 +110,10 @@ bool FollowGoesOn(PlayerbotAI* botAI, BotMotionRules::Order const& order, bool a
 
 // Whether an order of the steering layer moves the bot now
 bool LayerMoves(PlayerbotAI* botAI);
+
+// The height at which the bot stands on the ground under the point, or floats where that ground is under water: a point
+// on the bed of a lake would be an order to dive. INVALID_HEIGHT without ground and water
+float StandHeight(Player const& bot, float x, float y, float z);
 
 // Whether the unit's spline leads on from where it stands; a turn's does not
 bool Walks(Unit const& unit);

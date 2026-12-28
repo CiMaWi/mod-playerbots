@@ -10,6 +10,7 @@
 
 #include "BotMotion.h"
 #include "Playerbots.h"
+#include "PricedEnds.h"
 #include "Steering.h"
 #include "WorldLog.h"
 
@@ -94,9 +95,12 @@ bool BreathAction::Execute(Event /*event*/)
                 bot->InterruptNonMeleeSpells(false);
                 note("breath_up", state.back ? "back" : "up");
             }
+            // Short of breath, any way to air is better than none: the breath left is no limit to it
+            swimLimit = static_cast<float>(Acore::PricedEnds::FARTHEST);
             // A refused or repeated order changes nothing: the tick stays with the breath
             MoveTo(bot->GetMapId(), state.to.x, state.to.y, state.to.z, false, false, false, false,
                    MovementPriority::MOVEMENT_FORCED);
+            swimLimit.reset();
             return true;
         case Breath::Order::Hold:
             if (!state.held)

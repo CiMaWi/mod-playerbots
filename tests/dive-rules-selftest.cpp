@@ -1,0 +1,110 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+// water-movement WM7b: a move with an end under water, and the refusals that are not asked again (DiveRules.h)
+#define DIVE_MUTANTS
+#include <cstdio>
+#include <utility>
+
+#include "DiveRules.h"
+
+namespace
+{
+int passed = 0;
+int failed = 0;
+
+void Check(bool ok, char const* what)
+{
+    ok ? ++passed : ++failed;
+    if (!ok)
+        std::printf("FAIL %s\n", what);
+}
+
+void RunChoice()
+{
+    using namespace DiveRules;
+    int asked = 0;
+    auto const choose = [&](Search search, bool bothUnder, bool clear)
+    {
+        asked = 0;
+        return Choose(search, bothUnder,
+                      [&]
+                      {
+                          ++asked;
+                          return clear;
+                      });
+    };
+    for (bool const both : {false, true})
+        for (bool const clear : {false, true})
+        {
+            Check(choose(Search::Found, both, clear) == Course::Way && !asked, "a found way is swum, no line asked");
+            Check(choose(Search::Refused, both, clear) == Course::None && !asked, "a refusal stands, no line asked");
+        }
+    Check(choose(Search::Unknown, true, true) == Course::Line, "no boxes: the clear line");
+    Check(choose(Search::Unknown, false, true) == Course::Line, "no boxes, one end under: the clear line");
+    Check(choose(Search::Unknown, true, false) == Course::None, "no boxes, no line, both under: no way");
+    Check(choose(Search::Unknown, false, false) == Course::Mesh, "no boxes, no line, one end under: over the water");
+}
+
+void RunMemory()
+{
+    DiveRules::Refusals refusals;
+    DiveRules::Place const from{0.0f, 0.0f, -10.0f};
+    DiveRules::Place const to{40.0f, 0.0f, -20.0f};
+    // Close to the counter's end: the time wraps between the refusal and the questions
+    std::uint32_t const at = 0xFFFFFF00u;
+    Check(!refusals.Holds(1, from, to, false, at), "nothing refused yet");
+    refusals.Note(1, from, to, false, at);
+    Check(refusals.Holds(1, from, to, false, at + 100), "asked again a tick later");
+    Check(refusals.Holds(1, from, to, false, at + 4999), "still held, over the counter's end");
+    Check(!refusals.Holds(1, from, to, false, at + 5000), "asked again after 5 s");
+    Check(!refusals.Holds(0, from, to, false, at + 100), "another map");
+    Check(refusals.Holds(1, {3.0f, 0.0f, -10.0f}, {41.0f, 1.0f, -20.0f}, false, at + 100), "nearly the same way");
+    Check(!refusals.Holds(1, {0.0f, 0.0f, -4.0f}, to, false, at + 100), "the bot is elsewhere: 6 yd higher");
+    Check(!refusals.Holds(1, from, {40.0f, 0.0f, -17.0f}, false, at + 100), "another point: 3 yd higher");
+    Check(!refusals.Holds(1, from, to, true, at + 100), "a caller that states its limit asks for itself");
+
+    // An action that tries eight points round its target, tick after tick
+    DiveRules::Refusals ring;
+    auto const point = [&](int k) { return DiveRules::Place{40.0f + 5.0f * k, 0.0f, -20.0f}; };
+    int searches = 0;
+    for (int tick = 0; tick < 10; ++tick)
+        for (int k = 0; k < 8; ++k)
+            if (!ring.Holds(1, from, point(k), false, 1000 + tick * 100))
+            {
+                ++searches;
+                ring.Note(1, from, point(k), false, 1000 + tick * 100);
+            }
+    Check(searches == 8, "each of eight points is searched once");
+}
+
+void Run()
+{
+    RunChoice();
+    RunMemory();
+}
+}  // namespace
+
+int main()
+{
+    Run();
+    int const clean = failed;
+    int const checks = passed + failed;
+    int survived = 0;
+    using DiveRules::Mutant;
+    for (auto const [mutant, name] :
+         {std::pair{Mutant::LineOverRefusal, "LineOverRefusal"}, std::pair{Mutant::NoMemory, "NoMemory"},
+          std::pair{Mutant::ForEver, "ForEver"}, std::pair{Mutant::OnePlace, "OnePlace"},
+          std::pair{Mutant::AnyLimit, "AnyLimit"}, std::pair{Mutant::AnyStart, "AnyStart"}})
+    {
+        DiveRules::mutant = mutant;
+        std::printf("mutant %s:\n", name);
+        int const before = failed;
+        Run();
+        survived += failed == before;
+    }
+    std::printf("dive-rules: %d passed, %d failed, %d mutants survived\n", checks - clean, clean, survived);
+    return clean || survived ? 1 : 0;
+}
