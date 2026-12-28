@@ -216,13 +216,32 @@ enum class Mutant : std::uint8_t
     JumpTolerant,
     JumpLeapsAgain,
     JumpGoesBack,
-    JumpFleesOnSpot
+    JumpFleesOnSpot,
+    // The rule in water (water-movement's designs/steering-3d.md, §7), asked by STEERING_WATER_WRONG
+    WaterUnclamped,
+    WaterBandHere,
+    WaterWishFlickers,
+    WaterPitchLost,
+    WaterChaserLevel,
+    WaterReportFlat,
+    WaterFilterInSpace,
+    WaterLevelNeutral,
+    WaterOnLand,
+    WaterCommitLand,
+    WaterFlat,
+    WaterThroughSurface,
+    WaterHoldsUp,
+    WaterLastKept,
+    WaterHoldLand,
+    WaterBandEntry
 };
 
 inline Mutant mutant = Mutant::None;
 #define STEERING_JUMP_WRONG(name) (mutant == Mutant::name)
+#define STEERING_WATER_WRONG(name) (mutant == Mutant::name)
 #else
 #define STEERING_JUMP_WRONG(name) false
+#define STEERING_WATER_WRONG(name) false
 #endif
 
 struct Point
@@ -334,7 +353,13 @@ P DirectionIn(std::size_t candidate)
     if constexpr (IN_SPACE<P>)
         return candidate < DIRECTIONS_IN_SPACE ? SPACE_DIRECTIONS[candidate] : Point3{};
     else
+    {
+#ifdef STEERING_RULES_MUTANTS
+        if (mutant == Mutant::WaterOnLand && candidate >= DIRECTIONS && candidate < DIRECTIONS_IN_SPACE)
+            return Level(SPACE_DIRECTIONS[candidate]);
+#endif
         return Direction(DirectionOf(candidate));
+    }
 }
 
 // The direction in water a way leads along the most; of equal ones the lowest number
@@ -651,7 +676,7 @@ P VelocityIn(Unit const& unit)
     {
         if (!unit.moving || unit.allowedSpeed <= 0.0f)
             return {};
-        float const share = std::cos(unit.movePitch);
+        float const share = STEERING_WATER_WRONG(WaterPitchLost) ? 1.0f : std::cos(unit.movePitch);
         return {level.x * share, level.y * share, std::sin(unit.movePitch) * unit.allowedSpeed};
     }
     else
@@ -705,7 +730,8 @@ inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry c
         if (unit.side != Side::Enemy || unit.aggroReach <= 0.0f || Fights(unit))
             continue;
         bool const threat = swims ? unit.inSight || unit.unseenSeconds < LapseSeconds(unit) : InBandAndSight(unit);
-        if (!swims && !threat && unit.heightToBot > unit.bandYards)
+        if ((!swims && !threat && unit.heightToBot > unit.bandYards) ||
+            (swims && STEERING_WATER_WRONG(WaterBandHere) && unit.heightToBot > unit.bandYards))
             continue;
 #ifdef STEERING_RULES_MUTANTS
         bool const busyKept = mutant == Mutant::BusyKeepsHome;
@@ -761,7 +787,7 @@ inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry c
         }
         made.anchor = Anchor::Unit;
         made.unitId = unit.id;
-        if (swims)
+        if (swims && !STEERING_WATER_WRONG(WaterBandHere))
             made.band = unit.bandYards;
 #ifdef STEERING_RULES_MUTANTS
         if (unit.state != UnitState::Free)
@@ -892,7 +918,8 @@ inline bool WaterDecides(Input const& in, bool swims, bool inBox)
 {
     if (!swims || !inBox)
         return false;
-    if (in.ceiling - in.bot.z > (in.memory.water ? UNDER_STILL_YARDS : UNDER_YARDS))
+    if (in.ceiling - in.bot.z > (in.memory.water ? UNDER_STILL_YARDS : UNDER_YARDS) ||
+        (in.memory.water && STEERING_WATER_WRONG(WaterWishFlickers)))
         return true;
     std::size_t const count = in.entries ? std::min(in.entryCount, LIST_MAX) : 0;
     bool const flees =
@@ -906,7 +933,7 @@ inline Memory MemoryForLand(Memory memory)
 {
     memory.water = false;
     std::uint8_t& last = memory.lastDirection;
-    if (last >= DIRECTIONS)
+    if (last >= DIRECTIONS && !STEERING_WATER_WRONG(WaterLastKept))
         last = last < STRAIGHT_UP ? static_cast<std::uint8_t>(3 * (last % 8)) : NO_DIRECTION;
     return memory;
 }
@@ -1017,6 +1044,10 @@ using Prepared = PreparedAt<Point>;
 inline Point InSpan(Entry const&, Point way) { return way; }
 inline Point3 InSpan(Entry const& entry, Point3 const& way)
 {
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WaterFlat)
+        return {way.x, way.y, 0.0f};
+#endif
     if (entry.anchor != Anchor::Point || entry.span == Span::Space)
         return way;
     return entry.span == Span::Height ? Point3{0.0f, 0.0f, way.z} : Point3{way.x, way.y, 0.0f};
@@ -1086,6 +1117,23 @@ void PrepareFilter(PreparedAt<P>& p)
     }
     for (std::size_t c = 0; c < p.candidates; ++c)
         p.gains[c] = p.flees && Dot(Level(DirectionIn<P>(c)), p.away) > GAIN_TOLERANCE;
+#ifdef STEERING_RULES_MUTANTS
+    if constexpr (IN_SPACE<P>)
+        if (mutant == Mutant::WaterFilterInSpace)
+        {
+            Point3 away;
+            for (std::size_t e = 0; e < p.listCount; ++e)
+            {
+                Entry const& entry = p.entries[e];
+                Point3 const from =
+                    Sub(Point3{p.bot.x, p.bot.y, p.bot.z}, Point3{entry.x, entry.y, std::min(entry.z, p.ceiling)});
+                if (entry.kind == Kind::AwayFrom && Length(from) >= HOME_NEAR_YARDS)
+                    away = Add(away, Scale(from, 1.0f / Length(from)));
+            }
+            for (std::size_t c = 0; c < p.candidates; ++c)
+                p.gains[c] = p.flees && Dot(DirectionIn<P>(c), away) > GAIN_TOLERANCE;
+        }
+#endif
 }
 
 // The move of a bot on a way ends at the way's point at the latest
@@ -1144,7 +1192,8 @@ void Group(PreparedAt<P>& p)
         // AS.47: a within draws a fleeing bot only towards a point on a gaining heading; else it is equal for every
         // option at its rank, measured and reported as before. Where the filter's vector vanishes no point gains
         p.neutral[e] = false;
-        bool const bearing = !IN_SPACE<P> || entry.anchor != Anchor::Point || entry.span != Span::Height;
+        bool const bearing = !IN_SPACE<P> || entry.anchor != Anchor::Point || entry.span != Span::Height ||
+                             STEERING_WATER_WRONG(WaterLevelNeutral);
         if (p.flees && bearing && entry.kind == Kind::Within)
         {
             Point at{entry.x, entry.y};
@@ -1193,6 +1242,10 @@ void Prepare(Input const& in, PreparedAt<P>& p)
     p.unitCount = in.units ? std::min(in.unitCount, UNITS_MAX) : 0;
     p.chased = in.chased;
     p.candidates = std::min(in.candidates, IN_SPACE<P> ? DIRECTIONS_IN_SPACE : DIRECTIONS);
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WaterOnLand)
+        p.candidates = DIRECTIONS_IN_SPACE;
+#endif
     p.listCount = in.entries ? std::min(in.entryCount, LIST_MAX) : 0;
     std::copy_n(in.entries, p.listCount, p.entries.begin());
     PrepareFilter(p);
@@ -1236,7 +1289,7 @@ void BotTrack(Bot const& bot, std::size_t candidate, P* track, std::size_t stop 
         track[k] = Add(PlaceAt<P>(bot.x, bot.y, bot.z),
                        Scale(velocity, std::min(static_cast<float>(std::min(k, stop)) * INTERVAL_SECONDS, most)));
         if constexpr (IN_SPACE<P>)
-            track[k].z = std::min(track[k].z, ceiling);
+            track[k].z = STEERING_WATER_WRONG(WaterThroughSurface) ? track[k].z : std::min(track[k].z, ceiling);
     }
 }
 
@@ -1282,7 +1335,12 @@ void UnitTrack(Unit const& unit, P const* bot, P* track, bool chases)
         float const stride = unit.allowedSpeed * INTERVAL_SECONDS;
         for (std::size_t k = 1; k <= INTERVALS; ++k)
         {
-            P const to = Sub(bot[k], track[k - 1]);
+            P to = Sub(bot[k], track[k - 1]);
+#ifdef STEERING_RULES_MUTANTS
+            if constexpr (IN_SPACE<P>)
+                if (mutant == Mutant::WaterChaserLevel)
+                    to.z = 0.0f;
+#endif
             float const distance = Length(to);
             float const step = std::min(stride, std::max(0.0f, distance - unit.closesTo));
             track[k] = distance > 0.0f ? Add(track[k - 1], Scale(to, step / distance)) : track[k - 1];
@@ -1406,9 +1464,12 @@ float Term(Entry const& entry, P a, P b)
 {
     if (entry.kind == Kind::Within)
         return std::max(0.0f, std::max(Length(a), Length(b)) - entry.range);
-    if (!CutToBand(entry, a, b).any)
+    Share const part = CutToBand(entry, a, b);
+    if (!part.any)
         return 0.0f;
-    float const nearest = SegmentKeepOut(a, b);
+    // Where the way comes into the band is no interval's end: it counts here or nowhere
+    bool const enters = part.from > 0.0f && !STEERING_WATER_WRONG(WaterBandEntry);
+    float const nearest = enters ? SegmentMin(a, b) : SegmentKeepOut(a, b);
     if (entry.whole)
         return nearest < entry.range ? entry.range : 0.0f;
     return std::max(0.0f, entry.range - nearest);
@@ -1613,11 +1674,10 @@ using Output = OutputAt<Point>;
 // itself, so a rank some candidate keeps is kept, and the limit has no jump where the best reaches zero
 inline float Tolerance(float best) { return std::max(KEPT_YARDS, std::min(RANK_TOLERANCE_YARDS, best)); }
 
-// Keeps the candidates equal to the best at this rank
+// Keeps the candidates equal to the best at this rank, or to a better one from outside the set
 template <typename Value>
-std::size_t Keep(OptionSet& set, std::size_t count, Value&& value)
+std::size_t Keep(OptionSet& set, std::size_t count, Value&& value, float best = std::numeric_limits<float>::max())
 {
-    float best = std::numeric_limits<float>::max();
     for (std::size_t i = 0; i < count; ++i)
         best = std::min(best, value(set[i]));
     float const limit = best + Tolerance(best);
@@ -1710,6 +1770,9 @@ std::size_t Tie(OptionSet const& set, std::size_t count, std::uint8_t last, floa
 // §6.5 the hold (AS.22): over the options the narrowing started from, some stop of the last direction keeps every rank
 // the best keeps and is no more than HOLD_YARDS worse than the best at each rank broken anyway. The best at a rank is
 // that of the ordinary narrowing down to it.
+// In water the next direction is up to 47 degrees off and not 15, and the bot would swim to and fro between two of them
+// that serve two broken ranks. So there an option the last direction beats at a broken rank does not speak against it
+// at a lower one.
 template <typename P, typename BreakAt>
 bool Holds(PreparedAt<P> const& p, OptionSet set, std::size_t count, std::size_t last, BreakAt& breakAt)
 {
@@ -1718,6 +1781,10 @@ bool Holds(PreparedAt<P> const& p, OptionSet set, std::size_t count, std::size_t
     for (std::size_t i = 0; i < count; ++i)
         if (CandidateOf(set[i]) == last)
             held[heldCount++] = set[i];
+    [[maybe_unused]] OptionSet rivals;
+    [[maybe_unused]] std::size_t rivalCount = count;
+    if constexpr (IN_SPACE<P>)
+        rivals = set;
     for (std::size_t i = 0; i < p.rankCount && heldCount; ++i)
     {
         std::size_t const rank = p.ranks[i];
@@ -1729,12 +1796,26 @@ bool Holds(PreparedAt<P> const& p, OptionSet set, std::size_t count, std::size_t
         if (mutant == Mutant::HoldAtKeptRank)
             margin = HOLD_YARDS;
 #endif
+        float limit = best + margin;
+        auto const value = [&](Option c) { return breakAt(c, rank); };
+        if constexpr (IN_SPACE<P>)
+            if (!STEERING_WATER_WRONG(WaterHoldLand))
+            {
+                float rival = std::numeric_limits<float>::max();
+                for (std::size_t j = 0; j < rivalCount; ++j)
+                    rival = std::min(rival, value(rivals[j]));
+                for (std::size_t j = 0; j < heldCount; ++j)
+                    rival = std::min(rival, value(held[j]));
+                rivalCount = Keep(rivals, rivalCount, value, rival);
+                if (best > KEPT_YARDS)
+                    limit = rival + margin;
+            }
         std::size_t kept = 0;
         for (std::size_t j = 0; j < heldCount; ++j)
-            if (breakAt(held[j], rank) <= best + margin)
+            if (breakAt(held[j], rank) <= limit)
                 held[kept++] = held[j];
         heldCount = kept;
-        count = Keep(set, count, [&](Option c) { return breakAt(c, rank); });
+        count = Keep(set, count, value);
     }
     return heldCount > 0;
 }
@@ -1763,7 +1844,8 @@ template <typename P>
 bool TurnsFar(std::size_t from, std::size_t to)
 {
     if constexpr (IN_SPACE<P>)
-        return Dot(DirectionIn<P>(from), DirectionIn<P>(to)) < COMMIT_FREE_COS;
+        return Dot(DirectionIn<P>(from), DirectionIn<P>(to)) <
+               (STEERING_WATER_WRONG(WaterCommitLand) ? 0.8660254f : COMMIT_FREE_COS);
     else
         return StepsApart(DirectionOf(from), DirectionOf(to)) > COMMIT_FREE_STEPS;
 }
@@ -1973,12 +2055,13 @@ struct MutantWorld
 inline MutantWorld mutantLastWorld;
 
 // The wrong report: an entry's depth in the previous step's world
-inline float DepthInLastWorld(Entry const& entry, float depth)
+template <typename P>
+float DepthInLastWorld(Entry const& entry, float depth)
 {
     MutantWorld const& last = mutantLastWorld;
     if (!last.has)
         return depth;
-    Point at{entry.x, entry.y};
+    P at = PlaceAt<P>(entry.x, entry.y, entry.z);
     if (entry.anchor != Anchor::Point)
     {
         std::size_t u = 0;
@@ -1986,9 +2069,9 @@ inline float DepthInLastWorld(Entry const& entry, float depth)
             ++u;
         if (u == last.unitCount)
             return depth;
-        at = {last.units[u].x, last.units[u].y};
+        at = PlaceAt<P>(last.units[u].x, last.units[u].y, last.units[u].z);
     }
-    return Depth(entry, Length(Sub(at, Point{last.bot.x, last.bot.y})));
+    return DepthAt(entry, InSpan(entry, Sub(at, PlaceAt<P>(last.bot.x, last.bot.y, last.bot.z))));
 }
 #endif
 
@@ -2506,7 +2589,7 @@ OutputAt<P> DecideIn(Input const& in, GroundTest&& ground, [[maybe_unused]] ArcT
     // Nothing cut them, so they are not in Output::refused
     if constexpr (IN_SPACE<P>)
         for (std::size_t c = 0; c < p.candidates && p.ceiling - p.bot.z < SURFACE_ROOM_YARDS; ++c)
-            refused[c] = refused[c] || DirectionIn<P>(c).z > 0.0f;
+            refused[c] = refused[c] || (DirectionIn<P>(c).z > 0.0f && !STEERING_WATER_WRONG(WaterHoldsUp));
     std::size_t pick = STANDING;
     bool pushed = false;
     bool noGround = false;
@@ -2686,7 +2769,8 @@ OutputAt<P> DecideIn(Input const& in, GroundTest&& ground, [[maybe_unused]] ArcT
     {
         P const to = LineTo(p, p.entries[close]);
         float const angle = std::fmod(std::atan2(to.y, to.x) + TWO_PI, TWO_PI);
-        bool const last = Length(to) < p.yards;
+        // With a way under the move the stretch is as long as the line to the way's point, but for float noise
+        bool const last = Length(to) < p.yards + (IN_SPACE<P> ? KEPT_YARDS : 0.0f);
         float const yards = last ? Length(to) : p.yards;
         GroundAnswer answer;
         if constexpr (IN_SPACE<P>)
@@ -2734,6 +2818,11 @@ OutputAt<P> DecideIn(Input const& in, GroundTest&& ground, [[maybe_unused]] ArcT
         d.endX = answers[pick].endX;
         d.endY = answers[pick].endY;
         d.endZ = answers[pick].endZ;
+#ifdef STEERING_RULES_MUTANTS
+        if constexpr (IN_SPACE<P>)
+            if (mutant == Mutant::WaterUnclamped)
+                d.endZ = place.z + p.yards * DirectionIn<P>(pick).z;
+#endif
     }
 
     // A jump in the answer's place (§6, point 7). A way's jumps are its links, and a heading that is kept goes on
@@ -2802,8 +2891,11 @@ OutputAt<P> DecideIn(Input const& in, GroundTest&& ground, [[maybe_unused]] ArcT
         AnchorTrack(p, e, bot.data(), anchor.data());
         float depth = DepthAt(entry, InSpan(entry, Sub(anchor[0], bot[0])));
 #ifdef STEERING_RULES_MUTANTS
-        if (mutant == Mutant::LastWorld && !IN_SPACE<P>)
-            depth = DepthInLastWorld(entry, depth);
+        if (mutant == Mutant::LastWorld)
+            depth = DepthInLastWorld<P>(entry, depth);
+        if constexpr (IN_SPACE<P>)
+            if (mutant == Mutant::WaterReportFlat)
+                depth = Depth(entry, Length(Level(Sub(anchor[0], bot[0]))));
 #endif
         depthNow[e] = depth;
         // A fresh creature the decided step enters (AS27b): the order's stretch is the track's first interval
