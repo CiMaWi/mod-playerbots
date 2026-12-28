@@ -722,6 +722,17 @@ bool FitsDirect(Player* bot, TrainerSpell const& spell)
     return FitsTrainerSpell(spell, [bot](uint32 spellId) { return bot->IsSpellFitByClassAndRace(spellId); });
 }
 
+// What a trainer counts as known: the spell or a higher rank of it, in the active spec
+auto HasRankOf(Player* bot)
+{
+    return [bot](uint32 spellId)
+    {
+        return HasSpellOrHigherRank(
+            spellId, [bot](uint32 id) { return bot->HasSpell(id); },
+            [](uint32 id) { return sSpellMgr->GetNextSpellInChain(id); });
+    };
+}
+
 // The known bits (the trainer's Known state: the spell, or every spell it teaches) and the can-learn bits
 // (FitsTrainerSpell, precomputed per class and race in the index; a bot whose race differs from its original race asks
 // the core): the class lists are the union over both factions' trainers
@@ -732,7 +743,7 @@ void FillKnown(Player* bot, TrainerList const* list, std::vector<std::uint64_t>&
         return;
     known = SpellBits(list->spells.size());
     canLearn = SpellBits(list->spells.size());
-    auto const hasSpell = [bot](uint32 spellId) { return bot->HasSpell(spellId); };
+    auto const hasSpell = HasRankOf(bot);
     uint8 const cls = bot->getClass();
     uint8 const race = bot->getRace();
     bool const precomputed = race == bot->getRace(true);
@@ -764,13 +775,14 @@ std::size_t OffListDifferences(Player* bot, TrainerList const* list, TrainerList
     std::size_t differ = 0;
     if (!list)
         return differ;
+    auto const hasSpell = HasRankOf(bot);
     for (std::size_t position = 0; position < list->spells.size(); ++position)
     {
         bool known = true;
         for (uint32 const ability : list->spells[position].Required())
             if (ability && list->Find(ability) == TrainerList::NOT_FOUND &&
                 list->Teacher(ability) == TrainerList::NOT_FOUND &&
-                (!riding || riding->Find(ability) == TrainerList::NOT_FOUND) && !bot->HasSpell(ability))
+                (!riding || riding->Find(ability) == TrainerList::NOT_FOUND) && !hasSpell(ability))
                 known = false;
         if (known != HasSpellBit(met, position))
             ++differ;
@@ -1033,8 +1045,7 @@ void FillUpkeep(Player* bot, Snapshot& snapshot)
         FillKnown(bot, riding, snapshot.knownRidingSpells, snapshot.canLearnRidingSpells);
         FillMounts(bot, snapshot);
         if (classList)
-            snapshot.offListMetClassSpells =
-                OffListMet(*classList, riding, [bot](uint32 spellId) { return bot->HasSpell(spellId); });
+            snapshot.offListMetClassSpells = OffListMet(*classList, riding, HasRankOf(bot));
     }
     // Its own PerfMonitor row (map-thread microseconds; `planner needs` calls add world-thread samples)
     auto const us =
