@@ -26,7 +26,8 @@
 //   the request holds the mesh's word of that walk (DirectChoice, pathing PA.26 item 2) it is walked only where the
 //   mesh found it within its bound, priced by its walked yards; a request without it (an estimate) prices it straight
 // - walk: run part / run speed + swum part / swim speed, times the legacy annoyance of mobs (+10% per level they are
-//   more than 10 above the bot) and of the other faction's guards and NPCs (+30% per level); never removed
+//   more than 10 above the bot) and of the other faction's guards and NPCs (+30% per level); never removed. Only a
+//   flooded way's links (TravelGraphLink::dive) are refused, to a bot whose full breath does not cover them
 // - portal (area trigger): its stored 3 s
 // - flight: path length / flight speed + 5 s boarding + the fare weighed by the purse (FareSeconds). Only when the
 //   bot's team has a flight master at both ends, the fare is affordable and the destination node is known. The origin
@@ -118,6 +119,7 @@ constexpr float NODE_REACH_YARDS = 10.0f;      // an end this close to a node is
 constexpr std::size_t STUCK_QUEUE_MAX = 4096;  // reports waiting for the world thread; more are dropped
 constexpr std::uint32_t NO_LINK = std::numeric_limits<std::uint32_t>::max();
 constexpr float UNREACHED = std::numeric_limits<float>::infinity();
+constexpr float ANY_DIVE = std::numeric_limits<float>::infinity();  // Snapshot::diveYards of one that needs no breath
 // Logic cost LG18: a node's seconds that a search ended before settling (NodeCosts::wanted); no price, and not
 // UNREACHED either: a read of one is a logic error (Searched)
 constexpr float NOT_SEARCHED = -1.0f;
@@ -225,6 +227,8 @@ struct Snapshot
     std::vector<Teleport> teleports;    // the class teleports the bot knows (CLASS_TELEPORTS): an edge each
     float runSpeed{7.0f};               // yd/s, the mount's speed folded in when mounted
     float swimSpeed{4.72f};
+    // The yards the bot may swim under water in one full breath (BotMotion::DiveYardsOf): it fills up before a dive
+    float diveYards{ANY_DIVE};
     bool mounted{false};
     std::uint32_t thrift{50};    // 0-100: how much a coin weighs against time
     bool allowTransport{false};  // ships, zeppelins and elevators (WT19)
@@ -247,10 +251,11 @@ struct Snapshot
     }
 
     // A ghost's trip (pathing-instances PI8): walks, lifts and area triggers only. A dead bot uses no object, casts no
-    // spell and takes no taxi or mount, and a ship's schedule is not worth its wait
+    // spell and takes no taxi or mount, and a ship's schedule is not worth its wait. It needs no breath
     void AsGhost()
     {
         ghost = true;
+        diveYards = ANY_DIVE;
         allowTransport = true;
         hasHearthstone = false;
         teleports.clear();
@@ -703,6 +708,8 @@ inline float LinkSeconds(TravelGraph const& graph, TravelGraphLink const& link, 
     switch (link.type)
     {
         case TravelLinkType::Walk:
+            if (link.dive > bot.diveYards)
+                return -1.0f;
             // Nothing attacks a ghost: deadly ground costs it nothing (pathing-instances PI9)
             if (bot.ghost)
                 return WalkSeconds(link, runSpeed, swimSpeed);

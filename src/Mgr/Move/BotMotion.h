@@ -134,6 +134,10 @@ bool HasBreathMeans(Player& bot);
 // The bot takes it now, its own spell before the item; reason breath_long or breath_last. False: nothing was taken
 bool TakeBreath(PlayerbotAI& botAI, Player& bot, char const* reason);
 
+// The yards the bot may swim to an end under water in one full breath (Breath::DiveYards); none: no limit, it needs no
+// breath or has the means to breathe. The path search and the route search (TravelRoute::Snapshot) share it
+std::optional<float> DiveYardsOf(Player const& bot);
+
 // Before an order along the way: a long time without air is met with the bot's breathing. False: the bot has to take
 // its spell or item first and could not now, so the order waits
 bool BreathBeforeDive(PlayerbotAI& botAI, Player& bot, PathGenerator const& way);
