@@ -1963,16 +1963,16 @@ void FillReached(Swum const& swum, SteeringRules::OutputAt<SteeringRules::Point3
     {
         if (!out.closed.Has(k))
             continue;
+        store.reached[k] = 0.0f;
+        if (p.ceiling - p.bot.z < SteeringRules::SURFACE_ROOM_YARDS &&
+            SteeringRules::DirectionIn<SteeringRules::Point3>(k).z > 0.0f)
+            continue;
         SteeringRules::Point3 const step = SteeringRules::StepAlong(p, k, p.yards);
         float open = 0.0f;
         for (float share = 0.5f; share > 0.1f; share *= 0.5f)
-            if (SteeringRules::Passes(
-                    WaterAt(swum, from, SteeringRules::Add(from, SteeringRules::Scale(step, open + share))), 0.0f))
+            if (WaterAt(swum, from, SteeringRules::Add(from, SteeringRules::Scale(step, open + share))).reached > 0.0f)
                 open += share;
-        bool const rises = SteeringRules::DirectionIn<SteeringRules::Point3>(k).z > 0.0f;
-        store.reached[k] = rises && p.ceiling - p.bot.z < SteeringRules::SURFACE_ROOM_YARDS
-                               ? 0.0f
-                               : open * SteeringRules::Length(step);
+        store.reached[k] = open * SteeringRules::Length(step);
     }
 }
 
@@ -5919,9 +5919,8 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
     {
         Swum const swum = SwumOf(bot);
         lines.push_back(Acore::StringFormat(
-            "[AW] {} steer water: rule {} height {:.1f} room {:.1f} order's end {:.1f} steps {} changes {}; {} left "
-            "the "
-            "boxes {} raw moves {}",
+            "[AW] {} steer water: rule {} height {:.1f} room {:.1f} order's end {:.1f} steps {} changes {}; "
+            "{} left the boxes {} raw moves {}",
             name, store->memory.water ? "water" : "land", bot->GetPositionZ(),
             swum.water ? swum.ceiling - bot->GetPositionZ() : 0.0f, decision.endZ, store->waterSteps,
             store->waterChanges, store->waterLeft || store->waterRaw ? "error," : "ok,", store->waterLeft,
