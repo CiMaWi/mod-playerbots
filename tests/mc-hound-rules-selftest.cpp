@@ -128,8 +128,8 @@ float Fight(int count, Raid const& raid)
     return seconds;
 }
 
-// Up to two packs at once are the rule's claim, three are only shown. Spread over all that stand, without the band, 43 of
-// these 135 raids brought two packs down within a minute
+// Up to two packs at once are the rule's claim, three are only shown. Spread over all that stand, without the band,
+// 43 of these 135 raids brought two packs down within a minute
 void Simulation()
 {
     for (int count : {5, 10, 15})
