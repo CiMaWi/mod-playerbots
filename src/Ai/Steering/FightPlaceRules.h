@@ -555,7 +555,7 @@ inline bool CastEnded(bool sawCast, bool castsNow)
 // `worstRank`: the highest broken row at that decision (SteeringRules::Memory)
 inline bool StepsBetweenCasts(SteeringRules::Move move, bool broken, std::uint8_t worstRank)
 {
-    return move == SteeringRules::Move::Go && broken &&
+    return SteeringRules::Moves(move) && broken &&
            (worstRank == Steering::RankValue(Rank::DefaultKeepOut) ||
             worstRank == Steering::RankValue(Rank::FightShift) || worstRank == Steering::RankValue(Rank::FightBack) ||
             worstRank == Steering::RankValue(Rank::StandHide) || worstRank == Steering::RankValue(Rank::StandNear));
@@ -572,7 +572,7 @@ inline bool StepGoesFirst(CastWait& wait, SteeringRules::Move move, bool broken,
     if (mutant == Mutant::RefusalAlwaysHolds)
         return false;
     if (mutant == Mutant::StepFirstAnyRow)
-        first = move == SteeringRules::Move::Go && broken;
+        first = SteeringRules::Moves(move) && broken;
     if (mutant == Mutant::StepEndRestarts && !first)
         wait = CastWait{};
 #endif

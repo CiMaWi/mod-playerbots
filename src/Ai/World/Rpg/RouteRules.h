@@ -273,11 +273,12 @@ struct Snapshot
 };
 
 // An end's nodes as the mesh tells them (pathing PA115b; PA.23 item 4: a route's end node is picked by walked
-// distance): of the end's scanned nodes (EndCandidates) those one corner search, run outward from the end over the
-// bots' floor, reaches first, the nearest first, each with the yards walked on the map. Filled on the bot's map thread
-// before the request is submitted (NewRpgRoute.cpp, EndsByWalk); plain data, read by the search on any thread. Not
-// known: the mesh said nothing of this end (no mesh tables, an end off the floor, another map's instance) and the
-// search scans by straight distance (NodeEnds::Pick). Known and empty: no scanned node can be walked to
+// distance): of the end's scanned nodes (EndCandidates) those one corner search over the bots' floor reaches first
+// (outward from the start; at the goal those that lead to it), the nearest first, each with the yards walked on the
+// map. Filled on the bot's map thread before the request is submitted (NewRpgRouteRequest.cpp, EndsByWalk); plain
+// data, read by the search on any thread. Not known: the mesh said nothing of this end (no mesh tables, an end off the
+// floor, another map's instance) and the search scans by straight distance (NodeEnds::Pick). Known and empty: no
+// scanned node can be walked to
 struct EndNode
 {
     std::uint32_t node{0};  // the graph's index
@@ -291,10 +292,10 @@ struct EndChoice
 };
 
 // The direct walk's word from the mesh (pathing PA.26 item 2; the user, 2026-12-07): known where one corner search from
-// the start, bounded at GoTo::ApproachBound of the straight line, was asked on the bot's map thread (NewRpgRoute.cpp,
-// DirectWalkOf); yards: its walked yards where it reached the goal, none: no direct walk, the graph decides (a lift, a
-// cliff's way round, priced straight, would look as short as the line). Not known (a planner's or a tool's estimate):
-// the straight line prices it
+// the start, bounded at GoTo::ApproachBound of the straight line, was asked on the bot's map thread
+// (NewRpgRouteRequest.cpp, DirectWalkOf); yards: its walked yards where it reached the goal, none: no direct walk, the
+// graph decides (a lift, a cliff's way round, priced straight, would look as short as the line). Not known (a planner's
+// or a tool's estimate): the straight line prices it
 struct DirectChoice
 {
     bool known{false};
@@ -502,8 +503,9 @@ struct Params
 };
 
 // What a search had to work with (pathing PA56; PA30's section 4), filled by every search at its ends and read where
-// the answer is no route (its `route none` decision row and debug line, NewRpgRoute.cpp): which side decided it, the
-// start's, the goal's (no node left at an end) or the bot's record of failed attempts (refusals the search read)
+// the answer is no route (its `route none` decision row and debug line, NewRpgRouteRequest.cpp): which side decided
+// it, the start's, the goal's (no node left at an end) or the bot's record of failed attempts (refusals the search
+// read)
 struct SearchCounts
 {
     std::uint32_t startNodes{0};    // the start's nodes left (the JOIN_SCAN nearest less avoided ones, NodeEnds::Pick)
@@ -1812,8 +1814,8 @@ inline Result SearchWithoutRoundabout(TravelGraph const& graph, Request const& r
 //   below, never above. A node this search does not reach may still be a trip's goal by that retry
 // - the start's nodes are the request's start choice where it holds one (Request::startEnd), else the straight scan
 //   (NodeEnds::Pick). The planner's search (PlannerRouteCost.h, NodeSearch) asks without one, while the bot's trip
-//   picks its start nodes by walked yards (NewRpgRoute.cpp, EndsByWalk): there a node's seconds may lie above or below
-//   the trip's (pathing register G507)
+//   picks its start nodes by walked yards (NewRpgRouteRequest.cpp, EndsByWalk): there a node's seconds may lie above
+//   or below the trip's (pathing register G507)
 // A bot that may fly is priced over the ground and the graph's air links, the fly edges left out: never below its
 // trip, but from a start the retry served, where the trip's first try flies off the start's node and is kept though
 // the walk to a node beside it would be cheaper. Pure, as Search is

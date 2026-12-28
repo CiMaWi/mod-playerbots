@@ -344,6 +344,29 @@ int main()
     Check(Apart({MAP_A, 0.0f, 0.0f, 0.0f, true}, {MAP_B, 0.0f, 0.0f, 0.0f, true}) == ELSEWHERE_YARDS,
           "spots on two maps lie beyond every bound");
 
+    // The jump after the master (jump-movement JM14)
+    JumpView jump;
+    jump.straight = 10.0f;
+    Check(AsksJump(jump), "a master that stands near is jumped after");
+    for (bool JumpView::* why : {&JumpView::elsewhere, &JumpView::flight, &JumpView::riding, &JumpView::aboard,
+                                 &JumpView::airborne, &JumpView::masterOff})
+    {
+        JumpView no = jump;
+        no.*why = true;
+        Check(!AsksJump(no), "no jump while the master or the bot does not stand on a floor of the map");
+    }
+    jump.straight = JUMP_YARDS + 1.0f;
+    Check(!AsksJump(jump), "beyond the near move's reach no jump is asked");
+    Memo memo;
+    Spot const from{MAP_A, 0.0f, 0.0f, 20.0f, true};
+    Spot const to{MAP_A, 8.0f, 0.0f, 0.0f, true};
+    Check(!JumpTried(memo, from, to), "the first ask from a spot");
+    memo.jumpFrom = from;
+    memo.jumpTo = to;
+    Check(JumpTried(memo, from, to), "no second try from the same spot");
+    Check(!JumpTried(memo, {MAP_A, 5.0f, 0.0f, 20.0f, true}, to), "the bot moved: asked again");
+    Check(!JumpTried(memo, from, {MAP_A, 8.0f, 0.0f, 10.0f, true}), "the master moved in height: asked again");
+
     std::printf("follow-far: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

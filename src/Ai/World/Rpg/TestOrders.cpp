@@ -438,8 +438,10 @@ bool UpdateCornerWalk(Player* bot)
         EndCornerWalk(bot, walk, "corner:arrived", "arrived");
         return false;
     }
-    if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != POINT_MOTION_TYPE ||
-        GetMSTimeDiffToNow(walk.orderedMs) > CORNER_WALK_TTL_MS)
+    // On an arc over a connection of its way the order waits below the jump
+    MotionMaster* const motion = bot->GetMotionMaster();
+    bool const goesOn = motion->IsArcInFlight() || motion->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE;
+    if (!goesOn || GetMSTimeDiffToNow(walk.orderedMs) > CORNER_WALK_TTL_MS)
     {
         EndCornerWalk(bot, walk, "corner:stopped", "stopped");
         return false;

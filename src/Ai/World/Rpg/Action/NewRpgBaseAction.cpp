@@ -26,7 +26,9 @@
 #include "GroundRules.h"
 #include "IVMapMgr.h"
 #include "MapCollisionData.h"
+#include "MotionMaster.h"
 #include "MoveSpline.h"
+#include "NearMoveProbe.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
 #include "NewRpgOutdoorPvP.h"
@@ -57,6 +59,7 @@
 #include "Spell.h"
 #include "StartingHistoryRules.h"
 #include "StatsWeightCalculator.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "TravelGraph.h"
@@ -223,10 +226,56 @@ static std::optional<WorldTravel::FloorPlace> JoinedFloorNear(Player* bot, float
     return joined ? std::optional<WorldTravel::FloorPlace>(floors[*joined]) : std::nullopt;
 }
 
+std::optional<float> NewRpgBaseAction::JumpsOffTo(float x, float y, float z)
+{
+    BotTravel& travel = botAI->GetTravel();
+    WorldTravel::SightPoint const here{bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    bool const tried = WorldTravel::JumpTriedFrom(travel.LastRescueJump(), here);
+    travel.LastRescueJump() = {};
+    // While the steering layer walks the bot, it is its only mover
+    if (tried || Steering::Walks(botAI))
+        return std::nullopt;
+
+    Acore::NearMove::Answer const answer = Acore::NearMove::Ask(*bot, {x, y, z}, 0.0f, Acore::NearMove::PRICE_CALM);
+    if (answer.kind != Acore::NearMove::Kind::Jump)
+        return std::nullopt;
+
+    if (!bot->IsStandState())
+        bot->SetStandState(UNIT_STAND_STATE_STAND);
+    if (!bot->GetMotionMaster()->MoveNear(0, answer))
+        return std::nullopt;
+
+    travel.LastRescueJump() = {here, bot->GetMotionMaster()->GetOrderNumber(MOTION_SLOT_ACTIVE)};
+    Acore::JumpArc::Point const& landing = answer.arc.arc.landing;
+    BotMotionRules::Order order =
+        BotMotionRules::NearMoveOrder(BotMotionRules::Owner::Action, {landing.x, landing.y, landing.z});
+    order.kind = WalkKind();
+    BotMotion::NoteLaunch(botAI, *bot, order, getName());
+    return bot->GetExactDist(landing.x, landing.y, landing.z);
+}
+
 WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly, TravelLegs::RescueMove* move)
 {
     auto const* travel = botAI->GetTravel().Trip();
     uint32 const tripId = travel ? travel->tripId : 0;
+    float x = bot->GetPositionX();
+    float y = bot->GetPositionY();
+    float z = bot->GetPositionZ();
+    WorldTravel::SightPoint const spot{bot->GetMapId(), x, y, z};
+    bool joined = false;
+    bool polyFound = false;
+    if (std::optional<WorldTravel::FloorPlace> const floor = JoinedFloorNear(bot, x, y, z))
+    {
+        polyFound = joined = true;
+        x = floor->x;
+        y = floor->y;
+        z = floor->z;
+    }
+    else if (!snapOnly)
+        polyFound = NavMeshSnap::Nearest(bot->GetMap(), x, y, z, WorldTravel::OFF_MESH_SNAP_YARDS,
+                                         WorldTravel::OFF_MESH_SNAP_YARDS) == NavMeshSnap::Result::Found;
+    // As a player leaves such a place, seen or not
+    std::optional<float> const jump = polyFound ? JumpsOffTo(x, y, z) : std::nullopt;
     // The hearthstone when it is ready: the stone's own spell, no bot teleport and no sight check
     char const* refusal = nullptr;
     float castResult = 0.0f;
@@ -235,36 +284,20 @@ WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly, Tra
     bool const follower = botAI->GetTravel().TripHolder() == RpgStatus::FOLLOW_HOLDER ||
                           (botAI->GetMaster() && botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT)) ||
                           BotKind::StandsWithPerson(botAI);
-    bool const hearthReady = !snapOnly && !follower && bot->IsAlive() &&
+    bool const hearthReady = !jump && !snapOnly && !follower && bot->IsAlive() &&
                              TestConstraints::HearthAllowed(botAI->testConstraints) &&
                              bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) &&
                              !bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_CAST_SPELL) && !bot->IsInCombat() &&
                              !bot->IsNonMeleeSpellCast(false);
     bool const hearthCast = hearthReady && CastHearth(refusal, castResult);
-    float x = bot->GetPositionX();
-    float y = bot->GetPositionY();
-    float z = bot->GetPositionZ();
-    WorldTravel::SightPoint const spot{bot->GetMapId(), x, y, z};
-    bool polyFound = false;
-    bool joined = false;
-    bool seen = false;
-    if (!hearthCast)
-    {
-        if (std::optional<WorldTravel::FloorPlace> const floor = JoinedFloorNear(bot, x, y, z))
-        {
-            polyFound = joined = true;
-            x = floor->x;
-            y = floor->y;
-            z = floor->z;
-        }
-        else if (!snapOnly)
-            polyFound = NavMeshSnap::Nearest(bot->GetMap(), x, y, z, WorldTravel::OFF_MESH_SNAP_YARDS,
-                                             WorldTravel::OFF_MESH_SNAP_YARDS) == NavMeshSnap::Result::Found;
-        seen = polyFound && sRandomPlayerbotMgr.IsTeleportSeen(bot, WorldPosition(bot->GetMapId(), x, y, z));
-    }
-    WorldTravel::OffMeshRecovery const recovery = WorldTravel::OffMeshNext(hearthCast, polyFound, seen);
+    bool const seen = !jump && !hearthCast && polyFound &&
+                      sRandomPlayerbotMgr.IsTeleportSeen(bot, WorldPosition(bot->GetMapId(), x, y, z));
+    WorldTravel::OffMeshRecovery const recovery =
+        WorldTravel::OffMeshNext(jump.has_value(), hearthCast, polyFound, seen);
     char const* const word = WorldTravel::OffMeshRecoveryWord(recovery);
-    float const yards = recovery == WorldTravel::OffMeshRecovery::Snap ? bot->GetExactDist(x, y, z) : 0.0f;
+    float const yards = jump                                             ? *jump
+                        : recovery == WorldTravel::OffMeshRecovery::Snap ? bot->GetExactDist(x, y, z)
+                                                                         : 0.0f;
     LOG_DEBUG("playerbots", "[New RPG] {} off the mesh at ({}, {:.1f}, {:.1f}, {:.1f}): {} ({:.1f} yd{}{})",
               bot->GetName(), bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), word,
               yards, refusal ? ", hearth refused: " : "", refusal ? refusal : "");
@@ -279,6 +312,14 @@ WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly, Tra
         failure.spot = spot;
         failure.goal = spot;
         botAI->GetTravel().NoteFailure("off_mesh", failure, tripId);
+    }
+    if (recovery == WorldTravel::OffMeshRecovery::Jump)
+    {
+        if (joined)
+            botAI->GetTravel().ForgetStart(spot);
+        if (move)
+            *move = {true, joined};
+        return recovery;
     }
     if (recovery != WorldTravel::OffMeshRecovery::Snap)
         return recovery;

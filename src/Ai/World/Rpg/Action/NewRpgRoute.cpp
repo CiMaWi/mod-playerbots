@@ -899,6 +899,9 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         // while a taxi carries the bot (WT64b: the request's place falls behind it, its answer is refused as moved)
         if (bot->IsInFlight() || (data->failedMs && GetMSTimeDiffToNow(data->failedMs) < TravelLegs::REPLAN_DELAY_MS))
             return true;
+        // Nor on the way of a rescue's jump: the route starts where it lands (jump-movement JM12a)
+        if (botAI->GetTravel().RescueJumpRuns())
+            return true;
         // No route is asked from the air (pathing PA31): the bot gets to ground first
         if (GetToGround(Ground::Origin::Route, data->tripId))
             return true;

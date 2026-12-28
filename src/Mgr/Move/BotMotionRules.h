@@ -96,6 +96,8 @@ enum class Mutant : std::uint8_t
     FollowClockIsAbsolute,
     FollowFreesWaiters,
     FollowHoldsWholeWalk,
+    ArcIsAnother,
+    LayerJumpIsAnother,
     Count
 };
 
@@ -163,6 +165,7 @@ struct Order
     float distance = 0.0f;     // near enough to the place or the unit
     float angle = 0.0f;
     MovementPriority priority = MovementPriority::MOVEMENT_NORMAL;
+    bool walksFirst = false;   // of a Jump: a near move, which walks to its take-off
     std::uint32_t leadMs = 0;  // the next order of its priority may come this long before the walk's end
 };
 
@@ -197,6 +200,7 @@ struct Look
     std::uint32_t running = 0;     // MotionMaster::GetRunningOrderNumber
     std::uint32_t slot = 0;        // the number in the slot of the recorded order, 0 while that slot is empty
     std::uint32_t controlled = 0;  // the number in the controlled slot
+    bool arc = false;              // ... which is a jump's arc (MotionMaster::IsArcInFlight)
     std::uint32_t spline = 0;
     bool splineRuns = false;
     std::uint32_t leftMs = 0;  // ... for this long
@@ -247,6 +251,23 @@ constexpr bool IsLaunch(Word word) { return word != Word::Stop && word != Word::
 // Follow and Chase have no place of their own: the engine keeps them until somebody ends them
 constexpr bool HasPlace(Word word) { return word == Word::Move || word == Word::Jump; }
 
+// A jump from where the bot stands is an order of the controlled slot. All others are orders of the active slot; the
+// arc of a near move goes on top of its order
+constexpr bool InControlledSlot(Order const& order) { return order.word == Word::Jump && !order.walksFirst; }
+
+// The order of a near move, which ends at its landing
+inline Order NearMoveOrder(Owner owner, Place const& landing,
+                           MovementPriority priority = MovementPriority::MOVEMENT_NORMAL)
+{
+    Order order;
+    order.owner = owner;
+    order.word = Word::Jump;
+    order.place = landing;
+    order.priority = priority;
+    order.walksFirst = true;
+    return order;
+}
+
 // ---- The record against the engine ----
 
 // Whether the recorded order moves the bot now. The number is the identity: a running order launches new splines, and a
@@ -255,6 +276,9 @@ inline bool OwnRuns(MoveRecord const& record, Look const& look)
 {
     if (record.order && Wrong(Mutant::AddressIsIdentity))
         return look.running != 0;
+    // A walk, a follow or a near move jumps on its way: that arc runs above its order, with a number of its own
+    if (record.order && look.arc && !InControlledSlot(record.asked) && !Wrong(Mutant::ArcIsAnother))
+        return look.slot == record.order;
     if (record.order && !Wrong(Mutant::SplineIsIdentity))
         return look.running == record.order;
     return record.spline && look.splineRuns && look.spline == record.spline;
@@ -294,9 +318,9 @@ inline End EndOf(MoveRecord const& record, Look const& look)
 inline bool SameOrder(Order const& one, Order const& other)
 {
     auto const same = [](float a, float b) { return std::fabs(a - b) <= SAME_YARDS; };
-    return one.word == other.word && one.target == other.target && same(one.place.x, other.place.x) &&
-           same(one.place.y, other.place.y) && same(one.place.z, other.place.z) && same(one.distance, other.distance) &&
-           same(one.angle, other.angle);
+    return one.word == other.word && one.walksFirst == other.walksFirst && one.target == other.target &&
+           same(one.place.x, other.place.x) && same(one.place.y, other.place.y) && same(one.place.z, other.place.z) &&
+           same(one.distance, other.distance) && same(one.angle, other.angle);
 }
 
 // A stop ends the spline alone: the order keeps its slot until the core's next update, or longer for a follow. So an
@@ -587,9 +611,11 @@ inline bool PathMoves(FightLook const& kept, Moves const& now)
            now.record.launch == kept.pathLaunch && !Wrong(Mutant::PathIsAnother);
 }
 
+// The layer's jump is an order of the core; beside its bare splines any order is another's
 inline bool OtherMoves(FightLook const& kept, Moves const& now)
 {
-    return (now.generator || (now.spline && !LayerMoves(now))) && !PathMoves(kept, now);
+    bool const layerJumps = LayerMoves(now) && now.record.order && !Wrong(Mutant::LayerJumpIsAnother);
+    return ((now.generator && !layerJumps) || (now.spline && !LayerMoves(now))) && !PathMoves(kept, now);
 }
 
 // A pause runs from the latest move or stop

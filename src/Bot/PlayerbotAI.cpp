@@ -2051,6 +2051,15 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
             // this should resolve issues with MOVEMENTFLAG_ROOT being permanently set
             // when rooted during lost client control (charm + root effects)
             // @see https://github.com/azerothcore/azerothcore-wotlk/pull/23147
+
+            // The player whose client moves a unit is told of that unit's root: a possessed pet's is not the bot's
+            WorldPacket p(packet);
+            p.rpos(0);
+            ObjectGuid guid;
+            p >> guid.ReadAsPacked();
+            if (guid != bot->GetGUID())
+                return;
+
             bool forceRoot = (packet.GetOpcode() == SMSG_FORCE_MOVE_ROOT);
             if (forceRoot)
             {

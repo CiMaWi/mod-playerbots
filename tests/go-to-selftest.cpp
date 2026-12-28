@@ -34,6 +34,7 @@
 
 #include "FailedAttemptRules.h"
 #include "GoToRules.h"
+#include "PathStretches.h"
 #include "PursuitRules.h"
 #include "QuestUseExecRules.h"
 #include "StandRules.h"
@@ -1068,13 +1069,23 @@ void ApproachOrders(OrderFn order, Counts& c)
     // Pathing-2 PB46c: out of a lake whose shore is point 40 (160 yd off), the order is the shore, never a point in
     // the lake; a shore within the lookahead is passed as any point
     {
-        Path const far = TravelWalk::WayPoints(Line(51), 40);
+        using Acore::PathStretches::LakeEnd;
+        using Acore::PathStretches::StretchKind;
+        Path const far = TravelWalk::WayPoints(Line(51), LakeEnd({{0, 40, StretchKind::Lake}}));
         c.Check(far.size() == 12 && far[1].x == 160.0f && order(far, LOOK) == 1,
                 "PB46c: a shore beyond the lookahead is the order");
-        Path const near = TravelWalk::WayPoints(Line(51), 5);
+        Path const near = TravelWalk::WayPoints(Line(51), LakeEnd({{0, 5, StretchKind::Lake}}));
         c.Check(near.size() == 47 && near[1].x == 20.0f && near[order(near, LOOK)].x == 88.0f,
                 "PB46c: past a near shore the order is the furthest point within the lookahead");
-        c.Check(TravelWalk::WayPoints(Line(51), 0).size() == 51, "PB46c: a way without a shore keeps its points");
+        Path const line = Line(51);
+        auto const same = [&line](Path const& way)
+        {
+            return std::equal(way.begin(), way.end(), line.begin(), line.end(),
+                              [](auto const& a, auto const& b) { return a.x == b.x && a.y == b.y && a.z == b.z; });
+        };
+        c.Check(same(TravelWalk::WayPoints(line, LakeEnd({}))), "PB46c: a way without a stretch keeps its points");
+        c.Check(same(TravelWalk::WayPoints(line, LakeEnd({{0, 40, StretchKind::Connection}}))),
+                "JM8c: a stretch that is no lake leaves no point out");
     }
 
     // The judge's own rule on its path
