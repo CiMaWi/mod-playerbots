@@ -28,7 +28,7 @@
 // (EnchantRules::Takes: it fits, its level is the spell's, its present enchant is none or worth less), so a scroll is
 // worth nothing over an equal or better enchant. The price follows from the worth as gear's does (GearWorth::CeilingOf,
 // AH.19's share: never more than the worth in the bot's own value), and no other way of getting the scroll is counted
-// (a vendor sale is the same rule, BuyAction::BuyUpgradesByWorth; WPC.27's lower of the two is then the worth).
+// (a vendor sale is the same rule, VendorBuyRules.h; WPC.27's lower of the two is then the worth).
 // An enchant gives what no amount of time does (economy 2 ED2a, EC.19), so the worth is the larger of that time worth
 // and a share of what the bot may spend, scaled by the enchant's gain (ValueOf). A caller that leaves Bot::spendable
 // at 0 gets the time worth alone.

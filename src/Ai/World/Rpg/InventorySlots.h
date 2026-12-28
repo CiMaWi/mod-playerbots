@@ -78,8 +78,6 @@ inline Item* FindSpareBag(Player* bot, uint32 smallestBagSize)
     return nullptr;
 }
 
-inline bool CarriesSpareBag(Player* bot, uint32 smallestBagSize) { return FindSpareBag(bot, smallestBagSize); }
-
 // The server refuses to swap a bag in for the bag it lies in. Moves a spare bag held inside a bag to a free backpack
 // slot, from where it can be equipped; true when one moved
 inline bool MoveSpareBagToBackpack(Player* bot, uint32 smallestBagSize)

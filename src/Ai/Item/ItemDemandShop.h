@@ -13,7 +13,7 @@
 #include "ItemDemandRules.h"
 #include "UpkeepNeedRules.h"
 
-// Item use WI9b at the errand's vendor: how ShopAtVendor (NewRpgVendor.cpp) names one shopping line
+// Item use WI9b at the errand's vendor: how the buy list (NewRpgVendorBuy.cpp) names one shopping line
 namespace ItemUse
 {
 struct ShopLineView

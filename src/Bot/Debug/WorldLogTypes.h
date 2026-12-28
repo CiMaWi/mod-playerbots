@@ -65,7 +65,7 @@ enum class DecisionKind : uint8_t
     Target,           // awareness (AW14): the grind leaves a candidate by the target judgement (strong, many)
     Auction,          // auction (WA1a): post, hold, relist, buy, bid, skip (AuctionConfig.h); written from WA3b/WA4b
     Gear,             // gear (WG3): equip, an item the upgrade rule's pass newly wears (EquipAction.cpp); buy,
-                      // skip: a vendor upgrade bought or refused by its worth (BuyAction.cpp, WG5)
+                      // skip: a vendor upgrade bought or refused by its worth (VendorBuyRules.h, WG5)
     Way,              // awareness (AW37b): a trip's route judged by the known danger (refused, least_deadly)
     Leave,            // awareness (AW38b): a risen bot gives up its goal and leaves (leave; its ways and its end)
     Population,       // global progression (GP13): the level-1 stream's creations (create) and its waits; GP52: its

@@ -76,7 +76,7 @@ constexpr uint32_t EarnHalfLifeMax = 1000;
 
 constexpr uint32_t DayInSeconds = 86400;
 
-constexpr std::array<TravelRow, 18> TravelRows = {{
+constexpr std::array<TravelRow, 17> TravelRows = {{
     {"SightYards", &WorldTravelConfig::SightYards, 0, 2000},
     {"StuckAvoidSeconds", &WorldTravelConfig::StuckAvoidSeconds, 0, DayInSeconds},
     {"RouteThreads", &WorldTravelConfig::RouteThreads, 1, 8},
@@ -97,7 +97,6 @@ constexpr std::array<TravelRow, 18> TravelRows = {{
      &ParseBands<&WorldTravel::SlotBand::BagHorizonHours>},
     {"Bags.ThriftPercent", &WorldTravelConfig::BagThriftPercent, 0, 1000},
     {"Bags.BudgetPercent", &WorldTravelConfig::BagBudgetPercent, 0, 100},
-    {"Destroy.MarginPercent", &WorldTravelConfig::DestroyMarginPercent, 0, 1000},
     {"Errands.NextStopMinutes", &WorldTravelConfig::ErrandNextStopMinutes, 0, 24 * 60},
     {"Traits.AllowEdit", &WorldTravelConfig::TraitsAllowEdit, 0, 0, ConfigKind::Test},
     {"Planner.Threads", &WorldTravelConfig::PlannerThreads, 1, 16},

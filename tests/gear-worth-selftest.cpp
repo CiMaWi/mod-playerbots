@@ -559,26 +559,6 @@ void CheckHoursPerLevel()
     Check(GearWorth::HoursPerLevel(81) == 0.0f, "hours: none above the cap");
 }
 
-// Which vendor items the worth rule decides; a bot that does not keep its possessions buys as before
-void CheckRoute()
-{
-    using GearWorth::Route;
-    using GearWorth::RouteOf;
-
-    for (unsigned bits = 0; bits < 32; ++bits)
-    {
-        GearWorth::RouteInput const in{(bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0,
-                                       (bits & 16) != 0};
-        Route const expected = !in.keeper || !in.gear || !in.equipUsage ? Route::Old
-                               : in.upgrade && in.goldPrice             ? Route::ByWorth
-                                                                        : Route::Never;
-        Check(RouteOf(in) == expected, "route: " + std::to_string(bits));
-    }
-    Check(RouteOf({false, true, true, true, true}) == Route::Old, "route: not a keeper, an upgrade");
-    Check(RouteOf({false, true, true, false, true}) == Route::Old, "route: not a keeper, no upgrade");
-    Check(RouteOf({true, true, true, false, true}) == Route::Never, "route: a keeper never buys a non-upgrade");
-}
-
 // The group loot roll over generated items: the spec enters only through the scores, the bot's level and the band
 void CheckRoll()
 {
@@ -1777,7 +1757,6 @@ int main()
     CheckCases();
     CheckCeiling();
     CheckHoursPerLevel();
-    CheckRoute();
     CheckRoll();
     CheckTokenRoll();
     CheckChoice();

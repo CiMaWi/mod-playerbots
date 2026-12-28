@@ -5,14 +5,18 @@
  */
 
 // Standalone check of the item and slot worth rules (src/Ai/World/Rpg/ItemWorthRules.h): level bands, item worth and
-// the never-destroy classes, the lowest-worth victim and the margin rule, the rolling measurements, slot worth with
+// the never-destroy classes, the lowest-worth victim and what may replace it, the rolling measurements, slot worth with
 // its falling margin, bag worth and the bag purchase against price, reserve, thrift and budget, and the errand rule:
-// when bags are full enough to check, when a trip to a vendor is worth it, the measured trip minutes and the
-// destroy rule agreeing with the trip rule.
+// when bags are full enough to check, when a trip to a vendor is worth it, and the measured trip minutes.
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <limits>
+#include <numeric>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -256,32 +260,98 @@ void CheckDestroy()
     Check(WorldTravel::LowestWorthVictim({{5, false}, {0, WorldTravel::KeptFromRoom(questClass)}}) == 1,
           "destroy: an unowned quest item without a price goes first");
 
-    DestroyForSpaceInput world;
-    world.VictimWorth = 100;
-    world.MarginPercent = 50;
-    world.LootWorth = 150;
-    Check(!WorldTravel::ShouldDestroyFor(world), "world: loot at the margin is not enough");
-    world.LootWorth = 151;
-    Check(WorldTravel::ShouldDestroyFor(world), "world: loot above the margin wins");
-    world.TripWorthIt = true;
-    Check(!WorldTravel::ShouldDestroyFor(world), "world: no destroying when a trip is worth it");
+    DestroyForSpaceInput full;
+    full.VictimWorth = 100;
+    full.LootWorth = 101;
+    Check(WorldTravel::ShouldDestroyFor(full), "destroy: loot worth one copper more replaces the item");
+    full.LootWorth = 100;
+    Check(!WorldTravel::ShouldDestroyFor(full), "destroy: equal loot does not");
+    full.LootWorth = 99;
+    Check(!WorldTravel::ShouldDestroyFor(full), "destroy: worse loot does not");
+    full.LootWorth = WorldTravel::WORTH_PRICELESS;
+    Check(WorldTravel::ShouldDestroyFor(full), "a quest item beats any priced victim");
+    full.VictimWorth = WorldTravel::WORTH_PRICELESS;
+    Check(!WorldTravel::ShouldDestroyFor(full), "a priceless victim is never destroyed");
+    full.VictimWorth = 0;
+    full.LootWorth = 0;
+    Check(!WorldTravel::ShouldDestroyFor(full), "worthless loot destroys nothing");
+}
 
-    DestroyForSpaceInput dungeon;
-    dungeon.InInstance = true;
-    dungeon.TripWorthIt = true;
-    dungeon.MarginPercent = 50;
-    dungeon.VictimWorth = 100;
-    dungeon.LootWorth = 101;
-    Check(WorldTravel::ShouldDestroyFor(dungeon), "instance: any better loot wins, no margin");
-    dungeon.LootWorth = 100;
-    Check(!WorldTravel::ShouldDestroyFor(dungeon), "instance: equal loot does not");
-    dungeon.LootWorth = WorldTravel::WORTH_PRICELESS;
-    Check(WorldTravel::ShouldDestroyFor(dungeon), "a quest item beats any priced victim");
-    dungeon.VictimWorth = WorldTravel::WORTH_PRICELESS;
-    Check(!WorldTravel::ShouldDestroyFor(dungeon), "a priceless victim is never destroyed");
-    dungeon.VictimWorth = 0;
-    dungeon.LootWorth = 0;
-    Check(!WorldTravel::ShouldDestroyFor(dungeon), "worthless loot destroys nothing");
+// The bags after a corpse is weighed in the order: a free slot takes an item, then the cheapest thing carried gives way
+// to one worth more. What the corpse gave cannot give way itself: its stores are still queued
+std::vector<uint32_t> BagsAfter(std::vector<uint32_t> const& bags, std::size_t slots, std::vector<uint32_t> const& loot,
+                                std::vector<std::size_t> const& order)
+{
+    std::vector<SpaceCandidate> held;
+    for (uint32_t const worth : bags)
+        held.push_back({worth, false});
+    for (std::size_t const at : order)
+    {
+        if (held.size() < slots)
+        {
+            held.push_back({loot[at], true});
+            continue;
+        }
+        int32_t const victim = WorldTravel::LowestWorthVictim(held);
+        if (victim != WorldTravel::NO_VICTIM && WorldTravel::ShouldDestroyFor({loot[at], held[victim].Worth}))
+            held[victim] = {loot[at], true};
+    }
+    std::vector<uint32_t> after;
+    for (SpaceCandidate const& each : held)
+        after.push_back(each.Worth);
+    std::sort(after.begin(), after.end(), std::greater<>());
+    return after;
+}
+
+// CN.105: with room for only some of a corpse's items, the most valuable is taken first
+void CheckLootOrder()
+{
+    using WorldTravel::LootOrder;
+    using WorldTravel::WORTH_PRICELESS;
+    Check(LootOrder({}).empty(), "loot order: an empty corpse");
+    Check(LootOrder({5, 40, 5, 30}) == std::vector<std::size_t>{1, 3, 0, 2},
+          "loot order: the most valuable first, equal ones as they lie");
+    Check(LootOrder({5, WORTH_PRICELESS, 40}) == std::vector<std::size_t>{1, 2, 0},
+          "loot order: a priceless item before every priced one");
+
+    // Drawn corpses: beside things worth more, the free slots take the best of the corpse; bags full of cheap things
+    // end with the best of both
+    std::mt19937 rng(105);
+    bool best = true;
+    bool gone = true;
+    long corpseOrderWorse = 0;
+    for (int round = 0; round < 20000; ++round)
+    {
+        std::vector<uint32_t> loot(1 + rng() % 6);
+        for (uint32_t& worth : loot)
+            worth = rng() % 50;
+        std::vector<std::size_t> const order = LootOrder(loot);
+        std::vector<std::size_t> asItLies(loot.size());
+        std::iota(asItLies.begin(), asItLies.end(), std::size_t{0});
+
+        std::size_t const room = rng() % (loot.size() + 1);
+        std::vector<uint32_t> sorted = loot;
+        std::sort(sorted.begin(), sorted.end(), std::greater<>());
+        sorted.resize(room);
+        // Things worth more than any loot fill the other slots: nothing gives way
+        std::vector<uint32_t> const dear(3, 1000);
+        std::vector<uint32_t> wanted = dear;
+        wanted.insert(wanted.end(), sorted.begin(), sorted.end());
+        best = best && BagsAfter(dear, dear.size() + room, loot, order) == wanted;
+        corpseOrderWorse += BagsAfter(dear, dear.size() + room, loot, asItLies) != wanted;
+
+        std::vector<uint32_t> cheap(1 + rng() % 4);
+        for (uint32_t& worth : cheap)
+            worth = rng() % 50;
+        std::vector<uint32_t> all = cheap;
+        all.insert(all.end(), loot.begin(), loot.end());
+        std::sort(all.begin(), all.end(), std::greater<>());
+        all.resize(cheap.size());
+        gone = gone && BagsAfter(cheap, cheap.size(), loot, order) == all;
+    }
+    Check(best, "loot order: the free slots hold the most valuable items of the corpse");
+    Check(gone, "loot order: full bags end with the most valuable of what they held and the corpse");
+    Check(corpseOrderWorse > 1000, "loot order: control, the corpse's own order leaves better items");
 }
 
 void CheckMeasure()
@@ -444,7 +514,12 @@ void CheckBagPurchase()
 
 TripInput FullBotTrip(uint32_t sellableSlots, float walkMinutes)
 {
-    return WorldTravel::MakeTripInput(SlotMeasure{}, RULE_BAND, 0, sellableSlots, walkMinutes, NEXT_STOP_MINUTES);
+    TripInput in;
+    in.Rates = WorldTravel::CurrentRates(SlotMeasure{}, RULE_BAND);
+    in.SellableSlots = sellableSlots;
+    in.WalkMinutes = walkMinutes;
+    in.MinutesToNextStop = static_cast<float>(NEXT_STOP_MINUTES);
+    return in;
 }
 
 void CheckErrands()
@@ -488,36 +563,9 @@ void CheckErrands()
     WorldTravel::AddTripMinutes(trips, 4.0f);
     Check(trips.TripMinutes == 5.0f, "t is the average of the old value and the new trip");
     Check(WorldTravel::CurrentRates(trips, RULE_BAND).TripMinutes == 5.0f, "own t once measured");
-    TripInput quick = WorldTravel::MakeTripInput(trips, RULE_BAND, 0, 5, 5.0f, NEXT_STOP_MINUTES);
+    TripInput quick = FullBotTrip(5, 5.0f);
+    quick.Rates = WorldTravel::CurrentRates(trips, RULE_BAND);
     Check(WorldTravel::TripWorthIt(quick), "a bot with short trips makes one the band's t refused");
-
-    DestroyForSpaceInput destroy;
-    destroy.LootWorth = 200;
-    destroy.VictimWorth = 100;
-    destroy.MarginPercent = 50;
-    destroy.TripWorthIt = WorldTravel::TripWorthIt(FullBotTrip(10, 5.0f));
-    Check(!WorldTravel::ShouldDestroyFor(destroy), "TripWorthIt agrees: no destroy when the trip rule makes the trip");
-    destroy.TripWorthIt = WorldTravel::TripWorthIt(FullBotTrip(2, 5.0f));
-    Check(WorldTravel::ShouldDestroyFor(destroy), "TripWorthIt agrees: destroy when the trip rule makes none");
-    destroy.TripWorthIt = true;
-    destroy.InInstance = true;
-    Check(WorldTravel::ShouldDestroyFor(destroy), "in an instance the trip rule does not matter");
-
-    // While looting, the trip counts only when the errand can start now
-    TripInput const worthIt = FullBotTrip(10, 5.0f);
-    Check(WorldTravel::LootWaitsForTrip(true, 100, worthIt), "loot waits for a trip the bot may start now");
-    Check(!WorldTravel::LootWaitsForTrip(false, 100, worthIt),
-          "a questing bot (its status allows no errand) does not wait for a trip");
-    Check(!WorldTravel::LootWaitsForTrip(true, WorldTravel::ERRAND_PRESSURE_PERCENT - 1, worthIt),
-          "below the pressure loot does not wait");
-    Check(!WorldTravel::LootWaitsForTrip(true, 100, FullBotTrip(2, 5.0f)),
-          "loot does not wait for a trip not worth it");
-    DestroyForSpaceInput questDrop;
-    questDrop.LootWorth = WorldTravel::WORTH_PRICELESS;
-    questDrop.VictimWorth = 100;
-    questDrop.MarginPercent = 50;
-    questDrop.TripWorthIt = WorldTravel::LootWaitsForTrip(false, 100, worthIt);
-    Check(WorldTravel::ShouldDestroyFor(questDrop), "review 1: a questing bot destroys junk for a quest drop");
 }
 // Greys are no stock (upkeep WU31, CS.15): mod-junk-to-gold sells and destroys a looted grey at once, so it fills no
 // slot of the loot rate and no stack counts for a selling trip; a kept item is never destroyed for one
@@ -567,14 +615,12 @@ void CheckGreys()
     int32_t const victim = WorldTravel::LowestWorthVictim(withJunk);
     DestroyForSpaceInput world;
     world.LootWorth = greyWorth;
-    world.MarginPercent = 50;
     world.VictimWorth = victim == WorldTravel::NO_VICTIM ? 0 : withJunk[victim].Worth;
     Check(victim == 1 && WorldTravel::ShouldDestroyFor(world), "grey loot: only the lower-worth item is destroyed");
     world.VictimWorth = 5000;
     Check(!WorldTravel::ShouldDestroyFor(world), "grey loot: a worthier item is not destroyed for it");
     world.VictimWorth = WorldTravel::WORTH_PRICELESS;
-    world.InInstance = true;
-    Check(!WorldTravel::ShouldDestroyFor(world), "grey loot: a priceless item is not destroyed for it in an instance");
+    Check(!WorldTravel::ShouldDestroyFor(world), "grey loot: a priceless item is not destroyed for it");
 }
 // Professions WR12: a material the bot's skill path uses counts at its use worth, above junk; an enchanter disenchants
 // only when the materials are worth more than the item sells for; the outlet raises a sold item's worth for space
@@ -805,7 +851,7 @@ void CheckWhatStays()
     RoomFacts sold;
     sold.Usable = true;
     sold.VendorPrice = true;
-    auto const with = [&sold](bool RoomFacts::*fact)
+    auto const with = [&sold](bool RoomFacts::* fact)
     {
         RoomFacts facts = sold;
         facts.*fact = true;
@@ -837,6 +883,7 @@ int main()
     CheckEarnBounds();
     CheckItemWorth();
     CheckDestroy();
+    CheckLootOrder();
     CheckMeasure();
     CheckTravel();
     CheckSlotWorth();

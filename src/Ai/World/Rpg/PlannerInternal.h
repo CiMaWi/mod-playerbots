@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -204,7 +205,9 @@ bool ShutInHere(PlayerbotAI* botAI, Player* bot);
 uint64 XpNow(Player* bot);
 uint64 GainNow(Player* bot, Goals::GoalKind kind);
 GoalApply::Reach ReachOf(Player* bot, GoalApply::BotGoals const& goals, GoalApply::Active const& goal);
-void EndService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order, bool finished);
+// `tasks`: those of the trip that ended, none for a start refused
+void EndService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order, bool finished,
+                std::span<WorldTravel::ErrandTask const> tasks);
 bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 target,
                 char const* word = WorldLog::STATUS_REASON_OTHER);
 void LogFarMove(Player* bot, Goals::RoutePlan const* route, uint32 node);

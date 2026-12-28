@@ -3450,7 +3450,8 @@ void CheckSaleInputRule()
         Check(!SaleInputs::HasCrafts(run) && !SaleInputs::CastsOf(order), "sale order: nothing bought crafts nothing");
         // before the purchase the visit's listings leave the held inputs of the casts, none more
         SaleInputs::Run placed = run;
-        placed.placed = true;
+        placed.orders.front().inputs[0].bought = 5;
+        SaleInputs::TakeCrafts(placed);
         Check(
             SaleInputs::HeldUnits(run, 2) == 6 && !SaleInputs::HeldUnits(run, 1) && !SaleInputs::HeldUnits(run, 3) &&
                 !SaleInputs::HeldUnits(placed, 2),

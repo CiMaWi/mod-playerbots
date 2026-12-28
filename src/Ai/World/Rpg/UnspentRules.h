@@ -30,6 +30,8 @@ struct UnspentMail
     std::uint32_t freeSlots{0};  // free general bag slots when the visit ended
     std::uint32_t waiting{0};    // unread mails then
     std::uint32_t expected{0};   // copper of auction mail then (the seen worth leaves it out)
+
+    bool operator==(UnspentMail const&) const = default;
 };
 
 // An auction visit that decided every lot it could and left stock for the bot: lots held back in the bags (a floor, a
@@ -45,6 +47,8 @@ struct UnspentAuction
     bool wantedSettled{false};
     std::uint32_t wantedWorth{0};  // the buy list's lines at their typical prices (AuctionWantedWorth)
     std::uint64_t spendable{0};    // the gold the market could spend: more of it can buy what the visit could not
+
+    bool operator==(UnspentAuction const&) const = default;
 };
 
 // A bank visit that ran to its end and moved nothing (deposited and withdrew none): what it saw of the bot's room and
@@ -55,6 +59,8 @@ struct UnspentBank
     std::uint32_t freeSlots{0};  // free general bag slots when the visit ended
     std::uint32_t due{0};        // kept items due at the bot's level then (BankMail::DueAt)
     std::uint32_t deposit{0};    // slots the bank offer's deposit leg had then (carried stacks that fit the bank)
+
+    bool operator==(UnspentBank const&) const = default;
 };
 
 // Economy 2 ED12: a stock purchase the core refused with no free slot left: its kind (a bit per Planner::UpkeepStock)
@@ -64,6 +70,8 @@ struct RefusedStock
     std::uint16_t kind{0};
     std::uint32_t item{0};
     std::uint32_t units{0};
+
+    bool operator==(RefusedStock const&) const = default;
 };
 
 // The last refusal of each stock kind. No shop is offered for the kind until a slot frees or the lot fits a part stack
@@ -71,6 +79,8 @@ struct RefusedStock
 struct UnspentShop
 {
     std::vector<RefusedStock> refused;
+
+    bool operator==(UnspentShop const&) const = default;
 };
 
 struct UnspentRecord
@@ -79,6 +89,8 @@ struct UnspentRecord
     UnspentAuction auction;
     UnspentBank bank;
     UnspentShop shop;
+
+    bool operator==(UnspentRecord const&) const = default;
 };
 
 // What the bot is now, as one errand check reads it

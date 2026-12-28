@@ -1954,21 +1954,19 @@ Playerbots.Natural.Track.Enable = 0
 # HorizonHours. The bot equips looted or quest-reward bags that add slots and buys a vendor bag when its price is at
 # most its worth and at most BudgetPercent of the money left after a reserve (repairs, training, travel, ammo,
 # guild) scaled by ThriftPercent; it buys at most one bag per vendor visit and records an Inventory event bag_bought.
-# A full bot destroys its lowest-worth item for better loot: in an instance when the loot is worth more, in the
-# world when it is worth MarginPercent more (Inventory event destroyed_for_space). New persistent bots get no free
+# A full bot destroys its lowest-worth item for loot worth more (Inventory event destroyed_for_space), also when it
+# could sell soon: loot does not wait. New persistent bots get no free
 # bags. Defaults are estimates: the loot rate in slots per hour, minutes per trip, copper per minute and horizon
 # hours were chosen so that a bot buys the small vendor bags while levelling and the 2 g 10-slot bag only when it
-# is short of room. (Ranges: list values 0-1000000, ThriftPercent 0-1000, BudgetPercent 0-100, MarginPercent
-# 0-1000.)
+# is short of room. (Ranges: list values 0-1000000, ThriftPercent 0-1000, BudgetPercent 0-100.)
 
 # Inventory errands of persistent bots. A bot whose general bags are at least 80% full checks, at most every 5
 # minutes, whether a trip to the nearest friendly vendor on its map (at most a 10-minute walk) is worth it: the slots
 # that selling frees are worth (as above) for NextStopMinutes, the minutes until it would pass a vendor anyway, and
 # the trip costs its usual trip minutes (measured from its own errands, TripMinutes until then) plus the walk, at
 # EarnCopperPerMinute. A worthwhile trip walks there (no teleport), sells, buys (a bag by worth) and repairs (paid),
-# and records an Inventory event errand_run; a trip given up after 20 minutes records errand_abort. The same rule
-# tells a full bot looting in the world not to destroy items when a trip is worth it. (Range: 0-1440; 0 = no trip
-# just for selling.) Default: 30
+# and records an Inventory event errand_run; a trip given up after 20 minutes records errand_abort.
+# (Range: 0-1440; 0 = no trip just for selling.) Default: 30
 
 # Every bot has a personality (30 traits and one to three interests, rolled once per bot and stored in
 # playerbots_bot_traits); the GM command `.playerbots traits <bot>` shows it. AllowEdit lets the same command set or

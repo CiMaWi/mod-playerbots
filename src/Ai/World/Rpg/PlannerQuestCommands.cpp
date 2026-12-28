@@ -36,6 +36,7 @@
 #include "DBCStores.h"
 #include "DeathKnightStartRules.h"
 #include "DisableMgr.h"
+#include "ErrandTrip.h"
 #include "EventLog.h"
 #include "GameObjectData.h"
 #include "GoalInterface.h"
@@ -1179,6 +1180,24 @@ std::vector<uint32> KnownSpells(Player* bot)
 }
 }  // namespace ClassQuestCompletion
 
+namespace
+{
+// An errand goal's trip: each stop's place with its tasks (need and entry), or why it has none
+std::string TripText(WorldTravel::PlannedErrands const* trip)
+{
+    if (!trip || trip->NoTrip)
+        return trip ? trip->NoTrip : "none";
+    std::string text;
+    for (WorldTravel::PlannedStop const& stop : trip->Stops)
+    {
+        text += Acore::StringFormat("{}{:.0f} {:.0f}:", text.empty() ? "" : "; ", stop.Place.X, stop.Place.Y);
+        for (WorldTravel::ErrandTask const& task : stop.tasks)
+            text += Acore::StringFormat(" {} {}", WorldTravel::ErrandKindName(task.Kind), task.Entry);
+    }
+    return text;
+}
+}  // namespace
+
 bool HandleGoalsCommand(ChatHandler* handler, char const* args)
 {
     std::istringstream in(args ? args : "");
@@ -1275,8 +1294,12 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     if (!plan.ranked.ok)
         handler->PSendSysMessage("  no ranking: {}", plan.ranked.failure);
     for (Goals::Option const& option : plan.ranked.options)
+    {
         handler->PSendSysMessage("  {} {} {:.3f}/min over {:.1f} min: {}", player->GetName(), Goals::ChoiceWord(option),
                                  option.valuePerMinute, option.minutes, option.reason);
+        if (Goals::IsErrandTrip(option))
+            handler->PSendSysMessage("    {} trip: {}", player->GetName(), TripText(option.trip.get()));
+    }
     if (!withRoute)
         return true;
 

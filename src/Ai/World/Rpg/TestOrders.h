@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "Define.h"
+#include "GoalTypes.h"
 #include "TestConstraintTypes.h"
 #include "TravelCrossingTypes.h"
 #include "TravelMgr.h"
@@ -42,8 +43,10 @@ struct TravelOrder
     uint32 postedMs{0};
     TestConstraints::Set on{0};  // bits set, then those cleared (`off`), before the rest of the order
     TestConstraints::Set off{0};
-    uint32 aboard{0};   // `route aboard`: the transport entry to stand the bot on; 0 = none
-    uint32 quest{0};    // `route quest`: the quest of the bot's log to do alone; 0 = none
+    uint32 aboard{0};  // `route aboard`: the transport entry to stand the bot on; 0 = none
+    uint32 quest{0};   // `route quest`: the quest of the bot's log to do alone; 0 = none
+    // `route errand`: one errand trip, for that purpose; None: for what is due
+    std::optional<Planner::Goals::ErrandPurpose> errand;
     uint32 tactics{0};  // the row `tactics` (CF.335): the tactic set its `on` puts into the bot's mask
     std::shared_ptr<Tune::TuneSet const> tune;    // and the settings it gives the bot (Tune.h); null: none
     std::shared_ptr<Without::Set const> without;  // and what it leaves out (Without.h); null: nothing

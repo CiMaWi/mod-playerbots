@@ -1072,6 +1072,43 @@ inline void CheckBankSteps(Checker& checker)
     check(8, 8, {7, 0});
 }
 
+// An errand stop's creature visits (trip-bound): which kinds end with the errand, their words and refusals, and how the
+// watch ends one at a map change and at its deadline in and out of combat
+inline void CheckTripBound(Checker& checker)
+{
+    for (VisitKind kind :
+         {VisitKind::Mail, VisitKind::Bank, VisitKind::Craft, VisitKind::Auction, VisitKind::GuildBank})
+        checker.Check(!TripBound(kind), "a box visit goes on when the errand ends");
+    for (VisitKind kind :
+         {VisitKind::Vendor, VisitKind::Trainer, VisitKind::HandIn, VisitKind::Stable, VisitKind::GuildMaster})
+        checker.Check(TripBound(kind), "a creature visit is the trip's own");
+    checker.Check(std::string(VisitEndWord(VisitKind::HandIn, VisitEnd::NoSpot)) == "no_ender" &&
+                      std::string(VisitEndWord(VisitKind::Stable, VisitEnd::NoSpot)) == "no_stable_master" &&
+                      std::string(VisitEndWord(VisitKind::GuildMaster, VisitEnd::NoSpot)) == "no_guild_master",
+                  "the word of a missing ender, stable master and guild master");
+    checker.Check(
+        std::string(VisitStartRefusal(VisitKind::Bank, VisitKind::HandIn)) == "a hand-in visit runs" &&
+            std::string(VisitStartRefusal(VisitKind::Bank, VisitKind::Stable)) == "a stable visit runs" &&
+            std::string(VisitStartRefusal(VisitKind::Bank, VisitKind::GuildMaster)) == "a guild master visit runs",
+        "a start refused beside a hand-in, stable or guild master visit");
+    checker.Check(std::string(VisitEndWord(VisitKind::Vendor, VisitEnd::NoSpot)) == "no_vendor" &&
+                      std::string(VisitEndWord(VisitKind::Trainer, VisitEnd::NoSpot)) == "no_trainer",
+                  "the word of a missing vendor and trainer");
+    checker.Check(std::string(VisitStartRefusal(VisitKind::Bank, VisitKind::Vendor)) == "a vendor visit runs" &&
+                      std::string(VisitStartRefusal(VisitKind::Mail, VisitKind::Trainer)) == "a trainer visit runs",
+                  "a start refused beside a creature visit");
+    uint32_t const limit = ErrandVisitSeconds() * 1000;
+    VisitWatchIn in{true, false, true, limit - 1, limit};
+    checker.Check(!WatchVisit(in), "a creature visit within its limit goes on");
+    in.elapsedMs = limit;
+    checker.Check(WatchVisit(in) == VisitEnd::Timeout, "a creature visit's deadline out of combat");
+    in.inCombat = true;
+    checker.Check(WatchVisit(in) == VisitEnd::Combat, "a creature visit's deadline in a fight");
+    in.onSpotMap = false;
+    checker.Check(WatchVisit(in) == VisitEnd::MapChange, "a creature visit's map change");
+    checker.Check(IsInterruption(VisitEnd::Reset), "the errand's end cuts its visit");
+}
+
 }  // namespace VisitLifecycleDetail
 
 // Runs every scenario; returns the checks run and failed
@@ -1083,6 +1120,7 @@ inline VisitLifecycleDetail::Result RunVisitLifecycleSelftest(std::vector<std::s
     CheckWords(checker);
     CheckRenewal(checker);
     CheckBankSteps(checker);
+    CheckTripBound(checker);
     CheckEveryStateAndEvent(checker);
     CheckSearch(checker);
     CheckOneState(checker);
