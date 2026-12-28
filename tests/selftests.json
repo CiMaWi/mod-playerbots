@@ -2140,6 +2140,13 @@
             "success": "route-check-outdoor: \\d+ passed, 0 failed"
         },
         {
+            "file": "route-check-water-selftest.cpp",
+            "includes": [
+                "src/Mgr/Travel"
+            ],
+            "success": "route-check-water: \\d+ passed, 0 failed"
+        },
+        {
             "file": "route-check-targets-selftest.cpp",
             "includes": [
                 "src/Mgr/Travel"

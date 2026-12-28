@@ -47,6 +47,7 @@
 #include "RouteCheckStops.h"
 #include "RouteCheckTargets.h"
 #include "RouteCheckVessel.h"
+#include "RouteCheckWater.h"
 #include "RouteQuery.h"
 #include "ScriptMgr.h"
 #include "Tactics.h"
@@ -226,6 +227,7 @@ public:
             {"stops", RouteCheckStops::HandleStopsCommand, SEC_PLAYER, Console::Yes},
             {"targets", RouteCheckTargets::HandleTargetsCommand, SEC_GAMEMASTER, Console::Yes},
             {"vessel", RouteCheckVessel::HandleVesselCommand, SEC_PLAYER, Console::Yes},
+            {"water", RouteCheckWater::HandleWaterCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsRouteCommandTable = {
