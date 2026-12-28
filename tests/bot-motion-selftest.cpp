@@ -72,6 +72,7 @@ struct Engine
     bool splineRuns = false;
     std::uint32_t leftMs = 0;
     bool walks = false;
+    bool arc = false;
     Place place;
 
     void Spline()
@@ -124,8 +125,9 @@ struct Door
     {
         BM::Look look;
         look.running = engine.controlled ? engine.controlled : engine.active ? engine.active : engine.idle;
-        look.slot = record.asked.word == Word::Jump ? engine.controlled : engine.active;
+        look.slot = BM::InControlledSlot(record.asked) ? engine.controlled : engine.active;
         look.controlled = engine.controlled;
+        look.arc = engine.arc;
         look.spline = engine.spline;
         look.splineRuns = engine.splineRuns;
         look.leftMs = engine.leftMs;
@@ -149,7 +151,7 @@ struct Door
             else if (order.owner == Owner::Glide)
                 engine.Spline();
             else
-                launch.order = order.word == Word::Jump ? engine.GiveControlled() : engine.Give();
+                launch.order = BM::InControlledSlot(order) ? engine.GiveControlled() : engine.Give();
             launch.spline = engine.spline;
         }
         if (order.word != Word::Stop)
@@ -466,6 +468,39 @@ void Precedence()
     Check(jumps.Ask(jump) == Answer::StillRuns, "the bot's own jump is not the engine's control");
     jumps.engine.GiveControlled();
     Check(jumps.Ask(jump) == Answer::Refused && jumps.Settle() == End::Replaced, "a knockback replaces the jump");
+
+    Door nearMove;
+    Order walks = jump;
+    walks.walksFirst = true;
+    Check(nearMove.Ask(walks) == Answer::Made && nearMove.record.order == nearMove.engine.active &&
+              nearMove.Settle() == End::Runs,
+          "a near move runs in the active slot");
+    nearMove.engine.GiveControlled();
+    Check(nearMove.Settle() == End::Runs && !BM::OwnRuns(nearMove.record, nearMove.Look()), "... waits below a fear");
+    nearMove.engine.arc = true;
+    Check(nearMove.Settle() == End::Runs && BM::OwnRuns(nearMove.record, nearMove.Look()), "... and runs in its arc");
+    BM::Look const flies = nearMove.Look();
+    Check(BM::WaitsForLast(nearMove.record, nearMove.hold, NORMAL, flies, nearMove.nowMs),
+          "an equal order waits for the landing");
+    nearMove.engine.arc = false;
+    nearMove.engine.EndControlled();
+    nearMove.engine.EndActive();
+    nearMove.engine.place = walks.place;
+    Check(nearMove.Settle() == End::Arrived, "... and arrives at its landing");
+    Check(!BM::SameOrder(jump, walks), "a jump from where the bot stands is another order");
+    Order const made = BM::NearMoveOrder(Owner::Action, walks.place, FORCED);
+    Check(made.word == Word::Jump && made.walksFirst && !BM::InControlledSlot(made) && made.priority == FORCED,
+          "a near move is a jump of the active slot");
+
+    Door crosses;
+    crosses.Ask(Walk(30.0f));
+    crosses.engine.GiveControlled();
+    crosses.engine.arc = true;
+    Check(BM::OwnRuns(crosses.record, crosses.Look()) && crosses.Settle() == End::Runs,
+          "a walk runs on in the arc over a connection of its way");
+    crosses.engine.Give();
+    Check(!BM::OwnRuns(crosses.record, crosses.Look()) && crosses.Settle() == End::Replaced,
+          "... until another order takes its slot");
 }
 
 void HoldsAndLayer()
@@ -985,6 +1020,35 @@ void FightByHand()
 {
     {
         Fight fight;
+        Order jump = Steers(Source::Fight, 12.0f);
+        jump.word = Word::Jump;
+        std::uint32_t const number = fight.door.engine.GiveControlled();
+        fight.door.engine.arc = true;
+        fight.Launch(jump, number, 12.0f);
+        fight.Step();
+        Check(BM::LayerMoves(fight.Now()) && !fight.kept.other && !fight.kept.pauseMs,
+              "the layer's own jump is not another's");
+        fight.door.engine.GiveControlled();
+        fight.Step();
+        Check(!BM::LayerMoves(fight.Now()) && fight.kept.other, "a knockback in the air is");
+    }
+    {
+        Fight fight;
+        fight.Path(30.0f, 30.0f);
+        fight.door.engine.GiveControlled();
+        fight.door.engine.arc = true;
+        fight.Step();
+        Check(fight.kept.path && !fight.kept.other, "the fight's path goes on in an arc of its own");
+    }
+    {
+        Fight fight;
+        fight.Layer(30.0f, 30.0f);
+        fight.door.engine.active = ++fight.door.engine.lastNumber;
+        fight.Step();
+        Check(fight.kept.other, "an order of the core beside the layer's bare spline is another's");
+    }
+    {
+        Fight fight;
         fight.Layer(30.0f, 30.0f);
         fight.Step();
         Check(BM::LayerMoves(fight.Now()) && !fight.kept.other, "the layer's order is not another's");
@@ -1261,7 +1325,9 @@ constexpr char const* MUTANTS[] = {"identity by the spline id alone",
                                    "a follow is renewed before its first step",
                                    "the renewal of a follow is due at an absolute time",
                                    "a follow frees who waited for the walk it replaces",
-                                   "a follow keeps them waiting for a long walk's whole rest"};
+                                   "a follow keeps them waiting for a long walk's whole rest",
+                                   "the arc on an order's way is another's move",
+                                   "the layer's own jump is another's move"};
 static_assert(std::size(MUTANTS) + 1 == static_cast<std::size_t>(BM::Mutant::Count), "a name for each wrong rule");
 }  // namespace
 

@@ -10,10 +10,12 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <vector>
 
 #include "Define.h"
+#include "PathStretches.h"
 
 // A running bot's turn into an order (awareness INTERFACE.md §7, AV9b): pure, checked by
 // tests/turn-curve-selftest.cpp.
@@ -52,7 +54,9 @@ enum class TurnMutant : uint8
     LastUnasked,   // the piece to the end is not asked
     AnyFloor,      // the ground may end on another floor than the order's end
     NoCorners,     // a walked way's corners stay sharp
-    CornersFar     // a corner's turn takes its whole segment
+    CornersFar,    // a corner's turn takes its whole segment
+    TakeoffRound,  // a corner at a stretch is rounded
+    IndexStays     // the stretches keep the sharp way's indices
 };
 
 inline TurnMutant turnMutant = TurnMutant::None;
@@ -125,13 +129,16 @@ TurnPath PlanTurn(PathVec const& from, float heading, PathVec const& end, Piece&
 // A walked way's corners (awareness INTERFACE.md §7, AV9c): the follower's way is the mesh search's points, sharp at
 // every corner. At each point where it turns, and at its first from `heading` (a bot that runs), the planner spreads
 // the turn over the first CORNER_YARDS of the next segment, on the outer side of the corner, which the obstacle that
-// made the corner is not on. A piece that fails leaves that corner sharp. `rounded` counts the corners curved
+// made the corner is not on. A piece that fails leaves that corner sharp. `rounded` counts the corners curved.
+// `stretches` are the way's pieces that are not walked on floor (PathGenerator::GetStretches): no corner one of them
+// touches is rounded, so a jump or a swim keeps its two places and the way between them, and their indices are moved to
+// the rounded way's
 constexpr float CORNER_YARDS = 3.5f;       // a turn's order, as long as the layer's
 constexpr float CORNER_REST_YARDS = 0.5f;  // a shorter rest of a segment is the turn's own
 
 template <typename Piece>
 std::vector<PathVec> RoundCorners(std::vector<PathVec> const& way, std::optional<float> heading, Piece&& piece,
-                                  std::size_t& rounded)
+                                  std::size_t& rounded, Acore::PathStretches::Stretches& stretches)
 {
     rounded = 0;
     if (way.size() < 2)
@@ -151,6 +158,14 @@ std::vector<PathVec> RoundCorners(std::vector<PathVec> const& way, std::optional
             PathVec const& before = out[out.size() - 2];
             incoming = std::atan2(from.Y - before.Y, from.X - before.X);
         }
+        // the stretches count the points put in so far: the corner is out's last point, `to` the one after it
+        std::uint32_t const at = std::uint32_t(out.size());
+        bool sharp = Acore::PathStretches::Touches(stretches, at - 1);
+#ifdef NATURAL_PATH_MUTANTS
+        sharp = sharp && turnMutant != TurnMutant::TakeoffRound;
+#endif
+        if (sharp)
+            incoming.reset();
 #ifdef NATURAL_PATH_MUTANTS
         if (turnMutant == TurnMutant::NoCorners)
             incoming.reset();
@@ -175,7 +190,13 @@ std::vector<PathVec> RoundCorners(std::vector<PathVec> const& way, std::optional
                 ++rounded;
                 out.insert(out.end(), turn.Points.begin() + 1, turn.Points.begin() + turn.Count);
                 if (end.X == to.X && end.Y == to.Y)
-                    continue;
+                    out.pop_back();  // the turn ends at `to`
+                std::uint32_t added = std::uint32_t(out.size()) - at;
+#ifdef NATURAL_PATH_MUTANTS
+                if (turnMutant == TurnMutant::IndexStays)
+                    added = 0;
+#endif
+                Acore::PathStretches::InsertPoints(stretches, at, added);
             }
         }
         out.push_back(to);

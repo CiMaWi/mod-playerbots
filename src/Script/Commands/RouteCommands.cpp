@@ -7,9 +7,11 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,8 +27,12 @@
 #include "DisableMgr.h"
 #include "EventLog.h"
 #include "EventLogFormat.h"
+#include "JumpFlight.h"
+#include "JumpProbe.h"
 #include "LFGMgr.h"
 #include "MapMgr.h"
+#include "MovementActions.h"
+#include "NearMoveProbe.h"
 #include "NewRpgAction.h"
 #include "ObjectMgr.h"
 #include "ObjectiveBoard.h"
@@ -35,6 +41,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotMgr.h"
 #include "RandomPlayerbotMgr.h"
+#include "RouteArc.h"
 #include "RouteCheck.h"
 #include "RouteCheckOutdoor.h"
 #include "RouteCheckStops.h"
@@ -55,14 +62,154 @@
 #include "TravelPlaces.h"
 #include "Tune.h"
 #include "Without.h"
+#include "WorldLogStatus.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
 using namespace Acore::ChatCommands;
 
-// `route move`'s jump (PA170 tests): a player's run speed across, a small rise (the core's MoveJump arc)
-constexpr float ROUTE_MOVE_JUMP_SPEED = 7.0f;
-constexpr float ROUTE_MOVE_JUMP_RISE = 4.0f;
+namespace
+{
+namespace Arc = Acore::JumpArc;
+
+// `route move`'s jump: this near to the point it was asked for, in yards
+constexpr float ROUTE_MOVE_LANDING = 0.5f;
+
+// Why no arc is asked for a unit that is in no state to fly one, or null
+char const* ArcRefusal(Unit const* unit)
+{
+    if (!unit->IsAlive())
+        return "dead";
+    if (unit->IsInFlight())
+        return "in flight";
+    if (unit->GetTransport() || unit->GetVehicle())
+        return "aboard";
+    return nullptr;
+}
+
+std::string PointText(Arc::Point const& point)
+{
+    return Acore::StringFormat("{:.2f},{:.2f},{:.2f}", point.x, point.y, point.z);
+}
+
+// Tells the door what a test launched (BotMotion.h). A pet's moves pass no door
+void NoteTest(Unit* unit, BotMotionRules::Order order)
+{
+    Player* const bot = unit->ToPlayer();
+    PlayerbotAI* const botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+    if (!botAI)
+        return;
+
+    order.owner = BotMotionRules::Owner::Test;
+    BotMotion::NoteLaunch(botAI, *bot, order, "route move");
+}
+
+BotMotionRules::Order TestOrder(BotMotionRules::Word word, Arc::Point const& place)
+{
+    BotMotionRules::Order order;
+    order.word = word;
+    order.place = {place.x, place.y, place.z};
+    return order;
+}
+
+// Orders the arc that lands at the point (jump), or the run off the edge that lies that way, at the unit's run speed.
+// The reply tells the arc's own numbers, or why there is none: a block's name (Arc::BlockName), `no_arc` (no jump gets
+// that high), `too_slow` (one does, but not at the unit's speed), `elsewhere` (it lands before the point). World thread
+bool OrderArc(ChatHandler* handler, std::string const& who, Unit* unit, Arc::Takeoff how, Arc::Point const& to)
+{
+    auto const refuse = [&](std::string const& why)
+    {
+        handler->SendErrorMessage("ROUTE move: {} refused: {}", who, why);
+        return false;
+    };
+    if (char const* refusal = ArcRefusal(unit))
+        return refuse(refusal);
+
+    Arc::Point const from{unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ()};
+    float const distance = std::hypot(to.x - from.x, to.y - from.y);
+    float const runSpeed = unit->GetSpeed(MOVE_RUN);
+    float speed = runSpeed;
+    if (how == Arc::Takeoff::Jump)
+    {
+        std::optional<float> const airTime = Arc::AirTime(to.z - from.z, Arc::JUMP_VELOCITY);
+        if (!airTime || *airTime <= 0.0f)
+            return refuse(Acore::StringFormat("no_arc (rise {:.2f}, a jump gets {:.2f} high)", to.z - from.z,
+                                              Arc::ApexHeight(Arc::JUMP_VELOCITY)));
+
+        speed = distance / *airTime;
+        if (speed > runSpeed)
+            return refuse(Acore::StringFormat("too_slow (needs {:.2f} yd/s, has {:.2f})", speed, runSpeed));
+    }
+
+    float const anyDamage = std::numeric_limits<float>::infinity();
+    Arc::Answer const answer =
+        Arc::Ask(*unit, Arc::QuestionOf(*unit, from, unit->GetAngle(to.x, to.y), speed, how, anyDamage));
+    Arc::Point const& land = answer.arc.landing;
+    if (answer.block != Arc::Block::None)
+        return refuse(Acore::StringFormat("{} (ends {} at {})", Arc::BlockName(answer.block),
+                                          Arc::OutcomeName(answer.arc.outcome), PointText(land)));
+    if (how == Arc::Takeoff::Jump &&
+        std::hypot(std::hypot(land.x - to.x, land.y - to.y), land.z - to.z) > ROUTE_MOVE_LANDING)
+        return refuse(Acore::StringFormat("elsewhere (lands on {} at {})", Arc::OutcomeName(answer.arc.outcome),
+                                          PointText(land)));
+    if (!unit->GetMotionMaster()->MoveArc(answer.arc))
+        return refuse("not_now (rooted, stunned, or another move holds it)");
+
+    NoteTest(unit, TestOrder(BotMotionRules::Word::Jump, land));
+    uint32 const airMs = static_cast<uint32>(answer.airTime * 1000.0f + 0.5f);
+    uint32 const damage = static_cast<uint32>(answer.damage * unit->GetMaxHealth());
+    WorldLog::NoteArcTakeoff(unit, Arc::KindName(Arc::ChosenKind(answer.arc)), "command", airMs, damage);
+    handler->PSendSysMessage(
+        "ROUTE move: {} takeoff={} land={} on={} air={:.3f} damage={:.3f} points={} speed={:.2f} segments={}", who,
+        PointText(answer.arc.takeoff), PointText(land), Arc::OutcomeName(answer.arc.outcome), answer.airTime,
+        answer.damage, damage, speed, answer.arc.segments.size());
+    return true;
+}
+
+// Orders the near move to the point. The reply tells its kind, and of a jump where it leaves the ground and lands
+bool OrderNear(ChatHandler* handler, std::string const& who, Unit* unit, Arc::Point const& to)
+{
+    namespace Near = Acore::NearMove;
+
+    Near::Answer const answer = Near::Ask(*unit, to, 0.0f, Near::PRICE_CALM);
+    if (answer.kind == Near::Kind::Walk)
+    {
+        unit->GetMotionMaster()->MovePoint(0, to.x, to.y, to.z);
+        NoteTest(unit, TestOrder(BotMotionRules::Word::Move, to));
+    }
+    else if (!unit->GetMotionMaster()->MoveNear(0, answer))
+    {
+        handler->SendErrorMessage("ROUTE move: {} refused: {} ({} arcs asked)", who,
+                                  answer.kind == Near::Kind::Jump ? "not_now" : "no_way", answer.arcs);
+        return false;
+    }
+    else
+    {
+        Arc::Point const& land = answer.arc.arc.landing;
+        NoteTest(unit, BotMotionRules::NearMoveOrder(BotMotionRules::Owner::Test, {land.x, land.y, land.z}));
+    }
+
+    if (answer.kind == Near::Kind::Walk)
+        handler->PSendSysMessage("ROUTE move: {} walks {:.1f} s", who, answer.seconds);
+    else
+        handler->PSendSysMessage("ROUTE move: {} {} takeoff={} land={} on={} air={:.3f} damage={:.3f} goal={} arcs={}",
+                                 who, Arc::KindName(Arc::ChosenKind(answer.arc.arc)), PointText(answer.takeoff.from),
+                                 PointText(answer.arc.arc.landing), Arc::OutcomeName(answer.arc.arc.outcome),
+                                 answer.arc.airTime, answer.arc.damage, answer.reachesGoal ? "reached" : "not_reached",
+                                 answer.arcs);
+
+    return true;
+}
+
+// The bot's own move to a point, as each of its actions orders one (MovementAction::MoveTo)
+class OrderedMoveAction : public MovementAction
+{
+public:
+    explicit OrderedMoveAction(PlayerbotAI* botAI) : MovementAction(botAI, "route move") {}
+
+    bool Go(TravelRoute::Point const& to) { return MoveTo(to.mapId, to.x, to.y, to.z); }
+};
+}  // namespace
 
 class playerbots_route_commandscript : public CommandScript
 {
@@ -109,6 +256,8 @@ public:
             {"sight", HandleRouteSightCommand, SEC_GAMEMASTER, Console::Yes},
             {"links", HandleRouteLinksCommand, SEC_PLAYER, Console::Yes},
             {"query", RouteQuery::HandleCommand, SEC_PLAYER, Console::Yes},
+            {"arc", RouteArc::HandleCommand, SEC_PLAYER, Console::Yes},
+            {"near", RouteArc::HandleNearCommand, SEC_PLAYER, Console::Yes},
             {"check", playerbotsRouteCheckCommandTable},
         };
 
@@ -188,39 +337,66 @@ public:
         return true;
     }
 
-    // `playerbots route move <bot> walk|jump <x,y,z,map>` (tests, pathing PA170): a player-like master's own move (the
-    // test row asplayer) with no trip and no route: walk, the engine's point move with a path; jump, the core's
-    // MoveJump to the point (a ledge's drop, a jump into water). A point on the bot's map only
+    // `playerbots route move <bot> walk|jump|run|near|order <x,y,z,map> [pet]` (tests): a player-like master's own
+    // move (the test row asplayer) with no trip and no route, or its pet's: walk, the engine's point move with a path;
+    // jump, the arc that lands at the point; run, off the edge that lies toward the point, at most 2 yd away
+    // (OrderArc); near, the core's near move there at a calm price, a jump or the walk (OrderNear); order, one
+    // MovementAction::MoveTo of the bot, never of a pet, so it passes all that the moves of its actions pass. A point
+    // on the bot's map only
     static bool HandleRouteMoveCommand(ChatHandler* handler, PlayerIdentifier target, Tail args)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         if (!botAI)
             return false;
         Player* const bot = botAI->GetBot();
-        std::string const text(args);
+        std::string text(args);
+        bool const pet = text.ends_with(" pet");
+        if (pet)
+            text.resize(text.rfind(' '));
         std::size_t const space = text.find(' ');
         std::string const kind = text.substr(0, space);
         std::optional<TravelRoute::Point> const dest =
             space == std::string::npos ? std::nullopt : TravelPlaces::Resolve(text.substr(space + 1));
-        if ((kind != "walk" && kind != "jump") || !dest || dest->mapId != bot->GetMapId())
+        if ((kind != "walk" && kind != "jump" && kind != "run" && kind != "near" && kind != "order") || !dest ||
+            dest->mapId != bot->GetMapId() || (pet && kind == "order"))
         {
             handler->SendErrorMessage(
-                "Usage: .playerbots route move <bot> walk|jump <x,y,z,map>, a point on the bot's map");
+                "Usage: .playerbots route move <bot> walk|jump|run|near|order <x,y,z,map> [pet], a point on the "
+                "bot's map, order without pet");
             return false;
         }
-        BotMotionRules::Order order;
-        order.owner = BotMotionRules::Owner::Test;
-        order.place = {dest->x, dest->y, dest->z};
-        if (kind == "jump")
+        Unit* unit = bot;
+        if (pet)
+            unit = bot->GetPet();
+        if (!unit || !unit->IsInWorld() || unit->GetMapId() != dest->mapId)
         {
-            order.word = BotMotionRules::Word::Jump;
-            bot->GetMotionMaster()->MoveJump(dest->x, dest->y, dest->z, ROUTE_MOVE_JUMP_SPEED, ROUTE_MOVE_JUMP_RISE);
+            handler->SendErrorMessage("ROUTE move: {} has no pet here", target.GetName());
+            return false;
         }
-        else
-            bot->GetMotionMaster()->MovePoint(0, dest->x, dest->y, dest->z);
-        BotMotion::NoteLaunch(botAI, *bot, order, "route move");
-        handler->PSendSysMessage("ROUTE move: {} {} to ({:.1f}, {:.1f}, {:.1f})", target.GetName(), kind, dest->x,
-                                 dest->y, dest->z);
+
+        std::string const who = Acore::StringFormat("{}{} {}", target.GetName(), pet ? "'s pet" : "", kind);
+        if (kind == "order")
+        {
+            constexpr uint32 LONGEST_ORDER_MS = 10 * IN_MILLISECONDS;
+            uint32 const before = getMSTime();
+            bool const given = OrderedMoveAction(botAI).Go(*dest);
+            NearMoveRules::Asked const& asked = BotMotion::StoreOf(*botAI).nearAsked;
+            bool const now = asked.goal && asked.atMs - before < LONGEST_ORDER_MS;
+            handler->PSendSysMessage("ROUTE move: {} {}, near move {}", who, given ? "given" : "not given",
+                                     !now          ? "not asked"
+                                     : asked.order ? "jumps"
+                                                   : "stays on the way");
+            return true;
+        }
+        if (kind == "near")
+            return OrderNear(handler, who, unit, {dest->x, dest->y, dest->z});
+        if (kind != "walk")
+            return OrderArc(handler, who, unit, kind == "jump" ? Arc::Takeoff::Jump : Arc::Takeoff::RunOff,
+                            {dest->x, dest->y, dest->z});
+
+        unit->GetMotionMaster()->MovePoint(0, dest->x, dest->y, dest->z);
+        NoteTest(unit, TestOrder(BotMotionRules::Word::Move, {dest->x, dest->y, dest->z}));
+        handler->PSendSysMessage("ROUTE move: {} to ({:.1f}, {:.1f}, {:.1f})", who, dest->x, dest->y, dest->z);
         return true;
     }
 

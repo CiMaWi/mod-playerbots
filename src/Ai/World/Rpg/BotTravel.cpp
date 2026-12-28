@@ -408,6 +408,11 @@ char const* StuckBookSource(std::string_view word)
 }
 }  // namespace
 
+bool BotTravel::RescueJumpRuns() const
+{
+    return rescueJump.order && bot->GetMotionMaster()->GetOrderNumber(MOTION_SLOT_ACTIVE) == rescueJump.order;
+}
+
 void BotTravel::NoteBlocked(std::vector<BlockedWay::Spot> const& spots)
 {
     uint32 const now = getMSTime();

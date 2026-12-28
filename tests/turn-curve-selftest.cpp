@@ -12,6 +12,10 @@
 //  C3 a turn below 20 degrees and an order too short for the pieces stay straight; every other turn is a curve
 //  C4 a curve passes exactly when it goes into no keep-out deeper than the straight order does, by a walk in small
 //  steps
+//  C5 the corners of a walked way are rounded, within the corner's yards; a straight, short or refused one is not
+//  C6 no corner that a stretch of the way touches is rounded (jump-movement JM8c): on random ways with 0 to 3 stretches
+//  each still names the same two places with the same points between them, every point of the way is left, and a way
+//  without a stretch is rounded point for point by the rule without them
 
 #define NATURAL_PATH_MUTANTS
 #define STEERING_RULES_MUTANTS
@@ -22,10 +26,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <random>
 #include <vector>
 
 #include "NaturalPath.h"
+#include "PathStretches.h"
 #include "SteeringRules.h"
 
 namespace
@@ -33,7 +39,8 @@ namespace
 constexpr std::uint32_t SEED = 20261225;
 constexpr int ORDERS = 20000;
 constexpr int PICTURES = 6000;
-constexpr int INVARIANTS_OF_CURVES = 5;
+constexpr int WALKS = 20000;
+constexpr int INVARIANTS_OF_CURVES = 6;
 constexpr float DEGREE = PATH_PI / 180.0f;
 
 std::array<long, INVARIANTS_OF_CURVES + 1> passed{};
@@ -231,8 +238,9 @@ void Corners()
     auto const shut = [](PathVec const&, PathVec&) { return false; };
     std::vector<PathVec> const corner{{0.0f, 0.0f, 0.0f}, {20.0f, 0.0f, 0.0f}, {20.0f, 30.0f, 0.0f}};
     std::size_t rounded = 0;
+    Acore::PathStretches::Stretches none;
 
-    std::vector<PathVec> const curved = RoundCorners(corner, std::nullopt, open, rounded);
+    std::vector<PathVec> const curved = RoundCorners(corner, std::nullopt, open, rounded, none);
     bool beyond = false;
     bool near = true;
     for (PathVec const& point : curved)
@@ -248,28 +256,129 @@ void Corners()
                         std::fabs(Wrapped(Heading(curved[i - 1], curved[i]) - Heading(curved[i - 2], curved[i - 1]))));
     Check(5, bend < 0.6f * PATH_PI / 2.0f, "no bend of a right angle is sharp");
 
-    std::vector<PathVec> const sharp = RoundCorners(corner, std::nullopt, shut, rounded);
+    std::vector<PathVec> const sharp = RoundCorners(corner, std::nullopt, shut, rounded, none);
     Check(5, rounded == 0 && sharp.size() == 3, "a refused corner stays sharp");
 
     std::vector<PathVec> const straight{{0.0f, 0.0f, 0.0f}, {10.0f, 0.0f, 0.0f}, {20.0f, 0.5f, 0.0f}};
-    Check(5, RoundCorners(straight, std::nullopt, open, rounded).size() == 3 && rounded == 0, "a straight way");
+    Check(5, RoundCorners(straight, std::nullopt, open, rounded, none).size() == 3 && rounded == 0, "a straight way");
 
     std::vector<PathVec> const stub{{0.0f, 0.0f, 0.0f}, {10.0f, 0.0f, 0.0f}, {10.0f, 1.0f, 0.0f}};
-    Check(5, RoundCorners(stub, std::nullopt, open, rounded).size() == 3 && rounded == 0, "a segment too short");
+    Check(5, RoundCorners(stub, std::nullopt, open, rounded, none).size() == 3 && rounded == 0, "a segment too short");
 
     std::vector<PathVec> const order{{0.0f, 0.0f, 0.0f}, {20.0f, 0.0f, 0.0f}};
-    std::vector<PathVec> const running = RoundCorners(order, PATH_PI / 2.0f, open, rounded);
+    std::vector<PathVec> const running = RoundCorners(order, PATH_PI / 2.0f, open, rounded, none);
     Check(5, rounded == 1 && running.size() == 5 && running[1].Y > 0.1f, "a running bot's first turn is rounded");
-    Check(5, RoundCorners(order, std::nullopt, open, rounded).size() == 2 && rounded == 0, "a standing bot's is not");
+    Check(5, RoundCorners(order, std::nullopt, open, rounded, none).size() == 2 && rounded == 0,
+          "a standing bot's is not");
 }
 
-void All(int orders, int pictures)
+bool Same(PathVec const& a, PathVec const& b) { return a.X == b.X && a.Y == b.Y && a.Z == b.Z; }
+
+// The rule for a way without stretches, for C6
+template <typename Piece>
+std::vector<PathVec> PlainCorners(std::vector<PathVec> const& way, std::optional<float> heading, Piece&& piece)
+{
+    std::vector<PathVec> out{way.front()};
+    for (std::size_t next = 1; next < way.size(); ++next)
+    {
+        PathVec const from = out.back();
+        PathVec const& to = way[next];
+        float const yards = PathDistance2d(from, to);
+        std::optional<float> const incoming = out.size() > 1 ? Heading(out[out.size() - 2], from) : heading;
+        bool const part = yards - CORNER_YARDS >= CORNER_REST_YARDS;
+        PathVec end = to;
+        if (part)
+        {
+            float const share = CORNER_YARDS / yards;
+            end = PathVec{from.X + (to.X - from.X) * share, from.Y + (to.Y - from.Y) * share,
+                          from.Z + (to.Z - from.Z) * share};
+        }
+        TurnPath const turn = incoming ? PlanTurn(from, *incoming, end, piece) : TurnPath{};
+        if (turn.Curved())
+            out.insert(out.end(), turn.Points.begin() + 1, turn.Points.begin() + turn.Count);
+        if (!turn.Curved() || part)
+            out.push_back(to);
+    }
+    return out;
+}
+
+// Random walks with 0 to 3 stretches (C6)
+void Walks(int count)
+{
+    using namespace Acore::PathStretches;
+    std::mt19937 random(SEED + 2);
+    long corners = 0;
+    long kept = 0;
+    for (int walk = 0; walk < count; ++walk)
+    {
+        std::vector<PathVec> way(2 + random() % 20);
+        for (std::size_t i = 1; i < way.size(); ++i)
+        {
+            float const angle = Draw(random, -PATH_PI, PATH_PI);
+            float const yards = random() % 8 ? Draw(random, 0.2f, 15.0f) : 0.0f;
+            way[i] = {way[i - 1].X + yards * std::cos(angle), way[i - 1].Y + yards * std::sin(angle),
+                      way[i - 1].Z + Draw(random, -0.5f, 0.5f)};
+        }
+        std::optional<float> heading;
+        if (random() % 2)
+            heading = Draw(random, -PATH_PI, PATH_PI);
+        // the ground refuses some pieces, by their place alone
+        auto const piece = [](PathVec const&, PathVec& to) { return std::fmod(std::fabs(to.X), 4.0f) > 0.4f; };
+
+        std::vector<std::uint32_t> ends(2 * std::size_t(walk % 4));
+        for (std::uint32_t& end : ends)
+            end = std::uint32_t(random() % way.size());
+        std::sort(ends.begin(), ends.end());
+        Stretches before;
+        for (std::size_t i = 0; i < ends.size(); i += 2)
+            if (ends[i] < ends[i + 1])
+                before.push_back({ends[i], ends[i + 1], StretchKind(random() % 3)});
+
+        Stretches after = before;
+        std::size_t rounded = 0;
+        std::vector<PathVec> const out = RoundCorners(way, heading, piece, rounded, after);
+        corners += long(rounded);
+        kept += long(after.size());
+
+        bool named = after.size() == before.size();
+        bool whole = true;
+        for (std::size_t i = 0; named && i < after.size(); ++i)
+        {
+            Stretch const& was = before[i];
+            Stretch const& is = after[i];
+            named = is.kind == was.kind && is.to < out.size() && is.to - is.from == was.to - was.from;
+            // from the take-off to the landing, and on to the way's next point: the corner at the landing is sharp
+            for (std::uint32_t k = 0; named && k <= was.to - was.from + 1 && was.from + k < way.size(); ++k)
+                whole = whole && is.from + k < out.size() && Same(out[is.from + k], way[was.from + k]);
+        }
+        Check(6, named, "a stretch of the rounded way has other ends");
+        Check(6, whole, "a corner at a stretch was rounded, or the stretch names other places");
+
+        std::size_t found = 0;
+        for (PathVec const& point : out)
+            found += found < way.size() && Same(point, way[found]);
+        Check(6, found == way.size(), "a point of the way is lost");
+
+        if (before.empty())
+        {
+            std::vector<PathVec> const plain = PlainCorners(way, heading, piece);
+            Check(6, std::equal(out.begin(), out.end(), plain.begin(), plain.end(), Same),
+                  "a way without a stretch is rounded otherwise");
+        }
+    }
+    if (!quiet)
+        std::printf("walks: %ld corners rounded, %ld stretches\n", corners, kept);
+    Check(6, corners > count && kept > count / 2, "the walks hold rounded corners and stretches");
+}
+
+void All(int orders, int pictures, int walks)
 {
     passed.fill(0);
     failed.fill(0);
     Orders(orders);
     Pictures(pictures);
     Corners();
+    Walks(walks);
 }
 
 struct MutantRow
@@ -280,7 +389,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 10> MUTANTS{{
+constexpr std::array<MutantRow, 12> MUTANTS{{
     {TurnMutant::AtOnce, SteeringRules::Mutant::None, "the whole turn at once", 1},
     {TurnMutant::LongWayRound, SteeringRules::Mutant::None, "a turn that is not wrapped", 1},
     {TurnMutant::KeepsRefused, SteeringRules::Mutant::None, "a refused piece kept", 2},
@@ -291,6 +400,8 @@ constexpr std::array<MutantRow, 10> MUTANTS{{
     {TurnMutant::None, SteeringRules::Mutant::CurveNeverInside, "no curve inside a circle", 4},
     {TurnMutant::NoCorners, SteeringRules::Mutant::None, "a walk's corners left sharp", 5},
     {TurnMutant::CornersFar, SteeringRules::Mutant::None, "a corner turned over its whole segment", 5},
+    {TurnMutant::TakeoffRound, SteeringRules::Mutant::None, "a rounded take-off", 6},
+    {TurnMutant::IndexStays, SteeringRules::Mutant::None, "a stretch's index not shifted", 6},
 }};
 }  // namespace
 
@@ -298,7 +409,7 @@ int main()
 {
     long good = 0;
     long bad = 0;
-    All(ORDERS, PICTURES);
+    All(ORDERS, PICTURES, WALKS);
     for (int i = 1; i <= INVARIANTS_OF_CURVES; ++i)
     {
         std::printf("C%d: %ld passed, %ld failed\n", i, passed[i], failed[i]);
@@ -310,7 +421,7 @@ int main()
     {
         turnMutant = row.turn;
         SteeringRules::mutant = row.keep;
-        All(ORDERS / 10, PICTURES / 2);
+        All(ORDERS / 10, PICTURES / 2, WALKS / 10);
         turnMutant = TurnMutant::None;
         SteeringRules::mutant = SteeringRules::Mutant::None;
         bool const caught = failed[row.invariant] > 0;

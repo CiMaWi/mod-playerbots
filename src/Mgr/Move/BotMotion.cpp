@@ -26,9 +26,9 @@ namespace BotMotion
 {
 namespace
 {
-MovementSlot SlotOf(BotMotionRules::Word word)
+MovementSlot SlotOf(BotMotionRules::Order const& order)
 {
-    return word == BotMotionRules::Word::Jump ? MOTION_SLOT_CONTROLLED : MOTION_SLOT_ACTIVE;
+    return BotMotionRules::InControlledSlot(order) ? MOTION_SLOT_CONTROLLED : MOTION_SLOT_ACTIVE;
 }
 
 // Whether the engine took the order. It drops an order in silence, and the slot can then hold the order of another
@@ -51,10 +51,11 @@ Unit const* FindMover(Store const& store, Player const& bot)
     return base && store.mover == base->GetGUID().GetRawValue() ? base : nullptr;
 }
 
-// Where the way that the launch found ends. A vessel's points are its own
+// Where the way that the launch found ends. A vessel's points are its own, and a jump's first spline can be the walk to
+// its take-off
 BotMotionRules::Place WayEnd(Unit const& mover, BotMotionRules::Order const& order)
 {
-    if (mover.movespline->Finalized() || mover.movespline->onTransport)
+    if (order.word == BotMotionRules::Word::Jump || mover.movespline->Finalized() || mover.movespline->onTransport)
         return order.place;
 
     G3D::Vector3 const end = mover.movespline->FinalDestination();
@@ -63,10 +64,7 @@ BotMotionRules::Place WayEnd(Unit const& mover, BotMotionRules::Order const& ord
 
 Store& Made(PlayerbotAI* botAI, Unit const& mover)
 {
-    if (!botAI->motion)
-        botAI->motion = std::make_unique<Store>();
-
-    Store& store = *botAI->motion;
+    Store& store = StoreOf(*botAI);
     store.mover = mover.GetGUID().GetRawValue();
     store.mapId = mover.GetMapId();
     store.instanceId = mover.GetInstanceId();
@@ -114,14 +112,23 @@ BotMotionRules::Look LookAt(Store const& store, Player const& bot)
 
     MotionMaster const& motion = *mover->GetMotionMaster();
     look.running = motion.GetRunningOrderNumber();
-    look.slot = motion.GetOrderNumber(SlotOf(store.record.asked.word));
+    look.slot = motion.GetOrderNumber(SlotOf(store.record.asked));
     look.controlled = motion.GetOrderNumber(MOTION_SLOT_CONTROLLED);
+    look.arc = motion.IsArcInFlight();
     look.spline = mover->movespline->GetId();
     look.splineRuns = !mover->movespline->Finalized();
     // The core's name says the opposite: this is the time that is left
     look.leftMs = look.splineRuns ? static_cast<std::uint32_t>(std::max(mover->movespline->timeElapsed(), 0)) : 0;
     look.walks = Walks(*mover);
     return look;
+}
+
+Store& StoreOf(PlayerbotAI& botAI)
+{
+    if (!botAI.motion)
+        botAI.motion = std::make_unique<Store>();
+
+    return *botAI.motion;
 }
 
 bool Walks(Unit const& unit)
@@ -192,7 +199,7 @@ std::uint32_t NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::
         return 0;
 
     BotMotionRules::Launch launch;
-    launch.order = mover.GetMotionMaster()->GetOrderNumber(SlotOf(order.word));
+    launch.order = mover.GetMotionMaster()->GetOrderNumber(SlotOf(order));
     if (!launch.order)
         return 0;
 
@@ -257,8 +264,10 @@ void ForceStop(PlayerbotAI* botAI, Player& bot, Clearing clearing)
         motion->Clear(false);
     else
     {
-        // A follow or a chase would launch its next spline: its slot goes with the stop
-        MovementGeneratorType const type = motion->GetCurrentMovementGeneratorType();
+        // A follow or a chase would launch its next spline: its slot goes with the stop, also from below an arc on its
+        // way, which itself flies on to its landing
+        MovementGeneratorType const type = motion->IsArcInFlight() ? motion->GetMotionSlotType(MOTION_SLOT_ACTIVE)
+                                                                   : motion->GetCurrentMovementGeneratorType();
         if (type == FOLLOW_MOTION_TYPE || type == CHASE_MOTION_TYPE)
             motion->MovementExpiredOnSlot(MOTION_SLOT_ACTIVE, false);
     }

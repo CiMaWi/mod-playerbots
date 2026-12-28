@@ -29,6 +29,7 @@
 #include "GameObject.h"
 #include "GoToRules.h"
 #include "GroupPlaces.h"
+#include "JumpProbe.h"
 #include "LastMovementValue.h"
 #include "Log.h"
 #include "LootObjectStack.h"
@@ -39,6 +40,8 @@
 #include "MovementGenerator.h"
 #include "NaturalMove.h"
 #include "NaturalTurn.h"
+#include "NearMoveProbe.h"
+#include "NearMoveRules.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
 #include "NoWayRules.h"
@@ -112,18 +115,72 @@ void CountSearchProbe(Acore::CornerPath::Caller caller)
         data->Record(0);
 }
 
-// Orders the bot to a point over the ground: the way at hand is walked when the corner search found it from the bot's
-// place to that point (pathing-cost PC4), its corners rounded (awareness AV9c); else the point generator searches its
-// own
+// Whether the corner search found this way from the bot's place to that point
+bool LeadsThere(PathGenerator const* way, Player const& bot, float x, float y, float z)
+{
+    constexpr float SAME_PLACE_SQ = 0.1f * 0.1f;
+    return way && way->IsCornerSearch() && !(way->GetPathType() & PATHFIND_NOPATH) && way->GetPath().size() >= 2 &&
+           bot.GetExactDistSq(way->GetStartPosition().x, way->GetStartPosition().y, way->GetStartPosition().z) <
+               SAME_PLACE_SQ &&
+           (way->GetPath().back() - G3D::Vector3(x, y, z)).squaredLength() < SAME_PLACE_SQ;
+}
+
+// In a running arena or battleground a jump goes before the walk where it is faster (jump-movement JM12b). The near
+// move is asked for a place ahead on the way; without a way at hand for the point itself, when that is near. `held` is
+// the number of the order that moved the bot until now.
+bool OrderNearMove(PlayerbotAI& botAI, MotionMaster& mm, Player& bot, NearMoveRules::Place const& point,
+                   PathGenerator const* way, uint32 held)
+{
+    static_assert(NearMoveRules::AHEAD_YARDS == Acore::NearMove::LINE_LENGTH);
+    if (!bot.GetMap()->IsBattlegroundOrArena())
+        return false;
+
+    Battleground const* const battle = bot.GetBattleground();
+    // While the steering layer walks the bot, it is its only mover
+    if (!battle || battle->GetStatus() != STATUS_IN_PROGRESS || Steering::Walks(&botAI) ||
+        !Acore::JumpArc::CrossesByArc(bot) || bot.IsMovementPreventedByCasting())
+        return false;
+
+    NearMoveRules::Place const here{bot.GetPositionX(), bot.GetPositionY(), bot.GetPositionZ()};
+    float const price = bot.IsInCombat() ? Acore::NearMove::PRICE_FIGHT : Acore::NearMove::PRICE_CALM;
+    NearMoveRules::Place goal = point;
+    if (LeadsThere(way, bot, point.x, point.y, point.z))
+    {
+        NearMoveRules::Ahead const ahead = NearMoveRules::AheadOn(way->GetPath(), way->GetStretches());
+        if (!NearMoveRules::MaySave(ahead, here, price))
+            return false;
+        goal = ahead.goal;
+    }
+    else if (NearMoveRules::Flat(here, point) > NearMoveRules::AHEAD_YARDS)
+        return false;
+
+    NearMoveRules::Asked& last = BotMotion::StoreOf(botAI).nearAsked;
+    uint32 const now = getMSTime();
+    if (!NearMoveRules::Asks(last, goal, here, held, now))
+        return false;
+
+    last = {goal, now, 0, {}};
+    Acore::NearMove::Answer const answer = Acore::NearMove::Ask(bot, {goal.x, goal.y, goal.z}, 0.0f, price);
+    if (answer.kind != Acore::NearMove::Kind::Jump || !mm.MoveNear(0, answer))
+        return false;
+
+    Acore::JumpArc::Trajectory const& arc = answer.arc.arc;
+    last.order = mm.GetOrderNumber(MOTION_SLOT_ACTIVE);
+    last.landing = {arc.landing.x, arc.landing.y, arc.landing.z};
+    return true;
+}
+
+// Orders the bot to a point over the ground: the way at hand is walked when it leads there (pathing-cost PC4), its
+// corners rounded (awareness AV9c) and its stretches with it; else the point generator searches its own
 void OrderGroundPoint(MotionMaster& mm, Player& bot, float x, float y, float z, ForcedMovement forced,
                       PathGenerator const* way)
 {
-    constexpr float SAME_PLACE_SQ = 0.1f * 0.1f;
-    if (way && way->IsCornerSearch() && !(way->GetPathType() & PATHFIND_NOPATH) && way->GetPath().size() >= 2 &&
-        bot.GetExactDistSq(way->GetStartPosition().x, way->GetStartPosition().y, way->GetStartPosition().z) <
-            SAME_PLACE_SQ &&
-        (way->GetPath().back() - G3D::Vector3(x, y, z)).squaredLength() < SAME_PLACE_SQ)
-        mm.MoveCornerWay(0, Steering::RoundedWay(&bot, way->GetPath()), forced);
+    if (LeadsThere(way, bot, x, y, z))
+    {
+        Acore::PathStretches::Stretches stretches = way->GetStretches();
+        Movement::PointsArray const rounded = Steering::RoundedWay(&bot, way->GetPath(), stretches);
+        mm.MoveCornerWay(0, rounded, stretches, forced);
+    }
     else
         mm.MovePoint(0, x, y, z, forced, 0.0f, 0.0f, true, false);
 }
@@ -135,6 +192,20 @@ BotMotionRules::Order PlaceOrder(BotMotionRules::Word word, float x, float y, fl
     order.place = {x, y, z};
     order.priority = priority;
     return order;
+}
+
+// What DoMovePoint made of the order to a place: that order, or a near move in its place. The bot goes on from the
+// landing with its next order, and gets that no earlier: the walk to the take-off has an end of its own
+BotMotionRules::Order MadeOf(PlayerbotAI& botAI, Unit const& mover, BotMotionRules::Order const& order)
+{
+    if (&mover != botAI.GetBot() || !botAI.motion)
+        return order;
+
+    NearMoveRules::Asked const& last = botAI.motion->nearAsked;
+    if (!last.order || last.order != mover.GetMotionMaster()->GetOrderNumber(MOTION_SLOT_ACTIVE))
+        return order;
+
+    return BotMotionRules::NearMoveOrder(order.owner, last.landing, order.priority);
 }
 
 BotMotionRules::Order UnitOrder(BotMotionRules::Word word, WorldObject const* target, float distance, float angle)
@@ -415,8 +486,20 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
             lastSearch.nodeLimit = dtStatusDetail(best->GetSearchStatus(), DT_OUT_OF_NODES);
             if (modifiedZ == INVALID_HEIGHT)
             {
-                refusal = Refusal::NoHeight;
-                return false;
+                // No way on foot: in a running arena or battleground a jump can lead there, or off onto the main floor
+                MotionMaster& mm = *bot->GetMotionMaster();
+                NearMoveRules::Place const here{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+                if (!OrderNearMove(*botAI, mm, *bot, NearMoveRules::Toward(here, {x, y, z}), nullptr,
+                                   mm.GetOrderNumber(MOTION_SLOT_ACTIVE)))
+                {
+                    refusal = Refusal::NoHeight;
+                    return false;
+                }
+
+                if (bot->IsSitState())
+                    bot->SetStandState(UNIT_STAND_STATE_STAND);
+                NoteWalk(*bot, mapId, x, y, z, priority, leadMs);
+                return true;
             }
             way = &*best;
         }
@@ -453,9 +536,10 @@ void MovementAction::NoteWalk(Unit const& mover, uint32 mapId, float x, float y,
 {
     BotMotionRules::Order order = PlaceOrder(BotMotionRules::Word::Move, x, y, z, priority);
     order.leadMs = leadMs;
+    order = MadeOf(*botAI, mover, order);
     std::uint32_t const launch = NoteLaunch(botAI, *this, mover, order);
     LastMovement& last = AI_VALUE(LastMovement&, "last movement");
-    last.Set(mapId, x, y, z, bot->GetOrientation(), 0.0f, priority);
+    last.Set(mapId, order.place.x, order.place.y, order.place.z, bot->GetOrientation(), 0.0f, priority);
     last.walk = launch;
 }
 
@@ -1478,6 +1562,7 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
         unit->UpdatePosition(unit->GetPositionX(), unit->GetPositionY(), gZ, false);
     }
 
+    uint32 const held = mm->GetOrderNumber(MOTION_SLOT_ACTIVE);
     mm->Clear();
     if (backwards)
     {
@@ -1489,7 +1574,10 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
         return;
     }
     else if (generatePath && unit == bot)
-        OrderGroundPoint(*mm, *bot, x, y, z, FORCED_MOVEMENT_NONE, way);
+    {
+        if (!OrderNearMove(*botAI, *mm, *bot, {x, y, z}, way, held))
+            OrderGroundPoint(*mm, *bot, x, y, z, FORCED_MOVEMENT_NONE, way);
+    }
     else if (airLine && unit == bot)
         CheckMountStateAction::OrderAirLine(bot, x, y, z);
     else
