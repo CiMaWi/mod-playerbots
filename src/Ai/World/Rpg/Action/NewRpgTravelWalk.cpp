@@ -151,7 +151,6 @@ TravelWalk::StepAnswer NewRpgInternal::AskTravelPath(Player* bot, TravelWalk::Pr
     path.SetCaller(Acore::CornerPath::Caller::TravelWalk);
     if (costLimit > 0.0f)
         path.SetPathCostLimit(costLimit);
-    BotMotion::StateSwimLimits(path, *bot);
     TravelWalk::StepAnswer answer;
     answer.result = path.CalculatePath(start.x, start.y, start.z, end.x, end.y, end.z, false);
     answer.type = path.GetPathType();
@@ -364,7 +363,6 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
     // (SearchBound.h): the order is the trip's own walk to its next point, whose way the travel graph planned
     PathGenerator path(bot);
     path.SetCaller(Acore::CornerPath::Caller::TravelWalk);
-    BotMotion::StateSwimLimits(path, *bot);
     bool result = false;
     {
         // A link walk's order, its cost (PA54, G201)

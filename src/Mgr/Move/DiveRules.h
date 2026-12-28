@@ -14,6 +14,7 @@
 #include <optional>
 
 #include "NearMoveRules.h"
+#include "WaterRefusal.h"
 
 // How a move goes on that has the bot or its point under water (water-movement WM7b). Game-free: MovementActions.cpp
 // does what it says. Proven by tests/dive-rules-selftest.cpp.
@@ -78,9 +79,10 @@ Course Choose(Search search, bool bothUnder, LineIsClear const& lineIsClear)
 class Refusals
 {
 public:
-    static constexpr std::uint32_t KEPT_MS = 5000;
-    static constexpr float SAME_POINT_YARDS = 2.0f;
-    static constexpr float SAME_START_YARDS = 5.0f;
+    // As the core's chase and follow keep theirs
+    static constexpr std::uint32_t KEPT_MS = Acore::WaterWay::RefusedWay::KEPT_MS;
+    static constexpr float SAME_POINT_YARDS = Acore::WaterWay::RefusedWay::SAME_GOAL_YARDS;
+    static constexpr float SAME_START_YARDS = Acore::WaterWay::RefusedWay::SAME_START_YARDS;
     static constexpr std::size_t KEPT = 8;
 
     // statesLimit: the caller states how far the bot may swim; without it the limit is the bot's breath.

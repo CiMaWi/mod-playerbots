@@ -321,22 +321,25 @@ bool BreathBeforeDive(PlayerbotAI& botAI, Player& bot, PathGenerator const& way)
                        [allowed](Breath::Piece const& piece) { return !piece.dive || piece.yards <= allowed; });
 }
 
-void StateSwimLimits(PathGenerator& path, Player& bot)
+namespace
+{
+PathGenerator::SwimLimits SwimLimitsOf(Player const& bot)
 {
     // No place to come up is looked for farther off
     constexpr float FARTHEST = static_cast<float>(Acore::PricedEnds::FARTHEST);
     std::optional<uint32> const full = bot.GetFullBreath();
     // A bot that can breathe under water is held to no limit; BreathBeforeDive takes that breathing
-    if (!full || HasBreathMeans(bot))
-    {
-        path.SetSwimLimits(FARTHEST, FARTHEST);
-        return;
-    }
+    // (the search has its owner const, the look into the bags fills a cache)
+    if (!full || HasBreathMeans(const_cast<Player&>(bot)))
+        return {FARTHEST, FARTHEST};
 
     float const speed = bot.GetSpeed(MOVE_SWIM);
-    path.SetSwimLimits(std::min(Breath::RiseYards(bot.GetBreathLeft().value_or(*full), speed), FARTHEST),
-                       std::min(Breath::DiveYards(*full, speed), FARTHEST));
+    return {std::min(Breath::RiseYards(bot.GetBreathLeft().value_or(*full), speed), FARTHEST),
+            std::min(Breath::DiveYards(*full, speed), FARTHEST)};
 }
+}  // namespace
+
+void SetSwimLimitsHook() { PathGenerator::SwimLimitsHook = &SwimLimitsOf; }
 
 bool WaterHolds(Map const& map, std::uint32_t phaseMask, float x, float y, float z)
 {

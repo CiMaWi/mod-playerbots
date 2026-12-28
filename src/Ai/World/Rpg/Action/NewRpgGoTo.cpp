@@ -167,7 +167,6 @@ NewRpgInternal::RegionEnd AskWaterStand(Player* bot, std::array<float, 3> const&
     PathGenerator path(bot);
     path.SetCaller(Acore::CornerPath::Caller::TravelWalk);
     path.SetPathCostLimit(answer.bound);
-    BotMotion::StateSwimLimits(path, *bot);
     bool const result = path.CalculatePath(from[0], from[1], from[2], to[0], to[1], to[2], false);
     uint32 const type = path.GetPathType();
     Acore::WaterWay::Word const word = path.GetCornerSearch().water;

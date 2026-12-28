@@ -545,8 +545,6 @@ DiveRules::Course MovementAction::CourseThroughWater(float x, float y, float z, 
     way->SetPathCostLimit(wayBound);
     if (swimLimit)
         way->SetSwimLimits(*swimLimit, *swimLimit);
-    else
-        BotMotion::StateSwimLimits(*way, *bot);
     way->CalculatePath(x, y, stand > INVALID_HEIGHT ? stand : z);
     lastSearch.pathType = way->GetPathType();
     lastSearch.nodeLimit = dtStatusDetail(way->GetSearchStatus(), DT_OUT_OF_NODES);
@@ -1014,9 +1012,16 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
 
 bool MovementAction::FindsFightWay(Unit* target)
 {
+    // The approach that found no way through the water has asked the same a moment ago
+    float const x = target->GetPositionX();
+    float const y = target->GetPositionY();
+    float const z = target->GetPositionZ();
+    if (DiveRefusedLately(x, y, z, Acore::CornerPath::FIGHT_COST_BOUND_YARDS))
+        return false;
+
     PathGenerator path(bot);
-    AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::FightApproach,
-                   target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
+    AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::FightApproach, x, y, z);
+    KeepDiveRefusal(path, x, y, z, Acore::CornerPath::FIGHT_COST_BOUND_YARDS);
     PathType const type = path.GetPathType();
     return NoWay::HasWay((type & FIGHT_WAY) != 0, (type & PATHFIND_FARFROMPOLY_START) != 0);
 }

@@ -123,9 +123,9 @@ bool LayerMoves(PlayerbotAI* botAI);
 // on the bed of a lake would be an order to dive. INVALID_HEIGHT without ground and water
 float StandHeight(Player const& bot, float x, float y, float z);
 
-// The yards the bot may swim under water, for every search of the module that states no others: who judges a way and
-// who orders it must state the same (Breath::RiseYards, Breath::DiveYards)
-void StateSwimLimits(PathGenerator& path, Player& bot);
+// At startup: sets PathGenerator::SwimLimitsHook, the yards a bot may swim under water, for every search that states no
+// others, the core's chase and follow too (Breath::RiseYards, Breath::DiveYards)
+void SetSwimLimitsHook();
 
 // Water movement WM19: whether the bot can breathe under water if it chooses to: a spell or form of its own, or a
 // water-breathing item it may use. Its swim limit counts that
