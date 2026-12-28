@@ -75,6 +75,9 @@ constexpr std::size_t COMMIT_FREE_STEPS = 2;
 constexpr float COMMIT_LOOK_SECONDS = 0.6f;
 constexpr float COMMIT_FREE_COS = 0.64278761f;  // in water a turn of more than 50 degrees waits: a slant is 45 off
 constexpr float SURFACE_ROOM_YARDS = 0.1f;      // with less water above it no direction that rises takes a bot anywhere
+constexpr float UNDER_YARDS = 1.0f;             // with more water above it a bot is the water rule's ...
+constexpr float UNDER_STILL_YARDS = 0.5f;       // ... and stays so with more than this
+constexpr float WISH_BELOW_YARDS = 2.0f;        // a wish this far under the ceiling takes a bot down
 constexpr float KEPT_YARDS = 0.001f;            // a break this small is float noise: the entry is kept
 constexpr float REACH_SLACK_YARDS = 0.01f;
 constexpr float PROGRESS_YARDS = 0.5f;
@@ -293,6 +296,8 @@ inline Point Direction(std::size_t direction)
 
 // The directions in water: 0 to 23 level, as on land; 24 to 31 up and 32 to 39 down at 45 degrees, over the bearings of
 // every third level one; 40 straight up, 41 straight down
+constexpr std::size_t SLANTS_DOWN = 32;
+constexpr std::size_t STRAIGHT_UP = 40;
 constexpr std::array<Point3, DIRECTIONS_IN_SPACE> SPACE_DIRECTIONS = []
 {
     constexpr float SLANT = 0.70710678f;
@@ -302,11 +307,11 @@ constexpr std::array<Point3, DIRECTIONS_IN_SPACE> SPACE_DIRECTIONS = []
     for (std::size_t k = 0; k < 8; ++k)
     {
         Point3 const level = all[3 * k];
-        all[24 + k] = {level.x * SLANT, level.y * SLANT, SLANT};
-        all[32 + k] = {level.x * SLANT, level.y * SLANT, -SLANT};
+        all[DIRECTIONS + k] = {level.x * SLANT, level.y * SLANT, SLANT};
+        all[SLANTS_DOWN + k] = {level.x * SLANT, level.y * SLANT, -SLANT};
     }
-    all[40] = {0.0f, 0.0f, 1.0f};
-    all[41] = {0.0f, 0.0f, -1.0f};
+    all[STRAIGHT_UP] = {0.0f, 0.0f, 1.0f};
+    all[STRAIGHT_UP + 1] = {0.0f, 0.0f, -1.0f};
     return all;
 }();
 
@@ -818,6 +823,7 @@ struct Memory
     bool leapt = false;            // this flight has had its one jump that does not gain on the filter
     LastJump jumped;
     Fled fled;
+    bool water = false;  // the water rule decided the last step
 };
 
 // Where the caller lets a decision be a jump
@@ -846,6 +852,64 @@ struct Input
     // In water: the height the bot floats at with its head out. It gets no higher, and one found higher is taken there
     float ceiling = std::numeric_limits<float>::max();
 };
+
+// Whether something draws the bot down: a within whose place is known to lie more than WISH_BELOW_YARDS under the
+// ceiling, or a corner of a dive at any depth, for a tunnel's lip may hang 1 yd under the surface
+inline bool WishBelow(Input const& in)
+{
+    std::size_t const unitCount = in.units ? std::min(in.unitCount, UNITS_MAX) : 0;
+    for (std::size_t e = 0; in.entries && e < std::min(in.entryCount, LIST_MAX); ++e)
+    {
+        Entry const& entry = in.entries[e];
+        if (entry.kind != Kind::Within)
+            continue;
+        float z = entry.z;
+        if (entry.anchor != Anchor::Point)
+        {
+            Unit const* const end = in.units + unitCount;
+            Unit const* unit = std::find_if(in.units, end, [&](Unit const& one) { return one.id == entry.unitId; });
+            if (unit == end)
+                continue;
+            if (entry.late && in.chased && in.chased->id == entry.unitId)
+                unit = in.chased;
+            z = unit->z;
+        }
+        else if (entry.span == Span::Map)
+            continue;
+        else if (entry.close && entry.span == Span::Space)
+            return true;
+        if (in.ceiling - z > WISH_BELOW_YARDS)
+            return true;
+    }
+    return false;
+}
+
+// Whether the water rule decides a step, else the land rule on the mesh, for which the surface is floor. The caller
+// knows whether the bot swims, and whether its place or one up to 1 yd below it is in a box. The land rule cannot lead
+// under, so without a wish below, and in a flight, the surface is its own: a bot that has come up stays up. That is
+// what lets the rule change only once in a world that stands still, though the two measure ranges differently
+inline bool WaterDecides(Input const& in, bool swims, bool inBox)
+{
+    if (!swims || !inBox)
+        return false;
+    if (in.ceiling - in.bot.z > (in.memory.water ? UNDER_STILL_YARDS : UNDER_YARDS))
+        return true;
+    std::size_t const count = in.entries ? std::min(in.entryCount, LIST_MAX) : 0;
+    bool const flees =
+        std::any_of(in.entries, in.entries + count, [](Entry const& entry) { return entry.kind == Kind::AwayFrom; });
+    return !flees && WishBelow(in);
+}
+
+// What the land rule is handed after a step in water: it has no slants, so a last direction is the level one over the
+// same bearing, and none after one straight up or down
+inline Memory MemoryForLand(Memory memory)
+{
+    memory.water = false;
+    std::uint8_t& last = memory.lastDirection;
+    if (last >= DIRECTIONS)
+        last = last < STRAIGHT_UP ? static_cast<std::uint8_t>(3 * (last % 8)) : NO_DIRECTION;
+    return memory;
+}
 
 enum class Ground : std::uint8_t
 {
@@ -1538,6 +1602,7 @@ struct OutputAt
     bool looked = false;          // ... or asked the ground ahead for it: one ground test more
     std::uint32_t fleeLooks = 0;  // a fleeing bot's asks for the ground a second ahead: as many ground tests more
     DirectionSet endsSoon;        // the candidates whose ground ends within that second
+    DirectionSet closed;          // in water: the directions the water or the surface refused (Wobbles)
     std::uint32_t arcs = 0;       // the directions asked for a jump
     std::uint32_t flown = 0;      // ... and the arcs flown for them, at most JUMP_ARCS each
 };
@@ -2606,6 +2671,10 @@ OutputAt<P> DecideIn(Input const& in, GroundTest&& ground, [[maybe_unused]] ArcT
         refused[pick] = true;
         ++out.refused;
     }
+    if constexpr (IN_SPACE<P>)
+        for (std::size_t c = 0; c < p.candidates; ++c)
+            if (refused[c])
+                out.closed.Add(c);
 
     Decision& d = out.decision;
     std::int8_t close = NO_UNIT;
@@ -2817,6 +2886,8 @@ OutputAt<P> DecideIn(Input const& in, GroundTest&& ground, [[maybe_unused]] ArcT
     // The no-progress and quiet clocks, on the time handed in (§9; invariants 8 and 11)
     Memory& m = out.memory;
     m = in.memory;
+    if constexpr (IN_SPACE<P>)
+        m.water = true;
     if (!m.started)
     {
         m.started = true;
@@ -2907,8 +2978,9 @@ Output Decide(Input const& in, GroundTest&& ground)
     return Decide(walks, ground, [](ArcAsk const&) { return ArcAnswer{}; });
 }
 
-// ... for a bot in open water. `water(from, to)` returns a GroundAnswer for the straight line between two places: how
-// far it is open water, NoFloor where the bot's own place is none
+// ... for a bot in open water (WaterDecides). `water(from, to)` returns a GroundAnswer for the straight line between
+// two places: how far it is open water, NoFloor where the bot's own place is none. The land rule takes the memory of
+// such a step through MemoryForLand, and no entry of Span::Height
 template <typename WaterTest>
     requires std::is_invocable_r_v<GroundAnswer, WaterTest&, Point3 const&, Point3 const&>
 OutputAt<Point3> Decide(Input const& in, WaterTest&& water)
@@ -2934,8 +3006,8 @@ inline std::uint8_t MoveOf(Decision const& decision)
     return decision.move == Move::Stand ? static_cast<std::uint8_t>(STANDING) : decision.candidate;
 }
 
-// Two moves apart: two directions more than 7.5 degrees apart, which with 24 directions is any two; standing and no
-// order are values of their own
+// Two moves apart: two directions more than 7.5 degrees apart, which is any two, in water too; standing and no order
+// are values of their own
 inline bool MovesApart(std::uint8_t a, std::uint8_t b) { return a != b; }
 
 // The moves went A, B, then back to A, and the ground did not force the return: it refused B at this step, or A at the
@@ -2950,8 +3022,15 @@ inline bool Wobbles(std::uint8_t a, std::uint8_t b, std::uint8_t c, DirectionSet
     return !forced;
 }
 
-// Quick back and forth (AV.13): the bot turned by more than 30 degrees and is back within 15 of the old heading inside
-// a second, whatever forced it. Standing between is no turn. A step brings one at most
+// Whether two directions are at most 15 degrees apart: in water none but two level ones are so near
+inline bool Beside(std::size_t a, std::size_t b)
+{
+    return a == b || (a < DIRECTIONS && b < DIRECTIONS && StepsApart(a, b) <= 1);
+}
+
+// Quick back and forth (AV.13): the bot turned by more than a commitment lets go free (30 degrees, 50 in water) and is
+// back within 15 of the old heading inside a second, whatever forced it. Standing between is no turn. A step brings one
+// at most
 struct QuickTurns
 {
     static constexpr std::size_t KEPT = 12;
@@ -2962,6 +3041,8 @@ struct QuickTurns
     std::uint32_t taken = 0;
     std::uint32_t count = 0;
 
+    // P as in the rule that decided the step
+    template <typename P = Point>
     void Add(std::uint8_t move, std::uint32_t nowMs)
     {
         bool away = false;
@@ -2974,9 +3055,10 @@ struct QuickTurns
                 break;
             if (moves[i] >= CANDIDATES_MAX)
                 continue;
-            std::size_t const apart = StepsApart(DirectionOf(moves[i]), DirectionOf(move));
-            back = away && apart <= 1;
-            away = away || apart > COMMIT_FREE_STEPS;
+            back = away && Beside(DirectionOf(moves[i]), DirectionOf(move));
+            // On land the ring may hold a slant from before the bot came up
+            bool const slant = moves[i] >= DIRECTIONS;
+            away = away || (slant ? TurnsFar<Point3>(moves[i], move) : TurnsFar<P>(moves[i], move));
         }
         count += back ? 1 : 0;
         moves[taken % KEPT] = move;
@@ -2994,28 +3076,50 @@ struct WobbleCut
     std::size_t cut = 0;      // entries cut, lowest rank first
 };
 
-// The wobble row's text, enough to draw the step again (AS26): `wobble <A> <B> <C> f<facing>` (degrees; `s` standing,
-// `-` no order), ` w<degrees>:<yards>` for each direction the ground refused with the yards it reached, then
-// `; h <x>/<y>` for each chaser's home a fleeing bot runs from (AwayFrom, its place from the bot's; AS27b), then
-// `; <rank><o|i> <x>/<y> r<range>` for each measured entry, highest rank first: `o` farther than, `i` within, its
-// anchor's place from the bot's, a moving unit's ` v<x>/<y>` (yards a second) and ` c` when it chases the bot. What
-// does not fit is cut by rank, lowest first, and ends the text as ` +<count>`. No comma: it is the row's separator
-inline WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uint8_t b, std::uint8_t c,
-                            Prepared const& p, DirectionSet const& refused, float const* reached)
+// A direction's name in the wobble row's text: the degrees of its bearing, with `u` or `d` for a slant up or down; `up`
+// and `down` straight; `s` standing, `-` no order
+inline void MoveName(char* text, std::size_t size, std::uint8_t move)
+{
+    if (move < DIRECTIONS)
+        std::snprintf(text, size, "%u", static_cast<unsigned>(move) * 360u / static_cast<unsigned>(DIRECTIONS));
+    else if (move < STRAIGHT_UP)
+        std::snprintf(text, size, "%u%c", move % 8u * 45u, move < SLANTS_DOWN ? 'u' : 'd');
+    else if (move < DIRECTIONS_IN_SPACE)
+        std::snprintf(text, size, "%s", move == STRAIGHT_UP ? "up" : "down");
+    else
+        std::snprintf(text, size, "%s", move == STANDING ? "s" : "-");
+}
+
+// ... and a way in it: `<x>/<y>`, in water with its height `<x>/<y>/<z>`, of a level `-/-/<z>`
+template <typename P>
+int WayText(char* out, std::size_t size, P const& way, [[maybe_unused]] Span span)
+{
+    if constexpr (IN_SPACE<P>)
+    {
+        if (span == Span::Height)
+            return std::snprintf(out, size, "-/-/%.1f", way.z);
+        if (span == Span::Space)
+            return std::snprintf(out, size, "%.1f/%.1f/%.1f", way.x, way.y, way.z);
+    }
+    return std::snprintf(out, size, "%.1f/%.1f", way.x, way.y);
+}
+
+// The wobble row's text, enough to draw the step again (AS26): `wobble <A> <B> <C> f<facing>` (degrees; MoveName), in
+// water ` room<yards>` up to the ceiling, ` w<direction>:<yards>` for each direction refused with the yards the ground
+// reached, then `; h <x>/<y>` for each chaser's home a fleeing bot runs from (AwayFrom, its place from the bot's;
+// AS27b), then `; <rank><o|i> <way> r<range>` for each measured entry, highest rank first: `o` farther than, `i`
+// within, its anchor's place from the bot's (WayText), a moving unit's ` v<way>` (yards a second) and ` c` when it
+// chases the bot. What does not fit is cut by rank, lowest first, and ends the text as ` +<count>`. No comma: it is the
+// row's separator
+template <typename P>
+WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uint8_t b, std::uint8_t c, PreparedAt<P> const& p,
+                     DirectionSet const& refused, float const* reached)
 {
     constexpr std::size_t END_ROOM = 8;  // " +<count>"
     WobbleCut made;
     if (!out || cap < 2 * END_ROOM)
         return made;
     out[0] = '\0';
-    auto move = [](char* text, std::size_t size, std::uint8_t value)
-    {
-        if (value < CANDIDATES_MAX)
-            std::snprintf(text, size, "%u",
-                          static_cast<unsigned>(DirectionOf(value)) * 360u / static_cast<unsigned>(DIRECTIONS));
-        else
-            std::snprintf(text, size, "%s", value == STANDING ? "s" : "-");
-    };
     auto add = [&](char const* part)
     {
         std::size_t const size = std::strlen(part);
@@ -3026,20 +3130,24 @@ inline WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uin
         return true;
     };
     std::array<std::array<char, 8>, 3> moves{};
-    move(moves[0].data(), moves[0].size(), a);
-    move(moves[1].data(), moves[1].size(), b);
-    move(moves[2].data(), moves[2].size(), c);
+    MoveName(moves[0].data(), moves[0].size(), a);
+    MoveName(moves[1].data(), moves[1].size(), b);
+    MoveName(moves[2].data(), moves[2].size(), c);
     std::array<char, 96> part{};
     float const facing = std::remainder(p.bot.facing, TWO_PI) * 360.0f / TWO_PI;
     std::snprintf(part.data(), part.size(), "wobble %s %s %s f%.0f", moves[0].data(), moves[1].data(), moves[2].data(),
                   facing < 0.0f ? facing + 360.0f : facing);
     add(part.data());
-    for (std::size_t k = 0; k < DIRECTIONS; ++k)
+    if constexpr (IN_SPACE<P>)
+    {
+        std::snprintf(part.data(), part.size(), " room%.1f", p.ceiling - p.bot.z);
+        add(part.data());
+    }
+    for (std::size_t k = 0; k < (IN_SPACE<P> ? DIRECTIONS_IN_SPACE : DIRECTIONS); ++k)
         if (refused.Has(k))
         {
-            std::snprintf(part.data(), part.size(), " w%u:%.1f",
-                          static_cast<unsigned>(k) * 360u / static_cast<unsigned>(DIRECTIONS),
-                          reached ? reached[k] : 0.0f);
+            MoveName(moves[0].data(), moves[0].size(), static_cast<std::uint8_t>(k));
+            std::snprintf(part.data(), part.size(), " w%s:%.1f", moves[0].data(), reached ? reached[k] : 0.0f);
             add(part.data());
         }
     std::size_t const measured = p.rankStart[RANKS_MAX];
@@ -3060,30 +3168,37 @@ inline WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uin
             --left;
         }
     }
+    P const bot = PlaceAt<P>(p.bot.x, p.bot.y, p.bot.z);
     for (std::size_t i = 0; i < measured && !made.cut; ++i)
     {
         std::size_t const e = p.byRank[i];
         Entry const& entry = p.entries[e];
-        Point place{entry.x, entry.y};
-        Point velocity{};
+        P place = PlaceAt<P>(entry.x, entry.y, entry.z);
+        P velocity{};
         bool chases = false;
         if (entry.anchor != Anchor::Point)
         {
             Unit const& unit = UnitOfEntry(p, e);
-            place = {unit.x, unit.y};
+            place = PlaceAt<P>(unit.x, unit.y, unit.z);
             if (entry.anchor == Anchor::Offset)
                 place = Add(place, p.offsets[e]);
-            velocity = Velocity(unit);
-            chases = AnchorChases(entry, unit, Point{p.bot.x, p.bot.y});
+            velocity = VelocityIn<P>(unit);
+            chases = AnchorChases(entry, unit, bot);
         }
-        int size = std::snprintf(part.data(), part.size(), "; %u%c %.1f/%.1f r%.1f", static_cast<unsigned>(entry.rank),
-                                 entry.kind == Kind::FartherThan ? 'o' : 'i', place.x - p.bot.x, place.y - p.bot.y,
-                                 entry.range);
-        if (size > 0 && (velocity.x != 0.0f || velocity.y != 0.0f))
-            size += std::snprintf(part.data() + size, part.size() - static_cast<std::size_t>(size), " v%.1f/%.1f",
-                                  velocity.x, velocity.y);
-        if (size > 0 && chases)
-            std::snprintf(part.data() + size, part.size() - static_cast<std::size_t>(size), " c");
+        std::size_t size = 0;
+        auto const grown = [&](int more) { size = std::min(part.size() - 1, size + std::max(more, 0)); };
+        grown(std::snprintf(part.data(), part.size(), "; %u%c ", static_cast<unsigned>(entry.rank),
+                            entry.kind == Kind::FartherThan ? 'o' : 'i'));
+        grown(WayText(part.data() + size, part.size() - size, Sub(place, bot),
+                      entry.anchor == Anchor::Point ? entry.span : Span::Space));
+        grown(std::snprintf(part.data() + size, part.size() - size, " r%.1f", entry.range));
+        if (Dot(velocity, velocity) > 0.0f)
+        {
+            grown(std::snprintf(part.data() + size, part.size() - size, " v"));
+            grown(WayText(part.data() + size, part.size() - size, velocity, Span::Space));
+        }
+        if (chases)
+            grown(std::snprintf(part.data() + size, part.size() - size, " c"));
         if (!add(part.data()))
         {
             made.cut = left;
