@@ -14,6 +14,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "BotMotion.h"
 #include "Creature.h"
 #include "GameObject.h"
 #include "Log.h"
@@ -27,7 +28,8 @@ namespace UnreachedSpawns
 namespace
 {
 // The causes PA199d's build writes (quest-node-rows.js UNREACHED_CAUSES), by index
-constexpr std::array<std::string_view, 3> CAUSES = {"island", "no_floor", "water"};
+constexpr std::string_view WATER = "water";
+constexpr std::array<std::string_view, 3> CAUSES = {"island", "no_floor", WATER};
 constexpr uint8 KIND_CREATURE = 0;
 constexpr uint8 KIND_OBJECT = 1;
 
@@ -103,7 +105,12 @@ std::string_view CauseOf(WorldObject const* object)
     auto const it = table->find(KeyOf(object->ToCreature() ? KIND_CREATURE : KIND_OBJECT, spawn));
     if (it == table->end() || it->second.map != object->GetMapId())
         return {};
-    return CAUSES[it->second.cause];
+    std::string_view const cause = CAUSES[it->second.cause];
+    // Water-movement WM8b: a bot dives to it
+    if (cause == WATER && BotMotion::WaterHolds(*object->GetMap(), object->GetPhaseMask(), object->GetPositionX(),
+                                                object->GetPositionY(), object->GetPositionZ()))
+        return {};
+    return cause;
 }
 
 std::string_view CauseOfSpawn(uint8 kind, uint32 spawnId)

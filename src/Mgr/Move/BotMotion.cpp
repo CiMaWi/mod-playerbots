@@ -13,14 +13,20 @@
 #include "EventLog.h"
 #include "EventWanted.h"
 #include "LastMovementValue.h"
+#include "Map.h"
+#include "MapCollisionData.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
 #include "ObjectDefines.h"
+#include "PathGenerator.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PricedEnds.h"
 #include "Steering.h"
 #include "Timer.h"
+#include "WaterBoxes.h"
+#include "WaterWay.h"
 
 namespace BotMotion
 {
@@ -144,6 +150,80 @@ float StandHeight(Player const& bot, float x, float y, float z)
         return ground;
 
     return bot.HasWaterWalkAura() ? water.Level : std::max(ground, water.Level - bot.GetMinHeightInWater());
+}
+
+void StateSwimLimits(PathGenerator& path, Player const& bot)
+{
+    // No place to come up is looked for farther off
+    constexpr float FARTHEST = static_cast<float>(Acore::PricedEnds::FARTHEST);
+    std::optional<uint32> const full = bot.GetFullBreath();
+    if (!full)
+    {
+        path.SetSwimLimits(FARTHEST, FARTHEST);
+        return;
+    }
+
+    float const speed = bot.GetSpeed(MOVE_SWIM);
+    path.SetSwimLimits(std::min(Breath::RiseYards(bot.GetBreathLeft().value_or(*full), speed), FARTHEST),
+                       std::min(Breath::DiveYards(*full, speed), FARTHEST));
+}
+
+bool WaterHolds(Map const& map, std::uint32_t phaseMask, float x, float y, float z)
+{
+    Acore::WaterBoxes::Water const* const water = map.GetMapCollisionData().GetWater();
+    return water && map.IsUnderWater(phaseMask, x, y, z, DEFAULT_COLLISION_HEIGHT) &&
+           water->Near({x, y, z}, Acore::WaterWay::BOX_REACH).has_value();
+}
+
+std::optional<NearMoveRules::Place> DiveStart(PathGenerator const& way)
+{
+    for (Acore::PathStretches::Stretch const& stretch : way.GetStretches())
+        if (stretch.kind == Acore::PathStretches::StretchKind::Dive && stretch.from < way.GetPath().size())
+        {
+            G3D::Vector3 const& at = way.GetPath()[stretch.from];
+            return NearMoveRules::Place{at.x, at.y, at.z};
+        }
+    return std::nullopt;
+}
+
+void NoteDive(PlayerbotAI& botAI, Player const& bot, PathGenerator const* way, bool pointUnder)
+{
+    DiveRules::Dive& dive = StoreOf(botAI).dive;
+    std::optional<NearMoveRules::Place> const start =
+        way ? DiveStart(*way)
+            : std::optional(NearMoveRules::Place{bot.GetPositionX(), bot.GetPositionY(), bot.GetPositionZ()});
+    dive.ordered = pointUnder && start;
+    if (!dive.ordered)
+        return;
+    dive.start = *start;
+    dive.mapId = bot.GetMapId();
+}
+
+void NoteDiveReached(PlayerbotAI& botAI)
+{
+    if (Steering::UnderSurface(botAI.GetBot()))
+        StoreOf(botAI).dive.reached = true;
+}
+
+bool FillsBreath(PlayerbotAI& botAI, Player const& bot)
+{
+    bool& filling = StoreOf(botAI).dive.filling;
+    filling = filling && bot.GetBreathLeft() && !Steering::UnderSurface(&bot);
+    return filling;
+}
+
+bool FillFirst(PlayerbotAI& botAI, Player const& bot, float yardsToDive)
+{
+    bool& filling = StoreOf(botAI).dive.filling;
+    filling = Breath::FillsFirst(bot.GetBreathLeft(), bot.GetFullBreath().value_or(0), Steering::UnderSurface(&bot),
+                                 yardsToDive, bot.GetSpeed(bot.IsInWater() ? MOVE_SWIM : MOVE_RUN));
+    return filling;
+}
+
+bool NearDive(PlayerbotAI const& botAI, Player const& bot)
+{
+    return botAI.motion && DiveRules::NearStart(botAI.motion->dive, bot.GetMapId(),
+                                                {bot.GetPositionX(), bot.GetPositionY(), bot.GetPositionZ()});
 }
 
 bool Walks(Unit const& unit)

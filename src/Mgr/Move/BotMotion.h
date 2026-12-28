@@ -17,6 +17,8 @@
 #include "NearMoveRules.h"
 
 class LastMovement;
+class Map;
+class PathGenerator;
 class Player;
 class PlayerbotAI;
 class Unit;
@@ -53,6 +55,7 @@ struct Store
     // The searches through the water that found no way: not asked again for a moment
     DiveRules::Refusals refusedDives;
     Breathing breath;
+    DiveRules::Dive dive;
     // Where the order was given: a place of another map is never reached here
     std::uint32_t mapId = 0;
     std::uint32_t instanceId = 0;
@@ -114,6 +117,29 @@ bool LayerMoves(PlayerbotAI* botAI);
 // The height at which the bot stands on the ground under the point, or floats where that ground is under water: a point
 // on the bed of a lake would be an order to dive. INVALID_HEIGHT without ground and water
 float StandHeight(Player const& bot, float x, float y, float z);
+
+// The yards the bot may swim under water, for every search of the module that states no others: who judges a way and
+// who orders it must state the same (Breath::RiseYards, Breath::DiveYards)
+void StateSwimLimits(PathGenerator& path, Player const& bot);
+
+// Whether the point lies under water that the map's water boxes hold: a search leads there, and a floor does not
+bool WaterHolds(Map const& map, std::uint32_t phaseMask, float x, float y, float z);
+
+// Where the way first goes under water; none: nowhere
+std::optional<NearMoveRules::Place> DiveStart(PathGenerator const& way);
+
+// The bot got an order on foot. way: its search, none for a straight line; pointUnder: the order's point is under water
+void NoteDive(PlayerbotAI& botAI, Player const& bot, PathGenerator const* way, bool pointUnder);
+
+// The bot's walk says that it is at its place: with the head under water the dive's `there`
+void NoteDiveReached(PlayerbotAI& botAI);
+
+// Whether the bot waits for a full breath now. FillFirst: whether it begins to, before a dive this far off
+bool FillsBreath(PlayerbotAI& botAI, Player const& bot);
+bool FillFirst(PlayerbotAI& botAI, Player const& bot, float yardsToDive);
+
+// Whether the bot's order goes under water near by: it stays off its mount
+bool NearDive(PlayerbotAI const& botAI, Player const& bot);
 
 // Whether the unit's spline leads on from where it stands; a turn's does not
 bool Walks(Unit const& unit);

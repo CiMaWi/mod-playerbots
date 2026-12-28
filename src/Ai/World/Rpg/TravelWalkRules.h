@@ -31,6 +31,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "TravelWalkTypes.h"
@@ -420,6 +421,33 @@ inline ProbeWhy SearchWhy(std::uint32_t type, std::uint32_t status)
     return ProbeWhy::None;
 }
 
+// The same with the water's word of the search (WaterWay::RefusalOf, empty for none). Without boxes the search answers
+// as it always did, so that word counts only where it found no way
+inline ProbeWhy WaterWhy(std::string_view water, ProbeWhy why)
+{
+    if (water == "dive_blocked")
+        return ProbeWhy::DiveBlocked;
+    if (water == "dive_deep")
+        return ProbeWhy::DiveDeep;
+    return water == "no_water" && why != ProbeWhy::None ? ProbeWhy::NoWater : why;
+}
+
+// The cause word of a walk refused in the water, nullptr for any other reason
+constexpr char const* DiveWord(ProbeWhy why)
+{
+    switch (why)
+    {
+        case ProbeWhy::DiveBlocked:
+            return "dive_blocked";
+        case ProbeWhy::DiveDeep:
+            return "dive_deep";
+        case ProbeWhy::NoWater:
+            return "no_water";
+        default:
+            return nullptr;
+    }
+}
+
 // A probe's answer with its reason (SearchWhy), as the engine's walk probe asks it; an answer without one
 // (ProbeAnswer) names none
 struct StepAnswer : ProbeAnswer
@@ -661,6 +689,10 @@ inline char const* WhyWord(ProbeWhy why)
             return "nodes";
         case ProbeWhy::TooLong:
             return "too_long";
+        case ProbeWhy::DiveBlocked:
+        case ProbeWhy::DiveDeep:
+        case ProbeWhy::NoWater:
+            return DiveWord(why);
     }
     return "?";
 }

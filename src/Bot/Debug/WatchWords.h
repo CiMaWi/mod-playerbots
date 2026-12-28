@@ -243,7 +243,10 @@ constexpr Word LEG_WORDS[] = {{"timeout", "took too long"},
                               {"moved", "teleported astray"},
                               {"no_arrival", "the portal led nowhere"},
                               {"way_blocked", "the way is blocked"},
-                              {"portal_refused", "the door refused me"}};
+                              {"portal_refused", "the door refused me"},
+                              {"dive_blocked", "no way through the water"},
+                              {"dive_deep", "too deep for one breath"},
+                              {"no_water", "cannot swim there"}};
 
 // `none` has no words: a route no tie decided names its first stop alone
 constexpr Word TIE_WORDS_SAID[] = {

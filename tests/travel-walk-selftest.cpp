@@ -546,6 +546,15 @@ int main()
                   SearchWhy(PATH_NORMAL, 0) == ProbeWhy::None,
               "PA115b: the search's reasons: far from the floor at either end, no way joins, the node limit, none");
 
+        // Water-movement WM8b: the water's word stands over the search's; without boxes only where no way was found
+        check(WaterWhy("dive_blocked", ProbeWhy::NoJoin) == ProbeWhy::DiveBlocked &&
+                  WaterWhy("dive_deep", ProbeWhy::NoJoin) == ProbeWhy::DiveDeep &&
+                  WaterWhy("no_water", ProbeWhy::NoEnd) == ProbeWhy::NoWater &&
+                  WaterWhy("no_water", ProbeWhy::None) == ProbeWhy::None &&
+                  WaterWhy("", ProbeWhy::NoJoin) == ProbeWhy::NoJoin && !DiveWord(ProbeWhy::NoJoin) &&
+                  RefusalReason(Probe::PathType, ProbeWhy::DiveDeep) == "path_type:dive_deep",
+              "WM8b: a walk refused in the water names the water's word");
+
         // A way that ends short of the walk's end by more than the waypoint's reach (an end beside the floor): refused,
         // reason none; the follower would stop short of the waypoint it walks to. Mutant: no arrival test
         P const waypoint{40.0f, 0.0f, 0.0f};

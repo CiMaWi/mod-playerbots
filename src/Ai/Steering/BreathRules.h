@@ -17,6 +17,10 @@ namespace Breath
 {
 // Kept over the way to air: the check's interval, a turn of the move and a way longer than the straight line
 constexpr std::uint32_t MARGIN_MS = 5000;
+// What a bot does at its end under water (loot, a talk), kept free of the swim there and back
+constexpr std::uint32_t TASK_MS = 10000;
+// With the head out the breath comes back this many times as fast as it goes (the server's rule)
+constexpr std::uint32_t REFILL_RATE = 10;
 
 enum class Order : std::uint8_t
 {
@@ -41,7 +45,10 @@ enum class Mutant : std::uint8_t
     None,
     LeavesTooLate,   // leaves when the breath left is the margin only: the way to air is not counted
     LeavesAirEarly,  // the hold ends as soon as the head is out
-    BindsBreather    // no breath left read counts as none left
+    BindsBreather,   // no breath left read counts as none left
+    NoTask,          // the dive's limit leaves no time for the task
+    OneWay,          // the dive's limit does not count the way back to air
+    FillsAnywhere    // the bot stands still for its breath however far the dive is
 };
 inline Mutant mutant = Mutant::None;
 #endif
@@ -50,6 +57,40 @@ inline Mutant mutant = Mutant::None;
 inline std::uint32_t WayMs(float yards, float speed)
 {
     return static_cast<std::uint32_t>(std::max(yards, 0.0f) * 1000.0f / std::max(speed, 1.0f));
+}
+
+// The yards a bot may swim to an end under water in one full breath: there, the task, back to air and the margin. The
+// way back is taken as long as the way there, for the bot knows that one
+inline float DiveYards(std::uint32_t fullMs, float speed)
+{
+    std::uint32_t kept = MARGIN_MS + TASK_MS;
+    float ways = 2.0f;
+#ifdef BREATH_MUTANTS
+    if (mutant == Mutant::NoTask)
+        kept = MARGIN_MS;
+    if (mutant == Mutant::OneWay)
+        ways = 1.0f;
+#endif
+    return fullMs > kept ? static_cast<float>(fullMs - kept) / 1000.0f * speed / ways : 0.0f;
+}
+
+// The yards a bot may swim up from where it is, with the breath it has left
+inline float RiseYards(std::uint32_t leftMs, float speed)
+{
+    return leftMs > MARGIN_MS ? static_cast<float>(leftMs - MARGIN_MS) / 1000.0f * speed : 0.0f;
+}
+
+// Whether a bot waits for its breath before it goes on to a dive: not while the way there gives the time
+inline bool FillsFirst(std::optional<std::uint32_t> leftMs, std::uint32_t fullMs, bool under, float yardsToDive,
+                       float speed)
+{
+    if (!leftMs || under || *leftMs >= fullMs)
+        return false;
+#ifdef BREATH_MUTANTS
+    if (mutant == Mutant::FillsAnywhere)
+        return true;
+#endif
+    return (fullMs - *leftMs) / REFILL_RATE > WayMs(yardsToDive, speed);
 }
 
 inline Order Decide(Reading const& reading)

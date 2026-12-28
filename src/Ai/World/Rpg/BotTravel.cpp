@@ -500,6 +500,8 @@ bool BotTravel::NoteShutIn(WorldTravel::SightPoint const& spot, uint32 opensMs)
 std::optional<FailedAttempts::Noted> BotTravel::NoteFailure(std::string_view word,
                                                             FailedAttempts::Failure const& failure, uint32 tripId)
 {
+    if (FailedAttempts::OfTheMoment(word, bot->GetBreathLeft().has_value()))
+        return std::nullopt;
     uint32 const baseMs = TestConstraints::ShortAvoid(botAI->testConstraints)
                               ? TestConstraints::SHORT_AVOID_MS
                               : sPlayerbotAIConfig.WorldTravel.StuckAvoidSeconds * IN_MILLISECONDS;

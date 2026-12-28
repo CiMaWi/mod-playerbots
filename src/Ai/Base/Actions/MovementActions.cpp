@@ -517,7 +517,8 @@ bool MovementAction::KeepDiveRefusal(PathGenerator const& path, float x, float y
     bool const tooDear = path.GetCornerSearch().water == Acore::WaterWay::Word::TooLong;
     BotMotion::StoreOf(*botAI).refusedDives.Note(bot->GetMapId(),
                                                  {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
-                                                 {x, y, z}, swimLimit.has_value(), tooDear ? bound : 0.0f, getMSTime());
+                                                 {x, y, z}, swimLimit.has_value(), tooDear ? bound : 0.0f, getMSTime(),
+                                                 Acore::WaterWay::RefusalOf(path.GetCornerSearch().water));
     // A bound of the caller's or the node limit is no word of the water
     if (char const* const word = Acore::WaterWay::RefusalOf(path.GetCornerSearch().water); *word)
         NoteDiveRefused(*botAI, *bot, {x, y, z}, word);
@@ -544,6 +545,8 @@ DiveRules::Course MovementAction::CourseThroughWater(float x, float y, float z, 
     way->SetPathCostLimit(wayBound);
     if (swimLimit)
         way->SetSwimLimits(*swimLimit, *swimLimit);
+    else
+        BotMotion::StateSwimLimits(*way, *bot);
     way->CalculatePath(x, y, stand > INVALID_HEIGHT ? stand : z);
     lastSearch.pathType = way->GetPathType();
     lastSearch.nodeLimit = dtStatusDetail(way->GetSearchStatus(), DT_OUT_OF_NODES);
@@ -593,11 +596,23 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
     // point too: the point generator could find none and leave the bot in place under its order.
     bool dives = false;
     bool refused = false;
+    bool pointUnder = false;
+    // A dive has its reason in the order's end; the way up for air (swimLimit) has none
+    auto const noteDive = [&](PathGenerator const* way)
+    {
+        if (swimLimit)
+            return;
+        // A way at hand was not asked for its end yet
+        bool const endUnder =
+            pointUnder ||
+            (way && Dives(way) && bot->GetMap()->IsUnderWater(bot->GetPhaseMask(), x, y, z, bot->GetCollisionHeight()));
+        BotMotion::NoteDive(*botAI, *bot, way, endUnder);
+    };
     std::optional<PathGenerator> best;
     if (generatePath && !ownWay && !bot->GetVehicle() && !bot->GetTransport())
     {
         bool const botUnder = Steering::UnderSurface(bot);
-        bool const pointUnder = bot->GetMap()->IsUnderWater(bot->GetPhaseMask(), x, y, z, bot->GetCollisionHeight());
+        pointUnder = bot->GetMap()->IsUnderWater(bot->GetPhaseMask(), x, y, z, bot->GetCollisionHeight());
         dives = botUnder || pointUnder;
         DiveRules::Course const course =
             dives ? CourseThroughWater(x, y, z, botUnder, pointUnder, best) : DiveRules::Course::Mesh;
@@ -642,6 +657,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
             // bot->CastStop();
 
             DoMovePoint(bot, x, y, z, generatePath, backwards, ownWay);
+            noteDive(ownWay);
             NoteWalk(*bot, mapId, x, y, z, priority, leadMs);
             return true;
         }
@@ -697,6 +713,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
             // bot->CastStop();
 
             DoMovePoint(bot, x, y, modifiedZ, generatePath, backwards, way);
+            noteDive(way);
             NoteWalk(*bot, mapId, x, y, modifiedZ, priority, leadMs);
             return true;
         }

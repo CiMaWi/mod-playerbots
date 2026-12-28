@@ -48,6 +48,23 @@ void Run()
     Check(Ask(std::nullopt, true, false, 0.0f) == Order::None, "nor at the surface");
     Check(Breath::Decide({5000, true, false, 3.0f, 0.0f}) == Order::Up, "no swim speed: counted as 1 yd/s");
     Check(Breath::WayMs(-2.0f, 5.0f) == 0, "no way below zero");
+
+    // A dive's limits: 180 s of breath at 4 yd/s. There 82.5 s, the task 10 s, back 82.5 s, the margin 5 s
+    float const limit = Breath::DiveYards(180000, 4.0f);
+    Check(limit == 330.0f, "one breath holds the way there, the task, the way back and the margin");
+    std::uint32_t const spent = 2 * Breath::WayMs(limit, 4.0f) + Breath::TASK_MS;
+    Check(180000 - spent == Breath::MARGIN_MS, "back at air the margin is left");
+    Check(Ask(180000 - Breath::WayMs(limit, 5.0f) - Breath::TASK_MS, true, false, limit) == Order::None,
+          "the breath rule lets a bot finish its task at the limit");
+    Check(Breath::DiveYards(15000, 4.0f) == 0.0f && Breath::DiveYards(3000, 4.0f) == 0.0f, "no dive in a short breath");
+    Check(Breath::RiseYards(25000, 4.0f) == 80.0f && Breath::RiseYards(4000, 4.0f) == 0.0f, "up with what is left");
+
+    // 100 s short: 10 s at air
+    Check(Breath::FillsFirst(80000, 180000, false, 0.0f, 5.0f), "at the dive, short of breath: fills first");
+    Check(!Breath::FillsFirst(80000, 180000, false, 50.0f, 5.0f), "10 s of way: it fills as it goes");
+    Check(Breath::FillsFirst(80000, 180000, false, 45.0f, 5.0f), "9 s of way: the wait is still needed");
+    Check(!Breath::FillsFirst(std::nullopt, 180000, false, 0.0f, 5.0f), "full, or breathes water: no wait");
+    Check(!Breath::FillsFirst(80000, 180000, true, 0.0f, 5.0f), "under water nothing fills");
 }
 }  // namespace
 
@@ -57,9 +74,11 @@ int main()
     int const clean = failed;
     int const checks = passed + failed;
     int survived = 0;
-    for (auto const [mutant, name] : {std::pair{Breath::Mutant::LeavesTooLate, "LeavesTooLate"},
-                                      std::pair{Breath::Mutant::LeavesAirEarly, "LeavesAirEarly"},
-                                      std::pair{Breath::Mutant::BindsBreather, "BindsBreather"}})
+    for (auto const [mutant, name] :
+         {std::pair{Breath::Mutant::LeavesTooLate, "LeavesTooLate"},
+          std::pair{Breath::Mutant::LeavesAirEarly, "LeavesAirEarly"},
+          std::pair{Breath::Mutant::BindsBreather, "BindsBreather"}, std::pair{Breath::Mutant::NoTask, "NoTask"},
+          std::pair{Breath::Mutant::OneWay, "OneWay"}, std::pair{Breath::Mutant::FillsAnywhere, "FillsAnywhere"}})
     {
         Breath::mutant = mutant;
         std::printf("mutant %s:\n", name);

@@ -6,6 +6,7 @@
 // water-movement WM7b: a move with an end under water, and the refusals that are not asked again (DiveRules.h)
 #define DIVE_MUTANTS
 #include <cstdio>
+#include <string_view>
 #include <utility>
 
 #include "DiveRules.h"
@@ -75,6 +76,10 @@ void RunMemory()
     Check(!dear.Holds(1, from, to, false, 0.0f, at + 100), "a caller without a bound asks for itself");
     Check(refusals.Holds(1, from, to, false, 400.0f, at + 100), "no way at all: refused with a bound too");
 
+    dear.Note(1, from, {0.0f, 40.0f, -20.0f}, false, 0.0f, at, "dive_deep");
+    char const* const word = dear.Held(1, from, {0.0f, 40.0f, -20.0f}, false, 0.0f, at + 100);
+    Check(!word || std::string_view(word) == "dive_deep", "a held refusal keeps its word");
+
     // An action that tries eight points round its target, tick after tick
     DiveRules::Refusals ring;
     auto const point = [&](int k) { return DiveRules::Place{40.0f + 5.0f * k, 0.0f, -20.0f}; };
@@ -89,10 +94,48 @@ void RunMemory()
     Check(searches == 8, "each of eight points is searched once");
 }
 
+void RunRows()
+{
+    using namespace DiveRules;
+    Dive dive;
+    Check(NextRow(dive, true) == Row::None, "under water without an order there: no dive");
+    dive = {};
+    dive.ordered = true;
+    Check(NextRow(dive, false) == Row::None, "ordered, head still out: no row");
+    Check(NextRow(dive, true) == Row::Down, "head under: down");
+    Check(NextRow(dive, true) == Row::None, "down once");
+    dive.reached = true;
+    Check(NextRow(dive, true) == Row::There, "at the place: there");
+    Check(NextRow(dive, true) == Row::None, "there once");
+    dive.ordered = false;  // the way back up
+    Check(NextRow(dive, true) == Row::None, "on the way up: no row");
+    Check(NextRow(dive, false) == Row::Up, "head out: up");
+    Check(NextRow(dive, false) == Row::None, "up once");
+    Check(NextRow(dive, true) == Row::None, "a wave over the head is no new dive");
+    // Up for air under the same order, and at the place without a new one
+    dive = {};
+    dive.ordered = true;
+    NextRow(dive, true);
+    Check(NextRow(dive, false) == Row::Up && !dive.reached, "up for air, the place not reached");
+    dive.reached = true;
+    Check(NextRow(dive, true) == Row::Down && NextRow(dive, true) == Row::There, "at the place: both rows are told");
+
+    dive = {};
+    dive.ordered = true;
+    dive.start = {100.0f, 0.0f, 0.0f};
+    dive.mapId = 1;
+    Check(NearStart(dive, 1, {86.0f, 0.0f, 0.0f}), "14 yd before the dive");
+    Check(!NearStart(dive, 1, {84.0f, 0.0f, 0.0f}), "16 yd before the dive");
+    Check(!NearStart(dive, 0, {100.0f, 0.0f, 0.0f}), "another map");
+    dive.ordered = false;
+    Check(!NearStart(dive, 1, {100.0f, 0.0f, 0.0f}), "no dive ordered");
+}
+
 void Run()
 {
     RunChoice();
     RunMemory();
+    RunRows();
 }
 }  // namespace
 
@@ -103,10 +146,12 @@ int main()
     int const checks = passed + failed;
     int survived = 0;
     using DiveRules::Mutant;
-    for (auto const [mutant, name] : {std::pair{Mutant::LineOverRefusal, "LineOverRefusal"},
-                                      std::pair{Mutant::NoMemory, "NoMemory"}, std::pair{Mutant::ForEver, "ForEver"},
-                                      std::pair{Mutant::OnePlace, "OnePlace"}, std::pair{Mutant::AnyLimit, "AnyLimit"},
-                                      std::pair{Mutant::AnyStart, "AnyStart"}, std::pair{Mutant::AnyBound, "AnyBound"}})
+    for (auto const [mutant, name] :
+         {std::pair{Mutant::LineOverRefusal, "LineOverRefusal"}, std::pair{Mutant::NoMemory, "NoMemory"},
+          std::pair{Mutant::ForEver, "ForEver"}, std::pair{Mutant::OnePlace, "OnePlace"},
+          std::pair{Mutant::AnyLimit, "AnyLimit"}, std::pair{Mutant::AnyStart, "AnyStart"},
+          std::pair{Mutant::AnyBound, "AnyBound"}, std::pair{Mutant::RowEachTick, "RowEachTick"},
+          std::pair{Mutant::AnyPurpose, "AnyPurpose"}})
     {
         DiveRules::mutant = mutant;
         std::printf("mutant %s:\n", name);

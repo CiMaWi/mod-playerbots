@@ -239,14 +239,16 @@ bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelR
     {
         // The trip's goal walk ends in a region round the goal (pathing PA47, PA.40): searched with the goal's reach
         // from the walk's start, its end on the floor the walk arrives on, and the walk is probed to it; a goal not
-        // reachable from there refuses the walk as fragment (TravelWalk::LastWalkEnd)
+        // reachable from there refuses the walk as fragment (TravelWalk::LastWalkEnd). A goal under water has no floor
+        // that the region's search reaches: the walk is probed to the goal itself, through the water (WM8b)
         bool const goal = TravelLegs::IsGoalWaypoint(trip, trip.next);
         bool const endLoaded = NavTileLoaded(bot, to.at);
         float const goalReach = TravelLegs::WaypointReach(trip, trip.next);
         NewRpgInternal::RegionEnd region;
         bool searched = false;
         uint32 const now = getMSTime();
-        if (goal && endLoaded && NavTileLoaded(bot, at))
+        if (goal && endLoaded && NavTileLoaded(bot, at) &&
+            !BotMotion::WaterHolds(*bot->GetMap(), bot->GetPhaseMask(), to.at.x, to.at.y, to.at.z))
         {
             // The same occupants and claims as an approach's (NewRpgInternal::StandOccupants, by place)
             StandRules::Target const place = StandRules::ForPlace(to.at.x, to.at.y, to.at.z, goalReach);
@@ -1143,7 +1145,8 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
                 // (pathing G546); every other walk from here would be refused the same
                 if (data->trip.piece.why == TravelWalk::ProbeWhy::NoStart)
                     return StartRefused(*data, true);
-                return LegFailed(*data, TravelLegs::FailReason::NoWalk);
+                return LegFailed(
+                    *data, TravelLegs::WaterReason(data->trip, data->trip.piece.why, TravelLegs::FailReason::NoWalk));
             }
             // AT61b: the order is a piece of the walk to its own end (WalkOwnEnd)
             {
@@ -1457,6 +1460,7 @@ bool NewRpgTravelAction::Arrive(HeldTrip& data, bool stuck)
         // The planner hears the new bind at once (questing-3 QT11): a plan taken before it is stale
         Planner::SituationChanged(botAI);
     }
+    BotMotion::NoteDiveReached(*botAI);
     // The trip's arrive arm (the log line, the arrived Travel event); only travel's own status ends with it (WT64b)
     RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);
     return true;

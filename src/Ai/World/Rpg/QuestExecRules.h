@@ -657,11 +657,10 @@ inline bool CreditsTrigger(bool inCombat, bool sameMap, bool inside, bool explor
 
 // The walk's aim and reach at a trigger (WT68 fix). The trigger fires inside its own size, so the reach is that size
 // less a margin, never below what the mesh gives (the floor). The aim is the mesh point nearest the centre (within
-// its size across, twice it up and down): a centre more than 7 yd from every polygon the bot may walk (q870's
-// trigger 216 lies under a lake, 10 yd below its surface polygon) is answered "far from polygon" and refused whatever
-// the reach. `gap` is the aim's
-// distance from the centre, so the reach along the mesh is what is left of the size; a gap past it is a dive, which
-// the walk ends with (NewRpgQuestExplore.cpp)
+// its size across, twice it up and down): a centre more than 7 yd from every polygon the bot may walk is answered "far
+// from polygon" and refused whatever the reach. A centre under water is its own aim, gap 0: the walk dives to it
+// (NewRpgQuestExplore.cpp). `gap` is the aim's distance from the centre, so the reach along the mesh is what is left of
+// the size
 constexpr float TRIGGER_REACH_MARGIN_YARDS = 0.5f;
 constexpr float TRIGGER_REACH_FLOOR_YARDS = 1.0f;
 
