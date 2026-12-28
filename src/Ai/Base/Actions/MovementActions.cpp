@@ -1801,15 +1801,16 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
 bool MovementAction::FightLayerOrders() const
 {
     return botAI->steering && botAI->steering->fightArmed && !bot->GetVehicle() && !bot->GetTransport() &&
-           !bot->IsInFlight() && !Steering::UnderSurface(bot);
+           !bot->IsInFlight() && !Steering::UnderUncharted(bot);
 }
 
 std::optional<bool> MovementAction::GrantFightRow(Steering::FightRow row, std::uint64_t anchorId)
 {
     granted = false;
-    // Steering's cannot-order facts: on a vehicle or a transport, in flight or under water the layer orders nothing
+    // Steering's cannot-order facts: on a vehicle or a transport, in flight or in water without boxes the layer
+    // orders nothing
     if (!IsMovingAllowed() || bot->GetVehicle() || bot->GetTransport() || bot->IsInFlight() ||
-        Steering::UnderSurface(bot) || !Steering::FightAllow(botAI, row, true, anchorId))
+        Steering::UnderUncharted(bot) || !Steering::FightAllow(botAI, row, true, anchorId))
         return std::nullopt;
     switch (Steering::FightMover(botAI, row))
     {

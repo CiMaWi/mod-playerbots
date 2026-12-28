@@ -403,7 +403,9 @@ bool Walks(Unit const& unit)
         return false;
 
     G3D::Vector3 const end = unit.movespline->FinalDestination();
-    return unit.GetExactDist2d(end.x, end.y) > CONTACT_DISTANCE;
+    // A swimmer's way may lead straight up or down
+    return (unit.IsInWater() ? unit.GetExactDist(end.x, end.y, end.z) : unit.GetExactDist2d(end.x, end.y)) >
+           CONTACT_DISTANCE;
 }
 
 BotMotionRules::Moves Read(PlayerbotAI* botAI)

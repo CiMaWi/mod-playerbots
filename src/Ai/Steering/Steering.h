@@ -70,8 +70,11 @@ void Clear(PlayerbotAI* botAI, Source source);
 SteeringRules::Report const* Read(PlayerbotAI const* botAI);
 // Whether any source has entries
 bool Active(PlayerbotAI const* botAI);
-// Whether the bot's body is under the surface of water: the layer and the fight layer order nothing there
+// Whether the bot's body is under the surface of water
 bool UnderSurface(Player const* bot);
+// ... and no water box is known where it is: the layer and the fight layer order nothing there. In a box the water rule
+// steers it (SteeringRules::WaterDecides)
+bool UnderUncharted(Player const* bot);
 // The words of the sources with entries, each once; empty when not Active (`watch why`)
 std::string Sources(PlayerbotAI const* botAI);
 // The last step's state word (the `Steer` rows' `state <word>`) while a source has entries; nullptr otherwise (the

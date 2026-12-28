@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -63,6 +64,7 @@
 #include "LastMovementValue.h"
 #include "Log.h"
 #include "Map.h"
+#include "MapCollisionData.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
 #include "MoveSplineInit.h"
@@ -104,6 +106,7 @@
 #include "TravelLegRules.h"
 #include "Tune.h"
 #include "WalkWay.h"
+#include "WaterBoxes.h"
 #include "WayCircleRules.h"
 #include "World.h"
 #include "WorldLog.h"
@@ -254,7 +257,8 @@ enum RowOf : std::uint8_t
     ROW_DECIDE,
     ROW_DECIDE_WAY,  // the same with a way under it (AV4a)
     ROW_GROUND,
-    ROW_ARCS,  // one arc of a step's jumps, or of a launch (JM13b); those of a step lie inside its decide
+    ROW_WATER,  // the same question in the water boxes (water-movement WM11)
+    ROW_ARCS,   // one arc of a step's jumps, or of a launch (JM13b); those of a step lie inside its decide
     ROW_ORDER,
     ROW_WATCH_READ,
     ROW_WATCH_RULE,
@@ -278,6 +282,7 @@ PerformanceData* Row(RowOf which)
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering decide"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering decide way"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering ground"),
+        sPerfMonitor.acquire(PERF_MON_VALUE, "water ground"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering arcs"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering order"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering watch read"),
@@ -629,8 +634,10 @@ void StateRow(Player* bot, Store const& store, std::uint32_t now)
 }
 
 // `wobble ...` (SteeringRules::WobbleText, AS.23): the step's place is the row's; id the entries written, at most one
-// row in WOBBLE_ROW_GAP_MS
-void WobbleRow(Player* bot, Store& store, std::uint8_t move, std::uint32_t now)
+// row in WOBBLE_ROW_GAP_MS. `prepared`: the step's, in space after a step of the water rule
+template <typename P>
+void WobbleRow(Player* bot, Store& store, SteeringRules::PreparedAt<P> const& prepared, std::uint8_t move,
+               std::uint32_t now)
 {
     ++store.wobbles;
     if (store.wobbleRows && getMSTimeDiff(store.wobbleRowMs, now) < WOBBLE_ROW_GAP_MS)
@@ -638,9 +645,8 @@ void WobbleRow(Player* bot, Store& store, std::uint8_t move, std::uint32_t now)
     if (!EventLog::Wanted(EventLog::EventType::Steer))
         return;
     std::array<char, SteeringRules::WOBBLE_TEXT_MAX> text{};
-    SteeringRules::WobbleCut const made =
-        SteeringRules::WobbleText(text.data(), text.size(), store.moveA, store.moveB, move, store.last.prepared,
-                                  store.refusedNow, store.reached.data());
+    SteeringRules::WobbleCut const made = SteeringRules::WobbleText(
+        text.data(), text.size(), store.moveA, store.moveB, move, prepared, store.refusedNow, store.reached.data());
     EventLog::Emit(bot, EventLog::EventType::Steer, text.data(), static_cast<std::uint32_t>(made.written),
                    static_cast<std::int64_t>(made.cut));
     ++store.wobbleRows;
@@ -651,6 +657,12 @@ bool CanMove(Unit const* unit)
 {
     return unit->IsAlive() && !unit->IsRooted() &&
            !unit->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_STUNNED | UNIT_STATE_CONFUSED | UNIT_STATE_FLEEING);
+}
+
+// A swimmer's run is its swim: the core launches its moves at that speed (MovementInfo::GetSpeedType)
+float RunSpeed(Unit const* unit)
+{
+    return unit->GetSpeed(unit->HasUnitMovementFlag(MOVEMENTFLAG_SWIMMING) ? MOVE_SWIM : MOVE_RUN);
 }
 
 // The speed a unit moves with now (§3, SteeringRules::AllowedSpeed): its running spline's own speed when it has one
@@ -665,7 +677,7 @@ float AllowedSpeed(Unit const* unit, bool bySpline)
     in.splineSpeed = in.onSpline ? spline->Velocity() : 0.0f;
     in.walkFlag = unit->IsWalking();
     in.walk = unit->GetSpeed(MOVE_WALK);
-    in.top = unit->GetSpeed(MOVE_RUN);
+    in.top = RunSpeed(unit);
     if (unit->IsFlying())
         in.top = std::max(in.top, unit->GetSpeed(MOVE_FLIGHT));
     return SteeringRules::AllowedSpeed(in);
@@ -836,7 +848,9 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit, SteeringRules::WayHeights 
     seen.facing = unit->GetOrientation();
     seen.allowedSpeed = AllowedSpeed(unit, true);
 
-    // The direction of the server's current move; a client's player from its movement keys and facing
+    // The direction of the server's current move; a client's player from its movement keys and facing. A swimmer's
+    // slant too: one that moves straight up or down moves for the water rule alone (InSpace)
+    bool const swims = unit->HasUnitMovementFlag(MOVEMENTFLAG_SWIMMING);
     Movement::MoveSpline const* spline = unit->movespline;
     if (spline && spline->Initialized() && !spline->Finalized())
     {
@@ -848,6 +862,8 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit, SteeringRules::WayHeights 
             seen.moving = true;
             seen.moveAngle = std::atan2(dy, dx);
         }
+        if (float const dz = next.z - seen.z; swims && std::abs(dz) > 0.1f)
+            seen.movePitch = std::atan2(dz, seen.moving ? std::hypot(dx, dy) : 0.0f);
     }
     else if (player)
     {
@@ -859,6 +875,16 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit, SteeringRules::WayHeights 
         {
             seen.moving = true;
             seen.moveAngle = seen.facing + std::atan2(left, ahead);
+        }
+        if (swims)
+        {
+            // It swims where it looks; sideways it stays level
+            float const pitch = unit->m_movementInfo.pitch;
+            float const up = ahead * std::sin(pitch) +
+                             (unit->HasUnitMovementFlag(MOVEMENTFLAG_ASCENDING) ? 1.0f : 0.0f) -
+                             (unit->HasUnitMovementFlag(MOVEMENTFLAG_DESCENDING) ? 1.0f : 0.0f);
+            if (std::abs(up) > 0.01f)
+                seen.movePitch = std::atan2(up, std::hypot(ahead * std::cos(pitch), left));
         }
     }
 
@@ -1318,7 +1344,8 @@ void BreakPath(PlayerbotAI* botAI, Player* bot, Store& store, bool stop)
 }
 
 // LaunchMove (Steering.h) with the caller's own questions: ground(from, angle, yards) for a piece of the turn,
-// keeps(path) for the whole curve. A refusal leaves the straight order
+// keeps(path) for the whole curve. A refusal leaves the straight order. A swimmer sent straight up or down keeps its
+// facing: such a line names none
 template <typename Ground, typename Keeps>
 std::size_t LaunchTurn(Player* bot, PathVec const& end, bool turns, Ground&& ground, Keeps&& keeps)
 {
@@ -1355,6 +1382,8 @@ std::size_t LaunchTurn(Player* bot, PathVec const& end, bool turns, Ground&& gro
         points.emplace_back(path.Points[i].X, path.Points[i].Y, path.Points[i].Z);
     Movement::MoveSplineInit init(bot);
     init.MovebyPath(points);
+    if (bot->IsInWater() && PathDistance2d(from, end) < 0.1f && std::abs(end.Z - from.Z) > 0.1f)
+        init.SetOrientationFixed(true);
     return init.Launch() ? path.Count : 0;
 }
 
@@ -1493,9 +1522,11 @@ bool OrderJump(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::Dec
 
 // The order (§7): on a change of the decision or when the order under way is nearly used up, a bare move to the end the
 // ground gave, a running bot's turn into it as a curve (AV9b) whose pieces ask `ground` as the decision asked it; a
-// decision to stand stops a moving bot once. A jump is OrderJump's
+// decision to stand stops a moving bot once. A jump is OrderJump's. In water (`turns` false) the order is the straight
+// line the boxes were asked for
 template <typename Ground>
-void Order(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::Decision const& decision, Ground&& ground)
+void Order(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::Decision const& decision, bool turns,
+           Ground&& ground)
 {
     PerfMonitorScope const scope(Row(ROW_ORDER));
     if (decision.move == SteeringRules::Move::Stand)
@@ -1519,7 +1550,7 @@ void Order(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::Decisio
     if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
         NoteLayerStop(botAI, bot, store);
     std::size_t const points = LaunchTurn(
-        bot, PathVec{decision.endX, decision.endY, decision.endZ}, true,
+        bot, PathVec{decision.endX, decision.endY, decision.endZ}, turns,
         [&store, &ground](G3D::Vector3 const& from, float angle, float yards)
         {
             ++store.groundTests;
@@ -1795,6 +1826,112 @@ std::uint8_t HighestBroken(SteeringRules::Output const& out)
             highest = std::min(highest, rank);
     }
     return highest;
+}
+
+// The open water a bot swims in (water-movement WM11): the boxes of its map, the height it floats at with its head out
+// at its place, and whether a box holds it
+struct Swum
+{
+    Acore::WaterBoxes::Water const* water = nullptr;
+    float ceiling = std::numeric_limits<float>::max();
+    bool inBox = false;
+};
+
+// The height of a box cell. The surface runs through a cell the boxes leave out where the water does not fill it
+constexpr float BOX_CELL_YARDS = 1.05f;
+
+// The place as the boxes have it: itself, else, where `below` allows it, the place a cell under it
+std::optional<Acore::WaterBoxes::Point> InBoxes(Acore::WaterBoxes::Water const& water, SteeringRules::Point3 const& at,
+                                                bool below)
+{
+    Acore::WaterBoxes::Point place{at.x, at.y, at.z};
+    if (water.BoxAt(place) != Acore::WaterBoxes::NONE)
+        return place;
+    place.Z -= BOX_CELL_YARDS;
+    if (below && water.BoxAt(place) != Acore::WaterBoxes::NONE)
+        return place;
+    return std::nullopt;
+}
+
+Swum SwumOf(Player* bot)
+{
+    Swum swum;
+    if (!bot->IsInWater())
+        return swum;
+    swum.water = bot->GetMap()->GetMapCollisionData().GetWater();
+    if (!swum.water)
+        return swum;
+    swum.ceiling = bot->GetLiquidData().Level - bot->GetMinHeightInWater();
+    swum.inBox =
+        InBoxes(*swum.water, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, true).has_value();
+    return swum;
+}
+
+// The water rule's ground: whether the straight line is open water. A cut line names no yards (FillReached)
+SteeringRules::GroundAnswer WaterAt(Swum const& swum, SteeringRules::Point3 const& from,
+                                    SteeringRules::Point3 const& to)
+{
+    SteeringRules::GroundAnswer answer;
+    auto const start = InBoxes(*swum.water, from, true);
+    if (!start)
+    {
+        answer.status = SteeringRules::Ground::NoFloor;
+        return answer;
+    }
+    answer.status = SteeringRules::Ground::Floor;
+    auto const end = InBoxes(*swum.water, to, to.z > swum.ceiling - BOX_CELL_YARDS);
+    if (!end || !swum.water->IsClear(*start, *end))
+        return answer;
+    answer.reached = SteeringRules::Length(SteeringRules::Sub(to, from));
+    answer.endX = to.x;
+    answer.endY = to.y;
+    answer.endZ = to.z;
+    return answer;
+}
+
+// The yards of open water along each direction the step refused, for the wobble row and the print: to an eighth of the
+// stretch. 0 for one that rises at the surface
+void FillReached(Swum const& swum, SteeringRules::OutputAt<SteeringRules::Point3> const& out, Store& store)
+{
+    SteeringRules::PreparedAt<SteeringRules::Point3> const& p = out.prepared;
+    SteeringRules::Point3 const from{p.bot.x, p.bot.y, p.bot.z};
+    for (std::size_t k = 0; k < SteeringRules::DIRECTIONS_IN_SPACE; ++k)
+    {
+        if (!out.closed.Has(k))
+            continue;
+        SteeringRules::Point3 const step = SteeringRules::StepAlong(p, k, p.yards);
+        float open = 0.0f;
+        for (float share = 0.5f; share > 0.1f; share *= 0.5f)
+            if (SteeringRules::Passes(
+                    WaterAt(swum, from, SteeringRules::Add(from, SteeringRules::Scale(step, open + share))), 0.0f))
+                open += share;
+        bool const rises = SteeringRules::DirectionIn<SteeringRules::Point3>(k).z > 0.0f;
+        store.reached[k] = rises && p.ceiling - p.bot.z < SteeringRules::SURFACE_ROOM_YARDS
+                               ? 0.0f
+                               : open * SteeringRules::Length(step);
+    }
+}
+
+// The step of the water rule as the store's readers have every step: what a step on land alone fills stays empty, and
+// of the prepared entries only what the readers ask
+void KeepSwum(Store& store, SteeringRules::OutputAt<SteeringRules::Point3> const& out)
+{
+    store.last = SteeringRules::Output{};
+    store.last.decision = out.decision;
+    store.last.report = out.report;
+    store.last.memory = out.memory;
+    store.last.groundTests = out.groundTests;
+    store.last.refused = out.refused;
+    store.last.measured = out.measured;
+    store.last.committed = out.committed;
+    store.last.looked = out.looked;
+    store.last.closed = out.closed;
+    store.last.prepared.bot = out.prepared.bot;
+    store.last.prepared.entries = out.prepared.entries;
+    store.last.prepared.entryCount = out.prepared.entryCount;
+    store.last.prepared.listCount = out.prepared.listCount;
+    store.last.prepared.measured = out.prepared.measured;
+    store.last.prepared.ceiling = out.prepared.ceiling;
 }
 
 // The bot as the rule reads it
@@ -3035,7 +3172,7 @@ bool Flees(PlayerbotAI* botAI, Store const& store) { return Awareness::Fleeing(b
 // FP4: the layer orders nothing here
 bool CannotOrder(Player* bot)
 {
-    return bot->GetVehicle() || bot->GetTransport() || bot->IsInFlight() || UnderSurface(bot);
+    return bot->GetVehicle() || bot->GetTransport() || bot->IsInFlight() || UnderUncharted(bot);
 }
 
 // FP5's FightHold, read from the spell itself: the bot's own spell prepares with a cast time that a move breaks, or a
@@ -3095,7 +3232,7 @@ float GlobalLeft(Player const* bot)
 void FillEnemyPace(FightPlaceRules::Facts& f, Unit const* enemy)
 {
     f.enemyMoves = CanMove(enemy);
-    f.enemySpeed = enemy->GetSpeed(MOVE_RUN);
+    f.enemySpeed = RunSpeed(enemy);
     f.enemyFreeSpeed = f.enemySpeed;
     f.enemyHoldEnds = !f.enemyMoves && HoldEnds(enemy);
     std::int32_t slow = 0;
@@ -5163,6 +5300,35 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     in.nowMs = now;
     in.jumps = JumpsOffered(bot);
 
+    // Which rule decides (WM11). A bot that does not swim pays the one question
+    Swum const swum = SwumOf(bot);
+    in.ceiling = swum.ceiling;
+    bool const inWater = SteeringRules::WaterDecides(in, swum.water != nullptr, swum.inBox);
+    if (in.memory.started && in.memory.water != inWater)
+        ++store.waterChanges;
+    if (in.memory.water && !in.bot.carried)
+    {
+        store.waterLeft += swum.water && !swum.inBox ? 1 : 0;
+        store.waterRaw +=
+            !OnlyFightSources(store.list) && !bot->movespline->Finalized() && !BotMotion::LayerMoves(botAI);
+    }
+    if (!inWater)
+        in.memory = SteeringRules::MemoryForLand(in.memory);
+    else
+    {
+        ++store.waterSteps;
+        // What moves straight up or down stands for every reader on the map
+        auto const rises = [](SteeringRules::Unit const& unit) { return !unit.moving && unit.movePitch != 0.0f; };
+        if (std::any_of(in.units, in.units + in.unitCount, rises))
+        {
+            if (in.units != farther.data())
+                std::copy_n(store.units.begin(), store.unitCount, farther.begin());
+            in.units = farther.data();
+            for (std::size_t i = 0; i < in.unitCount; ++i)
+                farther[i].moving = farther[i].moving || rises(farther[i]);
+        }
+    }
+
     G3D::Vector3 const from(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
     // The ground's refusals, for the wobble row: the directions that did not pass, with the yards the floor reached
     store.refusedNow = {};
@@ -5185,6 +5351,23 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     };
     StepArcs arcs(bot, in.bot.speed);
     SteeringRules::State const before = store.last.report.state;
+    std::optional<SteeringRules::OutputAt<SteeringRules::Point3>> space;
+    if (inWater)
+    {
+        {
+            PerfMonitorScope const scope(Row(way ? ROW_DECIDE_WAY : ROW_DECIDE));
+            space = SteeringRules::Decide(in,
+                                          [&swum](SteeringRules::Point3 const& at, SteeringRules::Point3 const& to)
+                                          {
+                                              PerfMonitorScope const scope(Row(ROW_WATER));
+                                              return WaterAt(swum, at, to);
+                                          });
+        }
+        store.refusedNow = space->closed;
+        FillReached(swum, *space, store);
+        KeepSwum(store, *space);
+    }
+    else
     {
         PerfMonitorScope const scope(Row(way ? ROW_DECIDE_WAY : ROW_DECIDE));
         store.last =
@@ -5215,7 +5398,7 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         CombatRecord::StopOwnCasts(bot, CastBreak::Reason::AreaDanger);
     DangerRows(bot, store, danger, now);
     if (store.last.decision.move != SteeringRules::Move::Jump)
-        Order(botAI, bot, store, store.last.decision, ask);
+        Order(botAI, bot, store, store.last.decision, !inWater, ask);
     else if (!OrderJump(botAI, bot, store, store.last.decision, arcs))
     {
         // The rule took the jump as had: one that never left uses up neither the flight's one jump against its filter
@@ -5236,8 +5419,16 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         return;
     std::uint8_t const move = SteeringRules::MoveOf(store.last.decision);
     if (SteeringRules::Wobbles(store.moveA, store.moveB, move, store.refusedBefore, store.refusedNow))
-        WobbleRow(bot, store, move, now);
-    store.quick.Add(move, now);
+    {
+        if (space)
+            WobbleRow(bot, store, space->prepared, move, now);
+        else
+            WobbleRow(bot, store, store.last.prepared, move, now);
+    }
+    if (space)
+        store.quick.Add<SteeringRules::Point3>(move, now);
+    else
+        store.quick.Add(move, now);
     store.moveA = store.moveB;
     store.moveB = move;
     store.refusedBefore = store.refusedNow;
@@ -5607,16 +5798,33 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
     // The directions the last step's ground fell short on (degrees:yards reached; not "refused": scenario.js reads
     // that word in a reply as a failed command) and the pet the default keep-outs make room for
     std::string shortOn;
-    for (std::size_t k = 0; k < SteeringRules::DIRECTIONS; ++k)
+    for (std::size_t k = 0; k < SteeringRules::DIRECTIONS_IN_SPACE; ++k)
         if (store->refusedNow.Has(k))
-            shortOn +=
-                Acore::StringFormat(" {:.0f}:{:.1f}", SteeringRules::DirectionAngle(k) / DEGREE, store->reached[k]);
+        {
+            std::array<char, 8> direction{};
+            SteeringRules::MoveName(direction.data(), direction.size(), static_cast<std::uint8_t>(k));
+            shortOn += Acore::StringFormat(" {}:{:.1f}", direction.data(), store->reached[k]);
+        }
     Pet const* pet = bot->GetPet();
     std::string const petText = pet && pet->IsInWorld() ? Acore::StringFormat("pet at {:.1f} yd, margin plus {:.1f} yd",
                                                                               bot->GetExactDist2d(pet), PetYards(bot))
                                                         : std::string("pet none");
     lines.push_back(Acore::StringFormat("[AW] {} steer last step: ground short{}; {}", bot->GetName(),
                                         shortOn.empty() ? std::string(" on none") : shortOn, petText));
+    // Water (WM11): the rule of the last step, the bot's height and the room over it, the counters. A count that must
+    // stay 0 makes the line an error to scenario.js
+    if (store->waterSteps)
+    {
+        Swum const swum = SwumOf(bot);
+        lines.push_back(Acore::StringFormat(
+            "[AW] {} steer water: rule {} height {:.1f} room {:.1f} order's end {:.1f} steps {} changes {}; {} left "
+            "the "
+            "boxes {} raw moves {}",
+            name, store->memory.water ? "water" : "land", bot->GetPositionZ(),
+            swum.water ? swum.ceiling - bot->GetPositionZ() : 0.0f, decision.endZ, store->waterSteps,
+            store->waterChanges, store->waterLeft || store->waterRaw ? "error," : "ok,", store->waterLeft,
+            store->waterRaw));
+    }
     // The commitment (AV.13): the bot's time, its quick back and forth since `begin`, and how long the test source's
     // withins were broken, by rank
     std::string brokenBy;
@@ -6321,6 +6529,14 @@ bool Active(PlayerbotAI const* botAI) { return botAI->steering && SteeringRules:
 
 // Unit::IsUnderWater answers yes under lava and slime too; only water and ocean set a player's IsInWater
 bool UnderSurface(Player const* bot) { return bot->IsInWater() && bot->IsUnderWater(); }
+
+bool UnderUncharted(Player const* bot)
+{
+    if (!UnderSurface(bot))
+        return false;
+    Acore::WaterBoxes::Water const* const water = bot->GetMap()->GetMapCollisionData().GetWater();
+    return !water || !InBoxes(*water, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, true);
+}
 
 std::string Sources(PlayerbotAI const* botAI)
 {

@@ -92,10 +92,17 @@ struct Store
     std::uint8_t moveB = SteeringRules::NO_MOVE_YET;
     SteeringRules::DirectionSet refusedBefore;
     SteeringRules::DirectionSet refusedNow;
-    std::array<float, SteeringRules::DIRECTIONS> reached{};
+    std::array<float, SteeringRules::CANDIDATES_MAX> reached{};
     std::uint32_t wobbles = 0;
     std::uint32_t wobbleRows = 0;
     std::uint32_t wobbleRowMs = 0;
+    // Water (water-movement WM11): the steps the water rule decided, the changes between it and the land rule, and two
+    // that must stay 0: steps that found the bot off the boxes after a step in water, and with another's move under way
+    // while a source beside the fight's own held the bot
+    std::uint32_t waterSteps = 0;
+    std::uint32_t waterChanges = 0;
+    std::uint32_t waterLeft = 0;
+    std::uint32_t waterRaw = 0;
     // The commitment (AV.13): how long `steer ... keep` has the bot keep a heading (none: its skill's time, KeepsMs in
     // Steering.cpp); its quick back and forth since `begin`, the `end` row's id; how long a within of the test source
     // was broken, by its rank

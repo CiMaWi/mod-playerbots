@@ -1071,7 +1071,7 @@ bool NoteEntering(PlayerbotAI* botAI, Player* enemy, std::function<bool()> const
         {
             Entering entering = Evaluate(botAI, bot, state, enemy, nowMs, values);
             // The one path search, last: a refusal keeps the enemy out of the next checks (Evaluate)
-            bool const aloft = bot->IsFlying() || bot->IsFalling() || Steering::UnderSurface(bot) ||
+            bool const aloft = bot->IsFlying() || bot->IsFalling() || Steering::UnderUncharted(bot) ||
                                bot->GetTransport() || enemy->IsFalling();
             if (entering.enters &&
                 NoWay::AsksWay(!PlayerbotAI::IsRanged(bot), bot->GetDistance(enemy), botAI->GetRange("spell"), aloft) &&
