@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <optional>
 
 // Water movement WM2: a bot leaves for air when the breath left covers the way to air plus a margin, and stays there
@@ -21,6 +22,8 @@ constexpr std::uint32_t MARGIN_MS = 5000;
 constexpr std::uint32_t TASK_MS = 10000;
 // With the head out the breath comes back this many times as fast as it goes (the server's rule)
 constexpr std::uint32_t REFILL_RATE = 10;
+// The breath of a bot under water is never looked at sooner again than this
+constexpr std::uint32_t LOOK_MS = 250;
 
 enum class Order : std::uint8_t
 {
@@ -48,7 +51,8 @@ enum class Mutant : std::uint8_t
     BindsBreather,   // no breath left read counts as none left
     NoTask,          // the dive's limit leaves no time for the task
     OneWay,          // the dive's limit does not count the way back to air
-    FillsAnywhere    // the bot stands still for its breath however far the dive is
+    FillsAnywhere,   // the bot stands still for its breath however far the dive is
+    LooksLate        // the next look does not count that the way to air grows meanwhile
 };
 inline Mutant mutant = Mutant::None;
 #endif
@@ -119,6 +123,22 @@ inline Order Decide(Reading const& reading)
     if (reading.under && left && *left <= wayMs + MARGIN_MS)
         return Order::Up;
     return Order::None;
+}
+
+// How long the bot may wait for its next look at the breath and still leave in time; the greatest number: the breath
+// asks for no look. At the worst it swims away from air, and the way back grows as fast as the breath goes
+inline std::uint32_t NextLookMs(Reading const& reading)
+{
+    if (!reading.leftMs || !reading.under || reading.holding)
+        return std::numeric_limits<std::uint32_t>::max();
+
+    std::uint32_t const needed = WayMs(reading.yardsToAir, reading.swimSpeed) + MARGIN_MS;
+    std::uint32_t share = 2;
+#ifdef BREATH_MUTANTS
+    if (mutant == Mutant::LooksLate)
+        share = 1;
+#endif
+    return *reading.leftMs > needed ? std::max((*reading.leftMs - needed) / share, LOOK_MS) : LOOK_MS;
 }
 }  // namespace Breath
 

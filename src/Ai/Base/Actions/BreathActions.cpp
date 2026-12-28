@@ -7,6 +7,7 @@
 #include "BreathActions.h"
 
 #include <algorithm>
+#include <limits>
 
 #include "BotMotion.h"
 #include "Playerbots.h"
@@ -33,6 +34,7 @@ bool BreathTrigger::IsActive()
 {
     BotMotion::Breathing& state = BotMotion::StoreOf(*botAI).breath;
     state.order = Breath::Order::None;
+    state.lookMs = std::numeric_limits<uint32>::max();
     if (!bot->IsAlive())
     {
         state.holding = false;
@@ -75,6 +77,7 @@ bool BreathTrigger::IsActive()
     }
 
     state.order = order;
+    state.lookMs = Breath::NextLookMs(reading);
     return order != Breath::Order::None;
 }
 

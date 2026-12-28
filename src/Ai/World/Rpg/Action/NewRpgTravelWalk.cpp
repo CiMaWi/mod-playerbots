@@ -129,9 +129,6 @@ void StillOrderRow(Player* bot, PlayerbotAI const* botAI, HeldTrip const& travel
 }
 }  // namespace
 
-// One path call as the probe and an approach's judge read it (pathing PA4, PA5, PA115b): the call's result, the path's
-// type, its points (forceDest off, as the follower's order asks it) and why it fell short (SearchWhy). For a bot on a
-// map with mesh tables it is the corner search: one search, a way of any length or no way and why
 std::vector<uint8> NewRpgInternal::WayDivesOf(PathGenerator const& path, uint32 lakeEnd)
 {
     auto const dived = [&path](uint32 point)
@@ -144,6 +141,9 @@ std::vector<uint8> NewRpgInternal::WayDivesOf(PathGenerator const& path, uint32 
     return TravelWalk::WayDives(path.GetPath(), lakeEnd, dived);
 }
 
+// One path call as the probe and an approach's judge read it (pathing PA4, PA5, PA115b): the call's result, the path's
+// type, its points (forceDest off, as the follower's order asks it) and why it fell short (SearchWhy). For a bot on a
+// map with mesh tables it is the corner search: one search, a way of any length or no way and why
 TravelWalk::StepAnswer NewRpgInternal::AskTravelPath(Player* bot, TravelWalk::ProbePoint const& start,
                                                      TravelWalk::ProbePoint const& end, float costLimit)
 {

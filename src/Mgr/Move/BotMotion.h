@@ -8,6 +8,7 @@
 #define _PLAYERBOT_BOTMOTION_H
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string_view>
 
@@ -39,6 +40,8 @@ struct Breathing
     // The last place in water with the head out, and its map
     std::optional<NearMoveRules::Place> dry;
     std::uint32_t dryMap = 0;
+    // The longest wait until the next check that the breath allows (Breath::NextLookMs), the trigger's last answer
+    std::uint32_t lookMs = std::numeric_limits<std::uint32_t>::max();
 };
 
 // Made at the bot's first launch (PlayerbotAI::motion). Only the bot's map thread touches it; not saved

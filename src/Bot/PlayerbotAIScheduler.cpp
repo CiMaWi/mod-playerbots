@@ -14,6 +14,7 @@
 #include "Awareness.h"
 #include "AwarenessStore.h"
 #include "BotEvents.h"
+#include "BotMotion.h"
 #include "BotTactics.h"
 #include "CombatTallyState.h"
 #include "GameTime.h"
@@ -283,6 +284,9 @@ uint32 PlayerbotAI::NextTimerMs()
     }
 
     next = askedMs;
+    // A bot on its way sleeps for seconds: under water no longer than its breath allows (water-movement WM8b)
+    if (motion)
+        next = std::min(next, motion->breath.lookMs);
     if (!bot->IsInCombat())
         return next;
 

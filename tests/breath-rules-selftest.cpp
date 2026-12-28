@@ -5,7 +5,9 @@
  */
 // water-movement WM2: up for air in time, and until the breath is full (BreathRules.h)
 #define BREATH_MUTANTS
+#include <algorithm>
 #include <cstdio>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -65,6 +67,25 @@ void Run()
     Check(Breath::FillsFirst(80000, 180000, false, 45.0f, 5.0f), "9 s of way: the wait is still needed");
     Check(!Breath::FillsFirst(std::nullopt, 180000, false, 0.0f, 5.0f), "full, or breathes water: no wait");
     Check(!Breath::FillsFirst(80000, 180000, true, 0.0f, 5.0f), "under water nothing fills");
+
+    // The next look: a bot that swims straight away from air is seen in time, however long it could sleep
+    constexpr std::uint32_t NEVER = std::numeric_limits<std::uint32_t>::max();
+    std::uint32_t left = 60000;
+    float yards = 10.0f;
+    int looks = 0;
+    while (Ask(left, true, false, yards) == Order::None && looks < 100)
+    {
+        std::uint32_t const wait = Breath::NextLookMs({left, true, false, yards, 5.0f});
+        left -= std::min(wait, left);
+        yards += static_cast<float>(wait) * 5.0f / 1000.0f;
+        ++looks;
+    }
+    Check(left + 2 * Breath::LOOK_MS >= Breath::WayMs(yards, 5.0f) + Breath::MARGIN_MS, "leaves in time at the worst");
+    Check(looks < 12, "with few looks");
+    Check(Breath::NextLookMs({14000, true, false, 50.0f, 5.0f}) == Breath::LOOK_MS, "late already: looks at once");
+    Check(Breath::NextLookMs({9000, false, false, 0.0f, 5.0f}) == NEVER, "head out: the breath asks for no look");
+    Check(Breath::NextLookMs({9000, true, true, 9.0f, 5.0f}) == NEVER, "nor on the way up");
+    Check(Breath::NextLookMs({std::nullopt, true, false, 9.0f, 5.0f}) == NEVER, "nor for one that breathes water");
 }
 }  // namespace
 
@@ -78,7 +99,8 @@ int main()
          {std::pair{Breath::Mutant::LeavesTooLate, "LeavesTooLate"},
           std::pair{Breath::Mutant::LeavesAirEarly, "LeavesAirEarly"},
           std::pair{Breath::Mutant::BindsBreather, "BindsBreather"}, std::pair{Breath::Mutant::NoTask, "NoTask"},
-          std::pair{Breath::Mutant::OneWay, "OneWay"}, std::pair{Breath::Mutant::FillsAnywhere, "FillsAnywhere"}})
+          std::pair{Breath::Mutant::OneWay, "OneWay"}, std::pair{Breath::Mutant::FillsAnywhere, "FillsAnywhere"},
+          std::pair{Breath::Mutant::LooksLate, "LooksLate"}})
     {
         Breath::mutant = mutant;
         std::printf("mutant %s:\n", name);
