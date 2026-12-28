@@ -12,6 +12,7 @@
 #include <iterator>
 #include <utility>
 
+#include "BotMotion.h"
 #include "Creature.h"
 #include "EnemyPicture.h"
 #include "InstanceScript.h"
@@ -91,7 +92,7 @@ bool WaterWalkingTrigger::IsActive()
 
 bool WaterBreathingTrigger::IsActive()
 {
-    return BuffTrigger::IsActive() && AI_VALUE2(bool, "swimming", "self target");
+    return BuffTrigger::IsActive() && BotMotion::WantsBreathing(*botAI, AI_VALUE2(bool, "swimming", "self target"));
 }
 
 bool WaterWalkingOnPartyTrigger::IsActive()
@@ -101,7 +102,7 @@ bool WaterWalkingOnPartyTrigger::IsActive()
 
 bool WaterBreathingOnPartyTrigger::IsActive()
 {
-    return BuffOnPartyTrigger::IsActive() && AI_VALUE2(bool, "swimming", "self target");
+    return BuffOnPartyTrigger::IsActive() && BotMotion::WantsBreathing(*botAI, AI_VALUE2(bool, "swimming", "self target"));
 }
 
 // Checks if Chain Lightning is on Cooldown, and prevents activation if it is.

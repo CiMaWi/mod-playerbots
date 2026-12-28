@@ -1351,6 +1351,13 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         return false;
     }
 
+    if (std::optional<BotMotion::AboveHold> const hold = BotMotion::HoldAbove(*botAI, *bot, *target))
+    {
+        std::optional<Position> const& to = hold->goTo;
+        return to && MoveTo(bot->GetMapId(), to->GetPositionX(), to->GetPositionY(), to->GetPositionZ(), false, false,
+                            false, true);
+    }
+
     bot->HandleEmoteCommand(0);
 
     if (bot->IsSitState())

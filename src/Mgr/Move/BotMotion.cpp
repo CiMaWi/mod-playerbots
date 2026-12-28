@@ -17,6 +17,8 @@
 #include "EventWanted.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "GroupPlaces.h"
+#include "GroupWaterRules.h"
 #include "ItemUsable.h"
 #include "ItemUse.h"
 #include "LastMovementValue.h"
@@ -31,6 +33,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PricedEnds.h"
+#include "ReachRule.h"
 #include "SpellMgr.h"
 #include "Steering.h"
 #include "Timer.h"
@@ -347,6 +350,66 @@ PathGenerator::SwimLimits SwimLimitsOf(Player const& bot)
 }  // namespace
 
 void SetSwimLimitsHook() { PathGenerator::SwimLimitsHook = &SwimLimitsOf; }
+
+bool WantsBreathing(PlayerbotAI& botAI, bool swimming)
+{
+    bool const ownDive = StoreOf(botAI).dive.ordered;
+    bool leaderUnder = false;
+    Player* const bot = botAI.GetBot();
+    if (!swimming && !ownDive)
+        if (Player* const leader = ReachRule::GroupLeaderAnyReach(&botAI); leader && leader != bot)
+        {
+            // Read as the bot may (map chunks MC35): the live unit within the reach only
+            std::optional<GroupPlaces::Place> const place = GroupPlaces::PlaceOf(bot, leader->GetGUID());
+            leaderUnder = place && place->live && Steering::UnderSurface(place->live->ToPlayer());
+        }
+
+    return GroupWaterRules::WantsBreathing(swimming, ownDive, leaderUnder);
+}
+
+std::optional<AboveHold> HoldAbove(PlayerbotAI& botAI, Player& bot, Unit const& followed)
+{
+    // Near enough over the point to count as above it, and near enough to the surface to be at it
+    constexpr float ABOVE_YARDS = 6.0f;
+    constexpr float BELOW_SURFACE_YARDS = 0.5f;
+
+    GroupWaterRules::Followed facts;
+    facts.inCombat = followed.IsInCombat();
+    Position end = followed;
+    bool const moving = !followed.movespline->Finalized();
+    if (facts.inCombat || (!moving && !followed.IsInWater()))
+        return std::nullopt;
+
+    if (moving)
+    {
+        G3D::Vector3 const last = followed.movespline->FinalDestination();
+        end.Relocate(last.x, last.y, last.z);
+    }
+
+    LiquidData const liquid = bot.GetMap()->GetLiquidData(bot.GetPhaseMask(), end.GetPositionX(), end.GetPositionY(),
+                                                          end.GetPositionZ(), bot.GetCollisionHeight(), {});
+    float const surface = liquid.Level;
+    facts.endsUnder = liquid.Status == LIQUID_MAP_UNDER_WATER;
+    facts.endYards = followed.GetExactDist2d(&end);
+    facts.openAbove =
+        facts.endsUnder && bot.GetMap()->isInLineOfSight(
+                               end.GetPositionX(), end.GetPositionY(), surface - BELOW_SURFACE_YARDS,
+                               end.GetPositionX(), end.GetPositionY(), end.GetPositionZ() + bot.GetCollisionHeight(),
+                               bot.GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing);
+    if (!GroupWaterRules::HoldsAbove(facts))
+        return std::nullopt;
+
+    // The follow under way would take the bot down by itself
+    if (bot.GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE &&
+        !Stop(&botAI, bot, Clearing::All))
+        return AboveHold{};
+
+    float const z = surface - BELOW_SURFACE_YARDS;
+    if (bot.GetExactDist2d(&end) <= ABOVE_YARDS && bot.GetPositionZ() >= z - bot.GetCollisionHeight())
+        return AboveHold{};
+
+    return AboveHold{Position(end.GetPositionX(), end.GetPositionY(), z)};
+}
 
 bool WaterHolds(Map const& map, std::uint32_t phaseMask, float x, float y, float z)
 {

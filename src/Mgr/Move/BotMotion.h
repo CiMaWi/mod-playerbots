@@ -69,6 +69,20 @@ struct Store
 // The bot's store, made when it has none
 Store& StoreOf(PlayerbotAI& botAI);
 
+// Whether the breathing spells are wanted before the water (water-movement WM16; GroupWaterRules::WantsBreathing): `swimming`
+// now, the bot's own dive is ordered, or its group's leader, within its reach, is under water
+bool WantsBreathing(PlayerbotAI& botAI, bool swimming);
+
+// Above a followed unit that only works under water the follower waits at the surface (water-movement WM16;
+// GroupWaterRules::HoldsAbove). `goTo` is the point of the surface to move to; none: it is there, and stays
+struct AboveHold
+{
+    std::optional<Position> goTo;
+};
+
+// Nothing when the follower does not hold, and the follow goes on. A hold stops the follow generator under way
+std::optional<AboveHold> HoldAbove(PlayerbotAI& botAI, Player& bot, Unit const& followed);
+
 // Records an order of an action right after its launch. `mover` is the unit that got the order. `wrapper` names the
 // order when no action runs. An order that the engine did not take leaves no record. Returns the launch in the record
 // (MoveRecord::launch), 0 without one

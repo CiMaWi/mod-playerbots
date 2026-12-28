@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "DiveRules.h"
+#include "GroupWaterRules.h"
 
 namespace
 {
@@ -131,8 +132,25 @@ void RunRows()
     Check(!NearStart(dive, 1, {100.0f, 0.0f, 0.0f}), "no dive ordered");
 }
 
+void RunGroup()
+{
+    using GroupWaterRules::HoldsAbove;
+    using GroupWaterRules::WantsBreathing;
+    Check(HoldsAbove({false, true, 0.0f, true}), "a leader that stands below in open water: hold at the surface");
+    Check(HoldsAbove({false, true, 12.0f, true}), "a leader on its way down to a place close by: hold");
+    Check(!HoldsAbove({false, false, 0.0f, true}), "a leader out of the water or on a way out of it: follow");
+    Check(!HoldsAbove({true, true, 0.0f, true}), "a fight below: follow");
+    Check(!HoldsAbove({false, true, 60.0f, true}), "a move that ends under water far ahead: follow");
+    Check(!HoldsAbove({false, true, 0.0f, false}), "a roof over the place, in the way through: follow");
+    Check(WantsBreathing(true, false, false), "swimming now");
+    Check(WantsBreathing(false, true, false), "its own dive is ordered");
+    Check(WantsBreathing(false, false, true), "the leader is under water");
+    Check(!WantsBreathing(false, false, false), "no water, no dive planned");
+}
+
 void Run()
 {
+    RunGroup();
     RunChoice();
     RunMemory();
     RunRows();
@@ -154,6 +172,19 @@ int main()
           std::pair{Mutant::AnyPurpose, "AnyPurpose"}})
     {
         DiveRules::mutant = mutant;
+        std::printf("mutant %s:\n", name);
+        int const before = failed;
+        Run();
+        survived += failed == before;
+    }
+    DiveRules::mutant = Mutant::None;
+    using GroupMutant = GroupWaterRules::Mutant;
+    for (auto const [mutant, name] :
+         {std::pair{GroupMutant::AlwaysDive, "AlwaysDive"}, std::pair{GroupMutant::HoldInFight, "HoldInFight"},
+          std::pair{GroupMutant::HoldFarEnd, "HoldFarEnd"}, std::pair{GroupMutant::HoldRoofed, "HoldRoofed"},
+          std::pair{GroupMutant::PlanOwnOnly, "PlanOwnOnly"}})
+    {
+        GroupWaterRules::mutant = mutant;
         std::printf("mutant %s:\n", name);
         int const before = failed;
         Run();
