@@ -241,6 +241,8 @@ void ClaimStand(Player* bot, float x, float y, float z, uint32 now);
 // whole region with the occupants (wide; also for a ring's end off the target's floor, the cheaper end kept), then
 // without them (alone): StandRules::AskLadder. `points`: the region's only ends (an approach's sighted floor, pathing
 // PA207; StandRules::AfterRegion's listed ends: the region's nearest point is never taken); empty, every floor point.
+// From under water (WM8b), which the region's search does not know, the ordinary search asks one end: the nearest
+// listed point, or the target's own place.
 // `bound`: the search's cost bound, 0 GoTo::ApproachBound of the straight distance. way: the search's answer as the
 // walk's judge reads it (its end the last point); end: the way's end on Take; bot's map thread
 struct RegionEnd

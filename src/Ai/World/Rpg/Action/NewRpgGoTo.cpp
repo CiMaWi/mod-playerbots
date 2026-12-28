@@ -137,9 +137,9 @@ std::unique_lock<std::mutex> LockStandClaims()
     return std::unique_lock<std::mutex>(standClaimLock);
 }
 
-// The stand in open water for a target under water (water-movement WM8a): a region search knows no water boxes, so one
-// of the seeing places is judged by the ordinary path search, which answers through water. The end is the way's own,
-// which may lie yards beside the place (WaterWay::BOX_REACH); it counts where the target is in reach of it
+// The stand for a target under water (water-movement WM8a) or for a bot under water: a region search knows no water
+// boxes, so one of the places is judged by the ordinary path search, which answers through water. The end is the way's
+// own, which may lie yards beside the place (WaterWay::BOX_REACH); it counts where the target is in reach of it
 NewRpgInternal::RegionEnd AskWaterStand(Player* bot, std::array<float, 3> const& from, StandRules::Target const& target,
                                         std::vector<std::array<float, 3>> const& occupants,
                                         std::vector<PathRegion::Point> const& points, float bound)
@@ -235,6 +235,15 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
     // Logic cost LH11: all callers' region searches
     PerfMonitorScope const regionRow(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "travel region")
                                                               : nullptr);
+    if (BotMotion::WaterHolds(*bot->GetMap(), bot->GetPhaseMask(), from[0], from[1], from[2]))
+    {
+        if (!points.empty())
+            return AskWaterStand(bot, from, target, occupants, points, bound);
+
+        PathRegion::Point centre;
+        centre.at = G3D::Vector3(target.x, target.y, StandRules::FloorZ(target));
+        return AskWaterStand(bot, from, target, occupants, {centre}, bound);
+    }
     PathRegion region = NavMeshSnap::RegionOf(target, StandRules::DrawRing(target, draw), occupants);
     region.points = points;
     bool const listed = !points.empty();

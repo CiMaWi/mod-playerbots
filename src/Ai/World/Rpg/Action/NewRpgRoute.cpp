@@ -261,10 +261,10 @@ bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelR
         bool const standFound = searched && region.step == StandRules::RegionStep::Take;
         if (standFound)
             NewRpgInternal::ClaimStand(bot, region.end[0], region.end[1], region.end[2], now);
-        TravelWalk::GoalEnd const end =
-            TravelWalk::LastWalkEnd(goal, standFound,
-                                    searched && region.step == StandRules::RegionStep::Unreachable &&
-                                        region.way.why != TravelWalk::ProbeWhy::NoStart);
+        TravelWalk::GoalEnd const end = TravelWalk::LastWalkEnd(
+            goal, standFound,
+            searched && region.step == StandRules::RegionStep::Unreachable &&
+                region.way.why != TravelWalk::ProbeWhy::NoStart && !TravelWalk::DiveWord(region.way.why));
         TravelRoute::Point const aim =
             end.atStand ? TravelRoute::Point{to.at.mapId, region.end[0], region.end[1], region.end[2]} : to.at;
         float const reach =
