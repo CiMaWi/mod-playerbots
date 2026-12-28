@@ -929,6 +929,13 @@
             "success": "blocked-way: \\d+ passed, 0 failed, 0 mutants survived"
         },
         {
+            "file": "breath-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "success": "breath-rules: \\d+ passed, 0 failed, 0 mutants survived"
+        },
+        {
             "file": "chest-rules-selftest.cpp",
             "includes": [
                 "src/Mgr/Item"

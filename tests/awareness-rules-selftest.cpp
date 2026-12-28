@@ -5497,6 +5497,13 @@ void TestDeathEdgeFixed()
     Check(DeathEdge::KindOf(false, false, false) == Kind::Creature, "AW31 a creature's kill: creature");
     Check(DeathEdge::KindOf(false, false, true) == Kind::PlayerPet, "AW31 a pet's kill: player_pet");
     Check(std::strcmp(DeathEdge::DeathWord(Kind::None), "unknown") == 0, "AW31 no killer named: unknown");
+    DeathEdge::Killer fell{Kind::Environment, 0, 0, 0};
+    DeathEdge::Killer slain{Kind::Creature, 1, 1, 1};
+    DeathEdge::Drown(fell);
+    DeathEdge::Drown(slain);
+    Check(fell.kind == Kind::Drowned && std::strcmp(DeathEdge::DeathWord(fell.kind), "drowned") == 0 &&
+              !DeathEdge::IsPvp(fell.kind) && slain.kind == Kind::Creature,
+          "WM2 drowning names a self kill drowned, no other killer");
     Check(DeathEdge::IsPvp(Kind::Player) && DeathEdge::IsPvp(Kind::PlayerPet) && !DeathEdge::IsPvp(Kind::Creature) &&
               !DeathEdge::IsPvp(Kind::Environment) && !DeathEdge::IsPvp(Kind::None),
           "AW31 PvpDeath for a player's and a pet's kill only");
