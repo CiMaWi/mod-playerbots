@@ -498,7 +498,8 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
     uint32 const leadMs = lessDelay ? botAI->GetReactDelay() : 0;
     bool generatePath = !bot->IsFlying();
     // Under water the mesh has no way: the bot swims there in a line, or not at all. With only one end under water the
-    // mesh still answers where no line is clear: a way over the water, or from land to the shore.
+    // mesh still answers where no line is clear: a way over the water, or from land to the shore. MoveTo asks it itself
+    // then, for an exact point too: the point generator would find no way and leave the bot in place under its order.
     bool dives = false;
     if (generatePath && !ownWay && !bot->GetVehicle() && !bot->GetTransport())
     {
@@ -536,7 +537,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
             return true;
         }
     }
-    else if (exact_waypoint || disableMoveSplinePath || !generatePath)
+    else if (!generatePath || (!dives && (exact_waypoint || disableMoveSplinePath)))
     {
         float distance = bot->GetExactDist(x, y, z);
         if (distance > 0.01f)
