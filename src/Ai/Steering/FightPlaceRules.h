@@ -210,7 +210,8 @@ enum class Mutant : std::uint8_t
     StepOutStaysStruck,      // VP18b: a bot that steps out for a control begins no step back
     AlwaysServed,            // AX16: every grant counts as served
     RingIgnoresReach,        // AX16: the way out of an enemy's reach may end outside the bot's own
-    RowWayWakes              // AX16: a path to a row's point leads through the keep-outs
+    RowWayWakes,             // AX16: a path to a row's point leads through the keep-outs
+    FlatInWater              // WM12b: in water too the yards to a unit are measured flat
 };
 
 inline Mutant mutant = Mutant::None;
@@ -243,6 +244,9 @@ struct Facts
     bool flees = false;        // the flight from a lost fight runs
     bool stays = false;        // the bot was told to stay
     bool cannotOrder = false;  // FP4: a vehicle, water or no mesh: the layer orders nothing here
+    // WM12b: the water rule moves the bot (Steering::MeasuresInSpace): the yards to a unit and the reach are in space,
+    // and no height is out of reach by itself. On land they are flat, the reach shortened by the height (FlatReach)
+    bool inSpace = false;
     // The bot
     float x = 0.0f;
     float y = 0.0f;
@@ -660,6 +664,24 @@ inline Point PlaceCentre(Facts const& f, Unit const& target, float& radius)
     return {target.x + out * std::cos(angle), target.y + out * std::sin(angle)};
 }
 
+// How far the unit lies above the bot, where yards are measured in space; 0 on land
+inline float HeightTo(Facts const& f, Unit const& unit)
+{
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::FlatInWater)
+        return 0.0f;
+#endif
+    return f.inSpace ? unit.z - f.z : 0.0f;
+}
+
+// The yards between the bot and the unit: flat on land, in space in water
+inline float YardsTo(Facts const& f, Unit const& unit)
+{
+    float const flat = SteeringRules::Length(SteeringRules::Sub(Point{unit.x, unit.y}, Point{f.x, f.y}));
+    float const height = HeightTo(f, unit);
+    return height == 0.0f ? flat : std::hypot(flat, height);
+}
+
 // The last look at whether the healer would lose the bot at its place (positioning VP16)
 struct HealerLook
 {
@@ -894,24 +916,36 @@ inline float SlowLeftSeconds(float auraSeconds, SlowFlight const& flight, std::u
     return std::max(auraSeconds, static_cast<float>(flight.durationMs) / 1000.0f);
 }
 
-// The direction away from the enemy; on top of it, away from its home
+// The direction away from the enemy; on top of it, away from its home. In space its flat part: AwayRise is the rest
 inline Point AwayFrom(Facts const& f, Unit const& enemy, float apart)
 {
     Point away = SteeringRules::Sub(Point{f.x, f.y}, Point{enemy.x, enemy.y});
     if (apart <= SteeringRules::REACH_SLACK_YARDS)
         away = SteeringRules::Sub(Point{f.x, f.y}, Point{enemy.homeX, enemy.homeY});
+    else if (HeightTo(f, enemy) != 0.0f)
+        return SteeringRules::Scale(away, 1.0f / apart);
     float const length = SteeringRules::Length(away);
     return length > SteeringRules::REACH_SLACK_YARDS ? SteeringRules::Scale(away, 1.0f / length) : Point{1.0f, 0.0f};
 }
 
+// How far each yard of that direction rises
+inline float AwayRise(Facts const& f, Unit const& enemy, float apart)
+{
+    return apart > SteeringRules::REACH_SLACK_YARDS ? -HeightTo(f, enemy) / apart : 0.0f;
+}
+
 // The yards between the bot and its target after a walk of so many seconds: a target that is the enemy follows with it
-inline float TargetYardsAfter(Facts const& f, Unit const& target, Unit const& enemy, Point away, float seconds)
+inline float TargetYardsAfter(Facts const& f, Unit const& target, Unit const& enemy, Point away, float rise,
+                              float seconds)
 {
     Point const at{target.x, target.y};
     Point const then =
         target.id == enemy.id ? SteeringRules::Add(at, SteeringRules::Scale(away, FollowSpeed(f) * seconds)) : at;
     Point const bot = SteeringRules::Add(Point{f.x, f.y}, SteeringRules::Scale(away, f.speed * seconds));
-    return SteeringRules::Length(SteeringRules::Sub(bot, then));
+    float const flat = SteeringRules::Length(SteeringRules::Sub(bot, then));
+    float const opens = target.id == enemy.id ? f.speed - FollowSpeed(f) : f.speed;
+    float const height = rise * opens * seconds - HeightTo(f, target);
+    return height == 0.0f ? flat : std::hypot(flat, height);
 }
 
 // The distance at which a step begun now ends; 0 for no step
@@ -929,6 +963,7 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
     Point const bot{f.x, f.y};
     Point const at{target.x, target.y};
     Point const away = AwayFrom(f, enemy, apart);
+    float const rise = AwayRise(f, enemy, apart);
 
     // What fits: the yards a step opens, the time the casts wait for it, the bot's own reach
     float opens = BACK_STEP_YARDS;
@@ -960,7 +995,7 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
     auto const fits = [&](float yards)
     {
         float const walk = (yards - apart) / walkSpeed;
-        return all || (yards <= most && TargetYardsAfter(f, target, enemy, away, walk) <= reach);
+        return all || (yards <= most && TargetYardsAfter(f, target, enemy, away, rise, walk) <= reach);
     };
     // A hard fight takes all a step from a player can open, whether or not it covers the next cast: the yards are a
     // runner's head start and room for instants (one against one, 2026-12-23: +2.2 +- 2.4 points of health; beside the
@@ -973,8 +1008,9 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
             return full;
         // As far as the straight way stays in the bot's reach
         Point const from = Sub(bot, at);
-        float const along = Dot(from, away);
-        float const root = along * along - Dot(from, from) + reach * reach;
+        float const above = -HeightTo(f, target);
+        float const along = Dot(from, away) + above * rise;
+        float const root = along * along - Dot(from, from) - above * above + reach * reach;
         float const leaves = root > 0.0f ? std::sqrt(root) - along - SteeringRules::REACH_SLACK_YARDS : 0.0f;
         float const yards = std::min({full, most, apart + leaves});
         return yards > least && fits(yards) ? yards : least;
@@ -1008,8 +1044,9 @@ inline float GlobalYards(Facts const& f, Unit const& target, Unit const& enemy, 
     if (apart + SteeringRules::KEPT_YARDS >= yards)
         return 0.0f;
     Point const away = AwayFrom(f, enemy, apart);
+    float const rise = AwayRise(f, enemy, apart);
     float const walk = (yards - apart) / (f.speed - follows);
-    bool const fits = TargetYardsAfter(f, target, enemy, away, walk) <= f.reach;
+    bool const fits = TargetYardsAfter(f, target, enemy, away, rise, walk) <= f.reach;
     return fits || !limits ? yards : 0.0f;
 }
 
@@ -1028,7 +1065,7 @@ inline void EndBack(BackStep& step, std::uint32_t nowMs)
 // The step's distance while one is under way, 0 for none, the memory moved on
 inline float KeepBack(Facts const& f, Unit const& target, Unit const& enemy, BackStep& step)
 {
-    float const apart = SteeringRules::Length(SteeringRules::Sub(Point{f.x, f.y}, Point{enemy.x, enemy.y}));
+    float const apart = YardsTo(f, enemy);
     bool const can = enemy.targetsBot && !f.casting && FollowSpeed(f) < f.speed;
     auto const within = [apart](float yards) { return apart + SteeringRules::KEPT_YARDS < yards; };
     bool const held = FollowSpeed(f) <= 0.0f;
@@ -1531,7 +1568,7 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     if (f.targetId)
     {
         // FP4: the far approach stays a path
-        float const yards = target ? Length(Sub(Point{target->x, target->y}, bot)) : 0.0f;
+        float const yards = target ? YardsTo(f, *target) : 0.0f;
         path = !hides && (f.rowPath || !target || yards > FAR_YARDS || !f.targetInSight || f.heightOutOfReach ||
                           f.straightHasNoFloor);
         r.inReach = target && !path && yards <= f.reach;
@@ -1612,7 +1649,7 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     melee = melee || mutant == Mutant::WalkFirstAnyReach;
 #endif
     if (reachOn && melee && !r.inReach)
-        WalkStep(f, Length(Sub(Point{target->x, target->y}, bot)) - f.reach, walked, r);
+        WalkStep(f, YardsTo(f, *target) - f.reach, walked, r);
 
     // The units with a layer default (KeepOutOf), nearest edge first: a creature in the fight is dropped, one not in
     // it stays unless FightKeepLow lifts it
@@ -1711,12 +1748,13 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
         };
         Point const at{target->x, target->y};
         float const yards = Length(Sub(at, bot));
+        bool const reaches = YardsTo(f, *target) <= f.reach;
         for (std::size_t c = 0; c <= SteeringRules::DIRECTIONS; ++c)
         {
             bool const stand = c == SteeringRules::DIRECTIONS;
             Point const end =
                 stand ? bot : SteeringRules::Add(bot, SteeringRules::Scale(SteeringRules::Direction(c), walk));
-            if (stand ? yards > f.reach
+            if (stand ? !reaches
                       : walk <= 0.0f || SteeringRules::SegmentMin(Sub(bot, at), Sub(end, at)) >
                                             yards - SteeringRules::PROGRESS_YARDS)
                 continue;

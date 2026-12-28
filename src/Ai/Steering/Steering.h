@@ -72,6 +72,9 @@ SteeringRules::Report const* Read(PlayerbotAI const* botAI);
 bool Active(PlayerbotAI const* botAI);
 // Whether the bot's body is under the surface of water
 bool UnderSurface(Player const* bot);
+// Whether the bot's yards to a unit at that height are those in space (WM12b): it is in a box, and either it or the
+// unit is under the surface, so the water rule moves it there. On land a reach is flat and the height shortens it
+bool MeasuresInSpace(Player const* bot, float unitZ);
 // ... and no water box is known where it is: the layer and the fight layer order nothing there. In a box the water rule
 // steers it (SteeringRules::WaterDecides)
 bool UnderUncharted(Player const* bot);
@@ -319,11 +322,10 @@ FightPlaceRules::Mover FightMover(PlayerbotAI* botAI, FightRow row, std::uint64_
 // FP4: the last step with the reach row on for `anchorId` left the approach to the action's path
 bool FightWantsPath(PlayerbotAI* botAI, std::uint64_t anchorId);
 // AX16: a point that satisfies the place or the back row, for a path: the place's centre, or a point beyond the enemy's
-// reach (RingPick). `reachable`: a path leads there and it sees `target`, 0 for any. False: none, or sought less than
-// ROW_WAY_MS ago
+// reach (RingPick). Its height is the bot's, and the target's for a place in water (WM12b). `reachable`: a path leads
+// there and it sees `target`, 0 for any. False: none, or sought less than ROW_WAY_MS ago
 bool FightRowPoint(PlayerbotAI* botAI, FightRow row,
-                   std::function<bool(SteeringRules::Point at, std::uint64_t target)> const& reachable,
-                   SteeringRules::Point& out);
+                   std::function<bool(SteeringRules::Point3 at, std::uint64_t target)> const& reachable);
 // AX16: a path to such a point would come into the reach of a creature that is not in the fight (WayWakes). O(units x
 // points)
 bool FightWayWakes(PlayerbotAI* botAI, Movement::PointsArray const& path);

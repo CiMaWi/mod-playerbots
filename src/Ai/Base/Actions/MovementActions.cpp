@@ -502,11 +502,11 @@ void NoteDiveRefused(PlayerbotAI& botAI, Player& bot, NearMoveRules::Place const
 }
 }  // namespace
 
-bool MovementAction::DiveRefusedLately(float x, float y, float z, float bound) const
+char const* MovementAction::DiveRefusedLately(float x, float y, float z, float bound) const
 {
-    return BotMotion::StoreOf(*botAI).refusedDives.Holds(
-        bot->GetMapId(), {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, {x, y, z},
-        swimLimit.has_value(), bound, getMSTime());
+    return BotMotion::StoreOf(*botAI).refusedDives.Held(bot->GetMapId(),
+                                                        {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
+                                                        {x, y, z}, swimLimit.has_value(), bound, getMSTime());
 }
 
 bool MovementAction::KeepDiveRefusal(PathGenerator const& path, float x, float y, float z, float bound)
@@ -863,6 +863,7 @@ bool TrackChasePoint(PlayerbotAI* botAI, Player* bot, Unit* target, float reach,
 
 bool MovementAction::ReachCombatTo(Unit* target, float distance)
 {
+    tooDeep = false;
     if (!IsMovingAllowed(target) || IsHiddenEnemyPlayer(bot, target))
         return false;
 
@@ -928,8 +929,9 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
         return false;
     }
 
-    if (DiveRefusedLately(tx, ty, tz, Acore::CornerPath::FIGHT_COST_BOUND_YARDS))
+    if (char const* const word = DiveRefusedLately(tx, ty, tz, Acore::CornerPath::FIGHT_COST_BOUND_YARDS))
     {
+        tooDeep = word == std::string_view(Acore::WaterWay::RefusalOf(Acore::WaterWay::Word::Deep));
         refusal = Refusal::Mesh;
         refusalDetail = PATHFIND_NOPATH;
         return false;
@@ -941,6 +943,7 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
     PathType type = path.GetPathType();
     if (!(type & FIGHT_WAY))
     {
+        tooDeep = path.GetCornerSearch().water == Acore::WaterWay::Word::Deep;
         refusal = Refusal::Mesh;
         refusalDetail = type;
         return false;
@@ -1834,22 +1837,24 @@ std::optional<bool> MovementAction::GrantFightRow(Steering::FightRow row, std::u
 bool MovementAction::PathForFightRow(Steering::FightRow row)
 {
     std::optional<PathGenerator> path;
-    auto const reachable = [&](SteeringRules::Point at, std::uint64_t targetId)
+    auto const reachable = [&](SteeringRules::Point3 at, std::uint64_t targetId)
     {
-        float z = bot->GetPositionZ();
+        float z = at.z;
         bot->UpdateAllowedPositionZ(at.x, at.y, z);
+        if (DiveRefusedLately(at.x, at.y, z, Acore::CornerPath::FIGHT_COST_BOUND_YARDS))
+            return false;
         if (Unit const* const target = targetId ? ObjectAccessor::GetUnit(*bot, ObjectGuid(targetId)) : nullptr;
             target && !Steering::SeesFromPoint(bot, at.x, at.y, z, target, Steering::ActsByCast(bot, target)))
             return false;
         path.emplace(bot);
         AskBoundedPath(*path, botAI->GetTravel(), bot->GetTarget(), Acore::CornerPath::Caller::FightApproach, at.x,
                        at.y, z);
+        KeepDiveRefusal(*path, at.x, at.y, z, Acore::CornerPath::FIGHT_COST_BOUND_YARDS);
         // The whole way, no long one round, and none into the reach of a creature that is not in the fight
         return path->GetPathType() == PATHFIND_NORMAL && path->getPathLength() <= FightPlaceRules::FAR_YARDS &&
                !Steering::FightWayWakes(botAI, path->GetPath());
     };
-    SteeringRules::Point at;
-    if (!Steering::FightRowPoint(botAI, row, reachable, at))
+    if (!Steering::FightRowPoint(botAI, row, reachable))
         return false;
     G3D::Vector3 const end = path->GetPath().back();
     Steering::FightPathMoving(botAI, true);

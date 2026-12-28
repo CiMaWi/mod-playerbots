@@ -17269,6 +17269,9 @@ void TestAs34Side()
     FightLesson fledRow = rowLesson;
     fledRow.fled = true;
     std::uint32_t const id = LessonId(rowLesson, 0.45f);
+    FightLesson wetRow = rowLesson;
+    wetRow.inWater = true;
+    CheckAs34(LessonId(wetRow, 0.45f) == (id | 1u << 22), "WM12b the FightLesson row: ended in water << 22");
     std::uint64_t const amount = LessonAmount(rowLesson, 1.93, 100.0f, 80.0f);
     CheckAs34(
         (id & 127) == 100 && ((id >> 7) & 127) == 62 && ((id >> 14) & 127) == 45 && !((id >> 21) & 1) &&

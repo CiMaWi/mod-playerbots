@@ -87,6 +87,7 @@ protected:
     // The last MoveTo found no way to its point, on the ground or through water
     bool FoundNoWay() const { return refusal == Refusal::NoHeight || refusal == Refusal::DiveBlocked; }
     std::size_t refusalDetail = 0;
+    bool tooDeep = false;        // ReachCombatTo's Mesh: no way there under water fits into the bot's breath
     uint32 refusalPathType = 0;  // NoLos: the path's type
     float refusalYards = 0.0f;   // NoLos: the path's last point to the target (yd)
     bool JumpTo(uint32 mapId, float x, float y, float z, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
@@ -163,8 +164,8 @@ private:
     DiveRules::Course CourseThroughWater(float x, float y, float z, bool botUnder, bool pointUnder,
                                          std::optional<PathGenerator>& way);
     // Whether a search from here to the point was refused in the water a moment ago: it is not asked again now. bound:
-    // the dearest way that search takes, 0 for any
-    bool DiveRefusedLately(float x, float y, float z, float bound) const;
+    // the dearest way that search takes, 0 for any. The refusal's word (WaterWay::RefusalOf), nullptr for none
+    char const* DiveRefusedLately(float x, float y, float z, float bound) const;
     // Keeps the search's refusal in the water, and writes its row; false: it was no such refusal
     bool KeepDiveRefusal(PathGenerator const& path, float x, float y, float z, float bound);
     // The shortest way to a ground at x, y near z: modified_z is that ground and best holds the way's search;

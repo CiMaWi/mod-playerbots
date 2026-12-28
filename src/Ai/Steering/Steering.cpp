@@ -1855,7 +1855,7 @@ std::optional<Acore::WaterBoxes::Point> InBoxes(Acore::WaterBoxes::Water const& 
     return std::nullopt;
 }
 
-Swum SwumOf(Player* bot)
+Swum SwumOf(Player const* bot)
 {
     Swum swum;
     if (!bot->IsInWater())
@@ -1867,6 +1867,12 @@ Swum SwumOf(Player* bot)
     swum.inBox =
         InBoxes(*swum.water, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, true).has_value();
     return swum;
+}
+
+// MeasuresInSpace, with the bot's water at hand
+bool InSpace(Player const* bot, Swum const& swum, float unitZ)
+{
+    return swum.inBox && (UnderSurface(bot) || swum.ceiling - unitZ > SteeringRules::WISH_BELOW_YARDS);
 }
 
 // The water rule's ground: whether the straight line is open water. A cut line names no yards (FillReached)
@@ -3208,9 +3214,11 @@ float DefaultReach(Player const* bot, FightPlaceRules::Role role, SteeringRules:
 {
     auto const flat = [bot, target](float distance)
     {
-        return target ? FightPlaceRules::FlatReach(distance, target->closesTo - CONTACT_DISTANCE,
-                                                   bot->GetPositionZ() - target->z, sPlayerbotAIConfig.ContactDistance)
-                      : distance;
+        if (!target)
+            return distance;
+        float const dz = MeasuresInSpace(bot, target->z) ? 0.0f : bot->GetPositionZ() - target->z;
+        return FightPlaceRules::FlatReach(distance, target->closesTo - CONTACT_DISTANCE, dz,
+                                          sPlayerbotAIConfig.ContactDistance);
     };
     switch (role)
     {
@@ -3391,10 +3399,13 @@ Store::BackAnswer const& BackNow(PlayerbotAI* botAI, Player* bot, Store& store, 
     pick.stepFrom = store.fightMemory.back.yards > 0.0f ? store.fightMemory.back.enemyId : 0;
     bool playerCanHurt = false;
     int const greyLevel = Acore::XP::GetGrayLevel(bot->GetLevel());
+    Swum const swum = SwumOf(bot);
     // A unit offered twice changes nothing
     auto const offer = [&](Unit const* unit)
     {
-        float const yards = counts(unit) ? unit->GetExactDist2d(bot) : NEAR_YARDS;
+        float const yards = !counts(unit)                              ? NEAR_YARDS
+                            : InSpace(bot, swum, unit->GetPositionZ()) ? unit->GetExactDist(bot)
+                                                                       : unit->GetExactDist2d(bot);
         if (yards >= NEAR_YARDS || bot->IsFriendlyTo(unit))
             return;
         bool const perceived = !IsHiddenEnemyPlayer(bot, unit);
@@ -3724,6 +3735,8 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
     f.fightsUs = store.fightsUs.data();
     SteeringRules::Unit const* anchor = FightPlaceRules::Find(f, f.targetId);
     bool const latched = (store.fightAllow & FIGHT_LATCHED) != 0;
+    Swum const swum = SwumOf(bot);
+    f.inSpace = InSpace(bot, swum, anchor ? anchor->z : f.z);
     f.reach = ReachNow(bot, store, anchor);
     f.reachMelee = latched && store.fightReach > 0.0f ? store.fightMelee
                                                       : store.fightRole == FightPlaceRules::Role::Melee ||
@@ -3734,16 +3747,15 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
     {
         float const dx = anchor->x - f.x;
         float const dy = anchor->y - f.y;
-        float const yards = std::sqrt(dx * dx + dy * dy);
-        f.heightOutOfReach = std::fabs(bot->GetPositionZ() - anchor->z) > f.reach;
+        float const yards = FightPlaceRules::YardsTo(f, *anchor);
+        f.heightOutOfReach = !f.inSpace && std::fabs(bot->GetPositionZ() - anchor->z) > f.reach;
         if (yards <= FightPlaceRules::FAR_YARDS && !f.heightOutOfReach)
         {
             f.targetInSight = AnchorInSight(bot, store, *anchor, now);
             if (f.targetInSight && yards > f.reach)
             {
                 G3D::Vector3 const from(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-                Swum const swum = SwumOf(bot);
-                if (swum.inBox && (UnderSurface(bot) || swum.ceiling - anchor->z > SteeringRules::WISH_BELOW_YARDS))
+                if (f.inSpace)
                 {
                     // Under water the line to the reach's edge is open water or none
                     SteeringRules::Point3 const at{from.x, from.y, from.z};
@@ -6276,8 +6288,7 @@ bool FightWantsPath(PlayerbotAI* botAI, std::uint64_t anchorId)
 }
 
 bool FightRowPoint(PlayerbotAI* botAI, FightRow row,
-                   std::function<bool(SteeringRules::Point at, std::uint64_t target)> const& reachable,
-                   SteeringRules::Point& out)
+                   std::function<bool(SteeringRules::Point3 at, std::uint64_t target)> const& reachable)
 {
     Player* const bot = botAI->GetBot();
     Store& store = StoreOf(botAI);
@@ -6294,21 +6305,26 @@ bool FightRowPoint(PlayerbotAI* botAI, FightRow row,
     if (!target)
         return false;
     f.reach = ReachNow(bot, store, target);
+    f.inSpace = MeasuresInSpace(bot, target->z);
+    float const z = bot->GetPositionZ();
     if (row == FightRow::Place)
     {
         if (!PlaceWantedNow(bot, f.role, f.targetId, f.groupAngle))
             return false;
         float radius = 0.0f;
-        out = FightPlaceRules::PlaceCentre(f, *target, radius);
-        return reachable(out, 0);
+        SteeringRules::Point const place = FightPlaceRules::PlaceCentre(f, *target, radius);
+        return reachable({place.x, place.y, f.inSpace ? target->z : z}, 0);
     }
     Unit const* const enemy = BackEnemy(botAI);
     if (!enemy)
         return false;
+    // The ring lies at the bot's height: a reach in space leaves this much of it there
+    float const reach = f.inSpace ? FightPlaceRules::FlatReach(f.reach, 0.0f, z - target->z, 0.0f) : f.reach;
+    SteeringRules::Point out;
     return FightPlaceRules::RingPick(
         {bot->GetPositionX(), bot->GetPositionY()}, {enemy->GetPositionX(), enemy->GetPositionY()},
-        enemy->GetMeleeRange(bot), {target->x, target->y}, f.reach,
-        [&](SteeringRules::Point at) { return reachable(at, f.targetId); }, out);
+        enemy->GetMeleeRange(bot), {target->x, target->y}, reach,
+        [&](SteeringRules::Point at) { return reachable({at.x, at.y, z}, f.targetId); }, out);
 }
 
 bool FightWayWakes(PlayerbotAI* botAI, Movement::PointsArray const& path)
@@ -6630,6 +6646,8 @@ bool Active(PlayerbotAI const* botAI) { return botAI->steering && SteeringRules:
 
 // Unit::IsUnderWater answers yes under lava and slime too; only water and ocean set a player's IsInWater
 bool UnderSurface(Player const* bot) { return bot->IsInWater() && bot->IsUnderWater(); }
+
+bool MeasuresInSpace(Player const* bot, float unitZ) { return InSpace(bot, SwumOf(bot), unitZ); }
 
 bool UnderUncharted(Player const* bot)
 {
