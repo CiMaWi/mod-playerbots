@@ -318,46 +318,67 @@ bool McGolemaggAssistTankAttackCoreRagerAction::Execute(Event event)
     return false;
 }
 
-Unit* McCoreHoundMarkAction::GetTarget()
-{
-    Unit* highestHealthHound = nullptr;
-    for (auto const& [guid, ref] : bot->GetThreatMgr().GetThreatenedByMeList())
-    {
-        Unit* unit = ref->GetOwner();
-        if (unit && unit->IsAlive() && unit->GetEntry() == NPC_CORE_HOUND)
-        {
-            if (!highestHealthHound || unit->GetHealth() > highestHealthHound->GetHealth())
-                highestHealthHound = unit;
-        }
-    }
-
-    if (!highestHealthHound)
-        return nullptr;
-
-    Group* group = bot->GetGroup();
-    ObjectGuid currentSkullGuid = group ? group->GetTargetIcon(RtiTargetValue::skullIndex) : ObjectGuid::Empty;
-    if (!currentSkullGuid.IsEmpty() && currentSkullGuid != highestHealthHound->GetGUID())
-    {
-        // Only switch skull if the new target has meaningfully more health (10% buffer) to prevent rapid re-marking
-        if (Unit* currentSkullUnit = botAI->GetUnit(currentSkullGuid))
-            if (currentSkullUnit->IsAlive() && highestHealthHound->GetHealth() <= currentSkullUnit->GetHealth() * 1.10f)
-                return nullptr;
-    }
-
-    if (currentSkullGuid.IsEmpty() || currentSkullGuid != highestHealthHound->GetGUID())
-        return highestHealthHound;
-
-    return nullptr;
-}
-
+// The whole group's fight, not the tank's own threat list: another member may have woken a second pack
 bool McCoreHoundMarkAction::Execute(Event /*event*/)
 {
-    Unit* target = GetTarget();
-    if (!target)
+    Group* group = bot->GetGroup();
+    if (!group)
         return false;
 
-    bot->GetGroup()->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), target->GetGUID());
+    std::vector<McHoundRules::Hound> hounds;
+    for (ObjectGuid const guid : AI_VALUE(GuidVector, "attackers"))
+    {
+        Unit* unit = botAI->GetUnit(guid);
+        if (unit && unit->IsAlive() && unit->GetEntry() == NPC_CORE_HOUND)
+            hounds.push_back(HoundOf(unit));
+    }
+
+    LogPhase(hounds);
+
+    ObjectGuid const skull = group->GetTargetIcon(RtiTargetValue::skullIndex);
+    ObjectGuid const mark(McHoundRules::Mark(hounds, skull.GetRawValue()));
+    if (mark.IsEmpty() || mark == skull)
+        return false;
+
+    group->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), mark);
     return true;
+}
+
+// One line at each change: levelling, finish, a hound went down, a hound rose. Nothing else records a hound's health
+void McCoreHoundMarkAction::LogPhase(std::vector<McHoundRules::Hound> const& hounds)
+{
+    bool const nowFinishing = !hounds.empty() && !McHoundRules::Levelling(hounds);
+    std::vector<std::uint64_t> nowDowned;
+    bool rose = false;
+    std::string health;
+    for (McHoundRules::Hound const& hound : hounds)
+    {
+        bool const wasDown = std::find(downed.begin(), downed.end(), hound.guid) != downed.end();
+        if (hound.down)
+            nowDowned.push_back(hound.guid);
+        rose = rose || (wasDown && !hound.down);
+        health += Acore::StringFormat(" {:.0f}{}", hound.healthPct, hound.down ? "d" : "");
+    }
+
+    if (nowFinishing != finishing || rose || nowDowned.size() > downed.size())
+    {
+        // How many members still hit a hound that is to be spared
+        std::uint32_t onSpared = 0;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->GetSource())
+                if (McHoundRules::Spared(hounds, member->GetTarget().GetRawValue()))
+                    ++onSpared;
+
+        std::uint32_t const nowMs = getMSTime();
+        LOG_INFO("playerbots", "[MC] {}: core hounds {}{}: {} up, {} down, health{}, {} members on a spared one, {} ms",
+                 bot->GetName(), nowFinishing ? "finish" : "levelling", rose ? ", one rose" : "",
+                 hounds.size() - nowDowned.size(), nowDowned.size(), health, onSpared,
+                 phaseMs ? getMSTimeDiff(phaseMs, nowMs) : 0);
+        phaseMs = nowMs;
+    }
+
+    finishing = nowFinishing;
+    downed = std::move(nowDowned);
 }
 
 bool McMajordomoStopAttackAction::Execute(Event /*event*/)

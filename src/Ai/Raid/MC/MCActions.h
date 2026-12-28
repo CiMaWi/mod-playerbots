@@ -8,6 +8,7 @@
 #define PLAYERBOTS_MCACTIONS_H
 
 #include "AttackAction.h"
+#include "MCHoundRules.h"
 #include "MovementActions.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -99,8 +100,14 @@ class McCoreHoundMarkAction : public Action
 public:
     McCoreHoundMarkAction(PlayerbotAI* botAI, std::string const name = "mc core hound mark")
         : Action(botAI, name) {};
-    Unit* GetTarget() override;
     bool Execute(Event event) override;
+
+private:
+    void LogPhase(std::vector<McHoundRules::Hound> const& hounds);
+
+    bool finishing = false;
+    std::vector<std::uint64_t> downed;
+    std::uint32_t phaseMs = 0;
 };
 
 class McMajordomoStopAttackAction : public Action

@@ -907,6 +907,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "mc-hound-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Raid/MC"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "threat-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value",

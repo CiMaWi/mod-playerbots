@@ -60,6 +60,7 @@ constexpr EncounterGate::Row ENCOUNTER_TABLE[] = {
     {Kind::Multiplier, "majordomo reflection multiplier", ENCOUNTER_MAJORDOMO_EXECUTUS},
     {Kind::Exclusion, "golemagg core ragers", ENCOUNTER_GOLEMAGG},
     {Kind::Exclusion, "majordomo", ENCOUNTER_MAJORDOMO_EXECUTUS},
+    {Kind::Exclusion, "core hounds", GENERAL},
 };
 }  // namespace
 
@@ -179,6 +180,7 @@ void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExcl
     ObjectGuid const moonGuid = group ? group->GetTargetIcon(RtiTargetValue::moonIndex) : ObjectGuid::Empty;
     bool flamewakerHealerAlive = false;
     GuidVector flamewakerElites;
+    std::vector<McHoundRules::Hound> hounds;
     for (ObjectGuid const guid : AI_VALUE(GuidVector, "attackers"))
     {
         Unit* unit = botAI->GetUnit(guid);
@@ -193,7 +195,17 @@ void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExcl
             flamewakerHealerAlive = true;
         else if (unit->GetEntry() == NPC_FLAMEWAKER_ELITE)
             flamewakerElites.push_back(guid);
+        else if (unit->GetEntry() == NPC_CORE_HOUND && unit->IsAlive())
+            hounds.push_back(HoundOf(unit));
     }
+
+    // Core Hounds fall together: each member hits its own one, area damage waits while one of them is spared.
+    bool const area = type == TargetValueExclusionType::Aoe;
+    std::uint64_t const own = McHoundRules::Own(hounds, botAI->GetBot()->GetGUID().GetRawValue());
+    bool const areaWaits = area && McHoundRules::AreaWaits(hounds);
+    for (McHoundRules::Hound const& hound : hounds)
+        if (area ? (areaWaits || hound.down) : hound.guid != own)
+            Exclude(exclusions, "core hounds", ObjectGuid(hound.guid));
 
     // Majordomo's healers first: they heal the elites and each other.
     if (type == TargetValueExclusionType::DpsTarget && flamewakerHealerAlive)
