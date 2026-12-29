@@ -65,7 +65,7 @@ bool BreathTrigger::IsActive()
     uint32 const now = getMSTime();
     bool const nothingToDo = under && !state.holding && !bot->IsInCombat() && !bot->isMoving() &&
                              !bot->IsNonMeleeSpellCast(false) && !bot->GetLootGUID() && !botAI->HasGameClientMaster() &&
-                             TestConstraints::ErrandAllowed(botAI->testConstraints);
+                             !(botAI->testConstraints & TestConstraints::ERRAND);
     state.idleSinceMs = Breath::IdleSince(state.idleSinceMs, nothingToDo, now);
     auto const idle = [&]
     {
