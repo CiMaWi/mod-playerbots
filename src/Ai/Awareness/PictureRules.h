@@ -366,6 +366,8 @@ struct Seen
     // never comes and for every other unit. No reach for the walk: it notices nobody who fights no friend of it
     bool neutral = false;
     float sightJoinYards = 0.0f;
+    // AZ11 (AZ.4): one of the other side's people, whom the bot begins no fight with (EnemyFolk)
+    bool enemyFolk = false;
 };
 
 // AW53 (INTERFACE.md §3.9 part 1): the bot's worth at login, before it has learned from a fight of its own; the
@@ -485,6 +487,52 @@ enum class NeutralMutant : std::uint8_t
 };
 inline NeutralMutant neutralMutant = NeutralMutant::None;
 #endif
+
+#ifdef AWARENESS_FLIGHT_MUTANTS
+// The selftest's wrong rules of the other side's people (AZ11); none of it exists outside the test's build
+enum class TownMutant : std::uint8_t
+{
+    None,
+    AnySide,     // whose people it is and whether it is hostile not asked: the bot's own guards shut a way
+    QuestNamed,  // a quest's creature is left too
+    Defence      // one that already fights the bot is left too
+};
+inline TownMutant townMutant = TownMutant::None;
+#endif
+
+// AZ11 (AZ.4): whether a creature is one of the other side's people: hostile to the bot, and its faction belongs to the
+// other side (`groups`, the faction template's own mask, against that side's bit `otherSide`). A guard flag does not
+// tell them (most town guards have none), and wild creatures belong to neither side. None where the two sides meet to
+// fight (`battle`: an instance, a battlefield at war), none a quest asks for (`asked`, called only for one that passed
+// the rest)
+template <typename Asked>
+constexpr bool EnemyFolk(bool hostile, std::uint32_t groups, std::uint32_t otherSide, bool battle, Asked&& asked)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (townMutant == TownMutant::AnySide)
+        return groups > 1 && !battle && !asked();
+    if (townMutant == TownMutant::QuestNamed)
+        return hostile && (groups & otherSide) != 0 && !battle;
+#endif
+    return hostile && (groups & otherSide) != 0 && !battle && !asked();
+}
+
+// AZ11: whether the bot leaves the unit in this slot whatever its strength: one of the other side's people that fights
+// neither the bot nor its group (a member, a pet of theirs). One that does is a fight already begun, judged as any
+inline bool LeftAsTown(Picture const& picture, std::int16_t slot)
+{
+    if (slot < 0 || static_cast<std::size_t>(slot) >= picture.count || !picture.units[slot].enemyFolk)
+        return false;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (townMutant == TownMutant::Defence)
+        return true;
+#endif
+    Seen const& unit = picture.units[slot];
+    std::int16_t const fought = unit.fightsIndex;
+    bool const ours = fought == THE_BOT || (fought >= 0 && static_cast<std::size_t>(fought) < picture.count &&
+                                            picture.units[fought].kind == Kind::Group);
+    return !(Fights(unit) && ours);
+}
 
 // How near the target a neighbour helps it: one hostile to the bot answers its call within `radius`. AZ10 (AZ.3): one
 // neutral to the bot comes to a neutral target from its own reach (Seen::sightJoinYards), within its height band; to a

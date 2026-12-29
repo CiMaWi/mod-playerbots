@@ -6124,7 +6124,7 @@ void TestStrengthFixed()
 
     Check(AllWordsDistinct<TargetReason>() && !std::strcmp(Word(TargetReason::None), "none") &&
               !std::strcmp(Word(TargetReason::Strong), "strong") && !std::strcmp(Word(TargetReason::Many), "many") &&
-              !std::strcmp(Word(TargetReason::Unknown), "unknown"),
+              !std::strcmp(Word(TargetReason::Unknown), "unknown") && !std::strcmp(Word(TargetReason::Town), "town"),
           "target: the reason words are the plan's");
     SidesAnswer outweighed;
     outweighed.holds = false;
@@ -8181,6 +8181,138 @@ void TestAz10Neutral()
     CheckAw53(!ignored, "AZ10 mutant: the target's side ignored is caught");
     CheckAw53(!every, "AZ10 mutant: every neutral counted is caught");
     CheckAw53(!calls, "AZ10 mutant: a joiner that brings the neutrals near itself is caught");
+}
+
+// AZ11 (AZ.4): the other side's people. A creature is described by what the fill reads off it; the rows are named
+// creatures of the world with their faction template's own mask (1 players, 2 Alliance, 4 Horde, 8 monsters)
+void TestAz11Town()
+{
+    constexpr std::uint32_t ALLIANCE = 2;
+    constexpr std::uint32_t HORDE = 4;
+    struct Folk
+    {
+        bool hostile = true;
+        std::uint32_t groups = 0;
+        std::uint32_t otherSide = 0;
+        bool battle = false;
+        bool asked = false;
+    };
+    // A creature ten levels below the bot, so its strength alone would always be taken
+    auto described = [](Folk const& folk, std::uint64_t fights = 0)
+    {
+        Seen unit = Hostile(100, 20.0f, 0.0f);
+        unit.levelDiff = -10;
+        unit.fightsGuid = fights;
+        unit.busy = fights ? Busy::Fighting : Busy::Idle;
+        unit.enemyFolk =
+            EnemyFolk(folk.hostile, folk.groups, folk.otherSide, folk.battle, [&folk] { return folk.asked; });
+        return unit;
+    };
+    auto judged = [&](Seen const& unit) { return JudgeTarget(Linked({unit}), THE_BOT, 0, {}); };
+    auto town = [](TargetAnswer const& a)
+    { return !a.take && !a.pull && !a.asks && a.reason == TargetReason::Town && a.weight > 0; };
+
+    Folk const theirGuard{true, 3, ALLIANCE};      // 2512, seen by the Horde
+    Folk const theirGuardToo{true, 5, HORDE};      // 3501, seen by the Alliance
+    Folk const theirsUnflagged{true, 4, HORDE};    // 3338: no player's bit
+    Folk const ownGuard{false, 5, ALLIANCE};       // 3501, seen by the Horde
+    Folk const wild{true, 8, ALLIANCE};            // 1270, and any wild creature beside a town
+    Folk const theirsAtPeace{false, 2, ALLIANCE};  // 7997: hostile to nobody
+    Folk const ownAngry{true, 5, ALLIANCE};        // the bot's own side, hostile through a lost reputation
+    Folk const inBattle{true, 3, ALLIANCE, true};  // a battleground's guard
+    Folk const quests{true, 3, ALLIANCE, false, true};
+    CheckAw53(town(judged(described(theirGuard))), "AZ11 a guard of the enemy is left as town, though weak");
+    CheckAw53(town(judged(described(theirGuardToo))) && town(judged(described(theirsUnflagged))),
+              "AZ11 so are the other side's people seen by the Alliance, with a player's bit or without");
+    auto stays = [&](Folk const& folk)
+    {
+        TargetAnswer const answer = judged(described(folk));
+        return answer.take && answer.reason == TargetReason::None;
+    };
+    CheckAw53(stays(ownGuard), "AZ11 a guard of the bot's side is never left as town");
+    CheckAw53(stays(wild), "AZ11 a wild creature beside the town is judged by its strength");
+    CheckAw53(stays(theirsAtPeace) && stays(ownAngry), "AZ11 so are one hostile to nobody and an angry one of its own");
+    CheckAw53(stays(inBattle), "AZ11 a battleground's guard is judged by its strength");
+    CheckAw53(stays(quests), "AZ11 a quest's target in the town is judged by its strength");
+
+    // The quests are read only for one that passed the rest
+    int asks = 0;
+    auto const count = [&asks]
+    {
+        ++asks;
+        return false;
+    };
+    EnemyFolk(false, 3, ALLIANCE, false, count);
+    EnemyFolk(true, 8, ALLIANCE, false, count);
+    EnemyFolk(true, 3, ALLIANCE, true, count);
+    CheckAw53(asks == 0 && EnemyFolk(true, 3, ALLIANCE, false, count) && asks == 1,
+              "AZ11 the quests are read only for a creature the rest covers");
+
+    // A fight already begun is judged as any: with the bot, a group member or the group's pet, not with a stranger
+    auto fighting = [&](std::uint64_t whom)
+    {
+        Seen const unit = described(theirGuard, whom);
+        return JudgeTarget(
+            Linked({unit, Friend(201, Kind::Group, 20.0f, 3.0f), Friend(202, Kind::Player, 20.0f, 4.0f)}), THE_BOT, 0,
+            {});
+    };
+    CheckAw53(fighting(BOT).take && fighting(201).take, "AZ11 one that fights the bot or its group is no town's");
+    CheckAw53(town(fighting(202)) && town(fighting(999)), "AZ11 one that fights a stranger is left still");
+
+    // A generated crowd: town exactly for the units the two clauses name, every other answer as without the mark
+    constexpr std::uint32_t seed = SEED + 711;
+    Generator generator;
+    generator.state = seed;
+    int wrong = 0;
+    int towns = 0;
+    for (int run = 0; run < 2000; ++run)
+    {
+        std::vector<Seen> units;
+        int const count8 = 1 + static_cast<int>(generator.Next() % 8);
+        for (int i = 0; i < count8; ++i)
+        {
+            Seen unit = generator.Next() % 4 ? Hostile(100 + i, static_cast<float>(generator.Next() % 40),
+                                                       static_cast<float>(generator.Next() % 40))
+                                             : Friend(100 + i, Kind::Group);
+            unit.levelDiff = static_cast<std::int16_t>(static_cast<int>(generator.Next() % 16) - 8);
+            std::uint32_t const whom = generator.Next() % 4;
+            unit.fightsGuid = whom == 0 ? BOT : whom == 1 ? 100 + generator.Next() % 8 : 0;
+            unit.busy = unit.fightsGuid ? Busy::Fighting : Busy::Idle;
+            unit.enemyFolk = unit.side == Side::Enemy && generator.Next() % 2;
+            units.push_back(unit);
+        }
+        Picture const marked = Linked(units);
+        for (Seen& unit : units)
+            unit.enemyFolk = false;
+        Picture const plain = Linked(units);
+        for (std::int16_t slot = 0; slot < count8; ++slot)
+        {
+            TargetAnswer const with = JudgeTarget(marked, THE_BOT, slot, {});
+            TargetAnswer const without = JudgeTarget(plain, THE_BOT, slot, {});
+            Seen const& unit = marked.units[slot];
+            bool ours = unit.fightsGuid == BOT;
+            for (std::size_t k = 0; k < marked.count; ++k)
+                ours = ours || (unit.fightsGuid == marked.units[k].guid && marked.units[k].kind == Kind::Group);
+            bool const expected = unit.enemyFolk && !ours;
+            towns += expected;
+            wrong += expected ? !town(with) || with.weight != without.weight
+                              : with.take != without.take || with.reason != without.reason;
+        }
+    }
+    std::printf("AZ11 generated: seed %u, 2000 pictures, %d left as town, %d wrong\n", seed, towns, wrong);
+    Check(!wrong && towns > 1000,
+          "AZ11 generated: town exactly for the other side's people in no fight with the bot's");
+
+    townMutant = TownMutant::AnySide;
+    bool const own = stays(ownGuard);
+    townMutant = TownMutant::QuestNamed;
+    bool const quest = stays(quests);
+    townMutant = TownMutant::Defence;
+    bool const defence = fighting(BOT).take;
+    townMutant = TownMutant::None;
+    CheckAw53(!own, "AZ11 mutant: the bot's own guards shut a way is caught");
+    CheckAw53(!quest, "AZ11 mutant: a quest's target left is caught");
+    CheckAw53(!defence, "AZ11 mutant: one that fights the bot left is caught");
 }
 
 // Invariants 2 and 3, and care: the take
@@ -19173,6 +19305,7 @@ int main(int argc, char** argv)
     TestAu5bChain();
     TestAu5cSeen();
     TestAz10Neutral();
+    TestAz11Town();
     TestAw53Take();
     TestAw53Joins();
     TestAt1aNamed();

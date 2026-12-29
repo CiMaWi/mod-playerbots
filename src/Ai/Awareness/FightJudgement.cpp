@@ -116,6 +116,12 @@ AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targe
     return answer;
 }
 
+bool LeftAsTown(PlayerbotAI* botAI, std::uint64_t targetGuid)
+{
+    Picture const& picture = Read(botAI, true);
+    return AwarenessRules::LeftAsTown(picture, AwarenessRules::SlotOf(picture, targetGuid));
+}
+
 // AX7d2: a target left as `many`: whether it can be pulled out of its group, and only when that is answered with no,
 // whether the bot takes it with one neighbour held first. The order is the user's (AX.1): alone, pull, hold
 void AnswerCompany(PlayerbotAI* botAI, std::uint64_t targetGuid, AwarenessRules::TargetAnswer& answer, bool mayCall)

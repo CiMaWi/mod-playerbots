@@ -27,6 +27,7 @@ enum class TargetReason : std::uint8_t
     Strong,   // the target alone is stronger than the bot's side
     Many,     // the fight with those that join is
     Unknown,  // the target is not a living unit of the picture
+    Town,     // AZ11: it is one of the other side's people (LeftAsTown), whatever its strength
     Count
 };
 
@@ -42,6 +43,8 @@ constexpr char const* Word(TargetReason reason)
             return "many";
         case TargetReason::Unknown:
             return "unknown";
+        case TargetReason::Town:
+            return "town";
         default:
             return "?";
     }
@@ -608,14 +611,20 @@ inline UnitList WithBrought(UnitList joins, Hold const& hold, std::size_t count)
 // one joiner held first, for each of `holds` that joins by the call or its formation: one that joins by its reach or on
 // its way comes before the bot can hold it. The cheapest such fight the bot takes is the answer, on a tie the one whose
 // held unit stands nearest to the bot. Never careful, never with a mate beside the bot, never for a player's or a
-// pet's fight. Without a hold that turns the answer it is the plain one, unchanged
+// pet's fight. Without a hold that turns the answer it is the plain one, unchanged. AZ11: one of the other side's
+// people is left as `town`, with the figures of that fight and no pull or hold asked
 inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::int16_t target, UnitList const& joins,
                                 bool careful = false, std::uint32_t endBlind = 0, PullWay const& pull = {},
                                 HoldSet const& holds = NO_HOLDS)
 {
     std::array<JoinClause, PICTURE_SIZE> clauses{};
-    TargetAnswer const plain =
-        JudgeFightOn(picture, self, target, joins, careful, endBlind, pull, NOT_IN_PICTURE, clauses);
+    TargetAnswer plain = JudgeFightOn(picture, self, target, joins, careful, endBlind, pull, NOT_IN_PICTURE, clauses);
+    if (plain.reason != TargetReason::Unknown && LeftAsTown(picture, target))
+    {
+        plain.take = false;
+        plain.reason = TargetReason::Town;
+        return plain;
+    }
     if (!holds.count || plain.reason != TargetReason::Many || self != THE_BOT || careful || plain.mates ||
         picture.units[target].type != UnitType::Creature)
         return plain;

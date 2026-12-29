@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -135,13 +136,18 @@ std::vector<std::string_view> Words(std::string_view text);
 char const* GroundWord(DangerRules::Ground ground);
 DangerRules::Place PlaceOf(TravelRoute::Point const& point);
 
+// AZ11: whether this creature is one of the other side's people for the bot (AwarenessRules::EnemyFolk). `asked` keeps
+// the creatures the quests ask for, read at the first one that needs them
+bool EnemyFolkOf(Player* bot, Creature const* creature, bool hostile, std::optional<std::vector<std::uint32_t>>& asked);
+
 // The one grid visit: creatures, pets and players in one pass, both sides
 struct Worker
 {
     Player* bot;
     Group* group;
     Store& store;
-    std::vector<std::uint32_t>* dead = nullptr;  // a test's check: the entries of the dead units
+    std::vector<std::uint32_t>* dead = nullptr;                     // a test's check: the entries of the dead units
+    mutable std::optional<std::vector<std::uint32_t>> questAsks{};  // EnemyFolkOf's, one reading a visit
 
     void Visit(PlayerMapType& m)
     {
@@ -274,6 +280,7 @@ struct Worker
         seen.neutral = creature && !pet && !hostile && seen.side != Side::Ally;
         if (seen.neutral)
             seen.sightJoinYards = SightJoinReach(creature, bot);
+        seen.enemyFolk = creature && !pet && EnemyFolkOf(bot, creature, hostile, questAsks);
         // AW54 (§3.9 part 3): a creature that roams about its home (random movement) within its wander distance, at
         // its walking pace (AT1b; RandomMovementGenerator walks)
         if (creature && !pet && creature->GetDefaultMovementType() == RANDOM_MOTION_TYPE)

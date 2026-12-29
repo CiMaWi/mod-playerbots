@@ -138,6 +138,11 @@ enum class PullAsk : std::uint8_t
 };
 AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targetGuid, PullAsk pull = PullAsk::None);
 
+// AZ11 (AZ.4): whether `target` leaves this unit as `town`, whatever its strength (AwarenessRules::LeftAsTown): for a
+// caller that lists candidates, so none of the other side's people takes a place in its list. False for a unit the
+// picture lacks. The threads as JudgeTarget; no row
+bool LeftAsTown(PlayerbotAI* botAI, std::uint64_t targetGuid);
+
 // AW55 (INTERFACE.md §3.9 part 5): the bot is in the careful stretch now (AwarenessRules::InCareStretch of the store's
 // newest start, at the bot's place: a rise with the last death's place, or AS13's survived flight with its end and its
 // take's place): `target`'s careful mode for the pick and the single judgement alike. O(1): store fields and one
@@ -323,9 +328,9 @@ bool HandleCheckCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vi
 // `playerbots aw judge <bot> point <x> <y> <z> | from <unit> <how> [expect=<word,..>]`: the point judgement as a line;
 // with expect= a test's verdict line (FIXTURE check), the words clear, reached, inview, outview, takeable, untakeable,
 // supported (support above weight), unsupported (support 0). `sides <unit>` (holds, outweighed) and `target <unit>`
-// (take, leave, none, strong, many, unknown, joins0) ask JudgeSides and JudgeTarget about a unit named first by name;
-// `fight` (AW57) reads the open fight's stored judgement (stay, leave, none; the scope words judged, player, helped,
-// instance, fled)
+// (take, leave, none, strong, many, unknown, town, joins0) ask JudgeSides and JudgeTarget about a unit named first by
+// name; `fight` (AW57) reads the open fight's stored judgement (stay, leave, none; the scope words judged, player,
+// helped, instance, fled)
 bool HandleJudgeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest);
 // `playerbots aw worth <bot> [reset]`: the worth the bot fights with; reset: what it has learned from its fights since
 // its login goes (the worth and the seconds a fight takes it), so a case judges every bot alike

@@ -213,6 +213,20 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked, 
         if (measured)
             found.push_back(Found{unit, hasValue, newDistance});
     }
+    // Awareness-7 AZ11 (AZ.4): none of the other side's people is a candidate: the pick looks at few, and a town's
+    // guards would take every place
+    if (judged)
+        std::erase_if(found,
+                      [this](Found const& each)
+                      {
+                          uint64 const guid = each.unit->GetGUID().GetRawValue();
+                          if (!Awareness::LeftAsTown(botAI, guid))
+                              return false;
+                          AwarenessRules::TargetAnswer town;
+                          town.reason = AwarenessRules::TargetReason::Town;
+                          NoteLeft(guid, town, Awareness::WorthHundredths(botAI), false);
+                          return true;
+                      });
     if (found.empty())
         return nullptr;
 

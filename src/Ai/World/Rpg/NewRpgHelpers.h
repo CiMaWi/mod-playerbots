@@ -97,6 +97,10 @@ std::shared_ptr<Planner::QuestLog::Record const> OrderRecord(PlayerbotAI* botAI,
 // built anew from its log's needs when the log, the level, the group's size or the given-up quests changed since
 // `log` (their signature, kept by the caller); nothing while the quest index builds. Bot's thread, no database
 void KeepLogKillValues(PlayerbotAI* botAI, Player* bot, std::uint64_t& log);
+// Awareness-7 AZ11: appends the creatures the quests in the player's log ask for, done or not: those they name, those
+// whose kill credits them and those that drop their items (QuestExec::SeekCreatures). While the quest index builds
+// only the named ones. The player's map thread, no database
+void AddLogCreatures(Player* player, std::vector<std::uint32_t>& entries);
 
 // Questing WQ34 (WQ.46): whether a bot KeepsLogRule covers takes a quest, QuestLogRules' Accepts with the game's
 // answer for that quest (CanTakeQuest, WQ41), its holiday and whether the quest index lists it as impossible (not

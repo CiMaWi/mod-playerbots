@@ -476,6 +476,7 @@ constexpr Line TABLE[] = {
     {Kind::Target, "left", "strong", "Left {who|a creature}: it is too strong for me[ ({~value} against {~ours})]"},
     {Kind::Target, "left", "many",
      "Left {who|a creature}: with [{#others} ]others it is too strong for me[ ({~value} against {~ours})]"},
+    {Kind::Target, "left", "town", "Left {who|a creature}: it is one of the other side's people"},
     {Kind::Target, "wait", "order", "Waiting for this place to clear"},
     {Kind::Target, "wait", "", "Waiting for the creatures here to clear"},
     {Kind::Target, "crowded", "", "Too crowded here: giving this place up"},

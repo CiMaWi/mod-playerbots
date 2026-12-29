@@ -768,8 +768,8 @@ bool HandleJudgeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vi
     {
         std::vector<std::string_view> const known =
             bySides    ? std::vector<std::string_view>{"holds", "outweighed"}
-            : byTarget ? std::vector<std::string_view>{"take", "leave",   "pull",   "none", "strong",
-                                                       "many", "unknown", "joins0", "holds"}
+            : byTarget ? std::vector<std::string_view>{"take", "leave",   "pull", "none",   "strong",
+                                                       "many", "unknown", "town", "joins0", "holds"}
             : byFight  ? std::vector<std::string_view>{"stay",   "leave",  "none",     "judged",
                                                        "player", "helped", "instance", "fled"}
                        : std::vector<std::string_view>{"clear",    "reached",    "inview",    "outview",

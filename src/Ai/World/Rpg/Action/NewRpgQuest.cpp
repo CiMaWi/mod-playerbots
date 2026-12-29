@@ -397,6 +397,34 @@ void TickStall(PlayerbotAI* botAI, Player* bot, Planner::QuestOrderRun const& ru
 }
 }  // namespace
 
+void NewRpgHelpers::AddLogCreatures(Player* player, std::vector<std::uint32_t>& entries)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    auto const add = [&entries](std::vector<std::uint32_t> const& more)
+    { entries.insert(entries.end(), more.begin(), more.end()); };
+    for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+    {
+        uint32 const questId = player->GetQuestSlotQuestId(slot);
+        Quest const* const quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
+        if (!quest)
+            continue;
+        for (int32 const named : quest->RequiredNpcOrGo)
+            if (named > 0)
+                entries.push_back(static_cast<uint32>(named));
+        Planner::QuestRecord const* const record = index ? index->Find(questId) : nullptr;
+        if (!record)
+            continue;
+        using Planner::QuestExec::Work;
+        for (std::uint32_t i = 0; i < Planner::QuestExec::ObjectiveCount(*record); ++i)
+        {
+            Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, i);
+            add(Planner::QuestExec::SeekCreatures(objective, Work::Kill, false));
+            add(Planner::QuestExec::SeekCreatures(objective, Work::Loot, false));
+            add(Planner::QuestExec::SeekCreatures(objective, Work::Bring, true));
+        }
+    }
+}
+
 void NewRpgHelpers::KeepLogKillValues(PlayerbotAI* botAI, Player* bot, std::uint64_t& log)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
