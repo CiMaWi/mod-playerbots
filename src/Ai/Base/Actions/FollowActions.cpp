@@ -5,6 +5,7 @@
  */
 
 #include "FollowActions.h"
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "Event.h"
 #include "Formations.h"
@@ -73,6 +74,20 @@ bool FollowAction::Execute(Event /*event*/)
     }
     else
     {
+        // WM16: this point move too waits above a leader that only works under water
+        Unit* followed = place ? place->live : nullptr;
+        if (!master)
+            if (Player* const leader = ReachRule::GroupLeaderAnyReach(botAI); leader && leader != bot)
+                if (auto const seen = GroupPlaces::PlaceOf(bot, leader->GetGUID()))
+                    followed = seen->live;
+        if (followed)
+            if (std::optional<BotMotion::AboveHold> const hold = BotMotion::HoldAbove(*botAI, *bot, *followed))
+            {
+                std::optional<Position> const& to = hold->goTo;
+                return to && MoveTo(bot->GetMapId(), to->GetPositionX(), to->GetPositionY(), to->GetPositionZ(), false,
+                                    false, false, true);
+            }
+
         WorldLocation loc = formation->GetLocation();
         if (Formation::IsNullLocation(loc) || loc.GetMapId() == MAPID_INVALID)
             return false;

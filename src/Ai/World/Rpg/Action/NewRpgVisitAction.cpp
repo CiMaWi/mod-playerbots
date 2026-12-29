@@ -7,6 +7,7 @@
 #include "NewRpgVisitAction.h"
 
 #include "BankMailState.h"
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "GoToRules.h"
 #include "Log.h"
@@ -112,7 +113,9 @@ BankMail::SpotAim NewRpgVisitAction::AimSpot(BankMail::VisitStep const& step)
     TravelRoute::Point const spawn{step.mapId, step.x, step.y, step.z};
     bool const searched = step.mapId == bot->GetMapId() &&
                           bot->GetExactDist(step.x, step.y, step.z) <= ::GoTo::LOCAL_RANGE_YARDS &&
-                          NewRpgInternal::NavTileLoaded(bot, at) && NewRpgInternal::NavTileLoaded(bot, spawn);
+                          NewRpgInternal::NavTileLoaded(bot, at) && NewRpgInternal::NavTileLoaded(bot, spawn) &&
+                          // under water no floor's region is asked: the walk goes to the spawn (WM8b)
+                          !BotMotion::WaterHolds(*bot->GetMap(), bot->GetPhaseMask(), step.x, step.y, step.z);
     NewRpgInternal::RegionEnd region;
     if (searched)
     {

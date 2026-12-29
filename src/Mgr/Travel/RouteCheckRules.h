@@ -118,6 +118,9 @@ inline std::string AreasWord(std::uint32_t areas)
     return text.empty() ? "-" : text;
 }
 
+// Pieces of a way, first and last point of each
+using PointRanges = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
+
 // One engine answer as the walk reads it
 struct WalkAnswer
 {
@@ -130,25 +133,78 @@ struct WalkAnswer
     std::uint32_t pointCount{0};  // the path's points
     std::vector<Vec> points;      // the path's points; only needed when the walk keeps a trace
     std::uint32_t areas{0};       // AREA_* bits of the polygons under the path (set only under `areas=all`)
+    // The path's pieces under water, first and last point of each (water-movement WM8a)
+    PointRanges dives;
+    float swimYd{0.0f};  // CountSwum's: swum at the surface
+    float diveYd{0.0f};  // ... and under water
 };
 
 // Over water (G35, G53): the engine sets the points of a path owner that is no unit on the ground under them, the
 // bed; a swimming unit keeps them at the water level (WorldObject::UpdateAllowedPositionZ). The probe's answer is
 // lifted so: the points the walk reads (where it lands, the end its gain is measured at; the length's last step with
 // them) and the kept trace. The inner points stay where the engine set them: nothing reads their
-// height. level(point): the water level over a point under water, else no higher than the point; never pulls down
+// height. A dive's points are under water by intent and keep their heights (water-movement WM8a), but not where the
+// dive joins a walk: there it is at the surface, or in a dry room, which has no water level. level(point): the water
+// level over a point under water, else no higher than the point; never pulls down
 template <class LevelFn>
 void LiftToWater(WalkAnswer& answer, LevelFn&& level)
 {
     auto const lift = [&level](Vec& point) { point.z = std::max(point.z, level(point)); };
     float const lastStep = answer.pointCount >= 2 ? Dist3D(answer.beforeLast, answer.last) : 0.0f;
-    lift(answer.beforeLast);
-    lift(answer.last);
-    lift(answer.actualEnd);
-    for (Vec& point : answer.points)
-        lift(point);
+    auto const dived = [&answer](std::uint32_t point)
+    {
+        for (auto const& [from, to] : answer.dives)
+            if ((from < point || (!from && !point)) && (point < to || (point == to && point + 1 == answer.pointCount)))
+                return true;
+        return false;
+    };
+    if (answer.pointCount < 2 || !dived(answer.pointCount - 2))
+        lift(answer.beforeLast);
+    if (!answer.pointCount || !dived(answer.pointCount - 1))
+    {
+        lift(answer.last);
+        lift(answer.actualEnd);
+    }
+    for (std::uint32_t i = 0; i < answer.points.size(); ++i)
+        if (!dived(i))
+            lift(answer.points[i]);
     if (answer.pointCount >= 2)
         answer.length += Dist3D(answer.beforeLast, answer.last) - lastStep;
+}
+
+// The yards an answer is swum (water-movement WM14b), from its points: all of a dive, and of the rest what lies on
+// water, told at the middle of each piece of at most this many yards. hops: the connections, which are neither walked
+// nor swum
+constexpr float SWUM_PIECE = 2.0f;
+
+template <class WaterFn>
+void CountSwum(WalkAnswer& answer, PointRanges const& hops, WaterFn&& onWater)
+{
+    auto const inside = [](PointRanges const& ranges, std::uint32_t point)
+    {
+        return std::any_of(ranges.begin(), ranges.end(),
+                           [point](auto const& range) { return range.first <= point && point < range.second; });
+    };
+    answer.swimYd = 0.0f;
+    answer.diveYd = 0.0f;
+    for (std::uint32_t i = 0; i + 1 < answer.points.size(); ++i)
+    {
+        Vec const& a = answer.points[i];
+        Vec const& b = answer.points[i + 1];
+        float const yards = Dist3D(a, b);
+        if (inside(answer.dives, i))
+            answer.diveYd += yards;
+        else if (!inside(hops, i))
+        {
+            int const pieces = std::max(1, static_cast<int>(std::ceil(yards / SWUM_PIECE)));
+            for (int piece = 0; piece < pieces; ++piece)
+            {
+                float const t = (static_cast<float>(piece) + 0.5f) / static_cast<float>(pieces);
+                if (onWater(Vec{std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t), std::lerp(a.z, b.z, t)}))
+                    answer.swimYd += yards / static_cast<float>(pieces);
+            }
+        }
+    }
 }
 
 // One move as the walk counts it
@@ -159,6 +215,9 @@ struct WalkStep
     float straightYd{0.0f};  // walked in a straight line
     Vec straightFrom;        // where that line began
     std::uint32_t areas{0};  // AREA_* bits of the path the bot walked
+    float swimYd{0.0f};      // of meshYd: swum at the surface, and under water (CountSwum)
+    float diveYd{0.0f};
+    PointRanges dives;  // the pieces under water, as points of the trace
 };
 
 enum class WalkEnd : std::uint8_t
@@ -180,7 +239,11 @@ struct WalkResult
     float straightYd{0.0f};  // walked in straight lines
     Vec reached;             // where the walk ended
     bool straightSeen{false};
-    Vec firstStraight;  // where the first straight move began
+    Vec firstStraight;     // where the first straight move began
+    bool swumRead{false};  // whether the next three were counted: only a walk with a trace knows them
+    float swimYd{0.0f};
+    float diveYd{0.0f};
+    PointRanges dives;
 };
 
 inline std::uint32_t WalkTypeKinds(std::uint32_t type)
@@ -205,8 +268,16 @@ inline std::uint32_t LandMove(Vec const& at, Vec const& target, WalkAnswer const
     }
     step.land = answer.last;
     step.areas = answer.areas;
+    step.swimYd = answer.swimYd;
+    step.diveYd = answer.diveYd;
     if (trace && answer.points.size() > 1)
+    {
+        // the answer's first point is the trace's last
+        std::uint32_t const before = trace->empty() ? 0 : static_cast<std::uint32_t>(trace->size()) - 1;
+        for (auto const& [from, to] : answer.dives)
+            step.dives.emplace_back(before + from, before + to);
         trace->insert(trace->end(), answer.points.begin() + 1, answer.points.end());
+    }
     else if (trace)
         trace->push_back(step.land);
     step.meshYd = answer.length;
@@ -226,6 +297,9 @@ inline void AddStep(WalkResult& result, std::uint32_t kinds, WalkStep const& ste
     result.meshYd += step.meshYd;
     result.kinds |= kinds;
     result.areas |= step.areas;
+    result.swimYd += step.swimYd;
+    result.diveYd += step.diveYd;
+    result.dives.insert(result.dives.end(), step.dives.begin(), step.dives.end());
 }
 
 // The follower's reading of an answer (NewRpgTravelWalk.cpp ReadWalkAnswer): its type, its last step and what its end
@@ -517,9 +591,11 @@ inline LinkVerdict ClassifyLink(WalkResult const& fwd, WalkResult const* rev, Ve
 }
 
 // One direction in a row: `<name>=<ok|shortcut|stuck|capped|refused> moves=N kinds=a+b mesh=Y straight=Y at=x,y,z
-// [from=x,y,z] [areas=a+b] [walk=<mode>]` (at: where the walk ended; from: where its first straight move
-// began; areas: the hazard areas its paths touched, only when there are some; walk: the follower's last mode, its
-// walk_link word)
+// [from=x,y,z] [areas=a+b] [swim=Y dive=Y [dives=i-j+i-j]] [walk=<mode>]` (at: where the walk ended; from: where its
+// first straight move began; areas: the hazard areas its paths touched, only when there are some; walk: the follower's
+// last mode, its walk_link word). swim, dive: the yards swum at the surface and under water, always there in a `pairs`
+// report, so a report without them is older than the count; dives: the pieces under water by the indices of their first
+// and last point in the pair.path row, from 0
 inline std::string DirectionValue(char const* name, WalkResult const& walk)
 {
     char text[256];
@@ -535,6 +611,14 @@ inline std::string DirectionValue(char const* name, WalkResult const& walk)
     }
     if (walk.areas)
         value += " areas=" + AreasWord(walk.areas);
+    if (walk.swumRead)
+    {
+        std::snprintf(text, sizeof(text), " swim=%.1f dive=%.1f", walk.swimYd, walk.diveYd);
+        value += text;
+        for (std::size_t i = 0; i < walk.dives.size(); ++i)
+            value += (i ? "+" : " dives=") + std::to_string(walk.dives[i].first) + "-" +
+                     std::to_string(walk.dives[i].second);
+    }
     TravelWalk::LinkWalk state;
     state.mode = walk.followMode;
     value += std::string(" walk=") + TravelWalk::RowWord(state);

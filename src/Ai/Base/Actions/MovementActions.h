@@ -13,6 +13,7 @@
 #include <optional>
 
 #include "Action.h"
+#include "DiveRules.h"
 #include "LastMovementValue.h"
 #include "MeshMoveRules.h"
 #include "MoveToLootRules.h"
@@ -79,10 +80,14 @@ protected:
         Waiting,     // MoveTo: the last move of this priority or above still runs
         Passenger,   // MoveTo: a vehicle seat that does not steer
         NoHeight,    // MoveTo: no ground at the point has a way (lastSearch)
-        Here         // MoveTo: the bot stands at the point
+        Here,        // MoveTo: the bot stands at the point
+        DiveBlocked  // MoveTo: the bot or the point is under water, and no way leads there
     };
     Refusal refusal = Refusal::None;
+    // The last MoveTo found no way to its point, on the ground or through water
+    bool FoundNoWay() const { return refusal == Refusal::NoHeight || refusal == Refusal::DiveBlocked; }
     std::size_t refusalDetail = 0;
+    bool tooDeep = false;        // ReachCombatTo's Mesh: no way there under water fits into the bot's breath
     uint32 refusalPathType = 0;  // NoLos: the path's type
     float refusalYards = 0.0f;   // NoLos: the path's last point to the target (yd)
     bool JumpTo(uint32 mapId, float x, float y, float z, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
@@ -155,6 +160,14 @@ protected:
 private:
     // float SearchBestGroundZForPath(float x, float y, float z, bool generatePath, float range = 20.0f, bool
     // normal_only = false, float step = 8.0f);
+    // How a move with the bot or its point under water goes on; way holds the way found through the water (WM7b)
+    DiveRules::Course CourseThroughWater(float x, float y, float z, bool botUnder, bool pointUnder,
+                                         std::optional<PathGenerator>& way);
+    // Whether a search from here to the point was refused in the water a moment ago: it is not asked again now. bound:
+    // the dearest way that search takes, 0 for any. The refusal's word (WaterWay::RefusalOf), nullptr for none
+    char const* DiveRefusedLately(float x, float y, float z, float bound) const;
+    // Keeps the search's refusal in the water, and writes its row; false: it was no such refusal
+    bool KeepDiveRefusal(PathGenerator const& path, float x, float y, float z, float bound);
     // The shortest way to a ground at x, y near z: modified_z is that ground and best holds the way's search;
     // INVALID_HEIGHT when no ground has a way. Its searches take no way dearer than wayBound
     void SearchForBestPath(float x, float y, float z, float& modified_z, std::optional<PathGenerator>& best,
@@ -182,6 +195,8 @@ protected:
     Acore::CornerPath::Caller pathCaller = Acore::CornerPath::Caller::MoveTo;
     // The dearest way (the search's cost in yards) MoveTo's own search takes, 0 for any: set around the calls it is for
     float wayBound = 0.0f;
+    // The yards the bot may swim under water in one breath, set around a MoveTo; none: by the breath it has
+    std::optional<float> swimLimit;
     // How the last MoveTo's own search ended; empty when that call searched nothing
     struct SearchEnd
     {

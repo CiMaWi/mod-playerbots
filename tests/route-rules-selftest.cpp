@@ -1052,6 +1052,87 @@ std::uint32_t GhostRouteSelftest(std::vector<std::string>& failures)
     return checks;
 }
 
+// Water movement WM15b: a flooded way of two links, 60 and 50 yd under water, beside a dry way of 7000 yd. The node
+// between them has no air, so a bot takes either link only when one breath covers both; a ghost always does. A lake's
+// link of 500 swum yards is at the surface and asks for no breath
+std::uint32_t FloodedWaySelftest(std::vector<std::string>& failures)
+{
+    enum : std::uint32_t
+    {
+        LAND,
+        TUNNEL,
+        HALL,
+        SHORE
+    };
+    TravelGraph graph;
+    TravelGraphBuilder builder;
+    builder.AddNode(LAND, "land", 0, 0.0f, 0.0f, 0.0f);
+    builder.AddNode(TUNNEL, "Flooded way test", 0, 60.0f, 0.0f, -30.0f);
+    builder.AddNode(HALL, "hall", 0, 110.0f, 0.0f, 0.0f);
+    builder.AddNode(SHORE, "shore", 0, 0.0f, 500.0f, 0.0f);
+    auto const link = [&builder](std::uint32_t a, std::uint32_t b, float yards, float swim)
+    {
+        TravelGraphBuilder::LinkRow row;
+        row.type = 1;
+        row.distance = yards;
+        row.swim = swim;
+        for (auto const& [from, to] : {std::pair(a, b), std::pair(b, a)})
+        {
+            row.fromId = from;
+            row.toId = to;
+            builder.AddLink(row);
+        }
+    };
+    link(LAND, TUNNEL, 65.0f, 60.0f);
+    link(TUNNEL, HALL, 55.0f, 50.0f);
+    link(LAND, HALL, 7000.0f, 0.0f);
+    link(LAND, SHORE, 600.0f, 500.0f);
+    std::string error;
+    builder.EndLinks(error);
+    builder.AddPoint(LAND, HALL, 0, 0, 0.0f, 0.0f, 0.0f);
+    builder.Finish(graph, error);
+    graph.Publish(0, 0);
+
+    std::uint32_t checks = 0;
+    auto const check = [&](bool ok, std::string const& what)
+    {
+        ++checks;
+        if (!ok)
+            failures.push_back("WM15b: " + what + " " + error);
+    };
+    auto const pointOf = [&graph](std::uint32_t id)
+    {
+        TravelGraphNode const& node = graph.GetNode(graph.IndexOfId(id));
+        return TravelRoute::Point{node.mapId, node.x, node.y, node.z};
+    };
+    // The seconds of the way at 1 yd/s, on foot and in water; 0: no route
+    auto const seconds = [&](std::uint32_t from, std::uint32_t to, float diveYards, bool ghost)
+    {
+        TravelRoute::Request request;
+        request.snapshot.position = pointOf(from);
+        request.snapshot.runSpeed = 1.0f;
+        request.snapshot.swimSpeed = 1.0f;
+        request.snapshot.diveYards = diveYards;
+        if (ghost)
+            request.snapshot.AsGhost();
+        request.goal = pointOf(to);
+        TravelRoute::Result const route = TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, {});
+        return route.ok ? route.totalSeconds : 0.0f;
+    };
+    constexpr float FLOODED = 120.0f;
+    constexpr float DRY = 7000.0f;
+    auto const near = [](float a, float b) { return std::fabs(a - b) < 1.0f; };
+    for (auto const& [from, to] : {std::pair(LAND, HALL), std::pair(HALL, LAND)})
+    {
+        std::string const way = from == LAND ? " in" : " out";
+        check(near(seconds(from, to, 111.0f, false), FLOODED), "a breath of 111 yd takes the way" + way);
+        check(near(seconds(from, to, 109.0f, false), DRY), "a breath of 109 yd covers each link and not both" + way);
+        check(near(seconds(from, to, 0.0f, true), FLOODED), "a ghost takes the way" + way);
+    }
+    check(near(seconds(LAND, SHORE, 0.0f, false), 600.0f), "a lake's surface asks for no breath");
+    return checks;
+}
+
 // x) The two ends of every ride on one map in the shipped graph (WT70g, WT.56): a bot at a stop's wait point (the stop
 //    itself where it has none) bound for the far stop's wait point. With freeRides the route rides, also where the
 //    direct walk is shorter (the crossing's wait-point links are part of the free ride). Without it no pair is a
@@ -3708,6 +3789,7 @@ int main(int argc, char** argv)
     checks += timed("air", AirSelftest(failures));
     checks += timed("freeride", FreeRideSelftest(failures));
     checks += timed("ghost", GhostRouteSelftest(failures));
+    checks += timed("flooded", FloodedWaySelftest(failures));
     checks += timed("rideends", RideEndsSelftest(graph, failures, notes));
     checks += timed("waitlink", WaitLinkWalkSelftest(graph, failures));
     checks += timed("nodeend", NodeEndSelftest(failures));

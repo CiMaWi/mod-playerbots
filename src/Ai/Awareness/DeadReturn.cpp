@@ -180,6 +180,10 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
         facts.winnerRises = AwarenessRules::WinnerRises(searched, afterWait, facts.worth);
         facts.best = memo.point;
         facts.atBest = AwarenessRules::AtBest(facts.best, bot->GetPositionX(), bot->GetPositionY());
+        // WM9b: a ghost on the water high over a point below the surface is not at it yet: it dives
+        if (facts.atBest && bot->GetPositionZ() - facts.best.z > AwarenessRules::ARRIVE_YARDS)
+            facts.atBest = !bot->GetMap()->IsUnderWater(bot->GetPhaseMask(), facts.best.x, facts.best.y, facts.best.z,
+                                                        bot->GetCollisionHeight());
         // World PvP WP61: a ghost that players keep from its corpse takes its choice to fight back, whatever killed it:
         // its flag then ends by the core's timer, and with it the longer reach
         if (TestConstraints::GiveUpShortened(botAI->testConstraints))

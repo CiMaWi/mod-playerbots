@@ -791,6 +791,16 @@ inline bool ReclaimReaches(float planarYards, float heightYards)
     return std::hypot(planarYards, heightYards) <= RECLAIM_YARDS - ARRIVE_YARDS;
 }
 
+// Water movement WM9b: the height a ghost takes at a place with the bed at `ground` and the water's surface at `level`
+// (far below everything: no water). Water it would not wade carries it (its water walking); where the surface is out of
+// the reclaim's reach it dives to the corpse's depth, or to the bed that lies above it
+inline float GhostFloor(float ground, float level, float corpseZ, float planarYards)
+{
+    if (WadeOk(level, ground))
+        return ground;
+    return ReclaimReaches(planarYards, level - corpseZ) ? level : std::min(level, std::max(ground, corpseZ));
+}
+
 // AX25: whether the ghost's search tests its candidates from the ghost's place now, or from the place kept from an
 // earlier look (`movedYards` from it). The walk to a point and an unfinished search keep the place
 constexpr bool LooksAnew(bool placeKept, float movedYards, bool walksToPoint, bool outOfTests)

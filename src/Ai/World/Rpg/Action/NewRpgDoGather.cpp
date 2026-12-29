@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "Awareness.h"
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "Creature.h"
 #include "EarnRules.h"
@@ -136,7 +137,9 @@ std::string_view TimedOutCause(Player* bot, GameObject* go, LootObject& lootObj,
     if (go->getLootState() != GO_READY)
         return IN_USE;
     if (Gather::HeightRefuses(bot->GetExactDist2d(go), go->GetPositionZ() - bot->GetPositionZ(), INTERACTION_DISTANCE,
-                              false))
+                              false) &&
+        !BotMotion::WaterHolds(*bot->GetMap(), bot->GetPhaseMask(), go->GetPositionX(), go->GetPositionY(),
+                               go->GetPositionZ()))
         return HEIGHT;
     if (bot->GetDistance(go) > NODE_REACH)
         return OUT_OF_REACH;

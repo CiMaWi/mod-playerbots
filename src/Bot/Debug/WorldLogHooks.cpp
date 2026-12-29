@@ -343,7 +343,8 @@ public:
                                                 PLAYERHOOK_ON_PLAYER_COMPLETE_QUEST,
                                                 PLAYERHOOK_ON_BEFORE_QUEST_COMPLETE,
                                                 PLAYERHOOK_ON_PVP_KILL,
-                                                PLAYERHOOK_ON_PLAYER_KILLED_BY_CREATURE})
+                                                PLAYERHOOK_ON_PLAYER_KILLED_BY_CREATURE,
+                                                PLAYERHOOK_ON_ENVIRONMENTAL_DAMAGE})
     {
     }
 
@@ -691,6 +692,16 @@ public:
             return;
         EventLog::Emit(player, EventLog::EventType::QuestDone, "quest", quest->GetQuestId(), ONE_EVENT);
         Planner::NoteQuestStep(player, quest->GetQuestId(), true);
+    }
+
+    // After the damage, so after the kill hooks of a drowning named the life's killer: the Death row's word drowned
+    void OnPlayerEnvironmentalDamage(Player* player, uint32 type, uint32 /*damage*/) override
+    {
+        if (!player || type != DAMAGE_DROWNING)
+            return;
+
+        if (LifeKiller* life = player->CustomData.Get<LifeKiller>(LIFE_KILLER_KEY))
+            DeathEdge::Drown(life->killer);
     }
 
     // The kill hooks (Unit::Kill, after it set the death state) name the victim's killer for its life and write the

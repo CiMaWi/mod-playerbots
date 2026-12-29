@@ -11,6 +11,7 @@
 #include <set>
 
 #include "BotKind.h"
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "EventLog.h"
 #include "GatherPassBy.h"
@@ -401,9 +402,12 @@ bool LootObject::IsLootPossible(Player* bot, bool refreshed)
         return false;
 
     // The game's reach is three-dimensional (planner-4 PW17): height refuses a target only where the bot stands within
-    // reach of it on the ground; a far one is judged like any other (GatherRules.h HeightRefuses)
+    // reach of it on the ground; a far one is judged like any other (GatherRules.h HeightRefuses). A target under water
+    // is one the bot swims to, so height says nothing of it (water-movement WM9a)
     if (Gather::HeightRefuses(bot->GetExactDist2d(worldObj), worldObj->GetPositionZ() - bot->GetPositionZ(),
-                              INTERACTION_DISTANCE, chest))
+                              INTERACTION_DISTANCE, chest) &&
+        !BotMotion::WaterHolds(*bot->GetMap(), bot->GetPhaseMask(), worldObj->GetPositionX(), worldObj->GetPositionY(),
+                               worldObj->GetPositionZ()))
         return false;
 
     Creature* creature = botAI->GetCreature(guid);

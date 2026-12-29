@@ -4,9 +4,11 @@
  * or (at your option) any later version.
  */
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -49,6 +51,8 @@
 #include "TravelMgr.h"
 #include "TravelProgress.h"
 #include "UnreachedSpawns.h"
+#include "WaterStandRules.h"
+#include "WaterWay.h"
 #include "WorldLog.h"
 #include "WorldTravelRules.h"
 
@@ -132,6 +136,62 @@ std::unique_lock<std::mutex> LockStandClaims()
                                                          : nullptr);
     return std::unique_lock<std::mutex>(standClaimLock);
 }
+
+// The stand for a target under water (water-movement WM8a) or for a bot under water: a region search knows no water
+// boxes, so one of the places is judged by the ordinary path search, which answers through water. The end is the way's
+// own, which may lie yards beside the place (WaterWay::BOX_REACH); it counts where the target is in reach of it
+NewRpgInternal::RegionEnd AskWaterStand(Player* bot, std::array<float, 3> const& from, StandRules::Target const& target,
+                                        std::vector<std::array<float, 3>> const& occupants,
+                                        std::vector<PathRegion::Point> const& points, float bound)
+{
+    NewRpgInternal::RegionEnd answer;
+    answer.bound =
+        bound > 0.0f
+            ? bound
+            : ::GoTo::ApproachBound(TravelWalk::Distance(TravelWalk::ProbePoint{from[0], from[1], from[2]},
+                                                         TravelWalk::ProbePoint{target.x, target.y, target.z}));
+    std::size_t const pick = StandRules::NearestStand(points, from, occupants, PlaceOf);
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    if (pick >= points.size() || !botAI)
+        return answer;
+    G3D::Vector3 const& at = points[pick].at;
+    std::array<float, 3> const to{at.x, at.y, at.z};
+    BotMotion::Store& store = BotMotion::StoreOf(*botAI);
+    uint32 const now = getMSTime();
+    if (char const* const held = store.refusedDives.Held(bot->GetMapId(), {from[0], from[1], from[2]},
+                                                         {to[0], to[1], to[2]}, false, answer.bound, now))
+    {
+        answer.way.why = TravelWalk::WaterWhy(held, TravelWalk::ProbeWhy::None);
+        return answer;
+    }
+    PathGenerator path(bot);
+    path.SetCaller(Acore::CornerPath::Caller::TravelWalk);
+    path.SetPathCostLimit(answer.bound);
+    bool const result = path.CalculatePath(from[0], from[1], from[2], to[0], to[1], to[2], false);
+    uint32 const type = path.GetPathType();
+    Acore::WaterWay::Word const word = path.GetCornerSearch().water;
+    bool const found =
+        result && (type & PATHFIND_NORMAL) && !(type & PATHFIND_NOT_USING_PATH) && path.GetPath().size() >= 2;
+    answer.tooLong = (path.GetSearchStatus() & TravelWalk::SEARCH_TOO_LONG) != 0;
+    if (!found && word != Acore::WaterWay::Word::NoDive && word != Acore::WaterWay::Word::NoWater)
+        store.refusedDives.Note(bot->GetMapId(), {from[0], from[1], from[2]}, {to[0], to[1], to[2]}, false,
+                                word == Acore::WaterWay::Word::TooLong ? answer.bound : 0.0f, now,
+                                Acore::WaterWay::RefusalOf(word));
+    uint32 const lakeEnd = Acore::PathStretches::LakeEnd(path.GetStretches());
+    answer.way.result = result;
+    answer.way.type = type;
+    answer.way.lake = lakeEnd != 0;
+    answer.way.points = TravelWalk::WayPoints(path.GetPath(), lakeEnd);
+    answer.way.dives = NewRpgInternal::WayDivesOf(path, lakeEnd);
+    answer.way.why =
+        TravelWalk::WaterWhy(Acore::WaterWay::RefusalOf(word), TravelWalk::SearchWhy(type, path.GetSearchStatus()));
+    G3D::Vector3 const& end = path.GetActualEndPosition();
+    answer.end = {end.x, end.y, end.z};
+    answer.cost = path.GetCornerSearch().cost;
+    answer.usable = found && StandRules::InReach(target, answer.end);
+    answer.step = answer.usable ? StandRules::RegionStep::Take : StandRules::RegionStep::Unreachable;
+    return answer;
+}
 }  // namespace
 
 namespace NewRpgInternal
@@ -174,6 +234,15 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
     // Logic cost LH11: all callers' region searches
     PerfMonitorScope const regionRow(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "travel region")
                                                               : nullptr);
+    if (BotMotion::WaterHolds(*bot->GetMap(), bot->GetPhaseMask(), from[0], from[1], from[2]))
+    {
+        if (!points.empty())
+            return AskWaterStand(bot, from, target, occupants, points, bound);
+
+        PathRegion::Point centre;
+        centre.at = G3D::Vector3(target.x, target.y, StandRules::FloorZ(target));
+        return AskWaterStand(bot, from, target, occupants, {centre}, bound);
+    }
     PathRegion region = NavMeshSnap::RegionOf(target, StandRules::DrawRing(target, draw), occupants);
     region.points = points;
     bool const listed = !points.empty();
@@ -209,6 +278,7 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
         uint32 const lakeEnd = Acore::PathStretches::LakeEnd(path.GetStretches());
         answer.way.lake = lakeEnd != 0;
         answer.way.points = TravelWalk::WayPoints(path.GetPath(), lakeEnd);
+        answer.way.dives = WayDivesOf(path, lakeEnd);
         answer.way.why = TravelWalk::SearchWhy(answer.way.type, path.GetSearchStatus());
         // the end's height is where the bot will stand (the way's points are put on the ground), which may lie off the
         // mesh's floor the search chose (a surface under it, pathing PA155); a search that did not run keeps the end's
@@ -385,9 +455,17 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         {
             float const offsetX = StandRules::GridOffset(rand_norm());
             float const offsetY = StandRules::GridOffset(rand_norm());
+            // under water the stand is in open water round the target (water-movement WM8a)
+            std::optional<SightFloor::Floor> water;
+            if (!liveTarget.body.fire && bot->GetMap()->IsUnderWater(bot->GetPhaseMask(), target.x, target.y, target.z,
+                                                                     bot->GetCollisionHeight()))
+                water = SightFloor::BuildWater(bot->GetMap(), bot->GetPhaseMask(), target, liveTarget.body,
+                                               StandRules::WholeRing(target), SightFloor::EyeOnFoot(bot));
             walk.sighted = std::make_shared<SightFloor::Floor>(
-                SightFloor::Build(bot->GetMap(), bot->GetPhaseMask(), target, liveTarget.body,
-                                  StandRules::WholeRing(target), SightFloor::EyeOnFoot(bot), &from, offsetX, offsetY));
+                water ? std::move(*water)
+                      : SightFloor::Build(bot->GetMap(), bot->GetPhaseMask(), target, liveTarget.body,
+                                          StandRules::WholeRing(target), SightFloor::EyeOnFoot(bot), &from, offsetX,
+                                          offsetY));
         }
         walk.askAgain = false;
         walk.draw = draw;
@@ -444,7 +522,10 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
                 auto const& more = walk.fire ? walk.sighted->room : walk.sighted->blind;
                 points.insert(points.end(), more.begin(), more.end());
             }
-            return NewRpgInternal::AskRegion(bot, from, target, occupants, draw, points, askAgain ? walk.bound : 0.0f);
+            float const bound = askAgain ? walk.bound : 0.0f;
+            if (walk.sighted->water)
+                return AskWaterStand(bot, from, target, occupants, points, bound);
+            return NewRpgInternal::AskRegion(bot, from, target, occupants, draw, points, bound);
         };
         NewRpgInternal::RegionEnd region = askRegion(walk.bySight);
         bool found = region.step == StandRules::RegionStep::Take;
@@ -522,14 +603,16 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         }
         if (!found)
         {
-            // No end of the region: the object's place is refused for a while (pathing PA199c, INTERFACE 9)
+            // No end of the region: the object's place is refused for a while (pathing PA199c, INTERFACE 9), under
+            // water with the water's word
+            char const* const dive = TravelWalk::DiveWord(region.way.why);
+            char const* const word = dive ? dive : ::GoTo::NOT_CARRIED;
             if (::GoTo::MarksFailure(quiet))
             {
-                EventLog::Emit(bot, EventLog::EventType::Stuck, "no_path",
-                               static_cast<uint32>(botAI->rpgInfo.GetStatus()));
-                NoteLocalFailure("no_path", WorldPosition(object));
+                EventLog::Emit(bot, EventLog::EventType::Stuck, word, static_cast<uint32>(botAI->rpgInfo.GetStatus()));
+                NoteLocalFailure(word, WorldPosition(object));
             }
-            return FailGoTo(walk, endsStatus, "no_path", StatusEnd::Outcome::Abandoned);
+            return FailGoTo(walk, endsStatus, word, StatusEnd::Outcome::Abandoned);
         }
         NewRpgInternal::ClaimStand(bot, region.end[0], region.end[1], region.end[2], now);
         walk.there = false;
@@ -778,6 +861,9 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             facts.refused = ::GoTo::RefusedWord(refused);
         else if (std::string_view const route = FailedAttempts::StartRefusedBy(record, here, now, true); !route.empty())
             facts.routeRefused = ::GoTo::RefusedWord(route);
+        // Water-movement WM8b: the dive ahead waits for a full breath
+        if (BotMotion::FillsBreath(*botAI, *bot))
+            return Answer::Going;
     }
 
     // The move stamp changes when the bot's motion is no longer the local order given here (another action moved
@@ -807,6 +893,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         float lastStep;
         float endX, endY, endZ;
     } order{};
+    std::optional<float> yardsToDive;  // of the way judged now: to where it goes under water
     auto const judge = [&]
     {
         TravelWalk::ProbePoint const from{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
@@ -856,6 +943,10 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         float const lastStep = MeshMove::LastStep(answer.points);
         float const endYards = yardsTo(end.x, end.y, end.z);
         bool carried = ::GoTo::Carried(answer.type, endYards, reach);
+        walk.diveWord = carried ? nullptr : TravelWalk::DiveWord(answer.why);
+        if (auto const dive = std::find_if(answer.dives.begin(), answer.dives.end(), [](uint8 wet) { return wet; });
+            dive != answer.dives.end())
+            yardsToDive = TravelWalk::Distance(from, answer.points[dive - answer.dives.begin()]);
         order = {end.x, end.y, end.z, answer.type, lastStep, end.x, end.y, end.z};
         // A local piece's move ends at the holder's reach (pathing PA47, TravelWalk::ReachCut): its approach takes the
         // last yards to its stand point. Out of a liquid that hurts the way counts from the shore: no move ends in it
@@ -863,7 +954,8 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         {
             TravelWalk::ProbePoint const cut = TravelWalk::ReachCut(
                 std::span<TravelWalk::ProbePoint const>(answer.points).subspan(answer.lake ? 1 : 0),
-                {place.GetPositionX(), place.GetPositionY(), place.GetPositionZ()}, reach);
+                {place.GetPositionX(), place.GetPositionY(), place.GetPositionZ()}, reach,
+                std::span<std::uint8_t const>(answer.dives).subspan(answer.lake && !answer.dives.empty() ? 1 : 0));
             order.x = cut.x;
             order.y = cut.y;
             order.z = cut.z;
@@ -914,6 +1006,9 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
     // entry in the record (step 2 refuses the place for a while); a quiet order's failure writes neither
     auto const failed = [&](char const* word, StatusEnd::Outcome fallback, bool local)
     {
+        // The judge was refused in the water: its word says more
+        if (local && walk.diveWord)
+            word = walk.diveWord;
         if (::GoTo::MarksFailure(quiet))
         {
             if (WorldTravel::EndWritesStuckRow(word ? word : StatusEnd::Word(fallback)))
@@ -934,6 +1029,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
     {
         case Step::There:
             localEnded();
+            BotMotion::NoteDiveReached(*botAI);
             return Answer::There;
         case Step::Refused:
             // No row: the refusal's Stuck row was written when the place was given up
@@ -977,6 +1073,11 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             }
             if (decision.orderLocal)
             {
+                if (yardsToDive && BotMotion::FillFirst(*botAI, *bot, *yardsToDive))
+                {
+                    ++walk.moveSeq;  // judged again with the full breath
+                    return Answer::Going;
+                }
                 // Counted as kind other (WT71): only a carried path is ordered, so it adds no miss
                 bool const moved = TravelProgress::ContinueWalk(
                     walk.progress, read,

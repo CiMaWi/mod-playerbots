@@ -739,16 +739,17 @@ static void JudgeFightCommand(ChatHandler* handler, PlayerbotAI* botAI, Player* 
 bool HandleWorthCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest)
 {
     std::vector<std::string_view> const words = Words(rest);
-    if (!words.empty() && (words.size() > 1 || words[0] != "reset"))
+    Optional<float> const fight = words.size() == 2 ? Acore::StringTo<float>(words[1]) : Optional<float>();
+    if (!words.empty() && (words[0] != "reset" || words.size() > 2 || (words.size() == 2 && !(fight && *fight > 0.0f))))
     {
-        handler->SendErrorMessage("usage: playerbots aw worth <bot> [reset]", false);
+        handler->SendErrorMessage("usage: playerbots aw worth <bot> [reset [<fight seconds>]]", false);
         return false;
     }
     std::uint32_t const before = WorthHundredths(botAI);
     if (!words.empty() && botAI->awareness)
     {
         botAI->awareness->worth = AwarenessRules::Worth{};
-        botAI->awareness->fightTime = AwarenessRules::FightTime{};
+        botAI->awareness->fightTime = fight ? AwarenessRules::FightTime{*fight, 1} : AwarenessRules::FightTime{};
     }
     handler->SendSysMessage(Acore::StringFormat("AW worth {}: {:.2f}, was {:.2f}", botAI->GetBot()->GetName(),
                                                 WorthHundredths(botAI) / 100.0f, before / 100.0f));

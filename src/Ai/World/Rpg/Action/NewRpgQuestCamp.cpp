@@ -508,7 +508,8 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
         // member's own put the spot 10 yd under the ground and the walk was refused, `fragment:none`)
         bool const placed = run.waitSpot == NewRpgInternal::GROUP_SPOT_PLACE &&
                             std::hypot(run.waitX - run.spotX, run.waitY - run.spotY) <= 1.0f;
-        float const ground = placed ? run.waitZ : bot->GetMapHeight(run.spotX, run.spotY, bot->GetPositionZ());
+        float const ground =
+            placed ? run.waitZ : BotMotion::StandHeight(*bot, run.spotX, run.spotY, bot->GetPositionZ());
         dest = WorldPosition(run.order.mapId, run.spotX, run.spotY,
                              ground > INVALID_HEIGHT ? ground : bot->GetPositionZ());
         Trace(bot, "to_spot", run.order.party ? "party" : "group", bot->GetExactDist2d(run.spotX, run.spotY),

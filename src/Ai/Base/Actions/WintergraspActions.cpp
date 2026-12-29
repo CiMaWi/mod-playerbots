@@ -326,10 +326,10 @@ bool WarTaskAction::GoTo(Point const& at, float within)
     Point const& to = stop ? stop->At : at;
     bool goes = MoveTo(bot->GetMapId(), to.X, to.Y, stop ? stop->Z : Wintergrasp::FloorAt(*bot->GetMap(), at));
     // In the river MoveTo looks for a way along the bottom, where there is none; the stop's own height is the surface
-    if (!goes && stop && refusal == Refusal::NoHeight)
+    if (!goes && stop && FoundNoWay())
         goes = SwimTo(*stop);
 
-    bool const isLost = !goes && (lastSearch.nodeLimit || (stop && refusal == Refusal::NoHeight));
+    bool const isLost = !goes && (lastSearch.nodeLimit || (stop && FoundNoWay()));
     _searchFailedMs = isLost ? now : 0;
     if (isLost)
         _farWalk.Lose();

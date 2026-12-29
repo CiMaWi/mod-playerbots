@@ -1567,6 +1567,76 @@ constexpr std::uint32_t LIONS_STRENGTH = 2454;  // battle, level 1
 constexpr std::uint32_t WEIGHTSTONE = 28421;    // Adamantite: blunt weapons
 constexpr std::uint32_t SUB_MACE = 4;
 
+constexpr std::uint32_t WATER_BREATHING = 5996;
+constexpr std::uint32_t GREATER_WATER_BREATHING = 18294;
+
+// Water movement WM18 (WM.12): one water-breathing item in the bags, none for a bot that breathes by itself
+void BreathCases()
+{
+    Market shop;
+    shop.Want(WATER_BREATHING, {100, 400, 0});
+    for (float const thrift : {-1.0f, 0.0f, 1.0f})
+    {
+        DemandInput input = Bot(1, 40, Role::Melee, shop.holding, thrift);
+        input.slotUsePerHour[static_cast<std::size_t>(DemandSlot::Breath)] = 5.0f;  // a measured rate asks no second
+        DemandAnswer const answer = Demand(input);
+        std::vector<MarketWant> const wants = WantsOf(input, shop);
+        ShowWants("warrior 40, a water-breathing elixir in the house", wants);
+        MarketWant const want = WantOf(wants, DemandSlot::Breath);
+        Check(LineOf(answer, DemandSlot::Breath).wantedStock == 1 && wants.size() == 1 &&
+                  want.entry == WATER_BREATHING && want.units == 1 && !want.ask && want.priceCopperEach == 100,
+              "breath: one wanted and bought, whatever the thrift and the rate");
+
+        // A spell, a form or the race (ItemDemand.cpp reads the spells): none wanted
+        input.breathes = true;
+        Check(LineOf(Demand(input), DemandSlot::Breath).wantedStock == 0 && WantsOf(input, shop).empty(),
+              "breath: a bot that breathes by itself wants none");
+    }
+
+    Market owned;
+    owned.Hold(WATER_BREATHING, 1);
+    owned.Want(GREATER_WATER_BREATHING, {100, 400, 0});
+    DemandInput const holder = Bot(1, 40, Role::Melee, owned.holding);
+    Check(WantsOf(holder, owned).empty() && KeepOf(Demand(holder), WATER_BREATHING).keepUnits == 1,
+          "breath: a held one is kept and no second wanted");
+    Holding two;
+    two.Add(WATER_BREATHING, 1);
+    two.Add(GREATER_WATER_BREATHING, 1);
+    DemandAnswer const both = Demand(Bot(1, 40, Role::Melee, two));
+    Check(KeepOf(both, WATER_BREATHING).keepUnits + KeepOf(both, GREATER_WATER_BREATHING).keepUnits == 1 &&
+              (KeepOf(both, WATER_BREATHING).verdict == DemandVerdict::Surplus ||
+               KeepOf(both, GREATER_WATER_BREATHING).verdict == DemandVerdict::Surplus),
+          "breath: a second one held is surplus");
+
+    // Every other slot answers the same with and without the breath item
+    Market plain;
+    plain.Hold(RUNIC_HEALING, 3);
+    plain.Want(ELIXIR_MIGHTY_STRENGTH, {2500, 900, 0});
+    Market with = plain;
+    with.Want(WATER_BREATHING, {100, 400, 0});
+    DemandInput const before = Bot(1, 80, Role::Melee, plain.holding);
+    DemandInput const after = Bot(1, 80, Role::Melee, with.holding);
+    DemandAnswer const a = Demand(before);
+    DemandAnswer const b = Demand(after);
+    bool same = true;
+    for (std::size_t s = 0; s < DEMAND_SLOT_COUNT; ++s)
+        if (static_cast<DemandSlot>(s) != DemandSlot::Breath)
+            same = same && a.lines[s].held == b.lines[s].held && a.lines[s].wantedStock == b.lines[s].wantedStock &&
+                   a.lines[s].bestEntry == b.lines[s].bestEntry &&
+                   a.lines[s].worthCopperEach == b.lines[s].worthCopperEach;
+    DemandKeep const keptA = KeepOf(a, RUNIC_HEALING);
+    DemandKeep const keptB = KeepOf(b, RUNIC_HEALING);
+    std::vector<MarketWant> const wantsA = WantsOf(before, plain);
+    std::vector<MarketWant> wantsB = WantsOf(after, with);
+    std::erase_if(wantsB, [](MarketWant const& want) { return want.slot == DemandSlot::Breath; });
+    same =
+        same && keptA.keepUnits == keptB.keepUnits && keptA.verdict == keptB.verdict && wantsA.size() == wantsB.size();
+    for (std::size_t i = 0; same && i < wantsA.size(); ++i)
+        same = wantsA[i].slot == wantsB[i].slot && wantsA[i].entry == wantsB[i].entry &&
+               wantsA[i].units == wantsB[i].units && wantsA[i].limitCopperEach == wantsB[i].limitCopperEach;
+    Check(same && !wantsA.empty(), "breath: the rest of the answer is unchanged for every other slot");
+}
+
 void MarketCases()
 {
     // None held, none in the house: today no line (its worth reads held ones only); the want is an ask at its worth
@@ -1796,6 +1866,8 @@ std::array<bool, MARKET_RULES> Broken(MarketTrial const& market, std::vector<Mar
             double each = 0.0;
             if (IsBuffDemandSlot(want.slot) || IsCoatDemandSlot(want.slot))
                 each = 0.2 * 30.0 * input.earnCopperPerMinute;
+            else if (input.list[i].kind == Kind::Breath)
+                each = input.deathCopper;  // what a drowned bot costs (WM18)
             else
             {
                 double const area = input.list[i].kind == Kind::DamageArea ? AREA_MIN_HITS : 1;
@@ -1808,7 +1880,7 @@ std::array<bool, MARKET_RULES> Broken(MarketTrial const& market, std::vector<Mar
         broken[0] = broken[0] || !usable;
         DemandLine const& line = demand.lines[static_cast<std::size_t>(want.slot)];
         std::uint32_t const stock =
-            UpkeepNeeds::StockUnits(DEMAND_USE_PER_HOUR[static_cast<std::size_t>(want.slot)], input.thrift,
+            DemandDetail::SlotStock(input, want.slot, DEMAND_USE_PER_HOUR[static_cast<std::size_t>(want.slot)],
                                     UpkeepNeeds::StockCap(StockKindOf(want.slot)));
         broken[1] = broken[1] || !want.units || line.held + want.units > stock;
         broken[2] = broken[2] || want.limitCopperEach * static_cast<double>(market.share) > saves * 1.0001 ||
@@ -2556,6 +2628,7 @@ int main(int argc, char** argv)
         Search();
         Check(LoadCrafted(root), "the recipe and item dumps open");
         MarketCases();
+        BreathCases();
         MarketSearch();
         StockWantCases();
         StockWantInvariant(stockSeed);

@@ -22,6 +22,7 @@
 #include "BotEvents.h"
 #include "BotKind.h"
 #include "BotLinkCensus.h"
+#include "BotMotion.h"
 #include "BotPastMgr.h"
 #include "BotProfessionMgr.h"
 #include "BotProfileMgr.h"
@@ -1112,6 +1113,7 @@ public:
         sPlayerbotAIConfig.Initialize();
         PathGenerator::CalculatePathTimeHook = &RecordCalculatePath;
         PathGenerator::CornerSearchHook = &RecordCornerSearch;
+        BotMotion::SetSwimLimitsHook();
         Acore::JumpArc::AskTimeHook = &RecordJumpAsk;
         RegisterBotLinkCensus();
         // The stores' forgets of a deleted bot (BotStores::Delete), in order; the roster's comes last (OnStartup)

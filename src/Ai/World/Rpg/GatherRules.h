@@ -616,7 +616,8 @@ struct Verdict
 // A target too far above or below to reach (planner-4 PW17): the game's reach is three-dimensional, so height refuses a
 // target only where the bot stands within reach of it on the ground (flatYards) and it is still beyond that reach above
 // or below (another floor). A far target is judged like any other: the bot walks up to it and looks again there. A
-// chest the chest rule took is never refused for height (its walk and its open decide)
+// chest the chest rule took is never refused for height (its walk and its open decide), nor is, by the callers, a
+// target under water, which a bot swims to
 constexpr bool HeightRefuses(float flatYards, float dz, float reachYards, bool chest)
 {
     return !chest && flatYards <= reachYards && (dz > reachYards || dz < -reachYards);

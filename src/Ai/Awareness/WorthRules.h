@@ -228,6 +228,7 @@ struct FightLesson
     std::uint32_t strength = 0;  // F: the enemies' price (Price) as each entered (thousandths)
     std::uint32_t still = 0;     // AU3c: T, the price of what still stood at the take (the leave's `theirs`)
     bool instanced = false;      // AU51a (AU.11): fought in a dungeon, raid, battleground or arena
+    bool inWater = false;        // WM12b: the bot was in water as it ended; read by the row alone
     // AU51a: the units beside the bot, the first memberCount, at their worth and health as they entered (the credit
     // counts those that fought)
     std::array<FightMember, FIGHT_MEMBERS_MAX> members{};
@@ -394,7 +395,7 @@ inline std::uint32_t LessonId(FightLesson const& fight, float petShare)
 {
     auto pct = [](float value) { return static_cast<std::uint32_t>(std::lround(std::clamp(value, 0.0f, 100.0f))); };
     return pct(fight.startPct) | pct(std::max(0.0f, fight.lowestPct)) << 7 | pct(petShare * 100.0f) << 14 |
-           std::uint32_t{fight.died} << 21;
+           std::uint32_t{fight.died} << 21 | std::uint32_t{fight.inWater} << 22;
 }
 
 // Its amount: F in thousandths (24 bits) | the worth after it in hundredths << 24 (9 bits) | the bot's own start %

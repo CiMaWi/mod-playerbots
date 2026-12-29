@@ -253,6 +253,7 @@ private:
         // search, not a second one to its end
         std::optional<TravelWalk::StepAnswer> searched;
         std::array<float, 3> searchedFrom{};
+        char const* diveWord{nullptr};  // the last judge was refused in the water: the word (TravelWalk::DiveWord)
         float bound{0.0f};   // the region search's bound, the approach's one (GoTo::JudgeBound)
         bool byTrip{false};  // the region's way is far round (GoTo::ApproachBound): a trip to the target first
         ObjectGuid tripped;  // the object whose trip has arrived: no second one (StandRules::TripFirst)

@@ -384,6 +384,25 @@ std::uint32_t AreasUnder(Map* map, Movement::PointsArray const& points, dtNavMes
     return areas;
 }
 
+// Whether a way swims there, at the surface: the nearest polygon bots may use, as AreasUnder looks for it, is water
+bool OnWater(Map* map, Vec const& at, dtNavMeshQuery const* own)
+{
+    MMapData& mmap = map->GetMapCollisionData().GetMMapData();
+    dtNavMeshQuery const* query = own ? own : mmap.GetNavMeshQuery();
+    if (!query)
+        return false;
+    dtQueryFilter walk;
+    walk.setIncludeFlags(BotIncludeFlags());
+    walk.setExcludeFlags(BotExcludeFlags());
+    float const extents[3] = {1.0f, 4.0f, 1.0f};
+    float const point[3] = {at.y, at.z, at.x};
+    dtPolyRef ref = 0;
+    float closest[3] = {0.0f, 0.0f, 0.0f};
+    unsigned short flags = 0;
+    return dtStatusSucceed(query->findNearestPoly(point, extents, &walk, &ref, closest)) && ref &&
+           dtStatusSucceed(mmap.GetNavMesh()->getPolyFlags(ref, &flags)) && (flags & NAV_WATER);
+}
+
 // Who asks the engine: the check's path owner and the Detour query its searches use. Null: the map's own, which
 // serves the world thread alone; each worker of a threaded pairs job has its own on the same mesh (Detour gives a
 // query no thread promise)
@@ -403,6 +422,7 @@ WalkAnswer Ask(Searcher const& searcher, Vec const& at, Vec const& target, bool 
         path.SetNavMeshQuery(searcher.query);
     path.SetExcludeFlags(BotExcludeFlags());
     path.SetBotRules();
+    path.SetSwimLimits(RouteCheckProbe::SwimYards(), RouteCheckProbe::SwimYards());
     WalkAnswer answer;
     answer.result = path.CalculatePath(at.x, at.y, at.z, target.x, target.y, target.z, false);
     answer.type = path.GetPathType();
@@ -423,6 +443,12 @@ WalkAnswer Ask(Searcher const& searcher, Vec const& at, Vec const& target, bool 
     answer.actualEnd = {actual.x, actual.y, actual.z};
     if (job.options.areasAll)
         answer.areas = AreasUnder(probe->GetMap(), points, searcher.query);
+    PointRanges hops;
+    for (Acore::PathStretches::Stretch const& stretch : path.GetStretches())
+        if (stretch.kind == Acore::PathStretches::StretchKind::Dive)
+            answer.dives.emplace_back(stretch.from, stretch.to);
+        else if (stretch.kind == Acore::PathStretches::StretchKind::Connection)
+            hops.emplace_back(stretch.from, stretch.to);
     // The water level (G35, G53), as a swimming unit's UpdateAllowedPositionZ finds it
     LiftToWater(answer,
                 [probe](Vec const& point)
@@ -432,6 +458,8 @@ WalkAnswer Ask(Searcher const& searcher, Vec const& at, Vec const& target, bool 
                                                                                point.z, &ground, true);
                     return level > ground ? level : point.z;
                 });
+    if (keepPoints)
+        CountSwum(answer, hops, [&](Vec const& point) { return OnWater(probe->GetMap(), point, searcher.query); });
     return answer;
 }
 
@@ -464,7 +492,9 @@ WalkResult WalkDirection(Searcher const& searcher, std::vector<Vec> const& way, 
 {
     auto const ask = [&searcher, trace](Vec const& at, Vec const& target)
     { return Ask(searcher, at, target, trace != nullptr); };
-    return WalkFollow(way.front(), way.back(), rows.points, rows.reversed, ask, trace);
+    WalkResult walk = WalkFollow(way.front(), way.back(), rows.points, rows.reversed, ask, trace);
+    walk.swumRead = trace != nullptr;
+    return walk;
 }
 
 struct Both

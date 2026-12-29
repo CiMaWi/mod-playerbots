@@ -26,6 +26,7 @@ enum class Source : std::uint8_t
     Shift,      // movement in a fight because of a creature not in it (AU11, awareness-4 INTERFACE.md §1)
     Stand,      // where the bot stands against enemy players (positioning VP14a, INTERFACE.md §1; FightStandRules.h)
     PvpFlight,  // the flight from enemy players (world PvP WP63; FleeEntries.h)
+    Breath,     // the way to air of a bot under water, and its stay there (water-movement WM11b; Steering::WishAir)
     Count
 };
 
@@ -35,7 +36,10 @@ enum class Rank : std::uint8_t
     TestKeepOut,    // Source::Test: out of a unit's reach, above its hold-still (as-steer hold-range, hold-still)
     TestHoldStill,  // Source::Test: hold still, in the middle (as-steer hold-still)
     // A fight's place (CF13b, PHASES-D-E.md FP5; FightPlaceRules.h). The two above the default wake the AI when broken:
-    FightDanger,     // out of each harmful area near the bot: above all but the tests, so no creature keeps it in fire
+    FightDanger,  // out of each harmful area near the bot: above all but the tests, so no creature keeps it in fire
+    // Source::Breath: near air. Above all that keeps or draws a bot under water, its own cast and a creature's reach
+    // too: out of breath it dies. Below harmful ground, which kills sooner and is left in a second or two
+    Breath,
     FightHold,       // stand while its own cast prepares or a channel runs: a fresh creature's reach breaks no cast
     DefaultKeepOut,  // the layer's own: farther than a creature's aggro reach plus the margin (INTERFACE.md §4)
     // The flight's rows (AS.26, §19.1), below the default so a flight pulls no fresh creature, and in AS.27's order.

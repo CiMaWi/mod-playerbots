@@ -81,7 +81,11 @@ enum class ProbeWhy : std::uint8_t
     NoEnd,    // none at the place, the same way
     NoJoin,   // no way joins the bot's floor and the place's (the search's pieces, or the search spent its piece)
     Nodes,    // the search reached its node limit: nothing is known
-    TooLong   // no way within the caller's bound (GoTo::ApproachBound): a dearer one may exist
+    TooLong,  // no way within the caller's bound (GoTo::ApproachBound): a dearer one may exist
+    // An end is under water (WaterWay::RefusalOf): the water does not join the two, no way within one breath, no boxes
+    DiveBlocked,
+    DiveDeep,
+    NoWater
 };
 
 // The walk off the graph the bot walks now (Trip::piece; StartLeg resets it): its leg and the waypoint it heads for,

@@ -47,6 +47,7 @@ struct Hit
     float y = 0.0f;
     float radius = 0.0f;
     float damagePerSecond = 0.0f;
+    float z = 0.0f;
 };
 
 inline bool SearchDue(std::uint32_t sinceSearchMs, bool harmed, bool inAura, bool foundLast)
@@ -96,7 +97,7 @@ inline std::size_t Merge(Point bot, Hit const* hits, std::size_t count, float ma
             kept[at] = kept[at - 1];
             edge[at] = edge[at - 1];
         }
-        kept[at] = Area{hit.x, hit.y, hit.radius, hit.damagePerSecond};
+        kept[at] = Area{hit.x, hit.y, hit.radius, hit.damagePerSecond, hit.z};
         edge[at] = e;
     }
     std::copy_n(kept.begin(), n, out);

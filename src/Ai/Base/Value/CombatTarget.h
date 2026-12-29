@@ -102,8 +102,12 @@ Cause InvalidCause(PlayerbotAI* botAI, Unit* target);
 // quest executor's choice (an ordered unit is the predicate's to except)
 bool Marked(PlayerbotAI* botAI, Unit const* unit);
 // The bot leaves a unit it cannot reach (KE2e), until either has moved, the unit reaches it or the time ends. place:
-// the reason of its row (`engine mark`), "leave" or "clock"; "hold": the neighbour to hold first has no way to it
+// the reason of its row (`engine mark`), "leave" or "clock"; "hold": the neighbour to hold first has no way to it;
+// "deep": LeaveTooDeep
 void LeaveUnreached(PlayerbotAI* botAI, Unit* unit, char const* place);
+// LeaveUnreached for a creature no dive of the bot leads to in one breath, once for the two places. Not one that
+// reaches whom it fights: it comes, and the mark would sleep
+void LeaveTooDeep(PlayerbotAI* botAI, Unit* unit);
 // The leave-combat hook: LeaveUnreached for the creature whose reach mark made the core's clock end the fight
 void NoteClockEnd(PlayerbotAI* botAI);
 // The bot leaves the unit alone for lastMs (EngineRules::DropMarks): every pick, the attack door and `invalid target`

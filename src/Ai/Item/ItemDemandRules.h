@@ -64,8 +64,8 @@ constexpr float DEMAND_DANGER = 0.3f;        // the danger of the typical fight 
 constexpr float DEMAND_REST_MINUTES = 0.5f;  // the minutes of resting one food or drink saves
 constexpr std::size_t DEMAND_MAX_ENTRIES = 255;
 
-// Words, in this order: heal mana damage_one damage_area control move protect dispel boost summon resurrect flask
-// battle_elixir guardian_elixir scroll food drink well_fed coat_main coat_off
+// Words, in this order: heal mana damage_one damage_area control move protect dispel boost summon resurrect breath
+// flask battle_elixir guardian_elixir scroll food drink well_fed coat_main coat_off
 enum class DemandSlot : std::uint8_t
 {
     Heal,
@@ -79,6 +79,7 @@ enum class DemandSlot : std::uint8_t
     Boost,
     Summon,
     Resurrect,
+    Breath,  // water breathing, one in the bags (WM18)
     Flask,
     BattleElixir,
     GuardianElixir,
@@ -93,9 +94,9 @@ enum class DemandSlot : std::uint8_t
 
 constexpr std::size_t DEMAND_SLOT_COUNT = static_cast<std::size_t>(DemandSlot::Count);
 constexpr std::array<std::string_view, DEMAND_SLOT_COUNT> DEMAND_SLOT_WORDS = {
-    "heal",   "mana",  "damage_one", "damage_area", "control",   "move",          "protect",
-    "dispel", "boost", "summon",     "resurrect",   "flask",     "battle_elixir", "guardian_elixir",
-    "scroll", "food",  "drink",      "well_fed",    "coat_main", "coat_off"};
+    "heal",  "mana",   "damage_one", "damage_area", "control", "move",          "protect",         "dispel",
+    "boost", "summon", "resurrect",  "breath",      "flask",   "battle_elixir", "guardian_elixir", "scroll",
+    "food",  "drink",  "well_fed",   "coat_main",   "coat_off"};
 static_assert(static_cast<std::size_t>(DemandSlot::CoatOff) + 1 == DEMAND_SLOT_COUNT, "a word per slot");
 
 constexpr std::string_view DemandSlotWord(DemandSlot slot)
@@ -112,6 +113,7 @@ constexpr std::array<float, DEMAND_SLOT_COUNT> DEMAND_USE_PER_HOUR = {
     0.3f, 0.3f,              // control move
     0.5f, 0.5f, 0.5f,        // protect dispel boost
     0.2f, 0.1f,              // summon resurrect
+    0.0f,                    // breath: a stock of one, no rate
     0.5f, 0.5f, 0.5f, 0.5f,  // flask battle_elixir guardian_elixir scroll
     0.0f, 0.0f,              // food drink: upkeep's
     0.5f,                    // well_fed
@@ -213,8 +215,9 @@ struct DemandInput
     std::uint32_t earnCopperPerMinute{0};
     std::uint32_t deathCopper{0};
     bool persistent{false};
-    bool control{false};  // the control cohort (WI.10): the same answer, printed
-    bool raidSet{false};  // a raid is set for the bot (PvE development WPE33): raid amounts by role
+    bool control{false};   // the control cohort (WI.10): the same answer, printed
+    bool raidSet{false};   // a raid is set for the bot (PvE development WPE33): raid amounts by role
+    bool breathes{false};  // under water by itself: a spell, a form or its race (WM.12)
     std::array<float, Planner::UPKEEP_STOCK_COUNT> upkeepUsePerHour{};  // SlotMeasure::UsePerHour; 0: the default
     std::array<float, DEMAND_SLOT_COUNT> slotUsePerHour{};              // a measured slot rate; 0: none
     std::span<UsableEntry const> list;
@@ -257,6 +260,8 @@ constexpr Kind DemandSlotKind(DemandSlot slot)
             return Kind::Summon;
         case DemandSlot::Resurrect:
             return Kind::Resurrect;
+        case DemandSlot::Breath:
+            return Kind::Breath;
         case DemandSlot::Flask:
         case DemandSlot::BattleElixir:
         case DemandSlot::GuardianElixir:
@@ -401,6 +406,12 @@ inline bool DemandSlotOf(UsableEntry const& entry, Record const& record, bool us
             break;
     }
 
+    if (entry.kind == Kind::Breath)
+    {
+        slot = DemandSlot::Breath;
+        return true;
+    }
+
     if (entry.kind == Kind::FoodDrink)
     {
         Sub const sub = static_cast<Sub>(entry.sub);
@@ -497,6 +508,15 @@ inline float Stock(float usePerHour, float thrift, std::uint32_t capUnits)
     return static_cast<float>(UpkeepNeeds::StockUnits(usePerHour, thrift, capUnits));
 }
 
+// A slot's stock, demand's and the market's: of water breathing one, not a rate, and none for a bot that breathes by
+// itself (WM.12)
+inline std::uint32_t SlotStock(DemandInput const& input, DemandSlot slot, float usePerHour, std::uint32_t capUnits)
+{
+    if (slot == DemandSlot::Breath)
+        return input.breathes ? 0 : 1;
+    return UpkeepNeeds::StockUnits(usePerHour, input.thrift, capUnits);
+}
+
 inline float UpkeepRate(DemandInput const& input, Planner::UpkeepStock kind)
 {
     float const measured = input.upkeepUsePerHour[static_cast<std::size_t>(kind)];
@@ -526,6 +546,9 @@ inline float Saves(DemandInput const& input, BuffBot const& bot, Item const& ite
         return Spend(CoatSpendCase(bot, item.entry)).savesCopper;
     if (item.slot == DemandSlot::Food || item.slot == DemandSlot::Drink)
         return DEMAND_REST_MINUTES * static_cast<float>(input.earnCopperPerMinute);
+
+    if (item.slot == DemandSlot::Breath)
+        return static_cast<float>(input.deathCopper);  // a drowned bot's cost
 
     SpendCase spendCase;
     spendCase.kind = item.entry.kind;
@@ -951,8 +974,8 @@ inline DemandAnswer Demand(DemandInput const& input)
             std::uint32_t const mainCap = (poisonCap + 1) / 2;
             std::uint32_t const handCap =
                 !bothHands ? poisonCap : (slot == DemandSlot::CoatMain ? mainCap : poisonCap - mainCap);
-            stock = DemandDetail::Stock(line.usePerHour, input.thrift,
-                                        rogueHand ? handCap : UpkeepNeeds::StockCap(StockKindOf(slot)));
+            stock = static_cast<float>(DemandDetail::SlotStock(
+                input, slot, line.usePerHour, rogueHand ? handCap : UpkeepNeeds::StockCap(StockKindOf(slot))));
         }
         line.wantedStock =
             line.held > 0 || offeredSlot[s] ? static_cast<std::uint32_t>(std::min(stock, 1000000.0f)) : 0;

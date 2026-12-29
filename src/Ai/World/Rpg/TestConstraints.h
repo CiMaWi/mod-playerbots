@@ -29,7 +29,7 @@ namespace TestConstraints
 // TestConstraintStates.cpp asserts both
 constexpr Set PLANNER = Bit(0);    // planner goals and jobs
 constexpr Set STATUS = Bit(1);     // the weighted random status pick
-constexpr Set ERRAND = Bit(2);     // vendor errands and inn binds
+constexpr Set ERRAND = Bit(2);     // an idle bot under water stays there (BreathActions.cpp)
 constexpr Set HEARTH = Bit(3);     // hearth and class teleport legs, the off-mesh hearth and the planner's inn goal
 constexpr Set NOFIGHT = Bit(4);    // starts no fight; creatures ignore the bot and its pets
 constexpr Set NODAMAGE = Bit(5);   // takes no damage
@@ -245,7 +245,8 @@ struct Row
 constexpr Row ROWS[] = {
     {"planner", Kind::Hold, PLANNER, "planner hook and idle gate"},
     {"status", Kind::Hold, STATUS, "idle status pick"},
-    {"errand", Kind::Hold, ERRAND, "a hold row that refuses nothing; off: the needs speak their levels again"},
+    {"errand", Kind::Hold, ERRAND,
+     "breath trigger: an idle bot under water does not swim up; off: the needs speak their levels again"},
     {"hearth", Kind::Hold, HEARTH, "trip and planner hearth, class teleport, off-mesh hearth"},
     {"noquest", Kind::Hold, NOQUEST,
      "rpg quest pick and a bag item's quest: no quest accepted, none dropped by the log upkeep; planner: no quest "

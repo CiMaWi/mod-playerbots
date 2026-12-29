@@ -10,6 +10,7 @@
 #include <string>
 #include <utility>
 
+#include "BotMotion.h"
 #include "BotTravel.h"
 #include "DetourNavMeshQuery.h"
 #include "GoToRules.h"
@@ -35,6 +36,7 @@
 #include "TravelProgress.h"
 #include "TravelStillRules.h"
 #include "TravelWalkRules.h"
+#include "WaterWay.h"
 #include "WorldLog.h"
 
 // The walk of the route follower's legs (WT64b, WT64g), for a held trip only. No status calls it: a status walks by
@@ -63,6 +65,13 @@ TravelWalk::EngineAnswer ReadWalkAnswer(Player* bot, PathGenerator const& path, 
     G3D::Vector3 const& end = path.GetActualEndPosition();
     answer.gain = bot->GetExactDist(dest) - dest.GetExactDist(end.x, end.y, end.z);
     return answer;
+}
+
+// Why an order's or a judge's search fell short, the water's word first
+TravelWalk::ProbeWhy WhyOf(PathGenerator const& path)
+{
+    return TravelWalk::WaterWhy(Acore::WaterWay::RefusalOf(path.GetCornerSearch().water),
+                                TravelWalk::SearchWhy(path.GetPathType(), path.GetSearchStatus()));
 }
 
 // The piece a refused order was on (WT64i trace, debug log only): on a probed walk off the graph, the probed point it
@@ -120,6 +129,18 @@ void StillOrderRow(Player* bot, PlayerbotAI const* botAI, HeldTrip const& travel
 }
 }  // namespace
 
+std::vector<uint8> NewRpgInternal::WayDivesOf(PathGenerator const& path, uint32 lakeEnd)
+{
+    auto const dived = [&path](uint32 point)
+    {
+        for (Acore::PathStretches::Stretch const& stretch : path.GetStretches())
+            if (stretch.kind == Acore::PathStretches::StretchKind::Dive && stretch.from <= point && point <= stretch.to)
+                return true;
+        return false;
+    };
+    return TravelWalk::WayDives(path.GetPath(), lakeEnd, dived);
+}
+
 // One path call as the probe and an approach's judge read it (pathing PA4, PA5, PA115b): the call's result, the path's
 // type, its points (forceDest off, as the follower's order asks it) and why it fell short (SearchWhy). For a bot on a
 // map with mesh tables it is the corner search: one search, a way of any length or no way and why
@@ -136,7 +157,8 @@ TravelWalk::StepAnswer NewRpgInternal::AskTravelPath(Player* bot, TravelWalk::Pr
     uint32 const lakeEnd = Acore::PathStretches::LakeEnd(path.GetStretches());
     answer.lake = lakeEnd != 0;
     answer.points = TravelWalk::WayPoints(path.GetPath(), lakeEnd);
-    answer.why = TravelWalk::SearchWhy(answer.type, path.GetSearchStatus());
+    answer.dives = WayDivesOf(path, lakeEnd);
+    answer.why = WhyOf(path);
     return answer;
 }
 
@@ -262,6 +284,10 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
     if (bot->IsInFlight() || bot->GetTransport() || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT))
         return true;
 
+    // Water-movement WM8b: the dive ahead waits for a full breath
+    if (BotMotion::FillsBreath(*botAI, *bot))
+        return true;
+
     // A route follower's waypoints are graph nodes: the route search avoids stuck edges itself (StuckBook), so no
     // avoided-spot memo is read here (a status's refusal is GoTo's step 2)
     bool const newDest = dest != travel.walkTo;
@@ -349,6 +375,10 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
     float const lastStep = MeshMove::LastStep(path.GetPath());
     float const endYards = dest.GetExactDist(end.x, end.y, end.z);
     bool const carries = result && ::GoTo::Carried(type, endYards, TravelWalk::REACH_YARDS, yards);
+    if (carries)
+        if (std::optional<NearMoveRules::Place> const dive = BotMotion::DiveStart(path);
+            dive && BotMotion::FillFirst(*botAI, *bot, bot->GetExactDist(dive->x, dive->y, dive->z)))
+            return true;
     // A steering step since the last order (a hold, a way round) voids its comparison: the layer held or moved the
     // bot, and the hold ends in the layer's decision, never in a refused walk (planner-3 PV2, PV.1). So does anything
     // else that took the bot in between (PB13i)
@@ -419,11 +449,12 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
                   bot->GetName(), dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ(), yards,
                   OrderWord(travel.trip), type, lastStep, end.x, end.y, end.z, endYards,
                   carried ? "it moved nothing" : "not carried", bot->GetPositionX(), bot->GetPositionY(),
-                  bot->GetPositionZ(), path.GetPath().size(),
-                  TravelWalk::WhyWord(TravelWalk::SearchWhy(type, path.GetSearchStatus())));
+                  bot->GetPositionZ(), path.GetPath().size(), TravelWalk::WhyWord(WhyOf(path)));
         if (walk)
             walk->mode = TravelWalk::Mode::Refused;
-        travel.walkRefused = walk ? TravelLegs::FailReason::NoPath : TravelLegs::FailReason::NoWalk;
+        travel.walkRefused =
+            TravelLegs::WaterReason(travel.trip, carried ? TravelWalk::ProbeWhy::None : WhyOf(path),
+                                    walk ? TravelLegs::FailReason::NoPath : TravelLegs::FailReason::NoWalk);
         // The next walk's first order, also to this place, has no order before it (PB13i)
         travel.walkOrderAt = WorldPosition();
         travel.walkOrderMs = 0;

@@ -944,6 +944,7 @@ void OnFightClose(PlayerbotAI* botAI)
     AwarenessRules::FightLesson lesson;
     lesson.closed = !split && !logout;
     lesson.died = !bot->IsAlive();
+    lesson.inWater = bot->IsInWater();
     AwarenessRules::SetFlight(lesson, store.lastFlight);
     lesson.startPct = store.fightStartPct;
     lesson.lowestPct = std::min(store.fightLowestPct, sideNow);

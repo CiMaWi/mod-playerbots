@@ -506,6 +506,34 @@ void CheckRefusedEnd()
          {std::pair{Probe::PathType, ProbeWhy::NoStart}, std::pair{Probe::PathType, ProbeWhy::NoJoin}})
         Check(!offered(probe, why).second, "refused end: a start's own fault closes the spot");
 
+    // Water-movement WM8b: a goal the water refuses ends the trip at once with the water's word and refuses its place
+    for (auto const& [why, reason] :
+         {std::pair{ProbeWhy::DiveBlocked, FailReason::DiveBlocked},
+          std::pair{ProbeWhy::DiveDeep, FailReason::DiveDeep}, std::pair{ProbeWhy::NoWater, FailReason::NoWater}})
+    {
+        Trip wet = lastPiece(1, Probe::PathType, why);
+        std::string const word = TravelLegs::FailWord(reason);
+        Check(TravelLegs::WaterReason(wet, why, FailReason::NoWalk) == reason && word == TravelWalk::DiveWord(why),
+              "refused end: the water's reason: " + word);
+        FailedAttempts::Record written;
+        FailedAttempts::NoteFailure(written, word, TravelLegs::FailureOf(wet, end, START), 0, RECORD_BASE_MS);
+        Check(!FailedAttempts::Offered(written, goalPoint, spotPoint, 1000) &&
+                  FailedAttempts::Offered(written, otherPoint, spotPoint, 1000),
+              "refused end: the goal's place is refused, another from the same spot is not: " + word);
+        Check(TravelLegs::AfterFailure(wet, reason) == Recovery::Abort && !wet.replans,
+              "refused end: no replan: " + word);
+        Trip leaves = lastPiece(1, Probe::PathType, why);
+        leaves.shortcut = TravelLegs::Shortcut::Leave;
+        leaves.shortcutAt = leaves.next;
+        Check(TravelLegs::WaterReason(leaves, why, FailReason::NoWalk) == FailReason::NoWalk,
+              "refused end: a leave the water refuses goes back to its route: " + word);
+        Trip before = lastPiece(1, Probe::PathType, why);
+        before.next = 1;
+        Check(before.waypoints.size() < 3 ||
+                  TravelLegs::WaterReason(before, why, FailReason::NoWalk) == FailReason::NoWalk,
+              "refused end: a walk to a waypoint before the goal keeps its reason: " + word);
+    }
+
     Trip outOfNodes = lastPiece(1, Probe::PathType, ProbeWhy::Nodes);
     Check(TravelLegs::AfterFailure(outOfNodes, FailReason::NoWalk) == Recovery::Replan,
           "refused end: a search out of nodes replans");
@@ -1122,7 +1150,7 @@ void CheckEventSources()
                            std::string("leg_done:") + TravelRoute::LegTypeWord(type);
     Check(legs, "events: leg_done:<leg type> for every leg type");
     bool reasons = true;
-    for (int r = 0; r <= static_cast<int>(FailReason::PortalRefused); ++r)
+    for (int r = 0; r <= static_cast<int>(FailReason::NoWater); ++r)
     {
         FailReason const reason = static_cast<FailReason>(r);
         std::string const word = TravelLegs::FailWord(reason);
@@ -1159,8 +1187,11 @@ void CheckEventSources()
         {FailReason::NoArrival, Outcome::Abandoned},
         {FailReason::WayBlocked, Outcome::Danger},
         {FailReason::PortalRefused, Outcome::Abandoned},
+        {FailReason::DiveBlocked, Outcome::Abandoned},
+        {FailReason::DiveDeep, Outcome::Abandoned},
+        {FailReason::NoWater, Outcome::Abandoned},
     };
-    static_assert(sizeof(outcomes) / sizeof(outcomes[0]) == static_cast<std::size_t>(FailReason::PortalRefused) + 1,
+    static_assert(sizeof(outcomes) / sizeof(outcomes[0]) == static_cast<std::size_t>(FailReason::NoWater) + 1,
                   "every fail reason has its outcome line");
     for (auto const& [reason, outcome] : outcomes)
         Check(TravelLegs::FailOutcome(reason) == outcome, std::string("outcome: ") + TravelLegs::FailWord(reason) +

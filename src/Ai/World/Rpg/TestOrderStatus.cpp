@@ -16,8 +16,11 @@
 
 #include "BankMailState.h"
 #include "BotTravel.h"
+#include "Creature.h"
 #include "ErrandTypes.h"
+#include "GameObject.h"
 #include "Log.h"
+#include "Map.h"
 #include "MapMgr.h"
 #include "NewRpgInfo.h"
 #include "NewRpgStatusEnd.h"
@@ -39,10 +42,12 @@ namespace
 // camp: the spot; gather: the node's spawn; pvp: the capture point's object entry, or a load's source object for one
 // delivery (0: the area of the place's zone); flight: the bot's nearest flight master, which must be the order's (the
 // case starts the bot at that master's town), and one of its flights; vendor, trainer, banker, mail, auction,
-// guildbank: an errand trip of one stop; wander_npc, roam: no place (the status picks around the bot's start); fish: a
-// fishing trip at the place, the entry its minutes (0: Fish::TRIP_MINUTES)
-constexpr char const* STATUS_WORDS[] = {"grind",  "camp", "gather",  "pvp",       "flight",     "vendor", "trainer",
-                                        "banker", "mail", "auction", "guildbank", "wander_npc", "roam",   "fish"};
+// guildbank: an errand trip of one stop; approach, approach_object: wander_npc at the creature's or the object's spawn
+// (the entry its spawn id): the walk to a stand at it; wander_npc, roam: no place (the status picks around the bot's
+// start); fish: a fishing trip at the place, the entry its minutes (0: Fish::TRIP_MINUTES)
+constexpr char const* STATUS_WORDS[] = {
+    "grind", "camp",    "gather",    "pvp",        "flight", "vendor", "trainer",  "banker",
+    "mail",  "auction", "guildbank", "wander_npc", "roam",   "fish",   "approach", "approach_object"};
 
 std::optional<NewRpgInfo::RpgData> OrderedStatus(Player* bot, TravelOrder const& order, char const*& refusal)
 {
@@ -55,6 +60,30 @@ std::optional<NewRpgInfo::RpgData> OrderedStatus(Player* bot, TravelOrder const&
         return NewRpgInfo::WanderRandom{};
     if (word == "wander_npc")
         return NewRpgInfo::WanderNpc{};
+    if (word == "approach" || word == "approach_object")
+    {
+        // On the bot's map, where its grid is loaded
+        ObjectGuid guid;
+        if (word == "approach")
+        {
+            auto const spawns = bot->GetMap()->GetCreatureBySpawnIdStore().equal_range(order.entry);
+            if (spawns.first != spawns.second)
+                guid = spawns.first->second->GetGUID();
+        }
+        else
+        {
+            std::vector<GameObject*> objects;
+            bot->GetMap()->GetGameObjectsBySpawnId(order.entry, objects);
+            if (!objects.empty())
+                guid = objects.front()->GetGUID();
+        }
+        if (!guid)
+        {
+            refusal = "the spawn is not on the bot's map";
+            return std::nullopt;
+        }
+        return NewRpgInfo::WanderNpc{.npcOrGo = guid};
+    }
     if (word == "gather")
         return NewRpgInfo::DoGather{.nodeSpawnId = order.entry, .nodePos = order.dest};
     if (word == "pvp")

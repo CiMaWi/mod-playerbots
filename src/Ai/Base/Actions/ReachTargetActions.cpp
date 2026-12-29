@@ -7,6 +7,7 @@
 #include "ReachTargetActions.h"
 #include "Awareness.h"
 #include "CombatRecord.h"
+#include "CombatTarget.h"
 #include "BotMotion.h"
 #include "Event.h"
 #include "HealRules.h"
@@ -28,11 +29,13 @@ namespace
 // action's own test (IsWithinCombatRange, as ReachCombatTo) in 3D from the centres with both combat reaches added and
 // a strict bound. So the flat yards that give that 3D reach at today's height difference, less the contact distance,
 // or the layer would stop where the action still finds the bot short. A height the reach cannot bridge gives the
-// margin alone, which the step's height test sends to the path (FP4)
-float FlatReach(Player* bot, Unit* anchor, float distance)
+// margin alone, which the step's height test sends to the path (FP4). In water the rule measures in space (inSpace), so
+// the height takes nothing from the reach (WM12b)
+float ReachYards(Player* bot, Unit* anchor, float distance, bool inSpace)
 {
-    return FightPlaceRules::FlatReach(distance, bot->GetCombatReach() + anchor->GetCombatReach(),
-                                      bot->GetPositionZ() - anchor->GetPositionZ(), sPlayerbotAIConfig.ContactDistance);
+    float const dz = inSpace ? 0.0f : bot->GetPositionZ() - anchor->GetPositionZ();
+    return FightPlaceRules::FlatReach(distance, bot->GetCombatReach() + anchor->GetCombatReach(), dz,
+                                      sPlayerbotAIConfig.ContactDistance);
 }
 
 // CF.326 (casttrace): PlayerbotAI::CanMove's first refusal, in its order
@@ -108,6 +111,9 @@ bool ReachTargetAction::Execute(Event /*event*/)
     // World PvP: an enemy player the approach never finds a way to is given up
     if (!done && refusal == Refusal::Mesh && target && target->IsPlayer())
         WorldPvp::NoteNoWay(botAI, target);
+    // WM12b: a creature too deep for the bot's breath is let go as one out of reach
+    if (!done && refusal == Refusal::Mesh && tooDeep && target)
+        CombatTarget::LeaveTooDeep(botAI, target);
     if (traceBranches && target && CombatRecord::Any() && botAI->combatRecord)
         TraceBranch(target, done);
     return done;
@@ -134,9 +140,10 @@ bool ReachTargetAction::Reach(Unit* target)
     if (!IsMovingAllowed(target))
         return false;
     std::uint64_t const anchor = target->GetGUID().GetRawValue();
-    float const reach = FlatReach(bot, target, distance);
+    bool const inSpace = Steering::MeasuresInSpace(bot, target->GetPositionZ());
+    float const reach = ReachYards(bot, target, distance, inSpace);
     // CF.122: beyond a melee reach the gate refuses the casts a move breaks from this pass on
-    bool const beyond = melee && bot->GetExactDist2d(target) > reach;
+    bool const beyond = melee && (inSpace ? bot->GetExactDist(target) : bot->GetExactDist2d(target)) > reach;
     if (!Steering::FightAllow(botAI, Steering::FightRow::Reach, true, anchor, reach, melee, beyond))
         return ReachCombatTo(target, distance);
     if (Steering::FightWantsPath(botAI, anchor))
@@ -224,6 +231,10 @@ void ReachTargetAction::TraceBranch(Unit* target, bool done)
                 branch = "moveto";
                 alternatives.Add({"here", 0.0f});
                 break;
+            case Refusal::DiveBlocked:
+                branch = "moveto";
+                alternatives.Add({"dive_blocked", 0.0f});
+                break;
             case Refusal::None:
                 branch = "none";
                 break;
@@ -306,6 +317,7 @@ bool ReachHoldTargetAction::Execute(Event event)
         case Refusal::Passenger:
         case Refusal::NoHeight:
         case Refusal::Here:
+        case Refusal::DiveBlocked:
             Awareness::HoldFoundNoWay(botAI);
             break;
         default:  // a passing one: the bot cannot move now, or its last move still runs

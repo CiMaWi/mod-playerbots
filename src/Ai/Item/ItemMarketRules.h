@@ -248,7 +248,7 @@ inline std::vector<MarketWant> MarketWants(DemandInput const& input, std::span<M
         if (input.raidSet)
             rate = std::max(rate, RaidUsePerHour(slot, input.role, input.usesMana));
         std::uint32_t const stock =
-            UpkeepNeeds::StockUnits(rate, input.thrift, UpkeepNeeds::StockCap(StockKindOf(slot)));
+            DemandDetail::SlotStock(input, slot, rate, UpkeepNeeds::StockCap(StockKindOf(slot)));
         MarketDetail::Picked picked;
         if (line.held < stock)
             picked = MarketDetail::Pick(slot, of, bestPull[s], share);

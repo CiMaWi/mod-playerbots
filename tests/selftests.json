@@ -937,6 +937,13 @@
             "success": "blocked-way: \\d+ passed, 0 failed, 0 mutants survived"
         },
         {
+            "file": "breath-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "success": "breath-rules: \\d+ passed, 0 failed, 0 mutants survived"
+        },
+        {
             "file": "chest-rules-selftest.cpp",
             "includes": [
                 "src/Mgr/Item"
@@ -2151,6 +2158,13 @@
             "success": "route-check-outdoor: \\d+ passed, 0 failed"
         },
         {
+            "file": "route-check-water-selftest.cpp",
+            "includes": [
+                "src/Mgr/Travel"
+            ],
+            "success": "route-check-water: \\d+ passed, 0 failed"
+        },
+        {
             "file": "route-check-targets-selftest.cpp",
             "includes": [
                 "src/Mgr/Travel"
@@ -2376,6 +2390,16 @@
                 "src/Ai/Base/Value"
             ],
             "success": "mutants missed: 0[\\s\\S]*bot-motion: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "dive-rules-selftest.cpp",
+            "includes": [
+                "src/Mgr/Move",
+                "src/Ai/Steering",
+                "src/Ai/Base/Value",
+                "{core}/src/common/Navigation"
+            ],
+            "success": "dive-rules: \\d+ passed, 0 failed, 0 mutants survived"
         },
         {
             "file": "near-move-rules-selftest.cpp",

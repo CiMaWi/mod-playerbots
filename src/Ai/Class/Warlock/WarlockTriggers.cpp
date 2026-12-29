@@ -6,6 +6,7 @@
 
 #include "WarlockTriggers.h"
 
+#include "BotMotion.h"
 #include "FoodActions.h"
 #include "GenericTriggers.h"
 #include "Player.h"
@@ -75,11 +76,15 @@ bool SoulLinkTrigger::IsActive()
     return !botAI->HasAura("soul link", target);
 }
 
-bool UnendingBreathTrigger::IsActive() { return BuffTrigger::IsActive() && AI_VALUE2(bool, "swimming", "self target"); }
+bool UnendingBreathTrigger::IsActive()
+{
+    return BuffTrigger::IsActive() && BotMotion::WantsBreathing(*botAI, AI_VALUE2(bool, "swimming", "self target"));
+}
 
 bool UnendingBreathOnPartyTrigger::IsActive()
 {
-    return BuffOnPartyTrigger::IsActive() && AI_VALUE2(bool, "swimming", "self target");
+    return BuffOnPartyTrigger::IsActive() &&
+           BotMotion::WantsBreathing(*botAI, AI_VALUE2(bool, "swimming", "self target"));
 }
 
 // The Demonology melee state holds only in a group; solo the bot stays a caster in Metamorphosis (KC.38)

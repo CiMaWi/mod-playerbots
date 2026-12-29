@@ -2914,6 +2914,18 @@ void TestDeadFixed()
     Check(!ReclaimReaches(36.0f, 17.0f) && !ReclaimReaches(36.0f, -17.0f), "reach: 36 yd off and 17 below: out");
     Check(ReclaimReaches(36.0f, 0.0f) && !ReclaimReaches(36.1f, 0.0f) && !ReclaimReaches(0.0f, 36.1f),
           "reach: the reclaim's 39 yd less the arrival's 3");
+    // WM9b: a ghost's floor over water (ground, level, the corpse's height, yards from it)
+    Check(GhostFloor(-78.5f, 0.0f, -8.0f, 0.0f) == 0.0f && GhostFloor(-78.5f, 0.0f, -8.0f, 31.0f) == 0.0f,
+          "ghost floor: over a corpse 8 yd down the surface");
+    Check(GhostFloor(-100000.0f, 0.0f, -8.0f, 0.0f) == 0.0f, "ghost floor: the surface with no bed in the search");
+    Check(GhostFloor(-78.5f, 0.0f, -45.0f, 0.0f) == -45.0f,
+          "ghost floor: the surface out of reach: the corpse's depth");
+    Check(GhostFloor(-40.0f, 0.0f, -45.0f, 10.0f) == -40.0f, "ghost floor: the bed that lies above that depth");
+    Check(GhostFloor(-78.5f, 0.0f, -30.0f, 5.0f) == 0.0f && GhostFloor(-78.5f, 0.0f, -30.0f, 31.0f) == -30.0f,
+          "ghost floor: the reach has three dimensions");
+    Check(GhostFloor(-10.0f, 0.0f, 50.0f, 10.0f) == 0.0f, "ghost floor: never over the water, for a corpse on a cliff");
+    Check(GhostFloor(4.0f, 5.0f, 4.0f, 0.0f) == 4.0f && GhostFloor(4.0f, -200000.0f, 4.0f, 0.0f) == 4.0f,
+          "ghost floor: waded and dry ground stay");
     Check(LooksAnew(false, 0.0f, false, false), "look place: the death's first look");
     Check(!LooksAnew(true, ARRIVE_YARDS, false, false) && LooksAnew(true, ARRIVE_YARDS + 0.1f, false, false),
           "look place: kept until the ghost moved more than ARRIVE_YARDS");
@@ -5497,6 +5509,13 @@ void TestDeathEdgeFixed()
     Check(DeathEdge::KindOf(false, false, false) == Kind::Creature, "AW31 a creature's kill: creature");
     Check(DeathEdge::KindOf(false, false, true) == Kind::PlayerPet, "AW31 a pet's kill: player_pet");
     Check(std::strcmp(DeathEdge::DeathWord(Kind::None), "unknown") == 0, "AW31 no killer named: unknown");
+    DeathEdge::Killer fell{Kind::Environment, 0, 0, 0};
+    DeathEdge::Killer slain{Kind::Creature, 1, 1, 1};
+    DeathEdge::Drown(fell);
+    DeathEdge::Drown(slain);
+    Check(fell.kind == Kind::Drowned && std::strcmp(DeathEdge::DeathWord(fell.kind), "drowned") == 0 &&
+              !DeathEdge::IsPvp(fell.kind) && slain.kind == Kind::Creature,
+          "WM2 drowning names a self kill drowned, no other killer");
     Check(DeathEdge::IsPvp(Kind::Player) && DeathEdge::IsPvp(Kind::PlayerPet) && !DeathEdge::IsPvp(Kind::Creature) &&
               !DeathEdge::IsPvp(Kind::Environment) && !DeathEdge::IsPvp(Kind::None),
           "AW31 PvpDeath for a player's and a pet's kill only");
@@ -14628,11 +14647,75 @@ void TestAs27bNamed()
     Check(heldSlows == 0 && late, "flight: a hold in the window keeps the slow off until 3 s free");
 }
 
+// water-movement WM13: water is the way of a flight only when nothing that chases the bot enters it, and only water the
+// bot reaches before them, away from their homes
+FlightChasers FlightLandbound()
+{
+    FlightChasers chasers =
+        FlightChasersOf({FlightChaserAt(1, 8.0f, 0.0f, 11, 0, 0.01), FlightChaserAt(2, 0.0f, 9.0f, 11, 0, 0.01)});
+    chasers.units[0].homeX = 20.0f;
+    chasers.units[1].homeY = 20.0f;
+    chasers.units[0].entersWater = false;
+    chasers.units[1].entersWater = false;
+    return chasers;
+}
+
+bool FlightShedCase()
+{
+    FlightChasers chasers = FlightLandbound();
+    bool ok = ShedByWater(chasers) && !ShedByWater(FlightChasers{});
+    chasers.units[1].entersWater = true;
+    ok = ok && !ShedByWater(chasers);
+    // One that fights someone else does not matter, whatever it can
+    chasers.units[1].fightsBot = false;
+    ok = ok && ShedByWater(chasers);
+    chasers.units[0].fightsBot = false;
+    return ok && !ShedByWater(chasers);
+}
+
+bool FlightWaterCase()
+{
+    FlightChasers const chasers = FlightLandbound();
+    Spot const here{0.0f, 0.0f};
+    auto const lake = [&](auto const& wet)
+    {
+        return WaterToShed(chasers, here, [&](float angle, float yards)
+                           { return wet(yards * std::cos(angle), yards * std::sin(angle)); });
+    };
+    // Lakes to the west from 10 yd on, behind the first chaser from 9.5 yd on, 60 yd off, and none
+    std::optional<Spot> const west = lake([](float x, float) { return x < -10.0f; });
+    bool const found = west && west->x < -10.0f && std::hypot(west->x, west->y) < 12.1f;
+    bool const behind = lake([](float x, float) { return x > 9.5f; }).has_value();
+    bool const far = lake([](float x, float) { return x < -60.0f; }).has_value();
+    // In place of the trail, last; without it the trail
+    Trail const trail = FlightTrailOf(0, {{-40.0f, 0.0f, 1000}, {-20.0f, 0.0f, 2000}, {0.0f, 0.0f, 3000}});
+    FlightEntries with;
+    FlightEntriesOf(with, chasers, trail, 0, 0, 3000, 0, nullptr, west ? &*west : nullptr);
+    FlightEntries without;
+    FlightEntriesOf(without, chasers, trail, 0, 0, 3000, 0);
+    FlightEntry const& last = with.entries[with.count - 1];
+    return found && !behind && !far && with.count == 5 && without.count == 5 && FlightRanksHold(with) && west &&
+           last.x == west->x && last.y == west->y && last.range == WATER_SPOT_YARDS &&
+           without.entries[4].range == FLIGHT_TRAIL_YARDS;
+}
+
+// The bot between two homes north and south of it: a chaser that has run past it to the west is nearer to that water
+bool FlightWaterPastCase()
+{
+    FlightChasers chasers = FlightLandbound();
+    chasers.units[0].x = -8.0f;
+    return !WaterServes(chasers, Spot{0.0f, 0.0f}, Spot{-12.0f, 0.0f}) &&
+           WaterServes(chasers, Spot{0.0f, 0.0f}, Spot{0.0f, -12.0f});
+}
+
 void TestAs11aNamed()
 {
     Check(FlightSlowCase(), FLIGHT_SLOW_CASE);
     Check(FlightTimerCase(), FLIGHT_TIMER_CASE);
     Check(FlightRankCase(), FLIGHT_RANK_CASE);
+    Check(FlightShedCase(), "flight: water sheds the chasers when none that fights the bot enters it");
+    Check(FlightWaterCase(), "flight: the nearest water away from the homes takes the trail's place");
+    Check(FlightWaterPastCase(), "flight: no water that a chaser is nearer to");
 
     // The reset: the later of the lead and the timer
     FlightChasers beyond = FlightChasersOf({FlightChaserAt(1, 40.0f, 0.0f, 11, 0, 0.05)});
@@ -15221,6 +15304,10 @@ void TestAs11aMutants()
     flightMutant = FlightMutant::HomeAsRange;
     Check(!FlightRankCase() && FlightGenerated(false).ranks,
           "mutant: a chaser's home kept as a ranked range fails its cases");
+    flightMutant = FlightMutant::WaterFromSwimmer;
+    Check(!FlightShedCase(), "mutant: water taken to from one that follows into it fails its case");
+    flightMutant = FlightMutant::WaterPastChaser;
+    Check(!FlightWaterPastCase(), "mutant: water past a chaser fails its case");
     flightMutant = FlightMutant::PullFromNow;
     Check(!FlightPullCase(), "mutant: a pull that costs from its pull, its head start not counted, fails its case");
     flightMutant = FlightMutant::PullDelaysAll;
@@ -17250,6 +17337,9 @@ void TestAs34Side()
     FightLesson fledRow = rowLesson;
     fledRow.fled = true;
     std::uint32_t const id = LessonId(rowLesson, 0.45f);
+    FightLesson wetRow = rowLesson;
+    wetRow.inWater = true;
+    CheckAs34(LessonId(wetRow, 0.45f) == (id | 1u << 22), "WM12b the FightLesson row: ended in water << 22");
     std::uint64_t const amount = LessonAmount(rowLesson, 1.93, 100.0f, 80.0f);
     CheckAs34(
         (id & 127) == 100 && ((id >> 7) & 127) == 62 && ((id >> 14) & 127) == 45 && !((id >> 21) & 1) &&
@@ -17924,8 +18014,8 @@ void TestAt5aNamed()
     for (EnemyState flees :
          {EnemyState::Fleeing, EnemyState::FearMotion, EnemyState::TimedFlight, EnemyState::SeeksHelp})
         states = states && ActingOf(StateBit(flees)) == Acting::Flees;
-    for (EnemyState holds : {EnemyState::Stunned, EnemyState::Confused, EnemyState::Feared, EnemyState::RootedAway,
-                             EnemyState::Hexed})
+    for (EnemyState holds :
+         {EnemyState::Stunned, EnemyState::Confused, EnemyState::Feared, EnemyState::RootedAway, EnemyState::Hexed})
         states = states && ActingOf(StateBit(holds)) == Acting::Held &&
                  ActingOf(StateBit(holds) | StateBit(EnemyState::Fleeing)) == Acting::Held;
     Check(states, "AT5a named: each fleeing sign gives flees, each control effect held (also while fleeing)");

@@ -138,6 +138,8 @@ enum class Target : std::uint8_t
     Area      // the ground around the goal, which here is the place the bot gave up
 };
 
+inline constexpr std::string_view DIVE_DEEP_WORD = "dive_deep";
+
 struct CauseRow
 {
     std::string_view word;
@@ -156,6 +158,9 @@ inline constexpr CauseRow CAUSES[] = {
     {"stalled", Target::Leg, true},  // a trip's no_progress
     {"door_or_elevator", Target::Leg, true},
     {"unreachable_poi", Target::Goal, false},
+    {"dive_blocked", Target::Goal, false},  // water-movement WM8b: no way through the water to the place
+    {DIVE_DEEP_WORD, Target::Goal, false},  // none that one breath allows (OfTheMoment)
+    {"no_water", Target::Goal, false},      // the place is in water without boxes
     {"no_route", Target::Goal, false},
     {"off_mesh", Target::Spot, false},
     {"no_start", Target::Start, false},    // a route whose start reached no graph node (PA160): the bot's spot
@@ -219,6 +224,13 @@ constexpr CauseRow const* FindCause(std::string_view word)
         if (row.word == word)
             return &row;
     return nullptr;
+}
+
+// A dive refused to a bot short of breath says nothing of the place: with a full one the way can be short enough
+constexpr bool OfTheMoment(std::string_view word, bool shortOfBreath)
+{
+    CauseRow const* const row = FindCause(word);
+    return shortOfBreath && row && row->word == DIVE_DEEP_WORD;
 }
 
 enum class Phase : std::uint8_t

@@ -23,7 +23,9 @@ namespace UnreachedSpawns
 void Load();
 
 // The list's cause word (island, no_floor or water) of the object's spawn, or empty: a creature or game object of the
-// world database, listed for the map it stands on. Any thread, O(1). The callers' one question (INTERFACE 5)
+// world database, listed for the map it stands on. Empty too for a spawn listed for water where the map's water boxes
+// hold it: a bot dives there (water-movement WM8b). The object's map thread, O(1). The callers' one question
+// (INTERFACE 5)
 std::string_view CauseOf(WorldObject const* object);
 
 // CauseOf by the table's own key, for a spawn that is no object: kind 0 a creature, 1 a game object, and its spawn

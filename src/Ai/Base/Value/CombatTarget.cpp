@@ -239,6 +239,14 @@ EngineRules::Spot SpotOf(Unit const* unit)
 {
     return {unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ()};
 }
+
+// Whether the unit fights somebody and is not marked as unable to reach him
+bool ReachesVictim(Unit const* unit)
+{
+    Creature const* creature = unit->ToCreature();
+    Unit const* victim = unit->GetVictim();
+    return victim && !(creature && creature->GetCannotReachTarget() == victim->GetGUID());
+}
 }  // namespace
 
 bool CombatTarget::Marked(PlayerbotAI* botAI, Unit const* unit)
@@ -248,15 +256,9 @@ bool CombatTarget::Marked(PlayerbotAI* botAI, Unit const* unit)
         return false;
 
     Player* const bot = botAI->GetBot();
-    return marks.Holds(unit->GetGUID().GetRawValue(), static_cast<uint64>(GameTime::GetGameTimeMS().count()),
-                       [bot, unit]
-                       {
-                           Creature const* creature = unit->ToCreature();
-                           Unit const* victim = unit->GetVictim();
-                           bool const reaches =
-                               victim && !(creature && creature->GetCannotReachTarget() == victim->GetGUID());
-                           return EngineRules::Now{{SpotOf(unit), SpotOf(bot)}, reaches, bot->IsWithinMeleeRange(unit)};
-                       });
+    return marks.Holds(
+        unit->GetGUID().GetRawValue(), static_cast<uint64>(GameTime::GetGameTimeMS().count()), [bot, unit]
+        { return EngineRules::Now{{SpotOf(unit), SpotOf(bot)}, ReachesVictim(unit), bot->IsWithinMeleeRange(unit)}; });
 }
 
 void CombatTarget::LeaveUnreached(PlayerbotAI* botAI, Unit* unit, char const* place)
@@ -266,6 +268,12 @@ void CombatTarget::LeaveUnreached(PlayerbotAI* botAI, Unit* unit, char const* pl
                                                   {SpotOf(unit), SpotOf(botAI->GetBot())});
     WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Engine, "mark", place,
                        botAI->GetBot()->GetDistance(unit), {}, unit->GetEntry());
+}
+
+void CombatTarget::LeaveTooDeep(PlayerbotAI* botAI, Unit* unit)
+{
+    if (unit->IsCreature() && !botAI->GetBot()->IsFriendlyTo(unit) && !ReachesVictim(unit) && !Marked(botAI, unit))
+        LeaveUnreached(botAI, unit, "deep");
 }
 
 void CombatTarget::NoteClockEnd(PlayerbotAI* botAI)
