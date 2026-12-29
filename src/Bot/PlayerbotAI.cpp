@@ -2447,6 +2447,7 @@ void PlayerbotAI::DoNextAction(bool min)
         aiObjectContext->GetValue<Unit*>("enemy player target")->Set(nullptr);
         aiObjectContext->GetValue<ObjectGuid>("pull target")->Set(ObjectGuid::Empty);
         aiObjectContext->GetValue<ObjectGuid>("pull strategy target")->Set(ObjectGuid::Empty);
+        aiObjectContext->GetValue<GuidVector>("prioritized targets")->Reset();
         aiObjectContext->GetValue<LootObject>("loot target")->Set(LootObject());
         // A dead bot's flight from enemy players is over, one under way too; it may flee again in its next PvP combat
         aiObjectContext->GetValue<FleeRules::Flight&>("flee flight")->Get() = FleeRules::Flight();
