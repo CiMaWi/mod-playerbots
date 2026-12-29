@@ -2820,11 +2820,17 @@ bool Dives(Player const* bot, WayRouteRules::Route const& route)
            std::any_of(route.points.begin(), route.points.begin() + static_cast<std::ptrdiff_t>(route.count), under);
 }
 
+// Whether the bot swims with its party through an instance (water-movement WM17b): where it goes is its leader's to say
+// (GiveUpRules), and what shuts its way on the plane mostly stands on a walkway over the water, where the party neither
+// fights it nor waits for it. Members stood below one for up to 82 s while their leader waited for them.
+bool SwimsWithParty(Player const* bot) { return bot->IsInWater() && bot->GetGroup() && bot->GetMap()->IsDungeon(); }
+
 // One question and one act for a bot that walks `route` (AV4a; awareness-supervised INTERFACE.md §1, §2), at each step
 // of the watch and, while the walk source holds the bot, of the layer. `look`: a wanted creature and the one to fight
 // are attacked at WATCH_MS. A bot in the air is asked nothing (AV5c): no creature on the ground notices it, and the
 // flight looks at its landing itself (LandingCircles). Nor is one that dives: the way round is a question of the floor
-// and its next point one of the plane, so a bot over its goal would stay at its depth. What notices it there it fights.
+// and its next point one of the plane, so a bot over its goal would stay at its depth. Nor one that swims with its
+// party in an instance. What notices it there it fights.
 // False: the layer handed the bot back
 bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Route const& route,
               SteeringRules::AttentionList const& attention, bool look, std::uint32_t now)
@@ -2847,7 +2853,7 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
     bool const fights = bot->IsInCombat() || targets.Has(attacks);
     if (held && fights)
         return LeaveForFight(botAI, bot, store, held, now);
-    if (Dives(bot, route))
+    if (SwimsWithParty(bot) || Dives(bot, route))
     {
         store.way.reset();
         return !held || Withdraw(botAI, bot, store, "dive", now);
