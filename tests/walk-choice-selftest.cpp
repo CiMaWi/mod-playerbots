@@ -180,17 +180,18 @@ void CheckTable(WalkIn const& in, WalkState const& state, WalkOut const& out, Wa
         case Answer::Wait:
             Check(1, (out.why == Why::CutShort) != (out.why == Why::Moves && named), "a wait without its reason");
             Check(3, cutShort || mover, "a wait and nothing that shuts the way moves");
+            Check(3, cutShort || !Found(said) || in.unit, "a wait beside a struck way");
             Check(3, cutShort || !waitedOut, "a wait beyond its time", static_cast<float>(witness.standAllMs));
             break;
         case Answer::RunPast:
             Check(5, !Found(said) || (struck & Bit(Answer::Round)), "a run past a way");
-            Check(5, !cutShort && (!mover || waitedOut), "a run past before the wait",
+            Check(5, !cutShort && (!mover || waitedOut || (Found(said) && !in.unit)), "a run past before the wait",
                   static_cast<float>(witness.standAllMs));
             break;
         case Answer::GiveUp:
             Check(4, !Found(said) || (struck & Bit(Answer::Round)), "given up while there is a way");
             Check(4, !cutShort, "given up on a search cut short", static_cast<float>(witness.cutShort));
-            Check(4, !mover || waitedOut, "given up while a wait could open a way");
+            Check(4, !mover || waitedOut || (Found(said) && !in.unit), "given up while a wait could open a way");
             Check(4, out.noPast != NoPast::None && out.noPast != NoPast::Unasked, "given up while a run past holds");
             break;
     }
@@ -852,6 +853,37 @@ void NoWayRound()
         }
 }
 
+// No wait for a creature when the way there is was tried in vain (AZ.14)
+void NoWaitBesideAStruckWay()
+{
+    auto const moving = [](Hand& hand)
+    {
+        hand.told.result = Result::Round;
+        hand.told.shuts = 1;
+        hand.in.moves = 1;
+        hand.Step();
+        hand.While(Answer::Round);
+    };
+    ++world;
+    Hand hand(Entry::Shut, false);
+    moving(hand);
+    Check(3, hand.out.answer == Answer::GiveUp && hand.out.why == Why::Struck, "a wait beside a struck way",
+          static_cast<float>(hand.out.why));
+    ++world;
+    Pass pass;
+    pass.told.past = NoPast::None;
+    moving(pass);
+    Check(3, pass.out.answer == Answer::RunPast, "a wait before the run past beside a struck way",
+          static_cast<float>(pass.out.answer));
+    // A follower waits for the creature as before
+    ++world;
+    Hand follower(Entry::Shut, false);
+    follower.in.unit = 5;
+    moving(follower);
+    Check(3, follower.out.answer == Answer::Wait && follower.out.why == Why::Moves,
+          "a follower with a struck way does not wait", static_cast<float>(follower.out.why));
+}
+
 // A search cut short stops no bot whose way is still open (AZ.13)
 void KeepsItsWay()
 {
@@ -951,6 +983,7 @@ void ByHand()
     Follows();
     FollowsOn();
     NoWayRound();
+    NoWaitBesideAStruckWay();
     ++world;
     {
         // A ramp that turns back above itself: the next point is the lower piece's end
@@ -4143,7 +4176,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 48> MUTANTS{{
+constexpr std::array<MutantRow, 49> MUTANTS{{
     {Mutant::RowNamesTheNearest, "names the nearest circle where a farther one shut the way", 1},
     {Mutant::SearchesTwice, "searches twice in one look", 1},
     {Mutant::NothingStruck, "strikes no answer", 2},
@@ -4151,6 +4184,7 @@ constexpr std::array<MutantRow, 48> MUTANTS{{
     {Mutant::ForgottenGivenBack, "begins anew with the walk source", 2},
     {Mutant::WaitsForStayer, "waits for one that stays put", 3},
     {Mutant::NoWaitClock, "waits longer than 30 s in one walk", 3},
+    {Mutant::WaitsBesideStruck, "waits for a creature beside a struck way", 3},
     {Mutant::GivesUpCutShort, "takes a search cut short for no way", 4},
     {Mutant::DropsRoundOnOneLook, "drops a way round on one look", 4},
     {Mutant::LostForever, "never ends the looks on a way round", 4},

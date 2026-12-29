@@ -109,7 +109,8 @@ enum class Mutant : std::uint8_t
     KeptIsProgress,
     KeptWithoutEnd,
     KeptThoughStruck,
-    KeptAtAPlayer
+    KeptAtAPlayer,
+    WaitsBesideStruck
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -1318,7 +1319,12 @@ private:
             return Take(Answer::Wait, Why::CutShort, 0);
         if (held)
             return Take(Answer::Wait, Why::Threat, _leader);
-        bool waits = mover && _s.waitAllMs < WAIT_ALL_MS;
+        // A way that was found and is not walked was tried in vain: only a follower still waits beside it (AZ.14)
+        bool beside = found && !_given.unit;
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        beside = beside && !Is(Mutant::WaitsBesideStruck);
+#endif
+        bool waits = mover && !beside && _s.waitAllMs < WAIT_ALL_MS;
 #ifdef WALK_CHOICE_RULES_MUTANTS
         waits = waits || (mover && Is(Mutant::NoWaitClock));
         if (Is(Mutant::RunsBeforeWait))
@@ -1331,7 +1337,7 @@ private:
             return Take(Answer::RunPast, Why::Passes, past);
         if (_given.unit && !found)
             return WaitForUnit();
-        Why why = mover ? Why::WaitedAll : found ? Why::Struck : Why::StaysPut;
+        Why why = mover && !beside ? Why::WaitedAll : found ? Why::Struck : Why::StaysPut;
         if (why == Why::StaysPut && !_s.found.shuts && !GroundAhead())
             why = Why::Ground;
         Take(Answer::GiveUp, why, mover);
