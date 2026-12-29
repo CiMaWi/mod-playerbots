@@ -22,6 +22,7 @@
 #include "ChatFilter.h"
 #include "ChatHelper.h"
 #include "CreatureData.h"
+#include "EncounterGateTypes.h"
 #include "Event.h"
 #include "ForceRebuff.h"
 #include "Item.h"
@@ -484,6 +485,7 @@ public:
     void UpdateAIInternal(uint32 elapsed, bool minimal = false) override;
     bool UpdateAIReaction(uint32 elapsed, bool minimal, bool canControlSelf);
     Engine* GetCurrentEngine() const { return currentEngine; }
+    Engine const* GetEngine(BotState type) const { return engines[type]; }
     void SetActionDuration(Action const* action);
     using PlayerbotAIBase::SetActionDuration;
 
@@ -511,6 +513,12 @@ public:
     bool IsInNonRaidDungeon() const;
     // Adds the units that the combat strategies keep out of the target picks
     void AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type);
+    // Copies what the bot knows of the encounters (EncounterBook) when it is in another instance than at the last copy:
+    // a clear counts from the next entry on
+    void TakeEncounterKnowledge();
+    EncounterBookRules::View const& GetEncounterKnowledge() const;
+    // What the bot plays with of the strategy of the instance `mapId`
+    EncounterGate::Gate EncounterGateOf(Strategy const& strategy, uint32 mapId) const;
     void EvaluateHealerDpsStrategy();
     bool ContainsStrategy(StrategyType type);
     bool HasStrategy(std::string const name, BotState type);
@@ -1057,6 +1065,14 @@ protected:
     lfg::LfgState lfgBotState = lfg::LFG_STATE_NONE;
     lfg::LfgState lfgGroupState = lfg::LFG_STATE_NONE;
     ReactionEngine* reactionEngine = nullptr;
+    // TakeEncounterKnowledge's copy and the instance it was taken in; no view: nothing is known
+    struct EncounterKnowledge
+    {
+        std::shared_ptr<EncounterBookRules::View const> View;
+        uint32 Map = 0;
+        uint32 Instance = 0;
+        uint32 Difficulty = 0;
+    } encounterKnowledge;
     bool inCombat = false;
     // The scheduler (BotEvents.h): the events noted since the last update, the last update's moving and casting
     // flags and victim (their edges are events), what will bring the next check and what brought the last one, the

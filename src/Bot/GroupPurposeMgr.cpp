@@ -57,6 +57,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
 #include "StarterMgr.h"
+#include "StringConvert.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
 #include "WorldLog.h"
@@ -356,6 +357,9 @@ DungeonCompanyRules::Entry EntryFactsOf(GroupPurposeMgr::ViewEntry const& purpos
         std::find(purpose.stays.begin(), purpose.stays.end(), bot->GetGUID().GetCounter()) == purpose.stays.end();
     entry.ending = purpose.ending;
     entry.byFinder = purpose.byFinder;
+    Group const* group = bot->GetGroup();
+    entry.leads = !group || group->GetLeaderGUID() == bot->GetGUID();
+    entry.leaderIn = purpose.leaderIn;
     return entry;
 }
 
@@ -590,8 +594,13 @@ void GroupPurposeMgr::Update(uint32 diff)
     SetOutParties(Now());
     JoinFinderParties();
     NoteEntries(Now());
+    EndRaids(Now());
+    std::vector<uint32> const raids = _book.ReadyRaids();
     for (uint32 const asker : _book.Due(Now()))
     {
+        // EndRaids judges a raid
+        if (std::binary_search(raids.begin(), raids.end(), asker))
+            continue;
         auto const party = _personParties.find(_book.ByAsker(asker)->group);
         bool const personWaits =
             party != _personParties.end() && DungeonCompanyRules::DeadlineWaits(party->second.watch);
@@ -1071,10 +1080,10 @@ std::optional<GroupPurposeMgr::ViewEntry> GroupPurposeMgr::PurposeIn(View const&
 
 uint32 GroupPurposeMgr::DungeonMapOf(ViewEntry const& purpose)
 {
-    if (purpose.kind != Kind::Dungeon || !purpose.target)
+    if (!EntersInstance(purpose.kind) || !purpose.target)
         return 0;
     std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
-    DungeonCatalog::Entry const* entry = catalogue ? catalogue->Find(purpose.target) : nullptr;
+    DungeonCatalog::Entry const* entry = catalogue ? catalogue->FindAny(purpose.target) : nullptr;
     return entry ? entry->mapId : 0;
 }
 
@@ -1113,6 +1122,12 @@ void GroupPurposeMgr::QueueRunEnd(uint32 group, bool done)
 {
     if (group)
         Push({done ? HookKind::RunDone : HookKind::RunFailed, group, 0});
+}
+
+void GroupPurposeMgr::QueueRunStuck(uint32 group)
+{
+    if (group)
+        Push({HookKind::RunStuck, group, 0});
 }
 
 void GroupPurposeMgr::NotePersonArrived(Player* player)
@@ -1251,13 +1266,15 @@ void GroupPurposeMgr::Drain()
                 break;
             case HookKind::RunDone:
             case HookKind::RunFailed:
+            case HookKind::RunStuck:
             {
                 Purpose const* purpose = _book.ByGroup(event.group);
                 if (!purpose || !TakesRunEnd(purpose->kind))
                     break;
+                EndReason const reason =
+                    event.kind == HookKind::RunStuck ? EndReason::Stuck : RunEndReason(event.kind == HookKind::RunDone);
                 // Nobody goes in behind its person any more
-                if (NoteRunEnd(*purpose, RunEndReason(event.kind == HookKind::RunDone)) &&
-                    _personParties.count(purpose->group))
+                if (NoteRunEnd(*purpose, reason) && _personParties.count(purpose->group))
                     Publish();
                 break;
             }
@@ -1354,6 +1371,7 @@ void GroupPurposeMgr::Publish()
     {
         ViewEntry entry{purpose->asker, purpose->group, purpose->kind, purpose->state, purpose->deadline, purpose->map,
                         purpose->x,     purpose->y,     purpose->z,    purpose->step,  purpose->target};
+        entry.leaderIn = _leaderIn.count(purpose->asker) != 0;
         auto const party = purpose->kind == Kind::Dungeon ? _personParties.find(purpose->group) : _personParties.end();
         if (party != _personParties.end())
         {
@@ -1367,7 +1385,7 @@ void GroupPurposeMgr::Publish()
                     entry.stays[stays++] = member;
             entry.run = party->second.facts;
         }
-        else if (purpose->kind == Kind::Dungeon)
+        else if (EntersInstance(purpose->kind))
             entry.run = DungeonCompanyRules::FactsOf(
                 0, {false, purpose->state == State::Ready && purpose->step >= ALL_IN_STEP}, {}, {});
         view->byAsker.emplace(purpose->asker, entry);
@@ -1431,6 +1449,7 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     _entries.erase(asker);
     _finderJoins.erase(asker);
     _setOutAt.erase(asker);
+    _leaderIn.erase(asker);
     _startRefusals.erase(asker);
     if (ended->group)
         DropParty(ended->group);
@@ -1492,6 +1511,54 @@ void GroupPurposeMgr::EndHeldRuns(uint32 now)
     }
 }
 
+// World thread, once a second (PvE development WPE40): from Ready on a raid's evening has a bound, and it goes on only
+// with the least number it could gather with (DungeonCatalog::LeastToGo). Walks the raids at Ready; the members are
+// looked at only when one is to end
+void GroupPurposeMgr::EndRaids(uint32 now)
+{
+    std::vector<uint32> const raids = _book.ReadyRaids();
+    if (raids.empty())
+        return;
+
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    for (uint32 const asker : raids)
+    {
+        // WPE43: a raid on its way back from a server stop has its members offline; its restore judges it first
+        if (_heldEnds.count(asker) || DungeonRunMgr::Instance().AwaitsRestore(asker))
+            continue;
+        Purpose const* purpose = _book.ByAsker(asker);
+        Group* group = purpose->group ? sGroupMgr->GetGroupByGUID(purpose->group) : nullptr;
+        DungeonCatalog::Entry const* entry =
+            catalogue && purpose->target ? catalogue->FindAny(purpose->target) : nullptr;
+        uint32 const members = group ? group->GetMembersCount() : 0;
+        uint32 const least = entry ? DungeonCatalog::LeastToGo(entry->size) : 0;
+        if (RaidEnds(members, least, purpose->deadline, now, false) == EndReason::None)
+            continue;
+        EndReason const reason = RaidEnds(members, least, purpose->deadline, now, AnyBotFighting(purpose->group));
+        if (reason != EndReason::None)
+            EndRaid(asker, reason);
+    }
+}
+
+// World thread: the end of a raid that its driver did not end. A second end finds the first one held
+void GroupPurposeMgr::EndRaid(uint32 asker, EndReason reason)
+{
+    Purpose const* purpose = _book.ByAsker(asker);
+    if (!purpose || !_heldEnds.emplace(asker, HeldEnd{reason, Now()}).second)
+        return;
+
+    if (_book.CloseWayIn(asker))
+    {
+        _setOutWaits.erase(asker);
+        _setOutAt.erase(asker);
+        Save(*purpose);
+        Publish();
+    }
+    LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) ends {}, held until all are out",
+             KindWord(purpose->kind), NameOf(asker), purpose->group, EndWord(reason));
+    DungeonRunMgr::Instance().StopRun(asker, reason);
+}
+
 // World thread: the run of the purpose's party ended, by its driver or, behind a person that goes first, with the last
 // boss (GC18). Held until the members are out; the first end a purpose hears is its outcome, but a person's party goes
 // on after a failed one and may still be done. True: the end is news
@@ -1506,12 +1573,12 @@ bool GroupPurposeMgr::NoteRunEnd(Purpose const& purpose, EndReason reason)
     }
     LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) run ended {}, held until all are out",
              KindWord(purpose.kind), NameOf(purpose.asker), purpose.group, EndWord(reason));
-    if (purpose.kind != Kind::Dungeon)
+    if (!EntersInstance(purpose.kind))
         return true;
     // A run that ends during a stop's preparation is saved leaving, with this end (WD9c)
     DungeonRunMgr::Instance().NoteRunEnded(purpose.asker, reason);
     // A done run is each bot member's finished dungeon (WD5d): a first visit is no reason to come again
-    if (reason == EndReason::Done)
+    if (reason == EndReason::Done && purpose.kind == Kind::Dungeon)
         NoteVisits(purpose.group, purpose.target);
     return true;
 }
@@ -1548,14 +1615,16 @@ void GroupPurposeMgr::SetOutParties(uint32 now)
                 ++provisioned;
         DungeonCatalog::Team const team =
             members.front()->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
-        DungeonCatalog::Entry const* entry = purpose->target ? catalogue->Find(purpose->target) : nullptr;
+        DungeonCatalog::Entry const* entry = purpose->target ? catalogue->FindAny(purpose->target) : nullptr;
         bool const finder = entry && entry->ReachOf(team) == DungeonCatalog::Reach::Finder;
         bool const place = entry && !finder && entry->provisions[static_cast<size_t>(team)].found;
         uint32 const since = _setOutWaits.try_emplace(asker, now).first->second;
         uint32 const waited = now > since ? now - since : 0;
-        if (entry)
+        // A raid takes no quests on its way (the catalogue lists none for it)
+        bool const quests = entry && purpose->kind == Kind::Dungeon;
+        if (quests)
             DungeonQuests::Share(members, asker, *entry);
-        uint32 const pending = entry ? DungeonQuests::Pending(members, asker) : 0;
+        uint32 const pending = quests ? DungeonQuests::Pending(members, asker) : 0;
         // Groups-3 GC10: a person that goes in ends the wait
         auto const party = _personParties.find(purpose->group);
         bool const followed = party != _personParties.end() && party->second.inside;
@@ -1570,7 +1639,7 @@ void GroupPurposeMgr::SetOutParties(uint32 now)
         uint32 const map = entry ? entry->mapId : 0;
         for (Player* member : members)
             EventLog::DungeonRun(member, map, "setout", provisioned, waited);
-        if (entry)
+        if (quests)
             DungeonQuests::NoteSetOut(members, asker, *entry);
         char const* why = "wait over";
         if (followed)
@@ -1584,9 +1653,10 @@ void GroupPurposeMgr::SetOutParties(uint32 now)
         else if (provisioned >= members.size())
             why = "all provisioned";
         LOG_INFO("playerbots",
-                 "Group purpose: the dungeon party of {} (group {}) sets out, {} of {} provisioned, {} takes pending, "
+                 "Group purpose: the {} party of {} (group {}) sets out, {} of {} provisioned, {} takes pending, "
                  "{} s waited ({})",
-                 NameOf(asker), purpose->group, provisioned, members.size(), pending, waited, why);
+                 KindWord(purpose->kind), NameOf(asker), purpose->group, provisioned, members.size(), pending, waited,
+                 why);
     }
 }
 
@@ -1601,6 +1671,9 @@ void GroupPurposeMgr::SetOutParties(uint32 now)
 // Groups-3 GC9: with a person, all in counts the persons and the members that go, and the bound runs from the person's
 // own entry (DungeonCompanyRules::AllIn, EntryBoundEnds); a member that comes later still writes its row. At the bound
 // such a party goes on without the bots that are not in (GC18), and ends only when none is
+// PvE development WPE34: a raid goes the same way; once its leader stands inside, and so is bound to the raid's copy,
+// the view lets the others follow. All in writes one `all in` row on the asker: the members inside, the seconds since
+// the set-out was seen
 void GroupPurposeMgr::NoteEntries(uint32 now)
 {
     std::vector<uint32> const out = _book.SetOutDungeons(ALL_IN_STEP);
@@ -1622,9 +1695,19 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
     for (uint32 const asker : out)
     {
         Purpose const* purpose = _book.ByAsker(asker);
-        DungeonCatalog::Entry const* entry = purpose->target ? catalogue->Find(purpose->target) : nullptr;
+        DungeonCatalog::Entry const* entry = purpose->target ? catalogue->FindAny(purpose->target) : nullptr;
         if (!entry)
             continue;
+        uint32& setOutAt = _setOutAt.try_emplace(asker, now).first->second;
+        if (purpose->kind == Kind::Raid && !_leaderIn.count(asker) && LeaderInside(purpose->group, entry->mapId))
+        {
+            _leaderIn.insert(asker);
+            Publish();
+            LOG_INFO("playerbots",
+                     "Group purpose: the leader of the raid party of {} (group {}) is in map {}, {} s "
+                     "after the set-out, the others follow",
+                     NameOf(asker), purpose->group, entry->mapId, now - setOutAt);
+        }
         NoteEntryRows(*purpose, *entry, now);
         auto const party = _personParties.find(purpose->group);
         bool const withPerson = party != _personParties.end();
@@ -1646,14 +1729,16 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
         // No start is tried while starts are held, so the hold is noted here (WJ23b)
         if (!mayStart && refused != _startRefusals.end())
             GroupPurposeRules::NoteStart(refused->second, GroupPurposeRules::StartWord::StartsHeld, now);
-        DungeonCompanyRules::EntryMove const move =
-            DungeonCompanyRules::EntryMoveOf(look, _setOutAt.try_emplace(asker, now).first->second);
+        DungeonCompanyRules::EntryMove const move = DungeonCompanyRules::EntryMoveOf(look, setOutAt);
         if (move == DungeonCompanyRules::EntryMove::AllIn && _book.AllIn(asker))
         {
             Save(*purpose);
             Publish();
-            LOG_INFO("playerbots", "Group purpose: the dungeon party of {} (group {}) is all in map {}", NameOf(asker),
-                     purpose->group, entry->mapId);
+            if (Player* online = ObjectAccessor::FindConnectedPlayer(PlayerGuid(asker)))
+                EventLog::DungeonRun(online, entry->mapId, "all in", static_cast<uint32>(places.size()),
+                                     now - setOutAt);
+            LOG_INFO("playerbots", "Group purpose: the {} party of {} (group {}) is all in map {}, {} members",
+                     KindWord(purpose->kind), NameOf(asker), purpose->group, entry->mapId, places.size());
         }
         else if (move == DungeonCompanyRules::EntryMove::StepOut && _book.StepOut(asker))
         {
@@ -1662,8 +1747,8 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
             Save(*purpose);
             Publish();
             LOG_INFO("playerbots",
-                     "Group purpose: the dungeon party of {} (group {}) is no longer all in map {} before its run",
-                     NameOf(asker), purpose->group, entry->mapId);
+                     "Group purpose: the {} party of {} (group {}) is no longer all in map {} before its run",
+                     KindWord(purpose->kind), NameOf(asker), purpose->group, entry->mapId);
         }
         else if (move == DungeonCompanyRules::EntryMove::Bound)
             neverIn.push_back(asker);
@@ -1672,15 +1757,22 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
     for (uint32 const asker : neverIn)
     {
         Purpose const* purpose = _book.ByAsker(asker);
-        DungeonCatalog::Entry const* entry = purpose ? catalogue->Find(purpose->target) : nullptr;
+        // an end earlier in this loop may have dropped it
+        if (!purpose)
+            continue;
+        DungeonCatalog::Entry const* entry = catalogue->Find(purpose->target);
         if (entry && GoOnWithoutLate(*purpose, *entry))
             continue;
-        LOG_INFO("playerbots", "Group purpose: the dungeon party of {} has started no run {} s after its set-out",
-                 NameOf(asker), entryBound);
+        LOG_INFO("playerbots", "Group purpose: the {} party of {} has started no run {} s after its set-out",
+                 KindWord(purpose->kind), NameOf(asker), entryBound);
         if (auto const refused = _startRefusals.find(asker); refused != _startRefusals.end())
             DungeonRunMgr::Instance().NoteStartRefused(asker, GroupPurposeRules::StartWordName(refused->second.word),
                                                        now - _setOutAt[asker]);
-        EndPurpose(asker, EndReason::NeverIn, 0, true);
+        // A raid's members inside walk out first (WPE40)
+        if (purpose->kind == Kind::Raid)
+            EndRaid(asker, EndReason::NeverIn);
+        else
+            EndPurpose(asker, EndReason::NeverIn, 0, true);
     }
 }
 
@@ -1933,6 +2025,13 @@ void GroupPurposeMgr::JoinFinderParties()
     }
 }
 
+bool GroupPurposeMgr::LeaderInside(uint32 groupId, uint32 map)
+{
+    Group* group = groupId ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
+    Player* leader = group ? ObjectAccessor::FindConnectedPlayer(group->GetLeaderGUID()) : nullptr;
+    return leader && leader->IsInWorld() && !leader->IsBeingTeleported() && leader->GetMapId() == map;
+}
+
 // World thread, between map updates (dungeons WD6b): every member of the group as AllInside reads it, with a person's
 // party what AllIn asks besides (groups-3 GC9); empty without a group
 std::vector<DungeonCompanyRules::Place> GroupPurposeMgr::MemberPlaces(uint32 groupId) const
@@ -1968,21 +2067,23 @@ std::vector<DungeonCompanyRules::Place> GroupPurposeMgr::MemberPlaces(uint32 gro
 }
 
 // World thread (dungeons WD6b): the driver started the all-in party's run, RUN_STEP, saved and published; false when
-// the asker's party is not all in. Dungeons-2 WE5: the purpose's deadline becomes DungeonRunSeconds from now
+// the asker's party is not all in. Dungeons-2 WE5: the purpose's deadline becomes its kind's running time from now
 bool GroupPurposeMgr::NoteRunStarted(uint32 asker)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::NoteRunStarted");
-    uint32 const runSeconds = sPlayerbotAIConfig.Assembly.DungeonRunSeconds;
+    Purpose const* purpose = _book.ByAsker(asker);
+    if (!purpose)
+        return false;
+    uint32 const runSeconds = RunSeconds(purpose->kind, sPlayerbotAIConfig.Assembly.DungeonRunSeconds);
     if (!_book.RunStarted(asker, Now() + runSeconds))
         return false;
 
     _setOutAt.erase(asker);
     _startRefusals.erase(asker);
-    Purpose const* purpose = _book.ByAsker(asker);
     Save(*purpose);
     Publish();
-    LOG_INFO("playerbots", "Group purpose: the driver started the dungeon run of {} (group {}), {} s to its deadline",
-             NameOf(asker), purpose->group, runSeconds);
+    LOG_INFO("playerbots", "Group purpose: the driver started the {} run of {} (group {}), {} s to its deadline",
+             KindWord(purpose->kind), NameOf(asker), purpose->group, runSeconds);
     // The run is tracked for a stop (WD9c): its map and instance from a member inside
     DungeonRunMgr::Instance().NoteRunStarted(asker, purpose->group);
     return true;
@@ -2011,7 +2112,7 @@ bool GroupPurposeMgr::NoteStartRefused(uint32 asker, GroupPurposeRules::StartWor
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::NoteStartRefused");
     Purpose const* purpose = _book.ByAsker(asker);
-    if (!purpose || purpose->kind != Kind::Dungeon || purpose->step != ALL_IN_STEP || EndHeld(asker))
+    if (!purpose || !EntersInstance(purpose->kind) || purpose->step != ALL_IN_STEP || EndHeld(asker))
         return false;
 
     uint32 const now = Now();
@@ -2020,9 +2121,14 @@ bool GroupPurposeMgr::NoteStartRefused(uint32 asker, GroupPurposeRules::StartWor
     if (GroupPurposeRules::StartEnds(refusal, _personParties.count(purpose->group) != 0, now))
     {
         std::string_view const name = GroupPurposeRules::StartWordName(word);
-        LOG_INFO("playerbots", "Group purpose: the dungeon party of {} (group {}) cannot start its run ({}), it ends",
-                 NameOf(asker), purpose->group, name);
+        LOG_INFO("playerbots", "Group purpose: the {} party of {} (group {}) cannot start its run ({}), it ends",
+                 KindWord(purpose->kind), NameOf(asker), purpose->group, name);
         DungeonRunMgr::Instance().NoteStartRefused(asker, name, now - refusal.since);
+        if (purpose->kind == Kind::Raid)
+        {
+            EndRaid(asker, EndReason::Failed);
+            return news;
+        }
         DungeonRunMgr::Instance().WalkOut(asker);
         HoldRunEnd(asker, EndReason::Failed);
     }
@@ -3017,6 +3123,39 @@ bool GroupPurposeMgr::HandlePurposeEndCommand(ChatHandler* handler, char const* 
     }
 
     handler->PSendSysMessage("GROUP purpose end {}: ended {}, group {} released", name, EndWord(reason), group);
+    return true;
+}
+
+// A test's clock (PvE development WPE40): the bot's live purpose has this many seconds left
+bool GroupPurposeMgr::HandlePurposeLeftCommand(ChatHandler* handler, char const* args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::HandlePurposeLeftCommand");
+    auto const [name, rest] = SplitName(args);
+    Player* bot = OnlineBot(handler, name, "purpose left");
+    if (!bot)
+        return false;
+
+    std::vector<std::string_view> const words = Words(rest);
+    std::optional<uint32> const seconds = words.size() == 1 ? Acore::StringTo<uint32>(words[0]) : std::nullopt;
+    if (!seconds || *seconds > MAX_DEADLINE_SECONDS)
+    {
+        handler->SendErrorMessage("GROUP purpose left: wants <bot> <seconds>");
+        return false;
+    }
+
+    GroupPurposeMgr& mgr = Instance();
+    mgr.Drain();
+    uint32 const asker = bot->GetGUID().GetCounter();
+    if (!mgr._book.SetDeadline(asker, Now() + *seconds))
+    {
+        handler->SendErrorMessage("GROUP purpose left {}: refused, no live purpose with a deadline", name);
+        return false;
+    }
+
+    Purpose const* purpose = mgr._book.ByAsker(asker);
+    mgr.Save(*purpose);
+    mgr.Publish();
+    handler->PSendSysMessage("GROUP purpose left {}: {}", name, Describe(*purpose, Now()));
     return true;
 }
 

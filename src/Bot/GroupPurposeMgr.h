@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "CompanyRules.h"
@@ -64,6 +65,8 @@ public:
         // Groups-3 GC13: who goes first and whether the run may start, is held or ends; of a party of bots only
         // whether all are in
         DungeonCompanyRules::Facts run;
+        // A set-out raid's leader stood inside (WPE34, GroupPurposeRules::WayInOf): the others go in behind it
+        bool leaderIn = false;
     };
     struct View
     {
@@ -222,6 +225,8 @@ public:
     // released then. Another group, or one without a purpose, ignores it. Not stored: a restart leaves the purpose to
     // its deadline
     void QueueRunEnd(uint32 group, bool done);
+    // Any thread (PvE development WPE40): the same for a raid whose driver gave up every boss that is left
+    void QueueRunStuck(uint32 group);
 
     // Groups-3 GC9. The player's map thread, every map arrival: a person whose group is a company arrived in an
     // instance, or one of a finder group whose party holds a dungeon (GC12); queue only, the world thread makes the
@@ -245,10 +250,11 @@ public:
     bool HadItsRaise(Player const* member) const;
 
     // playerbots group list | purpose <bot> <kind> <map> <x> <y> <z> [<seconds> [<target>]] | purpose end <bot> |
-    // check <bot> ..
+    // purpose left <bot> <seconds> | check <bot> ..
     static bool HandleListCommand(ChatHandler* handler, char const* args);
     static bool HandlePurposeCommand(ChatHandler* handler, char const* args);
     static bool HandlePurposeEndCommand(ChatHandler* handler, char const* args);
+    static bool HandlePurposeLeftCommand(ChatHandler* handler, char const* args);
     static bool HandleCheckCommand(ChatHandler* handler, char const* args);
 
 private:
@@ -261,6 +267,7 @@ private:
         Disband,
         RunDone,  // dungeons WD5c: the driver's run end
         RunFailed,
+        RunStuck,       // PvE development: the run ended for want of a way on
         PersonArrived,  // groups-3 GC9: a company's person stands in an instance
         NoWay,          // groups-3 GC9: no way leads the member into its dungeon
         DoorRefused,    // dungeons-4 WJ16b: the member's lasting refusal at the door
@@ -310,6 +317,10 @@ private:
     void Emit(GroupPurposeRules::Purpose const& purpose, char const* source, int64 amount) const;
     bool EndPurpose(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step, bool release);
     void EndHeldRuns(uint32 now);
+    // PvE development WPE40: a raid ends when its evening is over or too few members are left (RaidEnds); EndRaid holds
+    // the end until the members are out, as a run end, and has the driver stop and lead them out
+    void EndRaids(uint32 now);
+    void EndRaid(uint32 asker, GroupPurposeRules::EndReason reason);
     bool NoteRunEnd(GroupPurposeRules::Purpose const& purpose, GroupPurposeRules::EndReason reason);
     bool GoOnWithoutLate(GroupPurposeRules::Purpose const& purpose, DungeonCatalog::Entry const& entry);
     void SetOutParties(uint32 now);
@@ -318,6 +329,8 @@ private:
     void NoteEntryRows(GroupPurposeRules::Purpose const& purpose, DungeonCatalog::Entry const& entry, uint32 now);
     static std::vector<Player*> BotMembers(GroupPurposeRules::Purpose const& purpose);
     std::vector<DungeonCompanyRules::Place> MemberPlaces(uint32 group) const;
+    // World thread, between map updates (WPE34): the group's leader stands on the map
+    static bool LeaderInside(uint32 group, uint32 map);
     static bool AnyBotInDungeon(uint32 group);
     // WS3b: an elite request's purpose that holds a living group quests on instead of ending (Book::Return), and a
     // questing group's dungeon at its end (dungeons WD26) once no bot member stands in a dungeon; the request ends with
@@ -396,6 +409,9 @@ private:
     // start (DungeonCompanyRules::EntryMoveOf moves it on); a restart starts it again; dropped at the run's start
     // and by EndPurpose
     std::unordered_map<uint32, uint32> _setOutAt;
+    // PvE development WPE34: the askers of set-out raids whose leader stood inside (ViewEntry::leaderIn); dropped by
+    // EndPurpose, a restart looks again
+    std::unordered_set<uint32> _leaderIn;
     // Dungeons-4 WJ23b: the last refused start of an all-in party, by asker; a restart starts empty, dropped at the
     // run's start and by EndPurpose
     std::unordered_map<uint32, GroupPurposeRules::StartRefusal> _startRefusals;

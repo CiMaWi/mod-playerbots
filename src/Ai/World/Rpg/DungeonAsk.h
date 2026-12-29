@@ -57,6 +57,9 @@ std::string Request(Player* bot, uint32 dungeon, std::string const& reason, Figu
 // World thread: a guild meeting's party. The asker's request for the dungeon, offered in guild chat to `only` (the
 // other members' guid counters) alone, asked at once, reason meeting. Empty when asked, else why not
 std::string AskFor(Player* asker, uint32 dungeon, std::vector<uint32> only);
+// World thread: a guild meeting's raid (PvE development WPE32). As AskFor, but once `only` is used up, friends, the
+// guild and the asker's surroundings are asked too
+std::string AskForRaid(Player* asker, DungeonCatalog::Entry const& raid, std::vector<uint32> only);
 // `playerbots dungeon want <bot> <catalogue id>` (world thread): the bot's request at once, reason console
 bool HandleWantCommand(ChatHandler* handler, char const* args);
 }  // namespace DungeonAsk

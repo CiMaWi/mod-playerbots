@@ -5,6 +5,7 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <list>
 #include <string_view>
 
@@ -40,6 +41,27 @@
 namespace
 {
 constexpr uint32 HEARTHSTONE_SPELL = 8690;
+
+// The trigger of this entrance the bot stands in, 0 for none: the leg's own, else another one with the same arrival. An
+// entrance may have two (PvE development WPE34: Molten Core's window hangs a yard above the floor, out of a walking
+// bot's reach; the one below it, for who falls in, holds the ground before the window)
+uint32 TriggerStoodIn(Player const* bot, uint32 triggerId, AreaTriggerTeleport const* teleport)
+{
+    constexpr float SAME_ARRIVAL_YARDS = 1.0f;
+    constexpr float NEAR_YARDS = 5.0f;  // from the leg's own trigger: farther off, only that one is looked at
+    AreaTrigger const* own = sObjectMgr->GetAreaTrigger(triggerId);
+    if (bot->IsInAreaTriggerRadius(own))
+        return triggerId;
+    if (bot->GetExactDist(own->x, own->y, own->z) > NEAR_YARDS)
+        return 0;
+    for (auto const& [id, other] : sObjectMgr->GetAllAreaTriggerTeleports())
+        if (id != triggerId && other.target_mapId == teleport->target_mapId &&
+            std::hypot(other.target_X - teleport->target_X, other.target_Y - teleport->target_Y,
+                       other.target_Z - teleport->target_Z) <= SAME_ARRIVAL_YARDS &&
+            bot->IsInAreaTriggerRadius(sObjectMgr->GetAreaTrigger(id)))
+            return id;
+    return 0;
+}
 
 // The gate the bot's own class teleport opened, beside it (the core puts it within the spell's 3 yd); the core keeps no
 // list of it for its owner, and another death knight's may stand by
@@ -94,12 +116,13 @@ bool NewRpgTravelAction::UsePortal(HeldTrip& data)
     AreaTriggerTeleport const* to = sObjectMgr->GetAreaTriggerTeleport(triggerId);
     if (!trigger || !to || trigger->map != bot->GetMapId())
         return LegFailed(data, TravelLegs::FailReason::Portal);
-    if (!bot->IsInAreaTriggerRadius(trigger))
+    uint32 const stoodIn = TriggerStoodIn(bot, triggerId, to);
+    if (!stoodIn)
         return MoveFarTo(WorldPosition(trigger->map, trigger->x, trigger->y, trigger->z));
 
     // What a player's client sends on entering the trigger: the core's own handler checks it and teleports
     WorldPacket packet(CMSG_AREATRIGGER);
-    packet << triggerId;
+    packet << stoodIn;
     packet.rpos(0);
     bot->GetSession()->HandleAreaTriggerOpcode(packet);
     // Dungeons-4 WJ16b: a bot still here after a trigger to another map asks the core why, once

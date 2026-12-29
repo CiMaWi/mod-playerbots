@@ -16,6 +16,7 @@
 #include "ItemUsageValue.h"
 #include "LootAction.h"
 #include "ObjectMgr.h"
+#include "ObjectiveTokens.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
@@ -57,6 +58,36 @@ bool PersonCanUse(Player* bot, Group::RollSnapshot const& roll, ItemTemplate con
                                   GroupPurposeMgr::WhoIs(member) == CompanyRules::Who::Person && CanUse(member, proto);
                        });
 }
+
+// The bot's roll on a token as the pieces it buys (PvE development WPE42); `worthCopper`: the needed piece's worth
+RollVote TokenVote(PlayerbotAI* botAI, uint32 token, std::span<ObjectiveTokens::GearPiece const> pieces,
+                   uint32& worthCopper)
+{
+    Player* const bot = botAI->GetBot();
+    std::optional<GearWorth::InputReader> reader;  // set up for the first upgrade only
+    auto const needs = [&](ObjectiveTokens::GearPiece const& piece)
+    {
+        // The cheap questions first: a token may buy every class's pieces
+        ItemTemplate const* const proto = sObjectMgr->GetItemTemplate(piece.item);
+        if (!proto || bot->CanUseItem(proto) != EQUIP_ERR_OK || bot->HasItemCount(piece.item, 1, true))
+            return GearWorth::RollChoice::Pass;
+        ItemUsage const usage = ItemUsageValue::WithoutAnswer(botAI, std::to_string(piece.item));
+        if (usage != ITEM_USAGE_EQUIP && usage != ITEM_USAGE_REPLACE)
+            return GearWorth::RollChoice::Pass;
+        if (!reader)
+            reader.emplace(botAI);
+        std::optional<GearWorth::LiveInput> const input = reader->Read(proto, 0);
+        uint32 const worth = input ? GearWorth::Worth(input->worth) : 0;
+        GearWorth::RollChoice const choice = GearWorth::RollOf({true, worth, true});
+        if (choice == GearWorth::RollChoice::Need)
+            worthCopper = worth;
+        return choice;
+    };
+    return GearWorth::TokenRollOf(pieces, bot->GetItemCount(token, true), needs) == GearWorth::RollChoice::Need &&
+                   !RollUniqueCheck(sObjectMgr->GetItemTemplate(token), bot)
+               ? NEED
+               : GREED;
+}
 }  // namespace
 
 bool LootRollAction::Execute(Event /*event*/)
@@ -95,14 +126,10 @@ bool LootRollAction::Execute(Event /*event*/)
         // The word without the answer: the unit rolled for is not carried
         ItemUsage usage = ItemUsageValue::WithoutAnswer(botAI, itemUsageParam);
 
-        // Armor Tokens are classed as MISC JUNK (Class 15, Subclass 0), luckily no other items I found have class bits and epic quality.
-        if (proto->Class == ITEM_CLASS_MISC && proto->SubClass == ITEM_SUBCLASS_JUNK && proto->Quality == ITEM_QUALITY_EPIC)
-        {
-            if (CanBotUseToken(proto, bot))
-                vote = NEED; // Eligible for "Need"
-            else
-                vote = GREED; // Not eligible, so "Greed"
-        }
+        // A token a vendor takes for gear rolls as the piece it buys
+        std::span<ObjectiveTokens::GearPiece const> const pieces = ObjectiveTokens::PiecesFor(itemId);
+        if (!pieces.empty())
+            vote = TokenVote(botAI, itemId, pieces, worthCopper);
         else if (usage == ITEM_USAGE_DISENCHANT)
             vote = sPlayerbotAIConfig.LootRollDisenchant ? DISENCHANT : GREED;
         else
@@ -161,6 +188,12 @@ bool LootRollAction::Execute(Event /*event*/)
         else if (vote == GREED && !sPlayerbotAIConfig.LootGreedRollLevel)
             vote = PASS;
 
+        // A winner that cannot store the item (no room, a unique one held) leaves it on the corpse for good: pass
+        ItemPosCountVec dest;
+        if ((vote == NEED || vote == GREED) &&
+            bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, 1) != EQUIP_ERR_OK)
+            vote = PASS;
+
         // A refused Need becomes Greed. A refused Disenchant follows LootGreedRollLevel.
         if (!roll.IsVoteAllowed(bot->GetGUID(), vote))
             vote = (vote == NEED || sPlayerbotAIConfig.LootGreedRollLevel) ? GREED : PASS;
@@ -173,7 +206,7 @@ bool LootRollAction::Execute(Event /*event*/)
                 break;
             default:
                 group->CountRollVote(bot->GetGUID(), guid, vote);
-                if (proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR)
+                if (proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR || !pieces.empty())
                     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Gear, "roll", RollWord(vote),
                                        static_cast<float>(worthCopper), {}, itemId);
                 break;
@@ -272,18 +305,6 @@ bool MasterLootRollAction::Execute(Event event)
     group->CountRollVote(bot->GetGUID(), creatureGuid, CalculateRollVote(proto));
 
     return true;
-}
-
-bool CanBotUseToken(ItemTemplate const* proto, Player* bot)
-{
-    // Get the bitmask for the bot's class
-    uint32 botClassMask = (1 << (bot->getClass() - 1));
-
-    // Check if the bot's class is allowed to use the token
-    if (proto->AllowableClass & botClassMask)
-        return true; // Bot's class is eligible to use this token
-
-    return false; // Bot's class cannot use this token
 }
 
 bool RollUniqueCheck(ItemTemplate const* proto, Player* bot)

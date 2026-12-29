@@ -444,6 +444,14 @@ void CheckTeaches()
           "a spell teaching two is known only when both are");
     Check(!knows(SPELL_SEAL, {SPELL_JUDGEMENT_TAUGHT}) && knows(SPELL_SEAL, {SPELL_SEAL}),
           "a spell teaching nothing is known only by itself");
+
+    auto const nextRank = [](std::uint32_t id) -> std::uint32_t { return id >= 1 && id < 3 ? id + 1 : 0; };
+    auto const hasThird = [](std::uint32_t id) { return id == 3; };
+    Check(HasSpellOrHigherRank(1, hasThird, nextRank) && HasSpellOrHigherRank(3, hasThird, nextRank) &&
+              !HasSpellOrHigherRank(4, hasThird, nextRank) && !HasSpellOrHigherRank(0, hasThird, nextRank) &&
+              !HasSpellOrHigherRank(
+                  2, [](std::uint32_t id) { return id == 1; }, nextRank),
+          "a spell is had by itself or a higher rank, never a lower one");
 }
 
 // The snapshot's cheap paths equal the direct ones (lab7-20261110-162602: one IsSpellFitByClassAndRace per list spell

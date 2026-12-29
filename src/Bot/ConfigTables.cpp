@@ -25,6 +25,8 @@
 #include "Config.h"
 #include "ConfigTable.h"
 #include "DungeonRunConfig.h"
+#include "EncounterBook.h"
+#include "EncounterBookConfig.h"
 #include "FleeConfig.h"
 #include "FriendsConfig.h"
 #include "GuildsConfig.h"
@@ -472,6 +474,7 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(QuestGroupFamily, QuestGroupConfigStorage()),
         MakeEntry(CompanyFamily, CompanyConfigStorage()),
         MakeEntry(DungeonRunFamily, DungeonRunConfigStorage()),
+        MakeEntry(EncounterBookFamily, EncounterBookConfigStorage()),
         MakeEntry(GuildsFamily, GuildsConfigStorage()),
         MakeEntry(MatchLogFamily, sPlayerbotAIConfig.MatchLog),
         MakeEntry(PvpTestFamily, sPlayerbotAIConfig.PvpTest),
@@ -579,6 +582,7 @@ public:
                 sConfigMgr->GetOption<bool>("Playerbots.DisableDeathKnightLogin", false);
             WorldLog::LoadConfig(true);
             Population::LoadConfig(true);
+            EncounterBook::Instance().LoadConfig();
         }
     }
 };

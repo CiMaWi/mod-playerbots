@@ -318,46 +318,64 @@ bool McGolemaggAssistTankAttackCoreRagerAction::Execute(Event event)
     return false;
 }
 
-Unit* McCoreHoundMarkAction::GetTarget()
-{
-    Unit* highestHealthHound = nullptr;
-    for (auto const& [guid, ref] : bot->GetThreatMgr().GetThreatenedByMeList())
-    {
-        Unit* unit = ref->GetOwner();
-        if (unit && unit->IsAlive() && unit->GetEntry() == NPC_CORE_HOUND)
-        {
-            if (!highestHealthHound || unit->GetHealth() > highestHealthHound->GetHealth())
-                highestHealthHound = unit;
-        }
-    }
-
-    if (!highestHealthHound)
-        return nullptr;
-
-    Group* group = bot->GetGroup();
-    ObjectGuid currentSkullGuid = group ? group->GetTargetIcon(RtiTargetValue::skullIndex) : ObjectGuid::Empty;
-    if (!currentSkullGuid.IsEmpty() && currentSkullGuid != highestHealthHound->GetGUID())
-    {
-        // Only switch skull if the new target has meaningfully more health (10% buffer) to prevent rapid re-marking
-        if (Unit* currentSkullUnit = botAI->GetUnit(currentSkullGuid))
-            if (currentSkullUnit->IsAlive() && highestHealthHound->GetHealth() <= currentSkullUnit->GetHealth() * 1.10f)
-                return nullptr;
-    }
-
-    if (currentSkullGuid.IsEmpty() || currentSkullGuid != highestHealthHound->GetGUID())
-        return highestHealthHound;
-
-    return nullptr;
-}
-
+// The whole group's fight, not the tank's own threat list: another member may have woken a second pack
 bool McCoreHoundMarkAction::Execute(Event /*event*/)
 {
-    Unit* target = GetTarget();
-    if (!target)
+    Group* group = bot->GetGroup();
+    if (!group)
         return false;
 
-    bot->GetGroup()->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), target->GetGUID());
+    std::vector<McHoundRules::Hound> hounds;
+    for (ObjectGuid const guid : AI_VALUE(GuidVector, "attackers"))
+    {
+        Unit* unit = botAI->GetUnit(guid);
+        if (unit && unit->IsAlive() && unit->GetEntry() == NPC_CORE_HOUND)
+            hounds.push_back(HoundOf(unit));
+    }
+
+    LogPhase(hounds);
+
+    ObjectGuid const skull = group->GetTargetIcon(RtiTargetValue::skullIndex);
+    ObjectGuid const mark(McHoundRules::Mark(hounds, skull.GetRawValue()));
+    if (mark.IsEmpty() || mark == skull)
+        return false;
+
+    group->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), mark);
     return true;
+}
+
+// One line when the first of a fight goes down, when one rises again and when all are down: nothing else records a
+// hound's health
+void McCoreHoundMarkAction::LogPhase(std::vector<McHoundRules::Hound> const& hounds)
+{
+    std::vector<std::uint64_t> nowDowned;
+    bool rose = false;
+    std::string health;
+    for (McHoundRules::Hound const& hound : hounds)
+    {
+        if (hound.down)
+            nowDowned.push_back(hound.guid);
+        else
+            rose = rose || std::find(downed.begin(), downed.end(), hound.guid) != downed.end();
+        health += Acore::StringFormat(" {:.0f}{}", hound.healthPct, hound.down ? "d" : "");
+    }
+
+    bool const first = downed.empty() && !nowDowned.empty();
+    bool const last = nowDowned.size() == hounds.size() && nowDowned.size() > downed.size();
+    if (first || last || rose)
+    {
+        std::uint32_t const nowMs = getMSTime();
+        if (first)
+            firstDownMs = nowMs;
+        char const* phase = rose ? "one rose" : "first down";
+        if (last)
+            phase = "all down";
+        LOG_INFO("playerbots", "[MC] {}: core hounds, {}: {} up, {} down, health{}, {} ms after the first down",
+                 bot->GetName(), phase, hounds.size() - nowDowned.size(), nowDowned.size(), health,
+                 getMSTimeDiff(firstDownMs, nowMs));
+    }
+
+    downed = std::move(nowDowned);
 }
 
 bool McMajordomoStopAttackAction::Execute(Event /*event*/)

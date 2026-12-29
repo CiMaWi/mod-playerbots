@@ -5,6 +5,7 @@
  */
 
 #include "Strategy.h"
+#include "EncounterGate.h"
 #include "Playerbots.h"
 
 class ActionNodeFactoryInternal : public NamedObjectFactory<ActionNode>
@@ -121,3 +122,10 @@ Strategy::Strategy(PlayerbotAI* botAI) : PlayerbotAIAware(botAI)
 }
 
 ActionNode* Strategy::GetAction(std::string const& name) { return actionNodeFactories.GetContextObject(name, botAI); }
+
+void Strategy::Exclude(GuidSet& exclusions, std::string_view exclusion, ObjectGuid guid) const
+{
+    EncounterGate::Gate const gate{GetEncounterTable(), false, botAI->GetEncounterKnowledge()};
+    if (gate.Installs(EncounterGate::Kind::Exclusion, exclusion))
+        exclusions.insert(guid);
+}

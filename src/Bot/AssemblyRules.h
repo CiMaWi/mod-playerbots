@@ -131,6 +131,8 @@ struct Tuning
     // Groups-2 GR19b: a request whose last step is over waits so long after its latest offer to a person for that
     // person's yes (take_seat) before it fails; a person reads and answers slower than a planner
     uint32_t personSeconds = 60;
+    // PvE development WPE31: a gathering raid waits so long for the members that are not there (RaidWaves.h)
+    uint32_t raidGatherSeconds = 1800;
 };
 
 struct Slot
@@ -186,6 +188,38 @@ struct Offered
     bool heals = false;
 };
 
+// PvE development WPE31: a raid's seats by role, from its catalogue row (RaidSeatsOf, RaidWaves.h)
+struct RaidSeats
+{
+    uint8_t size = 0;
+    uint8_t least = 0;  // the least number it goes with
+    uint8_t tanksMin = 0;
+    uint8_t tanksMax = 0;
+    uint8_t healersMin = 0;
+    uint8_t healersMax = 0;
+    uint8_t minLevel = 1;
+    uint8_t maxLevel = 1;
+};
+
+struct RaidMember
+{
+    uint32_t guid = 0;
+    Role role = Role::Damage;
+};
+
+// A raid request's own state beside its current wave (Request::slots). Not saved: after a restart the manager gives
+// the seats and the members again (from the catalogue and the group), the rest starts anew
+struct RaidState
+{
+    RaidSeats seats;
+    std::vector<RaidMember> aboard;  // the asker and the members of the earlier waves; while Gathering every member
+    uint8_t dry = 0;                 // the roles (RoleBit) a whole search left open: not asked for again
+    bool waveOver = false;           // the wave is full or its last step is over: NextWave decides
+    bool replaced = false;           // the one search for replacements is spent
+    uint32_t gathered = 0;           // the members it began to gather with
+    uint32_t gatherEnds = 0;         // when who is not there is left out; 0: not set
+};
+
 struct Request
 {
     uint32_t asker = 0;
@@ -221,10 +255,16 @@ struct Request
     // WS17d: who is in the party before the slots (the asker and its group), for the fit; not saved, so empty after a
     // restart (then the seated members only)
     std::vector<Planner::QuestGroupRules::Seat> party;
+    RaidState raid;  // Kind::Raid only
     // The only bots and persons that may be offered (a guild meeting's party); empty: everyone the step reaches. Not
-    // saved, so a request resumed after a restart offers as one without a list
+    // saved, so a request resumed after a restart offers as one without a list. A raid's holds for its first
+    // waves (WPE32, RaidWaves.h), which ask no farther than the guild step
     std::vector<uint32_t> only;
 };
+
+// A kind whose request asks for its seats wave after wave into one group (WPE31): a wave that is over does not end or
+// gather it, and it gathers by RaidWaves.h
+inline bool InWaves(Kind kind) { return kind == Kind::Raid; }
 
 inline std::string_view RoleWord(Role role)
 {
@@ -307,8 +347,10 @@ inline size_t OpenSlots(Request const& request)
 
 inline bool IsMember(Request const& request, uint32_t guid)
 {
-    return guid && std::any_of(request.slots.begin(), request.slots.end(),
-                               [guid](Slot const& slot) { return slot.member == guid; });
+    return guid && (std::any_of(request.slots.begin(), request.slots.end(),
+                                [guid](Slot const& slot) { return slot.member == guid; }) ||
+                    std::any_of(request.raid.aboard.begin(), request.raid.aboard.end(),
+                                [guid](RaidMember const& member) { return member.guid == guid; }));
 }
 
 inline bool Live(Request const& request)
@@ -360,14 +402,17 @@ inline std::string Validate(Request const& request, uint32_t now)
         return "at least one step of friends, guild, earshot, zone, city, who";
     if (request.deadline <= now)
         return "the deadline must lie after now";
+    if (InWaves(request.kind) && !request.raid.seats.size)
+        return "a raid needs its catalogue row's seats";
 
     return "";
 }
 
-// Dungeons-2 WE5: a party that never got in failed too
+// Dungeons-2 WE5: a party that never got in failed too; WPE31: a raid that lost too many while it gathered
 inline bool CountsAsFailed(EndReason reason)
 {
-    return reason == EndReason::Failed || reason == EndReason::Deadline || reason == EndReason::NeverIn;
+    return reason == EndReason::Failed || reason == EndReason::Deadline || reason == EndReason::NeverIn ||
+           reason == EndReason::LostMember;
 }
 
 // Dungeons-4 WJ2: whether a dungeon's party ended without ever starting its run, at the step its purpose had reached
@@ -446,6 +491,7 @@ inline void StartStep(Request& request, Step step, uint32_t now, Tuning const& t
     request.stepEnds = std::min(now + tuning.stepSeconds[static_cast<uint8_t>(step)], request.deadline);
     request.offersMade = false;
     request.held = false;
+    request.raid.waveOver = false;
     request.offered.clear();
     request.cities.reset();
 }
@@ -1020,7 +1066,8 @@ inline bool AllThere(Request const& request)
 
 inline void ReadyIfAllThere(Request& request)
 {
-    if (request.state != State::Gathering || !AllThere(request))
+    // A raid's slots are its last wave only: GatherRaid judges it
+    if (request.state != State::Gathering || InWaves(request.kind) || !AllThere(request))
         return;
 
     Move(request, State::Ready);
@@ -1114,6 +1161,16 @@ inline Change Advance(Request& request, uint32_t now, Tuning const& tuning)
     request.offered.clear();
     request.offersMade = false;
 
+    // WPE31: a raid's wave is over when it is full or its last step is; NextWave decides how it goes on. WPE32: a
+    // listed wave asks only friends and guild, where its list is
+    Step const next = NextStep(request.steps, request.step);
+    if (InWaves(request.kind) &&
+        (!OpenSlots(request) || next == Step::None || (!request.only.empty() && next > Step::Guild)))
+    {
+        request.raid.waveOver = true;
+        return change;
+    }
+
     if (!OpenSlots(request))
     {
         Move(request, State::Gathering);
@@ -1121,7 +1178,6 @@ inline Change Advance(Request& request, uint32_t now, Tuning const& tuning)
         return change;
     }
 
-    Step const next = NextStep(request.steps, request.step);
     if (next == Step::None)
     {
         // Groups-2 GR19b: a person's offer is open: the last step waits for its yes (TakeSeat) until personUntil

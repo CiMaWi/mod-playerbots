@@ -99,6 +99,7 @@ public:
     bool HasStrategyType(StrategyType type) { return strategyTypeMask.load(std::memory_order_relaxed) & type; }
     // The strategies that keep enemies out of the target picks, as of the last Init
     std::vector<Strategy*> const& GetTargetExcluders() const { return targetExcluders; }
+    std::vector<TriggerNode*> const& GetTriggers() const { return triggers; }
     std::vector<Multiplier*> const& GetMultipliers() const { return multipliers; }
     // Counts Init calls: a change means the strategies' InitTriggers ran again
     uint32 GetBuildCount() const { return buildCount; }

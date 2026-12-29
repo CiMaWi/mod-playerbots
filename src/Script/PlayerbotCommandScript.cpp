@@ -261,6 +261,7 @@ public:
         // change the world
         static ChatCommandTable playerbotsGroupPurposeCommandTable = {
             {"end", GroupPurposeMgr::HandlePurposeEndCommand, SEC_GAMEMASTER, Console::Yes},
+            {"left", GroupPurposeMgr::HandlePurposeLeftCommand, SEC_GAMEMASTER, Console::Yes},
             {"", GroupPurposeMgr::HandlePurposeCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
@@ -558,6 +559,7 @@ void AddPlayerbotsCommandscripts()
     AddPlayerbotsAccountCommandscript();
     AddPlayerbotsAwCommandscript();
     AddPlayerbotsBridgeCommandscript();
+    AddPlayerbotsEncounterCommandscript();
     AddPlayerbotsFightCommandscript();
     AddPlayerbotsGuildCommandscript();
     AddPlayerbotsLabCommandscript();

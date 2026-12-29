@@ -686,12 +686,19 @@ void LearnSpellMount(UpkeepIndex const& index)
           "without journeyman riding no Dreadsteed");
 }
 
-// The snapshot's bits as FillUpkeep takes them, for a bot that has these spells and no other
+// The snapshot's bits as FillUpkeep takes them, for a bot that has these spells and no other; `ranks` is one chain of
+// spell ranks, lowest first (the server's GetNextSpellInChain)
 Snapshot Pupil(UpkeepIndex const& index, std::uint8_t cls, std::uint8_t race, std::uint8_t level,
-               std::vector<std::uint32_t> const& has)
+               std::vector<std::uint32_t> const& has, std::vector<std::uint32_t> const& ranks = {})
 {
     TrainerList const& list = *index.ClassList(cls);
-    auto const hasSpell = [&has](std::uint32_t id) { return std::find(has.begin(), has.end(), id) != has.end(); };
+    auto const nextRank = [&ranks](std::uint32_t id) -> std::uint32_t
+    {
+        auto const at = std::find(ranks.begin(), ranks.end(), id);
+        return at == ranks.end() || at + 1 == ranks.end() ? 0 : at[1];
+    };
+    auto const owns = [&has](std::uint32_t id) { return std::find(has.begin(), has.end(), id) != has.end(); };
+    auto const hasSpell = [&](std::uint32_t id) { return HasSpellOrHigherRank(id, owns, nextRank); };
     Snapshot bot = Bot(index, cls, level, 100 * GOLD, 0, {SPELL_APPRENTICE});
     bot.race = race;
     bot.offListMetClassSpells = OffListMet(list, index.RidingList(race), hasSpell);
@@ -807,6 +814,52 @@ void TrainerRefusals()
                              Rates(20)),
                 NeedOrder::Training),
           "a human paladin with its class mount has no lesson left");
+}
+
+// A talent ability (rank 1 off the list) whose later ranks a trainer sells: a random bot is given the top rank only,
+// and the trainer counts every rank below it as known (WPE44 review: the ranks between stayed needed for good)
+void TalentRanks()
+{
+    std::cout << "Scenario: ranks below one the bot has\n";
+    constexpr std::uint32_t FIRST = 81001;
+    constexpr std::uint32_t SECOND = 81002;
+    constexpr std::uint32_t THIRD = 81003;
+    constexpr std::uint32_t FOURTH = 81004;
+    std::vector<std::uint32_t> const chain{FIRST, SECOND, THIRD, FOURTH};
+    UpkeepGather input;
+    TrainerSpell second = Spell(SECOND, 100, 20);
+    second.reqAbility[0] = FIRST;
+    TrainerSpell third = Spell(THIRD, 200, 30);
+    third.reqAbility[0] = SECOND;
+    TrainerSpell fourth = Spell(FOURTH, 300, 40);
+    fourth.reqAbility[0] = THIRD;
+    input.trainers.push_back({TRAINER_MAGE, TrainerKind::Class, CLASS_MAGE, {second, third, fourth}});
+    input.trainers.push_back({TRAINER_RIDING, TrainerKind::Mount, 0, {RidingSpell(SPELL_APPRENTICE, 4 * GOLD, 20, 0)}});
+    input.trainerEntries = {{TRAINER_MAGE, TRAINER_MAGE}, {TRAINER_RIDING, TRAINER_RIDING}};
+    for (TrainerSpell const& spell : input.trainers.front().spells)
+    {
+        SpellFit fit{TrainerKind::Class, CLASS_MAGE, spell.spellId, {}};
+        for (std::uint32_t& races : fit.races)
+            races = ALL_RACES;
+        input.fits.push_back(fit);
+    }
+    UpkeepIndex index = UpkeepIndex::Build(std::move(input));
+    index.version = 7;
+
+    auto const units = [&index](Snapshot const& bot) -> std::uint32_t
+    {
+        NeedList const needs = ComputeNeeds(bot, index, Rates(40));
+        Need const* need = Find(needs, NeedOrder::Training);
+        return need ? need->units : 0;
+    };
+    Snapshot const exact = Pupil(index, CLASS_MAGE, RACE_HUMAN, 40, {FIRST, FOURTH});
+    Check(units(exact) == 2, "without the chain the two ranks between count: " + std::to_string(units(exact)));
+    Snapshot const top = Pupil(index, CLASS_MAGE, RACE_HUMAN, 40, {FIRST, FOURTH}, chain);
+    Check(units(top) == 0 && Lessons(index, top).empty(),
+          "with the top rank no lower one is needed: " + Lessons(index, top));
+    Snapshot const middle = Pupil(index, CLASS_MAGE, RACE_HUMAN, 40, {FIRST, SECOND}, chain);
+    Check(units(middle) == 2 && Lessons(index, middle) == "81003 81004 ",
+          "ranks above the bot's own are still bought: " + Lessons(index, middle));
 }
 
 void WantNoFlip(UpkeepIndex const& index)
@@ -3655,6 +3708,7 @@ int main(int argc, char** argv)
     ClassMounts(index);
     LearnSpellMount(index);
     TrainerRefusals();
+    TalentRanks();
     WantNoFlip(index);
     RidingFunded(index);
     RidingReasons(index);

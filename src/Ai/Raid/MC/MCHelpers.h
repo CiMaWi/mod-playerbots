@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_MCHELPERS_H
 #define PLAYERBOTS_MCHELPERS_H
 
+#include "MCHoundRules.h"
 #include "Unit.h"
 
 namespace MoltenCoreHelpers
@@ -37,6 +38,9 @@ enum MoltenCoreSpells
     // Majordomo Executus
     SPELL_MAGIC_REFLECTION = 20619,
     SPELL_DAMAGE_SHIELD = 21075,
+
+    // Core Hound (trash)
+    SPELL_PLAY_DEAD = 19822,
 };
 
 constexpr uint32 MAGMA_SPLASH_BACK_OFF_STACKS = 20;
@@ -44,6 +48,11 @@ constexpr float MAGMA_SPLASH_BACK_OFF_DISTANCE = 12.0f;
 
 // Shazzrah's Arcane Explosion radius
 constexpr float ARCANE_EXPLOSION_DISTANCE = 26.0f;
+
+inline McHoundRules::Hound HoundOf(Unit const* unit)
+{
+    return {unit->GetGUID().GetRawValue(), unit->GetHealthPct(), unit->HasAura(SPELL_PLAY_DEAD)};
+}
 
 inline bool IsMajordomoAdd(Unit const* unit)
 {

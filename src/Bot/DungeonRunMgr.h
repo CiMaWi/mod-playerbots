@@ -20,7 +20,7 @@
 class ChatHandler;
 
 // A dungeon run across a server stop (dungeons WD9c, plan section 3.8.3): the world thread's coordinator of
-// DungeonRunRules::Book. It tracks every run a dungeon purpose's driver started (keyed by the purpose's asker), holds
+// DungeonRunRules::Book. It tracks every run a dungeon's or raid's driver started (keyed by the purpose's asker), holds
 // them at the console's `prepare`, saves one row per run in playerbots_dungeon_run in one synchronous transaction
 // when the preparation ends, and at the next start reads the rows before any bot logs in (Load), logs the members in
 // at its first pass and gives each run its verdict: resumed, or `end abandoned <reason>` with its purpose ended
@@ -48,7 +48,9 @@ public:
         // The run goes on from its record's progress; false: refused, the run ends `refused`
         bool (*resume)(uint32 asker, DungeonRunRules::Record const& record) = nullptr;
         void (*release)(uint32 asker) = nullptr;  // the members inside walk out
-        uint8 version = 0;                        // the progress format the export writes and the resume reads
+        // PvE development WPE40: the run, if one is going, ends abandoned with the cause; then as release
+        void (*stop)(uint32 asker, char const* cause) = nullptr;
+        uint8 version = 0;  // the progress format the export writes and the resume reads
     };
 
     static DungeonRunMgr& Instance()
@@ -74,12 +76,15 @@ public:
     void NotePerson(uint32 asker, bool withPerson);
     // World thread (GroupPurposeMgr's run end): the run ended and its purpose holds `end` until the members are out
     void NoteRunEnded(uint32 asker, GroupPurposeRules::EndReason end);
+    // World thread (GroupPurposeMgr::EndRaid, PvE development WPE40): the purpose's own end stops its run, whose
+    // members walk out; the end is held as after NoteRunEnded
+    void StopRun(uint32 asker, GroupPurposeRules::EndReason end);
     // World thread (GroupPurposeMgr, groups-3 GC18): the members inside walk out by the driver
     void WalkOut(uint32 asker);
     // World thread (GroupPurposeMgr, dungeons-4 WJ23b): the asker's `start_refused <word>` row, value = seconds waited
     void NoteStartRefused(uint32 asker, std::string_view word, uint32 waited) const;
-    // World thread (GroupPurposeMgr's deadlines, dungeons-4 WJ25): the saved runs are not read yet, or the asker's is
-    // being restored
+    // World thread (GroupPurposeMgr's deadlines and EndRaids, dungeons-4 WJ25): the saved runs are not read yet, or the
+    // asker's is being restored
     bool AwaitsRestore(uint32 asker) const;
     // World thread (GroupPurposeMgr::EndPurpose, every end, ForgetBot too): the run goes, and its row
     void NotePurposeEnded(uint32 asker);

@@ -21,8 +21,12 @@
 #include "BotTraitMgr.h"
 #include "BreathRules.h"
 #include "CraftedUses.h"
+#include "GameTime.h"
 #include "GlyphReader.h"
+#include "GroupPurposeMgr.h"
+#include "GuildBook.h"
 #include "GuildOrderBoard.h"
+#include "GuildRules.h"
 #include "Item.h"
 #include "ItemBotFacts.h"
 #include "ItemMarketRules.h"
@@ -367,6 +371,7 @@ DemandInput InputOf(PlayerbotAI* botAI, Player* bot, Role role, DemandList const
     input.earnCopperPerMinute = static_cast<std::uint32_t>(std::clamp(rates.EarnCopperPerMinute, 0.0f, 4294967295.0f));
     input.deathCopper = DeathCopper(input.earnCopperPerMinute, 0);
     input.persistent = botAI->KeepsPossessions();
+    input.raidSet = RaidSet(bot);
     input.control = InControl(botAI, bot);
     // The warlock's and the shaman's spell, the druid's water form, the undead passive (WM.12); HasSpell is O(1)
     input.breathes =
@@ -403,6 +408,17 @@ std::uint32_t HeldCount(std::vector<DemandHeld> const& held, std::uint32_t entry
     return 0;
 }
 }  // namespace
+
+bool RaidSet(Player const* bot)
+{
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+    if (purpose && purpose->kind == GroupPurposeRules::Kind::Raid)
+        return true;
+
+    std::optional<Guilds::GuildMeeting> const meeting =
+        Guilds::MeetingOf(bot, static_cast<uint32>(GameTime::GetGameTime().count()));
+    return meeting && meeting->kind == GuildRules::MeetingKind::Raid;
+}
 
 bool DemandAnswers(PlayerbotAI* botAI)
 {

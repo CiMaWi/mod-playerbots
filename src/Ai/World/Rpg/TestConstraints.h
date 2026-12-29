@@ -10,6 +10,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -213,8 +214,16 @@ constexpr Set STRAIGHT = Bit(68);
 // the bot could do (outdoor-pvp-objectives WOP16; bit 69)
 constexpr Set OBJECTIVES = Bit(69);
 // at assembly's join the bot counts as between two maps, as the asker or as a taker, until it is taken off (dungeons-4
-// WJ3: that moment lasts one update, too short for a case to hit; bit 72: 69 to 71 are another branch's)
+// WJ3: that moment lasts one update, too short for a case to hit; bit 72)
 constexpr Set JOINWAIT = Bit(72);
+// pve-development WPE22: what the bot knows of the encounters at its next entry into an instance, in place of
+// Playerbots.EncounterKnowledge and the book: every one, or none (none wins), so both sides of a comparison share one
+// server start (bits 73 and 74)
+constexpr Set KNOWSALL = Bit(73);
+constexpr Set KNOWSNONE = Bit(74);
+// pve-development WPE34: inside an instance the bot has the simulated flask and food effects (the strategy
+// `worldbuff`); without it none has them, a bot uses what it owns (bit 75)
+constexpr Set SIMBUFFS = Bit(75);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -378,6 +387,15 @@ constexpr Row ROWS[] = {
      "apply"},
     {"joinwait", Kind::Other, JOINWAIT,
      "assembly's join (AssemblyMgr LeadFactsOf, TakerFactsOf): the bot counts as between two maps; nothing to apply"},
+    {"knowsall", Kind::Other, KNOWSALL,
+     "map entry (PlayerbotAI::TakeEncounterKnowledge): the bot knows every encounter from its next entry on; nothing "
+     "to apply"},
+    {"knowsnone", Kind::Other, KNOWSNONE,
+     "map entry (PlayerbotAI::TakeEncounterKnowledge): the bot knows no encounter from its next entry on; nothing to "
+     "apply"},
+    {"simbuffs", Kind::Other, SIMBUFFS,
+     "instance entry (mod-dungeon-clear ApplyEntryDefaults): simulated flask and food effects from its next entry on; "
+     "nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -622,6 +640,18 @@ inline bool DrawHeld(Set set) { return (set & NODRAW) != 0; }
 inline bool ZoneDrawHeld(Set set) { return (set & NOZONEDRAW) != 0; }
 // nofar, read where the planner's situation is built (Goals::Situation::noFar; nothing to apply or undo)
 inline bool FarHeld(Set set) { return (set & NOFAR) != 0; }
+// knowsall and knowsnone, read where the bot copies what it knows of the encounters (nothing to apply or undo); none:
+// the setting and the book decide
+inline std::optional<bool> KnowsEncounters(Set set)
+{
+    if (set & KNOWSNONE)
+        return false;
+    if (set & KNOWSALL)
+        return true;
+    return std::nullopt;
+}
+// simbuffs, read by mod-dungeon-clear where a bot enters an instance (nothing to apply or undo)
+inline bool BuffsSimulated(Set set) { return (set & SIMBUFFS) != 0; }
 // quickorder, read where an order starts (NewRpgQuest.cpp StartOrder sets QuestOrderRun::quick; nothing to apply or
 // undo): a test's field order ends by its stay, paid wait or look time in a quarter of their length
 inline bool OrdersQuickened(Set set) { return (set & QUICKORDER) != 0; }

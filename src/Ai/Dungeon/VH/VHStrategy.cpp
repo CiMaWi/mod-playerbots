@@ -25,7 +25,7 @@ void WotlkDungeonVHStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
     // Cyanigosa
     triggers.push_back(new TriggerNode("cyanigosa positioning",
-        { NextAction("rear flank", ACTION_MOVE + 5) }));
+        { NextAction("rear flank", ACTION_MOVE + 8) }));
 }
 
 void WotlkDungeonVHStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)

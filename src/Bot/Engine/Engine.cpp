@@ -27,10 +27,12 @@
 #include "CombatStepRows.h"
 #include "CombatTally.h"
 #include "CombatTrace.h"
+#include "EncounterGate.h"
 #include "Event.h"
 #include "EventLog.h"
 #include "GenericSpellActions.h"
 #include "GenericTriggers.h"
+#include "InstanceStrategies.h"
 #include "Map.h"
 #include "MoveSpline.h"
 #include "MovementActions.h"
@@ -233,11 +235,22 @@ void Engine::Init()
     {
         Strategy* strategy = i->second;
         typeMask |= strategy->GetType();
-        if (strategy->HasTargetExclusions())
-            targetExcluders.push_back(strategy);
         strategy->builtFor = state;
+        std::size_t const firstMultiplier = multipliers.size();
+        std::size_t const firstTrigger = triggers.size();
         strategy->InitMultipliers(multipliers);
         strategy->InitTriggers(triggers);
+        bool excludes = strategy->HasTargetExclusions();
+        if (std::optional<uint32> const map = InstanceStrategies::MapOf(i->first))
+        {
+            botAI->TakeEncounterKnowledge();
+            EncounterGate::Gate const gate = botAI->EncounterGateOf(*strategy, *map);
+            EncounterGate::DropHeld(multipliers, firstMultiplier, EncounterGate::Kind::Multiplier, gate);
+            EncounterGate::DropHeld(triggers, firstTrigger, EncounterGate::Kind::Trigger, gate);
+            excludes = excludes && gate.InstallsAny(EncounterGate::Kind::Exclusion);
+        }
+        if (excludes)
+            targetExcluders.push_back(strategy);
         for (auto& iter : strategy->actionNodeFactories.creators)
         {
             actionNodeFactories.creators[iter.first] = iter.second;

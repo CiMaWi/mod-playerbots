@@ -89,7 +89,7 @@ void Moves()
 
 void WordChecks()
 {
-    Check(KindWord(Kind::Meet) == "meet" && ParseKind("meet") == Kind::Meet && !ParseKind("raid"), "kind words");
+    Check(KindWord(Kind::Meet) == "meet" && ParseKind("meet") == Kind::Meet && !ParseKind("raids"), "kind words");
     Check(KindWord(Kind::Questing) == "questing" && ParseKind("questing") == Kind::Questing && ValidKind(1),
           "the questing word, the kind's number appended");
     // Dungeons WD5c: 2 is the dungeon; WS3b: 3 is the elite request
@@ -97,7 +97,7 @@ void WordChecks()
               ParseKind("dungeon") == Kind::Dungeon && ValidKind(2),
           "the dungeon kind is 2");
     Check(static_cast<uint8_t>(Kind::EliteQuest) == 3 && KindWord(Kind::EliteQuest) == "elite" &&
-              ParseKind("elite") == Kind::EliteQuest && ValidKind(3) && !ValidKind(6),
+              ParseKind("elite") == Kind::EliteQuest && ValidKind(3) && !ValidKind(7),
           "the elite kind is 3");
     Check(!ParseKind("") && ValidKind(0), "the empty word names no kind");
     Check(ParseState("gathering") == State::Gathering && !ParseState("none"), "state words");
@@ -107,6 +107,9 @@ void WordChecks()
     Check(EndWord(EndReason::NeverIn) == "never_in" && EndCode(EndReason::NeverIn, SET_OUT_STEP) == 10 &&
               ParseWord<EndReason>(END_WORDS, "never_in") == EndReason::NeverIn,
           "WE5: never_in is code 10, no step above it");
+    Check(EndCode(EndReason::Stuck, 0) == 11 && EndWord(EndReason::Stuck) == "stuck" &&
+              EndCode(EndReason::TooFew, 0) == 12 && EndWord(EndReason::TooFew) == "too_few",
+          "WPE40: a raid's ends stuck and too_few are codes 11 and 12");
     Check(EndWord(EndReason::NoPlan) == "no_plan" && END_WORDS[HANDED_OVER_SLOT].empty(),
           "WS20f2: no_plan is code 7, the hand-over's 6 no purpose end");
     Check(EndCode(EndReason::Deadline, 9) == 3 && EndCode(EndReason::Failed, 2) == 2 + 512, "end codes");
@@ -368,12 +371,12 @@ void GoInRules()
     Check(!stays.row && stays.next == EntrySeen::Outside, "a member outside is noted outside");
 
     // Dungeons WD6c: a finder row's member on its way in takes no trip; one inside, or not set out, has no way in
-    Check(WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, outside, false) == WayIn::Walk &&
-              WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, outside, true) == WayIn::Finder,
+    Check(WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, outside, false, false, false) == WayIn::Walk &&
+              WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, outside, true, false, false) == WayIn::Finder,
           "a set-out member outside walks in, or waits for the finder where its row says finder");
-    Check(WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, dungeon, true) == WayIn::None &&
-              WayInOf(Kind::Dungeon, State::Ready, 0, dungeon, outside, true) == WayIn::None &&
-              WayInOf(Kind::Dungeon, State::Ready, ALL_IN_STEP, dungeon, outside, true) == WayIn::None,
+    Check(WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, dungeon, true, false, false) == WayIn::None &&
+              WayInOf(Kind::Dungeon, State::Ready, 0, dungeon, outside, true, false, false) == WayIn::None &&
+              WayInOf(Kind::Dungeon, State::Ready, ALL_IN_STEP, dungeon, outside, true, false, false) == WayIn::None,
           "inside, still waiting or all in: no way in by either");
 
     // Dungeons-2 WE3: a member on the run's map holds no trip from its entry on; anywhere else the rule says nothing
@@ -1020,7 +1023,8 @@ void DoorRules()
 // the bound
 void RunEndRules()
 {
-    Check(TakesRunEnd(Kind::Dungeon) && !TakesRunEnd(Kind::Meet), "only a dungeon purpose takes a run end");
+    Check(TakesRunEnd(Kind::Dungeon) && TakesRunEnd(Kind::Raid) && !TakesRunEnd(Kind::Meet),
+          "a dungeon and a raid take a run end, a meeting none");
     Check(RunEndReason(true) == EndReason::Done && RunEndReason(false) == EndReason::Failed,
           "all cleared is done, any other run end failed");
     Check(EndCode(RunEndReason(false), 0) == static_cast<int64_t>(EndReason::Failed), "a failed run ends at step 0");
@@ -1063,6 +1067,67 @@ void ObjectiveRules()
     lone.target = 3518;
     Check(lone.state == State::Assembling && book.Set(lone, now) == Book::Result::Ok, "a lone bot asks");
     Check(!book.Return(1), "it returns to no other kind at its end");
+}
+
+// PvE development WPE31: a raid assembles with a deadline and goes on as itself, for WPE.18's three hours
+void RaidRules()
+{
+    Kind const kind = Kind::Raid;
+    Check(static_cast<uint8_t>(kind) == 6 && KindWord(kind) == "raid" && ParseKind("raid") == kind && ValidKind(6),
+          "the raid's stored number and word");
+    Check(Assembles(kind) && HasDeadline(kind) && !EndsAtReady(kind) && !MembersPlayFree(kind) &&
+              AfterReady(kind) == kind && !QuestingParty(kind) && !ReopensAs(Kind::Questing, kind) &&
+              DisbandReason(kind) == EndReason::Cancelled,
+          "a raid assembles with a deadline, goes on as itself and holds its members");
+    Check(RunSeconds(kind, 7200) == RAID_RUN_SECONDS && RAID_RUN_SECONDS == 3 * 3600, "a raid's running time");
+    // WPE34: it goes in as a dungeon's party does, its leader first
+    Check(GoesIn(kind, State::Ready, SET_OUT_STEP, 409, 0) && !GoesIn(kind, State::Ready, SET_OUT_STEP, 409, 409) &&
+              WaitsToSetOut(kind, State::Ready, 0) && StillMeeting(kind, State::Ready, 0) &&
+              HoldsNoTrip(kind, State::Ready, SET_OUT_STEP, 409, 409),
+          "a raid waits, sets out and goes in");
+    auto const way = [](uint32_t botMap, bool leads, bool leaderIn)
+    { return WayInOf(kind, State::Ready, SET_OUT_STEP, 409, botMap, false, leads, leaderIn); };
+    Check(way(0, true, false) == WayIn::Walk && way(0, false, false) == WayIn::Behind &&
+              way(0, false, true) == WayIn::Walk && way(0, true, true) == WayIn::Walk &&
+              way(409, false, false) == WayIn::None,
+          "a raid's leader walks in first, the others once it is inside");
+
+    Book book;
+    uint32_t const now = 1000;
+    Purpose lone = Make(1, 0, now + 60);
+    lone.kind = kind;
+    lone.state = InitialState(0, kind);
+    lone.target = 48;
+    Check(book.Set(lone, now) == Book::Result::Ok && book.AttachGroup(1, 9) && book.Move(1, State::Gathering) &&
+              book.Move(1, State::Ready) && book.HandOver(1, now + RunSeconds(kind, 0), now),
+          "a raid's purpose reaches Ready and is handed over with its deadline");
+    Check(book.WaitingToSetOut() == std::vector<uint32_t>{1} && book.SetOut(1) &&
+              book.SetOutDungeons() == std::vector<uint32_t>{1} && book.AllIn(1) && book.SetOutDungeons().empty() &&
+              book.ByAsker(1)->step == ALL_IN_STEP && book.Holds(),
+          "a raid sets out once and is all in once");
+
+    // WPE40: the ends its driver does not bring
+    uint32_t const due = 5000;
+    Check(RaidEnds(36, 36, due, due - 1, false) == EndReason::None, "the least number, in time: it goes on");
+    Check(ResumedDeadline(5000, 100, 30) == 5070 && ResumedDeadline(5000, 100, 0) == 5100 &&
+              ResumedDeadline(5000, 100, 100) == 5060 && ResumedDeadline(5000, 100, 101) == 5060,
+          "WPE43: a resumed raid has the running time it had left at the stop, at least a minute");
+    Check(RaidEnds(35, 36, due, due - 1, false) == EndReason::TooFew &&
+              RaidEnds(35, 36, due, due - 1, true) == EndReason::None,
+          "one fewer: it ends, after the fight");
+    Check(RaidEnds(1, 0, due, due - 1, false) == EndReason::None, "no size known: never too few");
+    Check(RaidEnds(40, 36, due, due, false) == EndReason::Deadline &&
+              RaidEnds(40, 36, due, due, true) == EndReason::None &&
+              RaidEnds(40, 36, due, due + RAID_LAST_FIGHT_SECONDS, true) == EndReason::Deadline,
+          "the evening is over after the fight, at the latest at the last fight's bound");
+    Check(book.ReadyRaids() == std::vector<uint32_t>{1}, "the raid is at Ready");
+    Check(book.SetDeadline(1, now + 5) && book.Due(now + 5) == std::vector<uint32_t>{1} && !book.SetDeadline(2, now) &&
+              !book.SetDeadline(1, 0) && book.Holds(),
+          "a fixture moves the deadline of a purpose that has one");
+    Check(book.CloseWayIn(1) && !book.CloseWayIn(1) && book.ByAsker(1)->step == RUN_STEP &&
+              !book.RunStarted(1, now + 60) && book.SetOutDungeons().empty() && book.WaitingToSetOut().empty() &&
+              book.Holds(),
+          "an end held before the run closes the way in: no run starts");
 }
 
 void EliteRules()
@@ -1273,7 +1338,7 @@ void Grammars()
               order.map == 0 && order.x < -8913.0f,
           "set without seconds takes the default");
     Check(ParseSet("meet 1 1 2 3 20", order).empty() && order.seconds == 20 && order.map == 1, "set with seconds");
-    Check(!ParseSet("raid 0 1 2 3", order).empty(), "unknown kind refused");
+    Check(!ParseSet("raids 0 1 2 3", order).empty(), "unknown kind refused");
     Check(!ParseSet("meet 0 1 2", order).empty(), "missing place refused");
     Check(!ParseSet("meet 0 1 2 3 0", order).empty(), "zero seconds refused");
     Check(!ParseSet("meet 0 1 x 3", order).empty(), "non-number refused");
@@ -1295,7 +1360,7 @@ void Grammars()
     Check(ParseCheck("members=0 purpose=none", none) && none.purposeWanted && !none.purpose, "purpose=none");
     CheckWants bad;
     Check(!ParseCheck("", bad) && !ParseCheck("members=x", bad) && !ParseCheck("color=red", bad) &&
-              !ParseCheck("purpose=raid", bad) && !ParseCheck("members", bad),
+              !ParseCheck("purpose=raids", bad) && !ParseCheck("members", bad),
           "malformed checks refused");
 
     Purpose purpose = Make(1, 10, 2000);
@@ -1358,6 +1423,7 @@ int main()
     HeldEndOrders();
     EliteRules();
     ObjectiveRules();
+    RaidRules();
     DungeonReturnRules();
     Grammars();
     std::cout << "group-purpose: " << passed << " passed, " << failed << " failed\n";

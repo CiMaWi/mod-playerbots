@@ -161,6 +161,18 @@ inline RollChoice RollOf(RollInput const& in)
     return in.upgrade || in.hasUse ? RollChoice::Greed : RollChoice::Pass;
 }
 
+// The roll on a token that vendors take for weapons or armour (PvE development WPE42): it counts as the piece it buys.
+// Needed when the bot would need one of those pieces and does not already hold the units that piece takes; else greed.
+// `pieces` have a member `units`; `needs(piece)` is the bot's roll on it
+template <class Pieces, class Needs>
+RollChoice TokenRollOf(Pieces const& pieces, std::uint32_t held, Needs needs)
+{
+    for (auto const& piece : pieces)
+        if (held < piece.units && needs(piece) == RollChoice::Need)
+            return RollChoice::Need;
+    return RollChoice::Greed;
+}
+
 // A vendor item the upgrade rule would wear, with its worth to the bot
 struct Offer
 {

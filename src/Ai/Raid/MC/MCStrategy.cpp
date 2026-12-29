@@ -13,6 +13,59 @@
 
 using namespace MoltenCoreHelpers;
 
+namespace
+{
+using EncounterGate::GENERAL;
+using EncounterGate::Kind;
+
+// DungeonEncounter ids
+enum Encounters : uint32
+{
+    ENCOUNTER_LUCIFRON = 663,
+    ENCOUNTER_MAGMADAR = 664,
+    ENCOUNTER_GEHENNAS = 665,
+    ENCOUNTER_GARR = 666,
+    ENCOUNTER_SHAZZRAH = 667,
+    ENCOUNTER_BARON_GEDDON = 668,
+    ENCOUNTER_SULFURON_HARBINGER = 669,
+    ENCOUNTER_GOLEMAGG = 670,
+    ENCOUNTER_MAJORDOMO_EXECUTUS = 671,
+    ENCOUNTER_RAGNAROS = 672
+};
+
+constexpr EncounterGate::Row ENCOUNTER_TABLE[] = {
+    {Kind::Trigger, "mc lucifron shadow resistance", ENCOUNTER_LUCIFRON},
+    {Kind::Trigger, "mc magmadar fire resistance", ENCOUNTER_MAGMADAR},
+    {Kind::Trigger, "mc gehennas shadow resistance", ENCOUNTER_GEHENNAS},
+    {Kind::Trigger, "mc garr fire resistance", ENCOUNTER_GARR},
+    {Kind::Trigger, "mc baron geddon fire resistance", ENCOUNTER_BARON_GEDDON},
+    {Kind::Trigger, "mc living bomb debuff", ENCOUNTER_BARON_GEDDON},
+    {Kind::Trigger, "mc baron geddon inferno", ENCOUNTER_BARON_GEDDON},
+    {Kind::Trigger, "mc shazzrah ranged", ENCOUNTER_SHAZZRAH},
+    {Kind::Trigger, "mc sulfuron harbinger fire resistance", ENCOUNTER_SULFURON_HARBINGER},
+    {Kind::Trigger, "mc golemagg fire resistance", ENCOUNTER_GOLEMAGG},
+    {Kind::Trigger, "mc golemagg mark boss", ENCOUNTER_GOLEMAGG},
+    {Kind::Trigger, "mc golemagg is main tank", ENCOUNTER_GOLEMAGG},
+    {Kind::Trigger, "mc golemagg is assist tank", ENCOUNTER_GOLEMAGG},
+    {Kind::Trigger, "mc golemagg magma splash", ENCOUNTER_GOLEMAGG},
+    {Kind::Trigger, "mc golemagg is healer", ENCOUNTER_GOLEMAGG},
+    {Kind::Trigger, "mc majordomo shadow resistance", ENCOUNTER_MAJORDOMO_EXECUTUS},
+    {Kind::Trigger, "mc majordomo damage shield", ENCOUNTER_MAJORDOMO_EXECUTUS},
+    {Kind::Trigger, "mc ragnaros fire resistance", ENCOUNTER_RAGNAROS},
+    {Kind::Trigger, "mc core hound mark", GENERAL},
+    {Kind::Trigger, "mc in lava", GENERAL},
+    {Kind::Multiplier, "garr disable dps aoe multiplier", ENCOUNTER_GARR},
+    {Kind::Multiplier, "baron geddon ability multiplier", ENCOUNTER_BARON_GEDDON},
+    {Kind::Multiplier, "golemagg multiplier", ENCOUNTER_GOLEMAGG},
+    {Kind::Multiplier, "majordomo reflection multiplier", ENCOUNTER_MAJORDOMO_EXECUTUS},
+    {Kind::Exclusion, "golemagg core ragers", ENCOUNTER_GOLEMAGG},
+    {Kind::Exclusion, "majordomo", ENCOUNTER_MAJORDOMO_EXECUTUS},
+    {Kind::Exclusion, "core hounds", GENERAL},
+};
+}  // namespace
+
+EncounterGate::Table RaidMcStrategy::GetEncounterTable() const { return ENCOUNTER_TABLE; }
+
 void RaidMcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     // Lucifron
@@ -127,21 +180,34 @@ void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExcl
     ObjectGuid const moonGuid = group ? group->GetTargetIcon(RtiTargetValue::moonIndex) : ObjectGuid::Empty;
     bool flamewakerHealerAlive = false;
     GuidVector flamewakerElites;
+    std::vector<McHoundRules::Hound> hounds;
     for (ObjectGuid const guid : AI_VALUE(GuidVector, "attackers"))
     {
         Unit* unit = botAI->GetUnit(guid);
         if (!unit)
             continue;
 
-        if ((golemaggAlive && unit->GetEntry() == NPC_CORE_RAGER) || unit->GetEntry() == NPC_MAJORDOMO_EXECUTUS)
-            exclusions.insert(guid);
+        if (golemaggAlive && unit->GetEntry() == NPC_CORE_RAGER)
+            Exclude(exclusions, "golemagg core ragers", guid);
+        else if (unit->GetEntry() == NPC_MAJORDOMO_EXECUTUS)
+            Exclude(exclusions, "majordomo", guid);
         else if (unit->GetEntry() == NPC_FLAMEWAKER_HEALER && unit->IsAlive() && guid != moonGuid)
             flamewakerHealerAlive = true;
         else if (unit->GetEntry() == NPC_FLAMEWAKER_ELITE)
             flamewakerElites.push_back(guid);
+        else if (unit->GetEntry() == NPC_CORE_HOUND && unit->IsAlive())
+            hounds.push_back(HoundOf(unit));
     }
+
+    // Core Hounds fall together: each member hits one of the healthiest, area damage goes on into all that stand.
+    bool const area = type == TargetValueExclusionType::Aoe;
+    std::uint64_t const own = McHoundRules::Own(hounds, botAI->GetBot()->GetGUID().GetRawValue());
+    for (McHoundRules::Hound const& hound : hounds)
+        if (area ? hound.down : hound.guid != own)
+            Exclude(exclusions, "core hounds", ObjectGuid(hound.guid));
 
     // Majordomo's healers first: they heal the elites and each other.
     if (type == TargetValueExclusionType::DpsTarget && flamewakerHealerAlive)
-        exclusions.insert(flamewakerElites.begin(), flamewakerElites.end());
+        for (ObjectGuid const guid : flamewakerElites)
+            Exclude(exclusions, "majordomo", guid);
 }

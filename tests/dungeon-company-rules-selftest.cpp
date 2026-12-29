@@ -757,6 +757,14 @@ void Inside()
     entry.ending = true;
     Check(!GoesInWithPerson(entry), "not once the run ended");
 
+    // PvE development WPE34: a raid's leader goes in first
+    Entry raid{false, Kind::Raid, State::Ready, GroupPurposeRules::SET_OUT_STEP, DUNGEON_MAP, 0};
+    Check(WayInOf(raid, false) == GroupPurposeRules::WayIn::Walk, "a raid's leader walks in");
+    raid.leads = false;
+    Check(WayInOf(raid, false) == GroupPurposeRules::WayIn::Behind, "its members wait behind the leader");
+    raid.leaderIn = true;
+    Check(WayInOf(raid, false) == GroupPurposeRules::WayIn::Walk, "and walk once it is inside");
+
     uint8_t const step = GroupPurposeRules::SET_OUT_STEP;
     Check(!EntryBoundEnds(true, step, 1000, 0, 90000, ENTRY_SECONDS) &&
               !EntryBoundEnds(true, step, 1000, 5000, 5000 + ENTRY_SECONDS - 1, ENTRY_SECONDS) &&

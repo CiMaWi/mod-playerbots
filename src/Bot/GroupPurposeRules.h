@@ -24,7 +24,7 @@
 // keeps (one per asker, one per group id); the selftest group-purpose-selftest.cpp compiles it.
 namespace GroupPurposeRules
 {
-// Append only: the number is stored (playerbots_group_purpose.kind). Later plans add Raid, GuildEvent
+// Append only: the number is stored (playerbots_group_purpose.kind). Later plans add GuildEvent
 enum class Kind : uint8_t
 {
     Meet = 0,        // be at a place together; ends when all are there
@@ -37,8 +37,11 @@ enum class Kind : uint8_t
                      // ended by membership; origin (and target) hold its aim, the purpose it replaced
     Objective = 5,   // a party for an outdoor PvP objective that one bot alone cannot take (outdoor-pvp-objectives
                      // WOP22), its target the area's zone; goes on past Ready, the asker's visit ends it
+    Raid = 6,        // a raid (PvE development WPE31), its target the catalogue's raid row; seats asked for in waves
+                     // (RaidWaves.h); goes on past Ready
 };
-constexpr std::array<std::string_view, 6> KIND_WORDS = {"meet", "questing", "dungeon", "elite", "company", "objective"};
+constexpr std::array<std::string_view, 7> KIND_WORDS = {"meet",    "questing",  "dungeon", "elite",
+                                                        "company", "objective", "raid"};
 
 // Stored as the number (playerbots_group_purpose.state)
 enum class State : uint8_t
@@ -67,11 +70,15 @@ enum class EndReason : uint8_t
     Replaced = 9,    // a purpose a company took over (its aim)
     // Dungeons-2 WE5: a set-out dungeon party not all inside within Playerbots.Assembly.DungeonEntrySeconds
     // (EntryBoundPassed)
-    NeverIn = 10
+    NeverIn = 10,
+    // PvE development WPE40: a raid's ends (plan section 3.6)
+    Stuck = 11,  // its driver gave up every boss that is left (mod-dungeon-clear's DcWipeRules::OnRaidWipe)
+    TooFew = 12  // fewer members left than the least number a raid of its size goes with (RaidEnds)
 };
 constexpr uint8_t HANDED_OVER_SLOT = 6;  // END_WORDS' empty slot: the hand-over's code, no end reason
-constexpr std::array<std::string_view, 11> END_WORDS = {
-    "", "done", "failed", "deadline", "cancelled", "lost_member", "", "no_plan", "person_left", "replaced", "never_in"};
+constexpr std::array<std::string_view, 13> END_WORDS = {
+    "",        "done",        "failed",   "deadline", "cancelled", "lost_member", "",
+    "no_plan", "person_left", "replaced", "never_in", "stuck",     "too_few"};
 
 // A console `group purpose` set without seconds; an assembly's default is Playerbots.Assembly.DeadlineSeconds
 constexpr uint32_t DEFAULT_DEADLINE_SECONDS = 3600;
@@ -220,17 +227,21 @@ inline State InitialState(uint32_t group, Kind kind = Kind::Meet)
     return group ? State::Gathering : State::Assembling;
 }
 
+// The kinds whose party goes into the instance its target names, by the steps below (a raid: PvE development WPE34)
+inline bool EntersInstance(Kind kind) { return kind == Kind::Dungeon || kind == Kind::Raid; }
+
 // Dungeons WD5f: a Ready dungeon purpose holds its party at the meeting place until it sets out (DungeonWish::SetsOut).
 // The step tells them apart, stored and published like an assembly's step, which the hand-over clears. A handed-over
 // dungeon's steps, in order: 0 waits at the meeting place, SET_OUT_STEP goes in (WD6a), ALL_IN_STEP stands inside one
-// instance for the driver's start (WD6b), RUN_STEP the driver started the run
+// instance for the driver's start (WD6b), RUN_STEP the driver started the run, or a raid ends before that (CloseWayIn):
+// nobody goes in any more and no run starts
 constexpr uint8_t SET_OUT_STEP = 1;
 constexpr uint8_t ALL_IN_STEP = 2;
 constexpr uint8_t RUN_STEP = 3;
 
 inline bool WaitsToSetOut(Kind kind, State state, uint8_t step)
 {
-    return kind == Kind::Dungeon && state == State::Ready && step < SET_OUT_STEP;
+    return EntersInstance(kind) && state == State::Ready && step < SET_OUT_STEP;
 }
 
 // The members still meet: the party gathers, or its dungeon waits to set out. The one rule of DO_JOIN, the planner's
@@ -246,24 +257,32 @@ inline bool StillMeeting(Kind kind, State state, uint8_t step)
 // out after the run stays out. dungeonMap 0: the purpose names no catalogue dungeon
 inline bool GoesIn(Kind kind, State state, uint8_t step, uint32_t dungeonMap, uint32_t botMap)
 {
-    return kind == Kind::Dungeon && state == State::Ready && step == SET_OUT_STEP && dungeonMap && botMap != dungeonMap;
+    return EntersInstance(kind) && state == State::Ready && step == SET_OUT_STEP && dungeonMap && botMap != dungeonMap;
 }
 
 // Dungeons WD6c (WD.15): how a member on its way in (GoesIn) gets there: its own trip to the entrance, or the dungeon
 // finder's teleport where the catalogue row says finder for its faction; that member takes no trip and stands at the
-// meeting place while the world thread queues its party
+// meeting place while the world thread queues its party.
+// PvE development WPE34: a raid's leader goes in first and the others wait at the meeting place until it stands
+// inside. The core sends a member to the copy its leader is bound to, and makes a new one where the leader has none, so
+// forty at one door without the leader's copy would make several
 enum class WayIn : uint8_t
 {
     None,
     Walk,
-    Finder
+    Finder,
+    Behind
 };
 
-inline WayIn WayInOf(Kind kind, State state, uint8_t step, uint32_t dungeonMap, uint32_t botMap, bool finder)
+// leads: the bot leads its group, or has none. leaderIn: the group's leader stood inside (ViewEntry::leaderIn)
+inline WayIn WayInOf(Kind kind, State state, uint8_t step, uint32_t dungeonMap, uint32_t botMap, bool finder,
+                     bool leads, bool leaderIn)
 {
     if (!GoesIn(kind, state, step, dungeonMap, botMap))
         return WayIn::None;
-    return finder ? WayIn::Finder : WayIn::Walk;
+    if (finder)
+        return WayIn::Finder;
+    return kind == Kind::Raid && !leads && !leaderIn ? WayIn::Behind : WayIn::Walk;
 }
 
 // Dungeons-2 WE3: a member that stands on its run's map holds no trip of its own. From its entry (the set-out step
@@ -273,7 +292,7 @@ inline WayIn WayInOf(Kind kind, State state, uint8_t step, uint32_t dungeonMap, 
 // purpose names no catalogue dungeon
 inline bool HoldsNoTrip(Kind kind, State state, uint8_t step, uint32_t dungeonMap, uint32_t botMap)
 {
-    return kind == Kind::Dungeon && state == State::Ready && step >= SET_OUT_STEP && dungeonMap && botMap == dungeonMap;
+    return EntersInstance(kind) && state == State::Ready && step >= SET_OUT_STEP && dungeonMap && botMap == dungeonMap;
 }
 
 // Dungeons-3 WF13 (WF.6): one status inside a run. A member HoldsNoTrip speaks for has the status join for its
@@ -592,9 +611,20 @@ inline bool RunsObjective(Kind kind, State state) { return kind == Kind::Objecti
 
 // How long a purpose may go on after its hand-over at Ready; 0: for ever (a kind without a deadline)
 constexpr uint32_t OBJECTIVE_RUN_SECONDS = 5400;
+constexpr uint32_t RAID_RUN_SECONDS = 10800;  // WPE.18: three hours of running time
 inline uint32_t RunSeconds(Kind kind, uint32_t dungeonSeconds)
 {
-    return kind == Kind::Dungeon ? dungeonSeconds : kind == Kind::Objective ? OBJECTIVE_RUN_SECONDS : 0;
+    switch (kind)
+    {
+        case Kind::Dungeon:
+            return dungeonSeconds;
+        case Kind::Objective:
+            return OBJECTIVE_RUN_SECONDS;
+        case Kind::Raid:
+            return RAID_RUN_SECONDS;
+        default:
+            return 0;
+    }
 }
 
 // Dungeons-4 WJ25: the deadline of a purpose whose run resumed after a server stop. The stop does not count: what the
@@ -620,9 +650,9 @@ inline uint32_t HeldDeadline(uint32_t now, uint32_t deadline, uint32_t leaveSeco
 // The members a party still needs to go on: more than half of what it set out with
 constexpr uint32_t LeastMembers(uint32_t party) { return party / 2 + 1; }
 
-// Dungeons WD5c: the driver's run end (mod-dungeon-clear) reaches a dungeon purpose, the visit's end (WOP22b) an
-// objective's; done when all is cleared or the point taken, failed when the run ended without that
-inline bool TakesRunEnd(Kind kind) { return kind == Kind::Dungeon || kind == Kind::Objective; }
+// Dungeons WD5c: the driver's run end (mod-dungeon-clear) reaches a dungeon purpose or a raid's (WPE40), the visit's
+// end (WOP22b) an objective's; done when all is cleared or the point taken, failed when the run ended without that
+inline bool TakesRunEnd(Kind kind) { return EntersInstance(kind) || kind == Kind::Objective; }
 inline EndReason RunEndReason(bool done) { return done ? EndReason::Done : EndReason::Failed; }
 
 // Dungeons-4 WJ1b: a bot member that keeps its party's end waiting. inDungeon: it stands on a dungeon map or is
@@ -638,6 +668,18 @@ inline bool NotOutYet(bool inDungeon, bool alive, bool corpseInDungeon)
 inline bool EndsHeldRun(bool anyInside, uint32_t heldSince, uint32_t now, uint32_t boundSeconds)
 {
     return !anyInside || now - heldSince >= boundSeconds;
+}
+
+// PvE development WPE40: a raid ends between its fights; past its deadline a last fight gets this long
+constexpr uint32_t RAID_LAST_FIGHT_SECONDS = 900;
+
+// PvE development WPE40: what ends a raid from Ready on when its driver does not: its evening is over, or too few
+// members are left. None: it goes on. least 0: its size is not known
+inline EndReason RaidEnds(uint32_t members, uint32_t least, uint32_t deadline, uint32_t now, bool fighting)
+{
+    if (now >= deadline && (!fighting || now - deadline >= RAID_LAST_FIGHT_SECONDS))
+        return EndReason::Deadline;
+    return members < least && !fighting ? EndReason::TooFew : EndReason::None;
 }
 
 // The `Purpose ended` row's amount
@@ -909,13 +951,13 @@ public:
         return waiting;
     }
 
-    // Dungeons WD6a: the askers whose dungeon party set out, in asker order; upTo ALL_IN_STEP: those that wait inside
-    // for the driver's start too
+    // Dungeons WD6a: the askers whose dungeon party or raid set out, in asker order; upTo ALL_IN_STEP: those that wait
+    // inside for the driver's start too
     std::vector<uint32_t> SetOutDungeons(uint8_t upTo = SET_OUT_STEP) const
     {
         std::vector<uint32_t> out;
         for (auto const& [asker, purpose] : _byAsker)
-            if (purpose.kind == Kind::Dungeon && purpose.state == State::Ready && purpose.step >= SET_OUT_STEP &&
+            if (EntersInstance(purpose.kind) && purpose.state == State::Ready && purpose.step >= SET_OUT_STEP &&
                 purpose.step <= upTo)
                 out.push_back(asker);
 
@@ -931,7 +973,8 @@ public:
     // one step that takes it in (GoesIn). The deadline stays. False when the asker has none or its party is not all in
     bool StepOut(uint32_t asker) { return Advance(asker, ALL_IN_STEP, SET_OUT_STEP); }
 
-    // Dungeons-4 WJ25: a new deadline for a live purpose (a resumed run, a held end). False for a purpose without one
+    // Dungeons-4 WJ25: a new deadline for a live purpose (a resumed run, a held end, a fixture's clock). False for a
+    // purpose without one
     bool SetDeadline(uint32_t asker, uint32_t deadline)
     {
         auto const it = _byAsker.find(asker);
@@ -950,6 +993,31 @@ public:
         if (!Advance(asker, ALL_IN_STEP, RUN_STEP))
             return false;
         _byAsker.find(asker)->second.deadline = deadline;
+        return true;
+    }
+
+    // PvE development WPE40: the raids RaidEnds judges, in asker order
+    std::vector<uint32_t> ReadyRaids() const
+    {
+        std::vector<uint32_t> raids;
+        for (auto const& [asker, purpose] : _byAsker)
+            if (purpose.kind == Kind::Raid && purpose.state == State::Ready)
+                raids.push_back(asker);
+
+        std::sort(raids.begin(), raids.end());
+        return raids;
+    }
+
+    // PvE development WPE40: a raid whose end is held before its run started: RUN_STEP, so nobody goes in any more and
+    // no driver starts. False when there was nothing to close
+    bool CloseWayIn(uint32_t asker)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || !EntersInstance(it->second.kind) || it->second.state != State::Ready ||
+            it->second.step >= RUN_STEP)
+            return false;
+
+        it->second.step = RUN_STEP;
         return true;
     }
 
@@ -1051,11 +1119,11 @@ public:
     }
 
 private:
-    // A Ready dungeon purpose's step from one value to the next; false when it has another
+    // A Ready dungeon's or raid's step from one value to the next; false when it has another
     bool Advance(uint32_t asker, uint8_t from, uint8_t to)
     {
         auto const it = _byAsker.find(asker);
-        if (it == _byAsker.end() || it->second.kind != Kind::Dungeon || it->second.state != State::Ready ||
+        if (it == _byAsker.end() || !EntersInstance(it->second.kind) || it->second.state != State::Ready ||
             it->second.step != from)
             return false;
 

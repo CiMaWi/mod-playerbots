@@ -206,6 +206,17 @@ bool FitsTrainerSpell(TrainerSpell const& spell, Fits const& fits)
                                               [&fits](std::uint32_t taught) { return !taught || fits(taught); });
 }
 
+// The core's test of a spell a trainer asks about (Trainer::GetDefaultSpellState): the bot has it or a higher rank of
+// it. A bot given only the top rank of a talent ability has the lower ones too, and no trainer sells them to it
+template <typename HasSpell, typename NextRank>
+bool HasSpellOrHigherRank(std::uint32_t spellId, HasSpell const& hasSpell, NextRank const& nextRank)
+{
+    for (; spellId; spellId = nextRank(spellId))
+        if (hasSpell(spellId))
+            return true;
+    return false;
+}
+
 // The core's Known state of a trainer spell (Trainer::GetDefaultSpellState): the bot has the spell itself, or it
 // teaches spells and the bot has every one of them; the bot never has a learn spell, only what it teaches
 template <typename HasSpell>
