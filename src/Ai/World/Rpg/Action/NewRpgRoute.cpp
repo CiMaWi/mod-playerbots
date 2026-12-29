@@ -871,6 +871,7 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     if (leg && Steering::TakeBlocked(botAI, nullptr, &shut) && TravelLegs::BlockedFailsLeg(leg->type))
     {
         botAI->GetTravel().NoteBlocked(shut);
+        NewRpgHelpers::NoteOrderShutBy(botAI, shut);
         Awareness::RaiseWalkDanger(botAI);
         return LegFailed(*data, TravelLegs::FailReason::WayBlocked);
     }

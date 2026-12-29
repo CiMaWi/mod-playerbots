@@ -3437,7 +3437,6 @@ void LoneDanger()
 // another quest at the camp
 void CreatureMemory()
 {
-    using GoalApply::CreatureDid;
     constexpr std::uint8_t LEVEL = 10;
     constexpr std::uint32_t GUARD = FIRST_CREATURE;
     constexpr std::uint32_t PREY = FIRST_CREATURE + 1;
@@ -3478,9 +3477,10 @@ void CreatureMemory()
     auto const refused = [&when](GoalApply::BotGoals& goals, std::uint32_t orders)
     {
         std::vector<std::uint32_t> const quests{QUEST};
-        std::vector<std::uint32_t> written;
+        std::vector<std::uint32_t> const creatures{GUARD};
+        std::vector<QuestCreature> written;
         for (std::uint32_t i = 0; i < orders; ++i)
-            written = GoalApply::NoteCreature(goals, quests, GUARD, CreatureDid::EndedIt, when(AT));
+            written = GoalApply::NoteShutBy(goals, quests, creatures, when(AT));
         return written;
     };
     // The nodes at which the route works the quest's kills
@@ -3518,7 +3518,7 @@ void CreatureMemory()
           "creature memory: two refusals leave the camp open");
 
     GoalApply::BotGoals goals;
-    bool const written = refused(goals, 3) == Nodes{QUEST};
+    bool const written = refused(goals, 3) == std::vector<QuestCreature>{{QUEST, GUARD}};
     Goals::RoutePlan const closed = lone(bot(11, goals, {Slot(QUEST)}));
     Check(written && worked(closed, QUEST) == Nodes{OPEN_NODE},
           "creature memory: the third refusal closes the quest's three nodes beside the creature, not the fourth (" +
@@ -3541,7 +3541,7 @@ void CreatureMemory()
     GoalApply::BotGoals nothingLeft = goals;
     std::vector<std::uint32_t> const quests{QUEST};
     for (std::uint32_t i = 0; i < 2; ++i)
-        GoalApply::NoteCreature(nothingLeft, quests, PREY, CreatureDid::Killed, when(AT));
+        GoalApply::NoteKilledBy(nothingLeft, quests, PREY, when(AT));
     Goals::RoutePlan const next = lone(bot(11, nothingLeft, {Slot(QUEST), Slot(OTHER)}));
     Check(lone(bot(11, nothingLeft, {Slot(QUEST)})).orders.empty() && worked(next, QUEST).empty() &&
               inCamp(worked(next, OTHER)),

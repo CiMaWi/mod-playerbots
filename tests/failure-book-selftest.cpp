@@ -723,20 +723,36 @@ void CheckCreatures(Counts& counts, std::uint64_t start)
                      !CountDeath(book, 0, BOAR),
                  "creatures: a death without a creature or a quest counts for nothing");
 
+    // An order of the quest that the creatures shut, or none did; the creatures whose entry it writes
+    using Kinds = std::vector<std::uint32_t>;
+    auto const ends = [](Book& in, std::uint32_t quest, Kinds const& creatures)
+    { return CountEnd(in, quest, creatures); };
+    Kinds const none;
+    Kinds const boar{BOAR};
+    Kinds const wolf{WOLF};
     Book row;
-    counts.Check(!CountEnd(row, QUEST, BOAR) && !CountEnd(row, QUEST, BOAR) && CountEnd(row, QUEST, BOAR),
+    counts.Check(ends(row, QUEST, boar) == none && ends(row, QUEST, boar) == none && ends(row, QUEST, boar) == boar,
                  "creatures: the third order in a row");
-    counts.Check(!CountEnd(row, QUEST, BOAR) && !CountEnd(row, QUEST, BOAR) && !CountEnd(row, QUEST, WOLF) &&
-                     !CountEnd(row, QUEST, BOAR) && !CountEnd(row, QUEST, BOAR) && CountEnd(row, QUEST, BOAR),
-                 "creatures: another creature's end breaks the row");
-    counts.Check(!CountEnd(row, QUEST, BOAR) && !CountEnd(row, QUEST, BOAR) && !CountEnd(row, QUEST, 0) &&
-                     !CountEnd(row, QUEST, BOAR),
+    counts.Check(ends(row, QUEST, boar) == none && ends(row, QUEST, boar) == none && ends(row, QUEST, wolf) == none &&
+                     ends(row, QUEST, boar) == none && ends(row, QUEST, boar) == none && ends(row, QUEST, boar) == boar,
+                 "creatures: an order that only another creature shut breaks the row");
+    counts.Check(ends(row, QUEST, boar) == none && ends(row, QUEST, boar) == none && ends(row, QUEST, none) == none &&
+                     ends(row, QUEST, boar) == none,
                  "creatures: an order that ended otherwise breaks the row");
-    counts.Check(!CountEnd(row, OTHER_QUEST, 0) && !CountEnd(row, QUEST, BOAR) && CountEnd(row, QUEST, BOAR),
-                 "creatures: another quest's order does not");
+    counts.Check(
+        ends(row, OTHER_QUEST, none) == none && ends(row, QUEST, boar) == none && ends(row, QUEST, boar) == boar,
+        "creatures: another quest's order does not");
+    // Quest 7702's camp (night of 2026-12-29): the order's walks are given up at the one, the other or both by turns
+    Book turns;
+    counts.Check(ends(turns, QUEST, {WOLF, BOAR}) == none && ends(turns, QUEST, {BOAR, WOLF}) == none &&
+                     ends(turns, QUEST, boar) == boar && ends(turns, QUEST, wolf) == none &&
+                     ends(turns, QUEST, wolf) == none && ends(turns, QUEST, wolf) == wolf,
+                 "creatures: of two that shut an order's ways each keeps its own row");
+    counts.Check(ends(turns, QUEST, {0}) == none && ends(turns, 0, boar) == none && turns.counts.empty(),
+                 "creatures: an end without a creature or a quest counts for nothing");
     Book both;
     CountDeath(both, QUEST, BOAR);
-    CountEnd(both, QUEST, 0);
+    CountEnd(both, QUEST, none);
     counts.Check(CountDeath(both, QUEST, BOAR), "creatures: deaths are counted over orders that ended otherwise");
 
     // The quest's counts live as long as it is in the log; the read finds that without an entry
@@ -760,6 +776,30 @@ void CheckCreatures(Counts& counts, std::uint64_t start)
     counts.Check(QuestOf(subject) == QUEST && CreatureOf(subject) == BOAR && !CreatureSubject(QUEST, 0).id &&
                      !CreatureSubject(0, BOAR).id,
                  "creatures: the subject names both, and is none without one of them");
+
+    // Its end is told once, as a judged danger's
+    auto const written = [start](Book& in)
+    {
+        Failure failure;
+        failure.subject = CreatureSubject(QUEST, BOAR);
+        failure.cause = Cause::CreatureThere;
+        failure.quests = {QUEST};
+        failure.level = LEVEL;
+        Add(in, failure, start);
+    };
+    Book told;
+    written(told);
+    bool const holds = TakeEnded(told, LEVEL, start + 1).empty();
+    Credit(told, QUEST, start + 2);
+    std::vector<Ended> const credit = TakeEnded(told, LEVEL, start + 2);
+    bool const once = TakeEnded(told, LEVEL, start + 3).empty();
+    Book risen;
+    written(risen);
+    std::vector<Ended> const level = TakeEnded(risen, LEVEL + 1, start + 1);
+    counts.Check(holds && once && credit.size() == 1 && credit[0].entry.subject == subject &&
+                     std::string(credit[0].why) == "credit" && level.size() == 1 &&
+                     std::string(level[0].why) == "level",
+                 "creatures: the entry's end by a credit and by a level is told, once (mutant: TellsEnd without it)");
 }
 }  // namespace
 

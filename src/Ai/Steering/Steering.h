@@ -148,6 +148,9 @@ std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
 // a walk that ends there is taken, else it is left for the walk it is
 bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by = nullptr,
                  std::vector<BlockedWay::Spot>* shut = nullptr, Position const* end = nullptr);
+// Awareness-7 AZ13: the creature the walk's last `walk` row names, after a give-up the one that shut it, one the bot
+// does not see now too (TakeBlocked's `shut` leaves those out); 0: none, or the ground. O(1)
+std::uint64_t WalkCreature(PlayerbotAI const* botAI);
 // Planner PQ9: how the layer holds up the walk that ends at `end`: it waits for the way now, or attacked a creature for
 // it since `sinceMs` (getMSTime). O(list)
 struct WayHeld

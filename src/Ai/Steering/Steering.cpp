@@ -7041,6 +7041,11 @@ bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by, std::vector<Bl
     return fresh;
 }
 
+std::uint64_t WalkCreature(PlayerbotAI const* botAI)
+{
+    return botAI && botAI->steering ? botAI->steering->walkCreature : 0;
+}
+
 WayHeld WayHeldOf(PlayerbotAI const* botAI, Position const& end, std::uint32_t sinceMs)
 {
     Store const* const store = botAI ? botAI->steering.get() : nullptr;

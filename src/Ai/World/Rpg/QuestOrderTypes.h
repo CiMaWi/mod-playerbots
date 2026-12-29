@@ -479,6 +479,9 @@ struct QuestOrderRun
     bool judged{false};
     // Planner-8 PQ14b (PQ.10): the order ends `danger` because its walk was given up at a creature, no fight raised it
     bool wayBlocked{false};
+    // Awareness-7 AZ13 (AZ.6): the entries of the creatures the order's walks were given up at, passed-over targets and
+    // spots and its trip's legs too, each once (QuestFieldExec::NoteShutBy)
+    std::vector<std::uint32_t> shutBy;
     // Groups-guilds WS20e2: the order's party take wrote its row (`quest_exec party_take`, one an order)
     bool partyTaken{false};
     // Groups and guilds WS16d-2, WS18d: the last look of the sight trigger at a camp moment (getMSTime, 0: none)

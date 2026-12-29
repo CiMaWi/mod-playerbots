@@ -23,6 +23,11 @@ class PlayerbotAI;
 class Quest;
 class WorldObject;
 
+namespace BlockedWay
+{
+struct Spot;
+}
+
 namespace Planner
 {
 struct QuestOrderRun;
@@ -59,6 +64,10 @@ bool QuestKeepsOnFoot(PlayerbotAI* botAI);
 // A bot seated by its order's wait stands up, with a quest_exec `stand_up` row (reason `why`, value the seconds sat);
 // any other bot is left as it is. O(1)
 void StandFromOrderWait(PlayerbotAI* botAI, char const* why);
+// Awareness-7 AZ13 (AZ.6): a walk of the bot's quest order was given up (Steering::TakeBlocked) at the creatures of
+// `shut` and the one its row names: the order remembers their entries (QuestFieldExec::NoteShutBy). A bot on no order
+// remembers none. O(shut)
+void NoteOrderShutBy(PlayerbotAI* botAI, std::vector<BlockedWay::Spot> const& shut);
 
 // Questing WQ34 (WQ.46): a bot the quest log's one accept and one drop cover (QuestLogRules.h): on an order, or a
 // planner bot (Planner::Owns). Any other bot (it keeps no possessions, or a test holds its planner) keeps upstream's

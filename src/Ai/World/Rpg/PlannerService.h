@@ -283,6 +283,12 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrderRun const& run, QuestOrderEnd end)
 // end in place does above; any other end (a take-over) leaves the order to be given again and counts nothing but
 // where the bot left it (questing-4 QU35, GoalApply::NoteOrderLeft). O(1). A status danger is as OnOrderEnd's
 void OnOrderFailed(PlayerbotAI* botAI, QuestOrderRun const& run, StatusEnd::Outcome outcome, char const* note);
+// Awareness-7 AZ13 (AZ.6): a creature of this entry killed the bot. While its route's running order is field work, the
+// death counts for the order's quests; the second to the same creature on the same quest closes the quest's nodes
+// beside it (FailureBook, `quest_field creature_mark killed`) and asks a new plan. So does the third order of a quest
+// in a row whose ways the same creature shut (`creature_mark shut`, OnOrderEnd and OnOrderFailed). The bot's map
+// thread; O(the book)
+void NoteKilledBy(PlayerbotAI* botAI, std::uint32_t creature);
 // Groups-guilds WS18g (WS.65): an errand trip's status ended. While the route's running order is the member's share of
 // its group's service stop, a finished trip that gave something of its needs (GoalApply::ServiceGave) ends it done, a
 // finished one that gave none or a failure (FailsOrder) ends it failed, and the route goes on either way; any other end

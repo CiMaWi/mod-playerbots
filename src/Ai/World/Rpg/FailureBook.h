@@ -203,7 +203,7 @@ struct Entry
     bool travelDecides{false};  // the end is travel's: a credit does not end it, travel would still refuse the walk
     std::uint32_t writtenMs{0};
     bool given{false};  // Failure::given
-    bool told{false};   // Danger: its end was given out (TakeEnded)
+    bool told{false};   // its end was given out (TakeEnded)
 };
 
 // What one kind of creature did to the work of one quest since the last entry of the two
@@ -443,22 +443,28 @@ inline bool CountDeath(Book& book, std::uint32_t quest, std::uint32_t creature)
     return true;
 }
 
-// An order of `quest` ended: by the creature, or otherwise (0), which ends every row of the quest. True: as CountDeath
-inline bool CountEnd(Book& book, std::uint32_t quest, std::uint32_t creature)
+// An order of `quest` ended: because `creatures`, each once, shut its ways, or otherwise (none). A row goes on only for
+// those: two that take turns in one camp both keep theirs. Returns the creatures whose entry to write, as CountDeath
+inline std::vector<std::uint32_t> CountEnd(Book& book, std::uint32_t quest, std::span<std::uint32_t const> creatures)
 {
+    std::vector<std::uint32_t> full;
     if (!quest)
-        return false;
+        return full;
     for (CreatureCount& count : book.counts)
-        if (count.quest == quest && count.creature != creature)
+        if (count.quest == quest && std::find(creatures.begin(), creatures.end(), count.creature) == creatures.end())
             count.endsInRow = 0;
     std::erase_if(book.counts, [](CreatureCount const& count) { return !count.deaths && !count.endsInRow; });
-    if (!creature)
-        return false;
-    CreatureCount& count = Detail::CountOf(book, quest, creature);
-    if (++count.endsInRow < CLOSING_ENDS)
-        return false;
-    count = {quest, creature, 0, 0};
-    return true;
+    for (std::uint32_t const creature : creatures)
+    {
+        if (!creature)
+            continue;
+        CreatureCount& count = Detail::CountOf(book, quest, creature);
+        if (++count.endsInRow < CLOSING_ENDS)
+            continue;
+        count = {quest, creature, 0, 0};
+        full.push_back(creature);
+    }
+    return full;
 }
 
 // The quest left the log: what failed for it and the counts of its creatures are forgotten (CN.61); a node's or a
@@ -614,16 +620,19 @@ inline std::vector<std::uint32_t> ZonesRefused(Book const& book, std::uint8_t le
 struct Ended
 {
     Entry entry;
-    char const* why;  // level, credit, expired
+    char const* why;  // level, credit, expired; the owner's: evicted, held
 };
 
-// The judged dangers that ended since the last call, each once
+// The causes whose entries get a row when they end: a judged danger, a quest's creature
+constexpr bool TellsEnd(Cause cause) { return cause == Cause::Danger || cause == Cause::CreatureThere; }
+
+// The entries with such a row that ended since the last call, each once
 inline std::vector<Ended> TakeEnded(Book& book, std::uint8_t level, std::uint64_t nowMs)
 {
     std::vector<Ended> ended;
     for (Entry& entry : book.entries)
     {
-        if (entry.cause != Cause::Danger || entry.told || PhaseOf(entry, level, nowMs) == Phase::Live)
+        if (!TellsEnd(entry.cause) || entry.told || PhaseOf(entry, level, nowMs) == Phase::Live)
             continue;
         entry.told = true;
         bool const early = entry.untilMs < entry.sinceMs + entry.pauseMs;

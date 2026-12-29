@@ -768,13 +768,6 @@ struct EmptySeen
 
 constexpr std::size_t MAX_EMPTIED = 8;
 
-// A judged danger whose entry ended, for its `danger_clear` row: held, level, credit, expired, evicted
-struct DangerCleared
-{
-    DangerNode entry;
-    char const* why;
-};
-
 // The goals whose product is experience or money: a grind or a gather gains XP without a log change
 inline bool XpIsProgress(Goals::GoalKind kind)
 {
@@ -1056,7 +1049,7 @@ struct BotGoals
     Run run;                                      // the current goal's run (the stall rule)
     std::vector<EmptySeen> emptied;               // nodes seen empty, oldest first (NoteEmpty)
     FailureBook::Book failures;                   // CN24: what failed; every reset keeps it (ResetPlanner)
-    std::vector<DangerCleared> dangerCleared;     // rows still to write (SettleFailures)
+    std::vector<FailureBook::Ended> cleared;      // rows still to write (SettleFailures)
     std::uint32_t dangerLoggedMs{0};              // the last quest_field danger rows (QS16b, once a minute)
     std::uint64_t goalRowMs{0};                   // planner-4 PW8: the log ms of the last goal row (TakeGoalRow)
     bool inFallback{false};                       // the status is the idle step's fallback (NoteFallback)
@@ -1956,20 +1949,20 @@ inline DangerNode DangerOf(FailureBook::Entry const& entry)
     return {static_cast<std::uint32_t>(entry.subject.id), entry.fight.strength, entry.fight.level};
 }
 
-// The judged dangers that ended wait for their rows
+// The judged dangers and the quests' creatures whose entries ended wait for their rows
 inline void NoteEnded(BotGoals& goals, std::uint8_t level, std::uint64_t gameMs)
 {
-    for (FailureBook::Ended const& ended : FailureBook::TakeEnded(goals.failures, level, gameMs))
-        goals.dangerCleared.push_back({DangerOf(ended.entry), ended.why});
+    for (FailureBook::Ended& ended : FailureBook::TakeEnded(goals.failures, level, gameMs))
+        goals.cleared.push_back(std::move(ended));
 }
 
-// The one write to the book: the rows it owes are kept (dangerCleared), a danger pushed out of it too (WS.83)
+// The one write to the book: the rows it owes are kept (cleared), that of an entry pushed out of it too (WS.83)
 inline FailureBook::Added NoteFailure(BotGoals& goals, FailureBook::Failure const& failure, std::uint64_t gameMs)
 {
     NoteEnded(goals, failure.level, gameMs);
     FailureBook::Added const added = FailureBook::Add(goals.failures, failure, gameMs);
-    if (added.evicted && added.evicted->cause == FailureBook::Cause::Danger)
-        goals.dangerCleared.push_back({DangerOf(*added.evicted), "evicted"});
+    if (added.evicted && FailureBook::TellsEnd(added.evicted->cause))
+        goals.cleared.push_back({*added.evicted, "evicted"});
     return added;
 }
 
@@ -2054,47 +2047,82 @@ inline bool NoteNodeSuccess(BotGoals& goals, std::uint32_t node, DangerNode cons
 {
     NoteEnded(goals, level, gameMs);
     FailureBook::Entry const* const judged = FailureBook::JudgedAt(goals.failures, node, level, gameMs);
-    std::optional<DangerNode> const before = judged ? std::optional(DangerOf(*judged)) : std::nullopt;
+    std::optional<FailureBook::Entry> const before = judged ? std::optional(*judged) : std::nullopt;
     FailureBook::Success(goals.failures, {FailureBook::SubjectKind::Node, node}, FailureBook::Question::Work,
                          {taken.strength, taken.level});
     if (!before || FailureBook::JudgedAt(goals.failures, node, level, gameMs))
         return false;
-    goals.dangerCleared.push_back({*before, "held"});
+    goals.cleared.push_back({*before, "held"});
     return true;
 }
 
-// Awareness-7 AZ13 (AZ.6): what one kind of creature did to an order of these quests
-enum class CreatureDid : std::uint8_t
+// Awareness-7 AZ13 (AZ.6): the entry of a quest and a creature, which closes the quest's nodes that hold the creature.
+// True: written
+inline bool NoteCreatureThere(BotGoals& goals, QuestCreature const& there, FailedAt const& at)
 {
-    Killed,   // it killed the bot while the order ran
-    EndedIt,  // the order ended because of it (way_blocked)
-    Nothing   // the order ended otherwise: the quests' rows of ended orders are over
+    FailureBook::Failure failure;
+    failure.subject = FailureBook::CreatureSubject(there.quest, there.creature);
+    failure.cause = FailureBook::Cause::CreatureThere;
+    failure.quests = {there.quest};
+    failure.level = at.level;
+    failure.writtenMs = at.nowMs;
+    return NoteFailure(goals, failure, at.gameMs).written;
+}
+
+// The creature killed the bot while an order of these quests ran (FailureBook::CountDeath). Returns the entries written
+inline std::vector<QuestCreature> NoteKilledBy(BotGoals& goals, std::span<std::uint32_t const> quests,
+                                               std::uint32_t creature, FailedAt const& at)
+{
+    std::vector<QuestCreature> written;
+    for (std::uint32_t const quest : quests)
+        if (FailureBook::CountDeath(goals.failures, quest, creature) && NoteCreatureThere(goals, {quest, creature}, at))
+            written.push_back({quest, creature});
+    return written;
+}
+
+// An order of these quests ended because `creatures` shut its ways (QuestOrderRun::shutBy), or otherwise (none), which
+// ends the rows of refused orders (FailureBook::CountEnd). Returns the entries written
+inline std::vector<QuestCreature> NoteShutBy(BotGoals& goals, std::span<std::uint32_t const> quests,
+                                             std::span<std::uint32_t const> creatures, FailedAt const& at)
+{
+    std::vector<QuestCreature> written;
+    for (std::uint32_t const quest : quests)
+        for (std::uint32_t const creature : FailureBook::CountEnd(goals.failures, quest, creatures))
+            if (NoteCreatureThere(goals, {quest, creature}, at))
+                written.push_back({quest, creature});
+    return written;
+}
+
+// What an order's end says of the creatures around it
+enum class CreatureSays : std::uint8_t
+{
+    Nothing,   // it was taken away, or danger ended it and no creature is known: the rows stand as they are
+    OtherEnd,  // it ended by its own work, its clocks or its walk: the rows are over
+    ShutBy     // creatures shut its ways
 };
 
-// Counts it for each quest and writes the entry when the count is full (FailureBook::CountDeath, CountEnd). Returns the
-// quests whose entry was written, each closed at the nodes that hold the creature
-inline std::vector<std::uint32_t> NoteCreature(BotGoals& goals, std::span<std::uint32_t const> quests,
-                                               std::uint32_t creature, CreatureDid did, FailedAt const& at)
+// `wayBlocked`: a danger end whose walk was given up at a creature; `known`: of which a creature is known
+constexpr CreatureSays CreatureSaysOf(QuestOrderEnd end, bool wayBlocked, bool known)
 {
-    std::vector<std::uint32_t> written;
-    for (std::uint32_t const quest : quests)
+    switch (end)
     {
-        bool const full =
-            did == CreatureDid::Killed
-                ? FailureBook::CountDeath(goals.failures, quest, creature)
-                : FailureBook::CountEnd(goals.failures, quest, did == CreatureDid::EndedIt ? creature : 0);
-        if (!full)
-            continue;
-        FailureBook::Failure failure;
-        failure.subject = FailureBook::CreatureSubject(quest, creature);
-        failure.cause = FailureBook::Cause::CreatureThere;
-        failure.quests = {quest};
-        failure.level = at.level;
-        failure.writtenMs = at.nowMs;
-        if (NoteFailure(goals, failure, at.gameMs).written)
-            written.push_back(quest);
+        case QuestOrderEnd::Danger:
+            return wayBlocked && known ? CreatureSays::ShutBy : CreatureSays::Nothing;
+        case QuestOrderEnd::Done:
+        case QuestOrderEnd::Dry:
+        case QuestOrderEnd::Time:
+        case QuestOrderEnd::Stall:
+            return CreatureSays::OtherEnd;
+        default:
+            return CreatureSays::Nothing;
     }
-    return written;
+}
+
+// The same for a status end that is not the order's own (FailsOrder)
+constexpr CreatureSays CreatureSaysOf(StatusEnd::Outcome outcome, bool wayBlocked, bool known)
+{
+    return CreatureSaysOf(outcome == StatusEnd::Outcome::Danger ? QuestOrderEnd::Danger : QuestOrderEnd::Time,
+                          wayBlocked, known);
 }
 
 // The nodes the book keeps the bot from now (Situation::remembered, AdvanceRoute), by the cause table's answers: shut
