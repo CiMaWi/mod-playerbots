@@ -138,7 +138,7 @@ struct Walker
     std::unique_ptr<Floor> floor = std::make_unique<Floor>();
     std::unique_ptr<Scratch> scratch = std::make_unique<Scratch>();
     Walk walk;
-    std::vector<Piece> passed;  // since the floor was read
+    std::vector<Piece> passed;  // since the walk began: the floor keeps the answers when it is read anew
     std::vector<Piece> fell;    // asked and short, since the walk began
     long asked = 0;
     double us = 0.0;
@@ -171,7 +171,6 @@ struct Walker
                     points.push_back({at, 1});
             }
         floor->Build(bot, points.data(), points.size());
-        passed.clear();
     }
 
     Input In() const
@@ -212,6 +211,9 @@ struct Walker
         for (Circle const& circle : w.circles)
             if (InSight(in, circle))
                 learned = known.insert(circle.id).second || learned;
+        // Room before the count of the rule's own allocations starts
+        if (passed.capacity() - passed.size() < QUESTIONS_MAX)
+            passed.reserve(2 * passed.capacity());
         std::size_t const before = allocations;
         keptShort = false;
         auto const start = std::chrono::steady_clock::now();
@@ -1189,6 +1191,28 @@ void TurnBesideTheBot()
         CheckGround(walker, answer);
 }
 
+// W2: the bot comes back to a place it asked from, over a floor read anew since: the floor keeps the ground answers,
+// and the aim's piece is not asked again
+void AskedBeforeTheNewFloor()
+{
+    World const w = Drawn(Spot{}, {160.0f, 0.0f, 0.0f}, {ShutAt(60.0f, 5.0f, 20.0f)});
+    Walker walker(w);
+    for (Spot const& stand : {Spot{}, Spot{-60.0f, 0.0f, 0.0f}})
+    {
+        walker.bot = stand;
+        walker.route = {stand, w.goal};
+        walker.Ask();
+    }
+    walker.bot = Spot{};
+    walker.route = w.route;
+    walker.walk = {};
+    Answer const answer = walker.Ask();
+    Check(7, Found(answer) && !walker.asked, "the ground is asked again from a place asked before",
+          static_cast<float>(walker.asked));
+    if (Found(answer))
+        CheckGround(walker, answer);
+}
+
 // Walks until it arrives, has no way or has walked 3 times the straight line
 Answer WalkOut(Walker& walker, float& walked)
 {
@@ -1543,6 +1567,7 @@ void All(int worlds)
     BesideTwoFights();
     NarrowPassage();
     TurnBesideTheBot();
+    AskedBeforeTheNewFloor();
     EndInFights();
     TwoTogether();
     WayOut();
