@@ -43,6 +43,8 @@ namespace Loadout
 //   store <bot> <slot>|all, restore <bot> <slot>|all  (WLO4, test-only, a lab only, as delete) the store's
 //                          primitives on set 0: `LOADOUT
 //                          check <bot>: ok|error, store|restore done=<n> slots=<list> refused=<slot>:<reason>,..`
+//   empty <bot>            (test-only, a lab only) every item stored in the PvP set (set 1) destroyed: the same reply,
+//                          ok too when it held none
 //   delete <bot>           (WLO4, test-only) an offline random bot's complete delete (BotStores::Delete):
 //                          `LOADOUT check <bot>: ok|error, delete guid=<n> stored=<rows>`
 bool HandleCommand(ChatHandler* handler, char const* args);
