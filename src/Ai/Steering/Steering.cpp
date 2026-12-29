@@ -362,6 +362,7 @@ void Empty(Store& store)
     SteeringRules::Empty(store.list);
     store.flightWay = FlightWay{};
     store.keepsDry = false;
+    store.walkDry = false;
     store.testCount = 0;
     store.testRenew = false;
     store.memory = SteeringRules::Memory{};
@@ -2825,6 +2826,18 @@ bool Dives(Player const* bot, WayRouteRules::Route const& route)
 // fights it nor waits for it. Members stood below one for up to 82 s while their leader waited for them.
 bool SwimsWithParty(Player const* bot) { return bot->IsInWater() && bot->GetGroup() && bot->GetMap()->IsDungeon(); }
 
+// Whether the way round keeps out of the water (water-movement WM17b): a party member's in an instance whose own route
+// does. Members led round a creature on a walkway fell off its side, had to swim back to its start, and fell again at
+// the same place, lap after lap, until the driver teleported them
+bool WalksDry(Player const* bot, WayRouteRules::Route const& route)
+{
+    if (!bot->GetGroup() || !bot->GetMap()->IsDungeon())
+        return false;
+    auto const swims = [bot](WayRoundRules::Spot const& spot) { return SwimsAt(bot, spot.x, spot.y, spot.z); };
+    return !swims(route.goal) &&
+           std::none_of(route.points.begin(), route.points.begin() + static_cast<std::ptrdiff_t>(route.count), swims);
+}
+
 // One question and one act for a bot that walks `route` (AV4a; awareness-supervised INTERFACE.md §1, §2), at each step
 // of the watch and, while the walk source holds the bot, of the layer. `look`: a wanted creature and the one to fight
 // are attacked at WATCH_MS. A bot in the air is asked nothing (AV5c): no creature on the ground notices it, and the
@@ -2995,6 +3008,8 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
         store.walkBeginMs = now;
         KeepRoute(botAI, bot, store, route, targets);
     }
+    if (!held || out.asked)
+        store.walkDry = WalksDry(bot, route);
     if (store.threatLed && out.answer == Answer::Round)
     {
         if (!store.kept.count)
@@ -5513,9 +5528,10 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     // The commitment and a fleeing bot's look ask farther than the order's stretch: their answers refuse no direction
     float const stretch = in.bot.speed * SteeringRules::ORDER_SECONDS;
     // WM13: a flight from creatures that follow into the water ends at its edge as at a wall, the order's rounded turn
-    // too. One that swims already goes on
+    // too. One that swims already goes on. WM17b: so does a party member's way round in an instance (WalksDry)
     bool const dry =
-        store.keepsDry && !bot->IsInWater() && SteeringRules::Holds(store.list, SourceValue(Source::Flight));
+        !bot->IsInWater() && ((store.keepsDry && SteeringRules::Holds(store.list, SourceValue(Source::Flight))) ||
+                              (store.walkDry && SteeringRules::Holds(store.list, SourceValue(Source::Walk))));
     auto const ask = [bot, way, dry](G3D::Vector3 const& at, float angle, float yards)
     {
         SteeringRules::GroundAnswer answer =

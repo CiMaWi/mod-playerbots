@@ -104,6 +104,7 @@ struct Store
     std::uint32_t waterLeft = 0;
     std::uint32_t waterRaw = 0;
     bool keepsDry = false;   // WM13: the flight does not take to water (KeepDry)
+    bool walkDry = false;    // WM17b: nor does the walk round, where the walk's own route does not (WalksDry)
     bool heldAlone = false;  // such a source held the bot at the step before: a move from before it is no fault
     // The commitment (AV.13): how long `steer ... keep` has the bot keep a heading (none: its skill's time, KeepsMs in
     // Steering.cpp); its quick back and forth since `begin`, the `end` row's id; how long a within of the test source
