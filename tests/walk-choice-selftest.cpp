@@ -131,18 +131,29 @@ struct Witness
 
 // One answer against the table of §2, from what the search said
 void CheckTable(WalkIn const& in, WalkState const& state, WalkOut const& out, WayRoundRules::Answer const& said,
-                std::uint8_t struckBefore, int searches, Witness& witness)
+                WalkState const& before, int searches, Witness& witness)
 {
     Check(1, searches == (out.asked ? 1 : 0), "not one search for one answer", static_cast<float>(searches));
     if (!out.asked)
         return;
     bool const unsure = said.result == Result::Bounds || (witness.round && !Found(said) && !(said.shuts & in.players));
     witness.cutShort = unsure ? witness.cutShort + 1 : 0;
+    bool const cutShort = witness.cutShort > 0 && witness.cutShort < 4;
+    if (out.kept)
+    {
+        Check(1,
+              (out.answer == Answer::Round || out.answer == Answer::Fight) && out.answer == before.answer &&
+                  out.why == before.why && out.creature == before.creature && Found(before.found) && !Found(said),
+              "a kept way that was not walked", static_cast<float>(out.answer), static_cast<float>(before.answer));
+        Check(1, !(before.struck & Bit(out.answer)), "a struck way is kept");
+        Check(4, cutShort, "a way kept beyond three looks", static_cast<float>(witness.cutShort));
+        Check(2, state.triedMs >= before.triedMs && state.leastCost == before.leastCost, "a kept way is progress");
+        return;
+    }
     if (out.why != Why::CutShort)
         witness.round = out.answer == Answer::Round;
-    bool const cutShort = witness.cutShort > 0 && witness.cutShort < 4;
     // A strike falls with the question that shows the bot got on, and counts from the look after it is made
-    std::uint8_t const struck = struckBefore & state.struck;
+    std::uint8_t const struck = before.struck & state.struck;
     bool mover = false;
     for (std::size_t c = 0; c < in.way.circleCount; ++c)
         mover = mover || (said.shuts & in.moves & (1u << c));
@@ -272,6 +283,23 @@ struct Hand
         out = WalkChoiceRules::Step(state, in, told);
         return out;
     }
+
+    void Goes(std::uint32_t ms)
+    {
+        for (; ms; ms -= TICK_MS)
+            Step();
+    }
+
+    // Steps until so many looks in a row were cut short; returns how long
+    std::uint32_t UntilCut(int looks)
+    {
+        std::uint32_t passed = 0;
+        for (; out.cutShort != looks && passed < 10000; passed += TICK_MS)
+            Step();
+        return passed;
+    }
+
+    void Closes() { circle.at = {10.0f, 14.0f, 0.0f}; }  // onto the way round and the route
 
     // Steps while the answer stays, at most `most` ms; returns how long
     std::uint32_t While(Answer answer, std::uint32_t most = 120000)
@@ -824,6 +852,98 @@ void NoWayRound()
         }
 }
 
+// A search cut short stops no bot whose way is still open (AZ.13)
+void KeepsItsWay()
+{
+    for (Result const lost : {Result::Bounds, Result::None})
+    {
+        // Three looks on the way, the fourth is no way; no look is progress
+        ++world;
+        Hand hand(Entry::Shut, false);
+        hand.Step();
+        hand.told.result = lost;
+        Spot const aim = hand.out.aim;
+        std::uint32_t const walked = hand.While(Answer::Round);
+        Check(4, walked == WayRoundRules::ASK_MS + 3 * WATCH_MS, "a bot stops though its way is open",
+              static_cast<float>(walked));
+        Check(4, hand.out.answer == Answer::GiveUp && hand.out.cutShort == 4 && hand.told.searches == 5,
+              "the looks on a kept way never end", static_cast<float>(hand.told.searches));
+        Check(2, hand.out.triedMs == walked, "the clock of a kept way stands", static_cast<float>(hand.out.triedMs));
+        // The layer keeps the edges of the look that found the way
+        Hand edges(Entry::Shut, false);
+        edges.Step();
+        edges.state.found.leastEdge[0] = 3.0f;
+        edges.told.result = lost;
+        edges.told.shuts = 1;
+        edges.UntilCut(1);
+        Check(7,
+              edges.out.kept && edges.out.asked && edges.state.found.leastEdge[0] == 3.0f &&
+                  edges.state.found.shuts == 1 && Yards(edges.out.aim, aim) == 0.0f,
+              "a kept way with another's edges", edges.state.found.leastEdge[0]);
+        edges.told.result = Result::Round;
+        edges.UntilCut(0);
+        Check(7, edges.out.asked && !edges.out.kept, "a way found is told as kept");
+
+        // A creature on the way: it stops at the next look, on a kept way as well
+        for (bool const kept : {false, true})
+        {
+            Hand closed(Entry::Shut, false);
+            closed.Step();
+            closed.told.result = lost;
+            if (kept)
+                closed.UntilCut(1);
+            closed.Closes();
+            std::uint32_t const on = closed.While(Answer::Round);
+            Check(7, on <= WATCH_MS && closed.out.answer == Answer::Wait && closed.out.why == Why::CutShort,
+                  "a closed way is kept", static_cast<float>(on), static_cast<float>(closed.out.answer));
+        }
+    }
+    {
+        // A fight on the way goes on; the fourth look takes the route itself, without a way
+        ++world;
+        Hand hand(Entry::Fight, true);
+        hand.Step();
+        hand.told.result = Result::Bounds;
+        for (int looks = 1; looks < CUT_SHORT_MAX; ++looks)
+        {
+            hand.UntilCut(looks);
+            Check(4, hand.out.answer == Answer::Fight && hand.out.kept && hand.out.creature == 7,
+                  "a bot stops on its way to a fight", static_cast<float>(hand.out.answer), static_cast<float>(looks));
+        }
+        hand.UntilCut(CUT_SHORT_MAX);
+        Check(4, hand.out.answer == Answer::Fight && !hand.out.kept && hand.out.cost == NO_WAY,
+              "a fight's way is kept beyond three looks", static_cast<float>(hand.out.answer));
+        // One the bot no longer takes shuts the way
+        Hand taken(Entry::Fight, true);
+        taken.Step();
+        taken.told.result = Result::Bounds;
+        taken.told.shutWhenStruck = false;
+        taken.circle.entry = Entry::Shut;
+        taken.UntilCut(1);
+        Check(7, taken.out.answer == Answer::Wait, "a way to a fight no longer taken is kept",
+              static_cast<float>(taken.out.answer));
+    }
+    {
+        // Ways found between looks cut short, and no yard got on: struck after 20 s. A struck way is not kept
+        ++world;
+        Hand hand(Entry::Shut, false);
+        std::uint32_t passed = 0;
+        for (; !hand.out.struck && passed < 60000; passed += TICK_MS)
+        {
+            hand.told.result = hand.out.cutShort == CUT_SHORT_MAX - 1 || !passed ? Result::Round : Result::Bounds;
+            hand.Step();
+        }
+        Check(2, passed >= PROGRESS_MS && passed <= PROGRESS_MS + 4000, "a way kept again and again has no clock",
+              static_cast<float>(passed));
+        Check(1, hand.out.answer == Answer::Round, "the strike is not from the next look on",
+              static_cast<float>(hand.out.answer));
+        hand.told.result = Result::Bounds;
+        hand.Goes(WATCH_MS);
+        Check(1, hand.out.answer == Answer::Wait && hand.out.why == Why::CutShort, "a struck way is kept",
+              static_cast<float>(hand.out.answer));
+    }
+}
+
 void ByHand()
 {
     place = "by hand";
@@ -862,6 +982,7 @@ void ByHand()
         hand.Step();
         Check(1, hand.out.answer == Answer::Round, "no way round to drop", static_cast<float>(hand.out.answer));
         hand.told.result = Result::None;
+        hand.Closes();
         hand.While(Answer::Round);
         Check(4, hand.out.answer == Answer::Wait && hand.out.why == Why::CutShort, "a way round dropped on one look",
               static_cast<float>(hand.out.answer));
@@ -881,13 +1002,13 @@ void ByHand()
         Hand hand(Entry::Shut, false);
         hand.Step();
         hand.told.result = Result::None;
-        hand.While(Answer::Round);
+        hand.UntilCut(1);
         hand.told.result = Result::Round;
-        hand.While(Answer::Wait);
+        hand.UntilCut(0);
         Check(4, hand.out.answer == Answer::Round && !hand.out.cutShort, "a way found again does not end the count");
         hand.told.result = Result::None;
-        hand.While(Answer::Round);
-        Check(4, hand.out.answer == Answer::Wait && hand.out.cutShort == 1, "the second loss is not counted anew",
+        hand.UntilCut(1);
+        Check(4, hand.out.answer == Answer::Round && hand.out.cutShort == 1, "the second loss is not counted anew",
               static_cast<float>(hand.out.cutShort));
         Hand never(Entry::Shut, false);
         never.told.result = Result::None;
@@ -941,9 +1062,10 @@ void ByHand()
         hand.While(Answer::Wait);
         Check(4, hand.out.answer == Answer::Round && !hand.out.cutShort, "a way found does not end the count");
         hand.told.result = Result::Bounds;
-        hand.While(Answer::Round);
-        Check(4, hand.out.answer == Answer::Wait && hand.out.cutShort == 1, "the count goes on after a way");
+        hand.UntilCut(1);
+        Check(4, hand.out.answer == Answer::Round && hand.out.cutShort == 1, "the count goes on after a way");
     }
+    KeepsItsWay();
     ++world;
     {
         // A creature that stays put shuts the way: no wait. One that moves: 30 s, then run past, else give up
@@ -1333,6 +1455,7 @@ struct Walked
     long questions = 0;
     long none = 0;
     long bounds = 0;
+    long kept = 0;
     double seconds = 0.0;
     double stood = 0.0;
     float nearest = 0.0f;  // the largest share of its bound a walk took
@@ -1798,6 +1921,47 @@ void CheckKept(Trip const& trip, WalkIn const& in, WalkOut const& out)
     }
 }
 
+// The looks cut short on a walked way: it is kept while no circle that is shut now lies on it, which the stop would
+// keep the bot out of, and only then
+void CheckKeptWay(Trip const& trip, WalkIn const& in, WalkState const& before, WalkOut const& out)
+{
+    constexpr float SLACK = 0.3f;
+    constexpr float STEP = 0.5f;
+    bool const walked = (before.answer == Answer::Round || before.answer == Answer::Fight) && Found(before.found);
+    if (!out.asked || !walked || !(out.kept || out.why == Why::CutShort) || (before.struck & Bit(before.answer)))
+        return;
+    WayRoundRules::Way const& way = before.found.way;
+    bool enters = false;  // clearly
+    bool close = false;   // or nearly
+    for (Circle const& circle : trip.circles)
+    {
+        if (!trip.known.count(circle.id) || !WayRoundRules::InSight(in.way, circle) ||
+            WayRoundRules::EdgeAt(circle, trip.bot, 0.0f) < 0.0f)
+            continue;
+        bool const shut = circle.entry == Entry::Shut || (before.struck & Bit(Answer::Fight));
+        Spot from = trip.bot;
+        float yards = 0.0f;
+        for (std::size_t i = std::max(before.ahead, NextOn(way, trip.bot)); i < way.count; ++i)
+        {
+            float const length = Yards(from, way.points[i]);
+            for (float along = 0.0f; along <= length; along += STEP)
+            {
+                float const edge =
+                    WayRoundRules::EdgeAt(circle, Between(from, way.points[i], length > 0.0f ? along / length : 0.0f),
+                                          (yards + along) / SPEED);
+                enters = enters || (shut && edge < -SLACK);
+                close = close || edge < BESIDE_YARDS + SLACK;
+            }
+            yards += length;
+            from = way.points[i];
+        }
+    }
+    if (out.kept)
+        Check(7, !enters, "a kept way enters a shut circle", static_cast<float>(before.answer));
+    else if (before.answer == Answer::Round)
+        Check(4, close, "a bot stops though its way is open", static_cast<float>(before.answer));
+}
+
 // AV.48: a bot that ran past one creature as `before` was left, and stands in its circle or within the margin the
 // search counts as inside, still runs past it
 void CheckHeld(Trip const& trip, WalkIn const& in, WalkState const& before, WalkOut const& out)
@@ -1890,7 +2054,6 @@ Walked Walk(Dice& dice, Kind const& kind, int worlds)
             WalkState again = trip.state;
             std::unique_ptr<WayRoundRules::Floor> const floor =
                 replays ? std::make_unique<WayRoundRules::Floor>(*trip.floor) : nullptr;
-            std::uint8_t const struck = trip.state.struck;
             float const leastBefore = trip.state.leastCost;
             WalkState const stateBefore = trip.state;
             trip.searches = 0;
@@ -1933,7 +2096,9 @@ Walked Walk(Dice& dice, Kind const& kind, int worlds)
             if (witness.standAllMs && std::min(leastBefore, trip.state.leastCost) <= anewCost - WAIT_ANEW_YARDS &&
                 anewCost < NO_WAY && out.asked && !Found(said))
                 witness.standAllMs = 0;
-            CheckTable(in, trip.state, out, said, struck, searches, witness);
+            CheckTable(in, trip.state, out, said, stateBefore, searches, witness);
+            CheckKeptWay(trip, in, stateBefore, out);
+            walked.kept += out.kept;
             if (out.answer == Answer::Wait)
             {
                 if (!witness.standAllMs || anewCost == NO_WAY)
@@ -2194,7 +2359,7 @@ Crossed Cross(Hills const& hills)
         in.way.circles = trip.circles.data();
         in.way.circleCount = trip.circles.size();
         WalkOut const out = Step(trip.state, in, trip);
-        if (out.asked)
+        if (out.asked && !out.kept)
         {
             edges.clear();
             for (std::size_t c = 0; c < trip.circles.size(); ++c)
@@ -2452,7 +2617,7 @@ Fought TwoInARow(bool begins, float secondAt = 34.0f, float goalAt = 50.0f, floa
         WalkOut const out = Step(trip.state, in, trip);
         if (busyMs)
             continue;
-        if (out.asked)
+        if (out.asked && !out.kept)
         {
             edges.clear();
             for (std::size_t c = 0; c < trip.circles.size(); ++c)
@@ -2755,10 +2920,11 @@ void Walks(Dice& dice, int worlds)
         for (auto const& [why, count] : walked.ends)
             std::printf(" %s %ld", WordOf(why), count);
         std::printf(
-            "; %ld fights, %ld run past, %ld questions (%ld none, %ld bounds), %.0f s a walk, %.1f s stood, %.0f %% of "
+            "; %ld fights, %ld run past, %ld questions (%ld none, %ld bounds, %ld kept), %.0f s a walk, %.1f s stood, "
+            "%.0f %% of "
             "the "
             "bound at most\n",
-            walked.fought, walked.passed, walked.questions, walked.none, walked.bounds,
+            walked.fought, walked.passed, walked.questions, walked.none, walked.bounds, walked.kept,
             walked.seconds / static_cast<double>(walked.worlds), walked.stood / static_cast<double>(walked.worlds),
             walked.nearest * 100.0f);
     }
@@ -3977,7 +4143,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 44> MUTANTS{{
+constexpr std::array<MutantRow, 48> MUTANTS{{
     {Mutant::RowNamesTheNearest, "names the nearest circle where a farther one shut the way", 1},
     {Mutant::SearchesTwice, "searches twice in one look", 1},
     {Mutant::NothingStruck, "strikes no answer", 2},
@@ -4022,6 +4188,10 @@ constexpr std::array<MutantRow, 44> MUTANTS{{
     {Mutant::HeldWithoutClock, "keeps no clock while it asks nothing inside", 9},
     {Mutant::HeldToTheEdge, "asks anew within the margin before the edge", 9},
     {Mutant::HeldThoughStruck, "runs on inside after the notice", 9},
+    {Mutant::KeptThoughClosed, "does not look at a kept way again", 7},
+    {Mutant::KeptIsProgress, "counts a kept look as progress", 2},
+    {Mutant::KeptWithoutEnd, "keeps its way look after look without end", 4},
+    {Mutant::KeptThoughStruck, "keeps a struck way", 1},
 }};
 
 // The players' wrong rules: caught by Players
@@ -4035,7 +4205,7 @@ struct PlayerRow
     SteeringRules::Mutant known = SteeringRules::Mutant::None;
 };
 
-constexpr std::array<PlayerRow, 19> PLAYER_MUTANTS{{
+constexpr std::array<PlayerRow, 20> PLAYER_MUTANTS{{
     {Mutant::PlayerUnseen, "walks through a player's circle behind a wall", K1},
     {Mutant::PlayerClocksRun, "runs its clocks while a player shuts the route", K2},
     {Mutant::PlayerNoReason, "answers a player as a creature", K2},
@@ -4049,6 +4219,7 @@ constexpr std::array<PlayerRow, 19> PLAYER_MUTANTS{{
     {Mutant::PastInReach, "runs past a creature in a player's reach", K4},
     {Mutant::PastThePlayer, "runs past a player", K4},
     {Mutant::AnyCircleIsAPlayer, "takes a creature for a player", K5},
+    {Mutant::KeptAtAPlayer, "keeps its way though a player shuts the route", K2},
     {Mutant::PlayerStandsAtTheRim, "has a player stand at the rim of the sight", K6},
     {Mutant::None, "has a player stand where it is", K6, WayRoundRules::Mutant::CirclesStandStill},
     {Mutant::GivenBackInSight, "gives the source back when the next 60 yd are clear", K7, WayRoundRules::Mutant::None,

@@ -3013,6 +3013,9 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
     {
         ++store.walkChoices;
         walkAsksAll.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (out.asked && !out.kept)
+    {
         way.edgeCount = way.circleCount;
         for (std::size_t c = 0; c < way.circleCount; ++c)
             way.edges[c] = {way.circles[c].id, way.state.found.leastEdge[c]};

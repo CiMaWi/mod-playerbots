@@ -469,7 +469,7 @@ void StepWalk(Scene& scene, Walker& me, WayRouteRules::Route const& route, bool 
         ++me.straights;
         Say(scene, me, "goes straight on");
     }
-    if (out.asked)
+    if (out.asked && !out.kept)
     {
         way.edges.clear();
         for (std::size_t c = 0; c < circles.size(); ++c)
