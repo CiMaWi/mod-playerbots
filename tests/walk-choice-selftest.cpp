@@ -37,6 +37,7 @@
 #include "ThreatWalkRules.h"
 #include "WalkChoiceRules.h"
 #include "WayCircleRules.h"
+#include "WayRouteRules.h"
 
 namespace
 {
@@ -2963,11 +2964,49 @@ void Walks(Dice& dice, int worlds)
     }
 }
 
+// A walk that reached its end (awareness-7 AZ21c): the bot 2 yd short of it, a creature beside the last yards, the end
+// itself free. The last yards' own test refused "arrived", the walk began, stood and was struck
+void AtItsEnd()
+{
+    place = "at its end";
+    world = 1;
+    Trip trip;
+    Spot const goal{50.0f, 0.0f, 0.0f};
+    trip.path = {Spot{}, goal};
+    trip.bot = {48.0f, 0.0f, 0.0f};
+    Creature beside;
+    beside.circle = ReachAt(46.0f, 12.5f, 12.0f);
+    beside.circle.id = 1;
+    trip.creatures = {beside};
+    WalkIn in = trip.In(1);
+    WayRouteRules::Route const route = WayRouteRules::RouteOf(trip.bot, &goal, 1, true, nullptr);
+    Check(4,
+          WayRouteRules::Arrived(route) && WayRoundRules::EdgeAt(beside.circle, goal, 0.0f) > 0.0f &&
+              WayRoundRules::Meets(in.way, WayRoundRules::CELL_MARGIN_YARDS, WayRouteRules::ARRIVED_YARDS),
+          "no creature beside the last yards to a free end");
+    trip.Ground();
+    bool round = false;
+    bool struck = false;
+    for (std::uint32_t ms = 1; ms < 30000 && !struck; ms += TICK_MS)
+    {
+        in = trip.In(ms);
+        WalkOut const out = WalkChoiceRules::Step(trip.state, in, trip);
+        round = round || out.answer == Answer::Round;
+        struck = out.answer == Answer::GiveUp;
+    }
+    Check(4, round && struck, "a walk begun at its end is not struck where it stands", static_cast<float>(round));
+    in = trip.In(1);
+    Check(4, WayRouteRules::Over(route, in.way.circles, in.way.circleCount, true),
+          "a held walk at its end is not over");
+    Check(4, WayRouteRules::Over(route, in.way.circles, in.way.circleCount, false), "a walk at its end begins again");
+}
+
 void All(int worlds)
 {
     Dice dice{std::mt19937(seed)};
     outside = 0;
     ByHand();
+    AtItsEnd();
     RunsPast();
     HoldsInside();
     Pursuits();

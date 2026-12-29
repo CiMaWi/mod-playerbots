@@ -2932,8 +2932,7 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
     // The walk itself goes the last yards, else the layer would keep the bot at its end. A bot that looks for a pull
     // stands first
     std::uint64_t pullOpen = fights ? 0 : StandsForPull(botAI);
-    if (!pullOpen && WayRouteRules::Arrived(route) &&
-        !WayRoundRules::Meets(in.way, WayRoundRules::CELL_MARGIN_YARDS, WayRouteRules::ARRIVED_YARDS))
+    if (!pullOpen && WayRouteRules::Over(route, way.circles.data(), way.circleCount, held))
     {
         store.way.reset();
         return !held || Withdraw(botAI, bot, store, "arrived", now);
