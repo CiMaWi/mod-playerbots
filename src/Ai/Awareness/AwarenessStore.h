@@ -45,6 +45,8 @@ struct WalkCache
     float radius = -1.0f;
     std::array<AwarenessRules::Walk, AwarenessRules::CANDIDATES_MAX> walk{};
     std::array<float, AwarenessRules::CANDIDATES_MAX> ground{};
+    bool deep = false;  // AZ14: the corpse is in deep water; `heights` are the candidates' then
+    std::array<float, AwarenessRules::CANDIDATES_MAX> heights{};
 };
 
 // AW8: the memo of one return from death (INTERFACE.md §3.4): the death it belongs to (AwarenessRules::DeathKey), when

@@ -484,6 +484,9 @@ void FillSelf(PlayerbotAI const* botAI, Player* bot, AwarenessRules::Self& self)
     self.x = bot->GetPositionX();
     self.y = bot->GetPositionY();
     self.z = bot->GetPositionZ();
+    LiquidData const& liquid = bot->GetLiquidData();
+    self.deepWater =
+        liquid.Status != LIQUID_MAP_NO_WATER && AwarenessRules::DeepWater(liquid.Level, liquid.DepthLevel, self.z);
     self.level = bot->GetLevel();
     self.playerClass = bot->getClass();
     self.role = RoleOf(bot);

@@ -173,7 +173,7 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
         // AW50: the point the ghost waits at is kept for the death and judged again at each look; the search's winner
         // replaces it only as MovesOn allows. Addendum 3: the clock reads that point, the one lines 7 and 8 read
         if (memo.point.found)
-            memo.point.answer = JudgePoint(botAI, Position(memo.point.x, memo.point.y, memo.point.z));
+            memo.point.answer = JudgePoint(botAI, Position(memo.point.x, memo.point.y, memo.point.z), memo.point.deep);
         memo.point = AwarenessRules::KeepPoint(memo.point, memo.pointMs, searched, nowMs, afterWait, facts.worth);
         memo.unclearStartMs = AwarenessRules::UnclearStart(memo.unclearStartMs, memo.point, nowMs);
         facts.unclearSeconds = memo.unclearStartMs ? getMSTimeDiff(memo.unclearStartMs, nowMs) / 1000 : 0;

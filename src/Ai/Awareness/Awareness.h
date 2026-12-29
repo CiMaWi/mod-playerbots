@@ -112,8 +112,9 @@ std::uint64_t FightsWhom(Player* bot, Unit* unit);
 void Snapshot(PlayerbotAI const* botAI, Player* subject, Store& into);
 
 // Who reaches this point of the bot's map (AwarenessRules::JudgePoint, INTERFACE.md §3.2) on a picture at most
-// FRESH_IN_FIGHT_MS old whoever asks. No row, no side effect; a bot that is not in the world answers not in view
-AwarenessRules::PointAnswer JudgePoint(PlayerbotAI* botAI, Position const& position);
+// FRESH_IN_FIGHT_MS old whoever asks. No row, no side effect; a bot that is not in the world answers not in view.
+// AZ14: `deepPoint`, the point is in deep water
+AwarenessRules::PointAnswer JudgePoint(PlayerbotAI* botAI, Position const& position, bool deepPoint = false);
 
 // `sides` (AwarenessRules::JudgeSides, INTERFACE.md §3.8) about the unit of this guid, 0 or the bot's own guid naming
 // the bot: whether its side holds the fight it stands in, from the links of a picture at most FRESH_IN_FIGHT_MS old. A

@@ -381,6 +381,7 @@ struct Self
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
+    bool deepWater = false;  // AZ14: it is in water it cannot wade (DeepWater)
     std::uint8_t level = 0;
     std::uint8_t playerClass = 0;
     Role role = Role::Other;

@@ -1786,6 +1786,54 @@ bool Counting(Seen const& unit)
            unit.busy != Busy::Dead;
 }
 
+// AZ14: in deep water the engine's straight distance in three dimensions counts; on land the planar one
+void TestPointDeep()
+{
+    Seen below = Hostile(311, 30.0f, 0.0f);
+    below.reachYards = 10.0f;
+    below.z = -70.0f;
+    Picture deep = Pictured({below});
+    deep.self.deepWater = true;
+    Check(JudgePoint(deep, 30.0f, 0.0f).clear, "deep: a creature 70 yd under the swimmer does not reach");
+    below.z = -5.0f;
+    Picture near = Pictured({below});
+    near.self.deepWater = true;
+    Check(!JudgePoint(near, 30.0f, 0.0f).clear, "deep: a creature 5 yd under it still reaches");
+    below.z = -20.0f;
+    Check(!JudgePoint(Pictured({below}), 42.0f, 0.0f).clear, "deep: on land a slope is measured as before");
+    landInDepthMutant = true;
+    Check(JudgePoint(Pictured({below}), 42.0f, 0.0f).clear, "deep mutant: land measured the same way is caught");
+    landInDepthMutant = false;
+
+    // A point's own height, as the ghost's candidates have it, wins over the bot's; an evading creature's home height
+    below.z = -70.0f;
+    Picture surface = Pictured({below});
+    surface.self.deepWater = true;
+    float const low = -65.0f;
+    Check(!JudgePoint(surface, 30.0f, 0.0f, nullptr, &low).clear, "deep: a point 5 yd over the creature is reached");
+    float const top = 0.0f;
+    Check(JudgePoint(Pictured({below}), 30.0f, 0.0f, nullptr, &top).clear, "deep: a deep point is judged from land");
+    Seen home = WithBusy(below, Busy::Evading);
+    home.homeX = 30.0f;
+    home.homeZ = 0.0f;
+    Picture homeward = Pictured({home});
+    homeward.self.deepWater = true;
+    Check(!JudgePoint(homeward, 30.0f, 0.0f).clear, "deep: an evading creature is measured at its home's height");
+
+    // The search judges each candidate at its own height and says so
+    Spot const spots[] = {{30.0f, 0.0f}};
+    float const heights[] = {-45.0f};
+    auto const walkable = [](std::size_t, bool) { return WalkAnswer{Walk::Yes, true, -45.0f}; };
+    SafePoint safe = FindSafePoint(surface, 30.0f, 0.0f, spots, 1, walkable, WALK_TESTS_MAX, heights);
+    Check(safe.found && safe.clear && safe.deep, "deep: a candidate 25 yd over the bed's creature is clear");
+    float const bed[] = {-68.0f};
+    safe = FindSafePoint(surface, 30.0f, 0.0f, spots, 1, walkable, WALK_TESTS_MAX, bed);
+    Check(safe.found && !safe.clear, "deep: a candidate at the creature's depth is reached");
+
+    Check(DeepWater(0.0f, -10.0f, 0.0f) && DeepWater(0.0f, -10.0f, -5.0f), "deep water: on it and in it");
+    Check(!DeepWater(0.0f, -1.0f, -0.5f) && !DeepWater(0.0f, -10.0f, 5.0f), "deep water: not waded, not a bridge");
+}
+
 void TestPointFixed()
 {
     // One idle creature at 30 0 with a reach of 10
@@ -19327,6 +19375,7 @@ int main(int argc, char** argv)
     TestBegan();
     TestRows();
     TestScene();
+    TestPointDeep();
     TestPointFixed();
     TestPointGenerated();
     TestSafeGenerated();

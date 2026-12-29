@@ -57,7 +57,7 @@
 
 namespace Awareness
 {
-AwarenessRules::PointAnswer JudgePoint(PlayerbotAI* botAI, Position const& position)
+AwarenessRules::PointAnswer JudgePoint(PlayerbotAI* botAI, Position const& position, bool deepPoint)
 {
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness point", nullptr) : nullptr;
@@ -65,7 +65,11 @@ AwarenessRules::PointAnswer JudgePoint(PlayerbotAI* botAI, Position const& posit
     Player* bot = botAI->GetBot();
     AwarenessRules::PointAnswer answer;
     if (bot && bot->IsInWorld())
-        answer = AwarenessRules::JudgePoint(picture, position.GetPositionX(), position.GetPositionY());
+    {
+        float const z = position.GetPositionZ();
+        answer = AwarenessRules::JudgePoint(picture, position.GetPositionX(), position.GetPositionY(), nullptr,
+                                            deepPoint || picture.self.deepWater ? &z : nullptr);
+    }
     if (pmo)
         pmo->finish();
     return answer;

@@ -61,6 +61,24 @@ float GhostFloorAt(Player* bot, Position const& corpse, AwarenessRules::Spot con
                                       corpse.GetExactDist2d(spot.x, spot.y));
 }
 
+// AZ14: with the corpse in deep water the ghost's candidates are judged at the heights GhostFloor gives them over a bed
+// that lies deeper (the surface in the reclaim's reach, else the corpse's depth), with one liquid query for all of them
+void SeaHeights(Player* bot, Position const& corpse,
+                std::array<AwarenessRules::Spot, AwarenessRules::CANDIDATES_MAX> const& spots, std::size_t count,
+                WalkCache& cache)
+{
+    LiquidData const liquid =
+        bot->GetMap()->GetLiquidData(bot->GetPhaseMask(), corpse.GetPositionX(), corpse.GetPositionY(),
+                                     corpse.GetPositionZ(), bot->GetCollisionHeight(), {});
+    if (liquid.Status == LIQUID_MAP_NO_WATER ||
+        !AwarenessRules::DeepWater(liquid.Level, liquid.DepthLevel, corpse.GetPositionZ()))
+        return;
+    cache.deep = true;
+    for (std::size_t i = 0; i < count; ++i)
+        cache.heights[i] = AwarenessRules::GhostFloor(INVALID_HEIGHT, liquid.Level, corpse.GetPositionZ(),
+                                                      corpse.GetExactDist2d(spots[i].x, spots[i].y));
+}
+
 // Whether the candidate's floor at height `ground` is one the bot walks to from `from`: the centre, or with `corpse`
 // the ghost's place (AX25)
 bool FloorWalkable(Player* bot, Position const& from, Position const* corpse, AwarenessRules::Spot const& spot,
@@ -210,6 +228,8 @@ AwarenessRules::SafePoint FindSafePoint(PlayerbotAI* botAI, Position const& cent
         cache->fromX = from.GetPositionX();
         cache->fromY = from.GetPositionY();
         cache->fromZ = from.GetPositionZ();
+        if (corpse)
+            SeaHeights(bot, *corpse, spots, count, *cache);
     }
     WalkCache& kept = *cache;
     auto walkable = [bot, &centre, &from, corpse, &spots, &kept](std::size_t index, bool mayTest)
@@ -225,7 +245,8 @@ AwarenessRules::SafePoint FindSafePoint(PlayerbotAI* botAI, Position const& cent
         return AwarenessRules::WalkAnswer{kept.walk[index], true, ground};
     };
     safe =
-        AwarenessRules::FindSafePoint(picture, bot->GetPositionX(), bot->GetPositionY(), spots.data(), count, walkable);
+        AwarenessRules::FindSafePoint(picture, bot->GetPositionX(), bot->GetPositionY(), spots.data(), count, walkable,
+                                      AwarenessRules::WALK_TESTS_MAX, kept.deep ? kept.heights.data() : nullptr);
     if (pmo)
         pmo->finish();
     return safe;
