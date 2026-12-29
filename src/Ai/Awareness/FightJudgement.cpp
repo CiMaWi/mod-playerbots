@@ -528,8 +528,6 @@ AwarenessRules::HoldSet HoldsFor(PlayerbotAI* botAI, Picture const& picture, std
     return holds;
 }
 
-namespace
-{
 AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRules::FightWhy why,
                                         std::array<std::uint64_t, AwarenessRules::FIGHT_MEMBERS_MAX>& memberGuids)
 {
@@ -652,6 +650,8 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
     return fight;
 }
 
+namespace
+{
 // AX2: who of the members who fought beside the bot stands now, a bit each (at most FIGHT_MEMBERS_MAX)
 std::uint8_t MembersStanding(Player* bot, Store const& store)
 {
@@ -720,6 +720,9 @@ void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why)
         EventLog::Emit(bot, EventLog::EventType::Retreat, "refused", answer.chaserCount,
                        AwarenessRules::RetreatRefusedAmount(answer.leaveEnd, answer.stayEnd, answer.theirs, worth));
     store.fightAnswer = answer;
+    // AZ12: a flight's turn names what changed since the judgement before it
+    if (!store.fleeing)
+        store.fightStand = AwarenessRules::StandOf(input, answer);
     store.finishWait = AwarenessRules::KeptWait(store.finishWait, input, answer.finishing, getMSTime());
     store.fightJudgedPct = input.healthPct;
     if (changed)

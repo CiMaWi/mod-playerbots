@@ -385,6 +385,9 @@ enum class FlightMutant : std::uint8_t
     // water-movement WM13's wrong rules of a flight's water
     WaterFromSwimmer,  // one chaser that stays out of water is enough
     WaterPastChaser,   // water that a chaser is nearer to
+    // awareness-7 AZ12's wrong rules of the turn (JudgeTurn)
+    TurnNoMargin,      // it turns as soon as the leave no longer holds
+    TurnMembersWhole,  // the members' strengths added to the bot's own, as the turn did before
 };
 inline FlightMutant flightMutant = FlightMutant::None;
 #endif
@@ -988,14 +991,17 @@ inline double SideLeaveEnd(FightAnswer const& judged, FlightForecast const& fore
 }
 
 // AT5a (§3.4, AT.2): staying is lost when it is forecast to end at or below this share of the side's health (a tuning
-// value read on the nights). It lies below RESERVE, so a fight left is never one the flight's turn takes again
+// value read on the nights)
 constexpr double LEAVE_MARGIN = 0.05;
+// AZ12: a flight turns when staying is forecast to end above this share of the side's health (JudgeTurn): the reserve a
+// take keeps, clearly above LEAVE_MARGIN, so a fight left is never one the flight's turn takes again on the same facts
+constexpr double TURN_MARGIN = RESERVE;
 // AT5a: the bot's target is about to die at or below this health in % (about one more of the bot's blows)
 constexpr float FINISH_PCT = 10.0f;
 // AT5a: a finishing wait lasts at most this long (one swing of the slowest weapon, 3.8 s, and some); a target that
 // runs for help or stays out of reach holds a due leave no longer
 constexpr std::uint32_t FINISH_WAIT_MS = 5000;
-static_assert(LEAVE_MARGIN < RESERVE, "a left fight would be taken again at once");
+static_assert(LEAVE_MARGIN < TURN_MARGIN, "a left fight would be taken again at once");
 
 // The leave (AS11b, AT5a): judged, staying forecast to end at or below the margin, and the flight forecast to live
 // through the resets and to keep more than staying. AT5a dropped rule (a) (the reserve not kept)
@@ -1466,7 +1472,7 @@ enum class FlightOutcome : std::uint8_t
              // fight is judged again. AT.7: a forecast after the take ends nothing (builds before AT6b wrote
              // `caught`, for a forecast that turned too)
     Bound,   // the take's forecast to the last reset and one leash timer more have passed (AS29): it turns as at ground
-    Turned,  // AS29b (AS.46): the fight judged again would be taken (JudgeTurn): the bot fights what follows it
+    Turned,  // AS29b (AS.46): staying keeps the reserve again (JudgeTurn, AZ12): the bot fights what follows it
     Count
 };
 
@@ -1548,24 +1554,114 @@ constexpr bool TurnAsked(bool chasersChanged, std::uint32_t askedMs, std::uint32
     return chasersChanged || nowMs - askedMs >= FLIGHT_TURN_ASK_MS;
 }
 
-// AS29b (AS.46, S3): the turn. While the bot flees, the fight is judged again as `target` judges a fight it would start
-// (JudgeTarget): on `aim`, the nearest creature that still fights the bot, on the picture at the bot's health and place
-// now, with what would join there (`joins`, the engine's call at this place as Awareness::JoinersIn gives it, and the
-// approach's joiners) and the careful stretch as that judgement keeps it (`careful`). The flight turns when that takes
-// the fight. Never for a flight of the engine rule's leave (`unfightable`: it fled from creatures the bot cannot fight,
-// and a turn would loop with the engine's retry), on an aim that is not a living unit fighting the bot, or while the
-// picture holds fewer units against the bot than `fighting`, the chasers that fight it now (one the picture misses
-// would weigh nothing). After a turn the bot may leave again, away from the fight's takes (FlightClosed)
-inline TargetAnswer JudgeTurn(Picture const& picture, std::int16_t aim, UnitList const& joins, std::uint8_t fighting,
-                              bool careful, bool unfightable)
+// AZ12: a fight's facts as the judgement read them, kept to name what changed until the turn
+struct FightStand
 {
-    if (unfightable || fighting == 0 || aim < 0 || aim >= picture.count)
-        return TargetAnswer{};
-    Seen const& unit = picture.units[aim];
-    if (unit.busy == Busy::Dead || !Fights(unit) || unit.fightsIndex != THE_BOT ||
-        SidesAround(picture, THE_BOT).against.size < fighting)
-        return TargetAnswer{};
-    return JudgeTarget(picture, THE_BOT, aim, joins, careful);
+    std::uint8_t units = 0;
+    std::uint8_t beside = 0;   // the members the leave counts (JudgedBeside)
+    std::uint32_t theirs = 0;  // the units' price, thousandths
+    double health = 0.0;       // the side's, as a share
+};
+
+inline FightStand StandOf(FightInput const& fight, FightAnswer const& answer)
+{
+    std::size_t const members = std::min<std::size_t>(fight.memberCount, FIGHT_MEMBERS_MAX);
+    return FightStand{
+        answer.chaserCount,
+        static_cast<std::uint8_t>(std::count_if(fight.members.begin(), fight.members.begin() + members, JudgedBeside)),
+        answer.theirs, SidePct(fight.healthPct, fight.petShare, fight.petPct) / 100.0};
+}
+
+// AZ12: what turned a flight since its fight was judged (the reason of the end's row)
+enum class TurnWhy : std::uint8_t
+{
+    Fewer,    // fewer units
+    Mate,     // more members beside the bot
+    Cheaper,  // the same units cost less (hurt or held)
+    Healed,   // the side's health rose
+    Flight,   // none of these (a cooldown ready, a member healed)
+    Count
+};
+
+constexpr char const* Word(TurnWhy why)
+{
+    switch (why)
+    {
+        case TurnWhy::Fewer:
+            return "fewer";
+        case TurnWhy::Mate:
+            return "mate";
+        case TurnWhy::Cheaper:
+            return "cheaper";
+        case TurnWhy::Healed:
+            return "healed";
+        case TurnWhy::Flight:
+            return "flight";
+        default:
+            return "?";
+    }
+}
+
+struct TurnAnswer
+{
+    bool turns = false;
+    TurnWhy why = TurnWhy::Flight;
+    FightAnswer fight;   // the leave's judgement of the fight now
+    double share = 1.0;  // its StayShare
+};
+
+// With as many units and no more members: what gave more of the health staying keeps, the units' price or the health
+inline TurnWhy TurnWhyOf(FightStand const& taken, FightStand const& now, double worth, double share)
+{
+    if (now.units < taken.units)
+        return TurnWhy::Fewer;
+    if (now.beside > taken.beside)
+        return TurnWhy::Mate;
+    double const then = taken.theirs / 1000.0 / worth;
+    double const price = now.theirs / 1000.0 / worth;
+    double const cheaper = (then * then - price * price) * share;
+    double const healed = now.health - taken.health;
+    if (std::max(cheaper, healed) <= 0.0)
+        return TurnWhy::Flight;
+    return cheaper >= healed ? TurnWhy::Cheaper : TurnWhy::Healed;
+}
+
+// AZ12: the turn asks the leave's own judgement (JudgeFight) on the whole fight as it is now, read as the leave reads
+// it (Awareness::FightInputOf): the flight turns when staying is forecast to end above TURN_MARGIN. A leave needs an
+// end at or below LEAVE_MARGIN, so no state gives leave and turn. The units a member holds count too: the leave counts
+// them. The end is asked and not the verdict: a leave the forecast refuses is a stay as well. No turn where the leave
+// does not judge (FightScope other than Judged; the flight's own mark, `fled`, is taken off), for a flight of the
+// engine rule's leave (`unfightable`: a turn would loop with the engine's retry), or while the fight holds fewer units
+// than `fighting`, the chasers that fight the bot now. `taken`: the fight as last judged before the flight. After a
+// turn the bot may leave again, away from the fight's takes (FlightClosed)
+inline TurnAnswer JudgeTurn(FightInput fight, FightStand const& taken, std::uint8_t fighting, bool unfightable)
+{
+    TurnAnswer answer;
+    if (unfightable || fighting == 0 || fight.count < fighting)
+        return answer;
+    fight.fled = false;
+    answer.fight = JudgeFight(fight);
+    FightStand const now = StandOf(fight, answer.fight);
+    double const worth = FoughtWorth(fight);
+    answer.share = StayShare(fight, worth, now.health);
+    double margin = TURN_MARGIN;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::TurnNoMargin)
+        margin = LEAVE_MARGIN;
+    if (flightMutant == FlightMutant::TurnMembersWhole)
+    {
+        double side = worth;
+        for (std::size_t i = 0; i < std::min<std::size_t>(fight.memberCount, FIGHT_MEMBERS_MAX); ++i)
+            if (JudgedBeside(fight.members[i]))
+                side += std::sqrt(MemberTerm(fight.members[i]));
+        double const cost = answer.fight.theirs / 1000.0 / side;
+        answer.fight.stayEnd = now.health - cost * cost;
+    }
+#endif
+    answer.turns = answer.fight.scope == FightScope::Judged && answer.fight.stayEnd > margin;
+    if (answer.turns)
+        answer.why = TurnWhyOf(taken, now, worth, answer.share);
+    return answer;
 }
 
 // AX2: a fight's next flight begins at least this far from each of its takes, so no fight loops on one spot

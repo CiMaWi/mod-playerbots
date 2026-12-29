@@ -105,6 +105,10 @@ std::uint32_t Rounded(float value);
 AwarenessRules::FlightSelf BotFlightSelf(Player* bot);
 // AX2: how far the bot stands from the nearest take of its open fight
 float YardsFromTakes(Player const* bot, Store const& store);
+// The open fight as the judgement reads it (JudgeOpenFight, and since AZ12 the flight's turn), its members from the
+// last picture, their guids in `memberGuids`. On the bot's map thread
+AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRules::FightWhy why,
+                                        std::array<std::uint64_t, AwarenessRules::FIGHT_MEMBERS_MAX>& memberGuids);
 void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why);
 float AssistRadius();
 bool AnswersUnsighted(Creature const* caller, Creature const* callee, Player const* bot, bool hidden);

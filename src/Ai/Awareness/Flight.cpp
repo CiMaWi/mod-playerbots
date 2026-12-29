@@ -489,9 +489,9 @@ AwarenessRules::FlightForecast FlightForecastNow(Player* bot, Store const& store
     return AwarenessRules::ForecastFlight(store.flightChasers, BotFlightSelf(bot), store.flightTools, nowMs, &pulls);
 }
 
-// AS29b (AS.46): the turn asked (AwarenessRules::JudgeTurn) on the picture (Read, strict) at the bot's place and health
-// now: the aim the nearest of the `fighting` chasers that fight the bot, the engine's call at its place (JoinersIn),
-// the careful stretch as the target judgement keeps it. A turn makes the aim the target the end gives back
+// AZ12: the turn asked (AwarenessRules::JudgeTurn) on the open fight as the leave reads it now (FightInputOf), its
+// members from a picture read here (Read, strict). A turn makes the nearest of the `fighting` chasers that fight the
+// bot the target the end gives back
 bool TurnNow(PlayerbotAI* botAI, Player* bot, Store& store, std::uint8_t fighting)
 {
     std::uint64_t aim = 0;
@@ -508,13 +508,13 @@ bool TurnNow(PlayerbotAI* botAI, Player* bot, Store& store, std::uint8_t fightin
     }
     if (!aim)
         return false;
-    Picture const& picture = Read(botAI, true);
-    std::int16_t const slot = AwarenessRules::SlotOf(picture, aim);
-    store.flightTurn = AwarenessRules::JudgeTurn(picture, slot, JoinersIn(bot, picture, slot), fighting,
-                                                 CareStretch(botAI), store.flightUnfightable);
-    if (store.flightTurn.take)
+    Read(botAI, true);
+    std::array<std::uint64_t, AwarenessRules::FIGHT_MEMBERS_MAX> memberGuids{};
+    store.flightTurn = AwarenessRules::JudgeTurn(FightInputOf(bot, store, store.fightAnswer.why, memberGuids),
+                                                 store.fightStand, fighting, store.flightUnfightable);
+    if (store.flightTurn.turns)
         store.flightTarget = aim;
-    return store.flightTurn.take;
+    return store.flightTurn.turns;
 }
 
 // AS15 (INTERFACE.md §19.5): the recovery's net under the test constraint shortgiveup (a case sees the net's end in
@@ -581,11 +581,12 @@ void RecoveryTick(PlayerbotAI* botAI, Player* bot, Store& store)
 // The end (AS11b, INTERFACE.md §19.2): the layer's source cleared, the `Retreat` row (the word of FlightNext; id the
 // yards walked | seconds << 16, amount the health lost in % of the maximum, all of it at a death), AS.26's watch row
 // `pressed` for a flight the layer was pressed in, the held stances back, the moments cleared, the end as a
-// `decision fight` row (choice the end's word, reason flight, value the seconds since the take, ref the chasers left).
-// `ground` and `bound` (AS29): the bot turns, its target back (else the nearest chaser that fights it), and the fight
-// is judged again with the chasers left: `stay` (scope Fled) where FlightClosed forbids another flight, else as any
-// moment of the fight. No engine changes. `turned` (AS29b, AS.46) does the same with the turn's aim as the target; its
-// decision row's alternatives are the turn's ours and weight, and it opens no careful stretch (AfterFlight)
+// `decision fight` row (choice the end's word, reason flight, of `turned` what changed (TurnWhy), value the seconds
+// since the take, ref the chasers left). `ground` and `bound` (AS29): the bot turns, its target back (else the nearest
+// chaser that fights it), and the fight is judged again with the chasers left: `stay` (scope Fled) where FlightClosed
+// forbids another flight, else as any moment of the fight. No engine changes. `turned` (AS29b, AS.46) does the same
+// with the turn's aim as the target; its decision row's alternatives are the leave's figures at the turn (AZ12), and it
+// opens no careful stretch (AfterFlight)
 void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::FlightOutcome end)
 {
     // AS15 (AS.58): a reset begins the recovery, ground, bound and turned mark it due (it begins at the combat flag's
@@ -649,10 +650,14 @@ void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::Fl
     float const flightSeconds = static_cast<float>(getMSTimeDiff(store.flight.takeMs, getMSTime()) / 1000);
     float const worth = static_cast<float>(WorthNow(GET_PLAYERBOT_AI(bot)));
     if (end == AwarenessRules::FlightOutcome::Turned)
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Fight, AwarenessRules::Word(end), "flight", flightSeconds,
-                           {{"ours", static_cast<float>(Figure(store.flightTurn.ours))},
-                            {"weight", static_cast<float>(Figure(store.flightTurn.weight))},
-                            {"worth", worth}},
+        // AZ12: the leave's figures at the turn (`theirs` in the place of its `cd`), the reason what changed
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Fight, AwarenessRules::Word(end),
+                           AwarenessRules::Word(store.flightTurn.why), flightSeconds,
+                           {{"stay", static_cast<float>(store.flightTurn.fight.stayEnd)},
+                            {"leave", static_cast<float>(store.flightTurn.fight.leaveEnd)},
+                            {"worth", worth},
+                            {"theirs", static_cast<float>(Figure(store.flightTurn.fight.theirs))},
+                            {"share", static_cast<float>(store.flightTurn.share)}},
                            store.flightChasers.count);
     else
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Fight, AwarenessRules::Word(end), "flight", flightSeconds,
@@ -854,7 +859,7 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     store->flightEntryChasers = AwarenessRules::FlightChasers{};
     store->flightUnfightable = cause == FlightCause::Unfightable;
     store->flightTurnAskMs = nowMs;
-    store->flightTurn = AwarenessRules::TargetAnswer{};
+    store->flightTurn = AwarenessRules::TurnAnswer{};
     // AU3c: what the fight's lesson reads, the side's health and the leave's price of what stood
     AwarenessRules::NoteTake(
         store->lastFlight, AwarenessRules::SidePct(bot->GetHealthPct(), store->fightPetShare, FightPetPct(bot, *store)),

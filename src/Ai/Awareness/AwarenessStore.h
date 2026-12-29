@@ -291,10 +291,12 @@ struct Store
     float flightNearest = -1.0f;
     AwarenessRules::FlightWatch flightWatch;
     // AS29b (AS.46, S3): the flight's cause was the engine rule's leave (it never turns), when it last asked the turn,
-    // and the turn's last answer (its end row's ours and weight)
+    // the turn's last answer (AZ12: the leave's judgement, for its end row) and the fight as last judged outside a
+    // flight
     bool flightUnfightable = false;
     std::uint32_t flightTurnAskMs = 0;
-    AwarenessRules::TargetAnswer flightTurn;
+    AwarenessRules::TurnAnswer flightTurn;
+    AwarenessRules::FightStand fightStand;
     AwarenessRules::FlightStretch stretch;
     // AS15 (AS.30, AS.58): the one recovery after a survived flight end or a rise (begun, or due at the combat flag's
     // fall), stepped at the bot's update (OnFlightTick)
