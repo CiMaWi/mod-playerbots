@@ -18,6 +18,7 @@
 #include "TravelLifecycleTypes.h"
 #include "TravelMgr.h"
 #include "TravelProgressState.h"
+#include "WalkCompare.h"
 
 // The trip a status holds (WT64f; PLAN 3.20 (3), INTERFACE 1): the route's legs and the place on them, the route
 // request waited for and the trip's progress. One per bot, in its travel block (BotTravel::Trip), not in the status
@@ -29,6 +30,7 @@ struct HeldTrip
     TravelLegs::Trip trip;        // the route's legs and the place on them; no legs: a route is due
     TravelLegs::RouteWait route;  // the route request waited for
     TravelProgress::State progress;
+    WalkCompare::Twin walkTwin;   // temporary (WalkCompare.h)
     uint32 failedMs{0};           // the last failed leg: the new route is asked for REPLAN_DELAY_MS later
     float estimateSeconds{0.0f};  // the first route's
     uint32 tripStartMs{0};

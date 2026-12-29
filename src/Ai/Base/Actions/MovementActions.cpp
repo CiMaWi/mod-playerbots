@@ -73,6 +73,7 @@
 #include "Tune.h"
 #include "Unit.h"
 #include "Vehicle.h"
+#include "WalkCompare.h"
 #include "WaterWay.h"
 #include "WaypointMovementGenerator.h"
 #include "WorldLog.h"
@@ -2552,9 +2553,15 @@ bool MoveToLootAction::Execute(Event /*event*/)
         return drop("covered");
 
     // A target the bot is not getting closer to (blocked path, pulled elsewhere)
+    WalkCompare::Look(lootTwin, botAI,
+                      {WalkCompare::Site::Loot, WalkCompare::GoalAt(loot.guid, *target), loot.guid.GetCounter(),
+                       lootWatch.target != loot.guid.GetRawValue()});
     if (MoveToLootRules::GiveUp(lootWatch, loot.guid.GetRawValue(), distance, getMSTime(),
                                 sPlayerbotAIConfig.ContactDistance, loot.chest || ownKill, steered))
+    {
+        WalkCompare::GaveUp(lootTwin, botAI, "stalled");
         return drop("no_progress");
+    }
 
     // EC57: the last refused move to this target stays noted for its drop when this look orders one
     Refusal const earlier = refusal;

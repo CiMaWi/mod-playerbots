@@ -20,6 +20,7 @@
 #include "PlayerbotAIConfig.h"
 #include "SearchBound.h"
 #include "SteeringRaw.h"
+#include "WalkCompare.h"
 
 class PathGenerator;
 class Player;
@@ -327,6 +328,7 @@ public:
 private:
     // Progress watchdog: stop chasing a loot target we are not actually getting closer to.
     MoveToLootRules::Watch lootWatch;
+    WalkCompare::Twin lootTwin;  // temporary (WalkCompare.h)
     // AV5b (AV.39): the target of this action's last ordered walk and the order's point, whose give-up is its own
     ObjectGuid walkLoot;
     Position walkPoint;

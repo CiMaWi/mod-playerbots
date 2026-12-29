@@ -33,6 +33,11 @@
 #include "TravelMgr.h"
 #include "TravelProgressState.h"
 
+namespace WalkCompare
+{
+struct Twin;
+}
+
 using NewRpgStatusTransitionProb = std::vector<std::vector<int>>;
 
 class Player;
@@ -138,6 +143,8 @@ struct NewRpgInfo
         bool walkToTarget{false};  // the walk watched is to a held target: its own watch, even on the place's point
         uint32 walkStalledMs{0};
         uint32 lastWalk{0};
+        // Temporary (WalkCompare.h)
+        std::shared_ptr<WalkCompare::Twin> walkTwin;
         std::array<ObjectGuid, 4> passed{};  // the last passed over (QuestExec::PASSED_TARGETS): a seek skips them
         uint8 passedNext{0};
         // AS13 (AS.38): of them, those to look at again after a flight, and the newest one's time (QuestExec::Relook)
@@ -271,6 +278,8 @@ struct NewRpgInfo
         std::array<float, 3> walkAnchor{};
         uint32 walkStalledMs{0};
         uint32 walkTickMs{0};  // the walk's last tick; 0 before its first
+        // Temporary (WalkCompare.h)
+        std::shared_ptr<WalkCompare::Twin> walkTwin;
         // A creature stop (professions WR20c; nodeSpawnId its key, Gather::StopKey): the kind sought there, the
         // creature attacked (SoughtTarget::Held), when it died to the bot and when its corpse was seen skinnable
         uint32 creatureEntry{0};

@@ -14,6 +14,7 @@
 #include "Steering.h"
 #include "TravelGraph.h"
 #include "TravelProgress.h"
+#include "WalkCompare.h"
 
 // The held trip's progress (PreGate, BotTravel.cpp): who owns the bot's time now (combat, control, the loot, the walk
 // or the leg, none while it rides or waits for its route), TravelProgress::Maintain's sample and its trace lines
@@ -51,10 +52,12 @@ void ObserveTravelProgress(BotTravel& block, Player& bot, HeldTrip& travel, uint
     auto const sample =
         TravelProgress::Maintain(progress, {nowMs, owner, combat, block.CompletedLootInteractions()}, travel.trip,
                                  travel.route, travel.routeSeconds, [&] { return block.ReadTravelWalk(true); });
+    WalkCompare::LookAtTrip(GET_PLAYERBOT_AI(&bot));
     // PA54 trace (debug log, once per latch; G183): the walk budget spent, with the owned move's last reading, so the
     // log separates a move never credited from a bot that really stands
     if (!walkDue && progress.Reason() == TravelProgress::Overdue::Walk)
     {
+        WalkCompare::GaveUp(travel.walkTwin, GET_PLAYERBOT_AI(&bot), "stalled");
         TravelProgress::Motion const motion = block.ReadTravelWalk(true);
         TravelWalk::LinkWalk const& walk = travel.trip.walk;
         TravelGraph const& graph = TravelGraph::Instance();

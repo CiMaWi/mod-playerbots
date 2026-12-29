@@ -51,6 +51,7 @@
 #include "TravelMgr.h"
 #include "TravelProgress.h"
 #include "UnreachedSpawns.h"
+#include "WalkCompare.h"
 #include "WaterStandRules.h"
 #include "WaterWay.h"
 #include "WorldLog.h"
@@ -1055,8 +1056,12 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
                                                                                     : TravelProgress::Owner::Walk;
             TravelProgress::MaintainWalk(walk.progress, {now, owner, false, 0}, read, sampled);
             walk.lastMs = now;
+            WalkCompare::Look(walk.walkTwin, botAI,
+                              {WalkCompare::Site::GoTo,
+                               WalkCompare::GoalAt(trips ? ObjectGuid::Empty : walk.object, target), status, false});
             if (walk.progress.TakeReason() == TravelProgress::Overdue::Walk)
             {
+                WalkCompare::GaveUp(walk.walkTwin, botAI, "stalled");
                 // The mover's give-up: the Stuck row with its classified cause, the record's entry, the off-mesh
                 // recovery (which notes its own spot); a quiet order's writes none
                 WorldTravel::StuckCause cause = WorldTravel::StuckCause::Other;

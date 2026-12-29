@@ -36,6 +36,7 @@
 #include "TravelProgress.h"
 #include "TravelStillRules.h"
 #include "TravelWalkRules.h"
+#include "WalkCompare.h"
 #include "WaterWay.h"
 #include "WorldLog.h"
 
@@ -440,6 +441,8 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
     bool const still = carried && TravelWalk::StillSince(travel.walkStill, !newDest, moved, yards, since);
     if (!carried || still || travel.walkStill > strikesBefore)
         StillOrderRow(bot, botAI, travel, carried, moved, yards);
+    if (still)
+        WalkCompare::GaveUp(travel.walkTwin, botAI, "no_way");
     if (!carried || still)
     {
         LOG_DEBUG("playerbots",

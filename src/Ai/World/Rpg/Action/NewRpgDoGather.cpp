@@ -43,6 +43,7 @@
 #include "SpellMgr.h"
 #include "Steering.h"
 #include "Timer.h"
+#include "WalkCompare.h"
 #include "WorldLog.h"
 #include "WorldLogStatus.h"
 
@@ -454,9 +455,16 @@ std::optional<bool> NewRpgDoGatherAction::WalkToStop(NewRpgInfo::DoGather& data,
         }
         Awareness::RaiseWalkDanger(botAI);
     }
-    if (blocked ||
+    WalkCompare::Look(
+        data.walkTwin, botAI,
+        {WalkCompare::Site::Gather, WalkCompare::GoalAt(ObjectGuid::Empty, pos), data.nodeSpawnId, first});
+    bool const stalled =
+        !blocked &&
         Gather::WalkStalled(data.walkAnchor, data.walkStalledMs, first, sinceLast,
-                            {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, Steering::Walks(botAI)))
+                            {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, Steering::Walks(botAI));
+    if (stalled)
+        WalkCompare::GaveUp(data.walkTwin, botAI, "stalled");
+    if (blocked || stalled)
     {
         if (Gather::IsCreatureStop(data.nodeSpawnId))
             ResolveFarmStop(data, false, GatherStopWords::UNREACHED, false, true);

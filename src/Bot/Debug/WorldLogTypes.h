@@ -173,10 +173,12 @@ enum class DecisionKind : uint8_t
                // number (keep: the spell); noticed: a stretch ended early, for the bot had nothing else to press
     // PvE development (WPE21), no bot: a dungeon or raid encounter opened by a person's first clear (reason cleared,
     // value the players inside; map, difficulty) or by a command, or closed by one; ref the DungeonEncounter id
-    Encounter
+    Encounter,
+    // Temporary (consolidation-5 CN26c to CN26g, WalkCompare.h): the walk record's answer against the old clock's
+    WalkCompare
 };
 
-constexpr size_t DECISION_KIND_COUNT = 75;
+constexpr size_t DECISION_KIND_COUNT = 76;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -193,9 +195,10 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "threat_hold",     "threat_shift",    "heal_draw",       "item_group",      "company",
     "shift",           "fight_answer",    "survive",         "side_task",       "side_place",
     "objective",       "guild",           "guild_bank",      "guild_order",     "picture",
-    "side_call",       "side_turn",       "arena",           "overlook",        "encounter"};
+    "side_call",       "side_turn",       "arena",           "overlook",        "encounter",
+    "walk_compare"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::Encounter) + 1 == DECISION_KIND_COUNT,
+static_assert(static_cast<size_t>(DecisionKind::WalkCompare) + 1 == DECISION_KIND_COUNT,
               "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the

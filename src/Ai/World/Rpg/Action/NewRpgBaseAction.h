@@ -26,6 +26,7 @@
 #include "QuestDef.h"
 #include "TravelMgr.h"
 #include "TravelProgressState.h"
+#include "WalkCompare.h"
 
 namespace SightFloor
 {
@@ -235,6 +236,7 @@ private:
     {
         ::GoTo::State state;
         TravelProgress::State progress;
+        WalkCompare::Twin walkTwin;  // temporary (WalkCompare.h)
         ::GoTo::Place place;
         uint32 status{0};
         uint32 statusStart{0};

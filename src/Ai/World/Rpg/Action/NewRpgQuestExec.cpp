@@ -78,6 +78,7 @@
 #include "Timer.h"
 #include "TravelMgr.h"
 #include "UnreachedSpawns.h"
+#include "WalkCompare.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 #include "WorldLogStatus.h"
@@ -1011,11 +1012,15 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
     bool const first = !data.lastWalk;
     uint32 const sinceLast = first ? 0 : GetMSTimeDiffToNow(data.lastWalk);
     data.lastWalk = getMSTime();
+    WalkCompare::Look(data.walkTwin, botAI,
+                      {WalkCompare::Site::Quest,
+                       WalkCompare::GoalAt(toTarget ? data.held.targetGuid : ObjectGuid::Empty, dest), questId, first});
     // GoTo's own watch does not count a pause (its local piece's gap) and is longer than the executor's, which gives a
     // stalled walk up first
     if (Planner::QuestExec::WalkStalled(data.walkNearest, data.walkBest, data.walkStalledMs, first, sinceLast, yards,
                                         Steering::Walks(botAI)))
     {
+        WalkCompare::GaveUp(data.walkTwin, botAI, "stalled");
         Trace(bot, "walk_stall", kind, yards, questId, where);
         if (toTarget)
             PassOver(data, "walk");
