@@ -8,12 +8,18 @@
 #define _PLAYERBOT_BOTMOTION_H
 
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <string_view>
 
 #include "BotMotionRules.h"
+#include "BreathRules.h"
+#include "DiveRules.h"
 #include "NearMoveRules.h"
 
 class LastMovement;
+class Map;
+class PathGenerator;
 class Player;
 class PlayerbotAI;
 class Unit;
@@ -23,6 +29,23 @@ class Unit;
 // ask their own questions first.
 namespace BotMotion
 {
+// Water movement WM2: what the breath trigger read and where the breath action swims (BreathActions.h)
+struct Breathing
+{
+    Breath::Order order = Breath::Order::None;  // the trigger's last answer
+    bool holding = false;                       // the bot goes up for air or waits there for a full breath
+    bool held = false;                          // the row of the arrival at air is written
+    bool back = false;                          // the way up is blocked: `to` is where the bot went under
+    bool charted = false;                       // the water boxes know the way to air
+    std::uint32_t idleSinceMs = 0;              // since when the bot has stood under water with nothing to do
+    NearMoveRules::Place to{};                  // the order up
+    // The last place in water with the head out, and its map
+    std::optional<NearMoveRules::Place> dry;
+    std::uint32_t dryMap = 0;
+    // The longest wait until the next check that the breath allows (Breath::NextLookMs), the trigger's last answer
+    std::uint32_t lookMs = std::numeric_limits<std::uint32_t>::max();
+};
+
 // Made at the bot's first launch (PlayerbotAI::motion). Only the bot's map thread touches it; not saved
 struct Store
 {
@@ -31,6 +54,13 @@ struct Store
     std::uint64_t mover = 0;
     // The last question for a near move
     NearMoveRules::Asked nearAsked;
+    // The point of the last order refused under water that has its row, and when: an order is given again every tick
+    std::optional<NearMoveRules::Place> diveRefused;
+    std::uint32_t diveRefusedMs = 0;
+    // The searches through the water that found no way: not asked again for a moment
+    DiveRules::Refusals refusedDives;
+    Breathing breath;
+    DiveRules::Dive dive;
     // Where the order was given: a place of another map is never reached here
     std::uint32_t mapId = 0;
     std::uint32_t instanceId = 0;
@@ -38,6 +68,20 @@ struct Store
 
 // The bot's store, made when it has none
 Store& StoreOf(PlayerbotAI& botAI);
+
+// Whether the breathing spells are wanted before the water (water-movement WM16; GroupWaterRules::WantsBreathing): `swimming`
+// now, the bot's own dive is ordered, or its group's leader, within its reach, is under water
+bool WantsBreathing(PlayerbotAI& botAI, bool swimming);
+
+// Above a followed unit that only works under water the follower waits at the surface (water-movement WM16;
+// GroupWaterRules::HoldsAbove). `goTo` is the point of the surface to move to; none: it is there, and stays
+struct AboveHold
+{
+    std::optional<Position> goTo;
+};
+
+// Nothing when the follower does not hold, and the follow goes on. A hold stops the follow generator under way
+std::optional<AboveHold> HoldAbove(PlayerbotAI& botAI, Player& bot, Unit const& followed);
 
 // Records an order of an action right after its launch. `mover` is the unit that got the order. `wrapper` names the
 // order when no action runs. An order that the engine did not take leaves no record. Returns the launch in the record
@@ -88,6 +132,48 @@ bool FollowGoesOn(PlayerbotAI* botAI, BotMotionRules::Order const& order, bool a
 
 // Whether an order of the steering layer moves the bot now
 bool LayerMoves(PlayerbotAI* botAI);
+
+// The height at which the bot stands on the ground under the point, or floats where that ground is under water: a point
+// on the bed of a lake would be an order to dive. INVALID_HEIGHT without ground and water
+float StandHeight(Player const& bot, float x, float y, float z);
+
+// At startup: sets PathGenerator::SwimLimitsHook, the yards a bot may swim under water, for every search that states no
+// others, the core's chase and follow too (Breath::RiseYards, Breath::DiveYards)
+void SetSwimLimitsHook();
+
+// Water movement WM19: whether the bot can breathe under water if it chooses to: a spell or form of its own, or a
+// water-breathing item it may use. Its swim limit counts that
+bool HasBreathMeans(Player& bot);
+
+// The bot takes it now, its own spell before the item; reason breath_long or breath_last. False: nothing was taken
+bool TakeBreath(PlayerbotAI& botAI, Player& bot, char const* reason);
+
+// The yards the bot may swim to an end under water in one full breath (Breath::DiveYards); none: no limit, it needs no
+// breath or has the means to breathe. The path search and the route search (TravelRoute::Snapshot) share it
+std::optional<float> DiveYardsOf(Player const& bot);
+
+// Before an order along the way: a long time without air is met with the bot's breathing. False: the bot has to take
+// its spell or item first and could not now, so the order waits
+bool BreathBeforeDive(PlayerbotAI& botAI, Player& bot, PathGenerator const& way);
+
+// Whether the point lies under water that the map's water boxes hold: a search leads there, and a floor does not
+bool WaterHolds(Map const& map, std::uint32_t phaseMask, float x, float y, float z);
+
+// Where the way first goes under water; none: nowhere
+std::optional<NearMoveRules::Place> DiveStart(PathGenerator const& way);
+
+// The bot got an order on foot. way: its search, none for a straight line; pointUnder: the order's point is under water
+void NoteDive(PlayerbotAI& botAI, Player const& bot, PathGenerator const* way, bool pointUnder);
+
+// The bot's walk says that it is at its place: with the head under water the dive's `there`
+void NoteDiveReached(PlayerbotAI& botAI);
+
+// Whether the bot waits for a full breath now. FillFirst: whether it begins to, before a dive this far off
+bool FillsBreath(PlayerbotAI& botAI, Player const& bot);
+bool FillFirst(PlayerbotAI& botAI, Player const& bot, float yardsToDive);
+
+// Whether the bot's order goes under water near by: it stays off its mount
+bool NearDive(PlayerbotAI const& botAI, Player const& bot);
 
 // Whether the unit's spline leads on from where it stands; a turn's does not
 bool Walks(Unit const& unit);

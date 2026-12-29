@@ -22,7 +22,8 @@ enum class Kind : std::uint8_t
     Environment,
     Player,
     Creature,
-    PlayerPet
+    PlayerPet,
+    Drowned  // environment, named closer: the life's self kill was drowning
 };
 
 struct Killer
@@ -50,6 +51,14 @@ constexpr bool Name(Killer& life, Killer const& killer)
         return false;
     life = killer;
     return true;
+}
+
+// Drowning is a self kill, so the kill hook named Environment inside Player::EnvironmentalDamage; the hook after it
+// calls this for drowning damage
+constexpr void Drown(Killer& life)
+{
+    if (life.kind == Kind::Environment)
+        life.kind = Kind::Drowned;
 }
 
 // The rows of the death take the life's killer and end the name, so the next life starts unnamed
@@ -82,6 +91,8 @@ constexpr char const* DeathWord(Kind kind)
             return "creature";
         case Kind::PlayerPet:
             return "player_pet";
+        case Kind::Drowned:
+            return "drowned";
         default:
             return "unknown";
     }

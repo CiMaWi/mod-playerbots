@@ -510,6 +510,13 @@ constexpr std::uint32_t ReadySince(std::uint32_t sinceMs, std::uint32_t nowMs, b
     return toldToWait || !inReach || holdPending ? nowMs : sinceMs;
 }
 
+// The start of the measured unit's still time (victimStillMs), moved on by the time since the last ask while the bot is
+// away for air (water-movement WM12c): a rise and a refill of up to 18 s are no fight that gets nowhere
+constexpr std::uint32_t StillSince(std::uint32_t sinceMs, std::uint32_t askedMs, std::uint32_t nowMs, bool forAir)
+{
+    return forAir ? sinceMs + (nowMs - askedMs) : sinceMs;
+}
+
 // A chosen fight that did not begin (AX.4): a creature is chosen, the bot could begin BEGIN_MS ago, and no blow fell
 // and no combat came. The bot walks up and strikes. A healer in its group's fight is in combat and stays where it is
 inline bool ChosenNotBegun(Facts const& facts)

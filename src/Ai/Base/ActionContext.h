@@ -14,6 +14,8 @@
 #include "BattleGroundJoinAction.h"
 #include "BattleGroundTactics.h"
 #include "BotStateActions.h"
+#include "BreathActions.h"
+#include "DiveActions.h"
 #include "BuyAction.h"
 #include "CarrierToolAction.h"
 #include "CastCustomSpellAction.h"
@@ -104,6 +106,8 @@ public:
         creators["reach party member to heal"] = &ActionContext::reach_party_member_to_heal;
         creators["reach party member to resurrect"] = &ActionContext::reach_party_member_to_resurrect;
         creators["flee"] = &ActionContext::flee;
+        creators["breath"] = &ActionContext::breath;
+        creators["dive"] = &ActionContext::dive;
         creators["avoid aoe"] = &ActionContext::avoid_aoe;
         creators["wake on combat start"] = &ActionContext::wake_on_combat_start;
         creators["combat formation move"] = &ActionContext::combat_formation_move;
@@ -336,6 +340,8 @@ private:
     static Action* reach_party_member_to_heal(PlayerbotAI* botAI) { return new ReachPartyMemberToHealAction(botAI); }
     static Action* reach_party_member_to_resurrect(PlayerbotAI* botAI) { return new ReachPartyMemberToResurrectAction(botAI); }
     static Action* flee(PlayerbotAI* botAI) { return new FleeAction(botAI); }
+    static Action* breath(PlayerbotAI* botAI) { return new BreathAction(botAI); }
+    static Action* dive(PlayerbotAI* botAI) { return new DiveAction(botAI); }
     static Action* avoid_aoe(PlayerbotAI* botAI) { return new AvoidAoeAction(botAI); }
     static Action* wake_on_combat_start(PlayerbotAI* botAI) { return new WakeOnCombatStartAction(botAI); }
     static Action* combat_formation_move(PlayerbotAI* botAI) { return new CombatFormationMoveAction(botAI); }

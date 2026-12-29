@@ -70,6 +70,37 @@ void Clear(PlayerbotAI* botAI, Source source);
 SteeringRules::Report const* Read(PlayerbotAI const* botAI);
 // Whether any source has entries
 bool Active(PlayerbotAI const* botAI);
+// Whether the bot's body is under the surface of water
+bool UnderSurface(Player const* bot);
+// Whether the bot's yards to a unit at that height are those in space (WM12b): it is in a box, and either it or the
+// unit is under the surface, so the water rule moves it there. On land a reach is flat and the height shortens it
+bool MeasuresInSpace(Player const* bot, float unitZ);
+// Whether the bot is in water for the engine (water-movement WM13): it touches it. A creature that cannot enter water
+// cannot attack it from here on, well before it swims
+bool TouchesWater(Player const* bot);
+// Whether a bot at that place of the mesh may swim: the water's surface there, over water at least as deep as a bot
+// that swims goes on swimming in (Acore::SwimState), a little less than where it begins to
+bool SwimsAt(Player const* bot, float x, float y, float z);
+// Whether the flight (Source::Flight) keeps out of water that is deep enough to swim in, as out of a wall. It holds
+// until the flight says otherwise or the layer hands the bot back
+void KeepDry(PlayerbotAI* botAI, bool dry);
+// Whether the bot is under the surface where no water box is known: the layer and the fight layer order nothing there.
+// In a box the water rule steers it (SteeringRules::WaterDecides)
+bool UnderUncharted(Player const* bot);
+// The way to air of a bot in a water box (water-movement WM11b): straight up where that line is open water, else the
+// boxes' stored way. It searches nothing. None off the boxes and where their water leads to no air
+struct AirYards
+{
+    float yards = 0.0f;
+    bool straight = false;
+};
+std::optional<AirYards> YardsToAir(Player* bot);
+// The breath's wish onto the layer, Source::Breath: near air until it is dropped or not renewed for LAPSE_CAP_MS. False
+// where the boxes know no way to air: the layer holds no such wish then, and the breath moves the bot itself
+bool WishAir(PlayerbotAI* botAI);
+void DropAir(PlayerbotAI* botAI);
+// Whether one of the two flights holds the bot
+bool HeldByFlight(PlayerbotAI const* botAI);
 // The words of the sources with entries, each once; empty when not Active (`watch why`)
 std::string Sources(PlayerbotAI const* botAI);
 // The last step's state word (the `Steer` rows' `state <word>`) while a source has entries; nullptr otherwise (the
@@ -300,11 +331,10 @@ FightPlaceRules::Mover FightMover(PlayerbotAI* botAI, FightRow row, std::uint64_
 // FP4: the last step with the reach row on for `anchorId` left the approach to the action's path
 bool FightWantsPath(PlayerbotAI* botAI, std::uint64_t anchorId);
 // AX16: a point that satisfies the place or the back row, for a path: the place's centre, or a point beyond the enemy's
-// reach (RingPick). `reachable`: a path leads there and it sees `target`, 0 for any. False: none, or sought less than
-// ROW_WAY_MS ago
+// reach (RingPick). Its height is the bot's, and the target's for a place in water (WM12b). `reachable`: a path leads
+// there and it sees `target`, 0 for any. False: none, or sought less than ROW_WAY_MS ago
 bool FightRowPoint(PlayerbotAI* botAI, FightRow row,
-                   std::function<bool(SteeringRules::Point at, std::uint64_t target)> const& reachable,
-                   SteeringRules::Point& out);
+                   std::function<bool(SteeringRules::Point3 at, std::uint64_t target)> const& reachable);
 // AX16: a path to such a point would come into the reach of a creature that is not in the fight (WayWakes). O(units x
 // points)
 bool FightWayWakes(PlayerbotAI* botAI, Movement::PointsArray const& path);

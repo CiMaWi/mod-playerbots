@@ -203,9 +203,9 @@ constexpr float OFF_MESH_SNAP_YARDS = 30.0f;
 
 struct StuckInput
 {
-    bool OtherMap = false;            // the destination is on another map
-    bool OnTransport = false;         // boat, zeppelin or elevator under the bot
-    bool FallingOrSwimming = false;   // falling or in water
+    bool OtherMap = false;     // the destination is on another map
+    bool OnTransport = false;  // boat, zeppelin or elevator under the bot
+    bool Falling = false;
     bool NearDoorOrElevator = false;  // a door or elevator gameobject within STUCK_DOOR_YARDS
     bool PathComputed = false;        // a path from the bot to the destination was asked for
     bool NoPath = false;              // no path at all
@@ -213,7 +213,7 @@ struct StuckInput
     bool StartOffMesh = false;        // the bot's own spot has no walkable poly near it
 };
 
-// Precedence: the bot's own situation first (map, transport, falling or water, off the mesh, doors), then the path
+// Precedence: the bot's own situation first (map, transport, falling, off the mesh, doors), then the path
 // result. Off the mesh comes before doors: a door does not explain a bot that cannot start any move
 inline StuckCause ClassifyStuck(StuckInput const& in)
 {
@@ -221,7 +221,7 @@ inline StuckCause ClassifyStuck(StuckInput const& in)
         return StuckCause::Other;
     if (in.OnTransport)
         return StuckCause::OnTransport;
-    if (in.FallingOrSwimming)
+    if (in.Falling)
         return StuckCause::FellOrSwimming;
     if (in.StartOffMesh)
         return StuckCause::OffMesh;

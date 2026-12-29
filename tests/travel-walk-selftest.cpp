@@ -546,6 +546,15 @@ int main()
                   SearchWhy(PATH_NORMAL, 0) == ProbeWhy::None,
               "PA115b: the search's reasons: far from the floor at either end, no way joins, the node limit, none");
 
+        // Water-movement WM8b: the water's word stands over the search's; without boxes only where no way was found
+        check(WaterWhy("dive_blocked", ProbeWhy::NoJoin) == ProbeWhy::DiveBlocked &&
+                  WaterWhy("dive_deep", ProbeWhy::NoJoin) == ProbeWhy::DiveDeep &&
+                  WaterWhy("no_water", ProbeWhy::NoEnd) == ProbeWhy::NoWater &&
+                  WaterWhy("no_water", ProbeWhy::None) == ProbeWhy::None &&
+                  WaterWhy("", ProbeWhy::NoJoin) == ProbeWhy::NoJoin && !DiveWord(ProbeWhy::NoJoin) &&
+                  RefusalReason(Probe::PathType, ProbeWhy::DiveDeep) == "path_type:dive_deep",
+              "WM8b: a walk refused in the water names the water's word");
+
         // A way that ends short of the walk's end by more than the waypoint's reach (an end beside the floor): refused,
         // reason none; the follower would stop short of the waypoint it walks to. Mutant: no arrival test
         P const waypoint{40.0f, 0.0f, 0.0f};
@@ -762,6 +771,26 @@ int main()
               "PB11a: no way to the point given: the order is the node");
         LinkWalk partial = stored;
         check(!JudgeThrough(partial, 6, Answer(NORMAL | INCOMPLETE), by, node), "PB11a: a partial way is refused");
+    }
+
+    // Water-movement WM8a: a way with a dive. Floor, down, a tunnel with a turn behind a wall, the place at its end
+    {
+        std::vector<P> const path{{0.0f}, {4.0f}, {8.0f}, {12.0f}, {12.0f, 4.0f}, {12.0f, 8.0f}};
+        auto const dived = [](std::uint32_t i) { return i >= 1; };
+        std::vector<ProbePoint> const points = WayPoints(path, 0);
+        std::vector<std::uint8_t> const dives = WayDives(path, 0, dived);
+        bool kept = points.size() == path.size() && dives.size() == points.size() && !dives[0] && dives[4];
+        check(kept, "dive: every point of the way is kept, the turn too, and marked");
+        std::vector<ProbePoint> thinned = points;
+        thinned.erase(thinned.begin() + 3);
+        check(Distance(thinned[2], thinned[3]) != Distance(points[2], points[3]),
+              "mutant killed: a turn in a tunnel thinned out");
+        // the place lies within reach of the second point in a straight line, through the rock
+        ProbePoint const place{12.0f, 8.0f, 0.0f};
+        ProbePoint const cut = ReachCut(points, place, 10.0f, dives);
+        check(cut.x == 12.0f && cut.y == 8.0f, "dive: no reach cut under water, the way is walked to its end");
+        ProbePoint const floor = ReachCut(points, place, 10.0f);
+        check(floor.y < 8.0f, "mutant killed: the straight-line cut under water");
     }
 
     std::cout << "travel-walk-selftest: " << (checks - failures) << "/" << checks << " passed\n";

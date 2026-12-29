@@ -78,7 +78,8 @@ public:
         return botAI && Awareness::HandleJudgeCommand(handler, botAI, std::string_view(rest));
     }
 
-    // `playerbots aw worth <bot> [reset]` (AY7): the worth it fights with, and what it has learned forgotten
+    // `playerbots aw worth <bot> [reset [<fight seconds>]]` (AY7): the worth it fights with, and what it has learned
+    // forgotten; its own fight time is then the first fight's, or the one given (water-movement WM17b)
     static bool HandleAwWorthCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);

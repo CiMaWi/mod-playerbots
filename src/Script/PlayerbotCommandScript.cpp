@@ -344,6 +344,8 @@ public:
             {"testcast", TestCaster::HandleCastCommand, SEC_GAMEMASTER, Console::Yes},
             {"testhurt", TestCaster::HandleHurtCommand, SEC_GAMEMASTER, Console::Yes},
             {"testkill", TestCaster::HandleKillCommand, SEC_GAMEMASTER, Console::Yes},
+            // Tests: a bot's breath left, in seconds (it changes the bot: a cheat)
+            {"breath", HandleBreathCommand, SEC_GAMEMASTER, Console::Yes},
             // Class matchups VM4: what a bot saw of an enemy player (read only)
             {"picture", PictureCommand::HandleCommand, SEC_PLAYER, Console::Yes},
             {"item", playerbotsItemCommandTable},
@@ -463,6 +465,22 @@ public:
                     bot->GetPositionZ(), false, false);
         init.Launch();
         handler->PSendSysMessage("COMBAT step: {} {} yd", target.GetName(), yards);
+        return true;
+    }
+
+    // `playerbots breath <bot> <seconds>`: a test's breath (water-movement WM2), at most the full breath. Set it when
+    // the bot is under water: with the head out it refills at once
+    static bool HandleBreathCommand(ChatHandler* handler, PlayerIdentifier target, uint32 seconds)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        if (!botAI->GetBot()->SetBreathLeft(seconds * IN_MILLISECONDS))
+        {
+            handler->SendErrorMessage("BREATH: {} needs no breath", target.GetName());
+            return false;
+        }
+        handler->PSendSysMessage("BREATH: {} {} s", target.GetName(), seconds);
         return true;
     }
 

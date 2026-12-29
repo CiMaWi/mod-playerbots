@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "AwarenessRules.h"
@@ -260,6 +261,7 @@ struct Store
     std::uint64_t passCreature = 0;
     AwarenessRules::Trail passAhead;
     bool flightPassing = false;
+    std::optional<AwarenessRules::Spot> flightWater;  // WM13: the water the flight takes to (WaterOfFlight)
     std::uint64_t flightTarget = 0;
     std::uint32_t flightSetMs = 0;
     // AS27b: the flight's last step (OnFlightTick runs on its own clock at the bot's update)

@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 
 #include "PictureRules.h"
@@ -381,6 +382,9 @@ enum class FlightMutant : std::uint8_t
     // AX28a's wrong rules of a flight's own moment
     OpenKeepsTake,       // a fight that opens in a flight keeps the take of the fight before (OpenInFlight)
     TeleportKeepsTrail,  // the trail outlives a teleport on one map (TrailAtTeleport)
+    // water-movement WM13's wrong rules of a flight's water
+    WaterFromSwimmer,  // one chaser that stays out of water is enough
+    WaterPastChaser,   // water that a chaser is nearer to
 };
 inline FlightMutant flightMutant = FlightMutant::None;
 #endif
@@ -576,6 +580,7 @@ struct FlightChaser
     // 0 unknown (FlightKeepsRange); a pull keeps both unset, its price is its catch-up (AS.41)
     bool casts = false;
     float pace = 0.0f;
+    bool entersWater = true;  // WM13: Creature::CanEnterWater; one that does not gives a bot in water up
 };
 
 struct FlightChasers
@@ -1280,14 +1285,86 @@ inline std::uint8_t PassTrailStep(Trail const& ahead, std::uint8_t step, float f
     return passed;
 }
 
+// WM13: the flight looks for water this far around the bot, in rings this far apart, each in so many directions, and
+// goes within so many yards of the place
+constexpr float WATER_LOOK_YARDS = 40.0f;
+constexpr float WATER_RING_YARDS = 4.0f;
+constexpr std::size_t WATER_DIRECTIONS = 16;
+constexpr float WATER_SPOT_YARDS = 1.0f;
+
+// WM13: whether water sheds the bot's chasers: something fights it, and nothing that does enters water
+constexpr bool ShedByWater(FlightChasers const& chasers)
+{
+    bool any = false;
+    for (std::size_t i = 0; i < chasers.count; ++i)
+    {
+        FlightChaser const& chaser = chasers.units[i];
+        if (!chaser.fightsBot)
+            continue;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+        if (flightMutant == FlightMutant::WaterFromSwimmer && !chaser.entersWater)
+            return true;
+#endif
+        if (chaser.entersWater)
+            return false;
+        any = true;
+    }
+    return any;
+}
+
+// Whether a place in water serves the flight from `here`: it leads away from the chasers' homes, as the layer's filter
+// asks (AS.40), and the bot is nearer to it than any of them
+inline bool WaterServes(FlightChasers const& chasers, Spot here, Spot at)
+{
+    float awayX = 0.0f;
+    float awayY = 0.0f;
+    float const yards = PlanarDistance(here.x, here.y, at.x, at.y);
+    for (std::size_t i = 0; i < chasers.count; ++i)
+    {
+        FlightChaser const& chaser = chasers.units[i];
+        if (!chaser.fightsBot)
+            continue;
+        bool nearer = PlanarDistance(chaser.x, chaser.y, at.x, at.y) <= yards;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+        nearer = nearer && flightMutant != FlightMutant::WaterPastChaser;
+#endif
+        if (nearer)
+            return false;
+        float const home = PlanarDistance(chaser.homeX, chaser.homeY, here.x, here.y);
+        if (home > 0.0f)
+        {
+            awayX += (here.x - chaser.homeX) / home;
+            awayY += (here.y - chaser.homeY) / home;
+        }
+    }
+    return awayX * (at.x - here.x) + awayY * (at.y - here.y) >= 0.0f;
+}
+
+// The nearest water that serves, ring by ring; reachable(angle, yards): whether the bot swims there and the straight
+// way to it is open
+template <typename Reachable>
+std::optional<Spot> WaterToShed(FlightChasers const& chasers, Spot here, Reachable&& reachable)
+{
+    for (float yards = WATER_RING_YARDS; yards <= WATER_LOOK_YARDS; yards += WATER_RING_YARDS)
+        for (std::size_t k = 0; k < WATER_DIRECTIONS; ++k)
+        {
+            float const angle = 6.2831853f * static_cast<float>(k) / static_cast<float>(WATER_DIRECTIONS);
+            Spot const at{here.x + yards * std::cos(angle), here.y + yards * std::sin(angle)};
+            if (WaterServes(chasers, here, at) && reachable(angle, yards))
+                return at;
+        }
+    return std::nullopt;
+}
+
 // The flight's entries (AS.26, AS.40): the home of each chaser that fights the bot as the filter (AwayFrom: the bot
 // flees; no range, so no distance meets it), farther than each one's strike reach, then within FLIGHT_TRAIL_YARDS of
 // the trail's point `step` when there is one kept on `mapId` at most TRAIL_AGE_MS before the take. A creature that
 // fights someone else gets none. passes: the bot's place in a run past, whose trail is TrailAhead's: while a point is
-// left the filter is one place behind the bot, straight opposite that point, for the home lies ahead (AV.43)
+// left the filter is one place behind the bot, straight opposite that point, for the home lies ahead (AV.43). water:
+// the place in water that sheds the chasers, in place of the trail (WM13)
 inline void FlightEntriesOf(FlightEntries& out, FlightChasers const& chasers, Trail const& taken, std::uint8_t step,
                             std::uint32_t mapId, std::uint32_t takeMs, std::uint32_t endsAtMs,
-                            Spot const* passes = nullptr)
+                            Spot const* passes = nullptr, Spot const* water = nullptr)
 {
     bool const named = step < taken.count && taken.mapId == mapId && takeMs - TrailBack(taken, step).ms <= TRAIL_AGE_MS;
     TrailPoint const point = named ? TrailBack(taken, step) : TrailPoint{};
@@ -1337,6 +1414,13 @@ inline void FlightEntriesOf(FlightEntries& out, FlightChasers const& chasers, Tr
             out.entries[out.count++] =
                 FlightEntry{FlightAnchor::Unit, chaser.guid,       0.0f,    0.0f, FlightKind::FartherThan,
                             chaser.reachYards,  FlightRank::Reach, endsAtMs};
+    }
+    if (water)
+    {
+        out.entries[out.count++] =
+            FlightEntry{FlightAnchor::Point, 0,       water->x, water->y, FlightKind::Within, WATER_SPOT_YARDS,
+                        FlightRank::Trail,   endsAtMs};
+        return;
     }
     if (!named)
         return;

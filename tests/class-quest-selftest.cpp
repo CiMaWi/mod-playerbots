@@ -152,7 +152,8 @@ std::string Show(Judgement const& judgement)
 // finished by the bots and lost their grant, 24 stayed. PZ1b (planner-6, PZ.2;
 // measurements/2026-12-23-planner-6-wu-class-quests.md) ran the 24: eight more were finished and lost their grant, 16
 // stay; the untested rows keep their causes. WQC7, WQC8 (questing-coverage): six of them, the paladin tomes 1785 and
-// 1788 and the hunter's 6081, 6082, 6102 and 6103, whose faults were repaired, lost their grant too
+// 1788 and the hunter's 6081, 6082, 6102 and 6103, whose faults were repaired, lost their grant too. WM15b
+// (water-movement): 9509, whose enders under water are reached, lost its grant
 void FinalTable()
 {
     int matrix = 0;
@@ -165,7 +166,7 @@ void FinalTable()
             row.own = &entry;
             automatic = automatic && StateOf(row, noTrainer) == State::Automatic;
         }
-    Check(matrix == 10 && automatic, "WQC8: 10 matrix-failed class quests, automatic: " + std::to_string(matrix));
+    Check(matrix == 9 && automatic, "WM15b: 9 matrix-failed class quests, automatic: " + std::to_string(matrix));
     bool doable = true;
     for (std::uint32_t quest : {1504u, 1471u})
     {

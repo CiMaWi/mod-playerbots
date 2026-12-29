@@ -6,16 +6,21 @@
 
 #include "RouteCheckProbe.h"
 
+#include <algorithm>
 #include <chrono>
 
+#include "BreathRules.h"
 #include "GoToRules.h"
 #include "Map.h"
 #include "MapDefines.h"
 #include "Object.h"
 #include "PathGenerator.h"
+#include "PricedEnds.h"
 #include "StringFormat.h"
 #include "TravelLegRules.h"
 #include "TravelWalkRules.h"
+#include "Unit.h"
+#include "World.h"
 
 namespace
 {
@@ -30,6 +35,7 @@ TravelWalk::StepAnswer AskPath(WorldObject const* owner, RouteCheckProbe::Filter
         path.SetNavMeshQuery(query);
     path.SetExcludeFlags(filter.exclude);
     path.SetBotRules();
+    path.SetSwimLimits(RouteCheckProbe::SwimYards(), RouteCheckProbe::SwimYards());
     TravelWalk::StepAnswer answer;
     answer.result = path.CalculatePath(start.x, start.y, start.z, end.x, end.y, end.z, false);
     answer.type = path.GetPathType();
@@ -39,6 +45,13 @@ TravelWalk::StepAnswer AskPath(WorldObject const* owner, RouteCheckProbe::Filter
     return answer;
 }
 }  // namespace
+
+float RouteCheckProbe::SwimYards()
+{
+    std::uint32_t const fullMs = sWorld->getIntConfig(CONFIG_WATER_BREATH_TIMER);
+    return std::min(Breath::DiveYards(fullMs, playerBaseMoveSpeed[MOVE_SWIM]),
+                    static_cast<float>(Acore::PricedEnds::FARTHEST));
+}
 
 float RouteCheckProbe::ArriveYards(std::string const& label)
 {

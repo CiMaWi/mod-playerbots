@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "BotMotion.h"
 #include "Log.h"
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
@@ -38,9 +39,6 @@
 namespace
 {
 constexpr uint32 QUEST_TRIGGER_HOLD_MS = 2 * IN_MILLISECONDS;  // after the message: the handler's credit
-// Over a trigger's centre under the water the mesh ends at the surface; within this of that point a swimming bot
-// dives the rest on the engine's own straight move (the mesh has no polygon under water)
-constexpr float QUEST_TRIGGER_DIVE_YARDS = 3.0f;
 
 // A quest_exec decision row (world-log.md): ref is the quest
 void Trace(Player* bot, std::string_view choice, std::string_view reason, float value, uint32 questId,
@@ -170,13 +168,15 @@ bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition
         {
             // The centre set on the mesh point nearest to it within the trigger's size across and twice that up and
             // down (QuestExecRules.h TriggerReach): the mesh answers a centre far from every polygon as unreachable.
-            // q870's trigger 216 lies under a lake: the water polygon above it is the nearest, then the dive. No
-            // tile loaded or no polygon near: the centre itself, as before
+            // A centre under water that the water boxes hold is the aim itself: the walk dives to it (q870's trigger
+            // 216 lies under a lake). No tile loaded or no polygon near: the centre itself too
             float const size =
                 Planner::QuestExec::TriggerSize(trigger->radius, trigger->length, trigger->width, trigger->height);
             WorldPosition aim = centre;
             float gap = 0.0f;
-            if (bot->GetMapId() == centre.GetMapId())
+            if (bot->GetMapId() == centre.GetMapId() &&
+                !BotMotion::WaterHolds(*bot->GetMap(), bot->GetPhaseMask(), centre.GetPositionX(),
+                                       centre.GetPositionY(), centre.GetPositionZ()))
             {
                 float x = centre.GetPositionX();
                 float y = centre.GetPositionY();
@@ -188,13 +188,6 @@ bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition
                 }
             }
             float const reach = Planner::QuestExec::TriggerReach(size, gap);
-            if (gap > 0.0f && bot->isSwimming() &&
-                bot->GetExactDist2d(aim.GetPositionX(), aim.GetPositionY()) <= QUEST_TRIGGER_DIVE_YARDS)
-            {
-                MoveTo(centre.GetMapId(), centre.GetPositionX(), centre.GetPositionY(), centre.GetPositionZ(), false,
-                       false, false, true);
-                return true;
-            }
             if (aim != data.walkDest)
                 LOG_DEBUG("playerbots",
                           "[New RPG] {} walks to area trigger {} for quest {}: size {:.1f} yd, aim ({:.1f}, {:.1f}, "

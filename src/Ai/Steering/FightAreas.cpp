@@ -102,7 +102,7 @@ std::size_t Grounds(Player* bot, Hit* out, std::size_t outMax)
         bool harms = false;
         float const dps = GroundDps(spell, caster, bot, harms);
         if (harms)
-            out[n++] = Hit{dyn->GetPositionX(), dyn->GetPositionY(), dyn->GetRadius(), dps};
+            out[n++] = Hit{dyn->GetPositionX(), dyn->GetPositionY(), dyn->GetRadius(), dps, dyn->GetPositionZ()};
     }
     return n;
 }
@@ -140,7 +140,7 @@ std::size_t Traps(PlayerbotAI* botAI, Player* bot, Hit* out, std::size_t outMax)
         }
         float const dps = hasPeriodic ? periodic : FightAreaRules::StrikeDps(strike, info->trap.cooldown * 1000);
         float const radius = static_cast<float>(info->trap.diameter) / 2.0f + bot->GetCombatReach();
-        out[n++] = Hit{go->GetPositionX(), go->GetPositionY(), radius, dps};
+        out[n++] = Hit{go->GetPositionX(), go->GetPositionY(), radius, dps, go->GetPositionZ()};
     }
     return n;
 }
@@ -170,7 +170,7 @@ std::size_t Triggers(PlayerbotAI* botAI, Hit* out, std::size_t outMax)
                     float const damage = static_cast<float>(strike->Effects[i].CalcValue(unit));
                     std::uint32_t const period = aura->GetAmplitude() > 0 ? aura->GetAmplitude() : 0;
                     out[n++] = Hit{unit->GetPositionX(), unit->GetPositionY(), strike->Effects[i].CalcRadius(),
-                                   FightAreaRules::StrikeDps(damage, period)};
+                                   FightAreaRules::StrikeDps(damage, period), unit->GetPositionZ()};
                 }
             }
     }

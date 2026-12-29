@@ -334,16 +334,16 @@ bool ReachOpen(Fight const& w, StepOut const& s)
 void Ranks()
 {
     currentCase = "ranks";
-    constexpr std::array<Rank, 19> order{
-        Rank::TestKeepOut, Rank::TestHoldStill, Rank::FightDanger,  Rank::FightHold,  Rank::DefaultKeepOut,
-        Rank::FlightHome,  Rank::FlightReach,   Rank::FlightTrail,  Rank::Recover,    Rank::FightShift,
-        Rank::StandHide,   Rank::FightReach,    Rank::FightKeepLow, Rank::FightPlace, Rank::FightBack,
-        Rank::StandNear,   Rank::TestBand,      Rank::TestPlace,    Rank::Walk};
+    constexpr std::array<Rank, 20> order{Rank::TestKeepOut, Rank::TestHoldStill,  Rank::FightDanger, Rank::Breath,
+                                         Rank::FightHold,   Rank::DefaultKeepOut, Rank::FlightHome,  Rank::FlightReach,
+                                         Rank::FlightTrail, Rank::Recover,        Rank::FightShift,  Rank::StandHide,
+                                         Rank::FightReach,  Rank::FightKeepLow,   Rank::FightPlace,  Rank::FightBack,
+                                         Rank::StandNear,   Rank::TestBand,       Rank::TestPlace,   Rank::Walk};
     bool inOrder = true;
     for (std::size_t i = 0; i < order.size(); ++i)
         inOrder = inOrder && RankValue(order[i]) == i;
     Check(0, inOrder && RankValue(Rank::Count) == order.size(),
-          "the ranks are FP5's with FightShift (AU11) and the stand's two (VP14a), in its order");
+          "the ranks are FP5's with FightShift (AU11), the stand's two (VP14a) and Breath (WM11b), in its order");
     Check(0, RankValue(Rank::Count) <= SR::RANKS_MAX && SR::RANKS_MAX == 24, "RANKS_MAX is 24 and holds them");
     Check(0,
           Steering::WAKE_RANK == Rank::DefaultKeepOut && RankValue(Rank::FightHold) < RankValue(Steering::WAKE_RANK) &&
@@ -3170,12 +3170,56 @@ void FlatReaches()
     Check(0, FP::FlatReach(4.0f, 1.0f, 6.0f, 0.5f) == 0.5f, "a height it cannot bridge leaves the margin");
 }
 
+// WM12b: in water the yards to the target and to the enemy the bot backs from are those in space
+void InSpace()
+{
+    currentCase = "in-space";
+    StepOut s;
+    auto const melee = [&](float z, bool inSpace)
+    {
+        Fight w = Base(FP::Role::Melee, 5.0f, 3.0f, 0.0f);
+        w.f.reachMelee = true;
+        w.f.inSpace = inSpace;
+        UnitOf(w, 1).z = z;
+        Step(w, s, false);
+        return s.r;
+    };
+    Check(0, melee(-10.0f, false).inReach, "on land the reach is flat, its height is the caller's");
+    FP::Result const deep = melee(-10.0f, true);
+    Check(0, deep.why == FP::Why::Entries && !deep.inReach && deep.walkFirst,
+          "over a target deep under it a melee bot is out of reach: the layer takes it down, before any cast");
+    Check(0, melee(-3.9f, true).inReach && !melee(-4.1f, true).inReach, "the reach is a sphere");
+    Check(0, melee(-41.0f, true).why == FP::Why::Path, "farther down than 40 yd the approach is a path");
+
+    auto const backs = [&](float x, float z, float reach)
+    {
+        Fight w = Base(FP::Role::Ranged, reach, x, 0.0f);
+        w.f.inSpace = true;
+        w.f.enemyId = 1;
+        w.f.enemyReach = 5.0f;
+        w.f.enemyMoves = false;
+        SR::Unit& enemy = UnitOf(w, 1);
+        enemy.targetsBot = true;
+        enemy.allowedSpeed = 0.0f;
+        enemy.z = z;
+        Step(w, s, false);
+        return s.r.memory.back.yards;
+    };
+    float const level = backs(4.0f, 0.0f, 30.0f);
+    Check(0, level > 5.0f, "from a held enemy beside it a caster steps back");
+    Check(0, backs(4.0f, -20.0f, 30.0f) == 0.0f, "not from one 20 yd under it");
+    Check(0, std::fabs(backs(0.0f, -4.0f, 30.0f) - level) < 0.01f, "from one straight under it as from one beside it");
+    float const shortReach = backs(0.0f, -4.0f, 8.0f);
+    Check(0, shortReach > 5.0f && shortReach <= 8.0f, "and no farther than its own reach in space");
+}
+
 void HandMade()
 {
     GrantServed();
     RingPicks();
     RowWays();
     FlatReaches();
+    InSpace();
     ForeignMoves();
     KeepLow();
     CastHolds();
@@ -3217,7 +3261,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 65> MUTANTS{{
+constexpr std::array<MutantRow, 66> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -3283,6 +3327,7 @@ constexpr std::array<MutantRow, 65> MUTANTS{{
     {FP::Mutant::AlwaysServed, "counts every grant as served", 0},
     {FP::Mutant::RingIgnoresReach, "leaves the enemy's reach out of its own", 0},
     {FP::Mutant::RowWayWakes, "leads a row's path into an idle creature's reach", 0},
+    {FP::Mutant::FlatInWater, "measures flat in water too", 0},
 }};
 
 void Mutants()

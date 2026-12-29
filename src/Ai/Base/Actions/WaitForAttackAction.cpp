@@ -14,6 +14,7 @@
  */
 
 #include "WaitForAttackAction.h"
+#include "BotMotion.h"
 #include "ObjectAccessor.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotTextMgr.h"
@@ -56,7 +57,7 @@ WorldPosition GetBestPoint(AiObjectContext* context, Player* bot, Unit* target,
 
             WorldPosition point(targetPosition.GetMapId(), x, y, z);
 
-            float groundZ = bot->GetMapHeight(x, y, z);
+            float groundZ = BotMotion::StandHeight(*bot, x, y, z);
             if (groundZ == INVALID_HEIGHT || groundZ == VMAP_INVALID_HEIGHT_VALUE)
                 continue;
 

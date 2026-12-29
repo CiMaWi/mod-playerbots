@@ -10,17 +10,36 @@
 #include <memory>
 
 #include "Action.h"
+#include "Awareness.h"
+#include "CellImpl.h"
+#include "Creature.h"
 #include "EventLog.h"
 #include "EventWanted.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
+#include "GroupPlaces.h"
+#include "GroupWaterRules.h"
+#include "ItemUsable.h"
+#include "ItemUse.h"
 #include "LastMovementValue.h"
+#include "Map.h"
+#include "MapCollisionData.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
 #include "ObjectDefines.h"
+#include "PathGenerator.h"
+#include "PathStretches.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PricedEnds.h"
+#include "ReachRule.h"
+#include "SpellMgr.h"
 #include "Steering.h"
 #include "Timer.h"
+#include "WaterBoxes.h"
+#include "WaterWay.h"
+#include "WorldLog.h"
 
 namespace BotMotion
 {
@@ -131,13 +150,335 @@ Store& StoreOf(PlayerbotAI& botAI)
     return *botAI.motion;
 }
 
+float StandHeight(Player const& bot, float x, float y, float z)
+{
+    float const ground = bot.GetMapHeight(x, y, z);
+    // The bed of the deep sea lies below the search for the ground: the water is looked for at the point itself then
+    bool const hasGround = ground > INVALID_HEIGHT;
+    LiquidData const water =
+        bot.GetMap()->GetLiquidData(bot.GetPhaseMask(), x, y, hasGround ? ground : z, bot.GetCollisionHeight(),
+                                    MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN);
+    if (water.Status == LIQUID_MAP_NO_WATER || water.Level <= INVALID_HEIGHT ||
+        (hasGround ? water.Status != LIQUID_MAP_UNDER_WATER : z - water.Level > DEFAULT_HEIGHT_SEARCH))
+        return ground;
+
+    return bot.HasWaterWalkAura() ? water.Level : std::max(ground, water.Level - bot.GetMinHeightInWater());
+}
+
+namespace
+{
+// The bot's own breathing that is cast, its reagents in the bags; 0: none
+uint32 BreathSpell(Player& bot)
+{
+    for (uint32 const spell : Breath::CAST_SPELLS)
+    {
+        SpellInfo const* const info = bot.HasSpell(spell) ? sSpellMgr->GetSpellInfo(spell) : nullptr;
+        if (!info)
+            continue;
+
+        bool stocked = true;
+        for (std::size_t i = 0; i < info->Reagent.size(); ++i)
+            if (info->Reagent[i] > 0 && !bot.HasItemCount(info->Reagent[i], info->ReagentCount[i]))
+                stocked = false;
+
+        if (stocked)
+            return spell;
+    }
+    return 0;
+}
+
+// The use of a water-breathing item the bot carries and may use now or after its cast
+std::optional<ItemUse::Request> BreathItem(Player& bot)
+{
+    if (!ItemUse::Allowed(&bot, ItemUse::Caller::Upkeep))
+        return std::nullopt;
+
+    for (ItemUse::UsableEntry const& entry : ItemUse::UsableOf(&bot))
+    {
+        if (entry.kind != ItemUse::Kind::Breath)
+            continue;
+
+        ItemUse::Request request;
+        request.item = entry.item;
+        request.target.kind = ItemUse::TargetKind::Self;
+        request.caller = ItemUse::Caller::Upkeep;
+        ItemUse::Cause const cause = ItemUse::Check(&bot, request);
+        if (cause == ItemUse::Cause::None || cause == ItemUse::Cause::Busy)
+            return request;
+    }
+    return std::nullopt;
+}
+
+// The pieces of the way, dives and dry stretches, and on each the creatures that would fight the bot there: those in
+// the water, or ones that come into it, whose aggro reach holds the way
+std::vector<Breath::Piece> BreathPieces(Player& bot, PathGenerator const& way)
+{
+    // No creature farther off than this is looked for
+    constexpr float SEARCH_YARDS = 200.0f;
+    constexpr float REACH_YARDS = 20.0f;
+
+    Movement::PointsArray const& points = way.GetPath();
+    std::vector<Breath::Piece> pieces;
+    std::vector<std::size_t> pieceOf;
+    float farthest = 0.0f;
+    for (std::size_t i = 0; i + 1 < points.size(); ++i)
+    {
+        bool dive = false;
+        for (Acore::PathStretches::Stretch const& stretch : way.GetStretches())
+            if (stretch.kind == Acore::PathStretches::StretchKind::Dive && stretch.from <= i && i + 1 <= stretch.to)
+                dive = true;
+
+        if (pieces.empty() || pieces.back().dive != dive)
+            pieces.push_back({dive, 0.0f, 0});
+        pieces.back().yards += (points[i + 1] - points[i]).length();
+        pieceOf.push_back(pieces.size() - 1);
+        farthest = std::max(farthest, bot.GetExactDist(points[i + 1].x, points[i + 1].y, points[i + 1].z));
+    }
+
+    auto const meets = [&bot](Creature* creature)
+    {
+        return creature->IsAlive() && !creature->IsCritter() && creature->IsHostileTo(&bot) &&
+               (creature->IsInWater() || creature->CanEnterWater());
+    };
+    std::list<Creature*> found;
+    Acore::CreatureListSearcher<decltype(meets)> searcher(&bot, found, meets);
+    Cell::VisitObjects(&bot, searcher, std::min(farthest + REACH_YARDS, SEARCH_YARDS));
+    for (Creature const* creature : found)
+    {
+        G3D::Vector3 const at(creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ());
+        float nearest = creature->GetAggroRange(&bot);
+        std::optional<std::size_t> piece;
+        for (std::size_t i = 0; i < pieceOf.size(); ++i)
+        {
+            G3D::Vector3 const run = points[i + 1] - points[i];
+            float const length = run.squaredLength();
+            float const along = length > 0.0f ? std::clamp((at - points[i]).dot(run) / length, 0.0f, 1.0f) : 0.0f;
+            float const off = (at - (points[i] + run * along)).length();
+            if (off <= nearest)
+            {
+                nearest = off;
+                piece = pieceOf[i];
+            }
+        }
+        if (piece)
+            ++pieces[*piece].fights;
+    }
+    return pieces;
+}
+}  // namespace
+
+bool HasBreathMeans(Player& bot) { return BreathSpell(bot) || BreathItem(bot); }
+
+bool TakeBreath(PlayerbotAI& botAI, Player& bot, char const* reason)
+{
+    float const seconds = bot.GetBreathLeft().value_or(0) / static_cast<float>(IN_MILLISECONDS);
+    if (uint32 const spell = BreathSpell(bot))
+    {
+        if (botAI.CanCastSpell(spell, &bot) && botAI.CastSpell(spell, &bot))
+        {
+            WorldLog::Decision(&bot, WorldLogFormat::DecisionKind::Upkeep, "breath_spell", reason, seconds);
+            return true;
+        }
+        // Out of the water the druid's form is not to be had yet; its own trigger takes it under water
+        if (spell == Breath::FORM_SPELL && !bot.IsInWater())
+            return false;
+    }
+
+    std::optional<ItemUse::Request> const item = BreathItem(bot);
+    if (!item || ItemUse::Check(&bot, *item) != ItemUse::Cause::None ||
+        ItemUse::Use(&bot, *item).outcome == ItemUse::Outcome::Refused)
+        return false;
+
+    ItemUse::MarkUsableDirty(&botAI);
+    WorldLog::Decision(&bot, WorldLogFormat::DecisionKind::Upkeep, "breath_item", reason, seconds);
+    return true;
+}
+
+bool BreathBeforeDive(PlayerbotAI& botAI, Player& bot, PathGenerator const& way)
+{
+    std::optional<uint32> const full = bot.GetFullBreath();
+    if (!full || !DiveStart(way))
+        return true;
+
+    uint32 const own = BreathSpell(bot);
+    if (!own && !BreathItem(bot))
+        return true;
+
+    std::vector<Breath::Piece> const pieces = BreathPieces(bot, way);
+    if (pieces.empty())
+        return true;
+
+    float const speed = bot.GetSpeed(MOVE_SWIM);
+    bool const under = Steering::UnderSurface(&bot);
+    uint32 const left = bot.GetBreathLeft().value_or(*full);
+    uint32 const fightMs = static_cast<uint32>(Awareness::FightSeconds(&botAI) * IN_MILLISECONDS);
+    uint32 const air = Breath::AirMs(pieces, speed, fightMs, pieces.back().dive);
+    // A druid on land goes on: its form comes once it is under
+    if (!Breath::TakesBefore(air, *full, left, under) || TakeBreath(botAI, bot, "breath_long") ||
+        (own == Breath::FORM_SPELL && !bot.IsInWater()))
+        return true;
+
+    // Not taken: the order goes on only where the bot's own breath allows the way
+    float const allowed = under ? Breath::RiseYards(left, speed) : Breath::DiveYards(*full, speed);
+    return std::all_of(pieces.begin(), pieces.end(),
+                       [allowed](Breath::Piece const& piece) { return !piece.dive || piece.yards <= allowed; });
+}
+
+std::optional<float> DiveYardsOf(Player const& bot)
+{
+    std::optional<uint32> const full = bot.GetFullBreath();
+    // A bot that can breathe under water is held to no limit; BreathBeforeDive takes that breathing
+    // (the searches have the bot const, the look into the bags fills a cache)
+    if (!full || HasBreathMeans(const_cast<Player&>(bot)))
+        return std::nullopt;
+    return Breath::DiveYards(*full, bot.GetSpeed(MOVE_SWIM));
+}
+
+namespace
+{
+PathGenerator::SwimLimits SwimLimitsOf(Player const& bot)
+{
+    // No place to come up is looked for farther off
+    constexpr float FARTHEST = static_cast<float>(Acore::PricedEnds::FARTHEST);
+    std::optional<float> const dive = DiveYardsOf(bot);
+    if (!dive)
+        return {FARTHEST, FARTHEST};
+
+    uint32 const left = bot.GetBreathLeft().value_or(bot.GetFullBreath().value_or(0));
+    return {std::min(Breath::RiseYards(left, bot.GetSpeed(MOVE_SWIM)), FARTHEST), std::min(*dive, FARTHEST)};
+}
+}  // namespace
+
+void SetSwimLimitsHook() { PathGenerator::SwimLimitsHook = &SwimLimitsOf; }
+
+bool WantsBreathing(PlayerbotAI& botAI, bool swimming)
+{
+    bool const ownDive = StoreOf(botAI).dive.ordered;
+    bool leaderUnder = false;
+    Player* const bot = botAI.GetBot();
+    if (!swimming && !ownDive)
+        if (Player* const leader = ReachRule::GroupLeaderAnyReach(&botAI); leader && leader != bot)
+        {
+            // Read as the bot may (map chunks MC35): the live unit within the reach only
+            std::optional<GroupPlaces::Place> const place = GroupPlaces::PlaceOf(bot, leader->GetGUID());
+            leaderUnder = place && place->live && Steering::UnderSurface(place->live->ToPlayer());
+        }
+
+    return GroupWaterRules::WantsBreathing(swimming, ownDive, leaderUnder);
+}
+
+std::optional<AboveHold> HoldAbove(PlayerbotAI& botAI, Player& bot, Unit const& followed)
+{
+    // Near enough over the point to count as above it, and near enough to the surface to be at it
+    constexpr float ABOVE_YARDS = 6.0f;
+    constexpr float BELOW_SURFACE_YARDS = 0.5f;
+
+    GroupWaterRules::Followed facts;
+    facts.inCombat = followed.IsInCombat();
+    Position end = followed;
+    bool const moving = !followed.movespline->Finalized();
+    if (facts.inCombat || (!moving && !followed.IsInWater()))
+        return std::nullopt;
+
+    if (moving)
+    {
+        G3D::Vector3 const last = followed.movespline->FinalDestination();
+        end.Relocate(last.x, last.y, last.z);
+    }
+
+    LiquidData const liquid = bot.GetMap()->GetLiquidData(bot.GetPhaseMask(), end.GetPositionX(), end.GetPositionY(),
+                                                          end.GetPositionZ(), bot.GetCollisionHeight(), {});
+    float const surface = liquid.Level;
+    facts.endsUnder = liquid.Status == LIQUID_MAP_UNDER_WATER;
+    facts.endYards = followed.GetExactDist2d(&end);
+    facts.openAbove =
+        facts.endsUnder && bot.GetMap()->isInLineOfSight(
+                               end.GetPositionX(), end.GetPositionY(), surface - BELOW_SURFACE_YARDS,
+                               end.GetPositionX(), end.GetPositionY(), end.GetPositionZ() + bot.GetCollisionHeight(),
+                               bot.GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing);
+    if (!GroupWaterRules::HoldsAbove(facts))
+        return std::nullopt;
+
+    // The follow under way would take the bot down by itself
+    if (bot.GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE &&
+        !Stop(&botAI, bot, Clearing::All))
+        return AboveHold{};
+
+    float const z = surface - BELOW_SURFACE_YARDS;
+    if (bot.GetExactDist2d(&end) <= ABOVE_YARDS && bot.GetPositionZ() >= z - bot.GetCollisionHeight())
+        return AboveHold{};
+
+    return AboveHold{Position(end.GetPositionX(), end.GetPositionY(), z)};
+}
+
+bool WaterHolds(Map const& map, std::uint32_t phaseMask, float x, float y, float z)
+{
+    Acore::WaterBoxes::Water const* const water = map.GetMapCollisionData().GetWater();
+    return water && map.IsUnderWater(phaseMask, x, y, z, DEFAULT_COLLISION_HEIGHT) &&
+           water->Near({x, y, z}, Acore::WaterWay::BOX_REACH).has_value();
+}
+
+std::optional<NearMoveRules::Place> DiveStart(PathGenerator const& way)
+{
+    for (Acore::PathStretches::Stretch const& stretch : way.GetStretches())
+        if (stretch.kind == Acore::PathStretches::StretchKind::Dive && stretch.from < way.GetPath().size())
+        {
+            G3D::Vector3 const& at = way.GetPath()[stretch.from];
+            return NearMoveRules::Place{at.x, at.y, at.z};
+        }
+    return std::nullopt;
+}
+
+void NoteDive(PlayerbotAI& botAI, Player const& bot, PathGenerator const* way, bool pointUnder)
+{
+    DiveRules::Dive& dive = StoreOf(botAI).dive;
+    std::optional<NearMoveRules::Place> const start =
+        way ? DiveStart(*way)
+            : std::optional(NearMoveRules::Place{bot.GetPositionX(), bot.GetPositionY(), bot.GetPositionZ()});
+    // A ghost's dive is none of the bot's: it breathes, rides and reports nothing, and may rise under water
+    dive.ordered = pointUnder && start && bot.IsAlive();
+    if (!dive.ordered)
+        return;
+    dive.start = *start;
+    dive.mapId = bot.GetMapId();
+}
+
+void NoteDiveReached(PlayerbotAI& botAI)
+{
+    if (Steering::UnderSurface(botAI.GetBot()))
+        StoreOf(botAI).dive.reached = true;
+}
+
+bool FillsBreath(PlayerbotAI& botAI, Player const& bot)
+{
+    bool& filling = StoreOf(botAI).dive.filling;
+    filling = filling && bot.GetBreathLeft() && !Steering::UnderSurface(&bot);
+    return filling;
+}
+
+bool FillFirst(PlayerbotAI& botAI, Player const& bot, float yardsToDive)
+{
+    bool& filling = StoreOf(botAI).dive.filling;
+    filling = Breath::FillsFirst(bot.GetBreathLeft(), bot.GetFullBreath().value_or(0), Steering::UnderSurface(&bot),
+                                 yardsToDive, bot.GetSpeed(bot.IsInWater() ? MOVE_SWIM : MOVE_RUN));
+    return filling;
+}
+
+bool NearDive(PlayerbotAI const& botAI, Player const& bot)
+{
+    return botAI.motion && DiveRules::NearStart(botAI.motion->dive, bot.GetMapId(),
+                                                {bot.GetPositionX(), bot.GetPositionY(), bot.GetPositionZ()});
+}
+
 bool Walks(Unit const& unit)
 {
     if (unit.movespline->Finalized())
         return false;
 
     G3D::Vector3 const end = unit.movespline->FinalDestination();
-    return unit.GetExactDist2d(end.x, end.y) > CONTACT_DISTANCE;
+    // A swimmer's way may lead straight up or down
+    return (unit.IsInWater() ? unit.GetExactDist(end.x, end.y, end.z) : unit.GetExactDist2d(end.x, end.y)) >
+           CONTACT_DISTANCE;
 }
 
 BotMotionRules::Moves Read(PlayerbotAI* botAI)

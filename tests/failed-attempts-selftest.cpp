@@ -196,6 +196,10 @@ constexpr Case CASES[] = {
     {"door_or_elevator", Leg::GraphWalk, false, Expect::Link},
     {"door_or_elevator", Leg::LocalPiece, false, Expect::Goal},
     {"unreachable_poi", Leg::LocalPiece, false, Expect::Goal},
+    {"dive_blocked", Leg::LocalPiece, false, Expect::Goal},  // water-movement WM8b: the place, whoever walked there
+    {"dive_blocked", Leg::OffGraphWalk, false, Expect::Goal},
+    {"abort:dive_deep", Leg::OffGraphWalk, false, Expect::Goal},
+    {"no_water", Leg::LocalPiece, false, Expect::Goal},
     {"no_route", Leg::None, false, Expect::Goal},
     {"abort:no_route", Leg::Fly, false, Expect::Goal},
     {"off_mesh", Leg::LocalPiece, false, Expect::Spot},
@@ -699,7 +703,7 @@ void Table(Counts& counts)
     counts.Check(unique, "table: one row per word");
 
     bool legWords = true;
-    for (int reason = 0; reason <= static_cast<int>(TravelLegs::FailReason::PortalRefused); ++reason)
+    for (int reason = 0; reason <= static_cast<int>(TravelLegs::FailReason::NoWater); ++reason)
     {
         auto const fail = static_cast<TravelLegs::FailReason>(reason);
         legWords = legWords && FailedAttempts::FindCause(TravelLegs::FailWord(fail)) &&
@@ -780,6 +784,11 @@ void Table(Counts& counts)
         covered = covered && found;
     }
     counts.Check(covered, "table: every writing row has a case, a none row writes nothing");
+
+    counts.Check(FailedAttempts::OfTheMoment("abort:dive_deep", true) &&
+                     !FailedAttempts::OfTheMoment("dive_deep", false) &&
+                     !FailedAttempts::OfTheMoment("dive_blocked", true) && !FailedAttempts::OfTheMoment("bogus", true),
+                 "table: too deep for a short breath refuses no place, too deep for a full one does");
 
     Record record;
     counts.Check(!FailedAttempts::NoteFailure<R>(record, "bogus", On(Leg::GraphWalk), 0, BASE) &&

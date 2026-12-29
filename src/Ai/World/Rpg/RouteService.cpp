@@ -10,6 +10,7 @@
 #include <chrono>
 
 #include "BattlefieldMgr.h"
+#include "BotMotion.h"
 #include "BotTraitMgr.h"
 #include "CheckMountStateAction.h"
 #include "DBCStructure.h"
@@ -70,6 +71,7 @@ Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId)
     snapshot.team = bot->GetTeamId() == TEAM_HORDE ? 1 : 0;
     snapshot.level = bot->GetLevel();
     snapshot.money = bot->GetMoney();
+    snapshot.diveYards = BotMotion::DiveYardsOf(*bot).value_or(ANY_DIVE);
     // A flight, a teleport and a mount each cost an objective's load (outdoor-pvp-objectives WOP17): its carrier walks
     if (NewRpgOutdoorPvpAction::Carries(bot))
     {

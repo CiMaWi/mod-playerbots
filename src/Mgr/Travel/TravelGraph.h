@@ -172,6 +172,10 @@ inline bool ParseTravelNodeKind(std::string_view word, TravelNodeKind& kind)
     return false;
 }
 
+// A node in the open water of a flooded way (water-movement WM.16), known by its name as the graph's tools know it
+// (hub tools/nav/lib/flooded-ways.js)
+inline bool IsFloodedWay(std::string_view name) { return name.starts_with("Flooded way "); }
+
 struct TravelGraphNode
 {
     std::uint32_t id{0};  // playerbots_travelnode.id
@@ -202,6 +206,9 @@ struct TravelGraphLink
     std::uint32_t object{0};
     float distance{0.0f};  // yards for walk links; 0.1 for the others
     float swim{0.0f};      // the swum part of distance
+    // The yards one breath must cover to walk this link of a flooded way (IsFloodedWay): its own swim and the longest
+    // that joins it at the node, where there is no air. 0 for every other link: its way comes up in between
+    float dive{0.0f};
     // As stored: seconds for portals (3) and elevators (5, 8.6, 15); NOT seconds for flights (path length / 3600) and
     // ships or zeppelins (0.0033, 0.005)
     float extraCost{0.0f};
@@ -923,6 +930,7 @@ public:
                 node.firstLink = index;
             ++node.linkCount;
         }
+        MarkDives();
 
         // A kept ride whose from-stop no wait-point link reaches: counted for the navigation plan, not repaired
         std::vector<bool> waited(_nodes.size(), false);
@@ -1086,6 +1094,35 @@ private:
                type == static_cast<std::uint32_t>(TravelLinkType::Flight) ||
                type == static_cast<std::uint32_t>(TravelLinkType::StaticPortal) ||
                type == static_cast<std::uint32_t>(TravelLinkType::Air);
+    }
+
+    // TravelGraphLink::dive: a flooded way goes in over one link and on over another, in one breath
+    void MarkDives()
+    {
+        std::vector<bool> flooded(_nodes.size(), false);
+        for (std::size_t index = 0; index < _names.size(); ++index)
+            flooded[index] = IsFloodedWay(_names[index]);
+
+        std::vector<TravelGraphLink*> into;
+        std::vector<TravelGraphLink*> outOf;
+        for (TravelGraphLink& link : _links)
+        {
+            if (link.type != TravelLinkType::Walk || (!flooded[link.from] && !flooded[link.to]))
+                continue;
+            link.dive = link.swim;
+            if (flooded[link.to])
+                into.push_back(&link);
+            if (flooded[link.from])
+                outOf.push_back(&link);
+        }
+        for (TravelGraphLink* const in : into)
+            for (TravelGraphLink* const out : outOf)
+                if (in->to == out->from && in->from != out->to)
+                {
+                    float const both = in->swim + out->swim;
+                    in->dive = std::max(in->dive, both);
+                    out->dive = std::max(out->dive, both);
+                }
     }
 
     // The stop records from the crossing rows, in the table's key order. Not loaded and counted: a jump no player

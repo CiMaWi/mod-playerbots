@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 #include "Define.h"
@@ -66,7 +67,15 @@ struct Floor
     std::size_t asked{0};                  // the points asked; none seen of some asked is "no floor sees it"
     // A fire only: the blind points standing in the fire's own room, its ends without sight (HasRoom)
     std::vector<PathRegion::Point> room;
+    // Places in open water round a target under water (BuildWater): no floor, judged by a path search
+    bool water{false};
 };
+
+// The stand points of a target under water (water-movement WM8a): the places of StandRules::WaterPoints that lie in
+// the map's water boxes and within the target's reach, split by sight as Build splits its floor. None without boxes or
+// without such a place: the caller takes the floor
+std::optional<Floor> BuildWater(Map* map, uint32 phaseMask, StandRules::Target const& target, Body const& body,
+                                StandRules::Ring const& ring, float eye);
 
 // Whether a fire has floor in its own room (PB.13): the room is the building part (WMO instance and group) the fire's
 // base stands in, an interior one (mogp flag 0x8 unset); outside, or behind an outer wall, there is none. Fills

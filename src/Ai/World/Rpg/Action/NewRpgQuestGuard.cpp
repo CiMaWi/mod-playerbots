@@ -259,8 +259,7 @@ bool GuardQuestSceneAction::Lead()
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
     if (bot->isMoving() || bot->GetExactDist(end) <= LEAD_REACH_YARDS)
         return true;
-    return MoveTo(end.GetMapId(), end.GetPositionX(), end.GetPositionY(), end.GetPositionZ()) ||
-           refusal != Refusal::NoHeight;
+    return MoveTo(end.GetMapId(), end.GetPositionX(), end.GetPositionY(), end.GetPositionZ()) || !FoundNoWay();
 }
 
 void GuardQuestSceneAction::Rouse(Creature* giver)

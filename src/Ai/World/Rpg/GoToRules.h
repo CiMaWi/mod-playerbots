@@ -271,6 +271,9 @@ inline constexpr CauseRow CAUSES[] = {
     {"no_start", StatusEnd::Outcome::Abandoned},  // a trip asked where no route starts (pathing PA160)
     {"shut_in", StatusEnd::Outcome::Abandoned},   // a trip asked where every way out is refused (planner-8 PQ14)
     {"unreachable_poi", StatusEnd::Outcome::Abandoned},
+    {"dive_blocked", StatusEnd::Outcome::Abandoned},  // a place under water no way leads to (water-movement WM8b)
+    {"dive_deep", StatusEnd::Outcome::Abandoned},     // or none that one breath allows
+    {"no_water", StatusEnd::Outcome::Abandoned},      // or in water without boxes
     {"no_answer", StatusEnd::Outcome::Abandoned},
     {"no_service", StatusEnd::Outcome::Abandoned},
     {"death", StatusEnd::Outcome::Abandoned},

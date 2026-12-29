@@ -46,12 +46,26 @@ namespace Awareness
 {
 namespace
 {
+// The height the ghost takes at the candidate for the map's floor `ground` (AwarenessRules::GhostFloor), INVALID_HEIGHT
+// in lava and slime. The bed of a deep sea lies below the search for the floor: the water is looked for at the search's
+// end `lowest` then
+float GhostFloorAt(Player* bot, Position const& corpse, AwarenessRules::Spot const& spot, float ground, float lowest)
+{
+    LiquidData const liquid = bot->GetMap()->GetLiquidData(
+        bot->GetPhaseMask(), spot.x, spot.y, ground > INVALID_HEIGHT ? ground : lowest, bot->GetCollisionHeight(), {});
+    if (!(liquid.Status & MAP_LIQUID_STATUS_SWIMMING))
+        return ground;
+    if (liquid.Flags & (MAP_LIQUID_TYPE_MAGMA | MAP_LIQUID_TYPE_SLIME))
+        return INVALID_HEIGHT;
+    return AwarenessRules::GhostFloor(ground, liquid.Level, corpse.GetPositionZ(),
+                                      corpse.GetExactDist2d(spot.x, spot.y));
+}
+
 // Whether the candidate's floor at height `ground` is one the bot walks to from `from`: the centre, or with `corpse`
 // the ghost's place (AX25)
 bool FloorWalkable(Player* bot, Position const& from, Position const* corpse, AwarenessRules::Spot const& spot,
                    float ground)
 {
-    Map* map = bot->GetMap();
     float const fromZ = from.GetPositionZ();
     if (ground <= INVALID_HEIGHT)
         return false;
@@ -61,13 +75,17 @@ bool FloorWalkable(Player* bot, Position const& from, Position const* corpse, Aw
     if (corpse &&
         !AwarenessRules::ReclaimReaches(corpse->GetExactDist2d(spot.x, spot.y), ground - corpse->GetPositionZ()))
         return false;
-    // AS9: refuse water a bot would swim in (or lava and slime), not the shallows it wades
-    LiquidData const liquid =
-        map->GetLiquidData(bot->GetPhaseMask(), spot.x, spot.y, ground, bot->GetCollisionHeight(), {});
-    if ((liquid.Status & MAP_LIQUID_STATUS_SWIMMING) &&
-        ((liquid.Flags & (MAP_LIQUID_TYPE_MAGMA | MAP_LIQUID_TYPE_SLIME)) ||
-         !AwarenessRules::WadeOk(liquid.Level, ground)))
-        return false;
+    // AS9: refuse water a bot would swim in (or lava and slime), not the shallows it wades. A ghost's water is in its
+    // floor already (GhostFloorAt)
+    if (!corpse)
+    {
+        LiquidData const liquid =
+            bot->GetMap()->GetLiquidData(bot->GetPhaseMask(), spot.x, spot.y, ground, bot->GetCollisionHeight(), {});
+        if ((liquid.Status & MAP_LIQUID_STATUS_SWIMMING) &&
+            ((liquid.Flags & (MAP_LIQUID_TYPE_MAGMA | MAP_LIQUID_TYPE_SLIME)) ||
+             !AwarenessRules::WadeOk(liquid.Level, ground)))
+            return false;
+    }
     float const straight = AwarenessRules::PlanarDistance(from.GetPositionX(), from.GetPositionY(), spot.x, spot.y);
     if (straight < 1.0f && nearHeight)
         return true;
@@ -88,7 +106,8 @@ bool FloorWalkable(Player* bot, Position const& from, Position const* corpse, Aw
 // The search's walkable test of one candidate from `from`; `ground` gets the map's height there. PB15b: in a
 // building the highest floor within WALK_Z_YARDS is the storey above or the roof, which no walk reaches: the floor at
 // the start's own height comes first, the highest one (a rising slope's) only where that is no way. AX25: for a ghost
-// both searches go down to the lowest floor in the reclaim's reach, and the second starts above the corpse too
+// both searches go down to the lowest floor in the reclaim's reach, and the second starts above the corpse too.
+// WM9b: over deep water a ghost's floor is the surface or, out of its reach, the corpse's depth (GhostFloorAt)
 bool WalkableFrom(Player* bot, Position const& from, Position const* corpse, AwarenessRules::Spot const& spot,
                   float& ground)
 {
@@ -102,8 +121,11 @@ bool WalkableFrom(Player* bot, Position const& from, Position const* corpse, Awa
         highest = std::max(highest, corpse->GetPositionZ());
         lowest = std::min(lowest, corpse->GetPositionZ() - AwarenessRules::RECLAIM_YARDS);
     }
-    auto const floorBelow = [bot, &spot, lowest](float top)
-    { return bot->GetMap()->GetHeight(bot->GetPhaseMask(), spot.x, spot.y, top, true, top - lowest); };
+    auto const floorBelow = [bot, corpse, &spot, lowest](float top)
+    {
+        float const floor = bot->GetMap()->GetHeight(bot->GetPhaseMask(), spot.x, spot.y, top, true, top - lowest);
+        return corpse ? GhostFloorAt(bot, *corpse, spot, floor, lowest) : floor;
+    };
     ground = floorBelow(fromZ + FLOOR_ABOVE_YARDS);
     if (FloorWalkable(bot, from, corpse, spot, ground))
         return true;

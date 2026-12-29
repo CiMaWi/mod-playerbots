@@ -10,6 +10,13 @@ void WorldPacketHandlerStrategy::InitTriggers(std::vector<TriggerNode*>& trigger
 {
     PassThroughStrategy::InitTriggers(triggers);
 
+    // Water movement WM2: here because every state's engine has this strategy. Above every move and heal, below the
+    // one-shot packets
+    // WM8b: the dive's rows come before the breath, which keeps the tick at air
+    triggers.push_back(
+        new TriggerNode("dive", { NextAction("dive", ACTION_EMERGENCY + 9.0f) }));
+    triggers.push_back(
+        new TriggerNode("breath", { NextAction("breath", ACTION_EMERGENCY + 8.0f) }));
     triggers.push_back(
         new TriggerNode("group invite", { NextAction("accept invitation", relevance) }));
     triggers.push_back(

@@ -7,6 +7,7 @@
 #include "ItemDemand.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <limits>
 #include <memory>
@@ -18,6 +19,7 @@
 #include "Bag.h"
 #include "BankMailState.h"
 #include "BotTraitMgr.h"
+#include "BreathRules.h"
 #include "CraftedUses.h"
 #include "GlyphReader.h"
 #include "GuildOrderBoard.h"
@@ -366,6 +368,10 @@ DemandInput InputOf(PlayerbotAI* botAI, Player* bot, Role role, DemandList const
     input.deathCopper = DeathCopper(input.earnCopperPerMinute, 0);
     input.persistent = botAI->KeepsPossessions();
     input.control = InControl(botAI, bot);
+    // The warlock's and the shaman's spell, the druid's water form, the undead passive (WM.12); HasSpell is O(1)
+    input.breathes =
+        bot->HasSpell(Breath::RACE_SPELL) || std::any_of(Breath::CAST_SPELLS.begin(), Breath::CAST_SPELLS.end(),
+                                                         [bot](std::uint32_t spell) { return bot->HasSpell(spell); });
     for (std::size_t i = 0; i < input.upkeepUsePerHour.size() && i < measure.UsePerHour.size(); ++i)
         input.upkeepUsePerHour[i] = measure.UsePerHour[i];
     input.list = bags.list;

@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_STEERINGSOURCERULES_H
 #define _PLAYERBOT_STEERINGSOURCERULES_H
 
+#include <algorithm>
 #include <cstddef>
 
 #include "SteeringRanks.h"
@@ -35,6 +36,37 @@ inline bool HoldsFlight(SteeringRules::List const& list)
 {
     return SteeringRules::Holds(list, SourceValue(Source::Flight)) ||
            SteeringRules::Holds(list, SourceValue(Source::PvpFlight));
+}
+
+// The wish for air where the bot is now (water-movement WM11b): `air` in the place of the breath's entry, whose lapse
+// stays. Where air is not straight up the flight yields: a corner behind a fleeing bot would not draw it (AS.47)
+inline void StateAir(SteeringRules::List& list, SteeringRules::Entry const& air, bool straight)
+{
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < list.count; ++i)
+    {
+        SteeringRules::Entry entry = list.entries[i];
+        if (!straight && entry.kind == SteeringRules::Kind::AwayFrom)
+            continue;
+        if (entry.source == SourceValue(Source::Breath))
+        {
+            std::uint32_t const endsAtMs = entry.endsAtMs;
+            entry = air;
+            entry.source = SourceValue(Source::Breath);
+            entry.endsAtMs = endsAtMs;
+        }
+        list.entries[kept++] = entry;
+    }
+    list.count = kept;
+}
+
+// The entries the land rule takes: all but the levels, which it cannot read
+inline std::size_t WithoutLevels(SteeringRules::List const& list, SteeringRules::Entry* out)
+{
+    auto const end = list.entries.begin() + static_cast<std::ptrdiff_t>(list.count);
+    return static_cast<std::size_t>(std::copy_if(list.entries.begin(), end, out, [](SteeringRules::Entry const& entry)
+                                                 { return entry.span != SteeringRules::Span::Height; }) -
+                                    out);
 }
 
 inline bool IsWalk(Raw raw)

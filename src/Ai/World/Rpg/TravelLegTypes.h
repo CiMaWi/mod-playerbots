@@ -91,7 +91,12 @@ enum class FailReason : std::uint8_t
     // awareness AS18c (AS.33, AS.55): the walk found no way round a creature on it (Steering::TakeBlocked): the
     // stretch is given up, its graph link or the piece from the bot's spot (BlockedFrom)
     WayBlocked,
-    PortalRefused  // dungeons-4 WJ16b: the core refused the bot at an instance's door for good: abort, no link blamed
+    PortalRefused,  // dungeons-4 WJ16b: the core refused the bot at an instance's door for good: abort, no link blamed
+    // water-movement WM8b: the walk to the trip's goal was refused in the water (TravelWalk::DiveWord): abort, the
+    // goal's place is refused
+    DiveBlocked,
+    DiveDeep,
+    NoWater
 };
 
 // Transport event sources (EventLog::Emit(bot, EventType::Transport, TransportSource(event), entry, amount)), id = the

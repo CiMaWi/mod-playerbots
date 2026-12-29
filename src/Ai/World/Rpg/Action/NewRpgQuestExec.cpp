@@ -19,6 +19,7 @@
 #include "Awareness.h"
 #include "AwarenessRules.h"
 #include "AwarenessStore.h"
+#include "BotMotion.h"
 #include "BotStepRows.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
@@ -928,7 +929,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                         // ground
                         bool const atTarget =
                             !still->held.targetGuid.IsEmpty() && still->held.targetPos.GetExactDist2d(atX, atY) < 1.0f;
-                        float const ground = bot->GetMapHeight(atX, atY, bot->GetPositionZ());
+                        float const ground = BotMotion::StandHeight(*bot, atX, atY, bot->GetPositionZ());
                         float const atZ = atTarget ? still->held.targetPos.GetPositionZ()
                                                    : (ground > INVALID_HEIGHT ? ground : bot->GetPositionZ());
                         NewRpgInternal::MoveSpot(bot, still->order, atX, atY, atZ, still->questId);

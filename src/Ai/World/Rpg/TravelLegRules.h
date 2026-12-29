@@ -365,6 +365,12 @@ inline char const* FailWord(FailReason reason)
             return "way_blocked";
         case FailReason::PortalRefused:
             return "portal_refused";
+        case FailReason::DiveBlocked:
+            return "dive_blocked";
+        case FailReason::DiveDeep:
+            return "dive_deep";
+        case FailReason::NoWater:
+            return "no_water";
     }
     return "?";
 }
@@ -453,6 +459,12 @@ inline char const* LegFailedSource(FailReason reason)
             return "leg_failed:way_blocked";
         case FailReason::PortalRefused:
             return "leg_failed:portal_refused";
+        case FailReason::DiveBlocked:
+            return "leg_failed:dive_blocked";
+        case FailReason::DiveDeep:
+            return "leg_failed:dive_deep";
+        case FailReason::NoWater:
+            return "leg_failed:no_water";
     }
     return "leg_failed:?";
 }
@@ -513,6 +525,12 @@ inline char const* AbortSource(FailReason reason)
             return "abort:way_blocked";
         case FailReason::PortalRefused:
             return "abort:portal_refused";
+        case FailReason::DiveBlocked:
+            return "abort:dive_blocked";
+        case FailReason::DiveDeep:
+            return "abort:dive_deep";
+        case FailReason::NoWater:
+            return "abort:no_water";
     }
     return "abort:?";
 }
@@ -3377,12 +3395,38 @@ inline bool StuckAgain(Trip& trip)
     return again;
 }
 
+// The bot is on the route's last walk, on the piece that ends at its last waypoint (the trip's goal)
+inline bool WalksToGoal(Trip const& trip)
+{
+    return trip.legIdx + 1 == trip.legs.size() && trip.legs[trip.legIdx].type == LegType::Walk &&
+           !trip.waypoints.empty() && trip.next + 1 == trip.waypoints.size();
+}
+
+// The reason of a walk refused for `why` (water-movement WM8b): the water's own on the walk to the goal, else `reason`.
+// A leave from the route fails as a walk does, and the trip goes on along its route (ShortcutFailed)
+inline FailReason WaterReason(Trip const& trip, TravelWalk::ProbeWhy why, FailReason reason)
+{
+    if ((reason != FailReason::NoWalk && reason != FailReason::NoPath) || !WalksToGoal(trip) ||
+        (trip.shortcut != Shortcut::None && trip.next == trip.shortcutAt))
+        return reason;
+    switch (why)
+    {
+        case TravelWalk::ProbeWhy::DiveBlocked:
+            return FailReason::DiveBlocked;
+        case TravelWalk::ProbeWhy::DiveDeep:
+            return FailReason::DiveDeep;
+        case TravelWalk::ProbeWhy::NoWater:
+            return FailReason::NoWater;
+        default:
+            return reason;
+    }
+}
+
 // The refused piece is the route's last walk and ends at its last waypoint (the trip's goal), and the probe found that
 // no walk reaches that end: it lies on a navmesh fragment or has no polygon (NoEnd). The fault is the goal's
 inline bool GoalUnreachable(Trip const& trip)
 {
-    if (trip.legIdx + 1 != trip.legs.size() || trip.legs[trip.legIdx].type != LegType::Walk || trip.waypoints.empty() ||
-        trip.next + 1 != trip.waypoints.size())
+    if (!WalksToGoal(trip))
         return false;
     TravelWalk::PieceWalk const& piece = trip.piece;
     return piece.For(trip.legIdx, trip.next) && (piece.probe == TravelWalk::Probe::Fragment ||
@@ -3564,9 +3608,11 @@ inline Recovery AfterFailure(Trip& trip, FailReason reason, bool spotClosed = fa
         ++trip.spotFails;
         return Recovery::Replan;
     }
-    // A door's lasting refusal too: a new search would find the same portal
+    // A door's lasting refusal too: a new search would find the same portal. And a goal under water that no walk
+    // reaches: the walk to it was asked over the whole water, from another node it is the same
     if (reason == FailReason::Unsupported || reason == FailReason::NoRoute || reason == FailReason::OffMesh ||
-        reason == FailReason::PortalRefused || (reason == FailReason::Death && trip.deaths >= TRIP_DEATHS))
+        reason == FailReason::PortalRefused || reason == FailReason::DiveBlocked || reason == FailReason::DiveDeep ||
+        reason == FailReason::NoWater || (reason == FailReason::Death && trip.deaths >= TRIP_DEATHS))
         return Recovery::Abort;
     if (ShortcutFailed(trip, reason))
         return Recovery::Replan;
