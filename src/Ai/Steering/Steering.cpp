@@ -45,6 +45,7 @@
 #include "ControlStrategy.h"
 #include "Creature.h"
 #include "CreatureFacts.h"
+#include "EnemyHarms.h"
 #include "EnemyPicture.h"
 #include "EngineRules.h"
 #include "EventLog.h"
@@ -272,6 +273,7 @@ enum RowOf : std::uint8_t
     ROW_CARRIED,        // a step a spell's movement carried the bot: its count is the orders held (AT7)
     ROW_FIGHT,          // the fight source's facts and rule at a step (CF13c), beside the decide
     ROW_DANGER_SEARCH,  // the search for harmful areas near a harmed bot in a fight (CF19a, CF.116), at most 1/s
+    ROW_HARM_SEARCH,    // AZ9: the search for enemies that harm those around them, 1/s in a fight; their places
     ROW_SHIFT,          // the shift source's facts and rule at a step (AU12a), its asks in it
     ROW_SHIFT_NEAR,     // the near fill of a step only the shift asked for
     ROW_STAND,          // the stand source's facts and rule at a step (positioning VP14a), the search in it
@@ -299,6 +301,7 @@ PerformanceData* Row(RowOf which)
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering carried"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering fight"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering danger search"),
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering harm search"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering shift"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering shift near"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering stand"),
@@ -1816,6 +1819,8 @@ void ForgetFight(Player* bot, Store& store)
     store.areaHarmed = false;
     store.areaVetoed = false;
     store.areaCount = 0;
+    store.harmSearchMs = 0;
+    store.harms.count = 0;
     store.dangerFromMs = 0;
     store.dangerWaitFromMs = 0;
     store.dangerWaitWritten = false;
@@ -3834,6 +3839,19 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
                                   sPlayerbotAIConfig.MaxAoeAvoidRadius, store.areas.data());
         store.areaSearchMs = std::max<std::uint32_t>(now, 1);
         store.areaHarmed = false;
+    }
+    // AZ9: the enemies that harm those around them, before any harm is done
+    std::uint32_t const sinceHarms =
+        store.harmSearchMs ? getMSTimeDiff(store.harmSearchMs, now) : FightPlaceRules::NEVER_MS;
+    if (bool const due = EnemyHarmRules::SearchDue(sinceHarms); due || store.harms.count)
+    {
+        PerfMonitorScope const scope(Row(ROW_HARM_SEARCH));
+        if (due)
+        {
+            EnemyHarms::Find(botAI, bot, store.harms);
+            store.harmSearchMs = std::max<std::uint32_t>(now, 1);
+        }
+        EnemyHarms::Refresh(botAI, store.harms);
     }
     // CF.115: while areas are near, the combat engine's multipliers are asked about "avoid aoe" at every step; a veto
     // leaves them out of this step's facts, nothing kept

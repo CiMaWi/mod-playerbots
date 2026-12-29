@@ -15,6 +15,7 @@
 
 #include "BlockedWayTypes.h"
 #include "BotMotionRules.h"
+#include "EnemyHarmRules.h"
 #include "FightPlaceRules.h"
 #include "FlightWayRules.h"
 #include "GiveUpRules.h"
@@ -292,6 +293,10 @@ struct Store
     std::uint32_t dangerFromMs = 0;
     std::uint32_t dangerWaitFromMs = 0;
     bool dangerWaitWritten = false;
+    // AZ9: the enemies near the bot that harm those around them, searched on their own clock (harmSearchMs, 0: not yet)
+    // and refreshed at every step
+    std::uint32_t harmSearchMs = 0;
+    EnemyHarmRules::Harms harms;
     // Movement in a fight because of a creature that is not in it (AU12a, FightShiftRules.h): made at the first fight's
     // begin, so it stands while one is armed; its counters: leads begun, steps with an entry
     std::unique_ptr<ShiftStore> shift;

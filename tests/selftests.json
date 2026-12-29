@@ -2353,6 +2353,16 @@
             "success": "fight-cover: \\d+ passed, 0 failed"
         },
         {
+            "file": "enemy-harm-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "enemy-harm: \\d+ passed, 0 failed"
+        },
+        {
             "file": "fight-place-selftest.cpp",
             "includes": [
                 "src/Ai/Steering"
