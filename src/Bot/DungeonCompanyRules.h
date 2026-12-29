@@ -810,6 +810,7 @@ struct Moment
     bool started = false;
     bool tankBot = false;                                        // HasTankBot
     CompanyRules::WishKind open = CompanyRules::WishKind::None;  // what the party asks (RunWish)
+    bool userLeads = false;                                      // UserLeadsRun: the person goes first
 };
 
 enum class Refused : uint8_t
@@ -828,7 +829,8 @@ struct Hearing
 
 // The one answer to each word at each moment. "Go ahead" answers what is asked: the leave, else the start; it ends a
 // pause too. "Wait" declines the leave, else holds the start or pauses the run without an end. A ready check answered
-// ready is never a yes to leaving: it goes for another try
+// ready is never a yes to leaving: it goes for another try. While the person goes first there is nothing to start: "go
+// ahead" only answers a pause or the leave, and "I'll lead" takes back a start not begun
 inline Hearing Hear(Word const& word, Heard heard, Moment const& moment)
 {
     auto const refuse = [&word](Refused why) { return Hearing{word, why}; };
@@ -836,7 +838,14 @@ inline Hearing Hear(Word const& word, Heard heard, Moment const& moment)
     switch (heard)
     {
         case Heard::IllLead:
-            return moment.dungeon ? take(heard) : refuse(Refused::NoDungeon);
+        {
+            if (!moment.dungeon)
+                return refuse(Refused::NoDungeon);
+            Hearing hearing = take(heard);
+            if (!moment.started && hearing.word.run == Run::Go)
+                hearing.word.run = Run::Unsaid;
+            return hearing;
+        }
         case Heard::YouLead:
         {
             if (!moment.dungeon)
@@ -866,7 +875,7 @@ inline Hearing Hear(Word const& word, Heard heard, Moment const& moment)
         return refuse(Refused::NoWish);
     if (heard == Heard::Hold)
         return take(heard);
-    if (moment.started && word.run != Run::Hold)
+    if (word.run != Run::Hold && (moment.started || (moment.userLeads && !leaveOpen)))
         return refuse(Refused::NoWish);
 
     Hearing hearing = take(heard);

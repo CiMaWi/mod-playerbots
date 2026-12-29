@@ -2831,6 +2831,7 @@ DungeonCompanyRules::Hearing GroupPurposeMgr::HearingOf(uint32 groupId, DungeonC
     moment.started = DungeonCompanyRules::Goes(party.watch, look.ready, look.step);
     moment.tankBot = DungeonCompanyRules::HasTankBot(members);
     moment.open = open;
+    moment.userLeads = DungeonCompanyRules::UserLeadsRun(members, look.word.lead);
     return DungeonCompanyRules::Hear(look.word, heard, moment);
 }
 

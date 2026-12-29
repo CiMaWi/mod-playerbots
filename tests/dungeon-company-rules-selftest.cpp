@@ -838,13 +838,14 @@ void EveryWord()
     int wrong = 0;
     for (uint8_t packed = 0; packed < WORD_COUNT; ++packed)
         for (uint8_t said = 0; said <= static_cast<uint8_t>(Heard::Back); ++said)
-            for (uint32_t bits = 0; bits < 16; ++bits)
+            for (uint32_t bits = 0; bits < 32; ++bits)
                 for (WishKind const open :
                      {WishKind::None, WishKind::StartRun, WishKind::LeaveDungeon, WishKind::Errand})
                 {
                     Word const word = Unpacked(packed);
                     Heard const heard = static_cast<Heard>(said);
-                    Moment const moment{(bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0, open};
+                    Moment const moment{(bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0, open,
+                                        (bits & 16) != 0};
                     Hearing const hearing = Hear(word, heard, moment);
                     Word const& now = hearing.word;
                     bool ok = Packed(Unpacked(Packed(now))) == Packed(now) && Packed(word) == packed;
@@ -875,6 +876,16 @@ void EveryWord()
                     if (heard == Heard::Hold && moment.dungeon && moment.userInside && moment.started &&
                         open != WishKind::LeaveDungeon && word.leave != Leave::Go)
                         ok = ok && now.run == Run::Hold && Hear(now, Heard::Go, moment).word.run == Run::Go;
+                    // Behind the person there is nothing to start: only a pause or the leave question takes "go ahead"
+                    bool const goes = heard == Heard::Go || heard == Heard::ReadyCheck;
+                    if (goes && moment.userLeads && open != WishKind::LeaveDungeon && word.run != Run::Hold)
+                        ok = ok && hearing.why != Refused::None;
+                    if (heard == Heard::ReadyCheck && moment.userLeads && open == WishKind::LeaveDungeon &&
+                        moment.dungeon && moment.userInside && !moment.started && word.leave != Leave::Go)
+                        ok = ok && hearing.why == Refused::None;
+                    // "I'll lead" takes back a start not begun, and no pause
+                    if (heard == Heard::IllLead && moment.dungeon)
+                        ok = ok && now.run == (!moment.started && word.run == Run::Go ? Run::Unsaid : word.run);
                     wrong += ok ? 0 : 1;
                 }
     std::cout << "words: " << taken << " taken, " << refused << " refused\n";
@@ -1126,7 +1137,12 @@ struct Owned
     // GroupPurposeMgr::HearPerson
     Refused Say(Heard heard)
     {
-        Moment const moment{true, look.userInside, Goes(watch, look.ready, look.step), HasTankBot(party), Open()};
+        Moment const moment{true,
+                            look.userInside,
+                            Goes(watch, look.ready, look.step),
+                            HasTankBot(party),
+                            Open(),
+                            UserLeadsRun(party, look.word.lead)};
         Hearing const hearing = Hear(look.word, heard, moment);
         if (hearing.why != Refused::None)
             return hearing.why;
@@ -1207,6 +1223,44 @@ void Owner()
         run.Pass();
         Check(run.facts.first == 1 && run.watch.speaker == 5, "owner: without its tank bot the person goes first");
         Check(run.Say(Heard::YouLead) == Refused::NoTank, "owner: and no bot can");
+    }
+    {
+        Owned run;
+        run.AllIn();
+        run.Say(Heard::IllLead);
+        Check(run.Say(Heard::Go) == Refused::NoWish && run.Say(Heard::ReadyCheck) == Refused::NoWish &&
+                  run.look.word.run == Run::Unsaid,
+              "owner: behind the person there is nothing to start");
+        Check(run.Say(Heard::YouLead) == Refused::None, "owner: then the bot goes first");
+        run.Pass(5);
+        Check(run.Open() == WishKind::StartRun && !run.facts.mayStart, "owner: and asks anew");
+    }
+    {
+        Owned run;
+        run.AllIn();
+        run.Say(Heard::Go);
+        Check(run.Say(Heard::IllLead) == Refused::None && run.look.word.run == Run::Unsaid && !run.facts.mayStart,
+              "owner: who goes first takes back a start not begun");
+    }
+    {
+        Owned run;
+        run.AllIn();
+        run.Say(Heard::Go);
+        run.look.step = GroupPurposeRules::RUN_STEP;
+        run.Pass(2);
+        Check(run.Say(Heard::IllLead) == Refused::None && run.look.word.run == Run::Go &&
+                  run.Say(Heard::Hold) == Refused::None && run.Say(Heard::Go) == Refused::None &&
+                  run.look.word.run == Run::Go && !run.facts.held,
+              "owner: a pause of a person who goes first ends by go");
+    }
+    {
+        Owned run;
+        run.AllIn();
+        run.Say(Heard::IllLead);
+        run.look.userInside = false;
+        run.Pass(62);
+        Check(run.Open() == WishKind::LeaveDungeon && run.Say(Heard::Go) == Refused::None && run.facts.ends,
+              "owner: asked whether to leave, the person who goes first is answered");
     }
     {
         Owned run;
