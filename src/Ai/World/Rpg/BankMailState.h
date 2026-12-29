@@ -238,9 +238,9 @@ struct AuctionVisitData
     uint32 spent{0};         // copper they cost
 };
 
-// Strength SG7 (PLAN 3.4): the buy trip the planner ordered (ErrandOrder::strengthGear), from its errand's start until
-// the strength goal ends (Planner::OnStatusEnd writes its end row and clears it); any other errand start clears it too.
-// While it is on, the auction visit's gear lines buy for every slot behind, the worst first (AuctionVisit.cpp)
+// Strength SG7 (PLAN 3.4): the buy trip the planner ordered (ErrandPurpose::StrengthGear), from its errand's start
+// until the strength goal ends (Planner::OnStatusEnd writes its end row and clears it); any other errand start clears
+// it too. While it is on, the auction visit's gear lines buy for every slot behind, the worst first (AuctionVisit.cpp)
 struct StrengthTrip
 {
     bool on{false};
@@ -254,15 +254,12 @@ struct StrengthTrip
 // visit after them, PostsAfterCraft). The craft stop tries the run's craft first (BeginQueuedCraft)
 struct TownRun
 {
-    uint32 recipe{0};      // the run's craft (a skill path recipe key); 0 = no run on this trip
-    uint32 casts{0};       // falls at the auction visit to what the house gives (economy ED5c, RunCastsLeft)
-    uint32 lag{0};         // the line's lag at the plan: the need that put the craft into the run
-    bool post{false};      // the run's craft stop has an auctioneer: its crafts post after them
-    bool crafted{false};   // the run's craft visit began
-    bool postDue{false};   // the stop's crafts post what they make after them (its auction errand ran, or post)
-    bool began{false};     // a craft visit began since postDue was set
-    bool greenDue{false};  // the stop's auction visit bought out a green to disenchant (economy-2 ED4)
-    uint8 lastWord{0};     // the last town row's word and recipe: the row is written once per change
+    uint32 recipe{0};     // the run's craft (a skill path recipe key); 0 = no run on this trip
+    uint32 casts{0};      // falls at the auction visit to what the house gives (economy ED5c, RunCastsLeft)
+    uint32 lag{0};        // the line's lag at the plan: the need that put the craft into the run
+    bool post{false};     // the run's craft stop has an auctioneer: its crafts post after them
+    bool crafted{false};  // the run's craft visit began
+    uint8 lastWord{0};    // the last town row's word and recipe: the row is written once per change
     uint32 lastRecipe{0};
     std::vector<std::pair<uint32, uint32>> held;  // per reagent: units in the bags, the bank and the mail at the plan
     // Per reagent: the units the plan buys at a supply vendor (EC21) and has not bought yet

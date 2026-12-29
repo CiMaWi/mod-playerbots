@@ -72,7 +72,7 @@ std::vector<uint8> NoOfferSlotsOf(Player* bot, uint32 filled)
     return GearWorth::NoOfferSlots(worn, blocked);
 }
 
-// As the vendor (BuyAction::BuyGearByWorth): a bought item is worn at once (R4), so nothing is bought or asked for
+// As the vendor (NewRpgVendorBuy.cpp): a bought item is worn at once (R4), so nothing is bought or asked for
 // where the equip pass would refuse
 bool BuysGear(PlayerbotAI* botAI, Player* bot)
 {

@@ -1067,7 +1067,8 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
             MarkBoughtToDisenchant(botAI->bankMail, visit.awaitingEntry);
             // Only a buyout waits in the mail now; a won bid comes later
             if (buyout)
-                botAI->bankMail.townRun.greenDue = true;
+                if (WorldTravel::ErrandTask* const task = botAI->rpgInfo.RunningErrandTask())
+                    task->Greens = true;
         }
         if (buyout && visit.awaitOwner == static_cast<uint8>(AuctionRules::LineOwner::SaleInput))
             NoteSaleInput(botAI, bot, paid);
@@ -1687,7 +1688,7 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
     AuctionVisitData& visit = botAI->bankMail.auctionData;
     SaleInputs::Run& run = botAI->bankMail.saleRun;
     visit.saleBuilt = !forecast;
-    if (run.placed)
+    if (!run.crafts.empty())
         return;
     run.orders.clear();
     run.ownCasts.clear();
@@ -1938,18 +1939,17 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
 
     if (!visit.saleBuilt)
         BuildSaleOrders(botAI, bot, *index, houseId, lines, false);
-    if (!botAI->bankMail.saleRun.placed)
-        for (SaleInputs::Order& order : botAI->bankMail.saleRun.orders)
-            for (SaleInputs::OrderInput const& input : order.inputs)
-            {
-                // An input that falls short bounds the casts, so the ones after it are bought for those alone
-                if (uint32 const units = SaleInputs::UnitsLeft(input, order.casts))
-                    if (DecideLine(botAI, bot, auctioneer, houseId, *index, at,
-                                   AuctionRules::LineOf(AuctionRules::LineOwner::SaleInput, input.item, units,
-                                                        input.limitEach, -1.0, 1.0f, 0)))
-                        return VisitTurn{VisitNext::Await};
-                order.casts = SaleInputs::CastsOf(order, input);
-            }
+    for (SaleInputs::Order& order : botAI->bankMail.saleRun.orders)
+        for (SaleInputs::OrderInput const& input : order.inputs)
+        {
+            // An input that falls short bounds the casts, so the ones after it are bought for those alone
+            if (uint32 const units = SaleInputs::UnitsLeft(input, order.casts))
+                if (DecideLine(botAI, bot, auctioneer, houseId, *index, at,
+                               AuctionRules::LineOf(AuctionRules::LineOwner::SaleInput, input.item, units,
+                                                    input.limitEach, -1.0, 1.0f, 0)))
+                    return VisitTurn{VisitNext::Await};
+            order.casts = SaleInputs::CastsOf(order, input);
+        }
     // Last, so the bot's own wants come first
     if (BuyGift(bot, visit, auctioneer, houseId, *index))
         return VisitTurn{VisitNext::Await};

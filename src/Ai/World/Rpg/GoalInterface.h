@@ -333,11 +333,25 @@ constexpr std::array<char const*, static_cast<std::size_t>(Refusal::Count)> REFU
     "refused_stone"};
 // clang-format on
 
+// How a goal's start went (3.5); anything but Started changed nothing but a refused goal's stall (StartActive)
+enum class StartResult : std::uint8_t
+{
+    Started,
+    NoExecutor,  // nothing starts it from here (Executor::None)
+    Stalled,     // its key stalled (MayStart)
+    Refused,     // its executor cannot start it now (no place, the errand entry's refusal)
+    Retry,       // the same interlude failed a while ago (ErrandWaits)
+    NotYet,      // it cannot be tried this second (StartFacts::notYet): no failure, the next plan tries again
+    NotHere,     // an errand trip where errands are held (a group, an instance): no failure, a new plan (TripAsksPlan)
+    Changed      // an errand trip that no longer holds: likewise
+};
+
 // The path of a planner start that did not happen (StartOption sets it, the route's and the stone's steps narrow it)
 struct NotStarted
 {
     Refusal path{Refusal::Start};
     Executor executor{Executor::None};
+    std::optional<StartResult> trip;  // an errand trip's own answer: NotYet, NotHere or Changed; none: refused
 };
 
 // What a quest goal names: a move to another place (a class quest's lone trip to its next place), or the quest route
@@ -1004,13 +1018,20 @@ inline bool StopGave(Goals::ErrandPurpose purpose, ErrandFacts const& facts)
     }
 }
 
-// The needs of a group's service stop (QuestOrder::services) as the errands a bot alone makes for them
-constexpr std::array<std::pair<WorldTravel::ErrandKind, Goals::ErrandPurpose>, 5> SERVICE_NEEDS = {
+// The needs a trip's tasks stand for, each with the errand a bot alone makes for it; the first five are those of a
+// group's service stop (QuestOrder::services). A rune is told by its step. Mail, bank and auction are extras; a weapon
+// skill, a profession lesson, PvP gear, a hand-in and a craft have no errand of their own (CN.99): no needs here
+constexpr std::array<std::pair<WorldTravel::ErrandKind, Goals::ErrandPurpose>, 9> TRIP_NEEDS = {
     {{WorldTravel::ErrandKind::Sell, Goals::ErrandPurpose::BagsFull},
      {WorldTravel::ErrandKind::Repair, Goals::ErrandPurpose::Repair},
      {WorldTravel::ErrandKind::Train, Goals::ErrandPurpose::Training},
      {WorldTravel::ErrandKind::Ride, Goals::ErrandPurpose::Riding},
-     {WorldTravel::ErrandKind::Shop, Goals::ErrandPurpose::Stock}}};
+     {WorldTravel::ErrandKind::Shop, Goals::ErrandPurpose::Stock},
+     {WorldTravel::ErrandKind::BuyBag, Goals::ErrandPurpose::Bag},
+     {WorldTravel::ErrandKind::Tame, Goals::ErrandPurpose::Pet},
+     {WorldTravel::ErrandKind::Stable, Goals::ErrandPurpose::Pet},
+     {WorldTravel::ErrandKind::Charter, Goals::ErrandPurpose::Charter}}};
+constexpr auto SERVICE_NEEDS = std::span(TRIP_NEEDS).first<5>();
 
 // The member's share of a service stop gave something of one of its needs: the order is done
 inline bool ServiceGave(std::uint16_t services, ErrandFacts const& facts)
@@ -1045,6 +1066,7 @@ struct BotGoals
     bool lastRejected{false};
     bool lastFailed{false};
     std::uint8_t noOptionRun{0};  // unstarted answers in a row since the last started goal (BoundNoOption)
+    std::uint8_t tripAnswers{0};  // errand trips in a row that were not here or had changed (TripAsksPlan)
     NotStarted notStarted;        // planner-4 PW1: the path of the last start that did not happen (StartOption)
     Fallback lastFallback{Fallback::None};
     std::uint32_t lastFallbackMs{0};
@@ -1714,6 +1736,38 @@ inline bool SpendSession(BotGoals& goals)
         return false;
     }
     return true;
+}
+
+// The moments and the choices due that a plan's decision spends (SpendMoments, SpendStrength, SpendSession)
+struct DueMoments
+{
+    bool situationChanged{false};
+    bool orderEnded{false};
+    bool checkpoint{false};
+    bool stall{false};
+    bool group{false};
+    bool stopPassed{false};
+    bool strength{false};
+    bool session{false};
+};
+
+inline DueMoments MomentsDue(BotGoals const& goals)
+{
+    return {goals.situationChanged, goals.orderEnded,  goals.checkpoint, goals.stall, goals.group,
+            goals.stopPassed,       goals.strengthDue, goals.sessionDue};
+}
+
+// The plan decided nothing after all (TripAsksPlan): the next one decides with the same moments
+inline void GiveBackMoments(BotGoals& goals, DueMoments const& due)
+{
+    goals.situationChanged = goals.situationChanged || due.situationChanged;
+    goals.orderEnded = goals.orderEnded || due.orderEnded;
+    goals.checkpoint = goals.checkpoint || due.checkpoint;
+    goals.stall = goals.stall || due.stall;
+    goals.group = goals.group || due.group;
+    goals.stopPassed = goals.stopPassed || due.stopPassed;
+    goals.strengthDue = goals.strengthDue || due.strength;
+    goals.sessionDue = goals.sessionDue || due.session;
 }
 
 // The quest orders done since the last session ended; a bot that never had one counts as many (the bound's most)
@@ -2905,15 +2959,15 @@ inline bool EndChangesPlans(Goals::GoalKind kind)
     return kind == Goals::GoalKind::Errand || kind == Goals::GoalKind::BuyBag;
 }
 
-// The errand a bot alone makes for the need at that vendor or trainer: the book's key for a group's stop there too. A
+// The errand a bot alone makes for the need at that vendor or trainer: the book's key for a trip's need too. A
 // lesson's or riding rank's errand names the need's trainer (UpkeepNeeds::Need::trainer), not the creature's entry
-inline Active ServiceErrand(BotGoals const& goals, std::uint32_t entry, Goals::ErrandPurpose purpose)
+inline Active ServiceErrand(Goals::GoalPlan const* plan, std::uint32_t entry, Goals::ErrandPurpose purpose)
 {
     std::uint32_t trainer = 0;
-    if (goals.plan && purpose == Goals::ErrandPurpose::Training)
-        trainer = goals.plan->lesson.trainer;
-    else if (goals.plan && purpose == Goals::ErrandPurpose::Riding)
-        trainer = goals.plan->ridingTrainer;
+    if (plan && purpose == Goals::ErrandPurpose::Training)
+        trainer = plan->lesson.trainer;
+    else if (plan && purpose == Goals::ErrandPurpose::Riding)
+        trainer = plan->ridingTrainer;
     Active errand;
     errand.kind = Goals::GoalKind::Errand;
     errand.target = trainer ? trainer : entry;
@@ -2921,21 +2975,82 @@ inline Active ServiceErrand(BotGoals const& goals, std::uint32_t entry, Goals::E
     return errand;
 }
 
+// The errand for the need of one task alone, its key in the book of failures; none: the task is no need (a sale the
+// bot only passes by among them). A bag's is the purchase of its item, the pet's names the beast, a rune's the spell
+inline std::optional<Active> NeedErrand(Goals::GoalPlan const* plan, WorldTravel::ErrandTask const& task)
+{
+    using Goals::ErrandPurpose;
+    if (task.Passing)
+        return std::nullopt;
+    auto const need = std::find_if(TRIP_NEEDS.begin(), TRIP_NEEDS.end(),
+                                   [&task](auto const& each) { return each.first == task.Kind; });
+    bool const rune = task.Step == WorldTravel::ErrandStep::Rune;
+    if (!rune && need == TRIP_NEEDS.end())
+        return std::nullopt;
+    ErrandPurpose const purpose = rune ? ErrandPurpose::Rune : need->second;
+    std::uint32_t target = task.Entry;
+    if (rune)
+        target = plan ? plan->runeSpell : 0;
+    else if (purpose == ErrandPurpose::Bag || task.Step == WorldTravel::ErrandStep::Stable)
+        target = task.Id;
+    Active errand = ServiceErrand(plan, target, purpose);
+    if (purpose == ErrandPurpose::Bag)
+        errand.kind = Goals::GoalKind::BuyBag;
+    return errand;
+}
+
+// Each need of a trip is judged for itself by what it got (StopGave), under the key an errand for it alone has: one
+// that gave nothing waits, one that gave is forgotten. A need of two stops is judged once
+inline void NoteNeeds(BotGoals& goals, std::span<Active const> needs, ErrandAt const& at)
+{
+    std::vector<std::uint64_t> judged;
+    for (Active const& need : needs)
+    {
+        FailureBook::Subject const subject = ErrandSubject(need);
+        if (std::find(judged.begin(), judged.end(), subject.id) != judged.end())
+            continue;
+        judged.push_back(subject.id);
+        if (StopGave(need.errand, goals.facts))
+            FailureBook::Success(goals.failures, subject);
+        else
+            NoteErrandMissed(goals, need, at);
+    }
+}
+
+// The needs of the trip's tasks that were tried (CN.100: a trip that broke off says nothing of those it never
+// reached), but for the purposes judged besides them (`own`: bits as ErrandFacts::got)
+inline void NoteTripNeeds(BotGoals& goals, std::span<WorldTravel::ErrandTask const> tasks, std::uint32_t own,
+                          ErrandAt const& at)
+{
+    std::vector<Active> needs;
+    for (WorldTravel::ErrandTask const& task : tasks)
+        if (task.State != WorldTravel::TaskState::ToDo)
+            if (std::optional<Active> need = NeedErrand(goals.plan.get(), task);
+                need && !(own & 1u << static_cast<unsigned>(need->errand)))
+                needs.push_back(std::move(*need));
+    NoteNeeds(goals, needs, at);
+}
+
+// The purposes of the errands a service stop lists (QuestOrder::services), as bits for NoteTripNeeds
+inline std::uint32_t ListedPurposes(std::uint16_t services)
+{
+    std::uint32_t listed = 0;
+    for (auto const& [kind, purpose] : SERVICE_NEEDS)
+        if (services & Goals::ErrandBit(kind))
+            listed |= 1u << static_cast<unsigned>(purpose);
+    return listed;
+}
+
 // CN.66: the member's own errand at its group's shop stop is an errand to that shop, besides what the group remembers
-// (QuestGroupBoard::NoteServiceFailed). It is judged need by need (StopGave), each under the key an errand alone there
-// has for it (CN.40): one that gave nothing, refused or failed trips too, waits; one that gave is forgotten
+// (QuestGroupBoard::NoteServiceFailed). Every listed need is judged, refused or failed trips too (CN.40's key); the
+// trip's other needs by their tasks (NoteTripNeeds)
 inline void NoteServiceErrand(BotGoals& goals, QuestOrder const& order, FailedAt const& at)
 {
+    std::vector<Active> needs;
     for (auto const& [kind, purpose] : SERVICE_NEEDS)
-    {
-        if (!(order.services & Goals::ErrandBit(kind)))
-            continue;
-        Active const errand = ServiceErrand(goals, order.serviceEntry, purpose);
-        if (StopGave(purpose, goals.facts))
-            FailureBook::Success(goals.failures, ErrandSubject(errand));
-        else
-            NoteErrandMissed(goals, errand, {at.gameMs, at.level});
-    }
+        if (order.services & Goals::ErrandBit(kind))
+            needs.push_back(ServiceErrand(goals.plan.get(), order.serviceEntry, purpose));
+    NoteNeeds(goals, needs, {at.gameMs, at.level});
 }
 
 // An interlude's status ended (3.19 (6)): one that timed out, got stuck or was abandoned goes to the book of failures,
@@ -2945,9 +3060,10 @@ inline void NoteServiceErrand(BotGoals& goals, QuestOrder const& order, FailedAt
 // anything of what it was for (StopGave over goals.facts) missed it, as a failure: the need still ranks first and would
 // start the same trip again at once. Only the end of the status the goal started is judged (NQ20, TakeEnd): the walk
 // away from the danger that ended an errand arrives while the errand still holds the slot, and says nothing about it.
-// `spotFailed` (SpotFailed): the way out of the bot's spot was refused, which says nothing about the interlude either
+// `spotFailed` (SpotFailed): the way out of the bot's spot was refused, which says nothing about the interlude either.
+// `tasks`: the ended trip's; whenever its purpose is judged, so is each other need it tried (NoteTripNeeds)
 inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::Outcome outcome, ErrandAt const& at,
-                             bool spotFailed = false)
+                             bool spotFailed = false, std::span<WorldTravel::ErrandTask const> tasks = {})
 {
     if (!Goals::IsInterlude(kind) || kind == Goals::GoalKind::SickWait || !goals.slot.TakeEnd())
         return;
@@ -2956,10 +3072,15 @@ inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::O
     bool const missed =
         finished && ((kind == Goals::GoalKind::BuyBag && !StopGave(Goals::ErrandPurpose::Bag, goals.facts)) ||
                      (kind == Goals::GoalKind::Errand && !StopGave(goal.errand, goals.facts)));
-    if (!missed && (outcome == StatusEnd::Outcome::Arrived || finished))
+    bool const succeeded = !missed && (outcome == StatusEnd::Outcome::Arrived || finished);
+    if (!succeeded && (!StatusEnd::Judged(outcome) || spotFailed))
+        return;
+    std::uint32_t const own = 1u << static_cast<unsigned>(goal.errand);
+    if (succeeded)
         FailureBook::Success(goals.failures, ErrandSubject(goal));
-    else if (StatusEnd::Judged(outcome) && !spotFailed)
+    else
         NoteErrandMissed(goals, goal, at);
+    NoteTripNeeds(goals, tasks, own, at);
 }
 
 // An interlude whose start was refused (StartActive's Refused; a rest's refusal is none to wait on) failed too: the
@@ -3057,6 +3178,26 @@ inline bool ErrandWaits(BotGoals& goals, Active const& goal, ErrandAt const& at)
                                   {at.level, FailureBook::Question::Work, false, {}}, at.gameMs) != nullptr;
 }
 
+// CN.101: the needs whose errand waits, as the plan of a trip asks them (WorldTravel::TripFigures::Waiting): a copy
+// of what the book refuses now, which any thread may hold. Empty: none waits
+inline std::function<bool(WorldTravel::ErrandTask const&)> WaitingNeeds(BotGoals const& goals, ErrandAt const& at)
+{
+    FailureBook::Book book = goals.failures;
+    FailureBook::Gold(book, at.gold, at.gameMs);
+    std::vector<std::uint64_t> waiting;
+    for (FailureBook::Entry const& entry : book.entries)
+        if (entry.subject.kind == FailureBook::SubjectKind::Errand &&
+            FailureBook::Refuses(entry, {at.level, FailureBook::Question::Work, false, {}}, at.gameMs))
+            waiting.push_back(entry.subject.id);
+    if (waiting.empty())
+        return {};
+    return [waiting = std::move(waiting), plan = goals.plan](WorldTravel::ErrandTask const& task)
+    {
+        std::optional<Active> const need = NeedErrand(plan.get(), task);
+        return need && std::find(waiting.begin(), waiting.end(), ErrandSubject(*need).id) != waiting.end();
+    };
+}
+
 // Planner-9 PR3: a member's places at its group's service stops without the needs whose errand there waits, so the
 // group does not go back for them before the pause ends
 inline void DropWaitingServices(BotGoals& goals, ErrandAt const& at, std::vector<WorldTravel::WantedService>& places)
@@ -3069,7 +3210,7 @@ inline void DropWaitingServices(BotGoals& goals, ErrandAt const& at, std::vector
                       auto const need = std::find_if(SERVICE_NEEDS.begin(), SERVICE_NEEDS.end(),
                                                      [&](auto const& each) { return each.first == place.Kind; });
                       return need != SERVICE_NEEDS.end() &&
-                             ErrandWaits(goals, ServiceErrand(goals, place.Entry, need->second), at);
+                             ErrandWaits(goals, ServiceErrand(goals.plan.get(), place.Entry, need->second), at);
                   });
 }
 
@@ -3136,17 +3277,6 @@ inline bool HoldOnlyQuest(BotGoals& goals)
     return true;
 }
 
-// How a goal's start went (3.5); anything but Started changed nothing but a refused goal's stall (StartActive)
-enum class StartResult : std::uint8_t
-{
-    Started,
-    NoExecutor,  // nothing starts it from here (Executor::None)
-    Stalled,     // its key stalled (MayStart)
-    Refused,     // its executor cannot start it now (no place, the errand entry's refusal)
-    Retry,       // the same interlude failed a while ago (ErrandWaits)
-    NotYet       // it cannot be tried this second (StartFacts::notYet): no failure, the next plan tries again
-};
-
 // Planner-5 PY25: what a start of a stone's errand leaves: refused at the cast it waits, started it is over; a try
 // that could not start yet leaves the wait as it was
 inline void NoteStoneStart(BotGoals& goals, Goals::ErrandPurpose purpose, StartResult result, Refusal path)
@@ -3175,6 +3305,10 @@ inline char const* NotStartedWord(StartResult result, Goals::GoalKind kind, Refu
             return "retry";
         case StartResult::NotYet:
             return "not_yet";
+        case StartResult::NotHere:
+            return "not_here";
+        case StartResult::Changed:
+            return "changed";
         default:
             return path < Refusal::Count ? REFUSAL_WORDS[static_cast<std::size_t>(path)] : "refused";
     }
@@ -3193,6 +3327,29 @@ struct StartFacts
     bool notYet{false};     // an errand or bind order that cannot start this second (ErrandBlocked)
 };
 
+// An errand trip that did not start though it was planned: the bot is where errands are held, or has changed since
+inline bool TripFellThrough(StartResult result)
+{
+    return result == StartResult::NotHere || result == StartResult::Changed;
+}
+
+// Whether a trip that fell through asks one new plan and the bot waits for it, as for an order (CN.72). The second in a
+// row, before anything started, asks none: the plan's next option starts, or the fallback, which has its own clock
+constexpr std::uint8_t TRIP_PLANS_IN_A_ROW = 1;
+inline bool TripAsksPlan(BotGoals const& goals, StartResult result)
+{
+    return TripFellThrough(result) && goals.tripAnswers <= TRIP_PLANS_IN_A_ROW;
+}
+
+// The result of an interlude whose executor started nothing
+inline StartResult RefusedAs(BotGoals& goals)
+{
+    StartResult const result = goals.notStarted.trip.value_or(StartResult::Refused);
+    if (TripFellThrough(result) && goals.tripAnswers <= TRIP_PLANS_IN_A_ROW)
+        ++goals.tripAnswers;
+    return result;
+}
+
 // One goal started by its executor (3.5): `start` (StartGoal) returns false having ended nothing, and then the goals
 // are as before, but a goal's key (no interlude, no bridge order) stalls as a goal without progress does (WQ6b):
 // the next idles try the plan's other options. A start ends the running status as interrupted, which marks the
@@ -3209,8 +3366,9 @@ inline StartResult StartActive(BotGoals& goals, Goals::GoalKind kind, Executor e
     if (Goals::IsInterlude(kind))
     {
         if (!start())
-            return StartResult::Refused;
+            return RefusedAs(goals);
         goals.noOptionRun = 0;  // the bot got work: the no-option bound counts anew
+        goals.tripAnswers = 0;
         return StartResult::Started;
     }
     if (facts.stallRule && !MayStart(goals, facts.key, facts.gameMs, facts.level))
@@ -3230,6 +3388,7 @@ inline StartResult StartActive(BotGoals& goals, Goals::GoalKind kind, Executor e
     goals.run.startGain = facts.gain;
     goals.run.gainCounts = GainIsProgress(kind);
     goals.noOptionRun = 0;
+    goals.tripAnswers = 0;
     return StartResult::Started;
 }
 

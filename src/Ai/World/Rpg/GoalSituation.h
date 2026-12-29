@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -36,6 +37,11 @@
 
 // What the planner's value model (GoalModel.h) knows of a bot's surroundings: the offers it may answer, its session,
 // its strength and its Situation
+namespace WorldTravel
+{
+struct TripFigures;  // ErrandTrip.h
+}
+
 namespace Planner
 {
 namespace Goals
@@ -366,6 +372,7 @@ struct Situation
     std::uint32_t gatherBagsFull{0};     // the bag fill in percent that refused the gather circuit (WPC9); 0: none
     std::uint32_t gatherUnarmed{0};      // creature stops a bot without a weapon was not offered (WPC10)
     bool questsHeld{false};              // a test's noquest (TestConstraints): no quest goal is offered
+    char const* errandsHeld{nullptr};    // no errand starts here (NewRpgInternal::ErrandsHeld): why
     bool fightsHeld{false};              // a test's nofight (TestConstraints): no creature stop is offered
     bool bound{false};  // planner-4 PW1: at or past the no-option bound (GoalApply::AtBound): the stone home is offered
     // Groups-2 GR15 (GR.9): a company member's own need whose wish is going (CompanyRules::Passes): the options of its
@@ -403,6 +410,8 @@ struct Situation
     bool trainersSkipped{false};
     bool mountVendorsSkipped{false};
     std::vector<BagOffer> bagOffers;
+    // What an errand trip is planned from (NewRpgInternal::ReadTripAtSubmit), shared by every copy; null: none read
+    std::shared_ptr<WorldTravel::TripFigures const> errandFigures;
     // NQ1: the inns of the town the bot stands in, once it did something there and while its bind is far (Planner
     // FillInnSeen); the home as an inn (the innkeeper it was bound at, else the bind; unset: the snapshot's hearth),
     // whether it lies in the bot's own capital, and its rating (RateInns)

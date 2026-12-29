@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -100,6 +101,9 @@ inline RoutePlan const* BestFarRoute(RoutePlan const& route, std::uint8_t race, 
 
 // What builds the route for PlanGoals: GoalRoute.h's over the job's node targets (questing-2 QS24c)
 using RouteBuild = std::function<RoutePlan(Snapshot const&, RouteContext const&, Model const&, Situation const&)>;
+// What makes an errand goal's trip (IsErrandTrip): PlannerQuests.cpp's over the job's figures
+using TripBuild = std::function<TripOffer(Goal const&, RoutePlan const&)>;
+using TripFor = std::function<TripOffer(Goal const&)>;  // the same with the plan's route bound
 
 inline bool Finite(RiskInput const& in)
 {
@@ -502,8 +506,8 @@ inline Objectives::WishFacts ObjectiveFacts(Snapshot const& bot, ObjectiveCandid
 class GoalBuilder
 {
 public:
-    GoalBuilder(Snapshot const& bot, Situation const& situation)
-        : _bot(bot), _situation(situation), _model(Prepare(bot, situation))
+    GoalBuilder(Snapshot const& bot, Situation const& situation, TripFor tripFor = {})
+        : _bot(bot), _situation(situation), _model(Prepare(bot, situation)), _tripFor(std::move(tripFor))
     {
     }
 
@@ -1352,12 +1356,13 @@ private:
 
     // NQ32 (NQ.18): the nearest service at hand (AtHand: within STOP_JOIN_YARDS) of a need wanted now, in the needs'
     // order: the repair, the stock, the training. The sale has its own branch (AddErrand)
-    WorldTravel::WantedService const* ServiceAtHand(NeedLevel repairLevel) const
+    WorldTravel::WantedService const* ServiceAtHand(NeedLevel repairLevel, std::uint32_t unserved) const
     {
+        auto const open = [unserved](ErrandPurpose purpose) { return !(unserved & PurposeBit(purpose)); };
         std::pair<WorldTravel::ErrandKind, bool> const wanted[] = {
-            {WorldTravel::ErrandKind::Repair, repairLevel >= NeedLevel::Wanted},
-            {WorldTravel::ErrandKind::Shop, _situation.stockWanted != 0},
-            {WorldTravel::ErrandKind::Train, _situation.trainingWanted}};
+            {WorldTravel::ErrandKind::Repair, open(ErrandPurpose::Repair) && repairLevel >= NeedLevel::Wanted},
+            {WorldTravel::ErrandKind::Shop, open(ErrandPurpose::Stock) && _situation.stockWanted != 0},
+            {WorldTravel::ErrandKind::Train, open(ErrandPurpose::Training) && _situation.trainingWanted}};
         WorldTravel::ErrandPlace const here = Here();
         for (auto const& [kind, need] : wanted)
         {
@@ -1378,8 +1383,94 @@ private:
         return nullptr;
     }
 
+    // CN.87, CN.88: an errand option holds the trip that carries it out. Its minutes are the whole tour's (CN.90), its
+    // vendor the one the trip visits: by the road the nearest may be out of reach, and the next one serves. False, and
+    // the option dropped, when no trip serves its purpose or none could start here
+    bool TakeTrip(Option& option)
+    {
+        option.needMinutes = option.minutes - VISIT_MINUTES;
+        if (_situation.errandsHeld)
+        {
+            ++_ranked.considered;
+            Drop(option, _situation.errandsHeld);
+            return false;
+        }
+        if (!_tripFor)
+            return true;
+        TripOffer const offer = _tripFor(option);
+        char const* refused = offer.refused;
+        bool const bag = option.kind == GoalKind::BuyBag;
+        if (!refused && offer.vendor && !bag)
+        {
+            if (option.errand == ErrandPurpose::BagsFull && offer.vendor != option.target &&
+                !SaleWorth(offer.needMinutes))
+                refused = "not_worth";
+            else if (option.targetOnly && !AtHand(offer.needMinutes, _bot.runSpeed))
+                refused = "too_far";
+        }
+        if (refused)
+        {
+            ++_ranked.considered;
+            Drop(option, refused);
+            return false;
+        }
+        option.trip = offer.trip;
+        option.minutes = offer.minutes;
+        option.needMinutes = offer.needMinutes;
+        if (bag)
+            option.place = offer.place;
+        else if (offer.vendor)
+            option.target = offer.vendor;
+        if (option.errand == ErrandPurpose::BagsFull)
+            option.SetErrand(option.errand, offer.needMinutes <= NEAR_VENDOR_MINUTES);
+        return true;
+    }
+
+    // Whether the slots a sale frees pay the way to a vendor: one at hand its walk and visit, a farther one a trip
+    bool SaleWorth(float walkMinutes) const
+    {
+        Bags const& bags = _situation.bags;
+        WorldTravel::SlotRates const rates = Rates();
+        if (AtHand(walkMinutes, _bot.runSpeed))
+            return bags.sellableSlots && BagsSaved(rates) > WorldTravel::DetourCost(rates, walkMinutes, false);
+        WorldTravel::TripInput in;
+        in.Rates = rates;
+        in.FreeSlots = _bot.bagFree;
+        in.SellableSlots = bags.sellableSlots;
+        in.WalkMinutes = walkMinutes;
+        in.MinutesToNextStop = bags.minutesToNextStop;
+        return WorldTravel::TripWorthIt(in);
+    }
+
+    static std::uint32_t PurposeBit(ErrandPurpose purpose) { return 1u << static_cast<std::uint32_t>(purpose); }
+
+    // One errand option at most, named by its first purpose. A purpose no trip serves leaves the others theirs
     void AddErrand()
     {
+        std::uint32_t unserved = 0;
+        for (Option option = ErrandFor(unserved); !option.reason.empty(); option = ErrandFor(unserved))
+        {
+            if (TakeTrip(option))
+            {
+                Add(std::move(option), {});
+                return;
+            }
+            unserved |= PurposeBit(option.errand);
+        }
+        if (!Sick())
+            return;
+        // The level a sick bot's stone errand answers (AddSickHearthErrand): bags with nothing to sell ask no trip
+        NeedLevel const repair =
+            UpkeepNeeds::RepairLevel(_bot.brokenItems, _bot.lowestDurabilityPercent, _bot.repairCheapest, _bot.money);
+        NeedLevel const sale =
+            _situation.bags.sellableSlots ? ErrandBagsLevel(_bot, _situation.bags, W()) : NeedLevel::None;
+        AddSickHearthErrand(std::max(repair, sale), Rates());
+    }
+
+    // The errand of the bot's needs but for the `unserved` purposes (PurposeBit); none: no reason
+    Option ErrandFor(std::uint32_t unserved)
+    {
+        auto const open = [unserved](ErrandPurpose purpose) { return !(unserved & PurposeBit(purpose)); };
         Bags const& bags = _situation.bags;
         // A sick bot (NR3, NR.4) walks only to the vendors, the repairer and the station in the safe area it stands in
         // (their `safe`); with no errand from those it goes by the hearthstone (AddSickHearthErrand)
@@ -1391,14 +1482,15 @@ private:
         // trip's join offer, WorldTravel::ProvideRepair)
         NeedLevel const repairLevel =
             UpkeepNeeds::RepairLevel(_bot.brokenItems, _bot.lowestDurabilityPercent, _bot.repairCheapest, _bot.money);
-        bool const repair = known(repairer) && repairer.repairs && repairLevel >= NeedLevel::Pressing &&
+        bool const repair = open(ErrandPurpose::Repair) && known(repairer) && repairer.repairs &&
+                            repairLevel >= NeedLevel::Pressing &&
                             repairer.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES;
         // The craft queue counts only when the errand rules would take its station stop: its worth in copper above the
         // round trip of a trip of its own (WorldTravel::RoundTripCost, the most PlanTrip prices it by; WR14b run 2: a
         // chosen craft errand whose stop the errand plan then refused as detour_not_worth)
         WorldTravel::SlotRates const rates = Rates();
         CraftQueue const& queue = _situation.stationCraft;
-        bool const craft = queue.worth > 0.0f && queue.walkMinutes >= 0.0f &&
+        bool const craft = open(ErrandPurpose::Craft) && queue.worth > 0.0f && queue.walkMinutes >= 0.0f &&
                            queue.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES && _model.need.exchange > 0.0f &&
                            queue.worth / _model.need.exchange > WorldTravel::RoundTripCost(rates, queue.walkMinutes) &&
                            (!sick || queue.safe);
@@ -1406,12 +1498,10 @@ private:
         // CraftTownOf) above the round trip to the farthest stop it needs; it takes the station queue's place (the
         // queued craft is the run's fallback, ProvideCraft's Held). Not for a sick bot (the fill gives it none)
         CraftRun const& run = _situation.craftRun;
-        bool const townRun = !sick && run.worthCopper > 0.0f && run.walkMinutes >= 0.0f &&
+        bool const townRun = open(ErrandPurpose::Craft) && !sick && run.worthCopper > 0.0f && run.walkMinutes >= 0.0f &&
                              run.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES && _model.need.exchange > 0.0f &&
                              run.worthCopper > WorldTravel::RoundTripCost(rates, run.walkMinutes);
         NeedLevel const bagsLevel = ErrandBagsLevel(_bot, bags, W());
-        // The level a sick bot's stone errand answers (AddSickHearthErrand): bags with nothing to sell ask no trip
-        NeedLevel const sickLevel = std::max(repairLevel, bags.sellableSlots ? bagsLevel : NeedLevel::None);
         // NR14 (NR.14): the stops of their own upkeep makes due, in the needs' fixed order (training, riding, the pet),
         // then a death knight's rune (KD4b), and the guild master's;
         // the first known one names the trip when nothing above does, the trip takes the others as any trip does. The
@@ -1426,10 +1516,12 @@ private:
         for (std::size_t i = 0; i < std::size(owns); ++i)
         {
             OwnStop const& stop = *owns[i];
-            if (!stop.due)
+            if (!stop.due || !open(ownPurposes[i]))
                 continue;
             if (owns[i] == &_situation.pet && (sick || _situation.fightsHeld))
             {
+                if (unserved)  // said already
+                    continue;
                 ++_ranked.considered;
                 _ranked.dropped.push_back({GoalKind::Errand, stop.target, sick ? SICK_REASON : NOFIGHT_REASON});
                 continue;
@@ -1446,25 +1538,22 @@ private:
         // NQ32 (NQ.18): a wanted need whose service stands at hand rides on the stop the bot makes anyway: an errand at
         // the level wanted, picked up at an order's end and never ending one (ReplanDecision). The sale is the branch
         // below (its slots pay the stop); a sick bot's stops are its safe ones above
-        WorldTravel::WantedService const* const atHand = sick ? nullptr : ServiceAtHand(repairLevel);
+        WorldTravel::WantedService const* const atHand = sick ? nullptr : ServiceAtHand(repairLevel, unserved);
         // Guilds WGU4e: what a guildmate waits for, by the errand rules' own worth: a trip of its own to a near mailbox
         // or vault, taken at an order's end (wanted, never pressing: an order lasts days)
         std::pair<float, ErrandPurpose> const favours[] = {{_situation.favours.orderMail, ErrandPurpose::OrderMail},
                                                            {_situation.favours.guildBank, ErrandPurpose::GuildBank}};
-        auto const owed = [sick, &rates](std::pair<float, ErrandPurpose> const& favour)
+        auto const owed = [sick, &rates, &open](std::pair<float, ErrandPurpose> const& favour)
         {
-            return !sick && favour.first >= 0.0f && favour.first <= WorldTravel::ERRAND_MAX_WALK_MINUTES &&
+            return !sick && open(favour.second) && favour.first >= 0.0f &&
+                   favour.first <= WorldTravel::ERRAND_MAX_WALK_MINUTES &&
                    WorldTravel::FavourWorth(rates) > WorldTravel::RoundTripCost(rates, favour.first);
         };
         bool const favour = std::any_of(std::begin(favours), std::end(favours), owed);
-        if (!known(bags.vendor) && !repair && !craft && !townRun && !ownDue && !atHand && !favour)
-        {
-            if (sick)
-                AddSickHearthErrand(sickLevel, rates);
-            return;
-        }
-
         Option option;
+        if (!known(bags.vendor) && !repair && !craft && !townRun && !ownDue && !atHand && !favour)
+            return option;
+
         option.strength = strengthStop;
         option.kind = GoalKind::Errand;
         option.target = bags.vendor.id;
@@ -1478,21 +1567,12 @@ private:
         // Full bags press: a vendor farther opens a trip of its own (TripWorthIt). Wanted bags and a far vendor make no
         // option: a wanted need wins no checkpoint
         bool const vendorAtHand = known(bags.vendor) && AtHand(bags.vendor.walkMinutes, _bot.runSpeed);
-        if (known(bags.vendor) &&
+        if (open(ErrandPurpose::BagsFull) && known(bags.vendor) &&
             (bagsLevel >= NeedLevel::Pressing || (vendorAtHand && bagsLevel >= NeedLevel::Wanted)))
         {
-            WorldTravel::TripInput in;
-            in.Rates = rates;
-            in.FreeSlots = _bot.bagFree;
-            in.SellableSlots = bags.sellableSlots;
-            in.WalkMinutes = bags.vendor.walkMinutes;
-            in.MinutesToNextStop = bags.minutesToNextStop;
-            bool const worth =
-                vendorAtHand ? bags.sellableSlots &&
-                                   BagsSaved(rates) > WorldTravel::DetourCost(rates, bags.vendor.walkMinutes, false)
-                             : WorldTravel::TripWorthIt(in);
-            if (worth)
+            if (SaleWorth(bags.vendor.walkMinutes))
             {
+                option.targetOnly = bagsLevel < NeedLevel::Pressing;
                 option.expected += BagsSaved(rates) * _model.need.exchange;
                 option.level = bagsLevel;
                 option.SetErrand(ErrandPurpose::BagsFull, bags.vendor.walkMinutes <= NEAR_VENDOR_MINUTES);
@@ -1556,6 +1636,7 @@ private:
         if (atHand && option.reason.empty())
         {
             option.level = std::max(option.level, NeedLevel::Wanted);
+            option.targetOnly = true;
             // It ranks by its level (Tier::Need); its worth is the errand rules' for a need that joins a stop
             // (JOIN_WORTH), no price in experience (NQ.16)
             option.expected = std::max(option.expected, WorldTravel::JOIN_WORTH * _model.need.exchange);
@@ -1592,14 +1673,11 @@ private:
                 option.minutes = each.first + VISIT_MINUTES;
             }
         }
-        if (!option.reason.empty())
-            Add(std::move(option), {});
-        else if (sick)
-            AddSickHearthErrand(sickLevel, rates);
+        return option;
     }
 
     // Strength SG7 (PLAN 3.4): the buy trip Choose named, an errand of its own with one stop, the nearest auctioneer of
-    // the bot's side (the errand entry plans it, ErrandOrder::strengthGear), its way the choice's. Its tier ranks it;
+    // the bot's side (StartGoalTrip), its way the choice's. Its tier ranks it;
     // worth the band's rate, a value without a provider (NQ30). Not for a sick bot: its walks keep to the safe area
     // it stands in
     void AddStrengthBuy()
@@ -1614,6 +1692,8 @@ private:
         option.SetErrand(ErrandPurpose::StrengthGear);
         option.minutes = _ranked.strength->choice.minutes + VISIT_MINUTES;
         option.peaceful = true;
+        if (!TakeTrip(option))
+            return;
         option.expected = BandRate() * option.minutes;
         Add(std::move(option), {});
     }
@@ -1747,12 +1827,21 @@ private:
 
         WorldTravel::SlotRates const rates = Rates();
         std::uint32_t const horizon = WorldTravel::DEFAULT_SLOT_BANDS[_model.band].BagHorizonHours;
-        for (BagOffer const& offer : _situation.bagOffers)
+        std::vector<BagOffer> const& offers = _situation.bagOffers;
+        for (std::size_t i = 0; i < offers.size(); ++i)
         {
+            // One option a bag: its nearest seller's, and the trip goes to the first the road reaches
+            BagOffer const& offer = offers[i];
+            auto const same = [&offer](BagOffer const& other) { return other.item == offer.item; };
+            if (std::any_of(offers.begin(), offers.begin() + static_cast<std::ptrdiff_t>(i), same))
+                continue;
             Option option;
             option.kind = GoalKind::BuyBag;
             option.target = offer.item;
             option.place = offer.place;
+            for (BagOffer const& seller : offers)
+                if (same(seller))
+                    option.bagSellers.push_back(seller.vendor);
             option.price = offer.price;
             option.minutes = offer.walkMinutes + VISIT_MINUTES;
             std::uint32_t const worth = AuctionRules::BagCeiling(
@@ -1782,6 +1871,8 @@ private:
                 Drop(option, "bag_after_own_area");
                 continue;
             }
+            if (!TakeTrip(option))
+                continue;
             Add(std::move(option), {});
         }
     }
@@ -2054,6 +2145,7 @@ private:
     Snapshot const& _bot;
     Situation const& _situation;
     Model const _model;
+    TripFor const _tripFor;  // none: a selftest's options without trips
     Ranked _ranked;
     std::vector<Option> _options;
     std::optional<Option> _outside;  // GR15: the first-ranked option the company gate dropped
@@ -2069,7 +2161,10 @@ private:
 };
 
 // The ranked options for the bot. Pure and deterministic: the same input gives the same list, in any input order
-inline Ranked Rank(Snapshot const& bot, Situation const& situation) { return GoalBuilder(bot, situation).Run(); }
+inline Ranked Rank(Snapshot const& bot, Situation const& situation, TripFor tripFor = {})
+{
+    return GoalBuilder(bot, situation, std::move(tripFor)).Run();
+}
 
 struct GoalPlan
 {
@@ -2116,6 +2211,7 @@ struct GoalPlan
     // riding rank's trainer the book's key of a lesson at a group's service stop (GoalApply::ServiceErrand)
     UpkeepNeeds::Lesson lesson;
     std::uint32_t ridingTrainer{0};
+    std::uint32_t runeSpell{0};  // the due rune: its errand's key in the book of failures
     // PQ15: the due class training and riding apart (trainersWanted joins them), for the group's board (CarryDues)
     bool trainingDue{false};
     bool ridingDue{false};
@@ -2597,7 +2693,7 @@ inline void CopyEliteOffers(Snapshot const& bot, RoutePlan const& route, Situati
 // The planner job: every goal with the bot's own weights. The ways are asked near before far, so the job's search
 // cap (PlannerRouteCost.h) cuts the farthest first: the class quests' next places, the path's quest's, then the route
 inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation situation,
-                          RouteBuild const& buildRoute = {})
+                          RouteBuild const& buildRoute = {}, TripBuild const& buildTrip = {})
 {
     GoalPlan plan;
     Model const model = Prepare(bot, situation);
@@ -2625,7 +2721,9 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     FillDungeons(bot, context, model.runSpeed, situation);
     FillObjectiveWays(bot, context, model.runSpeed, situation);
     plan.routeGaps = situation.routeGaps;
-    plan.ranked = Rank(bot, situation);
+    plan.ranked = Rank(
+        bot, situation,
+        buildTrip ? TripFor([&buildTrip, &plan](Goal const& goal) { return buildTrip(goal, plan.route); }) : TripFor{});
     SettleOffers(plan.ranked);
     // The circuit of every gather goal the plan may start: the ranked ones and the variation
     auto const offered = [&plan](std::uint32_t target)
@@ -2655,6 +2753,7 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     plan.trainingWanted = situation.trainingWanted;
     plan.lesson = situation.lesson;
     plan.ridingTrainer = situation.ridingTrainer;
+    plan.runeSpell = situation.rune.target;
     plan.trainingDue = situation.training.due;
     plan.ridingDue = situation.riding.due;
     plan.repairLevel =

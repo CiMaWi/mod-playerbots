@@ -306,7 +306,6 @@ public:
         creators["new rpg do gather"] = &ActionContext::new_rpg_do_gather;
         creators["new rpg do fish"] = &ActionContext::new_rpg_do_fish;
         creators["new rpg do join"] = &ActionContext::new_rpg_do_join;
-        creators["new rpg start errands"] = &ActionContext::new_rpg_start_errands;
         creators["new rpg errands"] = &ActionContext::new_rpg_errands;
         creators["new rpg travel"] = &ActionContext::new_rpg_travel;
         creators["new rpg visit"] = &ActionContext::new_rpg_visit;
@@ -540,7 +539,6 @@ private:
     static Action* new_rpg_do_gather(PlayerbotAI* botAI) { return new NewRpgDoGatherAction(botAI); }
     static Action* new_rpg_do_fish(PlayerbotAI* botAI) { return new NewRpgDoFishAction(botAI); }
     static Action* new_rpg_do_join(PlayerbotAI* botAI) { return new NewRpgDoJoinAction(botAI); }
-    static Action* new_rpg_start_errands(PlayerbotAI* botAI) { return new NewRpgStartErrandsAction(botAI); }
     static Action* new_rpg_errands(PlayerbotAI* botAI) { return new NewRpgErrandsAction(botAI); }
     static Action* new_rpg_travel(PlayerbotAI* botAI) { return new NewRpgTravelAction(botAI); }
     static Action* new_rpg_visit(PlayerbotAI* botAI) { return new NewRpgVisitAction(botAI); }

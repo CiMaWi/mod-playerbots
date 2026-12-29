@@ -5378,8 +5378,11 @@ void CheckListedUnits()
     Check(SaleInputs::HeldUnits(ended, 100) == 10, "own casts: the visit's end frees them, the order's inputs stay");
     ended.orders.clear();
     Check(!SaleInputs::HeldUnits(ended, 100), "own casts: without an order nothing stays after the visit");
-    run.placed = true;
-    Check(!SaleInputs::HeldUnits(run, 100), "own casts: none once the stop crafted");
+    Check(!SaleInputs::TakeCrafts(run) && SaleInputs::HeldUnits(run, 100) == 25, "own casts: nothing bought, no craft");
+    run.orders[0].inputs[0].bought = 5;
+    Check(SaleInputs::TakeCrafts(run) && run.crafts.size() == 1 && !SaleInputs::HeldUnits(run, 100),
+          "own casts: none once the stop crafts");
+    Check(!SaleInputs::TakeCrafts(run) && !SaleInputs::HasCrafts(run), "own casts: the stop takes the crafts once");
     Check(SaleInputs::OwnCastsWanted(6, 0, 1, false) == 0 && SaleInputs::OwnCastsWanted(6, 9, 2, false) == 5 &&
               SaleInputs::OwnCastsWanted(6, 9, 2, true) == 1,
           "own casts: none without asks, whole casts, one per wait");

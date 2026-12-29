@@ -237,14 +237,14 @@ std::optional<CraftOrder> QueuedStationCraft(PlayerbotAI* botAI, float& queueWor
     return order;
 }
 
-bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
+CraftBegins BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
 {
     Player* bot = botAI ? botAI->GetBot() : nullptr;
     if (!bot)
-        return false;
+        return CraftBegins::None;
     // The stop's visit runs: the stop holds until it ends
     if (VisitRunsOf(botAI->bankMail.visit, VisitKind::Craft))
-        return true;
+        return CraftBegins::Visit;
 
     bool const first = !tried;
     char const* reason = "no_craft";
@@ -256,8 +256,7 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
             !StationFor(bot, order, reach, spot) || !BeginCraftVisit(botAI, order, spot ? &*spot : nullptr))
             continue;
         run.orders.push_back(order.guildOrder);
-        run.began = true;
-        return true;
+        return CraftBegins::Visit;
     }
     // Economy EC15b: then the town run's own craft, once; ED5d: after its milling, whose visit the stop waits for
     char const* runRefusal = nullptr;
@@ -271,15 +270,13 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
             runRefusal = OwnFireOf(bot, order->focus) == CraftRules::OwnFire::Cooling ? "fire_cooling" : "no_station";
         else if (order && BeginCraftVisit(botAI, *order, spot ? &*spot : nullptr))
         {
-            run.began = true;
             if (mill)
             {
                 run.milled = true;
-                return true;
+                return CraftBegins::Visit;
             }
             run.crafted = run.open = true;
-            run.postDue = run.postDue || run.post;
-            return true;
+            return CraftBegins::TownRun;
         }
         else if (order)
             runRefusal = "busy";
@@ -290,13 +287,13 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
             WorldTravel::NoteRunEnd(botAI->bankMail.triedRun, run.planned, false, false, run.cut);
     }
     // Economy EC40b: then the products the trip bought inputs for, each once
-    for (SaleInputs::Order& sale : botAI->bankMail.saleRun.orders)
+    for (SaleInputs::Order& sale : botAI->bankMail.saleRun.crafts)
     {
         std::optional<CraftOrder> order = sale.crafted ? std::nullopt : SaleOrderCraft(botAI, bot, sale);
         if (order && StationFor(bot, *order, reach, spot) && BeginCraftVisit(botAI, *order, spot ? &*spot : nullptr))
         {
-            sale.crafted = run.began = true;
-            return true;
+            sale.crafted = true;
+            return CraftBegins::Visit;
         }
     }
     while (tried < CRAFT_STOP_QUEUE)
@@ -314,8 +311,7 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
         }
         if (BeginCraftVisit(botAI, *order, spot ? &*spot : nullptr))
         {
-            run.began = true;
-            return true;
+            return CraftBegins::Visit;
         }
         reason = "busy";
     }
@@ -330,8 +326,7 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
         if (BeginCraftVisit(botAI, *order, nullptr))
         {
             NoteDisenchant(botAI, bot, order->source, order->casts);
-            run.began = true;
-            return true;
+            return CraftBegins::Visit;
         }
         reason = "busy";
         break;
@@ -340,7 +335,7 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
     // Only the stop's first look writes its row: a later one ends the crafts the stop did (the town run's too)
     if (first && !run.crafted && run.orders.empty())
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "craft", runRefusal ? runRefusal : reason, 0.0f);
-    return false;
+    return CraftBegins::None;
 }
 
 std::vector<EnchantPieces::DueRune> RunesToCast(PlayerbotAI* botAI, Player* bot)

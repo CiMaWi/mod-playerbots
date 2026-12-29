@@ -296,44 +296,4 @@ void LearnAtWeaponMaster(PlayerbotAI* botAI, Creature* creature)
                        !wanted ? "weapon_none" : (refused ? "weapon_refused" : "weapon_short"),
                        static_cast<float>(copper), weighed, creature->GetEntry());
 }
-
-// The spawns on the bot's map of the trainer an upkeep need names (the index's entries of its key) that trade with
-// the bot, the nearest TRAINER_STOPS within reach
-std::vector<Planner::Service const*> TrainerSpawns(Player* bot, Planner::PlannerIndexes const& indexes,
-                                                   Planner::UpkeepIndex const& index, uint32 key, float reachYards)
-{
-    constexpr std::size_t TRAINER_STOPS = 3;
-    std::vector<Planner::Service const*> result;
-    auto const trainer = std::find_if(index.trainers.begin(), index.trainers.end(),
-                                      [key](Planner::UpkeepTrainer const& known) { return known.key == key; });
-    if (!key || trainer == index.trainers.end())
-        return result;
-
-    for (Planner::Nearby const& found :
-         indexes.NearestAll(Planner::ServiceKind::Trainer, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
-                            bot->GetPositionZ(), reachYards))
-    {
-        Planner::Service const& spawn = indexes.services[found.index];
-        if (!std::binary_search(trainer->entries.begin(), trainer->entries.end(), spawn.entry) ||
-            !Planner::Usable(bot, spawn.factionTemplate, spawn.zoneId))
-            continue;
-        result.push_back(&spawn);
-        if (result.size() == TRAINER_STOPS)
-            break;
-    }
-    return result;
-}
-
-WorldTravel::ErrandPlace ErrandPlaceOf(Planner::Service const& spawn)
-{
-    return {spawn.mapId, spawn.x, spawn.y, spawn.z};
-}
-
-// The trainer spawns as the trip's stops with that service
-void AddTrainerStops(std::vector<Planner::Service const*> const& spawns, uint32 service,
-                     std::vector<WorldTravel::ServiceStop>& stops)
-{
-    for (Planner::Service const* spawn : spawns)
-        stops.push_back({spawn->entry, ErrandPlaceOf(*spawn), service});
-}
 }  // namespace NewRpgInternal

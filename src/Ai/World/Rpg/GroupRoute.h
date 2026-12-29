@@ -349,6 +349,7 @@ struct ServiceStop
 {
     WorldTravel::WantedService at;
     std::array<std::uint16_t, MAX_MEMBERS> errands{};
+    std::array<std::uint16_t, MAX_MEMBERS> due{};  // each member's due errands (Goals::GroupErrands::due)
     std::uint32_t covered{0};
     bool urgent{false};
     float walkMinutes{0.0f};
@@ -404,6 +405,7 @@ inline ServiceStop ServiceStopOf(std::span<ServiceAsk const> asks, Place const& 
         {
             std::uint16_t const served = ServedAt(asks[m], best.at);
             best.errands[m] = static_cast<std::uint16_t>(served & (asks[m].errands.due | asks[m].errands.wanted));
+            best.due[m] = asks[m].errands.due;
             best.urgent = best.urgent || (served & asks[m].errands.due & Goals::URGENT_ERRANDS);
         }
     return best;
@@ -1068,6 +1070,7 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
         if (service.covered && !nearShares[i].orders.empty())
         {
             nearShares[i].orders.front().services = service.errands[i];
+            nearShares[i].orders.front().pressing = service.due[i];
             nearShares[i].help.front() = !service.errands[i];
             // WS18g: a member with nothing to do there waits at the stop its stay out (QuestFieldExec::End: no quiet)
             if (!service.errands[i])

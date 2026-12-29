@@ -23,7 +23,7 @@ namespace BankMail
 {
 namespace
 {
-constexpr size_t VISIT_KIND_COUNT = static_cast<size_t>(VisitKind::GuildBank) + 1;
+constexpr size_t VISIT_KIND_COUNT = static_cast<size_t>(VisitKind::GuildMaster) + 1;
 
 std::array<std::atomic<uint32>, VISIT_KIND_COUNT> visitsStarted{};
 std::array<VisitEndCounters, VISIT_KIND_COUNT> visitsEnded{};
@@ -42,6 +42,16 @@ VisitKindRow const* RowOf(VisitKind kind)
             return &AuctionVisitRow();
         case VisitKind::GuildBank:
             return &GuildBankVisitRow();
+        case VisitKind::Vendor:
+            return &VendorVisitRow();
+        case VisitKind::Trainer:
+            return &TrainerVisitRow();
+        case VisitKind::HandIn:
+            return &HandInVisitRow();
+        case VisitKind::Stable:
+            return &StableVisitRow();
+        case VisitKind::GuildMaster:
+            return &GuildMasterVisitRow();
         default:
             return nullptr;
     }
@@ -65,6 +75,7 @@ bool BeginVisit(PlayerbotAI* botAI, VisitKind kind, VisitSpot const* spot)
     visit.y = spot ? spot->y : bot->GetPositionY();
     visit.z = spot ? spot->z : bot->GetPositionZ();
     visit.entry = spot ? spot->entry : 0;
+    visit.gameObject = spot && spot->gameObject;
     visit.inPlace = !spot;
     visit.startedMs = getMSTime();
     visit.limitMs = row->limitSeconds() * IN_MILLISECONDS;
@@ -169,8 +180,8 @@ void EndVisit(PlayerbotAI* botAI, VisitEnd end)
 
     VisitState const visit = botAI->bankMail.visit;
     VisitKindRow const& row = *RowOf(visit.kind);
-    // Economy EC61: a town run with an interrupted visit leaves no record of its line
-    if (end == VisitEnd::Timeout || IsInterruption(end))
+    // Economy EC61: a town run with an interrupted visit leaves no record of its line (a cut stop visit starts anew)
+    if (!TripBound(visit.kind) && (end == VisitEnd::Timeout || IsInterruption(end)))
         botAI->bankMail.townRun.cut = true;
     // A visit's gain is put on now, in its own AI update out of combat
     bool const equip = row.end(botAI, bot, visit, end) && EquipsAfter(end);

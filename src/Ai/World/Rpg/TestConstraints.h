@@ -236,7 +236,7 @@ struct Row
 constexpr Row ROWS[] = {
     {"planner", Kind::Hold, PLANNER, "planner hook and idle gate"},
     {"status", Kind::Hold, STATUS, "idle status pick"},
-    {"errand", Kind::Hold, ERRAND, "the errand trigger (an order passes)"},
+    {"errand", Kind::Hold, ERRAND, "a hold row that refuses nothing; off: the needs speak their levels again"},
     {"hearth", Kind::Hold, HEARTH, "trip and planner hearth, class teleport, off-mesh hearth"},
     {"noquest", Kind::Hold, NOQUEST,
      "rpg quest pick and a bag item's quest: no quest accepted, none dropped by the log upkeep; planner: no quest "
@@ -476,7 +476,6 @@ struct IdleGate
 };
 
 inline IdleGate GateOf(Set set) { return {!(set & PLANNER), !(set & STATUS)}; }
-inline bool ErrandAllowed(Set set) { return !(set & ERRAND); }
 inline bool HearthAllowed(Set set) { return !(set & HEARTH); }
 // the leaving judges a rise only while this holds (awareness AW55: `leavehold` keeps it for the case's placement)
 inline bool LeaveJudged(Set set) { return !(set & LEAVEHOLD); }
@@ -544,7 +543,7 @@ inline bool OftenFires(Set set) { return (set & OFTEN) != 0; }
 // noprofession, read by the errand start (NewRpgErrandStart.cpp, after CollectOffers; nothing to apply or undo): the
 // plan gets neither the profession offers nor the tool shop offer
 inline bool ProfessionErrandsOffered(Set set) { return !(set & NOPROFESSION); }
-// noauction, read by the errand start (NewRpgErrandStart.cpp, AddBankMail and after CollectOffers; nothing to apply or
+// noauction, read by the errand start (ReadBankMail and WorldTravel::ViewOf; nothing to apply or
 // undo): the plan gets no auctioneer stop and no offer for one (stock, wanted lines, banked stock); an ordered
 // `playerbots auction visit` is another path and stays
 inline bool AuctionStopsOffered(Set set) { return !(set & NOAUCTION); }
@@ -730,7 +729,7 @@ void KeepStates(StateOps<Target> const (&ops)[N], Target& target, Set set)
 template <typename Order>
 bool HasTrip(Order const& order)
 {
-    return order.stop || !order.place.empty() || order.quest || !order.status.empty();
+    return order.stop || !order.place.empty() || order.quest || order.errand || !order.status.empty();
 }
 
 // The bot's AI update takes its order at once (TravelOrders::TakeAndApply); only an order that moves the bot (a trip,
@@ -769,6 +768,7 @@ void Merge(Order& pending, Order&& incoming)
         pending.place = std::move(incoming.place);
         pending.stop = incoming.stop;
         pending.quest = incoming.quest;
+        pending.errand = incoming.errand;
         pending.field = incoming.field;
         pending.minutes = incoming.minutes;
         pending.detour = incoming.detour;  // planner PN48: a field order's allowance

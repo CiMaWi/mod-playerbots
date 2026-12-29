@@ -33,6 +33,7 @@
 #include "CheckMountStateAction.h"
 #include "DBCStores.h"
 #include "ErrandRules.h"
+#include "ErrandTypes.h"
 #include "EventLog.h"
 #include "G3D/Vector2.h"
 #include "GameObjectModel.h"
@@ -623,8 +624,12 @@ bool TravelKeepsOnFoot(PlayerbotAI* botAI)
     // The engine's facts for TravelLegs::KeepsOnFoot (G411: one rule for every status)
     auto const* const errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
     TravelLegs::OnFootFacts facts;
-    facts.errandVisit = errands && errands->arrived && errands->stop < errands->stops.size() &&
-                        (errands->stops[errands->stop].tameEntry || errands->stops[errands->stop].stableEntry);
+    if (errands && errands->arrived && errands->stop < errands->stops.size())
+    {
+        std::vector<WorldTravel::ErrandTask> const& tasks = errands->stops[errands->stop].tasks;
+        facts.errandVisit = WorldTravel::TaskToDo(tasks, WorldTravel::ErrandStep::Tame) ||
+                            WorldTravel::TaskToDo(tasks, WorldTravel::ErrandStep::Stable);
+    }
     facts.vesselOff = botAI->GetTravel().VesselOff().trip.offFirst.sinceMs != 0;
     auto const* const data = botAI->GetTravel().Trip();
     facts.trip = data ? &data->trip : nullptr;
