@@ -420,7 +420,8 @@ enum class CallReach : std::uint8_t
 // slot `callee` answer the call of the slot `caller` (`atBot`: the caller standing at the bot's place), asked once per
 // pair that passes the place part. The list is its own queue and a creature enters it once, so the chain ends within
 // the picture's size and asks fewer than count x count pairs. OneHop is the target's call at its place alone, as the
-// engine's call at the target was read before AU5b
+// engine's call at the target was read before AU5b. AZ10: a neutral helper comes to the fight's place (the target's or
+// the bot's), by nobody's call, so one that joined brings none of them
 template <typename Asks>
 inline UnitList CallChain(Picture const& picture, std::int16_t target, float radius, CallReach reach, bool fromBot,
                           Asks&& asks)
@@ -434,6 +435,12 @@ inline UnitList CallChain(Picture const& picture, std::int16_t target, float rad
         for (std::size_t i = 0; i < picture.count; ++i)
         {
             if ((counted & UnitBit(i)) || !WouldAssistByPlace(picture.units[i], place, radius))
+                continue;
+            bool joinerCalls = caller != target;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+            joinerCalls = joinerCalls && neutralMutant != NeutralMutant::JoinerCalls;
+#endif
+            if (joinerCalls && picture.units[i].side != Side::Enemy)
                 continue;
             if (asks(caller, static_cast<std::int16_t>(i), atBot))
             {
@@ -502,6 +509,27 @@ inline bool AnswersAsSeen(AssistClauses const& c, bool asIfSeen)
 #endif
     return c.aggressive && c.alive && !c.evading && !c.enemyEvading && !c.civilian && !c.unselectable && !c.engaged &&
            !c.owned && !c.ignoresCalls && c.answersFaction && c.hostile && sight;
+}
+
+// AZ10: may a creature neutral to the bot, near a target neutral to it, join the bot's fight with that target? The
+// bot's blow makes no neutral hostile, so CanAssistTo refuses them all. They come by sight
+// (Creature::_IsTargetAcceptable, asked by CanStartAttack): a neutral player whose victim is a friend is a target. How
+// near is Seen::sightJoinYards
+struct SightJoinClauses
+{
+    bool friendly = false;  // to the target
+    bool free = false;      // alive, not evading, not engaged
+    bool owned = false;     // a charmer or an owner
+    bool sees = false;      // CanSeeOrDetect(enemy, ignoreStealth): the bot's blow breaks its stealth
+};
+
+inline bool JoinsBySight(SightJoinClauses const& c)
+{
+    bool friendly = c.friendly;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    friendly = friendly || neutralMutant == NeutralMutant::EveryNeutral;
+#endif
+    return friendly && c.free && !c.owned && c.sees;
 }
 
 // AU5b: the bot opens from range unless it fights in melee (a tank or a melee role); a role the picture cannot tell

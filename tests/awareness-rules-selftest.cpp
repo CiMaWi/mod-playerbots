@@ -8092,6 +8092,97 @@ void TestAu5cSeen()
     CheckAw53(sightMutant > 0, "AU5c the sight clause dropped whole is caught");
 }
 
+// AZ10: a creature neutral to the bot at this place, idle, that joins a friend's fight within `joins` yards
+Seen Neutral(std::uint64_t guid, float x, float y, float joins)
+{
+    Seen unit = Hostile(guid, x, y);
+    unit.side = Side::Neither;
+    unit.neutral = true;
+    unit.sightJoinYards = joins;
+    unit.bandYards = 5.0f;
+    return unit;
+}
+
+// AZ10 (AZ.3): who helps a neutral target. The pack is the one bots died to (creature 7997: 12 within 8 yd, their aggro
+// range 18 yd); the engine's part is the rule's own clauses, `friends` the units friendly to the target
+void TestAz10Neutral()
+{
+    constexpr float SIGHT_JOIN = 18.0f;
+    auto judged = [](Picture const& picture, std::uint32_t friends, bool fromBot = false)
+    {
+        auto asks = [&](std::int16_t, std::int16_t callee, bool)
+        {
+            if (picture.units[callee].side == Side::Enemy)
+                return true;
+            SightJoinClauses clauses;
+            clauses.friendly = (friends & UnitBit(static_cast<std::size_t>(callee))) != 0;
+            clauses.free = clauses.sees = true;
+            return JoinsBySight(clauses);
+        };
+        return JudgeTarget(picture, THE_BOT, 0, CallChain(picture, 0, ASSIST_YARDS, CallReach::Chain, fromBot, asks));
+    };
+    auto many = [](TargetAnswer const& a, std::uint8_t joins)
+    { return !a.take && a.reason == TargetReason::Many && a.joins.size == joins; };
+    auto alone = [](TargetAnswer const& a) { return a.take && !a.joins.size; };
+
+    std::vector<Seen> units{Neutral(100, 30.0f, 0.0f, SIGHT_JOIN)};
+    for (std::uint64_t k = 1; k < 12; ++k)
+        units.push_back(
+            Neutral(100 + k, 30.0f + static_cast<float>(k % 4) * 2.0f, static_cast<float>(k / 4) * 3.0f, SIGHT_JOIN));
+    Picture const pack = Linked(units);
+    std::uint32_t const everyone = 0xFFEu;
+    CheckAw53(many(judged(pack, everyone), 11), "AZ10 a neutral target with 11 of its own: left, many, 11 joiners");
+    CheckAw53(alone(judged(pack, 0)), "AZ10 a neutral target with 11 of another neutral faction: alone");
+
+    std::vector<Seen> mixed = units;
+    mixed[0] = Hostile(100, 30.0f, 0.0f);
+    Picture const hostileTarget = Linked(mixed);
+    CheckAw53(alone(judged(hostileTarget, everyone)), "AZ10 a hostile target with neutral neighbours: alone");
+
+    // How near: its own reach of the fight's place, the call's radius no part of it, within its height band
+    auto pair = [&](Seen const& other) { return Linked({Neutral(100, 30.0f, 0.0f, SIGHT_JOIN), other}); };
+    auto joinsAt = [&](Seen const& other, bool fromBot = false)
+    { return judged(pair(other), UnitBit(1), fromBot).joins.size == 1; };
+    CheckAw53(joinsAt(Neutral(101, 30.0f, 17.9f, SIGHT_JOIN)) && !joinsAt(Neutral(101, 30.0f, 18.1f, SIGHT_JOIN)),
+              "AZ10 a neutral helper comes from its aggro range, beyond the call's 10 yd");
+    CheckAw53(joinsAt(Neutral(101, 30.0f, 4.9f, 5.0f)) && !joinsAt(Neutral(101, 30.0f, 5.1f, 5.0f)),
+              "AZ10 a creature the engine asks only within 5 yd joins only there");
+    CheckAw53(!joinsAt(Neutral(101, 30.0f, 1.0f, 0.0f)), "AZ10 one that starts no attack never joins");
+    Seen above = Neutral(101, 30.0f, 3.0f, SIGHT_JOIN);
+    above.z = 5.1f;
+    CheckAw53(!joinsAt(above), "AZ10 one above its height band does not join");
+    Seen const besideBot = Neutral(101, 0.0f, 10.0f, SIGHT_JOIN);
+    CheckAw53(joinsAt(besideBot, true) && !joinsAt(besideBot, false),
+              "AZ10 one beside the bot joins when the bot opens from range");
+    Picture fought = Linked({Neutral(100, 5.0f, 0.0f, SIGHT_JOIN), Neutral(101, 5.0f, 9.0f, SIGHT_JOIN)});
+    fought.units[0].side = Side::Enemy;
+    CheckAw53(judged(fought, UnitBit(1)).joins.size == 1,
+              "AZ10 a neutral that already fights the bot keeps its helpers");
+    Seen const onceMore = Neutral(102, 30.0f, 30.0f, SIGHT_JOIN);
+    Picture const row =
+        Linked({Neutral(100, 30.0f, 0.0f, SIGHT_JOIN), Neutral(101, 30.0f, 15.0f, SIGHT_JOIN), onceMore});
+    CheckAw53(judged(row, UnitBit(1) | UnitBit(2)).joins.size == 1,
+              "AZ10 one that joined brings nobody: the next stands 30 yd from the fight");
+    CheckAw53(!HasReach(units[1]) && !Covers(units[1], units[1].x, units[1].y, 5.0f),
+              "AZ10 a neutral creature has no circle for the walk");
+
+    int clauses = 0;
+    for (std::uint32_t bits = 0; bits < 16; ++bits)
+        clauses += JoinsBySight({(bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0}) != (bits == 11);
+    Check(!clauses, "AZ10 a friend of the target, free, not owned and seeing the bot joins, no other");
+
+    neutralMutant = NeutralMutant::TargetIgnored;
+    bool const ignored = alone(judged(hostileTarget, everyone));
+    neutralMutant = NeutralMutant::EveryNeutral;
+    bool const every = alone(judged(pack, 0));
+    neutralMutant = NeutralMutant::JoinerCalls;
+    bool const calls = judged(row, UnitBit(1) | UnitBit(2)).joins.size == 1;
+    neutralMutant = NeutralMutant::None;
+    CheckAw53(!ignored, "AZ10 mutant: the target's side ignored is caught");
+    CheckAw53(!every, "AZ10 mutant: every neutral counted is caught");
+    CheckAw53(!calls, "AZ10 mutant: a joiner that brings the neutrals near itself is caught");
+}
+
 // Invariants 2 and 3, and care: the take
 void TestAw53Take()
 {
@@ -19081,6 +19172,7 @@ int main(int argc, char** argv)
     TestAu3cLoss();
     TestAu5bChain();
     TestAu5cSeen();
+    TestAz10Neutral();
     TestAw53Take();
     TestAw53Joins();
     TestAt1aNamed();

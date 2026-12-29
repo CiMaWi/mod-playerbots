@@ -270,6 +270,10 @@ struct Worker
             seen.reachYards = AggroReach(creature, bot);
         if (creature && !pet)
             seen.bandYards = HeightBand(creature, bot);
+        // AZ10: a neutral that fights the bot's side is an Enemy by `side`, and neutral still
+        seen.neutral = creature && !pet && !hostile && seen.side != Side::Ally;
+        if (seen.neutral)
+            seen.sightJoinYards = SightJoinReach(creature, bot);
         // AW54 (§3.9 part 3): a creature that roams about its home (random movement) within its wander distance, at
         // its walking pace (AT1b; RandomMovementGenerator walks)
         if (creature && !pet && creature->GetDefaultMovementType() == RANDOM_MOTION_TYPE)
