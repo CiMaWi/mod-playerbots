@@ -11,6 +11,7 @@
 #include "GroupPurposeMgr.h"
 #include "ItemVisitors.h"
 #include "LFGMgr.h"
+#include "LfgAnswerRules.h"
 #include "Opcodes.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
@@ -24,8 +25,6 @@ namespace
 {
     constexpr uint8 CLASSIC_MAX_LEVEL = 60;
     constexpr uint8 TBC_MAX_LEVEL = 70;
-    // A proposal lives 40 s (LFG_TIME_PROPOSAL); a bot in a fight declines this long after it came
-    constexpr uint32 PROPOSAL_WAIT_SECONDS = 30;
 
     bool IsExpansionOutleveled(LFGDungeonEntry const* dungeon, uint8 level)
     {
@@ -283,11 +282,13 @@ bool LfgAcceptAction::Execute(Event event)
     if (!id)
         return false;
 
-    bool const accepts = !bot->IsInCombat() && !bot->isDead();
     uint32 const waited = GetMSTimeDiffToNow(_since) / IN_MILLISECONDS;
-    // Of a silent proposal it counts as accepted already: its no would end it for the others
-    if (!accepts && (_silent || waited < PROPOSAL_WAIT_SECONDS))
+    LfgAnswerRules::Answer const answer =
+        LfgAnswerRules::AnswerProposal(!bot->IsInCombat() && !bot->isDead(), _silent, waited);
+    if (answer == LfgAnswerRules::Answer::Wait)
         return false;
+
+    bool const accepts = answer == LfgAnswerRules::Answer::Accept;
 
     botAI->GetAiObjectContext()->GetValue<uint32>("lfg proposal")->Set(0);
     _answered = id;
