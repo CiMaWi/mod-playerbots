@@ -175,12 +175,15 @@ protected:
     // goes on (QuestFieldExec::CloseNeed), its quest given up unless givesUp is false
     void CloseWorked(NewRpgInfo::DoQuest& data, char const* word, bool givesUp = true);
     void StandWorked(NewRpgInfo::DoQuest& data);
-    // A walk toward a held target (id its entry) or a place (id its key); when its watch gives it up the target is
-    // passed over or the walk to the place begun anew (dest by value: travel may end the status, and data with it). The
-    // walk is judged (WT68, PLAN 3.20 (8)): a place by GoTo (Away) within reach, a target by its approach within reach;
-    // reach is at most the caller's own arrival distance, so the walk never stands while the caller still walks
+    // A walk toward a held target (id its entry) or a place (id its key); when its record gives it up
+    // (WalkRules.h) the target is passed over, a trigger's need counts it, and any other place ends the order as every
+    // failed walk to it does (dest by value: travel may end the status, and data with it). The walk is judged (WT68,
+    // PLAN 3.20 (8)): a place by GoTo (Away) within reach, a target by its approach within reach; reach is at most the
+    // caller's own arrival distance, so the walk never stands while the caller still walks
     bool WalkOn(NewRpgInfo::DoQuest& data, WorldPosition dest, float yards, bool toTarget, uint32 id, float reach);
     void ResetWalk(NewRpgInfo::DoQuest& data);
+    // The walk to the held target was given up: its `walk_stall` row and the pass-over
+    void PassStalled(NewRpgInfo::DoQuest& data, float yards, uint32 entry);
     // WT35e (NewRpgQuestObject.cpp): the seek of the objective's object or container, and its engagement
     bool SeekObject(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageObject(NewRpgInfo::DoQuest& data);

@@ -43,7 +43,6 @@
 #include "SpellMgr.h"
 #include "Steering.h"
 #include "Timer.h"
-#include "WalkCompare.h"
 #include "WorldLog.h"
 #include "WorldLogStatus.h"
 
@@ -64,8 +63,8 @@ constexpr char const* MAP_CHANGED = "map_changed";
 constexpr char const* STOP_HARVESTED = "harvested";
 constexpr char const* STOP_NO_LOOT = "no_loot";
 constexpr char const* STOP_TIMED_OUT = GatherStopWords::TIMED_OUT;
-// The bot walked toward the stop Gather::WALK_STALL_MS without moving (a fight or another pause does not count): the
-// stop resolves and the status ends stuck, so the planner picks again (a trip it holds can't be dropped otherwise)
+// The walk to the stop was given up, by its own record (WalkRules.h) or its trip's: the stop resolves and the status
+// ends stuck, so the planner picks again
 constexpr char const* STOP_UNREACHED = GatherStopWords::UNREACHED;
 // The close approach to a node here; the loot pipeline's height check is Gather::HeightRefuses (IsLootPossible)
 constexpr float NODE_REACH = INTERACTION_DISTANCE - 2.0f;
@@ -431,9 +430,13 @@ std::optional<bool> NewRpgDoGatherAction::WalkToStop(NewRpgInfo::DoGather& data,
 {
     if (bot->GetExactDist(pos) <= reach)
         return std::nullopt;
-    bool const first = !data.walkTickMs;
-    uint32 const sinceLast = first ? 0 : GetMSTimeDiffToNow(data.walkTickMs);
-    data.walkTickMs = std::max<uint32>(getMSTime(), 1);
+    auto const unreached = [&]
+    {
+        if (Gather::IsCreatureStop(data.nodeSpawnId))
+            ResolveFarmStop(data, false, GatherStopWords::UNREACHED, false, true);
+        else
+            ResolveStop(data, false, true, STOP_UNREACHED);
+    };
     // Awareness AS18c (AS.33): the walk found no way round a creature on its way to the stop (Steering::TakeBlocked;
     // a trip under it takes it first): the stop is left as one not reached. AS.65: the status goes on to its next stop
     // and ends with the danger outcome only at the third such stop (AwarenessRules::PassesBlocked)
@@ -447,33 +450,22 @@ std::optional<bool> NewRpgDoGatherAction::WalkToStop(NewRpgInfo::DoGather& data,
         }
         if (AwarenessRules::PassesBlocked(true, blockedStops))
         {
-            if (Gather::IsCreatureStop(data.nodeSpawnId))
-                ResolveFarmStop(data, false, GatherStopWords::UNREACHED, false, true);
-            else
-                ResolveStop(data, false, true, STOP_UNREACHED);
+            unreached();
             return true;
         }
         Awareness::RaiseWalkDanger(botAI);
-    }
-    WalkCompare::Look(data.walkTwin, botAI,
-                      {WalkCompare::Site::Gather, WalkWatch::GoalAt(ObjectGuid::Empty, pos), data.nodeSpawnId, first});
-    bool const stalled =
-        !blocked &&
-        Gather::WalkStalled(data.walkAnchor, data.walkStalledMs, first, sinceLast,
-                            {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, Steering::Walks(botAI));
-    if (stalled)
-        WalkCompare::GaveUp(data.walkTwin, botAI, "stalled");
-    if (blocked || stalled)
-    {
-        if (Gather::IsCreatureStop(data.nodeSpawnId))
-            ResolveFarmStop(data, false, GatherStopWords::UNREACHED, false, true);
-        else
-            ResolveStop(data, false, true, STOP_UNREACHED);
-        RpgStatus::End(botAI, blocked ? StatusEnd::Outcome::Danger : StatusEnd::Outcome::Stuck,
-                       {.word = blocked ? "way_blocked" : STOP_UNREACHED});
+        unreached();
+        RpgStatus::End(botAI, StatusEnd::Outcome::Danger, {.word = "way_blocked"});
         return true;
     }
-    return Away(pos, reach).value_or(true);
+    bool stalled = false;
+    std::optional<bool> const away = Away(pos, reach, nullptr, true, &stalled);
+    if (stalled)
+    {
+        unreached();
+        RpgStatus::End(botAI, StatusEnd::Outcome::Stuck, {.word = STOP_UNREACHED});
+    }
+    return stalled || away.value_or(true);
 }
 
 namespace
@@ -638,9 +630,7 @@ bool NewRpgDoGatherAction::TargetNextStop(NewRpgInfo::DoGather& data)
                 data.skinSeenMs = 0;
                 data.lastReach = 0;
                 data.harvestCast = false;
-                data.walkAnchor = {};
-                data.walkStalledMs = 0;
-                data.walkTickMs = 0;
+                DropPlaceWatch();
                 return true;
             }
             GatherNodeSpawn const* spawn = sGatherNodeMgr.Find(key);
@@ -679,9 +669,7 @@ bool NewRpgDoGatherAction::TargetNextStop(NewRpgInfo::DoGather& data)
     data.nodeSpawnId = target->spawnId;
     data.nodePos = target->pos;
     data.lastReach = 0;
-    data.walkAnchor = {};
-    data.walkStalledMs = 0;
-    data.walkTickMs = 0;
+    DropPlaceWatch();
     return true;
 }
 

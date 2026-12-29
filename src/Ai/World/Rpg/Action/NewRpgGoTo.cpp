@@ -345,15 +345,24 @@ void NewRpgBaseAction::FreshWalk(GoToWalk& walk)
     walk.statusStart = info.startT;
 }
 
-GoTo::Answer NewRpgBaseAction::GoTo(WorldPosition const& place, float reach, bool endsStatus)
+uint32 NewRpgBaseAction::ApproachClockMs() const
+{
+    BotTravel& travel = botAI->GetTravel();
+    HeldTrip const* const trip = travel.Trip();
+    if (trip && travel.TripHolder() == static_cast<uint32>(botAI->rpgInfo.GetStatus()))
+        return trip->walkWatch.record.clockMs;
+    return approachWalk ? approachWalk->watch.record.clockMs : 0;
+}
+
+GoTo::Answer NewRpgBaseAction::GoTo(WorldPosition const& place, float reach, bool endsStatus, bool* stalled)
 {
     if (!goTo)
         goTo = std::make_unique<GoToWalk>();
-    return JudgedWalk(*goTo, place, place, reach, true, endsStatus);
+    return JudgedWalk(*goTo, place, place, reach, true, endsStatus, false, stalled);
 }
 
 GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool endsStatus, bool quiet,
-                                        std::vector<std::array<float, 3>> const& avoid)
+                                        std::vector<std::array<float, 3>> const& avoid, bool* stalled)
 {
     if (!approachWalk)
         approachWalk = std::make_unique<GoToWalk>();
@@ -642,12 +651,12 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         float const reach = walk.reach;
         std::size_t const avoided = walk.avoided;
         ObjectGuid const askedAgain = walk.askedAgain;
-        ::GoTo::Answer const trip =
-            !toSeen
-                ? JudgedWalk(walk, walk.anchor, walk.anchor,
-                             StandRules::GreatestAcross(StandTargetOf(bot, object, distance)), true, endsStatus, quiet)
-                : JudgedWalk(walk, walk.point, walk.point, StandRules::TRIP_AIM_YARDS, true, endsStatus && !fallsBack,
-                             quiet || fallsBack);
+        ::GoTo::Answer const trip = !toSeen
+                                        ? JudgedWalk(walk, walk.anchor, walk.anchor,
+                                                     StandRules::GreatestAcross(StandTargetOf(bot, object, distance)),
+                                                     true, endsStatus, quiet, stalled)
+                                        : JudgedWalk(walk, walk.point, walk.point, StandRules::TRIP_AIM_YARDS, true,
+                                                     endsStatus && !fallsBack, quiet || fallsBack, stalled);
         if (trip == ::GoTo::Answer::Failed && fallsBack)
         {
             LOG_DEBUG("playerbots",
@@ -776,7 +785,8 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         }
         return FailGoTo(walk, endsStatus, "no_path", StatusEnd::Outcome::Abandoned);
     }
-    ::GoTo::Answer const answer = JudgedWalk(walk, anchor, point, StandRules::ARRIVE_YARDS, false, endsStatus, quiet);
+    ::GoTo::Answer const answer =
+        JudgedWalk(walk, anchor, point, StandRules::ARRIVE_YARDS, false, endsStatus, quiet, stalled);
     // An arrival ends the approach: the next one to this object has its own trip
     if (answer == ::GoTo::Answer::There)
     {
@@ -805,7 +815,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
 }
 
 GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& place, WorldPosition const& target,
-                                          float reach, bool trips, bool endsStatus, bool quiet)
+                                          float reach, bool trips, bool endsStatus, bool quiet, bool* stalled)
 {
     using ::GoTo::Answer;
     using ::GoTo::Step;
@@ -1064,9 +1074,9 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             {
                 WalkWatch::GaveUpRow(walk.watch, bot, trips ? "local" : "approach", status);
                 // The mover's give-up: the Stuck row with its classified cause, the record's entry, the off-mesh
-                // recovery (which notes its own spot); a quiet order's writes none
+                // recovery (which notes its own spot); a quiet order's writes none, nor one its caller acts on
                 WorldTravel::StuckCause cause = WorldTravel::StuckCause::Other;
-                char const* const word = ::GoTo::GiveUpWord(quiet,
+                char const* const word = ::GoTo::GiveUpWord(quiet || stalled,
                                                             [&]
                                                             {
                                                                 cause = GiveUpWalk(place);
@@ -1075,7 +1085,9 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
                 if (word && cause != WorldTravel::StuckCause::OffMesh)
                     NoteLocalFailure(word, place);
                 localEnded();
-                return FailGoTo(walk, endsStatus, word, StatusEnd::Outcome::Stuck);
+                if (stalled)
+                    *stalled = true;
+                return FailGoTo(walk, endsStatus && !stalled, word, StatusEnd::Outcome::Stuck);
             }
             if (decision.orderLocal)
             {
@@ -1110,6 +1122,13 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         case Step::Trip:
             if (facts.tripHeld)
             {
+                // The trip's record gave its walk up: the caller's as the local piece's give-up is, before a new route
+                if (HeldTrip* const held = travel.Trip(); stalled && held->walkGaveUp)
+                {
+                    held->walkGaveUp = false;
+                    *stalled = true;
+                    return FailGoTo(walk, false, nullptr, StatusEnd::Outcome::Stuck);
+                }
                 // One stepper, the follower's action: an executor that runs ahead of it hands it the tick
                 walk.spent = NewRpgTravelAction(botAI).StepHeld();
                 return Answer::Going;
@@ -1137,9 +1156,9 @@ NewRpgBaseAction::TaxiStart NewRpgBaseAction::TaxiWalk(WorldPosition const& to, 
 }
 
 std::optional<bool> NewRpgBaseAction::Away(WorldPosition const& place, float reach, ::GoTo::Answer* answer,
-                                           bool endsStatus)
+                                           bool endsStatus, bool* stalled)
 {
-    ::GoTo::Answer const walked = GoTo(place, reach, endsStatus);
+    ::GoTo::Answer const walked = GoTo(place, reach, endsStatus, stalled);
     if (answer)
         *answer = walked;
     if (walked == ::GoTo::Answer::There)

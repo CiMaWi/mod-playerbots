@@ -72,10 +72,6 @@ WalkRules::Who WhoHas(PlayerbotAI* botAI, std::uint32_t nowMs);
 // ... and to the held trip: its owner as TravelProgress::State saw it last
 WalkRules::Who WhoOnTrip(PlayerbotAI* botAI, HeldTrip const& trip);
 
-// The rest to the waypoint ahead of the held trip; onRoute: along its route to a goal at the route's end
-float RestOnTrip(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Place const& end,
-                 BotMotionRules::Place const& goal, bool onRoute);
-
 // A result other than UnderWay stays until another goal, or until whoever acts on it drops the watch
 WalkRules::Result Look(Watch& watch, PlayerbotAI* botAI, Walk const& walk);
 // The held trip's walk: its goal is the waypoint ahead

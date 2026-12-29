@@ -428,7 +428,10 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
     if (!carried)
         NewRpgInternal::StillOrderRow(*bot, travel, false, yards);
     if (still)
+    {
+        travel.walkGaveUp = true;
         WalkWatch::GaveUpRow(travel.walkWatch, bot, "trip", travel.tripId);
+    }
     if (!carried || still)
     {
         LOG_DEBUG("playerbots",

@@ -76,12 +76,15 @@ protected:
     // under way) or Failed (a typed end, read here: its Stuck row is written and the status has ended with the cause
     // word's outcome). O(1) but one path query when the place or the bot's move changed. The route follower's legs
     // have their own judged walk (NewRpgTravelAction::MoveFarTo), which no status can call
-    ::GoTo::Answer GoTo(WorldPosition const& place, float reach, bool endsStatus = true);
+    // stalled, when given: the caller acts on a walk its record gave up (WalkRules.h: 30 s, the held trip's 90 s, or
+    // two still orders): it is set, the status goes on, and the local piece's give-up marks nothing (no Stuck row, no
+    // place refused). A held trip goes on too, unless the caller ends the status or the trip
+    ::GoTo::Answer GoTo(WorldPosition const& place, float reach, bool endsStatus = true, bool* stalled = nullptr);
     // GoTo for an executor, one line per site: nothing when the bot is there, else what Execute returns this tick
     // (false: the held trip's follower did nothing this tick, so the lower actions run as under travel's own status).
     // answer, when given: GoTo's own, for a caller that ends its work on a failed walk
     std::optional<bool> Away(WorldPosition const& place, float reach, ::GoTo::Answer* answer = nullptr,
-                             bool endsStatus = true);
+                             bool endsStatus = true, bool* stalled = nullptr);
     // The word of the last way that Failed (a literal), for a caller whose status goes on; null: none, or no word
     char const* LostWayWord() const { return goTo ? goTo->lost : nullptr; }
     // go_grind's and go_camp's reach: inside the 10 yd at which the status update takes them as arrived
@@ -115,9 +118,10 @@ protected:
     // the caller skips the object. quiet: a Failed writes no Stuck row and refuses no place (GoTo::MarksFailure; an
     // errand's sight step, whose failure its caller passes over)
     // avoid (questing-2 QS29): points the stand pick treats as occupied (where the object's use was refused for
-    // sight); a list of another length than the last pick's picks the stand point again
+    // sight); a list of another length than the last pick's picks the stand point again. stalled: as GoTo's
     ::GoTo::Answer Approach(ObjectGuid guid, float distance = INTERACTION_DISTANCE, bool endsStatus = false,
-                            bool quiet = false, std::vector<std::array<float, 3>> const& avoid = {});
+                            bool quiet = false, std::vector<std::array<float, 3>> const& avoid = {},
+                            bool* stalled = nullptr);
     // The roams (WT64g, site 15): up to ROAM_SAMPLES points drawn, each judged (GoTo::RoamCarried); one the mesh does
     // not carry, in water or behind a wall is dropped and the next drawn. Counted as kind other: a roam adds no miss
     bool MoveRandomNear(float moveStep = 50.0f, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL,
@@ -228,6 +232,19 @@ protected:
     }
     // Planner-3 PV5: the approach walk dropped, as SkipApproachedGiver does for a skipped giver
     void DropApproach() { approachWalk.reset(); }
+    // A new walk begins: the count of the one before is over, also to the same target or place
+    void DropApproachWatch()
+    {
+        if (approachWalk)
+            WalkWatch::Drop(approachWalk->watch);
+    }
+    void DropPlaceWatch()
+    {
+        if (goTo)
+            WalkWatch::Drop(goTo->watch);
+    }
+    // How long the walk to the approach's object has got no nearer: its own record's count, or its trip's
+    uint32 ApproachClockMs() const;
 
 private:
     // GoTo's memory of this executor, fresh with each status: the rules' state, the local piece's owned move, its
@@ -282,9 +299,10 @@ private:
     std::unique_ptr<GoToWalk> goTo;
     std::unique_ptr<GoToWalk> approachWalk;  // apart from goTo: a status walks to its place and approaches in turn
     // GoTo's and Approach's one walk: place, the reach's centre; target, where the path is asked to (a stand point);
-    // trips, a GoTo (else an approach); endsStatus, a Failed ends the status; quiet, a Failed writes no marks
+    // trips, a GoTo (else an approach); endsStatus, a Failed ends the status; quiet, a Failed writes no marks;
+    // stalled, the caller's word for a walk given up (GoTo)
     ::GoTo::Answer JudgedWalk(GoToWalk& walk, WorldPosition const& place, WorldPosition const& target, float reach,
-                              bool trips, bool endsStatus, bool quiet = false);
+                              bool trips, bool endsStatus, bool quiet, bool* stalled);
     void FreshWalk(GoToWalk& walk);
     // The local piece's typed end at a place in the record of failed attempts
     void NoteLocalFailure(char const* word, WorldPosition const& place);

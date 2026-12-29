@@ -87,7 +87,7 @@ bool OnWaypoints(TravelLegs::Trip const& trip)
 }
 
 // The walked yards from `from` to the far node of the link between two waypoints; below 0: none is known
-float LinkYards(TravelLegs::Waypoint const& start, TravelLegs::Waypoint const& stop, TravelRoute::Point const* from)
+float LinkYards(TravelLegs::Waypoint const& start, TravelLegs::Waypoint const& stop, TravelRoute::Point const& from)
 {
     if (start.node == TravelLegs::NO_NODE || stop.node == TravelLegs::NO_NODE)
         return NO_ROW;
@@ -97,16 +97,26 @@ float LinkYards(TravelLegs::Waypoint const& start, TravelLegs::Waypoint const& s
         [](TravelGraphLink const& link) { return link.type == TravelLinkType::Walk; });
     if (!rows.link)
         return NO_ROW;
-    if (!from)
-        return rows.link->pathLength;
     std::span<TravelGraphPoint const> const points = graph.PathOf(*rows.link);
-    return points.empty() ? NO_ROW
-                          : TravelLegs::StoredYardsLeft(points, rows.reversed, *from, graph.GetNode(stop.node));
+    return points.empty() ? NO_ROW : TravelLegs::StoredYardsLeft(points, rows.reversed, from, graph.GetNode(stop.node));
 }
 
+// The rest to the waypoint ahead of the held trip
 float RestToWaypoint(PlayerbotAI* botAI, Player const& bot, Place const& end, Place const& goal)
 {
-    return RestOnTrip(botAI, bot, end, goal, false);
+    float const straight = Yards(end, goal);
+    HeldTrip const* const held = botAI->GetTravel().Trip();
+    if (!held || !OnWaypoints(held->trip))
+        return straight;
+    TravelLegs::Trip const& trip = held->trip;
+    // An order through the waypoint ahead ends beyond it: the way goes on from there, less what the order already runs
+    if (trip.walk.through)
+    {
+        TravelRoute::Point const& ahead = trip.waypoints[trip.next].at;
+        return -Yards({ahead.x, ahead.y, ahead.z}, end);
+    }
+    return std::max(straight, LinkYards(trip.waypoints[trip.next - 1], trip.waypoints[trip.next],
+                                        {bot.GetMapId(), end.x, end.y, end.z}));
 }
 
 void Begin(Watch& watch, Walk const& walk, BotMotionRules::MoveRecord const& order, Place const& at,
@@ -190,33 +200,6 @@ Who WhoHas(PlayerbotAI* botAI, std::uint32_t nowMs)
 }
 
 Who WhoOnTrip(PlayerbotAI* botAI, HeldTrip const& trip) { return OrBreath(botAI, WhoOf(trip.progress.CurrentOwner())); }
-
-float RestOnTrip(PlayerbotAI* botAI, Player const& bot, Place const& end, Place const& goal, bool onRoute)
-{
-    float const straight = Yards(end, goal);
-    HeldTrip const* const held = botAI->GetTravel().Trip();
-    if (!held || !OnWaypoints(held->trip))
-        return straight;
-    TravelLegs::Trip const& trip = held->trip;
-    // An order through the waypoint ahead ends beyond it: the way goes on from there, less what the order already runs
-    TravelRoute::Point const& ahead = trip.waypoints[trip.next].at;
-    bool const through = trip.walk.through;
-    float const beyond = through ? Yards({ahead.x, ahead.y, ahead.z}, end) : 0.0f;
-    TravelRoute::Point const from = through ? ahead : TravelRoute::Point{bot.GetMapId(), end.x, end.y, end.z};
-    auto const piece = [](TravelLegs::Waypoint const& start, TravelLegs::Waypoint const& stop,
-                          TravelRoute::Point const& at) { return LinkYards(start, stop, &at); };
-    if (!onRoute)
-        return through ? -beyond
-                       : std::max(straight, piece(trip.waypoints[trip.next - 1], trip.waypoints[trip.next], from));
-    TravelRoute::Point const last = trip.legs.back().to;
-    if (last.mapId != bot.GetMapId())
-        return straight;
-    return TravelLegs::RouteRestYards(
-               trip, from, NewRpgInternal::GraphNodeAt,
-               [](TravelLegs::Waypoint const& start, TravelLegs::Waypoint const& stop)
-               { return LinkYards(start, stop, nullptr); }, piece) +
-           Yards({last.x, last.y, last.z}, goal) - beyond;
-}
 
 Result Look(Watch& watch, PlayerbotAI* botAI, Walk const& walk)
 {

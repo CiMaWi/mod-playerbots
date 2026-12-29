@@ -8,7 +8,6 @@
 #define _PLAYERBOT_WALKCOMPARE_H
 
 #include <cstdint>
-#include <memory>
 
 #include "WalkWatch.h"
 
@@ -21,14 +20,12 @@ namespace WalkCompare
 {
 enum class Site : std::uint8_t
 {
-    Quest,
-    Gather,
     Loot
 };
 
 struct Walk
 {
-    Site site = Site::Quest;
+    Site site = Site::Loot;
     WalkRules::Goal goal;
     std::uint32_t ref = 0;
     bool fresh = false;  // the old clock begins with this look
@@ -37,7 +34,7 @@ struct Walk
 struct Twin
 {
     WalkWatch::Watch watch;
-    Site site = Site::Quest;
+    Site site = Site::Loot;
     std::uint32_t ref = 0;
     float way = 0.0f;               // yards of the way left at the first look at the last order
     float straight = 0.0f;          // yards to the goal in a straight line
@@ -52,12 +49,9 @@ struct Twin
 
 // One look, before the old clock's own of the same tick and before the tick's order
 void Look(Twin& twin, PlayerbotAI* botAI, Walk const& walk);
-// The same for a twin that is made at its first look: the status data cannot hold the type (NewRpgInfo.h)
-void Look(std::shared_ptr<Twin>& twin, PlayerbotAI* botAI, Walk const& walk);
 
 // The old clock gave the walk up: `stalled` or `no_way`
 void GaveUp(Twin& twin, PlayerbotAI* botAI, char const* word);
-void GaveUp(std::shared_ptr<Twin> const& twin, PlayerbotAI* botAI, char const* word);
 }  // namespace WalkCompare
 
 #endif

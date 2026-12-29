@@ -33,14 +33,6 @@
 #include "TravelMgr.h"
 #include "TravelProgressState.h"
 
-namespace WalkCompare
-{
-struct Twin;
-}
-
-using NewRpgStatusTransitionProb = std::vector<std::vector<int>>;
-
-class Player;
 struct HeldTrip;  // HeldTrip.h, not included here: the trip lives in BotTravel (WT64f)
 
 namespace AssemblyRules
@@ -135,16 +127,13 @@ struct NewRpgInfo
         uint32 creditAt{0};
         uint32 lastEngage{0};  // the last engage tick out of a fight
         Planner::ChainUse chainUse{};
-        WorldPosition walkDest{};  // the executor's walk and its watch (QuestExec::WalkStalled)
+        WorldPosition walkDest{};  // the executor's walk; its record is GoTo's or the approach's (WalkRules.h)
         // Groups GR26a: the end of the last walk to the group's spot; its trips use no stone (RequestRoute)
         WorldPosition spotWalk{};
-        float walkNearest{-1.0f};
-        float walkBest{-1.0f};
-        bool walkToTarget{false};  // the walk watched is to a held target: its own watch, even on the place's point
-        uint32 walkStalledMs{0};
-        uint32 lastWalk{0};
-        // Temporary (WalkCompare.h)
-        std::shared_ptr<WalkCompare::Twin> walkTwin;
+        bool walkToTarget{false};  // the walk is to a held target: its own, even on the place's point
+        // The walk's time at the target's finished approach, its executor still walking; the last such tick (0: none)
+        uint32 walkThereMs{0};
+        uint32 walkThereAt{0};
         std::array<ObjectGuid, 4> passed{};  // the last passed over (QuestExec::PASSED_TARGETS): a seek skips them
         uint8 passedNext{0};
         // AS13 (AS.38): of them, those to look at again after a flight, and the newest one's time (QuestExec::Relook)
@@ -274,12 +263,6 @@ struct NewRpgInfo
         bool harvestCast{false};
         // Strength SG8: an earning at full bags told the planner (Strength::AskAtFullBags)
         bool bagsAsked{false};
-        // The walk to the target and its watch (GatherRules.h Gather::WalkStalled), reset with the target
-        std::array<float, 3> walkAnchor{};
-        uint32 walkStalledMs{0};
-        uint32 walkTickMs{0};  // the walk's last tick; 0 before its first
-        // Temporary (WalkCompare.h)
-        std::shared_ptr<WalkCompare::Twin> walkTwin;
         // A creature stop (professions WR20c; nodeSpawnId its key, Gather::StopKey): the kind sought there, the
         // creature attacked (SoughtTarget::Held), when it died to the bot and when its corpse was seen skinnable
         uint32 creatureEntry{0};

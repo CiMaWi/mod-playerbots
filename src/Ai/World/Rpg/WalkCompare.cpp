@@ -12,8 +12,6 @@
 #include <string>
 #include <string_view>
 
-#include "BotTravel.h"
-#include "HeldTrip.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Timer.h"
@@ -36,13 +34,11 @@ constexpr float ROUND_RATIO = 1.5f;   // a longer way than this over the straigh
 constexpr char const* GOING = "going";
 constexpr char const* STALLED = "stalled";
 
-constexpr std::array<char const*, 3> SITE_WORDS = {"quest", "gather", "loot"};
+constexpr std::array<char const*, 1> SITE_WORDS = {"loot"};
 
 float Yards(Place const& a, Place const& b) { return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z); }
 
 float Shown(float yards) { return yards == UNKNOWN_YARDS ? NOT_MEASURED : yards; }
-
-WalkRules::Kind KindOf(Site site) { return site == Site::Loot ? WalkRules::Kind::Loot : WalkRules::Kind::Walk; }
 
 char const* WordOf(Twin const& twin)
 {
@@ -63,11 +59,6 @@ char const* WordOf(Twin const& twin)
 
 float RestStraight(PlayerbotAI*, Player const&, Place const& end, Place const& goal) { return Yards(end, goal); }
 
-float RestOnRoute(PlayerbotAI* botAI, Player const& bot, Place const& end, Place const& goal)
-{
-    return WalkWatch::RestOnTrip(botAI, bot, end, goal, true);
-}
-
 void Row(Twin& twin, Player* bot, char const* oldWord)
 {
     twin.rowed = true;
@@ -85,7 +76,7 @@ void Row(Twin& twin, Player* bot, char const* oldWord)
 // The two counts: a loot walk's way against its straight line, and a walk whose own way grew
 void Count(Twin& twin, Player* bot, float least)
 {
-    if (twin.site == Site::Loot && !twin.wayRowed)
+    if (!twin.wayRowed)
     {
         twin.wayRowed = true;
         float const ratio = twin.straight > 0.0f ? twin.way / twin.straight : 1.0f;
@@ -120,14 +111,12 @@ void Look(Twin& twin, PlayerbotAI* botAI, Walk const& walk)
         twin.countAt = at;
     }
 
-    HeldTrip const* const trip = walk.site == Site::Loot ? nullptr : botAI->GetTravel().Trip();
     WalkWatch::Walk seen;
-    seen.kind = KindOf(walk.site);
+    seen.kind = WalkRules::Kind::Loot;
     seen.goal = walk.goal;
-    // A quest's or a gathering's walk is the trip's while one is held
-    seen.who = trip ? WalkWatch::WhoOnTrip(botAI, *trip) : WalkWatch::WhoHas(botAI, nowMs);
-    seen.rest = trip ? RestOnRoute : RestStraight;
-    seen.gaps = walk.site == Site::Loot;
+    seen.who = WalkWatch::WhoHas(botAI, nowMs);
+    seen.rest = RestStraight;
+    seen.gaps = true;
     std::uint32_t const span = nowMs - twin.watch.lookMs;
     float const least = twin.watch.record.least;
     WalkWatch::Look(twin.watch, botAI, seen);
@@ -156,15 +145,6 @@ void Look(Twin& twin, PlayerbotAI* botAI, Walk const& walk)
         Row(twin, bot, GOING);
 }
 
-void Look(std::shared_ptr<Twin>& twin, PlayerbotAI* botAI, Walk const& walk)
-{
-    if (!WorldLog::Active())
-        return;
-    if (!twin)
-        twin = std::make_shared<Twin>();
-    Look(*twin, botAI, walk);
-}
-
 void GaveUp(Twin& twin, PlayerbotAI* botAI, char const* word)
 {
     if (WorldLog::Active() && twin.watch.begun && !twin.rowed && std::string_view(word) != WordOf(twin))
@@ -175,11 +155,5 @@ void GaveUp(Twin& twin, PlayerbotAI* botAI, char const* word)
             Row(twin, botAI->GetBot(), word);
     }
     twin = Twin{};
-}
-
-void GaveUp(std::shared_ptr<Twin> const& twin, PlayerbotAI* botAI, char const* word)
-{
-    if (twin)
-        GaveUp(*twin, botAI, word);
 }
 }  // namespace WalkCompare

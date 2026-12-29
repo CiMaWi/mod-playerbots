@@ -73,8 +73,8 @@ protected:
     // The stop the bot walks to is let go when such a player came to it: no
     // failure, no respawn memory, the next stop is due.
     bool LetGoCovered(NewRpgInfo::DoGather& data);
-    // The walk to a stop's place, watched by Gather::WalkStalled (WR13d): nothing once within reach, else the walk's
-    // answer; a stalled walk resolves the stop unreached and ends the status stuck
+    // The walk to a stop's place: nothing once within reach, else the walk's answer; a walk given up (its record's,
+    // WalkRules.h, or its trip's) resolves the stop unreached and ends the status stuck
     std::optional<bool> WalkToStop(NewRpgInfo::DoGather& data, WorldPosition const& pos, float reach);
     // A creature stop (professions WR20c, NewRpgGatherFarm.cpp): the walk to its spawn point, a creature of its kind
     // sought there and attacked (questing's sought-target attack), its corpse left to the loot and skin pipeline, the
