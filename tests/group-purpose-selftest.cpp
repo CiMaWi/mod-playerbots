@@ -774,6 +774,28 @@ void EntryOrders()
             world.Pass(", body");
         Check(world.ended && !world.stepsOut, "a refused start ends at the bound, without a step back");
     }
+    // A refused start is tried again and accepted
+    {
+        EntryWorld world;
+        world.bodies.fill({true, true});
+        world.foreign = StartWord::LeaderOutside;
+        for (int i = 0; i < 5; ++i)
+            world.Pass(", retry");
+        Check(!world.Over() && world.refusal.word == StartWord::LeaderOutside, "a refused start waits");
+        world.foreign = StartWord::None;
+        world.Pass(", retry");
+        Check(world.started, "the next pass starts the refused run");
+    }
+    // A lasting word ends a party of bots, long before its entry bound
+    {
+        EntryWorld world;
+        world.bodies.fill({true, true});
+        world.bound = 600;
+        world.tankBuild = false;
+        for (int i = 0; i < 100 && !world.Over(); ++i)
+            world.Pass(", for good");
+        Check(world.ended && world.refusedEnd && !world.started, "a start refused for good ends the party");
+    }
 
     std::mt19937 dice(4);
     auto const one = [&dice](uint32_t of) { return dice() % of == 0; };

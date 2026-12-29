@@ -100,6 +100,7 @@ struct Record
     uint32_t finderJoins = 0;                                            // in this server run
     bool leaderIn = false;                                               // GroupPurposeMgr::ViewEntry::leaderIn
     std::optional<GroupPurposeRules::StartRefusal> refusal;              // AllInside: the last refused start
+    bool refusalTold = false;  // the start is still refused and its person heard of it (GroupPurposeMgr::StartRuns)
     std::optional<Persons> persons;
     // From the run's start, or its saved row's return after a server stop, until the purpose ends; empty for a run that
     // no stop saves (DungeonRunRules::Book::Start refused it)

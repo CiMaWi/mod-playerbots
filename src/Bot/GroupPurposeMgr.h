@@ -307,6 +307,8 @@ private:
     bool NoteRunEnd(GroupPurposeRules::Purpose const& purpose, GroupPurposeRules::EndReason reason);
     bool GoOnWithoutLate(GroupPurposeRules::Purpose const& purpose, DungeonCatalog::Entry const& entry);
     void SetOutParties(uint32 now);
+    // The start of an all-in party's run by the driver's calls (DungeonRunMgr::DriverHooks)
+    void StartRuns();
     void JoinFinderParties();
     void NoteEntries(uint32 now);
     void NoteEntryRows(GroupPurposeRules::Purpose const& purpose, DungeonCatalog::Entry const& entry, uint32 now);

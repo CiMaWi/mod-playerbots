@@ -550,6 +550,7 @@ void GroupPurposeMgr::Update(uint32 diff)
     if (!_book.Size())
     {
         _checkGroups = false;
+        StartRuns();
         return;
     }
 
@@ -610,6 +611,71 @@ void GroupPurposeMgr::Update(uint32 diff)
         if (GroupPurposeRules::EndsAtDeadline(DungeonRunMgr::Instance().AwaitsRestore(asker), personWaits))
             EndPurpose(asker, EndReason::Deadline, 0, true);
     }
+    StartRuns();
+}
+
+// World thread, once a second: the driver's run control for every Ready dungeon or raid party, and the start of one
+// that is all in, tried again at the next pass while refused (NoteStartRefused ends a party of bots whose refusal
+// lasts). A person hears of an unbroken refusal once. Without a driver that starts: nothing
+void GroupPurposeMgr::StartRuns()
+{
+    DungeonRunMgr& runs = DungeonRunMgr::Instance();
+    DungeonRunMgr::DriverHooks const& driver = runs.Driver();
+    if (!driver.sweep || !driver.control || !driver.start)
+        return;
+
+    std::shared_ptr<View const> const view = CurrentView();
+    driver.sweep(view.get());
+    // A server stop is prepared or saved (dungeons WD9d): no run starts
+    if (!view || !runs.MayStartRuns())
+        return;
+
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    std::vector<uint32> started;
+    for (auto const& [groupId, party] : view->byGroup)
+    {
+        bool refused = false;
+        if (EntersInstance(party.kind) && party.state == State::Ready && driver.control(groupId, party) &&
+            !EndHeld(party.asker))
+        {
+            Player* member = nullptr;
+            if (Group* const group = sGroupMgr->GetGroupByGUID(groupId))
+                for (GroupReference* ref = group->GetFirstMember(); ref && !member; ref = ref->next())
+                    if (Player* const candidate = ref->GetSource(); candidate && candidate->IsInWorld())
+                        member = candidate;
+            DungeonCatalog::Entry const* const entry =
+                catalogue && party.target ? catalogue->FindAny(party.target) : nullptr;
+            DungeonRunMgr::StartAnswer const answer =
+                member ? driver.start(member, entry ? entry->row.wing : std::string())
+                       : DungeonRunMgr::StartAnswer{false, GroupPurposeRules::StartWord::NotInWorld,
+                                                    "refused: no member in world"};
+            if (answer.started)
+            {
+                started.push_back(party.asker);
+                LOG_INFO("playerbots", "Group purpose: the {} party of {} (group {}) is all in, {}",
+                         KindWord(party.kind), NameOf(party.asker), groupId, answer.text);
+            }
+            else
+            {
+                refused = true;
+                if (NoteStartRefused(party.asker, answer.word))
+                    LOG_WARN("playerbots",
+                             "Group purpose: the {} party of {} (group {}) is all in, the start {} (tried again every "
+                             "second)",
+                             KindWord(party.kind), NameOf(party.asker), groupId, answer.text);
+            }
+        }
+
+        PartyRecord::Record* const record = Find(_parties, party.asker);
+        if (!record)
+            continue;
+        if (refused && !record->refusalTold && party.withPerson)
+            SayNeedsYou(groupId);
+        record->refusalTold = refused;
+    }
+    // After the walk: a start publishes a new view
+    for (uint32 const asker : started)
+        NoteRunStarted(asker);
 }
 
 std::string GroupPurposeMgr::Set(Player* asker, SetOrder const& order)
