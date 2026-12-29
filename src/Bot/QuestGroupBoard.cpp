@@ -364,6 +364,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
         // A member the plan left out reads its version too, so ShareWaiting asks it no fetch it cannot have
         own.shared = false;
         own.asked = 0;
+        own.askedKey = 0;
         if (Published const* published = entry.published.get())
         {
             own.asked = published->version;
