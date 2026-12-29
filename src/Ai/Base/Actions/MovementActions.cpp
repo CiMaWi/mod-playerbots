@@ -2554,7 +2554,7 @@ bool MoveToLootAction::Execute(Event /*event*/)
 
     // A target the bot is not getting closer to (blocked path, pulled elsewhere)
     WalkCompare::Look(lootTwin, botAI,
-                      {WalkCompare::Site::Loot, WalkCompare::GoalAt(loot.guid, *target), loot.guid.GetCounter(),
+                      {WalkCompare::Site::Loot, WalkWatch::GoalAt(loot.guid, *target), loot.guid.GetCounter(),
                        lootWatch.target != loot.guid.GetRawValue()});
     if (MoveToLootRules::GiveUp(lootWatch, loot.guid.GetRawValue(), distance, getMSTime(),
                                 sPlayerbotAIConfig.ContactDistance, loot.chest || ownKill, steered))

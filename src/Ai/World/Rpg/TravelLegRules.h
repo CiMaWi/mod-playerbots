@@ -2918,12 +2918,12 @@ inline std::uint32_t PassGoneRound(Trip& trip, std::uint32_t mapId, Gone const& 
 }
 
 // A portal's use: the leg waits for its teleport and the walk's last order is forgotten, so the landing is no
-// displacement (pathing-2 PB13f). Position is the order's point; a default one is no order
-template <class Position>
-inline void UsePortalNote(Trip& trip, Position& walkOrderAt)
+// displacement (pathing-2 PB13f)
+template <class Forget>
+inline void UsePortalNote(Trip& trip, Forget&& forget)
 {
     trip.triggered = true;
-    walkOrderAt = Position();
+    forget();
 }
 
 // Dungeons-4 WJ16b: how often a passing refusal at an instance's door is asked again

@@ -26,7 +26,7 @@
 #include "QuestDef.h"
 #include "TravelMgr.h"
 #include "TravelProgressState.h"
-#include "WalkCompare.h"
+#include "WalkWatch.h"
 
 namespace SightFloor
 {
@@ -230,13 +230,14 @@ protected:
     void DropApproach() { approachWalk.reset(); }
 
 private:
-    // GoTo's memory of this executor, fresh with each status: the rules' state, the local piece's progress (the one
-    // observer's walk rule, TravelProgress::MaintainWalk) and its move stamp
+    // GoTo's memory of this executor, fresh with each status: the rules' state, the local piece's owned move, its
+    // record (30 s, two strikes) and its move stamp
     struct GoToWalk
     {
         ::GoTo::State state;
         TravelProgress::State progress;
-        WalkCompare::Twin walkTwin;  // temporary (WalkCompare.h)
+        WalkWatch::Watch watch;
+        float beyond{0.0f};  // the yards from the last order's end to the walk's goal (WalkWatch::Walk)
         ::GoTo::Place place;
         uint32 status{0};
         uint32 statusStart{0};
@@ -256,7 +257,7 @@ private:
         std::optional<TravelWalk::StepAnswer> searched;
         std::array<float, 3> searchedFrom{};
         char const* diveWord{nullptr};  // the last judge was refused in the water: the word (TravelWalk::DiveWord)
-        float bound{0.0f};   // the region search's bound, the approach's one (GoTo::JudgeBound)
+        float bound{0.0f};              // the region search's bound, the approach's one (GoTo::JudgeBound)
         bool byTrip{false};  // the region's way is far round (GoTo::ApproachBound): a trip to the target first
         ObjectGuid tripped;  // the object whose trip has arrived: no second one (StandRules::TripFirst)
         ObjectGuid awaited;  // no way to it yet: the status's trip under way leads there (GoTo::AwaitsTrip)

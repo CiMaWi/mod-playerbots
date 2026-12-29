@@ -14,7 +14,6 @@
 #include "Steering.h"
 #include "TravelGraph.h"
 #include "TravelProgress.h"
-#include "WalkCompare.h"
 
 // The held trip's progress (PreGate, BotTravel.cpp): who owns the bot's time now (combat, control, the loot, the walk
 // or the leg, none while it rides or waits for its route), TravelProgress::Maintain's sample and its trace lines
@@ -48,34 +47,41 @@ void ObserveTravelProgress(BotTravel& block, Player& bot, HeldTrip& travel, uint
     facts.steered = Steering::Walks(GET_PLAYERBOT_AI(&bot));
     facts.rests = Awareness::RestPauses(GET_PLAYERBOT_AI(&bot), nowMs);  // AU.26
     Owner const owner = TravelProgress::OwnerOf(facts);
-    bool const walkDue = progress.Reason() == TravelProgress::Overdue::Walk;
     auto const sample =
         TravelProgress::Maintain(progress, {nowMs, owner, combat, block.CompletedLootInteractions()}, travel.trip,
                                  travel.route, travel.routeSeconds, [&] { return block.ReadTravelWalk(true); });
-    WalkCompare::LookAtTrip(GET_PLAYERBOT_AI(&bot));
-    // PA54 trace (debug log, once per latch; G183): the walk budget spent, with the owned move's last reading, so the
-    // log separates a move never credited from a bot that really stands
-    if (!walkDue && progress.Reason() == TravelProgress::Overdue::Walk)
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(&bot);
+    WalkWatch::Watch& watch = travel.walkWatch;
+    std::uint8_t const strikes = watch.record.strikes;
+    WalkRules::Result const walked = WalkWatch::LookAtTrip(botAI, travel);
+    if (watch.record.strikes > strikes)
+        NewRpgInternal::StillOrderRow(bot, travel, true, watch.ordered);
+    // The walk got nowhere for its 90 s: the follower gives it up. PA54 trace (debug log; G183): the owned move's last
+    // reading, so the log separates a way that did not get shorter from a bot that really stands
+    if (walked == WalkRules::Result::Stalled)
     {
-        WalkCompare::GaveUp(travel.walkTwin, GET_PLAYERBOT_AI(&bot), "stalled");
+        progress.Latch(TravelProgress::Overdue::Walk);
+        WalkWatch::GaveUpRow(watch, &bot, "trip", travel.tripId);
         TravelProgress::Motion const motion = block.ReadTravelWalk(true);
         TravelWalk::LinkWalk const& walk = travel.trip.walk;
         TravelGraph const& graph = TravelGraph::Instance();
         WorldPosition const& order = travel.walkTo;
         LOG_DEBUG(
             "playerbots",
-            "[Route] {} walk budget spent: owner {}, motion owned {} id {} generator {} (now id {} generator {}) "
+            "[Route] {} walk budget spent: {:.1f} yd left, least {:.1f}; owner {}, motion owned {} id {} generator {} "
+            "(now id {} generator {}) "
             "dest ({:.1f}, {:.1f}, {:.1f}), spline yards {:.1f} credited {:.1f} last {:.1f}, position matches {}, "
             "moving {} finalized {}, mounted {}, order ({:.1f}, {:.1f}, {:.1f}) {:.0f} yd, link {}>{} {} point {}",
-            bot.GetName(), static_cast<int>(progress.CurrentOwner()), progress.HasMotion() ? 1 : 0, progress.MotionId(),
-            progress.GeneratorId() ? 1 : 0, motion.Id, motion.Generator ? 1 : 0, motion.Destination.x,
-            motion.Destination.y, motion.Destination.z, motion.Yards, progress.CreditedYards(), progress.LastYards(),
-            motion.PositionMatches ? 1 : 0, bot.isMoving() ? 1 : 0, bot.movespline->Finalized() ? 1 : 0,
-            bot.IsMounted() ? 1 : 0, order.GetPositionX(), order.GetPositionY(), order.GetPositionZ(),
-            order == WorldPosition() ? -1.0f : bot.GetExactDist(order),
+            bot.GetName(), watch.left, watch.record.least, static_cast<int>(progress.CurrentOwner()),
+            progress.HasMotion() ? 1 : 0, progress.MotionId(), progress.GeneratorId() ? 1 : 0, motion.Id,
+            motion.Generator ? 1 : 0, motion.Destination.x, motion.Destination.y, motion.Destination.z, motion.Yards,
+            progress.CreditedYards(), progress.LastYards(), motion.PositionMatches ? 1 : 0, bot.isMoving() ? 1 : 0,
+            bot.movespline->Finalized() ? 1 : 0, bot.IsMounted() ? 1 : 0, order.GetPositionX(), order.GetPositionY(),
+            order.GetPositionZ(), order == WorldPosition() ? -1.0f : bot.GetExactDist(order),
             walk.Active() ? static_cast<int64>(graph.GetNode(walk.from).id) : -1,
             walk.Active() ? static_cast<int64>(graph.GetNode(walk.to).id) : -1, TravelWalk::RowWord(walk),
             walk.point == TravelWalk::NO_POINT ? -1 : static_cast<int64>(walk.point) + 1);
+        WalkWatch::Drop(watch);
     }
     if (sample.Selected)
         block.TraceTravelInteraction("route_selected", travel.bindInn ? "inn" : "order");

@@ -455,9 +455,8 @@ std::optional<bool> NewRpgDoGatherAction::WalkToStop(NewRpgInfo::DoGather& data,
         }
         Awareness::RaiseWalkDanger(botAI);
     }
-    WalkCompare::Look(
-        data.walkTwin, botAI,
-        {WalkCompare::Site::Gather, WalkCompare::GoalAt(ObjectGuid::Empty, pos), data.nodeSpawnId, first});
+    WalkCompare::Look(data.walkTwin, botAI,
+                      {WalkCompare::Site::Gather, WalkWatch::GoalAt(ObjectGuid::Empty, pos), data.nodeSpawnId, first});
     bool const stalled =
         !blocked &&
         Gather::WalkStalled(data.walkAnchor, data.walkStalledMs, first, sinceLast,

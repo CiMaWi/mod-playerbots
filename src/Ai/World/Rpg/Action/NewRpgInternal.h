@@ -264,6 +264,8 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
                     std::vector<PathRegion::Point> const& points = {}, float bound = 0.0f);
 // Which of a way's points as the walk reads them lie under water (TravelWalk::WayDives)
 std::vector<uint8> WayDivesOf(PathGenerator const& path, uint32 lakeEnd);
+// A walk order that moved nothing or was not carried, as a world-log row (NewRpgTravelWalk.cpp)
+void StillOrderRow(Player& bot, HeldTrip const& travel, bool carried, float yards);
 // One engine path call as the probe and an approach's judge read it (NewRpgTravelWalk.cpp; pathing PA4, PA5, PA115b):
 // the result, the path's type, its points (forceDest off) and why it fell short; for a bot one corner search
 // costLimit: the search's cost bound (PathGenerator::SetPathCostLimit), 0 none

@@ -1014,9 +1014,8 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
     data.lastWalk = getMSTime();
     WalkCompare::Look(data.walkTwin, botAI,
                       {WalkCompare::Site::Quest,
-                       WalkCompare::GoalAt(toTarget ? data.held.targetGuid : ObjectGuid::Empty, dest), questId, first});
-    // GoTo's own watch does not count a pause (its local piece's gap) and is longer than the executor's, which gives a
-    // stalled walk up first
+                       WalkWatch::GoalAt(toTarget ? data.held.targetGuid : ObjectGuid::Empty, dest), questId, first});
+    // GoTo's own record gives a walk without a trip up after the same 30 s (WalkRules.h)
     if (Planner::QuestExec::WalkStalled(data.walkNearest, data.walkBest, data.walkStalledMs, first, sinceLast, yards,
                                         Steering::Walks(botAI)))
     {

@@ -1469,6 +1469,17 @@ void CheckLootScheduler()
     Check(loot.State.Expired, "later control loss preserves latched expiry");
 }
 
+// A walk's 90 s are its record's (WalkRules.h). The state keeps the time without 5 yd of its own move, which the
+// off-mesh probe reads: the tests hold that clock against the same span
+constexpr uint32_t WALK_BUDGET_MS = 90'000;
+
+TravelProgress::Overdue Judged(TravelProgress::State const& state)
+{
+    using TravelProgress::Overdue;
+    bool const idle = state.CurrentOwner() == TravelProgress::Owner::Walk && state.WalkMs() >= WALK_BUDGET_MS;
+    return state.Reason() == Overdue::None && idle ? Overdue::Walk : state.Reason();
+}
+
 void CheckProgressScheduler()
 {
     using namespace TravelProgress;
@@ -1498,10 +1509,10 @@ void CheckProgressScheduler()
 
     Check(maintain(100, Owner::Walk).Selected, "pre-gate sample observes selected travel before a request");
     maintain(90'100, Owner::Walk);
-    Check(state.Reason() == Overdue::Walk && !state.AttemptedWalk() && !wait.waiting,
+    Check(Judged(state) == Overdue::Walk && !state.AttemptedWalk() && !wait.waiting,
           "pre-request starvation reaches its clock with no attempted edge");
-    Check(ScheduledWork(true, state.Reason(), true, true) == Work::Recover &&
-              ScheduledWork(false, state.Reason(), true, true) == Work::Hold,
+    Check(ScheduledWork(true, Judged(state), true, true) == Work::Recover &&
+              ScheduledWork(false, Judged(state), true, true) == Work::Hold,
           "latched travel recovery beats loot expiry and combat blocks both");
 
     for (bool following : {false, true})
@@ -1592,7 +1603,7 @@ void CheckProgressScheduler()
     Check(maintain(21'101, Owner::Combat).CombatChanged, "combat starts at the observed core state edge");
     motion.Yards = 70.0f;
     maintain(221'101, Owner::Combat);
-    Check(state.Reason() == Overdue::None && state.LegMs() == 21'000 && state.RouteMs() == 21'000,
+    Check(Judged(state) == Overdue::None && state.LegMs() == 21'000 && state.RouteMs() == 21'000,
           "combat excludes time from both active deadlines and does not latch walking recovery");
     auto const ended = maintain(221'102, Owner::Walk);
     Check(ended.CombatChanged && ended.Yards == 0.0f && maintain(222'102, Owner::Walk).Yards == 0.0f,
@@ -1621,13 +1632,13 @@ void CheckProgressScheduler()
     maintain(251'102, Owner::Control);
     maintain(450'102, Owner::Control);
     maintain(451'102, Owner::Walk);
-    Check(state.Reason() == Overdue::None && state.RouteMs() == 50'000,
+    Check(Judged(state) == Overdue::None && state.RouteMs() == 50'000,
           "control interruption preserves active time and excludes its duration");
     maintain(471'102, Owner::Walk, 1);
     maintain(560'102, Owner::Walk, 1);
-    Check(state.Reason() == Overdue::None, "normal matching loot completion clears the no-progress balance");
+    Check(Judged(state) == Overdue::None, "normal matching loot completion clears the no-progress balance");
     maintain(561'102, Owner::Walk, 1);
-    Check(state.Reason() == Overdue::Walk, "stationary active owned spline expires on the next eligible sample");
+    Check(Judged(state) == Overdue::Walk, "stationary active owned spline expires on the next eligible sample");
 
     state = {};
     trip = {};
@@ -1637,9 +1648,9 @@ void CheckProgressScheduler()
     maintain(45'101, Owner::Loot);
     maintain(45'102, Owner::Walk);
     maintain(104'102, Owner::Walk);
-    Check(state.Reason() == Overdue::None, "bounded loot leaves the preceding 30 seconds of walking charged");
+    Check(Judged(state) == Overdue::None, "bounded loot leaves the preceding 30 seconds of walking charged");
     maintain(105'102, Owner::Walk);
-    Check(state.Reason() == Overdue::Walk, "loot defer without a normal close preserves the no-progress balance");
+    Check(Judged(state) == Overdue::Walk, "loot defer without a normal close preserves the no-progress balance");
 
     state = {};
     walk.seconds = 1000.0f;
@@ -1653,7 +1664,7 @@ void CheckProgressScheduler()
         motion.Yards += 6.0f;
         maintain(100 + step, Owner::Walk);
     }
-    Check(state.Reason() == Overdue::None, "active route stays eligible at its exact estimate bound");
+    Check(Judged(state) == Overdue::None, "active route stays eligible at its exact estimate bound");
     motion.Yards += 6.0f;
     maintain(1100 + tripBound, Owner::Walk);
     Check(state.Reason() == Overdue::RouteDeadline, "continuous progress still respects the outer active route bound");
@@ -1665,7 +1676,7 @@ void CheckProgressScheduler()
     auto const bound = TravelLegs::TransportWaitMs(trip, trip.legs[0]);
     maintain(100, Owner::Exempt);
     maintain(100 + bound, Owner::Exempt);
-    Check(state.Reason() == Overdue::None && state.RouteMs() == 0, "valid transport wait is exempt from walk budgets");
+    Check(Judged(state) == Overdue::None && state.RouteMs() == 0, "valid transport wait is exempt from walk budgets");
     maintain(1100 + bound, Owner::Exempt);
     Check(state.Reason() == Overdue::Due && ScheduledWork(true, state.Reason(), true, true) == Work::Recover,
           "overdue transport remains independently bounded and takes precedence over loot");
@@ -1675,7 +1686,7 @@ void CheckProgressScheduler()
     Check(TravelLegs::BeginOffFirst(trip, 1, CAR, 120'000, 100), "off-first owns its own bounded wait");
     maintain(100, Owner::Exempt);
     maintain(120'100, Owner::Exempt);
-    Check(state.Reason() == Overdue::None, "off-first cannot be prematurely recovered as a stalled walk");
+    Check(Judged(state) == Overdue::None, "off-first cannot be prematurely recovered as a stalled walk");
     maintain(121'100, Owner::Exempt);
     Check(state.Reason() == Overdue::Due, "overdue off-first is available to the scheduled follower");
 }
@@ -1756,11 +1767,11 @@ void CheckSuccessorAndPartialPaths()
         {
             motion.Yards = walked;
             now += 1000;
-            Check(sample().Yards >= 5.0f && state.Reason() == Overdue::None,
+            Check(sample().Yards >= 5.0f && Judged(state) == Overdue::None,
                   "successive capped paths and short stepping stones credit their own observed arc");
         }
     }
-    Check(now > WALK_BUDGET_MS && state.Reason() == Overdue::None,
+    Check(now > WALK_BUDGET_MS && Judged(state) == Overdue::None,
           "valid chunks to one waypoint last over ninety eligible seconds without false recovery");
 
     for (Owner owner : {Owner::Combat, Owner::Loot, Owner::Giver, Owner::Control, Owner::Steer, Owner::Rest})
@@ -1800,7 +1811,7 @@ void CheckSuccessorAndPartialPaths()
         now += 1000;
         Check(sample().Yards == 0.0f, "reissuing without actual movement does not reset the walking balance");
     }
-    Check(state.Reason() == Overdue::Walk, "repeated stationary reissue still expires after ninety eligible seconds");
+    Check(Judged(state) == Overdue::Walk, "repeated stationary reissue still expires after ninety eligible seconds");
 }
 
 // Core observations are injected from geometric paths; no shared remaining-route coordinate is assumed.
@@ -1906,7 +1917,7 @@ void CheckGeometricDetoursAndBounds()
     Check(sample().Yards == 70.0f && TravelRoute::Distance(walk.Position, waypoint) == 500.0f,
           "previous geometric partial path ends five hundred yards from the waypoint");
     now += 60'000;
-    Check(sample().Yards == 0.0f && state.Reason() == Overdue::None,
+    Check(sample().Yards == 0.0f && Judged(state) == Overdue::None,
           "sixty seconds of prior eligible nonprogress precedes the new detour");
 
     // Two 148-yard sides, net ten yards closer: old extent would jump from 500 to 786 yards.
@@ -1919,15 +1930,14 @@ void CheckGeometricDetoursAndBounds()
           "real detour geometry satisfies the production primary endpoint gate");
     State issueOnly = state;
     issueOnly.Observe(now + 30'000, Owner::Walk, false, 0);
-    issueOnly.CheckWalkBudget();
-    Check(issueOnly.Reason() == Overdue::Walk, "committing the detour alone preserves all sixty prior seconds");
+    Check(Judged(issueOnly) == Overdue::Walk, "committing the detour alone preserves all sixty prior seconds");
     float credited = 0.0f;
     for (unsigned second = 0; second < 30; ++second)
     {
         walk.Advance(1000);
         now += 1000;
         credited += sample().Yards;
-        Check(state.Reason() == Overdue::None, "real movement on the new detour avoids a false walking timeout");
+        Check(Judged(state) == Overdue::None, "real movement on the new detour avoids a false walking timeout");
     }
     Check(std::abs(credited - 210.0f) < 0.01f && walk.Read().PositionMatches,
           "all two hundred ten yards of the first thirty seconds count despite the changed detour extent");
@@ -1951,7 +1961,7 @@ void CheckGeometricDetoursAndBounds()
             walk.Advance(1000);
             now += 1000;
             auto const seen = sample();
-            Check((seen.Yards >= ADVANCE_YARDS || !walk.Read().Active) && state.Reason() == Overdue::None,
+            Check((seen.Yards >= ADVANCE_YARDS || !walk.Read().Active) && Judged(state) == Overdue::None,
                   "each geometric chunk earns observed movement without a synthetic coordinate invariant");
         }
     }
@@ -1973,12 +1983,11 @@ void CheckGeometricDetoursAndBounds()
         Check(sample().Yards == 0.0f, "geometric interruption displacement is rebased without credit");
         State resumedWithoutMovement = state;
         resumedWithoutMovement.Observe(now + 60'000, Owner::Walk, false, 0);
-        resumedWithoutMovement.CheckWalkBudget();
-        Check(resumedWithoutMovement.Reason() == Overdue::Walk,
+        Check(Judged(resumedWithoutMovement) == Overdue::Walk,
               "resume retains the thirty seconds charged before interruption");
         walk.Advance(1000);
         now += 1000;
-        Check(sample().Yards == 7.0f && state.Reason() == Overdue::None,
+        Check(sample().Yards == 7.0f && Judged(state) == Overdue::None,
               "only new owned movement after resume earns distance");
     }
 
@@ -1992,7 +2001,7 @@ void CheckGeometricDetoursAndBounds()
         now += 1000;
         Check(sample().Yards == 0.0f, "spline time without matching actual geometric movement earns nothing");
     }
-    Check(state.Reason() == Overdue::Walk, "stationary world position exhausts the no-motion clock");
+    Check(Judged(state) == Overdue::Walk, "stationary world position exhausts the no-motion clock");
 
     // Repeated ground is movement, but neither new splines nor movement reset either active deadline.
     for (bool routeFirst : {false, true})
@@ -2019,7 +2028,7 @@ void CheckGeometricDetoursAndBounds()
             now += 1000;
             Check(sample().Yards >= ADVANCE_YARDS, "observed owned travel over repeated ground still counts");
             if (now - started <= bound)
-                Check(state.Reason() == Overdue::None, "oscillation remains eligible through the exact active bound");
+                Check(Judged(state) == Overdue::None, "oscillation remains eligible through the exact active bound");
         }
         Overdue const expected = routeFirst ? Overdue::RouteDeadline : Overdue::Due;
         Check(state.Reason() == expected && state.RouteMs() == now - started && state.LegMs() == now - started &&
@@ -2069,7 +2078,7 @@ void CheckResponseWorkProgress()
         loot.ObserveClose();
         Check(loot.Completed == (work != 0), "duplicate core close cannot credit again");
         maintain(91101, Owner::Walk);
-        Check(progress.Reason() == (work ? Overdue::None : Overdue::Walk),
+        Check(Judged(progress) == (work ? Overdue::None : Overdue::Walk),
               "no-work deferred close preserves thirty prior seconds; real money/items reset the balance");
     }
 }
@@ -2117,13 +2126,13 @@ void CheckOneExpiry()
     uint32_t const fight = TravelLegs::LegTimeoutMs(leg) + WALK_BUDGET_MS;
     maintain(30'101 + fight, Owner::Combat);
     maintain(30'102 + fight, Owner::Walk);
-    Check(state.Reason() == Overdue::None && state.LegMs() == 30'000 && state.WalkMs() == 30'000 &&
+    Check(Judged(state) == Overdue::None && state.LegMs() == 30'000 && state.WalkMs() == 30'000 &&
               state.RouteMs() == 30'000 && step(30'102 + fight, start).act != TravelLegs::Act::Fail,
           "a fight on a walk does not expire the leg: no reason, the clocks unchanged by the fight");
     maintain(30'102 + fight + 59'000, Owner::Walk);
-    Check(state.Reason() == Overdue::None, "after the fight the walk budget resumes below its bound");
+    Check(Judged(state) == Overdue::None, "after the fight the walk budget resumes below its bound");
     maintain(30'102 + fight + 60'000, Owner::Walk);
-    Check(state.Reason() == Overdue::Walk && state.WalkMs() == WALK_BUDGET_MS,
+    Check(Judged(state) == Overdue::Walk && state.WalkMs() == WALK_BUDGET_MS,
           "the walk budget expires at the balance it had before the fight plus the walk after it");
 
     // A ride is bounded by the vessel's deadline: RIDE_PERIODS of the read period from the boarding, not the leg's
@@ -2143,7 +2152,7 @@ void CheckOneExpiry()
     TravelRoute::Point const sea{MAP, 500.0f, 0.0f, 0.0f};
     maintain(10'000, Owner::Exempt);
     maintain(10'000 + ride - 999, Owner::Exempt);
-    Check(state.Reason() == Overdue::None && step(10'000 + ride, sea, CAR).act != TravelLegs::Act::Fail,
+    Check(Judged(state) == Overdue::None && step(10'000 + ride, sea, CAR).act != TravelLegs::Act::Fail,
           "a ride within its bound: nothing due, the follower rides on");
     maintain(10'001 + ride, Owner::Exempt);
     TravelLegs::Decision const late = step(10'001 + ride, sea, CAR);
@@ -2164,7 +2173,7 @@ void CheckOneExpiry()
     {
         now += 1'000;
         maintain(now, Owner::Exempt);
-        if (state.Reason() == Overdue::None)
+        if (Judged(state) == Overdue::None)
             continue;
         ++wakes;
         Check(state.TakeReason() == Overdue::Due && now - wait.requestedMs == TravelRoute::ANSWER_KEEP_MS + 1'000,
@@ -2191,7 +2200,7 @@ struct RestingTrip
     std::uint32_t now{0xFFFFFFFFu - 100'000};  // wraps on the way
     std::uint32_t seconds{0};
 
-    bool GivenUp() const { return state.Reason() == Overdue::Walk; }
+    bool GivenUp() const { return Judged(state) == Overdue::Walk; }
 
     void Run(int forSeconds, bool combat, bool resting, OwnerFacts facts = {})
     {
@@ -2205,7 +2214,6 @@ struct RestingTrip
             facts.combat = combat;
             facts.rests = clock.Pauses(now);
             state.Observe(now, OwnerOf(facts), combat, 0);
-            state.CheckWalkBudget();
         }
     }
 };
@@ -2336,42 +2344,11 @@ void CheckOwner()
     { return Maintain(state, {now, OwnerOf(facts), facts.combat, 0}, trip, wait, 0.0f, still); };
     for (uint32_t now = 1000; now <= 201'000; now += 1000)
         maintain(now, begun);
-    Check(state.WalkMs() == 0 && state.Reason() != Overdue::Walk,
+    Check(state.WalkMs() == 0 && Judged(state) != Overdue::Walk,
           "the walk budget does not run before the follower's first step");
     for (uint32_t now = 202'000; now <= 202'000 + WALK_BUDGET_MS; now += 1000)
         maintain(now, stepped);
     Check(state.WalkMs() >= WALK_BUDGET_MS - 1000, "the walk budget runs from the follower's first step");
-
-    // A walk with no trip (GoTo's local piece) has the same budget and no deadline
-    State local;
-    bool sampled = false;
-    for (uint32_t now = 1000; now < 1000 + WALK_BUDGET_MS; now += 1000)
-        TravelProgress::MaintainWalk(local, {now, Owner::Walk, false, 0}, still, sampled);
-    Check(sampled && local.Reason() == Overdue::None, "a local piece is not overdue inside the walk budget");
-    TravelProgress::MaintainWalk(local, {1000 + WALK_BUDGET_MS, Owner::Walk, false, 0}, still, sampled);
-    Check(local.Reason() == Overdue::Walk, "a local piece without advance is overdue at the walk budget");
-    State paused;
-    for (uint32_t now = 1000; now <= 1000 + 2 * WALK_BUDGET_MS; now += 1000)
-        TravelProgress::MaintainWalk(paused, {now, Owner::Control, false, 0}, still, sampled);
-    Check(paused.Reason() == Overdue::None && paused.WalkMs() == 0, "a local piece under control spends no budget");
-
-    // A fight between two passes of a local piece (GoTo's executor is not ticked in it): over the gap it spends no
-    // budget, as owner Combat spends none of a trip's; a shorter span is tick spacing and counts as walking
-    constexpr uint32_t GAP_MS = 10'000;
-    State fought;
-    uint32_t last = 1000;
-    for (; last <= 61'000; last += 1000)
-        TravelProgress::MaintainWalk(fought, {last, Owner::Walk, false, 0}, still, sampled);
-    last -= 1000;
-    uint32_t const before = fought.WalkMs();
-    uint32_t const after = last + 2 * WALK_BUDGET_MS;
-    TravelProgress::SkipGap(fought, after, last, GAP_MS);
-    TravelProgress::MaintainWalk(fought, {after, Owner::Walk, false, 0}, still, sampled);
-    Check(fought.WalkMs() == before && fought.Reason() == Overdue::None,
-          "a fight between two passes of a local piece spends no walk budget");
-    TravelProgress::SkipGap(fought, after + GAP_MS, after, GAP_MS);
-    TravelProgress::MaintainWalk(fought, {after + GAP_MS, Owner::Walk, false, 0}, still, sampled);
-    Check(fought.WalkMs() == before + GAP_MS, "a span within the gap counts as walking");
 }
 
 }  // namespace

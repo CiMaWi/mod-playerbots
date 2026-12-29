@@ -51,7 +51,6 @@
 #include "TravelMgr.h"
 #include "TravelProgress.h"
 #include "UnreachedSpawns.h"
-#include "WalkCompare.h"
 #include "WaterStandRules.h"
 #include "WaterWay.h"
 #include "WorldLog.h"
@@ -870,13 +869,14 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
     // The move stamp changes when the bot's motion is no longer the local order given here (another action moved
     // it, the motion ended, the piece was not served for a while), never by that order itself
     auto const read = [&] { return travel.ReadTravelWalk(true); };
-    // Whether or not a local order was under way: a fight between two passes is left out of the walk budget
+    // A long gap between two passes was somebody else's (a fight): the move is no longer the local order's
     TravelProgress::SkipGap(walk.progress, now, walk.lastMs, LOCAL_GAP_MS);
     if (walk.ordered)
     {
         TravelProgress::Motion const motion = read();
         if (!motion.Active || !walk.progress.SameGenerator(motion))
         {
+            walk.progress.Suspend();
             walk.ordered = false;
             ++walk.moveSeq;
         }
@@ -893,6 +893,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         uint32 type;
         float lastStep;
         float endX, endY, endZ;
+        float beyond;  // yards from x, y, z along the way to its end and on to the target
     } order{};
     std::optional<float> yardsToDive;  // of the way judged now: to where it goes under water
     auto const judge = [&]
@@ -948,7 +949,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         if (auto const dive = std::find_if(answer.dives.begin(), answer.dives.end(), [](uint8 wet) { return wet; });
             dive != answer.dives.end())
             yardsToDive = TravelWalk::Distance(from, answer.points[dive - answer.dives.begin()]);
-        order = {end.x, end.y, end.z, answer.type, lastStep, end.x, end.y, end.z};
+        order = {end.x, end.y, end.z, answer.type, lastStep, end.x, end.y, end.z, TravelWalk::Distance(end, to)};
         // A local piece's move ends at the holder's reach (pathing PA47, TravelWalk::ReachCut): its approach takes the
         // last yards to its stand point. Out of a liquid that hurts the way counts from the shore: no move ends in it
         if (carried && trips)
@@ -963,6 +964,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             order.endX = cut.x;
             order.endY = cut.y;
             order.endZ = cut.z;
+            order.beyond = TravelWalk::Distance(cut, to);
         }
         // An approach orders the furthest point of the judged way within the follower's lookahead
         // (TravelWalk::OrderPoint). The judged call is the point move's own (one search, pathing PA115b; until then a
@@ -970,8 +972,9 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         char const* const refusedBy = "judged path";
         if (carried && !trips && answer.points.size() >= 2)
         {
-            TravelWalk::ProbePoint const point =
-                answer.points[TravelWalk::OrderPoint(answer.points, TravelWalk::LOOKAHEAD_YARDS)];
+            std::uint32_t const at = TravelWalk::OrderPoint(answer.points, TravelWalk::LOOKAHEAD_YARDS);
+            TravelWalk::ProbePoint const point = answer.points[at];
+            order.beyond += TravelWalk::YardsFrom(answer.points, at);
             order.x = point.x;
             order.y = point.y;
             order.z = point.z;
@@ -1029,6 +1032,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
     switch (decision.step)
     {
         case Step::There:
+            WalkWatch::Drop(walk.watch);
             localEnded();
             BotMotion::NoteDiveReached(*botAI);
             return Answer::There;
@@ -1047,21 +1051,18 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
                 localEnded();
                 return failed(decision.word, decision.outcome, true);
             }
-            // The one progress observer's walk rule (TravelProgressState.h): 90 s without 5 yd of advance on the
-            // ordered move, sampled each second; the executor's ticks are its passes
-            bool sampled = false;
-            TravelProgress::Owner const owner = !botAI->CanMove()                   ? TravelProgress::Owner::Control
-                                                : Awareness::RestPauses(botAI, now) ? TravelProgress::Owner::Rest
-                                                : Steering::Walks(botAI)            ? TravelProgress::Owner::Steer
-                                                                                    : TravelProgress::Owner::Walk;
-            TravelProgress::MaintainWalk(walk.progress, {now, owner, false, 0}, read, sampled);
+            // The walk's record (WalkRules.h): 30 s in which its way got no 5 yd shorter, or two orders in a row that
+            // moved nothing, end it; the executor's ticks are its looks
             walk.lastMs = now;
-            WalkCompare::Look(walk.walkTwin, botAI,
-                              {WalkCompare::Site::GoTo,
-                               WalkCompare::GoalAt(trips ? ObjectGuid::Empty : walk.object, target), status, false});
-            if (walk.progress.TakeReason() == TravelProgress::Overdue::Walk)
+            WalkWatch::Walk seen;
+            seen.goal = WalkWatch::GoalAt(trips ? ObjectGuid::Empty : walk.object, target);
+            seen.who = WalkWatch::WhoHas(botAI, now);
+            seen.beyond = walk.beyond;
+            seen.gaps = true;
+            WalkRules::Result const walked = WalkWatch::Look(walk.watch, botAI, seen);
+            if (walked == WalkRules::Result::Stalled || walked == WalkRules::Result::NoWay)
             {
-                WalkCompare::GaveUp(walk.walkTwin, botAI, "stalled");
+                WalkWatch::GaveUpRow(walk.watch, bot, trips ? "local" : "approach", status);
                 // The mover's give-up: the Stuck row with its classified cause, the record's entry, the off-mesh
                 // recovery (which notes its own spot); a quiet order's writes none
                 WorldTravel::StuckCause cause = WorldTravel::StuckCause::Other;
@@ -1098,6 +1099,8 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
                     },
                     [](char const*) {});
                 walk.ordered = moved && walk.progress.HasMotion();
+                if (moved)
+                    walk.beyond = order.beyond;
                 walk.local = walk.local || walk.ordered;
                 if (!walk.ordered)
                     ++walk.moveSeq;  // not taken: judged again at the next tick

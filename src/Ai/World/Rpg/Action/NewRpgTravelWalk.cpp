@@ -34,9 +34,7 @@
 #include "TravelLegRules.h"
 #include "TravelMgr.h"
 #include "TravelProgress.h"
-#include "TravelStillRules.h"
 #include "TravelWalkRules.h"
-#include "WalkCompare.h"
 #include "WaterWay.h"
 #include "WorldLog.h"
 
@@ -105,30 +103,32 @@ float SplineYardsLeft(Unit const& unit)
 // The struck or refused order's row: its values for a time never measured and for the first order's motion
 constexpr float NEVER_MS = -1.0f;
 constexpr float FIRST_ORDER_YARDS = 9999.0f;
+}  // namespace
 
-// A walk order struck as still (TravelWalk::StillOrder: refused at the second strike) or not carried, as one world-log
-// row: `trip still_order` or `order_not_carried`, reason the steering layer's state word at its last step (`never`),
-// value the ms since that step; strikes, yards moved since the last order and to the order's point, the walk's hold
-// at that step and the ms since its last detour began. Written only on a strike or a refusal
-void StillOrderRow(Player* bot, PlayerbotAI const* botAI, HeldTrip const& travel, bool carried, float moved,
-                   float yards)
+// A walk order that moved nothing (WalkRules.h: the second in a row ends the walk) or was not carried, as one
+// world-log row: `trip still_order` or `order_not_carried`, reason the steering layer's state word at its last step
+// (`never`), value the ms since that step; strikes, yards moved since the last order and to the order's point, the
+// walk's hold at that step and the ms since its last detour began. Written only on a strike or a refusal
+void NewRpgInternal::StillOrderRow(Player& bot, HeldTrip const& travel, bool carried, float yards)
 {
     if (!WorldLog::Active())
         return;
-    Steering::LastStep const step = Steering::LastStepOf(botAI);
+    Steering::LastStep const step = Steering::LastStepOf(GET_PLAYERBOT_AI(&bot));
     uint32 const now = getMSTime();
     float const sinceStep = step.atMs ? static_cast<float>(getMSTimeDiff(step.atMs, now)) : NEVER_MS;
     float const sinceRound = step.walkBeginMs ? static_cast<float>(getMSTimeDiff(step.walkBeginMs, now)) : NEVER_MS;
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, carried ? "still_order" : "order_not_carried",
+    WalkWatch::Watch const& watch = travel.walkWatch;
+    float const moved =
+        watch.launch ? bot.GetExactDist(watch.orderedAt.x, watch.orderedAt.y, watch.orderedAt.z) : FIRST_ORDER_YARDS;
+    WorldLog::Decision(&bot, WorldLogFormat::DecisionKind::Trip, carried ? "still_order" : "order_not_carried",
                        step.state ? step.state : "never", sinceStep,
-                       {{"strikes", static_cast<float>(travel.walkStill)},
+                       {{"strikes", static_cast<float>(watch.record.strikes)},
                         {"moved", std::min(moved, FIRST_ORDER_YARDS)},
                         {"yards", yards},
                         {"hold", static_cast<float>(step.hold)},
                         {"round_ms", sinceRound}},
                        travel.tripId);
 }
-}  // namespace
 
 std::vector<uint8> NewRpgInternal::WayDivesOf(PathGenerator const& path, uint32 lakeEnd)
 {
@@ -297,9 +297,9 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
         if (!newDest)
             return;
         travel.walkTo = dest;
-        travel.walkOrderAt = WorldPosition();
-        travel.walkOrderMs = 0;
-        travel.walkStill = 0;
+        // No way to the last place says nothing of this one (a stored point, then the link's far node)
+        if (travel.walkWatch.record.result == WalkRules::Result::NoWay)
+            WalkWatch::Drop(travel.walkWatch);
     };
     // An order through a node becomes the walk's only once the mesh's way is judged: refused, the order it runs on
     // stays
@@ -357,8 +357,8 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
     // graph link TravelWalk::Judge reads it first (WT58: a stored point off the mesh or without progress falls back to
     // the far node at the next tick; no path refuses the link, or, where the bot stands off the mesh, goes to the
     // off-mesh recovery). Then GoTo::Carried: the order is the carried path's end within reach of dest (beyond the
-    // local range a carried end that gains on it), counted as kind travel_walk. A refused order, or an accepted one
-    // that moved nothing (TravelWalk::StillOrder), is the leg's typed end (MoveFarTo); no other move is tried
+    // local range a carried end that gains on it), counted as kind travel_walk. A refused order, or a walk whose record
+    // says no way (two orders in a row moved nothing), is the leg's typed end (MoveFarTo); no other move is tried
     TravelWalk::LinkWalk* const walk = travel.trip.walk.Active() ? &travel.trip.walk : nullptr;
     // Every order is one search (pathing PA115b; for a bot the corner search, any length). It takes no search bound
     // (SearchBound.h): the order is the trip's own walk to its next point, whose way the travel graph planned
@@ -380,18 +380,6 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
         if (std::optional<NearMoveRules::Place> const dive = BotMotion::DiveStart(path);
             dive && BotMotion::FillFirst(*botAI, *bot, bot->GetExactDist(dive->x, dive->y, dive->z)))
             return true;
-    // A steering step since the last order (a hold, a way round) voids its comparison: the layer held or moved the
-    // bot, and the hold ends in the layer's decision, never in a refused walk (planner-3 PV2, PV.1). So does anything
-    // else that took the bot in between (PB13i)
-    LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
-    TravelWalk::SinceOrder since;
-    if (travel.walkOrderMs)
-    {
-        since.ageMs = getMSTimeDiff(travel.walkOrderMs, getMSTime());
-        since.stepped = TravelWalk::SteppedSince(Steering::LastStepOf(botAI).atMs, travel.walkOrderMs);
-        since.interrupted = travel.progress.Breaks() != travel.walkBreaks;
-        since.movedElsewise = lastMove.msTime != travel.walkMoveMs;
-    }
     if (through)
     {
         TravelWalk::EngineAnswer answer = ReadWalkAnswer(bot, path, result, dest);
@@ -405,8 +393,9 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
     {
         TravelWalk::Mode const mode = walk->mode;
         std::uint32_t const point = walk->point;
-        TravelWalk::Verdict const verdict = TravelWalk::Judge(
-            *walk, ReadWalkAnswer(bot, path, result, dest), since.stepped || since.interrupted || since.movedElsewise);
+        // Somebody else had the bot since the last order (a fight, a hold of the layer): nothing to compare with (PV2)
+        TravelWalk::Verdict const verdict =
+            TravelWalk::Judge(*walk, ReadWalkAnswer(bot, path, result, dest), travel.walkWatch.interrupted);
         bool const offMeshRefusal = verdict == TravelWalk::Verdict::Refuse && BotOffMesh();
         // PA54 trace (debug log, once per link: the walk leaves its mode): why a link fell back from its stored points
         // or its far-node order, and where the bot stood (G134, Revantusk, Vetteri)
@@ -435,14 +424,11 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
         }
     }
     bool const carried = carries && (!walk || walk->mode != TravelWalk::Mode::Refused);
-    float const moved = travel.walkOrderAt == WorldPosition() ? std::numeric_limits<float>::max()
-                                                              : bot->GetExactDist(travel.walkOrderAt);
-    std::uint8_t const strikesBefore = travel.walkStill;
-    bool const still = carried && TravelWalk::StillSince(travel.walkStill, !newDest, moved, yards, since);
-    if (!carried || still || travel.walkStill > strikesBefore)
-        StillOrderRow(bot, botAI, travel, carried, moved, yards);
+    bool const still = carried && travel.walkWatch.record.result == WalkRules::Result::NoWay;
+    if (!carried)
+        NewRpgInternal::StillOrderRow(*bot, travel, false, yards);
     if (still)
-        WalkCompare::GaveUp(travel.walkTwin, botAI, "no_way");
+        WalkWatch::GaveUpRow(travel.walkWatch, bot, "trip", travel.tripId);
     if (!carried || still)
     {
         LOG_DEBUG("playerbots",
@@ -459,9 +445,7 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
             TravelLegs::WaterReason(travel.trip, carried ? TravelWalk::ProbeWhy::None : WhyOf(path),
                                     walk ? TravelLegs::FailReason::NoPath : TravelLegs::FailReason::NoWalk);
         // The next walk's first order, also to this place, has no order before it (PB13i)
-        travel.walkOrderAt = WorldPosition();
-        travel.walkOrderMs = 0;
-        travel.walkStill = 0;
+        WalkWatch::Drop(travel.walkWatch);
         return true;
     }
     if (!MoveCounted(bot->GetMapId(), end.x, end.y, end.z, MeshMove::Kind::TravelWalk, path))
@@ -474,23 +458,16 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
     // WT64i traces (debug log only, no fix): an order taken again without motion (a still strike; the next such order
     // is refused) with the spline it left, and an order beyond the local range taken on its gain alone (LEG_GAIN_YARDS:
     // its end out of reach of dest); the bot's next order or its leg's end says how each ended
-    if (travel.walkStill > 0 || (yards > ::GoTo::LOCAL_RANGE_YARDS && endYards > TravelWalk::REACH_YARDS))
+    std::uint8_t const strikes = travel.walkWatch.record.strikes;
+    if (strikes > 0 || (yards > ::GoTo::LOCAL_RANGE_YARDS && endYards > TravelWalk::REACH_YARDS))
         LOG_DEBUG("playerbots",
                   "[Route] {} walk order to ({:.1f}, {:.1f}, {:.1f}) {:.0f} yd taken, {}: type 0x{:x}, last step "
-                  "{:.1f} yd, end ({:.1f}, {:.1f}, {:.1f}) {:.1f} yd from it, {:.1f} yd from the last order's start "
-                  "(strike {}); spline {} {} ms {} segments, generator {}, {}",
+                  "{:.1f} yd, end ({:.1f}, {:.1f}, {:.1f}) {:.1f} yd from it, strike {}; "
+                  "spline {} {} ms {} segments, generator {}, {}",
                   bot->GetName(), dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ(), yards,
-                  travel.walkStill > 0 ? "still" : "on its gain", type, lastStep, end.x, end.y, end.z, endYards,
-                  moved == std::numeric_limits<float>::max() ? -1.0f : moved, travel.walkStill,
+                  strikes > 0 ? "still" : "on its gain", type, lastStep, end.x, end.y, end.z, endYards, strikes,
                   bot->movespline->Finalized() ? "finalized" : "live", bot->movespline->Duration(),
                   bot->movespline->Initialized() ? bot->movespline->MaxPathIdx() + 1 : 0,
                   static_cast<int>(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()), OrderWord(travel.trip));
-    travel.walkMoveMs = lastMove.msTime;
-    if (!TravelWalk::SameOrder(since.ageMs))
-    {
-        travel.walkOrderAt = WorldPosition(bot);
-        travel.walkOrderMs = getMSTime();
-        travel.walkBreaks = travel.progress.Breaks();
-    }
     return true;
 }

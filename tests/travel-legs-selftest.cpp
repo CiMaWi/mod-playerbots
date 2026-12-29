@@ -5705,7 +5705,7 @@ void CheckPortalLanding()
         Trip trip = StartedTrip({MakeLeg(type, NODES[2], NODES[3], {2, 3}, 3.0f)});
         Order order = given;
         Check(TravelLegs::TeleportMoves(order.To(LANDING)), "portal landing: a teleport before the use moves the trip");
-        TravelLegs::UsePortalNote(trip, order);
+        TravelLegs::UsePortalNote(trip, [&] { order = Order{}; });
         Check(trip.triggered && !TravelLegs::TeleportMoves(order.To(LANDING)),
               "portal landing: the portal's own teleport moves nothing");
     }

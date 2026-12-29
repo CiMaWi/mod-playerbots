@@ -205,9 +205,9 @@ float LogNearTeleport(Player* bot, HeldTrip const& travel)
     uint32 const fromArea = bot->GetAreaId();
     uint32 const toArea =
         bot->GetMap()->GetAreaId(bot->GetPhaseMask(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
-    bool const ordered = !(travel.walkOrderAt == WorldPosition());
-    float const orderYards =
-        ordered ? travel.walkOrderAt.GetExactDist(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ()) : -1.0f;
+    bool const ordered = travel.walkWatch.launch != 0;
+    BotMotionRules::Place const& order = travel.walkWatch.orderedAt;
+    float const orderYards = ordered ? to.GetExactDist(order.x, order.y, order.z) : -1.0f;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "near_teleport", ordered ? "walk_order" : "no_order",
                        jump,
                        {{"from_area", static_cast<float>(fromArea)},
@@ -218,8 +218,8 @@ float LogNearTeleport(Player* bot, HeldTrip const& travel)
               "[Route] {} near teleport from ({:.1f}, {:.1f}, {:.1f}) area {} to ({:.1f}, {:.1f}, {:.1f}) area {}, "
               "{:.1f} yd; the walk's last order at ({:.1f}, {:.1f}, {:.1f}), {:.1f} yd from where it lands, {} still",
               bot->GetName(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), fromArea,
-              to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), toArea, jump, travel.walkOrderAt.GetPositionX(),
-              travel.walkOrderAt.GetPositionY(), travel.walkOrderAt.GetPositionZ(), orderYards, travel.walkStill);
+              to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), toArea, jump, order.x, order.y, order.z,
+              orderYards, travel.walkWatch.record.strikes);
     return orderYards;
 }
 
