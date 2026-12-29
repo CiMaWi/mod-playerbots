@@ -76,6 +76,17 @@ public:
     {
         std::shared_ptr<Planner::Goals::RoutePlan const> route;
         uint32 version = 0;
+        // Logic cost LI19: the share against the one in the plan the member last took (None: no share given), and
+        // whether this write was the fetch of a newer plan
+        enum class Change : uint8
+        {
+            None,
+            First,
+            Same,
+            Changed
+        };
+        Change change = Change::None;
+        bool fetch = false;
     };
     // A member's take of the plan its newest job made: the version it holds now and its first stop's node; version 0
     // when the plan was made from no newer share than the one it held. `events`: what the member writes of the group's

@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "Define.h"
+#include "PlannerBotState.h"
 #include "PlannerPoolTypes.h"
 #include "QuestOrderTypes.h"
 #include "QuestStatEvents.h"
@@ -158,7 +159,7 @@ PlanPlaces PlacesWithin(PlayerbotAI* botAI, std::vector<WorldTravel::SightPoint>
 // The errand trigger's edge for a planner bot (full bags, gear due for repair): a snapshot is due, and the fresh plan
 // is weighed against the running goal as a changed situation (Goals::ReplanDecision); a job out from before the change
 // is not used (the state version moves on). O(1)
-void SituationChanged(PlayerbotAI* botAI);
+void SituationChanged(PlayerbotAI* botAI, Asker who);
 namespace Goals
 {
 struct Favours;

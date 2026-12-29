@@ -280,7 +280,7 @@ void NoteFarArrival(PlayerbotAI* botAI, Player* bot, uint8 trips, uint32 node)
 {
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "move", "arrived", static_cast<float>(trips), {},
                        node);
-    botAI->planner.AskPlan(ASK_OTHER);
+    botAI->planner.AskPlan(ASK_OTHER, Asker::FarArrival);
 }
 
 // Groups and guilds WS18h (WS.66): a questing member's share at its group's far stop (GoalApply::NextFar): the trip
@@ -820,7 +820,7 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     if (result == GoalApply::StartResult::Refused)
         GoalApply::NoteRefused(goals, goal, ErrandNow(bot));
     if (GoalApply::TripAsksPlan(goals, result))
-        botAI->planner.AskPlan(ASK_SITUATION);
+        botAI->planner.AskPlan(ASK_SITUATION, Asker::StartOption);
     if (result != GoalApply::StartResult::Started)
         return result;
     // NQ29: the need row (world-log upkeep need_<level>): an option a need made started, the option's reason, the most

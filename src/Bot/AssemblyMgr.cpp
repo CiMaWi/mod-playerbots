@@ -663,7 +663,7 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
             PublishInbox();
             if (Player* player = ObjectAccessor::FindConnectedPlayer(PlayerGuid(request.asker)))
                 if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
-                    Planner::SituationChanged(botAI);
+                    Planner::SituationChanged(botAI, Planner::Asker::Assembly);
         }
         // The city's offers wait for the asker in such a capital: the look holds the request, and the step's time
         // starts then
@@ -885,7 +885,7 @@ void AssemblyMgr::SaveStep(Request const& request) const
         return;
     if (Player* asker = ObjectAccessor::FindConnectedPlayer(PlayerGuid(request.asker)))
         if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(asker))
-            Planner::SituationChanged(botAI);
+            Planner::SituationChanged(botAI, Planner::Asker::Assembly);
 }
 
 void AssemblyMgr::Withdraw(uint32 asker)

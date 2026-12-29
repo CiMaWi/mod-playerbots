@@ -172,6 +172,8 @@ struct QuestGroupBoard::State
         // group's events then (Published::events); the event it wrote its rows up to
         bool shared = false;
         uint32 askedStop = 0;  // that share's stop number (Published::stopNumber)
+        uint64 askedKey = 0;   // LI19: its QuestGroupKey::ShareKey, and the one of the plan it took last
+        uint64 heldKey = 0;
         bool askedAway = false;
         uint32 askedEvents = 0;
         uint32 heldEvents = 0;

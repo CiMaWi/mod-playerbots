@@ -145,7 +145,7 @@ bool InventoryPressureTrigger::IsActive()
         WorldTravel::LogLevelRose(bot, "bags", bags);
     }
     if (asks)
-        Planner::SituationChanged(botAI);
+        Planner::SituationChanged(botAI, Planner::Asker::Inventory);
     Planner::NoteSickOpen(botAI, sick && WorldTravel::SickErrandOpen(botAI));
     return false;
 }

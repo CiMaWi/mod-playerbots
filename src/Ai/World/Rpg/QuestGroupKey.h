@@ -8,6 +8,7 @@
 #define _PLAYERBOT_QUESTGROUPKEY_H
 
 #include <cstdint>
+#include <vector>
 
 #include "GoalModel.h"
 #include "PlannerSnapshot.h"
@@ -111,6 +112,32 @@ inline std::uint64_t DangerKey(Goals::Situation const& situation)
 {
     Mix mix;
     MixDanger(mix, situation);
+    return mix.Key();
+}
+
+// Logic cost LI19: a member's share of its group's plan as one key: its stops in order, whom to wait for and the quests
+// it takes from others; no walk time, stay or worth, which drift with each estimate
+template <typename Shared>
+std::uint64_t ShareKey(std::vector<QuestOrder> const& orders, std::uint32_t wait, std::uint32_t waitNode,
+                       std::uint32_t away, Shared const& quests)
+{
+    Mix mix;
+    for (QuestOrder const& order : orders)
+    {
+        mix(static_cast<std::uint64_t>(order.word));
+        mix(order.mapId);
+        mix(order.node ? order.node : order.cell);
+    }
+    mix(orders.size());
+    mix(wait);
+    mix(waitNode);
+    mix(away);
+    for (auto const& shared : quests)
+    {
+        mix(shared.quest);
+        mix(shared.holder);
+    }
+    mix(quests.size());
     return mix.Key();
 }
 }  // namespace QuestGroupKey
