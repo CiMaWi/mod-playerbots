@@ -246,7 +246,11 @@ enum class Mutant : std::uint8_t
     // Who can follow (WM13)
     ShoreIgnored,
     ShoreStopsSwimmer,
-    ShoreReachKept
+    ShoreReachKept,
+    // The bot that goes to and fro (AZ15)
+    SwingsOn,
+    SwingRestsAtOnce,
+    SwingRestsInKeepOut
 };
 
 inline Mutant mutant = Mutant::None;
@@ -899,6 +903,16 @@ struct Fled
     float homes = 0.0f;
 };
 
+// The last turn that was not the way back of the one before it. A bot that makes it again at the same place goes to and
+// fro and gains nothing
+struct Swing
+{
+    std::uint8_t from = NO_DIRECTION;
+    std::uint8_t to = NO_DIRECTION;
+    bool again = false;  // the bot made it again, or stands for it
+    Point3 at;           // where it was made; of a bot that stands, its place
+};
+
 // What the rule keeps between steps; the caller hands it back in
 struct Memory
 {
@@ -913,6 +927,7 @@ struct Memory
     bool leapt = false;            // this flight has had its one jump that does not gain on the filter
     LastJump jumped;
     Fled fled;
+    Swing swing;
     bool water = false;  // the water rule decided the last step
 };
 
@@ -1727,6 +1742,7 @@ struct OutputAt
     std::uint32_t refused = 0;
     std::uint32_t measured = 0;   // rank breaks computed
     bool committed = false;       // the commitment kept the heading against the ranks' turn
+    bool rests = false;           // the bot goes to and fro, and stands instead (GoesToAndFro)
     bool looked = false;          // ... or asked the ground ahead for it: one ground test more
     std::uint32_t fleeLooks = 0;  // a fleeing bot's asks for the ground a second ahead: as many ground tests more
     DirectionSet endsSoon;        // the candidates whose ground ends within that second
@@ -1840,6 +1856,7 @@ std::size_t Tie(OptionSet const& set, std::size_t count, std::uint8_t last, floa
 // In water the next direction is up to 47 degrees off and not 15, and the bot would swim to and fro between two of them
 // that serve two broken ranks. So there an option the last direction beats at a broken rank does not speak against it
 // at a lower one.
+// A bot that goes to and fro asks it for standing, which gets no yard at a rank with a keep-out
 template <typename P, typename BreakAt>
 bool Holds(PreparedAt<P> const& p, OptionSet set, std::size_t count, std::size_t last, BreakAt& breakAt)
 {
@@ -1858,7 +1875,9 @@ bool Holds(PreparedAt<P> const& p, OptionSet set, std::size_t count, std::size_t
         float best = std::numeric_limits<float>::max();
         for (std::size_t j = 0; j < count; ++j)
             best = std::min(best, breakAt(set[j], rank));
-        float margin = best > KEPT_YARDS ? HOLD_YARDS : Tolerance(best);
+        bool const yard = best > KEPT_YARDS &&
+                          (last != STANDING || !p.keepOutRank[rank] || STEERING_WATER_WRONG(SwingRestsInKeepOut));
+        float margin = yard ? HOLD_YARDS : Tolerance(best);
 #ifdef STEERING_RULES_MUTANTS
         if (mutant == Mutant::HoldAtKeptRank)
             margin = HOLD_YARDS;
@@ -1874,7 +1893,7 @@ bool Holds(PreparedAt<P> const& p, OptionSet set, std::size_t count, std::size_t
                 for (std::size_t j = 0; j < heldCount; ++j)
                     rival = std::min(rival, value(held[j]));
                 rivalCount = Keep(rivals, rivalCount, value, rival);
-                if (best > KEPT_YARDS)
+                if (yard)
                     limit = rival + margin;
             }
         std::size_t kept = 0;
@@ -1885,6 +1904,38 @@ bool Holds(PreparedAt<P> const& p, OptionSet set, std::size_t count, std::size_t
         count = Keep(set, count, value);
     }
     return heldCount > 0;
+}
+
+// Whether a bot that would take `pick` goes to and fro. A kept heading takes it past the best place, and so does the
+// one back. It then stands at the first place no more than the hold's yard worse than the best option (`Holds`)
+inline bool GoesToAndFro(Memory const& memory, Point3 const& place, std::size_t pick)
+{
+    Swing const& swing = memory.swing;
+    bool const near = Length(Sub(place, swing.at)) <= HOLD_YARDS;
+    if (memory.lastDirection == NO_DIRECTION)
+        return swing.again && near;
+    if (STEERING_WATER_WRONG(SwingRestsAtOnce) && swing.from == pick && swing.to == memory.lastDirection)
+        return true;
+    return swing.again || (swing.from == memory.lastDirection && swing.to == pick && near);
+}
+
+// The turns after a step: `rests`, it stood because it goes to and fro; `pick`, NO_DIRECTION when it did not walk
+inline void NoteSwing(Memory& memory, Point3 const& place, std::uint8_t pick, bool rests)
+{
+    Swing& swing = memory.swing;
+    std::uint8_t const last = memory.lastDirection;
+    if (rests)
+    {
+        swing.again = true;
+        swing.at = place;
+    }
+    else if (pick == NO_DIRECTION || last == NO_DIRECTION)
+        swing = {};
+    else if (pick != last && (swing.from != pick || swing.to != last))
+    {
+        bool const same = swing.from == last && swing.to == pick && Length(Sub(place, swing.at)) <= HOLD_YARDS;
+        swing = {last, pick, same, same ? swing.at : place};
+    }
 }
 
 // How long a bot keeps a heading, by its place between the worst (0) and the best (1)
@@ -2606,6 +2657,7 @@ OutputAt<P> DecideIn(Input const& in, GroundTest&& ground, [[maybe_unused]] ArcT
     PreparedAt<P>& p = out.prepared;
     Prepare(in, p);
     P const place = PlaceAt<P>(p.bot.x, p.bot.y, p.bot.z);
+    Point3 const here{p.bot.x, p.bot.y, p.bot.z};
     // The ground along a candidate, and how far it must reach: in water the ceiling may end a move that rises
     auto const askAlong = [&](std::size_t candidate, float yards) -> GroundAnswer
     {
@@ -2737,6 +2789,11 @@ OutputAt<P> DecideIn(Input const& in, GroundTest&& ground, [[maybe_unused]] ArcT
         hold = hold && Holds(p, start, startCount, last, breakAt);
         if (hold)
             pick = last;
+        // Asked of what the ranks want, before a kept heading takes the bot past the place once more
+        out.rests = pick != STANDING && !p.flees && !STEERING_WATER_WRONG(SwingsOn) &&
+                    GoesToAndFro(in.memory, here, pick) && Holds(p, start, startCount, STANDING, breakAt);
+        if (out.rests)
+            pick = STANDING;
         bool turns = pick != STANDING;
 #ifdef STEERING_RULES_MUTANTS
         turns = turns || mutant == Mutant::CommitOverStanding;
@@ -2837,7 +2894,7 @@ OutputAt<P> DecideIn(Input const& in, GroundTest&& ground, [[maybe_unused]] ArcT
         P const to = LineTo(p, p.entries[close]);
         float const angle = std::fmod(std::atan2(to.y, to.x) + TWO_PI, TWO_PI);
         // With a way under the move the stretch is as long as the line to the way's point, but for float noise
-        bool const last = Length(to) < p.yards + (IN_SPACE<P> ? KEPT_YARDS : 0.0f);
+        bool const last = Length(to) < p.yards + KEPT_YARDS;
         float const yards = last ? Length(to) : p.yards;
         GroundAnswer answer;
         if constexpr (IN_SPACE<P>)
@@ -3076,6 +3133,7 @@ OutputAt<P> DecideIn(Input const& in, GroundTest&& ground, [[maybe_unused]] ArcT
 #endif
     if (d.move == Move::Go && (m.lastDirection == NO_DIRECTION || TurnsFar<P>(m.lastDirection, d.candidate)))
         m.headedAtMs = now;
+    NoteSwing(m, here, d.move == Move::Go && !p.flees ? d.candidate : NO_DIRECTION, out.rests && d.move == Move::Stand);
     m.lastDirection = d.move == Move::Go || (d.move == Move::Jump && STEERING_JUMP_WRONG(JumpKeepsHeading))
                           ? d.candidate
                           : NO_DIRECTION;
