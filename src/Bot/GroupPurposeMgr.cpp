@@ -33,6 +33,7 @@
 #include "FriendMgr.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "GroupMembers.h"
 #include "GroupMgr.h"
 #include "GroupProvisions.h"
 #include "GroupScript.h"
@@ -462,9 +463,9 @@ public:
     }
 
     // Every removal is queued: assembly loses a member that left its request's group (WS12d). A player's kick is a
-    // leave that passes no bot code: its row comes from here. Other removals pass the bots' own leave
-    // (LeaveOrDisbandGroup) or the core's own paths (tests, PvP instances, assembly's cannot_come), which write
-    // their own row or none
+    // leave that passes no bot code: its row comes from here. Other removals pass the bots' own leave (GroupMembers,
+    // LeaveOrDisbandGroup) or the core's own paths (tests, PvP instances, assembly's cannot_come), which write their
+    // own row or none
     void OnRemoveMember(Group* group, ObjectGuid guid, RemoveMethod method, ObjectGuid /*kicker*/,
                         char const* /*reason*/) override
     {
@@ -2269,21 +2270,10 @@ void GroupPurposeMgr::TrimToQuesting(uint32 groupId, uint32 asker)
                    : sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(slot.guid));
         removable.push_back(bot && slot.guid.GetCounter() != asker);
     }
+    std::vector<ObjectGuid> leaving;
     for (size_t const i : GroupPurposeRules::QuestingLeavers(removable, Planner::QuestGroupRules::MAX_MEMBERS))
-    {
-        Group* still = sGroupMgr->GetGroupByGUID(groupId);
-        if (!still || !still->IsMember(guids[i]))
-            continue;
-        if (Player* member = ObjectAccessor::FindConnectedPlayer(guids[i]))
-        {
-            GET_PLAYERBOT_AI(member)->LeaveOrDisbandGroup(QUESTING_FULL_WORD);
-            continue;
-        }
-        // A logged-out bot has no session to leave by: the core removes it, as at a release
-        EventLog::EmitAt(guids[i].GetCounter(), WorldLogFormat::Place{}, EventLog::EventType::GroupLeave,
-                         QUESTING_FULL_WORD, groupId);
-        still->RemoveMember(guids[i]);
-    }
+        leaving.push_back(guids[i]);
+    GroupMembers::LeaveAll(groupId, leaving, QUESTING_FULL_WORD);
 }
 
 void GroupPurposeMgr::Reseat(uint32 groupId, uint32 asker)
@@ -2963,36 +2953,18 @@ void GroupPurposeMgr::Release(uint32 groupId, std::vector<uint32> const* only)
     if (!group)
         return;
 
-    // Every bot member leaves in this one call, while each still has its group: the core disbands the group when one
-    // member would remain, and a leave queued later would find none (and write no row). A real player stays
-    std::vector<PlayerbotAI*> online;
-    std::vector<ObjectGuid> offline;
+    // Every bot member leaves in this one call; a real player stays
+    std::vector<ObjectGuid> leaving;
     for (Group::MemberSlot const& slot : group->GetMemberSlots())
     {
         if (only && std::find(only->begin(), only->end(), slot.guid.GetCounter()) == only->end())
             continue;
-        if (Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid))
-        {
-            if (IsBot(member))
-                online.push_back(GET_PLAYERBOT_AI(member));
-        }
-        else if (sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(slot.guid)))
-            offline.push_back(slot.guid);
+        Player* const member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+        if (member ? IsBot(member)
+                   : sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(slot.guid)))
+            leaving.push_back(slot.guid);
     }
-
-    for (PlayerbotAI* botAI : online)
-        botAI->LeaveOrDisbandGroup("purpose_end");
-
-    // A logged-out bot has no session to leave by: the core removes it here (the group may disband on the way)
-    for (ObjectGuid const& guid : offline)
-    {
-        Group* still = sGroupMgr->GetGroupByGUID(groupId);
-        if (!still || !still->IsMember(guid))
-            continue;
-        EventLog::EmitAt(guid.GetCounter(), WorldLogFormat::Place{}, EventLog::EventType::GroupLeave, "purpose_end",
-                         groupId);
-        still->RemoveMember(guid);
-    }
+    GroupMembers::LeaveAll(groupId, leaving, "purpose_end");
 }
 
 bool GroupPurposeMgr::HandleListCommand(ChatHandler* handler, char const* /*args*/)
