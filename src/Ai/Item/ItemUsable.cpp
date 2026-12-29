@@ -1296,7 +1296,7 @@ Situation SampleSituation(PlayerbotAI* botAI)
     Player* bot = botAI->GetBot();
     usable->sample = Sample(botAI, bot, *usable, nowMs);
     usable->sampledMs = nowMs ? nowMs : 1;
-    RefreshReady(bot, *usable, KindsOf(WantedNeeds(usable->sample)));
+    RefreshReady(bot, *usable, SampledKinds(usable->sample));
     AimSight(bot, usable->sample, usable->fight);
     return usable->sample;
 }

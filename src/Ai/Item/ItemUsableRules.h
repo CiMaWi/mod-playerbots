@@ -57,6 +57,14 @@ inline KindMask KindsOf(NeedMask needs)
     return mask;
 }
 
+// The kinds whose ready flags a sample refreshes: the wanted needs', and the resurrection a healer's own holds back,
+// whose skip:healer row names only cables ready for use
+inline KindMask SampledKinds(Situation const& situation)
+{
+    KindMask const wanted = KindsOf(WantedNeeds(situation));
+    return situation.healerRezReady && !OfferDetail::Fighting(situation) ? wanted | KindBit(Kind::Resurrect) : wanted;
+}
+
 constexpr bool HasEntryFor(KindMask mask, Need need) { return (mask & KindBit(NeedKind(need))) != 0; }
 
 // WI18: an effect of the record stops a cast: a stun, a silence, a fear, a confusion, a pacify-silence or an

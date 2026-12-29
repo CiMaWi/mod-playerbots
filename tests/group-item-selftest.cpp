@@ -993,6 +993,10 @@ void CablesCases(std::mt19937_64& rng)
     s.healerRezReady = true;
     Check(RezChoiceOf(s, 0.0f, bodies) == RezChoice::Healer && !(WantedNeeds(s) & NeedBit(Need::Resurrect)),
           "a healer with a ready resurrection goes first: no resurrection need");
+    Check((SampledKinds(s) & KindBit(Kind::Resurrect)) != 0,
+          "a healer goes first: the cables' readiness is read all the same, for the row");
+    s.inFight = true;
+    Check(!(SampledKinds(s) & KindBit(Kind::Resurrect)), "a healer beside a body in a fight: no readiness read");
     s = Situation{};
     s.groupDead = 2;
     Push(s, Body(45.0f, false));
@@ -1041,6 +1045,7 @@ void CablesCases(std::mt19937_64& rng)
         }
         wrong += (index >= 0) != open;
         bool const wanted = (WantedNeeds(r) & NeedBit(Need::Resurrect)) != 0;
+        wrong += choice != RezChoice::None && !(SampledKinds(r) & KindBit(Kind::Resurrect));
         wrong += wanted && (r.healerRezReady || r.inFight || !count);
         used += use;
         float const yards = Uniform(rng, 0.0f, 60.0f);
