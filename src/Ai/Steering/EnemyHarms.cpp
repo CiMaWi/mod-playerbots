@@ -291,6 +291,15 @@ AuraEffect const* TickOf(Spell const* spell, Creature const* caster)
 
 // The world's update: one number for all that its maps do in it
 std::uint32_t Update() { return static_cast<std::uint32_t>(GameTime::GetGameTimeMS().count()); }
+// The enemy is after the bot and keeps up with it, so a step out of its circle takes the circle along
+bool Follows(Creature const* enemy, Player const* bot)
+{
+    return enemy->GetVictim() == bot && !enemy->IsRooted() &&
+           !enemy->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_STUNNED | UNIT_STATE_CONFUSED | UNIT_STATE_FLEEING |
+                                UNIT_STATE_CASTING) &&
+           enemy->GetSpeed(MOVE_RUN) >= bot->GetSpeed(MOVE_RUN) * FOLLOW_SPEED_SHARE;
+}
+
 }  // namespace
 
 void LoadDeathStrikes()
@@ -381,11 +390,14 @@ void Refresh(PlayerbotAI* botAI, Harms& harms)
         harm.x = enemy->GetPositionX();
         harm.y = enemy->GetPositionY();
         harm.z = enemy->GetPositionZ();
+        harm.follows = Follows(enemy, botAI->GetBot());
         if (harm.kind == Kind::Death)
         {
             if (!reading)
                 reading = ReadLife(botAI);
             harm.lifeSeconds = EstimatedLifeSeconds(*reading, enemy);
+            harm.health = static_cast<float>(enemy->GetHealth());
+            harm.fought = reading->othersDps > 0.0f;
         }
         harms.edge[kept] = harms.edge[i];
         harms.each[kept++] = harm;

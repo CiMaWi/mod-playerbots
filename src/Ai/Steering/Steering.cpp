@@ -521,8 +521,20 @@ void PlaceYieldRow(Player* bot, std::uint8_t generator, std::uint32_t ranMs)
         EventLog::Emit(bot, EventLog::EventType::Steer, "place yield", generator, ranMs);
 }
 
-// The areas in the fight step's facts (FP6): the last search's, none while a multiplier vetoes "avoid aoe" (CF.115)
-std::size_t FactAreas(Store const& store) { return store.areaVetoed ? 0 : store.areaCount; }
+// The areas in the fight step's facts (FP6, AZ9; Store::facts)
+std::size_t FactAreas(Store const& store) { return store.factCount; }
+
+// `danger stay pulse` or `danger stay death` (AZ9) when the bot stands in the circle of an enemy's pulse, or of a near
+// death, that its role stays in; id the harms near it; once per stretch
+void DangerStayRow(Player* bot, Store& store, FightPlaceRules::AreaSource stays)
+{
+    using FightPlaceRules::AreaSource;
+    if (stays != store.harmStays && stays != AreaSource::Ground && EventLog::Wanted(EventLog::EventType::Steer))
+        EventLog::Emit(bot, EventLog::EventType::Steer,
+                       stays == AreaSource::Pulse ? "danger stay pulse" : "danger stay death",
+                       static_cast<std::uint32_t>(store.harms.count), 0);
+    store.harmStays = stays;
+}
 
 // `danger end` when the escape out of harmful ground ends (CF.117): id 0 out, 1 the areas gone (ended, vetoed or no
 // longer found), 2 the Fight source ended; amount the escape's ms
@@ -536,7 +548,7 @@ void DangerEndRow(Player* bot, Store& store, std::uint32_t why, std::uint32_t no
 }
 
 // `danger` when the step's highest broken entry becomes FightDanger's (CF.117; id the areas in the facts), its end
-// when it no longer is; on changes only
+// when it no longer is; on changes only. `danger pulse`, `danger death`: the bot stands deepest in an enemy's (AZ9)
 void DangerRows(Player* bot, Store& store, bool danger, std::uint32_t now)
 {
     if (!danger)
@@ -548,7 +560,15 @@ void DangerRows(Player* bot, Store& store, bool danger, std::uint32_t now)
         return;
     store.dangerFromMs = std::max<std::uint32_t>(now, 1);
     if (EventLog::Wanted(EventLog::EventType::Steer))
-        EventLog::Emit(bot, EventLog::EventType::Steer, "danger", static_cast<std::uint32_t>(FactAreas(store)), 0);
+    {
+        using FightPlaceRules::AreaSource;
+        AreaSource const source = FactAreas(store) ? store.facts[0].source : AreaSource::Ground;
+        EventLog::Emit(bot, EventLog::EventType::Steer,
+                       source == AreaSource::Pulse   ? "danger pulse"
+                       : source == AreaSource::Death ? "danger death"
+                                                     : "danger",
+                       static_cast<std::uint32_t>(FactAreas(store)), 0);
+    }
 }
 
 // `kite end <word>` (AU60d): what came of the step; id the tenths of a yard to the enemy, amount ms since the step
@@ -633,7 +653,8 @@ void DangerVetoRow(Player* bot, Store const& store, Multiplier* by)
     if (!EventLog::Wanted(EventLog::EventType::Steer))
         return;
     std::string const text = "danger veto " + (by ? by->getName() : std::string("unknown"));
-    EventLog::Emit(bot, EventLog::EventType::Steer, text.c_str(), static_cast<std::uint32_t>(store.areaCount), 0);
+    EventLog::Emit(bot, EventLog::EventType::Steer, text.c_str(),
+                   static_cast<std::uint32_t>(store.areaCount + store.harms.count), 0);
 }
 
 // `state <word>`; id the entries
@@ -1821,6 +1842,9 @@ void ForgetFight(Player* bot, Store& store)
     store.areaCount = 0;
     store.harmSearchMs = 0;
     store.harms.count = 0;
+    store.harmMemory = {};
+    store.harmStays = FightPlaceRules::AreaSource::Ground;
+    store.factCount = 0;
     store.dangerFromMs = 0;
     store.dangerWaitFromMs = 0;
     store.dangerWaitWritten = false;
@@ -3789,6 +3813,34 @@ void WatchMoves(PlayerbotAI* botAI, Store& store, std::uint32_t now)
     BotMotionRules::TakeMoves(store.moves, BotMotion::Read(botAI), now);
 }
 
+// AZ9: the step's areas, those on the ground and the harms around enemies that the bot's role keeps out of
+void WeighHarms(Player* bot, Store& store, FightPlaceRules::Facts const& f, SteeringRules::Unit const* target,
+                bool vetoed)
+{
+    using FightPlaceRules::AreaSource;
+    store.factCount = 0;
+    AreaSource stays = AreaSource::Ground;
+    if (!vetoed && (store.areaCount || store.harms.count))
+    {
+        EnemyHarmRules::Stepper me;
+        me.nowMs = f.nowMs;
+        me.at = {f.x, f.y};
+        me.speed = f.speed;
+        me.health = f.health;
+        me.role = f.role;
+        me.targetId = f.targetId;
+        me.reach = f.reach;
+        me.targetSeen = target != nullptr;
+        if (target)
+            me.target = {target->x, target->y};
+        EnemyHarmRules::Weighed const weighed =
+            EnemyHarmRules::Weigh(me, store.harms, store.areas.data(), store.areaCount, store.harmMemory);
+        store.factCount = EnemyHarmRules::Join(me.at, store.areas.data(), store.areaCount, weighed, store.facts.data());
+        stays = weighed.stays;
+    }
+    DangerStayRow(bot, store, stays);
+}
+
 // The fight's step (CF13c, PHASES-D-E.md FP1): Fight's entries anew from the facts, under the source Fight. The near
 // picture is read only when one of Fight's rows can be on (its own cast, a row an action switched on, a refused row's
 // hold); otherwise the step costs a few reads. `filled`: the near picture was read here. Returns why there are no
@@ -3853,10 +3905,11 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
         }
         EnemyHarms::Refresh(botAI, store.harms);
     }
-    // CF.115: while areas are near, the combat engine's multipliers are asked about "avoid aoe" at every step; a veto
-    // leaves them out of this step's facts, nothing kept
+    // CF.115: while areas or such enemies are near, the combat engine's multipliers are asked about "avoid aoe" at
+    // every step; a veto leaves them out of this step's facts, nothing kept
     bool vetoed = false;
-    if (store.areaCount)
+    std::size_t const dangers = store.areaCount + store.harms.count;
+    if (dangers)
     {
         Multiplier* by = nullptr;
         vetoed = !FightAreas::DangerAllowed(botAI, &by);
@@ -3864,8 +3917,10 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
             DangerVetoRow(bot, store, by);
     }
     store.areaVetoed = vetoed;
-    if (!FightAreaRules::FightRuns(casting, refused, (store.fightAllow & FIGHT_LATCHED) != 0, FactAreas(store)))
+    if (!FightAreaRules::FightRuns(casting, refused, (store.fightAllow & FIGHT_LATCHED) != 0, vetoed ? 0 : dangers))
     {
+        store.factCount = 0;
+        DangerStayRow(bot, store, FightPlaceRules::AreaSource::Ground);
         store.fightWhyAnchor = 0;
         store.fightWalkFirst = false;
         store.fightPathYields = false;
@@ -3940,7 +3995,8 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
         }
     }
     f.rowPath = RowPathRuns(store);
-    f.areas = store.areas.data();
+    WeighHarms(bot, store, f, anchor, vetoed);
+    f.areas = store.facts.data();
     f.areaCount = FactAreas(store);
     if (f.areaCount && store.moves.path)
         f.wayCount = PathAhead(bot, f.way);
@@ -4055,7 +4111,7 @@ std::vector<FightCoverRules::Circle> StandShut(PlayerbotAI* botAI, Player* bot, 
     std::vector<FightCoverRules::Circle> shut;
     for (std::size_t i = 0; i < FactAreas(store); ++i)
         shut.push_back(
-            {{store.areas[i].x, store.areas[i].y}, store.areas[i].radius + FightPlaceRules::DANGER_MARGIN_YARDS});
+            {{store.facts[i].x, store.facts[i].y}, store.facts[i].radius + FightPlaceRules::DANGER_MARGIN_YARDS});
     for (std::size_t i = 0; i < store.unitCount; ++i)
     {
         FightCoverRules::Circle circle;
@@ -6611,7 +6667,7 @@ void FightPathMoving(PlayerbotAI* botAI, bool on, bool moved, bool forRow)
     for (std::size_t i = 0; i < store->unitCount && !target; ++i)
         if (store->units[i].id == store->fightMemory.targetId)
             target = &store->units[i];
-    if (!FightPlaceRules::PathWaits(store->fightMemory, store->areas.data(), areas, way.data(), count, target,
+    if (!FightPlaceRules::PathWaits(store->fightMemory, store->facts.data(), areas, way.data(), count, target,
                                     getMSTime()))
         return;
     BreakPath(botAI, botAI->GetBot(), *store, true);
@@ -6855,9 +6911,9 @@ bool InKnownArea(PlayerbotAI const* botAI, float x, float y)
 
     for (std::size_t i = 0; i < FactAreas(*store); ++i)
     {
-        float const dx = x - store->areas[i].x;
-        float const dy = y - store->areas[i].y;
-        float const reach = store->areas[i].radius + FightPlaceRules::DANGER_MARGIN_YARDS;
+        float const dx = x - store->facts[i].x;
+        float const dy = y - store->facts[i].y;
+        float const reach = store->facts[i].radius + FightPlaceRules::DANGER_MARGIN_YARDS;
         if (dx * dx + dy * dy <= reach * reach)
             return true;
     }

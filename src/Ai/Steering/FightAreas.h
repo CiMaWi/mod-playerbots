@@ -22,7 +22,8 @@ namespace FightAreas
 // Within FightAreaRules::SEARCH_YARDS: ground areas (dynamic objects of a caster not friendly to the bot whose spell
 // harms periodically), traps ("nearest trap with damage": a trap that stays after it fires) and trigger creatures
 // ("possible triggers": an unselectable unit whose periodic trigger strikes). A spell on AoeAvoidSpellWhitelist is left
-// out; the radius cap is FightAreaRules::Merge's. Returns the hits written to out
+// out; the radius cap is FightAreaRules::Merge's. Enemies that harm those around them are EnemyHarms::Find's. Returns
+// the hits written to out
 std::size_t FindAreas(PlayerbotAI* botAI, Player* bot, FightAreaRules::Hit* out, std::size_t outMax);
 
 // CF.115: the combat engine's multipliers asked about the context's "avoid aoe" action, by the engine's own test (a

@@ -16,6 +16,7 @@
 #include "BlockedWayTypes.h"
 #include "BotMotionRules.h"
 #include "EnemyHarmRules.h"
+#include "EnemyHarmStepRules.h"
 #include "FightPlaceRules.h"
 #include "FlightWayRules.h"
 #include "GiveUpRules.h"
@@ -297,6 +298,12 @@ struct Store
     // and refreshed at every step
     std::uint32_t harmSearchMs = 0;
     EnemyHarmRules::Harms harms;
+    EnemyHarmRules::StepMemory harmMemory;
+    // The areas in the fight step's facts: those on the ground (`areas`) and the harms the bot keeps out of; none while
+    // a multiplier vetoes "avoid aoe". Which kind of harm the bot stands in and stays in (Ground: none)
+    std::size_t factCount = 0;
+    std::array<FightPlaceRules::Area, FightPlaceRules::AREAS_MAX> facts{};
+    FightPlaceRules::AreaSource harmStays = FightPlaceRules::AreaSource::Ground;
     // Movement in a fight because of a creature that is not in it (AU12a, FightShiftRules.h): made at the first fight's
     // begin, so it stands while one is armed; its counters: leads begun, steps with an entry
     std::unique_ptr<ShiftStore> shift;

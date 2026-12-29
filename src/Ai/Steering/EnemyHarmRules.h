@@ -68,6 +68,7 @@ constexpr std::uint32_t SEARCH_MS = 1000;     // at most one search in this long
 constexpr float NEAR_YARDS = 15.0f;           // from the harm's edge: the walk of two searches
 constexpr float RADIUS_MAX_YARDS = 30.0f;     // beyond it no place outside leaves a target in range
 constexpr std::size_t HARMS_MAX = 8;          // the harms one search keeps
+constexpr float FOLLOW_SPEED_SHARE = 0.9f;    // of the bot's speed: an enemy this fast stays with it
 constexpr std::uint32_t TICKS_MAX_MS = 6000;  // of a lasting harm a strike leaves, what counts as the strike's own
 
 struct SpellFacts;
@@ -256,6 +257,9 @@ struct Harm
     float damage = 0.0f;           // one strike's, to this bot
     float damagePerSecond = 0.0f;  // a pulse's; 0 for a death
     float lifeSeconds = 0.0f;      // a death's: how long the enemy still lives by the side's forecast, at every step
+    float health = 0.0f;           // ... its health
+    bool fought = false;           // ... and whether that forecast counts somebody besides the bot
+    bool follows = false;          // the enemy is after the bot and keeps up with it, at every step
 };
 
 // The search's own clock, whether or not the bot is harmed: a death strikes once and a first pulse can kill

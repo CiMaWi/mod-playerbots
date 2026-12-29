@@ -38,7 +38,8 @@ void OnUnitDeath(Unit* unit, Unit* killer);
 // controls is left out, as is a spell on AoeAvoidSpellWhitelist. On the bot's map thread
 void Find(PlayerbotAI* botAI, Player* bot, EnemyHarmRules::Harms& harms);
 
-// Between two searches, at every step: where each enemy stands and how long it still lives; a dead or gone one leaves
+// Between two searches, at every step: where each enemy stands, whether it follows the bot, how long it still lives and
+// who else fights it; a dead or gone one leaves
 void Refresh(PlayerbotAI* botAI, EnemyHarmRules::Harms& harms);
 }  // namespace EnemyHarms
 
