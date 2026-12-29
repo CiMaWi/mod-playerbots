@@ -138,6 +138,11 @@ BotMotionRules::Look LookAt(Store const& store, Player const& bot)
     look.splineRuns = !mover->movespline->Finalized();
     // The core's name says the opposite: this is the time that is left
     look.leftMs = look.splineRuns ? static_cast<std::uint32_t>(std::max(mover->movespline->timeElapsed(), 0)) : 0;
+    if (look.splineRuns)
+    {
+        G3D::Vector3 const end = mover->movespline->FinalDestination();
+        look.splineEnd = {end.x, end.y, end.z};
+    }
     look.walks = Walks(*mover);
     return look;
 }
@@ -549,6 +554,8 @@ std::uint32_t NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::
     launch.wayEnd = WayEnd(mover, order);
 
     Store& store = Made(botAI, mover);
+    if (mover.IsPlayer())
+        BotMotionRules::TakeWay(launch, store.way);
     // One order serves a follower until its place changes; "again" is one that did not (scenario follow-walk)
     if (order.word == BotMotionRules::Word::Follow && EventLog::Wanted(EventLog::EventType::Motion))
         EventLog::Emit(botAI->GetBot(), EventLog::EventType::Motion,
@@ -560,6 +567,19 @@ std::uint32_t NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::
     BotMotionRules::Note(store.record, order, running ? std::string_view(running->getName()) : wrapper,
                          BotMotionRules::Answer::Made, BotMotionRules::Look{}, launch);
     return store.record.launch;
+}
+
+void NoteWay(PlayerbotAI& botAI, Player const& bot, Movement::PointsArray const& way)
+{
+    float yards = 0.0f;
+    for (std::size_t i = 0; i + 1 < way.size(); ++i)
+        yards += (way[i + 1] - way[i]).length();
+
+    float const speed = bot.GetSpeed(MovementInfo::GetSpeedType(bot.GetUnitMovementFlags()));
+    G3D::Vector3 const& end = way.back();
+    StoreOf(botAI).way = {bot.GetMotionMaster()->GetOrderNumber(MOTION_SLOT_ACTIVE),
+                          {end.x, end.y, end.z},
+                          std::max<std::uint32_t>(Breath::WayMs(yards, speed), 1)};
 }
 
 void NoteGlide(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Order const& order)
@@ -637,9 +657,21 @@ void SeeUnrecorded(Store const* store, Player& bot, std::uint32_t& seen)
     EventLog::Emit(&bot, EventLog::EventType::Motion, "unrecorded", type, number);
 }
 
-void Update(Store& store, Player const& bot)
+void Update(Store& store, Player& bot)
 {
-    if (store.record.end == BotMotionRules::End::Runs)
-        BotMotionRules::Settle(store.record, LookAt(store, bot));
+    if (store.record.end != BotMotionRules::End::Runs)
+        return;
+
+    BotMotionRules::Look const look = LookAt(store, bot);
+    BotMotionRules::Settle(store.record, look);
+    if (!BotMotionRules::StopDue(store.record, look))
+        return;
+
+    // The order's slot goes too: after a landing the core's walk would begin its next piece from a stopped spline
+    bot.GetMotionMaster()->MovementExpiredOnSlot(MOTION_SLOT_ACTIVE, false);
+    // What moves the bot above that slot now, a next arc or the engine, goes on
+    if (!look.controlled)
+        bot.StopMoving();
+    BotMotionRules::Settle(store.record, LookAt(store, bot));
 }
 }  // namespace BotMotion

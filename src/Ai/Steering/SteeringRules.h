@@ -1911,12 +1911,12 @@ bool Holds(PreparedAt<P> const& p, OptionSet set, std::size_t count, std::size_t
 inline bool GoesToAndFro(Memory const& memory, Point3 const& place, std::size_t pick)
 {
     Swing const& swing = memory.swing;
-    bool const near = Length(Sub(place, swing.at)) <= HOLD_YARDS;
+    bool const closeBy = Length(Sub(place, swing.at)) <= HOLD_YARDS;
     if (memory.lastDirection == NO_DIRECTION)
-        return swing.again && near;
+        return swing.again && closeBy;
     if (STEERING_WATER_WRONG(SwingRestsAtOnce) && swing.from == pick && swing.to == memory.lastDirection)
         return true;
-    return swing.again || (swing.from == memory.lastDirection && swing.to == pick && near);
+    return swing.again || (swing.from == memory.lastDirection && swing.to == pick && closeBy);
 }
 
 // The turns after a step: `rests`, it stood because it goes to and fro; `pick`, NO_DIRECTION when it did not walk

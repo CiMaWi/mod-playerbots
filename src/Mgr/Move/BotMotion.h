@@ -15,6 +15,7 @@
 #include "BotMotionRules.h"
 #include "BreathRules.h"
 #include "DiveRules.h"
+#include "MoveSplineInitArgs.h"
 #include "NearMoveRules.h"
 
 class LastMovement;
@@ -50,6 +51,8 @@ struct Breathing
 struct Store
 {
     BotMotionRules::MoveRecord record;
+    // The whole way of the last order that was given one (NoteWay)
+    BotMotionRules::Way way;
     // The guid of the unit that got the order: the bot, or the vehicle that it steers. Each unit counts its own orders
     std::uint64_t mover = 0;
     // The last question for a near move
@@ -89,10 +92,15 @@ std::optional<AboveHold> HoldAbove(PlayerbotAI& botAI, Player& bot, Unit const& 
 std::uint32_t NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::Order const& order,
                          std::string_view wrapper);
 
+// Keeps the way that an order on foot was just given, for the record that NoteLaunch makes of the order. A walk without
+// one, whose way the core searched itself, is known by its first spline alone: that ends at the first take-off
+void NoteWay(PlayerbotAI& botAI, Player const& bot, Movement::PointsArray const& way);
+
 // Records a bare spline of the steering layer (or of a scenario's order) right after its launch
 void NoteGlide(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Order const& order);
 
-// Records a stop of the bot; called before the stop, so the end it causes finds its owner
+// Records a stop of the bot; called before the stop, so the end it causes finds its owner. A stop while the bot jumps
+// on its order's way is kept, and Update does it after the landing
 void NoteStop(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Owner owner, std::uint8_t source);
 
 // What a stop takes from the motion master before it halts the spline
@@ -182,8 +190,9 @@ bool Walks(Unit const& unit);
 // orders_without_record). `seen` is the last number looked at. A bare spline and a vehicle's orders are not seen
 void SeeUnrecorded(Store const* store, Player& bot, std::uint32_t& seen);
 
-// Writes how the last order stands into the record, at each update of the bot
-void Update(Store& store, Player const& bot);
+// Writes how the last order stands into the record, at each update of the bot, and does a stop that was kept in the air
+// (BotMotionRules::StopDue)
+void Update(Store& store, Player& bot);
 }  // namespace BotMotion
 
 #endif
