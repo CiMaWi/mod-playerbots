@@ -15,6 +15,7 @@
 #include "ItemWorthRules.h"
 #include "NewRpgInternal.h"
 #include "NewRpgTriggers.h"
+#include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"

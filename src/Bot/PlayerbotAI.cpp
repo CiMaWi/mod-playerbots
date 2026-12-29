@@ -122,6 +122,7 @@
 #include "PetCast.h"
 #include "PetRules.h"
 #include "PetsAction.h"
+#include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerTargetPick.h"

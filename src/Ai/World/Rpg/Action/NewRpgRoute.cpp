@@ -71,6 +71,7 @@
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
+#include "PlannerBotState.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"

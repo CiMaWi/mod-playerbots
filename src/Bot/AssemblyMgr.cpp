@@ -36,6 +36,7 @@
 #include "MapMgr.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
+#include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"

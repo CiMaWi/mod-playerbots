@@ -29,6 +29,7 @@
 #include "ObjectDefines.h"
 #include "ObjectMgr.h"
 #include "PlaceFeed.h"
+#include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"

@@ -19,7 +19,6 @@
 #include <vector>
 
 #include "Define.h"
-#include "PlannerBotState.h"
 #include "PlannerPoolTypes.h"
 #include "QuestOrderTypes.h"
 #include "QuestStatEvents.h"
@@ -59,6 +58,7 @@ struct SafeAreas;
 // The server side of the planner pool (travel plan WT12a): the instance, the snapshot and the per-bot hook
 namespace Planner
 {
+enum class Asker : uint8;  // PlannerBotState.h
 namespace Goals
 {
 enum class ErrandPurpose : std::uint8_t;  // GoalTypes.h
