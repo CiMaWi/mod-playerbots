@@ -12,6 +12,7 @@
 
 #include "AiObjectContext.h"
 #include "Bag.h"
+#include "BankMailState.h"
 #include "CellImpl.h"
 #include "Creature.h"
 #include "Event.h"
@@ -19,6 +20,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
+#include "InventorySlots.h"
 #include "ItemUseIndex.h"
 #include "ItemUseKinds.h"
 #include "NewRpgErrandInternal.h"
@@ -110,6 +112,15 @@ bool BuyAt(Player* bot, Creature* vendor, Planner::UpkeepIndex const& index)
     input.money = bot->GetMoney();
     input.food = held.first;
     input.water = held.second;
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    if (botAI)
+        input.refusedStock = BankMail::RefusedKinds(botAI->bankMail.unspent.shop, WorldTravel::FreeGeneralSlots(bot),
+                                                    [bot](uint32 item, uint32 units)
+                                                    {
+                                                        ItemPosCountVec room;
+                                                        return bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, room, item,
+                                                                                    units) == EQUIP_ERR_OK;
+                                                    });
     std::vector<Planner::VendorOffer> const food = OffersAt(index, Planner::UpkeepStock::Food, vendor->GetEntry());
     std::vector<Planner::VendorOffer> const water = OffersAt(index, Planner::UpkeepStock::Water, vendor->GetEntry());
 
@@ -148,9 +159,21 @@ bool BuyAt(Player* bot, Creature* vendor, Planner::UpkeepIndex const& index)
         if (!got)
         {
             // Sold out, or the core refused (the bags full, a vendor condition)
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", lots ? "refused" : "sold_out",
-                               static_cast<float>(line.copper), {{word, static_cast<float>(line.units)}},
-                               line.offer->item);
+            if (!lots)
+            {
+                WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "sold_out",
+                                   static_cast<float>(line.copper), {{word, static_cast<float>(line.units)}},
+                                   line.offer->item);
+                continue;
+            }
+            // With the bags full the kind is not asked again until a lot fits (the errand's shop record)
+            uint32 const free = WorldTravel::FreeGeneralSlots(bot);
+            if (botAI)
+                BankMail::ShopRefused(botAI->bankMail.unspent.shop,
+                                      {Planner::StockBit(line.kind), line.offer->item, line.lotSize}, free);
+            WorldLog::Decision(
+                bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "refused", static_cast<float>(line.copper),
+                {{word, static_cast<float>(line.units)}, {"free_slots", static_cast<float>(free)}}, line.offer->item);
             continue;
         }
         uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
