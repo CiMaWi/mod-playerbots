@@ -1403,6 +1403,69 @@ void CutShort()
     Check(7, Found(walker.Ask()), "a search cut short does not go on at the next question");
 }
 
+// The short answers the next question from the bot's place begins with: asked here, or kept from another place and met
+// again here
+std::size_t ShortHere(Floor const& floor)
+{
+    std::size_t count = 0;
+    std::size_t const first = std::max(floor.askedHere, floor.askedCount - std::min(floor.askedCount, ASKED_MAX));
+    for (std::size_t i = first; i < floor.askedCount; ++i)
+    {
+        Asked const& one = floor.asked[i % ASKED_MAX];
+        bool again = one.reached + REACH_SLACK_YARDS >= Yards(one.from, one.to);
+        for (std::size_t k = first; k < i && !again; ++k)
+            again = floor.asked[k % ASKED_MAX].from == one.from && floor.asked[k % ASKED_MAX].to == one.to;
+        count += !again;
+    }
+    return count;
+}
+
+// W7: walks on by steps of 1.5 yd. A question cut short learns ground: it asks some, or the next one begins with more
+// short answers. Returns how many asked none
+int WalkAndLearn(World const& w)
+{
+    int unasked = 0;
+    Walker walker(w);
+    for (int place = 0; place < 12; ++place)
+    {
+        Answer answer = walker.Ask();
+        for (int look = 0; look < 6 && answer.result == Result::Bounds; ++look)
+        {
+            std::size_t const before = ShortHere(*walker.floor);
+            answer = walker.Ask();
+            bool const asksNone = answer.result == Result::Bounds && !answer.questions;
+            unasked += asksNone;
+            Check(7, !asksNone || ShortHere(*walker.floor) > before, "a question cut short learns nothing",
+                  static_cast<float>(place), static_cast<float>(look));
+        }
+        if (!Found(answer))
+            break;
+        walker.Go(answer.way, 1.5f);
+    }
+    return unasked;
+}
+
+// W7: every wall a question meets is known from other places: it asks no ground and is cut short, and the next one,
+// which begins with those walls, finds the way
+void KnownFromElsewhere()
+{
+    World w = Drawn({-163.832f, 141.452f, 0.0f}, {-214.693f, 144.888f, 0.0f},
+                    {ShutAt(-183.663f, 111.308f, 16.011f), ShutAt(-203.386f, 165.040f, 12.272f),
+                     ShutAt(-191.017f, 138.609f, 6.614f)});
+    w.route = {w.route[0], {-181.276f, 147.949f, 0.0f}, {-199.696f, 139.995f, 0.0f}, w.goal};
+    w.walls = {{{-178.355f, 133.737f, 0.0f}, {-180.250f, 124.018f, 0.0f}},
+               {{-165.587f, 141.894f, 0.0f}, {-189.859f, 139.800f, 0.0f}},
+               {{-196.342f, 140.473f, 0.0f}, {-217.752f, 126.665f, 0.0f}},
+               {{-168.369f, 145.426f, 0.0f}, {-174.111f, 173.204f, 0.0f}},
+               {{-161.501f, 156.023f, 0.0f}, {-152.039f, 158.736f, 0.0f}},
+               {{-160.528f, 164.063f, 0.0f}, {-153.865f, 189.246f, 0.0f}},
+               {{-198.519f, 118.230f, 0.0f}, {-200.677f, 131.716f, 0.0f}},
+               {{-186.800f, 148.664f, 0.0f}, {-192.249f, 151.404f, 0.0f}},
+               {{-196.473f, 146.024f, 0.0f}, {-215.208f, 155.513f, 0.0f}},
+               {{-192.016f, 134.398f, 0.0f}, {-175.681f, 139.209f, 0.0f}}};
+    Check(7, WalkAndLearn(w) > 0, "no question is cut short by the walls of other places alone");
+}
+
 // W7: a bot that stands learns ground at every question cut short, also where the ground asked on its way here is short
 void LearnsWhereItStands()
 {
@@ -1411,23 +1474,7 @@ void LearnsWhereItStands()
     kind.walls = 30;
     int const was = world;
     for (world = 0; world < 600; ++world)
-    {
-        World const w = Make(dice, kind);
-        Walker walker(w);
-        for (int place = 0; place < 12; ++place)
-        {
-            Answer answer = walker.Ask();
-            for (int look = 0; look < 6 && answer.result == Result::Bounds; ++look)
-            {
-                answer = walker.Ask();
-                Check(7, answer.result != Result::Bounds || answer.questions, "a question cut short learns nothing",
-                      static_cast<float>(place), static_cast<float>(look));
-            }
-            if (!Found(answer))
-                break;
-            walker.Go(answer.way, 1.5f);
-        }
-    }
+        WalkAndLearn(Make(dice, kind));
     world = was;
 
     // It stands beside the floor: no line from its place has any, and the route is open but for the margin
@@ -1440,6 +1487,52 @@ void LearnsWhereItStands()
     for (int look = 0; look < 6 && answer.result == Result::Bounds; ++look)
         answer = walker.Ask();
     Check(7, answer.result == Result::None, "a bot beside the floor is never told that no way is left");
+}
+
+// W11: a bot half a yard from a wall, whose places where the ground ended lie on all sides of it: it still walks off
+void BesideAWall()
+{
+    constexpr int LOOKS_MOST = 4;
+    World w = Drawn({82.405f, 62.405f, 0.0f}, {30.6f, 38.2f, 0.0f}, {ShutAt(41.2f, 78.5f, 28.5f)});
+    w.route = {w.route[0], {67.2f, 76.8f, 0.0f}, w.goal};
+    w.walls = {{{57.917f, 62.631f, 0.0f}, {71.111f, 50.130f, 0.0f}},
+               {{71.111f, 50.130f, 0.0f}, {100.654f, 81.311f, 0.0f}}};
+    Walker walker(w);
+    int looks = 1;
+    while (!Found(walker.Ask()) && looks < 20)
+        ++looks;
+    Check(11, looks <= LOOKS_MOST, "a bot beside a wall stands", static_cast<float>(looks));
+}
+
+// W6: the only way leads out of one fight's circle into another's, and between two cells both circles lie: that step is
+// none, and the search goes round it instead of a way the drawing refuses
+void NextFightBetweenCells()
+{
+    World w = Drawn(Spot{}, {60.0f, 0.0f, 0.0f},
+                    {ShutAt(30.0f, 36.0f, 22.0f), ShutAt(30.0f, -38.0f, 22.0f), ShutAt(30.0f, 70.0f, 24.0f),
+                     ShutAt(30.0f, -70.0f, 24.0f), ShutAt(32.7f, -16.8f, 8.2f), ShutAt(28.1f, 11.7f, 22.9f)});
+    for (std::size_t c = 4; c < w.circles.size(); ++c)
+    {
+        w.circles[c].entry = Entry::Fight;
+        w.circles[c].fightSeconds = 1.0f;
+    }
+    Walker walker(w);
+    Answer const answer = walker.Ask();
+    CheckAnswer(walker, answer, false);
+    Check(6, Found(answer), "a step between two fights hides the way");
+}
+
+// W2: the route's next point lies at the bot's place. The walk skips it, so the ground from the bot to the point after
+// it counts, and there is a wall
+void CornerAtTheBot()
+{
+    World w = Drawn(Spot{}, {20.0f, 0.4f, 0.0f}, {});
+    w.route = {w.route[0], {0.0f, 0.4f, 0.0f}, w.goal};
+    w.walls = {{{10.0f, -5.0f, 0.0f}, {10.0f, 0.3f, 0.0f}}};
+    Walker walker(w);
+    Answer const answer = walker.Ask();
+    Check(2, Found(answer), "a corner at the bot's place leaves no way");
+    CheckAnswer(walker, answer, false);
 }
 
 // W7: what fell short is not asked again when the bot's floor is read anew: a pocket between two walls beside a wide
@@ -1576,6 +1669,10 @@ void All(int worlds)
     TwoPockets();
     SwayingCreature();
     CutShort();
+    KnownFromElsewhere();
+    BesideAWall();
+    NextFightBetweenCells();
+    CornerAtTheBot();
     LearnsWhereItStands();
     KeptOverANewFloor();
     GroupBeside();
@@ -1970,7 +2067,7 @@ struct MutantRow
     void (*drawn)() = nullptr;  // the world made by hand that catches it by itself; else the made-up ones do
 };
 
-constexpr std::array<MutantRow, 28> MUTANTS{{
+constexpr std::array<MutantRow, 31> MUTANTS{{
     {Mutant::CirclesStandStill, "takes a creature on a path where it stands now", 1},
     {Mutant::NoGround, "asks no ground", 2},
     {Mutant::ClearRouteSearched, "searches a way where the route is clear", 3},
@@ -1993,10 +2090,13 @@ constexpr std::array<MutantRow, 28> MUTANTS{{
     {Mutant::EndOutsideFights, "ends no way in the circle of a creature to fight", 9, EndInFights},
     {Mutant::EndInTwoFights, "ends a way in two creatures' circles", 9, EndInFights},
     {Mutant::BandAtTheCells, "holds a step to be open when its two cells are", 6, BandsOnHills},
+    {Mutant::NextFightAtTheCells, "steps from one fight's cell to another's through both", 6, NextFightBetweenCells},
+    {Mutant::NoStepOffTheWall, "takes a step away from a wall for one through it", 11, BesideAWall},
     {Mutant::BesideInTheCellsAlone, "draws a straight piece within a yard of a second fight", 9, BesideTwoFights},
     {Mutant::RouteLeftOut, "never walks the route's own points", 6, NarrowPassage},
     {Mutant::PointStepsForgotten, "forgets that a step from a point of the route fell short", 6, NarrowPassage},
     {Mutant::TurnsAtTheBot, "turns at a point the walk counts as passed", 2, TurnBesideTheBot},
+    {Mutant::TurnsAtTheBot, "walks to a corner of the route the walk counts as passed", 2, CornerAtTheBot},
     {Mutant::NoRim, "prices every yard alike, near a circle or not", 10, GroupBeside},
     {Mutant::GuessThroughThePlayer, "guesses the rest straight through a player's circle", 11, PlayersThatMove},
     {Mutant::AnswersLeftWithTheFloor, "forgets what the ground answered with the bot's floor", 7, KeptOverANewFloor},
