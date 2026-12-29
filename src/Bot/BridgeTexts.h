@@ -1421,6 +1421,7 @@ inline constexpr char const* ROW_GOAL = "goal";
 inline constexpr char const* ROW_SOURCE = "source";
 inline constexpr char const* ROW_REASON = "reason";
 inline constexpr char const* ROW_STOP = "stop";
+inline constexpr char const* ROW_STOP_ELSEWHERE = "stop_elsewhere";
 inline constexpr char const* ROW_OPTION = "option";
 inline constexpr char const* ROW_CURRENT = "current";
 inline constexpr char const* ROW_TOTAL = "total";
