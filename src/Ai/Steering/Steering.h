@@ -50,7 +50,8 @@ struct LandingCircle;
 // Death, a teleport and a change of map empty the list. A bot that never steers has no store. The watch (AS16, §19.6),
 // the layer's third state: a raw order that moves the bot outside a fight arms it (and makes the store); while armed
 // and no source has entries, it reads the near picture every WATCH_MS and keeps which creatures have the bot's
-// attention. It issues no order and refuses none. The store itself is in SteeringStore.h.
+// attention. It issues no order and refuses none. AZ20b: a bot that only stands is watched too, every STAND_WATCH_MS
+// (WatchStand). The store itself is in SteeringStore.h.
 namespace Steering
 {
 struct FlightWay;
@@ -281,9 +282,15 @@ bool Carried(Player* bot);
 // still recovers, and withdraws it otherwise. Call it before a source's Clear that would empty the list (EndFlight)
 void Recover(PlayerbotAI* botAI);
 // WP67a: a bot that rests to full asks this at each step of its rest, for an ordinary rest has no watch: when a player
-// it keeps away from is near, the source Recover leads it off as it leads a recovery, and the rest goes on there. No
-// creature moves it. A bot held up too long rests where it is (SteeringRules::HoldsUp)
+// it keeps away from is near, the source Recover leads it off as it leads a recovery, and the rest goes on there. A
+// creature is the stand's watch's (WatchStand). A bot held up too long rests where it is (SteeringRules::HoldsUp)
 void GuardRest(PlayerbotAI* botAI);
+// AZ20b: arms the watch of a bot that only stands or rests, outside a fight: when a creature it would leave as `strong`
+// comes within reach (SteeringRules::StrongNear) the source Recover leads it off until that is out of reach. A walk of
+// its own ends that at once (EndsStandStay). Not for a bot with a person, in an instance, a match or its own capital,
+// at a transport, at a named place, in the air, or one creatures ignore. Every check of the AI asks; O(1), and while
+// the bot stands one near picture a second
+void WatchStand(PlayerbotAI* botAI);
 // WP67b: whether the bot goes past the players it keeps away from. `waits`: it has nothing to do but what they cover,
 // so this counts against its patience as a walk they hold up does (one count over all of them, SteeringRules::HoldsUp).
 // Ask it only while such a player is near

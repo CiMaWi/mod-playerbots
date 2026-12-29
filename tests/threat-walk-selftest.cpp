@@ -14,6 +14,7 @@
 // With a walk's name as argument it prints that walk alone, step by step; with `table` a line for every walk; with
 // `seeds 1601 3200` the random walks of these seeds alone
 
+#define STEERING_RULES_MUTANTS
 #define WAY_ROUND_RULES_MUTANTS
 #define WALK_CHOICE_RULES_MUTANTS
 
@@ -1244,6 +1245,48 @@ void Waits()
     Check(!near(Player(1, {34.0f, 0.0f}, wide), false, true), "rest: ... and at rest before the edge it is led to");
 }
 
+// AZ20b: a bot that stands or rests does not stay where a creature it would leave as `strong` comes within reach
+void Strong()
+{
+    Watcher const bot{0.0f, 0.0f, Point{}, 0.0f};
+    int asked = 0;
+    auto const cause = [&](Unit const& unit, bool strong, bool led = false)
+    {
+        return StrongNear(bot, &unit, 1, led,
+                          [&](Unit const&)
+                          {
+                              ++asked;
+                              return strong;
+                          });
+    };
+    // 2447 at 13 levels above, at a walk
+    Unit patrol = Creature(2447, {40.0f, 0.0f}, 33.0f);
+    patrol.moving = true;
+    patrol.moveAngle = 3.14159f;
+    patrol.allowedSpeed = 2.5f;
+    Check(cause(patrol, true) == 2447, "stand: one it would leave comes within reach");
+    Check(!cause(patrol, false), "stand: one it would take moves it not");
+    patrol.moveAngle = 0.0f;
+    asked = 0;
+    Check(!cause(patrol, true) && !asked, "stand: one that goes away moves it not, nor is it judged");
+    patrol.x = 60.0f;
+    patrol.moveAngle = 3.14159f;
+    Check(!cause(patrol, true) && !asked, "stand: nor one far off");
+    patrol.x = 30.0f;
+    patrol.moving = false;
+    Check(!cause(patrol, true), "stand: nor one that stood there before");
+    Check(cause(patrol, true, true) == 2447, "stand: but led off, one that stopped still counts");
+    patrol.moving = true;
+    patrol.state = UnitState::FightsOther;
+    Check(!cause(patrol, true), "stand: nor one that fights another");
+    patrol.state = UnitState::Free;
+    patrol.heightToBot = 40.0f;
+    Check(!cause(patrol, true), "stand: nor one 40 yd above");
+    Unit enemy = Player(1, {20.0f, 0.0f}, 25.0f);
+    enemy.moving = true;
+    Check(!cause(enemy, true), "stand: a player is not this rule's");
+}
+
 // The layer beside a player: its keep-out leads a bot out, and a bot that fights has none (the glue gives no reach)
 void Layer()
 {
@@ -1295,12 +1338,26 @@ constexpr std::array<MutantRow, 2> MUTANTS{{
     {"goes past a player with a circle of 2 yd", "canyon noflag foot", false, WayRoundRules::Mutant::None, 2.0f},
 }};
 
+constexpr std::array<std::pair<SteeringRules::Mutant, char const*>, 2> STAND_MUTANTS{{
+    {SteeringRules::Mutant::StandLeavesAny, "leaves the stand for any creature"},
+    {SteeringRules::Mutant::StandLeavesStill, "leaves the stand for a creature that stood there"},
+}};
+
 void Mutants()
 {
     int const passedBefore = passed;
     int const failedBefore = failed;
     int caught = 0;
     quiet = true;
+    for (auto const& [wrong, rule] : STAND_MUTANTS)
+    {
+        failed = 0;
+        SteeringRules::mutant = wrong;
+        Strong();
+        SteeringRules::mutant = SteeringRules::Mutant::None;
+        std::printf("mutant \"%s\": %s (%d)\n", rule, failed ? "caught" : "NOT caught", failed);
+        caught += failed ? 1 : 0;
+    }
     for (MutantRow const& row : MUTANTS)
     {
         failed = 0;
@@ -1316,7 +1373,7 @@ void Mutants()
     quiet = false;
     only = nullptr;
     passed = passedBefore + caught;
-    failed = failedBefore + static_cast<int>(MUTANTS.size()) - caught;
+    failed = failedBefore + static_cast<int>(MUTANTS.size() + STAND_MUTANTS.size()) - caught;
 }
 }  // namespace
 
@@ -1337,6 +1394,7 @@ int main(int argc, char** argv)
     Ways();
     Known();
     Waits();
+    Strong();
     Layer();
     for (bool flag : {false, true})
         for (float speed : {7.0f, 14.0f})

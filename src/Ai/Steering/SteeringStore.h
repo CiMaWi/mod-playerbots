@@ -131,6 +131,9 @@ struct Store
     std::uint32_t watchSteps = 0;
     std::uint32_t watchMs = 0;
     std::uint32_t watchWakes = 0;
+    // AZ20b: the watch's last step found the bot only standing; when it last looked for one that stands (0: never)
+    bool standLooks = false;
+    std::uint32_t standLookMs = 0;
     // The walk source (AS18b, AV4a): when it took the bot, the creatures that shut the route at its last give-up
     // (TakeBlocked), and the counters: questions, ways round
     SteeringRules::WayHeights keptHeights;  // the kept spline's points with their heights, for the scene
@@ -187,6 +190,8 @@ struct Store
     float recoverX = 0.0f;
     float recoverY = 0.0f;
     std::uint32_t recoverSets = 0;
+    // AZ20b: the creature the stay leads a bot off that only stood; 0: the stay is a recovery's or a rest's
+    std::uint64_t standCause = 0;
     // The fight source (CF13c, PHASES-D-E.md FP1 to FP5; FightPlaceRules.h): armed from the fight's start to its end,
     // its entries computed anew at every step. The rule's memory; the bot's role, read at the start; the rows switched
     // on (FP2: a bit per FightRow; Danger from the start, the others until the selected target changes from

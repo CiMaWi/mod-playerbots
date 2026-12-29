@@ -217,8 +217,8 @@ inline Point WaitSpot(Point from, Point bot, Unit const* units, std::size_t unit
 }
 
 // Whether somebody is near a bot that rests where it is (RecoveryNear): a player it keeps away from, and with
-// `creatures` (a recovery) one of those; an ordinary rest is not moved by a creature. `led`: the layer leads the bot
-// off already, its threats' reach wider by THREAT_REST_YARDS
+// `creatures` (a recovery) one of those; an ordinary rest is moved by no creature but StrongNear's. `led`: the layer
+// leads the bot off already, its threats' reach wider by THREAT_REST_YARDS
 inline bool AnyRestNear(Watcher const& bot, Unit const* units, std::size_t unitCount, bool creatures, bool led)
 {
     for (std::size_t u = 0; u < unitCount && u < UNITS_MAX; ++u)
@@ -231,6 +231,28 @@ inline bool AnyRestNear(Watcher const& bot, Unit const* units, std::size_t unitC
             return true;
     }
     return false;
+}
+
+// AZ20b: a bot outside a fight does not stay where a creature it would leave as `strong` comes within reach. The id of
+// one that does (RecoveryNear), 0: none. `strong`: the target judgement, asked only of a creature that near. It must
+// move: beside one that stood there already the bot went by its own choice, and led off it would only come back.
+// `led`: the bot is being led off, and then one that stopped counts too
+template <typename Strong>
+inline std::uint64_t StrongNear(Watcher const& bot, Unit const* units, std::size_t unitCount, bool led, Strong&& strong)
+{
+    for (std::size_t u = 0; u < unitCount && u < UNITS_MAX; ++u)
+    {
+        Unit const& unit = units[u];
+        bool comes = unit.moving || led;
+#ifdef STEERING_RULES_MUTANTS
+        comes = comes || mutant == Mutant::StandLeavesStill;
+        if (mutant == Mutant::StandLeavesAny && !unit.player && comes && RecoveryNear(bot, unit))
+            return unit.id;
+#endif
+        if (!unit.player && comes && RecoveryNear(bot, unit) && strong(unit))
+            return unit.id;
+    }
+    return 0;
 }
 }  // namespace SteeringRules
 

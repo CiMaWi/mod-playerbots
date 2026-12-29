@@ -691,6 +691,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (SleepsOutGap(frame.nowMs))
         return;
 
+    // Awareness-7 AZ20b: a bot that only stands is watched for what comes at it
+    Steering::WatchStand(this);
+
     Step(elapsed, minimal, frame);
 }
 

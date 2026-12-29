@@ -3047,7 +3047,25 @@ void CaseWatchQuiet()
             Check(20, Steering::IsWalk(raw), "a walk that does not count as one");
         Check(20, !Steering::IsWalk(Raw::Turn), "a turn counts as a walk");
     }
-    for (int bits = 0; bits < 256; ++bits)
+    // AZ20b: the stay of a bot that only stood ends with a walk of its own; no other stay does, no stop or turn ends
+    // it, and none while another source holds the bot too
+    using Steering::Raw;
+    for (bool const stood : {false, true})
+        for (bool const beside : {false, true})
+            for (Raw const raw : {Raw::Move, Raw::Turn, Raw::Own, Raw::Order})
+            {
+                List list;
+                Entry stay;
+                Replace(list, Steering::SourceValue(Steering::Source::Recover), &stay, 1, 0, 1000);
+                if (beside)
+                    Replace(list, Steering::SourceValue(Steering::Source::Flight), &stay, 1, 0, 1000);
+                Check(20,
+                      Steering::EndsStandStay(list, stood, raw) ==
+                          (stood && !beside && (raw == Raw::Own || raw == Raw::Order)),
+                      "a walk does not end the stay of a bot that stood, or another order or stay is let go");
+            }
+    Check(20, !Steering::EndsStandStay(List{}, true, Raw::Order), "a stay ends that does not hold");
+    for (int bits = 0; bits < 512; ++bits)
     {
         WatchIn in;
         in.moves = (bits & 1) != 0;
@@ -3058,16 +3076,21 @@ void CaseWatchQuiet()
         in.resting = (bits & 32) != 0;
         in.sick = (bits & 64) != 0;
         in.ordered = (bits & 128) != 0;
+        in.guarded = (bits & 256) != 0;
         bool const afoot = (bits & 28) == 0;
         // AS15 (AS.56): a resting bot is watched standing and through the combat flag; a sick one with the flag down
         // AV4d: so is one that only stands with its walk's order (a mount's cast), and its watch does not look
         // AV4e: the order keeps the watch armed through a fight too, where only a recovery's watch looks
-        bool const expected = afoot && (in.resting || in.ordered || (!in.inFight && (in.moves || in.sick)));
+        // AZ20b: and one that only stands, where nobody else has a say: its look is not the walk's
+        bool const expected =
+            afoot && (in.resting || in.ordered || (!in.inFight && (in.moves || in.sick || in.guarded)));
+        bool const stands = bits == 256;
+        Check(20, Stands(in) == stands, "another bot than one that only stands is looked at as one, or that is not");
         Check(20, Watches(in) == expected,
               "the watch arms other than on a move outside a fight or for a recovering bot, alive, afoot");
-        Check(20, Looks(in) == (afoot && (in.resting || (!in.inFight && (in.moves || in.sick)))),
+        Check(20, Looks(in) == (afoot && (in.resting || stands || (!in.inFight && (in.moves || in.sick)))),
               "the watch looks while its bot only stands on its walk, or in a fight");
-        if ((bits & 224) == 0)
+        if ((bits & 480) == 0)
             Check(20, Watches(in) == (bits == 1), "the watch arms other than on a move outside a fight, alive, afoot");
     }
 }
@@ -7055,7 +7078,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 103> MUTANTS{{
+constexpr std::array<MutantRow, 106> MUTANTS{{
     {Mutant::ShoreIgnored, "lets a chaser follow past its shore", 75},
     {Mutant::ShoreStopsSwimmer, "stops one that can follow at the shore", 75},
     {Mutant::ShoreReachKept, "keeps the whole reach of one that cannot come", 75},
@@ -7083,6 +7106,9 @@ constexpr std::array<MutantRow, 103> MUTANTS{{
     {Mutant::WatchLooksAtStop, "looks while the bot stands on its walk", 20},
     {Mutant::WatchEndsInFight, "ends the watch of a standing order in a fight", 20},
     {Mutant::WatchLooksInFight, "looks in a fight", 20},
+    {Mutant::StandUnwatched, "watches no bot that only stands", 20},
+    {Mutant::StandLooksOnOrder, "takes a bot with its walk's order as one that only stands", 20},
+    {Mutant::StandHoldsOrder, "keeps a bot that stood from its walk", 20},
     {Mutant::AttentionNearOnly, "gives attention within 30 yd only", 21},
     {Mutant::AttentionStill, "takes the creatures as standing", 21},
     {Mutant::AttentionAnySide, "gives every unit attention", 22},

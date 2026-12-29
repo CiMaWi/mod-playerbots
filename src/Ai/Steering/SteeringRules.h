@@ -137,6 +137,11 @@ enum class Mutant : std::uint8_t
     WatchLooksAtStop,
     WatchEndsInFight,
     WatchLooksInFight,
+    StandUnwatched,     // AZ20b: a bot that only stands has no watch
+    StandLooksOnOrder,  // ... it is looked at while it stands with its walk's order
+    StandHoldsOrder,    // SteeringSourceRules.h: the stay of a bot that stood refuses its walk
+    StandLeavesAny,     // ThreatWalkRules.h: any creature that comes moves it (threat-walk's selftest)
+    StandLeavesStill,   // ... also one that stood there before (threat-walk's selftest)
     AttentionNearOnly,
     AttentionStill,
     AttentionAnySide,
@@ -3374,12 +3379,15 @@ WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uint8_t b,
 constexpr float ATTENTION_YARDS = 30.0f;              // the quest executor's engage distance
 constexpr float ATTENTION_SECONDS = HORIZON_SECONDS;  // how far ahead a longer reach counts as entered
 constexpr std::uint32_t WATCH_MS = 500;
+// AZ20b: how often a bot that only stands is looked at: a creature at a run is seen twice before it is within reach
+constexpr std::uint32_t STAND_WATCH_MS = 1000;
 
 // What arms the watch at a raw order and keeps it armed at its step. AS15 (AS.56): a recovering bot is watched standing
 // or not; through the combat flag while its recovery runs (a reset's end can come before the core's last reference
 // ends; a fight that begins ends the recovery), while the flag is down when only its sickness keeps it recovering.
 // AV4d: a stop does not end a walk whose order stands: the core starts it again by itself and asks no one (a mount's
-// cast, a stun). AV4e: nor does a fight, after which the order goes on
+// cast, a stun). AV4e: nor does a fight, after which the order goes on. AZ20b: a bot that only stands is watched too,
+// so it does not stay where a creature far too strong for it comes within reach (StrongNear)
 struct WatchIn
 {
     bool moves = false;     // the order moves the bot (a turn only while a spline runs); at a step: a spline runs
@@ -3390,6 +3398,7 @@ struct WatchIn
     bool inFlight = false;  // on a flight path
     bool resting = false;   // its recovery runs (AwarenessRules::Recovery: begun, not ended)
     bool sick = false;      // recovering only by its sickness (AS.57)
+    bool guarded = false;   // AZ20b: the watch may lead it off when it stands: nobody else has a say in where it is
 };
 
 inline bool Watches(WatchIn const& in)
@@ -3401,8 +3410,20 @@ inline bool Watches(WatchIn const& in)
         return in.resting || (!in.inFight && (in.moves || in.sick));
     if (mutant == Mutant::WatchEndsInFight)
         return in.resting || (!in.inFight && (in.moves || in.ordered || in.sick));
+    if (mutant == Mutant::StandUnwatched)
+        return in.resting || in.ordered || (!in.inFight && (in.moves || in.sick));
 #endif
-    return in.resting || in.ordered || (!in.inFight && (in.moves || in.sick));
+    return in.resting || in.ordered || (!in.inFight && (in.moves || in.sick || in.guarded));
+}
+
+// AZ20b: the bot only stands: no walk, no fight, no recovery, and the watch may lead it off
+inline bool Stands(WatchIn const& in)
+{
+    bool ordered = in.ordered;
+#ifdef STEERING_RULES_MUTANTS
+    ordered = ordered && mutant != Mutant::StandLooksOnOrder;
+#endif
+    return Watches(in) && in.guarded && !in.moves && !ordered && !in.inFight && !in.resting && !in.sick;
 }
 
 // Whether the armed watch looks at its step: not while the bot only stands with its walk's order. A look there would
@@ -3415,7 +3436,7 @@ inline bool Looks(WatchIn const& in)
     if (mutant == Mutant::WatchLooksInFight)
         return Watches(in) && (in.moves || in.resting || in.sick);
 #endif
-    return Watches(in) && (in.resting || (!in.inFight && (in.moves || in.sick)));
+    return Watches(in) && (in.resting || (!in.inFight && (in.moves || in.sick || Stands(in))));
 }
 
 // The refusal (§7) by the layer's state: only a source's entries refuse a raw order, the watch never does. Nor do the
