@@ -669,7 +669,10 @@
         {
             "file": "dungeon-run-selftest.cpp",
             "includes": [
-                "src/Bot"
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "dungeon-run: \\d+ passed, 0 failed"
         },

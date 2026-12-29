@@ -1574,7 +1574,7 @@ bool GroupPurposeMgr::NoteRunEnd(Purpose const& purpose, EndReason reason)
     if (!EntersInstance(purpose.kind))
         return true;
     // A run that ends during a stop's preparation is saved leaving, with this end (WD9c)
-    DungeonRunMgr::Instance().NoteRunEnded(purpose.asker, reason);
+    DungeonRunMgr::Instance().NoteRunEnded(purpose.asker);
     // A done run is each bot member's finished dungeon (WD5d): a first visit is no reason to come again
     if (reason == EndReason::Done && purpose.kind == Kind::Dungeon)
         NoteVisits(purpose.group, purpose.target);
@@ -2083,6 +2083,13 @@ bool GroupPurposeMgr::NoteRunStarted(uint32 asker)
     // The run is tracked for a stop (WD9c): its map and instance from a member inside
     DungeonRunMgr::Instance().NoteRunStarted(asker, purpose->group);
     return true;
+}
+
+void GroupPurposeMgr::NoteRunPlace(uint32 asker, PartyRecord::RunPlace const& place)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::NoteRunPlace");
+    if (_book.ByAsker(asker))
+        _parties[asker].run = place;
 }
 
 void GroupPurposeMgr::NoteRunResumed(uint32 asker, uint32 elapsedSeconds)

@@ -69,13 +69,14 @@ public:
     // Any thread, O(1): false while a preparation or its save is on (no run starts then)
     bool MayStartRuns() const { return _mayStart.load(std::memory_order_relaxed); }
 
-    // World thread (GroupPurposeMgr::NoteRunStarted): the driver started the run of the asker's purpose; its map and
-    // instance from a member inside. Not tracked while preparing or saved, or without a member inside
+    // World thread (GroupPurposeMgr::NoteRunStarted): the driver started the run of the asker's purpose; its place,
+    // from a member inside, goes into the party's record. Not tracked while preparing or saved, or without a member
+    // inside
     void NoteRunStarted(uint32 asker, uint32 group);
     // World thread (GroupPurposeMgr::ApplyDungeon): whether a person is in the party (DungeonRunRules::Book::SetPerson)
     void NotePerson(uint32 asker, bool withPerson);
-    // World thread (GroupPurposeMgr's run end): the run ended and its purpose holds `end` until the members are out
-    void NoteRunEnded(uint32 asker, GroupPurposeRules::EndReason end);
+    // World thread (GroupPurposeMgr's run end): the run ended and the party's record holds its end until all are out
+    void NoteRunEnded(uint32 asker);
     // World thread (GroupPurposeMgr::EndRaid, PvE development WPE40): the purpose's own end stops its run, whose
     // members walk out; the end is held as after NoteRunEnded
     void StopRun(uint32 asker, GroupPurposeRules::EndReason end);
@@ -105,7 +106,8 @@ private:
         std::string sequenceName;
     };
 
-    DungeonRunMgr() = default;
+    // The book reads GroupPurposeMgr's party records
+    DungeonRunMgr();
 
     void Startup(uint32 now);
     void Pass(uint32 now);

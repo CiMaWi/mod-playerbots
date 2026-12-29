@@ -52,6 +52,13 @@ inline Phase PhaseOf(GroupPurposeRules::Kind kind, GroupPurposeRules::State stat
     }
 }
 
+// The copy of the instance the run goes through
+struct RunPlace
+{
+    uint32_t map = 0;
+    uint32_t instance = 0;
+};
+
 struct HeldEnd
 {
     EndReason reason = EndReason::None;
@@ -94,6 +101,9 @@ struct Record
     bool leaderIn = false;                                               // GroupPurposeMgr::ViewEntry::leaderIn
     std::optional<GroupPurposeRules::StartRefusal> refusal;              // AllInside: the last refused start
     std::optional<Persons> persons;
+    // From the run's start, or its saved row's return after a server stop, until the purpose ends; empty for a run that
+    // no stop saves (DungeonRunRules::Book::Start refused it)
+    std::optional<RunPlace> run;
 
     void SetOut() { waitsSince = 0; }
 

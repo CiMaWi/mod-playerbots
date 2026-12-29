@@ -172,6 +172,10 @@ public:
         PartyRecord::Record const* record = PartyRecord::Find(_parties, asker);
         return record && record->heldEnd;
     }
+    // World thread: the party records, which the stop book reads (DungeonRunRules::Book)
+    PartyRecord::Records const& Parties() const { return _parties; }
+    // World thread (DungeonRunMgr): where the asker's run is, from its start or its saved row
+    void NoteRunPlace(uint32 asker, PartyRecord::RunPlace const& place);
     // World thread (dungeons WD9c): the first pass's check of the stored purposes' groups ran (a purpose whose group
     // did not survive the restart has ended); the dungeon runs' restore starts after it
     bool GroupsChecked() const { return !_checkGroups; }

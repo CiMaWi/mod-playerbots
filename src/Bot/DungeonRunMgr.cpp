@@ -66,6 +66,8 @@ CompanyRules::Roster RosterOf(uint32 groupId)
 }
 }  // namespace
 
+DungeonRunMgr::DungeonRunMgr() : _book(GroupPurposeMgr::Instance().Parties()) {}
+
 void DungeonRunMgr::Load()
 {
     // Runs in OnBeforeWorldInitialized, before the world thread is known to the thread checks
@@ -157,6 +159,7 @@ void DungeonRunMgr::Startup(uint32 now)
             ++noRecord;
             continue;
         }
+        GroupPurposeMgr::Instance().NoteRunPlace(asker, {run->record.map, run->record.instance});
         _savedText[asker] =
             std::string(SaveKindWord(run->record.kind)) + (run->record.reason.empty() ? "" : " " + run->record.reason);
         // The record taken: the members it names and the seconds since the server started
@@ -202,7 +205,7 @@ void DungeonRunMgr::Pass(uint32 now)
     if (_book.CurrentPhase() == Phase::Preparing)
         for (auto const& [asker, run] : _book.Runs())
             if (run.state == State::Settled && _settledRows.insert(asker).second)
-                EmitRow(asker, run.map, "settled", 0, Since(now, _prepareSince));
+                EmitRow(asker, _book.PlaceOf(asker).map, "settled", 0, Since(now, _prepareSince));
     Refresh();
 }
 
@@ -350,8 +353,8 @@ RunFacts DungeonRunMgr::RunFactsOf(uint32 asker, uint32 now)
 
     // The tracking: since when this fight and this sequence hold the run (first seen by a pass of this preparation)
     Held& held = _held[asker];
-    Book::Run const* run = _book.Find(asker);
-    held.reason = run ? FirstUnsettled(facts, run->map, run->instance) : Unsettled::None;
+    PartyRecord::RunPlace const place = _book.PlaceOf(asker);
+    held.reason = _book.Find(asker) ? FirstUnsettled(facts, place.map, place.instance) : Unsettled::None;
     if (!combat)
     {
         held.fightSince = 0;
@@ -470,7 +473,9 @@ void DungeonRunMgr::NoteRunStarted(uint32 asker, uint32 groupId)
         Map* map = member && member->IsInWorld() ? member->FindMap() : nullptr;
         if (!map || !map->IsDungeon())
             continue;
-        if (!_book.Start(asker, member->GetMapId(), member->GetInstanceId()))
+        if (_book.Start(asker))
+            GroupPurposeMgr::Instance().NoteRunPlace(asker, {member->GetMapId(), member->GetInstanceId()});
+        else
             LOG_INFO("playerbots", "Dungeon run: the run of {} is not tracked ({})", asker,
                      _book.MayStartRuns() ? "tracked already" : "a stop is being prepared");
         NotePerson(asker, CompanyRules::FirstPerson(RosterOf(groupId)) != 0);
@@ -489,16 +494,16 @@ void DungeonRunMgr::NotePerson(uint32 asker, bool withPerson)
         hook(asker);
 }
 
-void DungeonRunMgr::NoteRunEnded(uint32 asker, GroupPurposeRules::EndReason end)
+void DungeonRunMgr::NoteRunEnded(uint32 asker)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("DungeonRunMgr::NoteRunEnded");
-    _book.End(asker, end);
+    _book.End(asker);
 }
 
 void DungeonRunMgr::StopRun(uint32 asker, GroupPurposeRules::EndReason end)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("DungeonRunMgr::StopRun");
-    _book.End(asker, end);
+    _book.End(asker);
     // The words are literals, so their data ends with a 0
     if (_hasDriver && _driver.stop)
         _driver.stop(asker, GroupPurposeRules::EndWord(end).data());
@@ -545,7 +550,7 @@ std::string DungeonRunMgr::Detail(uint32 asker, Book::Run const& run) const
             return held != _held.end() ? std::string(UnsettledWord(held->second.reason)) : std::string();
         }
         case State::Leaving:
-            return std::string(GroupPurposeRules::EndWord(run.end));
+            return std::string(GroupPurposeRules::EndWord(_book.EndOf(asker)));
         case State::Saved:
         case State::Restoring:
         {
@@ -553,7 +558,7 @@ std::string DungeonRunMgr::Detail(uint32 asker, Book::Run const& run) const
             return saved != _savedText.end() ? saved->second : std::string();
         }
         default:
-            return run.withPerson ? "with a person" : std::string();
+            return _book.PersonIn(asker) ? "with a person" : std::string();
     }
 }
 
@@ -594,8 +599,7 @@ bool DungeonRunMgr::HandlePrepareCommand(ChatHandler* handler, char const* args)
         {
             if (mgr._hasDriver && mgr._driver.hold)
                 mgr._driver.hold(asker);
-            Book::Run const* run = mgr._book.Find(asker);
-            mgr.EmitRow(asker, run ? run->map : 0, "prepare", 0, seconds);
+            mgr.EmitRow(asker, mgr._book.PlaceOf(asker).map, "prepare", 0, seconds);
         }
         LOG_INFO("playerbots", "Dungeon run: preparing a stop, {} runs held, deadline in {} s", result.held.size(),
                  seconds);
@@ -618,7 +622,8 @@ bool DungeonRunMgr::HandleRunsCommand(ChatHandler* handler, char const* /*args*/
     for (auto const& [asker, run] : mgr._book.Runs())
     {
         std::string const detail = mgr.Detail(asker, run);
-        handler->PSendSysMessage("{} map {} instance {} {}{}", asker, run.map, run.instance, StateWord(run.state),
+        PartyRecord::RunPlace const place = mgr._book.PlaceOf(asker);
+        handler->PSendSysMessage("{} map {} instance {} {}{}", asker, place.map, place.instance, StateWord(run.state),
                                  detail.empty() ? "" : " " + detail);
     }
     return true;
