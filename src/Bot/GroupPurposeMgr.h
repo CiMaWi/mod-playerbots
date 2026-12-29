@@ -13,13 +13,13 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "CompanyRules.h"
 #include "Define.h"
 #include "DungeonCompanyRules.h"
 #include "GroupPurposeRules.h"
+#include "PartyRecord.h"
 
 namespace DungeonCatalog
 {
@@ -167,7 +167,11 @@ public:
     // purpose is held until all are out, then ends failed. True: the word is news
     bool NoteStartRefused(uint32 asker, GroupPurposeRules::StartWord word);
     // World thread: the purpose is held for its end; no run of it starts any more
-    bool EndHeld(uint32 asker) const { return _heldEnds.count(asker) != 0; }
+    bool EndHeld(uint32 asker) const
+    {
+        PartyRecord::Record const* record = PartyRecord::Find(_parties, asker);
+        return record && record->heldEnd;
+    }
     // World thread (dungeons WD9c): the first pass's check of the stored purposes' groups ran (a purpose whose group
     // did not survive the restart has ended); the dungeon runs' restore starts after it
     bool GroupsChecked() const { return !_checkGroups; }
@@ -275,37 +279,12 @@ private:
         ReadyOpened,    // groups-3 GC13: a person opened a ready check
         ReadyAnswer     // groups-3 GC13: a member's answer to it (map: 1 ready)
     };
-    // A run end held until the members are out (dungeons WD5c)
-    struct HeldEnd
-    {
-        GroupPurposeRules::EndReason reason;
-        uint32 since;
-    };
     struct HookEvent
     {
         HookKind kind;
         uint32 group;
         uint32 member;
         uint32 map = 0;
-    };
-    // Groups-3 GC9: a dungeon purpose whose group holds a person
-    struct PersonParty
-    {
-        bool inside = false;    // a person stands on the dungeon's map, as of the last pass
-        bool byFinder = false;  // the finder took the group to the dungeon, as of the last pass (GC12)
-        uint32 personInAt = 0;  // since when (game seconds), the entry bound's start; 0: none inside
-        // A company's members' answers to the dungeon (Judge, the trip's), by guid; empty for a party bots made, whose
-        // members agreed when they took its offer
-        std::unordered_map<uint32, DungeonCompanyRules::Answer> answers;
-        // Groups-3 GC13: the run's words. What is kept between two looks, the published facts, where the person came
-        // in (Look::userYards), its open ready check
-        DungeonCompanyRules::Watch watch;
-        DungeonCompanyRules::Facts facts;
-        float entryX = 0.0f;
-        float entryY = 0.0f;
-        float entryZ = 0.0f;
-        DungeonCompanyRules::ReadyCheck readyCheck;
-        DungeonCompanyRules::Ending ending;  // the last look's (GC18): the pass ends the purpose at End
     };
 
     GroupPurposeMgr() = default;
@@ -358,20 +337,24 @@ private:
     void WatchPersons(uint32 now);
     // Groups-3 GC13: what the look at the group's party reads (DungeonCompanyRules::See)
     DungeonCompanyRules::Look LookOf(GroupPurposeRules::Purpose const& purpose, Group const* group,
-                                     DungeonCompanyRules::Party const& members, PersonParty const& party) const;
+                                     DungeonCompanyRules::Party const& members,
+                                     PartyRecord::Persons const& party) const;
     // Groups-3 GC13: the group's answer to a word, and the question that is open
     DungeonCompanyRules::Hearing HearingOf(uint32 group, DungeonCompanyRules::Heard heard,
                                            CompanyRules::WishKind& open);
     // Groups-3 GC13: one look at the group's party with a person: its speaker's question and line, its word and its
     // facts. True when the facts changed: the caller publishes
     bool SeeParty(uint32 group);
-    // The group's party has no person any more, or its purpose ended: its speaker's question goes with it
-    void DropParty(uint32 group);
+    // The asker's party has no person any more, or its purpose ended: its speaker's question goes with it
+    void DropPersons(uint32 asker);
+    // The one clean-up of a purpose that ended or quests on
+    void DropRecord(uint32 asker);
     // The answers of the group's bots that have none yet; one that stays outside says why. entry null: the place is not
     // in the catalogue. Where the finder took the group every bot goes: the finder's own locks judged it
-    static void JudgeMembers(Group const* group, uint32 map, DungeonCatalog::Entry const* entry, PersonParty& party);
+    static void JudgeMembers(Group const* group, uint32 map, DungeonCatalog::Entry const* entry,
+                             PartyRecord::Persons& party);
     static std::vector<DungeonCompanyRules::Member> PartyOf(Group const* group, DungeonCatalog::Entry const* entry,
-                                                            PersonParty const& party);
+                                                            PartyRecord::Persons const& party);
     // Groups-3 GC10: the asker tells the person that seats stay open; nothing with none open or the person inside
     void SayOpenSeats(uint32 group);
     // The dungeon purpose passes from its asker to another member, with all that is kept by asker
@@ -395,29 +378,7 @@ private:
     // World thread only
     GroupPurposeRules::Book _book;
     std::vector<HookEvent> _draining;
-    std::unordered_map<uint32, HeldEnd> _heldEnds;  // by asker; EndPurpose drops an entry
-    // Dungeons WD5f: when a waiting party's provisions wait began (game seconds), by asker; set at the first pass that
-    // sees it waiting (a restart starts the wait again), dropped at its set-out and by EndPurpose
-    std::unordered_map<uint32, uint32> _setOutWaits;
-    // Dungeons WD6a: what NoteEntries saw of each set-out party's members (by asker, then member); EndPurpose drops an
-    // asker's entry, a restart starts empty
-    std::unordered_map<uint32, std::unordered_map<uint32, GroupPurposeRules::EntrySeen>> _entries;
-    // Dungeons WD6c: each set-out finder party's joins of the dungeon finder in this server run (by asker; the queue is
-    // not stored, a restart joins again); EndPurpose drops an asker's entry
-    std::unordered_map<uint32, uint32> _finderJoins;
-    // Dungeons-2 WE5: when each set-out party was first seen set out (game seconds, by asker), the entry bound's
-    // start (DungeonCompanyRules::EntryMoveOf moves it on); a restart starts it again; dropped at the run's start
-    // and by EndPurpose
-    std::unordered_map<uint32, uint32> _setOutAt;
-    // PvE development WPE34: the askers of set-out raids whose leader stood inside (ViewEntry::leaderIn); dropped by
-    // EndPurpose, a restart looks again
-    std::unordered_set<uint32> _leaderIn;
-    // Dungeons-4 WJ23b: the last refused start of an all-in party, by asker; a restart starts empty, dropped at the
-    // run's start and by EndPurpose
-    std::unordered_map<uint32, GroupPurposeRules::StartRefusal> _startRefusals;
-    // Groups-3 GC9: the dungeon purposes with a person, by group; set at the change that makes one (a restart: at the
-    // first pass), dropped when the last person leaves and at the purpose's end
-    std::unordered_map<uint32, PersonParty> _personParties;
+    PartyRecord::Records _parties;  // by asker; DropRecord drops one, PassDungeon passes it on
     bool _inDrain = false;
     uint32 _passElapsed = 0;
     bool _checkGroups = true;

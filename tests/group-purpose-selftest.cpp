@@ -10,8 +10,9 @@
 // the console's set and check grammars; the kind Questing (WS13a): a Ready party at once, no deadline, done at a
 // disband; the kind EliteQuest (WS3b): never read as Questing, a questing group's purpose reopens as one, and its
 // party quests on after it, handed over at Ready or returned at an earlier end; a set-out dungeon party over generated
-// entries, deaths, raises, held starts and restarts (EntryOrders), a refused start (StartRefusalOrders), and its held
-// end over ghosts (HeldEndOrders).
+// entries, deaths, raises, held starts and restarts (EntryOrders), a refused start (StartRefusalOrders), its held
+// end over ghosts (HeldEndOrders), and the party's record (src/Bot/PartyRecord.h): the phase of every step, and what
+// each phase keeps (PhaseTable, RecordLife).
 
 #include <algorithm>
 #include <array>
@@ -22,6 +23,7 @@
 
 #include "DungeonCompanyRules.h"
 #include "GroupPurposeRules.h"
+#include "PartyRecord.h"
 #include "StatusEndRules.h"
 
 namespace
@@ -1402,6 +1404,151 @@ void Grammars()
           "malformed inside refused");
     Check(SecondsLeft(purpose, 1990) == 10 && SecondsLeft(purpose, 2010) == 0, "seconds left");
 }
+
+// The stored step and the held end, and the phase and the one clock they become
+void PhaseTable()
+{
+    using PartyRecord::Phase;
+    using PartyRecord::Record;
+    struct Row
+    {
+        State state;
+        uint8_t step;
+        bool held;
+        Phase phase;
+        uint32_t Record::* clock;  // the way in's; Leaves has the held end's own, Runs the purpose's deadline
+    };
+    Row const rows[] = {
+        {State::Assembling, 0, false, Phase::None, nullptr},
+        {State::Assembling, 2, false, Phase::None, nullptr},  // assembly's step, no dungeon's
+        {State::Gathering, 0, false, Phase::None, nullptr},
+        {State::Gathering, 1, false, Phase::None, nullptr},
+        {State::Ready, 0, false, Phase::Waits, &Record::waitsSince},
+        {State::Ready, SET_OUT_STEP, false, Phase::SetsOut, &Record::setOutAt},
+        {State::Ready, ALL_IN_STEP, false, Phase::AllInside, &Record::setOutAt},
+        {State::Ready, RUN_STEP, false, Phase::Runs, nullptr},
+        {State::Assembling, 0, true, Phase::Leaves, nullptr},
+        {State::Gathering, 0, true, Phase::Leaves, nullptr},
+        {State::Ready, 0, true, Phase::Leaves, &Record::waitsSince},
+        {State::Ready, SET_OUT_STEP, true, Phase::Leaves, &Record::setOutAt},
+        {State::Ready, ALL_IN_STEP, true, Phase::Leaves, &Record::setOutAt},
+        {State::Ready, RUN_STEP, true, Phase::Leaves, nullptr},
+    };
+    for (Kind const kind : {Kind::Dungeon, Kind::Raid})
+        for (Row const& row : rows)
+        {
+            std::string const at = ", " + std::string(KindWord(kind)) + " " + std::string(StateWord(row.state)) + " " +
+                                   std::to_string(row.step) + (row.held ? " held" : "");
+            Check(PartyRecord::PhaseOf(kind, row.state, row.step, row.held) == row.phase, "phase" + at);
+            if (row.state != State::Ready)
+                continue;
+
+            // The same state reached by the book's and the record's own moves, a look in each second
+            Book book;
+            Purpose purpose = Make(7, 70, 9000);
+            purpose.kind = kind;
+            purpose.state = State::Ready;
+            Check(book.Set(purpose, 1) == Book::Result::Ok, "set" + at);
+            Record record;
+            PartyRecord::Begin(record.waitsSince, 100);
+            if (row.step >= SET_OUT_STEP)
+            {
+                Check(book.SetOut(7), "sets out" + at);
+                record.SetOut();
+                PartyRecord::Begin(record.setOutAt, 200);
+            }
+            if (row.step >= ALL_IN_STEP)
+            {
+                Check(book.AllIn(7), "all in" + at);
+                record.refusal.emplace();
+                NoteStart(*record.refusal, StartWord::NoTank, 300);
+            }
+            if (row.step >= RUN_STEP)
+            {
+                Check(book.RunStarted(7, 9500), "runs" + at);
+                record.RunStarted();
+            }
+            if (row.held)
+                Check(record.Hold(EndReason::Failed, 400), "held" + at);
+
+            Check(PartyRecord::PhaseOf(kind, book.ByAsker(7)->state, book.ByAsker(7)->step,
+                                       record.heldEnd.has_value()) == row.phase,
+                  "phase by its moves" + at);
+            Check(record.waitsSince == (row.clock == &Record::waitsSince ? 100u : 0u), "the wait's clock" + at);
+            Check(record.setOutAt == (row.clock == &Record::setOutAt ? 200u : 0u),
+                  "the entry's clock, not begun again inside" + at);
+            Check(record.refusal.has_value() == (row.step == ALL_IN_STEP), "the refused start" + at);
+            Check(record.heldEnd.has_value() == row.held && (!row.held || record.heldEnd->since == 400),
+                  "the held end's clock" + at);
+        }
+    for (Kind const kind : {Kind::Meet, Kind::Questing, Kind::EliteQuest, Kind::Company, Kind::Objective})
+        for (uint8_t step = 0; step <= RUN_STEP; ++step)
+        {
+            std::string const at = ", " + std::string(KindWord(kind)) + " " + std::to_string(step);
+            Check(PartyRecord::PhaseOf(kind, State::Ready, step, false) == Phase::None, "no phase" + at);
+            Check(PartyRecord::PhaseOf(kind, State::Ready, step, true) == Phase::Leaves, "a held end" + at);
+        }
+}
+
+// The moves the table does not reach: back out, a raid's early end, a second end, another asker
+void RecordLife()
+{
+    using namespace PartyRecord;
+    Record out;
+    out.setOutAt = 200;
+    out.StepOut();
+    Check(!out.refusal && out.setOutAt == 200, "back out without a refused start");
+    out.refusal = StartRefusal{StartWord::NoTank, 300};
+    out.StepOut();
+    Check(out.setOutAt == 200 && out.refusal && out.refusal->word == StartWord::NoTank && !out.refusal->since,
+          "back out: the entry's clock goes on, the refused start's is broken");
+
+    Record raid;
+    raid.waitsSince = 100;
+    raid.setOutAt = 200;
+    raid.refusal = StartRefusal{StartWord::NoTank, 300};
+    raid.CloseWayIn();
+    Check(!raid.waitsSince && !raid.setOutAt && raid.refusal, "a closed way in drops the way's clocks");
+
+    Record bots;
+    Check(bots.HoldRunEnd(EndReason::Failed, 10) && !bots.HoldRunEnd(EndReason::Done, 20) &&
+              bots.heldEnd->reason == EndReason::Failed && bots.heldEnd->since == 10,
+          "a party of bots keeps its first end");
+    Record company;
+    company.persons.emplace();
+    Check(company.HoldRunEnd(EndReason::Failed, 10) && !company.Hold(EndReason::Done, 15) &&
+              !company.HoldRunEnd(EndReason::Stuck, 15) && company.heldEnd->since == 10,
+          "with a person only a done run is a second end");
+    Check(company.HoldRunEnd(EndReason::Done, 20) && company.heldEnd->reason == EndReason::Done &&
+              company.heldEnd->since == 20 && !company.HoldRunEnd(EndReason::Done, 30) && company.heldEnd->since == 20,
+          "a done run after a failed one, once");
+
+    Records records;
+    Record& record = records[7];
+    record.waitsSince = 1;
+    record.setOutAt = 2;
+    record.finderJoins = 3;
+    record.leaderIn = true;
+    record.entries[70] = EntrySeen::Inside;
+    record.refusal = StartRefusal{StartWord::NoTank, 4};
+    record.persons.emplace().personInAt = 5;
+    record.Hold(EndReason::Done, 6);
+    records[8].finderJoins = 9;
+    PartyRecord::Pass(records, 7, 8);
+    Purpose purpose = Make(8, 70, 9000);
+    Check(records.size() == 1 && Find(records, 8) == &record && !Find(records, 7), "the record passes whole");
+    Check(record.waitsSince == 1 && record.setOutAt == 2 && record.finderJoins == 3 && record.leaderIn &&
+              record.entries.at(70) == EntrySeen::Inside && record.refusal->since == 4 && record.heldEnd->since == 6,
+          "all of it");
+    Check(PersonsOf(records, &purpose) == &*record.persons && record.persons->personInAt == 5, "its person too");
+    PartyRecord::Pass(records, 7, 9);
+    Check(records.size() == 1, "no record to pass");
+    purpose.asker = 7;
+    record.persons.reset();
+    Check(!PersonsOf(records, nullptr) && !PersonsOf(records, &purpose), "no purpose, no record: no person");
+    purpose.asker = 8;
+    Check(!PersonsOf(records, &purpose), "a party of bots: no person");
+}
 }  // namespace
 
 int main()
@@ -1421,6 +1568,8 @@ int main()
     DoorRules();
     RunEndRules();
     HeldEndOrders();
+    PhaseTable();
+    RecordLife();
     EliteRules();
     ObjectiveRules();
     RaidRules();
