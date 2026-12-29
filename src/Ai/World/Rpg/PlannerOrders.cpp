@@ -1045,7 +1045,7 @@ void ResetPlanner(PlayerbotAI* botAI, StatusEnd::ResetList const& list)
         goals && list.failures == StatusEnd::ResetEffect::Kept ? goals->failures : FailureBook::Book{};
     StatusEnd::ApplyReset(list.planner, botAI->planner);
     Player* const bot = botAI->GetBot();
-    if ((!path && failures.entries.empty()) || !bot)
+    if ((!path && FailureBook::Empty(failures)) || !bot)
         return;
     GoalApply::BotGoals& fresh = GoalsOf(botAI, bot);
     fresh.failures = std::move(failures);

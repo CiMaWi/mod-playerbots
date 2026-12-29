@@ -59,6 +59,12 @@ inline void MixDanger(Mix& mix, Goals::Situation const& situation)
         mix(entry.level);
     }
     mix(situation.remembered.danger.size());
+    for (QuestCreature const& closed : situation.remembered.creatures)
+    {
+        mix(closed.quest);
+        mix(closed.creature);
+    }
+    mix(situation.remembered.creatures.size());
 }
 
 // `index`: the published quest index, which knows each objective's count; a quest it lacks (or no index) counts by
@@ -106,7 +112,7 @@ inline std::uint64_t InputsKey(Snapshot const& snapshot, Goals::Situation const&
     return mix.Key();
 }
 
-// The danger entries' part alone (Write: a new entry marks the plan old on a fetch too)
+// The part of the danger entries and of the creatures' alone (Write: a new entry marks the plan old on a fetch too)
 inline std::uint64_t DangerKey(Goals::Situation const& situation)
 {
     Mix mix;

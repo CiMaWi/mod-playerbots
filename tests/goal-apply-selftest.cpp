@@ -914,6 +914,28 @@ void DangerEntries()
     Check(olderPlan && newerPlan,
           "danger: a held plan older than the entry gives no order at its node; a newer one may");
 
+    // Awareness-7 AZ13: a held plan older than a creature's entry gives no field order of its quest, at any node: only
+    // the next plan knows which of them hold the creature
+    {
+        constexpr std::uint32_t CREATURE = 5844;
+        QuestOrder const other = OrderAt(9, 0, Word::Field, {{1, 1, 3}});
+        QuestOrder const handIn = OrderAt(7, 0, Word::HandIn, {{1, ORDER_HAND_IN, 1}});
+        BotGoals held;
+        TakePlan(held, RouteOf({a, b, other, handIn}), 1000);
+        std::vector<std::uint32_t> const quests{1};
+        bool const early = NoteCreature(held, quests, CREATURE, CreatureDid::Killed, when(AT, 10)).empty();
+        bool const now = NoteCreature(held, quests, CREATURE, CreatureDid::Killed, when(AT, 10)) == quests;
+        NodeMemory const knows = RememberedNodes(held, 10, AT + 1, AT + 1);
+        held.planMs = AT - 1;
+        NodeMemory const older = HeldPlanMemory(held, knows);
+        held.planMs = AT + 1;
+        Check(early && now && knows.creatures == std::vector<QuestCreature>{{1, CREATURE}} && Remembered(older, a) &&
+                  Remembered(older, other) && !Remembered(older, b) && !Remembered(older, handIn) &&
+                  HeldPlanMemory(held, knows) == knows,
+              "creature: a held plan older than the entry gives no field order of its quest; its hand-in, another "
+              "quest's order and a newer plan stay");
+    }
+
     auto const wins = [&goals](DangerNode const& fight) { return NoteNodeSuccess(goals, fight.node, fight, 10, AT); };
     bool const weakKeeps = !wins({a.node, 1999, 10}) && !wins({b.node, 9000, 10}) && !wins({a.node, 1600, 11}) &&
                            dangers(goals, 10, AT).size() == 1 && goals.dangerCleared.empty();

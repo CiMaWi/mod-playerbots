@@ -57,6 +57,7 @@
 #include "PlannerRouteCost.h"
 #include "PortableRandom.h"
 #include "QuestFields.h"
+#include "QuestGroupKey.h"
 #include "QuestGroupRules.h"
 #include "QuestRoute.h"
 #include "QuestTakeFixture.h"
@@ -3430,6 +3431,151 @@ void LoneDanger()
               joined.shut == member.shut && joined.lone.empty(),
           "lone danger: dry for the bot alone, not joined into a party's memory (mutant: JoinMemory takes `lone`)");
 }
+
+// Awareness-7 AZ13 (AZ.6): what killed or refused a bot on a quest closes every node of that quest that holds it. A
+// camp of three nodes with one creature that no quest's need names, a fourth node of the same quest without it, and
+// another quest at the camp
+void CreatureMemory()
+{
+    using GoalApply::CreatureDid;
+    constexpr std::uint8_t LEVEL = 10;
+    constexpr std::uint32_t GUARD = FIRST_CREATURE;
+    constexpr std::uint32_t PREY = FIRST_CREATURE + 1;
+    constexpr std::uint32_t OTHER_PREY = FIRST_CREATURE + 2;
+    constexpr std::uint32_t QUEST = FIRST_QUEST;
+    constexpr std::uint32_t OTHER = FIRST_QUEST + 1;
+    constexpr std::uint32_t NOBODY = FIRST_NPC + 90;  // a giver without a spawn: no take is listed
+    constexpr std::uint32_t OPEN_NODE = 4;
+    constexpr std::uint32_t AT = 5000;
+    constexpr std::uint32_t FIRST_PAUSE = FailureBook::FIRST_PAUSE_MS;
+    World world;
+    for (std::uint32_t id = 1; id <= 5; ++id)
+    {
+        world.Node(id, 100.0f * static_cast<float>(id - 1));
+        if (id > 1)
+            world.Link(id - 1, id);
+    }
+    for (std::uint32_t const camp : {1u, 2u, 3u})
+    {
+        world.Spawn(camp, PREY, 4);
+        world.Spawn(camp, OTHER_PREY, 4);
+        world.Spawn(camp, GUARD);
+    }
+    world.Spawn(OPEN_NODE, PREY, 4);
+    world.Npc(5, FIRST_NPC);
+    world.Quest(QUEST, 2, {{PREY, 40}}, NOBODY, FIRST_NPC);
+    world.Quest(OTHER, 2, {{OTHER_PREY, 40}}, NOBODY, FIRST_NPC);
+    Check(world.Plant(), "creature memory: the graph plants");
+
+    auto const when = [](std::uint32_t ms, std::uint8_t level = LEVEL)
+    {
+        GoalApply::FailedAt at;
+        at.nowMs = ms;
+        at.gameMs = ms;
+        at.level = level;
+        return at;
+    };
+    auto const refused = [&when](GoalApply::BotGoals& goals, std::uint32_t orders)
+    {
+        std::vector<std::uint32_t> const quests{QUEST};
+        std::vector<std::uint32_t> written;
+        for (std::uint32_t i = 0; i < orders; ++i)
+            written = GoalApply::NoteCreature(goals, quests, GUARD, CreatureDid::EndedIt, when(AT));
+        return written;
+    };
+    // The nodes at which the route works the quest's kills
+    auto const worked = [](Goals::RoutePlan const& route, std::uint32_t quest)
+    {
+        std::vector<std::uint32_t> nodes;
+        for (QuestOrder const& order : route.orders)
+            for (QuestOrderNeed const& need : order.expected)
+                if (need.quest == quest && need.objective == 0)
+                    nodes.push_back(order.node);
+        std::sort(nodes.begin(), nodes.end());
+        return nodes;
+    };
+    auto const bot = [&world](std::uint64_t guid, GoalApply::BotGoals const& goals, std::vector<QuestSlot> log,
+                              std::uint32_t ms = AT + 1, std::uint8_t level = LEVEL)
+    {
+        Bot made = MakeBot(world, guid, level, 1, std::move(log));
+        made.situation.remembered = GoalApply::RememberedNodes(goals, level, ms, ms);
+        return made;
+    };
+    auto const lone = [&world](Bot const& made)
+    {
+        std::vector<Bot> const bots = {made};
+        std::vector<GroupRoute::Member> const members = MembersOf(world, bots);
+        return GoalRoute::Build(world.graph, *world.targets, members[0].search, bots[0].snapshot, bots[0].context,
+                                bots[0].situation);
+    };
+    auto const inCamp = [](std::vector<std::uint32_t> const& nodes)
+    { return !nodes.empty() && nodes.front() < OPEN_NODE; };
+    using Nodes = std::vector<std::uint32_t>;
+
+    GoalApply::BotGoals twice;
+    bool const notYet = refused(twice, 2).empty();
+    Check(notYet && inCamp(worked(lone(bot(11, twice, {Slot(QUEST)})), QUEST)),
+          "creature memory: two refusals leave the camp open");
+
+    GoalApply::BotGoals goals;
+    bool const written = refused(goals, 3) == Nodes{QUEST};
+    Goals::RoutePlan const closed = lone(bot(11, goals, {Slot(QUEST)}));
+    Check(written && worked(closed, QUEST) == Nodes{OPEN_NODE},
+          "creature memory: the third refusal closes the quest's three nodes beside the creature, not the fourth (" +
+              OrdersText(closed) + ")");
+    Goals::RoutePlan const other = lone(bot(11, goals, {Slot(QUEST), Slot(OTHER)}));
+    Check(inCamp(worked(other, OTHER)) && worked(other, QUEST) == Nodes{OPEN_NODE},
+          "creature memory: another quest at the same creature stays open (" + OrdersText(other) + ")");
+    Check(inCamp(worked(lone(bot(11, goals, {Slot(QUEST)}, AT + 1, LEVEL + 1)), QUEST)) &&
+              inCamp(worked(lone(bot(11, goals, {Slot(QUEST)}, AT + FIRST_PAUSE)), QUEST)) &&
+              !inCamp(worked(lone(bot(11, goals, {Slot(QUEST)}, AT + FIRST_PAUSE - 1)), QUEST)),
+          "creature memory: a level gained opens the camp, and so does the end of the pause");
+    GoalApply::BotGoals credited = goals;
+    FailureBook::Credit(credited.failures, OTHER, AT + 1);
+    bool const foreign = worked(lone(bot(11, credited, {Slot(QUEST)})), QUEST) == Nodes{OPEN_NODE};
+    FailureBook::Credit(credited.failures, QUEST, AT + 1);
+    Check(foreign && inCamp(worked(lone(bot(11, credited, {Slot(QUEST)})), QUEST)),
+          "creature memory: a credit of the quest opens the camp, another quest's does not");
+
+    // A quest without any node left gives no stop: the bot works the other one, and a finished one is handed in
+    GoalApply::BotGoals nothingLeft = goals;
+    std::vector<std::uint32_t> const quests{QUEST};
+    for (std::uint32_t i = 0; i < 2; ++i)
+        GoalApply::NoteCreature(nothingLeft, quests, PREY, CreatureDid::Killed, when(AT));
+    Goals::RoutePlan const next = lone(bot(11, nothingLeft, {Slot(QUEST), Slot(OTHER)}));
+    Check(lone(bot(11, nothingLeft, {Slot(QUEST)})).orders.empty() && worked(next, QUEST).empty() &&
+              inCamp(worked(next, OTHER)),
+          "creature memory: a quest with no open node gives no stop, the bot works another (" + OrdersText(next) + ")");
+    QuestSlot done = Slot(QUEST, 40);
+    done.state = QuestPlan::SLOT_COMPLETE;
+    std::vector<QuestCreature> const atEnder{{QUEST, FIRST_NPC}};
+    Bot handsIn = bot(11, nothingLeft, {done});
+    handsIn.situation.remembered.creatures = atEnder;
+    Check(!lone(handsIn).orders.empty(), "creature memory: a hand-in beside the creature stays open");
+
+    // In a group one member's entry counts for all
+    GoalApply::BotGoals const clean;
+    std::vector<QuestSlot> const log = {Slot(QUEST)};
+    auto const group = [&](GoalApply::BotGoals const& second)
+    {
+        std::vector<Bot> const bots = {bot(11, clean, log), bot(12, second, log), bot(13, clean, log)};
+        return GroupRoute::Build(world.graph, *world.targets, MembersOf(world, bots));
+    };
+    GroupRoute::Plan const open = group(clean);
+    GroupRoute::Plan const kept = group(goals);
+    Check(inCamp(worked(open.route, QUEST)) && worked(kept.route, QUEST) == Nodes{OPEN_NODE},
+          "creature memory: a group in which one member holds the entry works the open node (" +
+              OrdersText(kept.route) + ")");
+    NodeMemory joined;
+    GroupRoute::Detail::JoinMemory(joined, NodeMemory{{}, {}, {}, {}, {}, {}, {{9, 5}, {9, 7}}});
+    GroupRoute::Detail::JoinMemory(joined, NodeMemory{{}, {}, {}, {}, {}, {}, {{8, 7}, {9, 5}}});
+    GroupRoute::Detail::SortMemory(joined);
+    Check(joined.creatures == std::vector<QuestCreature>{{8, 7}, {9, 5}, {9, 7}},
+          "creature memory: the members' entries are joined, each once");
+    Check(QuestGroupKey::DangerKey(bot(11, goals, log).situation) !=
+              QuestGroupKey::DangerKey(bot(11, clean, log).situation),
+          "creature memory: a new entry marks the group's plan old");
+}
 }  // namespace
 
 // Groups and guilds WS3a: elite quests against the party's fight strength. Level-10 members at the login prior and full
@@ -3888,6 +4034,7 @@ int main(int argc, char** argv)
     EliteReach();
     LoneDanger();
     DangerMemory();
+    CreatureMemory();
     FarFromMates();
     CampAsk();
     GeneratedWorlds(seed);

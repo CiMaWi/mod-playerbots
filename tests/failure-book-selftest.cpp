@@ -85,11 +85,13 @@ constexpr Expected EXPECTED[] = {
     {"giver gone",      Cause::GiverGone,    SubjectKind::Giver,   N, N, Y, N, N, N, N, Y, Y, Y, Y, Y},
     {"service order",   Cause::OrderInPlace, SubjectKind::Service, N, Y, N, N, N, N, N, Y, Y, Y, Y, Y},
     {"group stop",      Cause::OrderInPlace, SubjectKind::Stop,    N, Y, N, N, N, N, N, Y, Y, Y, Y, Y},
+    {"creature there",  Cause::CreatureThere, SubjectKind::Creature, N, Y, N, Y, N, N, N, Y, Y, Y, Y, N},
     // clang-format on
 };
 
-constexpr SubjectKind KINDS[] = {SubjectKind::Node, SubjectKind::Quest, SubjectKind::Goal,    SubjectKind::Errand,
-                                 SubjectKind::Zone, SubjectKind::Giver, SubjectKind::Service, SubjectKind::Stop};
+constexpr SubjectKind KINDS[] = {SubjectKind::Node,    SubjectKind::Quest, SubjectKind::Goal,
+                                 SubjectKind::Errand,  SubjectKind::Zone,  SubjectKind::Giver,
+                                 SubjectKind::Service, SubjectKind::Stop,  SubjectKind::Creature};
 
 Failure FailureOf(Expected const& row, std::uint64_t id = QUEST)
 {
@@ -705,12 +707,66 @@ void CheckQuests(Counts& counts, std::uint64_t start)
                  "quests: progress made while the book was empty does not end the next failure (mutant: Empty by the "
                  "entries alone)");
 }
+// Awareness-7 AZ13 (AZ.6): two deaths to one kind of creature on one quest, or three orders of the quest in a row that
+// it ended, ask for the entry of the two; what is counted goes with the quest
+void CheckCreatures(Counts& counts, std::uint64_t start)
+{
+    constexpr std::uint32_t BOAR = 5844;
+    constexpr std::uint32_t WOLF = 5846;
+    Book book;
+    counts.Check(!CountDeath(book, QUEST, BOAR) && !CountDeath(book, QUEST, WOLF) &&
+                     !CountDeath(book, OTHER_QUEST, BOAR) && CountDeath(book, QUEST, BOAR),
+                 "creatures: the second death to the same creature on the same quest, not to another or on another");
+    counts.Check(!CountDeath(book, QUEST, BOAR) && CountDeath(book, QUEST, BOAR),
+                 "creatures: after an entry the count starts anew");
+    counts.Check(!CountDeath(book, QUEST, 0) && !CountDeath(book, QUEST, 0) && !CountDeath(book, 0, BOAR) &&
+                     !CountDeath(book, 0, BOAR),
+                 "creatures: a death without a creature or a quest counts for nothing");
+
+    Book row;
+    counts.Check(!CountEnd(row, QUEST, BOAR) && !CountEnd(row, QUEST, BOAR) && CountEnd(row, QUEST, BOAR),
+                 "creatures: the third order in a row");
+    counts.Check(!CountEnd(row, QUEST, BOAR) && !CountEnd(row, QUEST, BOAR) && !CountEnd(row, QUEST, WOLF) &&
+                     !CountEnd(row, QUEST, BOAR) && !CountEnd(row, QUEST, BOAR) && CountEnd(row, QUEST, BOAR),
+                 "creatures: another creature's end breaks the row");
+    counts.Check(!CountEnd(row, QUEST, BOAR) && !CountEnd(row, QUEST, BOAR) && !CountEnd(row, QUEST, 0) &&
+                     !CountEnd(row, QUEST, BOAR),
+                 "creatures: an order that ended otherwise breaks the row");
+    counts.Check(!CountEnd(row, OTHER_QUEST, 0) && !CountEnd(row, QUEST, BOAR) && CountEnd(row, QUEST, BOAR),
+                 "creatures: another quest's order does not");
+    Book both;
+    CountDeath(both, QUEST, BOAR);
+    CountEnd(both, QUEST, 0);
+    counts.Check(CountDeath(both, QUEST, BOAR), "creatures: deaths are counted over orders that ended otherwise");
+
+    // The quest's counts live as long as it is in the log; the read finds that without an entry
+    Book left;
+    CountDeath(left, QUEST, BOAR);
+    CountDeath(left, OTHER_QUEST, BOAR);
+    counts.Check(!Empty(left), "creatures: a count alone is read");
+    ReadProgress(
+        left, [](std::uint32_t quest) { return quest == QUEST ? std::nullopt : std::optional<std::uint32_t>(1); },
+        start);
+    counts.Check(!CountDeath(left, QUEST, BOAR) && CountDeath(left, OTHER_QUEST, BOAR),
+                 "creatures: a quest that left the log is counted anew, another one goes on");
+    Book full;
+    for (std::uint32_t creature = 1; creature <= MAX_COUNTS + 1; ++creature)
+        CountDeath(full, QUEST, creature);
+    counts.Check(
+        full.counts.size() == MAX_COUNTS && !CountDeath(full, QUEST, 1) && CountDeath(full, QUEST, MAX_COUNTS + 1),
+        "creatures: of too many counts the oldest goes");
+
+    Subject const subject = CreatureSubject(QUEST, BOAR);
+    counts.Check(QuestOf(subject) == QUEST && CreatureOf(subject) == BOAR && !CreatureSubject(QUEST, 0).id &&
+                     !CreatureSubject(0, BOAR).id,
+                 "creatures: the subject names both, and is none without one of them");
+}
 }  // namespace
 
 int main()
 {
     Counts counts;
-    counts.Check(std::size(CAUSES) == 13, "thirteen causes");
+    counts.Check(std::size(CAUSES) == 14, "fourteen causes");
     // The second start lets every pause and window run across 2^32 ms, the third lies past it
     for (std::uint64_t const start : {std::uint64_t{1000}, WRAP - 5 * MINUTE, WRAP + MINUTE})
     {
@@ -722,6 +778,7 @@ int main()
         CheckNoLoop(counts, start);
         CheckReads(counts, start);
         CheckQuests(counts, start);
+        CheckCreatures(counts, start);
     }
     std::printf("failure book selftest: %d passed, %d failed\n", counts.passed, counts.failed);
     return counts.failed ? 1 : 0;

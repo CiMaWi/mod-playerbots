@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -226,12 +227,22 @@ struct DangerNode
     bool operator==(DangerNode const& other) const = default;
 };
 
+// Awareness-7 AZ13 (AZ.6): a quest whose work beside one kind of creature failed again and again
+struct QuestCreature
+{
+    std::uint32_t quest{0};
+    std::uint32_t creature{0};  // its entry
+
+    auto operator<=>(QuestCreature const& other) const = default;
+};
+
 // The nodes the bot's failed orders keep it from (questing-3 QT25, QT.11; FailureBook.h), each list sorted: a dry
 // node gives no field work, so a hand-in or a take there stays a stop; a shut node (not reached) gives nothing; a
 // `lone` node (danger nobody judged, CN.40) is dry for a bot in no party and open to a party.
 // No node beside them is touched. The nodes it saw empty (QT30, sorted by node) keep it from nothing: the route
 // prices them by what has respawned since (NodeRoute::Ask::emptiedNodes). WS16b (WS.40): the danger entries, one per
-// node and sorted by node, give their fight needs only to a side that holds against them (NodeRoute::Ask::dangerNodes)
+// node and sorted by node, give their fight needs only to a side that holds against them (NodeRoute::Ask::dangerNodes).
+// AZ13: the pairs of quest and creature, sorted, take the quest's field work from every node that holds the creature
 struct NodeMemory
 {
     std::vector<std::uint32_t> dry;
@@ -240,6 +251,7 @@ struct NodeMemory
     std::vector<DangerNode> danger;
     std::vector<std::uint32_t> lone{};
     std::vector<std::uint64_t> places{};  // failed orders without a node (GoalApply::PlaceSubject), sorted
+    std::vector<QuestCreature> creatures{};
 
     bool operator==(NodeMemory const& other) const = default;
 };

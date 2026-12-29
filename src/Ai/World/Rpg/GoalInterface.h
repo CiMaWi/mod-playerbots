@@ -1254,9 +1254,27 @@ inline bool HasDanger(NodeMemory const& memory, std::uint32_t node)
                                [node](DangerNode const& entry) { return entry.node == node; });
 }
 
+// Awareness-7 AZ13: the quests of the memory's creatures whose entry was written after the held plan's snapshot
+inline std::vector<std::uint32_t> ClosedSince(BotGoals const& goals, NodeMemory const& memory)
+{
+    std::vector<std::uint32_t> quests;
+    for (FailureBook::Entry const& entry : goals.failures.entries)
+    {
+        if (entry.cause != FailureBook::Cause::CreatureThere)
+            continue;
+        QuestCreature const closed{FailureBook::QuestOf(entry.subject), FailureBook::CreatureOf(entry.subject)};
+        if (std::binary_search(memory.creatures.begin(), memory.creatures.end(), closed) &&
+            (!goals.planMs || static_cast<std::int32_t>(entry.writtenMs - goals.planMs) > 0))
+            quests.push_back(closed.quest);
+    }
+    return quests;
+}
+
 // Groups-guilds WS16d-1 (WS.40): the memory a held plan's next order is read against (AdvanceRoute, NextFar): a danger
 // entry written after the plan's snapshot (planMs) is one that plan did not weigh, so its node is shut for it until a
-// plan that knows the entry comes (which lists the node only for a side that holds). `alone`: the bot is in no party
+// plan that knows the entry comes (which lists the node only for a side that holds). `alone`: the bot is in no party.
+// AZ13: a creature's entry the plan did not know keeps the bot from every field order of the quest in the plan, because
+// only a new plan reads which nodes hold the creature
 inline NodeMemory HeldPlanMemory(BotGoals const& goals, NodeMemory memory, bool alone = true)
 {
     if (alone)
@@ -1270,11 +1288,32 @@ inline NodeMemory HeldPlanMemory(BotGoals const& goals, NodeMemory memory, bool 
             memory.shut.push_back(node);
             added = true;
         }
-    if (added)
+    auto const inOrder = [](std::vector<std::uint32_t>& nodes)
     {
-        std::sort(memory.shut.begin(), memory.shut.end());
-        memory.shut.erase(std::unique(memory.shut.begin(), memory.shut.end()), memory.shut.end());
-    }
+        std::sort(nodes.begin(), nodes.end());
+        nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
+    };
+    if (added)
+        inOrder(memory.shut);
+    std::vector<std::uint32_t> const closed = ClosedSince(goals, memory);
+    if (closed.empty() || !goals.plan)
+        return memory;
+    auto const leaveOut = [&memory, &closed](std::vector<QuestOrder> const& orders)
+    {
+        for (QuestOrder const& order : orders)
+            if (order.node && std::any_of(order.expected.begin(), order.expected.end(),
+                                          [&closed](QuestOrderNeed const& need)
+                                          {
+                                              return need.objective != ORDER_HAND_IN && need.objective != ORDER_TAKE &&
+                                                     std::find(closed.begin(), closed.end(), need.quest) !=
+                                                         closed.end();
+                                          }))
+                memory.dry.push_back(order.node);
+    };
+    leaveOut(goals.plan->route.orders);
+    for (Goals::RoutePlan const& route : goals.plan->route.farRoutes)
+        leaveOut(route.orders);
+    inOrder(memory.dry);
     return memory;
 }
 
@@ -2024,6 +2063,40 @@ inline bool NoteNodeSuccess(BotGoals& goals, std::uint32_t node, DangerNode cons
     return true;
 }
 
+// Awareness-7 AZ13 (AZ.6): what one kind of creature did to an order of these quests
+enum class CreatureDid : std::uint8_t
+{
+    Killed,   // it killed the bot while the order ran
+    EndedIt,  // the order ended because of it (way_blocked)
+    Nothing   // the order ended otherwise: the quests' rows of ended orders are over
+};
+
+// Counts it for each quest and writes the entry when the count is full (FailureBook::CountDeath, CountEnd). Returns the
+// quests whose entry was written, each closed at the nodes that hold the creature
+inline std::vector<std::uint32_t> NoteCreature(BotGoals& goals, std::span<std::uint32_t const> quests,
+                                               std::uint32_t creature, CreatureDid did, FailedAt const& at)
+{
+    std::vector<std::uint32_t> written;
+    for (std::uint32_t const quest : quests)
+    {
+        bool const full =
+            did == CreatureDid::Killed
+                ? FailureBook::CountDeath(goals.failures, quest, creature)
+                : FailureBook::CountEnd(goals.failures, quest, did == CreatureDid::EndedIt ? creature : 0);
+        if (!full)
+            continue;
+        FailureBook::Failure failure;
+        failure.subject = FailureBook::CreatureSubject(quest, creature);
+        failure.cause = FailureBook::Cause::CreatureThere;
+        failure.quests = {quest};
+        failure.level = at.level;
+        failure.writtenMs = at.nowMs;
+        if (NoteFailure(goals, failure, at.gameMs).written)
+            written.push_back(quest);
+    }
+    return written;
+}
+
 // The nodes the book keeps the bot from now (Situation::remembered, AdvanceRoute), by the cause table's answers: shut
 // for a hand-in, dry for field work alone, `lone` for a lone bot's field work alone. A judged danger goes to `danger`,
 // where the route weighs it against the side (NodeRoute::Unheld). With them the nodes seen empty and the seconds since
@@ -2039,6 +2112,8 @@ inline NodeMemory RememberedNodes(BotGoals const& goals, std::uint8_t level, std
             continue;
         if (entry.cause == FB::Cause::OrderInPlace)
             memory.places.push_back(entry.subject.id);
+        if (entry.cause == FB::Cause::CreatureThere)
+            memory.creatures.push_back({FB::QuestOf(entry.subject), FB::CreatureOf(entry.subject)});
         if (entry.subject.kind != FB::SubjectKind::Node)
             continue;
         if (entry.cause == FB::Cause::Danger)
@@ -2062,6 +2137,7 @@ inline NodeMemory RememberedNodes(BotGoals const& goals, std::uint8_t level, std
     for (std::vector<std::uint32_t>* nodes : {&memory.dry, &memory.shut, &memory.lone})
         std::sort(nodes->begin(), nodes->end());
     std::sort(memory.places.begin(), memory.places.end());
+    std::sort(memory.creatures.begin(), memory.creatures.end());
     return memory;
 }
 
