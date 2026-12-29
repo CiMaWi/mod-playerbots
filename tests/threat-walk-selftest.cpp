@@ -1250,9 +1250,9 @@ void Strong()
 {
     Watcher const bot{0.0f, 0.0f, Point{}, 0.0f};
     int asked = 0;
-    auto const cause = [&](Unit const& unit, bool strong, bool led = false)
+    auto const cause = [&](Unit const& unit, bool strong, bool led = false, std::uint64_t known = 0, bool aside = false)
     {
-        return StrongNear(bot, &unit, 1, led,
+        return StrongNear(bot, &unit, 1, known, led, aside,
                           [&](Unit const&)
                           {
                               ++asked;
@@ -1276,12 +1276,64 @@ void Strong()
     patrol.moving = false;
     Check(!cause(patrol, true), "stand: nor one that stood there before");
     Check(cause(patrol, true, true) == 2447, "stand: but led off, one that stopped still counts");
+    // Led off, the stay ends with yards to spare, and the layer leads the bot farther than that
+    float const edge = patrol.aggroReach + AGGRO_MARGIN_YARDS;
+    patrol.x = edge + 1.0f;
+    Check(cause(patrol, true, true) == 2447, "stand: led off, the edge of its reach is no end");
+    patrol.x = edge + STRONG_LEAD_YARDS + 1.0f;
+    Check(!cause(patrol, true, true), "stand: but one with yards to spare is");
+    Unit led = patrol;
+    LeadOffStrong(&led, 1, 1, false);
+    Check(led.aggroReach == patrol.aggroReach, "stand: no other creature's reach grows");
+    LeadOffStrong(&led, 1, patrol.id, false);
+    Check(led.aggroReach > patrol.aggroReach + STRONG_LEAD_YARDS, "stand: led farther than where the stay ends");
+    // ... its way ahead is in that whichever way it turns, so a bend of its path neither ends nor begins the stay
     patrol.moving = true;
+    patrol.x = edge + ATTENTION_SECONDS * patrol.allowedSpeed - 1.0f;
+    patrol.moveAngle = 3.14159f;
+    Check(cause(patrol, true) == 2447, "stand: begins with its way ahead");
+    patrol.moveAngle = 0.0f;
+    Check(cause(patrol, true, true) == 2447, "stand: led off, a bend of its path is no end");
+    patrol.x += STRONG_LEAD_YARDS + 2.0f;
+    Check(!cause(patrol, true, true), "stand: but one far off on its way is");
+    // ... and the bot knows of one it was led off that it comes on behind a hill
+    patrol.x = 30.0f;
+    patrol.moveAngle = 3.14159f;
+    patrol.inSight = false;
+    patrol.unseenSeconds = 60.0f;
+    Check(!cause(patrol, true), "stand: nor one it never saw");
+    Check(cause(patrol, true, false, 2447) == 2447, "stand: but the one it was led off before, behind a hill");
+    patrol.inSight = true;
+    patrol.unseenSeconds = 0.0f;
     patrol.state = UnitState::FightsOther;
     Check(!cause(patrol, true), "stand: nor one that fights another");
     patrol.state = UnitState::Free;
+    patrol.bandYards = 7.5f;
     patrol.heightToBot = 40.0f;
     Check(!cause(patrol, true), "stand: nor one 40 yd above");
+    // The place of the four strikes: 2447 on the hillside, 12 yd above, comes down and strikes at once below its band
+    patrol.heightToBot = 12.0f;
+    Check(cause(patrol, true) == 2447, "stand: but one that comes down the hillside");
+    Check(cause(patrol, true, true) == 2447, "stand: led off, its height is no end");
+    Unit above = patrol;
+    LeadOffStrong(&above, 1, above.id, false);
+    Check(above.heightToBot <= above.bandYards, "stand: led off, the layer keeps away from it at any height");
+    // The ground stops the bot on its way off: it goes aside of the creature's way, and nowhere once that is past
+    patrol.heightToBot = 0.0f;
+    patrol.x = 45.0f;
+    patrol.y = -10.0f;
+    Point const aside = StrongSpot({}, &patrol, 1, patrol.id, 0.0f);
+    Check(std::fabs(aside.x) < 0.1f && aside.y > 25.0f, "stand: stopped by the ground, it goes aside");
+    Unit own = patrol;
+    LeadOffStrong(&own, 1, own.id, true);
+    Check(own.aggroReach == patrol.aggroReach, "stand: ... with the creature's own reach alone to keep it out");
+    patrol.x = 30.0f;
+    Check(cause(patrol, true, true, patrol.id, true) == 2447, "stand: ... for as long as the creature comes");
+    patrol.moving = false;
+    Check(!cause(patrol, true, true, patrol.id, true), "stand: ... and no longer than that");
+    patrol.moving = true;
+    patrol.moveAngle = 0.0f;
+    Check(Length(StrongSpot({}, &patrol, 1, patrol.id, 0.0f)) == 0.0f, "stand: ... and nowhere for one that leaves");
     Unit enemy = Player(1, {20.0f, 0.0f}, 25.0f);
     enemy.moving = true;
     Check(!cause(enemy, true), "stand: a player is not this rule's");
@@ -1338,9 +1390,12 @@ constexpr std::array<MutantRow, 2> MUTANTS{{
     {"goes past a player with a circle of 2 yd", "canyon noflag foot", false, WayRoundRules::Mutant::None, 2.0f},
 }};
 
-constexpr std::array<std::pair<SteeringRules::Mutant, char const*>, 2> STAND_MUTANTS{{
+constexpr std::array<std::pair<SteeringRules::Mutant, char const*>, 5> STAND_MUTANTS{{
     {SteeringRules::Mutant::StandLeavesAny, "leaves the stand for any creature"},
     {SteeringRules::Mutant::StandLeavesStill, "leaves the stand for a creature that stood there"},
+    {SteeringRules::Mutant::StandEndsAtEdge, "ends the stay at the edge of its reach"},
+    {SteeringRules::Mutant::StandForgets, "forgets the creature behind a hill"},
+    {SteeringRules::Mutant::StandTrustsHeight, "waits for a creature that comes down the hillside"},
 }};
 
 void Mutants()

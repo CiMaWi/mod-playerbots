@@ -39,6 +39,13 @@ constexpr std::uint32_t THREAT_FREE_MS = 10000;  // this long with none in the w
 constexpr std::size_t THREATS_KNOWN_MAX = 8;     // as many as the look gives (WorldPvp::THREATS_NEAR_MAX)
 constexpr float THREAT_REST_YARDS = 10.0f;       // a rest is led this much out of the reach ...
 constexpr float THREAT_REST_SIT_YARDS = 5.0f;    // ... and goes on from this much, not to stand at its edge
+// AZ20b: a stand is led this much out of a strong creature's reach: enough that one that comes on at a walk leaves the
+// bot in peace for some seconds
+constexpr float STRONG_LEAD_YARDS = 15.0f;
+constexpr float STRONG_NEAR_YARDS = 70.0f;  // ... with the near picture that wide while it is led, not to lose it
+// ... and a creature that walks climbs at most this much of what lies between: its height now is no shelter from one
+// that comes down the hillside, whose band (AT.5) lets it strike at the moment it has come down
+constexpr float STRONG_CLIMB = 0.5f;
 // The reach a player keeps once the bot goes past it: a road within 3 yd of that (WayRoundRules::MEET_YARDS) is left
 // for the far side, and with no room beside it the bot goes straight on
 constexpr float THREAT_PASS_YARDS = 5.0f;
@@ -188,6 +195,28 @@ inline bool LeftBehind(Way const& kept, Point bot, Point waypoint)
     return AlongTo(kept, waypoint) < AlongTo(kept, bot);
 }
 
+// Whether the reach of a unit that comes on passes over the bot (no nearer than `yards`), and where the bot is off its
+// way: `spot`, on the side the bot stands on
+inline bool StepsAside(Unit const& unit, Point bot, float petYards, Point& spot, float& yards)
+{
+    Point centre;
+    float radius = 0.0f;
+    Point const velocity = Velocity(unit);
+    float const speed = Length(velocity);
+    if (speed <= 0.0f || !KeepOutOf(unit, petYards, centre, radius))
+        return false;
+    Point const ahead = Scale(velocity, 1.0f / speed);
+    Point const toBot = Sub(bot, centre);
+    float const off = Length(toBot);
+    float const side = CrossOf(ahead, toBot);
+    if (Dot(ahead, toBot) <= 0.0f || std::fabs(side) >= radius + THREAT_NEARER_YARDS || off >= yards)
+        return false;
+    yards = off;
+    Point const across = side >= 0.0f ? Point{-ahead.y, ahead.x} : Point{ahead.y, -ahead.x};
+    spot = Add(bot, Scale(across, radius + THREAT_NEARER_YARDS - std::fabs(side)));
+    return true;
+}
+
 // Where the bot waits. One that stands or goes away: where the wait began (`from`). One that comes on so that its reach
 // passes over that place: off its way, on the side the bot stands on, so the bot steps aside and does not run ahead of
 // it. The keep-outs outrank the place
@@ -196,23 +225,19 @@ inline Point WaitSpot(Point from, Point bot, Unit const* units, std::size_t unit
     float nearest = std::numeric_limits<float>::max();
     Point spot = from;
     for (std::size_t u = 0; u < unitCount && u < UNITS_MAX; ++u)
-    {
-        Point centre;
-        float radius = 0.0f;
-        Point const velocity = Velocity(units[u]);
-        float const speed = Length(velocity);
-        if (!IsThreat(units[u]) || speed <= 0.0f || !KeepOutOf(units[u], petYards, centre, radius))
-            continue;
-        Point const ahead = Scale(velocity, 1.0f / speed);
-        Point const toBot = Sub(bot, centre);
-        float const yards = Length(toBot);
-        float const side = CrossOf(ahead, toBot);
-        if (Dot(ahead, toBot) <= 0.0f || std::fabs(side) >= radius + THREAT_NEARER_YARDS || yards >= nearest)
-            continue;
-        nearest = yards;
-        Point const across = side >= 0.0f ? Point{-ahead.y, ahead.x} : Point{ahead.y, -ahead.x};
-        spot = Add(bot, Scale(across, radius + THREAT_NEARER_YARDS - std::fabs(side)));
-    }
+        if (IsThreat(units[u]))
+            StepsAside(units[u], bot, petYards, spot, nearest);
+    return spot;
+}
+
+// AZ20b: where a bot goes that the ground stopped on its way off `cause`: out of the way of that creature, else nowhere
+inline Point StrongSpot(Point bot, Unit const* units, std::size_t unitCount, std::uint64_t cause, float petYards)
+{
+    float nearest = std::numeric_limits<float>::max();
+    Point spot = bot;
+    for (std::size_t u = 0; u < unitCount && u < UNITS_MAX; ++u)
+        if (units[u].id == cause)
+            StepsAside(units[u], bot, petYards, spot, nearest);
     return spot;
 }
 
@@ -233,26 +258,66 @@ inline bool AnyRestNear(Watcher const& bot, Unit const* units, std::size_t unitC
     return false;
 }
 
+// AZ20b: how much wider than its reach a creature counts for a bot it leads off. Its way ahead (ATTENTION_SECONDS) is
+// in it whichever way it turns: a bend of its path, or one yard gained, would end the stay for the next look to begin
+// it anew. STRONG_LEAD_YARDS beyond that the stay ends
+inline float StrongHoldYards(Unit const& unit)
+{
+    return STRONG_LEAD_YARDS + (unit.moving ? unit.allowedSpeed * ATTENTION_SECONDS : 0.0f);
+}
+
 // AZ20b: a bot outside a fight does not stay where a creature it would leave as `strong` comes within reach. The id of
 // one that does (RecoveryNear), 0: none. `strong`: the target judgement, asked only of a creature that near. It must
 // move: beside one that stood there already the bot went by its own choice, and led off it would only come back.
-// `led`: the bot is being led off, and then one that stopped counts too
+// `known`: the creature that led the bot off last (0: none), of which it knows that it comes, also behind a hill.
+// `led`: it leads the bot off now, and then one that stopped counts too, and the stay ends farther off than it begins.
+// `aside`: the ground stopped the bot (StrongSpot): then one that stopped ends the stay, for the bot gets no farther
+// off
 template <typename Strong>
-inline std::uint64_t StrongNear(Watcher const& bot, Unit const* units, std::size_t unitCount, bool led, Strong&& strong)
+inline std::uint64_t StrongNear(Watcher const& bot, Unit const* units, std::size_t unitCount, std::uint64_t known,
+                                bool led, bool aside, Strong&& strong)
 {
     for (std::size_t u = 0; u < unitCount && u < UNITS_MAX; ++u)
     {
-        Unit const& unit = units[u];
-        bool comes = unit.moving || led;
+        Unit unit = units[u];
+        bool comes = unit.moving || (led && !aside);
+        bool sees = known && unit.id == known;
+        bool holds = led && unit.aggroReach > 0.0f;
+        bool climbs = comes;
 #ifdef STEERING_RULES_MUTANTS
+        sees = sees && mutant != Mutant::StandForgets;
+        climbs = climbs && mutant != Mutant::StandTrustsHeight;
+        holds = holds && mutant != Mutant::StandEndsAtEdge;
         comes = comes || mutant == Mutant::StandLeavesStill;
         if (mutant == Mutant::StandLeavesAny && !unit.player && comes && RecoveryNear(bot, unit))
             return unit.id;
 #endif
+        unit.inSight = unit.inSight || sees;
+        if (climbs)
+            unit.heightToBot -= STRONG_CLIMB * Length(Sub(KeepOutAnchor(unit), Point{bot.x, bot.y}));
+        if (holds)
+            unit.aggroReach += aside ? THREAT_REST_SIT_YARDS : StrongHoldYards(unit);
         if (!unit.player && comes && RecoveryNear(bot, unit) && strong(unit))
             return unit.id;
     }
     return 0;
+}
+
+// ... and where it leads the bot: out of the reach of `cause` by more than what ends the stay, seen or not, whatever
+// its height. On the near picture the layer's step is about to read. `aside`: the ground stopped the bot, and it goes
+// aside (StrongSpot): then the creature's own reach alone keeps it out, for inside the wider one it may only go
+// straight away
+inline void LeadOffStrong(Unit* units, std::size_t unitCount, std::uint64_t cause, bool aside)
+{
+    for (std::size_t u = 0; u < unitCount && u < UNITS_MAX; ++u)
+    {
+        if (units[u].id != cause || units[u].aggroReach <= 0.0f)
+            continue;
+        if (!aside)
+            units[u].aggroReach += StrongHoldYards(units[u]) + THREAT_REST_YARDS - THREAT_REST_SIT_YARDS;
+        units[u].inSight = true;
+        units[u].heightToBot = 0.0f;
+    }
 }
 }  // namespace SteeringRules
 

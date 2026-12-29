@@ -697,6 +697,7 @@ float AllowedSpeed(Unit const* unit, bool bySpline)
 struct NearWorker
 {
     Player* bot;
+    float yards = NEAR_YARDS;
     std::array<std::uint64_t, SteeringRules::LIST_MAX> named{};
     std::size_t namedCount = 0;
     std::array<Unit*, SteeringRules::UNITS_MAX> kept{};
@@ -750,7 +751,7 @@ struct NearWorker
         if (unit == bot || !unit->IsInWorld() || !unit->IsAlive() || !unit->InSamePhase(bot))
             return;
         float const distance = unit->GetExactDist2d(bot);
-        if (distance > NEAR_YARDS)
+        if (distance > yards)
             return;
         // Being named shows no enemy player the bot does not perceive (VP.1)
         bool const isNamed = Named(unit->GetGUID().GetRawValue()) && !IsHiddenEnemyPlayer(bot, unit);
@@ -1185,7 +1186,7 @@ std::size_t KeepOutOfLook(Player* bot, Store& store, WorldPvp::NearThreats const
     return count;
 }
 
-// `players`: with the players the bot keeps away from (HeedsThreats)
+// `players`: with the players the bot keeps away from (HeedsThreats); without, what is known of them stays as it was
 void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row, bool players = true)
 {
     PerfMonitorScope const scope(Row(row));
@@ -1204,12 +1205,16 @@ void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row, bool pla
         if (anchor && worker.namedCount < worker.named.size() && !worker.Named(anchor))
             worker.named[worker.namedCount++] = anchor;
     }
-    Cell::VisitObjects(bot, worker, NEAR_YARDS);
+    // AZ20b: the creature a bot is led off stays in the picture until the stay ends
+    if (store.standCause && SteeringRules::Holds(store.list, SourceValue(Source::Recover)))
+        worker.yards = SteeringRules::STRONG_NEAR_YARDS;
+    Cell::VisitObjects(bot, worker, worker.yards);
     bool const heeds = players && HeedsThreats(botAI, bot, store);
     WorldPvp::NearThreats const threats = heeds ? ThreatsNow(botAI, bot, store, getMSTime()) : WorldPvp::NearThreats{};
     for (std::size_t i = 0; i < threats.count; ++i)
         worker.OfferThreat(threats.each[i].player);
-    store.threatMs = threats.count ? std::max<std::uint32_t>(getMSTime(), 1) : 0;
+    if (players)
+        store.threatMs = threats.count ? std::max<std::uint32_t>(getMSTime(), 1) : 0;
     // A rest is led farther off than a walk goes round (SteeringRules::AnyRestNear)
     bool const rests = SteeringRules::Holds(store.list, SourceValue(Source::Recover));
     float const reachNow =
@@ -1294,7 +1299,7 @@ void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row, bool pla
         SteeringRules::SightInto(memo, now, unit);
     }
     store.unitCount = worker.keptCount;
-    if (threats.count || store.threatsSeenCount)
+    if (players && (threats.count || store.threatsSeenCount))
         store.unitCount =
             KeepOutOfLook(bot, store, threats,
                           heeds && !store.threatStop.passes &&
@@ -3253,12 +3258,16 @@ void Stay(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now, std:
         store.recoverY = bot->GetPositionY();
         ++store.recoverSets;
         store.standCause = cause;
+        store.standAside = false;
     }
     SteeringRules::Entry entry;
     entry.anchor = SteeringRules::Anchor::Point;
+    SteeringRules::Point const here{bot->GetPositionX(), bot->GetPositionY()};
     SteeringRules::Point const at =
-        SteeringRules::WaitSpot({store.recoverX, store.recoverY}, {bot->GetPositionX(), bot->GetPositionY()},
-                                store.units.data(), store.unitCount, PetYards(bot));
+        store.standCause && store.standAside
+            ? SteeringRules::StrongSpot(here, store.units.data(), store.unitCount, store.standCause, PetYards(bot))
+            : SteeringRules::WaitSpot({store.recoverX, store.recoverY}, here, store.units.data(), store.unitCount,
+                                      PetYards(bot));
     entry.x = at.x;
     entry.y = at.y;
     entry.kind = SteeringRules::Kind::Within;
@@ -3274,15 +3283,22 @@ void Stay(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now, std:
 // off already is not judged again at every step
 std::uint64_t StrongNow(PlayerbotAI* botAI, Player* bot, Store const& store, bool led)
 {
-    return SteeringRules::StrongNear(WatcherOf(bot), store.units.data(), store.unitCount, led,
-                                     [&](SteeringRules::Unit const& unit)
-                                     {
-                                         if (led && unit.id == store.standCause)
-                                             return true;
-                                         AwarenessRules::TargetAnswer const answer =
-                                             Awareness::JudgeTarget(botAI, unit.id);
-                                         return !answer.take && answer.reason == AwarenessRules::TargetReason::Strong;
-                                     });
+    return SteeringRules::StrongNear(
+        WatcherOf(bot), store.units.data(), store.unitCount, store.standCause, led, led && store.standAside,
+        [&](SteeringRules::Unit const& unit)
+        {
+            if (led && unit.id == store.standCause)
+                return true;
+            AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, unit.id);
+            if (answer.take || answer.reason != AwarenessRules::TargetReason::Strong)
+                return false;
+            // The near read asks no sight of one outside its band: the awareness
+            // picture has it. The one that led the bot off is known behind a hill too
+            AwarenessRules::Picture const* const picture = FreshPicture(botAI, bot, getMSTime());
+            std::int16_t const slot =
+                picture ? AwarenessRules::SlotOf(*picture, unit.id) : AwarenessRules::NOT_IN_PICTURE;
+            return unit.id == store.standCause || slot < 0 || picture->units[slot].inSight;
+        });
 }
 
 // The stay at each step while it holds (AS15, AS.56): renewed while the bot recovers and a creature is near (the
@@ -3307,7 +3323,12 @@ bool KeepRecover(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t no
     if (!in.ghost && (held || strong))
     {
         if (strong && store.standCause)
+        {
             store.standCause = strong;
+            store.standAside = store.standAside || store.last.report.state == SteeringRules::State::Blocked ||
+                               store.last.report.state == SteeringRules::State::NoProgress;
+            SteeringRules::LeadOffStrong(store.units.data(), store.unitCount, strong, store.standAside);
+        }
         if (held && store.threatMs)
             HeldUp(botAI, bot, store, now);
         Stay(botAI, bot, store, now);
@@ -5738,9 +5759,16 @@ void WatchStanding(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t 
     }
     store.standLookMs = std::max<std::uint32_t>(now, 1);
     store.nextWatchMs = now + SteeringRules::STAND_WATCH_MS;
+    // This look has no players: the readers of the near picture keep the one they had
+    auto const units = store.units;
+    std::size_t const unitCount = store.unitCount;
+    std::uint32_t const nearMs = store.nearMs;
     FillNear(botAI, bot, store, ROW_STAND_LOOK, false);
     if (std::uint64_t const cause = StrongNow(botAI, bot, store, false))
-        Stay(botAI, bot, store, now, cause);
+        return Stay(botAI, bot, store, now, cause);
+    store.units = units;
+    store.unitCount = unitCount;
+    store.nearMs = nearMs;
 }
 
 // The watch's step (AS16, §19.6): every WATCH_MS while armed and no source has entries, the near picture and the

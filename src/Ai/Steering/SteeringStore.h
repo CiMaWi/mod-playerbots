@@ -190,8 +190,10 @@ struct Store
     float recoverX = 0.0f;
     float recoverY = 0.0f;
     std::uint32_t recoverSets = 0;
-    // AZ20b: the creature the stay leads a bot off that only stood; 0: the stay is a recovery's or a rest's
+    // AZ20b: the creature the stay leads a bot off that only stood; 0: the stay is a recovery's or a rest's. It stays
+    // after the stay's end, until the next one (SteeringRules::StrongNear's `known`)
     std::uint64_t standCause = 0;
+    bool standAside = false;  // ... and the ground stopped it: it goes aside (SteeringRules::StrongSpot)
     // The fight source (CF13c, PHASES-D-E.md FP1 to FP5; FightPlaceRules.h): armed from the fight's start to its end,
     // its entries computed anew at every step. The rule's memory; the bot's role, read at the start; the rows switched
     // on (FP2: a bit per FightRow; Danger from the start, the others until the selected target changes from

@@ -142,6 +142,9 @@ enum class Mutant : std::uint8_t
     StandHoldsOrder,    // SteeringSourceRules.h: the stay of a bot that stood refuses its walk
     StandLeavesAny,     // ThreatWalkRules.h: any creature that comes moves it (threat-walk's selftest)
     StandLeavesStill,   // ... also one that stood there before (threat-walk's selftest)
+    StandEndsAtEdge,    // ... the stay ends at the edge of the creature's reach (threat-walk's selftest)
+    StandForgets,       // ... the creature behind a hill comes no more (threat-walk's selftest)
+    StandTrustsHeight,  // ... one above its band is no danger, though it comes down (threat-walk's selftest)
     AttentionNearOnly,
     AttentionStill,
     AttentionAnySide,
