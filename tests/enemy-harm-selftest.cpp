@@ -4,9 +4,10 @@
  * or (at your option) any later version.
  */
 
-// Selftest of the harms around an enemy (src/Ai/Steering/EnemyHarmRules.h, awareness-7 AZ9a1): what a strike is, by
-// named spell shapes and by random spells against a plain reading, and which harms a search keeps. Each mutant must
-// fail. Build (Git Bash, module root):
+// Selftest of the harms around an enemy (src/Ai/Steering/EnemyHarmRules.h, EnemyHarmLearning.h, awareness-7 AZ9a1,
+// AZ9a3): what a strike is, by named spell shapes and by random spells against a plain reading, which harms a search
+// keeps, and what the server learns from the casts and deaths it sees. Each mutant must fail. Build (Git Bash, module
+// root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /O2 /I src/Ai/Steering tests/enemy-harm-selftest.cpp
 
 #define ENEMY_HARM_RULES_MUTANTS
@@ -16,8 +17,10 @@
 #include <cmath>
 #include <cstdio>
 #include <random>
+#include <thread>
 #include <vector>
 
+#include "EnemyHarmLearning.h"
 #include "EnemyHarmRules.h"
 
 namespace
@@ -203,18 +206,147 @@ void RandomKeeps(std::mt19937& random, int rounds)
     Check(nearest, "random harms: the nearest edges are kept, in order");
 }
 
+// One creature's end as the server runs it: the strikes of the update it dies in, some before its death ends, one after
+struct End
+{
+    std::uint32_t entry = 0;
+    std::uint64_t unit = 0;
+    std::uint32_t update = 0;
+};
+
+void Learning()
+{
+    constexpr std::uint32_t BURSTS = 100;
+    constexpr std::uint32_t PLAIN = 200;
+    Strike const burst{15, 1850, 0};
+    Strike const stomp{8, 300, 0};
+    KnownStrikes known;
+    RecentStrikes recent;
+    auto const dies = [&](End const& end, bool ownHand = false)
+    { return known.SeeDeath(DeathKey(end.entry), recent.OfDeath(end.unit, end.update), ownHand); };
+
+    // Cast from the fatal hit, while others' casts nest between it and the death
+    recent.Note(1, 10, burst);
+    recent.Note(2, 10, stomp);
+    recent.Note(3, 10, stomp);
+    Check(dies({BURSTS, 1, 10}), "a strike in the update of the death is learned at once");
+    Check(Near(known.Find(DeathKey(BURSTS)).radius, 15) && Near(known.Find(DeathKey(BURSTS)).damage, 1850),
+          "with its circle and damage");
+    Check(!dies({PLAIN, 9, 10}) && !known.Find(DeathKey(PLAIN)), "a death without a strike teaches none");
+    Check(!known.Find(PulseKey(BURSTS, 7, 0)), "a death is no pulse");
+
+    recent.Note(4, 11, stomp);
+    dies({PLAIN, 4, 12});
+    Check(!known.Find(DeathKey(PLAIN)), "a strike of an earlier update is not the death's own");
+    recent.Note(5, 13, stomp);
+    dies({PLAIN, 5, 13}, true);
+    Check(!known.Find(DeathKey(PLAIN)), "a creature that kills itself teaches nothing");
+    dies({BURSTS, 6, 14}, true);
+    Check(bool(known.Find(DeathKey(BURSTS))), "and takes nothing back");
+    recent.Note(7, 15, stomp);
+    dies({PLAIN, 7, 15});
+    dies({PLAIN, 8, 16});
+    Check(!known.Find(DeathKey(PLAIN)), "a strike that only came with one death goes with the next");
+
+    known.State(DeathKey(300), burst);
+    dies({300, 10, 17});
+    recent.Note(11, 18, stomp);
+    dies({300, 11, 18});
+    Check(Near(known.Find(DeathKey(300)).radius, 15), "what the data states stays");
+
+    // A pulse that grows from tick to tick, and starts small again in the next fight
+    std::uint64_t const key = PulseKey(400, 19000, 1);
+    Check(known.SeePulse(key, {20, 500, 0}), "the first pulse is learned");
+    Check(!known.SeePulse(key, {20, 5000, 0}) && Near(known.Find(key).damage, 5000), "a stronger one replaces it");
+    Check(!known.SeePulse(key, {20, 500, 0}) && Near(known.Find(key).damage, 5000), "a weaker one does not");
+    Check(!known.Find(PulseKey(400, 19000, 0)) && !known.Find(PulseKey(401, 19000, 1)) && !known.Find(DeathKey(400)),
+          "another effect, another kind and its death are not known by it");
+}
+
+// Random kinds: every other one always bursts; ordinary strikes come at any time, now and then with a death
+void RandomDeaths(std::mt19937& random, int rounds)
+{
+    constexpr std::uint32_t KINDS = 40;
+    KnownStrikes known;
+    RecentStrikes recent;
+    std::vector<int> latest(KINDS, -1);  // 1: the latest death by another's hand struck, 0: not, -1: none yet
+    bool right = true;
+    for (int round = 1; round <= rounds; ++round)
+    {
+        std::uint32_t const kind = random() % KINDS;
+        std::uint64_t const unit = static_cast<std::uint64_t>(round) + 1000;
+        std::uint32_t const update = static_cast<std::uint32_t>(round) * 2;
+        bool struck = kind % 2 == 0;
+        bool const ownHand = random() % 5 == 0;
+        if (random() % 4 == 0)
+            recent.Note(unit, update - 1, {5, 100, 0});
+        if (random() % 50 == 0)
+        {
+            recent.Note(unit, update, {5, 100, 0});
+            struck = true;
+        }
+        if (kind % 2 == 0)
+            recent.Note(unit, update, {10, 1000, 0});
+        for (std::uint32_t i = random() % (RECENT_MAX - 1); i > 0; --i)
+            recent.Note(unit + 1000000 + i, update, {30, 9000, 0});
+        known.SeeDeath(DeathKey(kind), recent.OfDeath(unit, update), ownHand);
+        if (!ownHand)
+            latest[kind] = struck;
+        Strike const now = known.Find(DeathKey(kind));
+        right = right && bool(now) == (latest[kind] == 1) && now.radius < 30;
+    }
+    Check(right, "random deaths: a kind is known exactly by its latest death by another's hand");
+}
+
+// Map threads that learn and read at the same time
+void Threads()
+{
+    KnownStrikes known;
+    std::vector<std::thread> threads;
+    for (std::uint32_t t = 0; t < 8; ++t)
+        threads.emplace_back(
+            [&known, t]
+            {
+                for (std::uint32_t i = 0; i < 20000; ++i)
+                {
+                    std::uint32_t const entry = (i * 7 + t) % 500;
+                    known.SeePulse(PulseKey(entry, 5, 0), {10, static_cast<float>(i % 100), 0});
+                    known.SeeDeath(DeathKey(entry), {8, 50, 0}, false);
+                    known.Find(DeathKey(entry));
+                }
+            });
+    for (std::thread& each : threads)
+        each.join();
+    bool all = true;
+    for (std::uint32_t entry = 0; entry < 500; ++entry)
+        all = all && Near(known.Find(PulseKey(entry, 5, 0)).radius, 10) && Near(known.Find(DeathKey(entry)).damage, 50);
+    Check(all, "eight threads learn 500 kinds together");
+}
+
+void Screen()
+{
+    Check(MayStrike(EFFECT_SCHOOL_DAMAGE, DEST, AT_DEST) && MayStrike(EFFECT_SCHOOL_DAMAGE, AT_SRC, 0) &&
+              MayStrike(EFFECT_TRIGGER_SPELL, TARGET_CASTER, 0),
+          "what can strike around its caster passes the screen");
+    Check(!MayStrike(EFFECT_SCHOOL_DAMAGE, TARGET_ENEMY, 0) && !MayStrike(0, AT_SRC, AT_SRC), "the rest does not");
+}
+
 void All()
 {
     std::mt19937 random(7);
     Shapes();
     RandomSpells(random, 20000);
     RandomKeeps(random, 5000);
+    Screen();
+    Learning();
+    RandomDeaths(random, 20000);
 }
 }  // namespace
 
 int main()
 {
     All();
+    Threads();
     int const honestPassed = passed;
     int honestFailed = failed;
 
@@ -226,9 +358,11 @@ int main()
     quiet = true;
     int caught = 0;
     int mutants = 0;
-    for (Named const& each : {Named{Mutant::RadiusFromAura, "RadiusFromAura"}, Named{Mutant::AnyTarget, "AnyTarget"},
-                              Named{Mutant::FarCentre, "FarCentre"}, Named{Mutant::KeepsFirst, "KeepsFirst"},
-                              Named{Mutant::TicksIgnored, "TicksIgnored"}})
+    for (Named const& each :
+         {Named{Mutant::RadiusFromAura, "RadiusFromAura"}, Named{Mutant::AnyTarget, "AnyTarget"},
+          Named{Mutant::FarCentre, "FarCentre"}, Named{Mutant::KeepsFirst, "KeepsFirst"},
+          Named{Mutant::TicksIgnored, "TicksIgnored"}, Named{Mutant::AnyUpdate, "AnyUpdate"},
+          Named{Mutant::OwnHandCounts, "OwnHandCounts"}, Named{Mutant::NeverForgets, "NeverForgets"}})
     {
         failed = 0;
         mutant = each.mutant;
@@ -253,6 +387,17 @@ int main()
     }
     double const ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - from).count() / TIMES;
     std::printf("one pulse read: %.1f ns (%.0f)\n", ns, sum);
+
+    KnownStrikes known;
+    for (std::uint32_t entry = 0; entry < 300; ++entry)
+        known.State(DeathKey(entry), {10, 100, 0});
+    sum = 0;
+    auto const asked = std::chrono::steady_clock::now();
+    for (int i = 0; i < TIMES; ++i)
+        sum += known.Find(DeathKey(static_cast<std::uint32_t>(i) % 600)).radius;
+    double const findNs =
+        std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - asked).count() / TIMES;
+    std::printf("one kind asked: %.1f ns (%.0f)\n", findNs, sum);
     std::printf("enemy-harm: %d passed, %d failed, mutants %d of %d caught\n", honestPassed, honestFailed, caught,
                 mutants);
     return honestFailed ? 1 : 0;

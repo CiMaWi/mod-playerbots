@@ -16,7 +16,8 @@
 // The two dangers around an enemy (AZ9): a strike its running aura repeats around it, and a strike its death casts
 // around it. What a strike is, read from spell facts, and which harms a search keeps. Game-free; EnemyHarms.cpp reads
 // the spells, the scripts and the units. Proven by tests/enemy-harm-selftest.cpp under its mutants.
-// - Only harm the data states is a strike: a dummy, a script effect or a C++ script's own cast is not read
+// - Only an effect that harms is a strike: a dummy or a script effect is not read. What a script casts is learned when
+//   it is seen (EnemyHarmLearning.h)
 // - The radius is that of the effect that harms, never that of the aura that repeats it
 // - An area a strike leaves on the ground is no strike: FightAreas finds the ground area itself
 namespace EnemyHarmRules
@@ -29,7 +30,10 @@ enum class Mutant : std::uint8_t
     AnyTarget,       // a strike on one target counts as one around the caster
     FarCentre,       // a strike around the target of a cast on somebody else counts as one around the caster
     KeepsFirst,      // a full list keeps the first harms, not the nearest
-    TicksIgnored     // a lasting harm counts as one tick
+    TicksIgnored,    // a lasting harm counts as one tick
+    AnyUpdate,       // a strike of an earlier update counts as the death's own
+    OwnHandCounts,   // a creature that kills itself teaches what its death does
+    NeverForgets     // a death without a strike takes nothing back
 };
 inline Mutant mutant = Mutant::None;
 #endif
@@ -140,6 +144,20 @@ inline bool HarmsInTicks(std::uint32_t aura)
 inline Strike Both(Strike const& a, Strike const& b)
 {
     return {std::max(a.radius, b.radius), a.damage + b.damage, a.share + b.share};
+}
+
+// Two readings of one strike: the worse of each
+inline Strike Stronger(Strike const& a, Strike const& b)
+{
+    return {std::max(a.radius, b.radius), std::max(a.damage, b.damage), std::max(a.share, b.share)};
+}
+
+// Whether a spell can strike around its caster at all; what most casts are asked, and no more
+inline bool MayStrike(std::uint32_t effect, std::uint32_t targetA, std::uint32_t targetB)
+{
+    auto const area = [](std::uint32_t target)
+    { return target == TARGET_SRC_AREA_ENEMY || target == TARGET_DEST_AREA_ENEMY; };
+    return effect == EFFECT_TRIGGER_SPELL || (effect && (area(targetA) || area(targetB)));
 }
 
 // What one cast of the spell strikes around its caster, the spells its effects cast at once included (one level).

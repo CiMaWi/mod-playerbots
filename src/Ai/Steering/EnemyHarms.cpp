@@ -7,22 +7,25 @@
 #include "EnemyHarms.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <unordered_map>
 #include <vector>
 
 #include "AiObjectContext.h"
 #include "Creature.h"
+#include "EnemyHarmLearning.h"
 #include "EstimatedLifetimeValue.h"
 #include "FightAreaRules.h"
+#include "GameTime.h"
 #include "Log.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "SmartScriptMgr.h"
+#include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
@@ -53,7 +56,11 @@ static_assert(TARGET_DEST_OF_CASTER == TARGET_DEST_CASTER && TARGET_SRC_OF_CASTE
 static_assert(TARGET_ANY == TARGET_UNIT_TARGET_ANY && TARGET_DEST_OF_ENEMY == TARGET_DEST_TARGET_ENEMY);
 static_assert(TARGET_DEST_OF_ANY == TARGET_DEST_TARGET_ANY);
 
-std::unordered_map<std::uint32_t, Strike> deathStrikes;
+KnownStrikes known;
+thread_local RecentStrikes recent;
+
+// A cast at a place this near its caster is one around it
+constexpr float CENTRE_YARDS = 2.0f;
 
 bool Listed(std::uint32_t spellId) { return sPlayerbotAIConfig.AoeAvoidSpellWhitelist.count(spellId) > 0; }
 
@@ -108,6 +115,13 @@ struct Facts
     Facts& operator=(Facts const&) = delete;
 };
 
+float WeaponOf(Creature const* creature)
+{
+    return (creature->GetWeaponDamageRange(BASE_ATTACK, MINDAMAGE) +
+            creature->GetWeaponDamageRange(BASE_ATTACK, MAXDAMAGE)) /
+           2.0f;
+}
+
 // The spell a creature casts itself by this action, 0 for none; self: on itself
 std::uint32_t OwnCast(SmartScriptHolder const& event, bool& self)
 {
@@ -151,8 +165,7 @@ struct DeathScript
         {
             Facts const facts(*info);
             if (Strike const one = StrikeOf(facts.spell, self, 0.0f))
-                strike = {std::max(strike.radius, one.radius), std::max(strike.damage, one.damage),
-                          std::max(strike.share, one.share)};
+                strike = Stronger(strike, one);
         }
         for (SmartScriptHolder const& next : events)
         {
@@ -167,34 +180,30 @@ struct DeathScript
 
 void AddDeath(Creature const* enemy, Player const* bot, float yards, Harms& harms)
 {
-    auto const found = deathStrikes.find(enemy->GetEntry());
-    if (found == deathStrikes.end() ||
-        !Matters(yards, bot->GetPositionZ() - enemy->GetPositionZ(), found->second.radius))
+    Strike const strike = known.Find(DeathKey(enemy->GetEntry()));
+    if (!Matters(yards, bot->GetPositionZ() - enemy->GetPositionZ(), strike.radius))
         return;
     Harm harm;
     harm.enemyId = enemy->GetGUID().GetRawValue();
     harm.kind = Kind::Death;
-    harm.radius = found->second.radius;
-    harm.damage = DamageOf(found->second, static_cast<float>(bot->GetMaxHealth()));
+    harm.radius = strike.radius;
+    harm.damage = DamageOf(strike, static_cast<float>(bot->GetMaxHealth()));
     harms.Add(harm, yards);
 }
 
-// The spell the effect repeats, or the ticks of its own area aura
-void AddPulse(Creature const* enemy, Player const* bot, float yards, AuraEffect const* running, Harms& harms)
+// What the data says of a running effect: the spell it repeats, or the ticks of its own area aura
+Strike StatedPulse(Creature const* enemy, Player const* bot, AuraEffect const* running)
 {
     SpellEffectInfo const& info = running->GetSpellInfo()->Effects[running->GetEffIndex()];
     bool const withValue = running->GetAuraType() == SPELL_AURA_PERIODIC_TRIGGER_SPELL_WITH_VALUE;
     bool const casts = withValue || running->GetAuraType() == SPELL_AURA_PERIODIC_TRIGGER_SPELL;
     if (!casts && info.Effect != SPELL_EFFECT_APPLY_AREA_AURA_ENEMY)
-        return;
+        return {};
     SpellInfo const* const cast = casts ? sSpellMgr->GetSpellInfo(info.TriggerSpell) : nullptr;
     if (casts && (!cast || Listed(cast->Id)))
-        return;
+        return {};
 
     EnemyHarmRules::Effect effect = EffectOf(info);
-    float const weapon =
-        (enemy->GetWeaponDamageRange(BASE_ATTACK, MINDAMAGE) + enemy->GetWeaponDamageRange(BASE_ATTACK, MAXDAMAGE)) /
-        2.0f;
     std::optional<Facts> facts;
     if (cast)
     {
@@ -203,10 +212,18 @@ void AddPulse(Creature const* enemy, Player const* bot, float yards, AuraEffect 
             facts->spell.effects[0].amount = static_cast<float>(running->GetAmount());
         effect.triggered = &facts->spell;
     }
-    Strike strike = PulseOf(effect, weapon);
+    Strike strike = PulseOf(effect, WeaponOf(enemy));
     // A creature's strike reaches a player's centre, but its area aura reaches the player's body
     if (strike && !cast)
         strike.radius += bot->GetObjectSize();
+    return strike;
+}
+
+void AddPulse(Creature const* enemy, Player const* bot, float yards, AuraEffect const* running, Harms& harms)
+{
+    Strike strike = StatedPulse(enemy, bot, running);
+    if (running->IsPeriodic())
+        strike = Stronger(strike, known.Find(PulseKey(enemy->GetEntry(), running->GetId(), running->GetEffIndex())));
     if (!Matters(yards, bot->GetPositionZ() - enemy->GetPositionZ(), strike.radius))
         return;
     Harm harm;
@@ -233,12 +250,54 @@ void AddPulses(Creature const* enemy, Player const* bot, float yards, Harms& har
                 AddPulse(enemy, bot, yards, running, harms);
     }
 }
+
+bool MayStrike(SpellInfo const& info)
+{
+    for (SpellEffectInfo const& effect : info.Effects)
+        if (EnemyHarmRules::MayStrike(effect.Effect, effect.TargetA.GetTarget(), effect.TargetB.GetTarget()))
+            return true;
+    return false;
+}
+
+// What this cast strikes around its caster, by the amounts and the radius its script gave it
+Strike StrikeOfCast(Spell* spell, Creature* caster)
+{
+    SpellCastTargets const& targets = spell->m_targets;
+    if (targets.HasDst() && caster->GetExactDist2d(targets.GetDstPos()) > CENTRE_YARDS)
+        return {};
+    SpellInfo const* const info = spell->GetSpellInfo();
+    SpellValue const* const value = spell->GetSpellValue();
+    Facts facts(*info);
+    for (std::size_t i = 0; i < facts.spell.effects.size(); ++i)
+    {
+        EnemyHarmRules::Effect& effect = facts.spell.effects[i];
+        effect.radius = info->Effects[i].CalcRadius(caster) * value->RadiusMod;
+        effect.amount += static_cast<float>(value->EffectBasePoints[i] - info->Effects[i].BasePoints);
+    }
+    ObjectGuid const target = targets.GetUnitTargetGUID();
+    return StrikeOf(facts.spell, !target || target == caster->GetGUID(), WeaponOf(caster));
+}
+
+// The periodic effect on the caster that made this cast; its number of ticks tells it from a proc
+AuraEffect const* TickOf(Spell const* spell, Creature const* caster)
+{
+    Aura const* const aura = caster->GetAura(spell->GetTriggeredByAuraSpellInfo()->Id);
+    for (std::uint8_t i = 0; aura && i < MAX_SPELL_EFFECTS; ++i)
+        if (AuraEffect const* const effect = aura->GetEffect(i))
+            if (effect->IsPeriodic() && effect->GetTickNumber() == spell->GetTriggeredByAuraTickNumber())
+                return effect;
+    return nullptr;
+}
+
+// The world's update: one number for all that its maps do in it
+std::uint32_t Update() { return static_cast<std::uint32_t>(GameTime::GetGameTimeMS().count()); }
 }  // namespace
 
 void LoadDeathStrikes()
 {
     std::uint32_t const started = getMSTime();
-    deathStrikes.clear();
+    known.Clear();
+    std::size_t kinds = 0;
     for (auto const& [entry, creature] : *sObjectMgr->GetCreatureTemplates())
     {
         if (creature.AIName != "SmartAI")
@@ -249,12 +308,46 @@ void LoadDeathStrikes()
         script.Read();
         if (!script.strike)
             continue;
-        deathStrikes.emplace(entry, script.strike);
+        known.State(DeathKey(entry), script.strike);
+        ++kinds;
         LOG_DEBUG("playerbots", "Creature {} strikes at its death: {:.0f} yd, {:.0f} damage, {:.2f} of the health",
                   entry, script.strike.radius, script.strike.damage, script.strike.share);
     }
-    LOG_INFO("server.loading", ">> Enemy harms: {} creature kinds strike around them at their death, in {} ms",
-             deathStrikes.size(), GetMSTimeDiffToNow(started));
+    LOG_INFO("server.loading", ">> Enemy harms: {} creature kinds strike around them at their death, in {} ms", kinds,
+             GetMSTimeDiffToNow(started));
+}
+
+void OnSpellCast(Spell* spell, Unit* unit)
+{
+    Creature* const caster = unit ? unit->ToCreature() : nullptr;
+    if (!caster || !spell || !MayStrike(*spell->GetSpellInfo()) || caster->IsControlledByPlayer())
+        return;
+    std::uint32_t const spellId = spell->GetSpellInfo()->Id;
+    if (Listed(spellId))
+        return;
+    Strike const strike = StrikeOfCast(spell, caster);
+    if (!strike)
+        return;
+    if (!spell->GetTriggeredByAuraTickNumber())
+    {
+        recent.Note(caster->GetGUID().GetRawValue(), Update(), strike);
+        return;
+    }
+    AuraEffect const* const tick = TickOf(spell, caster);
+    if (tick && known.SeePulse(PulseKey(caster->GetEntry(), tick->GetId(), tick->GetEffIndex()), strike))
+        LOG_INFO("playerbots", "Creature {} pulses by aura {} with spell {}: {:.0f} yd, {:.0f} damage",
+                 caster->GetEntry(), tick->GetId(), spellId, strike.radius, strike.damage);
+}
+
+void OnUnitDeath(Unit* unit, Unit* killer)
+{
+    Creature const* const dead = unit ? unit->ToCreature() : nullptr;
+    if (!dead || dead->IsControlledByPlayer())
+        return;
+    Strike const strike = recent.OfDeath(dead->GetGUID().GetRawValue(), Update());
+    if (known.SeeDeath(DeathKey(dead->GetEntry()), strike, killer == unit))
+        LOG_INFO("playerbots", "Creature {} struck at its death: {:.0f} yd, {:.0f} damage, {:.2f} of the health",
+                 dead->GetEntry(), strike.radius, strike.damage, strike.share);
 }
 
 void Find(PlayerbotAI* botAI, Player* bot, Harms& harms)
