@@ -575,7 +575,23 @@ void AllInRules()
               restarted.ByAsker(2)->deadline == now + 7000 && !restarted.RunStopped(2, now + 9000) &&
               !restarted.RunStopped(9, now + 9000),
           "a stopped run is back at the set-out step, once, with a deadline of its own");
+    // Groups-4 GD1: a stop that outlasted the deadline
+    uint32_t const later = now + 20000;
+    Purpose alone = *restarted.ByAsker(2);
+    alone.asker = 12;
+    alone.group = 120;
+    Check(restarted.Admit(alone) == Book::Result::Ok && restarted.Due(later) == std::vector<uint32_t>{2, 12},
+          "two set-out parties, both past their deadline at the start");
+    Check(!restarted.RunStopped(2, later + 600) && restarted.ByAsker(2)->step == SET_OUT_STEP &&
+              restarted.Due(later) == std::vector<uint32_t>{12} && restarted.Due(later + 600).size() == 2,
+          "the one with a person goes on at its step with a new deadline, the one of bots alone ends");
     Check(restarted.AllIn(2) && restarted.RunStarted(2, now + 8000), "and it can be started again");
+    Purpose gathers = Make(21, 210, now + 60);
+    gathers.kind = Kind::Dungeon;
+    gathers.state = State::Gathering;
+    Check(restarted.Admit(gathers) == Book::Result::Ok && !restarted.RunStopped(21, later + 600) &&
+              restarted.ByAsker(21)->state == State::Gathering && restarted.ByAsker(21)->deadline == later + 600,
+          "one that still gathers has a new deadline too");
     std::optional<Purpose> const ended = book.End(2, EndReason::Done);
     Check(ended && EndCode(EndReason::Done, ended->step) == 1, "the run's steps are not an end's");
 

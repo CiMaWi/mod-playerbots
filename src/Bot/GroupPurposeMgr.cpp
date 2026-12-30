@@ -579,17 +579,18 @@ void GroupPurposeMgr::Update(uint32 diff)
         {
             // Groups-3 GC19: its run was not saved over the stop. It begins anew at the person's entry and word
             uint32 const asker = _book.ByGroup(group)->asker;
-            if (_book.RunStopped(asker, Now() + sPlayerbotAIConfig.Assembly.DungeonRunSeconds))
+            bool const ran = _book.RunStopped(asker, Now() + sPlayerbotAIConfig.Assembly.DungeonRunSeconds);
+            Purpose const& purpose = *_book.ByAsker(asker);
+            if (ran)
             {
-                Purpose const& purpose = *_book.ByAsker(asker);
                 _book.SetWord(asker,
                               DungeonCompanyRules::Packed(DungeonCompanyRules::After(
                                   DungeonCompanyRules::Unpacked(purpose.word), DungeonCompanyRules::Heard::Stop)));
-                Save(purpose);
-                Publish();
                 LOG_INFO("playerbots", "Group purpose: the dungeon run of {} (group {}) waits for its person anew",
                          NameOf(asker), group);
             }
+            Save(purpose);
+            Publish();
             ApplyDungeon(group);
         }
     }

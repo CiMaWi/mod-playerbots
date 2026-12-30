@@ -600,7 +600,7 @@ enum class Wait : uint8_t
     None,
     LoggedOut,  // the person logged out: up to the leave bound, then AtEnd walks the party out
     Dead,       // the person is raised or runs back
-    Outside,    // the person comes in
+    Outside,    // the person comes in; one that went out and says nothing is left by AtEnd
     Members,    // bots on their way in: up to the entry bound, then the party goes on without them
     StartWord,  // the person's word, ready check or own step (MayStart)
     Held,       // the person said to hold
@@ -696,6 +696,7 @@ struct EndFacts
     bool userInside = false;
     uint32_t awaySeconds = 0;   // since the person logged out, or else since it left the dungeon
     bool leaveWord = false;     // the person said to leave
+    bool saidWait = false;      // the person said to wait for it
     uint32_t wipesHere = 0;     // wipes at one place, while the last one waits for the person
     bool missing = false;       // bots did not come back from the wipe in time
     bool botInside = false;     // a bot member still stands in the dungeon
@@ -731,8 +732,11 @@ inline Ending AtEnd(EndFacts const& facts)
     bool const done = facts.driverEnd == EndReason::Done || (facts.userLeads && facts.lastBossDown);
     // Out and dead is a ghost on its way back
     bool const out = facts.userOnline && facts.userAlive && !facts.userInside;
-    bool const leaves = facts.leavingSince ||
-                        (facts.userOnline ? facts.leaveWord || (done && out) : facts.awaySeconds >= facts.leaveSeconds);
+    // Groups-4 GD1: a logout and a silent way out have one bound; only the latter can be lifted by a word
+    bool const waitedOut = facts.awaySeconds >= facts.leaveSeconds;
+    bool const leaves =
+        facts.leavingSince ||
+        (facts.userOnline ? facts.leaveWord || (out && (done || (waitedOut && !facts.saidWait))) : waitedOut);
     if (leaves)
     {
         EndReason const reason = done ? EndReason::Done : EndReason::Cancelled;
@@ -1131,8 +1135,8 @@ inline bool Wiped(Watch& watch, Party const& party, bool allIn, bool livesInside
     return true;
 }
 
-// The person's party has no deadline once the person was inside: the wait for it has no end of its own, and AtEnd ends
-// its way out and the wait after a logout
+// The person's party has no deadline once the person was inside: AtEnd bounds the wait for one that logged out or went
+// out and says nothing; for one inside, or that said wait, the party waits without a limit
 inline bool DeadlineWaits(Watch const& watch) { return watch.wasIn; }
 
 struct Seen
@@ -1163,7 +1167,8 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
     bool const in = online && look.userInside;
     // A ghost on its way back is not away
     bool const away = watch.wasIn && (!online || (alive && !in));
-    if (in && watch.awaySince)
+    // Not by awaySince, which a death outside ends
+    if (in && !watch.in)
         seen.word = After(seen.word, Heard::Back);
     if (!away)
         watch.awaySince = 0;
@@ -1228,6 +1233,7 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
     end.userInside = in || !watch.wasIn;
     end.awaySeconds = awaySeconds;
     end.leaveWord = seen.word.leave == Leave::Go;
+    end.saidWait = seen.word.leave == Leave::Stay;
     end.wipesHere = waits && back ? watch.wipesHere : 0;
     end.missing = waits && missing;
     end.botInside = look.botInside;
