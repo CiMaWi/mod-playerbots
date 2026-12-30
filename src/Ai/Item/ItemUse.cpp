@@ -34,6 +34,7 @@
 #include "ItemUsePacket.h"
 #include "ItemUseRules.h"
 #include "Log.h"
+#include "MoveSpline.h"
 #include "NaturalTurn.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -598,8 +599,8 @@ BotItems* PendingOf(Spell const* spell, Unit* caster)
 
 std::string RefusalWord(Cause cause, std::uint32_t engine)
 {
-    if (cause == Cause::Engine)
-        return "refused:engine:" + std::to_string(engine);
+    if (cause == Cause::Engine || cause == Cause::Handler)
+        return "refused:" + std::string(CauseWord(cause)) + ":" + std::to_string(engine);
     return "refused:" + std::string(CauseWord(cause));
 }
 
@@ -704,8 +705,20 @@ UseResult Use(Player* bot, Request const& request)
     // as a client does: stand for a cast or a channel, face the unit
     Record const& record = *found.record;
     PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
+    char const* stopWord = "none";
     if ((record.castMs || record.channeled) && bot->isMoving())
-        BotMotion::Stop(botAI, *bot);
+        stopWord = BotMotion::Stop(botAI, *bot) ? "made" : "refused";
+    // still walking: nothing is sent, the bot asks again when it stands. No row but the test's
+    if (OnTheMove(bot->isMoving(), record.castMs, record.channeled) != Cause::None)
+    {
+        LOG_DEBUG("playerbots", "ITEM moving: {} {} spell {} caller {} stop={} flags={:#x} splineDone={}",
+                  bot->GetName(), request.item.entry, spellId, CallerWord(request.caller), stopWord,
+                  bot->GetUnitMovementFlags(), bot->movespline->Finalized());
+        result.cause = Cause::Moving;
+        if (request.caller == Caller::Test)
+            WriteRow(bot, request.caller, RefusalWord(Cause::Moving, 0), request.item.entry, spellId, kind);
+        return result;
+    }
     if (botAI && found.unit && found.unit != bot)
         botAI->Face(TurnGoal::At(found.unit), TurnSnapSite::UseItem);
 
@@ -748,15 +761,17 @@ UseResult Use(Player* bot, Request const& request)
         // WI26: what the handler answered (opcode 0: nothing sent), and the state it read
         LOG_INFO("playerbots",
                  "ITEM handler: {} {} spell {} caller {} answer {} spell {} result {} queued={} moving={}->{} "
-                 "fight={} mounted={} form={} mover={} target={}",
+                 "fight={} mounted={} form={} mover={} target={} stop={} flags={:#x} splineDone={}",
                  bot->GetName(), request.item.entry, spellId, CallerWord(request.caller),
                  answer ? answer->handlerOpcode : 0, answer ? answer->handlerSpell : 0,
                  answer ? answer->handlerResult : 0, bot->SpellQueue.size() > queuedBefore, movingBefore,
                  bot->isMoving(), bot->IsInCombat(), bot->IsMounted(),
                  static_cast<std::uint32_t>(bot->GetShapeshiftForm()), bot->m_mover == bot,
-                 static_cast<std::uint32_t>(request.target.kind));
+                 static_cast<std::uint32_t>(request.target.kind), stopWord, bot->GetUnitMovementFlags(),
+                 bot->movespline->Finalized());
         result.cause = Cause::Handler;
-        WriteRow(bot, request.caller, RefusalWord(Cause::Handler, 0), request.item.entry, spellId, kind);
+        std::uint32_t const answered = answer ? answer->handlerResult : 0;
+        WriteRow(bot, request.caller, RefusalWord(Cause::Handler, answered), request.item.entry, spellId, kind);
         return result;
     }
 
@@ -918,7 +933,7 @@ UseResult Socket(Player* bot, SocketRequest const& request)
                  enchants[1], enchants[2], now[0], now[1], now[2], CallerWord(request.caller),
                  answer ? answer->handlerOpcode : 0, answer ? answer->handlerResult : 0);
         result.cause = Cause::Handler;
-        WriteRow(bot, request.caller, RefusalWord(Cause::Handler, 0), first, 0, 0);
+        WriteRow(bot, request.caller, RefusalWord(Cause::Handler, answer ? answer->handlerResult : 0), first, 0, 0);
         return result;
     }
     result.outcome = Outcome::Used;

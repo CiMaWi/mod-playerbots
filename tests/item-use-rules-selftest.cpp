@@ -1103,6 +1103,16 @@ void WalkCases()
     walkMutant = WalkMutant::None;
 }
 
+void MovingCases()
+{
+    Expect(OnTheMove(true, 3000, false), Cause::Moving, "moving: a cast time on the walk");
+    Expect(OnTheMove(true, 0, true), Cause::Moving, "moving: a channel on the walk");
+    Expect(OnTheMove(true, 0, false), Cause::None, "moving: an instant use on the walk");
+    Expect(OnTheMove(false, 3000, false), Cause::None, "moving: a cast time standing");
+    Check(!RestsAfter(Cause::Moving), "moving: no rest, asked again when the bot stands");
+    Check(CauseWord(Cause::Moving) == "moving" && CauseWord(Cause::Handler) == "handler", "moving: its word");
+}
+
 void Search()
 {
     constexpr std::uint32_t SEEDS = 2000;
@@ -1157,6 +1167,7 @@ int main(int argc, char** argv)
     SignCases();
     AdvanceCases();
     WalkCases();
+    MovingCases();
     Search();
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;

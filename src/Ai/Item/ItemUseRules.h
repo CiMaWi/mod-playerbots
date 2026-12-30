@@ -510,6 +510,13 @@ WalkAnswer OnTheWalk(bool walking, Cause cause, bool movingOnly, bool steps, Ask
         return WalkAnswer::Stop;
     return cause == Cause::None ? WalkAnswer::Use : WalkAnswer::Refuse;
 }
+
+// `moving`: whether the bot still moves after the stop. The game's handler refuses a cast of a moving player, so a use
+// with a cast time or a channel is not sent; an instant use goes on
+constexpr Cause OnTheMove(bool moving, std::uint32_t castMs, bool channeled)
+{
+    return moving && (castMs || channeled) ? Cause::Moving : Cause::None;
+}
 }  // namespace ItemUse
 
 #endif
