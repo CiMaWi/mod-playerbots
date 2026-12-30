@@ -1467,6 +1467,286 @@ inline void NoteStrandedExit(Trip& trip, Stranded& stranded, bool cast)
     stranded.told = stranded.told || !cast;
     trip.transportNotes.push_back({TransportEvent::StrandedHearth, trip.offFirst.entry, cast ? 1u : 0u});
 }
+
+// ---- The crossing in hand: one rule for a vessel's edge (consolidation 5, CN.110) ----
+// The trip, the get-off and the follower each say which stop, which direction and what comes next. StepCrossing says
+// what the bot does at that edge. Until they ask it, only tests/vessel-crossing-selftest.cpp calls it, which compares
+// it with StepTransport, StepOffFirst and FollowStep
+
+// One wrong rule at a time, for the selftest; the server builds with none
+enum class CrossMutant : std::uint8_t
+{
+    None,
+    NoSlack,
+    PoseIsEnough,
+    CarAtFirstLook,
+    CreepIgnored,
+    AgeIgnored,
+    OldLookJudges,
+    CutSpendsRow,
+    CutForgetsRow,
+    NoLongestStep,
+    SpentRowAgain,
+    RowsKeptAtNextStop,
+    DeckAtAnyTime,
+    DeckOnlyAtStop,
+    DockReachWide,
+    WalkedAgainForEver,
+    Count
+};
+
+#ifdef CROSSING_MUTANTS
+inline CrossMutant crossMutant = CrossMutant::None;
+inline bool Wrong(CrossMutant which) { return crossMutant == which; }
+#else
+constexpr bool Wrong(CrossMutant) { return false; }
+#endif
+
+// What the owner of a crossing asks, and what the bot sees
+struct CrossView
+{
+    std::uint32_t nowMs{0};
+    CrossFor who{CrossFor::Trip};
+    // The edge: the stop's record and its index. Null: none now, a step that began is only seen to its end
+    TravelCrossing::Stop const* stop{nullptr};
+    std::uint32_t stopIndex{TravelCrossing::NO_STOP};
+    TravelCrossing::Direction direction{TravelCrossing::Direction::Board};
+    // The last look at the vessel: when, whether it is new with this view, the stop whose pose the vessel had (NO_STOP:
+    // none), whether it had moved since the look before, and its place in its period then
+    std::uint32_t lookMs{0};
+    bool looked{false};
+    std::uint32_t at{TravelCrossing::NO_STOP};
+    bool moved{false};
+    bool found{false};
+    std::uint32_t progressMs{0};
+    TravelRoute::Point bot;
+    TravelLifecycle::Point offset;  // aboard
+    // The passenger check's verdict on the step, where the owner takes it for this vessel
+    std::optional<TravelLifecycle::Outcome> outcome;
+    // Aboard the bot walks to its row while the vessel stands, and from this long before it docks. -1: not before;
+    // NO_DEADLINE: at any time
+    std::int64_t leadMs{-1};
+};
+
+enum class CrossWord : std::uint8_t
+{
+    None,      // no edge asked, and no step under way
+    Walk,      // to the row's dock point
+    Deck,      // on the deck to the row's deck point
+    Wait,      // for the vessel, or (Crossing::ended) for the look that judges the step
+    Cross,     // now, by the row (CrossBegun once it is issued)
+    UnderWay,  // the step runs
+    Across,
+    CutOff,  // the vessel left during the step; the row stays
+    NoRow    // every row of the edge is spent, or it has none
+};
+
+struct CrossAnswer
+{
+    CrossWord word{CrossWord::None};
+    TravelCrossing::Row const* row{nullptr};  // Walk, Deck, Wait, Cross
+    TravelCrossing::Move move;                // Cross: as the stand test timed it
+    bool stands{false};                       // the last look saw the vessel stand at the stop
+};
+
+// The bot turns to an edge: another one than before has every row, and nothing was seen there yet
+inline void TurnTo(Crossing& crossing, CrossFor who, std::uint32_t stopIndex, TravelCrossing::Direction direction)
+{
+    if (crossing.who == who && crossing.stop == stopIndex && crossing.direction == direction)
+        return;
+    std::uint8_t const row = Wrong(CrossMutant::RowsKeptAtNextStop) ? crossing.row : 0;
+    crossing = {};
+    crossing.who = who;
+    crossing.stop = stopIndex;
+    crossing.direction = direction;
+    crossing.row = row;
+}
+
+// A look at the vessel, also on a turn on which the owner asks nothing else
+inline void SeeVessel(Crossing& crossing, CrossView const& view)
+{
+    if (view.stop && !crossing.begunMs && !crossing.ended)
+        TurnTo(crossing, view.who, view.stopIndex, view.direction);
+    if (!view.looked)
+        return;
+    if (crossing.stop == TravelCrossing::NO_STOP || view.at != crossing.stop)
+        crossing.standsMs = 0;
+    else if (!crossing.standsMs || (view.moved && !Wrong(CrossMutant::CreepIgnored)))
+        crossing.standsMs = std::max<std::uint32_t>(view.lookMs, 1);
+}
+
+// The ms the vessel still stood at the edge's stop at the last look, negative when it did not: a stop's window says it;
+// a car without one stands once two looks TRANSPORT_SCAN_MS apart saw it there, and then for NO_DEADLINE
+inline std::int64_t StoodMs(Crossing const& crossing, CrossView const& view, TravelCrossing::Stop const& stop)
+{
+    if (crossing.stop == TravelCrossing::NO_STOP || view.at != crossing.stop)
+        return -1;
+    if (Wrong(CrossMutant::PoseIsEnough))
+        return NO_DEADLINE;
+    if (stop.hasWindow && stop.periodMs)
+        return WindowLeftMs(stop, view.progressMs);
+    bool const twice = crossing.standsMs && view.lookMs - crossing.standsMs >= TRANSPORT_SCAN_MS;
+    return twice || (crossing.standsMs && Wrong(CrossMutant::CarAtFirstLook)) ? NO_DEADLINE : -1;
+}
+
+// The row in use failed: cross_failed with its amount, and the next one is taken
+inline void SpendCrossRow(Crossing& crossing, std::uint32_t entry, std::uint32_t amount,
+                          std::vector<TransportNote>& notes)
+{
+    notes.push_back({TransportEvent::CrossFailed, entry, amount});
+    if (!Wrong(CrossMutant::SpentRowAgain))
+        ++crossing.row;
+    crossing.walkYards = 0.0f;
+    crossing.walkLaunch = 0;
+}
+
+inline TravelCrossing::Row const* CrossRow(Crossing const& crossing, TravelCrossing::Stop const& stop)
+{
+    std::span<TravelCrossing::Row const> const rows = stop.Rows(crossing.direction);
+    return crossing.row < rows.size() ? &rows[crossing.row] : nullptr;
+}
+
+// One turn at a vessel's edge. A step that began is seen to its end first, on the edge it began at: across; or it
+// ended without success (cancelled, or CROSS_MAX_MS passed), and a look taken since then says whether the row failed
+// (the vessel stands: the row is spent) or the vessel left under it (cut off: the row stays). Then the edge the owner
+// asks: to the row's point, and across once the vessel stands long enough for the row's move and CROSS_SLACK_MS
+inline CrossAnswer StepCrossing(Crossing& crossing, CrossView const& view, std::vector<TransportNote>& notes)
+{
+    using TravelCrossing::Direction;
+    using TravelLifecycle::Outcome;
+    CrossAnswer answer;
+    if (crossing.begunMs)
+    {
+        if (view.outcome == Outcome::Boarded || view.outcome == Outcome::Exited)
+        {
+            notes.push_back({TransportEvent::Crossed, crossing.entry, crossing.amount});
+            crossing = {};
+            answer.word = CrossWord::Across;
+            return answer;
+        }
+        bool const failed = view.outcome == Outcome::Cancelled || view.outcome == Outcome::Lost;
+        bool const longest = view.nowMs - crossing.begunMs >= CROSS_MAX_MS && !Wrong(CrossMutant::NoLongestStep);
+        if (!failed && !longest)
+        {
+            SeeVessel(crossing, view);
+            answer.word = CrossWord::UnderWay;
+            return answer;
+        }
+        crossing.begunMs = 0;
+        crossing.ended = true;
+    }
+    if (crossing.ended)
+    {
+        if (!view.looked && !Wrong(CrossMutant::OldLookJudges))
+        {
+            answer.word = CrossWord::Wait;
+            return answer;
+        }
+        crossing.ended = false;
+        if (view.at == crossing.stop || Wrong(CrossMutant::CutSpendsRow))
+            SpendCrossRow(crossing, crossing.entry, crossing.amount, notes);
+        else
+        {
+            notes.push_back({TransportEvent::CrossCut, crossing.entry, crossing.amount});
+            if (Wrong(CrossMutant::CutForgetsRow))
+                crossing.row = 0;
+            SeeVessel(crossing, view);
+            answer.word = CrossWord::CutOff;
+            return answer;
+        }
+    }
+    SeeVessel(crossing, view);
+    if (!view.stop)
+        return answer;
+    TravelCrossing::Stop const& stop = *view.stop;
+    std::int64_t const stoodMs = StoodMs(crossing, view, stop);
+    std::uint32_t const ageMs = Wrong(CrossMutant::AgeIgnored) ? 0 : view.nowMs - view.lookMs;
+    answer.stands = stoodMs >= 0;
+    answer.row = CrossRow(crossing, stop);
+    if (!answer.row)
+    {
+        answer.word = CrossWord::NoRow;
+        return answer;
+    }
+    float startYards = 0.0f;
+    if (view.direction == Direction::Board)
+    {
+        TravelRoute::Point const dock{stop.mapId, answer.row->dock.x, answer.row->dock.y, answer.row->dock.z};
+        float const reach = Wrong(CrossMutant::DockReachWide) ? 2.0f * DOCK_REACH_YARDS : DOCK_REACH_YARDS;
+        startYards = view.bot.mapId == dock.mapId ? TravelRoute::Distance(view.bot, dock) : reach + 1.0f;
+        if (startYards > reach)
+        {
+            answer.word = CrossWord::Walk;
+            return answer;
+        }
+    }
+    else
+    {
+        startYards = OffsetYards(view.offset, answer.row->deck);
+        if (startYards > DECK_REACH_YARDS)
+        {
+            std::uint32_t const period = std::max<std::uint32_t>(stop.periodMs, 1);
+            std::int64_t const docksInMs =
+                view.found ? DocksInMs(stop, view.progressMs % period + ageMs % period) : NO_DEADLINE;
+            bool const early = docksInMs <= view.leadMs && !Wrong(CrossMutant::DeckOnlyAtStop);
+            answer.word =
+                answer.stands || early || Wrong(CrossMutant::DeckAtAnyTime) ? CrossWord::Deck : CrossWord::Wait;
+            return answer;
+        }
+    }
+    answer.move = TravelCrossing::MoveOf(*answer.row, view.direction, startYards);
+    std::int64_t const needMs = static_cast<std::int64_t>(std::ceil(answer.move.seconds * 1000.0f)) +
+                                (Wrong(CrossMutant::NoSlack) ? 0 : CROSS_SLACK_MS);
+    answer.word = answer.stands && stoodMs - ageMs >= needMs ? CrossWord::Cross : CrossWord::Wait;
+    return answer;
+}
+
+// The owner's glue launched the step by the row in use: `cross`, seen to its end from here
+inline void CrossBegun(Crossing& crossing, TravelCrossing::Stop const& stop, std::uint32_t nowMs,
+                       std::vector<TransportNote>& notes)
+{
+    TravelCrossing::Row const* const row = CrossRow(crossing, stop);
+    if (!row)
+        return;
+    crossing.begunMs = std::max<std::uint32_t>(nowMs, 1);
+    crossing.entry = stop.entry;
+    crossing.amount = TravelCrossing::EventAmount(stop.stop, crossing.direction, row->seq);
+    notes.push_back({TransportEvent::Cross, crossing.entry, crossing.amount});
+}
+
+// No way to the point of the row in use (the walk to its dock point given up, its deck path refused): the row is
+// spent. Not while a step is under way or judged. False: nothing was spent
+inline bool CrossRowRefused(Crossing& crossing, TravelCrossing::Stop const& stop, std::vector<TransportNote>& notes)
+{
+    TravelCrossing::Row const* const row = CrossRow(crossing, stop);
+    if (crossing.begunMs || crossing.ended || !row)
+        return false;
+    SpendCrossRow(crossing, stop.entry, TravelCrossing::EventAmount(stop.stop, crossing.direction, row->seq), notes);
+    return true;
+}
+
+// The walk to the dock point of the row in use was ordered from `yards` away
+inline void CrossWalkBegun(Crossing& crossing, float yards, std::uint32_t launch)
+{
+    crossing.walkYards = std::max(yards, 0.01f);
+    crossing.walkLaunch = launch;
+}
+
+// That walk ended `yards` short of the point. One that came at least DOCK_REACH_YARDS nearer is ordered again (true);
+// one that did not spends the row
+inline bool CrossWalkEnded(Crossing& crossing, TravelCrossing::Stop const& stop, float yards,
+                           std::vector<TransportNote>& notes)
+{
+    if (crossing.walkYards <= 0.0f || crossing.walkYards - yards >= DOCK_REACH_YARDS ||
+        Wrong(CrossMutant::WalkedAgainForEver))
+    {
+        crossing.walkYards = 0.0f;
+        crossing.walkLaunch = 0;
+        return true;
+    }
+    CrossRowRefused(crossing, stop, notes);
+    return false;
+}
 }  // namespace TravelLegs
 
 #endif

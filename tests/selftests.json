@@ -3173,6 +3173,15 @@
             "success": "walk-choice: \\d+ passed, 0 failed"
         },
         {
+            "file": "vessel-crossing-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel"
+            ],
+            "success": "mutants missed: 0[\\s\\S]*vessel-crossing: \\d+ passed, 0 failed"
+        },
+        {
             "file": "walk-rules-selftest.cpp",
             "includes": [
                 "src/Mgr/Move",

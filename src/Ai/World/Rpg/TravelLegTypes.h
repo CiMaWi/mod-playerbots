@@ -220,6 +220,31 @@ struct FollowCrossing
     OwedRide owed;
 };
 
+// Who a crossing in hand is for
+enum class CrossFor : std::uint8_t
+{
+    Trip,
+    GetOff,
+    Follower
+};
+
+// The crossing in hand (TravelLegs::StepCrossing): the one edge between a dock and a vessel's deck that a bot works at.
+// Its owner says which stop and direction and what comes next; this holds what happens at the edge
+struct Crossing
+{
+    CrossFor who{CrossFor::Trip};
+    std::uint32_t stop{TravelCrossing::NO_STOP};  // the stop record's index; NO_STOP: no edge in hand
+    TravelCrossing::Direction direction{TravelCrossing::Direction::Board};
+    std::uint8_t row{0};          // the row in use; those before it are spent
+    std::uint32_t standsMs{0};    // the first of the looks that saw the vessel stay at the stop; 0: the last did not
+    float walkYards{0.0f};        // the walk to the row's dock point: how far the bot was at its order (0: none)
+    std::uint32_t walkLaunch{0};  // and that order (MoveRecord::launch)
+    std::uint32_t begunMs{0};     // when the step began; 0: none under way
+    std::uint32_t entry{0};       // the step's vessel and event amount
+    std::uint32_t amount{0};
+    bool ended{false};  // the step ended without success; the next look says whether the vessel still stands
+};
+
 // What the current leg saw of the bot: follower ticks mounted, time in combat and deaths. The follower counts the
 // ticks; NoteLife counts combat (PlayerbotAI's engine changes) and deaths (WorldLogWriter's death hooks), because the
 // follower runs in neither the combat nor the dead engine
