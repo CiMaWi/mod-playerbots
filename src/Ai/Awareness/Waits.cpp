@@ -67,12 +67,26 @@ bool AnswersUnsighted(Creature const* caller, Creature const* callee, Player con
 
 namespace
 {
-// AU5b: the one engine test of the call, asked per pair by the chain: that, and whether the one that calls sees it
-// (`sight`: the caller, or the bot when the target calls from the bot's place)
-bool AnswersCall(Creature const* caller, Creature const* callee, WorldObject const* sight, Player const* bot,
-                 bool hidden)
+// AZ10: the clauses of a neutral creature that joins the bot's fight with `target` by sight, asked after the place test
+AwarenessRules::SightJoinClauses SightClausesOf(Creature const* callee, Creature const* target, Player const* bot)
 {
-    return AnswersUnsighted(caller, callee, bot, hidden) && sight->IsWithinLOSInMap(callee);
+    AwarenessRules::SightJoinClauses clauses;
+    clauses.friendly = callee->IsFriendlyTo(target);
+    clauses.free = callee->IsAlive() && !callee->IsInEvadeMode() && !callee->IsEngaged();
+    clauses.owned = !callee->GetCharmerOrOwnerGUID().IsEmpty();
+    clauses.sees = callee->CanSeeOrDetect(bot, true);
+    return clauses;
+}
+
+// AU5b: the one engine test of the call, asked per pair by the chain: that, and whether the one that calls sees it
+// (`sight`: the caller, or the bot when the target calls from the bot's place). AZ10: a `neutral` callee answers no
+// call and comes by sight
+bool AnswersCall(Creature const* caller, Creature const* callee, WorldObject const* sight, Player const* bot,
+                 bool hidden, bool neutral)
+{
+    bool const comes = neutral ? AwarenessRules::JoinsBySight(SightClausesOf(callee, caller, bot))
+                               : AnswersUnsighted(caller, callee, bot, hidden);
+    return comes && sight->IsWithinLOSInMap(callee);
 }
 }  // namespace
 
@@ -110,8 +124,9 @@ AwarenessRules::UnitList JoinersIn(Player* bot, Picture const& picture, std::int
     {
         Creature const* caller = creatureAt(callerRef);
         Creature const* callee = creatureAt(calleeRef);
+        bool const neutral = picture.units[static_cast<std::size_t>(calleeRef)].side != Side::Enemy;
         return caller && callee &&
-               AnswersCall(caller, callee, atBot ? static_cast<WorldObject const*>(bot) : caller, bot, hidden);
+               AnswersCall(caller, callee, atBot ? static_cast<WorldObject const*>(bot) : caller, bot, hidden, neutral);
     };
     bool const fromBot = reach == AwarenessRules::CallReach::Chain && AwarenessRules::OpensFromRange(picture.self.role);
     joiners = AwarenessRules::CallChain(picture, slot, AssistRadius(), reach, fromBot, asks);

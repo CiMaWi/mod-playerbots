@@ -112,8 +112,9 @@ std::uint64_t FightsWhom(Player* bot, Unit* unit);
 void Snapshot(PlayerbotAI const* botAI, Player* subject, Store& into);
 
 // Who reaches this point of the bot's map (AwarenessRules::JudgePoint, INTERFACE.md §3.2) on a picture at most
-// FRESH_IN_FIGHT_MS old whoever asks. No row, no side effect; a bot that is not in the world answers not in view
-AwarenessRules::PointAnswer JudgePoint(PlayerbotAI* botAI, Position const& position);
+// FRESH_IN_FIGHT_MS old whoever asks. No row, no side effect; a bot that is not in the world answers not in view.
+// AZ14: `deepPoint`, the point is in deep water
+AwarenessRules::PointAnswer JudgePoint(PlayerbotAI* botAI, Position const& position, bool deepPoint = false);
 
 // `sides` (AwarenessRules::JudgeSides, INTERFACE.md §3.8) about the unit of this guid, 0 or the bot's own guid naming
 // the bot: whether its side holds the fight it stands in, from the links of a picture at most FRESH_IN_FIGHT_MS old. A
@@ -137,6 +138,11 @@ enum class PullAsk : std::uint8_t
     Now
 };
 AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targetGuid, PullAsk pull = PullAsk::None);
+
+// AZ11 (AZ.4): whether `target` leaves this unit as `town`, whatever its strength (AwarenessRules::LeftAsTown): for a
+// caller that lists candidates, so none of the other side's people takes a place in its list. False for a unit the
+// picture lacks. The threads as JudgeTarget; no row
+bool LeftAsTown(PlayerbotAI* botAI, std::uint64_t targetGuid);
 
 // AW55 (INTERFACE.md §3.9 part 5): the bot is in the careful stretch now (AwarenessRules::InCareStretch of the store's
 // newest start, at the bot's place: a rise with the last death's place, or AS13's survived flight with its end and its
@@ -323,9 +329,9 @@ bool HandleCheckCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vi
 // `playerbots aw judge <bot> point <x> <y> <z> | from <unit> <how> [expect=<word,..>]`: the point judgement as a line;
 // with expect= a test's verdict line (FIXTURE check), the words clear, reached, inview, outview, takeable, untakeable,
 // supported (support above weight), unsupported (support 0). `sides <unit>` (holds, outweighed) and `target <unit>`
-// (take, leave, none, strong, many, unknown, joins0) ask JudgeSides and JudgeTarget about a unit named first by name;
-// `fight` (AW57) reads the open fight's stored judgement (stay, leave, none; the scope words judged, player, helped,
-// instance, fled)
+// (take, leave, none, strong, many, unknown, town, joins0) ask JudgeSides and JudgeTarget about a unit named first by
+// name; `fight` (AW57) reads the open fight's stored judgement (stay, leave, none; the scope words judged, player,
+// helped, instance, fled)
 bool HandleJudgeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest);
 // `playerbots aw worth <bot> [reset]`: the worth the bot fights with; reset: what it has learned from its fights since
 // its login goes (the worth and the seconds a fight takes it), so a case judges every bot alike
@@ -412,7 +418,8 @@ bool HandleTermCommand(ChatHandler* handler, std::string_view rest);
 // world log wants the type. The bot's own attack on a target it picked (AttackAction::Attack, the action's name)
 void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view action);
 // AX7d1 (HoldFirstRules.h): the bot's own attack on a target makes the hold its last answer about it named a promise,
-// and ends the promise for any other target. Whether or not a row is wanted
+// and ends the promise for any other target. While a promise for this target stands, its held one and its clock stay
+// (class-combat-5 KG10). Whether or not a row is wanted
 void PromiseHold(PlayerbotAI* botAI, std::uint64_t targetGuid);
 // The promised hold is still to come and no fight has begun: nothing else of the bot starts the fight
 bool HoldPending(PlayerbotAI* botAI);

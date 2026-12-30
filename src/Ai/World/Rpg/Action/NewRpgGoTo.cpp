@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "Awareness.h"
+#include "BlockedWayTypes.h"
 #include "BotMotion.h"
 #include "BotTravel.h"
 #include "CellImpl.h"
@@ -30,6 +31,7 @@
 #include "NaturalTurn.h"
 #include "NewRpgAction.h"
 #include "NewRpgBaseAction.h"
+#include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
@@ -1078,9 +1080,11 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             }
             // No way round a creature, and the caller did not ask first (WalkBlocked): the next status update ends the
             // status with the danger outcome. A walk that is no status's own fails
-            if (WalkWatch::ReadBlocked(walk.watch, botAI))
+            std::vector<BlockedWay::Spot> shut;
+            if (WalkWatch::ReadBlocked(walk.watch, botAI, &shut))
             {
                 localEnded();
+                NewRpgHelpers::NoteOrderShutBy(botAI, shut);
                 NewRpgStatus const now = botAI->rpgInfo.GetStatus();
                 if (now != RPG_IDLE && now != RPG_DO_QUEST && now != RPG_DO_GATHER && !travel.Trip())
                 {

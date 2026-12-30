@@ -490,11 +490,12 @@ void Team(ChatHandler* handler, Player* bot, std::string const& rest)
 }
 
 // honor <bot> picks <n> | short (loadouts WLO6b, test-only): the wallet from the bot's own PvP buy pick, so a scenario
-// names no price. `picks <n>`: the honor and arena points of the first <n> picks at the full wallet (the caps), so the
-// pick then holds those <n>; `short`: arena points 0 and honor 1 below the cheapest pick, lowered until the pick is
-// empty. Set the gold first (the pick pays it too). One `FIXTURE check <bot>: ok|gap, ..` row: ok when the pick holds
-// <n> items (`short`: none, after a pick at the caps), gap otherwise (a level no catalogue item reaches; fewer picks
-// than asked: the pick takes the largest gain first, so a dear item leaves too little honor for a second)
+// names no price. `picks <n>`: the honor and arena points of the first <n> picks of a purse that holds <n>, so the
+// pick then holds those <n>: the full wallet (the caps), else honor alone (the honor vendors stand side by side in the
+// capitals, the arena points' do not), lowered below the dearest pick until <n> cheaper ones fit; `short`: arena points
+// 0 and honor 1 below the cheapest pick, lowered until the pick is empty. Set the gold first (the pick pays it too).
+// One `FIXTURE check <bot>: ok|gap, ..` row: ok when the pick holds <n> items (`short`: none, after a pick at the
+// caps), gap otherwise (a level no catalogue item reaches, or no purse that holds <n>)
 void HonorFromPick(ChatHandler* handler, Player* bot, uint32 wanted, bool shortOf)
 {
     constexpr uint32 HONOR_CAP = 75000;
@@ -505,25 +506,28 @@ void HonorFromPick(ChatHandler* handler, Player* bot, uint32 wanted, bool shortO
     Loadout::RefreshBuyPick(bot);
     std::vector<LoadoutRules::BuyChoice> const full = Loadout::BuyPickOf(guid);
     std::vector<LoadoutRules::BuyChoice> picks = full;
-    uint32 honor = 0;
-    uint32 points = 0;
-    if (shortOf)
-        for (uint32 round = 0; round < 64 && !picks.empty(); ++round)
-        {
-            uint32 cheapest = HONOR_CAP;
-            for (LoadoutRules::BuyChoice const& pick : picks)
-                cheapest = std::min(cheapest, pick.cost.honor);
-            honor = cheapest ? cheapest - 1 : 0;
-            bot->SetHonorPoints(honor);
-            Loadout::RefreshBuyPick(bot);
-            picks = Loadout::BuyPickOf(guid);
-        }
-    else
+    for (uint32 round = 0; round < 64 && !picks.empty() && (shortOf || picks.size() < wanted); ++round)
     {
-        for (size_t i = 0; i < full.size() && i < wanted; ++i)
+        auto const [cheapest, dearest] = std::minmax_element(
+            picks.begin(), picks.end(), [](LoadoutRules::BuyChoice const& a, LoadoutRules::BuyChoice const& b)
+            { return a.cost.honor < b.cost.honor; });
+        uint32 const above = shortOf ? cheapest->cost.honor : dearest->cost.honor;
+        if (bot->GetArenaPoints())
+            bot->SetArenaPoints(0);
+        else
+            bot->SetHonorPoints(above ? above - 1 : 0);
+        Loadout::RefreshBuyPick(bot);
+        picks = Loadout::BuyPickOf(guid);
+    }
+
+    if (!shortOf)
+    {
+        uint32 honor = 0;
+        uint32 points = 0;
+        for (size_t i = 0; i < picks.size() && i < wanted; ++i)
         {
-            honor += full[i].cost.honor;
-            points += full[i].cost.arenaPoints;
+            honor += picks[i].cost.honor;
+            points += picks[i].cost.arenaPoints;
         }
         bot->SetHonorPoints(honor);
         bot->SetArenaPoints(points);

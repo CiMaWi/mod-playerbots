@@ -49,6 +49,7 @@
 #include "DungeonVisits.h"
 #include "EarnFeed.h"
 #include "EncounterBook.h"
+#include "EnemyHarms.h"
 #include "EnemyPicture.h"
 #include "FlightMap.h"
 #include "FriendMgr.h"
@@ -1127,6 +1128,7 @@ public:
         BotStores::RegisterForget("preferred mounts", CheckMountStateAction::ForgetBot);
         Awareness::LoadCasting();  // AS28: the creature kinds that keep a spell's range, from the scripts just loaded
         LoadCreatureHealers();     // KE2h: the creature kinds that heal, from the same spells and scripts
+        EnemyHarms::LoadDeathStrikes();  // AZ9: the creature kinds whose death harms those near, from the same
 
         // pathing PA199e: one query, an immutable table before any bot runs; the gather index asks it (PB13g)
         UnreachedSpawns::Load();

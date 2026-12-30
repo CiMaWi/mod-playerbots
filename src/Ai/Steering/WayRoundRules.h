@@ -87,6 +87,7 @@ enum class Mutant : std::uint8_t
     EndOutsideFights,
     EndInTwoFights,
     BandAtTheCells,
+    NextFightAtTheCells,
     NoRim,
     NonePassed,
     PassedInTheBand,
@@ -98,7 +99,8 @@ enum class Mutant : std::uint8_t
     TurnsAtTheBot,
     GuessThroughThePlayer,
     AnswersLeftWithTheFloor,
-    RimAnywhere
+    RimAnywhere,
+    NoStepOffTheWall
 };
 inline Mutant mutant = Mutant::None;
 inline bool keptShort = false;  // a kept answer that fell short was used: the caller's ground was not asked
@@ -1202,13 +1204,18 @@ private:
         }
         if ((shut & ~_s.shut[v]) || TwoAtOnce(fight, _s.fight[v]))
             return;
-        // The bot may stand nearer to a circle than any cell does, a moving one may cross the step, and between two
-        // cells off a circle's height band the floor may lie in it: the drawing would refuse the way
+        // The bot may stand nearer to a circle than any cell does, a moving one may cross the step, between two cells
+        // off a circle's height band the floor may lie in it, and between a cell in one fight and a cell in another
+        // both circles may lie: the drawing would refuse the way
         bool offBand = joined && (_s.offBand[w] || _s.offBand[v]);
 #ifdef WAY_ROUND_RULES_MUTANTS
         offBand = offBand && !Is(Mutant::BandAtTheCells);
 #endif
-        std::uint32_t const check = byTheYard || !joined || offBand ? _active : moving;
+        bool nextFight = _s.fight[v] && (fight & ~_s.fight[v]);
+#ifdef WAY_ROUND_RULES_MUTANTS
+        nextFight = nextFight && !Is(Mutant::NextFightAtTheCells);
+#endif
+        std::uint32_t const check = byTheYard || !joined || offBand || nextFight ? _active : moving;
         Priced step{length, true};
         if (check)
             step = Line(a, b, _s.yards[v], 0.0f, false, check);
@@ -1302,12 +1309,15 @@ private:
             if (v == START)
             {
                 for (std::size_t i = 0; i < _sampleCount; ++i)
-                    if (_s.samples[i].end && Yards(start, _s.samples[i].at) <= JOIN_YARDS)
+                {
+                    float const length = Yards(start, _s.samples[i].at);
+                    if (_s.samples[i].end && length <= JOIN_YARDS && (length > NearestTurn() || i + 1 == _sampleCount))
                     {
                         tryEnd(v, start, i);
                         if (_onRoute)
                             Relax(v, static_cast<std::uint16_t>(ON_ROUTE + i), start);
                     }
+                }
                 Near(start, JOIN_YARDS, [&](std::uint16_t w) { Relax(v, w, start); });
                 continue;
             }
@@ -1373,14 +1383,18 @@ private:
         return true;
     }
 
-    // The route as it is, its own points alone
+    // The route as it is, its own points alone. The walk skips a point at the bot's place: the ground is asked from
+    // here to the point after it
     void RouteChain(Chain& chain) const
     {
         chain.Clear();
         chain.joins = 0;
         chain.beyond = _beyondRoute;
-        chain.ok = true;
-        for (std::size_t i = 0; i < _in.routeCount && chain.ok; ++i)
+        chain.ok = _in.routeCount && chain.Add(_in.route[0], NO_CELL);
+        std::size_t next = 1;
+        while (next + 1 < _in.routeCount && Yards(_in.route[next], _in.bot) <= NearestTurn())
+            ++next;
+        for (std::size_t i = next; i < _in.routeCount && chain.ok; ++i)
             chain.ok = chain.Add(_in.route[i], NO_CELL);
     }
 
@@ -1781,7 +1795,14 @@ private:
         {
             Scratch::End const& end = _s.ends[i];
             float const along = (b.x - a.x) * (end.to.x - end.from.x) + (b.y - a.y) * (end.to.y - end.from.y);
-            if (std::abs(along) >= SAME_WALL_COSINE * Yards(a, b) * Yards(end.from, end.to) &&
+            // The other way it goes through the wall only from behind it: a bot beside a wall may walk off
+            bool behind =
+                (a.x - end.at.x) * (end.to.x - end.from.x) + (a.y - end.at.y) * (end.to.y - end.from.y) > 0.0f;
+#ifdef WAY_ROUND_RULES_MUTANTS
+            behind = behind || Is(Mutant::NoStepOffTheWall);
+#endif
+            if ((along > 0.0f || behind) &&
+                std::abs(along) >= SAME_WALL_COSINE * Yards(a, b) * Yards(end.from, end.to) &&
                 Yards(Between(a, b, ShareNearest(a, b, end.at)), end.at) <= SAME_WALL_YARDS)
                 return true;
         }

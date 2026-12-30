@@ -57,7 +57,7 @@
 
 namespace Awareness
 {
-AwarenessRules::PointAnswer JudgePoint(PlayerbotAI* botAI, Position const& position)
+AwarenessRules::PointAnswer JudgePoint(PlayerbotAI* botAI, Position const& position, bool deepPoint)
 {
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness point", nullptr) : nullptr;
@@ -65,7 +65,11 @@ AwarenessRules::PointAnswer JudgePoint(PlayerbotAI* botAI, Position const& posit
     Player* bot = botAI->GetBot();
     AwarenessRules::PointAnswer answer;
     if (bot && bot->IsInWorld())
-        answer = AwarenessRules::JudgePoint(picture, position.GetPositionX(), position.GetPositionY());
+    {
+        float const z = position.GetPositionZ();
+        answer = AwarenessRules::JudgePoint(picture, position.GetPositionX(), position.GetPositionY(), nullptr,
+                                            deepPoint || picture.self.deepWater ? &z : nullptr);
+    }
     if (pmo)
         pmo->finish();
     return answer;
@@ -114,6 +118,12 @@ AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targe
         AnswerCompany(botAI, targetGuid, answer, pull == PullAsk::Now);
     KeepHold(botAI, targetGuid, answer);
     return answer;
+}
+
+bool LeftAsTown(PlayerbotAI* botAI, std::uint64_t targetGuid)
+{
+    Picture const& picture = Read(botAI, true);
+    return AwarenessRules::LeftAsTown(picture, AwarenessRules::SlotOf(picture, targetGuid));
 }
 
 // AX7d2: a target left as `many`: whether it can be pulled out of its group, and only when that is answered with no,
@@ -522,8 +532,6 @@ AwarenessRules::HoldSet HoldsFor(PlayerbotAI* botAI, Picture const& picture, std
     return holds;
 }
 
-namespace
-{
 AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRules::FightWhy why,
                                         std::array<std::uint64_t, AwarenessRules::FIGHT_MEMBERS_MAX>& memberGuids)
 {
@@ -646,6 +654,8 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
     return fight;
 }
 
+namespace
+{
 // AX2: who of the members who fought beside the bot stands now, a bit each (at most FIGHT_MEMBERS_MAX)
 std::uint8_t MembersStanding(Player* bot, Store const& store)
 {
@@ -714,6 +724,9 @@ void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why)
         EventLog::Emit(bot, EventLog::EventType::Retreat, "refused", answer.chaserCount,
                        AwarenessRules::RetreatRefusedAmount(answer.leaveEnd, answer.stayEnd, answer.theirs, worth));
     store.fightAnswer = answer;
+    // AZ12: a flight's turn names what changed since the judgement before it
+    if (!store.fleeing)
+        store.fightStand = AwarenessRules::StandOf(input, answer);
     store.finishWait = AwarenessRules::KeptWait(store.finishWait, input, answer.finishing, getMSTime());
     store.fightJudgedPct = input.healthPct;
     if (changed)

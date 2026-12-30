@@ -29,6 +29,7 @@
 #include "ObjectDefines.h"
 #include "ObjectMgr.h"
 #include "PlaceFeed.h"
+#include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -269,7 +270,7 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
         Gather::NoSlotFree(AI_VALUE(uint8, "bag space")) && stop && !GatherPassBy::StacksStop(bot, stop);
     bool const earns = Planner::EarnRuns(botAI);
     if (earns && Strength::AskAtFullBags(data.bagsAsked, bagsFull))
-        Planner::SituationChanged(botAI);
+        Planner::SituationChanged(botAI, Planner::Asker::Gather);
     if (bagsFull)
     {
         if (earns)

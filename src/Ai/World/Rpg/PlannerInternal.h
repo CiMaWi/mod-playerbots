@@ -56,7 +56,12 @@ namespace Planner
 using DungeonAsk::SpecRoles;
 
 constexpr uint32 SPELL_HEARTHSTONE = 8690;
+constexpr uint32 STATE_LEVEL_MASK = 0xff;  // Planner::BotState::stateKey: bits 0-7
+constexpr uint32 STATE_ZONE_SHIFT = 8;
+constexpr uint32 STATE_SICK_BIT = 1u << 23;  // resurrection sickness; above the zone id (bits 8-22)
 constexpr uint32 STATE_ALIVE_BIT = 1u << 24;
+constexpr uint32 STATE_GROUP_BIT = 1u << 25;
+constexpr uint32 STATE_PURPOSE_BIT = 1u << 26;       // the bot serves a live group purpose (WS1a)
 constexpr uint32 STATE_PURPOSE_KIND_BIT = 1u << 30;  // its kind's members play free (Questing, WS3b)
 
 // Jobs by what asked for them (Planner::AskClass), and the status-end asks whose bot went on with its goal meanwhile
@@ -177,6 +182,9 @@ void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bo
 void AnswerPersonInvite(Player* bot, PersonInvites::Note const& note, Goals::Ranked const* ranked,
                         GoalApply::BotGoals const* goals);
 void LogDanger(Player* bot, std::string_view choice, std::string_view reason, DangerNode const& entry);
+// Awareness-7 AZ13 (AZ.6): `quest_field creature_mark` for each entry written (GoalApply::NoteKilledBy, NoteShutBy)
+void LogCreatureMarks(Player* bot, GoalApply::BotGoals const& goals, std::string_view reason,
+                      std::vector<QuestCreature> const& written);
 std::uint64_t GameMs();
 void SettleFailures(Player* bot, GoalApply::BotGoals& goals);
 NodeMemory NodesNow(Player* bot, GoalApply::BotGoals& goals);

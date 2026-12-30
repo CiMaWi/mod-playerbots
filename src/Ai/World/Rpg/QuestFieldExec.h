@@ -335,6 +335,17 @@ inline bool NoteLeft(QuestOrderRun& run, std::uint32_t strength, std::uint8_t le
     return true;
 }
 
+// Awareness-7 AZ13: the most kinds of creatures an order remembers its walks were given up at
+constexpr std::size_t SHUT_KINDS_MAX = 8;
+
+// Awareness-7 AZ13 (AZ.6): a walk of the order was given up at a creature of this entry (0: none is known)
+inline void NoteShutBy(QuestOrderRun& run, std::uint32_t creature)
+{
+    if (creature && run.shutBy.size() < SHUT_KINDS_MAX &&
+        std::find(run.shutBy.begin(), run.shutBy.end(), creature) == run.shutBy.end())
+        run.shutBy.push_back(creature);
+}
+
 // Groups-guilds WS16d-1 (WS.40): a fight the bot begins alone on the order, of `strength` judged at `level`: the
 // strongest is kept (a level since then replaces it), and a credit at the place makes it a fight held there
 inline void NoteTaken(QuestOrderRun& run, std::uint32_t strength, std::uint8_t level)

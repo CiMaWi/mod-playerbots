@@ -111,6 +111,26 @@ void All()
     Check(!Arrived(Rest(piece, {20.0f, 30.0f, 8.0f})), "a piece that ends on its goal's level goes on");
     Check(!Arrived(Rest(cutOn, {10.0f, 0.0f, 0.0f})), "a cut way goes on over level ground");
 
+    // AZ21c: a bot 2 yd short of its end. A circle beside the end keeps it no longer, only an end inside a shut one
+    Route const near2 = RouteOf({48.0f, 0.0f, 0.0f}, nullptr, 0, true, nullptr);
+    Route short2 = near2;
+    short2.points[short2.count++] = {50.0f, 0.0f, 0.0f};
+    short2.goal = short2.points[1];
+    WayRoundRules::Circle circle;
+    circle.at = {46.0f, 12.5f, 0.0f};
+    circle.radius = 12.0f;
+    auto const over = [&](Route const& at, bool held) { return Over(at, &circle, 1, held); };
+    Check(over(short2, true) && over(short2, false), "a circle beside the end does not keep a bot that arrived");
+    circle.at = {55.0f, 0.0f, 0.0f};
+    circle.radius = 6.0f;
+    Check(!over(short2, true) && !over(short2, false), "an end inside a shut circle is not reached from outside");
+    circle.entry = WayRoundRules::Entry::Fight;
+    Check(over(short2, true), "an end inside a circle to fight is reached");
+    circle.entry = WayRoundRules::Entry::Shut;
+    circle.radius = 8.0f;
+    Check(over(short2, true), "a bot inside the shut circle with its end has arrived");
+    Check(!Over(under, &circle, 0, true), "a bot that has not arrived is not over");
+
     // The caller's place against the one it noted, never against the route's end
     Spot const place{60.0f, 30.0f, 11.0f};
     Check(SameEnd(place, {62.0f, 31.0f, 11.0f}, nullptr), "a place 2 yd off is the same end");
@@ -137,7 +157,7 @@ struct MutantRow
     char const* rule;
 };
 
-constexpr std::array<MutantRow, 10> MUTANTS{{{Mutant::PieceIsTheEnd, "takes a piece's end for the walk's"},
+constexpr std::array<MutantRow, 12> MUTANTS{{{Mutant::PieceIsTheEnd, "takes a piece's end for the walk's"},
                                              {Mutant::CutIsFinal, "takes a cut path's end for the goal"},
                                              {Mutant::RestFromTheStart, "goes back to the route's first piece"},
                                              {Mutant::EndStays, "leaves the walk's end where it was"},
@@ -146,7 +166,9 @@ constexpr std::array<MutantRow, 10> MUTANTS{{{Mutant::PieceIsTheEnd, "takes a pi
                                              {Mutant::RestInThePlane, "takes the piece above for the nearest"},
                                              {Mutant::ArrivesInThePlane, "arrives under its goal (the old rule)"},
                                              {Mutant::GoesStraightUp, "goes on straight up through the floor"},
-                                             {Mutant::CutNeverArrives, "stands at the end of a cut way"}}};
+                                             {Mutant::CutNeverArrives, "stands at the end of a cut way"},
+                                             {Mutant::AnyEndIsOver, "takes any end for over"},
+                                             {Mutant::OnlyAHeldWalkIsAsked, "asks only a held walk"}}};
 }  // namespace
 
 int main()

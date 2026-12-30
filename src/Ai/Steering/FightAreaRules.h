@@ -30,6 +30,7 @@ namespace FightAreaRules
 {
 using FightPlaceRules::Area;
 using FightPlaceRules::AREAS_MAX;
+using FightPlaceRules::AreaSource;
 using SteeringRules::Point;
 
 constexpr std::uint32_t SEARCH_MS = 1000;  // at most one search in this long
@@ -48,6 +49,7 @@ struct Hit
     float radius = 0.0f;
     float damagePerSecond = 0.0f;
     float z = 0.0f;
+    AreaSource source = AreaSource::Ground;
 };
 
 inline bool SearchDue(std::uint32_t sinceSearchMs, bool harmed, bool inAura, bool foundLast)
@@ -82,7 +84,11 @@ inline std::size_t Merge(Point bot, Hit const* hits, std::size_t count, float ma
             if (std::fabs(kept[k].x - hit.x) > SAME_CENTRE_YARDS || std::fabs(kept[k].y - hit.y) > SAME_CENTRE_YARDS ||
                 std::fabs(kept[k].radius - hit.radius) > SAME_RADIUS_YARDS)
                 continue;
-            kept[k].damagePerSecond = std::max(kept[k].damagePerSecond, hit.damagePerSecond);
+            if (hit.damagePerSecond > kept[k].damagePerSecond)
+            {
+                kept[k].damagePerSecond = hit.damagePerSecond;
+                kept[k].source = hit.source;
+            }
             merged = true;
         }
         if (merged)
@@ -97,7 +103,7 @@ inline std::size_t Merge(Point bot, Hit const* hits, std::size_t count, float ma
             kept[at] = kept[at - 1];
             edge[at] = edge[at - 1];
         }
-        kept[at] = Area{hit.x, hit.y, hit.radius, hit.damagePerSecond, hit.z};
+        kept[at] = Area{hit.x, hit.y, hit.radius, hit.damagePerSecond, hit.z, hit.source};
         edge[at] = e;
     }
     std::copy_n(kept.begin(), n, out);

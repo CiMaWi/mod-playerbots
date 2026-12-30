@@ -510,6 +510,17 @@ WalkAnswer OnTheWalk(bool walking, Cause cause, bool movingOnly, bool steps, Ask
         return WalkAnswer::Stop;
     return cause == Cause::None ? WalkAnswer::Use : WalkAnswer::Refuse;
 }
+
+// `moving`: whether the bot still moves after the stop. The game's handler refuses a cast of a moving player, so a use
+// with a cast time or a channel is not sent; an instant use goes on
+constexpr Cause OnTheMove(bool moving, std::uint32_t castMs, bool channeled)
+{
+    return moving && (castMs || channeled) ? Cause::Moving : Cause::None;
+}
+
+// A use held back as moving although the bot's walk is over (stale movement flags; a fall counts too). The row is
+// written for every caller, to be counted
+constexpr bool StaleMove(Cause onTheMove, bool splineDone) { return onTheMove == Cause::Moving && splineDone; }
 }  // namespace ItemUse
 
 #endif

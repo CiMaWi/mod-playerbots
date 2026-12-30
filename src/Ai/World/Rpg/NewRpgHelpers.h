@@ -23,6 +23,11 @@ class PlayerbotAI;
 class Quest;
 class WorldObject;
 
+namespace BlockedWay
+{
+struct Spot;
+}
+
 namespace Planner
 {
 struct QuestOrderRun;
@@ -59,6 +64,10 @@ bool QuestKeepsOnFoot(PlayerbotAI* botAI);
 // A bot seated by its order's wait stands up, with a quest_exec `stand_up` row (reason `why`, value the seconds sat);
 // any other bot is left as it is. O(1)
 void StandFromOrderWait(PlayerbotAI* botAI, char const* why);
+// Awareness-7 AZ13 (AZ.6): a walk of the bot's quest order was given up (Steering::WalkBlocked) at the creatures of
+// `shut` and the one its row names: the order remembers their entries (QuestFieldExec::NoteShutBy). A bot on no order
+// remembers none. O(shut)
+void NoteOrderShutBy(PlayerbotAI* botAI, std::vector<BlockedWay::Spot> const& shut);
 
 // Questing WQ34 (WQ.46): a bot the quest log's one accept and one drop cover (QuestLogRules.h): on an order, or a
 // planner bot (Planner::Owns). Any other bot (it keeps no possessions, or a test holds its planner) keeps upstream's
@@ -97,6 +106,10 @@ std::shared_ptr<Planner::QuestLog::Record const> OrderRecord(PlayerbotAI* botAI,
 // built anew from its log's needs when the log, the level, the group's size or the given-up quests changed since
 // `log` (their signature, kept by the caller); nothing while the quest index builds. Bot's thread, no database
 void KeepLogKillValues(PlayerbotAI* botAI, Player* bot, std::uint64_t& log);
+// Awareness-7 AZ11: appends the creatures the quests in the player's log ask for, done or not: those they name, those
+// whose kill credits them and those that drop their items (QuestExec::SeekCreatures). While the quest index builds
+// only the named ones. The player's map thread, no database
+void AddLogCreatures(Player* player, std::vector<std::uint32_t>& entries);
 
 // Questing WQ34 (WQ.46): whether a bot KeepsLogRule covers takes a quest, QuestLogRules' Accepts with the game's
 // answer for that quest (CanTakeQuest, WQ41), its holiday and whether the quest index lists it as impossible (not

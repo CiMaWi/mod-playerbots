@@ -43,6 +43,15 @@ constexpr float WALK_DETOUR_YARDS = 5.0f;
 // and more) and swims deeper
 constexpr float WADE_YARDS = 1.2f;
 constexpr bool WadeOk(float waterLevel, float ground) { return waterLevel <= ground + WADE_YARDS; }
+
+// AZ14: a unit at height z is in deep water: the water with its surface at `level` over the bed at `bed` is not waded,
+// and the unit is in it or on it (not on a bridge over it)
+constexpr bool DeepWater(float level, float bed, float z) { return !WadeOk(level, bed) && z <= level + WADE_YARDS; }
+
+#ifdef AWARENESS_FLIGHT_MUTANTS
+// AZ14's wrong rule: land is measured the same way as deep water
+inline bool landInDepthMutant = false;
+#endif
 // The most candidates one search judges: the centre and 6 rings, a radius up to 46.5 yd
 constexpr std::size_t CANDIDATES_MAX = 127;
 
@@ -142,10 +151,14 @@ inline float GroundDistance(Seen const& unit, float x, float y)
     return static_cast<float>(std::hypot(unit.x + t * dx - x, unit.y + t * dy - y));
 }
 
-// How many yards the point lies outside the unit's reach, measured against its estimate's disc (negative inside)
-inline float OverOf(Seen const& unit, float x, float y)
+// How many yards the point lies outside the unit's reach, measured against its estimate's disc (negative inside). AZ14:
+// with the point's height `z` (deep water) the distance is the straight one in three dimensions, as the engine measures
+inline float OverOf(Seen const& unit, float x, float y, float const* z = nullptr)
 {
-    return std::max(0.0f, GroundDistance(unit, x, y) - unit.estimateRadius) - unit.reachYards;
+    float distance = GroundDistance(unit, x, y);
+    if (z)
+        distance = std::hypot(distance, (unit.busy == Busy::Evading ? unit.homeZ : unit.z) - *z);
+    return std::max(0.0f, distance - unit.estimateRadius) - unit.reachYards;
 }
 
 // A mark per slot of a picture (AW56: the units JudgePoint skips)
@@ -169,9 +182,17 @@ inline float ViewYards(Picture const& picture)
 // stays within what the picture covers (ViewYards).
 // Its strengths (§3.8): `weight` of the units that reach it, `support` of the allies that stand by it.
 // AW56: the slots `skip` marks (a retreat's chasers, §3.10 part 3) count for neither the reach nor the clearance; the
-// view stays the whole picture's
-inline PointAnswer JudgePoint(Picture const& picture, float x, float y, UnitMask const* skip = nullptr)
+// view stays the whole picture's. AZ14: `z` is the point's height when the point or the bot is in deep water; with none
+// a bot in deep water lends its own
+inline PointAnswer JudgePoint(Picture const& picture, float x, float y, UnitMask const* skip = nullptr,
+                              float const* z = nullptr)
 {
+    if (!z && picture.self.deepWater)
+        z = &picture.self.z;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (!z && landInDepthMutant)
+        z = &picture.self.z;
+#endif
     PointAnswer answer;
     float nearestOver = 0.0f;
     float unseenReach = UNSEEN_REACH_YARDS;
@@ -185,7 +206,7 @@ inline PointAnswer JudgePoint(Picture const& picture, float x, float y, UnitMask
         unseenReach = std::max(unseenReach, unit.reachYards);
         if (skip && (*skip)[i])
             continue;
-        float const over = OverOf(unit, x, y);
+        float const over = OverOf(unit, x, y, z);
         answer.clearance = std::min(answer.clearance, over);
         if (over > POINT_MARGIN_YARDS)
             continue;
@@ -269,6 +290,7 @@ struct SafePoint
     std::uint32_t tests = 0;     // new walkable tests this call made
     bool outOfTests = false;     // the call stopped at a candidate it could not test; the next call goes on
     bool untestedClear = false;  // and that candidate is a clear one
+    bool deep = false;           // AZ14: the candidates were judged at their own heights (deep water)
     // World PvP WP61, of the candidates in view: a player the bot keeps away from reaches one; and such players alone
     // keep one from being clear
     bool playerReaches = false;
@@ -314,9 +336,10 @@ inline bool Safer(PointAnswer const& a, float aYards, std::size_t aIndex, PointA
 // allowed while fewer than `testsMax` were made; the first candidate it cannot answer ends the call (outOfTests)
 template <typename Walkable>
 SafePoint FindSafePoint(Picture const& picture, float fromX, float fromY, Spot const* candidates, std::size_t count,
-                        Walkable&& walkable, std::uint32_t testsMax = WALK_TESTS_MAX)
+                        Walkable&& walkable, std::uint32_t testsMax = WALK_TESTS_MAX, float const* heights = nullptr)
 {
     SafePoint safe;
+    safe.deep = heights != nullptr;
     count = std::min(count, CANDIDATES_MAX);
     std::array<PointAnswer, CANDIDATES_MAX> answers{};
     std::array<float, CANDIDATES_MAX> yards{};
@@ -324,7 +347,7 @@ SafePoint FindSafePoint(Picture const& picture, float fromX, float fromY, Spot c
     std::size_t inView = 0;
     for (std::size_t i = 0; i < count; ++i)
     {
-        answers[i] = JudgePoint(picture, candidates[i].x, candidates[i].y);
+        answers[i] = JudgePoint(picture, candidates[i].x, candidates[i].y, nullptr, heights ? &heights[i] : nullptr);
         if (!answers[i].inView)
         {
             ++safe.unseen;

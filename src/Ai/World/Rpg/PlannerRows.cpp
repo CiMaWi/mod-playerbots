@@ -118,7 +118,7 @@ void RecordPerf(std::uint64_t computeUs, std::uint64_t waitUs)
 }
 
 // Groups-guilds WS16d-1 (WS.40): a danger entry's row, `quest_field danger_mark` (written; reason the order's word) or
-// `danger_clear` (reason GoalApply::DangerCleared::why; WS20e: `evicted`, pushed out of the book); value the node,
+// `danger_clear` (reason FailureBook::Ended::why; WS20e: `evicted`, pushed out of the book); value the node,
 // alternatives the fight's strength in ordinary creatures and the level it was judged at (WS20e2: the mark's own row,
 // NoteDangerJudged, adds `own`)
 void LogDanger(Player* bot, std::string_view choice, std::string_view reason, DangerNode const& entry)
@@ -132,19 +132,49 @@ void LogDanger(Player* bot, std::string_view choice, std::string_view reason, Da
 // The book of failures' clock
 std::uint64_t GameMs() { return GameTime::GetGameTime().count() * 1000ULL; }
 
-// The credits since the last call, the quests that left the log and the judged dangers that ended, these with a row:
+namespace
+{
+// Awareness-7 AZ13 (AZ.6): the row of a quest's creature, `quest_field creature_mark` (written; reason killed or shut)
+// or `creature_clear` (reason FailureBook::Ended::why); value the creature's entry, alternatives the level and the
+// minutes of the pause as written, ref the quest
+void LogCreature(Player* bot, std::string_view choice, std::string_view reason, FailureBook::Entry const& entry)
+{
+    constexpr float MS_PER_MINUTE = 60000.0f;
+    WorldLog::Decision(
+        bot, WorldLogFormat::DecisionKind::QuestField, choice, reason,
+        static_cast<float>(FailureBook::CreatureOf(entry.subject)),
+        {{"level", static_cast<float>(entry.level)}, {"pause_min", static_cast<float>(entry.pauseMs) / MS_PER_MINUTE}},
+        FailureBook::QuestOf(entry.subject));
+}
+}  // namespace
+
+void LogCreatureMarks(Player* bot, GoalApply::BotGoals const& goals, std::string_view reason,
+                      std::vector<QuestCreature> const& written)
+{
+    for (QuestCreature const& there : written)
+        if (FailureBook::Entry const* const entry =
+                FailureBook::LiveOf(goals.failures, FailureBook::CreatureSubject(there.quest, there.creature),
+                                    FailureBook::Cause::CreatureThere, bot->GetLevel(), GameMs()))
+            LogCreature(bot, "creature_mark", reason, *entry);
+}
+
+// The credits since the last call, the quests that left the log and the entries that ended, a judged danger's and a
+// quest's creature's with a row:
 // before the book is read, and around each write to it (FailureBook::ReadProgress)
 void SettleFailures(Player* bot, GoalApply::BotGoals& goals)
 {
-    if (FailureBook::Empty(goals.failures) && goals.dangerCleared.empty())
+    if (FailureBook::Empty(goals.failures) && goals.cleared.empty())
         return;
     std::uint64_t const now = GameMs();
     FailureBook::ReadProgress(
         goals.failures, [bot](uint32 quest)
         { return InLog(bot, quest) ? std::optional(NewRpgInternal::QuestProgress(bot, quest)) : std::nullopt; }, now);
     GoalApply::NoteEnded(goals, bot->GetLevel(), now);
-    for (GoalApply::DangerCleared const& cleared : std::exchange(goals.dangerCleared, {}))
-        LogDanger(bot, "danger_clear", cleared.why, cleared.entry);
+    for (FailureBook::Ended const& cleared : std::exchange(goals.cleared, {}))
+        if (cleared.entry.cause == FailureBook::Cause::CreatureThere)
+            LogCreature(bot, "creature_clear", cleared.why, cleared.entry);
+        else
+            LogDanger(bot, "danger_clear", cleared.why, GoalApply::DangerOf(cleared.entry));
 }
 
 NodeMemory NodesNow(Player* bot, GoalApply::BotGoals& goals)
@@ -534,10 +564,10 @@ void SpendPlanMoments(PlayerbotAI* botAI, GoalApply::BotGoals& goals)
 {
     GoalApply::SpendMoments(goals);
     if (GoalApply::SpendStrength(goals))
-        botAI->planner.AskPlan(ASK_SITUATION);
+        botAI->planner.AskPlan(ASK_SITUATION, Asker::PlanMoment);
     LogSession(botAI->GetBot(), goals);
     if (GoalApply::SpendSession(goals))
-        botAI->planner.AskPlan(ASK_SITUATION);
+        botAI->planner.AskPlan(ASK_SITUATION, Asker::PlanMoment);
 }
 
 // Strength SG8 (PLAN 3.6): the minutes an earning has run (its scope's clock: the start 0, a test's age before it)

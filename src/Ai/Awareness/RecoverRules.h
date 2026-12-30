@@ -38,12 +38,12 @@ constexpr bool Recovering(RecoverFacts const& facts) { return facts.sick || fact
 constexpr bool KeepsOnFoot(RecoverFacts const& facts) { return !facts.sick && facts.resting; }
 
 // AS15 (AS.30, AS.56 to AS.58; INTERFACE.md §19.5): the one recovery after every flight end the bot survives and after
-// a rise. A `reset` begins it at the end. `ground`, `bound` and `turned` leave a fight running: they mark it due, and
-// it begins when the core's combat flag falls with the bot alive (death drops the mark, a later end replaces it). A
-// rise begins it at once. It ends rested (needs and errands' full, Upkeep::RestFull), at the net counted from its
-// begin, when a fight begins, or at death, so it never waits without end. A fight begins when the flag rises after it
-// was down; in a reset's gap, before the flag first falls (the core's last reference may still be timed), when a unit
-// attacks the bot
+// a rise. A `reset` begins it at the end. `ground`, `bound`, `turned` and `spot` leave a fight running: they mark it
+// due, and it begins when the core's combat flag falls with the bot alive (death drops the mark, a later end replaces
+// it). A rise begins it at once. It ends rested (needs and errands' full, Upkeep::RestFull), at the net counted from
+// its begin, when a fight begins, or at death, so it never waits without end. A fight begins when the flag rises after
+// it was down; in a reset's gap, before the flag first falls (the core's last reference may still be timed), when a
+// unit attacks the bot
 // The net: AS.30 started at 120 s; AS15 step 1 (AS15-record.md): an unfed mana user of level 30 needs 123 to 148 s from
 // 50 % to full sitting
 constexpr std::uint32_t RECOVER_NET_SECONDS = 180;
@@ -55,6 +55,7 @@ enum class RecoverFrom : std::uint8_t
     Ground,
     Bound,
     Turned,
+    Spot,
     Rise
 };
 
@@ -70,7 +71,7 @@ enum class RecoverEnd : std::uint8_t
 struct Recovery
 {
     RecoverFrom from = RecoverFrom::None;
-    bool due = false;       // marked at ground, bound or turned: it begins when the combat flag falls
+    bool due = false;       // marked at ground, bound, turned or spot: it begins when the combat flag falls
     bool on = false;        // begun and not ended
     bool flagFell = false;  // the combat flag was down since the begin: the reset's gap is over
     bool stretch = false;   // the end opened the careful stretch (AfterFlight): its clock moves to recovery's end
@@ -114,6 +115,8 @@ constexpr char const* RecoverWord(RecoverFrom from)
             return "bound";
         case RecoverFrom::Turned:
             return "turned";
+        case RecoverFrom::Spot:
+            return "spot";
         case RecoverFrom::Rise:
             return "rise";
         default:
@@ -138,7 +141,8 @@ constexpr char const* RecoverWord(RecoverEnd end)
     }
 }
 
-// A flight's end (AS.58): reset begins the recovery now, ground, bound and turned mark it due, a death drops it.
+// A flight's end (AS.58): reset begins the recovery now, ground, bound, turned and spot mark it due, a death drops
+// it.
 // `opensStretch`: this end opened the careful stretch (AfterFlight)
 inline void RecoveryAtEnd(Recovery& recovery, FlightOutcome end, bool opensStretch, std::uint32_t nowMs)
 {
@@ -162,6 +166,10 @@ inline void RecoveryAtEnd(Recovery& recovery, FlightOutcome end, bool opensStret
             break;
         case FlightOutcome::Turned:
             recovery.from = RecoverFrom::Turned;
+            recovery.due = true;
+            break;
+        case FlightOutcome::Spot:
+            recovery.from = RecoverFrom::Spot;
             recovery.due = true;
             break;
         default:

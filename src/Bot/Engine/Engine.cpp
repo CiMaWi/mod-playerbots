@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
@@ -343,6 +344,30 @@ bool AskPossible(Action* action)
     PerfMonitorScope const scope(CombatStepRows::PossibleRow());
     return action->isPossible();
 }
+
+// Logic cost LI19: adds the engine step's time to the thread's tally, for the `Scheduler step:` row of its check
+class EngineTime
+{
+public:
+    EngineTime() : _on(PerfMonitor::IsEnabled())
+    {
+        if (_on)
+            _started = std::chrono::steady_clock::now();
+    }
+    ~EngineTime()
+    {
+        if (_on)
+            BotStepRows::tally.engineNs += static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - _started)
+                    .count());
+    }
+    EngineTime(EngineTime const&) = delete;
+    EngineTime& operator=(EngineTime const&) = delete;
+
+private:
+    bool const _on;
+    std::chrono::steady_clock::time_point _started;
+};
 }  // namespace
 
 bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
@@ -351,6 +376,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     StallScope const tickScope("Engine tick",
                                PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Engine tick") : nullptr,
                                botAI->GetBot());
+    EngineTime const engineTime;
     // Logic cost LH11: the step of a bot on a dungeon or raid map, a part of `Engine tick`. A stall scope, as it holds
     // other rows: as an operation it would name every stall in it
     std::optional<StallScope> dungeonScope;

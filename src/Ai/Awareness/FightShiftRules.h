@@ -131,7 +131,7 @@ constexpr bool Wrong(Mutant) { return false; }
 struct UnitFacts
 {
     bool creature = true;  // not a player and not a pet
-    bool hostile = true;   // AwarenessRules::Side::Enemy: a neutral creature assists nobody against the bot
+    bool hostile = true;   // AwarenessRules::Side::Enemy: a neutral creature answers no call (AZ10: JoinsBySight)
     bool onPath = false;   // on a waypoint path, a pause on it included
     bool casting = false;
     bool canMove = true;

@@ -914,15 +914,75 @@ void DangerEntries()
     Check(olderPlan && newerPlan,
           "danger: a held plan older than the entry gives no order at its node; a newer one may");
 
+    // Awareness-7 AZ13: a held plan older than a creature's entry gives no field order of its quest, at any node: only
+    // the next plan knows which of them hold the creature
+    {
+        constexpr std::uint32_t CREATURE = 5844;
+        QuestOrder const other = OrderAt(9, 0, Word::Field, {{1, 1, 3}});
+        QuestOrder const handIn = OrderAt(7, 0, Word::HandIn, {{1, ORDER_HAND_IN, 1}});
+        BotGoals held;
+        TakePlan(held, RouteOf({a, b, other, handIn}), 1000);
+        std::vector<std::uint32_t> const quests{1};
+        std::vector<QuestCreature> const there{{1, CREATURE}};
+        bool const early = NoteKilledBy(held, quests, CREATURE, when(AT, 10)).empty();
+        bool const now = NoteKilledBy(held, quests, CREATURE, when(AT, 10)) == there;
+        NodeMemory const knows = RememberedNodes(held, 10, AT + 1, AT + 1);
+        held.planMs = AT - 1;
+        NodeMemory const older = HeldPlanMemory(held, knows);
+        held.planMs = AT + 1;
+        Check(early && now && knows.creatures == there && Remembered(older, a) && Remembered(older, other) &&
+                  !Remembered(older, b) && !Remembered(older, handIn) && HeldPlanMemory(held, knows) == knows,
+              "creature: a held plan older than the entry gives no field order of its quest; its hand-in, another "
+              "quest's order and a newer plan stay");
+
+        // What an order's end counts as, and the entry's rows
+        using Says = CreatureSays;
+        using End = QuestOrderEnd;
+        using Out = StatusEnd::Outcome;
+        bool own = true;
+        for (End const end : {End::Done, End::Dry, End::Time, End::Stall})
+            own = own && CreatureSaysOf(end, false, true) == Says::OtherEnd;
+        for (End const end : {End::Replaced, End::Arrived, End::NoEnder, End::Bags, End::EnderAway})
+            own = own && CreatureSaysOf(end, false, true) == Says::Nothing;
+        Check(own && CreatureSaysOf(End::Danger, true, true) == Says::ShutBy &&
+                  CreatureSaysOf(End::Danger, true, false) == Says::Nothing &&
+                  CreatureSaysOf(End::Danger, false, true) == Says::Nothing &&
+                  CreatureSaysOf(Out::Danger, true, true) == Says::ShutBy &&
+                  CreatureSaysOf(Out::Danger, false, true) == Says::Nothing &&
+                  CreatureSaysOf(Out::Stuck, false, true) == Says::OtherEnd,
+              "creature: only a way that creatures shut counts for them; a flight, a way nobody is known to have shut "
+              "and an order taken away say nothing, any other end is over the row");
+        BotGoals told;
+        std::vector<std::uint32_t> const shut{CREATURE, CREATURE + 2};
+        std::vector<QuestCreature> const both{{1, CREATURE}, {1, CREATURE + 2}};
+        bool const twice = NoteShutBy(told, quests, shut, when(AT, 10)).empty() &&
+                           NoteShutBy(told, quests, shut, when(AT, 10)).empty();
+        bool const third = NoteShutBy(told, quests, shut, when(AT, 10)) == both && told.cleared.empty();
+        NoteEnded(told, 11, AT + 1);
+        Check(
+            twice && third && told.cleared.size() == 2 &&
+                told.cleared[0].entry.subject == FailureBook::CreatureSubject(1, CREATURE) &&
+                std::string(told.cleared[0].why) == "level",
+            "creature: the third refused order writes an entry for each creature in the way; its end waits for a row");
+        BotGoals many;
+        NoteKilledBy(many, quests, CREATURE, when(AT, 10));
+        NoteKilledBy(many, quests, CREATURE, when(AT, 10));
+        for (std::uint32_t i = 1; i <= FailureBook::MAX_ENTRIES; ++i)
+            NoteDanger(many, a, {1000 + i, 2000, 10}, when(AT + i, 10));
+        Check(many.cleared.size() == 1 && std::string(many.cleared[0].why) == "evicted" &&
+                  FailureBook::CreatureOf(many.cleared[0].entry.subject) == CREATURE,
+              "creature: an entry pushed out of the book is named for its row");
+    }
+
     auto const wins = [&goals](DangerNode const& fight) { return NoteNodeSuccess(goals, fight.node, fight, 10, AT); };
     bool const weakKeeps = !wins({a.node, 1999, 10}) && !wins({b.node, 9000, 10}) && !wins({a.node, 1600, 11}) &&
-                           dangers(goals, 10, AT).size() == 1 && goals.dangerCleared.empty();
+                           dangers(goals, 10, AT).size() == 1 && goals.cleared.empty();
     bool const cleared = wins({a.node, 1700, 11});  // 2040 at level 10
     auto const rows = [&goals]
     {
         std::vector<std::pair<std::uint32_t, std::string>> got;
-        for (DangerCleared const& one : std::exchange(goals.dangerCleared, {}))
-            got.push_back({one.entry.node, one.why});
+        for (FailureBook::Ended const& one : std::exchange(goals.cleared, {}))
+            got.push_back({DangerOf(one.entry).node, one.why});
         return got;
     };
     using Rows = std::vector<std::pair<std::uint32_t, std::string>>;

@@ -55,10 +55,12 @@ bool NewRpgDoQuestAction::EndsInDanger(NewRpgInfo::DoQuest& data)
     HeldTrip const* const trip = botAI->GetTravel().Trip();
     bool const walksToTarget = !data.held.targetGuid.IsEmpty() && data.walkToTarget && data.walkDest != WorldPosition();
     // The foe can be another than the target: one that stands in the way of its use
-    bool const blocked = ender ||
-                         (Planner::QuestFieldExec::OwnsGiveUp(trip, trip && trip->aside, walksToTarget) &&
-                          (WalkBlocked(data.held.targetGuid, &shut) || WalkBlocked(data.held.foe, &shut))) ||
-                         (!trip && RpgStatus::TakeTripBlocked(botAI));
+    bool const ownWalk = !ender && Planner::QuestFieldExec::OwnsGiveUp(trip, trip && trip->aside, walksToTarget) &&
+                         (WalkBlocked(data.held.targetGuid, &shut) || WalkBlocked(data.held.foe, &shut));
+    // Awareness-7 AZ13: a trip's creatures were noted as its legs failed
+    if (ownWalk)
+        NewRpgHelpers::NoteOrderShutBy(botAI, shut);
+    bool const blocked = ender || ownWalk || (!trip && RpgStatus::TakeTripBlocked(botAI));
     // AS.65, AV.27: a walk to a held target or to a field spot passes it over and another is picked; the order ends
     // only at the third in one order (AwarenessRules::PassesBlocked), with no spot left, or on a walk to another
     // place of its own

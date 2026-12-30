@@ -36,8 +36,10 @@ namespace ItemUse
 // with the cast item (engine: its SpellCastResult for Cause::Engine). Sends nothing, writes no row
 Cause Check(Player* bot, Request const& request, std::uint32_t* engine = nullptr);
 // Check, then the packet to the game's handler. An instant use writes its row now (Used or Refused); a use with a
-// cast time or a channel returns Pending and writes its row at its end, used or interrupted (Update). A bot under the
-// test constraint nouse makes no request but the test's: Refused with Cause::None, no row
+// cast time or a channel returns Pending and writes its row at its end, used or interrupted (Update). Such a use of a
+// bot that still moves after the stop sends nothing: Refused with Cause::Moving, a row only for the test
+// (refused:stale_move for every caller when its walk has ended). A bot under the test constraint nouse makes no
+// request but the test's: Refused with Cause::None, no row
 UseResult Use(Player* bot, Request const& request);
 // The test's nouse: false when the bot makes no request of its own (every caller but test). No row; the old builders
 // ask it first, so a nouse bot reaches none of their side effects (a stop, the eating time, a line to a master)

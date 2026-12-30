@@ -110,7 +110,7 @@ void AcceptInvitationAction::NotePersonInvite(Player* inviter, bool grouped)
                             note.quests.push_back(quest);
                     });
     PersonInvites::Instance().Put(bot->GetGUID().GetCounter(), std::move(note));
-    botAI->planner.AskPlan(Planner::ASK_OTHER);
+    botAI->planner.AskPlan(Planner::ASK_OTHER, Planner::Asker::Invite);
 }
 
 bool AcceptInvitationAction::NoteGroupedInvite(std::string const& inviterName)
