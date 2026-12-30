@@ -190,6 +190,7 @@ constexpr std::array<Refusal, ItemUse::CAUSE_COUNT> REFUSALS = {{
     Refusal::Retry,     // sight
     Refusal::Retry,     // focus
     Refusal::Retry,     // engine
+    Refusal::Retry,     // moving: the bot walks; it stands again
     Refusal::Retry,     // handler
 }};
 
@@ -253,7 +254,8 @@ constexpr std::array<char const*, ItemUse::CAUSE_COUNT> REFUSED_WORDS = {
     "refused:no_charges", "refused:busy",         "refused:dead",     "refused:no_control",   "refused:in_flight",
     "refused:in_fight",   "refused:not_in_fight", "refused:arena",    "refused:place",        "refused:form",
     "refused:seated",     "refused:no_target",    "refused:target",   "refused:full",         "refused:range",
-    "refused:too_close",  "refused:sight",        "refused:focus",    "refused:engine",       "refused:handler"};
+    "refused:too_close",  "refused:sight",        "refused:focus",    "refused:engine",       "refused:moving",
+    "refused:handler"};
 static_assert(REFUSED_WORDS.back() != nullptr, "a row per cause: a new ItemUse cause gets its rows in both tables");
 
 inline char const* GiveUpWord(ItemUse::Cause cause)

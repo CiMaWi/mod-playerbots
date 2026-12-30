@@ -7,7 +7,8 @@
 // Standalone check of the promise to hold a neighbour first (src/Ai/Awareness/HoldFirstRules.h, awareness-5 AX7d1):
 // each state from its facts; over every set of facts that nothing is pending once a fight has begun and that a dead or
 // changed target ends the promise; the promise's life from the answer over the attack, a resisted hold and the fight's
-// end; which answer and which attack make, keep or end it. Exit code 1 on a failed check.
+// end; which answer and which attack make, keep or end it; one promise and one clock per target while two like
+// creatures change places (class-combat-5 KG10). Exit code 1 on a failed check.
 #include <iostream>
 #include <string>
 
@@ -61,7 +62,7 @@ void States()
 {
     Check(StateOf(PROMISE, Before()) == State::Pending, "before the hold: pending");
     Check(With([](Facts& f) { f.holdOn = true; }) == State::Kept, "the hold on, no fight (Sap): kept");
-    Check(With([](Facts& f) { f.fights = true; }) == State::Kept, "a resisted hold, the fight begun: kept");
+    Check(With([](Facts& f) { f.fights = true; }) == State::Begun, "a resisted hold, the fight begun: begun");
     Check(With([](Facts& f) { f.fights = f.holdOn = true; }) == State::Kept, "the hold on in the fight: kept");
     Check(With([](Facts& f) { f.heldStands = false; }) == State::Refused, "the held one dead or gone: refused");
     Check(With([](Facts& f) { f.heldTaken = true; }) == State::Refused, "another holds or fights it: refused");
@@ -72,15 +73,16 @@ void States()
     Check(StateOf(noWay, Before()) == State::Refused, "no way to the held one: refused");
     Facts begun = Before();
     begun.fights = true;
-    Check(StateOf(noWay, begun) == State::Kept, "no way to the held one, the fight begun: kept");
-    Check(!Made(noWay, Promise{TARGET, HELD, SPELL}, TARGET, false).noWay, "a new promise asks for the way anew");
+    Check(StateOf(noWay, begun) == State::Begun, "no way to the held one, the fight begun: begun");
+    Check(!Made(noWay, Promise{TARGET, HELD, SPELL}, TARGET, false, false).noWay,
+          "a new promise asks for the way anew");
     Check(With([](Facts&) {}, true) == State::Over, "the fight ended, the target alive: over");
     Check(With([](Facts& f) { f.holdOn = true; }, true) == State::Over, "the fight ended, the hold still on: over");
     // What would refuse it before the fight refuses nothing in it
-    Check(With([](Facts& f) { f.fights = true, f.heldStands = false; }, true) == State::Kept,
-          "the held one dead in the fight: kept");
-    Check(With([](Facts& f) { f.fights = true, f.castable = false; }, true) == State::Kept,
-          "the spell on its cooldown in the fight: kept");
+    Check(With([](Facts& f) { f.fights = true, f.heldStands = false; }, true) == State::Begun,
+          "the held one dead in the fight: begun");
+    Check(With([](Facts& f) { f.fights = true, f.castable = false; }, true) == State::Begun,
+          "the spell on its cooldown in the fight: begun");
 }
 
 void EveryFact()
@@ -90,8 +92,10 @@ void EveryFact()
     int refusedInFight = 0;
     int overMissed = 0;
     int standsAfterFight = 0;
+    int begunWrong = 0;
+    int keptWrong = 0;
     int pendings = 0;
-    for (unsigned bits = 0; bits < 128; ++bits)
+    for (unsigned bits = 0; bits < 256; ++bits)
     {
         Facts facts;
         facts.targetStands = bits & 1;
@@ -102,15 +106,20 @@ void EveryFact()
         facts.castable = bits & 32;
         Promise promise = PROMISE;
         promise.begun = bits & 64;
+        promise.kept = bits & 128;
         State const state = StateOf(promise, facts);
         pendings += state == State::Pending;
         pendingInFight += state == State::Pending && (facts.fights || promise.begun);
         pendingWithHold += state == State::Pending && facts.holdOn;
         refusedInFight += state == State::Refused && (facts.fights || promise.begun);
         overMissed += !facts.targetStands && state != State::Over;
+        begunWrong += state == State::Begun && (!facts.fights || facts.holdOn || promise.kept);
+        keptWrong += state == State::Kept && !facts.holdOn && !(facts.fights && promise.kept);
         standsAfterFight += promise.begun && !facts.fights && Stands(state);
     }
-    Check(pendings == 1, "one set of facts alone is pending");
+    Check(pendings == 2, "one set of facts alone is pending, whether or not the hold was on before");
+    Check(!begunWrong, "begun only in a fight whose hold never came");
+    Check(!keptWrong, "kept only with the hold on, or once on in this fight");
     Check(!pendingInFight, "never pending after a fight has begun");
     Check(!pendingWithHold, "never pending with the hold on");
     Check(!refusedInFight, "never refused after a fight has begun");
@@ -123,7 +132,7 @@ void Life()
     // The answer names a hold, a walk's answer about another creature comes between, then the attack
     Promise last = Answered(Promise{}, TARGET, HELD, SPELL);
     last = Answered(last, 77, 0, 0);
-    Promise promise = Made(Promise{}, last, TARGET, false);
+    Promise promise = Made(Promise{}, last, TARGET, false, false);
     Check(promise && promise.target == TARGET && promise.held == HELD && promise.spell == SPELL,
           "the attack on the answer's target promises its hold");
 
@@ -131,16 +140,21 @@ void Life()
     Check(StateOf(promise, facts) == State::Pending, "life: pending on the way");
     // Resisted: both fight the bot and the spell is cast again
     facts.fights = true;
-    Check(StateOf(promise, facts) == State::Kept, "life: resisted, kept");
-    promise.begun = true;
+    Check(StateOf(promise, facts) == State::Begun, "life: resisted, begun");
+    promise = Stepped(promise, State::Begun, true);
     // The attack again in another mode, now in the fight, keeps the promise and its begun fight
-    promise = Made(promise, Promise{}, TARGET, true);
+    promise = Made(promise, Promise{}, TARGET, true, false);
     Check(promise && promise.begun, "life: the same target attacked again keeps the promise");
     facts.holdOn = true;
-    Check(StateOf(promise, facts) == State::Kept, "life: the second cast holds");
+    Check(StateOf(promise, facts) == State::Kept, "life: the second cast holds, kept");
+    promise = Stepped(promise, State::Kept, true);
+    facts.holdOn = false;
+    Check(StateOf(promise, facts) == State::Kept, "life: the hold breaks in the fight, kept all the same");
+    promise = Stepped(promise, State::Kept, true);
+    Check(StateOf(promise, facts) == State::Kept, "life: and stays so");
     facts.targetStands = false;
     Check(StateOf(promise, facts) == State::Over, "life: the target dead, over");
-    Check(!Made(promise, Promise{}, HELD, true), "life: the attack on the held one ends the promise");
+    Check(!Made(promise, Promise{}, HELD, true, false), "life: the attack on the held one ends the promise");
 }
 
 void WhichAnswer()
@@ -148,10 +162,66 @@ void WhichAnswer()
     Promise const last = Answered(Promise{}, TARGET, HELD, SPELL);
     Check(!Answered(last, TARGET, 0, 0), "a later answer for the same target without a hold ends the kept one");
     Check(Answered(last, 77, 33, SPELL).target == 77, "a hold for another target replaces it");
-    Check(!Made(Promise{}, last, 77, false), "an attack on another target promises nothing");
-    Check(!Made(PROMISE, Promise{}, 77, false), "an attack on another target ends the promise");
-    Check(!Made(Promise{}, last, TARGET, true), "in a fight nothing is promised");
-    Check(!Made(Promise{}, Promise{}, TARGET, false), "a target taken without a hold: no promise");
+    Check(!Made(Promise{}, last, 77, false, false), "an attack on another target promises nothing");
+    Check(!Made(PROMISE, Promise{}, 77, false, false), "an attack on another target ends the promise");
+    Check(!Made(Promise{}, last, TARGET, true, false), "in a fight nothing is promised");
+    Check(!Made(Promise{}, Promise{}, TARGET, false, false), "a target taken without a hold: no promise");
+}
+
+// KG10: the bot attacks its target every half second, and each answer names the other of two like creatures. One
+// promise, one clock, until the limit ends it, also when the attack comes before the step that would refuse it
+void ChangingPlaces()
+{
+    constexpr std::uint64_t OTHER = 33;
+    constexpr std::uint32_t START = 1000;
+    Promise promise;
+    int changed = 0;
+    int restarted = 0;
+    int early = 0;
+    std::uint32_t refusedAt = 0;
+    for (std::uint32_t now = START, i = 0; now < START + 3 * PROMISE_MS && !refusedAt; now += 500, ++i)
+    {
+        Facts facts = Before();
+        facts.ageMs = now - promise.sinceMs;
+        bool const stands = promise && Stands(StateOf(promise, facts));
+        promise = Made(promise, Answered(Promise{}, TARGET, i % 2 ? OTHER : HELD, SPELL), TARGET, false, stands, now);
+        changed += promise.held != HELD;
+        restarted += promise.sinceMs != START;
+        facts.ageMs = now - promise.sinceMs;
+        State const state = StateOf(promise, facts);
+        if (state == State::Refused)
+            refusedAt = now;
+        else
+        {
+            early += state != State::Pending;
+            promise = Stepped(promise, state, false);
+        }
+    }
+    Check(!changed, "changing places: the first held one stays");
+    Check(!restarted, "changing places: one clock");
+    Check(!early, "changing places: pending until the limit");
+    Check(refusedAt == START + PROMISE_MS, "changing places: the limit ends it");
+
+    // What refuses the first gives way to the second, on a clock of its own
+    Promise const first = Made(Promise{}, Answered(Promise{}, TARGET, HELD, SPELL), TARGET, false, false, START);
+    Promise const second = Answered(Promise{}, TARGET, OTHER, SPELL);
+    auto next = [&](auto change)
+    {
+        Facts facts = Before();
+        facts.ageMs = 5000;
+        Promise old = first;
+        change(old, facts);
+        Promise const made = Made(old, second, TARGET, facts.fights, Stands(StateOf(old, facts)), START + facts.ageMs);
+        return made.held == OTHER && made.sinceMs == START + facts.ageMs && !made.noWay;
+    };
+    Check(!next([](Promise&, Facts&) {}), "the first can come: the second waits");
+    Check(!next([](Promise&, Facts& f) { f.holdOn = true; }), "the first is on: the second is not promised");
+    Check(!next([](Promise&, Facts& f) { f.fights = true; }), "the fight begun: the second is not promised");
+    Check(next([](Promise&, Facts& f) { f.heldStands = false; }), "the first dead or gone: the second");
+    Check(next([](Promise&, Facts& f) { f.heldTaken = true; }), "the first taken by another: the second");
+    Check(next([](Promise&, Facts& f) { f.castable = false; }), "the first cannot be cast at: the second");
+    Check(next([](Promise& p, Facts&) { p.noWay = true; }), "no way to the first: the second");
+    Check(!next([](Promise&, Facts& f) { f.ageMs = PROMISE_MS; }), "the first past the limit: no second clock");
 }
 
 // Until the neighbours come the scan lists the held one alone, and the bot must not turn on it
@@ -180,6 +250,7 @@ void Gate()
     Check(!Bars(PROMISE, pending, SPELL, 0, true), "pending: the hold cast at no unit (a trap) passes");
     Check(!Bars(PROMISE, pending, FROSTBOLT, TARGET, false), "pending: a heal and a buff pass");
     Check(!Bars(PROMISE, State::Kept, FROSTBOLT, TARGET, true), "kept: nothing barred");
+    Check(!Bars(PROMISE, State::Begun, FROSTBOLT, TARGET, true), "begun: nothing barred");
     Check(!Bars(PROMISE, State::Refused, FROSTBOLT, TARGET, true), "refused: nothing barred");
     Check(!Bars(PROMISE, State::Over, 0, TARGET, true), "over: nothing barred");
 }
@@ -195,12 +266,14 @@ void Clock()
           "the hold on: the clock ends nothing");
 
     Promise const answer = Answered(Promise{}, TARGET, HELD, SPELL);
-    Promise const first = Made(Promise{}, answer, TARGET, false, 1000);
+    Promise const first = Made(Promise{}, answer, TARGET, false, false, 1000);
     Check(first.sinceMs == 1000, "the clock starts at the promise");
-    Check(Made(first, Promise{}, TARGET, false, 5000).sinceMs == 1000, "the attack again restarts no clock");
-    Check(Made(first, answer, TARGET, false, 5000).sinceMs == 1000, "a new answer naming the same hold neither");
-    Check(Made(first, Answered(answer, TARGET, 33, SPELL), TARGET, false, 5000).sinceMs == 5000,
-          "another held one: a new clock");
+    Check(Made(first, Promise{}, TARGET, false, false, 5000).sinceMs == 1000, "the attack again restarts no clock");
+    Check(Made(first, answer, TARGET, false, false, 5000).sinceMs == 1000, "a new answer naming the same hold neither");
+    Check(Made(first, Answered(answer, TARGET, 33, SPELL), TARGET, false, true, 5000).sinceMs == 1000,
+          "another held one while the first stands: no new clock");
+    Check(Made(first, Answered(answer, TARGET, HELD, 339), TARGET, false, true, 5000).sinceMs == 1000,
+          "another spell for the same held one: no new clock");
 }
 
 void Stay()
@@ -213,10 +286,18 @@ void Stay()
 void Words()
 {
     Check(std::string(Word(State::Pending)) == "pending" && std::string(Word(State::Kept)) == "kept" &&
-              std::string(Word(State::Refused)) == "refused" && std::string(Word(State::Over)) == "over",
+              std::string(Word(State::Begun)) == "begun" && std::string(Word(State::Refused)) == "refused" &&
+              std::string(Word(State::Over)) == "over",
           "the row's words");
-    Check(Stands(State::Pending) && Stands(State::Kept) && !Stands(State::Refused) && !Stands(State::Over),
-          "it stands while pending or kept");
+    Check(Stands(State::Pending) && Stands(State::Kept) && Stands(State::Begun) && !Stands(State::Refused) &&
+              !Stands(State::Over),
+          "it stands while pending, kept or begun");
+    Promise expired = Stepped(PROMISE, State::Kept, false);
+    Check(StateOf(expired, Before()) == State::Pending, "the hold ended before the fight: pending again");
+    expired = Stepped(expired, State::Pending, false);
+    Facts fight = Before();
+    fight.fights = true;
+    Check(StateOf(expired, fight) == State::Begun, "and the fight begun without it: begun");
 }
 }  // namespace
 
@@ -226,6 +307,7 @@ int main()
     EveryFact();
     Life();
     WhichAnswer();
+    ChangingPlaces();
     TheHeldOneIsLeft();
     Gate();
     Clock();

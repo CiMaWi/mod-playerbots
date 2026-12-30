@@ -224,6 +224,9 @@ constexpr Set KNOWSNONE = Bit(74);
 // pve-development WPE34: inside an instance the bot has the simulated flask and food effects (the strategy
 // `worldbuff`); without it none has them, a bot uses what it owns (bit 75)
 constexpr Set SIMBUFFS = Bit(75);
+// class-combat-5 KG6: the bot has full ability (no reaction delay, no overlooks), one bot and not the server setting
+// (bit 76)
+constexpr Set FULLABILITY = Bit(76);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -396,6 +399,7 @@ constexpr Row ROWS[] = {
     {"simbuffs", Kind::Other, SIMBUFFS,
      "instance entry (mod-dungeon-clear ApplyEntryDefaults): simulated flask and food effects from its next entry on; "
      "nothing to apply"},
+    {"fullability", Kind::Other, FULLABILITY, "BotSkill::Full: the bot has full ability; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -689,6 +693,8 @@ inline bool NearSpent(Set set) { return (set & NEARSPENT) != 0; }
 // firstfight, read where the bot's fight time is priced (Awareness::FightSeconds) and by item use's big cooldown
 // rule (BurstsNow; nothing to apply or undo)
 inline bool FirstFight(Set set) { return (set & FIRSTFIGHT) != 0; }
+// fullability, read by BotSkill::Full (nothing to apply or undo)
+inline bool FullAbility(Set set) { return (set & FULLABILITY) != 0; }
 // pullwait, read by WaitForAttackStrategy::ShouldWait (nothing to apply)
 inline bool PullWaitForced(Set set) { return (set & PULLWAIT) != 0; }
 // notaunt, read by a Taunt row's trigger (SpecRowTrigger RuleHolds; nothing to apply or undo)

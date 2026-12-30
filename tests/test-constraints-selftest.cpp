@@ -551,6 +551,12 @@ bool RowWorks(Row const& row)
         return untouched && FirstFight(FIRSTFIGHT) && FirstFight(HOLD | FIRSTFIGHT) && !FirstFight(0) &&
                !FirstFight(STATES & ~FIRSTFIGHT) && !FirstFight(HOLD) && (FIRSTFIGHT & HOLD) == 0 &&
                !EndsStatus(0, FIRSTFIGHT);
+    // Only fullability makes one bot fully able (class-combat-5 KG6): without the row the answer is as before;
+    // nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "fullability")
+        return untouched && FullAbility(FULLABILITY) && FullAbility(HOLD | FULLABILITY) && !FullAbility(0) &&
+               !FullAbility(STATES & ~FULLABILITY) && !FullAbility(HOLD) && (FULLABILITY & HOLD) == 0 &&
+               !EndsStatus(0, FULLABILITY);
     // Only pullwait holds the pull's wait (combat-foundation CF19a): nothing on the bot changes, the hold never sets
     // it, it ends no status
     if (name == "pullwait")
@@ -733,7 +739,7 @@ void TestTable()
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
               "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly, nofar, straight, "
-              "objectives, joinwait, knowsall, knowsnone, simbuffs",
+              "objectives, joinwait, knowsall, knowsnone, simbuffs, fullability",
           "names: every row for refusals");
     // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, an isolated bot its crew's
     Check(ReadsOffer(0, 0, 0) && ReadsOffer(HOLD, 0, 0), "offers: a free bot reads an offer with no crew");

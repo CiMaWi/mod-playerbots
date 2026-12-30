@@ -583,6 +583,14 @@ bool UseNext(Player* bot, ItemUse::BuffState& state, std::uint32_t nowMs)
         {
             state.queue.erase(state.queue.begin());
             ItemUse::UseResult const used = ItemUse::Use(bot, request);
+            // still walking: nothing was sent, the entry stays for when the bot stands
+            if (used.cause == ItemUse::Cause::Moving)
+            {
+                if (wiped)
+                    GiveCoatBack(bot, weapon, *wiped);
+                state.queue.insert(state.queue.begin(), next);
+                return false;
+            }
             // a food that is eaten sitting: standing up would end it before its buff
             SpellInfo const* info = sSpellMgr->GetSpellInfo(used.spellId);
             if (used.outcome == ItemUse::Outcome::Used && info &&

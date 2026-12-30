@@ -30,6 +30,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "QuestUseExecRules.h"
+#include "RouteRules.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "Steering.h"
@@ -42,6 +43,16 @@
 
 namespace
 {
+constexpr uint32 HEARTHSTONE_SPELL = 8690;  // the stone's spell
+
+// A cast that takes the bot away: the hearthstone and the route planner's class teleports (KG.2)
+bool IsWayOut(uint32 spellId)
+{
+    return spellId == HEARTHSTONE_SPELL ||
+           std::ranges::any_of(TravelRoute::CLASS_TELEPORTS,
+                               [spellId](TravelRoute::ClassTeleportSpell const& t) { return t.spell == spellId; });
+}
+
 // A hold's channel (step 3, channel): the tests of NewRpgErrandsAction::HoldTameChannel and
 // NewRpgDoQuestAction::HoldUseChannel while their channel runs, without their stops (those run in UpdateAI's cast
 // wait). Tame Beast's channel holds until the break-off health; the quest use's while its use is pending
@@ -210,8 +221,9 @@ void PlayerbotAI::AskEngineRules()
     }
     if (cast)
         facts.cast.msLeft = static_cast<std::uint32_t>(std::max(0, cast->GetCastTimeRemaining()));
-    // A heal in preparation runs on (CF.286)
+    // A heal in preparation runs on (CF.286), and so does a way out (KG.2)
     facts.cast.heal = cast && cast == generic && PartyMemberToHeal::Heals(generic->GetSpellInfo());
+    facts.cast.wayOut = cast && cast == generic && IsWayOut(generic->GetSpellInfo()->Id);
     bool const holdsChannel = HoldsChannel(this, bot, channel);
     facts.cast.hold = holdsChannel && cast == channel;
     facts.held = HeldOf(this, bot, holdsChannel);
@@ -265,12 +277,19 @@ void PlayerbotAI::AskEngineRules()
     // Read before an interrupt lets the spell go
     uint32 const spellId = cast ? cast->GetSpellInfo()->Id : 0;
     bool row = decision.row;
+    bool enteredByBreak = false;
     switch (decision.act)
     {
         case EngineRules::Act::Interrupt:
             CombatRecord::StopOwnCast(bot, cast,
                                       decision.step == EngineRules::Step::StuckCast ? CastBreak::Reason::Stuck
                                                                                     : CastBreak::Reason::NonCombatCast);
+            if (decision.enter)
+            {
+                // The same ask enters the fight (KG.3). A refusal writes no enter row; the next ask tries again
+                AttackAction attack(this, "attack");
+                enteredByBreak = attack.EnterFight(unit);
+            }
             break;
         case EngineRules::Act::Enter:
         {
@@ -353,6 +372,11 @@ void PlayerbotAI::AskEngineRules()
         }
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Engine, EngineRules::Choice(decision), reason, value,
                            alternatives, ref);
+        // The break's enter, its row as step 4's
+        if (enteredByBreak)
+            WorldLog::Decision(
+                bot, WorldLogFormat::DecisionKind::Engine, EngineRules::Choice({EngineRules::Step::Enter}),
+                EngineRules::Word(EngineRules::Refusal::None), facts.attackers[decision.unit].distance, {}, ref);
         // CF.246 (2) i: a traced bot's wait, its units by the engine's facts and the bot's state
         if (decision.step == EngineRules::Step::NoneFightable && !decision.leave && CombatRecord::Any() && combatRecord)
         {
