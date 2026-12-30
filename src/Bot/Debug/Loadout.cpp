@@ -540,6 +540,35 @@ void StoreOrRestore(ChatHandler* handler, Player* bot, std::string const& verb, 
                              refused.empty() ? "none" : refused);
 }
 
+// empty <bot> (test-only): every item stored in the PvP set destroyed, so a case stores its own pieces into a bare set
+// (`store` refuses a key that holds one): `LOADOUT check <bot>: ok|error, empty done=<n> slots=<list>
+// refused=<slot>:<reason>,..`; ok when the set held none, error while the bot wears its PvP set
+void EmptyPvpSet(ChatHandler* handler, Player* bot)
+{
+    uint8 const set = LoadoutStoreRules::PVP_SET;
+    std::vector<uint8> done;
+    std::string refused;
+    if (LoadoutStore::WearsPvpSet(bot->GetGUID().GetCounter()))
+        refused = "all:the PvP set is worn";
+    else
+    {
+        LoadoutStore::Batch batch(bot);
+        for (uint8 const key : LoadoutStore::StoredSlots(bot, set))
+        {
+            std::string const refusal = LoadoutStore::Discard(bot, set, key, &batch);
+            if (refusal.empty())
+                done.push_back(key);
+            else
+                refused += (refused.empty() ? "" : ",") + std::to_string(key) + ":" + refusal;
+        }
+        batch.Commit();
+    }
+
+    handler->PSendSysMessage("LOADOUT check {}: {}, empty done={} slots={} refused={}", bot->GetName(),
+                             refused.empty() ? "ok" : "error", done.size(), SlotList(done),
+                             refused.empty() ? "none" : refused);
+}
+
 // take <bot> <item guid> [<set> [<key>]] | bag <bot> <key> [<set>] (WLO6b, test-only): `LOADOUT check <bot>: ok|error,
 // take|bag item=<guid> entry=<n> set=<n> key=<n>[ refused=<reason>]`. take: the bag item into the set (0 or 1,
 // default 1) under key (default the first slot it goes on), a take into set 1 writes the Loadout row pvp stored id 1;
@@ -901,7 +930,7 @@ void Usage(ChatHandler* handler)
         "<bot> "
         "<slot>|all "
         "[<set> [<key>]] | mark|unmark <bot> "
-        "<slot>|all | take <bot> <item guid> [<set> [<key>]] | bag <bot> <key> [<set>] | delete <bot>");
+        "<slot>|all | empty <bot> | take <bot> <item guid> [<set> [<key>]] | bag <bot> <key> [<set>] | delete <bot>");
 }
 }  // namespace
 
@@ -924,7 +953,8 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     // gear (WLO8): only on a lab (the gate of lab copies)
     bool const moves = verb == "store" || verb == "restore" || verb == "mark" || verb == "unmark" || verb == "swap";
     bool const bagMoves = verb == "take" || verb == "bag";
-    if ((moves || bagMoves || verb == "delete" || verb == "trip" || verb == "display") && !LabCopyMgr::IsLabServer())
+    if ((moves || bagMoves || verb == "empty" || verb == "delete" || verb == "trip" || verb == "display") &&
+        !LabCopyMgr::IsLabServer())
     {
         handler->SendErrorMessage("LOADOUT check {}: error, {} is test-only: only on a lab server", botName, verb);
         return false;
@@ -967,6 +997,8 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         Trip(handler, bot, rest);
     else if (moves)
         StoreOrRestore(handler, bot, verb, rest);
+    else if (verb == "empty")
+        EmptyPvpSet(handler, bot);
     else if (bagMoves)
         BagMove(handler, bot, verb, rest);
     else
