@@ -151,12 +151,9 @@ void PlayerbotAI::AskEngineRules()
 {
     uint32 const nowMs = getMSTime();
     bool const due = engineAskDue && static_cast<int32>(nowMs - engineAskAtMs) >= 0;
-    bool const regular =
-        (inCombat || currentState == BOT_STATE_COMBAT) && getMSTimeDiff(engineAskedMs, nowMs) >= EngineRules::ASK_MS;
-    // The layer holds the bot at a walk nobody can finish for this one turn (Steering::EndTurn): the walk to a chosen
-    // creature is this rule's to read (ChosenOutOfWay), so it does not wait for the regular ask
-    bool const givenUp = currentState == BOT_STATE_COMBAT && Steering::AwaitedGiveUp(this);
-    if (!due && !regular && !givenUp)
+    bool const engineInCombat = currentState == BOT_STATE_COMBAT;
+    if (!EngineRules::AskNow(due, inCombat || engineInCombat, getMSTimeDiff(engineAskedMs, nowMs), engineInCombat,
+                             bot->IsInCombat(), Steering::AwaitedGiveUp(this) != 0))
         return;
     engineAskDue = false;
     engineVictimFallMs =

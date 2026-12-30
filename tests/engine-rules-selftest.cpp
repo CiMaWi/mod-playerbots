@@ -294,6 +294,18 @@ void TestChosenOutOfWay()
           "walk blocked: in combat no");
 }
 
+// When the rule is asked (CNL8): a give-up is held for one turn of the AI, so it does not wait for the regular ask
+void TestAskNow()
+{
+    Check(!AskNow(false, true, ASK_MS - 1, true, false, false), "ask: a fight waits for ASK_MS");
+    Check(AskNow(false, true, ASK_MS, true, true, false), "ask: a fight each ASK_MS");
+    Check(!AskNow(false, false, ASK_MS, false, false, false), "ask: no fight, no regular ask");
+    Check(AskNow(true, false, 0, false, false, false), "ask: a time set for it");
+    Check(AskNow(false, true, 1, true, false, true), "ask: a walk given up 1 ms after the last ask, at once");
+    Check(!AskNow(false, true, 1, true, true, true), "ask: a walk given up in combat waits for ASK_MS");
+    Check(!AskNow(false, false, 1, false, false, true), "ask: a walk given up out of the combat engine is its owner's");
+}
+
 void Cases()
 {
     // Judge: the predicate first, then the reach mark on the victim (CF.101), then the rule's own tests
@@ -1707,6 +1719,7 @@ int main()
     TestChosenNotBegun();
     TestStillForAir();
     TestChosenOutOfWay();
+    TestAskNow();
     ControlCases();
     Search();
     Alternation();
