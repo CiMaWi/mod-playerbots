@@ -17,6 +17,7 @@
 #include <iterator>
 #include <random>
 
+#include "LastOrderRules.h"
 #include "WalkRules.h"
 
 namespace
@@ -372,6 +373,23 @@ void Cases()
         walker.Look(500);
         Check(WR::IsOf({5, 0}, WR::OrderOf(walker.record)),
               "a trip's order that runs through its waypoint stays its own");
+    }
+    {
+        BotMotionRules::MoveRecord record;
+        record.launch = 5;
+        record.asked.target = 21;
+        auto const last = [&record](BotMotionRules::Owner owner)
+        {
+            record.asked.owner = owner;
+            return WR::LastOrder(record);
+        };
+        Check(last(BotMotionRules::Owner::Action).launch == 5 && last(BotMotionRules::Owner::Action).goal == 21,
+              "an action's order is a walk's");
+        Check(WR::IsOf(last(BotMotionRules::Owner::Glide), {5, 0}), "a glide's launch is heard by who launched it");
+        Check(!last(BotMotionRules::Owner::Layer).launch && !last(BotMotionRules::Owner::Layer).goal &&
+                  !last(BotMotionRules::Owner::Engine).launch && !last(BotMotionRules::Owner::Test).launch &&
+                  !last(BotMotionRules::Owner::None).launch,
+              "the layer's, the engine's and a test's orders are no walk's");
     }
     {
         Walker walker(Kind::Walk);

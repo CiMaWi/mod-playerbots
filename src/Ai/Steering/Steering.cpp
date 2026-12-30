@@ -62,6 +62,7 @@
 #include "HiddenMemory.h"
 #include "JumpProbe.h"
 #include "LastMovementValue.h"
+#include "LastOrderRules.h"
 #include "Log.h"
 #include "Map.h"
 #include "MapCollisionData.h"
@@ -2837,12 +2838,9 @@ bool WalksDry(Player const* bot, WayRouteRules::Route const& route)
            std::none_of(route.points.begin(), route.points.begin() + static_cast<std::ptrdiff_t>(route.count), swims);
 }
 
-// The bot's last order, if an action gave it. The layer's own orders are no walk's
 WalkRules::Order LastOrder(PlayerbotAI const* botAI)
 {
-    if (!botAI->motion || botAI->motion->record.asked.owner != BotMotionRules::Owner::Action)
-        return {};
-    return {botAI->motion->record.launch, botAI->motion->record.asked.target};
+    return botAI->motion ? WalkRules::LastOrder(botAI->motion->record) : WalkRules::Order{};
 }
 
 // One question and one act for a bot that walks `route` (AV4a; awareness-supervised INTERFACE.md §1, §2), at each step
