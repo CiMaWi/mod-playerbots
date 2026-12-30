@@ -1142,6 +1142,7 @@ struct Watch
     uint32_t wipesHere = 0;
     uint32_t leavingSince = 0;  // when the way out began, 0: not yet
     bool atEntry = false;  // since the last one the person stood alive near the way in: from there it can walk ahead
+    bool wasAway = false;  // it logged out or left, and is not back in since
 };
 
 // Whether the run goes: started, and no wipe since then waits for the person's word or own step. The purpose's step
@@ -1201,9 +1202,11 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
     bool const in = online && look.userInside;
     // A ghost on its way back is not away
     bool const away = watch.wasIn && (!online || (alive && !in));
-    // Not by awaySince, which a death outside ends
-    if (in && !watch.in)
+    // Not by awaySince, which a death outside ends. A ghost that only came back from a wipe was not away: its answer to
+    // the party's question holds
+    if (in && watch.wasAway)
         seen.word = After(seen.word, Heard::Back);
+    watch.wasAway = away || (watch.wasAway && !in);
     if (!away)
         watch.awaySince = 0;
     else if (!watch.awaySince || online != watch.online)

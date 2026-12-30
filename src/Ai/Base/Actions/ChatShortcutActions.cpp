@@ -131,8 +131,9 @@ bool StayChatShortcutAction::Execute(Event event)
     botAI->ChangeStrategy("+stay,-passive,-move from group", BOT_STATE_NON_COMBAT);
     botAI->ChangeStrategy("+stay,-follow,-passive,-move from group", BOT_STATE_COMBAT);
 
-    // Reset drops the bot's orders and leaves the walk under way: without the stop it would run on and come back
-    if (bot->isMoving())
+    // Reset drops the bot's orders and leaves the walk under way: without the stop it would run on and come back. A
+    // taxi flight goes on, as in Reset
+    if (bot->isMoving() && !bot->IsInFlight())
         BotMotion::Stop(botAI, *bot);
 
     SetReturnPosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());

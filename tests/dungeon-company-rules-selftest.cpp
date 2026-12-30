@@ -1724,6 +1724,28 @@ void AfterWipe()
         Check(run.facts.ends && !run.facts.again, "wipe: a step ahead does not turn them round");
     }
     {
+        // The answer of a ghost holds over its way back (groups-4 GD1); a new way out ends it
+        Fallen run;
+        run.Wipe(3);
+        run.UserBack();
+        run.BotsBack();
+        run.Say(Heard::Go);
+        run.Pass(3);
+        run.says.clear();
+        run.Wipe(3);
+        run.UserOut();
+        run.BotsBack();
+        Check(run.Said("leave_dungeon") == 1 && run.Say(Heard::Hold) == Refused::None, "wipe: a ghost says wait");
+        run.UserBack();
+        Check(run.look.word.leave == Leave::Stay && run.Open() == WishKind::StartRun && run.Said("start_run") == 1,
+              "wipe: back inside it is asked for the next try, not again whether to leave");
+        run.UserOut();
+        run.party[0].alive = false;
+        run.Pass(2);
+        run.UserBack();
+        Check(run.look.word.leave == Leave::Unsaid, "wipe: a walk out that ended in a death spends the wait");
+    }
+    {
         // A bot never comes back
         Fallen run;
         run.Wipe();
