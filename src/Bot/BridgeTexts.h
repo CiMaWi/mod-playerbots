@@ -446,7 +446,8 @@ inline constexpr char const* ROUTE_PLACE = "A known place's name, or x,y,z,map."
 
 // The catalogue's sentence of the act follow.
 inline constexpr char const* FOLLOW_SENTENCE =
-    "Follow the person you are talking to; they must be in your group and near you.";
+    "Follow the person you are talking to; they must be in your group. In a dungeon this ends your waiting, however "
+    "far away they are.";
 
 // How the act follow reads in the bot's state.
 inline constexpr char const* FOLLOW_STATE = "following you";
