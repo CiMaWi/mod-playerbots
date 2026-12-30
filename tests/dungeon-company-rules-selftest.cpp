@@ -569,7 +569,7 @@ void BotsAlone(uint32_t seed)
         {
             MemberPlace const place{dice.Below(9) != 0, dice.Below(9) != 0, dice.Below(9) ? DUNGEON_MAP : 1u,
                                     dice.Below(9) ? 5u : 6u, dice.Below(9) != 0};
-            places.push_back({place, false, dice.Coin(), dice.Coin()});
+            places.push_back({place, false, dice.Coin(), dice.Coin(), dice.Coin()});
             today.push_back(place);
         }
         uint32_t const group = dice.Below(5) ? GROUP : 0;
@@ -741,6 +741,11 @@ void Inside()
               !AllIn(true, GROUP, DUNGEON_MAP, {{{false, true, 0, 0}, true}, {in}}) &&
               !AllIn(true, GROUP, DUNGEON_MAP, {user}),
           "without the person, or without a bot, nobody is all in");
+    Check(AllIn(true, GROUP, DUNGEON_MAP, {user, {in}, {out, false, true, true, true}}) &&
+              AllIn(true, GROUP, DUNGEON_MAP, {user, {out, false, true, true, true}}) &&
+              !AllIn(true, GROUP, DUNGEON_MAP, {user, {in}, {out, false, true, true, false}}) &&
+              !AllIn(true, GROUP, DUNGEON_MAP, {{{false, true, 0, 0}, true}, {in, false, true, true, true}}),
+          "waits: all are in without the bot that waits outside, and it is counted again once freed");
 
     Entry entry{true, Kind::Dungeon, State::Ready, GroupPurposeRules::RUN_STEP, DUNGEON_MAP, 0, true, true, false};
     Check(GoesInWithPerson(entry), "a late bot goes in while the run goes");
@@ -2057,6 +2062,94 @@ void Pace()
 }
 
 // The one raise per death of a person in a dungeon party (GC17)
+// Groups-4 GD2a: a bot told to "wait here" in the party's own questions
+void Waiter()
+{
+    std::vector<uint32_t> inside;
+    auto const standsIn = [&inside](uint32_t guid)
+    { return std::find(inside.begin(), inside.end(), guid) != inside.end(); };
+    {
+        // One told to wait outside: nobody waits for it, freed it is missing as any other
+        Owned run;
+        auto const see = [&run, &standsIn]
+        {
+            run.look.botsIn = BotsIn(run.party, standsIn);
+            run.look.livesInside = LivesInside(run.party, standsIn);
+            run.Pass();
+        };
+        inside = {1, 3};
+        run.party[2].waits = true;
+        run.look.userInside = true;
+        run.look.step = GroupPurposeRules::ALL_IN_STEP;
+        see();
+        Check(run.look.botsIn && run.look.livesInside && run.facts.waits == Wait::StartWord && !run.facts.held,
+              "waits: the party inside waits for the person's word only");
+        run.party[2].waits = false;
+        see();
+        Check(!run.look.botsIn && run.facts.waits == Wait::Members, "waits: freed, the bot is waited for again");
+    }
+    {
+        // Everybody else dead: a wipe, whatever the waiting bot does; freed it is alive for the party again
+        Fallen run;
+        inside = {1, 3, 5};
+        run.party[2].waits = true;
+        run.party[0].alive = run.party[1].alive = false;
+        run.look.livesInside = LivesInside(run.party, standsIn);
+        run.look.botsIn = BotsIn(run.party, standsIn);
+        run.Pass(2);
+        Check(run.facts.wipes == 1 && !run.look.livesInside, "waits: alone alive among the dead, the party has wiped");
+        run.party[2].waits = false;
+        Check(LivesInside(run.party, standsIn), "waits: freed it lives for the party");
+        run.party[2].waits = true;
+        run.party[1].alive = true;
+        Check(BotsIn(run.party, standsIn) && LivesInside(run.party, standsIn),
+              "waits: after a wipe it is not missing either");
+    }
+    {
+        // The tank that goes first: the party holds as at the person's "wait", and goes on when it is freed
+        Fallen run;
+        run.party[1].waits = true;
+        run.Pass(100);
+        Check(run.facts.held && !run.facts.mayStart && run.facts.first == 3 && run.facts.waits == Wait::Held &&
+                  !run.facts.ends && run.look.word.run == Run::Go && run.says.empty(),
+              "waits: the run holds for the tank that leads, without a word");
+        run.look.userFights = true;
+        run.look.userNear = false;
+        run.Pass();
+        Check(run.facts.held && !run.facts.helps, "waits: as at the word, it does not walk to the person's fight");
+        run.look.userFights = false;
+        run.look.userNear = true;
+        run.party[1].waits = false;
+        run.Pass();
+        Check(!run.facts.held && run.facts.mayStart && run.facts.waits == Wait::None, "waits: freed, the run goes on");
+        // A second tank bot leads nothing
+        run.party.push_back({7, Who::RandomBot, false, true, true, true});
+        run.party.back().waits = true;
+        run.Pass();
+        Check(!run.facts.held && run.facts.mayStart && run.facts.first == 3, "waits: a second tank bot holds nobody");
+        // Nor does a tank bot behind a person that leads
+        run.party[1].waits = true;
+        run.Say(Heard::IllLead);
+        run.Pass();
+        Check(!run.facts.held && run.facts.first == 1, "waits: behind the person that leads no bot's wait holds");
+    }
+    {
+        // Before the start: nothing is asked while the tank waits
+        Owned run;
+        run.party[1].waits = true;
+        run.AllIn();
+        run.look.userYards = 40.0f;
+        run.Pass(100);
+        Check(run.facts.held && !run.facts.mayStart && run.says.empty(),
+              "waits: no start and no question before the tank is freed, though the person walks ahead");
+        run.look.userYards = 0.0f;
+        run.party[1].waits = false;
+        run.Pass(2);
+        Check(!run.facts.held && !run.facts.mayStart && run.Open() == WishKind::StartRun,
+              "waits: freed, it asks for the start");
+    }
+}
+
 void OneRaise()
 {
     RaiseOffers offers;
@@ -2103,6 +2196,7 @@ int main()
     Owner();
     WayOut();
     AfterWipe();
+    Waiter();
     OneRaise();
     HelpAndEnd();
     Pace();

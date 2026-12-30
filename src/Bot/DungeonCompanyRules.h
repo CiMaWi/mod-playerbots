@@ -54,6 +54,7 @@ struct Member
     bool goes = true;    // a bot: Judge's answer for this dungeon
     float worth = 0.0f;  // a bot: the dungeon's worth to it (DungeonWish::JoinerWorth)
     uint8_t roles = 0;   // the role bits its spec fills (WhoEntry::roles), a person's too
+    bool waits = false;  // a bot told to "wait here": neither awaited nor alive for the party (groups-4 GD2a)
 };
 using Party = std::vector<Member>;
 
@@ -351,10 +352,11 @@ struct Place
     bool person = false;
     bool online = true;
     bool goes = true;
+    bool waits = false;  // Member::waits
 };
 
 // Every online member that goes, the person included, stands alive in one instance of the dungeon; byPlace: or lies
-// there
+// there. A person's party asks nothing of a bot that waits: it goes in without it
 inline bool AllIn(bool withPerson, uint32_t group, uint32_t dungeonMap, std::vector<Place> const& places,
                   bool byPlace = false)
 {
@@ -365,6 +367,11 @@ inline bool AllIn(bool withPerson, uint32_t group, uint32_t dungeonMap, std::vec
     {
         if (withPerson && (!place.online || (!place.person && !place.goes)))
             continue;
+        if (withPerson && place.waits)
+        {
+            bot = true;
+            continue;
+        }
         asked.push_back(place.at);
         if (withPerson)
             asked.back().bot = true;  // AllInside refuses a person; here it is one more member
@@ -429,6 +436,26 @@ inline EntryMove EntryMoveOf(EntryLook const& look, uint32_t& setOutAt)
 inline bool GoesOnWithout(bool withPerson, std::size_t botsIn, std::size_t botsLate)
 {
     return withPerson && botsIn && botsLate;
+}
+
+// Every bot the party waits for is inside and alive. standsIn(guid): the member is inside, alive or not
+template <typename StandsIn>
+bool BotsIn(Party const& party, StandsIn const& standsIn)
+{
+    return std::all_of(party.begin(), party.end(),
+                       [&standsIn](Member const& member)
+                       {
+                           return member.who == Who::Person || !member.goes || member.waits ||
+                                  (member.alive && standsIn(member.guid));
+                       });
+}
+
+// A member, the person included, stands alive inside. One that waits does not keep a party from having wiped
+template <typename StandsIn>
+bool LivesInside(Party const& party, StandsIn const& standsIn)
+{
+    return std::any_of(party.begin(), party.end(), [&standsIn](Member const& member)
+                       { return !member.waits && member.alive && standsIn(member.guid); });
 }
 
 // What the person said, kept with the purpose: who goes first, and whether the run goes
@@ -603,7 +630,7 @@ enum class Wait : uint8_t
     Outside,    // the person comes in; one that went out and says nothing is left by AtEnd
     Members,    // bots on their way in: up to the entry bound, then the party goes on without them
     StartWord,  // the person's word, ready check or own step (MayStart)
-    Held,       // the person said to hold
+    Held,       // the person said to hold, or told the bot that goes first to wait
     Away,       // the person is out of reach, at peace
     Rest        // the person is low: until it has recovered, or stood READY_SECONDS beside the tank
 };
@@ -929,7 +956,7 @@ struct Facts
     uint32_t first = 0;  // who goes first, a bot or the person; 0: a party of bots, the driver's own election
     bool withPerson = false;
     bool mayStart = false;
-    bool held = false;  // the person paused it: the driver stands where it is
+    bool held = false;  // the person paused it, or told the one that goes first to wait: the driver stands
     bool ends = false;  // the bots take the way out
     bool done = false;  // the run is done, whoever led it: the party is with the person, or leaves
     Wait waits = Wait::None;
@@ -1070,10 +1097,10 @@ struct Look
     bool userBeside = false;  // stands within BESIDE_YARDS of the one that goes first
     bool userLow = false;
     bool userEats = false;  // sits
-    bool botsIn = false;    // every bot that goes is inside and alive
+    bool botsIn = false;    // BotsIn
     bool botInside = false;
-    bool livesInside = true;  // a member, the person included, stands alive in the dungeon
-    uint32_t place = 0;       // where a wipe happens: the bosses down
+    bool livesInside = true;                                     // LivesInside
+    uint32_t place = 0;                                          // where a wipe happens: the bosses down
     CompanyRules::WishKind open = CompanyRules::WishKind::None;  // the speaker's open wish
     uint32_t leaveSeconds = 0;
     uint32_t entrySeconds = 0;
@@ -1201,6 +1228,11 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
         open = CompanyRules::WishKind::None;
     }
 
+    // One that goes first and was told to wait holds the party, as the person's "wait" does; no word is changed by it
+    Word word = seen.word;
+    if (Member const* const goesFirst = find(watch.first); goesFirst && goesFirst->waits)
+        word.run = Run::Hold;
+
     uint32_t const awaySeconds = watch.awaySince ? look.now - watch.awaySince : 0;
     if (look.botsIn || !watch.wasIn)
         watch.missingSince = 0;
@@ -1215,7 +1247,7 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
     watch.atEntry = watch.atEntry || (stands && look.userYards <= AHEAD_YARDS);
     // A body lies where it fell, and a person raised there has not walked ahead
     bool const ahead = !pending || watch.atEntry;
-    StartFacts const start{true,   allIn && (!pending || back),   seen.word.run,
+    StartFacts const start{true,   allIn && (!pending || back),   word.run,
                            stands, ahead ? look.userYards : 0.0f, look.userFights};
     if (pending && seen.word.leave != Leave::Go && MayStart(start) != Start::No)
         watch.went = watch.wipes;
@@ -1250,7 +1282,7 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
     scene.withPerson = setOut;
     scene.started = started;
     scene.userLeads = watch.first == user;
-    scene.run = seen.word.run;
+    scene.run = word.run;
     // Past its bound the party goes on without the missing
     scene.botsIn = look.botsIn || (watch.missingSince && look.now - watch.missingSince >= look.entrySeconds);
     scene.userOnline = online;
@@ -1287,8 +1319,8 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
     watch.waitSaid = watch.waitSaid || seen.line == WAIT_FOR_YOU;
     watch.doneSaid = watch.doneSaid || seen.line == RUN_DONE;
 
-    seen.asks = RunWish(
-        {start.allIn, started, in, seen.word, ending.what, watch.wipes, watch.exits, open, watch.first == user});
+    seen.asks =
+        RunWish({start.allIn, started, in, word, ending.what, watch.wipes, watch.exits, open, watch.first == user});
     seen.facts = FactsOf(watch.first, start, waiting, ending);
     seen.facts.wipes = watch.wipes;
     seen.facts.again = !waits;

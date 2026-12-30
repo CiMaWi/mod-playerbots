@@ -1852,9 +1852,11 @@ void EndStayIfOver(PlayerbotAI* ai)
     Player* bot = ai->GetBot();
     Player* asker = ObjectAccessor::FindConnectedPlayer(order.asker);
     Group* group = bot->GetGroup();
-    bool const askerWith = asker && group && group->IsMember(order.asker);
+    bool const byCommand = !order.asker;
+    bool const askerWith = byCommand || (asker && group && group->IsMember(order.asker));
+    bool const leaves = group && GroupPurposeMgr::Instance().RunFactsOf(group->GetGUID().GetCounter()).ends;
     if (!ai->HasStrategy("stay", BOT_STATE_NON_COMBAT) ||
-        Planner::GoalApply::StayOver(order.shared, askerWith, order.sinceMs, getMSTime()))
+        Planner::GoalApply::StayOver(byCommand || order.shared, askerWith, order.sinceMs, getMSTime(), leaves))
         EndStay(ai);
 }
 

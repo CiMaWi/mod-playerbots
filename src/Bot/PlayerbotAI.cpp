@@ -1272,7 +1272,8 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
 
     NoteBotPet(bot, petSeen);
 
-    if (planner.stayOrder.asker)
+    // A chat command's wait has no order (groups-4 GD.14)
+    if (planner.stayOrder.asker || (bot->GetGroup() && HasStrategy("stay", BOT_STATE_NON_COMBAT)))
         PlayerbotBridge::EndStayIfOver(this);
 
     if (strategySnapshotRequested.load(std::memory_order_relaxed))

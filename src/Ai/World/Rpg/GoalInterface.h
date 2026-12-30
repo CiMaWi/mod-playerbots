@@ -3878,10 +3878,11 @@ inline void EndStayPause(BotGoals& goals)
     goals.situationChanged = true;
 }
 
-// GC.24: a wait asked from the bot's group ends when the asker is offline or gone from it; any other lasts PAUSE_MS
-inline bool StayOver(bool shared, bool askerWith, std::uint32_t sinceMs, std::uint32_t nowMs)
+// GC.24: a wait asked from the bot's group ends when the asker is offline or gone from it; any other lasts PAUSE_MS.
+// leaves: the bot's dungeon party is on its way out, which ends every wait (groups-4 GD.2)
+inline bool StayOver(bool shared, bool askerWith, std::uint32_t sinceMs, std::uint32_t nowMs, bool leaves = false)
 {
-    return shared ? !askerWith : nowMs - sinceMs >= PAUSE_MS;
+    return leaves || (shared ? !askerWith : nowMs - sinceMs >= PAUSE_MS);
 }
 
 // The published view no longer shows the bot's slot or pause: a goal's end or a pause's end publishes at the next

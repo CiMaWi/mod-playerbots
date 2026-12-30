@@ -213,7 +213,7 @@ Result PersonLead(Player* bot, bool person, Refusal& why);
 // takes the person as master. World thread
 Result PersonFollow(PlayerbotAI* ai, Player* person, Refusal& why);
 // Groups-3 GC25: for a bot holding a "wait here", ends it when the strategy is gone or GC.24's end has come
-// (GoalApply::StayOver). The bot's own AI check
+// (GoalApply::StayOver). One a chat command gave ends here only with the party's way out. The bot's own AI check
 void EndStayIfOver(PlayerbotAI* ai);
 
 bool Takes(AbilityRow const& row, OrderField field);
