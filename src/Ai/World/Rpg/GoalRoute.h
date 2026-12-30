@@ -251,6 +251,7 @@ inline Listing ListingOf(Snapshot const& bot, RouteContext const& context, Goals
               [](EmptiedNode const& a, EmptiedNode const& b) { return a.node < b.node; });
     std::sort(listing.remembered.danger.begin(), listing.remembered.danger.end(),
               [](DangerNode const& a, DangerNode const& b) { return a.node < b.node; });
+    std::sort(listing.remembered.creatures.begin(), listing.remembered.creatures.end());
     return listing;
 }
 
@@ -480,6 +481,7 @@ inline NodeRoute::Ask AskOf(Snapshot const& bot, RouteContext const& context, Go
     // Groups-guilds WS16b (WS.40): the danger entries against the bot alone, a party of one (ListingOf)
     ask.dangerNodes = listing.remembered.danger;
     ask.side = listing.pricing.party;
+    ask.closedCreatures = listing.remembered.creatures;
     // Questing-4 QU23b: the other bots ordered to each node, as the job's snapshot counted them
     if (context.crowding)
         parts.crowd = CrowdOf(context.crowding->fieldBots, situation.fieldOrderNode);

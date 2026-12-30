@@ -37,7 +37,7 @@ constexpr bool InCareStretch(CareFacts const& facts)
 // AS13 (AS.29, AS.37, INTERFACE.md §19.4): danger, one event with a cause, raised by awareness: `fled_twice` once per
 // careful stretch (AfterFlight), `no_target` and `wait_out` at every such failure of an order, one event per order
 // (RaiseForOrder). The id of the `Retreat danger` row is the cause's value. AS18c adds the walk's cause: way_blocked at
-// every walk that finds no way round a creature (Steering::TakeBlocked; once per order through RaiseForOrder)
+// every walk that finds no way round a creature (Steering::WalkBlocked; once per order through RaiseForOrder)
 enum class DangerCause : std::uint8_t
 {
     None,
@@ -178,7 +178,7 @@ inline DangerCause AfterFlight(FlightStretch& stretch, FlightSeen const& flight)
         stretch.dangerY = flight.end.y;
     }
     bool const survived = flight.outcome == FlightOutcome::Reset || flight.outcome == FlightOutcome::Ground ||
-                          flight.outcome == FlightOutcome::Bound;
+                          flight.outcome == FlightOutcome::Bound || flight.outcome == FlightOutcome::Spot;
     if (survived && !flight.noGround)
     {
         stretch.open = true;

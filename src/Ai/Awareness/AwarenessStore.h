@@ -45,6 +45,8 @@ struct WalkCache
     float radius = -1.0f;
     std::array<AwarenessRules::Walk, AwarenessRules::CANDIDATES_MAX> walk{};
     std::array<float, AwarenessRules::CANDIDATES_MAX> ground{};
+    bool deep = false;  // AZ14: the corpse is in deep water; `heights` are the candidates' then
+    std::array<float, AwarenessRules::CANDIDATES_MAX> heights{};
 };
 
 // AW8: the memo of one return from death (INTERFACE.md §3.4): the death it belongs to (AwarenessRules::DeathKey), when
@@ -291,10 +293,12 @@ struct Store
     float flightNearest = -1.0f;
     AwarenessRules::FlightWatch flightWatch;
     // AS29b (AS.46, S3): the flight's cause was the engine rule's leave (it never turns), when it last asked the turn,
-    // and the turn's last answer (its end row's ours and weight)
+    // the turn's last answer (AZ12: the leave's judgement, for its end row) and the fight as last judged outside a
+    // flight
     bool flightUnfightable = false;
     std::uint32_t flightTurnAskMs = 0;
-    AwarenessRules::TargetAnswer flightTurn;
+    AwarenessRules::TurnAnswer flightTurn;
+    AwarenessRules::FightStand fightStand;
     AwarenessRules::FlightStretch stretch;
     // AS15 (AS.30, AS.58): the one recovery after a survived flight end or a rise (begun, or due at the combat flag's
     // fall), stepped at the bot's update (OnFlightTick)

@@ -37,12 +37,14 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "DungeonRunRules.h"
+#include "PartyRecord.h"
 
 using namespace DungeonRunRules;
 using GroupPurposeRules::RUN_STEP;
@@ -200,6 +202,51 @@ RestoreFacts Matching(Record const& record)
     facts.version = record.version;
     return facts;
 }
+
+struct Parties
+{
+    PartyRecord::Records parties;
+};
+
+// The book with the party records it reads, kept as GroupPurposeMgr and DungeonRunMgr keep them
+struct Book : Parties, DungeonRunRules::Book
+{
+    Book() : DungeonRunRules::Book(parties) {}
+
+    bool Start(uint32_t asker, uint32_t map, uint32_t instance)
+    {
+        if (!DungeonRunRules::Book::Start(asker))
+            return false;
+        parties[asker].run = {map, instance};
+        return true;
+    }
+    bool SetPerson(uint32_t asker, bool withPerson)
+    {
+        if (withPerson)
+            parties[asker].persons.emplace();
+        bool const holds = DungeonRunRules::Book::SetPerson(asker, withPerson);
+        if (!withPerson)
+            parties[asker].persons.reset();
+        return holds;
+    }
+    bool End(uint32_t asker, PurposeEnd end)
+    {
+        return parties[asker].HoldRunEnd(end, 0) && DungeonRunRules::Book::End(asker);
+    }
+    bool Gone(uint32_t asker)
+    {
+        parties.erase(asker);
+        return DungeonRunRules::Book::Gone(asker);
+    }
+    StartupResult Startup(uint32_t now, std::vector<Record> const& records, std::vector<PurposeFacts> const& purposes)
+    {
+        StartupResult const result = DungeonRunRules::Book::Startup(now, records, purposes);
+        for (uint32_t const asker : result.login)
+            if (Run const* run = Find(asker); run && !run->noRecord)
+                parties[asker].run = {run->record.map, run->record.instance};
+        return result;
+    }
+};
 
 // A pass over a facts table (a run missing from it reads calm); restore facts from a table, else matching
 PassResult Pass(Book& book, uint32_t now, std::map<uint32_t, RunFacts> const& runFacts = {},
@@ -712,6 +759,61 @@ void TableCases()
         Check(saved.saved && saved.write.empty(), "person: alone it ends the preparation at once");
     }
     {
+        // the save names the end the party's record holds: a person's party done after a failed run leaves done
+        Book book;
+        book.Start(1, MapOf(1), InstanceOf(1));
+        book.SetPerson(1, true);
+        Check(book.End(1, PurposeEnd::Failed) && !book.End(1, PurposeEnd::Done) && book.EndOf(1) == PurposeEnd::Done &&
+                  StateOf(book, 1) == State::Leaving,
+              "record: a done run after a failed one");
+        book.SetPerson(1, false);
+        book.Prepare(100, 0);
+        PassResult const saved = Pass(book, 100);
+        Check(saved.write.size() == 1 && saved.write[0].kind == SaveKind::Leaving && saved.write[0].reason == "done" &&
+                  saved.write[0].map == MapOf(1) && saved.write[0].instance == InstanceOf(1),
+              "record: the row has its end and its place");
+        book.Cancel();
+        Check(StateOf(book, 1) == State::Leaving, "record: called off, the party still leaves");
+    }
+    {
+        // the asker's place in the party passes to another member (GroupPurposeMgr::PassDungeon): the run goes on
+        Book book;
+        book.Start(1, MapOf(1), InstanceOf(1));
+        PartyRecord::Pass(book.parties, 1, 2);
+        Check(!book.DungeonRunRules::Book::Gone(1) && book.Start(2, MapOf(2), InstanceOf(2)) &&
+                  book.PlaceOf(2).instance == InstanceOf(2) && !book.PlaceOf(1).map,
+              "record: passed on, the run is the new asker's");
+        // passed on during the way out, the run is marked ended again and a stop saves it so
+        Book out;
+        out.Start(1, MapOf(1), InstanceOf(1));
+        out.End(1, PurposeEnd::Failed);
+        PartyRecord::Pass(out.parties, 1, 2);
+        out.DungeonRunRules::Book::Gone(1);
+        out.Start(2, MapOf(1), InstanceOf(1));
+        Check(out.EndOf(2) == PurposeEnd::Failed && out.DungeonRunRules::Book::End(2) &&
+                  StateOf(out, 2) == State::Leaving,
+              "record: passed on during the way out, the new asker's run leaves");
+        out.Prepare(100, 0);
+        PassResult const leaves = Pass(out, 100);
+        Check(
+            leaves.write.size() == 1 && leaves.write[0].kind == SaveKind::Leaving && leaves.write[0].reason == "failed",
+            "record: a stop then saves it as leaving, with its end");
+        // a run that no stop saves has no place, and no purpose has one either
+        book.Prepare(100, 60);
+        Check(!book.Start(3, MapOf(3), InstanceOf(3)) && !book.PlaceOf(3).map && !book.PersonIn(3) &&
+                  book.EndOf(3) == PurposeEnd::None,
+              "record: an untracked run has no place");
+        // after the stop the place comes back with the row
+        Book next;
+        next.Startup(0, {Row(1)}, {{1, RUN_STEP, {}}});
+        PassResult const resumed = Pass(next, 1);
+        next.Prepare(2, 0);
+        PassResult const again = Pass(next, 2);
+        Check(resumed.acts.size() == 1 && again.write.size() == 1 && again.write[0].kind == SaveKind::Settled &&
+                  again.write[0].map == Row(1).map && again.write[0].instance == Row(1).instance,
+              "record: a resumed run is saved again with its place");
+    }
+    {
         // after the stop: no verdict, a row goes, and the bots of a party that had set out log in
         Book book;
         StartupResult const start = book.Startup(0, {Row(1), Row(2)},
@@ -861,7 +963,8 @@ void Search(std::uint64_t seed)
     int resumes = 0;
     for (int sequence = 0; sequence < 3000; ++sequence)
     {
-        Book book;
+        std::optional<Book> server(std::in_place);  // a restart begins it anew
+        Book& book = *server;
         uint32_t now = rng.Range(0, 1000);
         std::map<uint32_t, uint32_t> counts;         // members per live run
         std::set<uint32_t> present;                  // runs present at the stop's prepare and still there
@@ -955,7 +1058,7 @@ void Search(std::uint64_t seed)
                     if (!rng.Chance(150))
                         purposes.push_back({record.asker, RUN_STEP, {}});
                 purposes.push_back({6, RUN_STEP, GuidsOf(6, 5)});
-                book = Book();
+                server.emplace();
                 now += rng.Range(1, 60);
                 restoreSince = now;
                 StartupResult const start = book.Startup(now, records, purposes);

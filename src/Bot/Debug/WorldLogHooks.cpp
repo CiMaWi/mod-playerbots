@@ -30,6 +30,7 @@
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "PlaceFeed.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -226,13 +227,17 @@ bool NameKiller(Player* killed, DeathEdge::Kind kind, uint32 id, Unit const* uni
 }
 
 // The rows of one death: Death (the killer named in this life, or unknown), Awareness::OnDeath (the row of deaths,
-// the death's stamp, DeathScene) and PvpDeath for a player's or a pet's kill. The name ends with them
+// the death's stamp, DeathScene), the planner's count of a creature's kills (Planner::NoteKilledBy) and PvpDeath for a
+// player's or a pet's kill. The name ends with them
 void WriteDeath(Player* player, DeathEdge::Killer& life)
 {
     DeathEdge::Killer const killer = DeathEdge::Take(life);
     Unit* unit = killer.unit ? ObjectAccessor::GetUnit(*player, ObjectGuid(killer.unit)) : nullptr;
     EventLog::Emit(player, EventLog::EventType::Death, DeathEdge::DeathWord(killer.kind), killer.id, ONE_EVENT);
     Awareness::OnDeath(player, unit, killer.entry);
+    // Awareness-7 AZ13: the planner counts a creature's kills on the bot's quest work
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player); botAI && killer.kind == DeathEdge::Kind::Creature)
+        Planner::NoteKilledBy(botAI, killer.entry);
     if (DeathEdge::IsPvp(killer.kind))
         EventLog::Emit(player, EventLog::EventType::PvpDeath, PvpPlace(player), killer.id, ONE_EVENT);
 }

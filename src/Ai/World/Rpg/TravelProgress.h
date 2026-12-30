@@ -25,28 +25,8 @@ struct Observation
     std::uint32_t LootCompleted;
 };
 
-// The walk's part of a pass: the owner's clocks, the sample of the owned move and the walk budget. A walk with no
-// trip (GoTo's local piece, WT64b) is observed by this alone; Maintain adds a trip's deadlines. sampled: a sample
-// was due
-template <class Read>
-Sample MaintainWalk(State& progress, Observation const& seen, Read&& read, bool& sampled)
-{
-    Sample sample = progress.Observe(seen.NowMs, seen.Current, seen.Combat, seen.LootCompleted);
-    sampled = progress.SampleDue(seen.NowMs);
-    if (!sampled)
-        return sample;
-    progress.NoteSample(seen.NowMs);
-
-    if (progress.HasMotion())
-        sample.Yards = progress.ObserveMotion(read());
-    if (seen.Current == Owner::Walk || seen.Current == Owner::Leg)
-        progress.CheckWalkBudget();
-    return sample;
-}
-
-// A walk with no trip after a span nobody served it: GoTo's executor is not ticked during a fight, where a trip's
-// observer sees owner Combat. A span over gapMs adds nothing to the clocks and revokes the owned move, so a fight on
-// the way is no lack of progress; a shorter one is the executor's own tick spacing and counts as walking
+// A walk with no trip after a span nobody served it (GoTo's executor is not ticked during a fight): a span over gapMs
+// revokes the owned move
 inline void SkipGap(State& progress, std::uint32_t nowMs, std::uint32_t lastMs, std::uint32_t gapMs)
 {
     if (nowMs - lastMs > gapMs)
@@ -57,10 +37,12 @@ template <class Read>
 Sample Maintain(State& progress, Observation const& seen, TravelLegs::Trip const& trip,
                 TravelLegs::RouteWait const& route, float routeSeconds, Read&& read)
 {
-    bool sampled = false;
-    Sample const sample = MaintainWalk(progress, seen, read, sampled);
-    if (!sampled)
+    Sample sample = progress.Observe(seen.NowMs, seen.Current, seen.Combat, seen.LootCompleted);
+    if (!progress.SampleDue(seen.NowMs))
         return sample;
+    progress.NoteSample(seen.NowMs);
+    if (progress.HasMotion())
+        sample.Yards = progress.ObserveMotion(read());
 
     // The follower decides every expiry; the guard only wakes it when the one deadline it reads too has passed
     bool const acting = seen.Current == Owner::Walk || seen.Current == Owner::Leg;

@@ -197,8 +197,8 @@ bool OrderNearMove(PlayerbotAI& botAI, MotionMaster& mm, Player& bot, NearMoveRu
 
 // Orders the bot to a point over the ground: the way at hand is walked when it leads there (pathing-cost PC4), its
 // corners rounded (awareness AV9c) and its stretches with it; else the point generator searches its own
-void OrderGroundPoint(MotionMaster& mm, Player& bot, float x, float y, float z, ForcedMovement forced,
-                      PathGenerator const* way)
+void OrderGroundPoint(PlayerbotAI& botAI, MotionMaster& mm, Player& bot, float x, float y, float z,
+                      ForcedMovement forced, PathGenerator const* way)
 {
     // A dive ends where the water boxes do, or afloat: up to some yards beside its point. A search of the point
     // generator's own would end there too, and would not know the limit this one was asked with
@@ -208,6 +208,7 @@ void OrderGroundPoint(MotionMaster& mm, Player& bot, float x, float y, float z, 
         Acore::PathStretches::Stretches stretches = way->GetStretches();
         Movement::PointsArray const rounded = Steering::RoundedWay(&bot, way->GetPath(), stretches);
         mm.MoveCornerWay(0, rounded, stretches, forced);
+        BotMotion::NoteWay(botAI, bot, rounded);
     }
     else
         mm.MovePoint(0, x, y, z, forced, 0.0f, 0.0f, true, false);
@@ -737,6 +738,7 @@ void MovementAction::NoteWalk(Unit const& mover, uint32 mapId, float x, float y,
 {
     BotMotionRules::Order order = PlaceOrder(BotMotionRules::Word::Move, x, y, z, priority);
     order.leadMs = leadMs;
+    order.target = walkTarget;
     order = MadeOf(*botAI, mover, order);
     std::uint32_t const launch = NoteLaunch(botAI, *this, mover, order);
     LastMovement& last = AI_VALUE(LastMovement&, "last movement");
@@ -866,6 +868,13 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
     tooDeep = false;
     if (!IsMovingAllowed(target) || IsHiddenEnemyPlayer(bot, target))
         return false;
+
+    struct TargetScope
+    {
+        std::uint64_t& named;
+        TargetScope(std::uint64_t& walk, Unit const* unit) : named(walk) { named = unit->GetGUID().GetRawValue(); }
+        ~TargetScope() { named = 0; }
+    } const targetScope(walkTarget, target);
 
     float tx = target->GetPositionX();
     float ty = target->GetPositionY();
@@ -1796,7 +1805,7 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
     else if (generatePath && unit == bot)
     {
         if (!OrderNearMove(*botAI, *mm, *bot, {x, y, z}, way, held))
-            OrderGroundPoint(*mm, *bot, x, y, z, FORCED_MOVEMENT_NONE, way);
+            OrderGroundPoint(*botAI, *mm, *bot, x, y, z, FORCED_MOVEMENT_NONE, way);
     }
     else if (airLine && unit == bot)
         CheckMountStateAction::OrderAirLine(bot, x, y, z);
@@ -2462,6 +2471,12 @@ bool DisperseSetAction::Execute(Event event)
     return true;
 }
 
+void MoveToLootAction::ForgetWalk()
+{
+    WalkWatch::Drop(lootWatch);
+    lootGoal.Clear();
+}
+
 bool MoveToLootAction::TakeGiveUp()
 {
     if (!walkLoot)
@@ -2470,7 +2485,7 @@ bool MoveToLootAction::TakeGiveUp()
     // After a fight for the way the chest is tried again (PQ.2): the creature no longer shuts it. One whose way is
     // waited for or shut is left for the stay
     bool comesBack = false;
-    if (!Steering::TakeBlocked(botAI, nullptr, nullptr, &walkPoint))
+    if (!Steering::WalkBlocked(botAI, walkLaunch))
     {
         Steering::WayHeld const held = Steering::WayHeldOf(botAI, walkPoint, walkMs);
         if (!MoveToLootRules::GivesWay(!walkLoot.IsGameObject(), held.waits, held.fought))
@@ -2484,7 +2499,7 @@ bool MoveToLootAction::TakeGiveUp()
     LastMovement& order = AI_VALUE(LastMovement&, "last movement");
     order.Release();
     order.msTime = 0;
-    lootWatch = MoveToLootRules::Watch{};
+    ForgetWalk();
     AI_VALUE(LootObjectStack*, "available loot")->DeferLoot(walkLoot, comesBack ? std::string_view() : "walk");
     if (WorldLog::Active())
         EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, why, 0,
@@ -2504,14 +2519,14 @@ bool MoveToLootAction::Execute(Event /*event*/)
 
     if (availableLoot->HasInteraction() || bot->GetLootGUID())
     {
-        lootWatch = MoveToLootRules::Watch{};
+        ForgetWalk();
         return false;
     }
 
     LootObject loot = AI_VALUE(LootObject, "loot target");
     if (!loot.IsLootPossible(bot))
     {
-        lootWatch = MoveToLootRules::Watch{};
+        ForgetWalk();
         return false;
     }
 
@@ -2522,7 +2537,7 @@ bool MoveToLootAction::Execute(Event /*event*/)
     // Dropping a target defers it, so the next pickup chooses a closer reachable one
     auto const drop = [&](char const* why)
     {
-        lootWatch = MoveToLootRules::Watch{};
+        ForgetWalk();
         availableLoot->DeferLoot(loot.guid, "walk");
         if (WorldLog::Active())
             EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, why, static_cast<uint32>(refusal),
@@ -2533,8 +2548,11 @@ bool MoveToLootAction::Execute(Event /*event*/)
     };
 
     // Economy EC57: the last refused move to this target goes with its drop (None: every move was ordered)
-    if (lootWatch.target != loot.guid.GetRawValue())
+    if (lootGoal != loot.guid)
+    {
+        lootGoal = loot.guid;
         refusal = Refusal::None;
+    }
 
     // A target beyond its reach (the bot carried or walked away from it) is dropped before any path search (PN41)
     float const distance = bot->GetDistance(target);
@@ -2551,10 +2569,24 @@ bool MoveToLootAction::Execute(Event /*event*/)
     if (WorldPvp::LetsGoCovered(botAI, target))
         return drop("covered");
 
-    // A target the bot is not getting closer to (blocked path, pulled elsewhere)
-    if (MoveToLootRules::GiveUp(lootWatch, loot.guid.GetRawValue(), distance, getMSTime(),
-                                sPlayerbotAIConfig.ContactDistance, loot.chest || ownKill, steered))
-        return drop("no_progress");
+    // A target whose way gets no shorter is given up, by the walk's record (WalkRules.h, 5 s of the walk's own time: a
+    // fight, a rest, the layer's lead or other ticks in between stand the clock, consolidation-5 CN.125). At the target
+    // the walk is over
+    if (distance <= sPlayerbotAIConfig.ContactDistance + MoveToLootRules::REACHED_MARGIN_YARDS)
+        WalkWatch::Drop(lootWatch);
+    else
+    {
+        WalkWatch::Walk seen;
+        seen.kind = WalkRules::Kind::Loot;
+        seen.goal = WalkWatch::GoalAt(loot.guid, *target);
+        seen.who = WalkWatch::WhoHas(botAI, getMSTime());
+        seen.rest = [](PlayerbotAI*, Player const&, BotMotionRules::Place const& end, BotMotionRules::Place const& goal)
+        { return std::hypot(end.x - goal.x, end.y - goal.y, end.z - goal.z); };
+        seen.gaps = true;
+        WalkRules::Result const walked = WalkWatch::Look(lootWatch, botAI, seen);
+        if (walked == WalkRules::Result::Stalled || walked == WalkRules::Result::NoWay)
+            return drop("no_progress");
+    }
 
     // EC57: the last refused move to this target stays noted for its drop when this look orders one
     Refusal const earlier = refusal;
@@ -2576,6 +2608,7 @@ bool MoveToLootAction::Execute(Event /*event*/)
                 walkMs = getMSTime();
             walkLoot = loot.guid;
             walkPoint.Relocate(order.lastMoveToX, order.lastMoveToY, order.lastMoveToZ);
+            walkLaunch = Steering::HearsBlocked(botAI);
             return MoveToLootRules::Order::Moved;
         }
         if (refusal == Refusal::Duplicate || refusal == Refusal::Waiting)

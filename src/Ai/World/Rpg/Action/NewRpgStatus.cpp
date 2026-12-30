@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -21,7 +22,6 @@
 #include "ItemWorthRules.h"
 #include "Log.h"
 #include "Map.h"
-#include "MovementActions.h"
 #include "NewRpgAction.h"
 #include "NewRpgBaseAction.h"
 #include "NewRpgDoFish.h"
@@ -47,7 +47,6 @@
 #include "QuestFailRecord.h"
 #include "Random.h"
 #include "RpgNavMeshSnap.h"
-#include "Steering.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
 #include "Timer.h"
@@ -162,21 +161,15 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
             ProbeIdle(botAI, "vessel", "-", nullptr);
         return true;
     }
-    // Awareness AS18c (AS.33, INTERFACE.md §19.7): the walk found no way round a creature (Steering::TakeBlocked) and
-    // no walk of its own takes it: a trip takes it in its leg, a quest status and the gather walk in their actions.
-    // Every other status's walk (an errand's or a visit's walk, a grind's approach, a camp, a wander) ends the status
-    // with the danger outcome; this action runs ahead of the statuses' own each tick
-    if (status != RPG_IDLE && status != RPG_DO_QUEST && status != RPG_DO_GATHER && !bot->IsInCombat() &&
-        !botAI->GetTravel().Trip() && Steering::HasBlocked(botAI))
+    // Awareness AS18c (AS.33): the status's own walk (an errand's or a visit's, a grind's approach, a camp) found no
+    // way round a creature: the status ends with the danger outcome. A trip, a quest order, a gather walk and a wander
+    // to an npc act on it themselves
+    if (std::optional<uint32> const blockedAt = std::exchange(info.wayBlockedAt, std::nullopt);
+        blockedAt == info.startT && !bot->IsInCombat())
     {
-        // The walk to the loot runs after this action: its own give-up defers its target and ends no status (AVL1)
-        auto* const toLoot = dynamic_cast<MoveToLootAction*>(context->GetAction("move to loot"));
-        if (!(toLoot && toLoot->TakeGiveUp()) && Steering::TakeBlocked(botAI))
-        {
-            Awareness::RaiseWalkDanger(botAI);
-            RpgStatus::End(botAI, StatusEnd::Outcome::Danger, {.word = "way_blocked"});
-            return true;
-        }
+        Awareness::RaiseWalkDanger(botAI);
+        RpgStatus::End(botAI, StatusEnd::Outcome::Danger, {.word = "way_blocked"});
+        return true;
     }
     switch (status)
     {
@@ -415,6 +408,14 @@ bool NewRpgWanderNpcAction::Execute(Event /*event*/)
     // gone is passed
     if (!data.lastReach)
     {
+        // CN.109: a creature shuts the way: the bot strolls to another npc, and its place is not picked again
+        if (WalkBlocked(ObjectGuid::Empty))
+        {
+            if (WorldObject const* const shut = ObjectAccessor::GetWorldObject(*bot, data.npcOrGo))
+                NoteLocalFailure("way_blocked", WorldPosition(shut));
+            data.npcOrGo = ObjectGuid();
+            return true;
+        }
         ::GoTo::Answer const approach = Approach(data.npcOrGo, INTERACTION_DISTANCE, true);
         if (approach == ::GoTo::Answer::Failed)
             if (auto* const still = std::get_if<NewRpgInfo::WanderNpc>(&info.data))

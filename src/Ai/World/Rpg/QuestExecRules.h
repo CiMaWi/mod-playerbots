@@ -680,10 +680,8 @@ inline float TriggerReach(float size, float gap)
 // pause longer than CLOCK_GAP_MS (a fight, the loot, another action) as CLOCK_GAP_MS: a pause holds a clock, never
 // restarts it, and every clock still runs out
 constexpr std::uint32_t CLOCK_GAP_MS = 5000;
-constexpr std::uint32_t PURSUIT_MS = 45000;     // the time in reach a held target has to confirm, then passed over
-constexpr std::uint32_t WALK_STALL_MS = 30000;  // a walk that gains nothing this long is given up (travel's own: 90 s)
-constexpr float WALK_GAIN_YARDS = 5.0f;         // a gain: this much closer than the walk's nearest so far
-constexpr std::size_t PASSED_TARGETS = 4;       // the targets passed over last, which a seek skips
+constexpr std::uint32_t PURSUIT_MS = 45000;  // the time in reach a held target has to confirm, then passed over
+constexpr std::size_t PASSED_TARGETS = 4;    // the targets passed over last, which a seek skips
 
 // What a tick saw between it and the one before
 enum class Pause : std::uint8_t
@@ -700,7 +698,7 @@ inline std::uint32_t Counted(bool first, std::uint32_t sinceLastMs)
 
 // One tick of the pursuit of a held target. `ticking`: the tick before counted (false before the first and in a fight).
 // Only a tick within reach of the target (`inReach`: the caller does not walk to it) adds to `engagedMs`; the walk has
-// its own bound (WalkStalled)
+// its own bound (WalkRules.h)
 inline Pause Pursue(std::uint32_t& engagedMs, bool& ticking, bool inCombat, bool inReach, std::uint32_t sinceLastMs)
 {
     if (inCombat)
@@ -739,38 +737,6 @@ void OrderCandidates(std::vector<T>& items, std::size_t cap, TierOf&& tierOf)
 // A held kill or loot target the bot has come within `reachYards` of and cannot see is passed over at once: the walk
 // has nothing left to gain and would stand until its stall clock
 inline bool BlindReached(float yards, float reachYards, bool inSight) { return yards <= reachYards && !inSight; }
-
-// The walk's watch (WalkStalled) starts anew: none runs, the kind changed, or a walk to a place has another point. A
-// held target that moves keeps the watch, else a chase would never stall (a new hold resets the watch itself)
-inline bool WalkRestarts(bool watching, bool toTarget, bool wasToTarget, bool samePoint)
-{
-    return !watching || toTarget != wasToTarget || (!toTarget && !samePoint);
-}
-
-// One tick of a walk toward a held target or a place, `yards` from its end; `nearest` < 0 before its first tick.
-// A gain restarts its watch. A tick after a pause (travel carries the walk, or a fight moved the bot) first counts a
-// gain over `best`, the nearest any gain has reached, so pacing between two points is none; then the walk is measured
-// from where the bot stands. A tick while the steering layer goes round a creature for the walk (`steered`, AS18b) is
-// such a pause and counts nothing. True: the walk is given up (the target passed over, the place tried), before
-// travel's give-up would end the order
-inline bool WalkStalled(float& nearest, float& best, std::uint32_t& stalledMs, bool first, std::uint32_t sinceLastMs,
-                        float yards, bool steered = false)
-{
-    bool const pause = steered || (!first && sinceLastMs > CLOCK_GAP_MS);
-    if (!steered)
-        stalledMs += Counted(first, sinceLastMs);
-    if (nearest < 0.0f)
-        nearest = best = yards;
-    else if (yards + WALK_GAIN_YARDS < (pause ? best : nearest))
-    {
-        nearest = yards;
-        best = std::min(best, yards);
-        stalledMs = 0;
-    }
-    else if (pause)
-        nearest = yards;
-    return stalledMs >= WALK_STALL_MS;
-}
 
 // A quest's choice reward the item usage admits: its index among the choices, its score for the bot (which can be 0
 // or less) and what a vendor pays for it

@@ -130,7 +130,7 @@ bool NewRpgTravelAction::UsePortal(HeldTrip& data)
         to->target_mapId != trigger->map)
         if (Map::EnterState const state = sMapMgr->PlayerCannotEnter(to->target_mapId, bot, false))
             return DoorRefused(data, to->target_mapId, state);
-    TravelLegs::UsePortalNote(data.trip, data.walkOrderAt);
+    TravelLegs::UsePortalNote(data.trip, [&] { WalkWatch::Drop(data.walkWatch); });
     return true;
 }
 
@@ -145,7 +145,7 @@ bool NewRpgTravelAction::DoorRefused(HeldTrip& data, uint32 targetMap, uint8 sta
     if (passing)
     {
         TravelLegs::DoorWaits(data.trip, getMSTime());
-        data.walkOrderAt = {};
+        WalkWatch::Drop(data.walkWatch);
         return true;
     }
 
@@ -175,7 +175,7 @@ bool NewRpgTravelAction::UseStaticPortal(HeldTrip& data)
         if (TravelLegs::AtPortalExit(leg,
                                      {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}))
         {
-            TravelLegs::UsePortalNote(data.trip, data.walkOrderAt);
+            TravelLegs::UsePortalNote(data.trip, [&] { WalkWatch::Drop(data.walkWatch); });
             return true;
         }
         // Graph data, not leg code (WT.41): the node names an object the world has not spawned there
@@ -195,7 +195,7 @@ bool NewRpgTravelAction::UseStaticPortal(HeldTrip& data)
 
     if (!pad)
         ClickObject(portal);
-    TravelLegs::UsePortalNote(data.trip, data.walkOrderAt);
+    TravelLegs::UsePortalNote(data.trip, [&] { WalkWatch::Drop(data.walkWatch); });
     return true;
 }
 

@@ -24,6 +24,7 @@
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
 #include "NewRpgStatusEnd.h"
+#include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -147,7 +148,7 @@ void Leave(PlayerbotAI* botAI, Player* bot, PlaceMemo& memo, PlaceLook const& lo
     Drop(botAI, FlagReason::Willing);
     // A plan made before knows nothing of the entry
     if (closes)
-        Planner::SituationChanged(botAI);
+        Planner::SituationChanged(botAI, Planner::Asker::PvpPlace);
 }
 }  // namespace
 

@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "GroupPurposeRules.h"
+#include "PartyRecord.h"
 
 // A dungeon run across a server stop (dungeons WD9b, plan section 3.8.3). Game-free: the runs' states at a stop, the
 // settled predicate, what the save writes, and the restore's verdict at the next start. The world thread's coordinator
@@ -436,45 +437,43 @@ struct PassResult
     std::vector<RestoreAct> acts;  // restore verdicts
 };
 
-// The coordinator's book: one owner on the world thread, no lock. Runs by asker; at most one preparation per stop
+// The coordinator's book: one owner on the world thread, no lock. Runs by asker; at most one preparation per stop. It
+// keeps what a stop does to a run; the run's place, its held end and its person are the party record's
 class Book
 {
 public:
+    // `parties` outlives the book
+    explicit Book(PartyRecord::Records const& parties) : _parties(parties) {}
+
     struct Run
     {
         State state = State::Running;
-        uint32_t map = 0;
-        uint32_t instance = 0;
-        GroupPurposeRules::EndReason end = GroupPurposeRules::EndReason::None;  // the held end of a run that ended
-        bool written = false;                                                   // its row was written in this stop
-        Record record;            // Restoring: the loaded row; for a purpose without one, only asker and members
-        bool noRecord = false;    // Restoring: a run-step purpose without a row, it ends no_record
-        bool withPerson = false;  // no part of a preparation (SetPerson)
+        bool ended = false;     // the run ended (End): a cancel returns it to leaving
+        bool written = false;   // its row was written in this stop
+        Record record;          // Restoring: the loaded row; for a purpose without one, only asker and members
+        bool noRecord = false;  // Restoring: a run-step purpose without a row, it ends no_record
     };
 
-    // A run start or a driver resume: refused while preparing or saved, or for an asker with a run
-    bool Start(uint32_t asker, uint32_t map, uint32_t instance)
+    // A run start: refused while preparing or saved, or for an asker with a run. True: the caller puts the run's place
+    // into the party's record
+    bool Start(uint32_t asker)
     {
         if (!MayStartRuns() || !asker || _runs.count(asker))
             return false;
-        Run& run = _runs[asker];
-        run.map = map;
-        run.instance = instance;
+        _runs.emplace(asker, Run());
         return true;
     }
 
     // Groups-3 GC19: a person is in the run's party, or no longer. Neither the person's presence nor its safety can be
     // had for a stop, so such a run is not held, waited for or saved; its purpose stays, and the run begins anew at the
-    // person's word (GroupPurposeRules::Book::RunStopped). True: the driver's hold changes, on without a person
+    // person's word (GroupPurposeRules::Book::RunStopped). Called at each change of the record's person, and again
+    // without one. True: the driver's hold changes, on without a person
     bool SetPerson(uint32_t asker, bool withPerson)
     {
         auto const it = _runs.find(asker);
-        if (it == _runs.end() || it->second.withPerson == withPerson)
+        if (it == _runs.end() || _phase != Phase::Preparing)
             return false;
         Run& run = it->second;
-        run.withPerson = withPerson;
-        if (_phase != Phase::Preparing)
-            return false;
         if (withPerson && (run.state == State::Preparing || run.state == State::Settled))
             run.state = State::Running;
         else if (!withPerson && run.state == State::Running)
@@ -484,15 +483,14 @@ public:
         return true;
     }
 
-    // The run ended (the driver's end row) and its purpose holds `end` until the members are out. After the save the
-    // written record stands; a cancel then returns the run to leaving
-    bool End(uint32_t asker, GroupPurposeRules::EndReason end)
+    // The run ended (the driver's end row) and the party's record holds its end until the members are out. After the
+    // save the written record stands; a cancel then returns the run to leaving
+    bool End(uint32_t asker)
     {
         auto const it = _runs.find(asker);
-        if (it == _runs.end() || end == GroupPurposeRules::EndReason::None || it->second.state == State::Leaving ||
-            it->second.state == State::Restoring)
+        if (it == _runs.end() || it->second.state == State::Leaving || it->second.state == State::Restoring)
             return false;
-        it->second.end = end;
+        it->second.ended = true;
         if (it->second.state != State::Saved)
             it->second.state = State::Leaving;
         return true;
@@ -526,7 +524,7 @@ public:
         result.deadline = _deadline;
         for (auto& [asker, run] : _runs)
         {
-            if (run.withPerson || run.state != State::Running)
+            if (PersonIn(asker) || run.state != State::Running)
                 continue;
             run.state = State::Preparing;
             result.held.push_back(asker);
@@ -550,7 +548,7 @@ public:
             run.written = false;
             if (run.state != State::Preparing && run.state != State::Settled && run.state != State::Saved)
                 continue;
-            if (run.end != GroupPurposeRules::EndReason::None)
+            if (run.ended)
                 run.state = State::Leaving;
             else
             {
@@ -564,7 +562,7 @@ public:
 
     // The first world pass after the start, once: records without a live purpose go; a run-step purpose without an
     // admissible record and the records are restoring from `now`; such a purpose ends no_record once its members are
-    // online
+    // online. The caller puts the restoring records' places into their parties' records
     StartupResult Startup(uint32_t now, std::vector<Record> const& records, std::vector<PurposeFacts> const& purposes)
     {
         StartupResult result;
@@ -593,8 +591,6 @@ public:
             restored.insert(record.asker);
             Run& run = _runs[record.asker];
             run.state = State::Restoring;
-            run.map = record.map;
-            run.instance = record.instance;
             run.record = record;
             result.login.push_back(record.asker);
         }
@@ -649,6 +645,23 @@ public:
 
     std::unordered_map<uint32_t, Run> const& Runs() const { return _runs; }
 
+    // From the party's record: where its run is, the end it holds, whether a person is in it
+    PartyRecord::RunPlace PlaceOf(uint32_t asker) const
+    {
+        PartyRecord::Record const* party = PartyRecord::Find(_parties, asker);
+        return party && party->run ? *party->run : PartyRecord::RunPlace();
+    }
+    GroupPurposeRules::EndReason EndOf(uint32_t asker) const
+    {
+        PartyRecord::Record const* party = PartyRecord::Find(_parties, asker);
+        return party && party->heldEnd ? party->heldEnd->reason : GroupPurposeRules::EndReason::None;
+    }
+    bool PersonIn(uint32_t asker) const
+    {
+        PartyRecord::Record const* party = PartyRecord::Find(_parties, asker);
+        return party && party->persons;
+    }
+
 private:
     template <typename RunFactsOf>
     void PassPreparing(uint32_t now, RunFactsOf& runFacts, PassResult& result)
@@ -657,15 +670,16 @@ private:
         bool allSettled = true;
         for (auto& [asker, run] : _runs)
         {
-            if (run.withPerson)
+            if (PersonIn(asker))
                 continue;
             if (run.state == State::Leaving)
                 allSettled = false;
             if (run.state != State::Preparing && run.state != State::Settled)
                 continue;
             RunFacts const& got = facts.emplace(asker, runFacts(asker)).first->second;
+            PartyRecord::RunPlace const place = PlaceOf(asker);
             run.state =
-                FirstUnsettled(got, run.map, run.instance) == Unsettled::None ? State::Settled : State::Preparing;
+                FirstUnsettled(got, place.map, place.instance) == Unsettled::None ? State::Settled : State::Preparing;
             allSettled = allSettled && run.state == State::Settled;
         }
         if (!allSettled && now < _deadline)
@@ -676,7 +690,7 @@ private:
         _savedAt = now;
         for (auto& [asker, run] : _runs)
         {
-            if (run.withPerson ||
+            if (PersonIn(asker) ||
                 (run.state != State::Preparing && run.state != State::Settled && run.state != State::Leaving))
                 continue;
             auto known = facts.find(asker);
@@ -684,8 +698,9 @@ private:
                 known = facts.emplace(asker, runFacts(asker)).first;
             Record record;
             record.asker = asker;
-            record.map = run.map;
-            record.instance = run.instance;
+            PartyRecord::RunPlace const place = PlaceOf(asker);
+            record.map = place.map;
+            record.instance = place.instance;
             for (MemberFacts const& member : known->second.members)
                 record.members.push_back(member.guid);
             if (run.state == State::Settled)
@@ -693,12 +708,12 @@ private:
             else if (run.state == State::Preparing)
             {
                 record.kind = SaveKind::Unsettled;
-                record.reason = std::string(UnsettledWord(FirstUnsettled(known->second, run.map, run.instance)));
+                record.reason = std::string(UnsettledWord(FirstUnsettled(known->second, place.map, place.instance)));
             }
             else
             {
                 record.kind = SaveKind::Leaving;
-                record.reason = std::string(GroupPurposeRules::EndWord(run.end));
+                record.reason = std::string(GroupPurposeRules::EndWord(EndOf(asker)));
             }
             run.state = State::Saved;
             run.written = true;
@@ -747,6 +762,7 @@ private:
         }
     }
 
+    PartyRecord::Records const& _parties;
     std::unordered_map<uint32_t, Run> _runs;
     Phase _phase = Phase::None;
     uint32_t _deadline = 0;

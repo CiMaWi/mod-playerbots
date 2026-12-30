@@ -5,6 +5,7 @@
  */
 
 #include "FollowActions.h"
+
 #include "BotMotion.h"
 #include "BotTravel.h"
 #include "Event.h"
@@ -13,9 +14,9 @@
 #include "GroupPurposeMgr.h"
 #include "LastMovementValue.h"
 #include "Map.h"
+#include "MoveSpline.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
-#include "MoveSpline.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
@@ -92,7 +93,8 @@ bool FollowAction::Execute(Event /*event*/)
         if (Formation::IsNullLocation(loc) || loc.GetMapId() == MAPID_INVALID)
             return false;
 
-        MovementPriority priority = botAI->GetState() == BOT_STATE_COMBAT ? MovementPriority::MOVEMENT_COMBAT : MovementPriority::MOVEMENT_NORMAL;
+        MovementPriority priority = botAI->GetState() == BOT_STATE_COMBAT ? MovementPriority::MOVEMENT_COMBAT
+                                                                          : MovementPriority::MOVEMENT_NORMAL;
         moved = MoveTo(loc.GetMapId(), loc.GetPositionX(), loc.GetPositionY(), loc.GetPositionZ(), false, false, false,
                        true, priority, true);
     }
@@ -115,7 +117,7 @@ bool FollowAction::Execute(Event /*event*/)
 // follow move waits for it); a move before it that has ended, or a lower one under way, holds it no longer. A walk
 // whose move ended short of the dock point is walked again while it brings the bot nearer; one that did not, or one
 // refused for lack of a path, gives the row up and the next row's walk follows in the same check (WT70d-b replay 6;
-// TravelLegs::FollowWalkEnded). Moving not allowed or a vehicle seat refuse the walk as ever: false, no row spent
+// TravelLegs::CrossWalkEnded). Moving not allowed or a vehicle seat refuse the walk as ever: false, no row spent
 bool FollowAboardAction::Execute(Event /*event*/)
 {
     BotTravel& travel = botAI->GetTravel();
@@ -130,7 +132,8 @@ bool FollowAboardAction::Execute(Event /*event*/)
         LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
         float const yards = bot->GetExactDist(dock);
         bool const moving = !bot->movespline->Finalized();
-        bool const ours = state.walkMark && lastMove.msTime == state.walkMark;
+        TravelLegs::Crossing& crossing = state.crossing;
+        bool const ours = crossing.walkYards > 0.0f && lastMove.walk == crossing.walkLaunch;
         if (moving && ours)
             return true;
         if (moving && lastMove.priority > MovementPriority::MOVEMENT_NORMAL)
@@ -143,7 +146,7 @@ bool FollowAboardAction::Execute(Event /*event*/)
         lastMove.Release();
         if (MoveTo(bot->GetMapId(), dock.GetPositionX(), dock.GetPositionY(), dock.GetPositionZ()))
         {
-            TravelLegs::FollowWalkIssued(state, yards, lastMove.msTime);
+            TravelLegs::CrossWalkBegun(crossing, yards, lastMove.walk);
             return true;
         }
         NewRpgInternal::FollowWalkEnded(bot, state, yards, true);

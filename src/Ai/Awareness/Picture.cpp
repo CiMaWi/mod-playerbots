@@ -17,6 +17,7 @@
 #include "AiObjectContext.h"
 #include "Awareness.h"
 #include "AwarenessInternal.h"
+#include "BattlefieldMgr.h"
 #include "CellImpl.h"
 #include "CombatManager.h"
 #include "CombatRecord.h"
@@ -31,6 +32,7 @@
 #include "Log.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
+#include "NewRpgHelpers.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
@@ -482,6 +484,9 @@ void FillSelf(PlayerbotAI const* botAI, Player* bot, AwarenessRules::Self& self)
     self.x = bot->GetPositionX();
     self.y = bot->GetPositionY();
     self.z = bot->GetPositionZ();
+    LiquidData const& liquid = bot->GetLiquidData();
+    self.deepWater =
+        liquid.Status != LIQUID_MAP_NO_WATER && AwarenessRules::DeepWater(liquid.Level, liquid.DepthLevel, self.z);
     self.level = bot->GetLevel();
     self.playerClass = bot->getClass();
     self.role = RoleOf(bot);
@@ -495,6 +500,36 @@ void FillSelf(PlayerbotAI const* botAI, Player* bot, AwarenessRules::Self& self)
     Store const* const own = botAI ? botAI->awareness.get() : nullptr;
     self.worth = GearedWorth(own, ConditionFactorOf(bot, worn));
     FillSide(bot, own, self.petShare, self.petPct);
+}
+
+// Where the two sides come to fight each other, and town guards are its fighters: an instance (a battleground among
+// them) and a battlefield's zone while its battle is on
+bool SidesMeet(Player* bot)
+{
+    if (bot->GetMap()->Instanceable())
+        return true;
+    Battlefield* const battlefield = sBattlefieldMgr->GetBattlefieldToZoneId(bot->GetZoneId());
+    return battlefield && battlefield->IsWarTime();
+}
+
+// Whether a quest of the bot or of its party asks for this creature: named by its entry or by the credit its kill gives
+bool QuestsAskFor(Player* bot, Creature const* creature, std::optional<std::vector<std::uint32_t>>& asked)
+{
+    if (!asked)
+    {
+        asked.emplace();
+        Group const* const group = bot->GetGroup();
+        // A raid's quests are not read: forty logs at every look
+        if (group && !group->isRaidGroup())
+            for (Player* const member : ReachRule::MembersInReach(bot))
+                NewRpgHelpers::AddLogCreatures(member, *asked);
+        else
+            NewRpgHelpers::AddLogCreatures(bot, *asked);
+    }
+    auto const& credits = creature->GetCreatureTemplate()->KillCredit;
+    return std::ranges::any_of(
+        *asked, [&](std::uint32_t entry)
+        { return entry == creature->GetEntry() || std::ranges::find(credits, entry) != std::ranges::end(credits); });
 }
 
 // The picture itself, what Fill and the scene's Snapshot share: the self, the one grid visit, the links and the line
@@ -518,6 +553,16 @@ void Build(PlayerbotAI const* botAI, Player* bot, Store& store, std::uint32_t no
     store.built = true;
 }
 }  // namespace
+
+bool EnemyFolkOf(Player* bot, Creature const* creature, bool hostile, std::optional<std::vector<std::uint32_t>>& asked)
+{
+    FactionTemplateEntry const* const faction = creature->GetFactionTemplateEntry();
+    if (!hostile || !faction)
+        return false;
+    std::uint32_t const otherSide = bot->GetTeamId() == TEAM_ALLIANCE ? FACTION_MASK_HORDE : FACTION_MASK_ALLIANCE;
+    return AwarenessRules::EnemyFolk(hostile, faction->ourMask, otherSide, SidesMeet(bot),
+                                     [&] { return QuestsAskFor(bot, creature, asked); });
+}
 
 void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs, std::vector<std::uint32_t>* dead)
 {

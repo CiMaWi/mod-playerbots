@@ -228,7 +228,8 @@ inline BeforeSearch RefusedBeforeSearch(std::string_view recorded, std::string_v
     return {};
 }
 
-// A local piece's give-up (90 s without advance; WT64i round 5): giveUp() -> its word is the mover's give-up (its Stuck
+// A local piece's give-up (its record's stall or no way, WalkRules.h; WT64i round 5):
+// giveUp() -> its word is the mover's give-up (its Stuck
 // row with the classified cause, the avoid, the off-mesh recovery); a quiet order skips it and ends with no word of its
 // own, so its failure marks nothing, as any of its failed ends (MarksFailure)
 template <class GiveUp>

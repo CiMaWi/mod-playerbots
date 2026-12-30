@@ -175,12 +175,15 @@ protected:
     // goes on (QuestFieldExec::CloseNeed), its quest given up unless givesUp is false
     void CloseWorked(NewRpgInfo::DoQuest& data, char const* word, bool givesUp = true);
     void StandWorked(NewRpgInfo::DoQuest& data);
-    // A walk toward a held target (id its entry) or a place (id its key); when its watch gives it up the target is
-    // passed over or the walk to the place begun anew (dest by value: travel may end the status, and data with it). The
-    // walk is judged (WT68, PLAN 3.20 (8)): a place by GoTo (Away) within reach, a target by its approach within reach;
-    // reach is at most the caller's own arrival distance, so the walk never stands while the caller still walks
+    // A walk toward a held target (id its entry) or a place (id its key); when its record gives it up
+    // (WalkRules.h) the target is passed over, a trigger's need counts it, and any other place ends the order as every
+    // failed walk to it does (dest by value: travel may end the status, and data with it). The walk is judged (WT68,
+    // PLAN 3.20 (8)): a place by GoTo (Away) within reach, a target by its approach within reach; reach is at most the
+    // caller's own arrival distance, so the walk never stands while the caller still walks
     bool WalkOn(NewRpgInfo::DoQuest& data, WorldPosition dest, float yards, bool toTarget, uint32 id, float reach);
     void ResetWalk(NewRpgInfo::DoQuest& data);
+    // The walk to the held target was given up: its `walk_stall` row and the pass-over
+    void PassStalled(NewRpgInfo::DoQuest& data, float yards, uint32 entry);
     // WT35e (NewRpgQuestObject.cpp): the seek of the objective's object or container, and its engagement
     bool SeekObject(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageObject(NewRpgInfo::DoQuest& data);
@@ -234,6 +237,8 @@ protected:
     // The order's danger (NewRpgQuestDanger.cpp): true when the check ends here, the target or spot passed or the order
     // ended `danger`
     bool EndsInDanger(NewRpgInfo::DoQuest& data);
+    // The attack on `foe`, whose way there is the order's walk: a give-up of it is heard (EndsInDanger)
+    bool AttackFoe(NewRpgInfo::DoQuest& data, ObjectGuid foe);
     bool LookOrder(NewRpgInfo::DoQuest& data);
     // Groups-guilds WS17f (WS.49): at its group's held stop a member walks to the group's spot (`to_spot`) or stands
     // there while another is busy, as its last look answered (QuestOrderRun::spotWord)
@@ -427,8 +432,9 @@ private:
 // A trip at a transport leg past its approach (waiting at the dock, boarding, aboard, walking off) keeps the bot on
 // foot: the boarding and exit moves dismount it, and the mount check would mount it again before the next one (WT54)
 bool TravelKeepsOnFoot(PlayerbotAI* botAI);
-// The held trip's transport leg holds the bot's eating and drinking (TravelLegs::HoldsUpkeep, PA91): from its dock on
-// to its end, unless it waits or rides with its docking far ahead
+// A vessel's edge holds the bot's eating and drinking: the held trip's transport leg from its dock on to its end,
+// unless it waits or rides with its docking far ahead (TravelLegs::HoldsUpkeep, PA91), a get-off without a trip and a
+// follower with a docking near (CN.110)
 bool TravelHoldsUpkeep(PlayerbotAI* botAI);
 
 class NewRpgTravelFlightAction : public NewRpgBaseAction

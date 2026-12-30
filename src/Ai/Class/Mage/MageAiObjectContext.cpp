@@ -199,7 +199,7 @@ private:
     static Action* arcane_missiles(PlayerbotAI* botAI) { return new CastArcaneMissilesAction(botAI); }
     static Action* arcane_barrage(PlayerbotAI* botAI) { return new CastArcaneBarrageAction(botAI); }
     static Action* arcane_blast(PlayerbotAI* botAI) { return new CastArcaneBlastAction(botAI); }
-    static Action* slow(PlayerbotAI* botAI) { return new CastSpellAction(botAI, "slow"); }
+    static Action* slow(PlayerbotAI* botAI) { return new CastDebuffSpellAction(botAI, "slow"); }
     static Action* frostbolt(PlayerbotAI* botAI) { return new CastFrostboltAction(botAI); }
     static Action* frostfire_bolt(PlayerbotAI* botAI) { return new CastFrostfireBoltAction(botAI); }
     static Action* ice_lance(PlayerbotAI* botAI) { return new CastIceLanceAction(botAI); }

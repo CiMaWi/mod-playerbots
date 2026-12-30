@@ -78,6 +78,7 @@
 #include "Timer.h"
 #include "TravelMgr.h"
 #include "UnreachedSpawns.h"
+#include "WalkRules.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 #include "WorldLogStatus.h"
@@ -113,11 +114,10 @@ bool SeekDue(PlayerbotAI const* botAI, NewRpgInfo::DoQuest const& data)
            (since >= PullBudgetRules::CALL_MS && (StillAsks(data) || Steering::StandsForPull(botAI)));
 }
 
-// The pursuit and walk clocks are QuestExecRules.h's. Trace rows written once per hold or walk (DoQuest::traced)
 // The time a bot takes to choose its next target (questing WQ55)
 constexpr uint32 TARGET_THINK_MIN_MS = 400;
 constexpr uint32 TARGET_THINK_MAX_MS = 1000;
-// bit 1 of DoQuest::traced is the attack's (NewRpgQuestAttack.cpp)
+// The trace rows written once per hold or walk (DoQuest::traced); bit 1 is the attack's (NewRpgQuestAttack.cpp)
 constexpr uint8 TRACED_WALK = 2;
 // Planner-3 PV4: a walk to a target that has gained nothing this long writes its `going` row, once
 constexpr uint8 TRACED_GOING = 4;
@@ -1000,51 +1000,38 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
     char const* const kind = toTarget ? "target" : (ender ? "ender" : "place");
     WorldLogFormat::Alternatives const where{
         {"x", dest.GetPositionX()}, {"y", dest.GetPositionY()}, {toTarget ? "entry" : "place", static_cast<float>(id)}};
-    bool const anew = Planner::QuestExec::WalkRestarts(data.walkDest != WorldPosition(), toTarget, data.walkToTarget,
-                                                       dest == data.walkDest);
+    // A held target that moves keeps the walk; another point, or the other kind of walk, starts one
+    bool const anew =
+        data.walkDest == WorldPosition() || toTarget != data.walkToTarget || (!toTarget && !(dest == data.walkDest));
     if (anew)
         ResetWalk(data);
     data.walkDest = dest;
     data.walkToTarget = toTarget;
     if (anew)
         Trace(bot, "walk", kind, yards, questId, where);
-    bool const first = !data.lastWalk;
-    uint32 const sinceLast = first ? 0 : GetMSTimeDiffToNow(data.lastWalk);
-    data.lastWalk = getMSTime();
-    // GoTo's own watch does not count a pause (its local piece's gap) and is longer than the executor's, which gives a
-    // stalled walk up first
-    if (Planner::QuestExec::WalkStalled(data.walkNearest, data.walkBest, data.walkStalledMs, first, sinceLast, yards,
-                                        Steering::Walks(botAI)))
-    {
-        Trace(bot, "walk_stall", kind, yards, questId, where);
-        if (toTarget)
-            PassOver(data, "walk");
-        else if (data.work == static_cast<uint8>(Planner::QuestExec::Work::Explore) && dest != data.pos &&
-                 dest != data.spotWalk)
-        {
-            // Questing-3 QT32: an order's walk into a trigger counts against its need as a target's walk does (WQ33);
-            // the walk to the group's spot does not
-            StandRefusal(data);
-            ResetWalk(data);
-        }
-        else
-        {
-            // The order's place is its only one: the walk starts again from here (a new walk row and watch; GoTo's
-            // walk goes on), and the order's own end (QuestFieldExec::End, `time`) bounds it
-            ResetWalk(data);
-        }
-        return true;
-    }
+    bool stalled = false;
     if (toTarget)
     {
         // The held target's approach: a stand point the mesh does not carry (or the target gone) passes the target
-        // over, as a stalled walk does; no other move is tried. A use refused for sight keeps away from its refused
-        // points (QS29)
-        ::GoTo::Answer const answer = Approach(data.held.targetGuid, reach, false, false, data.held.SightAvoid());
-        if (answer != ::GoTo::Answer::Failed && data.walkStalledMs >= GOING_TRACE_MS && !(data.traced & TRACED_GOING))
+        // over, as a walk given up by its record does; no other move is tried. A use refused for sight keeps away from
+        // its refused points (QS29)
+        ::GoTo::Answer const answer =
+            Approach(data.held.targetGuid, reach, false, false, data.held.SightAvoid(), &stalled);
+        // The approach is over while its caller still walks (a mate's foe out of sight): no walk is left to give it up,
+        // so its own time there is bounded alike, a fight or another pause left out
+        bool const there = answer == ::GoTo::Answer::There;
+        if (there)
+            data.walkThereMs += Planner::QuestExec::Counted(!data.walkThereAt, GetMSTimeDiffToNow(data.walkThereAt));
+        data.walkThereAt = there ? std::max<uint32>(getMSTime(), 1) : 0;
+        if (stalled || data.walkThereMs >= WalkRules::WALK_MS)
+        {
+            PassStalled(data, yards, id);
+            return true;
+        }
+        if (answer != ::GoTo::Answer::Failed && ApproachClockMs() >= GOING_TRACE_MS && !(data.traced & TRACED_GOING))
         {
             data.traced |= TRACED_GOING;
-            TraceGoing(data, answer == ::GoTo::Answer::There, yards, id);
+            TraceGoing(data, there, yards, id);
         }
         if (answer == ::GoTo::Answer::Failed)
         {
@@ -1064,7 +1051,23 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
         }
         return true;
     }
-    std::optional<bool> const away = Away(dest, reach);
+    // Questing-3 QT32: an order's walk into a trigger counts against its need as a target's walk does (WQ33); the walk
+    // to the group's spot does not. Any other place is the order's only one: a walk given up ends the order
+    bool const trigger =
+        data.work == static_cast<uint8>(Planner::QuestExec::Work::Explore) && dest != data.pos && dest != data.spotWalk;
+    std::optional<bool> const away = Away(dest, reach, nullptr, true, trigger ? &stalled : nullptr);
+    if (stalled)
+    {
+        // `refusals`: the need's count with this one, 0 when no need of the order is in work
+        std::size_t const need = NewRpgInternal::WorkedNeed(data);
+        float const refusals =
+            need < data.order.open.size() ? static_cast<float>(data.order.open[need].refusals) + 1.0f : 0.0f;
+        Trace(bot, "walk_stall", kind, yards, questId,
+              {{"x", dest.GetPositionX()}, {"y", dest.GetPositionY()}, {"refusals", refusals}});
+        StandRefusal(data);
+        ResetWalk(data);
+        return true;
+    }
     // GoTo's failed end ended the order (its Stuck row, the place refused, the status's typed end): data is gone, the
     // locals stay
     if (!std::holds_alternative<NewRpgInfo::DoQuest>(botAI->rpgInfo.data))
@@ -1075,12 +1078,21 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
     return away.value_or(true);
 }
 
+void NewRpgDoQuestAction::PassStalled(NewRpgInfo::DoQuest& data, float const yards, uint32 const entry)
+{
+    Trace(bot, "walk_stall", "target", yards, data.questId,
+          {{"x", data.held.targetPos.GetPositionX()},
+           {"y", data.held.targetPos.GetPositionY()},
+           {"entry", static_cast<float>(entry)}});
+    PassOver(data, "walk");
+}
+
 void NewRpgDoQuestAction::ResetWalk(NewRpgInfo::DoQuest& data)
 {
     data.walkDest = WorldPosition();
-    data.walkNearest = -1.0f;
-    data.walkStalledMs = 0;
-    data.lastWalk = 0;
+    data.walkThereMs = 0;
+    data.walkThereAt = 0;
+    DropApproachWatch();
     data.traced = static_cast<uint8>(data.traced & ~(TRACED_WALK | TRACED_GOING));
 }
 

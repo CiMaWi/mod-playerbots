@@ -27,7 +27,7 @@ constexpr std::uint32_t VICTIM_MS = 30000;          // a victim whose health has
 constexpr std::uint32_t BEGIN_MS = 5000;            // a chosen fight not begun by then: walk up and strike (AX.4)
 constexpr std::uint64_t DROP_MARK_MS = 300000;      // a dropped unit is refused this long from its drop (CF.76)
 constexpr std::uint32_t STUCK_CAST_MS = 1000;       // a cast preparing with no time left this long is interrupted
-constexpr std::uint32_t NONCOMBAT_GRACE_MS = 1500;  // a non-combat cast with this little left ends by itself
+constexpr std::uint32_t NONCOMBAT_GRACE_MS = 2000;  // a non-combat cast with this little left ends by itself
 constexpr std::uint32_t TAKE_RETRY_MS = 10000;      // a leave that started no walk is taken again after this
 constexpr std::uint64_t STALL_MS = 300000;          // the flag on this long with the engine out of combat: a stall row
 constexpr float UNREACHED_MOVED_YARDS = 10.0f;      // an unreached mark sleeps once either has moved farther (KE2e)
@@ -353,6 +353,7 @@ struct Cast
     CastState state = CastState::None;
     bool hold = false;         // a hold's channel: it stays its hold's
     bool heal = false;         // a cast with a heal effect: it runs on (CF.286)
+    bool wayOut = false;       // a hearthstone or class teleport: it runs on too, it ends the danger (KG.2)
     std::uint32_t msLeft = 0;  // cast or channel time left
 };
 
@@ -397,6 +398,7 @@ struct Facts
     bool pulls = false;               // a pull is under way
     bool victimFought = false;        // the measured unit fights somebody, or its health fell since its pick
     bool wayClosed = false;           // the bot stands on its way to the unit's reach and gets no nearer
+    bool walkBlocked = false;         // no way leads to it round a creature, and its walk's owner waits to hear so
     bool stealthed = false;
 };
 
@@ -448,6 +450,7 @@ struct Decision
     Act act = Act::Nothing;
     bool row = false;                 // write the decision row
     bool leave = false;               // step 5: the leave (else the wait)
+    bool enter = false;               // step 2: the same ask enters the fight at the unit (KG.3)
     Refusal refusal = Refusal::None;  // the reason of a wait or a leave: the unit's refusal
     Held held = Held::None;           // the reason of a held row
     bool wayClosed = false;           // the reason of a drop: no way to an unfought unit (else no progress)
@@ -517,6 +520,14 @@ constexpr std::uint32_t StillSince(std::uint32_t sinceMs, std::uint32_t askedMs,
     return forAir ? sinceMs + (nowMs - askedMs) : sinceMs;
 }
 
+// Whether the rule is asked at this update: at a time set for it, each ASK_MS of a fight, and at once while the bot,
+// not in combat, is held at a walk given up on the way to its chosen creature: the hold lasts one turn of the AI
+// (SteeringRules::EndTurn), and ChosenOutOfWay reads it. In combat that rule lets the hold be. O(1), at every update
+constexpr bool AskNow(bool due, bool fights, std::uint32_t sinceAskMs, bool engineInCombat, bool flag, bool givenUp)
+{
+    return due || (fights && sinceAskMs >= ASK_MS) || (givenUp && engineInCombat && !flag);
+}
+
 // A chosen fight that did not begin (AX.4): a creature is chosen, the bot could begin BEGIN_MS ago, and no blow fell
 // and no combat came. The bot walks up and strikes. A healer in its group's fight is in combat and stays where it is
 inline bool ChosenNotBegun(Facts const& facts)
@@ -527,11 +538,15 @@ inline bool ChosenNotBegun(Facts const& facts)
 }
 
 // A chosen creature nobody fights yet, whose way is still closed at BEGIN_MS (AX.4): it is let go, as no walk up can
-// begin that fight. One that fights somebody keeps step 6's VICTIM_MS
+// begin that fight. One that fights somebody keeps step 6's VICTIM_MS. One whose walk was given up at another creature
+// (Steering::AttackBlocked) goes at once, but not in combat: the walk's owner hears nothing there, and it may be the
+// creature that strikes the bot
 inline bool ChosenOutOfWay(Facts const& facts)
 {
-    return facts.engineInCombat && facts.victim && facts.victimCreature && !facts.victimFought && facts.wayClosed &&
-           !facts.pulls && facts.cast.state == CastState::None && facts.victimStillMs >= BEGIN_MS;
+    return facts.engineInCombat && facts.victim && facts.victimCreature && !facts.pulls &&
+           facts.cast.state == CastState::None &&
+           ((facts.walkBlocked && !facts.flag) ||
+            (!facts.victimFought && facts.wayClosed && facts.victimStillMs >= BEGIN_MS));
 }
 
 // Step 5's leave condition, in one place: a lasting refusal among the attackers from T + UNFIGHTABLE_MS, whatever
@@ -573,10 +588,13 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
     // Step 2: a cast or channel running out of combat with a fightable attacker on the bot; a hold's channel stays.
     // One with NONCOMBAT_GRACE_MS or less left ends by itself: nothing until then (CF.101), so no enter waits behind
     // it; an endless channel reads 0 left and is entered. A heal runs on as such a cast does (CF.286): the healer's
-    // first combat act; step 1 before it still stops a stuck one
+    // first combat act; a way out too (KG.2), it ends the danger. Step 1 before them still stops a stuck one. The break
+    // enters the fight in the same ask (KG.3), so no peaceful action starts the cast again between; not while held or
+    // in an instance
     bool const fightable = AnyFightable(facts);
     bool const ownCast = facts.cast.state != CastState::None && !facts.cast.hold && !facts.engineInCombat && fightable;
-    if (ownCast && (facts.cast.heal || (facts.cast.msLeft > 0 && facts.cast.msLeft <= NONCOMBAT_GRACE_MS)))
+    bool const runsOn = facts.cast.heal || facts.cast.wayOut;
+    if (ownCast && (runsOn || (facts.cast.msLeft > 0 && facts.cast.msLeft <= NONCOMBAT_GRACE_MS)))
         return decision;
     if (ownCast && facts.cast.msLeft > NONCOMBAT_GRACE_MS)
     {
@@ -585,6 +603,12 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
         decision.row = true;
         decision.unit = Nearest(facts, [](Refusal refusal) { return refusal == Refusal::None; });
         decision.valueMs = facts.cast.msLeft;
+        decision.enter = facts.held == Held::None && !facts.instanced;
+        if (decision.enter)
+        {
+            memory.unfightable = false;
+            memory.lastHold = Held::None;
+        }
         return decision;
     }
 

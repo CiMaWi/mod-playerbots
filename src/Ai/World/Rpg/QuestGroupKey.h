@@ -8,6 +8,7 @@
 #define _PLAYERBOT_QUESTGROUPKEY_H
 
 #include <cstdint>
+#include <vector>
 
 #include "GoalModel.h"
 #include "PlannerSnapshot.h"
@@ -59,6 +60,12 @@ inline void MixDanger(Mix& mix, Goals::Situation const& situation)
         mix(entry.level);
     }
     mix(situation.remembered.danger.size());
+    for (QuestCreature const& closed : situation.remembered.creatures)
+    {
+        mix(closed.quest);
+        mix(closed.creature);
+    }
+    mix(situation.remembered.creatures.size());
 }
 
 // `index`: the published quest index, which knows each objective's count; a quest it lacks (or no index) counts by
@@ -106,11 +113,37 @@ inline std::uint64_t InputsKey(Snapshot const& snapshot, Goals::Situation const&
     return mix.Key();
 }
 
-// The danger entries' part alone (Write: a new entry marks the plan old on a fetch too)
+// The part of the danger entries and of the creatures' alone (Write: a new entry marks the plan old on a fetch too)
 inline std::uint64_t DangerKey(Goals::Situation const& situation)
 {
     Mix mix;
     MixDanger(mix, situation);
+    return mix.Key();
+}
+
+// Logic cost LI19: a member's share of its group's plan as one key: its stops in order, whom to wait for and the quests
+// it takes from others; no walk time, stay or worth, which drift with each estimate
+template <typename Shared>
+std::uint64_t ShareKey(std::vector<QuestOrder> const& orders, std::uint32_t wait, std::uint32_t waitNode,
+                       std::uint32_t away, Shared const& quests)
+{
+    Mix mix;
+    for (QuestOrder const& order : orders)
+    {
+        mix(static_cast<std::uint64_t>(order.word));
+        mix(order.mapId);
+        mix(order.node ? order.node : order.cell);
+    }
+    mix(orders.size());
+    mix(wait);
+    mix(waitNode);
+    mix(away);
+    for (auto const& shared : quests)
+    {
+        mix(shared.quest);
+        mix(shared.holder);
+    }
+    mix(quests.size());
     return mix.Key();
 }
 }  // namespace QuestGroupKey

@@ -277,10 +277,21 @@ inline bool PastNode(LineFoot const& before, LineFoot const& next, float nodeYar
            (next.along > 0.0f && next.away <= REACH_YARDS && next.away <= before.away);
 }
 
+// The yards of a way from its point `index` on
+template <class Points>
+float YardsFrom(Points const& points, std::size_t index)
+{
+    float yards = 0.0f;
+    for (std::size_t i = index + 1; i < points.size(); ++i)
+        yards += Distance(points[i - 1], points[i]);
+    return yards;
+}
+
 // The verdict on one order's answer. Stored points: no path, no polygon at the point or one more than 7 yd off falls
 // back, and so do NO_PROGRESS_STRIKES orders without gain or ordered again. The far node: no path refuses the link,
 // near it or far (WT64g: no stepping stone is sampled; a refusal is the leg's typed end). broken: a steering step, a
-// fight or another move since the last order (as StillSince): nothing to compare with, the strikes start anew (PD23)
+// fight or another move since the last order (WalkWatch::Watch::interrupted): nothing to compare with, the strikes
+// start anew (PD23)
 inline Verdict Judge(LinkWalk& walk, EngineAnswer const& answer, bool broken = false)
 {
     if (walk.mode == Mode::Refused)
@@ -337,21 +348,15 @@ bool JudgeThrough(LinkWalk& walk, std::uint32_t point, EngineAnswer const& answe
     return true;
 }
 
-// An accepted order that moved nothing counts as refused (WT64g; WT64b's followers that stood while the order to the
-// same place was accepted every tick): the follower orders the same place again from within PROGRESS_YARDS of where its
-// last accepted order left it, NO_MOTION_STRIKES times in a row. No clock: the walk's 90 s stays the progress
-// observer's. movedYards: from where the last accepted order was given (none: a large value). A bot within
-// AT_PLACE_YARDS of the place has nothing to move, so it is no strike (WT64g-2: a transport leg's approach orders its
-// dock point every tick while the bot waits there for the car, 1 to 2 yd from it). steppedSince (planner-3 PV2,
-// PV.1): the steering layer stepped since the last accepted order (SteppedSince): it held or moved the bot, so the
-// order is no strike and the count starts again; a hold ends in the layer's decision, never in a refused walk.
-// True: refused
+// The route check's still order (RouteCheckRules.h; a live walk's strikes are WalkRules.h's): the same place ordered
+// again from within PROGRESS_YARDS of where the last accepted order was given, NO_MOTION_STRIKES times in a row.
+// movedYards: from there (none: a large value). Within AT_PLACE_YARDS of the place nothing is left to move
+// (WT64g-2). True: refused
 constexpr std::uint8_t NO_MOTION_STRIKES = 2;
 constexpr float AT_PLACE_YARDS = 3.0f;  // WT.40: a tuning value
-inline bool StillOrder(std::uint8_t& strikes, bool samePlace, float movedYards, float placeYards,
-                       bool steppedSince = false)
+inline bool StillOrder(std::uint8_t& strikes, bool samePlace, float movedYards, float placeYards)
 {
-    if (steppedSince || !samePlace || movedYards >= PROGRESS_YARDS || placeYards <= AT_PLACE_YARDS)
+    if (!samePlace || movedYards >= PROGRESS_YARDS || placeYards <= AT_PLACE_YARDS)
     {
         strikes = 0;
         return false;
@@ -359,13 +364,6 @@ inline bool StillOrder(std::uint8_t& strikes, bool samePlace, float movedYards, 
     if (strikes < NO_MOTION_STRIKES)
         ++strikes;
     return strikes >= NO_MOTION_STRIKES;
-}
-
-// Whether the steering layer's last step (Steering::LastStepOf, getMSTime, 0: never) came at or after the last
-// accepted order (0: none) on the wrapping millisecond clock; a step in the order's own millisecond counts
-inline bool SteppedSince(std::uint32_t stepMs, std::uint32_t orderMs)
-{
-    return stepMs != 0 && orderMs != 0 && static_cast<std::int32_t>(stepMs - orderMs) >= 0;
 }
 
 // The walk_link row's reason

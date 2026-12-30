@@ -208,13 +208,15 @@ inline std::vector<NodeCrowd> CrowdOf(std::unordered_map<std::uint32_t, std::uin
 
 // WS.35: a node any member's memory leaves out is left out; a node seen empty by several, as the latest saw it; WS16b
 // (WS.40): a node's danger entries of several members, the strongest (SortMemory)
-// CN.40: danger nobody judged (`lone`) does not bind a party, so it is not joined
+// CN.40: danger nobody judged (`lone`) does not bind a party, so it is not joined. AZ.6: the quest and the creature of
+// one member's entry are closed for the group
 inline void JoinMemory(NodeMemory& joined, NodeMemory const& memory)
 {
     joined.dry.insert(joined.dry.end(), memory.dry.begin(), memory.dry.end());
     joined.shut.insert(joined.shut.end(), memory.shut.begin(), memory.shut.end());
     joined.emptied.insert(joined.emptied.end(), memory.emptied.begin(), memory.emptied.end());
     joined.danger.insert(joined.danger.end(), memory.danger.begin(), memory.danger.end());
+    joined.creatures.insert(joined.creatures.end(), memory.creatures.begin(), memory.creatures.end());
 }
 
 // WS16b: whether danger entry `a` is stronger than `b`, both read at the lower of their levels (EliteQuest::StrengthAt)
@@ -245,6 +247,8 @@ inline void SortMemory(NodeMemory& memory)
         else if (Stronger(entry, strongest.back()))
             strongest.back() = entry;
     memory.danger = std::move(strongest);
+    std::sort(memory.creatures.begin(), memory.creatures.end());
+    memory.creatures.erase(std::unique(memory.creatures.begin(), memory.creatures.end()), memory.creatures.end());
 }
 
 // The group's search (plan 3.9 point 2): from the group's start each member walks from its own place and a node costs
@@ -798,6 +802,7 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
         ask.shutNodes = memory.shut;
         ask.emptiedNodes = memory.emptied;
         ask.dangerNodes = memory.danger;
+        ask.closedCreatures = memory.creatures;
         ask.side = side;
         ask.crowd = parts.crowd;
         ask.services = services;

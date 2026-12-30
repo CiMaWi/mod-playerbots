@@ -6138,6 +6138,19 @@ void OrderWaits(std::uint32_t seed)
     std::printf("\n");
 }
 
+// Awareness-7 AZ13: the kinds of creatures an order's walks were given up at
+void ShutByKinds()
+{
+    using namespace Planner::QuestFieldExec;
+    QuestOrderRun run;
+    for (std::uint32_t const creature : {5846u, 0u, 5844u, 5846u})
+        NoteShutBy(run, creature);
+    bool const each = run.shutBy == std::vector<std::uint32_t>{5846, 5844};
+    for (std::uint32_t creature = 1; creature <= 2 * SHUT_KINDS_MAX; ++creature)
+        NoteShutBy(run, creature);
+    Check(each && run.shutBy.size() == SHUT_KINDS_MAX, "shut by: each kind once, none unknown, a bounded list");
+}
+
 int main(int argc, char** argv)
 {
     RespawnWait();
@@ -6189,6 +6202,7 @@ int main(int argc, char** argv)
     TripOfTarget();
     TripStall();
     OrderWaits(seed);
+    ShutByKinds();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

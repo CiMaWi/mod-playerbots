@@ -71,6 +71,7 @@ struct Engine
     std::uint32_t spline = 0;
     bool splineRuns = false;
     std::uint32_t leftMs = 0;
+    Place splineEnd;
     bool walks = false;
     bool arc = false;
     Place place;
@@ -131,6 +132,7 @@ struct Door
         look.spline = engine.spline;
         look.splineRuns = engine.splineRuns;
         look.leftMs = engine.leftMs;
+        look.splineEnd = engine.splineEnd;
         look.walks = engine.walks;
         look.place = engine.place;
         look.layer = layer;
@@ -671,6 +673,167 @@ void WaitsByHand()
 }
 
 // The leader stands: the follower's order runs on without a spline, and the same order again launches nothing
+// The bot flies an arc on the way of its order, which waits below
+std::uint32_t TakeOff(Door& door)
+{
+    door.engine.arc = true;
+    door.engine.walks = true;
+    return door.engine.GiveControlled();
+}
+
+void Land(Door& door)
+{
+    door.engine.arc = false;
+    door.engine.EndControlled();
+}
+
+// What the core makes of a stop in the air: nothing
+void StopInAir(Door& door, Owner owner = Owner::Action)
+{
+    BM::Note(door.record, StopBy(owner, Source::Flight), {}, Answer::Made, door.Look(), BM::Launch{});
+}
+
+// The door's update. True: it did the stop that was kept
+bool Updates(Door& door)
+{
+    door.Settle();
+    if (!BM::StopDue(door.record, door.Look()))
+        return false;
+    door.engine.active = 0;
+    if (!door.engine.controlled)
+        door.engine.splineRuns = door.engine.walks = false;
+    door.Settle();
+    return true;
+}
+
+void StopsInTheAir()
+{
+    Door flies;
+    flies.Ask(Walk(30.0f));
+    TakeOff(flies);
+    StopInAir(flies);
+    for (int tick = 0; tick < 3; ++tick)
+        Check(!Updates(flies) && flies.record.end == End::Runs, "in the air no stop is done");
+    Check(BM::WasStopped(flies.record) && !Waits(flies, WANDER), "... but the order is stopped for who asks");
+
+    Door lands = flies;
+    Land(lands);
+    Check(!BM::Runs(lands.record, lands.Look()), "at the landing the stop holds before the door's update too");
+    Check(Updates(lands) && !lands.engine.active, "the stop is done at the landing");
+    Check(lands.record.end == End::Stopped && lands.record.stopOwner == Owner::Action, "... and ends the order");
+    Check(!Updates(lands), "... once");
+    lands.Ask(Walk(40.0f));
+    lands.engine.walks = true;
+    Check(!Updates(lands) && lands.record.end == End::Runs, "... and the next order walks");
+
+    Door newer = flies;
+    BM::Note(newer.record, Walk(50.0f), "test", Answer::Made, newer.Look(), BM::Launch{newer.engine.Give(), 0, 1000});
+    Check(!Updates(newer), "a newer order in the air takes the stop away");
+    Land(newer);
+    Check(!Updates(newer) && newer.engine.active && newer.record.end == End::Runs, "... also after the landing");
+    TakeOff(newer);
+    Land(newer);
+    Check(!Updates(newer) && BM::Runs(newer.record, newer.Look()), "... and after its own arc");
+
+    Door hops = flies;
+    Land(hops);
+    TakeOff(hops);
+    Check(Updates(hops) && !hops.engine.active && hops.engine.controlled,
+          "the way's next arc began at the landing: the order goes, and the arc flies on");
+    Check(hops.engine.splineRuns && hops.record.end == End::Stopped, "... with its spline");
+
+    Door twice = flies;
+    StopInAir(twice, Owner::Layer);
+    Land(twice);
+    StopInAir(twice, Owner::Layer);
+    Check(Updates(twice) && twice.record.stopOwner == Owner::Layer && !Updates(twice),
+          "a second stop, also just after the landing, is the same one with the later owner");
+
+    Door cleared = flies;
+    cleared.engine.active = 0;
+    Check(!Updates(cleared) && cleared.record.end == End::Stopped, "a stop that took the order away leaves none");
+    Land(cleared);
+    cleared.engine.Give();
+    Check(!Updates(cleared) && cleared.engine.active, "... for an order that is not the door's");
+
+    Door jump;
+    Order leap = Walk(9.0f);
+    leap.word = Word::Jump;
+    jump.Ask(leap);
+    jump.engine.arc = true;
+    StopInAir(jump);
+    Check(!Updates(jump), "a jump of its own ends at its landing");
+    jump.engine.place = leap.place;
+    Land(jump);
+    Check(!Updates(jump) && jump.record.end == End::Arrived, "... and has arrived");
+
+    Door ground;
+    ground.Ask(Walk(30.0f));
+    ground.engine.walks = true;
+    StopInAir(ground);
+    TakeOff(ground);
+    Land(ground);
+    Check(!Updates(ground), "a stop on the ground keeps nothing for a later landing");
+}
+
+// A walk of 40 yards in 6 s over a take-off at 10 and a landing at 14
+void WholeWays()
+{
+    constexpr std::uint32_t WAY_MS = 6000;
+    for (std::uint32_t const at : {std::uint32_t{1000}, std::uint32_t{0xFFFFF000}})
+    {
+        Door door;
+        door.nowMs = at;
+        Order order = Walk(42.0f);
+        order.distance = 1.0f;
+        order.leadMs = 100;
+        BM::Launch launch{door.engine.Give(), 0, at, Place{10.0f, 0.0f, 0.0f}};
+        BM::TakeWay(launch, BM::Way{launch.order, Place{40.0f, 0.0f, 0.0f}, WAY_MS});
+        BM::Note(door.record, order, "test", Answer::Made, BM::Look{}, launch);
+        door.engine.walks = true;
+        door.engine.splineEnd = Place{10.0f, 0.0f, 0.0f};
+        door.engine.leftMs = 50;
+        door.nowMs = at + 1400;
+        Check(Waits(door, NORMAL), "just before a take-off the walk keeps an equal order waiting");
+        BM::Hold const hold = BM::HoldForWalk(door.record, door.hold, door.Look(), door.nowMs, 60000);
+        Check(hold.ms == WAY_MS - 1400, "a follow leaves the whole way's rest to who waited");
+        door.nowMs = at + WAY_MS + 500;
+        Check(BM::LeftMs(door.record, door.Look(), door.nowMs) == 50, "a walk that is late has its spline left");
+
+        Door fails = door;
+        fails.engine.place = Place{10.0f, 0.0f, 0.0f};
+        fails.engine.EndActive();
+        Check(fails.Settle() == End::EndedShort && !fails.record.wayDone,
+              "a walk that ends at its take-off is not done");
+
+        door.nowMs = at + 3000;
+        door.engine.splineEnd = Place{40.0f, 0.0f, 0.0f};
+        door.engine.leftMs = 2500;
+        Check(BM::LeftMs(door.record, door.Look(), door.nowMs) == 2500, "the last piece's time is the way's");
+        door.engine.leftMs = 50;
+        Check(!Waits(door, NORMAL), "just before the way's end an equal order passes");
+        door.engine.place = Place{40.0f, 0.0f, 0.0f};
+        door.engine.EndActive();
+        Check(door.Settle() == End::EndedShort && door.record.wayDone, "a walk that jumped is done at its way's end");
+    }
+
+    BM::Launch other{7, 0, 1000, Place{10.0f, 0.0f, 0.0f}};
+    BM::TakeWay(other, BM::Way{6, Place{40.0f, 0.0f, 0.0f}, WAY_MS});
+    Check(other.wayEnd.x == 10.0f && !other.wayMs, "the way of an older order is not this one's");
+    BM::Launch bare{0, 3, 1000, Place{10.0f, 0.0f, 0.0f}};
+    BM::TakeWay(bare, BM::Way{});
+    Check(bare.wayEnd.x == 10.0f, "a bare spline has no way at hand");
+
+    // A walk that searched its own way: only the first spline is known, and it goes on as before
+    Door own;
+    Order order = Walk(40.0f);
+    order.leadMs = 100;
+    own.Ask(order);
+    own.engine.splineEnd = Place{25.0f, 0.0f, 0.0f};
+    own.engine.leftMs = 50;
+    Check(!Waits(own, NORMAL), "a walk whose way is not known goes by its spline");
+}
+
 void FollowsOnce()
 {
     Door door;
@@ -1261,6 +1424,8 @@ void Prove(int streams)
     Watch();
     SetsHold();
     WaitsByHand();
+    StopsInTheAir();
+    WholeWays();
     FollowsOnce();
     FollowsOn();
     FollowsAfterAWalk();
@@ -1327,7 +1492,14 @@ constexpr char const* MUTANTS[] = {"identity by the spline id alone",
                                    "a follow frees who waited for the walk it replaces",
                                    "a follow keeps them waiting for a long walk's whole rest",
                                    "the arc on an order's way is another's move",
-                                   "the layer's own jump is another's move"};
+                                   "the layer's own jump is another's move",
+                                   "a stop in the air is lost",
+                                   "a kept stop outlives its order",
+                                   "a kept stop waits until no arc flies",
+                                   "a kept stop is done in the air",
+                                   "a way ends with its first piece",
+                                   "a way's rest never shrinks",
+                                   "an order takes an older one's way"};
 static_assert(std::size(MUTANTS) + 1 == static_cast<std::size_t>(BM::Mutant::Count), "a name for each wrong rule");
 }  // namespace
 

@@ -15,13 +15,15 @@
 
 #include "BlockedWayTypes.h"
 #include "BotMotionRules.h"
+#include "EnemyHarmRules.h"
+#include "EnemyHarmStepRules.h"
 #include "FightPlaceRules.h"
 #include "FlightWayRules.h"
-#include "GiveUpRules.h"
 #include "NamedPlaceRules.h"
 #include "Steering.h"
 #include "SteeringRules.h"
 #include "ThreatWalkRules.h"
+#include "WalkRules.h"
 #include "WayRoundTypes.h"
 
 // One bot's steering layer, as PlayerbotAI holds it (Steering.h has the functions that work on it)
@@ -131,8 +133,11 @@ struct Store
     std::uint32_t watchSteps = 0;
     std::uint32_t watchMs = 0;
     std::uint32_t watchWakes = 0;
+    // AZ20b: the watch's last step found the bot only standing; when it last looked for one that stands (0: never)
+    bool standLooks = false;
+    std::uint32_t standLookMs = 0;
     // The walk source (AS18b, AV4a): when it took the bot, the creatures that shut the route at its last give-up
-    // (TakeBlocked), and the counters: questions, ways round
+    // (WalkBlocked), and the counters: questions, ways round
     SteeringRules::WayHeights keptHeights;  // the kept spline's points with their heights, for the scene
     std::uint32_t walkBeginMs = 0;
     std::array<BlockedWay::Spot, SteeringRules::UNITS_MAX> walkShut{};
@@ -146,19 +151,18 @@ struct Store
     // PI1: the creatures the walk's caller fights or passes by its own choice, until they are gone (NoteWalkBeside)
     SteeringRules::WalkBeside walkBeside{};
     // The walk's holds (AS18c, §19.7): the bot kept at its spot, waiting for a creature that moves or after a danger
-    // until its walk takes it; the danger's stamp the walk takes (TakeBlocked); the creature chosen to attack that the
+    // until its walk takes it; the danger's stamp the walk takes (WalkBlocked); the creature chosen to attack that the
     // fight cannot open on yet (AT62, SteeringRules::KeepChosen) and the one the walk's attack call names while it
     // runs; counters: attacks, waits, dangers
     SteeringRules::WalkHold hold = SteeringRules::WalkHold::None;
     std::uint32_t holdLookMs = 0;
     std::uint32_t blockedMs = 0;
-    // Where the walk that gave up went, and the place its caller walks to: the same, but of a noted walk (NoteWalkEnd)
-    WayRoundRules::Spot blockedEnd;
-    WayRoundRules::Spot blockedPlace;
-    // When a caller last asked for any walk's end, and in which instance (GiveUpRules)
-    std::uint32_t blockedAskedMs = 0;
-    std::uint32_t blockedAskedIn = 0;
-    GiveUpRules::Memory forgotten;
+    // The order the walk source took over; the last one whose walk keeps a record (HearsBlocked); who reads the
+    // give-up (EndTurn), whose number is `walkBlocked`
+    WalkRules::Order walkOrder;
+    WalkRules::Order heardOrder;
+    SteeringRules::GiveUpReader blockedReader = SteeringRules::GiveUpReader::None;
+    SteeringRules::ForgottenWalk forgotten;  // the last walk nobody heard (SteeringRules::LetsGo)
     // Planner PQ9: when the walk last attacked a creature for its way (0: never) and where that walk went (WayHeldOf)
     std::uint32_t foughtMs = 0;
     WayRoundRules::Spot foughtEnd;
@@ -187,6 +191,10 @@ struct Store
     float recoverX = 0.0f;
     float recoverY = 0.0f;
     std::uint32_t recoverSets = 0;
+    // AZ20b: the creature the stay leads a bot off that only stood; 0: the stay is a recovery's or a rest's. It stays
+    // after the stay's end, until the next one (SteeringRules::StrongNear's `known`)
+    std::uint64_t standCause = 0;
+    bool standAside = false;  // ... and the ground stopped it: it goes aside (SteeringRules::StrongSpot)
     // The fight source (CF13c, PHASES-D-E.md FP1 to FP5; FightPlaceRules.h): armed from the fight's start to its end,
     // its entries computed anew at every step. The rule's memory; the bot's role, read at the start; the rows switched
     // on (FP2: a bit per FightRow; Danger from the start, the others until the selected target changes from
@@ -285,6 +293,16 @@ struct Store
     std::uint32_t dangerFromMs = 0;
     std::uint32_t dangerWaitFromMs = 0;
     bool dangerWaitWritten = false;
+    // AZ9: the enemies near the bot that harm those around them, searched on their own clock (harmSearchMs, 0: not yet)
+    // and refreshed at every step
+    std::uint32_t harmSearchMs = 0;
+    EnemyHarmRules::Harms harms;
+    EnemyHarmRules::StepMemory harmMemory;
+    // The areas in the fight step's facts: those on the ground (`areas`) and the harms the bot keeps out of; none while
+    // a multiplier vetoes "avoid aoe". Which kind of harm the bot stands in and stays in (Ground: none)
+    std::size_t factCount = 0;
+    std::array<FightPlaceRules::Area, FightPlaceRules::AREAS_MAX> facts{};
+    FightPlaceRules::AreaSource harmStays = FightPlaceRules::AreaSource::Ground;
     // Movement in a fight because of a creature that is not in it (AU12a, FightShiftRules.h): made at the first fight's
     // begin, so it stands while one is armed; its counters: leads begun, steps with an entry
     std::unique_ptr<ShiftStore> shift;

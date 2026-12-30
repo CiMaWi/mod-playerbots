@@ -5,6 +5,7 @@
  */
 
 #include "PlayerbotMgr.h"
+#include "GroupMembers.h"
 #include "LoneKeys.h"
 #include "PlayerbotsDatabase.h"
 #include "PvpKeep.h"
@@ -683,7 +684,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
 
         if (!groupValid)
         {
-            botAI->LeaveOrDisbandGroup("login");
+            GroupMembers::Leave(bot, "login");
         }
     }
 

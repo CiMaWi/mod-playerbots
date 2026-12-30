@@ -64,6 +64,15 @@ inline float AggroReach(Creature const* npc, Player* bot)
     return npc->GetAggroRange(bot) + npc->m_CombatDistance;
 }
 
+// AZ10: how near a neutral creature joins the bot's fight with a friend of it: from its aggro range, and within melee
+// distance only when the engine asks it nothing farther off (CreatureAI::MoveInLineOfSight: no script, a faction
+// hostile to nobody, as most beasts); 0 for one neutral to all or that starts no attack (Creature::CanStartAttack)
+inline float SightJoinReach(Creature* npc, Player* bot)
+{
+    float const reach = npc->IsNeutralToAll() ? 0.0f : AggroReach(npc, bot);
+    return npc->IsMoveInLineOfSightDisabled() ? std::min(reach, ATTACK_DISTANCE) : reach;
+}
+
 // AT1b (AT.5): the engine's height band (Creature::CanStartAttack: 3 yd and the combat distance between the two
 // bodies' edges, WorldObject::GetDistanceZ), none for a flyer
 inline float HeightBand(Creature const* npc, Player const* bot)

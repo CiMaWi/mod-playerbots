@@ -88,8 +88,9 @@ constexpr float CLIP_YARDS = 1.0f;        // invariant 16: a pass at most this d
 constexpr float ENTERED_YARDS = 0.01f;    // invariants 14 and 16: deeper than this is entered
 // Invariant 19: the decisions of the hand-made cases and the search at bf74acc9, before AS27a (none of them flees);
 // renewed at AT60, whose rule 1 drops the disc of a creature that fights someone else or runs home (0x87badffee98cb64f
-// before it), and at the reach that waits for no enemy that does not come (invariant 60; 0x9740c7259145deac before it)
-constexpr std::uint64_t NON_FLEEING_FINGERPRINT = 0xa0bdc814c67bdbdcull;
+// before it), and at the reach that waits for no enemy that does not come (invariant 60; 0x9740c7259145deac before it),
+// and at the bot that stands instead of going to and fro (AZ15; 0xa0bdc814c67bdbdc before it)
+constexpr std::uint64_t NON_FLEEING_FINGERPRINT = 0x6be9129a637ced0eull;
 // ... and at aed6d26fd, before the jumps (JM13c): those of a fleeing bot, and those with a way or a kept heading
 constexpr std::uint64_t FLEEING_FINGERPRINT = 0x27ab6462a6562fdaull;
 constexpr std::uint64_t HEADING_FINGERPRINT = 0xdf377f9fd17cde60ull;
@@ -573,6 +574,81 @@ struct ProgressOracle
     }
 };
 
+// Invariant 4 over runs of one heading: a kept heading lasts longer than a step, so three steps in a row never show the
+// bot that goes A.., B.., A.. for ever. Two turns count that neither the ground nor a rank that can be kept forced
+constexpr int SWING_RETURNS = 6;  // a world with so many swings
+struct Turned
+{
+    int from = -1;
+    int to = -1;
+    Point3 at;
+};
+struct Swings
+{
+    int heading = -1;
+    std::array<int, 2> headings{{-2, -2}};
+    bool forced = false;  // the last turn
+    int returns = 0;
+    std::vector<Turned> turned;  // since the bot last stood
+    bool rested = false;         // the last step
+    Point3 restsAt;
+
+    // Whether the bot has cause to stand for its swings: it stood for them here, or it has made a turn twice at one
+    // place, or it is where it made a turn away from the heading it has
+    bool ToAndFro(Point3 const& at) const
+    {
+        auto const near = [](Point3 const& a, Point3 const& b) { return Length(Sub(a, b)) <= HOLD_YARDS + EPS; };
+        if (rested || turned.empty())
+            return rested && near(at, restsAt);
+        for (std::size_t i = 0; i + 1 < turned.size(); ++i)
+        {
+            if (turned[i].from == turned.back().to && near(turned[i].at, at))
+                return true;
+            for (std::size_t j = i + 1; j < turned.size(); ++j)
+                if (turned[i].from == turned[j].from && turned[i].to == turned[j].to &&
+                    near(turned[i].at, turned[j].at))
+                    return true;
+        }
+        return false;
+    }
+
+    // What the bot did from `at`: `rests`, the rule had it stand for its swings
+    void Note(int value, int directions, Point3 const& at, bool rests)
+    {
+        bool const moves = value >= 0 && value < directions;
+        rested = rests;
+        restsAt = at;
+        if (!moves)
+            turned.clear();
+        else if (heading >= 0 && heading != value)
+            turned.push_back({heading, value, at});
+        heading = moves ? value : -1;
+    }
+
+    // One step's move, and whether its turn, if it is one, was forced. True: the world swings with this step
+    bool Add(int value, bool forcedNow, int directions)
+    {
+        auto const moves = [directions](int move) { return move >= 0 && move < directions; };
+        if (value == headings[1])
+            return false;
+        forcedNow = forcedNow && moves(headings[1]);
+        bool const back = headings[0] == value && moves(value) && moves(headings[1]) && !forced && !forcedNow;
+        headings = {headings[1], value};
+        forced = forcedNow;
+        returns += back;
+        return back && returns == SWING_RETURNS;
+    }
+};
+long swingingWorlds = 0;
+bool printSwings = false;
+
+void CountSwing(Swings const& swings)
+{
+    ++swingingWorlds;
+    if (printSwings)
+        std::printf("swings: %u, %d <-> %d\n", currentSeed, swings.headings[0], swings.headings[1]);
+}
+
 struct Run
 {
     List list;
@@ -588,8 +664,9 @@ struct Run
     std::uint32_t headedAt = 0;      // invariant 65: the start, or the last turn of more than 30 degrees
     bool endedBefore = false;        // ... whether the world ended the last step's commitment
     int reasoned = 0;                // invariant 4: the alternations a commitment's reasons excused so far
-    int turnFrom = -1;               // invariant 18: the held direction of the last turn of more than 90 degrees
-    int turnLeft = 0;                // the steps left in which coming back counts as its return
+    Swings swings;
+    int turnFrom = -1;  // invariant 18: the held direction of the last turn of more than 90 degrees
+    int turnLeft = 0;   // the steps left in which coming back counts as its return
     std::size_t turnCause = TURN_NONE;
     bool reached = false;
     int topBroken = 0;
@@ -799,10 +876,45 @@ using OptionBreaks = std::array<std::array<float, RANKS_MAX>, OPTIONS>;
 using OptionFlags = std::array<bool, OPTIONS>;
 
 // Invariants 2 and 3 over every option's breaks at the ranks, highest first; sets what invariant 4 asks of them
+// Whether standing is as the hold has it for a bot that goes to and fro: at a rank every option breaks at most
+// HOLD_YARDS worse than the best, but nothing more at a rank with a keep-out
+template <typename P>
+bool MayRest(OptionFlags const& walkable, OptionBreaks const& breaks, std::uint8_t const* ranks, std::size_t rankCount,
+             std::array<bool, RANKS_MAX> const& keepOuts)
+{
+    OptionFlags equal = walkable;
+    OptionFlags rivals = walkable;
+    for (std::size_t i = 0; i < rankCount; ++i)
+    {
+        std::size_t const r = ranks[i];
+        float const standing = breaks[STANDING_OPTION][r];
+        float best = std::numeric_limits<float>::max();
+        float rival = IN_SPACE<P> ? standing : best;
+        for (Option o = 0; o < OPTIONS; ++o)
+        {
+            best = equal[o] ? std::min(best, breaks[o][r]) : best;
+            rival = rivals[o] ? std::min(rival, breaks[o][r]) : rival;
+        }
+        bool const yard = best > KEPT_YARDS && !keepOuts[r];
+        if (standing > (yard ? rival + HOLD_YARDS : best + Tolerance(best)) + EPS)
+            return false;
+        for (Option o = 0; o < OPTIONS; ++o)
+        {
+            equal[o] = equal[o] && breaks[o][r] <= best + Tolerance(best);
+            rivals[o] = rivals[o] && breaks[o][r] <= rival + Tolerance(rival);
+        }
+    }
+    return true;
+}
+
 template <typename P>
 void CheckOrder(OutputAt<P> const& out, OptionFlags const& walkable, OptionBreaks const& breaks,
                 std::uint8_t const* ranks, std::size_t rankCount, std::size_t last)
 {
+    std::array<bool, RANKS_MAX> keepOuts{};
+    for (std::size_t e = 0; e < out.prepared.entryCount; ++e)
+        if (out.prepared.measured[e] && out.prepared.entries[e].kind == Kind::FartherThan)
+            keepOuts[out.prepared.entries[e].rank] = true;
     for (std::size_t i = 0; i < rankCount; ++i)
     {
         float least = std::numeric_limits<float>::max();
@@ -851,7 +963,7 @@ void CheckOrder(OutputAt<P> const& out, OptionFlags const& walkable, OptionBreak
         bool left = false;
         for (Option o = 0; o < OPTIONS; ++o)
             left = left || ((equal[o] || (d == last && held[o])) && CandidateOf(o) == d);
-        if (ordered && !left && !tally.quiet && !out.committed)
+        if (ordered && !left && !tally.quiet && !out.committed && !out.rests)
         {
             std::printf("  rank %zu: decision %zu has no option within %.4f of the best;", r, d,
                         best + Tolerance(best));
@@ -861,7 +973,8 @@ void CheckOrder(OutputAt<P> const& out, OptionFlags const& walkable, OptionBreak
         }
         ordered = ordered && left;
     }
-    Check(2, ordered || out.committed, "a lower rank bought a break of a higher one");
+    Check(2, ordered || out.committed || (out.rests && MayRest<P>(walkable, breaks, ranks, rankCount, keepOuts)),
+          "a lower rank bought a break of a higher one");
     bool standingKeeps = true;
     for (std::size_t i = 0; i < rankCount; ++i)
         standingKeeps = standingKeeps && breaks[STANDING_OPTION][ranks[i]] <= KEPT_YARDS;
@@ -1398,6 +1511,11 @@ Output PlayStep(World& world, Run& run, bool isStatic)
     }
     // 2, 3
     CheckRanks(world, out, in.memory.lastDirection);
+    // 4: a bot stands for its swings only when it has gone to and fro
+    Point3 const stands{world.bot.x, world.bot.y, world.bot.z};
+    bool const rests = out.rests && d.move == Move::Stand;
+    Check(4, !rests || run.swings.ToAndFro(stands), "a bot that did not go to and fro was stopped");
+    run.swings.Note(p.flees || d.move != Move::Go ? -1 : d.candidate, DIRECTIONS, stands, rests);
     // 65
     bool const commitEnded = in.commitMs && CheckCommit(world, in, out, run);
     // 13 to 18
@@ -1422,6 +1540,10 @@ Output PlayStep(World& world, Run& run, bool isStatic)
     // AT.8: a carried step is no move of the layer; the history stays as it was before it
     if (!carriedStep)
     {
+        bool const refusedLast =
+            IsDirection(run.previous[1]) && refusedNow.Has(static_cast<std::size_t>(run.previous[1]));
+        if (isStatic && !p.flees && run.swings.Add(value, refusedLast || lastForcedOff, DIRECTIONS))
+            CountSwing(run.swings);
         // The layer's wobble row (AS5c) asks the header's test in every world: the same A, B, A, the same return forced
         Check(4,
               Wobbles(AsMove(run.previous[0]), AsMove(run.previous[1]), AsMove(value), run.previousRefused,
@@ -3047,7 +3169,25 @@ void CaseWatchQuiet()
             Check(20, Steering::IsWalk(raw), "a walk that does not count as one");
         Check(20, !Steering::IsWalk(Raw::Turn), "a turn counts as a walk");
     }
-    for (int bits = 0; bits < 256; ++bits)
+    // AZ20b: the stay of a bot that only stood ends with a walk of its own; no other stay does, no stop or turn ends
+    // it, and none while another source holds the bot too
+    using Steering::Raw;
+    for (bool const stood : {false, true})
+        for (bool const beside : {false, true})
+            for (Raw const raw : {Raw::Move, Raw::Turn, Raw::Own, Raw::Order})
+            {
+                List list;
+                Entry stay;
+                Replace(list, Steering::SourceValue(Steering::Source::Recover), &stay, 1, 0, 1000);
+                if (beside)
+                    Replace(list, Steering::SourceValue(Steering::Source::Flight), &stay, 1, 0, 1000);
+                Check(20,
+                      Steering::EndsStandStay(list, stood, raw) ==
+                          (stood && !beside && (raw == Raw::Own || raw == Raw::Order)),
+                      "a walk does not end the stay of a bot that stood, or another order or stay is let go");
+            }
+    Check(20, !Steering::EndsStandStay(List{}, true, Raw::Order), "a stay ends that does not hold");
+    for (int bits = 0; bits < 512; ++bits)
     {
         WatchIn in;
         in.moves = (bits & 1) != 0;
@@ -3058,16 +3198,21 @@ void CaseWatchQuiet()
         in.resting = (bits & 32) != 0;
         in.sick = (bits & 64) != 0;
         in.ordered = (bits & 128) != 0;
+        in.guarded = (bits & 256) != 0;
         bool const afoot = (bits & 28) == 0;
         // AS15 (AS.56): a resting bot is watched standing and through the combat flag; a sick one with the flag down
         // AV4d: so is one that only stands with its walk's order (a mount's cast), and its watch does not look
         // AV4e: the order keeps the watch armed through a fight too, where only a recovery's watch looks
-        bool const expected = afoot && (in.resting || in.ordered || (!in.inFight && (in.moves || in.sick)));
+        // AZ20b: and one that only stands, where nobody else has a say: its look is not the walk's
+        bool const expected =
+            afoot && (in.resting || in.ordered || (!in.inFight && (in.moves || in.sick || in.guarded)));
+        bool const stands = bits == 256;
+        Check(20, Stands(in) == stands, "another bot than one that only stands is looked at as one, or that is not");
         Check(20, Watches(in) == expected,
               "the watch arms other than on a move outside a fight or for a recovering bot, alive, afoot");
-        Check(20, Looks(in) == (afoot && (in.resting || (!in.inFight && (in.moves || in.sick)))),
+        Check(20, Looks(in) == (afoot && (in.resting || stands || (!in.inFight && (in.moves || in.sick)))),
               "the watch looks while its bot only stands on its walk, or in a fight");
-        if ((bits & 224) == 0)
+        if ((bits & 480) == 0)
             Check(20, Watches(in) == (bits == 1), "the watch arms other than on a move outside a fight, alive, afoot");
     }
 }
@@ -3810,6 +3955,45 @@ void CaseShore()
     }
 }
 
+// consolidation-5 CN26g: a walk nobody hears is let go at once, the same one once more only after REPEAT_MS; a heard
+// one stands until the AI's turn that did not read it is over
+void CaseLetGo()
+{
+    currentCase = "let-go";
+    GivenUpWalk const walk{{10.0f, 20.0f}, 7};
+    for (std::uint32_t const at : {0u, 1000u, 0xFFFFFC00u})
+    {
+        ForgottenWalk last;
+        std::uint32_t const first = at ? at : 1;
+        Check(0, !LetsGo(true, walk, first, last) && !LetsGo(true, walk, first + 60000, last), "a heard walk stands");
+        Check(0, LetsGo(false, walk, first, last), "a walk nobody hears is let go at once");
+        Check(0, !LetsGo(false, walk, first + REPEAT_MS - 1, last), "the same walk once more stands");
+        Check(0, LetsGo(false, walk, first + REPEAT_MS, last), "after REPEAT_MS it is let go again");
+        std::uint32_t const next = first + REPEAT_MS + 1;
+        ForgottenWalk other = last;
+        Check(0, LetsGo(false, {{10.0f + SAME_END_YARDS + 1.0f, 20.0f}, 7}, next, other), "another end");
+        other = last;
+        Check(0, LetsGo(false, {{10.0f, 20.0f}, 8}, next, other), "another creature");
+        other = last;
+        Check(0, !LetsGo(false, {{10.0f + SAME_END_YARDS - 1.0f, 20.0f}, 7}, next, other), "an end close by");
+
+        // The owner dropped its record (or its driver stopped): nobody asks, turn after turn
+        auto const letsGo = [&](GiveUpReader reader, std::uint32_t atMs, ForgottenWalk& noted)
+        { return LetsGo(reader == GiveUpReader::Awaited, walk, atMs, noted); };
+        ForgottenWalk unread;
+        GiveUpReader reader = GiveUpReader::Awaited;
+        EndTurn(reader, 0, 3);
+        Check(0, !letsGo(reader, first, unread), "a give-up of this very turn waits for the next one");
+        EndTurn(reader, 2, 3);
+        Check(0, !letsGo(reader, first, unread), "a new give-up in a turn begun at another waits too");
+        EndTurn(reader, 3, 3);
+        Check(0, letsGo(reader, first, unread), "a heard give-up no turn reads is let go");
+        GiveUpReader nobody = GiveUpReader::None;
+        EndTurn(nobody, 3, 3);
+        Check(0, nobody == GiveUpReader::None, "a walk without a record missed no reader");
+    }
+}
+
 void HandMade()
 {
     currentSeed = 0;
@@ -3861,6 +4045,7 @@ void HandMade()
     CaseOrderEnd();
     CaseBusy();
     CaseChosen();
+    CaseLetGo();
     CaseWalkGoal();
 }
 
@@ -7055,7 +7240,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 103> MUTANTS{{
+constexpr std::array<MutantRow, 113> MUTANTS{{
     {Mutant::ShoreIgnored, "lets a chaser follow past its shore", 75},
     {Mutant::ShoreStopsSwimmer, "stops one that can follow at the shore", 75},
     {Mutant::ShoreReachKept, "keeps the whole reach of one that cannot come", 75},
@@ -7083,6 +7268,9 @@ constexpr std::array<MutantRow, 103> MUTANTS{{
     {Mutant::WatchLooksAtStop, "looks while the bot stands on its walk", 20},
     {Mutant::WatchEndsInFight, "ends the watch of a standing order in a fight", 20},
     {Mutant::WatchLooksInFight, "looks in a fight", 20},
+    {Mutant::StandUnwatched, "watches no bot that only stands", 20},
+    {Mutant::StandLooksOnOrder, "takes a bot with its walk's order as one that only stands", 20},
+    {Mutant::StandHoldsOrder, "keeps a bot that stood from its walk", 20},
     {Mutant::AttentionNearOnly, "gives attention within 30 yd only", 21},
     {Mutant::AttentionStill, "takes the creatures as standing", 21},
     {Mutant::AttentionAnySide, "gives every unit attention", 22},
@@ -7101,6 +7289,13 @@ constexpr std::array<MutantRow, 103> MUTANTS{{
     {Mutant::BusyKeepsHome, "keeps a disc at the home of a creature that runs home or fights another", 46},
     {Mutant::WalkOpensUnseen, "opens the fight on a creature out of sight", 48},
     {Mutant::WalkChosenUnbound, "keeps a creature chosen past its bound", 49},
+    {Mutant::UnheardHeld, "holds a walk that nobody hears", 0},
+    {Mutant::HeardForgotten, "lets a walk go before its owner read it", 0},
+    {Mutant::UnreadHeld, "holds a walk whose owner never reads its give-up", 0},
+    {Mutant::TurnTakesNew, "counts the turn a give-up came up in as its reader's", 0},
+    {Mutant::RepeatsAtOnce, "lets the same walk go again at once", 0},
+    {Mutant::RepeatIsAnyEnd, "takes another end for the same walk", 0},
+    {Mutant::RepeatIsAnyCreature, "takes another creature's give-up for the same walk", 0},
     {Mutant::WalkDoorForHeld, "attacks the order's held target through the door", 50},
     {Mutant::WalkOrderEndOnly, "takes the point of a walk's order for the walk's end", 55},
     {Mutant::WalkGoalOpens, "opens the fight on the walk's named goal", 57},
@@ -8914,6 +9109,7 @@ struct WaterPast
     bool ended = false;    // the heading met something, or may have
     bool endedBefore = false;
     int reasoned = 0;
+    Swings swings;
     int changes = 0;
     int turnFrom = -1;  // 18 (b): as Run's
     int turnLeft = 0;
@@ -9304,6 +9500,13 @@ void CheckPlay(Shore& shore, ShorePlayed const& now, Memory const& handed, std::
     // the world is none that stands still for the rule. A flight's returns are 18's (b)
     bool const flees = std::any_of(in.entries, in.entries + in.entryCount,
                                    [](Entry const& entry) { return entry.kind == Kind::AwayFrom; });
+    bool const rests = judged && step.plain.rests && now.decision.move == Move::Stand;
+    Point3 const stood{shore.decidedAt.x, shore.decidedAt.y, shore.decidedAt.z};
+    Check(4, !rests || past.swings.ToAndFro(stood), "water: a bot that did not go to and fro was stopped");
+    past.swings.Note(flees ? -1 : value, DIRECTIONS_IN_SPACE, stood, rests);
+    bool const refusedLast = IsWaterMove(before) && refused.Has(static_cast<std::size_t>(before));
+    if (shore.still && !flees && past.swings.Add(value, refusedLast || lastForcedOff, DIRECTIONS_IN_SPACE))
+        CountSwing(past.swings);
     if (shore.still && !flees && alternates)
     {
         bool const moves = IsWaterMove(before) && IsWaterMove(value);
@@ -9558,6 +9761,27 @@ void CaseWaterCorner()
         last = last && pool.Step().decision.last;
     }
     Check(58, last, "water: the stretch that ends at a way's corner is not its last");
+
+    // ... on land too
+    last = true;
+    for (int k = 1; k <= 200; ++k)
+    {
+        float const yards = 0.3f + 0.01f * static_cast<float>(k);
+        World world = OpenWorld({0.1f * static_cast<float>(k), 0.3f});
+        Entry corner = PointEntry(Add(Point{world.bot.x, world.bot.y}, Scale(Point{0.6f, -0.8f}, yards)), Kind::Within,
+                                  AIR_YARDS, Rank::TestPlace);
+        corner.close = corner.way = true;
+        Input in;
+        in.bot = world.bot;
+        in.entries = &corner;
+        in.entryCount = 1;
+        in.defaultRank = RankOf(Rank::DefaultKeepOut);
+        in.nowMs = 1000;
+        Output const out =
+            Decide(in, [&](float angle, float length) { return GroundOf(world, {in.bot.x, in.bot.y}, angle, length); });
+        last = last && out.decision.move == Move::Go && out.decision.last;
+    }
+    Check(58, last, "close-way: the stretch that ends at a way's corner is not its last");
 }
 
 void CaseWaterFlight()
@@ -9824,6 +10048,8 @@ bool AddBlock(Sea& sea, Block const& block, bool pier = false)
 
 bool MeasuresIt(Entry const& entry) { return entry.kind == Kind::Within || entry.kind == Kind::FartherThan; }
 
+int seaCommitMs = -1;  // `swings`: every sea keeps a heading so long
+
 void MakeSea(Sea& sea, bool flees)
 {
     Generator& g = sea.rng;
@@ -9840,6 +10066,8 @@ void MakeSea(Sea& sea, bool flees)
     in.bot.speed = g.Chance(0.75f) ? SWIM_SPEED : g.Range(2.5f, 9.4f);
     in.bot.petYards = g.Chance(0.15f) ? 4.0f : 0.0f;
     in.commitMs = g.Chance(0.5f) ? COMMIT_PLAY_MS : 0;
+    if (seaCommitMs >= 0)
+        in.commitMs = static_cast<std::uint32_t>(seaCommitMs);
 
     // Roofs, walls, wrecks and hills; a shaft around the bot, open or with a lid
     for (int i = g.Int(0, 5); i > 0; --i)
@@ -10195,6 +10423,59 @@ void SearchWater(int worlds, std::uint32_t first = WATER_SEED, int until = -1)
     currentSeed = 0;
 }
 
+// 4 over runs of one heading: worlds that swung (SWING_RETURNS) under a kept heading before the bot stood for it, the
+// first of 158 in 40,000 seas and 35 of 36 in 60,000 worlds on land. On land 28 of them tack past what the ground
+// closes and come nearer with each turn: those go on
+constexpr std::array<std::uint32_t, 60> SWINGING_SEAS{
+    8508117u,   9996889u,   13243679u,  13687143u,  15809435u,  18026755u, 24781662u, 24797500u, 25153855u,
+    26484247u,  28440240u,  28859947u,  31013915u,  32360145u,  33342101u, 35060524u, 37238249u, 37570847u,
+    37713389u,  40619662u,  43826857u,  44903841u,  48879179u,  49750269u, 50866848u, 56315120u, 56362634u,
+    56988235u,  57471294u,  58366141u,  59466882u,  60765598u,  62531535u, 62943323u, 63473896u, 68692517u,
+    71606709u,  76983710u,  80673964u,  81370836u,  82954636u,  84118729u, 85013576u, 85520392u, 85916342u,
+    86169750u,  89883761u,  90723175u,  92235704u,  92718763u,  93122632u, 94334239u, 96717858u, 106006845u,
+    107432265u, 108572601u, 109451610u, 110425647u, 110694893u, 111059167u};
+constexpr std::array<std::uint32_t, 35> SWINGING_WORLDS{
+    901401664u,  918783869u,  957689916u,  988075119u,  989801461u,  1013898978u, 1019196789u, 1019941175u, 1028905483u,
+    1031827594u, 1051292496u, 1055188644u, 1070630694u, 1073148936u, 1086603317u, 1091845695u, 1094767806u, 1094783644u,
+    1115230502u, 1125628149u, 1132565193u, 1136009958u, 1159307656u, 1181227448u, 1184410886u, 1192892135u, 1229960974u,
+    1231402232u, 1248554786u, 1259237517u, 1263632562u, 1267053570u, 1295554051u, 1344564742u, 1361107533u};
+
+void PlaySwings()
+{
+    seaCommitMs = static_cast<int>(COMMIT_PLAY_MS);
+    long const before = swingingWorlds;
+    for (std::uint32_t const seed : SWINGING_SEAS)
+    {
+        currentCase = "swings";
+        currentSeed = seed;
+        Sea sea(seed);
+        MakeSea(sea, false);
+        PlaySea(sea, WATER_STEPS);
+    }
+    seaCommitMs = -1;
+    long const seas = swingingWorlds - before;
+    playCommitMs = COMMIT_PLAY_MS;
+    for (std::uint32_t const seed : SWINGING_WORLDS)
+    {
+        currentCase = "swings";
+        currentSeed = seed;
+        World world(seed);
+        Script script;
+        MakeWorld(world, script);
+        Play(world, script, WORLD_STEPS, NoStep);
+    }
+    playCommitMs = 0;
+    currentSeed = 0;
+    long const all = swingingWorlds - before;
+    if (!tally.quiet)
+        std::printf("worlds that swung: %ld of %zu seas and %ld of %zu worlds on land still do\n", seas,
+                    SWINGING_SEAS.size(), all - seas, SWINGING_WORLDS.size());
+    Check(4,
+          2 * seas < static_cast<long>(SWINGING_SEAS.size()) &&
+              2 * all < static_cast<long>(SWINGING_SEAS.size() + SWINGING_WORLDS.size()),
+          "half of the worlds that swung or more still do");
+}
+
 void PrintWater()
 {
     WaterCount const& c = waterCount;
@@ -10214,7 +10495,7 @@ void PrintWater()
 }
 
 // The wrong rules water reaches: those of the shared code, each caught by its own invariant there too, and water's own
-constexpr std::array<MutantRow, 49> WATER_MUTANTS{{
+constexpr std::array<MutantRow, 52> WATER_MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -10264,6 +10545,9 @@ constexpr std::array<MutantRow, 49> WATER_MUTANTS{{
     {Mutant::WaterLastKept, "hands the land rule a slant as the last direction", 74},
     {Mutant::WaterHoldLand, "holds the last heading no longer than on land", 4},
     {Mutant::WaterBandEntry, "does not count where the bot comes into a creature's band", 72},
+    {Mutant::SwingsOn, "lets a bot go to and fro", 4},
+    {Mutant::SwingRestsAtOnce, "stops a bot at its first way back", 4},
+    {Mutant::SwingRestsInKeepOut, "stops a bot deeper in a keep-out than its best way", 2},
 }};
 
 void WaterMutants()
@@ -10275,6 +10559,8 @@ void WaterMutants()
         tally.quiet = true;
         mutant = row.mutant;
         PlayWaterHold();
+        if (row.mutant >= Mutant::SwingsOn)
+            PlaySwings();
         if (!tally.failedBy[row.invariant])
             SearchWater(WATER_MUTANT_WORLDS, WATER_SEED, row.invariant);
         mutant = Mutant::None;
@@ -10409,6 +10695,7 @@ int main(int argc, char** argv)
     {
         WaterCases();
         PlayWaterHold();
+        PlaySwings();
         std::printf("water cases: %ld passed, %ld failed\n", tally.passed, tally.failed);
         SearchWater(WATER_WORLDS);
         PrintWater();
@@ -10434,6 +10721,28 @@ int main(int argc, char** argv)
         Timing();
         WaterTiming();
         return 0;
+    }
+    // `swings <land|water> <first> <count> <commit ms>`: the worlds that swing, and what else fails in them
+    if (argc == 6 && std::strcmp(argv[1], "swings") == 0)
+    {
+        std::uint32_t const first = static_cast<std::uint32_t>(std::strtoul(argv[3], nullptr, 10));
+        int const worlds = std::atoi(argv[4]);
+        seaCommitMs = std::atoi(argv[5]);
+        printSwings = true;
+        if (std::strcmp(argv[2], "water") == 0)
+            SearchWater(worlds, first);
+        else
+        {
+            playCommitMs = static_cast<std::uint32_t>(seaCommitMs);
+            playSeed = first;
+            Search(worlds, false);
+        }
+        std::printf("swings: %ld of %d worlds from %u in %s, commit %d ms\n", swingingWorlds, worlds, first, argv[2],
+                    seaCommitMs);
+        for (int k = 0; k <= INVARIANTS; ++k)
+            if (tally.failedBy[k])
+                std::printf("invariant %d: %ld failed\n", k, tally.failedBy[k]);
+        return tally.failed ? 1 : 0;
     }
     if (argc >= 4 && std::strcmp(argv[1], "seeds") == 0)
         return Seeds(static_cast<std::uint32_t>(std::strtoul(argv[2], nullptr, 10)), std::atoi(argv[3]),
@@ -10544,6 +10853,7 @@ int main(int argc, char** argv)
     SearchJumps(JUMP_HOP_WORLDS, JumpKind::Hops, true);
     WaterCases();
     PlayWaterHold();
+    PlaySwings();
     bool constexpr room = CANDIDATES_MAX > DIRECTIONS_IN_SPACE;  // steering-room-selftest.cpp
     SearchWater(room ? WATER_ROOM_WORLDS : WATER_WORLDS);
     PrintWater();

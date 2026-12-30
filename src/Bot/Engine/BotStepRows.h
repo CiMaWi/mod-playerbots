@@ -17,7 +17,8 @@
 // paid for it. Counters only: nothing here changes what a bot decides (LG.6). Pure rules, no bots and no server, so
 // tests/bot-events-selftest.cpp drives them; the rows themselves (PerformanceData) are kept in PlayerbotAI.cpp.
 //
-// A check's row is `Scheduler step: <cause> <status> <outcome>`:
+// A check's row is `Scheduler step: <cause> <status> <outcome>`, one call a check, its time the engine's step inside
+// the check (LI19):
 //  - cause: BotEvents::CauseName (event, timer, step, regular, wait);
 //  - status: the bot's rpg status word as the check began (StatusWord), `combat` for a bot in combat, `dead` for a
 //    dead one (a dead or combat bot is that, whatever its rpg status says);
@@ -178,6 +179,8 @@ struct Tally
     std::string action;
     // LG15: of the value reads, those by handle the context's slot answered
     std::uint32_t valueHandleHits = 0;
+    // LI19: nanoseconds in Engine::DoNextAction, counted only with the PerfMonitor on
+    std::uint64_t engineNs = 0;
 };
 
 inline thread_local Tally tally;

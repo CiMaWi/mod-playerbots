@@ -122,6 +122,7 @@
 #include "PetCast.h"
 #include "PetRules.h"
 #include "PetsAction.h"
+#include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerTargetPick.h"
@@ -205,9 +206,9 @@ float LogNearTeleport(Player* bot, HeldTrip const& travel)
     uint32 const fromArea = bot->GetAreaId();
     uint32 const toArea =
         bot->GetMap()->GetAreaId(bot->GetPhaseMask(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
-    bool const ordered = !(travel.walkOrderAt == WorldPosition());
-    float const orderYards =
-        ordered ? travel.walkOrderAt.GetExactDist(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ()) : -1.0f;
+    bool const ordered = travel.walkWatch.launch != 0;
+    BotMotionRules::Place const& order = travel.walkWatch.orderedAt;
+    float const orderYards = ordered ? to.GetExactDist(order.x, order.y, order.z) : -1.0f;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "near_teleport", ordered ? "walk_order" : "no_order",
                        jump,
                        {{"from_area", static_cast<float>(fromArea)},
@@ -218,8 +219,8 @@ float LogNearTeleport(Player* bot, HeldTrip const& travel)
               "[Route] {} near teleport from ({:.1f}, {:.1f}, {:.1f}) area {} to ({:.1f}, {:.1f}, {:.1f}) area {}, "
               "{:.1f} yd; the walk's last order at ({:.1f}, {:.1f}, {:.1f}), {:.1f} yd from where it lands, {} still",
               bot->GetName(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), fromArea,
-              to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), toArea, jump, travel.walkOrderAt.GetPositionX(),
-              travel.walkOrderAt.GetPositionY(), travel.walkOrderAt.GetPositionZ(), orderYards, travel.walkStill);
+              to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), toArea, jump, order.x, order.y, order.z,
+              orderYards, travel.walkWatch.record.strikes);
     return orderYards;
 }
 
@@ -691,6 +692,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (SleepsOutGap(frame.nowMs))
         return;
 
+    // Awareness-7 AZ20b: a bot that only stands is watched for what comes at it
+    Steering::WatchStand(this);
+
     Step(elapsed, minimal, frame);
 }
 
@@ -871,6 +875,16 @@ bool PlayerbotAI::Gates(uint32 elapsed, bool minimal, UpdateFrame& frame)
         AskEngineRules();
     else
         engineMemory.stall = false;
+
+    // A step onto or off a vessel that has begun is finished before the bot turns to anything else (CN.110), 5 s at
+    // most; death and a fight end that at once
+    if (botTravel->StepHoldsTurn())
+    {
+        if (traceTravel)
+            LogTravelGate(*bot, *traceTravel, maintenanceMs, "vessel_step");
+        NoteReturn(this, "vessel_step");
+        return true;
+    }
 
     // A bot that eats or drinks stands up once what its meal restores is full (the user, 2026-11-28): the meal's wait
     // is its longest time. Standing up ends the meal's aura, so a buff meal is left to its wait
@@ -1065,6 +1079,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
     StepSnap stepBefore;
     uint32 const stepCasts = BotStepRows::tally.casts;
     uint32 const stepMoves = BotStepRows::tally.moves;
+    uint64 const stepEngineNs = BotStepRows::tally.engineNs;
     bool const stepCombat = bot->IsInCombat();
     bool const stepAlive = bot->IsAlive();
     if (stepRows)
@@ -1080,6 +1095,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         botSkill->Reactions().Away(lastEngineMs, nowMs);
 
     lastEngineMs = nowMs;
+    uint32 const askedGiveUp = Steering::AwaitedGiveUp(this);
     if (tactics->timingScope && PerfMonitor::IsEnabled())
     {
         // A stall scope, as every timer that holds other timers (StallLog.h): it keeps the row and names no stall
@@ -1091,6 +1107,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         UpdateAIInternal(elapsed, minimal);
 
     RunWorkChain(minimal);
+    Steering::EndTurn(this, askedGiveUp);
     botSkill->Reactions().Looked();
 
     if (stepRows && PerfMonitor::IsEnabled())
@@ -1100,7 +1117,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
                                      !(SnapStep(bot, rpgInfo) == stepBefore));
         uint32 const status = BotStepRows::StatusIndex(stepBefore.status, stepCombat, stepAlive);
         if (PerformanceData* row = StepRow(BotStepRows::StepIndex(lastCause, status, outcome)))
-            PerfMonitor::CountCall(row);
+            row->RecordNs(BotStepRows::tally.engineNs - stepEngineNs);
         // A standing poll (a short check of a bot at its order): the order's part the check ended in
         if (lastCause == BotEvents::Cause::Step && (status == RPG_DO_QUEST || status == RPG_ERRANDS))
         {
@@ -2420,7 +2437,7 @@ void PlayerbotAI::DoNextAction(bool min)
         if (!bot->InBattleground())
         {
             planner.died = true;
-            Planner::SituationChanged(this);
+            Planner::SituationChanged(this, Planner::Asker::Death);
         }
 
         ChangeEngine(BOT_STATE_DEAD);

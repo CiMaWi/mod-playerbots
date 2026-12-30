@@ -29,6 +29,7 @@
 #include "FriendsConfig.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "GroupMembers.h"
 #include "GroupMgr.h"
 #include "GroupPurposeMgr.h"
 #include "Log.h"
@@ -36,6 +37,7 @@
 #include "MapMgr.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
+#include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
@@ -224,15 +226,12 @@ TakerFacts TakerFactsOf(Player const* asker, Player* bot)
 }
 
 // Groups-guilds WS20a2 (WS.77): a taker in a questing group that plays leaves it before it joins, here on the world
-// thread (true: it left). The row while it is still a member; the removal at once, so the join can follow in the same
-// pass (a queued disband packet would come later). The core disbands a pair, which ends its purpose (the mate's
-// QuestGroup ended); a larger group loses one member, and the removal's hooks reseat the purpose and the board as at
-// any leave
+// thread (true: it left). The removal at once, so the join can follow in the same pass (a queued disband packet would
+// come later). The core disbands a pair, which ends its purpose (the mate's QuestGroup ended); a larger group loses
+// one member, and the removal's hooks reseat the purpose and the board as at any leave
 bool LeaveForOffer(Player* bot)
 {
-    Group* group = bot->GetGroup();
-    EventLog::Emit(bot, EventLog::EventType::GroupLeave, "offer", group->GetGUID().GetCounter());
-    group->RemoveMember(bot->GetGUID());
+    GroupMembers::Leave(bot, "offer", GROUP_REMOVEMETHOD_DEFAULT);
     return !bot->GetGroup();
 }
 
@@ -665,7 +664,7 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
             PublishInbox();
             if (Player* player = ObjectAccessor::FindConnectedPlayer(PlayerGuid(request.asker)))
                 if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
-                    Planner::SituationChanged(botAI);
+                    Planner::SituationChanged(botAI, Planner::Asker::Assembly);
         }
         // The city's offers wait for the asker in such a capital: the look holds the request, and the step's time
         // starts then
@@ -887,7 +886,7 @@ void AssemblyMgr::SaveStep(Request const& request) const
         return;
     if (Player* asker = ObjectAccessor::FindConnectedPlayer(PlayerGuid(request.asker)))
         if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(asker))
-            Planner::SituationChanged(botAI);
+            Planner::SituationChanged(botAI, Planner::Asker::Assembly);
 }
 
 void AssemblyMgr::Withdraw(uint32 asker)
@@ -1062,18 +1061,11 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
         // The group is made with the first taker that can join: no master, no summon, no invitation
         if (wrong.empty() && !group)
         {
-            made = new Group;
-            if (made->Create(asker))
-            {
-                sGroupMgr->AddGroup(made);
+            made = GroupMembers::Make(asker);
+            if (made)
                 group = made;
-            }
             else
-            {
-                delete made;
-                made = nullptr;
                 wrong = "the group could not be made";
-            }
         }
         if (wrong.empty())
         {
@@ -1086,7 +1078,7 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
             else if (full && !group->isRaidGroup())
                 group->ConvertToRaid();
             // WPE31: a raider's seat is stored as its role in the group, where a restart reads it (RestoreLoadedRaid)
-            if (wrong.empty() && !group->AddMember(bot, raid ? RoleBit(seat->role) : 0))
+            if (wrong.empty() && !GroupMembers::Add(group, bot, raid ? RoleBit(seat->role) : 0))
                 wrong = "the group refused the member";
         }
         if (wrong.empty())
@@ -1271,11 +1263,8 @@ void AssemblyMgr::TakeOut(uint32 askerGuid, uint32 guid, char const* cause)
     GroupPurposeRules::Purpose const* purpose = purposes.ByAsker(askerGuid);
     uint32 const groupId = purpose ? purpose->group : 0;
     ObjectGuid const member = PlayerGuid(guid);
-    // The row while the bot still has its group, on its map when online
-    if (Player* bot = ObjectAccessor::FindConnectedPlayer(member))
-        EventLog::Emit(bot, EventLog::EventType::GroupLeave, cause, groupId);
-    else
-        EventLog::EmitAt(guid, WorldLogFormat::Place{}, EventLog::EventType::GroupLeave, cause, groupId);
+    // The row while the bot still has its group, also when the purpose's group no longer holds it
+    GroupMembers::WriteLeave(member, groupId, cause);
     Group* group = groupId ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
     if (group && group->IsMember(member))
     {
@@ -1283,7 +1272,7 @@ void AssemblyMgr::TakeOut(uint32 askerGuid, uint32 guid, char const* cause)
         // and its next take makes a new group. The removal's hooks only queue
         if (group->GetMembersCount() <= 2)
             purposes.DetachGroup(askerGuid);
-        group->RemoveMember(member);
+        GroupMembers::Remove(group, member);
     }
 }
 

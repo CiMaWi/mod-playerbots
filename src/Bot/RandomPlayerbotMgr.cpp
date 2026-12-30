@@ -43,6 +43,7 @@
 #include "EventLog.h"
 #include "EventWanted.h"
 #include "GlyphReader.h"
+#include "GroupMembers.h"
 #include "GroupPurposeMgr.h"
 #include "JsonUtils.h"
 #include "LFGMgr.h"
@@ -1956,7 +1957,7 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
     Group* group = bot->GetGroup();
     if (group && !group->isLFGGroup() && !group->isBFGroup() && IsRandomBot(group->GetLeader()))
     {
-        botAI->LeaveOrDisbandGroup("random_leader");
+        GroupMembers::Leave(bot, "random_leader");
         LOG_INFO("playerbots", "Bot {} remove from group since leader is random bot.", bot->GetName().c_str());
     }
 
@@ -3047,8 +3048,7 @@ void RandomPlayerbotMgr::RandomizeFirst(Player* bot)
     // teleport to a random inn for bot level
     botAI->Reset(true);
 
-    if (bot->GetGroup())
-        botAI->LeaveOrDisbandGroup("randomize");
+    GroupMembers::Leave(bot, "randomize");
 
     if (pmo)
         pmo->finish();
@@ -3084,8 +3084,7 @@ void RandomPlayerbotMgr::RandomizeMin(Player* bot)
     // teleport to a random inn for bot level
     botAI->Reset(true);
 
-    if (bot->GetGroup())
-        botAI->LeaveOrDisbandGroup("randomize");
+    GroupMembers::Leave(bot, "randomize");
 
     if (pmo)
         pmo->finish();
@@ -3173,8 +3172,7 @@ void RandomPlayerbotMgr::Refresh(Player* bot)
     uint32 money = bot->GetMoney();
     bot->SetMoney(money + 500 * sqrt(urand(1, bot->GetLevel() * 5)));
 
-    if (bot->GetGroup())
-        botAI->LeaveOrDisbandGroup("refresh");
+    GroupMembers::Leave(bot, "refresh");
 
     if (pmo)
         pmo->finish();

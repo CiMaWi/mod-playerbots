@@ -71,6 +71,7 @@
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
+#include "PlannerBotState.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -633,6 +634,9 @@ bool TravelKeepsOnFoot(PlayerbotAI* botAI)
     facts.vesselOff = botAI->GetTravel().VesselOff().trip.offFirst.sinceMs != 0;
     auto const* const data = botAI->GetTravel().Trip();
     facts.trip = data ? &data->trip : nullptr;
+    if (TravelLegs::KeepsOnFoot(facts))
+        return true;
+    facts.followEdge = NewRpgInternal::FollowNearsEdge(botAI, botAI->GetBot());
     return TravelLegs::KeepsOnFoot(facts);
 }
 
@@ -648,8 +652,8 @@ bool NewRpgTravelAction::ConsumeScheduledWork(PlayerbotAI* botAI)
 
     Player* const bot = botAI->GetBot();
     bool const walkFailure = reason == Overdue::Walk || reason == Overdue::OffMesh || reason == Overdue::RouteDeadline;
-    if (reason != Overdue::None &&
-        ((walkFailure && PassengerOwnsTravel(*bot, *data)) || !TransportGeometry::ReadMembership(*bot).Available))
+    if (reason != Overdue::None && ((walkFailure && PassengerOwnsTravel(botAI->GetTravel(), *bot, *data)) ||
+                                    !TransportGeometry::ReadMembership(*bot).Available))
         return false;
 
     bool const canMove = StatusEnd::FollowerSteps(botAI->GetTravel().TripHolder(), bot->IsAlive()) &&
@@ -674,14 +678,15 @@ bool NewRpgTravelAction::Execute(Event /*event*/)
     }
     if (ConsumeScheduledWork(botAI))
         return true;
-    if (botAI->GetTravel().HasLootInteraction() && !PassengerOwnsTravel(*bot, *data))
+    if (botAI->GetTravel().HasLootInteraction() && !PassengerOwnsTravel(botAI->GetTravel(), *bot, *data))
         return false;
     // QT38 (QS.6): a giver the trip passes is visited as the holder's own executor visits one off a trip, and the
     // follower yields for the whole approach and take (Owner::Giver pauses the trip's clocks). The search may end
     // the trip (a giver at its end) or the status, so the trip is read again
     TravelRoute::Leg const* leg = data->CurrentLeg();
-    bool const onFoot = !bot->IsInFlight() && !bot->GetTransport() && !PassengerOwnsTravel(*bot, *data) &&
-                        !data->route.waiting && !data->trip.descending && !data->trip.offFirst.sinceMs;
+    bool const onFoot = !bot->IsInFlight() && !bot->GetTransport() &&
+                        !PassengerOwnsTravel(botAI->GetTravel(), *bot, *data) && !data->route.waiting &&
+                        !data->trip.descending && !data->trip.offFirst.sinceMs;
     bool aside = false;
     if (takesGivers && StatusEnd::FollowerTakesGivers(botAI->GetTravel().TripHolder(), onFoot,
                                                       !leg || leg->type == TravelRoute::LegType::Walk))
@@ -794,8 +799,8 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     TravelLegs::Trip const& trip = data->trip;
     // A route may have been superseded aboard. Only the route whose boarding the ride is may use it: its own boarding
     // result, or the leg's vessel docked under the bot at the wait point and attached by the passenger check (WT62)
-    bool const ownsBoard = data->passengerMotion && data->passengerMotion->Kind == MotionKind::Board &&
-                           data->passengerMotion->Transport == membership.Guid;
+    PassengerMotion const* const crossing = botAI->GetTravel().StepInHand().Of(TravelLegs::CrossFor::Trip);
+    bool const ownsBoard = crossing && crossing->Kind == MotionKind::Board && crossing->Transport == membership.Guid;
     bool const boardedByIntent = ridden && TravelLegs::BoardedByIntent(trip, membership.Guid);
     if (ridden && !boardedByIntent && (!AtTransportLeg(trip) || (!trip.passengerGuid && !ownsBoard)))
     {
@@ -860,19 +865,24 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         }
         return LegFailed(*data, reason, cause);
     }
-    // Awareness AS18c (AS.33, AS.55): the walk found no way round a creature (Steering::TakeBlocked): awareness's
+    // Awareness AS18c (AS.33, AS.55): the walk found no way round a creature (WalkWatch::ReadBlocked): awareness's
     // `way_blocked` danger, and the leg fails as a stretch given up (the replan leaves it out; after MAX_REPLANS the
     // trip ends `danger`). A trip held for an order fails its leg; the order is not ended by the event. Only a
-    // current leg takes it: while the replan's route is pending (no leg) the walk's hold keeps the bot at its spot and
-    // the stamp goes stale (lab10: a second stamp 0.5 s after a replan failed "leg 1/0" and spent a replan). A fly leg
-    // takes it too, which clears the stamp and the hold, and flies on
+    // current leg takes it: while the replan's route is pending (no leg) it is not asked (lab10: a second give-up
+    // 0.5 s after a replan failed "leg 1/0" and spent a replan). The layer lets the bot go then after its turn, with no
+    // order left. A fly leg takes it too, which ends the hold, and flies on
     std::vector<BlockedWay::Spot> shut;
     TravelRoute::Leg const* const leg = data->CurrentLeg();
-    if (leg && Steering::TakeBlocked(botAI, nullptr, &shut) && TravelLegs::BlockedFailsLeg(leg->type))
+    if (leg && WalkWatch::ReadBlocked(data->walkWatch, botAI, &shut))
     {
-        botAI->GetTravel().NoteBlocked(shut);
-        Awareness::RaiseWalkDanger(botAI);
-        return LegFailed(*data, TravelLegs::FailReason::WayBlocked);
+        WalkWatch::Drop(data->walkWatch);
+        if (TravelLegs::BlockedFailsLeg(leg->type))
+        {
+            botAI->GetTravel().NoteBlocked(shut);
+            NewRpgHelpers::NoteOrderShutBy(botAI, shut);
+            Awareness::RaiseWalkDanger(botAI);
+            return LegFailed(*data, TravelLegs::FailReason::WayBlocked);
+        }
     }
     // Killed twice on the leg or three times on the trip (PlayerbotAI::ChangeEngine counts it, the follower runs
     // again once the bot is back): the leg fails, its edge is avoided; the third death ends the trip
@@ -942,7 +952,7 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     seen.aboardGuid = membership.Guid;
     seen.membershipAvailable = membership.Available;
     seen.boardMotion = ownsBoard;
-    seen.passengerOutcome = TakePassengerOutcome(*bot, *data);
+    seen.passengerOutcome = TakePassengerOutcome(*bot, TravelLegs::CrossFor::Trip);
     {
         PerfMonitorScope const transportRow(TravelRow("travel transport"));
         FillCrossings(*bot, trip, seen);
@@ -964,7 +974,8 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     {
         data->transportScanMs = seen.nowMs;
         seen.transport.scanned = true;
-        uint64 const expected = data->passengerMotion ? data->passengerMotion->Transport : trip.sight.guid;
+        PassengerMotion const* const step = botAI->GetTravel().StepInHand().Of(TravelLegs::CrossFor::Trip);
+        uint64 const expected = step ? step->Transport : trip.sight.guid;
         PerfMonitorScope const transportRow(TravelRow("travel transport"));
         transport = FindLegTransport(bot, trip.legs[trip.legIdx], expected);
         if (transport)
@@ -1006,8 +1017,8 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         LogWalkPiece(bot, trip, "starts");
     }
     // A move of the leg's that the rules track no more (CROSS_MAX_MS passed, the leg changed) is discarded
-    if (data->passengerMotion && (legChanged || !TravelLegs::CrossUnderWay(trip)))
-        TransportGeometry::DiscardMotion(*bot, data->passengerMotion);
+    if (legChanged || !TravelLegs::CrossUnderWay(trip))
+        botAI->GetTravel().DiscardStep(TravelLegs::CrossFor::Trip);
     if (trip.legIdx == legBefore)
         TraceTransportStep(bot, trip, seen, next.act, sightBefore);
     LogMisses(bot, trip);
@@ -1258,7 +1269,7 @@ bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason
     // A refused order on a transport's approach or a taxi's walk: its walk too (WT.59)
     if (auto const walk = TravelLegs::RefusedOrderWalk(data.trip, reason, BotPoint(bot)))
         botAI->GetTravel().NoteFailure(TravelLegs::FailWord(reason), *walk, data.tripId);
-    TransportGeometry::DiscardMotion(*bot, data.passengerMotion);
+    botAI->GetTravel().LeaveStep(TravelLegs::CrossFor::Trip);
     TravelLegs::Trip& trip = data.trip;
     LOG_DEBUG("playerbots", "[Route] {} leg {}/{} failed: {}", bot->GetName(), trip.legIdx + 1, trip.legs.size(),
               TravelLegs::FailWord(reason));
@@ -1373,7 +1384,7 @@ bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason
 
 void NewRpgTravelAction::AskRouteAgain(HeldTrip& data)
 {
-    TransportGeometry::DiscardMotion(*bot, data.passengerMotion);
+    botAI->GetTravel().LeaveStep(TravelLegs::CrossFor::Trip);
     TravelLegs::Trip& trip = data.trip;
     trip.walk = {};
     trip.legs.clear();
@@ -1463,7 +1474,7 @@ bool NewRpgTravelAction::Arrive(HeldTrip& data, bool stuck)
             return true;
         }
         // The planner hears the new bind at once (questing-3 QT11): a plan taken before it is stale
-        Planner::SituationChanged(botAI);
+        Planner::SituationChanged(botAI, Planner::Asker::Arrive);
     }
     BotMotion::NoteDiveReached(*botAI);
     // The trip's arrive arm (the log line, the arrived Travel event); only travel's own status ends with it (WT64b)

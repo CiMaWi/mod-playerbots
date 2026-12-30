@@ -41,7 +41,9 @@ enum class Mutant : std::uint8_t
     RestInThePlane,
     ArrivesInThePlane,
     GoesStraightUp,
-    CutNeverArrives
+    CutNeverArrives,
+    AnyEndIsOver,
+    OnlyAHeldWalkIsAsked
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -165,6 +167,28 @@ inline bool Arrived(Route const& route)
     return !route.final && Climbs(last, route.goal) && At(route.points[0], last);
 }
 
+// Whether the walk is over (awareness-7 AZ21c): the bot has arrived. A circle beside the last yards does not keep it,
+// only an end inside a shut circle that the bot is not in. Asked of a held walk and of one that would begin: a walk not
+// ended there is taken again at once
+inline bool Over(Route const& route, WayRoundRules::Circle const* circles, std::size_t count,
+                 [[maybe_unused]] bool held)
+{
+    if (!Arrived(route))
+        return false;
+#ifdef WAY_ROUTE_RULES_MUTANTS
+    if (Is(Mutant::OnlyAHeldWalkIsAsked) && !held)
+        return false;
+    if (Is(Mutant::AnyEndIsOver))
+        return true;
+#endif
+    for (std::size_t c = 0; c < std::min(count, WayRoundRules::CIRCLES_MAX); ++c)
+        if (circles[c].entry == WayRoundRules::Entry::Shut &&
+            WayRoundRules::EdgeAt(circles[c], route.goal, 0.0f) < 0.0f &&
+            WayRoundRules::EdgeAt(circles[c], route.points[0], 0.0f) >= 0.0f)
+            return false;
+    return true;
+}
+
 // The walk's end moved, as a wanted creature does
 inline void MoveEnd(Route& route, Spot const& goal)
 {
@@ -190,10 +214,6 @@ inline bool SameEnd(Spot const& noted, Spot const& place, Spot const* creature)
     return WayRoundRules::Yards(noted, place) <= WayRoundRules::SAME_GOAL_YARDS ||
            (creature && WayRoundRules::Yards(*creature, place) <= END_AT_UNIT_YARDS);
 }
-
-// Whether a route to `goal` is that of the walk ordered to `place` (awareness-5 AX40): its goal is where the path ends,
-// up to PIECE_END_YARDS short of the ordered point (RouteOf)
-inline bool GoalOf(Spot const& goal, Spot const& place) { return WayRoundRules::Yards(goal, place) < PIECE_END_YARDS; }
 }  // namespace WayRouteRules
 
 #endif
