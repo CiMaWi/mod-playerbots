@@ -388,6 +388,10 @@ enum class FlightMutant : std::uint8_t
     // awareness-7 AZ12's wrong rules of the turn (JudgeTurn)
     TurnNoMargin,      // it turns as soon as the leave no longer holds
     TurnMembersWhole,  // the members' strengths added to the bot's own, as the turn did before
+    // awareness-7 AZ21d's wrong rules of a flight on one spot (OnOneSpot)
+    SpotFromTake,   // the distance measured from the take
+    SpotWayWalked,  // the way walked counted in place of the distance
+    SpotAgain,      // the fight may have another flight after it
 };
 inline FlightMutant flightMutant = FlightMutant::None;
 #endif
@@ -1473,6 +1477,7 @@ enum class FlightOutcome : std::uint8_t
              // `caught`, for a forecast that turned too)
     Bound,   // the take's forecast to the last reset and one leash timer more have passed (AS29): it turns as at ground
     Turned,  // AS29b (AS.46): staying keeps the reserve again (JudgeTurn, AZ12): the bot fights what follows it
+    Spot,    // awareness-7 AZ21d: the bot runs and gets nowhere (OnOneSpot): it turns with the health it has left
     Count
 };
 
@@ -1492,10 +1497,15 @@ constexpr char const* Word(FlightOutcome outcome)
             return "bound";
         case FlightOutcome::Turned:
             return "turned";
+        case FlightOutcome::Spot:
+            return "spot";
         default:
             return "?";
     }
 }
+
+// The ends after which the bot fights to the end: the fight has no other flight (FlightClosed)
+constexpr bool ClosesFlights(FlightOutcome end) { return end == FlightOutcome::Bound || end == FlightOutcome::Spot; }
 
 // AS29 (AS.42): a flight ends by reset only this long after the last creature stopped fighting the bot
 constexpr std::uint32_t FLIGHT_QUIET_MS = 1000;
@@ -1510,7 +1520,8 @@ struct FlightNow
     std::uint32_t boundMs = 0;  // FlightBoundOf at the take
     std::uint32_t nowMs = 0;
     std::uint32_t foughtMs = 0;  // the take, or the last step at which a creature fought the bot
-    bool turns = false;  // AS29b: the turn's answer at this step (JudgeTurn), when the step asked it (TurnAsked)
+    bool turns = false;   // AS29b: the turn's answer at this step (JudgeTurn), when the step asked it (TurnAsked)
+    bool onSpot = false;  // AZ21d: the bot runs on one spot (OnOneSpot)
 };
 
 // The bound of a flight (AS29): the take's forecast ms to the last reset plus one timer, the longest among the chasers;
@@ -1525,9 +1536,9 @@ inline std::uint32_t FlightBoundOf(FlightChasers const& chasers, std::uint32_t l
     return (lastResetMs == FLIGHT_NEVER_MS ? timerMs : lastResetMs) + timerMs;
 }
 
-// AT.7: the forecast is the take's gate and nothing else. A taken flight ends by a death, a reset, a turn, the ground
-// or its bound; a forecast that fails after the take (a creature that joins from far behind, a blow) ends nothing, and
-// the bound ends every flight a creature keeps fighting
+// AT.7: the forecast is the take's gate and nothing else. A taken flight ends by a death, a reset, a turn, the ground,
+// a spot it does not leave or its bound; a forecast that fails after the take (a creature that joins from far behind, a
+// blow) ends nothing, and the bound ends every flight a creature keeps fighting
 constexpr FlightOutcome FlightNext(FlightNow const& now)
 {
     if (now.dead)
@@ -1543,6 +1554,8 @@ constexpr FlightOutcome FlightNext(FlightNow const& now)
         return FlightOutcome::Ground;
     if (now.nowMs - now.takeMs >= now.boundMs)
         return FlightOutcome::Bound;
+    if (now.onSpot)
+        return FlightOutcome::Spot;
     return FlightOutcome::On;
 }
 
@@ -1685,11 +1698,8 @@ inline float YardsFromTakes(std::span<TakePlace const> takes, TakePlace const& a
     return nearest;
 }
 
-// The end the fight remembers: `bound` stays, also after a later flight of the engine rule's leave
-constexpr FlightOutcome KeptEnd(FlightOutcome kept, FlightOutcome end)
-{
-    return kept == FlightOutcome::Bound ? kept : end;
-}
+// The end the fight remembers: `bound` and `spot` stay, also after a later flight of the engine rule's leave
+constexpr FlightOutcome KeptEnd(FlightOutcome kept, FlightOutcome end) { return ClosesFlights(kept) ? kept : end; }
 
 // AX2: the fight's last flight, what its lesson reads: the side's health at the take, the leave's `theirs` there and
 // the flight's own end (On while it runs)
@@ -1728,15 +1738,15 @@ inline void OpenInFlight(LastFlight& last, float startPct)
 }
 
 // Whether the fight, now closed, was lost at that flight's take. A death: only when the flight ran until it. Alive: not
-// after `ground` (nothing happened) or `turned` (the bot fought on and won); `reset`, `bound` and a flight still under
-// way stay a loss
+// after `ground` (nothing happened) or `turned` (the bot fought on and won); `reset`, `bound`, `spot` and a flight
+// still under way stay a loss
 constexpr bool LostAtTake(LastFlight const& last, bool died)
 {
     if (!last.taken)
         return false;
     if (last.end == FlightOutcome::On || last.end == FlightOutcome::Died)
         return true;
-    return !died && (last.end == FlightOutcome::Reset || last.end == FlightOutcome::Bound);
+    return !died && (last.end == FlightOutcome::Reset || ClosesFlights(last.end));
 }
 
 // The lesson's flight, once its `died` is set
@@ -1747,8 +1757,8 @@ constexpr void SetFlight(FightLesson& lesson, LastFlight const& last)
     lesson.still = last.still;
 }
 
-// AX2 (AX.5): whether the fight's last end (On: no flight ended in it) forbids another flight here. After `bound` the
-// bot fights to the end; after each other end it may leave again, away from the fight's takes
+// AX2 (AX.5): whether the fight's last end (On: no flight ended in it) forbids another flight here. After `bound`
+// and `spot` the bot fights to the end; after each other end it may leave again, away from the fight's takes
 inline bool FlightClosed(FlightOutcome lastEnd, float yardsFromTake)
 {
 #ifdef AWARENESS_FLIGHT_MUTANTS
@@ -1756,16 +1766,18 @@ inline bool FlightClosed(FlightOutcome lastEnd, float yardsFromTake)
         return lastEnd == FlightOutcome::Bound;
     if (flightMutant == FlightMutant::BoundAsReset && lastEnd == FlightOutcome::Bound)
         lastEnd = FlightOutcome::Reset;
+    if (flightMutant == FlightMutant::SpotAgain && lastEnd == FlightOutcome::Spot)
+        lastEnd = FlightOutcome::Reset;
 #endif
-    return lastEnd == FlightOutcome::Bound || (lastEnd != FlightOutcome::On && yardsFromTake < FLIGHT_AGAIN_YARDS);
+    return ClosesFlights(lastEnd) || (lastEnd != FlightOutcome::On && yardsFromTake < FLIGHT_AGAIN_YARDS);
 }
 
-// The take's guard: FlightClosed; the engine rule's leave (unfightable) passes after `bound` and keeps the distance.
-// None while a spell's movement carries the bot (AT.8): the next tick judges it landed
+// The take's guard: FlightClosed; the engine rule's leave (unfightable) passes after `bound` and `spot` and keeps
+// the distance. None while a spell's movement carries the bot (AT.8): the next tick judges it landed
 inline bool MayTakeFlight(FlightOutcome lastEnd, float yardsFromTake, bool unfightable, bool carried)
 {
-    bool const passesBound = unfightable && lastEnd == FlightOutcome::Bound;
-    return !carried && !FlightClosed(passesBound ? FlightOutcome::Reset : lastEnd, yardsFromTake);
+    bool const passes = unfightable && ClosesFlights(lastEnd);
+    return !carried && !FlightClosed(passes ? FlightOutcome::Reset : lastEnd, yardsFromTake);
 }
 
 // What the moments of active fleeing read (§3.10 part 5)
@@ -1848,8 +1860,16 @@ constexpr float FLIGHT_TURN_YARDS = 1.0f;
 constexpr std::uint32_t FLIGHT_SLOW_MS = 3000;
 constexpr float FLIGHT_SLOW_YARDS = 3.0f;
 constexpr std::uint32_t FLIGHT_SAMPLE_MS = 250;
-constexpr std::size_t FLIGHT_SAMPLES = 16;  // 4 s of places: the window and a late tick
-static_assert(FLIGHT_SAMPLES * FLIGHT_SAMPLE_MS > FLIGHT_SLOW_MS, "the ring holds the whole window");
+// awareness-7 AZ21d: the bot runs on one spot when it is under FLIGHT_SPOT_YARDS from where it was FLIGHT_SPOT_MS ago
+// (the straight distance, not the way walked) and ran all that time; so a pocket narrower than that always ends it. Set
+// from two long runs' flights (awareness-7 NOTES, AZ21d): 9 s and 10 yd catch 90 of 92 such flights, 13 s and 10 s
+// (medians) before their end, and cut 46 of the 1,078 that ran longer than the window and got away; 5 s and 10 yd cut
+// 133
+constexpr std::uint32_t FLIGHT_SPOT_MS = 9000;
+constexpr float FLIGHT_SPOT_YARDS = 10.0f;
+constexpr std::size_t FLIGHT_SAMPLES = 40;  // 10 s of places: the longest window and a late tick
+static_assert(FLIGHT_SAMPLES * FLIGHT_SAMPLE_MS > std::max(FLIGHT_SLOW_MS, FLIGHT_SPOT_MS),
+              "the ring holds the whole window");
 
 struct FlightWatch
 {
@@ -1864,7 +1884,12 @@ struct FlightWatch
     bool hasWay = false;
     std::uint32_t heldMs = 0;  // the last moment something held the bot
     std::uint32_t turns = 0;
-    bool slow = false;  // the slow was seen (once per flight)
+    bool slow = false;          // the slow was seen (once per flight)
+    std::uint32_t stillMs = 0;  // the last moment the bot did not run (OnOneSpot; the take counts as one)
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    float takeX = 0.0f;
+    float takeY = 0.0f;
+#endif
 };
 
 inline FlightWatch WatchFrom(float x, float y, std::uint32_t takeMs)
@@ -1877,7 +1902,52 @@ inline FlightWatch WatchFrom(float x, float y, std::uint32_t takeMs)
     watch.turnY = y;
     watch.turnMs = takeMs;
     watch.heldMs = takeMs;
+    watch.stillMs = takeMs;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    watch.takeX = x;
+    watch.takeY = y;
+#endif
     return watch;
+}
+
+// AZ21d: whether the flight runs on one spot at this tick (the ring holds the ticks before it). still: the bot does not
+// run now and is not meant to (something holds it, it casts, or it waits in the water that sheds its chasers); the
+// window counts from the last such moment. Reads only the few places older than the window
+inline bool OnOneSpot(FlightWatch& watch, float x, float y, std::uint32_t nowMs, bool still)
+{
+    if (still)
+        watch.stillMs = nowMs;
+    if (nowMs - watch.stillMs < FLIGHT_SPOT_MS)
+        return false;
+    TrailPoint const* from = nullptr;
+    for (std::size_t k = watch.count; k > 0; --k)
+    {
+        TrailPoint const& at = watch.samples[(watch.next + FLIGHT_SAMPLES - k) % FLIGHT_SAMPLES];
+        if (nowMs - at.ms < FLIGHT_SPOT_MS)
+            break;
+        from = &at;
+    }
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::SpotFromTake)
+        return std::hypot(x - watch.takeX, y - watch.takeY) < FLIGHT_SPOT_YARDS;
+    if (from && flightMutant == FlightMutant::SpotWayWalked)
+    {
+        float walked = 0.0f;
+        float lastX = x;
+        float lastY = y;
+        for (std::size_t k = 1; k <= watch.count; ++k)
+        {
+            TrailPoint const& at = watch.samples[(watch.next + FLIGHT_SAMPLES - k) % FLIGHT_SAMPLES];
+            walked += std::hypot(lastX - at.x, lastY - at.y);
+            lastX = at.x;
+            lastY = at.y;
+            if (&at == from)
+                break;
+        }
+        return walked < FLIGHT_SPOT_YARDS;
+    }
+#endif
+    return from && std::hypot(x - from->x, y - from->y) < FLIGHT_SPOT_YARDS;
 }
 
 // One tick of the flight at the bot's place; true at the moment the slow is first seen, `advanced` the window's yards

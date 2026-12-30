@@ -16237,11 +16237,12 @@ void TestAs15Begin()
     RecoveryAtEnd(reset, FlightOutcome::Reset, true, 1000);
     Check(reset.on && !reset.due && reset.beginMs == 1000 && reset.from == RecoverFrom::Reset,
           "recovery: a reset begins it at the end");
-    for (FlightOutcome const end : {FlightOutcome::Ground, FlightOutcome::Bound, FlightOutcome::Turned})
+    for (FlightOutcome const end :
+         {FlightOutcome::Ground, FlightOutcome::Bound, FlightOutcome::Turned, FlightOutcome::Spot})
     {
         Recovery due;
         RecoveryAtEnd(due, end, end != FlightOutcome::Turned, 1000);
-        Check(due.due && !due.on, "recovery: ground, bound and turned mark it due, not begun");
+        Check(due.due && !due.on, "recovery: ground, bound, turned and spot mark it due, not begun");
         RecoverStepOut const fighting = As15Step(due, 4000, true, true);
         Check(!fighting.begun && fighting.end == RecoverEnd::None && due.due,
               "recovery: a due recovery waits through the fight the end left running");
@@ -17095,11 +17096,194 @@ void TestAs29bMutants()
     Check(bare.wobble > 0 && bare.wrong > 0, "mutant: a turn without the margin takes a left fight again at once");
 }
 
+// awareness-7 AZ21d: one flight as OnFlightTick drives its watch, from a take at the origin at 1,000 ms, a tick each
+// 250 ms; `at` the bot's place `ms` after the take, `still` whether it does not run then, `fights` whether a creature
+// does. The end and its ms after the take
+struct SpotEnd
+{
+    FlightOutcome end = FlightOutcome::On;
+    std::uint32_t ms = 0;
+};
+
+template <class At, class Still, class Fights>
+SpotEnd DriveSpot(At&& at, Still&& still, Fights&& fights, std::uint32_t untilMs = 40000)
+{
+    FlightWatch watch = WatchFrom(0.0f, 0.0f, 1000);
+    FlightNow now;
+    now.takeMs = 1000;
+    now.foughtMs = 1000;
+    now.boundMs = untilMs;
+    for (std::uint32_t ms = 250; ms <= untilMs; ms += 250)
+    {
+        Spot const place = at(ms);
+        now.nowMs = 1000 + ms;
+        now.fighting = fights(ms) ? 1 : 0;
+        if (now.fighting)
+            now.foughtMs = now.nowMs;
+        now.onSpot = OnOneSpot(watch, place.x, place.y, now.nowMs, still(ms));
+        FlightOutcome const end = FlightNext(now);
+        if (end != FlightOutcome::On)
+            return {end, ms};
+        float advanced = 0.0f;
+        WatchStep(watch, place.x, place.y, now.nowMs, false, advanced);
+    }
+    return {};
+}
+
+constexpr float SPOT_RUN_YARDS = 7.0f;  // a second's run
+
+// A lap of a pocket `radius` yd wide round (cx, 0), begun at its near side
+Spot SpotLap(float cx, float radius, std::uint32_t ms)
+{
+    float const angle = SPOT_RUN_YARDS * static_cast<float>(ms) / 1000.0f / radius;
+    return {cx - radius * std::cos(angle), radius * std::sin(angle)};
+}
+
+bool SpotPocketCase()
+{
+    auto const never = [](std::uint32_t) { return false; };
+    auto const always = [](std::uint32_t) { return true; };
+    // Circling beside the take ends as soon as the window is full, however the lap and the window fit
+    bool ok = true;
+    for (float const radius : {2.0f, 3.0f, 4.0f, 4.9f})
+    {
+        SpotEnd const seen =
+            DriveSpot([radius](std::uint32_t ms) { return SpotLap(radius, radius, ms); }, never, always);
+        ok = ok && seen.end == FlightOutcome::Spot && seen.ms == FLIGHT_SPOT_MS;
+    }
+    // Bot 182 of the reading: 42 yd away in 6 s, then on the spot
+    SpotEnd const far = DriveSpot(
+        [](std::uint32_t ms)
+        {
+            return ms <= 6000 ? Spot{SPOT_RUN_YARDS * static_cast<float>(ms) / 1000.0f, 0.0f}
+                              : SpotLap(46.0f, 4.0f, ms - 6000);
+        },
+        never, always);
+    return ok && far.end == FlightOutcome::Spot && far.ms >= 6000 && far.ms <= 6000 + FLIGHT_SPOT_MS;
+}
+
+// Runs that get on: straight, round a corner, and past the take again
+bool SpotRunCase()
+{
+    auto const never = [](std::uint32_t) { return false; };
+    auto const always = [](std::uint32_t) { return true; };
+    auto const yards = [](std::uint32_t ms) { return SPOT_RUN_YARDS * static_cast<float>(ms) / 1000.0f; };
+    SpotEnd const straight = DriveSpot([&](std::uint32_t ms) { return Spot{yards(ms), 0.0f}; }, never, always, 30000);
+    SpotEnd const corner = DriveSpot(
+        [&](std::uint32_t ms) { return ms <= 6000 ? Spot{yards(ms), 0.0f} : Spot{yards(6000), yards(ms - 6000)}; },
+        never, always, 30000);
+    // Round a block of 28 yd a side: back at the take after 16 s, 28 yd or more from where it was a window ago
+    SpotEnd const block = DriveSpot(
+        [&](std::uint32_t ms)
+        {
+            float const way = yards(ms);
+            return way <= 28.0f   ? Spot{way, 0.0f}
+                   : way <= 56.0f ? Spot{28.0f, way - 28.0f}
+                   : way <= 84.0f ? Spot{84.0f - way, 28.0f}
+                                  : Spot{0.0f, 112.0f - way};
+        },
+        never, always, 30000);
+    return straight.end == FlightOutcome::Bound && corner.end == FlightOutcome::Bound &&
+           block.end == FlightOutcome::Bound;
+}
+
+// A bot that something holds, or that casts, runs on no spot: the window counts from when it runs again. One that
+// nobody fights ends by reset
+bool SpotHeldCase()
+{
+    auto const always = [](std::uint32_t) { return true; };
+    auto const stands = [](std::uint32_t) { return Spot{}; };
+    SpotEnd const rooted = DriveSpot(stands, always, always, 30000);
+    SpotEnd const freed = DriveSpot(stands, [](std::uint32_t ms) { return ms <= 5000; }, always, 30000);
+    SpotEnd const left =
+        DriveSpot(stands, [](std::uint32_t) { return false; }, [](std::uint32_t ms) { return ms < 7500; }, 30000);
+    return rooted.end == FlightOutcome::Bound && freed.end == FlightOutcome::Spot &&
+           freed.ms == 5000 + FLIGHT_SPOT_MS && left.end == FlightOutcome::Reset && left.ms == 7250 + FLIGHT_QUIET_MS;
+}
+
+// 2,000 random runs with late ticks: the ring answers as the whole way kept does
+int SpotRingWrong(int& seenOn)
+{
+    Generator generator;
+    generator.state = SEED ^ 0x21D;
+    int wrong = 0;
+    for (int i = 0; i < 2000; ++i)
+    {
+        std::uint32_t nowMs = generator.Next() % 4 ? 1000 : 0xFFFFF000u;  // some over the clock's wrap
+        std::vector<TrailPoint> way{{0.0f, 0.0f, nowMs}};
+        FlightWatch watch = WatchFrom(0.0f, 0.0f, nowMs);
+        std::uint32_t stillMs = nowMs;
+        float x = 0.0f;
+        float y = 0.0f;
+        for (int tick = 0; tick < 100; ++tick)
+        {
+            nowMs += 250 + (generator.Next() % 5 ? generator.Next() % 40 : generator.Next() % 900);
+            x = std::clamp(x + generator.Range(-3.0f, 3.0f), -9.0f, 9.0f);
+            y = std::clamp(y + generator.Range(-3.0f, 3.0f), -9.0f, 9.0f);
+            bool const still = generator.Next() % 60 == 0;
+            if (still)
+                stillMs = nowMs;
+            bool expected = false;
+            if (nowMs - stillMs >= FLIGHT_SPOT_MS)
+                for (std::size_t k = way.size(); k-- > 0;)
+                    if (nowMs - way[k].ms >= FLIGHT_SPOT_MS)
+                    {
+                        expected = std::hypot(x - way[k].x, y - way[k].y) < FLIGHT_SPOT_YARDS;
+                        break;
+                    }
+            seenOn += expected;
+            wrong += OnOneSpot(watch, x, y, nowMs, still) != expected;
+            float advanced = 0.0f;
+            WatchStep(watch, x, y, nowMs, still, advanced);
+            way.push_back({x, y, nowMs});
+        }
+    }
+    return wrong;
+}
+
+void TestFlightSpot()
+{
+    Check(SpotPocketCase(), "spot: a flight that circles, beside its take or far from it, ends within the window");
+    Check(SpotRunCase(), "spot: a straight run, one round a corner and one that passes its take again go on");
+    Check(SpotHeldCase(), "spot: not while held or casting, and one that nobody fights ends by reset");
+    int seenOn = 0;
+    int const wrong = SpotRingWrong(seenOn);
+    Check(!wrong && seenOn > 1000, "spot: the ring answers as the whole way does, late ticks and the wrap included");
+    FlightNow all{false, 1, false, 1000, 30000, 12000, 12000, false, true};
+    FlightNow ground = all;
+    ground.noGround = true;
+    FlightNow turns = all;
+    turns.turns = true;
+    FlightNow over = all;
+    over.nowMs = 31000;
+    FlightNow quiet = all;
+    quiet.fighting = 0;
+    Check(FlightNext(all) == FlightOutcome::Spot && FlightNext(ground) == FlightOutcome::Ground &&
+              FlightNext(turns) == FlightOutcome::Turned && FlightNext(over) == FlightOutcome::Bound &&
+              FlightNext(quiet) == FlightOutcome::On,
+          "spot: it comes after every other end, and never while nobody fights the bot");
+    FlightStretch stretch;
+    AfterFlight(stretch, FlightSeen{{1000, 0, 0.0f, 0.0f}, {12000, 0, 3.0f, 0.0f}, FlightOutcome::Spot, false});
+    Check(stretch.open && LostAtTake(LastFlight{true, 0.5f, 0, FlightOutcome::Spot}, false) &&
+              !LostAtTake(LastFlight{true, 0.5f, 0, FlightOutcome::Spot}, true),
+          "spot: it opens the careful stretch and is a loss at its take, as bound");
+}
+
+void TestFlightSpotMutants()
+{
+    flightMutant = FlightMutant::SpotFromTake;
+    Check(!SpotPocketCase() && !SpotRunCase(), "mutant: the distance from the take fails its cases");
+    flightMutant = FlightMutant::SpotWayWalked;
+    Check(!SpotPocketCase(), "mutant: the way walked in place of the distance fails its case");
+    flightMutant = FlightMutant::None;
+}
+
 // PLAN AX2: which end of a flight forbids the fight another
 bool FlightClosedCase()
 {
     bool ok = !FlightClosed(FlightOutcome::On, 0.0f) && FlightClosed(FlightOutcome::Bound, 9.0f) &&
-              FlightClosed(FlightOutcome::Bound, 10.0f) && FlightClosed(FlightOutcome::Bound, 1000.0f);
+              FlightClosed(FlightOutcome::Bound, 10.0f) && FlightClosed(FlightOutcome::Bound, 1000.0f) &&
+              FlightClosed(FlightOutcome::Spot, 9.0f) && FlightClosed(FlightOutcome::Spot, 1000.0f);
     for (FlightOutcome const end : {FlightOutcome::Ground, FlightOutcome::Reset, FlightOutcome::Turned})
         ok = ok && FlightClosed(end, 9.0f) && !FlightClosed(end, 10.0f);
     return ok;
@@ -17110,7 +17294,7 @@ struct DrivenFights
     int takes = 0;
     int again = 0;        // fights with two takes or more
     int near = 0;         // two takes of one fight under 10 yd apart
-    int afterBound = 0;   // a take of the judgement's leave after `bound`
+    int afterBound = 0;   // a take of the judgement's leave after `bound` or `spot`
     int engineAfter = 0;  // one of the engine rule's leave after it
     int unanswered = 0;   // a leave answered where the take's guard refuses it
     int runs = 0;         // moments a take was refused or not asked
@@ -17158,10 +17342,11 @@ DrivenFights DriveFlights()
             takes.push_back(at);
             at.x += generator.Range(-20.0f, 20.0f);
             at.y += generator.Range(-20.0f, 20.0f);
-            constexpr std::array<FlightOutcome, 4> ENDS{FlightOutcome::Ground, FlightOutcome::Reset,
-                                                        FlightOutcome::Turned, FlightOutcome::Bound};
-            FlightOutcome const end = ENDS[generator.Next() % 8 == 0 ? 3 : generator.Next() % 3];
-            bound = bound || end == FlightOutcome::Bound;
+            constexpr std::array<FlightOutcome, 5> ENDS{FlightOutcome::Ground, FlightOutcome::Reset,
+                                                        FlightOutcome::Turned, FlightOutcome::Bound,
+                                                        FlightOutcome::Spot};
+            FlightOutcome const end = ENDS[generator.Next() % 8 == 0 ? 3 + generator.Next() % 2 : generator.Next() % 3];
+            bound = bound || end == FlightOutcome::Bound || end == FlightOutcome::Spot;
             kept = KeptEnd(kept, end);
         }
         seen.takes += static_cast<int>(takes.size());
@@ -17172,15 +17357,18 @@ DrivenFights DriveFlights()
 
 void TestFlightClosed()
 {
-    Check(
-        FlightClosedCase(),
-        "flight closed: after ground, reset and turned at 9 yd, not at 10; after bound everywhere; not before an end");
+    Check(FlightClosedCase(),
+          "flight closed: after ground, reset and turned at 9 yd, not at 10; after bound and spot everywhere; not "
+          "before an "
+          "end");
     Check(MayTakeFlight(FlightOutcome::On, 0.0f, false, false) && MayTakeFlight(FlightOutcome::On, 0.0f, true, false) &&
               !MayTakeFlight(FlightOutcome::Bound, 10.0f, false, false) &&
               MayTakeFlight(FlightOutcome::Bound, 10.0f, true, false) &&
               !MayTakeFlight(FlightOutcome::Bound, 9.0f, true, false) &&
               !MayTakeFlight(FlightOutcome::Ground, 9.0f, true, false) &&
-              MayTakeFlight(FlightOutcome::Ground, 10.0f, true, false),
+              MayTakeFlight(FlightOutcome::Ground, 10.0f, true, false) &&
+              !MayTakeFlight(FlightOutcome::Spot, 10.0f, false, false) &&
+              MayTakeFlight(FlightOutcome::Spot, 10.0f, true, false),
           "flight closed: the engine rule's leave passes after bound and keeps the distance");
     Check(!MayTakeFlight(FlightOutcome::On, 100.0f, false, true) &&
               !MayTakeFlight(FlightOutcome::On, 100.0f, true, true) &&
@@ -17189,8 +17377,9 @@ void TestFlightClosed()
           "carried (AT.8): no flight is taken while a spell's movement carries the bot, whatever the cause");
     Check(KeptEnd(FlightOutcome::Bound, FlightOutcome::Reset) == FlightOutcome::Bound &&
               KeptEnd(FlightOutcome::Ground, FlightOutcome::Reset) == FlightOutcome::Reset &&
-              KeptEnd(FlightOutcome::On, FlightOutcome::Bound) == FlightOutcome::Bound,
-          "flight closed: a later flight of the engine rule's leave does not lift bound");
+              KeptEnd(FlightOutcome::On, FlightOutcome::Bound) == FlightOutcome::Bound &&
+              KeptEnd(FlightOutcome::Spot, FlightOutcome::Reset) == FlightOutcome::Spot,
+          "flight closed: a later flight of the engine rule's leave lifts neither bound nor spot");
     std::array<TakePlace, 3> const takes{{{1, 0.0f, 0.0f}, {1, 30.0f, 0.0f}, {2, 12.0f, 0.0f}}};
     Check(YardsFromTakes(takes, {1, 12.0f, 0.0f}) == 12.0f && YardsFromTakes(takes, {1, 25.0f, 0.0f}) == 5.0f &&
               std::isinf(YardsFromTakes(takes, {3, 0.0f, 0.0f})) && std::isinf(YardsFromTakes({}, {1, 0.0f, 0.0f})),
@@ -17210,6 +17399,8 @@ void TestFlightClosedMutants()
     Check(!FlightClosedCase() && DriveFlights().near > 0, "mutant: a next flight without the distance fails its case");
     flightMutant = FlightMutant::BoundAsReset;
     Check(!FlightClosedCase() && DriveFlights().afterBound > 0, "mutant: bound treated as reset fails its case");
+    flightMutant = FlightMutant::SpotAgain;
+    Check(!FlightClosedCase() && DriveFlights().afterBound > 0, "mutant: a new flight after spot fails its case");
     flightMutant = FlightMutant::None;
 }
 
@@ -19498,6 +19689,8 @@ int main(int argc, char** argv)
     TestAz12Replay();
     TestAs29bMutants();
     TestFlightClosed();
+    TestFlightSpot();
+    TestFlightSpotMutants();
     TestFlightClosedMutants();
     TestLessonLastFlight();
     TestAx28aFlight();

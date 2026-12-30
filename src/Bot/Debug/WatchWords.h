@@ -442,6 +442,7 @@ constexpr Line TABLE[] = {
     {Kind::Fight, "pass", "passing", "Running on: {who|a creature} noticed me"},
     {Kind::Fight, "ground", "", "Turning to fight"},
     {Kind::Fight, "bound", "", "Turning to fight"},
+    {Kind::Fight, "spot", "", "Turning to fight"},
     {Kind::Fight, "turned", "", "Turning to fight: the odds are better"},
     {Kind::Fight, "died", "flight", "Died running away"},
     {Kind::Fight, ATTACKED, "", "Attacking {who|an enemy}: it attacked me"},

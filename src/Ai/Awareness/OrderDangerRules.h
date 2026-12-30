@@ -178,7 +178,7 @@ inline DangerCause AfterFlight(FlightStretch& stretch, FlightSeen const& flight)
         stretch.dangerY = flight.end.y;
     }
     bool const survived = flight.outcome == FlightOutcome::Reset || flight.outcome == FlightOutcome::Ground ||
-                          flight.outcome == FlightOutcome::Bound;
+                          flight.outcome == FlightOutcome::Bound || flight.outcome == FlightOutcome::Spot;
     if (survived && !flight.noGround)
     {
         stretch.open = true;
