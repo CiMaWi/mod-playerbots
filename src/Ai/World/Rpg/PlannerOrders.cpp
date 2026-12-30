@@ -85,7 +85,7 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
     // (GoalApply::AsksAtStatusEnd), and the idle step asks it if the route gives no order (OwesAsk)
     bool const asks = state.goals ? GoalApply::StatusEndAsks(*state.goals, outcome, toIdle) : toIdle;
     if (asks)
-        state.AskPlan(ASK_STATUS_END);
+        state.AskPlan(ASK_STATUS_END, Asker::StatusEnd);
     else if (toIdle)
     {
         asksHeld.fetch_add(1, std::memory_order_relaxed);
@@ -113,7 +113,7 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
         if (std::optional<GoalApply::SessionRun> const ended = GoalApply::NoteSessionEnd(*state.goals, toIdle))
         {
             LogSessionEnd(botAI, *ended, GoalApply::SessionEnd::LastStop);
-            SituationChanged(botAI);
+            SituationChanged(botAI, Asker::StatusEnd);
         }
     }
 }
@@ -356,7 +356,7 @@ void EndAtSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Ques
         return;
     GoalApply::EndRunHere(goals);
     if (spot.end == GoalApply::SpotEnd::SameDanger)
-        botAI->planner.AskPlan(ASK_SITUATION);
+        botAI->planner.AskPlan(ASK_SITUATION, Asker::OrderEnd);
 }
 }  // namespace
 
@@ -431,7 +431,7 @@ void NoteKilledBy(PlayerbotAI* botAI, uint32 creature)
     if (written.empty())
         return;
     LogCreatureMarks(bot, goals, "killed", written);
-    SituationChanged(botAI);  // the order still runs: the next plan takes the bot elsewhere
+    SituationChanged(botAI, Asker::NodeMemory);  // the order still runs: the next plan takes the bot elsewhere
 }
 
 void OnOrderEnd(PlayerbotAI* botAI, QuestOrderRun const& run, QuestOrderEnd end)
@@ -796,7 +796,7 @@ void ForgetFailures(PlayerbotAI* botAI)
     if (botAI->planner.goals)
         botAI->planner.goals->failures = {};
     ++botAI->planner.stateVersion;
-    botAI->planner.AskPlan(ASK_OTHER);
+    botAI->planner.AskPlan(ASK_OTHER, Asker::NodeMemory);
 }
 
 bool IsRememberCause(std::string_view cause) { return cause == REMEMBER_EMPTY || RememberEndOf(cause) != nullptr; }
@@ -817,7 +817,7 @@ bool RememberNode(PlayerbotAI* botAI, std::uint32_t node, std::string_view cause
         NoteStalled(bot, goals);
     SettleFailures(bot, goals);
     ++botAI->planner.stateVersion;
-    botAI->planner.AskPlan(ASK_OTHER);
+    botAI->planner.AskPlan(ASK_OTHER, Asker::NodeMemory);
     return true;
 }
 
@@ -860,7 +860,7 @@ void QuestTurnedReady(PlayerbotAI* botAI)
 {
     Planner::BotState& state = botAI->planner;
     ++state.stateVersion;  // a job out from before the completion would answer the log without it
-    state.AskPlan(ASK_OTHER);
+    state.AskPlan(ASK_OTHER, Asker::QuestReady);
 }
 
 bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrderRun& run)
@@ -906,18 +906,18 @@ bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrderRun& run)
         SettleFailures(bot, goals);
     }
     ++state.stateVersion;  // a job out from before the look would price the node as full
-    state.AskPlan(ASK_OTHER);
+    state.AskPlan(ASK_OTHER, Asker::NodeEmpty);
     state.emptied = true;
     return true;
 }
 
 void NoteProgress(PlayerbotAI* botAI) { RestartStall(botAI->planner.stallNet); }
 
-void SituationChanged(PlayerbotAI* botAI)
+void SituationChanged(PlayerbotAI* botAI, Asker who)
 {
     Planner::BotState& state = botAI->planner;
     ++state.stateVersion;  // a job out from before the change would answer the old situation and spend the flag
-    state.AskPlan(ASK_SITUATION);
+    state.AskPlan(ASK_SITUATION, who);
     if (state.goals)
         state.goals->situationChanged = true;
 }
@@ -925,7 +925,7 @@ void SituationChanged(PlayerbotAI* botAI)
 void StrengthCheckpoint(PlayerbotAI* botAI)
 {
     GoalsOf(botAI, botAI->GetBot()).strengthDue = true;
-    SituationChanged(botAI);
+    SituationChanged(botAI, Asker::Strength);
 }
 
 bool EarnRuns(PlayerbotAI* botAI) { return RunningEarn(botAI) != nullptr; }
@@ -933,7 +933,7 @@ bool EarnRuns(PlayerbotAI* botAI) { return RunningEarn(botAI) != nullptr; }
 void SessionCheckpoint(PlayerbotAI* botAI)
 {
     GoalsOf(botAI, botAI->GetBot()).sessionDue = true;
-    SituationChanged(botAI);
+    SituationChanged(botAI, Asker::Session);
 }
 
 char const* SessionEnded(PlayerbotAI* botAI)
@@ -951,7 +951,7 @@ char const* SessionEnded(PlayerbotAI* botAI)
         return nullptr;
     std::optional<GoalApply::SessionRun> const ended = GoalApply::EndSession(*goals);
     LogSessionEnd(botAI, *ended, end);
-    SituationChanged(botAI);
+    SituationChanged(botAI, Asker::Session);
     return end == GoalApply::SessionEnd::Closed ? "session_closed" : "session_time";
 }
 
@@ -1048,7 +1048,7 @@ void NoteSickOpen(PlayerbotAI* botAI, bool open)
     Planner::BotState& state = botAI->planner;
     if (!state.goals || !GoalApply::SickOpenChanged(*state.goals, open))
         return;
-    SituationChanged(botAI);
+    SituationChanged(botAI, Asker::SickOpen);
     if (!WorldLog::Active())
         return;
     Snapshot snapshot = FillSnapshot(botAI->GetBot(), state.stateVersion);
@@ -1114,7 +1114,7 @@ void NotePickup(PlayerbotAI* botAI, bool accepted, bool giverStillOffers)
     if (!QuestLog::PlanDue(round, now, giverStillOffers))
         return;
     round = {};
-    SituationChanged(botAI);
+    SituationChanged(botAI, Asker::Pickup);
 }
 
 void NoteBagSlots(PlayerbotAI* botAI)
@@ -1129,7 +1129,7 @@ void NoteBagSlots(PlayerbotAI* botAI)
         LOG_INFO("playerbots", "[Probe] {} bag slots {} -> {} edge {}", botAI->GetBot()->GetName(), seen, slots,
                  changed);
     if (changed)
-        SituationChanged(botAI);
+        SituationChanged(botAI, Asker::Bags);
 }
 
 uint32 OrderedBag(PlayerbotAI* botAI)
@@ -1177,7 +1177,7 @@ void NoteBusiness(PlayerbotAI* botAI)
         return;
     if (TestProbe::On(botAI->testConstraints))  // a test bot's trace (NQ1)
         LOG_INFO("playerbots", "[Probe] {} business in town {}", bot->GetName(), hub);
-    SituationChanged(botAI);
+    SituationChanged(botAI, Asker::Business);
 }
 
 bool StatusOver(PlayerbotAI* botAI, uint32 status, bool timerOver, bool sick)
@@ -1211,7 +1211,7 @@ bool StatusOver(PlayerbotAI* botAI, uint32 status, bool timerOver, bool sick)
         RpgStatus::End(botAI, answer.outcome, {answer.word});
         // The stone moved the bot (NR3: a sick bot's hearth_bind): the next plan is made from its new place
         if (answer.outcome == StatusEnd::Outcome::Arrived)
-            SituationChanged(botAI);
+            SituationChanged(botAI, Asker::StatusOver);
     }
     else
         RpgStatus::End(botAI, StatusEnd::Outcome::TimedOut);

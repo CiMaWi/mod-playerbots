@@ -7,6 +7,8 @@
 #ifndef PLAYERBOTS_PLANNERBOTSTATE_H
 #define PLAYERBOTS_PLANNERBOTSTATE_H
 
+#include <array>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <utility>
@@ -40,6 +42,66 @@ enum Ask : uint8
     ASK_OTHER = 1 << 2,       // a due stop the snapshot left out, a test's order, the bridge's resume, a quest ready
     ASK_STALL = 1 << 3,       // questing-4 QU35: the stall net (StallNet.h), no progress for STALL_MINUTES
 };
+
+// Logic cost LI19: who asked for a plan (BotState::AskPlan); counted per job (PerfMonitor rows `planner asker:`),
+// decides nothing
+enum class Asker : uint8
+{
+    Level,
+    Zone,
+    Sick,
+    Life,
+    Group,
+    Purpose,
+    Scope,
+    Share,
+    Wish,
+    Offers,
+    Meeting,
+    PvpPlace,
+    Gather,
+    Arrive,
+    Inventory,
+    Assembly,
+    Death,
+    StatusEnd,
+    Strength,
+    Session,
+    SickOpen,
+    Pickup,
+    Bags,
+    Business,
+    StatusOver,
+    Idle,
+    Invite,
+    OrderEnd,
+    PlanMoment,
+    Taken,
+    StartOption,
+    FarArrival,
+    NodeMemory,
+    NodeEmpty,
+    RespawnHold,
+    QuestReady,
+    Stall,
+    Refused,
+    Lost,
+    Fallback,
+    Bridge,
+    Test,
+    GroupMoment,
+    Count
+};
+
+constexpr std::array<char const*, static_cast<std::size_t>(Asker::Count)> ASKER_WORDS = {
+    "level",       "zone",         "sick",         "life",        "group",       "purpose",    "scope",
+    "share",       "company wish", "offers",       "meeting",     "pvp place",   "gather",     "travel arrive",
+    "inventory",   "assembly",     "death",        "status end",  "strength",    "session",    "sick open",
+    "pickup",      "bags",         "business",     "status over", "idle",        "invite",     "order end",
+    "plan moment", "plan taken",   "start option", "far arrival", "node memory", "node empty", "respawn hold",
+    "quest ready", "stall",        "refused",      "lost",        "fallback",    "bridge",     "test",
+    "group moment"};
+static_assert(static_cast<std::size_t>(Asker::Count) <= 64, "BotState::askers has one bit per asker");
 
 // A job's class, one a job: the bot's first, else the strongest reason it was asked for (questing-4 QU35: every job is
 // asked for at a moment; no clock asks one)
@@ -109,6 +171,7 @@ struct BotState
     bool pending{false};
     bool spareNoted{false};              // the job out or due is counted as asked for while the goal went on (OnIdle)
     uint8 dueWhy{0};                     // Ask bits since the last job
+    uint64 askers{0};                    // Asker bits since the last job
     AskClass jobClass{AskClass::First};  // of the job that is out
     // Questing-4 QU34: breaking moments since the last plan taken (GoalApply::OrderAtPlan): the order reported its node
     // as seen empty (questing-3 QT30, NodeSeenEmpty), the bot died (PlayerbotAI::
@@ -125,10 +188,11 @@ struct BotState
     std::shared_ptr<Planner::QuestFields::KillValues const> killValues;
     SubmitKept* submit{nullptr};  // logic cost LH13: the goals submit's kept answers, set only while GoalsInputsOf runs
 
-    void AskPlan(uint8 why)
+    void AskPlan(uint8 why, Asker who)
     {
         snapshotDue = true;
         dueWhy |= why;
+        askers |= uint64(1) << static_cast<uint8>(who);
     }
 };
 }  // namespace Planner

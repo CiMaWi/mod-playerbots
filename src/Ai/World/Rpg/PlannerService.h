@@ -58,6 +58,7 @@ struct SafeAreas;
 // The server side of the planner pool (travel plan WT12a): the instance, the snapshot and the per-bot hook
 namespace Planner
 {
+enum class Asker : uint8;  // PlannerBotState.h
 namespace Goals
 {
 enum class ErrandPurpose : std::uint8_t;  // GoalTypes.h
@@ -158,7 +159,7 @@ PlanPlaces PlacesWithin(PlayerbotAI* botAI, std::vector<WorldTravel::SightPoint>
 // The errand trigger's edge for a planner bot (full bags, gear due for repair): a snapshot is due, and the fresh plan
 // is weighed against the running goal as a changed situation (Goals::ReplanDecision); a job out from before the change
 // is not used (the state version moves on). O(1)
-void SituationChanged(PlayerbotAI* botAI);
+void SituationChanged(PlayerbotAI* botAI, Asker who);
 namespace Goals
 {
 struct Favours;

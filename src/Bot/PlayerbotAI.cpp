@@ -122,6 +122,7 @@
 #include "PetCast.h"
 #include "PetRules.h"
 #include "PetsAction.h"
+#include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerTargetPick.h"
@@ -1068,6 +1069,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
     StepSnap stepBefore;
     uint32 const stepCasts = BotStepRows::tally.casts;
     uint32 const stepMoves = BotStepRows::tally.moves;
+    uint64 const stepEngineNs = BotStepRows::tally.engineNs;
     bool const stepCombat = bot->IsInCombat();
     bool const stepAlive = bot->IsAlive();
     if (stepRows)
@@ -1103,7 +1105,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
                                      !(SnapStep(bot, rpgInfo) == stepBefore));
         uint32 const status = BotStepRows::StatusIndex(stepBefore.status, stepCombat, stepAlive);
         if (PerformanceData* row = StepRow(BotStepRows::StepIndex(lastCause, status, outcome)))
-            PerfMonitor::CountCall(row);
+            row->RecordNs(BotStepRows::tally.engineNs - stepEngineNs);
         // A standing poll (a short check of a bot at its order): the order's part the check ended in
         if (lastCause == BotEvents::Cause::Step && (status == RPG_DO_QUEST || status == RPG_ERRANDS))
         {
@@ -2423,7 +2425,7 @@ void PlayerbotAI::DoNextAction(bool min)
         if (!bot->InBattleground())
         {
             planner.died = true;
-            Planner::SituationChanged(this);
+            Planner::SituationChanged(this, Planner::Asker::Death);
         }
 
         ChangeEngine(BOT_STATE_DEAD);

@@ -564,10 +564,10 @@ void SpendPlanMoments(PlayerbotAI* botAI, GoalApply::BotGoals& goals)
 {
     GoalApply::SpendMoments(goals);
     if (GoalApply::SpendStrength(goals))
-        botAI->planner.AskPlan(ASK_SITUATION);
+        botAI->planner.AskPlan(ASK_SITUATION, Asker::PlanMoment);
     LogSession(botAI->GetBot(), goals);
     if (GoalApply::SpendSession(goals))
-        botAI->planner.AskPlan(ASK_SITUATION);
+        botAI->planner.AskPlan(ASK_SITUATION, Asker::PlanMoment);
 }
 
 // Strength SG8 (PLAN 3.6): the minutes an earning has run (its scope's clock: the start 0, a test's age before it)

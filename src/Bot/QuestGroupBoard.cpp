@@ -331,6 +331,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
         // counts what changed since the key last counted
         bool const fetch = own.shareAsked;
         own.shareAsked = false;
+        share.fetch = fetch;
         // An away member's own write keeps the inputs it had: its needs hold the stop it left (WS13b)
         bool const keep = own.inputs.snapshot && selfAway;
         // Groups-guilds WS16d-3: a new danger entry marks the plan old on a fetch too. The entry a judgement writes
@@ -363,6 +364,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
         // A member the plan left out reads its version too, so ShareWaiting asks it no fetch it cannot have
         own.shared = false;
         own.asked = 0;
+        own.askedKey = 0;
         if (Published const* published = entry.published.get())
         {
             own.asked = published->version;
@@ -376,6 +378,16 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                     own.shared = true;
                     own.askedStop = published->stopNumber;
                     own.askedAway = (published->away >> i) & 1;
+                    if (share.route)
+                    {
+                        static std::vector<SharedFrom> const NONE;
+                        own.askedKey = Planner::QuestGroupKey::ShareKey(
+                            share.route->orders, published->wait, published->waitNode, published->away,
+                            i < published->sharedFrom.size() ? published->sharedFrom[i] : NONE);
+                        share.change = !own.held                     ? Share::Change::First
+                                       : own.askedKey == own.heldKey ? Share::Change::Same
+                                                                     : Share::Change::Changed;
+                    }
                 }
         }
 
@@ -1017,6 +1029,7 @@ QuestGroupBoard::Took QuestGroupBoard::Taken(uint64 member, uint32 firstNode)
     State::Member& state = own->second;
     bool const newer = state.asked > state.held && state.shared;
     state.held = state.asked;
+    state.heldKey = state.askedKey;
     state.heldNode = firstNode;
     state.heldMs = std::max<uint32>(getMSTime(), 1);
     if (newer)

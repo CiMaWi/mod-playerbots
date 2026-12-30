@@ -56,7 +56,12 @@ namespace Planner
 using DungeonAsk::SpecRoles;
 
 constexpr uint32 SPELL_HEARTHSTONE = 8690;
+constexpr uint32 STATE_LEVEL_MASK = 0xff;  // Planner::BotState::stateKey: bits 0-7
+constexpr uint32 STATE_ZONE_SHIFT = 8;
+constexpr uint32 STATE_SICK_BIT = 1u << 23;  // resurrection sickness; above the zone id (bits 8-22)
 constexpr uint32 STATE_ALIVE_BIT = 1u << 24;
+constexpr uint32 STATE_GROUP_BIT = 1u << 25;
+constexpr uint32 STATE_PURPOSE_BIT = 1u << 26;       // the bot serves a live group purpose (WS1a)
 constexpr uint32 STATE_PURPOSE_KIND_BIT = 1u << 30;  // its kind's members play free (Questing, WS3b)
 
 // Jobs by what asked for them (Planner::AskClass), and the status-end asks whose bot went on with its goal meanwhile
