@@ -193,6 +193,15 @@ void PlayerbotHolder::AddPlayerBot(ObjectGuid playerGuid, uint32 masterAccountId
                 PlayerbotLoginQueryHolder const& holder = static_cast<PlayerbotLoginQueryHolder const&>(queryHolder);
                 uint32 masterAccountId = holder.GetMasterAccountId();
 
+                // check again, the character can come online while its data loads
+                WorldSession* ownSession = sWorldSessionMgr->FindSession(holder.GetAccountId());
+                if (ObjectAccessor::FindConnectedPlayer(holder.GetGuid()) ||
+                    (ownSession && ownSession->PlayerLoading()))
+                {
+                    AbandonPendingLogin(holder.GetGuid());
+                    return;
+                }
+
                 if (masterAccountId)
                 {
                     // verify and find current world session of master
