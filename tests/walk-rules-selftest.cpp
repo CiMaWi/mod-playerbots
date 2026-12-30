@@ -7,11 +7,14 @@
 // The walk's record (src/Mgr/Move/WalkRules.h). Two invariants over generated walks of every kind, with fights, breath,
 // jumps, gaps between looks, pushes and new orders among them: a bot that never gets STEP_YARDS further is stalled at
 // the first look at which its own walking time reaches its limit, so within the limit plus the time the clock stood;
-// a bot that keeps getting on is never stalled. Then hand-made cases, then wrong rules, each caught.
+// a bot that keeps getting on is never stalled. Then hand-made cases, then wrong rules, each caught. The yards of a way
+// with a jump are read through the door's own rules (BotMotionRules.h), one of which is wrong once too.
 
+#define BOT_MOTION_RULES_MUTANTS
 #define WALK_RULES_MUTANTS
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
@@ -165,8 +168,93 @@ void GetsOn(std::uint32_t seed)
     }
 }
 
+// A loot walk of 90 yards at 7 yd/s, with a take-off at 30, a landing at 34 and 5 yards from its end to the goal. Its
+// owner reads it as WalkWatch does. `rose`: the yards left were more than at the look before
+struct JumpedWalk
+{
+    Result result = Result::UnderWay;
+    float first = 0.0f;
+    float last = 0.0f;
+    bool rose = false;
+};
+
+JumpedWalk WalkOverJump(std::uint32_t start)
+{
+    namespace BM = BotMotionRules;
+    constexpr float SPEED = 7.0f;
+    constexpr float TAKE_OFF = 30.0f;
+    constexpr float LANDING = 34.0f;
+    constexpr float WAY = 90.0f;
+    constexpr float BEYOND = 5.0f;
+    constexpr std::uint32_t STEP_MS = 100;
+    auto const msOf = [](float yards) { return static_cast<std::uint32_t>(yards / SPEED * 1000.0f); };
+
+    BM::Order order;
+    order.owner = BM::Owner::Action;
+    order.place = {WAY + BEYOND, 0.0f, 0.0f};
+    BM::Launch launch{7, 0, start, {TAKE_OFF, 0.0f, 0.0f}};
+    BM::TakeWay(launch, {7, {WAY, 0.0f, 0.0f}, msOf(WAY)});
+    BM::MoveRecord record;
+    BM::Note(record, order, "move to loot", BM::Answer::Made, BM::Look{}, launch);
+
+    WR::Seen seen;
+    seen.goal.place = order.place;
+    seen.launch = record.launch;
+    seen.ordered = WAY + BEYOND;
+    WR::WalkRecord walk = WR::Begin(seen.goal, Kind::Loot, start);
+    JumpedWalk run;
+    for (std::uint32_t ms = 0; ms < msOf(WAY) && run.result == Result::UnderWay; ms += STEP_MS)
+    {
+        float const at = ms / 1000.0f * SPEED;
+        float const pieceEnd = at < TAKE_OFF ? TAKE_OFF : at < LANDING ? LANDING : WAY;
+        BM::Look look;
+        look.arc = at >= TAKE_OFF && at < LANDING;
+        look.slot = 7;
+        look.controlled = look.arc ? 8 : 0;
+        look.running = look.arc ? 8 : 7;
+        look.splineRuns = true;
+        look.walks = true;
+        look.leftMs = msOf(pieceEnd - at);
+        look.splineEnd = {pieceEnd, 0.0f, 0.0f};
+        look.place = {at, 0.0f, 0.0f};
+        BM::Settle(record, look);
+        BM::Moves now;
+        now.runs = BM::Runs(record, look);
+        now.leftMs = BM::LeftMs(record, look, start + ms);
+        Check(now.runs, "the order runs on over its jump");
+
+        seen.left = WR::YardsLeft(now, SPEED, BEYOND);
+        seen.end = record.end;
+        seen.moved = at;
+        seen.jumping = look.arc;
+        if (!ms)
+            run.first = seen.left;
+        else if (seen.left > run.last + 0.1f)
+            run.rose = true;
+        run.last = seen.left;
+        run.result = WR::Look(walk, seen, start + ms);
+    }
+    return run;
+}
+
+void WaysWithJump()
+{
+    for (std::uint32_t const start : {1000u, 0xFFFFF000u})
+    {
+        JumpedWalk const good = WalkOverJump(start);
+        Check(std::fabs(good.first - 95.0f) < 0.1f, "a way with a jump counts whole, and the rest beyond it");
+        Check(!good.rose && good.last < 6.0f, "its yards only fall, over the landing too");
+        Check(good.result == Result::UnderWay, "a walk that jumped is not stalled");
+        BotMotionRules::mutant = BotMotionRules::Mutant::FirstPieceIsWay;
+        JumpedWalk const bad = WalkOverJump(start);
+        BotMotionRules::mutant = BotMotionRules::Mutant::None;
+        Check(bad.rose && bad.result == Result::Stalled, "... as it is where only the present piece is read");
+    }
+}
+
 void Cases()
 {
+    WaysWithJump();
     {
         Walker walker(Kind::Trip);
         Check(walker.For(89500) == Result::UnderWay, "a trip that stands is under way before 90 s");

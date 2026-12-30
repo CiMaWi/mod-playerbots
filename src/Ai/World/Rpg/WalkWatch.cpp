@@ -169,10 +169,9 @@ bool Measure(Watch& watch, PlayerbotAI* botAI, Player const& bot, Walk const& wa
     if (!watch.launch || order.launch != watch.launch)
         return false;
 
-    // An order that does not run leaves the yards as they were last read. The whole way counts, as `rest` begins at its
-    // end: a way with a jump is walked by pieces
+    // An order that does not run leaves the yards as they were last read
     if (now.runs && now.own && now.walks)
-        watch.left = std::max(0.0f, now.leftMs / 1000.0f * bot.movespline->Velocity() + watch.rest);
+        watch.left = WalkRules::YardsLeft(now, bot.movespline->Velocity(), watch.rest);
     else if (order.end == End::Arrived || order.wayDone)
         watch.left = std::max(0.0f, watch.rest);
     else

@@ -116,6 +116,13 @@ struct Seen
     bool reached = false;  // the goal is reached: the door's arrival at it, or the caller's own reach
 };
 
+// Seen::left while the walk's order runs: its whole way at the spline's speed, by pieces where that has a jump, and
+// `rest`, the yards from that way's end to the goal
+inline float YardsLeft(BotMotionRules::Moves const& now, float velocity, float rest)
+{
+    return std::max(0.0f, now.leftMs / 1000.0f * velocity + rest);
+}
+
 struct WalkRecord
 {
     Goal goal;
