@@ -44,6 +44,13 @@ constexpr int FightRank(bool isMaster, bool isTank, bool isHeal, bool tankAlive,
         return 2;
     return tankAlive && healerAlive ? NO_RAISE : 3;
 }
+
+// Groups-4 GD.14: in a dungeon a bot told to "wait here" is no part of the party. It raises nobody and nobody raises
+// it, until it is freed. Elsewhere "stay" only holds the feet
+constexpr bool MayRaise(bool inDungeon, bool raiserWaits, bool deadWaits)
+{
+    return !inDungeon || (!raiserWaits && !deadWaits);
+}
 }  // namespace RaiseOrderRules
 
 #endif

@@ -78,6 +78,13 @@ int main()
     Check(!FightNearlyOver(2, 1.0f), "two attackers: not over");
     Check(!FightNearlyOver(0, 0.0f), "no attacker known: not judged over");
 
+    // GD.14: a bot under "wait here" in a dungeon
+    using RaiseOrderRules::MayRaise;
+    Check(MayRaise(true, false, false), "in a dungeon, nobody waits: raised as before");
+    Check(!MayRaise(true, true, false), "a waiting healer raises nobody");
+    Check(!MayRaise(true, false, true), "a dead waiting bot is not raised");
+    Check(MayRaise(false, true, false) && MayRaise(false, false, true), "outside a dungeon stay holds only the feet");
+
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
