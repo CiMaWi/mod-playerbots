@@ -2123,6 +2123,13 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
             float vcos, vsin, horizontalSpeed, verticalSpeed = 0.f;
 
             p >> guid.ReadAsPacked() >> counter >> vcos >> vsin >> horizontalSpeed >> verticalSpeed;
+            // A negative speed pulls the player the other way.
+            if (horizontalSpeed < 0.0f)
+            {
+                horizontalSpeed = -horizontalSpeed;
+                vcos = -vcos;
+                vsin = -vsin;
+            }
             if (horizontalSpeed <= 0.1f)
                 horizontalSpeed = 0.11f;
             verticalSpeed = -verticalSpeed;
@@ -2133,6 +2140,24 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
             bot->CastStop();
             bot->StopMoving();
             bot->GetMotionMaster()->Clear();
+
+            // The core can end a long throw at the bot's feet, so shorten it until the bot moves.
+            constexpr float minThrow = 2.0f;
+            constexpr uint8 steps = 8;
+            float const throwDistance = 2.0f * verticalSpeed / Movement::gravity * horizontalSpeed;
+            float const throwAngle = std::atan2(vsin, vcos) - bot->GetOrientation();
+            for (uint8 step = steps; step > 0; --step)
+            {
+                float const share = static_cast<float>(step) / steps;
+                if (throwDistance * share <= minThrow)
+                    break;
+
+                if (bot->GetExactDist2d(bot->GetFirstCollisionPosition(throwDistance * share, throwAngle)) > minThrow)
+                {
+                    verticalSpeed *= share;
+                    break;
+                }
+            }
 
             // Bots are client-controlled players, so opt past the guard that protects real clients.
             bot->GetMotionMaster()->MoveKnockbackFrom(bot->GetPositionX() - vcos, bot->GetPositionY() - vsin,
