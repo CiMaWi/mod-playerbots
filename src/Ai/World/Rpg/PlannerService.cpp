@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -548,7 +549,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     {
         goals.lastRejected = true;
         goals.lastFailed = false;
-        botAI->planner.AskPlan(ASK_OTHER);
+        botAI->planner.AskPlan(ASK_OTHER, Asker::Taken);
         return;
     }
     bool const wasReplaced = GoalApply::OrderReplaced(goals);
@@ -618,7 +619,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     Goals::GoalPlan const& taken = *answer->plan;
     // A due stop of its own whose list this plan's snapshot left out (NR14c): the next snapshot seeks it
     if (taken.ownStopsSkipped)
-        botAI->planner.AskPlan(ASK_OTHER);
+        botAI->planner.AskPlan(ASK_OTHER, Asker::Taken);
     if (taken.gatherRefusedItem && WorldLog::Active() &&
         (!lastPlan || lastPlan->gatherRefusedItem != taken.gatherRefusedItem))
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
@@ -718,6 +719,48 @@ void WriteSickArea(PlayerbotAI* botAI, Snapshot const& snapshot)
 
 namespace
 {
+// Logic cost LI19: the askers of the changed parts of the state key
+void AskKeyChange(Planner::BotState& state, uint32 changed)
+{
+    constexpr uint32 ZONE_BITS = (STATE_SICK_BIT - 1) & ~STATE_LEVEL_MASK;
+    constexpr uint32 PURPOSE_BITS = ~(STATE_PURPOSE_BIT - 1) & ~STATE_SCOPE_BIT;
+    constexpr std::array<std::pair<uint32, Asker>, 7> PARTS = {{{STATE_LEVEL_MASK, Asker::Level},
+                                                                {ZONE_BITS, Asker::Zone},
+                                                                {STATE_SICK_BIT, Asker::Sick},
+                                                                {STATE_ALIVE_BIT, Asker::Life},
+                                                                {STATE_GROUP_BIT, Asker::Group},
+                                                                {PURPOSE_BITS, Asker::Purpose},
+                                                                {STATE_SCOPE_BIT, Asker::Scope}}};
+    for (auto const& [bits, who] : PARTS)
+        if (changed & bits)
+            state.AskPlan(ASK_SITUATION, who);
+}
+
+// Logic cost LI19: one `planner asker:` row a job, so they add up to `planner submit`; a job with several askers
+// counts as `several`, and each of them in `planner asked with:`
+void CountAskers(Planner::BotState const& state)
+{
+    if (!PerfMonitor::IsEnabled())
+        return;
+    if (!state.lastSnapshotMs)
+    {
+        CountRow("planner asker: first");
+        return;
+    }
+    if (!state.askers)
+    {
+        CountRow("planner asker: none");
+        return;
+    }
+    bool const several = !std::has_single_bit(state.askers);
+    if (several)
+        CountRow("planner asker: several");
+    std::string const prefix = several ? "planner asked with: " : "planner asker: ";
+    for (std::size_t i = 0; i < ASKER_WORDS.size(); ++i)
+        if (state.askers & (uint64(1) << i))
+            CountRow((prefix + ASKER_WORDS[i]).c_str());
+}
+
 // The goals job: the snapshot with the current goal, the plan's kept quests and the log quests' ages
 void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint32 now)
 {
@@ -761,11 +804,15 @@ void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint
             Goals::KindWord(goals.slot.Query().kind),
             state.lastSnapshotMs ? static_cast<float>(getMSTimeDiff(state.lastSnapshotMs, now)) / IN_MILLISECONDS
                                  : 0.0f);
+    CountAskers(state);
+    if (state.pending)  // LI19: the job still out is overtaken, its result never taken
+        CountRow("planner refused: replaced");
     // A count noted while this job was only due (OnIdle) is this job's; one noted for a job that was out is not
     state.spareNoted = state.spareNoted && !state.pending;
     state.lastSnapshotMs = std::max<uint32>(now, 1);
     state.snapshotDue = false;
     state.dueWhy = 0;
+    state.askers = 0;
     state.jobVersion = state.stateVersion;
     goals.jobOut = Pool().Submit(bot->GetGUID().GetRawValue(), std::move(job));
     state.pending = goals.jobOut;
@@ -845,7 +892,7 @@ void StepStallNet(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uin
     if (!JudgeStall(state.stallNet, mark, goals.run.xpCounts, goals.run.gainCounts, now))
         return;
     ++state.stateVersion;  // a job out from before the stall would answer for the order it ends
-    state.AskPlan(ASK_STALL);
+    state.AskPlan(ASK_STALL, Asker::Stall);
     state.stalled = true;
     RpgStatus::End(botAI, StatusEnd::Outcome::TimedOut, {.word = QuestOrderEndName(QuestOrderEnd::Stall)});
 }
@@ -861,9 +908,10 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick)
         StateKey(bot, sick) | PurposeKey(botAI->planner, bot) | (botAI->KeepsPossessions() ? STATE_SCOPE_BIT : 0);
     if (key != state.stateKey)
     {
+        uint32 const changed = key ^ state.stateKey;
         state.stateKey = key;
         ++state.stateVersion;
-        state.AskPlan(ASK_SITUATION);
+        AskKeyChange(state, changed);
         if (state.goals)
         {
             state.goals->situationChanged = true;
@@ -884,9 +932,9 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick)
     // A change of the bot's assembly offers plans again (groups and guilds WS12c); looked at only while the planner
     // runs, so a hold's release still sees the change
     if (OffersChanged(state, bot, botAI->testConstraints, botAI->testCrew.load(std::memory_order_relaxed)))
-        SituationChanged(botAI);
+        SituationChanged(botAI, Asker::Offers);
     if (MeetingDue(state, bot, getMSTime()))
-        SituationChanged(botAI);
+        SituationChanged(botAI, Asker::Meeting);
     // Groups and guilds WS13a (WS.34): a questing member's group published a newer plan than its last job read; its
     // share is a moment, taken at the end of its running order as any new route (one atomic load while no questing
     // group has a board entry); WS13b: so is a change of who is away by the bot's view, and the end of a wait
@@ -895,14 +943,14 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick)
         {
             AwayView const view = AwayViewOf(bot, group);
             if (QuestGroupBoard::Instance().ShareWaiting(bot->GetGUID().GetRawValue(), view.known, view.away))
-                state.AskPlan(ASK_SITUATION);
+                state.AskPlan(ASK_SITUATION, Asker::Share);
             // WS13c (WS.36): the one rule at a break, an activity, an interlude too long: the member leaves; groups-2
             // GR16: a company member's wish steps (a going own need asks its plan)
             bool asks = false;
             if (QuestGroupLeave(botAI, bot, group, state.goals.get(), asks))
                 return;
             if (asks)
-                SituationChanged(botAI);
+                SituationChanged(botAI, Asker::Wish);
         }
     // A running order a plan replaces once the executor's target ends
     // (OrderLeave::AtTargetEnd) is replaced when the executor holds no target any more
@@ -929,7 +977,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick)
             std::erase_if(state.goals->emptied, [&back](auto const& seen)
                           { return std::find(back.begin(), back.end(), seen.node) != back.end(); });
             ++state.stateVersion;
-            state.AskPlan(ASK_OTHER);
+            state.AskPlan(ASK_OTHER, Asker::RespawnHold);
         }
         // Planner-7 PX2b: nothing holds the seated bot any more: the held plan's way to its party starts. A plan from
         // before a change of the situation waits for the one asked at the change
@@ -952,6 +1000,10 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick)
             state.spareNoted = false;
             Verdict const verdict = Recheck(*result, {bot->IsAlive(), state.stateVersion});
             Pool().CountVerdict(verdict);
+            if (verdict == Verdict::Version)  // LI19: the situation moved on since the job was asked
+                CountRow("planner refused: version");
+            else if (verdict == Verdict::Dead)
+                CountRow("planner refused: dead");
             if (TestProbe::On(botAI->testConstraints))  // a test bot's trace (WT63c): a result not used is no plan
                 LOG_INFO("playerbots", "[Probe] {} plan result verdict {}", bot->GetName(), static_cast<int>(verdict));
             if (goals && goals->jobOut)
@@ -971,7 +1023,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick)
             }
             // The change that refused it may have asked nothing (a danger entry, a service's end)
             if (verdict == Verdict::Version && !state.snapshotDue)
-                state.AskPlan(ASK_OTHER);
+                state.AskPlan(ASK_OTHER, Asker::Refused);
         }
         // A job that still waits or runs is waited for however long the queue is: only one that left no result
         // (failed, or its result expired untaken) is lost
@@ -980,7 +1032,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick)
         {
             state.pending = false;  // the bot keeps today's pick and asks again (questing-4 QU35: no clock would)
             state.spareNoted = false;
-            state.AskPlan(ASK_OTHER);
+            state.AskPlan(ASK_OTHER, Asker::Lost);
             if (goals)
             {
                 goals->jobOut = false;
@@ -1006,7 +1058,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick)
     if (!first && state.goals &&
         GoalApply::FallbackAskDue(state.goals->inFallback || GoalApply::StoneWaits(*state.goals), sinceSnapshot,
                                   FallbackAskMsOf(botAI->testConstraints)))
-        state.AskPlan(ASK_OTHER);
+        state.AskPlan(ASK_OTHER, Asker::Fallback);
     bool const due = first || state.snapshotDue;
     if (GoalsDataReady())
     {
@@ -1133,7 +1185,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot)
             if (std::optional<GoalApply::SessionRun> const ended = GoalApply::NoteSessionEnd(goals, true))  // WPC29
             {
                 LogSessionEnd(botAI, *ended, GoalApply::SessionEnd::LastStop);
-                SituationChanged(botAI);
+                SituationChanged(botAI, Asker::Idle);
             }
             if (goals.run.running)
                 GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), GameMs(), bot->GetLevel(),
@@ -1145,7 +1197,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot)
 
     // CN.74: the quest the bot was told to do is over: the held plan is that quest's (PlanFits), so its own is asked
     if (onlyQuest && !GoalApply::OnlyQuestOf(goals) && !state.pending && !state.snapshotDue)
-        state.AskPlan(ASK_OTHER);
+        state.AskPlan(ASK_OTHER, Asker::Idle);
 
     // A goal's or a pause's end above shows now: a bot that waits below publishes nothing until its job's answer
     if (GoalApply::ViewStale(goals))
@@ -1156,7 +1208,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot)
     // Planner PN24: a held ask whose route gave no order (a remembered or refused order, none on the map, the goal
     // ended) is asked now, unless a job is out or due: no bot stays without an order and without a plan coming
     if (GoalApply::OwesAsk(heldAsk.has_value(), state.pending || state.snapshotDue))
-        state.AskPlan(ASK_STATUS_END);
+        state.AskPlan(ASK_STATUS_END, Asker::StatusEnd);
 
     GoalApply::IdleInput in;
     in.ready = GoalsDataReady();
@@ -1208,7 +1260,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot)
         if (reason == GoalApply::Fallback::NoOption && goals.plan && bot->GetGroup() &&
             (botAI->planner.purposeBits & STATE_PURPOSE_KIND_BIT) &&
             QuestGroupBoard::Instance().NoteNoOptions(bot->GetGUID().GetRawValue()))
-            botAI->planner.AskPlan(ASK_SITUATION);
+            botAI->planner.AskPlan(ASK_SITUATION, Asker::Idle);
     }
     // The no-option loop's bound (WN4, planner-4 PW1): no option, refused and stalled answers count; from the
     // NO_OPTION_BOUND-th in a row the plan offers the stone home and the fallback leaves out rest unless it cools
@@ -1283,7 +1335,7 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
         if (GoalApply::BridgePause(goals, order == BridgeOrder::Pause, now))
             RpgStatus::End(botAI, StatusEnd::Outcome::Ordered);
         if (order == BridgeOrder::Resume)
-            state.AskPlan(ASK_OTHER);
+            state.AskPlan(ASK_OTHER, Asker::Bridge);
         Publish(bot, goals);
         return BridgeAnswer::Done;
     }
@@ -1353,7 +1405,7 @@ GoalApply::BridgeAnswer DoOnlyQuest(PlayerbotAI* botAI, Player* bot, uint32 ques
     GoalApply::StartOnlyQuest(goals, std::move(goal), start);
     NoteStalled(bot, goals);
     ++state.stateVersion;  // a job out from before the order plans for other goals
-    state.AskPlan(ASK_OTHER);
+    state.AskPlan(ASK_OTHER, Asker::Bridge);
     Publish(bot, goals);
     return BridgeAnswer::Done;
 }

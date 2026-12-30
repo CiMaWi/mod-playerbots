@@ -219,6 +219,13 @@ std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalApply::BotGo
     QuestGroupBoard::Share const share = QuestGroupBoard::Instance().Write(
         group->GetGUID().GetCounter(), bot->GetGUID().GetRawValue(), std::move(roster), view.known, view.away,
         atBreak && reviews, inputs.snapshot, inputs.situation, purpose ? purpose->asker : 0, false, company && reviews);
+    if (share.change != QuestGroupBoard::Share::Change::None)  // logic cost LI19
+    {
+        std::string const word = share.change == QuestGroupBoard::Share::Change::First  ? "first"
+                                 : share.change == QuestGroupBoard::Share::Change::Same ? "same"
+                                                                                        : "changed";
+        CountRow(("planner share: " + word + (share.fetch ? " fetch" : " own")).c_str());
+    }
     inputs.situation.route = share.route.get();
     return share.route;
 }

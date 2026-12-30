@@ -71,6 +71,7 @@
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
+#include "PlannerBotState.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -1463,7 +1464,7 @@ bool NewRpgTravelAction::Arrive(HeldTrip& data, bool stuck)
             return true;
         }
         // The planner hears the new bind at once (questing-3 QT11): a plan taken before it is stale
-        Planner::SituationChanged(botAI);
+        Planner::SituationChanged(botAI, Planner::Asker::Arrive);
     }
     BotMotion::NoteDiveReached(*botAI);
     // The trip's arrive arm (the log line, the arrived Travel event); only travel's own status ends with it (WT64b)

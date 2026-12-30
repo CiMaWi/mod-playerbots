@@ -150,7 +150,7 @@ void MarkGroupMoment(Group* group)
             if (PlayerbotAI* ai = GET_PLAYERBOT_AI(member))
             {
                 ++ai->planner.stateVersion;  // a job out from before the join would spend the moment
-                ai->planner.AskPlan(Planner::ASK_SITUATION);
+                ai->planner.AskPlan(Planner::ASK_SITUATION, Planner::Asker::GroupMoment);
                 if (ai->planner.goals)
                     ai->planner.goals->group = true;
             }
@@ -626,7 +626,7 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
 
 void QuestGroupBoard::Apply(FormAnswer const& answer)
 {
-    auto const count = [this](uint32 State::*counter)
+    auto const count = [this](uint32 State::* counter)
     {
         std::lock_guard<std::mutex> lock(_state->formMutex);
         ++((*_state).*counter);

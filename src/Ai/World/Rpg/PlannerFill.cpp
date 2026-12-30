@@ -106,10 +106,6 @@ namespace Planner
 namespace
 {
 constexpr uint32 PERCENT = 100;
-constexpr uint32 STATE_ZONE_SHIFT = 8;
-constexpr uint32 STATE_GROUP_BIT = 1u << 25;
-constexpr uint32 STATE_SICK_BIT = 1u << 23;       // resurrection sickness; above the zone id (bits 8-22)
-constexpr uint32 STATE_PURPOSE_BIT = 1u << 26;    // the bot serves a live group purpose (WS1a)
 constexpr uint32 STATE_PURPOSE_STATE_SHIFT = 27;  // its state, bits 27-28
 constexpr uint32 STATE_PURPOSE_STATE_MASK = 3;
 constexpr uint32 STATE_PURPOSE_ASKED_BIT = 1u << 29;  // the bot asked for it

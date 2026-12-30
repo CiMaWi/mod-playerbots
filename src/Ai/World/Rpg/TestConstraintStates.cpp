@@ -176,7 +176,7 @@ void TravelOrders::ApplyConstraints(PlayerbotAI* botAI, Player* bot, TravelOrder
     // A test's constraints are part of the situation a plan answers: a job out from before the change and an unused
     // plan in hand are not used (a state version as PlannerHook counts them), and the next job goes out at once
     ++botAI->planner.stateVersion;
-    botAI->planner.AskPlan(Planner::ASK_OTHER);
+    botAI->planner.AskPlan(Planner::ASK_OTHER, Planner::Asker::Test);
     if (TestConstraints::FreesErrands(before, after))
         WorldTravel::ForgetSpokenLevels(
             botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet());
