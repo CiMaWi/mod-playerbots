@@ -2936,6 +2936,8 @@ void GroupPurposeMgr::PassDungeon(uint32 from, uint32 to)
     DungeonRunMgr::Instance().NotePurposeEnded(from);
     if (purpose.step == RUN_STEP)
         DungeonRunMgr::Instance().NoteRunStarted(to, purpose.group);
+    if (_parties[to].heldEnd)  // passed on during the way out: a server stop saves the run as leaving
+        DungeonRunMgr::Instance().NoteRunEnded(to);
     DeleteRow(from);
     Save(purpose);
     LOG_INFO("playerbots", "Group purpose: the dungeon party of group {} passes from {} to {}", purpose.group,

@@ -783,6 +783,21 @@ void TableCases()
         Check(!book.DungeonRunRules::Book::Gone(1) && book.Start(2, MapOf(2), InstanceOf(2)) &&
                   book.PlaceOf(2).instance == InstanceOf(2) && !book.PlaceOf(1).map,
               "record: passed on, the run is the new asker's");
+        // passed on during the way out, the run is marked ended again and a stop saves it so
+        Book out;
+        out.Start(1, MapOf(1), InstanceOf(1));
+        out.End(1, PurposeEnd::Failed);
+        PartyRecord::Pass(out.parties, 1, 2);
+        out.DungeonRunRules::Book::Gone(1);
+        out.Start(2, MapOf(1), InstanceOf(1));
+        Check(out.EndOf(2) == PurposeEnd::Failed && out.DungeonRunRules::Book::End(2) &&
+                  StateOf(out, 2) == State::Leaving,
+              "record: passed on during the way out, the new asker's run leaves");
+        out.Prepare(100, 0);
+        PassResult const leaves = Pass(out, 100);
+        Check(
+            leaves.write.size() == 1 && leaves.write[0].kind == SaveKind::Leaving && leaves.write[0].reason == "failed",
+            "record: a stop then saves it as leaving, with its end");
         // a run that no stop saves has no place, and no purpose has one either
         book.Prepare(100, 60);
         Check(!book.Start(3, MapOf(3), InstanceOf(3)) && !book.PlaceOf(3).map && !book.PersonIn(3) &&
