@@ -487,6 +487,42 @@ void DiscardStep(VesselStep& step, CrossFor owner, Adapter& adapter)
         TravelLifecycle::DiscardMotion(step.motion, adapter);
 }
 
+// An owner's business ends (a trip replaced or ended, a new route): a step that has begun is finished all the same
+inline void LeaveStep(VesselStep& step, CrossFor owner)
+{
+    if (step.Of(owner))
+        step.left = true;
+}
+
+// A step is under way: the bot does nothing else until its end, CROSS_MAX_MS at most. freed: death, a fight or another
+// map ends that at once
+inline bool StepRuns(VesselStep const& step, std::uint32_t nowMs, bool freed)
+{
+    return step.motion && step.motion->Result == TravelLifecycle::Outcome::Pending && !freed &&
+           nowMs - step.begunMs < CROSS_MAX_MS;
+}
+
+// The end of a step without an owner: over, and the verdict its owner would have written (none for a freed bot).
+// departed: the vessel no longer stands as it did when the step began
+struct LeftStepEnd
+{
+    bool over{false};
+    std::optional<TransportEvent> event;
+};
+
+inline LeftStepEnd EndLeftStep(VesselStep const& step, std::uint32_t nowMs, bool freed, bool departed)
+{
+    using TravelLifecycle::Outcome;
+    if (!step.motion || !step.left || StepRuns(step, nowMs, freed))
+        return {};
+    Outcome const result = step.motion->Result;
+    if (result == Outcome::Boarded || result == Outcome::Exited)
+        return {true, TransportEvent::Crossed};
+    if (freed)
+        return {true, std::nullopt};
+    return {true, departed ? TransportEvent::CrossCut : TransportEvent::CrossFailed};
+}
+
 // A step of the trip or its get-off is under way, or ended without success and its verdict is pending
 inline bool CrossOpen(Trip const& trip) { return trip.crossing.begunMs || trip.crossing.ended; }
 
@@ -1447,12 +1483,13 @@ struct OnFootFacts
 {
     bool errandVisit{false};    // an errand arrived at its tame or stable stop
     bool vesselOff{false};      // the trip-less get-off is under way (VesselLeave)
+    bool followEdge{false};     // a follower near a vessel's edge (FollowNearsEdge)
     Trip const* trip{nullptr};  // the held trip, null: none
 };
 
 inline bool KeepsOnFoot(OnFootFacts const& facts)
 {
-    if (facts.errandVisit || facts.vesselOff)
+    if (facts.errandVisit || facts.vesselOff || facts.followEdge)
         return true;
     if (!facts.trip)
         return false;
@@ -1465,6 +1502,9 @@ inline bool KeepsOnFoot(OnFootFacts const& facts)
 // Upkeep that holds the bot's checks starts on a transport leg only with the docking it needs at least this far ahead:
 // a drink holds them up to 27 s (UseItemAction's drink, the food cheat's 20 s), plus a margin
 constexpr std::int64_t UPKEEP_LEAD_MS = 30000;
+
+// The docking is too near for such upkeep, or cannot be foreseen (no window, the vessel not seen)
+constexpr bool DockingNear(std::int64_t docksInMs) { return docksInMs == NO_DEADLINE || docksInMs <= UPKEEP_LEAD_MS; }
 
 // What a transport leg lets start beside it (PA91: a mage conjured and drank after its crossing at a lift began,
 // the drink held its checks 17 s, it boarded late and rode on to stuck_aboard): upkeep that holds the bot's checks
@@ -1486,7 +1526,28 @@ inline bool HoldsUpkeep(Trip const* trip, std::int64_t docksInMs)
         return true;
     if (trip->boarding != Boarding::Wait && trip->boarding != Boarding::Ride)
         return true;
-    return docksInMs == NO_DEADLINE || docksInMs <= UPKEEP_LEAD_MS;
+    return DockingNear(docksInMs);
+}
+
+// A follower near a vessel's edge (CN.110): it puts off meals and stays on foot, as the trip's bot does. Its step is
+// under way or judged; a docking of the ride it owes is near; the vessel it follows onto or off stands at a stop; its
+// leader's transport leg holds the leader's own upkeep (leaderHolds; none: a leader without such a leg); it waits by a
+// person at a dock, or rides, with a docking near (dockingNear)
+inline bool FollowNearsEdge(FollowCrossing const& follow, FollowView const& view, std::optional<bool> leaderHolds,
+                            bool dockingNear)
+{
+    if (follow.crossing.begunMs || follow.crossing.ended)
+        return true;
+    if (follow.owed.vessel)
+    {
+        TravelCrossing::Stop const* const needs = view.aboard ? view.owedLeave : view.owedStop;
+        if (!needs && view.aboard)
+            return dockingNear;
+        return !needs || !view.vessel || DockingNear(DocksInMs(*needs, view.progressMs));
+    }
+    if (view.stop && !view.posed)
+        return !view.stop->Rows(view.direction).empty();
+    return leaderHolds.value_or(dockingNear);
 }
 
 // The trip-less get-off's end: ashore, `Transport left` with the seconds since its off_first

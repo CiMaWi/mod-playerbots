@@ -70,14 +70,14 @@ struct RpgStatusCore
 {
     static StatusEnd::TripHold<HeldTrip>& Hold(BotTravel& travel) { return travel.hold; }
 
-    // The replacing step of a change: the held trip ends with the status's outcome (its passenger motion discarded),
+    // The replacing step of a change: the held trip ends with the status's outcome (a step at a vessel is finished),
     // the status data is replaced and its start time set; a travel status begins its trip with that start and a world
     // log id (WT64f: status and trip start in this one call), idle clears the quest giver and the ignored ones
     static void Replace(PlayerbotAI* botAI, NewRpgInfo& info, NewRpgInfo::RpgData next, StatusEnd::TripEnd end)
     {
         StatusEnd::TripHold<HeldTrip>& hold = Hold(botAI->GetTravel());
         if (hold.Held() && botAI->GetBot())
-            botAI->GetTravel().DiscardStep(TravelLegs::CrossFor::Trip);
+            botAI->GetTravel().LeaveStep(TravelLegs::CrossFor::Trip);
         hold.End(end.outcome, end.word);
         info.ReplaceStatus(std::move(next));
         info.startT = getMSTime();
@@ -343,8 +343,10 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
     {
         TravelTransportGeometry::SplineControl control{*botAI->GetBot()};
         TravelLegs::VesselStep& step = botAI->GetTravel().StepInHand();
-        if (step.Of(TravelLegs::CrossFor::Trip))
-            TravelLifecycle::ResetMotion(step.motion, farTeleport, control);
+        if (!farTeleport)
+            TravelLegs::LeaveStep(step, TravelLegs::CrossFor::Trip);
+        else if (step.Of(TravelLegs::CrossFor::Trip))
+            TravelLifecycle::ResetMotion(step.motion, true, control);
         trip->progress.Suspend();
         trip->walkTo = WorldPosition();
     }
@@ -470,7 +472,7 @@ void RpgStatus::TripEnded(PlayerbotAI* botAI, StatusEnd::Outcome outcome, Status
         AbortTrip(botAI, *trip, outcome, note);
         word = GoTo::CauseOf(note.source ? note.source : StatusEnd::TripAbortSource(outcome)).data();
     }
-    travel.DiscardStep(TravelLegs::CrossFor::Trip);
+    travel.LeaveStep(TravelLegs::CrossFor::Trip);
     LandsItsBot(botAI, *trip);
     RpgStatusCore::Hold(travel).Finish(outcome, word, bot->GetExactDist(trip->dest));
     TravelOrders::FlushWalk(botAI);

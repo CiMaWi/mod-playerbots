@@ -872,6 +872,16 @@ bool PlayerbotAI::Gates(uint32 elapsed, bool minimal, UpdateFrame& frame)
     else
         engineMemory.stall = false;
 
+    // A step onto or off a vessel that has begun is finished before the bot turns to anything else (CN.110), 5 s at
+    // most; death and a fight end that at once
+    if (botTravel->StepHoldsTurn())
+    {
+        if (traceTravel)
+            LogTravelGate(*bot, *traceTravel, maintenanceMs, "vessel_step");
+        NoteReturn(this, "vessel_step");
+        return true;
+    }
+
     // A bot that eats or drinks stands up once what its meal restores is full (the user, 2026-11-28): the meal's wait
     // is its longest time. Standing up ends the meal's aura, so a buff meal is left to its wait
     if (holdDelay && !inCombat && bot->IsSitState())

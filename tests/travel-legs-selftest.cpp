@@ -4584,6 +4584,45 @@ void CheckTravelUpkeep()
     Check(!HoldsUpkeep(nullptr, NO_DEADLINE), "upkeep: no trip eats and drinks");
 }
 
+// CN.110: a follower puts off meals and stays on foot near a vessel's edge, as the trip's bot does
+void CheckFollowNearsEdge()
+{
+    using TravelLegs::FollowNearsEdge;
+    TravelLegs::FollowCrossing follow;
+    TravelLegs::FollowView view;
+    Check(!FollowNearsEdge(follow, view, std::nullopt, false), "follower's edge: none in sight, it eats and mounts");
+    Check(FollowNearsEdge(follow, view, std::nullopt, true), "follower's edge: a docking near holds it");
+    Check(FollowNearsEdge(follow, view, true, false) && !FollowNearsEdge(follow, view, false, true),
+          "follower's edge: its leader's transport leg says it, waiting and riding");
+    TC::Stop ship = LiftStop(0, {1, 0.0f, 0.0f, 0.0f});
+    ship.hasWindow = true;
+    ship.periodMs = 300000;
+    ship.arriveMs = 200000;
+    ship.departMs = 260000;
+    ship.boardCount = ship.leaveCount = 1;
+    view.stop = &ship;
+    Check(FollowNearsEdge(follow, view, false, false), "follower's edge: the vessel stands, its leader is over: now");
+    view.posed = true;
+    Check(!FollowNearsEdge(follow, view, false, false), "follower's edge: it waits by a leader whose ship is far off");
+    view.stop = nullptr;
+    follow.owed.vessel = 7;
+    view.vessel = 7;
+    view.owedStop = &ship;
+    view.progressMs = 100000;
+    Check(!FollowNearsEdge(follow, view, std::nullopt, true), "follower's edge: the ride owed docks in 100 s");
+    view.progressMs = 175000;
+    Check(FollowNearsEdge(follow, view, false, false), "follower's edge: the ride owed docks in 25 s");
+    view.aboard = true;
+    Check(!FollowNearsEdge(follow, view, std::nullopt, false) && FollowNearsEdge(follow, view, std::nullopt, true),
+          "follower's edge: aboard an owed ride with no exit named, any stop near");
+    follow.owed = {};
+    follow.crossing.begunMs = 5;
+    Check(FollowNearsEdge(follow, view, false, false), "follower's edge: its step is under way");
+    TravelLegs::OnFootFacts foot;
+    foot.followEdge = true;
+    Check(TravelLegs::KeepsOnFoot(foot), "on foot: a follower near a vessel's edge");
+}
+
 void CheckDeckContact()
 {
     using TravelLifecycle::Contact;
@@ -6293,6 +6332,7 @@ int main()
     CheckStranded();
     CheckTravelOnFoot();
     CheckTravelUpkeep();
+    CheckFollowNearsEdge();
     CheckNextDeadline();
     CheckWalkStartWord();
     CheckShortcuts();

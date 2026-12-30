@@ -633,6 +633,9 @@ bool TravelKeepsOnFoot(PlayerbotAI* botAI)
     facts.vesselOff = botAI->GetTravel().VesselOff().trip.offFirst.sinceMs != 0;
     auto const* const data = botAI->GetTravel().Trip();
     facts.trip = data ? &data->trip : nullptr;
+    if (TravelLegs::KeepsOnFoot(facts))
+        return true;
+    facts.followEdge = NewRpgInternal::FollowNearsEdge(botAI, botAI->GetBot());
     return TravelLegs::KeepsOnFoot(facts);
 }
 
@@ -1264,7 +1267,7 @@ bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason
     // A refused order on a transport's approach or a taxi's walk: its walk too (WT.59)
     if (auto const walk = TravelLegs::RefusedOrderWalk(data.trip, reason, BotPoint(bot)))
         botAI->GetTravel().NoteFailure(TravelLegs::FailWord(reason), *walk, data.tripId);
-    botAI->GetTravel().DiscardStep(TravelLegs::CrossFor::Trip);
+    botAI->GetTravel().LeaveStep(TravelLegs::CrossFor::Trip);
     TravelLegs::Trip& trip = data.trip;
     LOG_DEBUG("playerbots", "[Route] {} leg {}/{} failed: {}", bot->GetName(), trip.legIdx + 1, trip.legs.size(),
               TravelLegs::FailWord(reason));
@@ -1379,7 +1382,7 @@ bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason
 
 void NewRpgTravelAction::AskRouteAgain(HeldTrip& data)
 {
-    botAI->GetTravel().DiscardStep(TravelLegs::CrossFor::Trip);
+    botAI->GetTravel().LeaveStep(TravelLegs::CrossFor::Trip);
     TravelLegs::Trip& trip = data.trip;
     trip.walk = {};
     trip.legs.clear();

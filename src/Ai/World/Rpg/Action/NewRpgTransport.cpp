@@ -369,7 +369,7 @@ void IssueTransportMove(Player& bot, TravelLegs::CrossFor owner, PassengerMotion
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(&bot);
     NoteDeckGlide(botAI, bot, end);
     motion.Spline = bot.movespline->GetId();
-    botAI->GetTravel().StepInHand() = {motion, owner};
+    botAI->GetTravel().StepInHand() = {motion, owner, getMSTime()};
 }
 
 // The crossing by a row of the stop the vessel stands at: onto it from the row's dock point, or off it from its deck
@@ -592,7 +592,7 @@ void CrossByRow(Player* bot, HeldTrip& data, Transport& transport, TravelLegs::O
     TravelLegs::Trip& trip = data.trip;
     TravelLegs::RowRef const ref = TravelLegs::RowNow(trip, seen);
     TravelCrossing::Row const* const row = ref.Get();
-    BotTravel const& travel = GET_PLAYERBOT_AI(bot)->GetTravel();
+    BotTravel& travel = GET_PLAYERBOT_AI(bot)->GetTravel();
     TravelLegs::CrossFor const owner = travel.OwnerOf(data);
     if (!row || TravelLegs::CrossUnderWay(trip) || travel.StepInHand().Of(owner) || !PrepareTransportMove(*bot))
         return;
@@ -602,6 +602,7 @@ void CrossByRow(Player* bot, HeldTrip& data, Transport& transport, TravelLegs::O
     if (!travel.StepInHand().Of(owner))
         return;
     TravelLegs::CrossIssued(trip, seen);
+    travel.StepInHand().amount = trip.crossing.amount;
     bool const boarding = ref.direction == Direction::Board;
     Point const& from = plan.from;
     Point const& first = plan.first;
@@ -1087,7 +1088,7 @@ bool VesselLeaveStep(PlayerbotAI* botAI, Player* bot)
     {
         if (sinceMs || travel.StepInHand().Of(TravelLegs::CrossFor::GetOff))
         {
-            travel.DiscardStep(TravelLegs::CrossFor::GetOff);
+            travel.LeaveStep(TravelLegs::CrossFor::GetOff);
             off = HeldTrip{};
         }
         return false;
@@ -1218,20 +1219,15 @@ bool PassengerOwnsTravel(BotTravel const& travel, Player const& bot, HeldTrip co
 {
     TravelLegs::Aboard const ride{bot.GetTransport() || bot.HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT),
                                   bot.IsInFlight(), bot.GetVehicle() != nullptr};
-    bool const crosses = travel.StepInHand().Of(TravelLegs::CrossFor::Trip) != nullptr;
+    TravelLegs::VesselStep const& step = travel.StepInHand();
+    bool const crosses = step.motion && (step.left || step.owner == TravelLegs::CrossFor::Trip);
     return TravelLegs::OwnerOf(data.trip, crosses, ride) == TravelLegs::TravelOwner::Passenger;
 }
 
-}  // namespace NewRpgInternal
-
-bool TravelHoldsUpkeep(PlayerbotAI* botAI)
+// The engine's facts for TravelLegs::HoldsUpkeep: the docking the leg needs (the stop the scan's pace reads, PacedStop;
+// two index lookups)
+bool LegHoldsUpkeep(TravelLegs::Trip const& trip)
 {
-    // The engine's facts for TravelLegs::HoldsUpkeep: the held trip and the docking its leg needs (the stop the scan's
-    // pace reads, PacedStop; two index lookups). O(1)
-    auto const* const data = botAI->GetTravel().Trip();
-    if (!data)
-        return false;
-    TravelLegs::Trip const& trip = data->trip;
     std::int64_t docksInMs = TravelLegs::NO_DEADLINE;
     if (AtTransportLeg(trip))
     {
@@ -1243,4 +1239,20 @@ bool TravelHoldsUpkeep(PlayerbotAI* botAI)
             docksInMs = TravelLegs::DocksInMs(trip, *needs, getMSTime());
     }
     return TravelLegs::HoldsUpkeep(&trip, docksInMs);
+}
+}  // namespace NewRpgInternal
+
+bool TravelHoldsUpkeep(PlayerbotAI* botAI)
+{
+    BotTravel const& travel = botAI->GetTravel();
+    HeldTrip const* const data = travel.Trip();
+    if (travel.StepHoldsTurn() || (data && LegHoldsUpkeep(data->trip)))
+        return true;
+    // The get-off without a trip: a stop it can leave at is near
+    TravelLegs::Trip const& off = travel.VesselOff().trip;
+    if (off.offFirst.sinceMs)
+        for (TravelCrossing::Stop const& stop : TravelGraph::Instance().Crossings().StopsOf(off.offFirst.entry))
+            if (stop.leaveCount && TravelLegs::DockingNear(TravelLegs::DocksInMs(off, stop, getMSTime())))
+                return true;
+    return FollowNearsEdge(botAI, botAI->GetBot());
 }

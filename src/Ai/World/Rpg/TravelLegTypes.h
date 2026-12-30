@@ -213,15 +213,18 @@ struct Crossing
 
 // The step onto or off a vessel under way, as the passenger check judges it: one for the bot, and whose it is. The
 // get-off of a trip counts as the trip's here; GetOff is the one without a trip. An owner sees and discards its own
-// only
+// only. One whose business ends leaves its step (LeaveStep): the step is finished without an owner (EndLeftStep)
 struct VesselStep
 {
     std::optional<TravelLifecycle::PassengerMotion> motion;
     CrossFor owner{CrossFor::Trip};
+    std::uint32_t begunMs{0};
+    std::uint32_t amount{0};  // its `cross` row's amount, for the verdict's row of a step that was left
+    bool left{false};
 
     TravelLifecycle::PassengerMotion const* Of(CrossFor asker) const
     {
-        return motion && owner == asker ? &*motion : nullptr;
+        return motion && !left && owner == asker ? &*motion : nullptr;
     }
 };
 

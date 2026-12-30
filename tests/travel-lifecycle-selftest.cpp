@@ -563,6 +563,45 @@ void CheckStepOwner()
     Check(!step.motion && adapter.Spline.Finalized, "its own owner stops it and gives it up");
 }
 
+// CN.110: a step that has begun is finished, CROSS_MAX_MS at most, when its owner's business ends; death, a fight or
+// another map ends it at once
+void CheckLeftStep()
+{
+    using TravelLegs::CrossFor;
+    using TravelLegs::EndLeftStep;
+    using TravelLegs::StepRuns;
+    using TravelLegs::TransportEvent;
+    std::uint32_t const begun = 0xFFFFFF00;  // the clock wraps during the step
+    std::uint32_t const longest = begun + TravelLegs::CROSS_MAX_MS;
+    TravelLegs::VesselStep step;
+    Check(!StepRuns(step, begun, false) && !EndLeftStep(step, begun, false, false).over, "no step holds nobody");
+    step = {Motion(MotionKind::Exit, DECK), CrossFor::Trip, begun, 110};
+    TravelLegs::LeaveStep(step, CrossFor::Follower);
+    Check(step.Of(CrossFor::Trip), "another owner cannot leave it");
+    Check(StepRuns(step, longest - 1, false) && !StepRuns(step, longest, false) && !StepRuns(step, begun + 100, true),
+          "a step holds the turn for its longest time; a freed bot is not held");
+    TravelLegs::LeaveStep(step, CrossFor::Trip);
+    Adapter adapter;
+    adapter.Spline = {MAP, SPLINE, false, false, true, DECK};
+    TravelLegs::DiscardStep(step, CrossFor::Trip, adapter);
+    Check(!step.Of(CrossFor::Trip) && step.motion && !adapter.Spline.Finalized && StepRuns(step, begun + 100, false),
+          "a trip that ends in mid-step has no step any more, and the step goes on");
+    Check(!EndLeftStep(step, longest - 1, false, false).over, "a left step under way is not over");
+    TravelLegs::LeftStepEnd const late = EndLeftStep(step, longest, false, false);
+    Check(late.over && late.event == TransportEvent::CrossFailed, "a left step ends at the longest time");
+    TravelLegs::LeftStepEnd const freed = EndLeftStep(step, begun + 100, true, false);
+    Check(freed.over && !freed.event, "a fight ends a left step at once, without a verdict");
+    step.motion->Result = Outcome::Exited;
+    TravelLegs::LeftStepEnd const across = EndLeftStep(step, begun + 100, true, true);
+    Check(across.over && across.event == TransportEvent::Crossed, "a left step that came across says so");
+    step.motion->Result = Outcome::Cancelled;
+    Check(EndLeftStep(step, begun + 100, false, true).event == TransportEvent::CrossCut &&
+              EndLeftStep(step, begun + 100, false, false).event == TransportEvent::CrossFailed,
+          "a left step without success: the vessel left, or the row failed");
+    step.left = false;
+    Check(!EndLeftStep(step, begun + 100, false, false).over, "a step with an owner is judged by it");
+}
+
 // WT64f (PLAN 3.20 (3), INTERFACE 1): the trip is held in the bot's travel block, not in its status. The status core
 // begins it with its holder (RpgStatusCore::Replace), ends it before the holder with the same outcome (Change) and
 // applies the reset rule (RpgStatus::Reset); the "trip held" trigger asks who acts first (StatusEnd::WhoActsFirst)
@@ -2350,6 +2389,7 @@ int main()
     CheckIneligibleMaintenance();
     CheckUnconsumedBoardTransfer();
     CheckStepOwner();
+    CheckLeftStep();
     CheckHeldTrip();
     CheckFollowAndNoTrip();
     CheckBoardingByIntent();

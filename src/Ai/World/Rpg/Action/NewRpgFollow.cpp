@@ -375,7 +375,10 @@ TravelLegs::FollowAct FollowAboardStep(PlayerbotAI* botAI, Player* bot, Position
             {
                 IssueCrossing(*bot, CrossFor::Follower, *vessel, *decision.row, view.direction);
                 if (travel.StepInHand().Of(CrossFor::Follower))
+                {
                     TravelLegs::CrossBegun(follow.crossing, *stop, view.nowMs, notes);
+                    travel.StepInHand().amount = follow.crossing.amount;
+                }
             }
             break;
         default:
@@ -416,6 +419,52 @@ std::optional<uint32> FollowAboardPaceMs(PlayerbotAI* botAI, Player* bot, Travel
     TravelLegs::FollowView view;
     FollowVessel(bot, master, follow, view);
     return TravelLegs::FollowPaceMs(follow, view, masterMs);
+}
+
+// A docking of the vessel's stops is near, by its place in its period: the one stop, or any with rows
+static bool NearsStop(Transport* vessel, TravelCrossing::Stop const* only)
+{
+    uint32 periodMs = 0;
+    uint32 progressMs = 0;
+    ReadProgress(vessel, periodMs, progressMs);
+    if (only)
+        return TravelLegs::DockingNear(TravelLegs::DocksInMs(*only, progressMs));
+    for (TravelCrossing::Stop const& stop : TravelGraph::Instance().Crossings().StopsOf(vessel->GetEntry()))
+        if (stop.leaveCount && TravelLegs::DockingNear(TravelLegs::DocksInMs(stop, progressMs)))
+            return true;
+    return false;
+}
+
+// Asked by the meal and the mount rule, with the reads of the follower's pace. Beside a person at a ship's dock the
+// ship is looked for on the map: one that is not on it docks not yet. A bot told to stay has no edge ahead: the step
+// runs with the follow strategy alone, and a crossing or an owed ride it left open would hold the bot for good
+bool FollowNearsEdge(PlayerbotAI* botAI, Player* bot)
+{
+    if (!botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT))
+        return false;
+    Player* const master = FollowedMaster(botAI, bot);
+    if (!master || master == bot || OnOwnTransportLeg(botAI))
+        return false;
+    TravelLegs::FollowCrossing const& follow = botAI->GetTravel().FollowState();
+    TravelLegs::FollowView view;
+    FollowVessel(bot, master, follow, view);
+    PlayerbotAI* const masterAI = LegReadableAI(master);
+    HeldTrip const* const trip = masterAI ? masterAI->GetTravel().Trip() : nullptr;
+    std::optional<bool> leaderHolds;
+    bool docks = false;
+    if (trip && AtTransportLeg(trip->trip))
+        leaderHolds = LegHoldsUpkeep(trip->trip);
+    else if (Transport* const ridden = bot->GetTransport())
+        docks = TransportGeometry::Available(*bot, *ridden) && NearsStop(ridden, nullptr);
+    else if (view.stop && view.posed)
+    {
+        docks = !view.stop->hasWindow || !view.stop->periodMs;
+        if (!docks)
+            for (Transport* const ship : bot->GetMap()->GetAllTransports())
+                docks = docks || (ship && ship->IsInWorld() && ship->GetEntry() == view.stop->entry &&
+                                  NearsStop(ship, view.stop));
+    }
+    return TravelLegs::FollowNearsEdge(follow, view, leaderHolds, docks);
 }
 
 // The follow action's walk to the current boarding row's dock point ended short of it or was refused for lack of a

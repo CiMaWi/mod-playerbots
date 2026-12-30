@@ -432,8 +432,9 @@ private:
 // A trip at a transport leg past its approach (waiting at the dock, boarding, aboard, walking off) keeps the bot on
 // foot: the boarding and exit moves dismount it, and the mount check would mount it again before the next one (WT54)
 bool TravelKeepsOnFoot(PlayerbotAI* botAI);
-// The held trip's transport leg holds the bot's eating and drinking (TravelLegs::HoldsUpkeep, PA91): from its dock on
-// to its end, unless it waits or rides with its docking far ahead
+// A vessel's edge holds the bot's eating and drinking: the held trip's transport leg from its dock on to its end,
+// unless it waits or rides with its docking far ahead (TravelLegs::HoldsUpkeep, PA91), a get-off without a trip and a
+// follower with a docking near (CN.110)
 bool TravelHoldsUpkeep(PlayerbotAI* botAI);
 
 class NewRpgTravelFlightAction : public NewRpgBaseAction

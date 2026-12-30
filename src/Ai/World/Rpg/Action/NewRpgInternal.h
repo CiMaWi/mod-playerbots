@@ -124,6 +124,10 @@ bool PassengerOwnsTravel(BotTravel const& travel, Player const& bot, HeldTrip co
 // these but TransportLegPaceMs, TravelScanPaceMs, TracePassengerEnd and WakeFollowers (NewRpgTransport.cpp)
 TravelLegs::FollowAct FollowAboardStep(PlayerbotAI* botAI, Player* bot, Position& walkTo);
 bool FollowAboardDue(PlayerbotAI* botAI, Player* bot, TravelLegs::FollowCrossing const& follow);
+// A follower near a vessel's edge puts off meals and stays on foot (TravelLegs::FollowNearsEdge)
+bool FollowNearsEdge(PlayerbotAI* botAI, Player* bot);
+// The trip's transport leg or get-off holds its bot's upkeep now (TravelLegs::HoldsUpkeep). O(1)
+bool LegHoldsUpkeep(TravelLegs::Trip const& trip);
 std::optional<uint32> FollowAboardPaceMs(PlayerbotAI* botAI, Player* bot, TravelLegs::FollowCrossing const& follow);
 uint32 TransportLegPaceMs(Player const& bot, TravelLegs::Trip const& trip, uint32 staggerMs);
 std::optional<uint32> TravelScanPaceMs(PlayerbotAI* botAI, Player* bot);

@@ -59,6 +59,10 @@ public:
     TravelLegs::VesselStep& StepInHand() { return vesselStep; }
     TravelLegs::VesselStep const& StepInHand() const { return vesselStep; }
     void DiscardStep(TravelLegs::CrossFor owner);
+    // An owner's business ends: a step that has begun is finished without it (TravelLegs::LeaveStep; PreGate)
+    void LeaveStep(TravelLegs::CrossFor owner);
+    // A step onto or off a vessel is under way: the bot's turn waits for its end (TravelLegs::StepRuns)
+    bool StepHoldsTurn() const;
     // Whose steps a get-off's are: the held trip's, or those of the get-off without a trip (VesselOff)
     TravelLegs::CrossFor OwnerOf(HeldTrip const& data) const
     {
@@ -155,6 +159,8 @@ public:
     ObjectGuid& BoundToldTarget() { return boundToldTarget; }
 
 private:
+    bool FreedFromStep() const;
+    void FinishLeftStep(bool departed);
     BlockedWay::Sight SightOf(BlockedWay::Spot const& spot);
     friend class LootObjectStack;  // the one writer of activeLootInteraction and completedLootInteractions
     friend struct RpgStatusCore;   // the one that begins and ends the held trip
