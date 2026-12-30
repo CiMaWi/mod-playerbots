@@ -237,6 +237,8 @@ protected:
     // The order's danger (NewRpgQuestDanger.cpp): true when the check ends here, the target or spot passed or the order
     // ended `danger`
     bool EndsInDanger(NewRpgInfo::DoQuest& data);
+    // The attack on `foe`, whose way there is the order's walk: a give-up of it is heard (EndsInDanger)
+    bool AttackFoe(NewRpgInfo::DoQuest& data, ObjectGuid foe);
     bool LookOrder(NewRpgInfo::DoQuest& data);
     // Groups-guilds WS17f (WS.49): at its group's held stop a member walks to the group's spot (`to_spot`) or stands
     // there while another is busy, as its last look answered (QuestOrderRun::spotWord)

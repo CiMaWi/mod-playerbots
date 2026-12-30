@@ -345,12 +345,33 @@ void Cases()
     {
         Walker walker(Kind::Walk);
         std::uint64_t const creatures[] = {11, 12};
-        Check(!WR::Block(walker.record, 9, creatures, 2) && walker.record.result == Result::UnderWay,
-              "the layer's news of another launch is not this walk's");
+        walker.record.given = 5;
+        Check(!WR::IsOf({9, 0}, WR::OrderOf(walker.record)), "a block of another launch is not this walk's");
+        Check(!WR::IsOf({}, {}) && !WR::IsOf({9, 0}, {}), "a walk without an order has no block");
+        Check(WR::IsOf({5, 0}, WR::OrderOf(walker.record)),
+              "a block of its launch is, also when no look saw the order");
         walker.For(30000);
-        Check(WR::Block(walker.record, 1, creatures, 2) && walker.Look(500) == Result::Blocked &&
-                  walker.record.blockers == 2 && walker.record.by[1] == 12,
-              "the layer's news of its launch wins over the clock");
+        WR::Block(walker.record, creatures, 2);
+        Check(walker.Look(500) == Result::Blocked && walker.record.blockers == 2 && walker.record.by[1] == 12,
+              "the block wins over the clock");
+        walker.seen.goal.place.x = 300.0f;
+        Check(walker.Look(500) == Result::UnderWay && !walker.record.given, "another goal: not its order any more");
+    }
+    {
+        Walker walker(Kind::Walk);
+        walker.seen.goal.guid = 21;
+        walker.Look(500);
+        walker.record.given = 5;
+        Check(WR::IsOf({6, 21}, WR::OrderOf(walker.record)), "an attack on the walk's own goal creature is its order");
+        Check(!WR::IsOf({6, 22}, WR::OrderOf(walker.record)), "an attack on another creature is not");
+    }
+    {
+        Walker walker(Kind::Trip);
+        walker.record.given = 5;
+        walker.seen.goal.place.x = 300.0f;
+        walker.Look(500);
+        Check(WR::IsOf({5, 0}, WR::OrderOf(walker.record)),
+              "a trip's order that runs through its waypoint stays its own");
     }
     {
         Walker walker(Kind::Walk);
@@ -386,7 +407,9 @@ constexpr char const* MUTANTS[] = {"any gain counts",
                                    "a gap counts as walking",
                                    "a waypoint keeps the count",
                                    "a creature that walks is another goal",
-                                   "the news of any launch blocks"};
+                                   "the news of any launch blocks",
+                                   "an attack on the goal creature is somebody else's",
+                                   "a trip loses its order at a waypoint"};
 static_assert(std::size(MUTANTS) + 1 == static_cast<std::size_t>(WR::Mutant::Count), "a name for each wrong rule");
 }  // namespace
 

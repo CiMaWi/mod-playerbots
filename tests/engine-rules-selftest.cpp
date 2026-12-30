@@ -263,6 +263,35 @@ void TestChosenOutOfWay()
     Check(!drops([](Facts& f) { f.engineInCombat = false; }), "way closed: out of the combat engine no");
     Check(!drops([](Facts& f) { f.instanced = true; }), "way closed: open world only");
     Check(!drops([](Facts& f) { f.held = Held::Order; }), "way closed: a held bot no");
+    auto const blocked = [](Facts& f)
+    {
+        f.walkBlocked = true;
+        f.wayClosed = false;
+        f.victimStillMs = 0;
+    };
+    Check(drops(blocked), "walk blocked: let go at once");
+    Check(drops(
+              [&blocked](Facts& f)
+              {
+                  blocked(f);
+                  f.victimFought = true;
+              }),
+          "walk blocked: a creature a mate fights too");
+    Check(!drops(
+              [&blocked](Facts& f)
+              {
+                  blocked(f);
+                  f.pulls = true;
+              }),
+          "walk blocked: a pull no");
+    Check(!drops(
+              [&blocked](Facts& f)
+              {
+                  blocked(f);
+                  f.flag = true;
+                  f.victimFought = true;
+              }),
+          "walk blocked: in combat no");
 }
 
 void Cases()

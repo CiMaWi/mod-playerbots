@@ -88,7 +88,7 @@ enum class FailReason : std::uint8_t
     Teleport,        // a class teleport leg (PA117g): its cast was refused, or the leg ran out of time where it began
     Moved,      // a near teleport landed beyond a direct walk from the walk's last order (pathing PA115e): a replan
     NoArrival,  // a portal leg's time ran out before the bot stood at its arrival (PortalArrived, pathing PA164)
-    // awareness AS18c (AS.33, AS.55): the walk found no way round a creature on it (Steering::TakeBlocked): the
+    // awareness AS18c (AS.33, AS.55): the walk found no way round a creature on it (Steering::WalkBlocked): the
     // stretch is given up, its graph link or the piece from the bot's spot (BlockedFrom)
     WayBlocked,
     PortalRefused,  // dungeons-4 WJ16b: the core refused the bot at an instance's door for good: abort, no link blamed

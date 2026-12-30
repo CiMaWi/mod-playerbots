@@ -31,7 +31,6 @@
 #include "Playerbots.h"
 #include "QuestExecRules.h"
 #include "RpgMemos.h"
-#include "Steering.h"
 #include "TestProbe.h"
 #include "Timer.h"
 
@@ -52,9 +51,9 @@ bool NewRpgBaseAction::TakeGiverGiveUp(ObjectGuid guid)
     if (!approachWalk || approachWalk->byTrip || approachWalk->object != guid)
         return false;
     std::vector<BlockedWay::Spot> shut;
-    Position const end = approachWalk->point;
-    if (!Steering::TakeBlocked(botAI, nullptr, &shut, &end))
+    if (!WalkWatch::TakeBlocked(approachWalk->watch, botAI, &shut))
         return false;
+    WalkWatch::Drop(approachWalk->watch);
     botAI->GetTravel().NoteBlocked(shut);
     return true;
 }

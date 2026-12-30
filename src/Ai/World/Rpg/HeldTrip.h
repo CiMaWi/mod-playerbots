@@ -30,10 +30,7 @@ struct HeldTrip
     TravelLegs::Trip trip;        // the route's legs and the place on them; no legs: a route is due
     TravelLegs::RouteWait route;  // the route request waited for
     TravelProgress::State progress;
-    WalkWatch::Watch walkWatch;  // its walk to the waypoint ahead: the 90 s and the strikes
-    // That record gave the walk up and none has gained since: for the status that asked the trip (GoTo's `stalled`),
-    // whose executor runs only in the ticks the follower leaves it
-    bool walkGaveUp{false};
+    WalkWatch::Watch walkWatch;   // its walk to the waypoint ahead: the 90 s and the strikes
     uint32 failedMs{0};           // the last failed leg: the new route is asked for REPLAN_DELAY_MS later
     float estimateSeconds{0.0f};  // the first route's
     uint32 tripStartMs{0};

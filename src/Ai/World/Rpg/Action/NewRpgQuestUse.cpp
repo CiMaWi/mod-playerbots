@@ -693,7 +693,7 @@ bool NewRpgDoQuestAction::FightBeforeUse(NewRpgInfo::DoQuest& data, Creature* fo
         data.held.attackedAt = std::max<uint32>(getMSTime(), 1);
     data.useFoe = foe->GetGUID();
     bool const mounted = bot->IsMounted();
-    bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
+    bool const attacked = AttackFoe(data, foe->GetGUID());
     data.useFoe.Clear();
     if (mounted && !bot->IsMounted())
         // Not Trace, as at EngageTarget: no further executor step follows from the dismount

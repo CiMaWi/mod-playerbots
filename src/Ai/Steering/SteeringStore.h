@@ -22,6 +22,7 @@
 #include "Steering.h"
 #include "SteeringRules.h"
 #include "ThreatWalkRules.h"
+#include "WalkRules.h"
 #include "WayRoundTypes.h"
 
 // One bot's steering layer, as PlayerbotAI holds it (Steering.h has the functions that work on it)
@@ -132,7 +133,7 @@ struct Store
     std::uint32_t watchMs = 0;
     std::uint32_t watchWakes = 0;
     // The walk source (AS18b, AV4a): when it took the bot, the creatures that shut the route at its last give-up
-    // (TakeBlocked), and the counters: questions, ways round
+    // (WalkBlocked), and the counters: questions, ways round
     SteeringRules::WayHeights keptHeights;  // the kept spline's points with their heights, for the scene
     std::uint32_t walkBeginMs = 0;
     std::array<BlockedWay::Spot, SteeringRules::UNITS_MAX> walkShut{};
@@ -146,16 +147,18 @@ struct Store
     // PI1: the creatures the walk's caller fights or passes by its own choice, until they are gone (NoteWalkBeside)
     SteeringRules::WalkBeside walkBeside{};
     // The walk's holds (AS18c, §19.7): the bot kept at its spot, waiting for a creature that moves or after a danger
-    // until its walk takes it; the danger's stamp the walk takes (TakeBlocked); the creature chosen to attack that the
+    // until its walk takes it; the danger's stamp the walk takes (WalkBlocked); the creature chosen to attack that the
     // fight cannot open on yet (AT62, SteeringRules::KeepChosen) and the one the walk's attack call names while it
     // runs; counters: attacks, waits, dangers
     SteeringRules::WalkHold hold = SteeringRules::WalkHold::None;
     std::uint32_t holdLookMs = 0;
     std::uint32_t blockedMs = 0;
-    // Where the walk that gave up went, and the place its caller walks to: the same, but of a noted walk (NoteWalkEnd)
-    WayRoundRules::Spot blockedEnd;
-    WayRoundRules::Spot blockedPlace;
-    // When a caller last asked for any walk's end, and in which instance (GiveUpRules)
+    // The order the walk source took over; the last one whose walk keeps a record (HearsBlocked); whether the walk that
+    // gave up was that one's
+    WalkRules::Order walkOrder;
+    WalkRules::Order heardOrder;
+    bool blockedHeard = false;
+    // When a run's driver last asked for a walk's end, and in which instance (GiveUpRules)
     std::uint32_t blockedAskedMs = 0;
     std::uint32_t blockedAskedIn = 0;
     GiveUpRules::Memory forgotten;

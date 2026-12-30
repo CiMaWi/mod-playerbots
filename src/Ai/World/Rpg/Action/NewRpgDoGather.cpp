@@ -41,7 +41,6 @@
 #include "SpellAuraDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "Steering.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogStatus.h"
@@ -437,10 +436,10 @@ std::optional<bool> NewRpgDoGatherAction::WalkToStop(NewRpgInfo::DoGather& data,
         else
             ResolveStop(data, false, true, STOP_UNREACHED);
     };
-    // Awareness AS18c (AS.33): the walk found no way round a creature on its way to the stop (Steering::TakeBlocked;
+    // Awareness AS18c (AS.33): the walk found no way round a creature on its way to the stop (WalkBlocked;
     // a trip under it takes it first): the stop is left as one not reached. AS.65: the status goes on to its next stop
     // and ends with the danger outcome only at the third such stop (AwarenessRules::PassesBlocked)
-    bool const blocked = !botAI->GetTravel().Trip() && Steering::TakeBlocked(botAI);
+    bool const blocked = !botAI->GetTravel().Trip() && WalkBlocked(ObjectGuid::Empty);
     if (blocked)
     {
         if (blockedStatusAt != botAI->rpgInfo.startT)

@@ -39,7 +39,6 @@
 #include "PursuitRules.h"
 #include "QuestGiveUp.h"
 #include "RpgMemos.h"
-#include "Steering.h"
 #include "TestConstraintStates.h"
 #include "Timer.h"
 #include "TravelLegRules.h"
@@ -328,7 +327,6 @@ void RpgStatus::Start(PlayerbotAI* botAI, NewRpgInfo::RpgData next, char const* 
     // Loadouts WLO9: the one place a status begins ends a bot's show of its PvP set (O(1): a bot not shown does
     // nothing)
     Loadout::EndDisplay(botAI->GetBot());
-    Steering::DropBlocked(botAI);
     Change(botAI, std::move(next), why, note, word);
     // World PvP (WP59): the bot chooses whether to raise its PvP flag when it sets out on something
     NewRpgInfo& info = botAI->rpgInfo;

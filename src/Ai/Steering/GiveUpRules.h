@@ -13,12 +13,13 @@
 #include "SteeringRules.h"
 #include "WayRoundTypes.h"
 
-// How long the layer holds a bot whose walk gave up (awareness-6 AY5, AY.6). The caller takes the end at the turn the
-// give-up wakes it for (Steering::TakeBlocked); a member of a group in an instance has no caller that asks: where it
-// goes is its leader's to say, so its walk is forgotten at once
+// How long the layer holds a bot whose walk gave up (awareness-6 AY5, AY.6). The give-up goes to the record of the walk
+// (WalkRules.h), whose owner acts on it at the turn the give-up wakes it for. A walk without a record has nobody who
+// would: it is forgotten at once, and the bot takes another step
 namespace GiveUpRules
 {
-// Who asked for its walk's end this recently takes it: the run's driver asks before each of its walks
+// A dungeon run's driver keeps no record and asks before each of its walks (Steering::TakeBlocked): one that asked this
+// recently takes the end
 constexpr std::uint32_t ASKED_MS = 60000;
 // The same walk forgotten once more before the same creature stands this long: its next order would else fail many
 // times a second
@@ -29,9 +30,9 @@ constexpr float SAME_END_YARDS = 3.0f;
 enum class Mutant : std::uint8_t
 {
     None,
-    MemberStands,
+    NobodyForgets,
     DriverForgets,
-    AnyoneForgets,
+    RecordForgets,
     RepeatsAtOnce,
     RepeatIsAnyEnd,
     RepeatIsAnyCreature,
@@ -63,8 +64,8 @@ struct Memory
 
 struct Facts
 {
-    bool member = false;        // of a group, inside an instance
-    std::uint32_t askedMs = 0;  // when a caller last asked for a walk's end, 0: never
+    bool heard = false;         // the walk has a record
+    std::uint32_t askedMs = 0;  // when the driver last asked for a walk's end, 0: never
     std::uint32_t gaveUpMs = 0;
     std::uint32_t nowMs = 0;
     Walk walk;
@@ -73,9 +74,9 @@ struct Facts
 // O(1)
 inline End EndOf(Facts const& facts, Memory& memory)
 {
-    bool forgets = facts.member && !(facts.askedMs && facts.nowMs - facts.askedMs <= ASKED_MS);
+    bool forgets = !facts.heard && !(facts.askedMs && facts.nowMs - facts.askedMs <= ASKED_MS);
 #ifdef GIVE_UP_RULES_MUTANTS
-    forgets = (facts.member || Is(Mutant::AnyoneForgets)) && !Is(Mutant::MemberStands) &&
+    forgets = (!facts.heard || Is(Mutant::RecordForgets)) && !Is(Mutant::NobodyForgets) &&
               (Is(Mutant::DriverForgets) || !(facts.askedMs && facts.nowMs - facts.askedMs <= ASKED_MS));
 #endif
     if (forgets)

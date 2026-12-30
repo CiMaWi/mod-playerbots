@@ -322,6 +322,21 @@ void NewRpgBaseAction::NoteLocalFailure(char const* word, WorldPosition const& p
     botAI->GetTravel().NoteFailure(word, failure, 0);
 }
 
+bool NewRpgBaseAction::WalkBlocked(ObjectGuid target, std::vector<BlockedWay::Spot>* shut)
+{
+    for (GoToWalk* const walk : {goTo.get(), approachWalk.get()})
+    {
+        if (!walk)
+            continue;
+        FreshWalk(*walk);
+        if (!WalkWatch::TakeBlocked(walk->watch, botAI, shut))
+            continue;
+        WalkWatch::Drop(walk->watch);
+        return true;
+    }
+    return target && Steering::WalkBlocked(botAI, 0, target.GetRawValue(), shut);
+}
+
 GoTo::Answer NewRpgBaseAction::FailGoTo(GoToWalk& walk, bool endsStatus, char const* word, StatusEnd::Outcome fallback)
 {
     walk = GoToWalk{};
@@ -1061,6 +1076,21 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
                 localEnded();
                 return failed(decision.word, decision.outcome, true);
             }
+            // No way round a creature, and the caller did not ask first (WalkBlocked): the next status update ends the
+            // status with the danger outcome. A walk that is no status's own fails
+            if (WalkWatch::TakeBlocked(walk.watch, botAI))
+            {
+                localEnded();
+                NewRpgStatus const now = botAI->rpgInfo.GetStatus();
+                if (now != RPG_IDLE && now != RPG_DO_QUEST && now != RPG_DO_GATHER && !travel.Trip())
+                {
+                    WalkWatch::Drop(walk.watch);
+                    botAI->rpgInfo.wayBlockedAt = botAI->rpgInfo.startT;
+                    return Answer::Going;
+                }
+                Awareness::RaiseWalkDanger(botAI);
+                return FailGoTo(walk, endsStatus, "way_blocked", StatusEnd::Outcome::Danger);
+            }
             // The walk's record (WalkRules.h): 30 s in which its way got no 5 yd shorter, or two orders in a row that
             // moved nothing, end it; the executor's ticks are its looks
             walk.lastMs = now;
@@ -1107,6 +1137,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
                             return false;
                         // AT61b: the walk's choice judges on to the walk's own end (an approach's way's end)
                         Steering::NoteWalkEnd(botAI, order.x, order.y, order.endX, order.endY, order.endZ, target);
+                        WalkWatch::Ordered(walk.watch, botAI);
                         return true;
                     },
                     [](char const*) {});
@@ -1122,13 +1153,6 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         case Step::Trip:
             if (facts.tripHeld)
             {
-                // The trip's record gave its walk up: the caller's as the local piece's give-up is, before a new route
-                if (HeldTrip* const held = travel.Trip(); stalled && held->walkGaveUp)
-                {
-                    held->walkGaveUp = false;
-                    *stalled = true;
-                    return FailGoTo(walk, false, nullptr, StatusEnd::Outcome::Stuck);
-                }
                 // One stepper, the follower's action: an executor that runs ahead of it hands it the tick
                 walk.spent = NewRpgTravelAction(botAI).StepHeld();
                 return Answer::Going;

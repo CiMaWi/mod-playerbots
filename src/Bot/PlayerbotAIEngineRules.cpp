@@ -250,6 +250,7 @@ void PlayerbotAI::AskEngineRules()
         facts.pulls = Steering::Pulls(this);
         facts.victimFought = engineMemory.victimFell || victim->GetVictim();
         facts.wayClosed = Steering::WayClosed(this, victim->GetGUID().GetRawValue());
+        facts.walkBlocked = Steering::AttackBlocked(this, victim->GetGUID().GetRawValue());
         facts.stealthed = bot->HasStealthAura();
     }
     chosenNotBegun = EngineRules::ChosenNotBegun(facts) ? victim->GetGUID() : ObjectGuid::Empty;

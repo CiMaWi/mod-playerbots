@@ -428,10 +428,7 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
     if (!carried)
         NewRpgInternal::StillOrderRow(*bot, travel, false, yards);
     if (still)
-    {
-        travel.walkGaveUp = true;
         WalkWatch::GaveUpRow(travel.walkWatch, bot, "trip", travel.tripId);
-    }
     if (!carried || still)
     {
         LOG_DEBUG("playerbots",
@@ -458,6 +455,7 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
     WorldPosition const& place = ownEnd == WorldPosition() ? dest : ownEnd;
     WorldPosition const& own = through ? dest : place;
     Steering::NoteWalkEnd(botAI, end.x, end.y, own.GetPositionX(), own.GetPositionY(), own.GetPositionZ(), place);
+    WalkWatch::Ordered(travel.walkWatch, botAI);
     // WT64i traces (debug log only, no fix): an order taken again without motion (a still strike; the next such order
     // is refused) with the spline it left, and an order beyond the local range taken on its gain alone (LEG_GAIN_YARDS:
     // its end out of reach of dest); the bot's next order or its leg's end says how each ended

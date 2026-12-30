@@ -183,6 +183,8 @@ private:
     bool airLine = false;  // set around FlyTo's MoveTo alone
     // The walk after a moving target is due for a new point: MoveTo passes it (ReachCombatTo, set around that call)
     bool renewsWalk = false;
+    // The unit the walk goes to, named in its order (ReachCombatTo, set around its moves): 0 for a walk to a place
+    std::uint64_t walkTarget = 0;
     // PB15a: where set, MoveTo writes the path it searched for the order it gives (MoveKeepingPath)
     Movement::PointsArray* keptPath = nullptr;
     bool wasMovementRestricted = false;
@@ -319,20 +321,21 @@ public:
     }
 
     bool Execute(Event event) override;
-    // AV5b (AV.39): the walk to a loot target found no way round: that target is deferred (a chest left for the stay).
-    // True once, and only for the walk this action ordered. The status update, which runs before the walk to the loot,
-    // asks it first (AVL1): the give-up of a walk to a corpse ends no status. PQ9: a walk to a chest or a node ends the
-    // same way when the layer waits or attacked for it
-    bool TakeGiveUp();
 
 private:
+    // AV5b (AV.39): the walk to a loot target found no way round: that target is deferred (a chest left for the stay).
+    // True once, and only for the walk this action ordered. PQ9: a walk to a chest or a node ends the same way when the
+    // layer waits or attacked for it
+    bool TakeGiveUp();
+
     // Progress watchdog: stop chasing a loot target we are not actually getting closer to.
     MoveToLootRules::Watch lootWatch;
     WalkCompare::Twin lootTwin;  // temporary (WalkCompare.h)
     // AV5b (AV.39): the target of this action's last ordered walk and the order's point, whose give-up is its own
     ObjectGuid walkLoot;
     Position walkPoint;
-    uint32 walkMs{0};  // when the walk to that target was first ordered
+    uint32 walkMs{0};      // when the walk to that target was first ordered
+    uint32 walkLaunch{0};  // of its last order (Steering::HearsBlocked)
 };
 
 class MoveOutOfEnemyContactAction : public MovementAction

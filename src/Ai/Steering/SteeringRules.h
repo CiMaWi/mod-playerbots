@@ -4132,7 +4132,7 @@ inline ChosenEnd KeepChosen(WalkChosen const& mark, ChosenFacts const& facts, st
 }
 
 // The walk source's holds (AS18c): the bot kept at its spot under the keep-outs, while the walk's answer is a wait or a
-// give-up that its walk has not taken yet (Steering::TakeBlocked)
+// give-up that its walk has not taken yet (Steering::WalkBlocked)
 enum class WalkHold : std::uint8_t
 {
     None,

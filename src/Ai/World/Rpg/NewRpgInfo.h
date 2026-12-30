@@ -94,6 +94,7 @@ struct NewRpgInfo
             // time (0: none yet), which bounds the critter exception (SoughtTarget::Engaging)
             uint8 attackCalls{0};
             uint32 attackedAt{0};
+            ObjectGuid foe{};        // the creature of the last attack: the target, or one before its use (AttackFoe)
             bool targetPull{false};  // the held target is to be pulled out of its group (awareness-supervised AV7c)
             uint32 actedAt{0};       // WT35e: when the held object was used or handed to the loot path (0: not yet)
             // Planner-5 PY23: the opening spell cast at the held object until it ends (0: none; NoteOpened turns it
@@ -403,6 +404,9 @@ struct NewRpgInfo
     WorldTravel::ErrandTask* RunningErrandTask();
 
     uint32 startT{0};  // start timestamp of the current status
+    // The start of the status whose own walk found no way round a creature (NewRpgBaseAction::GoTo): the next status
+    // update ends it with the danger outcome
+    std::optional<uint32> wayBlockedAt;
     // The current status came from the weighted pick (RpgStatus::Start's word "pick")
     bool picked{false};
     // How the last work or trip ended (StatusEnd::SetsOut); a rest after it keeps it, awareness's leaving above all

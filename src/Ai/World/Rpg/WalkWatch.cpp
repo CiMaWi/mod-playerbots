@@ -11,6 +11,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "Awareness.h"
 #include "BotMotion.h"
@@ -123,8 +124,13 @@ void Begin(Watch& watch, Walk const& walk, BotMotionRules::MoveRecord const& ord
            std::uint32_t stepMs, std::uint32_t nowMs)
 {
     std::uint32_t const dropped = watch.droppedLaunch;
+    // An order given since the watch was dropped is this walk's
+    bool const first = !watch.begun;
+    WalkRules::WalkRecord const last = watch.record;
     watch = Watch{};
-    watch.record = WalkRules::Begin(walk.goal, walk.kind, nowMs);
+    watch.record = WalkRules::Renew(last, walk.goal, walk.kind, nowMs);
+    if (first)
+        watch.record.given = last.given;
     watch.begun = true;
     watch.lookMs = nowMs;
     watch.at = at;
@@ -256,6 +262,26 @@ Result LookAtTrip(PlayerbotAI* botAI, HeldTrip& trip)
         walk.goal.place = {ahead.x, ahead.y, ahead.z};
     }
     return Look(trip.walkWatch, botAI, walk);
+}
+
+void Ordered(Watch& watch, PlayerbotAI* botAI)
+{
+    watch.record.given = Steering::HearsBlocked(botAI, watch.record.goal.guid);
+}
+
+bool TakeBlocked(Watch& watch, PlayerbotAI* botAI, std::vector<BlockedWay::Spot>* shut)
+{
+    WalkRules::Order const own = WalkRules::OrderOf(watch.record);
+    std::vector<BlockedWay::Spot> spots;
+    if (!own.launch || !Steering::WalkBlocked(botAI, own.launch, own.goal, &spots))
+        return false;
+    std::vector<std::uint64_t> creatures;
+    for (BlockedWay::Spot const& spot : spots)
+        creatures.push_back(spot.id);
+    WalkRules::Block(watch.record, creatures.data(), creatures.size());
+    if (shut)
+        *shut = std::move(spots);
+    return true;
 }
 
 void GaveUpRow(Watch const& watch, Player* bot, char const* starter, std::uint32_t ref)

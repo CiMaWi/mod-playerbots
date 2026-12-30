@@ -53,11 +53,7 @@ void ObserveTravelProgress(BotTravel& block, Player& bot, HeldTrip& travel, uint
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(&bot);
     WalkWatch::Watch& watch = travel.walkWatch;
     std::uint8_t const strikes = watch.record.strikes;
-    float const least = watch.record.least;
     WalkRules::Result const walked = WalkWatch::LookAtTrip(botAI, travel);
-    // The trip gets on after all: its give-up is no news for the status any more
-    if (least != WalkWatch::UNKNOWN_YARDS && watch.record.least < least)
-        travel.walkGaveUp = false;
     // No way found before somebody else took the bot says nothing of where it stands after: the count starts anew
     if (walked == WalkRules::Result::NoWay && watch.who != WalkRules::Who::Walk)
         WalkWatch::Drop(watch);
@@ -68,7 +64,6 @@ void ObserveTravelProgress(BotTravel& block, Player& bot, HeldTrip& travel, uint
     if (walked == WalkRules::Result::Stalled)
     {
         progress.Latch(TravelProgress::Overdue::Walk);
-        travel.walkGaveUp = true;
         WalkWatch::GaveUpRow(watch, &bot, "trip", travel.tripId);
         TravelProgress::Motion const motion = block.ReadTravelWalk(true);
         TravelWalk::LinkWalk const& walk = travel.trip.walk;

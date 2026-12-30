@@ -53,6 +53,8 @@ enum class Mutant : std::uint8_t
     WaypointKeepsCount,
     CreatureGoalIsPlace,
     BlockOfAnyLaunch,
+    GoalOrderIsForeign,
+    WaypointLosesOrder,
     Count
 };
 
@@ -124,6 +126,7 @@ struct WalkRecord
     std::uint32_t clockMs = 0;                        // the walk's own time since that count
     std::uint32_t lookMs = 0;
     std::uint32_t launch = 0;
+    std::uint32_t given = 0;    // the last order its starter gave, also one that no look saw
     std::uint32_t orderMs = 0;  // when the order being judged was first seen
     std::uint8_t strikes = 0;
     bool judged = false;  // that order's end was counted
@@ -157,24 +160,47 @@ inline bool SameGoal(Goal const& one, Goal const& other)
     return same(one.place.x, other.place.x) && same(one.place.y, other.place.y) && same(one.place.z, other.place.z);
 }
 
-// The layer's news; it counts only for the walk whose launch it took over, and wins over the clock
-inline bool Block(WalkRecord& record, std::uint32_t launch, std::uint64_t const* creatures, std::size_t count)
+// An order that moves the bot, or the orders that a walk calls its own
+struct Order
 {
-    if (!launch || (launch != record.launch && !Wrong(Mutant::BlockOfAnyLaunch)))
-        return false;
-    if (record.result != Result::UnderWay && record.result != Result::Stalled)
-        return false;
+    std::uint32_t launch = 0;  // MoveRecord::launch, 0: none
+    std::uint64_t goal = 0;    // the creature it goes to, 0 for a place
+};
+
+// Whether the order that the steering layer took over is one of this walk: its launch, or an order to its own goal
+// creature, which the fight code gave (an attack on a quest's target)
+inline bool IsOf(Order const& taken, Order const& walk)
+{
+    if (Wrong(Mutant::BlockOfAnyLaunch))
+        return true;
+    return (taken.launch && taken.launch == walk.launch) ||
+           (taken.goal && taken.goal == walk.goal && !Wrong(Mutant::GoalOrderIsForeign));
+}
+
+inline Order OrderOf(WalkRecord const& record) { return {record.given, record.goal.guid}; }
+
+// The layer found no way round these creatures for an order of this walk (IsOf). It wins over the clock
+inline void Block(WalkRecord& record, std::uint64_t const* creatures, std::size_t count)
+{
     record.result = Result::Blocked;
     record.blockers = static_cast<std::uint8_t>(std::min(count, BLOCKERS));
     std::copy_n(creatures, record.blockers, record.by.begin());
-    return true;
+}
+
+// The record of the next goal. A trip's order can run on through its waypoint: it stays the trip's
+inline WalkRecord Renew(WalkRecord const& last, Goal const& goal, Kind kind, std::uint32_t nowMs)
+{
+    WalkRecord record = Begin(goal, kind, nowMs);
+    if (kind == Kind::Trip && !Wrong(Mutant::WaypointLosesOrder))
+        record.given = last.given;
+    return record;
 }
 
 // One look at a walk. A result other than UnderWay stays until another goal or a new Begin
 inline Result Look(WalkRecord& record, Seen const& seen, std::uint32_t nowMs)
 {
     if (!SameGoal(record.goal, seen.goal) && !Wrong(Mutant::WaypointKeepsCount))
-        record = Begin(seen.goal, record.kind, nowMs);
+        record = Renew(record, seen.goal, record.kind, nowMs);
     if (record.result != Result::UnderWay)
         return record.result;
 

@@ -860,19 +860,23 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         }
         return LegFailed(*data, reason, cause);
     }
-    // Awareness AS18c (AS.33, AS.55): the walk found no way round a creature (Steering::TakeBlocked): awareness's
+    // Awareness AS18c (AS.33, AS.55): the walk found no way round a creature (WalkWatch::TakeBlocked): awareness's
     // `way_blocked` danger, and the leg fails as a stretch given up (the replan leaves it out; after MAX_REPLANS the
     // trip ends `danger`). A trip held for an order fails its leg; the order is not ended by the event. Only a
-    // current leg takes it: while the replan's route is pending (no leg) the walk's hold keeps the bot at its spot and
-    // the stamp goes stale (lab10: a second stamp 0.5 s after a replan failed "leg 1/0" and spent a replan). A fly leg
-    // takes it too, which clears the stamp and the hold, and flies on
+    // current leg takes it: while the replan's route is pending (no leg) the walk's hold keeps the bot at its spot
+    // (lab10: a second give-up 0.5 s after a replan failed "leg 1/0" and spent a replan). A fly leg takes it too,
+    // which ends the hold, and flies on
     std::vector<BlockedWay::Spot> shut;
     TravelRoute::Leg const* const leg = data->CurrentLeg();
-    if (leg && Steering::TakeBlocked(botAI, nullptr, &shut) && TravelLegs::BlockedFailsLeg(leg->type))
+    if (leg && WalkWatch::TakeBlocked(data->walkWatch, botAI, &shut))
     {
-        botAI->GetTravel().NoteBlocked(shut);
-        Awareness::RaiseWalkDanger(botAI);
-        return LegFailed(*data, TravelLegs::FailReason::WayBlocked);
+        WalkWatch::Drop(data->walkWatch);
+        if (TravelLegs::BlockedFailsLeg(leg->type))
+        {
+            botAI->GetTravel().NoteBlocked(shut);
+            Awareness::RaiseWalkDanger(botAI);
+            return LegFailed(*data, TravelLegs::FailReason::WayBlocked);
+        }
     }
     // Killed twice on the leg or three times on the trip (PlayerbotAI::ChangeEngine counts it, the follower runs
     // again once the bot is back): the leg fails, its edge is avoided; the third death ends the trip

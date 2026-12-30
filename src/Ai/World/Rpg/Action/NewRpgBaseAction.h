@@ -155,8 +155,8 @@ protected:
         return approachWalk && (approachWalk->byTrip || !approachWalk->awaited.IsEmpty());
     }
     void SkipApproachedGiver();
-    // Awareness-6 AY5: whether the approach to this giver gave up at a creature (Steering::TakeBlocked), true once; the
-    // creatures go to the travel's record. Another walk's give-up is left for its caller
+    // Awareness-6 AY5: whether the approach to this giver gave up at a creature (WalkWatch::TakeBlocked), true once;
+    // the creatures go to the travel's record. Another walk's give-up is left for its caller
     bool TakeGiverGiveUp(ObjectGuid guid);
     // The giver search skipped the order's own ender for that: the order's step of the same check ends it `danger`
     bool enderShut{false};
@@ -230,6 +230,12 @@ protected:
         return approachWalk ? ApproachView{approachWalk->byTrip, approachWalk->object, approachWalk->awaited}
                             : ApproachView{};
     }
+    // Whether this executor's own walk, its GoTo or its approach, found no way round a creature: true once, `shut` gets
+    // the creatures. `target`: the creature the status works on, whose attack orders are its walk too. Asked before the
+    // walk is ordered again; without that GoTo ends the status `danger`
+    bool WalkBlocked(ObjectGuid target, std::vector<BlockedWay::Spot>* shut = nullptr);
+    // The local piece's typed end at a place in the record of failed attempts
+    void NoteLocalFailure(char const* word, WorldPosition const& place);
     // Planner-3 PV5: the approach walk dropped, as SkipApproachedGiver does for a skipped giver
     void DropApproach() { approachWalk.reset(); }
     // A new walk begins: the count of the one before is over, also to the same target or place
@@ -304,8 +310,6 @@ private:
     ::GoTo::Answer JudgedWalk(GoToWalk& walk, WorldPosition const& place, WorldPosition const& target, float reach,
                               bool trips, bool endsStatus, bool quiet, bool* stalled);
     void FreshWalk(GoToWalk& walk);
-    // The local piece's typed end at a place in the record of failed attempts
-    void NoteLocalFailure(char const* word, WorldPosition const& place);
     ::GoTo::Answer FailGoTo(GoToWalk& walk, bool endsStatus, char const* word, StatusEnd::Outcome fallback);
 
 protected:

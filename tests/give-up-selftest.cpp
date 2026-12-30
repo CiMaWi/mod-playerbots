@@ -34,11 +34,11 @@ constexpr std::uint32_t START = 1000000;
 constexpr std::uint32_t STEP = 200;  // the layer's
 
 // The yards a walk's end lies at, its creature, and when it gave up
-Facts Given(bool member, std::uint32_t asked, std::uint32_t gaveUp, std::uint32_t now, float x = 0.0f,
+Facts Given(bool heard, std::uint32_t asked, std::uint32_t gaveUp, std::uint32_t now, float x = 0.0f,
             std::uint64_t creature = 7)
 {
     Facts facts;
-    facts.member = member;
+    facts.heard = heard;
     facts.askedMs = asked;
     facts.gaveUpMs = gaveUp;
     facts.nowMs = now;
@@ -48,11 +48,11 @@ Facts Given(bool member, std::uint32_t asked, std::uint32_t gaveUp, std::uint32_
 }
 
 // The ms until the hold of a walk that gave up at `at` ends, and how
-std::uint32_t HeldFor(bool member, std::uint32_t asked, std::uint32_t at, Memory& memory, End& end, float x = 0.0f,
+std::uint32_t HeldFor(bool heard, std::uint32_t asked, std::uint32_t at, Memory& memory, End& end, float x = 0.0f,
                       std::uint64_t creature = 7)
 {
     for (std::uint32_t ms = 0; ms <= 20000; ms += STEP)
-        if ((end = EndOf(Given(member, asked, at, at + ms, x, creature), memory)) != End::Stands)
+        if ((end = EndOf(Given(heard, asked, at, at + ms, x, creature), memory)) != End::Stands)
             return ms;
     return 20000;
 }
@@ -61,27 +61,29 @@ void All()
 {
     End end = End::Stands;
     Memory memory;
-    Check(HeldFor(false, 0, START, memory, end) == 3000 && end == End::Net, "a caller has 3 s, then the net ends it");
+    Check(HeldFor(true, 0, START, memory, end) == 3000 && end == End::Net,
+          "the owner of a record has 3 s, then the net ends it");
     Check(!memory.atMs, "a walk the net ended is no forgotten one");
-    Check(HeldFor(true, 0, START, memory, end) == 0 && end == End::Forgotten, "a member's walk is over at once");
+    Check(HeldFor(false, 0, START, memory, end) == 0 && end == End::Forgotten,
+          "a walk without a record is over at once");
 
     // The order given again at the same place, 0.3 s later
-    Check(HeldFor(true, 0, START + 300, memory, end) == 1800 && end == End::Forgotten,
+    Check(HeldFor(false, 0, START + 300, memory, end) == 1800 && end == End::Forgotten,
           "the same walk again is over 2 s after the first");
     Memory other = memory;
     std::uint32_t const next = START + 2100 + 300;
-    Check(HeldFor(true, 0, next, other, end, 10.0f) == 0, "a walk to another place is over at once");
+    Check(HeldFor(false, 0, next, other, end, 10.0f) == 0, "a walk to another place is over at once");
     other = memory;
-    Check(HeldFor(true, 0, next, other, end, 0.0f, 8) == 0, "another creature: over at once");
+    Check(HeldFor(false, 0, next, other, end, 0.0f, 8) == 0, "another creature: over at once");
     other = memory;
-    Check(HeldFor(true, 0, next, other, end, 2.0f) > 0, "an end 2 yd off is the same walk");
+    Check(HeldFor(false, 0, next, other, end, 2.0f) > 0, "an end 2 yd off is the same walk");
 
-    // A member that orders its walk each 0.1 s anew for 10 s
+    // A bot that orders its walk each 0.1 s anew for 10 s
     memory = {};
     int ends = 0;
     std::uint32_t gaveUp = START;
     for (std::uint32_t now = START; now < START + 10000; now += 100)
-        if (EndOf(Given(true, 0, gaveUp, now), memory) == End::Forgotten)
+        if (EndOf(Given(false, 0, gaveUp, now), memory) == End::Forgotten)
         {
             ++ends;
             gaveUp = now + 100;
@@ -89,9 +91,9 @@ void All()
     Check(ends == 5, "one end each 2 s, not one an order");
 
     memory = {};
-    Check(HeldFor(true, START - 500, START, memory, end) == 3000 && end == End::Net,
+    Check(HeldFor(false, START - 500, START, memory, end) == 3000 && end == End::Net,
           "the run's driver keeps its give-up");
-    Check(HeldFor(true, START - 70000, START, memory, end) == 0, "one that drove a minute ago is a member again");
+    Check(HeldFor(false, START - 70000, START, memory, end) == 0, "one that drove a minute ago drives no more");
 }
 
 struct MutantRow
@@ -100,9 +102,9 @@ struct MutantRow
     char const* rule;
 };
 
-constexpr std::array<MutantRow, 7> MUTANTS{{{Mutant::MemberStands, "keeps a member standing (the old rule)"},
+constexpr std::array<MutantRow, 7> MUTANTS{{{Mutant::NobodyForgets, "holds a walk that has no record"},
                                             {Mutant::DriverForgets, "takes the driver's give-up from it"},
-                                            {Mutant::AnyoneForgets, "forgets a walk outside"},
+                                            {Mutant::RecordForgets, "forgets a walk that has a record"},
                                             {Mutant::RepeatsAtOnce, "ends the same walk many times a second"},
                                             {Mutant::RepeatIsAnyEnd, "holds a walk to another place"},
                                             {Mutant::RepeatIsAnyCreature, "holds a walk past another creature"},

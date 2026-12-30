@@ -397,6 +397,7 @@ struct Facts
     bool pulls = false;               // a pull is under way
     bool victimFought = false;        // the measured unit fights somebody, or its health fell since its pick
     bool wayClosed = false;           // the bot stands on its way to the unit's reach and gets no nearer
+    bool walkBlocked = false;         // no way leads to it round a creature, and its walk's owner waits to hear so
     bool stealthed = false;
 };
 
@@ -527,11 +528,15 @@ inline bool ChosenNotBegun(Facts const& facts)
 }
 
 // A chosen creature nobody fights yet, whose way is still closed at BEGIN_MS (AX.4): it is let go, as no walk up can
-// begin that fight. One that fights somebody keeps step 6's VICTIM_MS
+// begin that fight. One that fights somebody keeps step 6's VICTIM_MS. One whose walk was given up at another creature
+// (Steering::AttackBlocked) goes at once, but not in combat: the walk's owner hears nothing there, and it may be the
+// creature that strikes the bot
 inline bool ChosenOutOfWay(Facts const& facts)
 {
-    return facts.engineInCombat && facts.victim && facts.victimCreature && !facts.victimFought && facts.wayClosed &&
-           !facts.pulls && facts.cast.state == CastState::None && facts.victimStillMs >= BEGIN_MS;
+    return facts.engineInCombat && facts.victim && facts.victimCreature && !facts.pulls &&
+           facts.cast.state == CastState::None &&
+           ((facts.walkBlocked && !facts.flag) ||
+            (!facts.victimFought && facts.wayClosed && facts.victimStillMs >= BEGIN_MS));
 }
 
 // Step 5's leave condition, in one place: a lasting refusal among the attackers from T + UNFIGHTABLE_MS, whatever
