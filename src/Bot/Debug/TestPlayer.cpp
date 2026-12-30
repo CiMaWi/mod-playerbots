@@ -2624,15 +2624,8 @@ bool TestPlayerMgr::Character::HandleTeleport(Player* player)
     if (!player->IsBeingTeleportedNear())
         return false;
 
-    Player* mover = player->m_mover ? player->m_mover->ToPlayer() : nullptr;
-    if (!player->IsInWorld() || !mover)
-        return true;
-
-    WorldPacket packet(MSG_MOVE_TELEPORT_ACK, 20);
-    packet << mover->GetPackGUID();
-    packet << uint32(0);  // flags
-    packet << uint32(0);  // time
-    _session->HandleMoveTeleportAck(packet);
+    if (player->IsInWorld())
+        _session->CompleteNearTeleport();
     return true;
 }
 
