@@ -22,6 +22,7 @@ struct Promise
     std::uint64_t held = 0;
     std::uint32_t spell = 0;
     bool begun = false;         // the fight has begun since the promise was made
+    bool kept = false;          // the hold was on at the last step; in the fight this stays (Stepped)
     bool noWay = false;         // the walk to the held one found no way there
     std::uint32_t sinceMs = 0;  // when this hold was first promised: its clock
 
@@ -41,21 +42,35 @@ constexpr Promise Answered(Promise const& last, std::uint64_t target, std::uint6
 constexpr std::uint32_t PROMISE_MS = EngineRules::VICTIM_MS;
 
 // The promise after the bot's attack on `target`: the last answer's hold when it is for this target and no fight runs
-// yet; the promise there is when the same target is attacked again (another attack mode); else none
-constexpr Promise Made(Promise const& promise, Promise const& last, std::uint64_t target, bool fights,
+// yet; the promise there is when the same target is attacked again (another attack mode); else none.
+// `stands`: the promise there is still stands for this target (Stands). Then its held one stays, whichever neighbour
+// the new answer names: two like creatures that change places would have the bot walk to and fro (class-combat-5 KG.4)
+constexpr Promise Made(Promise const& promise, Promise const& last, std::uint64_t target, bool fights, bool stands,
                        std::uint32_t nowMs = 0)
 {
-    Promise made = last && last.target == target && !fights ? last : (promise.target == target ? promise : Promise{});
-    // The clock is the first promise's of this hold: the attack again, or a new answer naming it, restarts none
-    if (made)
-        made.sinceMs = promise && promise.target == made.target && promise.held == made.held ? promise.sinceMs : nowMs;
+    bool const again = promise && promise.target == target;
+    if (!last || last.target != target || fights)
+        return again ? promise : Promise{};
+    Promise made = last;
+    if (!again || promise.held != last.held)
+    {
+        // Past its clock it stays too: the next step refuses it and leaves the target, no second clock begins
+        if (again && (stands || nowMs - promise.sinceMs >= PROMISE_MS))
+            return promise;
+        made.sinceMs = nowMs;
+        return made;
+    }
+    // A new answer naming the same held one, with whichever spell, restarts no clock; its way is asked anew
+    made.sinceMs = promise.sinceMs;
+    made.kept = promise.kept;
     return made;
 }
 
 enum class State : std::uint8_t
 {
     Pending,  // the hold comes first: nothing else of the bot starts the fight
-    Kept,     // the hold is on, or the fight has begun; a resisted hold is cast again
+    Kept,     // the hold is on, or was on in this fight
+    Begun,    // the fight has begun without the hold; a resisted hold is cast again
     Refused,  // before the fight: the hold cannot be cast any more
     Over      // the target is dead or changed, or the fight ended
 };
@@ -76,11 +91,22 @@ constexpr State StateOf(Promise const& promise, Facts const& facts)
 {
     if (!facts.targetStands || (promise.begun && !facts.fights))
         return State::Over;
-    if (facts.holdOn || facts.fights)
+    if (facts.holdOn || (facts.fights && promise.kept))
         return State::Kept;
+    if (facts.fights)
+        return State::Begun;
     if (!facts.heldStands || facts.heldTaken || !facts.castable || promise.noWay || facts.ageMs >= PROMISE_MS)
         return State::Refused;
     return State::Pending;
+}
+
+// The standing promise after a step that found it in `state`. A hold that breaks in the fight was kept all the same;
+// one that ends before the fight is to come again
+constexpr Promise Stepped(Promise promise, State state, bool fights)
+{
+    promise.begun = promise.begun || fights;
+    promise.kept = state == State::Kept;
+    return promise;
 }
 
 // AY6: what the pending hold keeps back. `spell` is 0 for a swing, `at` the unit aimed at (0 for none but the bot),
@@ -95,7 +121,7 @@ constexpr bool Promisable(bool stays, bool reaches) { return !stays || reaches; 
 
 // While the promise stands, the held one is judged as a marked unit by the hold's rule (ControlRules::HoldDue), also
 // before it fights, and the bot's pet leaves it alone
-constexpr bool Stands(State state) { return state == State::Pending || state == State::Kept; }
+constexpr bool Stands(State state) { return state == State::Pending || state == State::Kept || state == State::Begun; }
 
 // The fight has a free enemy (EngineRules::RefusedForControl) also while the promise stands and its target is free: the
 // neighbours come about 2 s after the hold, and until then the attackers scan lists the held one alone
@@ -109,6 +135,8 @@ constexpr char const* Word(State state)
             return "pending";
         case State::Kept:
             return "kept";
+        case State::Begun:
+            return "begun";
         case State::Refused:
             return "refused";
         default:

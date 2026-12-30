@@ -48,17 +48,16 @@ bool HasCastAt(PlayerbotAI* botAI, HoldFirstRules::Promise const& promise)
     return last.id == promise.spell && last.target.GetRawValue() == promise.held;
 }
 
-State StateNow(PlayerbotAI* botAI, HoldFirstRules::Promise const& promise)
+// `targetStands`: the bot lives and fights, or is about to fight, the promise's target, alive
+State StateWith(PlayerbotAI* botAI, HoldFirstRules::Promise const& promise, bool targetStands)
 {
     Player* const bot = botAI->GetBot();
     HoldFirstRules::Facts facts;
-    Unit* const target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
-    facts.targetStands =
-        bot->IsAlive() && target && target->IsAlive() && target->GetGUID().GetRawValue() == promise.target;
+    facts.targetStands = targetStands;
     facts.fights = bot->IsInCombat();
     facts.ageMs = getMSTimeDiff(promise.sinceMs, getMSTime());
     // What decides alone is not read further
-    if (!facts.targetStands || facts.fights)
+    if (!facts.targetStands || (facts.fights && promise.kept))
         return HoldFirstRules::StateOf(promise, facts);
 
     Unit* const held = ObjectAccessor::GetUnit(*bot, ObjectGuid(promise.held));
@@ -66,12 +65,23 @@ State StateNow(PlayerbotAI* botAI, HoldFirstRules::Promise const& promise)
     if (facts.heldStands)
     {
         facts.holdOn = held->HasAura(promise.spell, bot->GetGUID());
+        // In the fight only the hold itself is asked for
+        if (facts.fights)
+            return HoldFirstRules::StateOf(promise, facts);
         facts.heldTaken = held->IsInCombat() || (!facts.holdOn && CombatTarget::ReadControl(held).present);
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(promise.spell);
         facts.castable = info && ((!bot->GetSpellHistory()->HasCooldown(promise.spell) && StateLetsCast(bot, info)) ||
                                   HasCastAt(botAI, promise));
     }
     return HoldFirstRules::StateOf(promise, facts);
+}
+
+State StateNow(PlayerbotAI* botAI, HoldFirstRules::Promise const& promise)
+{
+    Unit* const target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+    return StateWith(
+        botAI, promise,
+        botAI->GetBot()->IsAlive() && target && target->IsAlive() && target->GetGUID().GetRawValue() == promise.target);
 }
 
 // The core sends an idle pet at whatever the bot casts at (PetAI::OwnerAttacked), so at the held one or at a pulled
@@ -129,8 +139,12 @@ void PromiseHold(PlayerbotAI* botAI, std::uint64_t targetGuid)
     if (!botAI || !botAI->awareness)
         return;
     Store& store = *botAI->awareness;
+    Player* const bot = botAI->GetBot();
+    // The attack makes this unit, which it found alive, the current target only after this call
+    bool const stands = store.promise && store.promise.target == targetGuid &&
+                        HoldFirstRules::Stands(StateWith(botAI, store.promise, bot->IsAlive()));
     HoldFirstRules::Promise const made =
-        HoldFirstRules::Made(store.promise, store.answeredHold, targetGuid, botAI->GetBot()->IsInCombat(), getMSTime());
+        HoldFirstRules::Made(store.promise, store.answeredHold, targetGuid, bot->IsInCombat(), stands, getMSTime());
     if (made.target != store.promise.target || made.held != store.promise.held || made.spell != store.promise.spell)
         store.promiseWritten = false;
     store.promise = made;
@@ -214,7 +228,7 @@ void StepPromise(PlayerbotAI* botAI)
     store->promiseState = state;
     if (HoldFirstRules::Stands(state))
     {
-        store->promise.begun = promise.begun || bot->IsInCombat();
+        store->promise = HoldFirstRules::Stepped(promise, state, bot->IsInCombat());
         CallPetsOff(botAI, promise.held);
         return;
     }

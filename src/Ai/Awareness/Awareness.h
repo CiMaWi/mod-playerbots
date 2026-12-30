@@ -418,7 +418,8 @@ bool HandleTermCommand(ChatHandler* handler, std::string_view rest);
 // world log wants the type. The bot's own attack on a target it picked (AttackAction::Attack, the action's name)
 void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view action);
 // AX7d1 (HoldFirstRules.h): the bot's own attack on a target makes the hold its last answer about it named a promise,
-// and ends the promise for any other target. Whether or not a row is wanted
+// and ends the promise for any other target. While a promise for this target stands, its held one and its clock stay
+// (class-combat-5 KG10). Whether or not a row is wanted
 void PromiseHold(PlayerbotAI* botAI, std::uint64_t targetGuid);
 // The promised hold is still to come and no fight has begun: nothing else of the bot starts the fight
 bool HoldPending(PlayerbotAI* botAI);
