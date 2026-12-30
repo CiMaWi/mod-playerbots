@@ -112,6 +112,12 @@ std::string NameOf(uint32 guid)
 // A bot of any kind but a self bot (a person's own character under its AI)
 bool IsBot(Player* player) { return player && GET_PLAYERBOT_AI(player) && !IsSelfBot(player); }
 
+// A bot told to "wait here", by the bridge or by the chat command
+bool WaitsHere(Player* player)
+{
+    return IsBot(player) && GET_PLAYERBOT_AI(player)->HasStrategy("stay", BOT_STATE_NON_COMBAT);
+}
+
 // An online player stands on a dungeon map or is between maps (a teleport out not finished yet)
 bool InDungeonOrBetween(Player* player)
 {
@@ -306,7 +312,7 @@ void NotePace(Player const* user, DungeonCompanyRules::Party const& members, uin
     bool inReach = false;
     for (DungeonCompanyRules::Member const& member : members)
     {
-        if (member.who == CompanyRules::Who::Person)
+        if (member.who == CompanyRules::Who::Person || member.waits)
             continue;
 
         Player const* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(member.guid));
@@ -579,17 +585,18 @@ void GroupPurposeMgr::Update(uint32 diff)
         {
             // Groups-3 GC19: its run was not saved over the stop. It begins anew at the person's entry and word
             uint32 const asker = _book.ByGroup(group)->asker;
-            if (_book.RunStopped(asker, Now() + sPlayerbotAIConfig.Assembly.DungeonRunSeconds))
+            bool const ran = _book.RunStopped(asker, Now() + sPlayerbotAIConfig.Assembly.DungeonRunSeconds);
+            Purpose const& purpose = *_book.ByAsker(asker);
+            if (ran)
             {
-                Purpose const& purpose = *_book.ByAsker(asker);
                 _book.SetWord(asker,
                               DungeonCompanyRules::Packed(DungeonCompanyRules::After(
                                   DungeonCompanyRules::Unpacked(purpose.word), DungeonCompanyRules::Heard::Stop)));
-                Save(purpose);
-                Publish();
                 LOG_INFO("playerbots", "Group purpose: the dungeon run of {} (group {}) waits for its person anew",
                          NameOf(asker), group);
             }
+            Save(purpose);
+            Publish();
             ApplyDungeon(group);
         }
     }
@@ -1856,7 +1863,7 @@ bool GroupPurposeMgr::GoOnWithoutLate(Purpose const& purpose, DungeonCatalog::En
             continue;
         if (member->IsInWorld() && member->GetMapId() == entry.mapId)
             ++in;
-        else
+        else if (!WaitsHere(member))
             late.push_back(member);
     }
     if (!DungeonCompanyRules::GoesOnWithout(true, in, late.size()))
@@ -2117,6 +2124,7 @@ std::vector<DungeonCompanyRules::Place> GroupPurposeMgr::MemberPlaces(uint32 gro
             place.at.map = member->GetMapId();
             place.at.instance = member->GetInstanceId();
             place.at.alive = member->IsAlive();
+            place.waits = WaitsHere(member);
         }
         if (party)
         {
@@ -2497,6 +2505,7 @@ DungeonCompanyRules::Party GroupPurposeMgr::PartyOf(Group const* group, DungeonC
             member.alive = player->IsAlive();
             member.tank = PlayerbotAI::IsTank(player, true);
             member.roles = DungeonAsk::SpecRoles(player);
+            member.waits = WaitsHere(player);
             if (entry && member.goes && slot.who == CompanyRules::Who::RandomBot)
                 member.worth = WorthOf(player, *entry);
         }
@@ -2759,18 +2768,12 @@ DungeonCompanyRules::Look GroupPurposeMgr::LookOf(Purpose const& purpose, Group 
             look.userYards = user->GetExactDist(party.entryX, party.entryY, party.entryZ);
         NotePace(user, members, party.watch.first, inside, look);
     }
-    look.botsIn =
-        std::all_of(members.begin(), members.end(),
-                    [&inside](DungeonCompanyRules::Member const& member)
-                    {
-                        return member.who == CompanyRules::Who::Person || !member.goes ||
-                               (member.alive && inside(ObjectAccessor::FindConnectedPlayer(PlayerGuid(member.guid))));
-                    });
+    auto const standsIn = [&inside](uint32 guid)
+    { return inside(ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid))); };
+    look.botsIn = DungeonCompanyRules::BotsIn(members, standsIn);
     // As a party of bots: it parts where it is safe (EndHeldRuns)
     look.botInside = AnyBotInDungeon(group->GetGUID().GetCounter()) || AnyBotFighting(group->GetGUID().GetCounter());
-    look.livesInside =
-        std::any_of(members.begin(), members.end(), [&inside](DungeonCompanyRules::Member const& member)
-                    { return member.alive && inside(ObjectAccessor::FindConnectedPlayer(PlayerGuid(member.guid))); });
+    look.livesInside = DungeonCompanyRules::LivesInside(members, standsIn);
     uint32 const killMask = entry ? KillMask(group, members, entry->mapId) : 0;
     look.place = static_cast<uint32>(std::popcount(killMask));
     look.lastBossDown = entry && LastBossDown(group, *entry, killMask);
@@ -2885,6 +2888,7 @@ DungeonCompanyRules::Hearing GroupPurposeMgr::HearingOf(uint32 groupId, DungeonC
     moment.started = DungeonCompanyRules::Goes(party.watch, look.ready, look.step);
     moment.tankBot = DungeonCompanyRules::HasTankBot(members);
     moment.open = open;
+    moment.userLeads = DungeonCompanyRules::UserLeadsRun(members, look.word.lead);
     return DungeonCompanyRules::Hear(look.word, heard, moment);
 }
 

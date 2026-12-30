@@ -171,6 +171,12 @@ Result GoalAnswer(BridgeAnswer answer, Refusal& why)
 // The planner checks the bot's scope, the slot's holder and the order's own rule before it changes anything
 Result GoalOnce(ActFacts const& act, Refusal& why)
 {
+    // "Come to me" is a trip to the partner's spot
+    Intent const operation = act.Request.Operation;
+    if ((operation == Intent::GoTo || operation == Intent::MeetAt) &&
+        IsPartnerPlace(act.Request.PlaceName, act.Partner->GetName()) && CallWaiting(act.Ai, act.Partner))
+        return Result::Applied;
+
     return GoalAnswer(Planner::BridgeGoal(act.Ai, act.Bot, GoalOrderOf(act.Request.Operation), act.Place, act.QuestId),
                       why);
 }
@@ -1816,7 +1822,8 @@ Refusal DungeonNamed(std::string const& name, uint32& dungeonId)
 // within CompanyRules::FOLLOW_REACH_YARDS (QuestGroupBoard::FollowReach: the keeping-up of plan 3.3 with a shorter
 // reach); in any other group the bridge's goal brings it to the partner's spot (BridgeOrder::GoTo, gated by
 // not_planner and goal_held). A masterless account alt or self bot takes the partner as master, as
-// PlayerbotAI::FindNewMaster picks a player of its group. A bot with a master keeps it and follows that master, so
+// PlayerbotAI::FindNewMaster picks a player of its group. A random bot that waits in a dungeon is only freed
+// (CallWaiting). A bot with a master keeps it and follows that master, so
 // Applied means "follows the partner" only while the user is the only player (DS.12).
 Result PersonFollow(PlayerbotAI* ai, Player* partner, Refusal& why)
 {
@@ -1829,6 +1836,9 @@ Result PersonFollow(PlayerbotAI* ai, Player* partner, Refusal& why)
         if (company && company->kind == GroupPurposeRules::Kind::Company)
             return QuestGroupBoard::Instance().FollowReach(groupId, CompanyRules::FOLLOW_REACH_YARDS) ? Result::Applied
                                                                                                       : Result::Failed;
+
+        if (CallWaiting(ai, partner))
+            return Result::Applied;
 
         std::string const spot =
             Acore::StringFormat("{:.1f},{:.1f},{:.1f},{}", partner->GetPositionX(), partner->GetPositionY(),
@@ -1846,15 +1856,30 @@ Result PersonFollow(PlayerbotAI* ai, Player* partner, Refusal& why)
     return RunCommand(follow, "follow", "", partner);
 }
 
+bool CallWaiting(PlayerbotAI* ai, Player* person)
+{
+    Player* bot = ai->GetBot();
+    Group const* group = bot->GetGroup();
+    bool const with = group && group->IsMember(person->GetGUID()) && bot->IsInMap(person);
+    if (!Planner::GoalApply::CallEndsStay(ai->HasStrategy("stay", BOT_STATE_NON_COMBAT), with,
+                                          bot->GetMap()->IsDungeon()))
+        return false;
+
+    EndStay(ai);
+    return true;
+}
+
 void EndStayIfOver(PlayerbotAI* ai)
 {
     Planner::StayOrder const& order = ai->planner.stayOrder;
     Player* bot = ai->GetBot();
     Player* asker = ObjectAccessor::FindConnectedPlayer(order.asker);
     Group* group = bot->GetGroup();
-    bool const askerWith = asker && group && group->IsMember(order.asker);
+    bool const byCommand = !order.asker;
+    bool const askerWith = byCommand || (asker && group && group->IsMember(order.asker));
+    bool const leaves = group && GroupPurposeMgr::Instance().RunFactsOf(group->GetGUID().GetCounter()).ends;
     if (!ai->HasStrategy("stay", BOT_STATE_NON_COMBAT) ||
-        Planner::GoalApply::StayOver(order.shared, askerWith, order.sinceMs, getMSTime()))
+        Planner::GoalApply::StayOver(byCommand || order.shared, askerWith, order.sinceMs, getMSTime(), leaves))
         EndStay(ai);
 }
 

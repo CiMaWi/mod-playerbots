@@ -5,6 +5,8 @@
  */
 
 #include "ChatShortcutActions.h"
+#include "BotMotion.h"
+#include "BridgeAbilities.h"
 #include "Event.h"
 #include "Formations.h"
 #include "PlayerbotTextMgr.h"
@@ -43,11 +45,15 @@ void PositionsResetAction::SetStayPosition(float x, float y, float z)
     posMap["stay"] = pos;
 }
 
-bool FollowChatShortcutAction::Execute(Event /*event*/)
+bool FollowChatShortcutAction::Execute(Event event)
 {
     Player* master = GetMaster();
     if (!master)
-        return false;
+    {
+        // "stay" takes any requester (below), so its "follow" frees a masterless bot that waits in a dungeon
+        Player* const caller = event.getOwner();
+        return caller && PlayerbotBridge::CallWaiting(botAI, caller);
+    }
 
     // botAI->Reset();
     botAI->ChangeStrategy("+follow,-passive,-grind,-move from group", BOT_STATE_NON_COMBAT);
@@ -124,6 +130,11 @@ bool StayChatShortcutAction::Execute(Event event)
     botAI->Reset();
     botAI->ChangeStrategy("+stay,-passive,-move from group", BOT_STATE_NON_COMBAT);
     botAI->ChangeStrategy("+stay,-follow,-passive,-move from group", BOT_STATE_COMBAT);
+
+    // Reset drops the bot's orders and leaves the walk under way: without the stop it would run on and come back. A
+    // taxi flight goes on, as in Reset
+    if (bot->isMoving() && !bot->IsInFlight())
+        BotMotion::Stop(botAI, *bot);
 
     SetReturnPosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
     SetStayPosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());

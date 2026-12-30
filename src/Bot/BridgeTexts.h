@@ -446,7 +446,8 @@ inline constexpr char const* ROUTE_PLACE = "A known place's name, or x,y,z,map."
 
 // The catalogue's sentence of the act follow.
 inline constexpr char const* FOLLOW_SENTENCE =
-    "Follow the person you are talking to; they must be in your group and near you.";
+    "Follow the person you are talking to; they must be in your group. In a dungeon this ends your waiting, however "
+    "far away they are.";
 
 // How the act follow reads in the bot's state.
 inline constexpr char const* FOLLOW_STATE = "following you";
@@ -606,7 +607,8 @@ inline constexpr char const* WISH_HOLD_STATE = "waiting with its wish";
 
 // The catalogue's sentence of the act wish_go (groups-2 GR16): the person agrees to the bot's wish.
 inline constexpr char const* WISH_GO_SENTENCE =
-    "Go ahead with what you said you want to do or asked to begin, once the person agrees. It begins by this act only.";
+    "Go ahead with what you said you want to do or asked to begin, once the person agrees. It begins by this act only. "
+    "Their saying they will go first is not agreeing.";
 
 // How the act wish_go reads in the bot's state.
 inline constexpr char const* WISH_GO_STATE = "going ahead with its wish";
@@ -1246,7 +1248,8 @@ namespace Asked
 // One observation of a person's line while the bot's wish waits for that person's word (CompanyRules::WaitsForWord).
 inline constexpr char const* OPEN =
     "What you want still waits for the player's word, and saying that it begins does not begin it. If they agree now, "
-    "go ahead with it as an act before you say so; if they ask you to wait, wait with it as an act.";
+    "go ahead with it as an act before you say so; if they ask you to wait, wait with it as an act. Their saying they "
+    "will go first is not that word.";
 }  // namespace Asked
 
 // ---------------------------------------------------------------------------------------------
@@ -1419,6 +1422,7 @@ inline constexpr char const* ROW_GOAL = "goal";
 inline constexpr char const* ROW_SOURCE = "source";
 inline constexpr char const* ROW_REASON = "reason";
 inline constexpr char const* ROW_STOP = "stop";
+inline constexpr char const* ROW_STOP_ELSEWHERE = "stop_elsewhere";
 inline constexpr char const* ROW_OPTION = "option";
 inline constexpr char const* ROW_CURRENT = "current";
 inline constexpr char const* ROW_TOTAL = "total";

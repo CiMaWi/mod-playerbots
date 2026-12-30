@@ -271,6 +271,16 @@ inline std::string_view RoleWord(Role role)
     return GroupPurposeRules::WordOf(ROLE_WORDS, static_cast<uint8_t>(role));
 }
 
+// What a dungeon's ask names: "<dungeon>, as <role>", without a role for an any seat (an empty word) or in guild chat;
+// empty for an unknown dungeon
+inline std::string DungeonAskDetail(std::string_view dungeon, std::string_view role, bool guild)
+{
+    std::string detail(dungeon);
+    if (detail.empty() || role.empty() || guild)
+        return detail;
+    return detail.append(", as ").append(role);
+}
+
 inline std::string_view StepWord(Step step)
 {
     return GroupPurposeRules::WordOf(STEP_WORDS, static_cast<uint8_t>(step));

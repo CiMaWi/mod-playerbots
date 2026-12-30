@@ -283,6 +283,7 @@ Topics::PlanInput PlanInputOf(Player* bot, PlayerbotAI* ai)
     in.inScope = ai->KeepsPossessions();
     in.seen = in.inScope && Planner::PublishedPlan(bot->GetGUID().GetRawValue(), in.view);
     in.nowMs = getMSTime();
+    in.mapId = bot->GetMapId();
     in.x = bot->GetPositionX();
     in.y = bot->GetPositionY();
     in.z = bot->GetPositionZ();

@@ -194,6 +194,21 @@ int main()
               "plan: a non-quest goal has no stops");
     }
 
+    // Plan: a stop on another map is not close by, whatever its coordinates say
+    {
+        PlanInput in = InScope();
+        SetGoal(in, Goals::GoalKind::Quest, 7, GoalApply::Source::Planner, "xp");
+        std::vector<QuestOrder>& orders = PlanOf(in).route.orders;
+        orders[0].x = 0.0f;
+        orders[1].x = 0.0f;
+        orders[0].mapId = 530;
+        PlanItems(in, items);
+        Check(items.size() >= 5 && items[3].word == "stop_elsewhere" && items[3].value == 2 && items[3].extra == 0,
+              "plan: a stop 40 yd off by coordinates on another map is elsewhere, without yards");
+        Check(items.size() >= 5 && items[4].word == "stop" && items[4].extra == 40,
+              "plan: a stop on the bot's map keeps its yards");
+    }
+
     // Options: top five, words, the current goal flagged, scope
     {
         PlanInput in = InScope();

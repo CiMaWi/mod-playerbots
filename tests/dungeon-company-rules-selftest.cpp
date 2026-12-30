@@ -569,7 +569,7 @@ void BotsAlone(uint32_t seed)
         {
             MemberPlace const place{dice.Below(9) != 0, dice.Below(9) != 0, dice.Below(9) ? DUNGEON_MAP : 1u,
                                     dice.Below(9) ? 5u : 6u, dice.Below(9) != 0};
-            places.push_back({place, false, dice.Coin(), dice.Coin()});
+            places.push_back({place, false, dice.Coin(), dice.Coin(), dice.Coin()});
             today.push_back(place);
         }
         uint32_t const group = dice.Below(5) ? GROUP : 0;
@@ -741,6 +741,11 @@ void Inside()
               !AllIn(true, GROUP, DUNGEON_MAP, {{{false, true, 0, 0}, true}, {in}}) &&
               !AllIn(true, GROUP, DUNGEON_MAP, {user}),
           "without the person, or without a bot, nobody is all in");
+    Check(AllIn(true, GROUP, DUNGEON_MAP, {user, {in}, {out, false, true, true, true}}) &&
+              AllIn(true, GROUP, DUNGEON_MAP, {user, {out, false, true, true, true}}) &&
+              !AllIn(true, GROUP, DUNGEON_MAP, {user, {in}, {out, false, true, true, false}}) &&
+              !AllIn(true, GROUP, DUNGEON_MAP, {{{false, true, 0, 0}, true}, {in, false, true, true, true}}),
+          "waits: all are in without the bot that waits outside, and it is counted again once freed");
 
     Entry entry{true, Kind::Dungeon, State::Ready, GroupPurposeRules::RUN_STEP, DUNGEON_MAP, 0, true, true, false};
     Check(GoesInWithPerson(entry), "a late bot goes in while the run goes");
@@ -838,13 +843,14 @@ void EveryWord()
     int wrong = 0;
     for (uint8_t packed = 0; packed < WORD_COUNT; ++packed)
         for (uint8_t said = 0; said <= static_cast<uint8_t>(Heard::Back); ++said)
-            for (uint32_t bits = 0; bits < 16; ++bits)
+            for (uint32_t bits = 0; bits < 32; ++bits)
                 for (WishKind const open :
                      {WishKind::None, WishKind::StartRun, WishKind::LeaveDungeon, WishKind::Errand})
                 {
                     Word const word = Unpacked(packed);
                     Heard const heard = static_cast<Heard>(said);
-                    Moment const moment{(bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0, open};
+                    Moment const moment{(bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0, open,
+                                        (bits & 16) != 0};
                     Hearing const hearing = Hear(word, heard, moment);
                     Word const& now = hearing.word;
                     bool ok = Packed(Unpacked(Packed(now))) == Packed(now) && Packed(word) == packed;
@@ -875,6 +881,16 @@ void EveryWord()
                     if (heard == Heard::Hold && moment.dungeon && moment.userInside && moment.started &&
                         open != WishKind::LeaveDungeon && word.leave != Leave::Go)
                         ok = ok && now.run == Run::Hold && Hear(now, Heard::Go, moment).word.run == Run::Go;
+                    // Behind the person there is nothing to start: only a pause or the leave question takes "go ahead"
+                    bool const goes = heard == Heard::Go || heard == Heard::ReadyCheck;
+                    if (goes && moment.userLeads && open != WishKind::LeaveDungeon && word.run != Run::Hold)
+                        ok = ok && hearing.why != Refused::None;
+                    if (heard == Heard::ReadyCheck && moment.userLeads && open == WishKind::LeaveDungeon &&
+                        moment.dungeon && moment.userInside && !moment.started && word.leave != Leave::Go)
+                        ok = ok && hearing.why == Refused::None;
+                    // "I'll lead" takes back a start not begun, and no pause
+                    if (heard == Heard::IllLead && moment.dungeon)
+                        ok = ok && now.run == (!moment.started && word.run == Run::Go ? Run::Unsaid : word.run);
                     wrong += ok ? 0 : 1;
                 }
     std::cout << "words: " << taken << " taken, " << refused << " refused\n";
@@ -896,6 +912,7 @@ void Questions(uint32_t seed, int& starts, int& leaves, int& says)
     uint32_t wipes = 0;
     uint32_t exits = 0;
     uint32_t away = 0;
+    bool left = false;
     std::set<std::pair<WishKind, uint32_t>> said;
     std::string const at = " (seed " + std::to_string(seed) + ")";
     for (uint32_t second = 1; second < 4000; second += 1 + dice.Below(60))
@@ -910,10 +927,15 @@ void Questions(uint32_t seed, int& starts, int& leaves, int& says)
             end.awaySeconds = inside ? 0 : second - away;
             end.wipesHere = wipes;
             end.leaveWord = word.leave == Leave::Go;
+            end.saidWait = word.leave == Leave::Stay;
             end.botInside = true;
             end.now = second;
             end.leavingSince = end.leaveWord ? second : 0;
             end.leaveSeconds = LEAVE_SECONDS;
+            // Groups-4 GD1: a silent person's bound ends the party, and with it these questions
+            left = AtEnd(end).what == Finish::WalkOut && !end.leaveWord;
+            Check(!left || (!inside && !dead && word.leave == Leave::Unsaid && end.awaySeconds >= LEAVE_SECONDS),
+                  "7: the bots leave by a clock only a person silent outside" + at);
             return RunWish({!dead && inside, started, inside, word, AtEnd(end).what, wipes, exits, open()});
         };
         uint32_t const event = dice.Below(12);
@@ -953,6 +975,8 @@ void Questions(uint32_t seed, int& starts, int& leaves, int& says)
         }
 
         WishNow const now = asked();
+        if (left)
+            return;
         CompanyRules::Stepped const step = CompanyRules::Step(wish, {second * 1000, handed, now, false}, clocks);
         wish = step.wish;
         if (step.say)
@@ -964,7 +988,7 @@ void Questions(uint32_t seed, int& starts, int& leaves, int& says)
         }
         if (wish.kind == WishKind::LeaveDungeon && wish.state == WishState::Going)
         {
-            Check(word.leave == Leave::Go, "7: the party leaves by the person's word only" + at);
+            Check(word.leave == Leave::Go, "7: the wish to leave is done by the person's word only" + at);
             ++leaves;
             return;
         }
@@ -1126,7 +1150,12 @@ struct Owned
     // GroupPurposeMgr::HearPerson
     Refused Say(Heard heard)
     {
-        Moment const moment{true, look.userInside, Goes(watch, look.ready, look.step), HasTankBot(party), Open()};
+        Moment const moment{true,
+                            look.userInside,
+                            Goes(watch, look.ready, look.step),
+                            HasTankBot(party),
+                            Open(),
+                            UserLeadsRun(party, look.word.lead)};
         Hearing const hearing = Hear(look.word, heard, moment);
         if (hearing.why != Refused::None)
             return hearing.why;
@@ -1207,6 +1236,44 @@ void Owner()
         run.Pass();
         Check(run.facts.first == 1 && run.watch.speaker == 5, "owner: without its tank bot the person goes first");
         Check(run.Say(Heard::YouLead) == Refused::NoTank, "owner: and no bot can");
+    }
+    {
+        Owned run;
+        run.AllIn();
+        run.Say(Heard::IllLead);
+        Check(run.Say(Heard::Go) == Refused::NoWish && run.Say(Heard::ReadyCheck) == Refused::NoWish &&
+                  run.look.word.run == Run::Unsaid,
+              "owner: behind the person there is nothing to start");
+        Check(run.Say(Heard::YouLead) == Refused::None, "owner: then the bot goes first");
+        run.Pass(5);
+        Check(run.Open() == WishKind::StartRun && !run.facts.mayStart, "owner: and asks anew");
+    }
+    {
+        Owned run;
+        run.AllIn();
+        run.Say(Heard::Go);
+        Check(run.Say(Heard::IllLead) == Refused::None && run.look.word.run == Run::Unsaid && !run.facts.mayStart,
+              "owner: who goes first takes back a start not begun");
+    }
+    {
+        Owned run;
+        run.AllIn();
+        run.Say(Heard::Go);
+        run.look.step = GroupPurposeRules::RUN_STEP;
+        run.Pass(2);
+        Check(run.Say(Heard::IllLead) == Refused::None && run.look.word.run == Run::Go &&
+                  run.Say(Heard::Hold) == Refused::None && run.Say(Heard::Go) == Refused::None &&
+                  run.look.word.run == Run::Go && !run.facts.held,
+              "owner: a pause of a person who goes first ends by go");
+    }
+    {
+        Owned run;
+        run.AllIn();
+        run.Say(Heard::IllLead);
+        run.look.userInside = false;
+        run.Pass(62);
+        Check(run.Open() == WishKind::LeaveDungeon && run.Say(Heard::Go) == Refused::None && run.facts.ends,
+              "owner: asked whether to leave, the person who goes first is answered");
     }
     {
         Owned run;
@@ -1360,6 +1427,94 @@ void WayOut()
         Check(run.ending.what == Finish::WalkOut, "way out: the bound counts from the leaving");
         run.Pass(2);
         Check(run.ending.what == Finish::End, "way out: and ends it with a bot inside");
+    }
+    for (bool const leads : {false, true})
+    {
+        // Groups-4 GD1: the person walked out of the run, whoever goes first
+        auto const out = [&started, leads](Owned& run)
+        {
+            started(run);
+            if (leads)
+                run.Say(Heard::IllLead);
+            run.look.userInside = false;
+            run.Pass();
+        };
+        // The bots' walk out and the purpose's end after it
+        auto const left = [](Owned& run)
+        {
+            if (!run.facts.ends || run.facts.done || run.ending.what != Finish::WalkOut)
+                return false;
+            run.look.botInside = false;
+            run.Pass();
+            return run.ending.what == Finish::End && run.ending.reason == EndReason::Cancelled;
+        };
+        {
+            Owned run;
+            out(run);
+            run.Pass(run.look.leaveSeconds - 1);
+            Check(!run.facts.ends && run.Open() == WishKind::LeaveDungeon &&
+                      told(run, 3, "leave_dungeon") + told(run, 5, "leave_dungeon") == 1,
+                  "silent: a second before the bound the party still asks and stands");
+            run.Pass();
+            Check(left(run), "silent: at the bound it leaves");
+        }
+        {
+            Owned run;
+            out(run);
+            run.Pass(100);
+            Check(run.Say(Heard::Hold) == Refused::None && run.look.word.leave == Leave::Stay, "silent: it says wait");
+            run.Pass(3600);
+            Check(!run.facts.ends, "silent: then it is waited for past every bound");
+
+            Owned gone;
+            out(gone);
+            gone.Pass(100);
+            gone.Say(Heard::Hold);
+            gone.party[0].online = false;
+            gone.Pass(gone.look.leaveSeconds);
+            Check(!gone.facts.ends, "silent: a logout after a wait has its own bound");
+            gone.Pass();
+            Check(left(gone), "silent: and that one no word lifts");
+
+            run.look.userInside = true;
+            run.Pass(5);
+            run.says.clear();
+            run.look.userInside = false;
+            run.Pass(run.look.leaveSeconds);
+            Check(!run.facts.ends && run.Open() == WishKind::LeaveDungeon && !run.says.empty(),
+                  "silent: out again after a wait it is asked anew");
+            run.Pass();
+            Check(left(run), "silent: with a new bound");
+        }
+        {
+            Owned run;
+            out(run);
+            run.Pass(14 * 60);
+            run.look.userInside = true;
+            run.Pass(30 * 60);
+            Check(!run.facts.ends && run.Open() == WishKind::None, "silent: back inside in time it is no more asked");
+            run.look.userInside = false;
+            run.Pass(run.look.leaveSeconds);
+            Check(!run.facts.ends, "silent: the next way out counts from its own start");
+        }
+        {
+            Owned run;
+            out(run);
+            run.Pass(100);
+            run.Say(Heard::Hold);
+            run.party[0].alive = false;
+            run.Pass(3600);
+            Check(!run.facts.ends && run.Open() == WishKind::None, "silent: out and dead is on its way back");
+            run.look.userInside = true;
+            run.Pass();
+            run.party[0].alive = true;
+            run.Pass(5);
+            run.look.userInside = false;
+            run.Pass(100);
+            Check(run.Open() == WishKind::LeaveDungeon, "silent: back in as a ghost, the wait is spent as well");
+            run.Pass(run.look.leaveSeconds);
+            Check(left(run), "silent: and the bound is a new one");
+        }
     }
     for (bool const leads : {false, true})
     {
@@ -1569,6 +1724,28 @@ void AfterWipe()
         Check(run.facts.ends && !run.facts.again, "wipe: a step ahead does not turn them round");
     }
     {
+        // The answer of a ghost holds over its way back (groups-4 GD1); a new way out ends it
+        Fallen run;
+        run.Wipe(3);
+        run.UserBack();
+        run.BotsBack();
+        run.Say(Heard::Go);
+        run.Pass(3);
+        run.says.clear();
+        run.Wipe(3);
+        run.UserOut();
+        run.BotsBack();
+        Check(run.Said("leave_dungeon") == 1 && run.Say(Heard::Hold) == Refused::None, "wipe: a ghost says wait");
+        run.UserBack();
+        Check(run.look.word.leave == Leave::Stay && run.Open() == WishKind::StartRun && run.Said("start_run") == 1,
+              "wipe: back inside it is asked for the next try, not again whether to leave");
+        run.UserOut();
+        run.party[0].alive = false;
+        run.Pass(2);
+        run.UserBack();
+        Check(run.look.word.leave == Leave::Unsaid, "wipe: a walk out that ended in a death spends the wait");
+    }
+    {
         // A bot never comes back
         Fallen run;
         run.Wipe();
@@ -1672,11 +1849,25 @@ void HelpAndEnd()
     facts.now = 5000;
     facts.awaySeconds = ASK_LEAVE_SECONDS - 1;
     Check(AtEnd(facts).what == Finish::None, "a person out in mid-run is waited for");
+    facts.awaySeconds = LEAVE_SECONDS - 1;
+    Check(AtEnd(facts).what == Finish::AskLeave, "the party asks, and waits up to the bound");
+    facts.awaySeconds = LEAVE_SECONDS;
+    Check(AtEnd(facts).what == Finish::WalkOut && AtEnd(facts).reason == EndReason::Cancelled,
+          "a silent person is left at the bound");
+    facts.userAlive = false;
+    Check(AtEnd(facts).what == Finish::None, "a ghost is not, however long its way back");
+    facts.userAlive = true;
+    facts.saidWait = true;
     facts.awaySeconds = 100000;
-    Check(AtEnd(facts).what == Finish::AskLeave, "the party asks, and leaves by no clock");
+    Check(AtEnd(facts).what == Finish::AskLeave, "one that said wait is left by no clock");
+    facts.userInside = true;
+    facts.saidWait = false;
+    Check(AtEnd(facts).what == Finish::None, "nor is one inside");
+    facts.userInside = false;
     facts.leaveWord = true;
     Check(AtEnd(facts).what == Finish::WalkOut && AtEnd(facts).reason == EndReason::Cancelled, "a word ends the run");
     facts.leaveWord = facts.userOnline = false;
+    facts.saidWait = true;  // no word of a person that is gone
     facts.awaySeconds = LEAVE_SECONDS - 1;
     Check(AtEnd(facts).what == Finish::None, "a logout is waited for");
     facts.awaySeconds = LEAVE_SECONDS;
@@ -1893,6 +2084,98 @@ void Pace()
 }
 
 // The one raise per death of a person in a dungeon party (GC17)
+// Groups-4 GD2a: a bot told to "wait here" in the party's own questions
+void Waiter()
+{
+    std::vector<uint32_t> inside;
+    auto const standsIn = [&inside](uint32_t guid)
+    { return std::find(inside.begin(), inside.end(), guid) != inside.end(); };
+    {
+        // One told to wait outside: nobody waits for it, freed it is missing as any other
+        Owned run;
+        auto const see = [&run, &standsIn]
+        {
+            run.look.botsIn = BotsIn(run.party, standsIn);
+            run.look.livesInside = LivesInside(run.party, standsIn);
+            run.Pass();
+        };
+        inside = {1, 3};
+        run.party[2].waits = true;
+        run.look.userInside = true;
+        run.look.step = GroupPurposeRules::ALL_IN_STEP;
+        see();
+        Check(run.look.botsIn && run.look.livesInside && run.facts.waits == Wait::StartWord && !run.facts.held,
+              "waits: the party inside waits for the person's word only");
+        Check(DungeonCompanyRules::WaitsHere(run.facts, 5) && !DungeonCompanyRules::WaitsHere(run.facts, 3) &&
+                  !DungeonCompanyRules::WaitsHere(run.facts, 0),
+              "waits: the driver reads who waits, on any map");
+        run.party[2].waits = false;
+        see();
+        Check(!DungeonCompanyRules::WaitsHere(run.facts, 5), "waits: freed, it is read as any other");
+        Check(!run.look.botsIn && run.facts.waits == Wait::Members, "waits: freed, the bot is waited for again");
+    }
+    {
+        // Everybody else dead: a wipe, whatever the waiting bot does; freed it is alive for the party again
+        Fallen run;
+        inside = {1, 3, 5};
+        run.party[2].waits = true;
+        run.party[0].alive = run.party[1].alive = false;
+        run.look.livesInside = LivesInside(run.party, standsIn);
+        run.look.botsIn = BotsIn(run.party, standsIn);
+        run.Pass(2);
+        Check(run.facts.wipes == 1 && !run.look.livesInside, "waits: alone alive among the dead, the party has wiped");
+        run.party[2].waits = false;
+        Check(LivesInside(run.party, standsIn), "waits: freed it lives for the party");
+        run.party[2].waits = true;
+        run.party[1].alive = true;
+        Check(BotsIn(run.party, standsIn) && LivesInside(run.party, standsIn),
+              "waits: after a wipe it is not missing either");
+    }
+    {
+        // The tank that goes first: the party holds as at the person's "wait", and goes on when it is freed
+        Fallen run;
+        run.party[1].waits = true;
+        run.Pass(100);
+        Check(run.facts.held && !run.facts.mayStart && run.facts.first == 3 && run.facts.waits == Wait::Held &&
+                  !run.facts.ends && run.look.word.run == Run::Go && run.says.empty(),
+              "waits: the run holds for the tank that leads, without a word");
+        run.look.userFights = true;
+        run.look.userNear = false;
+        run.Pass();
+        Check(run.facts.held && !run.facts.helps, "waits: as at the word, it does not walk to the person's fight");
+        run.look.userFights = false;
+        run.look.userNear = true;
+        run.party[1].waits = false;
+        run.Pass();
+        Check(!run.facts.held && run.facts.mayStart && run.facts.waits == Wait::None, "waits: freed, the run goes on");
+        // A second tank bot leads nothing
+        run.party.push_back({7, Who::RandomBot, false, true, true, true});
+        run.party.back().waits = true;
+        run.Pass();
+        Check(!run.facts.held && run.facts.mayStart && run.facts.first == 3, "waits: a second tank bot holds nobody");
+        // Nor does a tank bot behind a person that leads
+        run.party[1].waits = true;
+        run.Say(Heard::IllLead);
+        run.Pass();
+        Check(!run.facts.held && run.facts.first == 1, "waits: behind the person that leads no bot's wait holds");
+    }
+    {
+        // Before the start: nothing is asked while the tank waits
+        Owned run;
+        run.party[1].waits = true;
+        run.AllIn();
+        run.look.userYards = 40.0f;
+        run.Pass(100);
+        Check(run.facts.held && !run.facts.mayStart && run.says.empty(),
+              "waits: no start and no question before the tank is freed, though the person walks ahead");
+        run.look.userYards = 0.0f;
+        run.party[1].waits = false;
+        run.Pass(2);
+        Check(!run.facts.held && !run.facts.mayStart && run.Open() == WishKind::StartRun,
+              "waits: freed, it asks for the start");
+    }
+}
+
 void OneRaise()
 {
     RaiseOffers offers;
@@ -1939,6 +2222,7 @@ int main()
     Owner();
     WayOut();
     AfterWipe();
+    Waiter();
     OneRaise();
     HelpAndEnd();
     Pace();

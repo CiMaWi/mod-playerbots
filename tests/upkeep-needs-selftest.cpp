@@ -25,6 +25,7 @@
 #include "SkillPathBridge.h"
 #include "SkillPathTypes.h"
 #include "StrengthRead.h"
+#include "UnspentRules.h"
 #include "upkeep-fixture.h"
 
 namespace
@@ -3402,6 +3403,28 @@ void GroupProvisions(UpkeepIndex const& index)
           "a full stock buys nothing");
     Check(PlanProvisions(bot(CLASS_MAGE, 20, true, 10 * GOLD, 0, 0), food, water).empty(),
           "a grouped mage buys nothing: it conjures");
+
+    // groups-4 GD6: a purchase the full bags refused is not asked again (the errand's shop record feeds the lines)
+    BankMail::UnspentShop shop;
+    auto const noFit = [](std::uint32_t, std::uint32_t) { return false; };
+    auto const ask = [&](std::uint32_t freeSlots)
+    {
+        ProvisionBot full = bot(CLASS_PRIEST, 20, true, 10 * GOLD, 0, 0);
+        full.refusedStock = BankMail::RefusedKinds(shop, freeSlots, noFit);
+        return PlanProvisions(full, food, water);
+    };
+    auto const refuse = [&](ProvisionLine const& line)
+    { BankMail::ShopRefused(shop, {Planner::StockBit(line.kind), line.offer->item, line.lotSize}, 0); };
+
+    std::vector<ProvisionLine> const first = ask(0);
+    Check(first.size() == 2, "full bags, nothing refused yet: food and water are asked once");
+    refuse(*LineOf(first, UpkeepStock::Food));
+    std::vector<ProvisionLine> const waterOnly = ask(0);
+    Check(!LineOf(waterOnly, UpkeepStock::Food) && LineOf(waterOnly, UpkeepStock::Water),
+          "food refused: water is still bought");
+    refuse(*LineOf(waterOnly, UpkeepStock::Water));
+    Check(ask(0).empty(), "both refused and the bags still full: nothing is asked again");
+    Check(ask(1).size() == 2, "a slot free: both are asked again");
 
     std::vector<ProvisionLine> const poor =
         PlanProvisions(bot(CLASS_PRIEST, 20, true, 30 * 200 + 50, 0, 0), food, water);

@@ -649,6 +649,7 @@ struct ProvisionBot
     std::uint64_t money{0};
     std::uint32_t food{0};  // level-usable food and water in the bags
     std::uint32_t water{0};
+    Planner::StockMask refusedStock{0};  // kinds the bags refused (BankMail::RefusedKinds): no line for them
 };
 
 struct ProvisionLine
@@ -679,7 +680,7 @@ inline std::vector<ProvisionLine> PlanProvisions(ProvisionBot const& bot, std::v
     for (UpkeepStock const kind : {UpkeepStock::Food, UpkeepStock::Water})
     {
         std::uint32_t const held = kind == UpkeepStock::Food ? bot.food : bot.water;
-        if (!ProvisionShort(kind, bot.cls, held))
+        if ((bot.refusedStock & Planner::StockBit(kind)) || !ProvisionShort(kind, bot.cls, held))
             continue;
         ProvisionLine line;
         line.kind = kind;

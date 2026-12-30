@@ -1655,6 +1655,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "lfg-answer-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Actions"
+            ],
+            "success": "LFG ANSWER selftest: \\d+ checks, 0 failed \\(PASS\\)"
+        },
+        {
             "file": "mail-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

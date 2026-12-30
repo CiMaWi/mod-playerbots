@@ -46,7 +46,8 @@ enum class PlanRow : std::uint8_t
     Goal,
     Source,
     Reason,
-    Stop
+    Stop,
+    StopElsewhere  // on another map than the bot's: no yards
 };
 enum class QuestRow : std::uint8_t
 {
@@ -89,7 +90,8 @@ enum class OptionRow : std::uint8_t
 inline char const* RowWord(PlanRow row)
 {
     namespace L = BridgeTexts::Lookups;
-    static constexpr char const* words[] = {L::ROW_GOAL, L::ROW_SOURCE, L::ROW_REASON, L::ROW_STOP};
+    static constexpr char const* words[] = {L::ROW_GOAL, L::ROW_SOURCE, L::ROW_REASON, L::ROW_STOP,
+                                            L::ROW_STOP_ELSEWHERE};
     return words[static_cast<std::size_t>(row)];
 }
 inline char const* RowWord(OptionRow row)
@@ -178,7 +180,8 @@ struct PlanInput
     bool seen{false};     // the planner published the bot
     GoalApply::PlanView view;
     std::uint32_t nowMs{0};
-    float x{0.0f};  // the bot, for the orders' yards
+    std::uint32_t mapId{0};  // the bot, for the orders' yards
+    float x{0.0f};
     float y{0.0f};
     float z{0.0f};
     std::function<bool(std::uint32_t)> open;          // the quest is in the log and not complete
@@ -201,8 +204,8 @@ inline bool IsTask(Planner::QuestOrderNeed const& need)
 
 // Goal (kind word, seconds in, seconds planned: left = extra - value), source, reason, then the quest route's next
 // orders with a task of an incomplete log quest (first such quest's title, its open tasks there, yards from the bot;
-// questing-3 QT6b: the circuit's stops before). Without a goal: "none" and why (not_planner, paused, planning, the
-// last fallback word or idle)
+// questing-3 QT6b: the circuit's stops before). A stop on another map has no yards. Without
+// a goal: "none" and why (not_planner, paused, planning, the last fallback word or idle)
 inline void PlanItems(PlanInput const& in, std::vector<BotStateItem>& items)
 {
     items.clear();
@@ -236,11 +239,16 @@ inline void PlanItems(PlanInput const& in, std::vector<BotStateItem>& items)
                     first = need.quest;
             if (!openTasks)
                 continue;
+            std::string const title = in.title ? in.title(first) : std::string();
+            if (order.mapId != in.mapId)
+            {
+                items.push_back(Item(title, openTasks, 0, PlanRow::StopElsewhere));
+                continue;
+            }
             float const dx = order.x - in.x;
             float const dy = order.y - in.y;
             float const dz = order.z - in.z;
-            items.push_back(Item(in.title ? in.title(first) : std::string(), openTasks,
-                                 Rounded(std::sqrt(dx * dx + dy * dy + dz * dz)), PlanRow::Stop));
+            items.push_back(Item(title, openTasks, Rounded(std::sqrt(dx * dx + dy * dy + dz * dz)), PlanRow::Stop));
         }
 }
 

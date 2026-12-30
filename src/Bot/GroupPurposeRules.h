@@ -1022,17 +1022,20 @@ public:
     }
 
     // Groups-3 GC19: a server stop ended the run of a party with a person, which is not saved over it: the party is
-    // back at the set-out step, so that the person's entry and word start it anew, with a deadline of its own. False
-    // when the asker has none or its party was not all in
+    // back at the set-out step, so that the person's entry and word start it anew. Groups-4 GD1: whatever its step, it
+    // has a new deadline, since the stop may have outlasted the old one. False when the asker has none or its party was
+    // not all in
     bool RunStopped(uint32_t asker, uint32_t deadline)
     {
         auto const it = _byAsker.find(asker);
-        if (it == _byAsker.end() || it->second.kind != Kind::Dungeon || it->second.state != State::Ready ||
-            it->second.step <= SET_OUT_STEP)
+        if (it == _byAsker.end() || it->second.kind != Kind::Dungeon)
+            return false;
+
+        it->second.deadline = deadline;
+        if (it->second.state != State::Ready || it->second.step <= SET_OUT_STEP)
             return false;
 
         it->second.step = SET_OUT_STEP;
-        it->second.deadline = deadline;
         return true;
     }
 

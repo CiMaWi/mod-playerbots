@@ -256,9 +256,9 @@ LeadFacts LeadFactsOf(Player* asker, GroupPurposeRules::Purpose const* purpose)
     return facts;
 }
 
-// Groups-3 GC11: what a dungeon's ask names, "<dungeon>, as <role>" (no role for an any seat); empty for another
-// kind or an unknown dungeon
-std::string AskDetail(Request const& request, Planner::WhoEntry const& person)
+// Groups-3 GC11: what a dungeon's ask names (DungeonAskDetail, by the role of the person's seat); empty for another
+// kind
+std::string AskDetail(Request const& request, Planner::WhoEntry const& person, StarterRules::Scope where)
 {
     if (request.kind != Kind::Dungeon)
         return "";
@@ -267,22 +267,24 @@ std::string AskDetail(Request const& request, Planner::WhoEntry const& person)
     if (!entry)
         return "";
 
-    size_t const seat = SeatFor(request, OfferedRoles(person), person.level);
-    if (seat == request.slots.size())
-        return entry->name;
     namespace L = BridgeTexts::Lookups;
-    switch (request.slots[seat].role)
+    size_t const seat = SeatFor(request, OfferedRoles(person), person.level);
+    std::string_view role;
+    switch (seat == request.slots.size() ? Role::Any : request.slots[seat].role)
     {
         case Role::Tank:
-            return entry->name + ", as " + L::GROUP_ROLE_TANK;
+            role = L::GROUP_ROLE_TANK;
+            break;
         case Role::Healer:
-            return entry->name + ", as " + L::GROUP_ROLE_HEALER;
+            role = L::GROUP_ROLE_HEALER;
+            break;
         case Role::Damage:
-            return entry->name + ", as " + L::GROUP_ROLE_DAMAGE;
+            role = L::GROUP_ROLE_DAMAGE;
+            break;
         case Role::Any:
             break;
     }
-    return entry->name;
+    return DungeonAskDetail(entry->name, role, where == StarterRules::Scope::Guild);
 }
 
 // A bot a purpose holds runs no lfg or bg strategy (AiFactory): one that runs either is built again
@@ -737,13 +739,13 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
         {
             auto const entry = std::find_if(who->persons.begin(), who->persons.end(),
                                             [guid](Planner::WhoEntry const& person) { return person.guid == guid; });
-            std::string const detail = entry != who->persons.end() ? AskDetail(request, *entry) : "";
-            LOG_INFO("playerbots", "Assembly: {} asks {} to join ({})", NameOf(request.asker), NameOf(guid),
-                     detail.empty() ? std::string("no detail") : detail);
-            Player* personPlayer = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid));
             StarterRules::Scope const where = request.step == Step::Guild     ? StarterRules::Scope::Guild
                                               : request.step == Step::Earshot ? StarterRules::Scope::Yell
                                                                               : StarterRules::Scope::Whisper;
+            std::string const detail = entry != who->persons.end() ? AskDetail(request, *entry, where) : "";
+            LOG_INFO("playerbots", "Assembly: {} asks {} to join ({})", NameOf(request.asker), NameOf(guid),
+                     detail.empty() ? std::string("no detail") : detail);
+            Player* personPlayer = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid));
             if (where == StarterRules::Scope::Guild)
             {
                 // Queued for one person only: the line is heard by the whole guild

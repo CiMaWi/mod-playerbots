@@ -32,6 +32,13 @@ namespace
 {
 // Only a druid's Rebirth raises another in a fight; it is learned at level 20
 bool RaisesInFight(Player const* player) { return player->getClass() == CLASS_DRUID && player->GetLevel() >= 20; }
+
+// A bot under "wait here"; a person's own character under AI follows no such order
+bool Waits(Player* player)
+{
+    PlayerbotAI* const ai = GET_PLAYERBOT_AI(player);
+    return ai && ai->GetMaster() != player && ai->HasStrategy("stay", BOT_STATE_NON_COMBAT);
+}
 }  // namespace
 
 class FindDeadPlayer : public FindPlayerPredicate
@@ -61,6 +68,10 @@ Unit* PartyMemberToResurrect::Calculate()
     Group* const group = bot->GetGroup();
     if (!group)
         return FindPartyMember(finder);
+
+    bool const inDungeon = bot->GetMap()->IsDungeon();
+    if (!RaiseOrderRules::MayRaise(inDungeon, Waits(bot), false))
+        return nullptr;
 
     // KE5c: the raise's own order (RaiseOrderRules), within one rank the bot's subgroup first
     Player* const master = GetMaster();
@@ -92,7 +103,8 @@ Unit* PartyMemberToResurrect::Calculate()
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const player = ref->GetSource();
-        if (!player || !ReachRule::InReach(bot, player) || !finder.Check(player) || !Check(player))
+        if (!player || !ReachRule::InReach(bot, player) || !finder.Check(player) || !Check(player) ||
+            !RaiseOrderRules::MayRaise(inDungeon, false, Waits(player)))
             continue;
 
         bool const isTank = PlayerbotAI::IsTank(player);

@@ -256,6 +256,17 @@ void RolesOfClasses()
     Check(RoleWord(Role::Healer) == "healer" && ParseRole("tank") == Role::Tank && !ParseRole("dps"), "role words");
 }
 
+void AskDetails()
+{
+    Check(DungeonAskDetail("Deadmines", "tank", true) == "Deadmines", "guild line: the dungeon alone");
+    Check(DungeonAskDetail("Deadmines", "tank", false) == "Deadmines, as tank", "whisper and yell keep the role");
+    Check(DungeonAskDetail("Deadmines", "", false) == "Deadmines" &&
+              DungeonAskDetail("Deadmines", "", true) == "Deadmines",
+          "an any seat names no role");
+    Check(DungeonAskDetail("", "tank", false).empty() && DungeonAskDetail("", "tank", true).empty(),
+          "unknown dungeon: no detail");
+}
+
 void Cities()
 {
     Check(NearestCity({90.0f, 30.0f, 60.0f}) == 1u, "city: the shortest way");
@@ -2309,6 +2320,7 @@ int main()
 {
     PurposeMoves();
     RolesOfClasses();
+    AskDetails();
     Cities();
     WorthCities();
     StepOrder();
