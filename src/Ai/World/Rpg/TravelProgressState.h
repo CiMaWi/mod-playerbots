@@ -14,12 +14,11 @@
 
 #include "RouteTypes.h"
 
-// A trip's progress (TravelProgress.h): who owns the bot's movement, the walk and route budgets and the
-// spline samples. State reads only its own fields; Maintain, which steps it from a trip, stays in
-// TravelProgress.h.
+// A trip's progress (TravelProgress.h): who owns the bot's movement, the leg and route budgets and the
+// spline samples; the walk's own budget is its record's (WalkWatch.h). State reads only its own fields; Maintain, which
+// steps it from a trip, stays in TravelProgress.h.
 namespace TravelProgress
 {
-constexpr std::uint32_t WALK_BUDGET_MS = 90'000;
 constexpr std::uint32_t SAMPLE_MS = 1'000;
 constexpr std::uint32_t OFF_MESH_PROBE_MS = 2 * SAMPLE_MS;
 constexpr float ADVANCE_YARDS = 5.0f;
@@ -152,14 +151,13 @@ class State
 public:
     // The clocks count the time the bot could act on its leg (owner Walk or Leg), and only between two samples of the
     // same owner: the sample that ends a fight, control, loot or a wait adds nothing for its span, and none of them
-    // resets a clock. The walk budget counts walking; the leg clock every leg the follower moves itself; the route
-    // clock the leg clocks summed over the route. Transport legs and route answers are bounded on the wall clock
+    // resets a clock. The walk clock counts walking without 5 yd of the own move (the off-mesh probe); the leg clock
+    // every leg the follower moves itself; the route clock the leg clocks summed over the route. Transport legs and
+    // route answers are bounded on the wall clock
     Sample Observe(std::uint32_t now, Owner owner, bool combat, std::uint32_t lootCompleted)
     {
         Sample sample{!_observed, combat != _combat, _observed && lootCompleted != _lootCompleted};
         bool const acting = owner == Owner::Walk || owner == Owner::Leg;
-        if (!acting)
-            ++_breaks;
         if (_observed && _timeValid && owner == _owner && acting)
         {
             std::uint32_t const elapsed = now - _lastMs;
@@ -203,12 +201,6 @@ public:
     {
         _sampled = true;
         _sampleMs = now;
-    }
-
-    void CheckWalkBudget()
-    {
-        if (_owner == Owner::Walk && _walkMs >= WALK_BUDGET_MS)
-            Latch(Overdue::Walk);
     }
 
     void AttemptWalk() { _attemptedWalk = true; }
@@ -320,8 +312,6 @@ public:
 
     char const* TakeResume() { return ResumeWord(std::exchange(_resume, Owner::Exempt)); }
 
-    // Samples that found the bot's time owned by neither the walk nor the leg (the still rule, PB13i)
-    std::uint32_t Breaks() const { return _breaks; }
     std::uint32_t RouteMs() const { return _routeMs; }
     std::uint32_t LegMs() const { return _legMs; }
     std::uint32_t WalkMs() const { return _walkMs; }
@@ -362,7 +352,6 @@ private:
     bool _sampled{false};
     bool _rebase{true};
     bool _interruptedWalk{false};
-    std::uint32_t _breaks{0};
     bool _ownsMotion{false};
     bool _attemptedWalk{false};
     bool _probed{false};

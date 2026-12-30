@@ -151,9 +151,9 @@ void PlayerbotAI::AskEngineRules()
 {
     uint32 const nowMs = getMSTime();
     bool const due = engineAskDue && static_cast<int32>(nowMs - engineAskAtMs) >= 0;
-    bool const regular =
-        (inCombat || currentState == BOT_STATE_COMBAT) && getMSTimeDiff(engineAskedMs, nowMs) >= EngineRules::ASK_MS;
-    if (!due && !regular)
+    bool const engineInCombat = currentState == BOT_STATE_COMBAT;
+    if (!EngineRules::AskNow(due, inCombat || engineInCombat, getMSTimeDiff(engineAskedMs, nowMs), engineInCombat,
+                             bot->IsInCombat(), Steering::AwaitedGiveUp(this) != 0))
         return;
     engineAskDue = false;
     engineVictimFallMs =
@@ -262,6 +262,7 @@ void PlayerbotAI::AskEngineRules()
         facts.pulls = Steering::Pulls(this);
         facts.victimFought = engineMemory.victimFell || victim->GetVictim();
         facts.wayClosed = Steering::WayClosed(this, victim->GetGUID().GetRawValue());
+        facts.walkBlocked = Steering::AttackBlocked(this, victim->GetGUID().GetRawValue());
         facts.stealthed = bot->HasStealthAura();
     }
     chosenNotBegun = EngineRules::ChosenNotBegun(facts) ? victim->GetGUID() : ObjectGuid::Empty;

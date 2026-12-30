@@ -1767,72 +1767,6 @@ void UnarmedCases()
     Check(Gather::DropCreatureStops(only, false, true) == 0 && only.size() == 1, "unarmed: nothing to refuse, no row");
 }
 
-// The walk's watch (WR13d-2): movement against an anchor, not the distance to the stop. Ticks of 1 s; `walk` steps
-// the bot by `step` yards a tick for `ticks` ticks along x and says whether the watch fired on any of them; `fresh`
-// starts a new stop's walk
-void WalkCases()
-{
-    std::array<float, 3> anchor{};
-    std::uint32_t stalled = 0;
-    std::array<float, 3> at{};
-    bool first = true;
-    auto const fresh = [&]()
-    {
-        anchor = {};
-        stalled = 0;
-        at = {100.0f, 0.0f, 0.0f};
-        first = true;
-    };
-    auto const walk = [&](float step, int ticks, std::uint32_t tickMs = 1000)
-    {
-        bool fired = false;
-        for (int i = 0; i < ticks; ++i)
-        {
-            at[0] += step;
-            fired = Gather::WalkStalled(anchor, stalled, first, tickMs, at) || fired;
-            first = false;
-        }
-        return fired;
-    };
-    // A detour: the stop lies at x = 0, the bot walks away from it (x grows) for two minutes at 2 yd a tick, then back
-    fresh();
-    Check(!walk(2.0f, 120) && !walk(-2.0f, 120), "walk: a detour away from the stop is never given up");
-    fresh();
-    Check(!walk(0.0f, 30), "walk: 29 s standing after the first tick is not yet a stall");
-    Check(walk(0.0f, 1), "walk: 30 s standing still is a stall (negative control: a frozen bot ends)");
-    fresh();
-    // EC12 (replaces "a 6 s pause is not counted, the clock is held"): a pause counts, at most WALK_GAP_MS
-    Check(!walk(0.0f, 21) && !walk(0.0f, 1, 6000) && !walk(0.0f, 4) && walk(0.0f, 1),
-          "walk: a 6 s pause counts as the 5 s gap cap, not zero and not 6 s");
-    fresh();
-    Check(!walk(0.0f, 25) && !walk(6.0f, 1) && !walk(0.0f, 29) && walk(0.0f, 1),
-          "walk: moving 5 yd from the anchor restarts the clock");
-    fresh();
-    Check(!walk(1.0f, 30) && walk(0.0f, 30),
-          "walk: steps of 1 yd that add up to 5 yd move the anchor; standing stalls");
-    fresh();
-    // EC12 (replaces "ticks far apart never count toward the stall"): each far tick counts the gap cap, so a bot
-    // standing across sparse ticks still stalls
-    Check(!walk(0.0f, 1) && !walk(0.0f, 5, 20000) && walk(0.0f, 1, 20000),
-          "walk: control: ticks far apart count the 5 s gap cap each, a bot standing across them stalls");
-    fresh();
-    Check(!walk(0.0f, 25) && !walk(6.0f, 1, 20000) && !walk(0.0f, 29) && walk(0.0f, 1),
-          "walk: a far tick with 5 yd of movement credits it: the clock restarts (fails on the old gap rule)");
-    fresh();
-    Check(!walk(6.0f, 12, 20000) && !walk(0.0f, 29) && walk(0.0f, 1),
-          "walk: sparse ticks with movement between them, then dense standing, give no early stall");
-    // AS18b: the ticks while the steering layer goes round a creature for the walk are a pause
-    fresh();
-    bool steeredFired = walk(0.0f, 25);
-    for (int i = 0; i < 120; ++i)
-    {
-        at[1] = static_cast<float>(i % 3);
-        steeredFired = Gather::WalkStalled(anchor, stalled, false, 1000, at, true) || steeredFired;
-    }
-    Check(!steeredFired && !walk(0.0f, 5) && walk(0.0f, 1),
-          "walk: two minutes the layer steers count nothing; the clock goes on from its balance and still runs out");
-}
-
 // The server's rates (WR29): a take's skill points are the chance times the gathering step, at most to the cap, the
 // economy reference's gathering and skinning skill values met; a kill's coins are its gold range's mean times the money
 // rate
@@ -4015,7 +3949,6 @@ int main(int argc, char** argv)
     SightCases();
     RefusalCases();
     UnarmedCases();
-    WalkCases();
     Search();
     PoolCases();
     PoolSearchChecks();

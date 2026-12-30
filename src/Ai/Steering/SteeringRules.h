@@ -163,6 +163,13 @@ enum class Mutant : std::uint8_t
     BusyKeepsHome,
     WalkOpensUnseen,
     WalkChosenUnbound,
+    UnheardHeld,
+    HeardForgotten,
+    UnreadHeld,
+    TurnTakesNew,
+    RepeatsAtOnce,
+    RepeatIsAnyEnd,
+    RepeatIsAnyCreature,
     WalkDoorForHeld,
     WalkOrderEndOnly,
     WalkGoalOpens,
@@ -4214,7 +4221,7 @@ inline ChosenEnd KeepChosen(WalkChosen const& mark, ChosenFacts const& facts, st
 }
 
 // The walk source's holds (AS18c): the bot kept at its spot under the keep-outs, while the walk's answer is a wait or a
-// give-up that its walk has not taken yet (Steering::TakeBlocked)
+// give-up that its walk has not taken yet (Steering::WalkBlocked)
 enum class WalkHold : std::uint8_t
 {
     None,
@@ -4223,6 +4230,73 @@ enum class WalkHold : std::uint8_t
 };
 
 constexpr std::uint32_t BLOCKED_HOLD_MS = 3000;  // a walk takes the give-up at its next tick
+
+// A walk that found no way round and that nobody hears (no record of its own) is let go at once (awareness-6 AY5,
+// AY.6). The same end shut by the same creature once more stands this long: its next order would else fail many times a
+// second
+constexpr std::uint32_t REPEAT_MS = 2000;
+constexpr float SAME_END_YARDS = 3.0f;
+
+struct GivenUpWalk
+{
+    Point end;
+    std::uint64_t creature = 0;  // the one the give-up names
+};
+
+// The last walk let go
+struct ForgottenWalk
+{
+    std::uint32_t atMs = 0;  // 0: none
+    GivenUpWalk walk;
+};
+
+// Who reads the give-up the layer holds the bot at: nobody (no record of the walk's own), its owner in the AI's next
+// turn, or the owner did not ask in that turn
+enum class GiveUpReader : std::uint8_t
+{
+    None,
+    Awaited,
+    Missed
+};
+
+// The AI's turn is over that began at give-up number `asked` (0: at none); `number`: the give-up held now. The layer
+// cannot know whether the owner still keeps its record (dropped, its driver stopped, its trip without a leg), but one
+// that does asks before it orders again: after a turn without the question the bot is let go (LetsGo), stopped and with
+// no order. An owner that was kept from asking (another action's turn, scheduled work of its own) reads it at a later
+// turn all the same, within BLOCKED_HOLD_MS. O(1)
+inline void EndTurn(GiveUpReader& reader, std::uint32_t asked, std::uint32_t number)
+{
+    bool over = asked && asked == number;
+#ifdef STEERING_RULES_MUTANTS
+    over = (over || mutant == Mutant::TurnTakesNew) && mutant != Mutant::UnreadHeld;
+#endif
+    if (over && reader == GiveUpReader::Awaited)
+        reader = GiveUpReader::Missed;
+}
+
+// Whether a walk at its give-up is let go at once; `last` notes it then. A heard one stands while its owner's turn to
+// read it is still to come. O(1)
+inline bool LetsGo(bool heard, GivenUpWalk const& walk, std::uint32_t nowMs, ForgottenWalk& last)
+{
+    bool forgets = !heard;
+#ifdef STEERING_RULES_MUTANTS
+    forgets = (forgets || mutant == Mutant::HeardForgotten) && mutant != Mutant::UnheardHeld;
+#endif
+    if (!forgets)
+        return false;
+    bool sameEnd = std::hypot(last.walk.end.x - walk.end.x, last.walk.end.y - walk.end.y) <= SAME_END_YARDS;
+    bool sameCreature = last.walk.creature == walk.creature;
+    bool soon = last.atMs && nowMs - last.atMs < REPEAT_MS;
+#ifdef STEERING_RULES_MUTANTS
+    sameEnd = sameEnd || mutant == Mutant::RepeatIsAnyEnd;
+    sameCreature = sameCreature || mutant == Mutant::RepeatIsAnyCreature;
+    soon = soon && mutant != Mutant::RepeatsAtOnce;
+#endif
+    if (soon && sameEnd && sameCreature)
+        return false;
+    last = {nowMs ? nowMs : 1, walk};
+    return true;
+}
 }  // namespace SteeringRules
 
 #undef STEERING_JUMP_WRONG

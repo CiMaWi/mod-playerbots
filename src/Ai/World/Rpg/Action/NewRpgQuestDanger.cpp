@@ -27,6 +27,16 @@
 #include "Timer.h"
 #include "TravelMgr.h"
 
+bool NewRpgDoQuestAction::AttackFoe(NewRpgInfo::DoQuest& data, ObjectGuid foe)
+{
+    if (!botAI->DoSpecificAction("new rpg attack quest target", Event(), true))
+        return false;
+    // The combat engine orders the walk later, by the creature's name
+    data.held.foe = foe;
+    Steering::HearsBlocked(botAI, foe.GetRawValue());
+    return true;
+}
+
 // Awareness AS13 (AS.29): a flight does not end the order; the danger awareness raised while it ran does, `danger`,
 // read at every step of the order out of combat (its walk, wait and engage alike: a bot fleeing on its way to the
 // target never reaches the engage while the danger lasts; ASL1). AwarenessRules::DangerEndsOrder is the rule
@@ -38,13 +48,15 @@ bool NewRpgDoQuestAction::EndsInDanger(NewRpgInfo::DoQuest& data)
         return false;
     Planner::QuestOrderRun& run = data.order;
     // Awareness AS18c (AS.33, AS.55, AV.41): the walk found no way round a creature: the order's own walk
-    // (QuestFieldExec::OwnsGiveUp, Steering::TakeBlocked), or the end of the order's trip, which replanned by itself
-    // first (RpgStatus::TakeTripBlocked); the order ends `danger`, awareness's `way_blocked`
+    // (QuestFieldExec::OwnsGiveUp, WalkBlocked), an attack on its held target too (AV.41), or the end of the order's
+    // trip, which replanned by itself first (RpgStatus::TakeTripBlocked); the order ends `danger`, awareness's
+    // `way_blocked`
     std::vector<BlockedWay::Spot> shut;
     HeldTrip const* const trip = botAI->GetTravel().Trip();
     bool const walksToTarget = !data.held.targetGuid.IsEmpty() && data.walkToTarget && data.walkDest != WorldPosition();
+    // The foe can be another than the target: one that stands in the way of its use
     bool const ownWalk = !ender && Planner::QuestFieldExec::OwnsGiveUp(trip, trip && trip->aside, walksToTarget) &&
-                         Steering::TakeBlocked(botAI, nullptr, &shut);
+                         (WalkBlocked(data.held.targetGuid, &shut) || WalkBlocked(data.held.foe, &shut));
     // Awareness-7 AZ13: a trip's creatures were noted as its legs failed
     if (ownWalk)
         NewRpgHelpers::NoteOrderShutBy(botAI, shut);

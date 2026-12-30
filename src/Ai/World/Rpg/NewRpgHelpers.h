@@ -64,7 +64,7 @@ bool QuestKeepsOnFoot(PlayerbotAI* botAI);
 // A bot seated by its order's wait stands up, with a quest_exec `stand_up` row (reason `why`, value the seconds sat);
 // any other bot is left as it is. O(1)
 void StandFromOrderWait(PlayerbotAI* botAI, char const* why);
-// Awareness-7 AZ13 (AZ.6): a walk of the bot's quest order was given up (Steering::TakeBlocked) at the creatures of
+// Awareness-7 AZ13 (AZ.6): a walk of the bot's quest order was given up (Steering::WalkBlocked) at the creatures of
 // `shut` and the one its row names: the order remembers their entries (QuestFieldExec::NoteShutBy). A bot on no order
 // remembers none. O(shut)
 void NoteOrderShutBy(PlayerbotAI* botAI, std::vector<BlockedWay::Spot> const& shut);

@@ -142,15 +142,26 @@ bool WayClosed(PlayerbotAI const* botAI, std::uint64_t unit);
 // The creature the walk attacks (AS18c, §19.7): named only while the walk's attack call runs, which the quest
 // executor's attack action reads before its status's held target; 0 otherwise
 std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
-// Whether the walk found no way round (AS18c, danger `way_blocked`) within SteeringRules::BLOCKED_HOLD_MS: true once,
-// to the walk that asks first, and the hold that kept the bot ends. A trip fails its leg, the quest executor ends its
-// order `danger`, the gather walk its status with the danger outcome. PI1: `by`, where given, gets the creatures the
-// walk found no way round; AV5a: `shut` gets them with where they stood. AV5b (AV.39): with `end`, only the give-up of
-// a walk that ends there is taken, else it is left for the walk it is
-bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by = nullptr,
-                 std::vector<BlockedWay::Spot>* shut = nullptr, Position const* end = nullptr);
+// The bot's last order belongs to a walk whose owner asks WalkBlocked: a walk with a record (WalkWatch::Ordered), the
+// loot walk, a dungeon run's driver (DcWayPull::Heard). Called right after the order. `goal`: the raw guid of the
+// creature it goes to, whose attack orders are the walk's too. A walk that is not noted here is let go at once where no
+// way leads round (SteeringRules::LetsGo). Returns the order's launch, 0 without one. On the bot's map thread
+std::uint32_t HearsBlocked(PlayerbotAI* botAI, std::uint64_t goal = 0);
+// Whether the layer took over the order of this launch, or one to this goal, and found no way round (AS18c, danger
+// `way_blocked`) within SteeringRules::BLOCKED_HOLD_MS: true once, and the hold that kept the bot ends. `shut` gets the
+// creatures and where they stood. Another walk's give-up is left for that walk
+bool WalkBlocked(PlayerbotAI* botAI, std::uint32_t launch, std::uint64_t goal = 0,
+                 std::vector<BlockedWay::Spot>* shut = nullptr);
+// Whether the layer holds the bot at such a give-up of the walk that attacks this unit; takes nothing. The combat
+// engine lets the unit go then, for its walk's owner runs outside a fight only. O(1)
+bool AttackBlocked(PlayerbotAI const* botAI, std::uint64_t unit);
+// The AI's turn around the give-up the layer holds the bot at: its number before the turn (0: none), given back after
+// it. A give-up the turn did not take has no reader left, and the layer's next step lets the bot go
+// (SteeringRules::EndTurn). O(1)
+std::uint32_t AwaitedGiveUp(PlayerbotAI const* botAI);
+void EndTurn(PlayerbotAI* botAI, std::uint32_t asked);
 // Awareness-7 AZ13: the creature the walk's last `walk` row names, after a give-up the one that shut it, one the bot
-// does not see now too (TakeBlocked's `shut` leaves those out); 0: none, or the ground. O(1)
+// does not see now too (WalkBlocked's `shut` leaves those out); 0: none, or the ground. O(1)
 std::uint64_t WalkCreature(PlayerbotAI const* botAI);
 // Planner PQ9: how the layer holds up the walk that ends at `end`: it waits for the way now, or attacked a creature for
 // it since `sinceMs` (getMSTime). O(list)
@@ -175,10 +186,6 @@ void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, flo
 // While the walk source holds a walk one of them noted, another place gives the bot back at once (`walk back
 // other_end`), with the walk's state and a give-up nobody took. On the bot's map thread
 void WalkGoesTo(PlayerbotAI* botAI, Position const& place);
-// Whether a give-up waits for its walk (TakeBlocked), stale or not; takes nothing. O(1)
-bool HasBlocked(PlayerbotAI const* botAI);
-// A new status: a give-up the old one did not take (TakeBlocked) is not the new one's
-void DropBlocked(PlayerbotAI* botAI);
 // AU1: whoever orders a walk may name the creature it walks to fight. The walk neither goes round, waits for nor holds
 // off that creature (it is one of TargetsOf's slots), and never opens that fight itself: the caller pulls. The stamp
 // lapses SteeringRules::WALK_GOAL_MS after the last note, at a fight's begin and at the creature's death, so a

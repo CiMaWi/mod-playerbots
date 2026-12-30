@@ -653,7 +653,8 @@ struct Moves
     bool generator = false;  // an order of the core runs, whoever gave it
     std::uint8_t generatorType = 0;
     bool spline = false;
-    bool walks = false;  // the spline leads on from where the bot stands; a turn's does not
+    bool walks = false;        // the spline leads on from where the bot stands; a turn's does not
+    std::uint32_t leftMs = 0;  // of the order's whole way (LeftMs)
 };
 
 // What the step keeps between two looks. Another's move has the bot until its end; a launch of an action and a stop by

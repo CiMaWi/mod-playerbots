@@ -669,7 +669,10 @@
         {
             "file": "dungeon-run-selftest.cpp",
             "includes": [
-                "src/Bot"
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "dungeon-run: \\d+ passed, 0 failed"
         },
@@ -3190,19 +3193,30 @@
             "success": "walk-choice: \\d+ passed, 0 failed"
         },
         {
+            "file": "vessel-crossing-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel"
+            ],
+            "success": "mutants missed: 0[\\s\\S]*vessel-crossing: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "walk-rules-selftest.cpp",
+            "includes": [
+                "src/Mgr/Move",
+                "src/Ai/Steering",
+                "src/Ai/Base/Value"
+            ],
+            "success": "mutants missed: 0[\\s\\S]*walk-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "way-circle-selftest.cpp",
             "includes": [
                 "src/Ai/Steering",
                 "src/Ai/Awareness"
             ],
             "success": "way-circle: \\d+ passed, 0 failed"
-        },
-        {
-            "file": "give-up-selftest.cpp",
-            "includes": [
-                "src/Ai/Steering"
-            ],
-            "success": "give-up: \\d+ passed, 0 failed"
         },
         {
             "file": "way-route-selftest.cpp",

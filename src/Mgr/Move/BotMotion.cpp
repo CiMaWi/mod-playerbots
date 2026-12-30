@@ -507,6 +507,7 @@ BotMotionRules::Moves Read(PlayerbotAI* botAI)
     BotMotionRules::Settle(now.record, look);
     now.runs = BotMotionRules::Runs(now.record, look);
     now.own = store.mover == bot.GetGUID().GetRawValue();
+    now.leftMs = BotMotionRules::LeftMs(now.record, look, getMSTime());
     return now;
 }
 

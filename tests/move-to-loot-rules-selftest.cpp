@@ -4,19 +4,16 @@
  * or (at your option) any later version.
  */
 
-// Selftest of the move to loot's give-up (src/Ai/Base/Actions/MoveToLootRules.h, needs and errands NR5): a target the
-// bot gets no nearer to is given up 5 s after its first call, also when the calls come 10 s or more apart (the old
-// rule restarted the clock at such a gap and never gave up); a gain restarts the clock, jitter does not; a reached
-// target is never given up; a new target starts its own clock; a chest the chest rule took (QT41) restarts its clock
-// after a pause between calls; a target farther than max(loot distance, its reach) is beyond reach (planner PN41);
-// a target without a way within the approach's bound is dropped at once, one whose order is held is not (PC5).
-// Where the bot stands is a live test (nr-loot-mounted); the far target was shown live once (planner PN41's runs) and
-// the night check move_to_loot_stalls_per_1000_bot_hours (stalls.sql) counts what it leaves.
+// Selftest of the move to loot's rules (src/Ai/Base/Actions/MoveToLootRules.h): a target farther than max(loot
+// distance, its reach) is beyond reach (planner PN41); a target without a way within the approach's bound is dropped at
+// once, one whose order is held is not (PC5); the bot's own kill comes first (PX.14); a chest or a node gives way to a
+// wait or a fight for the way (PQ9). A walk that gets no shorter is the walk record's (tests/walk-rules-selftest.cpp).
+// The far target was shown live once (planner PN41's runs) and the night check move_to_loot_stalls_per_1000_bot_hours
+// (stalls.sql) counts what it leaves.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/Base/Actions tests/move-to-loot-rules-selftest.cpp
 
 #include <cstdio>
-#include <initializer_list>
 
 #include "MoveToLootRules.h"
 
@@ -37,130 +34,11 @@ void Check(bool ok, char const* what)
     ++failed;
     std::printf("FAILED: %s\n", what);
 }
-
-constexpr float CONTACT = 0.45f;  // Playerbots.ContactDistance's default
-constexpr std::uint64_t CORPSE = 0xF130000000001234ull;
-constexpr std::uint64_t OTHER = 0xF130000000005678ull;
-
-// Calls every `gapMs` at a fixed `yards` from the first call at `startMs`, for at most `forMs`: the ms after the
-// first call at which the target was given up, or -1
-long GivenUpAfter(Watch& watch, std::uint64_t target, float yards, std::uint32_t startMs, std::uint32_t gapMs,
-                  std::uint32_t forMs)
-{
-    for (std::uint32_t t = 0; t <= forMs; t += gapMs)
-        if (GiveUp(watch, target, yards, startMs + t, CONTACT))
-            return static_cast<long>(t);
-    return -1;
-}
 }  // namespace
 
 int main()
 {
-    // Out of reach, calls on every tick (1 s): given up at the first call 5 s after the first
-    {
-        Watch watch;
-        Check(GivenUpAfter(watch, CORPSE, 8.0f, 1000, 1000, 30000) == 5000, "ticks 1 s apart: given up at 5 s");
-        Check(watch.target == 0, "a give-up clears the watch");
-    }
-
-    // Out of reach, calls 10 s and 12 s apart (another action claims the ticks between): the second call gives up
-    for (std::uint32_t const gap : {10000u, 12000u, 30000u})
-    {
-        Watch watch;
-        Check(GivenUpAfter(watch, CORPSE, 8.0f, 1000, gap, 120000) == static_cast<long>(gap),
-              "calls 10 s or more apart: given up at the second call");
-    }
-
-    // The clock counts from the first call, not from a later one: no call restarts it without a gain
-    {
-        Watch watch;
-        Check(!GiveUp(watch, CORPSE, 8.0f, 0, CONTACT), "first call keeps the target");
-        Check(!GiveUp(watch, CORPSE, 8.0f, 4999, CONTACT), "4.999 s without a gain keeps it");
-        Check(GiveUp(watch, CORPSE, 8.0f, 5000, CONTACT), "5 s without a gain gives it up");
-    }
-
-    // A gain of more than half a yard restarts the clock; jitter does not; a step back does not
-    {
-        Watch watch;
-        GiveUp(watch, CORPSE, 10.0f, 0, CONTACT);
-        Check(!GiveUp(watch, CORPSE, 9.0f, 4000, CONTACT), "a gain keeps the target");
-        Check(!GiveUp(watch, CORPSE, 9.0f, 8999, CONTACT), "5 s counted from the gain");
-        Check(GiveUp(watch, CORPSE, 9.0f, 9000, CONTACT), "5 s after the gain without another: given up");
-
-        Watch jitter;
-        GiveUp(jitter, CORPSE, 10.0f, 0, CONTACT);
-        GiveUp(jitter, CORPSE, 9.6f, 3000, CONTACT);
-        Check(GiveUp(jitter, CORPSE, 9.7f, 5000, CONTACT), "jitter under half a yard is no gain");
-
-        Watch back;
-        GiveUp(back, CORPSE, 6.0f, 0, CONTACT);
-        Check(GiveUp(back, CORPSE, 9.0f, 5000, CONTACT), "pulled farther away: given up");
-    }
-
-    // A bot moving steadily nearer is never given up, however long the way
-    {
-        Watch watch;
-        bool given = false;
-        for (std::uint32_t t = 0; t <= 60000; t += 1000)
-            given = given || GiveUp(watch, CORPSE, 14.0f - t / 6000.0f, t, CONTACT);
-        Check(!given, "steady gains: never given up");
-    }
-
-    // At the target (within the contact distance and its margin) it is never given up
-    {
-        Watch watch;
-        Check(GivenUpAfter(watch, CORPSE, CONTACT + REACHED_MARGIN_YARDS, 0, 1000, 60000) == -1,
-              "at the margin: never given up");
-        Check(GivenUpAfter(watch, CORPSE, 1.0f, 0, 12000, 60000) == -1, "at the target, sparse calls: never");
-    }
-
-    // A new target starts its own clock; the old one's time does not carry over
-    {
-        Watch watch;
-        GiveUp(watch, CORPSE, 8.0f, 0, CONTACT);
-        Check(!GiveUp(watch, OTHER, 8.0f, 4000, CONTACT), "a new target keeps its first call");
-        Check(!GiveUp(watch, OTHER, 8.0f, 8999, CONTACT), "its clock starts at its own first call");
-        Check(GiveUp(watch, OTHER, 8.0f, 9000, CONTACT), "and gives up 5 s after it");
-        Check(!GiveUp(watch, CORPSE, 8.0f, 9500, CONTACT), "after a give-up the old target starts afresh");
-    }
-
-    // A chest the chest rule took (QT41, pauseRestarts): a call 5 s or more after the one before (a fight on the way)
-    // restarts the clock from where the bot stands; calls that keep coming without a gain still give it up
-    {
-        Watch watch;
-        GiveUp(watch, CORPSE, 20.0f, 0, CONTACT, true);
-        Check(!GiveUp(watch, CORPSE, 22.0f, 30000, CONTACT, true), "chest: a fight's pause restarts the clock");
-        Check(!GiveUp(watch, CORPSE, 22.0f, 34999, CONTACT, true), "chest: 5 s counted from the resumed call");
-        Check(GiveUp(watch, CORPSE, 22.0f, 35000, CONTACT, true), "chest: no gain since the resume: given up");
-
-        Watch plain;
-        GiveUp(plain, CORPSE, 20.0f, 0, CONTACT);
-        Check(GiveUp(plain, CORPSE, 22.0f, 30000, CONTACT), "another target: the pause counts, given up");
-
-        Watch steady;
-        Check(GivenUpAfter(steady, CORPSE, 8.0f, 0, 1000, 30000) == 5000, "chest rule off: calls 1 s apart, 5 s");
-        Watch chestSteady;
-        long givenAt = -1;
-        for (std::uint32_t t = 0; t <= 30000 && givenAt < 0; t += 1000)
-            if (GiveUp(chestSteady, CORPSE, 8.0f, t, CONTACT, true))
-                givenAt = static_cast<long>(t);
-        Check(givenAt == 5000, "chest: calls 1 s apart without a gain: given up at 5 s");
-    }
-
-    // A walk the steering leads round a creature (PX.14): the clock stands still while it does and runs on after it
-    {
-        Watch watch;
-        GiveUp(watch, CORPSE, 20.0f, 0, CONTACT);
-        Check(!GiveUp(watch, CORPSE, 20.0f, 3000, CONTACT), "steered: 3 s without a gain before it");
-        bool given = false;
-        for (std::uint32_t t = 4000; t <= 34000; t += 1000)
-            given = given || GiveUp(watch, CORPSE, 24.0f, t, CONTACT, false, true);
-        Check(!given, "steered: 31 s round a creature do not give the target up");
-        Check(!GiveUp(watch, CORPSE, 24.0f, 35999, CONTACT), "steered: the time before it still counts, 4.999 s");
-        Check(GiveUp(watch, CORPSE, 24.0f, 36000, CONTACT), "steered: 5 s without a gain beside it: given up");
-    }
-
-    // The bot's own kill (PX.14): its clock restarts after a pause and stands still while the steering walks the bot
+    // The bot's own kill (PX.14)
     {
         Check(OwnKill(true, KillReach(true, false)), "the bot's own kill");
         Check(!OwnKill(true, 0.0f), "a corpse that is no kill of its own life");
@@ -223,13 +101,6 @@ int main()
         Check(AfterNear(Refused(true), 0.0f) == Next::Walk, "refused while the steering walks the bot: keeps the turn");
         Check(AfterTarget(Refused(true)) == Next::Walk, "the same to the target itself");
         Check(AfterTarget(Refused(false)) == Next::Keep, "refused by another hold of the steering: held");
-    }
-
-    // The millisecond clock wraps (getMSTime): the difference is unsigned
-    {
-        Watch watch;
-        GiveUp(watch, CORPSE, 8.0f, 0xFFFFF000u, CONTACT);
-        Check(GiveUp(watch, CORPSE, 8.0f, 0xFFFFF000u + 5000u, CONTACT), "a wrapped clock still gives up at 5 s");
     }
 
     std::printf("move-to-loot-rules: %d passed, %d failed\n", passed, failed);

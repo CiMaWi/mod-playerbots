@@ -398,6 +398,7 @@ struct Facts
     bool pulls = false;               // a pull is under way
     bool victimFought = false;        // the measured unit fights somebody, or its health fell since its pick
     bool wayClosed = false;           // the bot stands on its way to the unit's reach and gets no nearer
+    bool walkBlocked = false;         // no way leads to it round a creature, and its walk's owner waits to hear so
     bool stealthed = false;
 };
 
@@ -519,6 +520,14 @@ constexpr std::uint32_t StillSince(std::uint32_t sinceMs, std::uint32_t askedMs,
     return forAir ? sinceMs + (nowMs - askedMs) : sinceMs;
 }
 
+// Whether the rule is asked at this update: at a time set for it, each ASK_MS of a fight, and at once while the bot,
+// not in combat, is held at a walk given up on the way to its chosen creature: the hold lasts one turn of the AI
+// (SteeringRules::EndTurn), and ChosenOutOfWay reads it. In combat that rule lets the hold be. O(1), at every update
+constexpr bool AskNow(bool due, bool fights, std::uint32_t sinceAskMs, bool engineInCombat, bool flag, bool givenUp)
+{
+    return due || (fights && sinceAskMs >= ASK_MS) || (givenUp && engineInCombat && !flag);
+}
+
 // A chosen fight that did not begin (AX.4): a creature is chosen, the bot could begin BEGIN_MS ago, and no blow fell
 // and no combat came. The bot walks up and strikes. A healer in its group's fight is in combat and stays where it is
 inline bool ChosenNotBegun(Facts const& facts)
@@ -529,11 +538,15 @@ inline bool ChosenNotBegun(Facts const& facts)
 }
 
 // A chosen creature nobody fights yet, whose way is still closed at BEGIN_MS (AX.4): it is let go, as no walk up can
-// begin that fight. One that fights somebody keeps step 6's VICTIM_MS
+// begin that fight. One that fights somebody keeps step 6's VICTIM_MS. One whose walk was given up at another creature
+// (Steering::AttackBlocked) goes at once, but not in combat: the walk's owner hears nothing there, and it may be the
+// creature that strikes the bot
 inline bool ChosenOutOfWay(Facts const& facts)
 {
-    return facts.engineInCombat && facts.victim && facts.victimCreature && !facts.victimFought && facts.wayClosed &&
-           !facts.pulls && facts.cast.state == CastState::None && facts.victimStillMs >= BEGIN_MS;
+    return facts.engineInCombat && facts.victim && facts.victimCreature && !facts.pulls &&
+           facts.cast.state == CastState::None &&
+           ((facts.walkBlocked && !facts.flag) ||
+            (!facts.victimFought && facts.wayClosed && facts.victimStillMs >= BEGIN_MS));
 }
 
 // Step 5's leave condition, in one place: a lasting refusal among the attackers from T + UNFIGHTABLE_MS, whatever

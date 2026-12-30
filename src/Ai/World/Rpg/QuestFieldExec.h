@@ -674,7 +674,7 @@ constexpr TripYield YieldOf(std::uint32_t holder, bool ordered, bool onFoot, boo
     return lookDue ? TripYield::Look : TripYield::Step;
 }
 
-// Awareness-5 AX40: whether a walk that gave up (Steering::TakeBlocked) is the order's own: with no trip under it, or
+// Awareness-5 AX40: whether a walk that found no way round a creature is the order's own: with no trip under it, or
 // to its held target while the trip stands aside for it (TripYield::Target). Any other is the trip's leg's
 constexpr bool OwnsGiveUp(bool trip, bool aside, bool walksToTarget) { return !trip || (aside && walksToTarget); }
 

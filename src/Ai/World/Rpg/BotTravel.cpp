@@ -148,7 +148,39 @@ BotTravel::BotTravel(PlayerbotAI* botAI, Player* bot) : botAI(botAI), bot(bot) {
 
 TravelLegs::FollowAct BotTravel::FollowAboard(Position& walkTo)
 {
-    return NewRpgInternal::FollowAboardStep(botAI, bot, followCrossing, followMotion, walkTo);
+    return NewRpgInternal::FollowAboardStep(botAI, bot, walkTo);
+}
+
+void BotTravel::DiscardStep(TravelLegs::CrossFor owner)
+{
+    TravelTransportGeometry::SplineControl control{*bot};
+    TravelLegs::DiscardStep(vesselStep, owner, control);
+}
+
+void BotTravel::LeaveStep(TravelLegs::CrossFor owner) { TravelLegs::LeaveStep(vesselStep, owner); }
+
+// Death, a fight or another map: nothing holds the bot to its step
+bool BotTravel::FreedFromStep() const
+{
+    return !bot->IsAlive() || bot->IsInCombat() || !vesselStep.motion || vesselStep.motion->Map != bot->GetMapId();
+}
+
+bool BotTravel::StepHoldsTurn() const
+{
+    return vesselStep.motion && TravelLegs::StepRuns(vesselStep, getMSTime(), FreedFromStep());
+}
+
+// A step whose owner is gone, after the passenger check's look: at its end the verdict's row, and the place is free
+void BotTravel::FinishLeftStep(bool departed)
+{
+    TravelLegs::LeftStepEnd const end = TravelLegs::EndLeftStep(vesselStep, getMSTime(), FreedFromStep(), departed);
+    if (!end.over)
+        return;
+    if (end.event)
+        EventLog::Emit(bot, EventLog::EventType::Transport, TravelLegs::TransportSource(*end.event),
+                       vesselStep.motion->Entry, vesselStep.amount);
+    TravelTransportGeometry::SplineControl control{*bot};
+    TravelLifecycle::DiscardMotion(vesselStep.motion, control);
 }
 
 bool BotTravel::LootInteractionExpired() const
@@ -270,7 +302,7 @@ void BotTravel::LogPreGateMisses(uint32 work) const
 std::optional<uint32> BotTravel::PaceMs() const
 {
     // A transport leg, the get-off, a follower at a vessel, an errand's tame: the scan's pace (WT70e, ScanPaceMs)
-    if (std::optional<uint32> const scanMs = NewRpgInternal::TravelScanPaceMs(botAI, bot, followCrossing, followMotion))
+    if (std::optional<uint32> const scanMs = NewRpgInternal::TravelScanPaceMs(botAI, bot))
         return scanMs;
     auto const* const trip = Trip();
     bool const awaitsRoute = trip && (trip->trip.legs.empty() || trip->route.waiting);
@@ -313,11 +345,11 @@ void BotTravel::PreGate(uint32 maintenanceMs, HeldTrip* travel, std::optional<Tr
         FlushMeshMoves(maintenanceMs);
     // The get-off without a trip is stepped by the "new rpg" strategy alone: where that no longer runs (a battleground,
     // a follower's engine, inside a run) nothing would end it, and it would keep the bot off its mount
-    if ((vesselOff.trip.offFirst.sinceMs || vesselOff.passengerMotion) &&
+    if ((vesselOff.trip.offFirst.sinceMs || vesselStep.Of(TravelLegs::CrossFor::GetOff)) &&
         (bot->InBattleground() || !botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT) ||
          (!bot->GetTransport() && bot->GetMap()->IsDungeon())))
     {
-        TravelTransportGeometry::DiscardMotion(*bot, vesselOff.passengerMotion);
+        LeaveStep(TravelLegs::CrossFor::GetOff);
         vesselOff = HeldTrip{};
     }
     bool const revalidateProgress = passengerCadence.Revalidate;
@@ -326,14 +358,13 @@ void BotTravel::PreGate(uint32 maintenanceMs, HeldTrip* travel, std::optional<Tr
     uint64 const intent = TravelLifecycle::ChooseIntent(
         {(botAI->GetWork() & BotWork::Aboard) ? aboardGuid : 0, travel ? TravelLegs::BoardingIntent(travel->trip) : 0,
          MasterTransportGuid(*bot, botAI->GetMaster()), BattlegroundBoatGuid(*bot)});
-    TravelLifecycle::PassengerMotion* const motion = travel && travel->passengerMotion ? &*travel->passengerMotion
-                                                     : vesselOff.passengerMotion       ? &*vesselOff.passengerMotion
-                                                     : followMotion                    ? &*followMotion
-                                                                                       : nullptr;
+    TravelLifecycle::PassengerMotion* const motion = vesselStep.motion ? &*vesselStep.motion : nullptr;
     TravelLifecycle::Outcome const resultBefore = motion ? motion->Result : TravelLifecycle::Outcome::Pending;
     TravelLifecycle::Maintain(passengerCadence, maintenanceMs, bot->GetMapId(), motion, passenger, intent);
     if (motion)
         NewRpgInternal::TracePassengerEnd(botAI, bot, *motion, resultBefore);
+    if (motion && vesselStep.left)
+        FinishLeftStep(passenger.ObserveDock(*motion) == TravelLifecycle::DockState::Departed);
     // `route aboard` (BeginAboard): placed once the passenger check made the bot a passenger of that entry, failed
     // after the deadline; while it is pending the check probes at every pass, not at the passenger cadence. Travel's
     // registered steps read their bits on fresh loads: the passenger check or the loot watch can set a later one

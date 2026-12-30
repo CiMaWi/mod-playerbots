@@ -29,6 +29,7 @@
 #include "TravelTransportGeometry.h"
 #include "TravelWalkRules.h"
 
+class BotTravel;
 class Item;
 class Map;
 class Player;
@@ -73,7 +74,7 @@ Transport* FindLegTransport(Player* bot, TravelRoute::Leg const& leg, uint64 exp
 bool ReadyForTransportMove(Player const& bot);
 bool PrepareTransportMove(Player& bot);
 PassengerMotion Intent(Player const& bot, Transport const& transport, MotionKind kind, Point const& endpoint);
-void IssueTransportMove(Player& bot, std::optional<PassengerMotion>& slot, PassengerMotion motion, Point const& first,
+void IssueTransportMove(Player& bot, TravelLegs::CrossFor owner, PassengerMotion motion, Point const& first,
                         TravelCrossing::Move const& move);
 // A crossing as issued: the bot's start, the row's two points in the order crossed, the start's yards and the move
 struct CrossingPlan
@@ -84,9 +85,9 @@ struct CrossingPlan
     float startYards{0.0f};
     TravelCrossing::Move move;
 };
-CrossingPlan IssueCrossing(Player& bot, std::optional<PassengerMotion>& slot, Transport const& transport,
+CrossingPlan IssueCrossing(Player& bot, TravelLegs::CrossFor owner, Transport const& transport,
                            TravelCrossing::Row const& row, TravelCrossing::Direction direction);
-std::optional<Outcome> TakePassengerOutcome(Player& bot, HeldTrip& data);
+std::optional<Outcome> TakePassengerOutcome(Player& bot, TravelLegs::CrossFor owner);
 void FillCrossings(Player const& bot, TravelLegs::Trip const& trip, TravelLegs::Observation& seen);
 void FillFollowers(Player* bot, TravelLegs::Trip const& trip, TravelLegs::Observation& seen);
 void KeepOnFootAtTransport(Player* bot, TravelLegs::Trip const& trip);
@@ -117,17 +118,19 @@ TravelLegs::OffStep GetOffFirst(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
 // The get-off of a bot aboard a vessel with no trip (PA39b, TravelLegs::DecideVesselLeave): true while it waits or
 // moves, the status waits
 bool VesselLeaveStep(PlayerbotAI* botAI, Player* bot);
-bool PassengerOwnsTravel(Player const& bot, HeldTrip const& data);
+bool PassengerOwnsTravel(BotTravel const& travel, Player const& bot, HeldTrip const& data);
 
 // A follower at its master's vessel (BotTravel::FollowAboard, WT70d) and the far rule: NewRpgFollow.cpp defines
 // these but TransportLegPaceMs, TravelScanPaceMs, TracePassengerEnd and WakeFollowers (NewRpgTransport.cpp)
-TravelLegs::FollowAct FollowAboardStep(PlayerbotAI* botAI, Player* bot, TravelLegs::FollowCrossing& follow,
-                                       std::optional<PassengerMotion>& motion, Position& walkTo);
+TravelLegs::FollowAct FollowAboardStep(PlayerbotAI* botAI, Player* bot, Position& walkTo);
 bool FollowAboardDue(PlayerbotAI* botAI, Player* bot, TravelLegs::FollowCrossing const& follow);
+// A follower near a vessel's edge puts off meals and stays on foot (TravelLegs::FollowNearsEdge)
+bool FollowNearsEdge(PlayerbotAI* botAI, Player* bot);
+// The trip's transport leg or get-off holds its bot's upkeep now (TravelLegs::HoldsUpkeep). O(1)
+bool LegHoldsUpkeep(TravelLegs::Trip const& trip);
 std::optional<uint32> FollowAboardPaceMs(PlayerbotAI* botAI, Player* bot, TravelLegs::FollowCrossing const& follow);
 uint32 TransportLegPaceMs(Player const& bot, TravelLegs::Trip const& trip, uint32 staggerMs);
-std::optional<uint32> TravelScanPaceMs(PlayerbotAI* botAI, Player* bot, TravelLegs::FollowCrossing const& follow,
-                                       std::optional<TravelLifecycle::PassengerMotion> const& followMotion);
+std::optional<uint32> TravelScanPaceMs(PlayerbotAI* botAI, Player* bot);
 void TracePassengerEnd(PlayerbotAI* botAI, Player* bot, TravelLifecycle::PassengerMotion const& motion,
                        TravelLifecycle::Outcome before);
 bool FollowWalkEnded(Player* bot, TravelLegs::FollowCrossing& follow, float yards, bool refused);
@@ -264,6 +267,8 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
                     std::vector<PathRegion::Point> const& points = {}, float bound = 0.0f);
 // Which of a way's points as the walk reads them lie under water (TravelWalk::WayDives)
 std::vector<uint8> WayDivesOf(PathGenerator const& path, uint32 lakeEnd);
+// A walk order that moved nothing or was not carried, as a world-log row (NewRpgTravelWalk.cpp)
+void StillOrderRow(Player& bot, HeldTrip const& travel, bool carried, float yards);
 // One engine path call as the probe and an approach's judge read it (NewRpgTravelWalk.cpp; pathing PA4, PA5, PA115b):
 // the result, the path's type, its points (forceDest off) and why it fell short; for a bot one corner search
 // costLimit: the search's cost bound (PathGenerator::SetPathCostLimit), 0 none

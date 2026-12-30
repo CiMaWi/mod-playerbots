@@ -2269,7 +2269,7 @@ void CheckDescent()
 
 // Transport legs (WT70c, PLAN 3.21): a ship from pier A (map 0) to pier B (map 1) by the stored crossings of its two
 // stops, and an elevator (a car: no window) from its top to its bottom. The harness plays the follower: it issues the
-// crossing the rules ask for (CrossIssued), reports the place (NotePlace) and a refused row (RowRefused), and feeds
+// crossing the rules ask for (CrossIssued), reports the place (NotePlace) and a refused row (NoWayToRow), and feeds
 // the passenger check's outcomes
 namespace TC = TravelCrossing;
 using Passenger = TravelLifecycle::Outcome;
@@ -2387,6 +2387,8 @@ Leg ShipLeg()
     Leg leg = MakeLeg(LegType::Transport, PIER_A, PIER_B, {1, 3}, 240.0f);
     leg.object = SHIP;
     leg.periodMs = PERIOD;  // the vessel's period from the graph
+    leg.crossFrom = 0;
+    leg.crossTo = 1;
     return leg;
 }
 
@@ -2394,6 +2396,8 @@ Leg LiftLeg()
 {
     Leg leg = MakeLeg(LegType::Transport, LIFT_TOP, LIFT_BOTTOM, {}, 8.6f);
     leg.object = LIFT;
+    leg.crossFrom = 0;
+    leg.crossTo = 1;
     return leg;
 }
 
@@ -2462,6 +2466,7 @@ Observation GetOff(std::uint32_t nowMs, TravelLifecycle::Point offset, TC::Stop 
     Observation seen = Riding(nowMs, offset, sight);
     seen.boardAt = nullptr;
     seen.leaveAt = at;
+    seen.leaveIndex = at ? at->stop : TC::NO_STOP;
     return seen;
 }
 
@@ -2475,6 +2480,28 @@ Observation From(Observation seen, TC::Stop const& stop)
 {
     seen.boardAt = &stop;
     return seen;
+}
+
+// A bot on its row's point at the stop at the far end of the scan: the stand leaves a step of `seconds` its time
+bool StepHasTime(Observation const& seen, float seconds, TC::Direction direction = TC::Direction::Leave)
+{
+    TC::Stop stop = *seen.leaveAt;
+    TC::Row& row = direction == TC::Direction::Leave ? stop.leave[0] : stop.board[0];
+    row.gap = seconds * 7.0f;  // at run speed
+    row.rise = 0.0f;
+    TravelLegs::CrossView view;
+    view.nowMs = view.lookMs = seen.nowMs;
+    view.looked = true;
+    view.stop = &stop;
+    view.stopIndex = 1;
+    view.direction = direction;
+    view.at = TravelLegs::PosedAt(seen.transport, stop) ? 1 : TC::NO_STOP;
+    view.progressMs = seen.transport.progressMs;
+    view.bot = {stop.mapId, row.dock.x, row.dock.y, row.dock.z};
+    view.offset = {row.deck.x, row.deck.y, row.deck.z};
+    TravelLegs::Crossing crossing;
+    std::vector<TravelLegs::TransportNote> notes;
+    return TravelLegs::StepCrossing(crossing, view, notes).word == TravelLegs::CrossWord::Cross;
 }
 
 bool Near(Point const& a, Point const& b) { return a.mapId == b.mapId && TravelRoute::Distance(a, b) < 0.01f; }
@@ -3005,7 +3032,7 @@ void CheckCrossing()
               Noted(trip, 7, TransportEvent::Crossed, SHIP, 210) && Noted(trip, 8, TransportEvent::Arrived, SHIP, 242),
           "case 1: the passenger check's exit: crossed, arrived (242 s aboard), the leg is done");
     Decision const next = Go(onward, With(Seen(DOCK_B0, 254000), Passenger::Exited), NodeAt);
-    Check(next.act == Act::Walk && onward.legIdx == 1 && onward.row == 0 && !CrossUnderWay(onward),
+    Check(next.act == Act::Walk && onward.legIdx == 1 && onward.crossing.row == 0 && !CrossUnderWay(onward),
           "case 1: the next leg starts");
 }
 
@@ -3038,26 +3065,28 @@ void CheckStandTest()
 {
     using TravelLegs::Boarding;
     using TravelLegs::StandLeftMs;
-    using TravelLegs::Stood;
     auto const scan = [](Trip& trip, TC::Stop const& stop, TravelLegs::TransportSight sight, std::uint32_t nowMs)
     { TravelLegs::NoteScan(trip, From(Seen(SEA_0, nowMs, sight), stop)); };
+    auto const stood = [](Trip const& trip, TC::Stop const& stop)
+    { return StandLeftMs(trip, stop, trip.sightMs) >= 0; };
 
     // A ship: at the pose, inside the stop's window; the time left counts down between scans
     Trip trip = StartedTrip({ShipLeg()});
+    TravelLegs::TurnTo(trip.crossing, TravelLegs::CrossFor::Trip, 0, TC::Direction::Board);
     scan(trip, STOP_A, Docked(STOP_A, 10000), 5000);
-    Check(StandLeftMs(trip, STOP_A, 5000) == 50000 && StandLeftMs(trip, STOP_A, 5800) == 49200 && Stood(trip, STOP_A),
+    Check(StandLeftMs(trip, STOP_A, 5000) == 50000 && StandLeftMs(trip, STOP_A, 5800) == 49200 && stood(trip, STOP_A),
           "stand test: 10 s into a 60 s window: 50 s left, less the time since the scan");
-    Check(StandLeftMs(trip, STOP_B, 5000) < 0 && !Stood(trip, STOP_B), "stand test: not at another stop's pose");
+    Check(StandLeftMs(trip, STOP_B, 5000) < 0 && !stood(trip, STOP_B), "stand test: not at another stop's pose");
     TravelLegs::TransportSight off = Docked(STOP_A, 10000);
     off.at.x += 0.3f;
     scan(trip, STOP_A, off, 6000);
-    Check(!Stood(trip, STOP_A), "stand test: 0.3 yd off the stored pose is not at it");
+    Check(!stood(trip, STOP_A), "stand test: 0.3 yd off the stored pose is not at it");
     TravelLegs::TransportSight turned = Docked(STOP_A, 10000);
     turned.o += 0.02f;
     scan(trip, STOP_A, turned, 7000);
-    Check(!Stood(trip, STOP_A), "stand test: a heading 0.02 rad off the stored one is not at it");
+    Check(!stood(trip, STOP_A), "stand test: a heading 0.02 rad off the stored one is not at it");
     scan(trip, STOP_A, Docked(STOP_A, 70000), 8000);
-    Check(StandLeftMs(trip, STOP_A, 8000) < 0 && !Stood(trip, STOP_A),
+    Check(StandLeftMs(trip, STOP_A, 8000) < 0 && !stood(trip, STOP_A),
           "stand test: at the pose outside the stop's window: under way");
     // A window across the period's end: from 470 s to 20 s of 480 s
     TC::Stop wrap = STOP_A;
@@ -3068,7 +3097,7 @@ void CheckStandTest()
     scan(trip, wrap, Docked(wrap, 10000), 10000);
     Check(StandLeftMs(trip, wrap, 10000) == 10000, "stand test: a wrapping window, after the period's end: 10 s left");
     scan(trip, wrap, Docked(wrap, 30000), 11000);
-    Check(!Stood(trip, wrap), "stand test: past a wrapping window");
+    Check(!stood(trip, wrap), "stand test: past a wrapping window");
 
     // The crossing's time: a walk at run speed; a jump in its own time after the run-up at the jump's speed
     TC::Move const walk = TC::MoveOf(STOP_A.board[0], TC::Direction::Board, 0.1f);
@@ -3129,7 +3158,7 @@ void CheckCutCrossing()
     Decision const cut = Step(trip, With(Seen(gangway, 11000, UnderWay(SEA_0)), Passenger::Cancelled));
     Check(cut.act == Act::Wait && trip.boarding == Boarding::Board && !CrossUnderWay(trip) &&
               Words(trip) == "attempt,cross,cross_cut" && Last(trip, TransportEvent::CrossCut, SHIP, 100) &&
-              trip.row == 0,
+              trip.crossing.row == 0,
           "case 3: the ship left under the walk: cross_cut, the row is not spent");
     Check(Step(trip, Seen(gangway, 13499)).act == Act::Wait && trip.transportNotes.size() == 3,
           "case 3: within the grace: no miss yet");
@@ -3159,7 +3188,7 @@ void CheckCutCrossing()
               !CrossUnderWay(jump) && Words(jump) == "attempt,cross",
           "case 3: it ran out without a boarding: no verdict before a scan");
     Check(Step(jump, From(Seen(DOCK_A0, 11500, UnderWay(SEA_0)), STOP_J)).act == Act::Wait &&
-              Words(jump) == "attempt,cross,cross_cut" && jump.row == 0,
+              Words(jump) == "attempt,cross,cross_cut" && jump.crossing.row == 0,
           "case 3: the scan saw the ship gone: cross_cut");
     Check(Step(jump, From(Seen(DOCK_A0, 14000), STOP_J)).act == Act::Wait &&
               Last(jump, TransportEvent::Missed, SHIP, 1) && jump.boarding == Boarding::Wait,
@@ -3178,7 +3207,7 @@ void CheckFailedRows()
     Trip trip = Crossing();
     Decision const spent = Step(trip, With(Seen(DOCK_A0, 11000, Docked(STOP_A, 11000)), Passenger::Cancelled));
     Check(spent.act == Act::Walk && Near(spent.target, DOCK_A1) && trip.boarding == Boarding::Approach &&
-              trip.row == 1 && Last(trip, TransportEvent::CrossFailed, SHIP, 100),
+              trip.crossing.row == 1 && Last(trip, TransportEvent::CrossFailed, SHIP, 100),
           "case 4: cancelled while the ship stands: cross_failed, row 0 is spent, on to row 1's dock point");
     Observation const second = Seen(DOCK_A1, 12000);
     Decision const board = Step(trip, second);
@@ -3203,11 +3232,12 @@ void CheckFailedRows()
     Trip stuck = StartedTrip({ShipLeg()});
     Observation const walking = Seen({0, 70.0f, 0.0f, 0.0f}, 2000);
     Step(stuck, walking);
-    TravelLegs::RowRefused(stuck, walking);
+    TravelLegs::NoWayToRow(stuck, walking);
     Decision const other = Step(stuck, Seen({0, 70.0f, 0.0f, 0.0f}, 2500));
-    Check(other.act == Act::Walk && Near(other.target, DOCK_A1) && Words(stuck) == "cross_failed" && stuck.row == 1,
+    Check(other.act == Act::Walk && Near(other.target, DOCK_A1) && Words(stuck) == "cross_failed" &&
+              stuck.crossing.row == 1,
           "case 4: the mover gave row 0's dock point up: cross_failed, walks to row 1's");
-    TravelLegs::RowRefused(stuck, walking);
+    TravelLegs::NoWayToRow(stuck, walking);
     Decision const none = Step(stuck, Seen({0, 70.0f, 0.0f, 0.0f}, 3000));
     Check(none.act == Act::Fail && none.reason == FailReason::CrossingFailed,
           "case 4: no dock point left: crossing_failed");
@@ -3315,10 +3345,10 @@ void CheckBack()
     Trip trip = Aboard();
     Observation const farStop = Riding(250000, PLACE, Docked(STOP_B, 250000));
     Step(trip, farStop);
-    TravelLegs::RowRefused(trip, farStop);
-    Check(
-        Last(trip, TransportEvent::CrossFailed, SHIP, 210) && trip.leaveSpent == 1 && trip.boarding == Boarding::Leave,
-        "case 9: the deck path to row 0's deck point refused: cross_failed, the row is spent");
+    TravelLegs::NoWayToRow(trip, farStop);
+    Check(Last(trip, TransportEvent::CrossFailed, SHIP, 210) && trip.crossing.row == 1 &&
+              trip.boarding == Boarding::Leave,
+          "case 9: the deck path to row 0's deck point refused: cross_failed, the row is spent");
     Observation const onward = Riding(250500, PLACE);
     Decision const second = Step(trip, onward);
     Check(second.act == Act::Deck && Near(second.target, DOCK_B1) && RowNow(trip, onward).index == 1,
@@ -3356,10 +3386,10 @@ void CheckBack()
     Check(ReplansWithoutRide(trip, FailReason::NoExit), "case 9: the replan leaves the ride's edge out");
 
     // The from-stop's leaving row fails too: the bot rides until the ride clock (60 s + 2 periods from the boarding)
-    TravelLegs::RowRefused(stranded, home);
-    Check(Last(stranded, TransportEvent::CrossFailed, SHIP, 110) && stranded.backSpent == 1 &&
-              Step(stranded, Riding(486000, PLACE)).act == Act::Wait && stranded.boarding == Boarding::Ride &&
-              stranded.transportNotes.size() == 11,
+    TravelLegs::NoWayToRow(stranded, home);
+    Check(Last(stranded, TransportEvent::CrossFailed, SHIP, 110) && stranded.crossing.stop == 0 &&
+              stranded.crossing.row == 1 && Step(stranded, Riding(486000, PLACE)).act == Act::Wait &&
+              stranded.boarding == Boarding::Ride && stranded.transportNotes.size() == 11,
           "case 9: that stop's rows spent too: rides on");
     Check(Step(stranded, Riding(12000 + 1020000, PLACE)).act == Act::Wait, "case 9: to the ride clock's end");
     Decision const late = Step(stranded, Riding(12000 + 1020001, PLACE));
@@ -3381,15 +3411,15 @@ void CheckDeckReach()
     Observation const farStop = Riding(250000, PLACE, Docked(STOP_B, 250000));
     Decision const first = Step(trip, farStop);
     Check(first.act == Act::Deck && RowNow(trip, farStop).index == 0, "case 17: the deck walk to row 0 is asked");
-    TravelLegs::RowRefused(trip, farStop);  // the glue's answer to a refused path: DeckMove issued no walk
-    Check(
-        Last(trip, TransportEvent::CrossFailed, SHIP, 210) && trip.leaveSpent == 1 && trip.boarding == Boarding::Leave,
-        "case 17: the path ends short: cross_failed (stop 2, leaving, row 0), the row is spent");
+    TravelLegs::NoWayToRow(trip, farStop);  // the glue's answer to a refused path: DeckMove issued no walk
+    Check(Last(trip, TransportEvent::CrossFailed, SHIP, 210) && trip.crossing.row == 1 &&
+              trip.boarding == Boarding::Leave,
+          "case 17: the path ends short: cross_failed (stop 2, leaving, row 0), the row is spent");
     Observation const onward = Riding(250500, PLACE);
     Decision const second = Step(trip, onward);
     Check(second.act == Act::Deck && Near(second.target, DOCK_B1) && RowNow(trip, onward).index == 1,
           "case 17: the deck walk to row 1's deck point");
-    TravelLegs::RowRefused(trip, onward);
+    TravelLegs::NoWayToRow(trip, onward);
     Decision const none = Step(trip, Riding(251000, PLACE));
     Check(none.act == Act::Wait && trip.boarding == Boarding::Ride &&
               Noted(trip, 7, TransportEvent::CrossFailed, SHIP, 211) &&
@@ -3442,16 +3472,12 @@ void CheckCarWindow()
     stand.arriveMs = 0;
     stand.departMs = 3233;
     stand.periodMs = 49933;
-    TC::Move row;
-    row.seconds = 0.13f;
     std::uint32_t const scanMs = TravelLegs::TRANSPORT_SCAN_MS;
     std::uint32_t const onDeckMs = scanMs + (1200 + scanMs - 1) / scanMs * scanMs;  // the first tick on the deck point
-    Trip rider = StartedTrip({LiftLeg()});
     Observation docked = At(LIFT_BOTTOM, 200000 + onDeckMs);
     docked.transport = Docked(stand, onDeckMs);
     docked.leaveAt = &stand;
-    TravelLegs::NoteScan(rider, docked);
-    Check(TravelLegs::HasTimeFor(rider, stand, row, docked.nowMs),
+    Check(StepHasTime(docked, 0.13f),
           "case 11: a 3233-ms stand, seen a scan late, a 1.2-s deck walk: the 0.13-s row crosses on this docking");
 
     // The deck walk ahead (WT70d-b, a lift whose far stop stands 1333 ms of 6667): placed aboard, the rider walks to
@@ -3506,8 +3532,8 @@ void CheckCarWindow()
     refused.boardedMs = 300000;
     refused.placed = true;
     Step(refused, soon);
-    TravelLegs::RowRefused(refused, soon);
-    Check(refused.leaveSpent == 0 && refused.transportNotes.empty() &&
+    TravelLegs::NoWayToRow(refused, soon);
+    Check(refused.crossing.row == 0 && refused.transportNotes.empty() &&
               Step(refused, aboard(302250, place, underWay(2250))).act == Act::Wait,
           "case 11: the walk ahead refused: no row spent, not asked again on this ride");
 }
@@ -3646,12 +3672,13 @@ void CheckFollowAboard()
     TravelLegs::FollowDecision const cross = FollowStep(follow, FollowAt(&STOP_TOP, on, 3000, dock), notes);
     Check(cross.act == FollowAct::Cross && cross.row == &STOP_TOP.board[0] && !cross.move.jump,
           "case 15: at the pose for a scan's time: crosses by row 0");
-    TravelLegs::FollowCrossIssued(follow, STOP_TOP, on, 3000, notes);
+    TravelLegs::CrossBegun(follow.crossing, STOP_TOP, 3000, notes);
     Check(last(notes, TransportEvent::Cross, 100) &&
               FollowStep(follow, FollowAt(&STOP_TOP, on, 3200, dock), notes).act == FollowAct::UnderWay,
           "case 15: cross (stop 1, boarding, row 0), under way");
     Check(FollowStep(follow, FollowAt(nullptr, on, 3500, dock, {}, Passenger::Boarded), notes).act == FollowAct::None &&
-              last(notes, TransportEvent::Crossed, 100) && follow.stop == TC::NO_STOP && !follow.crossMs,
+              last(notes, TransportEvent::Crossed, 100) && follow.crossing.stop == TC::NO_STOP &&
+              !follow.crossing.begunMs,
           "case 15: boarded: crossed, the follow code goes on aboard");
 
     // Off by the leaving rows of the stop the car stands at
@@ -3665,7 +3692,7 @@ void CheckFollowAboard()
           "case 15: on the deck point, the car at the pose for half a scan's time: waits");
     Check(FollowStep(follow, FollowAt(&STOP_BOTTOM, off, 21000, dock, deck), notes).act == FollowAct::Cross,
           "case 15: crosses off by the leaving row");
-    TravelLegs::FollowCrossIssued(follow, STOP_BOTTOM, off, 21000, notes);
+    TravelLegs::CrossBegun(follow.crossing, STOP_BOTTOM, 21000, notes);
     Check(FollowStep(follow, FollowAt(&STOP_BOTTOM, off, 21500, dock, deck, Passenger::Exited), notes).act ==
                   FollowAct::None &&
               last(notes, TransportEvent::Crossed, 210),
@@ -3677,7 +3704,7 @@ void CheckFollowAboard()
     FollowStep(failing, FollowAt(&STOP_TOP, on, 30000, dock), notes);
     Check(FollowStep(failing, FollowAt(&STOP_TOP, on, 31000, dock), notes).act == FollowAct::Cross,
           "case 15: a second follower crosses");
-    TravelLegs::FollowCrossIssued(failing, STOP_TOP, on, 31000, notes);
+    TravelLegs::CrossBegun(failing.crossing, STOP_TOP, 31000, notes);
     Check(FollowStep(failing, FollowAt(&STOP_TOP, on, 31500, dock, {}, Passenger::Cancelled), notes).act ==
                   FollowAct::None &&
               last(notes, TransportEvent::CrossFailed, 100),
@@ -3690,22 +3717,22 @@ void CheckFollowAboard()
           "case 15: the car left and stands there again: row 0 anew");
 
     // The vessel leaves under a crossing without an outcome: cut by the bound, the row kept; and the walk ends
-    TravelLegs::FollowCrossIssued(failing, STOP_TOP, on, 45000, notes);
+    TravelLegs::CrossBegun(failing.crossing, STOP_TOP, 45000, notes);
     Check(FollowStep(failing, FollowAt(nullptr, on, 49000, dock), notes).act == FollowAct::UnderWay,
           "case 15: no outcome yet within the bound: under way");
     Check(FollowStep(failing, FollowAt(nullptr, on, 50000, dock), notes).act == FollowAct::None &&
-              last(notes, TransportEvent::CrossCut, 100) && !failing.crossMs,
+              last(notes, TransportEvent::CrossCut, 100) && !failing.crossing.begunMs,
           "case 15: no outcome after 5 s and the car gone: cross_cut, nothing to do");
     TravelLegs::FollowCrossing walker;
     FollowStep(walker, FollowAt(&STOP_TOP, on, 60000, away), notes);
     Check(FollowStep(walker, FollowAt(nullptr, on, 61000, away), notes).act == FollowAct::None &&
-              walker.stop == TC::NO_STOP,
+              walker.crossing.stop == TC::NO_STOP,
           "case 15: the car left during the walk to the dock point: nothing to do, the follow code goes on");
 
     // A refused deck path spends the row; a stop with a window decides by the vessel's progress
     TravelLegs::FollowCrossing refused;
     FollowStep(refused, FollowAt(&STOP_BOTTOM, off, 70000, dock, {1.0f, 0.0f, 0.0f}), notes);
-    TravelLegs::FollowRowRefused(refused, STOP_BOTTOM, off, notes);
+    TravelLegs::CrossRowRefused(refused.crossing, STOP_BOTTOM, notes);
     Check(last(notes, TransportEvent::CrossFailed, 210) &&
               FollowStep(refused, FollowAt(&STOP_BOTTOM, off, 70500, dock, deck), notes).act == FollowAct::None,
           "case 15: the deck path refused: cross_failed, no leaving row left at this docking");
@@ -3731,6 +3758,7 @@ void CheckFollowAboard()
     {
         TravelLegs::FollowView view = FollowAt(nullptr, TC::Direction::Board, nowMs, dock, offset);
         view.ahead = ahead ? ahead : &windowed;
+        view.aheadIndex = view.ahead->stop;
         view.progressMs = progressMs;
         return view;
     };
@@ -3754,7 +3782,7 @@ void CheckFollowAboard()
           "case 15: the master off, the follower on its deck point: crosses at once by row 0");
     TravelLegs::FollowCrossing aheadRefused;
     FollowStep(aheadRefused, riding(101500, 15500, place), notes);
-    TravelLegs::FollowAheadRefused(aheadRefused);
+    aheadRefused.aheadRefused = true;
     Check(notes.empty() && FollowStep(aheadRefused, riding(102000, 16000, place), notes).act == FollowAct::None &&
               !TravelLegs::FollowDue(aheadRefused, riding(102000, 16000, place)),
           "case 15: the walk ahead refused: no row spent, not asked again on this ride");
@@ -3777,12 +3805,32 @@ void CheckFollowAboard()
     FollowStep(near, FollowAt(&STOP_TOP, on, 90000, dock), notes);
     Check(FollowDue(near, FollowAt(&STOP_TOP, on, 90500, dock)), "case 15: waiting for the stand: still due");
     FollowStep(near, FollowAt(&STOP_TOP, on, 91000, dock), notes);
-    TravelLegs::FollowCrossIssued(near, STOP_TOP, on, 91000, notes);
+    TravelLegs::CrossBegun(near.crossing, STOP_TOP, 91000, notes);
     Check(FollowDue(near, FollowAt(nullptr, on, 91500, dock)), "case 15: a crossing under way: due, the car gone too");
     FollowStep(near, FollowAt(&STOP_TOP, on, 92000, dock, {}, Passenger::Cancelled), notes);
     Check(!FollowDue(near, FollowAt(&STOP_TOP, on, 92500, dock)), "case 15: the stop's rows spent: not due");
     Check(FollowDue(near, FollowAt(&STOP_BOTTOM, off, 93000, dock, deck)),
           "case 15: aboard at another stop with a leaving row: due");
+
+    // At the stop its leader waits at (posed), no vessel standing there: the bot waits on the dock point. A car without
+    // a window counts as standing from the second look at it, however long the bot was there; and a step the vessel
+    // left under is cut off, though the leader's stop is still asked
+    TravelLegs::FollowCrossing atLeaders;
+    TravelLegs::FollowView posed = FollowAt(&STOP_TOP, on, 94000, dock);
+    posed.posed = true;
+    Check(FollowStep(atLeaders, posed, notes).act == FollowAct::Wait, "case 15: at its leader's stop, no car: waits");
+    TravelLegs::FollowView car = FollowAt(&STOP_TOP, on, 95000, dock);
+    car.vessel = VESSEL;
+    bool const firstLook = FollowStep(atLeaders, car, notes).act == FollowAct::Wait;
+    car.nowMs = 95000 + TravelLegs::TRANSPORT_SCAN_MS;
+    Check(firstLook && FollowStep(atLeaders, car, notes).act == FollowAct::Cross,
+          "case 15: the car came: crosses at the second look, not at the first");
+    TravelLegs::CrossBegun(atLeaders.crossing, STOP_TOP, car.nowMs, notes);
+    posed.nowMs = 96000;
+    posed.outcome = Passenger::Cancelled;
+    Check(FollowStep(atLeaders, posed, notes).act == FollowAct::Wait && last(notes, TransportEvent::CrossCut, 100) &&
+              atLeaders.crossing.row == 0,
+          "case 15: the car left under the step, the leader ashore: cross_cut, the row stays");
 
     // The walk to the dock point (WT70d-b replay 6): a walk the navmesh did not carry the bot on (its move ended
     // without bringing it a reach nearer) or refused for lack of a path gives the dock point up: the row is spent and
@@ -3793,19 +3841,21 @@ void CheckFollowAboard()
     TravelLegs::FollowCrossing walking;
     notes.clear();
     Check(FollowStep(walking, atPier, notes).act == FollowAct::Walk &&
-              TravelLegs::FollowWalkEnded(walking, STOP_A, 20.0f, false, notes) && notes.empty(),
+              TravelLegs::CrossWalkEnded(walking.crossing, STOP_A, 20.0f, notes) && notes.empty(),
           "case 15: 20 yd from row 0's dock point and no walk issued yet: walks");
-    TravelLegs::FollowWalkIssued(walking, 20.0f, 1);
-    Check(TravelLegs::FollowWalkEnded(walking, STOP_A, 12.0f, false, notes) && notes.empty() && walking.spent == 0,
+    TravelLegs::CrossWalkBegun(walking.crossing, 20.0f, 1);
+    Check(TravelLegs::CrossWalkEnded(walking.crossing, STOP_A, 12.0f, notes) && notes.empty() &&
+              walking.crossing.row == 0,
           "case 15: the walk ended 8 yd nearer: walked again, no row spent");
-    TravelLegs::FollowWalkIssued(walking, 12.0f, 2);
-    bool const walkAgain = TravelLegs::FollowWalkEnded(walking, STOP_A, 12.5f, false, notes);
+    TravelLegs::CrossWalkBegun(walking.crossing, 12.0f, 2);
+    bool const walkAgain = TravelLegs::CrossWalkEnded(walking.crossing, STOP_A, 12.5f, notes);
     TravelLegs::FollowDecision const nextRow = FollowStep(walking, atPier, notes);
-    Check(!walkAgain && walking.spent == 1 && !notes.empty() && notes.back().event == TransportEvent::CrossFailed &&
-              nextRow.act == FollowAct::Walk && nextRow.row == &STOP_A.board[1],
+    Check(!walkAgain && walking.crossing.row == 1 && !notes.empty() &&
+              notes.back().event == TransportEvent::CrossFailed && nextRow.act == FollowAct::Walk &&
+              nextRow.row == &STOP_A.board[1],
           "case 15: the walk ended no nearer: cross_failed, the next row's dock point is walked to");
-    TravelLegs::FollowWalkIssued(walking, 20.0f, 3);
-    Check(!TravelLegs::FollowWalkEnded(walking, STOP_A, 20.0f, true, notes) && walking.spent == 2 &&
+    TravelLegs::CrossWalkBegun(walking.crossing, 20.0f, 3);
+    Check(TravelLegs::CrossRowRefused(walking.crossing, STOP_A, notes) && walking.crossing.row == 2 &&
               FollowStep(walking, atPier, notes).act == FollowAct::None,
           "case 15: the walk refused for lack of a path: the row spent, no row left at this docking");
 
@@ -3894,7 +3944,7 @@ void CheckMissedExit()
     Step(cut, atRow);
     TravelLegs::CrossIssued(cut, atRow);
     Check(Step(cut, With(Riding(301000, DECK_B0, UnderWay(SEA_1)), Passenger::Cancelled)).act == Act::Wait &&
-              cut.boarding == Boarding::Ride && cut.leaveSpent == 0 &&
+              cut.boarding == Boarding::Ride && cut.crossing.row == 0 && !cut.farSpent &&
               Words(cut) == "attempt,cross,crossed,boarded,place,leave,cross,cross_cut,stuck_aboard",
           "case 10: the ship left under the exit walk: cross_cut, stuck_aboard, the row is not spent");
 
@@ -4055,7 +4105,7 @@ void CheckOffFirst()
 
     // A row fails: the next; all spent: waits the stop out; another stop's rows are unspent
     Trip rows = trip;
-    TravelLegs::RowRefused(rows, stands);
+    TravelLegs::NoWayToRow(rows, stands);
     Observation const next = GetOff(6000, PLACE, &STOP_B);
     Check(Last(rows, TransportEvent::CrossFailed, SHIP, 210) && StepOffFirst(rows, next) == OffStep::Deck &&
               RowNow(rows, next).index == 1,
@@ -4065,7 +4115,7 @@ void CheckOffFirst()
     TravelLegs::CrossIssued(rows, atSecond);
     Check(StepOffFirst(rows, With(GetOff(8000, DECK_B1, &STOP_B, Docked(STOP_B, 253000)), Passenger::Cancelled)) ==
                   OffStep::Wait &&
-              Last(rows, TransportEvent::CrossFailed, SHIP, 211) && rows.offFirst.spent == 2,
+              Last(rows, TransportEvent::CrossFailed, SHIP, 211) && rows.crossing.row == 2,
           "off first: cancelled while the ship stands: that row is spent too, the stop is waited out");
     Observation const other = GetOff(200000, PLACE, &STOP_A, Docked(STOP_A, 5000));
     Check(StepOffFirst(rows, other) == OffStep::Deck && RowNow(rows, other).stop == &STOP_A &&
@@ -4075,6 +4125,13 @@ void CheckOffFirst()
     Observation const atRow = GetOff(7000, DECK_B0, &STOP_B);
     Check(StepOffFirst(trip, atRow) == OffStep::Disembark, "off first: on the deck point: crosses by the row");
     TravelLegs::CrossIssued(trip, atRow);
+    // The first scan after a step that did not succeed finds the ship at its next stop already: it left under the step
+    Trip late = trip;
+    Observation const nextStop = GetOff(12000, DECK_B0, &STOP_A, Docked(STOP_A, 5000));
+    Check(StepOffFirst(late, With(nextStop, Passenger::Cancelled)) == OffStep::Wait &&
+              Last(late, TransportEvent::CrossCut, SHIP, 210) && StepOffFirst(late, nextStop) == OffStep::Deck &&
+              RowNow(late, nextStop).stop == &STOP_A && RowNow(late, nextStop).index == 0,
+          "off first: judged at the next stop: cross_cut with the row used, then that stop's first leaving row");
     Check(StepOffFirst(trip, With(Seen(DOCK_B0, 9000), Passenger::Exited)) == OffStep::Off && !trip.offFirst.sinceMs &&
               trip.offFirst.end == OffFirstEnd::Arrive && Words(trip) == "off_first,cross,crossed",
           "off first: acknowledged exit releases the arrival");
@@ -4310,7 +4367,7 @@ void CheckVesselLeave()
 // PA76 (G414): a rider whose every leaving row is refused by the deck path while it has not moved on the vessel
 // leaves that state by one defined exit, its hearthstone, within a bounded number of give-ups; a rider that crosses,
 // moves, or merely runs out of time is never touched. Driven as the glue (GetOffFirst) drives it: each tick
-// StepOffFirst, the deck walk's answer (RowRefused where the path is refused), then StrandedStep
+// StepOffFirst, the deck walk's answer (NoWayToRow where the path is refused), then StrandedStep
 void CheckStranded()
 {
     using TravelLegs::BeginOffFirst;
@@ -4331,7 +4388,7 @@ void CheckStranded()
         std::uint8_t const boxed = trip.offFirst.boxed;
         OffStep const step = StepOffFirst(trip, seen);
         if (step == OffStep::Deck && refuse)
-            TravelLegs::RowRefused(trip, seen);
+            TravelLegs::NoWayToRow(trip, seen);
         return Tick{step, TravelLegs::StrandedStep(rider, trip.offFirst, step, boxed, seen.offset, stone)};
     };
     // One get-off begun at t0 (a period of 300 s): stop B stands, its two leaving rows are walked for from `at`
@@ -4497,12 +4554,12 @@ void CheckTravelUpkeep()
     lift.boarding = Boarding::Wait;
     Check(HoldsUpkeep(&lift, NO_DEADLINE), "upkeep: a wait for a car without a window holds it (a short period)");
     Check(HoldsUpkeep(&lift, 0), "upkeep: the car standing at the stop holds it");
-    lift.crossMs = 75202;
+    lift.crossing.begunMs = 75202;
     Check(HoldsUpkeep(&lift, far), "upkeep: a crossing under way holds it (Washamuz at 20652, PA91)");
-    lift.crossMs = 0;
-    lift.cancelled = true;
+    lift.crossing.begunMs = 0;
+    lift.crossing.ended = true;
     Check(HoldsUpkeep(&lift, far), "upkeep: a crossing cut, its verdict pending, holds it");
-    lift.cancelled = false;
+    lift.crossing.ended = false;
     lift.boarding = Boarding::Board;
     Check(HoldsUpkeep(&lift, far), "upkeep: the boarding holds it");
 
@@ -4525,6 +4582,45 @@ void CheckTravelUpkeep()
     Trip const walk = StartedTrip({MakeLeg(LegType::Walk, PIER_A, PIER_B, {1, 3}, 20.0f)}, 0);
     Check(!HoldsUpkeep(&walk, NO_DEADLINE), "upkeep: a walking leg eats and drinks");
     Check(!HoldsUpkeep(nullptr, NO_DEADLINE), "upkeep: no trip eats and drinks");
+}
+
+// CN.110: a follower puts off meals and stays on foot near a vessel's edge, as the trip's bot does
+void CheckFollowNearsEdge()
+{
+    using TravelLegs::FollowNearsEdge;
+    TravelLegs::FollowCrossing follow;
+    TravelLegs::FollowView view;
+    Check(!FollowNearsEdge(follow, view, std::nullopt, false), "follower's edge: none in sight, it eats and mounts");
+    Check(FollowNearsEdge(follow, view, std::nullopt, true), "follower's edge: a docking near holds it");
+    Check(FollowNearsEdge(follow, view, true, false) && !FollowNearsEdge(follow, view, false, true),
+          "follower's edge: its leader's transport leg says it, waiting and riding");
+    TC::Stop ship = LiftStop(0, {1, 0.0f, 0.0f, 0.0f});
+    ship.hasWindow = true;
+    ship.periodMs = 300000;
+    ship.arriveMs = 200000;
+    ship.departMs = 260000;
+    ship.boardCount = ship.leaveCount = 1;
+    view.stop = &ship;
+    Check(FollowNearsEdge(follow, view, false, false), "follower's edge: the vessel stands, its leader is over: now");
+    view.posed = true;
+    Check(!FollowNearsEdge(follow, view, false, false), "follower's edge: it waits by a leader whose ship is far off");
+    view.stop = nullptr;
+    follow.owed.vessel = 7;
+    view.vessel = 7;
+    view.owedStop = &ship;
+    view.progressMs = 100000;
+    Check(!FollowNearsEdge(follow, view, std::nullopt, true), "follower's edge: the ride owed docks in 100 s");
+    view.progressMs = 175000;
+    Check(FollowNearsEdge(follow, view, false, false), "follower's edge: the ride owed docks in 25 s");
+    view.aboard = true;
+    Check(!FollowNearsEdge(follow, view, std::nullopt, false) && FollowNearsEdge(follow, view, std::nullopt, true),
+          "follower's edge: aboard an owed ride with no exit named, any stop near");
+    follow.owed = {};
+    follow.crossing.begunMs = 5;
+    Check(FollowNearsEdge(follow, view, false, false), "follower's edge: its step is under way");
+    TravelLegs::OnFootFacts foot;
+    foot.followEdge = true;
+    Check(TravelLegs::KeepsOnFoot(foot), "on foot: a follower near a vessel's edge");
 }
 
 void CheckDeckContact()
@@ -4592,7 +4688,7 @@ void CheckFollowerOwesRide()
     TravelLegs::FollowDecision const cross = FollowStep(follow, view(&STOP_TOP, on, 21000, dock, false), notes);
     Check(cross.act == FollowAct::Cross && cross.row == &STOP_TOP.board[0],
           "case 19: boards at the next docking by the row");
-    TravelLegs::FollowCrossIssued(follow, STOP_TOP, on, 21000, notes);
+    TravelLegs::CrossBegun(follow.crossing, STOP_TOP, 21000, notes);
     Check(FollowStep(follow, view(&STOP_TOP, off, 21500, dock, false, place, Passenger::Boarded), notes).act ==
                   FollowAct::Wait &&
               follow.owed.aboard && notes.back().event == TransportEvent::Crossed,
@@ -4606,7 +4702,7 @@ void CheckFollowerOwesRide()
           "case 19: at the next stop: the deck walk to its leaving row");
     Check(FollowStep(follow, view(&STOP_BOTTOM, off, 31000, dock, false, deck), notes).act == FollowAct::Cross,
           "case 19: on the deck point a scan later: crosses off");
-    TravelLegs::FollowCrossIssued(follow, STOP_BOTTOM, off, 31000, notes);
+    TravelLegs::CrossBegun(follow.crossing, STOP_BOTTOM, 31000, notes);
     FollowStep(follow, view(&STOP_BOTTOM, off, 31500, dock, false, deck, Passenger::Exited), notes);
     Check(!follow.owed.vessel && notes.back().event == TransportEvent::Crossed &&
               !TravelLegs::FollowDue(follow, FollowAt(nullptr, on, 32000, away)),
@@ -4689,15 +4785,37 @@ void CheckFollowerOwesRide()
     FollowStep(ownWay, view(nullptr, on, 3000, away, true), notes);
     bool const owing = ownWay.owed.vessel != 0;
     TravelLegs::FollowOwnWay(ownWay);
-    Check(owing && !ownWay.owed.vessel && ownWay.stop == TravelCrossing::NO_STOP &&
+    Check(owing && !ownWay.owed.vessel && ownWay.crossing.stop == TravelCrossing::NO_STOP &&
               FollowStep(ownWay, view(nullptr, on, 9000, away, false), notes).act == FollowAct::None,
           "case 19: a trip of its own ends the debt");
+    // In mid-step the debt ends, and the step is still seen to its end
+    TravelLegs::FollowCrossing midStep;
+    owingFrom(midStep);
+    FollowStep(midStep, view(&STOP_TOP, on, 20000, dock, false), notes);
+    FollowStep(midStep, view(&STOP_TOP, on, 21000, dock, false), notes);
+    TravelLegs::CrossBegun(midStep.crossing, STOP_TOP, 21000, notes);
+    TravelLegs::FollowOwnWay(midStep);
+    Check(!midStep.owed.vessel &&
+              FollowStep(midStep, view(&STOP_TOP, on, 21200, dock, false), notes).act == FollowAct::UnderWay &&
+              FollowStep(midStep, view(&STOP_TOP, off, 21500, dock, false, place, Passenger::Boarded), notes).act ==
+                  FollowAct::None &&
+              notes.back().event == TransportEvent::Crossed && !midStep.owed.vessel,
+          "case 19: a trip of its own in mid-step: no debt, the step is seen to its end");
+    // Put ashore by something else than its own step: a leaving row spent aboard counts for no boarding row
+    TravelLegs::FollowCrossing thrown;
+    owingFrom(thrown);
+    thrown.owed.aboard = true;
+    FollowStep(thrown, view(&STOP_BOTTOM, off, 9000, dock, false, place), notes);
+    bool const rowSpent = TravelLegs::CrossRowRefused(thrown.crossing, STOP_BOTTOM, notes);
+    TravelLegs::FollowDecision const ashoreAgain = FollowStep(thrown, view(nullptr, on, 12000, away, false), notes);
+    Check(rowSpent && ashoreAgain.act == FollowAct::Walk && ashoreAgain.row == &STOP_TOP.board[0] && thrown.owed.vessel,
+          "case 19: put ashore with a leaving row spent: every boarding row of the owed stop is there");
     TravelLegs::FollowCrossing spent;
     FollowStep(spent, view(&STOP_TOP, on, 2000, away, true), notes);
     FollowStep(spent, view(nullptr, on, 3000, away, true), notes);
     FollowStep(spent, view(&STOP_TOP, on, 20000, dock, false), notes);
     FollowStep(spent, view(&STOP_TOP, on, 21000, dock, false), notes);
-    TravelLegs::FollowCrossIssued(spent, STOP_TOP, on, 21000, notes);
+    TravelLegs::CrossBegun(spent.crossing, STOP_TOP, 21000, notes);
     FollowStep(spent, view(&STOP_TOP, on, 21500, dock, false, {}, Passenger::Cancelled), notes);
     Check(!spent.owed.vessel && !TravelLegs::FollowDue(spent, view(nullptr, on, 22000, dock, false)),
           "case 19: the stop's only row failed while the car stood: no usable row, the debt ends");
@@ -4743,22 +4861,15 @@ void CheckScanPace()
     Check(ScanPaceMs(wait, &STOP_TOP, &far, 0, 301500) == fast,
           "case 20: waiting at a stop without a window, the car on the bot's map: fast");
     Check(ScanPaceMs(wait, &STOP_TOP, &far, 1, 301500) == slow, "case 20: the vessel on another map: slow");
-    wait.crossMs = 301500;
+    wait.crossing.begunMs = 301500;
     Check(ScanPaceMs(wait, &far, &STOP_TOP, 1, 301500) == fast, "case 20: a crossing under way: fast");
 
     // A stand of 2.4 s: the first scan at the pose comes at most a fast scan after the arrival; a 0.13-s row (the
     // deck walk done ahead) and a 1-s boarding walk still have their time plus the slack
-    Trip stands = StartedTrip({LiftLeg()}, 300000);
     Observation docked = At(LIFT_BOTTOM, 400000 + fast);
     docked.transport = Docked(far, fast);
     docked.leaveAt = &far;
-    TravelLegs::NoteScan(stands, docked);
-    TC::Move exitRow;
-    exitRow.seconds = 0.13f;
-    TC::Move boardRow;
-    boardRow.seconds = 1.0f;
-    Check(TravelLegs::HasTimeFor(stands, far, exitRow, docked.nowMs) &&
-              TravelLegs::HasTimeFor(stands, far, boardRow, docked.nowMs),
+    Check(StepHasTime(docked, 0.13f) && StepHasTime(docked, 1.0f, TC::Direction::Board),
           "case 20: a 2.4-s stand seen a fast scan late: still boarded and left");
 
     // A follower: its own docking near, or its master's leg's pace; owing a ride far from the docking: slow
@@ -4837,19 +4948,15 @@ void CheckAimedAtDocking()
     seen.transport = UnderWay({0, 500.0f, 500.0f, 30.0f}, 2000);
     seen.transport.periodMs = far.periodMs;
     TravelLegs::NoteScan(ride, seen);
-    TC::Move leaveRow;
-    leaveRow.seconds = 0.2f;
     for (std::uint32_t const stagger : staggers)
     {
         std::uint32_t nowMs = 301000;
         for (std::uint32_t n = 0; TravelLegs::DocksInMs(ride, far, nowMs) > 0 && n < 100; ++n)
             nowMs += TravelLegs::CheckPaceMs(ride, &STOP_TOP, &far, 0, nowMs, stagger) + stagger;
-        Trip docked = ride;
         Observation atStop = At(LIFT_BOTTOM, nowMs);
         atStop.transport = Docked(far, (2000 + nowMs - 301000) % far.periodMs);
         atStop.leaveAt = &far;
-        TravelLegs::NoteScan(docked, atStop);
-        Check(TravelLegs::HasTimeFor(docked, far, leaveRow, nowMs),
+        Check(StepHasTime(atStop, 0.2f),
               "case 23: stagger " + std::to_string(stagger) +
                   " ms: the check lands at the stand's start, the leaving row has its time plus the slack");
     }
@@ -5705,7 +5812,7 @@ void CheckPortalLanding()
         Trip trip = StartedTrip({MakeLeg(type, NODES[2], NODES[3], {2, 3}, 3.0f)});
         Order order = given;
         Check(TravelLegs::TeleportMoves(order.To(LANDING)), "portal landing: a teleport before the use moves the trip");
-        TravelLegs::UsePortalNote(trip, order);
+        TravelLegs::UsePortalNote(trip, [&] { order = Order{}; });
         Check(trip.triggered && !TravelLegs::TeleportMoves(order.To(LANDING)),
               "portal landing: the portal's own teleport moves nothing");
     }
@@ -6225,6 +6332,7 @@ int main()
     CheckStranded();
     CheckTravelOnFoot();
     CheckTravelUpkeep();
+    CheckFollowNearsEdge();
     CheckNextDeadline();
     CheckWalkStartWord();
     CheckShortcuts();

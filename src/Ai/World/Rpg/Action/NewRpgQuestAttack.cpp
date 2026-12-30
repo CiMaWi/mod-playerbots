@@ -462,7 +462,7 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     uint32 const company = AwarenessRules::EnemiesNear(
         picture, AwarenessRules::SlotOf(picture, creature->GetGUID().GetRawValue()), AwarenessRules::COMPANY_YARDS);
     bool const mounted = bot->IsMounted();
-    bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
+    bool const attacked = AttackFoe(data, creature->GetGUID());
     if (mounted && !bot->IsMounted())
         // Not Trace: this check's step has just run, no further executor step follows from the dismount
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "dismount", "attack", yards, {}, data.questId);

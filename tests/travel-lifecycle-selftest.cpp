@@ -484,12 +484,12 @@ void CheckIneligibleMaintenance()
 
 void CheckUnconsumedBoardTransfer()
 {
-    // The held trip's stand-in (HeldTrip: the legs and the passenger motion), held as BotTravel holds it (WT64f)
+    // The held trip's stand-in (HeldTrip: the legs), held as BotTravel holds it (WT64f), and the step beside it
     struct Trip
     {
         TravelLegs::Trip trip;
-        std::optional<PassengerMotion> passengerMotion;
     };
+    TravelLegs::VesselStep step;
     StatusEnd::TripHold<Trip> hold;
     auto& before = hold.Begin(StatusEnd::STATUS_TRAVEL, Trip{});
     TravelRoute::Leg leg;
@@ -499,50 +499,107 @@ void CheckUnconsumedBoardTransfer()
     leg.to = {MAP + 1, 100.0f, 100.0f, 8.0f};
     before.trip.legs.push_back(leg);
     before.trip.boarding = TravelLegs::Boarding::Board;
-    before.passengerMotion = Motion(MotionKind::Board, DECK);
+    step.motion = Motion(MotionKind::Board, DECK);
     Cadence cadence;
     Adapter adapter;
     adapter.Spline.Finalized = true;
     adapter.Spline.Position = DECK;
-    Maintain(cadence, 10, MAP, &*before.passengerMotion, adapter);
-    Check(before.passengerMotion->Result == Outcome::Boarded && !before.trip.passengerGuid,
+    Maintain(cadence, 10, MAP, &*step.motion, adapter);
+    Check(step.motion->Result == Outcome::Boarded && !before.trip.passengerGuid,
           "maintenance attaches while the scheduled follower has not consumed boarding");
-    ResetMotion(before.passengerMotion, true, adapter);
+    ResetMotion(step.motion, true, adapter);
     // A far teleport keeps the trip as it is with its holder (StatusEnd::KeepsStatus: RpgStatus::Reset leaves both)
     Check(hold.Reset(true) == StatusEnd::ResetEffect::Kept && hold.Held() == &before &&
               hold.Holder() == StatusEnd::STATUS_TRAVEL,
           "a far reset keeps the trip");
     auto& after = *hold.Held();
-    Check(after.passengerMotion && after.passengerMotion->Result == Outcome::Boarded,
+    Check(step.motion && step.motion->Result == Outcome::Boarded,
           "the far reset policy preserves the unconsumed boarding result with the continuing trip");
     adapter.Aboard.Available = false;
-    Check(!PassengerOutcome(*after.passengerMotion, adapter.ReadMembership()),
+    Check(!PassengerOutcome(*step.motion, adapter.ReadMembership()),
           "unavailable cross-map membership defers boarding consumption");
     adapter.Aboard.Available = true;
     adapter.Spline.Map = MAP + 1;
     adapter.Spline.Local = true;
-    Maintain(cadence, 11, MAP + 1, &*after.passengerMotion, adapter);
+    Maintain(cadence, 11, MAP + 1, &*step.motion, adapter);
     TravelLegs::Observation seen;
     seen.bot = {MAP + 1, DECK.X, DECK.Y, DECK.Z};
     seen.nowMs = 11;
     seen.aboard = adapter.Aboard.Entry;
     seen.aboardGuid = adapter.Aboard.Guid;
-    seen.passengerOutcome = PassengerOutcome(*after.passengerMotion, adapter.ReadMembership());
+    seen.passengerOutcome = PassengerOutcome(*step.motion, adapter.ReadMembership());
     Check(seen.passengerOutcome == Outcome::Boarded, "coherent destination membership revalidates the retained result");
     TravelLegs::StepLeg(after.trip, seen);
     Check(after.trip.passengerGuid == CAR && after.trip.boarding == TravelLegs::Boarding::Ride,
           "the scheduled follower consumes boarding after transfer without starting OffFirst");
-    Check(PassengerOutcome(*after.passengerMotion, {NEARER_CAR, 17, true}) == Outcome::Lost,
+    Check(PassengerOutcome(*step.motion, {NEARER_CAR, 17, true}) == Outcome::Lost,
           "a different destination passenger GUID cannot consume the retained boarding result");
-    Check(PassengerOutcome(*after.passengerMotion, {CAR, 18, true}) == Outcome::Lost,
+    Check(PassengerOutcome(*step.motion, {CAR, 18, true}) == Outcome::Lost,
           "a different destination transport entry cannot consume the retained boarding result");
-    ResetMotion(after.passengerMotion, false, adapter);
-    Check(!after.passengerMotion, "an ordinary reset discards even a confirmed boarding result");
-    after.passengerMotion = Motion(MotionKind::Exit, PLATFORM);
+    ResetMotion(step.motion, false, adapter);
+    Check(!step.motion, "an ordinary reset discards even a confirmed boarding result");
+    step.motion = Motion(MotionKind::Exit, PLATFORM);
     adapter.Spline = {MAP, SPLINE, true, false, true, DECK};
-    ResetMotion(after.passengerMotion, true, adapter);
-    Check(!after.passengerMotion && adapter.Spline.Finalized,
-          "far reset settles and discards an active old-frame crossing");
+    ResetMotion(step.motion, true, adapter);
+    Check(!step.motion && adapter.Spline.Finalized, "far reset settles and discards an active old-frame crossing");
+}
+
+// One step onto or off a vessel for the bot (BotTravel::StepInHand): an owner sees and discards its own only
+void CheckStepOwner()
+{
+    using TravelLegs::CrossFor;
+    TravelLegs::VesselStep step;
+    Adapter adapter;
+    adapter.Spline = {MAP, SPLINE, false, false, true, DECK};
+    TravelLegs::DiscardStep(step, CrossFor::Trip, adapter);
+    Check(!step.Of(CrossFor::Trip) && !adapter.Spline.Finalized, "no step: nobody has one, nothing is stopped");
+    step = {Motion(MotionKind::Board, DECK), CrossFor::Follower};
+    for (CrossFor const other : {CrossFor::Trip, CrossFor::GetOff})
+        TravelLegs::DiscardStep(step, other, adapter);
+    Check(!step.Of(CrossFor::Trip) && !step.Of(CrossFor::GetOff) && step.Of(CrossFor::Follower) &&
+              !adapter.Spline.Finalized,
+          "a trip or a get-off that ends leaves the follower's step alone");
+    TravelLegs::DiscardStep(step, CrossFor::Follower, adapter);
+    Check(!step.motion && adapter.Spline.Finalized, "its own owner stops it and gives it up");
+}
+
+// CN.110: a step that has begun is finished, CROSS_MAX_MS at most, when its owner's business ends; death, a fight or
+// another map ends it at once
+void CheckLeftStep()
+{
+    using TravelLegs::CrossFor;
+    using TravelLegs::EndLeftStep;
+    using TravelLegs::StepRuns;
+    using TravelLegs::TransportEvent;
+    std::uint32_t const begun = 0xFFFFFF00;  // the clock wraps during the step
+    std::uint32_t const longest = begun + TravelLegs::CROSS_MAX_MS;
+    TravelLegs::VesselStep step;
+    Check(!StepRuns(step, begun, false) && !EndLeftStep(step, begun, false, false).over, "no step holds nobody");
+    step = {Motion(MotionKind::Exit, DECK), CrossFor::Trip, begun, 110};
+    TravelLegs::LeaveStep(step, CrossFor::Follower);
+    Check(step.Of(CrossFor::Trip), "another owner cannot leave it");
+    Check(StepRuns(step, longest - 1, false) && !StepRuns(step, longest, false) && !StepRuns(step, begun + 100, true),
+          "a step holds the turn for its longest time; a freed bot is not held");
+    TravelLegs::LeaveStep(step, CrossFor::Trip);
+    Adapter adapter;
+    adapter.Spline = {MAP, SPLINE, false, false, true, DECK};
+    TravelLegs::DiscardStep(step, CrossFor::Trip, adapter);
+    Check(!step.Of(CrossFor::Trip) && step.motion && !adapter.Spline.Finalized && StepRuns(step, begun + 100, false),
+          "a trip that ends in mid-step has no step any more, and the step goes on");
+    Check(!EndLeftStep(step, longest - 1, false, false).over, "a left step under way is not over");
+    TravelLegs::LeftStepEnd const late = EndLeftStep(step, longest, false, false);
+    Check(late.over && late.event == TransportEvent::CrossFailed, "a left step ends at the longest time");
+    TravelLegs::LeftStepEnd const freed = EndLeftStep(step, begun + 100, true, false);
+    Check(freed.over && !freed.event, "a fight ends a left step at once, without a verdict");
+    step.motion->Result = Outcome::Exited;
+    TravelLegs::LeftStepEnd const across = EndLeftStep(step, begun + 100, true, true);
+    Check(across.over && across.event == TransportEvent::Crossed, "a left step that came across says so");
+    step.motion->Result = Outcome::Cancelled;
+    Check(EndLeftStep(step, begun + 100, false, true).event == TransportEvent::CrossCut &&
+              EndLeftStep(step, begun + 100, false, false).event == TransportEvent::CrossFailed,
+          "a left step without success: the vessel left, or the row failed");
+    step.left = false;
+    Check(!EndLeftStep(step, begun + 100, false, false).over, "a step with an owner is judged by it");
 }
 
 // WT64f (PLAN 3.20 (3), INTERFACE 1): the trip is held in the bot's travel block, not in its status. The status core
@@ -557,15 +614,15 @@ void CheckHeldTrip()
     struct Trip
     {
         TravelLegs::Trip trip;
-        std::optional<PassengerMotion> passengerMotion;
         std::uint32_t tripId = 0;
     };
+    TravelLegs::VesselStep step;
     StatusEnd::TripHold<Trip> hold;
 
     // The stepper ahead of the holder: the follower while the status holds the trip, the holder otherwise
     Check(WhoActsFirst(hold.Held() != nullptr, hold.Holder(), STATUS_IDLE) == FirstActor::Holder,
           "no trip held: the status's own executor acts");
-    hold.Begin(STATUS_TRAVEL, Trip{{}, std::nullopt, 7});
+    hold.Begin(STATUS_TRAVEL, Trip{{}, 7});
     Check(hold.Held() && hold.Held()->tripId == 7 && hold.Holder() == STATUS_TRAVEL, "a trip begins with its holder");
     Check(WhoActsFirst(hold.Held() != nullptr, hold.Holder(), STATUS_TRAVEL) == FirstActor::Follower,
           "a held trip: the route follower steps ahead of the holder's executor");
@@ -584,16 +641,16 @@ void CheckHeldTrip()
           "after the trip's end the holder acts again");
 
     // A trip replacing a trip: the old one ends first, the new one is begun with the new holder
-    hold.Begin(STATUS_TRAVEL, Trip{{}, std::nullopt, 8});
+    hold.Begin(STATUS_TRAVEL, Trip{{}, 8});
     Check(hold.End(StatusEnd::Outcome::Interrupted, "pick") && !hold.Held(), "a replaced trip ends first");
-    hold.Begin(STATUS_TRAVEL, Trip{{}, std::nullopt, 9});
+    hold.Begin(STATUS_TRAVEL, Trip{{}, 9});
     Check(hold.Held() && hold.Held()->tripId == 9, "the replacing trip is held, not the old one");
 
     // A reset: an ordinary one ends the trip without a row, as Interrupted; with none held it changes nothing
     Adapter adapter;
-    hold.Held()->passengerMotion = Motion(MotionKind::Board, DECK);
-    ResetMotion(hold.Held()->passengerMotion, false, adapter);
-    Check(!hold.Held()->passengerMotion, "an ordinary reset discards the trip's passenger motion");
+    step.motion = Motion(MotionKind::Board, DECK);
+    ResetMotion(step.motion, false, adapter);
+    Check(!step.motion, "an ordinary reset discards the trip's passenger motion");
     Check(hold.Reset(false) == StatusEnd::ResetEffect::Fresh && !hold.Held() && hold.Holder() == STATUS_IDLE &&
               hold.LastEnd().outcome == StatusEnd::Outcome::Interrupted,
           "an ordinary reset ends the held trip with its holder");
@@ -601,17 +658,17 @@ void CheckHeldTrip()
           "a far reset with no trip held starts the status over");
 
     // A ride kept across a far teleport: the trip, its holder and its confirmed boarding go on
-    Trip& riding = hold.Begin(STATUS_TRAVEL, Trip{{}, std::nullopt, 10});
+    Trip& riding = hold.Begin(STATUS_TRAVEL, Trip{{}, 10});
     riding.trip.boarding = TravelLegs::Boarding::Ride;
     riding.trip.passengerGuid = CAR;
-    riding.passengerMotion = Motion(MotionKind::Board, DECK);
-    riding.passengerMotion->Result = Outcome::Boarded;
-    ResetMotion(riding.passengerMotion, true, adapter);
+    step.motion = Motion(MotionKind::Board, DECK);
+    step.motion->Result = Outcome::Boarded;
+    ResetMotion(step.motion, true, adapter);
     Check(hold.Reset(true) == StatusEnd::ResetEffect::Kept && hold.Held() == &riding &&
               hold.Holder() == STATUS_TRAVEL && riding.tripId == 10,
           "a far teleport keeps the ride's trip with its holder");
-    Check(riding.trip.passengerGuid == CAR && riding.trip.boarding == TravelLegs::Boarding::Ride &&
-              riding.passengerMotion && riding.passengerMotion->Result == Outcome::Boarded,
+    Check(riding.trip.passengerGuid == CAR && riding.trip.boarding == TravelLegs::Boarding::Ride && step.motion &&
+              step.motion->Result == Outcome::Boarded,
           "the kept ride keeps its passenger and its confirmed boarding");
     Check(StatusEnd::ResetOf(true, hold.Held() != nullptr).status == StatusEnd::ResetEffect::Kept,
           "the reset list keeps the holder's status with the kept trip");
@@ -1498,10 +1555,10 @@ void CheckProgressScheduler()
 
     Check(maintain(100, Owner::Walk).Selected, "pre-gate sample observes selected travel before a request");
     maintain(90'100, Owner::Walk);
-    Check(state.Reason() == Overdue::Walk && !state.AttemptedWalk() && !wait.waiting,
-          "pre-request starvation reaches its clock with no attempted edge");
-    Check(ScheduledWork(true, state.Reason(), true, true) == Work::Recover &&
-              ScheduledWork(false, state.Reason(), true, true) == Work::Hold,
+    Check(state.WalkMs() == 90'000 && !state.AttemptedWalk() && !wait.waiting,
+          "pre-request starvation counts on the walk clock with no attempted edge");
+    Check(ScheduledWork(true, Overdue::Walk, true, true) == Work::Recover &&
+              ScheduledWork(false, Overdue::Walk, true, true) == Work::Hold,
           "latched travel recovery beats loot expiry and combat blocks both");
 
     for (bool following : {false, true})
@@ -1593,7 +1650,7 @@ void CheckProgressScheduler()
     motion.Yards = 70.0f;
     maintain(221'101, Owner::Combat);
     Check(state.Reason() == Overdue::None && state.LegMs() == 21'000 && state.RouteMs() == 21'000,
-          "combat excludes time from both active deadlines and does not latch walking recovery");
+          "combat excludes time from both active deadlines and latches nothing");
     auto const ended = maintain(221'102, Owner::Walk);
     Check(ended.CombatChanged && ended.Yards == 0.0f && maintain(222'102, Owner::Walk).Yards == 0.0f,
           "combat movement is rebased without credit");
@@ -1625,9 +1682,7 @@ void CheckProgressScheduler()
           "control interruption preserves active time and excludes its duration");
     maintain(471'102, Owner::Walk, 1);
     maintain(560'102, Owner::Walk, 1);
-    Check(state.Reason() == Overdue::None, "normal matching loot completion clears the no-progress balance");
-    maintain(561'102, Owner::Walk, 1);
-    Check(state.Reason() == Overdue::Walk, "stationary active owned spline expires on the next eligible sample");
+    Check(state.WalkMs() == 89'000, "normal matching loot completion clears the walk clock");
 
     state = {};
     trip = {};
@@ -1637,9 +1692,7 @@ void CheckProgressScheduler()
     maintain(45'101, Owner::Loot);
     maintain(45'102, Owner::Walk);
     maintain(104'102, Owner::Walk);
-    Check(state.Reason() == Overdue::None, "bounded loot leaves the preceding 30 seconds of walking charged");
-    maintain(105'102, Owner::Walk);
-    Check(state.Reason() == Overdue::Walk, "loot defer without a normal close preserves the no-progress balance");
+    Check(state.WalkMs() == 89'000, "bounded loot leaves the preceding 30 seconds of walking charged");
 
     state = {};
     walk.seconds = 1000.0f;
@@ -1665,7 +1718,7 @@ void CheckProgressScheduler()
     auto const bound = TravelLegs::TransportWaitMs(trip, trip.legs[0]);
     maintain(100, Owner::Exempt);
     maintain(100 + bound, Owner::Exempt);
-    Check(state.Reason() == Overdue::None && state.RouteMs() == 0, "valid transport wait is exempt from walk budgets");
+    Check(state.WalkMs() == 0 && state.RouteMs() == 0, "valid transport wait is exempt from the walk clock");
     maintain(1100 + bound, Owner::Exempt);
     Check(state.Reason() == Overdue::Due && ScheduledWork(true, state.Reason(), true, true) == Work::Recover,
           "overdue transport remains independently bounded and takes precedence over loot");
@@ -1675,7 +1728,7 @@ void CheckProgressScheduler()
     Check(TravelLegs::BeginOffFirst(trip, 1, CAR, 120'000, 100), "off-first owns its own bounded wait");
     maintain(100, Owner::Exempt);
     maintain(120'100, Owner::Exempt);
-    Check(state.Reason() == Overdue::None, "off-first cannot be prematurely recovered as a stalled walk");
+    Check(state.Reason() == Overdue::None, "off-first cannot be prematurely recovered");
     maintain(121'100, Owner::Exempt);
     Check(state.Reason() == Overdue::Due, "overdue off-first is available to the scheduled follower");
 }
@@ -1756,13 +1809,10 @@ void CheckSuccessorAndPartialPaths()
         {
             motion.Yards = walked;
             now += 1000;
-            Check(sample().Yards >= 5.0f && state.Reason() == Overdue::None,
+            Check(sample().Yards >= 5.0f,
                   "successive capped paths and short stepping stones credit their own observed arc");
         }
     }
-    Check(now > WALK_BUDGET_MS && state.Reason() == Overdue::None,
-          "valid chunks to one waypoint last over ninety eligible seconds without false recovery");
-
     for (Owner owner : {Owner::Combat, Owner::Loot, Owner::Giver, Owner::Control, Owner::Steer, Owner::Rest})
     {
         ++now;
@@ -1800,7 +1850,7 @@ void CheckSuccessorAndPartialPaths()
         now += 1000;
         Check(sample().Yards == 0.0f, "reissuing without actual movement does not reset the walking balance");
     }
-    Check(state.Reason() == Overdue::Walk, "repeated stationary reissue still expires after ninety eligible seconds");
+    Check(state.WalkMs() >= 90'000, "reissuing a stationary walk never clears its clock");
 }
 
 // Core observations are injected from geometric paths; no shared remaining-route coordinate is assumed.
@@ -1906,7 +1956,7 @@ void CheckGeometricDetoursAndBounds()
     Check(sample().Yards == 70.0f && TravelRoute::Distance(walk.Position, waypoint) == 500.0f,
           "previous geometric partial path ends five hundred yards from the waypoint");
     now += 60'000;
-    Check(sample().Yards == 0.0f && state.Reason() == Overdue::None,
+    Check(sample().Yards == 0.0f && state.WalkMs() == 60'000,
           "sixty seconds of prior eligible nonprogress precedes the new detour");
 
     // Two 148-yard sides, net ten yards closer: old extent would jump from 500 to 786 yards.
@@ -1919,15 +1969,14 @@ void CheckGeometricDetoursAndBounds()
           "real detour geometry satisfies the production primary endpoint gate");
     State issueOnly = state;
     issueOnly.Observe(now + 30'000, Owner::Walk, false, 0);
-    issueOnly.CheckWalkBudget();
-    Check(issueOnly.Reason() == Overdue::Walk, "committing the detour alone preserves all sixty prior seconds");
+    Check(issueOnly.WalkMs() == 90'000, "committing the detour alone preserves all sixty prior seconds");
     float credited = 0.0f;
     for (unsigned second = 0; second < 30; ++second)
     {
         walk.Advance(1000);
         now += 1000;
         credited += sample().Yards;
-        Check(state.Reason() == Overdue::None, "real movement on the new detour avoids a false walking timeout");
+        Check(state.WalkMs() == 0, "real movement on the new detour clears the walk clock");
     }
     Check(std::abs(credited - 210.0f) < 0.01f && walk.Read().PositionMatches,
           "all two hundred ten yards of the first thirty seconds count despite the changed detour extent");
@@ -1951,7 +2000,7 @@ void CheckGeometricDetoursAndBounds()
             walk.Advance(1000);
             now += 1000;
             auto const seen = sample();
-            Check((seen.Yards >= ADVANCE_YARDS || !walk.Read().Active) && state.Reason() == Overdue::None,
+            Check(seen.Yards >= ADVANCE_YARDS || !walk.Read().Active,
                   "each geometric chunk earns observed movement without a synthetic coordinate invariant");
         }
     }
@@ -1973,13 +2022,11 @@ void CheckGeometricDetoursAndBounds()
         Check(sample().Yards == 0.0f, "geometric interruption displacement is rebased without credit");
         State resumedWithoutMovement = state;
         resumedWithoutMovement.Observe(now + 60'000, Owner::Walk, false, 0);
-        resumedWithoutMovement.CheckWalkBudget();
-        Check(resumedWithoutMovement.Reason() == Overdue::Walk,
+        Check(resumedWithoutMovement.WalkMs() == 90'000,
               "resume retains the thirty seconds charged before interruption");
         walk.Advance(1000);
         now += 1000;
-        Check(sample().Yards == 7.0f && state.Reason() == Overdue::None,
-              "only new owned movement after resume earns distance");
+        Check(sample().Yards == 7.0f && state.WalkMs() == 0, "only new owned movement after resume earns distance");
     }
 
     state = {};
@@ -1992,7 +2039,7 @@ void CheckGeometricDetoursAndBounds()
         now += 1000;
         Check(sample().Yards == 0.0f, "spline time without matching actual geometric movement earns nothing");
     }
-    Check(state.Reason() == Overdue::Walk, "stationary world position exhausts the no-motion clock");
+    Check(state.WalkMs() >= 90'000, "a stationary world position runs the no-motion clock");
 
     // Repeated ground is movement, but neither new splines nor movement reset either active deadline.
     for (bool routeFirst : {false, true})
@@ -2069,7 +2116,7 @@ void CheckResponseWorkProgress()
         loot.ObserveClose();
         Check(loot.Completed == (work != 0), "duplicate core close cannot credit again");
         maintain(91101, Owner::Walk);
-        Check(progress.Reason() == (work ? Overdue::None : Overdue::Walk),
+        Check(progress.WalkMs() == (work ? 60'000u : 90'000u),
               "no-work deferred close preserves thirty prior seconds; real money/items reset the balance");
     }
 }
@@ -2106,7 +2153,7 @@ void CheckOneExpiry()
         return TravelLegs::StepLeg(trip, seen);
     };
 
-    // A fight on a walk does not expire the leg: the walk budget, the leg and the route clock pause and resume at the
+    // A fight on a walk does not expire the leg: the walk clock, the leg and the route clock pause and resume at the
     // same balance; the first sample after the fight adds nothing for the span it ends
     leg.type = LegType::Walk;
     trip.legs = {leg};
@@ -2114,17 +2161,14 @@ void CheckOneExpiry()
     maintain(100, Owner::Walk);
     maintain(30'100, Owner::Walk);
     maintain(30'101, Owner::Combat);
-    uint32_t const fight = TravelLegs::LegTimeoutMs(leg) + WALK_BUDGET_MS;
+    uint32_t const fight = TravelLegs::LegTimeoutMs(leg) + 90'000;
     maintain(30'101 + fight, Owner::Combat);
     maintain(30'102 + fight, Owner::Walk);
     Check(state.Reason() == Overdue::None && state.LegMs() == 30'000 && state.WalkMs() == 30'000 &&
               state.RouteMs() == 30'000 && step(30'102 + fight, start).act != TravelLegs::Act::Fail,
           "a fight on a walk does not expire the leg: no reason, the clocks unchanged by the fight");
-    maintain(30'102 + fight + 59'000, Owner::Walk);
-    Check(state.Reason() == Overdue::None, "after the fight the walk budget resumes below its bound");
     maintain(30'102 + fight + 60'000, Owner::Walk);
-    Check(state.Reason() == Overdue::Walk && state.WalkMs() == WALK_BUDGET_MS,
-          "the walk budget expires at the balance it had before the fight plus the walk after it");
+    Check(state.WalkMs() == 90'000, "the walk clock resumes at the balance it had before the fight");
 
     // A ride is bounded by the vessel's deadline: RIDE_PERIODS of the read period from the boarding, not the leg's
     // fallback timeout; the guard is due and the follower fails the leg at the same tick, neither before
@@ -2182,7 +2226,7 @@ namespace Rests
 {
 using namespace TravelProgress;
 
-// AU.26: a recovery and a rest to full are not walking time. A held trip sampled each second (the walk budget), the
+// AU.26: a recovery and a rest to full are not walking time. A held trip sampled each second (the walk clock), the
 // bot's one rest clock noted with it
 struct RestingTrip
 {
@@ -2191,21 +2235,18 @@ struct RestingTrip
     std::uint32_t now{0xFFFFFFFFu - 100'000};  // wraps on the way
     std::uint32_t seconds{0};
 
-    bool GivenUp() const { return state.Reason() == Overdue::Walk; }
-
     void Run(int forSeconds, bool combat, bool resting, OwnerFacts facts = {})
     {
         facts.hasLeg = true;
         facts.walks = true;
         facts.stepped = true;
-        for (int second = 0; second < forSeconds && !GivenUp(); ++second, ++seconds)
+        for (int second = 0; second < forSeconds; ++second, ++seconds)
         {
             now += 1000;
             clock.Note(now, resting);
             facts.combat = combat;
             facts.rests = clock.Pauses(now);
             state.Observe(now, OwnerOf(facts), combat, 0);
-            state.CheckWalkBudget();
         }
     }
 };
@@ -2231,19 +2272,15 @@ void RestsAreNoWalk()
         OwnerFacts facts;
         facts.steered = kind.steered;
         trip.Run(180, false, true, facts);
-        Check(!trip.GivenUp() && trip.state.WalkMs() == before,
-              std::string("AU.26: a recovery of 180 s ") + kind.name + " leaves the walk's budget untouched");
+        Check(trip.state.WalkMs() == before,
+              std::string("AU.26: a recovery of 180 s ") + kind.name + " leaves the walk's clock untouched");
         trip.Run(5, false, false);
-        Check(!trip.GivenUp() && trip.state.WalkMs() >= before + 3000 && trip.state.WalkMs() <= before + 5000,
-              std::string("AU.26: the walk that resumes ") + kind.name + " is not given up");
+        Check(trip.state.WalkMs() >= before + 3000 && trip.state.WalkMs() <= before + 5000,
+              std::string("AU.26: the walk that resumes ") + kind.name + " counts its own seconds alone");
     }
-    RestingTrip stalled;
-    stalled.Run(200, false, false);
-    Check(stalled.GivenUp() && stalled.state.WalkMs() == WALK_BUDGET_MS,
-          "AU.26: a walk that stalls with no recovery is given up at 90 s as today");
     RestingTrip forever;
     forever.Run(1000, false, true);
-    Check(forever.GivenUp() && forever.seconds <= (REST_PAUSE_MAX_MS + WALK_BUDGET_MS) / 1000 + 3,
+    Check(forever.state.WalkMs() >= 1'000'000 - REST_PAUSE_MAX_MS - 3000,
           "AU.26: a rest that never ends pauses the walk REST_PAUSE_MAX_MS at most");
     std::uint32_t random = 0xA2600001u;
     auto const next = [&random] { return random = random * 1664525u + 1013904223u; };
@@ -2251,9 +2288,8 @@ void RestsAreNoWalk()
     for (int one = 0; one < 200; ++one)
     {
         RestingTrip trip;
-        std::uint32_t walking = 0;
         std::uint32_t resting = 0;  // the continuous rest so far
-        for (int span = 0; span < 400 && !trip.GivenUp(); ++span)
+        for (int span = 0; span < 40; ++span)
         {
             int const what = static_cast<int>(next() % 3);
             int const length = 1 + static_cast<int>(next() % 240);
@@ -2265,11 +2301,9 @@ void RestsAreNoWalk()
             bad += added > ran ? 1 : 0;
             resting = what == 2 ? resting + ran : 0;
             bad += what == 2 && resting <= REST_PAUSE_MAX_MS && added != 0 ? 1 : 0;
-            walking += added;
         }
-        bad += !trip.GivenUp() || walking != WALK_BUDGET_MS ? 1 : 0;
     }
-    Check(bad == 0, "AU.26: over random walking, fights and rests every trip ends, and no rest within the cap counts");
+    Check(bad == 0, "AU.26: over random walking, fights and rests no rest within the cap counts");
 }
 }  // namespace Rests
 
@@ -2327,7 +2361,7 @@ void CheckOwner()
     dead.alive = false;
     Check(OwnerOf(dead) == Owner::Exempt, "a dead bot's trip has no owner");
 
-    // The clock itself: held for 200 s before the first step, the budget is untouched; it expires 90 s after it
+    // The clock itself: held for 200 s before the first step it does not run; it runs from that step
     auto const still = [] { return TravelProgress::Motion{}; };
     State state;
     TravelLegs::Trip trip;
@@ -2336,42 +2370,10 @@ void CheckOwner()
     { return Maintain(state, {now, OwnerOf(facts), facts.combat, 0}, trip, wait, 0.0f, still); };
     for (uint32_t now = 1000; now <= 201'000; now += 1000)
         maintain(now, begun);
-    Check(state.WalkMs() == 0 && state.Reason() != Overdue::Walk,
-          "the walk budget does not run before the follower's first step");
-    for (uint32_t now = 202'000; now <= 202'000 + WALK_BUDGET_MS; now += 1000)
+    Check(state.WalkMs() == 0, "the walk clock does not run before the follower's first step");
+    for (uint32_t now = 202'000; now <= 292'000; now += 1000)
         maintain(now, stepped);
-    Check(state.WalkMs() >= WALK_BUDGET_MS - 1000, "the walk budget runs from the follower's first step");
-
-    // A walk with no trip (GoTo's local piece) has the same budget and no deadline
-    State local;
-    bool sampled = false;
-    for (uint32_t now = 1000; now < 1000 + WALK_BUDGET_MS; now += 1000)
-        TravelProgress::MaintainWalk(local, {now, Owner::Walk, false, 0}, still, sampled);
-    Check(sampled && local.Reason() == Overdue::None, "a local piece is not overdue inside the walk budget");
-    TravelProgress::MaintainWalk(local, {1000 + WALK_BUDGET_MS, Owner::Walk, false, 0}, still, sampled);
-    Check(local.Reason() == Overdue::Walk, "a local piece without advance is overdue at the walk budget");
-    State paused;
-    for (uint32_t now = 1000; now <= 1000 + 2 * WALK_BUDGET_MS; now += 1000)
-        TravelProgress::MaintainWalk(paused, {now, Owner::Control, false, 0}, still, sampled);
-    Check(paused.Reason() == Overdue::None && paused.WalkMs() == 0, "a local piece under control spends no budget");
-
-    // A fight between two passes of a local piece (GoTo's executor is not ticked in it): over the gap it spends no
-    // budget, as owner Combat spends none of a trip's; a shorter span is tick spacing and counts as walking
-    constexpr uint32_t GAP_MS = 10'000;
-    State fought;
-    uint32_t last = 1000;
-    for (; last <= 61'000; last += 1000)
-        TravelProgress::MaintainWalk(fought, {last, Owner::Walk, false, 0}, still, sampled);
-    last -= 1000;
-    uint32_t const before = fought.WalkMs();
-    uint32_t const after = last + 2 * WALK_BUDGET_MS;
-    TravelProgress::SkipGap(fought, after, last, GAP_MS);
-    TravelProgress::MaintainWalk(fought, {after, Owner::Walk, false, 0}, still, sampled);
-    Check(fought.WalkMs() == before && fought.Reason() == Overdue::None,
-          "a fight between two passes of a local piece spends no walk budget");
-    TravelProgress::SkipGap(fought, after + GAP_MS, after, GAP_MS);
-    TravelProgress::MaintainWalk(fought, {after + GAP_MS, Owner::Walk, false, 0}, still, sampled);
-    Check(fought.WalkMs() == before + GAP_MS, "a span within the gap counts as walking");
+    Check(state.WalkMs() >= 89'000, "the walk clock runs from the follower's first step");
 }
 
 }  // namespace
@@ -2386,6 +2388,8 @@ int main()
     CheckDiscardedOwner();
     CheckIneligibleMaintenance();
     CheckUnconsumedBoardTransfer();
+    CheckStepOwner();
+    CheckLeftStep();
     CheckHeldTrip();
     CheckFollowAndNoTrip();
     CheckBoardingByIntent();

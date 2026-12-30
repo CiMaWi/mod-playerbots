@@ -16,8 +16,10 @@
 
 #include "Define.h"
 #include "DungeonRunRules.h"
+#include "GroupPurposeMgr.h"
 
 class ChatHandler;
+class Player;
 
 // A dungeon run across a server stop (dungeons WD9c, plan section 3.8.3): the world thread's coordinator of
 // DungeonRunRules::Book. It tracks every run a dungeon's or raid's driver started (keyed by the purpose's asker), holds
@@ -37,6 +39,14 @@ public:
         std::string sequenceName;
     };
 
+    // The driver's answer to a start: the refusal's word (None once started) and its line for the log
+    struct StartAnswer
+    {
+        bool started = false;
+        GroupPurposeRules::StartWord word = GroupPurposeRules::StartWord::None;
+        std::string text;
+    };
+
     // The driver's hooks, function pointers registered at startup (mod-dungeon-clear, WD9d) and called on the world
     // thread. Without a driver: no sequence, an empty export, a resume refused (`version`), no walk out
     struct DriverHooks
@@ -51,6 +61,12 @@ public:
         // PvE development WPE40: the run, if one is going, ends abandoned with the cause; then as release
         void (*stop)(uint32 asker, char const* cause) = nullptr;
         uint8 version = 0;  // the progress format the export writes and the resume reads
+        // The start of an all-in party's run, called once a second by GroupPurposeMgr::StartRuns when all three are
+        // set. sweep: first, what the driver keeps for purposes that ended goes. control: a Ready dungeon or raid
+        // party's run is held, rested or ended as its facts say; true: its start is due. start: by a member in world
+        void (*sweep)(GroupPurposeMgr::View const* view) = nullptr;
+        bool (*control)(uint32 group, GroupPurposeMgr::ViewEntry const& party) = nullptr;
+        StartAnswer (*start)(Player* member, std::string const& wing) = nullptr;
     };
 
     static DungeonRunMgr& Instance()
@@ -66,16 +82,19 @@ public:
     void Update(uint32 diff);
     // At startup, before the first world update (WD9d)
     void RegisterDriver(DriverHooks const& hooks);
+    // World thread: the registered calls, every one null without a driver
+    DriverHooks const& Driver() const { return _driver; }
     // Any thread, O(1): false while a preparation or its save is on (no run starts then)
     bool MayStartRuns() const { return _mayStart.load(std::memory_order_relaxed); }
 
-    // World thread (GroupPurposeMgr::NoteRunStarted): the driver started the run of the asker's purpose; its map and
-    // instance from a member inside. Not tracked while preparing or saved, or without a member inside
+    // World thread (GroupPurposeMgr::NoteRunStarted): the driver started the run of the asker's purpose; its place,
+    // from a member inside, goes into the party's record. Not tracked while preparing or saved, or without a member
+    // inside
     void NoteRunStarted(uint32 asker, uint32 group);
     // World thread (GroupPurposeMgr::ApplyDungeon): whether a person is in the party (DungeonRunRules::Book::SetPerson)
     void NotePerson(uint32 asker, bool withPerson);
-    // World thread (GroupPurposeMgr's run end): the run ended and its purpose holds `end` until the members are out
-    void NoteRunEnded(uint32 asker, GroupPurposeRules::EndReason end);
+    // World thread (GroupPurposeMgr's run end): the run ended and the party's record holds its end until all are out
+    void NoteRunEnded(uint32 asker);
     // World thread (GroupPurposeMgr::EndRaid, PvE development WPE40): the purpose's own end stops its run, whose
     // members walk out; the end is held as after NoteRunEnded
     void StopRun(uint32 asker, GroupPurposeRules::EndReason end);
@@ -105,7 +124,8 @@ private:
         std::string sequenceName;
     };
 
-    DungeonRunMgr() = default;
+    // The book reads GroupPurposeMgr's party records
+    DungeonRunMgr();
 
     void Startup(uint32 now);
     void Pass(uint32 now);

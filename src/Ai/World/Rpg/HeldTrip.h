@@ -7,7 +7,6 @@
 #ifndef PLAYERBOTS_HELD_TRIP_H
 #define PLAYERBOTS_HELD_TRIP_H
 
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,9 +14,9 @@
 #include "Define.h"
 #include "ObjectGuid.h"
 #include "TravelLegTypes.h"
-#include "TravelLifecycleTypes.h"
 #include "TravelMgr.h"
 #include "TravelProgressState.h"
+#include "WalkWatch.h"
 
 // The trip a status holds (WT64f; PLAN 3.20 (3), INTERFACE 1): the route's legs and the place on them, the route
 // request waited for and the trip's progress. One per bot, in its travel block (BotTravel::Trip), not in the status
@@ -29,6 +28,7 @@ struct HeldTrip
     TravelLegs::Trip trip;        // the route's legs and the place on them; no legs: a route is due
     TravelLegs::RouteWait route;  // the route request waited for
     TravelProgress::State progress;
+    WalkWatch::Watch walkWatch;   // its walk to the waypoint ahead: the 90 s and the strikes
     uint32 failedMs{0};           // the last failed leg: the new route is asked for REPLAN_DELAY_MS later
     float estimateSeconds{0.0f};  // the first route's
     uint32 tripStartMs{0};
@@ -48,17 +48,8 @@ struct HeldTrip
     bool stepped{false};   // the follower has stepped the trip: its walk clock runs from then (TravelProgress::OwnerOf)
     uint16 giversSkipped{0};  // PT2: givers in reach the follower skipped (a far-round approach, a give-up)
     bool aside{false};        // QT38: the follower turned aside to a quest giver in reach; its clocks pause meanwhile
-    // The follower's judged order (NewRpgTravelWalk.cpp, WT64g): where the last accepted order to walkTo was given,
-    // the orders in a row that moved nothing (TravelWalk::StillOrder), and a refusal MoveFarTo ends the leg with;
-    // walkOrderMs: when that order was given (getMSTime, 0: none), against the steering layer's last step (PV2);
-    // walkBreaks, walkMoveMs: the progress's pauses and the last move's time then (PB13i: TravelWalk::SinceOrder)
-    WorldPosition walkOrderAt;
-    uint32 walkOrderMs{0};
-    uint32 walkBreaks{0};
-    uint32 walkMoveMs{0};
-    uint8 walkStill{0};
+    // A refusal of the follower's judged order (NewRpgTravelWalk.cpp, WT64g), which MoveFarTo ends the leg with
     TravelLegs::FailReason walkRefused{TravelLegs::FailReason::None};
-    std::optional<TravelLifecycle::PassengerMotion> passengerMotion;
     // The last route request's goal nodes by walked yards (its EndChoice: graph index, yards; empty where the mesh
     // said nothing): the walk from the route's last node to the goal in a leave's rest (PA117c, TakeShortcut)
     std::vector<std::pair<uint32, float>> goalWalks;

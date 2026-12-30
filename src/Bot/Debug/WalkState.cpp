@@ -153,15 +153,16 @@ std::string WalkStateText(Player* bot, BotTravel const& travel, LastMovement con
     float tz = 0.0f;
     if (trip)
     {
-        bool const ordered = !(trip->walkOrderAt == WorldPosition());
+        WalkWatch::Watch const& watch = trip->walkWatch;
+        BotMotionRules::Place const& order = watch.orderedAt;
         out << " trip " << trip->tripId << " leg " << trip->trip.legIdx << "/" << trip->trip.legs.size()
             << " walk_mode " << static_cast<uint32>(trip->trip.walk.mode) << " walk_to "
             << PointText(trip->walkTo.GetPositionX(), trip->walkTo.GetPositionY(), trip->walkTo.GetPositionZ())
-            << " order_at "
-            << PointText(trip->walkOrderAt.GetPositionX(), trip->walkOrderAt.GetPositionY(),
-                         trip->walkOrderAt.GetPositionZ())
-            << " moved_yd " << (ordered ? bot->GetExactDist(trip->walkOrderAt) : -1.0f) << " still "
-            << static_cast<uint32>(trip->walkStill) << " wr " << static_cast<uint32>(trip->walkRefused);
+            << " order_at " << PointText(order.x, order.y, order.z) << " moved_yd "
+            << (watch.launch ? bot->GetExactDist(order.x, order.y, order.z) : -1.0f) << " still "
+            << static_cast<uint32>(watch.record.strikes) << " walk_clock_ms " << watch.record.clockMs << " walk_left "
+            << (watch.left == WalkWatch::UNKNOWN_YARDS ? -1.0f : watch.left) << " wr "
+            << static_cast<uint32>(trip->walkRefused);
         if (!(trip->walkTo == WorldPosition()) && trip->walkTo.GetMapId() == bot->GetMapId())
         {
             target = true;

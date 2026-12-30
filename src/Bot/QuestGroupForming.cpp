@@ -23,6 +23,7 @@
 #include "GoalInterface.h"
 #include "GoalsJobInputs.h"
 #include "Group.h"
+#include "GroupMembers.h"
 #include "GroupMgr.h"
 #include "GroupPurposeMgr.h"
 #include "GroupRoute.h"
@@ -176,16 +177,12 @@ std::string QuestGroupBoard::Form(std::vector<Player*> const& bots)
     }
 
     // No master, no summon, no invitation (as assembly joins): the first holds the leader flag
-    Group* group = new Group;
-    if (!group->Create(bots[0]))
-    {
-        delete group;
+    Group* group = GroupMembers::Make(bots[0]);
+    if (!group)
         return "the group could not be made";
-    }
-    sGroupMgr->AddGroup(group);
     for (size_t i = 1; i < bots.size(); ++i)
     {
-        if (group->AddMember(bots[i]))
+        if (GroupMembers::Add(group, bots[i]))
             continue;
         // It has no purpose yet: its disband ends nothing
         group->Disband(true);
@@ -729,7 +726,7 @@ void QuestGroupBoard::Apply(FormAnswer const& answer)
         bool close = false;
         for (GroupReference* ref = group->GetFirstMember(); ref && !close; ref = ref->next())
             close = ref->GetSource() && ref->GetSource()->GetMap() == newcomer->GetMap();
-        if (!close || JoinsApart(newcomer, nullptr, group) || !group->AddMember(newcomer))
+        if (!close || JoinsApart(newcomer, nullptr, group) || !GroupMembers::Add(group, newcomer))
             return count(&State::dropped);
         joined = group;
         uint32 const members = group->GetMembersCount();

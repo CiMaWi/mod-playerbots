@@ -21,11 +21,13 @@ std::vector<NextAction> NewRpgStrategy::getDefaultActions()
 
 void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    // The steps below are fresh pushes: each is kept only for the tick its trigger asked for it. A step left over from
+    // the tick before a loot window opened walked on or handed a quest in inside it (planner PX3)
     triggers.push_back(
         new TriggerNode(
             "go grind status",
             {
-                NextAction("new rpg go grind", 3.0f)
+                NextAction("new rpg go grind", 3.0f, true)
             }
         )
     );
@@ -33,7 +35,7 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         new TriggerNode(
             "go camp status",
             {
-                NextAction("new rpg go camp", 3.0f)
+                NextAction("new rpg go camp", 3.0f, true)
             }
         )
     );
@@ -41,7 +43,7 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         new TriggerNode(
             "wander random status",
             {
-                NextAction("new rpg wander random", 3.0f)
+                NextAction("new rpg wander random", 3.0f, true)
             }
         )
     );
@@ -49,7 +51,7 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         new TriggerNode(
             "wander npc status",
             {
-                NextAction("new rpg wander npc", 3.0f)
+                NextAction("new rpg wander npc", 3.0f, true)
             }
         )
     );
@@ -57,7 +59,7 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         new TriggerNode(
             "do quest status",
             {
-                NextAction("new rpg do quest", 3.0f)
+                NextAction("new rpg do quest", 3.0f, true)
             }
         )
     );
@@ -65,7 +67,7 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         new TriggerNode(
             "travel flight status",
             {
-                NextAction("new rpg travel flight", 3.0f)
+                NextAction("new rpg travel flight", 3.0f, true)
             }
         )
     );
@@ -73,7 +75,7 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         new TriggerNode(
             "outdoor pvp status",
             {
-                NextAction("new rpg outdoor pvp", 3.0f)
+                NextAction("new rpg outdoor pvp", 3.0f, true)
             }
         )
     );
@@ -81,7 +83,7 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         new TriggerNode(
             "do gather status",
             {
-                NextAction("new rpg do gather", 3.0f)
+                NextAction("new rpg do gather", 3.0f, true)
             }
         )
     );
@@ -89,7 +91,7 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         new TriggerNode(
             "do fish status",
             {
-                NextAction("new rpg do fish", 3.0f)
+                NextAction("new rpg do fish", 3.0f, true)
             }
         )
     );
@@ -97,7 +99,7 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         new TriggerNode(
             "do join status",
             {
-                NextAction("new rpg do join", 3.0f)
+                NextAction("new rpg do join", 3.0f, true)
             }
         )
     );
@@ -105,7 +107,7 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         new TriggerNode(
             "errands status",
             {
-                NextAction("new rpg errands", 3.0f)
+                NextAction("new rpg errands", 3.0f, true)
             }
         )
     );
@@ -114,12 +116,12 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         new TriggerNode(
             "trip held",
             {
-                NextAction("new rpg travel", 3.1f)
+                NextAction("new rpg travel", 3.1f, true)
             }
         )
     );
     // Economy EC9b: below the loot looks (5.0) and the loot actions, above the grind pick (4.0) and every status action
-    triggers.push_back(new TriggerNode("kill on the way", {NextAction("kill on the way", 4.5f)}));
+    triggers.push_back(new TriggerNode("kill on the way", {NextAction("kill on the way", 4.5f, true)}));
     // No action: the trigger tells the planner that a need rose
     triggers.push_back(new TriggerNode("inventory pressure", {}));
     // A running mailbox, bank or craft visit holds the bot until it ends: above the errand start and the status update

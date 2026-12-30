@@ -534,7 +534,14 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     if (creature && act == UseAct::Walk && !Planner::QuestExec::NeedsFight(seen) &&
         yards <= std::max(reach, rule->rangeYards - Planner::QuestExec::USE_REACH_MARGIN_YARDS))
     {
-        ::GoTo::Answer const approach = Approach(data.held.targetGuid, reach, false, false, data.held.SightAvoid());
+        bool stalled = false;
+        ::GoTo::Answer const approach =
+            Approach(data.held.targetGuid, reach, false, false, data.held.SightAvoid(), &stalled);
+        if (stalled)
+        {
+            PassStalled(data, yards, entry);
+            return true;
+        }
         blind = (approach == ::GoTo::Answer::There && yards <= reach) ||
                 (approach == ::GoTo::Answer::Failed && bot->IsWithinLOSInMap(creature));
     }
@@ -686,7 +693,7 @@ bool NewRpgDoQuestAction::FightBeforeUse(NewRpgInfo::DoQuest& data, Creature* fo
         data.held.attackedAt = std::max<uint32>(getMSTime(), 1);
     data.useFoe = foe->GetGUID();
     bool const mounted = bot->IsMounted();
-    bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
+    bool const attacked = AttackFoe(data, foe->GetGUID());
     data.useFoe.Clear();
     if (mounted && !bot->IsMounted())
         // Not Trace, as at EngageTarget: no further executor step follows from the dismount

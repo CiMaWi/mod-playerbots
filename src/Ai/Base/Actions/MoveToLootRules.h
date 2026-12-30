@@ -10,51 +10,15 @@
 #include <algorithm>
 #include <cstdint>
 
-// The rules of MoveToLootAction: when a loot target is given up (no progress, beyond its reach, no way to it).
-// Player-free for the selftest (tests/move-to-loot-rules-selftest.cpp)
+// The rules of MoveToLootAction: when a loot target is given up (beyond its reach, no way to it; a walk that gets no
+// shorter is the walk record's to say, WalkRules.h). Player-free for the selftest
+// (tests/move-to-loot-rules-selftest.cpp)
 namespace MoveToLootRules
 {
-constexpr std::uint32_t NO_PROGRESS_MS = 5000;  // give up on a target after 5 s without progress
-constexpr float PROGRESS_YARDS = 0.5f;          // a smaller gain is distance jitter
-constexpr float REACHED_MARGIN_YARDS = 2.0f;    // this near the contact distance the target is reached
+constexpr float REACHED_MARGIN_YARDS = 2.0f;  // this near the contact distance the target is reached
 
 // The yards the bot's own kill is fetched from (planner-5 PY15b, PY.11): a caster's range and some drift
 constexpr float KILL_REACH_YARDS = 40.0f;
-
-// The target watched (its raw guid, 0: none), the nearest distance reached, when it was reached and the last call
-struct Watch
-{
-    std::uint64_t target = 0;
-    float distance = 0.0f;
-    std::uint32_t sinceMs = 0;
-    std::uint32_t lastMs = 0;
-};
-
-// One call of the move to `target`, `distance` yards away: true (and the watch cleared) when the bot has got no
-// nearer for NO_PROGRESS_MS since the target's first call. The clock runs between calls however far apart they come,
-// so a target whose calls are seconds apart (another action claiming the ticks between) is given up too. With
-// pauseRestarts (a chest the chest rule took, QT41, tried once, and the bot's own kill, planner PX.14: a fight on the
-// way must not count against them) a call NO_PROGRESS_MS or more after the one before restarts the clock from where the
-// bot stands then. While the steering walks the bot to its own kill (`steered`) the clock stands still (PX.14).
-inline bool GiveUp(Watch& watch, std::uint64_t target, float distance, std::uint32_t nowMs, float contactYards,
-                   bool pauseRestarts = false, bool steered = false)
-{
-    if (target != watch.target)
-        watch = Watch{target, distance, nowMs, nowMs};
-    else if (distance < watch.distance - PROGRESS_YARDS || (pauseRestarts && nowMs - watch.lastMs >= NO_PROGRESS_MS))
-    {
-        watch.distance = distance;
-        watch.sinceMs = nowMs;
-    }
-    else if (steered)
-        watch.sinceMs += nowMs - watch.lastMs;
-    watch.lastMs = nowMs;
-
-    if (distance <= contactYards + REACHED_MARGIN_YARDS || nowMs - watch.sinceMs < NO_PROGRESS_MS)
-        return false;
-    watch = Watch{};
-    return true;
-}
 
 // A target farther than the yards it may be taken from (`lootYards`, Playerbots.LootDistance, or its `reach`: a chest
 // the chest rule took, a node passed by) is out of the bot's reach: the bot was carried or walked away from it, and a

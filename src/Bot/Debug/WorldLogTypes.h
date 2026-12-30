@@ -155,25 +155,26 @@ enum class DecisionKind : uint8_t
     GuildOrder,  // guilds (WGU4b): an order to a guildmate, the asker's rows: ask (reason craft or gather), sent and
                  // returning (reason the event), one end (reason GuildOrderRules::END_WORDS); value the seconds in the
                  // state before; guild, crafter, item, units, spell; ref the order id
-    Picture,   // PvP class matchups (VM19): a bot saw an enemy player spend a tool that decides fights (noticed or
-               // missed; reason what the bot had thought of it: ready, unseen, spent), value the tool's weight,
-               // ref its spell
-    SideCall,  // battlegrounds (VB18): what a member told its side (choice the call, reason chat when a person
-               // on the side read it, else log; value the enemies told of; x, y), ref the match
-    SideTurn,  // battlegrounds (VB13): on the way to a flag it turned back before more enemies than its people
-               // there can take on (choice gives_way, reason its task, value the enemies; ref the match)
-    Arena,     // arena ladder (VL7b, VL8): join or refused (an arena queue join, reason its word, value the
-               // team size; rated), the answer to a player's queue: answer (reason ladder or world, value the
-               // seconds waited; size, distance; ref the team), meet (value the seconds waited), no_team and
-               // no_answer (bot 0), and kept (bot 0, every 10 min: reason the size, value the whole free
-               // teams; kept, wanted)
-    Overlook,  // skill and reaction (VS18b): what newly came up in the bot's spec table and it does not see for a
-               // while, choice the kind (Overlook.h: proc, refresh, upkeep, cooldown, keep, area, situation), reason
-               // the row's action (keep: the reason to keep the spell), value the seconds; wisdom, load; ref the row's
-               // number (keep: the spell); noticed: a stretch ended early, for the bot had nothing else to press
+    Picture,     // PvP class matchups (VM19): a bot saw an enemy player spend a tool that decides fights (noticed or
+                 // missed; reason what the bot had thought of it: ready, unseen, spent), value the tool's weight,
+                 // ref its spell
+    SideCall,    // battlegrounds (VB18): what a member told its side (choice the call, reason chat when a person
+                 // on the side read it, else log; value the enemies told of; x, y), ref the match
+    SideTurn,    // battlegrounds (VB13): on the way to a flag it turned back before more enemies than its people
+                 // there can take on (choice gives_way, reason its task, value the enemies; ref the match)
+    Arena,       // arena ladder (VL7b, VL8): join or refused (an arena queue join, reason its word, value the
+                 // team size; rated), the answer to a player's queue: answer (reason ladder or world, value the
+                 // seconds waited; size, distance; ref the team), meet (value the seconds waited), no_team and
+                 // no_answer (bot 0), and kept (bot 0, every 10 min: reason the size, value the whole free
+                 // teams; kept, wanted)
+    Overlook,    // skill and reaction (VS18b): what newly came up in the bot's spec table and it does not see for a
+                 // while, choice the kind (Overlook.h: proc, refresh, upkeep, cooldown, keep, area, situation),
+                 // reason the row's action (keep: the reason to keep the spell), value the seconds; wisdom, load;
+                 // ref the row's number (keep: the spell); noticed: a stretch ended early, for the bot had nothing
+                 // else to press
     // PvE development (WPE21), no bot: a dungeon or raid encounter opened by a person's first clear (reason cleared,
     // value the players inside; map, difficulty) or by a command, or closed by one; ref the DungeonEncounter id
-    Encounter
+    Encounter,
 };
 
 constexpr size_t DECISION_KIND_COUNT = 75;
