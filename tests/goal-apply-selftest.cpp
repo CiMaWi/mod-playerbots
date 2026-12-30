@@ -6902,6 +6902,11 @@ int main()
               "groups-4 GD2a: the party's way out ends every wait");
         Check(!StayOver(false, false, 0xFFFFFF00u, 0x100u), "the wait's age survives the clock's wrap");
 
+        Check(CallEndsStay(true, true, true), "groups-4 GD.1: in a dungeon the call of its party's person frees it");
+        Check(!CallEndsStay(false, true, true), "a bot that does not wait keeps the call's own rules");
+        Check(!CallEndsStay(true, false, true), "nobody else's call frees it: a stranger's, or one from another map");
+        Check(!CallEndsStay(true, true, false), "in the open world the call is a trip, by the trip's rules");
+
         // The published view: OnIdle publishes a stale one, also for a bot that then waits for its plan
         BotGoals viewed;
         Check(!ViewStale(viewed), "a fresh bot's view is current");
